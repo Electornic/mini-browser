@@ -1,16 +1,23 @@
-// Event-listener registry + Event factory + bubble dispatcher. Lives
-// entirely JS-side: `__mb_listener_add` / `__mb_listener_remove` /
-// `__mb_listener_prune` mutate a closure-scoped registry keyed by
-// `nodeId`, and `__mb_dispatch_chain` walks the bubble chain Rust hands
-// in (target-first → root) firing every registered handler with a
-// freshly-built Event. Returns `defaultPrevented` to the caller.
+// Event-listener registry + dispatcher. Lives entirely JS-side: the
+// registry is closure-scoped, keyed by `nodeId` (elements), the strings
+// 'window' / 'document', or — for any other EventTarget (`new
+// EventTarget()`, a page subclass, the WebSocket stub) — the object itself
+// in a WeakMap. One routine, `runPath`, walks a propagation path for every
+// kind of dispatch: engine input events (`__mb_dispatch_chain`, Rust hands
+// in the target-first ancestor chain), the lifecycle / history events
+// (`__mb_dispatch_global`) and a page's own `target.dispatchEvent(event)`
+// (compat round 4 step 2a — it used to be a stub returning true).
 //
 // Why JS-side: stashing `rquickjs::Persistent<Function>` Rust-side would
 // re-introduce the multi-lifetime closure trap (Function<'js> + the
 // surrounding `Ctx<'js>` for storing/restoring), and listener identity
 // for dedup / removal still has to compare via `===` anyway. Keeping
 // the registry in JS gets `===` semantics for free and leaves Rust to
-// compute the bubble chain (which needs the live `Document`).
+// compute the ancestor chain (which needs the live `Document`).
+//
+// The path of a connected element ends `…, <html>, document, window`, as
+// in a browser: a `document`-level click or keydown listener sees engine
+// input too. `DOMContentLoaded` (document) bubbles to window.
 
 use rquickjs::{Ctx, Result};
 
@@ -20,39 +27,76 @@ pub(super) fn register_events(ctx: &Ctx<'_>) -> Result<()> {
 
 const EVENT_BOOT: &str = r#"
 (function () {
-    // Event / CustomEvent / MouseEvent / ... constructor globals now
-    // live in `dom_globals.rs`. They run before this boot because the
-    // listener registry below builds plain-object events for the
-    // bubble dispatcher — chain anchors are needed by polyfills, not
-    // by the dispatcher itself.
+    // Built-ins the dispatcher uses, bound once: a page that replaces them
+    // (polyfills do) can't change how events are delivered (compat round 3
+    // K3/K4).
+    var apply = Reflect.apply;
+    var slice = Array.prototype.slice;
+    var indexOf = Array.prototype.indexOf;
+    var splice = Array.prototype.splice;
+    var push = Array.prototype.push;
+    var defineProperty = Object.defineProperty;
+    var create = Object.create;
+    var hasOwn = Object.prototype.hasOwnProperty;
+    var WeakMapCtor = WeakMap;
+    var weakGet = WeakMap.prototype.get;
+    var weakSet = WeakMap.prototype.set;
+    var TypeErrorCtor = TypeError;
+    var ErrorCtor = Error;
+    var doc = globalThis.document;
+    var makeElement = globalThis.__mb_make_element;
+    var reportError = globalThis.__mb_report_error;
+    var eventPath = globalThis.__mb_event_path;
+    var nodeConnected = globalThis.__mb_node_connected;
+    delete globalThis.__mb_event_path;
+    delete globalThis.__mb_node_connected;
+    var EventProto = globalThis.Event.prototype;
 
-    // { nodeId: { type: [fn, ...] } }. Identity-based dedup via
-    // Array.prototype.indexOf; same `(target, type, callback)` triple
-    // registered twice counts as one listener (WHATWG spec).
-    var registry = Object.create(null);
+    // { key: { type: [fn, ...] } } for numeric node ids and the two
+    // strings; other targets in `objects`. Identity-based dedup: the same
+    // `(target, type, callback)` registered twice counts once (WHATWG).
+    var registry = create(null);
+    var objects = new WeakMapCtor();
 
-    globalThis.__mb_listener_add = function (nodeId, type, fn) {
+    function isObjectKey(key) {
+        return (typeof key === 'object' && key !== null) || typeof key === 'function';
+    }
+
+    function byTypeFor(key, make) {
+        if (isObjectKey(key)) {
+            var found = apply(weakGet, objects, [key]);
+            if (!found && make) {
+                found = create(null);
+                apply(weakSet, objects, [key, found]);
+            }
+            return found;
+        }
+        var byNode = registry[key];
+        if (!byNode && make) byNode = registry[key] = create(null);
+        return byNode;
+    }
+
+    function add(key, type, fn) {
         if (typeof fn !== 'function') return;
-        var byNode = registry[nodeId];
-        if (!byNode) byNode = registry[nodeId] = Object.create(null);
-        var arr = byNode[type];
-        if (!arr) arr = byNode[type] = [];
-        if (arr.indexOf(fn) === -1) arr.push(fn);
-    };
+        var byType = byTypeFor(key, true);
+        var arr = byType[type];
+        if (!arr) arr = byType[type] = [];
+        if (apply(indexOf, arr, [fn]) === -1) apply(push, arr, [fn]);
+    }
 
-    globalThis.__mb_listener_remove = function (nodeId, type, fn) {
+    function remove(key, type, fn) {
         if (typeof fn !== 'function') return;
-        var byNode = registry[nodeId];
-        if (!byNode) return;
-        var arr = byNode[type];
+        var byType = byTypeFor(key, false);
+        if (!byType) return;
+        var arr = byType[type];
         if (!arr) return;
-        var idx = arr.indexOf(fn);
-        if (idx >= 0) arr.splice(idx, 1);
-    };
+        var idx = apply(indexOf, arr, [fn]);
+        if (idx >= 0) apply(splice, arr, [idx, 1]);
+    }
 
-    // Drop every entry for the listed `nodeId`s. Used by the
-    // `innerHTML` setter to reap listeners that lived on the soon-to-be-
-    // tombstoned subtree — matches the boa bridge's listener prune.
+    globalThis.__mb_listener_add = add;
+    globalThis.__mb_listener_remove = remove;
+
     // Node ids (numbers only — not 'window'/'document') that have at
     // least one live `type` listener. The agent layer uses it to list
     // elements made clickable purely through addEventListener / `on*`.
@@ -67,16 +111,83 @@ const EVENT_BOOT: &str = r#"
         return out;
     };
 
+    // Drop every entry for the listed `nodeId`s. Used by the `innerHTML`
+    // setter to reap listeners that lived on the soon-to-be-tombstoned
+    // subtree.
     globalThis.__mb_listener_prune = function (nodeIds) {
         if (!nodeIds || !nodeIds.length) return;
         for (var i = 0; i < nodeIds.length; i++) delete registry[nodeIds[i]];
     };
 
+    // The registry key of an event target.
+    function keyOf(target) {
+        if (target === globalThis) return 'window';
+        if (target === doc) return 'document';
+        if (target && typeof target._nodeId === 'number') return target._nodeId;
+        return target;
+    }
+
+    function targetOf(key) {
+        if (key === 'window') return globalThis;
+        if (key === 'document') return doc;
+        if (typeof key === 'number') return makeElement(key);
+        return key;
+    }
+
+    function hide(obj, name, value) {
+        try {
+            defineProperty(obj, name, {
+                value: value, writable: true, configurable: true, enumerable: false,
+            });
+        } catch (e) { /* a frozen page object: leave it */ }
+    }
+
+    function setField(event, name, value) {
+        try { event[name] = value; } catch (e) { /* read-only on a page object */ }
+        if (event[name] !== value) hide(event, name, value);
+    }
+
+    function stopped(event) {
+        return event.__propStopped === true || event.cancelBubble === true;
+    }
+
+    // Fire `key`'s listeners for the event's type. A snapshot, so a
+    // handler that removes itself mid-iteration doesn't shorten the walk.
+    function invoke(key, event, type) {
+        var byType = byTypeFor(key, false);
+        if (!byType) return;
+        var arr = byType[type];
+        if (!arr || arr.length === 0) return;
+        var snapshot = apply(slice, arr, []);
+        for (var j = 0; j < snapshot.length; j++) {
+            if (event.__immediateStopped === true) break;
+            try { apply(snapshot[j], event.currentTarget, [event]); }
+            catch (err) { reportError('' + type + ' listener', err); }
+        }
+    }
+
+    // `keys` is target-first. The target's listeners always run (phase
+    // AT_TARGET); the rest only when the event bubbles (BUBBLING_PHASE).
+    function runPath(event, keys, bubbles) {
+        var type = String(event.type);
+        for (var i = 0; i < keys.length; i++) {
+            if (stopped(event)) break;
+            if (i > 0 && !bubbles) break;
+            setField(event, 'currentTarget', targetOf(keys[i]));
+            setField(event, 'eventPhase', i === 0 ? 2 : 3);
+            invoke(keys[i], event, type);
+        }
+    }
+
     function makeEvent(type, targetId, key, isKeyboard) {
         var event = {
             type: type,
-            target: globalThis.__mb_make_element(targetId),
+            target: makeElement(targetId),
             currentTarget: null,
+            eventPhase: 0,
+            bubbles: true,
+            cancelable: true,
+            isTrusted: true,
             defaultPrevented: false,
             // Hidden flags — not part of the public Event surface but
             // observed by the dispatcher between handlers / ancestors.
@@ -93,66 +204,136 @@ const EVENT_BOOT: &str = r#"
         return event;
     }
 
-    // Walks `ancestorIds` (target-first → root) firing every registered
-    // handler with a fresh Event. Returns `defaultPrevented` so the
-    // Rust caller can decide whether to skip the default action (link
-    // navigate, form submit, default text-input handling).
+    // Engine input: `ancestorIds` is target-first → root; `connected`
+    // (the root is in the document) extends the path to document and
+    // window. Returns `defaultPrevented` so the Rust caller can decide
+    // whether to skip the default action (link navigate, form submit,
+    // default text-input handling).
     globalThis.__mb_dispatch_chain = function (
-        targetId, type, key, isKeyboard, ancestorIds
+        targetId, type, key, isKeyboard, ancestorIds, connected
     ) {
         var event = makeEvent(type, targetId, key, isKeyboard);
-        for (var i = 0; i < ancestorIds.length; i++) {
-            if (event.__propStopped) break;
-            var nid = ancestorIds[i];
-            event.currentTarget = globalThis.__mb_make_element(nid);
-            var byNode = registry[nid];
-            if (!byNode) continue;
-            var arr = byNode[type];
-            if (!arr || arr.length === 0) continue;
-            // Snapshot so a handler that calls removeEventListener on
-            // itself mid-iteration doesn't shorten the slice we're
-            // walking.
-            var snapshot = arr.slice();
-            for (var j = 0; j < snapshot.length; j++) {
-                if (event.__immediateStopped) break;
-                try { snapshot[j].call(event.currentTarget, event); }
-                catch (err) { globalThis.__mb_report_error('' + type + ' listener', err); }
-            }
-        }
+        var keys = apply(slice, ancestorIds, []);
+        if (connected) apply(push, keys, ['document', 'window']);
+        runPath(event, keys, true);
         return event.defaultPrevented;
     };
 
-    // Direct (non-bubbling) dispatch for the window / document targets,
-    // which live in the registry under the string keys 'window' and
-    // 'document' rather than numeric nodeIds. Used by the lifecycle
-    // (`DOMContentLoaded` / `load`) and history (`popstate` /
-    // `hashchange`). `detail` shallow-copies onto the event (e.g.
-    // `{ state }` for popstate). Returns `defaultPrevented`.
+    // Window / document events from the lifecycle (`DOMContentLoaded` /
+    // `load`) and history (`popstate` / `hashchange`). `detail`
+    // shallow-copies onto the event (e.g. `{ state }` for popstate).
+    // Returns `defaultPrevented`.
     globalThis.__mb_dispatch_global = function (which, type, detail) {
+        var target = (which === 'window') ? globalThis : doc;
         var event = {
             type: type,
-            target: (which === 'window') ? globalThis : globalThis.document,
-            currentTarget: (which === 'window') ? globalThis : globalThis.document,
+            target: target,
+            currentTarget: target,
+            eventPhase: 0,
+            bubbles: type === 'DOMContentLoaded',
+            cancelable: false,
+            isTrusted: true,
             defaultPrevented: false,
+            __propStopped: false,
+            __immediateStopped: false,
             preventDefault: function () { this.defaultPrevented = true; },
-            stopPropagation: function () {},
-            stopImmediatePropagation: function () {},
+            stopPropagation: function () { this.__propStopped = true; },
+            stopImmediatePropagation: function () {
+                this.__propStopped = true;
+                this.__immediateStopped = true;
+            },
         };
         if (detail) {
             for (var k in detail) {
-                if (Object.prototype.hasOwnProperty.call(detail, k)) event[k] = detail[k];
+                if (apply(hasOwn, detail, [k])) event[k] = detail[k];
             }
         }
-        var byNode = registry[which];
-        if (!byNode) return false;
-        var arr = byNode[type];
-        if (!arr || arr.length === 0) return false;
-        var snapshot = arr.slice();
-        for (var j = 0; j < snapshot.length; j++) {
-            try { snapshot[j].call(event.currentTarget, event); }
-            catch (err) { globalThis.__mb_report_error('' + type + ' listener', err); }
-        }
+        var keys = (which === 'document' && event.bubbles) ? ['document', 'window'] : [which];
+        runPath(event, keys, true);
         return event.defaultPrevented;
+    };
+
+    function domError(name, message) {
+        var err = new ErrorCtor(name + ': ' + message);
+        err.name = name;
+        return err;
+    }
+
+    // `target.dispatchEvent(event)` — the page's own event object goes
+    // down the same path as engine input. Returns `!defaultPrevented`.
+    function dispatchObject(target, event) {
+        if (event === null || typeof event !== 'object') {
+            throw new TypeErrorCtor("dispatchEvent: parameter 1 is not of type 'Event'");
+        }
+        if (event.__mb_dispatching === true) {
+            throw domError('InvalidStateError', 'the event is already being dispatched');
+        }
+        if (event.__mb_uninitialized === true) {
+            throw domError('InvalidStateError', 'the event is not initialized (initEvent)');
+        }
+        var key = keyOf(target);
+        var keys;
+        if (typeof key === 'number') {
+            keys = eventPath(key);
+            if (keys.length && nodeConnected(keys[keys.length - 1])) {
+                apply(push, keys, ['document', 'window']);
+            }
+        } else if (key === 'document') {
+            keys = ['document', 'window'];
+        } else {
+            keys = [key];
+        }
+        hide(event, '__mb_dispatching', true);
+        hide(event, '__propStopped', false);
+        hide(event, '__immediateStopped', false);
+        setField(event, 'target', target);
+        setField(event, 'isTrusted', false);
+        try {
+            runPath(event, keys, event.bubbles === true);
+        } finally {
+            hide(event, '__mb_dispatching', false);
+            hide(event, '__propStopped', false);
+            hide(event, '__immediateStopped', false);
+            if (event.cancelBubble === true) setField(event, 'cancelBubble', false);
+            setField(event, 'currentTarget', null);
+            setField(event, 'eventPhase', 0);
+        }
+        return event.defaultPrevented !== true;
+    }
+
+    // EventTarget methods for every target. Element wrappers, `document`
+    // and `window` have their own add/remove (same registry), so these
+    // serve the rest — `new EventTarget()`, page subclasses, the stubs.
+    var ETProto = globalThis.EventTarget.prototype;
+    ETProto.addEventListener = function (type, fn) { add(keyOf(this), String(type), fn); };
+    ETProto.removeEventListener = function (type, fn) { remove(keyOf(this), String(type), fn); };
+    ETProto.dispatchEvent = function (event) { return dispatchObject(this, event); };
+    globalThis.HTMLElement.prototype.dispatchEvent = ETProto.dispatchEvent;
+    doc.dispatchEvent = ETProto.dispatchEvent;
+    globalThis.dispatchEvent = ETProto.dispatchEvent;
+
+    // Event.prototype: the propagation flags the dispatcher reads, and the
+    // legacy initialiser (`document.createEvent` makes an uninitialized
+    // event; `initEvent` sets it up).
+    EventProto.stopPropagation = function () { hide(this, '__propStopped', true); };
+    EventProto.stopImmediatePropagation = function () {
+        hide(this, '__propStopped', true);
+        hide(this, '__immediateStopped', true);
+    };
+    EventProto.initEvent = function (type, bubbles, cancelable) {
+        if (this.__mb_dispatching === true) return;
+        hide(this, '__mb_uninitialized', false);
+        this.type = String(type);
+        this.bubbles = !!bubbles;
+        this.cancelable = !!cancelable;
+        this.defaultPrevented = false;
+        this.target = null;
+        hide(this, '__propStopped', false);
+        hide(this, '__immediateStopped', false);
+    };
+    globalThis.__mb_mark_uninitialized = function (event) {
+        hide(event, '__mb_uninitialized', true);
+        return event;
     };
 })();
 "#;

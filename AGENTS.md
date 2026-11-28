@@ -32,7 +32,7 @@
 │
 ├── crates/mb-runtime  (orchestrator + JS)  rquickjs, ureq, url, selectors, tokio
 │   - state/           BrowserState (per-frame loop driver, 거의 모든 모듈 의존)
-│   - js/              rquickjs runtime + DOM/event/timer/fetch/xhr/storage 브릿지
+│   - js/              rquickjs runtime + DOM/event/timer/fetch/xhr/storage 브릿지 (`dom_api` = 4차 2a 조회·조작·라이브 컬렉션·`attributes`, `traversal` = TreeWalker/NodeIterator)
 │   - net              ureq fetch + Url/NetworkError re-export
 │   - resource         parallel scoped fetch + LoadedImage re-export
 │   - navigation       URL → Document 로더 (네트워크 → parse → install)
@@ -102,7 +102,7 @@ cargo clippy --workspace --all-targets
 cargo fmt --all
 ```
 
-테스트 baseline 은 1243 (workspace 합계, 2026-11-29 호환성 4차 1단계 계약 갱신 — `not_interactable` 힌트에서 Tab + Enter 를 뺌(엔진의 Enter 는 포커스된 버튼·링크를 활성화하지 않음) +3 — 에이전트 `error.rs` 단위 3; 1e 파서 `scripting_enabled` 켬 — `<noscript>` 는 원시 텍스트 는 1240(+2) — mb-dom 파서 2, `compat4` 골든 갱신; 1d 닫힌 드롭다운 링크 고정 테스트 는 1238(+2) — 런타임 1·에이전트 1, 코드 변경 없음; 1c in-view centre 클릭·가로 뷰포트 밖 거절·사유별 힌트 + 1c′ 스스로 못 누르는 체크박스·라디오는 누를 수 있는 연결된 라벨을 누름 은 1236(+7) — 에이전트 7(바꿔 쓴 것 2); 1b 는 1229 — 1b `pointer-events`·페인트 순서 히트·쌓임 맥락·링크는 히트를 따름·가로챈 클릭 거절(+ 덮인 링크의 URL 을 untrusted 로) +14 — 스타일 1·엔진 3·런타임 5·에이전트 4·mb-mcp e2e 1; 1a `visibility`·`inert` 는 1215(+14) — 스타일 2·엔진 4·런타임 2·에이전트 6; 0단계 끝은 1201 — ⑤ G `compat4` 골든·대응 테스트 +2; ③ S 보충 도구 는 1199 — 캐시 키·200 만 저장 +2·N6 필터 +3; P2b 세로 작성자 오프셋 browser-too 는 1194(+1); ② K5 종류별 `Accept` 는 1193(+3); ① P 는 1190 — `mb_agent::reach` +8·P4 판정 +6·캐시 미스 종류·스크립트 카운터·페인터 순서 히트 +3; 3차 끝 5r 재분류·`box-shadow`/`text-shadow: none` 은 1173(+4) — 5단계·3차 완료; 5f 크기 탐색 대리 폭·경계 잎 `%` 폭 은 1169(+3); 5b 그리드 트랙 함수 는 1166(+12); 5a `calc()`·`min/max/clamp`·뷰포트 단위 는 1154(+26); 5m 레거시 `min/max-width`·`box-sizing` 은 1128(+7); 5단계 P probe(`css::value_features`·`StyleReport::reparsed_text`) 는 1121(+2); 4b 상태 의사 클래스 는 1119(+12) — 4단계 완료; 4a `:is()`/`:where()`·의사 요소·결합자 중첩 상한 은 1107(+14); 4단계 P 셀렉터 블로커 probe 는 1093, 3d float shrink-to-fit 은 1092 — 3단계 완료, 3c 는 1089, 3b 는 1087, 3a 는 1081). `#[ignore]` 된 퍼저 긴 실행 3개는 합계에 없음. 작업 중 카운트가 변하면 의도된 건지 확인하고 commit message 에 명시.
+테스트 baseline 은 1265 (workspace 합계, 2026-11-29 호환성 4차 2단계 2a 조회·조작 + 2a-keep 떼어 낸 노드 살림 +22 — 런타임 `tests/js_api.rs` 19·`dom_api` 단위 2·에이전트 1, 바꿔 쓴 것 3(`getElementsByClassName` 컬렉션·mb-dom 떼어 놓기 2); 1단계 계약 갱신 은 1243 — `not_interactable` 힌트에서 Tab + Enter 를 뺌(엔진의 Enter 는 포커스된 버튼·링크를 활성화하지 않음) +3 — 에이전트 `error.rs` 단위 3; 1e 파서 `scripting_enabled` 켬 — `<noscript>` 는 원시 텍스트 는 1240(+2) — mb-dom 파서 2, `compat4` 골든 갱신; 1d 닫힌 드롭다운 링크 고정 테스트 는 1238(+2) — 런타임 1·에이전트 1, 코드 변경 없음; 1c in-view centre 클릭·가로 뷰포트 밖 거절·사유별 힌트 + 1c′ 스스로 못 누르는 체크박스·라디오는 누를 수 있는 연결된 라벨을 누름 은 1236(+7) — 에이전트 7(바꿔 쓴 것 2); 1b 는 1229 — 1b `pointer-events`·페인트 순서 히트·쌓임 맥락·링크는 히트를 따름·가로챈 클릭 거절(+ 덮인 링크의 URL 을 untrusted 로) +14 — 스타일 1·엔진 3·런타임 5·에이전트 4·mb-mcp e2e 1; 1a `visibility`·`inert` 는 1215(+14) — 스타일 2·엔진 4·런타임 2·에이전트 6; 0단계 끝은 1201 — ⑤ G `compat4` 골든·대응 테스트 +2; ③ S 보충 도구 는 1199 — 캐시 키·200 만 저장 +2·N6 필터 +3; P2b 세로 작성자 오프셋 browser-too 는 1194(+1); ② K5 종류별 `Accept` 는 1193(+3); ① P 는 1190 — `mb_agent::reach` +8·P4 판정 +6·캐시 미스 종류·스크립트 카운터·페인터 순서 히트 +3; 3차 끝 5r 재분류·`box-shadow`/`text-shadow: none` 은 1173(+4) — 5단계·3차 완료; 5f 크기 탐색 대리 폭·경계 잎 `%` 폭 은 1169(+3); 5b 그리드 트랙 함수 는 1166(+12); 5a `calc()`·`min/max/clamp`·뷰포트 단위 는 1154(+26); 5m 레거시 `min/max-width`·`box-sizing` 은 1128(+7); 5단계 P probe(`css::value_features`·`StyleReport::reparsed_text`) 는 1121(+2); 4b 상태 의사 클래스 는 1119(+12) — 4단계 완료; 4a `:is()`/`:where()`·의사 요소·결합자 중첩 상한 은 1107(+14); 4단계 P 셀렉터 블로커 probe 는 1093, 3d float shrink-to-fit 은 1092 — 3단계 완료, 3c 는 1089, 3b 는 1087, 3a 는 1081). `#[ignore]` 된 퍼저 긴 실행 3개는 합계에 없음. 작업 중 카운트가 변하면 의도된 건지 확인하고 commit message 에 명시.
 
 Rust 1.94.1 핀 (`rust-toolchain.toml`).
 
@@ -165,6 +165,11 @@ Rust 1.94.1 핀 (`rust-toolchain.toml`).
 ### 인라인 런은 펼쳐진다
 - 블록 흐름 부모의 연속된 인라인 수준 자식(텍스트·`span`·`label`·`input`·`button`…)은 `inline::group_block_children` 가 런으로 묶어 줄 상자로 배치한다. 레이아웃 트리에 익명 래퍼는 없다 — 런의 박스들이 부모 children 에 바로 들어간다. taffy 브릿지에선 런 하나가 boundary leaf 하나(`BoundaryContent::InlineRun`)이고 `walk` 가 펼친다. `build_taffy_node` 와 `walk` 는 같은 `native_child_slots` 로 짝지어야 한다.
 - 경계 잎(legacy 가 배치하는 서브트리)은 taffy 에게 `boundary_taffy_style` 로만 보인다 — flex/grid 부모가 읽는 항목 속성(`flex-grow/shrink/basis`·`align-self`·`grid-row/column`)을 거기 넘겨야 하고, taffy 가 measure 에 주는 확정 폭은 **테두리 상자**용(자기 여백을 이미 뺌)이라 legacy 에는 여백을 더해 넘긴다(`measure_boundary`, 호환성 3차 R2). 단 잎의 자기 `width` 가 `%` 면 taffy 가 이미 그것으로 크기를 정했으니 legacy 에는 **포함 블록 폭**을 준다(`NodeBoundary::legacy_width`, 5f — 안 그러면 `%` 를 두 번 곱한다). 크기 탐색(MaxContent/MinContent)은 1e6/0 대리 폭으로 배치한 뒤 줄 폭으로 다시 잰다(`probe_sizes_to_lines`).
+
+### 떼어 낸 노드는 살아 있다 (호환성 4차 2a-keep)
+- `removeChild`·`remove()`·`replaceChild`·`replaceWith`·`textContent =` 는 노드를 **떼어 놓기만** 한다(부모 없음, 슬롯은 살아 있음 — 스크립트가 다시 넣을 수 있다. jQuery `buildFragment` 가 그렇게 씀). tombstone 은 `innerHTML =` 의 옛 자식뿐. 떼어 낸 서브트리는 문서가 바뀔 때까지 아레나에 남는다(GC 없음). 스타일·레이아웃·에이전트 색인은 `roots()` 에서만 걸으니 떼어 낸 노드는 그려지지도 관찰되지도 않는다 — 노드를 찾는 새 걸음을 만들면 아레나를 훑지 말고 루트에서 걸을 것. 다시 붙이는 길은 늘 `check_insert`(R3)를 지난다.
+- 이벤트 경로(4차 2a): 연결된 노드는 `… → <html> → document → window`(엔진 입력도). 디스패치는 `event.rs` 의 `runPath` 하나 — 새 이벤트 종류를 쏠 때 따로 리스너를 부르지 말고 `__mb_dispatch_chain`/`__mb_dispatch_global`/`dispatchEvent` 를 쓸 것.
+- 라이브 컬렉션(`getElementsBy*`)은 `Document::tree_revision()`(모양만)·`revision()`(속성 포함)을 캐시 키로 쓴다. 트리 모양을 바꾸는 새 `Document` 메서드는 `touch()` 가 아니라 `reshape()` 를 부를 것(안 그러면 태그 컬렉션이 낡는다).
 
 ### JS 래퍼는 노드마다 하나
 - `__mb_make_element(id)` 는 같은 id 에 항상 같은 객체를 돌려준다 (Preact 가 노드 expando 를 씀). 래퍼에 상태를 달아도 되지만, 문서가 바뀌면 런타임째 버려진다.

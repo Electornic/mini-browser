@@ -19,7 +19,7 @@ text:
   "Background link"
   "Popover tip"
 console: 1 error
-  error "Uncaught in script: not a function (near \"document.getElementsByTagName\") at http://localhost:8000/compat4#inline-0:4:24"
+  error "Uncaught in script: not a function (near \"window.matchMedia\") at http://localhost:8000/compat4#inline-0:5:21"
 
 === after clicking "Menu" ===
 # browser (trusted)

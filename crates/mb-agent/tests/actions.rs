@@ -162,6 +162,7 @@ fn route(
         ("GET", "/wide") => ("200 OK", String::new(), WIDE_PAGE.into()),
         ("GET", "/labels") => ("200 OK", String::new(), LABELS_PAGE.into()),
         ("GET", "/dropdown") => ("200 OK", String::new(), DROPDOWN_PAGE.into()),
+        ("GET", "/detached") => ("200 OK", String::new(), DETACHED_PAGE.into()),
         // A real site over a real network: the document (plus its
         // subresources) takes longer than settle's frame budget lasts.
         ("GET", "/slow") => {
@@ -184,6 +185,26 @@ fn route(
         }
     }
 }
+
+/// Removed nodes stay alive (compat round 4 2a-keep): the script holds a
+/// removed button and a list it cleared with `textContent = ''`; "Restore"
+/// puts the button back.
+const DETACHED_PAGE: &str = r#"<html><head><title>Detached</title></head><body>
+<button id="kept" onclick="document.getElementById('out').textContent = 'kept pressed'">Kept away</button>
+<ul id="list"><li><a href="/welcome">Old item</a></li></ul>
+<button id="restore">Restore</button>
+<p id="out">nothing pressed</p>
+<script>
+  var kept = document.getElementById('kept');
+  kept.remove();
+  var list = document.getElementById('list');
+  var old = [].slice.call(list.childNodes);
+  list.textContent = '';
+  document.getElementById('restore').addEventListener('click', function () {
+    document.body.insertBefore(kept, document.getElementById('out'));
+  });
+</script>
+</body></html>"#;
 
 /// Overflow clipping (compat round 3 step 3b): a sr-only skip link sitting
 /// over a real button, a link half outside an `overflow: hidden` window
@@ -735,24 +756,48 @@ fn closed_dropdown_links_are_not_observed_until_the_toggle_opens_them() {
 }
 
 #[test]
+fn detached_nodes_are_not_observed_until_put_back() {
+    let server = Server::start();
+    let mut b = browser(ApproveMode::Deny);
+    let page = b.navigate(&server.url("/detached")).unwrap();
+    let names: Vec<&str> = page.elements.iter().map(|e| e.name.as_str()).collect();
+    assert!(
+        !names.contains(&"Kept away") && !names.contains(&"Old item"),
+        "{}",
+        page.to_text()
+    );
+    assert!(!page.text.iter().any(|t| t.contains("Old item")));
+    let restore = find(&page, Role::Button, "Restore");
+    let after = b.click(restore).unwrap();
+    let kept = find(&after, Role::Button, "Kept away");
+    let pressed = b.click(kept).unwrap();
+    assert!(
+        pressed.text.iter().any(|t| t == "kept pressed"),
+        "{}",
+        pressed.to_text()
+    );
+}
+
+#[test]
 fn compat4_menu_opens_through_its_script_and_leads_to_docs() {
     // eval/scenarios/compat4-menu.json, deterministically (docs/compat-
     // round4.md appendix E). The menu is closed by `visibility: hidden` and
     // opened by a script needing getElementsByTagName + matchMedia.
     //
     // Step 1 (1a) — `visibility` now hides the closed menu, but the script
-    // still dies on its first line, so "Menu" opens nothing: "Docs" is
-    // observed neither on load nor after the click (the eval should fail
-    // now — that is the expected step-1 result). Step 2 makes it the
-    // Chrome path (Menu → Docs appears → navigate): rewrite then.
+    // died on its first line, so "Menu" opened nothing. Step 2a adds
+    // getElementsByTagName: the script now dies one line later, at
+    // matchMedia (2b) — still before the listener, so "Docs" is observed
+    // neither on load nor after the click. After 2b it is the Chrome path
+    // (Menu → Docs appears → navigate): rewrite then.
     let server = Server::start();
     let mut b = browser(ApproveMode::Deny);
     let page = b.navigate(&server.url("/demo/compat4.html")).unwrap();
     assert!(
         page.console
             .iter()
-            .any(|m| m.text.contains("near \"document.getElementsByTagName\"")),
-        "the menu script still dies on its first line: {:?}",
+            .any(|m| m.text.contains("near \"window.matchMedia\"")),
+        "the menu script dies at matchMedia until 2b: {:?}",
         page.console
     );
     let has_docs = |o: &Observation| o.elements.iter().any(|e| e.name == "Docs");

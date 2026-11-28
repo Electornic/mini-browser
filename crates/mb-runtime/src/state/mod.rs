@@ -455,7 +455,7 @@ impl BrowserState {
         // Collect script bodies under a short-lived borrow so JS execution
         // (which may take a borrow_mut via the shared Document handle to
         // mutate the DOM) doesn't overlap with our read.
-        let mut sources: Vec<(String, String)> = Vec::new();
+        let mut sources: Vec<ScriptSource> = Vec::new();
         let page_url = self
             .current_url
             .as_ref()
@@ -486,8 +486,9 @@ impl BrowserState {
             out
         };
         self.js.install_inline_handlers(&inline_handlers);
-        for (source, url) in sources {
-            let result = self.js.execute_with_url(&source, &url);
+        for ScriptSource { source, url, node } in sources {
+            // `document.currentScript` while it runs (compat round 4 2a).
+            let result = self.js.execute_script(&source, &url, Some(node));
             crate::js::note_script_run(result.is_ok());
             if let Err(err) = result {
                 eprintln!("script error: {err}");
@@ -1279,13 +1280,21 @@ impl BrowserState {
 // whole document. A `src` whose body is missing from the map silently
 // produces no entry (fetch failure already logged upstream). Recursion stops
 // at the script tag itself so a `<script>` is captured exactly once.
+/// One document `<script>` to run: its text, the label errors are located
+/// by, and the element (`document.currentScript`).
+struct ScriptSource {
+    source: String,
+    url: String,
+    node: NodeId,
+}
+
 fn collect_script_sources(
     document: &dom::Document,
     node_id: NodeId,
     externals: &HashMap<String, String>,
     page_url: &str,
     inline_counter: &mut usize,
-    out: &mut Vec<(String, String)>,
+    out: &mut Vec<ScriptSource>,
 ) {
     let Some(node) = document.get(node_id) else {
         return;
@@ -1306,7 +1315,11 @@ fn collect_script_sources(
         }
         if let Some(src) = elem.attributes.get("src") {
             if let Some(body) = externals.get(src) {
-                out.push((body.clone(), src.clone()));
+                out.push(ScriptSource {
+                    source: body.clone(),
+                    url: src.clone(),
+                    node: node_id,
+                });
             }
             return;
         }
@@ -1320,7 +1333,11 @@ fn collect_script_sources(
             // `{page url without query}#inline-{n}`, n counting from 0 —
             // the label error locations print (docs/compat-round3.md 0.5).
             let page = crate::js::error_location::display_url(page_url);
-            out.push((source, format!("{page}#inline-{inline_counter}")));
+            out.push(ScriptSource {
+                source,
+                url: format!("{page}#inline-{inline_counter}"),
+                node: node_id,
+            });
             *inline_counter += 1;
         }
         return;
@@ -2244,6 +2261,7 @@ mod tests {
                 &mut out,
             );
         }
+        let out: Vec<(String, String)> = out.into_iter().map(|s| (s.source, s.url)).collect();
         assert_eq!(
             out,
             vec![(
@@ -2277,6 +2295,7 @@ mod tests {
                 &mut out,
             );
         }
+        let out: Vec<(String, String)> = out.into_iter().map(|s| (s.source, s.url)).collect();
         assert_eq!(
             out,
             vec![
@@ -3192,6 +3211,7 @@ mod tests {
                 &mut out,
             );
         }
+        let out: Vec<(String, String)> = out.into_iter().map(|s| (s.source, s.url)).collect();
         assert_eq!(
             out,
             vec![

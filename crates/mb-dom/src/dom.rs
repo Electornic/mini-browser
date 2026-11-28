@@ -120,6 +120,7 @@ pub struct Document {
     nodes: Vec<Option<NodeData>>,
     roots: Vec<NodeId>,
     revision: u64,
+    tree_revision: u64,
 }
 
 impl Document {
@@ -184,6 +185,20 @@ impl Document {
         self.revision = self.revision.wrapping_add(1);
     }
 
+    /// Like [`Self::revision`], but bumped only when the tree's shape changes
+    /// (a node attached, detached or tombstoned) — not by attribute or text
+    /// writes. Live `getElementsByTagName` collections (compat round 4 2a)
+    /// key their cache on it, so a loop that sets attributes on every item
+    /// of a `*` collection doesn't re-walk the tree per item.
+    pub fn tree_revision(&self) -> u64 {
+        self.tree_revision
+    }
+
+    fn reshape(&mut self) {
+        self.tree_revision = self.tree_revision.wrapping_add(1);
+        self.touch();
+    }
+
     /// Nodes not tombstoned. Walks the arena — for diagnostics, not hot paths.
     pub fn live_node_count(&self) -> usize {
         self.nodes.iter().filter(|slot| slot.is_some()).count()
@@ -227,7 +242,7 @@ impl Document {
     /// Make `child` a top-level node of the document.
     pub fn append_root(&mut self, child: NodeId) {
         self.roots.push(child);
-        self.touch();
+        self.reshape();
     }
 
     /// Wire `child` into `parent`'s children list and set the back-pointer.
@@ -255,7 +270,7 @@ impl Document {
             .get_mut(parent)
             .expect("append_child: parent id missing from arena");
         parent_slot.children.push(child);
-        self.touch();
+        self.reshape();
     }
 
     /// The depth of `id` in its tree (attached or detached): 1 for a root.
@@ -353,13 +368,13 @@ impl Document {
                 if let Some(child) = self.get_mut(id) {
                     child.parent = None;
                 }
-                self.touch();
+                self.reshape();
             }
             None => {
                 let len_before = self.roots.len();
                 self.roots.retain(|r| *r != id);
                 if self.roots.len() != len_before {
-                    self.touch();
+                    self.reshape();
                 }
             }
         }
@@ -381,7 +396,7 @@ impl Document {
         if let Some(child_node) = self.get_mut(child) {
             child_node.parent = None;
         }
-        self.touch();
+        self.reshape();
         true
     }
 
@@ -399,13 +414,14 @@ impl Document {
         }
         if let Some(slot) = self.nodes.get_mut(id.index()) {
             *slot = None;
-            self.touch();
+            self.reshape();
         }
     }
 
-    /// Drop every child of `id`, tombstone the freed subtrees, and replace
-    /// them with a single text node carrying `text`. Mirrors the DOM
-    /// `textContent =` setter: the element survives, its descendants don't.
+    /// Detach every child of `id` and replace them with a single text node
+    /// carrying `text` — the DOM `textContent =` setter. The old children
+    /// stay alive, detached (compat round 4 2a-keep: jQuery collects
+    /// `childNodes`, clears the holder this way, then inserts the nodes).
     ///
     /// Refused with [`TreeError::TooDeep`] — nothing changes — when `id`
     /// already sits at [`MAX_DOM_DEPTH`] (its new text child would be past
@@ -422,8 +438,11 @@ impl Document {
             node.children.clear();
         }
         for child in kids {
-            self.tombstone_subtree(child);
+            if let Some(node) = self.get_mut(child) {
+                node.parent = None;
+            }
         }
+        self.reshape();
         let text_id = self.create_text(text);
         self.attach_unchecked(id, text_id);
         Ok(())
@@ -478,13 +497,13 @@ impl Document {
         if let Some(p) = self.get_mut(parent) {
             p.children.insert(pos, new_child);
         }
-        self.touch();
+        self.reshape();
         Ok(())
     }
 
     /// Replace `old_child` with `new_child` in `parent`'s children list.
-    /// On success `old_child`'s subtree is tombstoned; `new_child` is
-    /// detached from its current location first. `NotAChild` for stale ids
+    /// On success `old_child` is detached and stays alive (2a-keep);
+    /// `new_child` is detached from its current location first. `NotAChild` for stale ids
     /// or when `old_child` isn't a direct child of `parent`; `Cycle` /
     /// `TooDeep` as for [`Self::append_child`]. Nothing changes on an error.
     pub fn replace_child(
@@ -519,7 +538,7 @@ impl Document {
         if let Some(old) = self.get_mut(old_child) {
             old.parent = None;
         }
-        self.tombstone_subtree(old_child);
+        self.reshape();
         Ok(())
     }
 
@@ -656,7 +675,7 @@ mod tests {
     }
 
     #[test]
-    fn replace_with_text_drops_descendants_and_appends_single_text_node() {
+    fn replace_with_text_detaches_descendants_and_appends_single_text_node() {
         let mut doc = Document::new();
         let host = doc.create_element("div", AttrMap::new());
         let stale_a = doc.create_element("p", AttrMap::new());
@@ -667,9 +686,9 @@ mod tests {
 
         doc.replace_with_text(host, "fresh".to_string()).unwrap();
 
-        // The old subtree is gone, both slots stale.
-        assert!(doc.get(stale_a).is_none());
-        assert!(doc.get(stale_b).is_none());
+        // The old subtree is detached but alive (2a-keep), still whole.
+        assert_eq!(doc.get(stale_a).unwrap().parent, None);
+        assert_eq!(doc.get(stale_a).unwrap().children, vec![stale_b]);
         // host now has exactly one text child carrying the new content.
         let host_node = doc.get(host).unwrap();
         assert_eq!(host_node.children.len(), 1);
@@ -748,7 +767,7 @@ mod tests {
     }
 
     #[test]
-    fn replace_child_swaps_subtree_and_tombstones_old() {
+    fn replace_child_swaps_subtree_and_detaches_old() {
         let mut doc = Document::new();
         let parent = doc.create_element("section", AttrMap::new());
         let old = doc.create_element("p", AttrMap::new());
@@ -760,9 +779,9 @@ mod tests {
         assert!(doc.replace_child(parent, fresh, old).is_ok());
         assert_eq!(doc.get(parent).unwrap().children, vec![fresh]);
         assert_eq!(doc.get(fresh).unwrap().parent, Some(parent));
-        // Old subtree is fully tombstoned.
-        assert!(doc.get(old).is_none());
-        assert!(doc.get(old_kid).is_none());
+        // The old subtree is detached but alive (2a-keep).
+        assert_eq!(doc.get(old).unwrap().parent, None);
+        assert_eq!(doc.get(old).unwrap().children, vec![old_kid]);
     }
 
     #[test]

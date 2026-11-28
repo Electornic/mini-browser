@@ -210,8 +210,30 @@ const DOM_GLOBALS_BOOT: &str = r#"
         'HashChangeEvent', 'MessageEvent', 'ErrorEvent',
         'BeforeUnloadEvent', 'PageTransitionEvent',
     ];
+    // Real constructors (compat round 4 2a — `new MouseEvent('click',
+    // {bubbles: true})` has to make a dispatchable event): Event's own
+    // fields, then the init dictionary's other members as plain fields.
+    var EventCtor = globalThis.Event;
+    var applyFn = Reflect.apply;
+    function defineEventCtor(name) {
+        if (typeof globalThis[name] === 'function') return;
+        var ctor = function (type, init) {
+            applyFn(EventCtor, this, [type, init]);
+            if (init !== null && typeof init === 'object') {
+                for (var k in init) {
+                    if (!(k in this)) this[k] = init[k];
+                }
+            }
+        };
+        ctor.prototype = Object.create(EventCtor.prototype);
+        ctor.prototype.constructor = ctor;
+        try {
+            Object.defineProperty(ctor, 'name', { value: name, configurable: true });
+        } catch (_) { /* engine refusing rename is fine */ }
+        globalThis[name] = ctor;
+    }
     for (var j = 0; j < eventTypes.length; j++) {
-        defineCtor(eventTypes[j], globalThis.Event.prototype);
+        defineEventCtor(eventTypes[j]);
     }
 
     // ---- MutationObserver stub ---------------------------------------

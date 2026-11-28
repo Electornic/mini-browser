@@ -20,9 +20,10 @@
      dies, so "Menu" opens nothing). Step 2 (2a getElementsByTagName +
      2b matchMedia): "Menu" opens it — the links are back after the click
      only.
-  2. Script — dies on its first line today (`getElementsByTagName` is
-     missing): the console line in the load observation. Step 2: gone; it
-     also adds "Sign in" (`insertAdjacentHTML`, 2a) to the greeting.
+  2. Script — died on its first line (`getElementsByTagName` was
+     missing): the console line in the load observation. Step 2a: it dies
+     one line later, at `matchMedia` (2b). After 2b: gone; it also adds
+     "Sign in" (`insertAdjacentHTML`, 2a) to the greeting.
   3. Draft panel (`inert`) — "Download draft" is observed today. In
      Chrome it can't be clicked or focused. Step 1a (N4): not observed.
   4. "Send feedback" (`opacity: 0`) — observed, and Chrome clicks it too.

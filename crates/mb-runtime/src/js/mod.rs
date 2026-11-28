@@ -40,6 +40,7 @@ pub struct ElementRect {
 mod console;
 mod dialogs;
 mod document;
+mod dom_api;
 mod dom_globals;
 mod element;
 pub mod error_location;
@@ -48,6 +49,7 @@ mod fetch;
 mod storage;
 mod survey;
 mod timers;
+mod traversal;
 mod util;
 mod window;
 mod xhr;
@@ -128,6 +130,9 @@ pub struct JsRuntime {
     // long as the runtime, i.e. one document (a new page gets a new
     // runtime), and is only ever looked up, never iterated.
     sources: console::ScriptSources,
+    // The document `<script>` running at top level right now
+    // (`document.currentScript`); the host sets it around each run.
+    current_script: Rc<Cell<Option<u32>>>,
 }
 
 /// A page script that threw at top level, located (docs/compat-round3.md 0.5).
@@ -194,6 +199,7 @@ impl JsRuntime {
         let console_buffer: console::ConsoleBuffer = Rc::new(RefCell::new(Vec::new()));
         let dialog_buffer: dialogs::DialogBuffer = Rc::new(RefCell::new(Vec::new()));
         let sources: console::ScriptSources = Rc::new(RefCell::new(HashMap::new()));
+        let current_script: Rc<Cell<Option<u32>>> = Rc::new(Cell::new(None));
 
         context.with(|ctx| {
             ctx.eval::<(), _>(DISPLAY_HELPER)
@@ -210,7 +216,12 @@ impl JsRuntime {
                 .expect("element hooks should register");
             element::run_dom_bootstrap(&ctx).expect("dom bootstrap should run");
             document::register_document(&ctx, dom.clone()).expect("document should register");
+            dom_api::register_event_path_hooks(&ctx, dom.clone())
+                .expect("event path hooks should register");
             event::register_events(&ctx).expect("events should register");
+            dom_api::register_dom_api(&ctx, dom.clone(), current_script.clone())
+                .expect("dom api should register");
+            traversal::register_traversal(&ctx).expect("traversal should register");
             storage::register_storage(&ctx).expect("storage should register");
             timers::register_timers(&ctx, clock.clone(), pending_jobs.clone())
                 .expect("timers should register");
@@ -242,6 +253,7 @@ impl JsRuntime {
             console: console_buffer,
             dialogs: dialog_buffer,
             sources,
+            current_script,
         }
     }
 
@@ -417,6 +429,19 @@ impl JsRuntime {
         source: &str,
         url: &str,
     ) -> Result<String, Box<ScriptError>> {
+        self.execute_script(source, url, None)
+    }
+
+    /// [`Self::execute_with_url`] for a document `<script>` element:
+    /// `document.currentScript` is `script` while the script and the
+    /// microtasks it queued run (HTML "clean up after running script"), and
+    /// `null` again before any timer fires.
+    pub fn execute_script(
+        &mut self,
+        source: &str,
+        url: &str,
+        script: Option<NodeId>,
+    ) -> Result<String, Box<ScriptError>> {
         // When the caller knows the script's origin URL, hand it to rquickjs
         // as `EvalOptions::filename`. QuickJS uses this string both as the
         // source label on the compiled function and as the `Error.stack`
@@ -438,7 +463,12 @@ impl JsRuntime {
             .insert(url.to_string(), Rc::from(source));
         let mut options = classic_script_options();
         options.filename = Some(url.to_string());
+        self.current_script.set(script.map(NodeId::raw));
         let result = self.eval_and_display(source, options);
+        if script.is_some() {
+            self.drain_microtasks();
+            self.current_script.set(None);
+        }
         self.drain_pending_jobs();
         result.map_err(|caught| {
             let location = caught.stack.as_deref().and_then(error_location::locate);
@@ -483,22 +513,28 @@ impl JsRuntime {
     /// until both queues are quiet. A timer handler that resolves a
     /// promise must let the microtask drain before the next iteration's
     /// timer pass observes its side effects, and vice versa.
+    // Promise jobs only (no timers) until the queue is empty.
+    fn drain_microtasks(&mut self) -> bool {
+        let mut progress = false;
+        loop {
+            match self.runtime.execute_pending_job() {
+                Ok(true) => progress = true,
+                Ok(false) => break,
+                Err(err) => {
+                    eprintln!("[jobs] error draining job queue: {err:?}");
+                    break;
+                }
+            }
+        }
+        progress
+    }
+
     pub fn drain_pending_jobs(&mut self) {
         let mut iterations = 0;
         loop {
             iterations += 1;
             // Microtasks first.
-            let mut microtask_progress = false;
-            loop {
-                match self.runtime.execute_pending_job() {
-                    Ok(true) => microtask_progress = true,
-                    Ok(false) => break,
-                    Err(err) => {
-                        eprintln!("[jobs] error draining job queue: {err:?}");
-                        break;
-                    }
-                }
-            }
+            let microtask_progress = self.drain_microtasks();
             // Then any due timers.
             let timers_fired: u32 = self.context.with(|ctx| {
                 let runner: Function<'_> = match ctx.globals().get("__mb_run_timers") {
@@ -633,6 +669,11 @@ impl JsRuntime {
         } else {
             vec![event_target.raw()]
         };
+        // A connected node's path goes on to document and window.
+        let connected = bubbles
+            && chain
+                .last()
+                .is_some_and(|top| self.dom.borrow().roots().contains(&NodeId::from_raw(*top)));
         let target_raw = event_target.raw();
         let event_type_str = event_type.to_string();
         let key_str: Option<String> = key.map(|s| s.to_string());
@@ -643,7 +684,14 @@ impl JsRuntime {
                 Err(_) => return false,
             };
             dispatcher
-                .call::<_, bool>((target_raw, event_type_str, key_str, is_keyboard, chain))
+                .call::<_, bool>((
+                    target_raw,
+                    event_type_str,
+                    key_str,
+                    is_keyboard,
+                    chain,
+                    connected,
+                ))
                 .unwrap_or(false)
         });
         // Drain microtasks/timers handlers may have queued before the
@@ -1082,12 +1130,19 @@ mod tests {
     }
 
     #[test]
-    fn document_get_elements_by_class_name_returns_array() {
+    fn document_get_elements_by_class_name_returns_a_collection() {
+        // An HTMLCollection (compat round 4 2a), not an Array: no `.map`,
+        // but array-likes and iteration work.
         let mut rt = rt_with_html(r#"<p class="hit">a</p><p class="hit">b</p><p>skip</p>"#);
         assert_eq!(
-            rt.execute("document.getElementsByClassName('hit').map(e => e.textContent).join(',')")
-                .unwrap(),
-            "\"a,b\""
+            rt.execute(
+                "var c = document.getElementsByClassName('hit'); \
+                 [typeof c.map, c instanceof HTMLCollection, \
+                  Array.from(c).map(e => e.textContent).join(','), \
+                  Array.prototype.slice.call(c).length, [...c].length].join('|')"
+            )
+            .unwrap(),
+            "\"undefined|true|a,b|2|2\""
         );
     }
 

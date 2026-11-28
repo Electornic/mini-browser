@@ -80,7 +80,8 @@ fn run_child() -> String {
     let result = rt
         .execute(
             r#"
-            var refused = { append: 0, insert: 0, attach: 0, html: 0, cycle: 0 };
+            var refused = { append: 0, insert: 0, attach: 0, html: 0, cycle: 0,
+                            ext: 0, prepend: 0, adjEl: 0, adjHtml: 0, replace: 0, reinsert: 0, extCycle: 0 };
             // 1. appendChild chain.
             var n = document.getElementById('chain');
             for (var i = 0; i < 10000; i++) {
@@ -108,10 +109,55 @@ fn run_child() -> String {
             try { deep.parentElement.innerHTML = '<div>'.repeat(1000) + 'x'; } catch (e) { refused.html++; }
             // 5. A cycle: an ancestor into its own descendant.
             try { deep.parentElement.appendChild(document.getElementById('chain')); } catch (e) { refused.cycle++; }
+            // Compat round 4 2a: the ChildNode / ParentNode / insertAdjacent*
+            // entries go through the same checks.
+            // 6. append() chain and prepend() chain.
+            n = document.body;
+            for (var i = 0; i < 10000; i++) {
+                var c = document.createElement('div');
+                try { n.append(c); n = c; } catch (e) { refused.ext++; break; }
+            }
+            n = document.body;
+            for (var i = 0; i < 10000; i++) {
+                var c = document.createElement('div');
+                try { n.prepend(c, 't'); n = c; } catch (e) { refused.prepend++; break; }
+            }
+            // 7. insertAdjacentElement('afterbegin') chain.
+            n = document.body;
+            for (var i = 0; i < 10000; i++) {
+                var c = document.createElement('p');
+                try { n.insertAdjacentElement('afterbegin', c); n = c; } catch (e) { refused.adjEl++; break; }
+            }
+            // 8. insertAdjacentHTML at the deepest element of that chain.
+            try { n.insertAdjacentHTML('beforeend', '<div>'.repeat(1000) + 'x'); } catch (e) { refused.adjHtml++; }
+            try { n.insertAdjacentHTML('afterend', '<div>'.repeat(1000) + 'x'); } catch (e) { refused.adjHtml++; }
+            // 9. replaceWith a tall detached subtree at the deep end.
+            var tall = document.createElement('div'); cur = tall;
+            for (var i = 0; i < 300; i++) {
+                var d = document.createElement('div');
+                try { cur.appendChild(d); cur = d; } catch (e) { break; }
+            }
+            try { n.replaceWith(tall); } catch (e) { refused.replace++; }
+            // 10. A removed (alive, 2a-keep) subtree re-inserted deep down.
+            var mid = document.getElementById('ins').firstChild;
+            mid.remove();
+            try { n.appendChild(mid); } catch (e) { refused.reinsert++; }
+            // 11. append() of an ancestor into its own descendant.
+            try { n.append(document.body.firstChild); } catch (e) { refused.extCycle++; }
             JSON.stringify(refused);
             "#,
         )
         .expect("script runs");
+    // Each 2a shape is refused at the cap (and `replaceWith` keeps its node
+    // when the insert is refused — the next two shapes start from it).
+    for shape in [
+        "ext", "prepend", "adjEl", "adjHtml", "replace", "reinsert", "extCycle",
+    ] {
+        assert!(
+            result.contains(&format!("\\\"{shape}\\\":1")),
+            "{shape} not refused: {result}"
+        );
+    }
     let deepest = deepest(&dom.borrow());
     assert!(
         deepest <= MAX_DOM_DEPTH,

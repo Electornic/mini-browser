@@ -284,7 +284,7 @@ enwiki·kowiki 의 첫 스크립트가 `document.cookie.match(…)` 에서 죽�
 **범위 밖(5차 이후, [D7](#d7-4차에서-일부러-뺄-것-확정))**: 포커스된 링크·버튼의 Enter 활성화(1단계 계약 갱신에서 발견 — 힌트에서 Tab + Enter 를 뺌, 2026-11-29), ES 모듈, `<body>` taffy 고유, `:is` 메모, `:has()`, 생성 콘텐츠 그리기, CSS 중첩, `@import`·`@container`, longhand 테두리, R7, 이미지 타일 캐시, 둘째 쪽 녹화(D2 다), HTTP 쿠키(D8 c), hover 도구(D5 위험), 가로 스크롤, `position: sticky`(원문 68·9호스트 — 정적 배치로 읽혀도 클릭 좌표는 맞다), 스크롤 컨테이너 안 스크롤, `-webkit-line-clamp`, Shadow DOM(2c).
 
 **공통 규칙** (3차 [공통 규칙](compat-round3.md#범위와-순서)을 그대로 잇고, 달라지는 것만):
-- 실패하는 테스트 먼저. 픽스처는 손으로 쓴 작은 HTML/CSS/JS이고, **예외는 MIT 라이선스 jQuery 1.9.1·1.12.4 원본**이다(2a — 라이선스 머리말 유지, `tests/fixtures/vendor/`). 실사이트 원문은 git-ignored `compat-cache/` 에만 둔다. 이 문서에도 개수·속성 이름·짧은 셀렉터·API 이름만 쓴다.
+- 실패하는 테스트 먼저. 픽스처는 손으로 쓴 작은 HTML/CSS/JS이고, **예외는 MIT 라이선스 jQuery 1.9.1·3.7.1 원본**이다(2a — 라이선스 머리말 유지, `crates/mb-runtime/tests/fixtures/vendor/`. 1.12.4 는 디스크에 없어 동결 캐시의 공식 3.7.1 빌드로 바꿈 — SRI 해시 확인, 다운로드 없음, 부모 세션 확인 2026-11-29). 실사이트 원문은 git-ignored `compat-cache/` 에만 둔다. 이 문서에도 개수·속성 이름·짧은 셀렉터·API 이름만 쓴다.
 - 단계 하나 = 커밋 하나(필요하면 하위 커밋). `cargo test --workspace` green + `cargo clippy --workspace --all-targets` clean + `cargo fmt`. 테스트 수 변화는 커밋 본문에. 커밋은 부모 세션이 사용자 승인 뒤에 한다.
 - **끼워 넣는 부분**(3차의 2.1a·F1–F4·5m 같은 것): 시작 전에 이 문서에 **이름과 이유**를 먼저 적는다(진행 표 행 + 단계 절 메모). **한 단계에 끼워 넣는 부분이 2개를 넘으면** 3번째를 시작하기 전에 범위를 사용자와 다시 본다.
 - 결정성(AGENTS.md):
@@ -868,6 +868,44 @@ M (3.5~4일): 1a 1일, 1b 1.5~2일(1b-링크 0.5, 1b-z 0.5~1, 거절·`error.rs`
 - **표 밖 API 는 4차 전체 6개까지**. 넘으면 사용자 결정이다(이 문서에 이름·사이트·이유를 적고).
 - 겹마다 진행 표 아래 **양파 기록**([표](#2단계-양파-기록))에 한 줄을 적는다: 라벨·사이트·`js_first_error` 전 → 후·더한 API·`js_scripts_completed/total`·④ 판정 근거(수동 판정일 때만 — N2 "④ 판정 규칙").
 
+### 2단계 구현 메모 (2026-11-29)
+
+**"전" 라벨 = `r4-vis-1e`**(1단계 마지막 엔진. 1단계 계약 갱신 `0edf815` 는 힌트 글만 바꿔 probe 출력에 영향 없음). 2단계는 probe 를 바꾸지 않는다(부록 D). 겹마다 "후" 라벨 `r4-js-N`.
+
+**2a — 조회·조작(커밋 대기)**. 새 파일 `js/dom_api.rs`(Rust 훅 + JS 부트스트랩)·`js/traversal.rs`. `element.rs` 는 NUL 바이트 때문에 스크립트로만 고쳤다(`tree_error`·`stale_node` 를 `pub(super)` 로, `removeChild` 의 tombstone 제거). 부트스트랩은 쓰는 내장·훅을 처음에 붙잡는다(3차 K3/K4: `Reflect.apply`·`Proxy`·`WeakMap`·배열 메서드).
+- **라이브 컬렉션**: `HTMLCollection`·`NodeList` 는 Proxy 다 — `length`·색인·`item()`·`namedItem()`(HTMLCollection 은 이름 접근도)·이터레이터, NodeList 는 `forEach`·`keys/values/entries`. 캐시 키가 둘이다: 태그 이름 컬렉션은 새 `Document::tree_revision()`(트리 모양이 바뀔 때만 — 붙이기·떼기·tombstone), 클래스·이름 컬렉션은 `revision()`(속성 쓰기 포함). 그래서 `*` 컬렉션의 항목마다 속성을 쓰는 반복문이 항목마다 트리를 다시 걷지 않는다. `Element` 판은 자기 자신을 빼고 자손만, `document` 판은 최상위 노드부터. 태그 이름은 ASCII 대소문자 무시, `*` 지원. `document.getElementsByClassName` 도 정적 배열에서 라이브로 바뀌었다(기존 테스트 `…_returns_array` → `…_returns_a_collection` — HTMLCollection 에는 `.map` 이 없다, Chrome 과 같음).
+- **ChildNode/ParentNode**: `remove`·`before`·`after`·`replaceWith`(Element·CharacterData), `append`·`prepend`(Element·DocumentFragment). 문자열은 Text 노드가 된다. 넣기는 전부 기존 `appendChild`/`insertBefore` 훅(R3 깊이·고리 검사)을 지난다. `replaceWith` 는 **먼저 넣고 나서** 자기를 뗀다 — 넣기가 거절되면(깊이·고리) 제자리에 남는다(처음 구현은 먼저 떼서 거절 때 노드를 잃었다 — `dom_depth.rs` 새 모양이 잡음). 여러 노드 중간에서 거절되면 앞 노드는 이미 들어가 있다(Chrome 은 조각으로 한 번에 검사 — 근사).
+- **`insertAdjacentHTML/Element/Text`**: 위치는 대소문자 무시, 틀리면 `SyntaxError`, 부모 없는 요소의 `beforebegin`/`afterend` 는 HTML 판만 `NoModificationAllowedError`(Element/Text 판은 `null`·무시). HTML 은 새 훅 `__mb_parse_html_for` 가 문맥(자기 또는 부모)의 깊이에서 `parse_fragment_at` 으로 파싱한다(`innerHTML` 세터와 같은 평탄화·상한 거절). 넣은 `<script>` 는 돌지 않는다(문서 스크립트만 돈다 — 원래 그렇다).
+- **`createTreeWalker`·`createNodeIterator`·`NodeFilter`**: DOM §6 알고리즘 그대로, 매 걸음 지금 트리를 읽는다. `document` 도 루트가 될 수 있다(최상위 노드 위의 가상 부모). 필터는 함수나 `acceptNode` 객체, 재진입은 `InvalidStateError`. NodeIterator 의 "pre-removing steps"(참조 노드가 떼어질 때 옮기기)는 안 했다.
+- **이벤트**: `event.rs` 를 다시 썼다. 디스패치 루틴 `runPath` 하나가 엔진 입력(`__mb_dispatch_chain`), 수명 주기·history(`__mb_dispatch_global`), 페이지의 `target.dispatchEvent(event)` 를 모두 처리한다(대상 단계 → 버블, `eventPhase`·`currentTarget`·`stopPropagation`·`stopImmediatePropagation`·`cancelBubble`·`preventDefault`, 반환 `!defaultPrevented`, 디스패치 중 재디스패치·초기화 안 된 이벤트는 `InvalidStateError`). 리스너 예외는 `__mb_report_error` 로. `EventTarget.prototype` 의 세 메서드가 스텁이 아니라 진짜다 — 노드·`document`·`window` 가 아닌 대상(`new EventTarget()`, 페이지 하위 클래스, 2b 의 WebSocket 스텁)은 WeakMap 등록부를 쓴다. `MouseEvent`·`KeyboardEvent` 같은 이벤트 생성자가 체인 앵커(`function(){}` — `type` 도 없었다)에서 진짜 생성자가 됐다(Event 필드 + init 사전의 나머지 멤버). `document.createEvent`(`Event`/`Events`/`HTMLEvents`/`CustomEvent`/`UIEvents`/`MouseEvents`/… 대소문자 무시, 모르면 `NotSupportedError`) + `initEvent`·`initCustomEvent`·`initUIEvent`·`initMouseEvent`.
+- **동작 변화 — 이벤트 경로(부모 세션 확인 2026-11-29)**: 연결된 요소의 경로가 이제 `… → <html> → document → window` 다. **엔진 입력도**(클릭·키) — 그래서 페이지의 `document`/`window` 수준 `click`·`keydown` 리스너("바깥 클릭이면 닫기", 단축키)가 이제 불린다(Chrome 과 같음). 떼어 낸 노드의 경로는 자기 루트에서 끝난다. `DOMContentLoaded`(document)는 `window` 로 버블한다(`window.addEventListener('DOMContentLoaded', …)` 가 이제 불림). 비버블 이벤트(`focus`/`blur`)는 대상만.
+- **`document.currentScript`**: 새 `JsRuntime::execute_script(source, url, Some(script))` — 스크립트와 그것이 큐에 넣은 마이크로태스크 동안(HTML "clean up after running script") 그 `<script>` 요소, 타이머가 돌기 전에 `null`. 스크립트는 파싱 뒤에 돌므로 `getElementsByTagName('script')` 의 마지막 항목은 문서의 마지막 스크립트다(실행 중인 스크립트가 아님 — `currentScript` 를 흉내 내는 옛 코드는 다르게 동작).
+- **`getClientRects`**: 1프레임 늦은 rect 맵의 상자 하나 → 사각형 하나, 상자가 없으면(`display:none`, 아직 레이아웃 전) 빈 목록 + `item()`. 줄로 나뉜 인라인도 하나(근사).
+- **`document.implementation.createHTMLDocument(title)`**: 같은 아레나에 떼어 낸 `<html><head>[<title>]</head><body>` 를 만들고 문서 모양 객체(`Document.prototype` 상속, `nodeType` 9, `body/head/documentElement`, `create*`, `getElementById`·`querySelector(All)`·`getElementsBy*` 는 그 트리 범위)로 감싼다 — jQuery 가 쓰는 범위. 그 노드는 페이지로 옮길 수 있다. `hasFeature()` 는 참.
+- **jQuery 가 읽은 기존 객체의 빠진 멤버(표 밖으로 세지 않음 — 부모 세션 확인 2026-11-29)**: `document.nodeType`(9)·`nodeName`·`defaultView`, `Node.prototype.ownerDocument`(Sizzle 의 `setDocument` 는 `nodeType === 9` 인 문서만 받는다 — 없으면 3.7.1 이 `createElement` of undefined 로 죽음 = korea-kr 의 그 줄), JS 조각(`DocumentFragment`)의 `cloneNode`·`removeChild`·`insertBefore`·`hasChildNodes`·`lastChild`·`textContent`(1.9.1 지원 검사 `u.cloneNode(!0).cloneNode(!0).lastChild`).
+
+**2a-keep — 떼어 낸 노드를 살려 둠(끼워 넣기 1/2, 사용자 결정 2026-11-29 "권고대로" 가)**:
+- **이유**: 엔진은 `removeChild`·`textContent =`·`replaceChild`·`innerHTML =` 로 떼어 낸 노드를 **tombstone**(슬롯 비움) 했다. jQuery 1.9.1·3.7.1 의 `buildFragment` 는 임시 상자의 `childNodes` 를 모은 뒤 상자를 비우고(`textContent = ""`/`removeChild`) 모은 노드를 넣는다 → "operation on detached or removed node" 로 `$('<p class=x>…')`·`.append(html)`·`.after(html)` 가 전부 깨졌다. 버린 실험으로 확인: 떼어 놓기만 바꾸면 3.7.1 통과, 1.9.1 은 `attributes` 도 필요.
+- **결정(가)**: `removeChild`·`remove()`·`replaceChild`·`replaceWith`·`textContent =` 는 DOM 처럼 **떼어 놓고 살린다**(`Document::remove_child`/`replace_child`/`replace_with_text` + `removeChild` 훅). `innerHTML =` 은 지금처럼 옛 자식을 tombstone 한다(스크립트에 돌려주지 않는 경로).
+- **대가(트레이드오프)**: GC 가 없으므로 떼어 낸 서브트리는 **문서가 바뀔 때까지 아레나에 남는다**(이동·뒤로·새로고침마다 새 `Document`). `createElement` 로 만들고 붙이지 않은 노드도 이미 같은 방식으로 남는다 — 새 종류의 누수가 아니라 같은 종류가 늘어나는 것이다. React 처럼 언마운트를 `removeChild` 로 하는 앱은 세션 동안 아레나가 커진다(문서당 상한 없음 — 측정에서 문제가 보이면 그때 검토).
+- **확인한 것**: 다시 붙일 때 R3 검사를 그대로 지난다 — 고리(`bold.appendChild(그 조상)`)·깊이(떼어 낸 키 큰 서브트리를 깊은 곳에) 거절(`removed_nodes_can_be_reinserted_and_still_pass_the_tree_checks`, `dom_depth.rs` 의 `reinsert`). 떼어 낸 서브트리는 그려지지도·히트되지도·관찰되지도 않는다(스타일·레이아웃·에이전트 색인은 루트에서만 걷는다): `a_detached_subtree_is_not_painted_or_hit`(런타임 — 떼어 낸 버튼 자리 클릭은 리스너를 안 부르고 글자 명령도 없음, 다시 붙이면 둘 다 돌아옴), `detached_nodes_are_not_observed_until_put_back`(에이전트). 바꾼 기존 테스트 2개(mb-dom): `replace_with_text_drops…` → `…detaches…`, `replace_child_swaps_subtree_and_tombstones_old` → `…detaches_old`.
+
+**표 밖 API**:
+| # | API | 사이트·테스트 | 이유 |
+|---|---|---|---|
+| 1 | `Element.attributes`(최소 `NamedNodeMap` + `Attr`) | jQuery 1.9.1 초기화(`jquery_1_9_1_initialises_and_selects` — 지원 검사 `d.attributes[c].expando`). 코퍼스의 jQuery 1.9.1 사이트(microsoft 등)가 `getElementsByTagName` 다음에 여기서 죽는다 | 사용자 결정 2026-11-29(가). `length`·색인·이름 접근·`item`·`getNamedItem`·`removeNamedItem`·`setNamedItem`·이터레이터, `value` 는 쓰기가 속성으로 감. 순서는 아레나의 BTreeMap(정렬) — Chrome 은 넣은 순서. Attr 정체성 없음(읽을 때마다 새 객체) |
+
+**테스트(+22 → 1265)**: 새 `crates/mb-runtime/tests/js_api.rs` 19(문서 목록의 2a 9개 중 캡처 단계 빼고 8개 — `jquery_1_12_4_…` 는 `jquery_3_7_1_initialises_and_selects` 로 — + `element_get_elements_by_class_name_and_document_get_elements_by_name`·`child_node_and_parent_node_methods_place_nodes_like_the_dom`·`insert_adjacent_element_and_text_use_the_same_positions`·`node_iterator_walks_tree_order_and_back`·`create_event_needs_init_event_before_dispatch`·`engine_events_reach_document_and_window_listeners`·`get_client_rects_is_empty_without_a_box`·`create_html_document_builds_detached_nodes_the_page_can_adopt`·2a-keep 2·`element_attributes_lists_and_writes_through`), `dom_api.rs` 단위 2(컬렉션 걸음), 에이전트 1(`detached_nodes_are_not_observed_until_put_back`). `dom_depth.rs` 에 2a 모양 7개(`append`·`prepend` 사슬, `insertAdjacentElement` 사슬, 깊은 곳 `insertAdjacentHTML` 두 위치, `replaceWith` 키 큰 서브트리, 떼어 낸 서브트리 다시 넣기, `append` 고리) — 각각 거절됨을 단언. 픽스처 `crates/mb-runtime/tests/fixtures/vendor/jquery-1.9.1.min.js`·`jquery-3.7.1.min.js`(원본 그대로, 라이선스 머리말 포함, 해시는 같은 폴더 README).
+- **골든·대응 테스트(부록 E)**: `compat4` 골든의 콘솔 줄이 한 줄 뒤로 옮겼다(`getElementsByTagName` → `window.matchMedia`, 2b 몫). 요소 변화 없음 — 스크립트가 아직 리스너 앞에서 죽는다. 대응 테스트 `compat4_menu_opens_through_its_script_and_leads_to_docs` 는 matchMedia 에서 죽음을 단언하도록 바꿨다(2b 뒤 "메뉴가 스크립트로 열림" 으로 다시 씀). eval 은 여전히 0/3 이 정상.
+
+**2a 코퍼스 — `r4-js-1`(1겹, 오프라인·release, "전" `r4-vis-1e`)**:
+- 견고성: ok 12 + ok\* 9 · nav-fail 0 · panic 0 · timeout 0 · `[mb-budget]` 0 — 그대로.
+- ④(20곳, P4 자동): 첫 에러 missing-api **10 → 6**(yna `customElements` · velog `matchMedia` · d2 `URL` · google `structuredClone` · docsrs `matchMedia` · **microsoft `getComputedStyle` — 표 밖**), 어느 줄이든 **14 → 9**(+ daum `customElements` · korea-kr `getComputedStyle` · apple `matchMedia`). 목표 ≤3 · ≤6 은 2b·2c 뒤 판정.
+- ③ 스크립트 완주 **179/272 (65.8%) → 224/272 (82.4%)**. `uncaught_dedup` 83 → 52(참고).
+- ① 기대 컨트롤 누락 **8/20 그대로**(naver·daum·hani·kakaocorp·korea-kr·velog·google·enwiki).
+- ②(ours) 0.1004 (408/4,066) → **0.1012 (413/4,079)** · 0/76/94/243 — 늘어난 5 는 전부 korea-kr 의 **새** 요소(슬라이더가 이제 그려짐 — 새 요소 14 중 5 가 덮임/클립). **새로 닿지 않게 된 요소 0**.
+- 요소 diff: korea-kr −2 +14(Swiper 슬라이더·정책 링크 — jQuery 3.7.1 이 이제 돎), example +1 `Learn more`(`insertAdjacentHTML`). 나머지 18곳 요소 목록 같음.
+
 ### 설계 결정
 
 - **심은 페이지가 바꿀 수 있는 것을 호출 때 읽지 않는다**(3차 K3/K4): 새 JS 심은 필요한 내장을 부트스트랩 때 붙잡는다. 폴리필이 전역을 바꾸는 사이트(daum·hani·bbc)가 코퍼스에 있다.
@@ -877,7 +915,7 @@ M (3.5~4일): 1a 1일, 1b 1.5~2일(1b-링크 0.5, 1b-z 0.5~1, 거절·`error.rs`
 
 ### 테스트 (2단계)
 
-- 2a: `jquery_1_9_1_initialises_and_selects`·`jquery_1_12_4_initialises_and_selects`(MIT 원본 픽스처), `live_collection_loop_removing_first_item_terminates`(`getElementsByClassName` 포함), `get_elements_by_tag_name_is_ascii_case_insensitive_and_supports_star`, `insert_adjacent_html_respects_the_depth_cap_and_does_not_run_scripts`, `tree_walker_reject_skips_the_subtree_and_skip_only_the_node`, `dispatch_event_reaches_listeners`, `capture_listeners_run_before_target_and_bubble`, `current_script_is_set_while_a_script_runs`.
+- 2a: `jquery_1_9_1_initialises_and_selects`·`jquery_3_7_1_initialises_and_selects`(MIT 원본 픽스처 — 1.12.4 대신 3.7.1, 공통 규칙), `live_collection_loop_removing_first_item_terminates`(`getElementsByClassName` 포함), `get_elements_by_tag_name_is_ascii_case_insensitive_and_supports_star`, `insert_adjacent_html_respects_the_depth_cap_and_does_not_run_scripts`, `tree_walker_reject_skips_the_subtree_and_skip_only_the_node`, `dispatch_event_reaches_listeners`, `capture_listeners_run_before_target_and_bubble`, `current_script_is_set_while_a_script_runs`.
 - 2b: `match_media_uses_the_same_evaluator_as_the_cascade`, `match_media_change_fires_only_when_the_result_flips`, `document_cookie_follows_domain_path_and_order_rules`, `document_cookie_ignores_httponly_from_script`, `url_search_params_write_back_to_href`, `text_decoder_rejects_unknown_labels`, `structured_clone_survives_a_page_replacing_map`, `intersection_observer_reports_an_element_scrolled_into_view`, `websocket_stub_errors_then_closes`, `relative_fetch_resolves_against_the_document`.
 - 2c: `custom_element_defined_after_parse_is_upgraded_before_define_returns`, `upgrade_fires_attribute_changed_then_connected`, `create_element_runs_the_constructor_synchronously`, `custom_element_constructor_throwing_does_not_stop_the_page`.
 - `mb-runtime/tests/dom_depth.rs` 에 새 조작 API 모양, eval `compat4-menu`·대응 테스트 통과로 전환([부록 E](#부록-e--골든eval-단계별-기대표)).
@@ -1105,7 +1143,8 @@ M (3~4일).
 | 0 측정 정비 | ✅ 완료 — ② 목표 창 결정(2026-11-28) · F ✅(`e034ae2`, 각 3만·실패 0) | `4f46de3`(P) · `68498f3`(K5·P2b 세로) · `d263093`(S) · `6e62671`(보충 ①) · `e034ae2`(G) · (T·`r4-base` 커밋 대기) | 1201 | `r4-base`: ok 12 + ok\* 9 · nav-fail **0** · panic 0 · timeout 0 · blocked 2 · robots skip 2 · `[mb-budget]` 0 | **6/20** (naver·daum·hani·korea-kr·velog·google) | **0.1800 (796)** · 359/73/94/270 (첫 P2b 표 0.1836·812) | 83(96) / **179/272 (65.8%)** / 10 · 14 | 1,356(kowiki 제외 1,346) / 1,506 | `r4-p0` → `r4-k5`(빈 diff) → `r4-sup1`(확인) → **`r4-base`**. **목표 창 결정**: hidden 0 · intercepted ours ≤135 · offscreen_x ours ≤28 · clipped 목표 없음(절대 수) |
 | 1 에이전트 정합성 | 진행 중 — P ✅ · 1a ✅ · 1b ✅ · 1c·1c′ ✅(끼워 넣기 2/2 사용, 1단계 예산 소진) · 1d ✅(코드 변경 없음) · 1e ✅ · **계약 갱신 구현됨(커밋 대기, eval 은 사용자 터미널)** — Tab + Enter 힌트 뺌(결정 나), Enter 활성화는 5차 후보 | P·1a `91f8260` · 1b `4f3e8b4` · 1c·1c′ `0d475c4` · 1d `a6ed71c` · 1e `3067749` · 계약 커밋 대기 | 1236 → 1238(1d 고정 테스트 +2) → 1240(1e +2) → 1243(계약 힌트 +3) | 1a(`r4-vis-1a`): 그대로 · nav-fail 0 | 1a: **8/20**(+kakaocorp·enwiki — 스크립트가 여는 화면, 2단계·1b-z 에서 다시 봄) | "전" `r4-base` 0.1800 (796) · 359/73/94/270 → 1a **0.1078 (438/4,064)** · 0/73/94/271 → 1b **0.1004 (408/4,064)** · 0/73/94/241(z-order 0) | | | P: 확인 라벨 `r4-s1-check` = `r4-base`(빈 diff). `intercepted` 306 중 링크 287 — 1b 임계값 걸림 예상. 1a: 사라진 359 = `r4-base` `hidden` 그대로, 새로 닿지 않음 0, d2 이름 변화 1(정상). ① 8/20 추적: enwiki 는 1b-z 뒤 다시 봄("Main menu" 는 닿게 됐지만 `main page` 는 닫힌 드롭다운 — 2단계), kakaocorp 는 2단계. 1b(`r4-vis-1b` = `r4-vis-1b2`): 요소 diff 없음. **새로 닿지 않음 32 — 1단계에서 받아들임(사용자 2026-11-28)**: apple 12(현재가 아닌 갤러리 슬라이드, `pointer-events:none` — Chrome 도 못 누름, 현재 슬라이드는 스크립트 몫 → **2단계**) · 20 = 맞아진 페인트 순서가 드러낸 레이아웃/JS 갭(yna 8 넘친 그림·메뉴 겹침 · korea-kr 2 넘친 그림 · enwiki 2 1,204px 체크박스 · mdn 2 사이드바 겹침 · github 1 넓은 버튼 글자 → **3단계**; velog 5 스크립트가 치울 떠 있는 헤더 → **2단계**). **임계값 걸림**: 새 거절 274(6.74%) · mdn 81·apple 44·yna 29·microsoft 26, 처방 뒤 129(`sticky` 빼면 52) → **결정: 거절 유지 + 링크 URL 을 untrusted 로 알림**(3단계까지의 완화책). 1c(`r4-vis-1c`) = 1c′(`r4-vis-1c2`) = 1b2: 이제 거절되는 `offscreen_x` 94(링크 86 `navigate` URL · 버튼 8 Tab 힌트). **1c′ 결정(사용자 2026-11-29)**: 스스로 못 누르는 체크박스·라디오는 누를 수 있는 연결된 라벨을 누른다(관찰 계약 그대로) ([1단계 메모](#1단계-구현-메모-2026-11-28)) |
 | 1b-z′ 쌓임 맥락(**끼워 넣기 1/2**) | ✅(커밋 대기, 1b 와 함께) | | | | | | | | `z-index:auto` positioned 상자는 쌓임 맥락이 아님(CSS 2.1 부록 E) — 1b-z 가 드러낸 페인터 단순화, `r4-vis-1b` 첫 실행의 새로 닿지 않음 46 중 37 |
-| 2 작은 JS | 설계 | | | | | | | | 겹마다 `r4-js-1`… → 보충 ② → `r4-js-sup`(후) / `r4-base-sup`(③④·보조의 기준) |
+| 2 작은 JS | 진행 중 — **2a ✅(커밋 대기)** · 2a-cap · 2b · 2c · 보충 ② | 2a 커밋 대기 | 1243 → 1265(2a +22) | `r4-js-1`: ok 12 + ok\* 9 · nav-fail 0 · panic 0 · timeout 0 · `[mb-budget]` 0 | `r4-js-1`: 8/20(그대로) | `r4-js-1` **0.1012 (413/4,079)** · 0/76/94/243 — +5 는 korea-kr 새 요소, 새로 닿지 않음 0 | `r4-js-1`: 52 / **224/272 (82.4%)** ← 179/272 / **6 · 9** ← 10 · 14 | | 겹마다 `r4-js-1`… → 보충 ② → `r4-js-sup`(후) / `r4-base-sup`(③④·보조의 기준). 2a: [2단계 메모](#2단계-구현-메모-2026-11-29). 표 밖 1/6(`attributes`) |
+| 2a-keep 떼어 낸 노드 살림(**끼워 넣기 1/2**) | ✅(커밋 대기, 2a 와 함께) | | | | | | | | jQuery `buildFragment` 가 비운 상자의 노드를 다시 넣음 — tombstone 대신 떼어 놓기(`innerHTML =` 만 tombstone). 대가: 떼어 낸 서브트리는 문서가 바뀔 때까지 아레나에 남음(사용자 결정 2026-11-29) |
 | 3 레이아웃 | 설계 | | | | | | | | |
 | 4 셀렉터 | 설계 | | | | | | | | |
 | 5 CSS 값 | 설계 | | | | | | | | |
@@ -1116,9 +1155,19 @@ M (3~4일).
 
 | 라벨 | 사이트 | `js_first_error` 전 → 후 | 더한 API(이 사이트를 겨냥했나) | 스크립트 완주 전 → 후 | 겹(최대 3) | ④ 판정 근거(수동일 때만) | 멈춘 이유 |
 |---|---|---|---|---|---|---|---|
-| (2단계에서 채움) | | | | | | | |
+| `r4-js-1` | naver | `getElementsByTagName` → `Na` not a function(광고 SDK) | 2a `getElementsByTagName`(예) | 9/11 → 10/11 | 1 | | 첫 에러 page-bug — 멈춤(본문은 모듈, D3) |
+| `r4-js-1` | hani | `getElementsByTagName` → 없음 | 2a `getElementsByTagName`(예) | 13/14 → 14/14 | 1 | | 에러 없음 — 멈춤(`link:경제` 는 아직 누락 — Next 클라이언트 렌더, 보충 ② 뒤 다시 봄) |
+| `r4-js-1` | kakaocorp | `getElementsByTagName` → `replace` of undefined(카카오 SDK) | 2a `getElementsByTagName`·`createEvent`(예) | 4/10 → 7/10 | 1 | 뒤쪽 줄 "matchMedia not present…"(페이지가 던진 글 — 자동 규칙은 page-bug, 실제는 2b `matchMedia`) | 첫 에러 page-bug — 멈춤(2b 의 덤으로 바뀔 수 있음) |
+| `r4-js-1` | bbc | `getElementsByTagName` → "Load full version of piano SDK"(페이지가 던진 글) | 2a `getElementsByTagName`·`currentScript`(예) | 40/55 → 54/55 | 1 | | 첫 에러 page-bug — 멈춤. 뒤쪽 13줄 반복(`currentScript` 추정)도 사라짐 |
+| `r4-js-1` | microsoft | `getElementsByTagName`(jQuery 1.9.1) → `getComputedStyle` is not defined(타이머) | 2a `getElementsByTagName` + 표 밖 `attributes`(예) | 2/4 → 4/4 | 1 | | 계속 — 다음은 **표 밖 `getComputedStyle`**(부모 세션에 물음) |
+| `r4-js-1` | example | `insertAdjacentHTML` → `some` of undefined | 2a `insertAdjacentHTML`(예) | 0/1 → 0/1 | 1 | 자동 규칙 page-bug. 실제는 `navigator.languages` 부재(표 밖·우리 심이 돌려준 값 아님) | 첫 에러 page-bug — 멈춤. `Learn more` 링크는 이제 보임 |
+| `r4-js-1` | google | `structuredClone` 그대로(뒤쪽 줄 `getElementsByTagName` 사라짐) | 2a `getElementsByTagName`(예 — 뒤쪽 줄) | 8/13 → 10/13 | 1 | | 계속(2b `structuredClone`) |
+| `r4-js-1` | korea-kr | 쿠키 `length` of undefined 그대로(page-bug 모양) · 뒤쪽 jQuery 3.7.1 `createElement` 사라짐 · 새 뒤쪽 `getComputedStyle` | 2a `getElementsByTagName`·`document.implementation`(예) | 7/38 → 27/38 | 1 | | 계속(2b 쿠키 겨냥). `textbox:검색` 은 아직 누락 |
+| `r4-js-1` | yna | `customElements` 그대로(뒤쪽 `getElementsByTagName` 사라짐) | 2a `getElementsByTagName`(예 — 뒤쪽 줄) | 15/26 → 16/26 | 1 | | 계속(2b·2c) |
+| `r4-js-1` | daum | `href` of undefined 그대로 · 뒤쪽 `createTreeWalker` 사라짐 | 2a `createTreeWalker`(예 — 뒤쪽 줄) | 11/18 → 11/18 | 1 | | 계속(2b WebSocket·2c) |
+| `r4-js-1` | docsrs | `join` not a function → `matchMedia` | — (겨냥 안 함 — 덤, 겹 안 씀) | 4/7 → 5/7 | 0 | | 2b `matchMedia` 가 겨냥 |
 
-표 밖 API 누계: 0 / 6.
+표 밖 API 누계: **1 / 6** — ① `Element.attributes`(2a, jQuery 1.9.1 — [2단계 메모](#2단계-구현-메모-2026-11-29)).
 
 ---
 
