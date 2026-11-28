@@ -41,6 +41,7 @@ mod computed_style;
 mod console;
 mod cookie;
 mod crypto;
+mod custom_elements;
 mod dialogs;
 mod document;
 mod dom_api;
@@ -289,6 +290,10 @@ impl JsRuntime {
             }
             // OS randomness, independent of the seed (2b security decision).
             crypto::register_crypto(&ctx).expect("crypto should register");
+            // Last: wraps the tree / attribute methods every other module
+            // installed (custom element reactions, 2c).
+            custom_elements::register_custom_elements(&ctx, dom.clone())
+                .expect("customElements should register");
         });
 
         Self {

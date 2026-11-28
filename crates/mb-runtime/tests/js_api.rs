@@ -964,3 +964,141 @@ fn crypto_random_values_come_from_the_os_not_the_agent_seed() {
     let crypto_part = |s: &str| s.rsplit_once('|').unwrap().0.to_string();
     assert_ne!(crypto_part(&first), crypto_part(&second));
 }
+
+// ---- 2c: customElements -----------------------------------------------------
+
+#[test]
+fn custom_element_defined_after_parse_is_upgraded_before_define_returns() {
+    // yna / daum: the markup has the tags, a later script defines them and
+    // the element renders itself — in document order, before define returns.
+    let mut b = page(
+        "<html><body><site-header id=h1></site-header><main><site-header id=h2></site-header></main>\
+         <script>\
+           var order = [], before = document.getElementById('h1');\
+           class SiteHeader extends HTMLElement {\
+             constructor() { super(); order.push('ctor:' + this.id); }\
+             connectedCallback() { order.push('connected:' + this.id); this.innerHTML = '<a href=\"/\">Home</a>'; }\
+           }\
+           customElements.define('site-header', SiteHeader);\
+           order.push('define returned');\
+           var result = [order.join(' '), before instanceof SiteHeader, before === document.getElementById('h1'),\
+                         customElements.get('site-header') === SiteHeader,\
+                         customElements.getName(SiteHeader), document.querySelectorAll('site-header a').length,\
+                         typeof HTMLElement.prototype.attachShadow].join('|');\
+         </script></body></html>",
+    );
+    assert_eq!(
+        run(&mut b, "result"),
+        "\"ctor:h1 connected:h1 ctor:h2 connected:h2 define returned|true|true|true|site-header|2|undefined\""
+    );
+    assert!(painted_text(&mut b, 800, "Home"));
+}
+
+#[test]
+fn upgrade_fires_attribute_changed_then_connected() {
+    let mut b = page(
+        "<html><body><x-badge kind=new other=1></x-badge>\
+         <script>\
+           var log = [];\
+           class XBadge extends HTMLElement {\
+             static get observedAttributes() { return ['kind', 'size']; }\
+             attributeChangedCallback(n, o, v) { log.push('attr:' + n + ':' + o + '>' + v); }\
+             connectedCallback() { log.push('connected'); }\
+             disconnectedCallback() { log.push('disconnected'); }\
+           }\
+           customElements.define('x-badge', XBadge);\
+           var el = document.querySelector('x-badge');\
+           el.setAttribute('size', 'l'); el.setAttribute('other', '2'); el.removeAttribute('kind');\
+           el.toggleAttribute('size');\
+           el.remove();\
+           document.body.appendChild(el);\
+           var result = log.join(' ');\
+         </script></body></html>",
+    );
+    assert_eq!(
+        run(&mut b, "result"),
+        "\"attr:kind:null>new connected attr:size:null>l attr:kind:new>null attr:size:l>null disconnected connected\""
+    );
+}
+
+#[test]
+fn create_element_runs_the_constructor_synchronously() {
+    let mut b = page(
+        "<html><body><div id=host></div><script>\
+           var log = [];\
+           class XCard extends HTMLElement {\
+             constructor() { super(); this.ready = true; log.push('ctor'); }\
+             connectedCallback() { log.push('connected:' + this.isConnected); }\
+           }\
+           customElements.define('x-card', XCard);\
+           var a = document.createElement('X-CARD');\
+           log.push('created:' + a.ready + ':' + (a instanceof XCard) + ':' + a.tagName);\
+           var c = new XCard();\
+           document.getElementById('host').append(a, c);\
+           var whenLog = [];\
+           customElements.whenDefined('x-later').then(function (k) { whenLog.push(k.name); });\
+           customElements.define('x-later', class XLater extends HTMLElement {});\
+           log.push('loc:' + (document.location === window.location) + ':' + document.location.pathname);\
+           var errs = [];\
+           try { customElements.define('x-card', class extends HTMLElement {}); } catch (e) { errs.push(e.name); }\
+           try { customElements.define('nodash', class extends HTMLElement {}); } catch (e) { errs.push(e.name); }\
+           try { new HTMLElement(); } catch (e) { errs.push(e.name); }\
+         </script></body></html>",
+    );
+    assert_eq!(
+        run(
+            &mut b,
+            "[log.join(' '), whenLog.join(), errs.join()].join('|')"
+        ),
+        "\"ctor created:true:true:X-CARD ctor connected:true connected:true loc:true:/docs/page.html|XLater|NotSupportedError,SyntaxError,TypeError\""
+    );
+}
+
+#[test]
+fn custom_element_constructor_throwing_does_not_stop_the_page() {
+    let mut b = page(
+        "<html><body><x-broken></x-broken><x-fine></x-fine><script>\
+           customElements.define('x-broken', class extends HTMLElement {\
+             constructor() { super(); throw new Error('broken widget'); } });\
+           customElements.define('x-fine', class extends HTMLElement {\
+             connectedCallback() { this.textContent = 'FINE WIDGET'; } });\
+           var made = document.createElement('x-broken');\
+           var after = 'page continued:' + made.tagName;\
+         </script></body></html>",
+    );
+    assert_eq!(run(&mut b, "after"), "\"page continued:X-BROKEN\"");
+    let errors = console_errors(&b);
+    assert!(
+        errors.len() == 2 && errors.iter().all(|e| e.contains("broken widget")),
+        "{errors:?}"
+    );
+    assert!(painted_text(&mut b, 800, "FINE WIDGET"));
+}
+
+#[test]
+fn custom_elements_inserted_by_inner_html_upgrade_when_connected() {
+    // A component tree the app builds after defining: innerHTML into a
+    // connected container upgrades; into a detached one waits for
+    // insertion; `upgrade()` does it on demand.
+    let mut b = page(
+        "<html><body><div id=app></div><script>\
+           var log = [];\
+           customElements.define('x-item', class extends HTMLElement {\
+             constructor() { super(); log.push('ctor'); }\
+             connectedCallback() { log.push('in'); } disconnectedCallback() { log.push('out'); } });\
+           document.getElementById('app').innerHTML = '<x-item></x-item>';\
+           var box = document.createElement('div'); box.innerHTML = '<x-item></x-item>';\
+           log.push('|');\
+           document.body.appendChild(box);\
+           log.push('|');\
+           var loose = document.createElement('div'); loose.innerHTML = '<x-item></x-item>';\
+           customElements.upgrade(loose);\
+           log.push('|');\
+           document.getElementById('app').innerHTML = '';\
+         </script></body></html>",
+    );
+    assert_eq!(
+        run(&mut b, "log.join(' ')"),
+        "\"ctor in | ctor in | ctor | out\""
+    );
+}
