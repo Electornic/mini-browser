@@ -144,6 +144,12 @@ const FETCH_BOOT: &str = r#"
                 }
             }
             if (init.body != null) body = String(init.body);
+            // AbortSignal (compat round 4 2b): the request runs to completion
+            // inside this call, so only an already-aborted signal can stop
+            // it — rejected with the signal's reason, as in a browser.
+            if (init.signal != null && init.signal.aborted === true) {
+                return Promise.reject(init.signal.reason);
+            }
         }
         try {
             var t = globalThis.__mb_fetch_sync(String(url), method, headers_flat, body);

@@ -888,3 +888,79 @@ fn navigator_languages_matches_navigator_language() {
     );
     assert_eq!(run(&mut b, "result"), "\"en-US|en-US,en|true|hello\"");
 }
+
+// ---- 2b (layer 3): AbortController, crypto ---------------------------------
+
+#[test]
+fn abort_controller_cancels_listeners_fetches_and_times_out() {
+    // google's pattern: one controller tears down a component's listeners
+    // and requests; a timeout signal bounds a wait.
+    let mut b = page(
+        "<html><body><button id=b>b</button><script>\
+           var log = [], ctl = new AbortController(), btn = document.getElementById('b');\
+           btn.addEventListener('ping', function () { log.push('ping'); }, { signal: ctl.signal });\
+           ctl.signal.addEventListener('abort', function (e) { log.push('abort:' + ctl.signal.reason.name); });\
+           btn.dispatchEvent(new Event('ping'));\
+           ctl.abort(); ctl.abort();\
+           btn.dispatchEvent(new Event('ping'));\
+           btn.addEventListener('ping', function () { log.push('late'); }, { signal: ctl.signal });\
+           btn.dispatchEvent(new Event('ping'));\
+           fetch('data.json', { signal: ctl.signal }).then(function () { log.push('fetched'); },\
+             function (e) { log.push('fetch:' + e.name); });\
+           var thrown = ''; try { ctl.signal.throwIfAborted(); } catch (e) { thrown = e.name; }\
+           var pre = AbortSignal.abort('why');\
+           var t = AbortSignal.timeout(0);\
+           t.onabort = function () { log.push('timeout:' + t.reason.name); };\
+           var anyOf = AbortSignal.any([new AbortController().signal, pre]);\
+           var result = [ctl.signal.aborted, thrown, pre.reason, anyOf.aborted, anyOf.reason,\
+                         ctl.signal instanceof EventTarget].join(',');\
+         </script></body></html>",
+    );
+    frame(&mut b, 800, 600);
+    assert_eq!(
+        run(&mut b, "result + '|' + log.join(' ')"),
+        "\"true,AbortError,why,true,why,true|ping abort:AbortError fetch:AbortError timeout:TimeoutError\""
+    );
+}
+
+#[test]
+fn crypto_random_values_come_from_the_os_not_the_agent_seed() {
+    // Security decision (2b): PKCE verifiers, nonces and CSRF tokens a page
+    // makes with `crypto` must not be predictable from the agent's fixed
+    // seed — two runtimes with the same seed draw different bytes.
+    let html = "<html><body><script>\
+           var id = crypto.randomUUID();\
+           var bytes = Array.from(crypto.getRandomValues(new Uint8Array(32))).join('.');\
+           var errs = [];\
+           try { crypto.getRandomValues(new Uint8Array(65537)); } catch (e) { errs.push(e.name); }\
+           try { crypto.getRandomValues(new Float32Array(2)); } catch (e) { errs.push(e.name); }\
+           var big = crypto.getRandomValues(new Uint32Array(16384)).length;\
+           var shape = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(id);\
+           var mathBefore = Math.random();\
+         </script></body></html>";
+    let seeded = |seed: u32| -> (String, String) {
+        let mut b = page(html);
+        b.set_js_options(mb_runtime::js::JsOptions {
+            fixed_clock: None,
+            random_seed: Some(seed),
+        });
+        (
+            run(
+                &mut b,
+                "[shape, errs.join(), big, typeof crypto.subtle].join('|')",
+            ),
+            run(&mut b, "[id, bytes, mathBefore].join('|')"),
+        )
+    };
+    let (checks, first) = seeded(7);
+    assert_eq!(
+        checks,
+        "\"true|QuotaExceededError,TypeMismatchError|16384|undefined\""
+    );
+    let (_, second) = seeded(7);
+    // The seed still fixes Math.random (replay), but not crypto.
+    let math = |s: &str| s.trim_matches('"').rsplit('|').next().unwrap().to_string();
+    assert_eq!(math(&first), math(&second));
+    let crypto_part = |s: &str| s.rsplit_once('|').unwrap().0.to_string();
+    assert_ne!(crypto_part(&first), crypto_part(&second));
+}

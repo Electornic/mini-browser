@@ -87,10 +87,15 @@ const EVENT_BOOT: &str = r#"
     // too (and ignored — there is no default to block): pages detect
     // support with a getter on it.
     function flagsOf(options) {
-        if (typeof options === 'boolean') return { capture: options, once: false };
-        if (options === null || typeof options !== 'object') return { capture: false, once: false };
-        var flags = { capture: !!options.capture, once: !!options.once };
+        if (typeof options === 'boolean') return { capture: options, once: false, signal: null };
+        if (options === null || typeof options !== 'object') {
+            return { capture: false, once: false, signal: null };
+        }
+        var flags = { capture: !!options.capture, once: !!options.once, signal: null };
         void options.passive;
+        // `signal` (an AbortSignal): aborting it removes the listener.
+        var signal = options.signal;
+        if (signal !== null && typeof signal === 'object') flags.signal = signal;
         return flags;
     }
 
@@ -104,11 +109,18 @@ const EVENT_BOOT: &str = r#"
     function add(key, type, fn, options) {
         if (!isCallback(fn)) return;
         var flags = flagsOf(options);
+        if (flags.signal !== null && flags.signal.aborted === true) return;
         var byType = byTypeFor(key, true);
         var arr = byType[type];
         if (!arr) arr = byType[type] = [];
         if (findRecord(arr, fn, flags.capture) !== -1) return;
         apply(push, arr, [{ callback: fn, capture: flags.capture, once: flags.once, removed: false }]);
+        if (flags.signal !== null && typeof flags.signal.addEventListener === 'function') {
+            var capture = flags.capture;
+            flags.signal.addEventListener('abort', function () {
+                remove(key, type, fn, capture);
+            }, { once: true });
+        }
     }
 
     function remove(key, type, fn, options) {

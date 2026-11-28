@@ -511,6 +511,75 @@ const PLATFORM_BOOT: &str = r#"
         globalThis.IntersectionObserverEntry = IntersectionObserverEntry;
     }
 
+    // ---- AbortController / AbortSignal (off-table API 3/6 — google) ------
+    // An AbortSignal is an EventTarget (the real registry): `abort()` sets
+    // `aborted` and `reason` (default an AbortError) once and fires
+    // `abort`. `AbortSignal.abort(reason)` makes an aborted one,
+    // `AbortSignal.timeout(ms)` aborts with a TimeoutError on the engine
+    // timer queue, `AbortSignal.any(signals)` follows the first. `fetch`
+    // and `addEventListener` honour `signal`.
+    function AbortSignal() { throw new TypeErrorCtor('Illegal constructor'); }
+    AbortSignal.prototype = create(ETProto);
+    AbortSignal.prototype.constructor = AbortSignal;
+    var asProto = AbortSignal.prototype;
+    function newSignal() {
+        var sig = create(asProto);
+        hide(sig, '__aborted', false);
+        hide(sig, '__reason', undefined);
+        return sig;
+    }
+    function signalAbort(sig, reason) {
+        if (sig.__aborted) return;
+        sig.__aborted = true;
+        sig.__reason = reason === undefined
+            ? domError('AbortError', 'signal is aborted without reason')
+            : reason;
+        try { apply(dispatch, sig, [new EventCtor('abort')]); }
+        catch (err) { reportError('abort listener', err); }
+    }
+    defineProperty(asProto, 'aborted', { get: function () { return this.__aborted; }, enumerable: true });
+    defineProperty(asProto, 'reason', { get: function () { return this.__reason; }, enumerable: true });
+    asProto.throwIfAborted = function () { if (this.__aborted) throw this.__reason; };
+    onProperty(asProto, 'abort');
+    AbortSignal.abort = function (reason) {
+        var sig = newSignal();
+        sig.__aborted = true;
+        sig.__reason = reason === undefined ? domError('AbortError', 'signal is aborted without reason') : reason;
+        return sig;
+    };
+    AbortSignal.timeout = function (ms) {
+        var sig = newSignal();
+        setTimeoutFn(function () {
+            signalAbort(sig, domError('TimeoutError', 'signal timed out'));
+        }, +ms || 0);
+        return sig;
+    };
+    AbortSignal.any = function (signals) {
+        var sig = newSignal();
+        var list = [];
+        for (var s of signals) apply(push, list, [s]);
+        for (var i = 0; i < list.length; i++) {
+            if (list[i].aborted) { signalAbort(sig, list[i].reason); return sig; }
+        }
+        for (var j = 0; j < list.length; j++) {
+            (function (src) {
+                apply(addListener, src, ['abort', function () { signalAbort(sig, src.reason); }, { once: true }]);
+            })(list[j]);
+        }
+        return sig;
+    };
+    function AbortController() {
+        if (!(this instanceof AbortController)) {
+            throw new TypeErrorCtor("Failed to construct 'AbortController': use 'new'");
+        }
+        defineProperty(this, 'signal', { value: newSignal(), enumerable: true });
+    }
+    AbortController.prototype.abort = function (reason) { signalAbort(this.signal, reason); };
+    if (typeof globalThis.AbortController !== 'function') {
+        globalThis.AbortController = AbortController;
+        globalThis.AbortSignal = AbortSignal;
+    }
+
     // ---- WebSocket (stub) ------------------------------------------------
     // Constructs, never connects: on the next task `error`, then `close`
     // (code 1006, not clean), readyState CLOSED — what a page sees when the

@@ -40,6 +40,7 @@ pub struct ElementRect {
 mod computed_style;
 mod console;
 mod cookie;
+mod crypto;
 mod dialogs;
 mod document;
 mod dom_api;
@@ -286,6 +287,8 @@ impl JsRuntime {
                 ))
                 .expect("seeded Math.random should install");
             }
+            // OS randomness, independent of the seed (2b security decision).
+            crypto::register_crypto(&ctx).expect("crypto should register");
         });
 
         Self {
