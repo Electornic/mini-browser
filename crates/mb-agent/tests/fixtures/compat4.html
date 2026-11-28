@@ -16,14 +16,15 @@
      script (`.open`). In Chrome: not observed on load (hidden), shown
      after "Menu". Today `visibility` is read by nothing, so "Docs" and
      "Pricing" are observed and clickable before the menu ever opens.
-     Step 1a: the two links leave both observations (the script still
-     dies, so "Menu" opens nothing). Step 2 (2a getElementsByTagName +
+     Step 1a: the two links left both observations (the script still
+     died, so "Menu" opened nothing). Step 2 (2a getElementsByTagName +
      2b matchMedia): "Menu" opens it — the links are back after the click
      only.
   2. Script — died on its first line (`getElementsByTagName` was
-     missing): the console line in the load observation. Step 2a: it dies
-     one line later, at `matchMedia` (2b). After 2b: gone; it also adds
-     "Sign in" (`insertAdjacentHTML`, 2a) to the greeting.
+     missing): the console line in the load observation. Step 2a: it died
+     one line later, at `matchMedia`. Step 2b: runs to the end — no
+     console line, and "Sign in" (`insertAdjacentHTML`, 2a) is added to
+     the greeting.
   3. Draft panel (`inert`) — "Download draft" is observed today. In
      Chrome it can't be clicked or focused. Step 1a (N4): not observed.
   4. "Send feedback" (`opacity: 0`) — observed, and Chrome clicks it too.
@@ -45,9 +46,9 @@
      ours lands on it until step 1b (the probe's reach columns count it).
 
   eval/scenarios/compat4-menu.json drives item 1 ("open the menu, go to
-  Docs"). Today it can pass for the wrong reason (Docs is visible and
-  clickable without opening anything); after step 1 it should fail (the
-  script still dies); from step 2 it passes the Chrome way. mb-agent
+  Docs"). Step 0 could pass for the wrong reason (Docs was visible and
+  clickable without opening anything); after step 1 it failed (the
+  script still died); from step 2 (2b) it passes the Chrome way. mb-agent
   actions.rs `compat4_menu_opens_through_its_script_and_leads_to_docs` is
   the LLM-free counterpart.
 -->
@@ -88,8 +89,8 @@
   <div class="promo"><button id="subscribe">Subscribe</button><div class="promo-art"></div></div>
 </main>
 <script>
-  // The menu script: both APIs are missing until step 2, so today it
-  // stops on the first line and "Menu" never gets its listener.
+  // The menu script: both APIs were missing until step 2 (2a, 2b); it
+  // used to stop on the first line and "Menu" never got its listener.
   var lists = document.getElementsByTagName("ul");
   var wide = window.matchMedia("(min-width: 600px)").matches;
   var menu = lists[0];

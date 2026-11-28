@@ -208,6 +208,8 @@ impl AgentBrowser {
             "",
         );
         state.agent_policy = AgentPolicy::new(config.approve, config.allow_origins.clone());
+        // Scripts of the first page already see the agent's page area.
+        state.set_viewport(config.viewport_width, config.viewport_height);
         let clock = (config.clock == ClockMode::Virtual).then(|| FixedClock::from_millis(0));
         state.set_js_options(JsOptions {
             fixed_clock: clock.clone(),
@@ -334,6 +336,8 @@ impl AgentBrowser {
     pub fn set_viewport(&mut self, width: usize, height: usize) {
         self.config.viewport_width = width.max(1);
         self.config.viewport_height = height.max(1);
+        self.state
+            .set_viewport(self.config.viewport_width, self.config.viewport_height);
     }
 
     /// A frame driven by the person at the window. Never tagged as agent

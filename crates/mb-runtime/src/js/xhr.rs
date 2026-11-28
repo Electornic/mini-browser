@@ -18,6 +18,9 @@
 //     property-style handlers (`xhr.onload = ...`) and
 //     `addEventListener` registrations.
 
+use std::cell::RefCell;
+use std::rc::Rc;
+
 use rquickjs::{Ctx, Exception, Result, convert::List, prelude::Func};
 
 use crate::net;
@@ -26,7 +29,7 @@ use crate::net;
 // the JS-side bootstrap destructures.
 type XhrSendTuple = List<(bool, u16, String, String, String, Vec<String>)>;
 
-pub(super) fn register_xhr(ctx: &Ctx<'_>) -> Result<()> {
+pub(super) fn register_xhr(ctx: &Ctx<'_>, location_url: Rc<RefCell<String>>) -> Result<()> {
     ctx.globals().set(
         "__mb_xhr_send_sync",
         Func::from(
@@ -36,6 +39,8 @@ pub(super) fn register_xhr(ctx: &Ctx<'_>) -> Result<()> {
                   headers_flat: Vec<String>,
                   body: String|
                   -> Result<XhrSendTuple> {
+                // Relative to the document (compat round 4 2b — K7).
+                let url = super::util::resolve_against_document(&location_url.borrow(), &url);
                 let parsed_url = net::Url::parse(&url).map_err(|err| {
                     Exception::throw_type(
                         &ctx,

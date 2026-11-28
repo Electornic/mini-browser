@@ -201,6 +201,13 @@ pub struct BrowserState {
     policy_events: Vec<policy::PolicyEvent>,
     // Applied to every JsRuntime this state builds (each install).
     js_options: js::JsOptions,
+    // `document.cookie` for the whole session (compat round 4 D8 b): one
+    // jar handed to every page's runtime, never mixed with HTTP cookies.
+    cookies: js::SharedCookieJar,
+    // The page area (width, page height in CSS px) scripts see through
+    // `matchMedia` / `screen`: set by the embedder before a page's scripts
+    // run (`set_viewport`), then tracked from every frame.
+    script_viewport: (f32, f32),
     // Ask mode: the agent navigation waiting for a person's answer.
     held_navigation: Option<HeldNavigation>,
     // Bumped on every `install_document`. NodeIds restart from zero in
@@ -330,7 +337,15 @@ impl BrowserState {
         let parsed_stylesheets = vec![css::parse(&stylesheet).unwrap_or_default()];
         // The runtime shares the document handle so JS-side mutations land
         // in the same arena BrowserState reads for layout.
-        let js = js::JsRuntime::new(parsed_document.clone());
+        let cookies = js::SharedCookieJar::default();
+        let mut js = js::JsRuntime::with_session(
+            parsed_document.clone(),
+            &js::JsOptions::default(),
+            cookies.clone(),
+        );
+        let script_viewport = DEFAULT_SCRIPT_VIEWPORT;
+        js.set_viewport(script_viewport.0, script_viewport.1);
+        js.set_page_css(&stylesheet);
         // Bind the URL the script-bound globals (`location.href` etc.)
         // observe. Pages with no resolved URL yet (the about:blank
         // bootstrap and most tests) leave the buffer empty — every
@@ -376,6 +391,8 @@ impl BrowserState {
             input_from_agent: false,
             policy_events: Vec::new(),
             js_options: js::JsOptions::default(),
+            cookies,
+            script_viewport,
             document_generation: 0,
             held_navigation: None,
         };
@@ -418,7 +435,14 @@ impl BrowserState {
         // route through here, so the same reset rule applies on history moves.
         // The new runtime takes a clone of the same Rc so JS mutations during
         // run_scripts land in the document we're about to render.
-        self.js = js::JsRuntime::with_options(self.parsed_document.clone(), &self.js_options);
+        self.js = js::JsRuntime::with_session(
+            self.parsed_document.clone(),
+            &self.js_options,
+            self.cookies.clone(),
+        );
+        self.js
+            .set_viewport(self.script_viewport.0, self.script_viewport.1);
+        self.js.set_page_css(&self.stylesheet);
         // Mirror the live current_url into the new runtime so the
         // `location` global reflects the page the script is running
         // against. Callers that swap `current_url` must do so *before*
@@ -533,6 +557,12 @@ impl BrowserState {
         // Running both before the borrow on `parsed_document` below means
         // any DOM mutations the handlers perform feed into this very
         // frame's style/layout — no one-frame lag like :hover has.
+        // The page area `@media` evaluates against this frame — scripts'
+        // `matchMedia` sees the same one, and a flip fires `change` here
+        // (the rendering step), before rAF.
+        let page_height = (viewport_height as f32 - CHROME_HEIGHT).max(0.0);
+        self.script_viewport = (viewport_width as f32, page_height);
+        self.js.set_viewport(viewport_width as f32, page_height);
         self.js.drain_pending_jobs();
         self.js.run_animation_frame_callbacks();
         self.sync_url_from_js();
@@ -623,6 +653,8 @@ impl BrowserState {
         }
 
         self.clamp_scroll(viewport_height, document_view.document_height);
+        // IntersectionObserver: after this frame's layout and scroll.
+        self.js.update_intersection_observers(self.scroll_offset);
         // The next frame's style pass picks up `hovered_dom_path` — a
         // deliberate one-frame lag that keeps style and layout strictly
         // forward, no double-pass per frame required.
@@ -693,6 +725,14 @@ impl BrowserState {
         if path.is_some() {
             self.set_focus_path(path, FocusCause::Keyboard);
         }
+    }
+
+    /// The page area scripts see before the first frame (`matchMedia`,
+    /// `screen`): the embedder's viewport width and page height (window
+    /// minus chrome), CSS px. Every frame then tracks the real one.
+    pub fn set_viewport(&mut self, width: usize, page_height: usize) {
+        self.script_viewport = (width as f32, page_height as f32);
+        self.js.set_viewport(width as f32, page_height as f32);
     }
 
     /// Switch JS determinism knobs (fixed clock, seeded `Math.random`).
@@ -1143,6 +1183,7 @@ impl BrowserState {
                 let mut rects = HashMap::new();
                 collect_layout_rects(&shared.layout_root, self.scroll_offset, &mut rects);
                 self.js.set_layout_rects(rects);
+                self.js.set_layout_scroll(self.scroll_offset);
                 self.cached_view = Some(CachedView {
                     revision,
                     viewport_width,
@@ -1358,7 +1399,7 @@ fn media_bitset(sheets: &[css::Stylesheet], media: &css::media::MediaContext) ->
     css::media::media_bitset(sheets.iter().map(|sheet| sheet.media.as_slice()), media)
 }
 
-fn collect_inline_style_css(document: &dom::Document) -> String {
+pub(crate) fn collect_inline_style_css(document: &dom::Document) -> String {
     let mut buf = String::new();
     for &root in document.roots() {
         collect_style_text(document, root, &mut buf);
@@ -1492,6 +1533,10 @@ fn is_classic_script_type(type_attr: Option<&str>) -> bool {
             | "text/x-javascript"
     )
 }
+
+/// The page area scripts see until the embedder says otherwise — the
+/// agent's default (`MediaContext::DESKTOP`, 1280 × 800).
+const DEFAULT_SCRIPT_VIEWPORT: (f32, f32) = (1280.0, 800.0);
 
 pub fn page_step(viewport_height: usize) -> f32 {
     (viewport_height as f32 - CHROME_HEIGHT - 24.0).max(24.0)

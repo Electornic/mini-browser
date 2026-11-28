@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use mb_runtime::chrome::CHROME_HEIGHT;
 use mb_runtime::dom::NodeId;
 use mb_runtime::state::BrowserState;
-use mb_runtime::{input, render};
+use mb_runtime::{input, net, render};
 
 const JQUERY_1_9_1: &str = include_str!("fixtures/vendor/jquery-1.9.1.min.js");
 const JQUERY_3_7_1: &str = include_str!("fixtures/vendor/jquery-3.7.1.min.js");
@@ -26,10 +26,12 @@ fn page_with_scripts(html: &str, scripts: &[(&str, &str)]) -> BrowserState {
         HashMap::new(),
         Vec::new(),
         externals,
-        None,
+        Some(net::Url::parse(PAGE_URL).unwrap()),
         "",
     )
 }
+
+const PAGE_URL: &str = "https://www.example.test/docs/page.html";
 
 fn page(html: &str) -> BrowserState {
     page_with_scripts(html, &[])
@@ -605,4 +607,284 @@ fn jquery_3_7_1_initialises_and_selects() {
     assert_eq!(console_errors(&b), Vec::<String>::new());
     assert_eq!(run(&mut b, "result"), "\"3.7.1,3,one,1,2,three\"");
     assert_eq!(run(&mut b, "ready"), "true");
+}
+
+// ---- 2b: platform objects ------------------------------------------------
+
+fn frame(b: &mut BrowserState, width: usize, page_height: usize) {
+    let _ = b.display_list(
+        width,
+        page_height + CHROME_HEIGHT as usize,
+        &Default::default(),
+    );
+}
+
+fn painted_text(b: &mut BrowserState, width: usize, needle: &str) -> bool {
+    b.display_list(width, 600 + CHROME_HEIGHT as usize, &Default::default())
+        .iter()
+        .any(|c| matches!(c, render::DisplayCommand::Text(t) if t.text.contains(needle)))
+}
+
+#[test]
+fn match_media_uses_the_same_evaluator_as_the_cascade() {
+    // The script's answer and the cascade's `@media` block agree on the
+    // same page area — before the first frame too (the embedder's viewport).
+    let html = "<html><head><style>.wide-only{display:none} @media (min-width: 900px) and (orientation: landscape) { .wide-only{display:block} }</style></head>\
+         <body><p class=wide-only>WIDE LAYOUT</p>\
+         <script>var q = matchMedia('(min-width: 900px) and (orientation: landscape)');\
+           var atLoad = q.matches; var media = q.media; var bad = matchMedia('min-width: 900px').media;</script></body></html>";
+    let mut b = page(html);
+    b.set_viewport(800, 600);
+    b.install_document(html.into(), String::new(), HashMap::new());
+    assert_eq!(
+        run(&mut b, "[atLoad, media, bad].join('|')"),
+        "\"false|(min-width: 900px) and (orientation: landscape)|not all\""
+    );
+    assert!(!painted_text(&mut b, 800, "WIDE LAYOUT"));
+    assert!(painted_text(&mut b, 1000, "WIDE LAYOUT"));
+    assert_eq!(run(&mut b, "q.matches"), "true");
+}
+
+#[test]
+fn match_media_change_fires_only_when_the_result_flips() {
+    let mut b = page(
+        "<html><body><script>\
+           var log = [], q = matchMedia('(min-width: 900px)');\
+           q.addEventListener('change', function (e) { log.push('ev:' + e.matches + ':' + e.media); });\
+           q.addListener(function (e) { log.push('legacy:' + e.matches); });\
+           q.onchange = function (e) { log.push('on:' + (e instanceof MediaQueryListEvent)); };\
+           var unwatched = matchMedia('(min-width: 900px)');\
+         </script></body></html>",
+    );
+    // Scripts ran at the default 1280-wide page area (true); the embedder's
+    // 800 flips it once — one call per listener (three kinds).
+    b.set_viewport(800, 600);
+    frame(&mut b, 800, 600);
+    assert_eq!(run(&mut b, "log.length"), "3");
+    run(&mut b, "log = []");
+    frame(&mut b, 1000, 600);
+    frame(&mut b, 1100, 600);
+    frame(&mut b, 1100, 500);
+    assert_eq!(
+        run(&mut b, "log.join(' ')"),
+        "\"ev:true:(min-width: 900px) legacy:true on:true\""
+    );
+    frame(&mut b, 700, 600);
+    assert_eq!(run(&mut b, "log.length"), "6");
+}
+
+#[test]
+fn document_cookie_lives_for_the_session_and_reads_like_a_browser() {
+    // enwiki / kowiki's first script does `document.cookie.match(…)`; the
+    // jar outlives the document (D8 b) but never reaches HTTP.
+    let html = "<html><body><script>\
+           var before = document.cookie;\
+           document.cookie = 'skin=vector; path=/';\
+           document.cookie = 'seen=1';\
+           document.cookie = 'tok=x; HttpOnly';\
+           var m = document.cookie.match(/(?:^|; )skin=([^;]*)/);\
+         </script></body></html>";
+    let mut b = page(html);
+    assert_eq!(
+        run(&mut b, "[before, m && m[1], document.cookie].join('|')"),
+        "\"|vector|seen=1; skin=vector\""
+    );
+    b.install_document(
+        "<html><body><script>var again = document.cookie;</script></body></html>".into(),
+        String::new(),
+        HashMap::new(),
+    );
+    assert_eq!(run(&mut b, "again"), "\"seen=1; skin=vector\"");
+}
+
+#[test]
+fn url_search_params_write_back_to_href() {
+    let mut b = page(
+        "<html><body><script>\
+           var u = new URL('list?page=2&q=a+b#top', location.href);\
+           var p = u.searchParams;\
+           var read = [u.href, u.origin, u.pathname, p.get('q'), p.get('page')].join(' ');\
+           p.set('page', '3'); p.append('tag', 'x y&z'); p.delete('q');\
+           var written = u.href;\
+           u.search = '?only=1';\
+           var back = [p.get('only'), p.has('page'), String(new URLSearchParams({a: '1', b: '2'})),\
+                       [...new URLSearchParams([['k', 'v']]).keys()].join()].join(' ');\
+           var errors = []; try { new URL('no scheme'); } catch (e) { errors.push(e.name); }\
+           var result = [read, written, back, errors.join(), URL.canParse('https://x.test/')].join(' | ');\
+         </script></body></html>",
+    );
+    assert_eq!(
+        run(&mut b, "result"),
+        "\"https://www.example.test/docs/list?page=2&q=a+b#top https://www.example.test /docs/list a b 2 | \
+         https://www.example.test/docs/list?page=3&tag=x+y%26z#top | 1 false a=1&b=2 k | TypeError | true\""
+    );
+}
+
+#[test]
+fn text_decoder_rejects_unknown_labels() {
+    let mut b = page(
+        "<html><body><script>\
+           var bytes = new TextEncoder().encode('한글 ✓ 😀');\
+           var round = new TextDecoder('UTF8').decode(bytes);\
+           var bom = new TextDecoder().decode(new Uint8Array([0xEF, 0xBB, 0xBF, 0x41]));\
+           var bad = new TextDecoder().decode(new Uint8Array([0x41, 0xC3, 0x28, 0xFF]));\
+           var errs = [];\
+           try { new TextDecoder('no-such-encoding'); } catch (e) { errs.push(e.name); }\
+           try { new TextDecoder('utf-8', { fatal: true }).decode(new Uint8Array([0xFF])); } catch (e) { errs.push(e.name); }\
+           var result = [bytes.length, round, bom, bad, errs.join()].join('|');\
+         </script></body></html>",
+    );
+    assert_eq!(
+        run(&mut b, "result"),
+        "\"15|한글 ✓ 😀|A|A\u{fffd}(\u{fffd}|RangeError,TypeError\""
+    );
+}
+
+#[test]
+fn structured_clone_survives_a_page_replacing_map() {
+    let mut b = page(
+        "<html><body><script>\
+           var RealMap = Map; window.Map = function () { throw new Error('page Map'); };\
+           var src = { d: new Date(5), m: new RealMap([['k', [1, 2]]]), s: new Set(['x']),\
+                       re: /a+/gi, buf: new Uint8Array([1, 2, 3]), err: new TypeError('boom') };\
+           src.self = src;\
+           var c = structuredClone(src);\
+           var errs = [];\
+           try { structuredClone({ f: function () {} }); } catch (e) { errs.push(e.name); }\
+           try { structuredClone(document.body); } catch (e) { errs.push(e.name); }\
+           var result = [c !== src, c.self === c, c.d.getTime(), c.m instanceof RealMap, c.m.get('k')[1],\
+                         c.s.has('x'), c.re.flags, c.buf[2], c.buf.buffer !== src.buf.buffer,\
+                         c.err instanceof TypeError, c.err.message, errs.join()].join(',');\
+         </script></body></html>",
+    );
+    assert_eq!(
+        run(&mut b, "result"),
+        "\"true,true,5,true,2,true,gi,3,true,true,boom,DataCloneError,DataCloneError\""
+    );
+}
+
+#[test]
+fn screen_is_the_page_area() {
+    let mut b = page("<html><body><script>var s0 = screen.width;</script></body></html>");
+    b.set_viewport(800, 600);
+    assert_eq!(
+        run(
+            &mut b,
+            "[s0, screen.width, screen.height, screen.availWidth, screen.colorDepth, screen.orientation.type].join()"
+        ),
+        "\"1280,800,600,800,24,landscape-primary\""
+    );
+}
+
+#[test]
+fn intersection_observer_reports_an_element_scrolled_into_view() {
+    // The lazy-loading pattern (yna): fill an item once it comes into view.
+    let mut b = page(
+        "<html><head><style>body{margin:0} .spacer{height:2000px} #lazy{height:100px}</style></head>\
+         <body><div class=spacer></div><div id=lazy>placeholder</div>\
+         <script>\
+           var seen = [];\
+           var io = new IntersectionObserver(function (entries) {\
+             entries.forEach(function (e) {\
+               seen.push(e.isIntersecting + ':' + e.intersectionRatio);\
+               if (e.isIntersecting) { e.target.textContent = 'LOADED ITEM'; io.unobserve(e.target); }\
+             });\
+           }, { threshold: [0, 0.5] });\
+           io.observe(document.getElementById('lazy'));\
+         </script></body></html>",
+    );
+    b.set_viewport(800, 600);
+    frame(&mut b, 800, 600);
+    frame(&mut b, 800, 600);
+    assert_eq!(run(&mut b, "seen.join(' ')"), "\"false:0\"");
+    b.scroll_offset = 1500.0;
+    frame(&mut b, 800, 600);
+    frame(&mut b, 800, 600);
+    assert_eq!(run(&mut b, "seen.join(' ')"), "\"false:0 true:1\"");
+    assert_eq!(
+        run(&mut b, "document.getElementById('lazy').textContent"),
+        "\"LOADED ITEM\""
+    );
+}
+
+#[test]
+fn websocket_stub_errors_then_closes() {
+    // daum keeps `this.ws` and calls its EventTarget methods; the stub
+    // never connects: error, then close 1006, on the engine timer queue.
+    let mut b = page(
+        "<html><body><script>\
+           var log = [];\
+           var ws = new WebSocket('wss://push.example.test/socket');\
+           log.push('state:' + ws.readyState);\
+           function onErr() { log.push('error'); }\
+           ws.addEventListener('error', onErr);\
+           ws.onclose = function (e) { log.push('close:' + e.code + ':' + e.wasClean + ':' + ws.readyState); };\
+           var errs = []; try { ws.send('x'); } catch (e) { errs.push(e.name); }\
+           try { new WebSocket('ftp://x.test/'); } catch (e) { errs.push(e.name); }\
+         </script></body></html>",
+    );
+    frame(&mut b, 800, 600);
+    run(&mut b, "ws.removeEventListener('error', onErr)");
+    assert_eq!(
+        run(
+            &mut b,
+            "[log.join(' '), errs.join(), ws instanceof EventTarget, WebSocket.CLOSED].join('|')"
+        ),
+        "\"state:0 error close:1006:false:3|InvalidStateError,SyntaxError|true|3\""
+    );
+}
+
+#[test]
+fn get_computed_style_lets_a_page_branch_on_the_cascade() {
+    // A page that decides what to do from computed values: the menu toggle
+    // labels itself from `display`, a layout switch reads an `@media`-driven
+    // value, and a read right after a class change sees the change (forced
+    // recalc, as in Chrome).
+    let html = "<html><head><style>\
+           .menu { display: none; color: #ff0000; padding-left: 10px; }\
+           .menu.open { display: flex; }\
+           @media (min-width: 900px) { .layout { float: left; } }\
+         </style></head><body>\
+         <button id=t>?</button><div class=menu id=m style='opacity: 0.5'>items</div>\
+         <div class=layout id=l>x</div><span id=s>s</span>\
+         <script>\
+           var m = document.getElementById('m'), cs = getComputedStyle(m);\
+           document.getElementById('t').textContent = cs.display === 'none' ? 'Open menu' : 'Close menu';\
+           var before = cs.display;\
+           m.classList.add('open');\
+           var after = cs.display;\
+           var floated = getComputedStyle(document.getElementById('l')).cssFloat;\
+           var result = [before, after, cs.getPropertyValue('color'), cs.opacity, cs.paddingLeft,\
+             getComputedStyle(document.getElementById('s')).display, cs.position, floated,\
+             getComputedStyle(document.createElement('div')).display === '',\
+             getComputedStyle(m, '::before').display === '', cs.length > 10, typeof cs.item(0)].join('|');\
+           var errs = []; try { cs.setProperty('color', 'blue'); } catch (e) { errs.push(e.name); }\
+         </script></body></html>";
+    let mut b = page(html);
+    b.set_viewport(800, 600);
+    b.install_document(html.into(), String::new(), HashMap::new());
+    assert_eq!(
+        run(&mut b, "result + '|' + errs.join()"),
+        "\"none|flex|rgb(255, 0, 0)|0.5|10px|inline|static|none|true|true|true|string|NoModificationAllowedError\""
+    );
+    assert!(painted_text(&mut b, 800, "Open menu"));
+    // The box size is the used one, from the last layout.
+    run(&mut b, "m.style.width = '200px'");
+    frame(&mut b, 800, 600);
+    frame(&mut b, 800, 600);
+    assert_eq!(run(&mut b, "getComputedStyle(m).width"), "\"200px\"");
+}
+
+#[test]
+fn navigator_languages_matches_navigator_language() {
+    // example.com picks its text with `navigator.languages.some(…)`.
+    let mut b = page(
+        "<html><body><p lang=en>hello</p><p lang=ko>안녕</p><script>\
+           var P = [...document.querySelectorAll('p')], p;\
+           navigator.languages.some(function (l) { return p = P.find(function (x) { return x.lang == l.split('-')[0]; }); });\
+           var langs = navigator.languages; langs.push && (function () { try { langs.push('x'); } catch (e) {} })();\
+           var result = [navigator.language, navigator.languages.join(), Object.isFrozen(navigator.languages), p.textContent].join('|');\
+         </script></body></html>",
+    );
+    assert_eq!(run(&mut b, "result"), "\"en-US|en-US,en|true|hello\"");
 }

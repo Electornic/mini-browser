@@ -163,6 +163,7 @@ fn route(
         ("GET", "/labels") => ("200 OK", String::new(), LABELS_PAGE.into()),
         ("GET", "/dropdown") => ("200 OK", String::new(), DROPDOWN_PAGE.into()),
         ("GET", "/detached") => ("200 OK", String::new(), DETACHED_PAGE.into()),
+        ("GET", "/app/fetcher") => ("200 OK", String::new(), FETCHER_PAGE.into()),
         // A real site over a real network: the document (plus its
         // subresources) takes longer than settle's frame budget lasts.
         ("GET", "/slow") => {
@@ -185,6 +186,25 @@ fn route(
         }
     }
 }
+
+/// Relative request URLs (compat round 4 2b, round 3 K7): `fetch('…')` and
+/// `xhr.open('GET', '…')` resolve against the document, not fail.
+const FETCHER_PAGE: &str = r#"<html><head><title>Fetcher</title></head><body>
+<p id="f">fetch waiting</p><p id="x">xhr waiting</p>
+<script>
+  fetch('../welcome').then(function (r) { return r.text(); }).then(function (t) {
+    document.getElementById('f').textContent = t.indexOf('Account created') >= 0 ? 'fetch got welcome' : 'fetch got ' + t.length;
+  }, function (e) { document.getElementById('f').textContent = 'fetch failed ' + e; });
+  var xhr = new XMLHttpRequest();
+  xhr.onreadystatechange = function () {
+    if (xhr.readyState === 4) {
+      document.getElementById('x').textContent = xhr.status + ' ' + (xhr.responseText.indexOf('Account created') >= 0 ? 'xhr got welcome' : 'xhr wrong');
+    }
+  };
+  xhr.open('GET', '/welcome');
+  xhr.send();
+</script>
+</body></html>"#;
 
 /// Removed nodes stay alive (compat round 4 2a-keep): the script holds a
 /// removed button and a list it cleared with `textContent = ''`; "Restore"
@@ -756,6 +776,23 @@ fn closed_dropdown_links_are_not_observed_until_the_toggle_opens_them() {
 }
 
 #[test]
+fn relative_fetch_resolves_against_the_document() {
+    let server = Server::start();
+    let mut b = browser(ApproveMode::Deny);
+    let page = b.navigate(&server.url("/app/fetcher")).unwrap();
+    assert!(
+        page.text.iter().any(|t| t == "fetch got welcome"),
+        "{}",
+        page.to_text()
+    );
+    assert!(
+        page.text.iter().any(|t| t == "200 xhr got welcome"),
+        "{}",
+        page.to_text()
+    );
+}
+
+#[test]
 fn detached_nodes_are_not_observed_until_put_back() {
     let server = Server::start();
     let mut b = browser(ApproveMode::Deny);
@@ -782,35 +819,28 @@ fn detached_nodes_are_not_observed_until_put_back() {
 fn compat4_menu_opens_through_its_script_and_leads_to_docs() {
     // eval/scenarios/compat4-menu.json, deterministically (docs/compat-
     // round4.md appendix E). The menu is closed by `visibility: hidden` and
-    // opened by a script needing getElementsByTagName + matchMedia.
+    // opened by a script needing getElementsByTagName (2a) + matchMedia (2b).
     //
-    // Step 1 (1a) — `visibility` now hides the closed menu, but the script
-    // died on its first line, so "Menu" opened nothing. Step 2a adds
-    // getElementsByTagName: the script now dies one line later, at
-    // matchMedia (2b) — still before the listener, so "Docs" is observed
-    // neither on load nor after the click. After 2b it is the Chrome path
-    // (Menu → Docs appears → navigate): rewrite then.
+    // Step 2 — the Chrome path: the script runs to the end (no console
+    // error, "Sign in" inserted by insertAdjacentHTML), "Docs" is hidden on
+    // load, the "Menu" click opens it through the script's listener, and
+    // clicking "Docs" navigates. The eval should pass 3/3 from here.
     let server = Server::start();
     let mut b = browser(ApproveMode::Deny);
     let page = b.navigate(&server.url("/demo/compat4.html")).unwrap();
     assert!(
-        page.console
-            .iter()
-            .any(|m| m.text.contains("near \"window.matchMedia\"")),
-        "the menu script dies at matchMedia until 2b: {:?}",
+        page.console.is_empty(),
+        "the menu script runs: {:?}",
         page.console
     );
+    find(&page, Role::Link, "Sign in");
     let has_docs = |o: &Observation| o.elements.iter().any(|e| e.name == "Docs");
     assert!(!has_docs(&page), "closed menu: {}", page.to_text());
     let menu = find(&page, Role::Button, "Menu");
     let after_menu = b.click(menu).unwrap();
-    assert!(
-        after_menu.to_text().contains("+0 / -0 elements"),
-        "the dead script opened nothing: {}",
-        after_menu.to_text()
-    );
-    assert!(!has_docs(&after_menu), "{}", after_menu.to_text());
-    assert_eq!(path_of(&after_menu), "/demo/compat4.html");
+    let docs = find(&after_menu, Role::Link, "Docs");
+    let docs_page = b.click(docs).unwrap();
+    assert_eq!(path_of(&docs_page), "/demo/compat4-docs.html");
 }
 
 fn names(observation: &Observation) -> Vec<String> {

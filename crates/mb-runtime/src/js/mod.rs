@@ -37,7 +37,9 @@ pub struct ElementRect {
     pub client_height: f32,
 }
 
+mod computed_style;
 mod console;
+mod cookie;
 mod dialogs;
 mod document;
 mod dom_api;
@@ -46,13 +48,17 @@ mod element;
 pub mod error_location;
 mod event;
 mod fetch;
+mod platform;
 mod storage;
 mod survey;
 mod timers;
 mod traversal;
+mod url_api;
 mod util;
 mod window;
 mod xhr;
+
+pub use cookie::{CookieJar, SharedCookieJar};
 
 pub use console::ConsoleMessage;
 pub use dialogs::DialogRecord;
@@ -133,6 +139,14 @@ pub struct JsRuntime {
     // The document `<script>` running at top level right now
     // (`document.currentScript`); the host sets it around each run.
     current_script: Rc<Cell<Option<u32>>>,
+    // The page area `matchMedia` / `screen` / IntersectionObserver see
+    // (compat round 4 2b); the host pushes it before scripts run and on
+    // every frame.
+    viewport: platform::SharedViewport,
+    // The scroll offset the layout rects were folded against.
+    layout_scroll: Rc<Cell<f32>>,
+    // `getComputedStyle`'s on-demand style pass (sheets + cache).
+    computed: computed_style::SharedComputedStyles,
 }
 
 /// A page script that threw at top level, located (docs/compat-round3.md 0.5).
@@ -167,15 +181,25 @@ impl std::fmt::Display for ScriptError {
 
 impl JsRuntime {
     pub fn new(dom: Rc<RefCell<Document>>) -> Self {
-        Self::build(dom, ClockSource::System, None)
+        Self::build(dom, ClockSource::System, None, SharedCookieJar::default())
     }
 
     pub fn with_options(dom: Rc<RefCell<Document>>, options: &JsOptions) -> Self {
+        Self::with_session(dom, options, SharedCookieJar::default())
+    }
+
+    /// [`Self::with_options`] sharing the session's `document.cookie` jar
+    /// (D8 b: it outlives each document's runtime).
+    pub fn with_session(
+        dom: Rc<RefCell<Document>>,
+        options: &JsOptions,
+        cookies: SharedCookieJar,
+    ) -> Self {
         let clock = match &options.fixed_clock {
             Some(clock) => clock.source(),
             None => ClockSource::System,
         };
-        Self::build(dom, clock, options.random_seed)
+        Self::build(dom, clock, options.random_seed, cookies)
     }
 
     /// Build a runtime against a synthetic `FixedClock`. Drives every
@@ -186,10 +210,15 @@ impl JsRuntime {
     /// clock; the fixed clock is for tests and headless diagnostic
     /// runs that need deterministic time.
     pub fn new_with_fixed_clock(dom: Rc<RefCell<Document>>, clock: FixedClock) -> Self {
-        Self::build(dom, clock.source(), None)
+        Self::build(dom, clock.source(), None, SharedCookieJar::default())
     }
 
-    fn build(dom: Rc<RefCell<Document>>, clock: ClockSource, random_seed: Option<u32>) -> Self {
+    fn build(
+        dom: Rc<RefCell<Document>>,
+        clock: ClockSource,
+        random_seed: Option<u32>,
+        cookies: SharedCookieJar,
+    ) -> Self {
         let runtime = Runtime::new().expect("rquickjs Runtime should construct");
         let context = Context::full(&runtime).expect("rquickjs Context should construct");
         let location_url: Rc<RefCell<String>> = Rc::new(RefCell::new(String::new()));
@@ -200,6 +229,10 @@ impl JsRuntime {
         let dialog_buffer: dialogs::DialogBuffer = Rc::new(RefCell::new(Vec::new()));
         let sources: console::ScriptSources = Rc::new(RefCell::new(HashMap::new()));
         let current_script: Rc<Cell<Option<u32>>> = Rc::new(Cell::new(None));
+        let viewport: platform::SharedViewport =
+            Rc::new(Cell::new(crate::css::media::MediaContext::default()));
+        let layout_scroll: Rc<Cell<f32>> = Rc::new(Cell::new(0.0));
+        let computed = computed_style::SharedComputedStyles::default();
 
         context.with(|ctx| {
             ctx.eval::<(), _>(DISPLAY_HELPER)
@@ -222,13 +255,26 @@ impl JsRuntime {
             dom_api::register_dom_api(&ctx, dom.clone(), current_script.clone())
                 .expect("dom api should register");
             traversal::register_traversal(&ctx).expect("traversal should register");
+            cookie::register_cookie(&ctx, cookies, location_url.clone(), clock.clone())
+                .expect("cookie should register");
             storage::register_storage(&ctx).expect("storage should register");
             timers::register_timers(&ctx, clock.clone(), pending_jobs.clone())
                 .expect("timers should register");
-            fetch::register_fetch(&ctx).expect("fetch should register");
-            xhr::register_xhr(&ctx).expect("xhr should register");
+            fetch::register_fetch(&ctx, location_url.clone()).expect("fetch should register");
+            xhr::register_xhr(&ctx, location_url.clone()).expect("xhr should register");
             dialogs::register_dialogs(&ctx, dialog_buffer.clone())
                 .expect("dialogs should register");
+            url_api::register_url(&ctx).expect("url should register");
+            platform::register_platform(&ctx, viewport.clone(), layout_scroll.clone())
+                .expect("platform objects should register");
+            computed_style::register_computed_style(
+                &ctx,
+                dom.clone(),
+                computed.clone(),
+                viewport.clone(),
+                layout_rects.clone(),
+            )
+            .expect("getComputedStyle should register");
             if let Some(seed) = random_seed {
                 // mulberry32: tiny, decent, and fully determined by `seed`.
                 ctx.eval::<(), _>(format!(
@@ -254,7 +300,47 @@ impl JsRuntime {
             dialogs: dialog_buffer,
             sources,
             current_script,
+            viewport,
+            layout_scroll,
+            computed,
         }
+    }
+
+    /// The page's linked CSS text, for `getComputedStyle`'s style pass
+    /// (the live `<style>` text it reads from the document itself).
+    pub fn set_page_css(&self, css_text: &str) {
+        self.computed
+            .borrow_mut()
+            .set_page_css(css_text.to_string());
+    }
+
+    /// The page area (CSS px, the same width and page height `@media`
+    /// evaluates against) for `matchMedia`, `screen` and
+    /// IntersectionObserver. A change re-checks the watched media query
+    /// lists and fires `change` on those whose result flipped.
+    pub fn set_viewport(&mut self, width: f32, height: f32) {
+        let next = crate::css::media::MediaContext::new(width, height);
+        if self.viewport.get() == next {
+            return;
+        }
+        self.viewport.set(next);
+        self.call_hook("__mb_media_flush", ());
+        self.drain_pending_jobs();
+    }
+
+    /// After a frame's layout and scroll: deliver IntersectionObserver
+    /// entries whose state changed (`scroll` = the page scroll now).
+    pub fn update_intersection_observers(&mut self, scroll: f32) {
+        self.call_hook("__mb_io_update", (scroll as f64,));
+        self.drain_pending_jobs();
+    }
+
+    fn call_hook<A: for<'js> rquickjs::function::IntoArgs<'js>>(&self, name: &str, args: A) {
+        self.context.with(|ctx| {
+            if let Ok(hook) = ctx.globals().get::<_, Function<'_>>(name) {
+                let _ = hook.call::<_, ()>(args);
+            }
+        });
     }
 
     /// Current engine-clock time (ms). Fixed clock or wall clock.
@@ -403,6 +489,12 @@ impl JsRuntime {
     /// updates observe the last-pushed geometry (the one-frame lag).
     pub fn set_layout_rects(&self, rects: HashMap<NodeId, ElementRect>) {
         *self.layout_rects.borrow_mut() = rects;
+    }
+
+    /// The page scroll the last [`Self::set_layout_rects`] map was folded
+    /// against (IntersectionObserver moves the rects by later scrolls).
+    pub fn set_layout_scroll(&self, scroll: f32) {
+        self.layout_scroll.set(scroll);
     }
 
     /// Returns a clone of the shared DOM handle. Mainly useful in tests

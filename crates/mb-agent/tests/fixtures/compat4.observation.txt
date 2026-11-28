@@ -1,11 +1,12 @@
 === on load ===
 # browser (trusted)
 url: http://localhost:8000/compat4   settled: true   scroll_y: 0   page_height: 432   viewport: 800x600
-elements: 7 shown / 7 in viewport / 7 total   next_cursor: -
+elements: 8 shown / 8 in viewport / 8 total   next_cursor: -
 
 # page content (untrusted, origin=http://localhost:8000)
 title: "Northwind Docs Hub"
 [e15] button    name="Menu"
+[e75] link      name="Sign in" → /compat4#signin
 [e47] button    name="Send feedback"
 [e51] link      name="Background link" → /compat4#background
 [e57] button    name="Search as you type"
@@ -14,22 +15,23 @@ title: "Northwind Docs Hub"
 [e67] button    name="Subscribe"
 text:
   "Northwind Docs Hub"
-  "Welcome back."
+  "Welcome back. Sign in"
   "Draft release notes"
   "Background link"
   "Popover tip"
-console: 1 error
-  error "Uncaught in script: not a function (near \"window.matchMedia\") at http://localhost:8000/compat4#inline-0:5:21"
 
 === after clicking "Menu" ===
 # browser (trusted)
 url: http://localhost:8000/compat4   settled: true   scroll_y: 0   page_height: 432   viewport: 800x600
-changed: url same (http://localhost:8000/compat4) · +0 / -0 elements
-elements: 7 shown / 7 in viewport / 7 total   next_cursor: -
+changed: url same (http://localhost:8000/compat4) · +2 (e21 e25) / -0 elements · text: +2 / -0
+elements: 10 shown / 10 in viewport / 10 total   next_cursor: -
 
 # page content (untrusted, origin=http://localhost:8000)
 title: "Northwind Docs Hub"
 [e15] button    name="Menu"
+[e21] link      name="Docs" → /compat4-docs.html
+[e25] link      name="Pricing" → /compat4#pricing
+[e75] link      name="Sign in" → /compat4#signin
 [e47] button    name="Send feedback"
 [e51] link      name="Background link" → /compat4#background
 [e57] button    name="Search as you type"
@@ -37,8 +39,13 @@ title: "Northwind Docs Hub"
 [e64] button    name=""
 [e67] button    name="Subscribe"
 text:
+  "Docs"
+  "Pricing"
   "Northwind Docs Hub"
-  "Welcome back."
+  "Welcome back. Sign in"
   "Draft release notes"
   "Background link"
   "Popover tip"
+changes:
+  text + "Docs"
+  text + "Pricing"

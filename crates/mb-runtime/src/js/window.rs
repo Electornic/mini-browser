@@ -80,6 +80,19 @@ fn register_navigator(ctx: &Ctx<'_>) -> Result<()> {
     let nav = Object::new(ctx.clone())?;
     nav.set("userAgent", "MiniBrowser/0.1")?;
     ctx.globals().set("navigator", nav)?;
+    // `navigator.language` / `languages` (compat round 4 2b — example.com's
+    // script picks its text with `navigator.languages.some(…)`): a missing
+    // member of an existing object, not an off-table API. Fixed and frozen,
+    // so every run reads the same thing.
+    ctx.eval::<(), _>(
+        r#"(function () {
+            var langs = Object.freeze(['en-US', 'en']);
+            Object.defineProperty(navigator, 'language', { value: 'en-US', enumerable: true });
+            Object.defineProperty(navigator, 'languages', {
+                get: function () { return langs; }, enumerable: true,
+            });
+        })();"#,
+    )?;
     Ok(())
 }
 
