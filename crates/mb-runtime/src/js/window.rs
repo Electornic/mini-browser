@@ -221,6 +221,15 @@ fn register_history(ctx: &Ctx<'_>, location_url: Rc<RefCell<String>>) -> Result<
         "__mb_loc_set",
         Func::from(move |next: String| -> String {
             let current = buf.borrow().clone();
+            // Fail closed without an http(s) base: before `set_location_url`
+            // the buffer is "" (and about:blank / data: have no origin to
+            // compare), so a target that names an origin — absolute or
+            // scheme-relative — would otherwise set any site's URL: the
+            // trusted `url:` line and the session-wide `document.cookie`
+            // jar both key on it.
+            if !is_http_url(&current) && names_an_origin(&next) {
+                return String::new();
+            }
             let resolved = resolve_location(&current, &next);
             // Same-document history entries can't change the origin (the
             // spec throws SecurityError). Beyond correctness this guards
@@ -419,6 +428,17 @@ fn resolve_location(current: &str, next: &str) -> String {
 }
 
 // Compares the `scheme://authority` prefixes, case-insensitively.
+fn is_http_url(href: &str) -> bool {
+    url::Url::parse(href).is_ok_and(|u| matches!(u.scheme(), "http" | "https"))
+}
+
+/// `next` carries its own scheme or authority (`https://…`, `//host/…`,
+/// `javascript:…`), i.e. it doesn't need a base to say where it points.
+fn names_an_origin(next: &str) -> bool {
+    let next = next.trim();
+    next.starts_with("//") || next.contains("://") || url::Url::parse(next).is_ok()
+}
+
 fn same_origin(a: &str, b: &str) -> bool {
     match (origin_of(a), origin_of(b)) {
         (Some(x), Some(y)) => x.eq_ignore_ascii_case(y),
@@ -434,5 +454,44 @@ fn origin_of(href: &str) -> Option<&str> {
     match href[after_scheme..].find('/') {
         Some(i) => Some(&href[..after_scheme + i]),
         None => Some(href),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use crate::dom::Document;
+    use crate::js::JsRuntime;
+
+    #[test]
+    fn push_state_without_a_bound_location_cannot_claim_an_origin() {
+        // A script that runs before `set_location_url` (buffer "") must not
+        // be able to set another site's URL — and with it the trusted
+        // `url:` line and that site's cookies.
+        let mut rt = JsRuntime::new(Rc::new(RefCell::new(Document::new())));
+        for target in [
+            "https://bank.example/",
+            "//bank.example/x",
+            "HTTPS://bank.example",
+        ] {
+            let got = rt
+                .execute(&format!(
+                    "try {{ history.pushState({{}}, '', '{target}'); 'no throw' }} catch (e) {{ e.name }}"
+                ))
+                .unwrap();
+            assert_eq!(got, "\"SecurityError\"", "{target}");
+        }
+        assert_eq!(rt.location_href(), "");
+        rt.execute("document.cookie = 'k=v'").unwrap();
+        assert_eq!(rt.execute("document.cookie").unwrap(), "\"\"");
+        // about:blank is not a base either.
+        rt.set_location_url("about:blank");
+        let got = rt
+            .execute("try { history.replaceState(null, '', 'https://bank.example/'); 1 } catch (e) { e.name }")
+            .unwrap();
+        assert_eq!(got, "\"SecurityError\"");
+        assert_eq!(rt.location_href(), "about:blank");
     }
 }

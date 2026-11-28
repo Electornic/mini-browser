@@ -64,6 +64,10 @@ struct DocumentSite {
     secure: bool,
 }
 
+fn is_http_url(document_url: &str) -> bool {
+    url::Url::parse(document_url).is_ok_and(|u| matches!(u.scheme(), "http" | "https"))
+}
+
 fn site_of(document_url: &str) -> Option<DocumentSite> {
     let url = url::Url::parse(document_url).ok()?;
     if !matches!(url.scheme(), "http" | "https") {
@@ -140,6 +144,21 @@ impl CookieJar {
             None => (site.host.clone(), true),
         };
         let path = parsed.path.unwrap_or_else(|| default_path(&site.path));
+        // 6265bis §5.6 "leave secure cookies alone": a non-secure document
+        // may not set a cookie that would overwrite or shadow a `Secure`
+        // one — same name, domains domain-matching either way, and the new
+        // path a prefix of (path-matching) the existing one's.
+        if !site.secure
+            && self.cookies.iter().any(|c| {
+                c.secure
+                    && c.name == parsed.name
+                    && (domain_string_matches(&c.domain, &domain)
+                        || domain_string_matches(&domain, &c.domain))
+                    && path_matches(&path, &c.path)
+            })
+        {
+            return;
+        }
         let same = |c: &Cookie| c.name == parsed.name && c.domain == domain && c.path == path;
         let old = self.cookies.iter().position(same);
         let created = match old {
@@ -184,6 +203,15 @@ fn domain_matches(cookie: &Cookie, host: &str) -> bool {
     host == cookie.domain
         || (host.ends_with(&cookie.domain)
             && host[..host.len() - cookie.domain.len()].ends_with('.'))
+}
+
+/// RFC 6265 §5.1.3 domain-match of two domain strings: equal, or `string`
+/// ends with "." + `domain`.
+fn domain_string_matches(string: &str, domain: &str) -> bool {
+    string == domain
+        || (string.len() > domain.len()
+            && string.ends_with(domain)
+            && string[..string.len() - domain.len()].ends_with('.'))
 }
 
 /// RFC 6265 §5.1.4 path-match.
@@ -372,10 +400,17 @@ pub(super) fn register_cookie(
 ) -> Result<()> {
     let globals = ctx.globals();
     let (jar_g, url_g, clock_g) = (jar.clone(), location_url.clone(), clock.clone());
+    // Only an http(s) document URL reaches the jar: an unbound buffer
+    // ("" before `set_location_url`), about:blank, data: and the like read
+    // "" and write nothing (the jar's `site_of` says the same — this keeps
+    // it explicit at the one place scripts come in).
     globals.set(
         "__mb_cookie_get",
         Func::from(move || -> String {
             let url = url_g.borrow().clone();
+            if !is_http_url(&url) {
+                return String::new();
+            }
             jar_g.borrow_mut().read(&url, clock_g.now_ms() as i64)
         }),
     )?;
@@ -383,6 +418,9 @@ pub(super) fn register_cookie(
         "__mb_cookie_set",
         Func::from(move |line: String| {
             let url = location_url.borrow().clone();
+            if !is_http_url(&url) {
+                return;
+            }
             jar.borrow_mut().write(&url, &line, clock.now_ms() as i64);
         }),
     )?;
@@ -458,6 +496,25 @@ mod tests {
         jar.write("about:blank", "x=1", 2_000);
         assert_eq!(jar.read("about:blank", 2_000), "");
         assert_eq!(jar.read(PAGE, 2_000), "s=2; ok=3");
+    }
+
+    #[test]
+    fn a_non_secure_page_cannot_overwrite_or_shadow_a_secure_cookie() {
+        // 6265bis §5.6 "leave secure cookies alone".
+        let mut jar = CookieJar::default();
+        let https = "https://www.example.test/docs/page.html";
+        let http = "http://www.example.test/docs/page.html";
+        jar.write(https, "a=1; Secure; path=/", 0);
+        jar.write(http, "a=2; path=/", 0); // same key: overwrite refused
+        jar.write(http, "a=3; path=/docs", 0); // under the Secure path: shadow refused
+        jar.write(http, "a=4; max-age=0; path=/", 0); // delete refused
+        jar.write(http, "b=5", 0); // another name is fine
+        assert_eq!(jar.read(https, 1), "b=5; a=1");
+        // A secure page may still replace it.
+        jar.write(https, "a=6; Secure; path=/", 0);
+        assert_eq!(jar.read(https, 1), "b=5; a=6");
+        // An unbound or opaque document never reaches the jar.
+        assert!(!is_http_url("") && !is_http_url("about:blank") && is_http_url(http));
     }
 
     #[test]
