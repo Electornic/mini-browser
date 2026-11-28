@@ -52,9 +52,11 @@ const EVENT_BOOT: &str = r#"
     delete globalThis.__mb_node_connected;
     var EventProto = globalThis.Event.prototype;
 
-    // { key: { type: [fn, ...] } } for numeric node ids and the two
-    // strings; other targets in `objects`. Identity-based dedup: the same
-    // `(target, type, callback)` registered twice counts once (WHATWG).
+    // { key: { type: [record, ...] } } for numeric node ids and the two
+    // strings; other targets in `objects`. A record is one listener:
+    // `{ callback, capture, once, removed }` (DOM "event listener"). The
+    // same `(type, callback, capture)` registered twice counts once, and
+    // removeEventListener matches on all three (compat round 4 2a-cap).
     var registry = create(null);
     var objects = new WeakMapCtor();
 
@@ -76,22 +78,51 @@ const EVENT_BOOT: &str = r#"
         return byNode;
     }
 
-    function add(key, type, fn) {
-        if (typeof fn !== 'function') return;
+    // A function, or an object with `handleEvent` (looked up at dispatch).
+    function isCallback(fn) {
+        return typeof fn === 'function' || (typeof fn === 'object' && fn !== null);
+    }
+
+    // `options`: a boolean (capture) or a dictionary. `passive` is read
+    // too (and ignored — there is no default to block): pages detect
+    // support with a getter on it.
+    function flagsOf(options) {
+        if (typeof options === 'boolean') return { capture: options, once: false };
+        if (options === null || typeof options !== 'object') return { capture: false, once: false };
+        var flags = { capture: !!options.capture, once: !!options.once };
+        void options.passive;
+        return flags;
+    }
+
+    function findRecord(arr, fn, capture) {
+        for (var i = 0; i < arr.length; i++) {
+            if (arr[i].callback === fn && arr[i].capture === capture) return i;
+        }
+        return -1;
+    }
+
+    function add(key, type, fn, options) {
+        if (!isCallback(fn)) return;
+        var flags = flagsOf(options);
         var byType = byTypeFor(key, true);
         var arr = byType[type];
         if (!arr) arr = byType[type] = [];
-        if (apply(indexOf, arr, [fn]) === -1) apply(push, arr, [fn]);
+        if (findRecord(arr, fn, flags.capture) !== -1) return;
+        apply(push, arr, [{ callback: fn, capture: flags.capture, once: flags.once, removed: false }]);
     }
 
-    function remove(key, type, fn) {
-        if (typeof fn !== 'function') return;
+    function remove(key, type, fn, options) {
+        if (!isCallback(fn)) return;
         var byType = byTypeFor(key, false);
         if (!byType) return;
         var arr = byType[type];
         if (!arr) return;
-        var idx = apply(indexOf, arr, [fn]);
-        if (idx >= 0) apply(splice, arr, [idx, 1]);
+        var idx = findRecord(arr, fn, flagsOf(options).capture);
+        if (idx >= 0) {
+            // A snapshot being dispatched skips it from now on.
+            arr[idx].removed = true;
+            apply(splice, arr, [idx, 1]);
+        }
     }
 
     globalThis.__mb_listener_add = add;
@@ -151,9 +182,12 @@ const EVENT_BOOT: &str = r#"
         return event.__propStopped === true || event.cancelBubble === true;
     }
 
-    // Fire `key`'s listeners for the event's type. A snapshot, so a
-    // handler that removes itself mid-iteration doesn't shorten the walk.
-    function invoke(key, event, type) {
+    var CAPTURE_ONLY = 1, BUBBLE_ONLY = 2;
+
+    // Fire `key`'s listeners of one kind (capture or not) for the event's
+    // type. A snapshot, so a handler that adds or removes listeners
+    // mid-iteration doesn't change this walk (removed ones are skipped).
+    function invoke(key, event, type, which) {
         var byType = byTypeFor(key, false);
         if (!byType) return;
         var arr = byType[type];
@@ -161,31 +195,61 @@ const EVENT_BOOT: &str = r#"
         var snapshot = apply(slice, arr, []);
         for (var j = 0; j < snapshot.length; j++) {
             if (event.__immediateStopped === true) break;
-            try { apply(snapshot[j], event.currentTarget, [event]); }
+            var record = snapshot[j];
+            if (record.removed) continue;
+            if (which === CAPTURE_ONLY && !record.capture) continue;
+            if (which === BUBBLE_ONLY && record.capture) continue;
+            if (record.once) {
+                var idx = apply(indexOf, arr, [record]);
+                if (idx >= 0) apply(splice, arr, [idx, 1]);
+                record.removed = true;
+            }
+            var fn = record.callback;
+            try {
+                if (typeof fn === 'function') apply(fn, event.currentTarget, [event]);
+                else if (typeof fn.handleEvent === 'function') apply(fn.handleEvent, fn, [event]);
+            }
             catch (err) { reportError('' + type + ' listener', err); }
         }
     }
 
-    // `keys` is target-first. The target's listeners always run (phase
-    // AT_TARGET); the rest only when the event bubbles (BUBBLING_PHASE).
+    function visit(event, key, phase, type, which) {
+        setField(event, 'currentTarget', targetOf(key));
+        setField(event, 'eventPhase', phase);
+        invoke(key, event, type, which);
+    }
+
+    // `keys` is target-first (target, parent, …, document, window).
+    // Capture (phase 1) walks it root-first over the ancestors' capture
+    // listeners; at the target (phase 2) capture listeners run before the
+    // rest (Chrome 89+ / current DOM); then, if the event bubbles, the
+    // ancestors' non-capture listeners (phase 3). stopPropagation ends the
+    // walk after the current target.
     function runPath(event, keys, bubbles) {
         var type = String(event.type);
-        for (var i = 0; i < keys.length; i++) {
-            if (stopped(event)) break;
-            if (i > 0 && !bubbles) break;
-            setField(event, 'currentTarget', targetOf(keys[i]));
-            setField(event, 'eventPhase', i === 0 ? 2 : 3);
-            invoke(keys[i], event, type);
+        var i;
+        for (i = keys.length - 1; i > 0; i--) {
+            if (stopped(event)) return;
+            visit(event, keys[i], 1, type, CAPTURE_ONLY);
+        }
+        if (keys.length === 0 || stopped(event)) return;
+        visit(event, keys[0], 2, type, CAPTURE_ONLY);
+        if (stopped(event)) return;
+        visit(event, keys[0], 2, type, BUBBLE_ONLY);
+        if (!bubbles) return;
+        for (i = 1; i < keys.length; i++) {
+            if (stopped(event)) return;
+            visit(event, keys[i], 3, type, BUBBLE_ONLY);
         }
     }
 
-    function makeEvent(type, targetId, key, isKeyboard) {
+    function makeEvent(type, targetId, key, isKeyboard, bubbles) {
         var event = {
             type: type,
             target: makeElement(targetId),
             currentTarget: null,
             eventPhase: 0,
-            bubbles: true,
+            bubbles: bubbles,
             cancelable: true,
             isTrusted: true,
             defaultPrevented: false,
@@ -206,16 +270,18 @@ const EVENT_BOOT: &str = r#"
 
     // Engine input: `ancestorIds` is target-first → root; `connected`
     // (the root is in the document) extends the path to document and
-    // window. Returns `defaultPrevented` so the Rust caller can decide
+    // window. A non-bubbling event (`focus` / `blur`) still has the whole
+    // path for capture listeners (`document.addEventListener('focus', f,
+    // true)`). Returns `defaultPrevented` so the Rust caller can decide
     // whether to skip the default action (link navigate, form submit,
     // default text-input handling).
     globalThis.__mb_dispatch_chain = function (
-        targetId, type, key, isKeyboard, ancestorIds, connected
+        targetId, type, key, isKeyboard, ancestorIds, connected, bubbles
     ) {
-        var event = makeEvent(type, targetId, key, isKeyboard);
+        var event = makeEvent(type, targetId, key, isKeyboard, bubbles);
         var keys = apply(slice, ancestorIds, []);
         if (connected) apply(push, keys, ['document', 'window']);
-        runPath(event, keys, true);
+        runPath(event, keys, bubbles);
         return event.defaultPrevented;
     };
 
@@ -249,7 +315,7 @@ const EVENT_BOOT: &str = r#"
             }
         }
         var keys = (which === 'document' && event.bubbles) ? ['document', 'window'] : [which];
-        runPath(event, keys, true);
+        runPath(event, keys, event.bubbles);
         return event.defaultPrevented;
     };
 
@@ -305,12 +371,21 @@ const EVENT_BOOT: &str = r#"
     // and `window` have their own add/remove (same registry), so these
     // serve the rest — `new EventTarget()`, page subclasses, the stubs.
     var ETProto = globalThis.EventTarget.prototype;
-    ETProto.addEventListener = function (type, fn) { add(keyOf(this), String(type), fn); };
-    ETProto.removeEventListener = function (type, fn) { remove(keyOf(this), String(type), fn); };
+    ETProto.addEventListener = function (type, fn, options) {
+        add(keyOf(this), String(type), fn, options);
+    };
+    ETProto.removeEventListener = function (type, fn, options) {
+        remove(keyOf(this), String(type), fn, options);
+    };
     ETProto.dispatchEvent = function (event) { return dispatchObject(this, event); };
-    globalThis.HTMLElement.prototype.dispatchEvent = ETProto.dispatchEvent;
-    doc.dispatchEvent = ETProto.dispatchEvent;
-    globalThis.dispatchEvent = ETProto.dispatchEvent;
+    // One definition for every target: element wrappers, `document` and
+    // `window` don't inherit EventTarget.prototype in this engine.
+    var targets = [globalThis.HTMLElement.prototype, doc, globalThis];
+    for (var ti = 0; ti < targets.length; ti++) {
+        targets[ti].addEventListener = ETProto.addEventListener;
+        targets[ti].removeEventListener = ETProto.removeEventListener;
+        targets[ti].dispatchEvent = ETProto.dispatchEvent;
+    }
 
     // Event.prototype: the propagation flags the dispatcher reads, and the
     // legacy initialiser (`document.createEvent` makes an uninitialized

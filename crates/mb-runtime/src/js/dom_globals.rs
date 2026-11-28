@@ -73,10 +73,9 @@ const DOM_GLOBALS_BOOT: &str = r#"
     //    └── Window  (window === globalThis)
 
     var EventTarget = defineCtor('EventTarget', null);
-    // EventTarget's three canonical methods. These are stub stand-ins so
-    // `someTarget.addEventListener(...)` from a polyfill doesn't throw;
-    // the real listener registry lives in `event.rs` and is reached
-    // through the wrapper-level accessors, not through this prototype.
+    // EventTarget's three canonical methods — placeholders until `event.rs`
+    // replaces them with the real registry / dispatcher (compat round 4 2a)
+    // and copies them onto element wrappers, `document` and `window`.
     EventTarget.prototype.addEventListener = function () {};
     EventTarget.prototype.removeEventListener = function () {};
     EventTarget.prototype.dispatchEvent = function () { return true; };

@@ -650,9 +650,10 @@ impl JsRuntime {
         let Some(event_target) = event_target else {
             return false;
         };
-        // Compute the bubble chain (target-first → root) in Rust, since
-        // it needs the live arena. JS-side dispatcher walks the slice.
-        let chain: Vec<u32> = if bubbles {
+        // Compute the path (target-first → root) in Rust, since it needs
+        // the live arena. Non-bubbling events get it too: capture listeners
+        // on the ancestors see them (2a-cap). JS-side dispatcher walks it.
+        let chain: Vec<u32> = {
             let dom = self.dom.borrow();
             let mut chain = Vec::new();
             let mut cur = Some(event_target);
@@ -666,14 +667,11 @@ impl JsRuntime {
                 }
             }
             chain
-        } else {
-            vec![event_target.raw()]
         };
         // A connected node's path goes on to document and window.
-        let connected = bubbles
-            && chain
-                .last()
-                .is_some_and(|top| self.dom.borrow().roots().contains(&NodeId::from_raw(*top)));
+        let connected = chain
+            .last()
+            .is_some_and(|top| self.dom.borrow().roots().contains(&NodeId::from_raw(*top)));
         let target_raw = event_target.raw();
         let event_type_str = event_type.to_string();
         let key_str: Option<String> = key.map(|s| s.to_string());
@@ -691,6 +689,7 @@ impl JsRuntime {
                     is_keyboard,
                     chain,
                     connected,
+                    bubbles,
                 ))
                 .unwrap_or(false)
         });

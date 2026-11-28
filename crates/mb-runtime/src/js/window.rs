@@ -26,26 +26,10 @@ pub(super) fn register_window_aliases(
                        globalThis.self = globalThis;"#;
     ctx.eval::<(), _>(alias_src)?;
 
-    // Window-level addEventListener / removeEventListener register real
-    // handlers under the 'window' key in the shared event registry
-    // (event.rs). The registry functions are resolved at call time, so it
-    // doesn't matter that event.rs registers after this module. `load`,
-    // `popstate`, and `hashchange` are dispatched here via
+    // Window-level addEventListener / removeEventListener / dispatchEvent
+    // are installed by event.rs (the 'window' key in the shared registry);
+    // `load`, `popstate` and `hashchange` are dispatched there via
     // `__mb_dispatch_global`.
-    ctx.eval::<(), _>(
-        r#"
-        globalThis.addEventListener = function (type, fn) {
-            if (typeof fn === 'function') {
-                globalThis.__mb_listener_add('window', String(type), fn);
-            }
-        };
-        globalThis.removeEventListener = function (type, fn) {
-            if (typeof fn === 'function') {
-                globalThis.__mb_listener_remove('window', String(type), fn);
-            }
-        };
-        "#,
-    )?;
 
     // queueMicrotask(fn): equivalent to `Promise.resolve().then(fn)` per
     // the WHATWG HTML spec. We define the shim entirely in JS — it

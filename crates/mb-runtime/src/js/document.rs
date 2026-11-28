@@ -222,19 +222,8 @@ const DOCUMENT_BOOT: &str = r#"
         configurable: true, enumerable: true,
     });
 
-    // Document-level addEventListener / removeEventListener register under
-    // the 'document' key in the shared event registry (event.rs); the
-    // lifecycle fires `DOMContentLoaded` here via `__mb_dispatch_global`.
-    doc.addEventListener = function (type, fn) {
-        if (typeof fn === 'function') {
-            globalThis.__mb_listener_add('document', String(type), fn);
-        }
-    };
-    doc.removeEventListener = function (type, fn) {
-        if (typeof fn === 'function') {
-            globalThis.__mb_listener_remove('document', String(type), fn);
-        }
-    };
+    // addEventListener / removeEventListener / dispatchEvent are installed
+    // by event.rs (one definition for every target, the 'document' key).
 
     // readyState: a string backed by a global the host's lifecycle drives
     // ('loading' at parse time -> 'interactive' after scripts ->

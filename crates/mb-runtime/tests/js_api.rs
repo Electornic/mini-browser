@@ -376,6 +376,85 @@ fn dispatch_event_reaches_listeners() {
     );
 }
 
+// ---- 2a-cap: the capture phase ---------------------------------------------
+
+#[test]
+fn capture_listeners_run_before_target_and_bubble() {
+    let mut b = page(
+        "<html><body><div id=outer><button id=btn>go</button></div>\
+         <script>\
+           var log = [], btn = document.getElementById('btn'), outer = document.getElementById('outer');\
+           function on(t, name, capture) { t.addEventListener('ping', function (e) {\
+             log.push(name + (capture ? '^' : '') + e.eventPhase); }, capture); }\
+           on(window, 'win', true); on(window, 'win', false);\
+           on(document, 'doc', true); on(document, 'doc', false);\
+           on(outer, 'outer', false); on(outer, 'outer', true);\
+           on(btn, 'btn', false); on(btn, 'btn', true);\
+           btn.dispatchEvent(new Event('ping', { bubbles: true }));\
+           var full = log.join(' '); log = [];\
+           btn.dispatchEvent(new Event('ping'));\
+           var noBubble = log.join(' '); log = [];\
+           document.addEventListener('ping', function (e) { e.stopPropagation(); log.push('stop'); }, { capture: true });\
+           btn.dispatchEvent(new Event('ping', { bubbles: true }));\
+           var stopped = log.join(' ');\
+           var result = [full, noBubble, stopped].join('|');\
+         </script></body></html>",
+    );
+    assert_eq!(
+        run(&mut b, "result"),
+        "\"win^1 doc^1 outer^1 btn^2 btn2 outer3 doc3 win3|win^1 doc^1 outer^1 btn^2 btn2|win^1 doc^1 stop\""
+    );
+}
+
+#[test]
+fn remove_event_listener_pairs_on_the_capture_flag_and_options_are_read() {
+    let mut b = page(
+        "<html><body><p id=p>x</p>\
+         <script>\
+           var p = document.getElementById('p'), n = { cap: 0, bub: 0, once: 0, obj: 0 }, passiveRead = false;\
+           function cap() { n.cap++; } function bub() { n.bub++; }\
+           p.addEventListener('e', cap, true);\
+           p.addEventListener('e', cap, { capture: true });\
+           p.addEventListener('e', bub);\
+           p.removeEventListener('e', cap);\
+           p.dispatchEvent(new Event('e'));\
+           p.removeEventListener('e', cap, { capture: true });\
+           p.dispatchEvent(new Event('e'));\
+           p.addEventListener('e', function () { n.once++; }, { once: true,\
+             get passive() { passiveRead = true; return true; } });\
+           p.addEventListener('e', { handleEvent: function (ev) { n.obj += (this.tag === 'h' && ev.type === 'e') ? 1 : 0; }, tag: 'h' });\
+           p.dispatchEvent(new Event('e')); p.dispatchEvent(new Event('e'));\
+           var result = JSON.stringify(n) + '|' + passiveRead;\
+         </script></body></html>",
+    );
+    // The capture listener (registered once — dedup on the flag) survives a
+    // removal without the flag; `once` fires once; a handleEvent object works.
+    assert_eq!(
+        run(&mut b, "result"),
+        "\"{\\\"cap\\\":1,\\\"bub\\\":4,\\\"once\\\":1,\\\"obj\\\":2}|true\""
+    );
+}
+
+#[test]
+fn engine_focus_and_click_reach_capture_listeners_on_ancestors() {
+    // focus doesn't bubble, but `document.addEventListener('focus', f,
+    // true)` — how pages watch focus — sees it in the capture phase.
+    let mut b = page(
+        "<html><body><form id=f><input id=q></form>\
+         <script>\
+           var log = [];\
+           document.addEventListener('focus', function (e) { log.push('cap:' + e.target.id + e.eventPhase); }, true);\
+           document.addEventListener('focus', function () { log.push('bubble-doc'); });\
+           document.getElementById('f').addEventListener('click', function (e) {\
+             log.push('form^' + e.eventPhase); }, true);\
+         </script></body></html>",
+    );
+    let q = element_by_id(&b, "q");
+    b.js.dispatch_event_at(q, "focus");
+    b.js.dispatch_event(q, "click");
+    assert_eq!(run(&mut b, "log.join(' ')"), "\"cap:q1 form^1\"");
+}
+
 #[test]
 fn create_event_needs_init_event_before_dispatch() {
     let mut b = page(
