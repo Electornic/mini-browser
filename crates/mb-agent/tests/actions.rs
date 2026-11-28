@@ -1112,9 +1112,14 @@ fn click_with_no_horizontal_intersection_is_refused_with_a_next_action() {
         "{}",
         err.message()
     );
+    // Not a link: the engine can't reach it, so tell the user. No Tab +
+    // Enter detour — Enter doesn't activate a focused button or link in
+    // this engine (contract update, 2026-11-29; was 1c's "focus it with
+    // Tab, then press Enter").
+    assert!(err.hint().contains("tell the user"), "{}", err.hint());
     assert!(
-        err.hint().contains("Tab"),
-        "not a link: focus it with Tab, then Enter: {}",
+        !err.hint().contains("Tab") && !err.hint().contains("Enter"),
+        "{}",
         err.hint()
     );
     assert!(err.page_content().is_none());

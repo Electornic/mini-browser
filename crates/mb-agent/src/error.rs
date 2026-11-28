@@ -231,9 +231,17 @@ impl AgentError {
         } = self
         {
             let mut hint = reason.hint(link.is_some());
-            if let Some(label) = label {
+            // A pressable label was already pressed instead (step 1c′), so
+            // an issued one named here couldn't be pressed either. Not for
+            // an inert control or a field that didn't focus: no label was
+            // tried for those.
+            let label_tried = !matches!(
+                reason,
+                NotInteractableReason::Inert | NotInteractableReason::NoFocus
+            );
+            if let Some(label) = label.filter(|_| label_tried) {
                 hint.push_str(&format!(
-                    " Its label e{} toggles it the way a person would: click that instead.",
+                    " The browser also tried its label e{}, which can't be pressed right now either.",
                     label.raw()
                 ));
             }
@@ -351,13 +359,15 @@ impl NotInteractableReason {
 
     /// `link`: the error carries the target's link URL (page content).
     fn hint(&self, link: bool) -> String {
-        // The intended detour past what the engine can't do (no scrolling
-        // sideways or inside boxes): the keyboard path doesn't hit-test, and
-        // Chrome too activates a Tab-focused element with Enter.
+        // Past what the engine can't do (no scrolling sideways or inside
+        // boxes): a link can be loaded directly. Nothing else reaches it —
+        // Enter doesn't activate a focused button or link in this engine
+        // (it only submits a form; Chrome's keyboard activation is a
+        // deferred follow-up, docs/compat-round4.md), so no Tab + Enter.
         let detour = if link {
             " It is a link: `navigate` to its URL (the `link:` line below)."
         } else {
-            " Focus it with Tab (press Tab until it has focus), then press Enter."
+            " This browser can't reach it, so a click won't work: use another visible control that does the same thing, or tell the user it is out of reach here."
         };
         match self {
             Self::Clipped(ClipHint::Carousel) => "It is outside the visible window of a box that hides its overflow — likely a slide of a carousel or slider: use that box's next/previous controls to bring it into view, then `observe` again.".into(),
@@ -409,3 +419,85 @@ impl fmt::Display for AgentError {
 }
 
 impl std::error::Error for AgentError {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn refusal(reason: NotInteractableReason, label: Option<NodeId>, link: bool) -> AgentError {
+        AgentError::NotInteractable {
+            id: NodeId::from_raw(7),
+            reason,
+            label,
+            link: link.then(|| {
+                Box::new(PageLink {
+                    url: "http://t/next".into(),
+                    origin: Some("http://t".into()),
+                })
+            }),
+        }
+    }
+
+    #[test]
+    fn no_not_interactable_hint_promises_a_keyboard_activation() {
+        // Enter doesn't activate a focused button or link in this engine
+        // (it only submits a form) — the contract update (2026-11-29) took
+        // the Tab + Enter detour out of every hint.
+        let reasons = [
+            NotInteractableReason::NotRendered,
+            NotInteractableReason::ZeroSize,
+            NotInteractableReason::Clipped(ClipHint::Carousel),
+            NotInteractableReason::Clipped(ClipHint::ScrollContainer),
+            NotInteractableReason::Clipped(ClipHint::Other),
+            NotInteractableReason::OutsideViewportX { right: true },
+            NotInteractableReason::Hidden,
+            NotInteractableReason::Inert,
+            NotInteractableReason::NoFocus,
+        ];
+        for reason in reasons {
+            for link in [false, true] {
+                let hint = refusal(reason.clone(), Some(NodeId::from_raw(9)), link).hint();
+                assert!(
+                    !hint.contains("Tab") && !hint.contains("Enter"),
+                    "{reason:?}: {hint}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn an_unreachable_target_says_to_navigate_or_tell_the_user() {
+        for reason in [
+            NotInteractableReason::OutsideViewportX { right: false },
+            NotInteractableReason::Clipped(ClipHint::ScrollContainer),
+        ] {
+            let hint = refusal(reason.clone(), None, false).hint();
+            assert!(hint.contains("tell the user"), "{reason:?}: {hint}");
+            let hint = refusal(reason.clone(), None, true).hint();
+            assert!(hint.contains("`navigate`"), "{reason:?}: {hint}");
+        }
+    }
+
+    #[test]
+    fn a_checkbox_label_hint_says_the_label_was_tried() {
+        // Step 1c′ already pressed a pressable label: the one named here
+        // couldn't be pressed either, so the hint mustn't send the agent
+        // to click it.
+        let hint = refusal(
+            NotInteractableReason::OutsideViewportX { right: false },
+            Some(NodeId::from_raw(9)),
+            false,
+        )
+        .hint();
+        assert!(hint.contains("e9"), "{hint}");
+        assert!(!hint.contains("click that"), "{hint}");
+        // An inert control: its label wasn't tried and isn't mentioned.
+        let hint = refusal(
+            NotInteractableReason::Inert,
+            Some(NodeId::from_raw(9)),
+            false,
+        )
+        .hint();
+        assert!(!hint.contains("e9"), "{hint}");
+    }
+}
