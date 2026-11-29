@@ -5,13 +5,20 @@
 // old label's (no engine rerun when the list changes).
 //
 //   missing-api  `not a function (near "a.b")` → b, or `X is not defined`
-//                → X, is an `api` in the list
+//                → X, is an `api` in the list; or (round 5 P4 — the
+//                property-read kind) `cannot read property 'b' of
+//                undefined/null (near "a.X.b")` → X, a `prop` in the list
 //   cascade      `X is not defined`, X a `cascade` name, after a
 //                missing-api line in the same run
-//   page-bug     everything else (`… of undefined` included — the cookie
-//                cases are judged by hand, appendix B)
+//   page-bug     everything else (`… of undefined` without such a `near`
+//                included — old labels' lines are judged by hand)
 //
 // Lines are deduplicated by their whole text (message + location) first.
+//
+// Round 5 (docs/compat-round5.md D9 ④): rows with `r5` in a fourth field
+// are the round-5 additions. `ApiList::parse` reads every row (the new
+// `js_api_*5` columns); `ApiList::parse_round4` leaves them out (the frozen
+// round-4 columns).
 
 use std::collections::BTreeSet;
 
@@ -19,12 +26,23 @@ use std::collections::BTreeSet;
 #[derive(Debug, Default)]
 pub struct ApiList {
     apis: BTreeSet<String>,
+    props: BTreeSet<String>,
     cascades: BTreeSet<String>,
 }
 
 impl ApiList {
-    /// `name<TAB>kind<TAB>note` lines; `#` comments and blanks skipped.
+    /// `name<TAB>kind<TAB>note[<TAB>r5]` lines; `#` comments and blanks
+    /// skipped. Every row (round 5's list).
     pub fn parse(tsv: &str) -> Self {
+        Self::parse_rows(tsv, true)
+    }
+
+    /// The frozen round-4 list: rows without the `r5` field.
+    pub fn parse_round4(tsv: &str) -> Self {
+        Self::parse_rows(tsv, false)
+    }
+
+    fn parse_rows(tsv: &str, round5: bool) -> Self {
         let mut list = Self::default();
         for line in tsv.lines() {
             if line.starts_with('#') || line.trim().is_empty() {
@@ -34,9 +52,15 @@ impl ApiList {
             let (Some(name), Some(kind)) = (fields.next(), fields.next()) else {
                 continue;
             };
+            let added_in_round5 = fields.nth(1).is_some_and(|since| since.trim() == "r5");
+            if added_in_round5 && !round5 {
+                continue;
+            }
+            let name = name.trim().to_string();
             match kind.trim() {
-                "api" => list.apis.insert(name.trim().to_string()),
-                "cascade" => list.cascades.insert(name.trim().to_string()),
+                "api" => list.apis.insert(name),
+                "prop" => list.props.insert(name),
+                "cascade" => list.cascades.insert(name),
                 _ => false,
             };
         }
@@ -44,7 +68,7 @@ impl ApiList {
     }
 
     pub fn len(&self) -> usize {
-        self.apis.len() + self.cascades.len()
+        self.apis.len() + self.props.len() + self.cascades.len()
     }
 }
 
@@ -61,6 +85,8 @@ pub struct JsVerdict {
     /// The first `Uncaught` line's message: context prefix and location
     /// removed, 60 characters.
     pub first_error: Option<String>,
+    /// The first line's kind (round 5 P3).
+    pub first_kind: Option<ErrorKind>,
     /// The first line's API when it is a missing-api.
     pub first_missing_api: Option<String>,
     /// Every missing-api name, first-seen order, once each.
@@ -73,6 +99,18 @@ pub struct JsVerdict {
 }
 
 impl JsVerdict {
+    /// Round 5 P3 `js_first_blocker`: the first `Uncaught` line's kind
+    /// and API — `missing-api:NAME`, `cascade:NAME`, `page-bug`; empty
+    /// without one.
+    pub fn first_blocker(&self) -> String {
+        match &self.first_kind {
+            None => String::new(),
+            Some(ErrorKind::MissingApi(name)) => format!("missing-api:{name}"),
+            Some(ErrorKind::Cascade(name)) => format!("cascade:{name}"),
+            Some(ErrorKind::PageBug) => "page-bug".into(),
+        }
+    }
+
     /// `missing-api:N,page-bug:N,cascade:N`.
     pub fn kinds(&self) -> String {
         format!(
@@ -104,6 +142,7 @@ pub fn classify_lines(lines: &[&str], list: &ApiList) -> JsVerdict {
         let kind = kind_of(&message, list, verdict.missing_api > 0);
         if verdict.first_error.is_none() {
             verdict.first_error = Some(clip(&message, 60));
+            verdict.first_kind = Some(kind.clone());
             if let ErrorKind::MissingApi(name) = &kind {
                 verdict.first_missing_api = Some(name.clone());
             }
@@ -160,6 +199,15 @@ pub fn kind_of(message: &str, list: &ApiList, after_missing_api: bool) -> ErrorK
         }
         return ErrorKind::PageBug;
     }
+    if message.contains("cannot read property") {
+        // `a.X.b`: the read of `b` failed, so `X` was undefined / null.
+        if let Some(name) = near(message).and_then(undefined_member)
+            && list.props.contains(name)
+        {
+            return ErrorKind::MissingApi(name.to_string());
+        }
+        return ErrorKind::PageBug;
+    }
     if let Some(name) = not_defined(message) {
         if list.apis.contains(name) {
             return ErrorKind::MissingApi(name.to_string());
@@ -176,6 +224,16 @@ fn near(message: &str) -> Option<&str> {
     let start = message.find("(near \"")? + "(near \"".len();
     let rest = &message[start..];
     Some(&rest[..rest.find('"')?])
+}
+
+/// `X` of a `near` excerpt `….X.b` (at least `a.X.b` — a bare `X.b` has
+/// no member that was read).
+fn undefined_member(near: &str) -> Option<&str> {
+    let mut parts = near.rsplit('.');
+    let _read = parts.next()?;
+    let member = parts.next()?;
+    parts.next()?;
+    (!member.is_empty()).then_some(member)
 }
 
 /// `X` of `[ReferenceError: ]X is not defined`.

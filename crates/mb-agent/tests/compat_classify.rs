@@ -1,5 +1,6 @@
 // compat round 4 step 0 P4: the script-error rules on hand-written console
 // lines (the shapes `console.txt` holds), against the frozen list file.
+// Round 5 step 0 P4: the `r5` rows and the property-read kind.
 
 #[allow(dead_code)]
 #[path = "../examples/compat_support/classify.rs"]
@@ -9,6 +10,90 @@ use classify::{ApiList, ErrorKind, classify_lines, kind_of, message_of};
 
 fn list() -> ApiList {
     ApiList::parse(include_str!("../../../scripts/compat-js-apis.tsv"))
+}
+
+fn round4_list() -> ApiList {
+    ApiList::parse_round4(include_str!("../../../scripts/compat-js-apis.tsv"))
+}
+
+#[test]
+fn readable_stream_not_defined_is_a_missing_api_in_round_5() {
+    // Round 4's list didn't have it: `js-classify.tsv` called velog's first
+    // error a page bug. The frozen columns keep that verdict.
+    let message = "ReferenceError: ReadableStream is not defined";
+    assert_eq!(
+        kind_of(message, &list(), false),
+        ErrorKind::MissingApi("ReadableStream".into())
+    );
+    assert_eq!(kind_of(message, &round4_list(), false), ErrorKind::PageBug);
+}
+
+#[test]
+fn failed_read_of_a_listed_property_is_a_missing_api() {
+    // quickjs-ng's wording names the property read (`replace`); the
+    // `near` excerpt names the member that was undefined (`platform`).
+    let list = list();
+    for near in [
+        "navigator.platform.replace",
+        "getNavigator().platform.replace",
+        "window.navigator.platform.toLowerCase",
+    ] {
+        let message = format!("cannot read property 'replace' of undefined (near \"{near}\")");
+        assert_eq!(
+            kind_of(&message, &list, false),
+            ErrorKind::MissingApi("platform".into()),
+            "{near}"
+        );
+    }
+    assert_eq!(
+        kind_of(
+            "TypeError: cannot read property 'nav' of undefined (near \"PAGE_VAR.BODY.dataset.nav\")",
+            &list,
+            false
+        ),
+        ErrorKind::MissingApi("dataset".into())
+    );
+    // Off the list, too short to name a member, no excerpt, round 4's
+    // list: page bugs.
+    for message in [
+        "cannot read property 'replace' of undefined (near \"config.mode.replace\")",
+        "cannot read property 'replace' of undefined (near \"platform.replace\")",
+        "cannot read property 'replace' of undefined",
+    ] {
+        assert_eq!(
+            kind_of(message, &list, false),
+            ErrorKind::PageBug,
+            "{message}"
+        );
+    }
+    assert_eq!(
+        kind_of(
+            "cannot read property 'replace' of undefined (near \"navigator.platform.replace\")",
+            &round4_list(),
+            false
+        ),
+        ErrorKind::PageBug
+    );
+}
+
+#[test]
+fn first_blocker_names_the_first_lines_kind_and_api() {
+    let list = list();
+    let verdict = classify_lines(
+        &[
+            "Uncaught in script: cannot read property 'replace' of undefined (near \"navigator.platform.replace\") at https://a.test/sdk.js:1:9",
+            "Uncaught in script: ReferenceError: ReadableStream is not defined at https://a.test/app.js:1:1",
+        ],
+        &list,
+    );
+    assert_eq!(verdict.first_blocker(), "missing-api:platform");
+    assert_eq!(verdict.any_missing_api, vec!["platform", "ReadableStream"]);
+    let bug = classify_lines(
+        &["Uncaught in script: x.y is not a function at https://a.test/a.js:1:1"],
+        &list,
+    );
+    assert_eq!(bug.first_blocker(), "page-bug");
+    assert_eq!(classify_lines(&[], &list).first_blocker(), "");
 }
 
 #[test]

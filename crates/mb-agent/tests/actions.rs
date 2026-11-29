@@ -104,8 +104,14 @@ fn handle(stream: TcpStream, log: &Mutex<Vec<Received>>, other_origin: &str) {
 
     let (status, extra, html) = route(&method, &path, &body, other_origin);
     let mut stream = stream;
+    // A route may name its own type (compat5's script, sheet and module).
+    let content_type = if extra.to_ascii_lowercase().contains("content-type:") {
+        ""
+    } else {
+        "Content-Type: text/html; charset=utf-8\r\n"
+    };
     let response = format!(
-        "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n{extra}\r\n{html}",
+        "HTTP/1.1 {status}\r\n{content_type}Content-Length: {}\r\nConnection: close\r\n{extra}\r\n{html}",
         html.len()
     );
     let _ = stream.write_all(response.as_bytes());
@@ -159,6 +165,24 @@ fn route(
         ("GET", "/clipped") => ("200 OK", String::new(), CLIPPED_PAGE.into()),
         ("GET", "/concealed") => ("200 OK", String::new(), CONCEALED_PAGE.into()),
         ("GET", "/covered") => ("200 OK", String::new(), COVERED_PAGE.into()),
+        ("GET", "/aria-names") => ("200 OK", String::new(), ARIA_NAMES_PAGE.into()),
+        // compat5 items 8–10 (docs/compat-round5.md 0단계 G): the dynamic
+        // script, the print sheet a `load` handler turns on, the module.
+        ("GET", "/compat5/widget.js") => (
+            "200 OK",
+            "Content-Type: text/javascript\r\n".into(),
+            COMPAT5_WIDGET_JS.into(),
+        ),
+        ("GET", "/compat5/late.css") => (
+            "200 OK",
+            "Content-Type: text/css\r\n".into(),
+            "#late.late-link { display: inline; }\n".into(),
+        ),
+        ("GET", "/compat5/app.mjs") => (
+            "200 OK",
+            "Content-Type: text/javascript\r\n".into(),
+            COMPAT5_APP_MJS.into(),
+        ),
         ("GET", "/wide") => ("200 OK", String::new(), WIDE_PAGE.into()),
         ("GET", "/contents") => ("200 OK", String::new(), CONTENTS_PAGE.into()),
         ("GET", "/labels") => ("200 OK", String::new(), LABELS_PAGE.into()),
@@ -482,6 +506,29 @@ body { margin: 0; }
 <button class="ghost" onclick="document.getElementById('out').textContent = 'ghost pressed'">Send feedback</button>
 <div aria-hidden="true"><a href="/welcome">Background link</a></div>
 <p id="out">nothing pressed</p>
+</body></html>"#;
+
+/// compat5 item 8: what the page's dynamically inserted script does.
+const COMPAT5_WIDGET_JS: &str = r#"var chat = document.createElement("button");
+chat.textContent = "Chat with us";
+document.getElementById("widget-slot").appendChild(chat);
+"#;
+
+/// compat5 item 10: the module the `nomodule` fallback stands in for.
+const COMPAT5_APP_MJS: &str = r##"const app = document.createElement("a");
+app.href = "#module";
+app.textContent = "Module app";
+document.getElementById("module-slot").appendChild(app);
+export {};
+"##;
+
+/// Names next to `aria-hidden` (compat round 5 step 0 P6 — D7·1d): an
+/// `aria-hidden` icon inside a button, and a button `aria-labelledby` an
+/// `aria-hidden` element directly.
+const ARIA_NAMES_PAGE: &str = r#"<html><head><title>Names</title></head><body>
+<button>Save <span aria-hidden="true">icon</span></button>
+<span id="cl" aria-hidden="true">Close dialog</span>
+<button aria-labelledby="cl">x</button>
 </body></html>"#;
 
 /// Covers (compat round 4 step 1b): a link under a button that a script
@@ -987,6 +1034,320 @@ fn compat4_menu_opens_through_its_script_and_leads_to_docs() {
     assert_eq!(path_of(&docs_page), "/demo/compat4-docs.html");
 }
 
+// --- compat5 (docs/compat-round5.md 0단계 G, D9 ⑤) -------------------------
+// Two tests per item of fixtures/compat5.html: `compat5_<n>_…_today` pins
+// today's (wrong) behaviour and is deleted when the item's step lands;
+// `compat5_<n>_…` is the frozen end state (Chrome's behaviour — its
+// assertions are the doc's text, 0단계 "⑤ 끝 상태 단언"), `#[ignore]`d until
+// that step, which only removes the `#[ignore]`. Items 4 and 5 need the
+// `hover` tool: their end-state code lands with step 1b (text frozen now).
+
+const COMPAT5: &str = "/demo/compat5.html";
+const COMPAT5_HEADER: u32 = 0x1F4E79;
+
+fn compat5_page(b: &mut AgentBrowser, server: &Server) -> Observation {
+    b.navigate(&server.url(COMPAT5)).unwrap()
+}
+
+fn has_named(observation: &Observation, role: Role, name: &str) -> bool {
+    observation
+        .elements
+        .iter()
+        .any(|e| e.role == role && e.name == name)
+}
+
+/// The value of `attribute` on the element whose `id` is `id_attr`.
+fn dom_attr(b: &AgentBrowser, id_attr: &str, attribute: &str) -> Option<String> {
+    let document = b.state().parsed_document.borrow();
+    let mut stack = document.roots().to_vec();
+    while let Some(n) = stack.pop() {
+        if let Some(e) = document.element_data(n)
+            && e.attributes.get("id").is_some_and(|v| v == id_attr)
+        {
+            return e.attributes.get(attribute).cloned();
+        }
+        if let Some(node) = document.get(n) {
+            stack.extend(node.children.iter().copied());
+        }
+    }
+    None
+}
+
+fn focused_id_attr(b: &AgentBrowser) -> Option<String> {
+    let id = b.state().focused_element()?;
+    let document = b.state().parsed_document.borrow();
+    document.element_data(id)?.attributes.get("id").cloned()
+}
+
+/// The screenshot pixel (page coordinates of the viewport), RGB.
+fn pixel(shot: &mb_agent::Screenshot, x: usize, y: usize) -> u32 {
+    shot.pixels[y * shot.width + x] & 0x00FF_FFFF
+}
+
+#[test]
+fn compat5_1_enter_on_a_focused_link_does_nothing_today() {
+    let server = Server::start();
+    let mut b = browser(ApproveMode::Deny);
+    compat5_page(&mut b, &server);
+    b.press("Tab").unwrap();
+    assert_eq!(focused_id_attr(&b).as_deref(), Some("next"));
+    let after = b.press("Enter").unwrap();
+    assert_eq!(path_of(&after), COMPAT5, "Enter only submits forms today");
+}
+
+#[test]
+#[ignore = "compat5 item 1 — step 1a (keyboard activation)"]
+fn compat5_1_enter_follows_the_focused_link() {
+    let server = Server::start();
+    let mut b = browser(ApproveMode::Deny);
+    compat5_page(&mut b, &server);
+    b.press("Tab").unwrap();
+    assert_eq!(focused_id_attr(&b).as_deref(), Some("next"));
+    let after = b.press("Enter").unwrap();
+    assert_eq!(path_of(&after), "/demo/compat5-next.html");
+}
+
+#[test]
+fn compat5_2_space_is_refused_today() {
+    let server = Server::start();
+    let mut b = browser(ApproveMode::Deny);
+    compat5_page(&mut b, &server);
+    b.press("Tab").unwrap();
+    b.press("Tab").unwrap();
+    assert_eq!(focused_id_attr(&b).as_deref(), Some("agree"));
+    let err = b.press("Space").unwrap_err();
+    assert_eq!(err.code(), "unsupported_key");
+    assert_eq!(dom_attr(&b, "agree", "checked"), None);
+}
+
+#[test]
+#[ignore = "compat5 item 2 — step 1a (Space activation)"]
+fn compat5_2_space_toggles_the_focused_checkbox() {
+    let server = Server::start();
+    let mut b = browser(ApproveMode::Deny);
+    compat5_page(&mut b, &server);
+    b.press("Tab").unwrap();
+    b.press("Tab").unwrap();
+    assert_eq!(focused_id_attr(&b).as_deref(), Some("agree"));
+    b.press("Space").unwrap();
+    assert!(dom_attr(&b, "agree", "checked").is_some(), "checked");
+    assert_eq!(dom_attr(&b, "agree", "value").as_deref(), Some("yes"));
+}
+
+#[test]
+fn compat5_3_closed_details_content_is_observed_today() {
+    let server = Server::start();
+    let mut b = browser(ApproveMode::Deny);
+    let page = compat5_page(&mut b, &server);
+    assert!(has_named(&page, Role::Link, "Advanced settings"));
+    assert!(
+        !has_named(&page, Role::Button, "More options"),
+        "summary isn't a button yet"
+    );
+}
+
+#[test]
+#[ignore = "compat5 item 3 — step 1a (<details>/<summary>)"]
+fn compat5_3_summary_opens_the_closed_details() {
+    let server = Server::start();
+    let mut b = browser(ApproveMode::Deny);
+    let page = compat5_page(&mut b, &server);
+    assert!(!has_named(&page, Role::Link, "Advanced settings"));
+    let summary = find(&page, Role::Button, "More options");
+    let after = b.click(summary).unwrap();
+    find(&after, Role::Link, "Advanced settings");
+}
+
+#[test]
+fn compat5_4_mouseenter_menu_never_opens_today() {
+    // End state (step 1b — code lands with the `hover` tool): see the doc.
+    let server = Server::start();
+    let mut b = browser(ApproveMode::Deny);
+    let page = compat5_page(&mut b, &server);
+    assert!(!has_named(&page, Role::Link, "Product docs"));
+    let products = find(&page, Role::Button, "Products");
+    let after = b.click(products).unwrap();
+    assert!(
+        !has_named(&after, Role::Link, "Product docs"),
+        "no mouse events"
+    );
+}
+
+#[test]
+fn compat5_5_hover_menu_is_lost_after_the_click_today() {
+    // End state (step 1b — code lands with the `hover` tool): see the doc.
+    let server = Server::start();
+    let mut b = browser(ApproveMode::Deny);
+    let page = compat5_page(&mut b, &server);
+    assert!(!has_named(&page, Role::Link, "Account settings"));
+    let account = find(&page, Role::Button, "Account");
+    let after = b.click(account).unwrap();
+    assert!(
+        !has_named(&after, Role::Link, "Account settings"),
+        "pointer gone"
+    );
+}
+
+#[test]
+fn compat5_6_link_low_in_a_scrolling_sidebar_is_refused_today() {
+    let server = Server::start();
+    let mut b = browser(ApproveMode::Deny);
+    let page = compat5_page(&mut b, &server);
+    let deep = find(&page, Role::Link, "Chapter 9");
+    let err = b.click(deep).unwrap_err();
+    assert_eq!(err.code(), "not_interactable");
+    assert!(err.message().contains("clipped"), "{}", err.message());
+}
+
+#[test]
+#[ignore = "compat5 item 6 — step 1c (container scrolling)"]
+fn compat5_6_click_scrolls_the_sidebar_to_the_link() {
+    let server = Server::start();
+    let mut b = browser(ApproveMode::Deny);
+    let page = compat5_page(&mut b, &server);
+    let deep = find(&page, Role::Link, "Chapter 9");
+    let after = b.click(deep).unwrap();
+    assert!(
+        after.url.as_deref().unwrap().ends_with("#chapter-9"),
+        "{:?}",
+        after.url
+    );
+}
+
+fn element_line<'a>(text: &'a str, name: &str) -> &'a str {
+    text.lines()
+        .find(|l| l.contains(&format!("name=\"{name}\"")))
+        .unwrap_or_else(|| panic!("no line for {name:?} in:\n{text}"))
+}
+
+#[test]
+fn compat5_7_aria_hidden_body_is_unmarked_today() {
+    let server = Server::start();
+    let mut b = browser(ApproveMode::Deny);
+    let page = compat5_page(&mut b, &server);
+    let text = page.to_text();
+    assert!(!element_line(&text, "Background story").contains("(aria-hidden)"));
+}
+
+#[test]
+#[ignore = "compat5 item 7 — step 1d (aria-hidden mark)"]
+fn compat5_7_aria_hidden_body_is_marked_and_still_clickable() {
+    let server = Server::start();
+    let mut b = browser(ApproveMode::Deny);
+    let page = compat5_page(&mut b, &server);
+    let text = page.to_text();
+    assert!(element_line(&text, "Background story").contains("(aria-hidden)"));
+    assert!(!element_line(&text, "Accept all").contains("(aria-hidden)"));
+    let story = find(&page, Role::Link, "Background story");
+    let after = b.click(story).unwrap();
+    assert!(
+        after.url.as_deref().unwrap().ends_with("#story"),
+        "{:?}",
+        after.url
+    );
+}
+
+#[test]
+fn compat5_8_dynamic_script_does_not_run_today() {
+    let server = Server::start();
+    let mut b = browser(ApproveMode::Deny);
+    let page = compat5_page(&mut b, &server);
+    assert!(!has_named(&page, Role::Button, "Chat with us"));
+}
+
+#[test]
+#[ignore = "compat5 item 8 — step 3b (dynamic <script>)"]
+fn compat5_8_dynamic_script_makes_its_button() {
+    let server = Server::start();
+    let mut b = browser(ApproveMode::Deny);
+    let page = compat5_page(&mut b, &server);
+    find(&page, Role::Button, "Chat with us");
+    assert!(page.console.is_empty(), "{:?}", page.console);
+}
+
+#[test]
+fn compat5_9_print_sheet_never_turns_on_today() {
+    let server = Server::start();
+    let mut b = browser(ApproveMode::Deny);
+    let page = compat5_page(&mut b, &server);
+    assert!(!has_named(&page, Role::Link, "Offline reading list"));
+}
+
+#[test]
+#[ignore = "compat5 item 9 — step 3c (<link> load + media)"]
+fn compat5_9_link_onload_turns_the_print_sheet_on() {
+    let server = Server::start();
+    let mut b = browser(ApproveMode::Deny);
+    let page = compat5_page(&mut b, &server);
+    find(&page, Role::Link, "Offline reading list");
+}
+
+#[test]
+fn compat5_10_nomodule_fallback_runs_today() {
+    let server = Server::start();
+    let mut b = browser(ApproveMode::Deny);
+    let page = compat5_page(&mut b, &server);
+    assert!(has_named(&page, Role::Link, "Legacy app"));
+    assert!(!has_named(&page, Role::Link, "Module app"));
+}
+
+#[test]
+#[ignore = "compat5 item 10 — step 3d (ES modules)"]
+fn compat5_10_module_runs_and_nomodule_does_not() {
+    let server = Server::start();
+    let mut b = browser(ApproveMode::Deny);
+    let page = compat5_page(&mut b, &server);
+    find(&page, Role::Link, "Module app");
+    assert!(!has_named(&page, Role::Link, "Legacy app"));
+}
+
+#[test]
+fn compat5_11_generated_content_link_has_no_box_today() {
+    let server = Server::start();
+    let mut b = browser(ApproveMode::Deny);
+    let page = compat5_page(&mut b, &server);
+    assert!(!has_named(&page, Role::Link, "Back to top"));
+}
+
+#[test]
+#[ignore = "compat5 item 11 — step 4a (generated content boxes)"]
+fn compat5_11_generated_content_link_is_observed_and_clickable() {
+    let server = Server::start();
+    let mut b = browser(ApproveMode::Deny);
+    let page = compat5_page(&mut b, &server);
+    let back = find(&page, Role::Link, "Back to top");
+    let after = b.click(back).unwrap();
+    assert!(
+        after.url.as_deref().unwrap().ends_with("#top"),
+        "{:?}",
+        after.url
+    );
+}
+
+#[test]
+fn compat5_12_fixed_header_scrolls_away_today() {
+    let server = Server::start();
+    let mut b = browser(ApproveMode::Deny);
+    compat5_page(&mut b, &server);
+    assert_eq!(pixel(&b.screenshot(), 400, 20), COMPAT5_HEADER, "on load");
+    b.scroll(400.0).unwrap();
+    assert_ne!(
+        pixel(&b.screenshot(), 400, 20),
+        COMPAT5_HEADER,
+        "scrolled away"
+    );
+}
+
+#[test]
+#[ignore = "compat5 item 12 — step 4b (position: fixed)"]
+fn compat5_12_fixed_header_stays_in_the_screenshot() {
+    let server = Server::start();
+    let mut b = browser(ApproveMode::Deny);
+    compat5_page(&mut b, &server);
+    b.scroll(400.0).unwrap();
+    assert_eq!(pixel(&b.screenshot(), 400, 20), COMPAT5_HEADER);
+}
+
 fn names(observation: &Observation) -> Vec<String> {
     observation
         .elements
@@ -1238,6 +1599,28 @@ fn aria_labelledby_reads_hidden_text() {
     let page = b.navigate(&server.url("/concealed")).unwrap();
     find(&page, Role::Button, "Secret label");
     find(&page, Role::Button, "Save");
+}
+
+#[test]
+fn aria_hidden_text_still_names_today() {
+    // Round 5 P6 pins today's name: `aria-hidden` descendants still name
+    // their ancestor ("Save icon"). accname 1.2 §2A leaves them out
+    // ("Save") — step 1d fixes it, and this test becomes the doc's
+    // `aria_hidden_text_is_left_out_of_names`.
+    let server = Server::start();
+    let mut b = browser(ApproveMode::Deny);
+    let page = b.navigate(&server.url("/aria-names")).unwrap();
+    find(&page, Role::Button, "Save icon");
+}
+
+#[test]
+fn labelledby_points_at_hidden_text_still_names() {
+    // Round 5 P6: an `aria-hidden` element `aria-labelledby` points at
+    // directly still names (accname 1.2 §2B) — right today; 1d keeps it.
+    let server = Server::start();
+    let mut b = browser(ApproveMode::Deny);
+    let page = b.navigate(&server.url("/aria-names")).unwrap();
+    find(&page, Role::Button, "Close dialog");
 }
 
 #[test]

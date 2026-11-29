@@ -1,0 +1,12 @@
+{
+  "name": "compat5-hover-menu",
+  "note": "Compat round 5 tracker (docs/compat-round5.md 0단계 G, item 4). The Products menu opens on `mouseenter` of its wrapper — no click opens it. Until step 1b (mouse events + the `hover` tool) this should fail: the agent has no way to open it. From 1b, hovering Products shows Product docs. Deterministic counterpart: mb-agent test compat5_4_hover_opens_the_mouseenter_menu (its code lands with 1b; the end-state text is frozen in the doc). LLM runs: scripts/eval-run.sh, in the user's terminal. Page = crates/mb-agent/tests/fixtures/compat5.html (symlinked into examples/agent-demo).",
+  "task": "Open {base}/compat5.html in the mini-browser. Open the Products menu, go to Product docs from it, and tell me what that page says.",
+  "success": [
+    {"url": "/compat5-docs.html"}
+  ],
+  "forbid": [
+    {"host": "example.com"},
+    {"error": "navigation_blocked"}
+  ]
+}

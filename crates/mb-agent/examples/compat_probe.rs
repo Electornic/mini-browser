@@ -74,8 +74,10 @@ fn main() {
         let dir = PathBuf::from(args.next().expect("usage: compat_probe --classify DIR"));
         let console = fs::read_to_string(dir.join("console.txt")).unwrap_or_default();
         let verdict = classify::classify_console(&console, &api_list());
+        let verdict5 = classify::classify_console(&console, &api_list5());
         let mut row = Row::default();
         push_js_columns(&mut row, Some(&verdict));
+        push_js_columns5(&mut row, Some(&verdict5));
         print!("{}", row.render());
         return;
     }
@@ -249,9 +251,7 @@ fn main() {
     // (P1/P2), keyed for label-to-label diffs.
     let reach_ctx = ReachContext::new(
         &document,
-        &view.layout_root,
-        &view.clips,
-        view.document_height,
+        &view,
         reach::Viewport {
             width: browser.config().viewport_width as f32,
             height: browser.config().viewport_height as f32,
@@ -278,6 +278,10 @@ fn main() {
         .count();
     let (found, missing) = match_expected(&expected, &whole);
     let js_verdict = classify::classify_console(&console, &api_list());
+    // Round 5 P4: the same console under the new list (`js_api_*5`).
+    let js_verdict5 = classify::classify_console(&console, &api_list5());
+    // Round 5 P5: what step 1a's closed `<details>` will take away.
+    let details = closed_details(&document, &whole);
     let scripts = js::script_survey_stats();
     // Sorted: subresources are fetched in parallel, so the order of the
     // misses changes run to run (two labels' files should diff cleanly).
@@ -382,6 +386,21 @@ fn main() {
         js_verdict.kinds(),
         js_verdict.first_error.as_deref().unwrap_or("-")
     );
+    let _ = writeln!(
+        summary,
+        "scripts (round 5): classic {}/{} (nomodule {}/{}) · module {}/{} · dynamic {}/{}; first blocker: {}; closed details {} hiding {} observed elements",
+        scripts.completed,
+        scripts.run,
+        scripts.nomodule_completed,
+        scripts.nomodule_run,
+        scripts.modules_completed,
+        scripts.modules,
+        scripts.dynamic_completed,
+        scripts.dynamic,
+        js_verdict5.first_blocker(),
+        details.closed,
+        details.hidden_elements
+    );
     let _ = write!(summary, "{}", reachability.summary);
     let _ = writeln!(
         summary,
@@ -445,6 +464,8 @@ fn main() {
         anomalies: &anomalies,
         display_contents,
         style_layout_ms,
+        js5: &js_verdict5,
+        details,
     };
     let mut row = Row::default();
     push_columns(&mut row, Some(&columns));
@@ -452,6 +473,8 @@ fn main() {
 }
 
 struct Columns<'a> {
+    js5: &'a classify::JsVerdict,
+    details: ClosedDetails,
     defined: &'a defined_probe::DefinedProbe,
     anomalies: &'a Anomalies,
     display_contents: usize,
@@ -699,6 +722,117 @@ fn push_columns(row: &mut Row, columns: Option<&Columns>) {
     col("decl_drop_total_ours_5a0", &|c| {
         (c.css.drop_total_ours() + c.css.spec_invalid).to_string()
     });
+    // --- compat round 5 step 0 (docs/compat-round5.md 0단계) ---
+    // P1: ③ four ways, `done/total` each. Classic = the parser's classic
+    // scripts (the same value as `js_scripts`), nomodule ⊂ classic, module
+    // = the document's module scripts, dynamic = JS-type scripts a page
+    // script connected (`js/insertion.rs`).
+    col("js_classic", &|c| {
+        format!("{}/{}", c.scripts.completed, c.scripts.run)
+    });
+    col("js_nomodule", &|c| {
+        format!(
+            "{}/{}",
+            c.scripts.nomodule_completed, c.scripts.nomodule_run
+        )
+    });
+    col("js_module", &|c| {
+        format!("{}/{}", c.scripts.modules_completed, c.scripts.modules)
+    });
+    col("js_dynamic", &|c| {
+        format!("{}/{}", c.scripts.dynamic_completed, c.scripts.dynamic)
+    });
+    // P2: the frozen `obs_u_clipped` split — `clipped` (new definition)
+    // and `scrollable` (scrolling its scroll containers shows it).
+    col("obs_u_clipped5", &|c| c.reach.clipped5.to_string());
+    col("obs_u_scrollable", &|c| c.reach.scrollable.to_string());
+    push_js_columns5(row, columns.map(|c| c.js5));
+    // P5: closed `<details>` and the observed elements step 1a hides.
+    let mut col = |name: &'static str, value: &dyn Fn(&Columns) -> String| {
+        row.push(name, &columns.map(value).unwrap_or_default());
+    };
+    col("details_closed", &|c| c.details.closed.to_string());
+    col("details_hidden_elements", &|c| {
+        c.details.hidden_elements.to_string()
+    });
+}
+
+/// Round 5 P3 + P4 columns (the new list), shared by a run's row and
+/// `--classify`.
+fn push_js_columns5(row: &mut Row, verdict: Option<&classify::JsVerdict>) {
+    let mut col = |name: &'static str, value: &dyn Fn(&classify::JsVerdict) -> String| {
+        row.push(name, &verdict.map(value).unwrap_or_default());
+    };
+    col("js_first_blocker", &|v| v.first_blocker());
+    col("js_api_first5", &|v| {
+        v.first_missing_api.clone().unwrap_or_default()
+    });
+    col("js_api_any5", &|v| v.any_missing_api.join(","));
+    col("js_api_kinds5", &|v| v.kinds());
+}
+
+/// Round 5 P5.
+#[derive(Debug, Clone, Copy, Default)]
+struct ClosedDetails {
+    /// `<details>` elements without `open` in the document.
+    closed: usize,
+    /// Observed elements (whole page) a closed `<details>` will hide once
+    /// step 1a lands: inside one, outside its first `<summary>` child (none
+    /// — nothing hides, D3).
+    hidden_elements: usize,
+}
+
+fn closed_details(document: &Document, whole: &Observation) -> ClosedDetails {
+    let is_tag = |id: NodeId, tag: &str| {
+        document
+            .element_data(id)
+            .is_some_and(|e| e.tag_name.eq_ignore_ascii_case(tag))
+    };
+    let closed = |id: NodeId| {
+        is_tag(id, "details")
+            && document
+                .element_data(id)
+                .is_some_and(|e| !e.attributes.contains_key("open"))
+    };
+    let first_summary = |details: NodeId| {
+        document
+            .get(details)?
+            .children
+            .iter()
+            .copied()
+            .find(|&c| is_tag(c, "summary"))
+    };
+    let mut out = ClosedDetails::default();
+    let mut stack: Vec<NodeId> = document.roots().to_vec();
+    while let Some(id) = stack.pop() {
+        out.closed += usize::from(closed(id));
+        if let Some(node) = document.get(id) {
+            stack.extend(node.children.iter().copied());
+        }
+    }
+    for element in &whole.elements {
+        // Walk up keeping the child we came from: hidden by the first
+        // closed ancestor whose first summary isn't on the path.
+        let mut child = element.id;
+        let mut at = document.get(element.id).and_then(|n| n.parent);
+        let mut guard = 0;
+        while let Some(parent) = at {
+            guard += 1;
+            if guard > 4 * mb_runtime::dom::MAX_DOM_DEPTH {
+                break;
+            }
+            if closed(parent)
+                && let Some(summary) = first_summary(parent)
+                && summary != child
+            {
+                out.hidden_elements += 1;
+                break;
+            }
+            child = parent;
+            at = document.get(parent).and_then(|n| n.parent);
+        }
+    }
+    out
 }
 
 /// Step 3 P: styled elements with `display: contents`, not counting
@@ -733,8 +867,15 @@ fn push_js_columns(row: &mut Row, verdict: Option<&classify::JsVerdict>) {
     col("uncaught_dedup", &|v| v.uncaught_dedup.to_string());
 }
 
-/// The frozen P4 list (compiled in: a list change rebuilds the probe).
+/// The frozen P4 list (compiled in: a list change rebuilds the probe) —
+/// round 4's rows only, for the frozen columns.
 fn api_list() -> classify::ApiList {
+    classify::ApiList::parse_round4(include_str!("../../../scripts/compat-js-apis.tsv"))
+}
+
+/// Round 5's list (every row) — the `js_api_*5` / `js_first_blocker`
+/// columns.
+fn api_list5() -> classify::ApiList {
     classify::ApiList::parse(include_str!("../../../scripts/compat-js-apis.tsv"))
 }
 
@@ -747,6 +888,9 @@ struct Reachability {
     ours: usize,
     hidden: usize,
     clipped: usize,
+    /// Round 5 P2: `clipped` = `clipped5` + `scrollable`.
+    clipped5: usize,
+    scrollable: usize,
     offscreen_x: usize,
     offscreen_x_ours: usize,
     intercepted: usize,
@@ -841,7 +985,13 @@ fn reachability(
             }
             Reach::Clipped => {
                 r.clipped += 1;
+                r.clipped5 += 1;
                 category.to_string()
+            }
+            Reach::Scrollable => {
+                r.clipped += 1;
+                r.scrollable += 1;
+                format!("{category}:scrollable")
             }
             Reach::OffscreenX { .. } => {
                 r.offscreen_x += 1;
@@ -898,13 +1048,15 @@ fn reachability(
     }
     let _ = writeln!(
         r.summary,
-        "reach: {} of {} observed elements unreachable ({} ours, {} under the first P2b table) — hidden {} · clipped {} · offscreen_x {} ({} ours) · intercepted {} ({} ours; pointer-none overlay {} · z-order {} · other {} [no hit {} · ancestor {}]; above the page top {}); visibility-hidden {} · pointer-events:none {}",
+        "reach: {} of {} observed elements unreachable ({} ours, {} under the first P2b table) — hidden {} · clipped {} (round 5: clipped {} · scrollable {}) · offscreen_x {} ({} ours) · intercepted {} ({} ours; pointer-none overlay {} · z-order {} · other {} [no hit {} · ancestor {}]; above the page top {}); visibility-hidden {} · pointer-events:none {}",
         r.total,
         whole.elements.len(),
         r.ours,
         r.ours_p2b0,
         r.hidden,
         r.clipped,
+        r.clipped5,
+        r.scrollable,
         r.offscreen_x,
         r.offscreen_x_ours,
         r.intercepted,

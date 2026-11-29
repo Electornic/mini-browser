@@ -161,6 +161,36 @@ fn compat4() {
     assert_golden("compat4", &text);
 }
 
+/// Round-5 tracker (docs/compat-round5.md 0단계 G): like compat4, today's
+/// observation on purpose with the page's scripts run — the whole page on
+/// load, then the viewport after scrolling 400px (item 12's fixed header).
+/// No network here: the dynamic script, the print sheet and the module
+/// (items 8–10) don't load. See the list at the top of fixtures/compat5.html.
+#[test]
+fn compat5() {
+    let source = std::fs::read_to_string(fixtures_dir().join("compat5.html")).unwrap();
+    let mut browser = AgentBrowser::new(AgentConfig {
+        viewport_width: VIEWPORT_W as usize,
+        viewport_height: VIEWPORT_H as usize,
+        ..AgentConfig::default()
+    });
+    browser.state_mut().current_url = Some(Url::parse("http://localhost:8000/compat5").unwrap());
+    browser
+        .state_mut()
+        .install_document(source, String::new(), HashMap::new());
+    let on_load = browser.observe(&ObserveOptions {
+        scope: Scope::Full,
+        ..ObserveOptions::default()
+    });
+    let scrolled = browser.scroll(400.0).expect("scroll the page");
+    let text = format!(
+        "=== on load (whole page) ===\n{}\n=== after scrolling 400px ===\n{}",
+        on_load.to_text(),
+        scrolled.to_text()
+    );
+    assert_golden("compat5", &text);
+}
+
 #[test]
 fn long_page_viewport() {
     golden("long_page");

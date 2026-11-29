@@ -35,6 +35,12 @@ pub struct DocumentView {
     /// Each box's effective overflow clip (compat round 3 step 3) — the one
     /// table paint, hit testing and the agent's click target read.
     pub clips: layout::ClipTable,
+    /// The scroll containers of the same walk (compat round 5 step 0 P2):
+    /// each one's scrollport and scrollable overflow rectangle
+    /// (`scroll_extent`), and which container each box scrolls in. Layout
+    /// output, independent of any scroll offset — the frame's scroll state
+    /// stays outside the cache (round 5 1c).
+    pub scrolls: layout::ScrollTable,
     /// The layout resolved the root's percentage `height`/`min-height`/
     /// `max-height` against the viewport height (step 1p) — so, unlike the
     /// rest of the view, it changes with a height-only resize.
@@ -101,7 +107,9 @@ pub fn build_document_view(
         base_url: current_url,
         images,
     };
-    let clips = profile::time_block("view::compute_clips", || layout::compute_clips(&layout));
+    let (clips, scrolls) = profile::time_block("view::compute_clips", || {
+        layout::compute_clips_and_scrolls(&layout)
+    });
     let (mut commands, hidden_commands) = profile::time_block("view::build_display_list", || {
         render::build_display_list_with_hidden(&layout, &paint_ctx, &clips)
     });
@@ -153,6 +161,7 @@ pub fn build_document_view(
         links,
         layout_root: layout,
         clips,
+        scrolls,
         reads_viewport_height,
         style_reads_viewport_height,
         document_height: scroll_height,
@@ -515,6 +524,90 @@ fn image_command_for_layout_box(
         source_y: 0.0,
         tile: None,
     }))
+}
+
+/// How a click scrolls a box into view inside its scroll containers
+/// (compat round 5 step 0 P2 — docs/compat-round5.md D4·D9): the offsets
+/// to give each ancestor scroll container, innermost first, and what shows
+/// of the box once they are applied.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ScrollPlan {
+    /// `(container, scrollTop)`, innermost container first. Vertical only
+    /// (D4 — no horizontal scrolling); a container the box already fits in
+    /// isn't listed. Offsets are page px from the layout's own position.
+    pub steps: Vec<(NodeId, f32)>,
+    /// The part of the box left visible by every clip once the steps are
+    /// applied, in page coordinates before the page scrolls (the page's own
+    /// scroll is the caller's — the engine's `clamped_scroll`). `None` =
+    /// no amount of container scrolling shows it (`clipped`).
+    pub visible: Option<layout::Rect>,
+}
+
+/// The one scroll plan (P2): the probe's `scrollable` verdict
+/// (`mb_agent::reach`) and — from round 5 1c — the agent's click use it,
+/// so the measurement and the action can't drift apart. `rect` is the
+/// box of `node` in page coordinates (its transforms applied, no clip).
+///
+/// Container by container, innermost out (CSSOM View's `scrollIntoView`
+/// walk, centred like Puppeteer / Playwright and the engine's page
+/// scroll): what is left of the box after the clips between the container
+/// and it is scrolled to the port's centre (clamped to the scroll range)
+/// unless it already fits, then cut to the port. `overflow: hidden`
+/// containers scroll too (D4 decision). Today every offset starts at 0 —
+/// the frame's scroll state arrives with 1c.
+pub fn scroll_plan(
+    scrolls: &layout::ScrollTable,
+    clips: &layout::ClipTable,
+    node: NodeId,
+    rect: layout::Rect,
+) -> ScrollPlan {
+    let Some(member) = scrolls.member(node) else {
+        return ScrollPlan {
+            steps: Vec::new(),
+            visible: clips.visible_rect(node, rect),
+        };
+    };
+    let mut steps = Vec::new();
+    let mut visible = cut(Some(rect), member.local_clip);
+    let mut container = Some(member.container);
+    // Containers nest at most as deep as the DOM; the bound only guards a
+    // malformed table (a cycle can't come out of one tree walk).
+    let mut guard = 0;
+    while let (Some(id), Some(shown)) = (container, visible) {
+        let Some(scroll_box) = scrolls.scroll_box(id) else {
+            break;
+        };
+        guard += 1;
+        if guard > crate::dom::MAX_DOM_DEPTH {
+            break;
+        }
+        let port = scroll_box.port;
+        let fits = shown.y >= port.y && shown.y + shown.height <= port.y + port.height;
+        let offset = if fits {
+            0.0
+        } else {
+            let centre = shown.y + shown.height / 2.0 - (port.y + port.height / 2.0);
+            centre.clamp(0.0, scroll_box.max_scroll_y())
+        };
+        if offset != 0.0 {
+            steps.push((id, offset));
+        }
+        let moved = layout::Rect {
+            y: shown.y - offset,
+            ..shown
+        };
+        visible = cut(layout::clip::intersect(moved, port), scroll_box.local_clip);
+        container = scroll_box.parent;
+    }
+    ScrollPlan { steps, visible }
+}
+
+fn cut(rect: Option<layout::Rect>, clip: Option<layout::Rect>) -> Option<layout::Rect> {
+    match (rect, clip) {
+        (Some(rect), Some(clip)) => layout::clip::intersect(rect, clip),
+        (rect, None) => rect,
+        (None, _) => None,
+    }
 }
 
 pub fn point_in_rect(x: f32, y: f32, rect: layout::Rect) -> bool {

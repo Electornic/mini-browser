@@ -703,6 +703,48 @@ mod tests {
     }
 
     #[test]
+    fn cannot_read_property_error_names_the_undefined_member() {
+        // Round 5 P4: `near` on quickjs-ng's `cannot read property` — the
+        // excerpt `a.X.b` names `X`, the member that was undefined. Top
+        // level, inside a function, a property read with no call, and one
+        // inside a call's arguments.
+        let browser = browser_with_html(
+            "<div><script>var o = {}; var p = o.platform.replace(/x/, '');</script>\
+             <script>function f(a) { return a.pathname.charAt(0); } f({});</script>\
+             <script>var g = function () {}; var n = g.args.length;</script>\
+             <script>var q = {}; var u = 'os/'.concat(q.platform.replace(/ /g, '_'));</script></div>",
+        );
+        let errors = console_errors(&browser);
+        assert_eq!(errors.len(), 4, "{errors:?}");
+        assert!(
+            errors[0].contains("cannot read property 'replace' of undefined"),
+            "{}",
+            errors[0]
+        );
+        assert!(
+            errors[0].contains("near \"o.platform.replace\""),
+            "{}",
+            errors[0]
+        );
+        assert!(
+            errors[1].contains("near \"a.pathname.charAt\""),
+            "{}",
+            errors[1]
+        );
+        assert!(
+            errors[2].contains("near \"g.args.length\""),
+            "{}",
+            errors[2]
+        );
+        // The column is the read's start, past `concat(`: not `concat`.
+        assert!(
+            errors[3].contains("near \"q.platform.replace\""),
+            "{}",
+            errors[3]
+        );
+    }
+
+    #[test]
     fn script_survey_stats_count_classic_scripts_run_and_completed() {
         // Probe-only, process-wide (compat round 4 P4): other tests run
         // scripts in parallel, so only lower bounds hold.
@@ -717,6 +759,81 @@ mod tests {
             after.run - before.run > after.completed - before.completed,
             "the throwing script did not complete: {before:?} → {after:?}"
         );
+    }
+
+    #[test]
+    fn script_survey_counts_dynamic_scripts_per_insertion_method() {
+        // Round 5 P1 (probe only, per thread): a script made by
+        // createElement counts once when an insertion method connects it —
+        // appendChild, insertBefore (the GA snippet), append, before. Not
+        // innerHTML's, not JSON-LD, not an empty one, not a move.
+        let before = mb_runtime::js::script_survey_stats();
+        let _browser = browser_with_html(
+            "<div id=host><p id=first>x</p><script>\
+             var host = document.getElementById('host');\
+             function make(src) { var s = document.createElement('script'); s.src = src; return s; }\
+             var a = make('/a.js'); host.appendChild(a);\
+             host.insertBefore(make('/b.js'), document.getElementById('first'));\
+             host.append(make('/c.js'));\
+             document.getElementById('first').before(make('/d.js'));\
+             host.appendChild(a);\
+             var json = document.createElement('script'); json.type = 'application/ld+json'; json.textContent = '{}';\
+             host.appendChild(json);\
+             host.appendChild(document.createElement('script'));\
+             var detached = document.createElement('div'); detached.appendChild(make('/e.js'));\
+             host.insertAdjacentHTML('beforeend', '<script src=/f.js></scr' + 'ipt>');\
+             host.innerHTML += '<script>var z = 1;</scr' + 'ipt>';\
+             </script></div>",
+        );
+        let after = mb_runtime::js::script_survey_stats();
+        assert_eq!(after.dynamic - before.dynamic, 4, "{before:?} → {after:?}");
+        assert_eq!(
+            after.dynamic_completed, before.dynamic_completed,
+            "none runs yet"
+        );
+        // The parser's own script is classic, not dynamic.
+        assert_eq!(after.run - before.run, 1);
+    }
+
+    #[test]
+    fn script_survey_counts_detached_subtree_scripts_when_connected() {
+        let before = mb_runtime::js::script_survey_stats();
+        let _browser = browser_with_html(
+            "<div id=host><script>\
+             var box = document.createElement('div');\
+             var s = document.createElement('script'); s.textContent = 'var y = 2;';\
+             box.appendChild(s);\
+             var t = document.createElement('script'); t.type = 'module'; t.src = '/m.js';\
+             box.appendChild(t);\
+             document.getElementById('host').appendChild(box);\
+             </script></div>",
+        );
+        let after = mb_runtime::js::script_survey_stats();
+        assert_eq!(after.dynamic - before.dynamic, 2, "classic + module");
+    }
+
+    #[test]
+    fn script_survey_counts_modules_and_nomodule_apart() {
+        // The document's module scripts (none runs), nomodule classics (they
+        // run today — inside `run` too), JSON-LD in neither.
+        let before = mb_runtime::js::script_survey_stats();
+        let _browser = browser_with_html(
+            "<div><script type=module src=/app.js></script><script type=module>import x from '/x.js';</script>\
+             <script type=module></script><script nomodule>var legacy = 1;</script>\
+             <script nomodule>document.nope()</script><script type=application/ld+json>{}</script>\
+             <script>var plain = 1;</script></div>",
+        );
+        let after = mb_runtime::js::script_survey_stats();
+        assert_eq!(
+            after.modules - before.modules,
+            2,
+            "external + inline with text"
+        );
+        assert_eq!(after.modules_completed, before.modules_completed);
+        assert_eq!(after.nomodule_run - before.nomodule_run, 2);
+        assert_eq!(after.nomodule_completed - before.nomodule_completed, 1);
+        assert_eq!(after.run - before.run, 3);
+        assert_eq!(after.completed - before.completed, 2);
     }
 
     #[test]

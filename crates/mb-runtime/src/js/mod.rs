@@ -50,6 +50,7 @@ mod element;
 pub mod error_location;
 mod event;
 mod fetch;
+mod insertion;
 mod platform;
 mod popover;
 mod storage;
@@ -65,8 +66,8 @@ pub use cookie::{CookieJar, SharedCookieJar};
 
 pub use console::ConsoleMessage;
 pub use dialogs::DialogRecord;
-pub(crate) use survey::note_script_run;
 pub use survey::{ScriptSurveyStats, script_survey_stats};
+pub(crate) use survey::{note_module_script, note_script_run};
 use timers::ClockSource;
 pub use timers::FixedClock;
 
@@ -293,6 +294,11 @@ impl JsRuntime {
             crypto::register_crypto(&ctx).expect("crypto should register");
             // Dialog + popover methods (4a′): after timers and events.
             popover::register_popover(&ctx, dom.clone()).expect("popover should register");
+            // The always-on script insertion wrapper (round 5 P1; 3b runs
+            // scripts from it) — after every module that installs a DOM
+            // insertion method, before the custom element reactions wrap it.
+            insertion::register_insertion(&ctx, dom.clone())
+                .expect("script insertion wrapper should register");
             // Last: wraps the tree / attribute methods every other module
             // installed (custom element reactions, 2c).
             custom_elements::register_custom_elements(&ctx, dom.clone())
@@ -578,8 +584,7 @@ impl JsRuntime {
             let sources = self.sources.borrow();
             let near = location
                 .as_ref()
-                .filter(|_| error_location::wants_near(&caught.message))
-                .and_then(|l| error_location::near(sources.get(&l.url)?, l.line, l.col));
+                .and_then(|l| error_location::near_for(&caught.message, sources.get(&l.url)?, l));
             Box::new(ScriptError {
                 message: caught.message,
                 location,

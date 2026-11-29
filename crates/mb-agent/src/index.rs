@@ -399,6 +399,35 @@ pub(crate) fn find_visible_rect(
     contents_click_rect(layout_box, id, clips)
 }
 
+/// The box of `id` the way [`find_visible_rect`] sees it but before any
+/// clip (compat round 5 P2 — what a scroll plan moves): its boxes under
+/// their transforms, unioned, with the node that owns them (`id` itself;
+/// for a `display: contents` element its first lifted box with area). `None`
+/// without a box.
+pub(crate) fn find_page_rect(layout_box: &LayoutBox, id: NodeId) -> Option<(NodeId, Rect)> {
+    let mut found: Option<Rect> = None;
+    let mut first_lifted: Option<(NodeId, Rect)> = None;
+    let mut stack = vec![(layout_box, Affine::IDENTITY)];
+    while let Some((b, inherited)) = stack.pop() {
+        let matrix = inherited.compose(render::transform_for(b));
+        if let Some(node) = styled_node(b) {
+            if node.node_id == id {
+                let page = page_rect(border_box(b), matrix);
+                found = Some(found.map_or(page, |f| union(f, page)));
+            } else if first_lifted.is_none() && node.contents_ancestors.contains(&id) {
+                let border = border_box(b);
+                if border.width > 0.0 && border.height > 0.0 {
+                    first_lifted = Some((node.node_id, page_rect(border, matrix)));
+                }
+            }
+        }
+        for child in b.children.iter().rev() {
+            stack.push((child, matrix));
+        }
+    }
+    found.map(|rect| (id, rect)).or(first_lifted)
+}
+
 /// Where a `display: contents` element is clicked (3a): its **first**
 /// lifted box with area, not the union (whose centre can fall between the
 /// children). The first such box that shows through its clip; `Err` when

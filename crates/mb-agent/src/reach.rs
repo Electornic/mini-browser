@@ -11,7 +11,11 @@
 //     element — `hidden`, `clipped`, `offscreen_x`, `intercepted` (with its
 //     cause), first match wins — plus the frozen ours/browser-too split
 //     (P2b). The probe counts these per site; nothing in the browser's
-//     behaviour reads them.
+//     behaviour reads them. Round 5 step 0 (P2, docs/compat-round5.md D9)
+//     splits `clipped` in two: `scrollable` when scrolling its scroll
+//     containers would show it (`scroll_plan` — a thin wrapper of the
+//     engine's `view::scroll_plan`, which round 5 1c's click also uses),
+//     else `clipped`. The frozen category name stays `clipped` for both.
 //
 // The classification measures Chrome's rules from the start, not ours:
 // links are judged by the hit test like any other element (in Chrome a
@@ -24,11 +28,11 @@ use mb_runtime::chrome::CHROME_HEIGHT;
 use mb_runtime::css::{Unit, Value};
 use mb_runtime::dom::{Document, NodeId};
 use mb_runtime::input::WindowInput;
-use mb_runtime::layout::{BoxType, ClipTable, LayoutBox, Rect};
+use mb_runtime::layout::{BoxType, ClipTable, LayoutBox, Rect, ScrollTable};
 use mb_runtime::render;
 use mb_runtime::state::clamped_scroll;
 use mb_runtime::style::StyledNode;
-use mb_runtime::view;
+use mb_runtime::view::{self, DocumentView, ScrollPlan};
 
 use crate::error::ClipHint;
 use crate::index;
@@ -49,6 +53,20 @@ pub fn visible_rect(
     clips: &ClipTable,
 ) -> Option<Result<Rect, ()>> {
     index::find_visible_rect(layout_root, id, clips)
+}
+
+/// How scrolling `id`'s scroll containers brings it into view (compat
+/// round 5 P2): the engine's [`view::scroll_plan`] for its box. `None`
+/// without a box. The click doesn't scroll containers yet (round 5 1c);
+/// the probe's `scrollable` verdict reads this.
+pub fn scroll_plan(
+    layout_root: &LayoutBox,
+    scrolls: &ScrollTable,
+    clips: &ClipTable,
+    id: NodeId,
+) -> Option<ScrollPlan> {
+    let (owner, rect) = index::find_page_rect(layout_root, id)?;
+    Some(view::scroll_plan(scrolls, clips, owner, rect))
 }
 
 /// The scroll offset `click` asks for to bring `rect` into view — its
@@ -246,8 +264,15 @@ pub enum Reach {
     /// `visibility: hidden/collapse` (nearest declaration up the tree), or
     /// `inert` on it or an ancestor.
     Hidden,
-    /// Its overflow clip hides all of it (the click refuses).
+    /// Its overflow clip hides all of it (the click refuses), and no
+    /// scrolling of its scroll containers shows it (round 5 P2).
     Clipped,
+    /// Its overflow clip hides all of it today, but scrolling its scroll
+    /// containers (`overflow: hidden` ones too — D4) shows a part whose
+    /// in-view centre is in the viewport: reachable once the click scrolls
+    /// them (round 5 1c). Geometry only — a cover over it afterwards is
+    /// ②s's to find. Inside the frozen `clipped` category (P2, D9).
+    Scrollable,
     /// Nothing of its visible box is inside the viewport's width.
     OffscreenX { browser_too: bool },
     /// Something else is hit at the in-view centre.
@@ -286,16 +311,22 @@ pub enum InterceptCause {
 }
 
 impl Reach {
-    /// The category name (`unreachable.txt`), `None` when reachable or not
-    /// in the union.
+    /// The frozen category name (round 4 — `unreachable.txt`), `None` when
+    /// reachable or not in the union. `scrollable` is part of `clipped`
+    /// here; [`Reach::scrollable`] tells them apart.
     pub fn category(self) -> Option<&'static str> {
         match self {
             Self::Reached | Self::NoBox => None,
             Self::Hidden => Some("hidden"),
-            Self::Clipped => Some("clipped"),
+            Self::Clipped | Self::Scrollable => Some("clipped"),
             Self::OffscreenX { .. } => Some("offscreen_x"),
             Self::Intercepted(_) => Some("intercepted"),
         }
+    }
+
+    /// Round 5 P2: a frozen-`clipped` element that scrolling shows.
+    pub fn scrollable(self) -> bool {
+        self == Self::Scrollable
     }
 
     /// The P2b split: does Chrome fail the same way? (`hidden`/`clipped`
@@ -334,6 +365,7 @@ pub struct ReachContext<'a> {
     document: &'a Document,
     layout_root: &'a LayoutBox,
     clips: &'a ClipTable,
+    scrolls: &'a ScrollTable,
     document_height: f32,
     viewport: Viewport,
     /// The page's scroll offset before the click scrolls.
@@ -342,21 +374,23 @@ pub struct ReachContext<'a> {
 }
 
 impl<'a> ReachContext<'a> {
+    /// The page of `view` (its layout, clip and scroll tables, document
+    /// height), with the page scrolled to `scroll`.
     pub fn new(
         document: &'a Document,
-        layout_root: &'a LayoutBox,
-        clips: &'a ClipTable,
-        document_height: f32,
+        view: &'a DocumentView,
         viewport: Viewport,
         scroll: f32,
     ) -> Self {
+        let layout_root = &view.layout_root;
         let mut facts = BTreeMap::new();
         collect_facts(layout_root, BoxFacts::default(), viewport.width, &mut facts);
         Self {
             document,
             layout_root,
-            clips,
-            document_height,
+            clips: &view.clips,
+            scrolls: &view.scrolls,
+            document_height: view.document_height,
             viewport,
             scroll,
             facts,
@@ -404,7 +438,7 @@ impl<'a> ReachContext<'a> {
         }
         let visible = match visible_rect(self.layout_root, id, self.clips) {
             Some(Ok(visible)) => visible,
-            Some(Err(())) => return Reach::Clipped,
+            Some(Err(())) => return self.clipped_or_scrollable(id),
             None => return Reach::NoBox,
         };
         let scroll = scroll_for_click(visible, self.scroll, self.viewport, self.document_height);
@@ -440,6 +474,23 @@ impl<'a> ReachContext<'a> {
             overlay,
             above_page: visible.y + visible.height <= 0.0,
         })
+    }
+
+    /// P2: a clipped-away `id` is `scrollable` when its scroll plan leaves
+    /// a part whose in-view centre — after the page scrolls the way
+    /// `click` would — is inside the viewport's width.
+    fn clipped_or_scrollable(&self, id: NodeId) -> Reach {
+        let shown = scroll_plan(self.layout_root, self.scrolls, self.clips, id)
+            .and_then(|plan| plan.visible);
+        let reachable = shown.is_some_and(|shown| {
+            let scroll = scroll_for_click(shown, self.scroll, self.viewport, self.document_height);
+            in_view_centre(shown, scroll, self.viewport).is_some()
+        });
+        if reachable {
+            Reach::Scrollable
+        } else {
+            Reach::Clipped
+        }
     }
 
     fn reaches(&self, hit: NodeId, target: NodeId) -> bool {
@@ -603,14 +654,7 @@ mod tests {
         }
 
         fn context(&self) -> ReachContext<'_> {
-            ReachContext::new(
-                &self.document,
-                &self.view.layout_root,
-                &self.view.clips,
-                self.view.document_height,
-                VIEWPORT,
-                0.0,
-            )
+            ReachContext::new(&self.document, &self.view, VIEWPORT, 0.0)
         }
 
         fn by_id(&self, id_attr: &str) -> NodeId {
@@ -806,6 +850,119 @@ mod tests {
             "{:?}",
             page.reach("d")
         );
+    }
+
+    // Round 5 P2: `clipped` split by whether scrolling the scroll
+    // containers (hidden ones too — D4) would show the element.
+    const SIDEBAR: &str = "body { margin: 0; } #box { width: 200px; height: 100px; } \
+                           #pad { height: 300px; } #t { display: block; height: 20px; }";
+
+    fn sidebar(overflow: &str) -> Page {
+        Page::new(
+            "<html><body><div id=box><div id=pad></div><a id=t href=/x>Far</a></div></body></html>",
+            &format!("{SIDEBAR} #box {{ overflow: {overflow}; }}"),
+        )
+    }
+
+    #[test]
+    fn link_low_in_a_scroll_container_is_scrollable() {
+        let page = sidebar("auto");
+        assert_eq!(page.reach("t"), Reach::Scrollable);
+        assert_eq!(page.reach("t").category(), Some("clipped"), "frozen name");
+        assert!(!page.reach("t").browser_too());
+    }
+
+    #[test]
+    fn link_low_in_an_overflow_hidden_box_is_scrollable() {
+        // D4: `hidden` is a scroll container (script and the agent's click
+        // scroll it; a person's wheel doesn't).
+        assert_eq!(sidebar("hidden").reach("t"), Reach::Scrollable);
+    }
+
+    #[test]
+    fn link_under_overflow_clip_stays_clipped() {
+        assert_eq!(sidebar("clip").reach("t"), Reach::Clipped);
+    }
+
+    #[test]
+    fn link_past_the_scroll_range_stays_clipped() {
+        // Pulled above the port by a negative margin: overflow past the
+        // top edge can't be scrolled to.
+        let page = Page::new(
+            "<html><body><div id=box><a id=t href=/x>Up</a><div id=pad></div></div></body></html>",
+            "body { margin: 0; } #box { margin-top: 100px; height: 100px; overflow: auto; } \
+             #t { display: block; height: 20px; margin-top: -60px; } #pad { height: 300px; }",
+        );
+        assert_eq!(page.reach("t"), Reach::Clipped);
+    }
+
+    #[test]
+    fn scroll_container_hidden_by_an_outer_clip_stays_clipped() {
+        let page = Page::new(
+            "<html><body><div id=outer><div id=box><a id=t href=/x>In</a></div></div></body></html>",
+            "body { margin: 0; } #outer { height: 0; overflow: clip; } \
+             #box { height: 100px; overflow: auto; } #t { display: block; height: 20px; }",
+        );
+        assert_eq!(page.reach("t"), Reach::Clipped);
+    }
+
+    #[test]
+    fn link_in_two_nested_scroll_containers_is_scrollable() {
+        let page = Page::new(
+            "<html><body><div id=outer><div id=pad1></div><div id=inner><div id=pad2></div>\
+             <a id=t href=/x>Deep</a></div></div></body></html>",
+            "body { margin: 0; } #outer { height: 100px; overflow: auto; } #pad1 { height: 200px; } \
+             #inner { height: 100px; overflow: auto; } #pad2 { height: 200px; } \
+             #t { display: block; height: 20px; }",
+        );
+        assert_eq!(page.reach("t"), Reach::Scrollable);
+    }
+
+    #[test]
+    fn scroll_plan_is_shared_by_view_and_reach() {
+        // The probe's plan is the engine's own (1c's click calls the same
+        // `view::scroll_plan`): inner container first, then the outer one,
+        // each centring what is left of the link in its port.
+        let page = Page::new(
+            "<html><body><div id=outer><div id=pad1></div><div id=inner><div id=pad2></div>\
+             <a id=t href=/x>Deep</a></div></div></body></html>",
+            "body { margin: 0; } #outer { height: 100px; overflow: auto; } #pad1 { height: 200px; } \
+             #inner { height: 100px; overflow: auto; } #pad2 { height: 200px; } \
+             #t { display: block; height: 20px; }",
+        );
+        let t = page.by_id("t");
+        let plan = scroll_plan(
+            &page.view.layout_root,
+            &page.view.scrolls,
+            &page.view.clips,
+            t,
+        )
+        .unwrap();
+        let rect = index::find_rect(&page.view.layout_root, t).unwrap();
+        assert_eq!(
+            plan,
+            view::scroll_plan(&page.view.scrolls, &page.view.clips, t, rect)
+        );
+        // Link at y 400 in the inner port [200, 300) (scroll range 120):
+        // centre wants 150, clamped to 120 → link at 280..300. Then the
+        // outer port [0, 100) (range 200): 290 − 50 = 240 → clamped 200.
+        assert_eq!(
+            plan.steps,
+            vec![(page.by_id("inner"), 120.0), (page.by_id("outer"), 200.0)]
+        );
+        let shown = plan.visible.unwrap();
+        assert_eq!((shown.y, shown.height), (80.0, 20.0));
+        // Outside any container: no steps, its own box.
+        let outer = page.by_id("outer");
+        let plan = scroll_plan(
+            &page.view.layout_root,
+            &page.view.scrolls,
+            &page.view.clips,
+            outer,
+        )
+        .unwrap();
+        assert!(plan.steps.is_empty());
+        assert!(plan.visible.is_some());
     }
 
     #[test]

@@ -144,6 +144,81 @@ pub fn near(source: &str, line: u32, col: u32) -> Option<String> {
     Some(expression.chars().skip(skip).collect())
 }
 
+/// The member expression a failed property read starts at (compat round 5
+/// P4). For `cannot read property` quickjs-ng puts the column on the
+/// **start** of the expression (`f(a.X.b)` → on `a`), not past a `(` as
+/// for calls — so [`near`]'s "just after `(`" rule would name the function
+/// around it. Read the chain forward instead: names and dots, with call /
+/// index groups kept as `()` / `[]` (`e.nav().X.b`), up to the end of the
+/// chain. Same byte column and length cap as [`near`].
+pub fn member_chain_at(source: &str, line: u32, col: u32) -> Option<String> {
+    let text = source.lines().nth(line.checked_sub(1)? as usize)?;
+    let chars: Vec<char> = text.chars().collect();
+    let mut i = char_index_at_byte(text, col.checked_sub(1)? as usize);
+    while i < chars.len() && chars[i].is_whitespace() {
+        i += 1;
+    }
+    let mut out = String::new();
+    loop {
+        let start = i;
+        while i < chars.len() && is_member_char(chars[i]) {
+            i += 1;
+        }
+        out.extend(&chars[start..i]);
+        match chars.get(i) {
+            Some(&open @ ('(' | '[')) => {
+                // A group continues the chain only through a `.` (a final
+                // call is the failed read's own, not part of the excerpt).
+                let close = if open == '(' { ')' } else { ']' };
+                let Some(end) = balanced_end(&chars, i, open, close) else {
+                    break;
+                };
+                if chars.get(end + 1) != Some(&'.') {
+                    break;
+                }
+                out.push(open);
+                out.push(close);
+                i = end + 1;
+            }
+            Some('?') if chars.get(i + 1) == Some(&'.') => {
+                out.push('.');
+                i += 2;
+            }
+            _ => break,
+        }
+        if i == start {
+            break;
+        }
+    }
+    let chain = out.trim_matches('.');
+    if !chain
+        .chars()
+        .any(|c| c.is_alphabetic() || c == '_' || c == '$')
+    {
+        return None;
+    }
+    let skip = chain.chars().count().saturating_sub(MAX_NEAR_CHARS);
+    Some(chain.chars().skip(skip).collect())
+}
+
+// The index of the bracket closing the one at `open_at` (strings are not
+// parsed — a stray bracket inside one, or none within 400 chars, gives
+// `None` and the chain ends before the group).
+fn balanced_end(chars: &[char], open_at: usize, open: char, close: char) -> Option<usize> {
+    let mut depth = 0usize;
+    for (offset, &c) in chars.iter().enumerate().skip(open_at).take(400) {
+        if c == open {
+            depth += 1;
+        } else if c == close {
+            depth -= 1;
+            if depth == 0 {
+                return Some(offset);
+            }
+        }
+    }
+    None
+}
+
 // The index of the character holding byte `byte` of `text` (a byte inside
 // a multibyte character maps to that character; past the end → the end).
 fn char_index_at_byte(text: &str, byte: usize) -> usize {
@@ -188,11 +263,16 @@ fn is_member_char(c: char) -> bool {
     c.is_alphanumeric() || c == '_' || c == '$' || c == '.'
 }
 
-/// Whether `near` helps for this message: QuickJS names the property in
-/// `cannot read property` and the variable in `is not defined`, but not
-/// the callee in `not a function` / `not a constructor`.
+/// Whether `near` helps for this message: QuickJS names the variable in
+/// `is not defined`, but not the callee in `not a function` / `not a
+/// constructor` — and in `cannot read property 'b' of undefined` it names
+/// the property read, not the expression that was undefined (`a.X` of
+/// `a.X.b` — compat round 5 P4: the missing API is `X`, so the excerpt
+/// `a.X.b` is what tells it).
 pub fn wants_near(message: &str) -> bool {
-    message.contains("not a function") || message.contains("not a constructor")
+    message.contains("not a function")
+        || message.contains("not a constructor")
+        || message.contains("cannot read property")
 }
 
 /// The one-line form: `{message} (near "x") at {url}:{line}:{col}`.
@@ -225,13 +305,82 @@ pub fn describe_error<'s>(
     let near = location
         .as_ref()
         .filter(|_| wants_near(message))
-        .and_then(|l| near(source_for(&l.url)?, l.line, l.col));
+        .and_then(|l| near_for(message, source_for(&l.url)?, l));
     describe(message, location.as_ref(), near.as_deref())
+}
+
+/// The `near` excerpt for `message` at `location` in its script's
+/// `source` — the one rule both error paths (top-level scripts and
+/// `__mb_report_error`) use: `None` unless [`wants_near`]; a failed
+/// property read reads the member chain from its start
+/// ([`member_chain_at`]), a failed call cuts the callee ([`near`]).
+pub fn near_for(message: &str, source: &str, location: &Location) -> Option<String> {
+    if !wants_near(message) {
+        return None;
+    }
+    if message.contains("cannot read property") {
+        member_chain_at(source, location.line, location.col)
+    } else {
+        near(source, location.line, location.col)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn near_is_added_for_cannot_read_property() {
+        // Round 5 P4: quickjs-ng's wording; the column is the start of the
+        // member expression (measured in mb-runtime `main_tests`).
+        let message = "TypeError: cannot read property 'replace' of undefined";
+        assert!(wants_near(message));
+        let source = "var p = navigator.platform.replace(/x/, '');";
+        let line = describe_error(
+            message,
+            Some("    at <eval> (https://a.example/sdk.js:1:9)\n"),
+            |_| Some(source),
+        );
+        assert_eq!(
+            line,
+            "TypeError: cannot read property 'replace' of undefined (near \"navigator.platform.replace\") at https://a.example/sdk.js:1:9"
+        );
+        assert!(!wants_near("ReferenceError: x is not defined"));
+    }
+
+    #[test]
+    fn property_read_near_reads_the_chain_from_its_start() {
+        // quickjs-ng's column for a failed read is the expression's first
+        // character, often just past a `(` (hand-written shapes).
+        let line = |text: &str, before: &str| {
+            let col = text.find(before).unwrap() as u32 + 1;
+            member_chain_at(text, 1, col)
+        };
+        let call_arg = r#"x.push("os/".concat(nav.platform.replace(/ /g,"_")));"#;
+        assert_eq!(line(call_arg, "nav."), Some("nav.platform.replace".into()));
+        let after_call = r#"s = "d/" + e.getNav().platform.replace(/ /g, "_");"#;
+        assert_eq!(
+            line(after_call, "e.getNav"),
+            Some("e.getNav().platform.replace".into())
+        );
+        let no_call = "if (f.args.length > 1) {}";
+        assert_eq!(line(no_call, "f.args"), Some("f.args.length".into()));
+        let optional = "var v = a?.b.dataset.ved;";
+        assert_eq!(line(optional, "a?."), Some("a.b.dataset.ved".into()));
+        // And through `describe_error`: the old rule would name `concat`.
+        let described = describe_error(
+            "TypeError: cannot read property 'replace' of undefined",
+            Some(&format!(
+                "    at <eval> (https://a.example/sdk.js:1:{})\n",
+                call_arg.find("nav.").unwrap() + 1
+            )),
+            |_| Some(call_arg),
+        );
+        assert!(
+            described.contains(r#"(near "nav.platform.replace")"#),
+            "{described}"
+        );
+    }
 
     #[test]
     fn format_caught_error_parses_first_frame() {
@@ -391,7 +540,8 @@ mod tests {
     }
 
     #[test]
-    fn near_is_only_added_for_call_errors() {
+    fn near_is_only_added_for_call_and_read_errors() {
+        // Round 5 P4 added failed property reads (round 4 left them bare).
         let line = describe_error(
             "cannot read property 'y' of undefined",
             Some("    at <eval> (https://a.example/x.js:1:13)\n"),
@@ -399,7 +549,16 @@ mod tests {
         );
         assert_eq!(
             line,
-            "cannot read property 'y' of undefined at https://a.example/x.js:1:13"
+            "cannot read property 'y' of undefined (near \"g.x.y\") at https://a.example/x.js:1:13"
+        );
+        let undefined = describe_error(
+            "ReferenceError: g is not defined",
+            Some("    at <eval> (https://a.example/x.js:1:1)\n"),
+            |_| Some("g.x.y()"),
+        );
+        assert_eq!(
+            undefined,
+            "ReferenceError: g is not defined at https://a.example/x.js:1:1"
         );
         let no_stack = describe_error("not a function", None, |_| None);
         assert_eq!(no_stack, "not a function");

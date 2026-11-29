@@ -33,6 +33,16 @@
 //   doesn't add a clip (its clip would be a rotated quad): showing too much
 //   is less bad than hiding what should show. Clips from above the rotation
 //   still apply (in page space).
+//
+// The same walk records the scroll containers (compat round 5 step 0 P2,
+// docs/compat-round5.md "P2"): `ScrollTable` — each container's scrollport
+// and scrollable overflow rectangle (`scroll_extent`), and for each box
+// the nearest container it scrolls in plus the clip between that
+// container's port and the box (clips that move when the container
+// scrolls). A scroll container is an overflow box whose `overflow` isn't
+// `clip` (CSSOM View: `hidden` scrolls too — by script and the agent's
+// click, not by a person's wheel). Same containing-block rules as the clip
+// itself, so the two can't disagree. `view::scroll_plan` reads it.
 
 use std::collections::HashMap;
 
@@ -79,18 +89,112 @@ impl ClipTable {
     }
 }
 
+/// One scroll container (compat round 5 step 0 P2). Rectangles are in the
+/// clip table's space: page coordinates under axis-aligned transforms, at
+/// scroll offset 0 everywhere (the layout's own positions).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ScrollBox {
+    /// The scrollport: its padding box.
+    pub port: Rect,
+    /// The scrollable overflow rectangle (CSSOM View): the port grown to
+    /// the border boxes of everything that scrolls in it (each cut to the
+    /// clips between the port and it; a nested container counts with its
+    /// own border box, not its content). Overflow past the top / left edge
+    /// is cut at the port's edge — it can't be scrolled to.
+    pub extent: Rect,
+    /// A person's wheel scrolls it (`auto` / `scroll` / `overlay` on an
+    /// axis); `hidden` only scrolls by script and the agent's click (D4).
+    pub user_scrollable: bool,
+    /// The container it scrolls inside, if any.
+    pub parent: Option<NodeId>,
+    /// The clip between `parent`'s port (or, without a parent, the page)
+    /// and this box — what still cuts its port once it is scrolled into
+    /// view. `None` = nothing.
+    pub local_clip: Option<Rect>,
+}
+
+impl ScrollBox {
+    /// How far the content can scroll down (`scrollHeight − clientHeight`).
+    pub fn max_scroll_y(&self) -> f32 {
+        (self.extent.height - self.port.height).max(0.0)
+    }
+}
+
+/// Where a box scrolls: its nearest scroll container and the clip between
+/// that container's port and the box (it moves with the container).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ScrollMember {
+    pub container: NodeId,
+    pub local_clip: Option<Rect>,
+}
+
+/// Every scroll container under a layout root, and which container each
+/// box scrolls in (boxes outside any container aren't listed — their clip
+/// is the clip table's).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ScrollTable {
+    boxes: HashMap<NodeId, ScrollBox>,
+    members: HashMap<NodeId, ScrollMember>,
+}
+
+impl ScrollTable {
+    /// The scroll container `node`, if it is one.
+    pub fn scroll_box(&self, node: NodeId) -> Option<&ScrollBox> {
+        self.boxes.get(&node)
+    }
+
+    /// The scrollable overflow rectangle of the scroll container `node`.
+    pub fn scroll_extent(&self, node: NodeId) -> Option<Rect> {
+        self.boxes.get(&node).map(|b| b.extent)
+    }
+
+    /// The nearest scroll container the boxes of `node` scroll in.
+    pub fn member(&self, node: NodeId) -> Option<ScrollMember> {
+        self.members.get(&node).copied()
+    }
+
+    /// Number of scroll containers.
+    pub fn len(&self) -> usize {
+        self.boxes.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.boxes.is_empty()
+    }
+}
+
 /// The effective clip of every box under `root`. Iterative (layout trees
 /// are as deep as the DOM); one visit per box.
 pub fn compute_clips(root: &LayoutBox) -> ClipTable {
+    compute_clips_and_scrolls(root).0
+}
+
+/// [`compute_clips`] and the [`ScrollTable`] of the same walk.
+pub fn compute_clips_and_scrolls(root: &LayoutBox) -> (ClipTable, ScrollTable) {
     let mut table = ClipTable::default();
+    let mut scrolls = ScrollTable::default();
+    // Bottom / right edges of what scrolls in each container, folded into
+    // the extents at the end (a container is entered before its content).
+    let mut reach: HashMap<NodeId, (f32, f32)> = HashMap::new();
     let mut stack = vec![(root, Context::default())];
     while let Some((layout_box, context)) = stack.pop() {
-        let inner = visit(layout_box, &context, &mut table);
+        let inner = visit(layout_box, &context, &mut table, &mut scrolls, &mut reach);
         for child in layout_box.children.iter().rev() {
             stack.push((child, inner));
         }
     }
-    table
+    for (id, (right, bottom)) in reach {
+        if let Some(scroll_box) = scrolls.boxes.get_mut(&id) {
+            let port = scroll_box.port;
+            scroll_box.extent = Rect {
+                x: port.x,
+                y: port.y,
+                width: (port.x + port.width).max(right) - port.x,
+                height: (port.y + port.height).max(bottom) - port.y,
+            };
+        }
+    }
+    (table, scrolls)
 }
 
 /// What a box inherits from its ancestors.
@@ -100,8 +204,18 @@ struct Context {
     flow: Option<Rect>,
     /// Clip for `position: absolute` boxes.
     abs: Option<Rect>,
+    /// The nearest scroll container of in-flow / absolute boxes, and the
+    /// clip since its port (P2 — same containing-block rules as the clip).
+    flow_scroll: Scroll,
+    abs_scroll: Scroll,
     /// The paint walk's inherited matrix (ancestors' transforms).
     matrix: Affine,
+}
+
+#[derive(Clone, Copy, Default)]
+struct Scroll {
+    container: Option<NodeId>,
+    local: Option<Rect>,
 }
 
 impl Default for Context {
@@ -109,23 +223,31 @@ impl Default for Context {
         Self {
             flow: None,
             abs: None,
+            flow_scroll: Scroll::default(),
+            abs_scroll: Scroll::default(),
             matrix: Affine::IDENTITY,
         }
     }
 }
 
 /// Record `layout_box`'s own clip and return what its children inherit.
-fn visit(layout_box: &LayoutBox, context: &Context, table: &mut ClipTable) -> Context {
+fn visit(
+    layout_box: &LayoutBox,
+    context: &Context,
+    table: &mut ClipTable,
+    scrolls: &mut ScrollTable,
+    reach: &mut HashMap<NodeId, (f32, f32)>,
+) -> Context {
     let matrix = context.matrix.compose(transform_for(layout_box));
     let Some(node) = layout_box.styled_node() else {
         // Anonymous boxes are in-flow and clip nothing.
         return Context { matrix, ..*context };
     };
     let position = keyword(node, "position");
-    let mut own = match position {
-        Some("absolute") => context.abs,
-        Some("fixed") => None,
-        _ => context.flow,
+    let (mut own, mut scroll) = match position {
+        Some("absolute") => (context.abs, context.abs_scroll),
+        Some("fixed") => (None, Scroll::default()),
+        _ => (context.flow, context.flow_scroll),
     };
     let axis_aligned = matrix.is_axis_aligned();
     let border = layout_box.dimensions.border_box();
@@ -133,26 +255,75 @@ fn visit(layout_box: &LayoutBox, context: &Context, table: &mut ClipTable) -> Co
         && matches!(position, Some("absolute" | "fixed"))
         && let Some(rect) = clip_rect(node, border)
     {
-        own = Some(meet(own, map_rect(matrix, rect)));
+        let rect = map_rect(matrix, rect);
+        own = Some(meet(own, rect));
+        scroll.local = Some(meet(scroll.local, rect));
     }
     if axis_aligned && let Some(rect) = clip_path_inset(node, border) {
-        own = Some(meet(own, map_rect(matrix, rect)));
+        let rect = map_rect(matrix, rect);
+        own = Some(meet(own, rect));
+        scroll.local = Some(meet(scroll.local, rect));
     }
     if let Some(rect) = own {
         table.clips.insert(node.node_id, rect);
+    }
+    if let Some(container) = scroll.container {
+        scrolls.members.insert(
+            node.node_id,
+            ScrollMember {
+                container,
+                local_clip: scroll.local,
+            },
+        );
+        // What scrolls in the container makes its extent (a box under a
+        // rotation has no axis-aligned rectangle to add — like its clip).
+        if axis_aligned {
+            let page = map_rect(matrix, border);
+            let shown = match scroll.local {
+                None => Some(page),
+                Some(clip) => intersect(page, clip),
+            };
+            if let Some(shown) = shown {
+                let edge = reach.entry(container).or_insert((f32::MIN, f32::MIN));
+                edge.0 = edge.0.max(shown.x + shown.width);
+                edge.1 = edge.1.max(shown.y + shown.height);
+            }
+        }
     }
 
     // Descendants: an out-of-flow box restarts the flow clip from its own.
     let mut inner = Context {
         flow: own,
+        flow_scroll: scroll,
         matrix,
         ..*context
     };
-    if axis_aligned && let Some(rect) = overflow_clip(layout_box, node) {
-        inner.flow = Some(meet(inner.flow, map_rect(matrix, rect)));
+    if axis_aligned && let Some((rect, scroller)) = overflow_clip(layout_box, node) {
+        let rect = map_rect(matrix, rect);
+        inner.flow = Some(meet(inner.flow, rect));
+        match scroller {
+            Some(user_scrollable) => {
+                scrolls.boxes.insert(
+                    node.node_id,
+                    ScrollBox {
+                        port: rect,
+                        extent: rect,
+                        user_scrollable,
+                        parent: scroll.container,
+                        local_clip: scroll.local,
+                    },
+                );
+                inner.flow_scroll = Scroll {
+                    container: Some(node.node_id),
+                    local: None,
+                };
+            }
+            None => inner.flow_scroll.local = Some(meet(inner.flow_scroll.local, rect)),
+        }
     }
     if matches!(position, Some("relative" | "absolute" | "fixed")) {
         inner.abs = inner.flow;
+        inner.abs_scroll = inner.flow_scroll;
     }
     inner
 }
@@ -191,8 +362,11 @@ fn map_rect(matrix: Affine, rect: Rect) -> Rect {
 /// f32 sums exact to the pixel.
 const UNBOUNDED: f32 = 1.0e8;
 
-/// The padding-box clip `overflow` puts on `node`'s descendants, if any.
-fn overflow_clip(layout_box: &LayoutBox, node: &StyledNode) -> Option<Rect> {
+/// The padding-box clip `overflow` puts on `node`'s descendants, if any,
+/// and whether that makes it a scroll container: `Some(user_scrollable)`
+/// unless the clipping axes are `clip` (after the computed-value rule an
+/// axis pair is either both in {`visible`, `clip`} or both scrollable).
+fn overflow_clip(layout_box: &LayoutBox, node: &StyledNode) -> Option<(Rect, Option<bool>)> {
     if let NodeType::Element(element) = &node.node_type
         && (element.tag_name.eq_ignore_ascii_case("html")
             || element.tag_name.eq_ignore_ascii_case("body"))
@@ -213,8 +387,11 @@ fn overflow_clip(layout_box: &LayoutBox, node: &StyledNode) -> Option<Rect> {
         (false, true) => (y != Some("clip"), true),
         (true, true) => (true, true),
     };
+    let scrolls = |k: Option<&str>| matches!(k, Some("hidden" | "scroll" | "auto" | "overlay"));
+    let user = |k: Option<&str>| matches!(k, Some("scroll" | "auto" | "overlay"));
+    let scroller = (scrolls(x) || scrolls(y)).then(|| user(x) || user(y));
     let padding = layout_box.dimensions.padding_box();
-    Some(Rect {
+    let rect = Rect {
         x: if clip_x { padding.x } else { -UNBOUNDED },
         y: if clip_y { padding.y } else { -UNBOUNDED },
         width: if clip_x {
@@ -227,7 +404,8 @@ fn overflow_clip(layout_box: &LayoutBox, node: &StyledNode) -> Option<Rect> {
         } else {
             2.0 * UNBOUNDED
         },
-    })
+    };
+    Some((rect, scroller))
 }
 
 /// `clip: rect(top, right, bottom, left)` — offsets from the border box's
@@ -655,6 +833,67 @@ mod tests {
             "<div id=r><div id=c><div id=k>x</div></div></div>",
         );
         assert_eq!(clip_of(&table, &layout, "k"), None);
+    }
+
+    #[test]
+    fn scroll_extent_is_stored_per_scroll_container() {
+        // Compat round 5 P2: a scrolling sidebar holding a 500px list and a
+        // nested `overflow: hidden` box; an `overflow: clip` box is no scroll
+        // container; a static overflow box doesn't hold its absolute child.
+        let (_, scrolls, layout) = clips_and_scrolls(
+            "body { margin: 0 } \
+             #side { width: 100px; height: 200px; padding: 10px; overflow: auto; } \
+             #list { height: 500px; } \
+             #inner { height: 50px; overflow: hidden; } \
+             #tall { height: 300px; margin-top: -40px; } \
+             #cut { height: 20px; overflow: clip; } \
+             #esc { position: absolute; top: 900px; }",
+            "<div id=side><div id=list>items</div><div id=inner><div id=tall>x</div></div>\
+             <div id=cut><div id=k style='height:90px'>y</div></div><span id=esc>far</span></div>",
+        );
+        let id = |name: &str| find(&layout, name).styled_node().unwrap().node_id;
+        let side = scrolls.scroll_box(id("side")).expect("auto scrolls");
+        assert_eq!(side.port, rect(0.0, 0.0, 120.0, 220.0));
+        assert!(side.user_scrollable && side.parent.is_none());
+        // Content: list 500 + inner 50 + cut 20 from y 10 — bottom 580. The
+        // absolute span's containing block is outside: it doesn't count.
+        assert_eq!(side.extent, rect(0.0, 0.0, 120.0, 580.0));
+        assert_eq!(scrolls.scroll_extent(id("side")), Some(side.extent));
+        assert_eq!(side.max_scroll_y(), 360.0);
+        let inner = scrolls.scroll_box(id("inner")).expect("hidden scrolls too");
+        assert!(!inner.user_scrollable, "a wheel doesn't scroll hidden");
+        assert_eq!(inner.parent, Some(id("side")));
+        // `#tall` starts 40px above the port: cut at the top edge.
+        assert_eq!(inner.extent.y, inner.port.y);
+        assert_eq!(inner.extent.height, 260.0);
+        assert!(
+            scrolls.scroll_box(id("cut")).is_none(),
+            "clip doesn't scroll"
+        );
+        assert_eq!(scrolls.len(), 2);
+        // Members: the box scrolls in its nearest container; the clip
+        // between the port and it (the `clip` box) travels with it.
+        let k = scrolls.member(id("k")).unwrap();
+        assert_eq!(k.container, id("side"));
+        assert_eq!(
+            k.local_clip,
+            Some(find(&layout, "cut").dimensions.padding_box())
+        );
+        assert_eq!(scrolls.member(id("tall")).unwrap().container, id("inner"));
+        assert!(scrolls.member(id("esc")).is_none());
+        assert!(scrolls.member(id("side")).is_none());
+    }
+
+    /// [`clips`] plus the scroll table.
+    fn clips_and_scrolls(css_source: &str, body: &str) -> (ClipTable, ScrollTable, LayoutBox) {
+        let source = format!("<html><head></head><body>{body}</body></html>");
+        let document = html::parse(&source).unwrap();
+        let root = *document.roots().last().unwrap();
+        let sheet = css::parse(css_source).unwrap();
+        let styled = style::style_tree(&document, root, &[sheet]);
+        let layout = crate::layout::layout_tree_with_viewport(&styled, 400.0, Some(300.0));
+        let (clips, scrolls) = compute_clips_and_scrolls(&layout);
+        (clips, scrolls, layout)
     }
 
     fn rect(x: f32, y: f32, width: f32, height: f32) -> Rect {

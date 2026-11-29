@@ -1,6 +1,6 @@
 # 호환성 5차 설계 — 에이전트 행동 + 스크립트 불러오기 + 생성 콘텐츠
 
-> 상태: **설계 확정 (2026-11-29)** — 결정 D1–D10 은 사용자가 2026-11-29 에 권고안대로 정했다("권고대로" — 재검토가 올린 결정 항목 넷 포함). 5차 진행 중에 올 결정 지점은 ②′·②s 목표 창(`r5-base` 직후)과 `:defined`(`r5-load-3d` 측정 뒤)·4a 의 `style_layout_ms` ×1.15 초과 시(넘으면 사용자 확인)다. 출발점은 `main` `8efaca8`(테스트 1365, 호환성 4차 완료 — [compat-round4.md](compat-round4.md#4차-완료-2026-11-29)). 같은 날 두 갈래 리뷰(코드 대조·웹 표준/측정)와 문서 전체 재검토(일관성·구현 가능성)를 반영했다 — 리뷰가 바로잡은 것은 [리뷰가 바로잡은 것](#리뷰가-바로잡은-것)에 모았고, 본문은 이미 고쳤다.
+> 상태: **0단계 완료 (2026-11-29) — ②′·②s 목표 창 확정(사용자 "네, 둘 다")**([0단계 메모](#0단계--측정-정비)). 다음 = 1단계. **설계 확정 (2026-11-29)** — 결정 D1–D10 은 사용자가 2026-11-29 에 권고안대로 정했다("권고대로" — 재검토가 올린 결정 항목 넷 포함). 5차 진행 중에 올 결정 지점은 ②′·②s 목표 창(`r5-base` 직후)과 `:defined`(`r5-load-3d` 측정 뒤)·4a 의 `style_layout_ms` ×1.15 초과 시(넘으면 사용자 확인)다. 출발점은 `main` `8efaca8`(테스트 1365, 호환성 4차 완료 — [compat-round4.md](compat-round4.md#4차-완료-2026-11-29)). 같은 날 두 갈래 리뷰(코드 대조·웹 표준/측정)와 문서 전체 재검토(일관성·구현 가능성)를 반영했다 — 리뷰가 바로잡은 것은 [리뷰가 바로잡은 것](#리뷰가-바로잡은-것)에 모았고, 본문은 이미 고쳤다.
 >
 > 이 문서의 수치는 전부 4차 동결 코퍼스를 오프라인으로 재생한 `r4-final`(`b6bfba6` 엔진) 출력과, 그 캐시의 문서 본문을 세어 얻었다. 사이트는 다시 방문하지 않았다. 코드 위치는 `8efaca8` 기준이다.
 
@@ -381,7 +381,7 @@ mdn 사이드바 124 와 같은 `clipped` 는 Chrome 에서는 사이드바를 �
 |---|---|
 | `r5-p0` 옛 열 = `r4-final` | 시간 열 빼고 동일 · `diff r4-final r5-p0` 비어 있음(새 열은 맨 뒤라 비교 밖) |
 | 새 열이 25곳에 찍힘(blocked·skip 은 빈 값) | `js_*` 넷·`obs_u_clipped5`·`obs_u_scrollable`·`js_first_blocker`·`js_api_*5`·닫힌 `details` 수(`scrollable_reached` 는 1c 에서) |
-| 목표 창 | ②′·②s — `r5-base` 직후 사용자 확인 |
+| 목표 창 | ②′·②s — `r5-base` 직후 사용자 확인 → **확정(2026-11-29)** |
 
 ### 위험 (0단계)
 
@@ -391,6 +391,75 @@ mdn 사이드바 124 와 같은 `clipped` 는 Chrome 에서는 사이드바를 �
 ### 노력 (0단계)
 
 M (3일).
+
+### 0단계 메모 (2026-11-29 — 완료, ②′·②s 목표 창 확정)
+
+엔진은 `8efaca8` 그대로에 0단계 probe 변경만 얹었다(커밋 전 — 부모 세션이 검증 후 커밋). 테스트 1365 → **1397**(+32 — 엔진 1·에이전트 reach 7·런타임 6(`main_tests` 4·`error_location` 2)·분류 3·`actions` 14(P6 2·compat5 지금 상태 12)·골든 1). `#[ignore]` 는 퍼저 긴 실행 3 + compat5 끝 상태 10 = 13(합계에 없음).
+
+**구현에서 정한 것**(문서의 결정은 그대로, 문서가 말하지 않은 자리만):
+- **P1** — 열 이름은 `js_classic`·`js_nomodule`·`js_module`·`js_dynamic`(값은 넷 다 `done/total`, 맨 뒤). `js_classic` = 옛 `js_scripts` 와 같은 값(파서가 넣은 클래식이 돈 수 / 끝낸 수), `js_nomodule` ⊂ `js_classic`. 모듈 수 = 문서의 `type=module`(외부, 또는 글이 있는 인라인). 늘 켜진 감싸기는 `mb-runtime` `js/insertion.rs`(커스텀 요소 감싸기 **앞**에 등록 — 커스텀 요소가 그것을 다시 감쌈): `appendChild`·`insertBefore`·`replaceChild`·`append`·`prepend`·`before`·`after`·`replaceWith` + **`insertAdjacentElement`**(노드를 넣는 JS 메서드라 "모든 JS 삽입 메서드"에 넣음 — `replaceChildren` 은 엔진에 없음). "준비"는 HTML 대로 한 번: `document.createElement[NS]` 가 만든 스크립트만(파서·`innerHTML` 것은 already-started), 연결될 때 `src` 도 글도 없으면 아직 시작 안 함(나중 삽입이 시작할 수 있음 — `src`/`text` 를 세울 때의 준비(ii)(iii)는 3b), JS 형식(클래식 MIME·`module`)만 센다. `cloneNode` 한 미시작 스크립트는 추적하지 않는다(근사). 원래 삽입이 끝난 **뒤** Rust 훅을 부른다(재진입 없음). 새 스크립트가 없으면 `Map` 크기 확인 하나. probe 카운터(`js::survey`)는 **스레드 로컬**로 바꿨다 — `BrowserState` 를 가진 스레드가 그 페이지의 스크립트를 다 돌리므로 probe(프로세스당 한 페이지)는 값이 같고, 테스트는 정확한 차이를 단언할 수 있다(`innerHTML` 0).
+- **P2** — `ScrollTable`(`mb-engine` `layout/clip.rs`, `DocumentView::scrolls`)은 클립 표와 **같은 걸음**에서 만든다(포함 블록 규칙이 같아야 하므로): 스크롤 상자마다 `port`(패딩 상자)·`extent`(스크롤 가능한 넘침 사각형 = `scroll_extent` — 그 안에서 스크롤되는 상자들의 테두리 상자(사이 클립으로 자름, 안쪽 스크롤 상자는 자기 테두리 상자만)로 늘리고 위·왼쪽 넘침은 port 의 모서리에서 자름)·`user_scrollable`(`hidden` 이면 거짓)·`parent`·`local_clip`, 상자마다 가장 가까운 스크롤 상자와 그 사이 클립(`ScrollMember`). 스크롤 상자 = `overflow` 가 `clip` 이 아닌 넘침 상자(`hidden` 포함 — D4). `view::scroll_plan(scrolls, clips, node, rect)` 는 안쪽부터: 사이 클립으로 자른 남은 상자가 port 에 이미 들어가면 0, 아니면 가운데로(스크롤 범위로 자름) 굴리고 port 로 자른 뒤 그 상자의 `local_clip` 으로 자르고 바깥으로 — **세로만**(D4). 결과 `ScrollPlan { steps: [(상자, scrollTop)], visible }` — 페이지 굴리기는 부르는 쪽(`clamped_scroll` 이 `mb-runtime` 이라). 오프셋은 페이지 px(배율 transform 아래 상자는 근사), 지금은 모든 오프셋이 0 에서 시작(1c 가 `ScrollState` 입력을 더함). `mb_agent::reach::scroll_plan` 이 상자 사각형(transform 적용·클립 전, `index::find_page_rect`)을 구해 감쌈. `Reach::Scrollable` = 옛 `Clipped` 중 계획의 `visible` 이 비어 있지 않고 **`click` 이 페이지를 굴린 뒤의 in-view centre 가 뷰포트 폭 안**인 것(아니면 `Clipped`). 옛 범주 이름은 둘 다 `clipped`(`Reach::category` 동결), `unreachable.txt` 꼬리표는 `clipped:scrollable`. 클릭 거절은 그대로.
+- **P3** — `js_first_blocker` = 새 목록으로 본 첫 `Uncaught` 의 종류 + 이름: `missing-api:이름`·`cascade:이름`·`page-bug`, 없으면 빈 값.
+- **P4** — tsv 행에 **넷째 칸 `r5`**(5차 추가 표시): 옛 열(`js_missing_api`·`js_any_missing_api`·`js_error_kinds`)은 `ApiList::parse_round4`(`r5` 없는 행만 — 동결), 새 열 `js_api_first5`·`js_api_any5`·`js_api_kinds5`·`js_first_blocker` 는 전부. 새 종류 `prop`: `cannot read property … (near "….X.b")` 에서 `X`(끝에서 둘째 조각, 조각 셋 이상)가 `prop` 행이면 missing-api. 넣은 행: `api` — `ReadableStream`·`getContext`·`mark`(`performance.mark`)·`CSS`·`Audio`·`compareDocumentPosition`·`debug`(`console.debug`)·`IDBIndex`, `prop` — `platform`·`dataset`·URL 분해 10(`origin`·`protocol`·`username`·`password`·`host`·`hostname`·`port`·`pathname`·`search`·`hash` — `href` 는 이미 반사돼 뺌). `indexedDB`·`attachShadow` 는 4차 목록에 이미 있다(D10 이 뺀 것 — 판정에서 따로).
+- **`wants_near` 넓히기 + 속성 읽기용 `near`**: quickjs-ng 는 `cannot read property` 의 열을 **멤버식의 시작**에 둔다(`f(a.X.b)` → `a` — `r5-p0` 첫 실행에서 확인: kakaocorp 가 `near "concat"`, korea-kr 가 `near "encodeURIComponent"` 를 냈다). 그래서 `near` 의 "`(` 바로 뒤" 규칙(호출 에러용)이 둘레의 함수 이름을 잡는다. 속성 읽기 메시지에서는 `error_location::member_chain_at`(열에서 앞으로 멤버 사슬 — 이름·점, 중간의 호출·색인은 `()`/`[]`, `?.` 는 `.`)을 쓰고, 두 에러 경로(최상위 `js/mod.rs`·`__mb_report_error`)가 같은 `near_for` 를 부르게 했다. `wants_near` 넓히기가 계획대로 일하게 하는 데 필요한 것이라 같이 넣었다(콘솔 줄 차이는 여전히 `near` 몫뿐 — 아래 B).
+- **P5** — 열 `details_closed`(문서의 `open` 없는 `<details>`)·`details_hidden_elements`(관찰 요소(전체 쪽) 중 닫힌 `<details>` 안이고 그 첫 `<summary>` 자식 밖인 것 — `<summary>` 가 없으면 숨기지 않음, D3).
+- **P6** — 지금 동작: `aria-hidden` 자손의 글은 **이름에 들어간다**(accname 은 뺌 — 틀림, 1d 에서 고침) → 테스트는 오늘을 고정하는 `aria_hidden_text_still_names_today`(1d 가 문서의 `aria_hidden_text_is_left_out_of_names` 로 바꿈). `aria-labelledby` 가 직접 가리킨 `aria-hidden` 요소의 글은 이름이 된다(맞음) → `labelledby_points_at_hidden_text_still_names`.
+- **G** — `mb-agent/tests/fixtures/compat5.html`(손으로 쓴 패턴만, 맨 위에 "Chrome 이라면" 12 항목) + 골든 `compat5.observation.txt`(스크립트를 돌린 전체 쪽 관찰 + 400px 굴린 뒤 뷰포트 관찰 — 네트워크 없음이라 8–10 은 안 불러옴) + `examples/agent-demo/compat5.html`(심볼릭 링크)·`compat5-next.html`·`compat5-docs.html` + 테스트 서버 라우트 `/compat5/widget.js`·`/compat5/late.css`·`/compat5/app.mjs`(라우트가 `Content-Type` 을 고를 수 있게 함) + `eval/scenarios/compat5-hover-menu.json`(실행은 사용자 터미널 — 1b 전엔 실패가 정상). 대응 테스트(`mb-agent` `actions.rs`): 지금 상태 `compat5_<n>_…_today` 12개(통과) + 끝 상태 `compat5_<n>_…` 10개(`#[ignore]` — 오늘 10개 모두 실패 확인), 4·5 의 끝 상태 코드는 1b 에서(`hover` 가 아직 없음).
+
+**⑤ 끝 상태 단언 (동결 — 2026-11-29)** — 테스트 서버의 `/demo/compat5.html`, 800×600. 단계는 `#[ignore]` 만 뗀다. 단언을 바꾸려면 이 표를 먼저 고친다.
+
+| # | 단계 | 테스트 | 끝 상태 단언 |
+|---|---|---|---|
+| 1 | 1a | `compat5_1_enter_follows_the_focused_link` | `press Tab` 한 번 → 포커스가 `#next`("Next chapter"). `press Enter` → 경로 `/demo/compat5-next.html` |
+| 2 | 1a | `compat5_2_space_toggles_the_focused_checkbox` | `press Tab` 두 번 → 포커스가 `#agree`. `press Space` 가 성공 → `checked` 속성이 생기고 `value` 는 `"yes"` 그대로 |
+| 3 | 1a | `compat5_3_summary_opens_the_closed_details` | 불러온 관찰에 링크 "Advanced settings" 가 없다. 버튼 "More options"(`<summary>`) 가 있고, 그것을 click → 관찰에 링크 "Advanced settings" |
+| 4 | 1b | `compat5_4_hover_opens_the_mouseenter_menu`(코드는 1b) | 불러온 관찰에 링크 "Product docs" 가 없다. `hover`(버튼 "Products") 뒤 관찰에 링크 "Product docs". 그것을 click → 경로 `/demo/compat5-docs.html` |
+| 5 | 1b | `compat5_5_hover_shows_the_css_hover_menu`(코드는 1b) | 불러온 관찰에 링크 "Account settings" 가 없다. `hover`(버튼 "Account") 뒤 관찰에 링크 "Account settings" |
+| 6 | 1c | `compat5_6_click_scrolls_the_sidebar_to_the_link` | 링크 "Chapter 9" click 이 성공하고 URL 이 `#chapter-9` 로 끝난다 |
+| 7 | 1d | `compat5_7_aria_hidden_body_is_marked_and_still_clickable` | 링크 "Background story" 의 관찰 줄에 `(aria-hidden)`, 버튼 "Accept all" 의 줄엔 없다. "Background story" click 이 성공하고 URL 이 `#story` 로 끝난다 |
+| 8 | 3b | `compat5_8_dynamic_script_makes_its_button` | 불러온 관찰에 버튼 "Chat with us", 콘솔 비어 있음 |
+| 9 | 3c | `compat5_9_link_onload_turns_the_print_sheet_on` | 불러온 관찰에 링크 "Offline reading list" |
+| 10 | 3d | `compat5_10_module_runs_and_nomodule_does_not` | 불러온 관찰에 링크 "Module app", 링크 "Legacy app" 은 없다 |
+| 11 | 4a | `compat5_11_generated_content_link_is_observed_and_clickable` | 관찰에 링크 "Back to top", click 이 성공하고 URL 이 `#top` 로 끝난다 |
+| 12 | 4b | `compat5_12_fixed_header_stays_in_the_screenshot` | `scroll(400)` 뒤 스크린샷 (400, 20) 의 RGB 가 `#1F4E79`(머리띠) |
+
+**B — 기준선**:
+- **`r5-p0`**(P4 전): 옛 열 134개 중 시간 열 빼고 **`js_first_error` 3곳만 다름**(kakaocorp·korea-kr·apple — 메시지 뒤에 `(near "…")` 가 붙음 = `near` 몫), 나머지 모두 같음. `diff r4-final r5-p0` 비어 있음(요소 diff 0 · 새로 닿지 않음 0). 콘솔 줄 차이는 `near` 몫 + yna 의 오프라인 미스 URL 두 줄의 쿼리 값(페이지가 시각으로 만드는 캐시 버스터 — 4차 라벨끼리도 다름 — 0단계 변경과 무관). `near` 를 고치기 전 첫 `r5-p0` 은 버림(위 `near` 항목).
+- **P4 재분류**(`compat-corpus.sh classify` — 4차 라벨 14개 + `r5-p0`, 엔진 재실행 없음, 옛 `js-classify.tsv` 는 세션 scratchpad 에 백업): 옛 열은 모든 라벨에서 그대로. `ReadableStream is not defined`(velog 첫 에러)는 고치기 **전 page-bug → 후 missing-api**(`r4-final` 의 `js_missing_api` "-" ↔ `js_api_first5` `ReadableStream`). `r4-final` 새 목록 자동(이름 행만 — 옛 라벨엔 `near` 가 없음): 첫 2 · 어느 줄 5(velog `ReadableStream`·docsrs `attachShadow` / + daum `getContext`·korea-kr `compareDocumentPosition`·`Audio`·google `mark`·`CSS`).
+- **`near` 없는 옛 줄의 사람 판정**(`r4-final`·`r5-p0` 의 `Uncaught … cannot read property` — 같은 엔진의 `r5-base` 같은 줄 `near` 를 근거로; 판정 = 자동 규칙을 그 `near` 에 적용한 것):
+
+  | 사이트 | 줄(`'읽은 속성'`) | `near`(`r5-base`) | 판정 |
+  |---|---|---|---|
+  | kakaocorp | `'replace'`(첫 줄) | `Xt.platform.replace` | missing-api `platform` |
+  | kakaocorp | `'cookieMonsterSync'` | `c.dataset.cookieMonsterSync` | missing-api `dataset` |
+  | korea-kr | `'length'`(첫 줄 · 2번) | `Nethru_SetCookie.arguments.length` | page-bug(`arguments` 는 D9 목록 밖 — 2단계 근사 심 대상) |
+  | korea-kr | `'cancel'` | `window.speechSynthesis.cancel` | page-bug(목록 밖) |
+  | korea-kr | `'replace'` | `getNavigator().platform.replace` | missing-api `platform` |
+  | korea-kr | `'substring'` | `document.title.substring` | page-bug(목록 밖 — `document.title` 이 없음, 메모) |
+  | apple | `'indexOf'`(첫 줄 · 3번) | `A.platform.indexOf`·`e.platform.indexOf` | missing-api `platform` |
+  | yna | `'nav'` | `PAGE_VAR.BODY.dataset.nav` | missing-api `dataset` |
+  | yna | `'toLowerCase'`(리스너) | `window.navigator.platform.toLowerCase` | missing-api `platform` |
+  | google | `'ved'` | `b.dataset.ved` | missing-api `dataset` |
+  | docsrs | `'setAttribute'` | `menu.firstElementChild.setAttribute` | page-bug(목록 밖) |
+
+  → `r4-final` 판정(자동 + 사람) = `r5-base` 자동과 같다: **첫 4 · 어느 줄 8**(D10 이 뺀 docsrs `attachShadow` 를 빼면 **3 · 7**).
+- **`r5-base`**(P4 뒤 — 이것이 기준): `r5-p0` 과 다른 것은 P4 새 열뿐(옛 열·`js_first_error` 같음). `diff r4-final r5-base` 비어 있음. 견고성 panic/timeout/nav-fail 0/0/0 · `[mb-budget]` 0. 값(합계는 crates.io 제외, ① 분모 20):
+  - ① **8/20**(그대로).
+  - ② 옛 정의 **0.0734 (257/3,499)** · hidden 0 · clipped 183 · offscreen_x 1 · intercepted 73(ours) — `r4-final` 과 같음.
+  - ②′ 새 정의 **0.0377 (132/3,499)** · hidden **0** · clipped **58**(hani 48 · korea-kr 5 · d2 2 · yna 1 · enwiki 1 · github 1) · scrollable **125**(mdn 124 · d2 1 — 닿을 수 있음, ②′ 의 ours 에 안 셈) · offscreen_x **1**(ours) · intercepted **73**(ours). 정의 변경 몫(옛 clipped 183 → 58 + 125)이라 진전이 아니다.
+  - ②s 분모 `scrollable` **125**(`scrollable_reached` 는 1c 의 probe 커밋에서 — 지금 정의상 0).
+  - ③ `js_classic` **244/272**(옛 `js_scripts` 와 같음) · `js_nomodule` 4/4(hani·velog·d2·bbc) → 클래식 비율(`nomodule` 뺌) **240/268 (89.6%)** · `js_module` **0/19**(naver 2 · mdn 5 · github 6 · bbc 1 · apple 5) · `js_dynamic` **0/36**(yna 16 · daum 4 · hani·korea-kr·kowiki·enwiki 3씩 · kakaocorp 2 · naver·bbc 1씩).
+  - ④ 새 목록 **첫 4 · 어느 줄 8 → D10 제외 3 · 7**: 첫 — kakaocorp `platform` · velog `ReadableStream` · apple `platform` (+ docsrs `attachShadow`); 어느 줄 — 그 셋 + daum `getContext` · yna `dataset`·`platform` · korea-kr `platform`·`compareDocumentPosition`·`Audio` · google `mark`·`CSS`·`dataset` (+ docsrs). 목표(≤1 · ≤3)의 판정 기준은 `r5-base-sup`(D9).
+  - ⑤ **0/12**(끝 상태 10개는 오늘 모두 실패, 4·5 는 코드 전).
+  - P5 닫힌 `<details>`: **mdn 10개가 관찰 요소 245개를 숨기게 된다**(사이드바 — 1a 의 요소 diff 몫), 다른 사이트 0(github 포함).
+- **`r5-base` 에서 본 것(메모 — 결정 아님)**: (i) mdn 의 `scrollable` 124 는 사이드바이고 그 상당수가 닫힌 `<details>` 안이다 — 1a 뒤엔 관찰에서 빠지므로 **②s 분모가 1a 에서 줄어든다**. (ii) hani 48·korea-kr 5 는 굴려도 안 보이는 `clipped`(캐러셀 — 4차 힌트 그대로). (iii) 목록 밖으로 콘솔에 보이는 이름: `document.title`(korea-kr)·`speechSynthesis`·`Function.prototype.arguments`(D10 근사)·docsrs 의 `firstElementChild` 아래 `undefined`(원인 미확인).
+
+**②′·②s 목표 창 — 확정(2026-11-29, 사용자 "네, 둘 다" — 아래 제안 그대로, 이후 조정 없음, 못 맞추면 "못 맞춤")**: 단위는 구성 요소별 절대 수(ours), 판정 라벨 `r5-final`, 비교 기준 `r5-base-sup`(3e — 아직 없음; 아래 괄호는 `r5-base` 값).
+- hidden **0 유지**(0).
+- intercepted **≤ `r5-base-sup`** — 늘지 않음(73). D6 이 새로 덮게 될 고정 덮개는 요소마다 browser-too 로 판정.
+- offscreen_x **≤ `r5-base-sup`**(1).
+- clipped(새 정의) **참고만**(58).
+- ②s **≥95%** — `scrollable_reached / scrollable`, 분모는 판정 라벨의 `scrollable` 수(`r5-base` 125 — 1a 의 `<details>` 로 줄 것). 분모가 125 그대로면 ≥119.
 
 ---
 
@@ -678,7 +747,7 @@ L (6일): 4a 2.5 · 4b 2.5(레이아웃 포함 블록·클립 탈출 규칙까�
 | 단계 | 상태 | 커밋 | 테스트 수 | 코퍼스 fail/panic/timeout | ① | ② 옛 정의(ours) | ②′ 새 정의 비율(절대 수) · hidden/clipped/scrollable/offscreen_x/intercepted | ②s 스크롤 도달 | ③ classic 비율 · module/dynamic 완주 수 | ④ 첫·어느 줄(새 목록) | ⑤ | 메모 |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
 | 4차 끝(`r4-final`) | ✅ | `b6bfba6` · 문서 `8efaca8` | 1365 | 0/0/0 · `[mb-budget]` 0 | 8/20 | 0.0734 (257) · 0/183/1/73 | — | — | 244/272 · — | 1 · 1(옛 목록) | — | 출발점 |
-| 0 측정 정비 | 대기 | | | | | | | | | | | |
+| 0 측정 정비 | ✅ 완료 · 목표 창 확정 | (이 커밋) | 1397 | 0/0/0 · `[mb-budget]` 0 | 8/20 | 0.0734 (257) · 0/183/1/73 | 0.0377 (132) · 0/58/125/1/73 | 분모 125 (0 — 1c 전) | 240/268 (89.6%) · 0/19 · 0/36 | 3 · 7(D10 제외; 포함 4 · 8) | 0/12 | `r5-p0` 옛 열 = `r4-final`(`near` 몫 3곳), `r5-base` — 0단계 "0단계 메모" |
 | 1 행동 계약 | 대기 | | | | | | | | | | | |
 | 2 작은 JS | 대기 | | | | | | | | | | | |
 | 3 불러오기 | 대기 | | | | | | | | | | | |

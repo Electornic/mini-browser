@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="en">
+<head>
+<title>Harbor Field Guide</title>
+<!--
+  Compat round 5 tracker (docs/compat-round5.md 0단계 G, D9 ⑤).
+  Hand-written; patterns only, no real-site content.
+
+  compat5.observation.txt records TODAY's observation ON PURPOSE, wrong
+  parts included — with the page's scripts run (mb-agent tests/golden.rs
+  `compat5`): the whole page on load, then the viewport after scrolling
+  400px. Each item lists what Chrome does (800px wide) and the round-5
+  step that should make us do the same. The end-state assertions are
+  frozen as text in the design doc (0단계 "⑤ 끝 상태 단언"); their tests in
+  mb-agent actions.rs (`compat5_<n>_…`) are `#[ignore]`d until that step
+  lands, and the step only removes the `#[ignore]`. The `…_today` tests pin
+  today's (wrong) behaviour and are deleted when the step lands.
+
+  1. Link "Next chapter" (the first focusable): Tab, then Enter. Chrome
+     follows it. Today Enter only submits forms. Step 1a.
+  2. Checkbox "Email me updates" (the second focusable, value "yes"): Tab
+     twice, then Space. Chrome checks it and leaves `value` alone. Today
+     `press` refuses Space (and a person's space is typed into the value).
+     Step 1a.
+  3. Closed <details> "More options" holding "Advanced settings". Chrome
+     doesn't show the link until the summary (a button) is activated.
+     Today the link is observed and the summary isn't. Step 1a.
+  4. "Products" menu opened by `mouseenter` on its wrapper. Chrome shows
+     "Product docs" once the pointer is over it (`hover`). Today no mouse
+     events fire and there is no hover tool. Step 1b.
+  5. "Account" menu opened by `:hover` (CSS only). Chrome shows "Account
+     settings" while hovered. Today the agent's pointer leaves with the
+     click's frame. Step 1b.
+  6. "Chapter 9" at the bottom of an `overflow: auto` sidebar. Chrome's
+     click scrolls the sidebar and follows it. Today it is refused
+     (clipped). Step 1c.
+  7. `aria-hidden="true"` body text "Background story" next to an open
+     <dialog> ("Accept all"). Chrome drops it from the a11y tree; round 5
+     keeps it with an `(aria-hidden)` mark (D7), still clickable. Today:
+     no mark. Step 1d.
+  8. A script appends <script src=/compat5/widget.js>, which makes the
+     "Chat with us" button. Chrome runs it. Today dynamic scripts don't
+     run. Step 3b.
+  9. <link media=print onload="this.media='all'"> carrying the rule that
+     shows "Offline reading list". Chrome fires `load`, the media flips,
+     the link shows. Today no `load`, no `media` reflection. Step 3c.
+  10. <script type=module src=/compat5/app.mjs> makes "Module app"; a
+     `nomodule` fallback makes "Legacy app". Chrome: Module app only.
+     Today: Legacy app only. Step 3d.
+  11. "Back to top" — a link whose only content is `::before`. Chrome
+     gives it a box: observed and clickable. Today 0×0, not observed.
+     Step 4a.
+  12. Fixed header bar (#1f4e79) + page scroll. Chrome keeps it at the top
+     of the screenshot. Today it scrolls away with the page. Step 4b
+     (screenshot test, outside the golden).
+
+  The subresources (items 8–10) are mb-agent test server routes; the golden
+  itself loads none (`install_document` without a network), so items 8–10
+  show there as "not loaded".
+
+  eval/scenarios/compat5-hover-menu.json drives item 4 ("open Products, go
+  to Product docs"); it should fail until step 1b. Its LLM-free
+  counterpart is `compat5_4_hover_opens_the_mouseenter_menu` (code in 1b).
+-->
+<style>
+  body { margin: 0; padding: 48px 8px 8px; font-size: 16px; }
+  .topbar { position: fixed; left: 0; top: 0; right: 0; height: 40px; background: #1f4e79; color: #fff; }
+  .account-menu { display: none; }
+  .account:hover .account-menu { display: block; }
+  .sidebar { width: 300px; height: 120px; overflow: auto; }
+  .filler { height: 400px; }
+  .late-link { display: none; }
+  .back-to-top::before { content: "Back to top"; }
+  .spacer { height: 1600px; }
+</style>
+<link rel="stylesheet" href="/compat5/late.css" media="print" onload="this.media='all'">
+</head>
+<body>
+<div class="topbar">Harbor Field Guide</div>
+<p><a id="next" href="compat5-next.html">Next chapter</a></p>
+<p><input type="checkbox" id="agree" value="yes"> <label for="agree">Email me updates</label></p>
+<details id="more"><summary>More options</summary><a href="#advanced">Advanced settings</a></details>
+<div id="products"><button id="products-button">Products</button>
+  <ul id="products-list" hidden><li><a href="compat5-docs.html">Product docs</a></li></ul></div>
+<div class="account"><button>Account</button><div class="account-menu"><a href="#settings">Account settings</a></div></div>
+<div class="sidebar"><div class="filler">Chapters 1–8</div><a id="deep" href="#chapter-9">Chapter 9</a></div>
+<div id="widget-slot"></div>
+<p><a id="late" class="late-link" href="#offline">Offline reading list</a></p>
+<div id="module-slot"></div>
+<script type="module" src="/compat5/app.mjs"></script>
+<script nomodule>
+  var legacy = document.createElement("a");
+  legacy.href = "#legacy";
+  legacy.textContent = "Legacy app";
+  document.getElementById("module-slot").appendChild(legacy);
+</script>
+<p><a class="back-to-top" href="#top"></a></p>
+<div id="page-body" aria-hidden="true"><a href="#story">Background story</a></div>
+<dialog open><p>Cookie choices</p><button>Accept all</button></dialog>
+<div class="spacer"></div>
+<script>
+  var products = document.getElementById("products");
+  var list = document.getElementById("products-list");
+  products.addEventListener("mouseenter", function () { list.hidden = false; });
+  products.addEventListener("mouseleave", function () { list.hidden = true; });
+  var widget = document.createElement("script");
+  widget.src = "/compat5/widget.js";
+  document.body.appendChild(widget);
+</script>
+</body>
+</html>

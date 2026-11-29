@@ -519,10 +519,16 @@ impl BrowserState {
             out
         };
         self.js.install_inline_handlers(&inline_handlers);
-        for ScriptSource { source, url, node } in sources {
+        for ScriptSource {
+            source,
+            url,
+            node,
+            nomodule,
+        } in sources
+        {
             // `document.currentScript` while it runs (compat round 4 2a).
             let result = self.js.execute_script(&source, &url, Some(node));
-            crate::js::note_script_run(result.is_ok());
+            crate::js::note_script_run(result.is_ok(), nomodule);
             if let Err(err) = result {
                 eprintln!("script error: {err}");
                 // Like a browser's "Uncaught …" line: the agent sees it in
@@ -1294,6 +1300,7 @@ impl BrowserState {
                         children: Vec::new(),
                     },
                     clips: layout::ClipTable::default(),
+                    scrolls: layout::ScrollTable::default(),
                     reads_viewport_height: false,
                     style_reads_viewport_height: false,
                     document_height: 0.0,
@@ -1407,6 +1414,9 @@ struct ScriptSource {
     source: String,
     url: String,
     node: NodeId,
+    /// `nomodule` is set — runs today, skipped once modules run (round 5
+    /// 3d); counted apart for the probe's ③ (P1).
+    nomodule: bool,
 }
 
 fn collect_script_sources(
@@ -1431,15 +1441,25 @@ fn collect_script_sources(
         // loader the toy doesn't have — skipping them avoids running
         // module code in a script context where `import` / `export`
         // would also fail to parse.
-        if !is_classic_script_type(elem.attributes.get("type").map(String::as_str)) {
+        let type_attr = elem.attributes.get("type").map(String::as_str);
+        if !is_classic_script_type(type_attr) {
+            // Round 5 P1 (probe only): the document's module scripts — none
+            // runs until step 3d.
+            if is_module_script_type(type_attr)
+                && (elem.attributes.contains_key("src") || has_script_text(document, node_id))
+            {
+                crate::js::note_module_script();
+            }
             return;
         }
+        let nomodule = elem.attributes.contains_key("nomodule");
         if let Some(src) = elem.attributes.get("src") {
             if let Some(body) = externals.get(src) {
                 out.push(ScriptSource {
                     source: body.clone(),
                     url: src.clone(),
                     node: node_id,
+                    nomodule,
                 });
             }
             return;
@@ -1458,6 +1478,7 @@ fn collect_script_sources(
                 source,
                 url: format!("{page}#inline-{inline_counter}"),
                 node: node_id,
+                nomodule,
             });
             *inline_counter += 1;
         }
@@ -1578,7 +1599,7 @@ fn collect_layout_rects(
 // them. Any leading/trailing whitespace on the attribute value is
 // trimmed too — `type=" text/javascript "` is technically malformed
 // but appears in older hand-written HTML.
-fn is_classic_script_type(type_attr: Option<&str>) -> bool {
+pub(crate) fn is_classic_script_type(type_attr: Option<&str>) -> bool {
     let Some(value) = type_attr else {
         return true;
     };
@@ -1612,6 +1633,21 @@ fn is_classic_script_type(type_attr: Option<&str>) -> bool {
             | "text/x-ecmascript"
             | "text/x-javascript"
     )
+}
+
+/// `type="module"` (ASCII case-insensitive, trimmed — HTML).
+pub(crate) fn is_module_script_type(type_attr: Option<&str>) -> bool {
+    type_attr.is_some_and(|t| t.trim().eq_ignore_ascii_case("module"))
+}
+
+/// A `<script>` has non-blank text among its text children (what an
+/// inline script would run).
+pub(crate) fn has_script_text(document: &dom::Document, script: NodeId) -> bool {
+    document.get(script).is_some_and(|node| {
+        node.children.iter().any(|&child| {
+            matches!(document.get(child).map(|n| &n.node_type), Some(NodeType::Text(t)) if !t.trim().is_empty())
+        })
+    })
 }
 
 /// The page area scripts see until the embedder says otherwise — the
