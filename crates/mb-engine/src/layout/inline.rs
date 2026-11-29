@@ -16,7 +16,7 @@ use super::{
     clamp_width, collapsed_text, container_box_type, containing_block_height, content_width_value,
     definite_height, edge_sizes, has_float, in_intrinsic_probe, intrinsic_height, intrinsic_width,
     is_display_none, is_float_right, is_out_of_flow, length_value, outer_rect,
-    with_containing_block_height,
+    ratio_content_height, ratio_content_width, ratio_used_height, with_containing_block_height,
 };
 
 pub(super) fn layout_inline_children(
@@ -509,6 +509,13 @@ pub(super) fn is_inline_node(node: &StyledNode) -> bool {
     }
 }
 
+/// The replaced elements the layout sizes on its own (`img`, inline `svg`).
+fn is_replaced(node: &StyledNode) -> bool {
+    matches!(&node.node_type, NodeType::Element(element)
+        if element.tag_name.eq_ignore_ascii_case("img")
+            || element.tag_name.eq_ignore_ascii_case("svg"))
+}
+
 fn is_inline_block(node: &StyledNode) -> bool {
     matches!(node.value("display"), Some(Value::Keyword(keyword)) if keyword == "inline-block")
 }
@@ -629,8 +636,13 @@ fn inline_block_outer_size(node: &StyledNode, available_width: f32) -> Rect {
     let padding = edge_sizes(node, "padding", available_width);
     let border = edge_sizes(node, "border", available_width);
     let content_width = inline_block_resolved_width(node, available_width);
-    let content_height = definite_height(node)
-        .unwrap_or_else(|| clamp_height(node, inline_content_size(node, content_width).1));
+    let content_height = definite_height(node).unwrap_or_else(|| {
+        let content = inline_content_size(node, content_width).1;
+        match ratio_content_height(node, content_width, available_width) {
+            Some(ratio) => ratio_used_height(node, ratio, content),
+            None => clamp_height(node, content),
+        }
+    });
     Rect {
         x: 0.0,
         y: 0.0,
@@ -656,6 +668,7 @@ fn inline_block_outer_size(node: &StyledNode, available_width: f32) -> Rect {
 /// min-/max-width (step 5m).
 fn inline_block_resolved_width(node: &StyledNode, available_width: f32) -> f32 {
     let width = content_width_value(node, "width", available_width)
+        .or_else(|| ratio_content_width(node, available_width))
         .or_else(|| intrinsic_width(node))
         .unwrap_or_else(|| inline_block_shrink_to_fit_width(node, available_width));
     clamp_width(node, width, available_width)
@@ -793,7 +806,9 @@ fn layout_inline_block_node_as(
     // first; else if every child is inline, run inline flow; otherwise stack
     // block children top-to-bottom inside our content box.
     let own_height = definite_height(node);
-    let (children, auto_content_height) = with_containing_block_height(own_height, || {
+    let ratio_height = ratio_content_height(node, content_width, available_width);
+    let cb_height = own_height.or(ratio_height.map(|h| clamp_height(node, h)));
+    let (children, auto_content_height) = with_containing_block_height(cb_height, || {
         if is_flex_container(node) {
             layout_flex_children(node, &node.children, content_x, content_y, content_width)
         } else if is_grid_container(node) {
@@ -820,8 +835,11 @@ fn layout_inline_block_node_as(
         }
     });
 
-    let content_height = own_height
-        .unwrap_or_else(|| clamp_height(node, auto_content_height.max(intrinsic_height(node))));
+    let content_height = match (own_height, ratio_height) {
+        (Some(height), _) => height,
+        (None, Some(ratio)) => ratio_used_height(node, ratio, auto_content_height),
+        (None, None) => clamp_height(node, auto_content_height.max(intrinsic_height(node))),
+    };
 
     let mut layout_box = LayoutBox {
         box_type: container_box_type(node),
@@ -855,9 +873,15 @@ fn layout_inline_block_node_as(
 /// no-fonts test path). Percent heights should reference the parent's
 /// height, but only `parent_width` is on hand — toy pages haven't needed it.
 fn inline_content_size(node: &StyledNode, parent_width: f32) -> (f32, f32) {
-    let declared_width =
-        content_width_value(node, "width", parent_width).or_else(|| intrinsic_width(node));
-    let declared_height = definite_height(node);
+    let declared_width = content_width_value(node, "width", parent_width)
+        .or_else(|| ratio_content_width(node, parent_width).filter(|_| is_replaced(node)))
+        .or_else(|| intrinsic_width(node));
+    // An inline replaced element takes `aspect-ratio` (step 5a); a
+    // non-replaced inline box doesn't.
+    let declared_height = definite_height(node).or_else(|| {
+        let width = declared_width.filter(|_| is_replaced(node))?;
+        ratio_content_height(node, width, parent_width)
+    });
     if let (Some(width), Some(height)) = (declared_width, declared_height) {
         return (width, height);
     }

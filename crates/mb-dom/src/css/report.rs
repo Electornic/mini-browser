@@ -74,6 +74,10 @@ pub enum DropReason {
     SkippedAtRule,
     /// An at-rule with another engine's prefix (`@-moz-document`).
     ForeignAtRule,
+    /// A value the spec makes invalid, so Chrome drops the declaration too
+    /// — only the listed cases (compat round 4 step 5a, frozen table row
+    /// `spec-invalid`): a grid line integer `0` or `span 0`.
+    SpecInvalid,
 }
 
 /// Whether a drop is an engine gap ([`Origin::Ours`]) or what a real
@@ -98,6 +102,7 @@ impl DropReason {
             DropReason::ForeignSelector => "foreign-selector",
             DropReason::SkippedAtRule => "skipped-at-rule",
             DropReason::ForeignAtRule => "foreign-at-rule",
+            DropReason::SpecInvalid => "spec-invalid",
         }
     }
 
@@ -107,7 +112,8 @@ impl DropReason {
             DropReason::UnknownProperty
             | DropReason::LegacyHack
             | DropReason::ForeignSelector
-            | DropReason::ForeignAtRule => Origin::BrowserToo,
+            | DropReason::ForeignAtRule
+            | DropReason::SpecInvalid => Origin::BrowserToo,
             DropReason::NestedRule
             | DropReason::Important
             | DropReason::MultiToken
@@ -351,16 +357,45 @@ fn declaration_reason(property: &str, value: &str) -> DropReason {
         if parses_alone(property, before) {
             return DropReason::Important;
         }
-        return value_reason(kind, before);
+        return value_reason(property, kind, before);
     }
     if has_important(&lower) {
         // `!important` followed by more tokens: invalid everywhere.
         return DropReason::InvalidValue;
     }
-    value_reason(kind, value)
+    value_reason(property, kind, value)
 }
 
-fn value_reason(kind: ValueKind, value: &str) -> DropReason {
+/// The frozen `spec-invalid` list (round 4 step 5a): a grid placement
+/// property whose value has a line integer `0` or `span 0` — invalid per
+/// css-grid-1 §8.3, so Chrome drops the declaration as well.
+fn spec_invalid(property: &str, value: &str) -> bool {
+    const GRID_LINES: [&str; 7] = [
+        "grid-row",
+        "grid-column",
+        "grid-area",
+        "grid-row-start",
+        "grid-row-end",
+        "grid-column-start",
+        "grid-column-end",
+    ];
+    if !GRID_LINES.contains(&property) {
+        return false;
+    }
+    value.split('/').any(|part| {
+        let mut words = part.split_whitespace();
+        match (words.next(), words.next(), words.next()) {
+            (Some("0"), None, _) => true,
+            (Some(span), Some("0"), None) => span.eq_ignore_ascii_case("span"),
+            _ => false,
+        }
+    })
+}
+
+fn value_reason(property: &str, kind: ValueKind, value: &str) -> DropReason {
+    if spec_invalid(property, value) {
+        return DropReason::SpecInvalid;
+    }
     if kind != ValueKind::Dedicated && top_level_tokens(value) > 1 {
         return DropReason::MultiToken;
     }
@@ -886,6 +921,16 @@ mod tests {
         );
         assert_eq!(reason("width: calc(100% - 2px)"), DropReason::InvalidValue);
         assert_eq!(dropped_declaration("Color: red;").property, "color");
+        // Round 4 step 5a: the listed spec-invalid values (Chrome drops
+        // them too) — nothing else that merely looks invalid.
+        assert_eq!(reason("grid-column: span 0"), DropReason::SpecInvalid);
+        assert_eq!(reason("grid-row: 0 / 3"), DropReason::SpecInvalid);
+        assert_eq!(reason("grid-area: 1 / span 0"), DropReason::SpecInvalid);
+        assert_eq!(
+            reason("grid-column: span 0 !important"),
+            DropReason::SpecInvalid
+        );
+        assert_eq!(reason("flex-grow: -1"), DropReason::InvalidValue);
     }
 
     #[test]
@@ -899,7 +944,13 @@ mod tests {
             UnsupportedSelector,
             SkippedAtRule,
         ];
-        let browser_too = [UnknownProperty, LegacyHack, ForeignSelector, ForeignAtRule];
+        let browser_too = [
+            UnknownProperty,
+            LegacyHack,
+            ForeignSelector,
+            ForeignAtRule,
+            SpecInvalid,
+        ];
         assert!(ours.iter().all(|r| r.origin() == Origin::Ours));
         assert!(browser_too.iter().all(|r| r.origin() == Origin::BrowserToo));
     }

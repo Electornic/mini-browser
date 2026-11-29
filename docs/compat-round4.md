@@ -1577,6 +1577,60 @@ S (2일).
   - **목표 = ≤673**(1,346 의 −50%, `r4-final` 에서 판정). 5단계 "전"이 기준보다 37 높다 — 대부분 4단계(apple +34: 4c `:lang()` 이 되살린 규칙 안의 선언이 이제 버림으로 셈). 그러니 5단계가 줄여야 하는 양은 **710**(1,383 → 673)이다.
   - 항목별 어림(`r4-css-p` `css.txt` 의 "dropped declarations" ours 행을 속성 이름으로 묶은 일회성 계산, kowiki 제외 — 키워드 폴백·IACVT 는 안 듦): 5a 속성 220 · `content` 143 · `background`/`background-image` 117 · `outline*` 112 · `filter`/`backdrop-filter`(+`-webkit-`) 88 · 위치 값 85 · `clip-path`/`mask*` 80 · `transform`(+`-webkit-`) 41 · 그 밖 335(색 `color`·`background-color`·`border-color` 와 5단계 밖 속성). 같은 속성 안에도 5단계가 못 고치는 값(예: `content: counter()`·`grid-template-rows: subgrid`)이 섞여 있어 어림은 상한이다. **위 넷까지만 하면 목표에 못 미칠 수 있다** — 5c 에서 최대 셋 더 하는 이유.
 
+#### 5a — 분류표 먼저(`span 0`, 결과 보기 전에 정함 — 2026-11-29)
+
+- **결정: `grid-column: span 0` 은 browser-too 로 옮긴다.** css-grid-1 §8.3 — `span` 뒤 정수가 0 이하면, 줄 번호 정수가 0 이면 선언이 무효다. Chrome 도 선언째 버리고 앞선 선언을 쓴다. 우리 파서는 이미 그렇게 버린다(엔진 갭 아님).
+- **표 변경**: [3차 0b 분류표](compat-round3.md#0b-분류표-동결--바꾸려면-이-표를-먼저-고친다)에 사유 `spec-invalid`(browser-too)를 `multi-token` 앞에 더했다. 판정은 **나열한 값만** — 그리드 줄(`grid-row`·`grid-column`·`grid-area`·`grid-{row,column}-{start,end}`)의 정수 `0`·`span 0`. "명세상 무효"를 넓게 읽지 않는다(음수 `flex` 인수처럼 Chrome 도 버리는 다른 값은 옛 규칙대로 `invalid-value` ours — 3차 부록 C F4).
+- **옛 정의 열**: probe 가 `decl_drop_total_ours_5a0`(= 새 `decl_drop_total_ours` + `spec-invalid` 수)를 맨 끝에 더한다. 3차 옛 합계 `decl_drop_total` 은 `spec-invalid` 를 넣어 셈 — 뜻이 안 바뀐다. `decl_drop_ours`(파서 ours)·`decl_drop_browser` 는 새 표를 따른다.
+- **기준도 새 정의로**: 기준 라벨을 새 표로 다시 센다. `spec-invalid` 에 드는 값은 엔진과 무관한 파서 판정이라 `r4-base-sup` 의 `css.txt` 에서 센다 — apple `grid-column:span 0` 14(그 밖 0 — 캐시 전체를 grep 해도 그리드 줄 `0`·`span 0` 은 apple 의 14뿐). 그래서
+
+  | 정의 | 기준 `r4-base-sup` | 목표(−50%) | 5단계 "전" `r4-css-p` |
+  |---|---:|---:|---:|
+  | 옛(`decl_drop_total_ours_5a0`) | 1,346 | ≤673 | 1,383 |
+  | **새(`decl_drop_total_ours`) — 판정** | **1,332** | **≤666** | 1,369 |
+
+  남은 줄일 양은 두 정의 모두 703~710 으로 거의 같다 — 표를 고쳐 목표가 쉬워지지 않는다. `r4-final` 판정은 새 정의로 하고, 옛 정의 값도 나란히 적는다.
+- **측정 순서**: 이 표 변경은 probe 변경이라 5a 엔진 전에 따로 잰다 — `r4-css-5a-p`(HEAD 엔진 + 표 변경만) → 5a 엔진 → `r4-css-5a`. `r4-css-5a-p` 는 `r4-css-p` 와 apple 의 `decl_drop_ours`·`decl_drop_browser`·`decl_drop_total_ours`(−14)만 달라야 한다.
+
+#### 5a — 배치 값(구현, `r4-css-5a-p` → `r4-css-5a`)
+
+- **`r4-css-5a-p`**(HEAD 엔진 + 분류표 변경만): `r4-css-p` 와 apple 의 `decl_drop_ours` 189 → 175 · `decl_drop_browser` 0 → 14 · `decl_drop_total_ours` 228 → 214 · `decl_reasons`(`spec-invalid:14`)만 다르다(예상 그대로). 합계(kowiki 제외) 새 정의 **1,369** / 옛 정의 1,383.
+- **구현**(새 파일 `css/layout_values.rs` + `css/grid.rs`, 단축은 모두 `css::longhands_of` 에):
+  - **`gap`**: 한두 값(`normal` | 음수 아닌 `<length-percentage>`, 길이는 `parse_length_or_number` — calc 따라옴) → `row-gap`·`column-gap`. 값 하나는 둘 다. `gap` 키는 더 이상 저장되지 않는다(소비자의 `gap` 폴백은 남아 있지만 빈다). **`grid-gap`·`grid-row-gap`·`grid-column-gap`** 은 Chrome 의 별칭이라 `properties::GRID_GAP_ALIASES`(`chrome_alias` 가 `-webkit-` 표 다음에 봄)로 표준 이름이 된다 — 전엔 `grid-column-gap` 이 "파싱만"(apple 14)이었다.
+  - **`overflow`**: 한두 키워드 → `overflow-x`·`overflow-y`(x 다음 y). **계산값 규칙은 스타일 패스**(`style::resolve_overflow_axes`, 경계 너비 0 다음): 한 축이 `visible`/`clip` 이 아니면 다른 축의 `visible` → `auto`, `clip` → `hidden`. 축이 다른 선언에서 올 수 있어 파서가 아니라 스타일 패스다. 클립 표(`clip.rs`)는 이미 같은 규칙으로 축별이라 그대로 맞는다. 덤: 전엔 `overflow` 와 `overflow-x` 가 다른 키라 캐스케이드 순서를 무시하고 축 키가 늘 이겼다 — 이제 같은 키다. `getComputedStyle(el).overflow` 는 두 축이 같으면 하나, 다르면 `x y`(CSSOM).
+  - **`flex-flow`**: 방향·줄바꿈 키워드를 순서 없이 하나씩, 빠진 것은 초기값(`row`/`nowrap`) → `flex-direction`·`flex-wrap`. `-webkit-flex-flow` 는 기존 별칭.
+  - **`aspect-ratio`**: `auto` | `<ratio>`(`w / h` 또는 숫자 하나) | 둘 다 → `Number(w/h)` 또는 `Keyword("auto")`. 0 이 든 비율은 `auto`(명세). `auto && <ratio>` 는 비율로 저장 — 자연 비율이 있는 대체 요소에서만 다른데, 우리 대체 요소(`img`·인라인 `svg`)는 자연 비율을 레이아웃에 쓰지 않는다(속성 크기나 200×150).
+    - 레이아웃(`layout/properties.rs` 의 `aspect_ratio`·`ratio_content_height`·`ratio_content_width`·`ratio_used_height`): 비율은 `box-sizing` 상자에 건다. 높이가 확정이 아니면 폭에서 높이를, 폭이 auto 이고 높이가 확정이면 높이에서 폭을(대체 요소의 기본 폭보다 먼저). 비율 높이는 자식의 `%` 높이에 확정 높이로 깔린다. **`min-height: auto` + 스크롤 컨테이너 아님**(두 축 다 `visible`/`clip`)이면 내용이 더 높을 때 자란다(자동 최소). `min-`/`max-height` 는 그다음 클램프. 경로: 블록(`layout_node_sized`)·inline-block/flex·grid 항목(`layout_inline_block_node_as`, 측정 `inline_block_outer_size` 도)·인라인 대체 요소(`inline_content_size` — 비대체 인라인 상자에는 걸지 않음).
+    - **taffy**: 비율이 있는 상자는 taffy 고유가 아니다(`is_native_block` 이 거짓 — `has_calc_box_property` 와 같은 처리). taffy 는 비율은 알지만 자동 최소(내용이 자람)를 안 해서 정사각형 안의 300px 내용에서 100px 로 남았다.
+  - **그리드 줄**(`grid-row`·`grid-column`·`grid-area`): `GridLine` 에 음수 줄 번호(`Index(i32)` — `-1` = 명시 그리드의 마지막 줄)와 이름 줄 `Named(이름, n)`(`<custom-ident>`·`<integer> <custom-ident>`)을 더했다(`Copy` 가 아니게 됨). `0`·`span 0` 은 무효(드롭 — 분류표 `spec-invalid`). `span <이름>` 은 모델링하지 않음(코퍼스에 없음 — 드롭). 줄이 하나면 끝은 시작이 이름일 때 그 이름을 복사, 아니면 `auto`.
+    - `grid-area` 는 단축이 됐다: `/` 로 최대 넷 → `grid-row`(1·3번)·`grid-column`(2·4번), 빠진 줄은 짝의 이름 복사 또는 `auto`(css-grid-1 §8.4). 이름 하나면 `grid-area: <이름>`(영역 — 기존 템플릿·`-start/-end` 경로) **과** 네 줄 모두 그 이름. 슬래시 형식은 `grid-area: auto` 를 함께 내서 앞선 영역 이름이 더는 안 먹게 한다(소비자는 `auto` 를 영역 이름으로 보지 않음).
+    - **레거시 그리드**(`layout/grid.rs` `LineContext`): 음수 줄 = 명시 줄 수(트랙 + 1, 템플릿 영역 포함) 기준; 이름 줄 = 트랙 목록의 줄 이름 + 템플릿 영역이 암시하는 `<영역>-start`/`-end`; 이름 하나는 먼저 `<이름>-start`/`-end`(§8.3.1), 없는 이름은 auto 배치(암시 이름 줄 없음 — 근사). 두 줄이 거꾸로면 **바꾸고**, 같으면 한 칸; `auto / 3` 은 2–3; `span 2 / 5` 는 3–5. 1,000 줄 상한 그대로.
+    - **taffy**: 음수 줄은 taffy 규칙 그대로(`i16` 로 클램프 — 전엔 `as` 가 감쌌다). 이름 줄은 `Auto`(줄 이름·템플릿 영역이 있는 그리드는 레거시로 가므로, taffy 에 오는 이름은 찾을 줄이 없다).
+  - **`subgrid`**(github 6+3): **받지 않는다(버림 유지)** — 사이트를 봤다. 쓰는 규칙은 Primer Brand(`RiverAccordion`·`FeatureComparisonTable`·`PricingOptions`·`ActionMenu`)와 Primer React `DataTable` 의 것인데, 코퍼스 github 쪽 문서(`tokio-rs/tokio` 저장소 화면)에 그 클래스가 하나도 없다. 받아서 `none` 처럼 두면 `@supports (grid-template-columns: subgrid)` 를 참으로 만들 위험만 생긴다(지금은 거짓 → DataTable 이 폴백 규칙을 씀). 5차 후보.
+- **`@supports`·속성 표**: `aspect-ratio` 를 `RENDERED` 에 넣고 `UNRENDERED` 에서 뺐다. `gap`·`grid-gap`·`overflow`·`flex-flow`·`aspect-ratio`·`grid-area` 의 값 종류는 `Dedicated`(남은 버림은 `multi-token` 이 아니라 `invalid-value` 로 셈 — 0b 규칙). `subgrid` 는 계속 거짓.
+- **결과(`r4-css-5a`)** — 사이트별(바뀐 곳만, kowiki 제외):
+
+  | 사이트 | 합산 ours | 문서 높이 | 가장 넓은 상자 | 원인 |
+  |---|---|---|---|---|
+  | yna | 157 → 81 | 16,151 그대로 | 1,280 그대로 | 두 값 `gap` 76 — 거의 다 **flex** 컨테이너라 배치가 안 바뀜(아래 "남은 것") |
+  | github | 326 → 259 | 13,135 → **13,187** | 1,280 그대로 | `grid-area` 22 · `overflow` 22 · `grid-row` 9 · `aspect-ratio` 6 · `grid-column` 4 · `flex-flow` 2 · `gap` 2. 잘린 글자 상자 25 → 18(탭 `li` 의 `overflow: hidden auto` 가 이제 축별로 계산됨). 저장소 파일 목록이 52px 내려가 `Cross.toml` 링크 하나가 첫 화면(뷰포트) 밖으로(요소 목록·도달 그대로) |
+  | bbc | 9 → 7 | 7,230 → **7,336** | 그대로 | `aspect-ratio: 16/9` 2 — 카드 그림 상자가 높이를 얻음 |
+  | hani | 31 → 21 | 6,714 → **6,698** | 그대로 | `gap` 7 · `aspect-ratio` 2 · `grid-gap` 1 — 기사 카드 그리드 |
+  | kakaocorp | 137 → 127 | 그대로 | 그대로 | 그리드 줄·`gap` 등 10 |
+  | velog | 12 → 6 | 그대로 | 그대로 | `flex-flow` 5 등 |
+  | enwiki | 59 → 53 | 그대로 | 그대로 | |
+  | google | 97 → 93 | 그대로 | 그대로 | |
+  | apple | 214 → 210 | 그대로 | 그대로 | `grid-column-gap` 별칭은 "파싱만" −14 → 읽힘(합산과 무관) |
+  | daum · korea-kr · docsrs · mdn · microsoft | −3 · −3 · −3 · −2 · −1 | 그대로 | 그대로 | |
+  | **합계(kowiki 제외)** | **1,369 → 1,172(−197)** · 옛 정의 1,383 → 1,186 | 3곳 | 0곳 | |
+
+  - **에이전트 영향**: 요소 diff 없음(`diff r4-css-5a-p r4-css-5a` 빈 출력), `unreachable.txt` 23곳 그대로, ② **0.0740 (259/3,499) · 0/183/1/75 그대로**. 새로 닿지 않음 0. `observation.txt` 는 3곳(bbc·github·hani)에서 `page_height` 만, github 은 위 뷰포트 한 줄도. 견고성 그대로(`[mb-budget]` 0).
+  - **시간**: `style_ms` github 173.9 → 183.2 · apple 18.3 → 19.2 · yna 217.8 → 229.9 · enwiki 79.4 → 84.6(+5%대 — `r4-sel` ↔ `r4-css-p` 같은 엔진 잡음이 ±6%, 같은 크기). `style_layout_ms` 도 같은 폭. 큰 상승 아님.
+- **5a 항목의 남은 버림**: **9 — 모두 `subgrid`**(github `grid-template-rows` 6 · `-columns` 3, 위 결정). 그 밖 5a 속성의 버림·키워드 폴백·IACVT 0.
+- **찾은 것 — 레거시 flex 에 `gap` 도 `flex-wrap` 도 없다**(엔진 갭, 5a 범위 밖): 실사이트 배치는 거의 다 레거시다(`<body>` 가 경계 잎 — 3차 5s). 레거시 `flex.rs` 는 `row-gap`/`column-gap` 을 안 읽고, 줄이 하나뿐이다(`flex-wrap: wrap` 을 무시 — 넘치면 줄어듦). 캐시 전체에서 두 값 `gap` 이 든 규칙 106개 중 같은 규칙에 `display: flex` 47 · `grid` 3(나머지는 다른 규칙에서 `display`), `flex-wrap: wrap`/`flex-flow: … wrap` 선언 356개. 그래서 5a 의 `gap`·`flex-flow` 는 실사이트에서 **버림 지표만 줄고 배치는 거의 그대로**다(위 yna). 대응 테스트 `flex_flow_wrap_wraps` 는 taffy 경로만 단언한다. **끼워 넣기 후보(5단계 1/2)**: "5a′ 레거시 flex 의 `gap` + 행 `flex-wrap`" — 부모 세션·사용자 결정 대기.
+- **테스트**(+14 → 1345): mb-dom `two_value_gap_sets_row_and_column`·`two_value_overflow_sets_each_axis`·`flex_flow_sets_direction_and_wrap`·`aspect_ratio_parses_ratios_and_auto`·`grid_line_pairs_take_negative_lines_names_and_four_value_areas`·`overflow_visible_on_one_axis_computes_to_auto`(스타일) + `declaration_reasons_follow_the_frozen_order`·`origin_table_is_frozen` 확장(분류표); mb-engine `two_value_gap_spaces_grid_rows_and_columns`·`grid_area_slash_places_by_line_numbers_and_swaps_reversed`·`grid_lines_by_name_and_template_area_edges`·`aspect_ratio_gives_a_replaced_box_its_height`·`aspect_ratio_with_min_height_auto_grows_to_content`·`flex_flow_wrap_wraps`(taffy 만)·`two_value_overflow_hidden_auto_clips_both_axes`(클립 표); 런타임 `get_computed_style_overflow_serialises_both_axes`. 그리드·`gap`·비율은 두 경로(taffy·`LEGACY`) 다. 그리드 상한 테스트(`huge_grid_lines_and_spans_are_clamped`)는 음수 극단을 더했다. 골든 13 그대로.
+- **퍼저**: 5a 문법을 **새 난수열**로 — 레이아웃 생성기 `val_rng`(주 난수열이 이미 뽑은 선언을 12% 로 바꿔 끼움 — 주 난수열 소비는 그대로), CSS 수프 `val_rng`(규칙 본문에 30% 로 하나 덧붙임). 무계 풀에 극단 비율(`1e39 / 1`·`1 / 1e-39`)·줄(`-2000000000 / 2000000000`). `fuzz_generator_covers_its_spec` 에 5a 값 하한. 긴 실행 3만(`compat-cache/fuzz-5a.log`, release, 시드 1부터): **셋 다 실패 0** — 레이아웃 3만 98.3초(3.28 ms/사례, 가장 느림 202ms · 시드 17421, 실패 서명 0) · CSS 토큰 3만(살아남은 선언 236,593, 패닉 0) · 이미지 3만(실패 0).
+
 ### 설계 결정
 
 - **5c 는 우선순위 순서와 개수로 끝낸다**(2차 리뷰 반영 — "남은 시간 안에서" 대신). 5c 의 대부분은 버림 지표만 줄이므로, 아래 순서로 하나씩(항목 하나 = 하위 커밋 하나) 하고 **위 넷은 꼭**, 나머지는 **최대 셋 더** 한다. 그 밖은 5차로 넘기고 진행 표에 적는다.
@@ -1641,7 +1695,7 @@ M (3~4일).
 | 3 레이아웃 | ✅ **완료(2026-11-29)** — 끼워 넣기 2/2(S7·S6) · 3d·3e → 5차 · P ✅ `ace4989` · **3a(mdn 111 받아들임) + 3c-1(S2, + flex 세로 stretch) ✅ `eb35e2a`** — 남은 5개는 S6 이 맡음 · 3b ✅ `7b9f576` · 3c-2(S3) ✅ `0d43f26` — 넓은 사이트 8 → **3**(기준 ≤3 맞춤) · S7 ✅ `6296a7f` · **S6 — 아홉 다시 닿음 · `offscreen_x` 37 → 1, 새로 닿지 않음 11 받아들임(사용자 2026-11-29)** · 3d·3e → 5차 · 끼워 넣기 2/2(S7·S6) | P `ace4989` · 3a + 3c-1 `eb35e2a` · 3b `7b9f576` · 3c-2 `0d43f26` · S7 `6296a7f` · S6 + 3단계 닫기 커밋 대기 | 1298(P 는 probe 만) → 1308(3a +10) → 1311(3c-1 +3) → 1312(3b +1) → 1313(3c-2 +1) → 1314(S7 +1) → 1315(S6 +1) | `r4-layout-p`: ok 17 + ok\* 4(crates.io 포함 — hani `ok*` → `ok`) · nav-fail 0 · panic 0 · timeout 0 · `[mb-budget]` 0 → `r4-layout-s6`: 같음(ok 17 + ok\* 4 · panic·timeout·nav-fail 0 · `[mb-budget]` 0) | 8/20(3단계 내내 그대로 — 3단계 몫 아님) | `r4-layout-p` **0.1164 (417/3,583)** · 0/76/95/246 → 3a `r4-layout-3a` **0.1281 (459/3,583)** · 0/189/93/177(새로 닿지 않음 123: mdn 111 사이드바 스크롤 상자 · apple 11 + google 1 = S2 가 드러남) → 3c-1 `r4-layout-3c1b` 0.1248 (437/3,501) → 3b 0.1088 (381) → 3c-2 0.0997 (349) → S7 0.0960 (336/3,500) → **S6 `r4-layout-s6` 0.0740 (259/3,499) · 0/183/1/75** — `offscreen_x` ours **95 → 1** | | | "전" = `r4-layout-p`(`r4-js-sup` 과 옛 열 같음 — hani 광고 미스 1 → 0 만). 넓은 상자 8곳 · 3c 원인표 모양 다섯(S1 3b · S2·S3 엔진 3c · S4 browser-too · S5 D7) · 목차 토글 = 블록 흐름 absolute 채움 폭(S7, 3a–3e 밖) · 3d·3e 코퍼스 대상 없음 — [3단계 메모](#3단계-구현-메모-2026-11-29) |
 | 4 셀렉터 | ✅ **완료(2026-11-29)** — P ✅(숨김 규칙 0 · 가 에서 잃는 요소 0 → R1 권고 가 · **N5 결정 나**) · 4a ✅(골든 7번 사라짐) · **4a′ ✅(끼워 넣기 1/2 — 대화상자·팝오버 열기)** · 4b ✅(`:target`) · 4c ✅(apple 스타일 시간 ×1.17 > ×1.1 — **사용자가 받아들임**) · 4d ✅(`:defined` 항상 참) · 표 밖 API 4/6 그대로 | P `19608c6` · 4a + 4a′ `dd2be25` · 4b `4e46194` · 4c `8e2afad` · 4d + 4단계 닫기 커밋 대기 | 1315(P 는 probe 만) → 1317(4a +2) → 1321(4a′ +4) → 1322(4b +1) → 1330(4c +8) → 1331(4d +1) | `r4-sel-p` → `r4-sel`: ok 17 + ok\* 4 · blocked 2 · skip 2 · `[mb-budget]` 0 그대로(바뀐 옛 열은 CSS 셀렉터 몫뿐) | 8/20(그대로 — 4단계 몫 아님) | 0.0740 (259/3,499) 그대로 — 새로 닿지 않음 0, 요소 diff 0 | | 버린 규칙 ours(참고) **1,506 → 152** | "전" = `r4-sel-p`, "후" = `r4-sel`. `style_ms` github 184.4 → 180.1 · apple 16.3 → 18.6([완료 판정](#측정완료-기준-4단계)) |
 | 4a′ 대화상자·팝오버 열기(**끼워 넣기 1/2**) | ✅(커밋 대기, 4a 와 함께) | | | | | | | | 4a 의 UA 숨김만으로는 닫힌 대화상자·팝오버를 열 길이 없음 — `show`/`showModal`/`close`, `showPopover`/`hidePopover`/`togglePopover`, `popovertarget`(사용자 "4a′ 넣고 커밋" 2026-11-29). 표 밖 API 아님(기존 요소의 빠진 멤버) |
-| 5 CSS 값 | 진행 중 — P ✅(probe 변경 없음) | P 커밋 대기 | 1331(P 는 문서만) | `r4-css-p`: `r4-sel` 과 같음(`*_ms` 밖 모든 열 · 요소 diff 0 · `[mb-budget]` 0) | 8/20(그대로) | 0.0740 (259/3,499) · 0/183/1/75 그대로 | | **1,383**(kowiki 제외 — 기준 `r4-base-sup` 1,346, 목표 ≤673) / 152 | "전" = `r4-css-p`(부록 D 라벨 이름 `r4-val-*` → `r4-css-*`, 측정 전) — [5단계 메모](#5단계-구현-메모-2026-11-29) |
+| 5 CSS 값 | 진행 중 — P ✅(probe 변경 없음) · 5a 분류표(`spec-invalid`) ✅ · **5a ✅(남은 5a 버림 = `subgrid` 9, 받지 않기로)** · 찾은 것: 레거시 flex 에 `gap`·`flex-wrap` 없음(끼워 넣기 후보 — 결정 대기) | P `1e8ea6c` · 5a 커밋 대기 | 1331(P 는 문서만) → 1345(5a +14) | `r4-css-p`: `r4-sel` 과 같음(`*_ms` 밖 모든 열 · 요소 diff 0 · `[mb-budget]` 0) | 8/20(그대로) | 0.0740 (259/3,499) · 0/183/1/75 그대로 | | **1,383**(kowiki 제외 — 기준 `r4-base-sup` 1,346, 목표 ≤673) → 5a 분류표 뒤 새 정의 1,369(기준 1,332, 목표 ≤666) → **5a `r4-css-5a` 1,172**(옛 정의 1,186) / 152 | "전" = `r4-css-p` → `r4-css-5a-p`(분류표만) → `r4-css-5a`. 5a: 요소 diff 0 · ② 그대로 · 문서 높이 3곳(bbc +106 · github +52 · hani −16) · 가장 넓은 상자 0곳. 부록 D 라벨 이름 `r4-val-*` → `r4-css-*`(측정 전) — [5단계 메모](#5단계-구현-메모-2026-11-29) |
 
 끼워 넣는 부분이 생기면 행을 더하되 먼저 이 문서에 이름·이유를 적는다(공통 규칙). 미리보기 PNG 는 `compat-cache/previews/<단계>/<사이트>.png`(git-ignored).
 
@@ -1866,6 +1920,7 @@ MB_NET_CACHE=$PWD/compat-cache/net scripts/compat-corpus.sh record --refetch <�
   | `r4-sel-4a`, `r4-sel-4b`… | 4 | 부분마다(4a·4b·4c·4d) | 부분별 "후"(다음 부분의 "전") |
   | `r4-sel` | 4 | 4단계 엔진 | 4단계 "후" |
   | `r4-css-p` | 5 P | 4단계 엔진(`50ae469`) — **probe 변경 없음**(5단계 P 결정: `css.txt` 의 속성별 버림·키워드 폴백·IACVT 표가 5a–5c 항목 판정에 충분) | 5단계 "전" |
+  | `r4-css-5a-p` | 5a 앞 | 4단계 엔진 + 5a 분류표 변경(`spec-invalid`) | 5a "전" |
   | `r4-css-5a`, `r4-css-5b`, `r4-css-5c1`… | 5 | 부분마다(5a·5b·5c 항목마다) | 부분별 "후"(다음 부분의 "전") |
   | `r4-final` | 5c 끝 | 4차 끝 | ②·보조 지표의 판정 |
 

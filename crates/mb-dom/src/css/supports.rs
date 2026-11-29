@@ -43,7 +43,6 @@ pub const UNRENDERED: &[(&str, Option<&str>)] = &[
     ("display", Some("math")),
     // Whole properties nothing reads (all `ValueKind::Other` today, so
     // already false — listed so a later typed entry doesn't flip them).
-    ("aspect-ratio", None),
     ("backdrop-filter", None),
     ("mask*", None),
     ("container*", None),
@@ -332,6 +331,12 @@ mod tests {
         // Implemented in compat round 4 3a.
         assert_eq!(supports("(display: contents)"), Some(true));
         assert_eq!(supports("(position: relative)"), Some(true));
+        // Implemented in compat round 4 5a.
+        assert_eq!(supports("(aspect-ratio: 1 / 1)"), Some(true));
+        assert_eq!(supports("(gap: 1px 2px)"), Some(true));
+        assert_eq!(supports("(overflow: hidden auto)"), Some(true));
+        // `subgrid` stays dropped (5a decision — no corpus page uses it).
+        assert_eq!(supports("(grid-template-columns: subgrid)"), Some(false));
         // Properties we don't model at all (`Other`).
         for condition in [
             "(backdrop-filter: initial)",
@@ -339,7 +344,6 @@ mod tests {
             "(mask-image: none)",
             "(-webkit-mask-image: none) or (mask-image: none)",
             "(container-type: inline-size)",
-            "(aspect-ratio: 1 / 1)",
             "(content-visibility: hidden)",
             "(-webkit-touch-callout: none)",
         ] {

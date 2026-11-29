@@ -694,6 +694,11 @@ fn push_columns(row: &mut Row, columns: Option<&Columns>) {
     col("def_ga_lost_d3", &|c| c.defined.ga_lost_d3.to_string());
     col("def_ga_gained", &|c| c.defined.ga_gained.to_string());
     col("module_scripts", &|c| c.defined.modules.clone());
+    // Round 4 step 5a: the combined total under the table before the
+    // `spec-invalid` row (docs/compat-round4.md "5a — 분류표 먼저").
+    col("decl_drop_total_ours_5a0", &|c| {
+        (c.css.drop_total_ours() + c.css.spec_invalid).to_string()
+    });
 }
 
 /// Step 3 P: styled elements with `display: contents`, not counting
@@ -1403,6 +1408,9 @@ struct CssCounts {
     decl_kept: usize,
     decl_ours: usize,
     decl_browser: usize,
+    /// Of `decl_browser`: the frozen `spec-invalid` list (round 4 step 5a
+    /// — `span 0`), ours under the table before it.
+    spec_invalid: usize,
     rule_ours: usize,
     rule_browser: usize,
     at_ours: usize,
@@ -1513,14 +1521,21 @@ impl CssCounts {
     /// fallbacks — so a failure moving from parse time to substitution
     /// time doesn't vanish from the count.
     fn drop_total(&self) -> usize {
-        self.decl_ours + self.iacvt + self.keyword_fallback + self.var_keyword_fallback
+        // `spec_invalid` keeps the round-3 meaning: it was a parser drop
+        // (ours) under the table this total was frozen with.
+        self.decl_ours
+            + self.spec_invalid
+            + self.iacvt
+            + self.keyword_fallback
+            + self.var_keyword_fallback
     }
 
     /// The same total without what step 5r reclassified as browser-too
     /// (docs/compat-round3.md "계산값 시점 분류"): other engines' prefixed
-    /// keywords and `var()`s naming nothing the page declares.
+    /// keywords and `var()`s naming nothing the page declares — and, since
+    /// round 4 step 5a, the `spec-invalid` parser drops.
     fn drop_total_ours(&self) -> usize {
-        self.drop_total() - self.keyword_fallback_browser - self.iacvt_browser
+        self.drop_total() - self.keyword_fallback_browser - self.iacvt_browser - self.spec_invalid
     }
 }
 
@@ -1748,6 +1763,9 @@ fn css_drops(
                 record_features(&mut c, 0, &decl.property, &decl.features, &decl.text);
             } else {
                 c.decl_browser += 1;
+                if decl.reason == DropReason::SpecInvalid {
+                    c.spec_invalid += 1;
+                }
             }
             let entry = dropped_props
                 .entry((decl.reason.origin(), decl.reason, decl.property.clone()))

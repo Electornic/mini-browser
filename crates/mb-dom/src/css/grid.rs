@@ -178,73 +178,152 @@ fn parse_track_list_or_none<'i>(input: &mut CssParser<'i>) -> Result<Value, Pars
 }
 
 pub(super) fn parse_grid_placement<'i>(input: &mut CssParser<'i>) -> Result<Value, ParseError> {
-    input.skip_whitespace();
-    let start = parse_grid_line(input)?;
-    input.skip_whitespace();
-    let end = if input.try_parse(|i| i.expect_delim('/')).is_ok() {
-        input.skip_whitespace();
-        parse_grid_line(input)?
-    } else {
-        GridLine::Auto
-    };
+    let mut lines = parse_grid_lines(input, 2)?.into_iter();
+    let start = lines.next().unwrap_or(GridLine::Auto);
+    let end = lines.next().unwrap_or_else(|| copy_name(&start));
     Ok(Value::GridPlacement(GridPlacement { start, end }))
 }
 
-fn parse_grid_line<'i>(input: &mut CssParser<'i>) -> Result<GridLine, ParseError> {
-    let pos = input.position().byte_index();
-    let token = input
-        .next()
-        .map_err(|err| convert_basic_error_at(pos, err))?
-        .clone();
-    match token {
-        Token::Ident(name) => match name.as_ref() {
-            "auto" => Ok(GridLine::Auto),
-            "span" => {
-                input.skip_whitespace();
-                let n = parse_grid_line_integer(input)?;
-                if n == 0 {
-                    return Err(ParseError::new(pos, "span must be >= 1"));
-                }
-                Ok(GridLine::Span(n))
-            }
-            other => Err(ParseError::new(
-                pos,
-                format!("unsupported grid-line keyword '{other}'"),
-            )),
-        },
-        Token::Number {
-            int_value: Some(int_value),
-            value,
-            ..
-        } => {
-            if int_value <= 0 {
-                return Err(ParseError::new(pos, "grid line must be >= 1"));
-            }
-            let _ = value;
-            Ok(GridLine::Index(int_value as u32))
-        }
-        Token::Number { value, .. } => {
-            if value <= 0.0 {
-                return Err(ParseError::new(pos, "grid line must be >= 1"));
-            }
-            Ok(GridLine::Index(value as u32))
-        }
-        other => Err(token_error(input, &other, "expected grid line value")),
+/// `grid-area` (step 5a): one name is the area (`Keyword`, read against
+/// `grid-template-areas` and `<name>-start`/`-end` lines) and also names
+/// all four lines; otherwise up to four `/`-separated lines → `grid-row`
+/// (1st / 3rd) and `grid-column` (2nd / 4th), with `grid-area: auto` so
+/// an earlier area name stops applying. An omitted line copies the one
+/// it pairs with when that is a name, else is `auto` (css-grid-1 §8.4).
+pub(super) fn parse_grid_area<'i>(
+    input: &mut CssParser<'i>,
+) -> Result<Vec<Declaration>, ParseError> {
+    let lines = parse_grid_lines(input, 4)?;
+    let area = match lines.as_slice() {
+        [GridLine::Named(name, 1)] => name.clone(),
+        _ => "auto".to_string(),
+    };
+    // Row start, column start, row end, column end; an omitted column
+    // start copies the row start, an omitted end its own axis's start.
+    let row_start = lines[0].clone();
+    let column_start = lines
+        .get(1)
+        .cloned()
+        .unwrap_or_else(|| copy_name(&row_start));
+    let row_end = lines
+        .get(2)
+        .cloned()
+        .unwrap_or_else(|| copy_name(&row_start));
+    let column_end = lines
+        .get(3)
+        .cloned()
+        .unwrap_or_else(|| copy_name(&column_start));
+    let decl = |name: &str, value: Value| Declaration {
+        name: name.to_string(),
+        value,
+        important: false,
+    };
+    Ok(vec![
+        decl("grid-area", Value::Keyword(area)),
+        decl(
+            "grid-row",
+            Value::GridPlacement(GridPlacement {
+                start: row_start,
+                end: row_end,
+            }),
+        ),
+        decl(
+            "grid-column",
+            Value::GridPlacement(GridPlacement {
+                start: column_start,
+                end: column_end,
+            }),
+        ),
+    ])
+}
+
+/// What an omitted line becomes (css-grid-1 §8.4): a copy of the line it
+/// pairs with when that is a plain name (`<custom-ident>` alone), else
+/// `auto`.
+fn copy_name(line: &GridLine) -> GridLine {
+    match line {
+        GridLine::Named(name, 1) => GridLine::Named(name.clone(), 1),
+        _ => GridLine::Auto,
     }
 }
 
-fn parse_grid_line_integer<'i>(input: &mut CssParser<'i>) -> Result<u32, ParseError> {
+/// One to `max` grid lines separated by `/`.
+fn parse_grid_lines<'i>(
+    input: &mut CssParser<'i>,
+    max: usize,
+) -> Result<Vec<GridLine>, ParseError> {
+    let mut lines = vec![parse_grid_line(input)?];
+    loop {
+        input.skip_whitespace();
+        if input.is_exhausted() {
+            return Ok(lines);
+        }
+        if lines.len() == max {
+            return Err(ParseError::new(
+                input.position().byte_index(),
+                "too many grid lines",
+            ));
+        }
+        input
+            .expect_delim('/')
+            .map_err(|err| convert_basic_error_at(input.position().byte_index(), err))?;
+        lines.push(parse_grid_line(input)?);
+    }
+}
+
+/// `auto | <custom-ident> | <integer> && <custom-ident>? | span && <integer>`
+/// (css-grid-1 §8.3). `0` and `span 0` are invalid; `span <name>` isn't
+/// modelled (dropped — not in the corpus).
+fn parse_grid_line<'i>(input: &mut CssParser<'i>) -> Result<GridLine, ParseError> {
+    input.skip_whitespace();
     let pos = input.position().byte_index();
-    let token = input
-        .next()
-        .map_err(|err| convert_basic_error_at(pos, err))?
-        .clone();
-    match token {
-        Token::Number {
-            int_value: Some(n), ..
-        } if n >= 0 => Ok(n as u32),
-        Token::Number { value, .. } if value >= 0.0 => Ok(value as u32),
-        other => Err(token_error(input, &other, "invalid grid line integer")),
+    let mut integer: Option<i32> = None;
+    let mut name: Option<String> = None;
+    let mut span = false;
+    loop {
+        input.skip_whitespace();
+        let state = input.state();
+        let token = match input.next() {
+            Ok(token) => token.clone(),
+            Err(_) => break,
+        };
+        match token {
+            Token::Ident(ident) => {
+                let lower = ident.to_ascii_lowercase();
+                match lower.as_str() {
+                    "auto" if integer.is_none() && name.is_none() && !span => {
+                        return Ok(GridLine::Auto);
+                    }
+                    "span" if !span => span = true,
+                    // CSS-wide keywords and `auto`/`span` are no line names.
+                    "auto" | "span" | "inherit" | "initial" | "unset" | "default" | "revert"
+                    | "revert-layer" => {
+                        return Err(ParseError::new(pos, "invalid grid line name"));
+                    }
+                    _ if name.is_none() => name = Some(ident.to_string()),
+                    _ => return Err(ParseError::new(pos, "two grid line names")),
+                }
+            }
+            Token::Number {
+                int_value: Some(n), ..
+            } if integer.is_none() => integer = Some(n),
+            Token::Delim('/') => {
+                input.reset(&state);
+                break;
+            }
+            other => return Err(token_error(input, &other, "expected grid line value")),
+        }
+    }
+    match (span, integer, name) {
+        (true, Some(n), None) if n >= 1 => Ok(GridLine::Span(n as u32)),
+        (true, None, None) => Err(ParseError::new(pos, "span needs a count")),
+        (true, _, Some(_)) => Err(ParseError::new(pos, "span <name> is not modelled")),
+        (true, Some(_), None) => Err(ParseError::new(pos, "span must be >= 1")),
+        (false, Some(0), _) => Err(ParseError::new(pos, "grid line 0 is invalid")),
+        (false, Some(n), None) => Ok(GridLine::Index(n)),
+        (false, Some(n), Some(name)) => Ok(GridLine::Named(name, n)),
+        (false, None, Some(name)) => Ok(GridLine::Named(name, 1)),
+        (false, None, None) => Err(ParseError::new(pos, "expected grid line value")),
     }
 }
 

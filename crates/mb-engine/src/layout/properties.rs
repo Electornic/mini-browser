@@ -198,6 +198,79 @@ pub(crate) fn definite_height(node: &StyledNode) -> Option<f32> {
     height_value(node, "height").map(|height| clamp_height(node, height))
 }
 
+// ---- Preferred aspect ratio (`aspect-ratio`, css-sizing-4 §5; compat
+// round 4 step 5a) ---------------------------------------------------------
+//
+// The ratio holds for the box-sizing box. A box with an `auto` height gets
+// its height from its width; one with an `auto` width and a definite
+// height gets its width from the height. The ratio height is definite for
+// the children's percentages, but `min-height: auto` on a box that doesn't
+// scroll is its content, so taller content grows the box.
+
+/// `aspect-ratio` as width ÷ height, when it is a ratio (the parser stores
+/// `auto` and degenerate ratios as `Keyword("auto")`).
+pub(crate) fn aspect_ratio(node: &StyledNode) -> Option<f32> {
+    match node.value("aspect-ratio") {
+        Some(Value::Number(ratio)) if *ratio > 0.0 && ratio.is_finite() => Some(*ratio),
+        _ => None,
+    }
+}
+
+fn vertical_edges(node: &StyledNode, base: f32) -> f32 {
+    let padding = edge_sizes(node, "padding", base);
+    let border = edge_sizes(node, "border", base);
+    padding.top + padding.bottom + border.top + border.bottom
+}
+
+/// The content height the ratio gives a box of `content_width`, when its
+/// height is not definite. `base`: the containing block's width (padding).
+pub(crate) fn ratio_content_height(
+    node: &StyledNode,
+    content_width: f32,
+    base: f32,
+) -> Option<f32> {
+    let ratio = aspect_ratio(node)?;
+    if definite_height(node).is_some() {
+        return None;
+    }
+    let height = if is_border_box(node) {
+        (content_width + horizontal_edges(node, base)) / ratio - vertical_edges(node, base)
+    } else {
+        content_width / ratio
+    };
+    Some(height.clamp(0.0, MAX_CSS_LENGTH))
+}
+
+/// The content width the ratio gives a box whose width is `auto` and whose
+/// height is definite.
+pub(crate) fn ratio_content_width(node: &StyledNode, base: f32) -> Option<f32> {
+    let ratio = aspect_ratio(node)?;
+    let height = definite_height(node)?;
+    let width = if is_border_box(node) {
+        (height + vertical_edges(node, base)) * ratio - horizontal_edges(node, base)
+    } else {
+        height * ratio
+    };
+    Some(width.clamp(0.0, MAX_CSS_LENGTH))
+}
+
+/// The used content height of a box sized by its ratio (`ratio_height`)
+/// whose content laid out `content` tall: the automatic minimum
+/// (`min-height: auto`, a box that isn't a scroll container) lets content
+/// grow it; `min-height`/`max-height` clamp as usual.
+pub(crate) fn ratio_used_height(node: &StyledNode, ratio_height: f32, content: f32) -> f32 {
+    let scrolls = ["overflow-x", "overflow-y"].iter().any(
+        |name| matches!(node.value(name), Some(Value::Keyword(k)) if k != "visible" && k != "clip"),
+    );
+    let automatic_minimum = !scrolls && length_like(node, "min-height").is_none();
+    let height = if automatic_minimum {
+        ratio_height.max(content)
+    } else {
+        ratio_height
+    };
+    clamp_height(node, height)
+}
+
 // ---- Horizontal sizes: box-sizing and min/max-width (CSS 2.1 §10.4,
 // CSS Box Sizing 3; compat round 3 step 5m) ------------------------------
 //

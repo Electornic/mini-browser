@@ -278,6 +278,13 @@ fn property(
         };
         return px(used.max(0.0));
     }
+    // `overflow` is a shorthand since compat round 4 step 5a: the map holds
+    // its two axes. One keyword when they agree, else `x y` (CSSOM).
+    if name == "overflow" {
+        let x = property(values, document, id, rect, "overflow-x");
+        let y = property(values, document, id, rect, "overflow-y");
+        return if x == y { x } else { format!("{x} {y}") };
+    }
     if let Some(value) = values.get(&engine_key(&name)) {
         return serialize(value);
     }

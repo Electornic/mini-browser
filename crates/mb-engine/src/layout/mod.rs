@@ -24,11 +24,12 @@ use block::layout_node;
 use flex::is_flex_container;
 use grid::is_grid_container;
 pub(super) use properties::{
-    apply_relative_offset, attribute_length, clamp_height, clamp_width, containing_block_height,
-    content_width_value, definite_height, edge_sizes, has_float, has_height_limits, has_percent,
-    has_width_limits, in_intrinsic_probe, is_auto, is_display_none, is_float_left, is_float_right,
-    is_layout_whitespace_text, is_out_of_flow, length_like, length_value, shift_layout_subtree,
-    with_containing_block_height, with_intrinsic_probe,
+    apply_relative_offset, aspect_ratio, attribute_length, clamp_height, clamp_width,
+    containing_block_height, content_width_value, definite_height, edge_sizes, has_float,
+    has_height_limits, has_percent, has_width_limits, in_intrinsic_probe, is_auto, is_display_none,
+    is_float_left, is_float_right, is_layout_whitespace_text, is_out_of_flow, length_like,
+    length_value, ratio_content_height, ratio_content_width, ratio_used_height,
+    shift_layout_subtree, with_containing_block_height, with_intrinsic_probe,
 };
 use table::is_table_container;
 
@@ -5089,5 +5090,145 @@ mod tests {
             assert_eq!(content(&layout, "grown").width, 300.0, "{extra:?}");
             assert_eq!(content(&layout, "menu").width, 300.0, "{extra:?}");
         }
+    }
+
+    // ---- compat round 4 step 5a: layout values. Grid and flex cases run
+    // on both paths: native taffy and legacy (`LEGACY` in the container). ----
+
+    #[test]
+    fn two_value_gap_spaces_grid_rows_and_columns() {
+        for extra in ["", LEGACY] {
+            for gap in ["gap: 10px 30px", "grid-gap: 10px 30px"] {
+                let layout = page(
+                    &format!(
+                        r#"<div class="g">{extra}<div class="a">a</div><div class="b">b</div><div class="c">c</div></div>"#
+                    ),
+                    &format!(
+                        ".g {{ display: grid; grid-template-columns: 100px 100px; {gap}; }}
+                         .a, .b, .c {{ height: 20px; }}"
+                    ),
+                    (800.0, 600.0),
+                );
+                let (a, b, c) = (
+                    content(&layout, "a"),
+                    content(&layout, "b"),
+                    content(&layout, "c"),
+                );
+                assert_eq!(b.x - a.x, 130.0, "{extra:?} {gap}: column gap");
+                assert_eq!(c.y - a.y, 30.0, "{extra:?} {gap}: row gap");
+            }
+        }
+    }
+
+    #[test]
+    fn grid_area_slash_places_by_line_numbers_and_swaps_reversed() {
+        // `grid-area: 2/2` = row 2, column 2; `grid-column: -1/1` spans the
+        // whole explicit grid backwards (lines swap); `grid-row: 3/1` too.
+        for extra in ["", LEGACY] {
+            let layout = page(
+                &format!(
+                    r#"<div class="g">{extra}<div class="a">a</div><div class="b">b</div><div class="c">c</div><div class="d">d</div></div>"#
+                ),
+                ".g { display: grid; grid-template-columns: 100px 100px 100px;
+                      grid-template-rows: 20px 20px 20px 20px; }
+                 .a { grid-area: 2/2; }
+                 .b { grid-column: -1/1; grid-row: 4; }
+                 .c { grid-row: 3/1; grid-column: 3; }
+                 .d { grid-column: 3; }",
+                (800.0, 600.0),
+            );
+            let g = content(&layout, "g");
+            let a = content(&layout, "a");
+            assert_eq!((a.x - g.x, a.y - g.y), (100.0, 20.0), "{extra:?} a");
+            let b = content(&layout, "b");
+            assert_eq!(
+                (b.x - g.x, b.y - g.y, b.width),
+                (0.0, 60.0, 300.0),
+                "{extra:?} b"
+            );
+            let c = content(&layout, "c");
+            assert_eq!((c.x - g.x, c.y - g.y), (200.0, 0.0), "{extra:?} c");
+            // `c` holds rows 1-2 of column 3: the auto-placed `d` goes below.
+            let d = content(&layout, "d");
+            assert_eq!((d.x - g.x, d.y - g.y), (200.0, 40.0), "{extra:?} d");
+        }
+    }
+
+    #[test]
+    fn grid_lines_by_name_and_template_area_edges() {
+        // Legacy only (line names keep a grid off taffy): `header/footnote`
+        // through the template areas' implicit `-start`/`-end` lines, and a
+        // named line from the track list.
+        let layout = page(
+            r#"<div class="g"><div class="a">a</div><div class="b">b</div></div>"#,
+            r#".g { display: grid; grid-template-columns: [left] 50px [mid] 50px;
+                    grid-template-rows: 10px 10px 10px;
+                    grid-template-areas: "header header" "body body" "footnote footnote"; }
+               .a { grid-row: header/footnote; grid-column: mid; }
+               .b { grid-row: 2; grid-column: left/mid; }"#,
+            (800.0, 600.0),
+        );
+        let g = content(&layout, "g");
+        let a = content(&layout, "a");
+        assert_eq!((a.x - g.x, a.y - g.y, a.height), (50.0, 0.0, 30.0));
+        let b = content(&layout, "b");
+        assert_eq!((b.x - g.x, b.y - g.y, b.width), (0.0, 10.0, 50.0));
+    }
+
+    #[test]
+    fn aspect_ratio_gives_a_replaced_box_its_height() {
+        // An image with a width and `aspect-ratio`, inline and as a block;
+        // and a block with only a height gets its width from the ratio.
+        let layout = page(
+            r#"<p><img class="i" src="x.png"></p><img class="blk" src="x.png"><div class="h"></div>"#,
+            ".i { width: 300px; aspect-ratio: 3 / 2; }
+             .blk { display: block; width: 160px; aspect-ratio: 16 / 9; }
+             .h { height: 50px; aspect-ratio: 2; }",
+            (800.0, 600.0),
+        );
+        assert_eq!(height_of(&layout, "i"), 200.0);
+        assert_eq!(height_of(&layout, "blk"), 90.0);
+        assert_eq!(content(&layout, "h").width, 100.0);
+    }
+
+    #[test]
+    fn aspect_ratio_with_min_height_auto_grows_to_content() {
+        // A square of width 100: empty it is 100 tall; taller content
+        // grows it (automatic minimum); a scroll container stays square;
+        // border-box puts the ratio on the border box. Both paths.
+        for extra in ["", LEGACY] {
+            let layout = page(
+                &format!(
+                    r#"<div class="w">{extra}<div class="sq e"></div><div class="sq t"><div class="tall"></div></div>
+                       <div class="sq s"><div class="tall"></div></div><div class="sq bb"></div></div>"#
+                ),
+                ".sq { width: 100px; aspect-ratio: 1; }
+                 .tall { height: 300px; }
+                 .s { overflow: hidden; }
+                 .bb { box-sizing: border-box; padding: 10px; }",
+                (800.0, 600.0),
+            );
+            assert_eq!(height_of(&layout, "e"), 100.0, "{extra:?} empty");
+            assert_eq!(height_of(&layout, "t"), 300.0, "{extra:?} grows");
+            assert_eq!(height_of(&layout, "s"), 100.0, "{extra:?} scroll container");
+            assert_eq!(height_of(&layout, "bb"), 80.0, "{extra:?} border-box");
+        }
+    }
+
+    #[test]
+    fn flex_flow_wrap_wraps() {
+        // `flex-flow: row wrap` — three 150px items in 400px wrap to two
+        // lines; without the shorthand they shrank onto one line. Native
+        // taffy only: the legacy flex has no `flex-wrap` (nor `gap`) yet —
+        // docs/compat-round4.md 5a memo.
+        let layout = page(
+            r#"<div class="f"><div class="a">a</div><div class="b">b</div><div class="c">c</div></div>"#,
+            ".f { display: flex; flex-flow: row wrap; width: 400px; }
+             .a, .b, .c { width: 150px; height: 20px; flex-shrink: 1; }",
+            (800.0, 600.0),
+        );
+        let (a, c) = (content(&layout, "a"), content(&layout, "c"));
+        assert_eq!(a.width, 150.0);
+        assert_eq!((c.x, c.y - a.y), (a.x, 20.0), "third item on line 2");
     }
 }

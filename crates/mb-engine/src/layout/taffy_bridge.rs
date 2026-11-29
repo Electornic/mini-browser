@@ -49,10 +49,10 @@ use super::inline::{
 };
 use super::table::is_table_container;
 use super::{
-    BoxType, Dimensions, EdgeSizes, LayoutBox, Rect, container_box_type, has_float, has_percent,
-    intrinsic_height, intrinsic_width, is_display_none, is_layout_whitespace_text, is_out_of_flow,
-    length_like, length_value, outer_rect, shift_layout_subtree, with_containing_block_height,
-    with_intrinsic_probe,
+    BoxType, Dimensions, EdgeSizes, LayoutBox, Rect, aspect_ratio, container_box_type, has_float,
+    has_percent, intrinsic_height, intrinsic_width, is_display_none, is_layout_whitespace_text,
+    is_out_of_flow, length_like, length_value, outer_rect, shift_layout_subtree,
+    with_containing_block_height, with_intrinsic_probe,
 };
 
 use std::cell::RefCell;
@@ -463,16 +463,24 @@ fn grid_line_pair(value: Option<&Value>) -> Line<TaffyGridPlacement<String>> {
         };
     };
     Line {
-        start: grid_line_to_taffy(placement.start),
-        end: grid_line_to_taffy(placement.end),
+        start: grid_line_to_taffy(&placement.start),
+        end: grid_line_to_taffy(&placement.end),
     }
 }
 
-fn grid_line_to_taffy(line: GridLine) -> TaffyGridPlacement<String> {
+fn grid_line_to_taffy(line: &GridLine) -> TaffyGridPlacement<String> {
     match line {
         GridLine::Auto => TaffyGridPlacement::Auto,
-        GridLine::Index(idx) => TaffyGridPlacement::from_line_index(idx as i16),
-        GridLine::Span(n) => TaffyGridPlacement::from_span(n as u16),
+        // Negative lines count from the end — taffy's own convention
+        // (step 5a). Clamped into its `i16` (an `as` cast would wrap).
+        GridLine::Index(idx) => TaffyGridPlacement::from_line_index(
+            (*idx).clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16,
+        ),
+        GridLine::Span(n) => TaffyGridPlacement::from_span((*n).min(u32::from(u16::MAX)) as u16),
+        // A grid with line names never reaches taffy (`grid_needs_legacy`),
+        // and without names (or template areas — legacy too) a name finds
+        // no line: auto-placement, as the legacy path does.
+        GridLine::Named(..) => TaffyGridPlacement::Auto,
     }
 }
 
@@ -896,6 +904,10 @@ fn is_native_block(node: &StyledNode) -> bool {
         || uses_grid_template_areas(node)
         || has_calc_box_property(node)
         || grid_needs_legacy(node)
+        // `aspect-ratio` (step 5a): taffy has the ratio but not its
+        // automatic minimum (content taller than the ratio grows the box),
+        // so the legacy path sizes such a box.
+        || aspect_ratio(node).is_some()
     {
         return false;
     }

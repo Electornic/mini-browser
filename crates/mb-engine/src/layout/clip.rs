@@ -401,6 +401,31 @@ mod tests {
     }
 
     #[test]
+    fn two_value_overflow_hidden_auto_clips_both_axes() {
+        // `overflow: hidden auto` (compat round 4 step 5a): both axes clip
+        // (`auto` scrolls — it clips too). `overflow: hidden visible` also
+        // clips both: `visible` next to `hidden` computes to `auto`.
+        for value in ["hidden auto", "hidden visible"] {
+            let (table, layout) = clips(
+                &format!(
+                    "body {{ margin: 0 }} #c {{ width: 100px; height: 50px; overflow: {value}; }}"
+                ),
+                "<div id=c><div id=k style='height:200px; width:300px'>x</div></div>",
+            );
+            assert_eq!(
+                clip_of(&table, &layout, "k"),
+                Some(Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    width: 100.0,
+                    height: 50.0
+                }),
+                "{value}"
+            );
+        }
+    }
+
+    #[test]
     fn static_overflow_parent_does_not_clip_absolute_child() {
         // The absolute child's containing block is outside the overflow box.
         let (table, layout) = clips(

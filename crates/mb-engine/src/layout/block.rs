@@ -15,7 +15,8 @@ use super::{
     clamp_width, container_box_type, content_width_value, definite_height, edge_sizes,
     intrinsic_height, intrinsic_width, is_auto, is_display_none, is_float_left, is_float_right,
     is_layout_whitespace_text, is_out_of_flow, length_like, length_value, outer_rect,
-    shift_layout_subtree, with_containing_block_height,
+    ratio_content_height, ratio_content_width, ratio_used_height, shift_layout_subtree,
+    with_containing_block_height,
 };
 
 /// An absolute / fixed child of a block container at its static position
@@ -68,8 +69,11 @@ fn layout_node_sized(
     let border = edge_sizes(node, "border", parent_width);
 
     // CSS auto-margin centering only applies when a width is specified.
+    // `aspect-ratio` with a definite height and an auto width (step 5a)
+    // comes before a replaced element's default width.
     let specified_width = used_width
         .or_else(|| content_width_value(node, "width", parent_width))
+        .or_else(|| ratio_content_width(node, parent_width))
         .or_else(|| intrinsic_width(node));
     let left_auto = used_width.is_none() && is_auto(node, "margin-left");
     let right_auto = used_width.is_none() && is_auto(node, "margin-right");
@@ -131,8 +135,12 @@ fn layout_node_sized(
     // This box's definite content height (its `height` against our
     // containing block) is what its children's percentages resolve
     // against — known before they are laid out, or never (auto).
+    // An auto height with `aspect-ratio` (step 5a) is definite for the
+    // children too.
     let own_height = definite_height(node);
-    let (children, auto_content_height) = with_containing_block_height(own_height, || {
+    let ratio_height = ratio_content_height(node, content_width, parent_width);
+    let cb_height = own_height.or(ratio_height.map(|h| clamp_height(node, h)));
+    let (children, auto_content_height) = with_containing_block_height(cb_height, || {
         if is_flex_container(node) {
             layout_flex_children(node, &node.children, content_x, content_y, content_width)
         } else if is_grid_container(node) {
@@ -307,8 +315,11 @@ fn layout_node_sized(
         }
     });
 
-    let content_height = own_height
-        .unwrap_or_else(|| clamp_height(node, auto_content_height.max(intrinsic_height(node))));
+    let content_height = match (own_height, ratio_height) {
+        (Some(height), _) => height,
+        (None, Some(ratio)) => ratio_used_height(node, ratio, auto_content_height),
+        (None, None) => clamp_height(node, auto_content_height.max(intrinsic_height(node))),
+    };
 
     let dimensions = Dimensions {
         content: Rect {

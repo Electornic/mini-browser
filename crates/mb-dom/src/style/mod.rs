@@ -441,6 +441,7 @@ fn style_tree_inner(
             specified_values.insert(format!("border-{side}"), Value::Length(0.0, Unit::Px));
         }
     }
+    resolve_overflow_axes(&mut specified_values);
 
     // Font-size is resolved first because every other em-based length on this node depends
     // on it. Parent font-size has already been resolved to Px during the parent's pass, so
@@ -652,6 +653,32 @@ pub(super) const INHERITED_PROPERTIES: &[&str] = &[
 ];
 
 /// Replace `currentcolor` keywords with the computed `color` (see the call).
+/// The computed `overflow-x`/`overflow-y` pair (CSS Overflow 3 §3.1, compat
+/// round 4 step 5a): when one axis is neither `visible` nor `clip`, the
+/// other's `visible` computes to `auto` and its `clip` to `hidden`. The
+/// axes may come from different declarations, so this is a style-pass
+/// step, not the shorthand parser's. An unset axis is `visible`.
+fn resolve_overflow_axes(values: &mut PropertyMap) {
+    let axis = |values: &PropertyMap, name: &str| match values.get(name) {
+        Some(Value::Keyword(k)) => k.to_ascii_lowercase(),
+        _ => "visible".to_string(),
+    };
+    let (x, y) = (axis(values, "overflow-x"), axis(values, "overflow-y"));
+    let scrolls = |k: &str| !matches!(k, "visible" | "clip");
+    fn fixed(k: &str) -> &str {
+        match k {
+            "visible" => "auto",
+            "clip" => "hidden",
+            other => other,
+        }
+    }
+    if scrolls(&x) && !scrolls(&y) {
+        values.insert("overflow-y".into(), Value::Keyword(fixed(&y).into()));
+    } else if scrolls(&y) && !scrolls(&x) {
+        values.insert("overflow-x".into(), Value::Keyword(fixed(&x).into()));
+    }
+}
+
 fn resolve_current_color(values: &mut PropertyMap, parent_values: Option<&PropertyMap>) {
     let is_current = |v: &Value| matches!(v, Value::Keyword(k) if k == "currentcolor");
     if values.get("color").is_some_and(is_current) {
@@ -869,6 +896,35 @@ mod tests {
 
     fn rgb(r: u8, g: u8, b: u8) -> Option<Value> {
         Some(Value::Color(Color { r, g, b, a: 255 }))
+    }
+
+    #[test]
+    fn overflow_visible_on_one_axis_computes_to_auto() {
+        // CSS Overflow 3 §3.1 (compat round 4 step 5a): next to a scrolling
+        // axis, `visible` computes to `auto` and `clip` to `hidden` — even
+        // when the axes come from different declarations. Two clipping
+        // axes, or two visible ones, stay as written.
+        let (document, root) = parse_html(
+            r#"<div><p class="a">x</p><p class="b">x</p><p class="c">x</p><p class="d">x</p></div>"#,
+        );
+        let sheet = parse_css(
+            ".a { overflow-x: hidden } .b { overflow: clip scroll } \
+             .c { overflow: hidden visible } .d { overflow: clip visible }",
+        );
+        let styled = style::style_tree(&document, root, &[sheet]);
+        let axes = |i: usize| {
+            let node = &styled.children[i];
+            let kw = |name: &str| match node.value(name) {
+                Some(Value::Keyword(k)) => k.clone(),
+                other => format!("{other:?}"),
+            };
+            (kw("overflow-x"), kw("overflow-y"))
+        };
+        let pair = |x: &str, y: &str| (x.to_string(), y.to_string());
+        assert_eq!(axes(0), pair("hidden", "auto"));
+        assert_eq!(axes(1), pair("hidden", "scroll"));
+        assert_eq!(axes(2), pair("hidden", "auto"));
+        assert_eq!(axes(3), pair("clip", "visible"));
     }
 
     #[test]

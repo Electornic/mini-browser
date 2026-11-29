@@ -917,6 +917,21 @@ fn get_computed_style_lets_a_page_branch_on_the_cascade() {
 }
 
 #[test]
+fn get_computed_style_overflow_serialises_both_axes() {
+    // Compat round 4 step 5a: `overflow` is a shorthand over the computed
+    // axes — one keyword when they agree, else `x y`; `visible` next to
+    // `hidden` computes to `auto`.
+    let mut b = page(
+        "<html><head><style>#a { overflow: hidden } #b { overflow: hidden visible }</style></head>\
+         <body><div id=a>a</div><div id=b>b</div><div id=c>c</div><script>\
+           var o = function (id) { return getComputedStyle(document.getElementById(id)).overflow; };\
+           var result = [o('a'), o('b'), o('c'), getComputedStyle(document.getElementById('b')).overflowY].join('|');\
+         </script></body></html>",
+    );
+    assert_eq!(run(&mut b, "result"), "\"hidden|hidden auto|visible|auto\"");
+}
+
+#[test]
 fn navigator_languages_matches_navigator_language() {
     // example.com picks its text with `navigator.languages.some(…)`.
     let mut b = page(

@@ -133,6 +133,7 @@ MB_NET_CACHE=$PWD/compat-cache/net MB_NET_CACHE_OFFLINE=1 scripts/compat-corpus.
 | 선언 | `unknown-property` | 속성 표에 없음 — 오타, `-moz-`/`-ms-`/`-o-`/`-khtml-`, 모르는 `-webkit-`, `*zoom` 같은 IE 이름 핵 | browser-too |
 | 선언 | `legacy-hack` | 아는 속성 + 값에 `progid:`·`expression(`·`\9`·`\0`·`!ie` | browser-too |
 | 선언 | `important` | 값이 `!important`(`!` 와 단어 사이 공백·주석 허용)로 끝나고, 그것을 뗀 선언은 파서가 받는다 — 플래그 자체가 버림의 원인(**1a 에서 고침**: 전엔 `!important` 가 든 버림 전부였다. 1a 뒤엔 0 이어야 하고, 뗀 값도 안 받히면 그 값으로 `multi-token`/`invalid-value`; `!important` 뒤에 토큰이 더 있으면 `invalid-value`) | ours |
+| 선언 | `spec-invalid` | **(4차 5a 추가 — 아래 "4차 5a 변경")** 아는 속성 + 명세가 무효로 정한 값 중 **나열한 것만**: 그리드 줄의 정수 `0`·`span 0`(`grid-row`·`grid-column`·`grid-area`·`grid-*-start/-end` — css-grid-1 §8.3, Chrome 도 선언째 버림) | browser-too |
 | 선언 | `multi-token` | 전용 파서 없는 속성인데 최상위 토큰 2개 이상(함수·괄호 = 1개) | ours |
 | 선언 | `invalid-value` | 그 밖(전용 파서가 거절, 또는 토큰 1개를 아무도 못 받음) — Chrome 이 받을지 모름 | ours (애매하면 ours) |
 | 규칙 | `foreign-selector` | 셀렉터에 `::-moz-`·`:-moz-`·`::-ms-`·`:-ms-`·`::-o-`·`:-o-` (Chrome 도 규칙째 버림) | browser-too |
@@ -140,6 +141,7 @@ MB_NET_CACHE=$PWD/compat-cache/net MB_NET_CACHE_OFFLINE=1 scripts/compat-corpus.
 | at-rule | `foreign-at-rule` | 이름이 다른 엔진 접두사(`@-moz-document`) | browser-too |
 | at-rule | `skipped-at-rule` | `@media` 외 본문을 건너뛴 at-rule(`@supports`·`@layer`·`@font-face`·`@keyframes`·`@import`…, `@charset` 은 cssparser 가 먹어서 안 옴) | ours |
 
+- **4차 5a 변경(2026-11-29, [4차 5단계 메모](compat-round4.md#5단계-구현-메모-2026-11-29))**: `spec-invalid` 행을 `multi-token` 앞에 더했다. 4차 5a 의 `grid-column: span 0`(apple 14)은 Chrome 도 버리는 값이라 엔진 갭이 아니다. 판정은 **나열한 값만**(그리드 줄 정수 0·`span 0`) — "명세상 무효"를 넓게 읽지 않는다(애매하면 ours 규칙 그대로). 옛 정의는 probe 열 `decl_drop_total_ours_5a0`(= 새 `decl_drop_total_ours` + `spec-invalid` 수)로 나란히 남기고, 3차의 옛 합계 `decl_drop_total` 은 `spec-invalid` 를 넣어 계속 같은 뜻으로 센다. 기준 라벨(`r4-base-sup`)도 새 정의로 다시 셈한다(그 실행의 `css.txt` 에서 같은 값의 버림 수를 뺌 — 엔진과 무관한 파서 판정이라 재실행 없이 셀 수 있다).
 - **`keyword_fallback`**: 남은 선언 중 속성 표의 값 종류가 `Other` 가 아닌(길이·숫자·색·키워드 목록·이미지·전용 파서) 속성인데 값이 그 종류가 받지 않는 `Keyword`(전역 키워드 `inherit/initial/unset/revert/revert-layer` 제외) — `width: 100vw`, 따옴표 문자열 등. **5r 정정**: 전용 파서(`Dedicated`) 속성의 `Keyword` 는 그 파서가 일부러 만든 값(`box-shadow: none`)이라 폴백이 아니다(`ValueKind::accepts_keyword` 가 `Dedicated` 에 참 — 전엔 거짓이라 `box-shadow: none` 165건이 폴백으로 세졌고, `box-shadow: var(--s)` + `--s: none` 이 계산값 시점에 `unset` 이 됐다).
 
 **계산값 시점 분류(5r 추가 — 동결 표의 확장, 사용자 결정 2026-11-28)**: 1단계부터 합산 지표(`decl_drop_total` = 파서 버림 ours + IACVT + `Keyword` 폴백 + var 폴백)는 계산값 시점 두 종류를 전부 ours 로 셌다. 그중 **Chrome 도 똑같이 버리는 것**을 browser-too 로 옮긴다(파서 버림의 `unknown-property`·`legacy-hack` 과 같은 기준 — 엔진 갭이 아니라 사이트 작성):

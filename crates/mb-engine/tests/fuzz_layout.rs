@@ -282,6 +282,10 @@ struct Gen {
     /// Round 4 step 4's attributes and selectors, on their own stream so
     /// the other generators' cases stay as they were.
     sel_rng: Rng,
+    /// Round 4 step 5's value syntax (two-value `gap`/`overflow`, grid
+    /// line pairs, `aspect-ratio`, `flex-flow`), on its own stream: it only
+    /// replaces a declaration the main stream already drew.
+    val_rng: Rng,
     values: Values,
     budget: usize,
     max_depth: usize,
@@ -307,6 +311,7 @@ impl Gen {
             hit_rng: Rng::new(seed ^ 0x0001_B17E),
             contents_rng: Rng::new(seed ^ 0xC047_E475),
             sel_rng: Rng::new(seed ^ 0x5E1E_C704),
+            val_rng: Rng::new(seed ^ 0x0005_7A1E),
             values,
             budget,
             max_depth,
@@ -572,12 +577,89 @@ impl Gen {
     /// A declaration, sometimes `!important` (step 1a: the two-pass cascade
     /// — important rules over normal ones, inline important last).
     fn flagged_declaration(&mut self) -> String {
-        let declaration = self.declaration();
+        let mut declaration = self.declaration();
+        if self.val_rng.chance(12) {
+            declaration = self.value_declaration();
+        }
         if self.rng.chance(12) {
             format!("{declaration} !important")
         } else {
             declaration
         }
+    }
+
+    /// Round 4 step 5a syntax, all from `val_rng` (the unbounded pool's
+    /// hostile ratios and lines included).
+    fn value_declaration(&mut self) -> String {
+        let rng = &mut self.val_rng;
+        let hostile = self.values == Values::Unbounded && rng.chance(50);
+        let (name, value) = match rng.below(6) {
+            0 => (
+                *rng.pick(&["gap", "grid-gap"]),
+                *rng.pick(if hostile {
+                    &["1e39px 1e39px", "-1px 2px", "1000% 1e9px", "normal 3e38px"][..]
+                } else {
+                    &["10px 20px", "0 15px", "normal 4px", "5% 1em", "8px"][..]
+                }),
+            ),
+            1 => (
+                "overflow",
+                *rng.pick(&[
+                    "hidden auto",
+                    "auto hidden",
+                    "clip visible",
+                    "hidden visible",
+                    "scroll clip",
+                    "visible",
+                ]),
+            ),
+            2 => (
+                *rng.pick(&["grid-area", "grid-row", "grid-column"]),
+                *rng.pick(if hostile {
+                    &[
+                        "-2000000000 / 2000000000",
+                        "1/1/-1/-1",
+                        "-1/1",
+                        "span 1000000000 / -5",
+                        "a / -1 b / 99999 / c",
+                    ][..]
+                } else {
+                    &[
+                        "1/2",
+                        "2/-1",
+                        "-1/1",
+                        "1/1/span 2/span 2",
+                        "a-start / a-end",
+                        "a / b",
+                        "2 a / 3",
+                        "3/1",
+                    ][..]
+                }),
+            ),
+            3 => (
+                "aspect-ratio",
+                *rng.pick(if hostile {
+                    &["1e39 / 1", "1 / 1e-39", "0.000001", "3e38", "1 / 0"][..]
+                } else {
+                    &["16 / 9", "1", "auto 4/3", "9/16", "auto", "0 / 1"][..]
+                }),
+            ),
+            4 => (
+                *rng.pick(&["flex-flow", "-webkit-flex-flow"]),
+                *rng.pick(&[
+                    "row wrap",
+                    "column",
+                    "wrap-reverse row-reverse",
+                    "column nowrap",
+                    "wrap",
+                ]),
+            ),
+            _ => (
+                *rng.pick(&["grid-template-rows", "grid-template-columns"]),
+                "subgrid",
+            ),
+        };
+        format!("{name}: {value}")
     }
 
     // ------------------------------------------------------- values ----
@@ -2293,7 +2375,9 @@ fn token_soup(rng: &mut Rng, len: usize) -> String {
 /// dedicated value parsers actually see the garbage). Returns the
 /// stylesheet text and, separately, the declaration bodies (what a
 /// `style=""` attribute would hold).
-fn css_input(rng: &mut Rng) -> (String, String) {
+/// `val_rng`: round 4 step 5's value syntax, a separate stream that only
+/// adds declarations, so the main stream's sheets stay as they were.
+fn css_input(rng: &mut Rng, val_rng: &mut Rng) -> (String, String) {
     if rng.chance(30) {
         let len = rng.range(0, 60);
         let soup = token_soup(rng, len);
@@ -2361,6 +2445,9 @@ fn css_input(rng: &mut Rng) -> (String, String) {
                 body.push(';');
             }
         }
+        if val_rng.chance(30) {
+            body.push_str(&soup_layout_value(val_rng));
+        }
         sheet.push_str(&body);
         bodies.push_str(&body);
         if rng.chance(90) {
@@ -2406,6 +2493,53 @@ fn css_input(rng: &mut Rng) -> (String, String) {
         sheet.push_str(&deep);
     }
     (sheet, bodies)
+}
+
+/// Round 4 step 5a's syntax for the soup (`val_rng` only): near-valid
+/// values with a number or a token sometimes swapped for an odd one.
+fn soup_layout_value(rng: &mut Rng) -> String {
+    let template = *rng.pick(&[
+        "gap:1px 2px",
+        "grid-gap:1px 2%",
+        "grid-row-gap:1px",
+        "overflow:hidden auto",
+        "overflow:clip visible",
+        "grid-area:1/2/-1/-1",
+        "grid-area:1/1/span 1/span 1",
+        "grid-row:1/-1",
+        "grid-column:a 1/span 1",
+        "grid-area:a/b",
+        "grid-column:span 0",
+        "aspect-ratio:1/1",
+        "aspect-ratio:auto 1",
+        "flex-flow:row wrap",
+        "flex-flow:column wrap-reverse",
+        "grid-template-rows:subgrid",
+    ]);
+    const ODD: &[&str] = &[
+        "1e39",
+        "-1",
+        "0",
+        "-0",
+        "2147483648",
+        "1e-39",
+        "/",
+        "span",
+        "auto",
+    ];
+    let mut out = String::new();
+    for ch in template.chars() {
+        if ch == '1' && rng.chance(40) {
+            out.push_str(rng.pick_str(ODD));
+        } else {
+            out.push(ch);
+        }
+    }
+    if rng.chance(10) {
+        out.push_str(" !important");
+    }
+    out.push(';');
+    out
 }
 
 /// Mostly a near-valid value for `property` with its numbers swapped for
@@ -2604,7 +2738,8 @@ const SOUP_PAGE: &str = "<!DOCTYPE html><html><body><div class=\"a\"><p>text 안
 /// actually reaches the value parsers.
 fn css_soup_case(seed: u64) -> Result<usize, Failure> {
     let mut rng = Rng::new(seed ^ 0xC55_F022);
-    let (source, bodies) = css_input(&mut rng);
+    let mut val_rng = Rng::new(seed ^ 0x0005_50FA);
+    let (source, bodies) = css_input(&mut rng, &mut val_rng);
     let short_len = rng.range(0, 12);
     let prelude = media_prelude(&mut rng);
     let condition = supports_prelude(&mut rng);
@@ -3217,10 +3352,17 @@ fn fuzz_generator_covers_its_spec() {
     let mut clip_kinds = [0usize; 4];
     let mut hit_kinds = [0usize; 4];
     let mut contents = 0;
+    let mut layout_values = [0usize; 3];
     for seed in 1..=200 {
         let case = Gen::case(seed);
         let css = case.css() + &case.html();
         contents += usize::from(case.html().contains("display: contents"));
+        for (i, p) in ["aspect-ratio:", "flex-flow:", "overflow: hidden auto"]
+            .iter()
+            .enumerate()
+        {
+            layout_values[i] += usize::from(css.contains(p));
+        }
         for (i, p) in [
             "visibility: hidden",
             "pointer-events: none",
@@ -3299,6 +3441,11 @@ fn fuzz_generator_covers_its_spec() {
         contents >= 60,
         "{contents}/200 cases with an inline `display: contents`"
     );
+    // Round 4 step 5a: the new value syntax from its own stream.
+    assert!(
+        layout_values[..2].iter().all(|&n| n >= 20) && layout_values[2] >= 5,
+        "5a values per 200 cases: aspect-ratio, flex-flow, overflow: hidden auto = {layout_values:?}"
+    );
     // Step 1: what the hit test passes through, and paint-order layers.
     assert!(
         hit_kinds.iter().all(|&n| n >= 20),
@@ -3364,7 +3511,8 @@ fn fuzz_generator_covers_its_spec() {
     let mut past_cap = 0;
     for seed in 1..=500 {
         let mut rng = Rng::new(seed ^ 0xC55_F022);
-        let (source, _) = css_input(&mut rng);
+        let mut val_rng = Rng::new(seed ^ 0x0005_50FA);
+        let (source, _) = css_input(&mut rng, &mut val_rng);
         let media_blocks = source.matches("@media").count();
         let layer_blocks = source.matches("@layer").count();
         let supports_blocks = source.matches("@supports").count();

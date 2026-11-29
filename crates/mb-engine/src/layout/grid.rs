@@ -72,6 +72,20 @@ pub(super) fn layout_grid_children<'a>(
     );
     let column_tracks = &column_axis.tracks;
     let n_cols = column_tracks.len().max(1);
+    let areas = match container.value("grid-template-areas") {
+        Some(Value::TemplateAreas(rows)) => Some(rows.as_slice()),
+        _ => None,
+    };
+    let column_lines = LineContext {
+        axis: &column_axis,
+        areas,
+        rows: false,
+    };
+    let row_lines = LineContext {
+        axis: &row_axis,
+        areas,
+        rows: true,
+    };
 
     let mut boxes: Vec<Option<LayoutBox>> = Vec::with_capacity(children.len());
     // For each in-flow item: its area + boxes index + source styled node.
@@ -96,11 +110,13 @@ pub(super) fn layout_grid_children<'a>(
             boxes.push(Some(abs_box));
             continue;
         }
-        let mut col_hint = axis_hint_from(child.value("grid-column"));
-        let mut row_hint = axis_hint_from(child.value("grid-row"));
+        let mut col_hint = axis_hint_from(child.value("grid-column"), &column_lines);
+        let mut row_hint = axis_hint_from(child.value("grid-row"), &row_lines);
         // `grid-area: <name>` against line names (step 5b, mdn's layout):
         // the `<name>-start` / `<name>-end` lines of each axis that has them.
-        if let Some(Value::Keyword(name)) = child.value("grid-area") {
+        if let Some(Value::Keyword(name)) = child.value("grid-area")
+            && name != "auto"
+        {
             if let Some(hint) = column_axis.named_span(name) {
                 col_hint = hint;
             }
@@ -484,7 +500,7 @@ fn effective_column_tracks(container: &StyledNode, available: f32, gap: f32) -> 
 
 fn grid_area_from_template(container: &StyledNode, item: &StyledNode) -> Option<GridArea> {
     let area_name = match item.value("grid-area") {
-        Some(Value::Keyword(name)) => name.as_str(),
+        Some(Value::Keyword(name)) if name != "auto" => name.as_str(),
         _ => return None,
     };
     let rows = match container.value("grid-template-areas") {
@@ -521,9 +537,98 @@ fn grid_area_from_template(container: &StyledNode, item: &StyledNode) -> Option<
     })
 }
 
-fn axis_hint_from(value: Option<&Value>) -> AxisHint {
+/// What a grid line resolves against on one axis (step 5a): the explicit
+/// tracks with their line names, and the container's template areas, whose
+/// `<area>-start`/`<area>-end` lines are implicitly named.
+struct LineContext<'a> {
+    axis: &'a Axis,
+    areas: Option<&'a [Vec<Option<String>>]>,
+    rows: bool,
+}
+
+impl LineContext<'_> {
+    /// Lines of the explicit grid (tracks + 1); template areas count.
+    fn explicit_lines(&self) -> i64 {
+        let from_areas = self.areas.map_or(0, |rows| {
+            if self.rows {
+                rows.len()
+            } else {
+                rows.iter().map(Vec::len).max().unwrap_or(0)
+            }
+        });
+        self.axis.tracks.len().max(from_areas) as i64 + 1
+    }
+
+    /// 1-based numbers of the lines named `name`, ascending.
+    fn lines_named(&self, name: &str) -> Vec<i64> {
+        let mut lines: Vec<i64> = self
+            .axis
+            .names
+            .iter()
+            .enumerate()
+            .filter(|(_, names)| names.iter().any(|n| n == name))
+            .map(|(i, _)| i as i64 + 1)
+            .collect();
+        let area = name
+            .strip_suffix("-start")
+            .map(|area| (area, true))
+            .or_else(|| name.strip_suffix("-end").map(|area| (area, false)));
+        if let (Some((area, start)), Some(rows)) = (area, self.areas) {
+            let cells = rows.iter().enumerate().flat_map(|(r, row)| {
+                row.iter()
+                    .enumerate()
+                    .filter(move |(_, cell)| cell.as_deref() == Some(area))
+                    .map(move |(c, _)| (r, c))
+            });
+            let along: Vec<usize> = cells.map(|(r, c)| if self.rows { r } else { c }).collect();
+            let edge = if start {
+                along.iter().min().map(|&i| i as i64 + 1)
+            } else {
+                along.iter().max().map(|&i| i as i64 + 2)
+            };
+            lines.extend(edge);
+        }
+        lines.sort_unstable();
+        lines.dedup();
+        lines
+    }
+
+    /// The 1-based line `line` names on this axis, `None` for `auto`, a
+    /// span, or a name no line has (auto-placed — the toy has no implicit
+    /// named lines). `end`: the line ends the placement (`<name>-end`).
+    fn resolve(&self, line: &GridLine, end: bool) -> Option<i64> {
+        match line {
+            GridLine::Index(n) if *n > 0 => Some(i64::from(*n)),
+            // From the end of the explicit grid: -1 is its last line. A
+            // line before the first would add implicit tracks — clamped.
+            GridLine::Index(n) => Some((self.explicit_lines() + 1 + i64::from(*n)).max(1)),
+            GridLine::Named(name, nth) => {
+                // A bare name first matches `<name>-start` / `<name>-end`
+                // (css-grid-1 §8.3.1), then the first line called `<name>`.
+                if *nth == 1 {
+                    let suffix = if end { "-end" } else { "-start" };
+                    if let Some(&first) = self.lines_named(&format!("{name}{suffix}")).first() {
+                        return Some(first);
+                    }
+                }
+                let lines = self.lines_named(name);
+                let index = if *nth > 0 {
+                    usize::try_from(*nth - 1).ok()?
+                } else {
+                    lines
+                        .len()
+                        .checked_sub(usize::try_from(nth.unsigned_abs()).ok()?)?
+                };
+                lines.get(index).copied()
+            }
+            GridLine::Auto | GridLine::Span(_) => None,
+        }
+    }
+}
+
+fn axis_hint_from(value: Option<&Value>, lines: &LineContext) -> AxisHint {
     let placement = match value {
-        Some(Value::GridPlacement(p)) => *p,
+        Some(Value::GridPlacement(p)) => p,
         _ => {
             return AxisHint {
                 explicit_start: None,
@@ -531,41 +636,36 @@ fn axis_hint_from(value: Option<&Value>) -> AxisHint {
             };
         }
     };
-    // Lines are 1-based (the parser rejects <= 0). Clamp the start so at
-    // least one cell fits, then the span so start + span stays in bounds.
-    let start = |s: u32| (s.max(1) as usize - 1).min(MAX_GRID_LINES - 1);
-    let span = |from: usize, n: usize| n.clamp(1, MAX_GRID_LINES - from);
-    let hint = match (placement.start, placement.end) {
-        (GridLine::Index(s), GridLine::Index(e)) if e > s => AxisHint {
-            explicit_start: Some(start(s)),
-            span: (e - s) as usize,
-        },
-        (GridLine::Index(s), GridLine::Span(n)) => AxisHint {
-            explicit_start: Some(start(s)),
-            span: n as usize,
-        },
-        (GridLine::Index(s), GridLine::Auto) => AxisHint {
-            explicit_start: Some(start(s)),
-            span: 1,
-        },
-        // `span <n>` as the start side: no explicit anchor, but the item
-        // claims n cells when auto-placed.
-        (GridLine::Span(n), _) => AxisHint {
-            explicit_start: None,
-            span: n as usize,
-        },
-        // Anything else (e.g. `auto / 3` — end-only) falls back to a
-        // single-cell auto placement. Toy doesn't try to honor end-only
-        // line constraints because they need a back-search through the
-        // already-placed items.
-        _ => AxisHint {
-            explicit_start: None,
-            span: 1,
-        },
+    let span_of = |line: &GridLine| match line {
+        GridLine::Span(n) => Some(i64::from(*n)),
+        _ => None,
     };
+    let (start, end) = (
+        lines.resolve(&placement.start, false),
+        lines.resolve(&placement.end, true),
+    );
+    // css-grid-1 §8.3.1: two lines in the wrong order swap, equal lines
+    // span one track; a span against a line counts from that line; one
+    // definite line with `auto` on the other side spans one track.
+    let (first, count) = match (start, end) {
+        (Some(a), Some(b)) if a == b => (Some(a), 1),
+        (Some(a), Some(b)) => (Some(a.min(b)), (a - b).abs()),
+        (Some(a), None) => (Some(a), span_of(&placement.end).unwrap_or(1)),
+        (None, Some(b)) => {
+            let n = span_of(&placement.start).unwrap_or(1);
+            let a = (b - n).max(1);
+            (Some(a), (b - a).max(1))
+        }
+        (None, None) => (None, span_of(&placement.start).unwrap_or(1)),
+    };
+    // Clamp the start so at least one cell fits, then the span so start +
+    // span stays in bounds (`grid-row: 2000000000` — Blink caps at 1000).
+    let cap = MAX_GRID_LINES as i64;
+    let explicit_start = first.map(|a| (a.clamp(1, cap) - 1) as usize);
+    let from = explicit_start.unwrap_or(0) as i64;
     AxisHint {
-        span: span(hint.explicit_start.unwrap_or(0), hint.span),
-        ..hint
+        explicit_start,
+        span: count.clamp(1, cap - from) as usize,
     }
 }
 
@@ -904,11 +1004,20 @@ fn resolve_tracks(
 
 #[cfg(test)]
 mod tests {
-    use super::{AxisHint, MAX_GRID_LINES, axis_hint_from};
+    use super::{Axis, AxisHint, LineContext, MAX_GRID_LINES, axis_hint_from};
     use crate::css::{GridLine, GridPlacement, Value};
 
     fn hint(start: GridLine, end: GridLine) -> AxisHint {
-        axis_hint_from(Some(&Value::GridPlacement(GridPlacement { start, end })))
+        let axis = Axis::default();
+        let lines = LineContext {
+            axis: &axis,
+            areas: None,
+            rows: false,
+        };
+        axis_hint_from(
+            Some(&Value::GridPlacement(GridPlacement { start, end })),
+            &lines,
+        )
     }
 
     #[test]
@@ -920,9 +1029,11 @@ mod tests {
         assert!(far.explicit_start.unwrap() < MAX_GRID_LINES);
         let wide = hint(GridLine::Span(1_000_000_000), GridLine::Auto);
         assert!(wide.span <= MAX_GRID_LINES);
-        let both = hint(GridLine::Index(1), GridLine::Index(u32::MAX));
+        let both = hint(GridLine::Index(1), GridLine::Index(i32::MAX));
         assert!(both.span <= MAX_GRID_LINES);
-        let anchored = hint(GridLine::Index(u32::MAX), GridLine::Span(u32::MAX));
+        let back = hint(GridLine::Index(i32::MIN), GridLine::Index(i32::MAX));
+        assert!(back.explicit_start.unwrap() + back.span <= MAX_GRID_LINES);
+        let anchored = hint(GridLine::Index(i32::MAX), GridLine::Span(u32::MAX));
         assert!(anchored.explicit_start.unwrap() + anchored.span <= MAX_GRID_LINES);
     }
 }

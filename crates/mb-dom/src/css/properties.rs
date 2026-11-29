@@ -244,7 +244,7 @@ const PROPERTIES: &[(&str, ValueKind)] = &[
     ("animation-timing-function", ValueKind::Other),
     ("app-region", ValueKind::Other),
     ("appearance", ValueKind::Other),
-    ("aspect-ratio", ValueKind::Other),
+    ("aspect-ratio", ValueKind::Dedicated),
     ("backdrop-filter", ValueKind::Other),
     (
         "backface-visibility",
@@ -424,7 +424,7 @@ const PROPERTIES: &[(&str, ValueKind)] = &[
         "flex-direction",
         ValueKind::Keywords(&["row", "row-reverse", "column", "column-reverse"]),
     ),
-    ("flex-flow", ValueKind::Other),
+    ("flex-flow", ValueKind::Dedicated),
     ("flex-grow", ValueKind::Number(NO_KEYWORDS)),
     ("flex-shrink", ValueKind::Number(NO_KEYWORDS)),
     (
@@ -466,9 +466,9 @@ const PROPERTIES: &[(&str, ValueKind)] = &[
     ("font-variation-settings", ValueKind::Other),
     ("font-weight", ValueKind::Number(FONT_WEIGHT)),
     ("forced-color-adjust", ValueKind::Other),
-    ("gap", ValueKind::Length(NORMAL)),
+    ("gap", ValueKind::Dedicated),
     ("grid", ValueKind::Other),
-    ("grid-area", ValueKind::Other),
+    ("grid-area", ValueKind::Dedicated),
     ("grid-auto-columns", ValueKind::Other),
     (
         "grid-auto-flow",
@@ -479,7 +479,7 @@ const PROPERTIES: &[(&str, ValueKind)] = &[
     ("grid-column-end", ValueKind::Other),
     ("grid-column-gap", ValueKind::Length(NORMAL)),
     ("grid-column-start", ValueKind::Other),
-    ("grid-gap", ValueKind::Length(NORMAL)),
+    ("grid-gap", ValueKind::Dedicated),
     ("grid-row", ValueKind::Dedicated),
     ("grid-row-end", ValueKind::Other),
     ("grid-row-gap", ValueKind::Length(NORMAL)),
@@ -582,7 +582,7 @@ const PROPERTIES: &[(&str, ValueKind)] = &[
     ("outline-offset", ValueKind::Length(NO_KEYWORDS)),
     ("outline-style", ValueKind::Other),
     ("outline-width", ValueKind::Length(BORDER_WIDTH)),
-    ("overflow", ValueKind::Keywords(OVERFLOW)),
+    ("overflow", ValueKind::Dedicated),
     ("overflow-anchor", ValueKind::Other),
     ("overflow-block", ValueKind::Keywords(OVERFLOW)),
     ("overflow-clip-margin", ValueKind::Other),
@@ -876,6 +876,7 @@ pub const RENDERED: &[&str] = &[
     "align-items",
     "align-self",
     "all",
+    "aspect-ratio",
     "background-color",
     "background-image",
     "background-position-x",
@@ -1104,7 +1105,21 @@ pub fn chrome_alias(name: &str) -> Option<&'static str> {
         .binary_search_by(|(alias, _)| (*alias).cmp(name))
         .ok()
         .map(|index| WEBKIT_ALIASES[index].1)
+        .or_else(|| {
+            GRID_GAP_ALIASES
+                .iter()
+                .find(|(alias, _)| *alias == name)
+                .map(|(_, standard)| *standard)
+        })
 }
+
+/// The legacy unprefixed grid gap names Chrome keeps as aliases (compat
+/// round 4 step 5a): parsed and stored as the standard property.
+pub const GRID_GAP_ALIASES: &[(&str, &str)] = &[
+    ("grid-column-gap", "column-gap"),
+    ("grid-gap", "gap"),
+    ("grid-row-gap", "row-gap"),
+];
 
 /// The standard name of a Chrome `-webkit-` alias (`-webkit-transform` →
 /// `transform`); any other name as given. Expects a lower-cased name.
