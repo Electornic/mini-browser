@@ -1,0 +1,699 @@
+# 호환성 5차 설계 — 에이전트 행동 + 스크립트 불러오기 + 생성 콘텐츠
+
+> 상태: **설계 확정 (2026-11-29)** — 결정 D1–D10 은 사용자가 2026-11-29 에 권고안대로 정했다("권고대로" — 재검토가 올린 결정 항목 넷 포함). 5차 진행 중에 올 결정 지점은 ②′·②s 목표 창(`r5-base` 직후)과 `:defined`(`r5-load-3d` 측정 뒤)·4a 의 `style_layout_ms` ×1.15 초과 시(넘으면 사용자 확인)다. 출발점은 `main` `8efaca8`(테스트 1365, 호환성 4차 완료 — [compat-round4.md](compat-round4.md#4차-완료-2026-11-29)). 같은 날 두 갈래 리뷰(코드 대조·웹 표준/측정)와 문서 전체 재검토(일관성·구현 가능성)를 반영했다 — 리뷰가 바로잡은 것은 [리뷰가 바로잡은 것](#리뷰가-바로잡은-것)에 모았고, 본문은 이미 고쳤다.
+>
+> 이 문서의 수치는 전부 4차 동결 코퍼스를 오프라인으로 재생한 `r4-final`(`b6bfba6` 엔진) 출력과, 그 캐시의 문서 본문을 세어 얻었다. 사이트는 다시 방문하지 않았다. 코드 위치는 `8efaca8` 기준이다.
+
+이 문서만 읽고 어느 단계든 이어받을 수 있게 쓴다. 4차와 같은 틀이다: 단계마다 **목표 → 세부 항목 → 설계 결정 → 테스트 → 측정·완료 기준 → 위험 → 노력**. 용어(ours/browser-too, `ok*`, 라벨, `obs_unreachable` 범주, 양파, 끼워 넣기)와 측정 프로토콜은 4차의 [공통 규칙](compat-round4.md#범위와-순서)을 그대로 잇는다. 여기에는 5차에서 **달라지는 것**만 적는다.
+
+**4차와 다른 점**: 4차는 "에이전트가 보는 것·누를 수 있는 것이 Chrome 과 같은가"를 주 지표로 삼았고, ①(기대 컨트롤 누락)만 못 맞췄다(8/20, 목표 ≤3). 8곳의 원인은 전부 **스크립트**다. 그리고 4차는 관찰·클릭만 맞췄지 **다른 행동**(키보드 활성화·호버·상자 안 스크롤)은 그대로 뒀다. 그래서 5차의 축은 셋이다:
+1. **에이전트 행동 계약** — 키보드로 누르기, 마우스 이벤트와 호버, 스크롤 상자 안 스크롤, `aria-hidden`. 사람 입력의 한글 조합(IME)도 여기 넣는다.
+2. **스크립트 불러오기 모델** — 지금은 "문서에 원래 있던 클래식 스크립트를 순서대로 한 번"뿐이다. 동적으로 넣은 `<script>`·`<link>`, `defer`/`async`, ES 모듈까지.
+3. **남은 그리기 중 에이전트에게 보이는 것** — 생성 콘텐츠 상자, `position: fixed`/`sticky`, 4차 S6 의 레이아웃 셋.
+
+CSS 버림 수(4차 보조 지표)는 목표를 맞췄으므로(1,332 → 516) **5차에서는 판정하지 않고 참고로만** 적는다(D10).
+
+### 리뷰가 바로잡은 것
+
+초안이 틀렸던 것(아래 절들은 이미 고쳤다):
+1. **동적 스크립트를 Rust `execute_script` 로 다시 부를 수 없다.** 삽입 훅은 JS 호출 안에서 돈다. rquickjs 0.14 는 런타임 잠금을 `RefCell::borrow_mut` 로 잡아(`rquickjs-core` `safe_ref.rs` 32행) 다시 들어가면 패닉하고, `__mb_elem_append_child` 는 `dom.borrow_mut()` 를 쥔 채 돈다(`js/element.rs` 524–539). 그리고 `custom_elements.rs` 의 삽입 감싸기는 커스텀 요소가 정의돼 있을 때만 일한다(282행 `anyDefined`) — 공짜 훅이 아니다. → 3b 를 다시 설계했다(늘 켜진 별도 감싸기 + `Ctx` 를 받는 평가 훅).
+2. **요소 스크롤 오프셋을 뷰 캐시 키나 `ClipTable` 에 넣으면 스크롤마다 스타일·레이아웃을 다시 돈다.** `build_document_view` 가 스타일·레이아웃·페인트를 한 번에 하고(`view.rs` 65), `ClipTable` 은 `HashMap<NodeId, Rect>` 일 뿐이다. 페이지 스크롤은 이미 캐시 **밖의** 프레임 입력이다(`render::translate`·`compute_hovered_hit` 의 `scroll_offset`). → 1c·4b 는 같은 방식(`ScrollState` 프레임 입력)으로 다시 썼다.
+3. **`overflow: hidden` 도 스크롤 상자다**(CSSOM View — `scrollTop`·`scrollIntoView` 가 굴린다. 사람 휠만 안 됨. 굴릴 수 없는 것은 `overflow: clip`). 초안은 hidden 을 "굴릴 수 없음"으로 셌다. → D4·P2·D6 을 고쳤다.
+4. **"가운데로 굴리기"는 WebDriver 가 아니다.** WebDriver 의 요소 클릭은 `block: "end", inline: "nearest"` 이고, 가운데는 Puppeteer/Playwright 식(CDP `scrollIntoViewIfNeeded`)이다. 엔진은 이미 가운데로 굴린다(`reach::scroll_target`) — 그대로 두고 출처를 바로 적었다.
+5. **② 의 `clipped −50%` 목표는 정의 변경과 부딪힌다.** P2 가 `r5-base` 전에 스크롤 상자 몫을 `scrollable` 로 옮기면 남은 `clipped` 에는 1c 가 줄일 것이 없다. → 목표를 "`scrollable` 중 실제 클릭 경로로 닿는 비율"로 바꾸고, 옛 열은 동결했다(D9).
+6. **생성 콘텐츠 상자에 호스트 `NodeId` 를 그대로 주면** 인라인 크기 메모(`layout/inline.rs` 525 — 키 `(NodeId, …)`)와 클립 표(`clip.rs` 142)가 호스트 것과 섞인다. → `StyledNode` 에 `pseudo` 표시를 두고 두 키에 넣는다(4a).
+
+재검토가 바로잡은 것:
+7. **`el.click()` 의 활성화도 같은 재진입 함정이다**(1번과 같음 — JS 호출 안에서 `BrowserState`·`dispatch_event` 를 부를 수 없다). 그리고 지금 체크박스는 `click` 을 먼저 쏘고 뒤에 토글한다(Chrome 은 반대 — 먼저 토글, 취소면 되돌림). → 1a 를 "JS 쪽 동기 부분 + Rust 큐의 이동·제출"로 나눴다.
+8. **에이전트가 휠로 상자를 굴리면** 포인터가 옮겨 가 호버 메뉴가 열리고(D5 포인터 유지), 안쪽 상자가 휠을 먹고, 24px 단위로 끊겨 probe 의 계획과 어긋난다. → 에이전트 굴리기는 모두 `from_agent` "스크롤 이동" 입력(정확한 오프셋, 포인터 안 움직임)으로(D4·1c).
+9. **`WindowInput` 에는 이미 누름 가장자리·누른 상태가 있고** 에이전트 클릭은 세 프레임으로 온다. 바뀌는 것은 엔진이 클릭을 **떼는 프레임**에 처리하는 것 — 사람 클릭의 동작 변화라 D5 에 사용자 결정 항목으로 올렸다.
+10. **④ 목록에 이름을 더하는 것만으로는 숫자가 안 바뀐다** — 분류기는 `… of undefined/null` 을 page-bug 로 본다. → P4 에 "속성 읽기 실패" 분류 종류를 더했다.
+11. 사용자가 정해야 할 것 넷을 D 절에 올렸다: hidden 상자를 에이전트만 굴리기(D4), 다른 출처 모듈의 CORS(D2), 비밀번호 칸 IME 끄기(D8), 사람 클릭이 떼는 순간으로(D5).
+
+마지막 검토(결정 뒤)가 바로잡은 것:
+12. **`el.click()` 이동이 정책 게이트를 빠져나갈 뻔했다** — 출처가 프레임 단위라 `--window` 의 사람 프레임에 실린 페이지 타이머의 `a.click()` 이 사람 출처로 허용 목록 밖으로 이동할 수 있었다. → 이동·제출 큐는 "사람 입력 디스패치 안"일 때만 사람 출처, 나머지는 `from_agent` 로 게이트를 지난다(1a(b)).
+13. **④ 의 "속성 읽기 실패" 분류가 쓸 `near` 가 만들어지지 않는다**(`wants_near` 는 `not a function`·`not a constructor` 에만). → 0단계 probe 커밋에서 넓히고, 옛 라벨은 사람이 판정(D9 ④).
+14. 클릭을 떼는 프레임으로 옮기면 생기는 가장자리(출처가 바뀐 뗌·크롬 위 뗌), `scroll` 도구가 휠이면 포인터 아래 상자를 굴리는 문제, IME 이벤트를 한 프레임에 여럿 받기·셸이 포커스 종류를 아는 길, SVG 래스터가 알파를 흰 바탕에 눕히는 것(1f) — 각 절에 반영.
+
+---
+
+## 출발점 (`r4-final`)
+
+### ① 을 못 맞춘 8곳 — 원인과 5차의 자리
+
+4차 [2단계 진단표](compat-round4.md#측정완료-기준-2단계)와 `r4-final` 콘솔에서 옮겼다. "첫 막힘"만 확인했고 그 뒤에 겹이 더 있을 수 있다(4차 2단계의 양파).
+
+| 사이트 | 누락 | 첫 막힘 | 고치는 것 | 5차 자리 |
+|---|---|---|---|---|
+| daum | 4개 전부(요소 0) | 앱 번들 최상위의 `canvas.getContext("2d")` — 없어서 던짐(코드는 `null` 이면 넘어가게 짜여 있음). 광고 SDK 둘은 `console.debug` 없음 | `getContext` → `null`, `console.debug` | 2단계 |
+| kakaocorp | 3개 전부 | 카카오 SDK 의 `navigator.platform.replace(…)` → `Kakao` 미정의 → Nuxt 하이드레이션이 멈춰 `visibility:hidden` 이 안 풀림. korea-kr 도 같은 SDK 줄에서 죽음(뒤쪽 줄) | `navigator.platform` | 2단계 |
+| hani | `link:경제` | axios `isURLSameOrigin` 의 `a.pathname.charAt(0)` — `<a>` 의 URL 속성이 없음 → Next `_app` 청크가 던짐 | `<a>`/`<area>` URL 분해(HTMLHyperlinkElementUtils) | 2단계 |
+| korea-kr | `textbox:검색` | `Nethru_SetCookie.arguments.length` — quickjs-ng 의 `Function.prototype.arguments` 접근자(`js_throw_type_error`, `quickjs.c` 16557–16564)는 prototype 이 있는 sloppy 함수에선 던지지 않고 **`undefined` 를 돌려주고**, strict·화살표·메서드에선 던진다. 그래서 `… .length` 에서 "length of undefined" | 근사 심(D10) | 2단계 |
+| velog | `button:로그인` | `ReadableStream` 없음(Next.js RSC 스트림) | 최소 `ReadableStream` + `Response.body` | 2단계 |
+| google | `link:gmail` | 인라인 스크립트가 `<link id=ogb_ss media=print>` 를 `onload`/`if (l.sheet)` 로 `media='all'` 로 켠다 — `<link>` 의 `load`·`.sheet`·`media` 반사가 없음 | `HTMLLinkElement` `load`·`sheet`·`media` + 속성 바뀌면 시트 다시 평가 | 3단계 |
+| enwiki | `link:main page` | 동적으로 넣은 `<script>` 를 돌리지 않음(ResourceLoader) | 삽입된 스크립트 실행 | 3단계 |
+| naver | `button:검색`·`link:메일`·`link:카페`·`link:뉴스` | 본문이 ES 모듈(외부 모듈 2, `modulepreload` 3). 콘솔의 첫 `Uncaught` 는 광고 라이브러리의 `not a function (near "Na")` — daum 과 같은 라이브러리 | ES 모듈(D2) + `Na` 진단 | 3단계 |
+
+- **첫 막힘이 작은 API 인 곳이 다섯**(daum·kakaocorp·hani·korea-kr·velog)이다. 겹이 더 없으면 2단계만으로 ① 이 8 → 3 이 된다.
+- **로딩 모델이 셋**(google·enwiki·naver)이다. 3단계 몫이다.
+
+### 행동 쪽 갭 (코드 확인)
+
+| 갭 | 지금 | 위치 |
+|---|---|---|
+| 키보드 활성화 | Enter 는 `keydown` 뒤 감싼 폼 제출만(`<a>` 는 이동 안 함, `<button type=button>` 도 폼을 제출 — 기본 제출 버튼 판정을 건너뜀, `click` 없음). Space 는 아무 요소에서도 활성화 안 함 — **버그**: 체크박스·`type=submit` 에 포커스가 있으면 `is_text_field_tag` 가 태그만 봐서 `value` 끝에 `' '` 가 붙는다 | `state/events.rs` 155–235 `dispatch_typed_keys`, `state/mod.rs` 1630–1681 |
+| 마우스 클릭의 기본 행동 | 한 블록(`state/mod.rs` 650–738: JS `click`·체크 토글·제출 버튼·`link_href_from`·팝오버). 포커스는 그 뒤 따로(`dispatch_focus_change` 1024). `find_default_submit_button`(1691)은 노드에서 위로 가장 가까운 `<button>` 만 찾는다 — `input[type=submit/image]` 를 몰라서 **`<input type=submit>` 을 마우스로 눌러도 제출이 안 되고**, `disabled` 도 안 본다. `HTMLElement.prototype.click()` 이 없다 | `state/mod.rs` |
+| `<details>`/`<summary>` | 클릭으로도 안 열린다(토글 동작·UA 숨김 규칙 없음) | `style/defaults.rs` 에 규칙 없음 |
+| 마우스 이벤트 | `click` 하나만 쏜다. `mouseover`/`mouseenter`/`mousemove`/`mousedown`/`mouseup`/`pointer*` 없음 — JS 호버 메뉴는 사람에게도 안 열린다 | `state/mod.rs` 664 |
+| 호버 | MCP 도구 10개(`navigate`·`observe`·`click`·`type`·`press`·`scroll`·`back`·`forward`·`screenshot`·`wait_for`)에 호버 없음. 에이전트 클릭 뒤 settle 프레임은 마우스 없는 `WindowInput::default()` 라 `:hover` 가 바로 풀린다. `press`·`scroll`·`type` 프레임·`observe_raw`·`screenshot` 도 마우스 `None`. 그런데 `click` 도구 설명은 이미 "hover and click events fire" 라고 말한다(사실이 아님) | `mb-mcp/src/server.rs` 123–211, `mb-agent/src/browser.rs` 294·465–531·704·1347, `mb-mcp/src/prompts.rs` 85 |
+| 스크롤 | 페이지 스크롤 오프셋 하나뿐. 요소 스크롤·`scrollTop`·`scrollTo`·`scrollIntoView`·`scroll` 이벤트 없음. 에이전트 `scroll` 은 `dy` 만(페이지 휠) | `state/events.rs` 129–142, `browser.rs` 506–515 |
+| `clipped` | 스크롤 상자에 잘린 요소는 `NotInteractable`("can't scroll inside boxes"). mdn 사이드바 124 가 이것 | `reach.rs` 144–167, `error.rs` 375 |
+| `aria-hidden` | 무시(4차 N4 — 5차 재검토) | `mb-agent/tests/actions.rs` 1291 `aria_hidden_is_ignored_by_the_observation` |
+| `position: fixed` | 흐름 밖 + 초기 포함 블록에 놓이지만 **페이지와 같이 스크롤된다**(페이지 목록 전체를 `CHROME_HEIGHT - scroll_offset` 로 옮김) — 스크롤 뒤 고정 머리띠가 대상을 덮는 일이 없다(Chrome 과 다름) | `state/mod.rs` 1098–1103, `layout/absolute.rs` 43–55 |
+| `position: sticky` | 정적 배치(`@supports` 거짓) | `css/supports.rs` 37 |
+| 사람 입력의 한글 | IME 를 켜지 않는다(`set_ime_allowed` 없음, `WindowEvent::Ime` 처리 없음). macOS 는 키마다 조합 전 자모를 `KeyEvent.text` 로 준다 → 검색창에 `ㅇㅏㄴㄴㅕㅇ…`(사용자 실측 2026-11-29, naver 검색). 주소창(`edit_line`)도 같다. 에이전트 `type` 은 완성형을 한 번에 넣어서 괜찮다 | `mb-shell/src/window.rs` 260–262·338·407–416 |
+
+### 불러오기 쪽 갭 (코드 확인)
+
+| 갭 | 지금 | 위치 |
+|---|---|---|
+| 스크립트 실행 | `install_document` → `run_scripts` 가 문서 순서로 **모두 동기**로 돈다. `defer`·`async` 를 읽지 않는다. `type` 은 클래식만(`module`·`importmap`·JSON 은 조용히 건너뜀). `nomodule` 을 안 봐서 **`nomodule` 스크립트가 돈다**(모듈이 없는 지금은 맞는 폴백) | `state/mod.rs` 420–550, 1581–1615 |
+| 동적 `<script>` | 실행 안 함(`appendChild` 훅은 태그를 안 봄). `load`/`error` 이벤트 없음 | `js/element.rs` 521–539, 1001–1031 |
+| 동적 `<link rel=stylesheet>` | 받지 않음, `load` 없음, `.sheet` 없음, `media` 반사 없음(동적 `<style>` 은 다시 모음) | `resource.rs` 20–30, `element.rs` 1182–1185 |
+| ES 모듈 | rquickjs `loader` 기능 꺼짐(`mb-runtime/Cargo.toml` 12행 `features = ["macro"]`). `Module::`·`set_loader`·import map 없음 | spa-roadmap [Tier 2](spa-roadmap.md#tier-2--진짜-빌드-산출물-script-typemodule) — 내용은 지금도 맞음 |
+| 스크립트 받기 | `net::load_script` — 막는 호출, `MB_NET_CACHE` 를 지남, 200 만 봄(Content-Type 안 봄). 문서 로드 때는 이동 작업 스레드에서 병렬로, 그 뒤는 JS 스레드에서 막고 받게 된다(fetch/XHR 도 그렇다) | `net.rs` 168–179, `resource.rs` 40–69 |
+| 이벤트 고리 | 프레임마다 `drain_pending_jobs`(마이크로태스크 ↔ 만기 타이머, 1024바퀴 상한) → rAF. 각 최상위 스크립트 뒤에도 비운다. 프레임 사이 네트워크 없음 | `js/mod.rs` 571–575, 635–678 |
+
+### 코퍼스의 스크립트 종류 (캐시 문서 본문을 셈)
+
+| 사이트 | 모듈(외부) | `nomodule` | `modulepreload` | import map |
+|---|---:|---:|---:|---:|
+| naver | 2 | 0 | 3 | 0 |
+| mdn | 5 | 0 | 0 | 0 |
+| github | 6 | 0 | 59 | 1 |
+| bbc | 1 | 1 | 0 | 0 |
+| apple | 5 | 0 | 0 | 0 |
+| hani·velog·d2 | 0 | 1씩 | 0 | 0 |
+| crates.io | 0(인라인 `import()` 로 앱 전체 시작) | 0 | 33 | 0 |
+
+- 인라인 모듈은 없다. `nomodule` 이 있는 4곳은 모듈을 켜는 순간 그 스크립트를 **건너뛰어야** 한다 — 지금 돌던 폴백이 사라지므로 요소 diff 가 날 수 있다(3단계 위험).
+- crates.io 는 캐시에 앱 청크(`/_app/…`)가 하나도 없다. 모듈을 켜도 보충 전에는 요소 0 그대로다.
+- 다른 모듈 문서의 **진입 모듈은 이미 캐시에 있을 것이다** — 문서 로드의 `resource::load_scripts` 가 `type` 으로 거르지 않고 모든 `<script src>` 를 받기 때문이다(`resource.rs` 252–273; 녹화도 같은 엔진). 그 아래 `import` 그래프는 녹화에 없다 → 3단계 끝 보충(D1).
+
+### 지표의 지금 값 (`r4-final`)
+
+| 지표 | 값 |
+|---|---|
+| 견고성 | panic/timeout/nav-fail 0/0/0 · `[mb-budget]` 0 · 퍼저 3만 실패 0 |
+| ① 기대 컨트롤 누락 | 8/20 |
+| ② `obs_unreachable` ours | 0.0734 (257/3,499) — hidden 0 · clipped 183(mdn 124 · hani 48 · korea-kr 5 · d2 3 · 그 밖 3) · offscreen_x 1 · intercepted 73 |
+| ③ 스크립트 완주 | 244/272 (89.7%) · `Uncaught`(중복 제거) 36 |
+| ④ missing-api 첫·어느 줄 | 1 · 1(docsrs `attachShadow`) — 동결 목록 `scripts/compat-js-apis.tsv` 기준. 목록 밖에서 콘솔에 이름이 보이는 것: `ReadableStream`·`IDBIndex`·`getContext`·`performance.mark`·`CSS`·`Audio`·`compareDocumentPosition`·`dataset` |
+| 참고: 합산 버린 선언 ours | 516(kowiki 제외; 전체 520) |
+
+---
+
+## 결정 (사용자 — 2026-11-29)
+
+각 결정은 선택지 → **권고** → 이유 → **결정** 순서다. 사용자가 2026-11-29 에 D1–D10 을 모두 권고안대로 정했다(각 절 끝 "결정" 줄). 선택지와 이유는 나중에 다시 볼 수 있게 남겨 둔다.
+
+### D1. 코퍼스 캐시
+
+4차 동결 캐시(2026-11-26 녹화 + 4차 보충 ①②)의 문제:
+- 5차 3단계(동적 스크립트·모듈)가 **새 요청**을 낳는다. 녹화에 없는 요청은 `offline-miss`(`ok*`)가 된다. 4차 2단계와 같은 구조다.
+- crates.io 는 문서만 있다(앱 청크 0).
+- 이미지·폰트 URL 약 132개가 **HTML 소프트 404** 를 담고 있다(d2 61 · velog 20 · github 20 · yna 13 · korea-kr 11 · docsrs 4 · apple 3). 캐시 적중이지만 내용이 틀렸다 — 디코드에 실패해 그 그림만 빠진다(Robustness 규칙 1). 녹화 때 사이트가 그렇게 응답한 것이라 다시 녹화해도 같을 가능성이 크다(확인 안 됨).
+
+| 선택지 | 내용 | 득 | 실 |
+|---|---|---|---|
+| **A (권고)** | 동결 유지 + **표적 보충 한 번**: 3단계 끝에 미스 목록(4차 N6 규칙 그대로 — css·js·font·img 는 호스트 무관, 그 밖은 문서와 같은 호스트만, 비콘 흔적 제외) | 4차 `r4-final` 과 바로 비교. 방문은 미스 목록뿐 | 11-26 문서와 다른 날의 하위 리소스가 섞인다(해시 청크가 사라졌으면 404 로 남음) |
+| B | 0단계에 25곳 전체 재녹화(새 기준선) + 3단계 끝 보충 | 새 날짜에서 시작 | 4차와 비교가 끊김. 25곳 재방문. 녹화 도구가 우리 엔진이라 모듈 청크는 어차피 3단계 뒤 보충이 필요 |
+| C | 완전 동결(보충 없음) | 방문 0 | 3단계 효과가 `ok*` 에 가려짐 |
+
+권고 이유: 재녹화(B)는 녹화 도구가 우리 엔진이라 3단계가 새로 내는 요청을 미리 받을 수 없다 — 보충은 어차피 필요하다. 소프트 404 는 그림만 잃고 에이전트 지표(①–④)를 바꾸지 않는다.
+
+- **crates.io**(4차 N1-나 유지 권고): 보충 뒤 앱이 그려지더라도 **① 의 분모에 넣지 않는다**(20곳 그대로). 결과는 따로 적는다. 분모를 바꾸면 4차와 비교가 끊긴다.
+- 방문 윤리는 4차와 같다: robots.txt 새로 받아 확인, 차단이면 `blocked` 만, GET 만, 식별 토큰 없는 기본 UA, 순차, 요청 사이 2초, 200 일 때만 캐시 항목 덮기(`--refetch`).
+
+**결정(2026-11-29, 사용자 — "권고대로")**: **A** — 동결 캐시 유지 + 3단계 끝 표적 보충 한 번(4차 N6 규칙). crates.io 는 ① 의 분모에 넣지 않는다(20곳 그대로). 방문 윤리는 위 그대로 승인됨.
+
+### D2. ES 모듈을 5차에 넣을까
+
+4차 D3 은 ES 모듈을 "별도 설계 문서(spa-roadmap Tier 2)"로 뺐다. spa-roadmap 의 Tier 2 결정(2026-11-21)은 "수요가 생길 때 연다"였다. 지금 수요: naver ①, 모듈 문서 5곳(naver·mdn·github·bbc·apple), crates.io(앱 전체), 그리고 `:defined` 를 명세로 되돌릴 조건(4차 N5).
+
+| 선택지 | 내용 |
+|---|---|
+| **가 (권고)** | **넣는다** — 3단계 마지막 부분(3d). 정적 `import`, 동적 `import()`, import map(github 1), `nomodule` 건너뛰기, 모듈은 `defer` 순서. `modulepreload` 는 힌트라 무시(받기는 로더가 `import` 할 때 — 3d). **CORS 는 검사하지 않는다**(근사 — 아래). 모듈이 들어가면 `:defined` 를 명세로 되돌릴지 `r5-load-3d` 측정 뒤 정한다(4차 N5 의 조건) |
+| 나 | 동적 클래식 스크립트·`<link>`·`defer`/`async` 까지만. 모듈은 계속 별도 |
+| 다 | 정적·동적 `import` 만, import map 은 빼고 |
+
+권고 이유: spa-roadmap 이 이미 실현 가능성을 확인했다(동기 `Runtime::set_loader` + 로더 안에서 막는 `net::load_script`, 비동기 재작성 불필요). 남은 큰 일은 실행 순서(모듈 = `defer`)와 `nomodule` 이고, 이 둘은 3단계의 동적 스크립트·`defer` 와 같은 자리를 고친다. import map 은 JSON 으로 지정자를 바꾸는 표 하나라 작다. 나는 naver 를 계속 비워 두므로 ① ≤3 이 2단계 결과에만 걸린다.
+
+- **다른 출처 모듈의 CORS**(리뷰 반영 — 사용자 결정 항목): Chrome 은 다른 출처 모듈에 `Access-Control-Allow-Origin` 이 없으면 거절한다. 캐시는 응답 헤더를 들고 있지만(`net/cache.rs` 173–176), 녹화 요청은 `Origin` 헤더 없이 나갔다 — 많은 CDN 이 `Origin` 이 있을 때만 ACAO 를 돌려주므로 헤더로 판정하면 **Chrome 에선 되는 모듈을 거짓으로 거절**한다. 권고: **검사하지 않는다**(클래식 스크립트와 같게 — 더 많이 돌아가는 쪽의 근사). 실사이트 모듈은 거의 같은 출처·공개 CDN 이라 차이가 작다. 대안: ACAO 가 캐시에 있을 때만 검사.
+
+**결정(2026-11-29, 사용자 — "권고대로")**: **가** — ES 모듈을 5차 3d 에 넣는다(정적·동적 `import`, import map 합치기, `nomodule` 건너뛰기, `modulepreload` 무시). 다른 출처 모듈의 **CORS 는 검사하지 않는다**(근사). `:defined` 는 `r5-load-3d` 측정 뒤 다시 정한다.
+
+### D3. 키보드 활성화 계약
+
+4차 1단계 계약 갱신이 `not_interactable` 힌트에서 "Tab + Enter" 를 뺐다(엔진의 Enter 가 포커스된 버튼·링크를 활성화하지 않아서 — `error.rs` 단위 `no_not_interactable_hint_promises_a_keyboard_activation`).
+
+| 선택지 | 내용 |
+|---|---|
+| **가 (권고)** | **Chrome 처럼**: 클릭의 기본 행동(JS `click` · 체크 토글 · 제출 버튼 · 링크 이동 · 팝오버 · `<summary>` 토글)을 한 함수 `activate(node)` 로 모으고, 마우스 클릭·키보드·`el.click()` 이 같이 부른다. Enter = `keydown`(막히지 않으면) 때 `a[href]`·`button`·`input[type=submit/reset/button/image]`·`summary`. Space = `keyup` 때 `button`·체크박스·라디오·`summary`·버튼형 `input`(링크는 아님). 막는 것: Enter 는 `keydown`·`keypress`(지금 없음 — 새로 쏜다)의 `preventDefault`, Space 는 `keydown`·`keypress`·`keyup` 셋 다. 텍스트 칸과 **체크박스·라디오**의 Enter 는 암묵 제출(Chrome `ShouldSubmitImplicitly`) — 폼의 기본 버튼(트리 순서 첫 제출 버튼, `form=` 으로 붙은 컨트롤 포함)을 거친다. 기본 버튼이 `disabled` 면 제출하지 않는다(HTML·Blink `SubmitImplicitly` — 다음 버튼으로 넘어가지 않음). 키보드 활성화는 포커스를 옮기지 않는다. `press` 가 `Space` 를 받고, 힌트·도구 설명·테스트를 같이 고친다 |
+| 나 | Enter 만 링크·버튼에. Space 는 체크박스 버그만 고침 |
+
+권고 이유: 키보드 활성화는 사람 관전자가 보는 동작과 같아야 하고(concept.md), 같은 함수를 지나면 정책 게이트(링크 이동)·라벨·팝오버 규칙이 한 곳에 남는다. 지금의 `<button type=button>` Enter 제출은 버그다.
+
+- `<details>`/`<summary>`(같이 넣음):
+  - 닫힌 `<details>` 는 첫 `<summary>` 밖의 자식(글자 포함)을 **상자를 만들 때** 뺀다. Chrome 은 그림자 슬롯으로 숨기므로 **작성자 CSS 의 `display` 로 다시 보이게 할 수 없다** — 그래서 `is_hidden_by_ua`(작성자가 이김, 요소만 숨김, 부모 문맥 없음 — `style/defaults.rs` 436)가 아니라 `box_tree::prepare` 에서 뺀다.
+  - `<summary>` 가 없으면 Chrome 은 "Details" 요약을 만든다 — 근사: 만들지 않고 첫 자식도 숨기지 않는다(관찰에 내용이 남음 — 메모).
+  - `<summary>` 활성화가 `open` 속성을 토글한다. `<summary>` 안의 대화형 내용(링크·버튼)을 누르면 토글하지 않는다.
+  - `toggle` 이벤트는 **`open` 속성이 바뀔 때마다**(`.open =`·`setAttribute` 포함) 다음 작업으로, 한 작업 안의 여러 번은 하나로 합쳐 쏜다. `ToggleEvent` 의 `oldState`/`newState`.
+  - 접힌 내용은 관찰에서 빠진다(숨긴 것이 맞다). 0단계 P5 가 닫힌 `<details>` 안의 관찰 요소 수를 미리 잰다(github 이 많이 씀 — 4차 1a 의 `hidden` 처럼 사라질 요소를 예측).
+  - `<summary>` 의 역할은 `button`(펼침 상태 표시는 관찰 형식 그대로).
+
+**결정(2026-11-29, 사용자 — "권고대로")**: **가** — Chrome 처럼(Enter·Space 활성화, 암묵 제출의 기본 버튼 규칙, `<details>`/`<summary>`). 계약 변경(힌트·`press Space`·도구 설명) 포함.
+
+### D4. 스크롤 상자 안 스크롤
+
+mdn 사이드바 124 와 같은 `clipped` 는 Chrome 에서는 사이드바를 스크롤하면 닿는다. 엔진에 요소 스크롤이 없어서 거절된다.
+
+| 선택지 | 내용 |
+|---|---|
+| **가 (권고)** | **요소 스크롤을 넣는다**: 스크롤 상자(`overflow: auto/scroll/overlay` **와 `hidden`** — CSSOM View. 굴릴 수 없는 것은 `overflow: clip` 뿐)마다 스크롤 오프셋. 사람 휠은 포인터 아래의 가장 안쪽 **사용자 스크롤 가능** 상자(`hidden` 제외)부터, 한 프레임의 휠은 한 상자만 움직인다(래칭 — 끝에 닿은 뒤 다음 휠부터 바깥으로). **에이전트 클릭은 조상 스크롤 상자(hidden 포함)를 안쪽부터 굴리고**, 그다음 페이지를 굴린다(Puppeteer/Playwright 식 가운데 정렬 — 엔진의 페이지 굴리기와 같음. WebDriver 는 `end`/`nearest`). `scroll` 도구는 `target`(선택 — 그 요소의 가장 가까운 사용자 스크롤 가능 상자)을 받는다. 사람 휠은 휠 입력, **에이전트의 굴리기는 `from_agent` "스크롤 이동" 입력**(대상 상자 + 정확한 오프셋 — 공유 굴리기 계획에서 나온 값, 포인터를 움직이지 않음)으로 — 둘 다 합성 `WindowInput` 이고 에이전트 전용 DOM 단축로가 아니다(AGENTS.md). 휠로 하면 ① 포인터가 상자 위로 옮겨 가 호버 메뉴가 열리고(D5 의 포인터 유지), ② 안쪽 다른 상자가 휠을 먹고, ③ 휠 단위(24px)로 끊겨 probe 의 계획과 실제 굴림이 달라진다. JS: `scrollTop`/`scrollLeft`(읽기·쓰기, 범위로 자름)·`scrollHeight`/`scrollWidth`·`clientHeight`/`clientWidth`·`scrollTo`/`scrollBy`·`scrollIntoView`(기본 `start`/`nearest`, 불리언 인자 받음)·`window.scrollX/Y`/`pageYOffset`/`scrollTo`/`scrollBy`·`document.scrollingElement`·`documentElement.scrollTop`·`scroll` 이벤트(렌더링 단계에서 rAF 앞, 비동기) |
+| 나 | 에이전트 클릭의 조상 굴리기만(도구·JS 없음) |
+| 다 | 5차에서도 뺀다 |
+
+권고 이유: 관찰은 클립을 안 보므로(a11y 식) 에이전트는 사이드바 링크를 이미 **본다** — 누르면 거절될 뿐이다. 클릭이 조상을 굴리면 Chrome 자동화 도구(WebDriver·Playwright 의 "scroll into view")와 같아지고, 거절 힌트 하나가 사라진다. JS 표면은 SPA 가 흔히 읽는다(무한 스크롤·"맨 위로").
+
+- **사람이 못 하는 굴리기(사용자 결정 항목)**: `overflow: hidden` 상자는 사람 휠로 못 굴린다. 에이전트 클릭이 그것을 굴리면 "사람이 못 누르는 것은 에이전트도 못 누른다"는 지금 `click` 도구 설명과 어긋난다 — 단 WebDriver·Playwright 는 그렇게 하고, 사람은 캐러셀 버튼으로 같은 상태를 만들 수 있다. 권고: **굴린다**(자동화 도구와 같게) + `click` 도구 설명(`prompts.rs` 88 "If a person couldn't press…")과 서버 지시 9번(`prompts.rs` 65)을 "보이게 굴릴 수 있으면 굴려서 누른다"로 고친다. 대안: hidden 은 굴리지 않고 지금처럼 `clipped` 거절(캐러셀 힌트).
+- **`overflow: hidden` 캐러셀**: 클릭이 hidden 상자도 굴리므로, 다른 슬라이드의 링크를 누르면 캐러셀이 **스크롤로** 움직여 그 링크가 보인 뒤 눌린다(WebDriver·Playwright 와 같음). 캐러셀이 `transform` 으로 슬라이드를 옮기는 경우(흔함)는 스크롤로 안 보이므로 지금처럼 `clipped` 로 거절된다(4차 캐러셀 힌트 그대로). hani 48 · korea-kr 5 가 어느 쪽인지는 0단계 P2 가 가른다.
+
+- 가로 스크롤(`offscreen_x` 1)은 여전히 뺀다 — 요소 스크롤의 `scrollLeft` 는 받지만 에이전트 클릭은 세로만 굴린다(4차 1c 의 in-view centre 거절 그대로). 가로 굴리기는 6차 후보.
+- `scroll-snap-*`·`overscroll-behavior` 는 뺀다.
+
+**결정(2026-11-29, 사용자 — "권고대로")**: **가** — 요소 스크롤(hidden 포함 스크롤 상자, 사람 휠은 hidden 제외·래칭, 에이전트는 `from_agent` 스크롤 이동 입력). **에이전트 클릭은 `overflow: hidden` 상자도 굴린다** — `click` 도구 설명을 "보이게 굴릴 수 있으면 굴려서 누른다"로 고친다. 가로 굴리기·`scroll-snap` 은 뺀다.
+
+### D5. 마우스 이벤트와 호버 도구
+
+| 선택지 | 내용 |
+|---|---|
+| **가 (권고)** | (i) **클릭이 Chrome 의 이벤트를 쏜다**(순서는 1b): 포인터가 움직이면 옛 대상에 `…out`/`…leave`, 새 대상에 `…over`/`…enter`, 그리고 `…move`. 누르면 `pointerdown`/`mousedown` → 포커스 → `pointerup`/`mouseup` → `click`. 사람 마우스도 같다. (ii) **에이전트 포인터는 남는다**: 에이전트의 **모든** 프레임(settle·`press`·`scroll`·`type`·관찰·`screenshot`)이 마지막 포인터 위치를 넣는다(사람 마우스처럼) — 클릭한 요소의 `:hover` 가 유지된다. (iii) **MCP 도구 `hover`(요소)** 를 더한다 — 포인터를 in-view centre 로 옮기고 settle, 관찰을 돌려준다. 가로챈 호버도 클릭처럼 거절 |
+| 나 | (i)만. 호버 도구·포인터 유지 없음 |
+| 다 | 뺀다 |
+
+권고 이유: 4차 D5 위험 — `:hover` 로만 열리는 메뉴의 링크가 1a 뒤 관찰에서 빠졌다(`visibility`). 그 메뉴를 열 방법이 에이전트에게 없다. `mousedown` 으로 여는 드롭다운·`mouseenter` 로 그리는 메가 메뉴도 사람에게조차 안 열린다.
+
+- **계약 변경**: 도구 10 → 11 — `prompts.rs` 의 도구 설명(지금 `click` 설명의 "hover and click events fire" 는 1b 전까지 사실이 아니다 — 1b 에서 사실이 됨), `worker::Request`(`worker.rs` 25–55)·세션 로그 기록·해석(`session_log.rs` 389·431)·재생(`replay` 는 `worker::execute` 그대로). 포인터 유지(ii)는 **클릭 뒤 관찰을 바꿀 수 있다**(클릭한 메뉴 항목의 `:hover` 하위 메뉴가 열린 채로 보임 — Chrome 과 같음). 기존 eval 은 사용자가 다시 돌린다(concept.md 873행 부근의 시나리오 6개 × 14회 기준).
+- **관전 창에서 누구의 포인터인가**: 지금은 사람 프레임이 포인터를 덮는다(`window_mode.rs` 193·214). 1b 뒤엔 사람의 호버가 페이지 JS 를 돌려 `changed_by_person` 을 세운다. 규칙: **마지막으로 움직인 쪽이 이긴다** — 사람이 창 안에서 마우스를 움직이면 그때부터 사람 포인터, 에이전트가 행동(클릭·`hover`)으로 포인터를 옮기면 그때부터 에이전트 포인터(프레임마다 번갈아 바꾸면 leave/enter 가 폭주하고 `changed_by_person` 이 거짓으로 선다). 사람이 움직여서 생긴 변화는 지금처럼 "사람이 바꿈"으로 알린다.
+- **사람 클릭이 `mouseup` 으로 옮겨 간다**(사용자 결정 항목 — 페이지 영역만, 크롬·오버레이는 누를 때 그대로): `WindowInput` 에는 이미 누름 가장자리와 누른 상태(`left_mouse_pressed`/`left_mouse_held`, `input.rs`)가 있고, 에이전트 `click_raw` 는 이동·누름·뗌을 세 프레임으로 보낸다(`browser.rs` 996–1020). 지금 엔진은 **누르는 프레임에** 클릭을 처리한다. Chrome 은 `click` 을 `mouseup` 뒤에 쏜다 — 1b 는 클릭 기본 행동을 **떼는 프레임**으로 옮긴다(누른 채 끌어 다른 요소에서 떼면 공통 조상에 `click`). 사람이 느끼는 차이는 거의 없지만 누르는 순간 반응하던 것이 떼는 순간으로 바뀐다. 권고: 옮긴다.
+- 결정성: 포인터 위치는 행동이 정하는 상태라 결정적이다. 재생은 행동에서 포인터를 다시 만든다(따로 로그하지 않음). 벽시계 없음.
+
+**결정(2026-11-29, 사용자 — "권고대로")**: **가** — 마우스·포인터 이벤트, 에이전트 포인터 유지(모든 프레임), MCP `hover` 도구(10 → 11). 관전 창 포인터는 **마지막으로 움직인 쪽이 이긴다**. **사람·에이전트 클릭을 떼는 프레임으로 옮긴다**(Chrome 의 `mouseup` 뒤 `click`).
+
+### D6. `position: fixed` 를 뷰포트에 붙일까 (+ `sticky`)
+
+지금 고정 상자는 페이지와 같이 스크롤된다. 그래서 스크롤 뒤 화면 위쪽 고정 머리띠가 대상을 덮는 일이 없고, 스크린샷에서 머리띠가 사라진다.
+
+| 선택지 | 내용 |
+|---|---|
+| **가 (권고)** | **뷰포트에 붙인다**: `fixed` 하위 트리는 페인트·히트·클립·reach·관찰의 뷰포트 범위에서 페이지 스크롤을 되돌려 놓는다(포함 블록 = 뷰포트 — 단 `transform`·`filter`·`contain` 조상이 있으면 그 조상이 포함 블록이라 붙지 않는다). `sticky` 는 가장 가까운 스크롤 상자(hidden 포함, 없으면 뷰포트) 안에서 삽입값 경계로 붙고, **자기 포함 블록 밖으로는 안 나간다**(흐름 공간은 정적 자리 그대로). 둘 다 쌓임 맥락을 만든다(Chrome) |
+| 나 | `fixed` 만 |
+| 다 | 뺀다 |
+
+권고 이유: 사람이 보는 화면과 에이전트 클릭이 맞아야 한다. 에이전트는 대상을 화면 가운데로 굴린 뒤 누르므로, 머리띠가 덮는 경우는 큰 고정 덮개(쿠키 배너·모달 배경)뿐이고 그건 Chrome 에서도 막힌다.
+
+- **위험**: ②′`intercepted` 가 늘 수 있다(새로 덮는 고정 덮개 — browser-too 면 정상). 단계 끝에 늘어난 것을 요소마다 판정한다. 4차 reach 의 `overlay_position`(뷰포트 30% 넘는 고정·sticky·absolute 덮개 = browser-too)이 이미 있다. `sticky` 를 포함 블록으로 자르지 않으면 거짓 덮개가 생기므로 자르기는 필수다.
+- `@supports (position: sticky)` 가 참이 되면 페이지가 다른 CSS 갈래를 고른다 — 요소 diff 에서 그 몫을 따로 적는다.
+
+**결정(2026-11-29, 사용자 — "권고대로")**: **가** — `fixed` 를 뷰포트에(변환·필터·`contain` 조상 예외, 조상 클립 탈출), `sticky` 는 스크롤 상자 안에서 포함 블록으로 자름.
+
+### D7. `aria-hidden` (4차 N4 재검토)
+
+| 선택지 | 내용 |
+|---|---|
+| 가 | 지금처럼 무시 |
+| **나 (권고)** | **관찰에 남기되 표시**: 자신 또는 조상이 `aria-hidden="true"` 인 요소 줄에 trusted 표시 `(aria-hidden)` 을 단다(자손의 `aria-hidden="false"` 는 다시 드러내지 않는다 — ARIA). 클릭은 그대로 허용 |
+| 다 | Chrome 처럼 관찰에서 뺀다(자손 포함) |
+
+권고 이유: 4차 N4 의 걱정 그대로다 — 사이트가 열린 모달 뒤 본문 전체에 `aria-hidden` 을 다는데, 그 링크는 실제로 눌린다. 빼면(다) 모달을 닫기 전까지 배경을 잃고, 무시하면(가) 장식 아이콘·중복 링크가 섞인다. 표시는 에이전트가 판단할 근거를 준다. 관찰 형식이 바뀌므로 골든이 바뀐다.
+
+- 이름 계산은 accname 대로: `aria-hidden` 자손의 글은 이름에서 빠지지만, `aria-labelledby` 가 **직접 가리킨** 숨은 요소의 글은 들어간다(4차 1a 의 `visibility` 규칙과 같음). 지금 그런지 0단계에서 확인.
+
+**결정(2026-11-29, 사용자 — "권고대로")**: **나** — 관찰에 남기되 `(aria-hidden)` 표시, 클릭은 허용.
+
+### D8. 사람 입력의 한글 조합(IME)
+
+에이전트 지표가 아니라 사람 쪽이다. 그런데 넘겨받기(G4 — 사람이 로그인·검색어를 직접 침)에서 한국어를 못 치면 넘겨받기가 쓸모없다.
+
+| 선택지 | 내용 |
+|---|---|
+| **가 (권고)** | **Chrome 처럼 넣는다**(1단계 1e): `set_ime_allowed(true)`. 조합 중(`Preedit` 이 비어 있지 않음)에는 `KeyEvent.text` 를 버리고, 조합 글자를 **값에 넣은 채**(밑줄로 그림, `set_ime_cursor_area` 로 후보 창 위치) 페이지 이벤트를 Chrome 순서로: 키마다 `keydown`(`key="Process"`·`keyCode` 229·`isComposing` true) → 처음이면 `compositionstart` → `compositionupdate` → `beforeinput`/`input`(`isComposing` true) → 확정(`Commit`) 때 마지막 `input` 뒤 `compositionend`. **IME 가 먹은 Enter 만 암묵 제출(1a)을 하지 않는다** — 한국어 IME 는 확정 뒤 Enter 를 따로 넘겨 주므로 Chrome 처럼 한 번에 제출된다(naver 검색이 Enter 한 번). winit 은 조합 중 `KeyboardInput` 을 보내지 않으므로 `keydown` 229 는 `Ime` 이벤트마다 **만들어 쏜다**. **비밀번호 칸에 포커스가 있으면 IME 를 끈다**(`set_ime_allowed(false)` — Chrome 과 같음. 켜 두면 OS 후보 창에 평문이 보이고, macOS 는 비밀번호 용도 IME 를 지원하지 않는다). 주소창·허용 사이트 대화상자(`edit_line`)도 같은 상태 기계(이벤트 없이) |
+| 나 | 확정 글자만(`Commit`) 넣고 조합 중 표시·composition 이벤트 없음 |
+| 다 | 조합 중 글자는 그리기만 하고 값에는 확정 때만(이벤트는 composition 만) |
+
+권고 이유: 나만으로도 "안녕하세요"가 들어가지만, 조합 중 글자가 안 보이면 사람이 칠 수 없다(무엇을 치는지 모름). 한국어 검색창의 자동 완성은 조합 중 `input` 으로 갱신된다 — 다(값은 확정 때만)는 자동 완성이 한 글자씩 늦는다. IME 는 사람 입력이라 에이전트 결정성과 무관하고, 같은 이벤트열이면 결과가 같다.
+
+- 에이전트 `type` 은 그대로(완성형 문자열을 한 번에 — 조합 이벤트 없음). NFD 정규화는 하지 않는다(에이전트가 준 글을 바꾸지 않음).
+- GUI 확인은 사용자가 창에서 한다(메인 스레드라 테스트로 못 돌림 — AGENTS.md winit 절). 단위 테스트는 `WindowInput` 수준(조합 상태 기계).
+
+**결정(2026-11-29, 사용자 — "권고대로")**: **가** — Chrome 처럼(조합 글자를 값에, composition·`keydown` 229 이벤트, IME 가 먹은 Enter 만 제출 안 함). **비밀번호 칸에서는 IME 를 끈다**.
+
+### D9. 목표 수준
+
+4차 N2 의 틀을 잇는다: ①②s⑤ 의 기준 라벨은 0단계 끝 `r5-base`(0단계 probe 커밋으로 `8efaca8` 엔진을 돌린 것), ③④ 와 **②′ 구성 요소**의 판정 기준은 보충 뒤 옛 엔진 `r5-base-sup`(4차의 `r4-base-sup` 와 같은 역할 — 3e; ②′ 목표 창은 `r5-base` 에서 열고 숫자는 `r5-base-sup` 로 다시 적는다). 판정은 `r5-final`. 못 맞추면 조정 없이 "못 맞춤". 합계는 4차 N1-나 그대로 **crates.io 를 ①②③④ 의 합계에서 뺀다**(견고성에만 넣음).
+
+| 지표 | 정의 | `r4-final` | 권고 목표 |
+|---|---|---|---|
+| 견고성 | panic/timeout/nav-fail · `[mb-budget]` · 퍼저 3만 | 0/0/0 · 0 · 0 | 그대로 0 |
+| ① 기대 컨트롤 누락 | 분모 20(crates.io 제외 — D1) | 8/20 | **≤3** |
+| ②′ `obs_unreachable` ours(새 정의) | 4차 정의 + `scrollable` 범주(아래). **옛 열은 동결**해 나란히 | 0.0734 (257) — 옛 정의 | 구성 요소별 — **`r5-base` 직후 목표 창**(4차 N2 와 같은 방식). 권고 출발점: hidden 0 유지 · intercepted ≤ `r5-base-sup`(늘지 않음 — D6 의 새 덮개는 browser-too 로 판정) · offscreen_x ≤ `r5-base-sup` · `clipped`(새 정의) 참고만 |
+| ②s **스크롤 도달(새)** | `scrollable` 요소 중 **실제 클릭 경로**(1c 의 굴리기 계획 + 히트 판정)로 닿는 비율 — `scrollable_reached / scrollable`. 열 `scrollable_reached` 는 **1c 의 probe 커밋과 함께** 생긴다(옛 엔진엔 굴리기 계획이 없음) — `r5-base` 값은 정의상 0, 목표 창은 분모(`scrollable` 수)만 확인 | 옛 엔진 0(정의상) | **≥95%**(목표 창에서 확인) |
+| ③ 스크립트 완주 | 열을 넷으로(아래). **클래식 비율**은 `nomodule` 을 양쪽 라벨에서 빼고 계산 | 89.7% | 클래식 비율 **떨어지지 않음** · 모듈·동적 완주 **절대 수 상승** |
+| ④ missing-api | 4차 정의 + 목록에 5차 API 추가(아래). D10 이 뺀 API(IndexedDB·`attachShadow`)는 **따로 적고 목표 계산에서 뺀다** | 1 · 1 | 첫 에러 **≤1** · 어느 줄이든 **≤3**(새 목록, 절대값) |
+| ⑤ 행동 시험(새) | 골든 `compat5` 의 12 항목(0단계 G)마다 **끝 상태 단언**의 글을 0단계에 이 문서에 동결하고 테스트 코드는 `#[ignore]` 로 넣는다(4·5번만 코드는 1b 에서), 그 항목의 단계가 끝날 때 `#[ignore]` 만 뗀다 | — | **12/12 통과** |
+| 참고: 합산 버린 선언 ours | 4차 보조 지표 | 516 | 판정 안 함(D10) |
+
+- **②′ 의 `scrollable` 범주**(0단계 P2): 요소의 모든 스크롤 상자 조상(hidden 포함 — D4)을 안쪽부터 바깥으로, 그리고 뷰포트를 굴려(CSSOM View `scrollIntoView` 걸음) in-view centre 가 **남은 클립 사슬을 지나 비어 있지 않으면** `scrollable`(닿을 수 있음), 아니면 `clipped`. P2 는 기하만 보고(굴린다고 치고 판정), 1c 의 클릭이 **같은 함수**로 굴릴 자리를 정한다. 그래서 정의 변경 몫(②′ 의 `clipped` 감소)과 엔진 몫(②s)이 갈린다 — ②′ 는 `r5-base` 에서 이미 줄어 있고, 1c 가 움직이는 숫자는 ②s 다.
+- **캐시 바뀜과 비교**: `r5-final` 은 보충 뒤 캐시로 잰다. 새 하위 리소스만으로도 `intercepted` 가 늘 수 있으므로, ②′ 구성 요소는 `r5-base` 와 **`r5-base-sup`(보충 뒤 옛 엔진)** 둘 다와 비교해 적고, 판정은 `r5-base-sup` 대비로 한다(③④ 와 같음).
+- **옛 열 동결**: `obs_u_clipped`·`obs_unreachable_ours`(4차 정의)와 ④ 의 옛 목록 열은 그대로 두고, 새 열 `obs_u_clipped5`·`obs_u_scrollable`·`scrollable_reached`·`js_api_*5` 를 **맨 뒤에** 붙인다(4차의 `decl_drop_total` 옆 `_ours` 와 같은 방식). 진행 표의 ② 는 ②′ 로 적어 `r4-final` 0.0734 → `r5-base` 의 감소가 진전으로 읽히지 않게 한다.
+- **③ 의 열**(넷 — P1): `js_classic_done/total`(**파서가 넣은** 클래식만 — 옛 `js_scripts_*` 와 같은 값, 옛 열 그대로. 동적 클래식은 여기 안 셈 — 3b 의 실행 기록이 비율을 흐리지 않게)·`js_nomodule_done/total` · `js_module_done/total` · `js_dynamic_done/total`. 셈은 **3b 의 준비 훅과 같은 자리**에서, JS 형식(`type` 이 클래식 MIME·`module`)인 스크립트만(JSON-LD·템플릿 제외). 옛 엔진은 모듈 0/n(문서의 모듈 스크립트 수), 동적 0/n(연결된 동적 스크립트 수). 동적 n 은 앞선 스크립트가 얼마나 가느냐에 따라 변하므로(ResourceLoader 는 옛 엔진에서 1개, 나중엔 수십 개) **비율이 아니라 완주 절대 수**로 판정한다. `import()` 그래프(crates.io)는 모듈 열에 든다.
+- **④ 의 목록**: `scripts/compat-js-apis.tsv` 에 `ReadableStream`·`getContext`·`platform`·`performance.mark`·`CSS`·`Audio`·`compareDocumentPosition`·`dataset`·URL 분해 속성·`console.debug`·`IDBIndex`/`indexedDB`·`attachShadow` 를 넣는다(0단계 — 문서를 먼저 고치고 4차 라벨까지 재분류, 4차 규칙). **분류기가 이름만으로는 못 잡는다**: 지금 분류(`examples/compat_support/classify.rs` 7–11)는 `not a function`·`is not defined` 만 missing-api 로 보고 `… of undefined/null` 은 page-bug 다 — 그런데 `navigator.platform`·URL 분해 속성·`f.arguments`·`getContext`→`null` 은 모두 quickjs-ng 의 `cannot read property 'X' of undefined` 로 죽고, 그 메시지는 **빠진 이름이 아니라 그다음 이름**(`'replace'`)을 말한다. 그리고 에러 줄의 `near` 는 `not a function`·`not a constructor` 일 때만 붙는다(`error_location::wants_near` 194) — 4차 라벨의 `console.txt` 에는 이 줄들의 `near` 가 없다. 그래서: (i) **0단계 probe 커밋에서 `wants_near` 를 `cannot read property` 에도 넓히고**, P4 가 분류 종류를 하나 더한다 — **속성 읽기 실패**: `near` 가 `a.이름.b` 꼴이고 `이름` 이 목록의 **속성** 행(`kind=prop`)에 있으면 missing-api. (ii) `near` 가 없는 옛 라벨(4차 라벨·`r5-p0`)의 이 줄들은 **사람이 판정**해 양파 기록의 "판정 근거" 열에 적는다(재분류의 자동 부분은 이름 행만). 엔진 변경(`wants_near`)이라 `r5-p0` 옛 열 비교에서 콘솔 줄 차이는 이것 몫으로 따로 적는다. 4차 ④ 판정 규칙도 그대로 잇는다: **우리 심이 돌려준 값 위에서 던진 page-bug 모양 에러**(예: `getContext('2d')` → `null` → `… of null`)는 missing-api 로 센다. 3단계 모듈 앱이 부르는 목록 밖 API 는 자동으로 page-bug 가 되어 숨으므로, 3단계 끝에 콘솔 새 줄을 사람이 훑어 목록에 넣을지 정한다(넣으면 다시 문서 먼저).
+- **⑤ 의 동결과 컴파일**: `#[ignore]` 테스트도 컴파일은 돼야 한다 — 아직 없는 API(`hover` 도구 등)를 부르는 항목(4·5)은 단언 **글을 이 문서에 동결**(0단계 G)하고 테스트는 그 API 가 생기는 하위 부분(1b)에서 넣는다. `#[ignore]` 테스트는 테스트 수(기준선 1365)에 안 센다(퍼저 긴 실행과 같음 — AGENTS.md 에 적음). 단언을 고치려면 이 문서를 먼저 고친다(4차는 `compat4` 대응 테스트의 단언을 단계마다 다시 써서 숫자 맞추기 여지가 있었다). ⑤ 는 엔진이 손으로 쓴 시나리오를 하는지 보는 것이고, 코퍼스에서의 행동 숫자는 ②s 다.
+
+권고 이유: ① ≤3 은 4차가 못 맞춘 목표다. 진단표대로면 2단계만으로 8 → 3 이고, 3단계가 google·enwiki·naver 를 겨냥한다. 겹이 더 있을 수 있어 ≤3 을 넘게 잡지 않는다.
+
+**결정(2026-11-29, 사용자 — "권고대로")**: 위 표의 권고 목표 — 견고성 0 · ① ≤3 · ②′ 구성 요소는 `r5-base` 직후 목표 창(권고 출발점) · ②s ≥95%(목표 창에서 분모 확인) · ③ 클래식 비율 떨어지지 않음 + 모듈·동적 완주 수 상승 · ④ ≤1·≤3(D10 이 뺀 API 제외) · ⑤ 12/12. 못 맞추면 조정 없이 "못 맞춤".
+
+### D10. 5차에서 일부러 뺄 것과 근사
+
+| 항목 | 권고 | 이유 |
+|---|---|---|
+| CSS 파싱만 남은 것(`filter` 56·`backdrop-filter` 25·`transform` 41·`mask*` 39·`clip-path` 18·`quotes` 35 …) | **뺀다** — 보조 지표 판정 안 함 | 에이전트가 보는 것을 거의 안 바꾼다. 4차 보조 목표는 이미 맞춤 |
+| `outline` 그리기(포커스 링) | **넣는다**(4단계 4d, 작음) | 키보드 활성화(D3)와 짝 — 사람이 포커스를 본다 |
+| `transform-origin` 적용 | **뺀다** → 6차 | 페인트·히트·클립을 같이 바꾸는 일, 코퍼스 영향 측정 안 됨 |
+| `함수.arguments`(korea-kr) | **근사 심을 넣는다**: sloppy 함수의 `f.arguments` 가 `undefined` 대신 **빈 배열 같은 객체**(`length` 0)를 준다. 실제 인자는 못 준다(엔진 패치 필요) — 근사로 표시 | 페이지가 `arguments.length` 로 분기만 하는 흔한 모양이면 넘어간다. quickjs-ng 패치(포크)는 하지 않는다 |
+| `ReadableStream`(velog) | **최소 표면을 넣는다**(2단계, 겹 상한): 생성자 `start`/`pull`/`cancel`, `controller.enqueue/close/error`, `getReader().read()/releaseLock()`, `locked`, `Response.body`(본문 전체를 한 덩어리로). `pipeThrough`·`TextDecoderStream`·BYOB 는 겹이 나오면 | 4차는 "스트림 표면 전체라 너무 큼"으로 뺐다. RSC 는 인라인 `__next_f` 를 생성자로 감싸 읽는 모양이라 최소 표면으로 시작해 겹으로 본다 |
+| IndexedDB(`IDBIndex` — yna·korea-kr, ① 아님) | **뺀다** | 저장소 모델 설계가 필요. firebase messaging 만 막힘 |
+| Shadow DOM(`attachShadow` — docsrs ④) | **뺀다** → 6차 | 관찰·스타일·이벤트 경로를 다 바꾼다 |
+| `:has()`·CSS 중첩·`@import`·`@container`·`:is` 메모·`<body>` taffy 고유 | **뺀다**(4차 D7 그대로) | 같은 이유 |
+| 가로 스크롤·`scroll-snap` | **뺀다** | D4 |
+| HTTP 쿠키(4차 D8 c)·둘째 쪽 녹화(4차 D2 다) | **뺀다** | 자격증명·녹화 설계가 따로 필요 |
+| 캔버스 그리기 | **뺀다** — `getContext` 는 `null` | 명세는 지원 안 하는 문맥에 `null` 을 허락하지만, **실제 브라우저에서 `"2d"` 는 늘 지원된다** — Chrome 에서 `null` 은 안 나온다. 그래서 `null` 을 확인하지 않는 코드는 "not a function" 대신 "… of null" 로 죽는다(④ 에서 missing-api 로 셈 — D9). daum 의 지문 코드는 `null` 이면 넘어가게 짜여 있다. 그리지 않는 2D 문맥 스텁은 지문 코드가 결과를 읽어 다른 길로 갈 수 있어 넣지 않는다(겹이 그것을 요구하면 다시 봄) |
+
+**결정(2026-11-29, 사용자 — "권고대로")**: 위 표 그대로 — "뺀다" 행은 6차 이후, `outline` 그리기·`함수.arguments` 근사·최소 `ReadableStream` 은 넣고, `getContext` 는 `null`.
+
+---
+
+## 범위와 순서
+
+| 단계 | 내용 | 왜 이 순서 | 노력 |
+|---|---|---|---|
+| **0** | 측정 정비: probe 새 열(③ 분모 나누기·② 스크롤 상자 범주·첫 막힘 열), ④ 목록 갱신과 재분류, 골든 `compat5`·eval, 기준선 `r5-base` | 지표 정의를 먼저 바꾸고 옛 엔진으로 "전"을 잰다(3·4차 교훈) | M (3일 — P2 의 `scroll_extent` 저장 포함) |
+| **1** | 행동 계약: 1a 활성화(D3) · 1b 마우스 이벤트·포인터 유지·`hover`(D5) · 1c 요소 스크롤(D4) · 1d `aria-hidden` 표시(D7) · 1e IME(D8) · 1f 새로고침 버튼을 시안대로(사용자 요청 — 지표 무관) | 관찰·행동 계약을 바꾸는 단계라 **맨 앞**(4차 1단계와 같은 이유 — 이후 요소 diff 를 원인별로 가르기 위해). 2·3단계가 살릴 JS 메뉴가 호버·`mousedown` 으로 열리는지도 이것이 있어야 보인다 | L (7일) |
+| **2** | 작은 JS(진단표 몫): `getContext` → `null`·`console.debug`·`navigator.platform`·`<a>`/`<area>` URL 분해·`dataset`·`compareDocumentPosition`·`performance.mark/measure`·`CSS.supports/escape`·`함수.arguments` 근사·최소 `ReadableStream` — 3겹 상한 | ① 다섯 곳의 첫 막힘. 클래식 스크립트 안의 일이라 불러오기 모델(3)과 독립이고, 3단계가 새로 돌릴 코드가 같은 API 를 쓴다 | M (3일, 개수로 묶음) |
+| **3** | 불러오기 모델: 3a `defer`/`async` 순서 · 3b 동적 `<script>`(+ `load`/`error`·`currentScript`) · 3c 동적 `<link>`(받기·`load`·`.sheet` 최소·`media` 반사·다시 평가) · 3d ES 모듈(D2) · 끝에 보충(D1) | DOM·네트워크 모델을 크게 바꾼다. 2단계의 API 가 먼저 있어야 새로 도는 코드가 첫 줄에서 안 죽는다 | L (6.5일) |
+| **4** | 레이아웃·그리기: 4a 생성 콘텐츠 상자(enwiki 83·d2 1) · 4b `fixed`/`sticky`(D6) · 4c 4차 S6 의 셋(`-webkit-line-clamp`·두 삽입값 absolute 높이·세로 `flex-wrap`) · 4d `outline` 그리기 | 기하를 바꾼다. 3단계 뒤라야 스크립트가 만든 DOM 위에서 잰다 | L (6일) |
+
+**실행 순서 = 번호 순서**: 0 → 1 → 2 → 3 → 4. 2와 3은 순서가 바뀌면 3단계에서 새로 도는 코드가 2단계 API 부재로 죽어 효과가 가려진다. 4는 기하라 마지막.
+
+**노력의 뜻**: 4차와 같다 — 일수는 상대 크기(합계 약 25.5일 상당)이고, 끝은 **개수 규칙**이 정한다(2단계 3겹, 3d 는 D2 범위, 단계당 끼워 넣기 2개).
+
+**범위 밖(6차 이후)**: [D10](#d10-5차에서-일부러-뺄-것과-근사)의 "뺀다" 행 전부 + 4차 5차 후보 중 이 문서가 안 집은 것(`subgrid`·여러 배경 층 그리기·방사형 모양 키워드·`background-repeat`/`-clip` 목록·`object-position`·`perspective-origin`·3d 표 min-content 바닥·3e shrink-to-fit `%`·규칙 색인 속성 버킷·요소 캐스케이드 Bloom 필터).
+
+**공통 규칙** (4차 [공통 규칙](compat-round4.md#범위와-순서)을 그대로 잇고, 달라지는 것만):
+- **측정 프로토콜**: 4차와 같다. 단계마다 probe 커밋 → 옛 엔진으로 "전", 엔진 커밋 → "후". 각 단계의 "전"은 앞 단계의 "후" 라벨이다 — **4단계의 "전"은 보충 뒤 `r5-load-sup`**. 캐시는 D1 대로 **한 번만** 바뀐다(3단계 끝 보충). 라벨은 `r5-*`([부록 D](#부록-d--라벨)).
+- **에이전트 영향 기준**(4차 그대로): 기대 컨트롤 전부 발견 · 두 라벨에 모두 있는 요소 중 새로 닿지 않게 된 것 0 · 요소 diff 마다 정상/버그 판정. 1d(`aria-hidden` 표시)는 관찰 줄의 꼴만 바꾸므로 요소 키(역할 + 이름 + `id` 상대 경로)는 그대로여야 한다.
+- **계약 변경은 사용자 확인 뒤**: 1단계의 도구 추가(`hover`)·`scroll` 매개변수·`press` 키·관찰 표시는 D3·D4·D5·D7 이 정한 그대로만. 그 밖의 계약 변경은 문서를 먼저 고치고 묻는다.
+- **결정성**: 새 이벤트(마우스·포인터·`scroll`·`toggle`·composition·`load`/`error`)는 엔진 시계와 작업 순서만 쓴다. 동적 스크립트·모듈 받기는 막는 호출이라 순서가 문서 순서와 삽입 순서로 정해진다.
+- **보안**:
+  - 모듈·동적 스크립트·동적 `<link>` 는 **하위 리소스**다 — 이동 게이트(`policy::check`)를 지나지 않지만(4차와 같은 분류), `http(s)` 만 받는다(`data:`·`blob:`·`javascript:` 모듈 지정자는 거절 — `blob:` 은 6차).
+  - import map 은 지정자를 바꿀 뿐 출처 규칙을 바꾸지 않는다.
+  - 에이전트 `hover` 는 합성 `WindowInput` 으로만(전용 DOM API 금지 — AGENTS.md).
+  - IME 의 조합 글자는 비밀번호 칸에서도 화면에 보이지 않게 마스킹(관전 창 규칙 — 비밀번호 값은 어디에도 남기지 않는다).
+- **견고성**(Robustness 규칙 2·3): 동적 스크립트가 스크립트를 끝없이 넣는 고리를 막는다 — 문서당 동적 스크립트 실행 **상한**(권고 2,000)·동적 `<link>` 받기 상한(권고 500)·모듈 그래프 상한(모듈 1,000·import 깊이 64)·`performance` 항목 상한(10,000 — 넘으면 오래된 것부터 버림). 넘으면 건너뛰고 콘솔에 한 줄. 스크롤 이벤트는 프레임당 상자마다 한 번. 스크롤 오프셋·좌표는 유한값만.
+
+---
+
+## 0단계 — 측정 정비
+
+### 목표
+
+5차의 지표(③ 열·②′ 스크롤 상자 범주·④ 새 목록·⑤ 행동 시험)를 잴 열과 골든을 먼저 만들고, 0단계 probe 커밋으로 `8efaca8` 엔진을 돌려 `r5-base` 를 잰다.
+
+### 세부 항목
+
+- **P1 — ③ 열 나누기**: probe 열 `js_classic_done/total`(지금 `js_scripts_*` 와 같은 값 — 옛 열은 그대로 둠)·`js_module_done/total`·`js_dynamic_done/total`·`js_nomodule_done/total`(③ 의 클래식 비율에서 양쪽 라벨 모두 빼려면 필요). 동적 수는 **3b 가 쓸 늘 켜진 JS 삽입 감싸기를 지금 만들어**(세기만 — 준비는 3b 가 같은 감싸기에 더함) 모든 JS 삽입 메서드(`appendChild`·`insertBefore` — GA 스니펫·`append`·`prepend`·`before`·`after`·`replaceWith`·`replaceChild`)에서, 연결될 때, JS 형식만 센다. `innerHTML`/`insertAdjacentHTML` 은 이 감싸기를 안 지나므로 저절로 빠진다(Rust `Document::append_child` 수준에서 세면 `innerHTML` 도 그 길을 지나서 — `element.rs` 216 — 가를 수 없다). probe 전용 카운터는 `js::script_survey_stats` 옆.
+- **P2 — ②′ 스크롤 상자 범주**: D9 의 `scrollable` 판정(스크롤 상자 조상 사슬을 안쪽부터 굴린다고 치고 in-view centre 가 남은 클립을 지나는가)으로 `Clipped` 를 둘로 가른다. **판정의 재료는 mb-engine 에 둔다** — 상자마다 스크롤 가능한 넘침 사각형(`scroll_extent`)을 `DocumentView` 에 저장하고(지금은 `document_height` 말고 아무도 계산하지 않음), 굴리기 계획(`scroll_plan` — 어느 상자를 얼마나)은 `mb-engine` `view` 의 순수 함수. 1c 의 엔진(스크롤 범위 자르기·`scrollHeight`·에이전트 굴리기)과 `mb_agent::reach`(얇은 감싸기)가 같은 함수를 쓴다(crate 는 위에서 아래로만 의존 — reach 는 mb-agent). 스크롤 범위 = 상자의 스크롤 가능한 넘침 사각형(CSSOM View — 음수 쪽 넘침은 0 에서 자름). `reach::clip_hint` 가 이미 스크롤 상자를 알아본다(166행). 클릭 거절은 1c 전까지 그대로(probe 만 바뀜). `unreachable.txt` 에 범주를 같이 쓰고, 열은 D9 대로 **새 열**(`obs_u_clipped5`·`obs_u_scrollable` — 옛 `obs_u_clipped` 동결).
+- **P3 — 첫 막힘 열**: `js_first_blocker`(첫 `Uncaught` 의 P4 분류 + API 이름). 4차 진단표를 숫자 열로.
+- **P4 — ④ 목록 갱신**: D9 의 API 를 `scripts/compat-js-apis.tsv` 에 넣고, `compat-corpus.sh classify` 로 4차 라벨까지 재분류(엔진 재실행 없음). `js-classify.tsv` 가 `ReadableStream is not defined` 를 page-bug 로 잘못 잡던 것을 같이 고친다 — 고치기 전후 값을 문서에 나란히. 새 목록 열은 `js_api_*5`(옛 열 동결).
+- **P5 — 닫힌 `<details>`**: 닫힌 `<details>` 안(첫 `<summary>` 밖)의 관찰 요소 수를 사이트마다 — 1a 뒤 사라질 요소의 예측(4차 0단계가 `hidden` 을 미리 센 것과 같음).
+- **P6 — 이름 계산 확인**(D7·1d 가 미룬 것): `aria-hidden` 자손의 글이 이름에서 빠지는지, `aria-labelledby` 가 직접 가리킨 숨은 요소의 글은 들어가는지 — 지금 동작을 단위 테스트로 고정(틀리면 1d 에서 고침).
+- **G — 골든 `compat5`**: `mb-agent/tests/fixtures/compat5.html`(스크립트를 돌린 관찰, compat4 와 같은 방식). 항목마다 맞아지는 단계를 파일 맨 위 "Chrome 이라면" 목록에 적는다:
+  1. 링크에 포커스 → Enter 로 이동(1a)
+  2. 체크박스에 포커스 → Space 로 토글, `value` 그대로(1a)
+  3. `<details>` 닫힘 → 내용이 관찰에 없음, `<summary>` 클릭 → 보임(1a)
+  4. `mouseenter` 로 여는 메뉴 → `hover` 뒤 링크가 관찰에 나옴(1b)
+  5. `:hover` 로 여는 CSS 메뉴 → `hover` 뒤 보임(1b)
+  6. `overflow:auto` 상자 아래쪽 링크 → 클릭이 상자를 굴려서 닿음(1c)
+  7. `aria-hidden` 본문 + 열린 대화상자 → 표시(1d)
+  8. 동적 `<script src>` 가 버튼을 만듦(3b)
+  9. `<link>` `onload` 가 `media` 를 켬 → 숨은 링크가 보임(3c)
+  10. 모듈 스크립트가 링크를 만듦 + `nomodule` 폴백은 안 돎(3d)
+  11. 생성 콘텐츠만 있는 링크 → 관찰에 나옴(4a)
+  12. 고정 머리띠 + 스크롤 → 스크린샷에 머리띠(4b, 골든 밖 — 테스트로)
+
+  외부 리소스가 필요한 항목(8 스크립트·9 스타일시트·10 모듈)은 mb-agent 테스트 서버 라우트로(손으로 쓴 작은 JS·CSS). LLM 없는 대응 테스트는 항목마다 둘: **지금 상태 단언**(오늘의 틀린 동작 — 단계가 끝나면 지움)과 **끝 상태 단언**(Chrome 동작 — `#[ignore]` 로 동결, 단계 끝에 떼기만 함 — ⑤). eval 시나리오 `eval/scenarios/compat5-hover-menu.json`(호버 → 하위 메뉴 링크 → 이동) — 실행은 사용자 터미널.
+- **B — 기준선**: `r5-p0`(probe 만 바뀐 옛 엔진, **P4 전에** 잼 — `r4-final` 과 옛 열이 같아야 함, 시간 열 제외) → P4 재분류 → `r5-base`. ②′·②s 목표 창은 `r5-base` 직후 사용자 확인(D9).
+
+### 테스트 (0단계)
+
+- `reach` 단위: 스크롤 상자 안·범위 안(`scrollable`) / `overflow:hidden` 상자 안·범위 안(`scrollable` — D4) / `overflow:clip` 안(`clipped`) / 스크롤 상자인데 범위를 넘는 자리(음수 여백 — `clipped`) / 바깥 클립이 스크롤 상자 자체를 가림(`clipped`) / 두 겹 스크롤 상자(`scrollable`).
+- probe 카운터: 동적 `<script>` 삽입 수(`appendChild`·`insertBefore`·`append`·`before` 각각, `innerHTML` 은 0)·모듈 수·JSON-LD 제외(`mb-runtime` 단위).
+- 분류: `ReadableStream is not defined` → missing-api, `cannot read property 'replace' of undefined` + `near "navigator.platform.replace"` → missing-api(속성 읽기 종류 — quickjs-ng 문구)·`near_is_added_for_cannot_read_property`(error_location), 목록 밖 이름은 page-bug 그대로(`tests/compat_classify.rs`).
+- P6: `aria_hidden_text_is_left_out_of_names`·`labelledby_points_at_hidden_text_still_names`(지금 동작 고정).
+- P2: `scroll_extent_is_stored_per_scroll_container`·`scroll_plan_is_shared_by_view_and_reach`.
+- 골든 `compat5` + 대응 테스트(지금 상태 단언 통과 · 끝 상태 단언 `#[ignore]`).
+
+### 측정·완료 기준 (0단계)
+
+| 기준 | 판정 |
+|---|---|
+| `r5-p0` 옛 열 = `r4-final` | 시간 열 빼고 동일 · `diff r4-final r5-p0` 비어 있음(새 열은 맨 뒤라 비교 밖) |
+| 새 열이 25곳에 찍힘(blocked·skip 은 빈 값) | `js_*` 넷·`obs_u_clipped5`·`obs_u_scrollable`·`js_first_blocker`·`js_api_*5`·닫힌 `details` 수(`scrollable_reached` 는 1c 에서) |
+| 목표 창 | ②′·②s — `r5-base` 직후 사용자 확인 |
+
+### 위험 (0단계)
+
+- P1 의 늘 켜진 삽입 감싸기와 `wants_near` 넓히기는 probe 커밋에 든 **엔진 쪽 변경**이다 — `r5-p0` 의 "옛 열 = `r4-final`" 이 깨질 수 있다. 감싸기는 세기만 하므로 동작은 같아야 하고, 콘솔 줄은 `near` 몫만 달라야 한다 — 다른 차이가 나면 멈추고 본다.
+- P2 의 `scrollable` 판정이 틀리면 ②′·②s 의 기준이 흔들린다. 0단계 노력은 P2 의 `scroll_extent` 저장 때문에 4차 0단계보다 무겁다 — 1c 의 엔진이 같은 함수를 쓰게 한다(probe 와 클릭이 같은 판정 — 4차 `reach` 원칙). 그래도 굴린 뒤 덮개가 가로채는 경우는 P2 가 모른다 — ②s(실제 클릭 경로)가 잡는다.
+
+### 노력 (0단계)
+
+M (3일).
+
+---
+
+## 1단계 — 행동 계약
+
+### 목표
+
+에이전트와 사람이 할 수 있는 행동(키보드 활성화·호버·상자 안 스크롤)을 Chrome 과 맞추고, 관찰에 `aria-hidden` 을 표시하고, 사람 입력이 한글을 조합하게 한다.
+
+### 세부 항목
+
+- **1a — 활성화(D3)** — **둘로 나눈다**(재검토 반영 — `el.click()` 은 JS 호출 안이라 `BrowserState` 를 못 만지고, 거기서 `self.js.dispatch_event` 를 다시 부르면 3b 와 같은 런타임 잠금 재진입 패닉이다):
+  - **(a) 동기 부분은 JS 진입점 하나**: `__mb_activate(id, cause)`(부트스트랩 JS — `__mb_popover_invoke` 와 같은 방식). 마우스·키보드·라벨 경로는 Rust 가 `context.with` 로 이것을 부르고, `el.click()` 은 JS 안에서 같은 함수를 부른다 — 코드는 한 벌. 순서는 HTML 의 활성화 동작대로: 체크박스·라디오는 **먼저 토글**(legacy-pre-activation — 라디오는 그룹에서 전에 체크된 것을 기억) → `click` 디스패치 → 취소됐으면 되돌림(라디오는 전에 체크된 것을 다시 체크), 아니면 `input` → `change`. `<label>` 활성화는 연결된 컨트롤에 두 번째 합성 `click` 을 쏜다(Chrome). `<summary>` 토글·팝오버 열기도 여기. 판정(`find_checkable_activation_target`·`form_default_button`·링크·팝오버 찾기)은 DOM 만 빌리는 평평한 훅이 되고, Rust 의 `toggle_checkable`(971)은 지운다. 지금은 `click` 을 먼저 쏘고(`state/mod.rs` 664) 뒤에 토글해서 핸들러가 `this.checked` 를 반대로 본다 — 같이 고친다.
+  - **(b) 이동·제출만 Rust 큐로 — 정책 게이트를 지난다**(마지막 검토 반영 — 보안): (a) 가 정한 이동·제출은 큐에 넣고, 큐는 **프레임마다 한 곳**(입력 디스패치·타이머·rAF 뒤)과 `install_document` 끝에서 비운다. 비울 때 `navigate_to_href`/`try_submit_form` 의 정책 게이트를 지나는데, 출처는 이렇게 정한다: **그 프레임의 사람 입력 디스패치 안에서 들어온 것만 사람 출처, 나머지(타이머·rAF·최상위·동적 스크립트·에이전트 입력)는 `from_agent`**. 안 그러면 `--window` 에서 에이전트 호출 사이에 도는 사람 프레임에 페이지 타이머의 `a.click()` 이 실려 허용 목록 밖으로 이동한다(`policy::decide` 는 `!from_agent` 면 허용 — `policy.rs` 221, 출처는 프레임 단위 — `state/mod.rs` 609). `el.click()` 은 스크립트가 시작하는 첫 이동 경로다(`location.href =` 은 아직 없음) — AGENTS.md "이동은 반드시 정책 게이트를 지난다". `sync_url_from_js` 는 게이트가 아니다(같은 출처 `pushState` 만 비춤) — 큐는 그것과 따로.
+  - 마우스 클릭(1b 의 떼는 프레임)·키보드(포커스 노드)·`el.click()`(지금 없음 — 새로)·라벨 활성화·`popovertarget` 이 모두 (a) → (b) 를 지난다. 키보드 활성화의 `click` 은 `detail` 0·좌표 0(Chrome)이고 **포커스를 옮기지 않는다**(마우스 클릭의 포커스는 지금처럼 `dispatch_focus_change` 가 따로).
+  - **폼의 기본 버튼**: 새 `form_default_button(form)` — 폼에 속한(`form=` 으로 붙은 것 포함) 트리 순서 첫 `button[type=submit 또는 없음]`·`input[type=submit/image]`. 그것이 `disabled` 면 **암묵 제출을 하지 않는다**(다음 버튼으로 넘어가지 않음 — HTML·Blink). 지금 `find_default_submit_button`(노드에서 위로 가장 가까운 `<button>`)은 텍스트 칸에서 폼의 버튼을 찾을 수 없고 `<input type=submit>` 을 몰라서, **마우스로 `<input type=submit>` 을 눌러도 제출이 안 된다** — 같이 고친다.
+  - Enter: `keydown` 이 막히지 않으면 `a[href]`·`area[href]`·`button`·버튼형 `input`·`summary` 를 `activate`. 텍스트 칸·체크박스·라디오는 암묵 제출(`form_default_button` 을 `activate` — 없으면 필드가 하나일 때만 바로 제출, HTML). `button type=button/reset` 의 Enter 제출 버그도 이것으로 사라진다.
+  - `keypress`(지금 없음)를 새로 쏜다 — 글자를 내는 키와 Enter 에만(Chrome). Enter 의 활성화는 `keydown`·`keypress` 의 `preventDefault` 가 막는다.
+  - Space: `keyup` 때 `button`·체크박스·라디오·버튼형 `input`·`summary`. `keydown`·`keypress`·`keyup` 의 `preventDefault` 가 막는다. 포커스가 텍스트 칸이 아닐 때 Space 의 페이지 스크롤(Chrome)은 **안 함**(메모).
+  - `is_text_field_tag` → `is_text_field`(태그 + `type` — `browser.rs` 431–436 의 텍스트형 목록을 한 곳으로). 포커스된 체크박스·버튼형 `input` 의 `value` 에 **친 글자가 모두**(Space 만이 아니라) 붙던 버그(`push_char_to_input_value` 가 태그만 봄).
+  - `<details>`: D3 의 규칙(상자 생성에서 숨김·`toggle` 합치기·`<summary>` 안 대화형 내용 제외). 역할 `summary` → `button`.
+  - 에이전트: `press` 가 `Space` 를 받는다. 힌트(`error.rs` 271·366)·도구 설명(`prompts.rs` 100–104)·테스트 `no_not_interactable_hint_promises_a_keyboard_activation` 을 새 계약으로 바꾼다(이제 "Tab 으로 포커스 → Enter/Space" 를 권해도 된다 — 단 **가로챈·숨은 요소에는 권하지 않는다**: 키보드 활성화도 포커스 가능한 요소에만). AGENTS.md 의 해당 함정 줄도.
+- **1b — 마우스 이벤트·포인터·`hover`(D5)**:
+  - `WindowInput` 은 이미 누름 가장자리와 누른 상태(`left_mouse_pressed`/`left_mouse_held`)를 갖고, 에이전트 `click_raw` 는 이동·누름·뗌을 세 프레임으로 보낸다(`browser.rs` 996–1020). 엔진이 그것을 쓰게 바꾼다: 누르는 프레임 = `pointerdown`/`mousedown`·포커스, 떼는 프레임(`held` 가 꺼짐) = `pointerup`/`mouseup` → `click` + 활성화(지금은 누르는 프레임에 클릭을 처리 — D5 의 사용자 결정 항목). 가장자리 규칙(마지막 검토 반영):
+    - **누름은 출처와 함께 기억한다**. 다른 쪽(사람 ↔ 에이전트) 프레임이 오면 누름을 취소한다 — `click` 없음, `mouseup` 은 누른 대상에. 안 그러면 사람이 누른 채 에이전트 작업이 돌 때 에이전트 프레임의 `held=false` 가 뗌으로 읽혀 에이전트 포인터 자리에 `from_agent` 클릭이 난다.
+    - 떼는 프레임의 `mouse_position` 이 없거나 크롬 위면 클릭하지 않는다(`window_mode` 189–194·214–216 이 메뉴·패널 위에서 `held` 를 지우는 것이 바로 그런 뗌이다).
+    - **범위는 페이지 영역만**: 크롬 버튼(`state/events.rs` 38)·관전 창 오버레이(`route_panel_input`, `window_mode` 356)·재생 창(`replay_window` 65)은 지금처럼 **누를 때** 동작한다.
+  - 포인터 이동(Pointer Events·UI Events): 옛 대상에 `pointerout` → `pointerleave`(안쪽부터 바깥으로) → 새 대상에 `pointerover` → `pointerenter`(바깥부터 안쪽으로), 각 포인터 이벤트 뒤에 짝 마우스 호환 이벤트(`mouseout`/`mouseleave`/`mouseover`/`mouseenter`), 그다음 `pointermove` → `mousemove`(포인터가 움직였을 때만). `…leave`/`…enter` 는 버블하지 않고 공통 조상 아래만. Chrome 의 정확한 끼워 넣기 순서는 미확인 — 테스트는 명세 순서로. 이벤트 객체: `clientX/Y`·`pageX/Y`·`button`/`buttons`·`relatedTarget`·`pointerType="mouse"`·`pointerId` 1·`isPrimary`.
+  - 누르기: `pointerdown` → `mousedown` → (막히지 않으면) 포커스 → `pointerup` → `mouseup` → `click`. `pointerdown` 의 `preventDefault` 는 **마우스 호환 이벤트만** 막고 `click`·포커스는 막지 않는다. `mousedown` 의 `preventDefault` 는 포커스를 막는다. `mouseup` 은 그 프레임에 **다시 히트 테스트**하고(`mousedown` 핸들러가 DOM 을 바꿨을 수 있다), `click` 은 누른 대상과 뗀 대상의 **공통 조상**에 쏜다.
+  - 에이전트 포인터 유지: `AgentBrowser` 가 마지막 포인터 위치를 들고 **`AgentBrowser::frame()`(1316행)과 `screenshot`** 이 모든 프레임에 넣는다(settle·`press`·`scroll`·`type`·관찰 프레임 모두 — 한 곳만 빠져도 그 프레임에서 `mouseleave` → `mouseover` 가 다시 난다). `navigate`·`back`·`forward` 뒤에는 포인터 없음. 스크롤 뒤에는 같은 화면 좌표(Chrome — 그 아래 요소가 바뀜).
+  - MCP `hover`: 매개변수 `element`. `click` 과 같은 reach(in-view centre·가로챔 거절, 라벨 대체 없음)로 점을 정하고 포인터만 옮긴 뒤 settle → 관찰. 결과 형식은 `click` 과 같다. 정책 게이트 없음(이동이 아님). `worker::Request::Hover`·세션 로그 기록/해석·재생 단계 이름.
+  - 사람 마우스(셸)도 같은 이벤트를 받는다. 관전 창의 포인터 규칙은 D5.
+  - `prompts.rs` 85행의 `click` 설명("hover and click events fire")이 이제 사실이 된다 — `hover` 도구 설명을 더하고 `click` 설명을 이벤트 순서에 맞게 다듬는다.
+- **1c — 요소 스크롤(D4)**:
+  - **수명**(재검토 반영): `ScrollState` 는 문서 설치·`document_generation` 이 바뀔 때 비운다(NodeId 는 문서마다 재사용 — AGENTS.md). 다시 배치한 뒤엔 각 오프셋을 새 `scroll_extent` 로 자르고, 상자가 사라졌거나 스크롤 상자가 아니게 되면 지운다. `scrollTop =` 의 비유한 값은 무시(Robustness 2).
+  - **스크롤은 캐시 밖의 프레임 입력이다**(리뷰 반영): 페이지 스크롤이 이미 그렇다 — `assemble_display_commands` 가 `render::translate` 로 옮기고(`state/mod.rs` 1098), `compute_hovered_hit` 가 `scroll_offset` 인자를 받는다(`view.rs` 553). 요소 스크롤도 같은 자리로: 상태 `ScrollState`(페이지 오프셋 + `BTreeMap<NodeId, (f32, f32)>` — 결정적 순회)를 `BrowserState` 가 들고, **뷰 캐시 키에 넣지 않는다**(넣으면 휠 한 번마다 스타일·레이아웃을 다시 돈다 — `build_document_view` 는 셋을 한 번에 함).
+  - 기하: 페인트가 스크롤 상자의 내용을 **스크롤 그룹 명령**으로 감싸 내고(`ClipGroup` 안 — 오프셋은 프레임 때 적용), `render::translate`·히트 테스트·클립(스크롤되지 않은 좌표로 저장하고 스크롤 상자를 꼬리표로)·`index::find_visible_rect`(370–395 — 자기 행렬을 걷는다)·reach 가 모두 `&ScrollState` 를 받는다. 변환 사슬(`Affine` — `render::paint_order`·`transform_for`)에 스크롤 이동을 한 마디로 넣는 것이 한 곳 원칙이다. 새 명령 종류는 AGENTS.md 의 "새 `DisplayCommand`" 체크리스트.
+  - 놓치기 쉬운 소비자: `collect_layout_rects`/`set_layout_scroll`(JS `getBoundingClientRect` — `state/mod.rs` 1264–1266)·IntersectionObserver(737)·`hovered_link`(`events.rs` 252)·관찰의 뷰포트 범위(`observation.rs` 278–283)·`reach::scroll_target`.
+  - 사람 휠: 포인터 아래 가장 안쪽 사용자 스크롤 가능 상자, 한 프레임의 휠은 한 상자만(래칭).
+  - 에이전트: 클릭·`hover`·`type` 의 `scroll_into_view` 가 `view::scroll_plan`(P2 와 같은 함수)으로 조상 스크롤 상자(hidden 포함 — D4 결정에 따라)를 안쪽부터 굴려 대상을 상자 가운데로, 그다음 페이지. 굴리기는 **모두 `from_agent` "스크롤 이동" 입력**(`WindowInput` 에 새로 — `Vec<(대상 상자 NodeId 또는 뷰포트, 정확한 오프셋)>` + 문서 세대, **계획 전체를 한 프레임에** 적용 — 상자마다 프레임을 나누면 그 사이 rAF·타이머가 돌아 계획이 낡는다. 사람 셸은 안 씀): 휠이 아니므로 포인터가 움직이지 않고(호버 메뉴가 안 열림), 안쪽 다른 상자가 가로채지 않고, 휠 단위로 끊기지 않아 probe 의 ②s 계획과 같다. 에이전트 전용 DOM API 가 아니라 입력이다(엔진이 같은 범위 자르기·`scroll` 이벤트를 거침). `scroll` 도구도 같은 입력이다 — `target` 이 있으면 그 상자, **없으면 뷰포트**(휠로 하면 D5 의 포인터 유지 때문에 직전에 클릭한 사이드바 같은 안쪽 상자가 휠을 먹는다). 스크롤 범위(`scroll_extent`)는 `ClipTable` 과 같은 좌표 공간으로 `DocumentView` 에 둔다(레이아웃에서 나오고 스크롤과 무관 — 캐시 쪽이 맞다). `ScrollState` 타입은 mb-engine `view`(프레임 쪽).
+  - JS: D4 의 목록. 페이지 스크롤 쓰기(`window.scrollTo`·`documentElement.scrollTop =`)는 JS → 상태 통로가 필요하다(지금 없음 — `sync_url_from_js` 처럼 호출이 끝난 뒤 반영). `scroll` 이벤트는 렌더링 단계에서 rAF 앞, 오프셋이 바뀐 상자마다 한 번(요소엔 버블 안 함, 문서 스크롤은 `document` → `window`).
+  - reach: `scrollable` 은 이제 클릭이 굴려서 닿는다. 거절 힌트 "can't scroll inside boxes" 를 지운다(`transform` 캐러셀처럼 굴려도 안 보이는 것의 힌트는 그대로). ②s 는 probe 가 각 `scrollable` 요소에 클릭과 **같은 굴리기 계획 + 히트 판정**(`reach::hit_reaches`)을 돌려 센다 — 실제로 누르지는 않는다.
+- **1d — `aria-hidden` 표시(D7)**: `DomIndex` 가 조상 `aria-hidden="true"` 를 상속 플래그로 세고, 관찰 줄의 trusted 상태 표시에 `(aria-hidden)` 을 붙인다(`(disabled)` 같은 자리). 이름은 accname 대로(`aria-hidden` 자손의 글은 빠짐 — 0단계에서 지금 동작 확인). 테스트 `aria_hidden_is_ignored_by_the_observation` 을 새 계약으로.
+- **1e — IME(D8)**: 셸 `set_ime_allowed(true)`(비밀번호 칸·포커스 없음이면 `false` — 엔진이 포커스 종류를 셸에 알림), `WindowEvent::Ime` → `WindowInput` 에 `ime: Vec<ImeEvent>`(`Preedit(text, cursor)`·`Commit(text)`·`Disabled` — 한국어는 키 하나에 `Commit("안")` 과 `Preedit("ㄴ")` 이 한 프레임에 같이 온다, `Option` 이면 잃는다). winit 은 조합 중 `KeyboardInput` 을 보내지 않으므로 페이지의 `keydown`(229·`Process`)은 엔진이 만든다 — Chrome 처럼 **키 하나(= 한 프레임의 IME 묶음)에 하나**, 빈 `Preedit` 은 건너뜀. **셸이 포커스 종류를 아는 길**: 지금 `Frame`(mb-shell `window.rs` 37)에는 돌아가는 길이 없다 → `Frame::set_ime(allowed, cursor_area)` 를 더하고, mb-shell `main` 과 `window_mode` 가 새 `BrowserState::ime_request()`(텍스트 칸·비밀번호 칸·`edit_line` 포커스, 캐럿 사각형)로 채운다 — 그것이 `set_ime_cursor_area` 의 입력도 된다. 확인할 것: macOS winit 이 확정 글자를 `KeyEvent.text` 로도 보내는지(두 번 들어감) — 1e 첫 작업으로 실측. 페이지: 포커스된 텍스트 칸에 조합 글자를 값으로 넣고(확정 전 조각은 바뀔 때마다 갈아 끼움) 밑줄로 그림, 이벤트는 D8 의 Chrome 순서. IME 가 먹은 Enter 만 암묵 제출 안 함(확정 뒤 따로 오는 Enter 는 제출). 주소창·대화상자 `edit_line` 도 같은 상태 기계(이벤트 없이).
+
+- **1f — 새로고침 버튼을 시안대로**(사용자 요청 2026-11-29 — 호환성 지표와 무관한 크롬 작업이라 측정 라벨 없이 이 단계에 끼움, 다른 하위 부분과 독립이라 아무 때나 먼저 해도 됨):
+  - **시안**(아티팩트 "Agent Browser design" 보드 "Browser chrome", `project/Chrome.dc.html`): 36×36 r8 버튼 안 16px 아이콘 — `<path d="M13 8a5 5 0 1 1-1.5-3.6M13 2.5v3h-3" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" fill="none">`, 색은 ink(`#15171C`). 열린 원호(반지름 5, 중심 (8,8), (13,8)에서 시작해 거의 한 바퀴 돌아 오른쪽 위 (11.5,4.4)에서 끝남) + 오른쪽 위의 **ㄱ자 화살촉**(세로 (13,2.5)→(13,5.5), 가로 →(10,5.5)).
+  - **지금**(`chrome.rs` 624 `refresh_button_commands`): 렌더러에 선 그리기 원시 명령이 없어서, 2px 사각형 ~80개를 원 둘레에 찍고(330° — 위쪽 60° 빔) 위쪽에 **바깥으로 향하는 채운 삼각형**을 1px 점으로 찍는다. 그래서 반지름·두께·화살촉 모양·틈 자리가 시안과 다르고(시안의 틈은 오른쪽 위, 화살촉은 ㄱ자 선), 배율에 따라 점이 보인다 — 사용자 스크린샷의 이상한 모양.
+  - **고치는 법(권고)**: 시안의 SVG 를 그대로 쓴다 — 엔진에 이미 있는 SVG 래스터(공개 입구는 `mb-dom` `resource::decode_image(url, bytes)` — `decode_svg` 는 비공개, resvg)로 그린다. 세부(마지막 검토 반영):
+    - `decode_image` 는 SVG 자기 크기로 래스터하므로 SVG 에 `width="32" height="32" viewBox="0 0 16 16"` 을 준다(2배). `stroke` 는 지금 테마의 `palette::ink()` 16진.
+    - **`decode_svg` 는 알파를 흰 바탕에 눕힌다**(`resource.rs` 272–285) — 그대로면 다크 테마와 호버 바탕에서 흰 사각형이 된다. 그래서 SVG 맨 앞에 **바탕 `<rect>`**(툴바 바탕 `page()` 또는 호버면 `panel()` 색)를 깔고, 캐시 키는 (잉크 색, 바탕 색). 시안도 쉴 때 버튼 바탕이 없으니 바탕 칠하기는 안전하다.
+    - 16×16 상자에 `DisplayCommand::Image` 로 그린다. `draw_image` 는 `FilterQuality::Nearest` 라 Retina 2배에선 1:1 로 선명하고, 1배에선 가장 가까운 점으로 줄어 조금 거칠다 — 받아들임(메모).
+    - 디코드 결과는 스레드 로컬에 (잉크, 바탕)별로 캐시(AGENTS.md "토큰은 함수" — 키에 색을 넣어 테마 전환을 따름). 새 `DisplayCommand` 를 만들지 않는다. mb-engine 은 mb-dom 에 의존하므로 crate 방향은 그대로.
+    - 대안: 선 그리기 명령(`StrokePath`)을 렌더러에 더하기 — 다른 아이콘(쉐브론·⋮·오버레이의 그린 아이콘)도 시안 SVG 를 그대로 쓸 수 있게 되지만, AGENTS.md 의 "새 `DisplayCommand`" 체크리스트 전부(번역·굽기·배율·바닥 계산·래스터·퍼저)를 건드린다. 이번 요청 범위(새로고침 하나)에 비해 크다 → 6차 후보로 적는다.
+  - 호버 바탕(`hover_wash` — panel 색 r8)은 그대로. 다크 테마는 ink 가 밝은 색이라 같은 경로로 따라온다.
+  - **테스트**: `refresh_icon_matches_board_path`(아이콘 상자 16×16 이 버튼 가운데, 픽셀 표본(16px 아이콘 좌표) — 왼쪽 원호 (3,8)·아래 원호 (8,13)·화살촉 (13,4)·(10.5,5.5) 에 잉크, 원 중심 (8,8) 에 바탕색, 1배·2배 둘 다)·`refresh_icon_follows_theme`(다크에서 밝은 잉크 + 어두운 바탕 — 흰 사각형 없음)·`refresh_icon_background_matches_hover_wash`. 미리보기 PNG(`--preview`)를 다시 찍어 사용자가 시안과 나란히 확인한다.
+
+### 설계 결정 (1단계)
+
+- **활성화 함수는 하나**: 마우스·키보드·`el.click()`·라벨·`popovertarget`·`summary` 가 모두 JS 진입점 `__mb_activate` 를 지난다. 이동·제출은 Rust 큐 하나에서 정책 게이트를 지나고, 출처는 "사람 입력 디스패치 안"일 때만 사람이다.
+- **스크롤은 프레임 입력, 이동은 변환 사슬의 한 마디**: 뷰 캐시는 스크롤을 모른다(페이지 스크롤과 같음). 페인트·히트·클립·reach·관찰이 따로 오프셋을 더하지 않고 `&ScrollState` 하나를 받는다(4차 "클립 규칙을 다른 곳에 따로 만들지 말 것"과 같은 원칙).
+- **포인터는 상태다**: 에이전트 포인터 위치는 `AgentBrowser` 상태다. 재생은 행동에서 다시 만든다(따로 로그하지 않음).
+
+### 테스트 (1단계)
+
+- 1a: `enter_on_focused_link_navigates`·`enter_on_type_button_does_not_submit`·`enter_in_text_field_uses_form_default_button`·`enter_on_checkbox_submits_implicitly`·`mouse_click_on_input_submit_submits`·`disabled_default_button_blocks_implicit_submission`·`form_attribute_control_is_default_button`·`space_toggles_focused_checkbox_without_editing_value`·`typed_text_does_not_edit_checkbox_value`·`keyup_prevent_default_blocks_space_activation`·`keypress_prevent_default_blocks_enter_activation`·`keyboard_activation_does_not_move_focus`·`checkbox_click_handler_sees_new_checked_and_cancel_reverts`·`element_click_runs_sync_part_in_js_and_navigates_after_return`·`element_click_inside_script_does_not_reenter_runtime`·`script_click_navigation_outside_allowlist_is_blocked_in_person_frame`·`radio_click_cancel_restores_previous`·`label_click_fires_second_click_on_control`·`details_hides_content_until_summary_activates`·`details_content_stays_hidden_against_author_display`·`toggle_event_coalesces_and_fires_on_attribute_change`·`link_inside_summary_does_not_toggle`·`press_space_is_supported`(에이전트)·힌트 테스트 갱신.
+- 1b: `pointer_and_mouse_events_fire_in_spec_order`·`mouseleave_does_not_bubble`·`pointerdown_prevent_default_suppresses_mouse_events_not_click`·`mousedown_prevent_default_keeps_focus`·`click_goes_to_common_ancestor_when_mousedown_moves_dom`·`hover_opens_mouseenter_menu`(에이전트)·`agent_pointer_persists_across_press_scroll_and_screenshot`·`hover_is_refused_when_intercepted`·`hover_is_logged_and_replayed`(mb-mcp)·`last_mover_owns_the_pointer`·`click_fires_on_release_frame`·`drag_release_on_other_element_clicks_common_ancestor`·`cross_provenance_release_does_not_click`·`release_outside_page_does_not_click`·`chrome_buttons_still_act_on_press`.
+- 1c: `wheel_scrolls_innermost_container_and_latches`·`wheel_does_not_scroll_overflow_hidden`·`click_scrolls_container_ancestors_into_view`·`click_scrolls_overflow_hidden_carousel_into_view`·`scroll_does_not_rebuild_style_or_layout`·`scroll_top_is_clamped_and_fires_scroll_before_raf`·`hit_test_and_link_follow_container_scroll`·`bounding_client_rect_follows_container_scroll`·`window_scroll_to_moves_page`·`scroll_tool_target_scrolls_its_container`·`agent_container_scroll_does_not_move_pointer`·`scroll_tool_without_target_scrolls_page_not_hovered_box`·`scroll_plan_is_applied_in_one_frame`·`agent_scroll_matches_probe_plan`·`scroll_state_resets_on_new_document`·`scroll_offset_is_clamped_after_relayout`·`non_finite_scroll_top_is_ignored`·퍼저 `check_hits` 에 스크롤 오프셋(별도 난수열).
+- 1d: `aria_hidden_subtree_is_marked_in_observation`·`aria_hidden_false_does_not_unmark`·`labelledby_hidden_text_still_names`.
+- 1e: `ime_preedit_enters_value_with_composition_events`·`ime_commit_and_preedit_in_one_frame_are_both_applied`·`one_keydown_229_per_ime_batch`·`ime_commit_ends_composition`·`ime_consumed_enter_does_not_submit`·`enter_after_commit_submits_once`·`ime_is_disabled_in_password_field`.
+
+### 측정·완료 기준 (1단계)
+
+| 기준 | 판정 |
+|---|---|
+| ⑤ 1–7번 대응 테스트 | 통과 |
+| ②s | `scrollable` 중 클릭 경로로 닿는 비율(목표 창 값) — mdn 사이드바, 새로 닿지 않음 0 |
+| 시간 | 스크롤이 스타일·레이아웃을 다시 돌지 않음(테스트 `scroll_does_not_rebuild_style_or_layout`) |
+| 관찰 diff | 1d 표시와 1b 포인터 유지 몫만 — 사이트마다 판정 |
+| 계약 | `hover` 도구·`scroll` `target`·`press Space` 가 `prompts.rs` 에, e2e 1(mb-mcp) |
+| 사용자 확인 | IME 는 창에서 사용자가 "안녕하세요" 입력 확인(naver 검색창) |
+
+### 위험 (1단계)
+
+- 포인터 유지가 클릭 뒤 관찰을 바꾼다(호버 메뉴가 열린 채). 기존 eval 6 시나리오를 사용자가 다시 돌린다. 나빠지면 "클릭 뒤 포인터를 대상 밖으로"(나)로 되돌리는 것을 사용자와 다시 본다.
+- 요소 스크롤은 클립·페인트·히트를 동시에 바꾼다 — 퍼저 `check_hits` 가 지킨다. 스크롤 상자 안 `position: fixed` 는 4b 와 겹친다(4b 에서 같이 봄).
+- 마우스 이벤트가 새 스크립트 경로를 연다(호버로 광고 SDK 가 깨어남) — `[mb-budget]`·settle 벽시계가 잡는다.
+
+### 노력 (1단계)
+
+L (7일): 1a 1.5 · 1b 1.75 · 1c 2.25 · 1d 0.25 · 1e 1(셸 이벤트 합성·비밀번호 끔·Enter 규칙) · 1f 0.25(GUI 확인은 사용자).
+
+---
+
+## 2단계 — 작은 JS (진단표 몫)
+
+### 목표
+
+① 다섯 곳(daum·kakaocorp·hani·korea-kr·velog)의 첫 막힘과 ④ 새 목록의 API 를 메운다. 4차 2단계처럼 **양파**다 — 하나를 고치면 다음 줄이 나온다.
+
+### 세부 항목
+
+- **2a — 진단표 API**:
+  - `HTMLCanvasElement.prototype.getContext` → `null`(모든 문맥 — D10 의 한계 그대로), `toDataURL` → `"data:,"`(**근사** — 명세는 크기 0 캔버스에만 이 값이고 300×150 캔버스는 PNG 를 준다. 그림이 없으니 빈 값으로 둠, 메모), `width`/`height` 반사(기본 300×150).
+  - `console.debug`/`info`/`trace`/`dir`/`table`/`group*`/`time*`/`count`/`assert` — `log` 로(관찰 콘솔 형식 그대로, `debug` 는 `log` 수준).
+  - `navigator.platform` = `"MacIntel"` 고정(결정성 — UA 문자열과 맞춤, 실제 OS 를 새지 않음), `vendor`·`hardwareConcurrency`(고정 8)·`maxTouchPoints` 0·`cookieEnabled` true·`onLine` true.
+  - `<a>`/`<area>` HTMLHyperlinkElementUtils: `href`(절대 URL — 지금은 속성 원문)와 문자열 변환 `toString()`, `origin`(읽기 전용)·`protocol`·`username`·`password`·`host`·`hostname`·`port`·`pathname`·`search`·`hash`(읽기·쓰기 — 쓰기는 `href` 속성을 고침). `url_api.rs` 의 분해를 재사용. 태그별 프로토타입(`protoFor` — `<dialog>` 방식).
+  - `HTMLElement.dataset`(DOMStringMap — `data-*` 반사, 이름 변환 규칙).
+  - `Node.compareDocumentPosition`·`contains`(없으면).
+  - `performance.mark`/`measure`/`getEntriesByName`/`getEntriesByType`/`clearMarks`(엔진 시계).
+  - 전역 `CSS`: `CSS.supports`(`css::supports::evaluate` — 우리 `@supports` 와 같은 답)·`CSS.escape`.
+  - `Audio` 생성자 → 소리 없는 `HTMLAudioElement`(`play()` 는 거절된 Promise — `NotAllowedError`, 자동 재생 정책 모양).
+- **2b — `함수.arguments` 근사(D10)**: 부트스트랩 때 원래 `Function.prototype.arguments` 접근자를 붙잡고(페이지가 바꾸기 전 — AGENTS.md "부트스트랩 JS 심" 규칙), 새 접근자는 원래 것을 불러 본다: `undefined` 를 돌려주면(= prototype 있는 sloppy 함수 — `quickjs.c` 16557) 빈 배열 같은 동결 객체를, 던지면(strict·화살표·메서드) 그대로 던진다. 실제 인자를 못 준다는 것을 AGENTS.md 에 적는다.
+- **2c — 최소 `ReadableStream`(D10)**: D10 의 표면. `Response.body`·`Response.prototype.body` 는 본문 한 덩어리(`Uint8Array`)를 내고 닫는 스트림. `fetch` 의 `text()`/`json()` 과 공존(본문을 두 번 읽으면 `TypeError` — `bodyUsed`).
+- **겹 규칙**(4차 2단계 "진행 방식"을 잇는다): 사이트마다 **3겹**까지(고친 뒤 새로 드러난 첫 막힘을 한 겹으로 셈). 3겹을 넘으면 진단만 적고 멈춘다. 표 밖 API(진단표·D9 목록에 없는 것)는 **단계 전체에서 6개**까지 — 넘으면 사용자와 다시 본다.
+
+### 설계 결정 (2단계)
+
+- 고정값(`platform`·`hardwareConcurrency`)은 결정성 때문이다 — 실제 기계 값을 페이지에 새지 않는다(지문 방지도 겸함).
+- 근사(2b·`getContext` null·`Audio` 거절)는 "페이지가 견딜 수 있게 비어 있음"을 고른다. 가짜 동작을 지어내지 않는다(4차 ④ 판정 규칙: 빈 스텁으로 숫자만 줄이기 금지 — API 마다 증상 테스트).
+
+### 테스트 (2단계)
+
+API 마다 증상 테스트 하나(`tests/js_api.rs`): `canvas_get_context_is_null_and_fingerprint_code_continues`·`console_debug_logs`·`navigator_platform_is_fixed`·`anchor_url_parts_resolve_against_base`·`anchor_pathname_setter_rewrites_href`·`dataset_reflects_data_attributes`·`compare_document_position_orders_nodes`·`performance_mark_uses_engine_clock`·`css_supports_matches_at_supports`·`audio_play_rejects`·`sloppy_function_arguments_is_empty_array_like`·`readable_stream_reader_reads_enqueued_chunks`·`response_body_streams_whole_body_once`.
+
+### 측정·완료 기준 (2단계)
+
+| 기준 | 판정 |
+|---|---|
+| ① | daum·kakaocorp·hani·korea-kr·velog 의 첫 막힘이 사라짐 — 남으면 겹 기록(사이트마다 3겹까지) |
+| ③·④ | 상승 / 줄어듦(목표는 `r5-final` 판정) |
+| 에이전트 영향 | 새로 닿지 않음 0 — JS 가 새로 그린 요소는 요소 diff 로 판정 |
+| 견고성 | `[mb-budget]` 0, 퍼저 |
+
+### 위험 (2단계)
+
+- 깨어난 코드가 새 막힘을 낸다(양파) — 겹 규칙이 끝을 정한다.
+- `<a>.href` 가 절대 URL 이 되면 `getAttribute('href')` 와 달라진다 — 그것을 비교하던 페이지 코드(라우터)가 다른 길로 간다. Chrome 과 같아지는 변화라 정상, 요소 diff 로 본다.
+
+### 노력 (2단계)
+
+M (3일, 겹 규칙으로 묶음).
+
+---
+
+## 3단계 — 스크립트 불러오기 모델
+
+### 목표
+
+동적으로 넣은 스크립트·스타일시트를 받아 돌리고, `defer`/`async` 순서를 지키고, ES 모듈(D2)을 돌린다. google·enwiki·naver 의 ① 을 겨냥한다.
+
+### 세부 항목
+
+- **3a — 순서**: 문서 로드의 스크립트를 넷으로 — 파서 막는 클래식(지금처럼 문서 순서), `async`(받아지는 대로 — 우리는 모두 미리 받아 두므로 **파싱 끝, `defer` 앞, 문서 순서**로 근사 — 캐시된 async 는 Chrome 에서도 대개 `DOMContentLoaded` 전에 돈다. `DOMContentLoaded` 뒤로 미루면 거기서 리스너를 다는 async 스크립트가 초기화를 못 한다), `defer` + 모듈(파싱 뒤 문서 순서, `DOMContentLoaded` 앞). 인라인 클래식의 `defer`·`async` 는 무시(HTML). `nomodule` 은 모듈을 켜는 3d 에서 건너뛴다(그 전엔 돈다). 순서: `interactive` → async → defer/모듈 → `DOMContentLoaded` → (그 사이 넣은 동적 스크립트·시트가 끝날 때까지 `load` 를 미룸) → `complete` → `load`.
+- **3b — 동적 `<script>`**(리뷰 반영 — 다시 설계):
+  - **훅**: 커스텀 요소 감싸기(정의가 있을 때만 일함)와 **별개로, 늘 켜진 삽입 감싸기**를 둔다. 원래 삽입이 **끝난 뒤**(`dom.borrow_mut()` 가 풀린 뒤) 새로 연결된 하위 트리에서 `<script>` 를 찾는다. `innerHTML`·`insertAdjacentHTML`·`outerHTML` 경로는 준비하지 않는다(HTML — 지금 그대로). 문서 파서가 만든 스크립트는 처음부터 already-started.
+  - **준비하는 때**: (i) 연결될 때, (ii) 연결된·파서가 넣지 않은·`src` 없던 스크립트에 `src` 를 세울 때, (iii) 연결된 빈 스크립트에 자식(글)이 들어올 때(`s.text = …`). 준비는 한 번(already-started).
+  - **인라인 실행**: Rust `execute_script` 를 다시 부르지 않는다 — JS 호출 안이라 런타임 잠금(`RefCell`)을 다시 잡아 패닉한다. 대신 **`Ctx` 를 받는 평가 훅**(`element.rs` 110 의 방식)이 같은 문맥에서 평가한다. `document.currentScript` 는 저장 → 설정 → 복원(지금은 스크립트마다 `None` 으로 지움 — `js/mod.rs` 568–572 — 겹치면 바깥 것을 지운다). 호출 안에서 마이크로태스크를 비우지 않는다(바깥 스크립트가 끝난 뒤 비움). 에러는 `__mb_report_error`(같은 에러 줄), 라벨은 `{문서}#dynamic-{n}`, 소스는 `near` 가 찾도록 `sources` 에 넣는다.
+  - **외부 실행**: 받기(`net::load_script` — 막는 호출)는 훅에서 하고, 실행은 **작업으로 큐**에 넣는다(동적 외부 스크립트는 기본 `async` — 받은 순서; `async=false` 면 삽입 순서 큐). 성공 → `load`, 실패(받기 실패·200 아님) → `error`(둘 다 작업).
+  - 상한(공통 규칙).
+- **3c — 동적 `<link rel=stylesheet>`**:
+  - **시트를 링크마다 저장**: 지금 링크 CSS 는 `@media` 로 감싼 한 문자열로 합쳐진다(`resource.rs` 20–30, `install_document(stylesheet: String)`) — `media` 를 바꿔 다시 평가하려면 링크마다 (원문, `media`, 상태)를 들어야 한다. `JsRuntime::set_page_css`(`getComputedStyle`)도 동적 시트를 받는다.
+  - 연결될 때(또는 `href`·`rel` 이 바뀔 때) 받아서 문서 시트 목록에 넣고 `load`/`error`. `media` 는 반사 속성 — 바뀌면 **다시 받지 않고** 감싸기만 바꿔 다시 스타일. `disabled` 반사. 문서에 원래 있던 `<link>` 도 로드 뒤 `load` 를 쏜다(지금은 안 쏨 — `onload` 속성으로 켜는 모양이 흔함).
+  - `link.sheet` 는 최소 CSSOM: `null`(아직/실패/스타일시트 아님) 또는 `CSSStyleSheet` 모양(`href`·`media`·`disabled`·`ownerNode`, `cssRules` 는 같은 출처면 빈 목록, 다른 출처면 `SecurityError` — 명세). google 은 존재만 본다.
+- **3d — ES 모듈(D2 가)**:
+  - rquickjs `features = ["macro", "loader"]`, `Runtime::set_loader(Resolver, Loader)`(`runtime/base.rs` 133 — 확인). 둘 다 `'static` 이라 문서 상태(라벨 → URL 표·import map·카운터)는 `Rc` 복제로 들고 간다.
+  - **리졸버**: import map → URL 해석. 기준 URL 은 가져오는 쪽 — 모듈이면 그 모듈 URL, **클래식 스크립트 안의 `import()` 면 그 스크립트의 URL**(QuickJS 는 라벨을 넘기는데 우리 라벨은 원래 `src` 값이라 상대일 수 있다 → 라벨 → 절대 URL 표). import map 은 **여러 개를 합친다**(지금 HTML 명세·Chrome 133 — 동적으로 넣은 것 포함, 충돌은 먼저 온 것이 이기고 이미 풀린 지정자는 다시 바꾸지 않음). `http(s)` 만(`data:`·`blob:`·`javascript:` 거절).
+  - **로더**: `net::load_script`(막는 호출, 같은 캐시), 200 만. **MIME 검사**: Chrome 은 JavaScript MIME 이 아닌 모듈을 거절한다 — 캐시 `.meta` 가 응답 헤더를 다 들고 있으므로(`net/cache.rs` 173–176) 같은 검사를 **모듈 로더에서만** 한다(캐시의 HTML 소프트 404 가 문법 에러가 아니라 `error` 이벤트가 되게). `net::load_script` 는 `String` 만 돌려주므로 모듈 로더용으로 헤더도 돌려주는 변형을 만든다(실시간 받기에서도 같은 검사). `load_scripts` 가 미리 받은 진입 모듈에도 헤더가 없으니 미리 받기 결과에 `Content-Type` 을 같이 담는다. `net::load_script` 자체는 일부러 MIME 목록을 안 본다(`net.rs` 168 위 주석 — 클래식 스크립트는 Chrome 도 관대) — 거기를 바꾸지 말 것. CORS 는 D2 대로 검사하지 않는다. `import.meta.url` 은 QuickJS 가 세우지 않으므로 로더가 `module.meta()` 로 세운다.
+  - **미리 받기**: 문서 로드 때 `resource::load_scripts` 가 이미 `type=module` 의 `src` 를 받아 둔다(형식으로 거르지 않음 — 252–273) — 진입 모듈은 받은 것을 쓴다. `<link rel=modulepreload>` 는 **무시한다**(D2 — `load_scripts` 는 `<script src>` 만 모으므로 미리 받기는 새 코드다. 받기는 로더가 `import` 할 때). 그 아래 그래프는 로더가 JS 스레드에서 차례로 받는다(UI 스레드 막힘 — 시간은 `[mb-budget]`·settle 이 봄).
+  - **평가**: 모듈 스크립트(외부·인라인)는 `defer` 순서. 모듈은 늘 strict(클래식의 sloppy 옵션과 다름), `currentScript` 는 `null`. 평가 에러는 `Err` 가 아니라 **거절된 Promise** 로 온다(`Module::eval/evaluate` — `value/module.rs` 308·378) → 작업을 비운 뒤 Promise 상태를 보고 같은 에러 줄로. 동적 `import()` 는 대기 작업으로 돈다(`js_dynamic_import_job` — 그 안에서 막는 받기 가능, 확인). 모듈 맵은 문서마다(같은 URL = 같은 모듈). 최상위 `await` 는 quickjs-ng 가 지원하는 대로.
+  - 모듈 에러는 클래식과 같은 에러 줄(`error_location`) — 라벨은 모듈 URL.
+  - `nomodule` 건너뛰기, `<script type=module>` 의 `async` 속성.
+  - **N5 다시 보기**: 3d 를 켠 라벨(`r5-load-3d`)에서 정의 안 된 커스텀 요소 수를 다시 잰다(4차 `defined_probe`). 모듈이 정의를 채우면 `:defined` 를 명세로 되돌리는 것을 **사용자가 정한다**(`r5-load-3d` 측정 뒤 — 결정 지점).
+- **3e — 보충(D1)**: 3d 뒤 라벨의 `misses.tsv` → `refetch-list`(N6 필터) → `record --refetch` → 같은 엔진으로 다시 재서 "보충 효과"를 따로 적는다(4차 2단계 끝과 같은 방식). 옛 엔진도 같은 캐시로 다시 재서(`r5-base-sup`) ③·④ 의 기준으로 쓴다.
+
+### 설계 결정 (3단계)
+
+- **"연결될 때 준비"는 한 곳**: 스크립트·링크의 준비는 늘 켜진 삽입 감싸기 하나가 부른다. DOM 을 바꾸는 새 JS 메서드는 커스텀 요소 감싸기 목록(4차 2c)과 **이 목록 둘 다**에 넣는다 — AGENTS.md 에 적는다. Rust 쪽 파서 삽입(`innerHTML`)은 준비하지 않는다.
+- **JS 안에서 스크립트를 돌릴 땐 `Ctx` 로**: 삽입 훅은 JS 호출 안이다 — 런타임 잠금을 다시 잡는 Rust 진입점(`execute_script`·`context.with`)을 부르지 말 것. 이 규칙도 AGENTS.md 에.
+- **받기는 막는 호출**: 동적 스크립트·모듈을 JS 스레드에서 막고 받는다(fetch/XHR 과 같음). 비동기 받기는 결정성과 settle 모델을 바꾸므로 하지 않는다. 대신 실행은 다음 작업으로 미뤄 순서를 HTML 과 맞춘다.
+- **모듈 그래프 상한**: 공통 규칙(모듈 1,000·깊이 64).
+
+### 테스트 (3단계)
+
+- 3a: `defer_runs_after_parse_before_domcontentloaded`·`async_runs_after_blocking_scripts`·`ready_state_sequence_matches_html`.
+- 3b: `appended_external_script_runs_and_fires_load`·`appended_inline_script_runs_immediately`·`insert_before_script_runs`(GA 모양)·`setting_src_on_connected_script_runs_it`·`setting_text_on_empty_connected_script_runs_it`·`script_reinserted_does_not_run_twice`·`innerhtml_script_does_not_run`·`failed_script_fires_error`·`nested_dynamic_script_restores_current_script`·`dynamic_inline_error_reports_dynamic_label`·`dynamic_script_chain_is_capped`·`async_false_scripts_run_in_insertion_order`.
+- 3c: `appended_stylesheet_applies_and_fires_load`·`link_media_print_to_all_applies_sheet_without_refetch`(google 모양)·`link_sheet_is_null_until_loaded`·`cross_origin_css_rules_throws`·`initial_link_fires_load`·`computed_style_sees_dynamic_sheet`.
+- 3d: `module_static_import_runs_in_defer_order`·`dynamic_import_resolves`·`dynamic_import_in_external_classic_script_resolves_against_its_url`·`import_meta_url_is_module_url`·`import_maps_merge_first_wins`·`nomodule_is_skipped_when_modules_run`·`module_is_strict_and_current_script_null`·`module_evaluation_error_reports_module_url`·`non_js_mime_module_fires_error`·`module_graph_is_capped`·`data_url_module_is_refused`.
+- 퍼저: 스크립트는 퍼저 밖(레이아웃 퍼저) — 대신 `mb-runtime` 에 동적 삽입 고리 시험.
+
+### 측정·완료 기준 (3단계)
+
+| 기준 | 판정 |
+|---|---|
+| ① | google·enwiki·naver 첫 막힘 해소(남으면 겹 기록) |
+| ③ | `js_dynamic_*`·`js_module_*` 가 0/n 에서 오름 |
+| ⑤ 8–10번 | 통과 |
+| `nomodule` 사이트(hani·velog·d2·bbc) | 폴백이 빠진 요소 diff 를 사이트마다 판정 |
+| N5 | `r5-load-3d` 측정 뒤 사용자 결정 |
+| 보충 | 미스 목록·`supp_skipped`·보충 효과를 진행 표에 |
+
+### 위험 (3단계)
+
+- **가장 큰 불확실성**: 모듈 앱(naver·mdn·github·apple·bbc)이 깨어나면 2단계 API 밖의 표면을 부른다 — 표 밖 API 상한(6)과 겹 규칙이 끝을 정한다.
+- 깨어난 앱이 DOM 을 크게 바꿔 요소 키가 흔들린다 — 4차 2단계처럼 (역할, 이름) 다중집합 비교를 사람이 본다.
+- 동적 스크립트가 광고·분석 SDK 를 더 많이 돌린다 — 정책 게이트(이동)·`[mb-budget]`·settle 벽시계가 지킨다. 새 무한 사슬은 원인을 고친다(상한으로 덮지 않음 — 4차 원칙). 비콘 요청은 오프라인 재생이라 나가지 않는다.
+- `nomodule` 폴백이 사라지면서 지금 보이던 요소가 사라질 수 있다(모듈 쪽이 다른 길로 그리면) — 사이트마다 판정.
+
+### 노력 (3단계)
+
+L (6.5일): 3a 0.5 · 3b 1.75 · 3c 1.25 · 3d 2.5 · 3e 0.5.
+
+---
+
+## 4단계 — 레이아웃·그리기
+
+### 목표
+
+에이전트에게 보이는 기하의 남은 갭: 생성 콘텐츠만 있는 링크(4차 받아들인 손실 enwiki 83·d2 1), 고정·sticky, 4차 S6 의 셋, 포커스 링.
+
+### 세부 항목
+
+- **4a — 생성 콘텐츠 상자**:
+  - 의사 요소 캐스케이드를 **전체 속성**으로 넓힌다(4차 5c-1 은 `content`·`display`·`visibility` 만): 호스트에서 상속, 같은 계산값 단계(`var()`·em/rem·`currentcolor`). 규칙 색인의 `generated` 버킷은 이제 모든 의사 요소 규칙을 넣는다(5c-1 은 `content`·`display` 선언 규칙만).
+  - `box_tree::prepare` 가 호스트의 첫·끝 자식으로 합성 노드를 넣는다(인라인 래퍼 + 글자 잎). `NodeId` 는 호스트 것(히트·링크·에이전트 색인이 호스트로 간다)이되, **`StyledNode` 에 `pseudo: Option<Before | After>` 를 두고 `NodeId` 로 키를 삼는 표에 넣는다** — 인라인 크기 메모(`layout/inline.rs` 525 `(NodeId, …)`)와 클립 표(`clip.rs` 142)가 호스트 것과 섞이지 않게. `NodeId` 로 키를 삼는 다른 표도 grep 해서 같이 본다. `needs_copy` 에 조건 추가 — 생성 콘텐츠는 거의 모든 페이지에 있어 **레이아웃마다 스타일 트리 사본**이 생긴다(시간 기준은 `style_layout_ms` 로).
+  - 이름: 관찰 이름은 지금처럼 `StyledNode::generated` 에서(상자 글과 이중으로 세지 않게 `DomIndex` 가 합성 잎을 건너뜀).
+  - 그리기: 글자는 그대로 그린다. **PUA 아이콘 글리프**는 폰트에 없으면 빈 칸(사각형 두부 대신 — 폰트 폴백이 없을 때 그리지 않음).
+  - `content: url()` 은 이미지 상자(기존 `<img>` 경로), 카운터는 여전히 빈 글(6차).
+  - **상자 확인 항목**: enwiki 되돌아가기 83·d2 "맨 위로" 가 관찰에 나오고 닿는지.
+- **4b — `fixed`/`sticky`(D6)**: 1c 의 `ScrollState` 를 그대로 쓴다 — **뷰 캐시 키에 스크롤을 넣지 않는다**(넣으면 머리띠가 있는 거의 모든 사이트에서 스크롤마다 스타일·레이아웃을 다시 돈다).
+  - 페인트는 `fixed` 하위 트리를 **페인트 순서 안 제자리에** 표시 그룹(고정 그룹 명령)으로 낸다 — 따로 맨 위 층으로 빼면 z-index 순서가 깨진다. 프레임 때 `render::translate` 가 페이지 이동을 그 그룹에만 되돌린다. 히트·클립·reach·`press_point`·`scroll_target`(문서 좌표를 가정함)·관찰의 뷰포트 범위(`observation.rs` 280 — 안 고치면 스크롤 뒤 고정 머리띠가 관찰에서 빠진다)도 같은 `ScrollState` 규칙.
+  - **레이아웃·클립도 바꾼다**(재검토 반영): 지금 레이아웃은 `fixed` 를 늘 초기 포함 블록에 놓고(`layout/absolute.rs` 43), 클립 표는 `fixed` 에 absolute 처럼 positioned 조상의 클립을 준다(`clip.rs` 154). 4b 는 (i) `transform`·`filter`·`contain`(layout/paint) 조상이 있으면 그 조상을 포함 블록으로(레이아웃), 없으면 뷰포트, (ii) 뷰포트에 붙는 `fixed` 는 조상의 `overflow` 클립을 **빠져나간다**(클립 표 — 포함 블록 조상의 클립만 받음). AGENTS.md "포함 블록 규칙은 레이아웃과 같아야 한다" 대로 `clip.rs` `visit` 와 레이아웃을 같이 바꾼다. 그런 조상 아래의 `fixed` 는 고정 그룹을 만들지 않는다.
+  - `sticky`: 레이아웃은 정적 자리, 프레임 때 가장 가까운 스크롤 상자(hidden 포함) 또는 뷰포트 기준으로 삽입값 경계까지 옮기되 **포함 블록 안으로 자른다**. 히트·클립·reach 같은 규칙. `box_is_positioned`(`layout/mod.rs` 224–229)·`clip.rs` 154·`display_list.rs` 566 의 positioned 집합에 `sticky` 를 넣는다(쌓임 맥락·포함 블록). `@supports (position: sticky)` 참(`UNRENDERED` 에서 뺌).
+- **4c — 4차 S6 의 셋**: `-webkit-line-clamp`(+ `display:-webkit-box`·`-webkit-box-orient: vertical` — 줄 수만큼 높이, 넘친 줄 숨김, 말줄임표; `-webkit-box` 를 `UNRENDERED` 에서 뺌 — `css/supports.rs` 39), absolute 의 `top`+`bottom`(+ `height:auto`)으로 높이 정하기(2패스), 세로 flex `flex-wrap`(줄 나누기 — 5a′ 행 경로의 세로판).
+- **4d — `outline` 그리기**: `outline-style`·`-width`·`-color`·`outline-offset` → 테두리 상자 밖 고리(`RoundedBorder` 와 같은 명령 재사용 — 새 `DisplayCommand` 를 안 만듦). `outline-style: auto` = 2px 파란 고리 근사. `dashed`·`dotted`·`double` 등은 실선으로 근사(`RoundedBorder` 는 실선만). 포커스 링 UA 규칙(`:focus-visible { outline: auto }`). 그림만 바뀌고 레이아웃·히트 무관.
+
+### 설계 결정 (4단계)
+
+- 합성 노드는 레이아웃 사본에만(4차 3a·3b 의 `prepare` 규칙 — 레이아웃 코드는 `node.children` 만 돈다). `NodeId` 키 표는 `pseudo` 를 같이 키로.
+- 고정·sticky 는 **제자리의 표시 그룹 + 프레임 때 이동** — 별도 층이 아니다. 새 그룹 명령은 AGENTS.md 의 "새 `DisplayCommand`" 체크리스트(`render::translate`·`bake_axis_aligned`·`scale_display_list`·`view::command_bottom`·래스터·퍼저 `check_commands`·`_ =>` 로 훑는 곳 grep)를 따른다.
+
+### 테스트 (4단계)
+
+- 4a: `before_text_gets_a_box_and_makes_link_reachable`·`pseudo_inherits_host_font_and_color`·`pua_glyph_without_font_paints_nothing`·`content_url_is_an_image_box`·`generated_text_not_double_counted_in_name`.
+- 4a(추가): `pseudo_box_does_not_share_host_inline_memo_or_clip`.
+- 4b: `fixed_header_stays_on_screen_after_scroll`·`fixed_cover_intercepts_click_after_scroll`·`fixed_header_stays_in_viewport_observation_after_scroll`·`fixed_under_transform_scrolls_with_ancestor`·`fixed_escapes_ancestor_overflow_clip`·`fixed_keeps_z_order_with_siblings`·`sticky_sticks_within_scroll_container`·`sticky_is_clamped_to_containing_block`·`page_scroll_with_fixed_does_not_rebuild_layout`.
+- 4c: `line_clamp_limits_height_and_hides_overflow_lines`·`absolute_top_bottom_sets_height`·`column_flex_wraps`.
+- 4d: `outline_paints_outside_border_box`·`focus_visible_draws_ring`.
+- 퍼저: 의사 요소 상자(별도 난수열)·`fixed`/`sticky` + 스크롤.
+
+### 측정·완료 기준 (4단계)
+
+| 기준 | 판정 |
+|---|---|
+| ⑤ 11·12번 | 통과 |
+| 상자 확인 | enwiki 83·d2 1 이 관찰·도달 |
+| ②′ | intercepted 가 늘면 요소마다 browser-too/ours 판정(D6) |
+| 요소 diff | 문서 높이·가장 넓은 상자 변화를 사이트별 메모(4a 의 장식 `content:""` 상자가 배치를 옮김) |
+| 견고성 | 퍼저 3만, 시간 — 4a 는 의사 요소 캐스케이드가 커지고 레이아웃마다 트리 사본이 생김: enwiki·github·yna `style_layout_ms` ×1.15 안(넘으면 사용자 확인) |
+
+### 위험 (4단계)
+
+- 4a 가 실사이트 배치를 꽤 바꾼다(장식 상자·아이콘 글꼴). 3차 5m 처럼 사이트별 원인을 적는다.
+- 4a 의 스타일 시간: 모든 의사 요소 규칙이 후보가 된다 — 5c-1 의 조상 Bloom 필터를 그대로 쓰고, 넘으면 요소 캐스케이드에도 필터(6차 후보를 당겨 옴 — 끼워 넣기).
+- 4b 는 프레임마다 고정·sticky 그룹을 옮긴다 — 레이아웃은 다시 안 돌지만 래스터는 스크롤마다(지금 페이지 스크롤과 같음).
+
+### 노력 (4단계)
+
+L (6일): 4a 2.5 · 4b 2.5(레이아웃 포함 블록·클립 탈출 규칙까지) · 4c 0.75 · 4d 0.25.
+
+---
+
+## 5차 전체 노력·위험 요약
+
+- 합계 **약 25.5일 상당**: 0(3) + 1(7) + 2(3) + 3(6.5) + 4(6). 끝은 개수 규칙(2단계 3겹·표 밖 6개, 단계당 끼워 넣기 2개)이 정한다.
+- 가장 큰 불확실성은 **3단계 모듈 앱이 깨어난 뒤의 양파**다.
+- 계약 변경(1단계)은 eval 재실행이 필요하다(사용자 터미널).
+- 측정 쪽 새 위험: ②′ 의 `scrollable` 정의(0단계 P2)가 1c 의 엔진 판정과 어긋나는 것 — 같은 함수를 쓰게 한다. 정의 변경 몫(②′)과 엔진 몫(②s)을 섞어 읽지 않는다.
+- 설계 쪽 가장 큰 함정 둘(리뷰): JS 호출 안에서 Rust 스크립트 진입점을 다시 부르기(3b — 패닉), 스크롤을 뷰 캐시 키에 넣기(1c·4b — 스크롤마다 레이아웃).
+
+---
+
+## 진행 표
+
+| 단계 | 상태 | 커밋 | 테스트 수 | 코퍼스 fail/panic/timeout | ① | ② 옛 정의(ours) | ②′ 새 정의 비율(절대 수) · hidden/clipped/scrollable/offscreen_x/intercepted | ②s 스크롤 도달 | ③ classic 비율 · module/dynamic 완주 수 | ④ 첫·어느 줄(새 목록) | ⑤ | 메모 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 4차 끝(`r4-final`) | ✅ | `b6bfba6` · 문서 `8efaca8` | 1365 | 0/0/0 · `[mb-budget]` 0 | 8/20 | 0.0734 (257) · 0/183/1/73 | — | — | 244/272 · — | 1 · 1(옛 목록) | — | 출발점 |
+| 0 측정 정비 | 대기 | | | | | | | | | | | |
+| 1 행동 계약 | 대기 | | | | | | | | | | | |
+| 2 작은 JS | 대기 | | | | | | | | | | | |
+| 3 불러오기 | 대기 | | | | | | | | | | | |
+| 4 레이아웃·그리기 | 대기 | | | | | | | | | | | |
+
+---
+
+## 부록 D — 라벨
+
+- `r5-p0` — probe 만 바뀐 옛 엔진(`r4-final` 과 옛 열이 같아야 함).
+- `r5-base` — 0단계 끝, 0단계 probe 커밋으로 `8efaca8` 엔진. ①②s⑤ 의 기준, ②′ 목표 창을 여는 라벨.
+- `r5-act-*` — 1단계 하위 부분(1a…1e).
+- `r5-js-*` — 2단계 겹.
+- `r5-load-*` — 3단계 하위 부분, `r5-load-sup` = 보충 뒤 같은 엔진, `r5-base-sup` = 보충 뒤 옛 엔진(③④·②′ 구성 요소의 기준).
+- `r5-lay-*` — 4단계 하위 부분("전" = `r5-load-sup`).
+- `r5-final` — 판정.
+
+명령은 4차 [부록 D](compat-round4.md#부록-d--측정-재현과-명령)와 같다(`MB_NET_CACHE=$PWD/compat-cache/net scripts/compat-corpus.sh run <라벨>` — 항상 오프라인, release).
