@@ -689,6 +689,19 @@ mod tests {
     }
 
     #[test]
+    fn error_near_survives_non_ascii_text_before_the_call() {
+        // quickjs-ng reports columns as UTF-8 byte offsets; with Hangul
+        // before the failing call the excerpt used to land on a later
+        // token (daum: `this.ws.removeEventListener` for `getContext`).
+        let browser = browser_with_html(
+            "<div><script>var t = \"가나다라마바사아자차카타파하\"; var c = {}; c.getContext('2d'); this.ws.removeEventListener('x')</script></div>",
+        );
+        let errors = console_errors(&browser);
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert!(errors[0].contains("near \"c.getContext\""), "{}", errors[0]);
+    }
+
+    #[test]
     fn script_survey_stats_count_classic_scripts_run_and_completed() {
         // Probe-only, process-wide (compat round 4 P4): other tests run
         // scripts in parallel, so only lower bounds hold.

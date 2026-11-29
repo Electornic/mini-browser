@@ -104,10 +104,15 @@ pub fn is_inline_label(fragment: &str) -> bool {
 ///   1. right after `(` (skipping spaces back) → the expression before it;
 ///   2. a member/identifier run starting here that is followed by `(`;
 ///   3. the member/identifier run around the position.
+///
+/// `col` is quickjs-ng's: 1-based **UTF-8 byte** offset within the line,
+/// not a character or UTF-16 index (measured: `var s = "가😀"; document.nope()`
+/// reports col 28 — char 23, UTF-16 24). Reading it as a char index drifts
+/// right by 2 per Hangul syllable before the error, onto the wrong token.
 pub fn near(source: &str, line: u32, col: u32) -> Option<String> {
     let text = source.lines().nth(line.checked_sub(1)? as usize)?;
     let chars: Vec<char> = text.chars().collect();
-    let at = (col.checked_sub(1)? as usize).min(chars.len());
+    let at = char_index_at_byte(text, col.checked_sub(1)? as usize);
 
     let mut back = at;
     while back > 0 && chars[back - 1].is_whitespace() {
@@ -137,6 +142,16 @@ pub fn near(source: &str, line: u32, col: u32) -> Option<String> {
     }
     let skip = expression.chars().count().saturating_sub(MAX_NEAR_CHARS);
     Some(expression.chars().skip(skip).collect())
+}
+
+// The index of the character holding byte `byte` of `text` (a byte inside
+// a multibyte character maps to that character; past the end → the end).
+fn char_index_at_byte(text: &str, byte: usize) -> usize {
+    if byte >= text.len() {
+        return text.chars().count();
+    }
+    // `byte < len`, so the first character (index 0) always qualifies.
+    text.char_indices().take_while(|&(i, _)| i <= byte).count() - 1
 }
 
 // From `at`, skip spaces and a member/identifier run; if a `(` follows
@@ -329,6 +344,24 @@ mod tests {
         assert_eq!(near("var x;\n  x.y.z();", 2, 6).as_deref(), Some("x.y.z"));
     }
 
+    // quickjs-ng columns are UTF-8 byte offsets: Hangul before the error
+    // must not shift `near` onto a later token (compat round 4 step 2 —
+    // daum showed `this.ws.removeEventListener` for a `getContext` call).
+    #[test]
+    fn near_reads_the_column_as_a_byte_offset() {
+        let source = "var t = \"가나다라마바사아자차카타파하\"; c.getContext('2d'); this.ws.removeEventListener('x')";
+        let dot = source.find(".getContext").unwrap() as u32 + 1;
+        assert_eq!(near(source, 1, dot).as_deref(), Some("c.getContext"));
+        // Same on a later line, and with a 4-byte character (2 UTF-16 units).
+        let source = "var a;\nvar s = \"가😀\"; document.nope()";
+        let dot = source.lines().nth(1).unwrap().find(".nope").unwrap() as u32 + 1;
+        assert_eq!(near(source, 2, dot).as_deref(), Some("document.nope"));
+        assert_eq!(char_index_at_byte("가😀x", 3), 1);
+        assert_eq!(char_index_at_byte("가😀x", 5), 1);
+        assert_eq!(char_index_at_byte("가😀x", 7), 2);
+        assert_eq!(char_index_at_byte("가😀x", 8), 3);
+    }
+
     #[test]
     fn near_skips_paren_before_call() {
         // A column just past `(` (and spaces) — the shape the quickjs-ng
@@ -342,8 +375,12 @@ mod tests {
         assert_eq!(near("f()", 0, 1), None);
         assert_eq!(near("f()", 9, 1), None);
         assert_eq!(near("(1)(2)", 1, 4), None);
-        // Multibyte text around the position never splits a character.
+        // Multibyte text around the position never splits a character
+        // (byte col 3 = byte 2, the last byte of `한`).
         assert_eq!(near("한글.없음()", 1, 3).as_deref(), Some("한글.없음"));
+        assert_eq!(near("", 1, 1), None);
+        // A column past the end clamps to it.
+        assert_eq!(near("한", 1, 99).as_deref(), Some("한"));
         // Long minified chains keep their tail.
         let long = format!("{}.f()", "a.".repeat(100).trim_end_matches('.'));
         let got = near(&long, 1, 200).unwrap();
