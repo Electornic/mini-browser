@@ -28,7 +28,8 @@
 // Kept out (noted in the step-2 memo): customized built-ins (`extends` is
 // recorded but nothing upgrades through `is`); `adoptedCallback`; moving an
 // already-connected custom element fires nothing (the DOM fires
-// disconnected + connected); `:defined` (decision N5, step 4).
+// disconnected + connected). `:defined` does not read this registry: it is
+// always true in round 4 (decision N5 나, step 4d — `dom_select.rs`).
 
 use std::cell::RefCell;
 use std::rc::Rc;

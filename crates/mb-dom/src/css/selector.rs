@@ -126,6 +126,9 @@ pub enum NonTSPseudoClass {
     /// `showModal()` dialog is a known gap; the window never deactivates
     /// for the cascade).
     NeverMatches(&'static str),
+    /// `:defined` — always true in round 4 (decision N5 나, 4d); see the
+    /// match site in `dom_select.rs`.
+    Defined,
 }
 
 impl ToCss for NonTSPseudoClass {
@@ -165,6 +168,7 @@ impl ToCss for NonTSPseudoClass {
             NonTSPseudoClass::Indeterminate => ":indeterminate",
             NonTSPseudoClass::Invalid => ":invalid",
             NonTSPseudoClass::NeverMatches(name) => name,
+            NonTSPseudoClass::Defined => ":defined",
         })
     }
 }
@@ -471,6 +475,7 @@ impl<'i> selectors::parser::Parser<'i> for SelectorParserImpl {
             "autofill" => Ok(NonTSPseudoClass::NeverMatches(":autofill")),
             "modal" => Ok(NonTSPseudoClass::NeverMatches(":modal")),
             "window-inactive" => Ok(NonTSPseudoClass::NeverMatches(":window-inactive")),
+            "defined" => Ok(NonTSPseudoClass::Defined),
             _ => Err(CssParseError::custom(
                 selectors::parser::SelectorParseErrorKind::UnsupportedPseudoClassOrElement,
             )),

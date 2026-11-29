@@ -168,6 +168,7 @@ fn route(
         ("GET", "/opening") => ("200 OK", String::new(), OPENING_PAGE.into()),
         ("GET", "/target") => ("200 OK", String::new(), TARGET_PAGE.into()),
         ("GET", "/fields") => ("200 OK", String::new(), FIELDS_PAGE.into()),
+        ("GET", "/defined") => ("200 OK", String::new(), DEFINED_PAGE.into()),
         // `:lang()` fallbacks (4c): the meta pragma beats the header; a
         // header with two languages is no language.
         ("GET", "/lang-meta") => (
@@ -241,6 +242,23 @@ const DETACHED_PAGE: &str = r#"<html><head><title>Detached</title></head><body>
   document.getElementById('restore').addEventListener('click', function () {
     document.body.insertBefore(kept, document.getElementById('out'));
   });
+</script>
+</body></html>"#;
+
+/// 4d: a menu a module script defines (modules don't run — D3), hidden
+/// until defined the way design systems do it.
+const DEFINED_PAGE: &str = r#"<html><head><title>Defined</title><style>
+x-menu:not(:defined) { visibility: hidden }
+.badge { display: none }
+x-menu:defined .badge, p:defined.plain { display: block }
+</style></head><body>
+<x-menu><a href="/welcome">Menu link</a><p class="badge"><a href="/welcome">Defined badge</a></p></x-menu>
+<p class="badge plain"><a href="/welcome">Plain badge</a></p>
+<p id="out">-</p>
+<script type="module">customElements.define('x-menu', class extends HTMLElement {});</script>
+<script>
+  document.getElementById('out').textContent =
+    'defined ' + !!document.querySelector('x-menu:defined') + ' ' + !!customElements.get('x-menu');
 </script>
 </body></html>"#;
 
@@ -1097,6 +1115,26 @@ fn lang_falls_back_to_content_language_meta() {
     assert!(shown(&many).is_empty(), "two languages: unknown");
     let back = b.back().unwrap();
     assert_eq!(shown(&back), ["English link"], "history keeps the header");
+}
+
+#[test]
+fn defined_is_always_true_in_round_4() {
+    // 4d, decision N5 나: `:defined` matches every element — also a custom
+    // element only a module script defines (D3: modules don't run, so it
+    // is never defined here). The spec (and Chrome before the module runs)
+    // would hide this menu; Chrome after the module runs shows it, and so
+    // do we. Switch to the spec when modules land.
+    let server = Server::start();
+    let mut b = browser(ApproveMode::Deny);
+    let page = b.navigate(&server.url("/defined")).unwrap();
+    find(&page, Role::Link, "Menu link");
+    find(&page, Role::Link, "Defined badge");
+    find(&page, Role::Link, "Plain badge");
+    assert!(
+        page.text.iter().any(|t| t.contains("defined true false")),
+        "never defined, still :defined: {:?}",
+        page.text
+    );
 }
 
 #[test]
