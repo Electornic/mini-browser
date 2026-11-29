@@ -698,7 +698,7 @@ fn background_image_command(layout_box: &LayoutBox, ctx: &PaintContext) -> Optio
     // position offsets the tile. Without it the legacy shapes stay (stretch
     // to the box, or a native-size sprite slice) — unchanged rendering for
     // pages that never set a size.
-    let tile = match node.value("background-size") {
+    let mut tile = match node.value("background-size") {
         Some(Value::BackgroundSize(size)) => background_tile_size(
             *size,
             rect.width,
@@ -714,6 +714,24 @@ fn background_image_command(layout_box: &LayoutBox, ctx: &PaintContext) -> Optio
         }),
         _ => None,
     };
+    // With a tile the painted size is known, so a percentage (or a calc
+    // with one — `right 20px` = `calc(100% - 20px)`) resolves against the
+    // free space, box − tile (CSS Backgrounds 3 §3.6; compat round 4 5c-4).
+    // The tile-less legacy shapes keep px only: a percentage there would
+    // shift a sprite slice or a stretched image.
+    let mut source = (source_x, source_y);
+    if let Some(tile) = tile.as_mut() {
+        let offset = |name: &str, free: f32| match crate::layout::length_like(node, name) {
+            Some(length) => length.resolve(free),
+            None => 0.0,
+        };
+        let x = offset("background-position-x", rect.width - tile.width);
+        let y = offset("background-position-y", rect.height - tile.height);
+        tile.x = rect.x + x;
+        tile.y = rect.y + y;
+        source = (-x, -y);
+    }
+    let (source_x, source_y) = source;
     Some(DisplayCommand::Image(ImageCommand {
         x: rect.x,
         y: rect.y,

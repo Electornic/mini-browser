@@ -15,6 +15,7 @@ mod layout_values;
 mod logical;
 pub mod media;
 mod parse;
+mod position;
 pub mod properties;
 mod report;
 pub mod rule_index;
@@ -1026,6 +1027,28 @@ fn parse_declaration_value<'i>(
         "content" => return single(parse_content(input)?),
         "outline" => return parse_outline_shorthand(input),
         "background-image" => return single(parse_background_image_list(input)?),
+        // Step 5c-4: parsed, nothing reads them yet.
+        "object-position" => {
+            return single(position::parse_position_property(
+                input,
+                position::Form::Position,
+                false,
+            )?);
+        }
+        "transform-origin" => {
+            return single(position::parse_position_property(
+                input,
+                position::Form::Origin,
+                true,
+            )?);
+        }
+        "perspective-origin" => {
+            return single(position::parse_position_property(
+                input,
+                position::Form::Origin,
+                false,
+            )?);
+        }
         "grid-area" => return parse_grid_area(input),
         _ if is_parse_only(name) => return single(parse_raw(input)?),
         _ => {}
@@ -3008,10 +3031,10 @@ mod tests {
     }
 
     #[test]
-    fn background_position_omitted_y_falls_back_to_zero() {
-        // Single-value form (only x) — HN actually uses `0 -10px` so the
-        // 2-value path is the hot one, but stray inputs like
-        // `background-position: 50%` shouldn't error out the cascade.
+    fn background_position_omitted_y_is_center() {
+        // Single-value form (only x): the other axis is `center` (5c-4 —
+        // it used to fall back to 0; the tile-less painter still reads px
+        // only, so an untiled sprite paints as before).
         let stylesheet = parse(".vote { background-position: 5px; }").unwrap();
         let decls = &stylesheet.rules[0].declarations;
         let x = decls
@@ -3023,7 +3046,7 @@ mod tests {
             .find(|d| d.name == "background-position-y")
             .expect("y longhand");
         assert_eq!(x.value, Value::Length(5.0, Unit::Px));
-        assert_eq!(y.value, Value::Length(0.0, Unit::Px));
+        assert_eq!(y.value, Value::Length(50.0, Unit::Percent));
     }
 
     #[test]
@@ -4243,5 +4266,72 @@ mod tests {
             decls("background: currentColor")["background-color"],
             kw("currentcolor")
         );
+    }
+
+    // ---- compat round 4 step 5c-4: position values ----
+
+    #[test]
+    fn positions_take_keywords_in_either_order_and_edge_offsets() {
+        let pct = |v: f32| Value::Length(v, Unit::Percent);
+        let axes = |v: &str| {
+            let d = decls(&format!("background-position: {v}"));
+            (
+                d.get("background-position-x").cloned(),
+                d.get("background-position-y").cloned(),
+            )
+        };
+        let some = |x: Value, y: Value| (Some(x), Some(y));
+        assert_eq!(axes("top"), some(pct(50.0), pct(0.0)));
+        assert_eq!(axes("right"), some(pct(100.0), pct(50.0)));
+        assert_eq!(axes("10px"), some(px(10.0), pct(50.0)));
+        assert_eq!(axes("top left"), some(pct(0.0), pct(0.0)));
+        assert_eq!(axes("center bottom"), some(pct(50.0), pct(100.0)));
+        assert_eq!(axes("-10px -20px"), some(px(-10.0), px(-20.0)));
+        // Edge offsets: `right 8px` = calc(100% - 8px); `top 50%` = 50%.
+        let (x, y) = axes("top 50% right 20px");
+        assert_eq!(y, Some(pct(50.0)));
+        assert!(matches!(x, Some(Value::Calc(_))), "{x:?}");
+        let (x, y) = axes("right 8px center");
+        assert!(matches!(x, Some(Value::Calc(_))));
+        assert_eq!(y, Some(pct(50.0)));
+        assert_eq!(axes("left 10px top 25%"), some(px(10.0), pct(25.0)));
+        // A list keeps the first layer.
+        assert_eq!(axes("left top, right bottom"), some(pct(0.0), pct(0.0)));
+        for bad in [
+            "top 10px",
+            "left right",
+            "10px left",
+            "center 10px top",
+            "top 1px bottom 2px",
+            "a b",
+        ] {
+            assert_eq!(axes(bad), (None, None), "{bad}");
+        }
+        // In the shorthand too.
+        let d = decls("background: url(a.png) no-repeat right 8px center / 4px");
+        assert!(matches!(d["background-position-x"], Value::Calc(_)));
+        // Parsed only (5c-4): validated, kept as text.
+        assert_eq!(
+            decls("object-position: center top")["object-position"],
+            kw("center top")
+        );
+        assert_eq!(
+            decls("transform-origin: top left")["transform-origin"],
+            kw("top left")
+        );
+        assert_eq!(
+            decls("transform-origin: 0 0 10px")["transform-origin"],
+            kw("0 0 10px")
+        );
+        assert_eq!(
+            decls("perspective-origin: 49% 50%")["perspective-origin"],
+            kw("49% 50%")
+        );
+        assert!(
+            decls("object-position: right 10px top").is_empty(),
+            "3 values: background only"
+        );
+        assert!(decls("transform-origin: left 10px top 5px").is_empty());
+        assert!(decls("transform-origin: 1px 2px 3%").is_empty());
     }
 }

@@ -322,6 +322,15 @@ fn parse_background_layer<'i>(input: &mut CssParser<'i>) -> Result<BackgroundLay
             size = Some(parse_background_size_layer(input)?);
             continue;
         }
+        if position.is_empty()
+            && size.is_none()
+            && let Ok((x, y)) = input.try_parse(|i| {
+                super::position::parse_position(i, super::position::Form::Background)
+            })
+        {
+            position = vec![x, y];
+            continue;
+        }
         let start = input.position().byte_index();
         let value = parse_color_value(input)?;
         match value {
@@ -331,20 +340,6 @@ fn parse_background_layer<'i>(input: &mut CssParser<'i>) -> Result<BackgroundLay
             Value::ImageUrl(_) | Value::Gradient(_) if image.is_none() => image = Some(value),
             Value::Keyword(ref k) if k.eq_ignore_ascii_case("none") && image.is_none() => {
                 image = Some(Value::Keyword("none".into()))
-            }
-            Value::Length(_, _) | Value::Number(_) if position.len() < 2 && size.is_none() => {
-                position.push(match value {
-                    Value::Number(0.0) => Value::Length(0.0, Unit::Px),
-                    Value::Number(_) => {
-                        return Err(ParseError::new(start, "background: unitless position"));
-                    }
-                    other => other,
-                });
-            }
-            Value::Keyword(ref k)
-                if is_position_keyword(k) && position.len() < 2 && size.is_none() =>
-            {
-                position.push(position_keyword(k));
             }
             // repeat / attachment / box keywords: accepted, not modelled.
             Value::Keyword(ref k) if is_background_keyword(k) => {}
@@ -446,22 +441,6 @@ pub(super) fn parse_background_shorthand<'i>(
     Ok(decls)
 }
 
-fn is_position_keyword(keyword: &str) -> bool {
-    matches!(
-        keyword.to_ascii_lowercase().as_str(),
-        "left" | "center" | "right" | "top" | "bottom"
-    )
-}
-
-fn position_keyword(keyword: &str) -> Value {
-    let percent = match keyword.to_ascii_lowercase().as_str() {
-        "left" | "top" => 0.0,
-        "right" | "bottom" => 100.0,
-        _ => 50.0,
-    };
-    Value::Length(percent, Unit::Percent)
-}
-
 fn is_background_keyword(keyword: &str) -> bool {
     matches!(
         keyword.to_ascii_lowercase().as_str(),
@@ -558,55 +537,25 @@ fn parse_size_axis<'i>(input: &mut CssParser<'i>) -> Result<SizeAxis, ParseError
 pub(super) fn parse_background_position<'i>(
     input: &mut CssParser<'i>,
 ) -> Result<Vec<Declaration>, ParseError> {
-    input.skip_whitespace();
-    let x = parse_position_axis(input)?;
-    input.skip_whitespace();
-    // Spec: an omitted second value defaults to `center` (= 50%). We don't
-    // model keywords yet, so a missing second value falls back to 0 — the
-    // dominant case for sprite slicing where the strip is vertical.
-    let y = if input.is_exhausted() {
-        Value::Length(0.0, Unit::Px)
-    } else {
-        parse_position_axis(input)?
-    };
-    Ok(vec![
-        Declaration {
-            name: "background-position-x".into(),
-            value: x,
-            important: false,
-        },
-        Declaration {
-            name: "background-position-y".into(),
-            value: y,
-            important: false,
-        },
-    ])
-}
-
-fn parse_position_axis<'i>(input: &mut CssParser<'i>) -> Result<Value, ParseError> {
-    let probe = input.state();
-    let position = input.position();
-    let token = input
-        .next()
-        .map_err(|err| convert_basic_error_at(position.byte_index(), err))?
-        .clone();
-    match token {
-        Token::Dimension { value, unit, .. } => Ok(length_with_unit(value, unit.as_ref())),
-        Token::Number { value, .. } => Ok(Value::Length(value, Unit::Px)),
-        Token::Percentage { unit_value, .. } => {
-            Ok(Value::Length(unit_value * 100.0, Unit::Percent))
-        }
-        // Keyword positions are accepted but not yet mapped to lengths;
-        // the renderer falls back to (0, 0) for them.
-        Token::Ident(name) => Ok(Value::Keyword(name.to_string())),
-        _ => {
-            input.reset(&probe);
-            Err(ParseError::new(
-                position.byte_index(),
-                "expected length / percentage / keyword in background-position",
-            ))
-        }
+    // `<bg-position>` (1–4 values, step 5c-4); a comma list keeps the
+    // first (top) layer's — the one image the engine paints.
+    fn layer<'i>(input: &mut CssParser<'i>) -> Result<(Value, Value), ParseError> {
+        input.skip_whitespace();
+        let position = super::position::parse_position(input, super::position::Form::Background)?;
+        input.skip_whitespace();
+        input
+            .expect_exhausted()
+            .map_err(|e| convert_basic_error_at(input.position().byte_index(), e))?;
+        Ok(position)
     }
+    let mut layers = comma_list(input, layer)?.into_iter();
+    let (x, y) = layers.next().ok_or_else(|| {
+        ParseError::new(input.position().byte_index(), "background-position: empty")
+    })?;
+    Ok(vec![
+        decl("background-position-x", x),
+        decl("background-position-y", y),
+    ])
 }
 
 // -----------------------------------------------------------------------------

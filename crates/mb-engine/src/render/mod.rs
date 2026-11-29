@@ -872,6 +872,32 @@ mod tests {
     }
 
     #[test]
+    fn background_position_percentages_and_edge_offsets_place_the_tile() {
+        // 5c-4: with a tile, `%` and far-edge offsets resolve against box −
+        // tile: a 4px tile in a 10px box — `right 2px bottom` puts it at
+        // (10 − 4 − 2, 10 − 4); `50% 25%` at (3, 1.5). Without a tile only
+        // px count (the legacy sprite / stretch shapes).
+        let base = ".s { display: inline-block; width: 10px; height: 10px; \
+                    background-image: url(/s.png); background-size: 4px 4px; ";
+        let place = |position: &str| {
+            let commands = sprite_commands(&format!("{base} background-position: {position}; }}"));
+            let img = image_of(&commands);
+            let tile = img.tile.unwrap();
+            (tile.x - img.x, tile.y - img.y)
+        };
+        assert_eq!(place("right 2px bottom"), (4.0, 6.0));
+        assert_eq!(place("50% 25%"), (3.0, 1.5));
+        assert_eq!(place("top left"), (0.0, 0.0));
+        assert_eq!(place("center"), (3.0, 3.0));
+        let commands = sprite_commands(
+            ".s { display: inline-block; width: 10px; height: 10px; \
+              background-image: url(/s.png); background-position: right 2px top 50%; }",
+        );
+        let img = image_of(&commands);
+        assert_eq!((img.tile, img.source_x, img.source_y), (None, 0.0, 0.0));
+    }
+
+    #[test]
     fn background_size_scales_sprite() {
         // `background-size` places the scaled image (the tile) and the box
         // clips it; `background-position` offsets the tile (step 1b).
