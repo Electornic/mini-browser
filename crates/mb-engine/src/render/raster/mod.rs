@@ -248,6 +248,13 @@ fn rasterize_command(
                 rasterize_command(pixmap, cmd, composed, scissor);
             }
         }
+        // Scroll offsets are applied before rasterising (`view::apply_scroll`);
+        // a list that still has groups is drawn at offset 0.
+        DisplayCommand::ScrollGroup(_, inner) => {
+            for cmd in inner {
+                rasterize_command(pixmap, cmd, transform, scissor);
+            }
+        }
         DisplayCommand::ClipGroup(clip, inner) => {
             // The paint walk emits clips in page space, outside any
             // `TransformGroup`; a rotated clip can't be a scissor — draw
@@ -343,6 +350,8 @@ fn command_bounds(command: &DisplayCommand, transform: Affine) -> Option<Rect> {
                 .flatten();
         }
         DisplayCommand::ClipGroup(clip, _) => *clip,
+        // Unknown without its content's bounds: the scissored path.
+        DisplayCommand::ScrollGroup(_, _) => return None,
     };
     let bounds = device_rect(rect, transform);
     (bounds.x.is_finite()

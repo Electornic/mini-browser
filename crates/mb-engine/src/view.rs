@@ -22,6 +22,9 @@ pub struct LinkTarget {
     /// The box's effective overflow clip (`layout::ClipTable`, step 3);
     /// the underline paints inside it. `None` = unclipped.
     pub clip: Option<layout::Rect>,
+    /// The box's node, so the frame can move the rect and clip with the
+    /// scroll containers it sits in (compat round 5 1c — [`scrolled_links`]).
+    pub node: Option<NodeId>,
 }
 
 #[derive(Debug, Clone)]
@@ -111,10 +114,17 @@ pub fn build_document_view(
         layout::compute_clips_and_scrolls(&layout)
     });
     let (mut commands, hidden_commands) = profile::time_block("view::build_display_list", || {
-        render::build_display_list_with_hidden(&layout, &paint_ctx, &clips)
+        render::build_display_list_with_hidden(&layout, &paint_ctx, &clips, &scrolls)
     });
     profile::time_block("view::collect_image_commands", || {
-        collect_image_commands_into(&layout, current_url, images, &clips, &mut commands);
+        collect_image_commands_into(
+            &layout,
+            current_url,
+            images,
+            &clips,
+            &scrolls,
+            &mut commands,
+        );
     });
     // Measured before the canvas fill goes in (it spans the viewport).
     let scroll_height = margin_box_bottom(&layout)
@@ -253,6 +263,11 @@ fn command_bottom(command: &render::DisplayCommand) -> f32 {
             .map(command_bottom)
             .fold(0.0_f32, f32::max)
             .min(clip.y + clip.height),
+        // At offset 0 (the layout's own positions) — always inside its
+        // port's clip group, which bounds it.
+        render::DisplayCommand::ScrollGroup(_, inner) => {
+            inner.iter().map(command_bottom).fold(0.0_f32, f32::max)
+        }
         render::DisplayCommand::TransformGroup(transform, inner) => {
             // Logical bottom is the max-y of inner commands; map every
             // inner command's logical bbox through the matrix and take the
@@ -289,7 +304,9 @@ fn projected_command_bottom(command: &render::DisplayCommand, transform: render:
         render::DisplayCommand::Gradient(gradient) => gradient.rect,
         render::DisplayCommand::BoxShadow(shadow) => shadow.rect,
         // Inner groups should never appear in practice; treat as 0.
-        render::DisplayCommand::TransformGroup(_, _) | render::DisplayCommand::ClipGroup(_, _) => {
+        render::DisplayCommand::TransformGroup(_, _)
+        | render::DisplayCommand::ClipGroup(_, _)
+        | render::DisplayCommand::ScrollGroup(_, _) => {
             return 0.0;
         }
     };
@@ -367,6 +384,7 @@ fn collect_link_targets_into(
             },
             underline: own_href.is_none() && !no_underline,
             clip: node_id_for_layout_box(layout_box).and_then(|id| clips.clip_of(id)),
+            node: node_id_for_layout_box(layout_box),
         });
     }
 
@@ -424,34 +442,38 @@ pub fn collect_image_commands(
         base_url,
         images,
         &layout::ClipTable::default(),
+        &layout::ScrollTable::default(),
         &mut commands,
     );
     commands
 }
 
-/// `<img>` commands under each image's overflow clip (a `ClipGroup` of one;
-/// nothing when the clip hides it).
+/// `<img>` commands under each image's overflow clip and, inside scroll
+/// containers, its scroll groups — the paint walk's own wrapping
+/// (`render::wrap_box_commands`); nothing when the clip hides it.
 fn collect_image_commands_into(
     layout_box: &layout::LayoutBox,
     base_url: Option<&url::Url>,
     images: &HashMap<String, resource::LoadedImage>,
     clips: &layout::ClipTable,
+    scrolls: &layout::ScrollTable,
     commands: &mut Vec<render::DisplayCommand>,
 ) {
     if let Some(command) = image_command_for_layout_box(layout_box, base_url, images)
         .filter(|_| !render::is_visibility_hidden(layout_box))
     {
-        match node_id_for_layout_box(layout_box).and_then(|id| clips.clip_of(id)) {
-            None => commands.push(command),
-            Some(clip) if clip.width > 0.0 && clip.height > 0.0 => {
-                commands.push(render::DisplayCommand::ClipGroup(clip, vec![command]))
+        match node_id_for_layout_box(layout_box) {
+            Some(id) => {
+                let start = commands.len();
+                commands.push(command);
+                render::wrap_box_commands(commands, start, id, clips, scrolls);
             }
-            Some(_) => {}
+            None => commands.push(command),
         }
     }
 
     for child in &layout_box.children {
-        collect_image_commands_into(child, base_url, images, clips, commands);
+        collect_image_commands_into(child, base_url, images, clips, scrolls, commands);
     }
 }
 
@@ -526,6 +548,220 @@ fn image_command_for_layout_box(
     }))
 }
 
+/// The frame's element scroll offsets (compat round 5 1c — docs/compat-
+/// round5.md "1c", D4): `(scrollLeft, scrollTop)` per scroll container,
+/// in a `BTreeMap` so every walk is deterministic. Like the page's own
+/// scroll (`BrowserState::scroll_offset`), it is frame input, **not** part
+/// of the view cache: the display list keeps unscrolled coordinates with
+/// each container's content in a `DisplayCommand::ScrollGroup`, and paint
+/// ([`apply_scroll`]), the hit test, clips, links, the caret, JS geometry
+/// and the agent's reach all read the offsets from here — scrolling never
+/// restyles or relays out. A container absent from the map is at (0, 0).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ScrollState {
+    boxes: std::collections::BTreeMap<NodeId, (f32, f32)>,
+}
+
+impl ScrollState {
+    pub fn is_empty(&self) -> bool {
+        self.boxes.is_empty()
+    }
+
+    pub fn clear(&mut self) {
+        self.boxes.clear();
+    }
+
+    /// `(scrollLeft, scrollTop)` of container `node`.
+    pub fn offset(&self, node: NodeId) -> (f32, f32) {
+        self.boxes.get(&node).copied().unwrap_or((0.0, 0.0))
+    }
+
+    /// Every container that isn't at (0, 0), in `NodeId` order.
+    pub fn iter(&self) -> impl Iterator<Item = (NodeId, (f32, f32))> + '_ {
+        self.boxes.iter().map(|(&id, &o)| (id, o))
+    }
+
+    /// Scroll container `node` to `offset`, each axis clamped to its range
+    /// (CSSOM View); a non-finite axis keeps its old value (Robustness 2).
+    /// Returns whether the offset changed. Not a container: nothing.
+    pub fn set(&mut self, scrolls: &layout::ScrollTable, node: NodeId, offset: (f32, f32)) -> bool {
+        let Some(scroll_box) = scrolls.scroll_box(node) else {
+            return false;
+        };
+        let old = self.offset(node);
+        let axis = |v: f32, old: f32, max: f32| {
+            if v.is_finite() {
+                v.clamp(0.0, max)
+            } else {
+                old
+            }
+        };
+        let new = (
+            axis(offset.0, old.0, scroll_box.max_scroll_x()),
+            axis(offset.1, old.1, scroll_box.max_scroll_y()),
+        );
+        if new == (0.0, 0.0) {
+            self.boxes.remove(&node);
+        } else {
+            self.boxes.insert(node, new);
+        }
+        new != old
+    }
+
+    /// After a new layout: each offset clamped to its container's new
+    /// range; a box that is gone or no longer a scroll container dropped.
+    pub fn reconcile(&mut self, scrolls: &layout::ScrollTable) {
+        let ids: Vec<NodeId> = self.boxes.keys().copied().collect();
+        for id in ids {
+            let offset = self.offset(id);
+            self.boxes.remove(&id);
+            self.set(scrolls, id, offset);
+        }
+    }
+
+    /// How far the content scrolling in `container` is moved, all
+    /// containers it sits in included (subtract from layout coordinates).
+    pub fn content_shift(&self, scrolls: &layout::ScrollTable, container: NodeId) -> (f32, f32) {
+        if self.is_empty() {
+            return (0.0, 0.0);
+        }
+        scrolls
+            .chain(container)
+            .into_iter()
+            .fold((0.0, 0.0), |(x, y), id| {
+                let (ox, oy) = self.offset(id);
+                (x + ox, y + oy)
+            })
+    }
+
+    /// How far the boxes of `node` are moved by the containers they scroll
+    /// in (its own offset, if it is a container, moves only its content).
+    pub fn box_shift(&self, scrolls: &layout::ScrollTable, node: NodeId) -> (f32, f32) {
+        match scrolls.member(node) {
+            Some(member) if !self.is_empty() => self.content_shift(scrolls, member.container),
+            _ => (0.0, 0.0),
+        }
+    }
+
+    /// The clip the boxes of `node` are painted and hit-tested under with
+    /// these offsets — the same pieces the paint walk wraps them in
+    /// (`render::wrap_box_commands`): outside any container the clip
+    /// table's clip; inside, the clip between its container and it (moved
+    /// with the container) cut to the container's own entry clip.
+    /// Nothing scrolled: the clip table's clip itself (the pieces meet to
+    /// the same rectangle — the fuzzer checks it, [`Self::clip_from_pieces`]).
+    pub fn clip_of(
+        &self,
+        scrolls: &layout::ScrollTable,
+        clips: &layout::ClipTable,
+        node: NodeId,
+    ) -> Option<layout::Rect> {
+        if self.is_empty() {
+            return clips.clip_of(node);
+        }
+        self.clip_from_pieces(scrolls, clips, node)
+    }
+
+    /// [`Self::clip_of`] always built from the paint walk's pieces.
+    pub fn clip_from_pieces(
+        &self,
+        scrolls: &layout::ScrollTable,
+        clips: &layout::ClipTable,
+        node: NodeId,
+    ) -> Option<layout::Rect> {
+        let Some(member) = scrolls.member(node) else {
+            return clips.clip_of(node);
+        };
+        let shift = self.content_shift(scrolls, member.container);
+        let local = member.local_clip.map(|c| moved(c, shift));
+        let entry = self.entry_clip(scrolls, clips, member.container);
+        meet_clips(local, entry)
+    }
+
+    /// The clip on what scrolls inside `container`: its port (moved by the
+    /// containers it sits in) cut to everything around it.
+    fn entry_clip(
+        &self,
+        scrolls: &layout::ScrollTable,
+        clips: &layout::ClipTable,
+        container: NodeId,
+    ) -> Option<layout::Rect> {
+        let chain = scrolls.chain(container);
+        // Outermost first: the top container's port under its own clip.
+        let mut clip: Option<layout::Rect> = None;
+        for &id in chain.iter().rev() {
+            let Some(scroll_box) = scrolls.scroll_box(id) else {
+                break;
+            };
+            let piece = match scroll_box.parent {
+                None => meet_clips(Some(scroll_box.port), clips.clip_of(id)),
+                Some(parent) => {
+                    let shift = self.content_shift(scrolls, parent);
+                    meet_clips(Some(scroll_box.port), scroll_box.local_clip)
+                        .map(|c| moved(c, shift))
+                }
+            };
+            clip = meet_clips(clip, piece);
+        }
+        clip
+    }
+}
+
+fn moved(rect: layout::Rect, (dx, dy): (f32, f32)) -> layout::Rect {
+    layout::Rect {
+        x: rect.x - dx,
+        y: rect.y - dy,
+        ..rect
+    }
+}
+
+/// `a ∩ b` with `None` = unclipped; an empty intersection is a zero-size
+/// clip (hides everything), like the clip table's own `meet`.
+fn meet_clips(a: Option<layout::Rect>, b: Option<layout::Rect>) -> Option<layout::Rect> {
+    match (a, b) {
+        (None, b) => b,
+        (a, None) => a,
+        (Some(a), Some(b)) => Some(layout::clip::intersect(a, b).unwrap_or(layout::Rect {
+            x: b.x,
+            y: b.y,
+            width: 0.0,
+            height: 0.0,
+        })),
+    }
+}
+
+/// Paint the frame's scroll offsets into a display list (compat round 5
+/// 1c): every `ScrollGroup(container, …)` is replaced by its commands
+/// moved by that container's offset (nested groups add up). The cached
+/// list itself is never changed.
+pub fn apply_scroll(
+    commands: &[render::DisplayCommand],
+    state: &ScrollState,
+) -> Vec<render::DisplayCommand> {
+    let mut out = Vec::with_capacity(commands.len());
+    for command in commands {
+        match command {
+            render::DisplayCommand::ScrollGroup(container, inner) => {
+                let (dx, dy) = state.offset(*container);
+                let inner = apply_scroll(inner, state);
+                if dx == 0.0 && dy == 0.0 {
+                    out.extend(inner);
+                } else {
+                    out.extend(render::translate(inner, -dx, -dy));
+                }
+            }
+            render::DisplayCommand::ClipGroup(clip, inner) => {
+                out.push(render::DisplayCommand::ClipGroup(
+                    *clip,
+                    apply_scroll(inner, state),
+                ));
+            }
+            other => out.push(other.clone()),
+        }
+    }
+    out
+}
+
 /// How a click scrolls a box into view inside its scroll containers
 /// (compat round 5 step 0 P2 — docs/compat-round5.md D4·D9): the offsets
 /// to give each ancestor scroll container, innermost first, and what shows
@@ -561,6 +797,42 @@ pub fn scroll_plan(
     node: NodeId,
     rect: layout::Rect,
 ) -> ScrollPlan {
+    scroll_plan_from(
+        scrolls,
+        clips,
+        &ScrollState::default(),
+        node,
+        rect,
+        ScrollAlign::CentreIfNeeded,
+    )
+}
+
+/// Where a box should sit in each scroll container it is brought into
+/// view in (`block` of CSSOM View's `scrollIntoView`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScrollAlign {
+    /// The click's rule (and the page's): leave it when it already fits,
+    /// else centre it — Puppeteer / Playwright.
+    CentreIfNeeded,
+    Start,
+    Center,
+    End,
+    /// Leave it when it fits, else the nearer edge.
+    Nearest,
+}
+
+/// [`scroll_plan`] from the frame's offsets (compat round 5 1c): a
+/// container's step is its new `scrollTop`, listed only when it changes;
+/// `scrollLeft` stays (vertical only — D4). With no offsets and
+/// `CentreIfNeeded` this is exactly [`scroll_plan`].
+pub fn scroll_plan_from(
+    scrolls: &layout::ScrollTable,
+    clips: &layout::ClipTable,
+    state: &ScrollState,
+    node: NodeId,
+    rect: layout::Rect,
+    align: ScrollAlign,
+) -> ScrollPlan {
     let Some(member) = scrolls.member(node) else {
         return ScrollPlan {
             steps: Vec::new(),
@@ -582,17 +854,26 @@ pub fn scroll_plan(
             break;
         }
         let port = scroll_box.port;
-        let fits = shown.y >= port.y && shown.y + shown.height <= port.y + port.height;
-        let offset = if fits {
-            0.0
-        } else {
-            let centre = shown.y + shown.height / 2.0 - (port.y + port.height / 2.0);
-            centre.clamp(0.0, scroll_box.max_scroll_y())
+        let (offset_x, current) = state.offset(id);
+        let max = scroll_box.max_scroll_y();
+        let now_top = shown.y - current;
+        let fits = now_top >= port.y && now_top + shown.height <= port.y + port.height;
+        let start = (shown.y - port.y).clamp(0.0, max);
+        let end = (shown.y + shown.height - (port.y + port.height)).clamp(0.0, max);
+        let centre = (shown.y + shown.height / 2.0 - (port.y + port.height / 2.0)).clamp(0.0, max);
+        let offset = match align {
+            ScrollAlign::CentreIfNeeded | ScrollAlign::Nearest if fits => current,
+            ScrollAlign::CentreIfNeeded | ScrollAlign::Center => centre,
+            ScrollAlign::Start => start,
+            ScrollAlign::End => end,
+            ScrollAlign::Nearest if now_top < port.y => start,
+            ScrollAlign::Nearest => end,
         };
-        if offset != 0.0 {
+        if offset != current {
             steps.push((id, offset));
         }
         let moved = layout::Rect {
+            x: shown.x - offset_x,
             y: shown.y - offset,
             ..shown
         };
@@ -608,6 +889,78 @@ fn cut(rect: Option<layout::Rect>, clip: Option<layout::Rect>) -> Option<layout:
         (rect, None) => rect,
         (None, _) => None,
     }
+}
+
+/// The union of `node`'s boxes in page coordinates — each border box
+/// under its paint transform (axis-aligned bounds), no clip, no scroll —
+/// for `scrollIntoView` (compat round 5 1c). `None` without a box.
+pub fn node_page_rect(layout_root: &layout::LayoutBox, node: NodeId) -> Option<layout::Rect> {
+    let mut out: Option<layout::Rect> = None;
+    for (layout_box, transform) in render::paint_order(layout_root) {
+        if node_id_for_layout_box(layout_box) != Some(node) {
+            continue;
+        }
+        let b = layout_box.dimensions.border_box();
+        let corners = [
+            transform.apply_point(b.x, b.y),
+            transform.apply_point(b.x + b.width, b.y),
+            transform.apply_point(b.x, b.y + b.height),
+            transform.apply_point(b.x + b.width, b.y + b.height),
+        ];
+        let (x0, x1, y0, y1) = corners.iter().fold(
+            (f32::MAX, f32::MIN, f32::MAX, f32::MIN),
+            |(a, b, c, d), &(x, y)| (a.min(x), b.max(x), c.min(y), d.max(y)),
+        );
+        let rect = layout::Rect {
+            x: x0,
+            y: y0,
+            width: x1 - x0,
+            height: y1 - y0,
+        };
+        out = Some(match out {
+            None => rect,
+            Some(o) => {
+                let (l, t) = (o.x.min(rect.x), o.y.min(rect.y));
+                let r = (o.x + o.width).max(rect.x + rect.width);
+                let bt = (o.y + o.height).max(rect.y + rect.height);
+                layout::Rect {
+                    x: l,
+                    y: t,
+                    width: r - l,
+                    height: bt - t,
+                }
+            }
+        });
+    }
+    out
+}
+
+/// The frame's link targets with element scrolling applied (compat round
+/// 5 1c): each rect moved by its scroll containers' offsets and its clip
+/// re-derived ([`ScrollState::clip_of`]). Borrowed unchanged when nothing
+/// is scrolled.
+pub fn scrolled_links<'a>(
+    links: &'a [LinkTarget],
+    scrolls: &layout::ScrollTable,
+    clips: &layout::ClipTable,
+    state: &ScrollState,
+) -> std::borrow::Cow<'a, [LinkTarget]> {
+    if state.is_empty() {
+        return std::borrow::Cow::Borrowed(links);
+    }
+    std::borrow::Cow::Owned(
+        links
+            .iter()
+            .map(|link| match link.node {
+                Some(node) if scrolls.member(node).is_some() => LinkTarget {
+                    rect: moved(link.rect, state.box_shift(scrolls, node)),
+                    clip: state.clip_of(scrolls, clips, node),
+                    ..link.clone()
+                },
+                _ => link.clone(),
+            })
+            .collect(),
+    )
 }
 
 pub fn point_in_rect(x: f32, y: f32, rect: layout::Rect) -> bool {
@@ -649,6 +1002,29 @@ pub fn compute_hovered_hit(
     clips: &layout::ClipTable,
     scroll_offset: f32,
 ) -> Option<HoverHit> {
+    compute_hovered_hit_scrolled(
+        input,
+        layout_root,
+        clips,
+        &layout::ScrollTable::default(),
+        &ScrollState::default(),
+        scroll_offset,
+    )
+}
+
+/// [`compute_hovered_hit`] with element scrolling (compat round 5 1c):
+/// each box is tested where the frame paints it — moved by its scroll
+/// containers' offsets (one more link of its transform chain), under the
+/// clip [`ScrollState::clip_of`] gives it. The frame, the agent's
+/// interception check and the probe's `②s` all come through here.
+pub fn compute_hovered_hit_scrolled(
+    input: &input::WindowInput,
+    layout_root: &layout::LayoutBox,
+    clips: &layout::ClipTable,
+    scrolls: &layout::ScrollTable,
+    state: &ScrollState,
+    scroll_offset: f32,
+) -> Option<HoverHit> {
     // Hover is only meaningful when the pointer is over the page area (i.e. below the
     // chrome). Anywhere else — chrome, off-window — leaves the styled tree in its
     // "nothing hovered" state.
@@ -657,7 +1033,7 @@ pub fn compute_hovered_hit(
         return None;
     }
     let doc_y = mouse_y - CHROME_HEIGHT + scroll_offset;
-    let hit = topmost_box_at(layout_root, mouse_x, doc_y, clips)?;
+    let hit = topmost_box_at(layout_root, mouse_x, doc_y, clips, scrolls, state)?;
     // The layout child-index path to the box (the fallback path for a hit
     // without a NodeId — callers rebuild DOM paths from the NodeId).
     let mut path = Vec::new();
@@ -688,14 +1064,20 @@ fn topmost_box_at<'a>(
     x: f32,
     doc_y: f32,
     clips: &layout::ClipTable,
+    scrolls: &layout::ScrollTable,
+    state: &ScrollState,
 ) -> Option<&'a layout::LayoutBox> {
     let mut best = None;
     for (layout_box, transform) in render::paint_order(layout_root) {
         if !hit_testable(layout_box) {
             continue;
         }
-        let (logical_x, logical_y) = transform.inverse().apply_point(x, doc_y);
-        let clip = node_id_for_layout_box(layout_box).and_then(|id| clips.clip_of(id));
+        let node = node_id_for_layout_box(layout_box);
+        // The scroll move is the outermost link of the box's chain: the
+        // page point goes back through it before the box's own transform.
+        let (dx, dy) = node.map_or((0.0, 0.0), |id| state.box_shift(scrolls, id));
+        let (logical_x, logical_y) = transform.inverse().apply_point(x + dx, doc_y + dy);
+        let clip = node.and_then(|id| state.clip_of(scrolls, clips, id));
         if point_in_rect(logical_x, logical_y, padding_box(layout_box))
             && point_in_clip(x, doc_y, clip)
         {

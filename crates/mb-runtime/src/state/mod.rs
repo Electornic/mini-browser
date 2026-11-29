@@ -12,6 +12,7 @@ mod history;
 mod lifecycle;
 mod pointer;
 pub mod policy;
+mod scroll;
 
 use std::{cell::RefCell, collections::HashMap, env, rc::Rc, sync::Arc, sync::mpsc};
 
@@ -51,7 +52,7 @@ use crate::{
     navigation::load_remote_document,
     net, profile, render, resource, style,
     view::{
-        DocumentView, build_document_view, caret_commands_for_focused_input, compute_hovered_hit,
+        self as view, DocumentView, build_document_view, caret_commands_for_focused_input,
         link_decoration_commands,
     },
 };
@@ -205,6 +206,12 @@ pub struct BrowserState {
     // The pointer between frames: what it is over, where, the open press
     // (compat round 5 1b — `pointer.rs`).
     pointer: pointer::PointerState,
+    // The scroll containers' offsets (compat round 5 1c — `scroll.rs`),
+    // what the last `scroll` events saw, and whether scripts need the
+    // containers of a new layout.
+    element_scroll: view::ScrollState,
+    scroll_seen: (f32, view::ScrollState),
+    scroll_boxes_dirty: bool,
     // Gate decisions since the agent layer last asked (`take_policy_events`).
     policy_events: Vec<policy::PolicyEvent>,
     // Applied to every JsRuntime this state builds (each install).
@@ -401,6 +408,9 @@ impl BrowserState {
             agent_policy: policy::AgentPolicy::default(),
             input_from_agent: false,
             pointer: pointer::PointerState::default(),
+            element_scroll: view::ScrollState::default(),
+            scroll_seen: (0.0, view::ScrollState::default()),
+            scroll_boxes_dirty: true,
             policy_events: Vec::new(),
             js_options: js::JsOptions::default(),
             cookies,
@@ -480,6 +490,10 @@ impl BrowserState {
         // the cache away on every install rather than relying on revision
         // alone.
         self.cached_view = None;
+        // Element scroll belongs to one document (NodeIds are reused).
+        self.element_scroll.clear();
+        self.scroll_seen = (0.0, view::ScrollState::default());
+        self.scroll_boxes_dirty = true;
         self.run_scripts();
         // A top-level script's `a.click()` / `form.requestSubmit`-like
         // activation leaves now, as the agent's (compat round 5 1a(b)).
@@ -630,6 +644,7 @@ impl BrowserState {
         self.js.set_person_input(!input.from_agent);
         self.apply_input(input, viewport_width, viewport_height);
         self.js.set_person_input(false);
+        self.sync_scroll_from_js();
 
         // Step 7 async: pump the JS event loop once per frame *before* the
         // layout pass. Timers/microtasks that came due since the previous
@@ -645,7 +660,11 @@ impl BrowserState {
         self.script_viewport = (viewport_width as f32, page_height);
         self.js.set_viewport(viewport_width as f32, page_height);
         self.js.drain_pending_jobs();
+        // The rendering step: `scroll` events, then rAF (compat round 5 1c).
+        self.sync_scroll_from_js();
+        self.fire_scroll_events(viewport_height);
         self.js.run_animation_frame_callbacks();
+        self.sync_scroll_from_js();
         self.sync_url_from_js();
 
         // `:active` matches only while the left button is held over an
@@ -660,10 +679,12 @@ impl BrowserState {
         // below. Doing it before `clicked_link` matters because link
         // navigation rebuilds the JS runtime — handlers must run against
         // the page they were registered on, not the next one.
-        let hover_hit = compute_hovered_hit(
+        let hover_hit = view::compute_hovered_hit_scrolled(
             input,
             &document_view.layout_root,
             &document_view.clips,
+            &document_view.scrolls,
+            &self.element_scroll,
             self.scroll_offset,
         );
 
@@ -682,8 +703,10 @@ impl BrowserState {
             hover_hit.as_ref().and_then(|hit| hit.node_id),
             hit_path,
         );
+        self.sync_scroll_from_js();
 
         self.clamp_scroll(viewport_height, document_view.document_height);
+        self.push_scroll_to_js(&document_view, viewport_width, viewport_height);
         // IntersectionObserver: after this frame's layout and scroll.
         self.js.update_intersection_observers(self.scroll_offset);
         // The next frame's style pass picks up `hovered_dom_path` — a
@@ -706,8 +729,14 @@ impl BrowserState {
         self.js.set_person_input(false);
         // The frame's one drain (after input, timers and rAF).
         self.drain_activation_queue();
+        let links = view::scrolled_links(
+            &document_view.links,
+            &document_view.scrolls,
+            &document_view.clips,
+            &self.element_scroll,
+        );
         let hovered_href = self
-            .hovered_link(input, &document_view.links)
+            .hovered_link(input, &links)
             .map(|link| link.href.to_string());
         let hovered_action = self.hovered_chrome_action(input, viewport_width);
         profile::time_block("frame::assemble_display_commands", || {
@@ -1010,10 +1039,22 @@ impl BrowserState {
         // `document_view` is shared behind `Rc` (the view cache hands out
         // refcount clones, so deep-cloning the whole struct would defeat the
         // cache). Only the page commands need an owned Vec because `translate`
-        // mutates in place; links + layout_root stay borrowed.
-        let mut commands = render::translate(document_view.commands.clone(), 0.0, translate_y);
+        // mutates in place; links + layout_root stay borrowed. Element
+        // scrolling is applied here, outside the cache (compat round 5 1c):
+        // each `ScrollGroup` moves by its container's offset.
+        let mut commands = render::translate(
+            view::apply_scroll(&document_view.commands, &self.element_scroll),
+            0.0,
+            translate_y,
+        );
+        let links = view::scrolled_links(
+            &document_view.links,
+            &document_view.scrolls,
+            &document_view.clips,
+            &self.element_scroll,
+        );
         commands.extend(render::translate(
-            link_decoration_commands(&document_view.links, hovered_href),
+            link_decoration_commands(&links, hovered_href),
             0.0,
             translate_y,
         ));
@@ -1021,14 +1062,17 @@ impl BrowserState {
         // and any link decorations, but underneath the chrome strip — same
         // z-order story as link underlines.
         let focused_node_id = self.focused_node_id();
+        let (caret_dx, caret_dy) = focused_node_id.map_or((0.0, 0.0), |id| {
+            self.element_scroll.box_shift(&document_view.scrolls, id)
+        });
         commands.extend(render::translate(
             caret_commands_for_focused_input(
                 &document_view.layout_root,
                 focused_node_id,
                 self.frame_index,
             ),
-            0.0,
-            translate_y,
+            -caret_dx,
+            translate_y - caret_dy,
         ));
         let is_https = self
             .current_url
@@ -1165,6 +1209,10 @@ impl BrowserState {
         match layout_result {
             Ok(view) => {
                 let shared = Rc::new(view);
+                // A new layout: offsets clamped to the new ranges, gone
+                // containers dropped; scripts get the new containers.
+                self.element_scroll.reconcile(&shared.scrolls);
+                self.scroll_boxes_dirty = true;
                 // Refresh the layout-geometry map the JS bridge serves to
                 // getBoundingClientRect / offset* / client*. Built only here
                 // (on a real build, i.e. layout changed) and folded against
@@ -1172,7 +1220,7 @@ impl BrowserState {
                 // relative. JS reads it next frame — the accepted one-frame
                 // lag (SPA Tier 1 #6).
                 let mut rects = HashMap::new();
-                collect_layout_rects(&shared.layout_root, self.scroll_offset, &mut rects);
+                collect_layout_rects(&shared.layout_root, &shared.scrolls, &mut rects);
                 self.js.set_layout_rects(rects);
                 self.js.set_layout_scroll(self.scroll_offset);
                 self.cached_view = Some(CachedView {
@@ -1449,7 +1497,7 @@ fn collect_style_text(document: &dom::Document, node_id: NodeId, buf: &mut Strin
 // Rects are border-box for x/y/width/height and padding-box for client_*.
 fn collect_layout_rects(
     layout_box: &layout::LayoutBox,
-    scroll: f32,
+    scrolls: &layout::ScrollTable,
     out: &mut HashMap<NodeId, js::ElementRect>,
 ) {
     let node_id = match &layout_box.box_type {
@@ -1465,7 +1513,7 @@ fn collect_layout_rects(
             node_id,
             js::ElementRect {
                 x: d.content.x - d.padding.left - d.border.left,
-                y: d.content.y - d.padding.top - d.border.top - scroll,
+                y: d.content.y - d.padding.top - d.border.top,
                 width: d.border.left
                     + d.padding.left
                     + d.content.width
@@ -1478,11 +1526,12 @@ fn collect_layout_rects(
                     + d.border.bottom,
                 client_width: d.padding.left + d.content.width + d.padding.right,
                 client_height: d.padding.top + d.content.height + d.padding.bottom,
+                container: scroll::container_of(scrolls, node_id),
             },
         );
     }
     for child in &layout_box.children {
-        collect_layout_rects(child, scroll, out);
+        collect_layout_rects(child, scrolls, out);
     }
 }
 

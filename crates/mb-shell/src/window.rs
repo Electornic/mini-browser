@@ -211,6 +211,9 @@ impl PendingInput {
             escape_pressed: std::mem::take(&mut self.escape_pressed),
             // Everything the window delivers came from the person at it.
             from_agent: false,
+            // The agent's exact scroll moves; a person scrolls by wheel.
+            scroll_moves: Vec::new(),
+            scroll_moves_generation: 0,
         }
     }
 }

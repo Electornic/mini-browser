@@ -30,6 +30,31 @@ pub struct WindowInput {
     /// typed or clicked by a person. The runtime's policy gate judges only
     /// agent-originated actions (docs/concept.md "정책 게이트").
     pub from_agent: bool,
+    /// Exact scroll moves (compat round 5 1c — the agent's way to scroll,
+    /// never a person's): the whole plan of a click / `hover` / `type` /
+    /// `scroll`, applied in one frame so no rAF or timer runs between its
+    /// steps. Not a wheel: the pointer doesn't move and no inner box takes
+    /// it. Each offset is clamped by the engine like any scroll. Ignored
+    /// unless `scroll_moves_generation` is the document's generation (the
+    /// node ids belong to one document).
+    pub scroll_moves: Vec<ScrollMove>,
+    pub scroll_moves_generation: u64,
+}
+
+/// One step of a [`WindowInput::scroll_moves`] plan.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ScrollMove {
+    pub target: ScrollMoveTarget,
+    /// The new `scrollTop` (page: the page's scroll offset).
+    pub y: f32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScrollMoveTarget {
+    /// The page (viewport).
+    Viewport,
+    /// A scroll container.
+    Box(crate::dom::NodeId),
 }
 
 /// One frame of single-line text editing, the way the address bar takes

@@ -64,7 +64,9 @@ Rules:
    `observe` with scope \"full\" and `cursor` to page through elements.
 9. `not_interactable` means a person in the window couldn't use that
    element right now either (hidden, inert, covered by something else,
-   clipped, or off the side of the page); nothing was clicked. Follow its
+   clipped where no scrolling shows it, or off the side of the page);
+   nothing was clicked. Clicks scroll the page and the boxes around the
+   element into view themselves. Follow its
    hint — open the menu, close what covers it, or `navigate` to the link's
    URL — instead of repeating the click.";
 
@@ -86,7 +88,7 @@ Click an element by id (e.g. \"e21\"), the same way a mouse click would: it scro
 The pointer stays where it clicked, so a `:hover` menu under it stays open until something else moves the pointer.
 Returns the observation after the page settles; its `changed:` line says what the click did, and the `changes:` section lists values and text that changed.
 - Only use ids from an observation of the current page.
-- Like a person's click, it lands on whatever is on top at that point. If a person couldn't press the element right now (hidden, inert, covered, clipped, or off the side of the page), it returns `not_interactable` with the reason and what to do next, and nothing is clicked. What covers it and the link's URL come in a separate untrusted page-content block.
+- It scrolls the page and any scrollable boxes around the element (sidebars, lists, carousels that scroll) so it shows, then presses it. Like a person's click, it lands on whatever is on top at that point. If it can't be pressed even after scrolling (hidden, inert, covered, clipped where no scrolling shows it, or off the side of the page), it returns `not_interactable` with the reason and what to do next, and nothing is clicked. What covers it and the link's URL come in a separate untrusted page-content block.
 - A checkbox or radio that can't be pressed itself is ticked through its visible label, as a person would.
 - Submitting a POST form or leaving the origin may wait for a person's approval (the call just takes longer) or return `approval_denied` (do not retry) / `taken_over` (the person did it themselves: continue from the observation it returns).";
 
@@ -112,7 +114,9 @@ Space presses a focused button and ticks a focused checkbox or radio; in a text 
 Returns the observation after the page settles. Other keys return `unsupported_key`.";
 
 pub const SCROLL: &str = "\
-Scroll the page vertically by `dy` CSS pixels (positive = down, negative = up), e.g. 600 for about one screen.
+Scroll vertically by `dy` CSS pixels (positive = down, negative = up), e.g. 600 for about one screen.
+- Without `id`, the page scrolls. With `id` (an element id, e.g. \"e40\"), the scrollable box that holds that element scrolls instead (a sidebar, a list, a chat pane) — the page stays.
+- `click`, `hover` and `type` scroll their target into view themselves; use `scroll` to read more of a page or a box.
 Returns the observation of what is on screen afterwards.";
 
 pub const BACK: &str = "\

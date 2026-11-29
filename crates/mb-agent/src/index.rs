@@ -9,8 +9,41 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use mb_runtime::dom::{Document, ElementData, NodeId, NodeType};
-use mb_runtime::layout::{BoxType, ClipTable, LayoutBox, Rect};
+use mb_runtime::layout::{BoxType, ClipTable, LayoutBox, Rect, ScrollTable};
 use mb_runtime::render::{self, Affine};
+use mb_runtime::view::ScrollState;
+
+/// The frame's element scrolling (compat round 5 1c): the view's scroll
+/// table and the offsets. `None` = nothing scrolled (the probe's frozen
+/// geometry, unit tests).
+pub type Scrolled<'a> = Option<(&'a ScrollTable, &'a ScrollState)>;
+
+/// How far `node`'s boxes are moved by its scroll containers.
+fn shift_of(scroll: Scrolled<'_>, node: NodeId) -> (f32, f32) {
+    match scroll {
+        Some((table, state)) => state.box_shift(table, node),
+        None => (0.0, 0.0),
+    }
+}
+
+fn moved(rect: Rect, (dx, dy): (f32, f32)) -> Rect {
+    Rect {
+        x: rect.x - dx,
+        y: rect.y - dy,
+        ..rect
+    }
+}
+
+/// `node`'s clipped part of `rect` (already moved) with scrolling.
+fn visible_part(clips: &ClipTable, scroll: Scrolled<'_>, node: NodeId, rect: Rect) -> Option<Rect> {
+    match scroll {
+        None => clips.visible_rect(node, rect),
+        Some((table, state)) => match state.clip_of(table, clips, node) {
+            None => Some(rect),
+            Some(clip) => mb_runtime::layout::clip::intersect(rect, clip),
+        },
+    }
+}
 
 use crate::text::{collapse_whitespace, push_text_piece};
 
@@ -36,10 +69,13 @@ pub(crate) struct DomIndex<'a> {
 }
 
 impl<'a> DomIndex<'a> {
+    /// `scroll`: rects follow element scrolling (compat round 5 1c — the
+    /// observation's viewport scope and the window's badges).
     pub(crate) fn build(
         document: &'a Document,
         layout_root: &LayoutBox,
         click_listeners: &[NodeId],
+        scroll: Scrolled<'_>,
     ) -> Self {
         let mut index = Self {
             document,
@@ -56,7 +92,7 @@ impl<'a> DomIndex<'a> {
         for &root in document.roots() {
             index.visit(root);
         }
-        index.collect_rects(layout_root);
+        index.collect_rects(layout_root, scroll);
         // A `contents` element is hidden / inert when every box lifted out
         // of it is (its own `visibility` reaches them by inheritance).
         for (&id, &(visible, live)) in &index.contents {
@@ -93,7 +129,7 @@ impl<'a> DomIndex<'a> {
     // Layout coordinates are already document-absolute (scroll is applied
     // only at paint / hit-test time), so the border box is stored as-is.
     // A node that owns several boxes gets the union of them.
-    fn collect_rects(&mut self, layout_box: &LayoutBox) {
+    fn collect_rects(&mut self, layout_box: &LayoutBox, scroll: Scrolled<'_>) {
         let styled = match &layout_box.box_type {
             BoxType::BlockNode(node)
             | BoxType::FlexNode(node)
@@ -117,6 +153,7 @@ impl<'a> DomIndex<'a> {
                     + d.padding.bottom
                     + d.border.bottom,
             };
+            let rect = moved(rect, shift_of(scroll, node.node_id));
             self.rects
                 .entry(node.node_id)
                 .and_modify(|existing| *existing = union(*existing, rect))
@@ -160,7 +197,7 @@ impl<'a> DomIndex<'a> {
             }
         }
         for child in &layout_box.children {
-            self.collect_rects(child);
+            self.collect_rects(child, scroll);
         }
     }
 
@@ -367,10 +404,14 @@ fn styled_node(b: &LayoutBox) -> Option<&mb_runtime::style::StyledNode> {
 /// Under a rotation the box's bounding box stands in (the hit test maps
 /// the point back exactly; the bounding-box centre is inside for the
 /// convex shapes boxes are).
+///
+/// `scroll` (compat round 5 1c): each box moved by its scroll containers'
+/// offsets and cut to the clip the frame gives it.
 pub(crate) fn find_visible_rect(
     layout_box: &LayoutBox,
     id: NodeId,
     clips: &ClipTable,
+    scroll: Scrolled<'_>,
 ) -> Option<Result<Rect, ()>> {
     let mut found = false;
     let mut visible: Option<Rect> = None;
@@ -384,8 +425,8 @@ pub(crate) fn find_visible_rect(
             && node.node_id == id
         {
             found = true;
-            let page = page_rect(border_box(b), matrix);
-            if let Some(part) = clips.visible_rect(id, page) {
+            let page = moved(page_rect(border_box(b), matrix), shift_of(scroll, id));
+            if let Some(part) = visible_part(clips, scroll, id, page) {
                 visible = Some(visible.map_or(part, |v| union(v, part)));
             }
         }
@@ -396,7 +437,7 @@ pub(crate) fn find_visible_rect(
     if found {
         return Some(visible.ok_or(()));
     }
-    contents_click_rect(layout_box, id, clips)
+    contents_click_rect(layout_box, id, clips, scroll)
 }
 
 /// The box of `id` the way [`find_visible_rect`] sees it but before any
@@ -436,6 +477,7 @@ fn contents_click_rect(
     layout_box: &LayoutBox,
     id: NodeId,
     clips: &ClipTable,
+    scroll: Scrolled<'_>,
 ) -> Option<Result<Rect, ()>> {
     let mut found = false;
     let mut stack = vec![(layout_box, Affine::IDENTITY)];
@@ -447,7 +489,8 @@ fn contents_click_rect(
             let border = border_box(b);
             if border.width > 0.0 && border.height > 0.0 {
                 found = true;
-                if let Some(part) = clips.visible_rect(node.node_id, page_rect(border, matrix)) {
+                let page = moved(page_rect(border, matrix), shift_of(scroll, node.node_id));
+                if let Some(part) = visible_part(clips, scroll, node.node_id, page) {
                     return Some(Ok(part));
                 }
             }

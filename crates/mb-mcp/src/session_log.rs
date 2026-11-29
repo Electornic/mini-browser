@@ -387,7 +387,8 @@ pub fn request_json(request: &Request, target: Option<&Target>) -> (&'static str
             )
         }
         Request::Press { key } => ("press", json!({"key": key})),
-        Request::Scroll { dy } => ("scroll", json!({"dy": dy})),
+        Request::Scroll { dy, id: None } => ("scroll", json!({"dy": dy})),
+        Request::Scroll { dy, id: Some(id) } => ("scroll", json!({"dy": dy, "id": id})),
         Request::Back => ("back", json!({})),
         Request::Forward => ("forward", json!({})),
         Request::Screenshot => ("screenshot", json!({})),
@@ -435,6 +436,7 @@ pub fn request_from_json(tool: &str, args: &Value) -> Result<Request, String> {
                 .get("dy")
                 .and_then(Value::as_f64)
                 .ok_or("scroll: missing `dy`")?,
+            id: optional("id"),
         },
         "back" => Request::Back,
         "forward" => Request::Forward,
@@ -476,7 +478,14 @@ mod tests {
             Request::Press {
                 key: "Enter".into(),
             },
-            Request::Scroll { dy: -600.0 },
+            Request::Scroll {
+                dy: -600.0,
+                id: None,
+            },
+            Request::Scroll {
+                dy: 200.0,
+                id: Some("e40".into()),
+            },
             Request::Back,
             Request::Forward,
             Request::Screenshot,

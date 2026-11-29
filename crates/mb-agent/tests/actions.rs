@@ -163,6 +163,7 @@ fn route(
         ),
         ("GET", "/long") => ("200 OK", String::new(), long_page()),
         ("GET", "/clipped") => ("200 OK", String::new(), CLIPPED_PAGE.into()),
+        ("GET", "/scrollers") => ("200 OK", String::new(), SCROLLERS_PAGE.into()),
         ("GET", "/concealed") => ("200 OK", String::new(), CONCEALED_PAGE.into()),
         ("GET", "/covered") => ("200 OK", String::new(), COVERED_PAGE.into()),
         ("GET", "/aria-names") => ("200 OK", String::new(), ARIA_NAMES_PAGE.into()),
@@ -549,6 +550,30 @@ body { margin: 0; }
 <div style="position: relative"><a href="javascript:void(0)" style="display: block; width: 300px; height: 40px">Run script</a><button style="position: absolute; left: 0; top: 0; width: 300px; height: 40px">Cover two</button></div>
 <p id="out">nothing pressed</p>
 </body></html>"#;
+
+/// Scroll containers (compat round 5 1c): `#side` (auto) holds `#nest`
+/// (auto) with a link and a button deep inside, and a link low in `#side`;
+/// `#hid` (`overflow: hidden`, vertical) hides a button; the page is tall.
+/// `moves` counts the page's `mousemove`s.
+const SCROLLERS_PAGE: &str = r##"<!doctype html><html><head><title>Scrollers</title><style>
+body { margin: 0; }
+#side { width: 300px; height: 120px; overflow: auto; }
+#side > .filler { height: 400px; }
+#nest { height: 80px; overflow: auto; }
+#nest > .filler { height: 300px; }
+#hid { width: 300px; height: 60px; overflow: hidden; }
+#hid > .filler { height: 300px; }
+#tall { height: 2000px; }
+a, button { display: block; height: 24px; }
+</style></head><body>
+<div id="side"><div class="filler">Side top</div>
+  <div id="nest"><div class="filler">Nest top</div><a href="#deep">Deep link</a><button id="nb" onclick="this.textContent='nest pressed'">Nest button</button></div>
+  <a href="#low">Low link</a></div>
+<div id="hid"><div class="filler">Slide</div><button onclick="this.textContent='hidden pressed'">Hidden button</button></div>
+<a href="#bottom">Bottom link</a>
+<div id="tall">Tall</div>
+<script>var moves = 0; document.addEventListener('mousemove', function () { moves++; });</script>
+</body></html>"##;
 
 /// Off the right of an 800px viewport (compat round 4 step 1c): a button
 /// wider than the window, a button and a link pushed past its right edge,
@@ -1160,6 +1185,127 @@ fn compat5_5_hover_shows_the_css_hover_menu() {
     find(&after, Role::Link, "Account settings");
 }
 
+// --- compat round 5 step 1c: element scrolling -------------------------------
+
+fn scrollers(b: &mut AgentBrowser, server: &Server) -> Observation {
+    b.navigate(&server.url("/scrollers")).unwrap()
+}
+
+/// `(scrollTop of #id, page scroll)` as scripts read them.
+fn tops(b: &mut AgentBrowser, id: &str) -> (f32, f32) {
+    let js = &mut b.state_mut().js;
+    let read = |js: &mut mb_runtime::js::JsRuntime, src: &str| -> f32 {
+        js.execute(src).unwrap().parse().unwrap()
+    };
+    (
+        read(js, &format!("document.getElementById('{id}').scrollTop")),
+        read(js, "document.documentElement.scrollTop"),
+    )
+}
+
+#[test]
+fn click_scrolls_container_ancestors_into_view() {
+    let server = Server::start();
+    let mut b = browser(ApproveMode::Deny);
+    let page = scrollers(&mut b, &server);
+    let after = b.click(find(&page, Role::Button, "Nest button")).unwrap();
+    find(&after, Role::Button, "nest pressed");
+    assert!(tops(&mut b, "nest").0 > 0.0, "the inner box scrolled");
+    assert!(tops(&mut b, "side").0 > 0.0, "and the outer one");
+}
+
+#[test]
+fn click_scrolls_overflow_hidden_carousel_into_view() {
+    // D4: the agent's click scrolls `overflow: hidden` boxes too (a person
+    // would use the carousel's controls; WebDriver / Playwright scroll).
+    let server = Server::start();
+    let mut b = browser(ApproveMode::Deny);
+    let page = scrollers(&mut b, &server);
+    let after = b.click(find(&page, Role::Button, "Hidden button")).unwrap();
+    find(&after, Role::Button, "hidden pressed");
+    assert!(tops(&mut b, "hid").0 > 0.0);
+}
+
+#[test]
+fn scroll_tool_target_scrolls_its_container() {
+    let server = Server::start();
+    let mut b = browser(ApproveMode::Deny);
+    let page = scrollers(&mut b, &server);
+    let low = find(&page, Role::Link, "Low link");
+    b.scroll_in(100.0, Some(low)).unwrap();
+    assert_eq!(tops(&mut b, "side"), (100.0, 0.0), "the box, not the page");
+    // An element inside the nested box: the nested box.
+    let deep = find(&page, Role::Link, "Deep link");
+    b.scroll_in(50.0, Some(deep)).unwrap();
+    assert_eq!(tops(&mut b, "nest").0, 50.0);
+    assert_eq!(tops(&mut b, "side"), (100.0, 0.0));
+}
+
+#[test]
+fn agent_container_scroll_does_not_move_pointer() {
+    let server = Server::start();
+    let mut b = browser(ApproveMode::Deny);
+    let page = scrollers(&mut b, &server);
+    b.hover(find(&page, Role::Link, "Bottom link")).unwrap();
+    let moves = b.state_mut().js.execute("moves").unwrap();
+    b.scroll_in(80.0, Some(find(&page, Role::Link, "Low link")))
+        .unwrap();
+    b.click(find(&page, Role::Button, "Nest button")).unwrap();
+    // The click moves the pointer (one move to its point), its scroll
+    // doesn't: no wheel, no pointer trip to the box.
+    let after: u32 = b.state_mut().js.execute("moves").unwrap().parse().unwrap();
+    let before: u32 = moves.parse().unwrap();
+    assert_eq!(after, before + 1, "only the click's own move");
+}
+
+#[test]
+fn scroll_tool_without_target_scrolls_page_not_hovered_box() {
+    let server = Server::start();
+    let mut b = browser(ApproveMode::Deny);
+    let page = scrollers(&mut b, &server);
+    // The pointer rests over #side (a wheel there would scroll it).
+    b.hover(find(&page, Role::Link, "Low link")).unwrap();
+    let (side, _) = tops(&mut b, "side");
+    b.scroll(200.0).unwrap();
+    assert_eq!(tops(&mut b, "side"), (side, 200.0));
+}
+
+#[test]
+fn agent_scroll_matches_probe_plan() {
+    let server = Server::start();
+    let mut b = browser(ApproveMode::Deny);
+    let page = scrollers(&mut b, &server);
+    let button = find(&page, Role::Button, "Nest button");
+    // What the probe's ②s computes for it…
+    let (planned, reached) = {
+        let view = b.state().current_view().unwrap();
+        let document = b.state().parsed_document.borrow();
+        let viewport = mb_agent::reach::Viewport {
+            width: 800.0,
+            height: 600.0,
+        };
+        let ctx = mb_agent::reach::ReachContext::new(&document, &view, viewport, 0.0);
+        assert!(ctx.classify(button).scrollable(), "scrollable today");
+        let planned = mb_agent::reach::click_scroll(
+            &view.layout_root,
+            &view.scrolls,
+            &view.clips,
+            &mb_runtime::view::ScrollState::default(),
+            button,
+            0.0,
+            viewport,
+            view.document_height,
+        )
+        .unwrap();
+        (planned, ctx.scrollable_reaches(button))
+    };
+    assert!(reached);
+    // …is exactly where the click scrolls.
+    b.click(button).unwrap();
+    assert_eq!(b.state().element_scroll(), &planned.state);
+    assert_eq!(b.state().scroll_offset, planned.page);
+}
+
 // --- compat round 5 step 1b: hover tool, the agent's pointer ---------------
 
 #[test]
@@ -1261,18 +1407,6 @@ fn last_mover_owns_the_pointer() {
 }
 
 #[test]
-fn compat5_6_link_low_in_a_scrolling_sidebar_is_refused_today() {
-    let server = Server::start();
-    let mut b = browser(ApproveMode::Deny);
-    let page = compat5_page(&mut b, &server);
-    let deep = find(&page, Role::Link, "Chapter 9");
-    let err = b.click(deep).unwrap_err();
-    assert_eq!(err.code(), "not_interactable");
-    assert!(err.message().contains("clipped"), "{}", err.message());
-}
-
-#[test]
-#[ignore = "compat5 item 6 — step 1c (container scrolling)"]
 fn compat5_6_click_scrolls_the_sidebar_to_the_link() {
     let server = Server::start();
     let mut b = browser(ApproveMode::Deny);
@@ -1986,8 +2120,9 @@ fn click_with_no_horizontal_intersection_is_refused_with_a_next_action() {
 #[test]
 fn carousel_slide_is_refused_as_clipped_with_a_carousel_hint() {
     // `overflow: hidden` window, slide outside it sideways: use the
-    // carousel's own controls. `overflow-x: auto` scroller: the engine can't
-    // scroll it — a link's URL to navigate to instead.
+    // carousel's own controls. `overflow-x: auto` scroller, link to the
+    // side: the click scrolls boxes only vertically (round 5 1c) — a link's
+    // URL to navigate to instead.
     let server = Server::start();
     let mut b = browser(ApproveMode::Deny);
     let page = b.navigate(&server.url("/wide")).unwrap();

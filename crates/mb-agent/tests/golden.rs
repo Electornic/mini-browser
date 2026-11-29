@@ -54,6 +54,7 @@ fn observe_source(name: &str, source: &str, scroll_y: f32, options: ObserveOptio
             viewport_height: VIEWPORT_H,
             settled: None,
             click_listeners: &[],
+            scroll: None,
         },
         &options,
     )

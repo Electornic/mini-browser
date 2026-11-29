@@ -1428,6 +1428,7 @@ fn judge(case: &Case) -> Result<(), Failure> {
     check_box(&view.layout_root, check_width, &mut Vec::new())?;
     check_commands(&view.commands)?;
     check_hits(&view)?;
+    check_scrolled(&view, &format!("{html_src}{css_src}"))?;
     // Step 3: the scissor paths (byte-loop clamps, cropped scratch
     // pixmaps) see every generated clip shape. A small surface keeps it
     // cheap; scaling down keeps most of the page on it.
@@ -1520,6 +1521,85 @@ fn check_box(
 /// on a box it must pass through — `visibility: hidden`, `pointer-events:
 /// none`, inert — and its path leads back to the box it named.
 fn check_hits(view: &view::DocumentView) -> Result<(), Failure> {
+    check_hits_with(view, &view::ScrollState::default())
+}
+
+/// Round 5 1c: element scrolling. Every scroll container gets a random
+/// offset in its range from a stream of its own (seeded by the case text,
+/// so the generator's streams and shrinking are untouched), then the hit
+/// test is judged again under it and the scrolled display list checked.
+/// Also: nothing scrolled, the paint walk's clip pieces meet to the clip
+/// table's clip for every box in a container (what lets the hit test use
+/// the table while nothing is scrolled).
+fn check_scrolled(view: &view::DocumentView, text: &str) -> Result<(), Failure> {
+    if view.scrolls.is_empty() {
+        return Ok(());
+    }
+    let zero = view::ScrollState::default();
+    let mut stack = vec![&view.layout_root];
+    while let Some(b) = stack.pop() {
+        let node = match &b.box_type {
+            layout::BoxType::BlockNode(n)
+            | layout::BoxType::FlexNode(n)
+            | layout::BoxType::GridNode(n)
+            | layout::BoxType::TableNode(n) => Some(n),
+            layout::BoxType::AnonymousBlock => None,
+        };
+        if let Some(node) = node
+            && view.scrolls.member(node.node_id).is_some()
+        {
+            let table = view.clips.clip_of(node.node_id);
+            let pieces = zero.clip_from_pieces(&view.scrolls, &view.clips, node.node_id);
+            let hidden =
+                |c: Option<layout::Rect>| c.is_some_and(|c| c.width <= 0.0 || c.height <= 0.0);
+            if table != pieces && !(hidden(table) && hidden(pieces)) {
+                return Err(Failure {
+                    kind: Kind::HitMismatch,
+                    detail: format!(
+                        "scroll clip pieces {pieces:?} differ from the clip table {table:?}"
+                    ),
+                });
+            }
+        }
+        stack.extend(b.children.iter());
+    }
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in text.bytes() {
+        hash = (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
+    }
+    let mut rng = Rng::new(hash ^ 0x0005_C201_1ED0);
+    let mut ids: Vec<_> = view.scrolls.containers().map(|(id, _)| id).collect();
+    ids.sort();
+    let mut state = view::ScrollState::default();
+    for id in ids {
+        let Some(b) = view.scrolls.scroll_box(id) else {
+            continue;
+        };
+        let pick = |rng: &mut Rng, max: f32| {
+            if max <= 0.0 || !max.is_finite() {
+                0.0
+            } else {
+                (rng.below(1001) as f32 / 1000.0) * max
+            }
+        };
+        let x = pick(&mut rng, b.max_scroll_x());
+        let y = pick(&mut rng, b.max_scroll_y());
+        state.set(&view.scrolls, id, (x, y));
+    }
+    let scrolled = match quietly(|| view::apply_scroll(&view.commands, &state)) {
+        Ok(commands) => commands,
+        Err(payload) => {
+            return Err(Failure {
+                kind: Kind::Panic,
+                detail: format!("apply_scroll: {}", panic_message(payload.as_ref())),
+            });
+        }
+    };
+    check_commands(&scrolled)?;
+    check_hits_with(view, &state)
+}
+
+fn check_hits_with(view: &view::DocumentView, state: &view::ScrollState) -> Result<(), Failure> {
     for gx in 0..6 {
         for gy in 0..5 {
             let point = (gx as f32 * 150.0 + 7.0, gy as f32 * 140.0 + 9.0);
@@ -1527,8 +1607,16 @@ fn check_hits(view: &view::DocumentView) -> Result<(), Failure> {
                 mouse_position: Some((point.0, point.1 + mb_engine::chrome::CHROME_HEIGHT)),
                 ..Default::default()
             };
-            let hit =
-                quietly(|| view::compute_hovered_hit(&input, &view.layout_root, &view.clips, 0.0));
+            let hit = quietly(|| {
+                view::compute_hovered_hit_scrolled(
+                    &input,
+                    &view.layout_root,
+                    &view.clips,
+                    &view.scrolls,
+                    state,
+                    0.0,
+                )
+            });
             let hit = match hit {
                 Ok(hit) => hit,
                 Err(payload) => {
@@ -1633,6 +1721,17 @@ fn check_commands(commands: &[DisplayCommand]) -> Result<(), Failure> {
                 }
                 check_commands(inner)?;
                 Some(*clip)
+            }
+            // Round 5 1c: a scroll group is never empty either.
+            DisplayCommand::ScrollGroup(_, inner) => {
+                if inner.is_empty() {
+                    return Err(Failure {
+                        kind: Kind::NonFinite,
+                        detail: "empty scroll group".into(),
+                    });
+                }
+                check_commands(inner)?;
+                None
             }
         };
         if let Some(r) = rect

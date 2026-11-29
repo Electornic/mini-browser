@@ -42,8 +42,9 @@ pub enum ClipHint {
     /// Its nearest clipping ancestor is `overflow: hidden`/`clip` and it
     /// lies sideways outside it — a carousel or slider slide.
     Carousel,
-    /// Its nearest clipping ancestor scrolls (`overflow: auto`/`scroll`) —
-    /// the engine can't scroll inside boxes.
+    /// Its nearest clipping ancestor scrolls (`overflow: auto`/`scroll`)
+    /// but scrolling it up and down doesn't show it — it lies to the side
+    /// (compat round 5 1c: the click scrolls boxes vertically only).
     ScrollContainer,
     /// Anything else (sr-only text, clipped vertically — step 3b).
     Other,
@@ -373,7 +374,7 @@ impl NotInteractableReason {
         match self {
             Self::Clipped(ClipHint::Carousel) => "It is outside the visible window of a box that hides its overflow — likely a slide of a carousel or slider: use that box's next/previous controls to bring it into view, then `observe` again.".into(),
             Self::Clipped(ClipHint::ScrollContainer) => {
-                format!("It is outside the visible part of a scrollable box, and the engine can't scroll inside boxes.{detour}")
+                format!("It is outside the visible part of a scrollable box, to the side, and the browser can't scroll boxes sideways (only up and down).{detour}")
             }
             Self::OutsideViewportX { .. } => {
                 format!("The page is wider than the viewport and the engine can't scroll sideways.{detour}")

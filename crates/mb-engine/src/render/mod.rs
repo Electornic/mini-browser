@@ -15,6 +15,7 @@ use crate::{
 mod display_list;
 mod raster;
 
+pub(crate) use display_list::wrap_box_commands;
 pub use display_list::{
     PaintContext, build_display_list, build_display_list_with_clips,
     build_display_list_with_hidden, field_display_value, is_visibility_hidden, paint_order,
@@ -182,6 +183,13 @@ pub enum DisplayCommand {
     /// nothing. Consumers that look for a command kind must descend into it
     /// — use [`walk_commands`], not a flat `iter()`.
     ClipGroup(Rect, Vec<DisplayCommand>),
+    /// What scrolls inside scroll container `NodeId` (compat round 5 1c):
+    /// the inner commands are in unscrolled page coordinates and move by
+    /// that container's offset at frame time (`view::apply_scroll` — the
+    /// offsets are frame input, outside the view cache). Always inside the
+    /// `ClipGroup` of the container's port. A consumer that ignores scroll
+    /// state (a test raster, a bottom measure) reads it as offset 0.
+    ScrollGroup(crate::dom::NodeId, Vec<DisplayCommand>),
 }
 
 /// Visit every command of `commands` in paint order, descending into
@@ -191,8 +199,9 @@ pub enum DisplayCommand {
 pub fn walk_commands<'a>(commands: &'a [DisplayCommand], f: &mut impl FnMut(&'a DisplayCommand)) {
     for command in commands {
         f(command);
-        if let DisplayCommand::TransformGroup(_, inner) | DisplayCommand::ClipGroup(_, inner) =
-            command
+        if let DisplayCommand::TransformGroup(_, inner)
+        | DisplayCommand::ClipGroup(_, inner)
+        | DisplayCommand::ScrollGroup(_, inner) = command
         {
             walk_commands(inner, f);
         }
@@ -464,6 +473,9 @@ pub fn scale_display_list(commands: &[DisplayCommand], factor: f32) -> Vec<Displ
             ),
             DisplayCommand::ClipGroup(clip, inner) => {
                 DisplayCommand::ClipGroup(rect(clip), scale_display_list(inner, factor))
+            }
+            DisplayCommand::ScrollGroup(container, inner) => {
+                DisplayCommand::ScrollGroup(*container, scale_display_list(inner, factor))
             }
         })
         .collect()

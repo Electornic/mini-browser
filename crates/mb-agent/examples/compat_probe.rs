@@ -755,6 +755,10 @@ fn push_columns(row: &mut Row, columns: Option<&Columns>) {
     col("details_hidden_elements", &|c| {
         c.details.hidden_elements.to_string()
     });
+    // Round 5 1c: ②s's numerator (the denominator is `obs_u_scrollable`).
+    col("scrollable_reached", &|c| {
+        c.reach.scrollable_reached.to_string()
+    });
 }
 
 /// Round 5 P3 + P4 columns (the new list), shared by a run's row and
@@ -891,6 +895,9 @@ struct Reachability {
     /// Round 5 P2: `clipped` = `clipped5` + `scrollable`.
     clipped5: usize,
     scrollable: usize,
+    /// Round 5 1c `②s`: the `scrollable` ones the click's own scroll and
+    /// hit test reach (`ReachContext::scrollable_reaches`).
+    scrollable_reached: usize,
     offscreen_x: usize,
     offscreen_x_ours: usize,
     intercepted: usize,
@@ -991,6 +998,7 @@ fn reachability(
             Reach::Scrollable => {
                 r.clipped += 1;
                 r.scrollable += 1;
+                r.scrollable_reached += usize::from(ctx.scrollable_reaches(element.id));
                 format!("{category}:scrollable")
             }
             Reach::OffscreenX { .. } => {
@@ -2877,6 +2885,8 @@ fn flatten_clips(commands: &[render::DisplayCommand]) -> Vec<render::DisplayComm
     for command in commands {
         match command {
             render::DisplayCommand::ClipGroup(_, inner) => out.extend(flatten_clips(inner)),
+            // Round 5 1c: the probe's frame is unscrolled (offset 0).
+            render::DisplayCommand::ScrollGroup(_, inner) => out.extend(flatten_clips(inner)),
             other => out.push(other.clone()),
         }
     }

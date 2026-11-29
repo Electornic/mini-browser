@@ -204,6 +204,7 @@ mod tests {
                 },
                 underline: false,
                 clip: None,
+                node: None,
             },
             LinkTarget {
                 href: "/a".into(),
@@ -215,6 +216,7 @@ mod tests {
                 },
                 underline: true,
                 clip: None,
+                node: None,
             },
         ];
 
@@ -4338,5 +4340,311 @@ mod tests {
             },
         );
         assert_eq!(b.status_text, "menu (todo)", "acted on the press frame");
+    }
+
+    // ---- compat round 5 step 1c: element scrolling ----
+
+    /// `#outer` (100px, auto) holds 280px of content (range 180): `#inner`
+    /// (60px, auto, 200px of content with `#deep` at 150px) after 20px,
+    /// then `#mid` at 240px. `#hid` (50px, hidden) below; then 2000px of page.
+    const SCR_PAGE: &str = concat!(
+        r#"<div id="outer"><div id="pad"></div>"#,
+        r##"<div id="inner"><div id="gap"></div><a id="deep" href="#deep">Deep</a></div>"##,
+        r##"<a id="mid" href="#mid">Mid</a></div>"##,
+        r#"<div id="hid"><div id="hidfill">x</div></div><div id="tail"></div>"#
+    );
+    const SCR_CSS: &str = concat!(
+        "#outer { height: 100px; overflow: auto; } #pad { height: 20px; } ",
+        "#inner { height: 60px; overflow: auto; } #gap { height: 150px; } ",
+        "#deep { height: 50px; } #mid { margin-top: 160px; height: 40px; } ",
+        "#hid { height: 50px; overflow: hidden; } #hidfill { height: 200px; } ",
+        "#tail { height: 2000px; }"
+    );
+
+    fn scr_page(extra: &str) -> BrowserState {
+        act_page_css(&format!("{SCR_PAGE}{extra}"), SCR_CSS)
+    }
+
+    fn scr_node(b: &BrowserState, id: &str) -> mb_runtime::dom::NodeId {
+        let document = b.parsed_document.borrow();
+        let mut stack = document.roots().to_vec();
+        while let Some(n) = stack.pop() {
+            if document
+                .element_data(n)
+                .is_some_and(|e| e.attributes.get("id").is_some_and(|v| v == id))
+            {
+                return n;
+            }
+            if let Some(node) = document.get(n) {
+                stack.extend(node.children.iter().copied());
+            }
+        }
+        panic!("no #{id}")
+    }
+
+    fn scr_top(b: &mut BrowserState, id: &str) -> f32 {
+        act_js(b, &format!("document.getElementById('{id}').scrollTop"))
+            .parse()
+            .unwrap()
+    }
+
+    fn wheel_at(b: &mut BrowserState, at: (f32, f32), ticks: f32) {
+        let _ = b.display_list(
+            800,
+            600,
+            &input::WindowInput {
+                mouse_position: Some((at.0, at.1 + CHROME_HEIGHT)),
+                scroll_y: -ticks,
+                ..input::WindowInput::default()
+            },
+        );
+    }
+
+    #[test]
+    fn wheel_scrolls_innermost_container_and_latches() {
+        let mut b = scr_page("");
+        let at = ptr_point(&mut b, "inner");
+        wheel_at(&mut b, at, 1.0);
+        assert_eq!(scr_top(&mut b, "inner"), 24.0);
+        assert_eq!(scr_top(&mut b, "outer"), 0.0);
+        assert_eq!(b.scroll_offset, 0.0);
+        // inner's range is 200 - 60 = 140: it ends, and only then the next
+        // wheel goes outward — one box per frame.
+        for _ in 0..5 {
+            wheel_at(&mut b, at, 1.0);
+        }
+        assert_eq!(scr_top(&mut b, "inner"), 140.0);
+        assert_eq!(scr_top(&mut b, "outer"), 0.0);
+        wheel_at(&mut b, at, 1.0);
+        assert_eq!(scr_top(&mut b, "inner"), 140.0);
+        assert_eq!(scr_top(&mut b, "outer"), 24.0);
+        assert_eq!(b.scroll_offset, 0.0);
+    }
+
+    #[test]
+    fn wheel_does_not_scroll_overflow_hidden() {
+        let mut b = scr_page("");
+        let at = ptr_point(&mut b, "hid");
+        wheel_at(&mut b, at, 1.0);
+        assert_eq!(scr_top(&mut b, "hid"), 0.0);
+        assert_eq!(b.scroll_offset, 24.0, "the page took it");
+        // A script still scrolls it (CSSOM View: hidden is a scroll box).
+        act_js(&mut b, "document.getElementById('hid').scrollTop = 30");
+        assert_eq!(scr_top(&mut b, "hid"), 30.0);
+    }
+
+    #[test]
+    fn scroll_does_not_rebuild_style_or_layout() {
+        let mut b = scr_page("");
+        frame(&mut b);
+        let before = b.current_view().unwrap();
+        // A script's scroll, then an agent scroll move: no pointer, so
+        // nothing else (`:hover`) can ask for a rebuild.
+        act_js(&mut b, "document.getElementById('outer').scrollTop = 80");
+        frame(&mut b);
+        let outer = scr_node(&b, "outer");
+        let generation = b.document_generation();
+        let _ = b.display_list(
+            800,
+            600,
+            &input::WindowInput {
+                scroll_moves: vec![input::ScrollMove {
+                    target: input::ScrollMoveTarget::Box(outer),
+                    y: 150.0,
+                }],
+                scroll_moves_generation: generation,
+                ..input::WindowInput::default()
+            },
+        );
+        assert_eq!(b.element_scroll().offset(outer), (0.0, 150.0));
+        let after = b.current_view().unwrap();
+        assert!(
+            std::rc::Rc::ptr_eq(&before, &after),
+            "the cached view (style + layout + paint) was reused"
+        );
+    }
+
+    #[test]
+    fn scroll_top_is_clamped_and_fires_scroll_before_raf() {
+        let mut b = scr_page(concat!(
+            "<script>var log = []; var o = document.getElementById('outer');",
+            "o.addEventListener('scroll', function (e) { log.push('scroll:' + e.bubbles); });",
+            "document.addEventListener('scroll', function () { log.push('doc'); });</script>"
+        ));
+        let read = act_js(
+            &mut b,
+            "o.scrollTop = 9999; requestAnimationFrame(function () { log.push('raf'); }); \
+             o.scrollTop",
+        );
+        assert_eq!(read, "180", "clamped to 280 - 100 at once");
+        assert_eq!(act_js(&mut b, "log.join()"), "\"\"", "the event is async");
+        frame(&mut b);
+        assert_eq!(act_js(&mut b, "log.join()"), "\"scroll:false,raf\"");
+        frame(&mut b);
+        assert_eq!(act_js(&mut b, "log.join()"), "\"scroll:false,raf\"", "once");
+    }
+
+    #[test]
+    fn hit_test_and_link_follow_container_scroll() {
+        let mut b = scr_page("");
+        // #mid sits at 240px inside a 100px box: out of view until scrolled.
+        act_js(&mut b, "document.getElementById('outer').scrollTop = 180");
+        frame(&mut b);
+        let at = ptr_point(&mut b, "mid");
+        let outer_top = act_js(
+            &mut b,
+            "document.getElementById('outer').getBoundingClientRect().top",
+        )
+        .parse::<f32>()
+        .unwrap();
+        assert!(at.1 > outer_top && at.1 < outer_top + 100.0, "{at:?}");
+        ptr_frame(&mut b, Some(at), true, true, false);
+        ptr_frame(&mut b, Some(at), false, false, false);
+        assert!(act_url(&b).ends_with("#mid"), "{}", act_url(&b));
+    }
+
+    #[test]
+    fn bounding_client_rect_follows_container_scroll() {
+        let mut b = scr_page("");
+        let top = |b: &mut BrowserState, id: &str| -> f32 {
+            act_js(
+                b,
+                &format!("document.getElementById('{id}').getBoundingClientRect().top"),
+            )
+            .parse()
+            .unwrap()
+        };
+        let (deep, mid) = (top(&mut b, "deep"), top(&mut b, "mid"));
+        act_js(&mut b, "document.getElementById('outer').scrollTop = 30");
+        act_js(&mut b, "document.getElementById('inner').scrollTop = 40");
+        assert_eq!(top(&mut b, "mid"), mid - 30.0, "read right after the write");
+        assert_eq!(top(&mut b, "deep"), deep - 70.0, "both containers");
+        frame(&mut b);
+        assert_eq!(top(&mut b, "deep"), deep - 70.0);
+    }
+
+    #[test]
+    fn window_scroll_to_moves_page() {
+        let mut b = scr_page(concat!(
+            "<script>var pageScrolls = 0; window.addEventListener('scroll', ",
+            "function () { pageScrolls++; });</script>"
+        ));
+        act_js(&mut b, "window.scrollTo(0, 300)");
+        assert_eq!(act_js(&mut b, "window.scrollY"), "300");
+        frame(&mut b);
+        assert_eq!(b.scroll_offset, 300.0);
+        assert_eq!(act_js(&mut b, "pageScrolls"), "1");
+        act_js(&mut b, "window.scrollBy(0, -100)");
+        frame(&mut b);
+        assert_eq!(b.scroll_offset, 200.0);
+        assert_eq!(act_js(&mut b, "window.pageYOffset"), "200");
+        // (`documentElement.scrollTop` is the page too — this fragment
+        // page has no `<html>`; the agent test page checks it.)
+    }
+
+    #[test]
+    fn scroll_plan_is_applied_in_one_frame() {
+        let mut b = scr_page(
+            "<script>var frames = 0; function tick() { frames++; requestAnimationFrame(tick); } requestAnimationFrame(tick);</script>",
+        );
+        let (outer, inner) = (scr_node(&b, "outer"), scr_node(&b, "inner"));
+        let moves = vec![
+            input::ScrollMove {
+                target: input::ScrollMoveTarget::Box(inner),
+                y: 100.0,
+            },
+            input::ScrollMove {
+                target: input::ScrollMoveTarget::Box(outer),
+                y: 50.0,
+            },
+            input::ScrollMove {
+                target: input::ScrollMoveTarget::Viewport,
+                y: 40.0,
+            },
+        ];
+        // A plan for another document is dropped.
+        let _ = b.display_list(
+            800,
+            600,
+            &input::WindowInput {
+                scroll_moves: moves.clone(),
+                scroll_moves_generation: b.document_generation() + 1,
+                ..input::WindowInput::default()
+            },
+        );
+        assert_eq!(b.element_scroll().offset(inner), (0.0, 0.0));
+        let frames = act_js(&mut b, "frames");
+        let _ = b.display_list(
+            800,
+            600,
+            &input::WindowInput {
+                scroll_moves: moves,
+                scroll_moves_generation: b.document_generation(),
+                ..input::WindowInput::default()
+            },
+        );
+        assert_eq!(b.element_scroll().offset(inner), (0.0, 100.0));
+        assert_eq!(b.element_scroll().offset(outer), (0.0, 50.0));
+        assert_eq!(b.scroll_offset, 40.0);
+        let one = frames.parse::<u32>().unwrap() + 1;
+        assert_eq!(act_js(&mut b, "frames"), one.to_string(), "one frame");
+    }
+
+    #[test]
+    fn scroll_state_resets_on_new_document() {
+        let mut b = scr_page("");
+        act_js(&mut b, "document.getElementById('outer').scrollTop = 50");
+        frame(&mut b);
+        assert!(!b.element_scroll().is_empty());
+        let html = b.document_html.clone();
+        b.install_document(html, SCR_CSS.into(), HashMap::new());
+        assert!(b.element_scroll().is_empty());
+        frame(&mut b);
+        assert_eq!(scr_top(&mut b, "outer"), 0.0);
+    }
+
+    #[test]
+    fn scroll_offset_is_clamped_after_relayout() {
+        let mut b = scr_page("");
+        act_js(&mut b, "document.getElementById('outer').scrollTop = 180");
+        frame(&mut b);
+        assert_eq!(scr_top(&mut b, "outer"), 180.0);
+        // The content shrinks to 150px: the range is 50 now.
+        act_js(
+            &mut b,
+            "document.getElementById('mid').style.display = 'none'; \
+             document.getElementById('inner').style.height = '60px'; \
+             document.getElementById('pad').style.height = '90px'",
+        );
+        frame(&mut b);
+        frame(&mut b);
+        assert_eq!(scr_top(&mut b, "outer"), 50.0);
+        let outer = scr_node(&b, "outer");
+        assert_eq!(b.element_scroll().offset(outer), (0.0, 50.0));
+        // A box that stops being a scroll container loses its offset.
+        act_js(
+            &mut b,
+            "document.getElementById('outer').style.overflow = 'visible'",
+        );
+        frame(&mut b);
+        frame(&mut b);
+        assert_eq!(b.element_scroll().offset(outer), (0.0, 0.0));
+    }
+
+    #[test]
+    fn non_finite_scroll_top_is_ignored() {
+        let mut b = scr_page("");
+        act_js(
+            &mut b,
+            "var o = document.getElementById('outer'); o.scrollTop = 50",
+        );
+        for bad in ["NaN", "Infinity", "-Infinity", "'x'"] {
+            act_js(&mut b, &format!("o.scrollTop = {bad}"));
+            assert_eq!(scr_top(&mut b, "outer"), 50.0, "{bad}");
+        }
+        act_js(&mut b, "o.scrollTo({ top: NaN }); window.scrollTo(0, NaN)");
+        frame(&mut b);
+        assert_eq!(scr_top(&mut b, "outer"), 50.0);
+        assert_eq!(b.scroll_offset, 0.0);
     }
 }

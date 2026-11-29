@@ -32,6 +32,9 @@ pub struct ObserveInput<'a> {
     pub settled: Option<bool>,
     /// Nodes with a JS `click` listener (sorted). Empty when unknown.
     pub click_listeners: &'a [NodeId],
+    /// The frame's element scrolling (compat round 5 1c): rects (viewport
+    /// scope, badges) follow it. `None` = nothing scrolled.
+    pub scroll: crate::index::Scrolled<'a>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -274,7 +277,12 @@ fn multiset_diff(before: &[String], after: &[String]) -> (Vec<String>, Vec<Strin
 }
 
 pub fn observe(input: &ObserveInput<'_>, options: &ObserveOptions) -> Observation {
-    let index = DomIndex::build(input.document, input.layout_root, input.click_listeners);
+    let index = DomIndex::build(
+        input.document,
+        input.layout_root,
+        input.click_listeners,
+        input.scroll,
+    );
     let in_scope = |rect: Rect| match options.scope {
         Scope::Full => true,
         Scope::Viewport => {
@@ -352,7 +360,7 @@ pub(crate) fn acting_element_at(
     click_listeners: &[NodeId],
     hit: NodeId,
 ) -> (Option<(NodeId, Role, String)>, String) {
-    let index = DomIndex::build(document, layout_root, click_listeners);
+    let index = DomIndex::build(document, layout_root, click_listeners, None);
     let element = std::iter::successors(Some(hit), |&n| index.parent(n))
         .find(|&n| index.element(n).is_some());
     let tag = element
@@ -373,7 +381,7 @@ pub(crate) fn labels_of_checkable(
     layout_root: &LayoutBox,
     id: NodeId,
 ) -> Vec<NodeId> {
-    let index = DomIndex::build(document, layout_root, &[]);
+    let index = DomIndex::build(document, layout_root, &[], None);
     if !matches!(classify(&index, id), Some(Role::Checkbox | Role::Radio)) {
         return Vec::new();
     }

@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use mb_runtime::chrome::CHROME_HEIGHT;
 use mb_runtime::dom::NodeId;
-use mb_runtime::input::WindowInput;
+use mb_runtime::input::{ScrollMove, ScrollMoveTarget, WindowInput};
 use mb_runtime::js::{FixedClock, JsOptions};
 use mb_runtime::layout::Rect;
 use mb_runtime::net::Url;
@@ -35,8 +35,6 @@ const QUIET_FRAMES: usize = 2;
 const TIMER_HORIZON_MS: u64 = 50;
 /// Upper bound on frames per settle, on top of the wall-clock timeout.
 const MAX_SETTLE_FRAMES: usize = 600;
-/// `WindowInput::scroll_y` is in wheel ticks; the runtime scrolls 24px each.
-const PX_PER_SCROLL_TICK: f32 = 24.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ClockMode {
@@ -321,6 +319,7 @@ impl AgentBrowser {
                 viewport_height: self.config.viewport_height as f32,
                 settled: self.last_settled,
                 click_listeners: &listeners,
+                scroll: Some((&view.scrolls, self.state.element_scroll())),
             },
             options,
         )
@@ -546,9 +545,59 @@ impl AgentBrowser {
 
     /// Scroll the page by `dy` CSS px (negative = up).
     pub fn scroll(&mut self, dy: f32) -> Result<Observation, AgentError> {
+        self.scroll_in(dy, None)
+    }
+
+    /// Scroll by `dy` CSS px (compat round 5 1c, D4): with `target`, the
+    /// nearest scroll container a person's wheel would scroll that holds it
+    /// (the element itself when it is one); without, or when there is
+    /// none, the page. An exact scroll move, never a wheel — a wheel would
+    /// go to whatever box is under the agent's pointer (it stays where it
+    /// last clicked).
+    pub fn scroll_in(
+        &mut self,
+        dy: f32,
+        target: Option<NodeId>,
+    ) -> Result<Observation, AgentError> {
+        if let Some(id) = target {
+            if !self.is_issued(id) {
+                return Err(AgentError::StaleElement {
+                    id,
+                    page_changed: true,
+                    by_person: self.changed_by_person(),
+                });
+            }
+            if self.state.parsed_document.borrow().get(id).is_none() {
+                return Err(AgentError::StaleElement {
+                    id,
+                    page_changed: false,
+                    by_person: self.changed_by_person(),
+                });
+            }
+        }
         self.act(|browser| {
+            let container = target.and_then(|id| {
+                let view = browser.state.current_view()?;
+                view.scrolls.chain(id).into_iter().find(|&c| {
+                    view.scrolls
+                        .scroll_box(c)
+                        .is_some_and(|b| b.user_scrollable)
+                })
+            });
+            let step = match container {
+                Some(container) => ScrollMove {
+                    target: ScrollMoveTarget::Box(container),
+                    y: browser.state.element_scroll().offset(container).1 + dy,
+                },
+                None => ScrollMove {
+                    target: ScrollMoveTarget::Viewport,
+                    y: browser.state.scroll_offset + dy,
+                },
+            };
+            let generation = browser.state.document_generation();
             browser.frame(WindowInput {
-                scroll_y: -dy / PX_PER_SCROLL_TICK,
+                scroll_moves: vec![step],
+                scroll_moves_generation: generation,
                 ..WindowInput::default()
             });
             Ok(())
@@ -1016,8 +1065,8 @@ impl AgentBrowser {
     /// *human* input (`from_agent = false`), so the policy and the
     /// password rule see exactly what they saw when it was recorded.
     pub fn fill_as_person(&mut self, id: NodeId, text: &str) -> Result<(), AgentError> {
-        let rect = self.target_rect(id, false)?;
-        self.scroll_into_view(rect);
+        self.target_rect(id, false)?;
+        self.scroll_into_view(id);
         let rect = self.target_rect(id, false)?;
         let point = self.click_point(rect);
         let press = WindowInput {
@@ -1070,9 +1119,9 @@ impl AgentBrowser {
     // Where the agent's click on `id` lands: scrolled into view, its
     // in-view centre, refused when something else would take it.
     fn own_press_point(&mut self, id: NodeId) -> Result<(f32, f32), AgentError> {
-        let rect = self.agent_target_rect(id)?;
+        self.agent_target_rect(id)?;
         self.last_target = Some((self.state.document_generation(), id));
-        self.scroll_into_view(rect);
+        self.scroll_into_view(id);
         let rect = self.agent_target_rect(id)?;
         let point = self.click_point(rect);
         self.refuse_if_intercepted(id, point)?;
@@ -1108,10 +1157,10 @@ impl AgentBrowser {
     // (scrolled into view, not intercepted) — `None`: keep the refusal.
     fn label_press_point(&mut self, id: NodeId, refusal: &AgentError) -> Option<(f32, f32)> {
         for label in self.label_candidates(id, refusal) {
-            let Ok(rect) = self.reach_rect(label, true) else {
+            if self.reach_rect(label, true).is_err() {
                 continue;
-            };
-            self.scroll_into_view(rect);
+            }
+            self.scroll_into_view(label);
             let Ok(rect) = self.reach_rect(label, true) else {
                 continue;
             };
@@ -1185,9 +1234,34 @@ impl AgentBrowser {
                 })
                 .flatten()
         });
+        // What shows now, with the frame's element scrolling; clipped away
+        // but shown by scrolling its containers (compat round 5 1c — the
+        // click scrolls them, `overflow: hidden` ones too): where it will
+        // be once scrolled.
         let visible = match refusal {
             Some(_) => None,
-            None => reach::visible_rect(&view.layout_root, id, &view.clips),
+            None => match reach::visible_rect_in(
+                &view.layout_root,
+                id,
+                &view.clips,
+                &view.scrolls,
+                self.state.element_scroll(),
+            ) {
+                Some(Err(())) => match reach::click_scroll(
+                    &view.layout_root,
+                    &view.scrolls,
+                    &view.clips,
+                    self.state.element_scroll(),
+                    id,
+                    self.state.scroll_offset,
+                    self.reach_viewport(),
+                    view.document_height,
+                ) {
+                    Some(scrolled) => Some(Ok(scrolled.visible)),
+                    None => Some(Err(())),
+                },
+                other => other,
+            },
         };
         match (refusal, visible) {
             (Some(why), _) => Err(why),
@@ -1213,9 +1287,9 @@ impl AgentBrowser {
 
     /// A `NotInteractable` for `id`, naming an issued label of a checkbox
     /// or radio (the checkbox hack's way in — docs/compat-round4.md N3).
-    /// For an intercepted click, one outside the viewport or one inside a
-    /// box the engine can't scroll, also the target's link URL (page
-    /// content) to `navigate` to.
+    /// For an intercepted click, one outside the viewport or one to the
+    /// side in a scrolling box (scrolled vertically only), also the
+    /// target's link URL (page content) to `navigate` to.
     fn not_interactable(&self, id: NodeId, reason: Why) -> AgentError {
         let label = self.state.current_view().and_then(|view| {
             let document = self.state.parsed_document.borrow();
@@ -1257,10 +1331,12 @@ impl AgentBrowser {
             mouse_position: Some(point),
             ..WindowInput::default()
         };
-        let hit = view::compute_hovered_hit(
+        let hit = view::compute_hovered_hit_scrolled(
             &input,
             &view.layout_root,
             &view.clips,
+            &view.scrolls,
+            self.state.element_scroll(),
             self.state.scroll_offset,
         )
         .and_then(|hit| hit.node_id);
@@ -1309,16 +1385,49 @@ impl AgentBrowser {
         Url::parse(&resolved).is_ok().then_some(resolved)
     }
 
-    // Bring the element's box into the viewport, centred, via the wheel
-    // (the engine clamps the result — `reach::scroll_for_click` predicts it).
-    fn scroll_into_view(&mut self, rect: Rect) {
-        let scroll = self.state.scroll_offset;
-        let Some(target) = reach::scroll_target(rect, scroll, self.config.viewport_height as f32)
-        else {
+    // Bring `id` into view the way the click does (compat round 5 1c,
+    // D4): its scroll containers — `overflow: hidden` ones too — by the
+    // shared plan, then the page, centred (Puppeteer / Playwright), all as
+    // one frame of exact scroll moves (`reach::click_scroll` — what the
+    // probe's ②s measures). Not a wheel: the pointer stays and no inner
+    // box catches it. Vertical only.
+    fn scroll_into_view(&mut self, id: NodeId) {
+        let Some(view) = self.state.current_view() else {
             return;
         };
+        let Some(scrolled) = reach::click_scroll(
+            &view.layout_root,
+            &view.scrolls,
+            &view.clips,
+            self.state.element_scroll(),
+            id,
+            self.state.scroll_offset,
+            self.reach_viewport(),
+            view.document_height,
+        ) else {
+            return;
+        };
+        let mut moves: Vec<ScrollMove> = scrolled
+            .steps
+            .iter()
+            .map(|&(container, y)| ScrollMove {
+                target: ScrollMoveTarget::Box(container),
+                y,
+            })
+            .collect();
+        if scrolled.page != self.state.scroll_offset {
+            moves.push(ScrollMove {
+                target: ScrollMoveTarget::Viewport,
+                y: scrolled.page,
+            });
+        }
+        if moves.is_empty() {
+            return;
+        }
+        let generation = self.state.document_generation();
         self.frame(WindowInput {
-            scroll_y: -(target - scroll) / PX_PER_SCROLL_TICK,
+            scroll_moves: moves,
+            scroll_moves_generation: generation,
             ..WindowInput::default()
         });
     }

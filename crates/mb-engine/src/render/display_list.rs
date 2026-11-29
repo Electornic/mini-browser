@@ -7,8 +7,9 @@ use std::collections::HashMap;
 
 use crate::{
     css::{Color, ColorStop, StopPosition, TransformOp, Unit, Value},
+    dom::NodeId,
     dom::NodeType,
-    layout::{ClipTable, Dimensions, LayoutBox, Rect, compute_clips},
+    layout::{ClipTable, Dimensions, LayoutBox, Rect, ScrollTable, compute_clips},
     resource::LoadedImage,
     url::Url,
 };
@@ -53,19 +54,28 @@ pub fn build_display_list_with_clips(
     paint: &PaintContext,
     clips: &ClipTable,
 ) -> Vec<DisplayCommand> {
-    build_display_list_with_hidden(layout_root, paint, clips).0
+    build_display_list_with_hidden(layout_root, paint, clips, &ScrollTable::default()).0
 }
 
 /// [`build_display_list_with_clips`] plus, separately, the commands the
 /// `visibility: hidden` boxes would have painted (compat round 4 step 1a).
 /// Those are never drawn; the view measures them so the scrollable height
 /// still counts hidden content, as Chrome's scroll overflow does.
+///
+/// `scrolls` (compat round 5 1c): what scrolls inside a scroll container
+/// goes into a `ScrollGroup` of it (see [`wrap_box_commands`]), so the
+/// frame can move it without repainting. An empty table = no groups.
 pub fn build_display_list_with_hidden(
     layout_root: &LayoutBox,
     paint: &PaintContext,
     clips: &ClipTable,
+    scrolls: &ScrollTable,
 ) -> (Vec<DisplayCommand>, Vec<DisplayCommand>) {
-    let ctx = &Painter { paint, clips };
+    let ctx = &Painter {
+        paint,
+        clips,
+        scrolls,
+    };
     let mut commands = Vec::new();
     let mut hidden = Vec::new();
     // The root layout box is treated as the initial stacking context: every
@@ -119,6 +129,7 @@ pub fn paint_order(layout_root: &LayoutBox) -> Vec<(&LayoutBox, Affine)> {
 struct Painter<'a> {
     paint: &'a PaintContext<'a>,
     clips: &'a ClipTable,
+    scrolls: &'a ScrollTable,
 }
 
 // Chrome UI and scrolling both reuse this helper to move already-built commands around.
@@ -166,6 +177,9 @@ pub fn translate(mut commands: Vec<DisplayCommand>, dx: f32, dy: f32) -> Vec<Dis
             DisplayCommand::ClipGroup(clip, inner) => {
                 clip.x += dx;
                 clip.y += dy;
+                *inner = translate(std::mem::take(inner), dx, dy);
+            }
+            DisplayCommand::ScrollGroup(_, inner) => {
                 *inner = translate(std::mem::take(inner), dx, dy);
             }
         }
@@ -336,7 +350,91 @@ fn paint_self(
     // matrix is the only thing that maps logical → screen pixels.
     finalize_box_transform(commands, start, transform);
     if let Some(node) = layout_box.styled_node() {
-        apply_box_clip(commands, start, ctx.clips.clip_of(node.node_id));
+        wrap_box_commands(commands, start, node.node_id, ctx.clips, ctx.scrolls);
+    }
+}
+
+/// Put the commands the box of `node` just emitted (`commands[start..]`)
+/// under its clip and, inside scroll containers, its scroll groups (compat
+/// round 5 1c). Outside any container: its clip-table clip
+/// ([`apply_box_clip`]). Inside container `c` (and its outer containers):
+/// `ClipGroup(port of the outermost ∩ its clip) › ScrollGroup(outermost) ›
+/// … › ClipGroup(port of c ∩ the clip between its parent and it) ›
+/// ScrollGroup(c) › ClipGroup(the clip between c and the box) › commands`
+/// — the ports stay put while the content moves; `view::ScrollState::
+/// clip_of` reads the same pieces for the hit test. Consecutive boxes
+/// sharing groups share them. A zero-area piece hides the box.
+pub(crate) fn wrap_box_commands(
+    commands: &mut Vec<DisplayCommand>,
+    start: usize,
+    node: NodeId,
+    clips: &ClipTable,
+    scrolls: &ScrollTable,
+) {
+    let Some(member) = scrolls.member(node) else {
+        apply_box_clip(commands, start, clips.clip_of(node));
+        return;
+    };
+    if start >= commands.len() {
+        return;
+    }
+    let mut wrapped: Vec<DisplayCommand> = commands.drain(start..).collect();
+    let visible = |r: Rect| r.width > 0.0 && r.height > 0.0;
+    if let Some(local) = member.local_clip {
+        if !visible(local) {
+            return;
+        }
+        wrapped = vec![DisplayCommand::ClipGroup(local, wrapped)];
+    }
+    for id in scrolls.chain(member.container) {
+        let Some(scroll_box) = scrolls.scroll_box(id) else {
+            break;
+        };
+        wrapped = vec![DisplayCommand::ScrollGroup(id, wrapped)];
+        let around = match scroll_box.parent {
+            None => clips.clip_of(id),
+            Some(_) => scroll_box.local_clip,
+        };
+        let entry = match around {
+            None => Some(scroll_box.port),
+            Some(clip) => crate::layout::clip::intersect(scroll_box.port, clip),
+        };
+        match entry {
+            Some(entry) if visible(entry) => {
+                wrapped = vec![DisplayCommand::ClipGroup(entry, wrapped)];
+            }
+            _ => return,
+        }
+    }
+    for command in wrapped {
+        push_merged(commands, command);
+    }
+}
+
+/// Append `command`, folding it into the last command when both are the
+/// same clip / scroll group (recursively), so a run of boxes in one
+/// container shares its groups.
+fn push_merged(list: &mut Vec<DisplayCommand>, command: DisplayCommand) {
+    let same = match (list.last(), &command) {
+        (Some(DisplayCommand::ClipGroup(a, _)), DisplayCommand::ClipGroup(b, _)) => a == b,
+        (Some(DisplayCommand::ScrollGroup(a, _)), DisplayCommand::ScrollGroup(b, _)) => a == b,
+        _ => false,
+    };
+    if !same {
+        list.push(command);
+        return;
+    }
+    let (DisplayCommand::ClipGroup(_, inner) | DisplayCommand::ScrollGroup(_, inner)) = command
+    else {
+        return;
+    };
+    let Some(DisplayCommand::ClipGroup(_, last) | DisplayCommand::ScrollGroup(_, last)) =
+        list.last_mut()
+    else {
+        return;
+    };
+    for command in inner {
+        push_merged(last, command);
     }
 }
 
@@ -518,9 +616,10 @@ fn bake_axis_aligned(commands: &mut [DisplayCommand], transform: Affine) {
             // Rotated children should not be present here because rotation
             // routes through the TransformGroup branch; ignore defensively.
             DisplayCommand::TransformGroup(_, _) => {}
-            // Clips are applied after a box's transform is baked (and are
-            // already in page space), so none reach here; ignore defensively.
-            DisplayCommand::ClipGroup(_, _) => {}
+            // Clips and scroll groups are applied after a box's transform
+            // is baked (and are already in page space), so none reach here;
+            // ignore defensively.
+            DisplayCommand::ClipGroup(_, _) | DisplayCommand::ScrollGroup(_, _) => {}
         }
     }
 }

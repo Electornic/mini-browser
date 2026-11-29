@@ -46,8 +46,11 @@ pub enum Request {
     Press {
         key: String,
     },
+    /// `id`: scroll the scroll container holding that element (compat
+    /// round 5 1c); `None` = the page.
     Scroll {
         dy: f64,
+        id: Option<String>,
     },
     Back,
     Forward,
@@ -86,7 +89,11 @@ impl std::fmt::Debug for Request {
                 .field("submit", submit)
                 .finish(),
             Request::Press { key } => f.debug_struct("Press").field("key", key).finish(),
-            Request::Scroll { dy } => f.debug_struct("Scroll").field("dy", dy).finish(),
+            Request::Scroll { dy, id } => f
+                .debug_struct("Scroll")
+                .field("dy", dy)
+                .field("id", id)
+                .finish(),
             Request::Back => f.write_str("Back"),
             Request::Forward => f.write_str("Forward"),
             Request::Screenshot => f.write_str("Screenshot"),
@@ -906,7 +913,9 @@ impl Worker {
         };
         let id = match request {
             Request::Click { id } | Request::Hover { id } | Request::Type { id, .. } => Some(id),
-            Request::WaitFor { id: Some(id), .. } => Some(id),
+            Request::WaitFor { id: Some(id), .. } | Request::Scroll { id: Some(id), .. } => {
+                Some(id)
+            }
             _ => None,
         };
         StepContext {
@@ -1147,7 +1156,8 @@ impl Request {
                 if *submit { " + Enter" } else { "" }
             ),
             Request::Press { key } => format!("press {key}"),
-            Request::Scroll { dy } => format!("scroll {dy:+}"),
+            Request::Scroll { dy, id: None } => format!("scroll {dy:+}"),
+            Request::Scroll { dy, id: Some(id) } => format!("scroll {id} {dy:+}"),
             Request::Back => "back".into(),
             Request::Forward => "forward".into(),
             Request::Screenshot => "screenshot".into(),
@@ -1413,7 +1423,10 @@ pub(crate) fn execute(browser: &mut AgentBrowser, request: &Request) -> Result<R
             submit,
         } => browser.type_text(parse_id(id)?, text, *clear, *submit)?,
         Request::Press { key } => browser.press(key)?,
-        Request::Scroll { dy } => browser.scroll(*dy as f32)?,
+        Request::Scroll { dy, id } => {
+            let target = id.as_deref().map(parse_id).transpose()?;
+            browser.scroll_in(*dy as f32, target)?
+        }
         Request::Back => browser.back()?,
         Request::Forward => browser.forward()?,
         Request::Screenshot => {
@@ -1702,7 +1715,7 @@ pub(crate) mod tests {
         // Another call is told what is pending, and repeating that is fine
         // (no "stop repeating" escalation).
         for _ in 0..4 {
-            let mut other = submit(&mut worker, Request::Scroll { dy: 10.0 });
+            let mut other = submit(&mut worker, Request::Scroll { dy: 10.0, id: None });
             let Ok(Reply::Error(busy)) = other.try_recv() else {
                 panic!("expected approval_pending")
             };
@@ -1968,7 +1981,7 @@ pub(crate) mod tests {
         // A second call while the first is still waiting is told at once,
         // and repeating that never escalates to "stop repeating".
         for _ in 0..4 {
-            let mut other = submit(&mut worker, Request::Scroll { dy: 10.0 });
+            let mut other = submit(&mut worker, Request::Scroll { dy: 10.0, id: None });
             let Ok(Reply::Error(report)) = other.try_recv() else {
                 panic!("expected paused")
             };
@@ -2297,7 +2310,7 @@ pub(crate) mod tests {
         assert_eq!(worker.waiting(), Some(&Waiting::Handoff { id: pw.clone() }));
         assert!(rx.try_recv().is_err(), "no reply while the person types");
         // Another request meanwhile is refused, not queued.
-        let mut other = submit(&mut worker, Request::Scroll { dy: 10.0 });
+        let mut other = submit(&mut worker, Request::Scroll { dy: 10.0, id: None });
         let Ok(Reply::Error(busy)) = other.try_recv() else {
             panic!("expected busy error")
         };
@@ -2370,7 +2383,7 @@ pub(crate) mod tests {
         let mut again = submit(&mut worker, Request::Click { id: link.clone() });
         assert!(again.try_recv().is_err(), "re-attached");
         // Anything else meanwhile is told the step is the person's.
-        let mut other = submit(&mut worker, Request::Scroll { dy: 10.0 });
+        let mut other = submit(&mut worker, Request::Scroll { dy: 10.0, id: None });
         let Ok(Reply::Error(busy)) = other.try_recv() else {
             panic!("expected handoff_pending")
         };

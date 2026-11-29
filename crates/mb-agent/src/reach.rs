@@ -32,7 +32,7 @@ use mb_runtime::layout::{BoxType, ClipTable, LayoutBox, Rect, ScrollTable};
 use mb_runtime::render;
 use mb_runtime::state::clamped_scroll;
 use mb_runtime::style::StyledNode;
-use mb_runtime::view::{self, DocumentView, ScrollPlan};
+use mb_runtime::view::{self, DocumentView, ScrollAlign, ScrollPlan, ScrollState};
 
 use crate::error::ClipHint;
 use crate::index;
@@ -52,7 +52,70 @@ pub fn visible_rect(
     id: NodeId,
     clips: &ClipTable,
 ) -> Option<Result<Rect, ()>> {
-    index::find_visible_rect(layout_root, id, clips)
+    index::find_visible_rect(layout_root, id, clips, None)
+}
+
+/// [`visible_rect`] with the frame's element scrolling (compat round 5
+/// 1c): where `id` can be clicked now.
+pub fn visible_rect_in(
+    layout_root: &LayoutBox,
+    id: NodeId,
+    clips: &ClipTable,
+    scrolls: &ScrollTable,
+    state: &ScrollState,
+) -> Option<Result<Rect, ()>> {
+    index::find_visible_rect(layout_root, id, clips, Some((scrolls, state)))
+}
+
+/// How the agent's click scrolls `id` into view (compat round 5 1c): the
+/// scroll containers' new `scrollTop`s (the shared plan, from the current
+/// offsets), the page's offset after it, and where the element can then be
+/// clicked. The click sends exactly this as one frame of scroll moves; the
+/// probe's `②s` (`ReachContext::scrollable_reaches`) hit-tests exactly
+/// this. `None` when no scrolling shows it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ClickScroll {
+    pub steps: Vec<(NodeId, f32)>,
+    /// The offsets with the steps applied.
+    pub state: ScrollState,
+    pub page: f32,
+    pub visible: Rect,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn click_scroll(
+    layout_root: &LayoutBox,
+    scrolls: &ScrollTable,
+    clips: &ClipTable,
+    state: &ScrollState,
+    id: NodeId,
+    page_scroll: f32,
+    viewport: Viewport,
+    document_height: f32,
+) -> Option<ClickScroll> {
+    let (owner, rect) = index::find_page_rect(layout_root, id)?;
+    let plan = view::scroll_plan_from(
+        scrolls,
+        clips,
+        state,
+        owner,
+        rect,
+        ScrollAlign::CentreIfNeeded,
+    );
+    plan.visible?;
+    let mut after = state.clone();
+    for &(container, y) in &plan.steps {
+        let x = after.offset(container).0;
+        after.set(scrolls, container, (x, y));
+    }
+    let visible = visible_rect_in(layout_root, id, clips, scrolls, &after)?.ok()?;
+    let page = scroll_for_click(visible, page_scroll, viewport, document_height);
+    Some(ClickScroll {
+        steps: plan.steps,
+        state: after,
+        page,
+        visible,
+    })
 }
 
 /// How scrolling `id`'s scroll containers brings it into view (compat
@@ -136,7 +199,8 @@ pub fn outside_viewport_x(rect: Rect, viewport: Viewport) -> Option<bool> {
 /// What clips a clipped-away `id` (step 1c hints): its nearest DOM
 /// ancestor whose `overflow` clips and whose padding box doesn't hold it.
 /// Hidden overflow it lies sideways outside of = a carousel window; a
-/// scrolling one = a scroll container the engine can't scroll; anything
+/// scrolling one = a scroll container it lies sideways outside of (round
+/// 5 1c: vertical scrolling would have shown it otherwise); anything
 /// else (sr-only `clip`, cut vertically) = `Other`. Layout coordinates, no
 /// transforms — a hint, not a verdict (the verdict is the clip table's).
 pub fn clip_hint(document: &Document, layout_root: &LayoutBox, id: NodeId) -> ClipHint {
@@ -495,6 +559,42 @@ impl<'a> ReachContext<'a> {
 
     fn reaches(&self, hit: NodeId, target: NodeId) -> bool {
         hit_reaches(self.document, hit, target)
+    }
+
+    /// Round 5 `②s`: a `scrollable` element that the click's own scroll
+    /// ([`click_scroll`]) and hit test reach — nothing on top at its
+    /// in-view centre once its containers and the page are scrolled. Not
+    /// pressed.
+    pub fn scrollable_reaches(&self, id: NodeId) -> bool {
+        let Some(scrolled) = click_scroll(
+            self.layout_root,
+            self.scrolls,
+            self.clips,
+            &ScrollState::default(),
+            id,
+            self.scroll,
+            self.viewport,
+            self.document_height,
+        ) else {
+            return false;
+        };
+        let Some(point) = in_view_centre(scrolled.visible, scrolled.page, self.viewport) else {
+            return false;
+        };
+        let input = WindowInput {
+            mouse_position: Some(point),
+            ..WindowInput::default()
+        };
+        view::compute_hovered_hit_scrolled(
+            &input,
+            self.layout_root,
+            self.clips,
+            self.scrolls,
+            &scrolled.state,
+            scrolled.page,
+        )
+        .and_then(|hit| hit.node_id)
+        .is_some_and(|hit| self.reaches(hit, id))
     }
 
     /// P2b browser-too `intercepted`: between the hit and the element they

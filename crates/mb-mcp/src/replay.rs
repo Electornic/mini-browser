@@ -555,7 +555,7 @@ fn outcome(result: Result<mb_agent::Observation, AgentError>) -> Reply {
 fn request_id(request: &Request) -> Option<NodeId> {
     let id = match request {
         Request::Click { id } | Request::Hover { id } | Request::Type { id, .. } => id,
-        Request::WaitFor { id: Some(id), .. } => id,
+        Request::WaitFor { id: Some(id), .. } | Request::Scroll { id: Some(id), .. } => id,
         _ => return None,
     };
     id.strip_prefix('e')?.parse().ok().map(NodeId::from_raw)
@@ -565,7 +565,7 @@ fn set_id(request: &mut Request, id: NodeId) {
     let new = format!("e{}", id.raw());
     match request {
         Request::Click { id } | Request::Hover { id } | Request::Type { id, .. } => *id = new,
-        Request::WaitFor { id: Some(id), .. } => *id = new,
+        Request::WaitFor { id: Some(id), .. } | Request::Scroll { id: Some(id), .. } => *id = new,
         _ => {}
     }
 }

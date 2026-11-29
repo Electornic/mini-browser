@@ -29,12 +29,17 @@ use crate::dom::{Document, NodeId, NodeType};
 /// `x/y` stale by the scroll delta until the next rebuild.
 #[derive(Debug, Clone, Copy)]
 pub struct ElementRect {
+    /// Document coordinates of the border box (no scroll folded in — the
+    /// metrics hook folds the page's and the containers' offsets in at read
+    /// time, compat round 5 1c).
     pub x: f32,
     pub y: f32,
     pub width: f32,
     pub height: f32,
     pub client_width: f32,
     pub client_height: f32,
+    /// The nearest scroll container its box scrolls in.
+    pub container: Option<NodeId>,
 }
 
 mod activation;
@@ -54,6 +59,7 @@ mod fetch;
 mod insertion;
 mod platform;
 mod popover;
+mod scroll;
 mod storage;
 mod survey;
 mod timers;
@@ -103,6 +109,7 @@ const INLINE_HANDLERS_BOOT: &str = r#"
 "#;
 
 pub use activation::{ActivationAction, QueuedAction};
+pub use scroll::{ScrollBoxModel, ScrollWrite};
 
 /// A pointer / mouse event's fields (compat round 5 1b —
 /// [`JsRuntime::pointer_event`]).
@@ -178,6 +185,8 @@ pub struct JsRuntime {
     person_scope: Rc<Cell<bool>>,
     // `<details>` whose `open` changed, waiting for their `toggle`.
     details_toggles: activation::DetailsToggles,
+    // What scripts see of scrolling and what they wrote (round 5 1c).
+    scroll: scroll::SharedScroll,
 }
 
 /// A page script that threw at top level, located (docs/compat-round3.md 0.5).
@@ -267,6 +276,8 @@ impl JsRuntime {
         let action_queue: activation::ActionQueue = Rc::new(RefCell::new(Vec::new()));
         let person_scope: Rc<Cell<bool>> = Rc::new(Cell::new(false));
         let details_toggles: activation::DetailsToggles = Rc::new(RefCell::new(Vec::new()));
+        let scroll_model: scroll::SharedScroll =
+            Rc::new(RefCell::new(scroll::ScrollModel::default()));
 
         context.with(|ctx| {
             ctx.eval::<(), _>(DISPLAY_HELPER)
@@ -284,6 +295,7 @@ impl JsRuntime {
                 dom.clone(),
                 layout_rects.clone(),
                 details_toggles.clone(),
+                scroll_model.clone(),
             )
             .expect("element hooks should register");
             element::run_dom_bootstrap(&ctx).expect("dom bootstrap should run");
@@ -325,6 +337,10 @@ impl JsRuntime {
                 ))
                 .expect("seeded Math.random should install");
             }
+            // Scrolling (round 5 1c): after the element accessors and
+            // `document`, whose getters it overrides.
+            scroll::register_scroll(&ctx, dom.clone(), scroll_model.clone())
+                .expect("scroll should register");
             // OS randomness, independent of the seed (2b security decision).
             crypto::register_crypto(&ctx).expect("crypto should register");
             // Dialog + popover methods (4a′): after timers and events.
@@ -369,6 +385,7 @@ impl JsRuntime {
             person_input: false,
             person_scope,
             details_toggles,
+            scroll: scroll_model,
         }
     }
 
@@ -561,6 +578,35 @@ impl JsRuntime {
     /// against (IntersectionObserver moves the rects by later scrolls).
     pub fn set_layout_scroll(&self, scroll: f32) {
         self.layout_scroll.set(scroll);
+    }
+
+    /// What scripts see of scrolling this frame (compat round 5 1c): the
+    /// page's offset, range and sizes, the containers of the last layout
+    /// (`boxes` — `None` keeps the previous ones) and their offsets.
+    /// Writes not yet taken are kept.
+    pub fn set_scroll_model(
+        &self,
+        page: (f32, f32),
+        page_max: (f32, f32),
+        viewport: (f32, f32),
+        document_size: (f32, f32),
+        boxes: Option<HashMap<NodeId, ScrollBoxModel>>,
+        offsets: std::collections::BTreeMap<NodeId, (f32, f32)>,
+    ) {
+        let mut model = self.scroll.borrow_mut();
+        model.page = page;
+        model.page_max = page_max;
+        model.viewport = viewport;
+        model.document_size = document_size;
+        if let Some(boxes) = boxes {
+            model.boxes = boxes;
+        }
+        model.offsets = offsets;
+    }
+
+    /// The scrolls scripts asked for since the last call, in order.
+    pub fn take_scroll_writes(&self) -> Vec<ScrollWrite> {
+        std::mem::take(&mut self.scroll.borrow_mut().writes)
     }
 
     /// Returns a clone of the shared DOM handle. Mainly useful in tests
@@ -2037,6 +2083,7 @@ mod tests {
                 height: 40.0,
                 client_width: 96.0,
                 client_height: 36.0,
+                container: None,
             },
         );
         rt.set_layout_rects(rects);

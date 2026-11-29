@@ -127,7 +127,14 @@ impl BrowserState {
         }
 
         // Scrolling is applied after navigation shortcuts so the restored page starts at offset 0.
-        self.scroll_offset -= input.scroll_y * 24.0;
+        // A wheel scrolls the innermost scroll container under the pointer
+        // that can still move, else the page (compat round 5 1c).
+        let wheel = -input.scroll_y * super::scroll::PX_PER_WHEEL_TICK;
+        if wheel != 0.0 && wheel.is_finite() && !self.wheel_element(input, wheel) {
+            self.scroll_offset += wheel;
+        }
+        // The agent's exact moves (never a wheel).
+        self.apply_scroll_moves(input);
         if input.move_up {
             self.scroll_offset -= 24.0;
         }

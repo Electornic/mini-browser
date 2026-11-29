@@ -82,6 +82,10 @@ pub struct PressParams {
 pub struct ScrollParams {
     #[schemars(description = "CSS pixels; positive scrolls down, negative up")]
     pub dy: f64,
+    #[schemars(
+        description = "Optional element id: scroll the scrollable box holding it instead of the page"
+    )]
+    pub id: Option<String>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -196,14 +200,14 @@ impl BrowserServer {
     #[tool(description = prompts::SCROLL)]
     async fn scroll(
         &self,
-        Parameters(ScrollParams { dy }): Parameters<ScrollParams>,
+        Parameters(ScrollParams { dy, id }): Parameters<ScrollParams>,
     ) -> Result<CallToolResult, McpError> {
         if !dy.is_finite() {
             return Ok(to_result(Reply::Error(invalid_arguments(
                 "`dy` must be a finite number.",
             ))));
         }
-        self.call(Request::Scroll { dy }).await
+        self.call(Request::Scroll { dy, id }).await
     }
 
     #[tool(description = prompts::BACK)]

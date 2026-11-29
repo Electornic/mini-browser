@@ -723,6 +723,9 @@ fn collect_text_runs<'a>(
                 };
                 collect_text_runs(inner, inner_clip, out);
             }
+            // A frame's list has its scroll applied already; one that
+            // doesn't reads at offset 0 (compat round 5 1c).
+            DisplayCommand::ScrollGroup(_, inner) => collect_text_runs(inner, clip, out),
             _ => {}
         }
     }

@@ -118,6 +118,11 @@ impl ScrollBox {
     pub fn max_scroll_y(&self) -> f32 {
         (self.extent.height - self.port.height).max(0.0)
     }
+
+    /// How far the content can scroll right (`scrollWidth − clientWidth`).
+    pub fn max_scroll_x(&self) -> f32 {
+        (self.extent.width - self.port.width).max(0.0)
+    }
 }
 
 /// Where a box scrolls: its nearest scroll container and the clip between
@@ -151,6 +156,32 @@ impl ScrollTable {
     /// The nearest scroll container the boxes of `node` scroll in.
     pub fn member(&self, node: NodeId) -> Option<ScrollMember> {
         self.members.get(&node).copied()
+    }
+
+    /// Every scroll container (any order).
+    pub fn containers(&self) -> impl Iterator<Item = (NodeId, &ScrollBox)> {
+        self.boxes.iter().map(|(&id, b)| (id, b))
+    }
+
+    /// `node` and the scroll containers it scrolls in, innermost first —
+    /// `node` itself first when it is a container. Empty when it scrolls
+    /// in nothing and is no container.
+    pub fn chain(&self, node: NodeId) -> Vec<NodeId> {
+        let mut out = Vec::new();
+        let mut next = if self.boxes.contains_key(&node) {
+            Some(node)
+        } else {
+            self.member(node).map(|m| m.container)
+        };
+        while let Some(id) = next {
+            // A malformed table can't loop: one tree walk makes it.
+            if out.len() > crate::dom::MAX_DOM_DEPTH || out.contains(&id) {
+                break;
+            }
+            out.push(id);
+            next = self.boxes.get(&id).and_then(|b| b.parent);
+        }
+        out
     }
 
     /// Number of scroll containers.

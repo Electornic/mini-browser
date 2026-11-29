@@ -330,7 +330,8 @@ const EVENT_BOOT: &str = r#"
             target: target,
             currentTarget: target,
             eventPhase: 0,
-            bubbles: type === 'DOMContentLoaded',
+            // The page's `scroll` fires at document and bubbles to window.
+            bubbles: type === 'DOMContentLoaded' || type === 'scroll',
             cancelable: false,
             isTrusted: true,
             defaultPrevented: false,
