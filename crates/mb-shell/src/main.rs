@@ -43,6 +43,13 @@ fn main() {
         profile::time_block("frame::rasterize_into", || {
             frame.present(&commands);
         });
+        // The input method: on in a text field / the address bar, off in
+        // a password field (compat round 5 1e).
+        let ime = browser.ime_request();
+        frame.set_ime(
+            ime.allowed,
+            ime.cursor.map(|r| (r.x, r.y, r.width, r.height)),
+        );
         frame_span.end();
         // Caret blink + live JS timers need follow-up frames even
         // with no input. Navigation completion no longer rides here

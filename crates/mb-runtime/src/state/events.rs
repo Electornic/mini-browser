@@ -68,11 +68,16 @@ impl BrowserState {
             }
         }
 
-        // Keyboard text entry only edits the address bar when it is focused.
+        // Keyboard text entry only edits the address bar when it is focused
+        // — with the input method's composition (compat round 5 1e).
+        if !self.address_bar_focused {
+            self.address_composing = 0;
+        }
         if self.address_bar_focused {
-            if crate::input::edit_line(
+            if crate::input::edit_line_ime(
                 &mut self.address_input,
                 &mut self.address_bar_selected,
+                &mut self.address_composing,
                 input,
             ) {
                 self.address_bar_selected = false;
@@ -165,13 +170,20 @@ impl BrowserState {
     //     button, `__mb_implicit_submit`).
     // Keyboard activation's `click` has `detail` 0 and moves no focus.
     fn dispatch_typed_keys(&mut self, focused_path: &[usize], input: &input::WindowInput) {
-        if input.typed.is_empty() && !input.backspace_pressed && !input.enter_pressed {
+        if input.typed.is_empty()
+            && !input.backspace_pressed
+            && !input.enter_pressed
+            && input.ime.is_empty()
+        {
             return;
         }
         let Some(focused_id) = node_id_for_dom_path(&self.parsed_document.borrow(), focused_path)
         else {
             return;
         };
+        // The input method first (compat round 5 1e): an Enter that ends a
+        // composition is the IME's, not a key for the page.
+        let enter_was_ime = self.dispatch_ime(focused_id, input);
         let keyboard = keyboard_kind(&self.parsed_document.borrow(), focused_id);
 
         for ch in input.typed.chars() {
@@ -217,7 +229,7 @@ impl BrowserState {
                 .dispatch_keyboard_event(focused_id, "keyup", "Backspace");
         }
 
-        if input.enter_pressed {
+        if input.enter_pressed && !enter_was_ime {
             let mut prevented = self
                 .js
                 .dispatch_keyboard_event(focused_id, "keydown", "Enter");

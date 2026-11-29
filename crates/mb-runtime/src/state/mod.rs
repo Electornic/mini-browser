@@ -9,10 +9,13 @@ mod budget;
 mod events;
 pub use events::clamped_scroll;
 mod history;
+mod ime;
 mod lifecycle;
 mod pointer;
 pub mod policy;
 mod scroll;
+
+pub use ime::ImeRequest;
 
 use std::{cell::RefCell, collections::HashMap, env, rc::Rc, sync::Arc, sync::mpsc};
 
@@ -212,6 +215,11 @@ pub struct BrowserState {
     element_scroll: view::ScrollState,
     scroll_seen: (f32, view::ScrollState),
     scroll_boxes_dirty: bool,
+    // The input method's composition in a page text field, and how many
+    // bytes at the end of the address bar are being composed (compat
+    // round 5 1e — `ime.rs`).
+    composition: Option<ime::Composition>,
+    address_composing: usize,
     // Gate decisions since the agent layer last asked (`take_policy_events`).
     policy_events: Vec<policy::PolicyEvent>,
     // Applied to every JsRuntime this state builds (each install).
@@ -411,6 +419,8 @@ impl BrowserState {
             element_scroll: view::ScrollState::default(),
             scroll_seen: (0.0, view::ScrollState::default()),
             scroll_boxes_dirty: true,
+            composition: None,
+            address_composing: 0,
             policy_events: Vec::new(),
             js_options: js::JsOptions::default(),
             cookies,
@@ -494,6 +504,7 @@ impl BrowserState {
         self.element_scroll.clear();
         self.scroll_seen = (0.0, view::ScrollState::default());
         self.scroll_boxes_dirty = true;
+        self.composition = None;
         self.run_scripts();
         // A top-level script's `a.click()` / `form.requestSubmit`-like
         // activation leaves now, as the agent's (compat round 5 1a(b)).
@@ -1065,6 +1076,20 @@ impl BrowserState {
         let (caret_dx, caret_dy) = focused_node_id.map_or((0.0, 0.0), |id| {
             self.element_scroll.box_shift(&document_view.scrolls, id)
         });
+        // The composition in progress, underlined (compat round 5 1e).
+        if let Some(composition) = &self.composition
+            && Some(composition.node) == focused_node_id
+        {
+            commands.extend(render::translate(
+                view::composition_underline_commands(
+                    &document_view.layout_root,
+                    composition.node,
+                    &composition.text,
+                ),
+                -caret_dx,
+                translate_y - caret_dy,
+            ));
+        }
         commands.extend(render::translate(
             caret_commands_for_focused_input(
                 &document_view.layout_root,

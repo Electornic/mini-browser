@@ -15,8 +15,8 @@ use std::sync::Arc;
 use anyhow::{Context, Result, anyhow};
 use softbuffer::{Context as SbContext, Surface};
 use winit::application::ApplicationHandler;
-use winit::dpi::LogicalSize;
-use winit::event::{ElementState, KeyEvent, MouseButton, MouseScrollDelta, WindowEvent};
+use winit::dpi::{LogicalPosition, LogicalSize};
+use winit::event::{ElementState, Ime, KeyEvent, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::{Window, WindowId};
@@ -24,7 +24,7 @@ use winit::window::{Window, WindowId};
 // `WindowInput` lives in `mb-engine::input` so the engine and runtime can
 // speak the shape without depending on winit. Local code paints / reads it
 // through that name.
-use mb_engine::input::WindowInput;
+use mb_engine::input::{ImeEvent, WindowInput};
 use mb_engine::render::{DisplayCommand, rasterize_into, scale_display_list};
 
 /// One frame's drawing surface. Sizes are in CSS px (logical): lay out and
@@ -45,9 +45,30 @@ pub struct Frame<'a> {
     physical_width: usize,
     physical_height: usize,
     target: &'a mut [u32],
+    ime: Option<ImeSetting>,
+}
+
+/// The input method as a frame asks for it (compat round 5 1e): on or off,
+/// and the text cursor's rectangle in CSS px (the IME puts its candidate
+/// window next to it).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ImeSetting {
+    pub allowed: bool,
+    /// `(x, y, width, height)`.
+    pub cursor: Option<(f32, f32, f32, f32)>,
 }
 
 impl Frame<'_> {
+    /// Turn the input method on or off for the window and say where the
+    /// text goes (compat round 5 1e, D8): on while something that takes
+    /// typed text has focus — off for a password field, where Chrome turns
+    /// it off too (the OS candidate window would show it in the clear).
+    /// The shell applies it after the frame, only when it changed. Not
+    /// called = off.
+    pub fn set_ime(&mut self, allowed: bool, cursor: Option<(f32, f32, f32, f32)>) {
+        self.ime = Some(ImeSetting { allowed, cursor });
+    }
+
     pub fn present(&mut self, commands: &[DisplayCommand]) {
         let scaled;
         let commands = if (self.scale - 1.0).abs() < f32::EPSILON {
@@ -166,6 +187,11 @@ where
     last_wants_redraw: bool,
     escape_quits: bool,
     error: Option<anyhow::Error>,
+    /// What the window's IME was last set to.
+    ime_applied: Option<ImeSetting>,
+    /// `MB_IME_TRACE=1`: every IME and key event to stderr (the GUI check
+    /// of compat round 5 1e — does macOS also send a commit as key text?).
+    ime_trace: bool,
 }
 
 #[derive(Default)]
@@ -186,6 +212,10 @@ struct PendingInput {
     mouse_position: Option<(f32, f32)>,
     left_held: bool,
     modifiers: ModifiersState,
+    ime: Vec<ImeEvent>,
+    /// The IME is composing (its last preedit wasn't empty): key text is
+    /// the IME's then, not typing (D8).
+    composing: bool,
 }
 
 impl PendingInput {
@@ -214,6 +244,7 @@ impl PendingInput {
             // The agent's exact scroll moves; a person scrolls by wheel.
             scroll_moves: Vec::new(),
             scroll_moves_generation: 0,
+            ime: std::mem::take(&mut self.ime),
         }
     }
 }
@@ -237,6 +268,8 @@ where
             last_wants_redraw: false,
             escape_quits: true,
             error: None,
+            ime_applied: None,
+            ime_trace: std::env::var_os("MB_IME_TRACE").is_some(),
         }
     }
 
@@ -298,7 +331,49 @@ where
                 self.pending.modifiers = mods.state();
             }
             WindowEvent::KeyboardInput { event, .. } => {
+                if self.ime_trace {
+                    // Key text only while IME is allowed (a non-password text
+                    // field has focus): a password field's keys must not reach
+                    // any log (AGENTS.md — password values are never kept).
+                    let typing_allowed = self.ime_applied.is_some_and(|a| a.allowed);
+                    if typing_allowed {
+                        eprintln!(
+                            "[ime] key {:?} text={:?} state={:?} composing={}",
+                            event.logical_key, event.text, event.state, self.pending.composing
+                        );
+                    } else {
+                        eprintln!(
+                            "[ime] key <redacted> state={:?} composing={}",
+                            event.state, self.pending.composing
+                        );
+                    }
+                }
                 self.handle_keyboard(event_loop, event);
+                self.request_redraw();
+            }
+            WindowEvent::Ime(ime) => {
+                if self.ime_trace {
+                    if self.ime_applied.is_some_and(|a| a.allowed) {
+                        eprintln!("[ime] {ime:?}");
+                    } else {
+                        eprintln!("[ime] <redacted> (IME not allowed here)");
+                    }
+                }
+                match ime {
+                    Ime::Enabled => {}
+                    Ime::Preedit(text, cursor) => {
+                        self.pending.composing = !text.is_empty();
+                        self.pending.ime.push(ImeEvent::Preedit(text, cursor));
+                    }
+                    Ime::Commit(text) => {
+                        self.pending.composing = false;
+                        self.pending.ime.push(ImeEvent::Commit(text));
+                    }
+                    Ime::Disabled => {
+                        self.pending.composing = false;
+                        self.pending.ime.push(ImeEvent::Disabled);
+                    }
+                }
                 self.request_redraw();
             }
             WindowEvent::CursorMoved { position, .. } => {
@@ -406,9 +481,11 @@ where
         }
 
         // Typed-char accumulation mirrors minifb's `InputCallback::add_char`:
-        // only printable Unicode, and never while a chord modifier is engaged.
+        // only printable Unicode, and never while a chord modifier is engaged
+        // — nor while the IME is composing (its keys are its own, D8).
         if !cmd_or_ctrl
             && !alt
+            && !self.pending.composing
             && let Some(text) = event.text.as_ref()
         {
             for ch in text.chars() {
@@ -456,8 +533,28 @@ where
             physical_width: size.width as usize,
             physical_height: size.height as usize,
             target: &mut buffer,
+            ime: None,
         };
         let wants_redraw = (self.build_scene)(&mut frame, &input, &self.wake);
+        let ime = frame.ime.unwrap_or(ImeSetting {
+            allowed: false,
+            cursor: None,
+        });
+        if self.ime_applied != Some(ime) {
+            if self.ime_applied.map(|a| a.allowed) != Some(ime.allowed) {
+                window.set_ime_allowed(ime.allowed);
+                if !ime.allowed {
+                    self.pending.composing = false;
+                }
+                if self.ime_trace {
+                    eprintln!("[ime] allowed={}", ime.allowed);
+                }
+            }
+            if let Some((x, y, w, h)) = ime.cursor {
+                window.set_ime_cursor_area(LogicalPosition::new(x, y), LogicalSize::new(w, h));
+            }
+            self.ime_applied = Some(ime);
+        }
         self.last_wants_redraw = wants_redraw;
         buffer
             .present()

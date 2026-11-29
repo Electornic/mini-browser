@@ -880,6 +880,22 @@ impl JsRuntime {
         not_canceled
     }
 
+    /// One input-method event at `target` (compat round 5 1e, D8):
+    /// `keydown` (229, `isComposing` = `composing`), `compositionstart` /
+    /// `compositionupdate` / `compositionend`, `beforeinput` / `input`
+    /// with `data`. A person's input — inside the input scope.
+    pub fn ime_event(&mut self, target: NodeId, event_type: &str, data: &str, composing: bool) {
+        let (event_type, data) = (event_type.to_string(), data.to_string());
+        self.in_input_scope(|| {
+            self.context.with(|ctx| {
+                if let Ok(fire) = ctx.globals().get::<_, Function<'_>>("__mb_ime_event") {
+                    let _ = fire.call::<_, bool>((target.raw(), event_type, data, composing));
+                }
+            })
+        });
+        self.drain_pending_jobs();
+    }
+
     /// Enter's implicit submission from `field` (a text field, checkbox or
     /// radio) — the form's default button is clicked (compat round 5 1a).
     pub fn implicit_submit(&mut self, field: NodeId) {

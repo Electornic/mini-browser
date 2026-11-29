@@ -1178,67 +1178,111 @@ pub fn caret_commands_for_focused_input(
     if !(frame_index / 30).is_multiple_of(2) {
         return Vec::new();
     }
-    let Some(input_box) = find_focused_text_field_box(layout_root, focused_id) else {
-        return Vec::new();
-    };
+    match field_caret_rect(layout_root, focused_id) {
+        Some(rect) => vec![render::DisplayCommand::SolidRect(css::Color::BLACK, rect)],
+        None => Vec::new(),
+    }
+}
 
-    // Pull the cascaded font-size and current value off the styled node so
-    // the caret position uses the SAME font size that paint_self used to
-    // draw the value text — otherwise wide-glyph fonts would put the caret
-    // in the wrong column.
-    let (value, font_size, is_textarea) = match &input_box.box_type {
+/// A text field's painted value and where it is drawn: content box, the
+/// text (bullets for a password — what the field paints), font size and
+/// whether it is a `<textarea>`.
+fn field_text(
+    layout_root: &layout::LayoutBox,
+    node: NodeId,
+) -> Option<(layout::Rect, String, f32, bool)> {
+    let input_box = find_focused_text_field_box(layout_root, node)?;
+    let styled = match &input_box.box_type {
         layout::BoxType::BlockNode(node)
         | layout::BoxType::FlexNode(node)
         | layout::BoxType::GridNode(node)
-        | layout::BoxType::TableNode(node) => {
-            let (value, is_textarea) = match &node.node_type {
-                // Same text the field paints (bullets for passwords), so
-                // the caret lands after what's visible, not after the
-                // hidden value's real glyph widths.
-                NodeType::Element(elem) => (
-                    render::field_display_value(elem).unwrap_or_default(),
-                    elem.tag_name == "textarea",
-                ),
-                NodeType::Text(_) => return Vec::new(),
-            };
-            let size = match node.value("font-size") {
-                Some(css::Value::Length(v, css::Unit::Px)) => *v,
-                _ => 16.0,
-            };
-            (value, size, is_textarea)
-        }
-        layout::BoxType::AnonymousBlock => return Vec::new(),
+        | layout::BoxType::TableNode(node) => node,
+        layout::BoxType::AnonymousBlock => return None,
     };
+    // Pull the cascaded font-size and current value off the styled node so
+    // the caret position uses the SAME font size that paint_self used to
+    // draw the value text — otherwise wide-glyph fonts would put the caret
+    // in the wrong column. Same text the field paints (bullets for
+    // passwords), so the caret lands after what's visible.
+    let NodeType::Element(elem) = &styled.node_type else {
+        return None;
+    };
+    let value = render::field_display_value(elem).unwrap_or_default();
+    let size = match styled.value("font-size") {
+        Some(css::Value::Length(v, css::Unit::Px)) => *v,
+        _ => 16.0,
+    };
+    Some((
+        input_box.dimensions.content,
+        value,
+        size,
+        elem.tag_name == "textarea",
+    ))
+}
 
-    // Single-line `<input>` keeps the original layout (caret at end of
-    // value, vertically aligned with the glyph row). `<textarea>` rides
-    // the last `\n`-delimited line so a freshly-typed Enter parks the
-    // caret at the start of an empty next row.
-    let (caret_x_offset, caret_y_offset) = if is_textarea {
-        let mut row_count = 0usize;
-        let mut last_line = "";
-        for line in value.split('\n') {
-            last_line = line;
-            row_count += 1;
-        }
-        let row = row_count.saturating_sub(1);
-        let x_off = render::measure_text_width(last_line, font_size);
-        (x_off, font_size * row as f32)
+/// Where `text`'s end lands in a field: (x offset of the last line, y
+/// offset of that line). Single-line `<input>` keeps the caret at the end
+/// of the value on the glyph row; `<textarea>` rides the last
+/// `\n`-delimited line so a freshly-typed Enter parks the caret at the
+/// start of an empty next row.
+fn text_end(text: &str, font_size: f32, is_textarea: bool) -> (f32, f32) {
+    if is_textarea {
+        let rows = text.split('\n').count();
+        let last_line = text.rsplit('\n').next().unwrap_or("");
+        (
+            render::measure_text_width(last_line, font_size),
+            font_size * rows.saturating_sub(1) as f32,
+        )
     } else {
-        (render::measure_text_width(&value, font_size), 0.0)
-    };
+        (render::measure_text_width(text, font_size), 0.0)
+    }
+}
 
-    let content = input_box.dimensions.content;
+/// The caret of the text field `node` (page coordinates, unscrolled): a
+/// 1px bar after the value. Also where the input method's candidate window
+/// goes (compat round 5 1e — `BrowserState::ime_request`).
+pub fn field_caret_rect(layout_root: &layout::LayoutBox, node: NodeId) -> Option<layout::Rect> {
+    let (content, value, font_size, is_textarea) = field_text(layout_root, node)?;
+    let (x, y) = text_end(&value, font_size, is_textarea);
+    Some(layout::Rect {
+        x: content.x + x,
+        // The chrome caret bleeds 1px above and below the glyph row to
+        // give the bar a slightly thicker visual footprint; mirror that
+        // here so the page input caret reads the same.
+        y: content.y + y - 1.0,
+        width: 1.0,
+        height: font_size + 2.0,
+    })
+}
+
+/// The underline under a composition in progress (compat round 5 1e, D8):
+/// the last `composing` bytes of the field's value, which the input method
+/// is still composing, underlined in the text colour. Nothing for a
+/// password field (its value paints as bullets — the composition is never
+/// shown, and the IME is off there anyway).
+pub fn composition_underline_commands(
+    layout_root: &layout::LayoutBox,
+    node: NodeId,
+    composing: &str,
+) -> Vec<render::DisplayCommand> {
+    let Some((content, value, font_size, is_textarea)) = field_text(layout_root, node) else {
+        return Vec::new();
+    };
+    if composing.is_empty() || !value.ends_with(composing) {
+        return Vec::new();
+    }
+    let before = &value[..value.len() - composing.len()];
+    let (start, row) = text_end(before, font_size, is_textarea);
+    let (end, end_row) = text_end(&value, font_size, is_textarea);
+    // A composition spanning a line break underlines its last line only.
+    let start = if end_row > row { 0.0 } else { start };
     vec![render::DisplayCommand::SolidRect(
         css::Color::BLACK,
         layout::Rect {
-            x: content.x + caret_x_offset,
-            // The chrome caret bleeds 1px above and below the glyph row to
-            // give the bar a slightly thicker visual footprint; mirror
-            // that here so the page input caret reads the same.
-            y: content.y + caret_y_offset - 1.0,
-            width: 1.0,
-            height: font_size + 2.0,
+            x: content.x + start,
+            y: content.y + end_row + font_size + 1.0,
+            width: (end - start).max(1.0),
+            height: 1.0,
         },
     )]
 }

@@ -672,6 +672,28 @@ const ACTIVATION_BOOT: &str = r#"
         return fire(id, type, props, !boundary, !boundary, true);
     });
 
+    // Rust (compat round 5 1e, D8): an input-method event at `id` —
+    // `keydown` (key "Process", keyCode 229), `composition*` (`data`),
+    // `beforeinput` / `input` (`insertCompositionText`, `isComposing`).
+    // `composing`: the composition was open (the keydown's `isComposing`).
+    // Returns whether it was NOT canceled.
+    hidden('__mb_ime_event', function (id, type, data, composing) {
+        var props;
+        if (type === 'keydown') {
+            props = { key: 'Process', code: '', keyCode: 229, which: 229, charCode: 0,
+                      isComposing: composing, repeat: false, location: 0,
+                      ctrlKey: false, shiftKey: false, altKey: false, metaKey: false };
+            return fire(id, type, props, true, true, true);
+        }
+        if (type === 'beforeinput' || type === 'input') {
+            props = { data: data, inputType: 'insertCompositionText', isComposing: true,
+                      dataTransfer: null };
+            return fire(id, type, props, true, false, true);
+        }
+        props = { data: data, locale: '' };
+        return fire(id, type, props, true, type === 'compositionstart', true);
+    });
+
     g.HTMLElement.prototype.click = function () {
         activate(this._nodeId, false, 0, 0, false);
     };

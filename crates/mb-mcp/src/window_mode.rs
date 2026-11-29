@@ -259,6 +259,20 @@ pub fn run(options: Options, jobs: Receiver<Job>, wake_slot: WakeSlot) {
             owned = composed.owned;
             let commands = composed.commands;
             frame.present(&commands);
+            // The input method (compat round 5 1e): the dialog's field
+            // takes text whenever it is open; otherwise as the page asks
+            // (on in a text field or the address bar, off in a password
+            // field). Modal dialogs keep the page from getting keys, so
+            // the page's request doesn't count under them.
+            if sites.is_some() {
+                frame.set_ime(true, None);
+            } else if viewer.is_none() {
+                let ime = worker.browser().state().ime_request();
+                frame.set_ime(
+                    ime.allowed,
+                    ime.cursor.map(|r| (r.x, r.y, r.width, r.height)),
+                );
+            }
             // A pending `wait_for` is checked after every frame, so keep
             // frames coming until it ends (the window never blocks on it).
             worker.tick();
@@ -471,6 +485,9 @@ fn set_sites(worker: &mut Worker, origins: Vec<String>) {
 struct Sites {
     /// The add field.
     field: String,
+    /// Bytes at the end of `field` the input method is composing (compat
+    /// round 5 1e — `edit_line_ime`).
+    composing: usize,
     /// Why the last Add didn't take.
     error: Option<&'static str>,
     /// Buttons and dialog rect as painted last frame.
@@ -496,7 +513,12 @@ fn route_sites_input(sites: &mut Sites, current: &[String], input: &WindowInput)
     }
     let mut ignored = false;
     let before = sites.field.clone();
-    let enter = mb_runtime::input::edit_line(&mut sites.field, &mut ignored, input);
+    let enter = mb_runtime::input::edit_line_ime(
+        &mut sites.field,
+        &mut ignored,
+        &mut sites.composing,
+        input,
+    );
     if sites.field.chars().count() > overlay::SITES_FIELD_MAX {
         sites.field = sites.field.chars().take(overlay::SITES_FIELD_MAX).collect();
     }

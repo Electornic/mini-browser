@@ -39,6 +39,22 @@ pub struct WindowInput {
     /// node ids belong to one document).
     pub scroll_moves: Vec<ScrollMove>,
     pub scroll_moves_generation: u64,
+    /// The input method's events this frame, in order (compat round 5 1e,
+    /// D8 — a person's Korean etc.). Several can come in one frame (a
+    /// Korean key: `Commit("안")` then `Preedit("ㄴ")`), so a list.
+    pub ime: Vec<ImeEvent>,
+}
+
+/// One input-method event (winit's `Ime`, minus `Enabled`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ImeEvent {
+    /// The text being composed (replaces the previous one; empty = the
+    /// composition was emptied) and the IME's cursor inside it, in bytes.
+    Preedit(String, Option<(usize, usize)>),
+    /// Finished text: replaces the composition and ends it.
+    Commit(String),
+    /// The input method was turned off (keeps what was composed).
+    Disabled,
 }
 
 /// One step of a [`WindowInput::scroll_moves`] plan.
@@ -63,6 +79,54 @@ pub enum ScrollMoveTarget {
 /// Control characters winit lets through are dropped. Returns whether
 /// Enter was pressed — what it means is the caller's.
 pub fn edit_line(text: &mut String, selected: &mut bool, input: &WindowInput) -> bool {
+    let mut composing = 0;
+    edit_line_ime(text, selected, &mut composing, input)
+}
+
+/// [`edit_line`] with the input method (compat round 5 1e, D8 — the
+/// address bar and the dialogs' fields; no page events). `composing` is
+/// how many bytes at the end of `text` are the composition in progress:
+/// each `Preedit` replaces them (shown in the field as it is typed), a
+/// `Commit` replaces them with the final text and ends the composition,
+/// `Disabled` keeps them. Typing, Backspace or Enter while composing end
+/// it first; an Enter that arrives while still composing is the IME's
+/// (it ends the composition, `false` — no navigation). A Korean IME
+/// commits first and hands Enter on separately, so that Enter counts.
+pub fn edit_line_ime(
+    text: &mut String,
+    selected: &mut bool,
+    composing: &mut usize,
+    input: &WindowInput,
+) -> bool {
+    for event in &input.ime {
+        match event {
+            ImeEvent::Preedit(new, _) => {
+                drop_composition(text, composing);
+                if *selected && !new.is_empty() {
+                    text.clear();
+                    *selected = false;
+                }
+                text.push_str(new);
+                *composing = new.len();
+            }
+            ImeEvent::Commit(new) => {
+                drop_composition(text, composing);
+                if *selected {
+                    text.clear();
+                    *selected = false;
+                }
+                text.push_str(new);
+            }
+            ImeEvent::Disabled => *composing = 0,
+        }
+    }
+    if *composing > 0 && input.enter_pressed {
+        *composing = 0;
+        return false;
+    }
+    if *composing > 0 && (!input.typed.is_empty() || input.backspace_pressed) {
+        *composing = 0;
+    }
     for ch in input.typed.chars() {
         if !ch.is_control() {
             if *selected {
@@ -81,6 +145,15 @@ pub fn edit_line(text: &mut String, selected: &mut bool, input: &WindowInput) ->
         }
     }
     input.enter_pressed
+}
+
+/// Take the composition (the last `composing` bytes) off `text`.
+fn drop_composition(text: &mut String, composing: &mut usize) {
+    let keep = text.len().saturating_sub(*composing);
+    if text.is_char_boundary(keep) {
+        text.truncate(keep);
+    }
+    *composing = 0;
 }
 
 #[cfg(test)]
