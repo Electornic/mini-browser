@@ -10,7 +10,7 @@ title: "Northwind Docs Hub"
 [e47] button    name="Send feedback"
 [e51] link      name="Background link" → /compat4#background
 [e57] button    name="Search as you type"
-[e64] button    name=""
+[e64] button    name="Close"
 [e67] button    name="Subscribe"
 text:
   "Northwind Docs Hub"
@@ -33,7 +33,7 @@ title: "Northwind Docs Hub"
 [e47] button    name="Send feedback"
 [e51] link      name="Background link" → /compat4#background
 [e57] button    name="Search as you type"
-[e64] button    name=""
+[e64] button    name="Close"
 [e67] button    name="Subscribe"
 text:
   "Docs"

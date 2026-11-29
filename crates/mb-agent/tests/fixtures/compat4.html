@@ -40,7 +40,7 @@
   7. Closed popover (`[popover]`) "Popover tip" — Chrome's UA sheet hides
      it until shown. Step 4 (`:popover-open` + UA rule): gone.
   8. Icon button whose only text is `::before { content: "Close" }` —
-     today name="". Chrome names it "Close". Step 5c: name="Close".
+     name="Close" since step 5c-1 (was ""). Chrome names it "Close".
   9. "Subscribe" under a `pointer-events: none` decoration — observed
      the same in every step; Chrome's click goes through the decoration,
      ours lands on it until step 1b (the probe's reach columns count it).

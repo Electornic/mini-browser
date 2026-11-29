@@ -6,6 +6,7 @@
 // through every file.
 pub mod calc;
 mod color;
+mod content;
 mod error;
 mod gradient;
 mod grid;
@@ -23,6 +24,8 @@ mod shorthand;
 pub mod supports;
 mod transform;
 
+use content::parse_content;
+pub use content::{ContentItem, ContentValue};
 use grid::{
     parse_grid_area, parse_grid_placement, parse_grid_template_areas,
     parse_grid_template_shorthand, parse_grid_track_list,
@@ -188,6 +191,9 @@ pub enum Value {
     // `px` + `%` remain — and only when there is a percentage (otherwise
     // it is a plain `Length`).
     Calc(Box<calc::Calc>),
+    // `content` (compat round 4 step 5c-1): read by the style pass for
+    // `::before`/`::after` text (accessible names); never painted.
+    Content(Box<ContentValue>),
 }
 
 /// `background-size`: a keyword, or a width and height (`auto` keeps the
@@ -983,6 +989,7 @@ fn parse_declaration_value<'i>(
         "overflow" => return parse_overflow_shorthand(input),
         "flex-flow" => return parse_flex_flow_shorthand(input),
         "aspect-ratio" => return single(parse_aspect_ratio(input)?),
+        "content" => return single(parse_content(input)?),
         "grid-area" => return parse_grid_area(input),
         _ if is_parse_only(name) => return single(parse_raw(input)?),
         _ => {}
@@ -4012,5 +4019,56 @@ mod tests {
                 .windows(2)
                 .all(|w| w[0].0 < w[1].0)
         );
+    }
+
+    // ---- compat round 4 step 5c-1: `content` ----
+
+    #[test]
+    fn content_parses_strings_attr_counters_quotes_and_alt_text() {
+        use super::{ContentItem, ContentValue};
+        let content = |v: &str| decls(&format!("content: {v}")).get("content").cloned();
+        let list = |items: Vec<ContentItem>, alt: Option<Vec<ContentItem>>| {
+            Some(Value::Content(Box::new(ContentValue { items, alt })))
+        };
+        let text = |s: &str| ContentItem::Text(s.into());
+        assert_eq!(
+            content("\"\\f8ff\"/\"\""),
+            list(vec![text("\u{f8ff}")], Some(vec![text("")]))
+        );
+        assert_eq!(
+            content("attr(data-mw-footnote-number) '. '"),
+            list(
+                vec![
+                    ContentItem::Attr("data-mw-footnote-number".into()),
+                    text(". ")
+                ],
+                None
+            )
+        );
+        assert_eq!(
+            content("counter(li) \".\""),
+            list(vec![ContentItem::Counter, text(".")], None)
+        );
+        assert_eq!(
+            content("open-quote \"x\" close-quote"),
+            list(
+                vec![
+                    ContentItem::Quote(true),
+                    text("x"),
+                    ContentItem::Quote(false)
+                ],
+                None
+            )
+        );
+        assert_eq!(content("none"), Some(kw("none")));
+        assert_eq!(content("normal"), Some(kw("normal")));
+        for bad in [
+            "content: frob",
+            "content: \"a\" /",
+            "content: / \"a\"",
+            "content: \"a\" / counter(x)",
+        ] {
+            assert!(decls(bad).is_empty(), "{bad}");
+        }
     }
 }

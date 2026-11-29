@@ -25,6 +25,10 @@ pub(crate) struct DomIndex<'a> {
     invisible: BTreeSet<NodeId>,
     /// Nodes inside an `inert` subtree (computed — N4).
     inert: BTreeSet<NodeId>,
+    /// `::before`/`::after` text a name reads (compat round 4 5c-1), from
+    /// the styled nodes of the layout: (before, after), each already the
+    /// alternative text when there is one and empty for icon-font glyphs.
+    generated: BTreeMap<NodeId, (String, String)>,
     click_listeners: BTreeSet<NodeId>,
     /// `display: contents` elements (no box of their own, 3a): whether any
     /// lifted box is visible / not inert.
@@ -45,6 +49,7 @@ impl<'a> DomIndex<'a> {
             rects: BTreeMap::new(),
             invisible: BTreeSet::new(),
             inert: BTreeSet::new(),
+            generated: BTreeMap::new(),
             click_listeners: click_listeners.iter().copied().collect(),
             contents: BTreeMap::new(),
         };
@@ -121,6 +126,15 @@ impl<'a> DomIndex<'a> {
             }
             if node.inert() {
                 self.inert.insert(node.node_id);
+            }
+            if let Some(generated) = &node.generated {
+                let text = |side: &Option<mb_runtime::style::GeneratedText>| {
+                    side.as_ref().map(name_text).unwrap_or_default()
+                };
+                let (before, after) = (text(&generated.before), text(&generated.after));
+                if !before.is_empty() || !after.is_empty() {
+                    self.generated.insert(node.node_id, (before, after));
+                }
             }
             // A `display: contents` element (3a) gets the union of the
             // boxes lifted out of it that have area (an empty one would
@@ -243,11 +257,35 @@ impl<'a> DomIndex<'a> {
                 if skip(id) || is_unrendered_text_container(&element.tag_name) {
                     return;
                 }
+                // accname 1.2 §2F: the element's `::before` and `::after`
+                // text around its own (5c-1).
+                let generated = self.generated.get(&id);
+                if let Some((before, _)) = generated.filter(|(b, _)| !b.is_empty()) {
+                    push_text_piece(out, before);
+                }
                 for &child in &node.children {
                     self.push_text(child, skip, out);
                 }
+                if let Some((_, after)) = generated.filter(|(_, a)| !a.is_empty()) {
+                    push_text_piece(out, after);
+                }
             }
         }
+    }
+}
+
+/// What a name reads from one pseudo-element's `content` (5c-1): the
+/// alternative text after `/` when there is one (CSS Content 3 — an empty
+/// one reads nothing), else the text — but not icon-font glyphs: text made
+/// only of private-use characters (and whitespace) reads nothing.
+fn name_text(generated: &mb_runtime::style::GeneratedText) -> String {
+    let text = generated.alt.as_deref().unwrap_or(&generated.text);
+    let private_use =
+        |c: char| matches!(c as u32, 0xE000..=0xF8FF | 0xF0000..=0xFFFFD | 0x100000..=0x10FFFD);
+    if text.chars().all(|c| c.is_whitespace() || private_use(c)) {
+        String::new()
+    } else {
+        text.to_string()
     }
 }
 

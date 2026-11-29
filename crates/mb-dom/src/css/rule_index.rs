@@ -36,6 +36,59 @@ pub struct RuleIndex {
     by_class: HashMap<String, Vec<IndexEntry>>,
     by_tag: HashMap<String, Vec<IndexEntry>>,
     universal: Vec<IndexEntry>,
+    /// `::before`/`::after` selectors of rules that declare `content`,
+    /// `display` or `visibility` (compat round 4 5c-1), filed by the compound the
+    /// pseudo-element hangs on (`a.x::before` → class `x`). Only the
+    /// generated-content pass reads it ([`RuleIndex::generated_candidates`]).
+    generated: Option<Box<RuleIndex>>,
+}
+
+/// Whether a selector's pseudo-element is `::before`/`::after` — the only
+/// ones whose `content` the style pass resolves (5c-1).
+pub fn is_generated_content_selector(
+    selector: &selectors::parser::Selector<MiniBrowserSelectorImpl>,
+) -> bool {
+    matches!(
+        selector.pseudo_element(),
+        Some(super::PseudoElement::Before | super::PseudoElement::After)
+    )
+}
+
+/// Whether a rule can change generated content: it declares `content`,
+/// `display` or `visibility` (any other property doesn't change what a
+/// name reads).
+fn affects_generated_content(rule: &Rule) -> bool {
+    rule.declarations
+        .iter()
+        .any(|d| matches!(d.name.as_str(), "content" | "display" | "visibility"))
+}
+
+/// The bucket of a `::before`/`::after` selector: like [`key`], but for
+/// the compound before the pseudo-element.
+fn generated_key(selector: &selectors::parser::Selector<MiniBrowserSelectorImpl>) -> Key {
+    let mut class = None;
+    let mut tag = None;
+    let mut past_pseudo = false;
+    for component in selector.iter_raw_match_order() {
+        match component {
+            Component::Combinator(selectors::parser::Combinator::PseudoElement) => {
+                past_pseudo = true;
+            }
+            Component::Combinator(_) => break,
+            _ if !past_pseudo => {}
+            Component::ID(id) => return Key::Id(id.0.clone()),
+            Component::Class(name) if class.is_none() => class = Some(name.0.clone()),
+            Component::LocalName(local) if tag.is_none() => {
+                tag = Some(local.lower_name.0.to_ascii_lowercase())
+            }
+            _ => {}
+        }
+    }
+    match (class, tag) {
+        (Some(class), _) => Key::Class(class),
+        (None, Some(tag)) => Key::Tag(tag),
+        (None, None) => Key::Universal,
+    }
 }
 
 enum Key {
@@ -83,16 +136,17 @@ impl RuleIndex {
                 // match an element (step 4: parsed, no generated content):
                 // filing it would only make every node try it. The flat
                 // index keeps it — and it never matches there either.
+                let entry = (rule_i, selector_i);
                 if selector.has_pseudo_element() {
+                    if is_generated_content_selector(selector) && affects_generated_content(rule) {
+                        index
+                            .generated
+                            .get_or_insert_with(Box::default)
+                            .file(generated_key(selector), entry);
+                    }
                     continue;
                 }
-                let entry = (rule_i, selector_i);
-                match key(selector) {
-                    Key::Id(id) => index.by_id.entry(id).or_default().push(entry),
-                    Key::Class(class) => index.by_class.entry(class).or_default().push(entry),
-                    Key::Tag(tag) => index.by_tag.entry(tag).or_default().push(entry),
-                    Key::Universal => index.universal.push(entry),
-                }
+                index.file(key(selector), entry);
             }
         }
         index
@@ -103,14 +157,42 @@ impl RuleIndex {
     /// the two).
     pub fn flat(rules: &[Rule]) -> Self {
         let mut index = RuleIndex::default();
+        let mut generated = RuleIndex::default();
         for (rule_i, rule) in rules.iter().enumerate() {
-            for selector_i in 0..rule.selectors.list().slice().len() {
+            for (selector_i, selector) in rule.selectors.list().slice().iter().enumerate() {
                 if let (Ok(r), Ok(s)) = (u32::try_from(rule_i), u32::try_from(selector_i)) {
                     index.universal.push((r, s));
+                    if is_generated_content_selector(selector) {
+                        generated.universal.push((r, s));
+                    }
                 }
             }
         }
+        index.generated = Some(Box::new(generated));
         index
+    }
+
+    fn file(&mut self, key: Key, entry: IndexEntry) {
+        match key {
+            Key::Id(id) => self.by_id.entry(id).or_default().push(entry),
+            Key::Class(class) => self.by_class.entry(class).or_default().push(entry),
+            Key::Tag(tag) => self.by_tag.entry(tag).or_default().push(entry),
+            Key::Universal => self.universal.push(entry),
+        }
+    }
+
+    /// [`RuleIndex::candidates`] for the generated-content pass: the
+    /// `::before`/`::after` selectors that may match this element.
+    pub fn generated_candidates(
+        &self,
+        id: Option<&str>,
+        class: Option<&str>,
+        tag: Option<&str>,
+        out: &mut Vec<IndexEntry>,
+    ) {
+        if let Some(generated) = &self.generated {
+            generated.candidates(id, class, tag, out);
+        }
     }
 
     /// Append to `out` the selectors that may match an element with this

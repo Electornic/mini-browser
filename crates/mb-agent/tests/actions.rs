@@ -169,6 +169,7 @@ fn route(
         ("GET", "/target") => ("200 OK", String::new(), TARGET_PAGE.into()),
         ("GET", "/fields") => ("200 OK", String::new(), FIELDS_PAGE.into()),
         ("GET", "/defined") => ("200 OK", String::new(), DEFINED_PAGE.into()),
+        ("GET", "/generated") => ("200 OK", String::new(), GENERATED_PAGE.into()),
         // `:lang()` fallbacks (4c): the meta pragma beats the header; a
         // header with two languages is no language.
         ("GET", "/lang-meta") => (
@@ -247,6 +248,31 @@ const DETACHED_PAGE: &str = r#"<html><head><title>Detached</title></head><body>
 
 /// 4d: a menu a module script defines (modules don't run — D3), hidden
 /// until defined the way design systems do it.
+const GENERATED_PAGE: &str = r#"<html><head><title>Generated</title><style>
+button { width: 40px; height: 20px }
+.close::before { content: "Close" }
+.icon::before { content: "\f8ff" }
+.alt::before { content: "\f8ff" / "Search" }
+.quiet::before { content: "\e93f" / "" }
+.ext::after { content: "\200b" " (external)" }
+.tip::before { content: attr(data-tip) }
+.gone::before { content: "Hidden glyph" }
+.gone::before { display: none }
+.over::before { content: "Loses" }
+.reserve::before { content: attr(data-content); visibility: hidden; display: block; height: 0 }
+#win.over::before { content: "Wins" }
+</style></head><body>
+<button class="close"></button>
+<button class="icon"></button>
+<button class="alt"></button>
+<button class="quiet"></button>
+<a class="ext" href="/welcome">Docs</a>
+<button class="tip" data-tip="Share"></button>
+<button class="gone"></button>
+<button class="over" id="win"></button>
+<a class="reserve" data-content="Tab" href="/welcome">Tab</a>
+</body></html>"#;
+
 const DEFINED_PAGE: &str = r#"<html><head><title>Defined</title><style>
 x-menu:not(:defined) { visibility: hidden }
 .badge { display: none }
@@ -2092,5 +2118,50 @@ fn display_contents_button_click_point_is_its_first_child_box() {
         after.to_text().contains("go pressed"),
         "{}",
         after.to_text()
+    );
+}
+
+#[test]
+fn before_content_enters_the_accessible_name() {
+    // Compat round 4 5c-1 (accname 1.2 §2F): `::before`/`::after` text is
+    // part of the name — a string, `attr()`, the cascade's winner — unless
+    // the pseudo-element is `display: none`.
+    let server = Server::start();
+    let mut b = browser(ApproveMode::Deny);
+    let page = b.navigate(&server.url("/generated")).unwrap();
+    find(&page, Role::Button, "Close");
+    find(&page, Role::Button, "Share");
+    find(&page, Role::Button, "Wins");
+    // A hidden `::before` (github's bold-width reservation) reads nothing.
+    find(&page, Role::Link, "Tab");
+    find(&page, Role::Link, "Docs\u{200b} (external)");
+    let listed = names(&page);
+    assert!(
+        !listed.iter().any(|n| n.contains("Hidden glyph")),
+        "{listed:?}"
+    );
+    assert!(!listed.iter().any(|n| n.contains("Loses")), "{listed:?}");
+}
+
+#[test]
+fn content_alt_text_replaces_the_glyph_in_the_name() {
+    // `content: "<glyph>" / "alt"` reads the alternative text; an empty
+    // one reads nothing; an icon-font glyph alone (private use) reads
+    // nothing either.
+    let server = Server::start();
+    let mut b = browser(ApproveMode::Deny);
+    let page = b.navigate(&server.url("/generated")).unwrap();
+    find(&page, Role::Button, "Search");
+    let listed = names(&page);
+    assert!(
+        !listed
+            .iter()
+            .any(|n| n.chars().any(|c| ('\u{e000}'..='\u{f8ff}').contains(&c))),
+        "no icon glyph in a name: {listed:?}"
+    );
+    assert_eq!(
+        listed.iter().filter(|n| n.is_empty()).count(),
+        3,
+        "icon, quiet and gone stay unnamed: {listed:?}"
     );
 }

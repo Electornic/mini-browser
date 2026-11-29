@@ -391,7 +391,7 @@ const PROPERTIES: &[(&str, ValueKind)] = &[
     ("container", ValueKind::Other),
     ("container-name", ValueKind::Other),
     ("container-type", ValueKind::Other),
-    ("content", ValueKind::Other),
+    ("content", ValueKind::Dedicated),
     ("content-visibility", ValueKind::Other),
     ("counter-increment", ValueKind::Other),
     ("counter-reset", ValueKind::Other),

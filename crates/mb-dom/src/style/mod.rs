@@ -3,7 +3,7 @@ mod defaults;
 mod presentational;
 mod variables;
 
-use cascade::specified_values;
+use cascade::{element_hashes, generated_content, specified_values};
 use variables::{CustomScope, VarMemo, resolve_var_references};
 
 use std::{
@@ -55,6 +55,24 @@ pub struct StyledNode {
     /// of a layout box (link targets, the agent's rects) still find the
     /// box-less element: its `href`, its role's rect.
     pub contents_ancestors: Vec<NodeId>,
+    /// `::before`/`::after` text (compat round 4 5c-1) — for accessible
+    /// names only; nothing lays it out or paints it (D7).
+    pub generated: Option<Box<GeneratedContent>>,
+}
+
+/// An element's generated content as text (5c-1).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct GeneratedContent {
+    pub before: Option<GeneratedText>,
+    pub after: Option<GeneratedText>,
+}
+
+/// One pseudo-element's `content`: its text and, after `/`, the
+/// alternative text a name reads instead.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GeneratedText {
+    pub text: String,
+    pub alt: Option<String>,
 }
 
 impl StyledNode {
@@ -257,6 +275,7 @@ fn style_pass(
             vh: media.viewport_height / 100.0,
             read_height: Cell::new(false),
         },
+        ancestor_filter: RefCell::new(selectors::bloom::BloomFilter::new()),
     };
     // Resolve the user-supplied paths into NodeIds once. The matching layer
     // walks parent links from these NodeIds to compute :hover / :focus /
@@ -356,6 +375,9 @@ pub(super) struct Cascade<'a> {
     pub var_memo: &'a RefCell<VarMemo>,
     /// What viewport units resolve against (step 5a).
     pub viewport: Viewport,
+    /// Hashes of the element ancestors of the node being styled (5c-1):
+    /// the generated-content pass fast-rejects selectors with it.
+    pub ancestor_filter: RefCell<selectors::bloom::BloomFilter>,
 }
 
 /// Walk a `Vec<usize>` child-index path starting from `root` (rather than
@@ -597,6 +619,15 @@ fn style_tree_inner(
     // out as page boxes — layout sizes the `<svg>` box from its attributes.
     let replaced = matches!(&node_data.node_type,
         NodeType::Element(element) if element.tag_name == "svg");
+    // This element is an ancestor of everything below it (Bloom filter
+    // for the generated-content pass); taken out again after.
+    let hashes = element_hashes(document, node_id);
+    {
+        let mut filter = cascade.ancestor_filter.borrow_mut();
+        for &hash in &hashes {
+            filter.insert_hash(hash);
+        }
+    }
     let children = node_data
         .children
         .iter()
@@ -613,13 +644,27 @@ fn style_tree_inner(
             )
         })
         .collect();
+    {
+        let mut filter = cascade.ancestor_filter.borrow_mut();
+        for &hash in &hashes {
+            filter.remove_hash(hash);
+        }
+    }
 
+    // `display: none` elements generate nothing (and have no box to name).
+    let generated = if matches!(specified_values.get("display"), Some(Value::Keyword(k)) if k == "none")
+    {
+        None
+    } else {
+        generated_content(document, node_id, cascade, state)
+    };
     StyledNode {
         node_id,
         node_type: node_data.node_type.clone(),
         specified_values,
         children,
         contents_ancestors: Vec::new(),
+        generated,
     }
 }
 
@@ -896,6 +941,45 @@ mod tests {
 
     fn rgb(r: u8, g: u8, b: u8) -> Option<Value> {
         Some(Value::Color(Color { r, g, b, a: 255 }))
+    }
+
+    #[test]
+    fn before_and_after_content_resolve_through_their_own_cascade() {
+        // 5c-1: `::before`/`::after` rules match in pseudo-element mode only
+        // — they don't style the element itself — and their `content`
+        // follows specificity and `!important`; `display: none` drops it.
+        let (document, root) = parse_html(
+            r#"<div><a class="x" id="y" title="T">a</a><b class="x">b</b><i class="x">i</i></div>"#,
+        );
+        let sheet = parse_css(
+            ".x::before { content: \"one\"; color: red } #y::before { content: attr(title) } \
+             .x::after { content: \"late\" !important } a.x::after { content: \"early\" } \
+             b::before { display: none } i:hover::before { content: \"hover\" }",
+        );
+        let styled = style::style_tree(&document, root, &[sheet]);
+        let generated = |i: usize| styled.children[i].generated.as_deref().cloned();
+        let a = generated(0).expect("a has generated content");
+        assert_eq!(a.before.unwrap().text, "T");
+        assert_eq!(a.after.unwrap().text, "late");
+        let b = generated(1).expect("b has an ::after");
+        assert_eq!(
+            (b.before, b.after.map(|t| t.text)),
+            (None, Some("late".into()))
+        );
+        assert_eq!(
+            generated(2).and_then(|g| g.before).map(|t| t.text),
+            Some("one".into())
+        );
+        // The pseudo-element's declarations never reach the element.
+        assert_ne!(
+            styled.children[0].value("color"),
+            Some(&Value::Color(Color {
+                r: 255,
+                g: 0,
+                b: 0,
+                a: 255
+            }))
+        );
     }
 
     #[test]

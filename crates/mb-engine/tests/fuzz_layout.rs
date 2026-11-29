@@ -2466,7 +2466,12 @@ fn token_soup(rng: &mut Rng, len: usize) -> String {
 /// `style=""` attribute would hold).
 /// `val_rng`: round 4 step 5's value syntax, a separate stream that only
 /// adds declarations, so the main stream's sheets stay as they were.
-fn css_input(rng: &mut Rng, val_rng: &mut Rng, color_rng: &mut Rng) -> (String, String) {
+fn css_input(
+    rng: &mut Rng,
+    val_rng: &mut Rng,
+    color_rng: &mut Rng,
+    content_rng: &mut Rng,
+) -> (String, String) {
     if rng.chance(30) {
         let len = rng.range(0, 60);
         let soup = token_soup(rng, len);
@@ -2553,6 +2558,13 @@ fn css_input(rng: &mut Rng, val_rng: &mut Rng, color_rng: &mut Rng) -> (String, 
             sheet.push('}');
         }
     }
+    // Round 4 5c-1: `::before`/`::after` rules with `content` (their own
+    // cascade), from a separate stream.
+    if content_rng.chance(40) {
+        for _ in 0..content_rng.range(1, 4) {
+            sheet.push_str(&soup_generated_rule(content_rng));
+        }
+    }
     // Step 1c review: `var()` nesting far past `css::MAX_VAR_NESTING` —
     // nested blocks in a fallback, nested fallbacks, nested functions, and
     // a long custom-property chain on one node (each a recursion if
@@ -2587,6 +2599,50 @@ fn css_input(rng: &mut Rng, val_rng: &mut Rng, color_rng: &mut Rng) -> (String, 
         sheet.push_str(&deep);
     }
     (sheet, bodies)
+}
+
+/// A `::before`/`::after` rule for the soup (5c-1, its own stream):
+/// `content` lists, alternative text, `attr()`, counters, quotes, hostile
+/// strings, `display: none`, `!important`, stateful pseudo-classes.
+fn soup_generated_rule(rng: &mut Rng) -> String {
+    let selector = *rng.pick(&[
+        "p::before",
+        ".a::after",
+        "a:before",
+        "span::after, div",
+        "*::before",
+        "button:hover::before",
+        "::before",
+        "li::marker",
+    ]);
+    let content = *rng.pick(&[
+        "\"x\"",
+        "\"\\f8ff\" / \"alt\"",
+        "\"\\e93f\" / \"\"",
+        "attr(href) \" \" attr(title)",
+        "counter(li) \".\"",
+        "counters(x, \".\", lower-alpha)",
+        "open-quote \"q\" close-quote close-quote",
+        "url(a.png) / \"img\"",
+        "none",
+        "normal",
+        "\"a\" /",
+        "attr()",
+        "\"unterminated",
+        "inherit",
+    ]);
+    let extra = *rng.pick(&[
+        "",
+        "display: none;",
+        "display: block;",
+        "content: \"later\" !important;",
+    ]);
+    let long = if rng.chance(5) {
+        "x".repeat(70_000)
+    } else {
+        String::new()
+    };
+    format!("{selector} {{ content: {content}{long}; {extra} }}")
 }
 
 /// Round 4 step 5b colour syntax (from its own stream): modern and legacy
@@ -2880,7 +2936,8 @@ fn css_soup_case(seed: u64) -> Result<usize, Failure> {
     let mut rng = Rng::new(seed ^ 0xC55_F022);
     let mut val_rng = Rng::new(seed ^ 0x0005_50FA);
     let mut color_rng = Rng::new(seed ^ 0x00C0_50FA);
-    let (source, bodies) = css_input(&mut rng, &mut val_rng, &mut color_rng);
+    let mut content_rng = Rng::new(seed ^ 0x00C0_4E47);
+    let (source, bodies) = css_input(&mut rng, &mut val_rng, &mut color_rng, &mut content_rng);
     let short_len = rng.range(0, 12);
     let prelude = media_prelude(&mut rng);
     let condition = supports_prelude(&mut rng);
@@ -3671,7 +3728,8 @@ fn fuzz_generator_covers_its_spec() {
         let mut rng = Rng::new(seed ^ 0xC55_F022);
         let mut val_rng = Rng::new(seed ^ 0x0005_50FA);
         let mut color_rng = Rng::new(seed ^ 0x00C0_50FA);
-        let (source, _) = css_input(&mut rng, &mut val_rng, &mut color_rng);
+        let mut content_rng = Rng::new(seed ^ 0x00C0_4E47);
+        let (source, _) = css_input(&mut rng, &mut val_rng, &mut color_rng, &mut content_rng);
         let media_blocks = source.matches("@media").count();
         let layer_blocks = source.matches("@layer").count();
         let supports_blocks = source.matches("@supports").count();

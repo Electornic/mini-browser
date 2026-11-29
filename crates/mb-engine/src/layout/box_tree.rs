@@ -128,6 +128,7 @@ fn shallow_copy(node: &StyledNode) -> StyledNode {
         specified_values: node.specified_values.clone(),
         children: Vec::new(),
         contents_ancestors: node.contents_ancestors.clone(),
+        generated: node.generated.clone(),
     }
 }
 

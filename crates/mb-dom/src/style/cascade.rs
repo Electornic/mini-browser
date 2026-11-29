@@ -10,14 +10,21 @@ use selectors::context::{
     MatchingContext, MatchingForInvalidation, MatchingMode, NeedsSelectorFlags, QuirksMode,
     SelectorCaches,
 };
+use selectors::parser::AncestorHashes;
 
 use crate::{
-    css::{Declaration, MiniBrowserSelectorImpl, Rule, Value, layer::UNLAYERED},
+    css::{
+        ContentItem, Declaration, MiniBrowserSelectorImpl, PseudoElement, Rule, Value,
+        layer::UNLAYERED,
+    },
     dom::{Document, NodeId, NodeType},
     dom_select::{MatchingElement, MatchingState},
 };
 
-use super::{Cascade, PropertyMap, defaults::default_values, presentational::presentational_hints};
+use super::{
+    Cascade, GeneratedContent, GeneratedText, PropertyMap, defaults::default_values,
+    presentational::presentational_hints,
+};
 
 pub(super) fn specified_values(
     document: &Document,
@@ -228,4 +235,205 @@ fn apply_all(values: &mut PropertyMap, keyword: &Value) {
             .entry(name.to_string())
             .or_insert_with(|| keyword.clone());
     }
+}
+
+/// `::before`/`::after` text of an element (compat round 4 5c-1): the
+/// winning `content`, `display` and `visibility` of each pseudo-element's
+/// matching rules
+/// — the sheets' `generated` index, matched in
+/// `MatchingMode::ForStatelessPseudoElement`, ordered like the element
+/// cascade — resolved to text. `None` when neither has any.
+pub(super) fn generated_content(
+    document: &Document,
+    node_id: NodeId,
+    cascade: &Cascade<'_>,
+    state: &MatchingState,
+) -> Option<Box<GeneratedContent>> {
+    let Some(NodeType::Element(element_data)) = document.get(node_id).map(|n| &n.node_type) else {
+        return None;
+    };
+    let (id, class, tag) = (
+        element_data.attributes.get("id").map(String::as_str),
+        element_data.attributes.get("class").map(String::as_str),
+        Some(element_data.tag_name.as_str()),
+    );
+    let element = MatchingElement::new(node_id, document, state);
+    let mut caches = None;
+    let no_ranks = Vec::new();
+    let no_media = Vec::new();
+    let mut candidates = Vec::new();
+    // (pseudo is ::after, rank, specificity, order, rule)
+    let mut matched: Vec<(bool, u32, u32, usize, &Rule)> = Vec::new();
+    let mut sheet_offset = 0usize;
+    for (sheet_i, sheet) in cascade.stylesheets.iter().enumerate() {
+        candidates.clear();
+        sheet
+            .index
+            .generated_candidates(id, class, tag, &mut candidates);
+        if candidates.is_empty() {
+            sheet_offset += sheet.rules.len();
+            continue;
+        }
+        candidates.sort_unstable();
+        candidates.dedup();
+        let media = cascade.media.get(sheet_i).unwrap_or(&no_media);
+        let ranks = cascade.layer_ranks.get(sheet_i).unwrap_or(&no_ranks);
+        let caches = caches.get_or_insert_with(SelectorCaches::default);
+        let ancestors = cascade.ancestor_filter.borrow();
+        let mut ctx = MatchingContext::<MiniBrowserSelectorImpl>::new(
+            MatchingMode::ForStatelessPseudoElement,
+            Some(&*ancestors),
+            caches,
+            QuirksMode::NoQuirks,
+            NeedsSelectorFlags::No,
+            MatchingForInvalidation::No,
+        );
+        for &(rule_i, selector_i) in &candidates {
+            let Some(rule) = sheet.rules.get(rule_i as usize) else {
+                continue;
+            };
+            let applies = rule
+                .media
+                .as_ref()
+                .is_none_or(|block| media.get(block.index).copied().unwrap_or(false));
+            let Some(selector) = rule.selectors.list().slice().get(selector_i as usize) else {
+                continue;
+            };
+            let after = match selector.pseudo_element() {
+                Some(PseudoElement::Before) => false,
+                Some(PseudoElement::After) => true,
+                _ => continue,
+            };
+            // The ancestor Bloom filter rejects most candidates before an
+            // ancestor walk (`span[rel] a::after` is tried on every link).
+            let hashes = AncestorHashes::new(selector, QuirksMode::NoQuirks);
+            if !applies
+                || !selectors::matching::matches_selector(
+                    selector,
+                    0,
+                    Some(&hashes),
+                    element,
+                    &mut ctx,
+                )
+            {
+                continue;
+            }
+            let rank = rule
+                .layer
+                .and_then(|layer| ranks.get(layer as usize).copied())
+                .unwrap_or(UNLAYERED);
+            matched.push((
+                after,
+                rank,
+                selector.specificity(),
+                sheet_offset + rule_i as usize,
+                rule,
+            ));
+        }
+        sheet_offset += sheet.rules.len();
+    }
+    if matched.is_empty() {
+        return None;
+    }
+    let resolve = |after: bool| -> Option<GeneratedText> {
+        let mut rules: Vec<_> = matched.iter().filter(|m| m.0 == after).collect();
+        // A selector list can match twice through the same rule: keep the
+        // highest specificity once (as the element cascade does).
+        rules.sort_by_key(|m| (m.3, Reverse(m.2)));
+        rules.dedup_by_key(|m| m.3);
+        rules.sort_by_key(|m| (m.1, m.2, m.3));
+        let mut values = PropertyMap::new();
+        for m in &rules {
+            apply_generated(&mut values, &m.4.declarations, false);
+        }
+        rules.sort_by_key(|m| (Reverse(m.1), m.2, m.3));
+        for m in rules.iter().filter(|m| m.4.has_important) {
+            apply_generated(&mut values, &m.4.declarations, true);
+        }
+        // No box, or a hidden one (github's `[data-content]::before`
+        // reserves the bold width with `visibility: hidden`): nothing to
+        // read. `visibility` inherits from the element, whose own hiding the
+        // name already handles.
+        if matches!(values.get("display"), Some(Value::Keyword(k)) if k == "none")
+            || matches!(values.get("visibility"), Some(Value::Keyword(k))
+                if k.eq_ignore_ascii_case("hidden") || k.eq_ignore_ascii_case("collapse"))
+        {
+            return None;
+        }
+        match values.get("content") {
+            Some(Value::Content(content)) => Some(GeneratedText {
+                text: content_text(&content.items, element_data),
+                alt: content
+                    .alt
+                    .as_ref()
+                    .map(|alt| content_text(alt, element_data)),
+            }),
+            _ => None,
+        }
+    };
+    let generated = GeneratedContent {
+        before: resolve(false),
+        after: resolve(true),
+    };
+    (generated.before.is_some() || generated.after.is_some()).then(|| Box::new(generated))
+}
+
+fn apply_generated(values: &mut PropertyMap, declarations: &[Declaration], important: bool) {
+    for declaration in declarations {
+        if declaration.important == important
+            && matches!(
+                declaration.name.as_str(),
+                "content" | "display" | "visibility"
+            )
+        {
+            values.insert(declaration.name.clone(), declaration.value.clone());
+        }
+    }
+}
+
+/// A `content` list as text: strings as written, `attr()` from the element
+/// (missing = empty), quotes as `“ ” ‘ ’` (one nesting level), counters and
+/// images as nothing.
+fn content_text(items: &[ContentItem], element: &crate::dom::ElementData) -> String {
+    let mut text = String::new();
+    let mut depth = 0usize;
+    for item in items {
+        match item {
+            ContentItem::Text(s) => text.push_str(s),
+            ContentItem::Attr(name) => {
+                if let Some(value) = element.attributes.get(name) {
+                    text.push_str(value);
+                }
+            }
+            ContentItem::Quote(true) => {
+                text.push(if depth == 0 { '\u{201C}' } else { '\u{2018}' });
+                depth += 1;
+            }
+            ContentItem::Quote(false) => {
+                depth = depth.saturating_sub(1);
+                text.push(if depth == 0 { '\u{201D}' } else { '\u{2019}' });
+            }
+            ContentItem::Counter | ContentItem::Nothing => {}
+        }
+    }
+    text
+}
+
+/// The hashes an element puts in the ancestor Bloom filter while its
+/// descendants are styled — the same ones `AncestorHashes` takes from a
+/// selector: lower-case tag, id, each class (5c-1).
+pub(super) fn element_hashes(document: &Document, node_id: NodeId) -> Vec<u32> {
+    use precomputed_hash::PrecomputedHash;
+    let Some(NodeType::Element(element)) = document.get(node_id).map(|n| &n.node_type) else {
+        return Vec::new();
+    };
+    let hash = |s: &str| crate::css::CssString(s.to_string()).precomputed_hash();
+    let mut hashes = vec![hash(&element.tag_name.to_ascii_lowercase())];
+    if let Some(id) = element.attributes.get("id") {
+        hashes.push(hash(id));
+    }
+    if let Some(class) = element.attributes.get("class") {
+        hashes.extend(class.split_whitespace().map(hash));
+    }
+    hashes
 }
