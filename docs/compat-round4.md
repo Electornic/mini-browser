@@ -977,7 +977,8 @@ M (3.5~4일): 1a 1일, 1b 1.5~2일(1b-링크 0.5, 1b-z 0.5~1, 거절·`error.rs`
   1. **crates.io 6개**(css 5·favicon 1): N1-나는 crates.io 를 **문서만** 보충하기로 했다 — 이 6개는 그 결정 밖이다. 권고: 목록에서 뺀다.
   2. **yna 의 같은 호스트 XHR 9개 `https://www.yna.co.kr/?cp=NNNNN`**: N6 (ii)(같은 호스트)는 통과하고 (iii) 비콘 단어에도 안 걸리지만, 쿼리가 숫자 `cp` 하나뿐인 홈 요청이라 광고·제휴 추적일 수 있다(내용 미확인). 권고: 뺀다(N6 의 목적 "가짜 노출 최소화").
   - 그 밖: microsoft `jsll-4.js` 는 분석 라이브러리지만 js 파일 GET 이라 N6 (i) 그대로(3차 녹화도 같은 종류를 받음).
-- 받으면(사용자 확인 뒤) `record --refetch` → `r4-js-sup`(2단계 엔진)·`r4-base-sup`(`r4-base` 엔진)을 새 캐시로 잰다.
+- **사용자 결정(2026-11-29, "권고대로 받기")**: **user-excluded 15** — crates.io 6(N1-나 밖)·yna `/?cp=NNNNN` XHR 9(광고·제휴 추적으로 보임). N6 의 `supp_skipped` 10 과 따로 센다. 받은 목록 = **39 URL**(`compat-cache/corpus/r4-js-4/refetch-list-user.tsv` — yna 21 · github 6 · hani 4 · korea-kr 3 · naver 2 · microsoft 2 · kakaocorp 1; 출처 8곳).
+- 받기: `record --refetch` 그 목록만(출처마다 새 robots.txt, 요청 사이 2초, GET, 재시도 없음, 200 만 저장, 봇 차단은 그대로 기록) → `r4-js-sup`(2단계 엔진)·`r4-base-sup`(`r4-base` 엔진 `cc81b4a`)을 새 캐시로 잰다.
 
 ### 설계 결정
 
@@ -995,14 +996,33 @@ M (3.5~4일): 1a 1일, 1b 1.5~2일(1b-링크 0.5, 1b-z 0.5~1, 거절·`error.rs`
 
 ### 측정·완료 기준 (2단계)
 
-| 기준 | 판정 |
-|---|---|
-| ④(N2) | 첫 에러 missing-api ≤3 · 어떤 줄이든 ≤6(기준선은 수동 판정표, 새 줄은 P4 자동 규칙 — N2 "④ 판정 규칙", ①과 함께) |
-| ③(N2) | `js_scripts_completed/total` 상승, `uncaught_dedup` 은 참고(늘 수 있음 — 양파 기록에 이유) |
-| ① 기대 컨트롤 누락 | ≤3(naver 는 남을 것으로 예상) |
-| 견고성 | 25곳 timeout·panic 0, `[mb-budget]` 0 |
-| 보충 ② | 2단계 끝 한 번(N6 규칙). "후"는 `r4-js-sup`, 기준은 `r4-base-sup`(옛 엔진을 새 캐시로). 보충 전 값도 같이 적는다 |
-| 에이전트 영향 기준(공통) | 새로 닿지 않게 된 요소 0. 새 요소는 대부분 "JS 가 그린 컨트롤"(정상), 사라진 것은 사이트마다 판정 |
+| 기준 | 판정 | 기준 `r4-base-sup`(옛 엔진 `cc81b4a` · 새 캐시) | 보충 전 `r4-js-4` | **보충 후 `r4-js-sup`** | 결과 |
+|---|---|---|---|---|---|
+| ④(N2) | 첫 에러 missing-api ≤3 · 어떤 줄이든 ≤6(기준선은 수동 판정표, 새 줄은 P4 자동 규칙 — N2 "④ 판정 규칙", ①과 함께) | 10 · 14 | 1 · 1 | **1 · 1**(docsrs `attachShadow` — 범위 밖) | ✅ |
+| ③(N2) | `js_scripts_completed/total` 상승, `uncaught_dedup` 은 참고(늘 수 있음 — 양파 기록에 이유) | 179/272 (65.8%) · 83 | 244/272 (89.7%) · 36 | **244/272 (89.7%) · 36** | ✅ |
+| ① 기대 컨트롤 누락 | ≤3(naver 는 남을 것으로 예상) | 6/20 | 8/20 | **8/20**(naver·daum·hani·kakaocorp·korea-kr·velog·google·enwiki) | ❌ **목표 미달 — 8/20**(목표 ≤3 은 그대로 둠). 4곳(naver ES 모듈·velog `ReadableStream`·enwiki 동적 스크립트·korea-kr `함수.arguments`)은 이미 정한 범위 결정 때문이라 이 범위에서 최저 4. 나머지 4곳(daum·kakaocorp·google·hani)은 아래 진단표 — **사용자 결정 2026-11-29 "진단 후 닫기"** |
+| 견고성 | 25곳 timeout·panic 0, `[mb-budget]` 0 | ok 18 + ok\* 3 · panic·timeout 0 · `[mb-budget]` 0 | ok 13 + ok\* 8 · 0 · 0 | **ok 16 + ok\* 5 · panic 0 · timeout 0 · `[mb-budget]` 0** | ✅ |
+| 보충 ② | 2단계 끝 한 번(N6 규칙). "후"는 `r4-js-sup`, 기준은 `r4-base-sup`(옛 엔진을 새 캐시로). 보충 전 값도 같이 적는다 | — | — | 39 URL(사용자 제외 15 · N6 `supp_skipped` 10 따로): 200 저장 32 · 404 5(github — 옛 항목 그대로) · robots 막힘 2(microsoft CDN 두 출처의 robots.txt 에 닿지 못함 → 규칙대로 disallow). 재시도 없음 | ✅ |
+| 에이전트 영향 기준(공통) | 새로 닿지 않게 된 요소 0. 새 요소는 대부분 "JS 가 그린 컨트롤"(정상), 사라진 것은 사이트마다 판정 | — | — | 2단계 몫(`r4-vis-1e` → `r4-js-sup`) **2**(enwiki 목차 — 받아들임, 3단계 후보). `r4-base-sup` → `r4-js-sup` 는 29(1단계에서 받아들인 몫 포함) | ✅(받아들인 2) |
+| 참고: ②(ours) | — | 0.1800 (796/4,423) | 0.1164 (417/3,583) | **0.1164 (417/3,583)** | 참고 |
+
+**보충 ② 의 효과(`r4-js-4` → `r4-js-sup`, 같은 엔진)**: ④·③·①·② 와 요소 목록이 모두 같다(요소 diff 없음). 오프라인 미스가 남은 사이트 8 → 5. **옛 엔진(`r4-base` → `r4-base-sup`)도 ④·③·①·② 가 같다**(ok\* 9 → 3). 그러니 2단계의 변화는 거의 전부 엔진 몫이다.
+
+**① 이 못 맞춘 8곳의 원인**(사용자 결정 2026-11-29 "진단 후 닫기" — 오프라인 코퍼스만, 코드 변경 없음. 진단용 임시 계측(콘솔 에러에 `stack` 붙이기, WebSocket 스텁의 `close` 기록)은 probe 를 한 번 돌린 뒤 되돌림):
+
+| 사이트 | 누락 | 원인 | 자리 |
+|---|---|---|---|
+| naver | `button:검색`·`link:메일`·`link:카페`·`link:뉴스` | 본문이 ES 모듈(D3) | 범위 결정(별도 설계 — spa-roadmap Tier 2) |
+| velog | `button:로그인` | `ReadableStream`(Next.js RSC 스트림) | 범위 결정(5차 후보) |
+| enwiki | `link:main page` | 동적으로 넣은 `<script>` 를 돌리지 않음 | 범위 결정(5차 후보) |
+| korea-kr | `textbox:검색` | QuickJS 에 옛 비표준 `함수.arguments` 없음 | 범위 결정(엔진 갭, 4차 범위 밖) |
+| **daum** | 4개 전부(요소 0) | 앱 번들 `index.js` 의 **최상위**(정적 클래스 필드 `DEFAULT_PARAMS` 의 캔버스 지문 `document.createElement("canvas").getContext("2d")`)가 `getContext` 가 없어 던진다 → 앱 전체가 안 돈다. 그 코드는 `getContext` 가 `null` 이면 그냥 넘어가게 짜여 있다. 그 밖: 광고 SDK 둘이 `console.debug` 가 없어 죽음(`console` 은 `log`/`warn`/`error` 만), `lottie-player` 도 `getContext`. **`this.ws.removeEventListener` 수수께끼의 답**: 그런 호출은 없었다 — 우리 에러 위치기(`error_location::near`)가 QuickJS 의 **바이트** 열 번호를 **글자** 색인으로 써서, 그 앞에 한글이 있는 줄에서 엉뚱한 곳을 잘라 왔다(WebSocket 스텁의 `close` 는 한 번도 불리지 않음 — 계측으로 확인) | 5차 후보(JS 표면: `HTMLCanvasElement.getContext` — 지원 안 하는 문맥이면 `null` 이 명세, `console.debug`). 3·4·5단계 표의 어느 항목에도 맞지 않음 |
+| **kakaocorp** | `textbox:검색어`·`link:채용`·`link:뉴스` | 서버 HTML 의 `<div class="container-doc" style="visibility:hidden">` 를 Nuxt 하이드레이션이 지우는데, 하이드레이션이 `Kakao.init(…)` 에서 멈춘다. 카카오 SDK(`kakao.min.js`)가 시작할 때 `navigator.platform.replace(/ /g, "_")` 를 부르는데 **`navigator.platform` 이 없다**(기존 객체의 빠진 멤버) → `Kakao` 가 정의되지 않음. 컨트롤은 DOM 에 있고 숨어 있을 뿐이다(1a 이후 `hidden`). korea-kr 도 같은 SDK 줄에서 죽는다(뒤쪽 줄) | 5차 후보(JS 표면 — `navigator.platform`). 3·4·5단계 항목 아님 |
+| **google** | `link:gmail` | 링크는 DOM 에 있고, 감싼 `.gb_R` 이 인라인 시트의 `display:none` 이다. 그것을 푸는 `.gb_R{display:block}` 은 `og` 시트(캐시에 있음)에 있다. 그 `<link id="ogb_ss" media="print">` 를 인라인 스크립트가 `l.onload = () => { l.media = 'all' }; if (l.sheet) l.media = 'all';` 로 켠다. 이 엔진에는 `<link>` 의 `load` 이벤트·`link.sheet`·`media` 반사 속성(과 그 뒤 시트 다시 평가)이 없어 시트가 `print` 로 남는다 | 5차 후보(리소스 이벤트·CSSOM — `HTMLLinkElement` 의 `load`/`sheet`/`media`). 3·4·5단계 항목 아님 |
+| **hani** | `link:경제` | DOM 에 아예 없다(서버 HTML 에도 없음 — 클라이언트가 그림). Next.js `_app` 청크가 모듈 초기화에서 던진다(React 가 잡아 콘솔 error "client-side exception" — 그래서 `Uncaught` 0). axios 의 `isURLSameOrigin` 이 `a = document.createElement('a'); a.setAttribute('href', …)` 뒤 `a.pathname.charAt(0)` 를 읽는데, **`<a>` 의 URL 분해 속성(`protocol`·`host`·`hostname`·`port`·`pathname`·`search`·`hash` — HTMLHyperlinkElementUtils)이 없다** | 5차 후보(JS 표면 — 기존 요소의 빠진 멤버). 3·4·5단계 항목 아님 |
+
+- 진단한 4곳의 원인은 **모두 JS 표면**이다. 3단계(레이아웃)·4단계(셀렉터)·5단계(CSS 값) 표의 항목에 맞는 것이 없어 그쪽 표에는 더하지 않았다. `getContext` → `null`, `console.debug`, `navigator.platform`, `<a>` URL 속성은 작고, `<link>` 의 `load`/`sheet`/`media` 는 그보다 크다. 5차 JS 후보로 묶는다.
+- **측정 도구 버그(후속)**: `error_location::near` 가 바이트 열을 글자 색인으로 쓴다 — 그 앞에 비 ASCII 가 있는 줄에서 `near "…"` 이 틀린다. `r4-js-sup` 의 `not a function (near …)` 줄을 전부 바이트 열로 다시 맞춰 보니 **틀린 것은 셋이다**: naver·daum 의 `Na`(실제 `console.debug`), daum 의 `this.ws.removeEventListener`(실제 `getContext`). 셋 다 tsv 밖 이름이라 **④ 의 자동 판정 수는 그대로**다. 그래도 에이전트가 보는 콘솔 줄(untrusted 블록)의 이름이 틀렸던 것이라 고칠 가치가 있다. 이 문서의 양파 기록 daum 줄도 그 틀린 이름을 썼다(정정함).
 
 ### 위험 (2단계)
 
@@ -1217,7 +1237,7 @@ M (3~4일).
 | 0 측정 정비 | ✅ 완료 — ② 목표 창 결정(2026-11-28) · F ✅(`e034ae2`, 각 3만·실패 0) | `4f46de3`(P) · `68498f3`(K5·P2b 세로) · `d263093`(S) · `6e62671`(보충 ①) · `e034ae2`(G) · (T·`r4-base` 커밋 대기) | 1201 | `r4-base`: ok 12 + ok\* 9 · nav-fail **0** · panic 0 · timeout 0 · blocked 2 · robots skip 2 · `[mb-budget]` 0 | **6/20** (naver·daum·hani·korea-kr·velog·google) | **0.1800 (796)** · 359/73/94/270 (첫 P2b 표 0.1836·812) | 83(96) / **179/272 (65.8%)** / 10 · 14 | 1,356(kowiki 제외 1,346) / 1,506 | `r4-p0` → `r4-k5`(빈 diff) → `r4-sup1`(확인) → **`r4-base`**. **목표 창 결정**: hidden 0 · intercepted ours ≤135 · offscreen_x ours ≤28 · clipped 목표 없음(절대 수) |
 | 1 에이전트 정합성 | 진행 중 — P ✅ · 1a ✅ · 1b ✅ · 1c·1c′ ✅(끼워 넣기 2/2 사용, 1단계 예산 소진) · 1d ✅(코드 변경 없음) · 1e ✅ · **계약 갱신 구현됨(커밋 대기, eval 은 사용자 터미널)** — Tab + Enter 힌트 뺌(결정 나), Enter 활성화는 5차 후보 | P·1a `91f8260` · 1b `4f3e8b4` · 1c·1c′ `0d475c4` · 1d `a6ed71c` · 1e `3067749` · 계약 커밋 대기 | 1236 → 1238(1d 고정 테스트 +2) → 1240(1e +2) → 1243(계약 힌트 +3) | 1a(`r4-vis-1a`): 그대로 · nav-fail 0 | 1a: **8/20**(+kakaocorp·enwiki — 스크립트가 여는 화면, 2단계·1b-z 에서 다시 봄) | "전" `r4-base` 0.1800 (796) · 359/73/94/270 → 1a **0.1078 (438/4,064)** · 0/73/94/271 → 1b **0.1004 (408/4,064)** · 0/73/94/241(z-order 0) | | | P: 확인 라벨 `r4-s1-check` = `r4-base`(빈 diff). `intercepted` 306 중 링크 287 — 1b 임계값 걸림 예상. 1a: 사라진 359 = `r4-base` `hidden` 그대로, 새로 닿지 않음 0, d2 이름 변화 1(정상). ① 8/20 추적: enwiki 는 1b-z 뒤 다시 봄("Main menu" 는 닿게 됐지만 `main page` 는 닫힌 드롭다운 — 2단계), kakaocorp 는 2단계. 1b(`r4-vis-1b` = `r4-vis-1b2`): 요소 diff 없음. **새로 닿지 않음 32 — 1단계에서 받아들임(사용자 2026-11-28)**: apple 12(현재가 아닌 갤러리 슬라이드, `pointer-events:none` — Chrome 도 못 누름, 현재 슬라이드는 스크립트 몫 → **2단계**) · 20 = 맞아진 페인트 순서가 드러낸 레이아웃/JS 갭(yna 8 넘친 그림·메뉴 겹침 · korea-kr 2 넘친 그림 · enwiki 2 1,204px 체크박스 · mdn 2 사이드바 겹침 · github 1 넓은 버튼 글자 → **3단계**; velog 5 스크립트가 치울 떠 있는 헤더 → **2단계**). **임계값 걸림**: 새 거절 274(6.74%) · mdn 81·apple 44·yna 29·microsoft 26, 처방 뒤 129(`sticky` 빼면 52) → **결정: 거절 유지 + 링크 URL 을 untrusted 로 알림**(3단계까지의 완화책). 1c(`r4-vis-1c`) = 1c′(`r4-vis-1c2`) = 1b2: 이제 거절되는 `offscreen_x` 94(링크 86 `navigate` URL · 버튼 8 Tab 힌트). **1c′ 결정(사용자 2026-11-29)**: 스스로 못 누르는 체크박스·라디오는 누를 수 있는 연결된 라벨을 누른다(관찰 계약 그대로) ([1단계 메모](#1단계-구현-메모-2026-11-28)) |
 | 1b-z′ 쌓임 맥락(**끼워 넣기 1/2**) | ✅(커밋 대기, 1b 와 함께) | | | | | | | | `z-index:auto` positioned 상자는 쌓임 맥락이 아님(CSS 2.1 부록 E) — 1b-z 가 드러낸 페인터 단순화, `r4-vis-1b` 첫 실행의 새로 닿지 않음 46 중 37 |
-| 2 작은 JS | 진행 중 — **2a ✅** · **2a-cap ✅** · **2b ✅(새로 닿지 않음 2 — 받아들임, 3단계 후보)** · 2b 3겹 ✅ · **2c ✅(커밋 대기)** · 보충 ②(목록만 — 받기 전 확인 대기) | 2a `c76b2be` · 2a-cap `e60606f` · 2b `4fafa26` · 보안 `af1a065` · 2b 3겹 `8be909b` · 2c 커밋 대기 | 1243 → 1265(2a +22) → 1268(2a-cap +3) → 1286(2b +18) → 1288(2b 보안 수정 +2 — 따로 커밋) → 1290(2b 3겹 +2) → 1296(2c +6) | `r4-js-1`: ok 12 + ok\* 9 · nav-fail 0 · panic 0 · timeout 0 · `[mb-budget]` 0 → `r4-js-4`: ok 13 + ok\* 8(daum 미스 0) · 그 밖 그대로 | `r4-js-1`…`r4-js-4`: 8/20(그대로) | `r4-js-1` **0.1012 (413/4,079)** · 0/76/94/243 — +5 는 korea-kr 새 요소, 새로 닿지 않음 0 → `r4-js-2` **0.1164 (416/3,575)** · 0/76/95/245 — enwiki 접힌 navbox −506, **새로 닿지 않음 2**(enwiki 목차) → `r4-js-4` **0.1164 (417/3,583)** · 0/76/95/246, 새로 닿지 않음 0 | `r4-js-1`: 52 / **224/272 (82.4%)** ← 179/272 / **6 · 9** ← 10 · 14 → `r4-js-2`: 40 / **235/272 (86.4%)** / **2 · 4** → `r4-js-3`: 41 / **236/272 (86.8%)** / **1 · 2** → `r4-js-4`: 36 / **244/272 (89.7%)** / **1 · 1** | | 겹마다 `r4-js-1`… → 보충 ② → `r4-js-sup`(후) / `r4-base-sup`(③④·보조의 기준). 2a: [2단계 메모](#2단계-구현-메모-2026-11-29). 표 밖 4/6(`attributes`·`getComputedStyle`·`AbortController`·`crypto`). 2a-cap 확인 라벨 `r4-js-1cap` = `r4-js-1`(빈 diff) |
+| 2 작은 JS | ✅ **완료(2026-11-29) — ① 목표 미달 8/20(범위 결정 4 + 진단 4, 사용자 결정 "진단 후 닫기")** · 2a ✅ · 2a-cap ✅ · 2b ✅(새로 닿지 않음 2 — 받아들임) · 2b 3겹 ✅ · 2c ✅ · 보충 ② ✅ · ④·③·견고성·새로 닿지 않음 ✅ | 2a `c76b2be` · 2a-cap `e60606f` · 2b `4fafa26` · 보안 `af1a065` · 2b 3겹 `8be909b` · 2c `2d54953` · 보충 ②·2단계 닫기 문서 커밋 대기 | 1243 → 1265(2a +22) → 1268(2a-cap +3) → 1286(2b +18) → 1288(2b 보안 수정 +2 — 따로 커밋) → 1290(2b 3겹 +2) → 1296(2c +6) | `r4-js-1`: ok 12 + ok\* 9 · nav-fail 0 · panic 0 · timeout 0 · `[mb-budget]` 0 → `r4-js-4`: ok 13 + ok\* 8(daum 미스 0) · 그 밖 그대로 | `r4-js-1`…`r4-js-4`·`r4-js-sup`: 8/20(그대로) — **목표 미달**, 진단표는 2단계 완료 기준 | `r4-js-1` **0.1012 (413/4,079)** · 0/76/94/243 — +5 는 korea-kr 새 요소, 새로 닿지 않음 0 → `r4-js-2` **0.1164 (416/3,575)** · 0/76/95/245 — enwiki 접힌 navbox −506, **새로 닿지 않음 2**(enwiki 목차) → `r4-js-4` **0.1164 (417/3,583)** · 0/76/95/246, 새로 닿지 않음 0 | `r4-js-1`: 52 / **224/272 (82.4%)** ← 179/272 / **6 · 9** ← 10 · 14 → `r4-js-2`: 40 / **235/272 (86.4%)** / **2 · 4** → `r4-js-3`: 41 / **236/272 (86.8%)** / **1 · 2** → `r4-js-4`: 36 / **244/272 (89.7%)** / **1 · 1** | | 겹마다 `r4-js-1`… → 보충 ② → `r4-js-sup`(후) / `r4-base-sup`(③④·보조의 기준). 2a: [2단계 메모](#2단계-구현-메모-2026-11-29). 표 밖 4/6(`attributes`·`getComputedStyle`·`AbortController`·`crypto`). 2a-cap 확인 라벨 `r4-js-1cap` = `r4-js-1`(빈 diff) |
 | 2a-keep 떼어 낸 노드 살림(**끼워 넣기 1/2**) | ✅(커밋 대기, 2a 와 함께) | | | | | | | | jQuery `buildFragment` 가 비운 상자의 노드를 다시 넣음 — tombstone 대신 떼어 놓기(`innerHTML =` 만 tombstone). 대가: 떼어 낸 서브트리는 문서가 바뀔 때까지 아레나에 남음(사용자 결정 2026-11-29) |
 | 3 레이아웃 | 설계 | | | | | | | | |
 | 4 셀렉터 | 설계 | | | | | | | | |
@@ -1255,7 +1275,7 @@ M (3~4일).
 | `r4-js-2` | example | `some` of undefined(`navigator.languages`) → 없음 | 2b `navigator.languages`(예 — 빠진 멤버) | 0/1 → 1/1 | 2 | | 에러 없음 — 멈춤 |
 | `r4-js-3` | google | `AbortController is not defined` → `Error: zd`(타이머, 페이지가 던짐) | 2b 3겹 표 밖 `AbortController`(예) | 10/13 → 10/13 | 3 | 자동 page-bug. 뒤쪽 줄에 `window.performance.mark` not a function·`CSS is not defined`(둘 다 tsv 밖, 표 밖 — 넣지 않음) | **3겹 다 씀 — 멈춤**. `link:gmail` 아직 누락 |
 | `r4-js-4` | yna | `customElements is not defined` → "Cannot instantiate firebase-messaging-compat.js…"(페이지가 던짐) | 2c `customElements` + 빠진 멤버 `document.location`(예) | 19/26 → 23/26 | 3 | 자동 page-bug(Firebase 가 앱 없이 불림) | **3겹 다 씀 — 멈춤**. 미스 22 → 39(보충 ②) |
-| `r4-js-4` | daum | `href` of undefined(카카오 광고 SDK) → `Na` not a function(네이버 광고 SDK) | 2c `customElements`(예 — 뒤쪽 줄) | 13/18 → 15/18 | 3 | 자동 page-bug. 뒤쪽 `this.ws.removeEventListener` 는 원인 미확인(스텁은 메서드를 가짐), `getContext`(캔버스, 표 밖) | **3겹 다 씀 — 멈춤**. 요소 0 그대로, 기대 컨트롤 4개 누락 |
+| `r4-js-4` | daum | `href` of undefined(카카오 광고 SDK) → `Na` not a function(네이버 광고 SDK) | 2c `customElements`(예 — 뒤쪽 줄) | 13/18 → 15/18 | 3 | 자동 page-bug. 뒤쪽 `this.ws.removeEventListener` 는 **에러 위치기가 잘못 자른 이름**이었다 — 실제는 앱 최상위의 `canvas.getContext`(① 진단표). `Na` 도 실제는 `console.debug` | **3겹 다 씀 — 멈춤**. 요소 0 그대로, 기대 컨트롤 4개 누락 |
 | `r4-js-4` | docsrs | `define` of undefined(`customElements`) → `this.attachShadow` not a function | 2c `customElements`(예) | 4/7 → 5/7 | 2 | tsv 상 missing-api(Shadow DOM — 범위 밖) | 첫 에러가 범위 밖 — 멈춤. 툴바 +6 |
 | `r4-js-3` | korea-kr | `Nethru_SetCookie.arguments.length`(QuickJS 갭) 그대로 · 뒤쪽 `crypto` 사라짐 | 2b 3겹 표 밖 `crypto`(예 — 뒤쪽 줄) | 28/38 → 29/38 | 3 | | **3겹 다 씀 — 멈춤**(첫 에러는 범위 밖 엔진 갭). `textbox:검색` 아직 누락 |
 
@@ -1460,7 +1480,7 @@ MB_NET_CACHE=$PWD/compat-cache/net scripts/compat-corpus.sh record --refetch <�
 |---|---|---|---|
 | 0(오늘) | 기록 | **통과할 수 있음**(숨은 메뉴가 보이고 눌려서 — 틀린 이유로) 3/3 기대 | 메뉴 항목이 관찰에 있음을 단언(틀린 상태 기록) |
 | 1 | 메뉴 항목 사라짐 | **실패가 정상** 0/3(스크립트가 죽어 메뉴가 안 열림) | 항목 없음 + 메뉴 버튼 클릭 뒤에도 없음 |
-| 2 | 메뉴 버튼으로 열림 | **통과** 3/3 | 버튼 → 항목 나타남 → 이동 |
+| 2 | 메뉴 버튼으로 열림 | **통과** 3/3 | 버튼 → 항목 나타남 → 이동 — **2b 에서 전환함**(골든·대응 테스트 `4fafa26`, 2단계 완료 때 그대로). eval 3/3 은 사용자 터미널 몫(아직 안 돌림) |
 | 3~5 | 배치·이름 변화만 | 통과 유지 3/3 | 유지 |
 
 골든·eval 시나리오·대응 테스트는 0단계 항목 G 에서 만든다. 기존 eval 은 1단계 완료 기준대로 사용자가 다시 돌린다 — 기준은 concept.md 847행의 시나리오 6개 × 14회 결과(14/14)다. `eval/scenarios` 의 8개 중 `compat3-menu`·`preact-todo` 는 그 기준 밖이다.
