@@ -1143,3 +1143,93 @@ fn custom_elements_inserted_by_inner_html_upgrade_when_connected() {
         "\"ctor in | ctor in | ctor | out\""
     );
 }
+
+// ---- compat round 4 step 4a′: popover and dialog methods ----------------
+
+#[test]
+fn show_popover_matches_popover_open() {
+    // The showing state is what `:popover-open` and the UA rule read: the
+    // popover's computed display flips, `beforetoggle` can cancel opening,
+    // and `toggle` follows in a later task.
+    let html = r#"<html><body><div id="p" popover><a href="/x">Tip</a></div><div id="plain">x</div><p id="log"></p>
+           <script>
+             var log = [];
+             var p = document.getElementById('p');
+             p.addEventListener('beforetoggle', function (e) {
+               log.push('before ' + e.oldState + '>' + e.newState);
+               if (window.veto) e.preventDefault();
+             });
+             p.addEventListener('toggle', function (e) { log.push('toggle ' + e.newState); });
+           </script></body></html>"#;
+    let mut browser = page(html);
+    browser.set_viewport(800, 600);
+    browser.install_document(html.into(), String::new(), HashMap::new());
+    let state = |b: &mut BrowserState| {
+        run(
+            b,
+            "[document.querySelectorAll(':popover-open').length, \
+              getComputedStyle(p).display, p.matches(':popover-open')].join(' ')",
+        )
+    };
+    assert_eq!(state(&mut browser), "\"0 none false\"");
+    run(&mut browser, "p.showPopover()");
+    assert_eq!(state(&mut browser), "\"1 block true\"");
+    assert_eq!(run(&mut browser, "p.togglePopover()"), "false");
+    assert_eq!(state(&mut browser), "\"0 none false\"");
+    run(&mut browser, "window.veto = true; p.togglePopover(true)");
+    assert_eq!(
+        state(&mut browser),
+        "\"0 none false\"",
+        "beforetoggle vetoed"
+    );
+    run(
+        &mut browser,
+        "window.veto = false; p.togglePopover({ force: true })",
+    );
+    assert_eq!(state(&mut browser), "\"1 block true\"");
+    run(&mut browser, "p.hidePopover()");
+    assert_eq!(run(&mut browser, "p.popover"), "\"auto\"");
+    assert_eq!(
+        run(
+            &mut browser,
+            "try { document.getElementById('plain').showPopover(); 'no' } catch (e) { e.name }"
+        ),
+        "\"NotSupportedError\""
+    );
+    // The vetoed opening fires no `toggle`.
+    assert_eq!(
+        run(&mut browser, "log.join(', ')"),
+        "\"before closed>open, toggle open, before open>closed, toggle closed, \
+         before closed>open, before closed>open, toggle open, before open>closed, toggle closed\""
+    );
+    assert!(
+        console_errors(&browser).is_empty(),
+        "{:?}",
+        console_errors(&browser)
+    );
+}
+
+#[test]
+fn dialog_show_modal_refuses_an_already_open_dialog() {
+    // HTML's simple cases: `open` is the state; `showModal()` on a dialog
+    // opened by `show()` (or detached) throws InvalidStateError, `show()`
+    // on a modal one too; a second `showModal()` / `close()` is a no-op.
+    let html = r#"<html><body><dialog id="d">x</dialog><script>
+        var d = document.getElementById('d');
+        function err(f) { try { f(); return 'ok'; } catch (e) { return e.name; } }
+      </script></body></html>"#;
+    let mut b = page(html);
+    assert_eq!(
+        run(
+            &mut b,
+            "[d instanceof HTMLDialogElement, d instanceof HTMLElement, d.open, \
+              err(function () { d.show(); }), d.open, err(function () { d.showModal(); }), \
+              (d.close('a'), d.open), d.returnValue, err(function () { d.close(); }), \
+              err(function () { d.showModal(); }), err(function () { d.showModal(); }), \
+              err(function () { d.show(); }), \
+              err(function () { document.createElement('dialog').showModal(); }), \
+              typeof document.createElement('div').showModal].join(' ')"
+        ),
+        "\"true true false ok true InvalidStateError false a ok ok ok InvalidStateError InvalidStateError undefined\""
+    );
+}

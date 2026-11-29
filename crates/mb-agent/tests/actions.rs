@@ -164,6 +164,8 @@ fn route(
         ("GET", "/labels") => ("200 OK", String::new(), LABELS_PAGE.into()),
         ("GET", "/dropdown") => ("200 OK", String::new(), DROPDOWN_PAGE.into()),
         ("GET", "/detached") => ("200 OK", String::new(), DETACHED_PAGE.into()),
+        ("GET", "/selectors") => ("200 OK", String::new(), SELECTORS_PAGE.into()),
+        ("GET", "/opening") => ("200 OK", String::new(), OPENING_PAGE.into()),
         ("GET", "/app/fetcher") => ("200 OK", String::new(), FETCHER_PAGE.into()),
         // A real site over a real network: the document (plus its
         // subresources) takes longer than settle's frame budget lasts.
@@ -225,6 +227,39 @@ const DETACHED_PAGE: &str = r#"<html><head><title>Detached</title></head><body>
     document.body.insertBefore(kept, document.getElementById('out'));
   });
 </script>
+</body></html>"#;
+
+/// 4a′: what opens them again — `showModal()` / `close()` and a
+/// declarative `popovertarget` menu.
+const OPENING_PAGE: &str = r#"<html><head><title>Opening</title></head><body>
+<button onclick="document.getElementById('dlg').showModal()">Sign in</button>
+<dialog id="dlg"><input name="user" aria-label="User name">
+<button onclick="document.getElementById('dlg').close('done')">Done</button></dialog>
+<p id="out">not closed</p>
+<button popovertarget="menu">Menu</button>
+<button popovertarget="menu" popovertargetaction="hide">Hide menu</button>
+<div id="menu" popover><a href="/welcome">Account</a></div>
+<script>
+  var dlg = document.getElementById('dlg');
+  dlg.addEventListener('close', function () {
+    document.getElementById('out').textContent =
+      'closed with ' + dlg.returnValue + ' ' + (dlg instanceof HTMLDialogElement);
+  });
+</script>
+</body></html>"#;
+
+/// Compat round 4 step 4 selectors: closed popovers and dialogs (4a).
+const SELECTORS_PAGE: &str = r#"<html><head><title>Selectors</title><style>
+#shown-pop { display: block }
+.tip:popover-open, .gone { display: none }
+</style></head><body>
+<div popover id="pop"><a href="/welcome">Popover link</a></div>
+<div popover id="shown-pop"><a href="/welcome">Author shown popover</a></div>
+<dialog id="closed"><button>Dialog button</button></dialog>
+<dialog open><button>Open dialog button</button></dialog>
+<dialog open popover><a href="/welcome">Open dialog popover</a></dialog>
+<p class="gone"><a href="/welcome">Listed beside popover-open</a></p>
+<p><a href="/welcome">Plain link</a></p>
 </body></html>"#;
 
 /// Overflow clipping (compat round 3 step 3b): a sr-only skip link sitting
@@ -867,6 +902,80 @@ fn names(observation: &Observation) -> Vec<String> {
         .iter()
         .map(|e| e.name.clone())
         .collect()
+}
+
+#[test]
+fn closed_popover_is_hidden_by_the_ua_rule() {
+    // 4a: `[popover]:not(:popover-open):not(dialog[open]){display:none}`
+    // with `:popover-open` always false (no Popover API) — but valid, so a
+    // rule listing it keeps its other selectors; author CSS still shows.
+    let server = Server::start();
+    let mut b = browser(ApproveMode::Deny);
+    let page = b.navigate(&server.url("/selectors")).unwrap();
+    let listed = names(&page);
+    assert!(!listed.contains(&"Popover link".to_string()), "{listed:?}");
+    find(&page, Role::Link, "Author shown popover");
+    find(&page, Role::Link, "Open dialog popover");
+    find(&page, Role::Link, "Plain link");
+    assert!(
+        !listed.contains(&"Listed beside popover-open".to_string()),
+        "the rule naming :popover-open parsed: {listed:?}"
+    );
+}
+
+#[test]
+fn closed_dialog_is_hidden_by_the_ua_rule() {
+    // 4a: `dialog:not([open]){display:none}`.
+    let server = Server::start();
+    let mut b = browser(ApproveMode::Deny);
+    let page = b.navigate(&server.url("/selectors")).unwrap();
+    let listed = names(&page);
+    assert!(!listed.contains(&"Dialog button".to_string()), "{listed:?}");
+    find(&page, Role::Button, "Open dialog button");
+}
+
+#[test]
+fn dialog_show_modal_makes_its_content_observable_and_close_hides_it() {
+    // 4a′: with 4a's UA rule a closed dialog is hidden, so the page's own
+    // `showModal()` is what brings a sign-in form back; `close(value)`
+    // hides it again and fires `close` (later task) with `returnValue`.
+    let server = Server::start();
+    let mut b = browser(ApproveMode::Deny);
+    let page = b.navigate(&server.url("/opening")).unwrap();
+    assert!(!names(&page).contains(&"User name".to_string()));
+    let open = b.click(find(&page, Role::Button, "Sign in")).unwrap();
+    find(&open, Role::Textbox, "User name");
+    let done = find(&open, Role::Button, "Done");
+    let closed = b.click(done).unwrap();
+    let listed = names(&closed);
+    assert!(!listed.contains(&"User name".to_string()), "{listed:?}");
+    assert!(
+        closed
+            .text
+            .iter()
+            .any(|t| t.contains("closed with done true")),
+        "{:?}",
+        closed.text
+    );
+}
+
+#[test]
+fn popovertarget_button_toggles_the_popover_for_an_agent_click() {
+    // 4a′: the declarative button's default action, through the same hit
+    // as any click — toggle by default, `popovertargetaction=hide` hides.
+    let server = Server::start();
+    let mut b = browser(ApproveMode::Deny);
+    let page = b.navigate(&server.url("/opening")).unwrap();
+    assert!(!names(&page).contains(&"Account".to_string()));
+    let menu = find(&page, Role::Button, "Menu");
+    let shown = b.click(menu).unwrap();
+    find(&shown, Role::Link, "Account");
+    let toggled = b.click(menu).unwrap();
+    assert!(!names(&toggled).contains(&"Account".to_string()));
+    let again = b.click(menu).unwrap();
+    find(&again, Role::Link, "Account");
+    let hidden = b.click(find(&again, Role::Button, "Hide menu")).unwrap();
+    assert!(!names(&hidden).contains(&"Account".to_string()));
 }
 
 #[test]

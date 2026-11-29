@@ -121,6 +121,11 @@ pub struct Document {
     roots: Vec<NodeId>,
     revision: u64,
     tree_revision: u64,
+    /// Popovers in the showing state (compat round 4 step 4a′) — the one
+    /// source `:popover-open` and the UA closed-popover rule read. Not an
+    /// attribute: HTML keeps it as element state. Written only through
+    /// [`Self::set_popover_open`] (which bumps the revision).
+    popover_open: std::collections::BTreeSet<NodeId>,
 }
 
 impl Document {
@@ -183,6 +188,26 @@ impl Document {
     /// after the write so the cache invariant survives.
     pub fn touch(&mut self) {
         self.revision = self.revision.wrapping_add(1);
+    }
+
+    /// Whether `id` is a popover in the showing state (`:popover-open`).
+    pub fn is_popover_open(&self, id: NodeId) -> bool {
+        self.popover_open.contains(&id)
+    }
+
+    /// Show or hide the popover `id`; bumps the revision when the state
+    /// changes (a state pseudo-class — AGENTS.md "상태 의사 클래스").
+    /// Returns whether it changed.
+    pub fn set_popover_open(&mut self, id: NodeId, open: bool) -> bool {
+        let changed = if open {
+            self.popover_open.insert(id)
+        } else {
+            self.popover_open.remove(&id)
+        };
+        if changed {
+            self.touch();
+        }
+        changed
     }
 
     /// Like [`Self::revision`], but bumped only when the tree's shape changes

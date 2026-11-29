@@ -51,6 +51,7 @@ pub mod error_location;
 mod event;
 mod fetch;
 mod platform;
+mod popover;
 mod storage;
 mod survey;
 mod timers;
@@ -290,6 +291,8 @@ impl JsRuntime {
             }
             // OS randomness, independent of the seed (2b security decision).
             crypto::register_crypto(&ctx).expect("crypto should register");
+            // Dialog + popover methods (4a′): after timers and events.
+            popover::register_popover(&ctx, dom.clone()).expect("popover should register");
             // Last: wraps the tree / attribute methods every other module
             // installed (custom element reactions, 2c).
             custom_elements::register_custom_elements(&ctx, dom.clone())
@@ -698,6 +701,19 @@ impl JsRuntime {
         });
         self.drain_pending_jobs();
         prevented
+    }
+
+    /// The default action of a `popovertarget` button (compat round 4
+    /// step 4a′): show / hide / toggle the popover `target` through the
+    /// same JS path as `showPopover()` (events included).
+    pub fn invoke_popover(&mut self, target: NodeId, action: &str) {
+        let action = action.to_string();
+        self.context.with(|ctx| {
+            if let Ok(invoke) = ctx.globals().get::<_, Function<'_>>("__mb_popover_invoke") {
+                let _ = invoke.call::<_, ()>((target.raw(), action));
+            }
+        });
+        self.drain_pending_jobs();
     }
 
     /// Synthesise a DOM event at `target` and bubble it through the

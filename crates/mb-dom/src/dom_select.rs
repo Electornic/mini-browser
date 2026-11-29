@@ -244,6 +244,11 @@ impl<'a> selectors::Element for MatchingElement<'a> {
                 elem.tag_name.eq_ignore_ascii_case("a") && elem.attributes.contains_key("href")
             }
             NonTSPseudoClass::Visited => false,
+            // The showing state `showPopover()` / `popovertarget` set
+            // (4a′); the UA hides the rest (`is_hidden_by_ua`).
+            NonTSPseudoClass::PopoverOpen => {
+                elem.attributes.contains_key("popover") && self.doc.is_popover_open(self.id)
+            }
         }
     }
 

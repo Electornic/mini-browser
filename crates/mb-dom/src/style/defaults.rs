@@ -420,7 +420,7 @@ pub(super) fn default_values(document: &Document, node_id: NodeId) -> PropertyMa
         _ => {}
     }
 
-    if is_hidden_by_ua(element) {
+    if is_hidden_by_ua(element, document.is_popover_open(node_id)) {
         values.insert("display".into(), Value::Keyword("none".into()));
     }
 
@@ -428,11 +428,17 @@ pub(super) fn default_values(document: &Document, node_id: NodeId) -> PropertyMa
 }
 
 /// The HTML UA stylesheet's other `display: none` rules: `[hidden]`,
-/// `input[type=hidden]` and `<template>` (whose content is inert). They sit
+/// `input[type=hidden]`, `<template>` (whose content is inert), and
+/// (compat round 4 step 4a) the closed dialog and popover —
+/// `dialog:not([open])` and `[popover]:not(:popover-open):not(dialog[open])`,
+/// where `:popover-open` is the document's showing state (4a′). They sit
 /// at UA level, so author CSS can still show the element.
-fn is_hidden_by_ua(element: &crate::dom::ElementData) -> bool {
+fn is_hidden_by_ua(element: &crate::dom::ElementData, popover_open: bool) -> bool {
+    let open_dialog = element.tag_name == "dialog" && element.attributes.contains_key("open");
     element.attributes.contains_key("hidden")
         || element.tag_name == "template"
+        || (element.tag_name == "dialog" && !open_dialog)
+        || (element.attributes.contains_key("popover") && !popover_open && !open_dialog)
         || (element.tag_name == "input"
             && element
                 .attributes

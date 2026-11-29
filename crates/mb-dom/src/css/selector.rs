@@ -100,6 +100,11 @@ pub enum NonTSPseudoClass {
     Checked,
     Disabled,
     Enabled,
+    /// `:popover-open` — a popover in the showing state
+    /// (`Document::is_popover_open`, set by `showPopover()` /
+    /// `popovertarget` — compat round 4 step 4a/4a′). The UA's
+    /// closed-popover rule lives in `style::defaults::is_hidden_by_ua`.
+    PopoverOpen,
 }
 
 impl ToCss for NonTSPseudoClass {
@@ -118,6 +123,7 @@ impl ToCss for NonTSPseudoClass {
             NonTSPseudoClass::Checked => ":checked",
             NonTSPseudoClass::Disabled => ":disabled",
             NonTSPseudoClass::Enabled => ":enabled",
+            NonTSPseudoClass::PopoverOpen => ":popover-open",
         })
     }
 }
@@ -383,6 +389,7 @@ impl<'i> selectors::parser::Parser<'i> for SelectorParserImpl {
             "checked" => Ok(NonTSPseudoClass::Checked),
             "disabled" => Ok(NonTSPseudoClass::Disabled),
             "enabled" => Ok(NonTSPseudoClass::Enabled),
+            "popover-open" => Ok(NonTSPseudoClass::PopoverOpen),
             _ => Err(CssParseError::custom(
                 selectors::parser::SelectorParseErrorKind::UnsupportedPseudoClassOrElement,
             )),

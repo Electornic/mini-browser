@@ -644,6 +644,21 @@ impl BrowserState {
         } else {
             None
         };
+        // A `popovertarget` button shows / hides / toggles its popover —
+        // the button's activation behaviour when it doesn't submit a form
+        // (compat round 4 step 4a′). Same hit as everything above.
+        let popover_invoke = if click_in_page
+            && !click_default_prevented
+            && submit_form_id.is_none()
+            && let Some(id) = click_node_id
+        {
+            find_popover_invoker(&self.parsed_document.borrow(), id)
+        } else {
+            None
+        };
+        if let Some((target, action)) = popover_invoke {
+            self.js.invoke_popover(target, action);
+        }
         if !click_default_prevented {
             if let Some(form_id) = submit_form_id {
                 self.try_submit_form(form_id);
@@ -1766,6 +1781,52 @@ fn find_checkable_activation_target(document: &dom::Document, start: NodeId) -> 
                 return (is_checkable(control_elem)
                     && !control_elem.attributes.contains_key("disabled"))
                 .then_some(control);
+            }
+        }
+        cur = node.parent;
+    }
+    None
+}
+
+/// The popover a click at `start` invokes, and how (compat round 4 step
+/// 4a′): the nearest `<button>` / `<input type=button|submit|reset|image>`
+/// (self or ancestor) — if it has `popovertarget` naming an element with
+/// `popover` and isn't disabled. The action is `popovertargetaction`
+/// (`show` / `hide`, anything else `toggle`).
+fn find_popover_invoker(document: &dom::Document, start: NodeId) -> Option<(NodeId, &'static str)> {
+    let mut cur = Some(start);
+    while let Some(id) = cur {
+        let node = document.get(id)?;
+        if let NodeType::Element(elem) = &node.node_type {
+            let is_button = elem.tag_name == "button"
+                || (elem.tag_name == "input"
+                    && elem.attributes.get("type").is_some_and(|t| {
+                        matches!(
+                            t.to_ascii_lowercase().as_str(),
+                            "button" | "submit" | "reset" | "image"
+                        )
+                    }));
+            if is_button {
+                if elem.attributes.contains_key("disabled") {
+                    return None;
+                }
+                let target = find_by_id_attr(document, elem.attributes.get("popovertarget")?)?;
+                document
+                    .element_data(target)?
+                    .attributes
+                    .contains_key("popover")
+                    .then_some(())?;
+                let action = match elem
+                    .attributes
+                    .get("popovertargetaction")
+                    .map(|a| a.trim().to_ascii_lowercase())
+                    .as_deref()
+                {
+                    Some("show") => "show",
+                    Some("hide") => "hide",
+                    _ => "toggle",
+                };
+                return Some((target, action));
             }
         }
         cur = node.parent;

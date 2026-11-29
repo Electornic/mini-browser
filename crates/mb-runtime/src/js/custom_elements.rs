@@ -372,7 +372,7 @@ const CUSTOM_ELEMENTS_BOOT: &str = r#"
     var reflected = ['id', 'className', 'htmlFor', 'readOnly', 'noValidate', 'type', 'value', 'name',
         'placeholder', 'title', 'alt', 'href', 'src', 'rel', 'target', 'lang', 'dir', 'action',
         'autocomplete', 'pattern', 'accept', 'min', 'max', 'step', 'disabled', 'hidden', 'required',
-        'multiple', 'autofocus', 'checked', 'selected', 'open'];
+        'multiple', 'autofocus', 'checked', 'selected', 'open', 'popover'];
     for (var ri = 0; ri < reflected.length; ri++) {
         (function (prop) {
             var desc = getOwnDesc(elemProto, prop);

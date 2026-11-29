@@ -113,6 +113,14 @@ D5(`visibility:hidden` 은 관찰에서 뺌)와 같은 줄에서 정할 것:
 
 **결정(2026-11-28, 사용자)**: 쓴 대로 **4단계 P 측정 뒤로 미룬다** — 4단계 P 가 규칙·요소 수를 잰 뒤 가/나를 고른다(그 전에는 `:defined` 를 구현하지 않음).
 
+**결정(2026-11-29, 사용자 — P 뒤): 나.** 4차 동안 `:defined` 는 **항상 참**이다.
+- 이유:
+  - 우리 코퍼스의 정의 안 된 커스텀 요소는 거의 다 모듈이 정의한다. P 의 분류로 github 6태그 중 module 4 + unseen-modpage 2, mdn 14태그 중 module 1 + unseen-modpage 13 이다. 예외는 google 3태그(unseen)뿐이다.
+  - Chrome 은 그 모듈을 돌리므로 다 불러온 뒤의 상태가 "정의됨"이다. 나 는 그 상태와 같고, 가 는 바로 그 지점에서 Chrome 과 갈린다.
+  - 에이전트에게는 숨은 컨트롤(가 의 위험)이 정의 전 스타일(나 의 위험)보다 나쁘다.
+- 이 결정은 P 의 동결 규칙 **R1 권고(가)를 뒤집는다**. R1 문구와 P 결과는 [4단계 구현 메모](#4단계-구현-메모-2026-11-29)에 그대로 남긴다.
+- **다시 볼 조건**: ES 모듈을 지원하면(D3) **가(명세)로 바꾼다**. 매칭 자리(`dom_select.rs`)의 주석과 테스트 `defined_is_always_true_in_round_4` 가 이 조건을 가리킨다(4d).
+
 ### N6. 2단계 보충 ② 의 제3자 호스트 규칙 (녹화 윤리)
 
 D1 보충 ②("`offline-miss` 로 잡힌 GET 하위 리소스만")는 미스 목록을 그대로 다시 받는다. 그런데 미스에는 광고·분석 호스트의 GET 비콘, 페이지 API(fetch/XHR)도 섞인다. 지금 보충 도구(`--supplement`)는 사이트 실행을 온라인으로 통째로 다시 돌려 **모든 GET 을 보낸다**(아래 0단계 S).
@@ -1339,6 +1347,53 @@ M (5일): 3a 2일(리뷰 반영 — 레거시 경로·링크·호버·rect), 3b 
   - 나 의 남는 위험: 위 양성 숨김 규칙처럼 "정의되면 바꾸는" 규칙이 정의 전 모습 대신 정의 뒤 모습으로 바로 적용된다.
 - **4단계 시간 기준**(완료 기준 ×1.1): `style_ms` github **184.4** → ≤202.8, apple **16.3** → ≤17.9(`r4-layout-s6` 은 192.0·16.8 — 실행 사이 흔들림 ±4%). `style_layout_ms` 는 참고로 github 269.7 · apple 42.3.
 
+**4a — `:popover-open` + UA 숨김 규칙 둘(라벨 `r4-sel-4a`, 커밋 대기)**. "전" = `r4-sel-p`.
+- **엔진**:
+  - `css/selector.rs` 가 `:popover-open` 을 파싱한다(`NonTSPseudoClass::PopoverOpen`).
+  - `dom_select.rs` 는 항상 거짓을 준다(Popover API 없음).
+  - `style/defaults.rs` `is_hidden_by_ua` 에 `dialog:not([open])`·`[popover]:not(:popover-open):not(dialog[open])` 를 더했다. 기존 `[hidden]`·`<template>` 과 같은 UA 단계라 작성자 CSS(`#x{display:block}`)가 이긴다.
+- **테스트(+2 → 1317)**: `actions.rs` 의 새 `/selectors` 페이지에 `closed_popover_is_hidden_by_the_ua_rule` 를 더했다. 닫힌 팝오버는 빠지고, 작성자가 보인 팝오버와 열린 `dialog[popover]` 는 남는다. `.x:popover-open, .gone{display:none}` 의 `.gone` 이 숨으면 규칙이 살았다는 뜻이다. `closed_dialog_is_hidden_by_the_ua_rule` 도 더했다.
+- **골든**: `compat4` 7번 "Popover tip" 이 사라졌다(부록 E 기대대로). 두 관찰 모두 요소가 하나씩 줄고 `page_height` 가 432 → 390 이 됐다. 다른 변화는 없다.
+- **코퍼스 `r4-sel-4a`**: 요소 diff 없음, 새로 닿지 않음 0. `observation.txt` 는 모든 사이트에서 바이트까지 같다. 옛 열 변화는 github 하나다.
+  - 버린 규칙 ours 115 → **106**(`:popover-open` 9 살아남).
+  - `@supports not selector(:popover-open)` 2블록이 참에서 **거짓**으로 바뀌었다(`supports_applied` 19 → 17 — Chrome 과 같음).
+  - `style_ms` github 184.4 → 190.7(×1.03 — 워크스페이스 테스트와 동시에 돌림), apple 16.3 → 16.4.
+- **완료 기준 "닫힌 팝오버가 관찰에서 빠짐(github)"**: 동결 캐시의 github HTML 에는 `[popover]` 가 하나뿐이고 `<dialog>` 는 0 이다. 그 하나(`tool-tip` "Dismiss alert", `popover=manual`)는 `div[hidden]` 플래시 안에 있어서 **"전"에도 관찰되지 않았다**. 그러니 코퍼스에서 빠질 것이 없다. 판정은 골든 7번과 위 테스트 둘로 갈음한다. 위 표의 "닫힌 팝오버·대화상자가 관찰된다"는 동결 캐시의 github 에는 해당하지 않았다(픽스처에만).
+- ~~알려진 갭: `popovertarget`·`showPopover()`·`showModal()` 이 없다~~ → **4a′ 가 메움**(아래). 4a 만으로는 닫힌 대화상자·팝오버가 숨기만 하고 열 길이 없었다. 4a 전에는 틀렸어도 내용이 보이고 눌렸다. 그래서 `showModal()` 로 여는 로그인 대화상자나 `popovertarget` 메뉴 같은 흔한 실사이트 모양이 깨진다(부모 세션 지적, 2026-11-29).
+
+**4a′ — 대화상자·팝오버 열기(4단계 끼워 넣기 1/2, 라벨 `r4-sel-4a2`, 커밋 대기 — 4a 와 한 커밋)**. 이름·이유: 위 4a 의 위험. 결정은 사용자 "4a′ 넣고 커밋"(2026-11-29)이다. **표 밖 API 로 세지 않는다** — 이미 있는 요소의 빠진 멤버이기 때문이다(2단계 `isConnected` 와 같은 규칙).
+- **상태는 한 곳**:
+  - 대화상자의 상태는 `open` **속성**이다(HTML 그대로). `open` IDL 은 이미 반사되는 불리언이다.
+  - 팝오버의 상태는 `Document::popover_open`(노드 집합)이다. HTML 도 이것을 속성이 아니라 요소 상태로 둔다. `:popover-open`(`dom_select`)과 UA 규칙(`is_hidden_by_ua`)이 둘 다 이것만 읽는다.
+  - `set_popover_open` 이 바뀔 때만 `touch()` 하므로 재스타일·뷰 캐시가 따라온다(AGENTS.md "상태 의사 클래스").
+- **JS**(새 `js/popover.rs` — 타이머·이벤트 뒤, `customElements` 앞에 등록. 내장은 부트스트랩 때 붙잡는다):
+  - `HTMLDialogElement`:
+    - `show()` 와 `showModal()` 은 `open` 을 단다.
+    - `showModal()` 은 이미 비모달로 열렸거나, 연결 안 됐거나, 열린 팝오버이면 `InvalidStateError` 를 던진다. 이미 모달이면 아무것도 안 한다. `show()` 는 모달로 열린 대화상자에서 `InvalidStateError` 를 던진다.
+    - `close(값?)` 은 `open` 을 떼고 `returnValue` 를 정한 뒤, 다음 작업에서 버블하지 않는 `close` 를 낸다(이벤트 경로 `dispatchEvent`).
+    - 대화상자 래퍼는 `HTMLDialogElement.prototype` 을 잇는다(`element.rs` `protoFor` — 이것만 태그별 프로토타입이고, 그 위로 `HTMLElement.prototype` 이 이어진다). 그래서 `instanceof HTMLDialogElement` 가 참이고 `div.showModal` 은 `undefined` 다.
+  - 팝오버(모든 HTML 요소):
+    - `popover` IDL(반사, 열거형 — `""`/`auto` → `auto`, `hint`, 나머지 `manual`).
+    - `showPopover()`·`hidePopover()`·`togglePopover(force | {force})`. `popover` 가 없으면 `NotSupportedError`, 연결 안 된 요소를 열면 `InvalidStateError` 를 던진다.
+    - `beforetoggle`(열 때 취소 가능, `oldState`/`newState`)과 다음 작업의 `toggle` 을 낸다.
+  - 선언형 단추: `<button>`·`<input type=button|submit|reset|image>` 의 `popovertarget`(+ `popovertargetaction` show/hide/그 밖 toggle)이다.
+    - 클릭 경로(`state::find_popover_invoker`)에서 같은 히트로 정한다. 사람 클릭과 에이전트 클릭이 똑같이 지난다.
+    - `preventDefault` 했거나, 폼을 제출하는 단추이거나, `disabled` 이면 건너뛴다.
+    - 실행은 `JsRuntime::invoke_popover` → 같은 JS 경로다(이벤트 포함).
+  - `popover` 세터는 속성을 쓰므로 커스텀 요소 반응 감싸기 목록(`custom_elements.rs` `reflected`)에 더했다(AGENTS.md 2c).
+- **뺀 것(알려진 갭)**:
+  - 모달의 top layer·바깥 inert·`::backdrop`·포커스 이동이 없다.
+  - Escape 로 닫기·`cancel` 이 없다. 기존 Escape 입력에 붙이는 게 싸지 않았다.
+  - `popover=auto` 의 light dismiss·다른 auto 팝오버 닫기가 없다.
+  - `<form method=dialog>` 가 없다(지금처럼 제출을 건너뜀).
+  - 문서에서 떼어 낸 열린 팝오버도 상태가 남는다(HTML 은 닫음).
+  - JS `el.click()` 의 기본 동작이 없다(기존 갭).
+- **테스트(+4 → 1321)**:
+  - `actions.rs` 의 새 `/opening` 페이지에 둘: `dialog_show_modal_makes_its_content_observable_and_close_hides_it`(에이전트가 "Sign in" 을 누르면 입력칸이 관찰되고, "Done" 을 누르면 사라지며, `close` 가 `returnValue` 와 `instanceof` 를 적는다), `popovertarget_button_toggles_the_popover_for_an_agent_click`(토글 둘, `hide` 동작).
+  - `js_api.rs` 에 둘: `show_popover_matches_popover_open`(`querySelectorAll(':popover-open')`·`matches`·`getComputedStyle().display` 가 none ↔ block, 취소된 `beforetoggle`, 이벤트 순서, `NotSupportedError`, `popover` IDL), `dialog_show_modal_refuses_an_already_open_dialog`(위 단순한 경우들).
+  - `compat4` 골든은 늘리지 않았다 — 별도 픽스처가 더 자연스럽다.
+- **코퍼스 `r4-sel-4a2`**("전" `r4-sel-4a`): 시간 열 빼고 **모든 열이 같다**. `observation.txt` 는 모든 사이트에서 바이트까지 같고, 요소 diff 없음, 새로 닿지 않음 0 이다(코퍼스에 여는 대화상자·팝오버가 없음 — 4a 의 측정과 같음). `style_ms` github **185.3**(`r4-sel-p` 184.4 의 ×1.00) · apple **16.9**(×1.04) — ×1.1 안이다. 테스트와 따로 돌렸다.
+
 ### 테스트 (4단계)
 
 `lang_matches_by_subtag_boundary_through_ancestors`, `empty_lang_breaks_inheritance`, `xml_lang_beats_lang`, `lang_falls_back_to_content_language_meta`, `target_follows_fragment_navigation_but_not_push_state`, `closed_popover_is_hidden_by_the_ua_rule`, `closed_dialog_is_hidden_by_the_ua_rule`, `placeholder_shown_tracks_the_current_value`, `read_write_excludes_checkboxes`, `dir_auto_uses_the_first_strong_character`, `defined_is_false_until_custom_element_is_defined`(N5 에 따라).
@@ -1462,7 +1517,8 @@ M (3~4일).
 | 2 작은 JS | ✅ **완료(2026-11-29) — ① 목표 미달 8/20(범위 결정 4 + 진단 4, 사용자 결정 "진단 후 닫기")** · 2a ✅ · 2a-cap ✅ · 2b ✅(새로 닿지 않음 2 — 받아들임) · 2b 3겹 ✅ · 2c ✅ · 보충 ② ✅ · ④·③·견고성·새로 닿지 않음 ✅ | 2a `c76b2be` · 2a-cap `e60606f` · 2b `4fafa26` · 보안 `af1a065` · 2b 3겹 `8be909b` · 2c `2d54953` · 보충 ②·2단계 닫기 문서 커밋 대기 | 1243 → 1265(2a +22) → 1268(2a-cap +3) → 1286(2b +18) → 1288(2b 보안 수정 +2 — 따로 커밋) → 1290(2b 3겹 +2) → 1296(2c +6) | `r4-js-1`: ok 12 + ok\* 9 · nav-fail 0 · panic 0 · timeout 0 · `[mb-budget]` 0 → `r4-js-4`: ok 13 + ok\* 8(daum 미스 0) · 그 밖 그대로 | `r4-js-1`…`r4-js-4`·`r4-js-sup`: 8/20(그대로) — **목표 미달**, 진단표는 2단계 완료 기준 | `r4-js-1` **0.1012 (413/4,079)** · 0/76/94/243 — +5 는 korea-kr 새 요소, 새로 닿지 않음 0 → `r4-js-2` **0.1164 (416/3,575)** · 0/76/95/245 — enwiki 접힌 navbox −506, **새로 닿지 않음 2**(enwiki 목차) → `r4-js-4` **0.1164 (417/3,583)** · 0/76/95/246, 새로 닿지 않음 0 | `r4-js-1`: 52 / **224/272 (82.4%)** ← 179/272 / **6 · 9** ← 10 · 14 → `r4-js-2`: 40 / **235/272 (86.4%)** / **2 · 4** → `r4-js-3`: 41 / **236/272 (86.8%)** / **1 · 2** → `r4-js-4`: 36 / **244/272 (89.7%)** / **1 · 1** | | 겹마다 `r4-js-1`… → 보충 ② → `r4-js-sup`(후) / `r4-base-sup`(③④·보조의 기준). 2a: [2단계 메모](#2단계-구현-메모-2026-11-29). 표 밖 4/6(`attributes`·`getComputedStyle`·`AbortController`·`crypto`). 2a-cap 확인 라벨 `r4-js-1cap` = `r4-js-1`(빈 diff) |
 | 2a-keep 떼어 낸 노드 살림(**끼워 넣기 1/2**) | ✅(커밋 대기, 2a 와 함께) | | | | | | | | jQuery `buildFragment` 가 비운 상자의 노드를 다시 넣음 — tombstone 대신 떼어 놓기(`innerHTML =` 만 tombstone). 대가: 떼어 낸 서브트리는 문서가 바뀔 때까지 아레나에 남음(사용자 결정 2026-11-29) |
 | 3 레이아웃 | ✅ **완료(2026-11-29)** — 끼워 넣기 2/2(S7·S6) · 3d·3e → 5차 · P ✅ `ace4989` · **3a(mdn 111 받아들임) + 3c-1(S2, + flex 세로 stretch) ✅ `eb35e2a`** — 남은 5개는 S6 이 맡음 · 3b ✅ `7b9f576` · 3c-2(S3) ✅ `0d43f26` — 넓은 사이트 8 → **3**(기준 ≤3 맞춤) · S7 ✅ `6296a7f` · **S6 — 아홉 다시 닿음 · `offscreen_x` 37 → 1, 새로 닿지 않음 11 받아들임(사용자 2026-11-29)** · 3d·3e → 5차 · 끼워 넣기 2/2(S7·S6) | P `ace4989` · 3a + 3c-1 `eb35e2a` · 3b `7b9f576` · 3c-2 `0d43f26` · S7 `6296a7f` · S6 + 3단계 닫기 커밋 대기 | 1298(P 는 probe 만) → 1308(3a +10) → 1311(3c-1 +3) → 1312(3b +1) → 1313(3c-2 +1) → 1314(S7 +1) → 1315(S6 +1) | `r4-layout-p`: ok 17 + ok\* 4(crates.io 포함 — hani `ok*` → `ok`) · nav-fail 0 · panic 0 · timeout 0 · `[mb-budget]` 0 → `r4-layout-s6`: 같음(ok 17 + ok\* 4 · panic·timeout·nav-fail 0 · `[mb-budget]` 0) | 8/20(3단계 내내 그대로 — 3단계 몫 아님) | `r4-layout-p` **0.1164 (417/3,583)** · 0/76/95/246 → 3a `r4-layout-3a` **0.1281 (459/3,583)** · 0/189/93/177(새로 닿지 않음 123: mdn 111 사이드바 스크롤 상자 · apple 11 + google 1 = S2 가 드러남) → 3c-1 `r4-layout-3c1b` 0.1248 (437/3,501) → 3b 0.1088 (381) → 3c-2 0.0997 (349) → S7 0.0960 (336/3,500) → **S6 `r4-layout-s6` 0.0740 (259/3,499) · 0/183/1/75** — `offscreen_x` ours **95 → 1** | | | "전" = `r4-layout-p`(`r4-js-sup` 과 옛 열 같음 — hani 광고 미스 1 → 0 만). 넓은 상자 8곳 · 3c 원인표 모양 다섯(S1 3b · S2·S3 엔진 3c · S4 browser-too · S5 D7) · 목차 토글 = 블록 흐름 absolute 채움 폭(S7, 3a–3e 밖) · 3d·3e 코퍼스 대상 없음 — [3단계 메모](#3단계-구현-메모-2026-11-29) |
-| 4 셀렉터 | 진행 중 — **P ✅(N5 판정 대기 — 측정: 숨김 규칙 0 · 가 에서 잃는 요소 0 → 권고 가)** | P 커밋 대기 | 1315(P 는 probe 만) | `r4-sel-p`: `r4-layout-s6` 과 시간 열 빼고 같음 | 8/20(그대로) | 0.0740 (259/3,499) 그대로 | | | "전" = `r4-sel-p`. github·apple `style_ms` 184.4·16.3(×1.1 기준) |
+| 4 셀렉터 | 진행 중 — **P ✅**(측정: 숨김 규칙 0 · 가 에서 잃는 요소 0 → R1 권고 가 · **N5 결정 나**(사용자 2026-11-29)) · **4a ✅**(골든 7번 사라짐, 코퍼스 요소 diff 0) · **4a′ ✅(끼워 넣기 1/2 — 대화상자·팝오버 열기)** | P `19608c6` · 4a + 4a′ 커밋 대기 | 1315(P 는 probe 만) → 1317(4a +2) → 1321(4a′ +4) | `r4-sel-p`: `r4-layout-s6` 과 시간 열 빼고 같음 | 8/20(그대로) | 0.0740 (259/3,499) 그대로 | | | "전" = `r4-sel-p`. github·apple `style_ms` 184.4·16.3(×1.1 기준) |
+| 4a′ 대화상자·팝오버 열기(**끼워 넣기 1/2**) | ✅(커밋 대기, 4a 와 함께) | | | | | | | | 4a 의 UA 숨김만으로는 닫힌 대화상자·팝오버를 열 길이 없음 — `show`/`showModal`/`close`, `showPopover`/`hidePopover`/`togglePopover`, `popovertarget`(사용자 "4a′ 넣고 커밋" 2026-11-29). 표 밖 API 아님(기존 요소의 빠진 멤버) |
 | 5 CSS 값 | 설계 | | | | | | | | |
 
 끼워 넣는 부분이 생기면 행을 더하되 먼저 이 문서에 이름·이유를 적는다(공통 규칙). 미리보기 PNG 는 `compat-cache/previews/<단계>/<사이트>.png`(git-ignored).
@@ -1685,6 +1741,7 @@ MB_NET_CACHE=$PWD/compat-cache/net scripts/compat-corpus.sh record --refetch <�
   | `r4-layout-3a`, `r4-layout-3b`… | 3 | 부분마다(3a·3b·3c-1·3c-2·S7·S6) | 부분별 "후"(다음 부분의 "전") |
   | `r4-layout` | 3 | 3단계 엔진 | 3단계 "후" |
   | `r4-sel-p` | 4 P | + 4단계 probe 변경(N5 측정) | 4단계 "전", N5 결정 근거 |
+  | `r4-sel-4a`, `r4-sel-4b`… | 4 | 부분마다(4a·4b·4c·4d) | 부분별 "후"(다음 부분의 "전") |
   | `r4-sel` | 4 | 4단계 엔진 | 4단계 "후" |
   | `r4-val-p` | 5 P | + 5단계 probe 변경 | 5단계 "전" |
   | `r4-val-a` | 5a | 5a 엔진 | |

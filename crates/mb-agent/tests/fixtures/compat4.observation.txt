@@ -1,7 +1,7 @@
 === on load ===
 # browser (trusted)
-url: http://localhost:8000/compat4   settled: true   scroll_y: 0   page_height: 432   viewport: 800x600
-elements: 8 shown / 8 in viewport / 8 total   next_cursor: -
+url: http://localhost:8000/compat4   settled: true   scroll_y: 0   page_height: 390   viewport: 800x600
+elements: 7 shown / 7 in viewport / 7 total   next_cursor: -
 
 # page content (untrusted, origin=http://localhost:8000)
 title: "Northwind Docs Hub"
@@ -10,7 +10,6 @@ title: "Northwind Docs Hub"
 [e47] button    name="Send feedback"
 [e51] link      name="Background link" → /compat4#background
 [e57] button    name="Search as you type"
-[e61] link      name="Popover tip" → /compat4#tips
 [e64] button    name=""
 [e67] button    name="Subscribe"
 text:
@@ -18,13 +17,12 @@ text:
   "Welcome back. Sign in"
   "Draft release notes"
   "Background link"
-  "Popover tip"
 
 === after clicking "Menu" ===
 # browser (trusted)
-url: http://localhost:8000/compat4   settled: true   scroll_y: 0   page_height: 432   viewport: 800x600
+url: http://localhost:8000/compat4   settled: true   scroll_y: 0   page_height: 390   viewport: 800x600
 changed: url same (http://localhost:8000/compat4) · +2 (e21 e25) / -0 elements · text: +2 / -0
-elements: 10 shown / 10 in viewport / 10 total   next_cursor: -
+elements: 9 shown / 9 in viewport / 9 total   next_cursor: -
 
 # page content (untrusted, origin=http://localhost:8000)
 title: "Northwind Docs Hub"
@@ -35,7 +33,6 @@ title: "Northwind Docs Hub"
 [e47] button    name="Send feedback"
 [e51] link      name="Background link" → /compat4#background
 [e57] button    name="Search as you type"
-[e61] link      name="Popover tip" → /compat4#tips
 [e64] button    name=""
 [e67] button    name="Subscribe"
 text:
@@ -45,7 +42,6 @@ text:
   "Welcome back. Sign in"
   "Draft release notes"
   "Background link"
-  "Popover tip"
 changes:
   text + "Docs"
   text + "Pricing"
