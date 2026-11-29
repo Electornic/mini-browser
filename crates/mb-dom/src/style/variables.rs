@@ -236,11 +236,21 @@ fn reparse(memo: &RefCell<VarMemo>, parse_as: &str, text: String, longhand: &str
             parsed
         }
     }?;
-    declarations
-        .into_iter()
-        .rev()
-        .find(|declaration| declaration.name == longhand)
-        .map(|declaration| declaration.value)
+    // A shorthand that parsed but doesn't name this longhand resets it to
+    // its initial value (`background: var(--x)` with `--x: #fff` leaves the
+    // position and size `initial` — compat round 4 step 5b). It used to
+    // count as invalid at computed-value time, which also came out
+    // `initial` for these non-inherited longhands, but put a valid
+    // declaration in the IACVT report.
+    Some(
+        declarations
+            .into_iter()
+            .rev()
+            .find(|declaration| declaration.name == longhand)
+            .map_or(Value::Keyword("initial".into()), |declaration| {
+                declaration.value
+            }),
+    )
 }
 
 /// What a substitution walk asks for a `var(--name)`: the name and the

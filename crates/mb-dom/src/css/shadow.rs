@@ -11,7 +11,7 @@
 use cssparser::{Delimiter, Parser as CssParser};
 
 use super::error::{convert_basic_error_at, convert_error};
-use super::parse::{parse_length_token, parse_value, peek_starts_length};
+use super::parse::{parse_color_value, parse_length_token, peek_starts_length};
 use super::{BoxShadow, Color, ParseError, TextShadow, Value};
 
 /// `box-shadow`: a comma list of layers, each `inset? && <x> <y> [blur
@@ -74,7 +74,7 @@ fn parse_box_shadow_layer<'i>(input: &mut CssParser<'i>) -> Result<(bool, BoxSha
             continue;
         }
         if color.is_none() {
-            match parse_value(input)? {
+            match parse_color_value(input)? {
                 Value::Color(c) => {
                     color = Some(c);
                     continue;
@@ -152,7 +152,7 @@ pub(super) fn parse_text_shadow_value<'i>(input: &mut CssParser<'i>) -> Result<V
             a: 255,
         }
     } else {
-        match parse_value(input)? {
+        match parse_color_value(input)? {
             Value::Color(color) => color,
             other => {
                 return Err(ParseError::new(

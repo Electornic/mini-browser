@@ -296,6 +296,9 @@ struct Gen {
     /// 5a′: flex wrapping and gaps (the legacy flex lines), its own stream
     /// — only replaces a declaration the main stream already drew.
     flex_rng: Rng,
+    /// Round 4 step 5b colour syntax (modern `rgb()`/`hsl()`, system
+    /// colours) on its own stream, added next to a drawn declaration.
+    color_rng: Rng,
     values: Values,
     budget: usize,
     max_depth: usize,
@@ -323,6 +326,7 @@ impl Gen {
             sel_rng: Rng::new(seed ^ 0x5E1E_C704),
             val_rng: Rng::new(seed ^ 0x0005_7A1E),
             flex_rng: Rng::new(seed ^ 0x00F1_E3A9),
+            color_rng: Rng::new(seed ^ 0x00C0_10B5),
             values,
             budget,
             max_depth,
@@ -594,6 +598,25 @@ impl Gen {
         }
         if self.flex_rng.chance(10) {
             declaration = self.flex_line_declaration();
+        }
+        if self.color_rng.chance(6) {
+            let property = *self.color_rng.pick(&[
+                "color",
+                "background-color",
+                "border-color",
+                "background",
+                "box-shadow",
+            ]);
+            let odd = self.values == Values::Unbounded;
+            let value = soup_color(&mut self.color_rng, odd);
+            // Added next to the drawn declaration, not instead of it, so
+            // the other pools' coverage stays as it was.
+            let extra = if property == "box-shadow" {
+                format!("{property}: 0 0 4px {value}")
+            } else {
+                format!("{property}: {value}")
+            };
+            declaration = format!("{declaration}; {extra}");
         }
         if self.rng.chance(12) {
             format!("{declaration} !important")
@@ -2443,7 +2466,7 @@ fn token_soup(rng: &mut Rng, len: usize) -> String {
 /// `style=""` attribute would hold).
 /// `val_rng`: round 4 step 5's value syntax, a separate stream that only
 /// adds declarations, so the main stream's sheets stay as they were.
-fn css_input(rng: &mut Rng, val_rng: &mut Rng) -> (String, String) {
+fn css_input(rng: &mut Rng, val_rng: &mut Rng, color_rng: &mut Rng) -> (String, String) {
     if rng.chance(30) {
         let len = rng.range(0, 60);
         let soup = token_soup(rng, len);
@@ -2514,6 +2537,11 @@ fn css_input(rng: &mut Rng, val_rng: &mut Rng) -> (String, String) {
         if val_rng.chance(30) {
             body.push_str(&soup_layout_value(val_rng));
         }
+        if color_rng.chance(30) {
+            let property =
+                *color_rng.pick(&["color", "background", "border-color", "outline-color"]);
+            body.push_str(&format!("{property}:{};", soup_color(color_rng, true)));
+        }
         sheet.push_str(&body);
         bodies.push_str(&body);
         if rng.chance(90) {
@@ -2559,6 +2587,52 @@ fn css_input(rng: &mut Rng, val_rng: &mut Rng) -> (String, String) {
         sheet.push_str(&deep);
     }
     (sheet, bodies)
+}
+
+/// Round 4 step 5b colour syntax (from its own stream): modern and legacy
+/// `rgb()`/`hsl()` with odd numbers, units and `none`, system colours.
+/// `odd`: swap numbers for odd ones (the layout generator's bounded pool
+/// passes false so its cases stay bounded).
+fn soup_color(rng: &mut Rng, odd: bool) -> String {
+    let template = *rng.pick(&[
+        "rgb(1 2 3)",
+        "rgb(1 2 3 / 1%)",
+        "rgba(1, 2, 3, .1)",
+        "rgb(1%, 1%, 1%)",
+        "rgb(1, 1%, 1)",
+        "rgb(none 1 none / none)",
+        "hsl(1 1% 1%)",
+        "hsla(1, 1%, 1%, .1)",
+        "hsl(1turn 1 1 / 1)",
+        "hsl(1rad, 1%, 1%)",
+        "hsl(none none none)",
+        "CanvasText",
+        "highlight",
+        "ButtonFace",
+        "GRAYTEXT",
+        "oklch(1% 1 1)",
+        "color-mix(in srgb, red 1%, blue)",
+    ]);
+    const ODD: &[&str] = &[
+        "1e39",
+        "-1",
+        "0",
+        "-0",
+        "1e-39",
+        "2147483648",
+        "none",
+        "1deg",
+        "/",
+    ];
+    let mut out = String::new();
+    for ch in template.chars() {
+        if odd && ch == '1' && rng.chance(40) {
+            out.push_str(rng.pick_str(ODD));
+        } else {
+            out.push(ch);
+        }
+    }
+    out
 }
 
 /// Round 4 step 5a's syntax for the soup (`val_rng` only): near-valid
@@ -2805,7 +2879,8 @@ const SOUP_PAGE: &str = "<!DOCTYPE html><html><body><div class=\"a\"><p>text 안
 fn css_soup_case(seed: u64) -> Result<usize, Failure> {
     let mut rng = Rng::new(seed ^ 0xC55_F022);
     let mut val_rng = Rng::new(seed ^ 0x0005_50FA);
-    let (source, bodies) = css_input(&mut rng, &mut val_rng);
+    let mut color_rng = Rng::new(seed ^ 0x00C0_50FA);
+    let (source, bodies) = css_input(&mut rng, &mut val_rng, &mut color_rng);
     let short_len = rng.range(0, 12);
     let prelude = media_prelude(&mut rng);
     let condition = supports_prelude(&mut rng);
@@ -3420,6 +3495,7 @@ fn fuzz_generator_covers_its_spec() {
     let mut contents = 0;
     let mut layout_values = [0usize; 3];
     let mut flex_lines = [0usize; 2];
+    let mut colors = 0;
     for seed in 1..=200 {
         let case = Gen::case(seed);
         let css = case.css() + &case.html();
@@ -3430,6 +3506,11 @@ fn fuzz_generator_covers_its_spec() {
         {
             layout_values[i] += usize::from(css.contains(p));
         }
+        colors += usize::from(
+            ["hsl", "rgb(", "Canvas", "ButtonFace"]
+                .iter()
+                .any(|p| css.contains(p)),
+        );
         for (i, p) in [": wrap", "align-content:"].iter().enumerate() {
             flex_lines[i] += usize::from(css.contains(p));
         }
@@ -3521,6 +3602,8 @@ fn fuzz_generator_covers_its_spec() {
         flex_lines.iter().all(|&n| n >= 15),
         "5a′ per 200 cases: flex-wrap: wrap, align-content = {flex_lines:?}"
     );
+    // 5b: the colour syntax from its own stream.
+    assert!(colors >= 20, "{colors}/200 cases with 5b colour syntax");
     // Step 1: what the hit test passes through, and paint-order layers.
     assert!(
         hit_kinds.iter().all(|&n| n >= 20),
@@ -3587,7 +3670,8 @@ fn fuzz_generator_covers_its_spec() {
     for seed in 1..=500 {
         let mut rng = Rng::new(seed ^ 0xC55_F022);
         let mut val_rng = Rng::new(seed ^ 0x0005_50FA);
-        let (source, _) = css_input(&mut rng, &mut val_rng);
+        let mut color_rng = Rng::new(seed ^ 0x00C0_50FA);
+        let (source, _) = css_input(&mut rng, &mut val_rng, &mut color_rng);
         let media_blocks = source.matches("@media").count();
         let layer_blocks = source.matches("@layer").count();
         let supports_blocks = source.matches("@supports").count();

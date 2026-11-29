@@ -7,7 +7,7 @@
 use cssparser::{Parser as CssParser, Token};
 
 use super::error::{convert_basic_error_at, token_error};
-use super::parse::parse_value;
+use super::parse::parse_color_value;
 use super::{ColorStop, Gradient, GradientDirection, GradientKind, ParseError, Value};
 
 pub(super) fn parse_linear_gradient<'i>(input: &mut CssParser<'i>) -> Result<Value, ParseError> {
@@ -117,7 +117,7 @@ fn parse_gradient_stops<'i>(
 }
 
 fn parse_color_stop<'i>(input: &mut CssParser<'i>) -> Result<ColorStop, ParseError> {
-    let color = match parse_value(input)? {
+    let color = match parse_color_value(input)? {
         Value::Color(color) => color,
         other => {
             return Err(ParseError::new(

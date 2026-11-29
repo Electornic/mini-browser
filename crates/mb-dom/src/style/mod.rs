@@ -899,6 +899,37 @@ mod tests {
     }
 
     #[test]
+    fn shorthand_var_reparse_resets_the_longhands_it_omits() {
+        // Compat round 4 step 5b: `background: var(--x)` with a colour-only
+        // value is valid — the position and size it doesn't name are
+        // `initial`, not invalid at computed-value time (it used to fill
+        // the probe's IACVT count: apple's `rgba(245, 245, 247, .8)`).
+        let (document, root) = parse_html(r#"<div><p class="a">x</p></div>"#);
+        let sheet = parse_css(
+            ".a { background-position: 1px 2px; --x: rgba(245, 245, 247, .8); background: var(--x) }",
+        );
+        let (styled, report) = style::style_tree_with_report(
+            &document,
+            root,
+            &[sheet],
+            style::InteractionState::default(),
+            &crate::css::media::MediaContext::new(800.0, 600.0),
+        );
+        let p = &styled.children[0];
+        assert_eq!(
+            p.value("background-color"),
+            Some(&Value::Color(Color {
+                r: 245,
+                g: 245,
+                b: 247,
+                a: 204
+            }))
+        );
+        assert_eq!(p.value("background-position-x"), None, "reset to initial");
+        assert!(report.iacvt.is_empty(), "{:?}", report.iacvt);
+    }
+
+    #[test]
     fn overflow_visible_on_one_axis_computes_to_auto() {
         // CSS Overflow 3 §3.1 (compat round 4 step 5a): next to a scrolling
         // axis, `visible` computes to `auto` and `clip` to `hidden` — even

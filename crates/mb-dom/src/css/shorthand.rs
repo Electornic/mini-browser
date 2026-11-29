@@ -8,7 +8,8 @@ use cssparser::{Parser as CssParser, Token};
 
 use super::error::convert_basic_error_at;
 use super::parse::{
-    length_with_unit, parse_length_or_number, parse_value, peek_math_function, peek_starts_length,
+    length_with_unit, parse_color_value, parse_length_or_number, peek_math_function,
+    peek_starts_length,
 };
 use super::{BackgroundSize, Declaration, ParseError, SizeAxis, Unit, Value};
 
@@ -321,7 +322,7 @@ pub(super) fn parse_background_shorthand<'i>(
             continue;
         }
         let start = input.position().byte_index();
-        let value = parse_value(input)?;
+        let value = parse_color_value(input)?;
         match value {
             Value::Color(_) if color.is_none() => color = Some(value),
             Value::ImageUrl(_) | Value::Gradient(_) if image.is_none() => image = Some(value),
@@ -768,7 +769,7 @@ fn parse_border_width<'i>(input: &mut CssParser<'i>) -> Result<Value, ParseError
 fn parse_border_color<'i>(input: &mut CssParser<'i>) -> Result<Value, ParseError> {
     input.skip_whitespace();
     let position = input.position().byte_index();
-    match parse_value(input)? {
+    match parse_color_value(input)? {
         color @ Value::Color(_) => Ok(color),
         Value::Keyword(k) if k.eq_ignore_ascii_case("currentcolor") => {
             Ok(Value::Keyword("currentcolor".into()))

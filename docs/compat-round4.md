@@ -1665,6 +1665,56 @@ S (2일).
 - **퍼저 긴 실행 3만**(`compat-cache/fuzz-5a2.log`, release, 시드 1부터): **셋 다 실패 0** — 레이아웃 3만 94.0초(3.13 ms/사례, 가장 느림 172ms · 시드 17421, 실패 서명 0) · CSS 토큰 3만(살아남은 선언 236,593, 패닉 0) · 이미지 3만(실패 0).
 - **테스트**: +3 → 1348 — `legacy_flex_row_gap_spaces_items_and_lines`·`legacy_flex_wrap_breaks_lines_and_grows_per_line`·`full_span_percent_grid_saturates_finite`, `flex_flow_wrap_wraps` 는 레거시 경로까지(두 경로). 퍼저 `flex_rng` 풀(`flex-wrap`·`gap`·`align-content`·`align-self`, 무계 풀에 극단 간격)과 `fuzz_generator_covers_its_spec` 하한.
 
+#### 5b — 색(`r4-css-5a2` → `r4-css-5b`)
+
+- **시스템 색 값 — 측정(구현 전, 2026-11-29)**: 손으로 쓴 로컬 페이지(`:root { color-scheme: light }`, 이름마다 `div` 에 `style.color = 이름` → `getComputedStyle(div).color`)를 Claude 데스크톱 앱의 내장 브라우저 창에 띄워 쟀다 — **Chromium 156.0.8078.100, macOS**(UA `… Chrome/156.0.8078.100 …`). 사이트 방문 없음(127.0.0.1 의 임시 정적 서버, 측정 뒤 지움). 탭의 `prefers-color-scheme` 을 라이트로 바꿔 다시 재도 **같은 값**이었고, `color-scheme: dark` 상자 안에서는 `Canvas` 가 `rgb(18, 18, 18)` 로 바뀌어 페이지가 라이트 값을 쟀음을 확인했다. 데스크톱 Chrome 과 같은 Blink 지만 사용자 Chrome 그 자체는 아니다(메모).
+
+  | 이름 | 값 | 이름 | 값 |
+  |---|---|---|---|
+  | AccentColor | rgb(0, 117, 255) | AccentColorText | rgb(255, 255, 255) |
+  | ActiveText | rgb(255, 0, 0) | ButtonBorder | rgb(0, 0, 0) |
+  | ButtonFace | rgb(239, 239, 239) | ButtonText | rgb(0, 0, 0) |
+  | Canvas | rgb(255, 255, 255) | CanvasText | rgb(0, 0, 0) |
+  | Field | rgb(255, 255, 255) | FieldText | rgb(0, 0, 0) |
+  | GrayText | rgb(128, 128, 128) | **Highlight** | **rgba(128, 188, 254, 0.6)** |
+  | HighlightText | rgb(0, 0, 0) | LinkText | rgb(0, 0, 238) |
+  | Mark | rgb(255, 255, 0) | MarkText | rgb(0, 0, 0) |
+  | SelectedItem | rgb(179, 215, 255) | SelectedItemText | rgb(0, 0, 0) |
+  | VisitedText | rgb(85, 26, 139) | | |
+  | *옛 별칭* ActiveBorder | rgb(0, 0, 0) | ActiveCaption | rgb(255, 255, 255) |
+  | AppWorkspace | rgb(255, 255, 255) | Background | rgb(255, 255, 255) |
+  | ButtonHighlight | rgb(239, 239, 239) | ButtonShadow | rgb(239, 239, 239) |
+  | CaptionText | rgb(0, 0, 0) | InactiveBorder | rgb(0, 0, 0) |
+  | InactiveCaption | rgb(255, 255, 255) | InactiveCaptionText | rgb(128, 128, 128) |
+  | InfoBackground | rgb(255, 255, 255) | InfoText | rgb(0, 0, 0) |
+  | Menu | rgb(255, 255, 255) | MenuText | rgb(0, 0, 0) |
+  | Scrollbar | rgb(255, 255, 255) | ThreeDDarkShadow | rgb(0, 0, 0) |
+  | ThreeDFace | rgb(239, 239, 239) | ThreeDHighlight | rgb(0, 0, 0) |
+  | ThreeDLightShadow | rgb(0, 0, 0) | ThreeDShadow | rgb(0, 0, 0) |
+  | Window | rgb(255, 255, 255) | WindowFrame | rgb(0, 0, 0) |
+  | WindowText | rgb(0, 0, 0) | | |
+
+- **구현**:
+  - **`rgb()`/`rgba()`·`hsl()`/`hsla()`**(`css/parse.rs` `parse_color_components`): 이름 둘은 같은 함수. 쉼표(옛) 문법 = 셋 + 쉼표 뒤 알파, 띄어쓰기(현대) 문법 = 셋 + `/` 뒤 알파. `none`(= 0)은 현대 문법만. `rgb` 의 쉼표 문법은 숫자와 `%` 를 섞지 못한다. `hsl` 은 색상에 숫자(도)·`deg`·`rad`·`grad`·`turn`, 채도·명도는 `%`(현대 문법은 같은 눈금의 숫자도). 알파는 숫자 또는 `%`, 모두 클램프·반올림. HSL→RGB 는 CSS Color 4 §7.1. `rgb()` 안의 `calc()` 는 아직 아님. **`oklch()`·`color-mix()` 는 그대로 버린다**(테스트로 고정).
+  - **시스템 색**(`css/color.rs` `SYSTEM_COLORS`, 위 표 — 정렬, 대소문자 무시): **색 자리에서만** 색이 된다(`parse::system_color_value`) — 값 종류가 `Color` 인 속성, `background`·`border*`·그림자·그라디언트 정지점·`light-dark()` 의 색 자리. `parse_value` 자체는 그대로다: 이 이름들은 다른 곳에선 평범한 식별자(`transition-property: background`, 영역 이름 `menu`)라서. 라이트 값 고정(결정성) — 페이지가 `color-scheme: dark` 를 선언해도 라이트(메모).
+  - **`.8` 알파 재파싱(IACVT 쪽)**: 문서의 짐작과 원인이 달랐다. `rgba(245, 245, 247, .8)` 은 전에도 파싱됐다. 진짜 원인은 `background: var(--x)` 처럼 **`var()` 가 든 단축의 재파싱이 일부 longhand 를 안 내면**(색만 있는 값은 위치·크기를 안 냄) 그 longhand 를 IACVT 로 세던 것(`style/variables.rs` `reparse`). 이제 그런 longhand 는 `initial` 이다(명세: 단축은 안 쓴 longhand 를 초기값으로). **그리는 결과는 같다** — 전에도 IACVT = `unset` = 이 비상속 longhand 들의 초기값이었다(`observation.txt` 23곳 모두 그대로가 확인). 바뀌는 것은 보고 수뿐: 유효한 선언이 IACVT 로 세지던 것(apple 17 · google 18 · docsrs 6 · github 5 · velog 3 · enwiki 1).
+- **결과(`r4-css-5b`)**: 요소 diff 없음 · `observation.txt`·`unreachable.txt` 23곳 **바이트 단위 그대로** · 문서 높이·가장 넓은 상자 0곳 · ② 0.0735 (257) 그대로 · `[mb-budget]` 0.
+
+  | 사이트 | 합산 ours | 주로 |
+  |---|---|---|
+  | rustlang | 73 → 23 | `hsla(0,0%,100%,.9)` 49 |
+  | github | 259 → 202 | `canvastext`·`graytext` 키워드 폴백 32 · `border-color: canvastext` 12 · IACVT 5 |
+  | google | 93 → 57 | IACVT 18(단축 재파싱) · `SelectedItem`·`ButtonBorder`·`CanvasText`·`ButtonFace` |
+  | apple | 210 → 193 | IACVT 17(`background: var(--globalnav-background)`) |
+  | microsoft | 48 → 32 | `background: windowText` 9 · `HighlightText`·`Highlight` 폴백 10 |
+  | kakaocorp | 127 → 114 | `hsla()` 13 |
+  | docsrs · velog · korea-kr · yna · bbc · enwiki | −6 · −3 · −3 · −2 · −1 · −1 | |
+  | **합계(kowiki 제외)** | **1,172 → 967(−205)** · 옛 정의 1,186 → 981 | |
+
+  남은 색 버림: `border-color: none`(github 1 — 명세상 무효), `scrollbar-color` 두 값·`color-scheme: light dark`(5단계 밖), 정의 안 된 `var()`(kakaocorp 181 — browser-too). 시간: `style_ms` github 181.9 → 188.7 · yna 226.3 → 235.4 · enwiki 82.4 → 86.4(+4% 안팎, 같은 엔진 잡음 범위).
+- **테스트**(+5 → 1353): `modern_rgb_with_slash_alpha_and_none`·`comma_rgb_rejects_mixed_number_and_percent`·`hsl_both_syntaxes_and_hue_units`·`system_colors_resolve_to_light_values`(css) · `shorthand_var_reparse_resets_the_longhands_it_omits`(스타일). 퍼저: 새 난수열 `color_rng`(레이아웃 — 뽑은 선언 **옆에 덧붙임**, 처음엔 바꿔 끼웠더니 `var(--g)` 하한 20 을 19 로 밀어서 바꿈; 수프 — 규칙 본문에 30%) + 하한(200 중 20). 긴 실행 3만(`compat-cache/fuzz-5b.log`): 셋 다 실패 0(레이아웃 100.0초·실패 서명 0 · CSS 살아남은 선언 247,283·패닉 0 · 이미지 실패 0).
+- **보조 지표 진행**: 새 정의 1,369(5단계 "전") → 5a 1,172 → **5b 967**. 목표 ≤666 까지 **301** 남음 — 5c 몫.
+
 ### 설계 결정
 
 - **5c 는 우선순위 순서와 개수로 끝낸다**(2차 리뷰 반영 — "남은 시간 안에서" 대신). 5c 의 대부분은 버림 지표만 줄이므로, 아래 순서로 하나씩(항목 하나 = 하위 커밋 하나) 하고 **위 넷은 꼭**, 나머지는 **최대 셋 더** 한다. 그 밖은 5차로 넘기고 진행 표에 적는다.
@@ -1729,8 +1779,8 @@ M (3~4일).
 | 3 레이아웃 | ✅ **완료(2026-11-29)** — 끼워 넣기 2/2(S7·S6) · 3d·3e → 5차 · P ✅ `ace4989` · **3a(mdn 111 받아들임) + 3c-1(S2, + flex 세로 stretch) ✅ `eb35e2a`** — 남은 5개는 S6 이 맡음 · 3b ✅ `7b9f576` · 3c-2(S3) ✅ `0d43f26` — 넓은 사이트 8 → **3**(기준 ≤3 맞춤) · S7 ✅ `6296a7f` · **S6 — 아홉 다시 닿음 · `offscreen_x` 37 → 1, 새로 닿지 않음 11 받아들임(사용자 2026-11-29)** · 3d·3e → 5차 · 끼워 넣기 2/2(S7·S6) | P `ace4989` · 3a + 3c-1 `eb35e2a` · 3b `7b9f576` · 3c-2 `0d43f26` · S7 `6296a7f` · S6 + 3단계 닫기 커밋 대기 | 1298(P 는 probe 만) → 1308(3a +10) → 1311(3c-1 +3) → 1312(3b +1) → 1313(3c-2 +1) → 1314(S7 +1) → 1315(S6 +1) | `r4-layout-p`: ok 17 + ok\* 4(crates.io 포함 — hani `ok*` → `ok`) · nav-fail 0 · panic 0 · timeout 0 · `[mb-budget]` 0 → `r4-layout-s6`: 같음(ok 17 + ok\* 4 · panic·timeout·nav-fail 0 · `[mb-budget]` 0) | 8/20(3단계 내내 그대로 — 3단계 몫 아님) | `r4-layout-p` **0.1164 (417/3,583)** · 0/76/95/246 → 3a `r4-layout-3a` **0.1281 (459/3,583)** · 0/189/93/177(새로 닿지 않음 123: mdn 111 사이드바 스크롤 상자 · apple 11 + google 1 = S2 가 드러남) → 3c-1 `r4-layout-3c1b` 0.1248 (437/3,501) → 3b 0.1088 (381) → 3c-2 0.0997 (349) → S7 0.0960 (336/3,500) → **S6 `r4-layout-s6` 0.0740 (259/3,499) · 0/183/1/75** — `offscreen_x` ours **95 → 1** | | | "전" = `r4-layout-p`(`r4-js-sup` 과 옛 열 같음 — hani 광고 미스 1 → 0 만). 넓은 상자 8곳 · 3c 원인표 모양 다섯(S1 3b · S2·S3 엔진 3c · S4 browser-too · S5 D7) · 목차 토글 = 블록 흐름 absolute 채움 폭(S7, 3a–3e 밖) · 3d·3e 코퍼스 대상 없음 — [3단계 메모](#3단계-구현-메모-2026-11-29) |
 | 4 셀렉터 | ✅ **완료(2026-11-29)** — P ✅(숨김 규칙 0 · 가 에서 잃는 요소 0 → R1 권고 가 · **N5 결정 나**) · 4a ✅(골든 7번 사라짐) · **4a′ ✅(끼워 넣기 1/2 — 대화상자·팝오버 열기)** · 4b ✅(`:target`) · 4c ✅(apple 스타일 시간 ×1.17 > ×1.1 — **사용자가 받아들임**) · 4d ✅(`:defined` 항상 참) · 표 밖 API 4/6 그대로 | P `19608c6` · 4a + 4a′ `dd2be25` · 4b `4e46194` · 4c `8e2afad` · 4d + 4단계 닫기 커밋 대기 | 1315(P 는 probe 만) → 1317(4a +2) → 1321(4a′ +4) → 1322(4b +1) → 1330(4c +8) → 1331(4d +1) | `r4-sel-p` → `r4-sel`: ok 17 + ok\* 4 · blocked 2 · skip 2 · `[mb-budget]` 0 그대로(바뀐 옛 열은 CSS 셀렉터 몫뿐) | 8/20(그대로 — 4단계 몫 아님) | 0.0740 (259/3,499) 그대로 — 새로 닿지 않음 0, 요소 diff 0 | | 버린 규칙 ours(참고) **1,506 → 152** | "전" = `r4-sel-p`, "후" = `r4-sel`. `style_ms` github 184.4 → 180.1 · apple 16.3 → 18.6([완료 판정](#측정완료-기준-4단계)) |
 | 4a′ 대화상자·팝오버 열기(**끼워 넣기 1/2**) | ✅(커밋 대기, 4a 와 함께) | | | | | | | | 4a 의 UA 숨김만으로는 닫힌 대화상자·팝오버를 열 길이 없음 — `show`/`showModal`/`close`, `showPopover`/`hidePopover`/`togglePopover`, `popovertarget`(사용자 "4a′ 넣고 커밋" 2026-11-29). 표 밖 API 아님(기존 요소의 빠진 멤버) |
-| 5 CSS 값 | 진행 중 — P ✅(probe 변경 없음) · 5a 분류표(`spec-invalid`) ✅ · **5a ✅(남은 5a 버림 = `subgrid` 9, 받지 않기로)** · 찾은 것: 레거시 flex 에 `gap`·`flex-wrap` 없음(끼워 넣기 후보 — 결정 대기) | P `1e8ea6c` · 5a 커밋 대기 | 1331(P 는 문서만) → 1345(5a +14) | `r4-css-p`: `r4-sel` 과 같음(`*_ms` 밖 모든 열 · 요소 diff 0 · `[mb-budget]` 0) | 8/20(그대로) | 0.0740 (259/3,499) · 0/183/1/75 그대로 | | **1,383**(kowiki 제외 — 기준 `r4-base-sup` 1,346, 목표 ≤673) → 5a 분류표 뒤 새 정의 1,369(기준 1,332, 목표 ≤666) → **5a `r4-css-5a` 1,172**(옛 정의 1,186) / 152 | "전" = `r4-css-p` → `r4-css-5a-p`(분류표만) → `r4-css-5a`. 5a: 요소 diff 0 · ② 그대로 · 문서 높이 3곳(bbc +106 · github +52 · hani −16) · 가장 넓은 상자 0곳. 부록 D 라벨 이름 `r4-val-*` → `r4-css-*`(측정 전) — [5단계 메모](#5단계-구현-메모-2026-11-29) |
-| 5a′ 레거시 flex `gap` + 행 `flex-wrap`(**끼워 넣기 1/2**) | ✅ 구현·측정 끝(커밋 대기) — ② 0.0735 (257) · intercepted ours 73 · 새로 닿지 않음 0 · 퍼저 시드 185 는 예외(사용자 2026-11-29 — `repeat(1000` 무계 표식 + 고정 테스트) · 긴 실행 3만 실패 0 · 테스트 1348 | | | | | | | | 5a 가 찾은 엔진 갭 — 실사이트 flex 는 레거시라 5a 의 `gap`·`flex-flow` 가 배치를 못 바꿈(사용자 "5a′ 넣기" 2026-11-29). 세로 wrap 은 5차 |
+| 5 CSS 값 | 진행 중 — P ✅ · 5a ✅ `7579478` · 5a′ ✅ `2bf25ad`(끼워 넣기 1/2) · **5b ✅(커밋 대기) — 합산 ours 1,172 → 967** · 5c 다음 | P `1e8ea6c` · 5a `7579478` · 5a′ `2bf25ad` · 5b 커밋 대기 | 1331(P 는 문서만) → 1345(5a +14) → 1348(5a′ +3) → 1353(5b +5) | `r4-css-p`: `r4-sel` 과 같음(`*_ms` 밖 모든 열 · 요소 diff 0 · `[mb-budget]` 0) | 8/20(그대로) | 0.0740 (259/3,499) · 0/183/1/75 그대로 | | **1,383**(kowiki 제외 — 기준 `r4-base-sup` 1,346, 목표 ≤673) → 5a 분류표 뒤 새 정의 1,369(기준 1,332, 목표 ≤666) → **5a `r4-css-5a` 1,172**(옛 정의 1,186) → 5a′ 그대로 → **5b `r4-css-5b` 967**(옛 정의 981) / 152 | "전" = `r4-css-p` → `r4-css-5a-p`(분류표만) → `r4-css-5a`. 5a: 요소 diff 0 · ② 그대로 · 문서 높이 3곳(bbc +106 · github +52 · hani −16) · 가장 넓은 상자 0곳. 부록 D 라벨 이름 `r4-val-*` → `r4-css-*`(측정 전) — [5단계 메모](#5단계-구현-메모-2026-11-29) |
+| 5a′ 레거시 flex `gap` + 행 `flex-wrap`(**끼워 넣기 1/2**) | ✅ `2bf25ad` — ② 0.0735 (257) · intercepted ours 73 · 새로 닿지 않음 0 · 퍼저 시드 185 는 예외(사용자 2026-11-29 — `repeat(1000` 무계 표식 + 고정 테스트) · 긴 실행 3만 실패 0 · 테스트 1348 | | | | | | | | 5a 가 찾은 엔진 갭 — 실사이트 flex 는 레거시라 5a 의 `gap`·`flex-flow` 가 배치를 못 바꿈(사용자 "5a′ 넣기" 2026-11-29). 세로 wrap 은 5차 |
 
 끼워 넣는 부분이 생기면 행을 더하되 먼저 이 문서에 이름·이유를 적는다(공통 규칙). 미리보기 PNG 는 `compat-cache/previews/<단계>/<사이트>.png`(git-ignored).
 

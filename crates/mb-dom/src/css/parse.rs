@@ -7,7 +7,7 @@
 
 use cssparser::{Parser as CssParser, Token};
 
-use super::color::named_color;
+use super::color::{named_color, system_color};
 use super::error::{convert_basic_error_at, convert_error, token_error};
 use super::gradient::{parse_linear_gradient, parse_radial_gradient};
 use super::{ClipBox, ClipEdge, ClipFunction, Color, ParseError, Unit, Value};
@@ -48,6 +48,23 @@ pub(super) fn parse_value<'i>(input: &mut CssParser<'i>) -> Result<Value, ParseE
     };
 
     Ok(value)
+}
+
+/// A system colour keyword (`CanvasText`, `ButtonFace`…) as its
+/// light-theme colour (step 5b); any other value unchanged. Applied where a
+/// colour is expected — colour-valued properties and the colour slots of
+/// dedicated parsers — never in `parse_value` itself, since the names are
+/// ordinary identifiers elsewhere (`transition-property: background`).
+pub(super) fn system_color_value(value: Value) -> Value {
+    match value {
+        Value::Keyword(ref keyword) => system_color(keyword).map_or(value, Value::Color),
+        other => other,
+    }
+}
+
+/// [`parse_value`] in a colour slot: system colour keywords become colours.
+pub(super) fn parse_color_value<'i>(input: &mut CssParser<'i>) -> Result<Value, ParseError> {
+    parse_value(input).map(system_color_value)
 }
 
 pub(super) fn length_with_unit(value: f32, unit: &str) -> Value {
@@ -143,8 +160,9 @@ fn parse_function<'i>(name: &str, input: &mut CssParser<'i>) -> Result<Value, Pa
     input
         .parse_nested_block(|inner| {
             let result: Result<Value, ParseError> = match lower.as_str() {
-                "rgb" => parse_rgb_function(inner, false),
-                "rgba" => parse_rgb_function(inner, true),
+                // CSS Color 4: `rgba()`/`hsla()` are the same functions.
+                "rgb" | "rgba" => parse_rgb_function(inner),
+                "hsl" | "hsla" => parse_hsl_function(inner),
                 "linear-gradient" => parse_linear_gradient(inner),
                 "radial-gradient" => parse_radial_gradient(inner),
                 "url" => parse_url_function(inner),
@@ -162,9 +180,9 @@ fn parse_function<'i>(name: &str, input: &mut CssParser<'i>) -> Result<Value, Pa
 /// `light-dark(<light>, <dark>)` → the light value: the engine renders the
 /// light scheme only (step 1b). Both arguments must parse.
 fn parse_light_dark<'i>(input: &mut CssParser<'i>) -> Result<Value, ParseError> {
-    let light = parse_value(input)?;
+    let light = parse_color_value(input)?;
     expect_token_comma(input)?;
-    parse_value(input)?;
+    parse_color_value(input)?;
     input.skip_whitespace();
     input
         .expect_exhausted()
@@ -314,39 +332,193 @@ fn parse_clip_edges<'i>(
     }
 }
 
-fn parse_rgb_function<'i>(input: &mut CssParser<'i>, has_alpha: bool) -> Result<Value, ParseError> {
-    let r = parse_color_byte(input)?;
-    expect_token_comma(input)?;
-    let g = parse_color_byte(input)?;
-    expect_token_comma(input)?;
-    let b = parse_color_byte(input)?;
-    let a = if has_alpha {
-        expect_token_comma(input)?;
-        let alpha = parse_unsigned_number(input)?;
-        (alpha.clamp(0.0, 1.0) * 255.0).round() as u8
-    } else {
-        255
-    };
-    input.skip_whitespace();
-    Ok(Value::Color(Color { r, g, b, a }))
+/// One `rgb()`/`hsl()` component as written: a number, a percentage, an
+/// angle (hue only), or `none` (modern syntax only).
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Component {
+    Number(f32),
+    Percent(f32),
+    Degrees(f32),
+    None,
 }
 
-fn parse_color_byte<'i>(input: &mut CssParser<'i>) -> Result<u8, ParseError> {
-    let value = parse_unsigned_number(input)?;
-    Ok(value.clamp(0.0, 255.0).round() as u8)
-}
-
-fn parse_unsigned_number<'i>(input: &mut CssParser<'i>) -> Result<f32, ParseError> {
+fn parse_component<'i>(input: &mut CssParser<'i>) -> Result<Component, ParseError> {
     input.skip_whitespace();
     let pos = input.position().byte_index();
     let token = input
         .next()
         .map_err(|err| convert_basic_error_at(pos, err))?
         .clone();
-    match token {
-        Token::Number { value, .. } => Ok(value),
-        other => Err(token_error(input, &other, "invalid numeric component")),
+    let component = match token {
+        Token::Number { value, .. } => Component::Number(value),
+        Token::Percentage { unit_value, .. } => Component::Percent(unit_value * 100.0),
+        Token::Dimension {
+            value, ref unit, ..
+        } => {
+            let degrees = match unit.to_ascii_lowercase().as_str() {
+                "deg" => value,
+                "rad" => value.to_degrees(),
+                "grad" => value * 0.9,
+                "turn" => value * 360.0,
+                _ => return Err(token_error(input, &token, "invalid colour component unit")),
+            };
+            Component::Degrees(degrees)
+        }
+        Token::Ident(ref ident) if ident.eq_ignore_ascii_case("none") => Component::None,
+        other => return Err(token_error(input, &other, "invalid colour component")),
+    };
+    match component {
+        Component::Number(v) | Component::Percent(v) | Component::Degrees(v) if !v.is_finite() => {
+            Err(ParseError::new(pos, "non-finite colour component"))
+        }
+        _ => Ok(component),
     }
+}
+
+/// The components of an `rgb()`/`hsl()` argument list (CSS Color 4 §4.1,
+/// compat round 4 step 5b): three, then an optional alpha — after a comma
+/// in the legacy syntax (`rgb(1, 2, 3, .5)`), after `/` in the modern one
+/// (`rgb(1 2 3 / 50%)`). `none` only in the modern syntax.
+fn parse_color_components<'i>(
+    input: &mut CssParser<'i>,
+) -> Result<([Component; 3], Option<Component>, bool), ParseError> {
+    let first = parse_component(input)?;
+    input.skip_whitespace();
+    let legacy = input.try_parse(|i| i.expect_comma()).is_ok();
+    let second = parse_component(input)?;
+    if legacy {
+        expect_token_comma(input)?;
+    }
+    let third = parse_component(input)?;
+    input.skip_whitespace();
+    let alpha = if legacy {
+        if input.try_parse(|i| i.expect_comma()).is_ok() {
+            Some(parse_component(input)?)
+        } else {
+            None
+        }
+    } else if input.try_parse(|i| i.expect_delim('/')).is_ok() {
+        Some(parse_component(input)?)
+    } else {
+        None
+    };
+    input.skip_whitespace();
+    input
+        .expect_exhausted()
+        .map_err(|e| convert_basic_error_at(input.position().byte_index(), e))?;
+    let components = [first, second, third];
+    if legacy
+        && components
+            .iter()
+            .chain(alpha.iter())
+            .any(|c| matches!(c, Component::None))
+    {
+        return Err(ParseError::new(
+            input.position().byte_index(),
+            "`none` needs the modern (space) syntax",
+        ));
+    }
+    Ok((components, alpha, legacy))
+}
+
+/// Alpha: a number (0–1) or a percentage, clamped; `none` = 0.
+fn alpha_byte(alpha: Option<Component>, input: &CssParser<'_>) -> Result<u8, ParseError> {
+    let a = match alpha {
+        None => 1.0,
+        Some(Component::Number(v)) => v,
+        Some(Component::Percent(v)) => v / 100.0,
+        Some(Component::None) => 0.0,
+        Some(Component::Degrees(_)) => {
+            return Err(ParseError::new(
+                input.position().byte_index(),
+                "alpha takes a number or a percentage",
+            ));
+        }
+    };
+    Ok((a.clamp(0.0, 1.0) * 255.0).round() as u8)
+}
+
+/// `rgb()`/`rgba()`: numbers 0–255 or percentages (the legacy comma
+/// syntax can't mix the two), clamped; `none` = 0.
+fn parse_rgb_function<'i>(input: &mut CssParser<'i>) -> Result<Value, ParseError> {
+    let (components, alpha, legacy) = parse_color_components(input)?;
+    if legacy {
+        let percents = components
+            .iter()
+            .filter(|c| matches!(c, Component::Percent(_)))
+            .count();
+        if percents != 0 && percents != 3 {
+            return Err(ParseError::new(
+                input.position().byte_index(),
+                "rgb(): the comma syntax can't mix numbers and percentages",
+            ));
+        }
+    }
+    let mut channels = [0u8; 3];
+    for (channel, component) in channels.iter_mut().zip(components) {
+        let value = match component {
+            Component::Number(v) => v,
+            Component::Percent(v) => v * 255.0 / 100.0,
+            Component::None => 0.0,
+            Component::Degrees(_) => {
+                return Err(ParseError::new(
+                    input.position().byte_index(),
+                    "rgb(): an angle is no channel",
+                ));
+            }
+        };
+        *channel = value.clamp(0.0, 255.0).round() as u8;
+    }
+    let [r, g, b] = channels;
+    Ok(Value::Color(Color {
+        r,
+        g,
+        b,
+        a: alpha_byte(alpha, input)?,
+    }))
+}
+
+/// `hsl()`/`hsla()`: a hue (number = degrees, or an angle), saturation and
+/// lightness as percentages — the modern syntax also takes plain numbers
+/// (the same scale) and `none` (= 0).
+fn parse_hsl_function<'i>(input: &mut CssParser<'i>) -> Result<Value, ParseError> {
+    let (components, alpha, legacy) = parse_color_components(input)?;
+    let [hue, saturation, lightness] = components;
+    let invalid = |message: &'static str| ParseError::new(input.position().byte_index(), message);
+    let hue = match hue {
+        Component::Number(v) | Component::Degrees(v) => v,
+        Component::None => 0.0,
+        Component::Percent(_) => return Err(invalid("hsl(): the hue is no percentage")),
+    };
+    let percent = |c: Component| match c {
+        Component::Percent(v) => Ok(v),
+        Component::Number(v) if !legacy => Ok(v),
+        Component::None => Ok(0.0),
+        _ => Err(invalid("hsl(): saturation and lightness are percentages")),
+    };
+    let (s, l) = (
+        (percent(saturation)? / 100.0).clamp(0.0, 1.0),
+        (percent(lightness)? / 100.0).clamp(0.0, 1.0),
+    );
+    let [r, g, b] = hsl_to_rgb(hue, s, l);
+    Ok(Value::Color(Color {
+        r,
+        g,
+        b,
+        a: alpha_byte(alpha, input)?,
+    }))
+}
+
+/// CSS Color 4 §7.1 `hslToRgb`, channels rounded to bytes.
+fn hsl_to_rgb(hue: f32, saturation: f32, lightness: f32) -> [u8; 3] {
+    let hue = hue.rem_euclid(360.0);
+    let channel = |n: f32| {
+        let k = (n + hue / 30.0).rem_euclid(12.0);
+        let a = saturation * lightness.min(1.0 - lightness);
+        let v = lightness - a * (k - 3.0).min(9.0 - k).clamp(-1.0, 1.0);
+        (v * 255.0).clamp(0.0, 255.0).round() as u8
+    };
+    [channel(0.0), channel(8.0), channel(4.0)]
 }
 
 fn expect_token_comma<'i>(input: &mut CssParser<'i>) -> Result<(), ParseError> {

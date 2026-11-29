@@ -172,3 +172,72 @@ pub fn named_color(name: &str) -> Option<Color> {
     let (_, (r, g, b)) = NAMED_COLORS[index];
     Some(Color { r, g, b, a: 255 })
 }
+
+/// `(r, g, b, a)` bytes.
+type Rgba = (u8, u8, u8, u8);
+
+/// CSS Color 4 system colours (§6.2) and the deprecated ones (§6.3 —
+/// `ButtonFace`, `HighlightText`…), lower-cased and sorted, with the
+/// values **measured in Chrome's light theme** (compat round 4 step 5b,
+/// 2026-11-29: a hand-written page, `getComputedStyle` with
+/// `color-scheme: light`, Chromium 156 on macOS — docs/compat-round4.md
+/// 5b memo). Fixed for determinism: the engine renders the light scheme
+/// only, whatever the OS or a page's `color-scheme` says.
+pub(super) const SYSTEM_COLORS: &[(&str, Rgba)] = &[
+    ("accentcolor", (0, 117, 255, 255)),
+    ("accentcolortext", (255, 255, 255, 255)),
+    ("activeborder", (0, 0, 0, 255)),
+    ("activecaption", (255, 255, 255, 255)),
+    ("activetext", (255, 0, 0, 255)),
+    ("appworkspace", (255, 255, 255, 255)),
+    ("background", (255, 255, 255, 255)),
+    ("buttonborder", (0, 0, 0, 255)),
+    ("buttonface", (239, 239, 239, 255)),
+    ("buttonhighlight", (239, 239, 239, 255)),
+    ("buttonshadow", (239, 239, 239, 255)),
+    ("buttontext", (0, 0, 0, 255)),
+    ("canvas", (255, 255, 255, 255)),
+    ("canvastext", (0, 0, 0, 255)),
+    ("captiontext", (0, 0, 0, 255)),
+    ("field", (255, 255, 255, 255)),
+    ("fieldtext", (0, 0, 0, 255)),
+    ("graytext", (128, 128, 128, 255)),
+    // `rgba(128, 188, 254, 0.6)` — the one translucent system colour.
+    ("highlight", (128, 188, 254, 153)),
+    ("highlighttext", (0, 0, 0, 255)),
+    ("inactiveborder", (0, 0, 0, 255)),
+    ("inactivecaption", (255, 255, 255, 255)),
+    ("inactivecaptiontext", (128, 128, 128, 255)),
+    ("infobackground", (255, 255, 255, 255)),
+    ("infotext", (0, 0, 0, 255)),
+    ("linktext", (0, 0, 238, 255)),
+    ("mark", (255, 255, 0, 255)),
+    ("marktext", (0, 0, 0, 255)),
+    ("menu", (255, 255, 255, 255)),
+    ("menutext", (0, 0, 0, 255)),
+    ("scrollbar", (255, 255, 255, 255)),
+    ("selecteditem", (179, 215, 255, 255)),
+    ("selecteditemtext", (0, 0, 0, 255)),
+    ("threeddarkshadow", (0, 0, 0, 255)),
+    ("threedface", (239, 239, 239, 255)),
+    ("threedhighlight", (0, 0, 0, 255)),
+    ("threedlightshadow", (0, 0, 0, 255)),
+    ("threedshadow", (0, 0, 0, 255)),
+    ("visitedtext", (85, 26, 139, 255)),
+    ("window", (255, 255, 255, 255)),
+    ("windowframe", (0, 0, 0, 255)),
+    ("windowtext", (0, 0, 0, 255)),
+];
+
+/// The light-theme colour of a CSS system colour keyword (any ASCII case).
+/// Not part of [`named_color`]: these names are also ordinary identifiers
+/// (`transition-property: background`, an area called `menu`), so only
+/// colour-valued places convert them ([`super::parse::system_color_value`]).
+pub fn system_color(name: &str) -> Option<Color> {
+    let name = name.to_ascii_lowercase();
+    let index = SYSTEM_COLORS
+        .binary_search_by(|(entry, _)| (*entry).cmp(name.as_str()))
+        .ok()?;
+    let (_, (r, g, b, a)) = SYSTEM_COLORS[index];
+    Some(Color { r, g, b, a })
+}
