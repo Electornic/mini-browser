@@ -1135,33 +1135,129 @@ fn compat5_3_summary_opens_the_closed_details() {
 }
 
 #[test]
-fn compat5_4_mouseenter_menu_never_opens_today() {
-    // End state (step 1b — code lands with the `hover` tool): see the doc.
+fn compat5_4_hover_opens_the_mouseenter_menu() {
+    // Frozen end state (docs/compat-round5.md 0단계 ⑤ item 4).
     let server = Server::start();
     let mut b = browser(ApproveMode::Deny);
     let page = compat5_page(&mut b, &server);
     assert!(!has_named(&page, Role::Link, "Product docs"));
     let products = find(&page, Role::Button, "Products");
-    let after = b.click(products).unwrap();
-    assert!(
-        !has_named(&after, Role::Link, "Product docs"),
-        "no mouse events"
-    );
+    let after = b.hover(products).unwrap();
+    let docs = find(&after, Role::Link, "Product docs");
+    let after = b.click(docs).unwrap();
+    assert_eq!(path_of(&after), "/demo/compat5-docs.html");
 }
 
 #[test]
-fn compat5_5_hover_menu_is_lost_after_the_click_today() {
-    // End state (step 1b — code lands with the `hover` tool): see the doc.
+fn compat5_5_hover_shows_the_css_hover_menu() {
+    // Frozen end state (docs/compat-round5.md 0단계 ⑤ item 5).
     let server = Server::start();
     let mut b = browser(ApproveMode::Deny);
     let page = compat5_page(&mut b, &server);
     assert!(!has_named(&page, Role::Link, "Account settings"));
     let account = find(&page, Role::Button, "Account");
-    let after = b.click(account).unwrap();
+    let after = b.hover(account).unwrap();
+    find(&after, Role::Link, "Account settings");
+}
+
+// --- compat round 5 step 1b: hover tool, the agent's pointer ---------------
+
+#[test]
+fn hover_opens_mouseenter_menu() {
+    let server = Server::start();
+    let mut b = browser(ApproveMode::Deny);
+    let page = compat5_page(&mut b, &server);
+    let after = b.hover(find(&page, Role::Button, "Products")).unwrap();
+    assert!(has_named(&after, Role::Link, "Product docs"));
+    assert_eq!(path_of(&after), COMPAT5, "a hover never navigates");
+}
+
+#[test]
+fn agent_pointer_persists_across_press_scroll_and_screenshot() {
+    let server = Server::start();
+    let mut b = browser(ApproveMode::Deny);
+    let page = compat5_page(&mut b, &server);
+    // A click leaves the pointer where it pressed, so `:hover` stays.
+    let after = b.click(find(&page, Role::Button, "Account")).unwrap();
     assert!(
-        !has_named(&after, Role::Link, "Account settings"),
-        "pointer gone"
+        has_named(&after, Role::Link, "Account settings"),
+        "after click"
     );
+    let after = b.press("Escape").unwrap();
+    assert!(
+        has_named(&after, Role::Link, "Account settings"),
+        "after press"
+    );
+    let _ = b.screenshot();
+    let full = ObserveOptions {
+        scope: mb_agent::Scope::Full,
+        ..ObserveOptions::default()
+    };
+    assert!(
+        has_named(&b.observe(&full), Role::Link, "Account settings"),
+        "after a screenshot"
+    );
+    // A scroll keeps the same screen point: what lies under it changes.
+    let after = b.scroll(300.0).unwrap();
+    assert!(
+        !has_named(&b.observe(&full), Role::Link, "Account settings"),
+        "scrolled away from under the pointer: {}",
+        after.to_text()
+    );
+    // A navigation drops the pointer.
+    let page = compat5_page(&mut b, &server);
+    assert!(!has_named(&page, Role::Link, "Account settings"));
+}
+
+#[test]
+fn hover_is_refused_when_intercepted() {
+    let server = Server::start();
+    let mut b = browser(ApproveMode::Deny);
+    let page = b.navigate(&server.url("/covered")).unwrap();
+    let err = b.hover(find(&page, Role::Link, "Read more")).unwrap_err();
+    assert_eq!(err.code(), "not_interactable");
+    assert!(err.message().contains("cover"), "{}", err.message());
+}
+
+#[test]
+fn last_mover_owns_the_pointer() {
+    let server = Server::start();
+    let mut b = browser(ApproveMode::Deny);
+    let page = compat5_page(&mut b, &server);
+    let account = find(&page, Role::Button, "Account");
+    let full = ObserveOptions {
+        scope: mb_agent::Scope::Full,
+        ..ObserveOptions::default()
+    };
+    let person_at = |b: &mut AgentBrowser, y: f32| {
+        b.human_frame(&mb_runtime::input::WindowInput {
+            mouse_position: Some((700.0, y)),
+            ..mb_runtime::input::WindowInput::default()
+        });
+    };
+    b.hover(account).unwrap();
+    // The person moves in the window: their pointer from now on.
+    person_at(&mut b, 500.0);
+    person_at(&mut b, 500.0);
+    assert!(!has_named(
+        &b.observe(&full),
+        Role::Link,
+        "Account settings"
+    ));
+    // The agent moves it back; the person's still mouse doesn't take it.
+    b.hover(account).unwrap();
+    person_at(&mut b, 500.0);
+    person_at(&mut b, 500.0);
+    assert!(has_named(&b.observe(&full), Role::Link, "Account settings"));
+    // The person moves again: theirs again (`:hover` follows a frame
+    // later — the engine's one-frame hover lag).
+    person_at(&mut b, 520.0);
+    person_at(&mut b, 520.0);
+    assert!(!has_named(
+        &b.observe(&full),
+        Role::Link,
+        "Account settings"
+    ));
 }
 
 #[test]

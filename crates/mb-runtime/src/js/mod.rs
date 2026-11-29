@@ -104,6 +104,20 @@ const INLINE_HANDLERS_BOOT: &str = r#"
 
 pub use activation::{ActivationAction, QueuedAction};
 
+/// A pointer / mouse event's fields (compat round 5 1b —
+/// [`JsRuntime::pointer_event`]).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct PointerEventInit {
+    /// Viewport coordinates of the page area (`clientX/Y`).
+    pub client: (f32, f32),
+    /// Document coordinates (`pageX/Y`).
+    pub page: (f32, f32),
+    /// `buttons` (1 while the left button is down).
+    pub buttons: u8,
+    pub related: Option<NodeId>,
+    pub detail: u32,
+}
+
 impl std::fmt::Debug for JsOptions {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("JsOptions")
@@ -781,6 +795,43 @@ impl JsRuntime {
             })
         });
         self.drain_pending_jobs();
+    }
+
+    /// Fire one pointer or mouse event at `target` (compat round 5 1b);
+    /// returns whether it was NOT canceled. Inside the input scope: a
+    /// person's pointer events count as the person's input.
+    pub fn pointer_event(
+        &mut self,
+        target: NodeId,
+        event_type: &str,
+        init: PointerEventInit,
+    ) -> bool {
+        let event_type = event_type.to_string();
+        let related = init.related.map_or(-1, |id| i64::from(id.raw()));
+        let not_canceled = self.in_input_scope(|| {
+            self.context.with(|ctx| {
+                let Ok(fire) = ctx.globals().get::<_, Function<'_>>("__mb_pointer_event") else {
+                    return true;
+                };
+                let at = vec![
+                    f64::from(init.client.0),
+                    f64::from(init.client.1),
+                    f64::from(init.page.0),
+                    f64::from(init.page.1),
+                ];
+                fire.call::<_, bool>((
+                    target.raw(),
+                    event_type,
+                    at,
+                    init.buttons,
+                    related,
+                    init.detail,
+                ))
+                .unwrap_or(true)
+            })
+        });
+        self.drain_pending_jobs();
+        not_canceled
     }
 
     /// Enter's implicit submission from `field` (a text field, checkbox or

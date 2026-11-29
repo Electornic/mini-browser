@@ -365,7 +365,7 @@ G0 구현 ([mb-agent/src/index.rs](../crates/mb-agent/src/index.rs), [role.rs](.
 - **클릭 라우팅** (`window_mode::route_menu_input`, 순수 함수라 단위 테스트): ⋮ 버튼 클릭 = 열기/닫기. 열린 동안의 클릭은 **페이지·패널에 절대 안 간다**: 항목이면 실행, 메뉴 안 빈 곳이면 무시, 바깥이면 닫기. 메뉴 위에 마우스가 있으면 페이지 hover 도 끈다. ⋮ 클릭 자체도 페이지(`BrowserState`)에 넘기지 않아 `menu (todo)` 상태 문구가 안 뜬다.
 - **열림 유지**: Pause/Resume·Record/Stop 은 명령이라 누르면 닫힌다(Record 가 실패하면 열린 채 "couldn't start" 를 보여 줌). 승인 모드 세그먼트는 컨트롤이라 열린 채로 남아 바뀐 선택을 보여 준다. What the agent sees 는 메뉴를 닫고 뷰어를 연다.
 - **Escape**: 메뉴가 열려 있으면 닫기만 하고 페이지엔 안 간다. 관전 창은 이제 Escape 로 **창이 꺼지지 않는다** — `mb_shell::window::run_with(…, escape_quits: false, …)` 로 Escape 를 `WindowInput::escape_pressed` 로 받는다(`mb-shell` 단독 실행과 재생 창은 그대로 Escape = 종료). 에이전트 세션을 쥔 창이 키 하나로 닫혀 이후 호출이 전부 `browser_closed` 가 되던 함정이기도 했다. 메뉴·뷰어가 없을 때 Escape 는 사람의 키 입력으로 페이지에 간다.
-- **사람 전용**: 메뉴·패널의 조작은 `overlay::Control`(Pause / Resume / Approve(mode) / StartRecording / StopRecording) → `Worker::{pause, resume, set_approve_mode, start_recording, stop_recording}` 로만 간다. 뷰어 조작은 `overlay::WindowAction` — 창 안에서 끝나고 worker 에도 안 간다. `worker::Request` 에 대응하는 변형이 없고 MCP tool 10개 중 어느 것도 여기에 닿지 않는다 — 에이전트가 스스로 일시정지를 풀거나 승인 모드를 Allow 로 바꾸는 경로가 구조적으로 없다. 조작마다 stderr 에 한 줄(`[mb-mcp] the person paused the agent` 등).
+- **사람 전용**: 메뉴·패널의 조작은 `overlay::Control`(Pause / Resume / Approve(mode) / StartRecording / StopRecording) → `Worker::{pause, resume, set_approve_mode, start_recording, stop_recording}` 로만 간다. 뷰어 조작은 `overlay::WindowAction` — 창 안에서 끝나고 worker 에도 안 간다. `worker::Request` 에 대응하는 변형이 없고 MCP tool 11개 중 어느 것도 여기에 닿지 않는다 — 에이전트가 스스로 일시정지를 풀거나 승인 모드를 Allow 로 바꾸는 경로가 구조적으로 없다. 조작마다 stderr 에 한 줄(`[mb-mcp] the person paused the agent` 등).
 
 ### 일시정지
 
@@ -516,7 +516,7 @@ G0 구현 ([mb-agent/src/index.rs](../crates/mb-agent/src/index.rs), [role.rs](.
   - 대상이 새 목록 **안**이면 카드는 그대로(현재 사이트를 뺐더라도) — 테스트 `allowed_sites_apply_to_the_next_action_and_end_a_card_now_outside_them`.
   - 다른 기다림은 영향 없음: **Your turn**(넘겨받은 단계 — 보관 이동은 이미 버렸고 사람이 하는 중), **비밀번호 넘겨받기**(이동이 아님), **일시정지 보관 호출**(재개 때 게이트를 새로 지나므로 새 목록으로 판정), **이미 출발한 이동의 리다이렉트 hop**(출발 때 복사한 `HopGuard` 로 판정 — 승인 모드와 같은 "다음 행동부터").
 - **에이전트에게 목록을 알려 주지 않는다**: 관찰·서버 instructions 에 목록이 없다(지금까지와 같음). 에이전트가 아는 건 막혔을 때의 `navigation_blocked`("…is outside the allowed origins", hint "ask the user to allow this one") 뿐. 목록을 알려 주면 "허용된 곳"을 탐색 지도로 쓰거나 사람에게 특정 사이트 추가를 조르는 문구를 만들 수 있다.
-- **사람 전용**: `Worker::set_allow_origins` 는 창 입력(`overlay::WindowAction::{ShowAllowedSites, RemoveSite, AddSite, CloseAllowedSites}` → `window_mode`)에서만 불린다. `worker::Request`·MCP tool 10개 어디에도 대응이 없다 — 에이전트가 자기 울타리를 넓히는 경로가 구조적으로 없다 (AGENTS.md "사람의 조종은 MCP 로 열지 않는다").
+- **사람 전용**: `Worker::set_allow_origins` 는 창 입력(`overlay::WindowAction::{ShowAllowedSites, RemoveSite, AddSite, CloseAllowedSites}` → `window_mode`)에서만 불린다. `worker::Request`·MCP tool 11개 어디에도 대응이 없다 — 에이전트가 자기 울타리를 넓히는 경로가 구조적으로 없다 (AGENTS.md "사람의 조종은 MCP 로 열지 않는다").
 - **세션 로그·재생**: 단계 줄에 그 행동이 **시작될 때의 목록**을 헤더와 다를 때만 `"allow_origins":[…]` 로 남긴다(`StepRecord.allow_origins`, 승인 모드의 `approve` 와 같은 방식). 재생은 단계마다 `set_allow_origins(단계 값 또는 헤더 값)` 을 먼저 부른다. 카드가 목록 편집으로 끝난 단계는 `resolved_by: "person_changed_sites"` → 재생에서 `AgentBrowser::block_pending_approval` 로 같은 결과를 낸다(새 목록은 다음 단계 줄에 실린다). 필드가 없는 기존 로그는 헤더 목록 그대로라 로그 버전은 1 유지.
 - **그리는 곳**: `overlay::allowed_sites(SitesInfo, page_area) -> SitesDialog { commands, buttons, rect }`(순수). 페이지 영역 위쪽 가운데 최대 520 폭(시안처럼 위에 붙음 — 내용 높이만큼). 머리: 제목 + 설명 + ×. 줄 44px(10 둥근 모서리, line 테두리), 더하기 칸 테두리는 agent 파랑(포커스)·오류면 stop border, Add 는 agent 채움(빈 칸이면 회색). 색은 전부 `palette`.
 - **미리보기**: `--preview-sites`(열린 대화상자), `--preview-sites-add TEXT`(칸에 TEXT 를 치고 Enter — 반복 가능, 매번 칸을 비우고 침. 쓰레기를 넣으면 오류 상태). 위 그림: `--allow-origin http://127.0.0.1:8790 --allow-origin http://localhost:8790 --preview-sites` 와 `--preview-sites-add localhost:3000` (examples/agent-demo).
@@ -946,7 +946,7 @@ Rules:
 - 첫 문장 = 언제 쓰는가. 둘째 = 결과로 무엇이 오는가. 그다음 = 하지 말 것.
 - 인자마다 예시 값 (`"e21"`, `"dev@example.test"`).
 - LLM 이 자주 헷갈리는 동작은 tool 로 명시적으로 만든다 — 예: 입력창 비우기는 키 조합 대신 `type(id, text, clear: true)`.
-- tool 개수는 적게 유지한다 (G2 기준 10개). 비슷한 tool 이 여러 개면 고르는 단계에서 틀린다.
+- tool 개수는 적게 유지한다 (G2 기준 10개, 호환성 5차 1b 의 `hover` 로 11개). 비슷한 tool 이 여러 개면 고르는 단계에서 틀린다.
 
 예시 (`type`):
 

@@ -647,6 +647,31 @@ const ACTIVATION_BOOT: &str = r#"
         }
     });
 
+    // Rust (compat round 5 1b): one pointer / mouse event at `id` — the
+    // shape Pointer Events and UI Events give a mouse. Returns whether it
+    // was NOT canceled. `related` < 0: no related target.
+    hidden('__mb_pointer_event', function (id, type, at, buttons, related, detail) {
+        var cx = at[0], cy = at[1], px = at[2], py = at[3];
+        var boundary = type === 'pointerenter' || type === 'pointerleave' ||
+            type === 'mouseenter' || type === 'mouseleave';
+        var pointer = type.charAt(0) === 'p';
+        var press = type === 'pointerdown' || type === 'pointerup' ||
+            type === 'mousedown' || type === 'mouseup';
+        var props = {
+            clientX: cx, clientY: cy, pageX: px, pageY: py, screenX: cx, screenY: cy,
+            x: cx, y: cy, offsetX: 0, offsetY: 0, movementX: 0, movementY: 0,
+            button: press ? 0 : (pointer ? -1 : 0), buttons: buttons, detail: detail,
+            ctrlKey: false, shiftKey: false, altKey: false, metaKey: false,
+            relatedTarget: related >= 0 ? g.__mb_make_element(related) : null,
+        };
+        if (pointer) {
+            props.pointerId = 1; props.pointerType = 'mouse'; props.isPrimary = true;
+            props.width = 1; props.height = 1; props.pressure = buttons ? 0.5 : 0;
+            props.tiltX = 0; props.tiltY = 0;
+        }
+        return fire(id, type, props, !boundary, !boundary, true);
+    });
+
     g.HTMLElement.prototype.click = function () {
         activate(this._nodeId, false, 0, 0, false);
     };

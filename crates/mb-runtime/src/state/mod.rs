@@ -10,6 +10,7 @@ mod events;
 pub use events::clamped_scroll;
 mod history;
 mod lifecycle;
+mod pointer;
 pub mod policy;
 
 use std::{cell::RefCell, collections::HashMap, env, rc::Rc, sync::Arc, sync::mpsc};
@@ -201,6 +202,9 @@ pub struct BrowserState {
     // `WindowInput::from_agent` at the top of `display_list`, read by the
     // navigation entry points through `gate`.
     input_from_agent: bool,
+    // The pointer between frames: what it is over, where, the open press
+    // (compat round 5 1b — `pointer.rs`).
+    pointer: pointer::PointerState,
     // Gate decisions since the agent layer last asked (`take_policy_events`).
     policy_events: Vec<policy::PolicyEvent>,
     // Applied to every JsRuntime this state builds (each install).
@@ -396,6 +400,7 @@ impl BrowserState {
             favicon: None,
             agent_policy: policy::AgentPolicy::default(),
             input_from_agent: false,
+            pointer: pointer::PointerState::default(),
             policy_events: Vec::new(),
             js_options: js::JsOptions::default(),
             cookies,
@@ -662,25 +667,21 @@ impl BrowserState {
             self.scroll_offset,
         );
 
-        // A page-area click runs the click's default action through the
-        // one activation path (compat round 5 1a): JS `click` with the
-        // checkbox / radio pre-activation, then the target's action —
-        // a `<summary>` toggle, a popover, a label's second click; links
-        // and submissions are queued and leave through the policy gate
-        // below (`drain_activation_queue`). Same hit as `:hover`, so a
-        // cover takes the click as in Chrome and a hidden /
-        // `pointer-events: none` / inert element is never hit.
-        let click_in_page = input.left_mouse_pressed
-            && input
-                .mouse_position
-                .is_some_and(|(_, y)| y >= CHROME_HEIGHT);
+        // The pointer's events and the click (compat round 5 1b —
+        // `pointer.rs`): boundary and move events, `pointerdown` /
+        // `mousedown` / focus on the press, `pointerup` / `mouseup` and the
+        // click on the release — the click's default action through the
+        // one activation path (1a). Same hit as `:hover`, so a cover takes
+        // the click as in Chrome and a hidden / `pointer-events: none` /
+        // inert element is never hit.
         self.js.set_person_input(!input.from_agent);
-        if click_in_page
-            && let Some(node_id) = hover_hit.as_ref().and_then(|hit| hit.node_id)
-            && let Some((x, y)) = input.mouse_position
-        {
-            self.js.activate(node_id, Some((x, y - CHROME_HEIGHT)));
-        }
+        let hit_path = hover_hit.as_ref().map(|hit| hit.path.clone());
+        self.dispatch_pointer(
+            input,
+            pointer::page_point(input),
+            hover_hit.as_ref().and_then(|hit| hit.node_id),
+            hit_path,
+        );
 
         self.clamp_scroll(viewport_height, document_view.document_height);
         // IntersectionObserver: after this frame's layout and scroll.
@@ -702,7 +703,6 @@ impl BrowserState {
                 .unwrap_or(hit.path)
         });
 
-        self.dispatch_focus_change(input);
         self.js.set_person_input(false);
         // The frame's one drain (after input, timers and rAF).
         self.drain_activation_queue();
@@ -941,23 +941,6 @@ impl BrowserState {
                 self.input_from_agent = previous;
             }
         }
-    }
-
-    // A page-area click moves :focus to the just-hovered element; clicks
-    // anywhere outside the page (chrome buttons, the address bar,
-    // off-window) clear it. When the path actually changes we also fire
-    // blur on the previously-focused element and focus on the new one
-    // (non-bubbling per spec — handlers register directly, ancestors
-    // shouldn't see the event).
-    fn dispatch_focus_change(&mut self, input: &input::WindowInput) {
-        if !input.left_mouse_pressed {
-            return;
-        }
-        let new_focus = match input.mouse_position {
-            Some((_, mouse_y)) if mouse_y >= CHROME_HEIGHT => self.hovered_dom_path.clone(),
-            _ => None,
-        };
-        self.set_focus_path(new_focus, FocusCause::Pointer);
     }
 
     // Move page focus to `new_focus` (a DOM path), firing change/blur on

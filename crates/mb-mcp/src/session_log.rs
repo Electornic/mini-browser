@@ -367,6 +367,7 @@ pub fn request_json(request: &Request, target: Option<&Target>) -> (&'static str
         Request::Navigate { url } => ("navigate", json!({"url": url})),
         Request::Observe { full, cursor } => ("observe", json!({"full": full, "cursor": cursor})),
         Request::Click { id } => ("click", json!({"id": id})),
+        Request::Hover { id } => ("hover", json!({"id": id})),
         Request::Type {
             id,
             text,
@@ -419,6 +420,7 @@ pub fn request_from_json(tool: &str, args: &Value) -> Result<Request, String> {
             cursor: args.get("cursor").and_then(Value::as_u64).unwrap_or(0) as usize,
         },
         "click" => Request::Click { id: string("id")? },
+        "hover" => Request::Hover { id: string("id")? },
         "type" => Request::Type {
             id: string("id")?,
             text: string("text")?,
@@ -464,6 +466,7 @@ mod tests {
                 cursor: 40,
             },
             Request::Click { id: "e21".into() },
+            Request::Hover { id: "e35".into() },
             Request::Type {
                 id: "e3".into(),
                 text: "buy milk".into(),

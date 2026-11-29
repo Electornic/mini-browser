@@ -100,6 +100,14 @@ pub struct AgentBrowser {
     // A step handed to the person (window mode): a password field, or an
     // action they chose to do themselves. Holds the page when they got it.
     person_turn: Option<PersonTurn>,
+    // The window's one pointer (compat round 5 1b, D5): where the agent
+    // last pressed or hovered — every agent frame and screenshot carries
+    // it, so `:hover` and the page's pointer state stay like a mouse left
+    // in place. The person's frames take it over when they move or press
+    // (last mover wins); `navigate` / `back` / `forward` drop it.
+    pointer: Option<(f32, f32)>,
+    // The person's window position in their last frame, to tell a move.
+    person_pointer: Option<(f32, f32)>,
 }
 
 /// The page when a step was handed to the person, so the agent's result
@@ -228,6 +236,8 @@ impl AgentBrowser {
             pending_approval: None,
             last_reported: None,
             person_turn: None,
+            pointer: None,
+            person_pointer: None,
         };
         browser.settle();
         browser
@@ -343,10 +353,23 @@ impl AgentBrowser {
 
     /// A frame driven by the person at the window. Never tagged as agent
     /// input, so the policy gate lets it through like any human action.
+    ///
+    /// One pointer (compat round 5 1b, D5 — last mover wins): when the
+    /// person's mouse moved or pressed since their last frame, the pointer
+    /// is theirs from now on; while it sits still, their frames carry the
+    /// agent's pointer, so the page doesn't see the pointer jump between
+    /// the two every frame.
     pub fn human_frame(&mut self, input: &WindowInput) -> Vec<mb_runtime::render::DisplayCommand> {
         self.sync_fonts();
         let mut input = input.clone();
         input.from_agent = false;
+        let moved = input.mouse_position != self.person_pointer || input.left_mouse_pressed;
+        self.person_pointer = input.mouse_position;
+        if moved {
+            self.pointer = input.mouse_position;
+        } else {
+            input.mouse_position = self.pointer;
+        }
         let width = self.config.viewport_width;
         let height = self.config.viewport_height + CHROME_HEIGHT as usize;
         self.state.display_list(width, height, &input)
@@ -388,6 +411,7 @@ impl AgentBrowser {
             return Err(AgentError::InvalidUrl { url: url.into() });
         }
         self.act(|browser| {
+            browser.pointer = None;
             // The URL bar path: focus selects its text, typing replaces it,
             // Enter navigates — all in one frame, like a quick typist.
             browser.frame(WindowInput {
@@ -409,6 +433,23 @@ impl AgentBrowser {
             }
         }
         self.act(|browser| browser.click_raw(id))
+    }
+
+    /// Move the pointer onto `id` and leave it there (compat round 5 1b —
+    /// the MCP `hover` tool): the click's reach (scrolled into view, its
+    /// in-view centre, refused when something else would take the pointer;
+    /// no label stand-in), then the page's pointer events and `:hover`.
+    /// Not a navigation, so no policy gate.
+    pub fn hover(&mut self, id: NodeId) -> Result<Observation, AgentError> {
+        self.agent_target_rect(id)?;
+        self.act(|browser| {
+            let point = browser.own_press_point(id)?;
+            browser.frame(WindowInput {
+                mouse_position: Some(point),
+                ..WindowInput::default()
+            });
+            Ok(())
+        })
     }
 
     /// Type into a text field. `clear` empties it first; `submit` presses
@@ -516,6 +557,7 @@ impl AgentBrowser {
 
     pub fn back(&mut self) -> Result<Observation, AgentError> {
         self.act(|browser| {
+            browser.pointer = None;
             browser.frame(WindowInput {
                 back_pressed: true,
                 ..WindowInput::default()
@@ -526,6 +568,7 @@ impl AgentBrowser {
 
     pub fn forward(&mut self) -> Result<Observation, AgentError> {
         self.act(|browser| {
+            browser.pointer = None;
             browser.frame(WindowInput {
                 forward_pressed: true,
                 ..WindowInput::default()
@@ -701,6 +744,9 @@ impl AgentBrowser {
                 window_height,
                 &WindowInput {
                     from_agent: true,
+                    // The pointer stays (1b) — a screenshot frame must not
+                    // read as the mouse leaving the page.
+                    mouse_position: self.pointer,
                     ..WindowInput::default()
                 },
             )
@@ -1316,6 +1362,12 @@ impl AgentBrowser {
     fn frame(&mut self, mut input: WindowInput) {
         self.sync_fonts();
         input.from_agent = true;
+        // The agent's pointer stays where it last went (1b): a frame that
+        // moves it updates it, every other frame carries it.
+        match input.mouse_position {
+            Some(point) => self.pointer = Some(point),
+            None => input.mouse_position = self.pointer,
+        }
         let width = self.config.viewport_width;
         let height = self.config.viewport_height + CHROME_HEIGHT as usize;
         let _ = self.state.display_list(width, height, &input);

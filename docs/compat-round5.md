@@ -1,6 +1,6 @@
 # 호환성 5차 설계 — 에이전트 행동 + 스크립트 불러오기 + 생성 콘텐츠
 
-> 상태: **1단계 진행 중 — 1f·1a 완료 (2026-11-30)**([1단계 메모](#1단계-메모)). 다음 = 1b. **0단계 완료 (2026-11-29) — ②′·②s 목표 창 확정(사용자 "네, 둘 다")**([0단계 메모](#0단계--측정-정비)). **설계 확정 (2026-11-29)** — 결정 D1–D10 은 사용자가 2026-11-29 에 권고안대로 정했다("권고대로" — 재검토가 올린 결정 항목 넷 포함). 5차 진행 중에 올 결정 지점은 ②′·②s 목표 창(`r5-base` 직후)과 `:defined`(`r5-load-3d` 측정 뒤)·4a 의 `style_layout_ms` ×1.15 초과 시(넘으면 사용자 확인)다. 출발점은 `main` `8efaca8`(테스트 1365, 호환성 4차 완료 — [compat-round4.md](compat-round4.md#4차-완료-2026-11-29)). 같은 날 두 갈래 리뷰(코드 대조·웹 표준/측정)와 문서 전체 재검토(일관성·구현 가능성)를 반영했다 — 리뷰가 바로잡은 것은 [리뷰가 바로잡은 것](#리뷰가-바로잡은-것)에 모았고, 본문은 이미 고쳤다.
+> 상태: **1단계 진행 중 — 1f·1a·1b 완료 (2026-11-30)**([1단계 메모](#1단계-메모)). 다음 = 1c. **0단계 완료 (2026-11-29) — ②′·②s 목표 창 확정(사용자 "네, 둘 다")**([0단계 메모](#0단계--측정-정비)). **설계 확정 (2026-11-29)** — 결정 D1–D10 은 사용자가 2026-11-29 에 권고안대로 정했다("권고대로" — 재검토가 올린 결정 항목 넷 포함). 5차 진행 중에 올 결정 지점은 ②′·②s 목표 창(`r5-base` 직후)과 `:defined`(`r5-load-3d` 측정 뒤)·4a 의 `style_layout_ms` ×1.15 초과 시(넘으면 사용자 확인)다. 출발점은 `main` `8efaca8`(테스트 1365, 호환성 4차 완료 — [compat-round4.md](compat-round4.md#4차-완료-2026-11-29)). 같은 날 두 갈래 리뷰(코드 대조·웹 표준/측정)와 문서 전체 재검토(일관성·구현 가능성)를 반영했다 — 리뷰가 바로잡은 것은 [리뷰가 바로잡은 것](#리뷰가-바로잡은-것)에 모았고, 본문은 이미 고쳤다.
 >
 > 이 문서의 수치는 전부 4차 동결 코퍼스를 오프라인으로 재생한 `r4-final`(`b6bfba6` 엔진) 출력과, 그 캐시의 문서 본문을 세어 얻었다. 사이트는 다시 방문하지 않았다. 코드 위치는 `8efaca8` 기준이다.
 
@@ -490,7 +490,7 @@ M (3일).
   - 포인터 이동(Pointer Events·UI Events): 옛 대상에 `pointerout` → `pointerleave`(안쪽부터 바깥으로) → 새 대상에 `pointerover` → `pointerenter`(바깥부터 안쪽으로), 각 포인터 이벤트 뒤에 짝 마우스 호환 이벤트(`mouseout`/`mouseleave`/`mouseover`/`mouseenter`), 그다음 `pointermove` → `mousemove`(포인터가 움직였을 때만). `…leave`/`…enter` 는 버블하지 않고 공통 조상 아래만. Chrome 의 정확한 끼워 넣기 순서는 미확인 — 테스트는 명세 순서로. 이벤트 객체: `clientX/Y`·`pageX/Y`·`button`/`buttons`·`relatedTarget`·`pointerType="mouse"`·`pointerId` 1·`isPrimary`.
   - 누르기: `pointerdown` → `mousedown` → (막히지 않으면) 포커스 → `pointerup` → `mouseup` → `click`. `pointerdown` 의 `preventDefault` 는 **마우스 호환 이벤트만** 막고 `click`·포커스는 막지 않는다. `mousedown` 의 `preventDefault` 는 포커스를 막는다. `mouseup` 은 그 프레임에 **다시 히트 테스트**하고(`mousedown` 핸들러가 DOM 을 바꿨을 수 있다), `click` 은 누른 대상과 뗀 대상의 **공통 조상**에 쏜다.
   - 에이전트 포인터 유지: `AgentBrowser` 가 마지막 포인터 위치를 들고 **`AgentBrowser::frame()`(1316행)과 `screenshot`** 이 모든 프레임에 넣는다(settle·`press`·`scroll`·`type`·관찰 프레임 모두 — 한 곳만 빠져도 그 프레임에서 `mouseleave` → `mouseover` 가 다시 난다). `navigate`·`back`·`forward` 뒤에는 포인터 없음. 스크롤 뒤에는 같은 화면 좌표(Chrome — 그 아래 요소가 바뀜).
-  - MCP `hover`: 매개변수 `element`. `click` 과 같은 reach(in-view centre·가로챔 거절, 라벨 대체 없음)로 점을 정하고 포인터만 옮긴 뒤 settle → 관찰. 결과 형식은 `click` 과 같다. 정책 게이트 없음(이동이 아님). `worker::Request::Hover`·세션 로그 기록/해석·재생 단계 이름.
+  - MCP `hover`: 매개변수 `id`(`click`·`type` 과 같음 — 처음 쓴 `element` 는 느슨한 표현이었고 결정이 아니었다, 2026-11-30 부모 세션). `click` 과 같은 reach(in-view centre·가로챔 거절, 라벨 대체 없음)로 점을 정하고 포인터만 옮긴 뒤 settle → 관찰. 결과 형식은 `click` 과 같다. 정책 게이트 없음(이동이 아님). `worker::Request::Hover`·세션 로그 기록/해석·재생 단계 이름.
   - 사람 마우스(셸)도 같은 이벤트를 받는다. 관전 창의 포인터 규칙은 D5.
   - `prompts.rs` 85행의 `click` 설명("hover and click events fire")이 이제 사실이 된다 — `hover` 도구 설명을 더하고 `click` 설명을 이벤트 순서에 맞게 다듬는다.
 - **1c — 요소 스크롤(D4)**:
@@ -582,6 +582,25 @@ L (7일): 1a 1.5 · 1b 1.75 · 1c 2.25 · 1d 0.25 · 1e 1(셸 이벤트 합성·
   - **②s 분모가 125 → 1 이 됐다**(문서가 예상한 "1a 에서 줄어든다"의 끝값). 목표 창(≥95%)은 그대로지만 판정이 d2 의 1개에 달린다 — 측정 메모(결정 아님).
   - 시간(전 사이트 합): `load_ms` 4,437 → 4,897, `style_layout_ms` 1,117 → 1,180(+10%/+6%) — 1a 와 무관한 사이트까지 고르게 올라 같은 엔진으로 한 번 더 돌림(`r5-act-1a-t2`, 시간 열 말고 출력 전부 같음): 4,590 · 1,153(+3%/+3%). 잡음으로 본다(1단계의 시간 기준은 1c 의 `scroll_does_not_rebuild_style_or_layout` 뿐).
 - 퍼저 30k(`box_tree` 가 바뀜): 레이아웃 30,000 케이스 실패 0(97.5초, 가장 느린 시드 17421 165ms)·CSS 토큰 30,000·이미지 — 통과. **단 생성기의 태그 풀(`div`…`svg`)에 `details`/`summary` 가 없어 새 규칙은 퍼저가 밟지 않는다** — 풀에 넣으면 모든 시드의 선택이 바뀌므로(AGENTS.md "별도 난수 흐름") 손대지 않았고, 규칙은 단위 테스트 둘(`details_hides_content_until_summary_activates`·`details_content_stays_hidden_against_author_display`)이 지킨다. 넣을지는 부모 세션/사용자 판단.
+
+**1b — 마우스 이벤트·포인터·`hover`(2026-11-30 — 완료, `r5-act-1b`)**. 테스트 1423 → **1438**(+15 — 런타임 `main_tests` 10: 문서의 1b 런타임 목록 그대로(`chrome_buttons_still_act_on_press` 는 처음부터 통과 — 바뀌면 안 되는 것을 지킴); 에이전트 4: `hover_opens_mouseenter_menu`·`agent_pointer_persists_across_press_scroll_and_screenshot`·`hover_is_refused_when_intercepted`·`last_mover_owns_the_pointer`, 그리고 compat5 끝 상태 4·5 의 코드(동결된 글 그대로)를 쓰고 그 `_today` 2개를 지움(±0); mb-mcp 1: `hover_is_logged_and_replayed`(`replay.rs` 단위), e2e 도구 목록과 세션 로그 왕복 테스트에 `hover` 를 더함). `#[ignore]` 10 그대로(4·5 는 원래 `#[ignore]` 가 아니었다).
+- **한 것**:
+  - 새 `mb-runtime` `state/pointer.rs` — `BrowserState::dispatch_pointer` 가 프레임마다(레이아웃·히트 뒤, 1a 의 큐 비우기 앞) ① 다른 출처의 프레임이면 열린 누름을 버림(누른 대상에 `pointerup`/`mouseup`, 클릭 없음) ② 포인터 아래 요소가 바뀌면 경계 이벤트(옛 대상 `…out` → 공통 조상 아래까지 `…leave` 안쪽부터, 새 대상 `…over` → `…enter` 바깥부터; 각 포인터 이벤트 바로 뒤에 짝 마우스 이벤트) ③ 움직였으면 `pointermove`→`mousemove` ④ 누름 프레임: `pointerdown`→`mousedown`→(안 막혔으면) 포커스 ⑤ `held` 가 꺼진 프레임: 그 프레임의 히트에 `pointerup`→`mouseup`, 누른·뗀 요소의 공통 조상에 클릭(`JsRuntime::activate` — 1a 의 활성화). 포인터 상태(대상·위치·누름)는 문서 세대가 바뀌면 버림. 옛 `dispatch_focus_change` 는 ④ 로 옮겨 지웠다.
+  - JS: 활성화 부트에 `__mb_pointer_event`(쓰기 불가 전역 — 1a 의 `__mb_fire_internal` 로 쏨): `clientX/Y`·`pageX/Y`(문서 스크롤 더함)·`screenX/Y`·`button`(누름·뗌 0, 포인터의 그 밖 −1)·`buttons`·`relatedTarget`·`detail`(마우스 누름·뗌 1)·포인터면 `pointerId` 1·`pointerType "mouse"`·`isPrimary`·`width/height` 1·`pressure`. `…enter`/`…leave` 는 버블·취소 안 됨, 나머지는 둘 다 됨. Rust `JsRuntime::pointer_event(target, type, PointerEventInit)` — 1a 의 입력 범위 안(사람 프레임이면 사람 출처).
+  - 에이전트: `AgentBrowser::pointer`(창 좌표) — `frame()` 이 위치 없는 입력에 채우고 위치 있는 입력으로 갱신, `screenshot` 도 실음. `navigate`·`back`·`forward` 가 비움. 새 `AgentBrowser::hover(id)` — `click` 과 같은 `agent_target_rect` + `own_press_point`(굴려 보이기·in-view centre·가로챔 거절, 라벨 대체 없음) 뒤 포인터만 옮긴 프레임 + settle, 결과는 `click` 과 같은 관찰. 관전 창: `human_frame` 이 사람의 지난 위치를 기억해, 움직였거나 눌렀으면 공유 포인터를 사람 것으로, 가만히 있으면 사람 프레임에 공유 포인터(에이전트가 마지막에 둔 곳)를 싣는다 — D5 "마지막으로 움직인 쪽이 이긴다".
+  - mb-mcp: `worker::Request::Hover { id }`(라벨 `hover eN`, 세션 로그 대상·`target_of`, 재생의 id 다시 찾기), 도구 `hover`(매개변수 `id` — `click` 과 같음), 로그는 도구 이름 `hover`·인자 `id`. 프롬프트: 새 `HOVER`, `CLICK` 은 이벤트 순서와 "포인터가 남는다"로 다듬음. 도구 10 → 11(AGENTS.md·concept.md 갱신).
+- **구현에서 정한 것**(문서가 말하지 않은 자리):
+  - **매개변수 이름**: 처음엔 문서 글대로 `element` 였으나 부모 세션이 "느슨한 표현, 결정 아님"으로 정리해 `click`·`type` 과 같은 `id` 로 바꿨다(도구 스키마·프롬프트·세션 로그·재생·테스트).
+  - `pressed` 참·`held` 거짓인 한 프레임은 "누르고 바로 뗀" 클릭으로 친다(옛 테스트들이 이 꼴이고, 셸은 `pressed` 를 늘 `held` 와 같이 보내므로 사람 입력엔 안 생김).
+  - 페이지 밖(크롬 위·포인터 없음)으로 떼면 `pointerup`/`mouseup` 도 안 쏜다(받을 페이지 요소가 없음). 누른 요소가 그사이 트리에서 빠졌으면 클릭 없음.
+  - 포커스는 전처럼 **히트 노드의 경로**(글자 노드면 글자 노드)로 간다 — Chrome 의 "가장 가까운 포커스 가능 조상"은 아님(전부터의 근사, 그대로 둠). 다만 경로는 `mousedown` 핸들러 뒤에 다시 계산한다.
+  - 경계·이동 이벤트는 포인터 아래 **요소가 바뀔 때마다**(포인터가 가만히 있어도 DOM·스크롤이 바뀌면) 난다 — Chrome 의 레이아웃 뒤 가짜 mousemove 와 비슷한 근사. 이동 이벤트는 위치가 바뀔 때만.
+  - 크롬 버튼은 `apply_input` 에서 지금처럼 누를 때 — 그 프레임의 페이지 포인터는 "페이지 밖"이라 페이지 포커스만 빠진다(전과 같음).
+- **측정 `r5-act-1b`**(전 = `r5-act-1a`, 오프라인·release): 요소 diff **없음**, 새로 닿지 않음 0, 보고서의 시간 아닌 열 전부 같음 → ①②②′②s③④ 모두 `r5-act-1a` 그대로, ⑤ **5/12**(1–5).
+  - **부모 세션의 추가 확인 — "떼는 프레임 클릭이 포인터 유지 몫 밖에서 코퍼스 관찰을 바꾸는가"**: 바꾸지 않는다, **해당 사이트 0**. 23개 사이트의 관찰 파일(`observation`·`elements`·`element_keys`·`unreachable`·`layout`·`css`·`defined`)이 바이트까지 같다. 다른 것은 시간(`stdout`·`summary`), github 의 미스 한 줄 순서(`summary` — 정렬하면 같음), yna 의 시각 기반 캐시 버스터 `v=`(`console`·`misses`·`stderr` — 0단계 메모의 그 몫)뿐이다. probe 는 `navigate` 와 스냅숏만 하고 누르거나 가리키지 않으므로(`navigate` 가 포인터도 비움) 포인터 유지 몫도 코퍼스에는 0 이다 — 둘의 효과는 테스트·eval 로만 보인다.
+  - 시간: `load_ms` 합 4,770 · `style_layout_ms` 1,168 — `r5-act-1a` 두 번(4,897·1,180 / 4,590·1,153) 사이, 잡음.
+- 레이아웃·뷰·히트 코드는 바꾸지 않아(`compute_hovered_hit` 그대로, 바뀐 것은 상태·런타임·에이전트·mb-mcp) 30k 퍼저는 돌리지 않았다.
+- **eval**: 포인터 유지가 클릭 뒤 관찰을 바꿀 수 있다(클릭한 메뉴 항목의 `:hover` 하위 메뉴가 열린 채) — 문서 위험 절대로 기존 eval 6 시나리오는 사용자가 다시 돌린다. `eval/scenarios/compat5-hover-menu.json` 은 이제 통과할 것으로 본다(LLM 이 필요해 여기서는 안 돌림 — 대응하는 LLM 없는 테스트 `compat5_4_hover_opens_the_mouseenter_menu` 는 통과).
 
 ---
 
@@ -779,7 +798,7 @@ L (6일): 4a 2.5 · 4b 2.5(레이아웃 포함 블록·클립 탈출 규칙까�
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
 | 4차 끝(`r4-final`) | ✅ | `b6bfba6` · 문서 `8efaca8` | 1365 | 0/0/0 · `[mb-budget]` 0 | 8/20 | 0.0734 (257) · 0/183/1/73 | — | — | 244/272 · — | 1 · 1(옛 목록) | — | 출발점 |
 | 0 측정 정비 | ✅ 완료 · 목표 창 확정 | (이 커밋) | 1397 | 0/0/0 · `[mb-budget]` 0 | 8/20 | 0.0734 (257) · 0/183/1/73 | 0.0377 (132) · 0/58/125/1/73 | 분모 125 (0 — 1c 전) | 240/268 (89.6%) · 0/19 · 0/36 | 3 · 7(D10 제외; 포함 4 · 8) | 0/12 | `r5-p0` 옛 열 = `r4-final`(`near` 몫 3곳), `r5-base` — 0단계 "0단계 메모" |
-| 1 행동 계약 | 진행 중 — 1f ✅ · 1a ✅ | `ec35976`(1f) · (1a 커밋) | 1423 | 0/0/0 · `[mb-budget]` 0 | 8/20 | 0.0408 (133) · 0/59/1/73 | 0.0405 (132) · 0/58/1/1/73 | 분모 1(d2 — 1c 전 0) | 240/268 · 0/19 · 0/36 | 3 · 7 | 3/12 | `r5-act-1a`: mdn −245/+6 뿐(닫힌 `<details>`), 새로 닿지 않음 0 — "1단계 메모" |
+| 1 행동 계약 | 진행 중 — 1f ✅ · 1a ✅ · 1b ✅ | `ec35976`(1f) · `2dd2c82`(1a) · (1b 커밋) | 1438 | 0/0/0 · `[mb-budget]` 0 | 8/20 | 0.0408 (133) · 0/59/1/73 | 0.0405 (132) · 0/58/1/1/73 | 분모 1(d2 — 1c 전 0) | 240/268 · 0/19 · 0/36 | 3 · 7 | 5/12 | `r5-act-1a`: mdn −245/+6 뿐(닫힌 `<details>`), 새로 닿지 않음 0; `r5-act-1b`: `r5-act-1a` 와 관찰 같음 — "1단계 메모" |
 | 2 작은 JS | 대기 | | | | | | | | | | | |
 | 3 불러오기 | 대기 | | | | | | | | | | | |
 | 4 레이아웃·그리기 | 대기 | | | | | | | | | | | |

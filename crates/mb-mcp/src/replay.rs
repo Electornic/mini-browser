@@ -554,7 +554,7 @@ fn outcome(result: Result<mb_agent::Observation, AgentError>) -> Reply {
 
 fn request_id(request: &Request) -> Option<NodeId> {
     let id = match request {
-        Request::Click { id } | Request::Type { id, .. } => id,
+        Request::Click { id } | Request::Hover { id } | Request::Type { id, .. } => id,
         Request::WaitFor { id: Some(id), .. } => id,
         _ => return None,
     };
@@ -564,7 +564,7 @@ fn request_id(request: &Request) -> Option<NodeId> {
 fn set_id(request: &mut Request, id: NodeId) {
     let new = format!("e{}", id.raw());
     match request {
-        Request::Click { id } | Request::Type { id, .. } => *id = new,
+        Request::Click { id } | Request::Hover { id } | Request::Type { id, .. } => *id = new,
         Request::WaitFor { id: Some(id), .. } => *id = new,
         _ => {}
     }
@@ -787,6 +787,33 @@ mod tests {
         assert!(log.contains(r#""text":"hello""#));
         // No --secret needed: the password was never typed.
         assert_eq!(replay(&options(&path)).unwrap(), 6);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn hover_is_logged_and_replayed() {
+        // compat round 5 1b: the `hover` tool is a step like `click` —
+        // logged with its target (argument `id`, as `click`), replayed through
+        // `worker::execute`.
+        let page = Arc::new(Mutex::new(home("Add")));
+        let base = server(page);
+        let path = log_path("hover");
+        let mut worker = headless_with_log(&path);
+        let home_page = worker.process(&Request::Navigate {
+            url: format!("{base}/"),
+        });
+        let add = id_in(&home_page, "button");
+        let reply = worker.process(&Request::Hover { id: add });
+        assert!(matches!(reply, Reply::Observation { .. }), "{reply:?}");
+        drop(worker);
+        let log = std::fs::read_to_string(&path).unwrap();
+        assert!(log.contains(r#""tool":"hover""#), "{log}");
+        assert!(log.contains(r#""id":"e"#), "{log}");
+        assert!(
+            log.contains(r#""target":{"name":"Add","nth":0,"role":"button"}"#),
+            "{log}"
+        );
+        assert_eq!(replay(&options(&path)).unwrap(), 2);
         let _ = std::fs::remove_file(&path);
     }
 

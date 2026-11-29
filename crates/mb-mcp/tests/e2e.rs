@@ -200,6 +200,7 @@ fn lists_the_ten_tools() {
             "back",
             "click",
             "forward",
+            "hover",
             "navigate",
             "observe",
             "press",

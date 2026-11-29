@@ -53,6 +53,12 @@ pub struct ClickParams {
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct HoverParams {
+    #[schemars(description = "Element id from the latest observation, e.g. \"e21\"")]
+    pub id: String,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct TypeParams {
     #[schemars(description = "Text field id from the latest observation, e.g. \"e12\"")]
     pub id: String,
@@ -155,6 +161,14 @@ impl BrowserServer {
         Parameters(ClickParams { id }): Parameters<ClickParams>,
     ) -> Result<CallToolResult, McpError> {
         self.call(Request::Click { id }).await
+    }
+
+    #[tool(description = prompts::HOVER)]
+    async fn hover(
+        &self,
+        Parameters(HoverParams { id }): Parameters<HoverParams>,
+    ) -> Result<CallToolResult, McpError> {
+        self.call(Request::Hover { id }).await
     }
 
     #[tool(name = "type", description = prompts::TYPE)]

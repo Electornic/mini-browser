@@ -33,6 +33,10 @@ pub enum Request {
     Click {
         id: String,
     },
+    /// The `hover` tool (compat round 5 1b).
+    Hover {
+        id: String,
+    },
     Type {
         id: String,
         text: String,
@@ -65,6 +69,7 @@ impl std::fmt::Debug for Request {
                 .field("cursor", cursor)
                 .finish(),
             Request::Click { id } => f.debug_struct("Click").field("id", id).finish(),
+            Request::Hover { id } => f.debug_struct("Hover").field("id", id).finish(),
             Request::Type {
                 id,
                 text,
@@ -900,7 +905,7 @@ impl Worker {
             None => self.browser.changed_by_person(),
         };
         let id = match request {
-            Request::Click { id } | Request::Type { id, .. } => Some(id),
+            Request::Click { id } | Request::Hover { id } | Request::Type { id, .. } => Some(id),
             Request::WaitFor { id: Some(id), .. } => Some(id),
             _ => None,
         };
@@ -1133,6 +1138,7 @@ impl Request {
                 }
             }
             Request::Click { id } => format!("click {id}"),
+            Request::Hover { id } => format!("hover {id}"),
             Request::Type {
                 id, text, submit, ..
             } => format!(
@@ -1399,6 +1405,7 @@ pub(crate) fn execute(browser: &mut AgentBrowser, request: &Request) -> Result<R
             ..ObserveOptions::default()
         }),
         Request::Click { id } => browser.click(parse_id(id)?)?,
+        Request::Hover { id } => browser.hover(parse_id(id)?)?,
         Request::Type {
             id,
             text,
