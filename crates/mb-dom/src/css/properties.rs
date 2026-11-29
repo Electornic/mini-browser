@@ -574,13 +574,19 @@ const PROPERTIES: &[(&str, ValueKind)] = &[
     ("opacity", ValueKind::Number(NO_KEYWORDS)),
     ("order", ValueKind::Number(NO_KEYWORDS)),
     ("orphans", ValueKind::Number(NO_KEYWORDS)),
-    ("outline", ValueKind::Other),
+    ("outline", ValueKind::Dedicated),
     (
         "outline-color",
         ValueKind::Color(&["auto", "currentcolor", "transparent"]),
     ),
     ("outline-offset", ValueKind::Length(NO_KEYWORDS)),
-    ("outline-style", ValueKind::Other),
+    (
+        "outline-style",
+        ValueKind::Keywords(&[
+            "auto", "none", "dotted", "dashed", "solid", "double", "groove", "ridge", "inset",
+            "outset",
+        ]),
+    ),
     ("outline-width", ValueKind::Length(BORDER_WIDTH)),
     ("overflow", ValueKind::Dedicated),
     ("overflow-anchor", ValueKind::Other),

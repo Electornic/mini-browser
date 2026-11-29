@@ -49,6 +49,7 @@ use shorthand::{
     parse_background_position, parse_background_shorthand, parse_background_size,
     parse_border_radius_shorthand, parse_border_shorthand, parse_border_side_width,
     parse_border_sides, parse_box_edge_shorthand, parse_flex_shorthand, parse_inset_shorthand,
+    parse_outline_shorthand,
 };
 use transform::parse_transform_value;
 
@@ -990,6 +991,7 @@ fn parse_declaration_value<'i>(
         "flex-flow" => return parse_flex_flow_shorthand(input),
         "aspect-ratio" => return single(parse_aspect_ratio(input)?),
         "content" => return single(parse_content(input)?),
+        "outline" => return parse_outline_shorthand(input),
         "grid-area" => return parse_grid_area(input),
         _ if is_parse_only(name) => return single(parse_raw(input)?),
         _ => {}
@@ -1343,6 +1345,9 @@ fn longhands_of(name: &str) -> Vec<String> {
         "gap" | "grid-gap" => ["row-gap", "column-gap"].map(String::from).to_vec(),
         "overflow" => ["overflow-x", "overflow-y"].map(String::from).to_vec(),
         "flex-flow" => ["flex-direction", "flex-wrap"].map(String::from).to_vec(),
+        "outline" => ["outline-width", "outline-style", "outline-color"]
+            .map(String::from)
+            .to_vec(),
         "grid-area" => ["grid-area", "grid-row", "grid-column"]
             .map(String::from)
             .to_vec(),
@@ -4070,5 +4075,43 @@ mod tests {
         ] {
             assert!(decls(bad).is_empty(), "{bad}");
         }
+    }
+
+    // ---- compat round 4 step 5c-2: `outline` ----
+
+    #[test]
+    fn outline_shorthand_sets_width_style_and_color() {
+        let d = decls("outline: 1px solid #0000");
+        assert_eq!(d["outline-width"], px(1.0));
+        assert_eq!(d["outline-style"], kw("solid"));
+        assert_eq!(d["outline-color"], rgba(0, 0, 0, 0));
+        // Any order; omitted parts reset (medium / none / currentcolor).
+        let d = decls("outline: dotted thin #fff");
+        assert_eq!(
+            (d["outline-width"].clone(), d["outline-style"].clone()),
+            (px(1.0), kw("dotted"))
+        );
+        let d = decls("outline: 0 none");
+        assert_eq!(d["outline-color"], kw("currentcolor"));
+        let d = decls("outline: auto");
+        assert_eq!(
+            (d["outline-width"].clone(), d["outline-style"].clone()),
+            (px(3.0), kw("auto"))
+        );
+        assert_eq!(
+            decls("outline: 2px solid CanvasText")["outline-color"],
+            rgb(0, 0, 0)
+        );
+        // `hidden` is a border style, not an outline one; one of each part.
+        for bad in [
+            "outline: hidden",
+            "outline: 1px 2px",
+            "outline: solid dashed",
+            "outline: frob",
+        ] {
+            assert!(decls(bad).is_empty(), "{bad}");
+        }
+        // CSS-wide keywords reach each longhand.
+        assert_eq!(decls("outline: inherit")["outline-style"], kw("inherit"));
     }
 }

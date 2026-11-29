@@ -892,7 +892,7 @@ mod tests {
         // classified by the value before it — `important` would mean the
         // flag itself broke an otherwise valid declaration (a bug).
         assert_eq!(
-            reason("outline: 1px solid red !important"),
+            reason("scroll-snap-type: x mandatory !important"),
             DropReason::MultiToken
         );
         assert_eq!(
@@ -903,7 +903,10 @@ mod tests {
             reason("color: red !important foo"),
             DropReason::InvalidValue
         );
-        assert_eq!(reason("outline: 1px solid red"), DropReason::MultiToken);
+        assert_eq!(
+            reason("scroll-snap-type: x mandatory"),
+            DropReason::MultiToken
+        );
         // `border` has a dedicated parser since step 1b: a value it rejects
         // is `invalid-value`, not `multi-token`.
         assert_eq!(

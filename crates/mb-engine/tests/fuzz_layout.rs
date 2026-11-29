@@ -2471,6 +2471,7 @@ fn css_input(
     val_rng: &mut Rng,
     color_rng: &mut Rng,
     content_rng: &mut Rng,
+    paint_rng: &mut Rng,
 ) -> (String, String) {
     if rng.chance(30) {
         let len = rng.range(0, 60);
@@ -2542,6 +2543,9 @@ fn css_input(
         if val_rng.chance(30) {
             body.push_str(&soup_layout_value(val_rng));
         }
+        if paint_rng.chance(30) {
+            body.push_str(&soup_paint_value(paint_rng));
+        }
         if color_rng.chance(30) {
             let property =
                 *color_rng.pick(&["color", "background", "border-color", "outline-color"]);
@@ -2599,6 +2603,35 @@ fn css_input(
         sheet.push_str(&deep);
     }
     (sheet, bodies)
+}
+
+/// Round 4 5c-2… paint-side values for the soup (their own stream):
+/// `outline` (5c-2), with odd numbers swapped in.
+fn soup_paint_value(rng: &mut Rng) -> String {
+    let template = *rng.pick(&[
+        "outline:1px solid #0000",
+        "outline:thin dotted",
+        "outline:0 none",
+        "outline:auto",
+        "outline:1px 1px",
+        "outline:hidden",
+        "outline:1px solid CanvasText",
+        "outline:max(1px,.1rem) dashed currentcolor",
+    ]);
+    const ODD: &[&str] = &["1e39", "-1", "0", "1e-39", "2147483648", "auto", "/"];
+    let mut out = String::new();
+    for ch in template.chars() {
+        if ch == '1' && rng.chance(40) {
+            out.push_str(rng.pick_str(ODD));
+        } else {
+            out.push(ch);
+        }
+    }
+    if rng.chance(10) {
+        out.push_str(" !important");
+    }
+    out.push(';');
+    out
 }
 
 /// A `::before`/`::after` rule for the soup (5c-1, its own stream):
@@ -2937,7 +2970,14 @@ fn css_soup_case(seed: u64) -> Result<usize, Failure> {
     let mut val_rng = Rng::new(seed ^ 0x0005_50FA);
     let mut color_rng = Rng::new(seed ^ 0x00C0_50FA);
     let mut content_rng = Rng::new(seed ^ 0x00C0_4E47);
-    let (source, bodies) = css_input(&mut rng, &mut val_rng, &mut color_rng, &mut content_rng);
+    let mut paint_rng = Rng::new(seed ^ 0x0050_C4A1);
+    let (source, bodies) = css_input(
+        &mut rng,
+        &mut val_rng,
+        &mut color_rng,
+        &mut content_rng,
+        &mut paint_rng,
+    );
     let short_len = rng.range(0, 12);
     let prelude = media_prelude(&mut rng);
     let condition = supports_prelude(&mut rng);
@@ -3729,7 +3769,14 @@ fn fuzz_generator_covers_its_spec() {
         let mut val_rng = Rng::new(seed ^ 0x0005_50FA);
         let mut color_rng = Rng::new(seed ^ 0x00C0_50FA);
         let mut content_rng = Rng::new(seed ^ 0x00C0_4E47);
-        let (source, _) = css_input(&mut rng, &mut val_rng, &mut color_rng, &mut content_rng);
+        let mut paint_rng = Rng::new(seed ^ 0x0050_C4A1);
+        let (source, _) = css_input(
+            &mut rng,
+            &mut val_rng,
+            &mut color_rng,
+            &mut content_rng,
+            &mut paint_rng,
+        );
         let media_blocks = source.matches("@media").count();
         let layer_blocks = source.matches("@layer").count();
         let supports_blocks = source.matches("@supports").count();

@@ -617,6 +617,77 @@ pub(super) fn parse_border_shorthand<'i>(
     Ok(decls)
 }
 
+/// `outline: <color> || <style> || <width>` (compat round 4 5c-2) →
+/// `outline-width`/`-style`/`-color`; what it omits resets (`medium`,
+/// `none`, `currentcolor`). The style takes `auto` but not `hidden`.
+/// Parsed only: nothing draws outlines yet.
+pub(super) fn parse_outline_shorthand<'i>(
+    input: &mut CssParser<'i>,
+) -> Result<Vec<Declaration>, ParseError> {
+    let mut width: Option<Value> = None;
+    let mut style: Option<String> = None;
+    let mut color: Option<Value> = None;
+    loop {
+        input.skip_whitespace();
+        if input.is_exhausted() {
+            break;
+        }
+        let start = input.position().byte_index();
+        if style.is_none()
+            && let Ok(s) = input.try_parse(parse_outline_style)
+        {
+            style = Some(s);
+            continue;
+        }
+        if width.is_none()
+            && let Ok(w) = input.try_parse(parse_border_width)
+        {
+            width = Some(w);
+            continue;
+        }
+        if color.is_none()
+            && let Ok(c) = input.try_parse(parse_border_color)
+        {
+            color = Some(c);
+            continue;
+        }
+        return Err(ParseError::new(start, "outline: unexpected value"));
+    }
+    if width.is_none() && style.is_none() && color.is_none() {
+        return Err(ParseError::new(
+            input.position().byte_index(),
+            "outline: empty",
+        ));
+    }
+    Ok(vec![
+        decl(
+            "outline-width",
+            width.unwrap_or(Value::Length(3.0, Unit::Px)),
+        ),
+        decl(
+            "outline-style",
+            Value::Keyword(style.unwrap_or_else(|| "none".into())),
+        ),
+        decl(
+            "outline-color",
+            color.unwrap_or(Value::Keyword("currentcolor".into())),
+        ),
+    ])
+}
+
+fn parse_outline_style<'i>(input: &mut CssParser<'i>) -> Result<String, ParseError> {
+    let position = input.position().byte_index();
+    let ident = input
+        .expect_ident_cloned()
+        .map_err(|e| convert_basic_error_at(position, e))?
+        .to_ascii_lowercase();
+    if ident == "auto" || (ident != "hidden" && BORDER_STYLES.contains(&ident.as_str())) {
+        Ok(ident)
+    } else {
+        Err(ParseError::new(position, "outline style: unknown keyword"))
+    }
+}
+
 /// `border-width` / `border-style` / `border-color`: 1–4 values, top /
 /// right / bottom / left as for `margin`.
 pub(super) fn parse_border_sides<'i>(
