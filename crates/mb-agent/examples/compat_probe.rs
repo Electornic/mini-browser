@@ -41,6 +41,9 @@ mod classify;
 #[allow(dead_code)] // shared with tests/compat_refetch_filter.rs
 #[path = "compat_support/refetch_filter.rs"]
 mod refetch_filter;
+// Step 4 P (N5): the `:defined` what-if — runs last, mutates the page.
+#[path = "compat_support/defined_probe.rs"]
+mod defined_probe;
 
 use mb_agent::reach::{self, InterceptCause, Reach, ReachContext};
 use mb_agent::{AgentBrowser, AgentConfig, ClockMode, Observation};
@@ -395,7 +398,28 @@ fn main() {
     write(&out, "summary.txt", &summary);
     print!("{summary}");
 
+    let css_bytes = state.stylesheet.len() + inline_css.len();
+    let final_url = state
+        .current_url
+        .as_ref()
+        .map(|u| without_query(&u.to_string()).to_string())
+        .unwrap_or_else(|| "-".into());
+    // Step 4 P (N5): last — it rewrites the sheets and marks the DOM.
+    let page_url = state.current_url.as_ref().map(|u| u.to_string());
+    let external_css = state.stylesheet.clone();
+    drop(document);
+    let defined = defined_probe::run(
+        &mut browser,
+        &whole,
+        &external_css,
+        &inline_css,
+        page_url.as_deref(),
+        media_ctx,
+    );
+    write(&out, "defined.txt", &defined.text);
+
     let columns = Columns {
+        defined: &defined,
         url: &url,
         result,
         load_ms,
@@ -411,12 +435,8 @@ fn main() {
         expected: expected.len(),
         found,
         missing: &missing,
-        css_bytes: state.stylesheet.len() + inline_css.len(),
-        final_url: state
-            .current_url
-            .as_ref()
-            .map(|u| without_query(&u.to_string()).to_string())
-            .unwrap_or_else(|| "-".into()),
+        css_bytes,
+        final_url,
         reach: &reachability,
         slivers_lines: anomalies.slivers_lines,
         js: &js_verdict,
@@ -432,6 +452,7 @@ fn main() {
 }
 
 struct Columns<'a> {
+    defined: &'a defined_probe::DefinedProbe,
     anomalies: &'a Anomalies,
     display_contents: usize,
     style_layout_ms: f64,
@@ -656,6 +677,23 @@ fn push_columns(row: &mut Row, columns: Option<&Columns>) {
     });
     col("display_contents", &|c| c.display_contents.to_string());
     col("style_layout_ms", &|c| format!("{:.1}", c.style_layout_ms));
+    // --- compat round 4 step 4 P (4단계 — N5, `defined.txt`) ---
+    col("def_rules", &|c| c.defined.rules.to_string());
+    col("def_hide_rules", &|c| c.defined.hide_rules.to_string());
+    col("def_hide_live", &|c| c.defined.hide_live.to_string());
+    col("undef_ce", &|c| c.defined.undef_ce.to_string());
+    col("undef_ce_tags", &|c| c.defined.undef_tags.to_string());
+    col("def_matched", &|c| c.defined.matched.to_string());
+    col("def_matched_ce", &|c| c.defined.matched_ce.to_string());
+    col("def_matched_rendered", &|c| {
+        c.defined.matched_rendered.to_string()
+    });
+    col("def_na_plus", &|c| c.defined.na_plus.to_string());
+    col("def_na_minus", &|c| c.defined.na_minus.to_string());
+    col("def_ga_lost", &|c| c.defined.ga_lost.to_string());
+    col("def_ga_lost_d3", &|c| c.defined.ga_lost_d3.to_string());
+    col("def_ga_gained", &|c| c.defined.ga_gained.to_string());
+    col("module_scripts", &|c| c.defined.modules.clone());
 }
 
 /// Step 3 P: styled elements with `display: contents`, not counting

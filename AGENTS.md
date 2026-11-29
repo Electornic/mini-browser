@@ -180,6 +180,7 @@ Rust 1.94.1 핀 (`rust-toolchain.toml`).
 
 ### 커스텀 요소 반응 (호환성 4차 2c)
 - `js/custom_elements.rs` 는 **맨 마지막에** 등록되어 다른 모듈이 깐 트리·속성 메서드를 감싼다(반응 = 그 메서드가 돌아갈 때). DOM 을 바꾸는 새 JS 메서드·세터를 만들면 그 파일의 감싸기 목록에도 넣을 것(안 넣으면 그 길로 넣은 커스텀 요소가 업그레이드·`connectedCallback` 을 못 받는다). 전역 `HTMLElement` 는 생성 가능한 함수로 바뀌어 있다(프로토타입은 그대로).
+- `:defined` 는 아직 모르는 의사 클래스(규칙 통째로 버림) — 4단계 N5 결정 대기. P(`r4-sel-p`): 코퍼스에 `:not(:defined)` 숨김 규칙 0, 정의 안 된 커스텀 요소 42(github·mdn·google). probe 의 what-if(`examples/compat_support/defined_probe.rs`)는 시트를 고쳐 쓰고 DOM 에 표시를 달므로 **probe 맨 끝에서만** 돈다 — 그 뒤에 다른 열을 재지 말 것.
 
 ### 떼어 낸 노드는 살아 있다 (호환성 4차 2a-keep)
 - `removeChild`·`remove()`·`replaceChild`·`replaceWith`·`textContent =` 는 노드를 **떼어 놓기만** 한다(부모 없음, 슬롯은 살아 있음 — 스크립트가 다시 넣을 수 있다. jQuery `buildFragment` 가 그렇게 씀). tombstone 은 `innerHTML =` 의 옛 자식뿐. 떼어 낸 서브트리는 문서가 바뀔 때까지 아레나에 남는다(GC 없음). 스타일·레이아웃·에이전트 색인은 `roots()` 에서만 걸으니 떼어 낸 노드는 그려지지도 관찰되지도 않는다 — 노드를 찾는 새 걸음을 만들면 아레나를 훑지 말고 루트에서 걸을 것. 다시 붙이는 길은 늘 `check_insert`(R3)를 지난다.

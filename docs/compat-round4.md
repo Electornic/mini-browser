@@ -1292,6 +1292,53 @@ M (5일): 3a 2일(리뷰 반영 — 레거시 경로·링크·호버·rect), 3b 
 - **`:target`·`:placeholder-shown` 은 상태 의사 클래스**라 3차 4b 처럼 리비전·뷰 캐시 키를 지킨다(AGENTS.md 해당 절에 한 줄).
 - **4단계 P**(라벨 `r4-sel-p`): `:not(:defined)` 와 숨김(`visibility:hidden`/`display:none`/`opacity:0`)을 함께 쓰는 규칙 수, 그리고 그 규칙에 맞을 커스텀 요소 수를 사이트별로 센다. 이 측정 뒤 N5 를 사용자가 고르고, 그 전에는 `:defined` 를 구현하지 않는다.
 
+### 4단계 구현 메모 (2026-11-29)
+
+**P — probe 변경·N5 측정(라벨 `r4-sel-p`, 커밋 대기)**. 엔진은 HEAD `f55d81a`(3단계 끝 그대로 — 엔진 코드 변경 없음), 캐시는 동결 캐시(보충 ② 뒤). 오프라인·release.
+
+- **probe 변경**(`compat_probe.rs` + 새 `compat_support/defined_probe.rs`). 다른 파일·열을 다 쓴 **뒤 맨 마지막에** 돈다(시트를 고쳐 쓰고 DOM 에 표시를 달기 때문 — 옛 열·`elements.txt`·`unreachable.txt` 는 그 전에 확정). 새 파일 `defined.txt`, 열은 **맨 뒤에**(3단계 P 열 뒤) 열넷:
+  - 방법 — **what-if 고쳐 쓰기**: 엔진은 `:defined` 를 모르는 의사 클래스로 보고 규칙을 통째로 버린다(AGENTS.md "CSS 파서는 조용히 버린다"). probe 가 페이지 CSS(외부 시트 + DOM 의 `<style>` 글)를 `:not(:defined)` → `[data-mb-p-undef]`, 그 밖의 `:defined` → `:not([data-mb-p-undef])` 로 바꿔 쓰면(명시도 같음 — 의사 클래스·속성 모두 (0,1,0)) 그 규칙들이 살아난다. 그 위에서 두 번 관찰한다:
+    - **나**(항상 참): 어떤 요소에도 표시가 없다.
+    - **가**(명세): 불러오기 끝에 연결돼 있고 정의되지 않은(`customElements.get(이름)` 이 없음) 커스텀 요소에 표시를 단다. 커스텀 요소 = 이름에 `-`, 소문자로 시작, 대문자 없음, SVG/MathML 예약 이름 8개 아님. 업그레이드에 실패한("failed") 요소는 정의 상태가 이름 단위라 가려내지 않는다(참고).
+  - `def_rules` — 원문 규칙 중 셀렉터에 `:defined` 가 있는 규칙(probe 의 중괄호 스캐너, `@media`·`@supports`·`@layer` 안 포함, 중첩 블록을 품은 규칙 = CSS 중첩 D7 은 빼고 `defined.txt` 에 수만).
+  - `def_hide_rules` — 그중 셀렉터에 `:not(:defined)` 가 있고 블록에 숨김 선언(`visibility:hidden` · `display:none` · `opacity:0`/`0%`)이 있는 규칙. `def_hide_live` — 그중 `:defined` 만 고치면 파싱되는 규칙(다른 막는 것이 없음).
+  - `undef_ce` · `undef_ce_tags` — 정의 안 된 연결된 커스텀 요소 수·태그 수.
+  - `def_matched` · `def_matched_ce` — 가 에서 살아난 숨김 규칙에 맞는 요소(`querySelectorAll`, 트리 전체) · 그중 정의 안 된 커스텀 요소 자신. `def_matched_rendered` — 맞는 요소 중 나 의 스타일 트리에 있고 `visibility` 로 숨지 않은 것(= 가 가 새로 숨길 것).
+  - `def_na_plus` · `def_na_minus` — 관찰 요소(전체 페이지) **현재 → 나**: `:defined` 양성 규칙이 살아난 몫.
+  - `def_ga_lost` · `def_ga_gained` — 관찰 요소 **나 → 가**(같은 문서라 노드 id 로 비교). `def_ga_lost_d3` — 잃은 것 중 가장 가까운(자기 포함) 정의 안 된 커스텀 요소의 태그 분류가 `module` 또는 `unseen-modpage` 인 것.
+  - `module_scripts` — 페이지의 `<script type=module>` 중 캐시에 본문이 있는 수/전체(인라인 모듈은 있음으로 셈).
+- **태그 분류**(정의 안 된 태그마다 — 스크립트 원문에서 이름이 따옴표 리터럴 `"x-a"`·`'x-a'`·`` `x-a` `` 로 나오는지): `module`(모듈 스크립트에만) · `classic`(클래식 스크립트에만 — 우리 JS 갭) · `both` · `unseen-modpage`(어디에도 없음, 페이지에 모듈 스크립트 있음 — 캐시에 없는 모듈 청크 또는 클래스 이름에서 태그를 만드는 방식(Catalyst `@controller`)으로 추정) · `unseen`(어디에도 없음, 모듈도 없음). 모듈 원문은 진입 파일만 본다(그 파일이 `import` 하는 청크는 캐시에 없을 수 있음).
+
+**동결 표 — N5 판정 틀(결과를 보기 전에 동결, 2026-11-29)**. 표는 사이트별로 위 열을 그대로 옮긴다(규칙 표: `def_rules` · `def_hide_rules` · `def_hide_live`; 요소 표: `undef_ce`/`undef_ce_tags` · `def_matched`/`def_matched_ce`/`def_matched_rendered` · `def_ga_lost`(분류별: `module`+`unseen-modpage` = D3 · `classic`+`both` = JS 갭 · `unseen` = Chrome 에서도 정의 안 됨으로 봄) · `def_ga_gained` · `def_na_plus`/`def_na_minus` · `module_scripts`). 권고 규칙:
+- R1. `def_ga_lost` 합 0 → **가**(명세 그대로, 관찰 비용 없음).
+- R2. 잃은 것 중 D3 또는 JS 갭 몫이 1 이상 → **나**(Chrome 은 정의해서 보여 주는 요소를 우리만 숨김 — 관찰 계약이 Chrome 과 어긋남). 숫자는 `unseen` 몫과 함께 적는다.
+- R3. 잃은 것이 모두 `unseen` → **가**(Chrome 에서도 숨는 것이 맞음), 단 잃은 요소를 눈으로 본다.
+- 나 의 비용(`def_na_plus`/`def_na_minus`)은 가 에도 똑같이 들어 있다(일반 요소는 둘 다 참) — 판정에 쓰지 않고 4d "후" 의 예상 diff 로 적는다.
+
+**P 결과(`r4-sel-p`, 2026-11-29)**:
+- **견고성·옛 열**: `r4-layout-s6` 대비 시간 열(`*_ms`) 빼고 **모든 열이 같다**. `compat-corpus.sh diff r4-layout-s6 r4-sel-p` 는 비어 있다(요소 diff 없음, 새로 닿지 않음 0). ok·ok\* 도 그대로다.
+- **규칙 표**(`def_*` 가 0 이 아닌 곳만 — 나머지 18곳은 전부 0):
+
+  | 사이트 | `def_rules` | `def_hide_rules` | `def_hide_live` | 규칙 원문 |
+  |---|---:|---:|---:|---|
+  | github | 2 | **0** | 0 | `themed-picture:defined{visibility:hidden}`(**양성** 숨김 — 정의되면 숨음) · `query-builder:not(:defined) .QueryBuilder-Input{color:…}`(숨김 아님) |
+
+  교차 확인: `css.txt` 의 `:defined` 몫 버린 규칙도 github 2 뿐이다. 동결 캐시의 **모든 본문**(CSS·JS 1,089개)을 `:defined` 로 찾아도 CSS 는 github `global-*.css` 하나뿐이다. 나머지는 JS 둘이다: github `core-*.js` 의 `matches(":defined")`·`":not(:defined)"` 셀렉터 조립(**모듈 — 돌지 않음**), bbc `require.js` 의 변수 이름 `defined`.
+- **요소 표**:
+
+  | 사이트 | `undef_ce` / 태그 | 분류(태그 수) | `module_scripts` | `def_matched` / `_ce` / `_rendered` | `def_ga_lost`(D3 · JS 갭 · unseen) / `def_ga_gained` | `def_na_plus` / `def_na_minus` |
+  |---|---|---|---|---|---|---|
+  | github | 10 / 6 | module 4(`cookie-consent-link`·`ghcc-consent`·`react-app`·`turbo-frame`) · unseen-modpage 2(`react-partial`·`tool-tip`) | 6/6 | 0 / 0 / 0 | **0**(0 · 0 · 0) / 0 | 0 / 0 |
+  | mdn | 22 / 14 | module 1 · unseen-modpage 13(모두 `mdn-*`) | 5/5 | 0 / 0 / 0 | **0** / 0 | 0 / 0 |
+  | google | 10 / 3 | unseen 3(`g-menu` 등) | 0/0 | 0 / 0 / 0 | **0** / 0 | 0 / 0 |
+  | 그 밖 17곳 | 0 | — | naver 2/2 · bbc 1/1 · apple 5/5 · 나머지 0/0 | 0 | 0 | 0 |
+
+  정의 안 된 커스텀 요소는 42개(3곳)다. 그 요소들을 `:not(:defined)` 로 숨기는 규칙이 코퍼스에 없어서, 가 로 바꿔도 아무것도 숨지 않는다.
+- **N5 판정(동결 규칙 R1)**: `def_ga_lost` 합 **0** → **가 권고**. 코퍼스 20곳에서 가·나의 관찰 차이는 0 이다. 둘이 갈리는 곳은 github `themed-picture:defined{visibility:hidden}` 하나다. 가 에서는 `themed-picture` 가 영원히 정의되지 않으니(모듈, D3) 숨지 않는다. Chrome 은 정의해서 숨긴다. 나 에서는 Chrome 처럼 숨는다. 그런데 이 페이지에 `themed-picture` 요소가 없어서 요소 수로는 0 이다.
+  - 가 의 남는 위험(코퍼스 밖): Lit·Shoelace 류 사이트의 `:not(:defined){visibility:hidden}` 이 모듈 문서에서 **영원히** 숨긴다. 코퍼스에는 그런 규칙이 0 이라 잴 수 없었다. 모듈(D3)이 생기면 저절로 맞아진다.
+  - 나 의 남는 위험: 위 양성 숨김 규칙처럼 "정의되면 바꾸는" 규칙이 정의 전 모습 대신 정의 뒤 모습으로 바로 적용된다.
+- **4단계 시간 기준**(완료 기준 ×1.1): `style_ms` github **184.4** → ≤202.8, apple **16.3** → ≤17.9(`r4-layout-s6` 은 192.0·16.8 — 실행 사이 흔들림 ±4%). `style_layout_ms` 는 참고로 github 269.7 · apple 42.3.
+
 ### 테스트 (4단계)
 
 `lang_matches_by_subtag_boundary_through_ancestors`, `empty_lang_breaks_inheritance`, `xml_lang_beats_lang`, `lang_falls_back_to_content_language_meta`, `target_follows_fragment_navigation_but_not_push_state`, `closed_popover_is_hidden_by_the_ua_rule`, `closed_dialog_is_hidden_by_the_ua_rule`, `placeholder_shown_tracks_the_current_value`, `read_write_excludes_checkboxes`, `dir_auto_uses_the_first_strong_character`, `defined_is_false_until_custom_element_is_defined`(N5 에 따라).
@@ -1415,7 +1462,7 @@ M (3~4일).
 | 2 작은 JS | ✅ **완료(2026-11-29) — ① 목표 미달 8/20(범위 결정 4 + 진단 4, 사용자 결정 "진단 후 닫기")** · 2a ✅ · 2a-cap ✅ · 2b ✅(새로 닿지 않음 2 — 받아들임) · 2b 3겹 ✅ · 2c ✅ · 보충 ② ✅ · ④·③·견고성·새로 닿지 않음 ✅ | 2a `c76b2be` · 2a-cap `e60606f` · 2b `4fafa26` · 보안 `af1a065` · 2b 3겹 `8be909b` · 2c `2d54953` · 보충 ②·2단계 닫기 문서 커밋 대기 | 1243 → 1265(2a +22) → 1268(2a-cap +3) → 1286(2b +18) → 1288(2b 보안 수정 +2 — 따로 커밋) → 1290(2b 3겹 +2) → 1296(2c +6) | `r4-js-1`: ok 12 + ok\* 9 · nav-fail 0 · panic 0 · timeout 0 · `[mb-budget]` 0 → `r4-js-4`: ok 13 + ok\* 8(daum 미스 0) · 그 밖 그대로 | `r4-js-1`…`r4-js-4`·`r4-js-sup`: 8/20(그대로) — **목표 미달**, 진단표는 2단계 완료 기준 | `r4-js-1` **0.1012 (413/4,079)** · 0/76/94/243 — +5 는 korea-kr 새 요소, 새로 닿지 않음 0 → `r4-js-2` **0.1164 (416/3,575)** · 0/76/95/245 — enwiki 접힌 navbox −506, **새로 닿지 않음 2**(enwiki 목차) → `r4-js-4` **0.1164 (417/3,583)** · 0/76/95/246, 새로 닿지 않음 0 | `r4-js-1`: 52 / **224/272 (82.4%)** ← 179/272 / **6 · 9** ← 10 · 14 → `r4-js-2`: 40 / **235/272 (86.4%)** / **2 · 4** → `r4-js-3`: 41 / **236/272 (86.8%)** / **1 · 2** → `r4-js-4`: 36 / **244/272 (89.7%)** / **1 · 1** | | 겹마다 `r4-js-1`… → 보충 ② → `r4-js-sup`(후) / `r4-base-sup`(③④·보조의 기준). 2a: [2단계 메모](#2단계-구현-메모-2026-11-29). 표 밖 4/6(`attributes`·`getComputedStyle`·`AbortController`·`crypto`). 2a-cap 확인 라벨 `r4-js-1cap` = `r4-js-1`(빈 diff) |
 | 2a-keep 떼어 낸 노드 살림(**끼워 넣기 1/2**) | ✅(커밋 대기, 2a 와 함께) | | | | | | | | jQuery `buildFragment` 가 비운 상자의 노드를 다시 넣음 — tombstone 대신 떼어 놓기(`innerHTML =` 만 tombstone). 대가: 떼어 낸 서브트리는 문서가 바뀔 때까지 아레나에 남음(사용자 결정 2026-11-29) |
 | 3 레이아웃 | ✅ **완료(2026-11-29)** — 끼워 넣기 2/2(S7·S6) · 3d·3e → 5차 · P ✅ `ace4989` · **3a(mdn 111 받아들임) + 3c-1(S2, + flex 세로 stretch) ✅ `eb35e2a`** — 남은 5개는 S6 이 맡음 · 3b ✅ `7b9f576` · 3c-2(S3) ✅ `0d43f26` — 넓은 사이트 8 → **3**(기준 ≤3 맞춤) · S7 ✅ `6296a7f` · **S6 — 아홉 다시 닿음 · `offscreen_x` 37 → 1, 새로 닿지 않음 11 받아들임(사용자 2026-11-29)** · 3d·3e → 5차 · 끼워 넣기 2/2(S7·S6) | P `ace4989` · 3a + 3c-1 `eb35e2a` · 3b `7b9f576` · 3c-2 `0d43f26` · S7 `6296a7f` · S6 + 3단계 닫기 커밋 대기 | 1298(P 는 probe 만) → 1308(3a +10) → 1311(3c-1 +3) → 1312(3b +1) → 1313(3c-2 +1) → 1314(S7 +1) → 1315(S6 +1) | `r4-layout-p`: ok 17 + ok\* 4(crates.io 포함 — hani `ok*` → `ok`) · nav-fail 0 · panic 0 · timeout 0 · `[mb-budget]` 0 → `r4-layout-s6`: 같음(ok 17 + ok\* 4 · panic·timeout·nav-fail 0 · `[mb-budget]` 0) | 8/20(3단계 내내 그대로 — 3단계 몫 아님) | `r4-layout-p` **0.1164 (417/3,583)** · 0/76/95/246 → 3a `r4-layout-3a` **0.1281 (459/3,583)** · 0/189/93/177(새로 닿지 않음 123: mdn 111 사이드바 스크롤 상자 · apple 11 + google 1 = S2 가 드러남) → 3c-1 `r4-layout-3c1b` 0.1248 (437/3,501) → 3b 0.1088 (381) → 3c-2 0.0997 (349) → S7 0.0960 (336/3,500) → **S6 `r4-layout-s6` 0.0740 (259/3,499) · 0/183/1/75** — `offscreen_x` ours **95 → 1** | | | "전" = `r4-layout-p`(`r4-js-sup` 과 옛 열 같음 — hani 광고 미스 1 → 0 만). 넓은 상자 8곳 · 3c 원인표 모양 다섯(S1 3b · S2·S3 엔진 3c · S4 browser-too · S5 D7) · 목차 토글 = 블록 흐름 absolute 채움 폭(S7, 3a–3e 밖) · 3d·3e 코퍼스 대상 없음 — [3단계 메모](#3단계-구현-메모-2026-11-29) |
-| 4 셀렉터 | 설계 | | | | | | | | |
+| 4 셀렉터 | 진행 중 — **P ✅(N5 판정 대기 — 측정: 숨김 규칙 0 · 가 에서 잃는 요소 0 → 권고 가)** | P 커밋 대기 | 1315(P 는 probe 만) | `r4-sel-p`: `r4-layout-s6` 과 시간 열 빼고 같음 | 8/20(그대로) | 0.0740 (259/3,499) 그대로 | | | "전" = `r4-sel-p`. github·apple `style_ms` 184.4·16.3(×1.1 기준) |
 | 5 CSS 값 | 설계 | | | | | | | | |
 
 끼워 넣는 부분이 생기면 행을 더하되 먼저 이 문서에 이름·이유를 적는다(공통 규칙). 미리보기 PNG 는 `compat-cache/previews/<단계>/<사이트>.png`(git-ignored).
