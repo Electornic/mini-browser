@@ -622,87 +622,103 @@ fn chevron_commands(
 }
 
 fn refresh_button_commands(rect: layout::Rect, hovered: bool) -> Vec<render::DisplayCommand> {
-    // Refresh glyph: ~330° arc opening at the top, plus a filled triangular
-    // arrow head at the start of the arc pointing radially outward. The arc is
-    // stamped by ~80 small squares (density scales with radius so the ring
-    // never reads as dotted) — without a dedicated arc primitive in the
-    // renderer this is the cleanest way to fake a curve.
-    use std::f32::consts::{FRAC_PI_2, FRAC_PI_6, TAU};
-
+    // The board's 16 px icon (artifact "Agent Browser design", board
+    // "Browser chrome"), centred in the 36 px button and drawn from the
+    // board's own SVG through the engine's SVG rasterizer — the renderer
+    // has no stroke primitive, and stamping the curve from squares never
+    // matched the board (compat round 5, 1f).
     let mut commands = Vec::new();
     if hovered {
         commands.push(hover_wash(rect));
     }
-
-    let icon_color = palette::ink();
-    let cx = rect.x + rect.width / 2.0;
-    let cy = rect.y + rect.height / 2.0;
-    let radius = (rect.width.min(rect.height) / 2.0 - 12.0).max(4.0);
-
-    // Arc starts ~30° past 12 o'clock (top-right), sweeps clockwise around back
-    // to ~30° before 12 o'clock — leaves a clean 60° gap at the top for the
-    // arrow head to sit in.
-    let arc_start = -FRAC_PI_2 + FRAC_PI_6;
-    let arc_total = TAU - 2.0 * FRAC_PI_6;
-
-    // Density chosen so adjacent stamps overlap by ~half their width — gives a
-    // visually continuous stroke instead of dotted-line.
-    let stops = (radius * 8.0).ceil() as i32;
-    for i in 0..=stops {
-        let t = i as f32 / stops as f32;
-        let theta = arc_start + t * arc_total;
-        let x = cx + theta.cos() * radius;
-        let y = cy + theta.sin() * radius;
-        commands.push(render::DisplayCommand::SolidRect(
-            icon_color,
-            layout::Rect {
-                x: x - 1.0,
-                y: y - 1.0,
-                width: 2.0,
-                height: 2.0,
-            },
-        ));
+    // The SVG raster is opaque (transparency lands on white), so the icon
+    // carries the ground it sits on: the hover wash, or the toolbar.
+    let ground = if hovered {
+        palette::panel()
+    } else {
+        palette::page()
+    };
+    if let Some(pixels) = refresh_icon_pixels(palette::ink(), ground) {
+        commands.push(render::DisplayCommand::Image(render::ImageCommand {
+            x: rect.x + (rect.width - REFRESH_ICON_SIZE) / 2.0,
+            y: rect.y + (rect.height - REFRESH_ICON_SIZE) / 2.0,
+            width: REFRESH_ICON_SIZE,
+            height: REFRESH_ICON_SIZE,
+            source_width: REFRESH_ICON_RASTER,
+            source_height: REFRESH_ICON_RASTER,
+            pixels,
+            source_x: 0.0,
+            source_y: 0.0,
+            tile: None,
+        }));
     }
-
-    // Triangular arrow head at the arc's start. Base sits on the ring; tip
-    // extends `arrow_len` pixels radially outward. Filled by stepping along
-    // the radial axis and stamping a 1px-tall band whose width tapers with
-    // distance — a poor man's flat-shaded triangle.
-    let nx = arc_start.cos();
-    let ny = arc_start.sin();
-    let tx = -ny;
-    let ty = nx;
-    let base_cx = cx + radius * nx;
-    let base_cy = cy + radius * ny;
-    let arrow_len = 5.0_f32;
-    let arrow_half = 3.0_f32;
-    let steps = arrow_len.ceil() as i32 + 1;
-    for i in 0..=steps {
-        let progress = i as f32 / steps as f32;
-        let half_width = arrow_half * (1.0 - progress);
-        let dist = arrow_len * progress;
-        let row_cx = base_cx + dist * nx;
-        let row_cy = base_cy + dist * ny;
-        let span = half_width.ceil() as i32;
-        for j in -span..=span {
-            if (j as f32).abs() > half_width + 0.5 {
-                continue;
-            }
-            let px = row_cx + (j as f32) * tx;
-            let py = row_cy + (j as f32) * ty;
-            commands.push(render::DisplayCommand::SolidRect(
-                icon_color,
-                layout::Rect {
-                    x: px - 0.5,
-                    y: py - 0.5,
-                    width: 1.0,
-                    height: 1.0,
-                },
-            ));
-        }
-    }
-
     commands
+}
+
+/// The refresh icon's box in CSS px (the board's 16 px icon).
+const REFRESH_ICON_SIZE: f32 = 16.0;
+/// The icon is rasterized at 2× so a Retina surface draws it 1:1; at 1×
+/// the nearest-pixel scaler halves it (slightly rougher — accepted, 1f).
+const REFRESH_ICON_RASTER: usize = 32;
+
+fn hex(color: css::Color) -> String {
+    format!("#{:02x}{:02x}{:02x}", color.r, color.g, color.b)
+}
+
+/// The board's refresh SVG in `ink` on a `ground` square, decoded once per
+/// colour pair on this thread. The key holds the colours, so a theme switch
+/// or hover picks another entry rather than a stale one (tokens are
+/// functions — AGENTS.md).
+fn refresh_icon_pixels(ink: css::Color, ground: css::Color) -> Option<std::rc::Rc<Vec<u32>>> {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    type Key = ((u8, u8, u8), (u8, u8, u8));
+    thread_local! {
+        static CACHE: RefCell<Vec<(Key, Rc<Vec<u32>>)>> = const { RefCell::new(Vec::new()) };
+    }
+    let key: Key = ((ink.r, ink.g, ink.b), (ground.r, ground.g, ground.b));
+    if let Some(hit) = CACHE.with(|cache| {
+        cache
+            .borrow()
+            .iter()
+            .find(|(k, _)| *k == key)
+            .map(|(_, pixels)| Rc::clone(pixels))
+    }) {
+        return Some(hit);
+    }
+    let svg = format!(
+        concat!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="{side}" height="{side}" viewBox="0 0 16 16">"#,
+            r#"<rect width="16" height="16" fill="{ground}"/>"#,
+            r#"<path d="M13 8a5 5 0 1 1-1.5-3.6M13 2.5v3h-3" fill="none" stroke="{ink}" "#,
+            r#"stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>"#,
+        ),
+        side = REFRESH_ICON_RASTER,
+        ground = hex(ground),
+        ink = hex(ink),
+    );
+    let url = crate::url::Url {
+        scheme: "http".into(),
+        host: "chrome.invalid".into(),
+        port: 80,
+        path: "/refresh.svg".into(),
+    };
+    let image = crate::resource::decode_image(url, svg.as_bytes()).ok()?;
+    debug_assert_eq!(
+        (image.width, image.height),
+        (REFRESH_ICON_RASTER, REFRESH_ICON_RASTER)
+    );
+    let pixels = Rc::new(image.pixels);
+    CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        // Light/dark × rest/hover is four; a bound keeps an odd caller
+        // from growing it without end.
+        if cache.len() >= 8 {
+            cache.remove(0);
+        }
+        cache.push((key, Rc::clone(&pixels)));
+    });
+    Some(pixels)
 }
 
 fn menu_button_commands(
@@ -905,5 +921,124 @@ mod tests {
         assert_eq!(split_scheme("about:blank"), None);
         assert_eq!(split_scheme("://x"), None);
         assert_eq!(split_scheme("a b://x"), None);
+    }
+
+    /// The refresh button painted on a toolbar-coloured canvas at `scale`,
+    /// and a sampler for a point in the 16 px icon's own coordinates.
+    fn refresh_button_pixels(hovered: bool, scale: f32) -> impl Fn(f32, f32) -> css::Color {
+        let button = refresh_button_rect();
+        let canvas = layout::Rect {
+            x: 0.0,
+            y: 0.0,
+            width: button.x + button.width + 8.0,
+            height: CHROME_HEIGHT,
+        };
+        let mut commands = vec![render::DisplayCommand::SolidRect(palette::page(), canvas)];
+        commands.extend(refresh_button_commands(button, hovered));
+        let commands = render::scale_display_list(&commands, scale);
+        let width = (canvas.width * scale) as usize;
+        let height = (canvas.height * scale) as usize;
+        let pixels = render::rasterize(&commands, width, height);
+        // The icon box is 16×16, centred in the 36×36 button.
+        let origin_x = button.x + (button.width - 16.0) / 2.0;
+        let origin_y = button.y + (button.height - 16.0) / 2.0;
+        move |x, y| {
+            let px = ((origin_x + x) * scale).floor() as usize;
+            let py = ((origin_y + y) * scale).floor() as usize;
+            let p = pixels[py * width + px];
+            css::Color {
+                r: (p >> 16) as u8,
+                g: (p >> 8) as u8,
+                b: p as u8,
+                a: 255,
+            }
+        }
+    }
+
+    fn distance(a: css::Color, b: css::Color) -> u32 {
+        a.r.abs_diff(b.r) as u32 + a.g.abs_diff(b.g) as u32 + a.b.abs_diff(b.b) as u32
+    }
+
+    /// `pixel` reads as the icon's ink rather than the ground behind it.
+    fn inked(pixel: css::Color, ground: css::Color) -> bool {
+        distance(pixel, palette::ink()) < distance(pixel, ground)
+    }
+
+    /// A point on the stroke's centre line reads as ink: one of the pixels
+    /// touching it does. The board's points sit on pixel edges at 1×, where
+    /// the nearest-pixel halving of the 2× raster keeps either side.
+    fn inked_at(at: &impl Fn(f32, f32) -> css::Color, x: f32, y: f32, ground: css::Color) -> bool {
+        const E: f32 = 0.01;
+        [(-E, -E), (-E, E), (E, -E), (E, E)]
+            .iter()
+            .any(|(dx, dy)| inked(at(x + dx, y + dy), ground))
+    }
+
+    #[test]
+    fn refresh_icon_matches_board_path() {
+        // Board "Browser chrome": `M13 8a5 5 0 1 1-1.5-3.6M13 2.5v3h-3`,
+        // stroke 1.6 — an open ring of radius 5 around (8, 8) and an L-shaped
+        // arrow head at the top right.
+        for scale in [1.0, 2.0] {
+            let at = refresh_button_pixels(false, scale);
+            let ground = palette::page();
+            for (x, y, what) in [
+                (3.0, 8.0, "left arc"),
+                (8.0, 13.0, "bottom arc"),
+                (13.0, 4.0, "arrow head, vertical"),
+                (10.5, 5.5, "arrow head, horizontal"),
+            ] {
+                assert!(
+                    inked_at(&at, x, y, ground),
+                    "{what} ({x}, {y}) at {scale}x is {:?}",
+                    at(x, y)
+                );
+            }
+            assert_eq!(at(8.0, 8.0), ground, "ring centre at {scale}x");
+            // Nothing outside the 16 px box: the button's corner is ground.
+            assert_eq!(at(-8.0, -8.0), ground, "button corner at {scale}x");
+        }
+    }
+
+    #[test]
+    fn refresh_icon_follows_theme() {
+        palette::with_theme(palette::Theme::Dark, || {
+            for scale in [1.0, 2.0] {
+                let at = refresh_button_pixels(false, scale);
+                let ground = palette::DARK.page;
+                assert!(inked_at(&at, 3.0, 8.0, ground), "light ink on the left arc");
+                // No white square: the icon's own ground is the dark toolbar.
+                for (x, y) in [(8.0, 8.0), (0.5, 0.5), (15.5, 15.5), (0.5, 15.5)] {
+                    assert_eq!(at(x, y), ground, "({x}, {y}) at {scale}x");
+                }
+            }
+        });
+        // And back in Light the cached dark icon is not reused.
+        let at = refresh_button_pixels(false, 1.0);
+        assert_eq!(at(8.0, 8.0), palette::LIGHT.page);
+        assert!(inked_at(&at, 3.0, 8.0, palette::LIGHT.page));
+    }
+
+    #[test]
+    fn refresh_icon_background_matches_hover_wash() {
+        for theme in [palette::Theme::Light, palette::Theme::Dark] {
+            palette::with_theme(theme, || {
+                for scale in [1.0, 2.0] {
+                    let at = refresh_button_pixels(true, scale);
+                    let wash = palette::panel();
+                    // Inside the icon box and just outside it, the same wash.
+                    for (x, y) in [
+                        (8.0, 8.0),
+                        (0.5, 0.5),
+                        (15.5, 15.5),
+                        (-2.0, 8.0),
+                        (18.0, 8.0),
+                    ] {
+                        assert_eq!(at(x, y), wash, "{theme:?} ({x}, {y}) at {scale}x");
+                    }
+                    assert!(inked_at(&at, 3.0, 8.0, wash));
+                }
+            });
+        }
     }
 }
