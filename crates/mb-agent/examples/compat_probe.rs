@@ -170,6 +170,33 @@ fn main() {
             )
         })
     });
+    // Step 3 P: style + layout of the same frame, min of five (the
+    // `[mb-budget]` span minus paint) — the 3단계 ×1.2 timing criterion.
+    let viewport_height = browser.config().viewport_height as f32;
+    let style_layout_ms = document.roots().last().map_or(0.0, |&root| {
+        min_ms(5, || {
+            let styled = style::style_tree_with_state(
+                &document,
+                root,
+                &state.parsed_stylesheets,
+                style::InteractionState::default(),
+                &css::media::MediaContext::new(media_ctx.0, media_ctx.1),
+            );
+            layout::layout_tree_with_viewport(&styled, media_ctx.0, Some(viewport_height))
+        })
+    });
+    // Step 3 P (3a): rendered elements whose computed `display` is
+    // `contents` (outside `display: none` subtrees).
+    let display_contents = document.roots().last().map_or(0, |&root| {
+        let styled = style::style_tree_with_state(
+            &document,
+            root,
+            &state.parsed_stylesheets,
+            style::InteractionState::default(),
+            &css::media::MediaContext::new(media_ctx.0, media_ctx.1),
+        );
+        count_display_contents(&styled)
+    });
     let mut css_report = css_drops(
         &state.stylesheet,
         &inline_css,
@@ -395,6 +422,9 @@ fn main() {
         js: &js_verdict,
         scripts,
         imports_cached: imports_cached(&css_report.counts.import_targets),
+        anomalies: &anomalies,
+        display_contents,
+        style_layout_ms,
     };
     let mut row = Row::default();
     push_columns(&mut row, Some(&columns));
@@ -402,6 +432,9 @@ fn main() {
 }
 
 struct Columns<'a> {
+    anomalies: &'a Anomalies,
+    display_contents: usize,
+    style_layout_ms: f64,
     url: &'a str,
     result: &'a str,
     load_ms: u128,
@@ -610,6 +643,35 @@ fn push_columns(row: &mut Row, columns: Option<&Columns>) {
     col("import_sheets", &|c| c.css.import_targets.len().to_string());
     col("import_cached", &|c| c.imports_cached.to_string());
     push_js_columns(row, columns.map(|c| c.js));
+    // --- compat round 4 step 3 P (docs/compat-round4.md 3단계) ---
+    let mut col = |name: &'static str, value: &dyn Fn(&Columns) -> String| {
+        row.push(name, &columns.map(value).unwrap_or_default());
+    };
+    col("wide_boxes", &|c| c.anomalies.wide_boxes.to_string());
+    col("wide_origins", &|c| c.anomalies.wide_origins.to_string());
+    col("widest_origin", &|c| c.anomalies.widest_origin.clone());
+    col("widest_ws", &|c| c.anomalies.widest_ws.clone());
+    col("cells_zero_width", &|c| {
+        c.anomalies.cells_zero_width.to_string()
+    });
+    col("display_contents", &|c| c.display_contents.to_string());
+    col("style_layout_ms", &|c| format!("{:.1}", c.style_layout_ms));
+}
+
+/// Step 3 P: styled elements with `display: contents`, not counting
+/// `display: none` subtrees (iterative — page trees can be deep).
+fn count_display_contents(root: &style::StyledNode) -> usize {
+    let mut count = 0;
+    let mut stack = vec![root];
+    while let Some(node) = stack.pop() {
+        match node.value("display") {
+            Some(Value::Keyword(k)) if k == "none" => continue,
+            Some(Value::Keyword(k)) if k == "contents" => count += 1,
+            _ => {}
+        }
+        stack.extend(node.children.iter());
+    }
+    count
 }
 
 /// The P4 columns, shared by a run's row and `--classify`.
@@ -2222,6 +2284,24 @@ struct Anomalies {
     /// The widest box: its element ancestry, declared `width`, and layout
     /// path (step 5: GitHub's widest box should reach viewport scale).
     widest_label: String,
+    // --- round 4 step 3 P (docs/compat-round4.md 3단계) ---
+    /// Boxes whose content box is wider than the viewport.
+    wide_boxes: usize,
+    /// … of which the outermost ones (parent no wider than the viewport):
+    /// where the width first breaks out. First 20 listed in layout.txt.
+    wide_origins: usize,
+    wide_origin_lines: Vec<String>,
+    /// The widest box's width-source table: one row per box from the root
+    /// down to it (width, x, declarations, `white-space`, layout path).
+    widest_rows: Vec<String>,
+    /// The widest box's `white-space`, and the outermost box on its path
+    /// that is wider than the viewport (the 3c shape key).
+    widest_ws: String,
+    widest_origin: String,
+    /// Table cells (`td`/`th` boxes) with text below them that came out
+    /// narrower than half a pixel (3d: enwiki navbox group cells).
+    cells_zero_width: usize,
+    cells_zero_lines: Vec<String>,
     /// `<style>`/`<script>`/`<template>` elements that got a layout box
     /// (their source text would paint as page text).
     unrendered: Vec<String>,
@@ -2343,6 +2423,29 @@ impl Anomalies {
         );
         let _ = writeln!(
             text,
+            "\n## widest box: width sources, root → box (content width, x, parent content width, white-space, width/min/max/flex-basis, layout kind)"
+        );
+        for line in &self.widest_rows {
+            let _ = writeln!(text, "{line}");
+        }
+        let _ = writeln!(
+            text,
+            "\n## boxes wider than the viewport whose parent is not ({} boxes wider, {} such origins; first 20)",
+            self.wide_boxes, self.wide_origins
+        );
+        for line in &self.wide_origin_lines {
+            let _ = writeln!(text, "{line}");
+        }
+        let _ = writeln!(
+            text,
+            "\n## table cells with text narrower than 0.5px ({}; first 40)",
+            self.cells_zero_width
+        );
+        for line in &self.cells_zero_lines {
+            let _ = writeln!(text, "{line}");
+        }
+        let _ = writeln!(
+            text,
             "\n## text slivers (first 60; clip = nearest ancestor that clips by style, sr: = sr-only-like; painted = what the clip table leaves)"
         );
         for line in self.slivers.iter().take(60) {
@@ -2393,6 +2496,7 @@ fn walk_layout(layout: &LayoutBox, document: &Document, clips: &ClipTable, out: 
         clips,
         out,
         path: Vec::new(),
+        boxes: Vec::new(),
     };
     walk.visit(layout, &ClipContext::default(), Affine::IDENTITY);
 }
@@ -2402,6 +2506,74 @@ struct Walk<'a> {
     clips: &'a ClipTable,
     out: &'a mut Anomalies,
     path: Vec<String>,
+    /// The layout ancestors of the box being visited (step 3 P: the
+    /// widest box's width-source table, wide origins).
+    boxes: Vec<&'a LayoutBox>,
+}
+
+/// The styled node of a box, if it has one.
+fn styled_of(layout: &LayoutBox) -> Option<&style::StyledNode> {
+    match &layout.box_type {
+        BoxType::BlockNode(n)
+        | BoxType::FlexNode(n)
+        | BoxType::GridNode(n)
+        | BoxType::TableNode(n) => Some(n),
+        BoxType::AnonymousBlock => None,
+    }
+}
+
+/// A declared length-ish value, compactly (`auto` when absent).
+fn declared(node: &style::StyledNode, name: &str) -> String {
+    match node.value(name) {
+        None => "auto".into(),
+        Some(Value::Length(v, unit)) => format!("{v}{}", format!("{unit:?}").to_lowercase()),
+        Some(Value::Keyword(k)) => k.clone(),
+        Some(Value::Number(n)) => format!("{n}"),
+        Some(Value::Calc(_)) => "calc".into(),
+        Some(_) => "?".into(),
+    }
+}
+
+fn keyword(node: &style::StyledNode, name: &str) -> String {
+    match node.value(name) {
+        Some(Value::Keyword(k)) => k.clone(),
+        Some(_) => "?".into(),
+        None => "-".into(),
+    }
+}
+
+/// One row of the step 3 P width-source table.
+fn width_row(
+    document: &Document,
+    depth: usize,
+    layout: &LayoutBox,
+    parent_width: Option<f32>,
+) -> String {
+    let rect = layout.dimensions.content;
+    let styled = styled_of(layout);
+    let label = styled.map_or_else(
+        || "(anonymous)".to_string(),
+        |n| ancestry(document, n.node_id, 0),
+    );
+    let decl = styled.map_or_else(String::new, |n| {
+        format!(
+            "w={} min={} max={} basis={} ws={}",
+            declared(n, "width"),
+            declared(n, "min-width"),
+            declared(n, "max-width"),
+            declared(n, "flex-basis"),
+            keyword(n, "white-space")
+        )
+    });
+    format!(
+        "{depth:3} {:7.0} x={:<6.0} parent={:<7} {}  {}  {}",
+        rect.width,
+        rect.x,
+        parent_width.map_or_else(|| "-".into(), |w| format!("{w:.0}")),
+        box_label(layout),
+        decl,
+        label
+    )
 }
 
 /// The clipping ancestors of a box by style alone — a classification for
@@ -2597,11 +2769,11 @@ fn box_label(layout: &LayoutBox) -> String {
     )
 }
 
-impl Walk<'_> {
+impl<'a> Walk<'a> {
     /// `matrix` = the paint walk's inherited transform: clips are in page
     /// space after axis-aligned transforms, so a text box is compared in
     /// the same space (a closed drawer moved off-screen by `translateX`).
-    fn visit(&mut self, layout: &LayoutBox, ctx: &ClipContext, matrix: Affine) {
+    fn visit(&mut self, layout: &'a LayoutBox, ctx: &ClipContext, matrix: Affine) {
         let matrix = matrix.compose(render::transform_for(layout));
         let out = &mut *self.out;
         out.boxes += 1;
@@ -2633,6 +2805,75 @@ impl Walk<'_> {
                     .collect::<Vec<_>>()
                     .join(" < ")
             );
+            // Step 3 P: the width-source table, root → this box.
+            let mut rows = Vec::with_capacity(self.boxes.len() + 1);
+            let mut parent_width = None;
+            for (depth, ancestor) in self.boxes.iter().copied().chain([layout]).enumerate() {
+                rows.push(width_row(self.document, depth, ancestor, parent_width));
+                parent_width = Some(ancestor.dimensions.content.width);
+            }
+            out.widest_rows = rows;
+            out.widest_ws = styled.map_or_else(|| "-".into(), |n| keyword(n, "white-space"));
+            out.widest_origin = self
+                .boxes
+                .iter()
+                .copied()
+                .chain([layout])
+                .find(|b| b.dimensions.content.width > out.page_width + 0.5)
+                .map(|b| {
+                    let name = styled_of(b).map_or_else(
+                        || "(anonymous)".to_string(),
+                        |n| ancestry(self.document, n.node_id, 0),
+                    );
+                    format!("{name} {}", box_label(b))
+                })
+                .unwrap_or_else(|| "-".into());
+        }
+        // Step 3 P: boxes wider than the viewport, and where that starts.
+        if rect.width > out.page_width + 0.5 {
+            out.wide_boxes += 1;
+            let parent = self.boxes.last().map(|p| p.dimensions.content.width);
+            if parent.is_none_or(|w| w <= out.page_width + 0.5) {
+                out.wide_origins += 1;
+                if out.wide_origin_lines.len() < 20 {
+                    let mut lines =
+                        vec![width_row(self.document, self.boxes.len(), layout, parent)];
+                    // Its first three children (what it holds), indented.
+                    for child in layout.children.iter().take(3) {
+                        lines.push(format!(
+                            "      child {}",
+                            width_row(self.document, self.boxes.len() + 1, child, Some(rect.width))
+                        ));
+                    }
+                    out.wide_origin_lines.push(format!(
+                        "{}\n    in {}",
+                        lines.join("\n"),
+                        styled.map_or_else(String::new, |n| ancestry(self.document, n.node_id, 4))
+                    ));
+                }
+            }
+        }
+        // Step 3 P (3d): table cells with text that got no width.
+        if let Some(node) = styled
+            && let NodeType::Element(element) = &node.node_type
+            && matches!(element.tag_name.as_str(), "td" | "th")
+        {
+            let d = &layout.dimensions;
+            let border_width =
+                d.content.width + d.padding.left + d.padding.right + d.border.left + d.border.right;
+            if border_width < 0.5 && has_text(layout) {
+                out.cells_zero_width += 1;
+                if out.cells_zero_lines.len() < 40 {
+                    out.cells_zero_lines.push(format!(
+                        "{:.1}x{:.0} at ({:.0},{:.0})  {}",
+                        border_width,
+                        d.content.height,
+                        d.content.x,
+                        d.content.y,
+                        ancestry(self.document, node.node_id, 3)
+                    ));
+                }
+            }
         }
         // Step 3b: whether any box of each element survives its clip (the
         // agent's click target — page coordinates ∩ clip table).
@@ -2715,9 +2956,11 @@ impl Walk<'_> {
             None => ctx.clone(),
         };
         self.path.push(box_label(layout));
+        self.boxes.push(layout);
         for child in &layout.children {
             self.visit(child, &inner, matrix);
         }
+        self.boxes.pop();
         self.path.pop();
     }
 
@@ -2822,6 +3065,22 @@ impl Walk<'_> {
             Some(_) => {}
         }
     }
+}
+
+/// Whether a box has a non-blank text box below it (one walk, stops at
+/// the first).
+fn has_text(layout: &LayoutBox) -> bool {
+    let mut stack = vec![layout];
+    while let Some(b) = stack.pop() {
+        if let Some(n) = styled_of(b)
+            && let NodeType::Text(text) = &n.node_type
+            && !text.trim().is_empty()
+        {
+            return true;
+        }
+        stack.extend(b.children.iter());
+    }
+    false
 }
 
 /// `div.cls#id < span.x < …` for the node and a few ancestors.

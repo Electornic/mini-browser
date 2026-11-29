@@ -1054,6 +1054,75 @@ L (7일 상당): 2a 2.5일(캡처 단계·`remove()`·요소 판 `getElementsBy*
 | 3e | shrink-to-fit 측정의 `%` 폭 | kakaocorp 문서 높이 2,102 → 4,244(3차 3d) | 낮음. 3차 3d 선택지 (a) |
 | 후보(2단계에서 옴) | enwiki 목차 토글이 목차 링크를 덮음 | `r4-js-2`: `client-js` 로 드러난 `Toggle … subsection` 버튼이 `4 Browser market`·`5 Security` 위에 놓여 `intercepted:other`(새로 닿지 않음 2 — 2단계에서 받아들임, 사용자 2026-11-29). Chrome 에서는 토글이 링크 왼쪽 여백에 따로 있다 | 링크 두 개가 거절되고 이동 URL 힌트만 남음. 3단계 P 에서 원인(위치·여백·`position`)을 진단해 3a–3e 중 하나에 붙이거나 따로 적는다 |
 
+### 3단계 구현 메모 (2026-11-29)
+
+**P — probe 변경·진단(라벨 `r4-layout-p`, 커밋 대기)**. 엔진은 HEAD `14994ba`(2단계 엔진 + 에러 열 바이트 수정), 캐시는 보충 ② 뒤. 오프라인·release, 21초.
+
+- **probe 변경**(`compat_probe.rs` — 엔진 코드 변경 없음). 열은 **맨 뒤에**(P4 js 열 뒤, 스크립트의 `supp_*` 앞) 일곱 개:
+  - `wide_boxes` — 내용 폭이 뷰포트(1280)+0.5 보다 넓은 상자 수. `wide_origins` — 그중 부모는 넓지 않은 것(넓어지기 시작한 곳).
+  - `widest_origin` — 가장 넓은 상자의 경로에서 처음으로 뷰포트보다 넓은 상자(`태그#id.클래스 종류[display/position/float]`). 3c 모양 열쇠. `widest_ws` — 가장 넓은 상자의 `white-space`.
+  - `cells_zero_width` — 글자를 품은 `td`/`th` 상자 중 테두리 상자 폭 < 0.5px(3d).
+  - `display_contents` — 스타일 트리에서 계산된 `display` 가 `contents` 인 요소(`display:none` 서브트리 제외 — 레이아웃과 무관하게 센다, 3a 뒤에도 같은 뜻).
+  - `style_layout_ms` — 같은 프레임의 스타일 + 레이아웃(`style_tree_with_state` + `layout_tree_with_viewport`) 5회 최소. 완료 기준의 ×1.2 시간 열(`[mb-budget]` 구간에서 페인트를 뺀 것).
+  - `layout.txt` 에 세 절: **가장 넓은 상자의 폭 출처 표**(루트 → 상자, 줄마다 내용 폭·x·부모 내용 폭·상자 종류·`width/min/max/flex-basis`·`white-space`), **넓어지기 시작한 상자**(처음 20개 + 자식 셋), **0폭 셀**(처음 40개).
+- **옛 열 확인**: `r4-js-sup` 대비 시간 열 빼고 모든 열 같음 — 단 hani 미스 1 → 0(`securepubads.g.doubleclick.net` 광고 `fetch`, `ok*` → `ok`, 같은 바이너리로 세 번 다시 돌려도 0. `r4-js-sup` 뒤 엔진 변경은 `14994ba` 에러 위치뿐 — 광고 SDK 가 에러 문구를 보는 경로로 추정, 레이아웃 무관). 요소·`unreachable.txt` 21곳 바이트까지 같음, `diff r4-js-sup r4-layout-p` 비어 있음. 콘솔은 daum 한 줄(`14994ba` 의 `near` — `this.ws.removeEventListener` → `e.getContext`, 의도)·yna 두 줄(페이지가 시계로 만든 `v=` 쿼리)만 다름.
+- **"전" 미리보기**: `compat-cache/previews/r4-layout-p/mdn.png` — 왼쪽 사이드바가 본문을 덮고 본문 열이 ~240px 로 눌림(3a 대상).
+
+**동결 표 1 — `r4-layout-p` 레이아웃 열**(20곳 + crates.io 참고; 막힘·건너뜀 4곳 제외. 이 표는 엔진 변경 전에 동결 — 판정 기준을 바꾸려면 이 표 아래에 새 열을 붙이고 옛 열을 남긴다):
+
+| 사이트 | `widest_box` | `wide_boxes` / `wide_origins` | `obs_u_offscreen_x_ours` | `display_contents` | `cells_zero_width` | `style_layout_ms` | 요소 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| naver | **1920** | 5 / 2 | 0 | 0 | 0 | 2.7 | 9 |
+| daum | 1280 | 0 / 0 | 0 | 0 | 0 | 0.3 | 0 |
+| yna | 1280 | 0 / 0 | 0 | 0 | 0 | **275.6** | 377 |
+| hani | 1280 | 0 / 0 | 8 | 0 | 0 | 40.6 | 222 |
+| kakaocorp | 1280 | 0 / 0 | 0 | 0 | 0 | 12.7 | 2 |
+| korea-kr | **1300** | 16 / 4 | 0 | 0 | 0 | 42.0 | 132 |
+| kowiki | **2528** | 11 / 6 | 14 | 0 | 0 | 75.2 | 997 |
+| velog | **1728** | 23 / 2 | 0 | 0 | 0 | 1.8 | 10 |
+| d2 | 1280 | 0 / 0 | 0 | 0 | 0 | 12.0 | 88 |
+| google | **3350** | 2 / 1 | 4 | 2 | 0 | 4.3 | 18 |
+| enwiki | **2338** | 17 / 9 | 20 | 0 | 0 | **144.2** | 498 |
+| mdn | 1280 | 0 / 0 | 0 | 16 | 0 | 34.9 | 375 |
+| docsrs | 1280 | 0 / 0 | 0 | 0 | 0 | 29.8 | 124 |
+| rustlang | 1280 | 0 / 0 | 0 | 0 | 0 | 9.0 | 37 |
+| github | 1280 | 0 / 0 | 24 | 1 | 0 | **257.2** | 133 |
+| hn | 1280 | 0 / 0 | 0 | 0 | 0 | 13.4 | 225 |
+| bbc | 1280 | 0 / 0 | 0 | 8 | 0 | 42.1 | 116 |
+| apple | **2947** | 1 / 1 | 0 | 3 | 0 | 37.6 | 146 |
+| microsoft | **5119** | 15 / 2 | 25 | 0 | 0 | 14.1 | 73 |
+| example | 1280 | 0 / 0 | 0 | 0 | 0 | 0.1 | 1 |
+| (crates.io, 합계 밖) | 1280 | 0 / 0 | 0 | 1 | 0 | 0.1 | 0 |
+| **합계(20곳)** | **넓은 상자 8곳** | | **95**(관찰 요소 3,583 의 0.0265) | 30 | **0** | | 3,583 |
+
+- **판정 규칙(동결)**: "가장 넓은 상자 > 뷰포트" 사이트 = `widest_box` > 1280.5. browser-too(작성자가 정한 폭 — Chrome 도 넓음)도 **센다**(기준 "8곳 → ≤3" 은 사이트 수). 사이트가 빠지는 것은 `widest_box` ≤ 1280 일 때뿐.
+- **시간 기준(×1.2)**: enwiki 144.2 → ≤173.0ms · github 257.2 → ≤308.6ms · yna 275.6 → ≤330.7ms(`style_layout_ms`, 같은 기계에서 "후" 라벨로 비교).
+
+**동결 표 2 — 3c 원인표**(가장 넓은 상자의 `widest_origin` 과 폭 출처 표로 묶음. 모양 다섯):
+
+| 모양 | 사이트(가장 넓은 상자) | 원인(진단) | Chrome | 고치는 곳 |
+|---|---|---|---|---|
+| S1 블록을 품은 인라인 | apple 2,947(`span.footnote-apple-card` 안 `<p>` 둘이 **옆으로** 놓임) · microsoft 5,119·2,423(`span` 안 `div#headerArea`/`#footerArea`) | 인라인 요소가 `is_inline_node` 라 `layout_inline_node`(한 줄 원자)로 놓이고, 블록 자식도 인라인 원자로 옆에 붙는다 — 폭 = 자식 폭의 합 | 인라인을 블록 앞뒤로 쪼개고 블록은 컨테이너 폭 | **3b** |
+| S2 `display:none`·out-of-flow 자식이 인라인 폭에 더해짐 | kowiki 2,528(`span.mw-empty-elt` 안 `<style>` 둘 = 1,264 × 2, 상자 자식 0) · google 3,350(`g-popup` 2,110 — 숨은 팝업 내용 합, 추정) | `inline_content_size`·`inline_block_shrink_to_fit_width` 가 `node.children` 을 **거르지 않고** 더한다(`<style>` 글자를 폭으로 잼). 같은 함수의 다른 경로(`layout_inline_sequence_no_wrap`)는 거른다 | 0 | **3c-1** |
+| S3 인라인 상자가 줄을 나누지 않음 | enwiki 2,338(참고문헌 `span.reference-text > cite` — 조각 30개가 한 줄) · kowiki 2,010 등(같은 모양 5개) | 인라인 요소는 줄을 나누지 않는 원자다: 폭 = 자식 폭의 합(글자 노드만 부모 폭에서 접힘). `white-space` 무관(`normal`) | 인라인 상자를 줄마다 조각으로 나눔 | **3c-2** |
+| S4 작성자가 정한 넓은 폭(browser-too) | naver 1,920(`#ad_premium_area{position:absolute;width:1920px}`, `#wrap{min-width:1340px}`) · korea-kr 1,300(`min-width:1300px` 넷) | 페이지가 뷰포트보다 넓다 | 같음(가로 스크롤) | 없음 |
+| S5 CSS 중첩 미지원 | velog 1,728(`.responsive_mainResponsive{width:1728px; @media (max-width:1919px){width:1376px} …}`) | 중첩 `@media` 를 버려 기본 1728px 만 남음 | 1280 에선 1,024px | 없음 — **D7(CSS 중첩은 5차)** |
+
+- 기대: S1(3b)·S2·S3 를 고치면 넓은 사이트는 naver·korea-kr·velog **3곳**(기준 ≤3 을 딱 맞춤 — kowiki 는 S2·S3 둘 다 고쳐야 빠진다). 엔진을 고치는 3c 모양은 **둘**(S2·S3).
+- **위험 — S3 가 가장 크다**: 인라인 상자 조각내기. 근사안(3c-2 에서 확정): 줄에 안 들어가는 인라인(원자 아닌) 요소는 자식을 부모 줄 채우기에 **펼쳐** 이어 놓고, 그 요소의 상자는 자식 상자의 합집합(Chrome `getBoundingClientRect` 도 조각의 합집합). 레이아웃 트리 1:1(요소당 상자 하나)은 유지.
+
+**참고 — `obs_u_offscreen_x`(ours) 95 의 출처(추정, 동결 아님)**: microsoft 25(S1) · kowiki 14(S3 참고문헌 링크) · enwiki 20(S3 18 + 머리말 `Create account`/`Log in` 2, 미진단) · google 4(S2 추정) · **github 24 · hani 8 — 넓은 상자 아님, 새 모양 S6**: flex 항목의 `%` 폭 자식이 항목의 최종 폭이 아닌 폭으로 배치됨(github `.menuWrapper{width:100%}` 1,248 > 부모 `.menu` 1,130 → `Sign in` 등 x>1,280; hani `gridMain{width:100%}` 530 안 `article` 874). S1–S3 만으로는 95 → 약 34(N2 목표 ≤28 은 `r4-final` 판정 — S6 없이는 못 맞출 가능성).
+
+**3d·3e 의 코퍼스 대상이 사라짐(진단)**:
+- 3d: `cells_zero_width` 가 **20곳 모두 0**. enwiki navbox 그룹 셀 0폭 ~56(`final`)은 2단계 `document.cookie` 뒤 `client-js` 가 navbox 를 접어(`display:none`, Chrome 과 같음) 상자가 없다. 기준 "0폭 0개"는 이미 0, "요소 +11"은 3d 로 낼 수 없다.
+- 3e: kakaocorp 는 2단계 진단대로 Nuxt 수화가 멈춰 관찰 요소 2개(SSR `visibility:hidden`), 문서 높이 6,148. 3e 가 바꿀 것이 에이전트에게 안 보인다.
+
+**2단계 후보 — enwiki 목차 토글이 목차 링크를 덮음(진단)**:
+- 토글 `button.cdx-button.vector-toc-toggle` 은 `position:absolute; left:calc(-11px); top:1px; min-width:22px`, `.client-js` 규칙이 `display:block`. 포함 블록은 `li.vector-toc-list-item{position:relative}`.
+- 우리 상자: **폭 162px**(x 38–200, li 내용 폭 164 − 테두리 2) — Chrome 은 shrink-to-fit 로 ~22px(아이콘 20 + 테두리). 그래서 positioned 토글이 링크 글자(x 60–157) 위를 덮어 `intercepted:other`. 위치(left·top)와 여백은 맞다 — **틀린 것은 폭**.
+- 원인: 블록 흐름이 out-of-flow 자식을 `layout_node`(채움 폭)로 놓는다(`block.rs` 블록 흐름 루프의 `is_out_of_flow` 갈래). 인라인 흐름·inline-block 안에서는 `layout_out_of_flow`(블록화 + shrink-to-fit, CSS 2.1 §10.3.7)로 놓는다 — AGENTS.md 의 "out-of-flow 자식은 `layout_out_of_flow`" 규칙을 블록 흐름만 안 지킨다. `left`·`right` 가 둘 다 있으면 Chrome 은 채움(포함 블록 − left − right)인데, 우리는 2패스(`reposition_absolutes`)가 폭을 다시 정하지 않아 오늘은 "부모 폭 채움" 이 우연히 `left:0;right:0` 을 맞힌다.
+- **3a–3e 어디에도 안 붙는다** — 따로 적는다(모양 S7 "블록 흐름의 absolute 폭"). 고치면 블록 흐름의 모든 `width:auto` absolute 상자 폭이 바뀐다(넓은 영향 — 새로 닿지 않는 요소가 생길 수 있음).
+
 ### 설계 결정
 
 - **`display: contents` 를 펼치는 자리(리뷰 반영)**: taffy 쪽만이 아니다. 레거시 경로들이 `children` 을 직접 돈다:
@@ -1239,7 +1308,7 @@ M (3~4일).
 | 1b-z′ 쌓임 맥락(**끼워 넣기 1/2**) | ✅(커밋 대기, 1b 와 함께) | | | | | | | | `z-index:auto` positioned 상자는 쌓임 맥락이 아님(CSS 2.1 부록 E) — 1b-z 가 드러낸 페인터 단순화, `r4-vis-1b` 첫 실행의 새로 닿지 않음 46 중 37 |
 | 2 작은 JS | ✅ **완료(2026-11-29) — ① 목표 미달 8/20(범위 결정 4 + 진단 4, 사용자 결정 "진단 후 닫기")** · 2a ✅ · 2a-cap ✅ · 2b ✅(새로 닿지 않음 2 — 받아들임) · 2b 3겹 ✅ · 2c ✅ · 보충 ② ✅ · ④·③·견고성·새로 닿지 않음 ✅ | 2a `c76b2be` · 2a-cap `e60606f` · 2b `4fafa26` · 보안 `af1a065` · 2b 3겹 `8be909b` · 2c `2d54953` · 보충 ②·2단계 닫기 문서 커밋 대기 | 1243 → 1265(2a +22) → 1268(2a-cap +3) → 1286(2b +18) → 1288(2b 보안 수정 +2 — 따로 커밋) → 1290(2b 3겹 +2) → 1296(2c +6) | `r4-js-1`: ok 12 + ok\* 9 · nav-fail 0 · panic 0 · timeout 0 · `[mb-budget]` 0 → `r4-js-4`: ok 13 + ok\* 8(daum 미스 0) · 그 밖 그대로 | `r4-js-1`…`r4-js-4`·`r4-js-sup`: 8/20(그대로) — **목표 미달**, 진단표는 2단계 완료 기준 | `r4-js-1` **0.1012 (413/4,079)** · 0/76/94/243 — +5 는 korea-kr 새 요소, 새로 닿지 않음 0 → `r4-js-2` **0.1164 (416/3,575)** · 0/76/95/245 — enwiki 접힌 navbox −506, **새로 닿지 않음 2**(enwiki 목차) → `r4-js-4` **0.1164 (417/3,583)** · 0/76/95/246, 새로 닿지 않음 0 | `r4-js-1`: 52 / **224/272 (82.4%)** ← 179/272 / **6 · 9** ← 10 · 14 → `r4-js-2`: 40 / **235/272 (86.4%)** / **2 · 4** → `r4-js-3`: 41 / **236/272 (86.8%)** / **1 · 2** → `r4-js-4`: 36 / **244/272 (89.7%)** / **1 · 1** | | 겹마다 `r4-js-1`… → 보충 ② → `r4-js-sup`(후) / `r4-base-sup`(③④·보조의 기준). 2a: [2단계 메모](#2단계-구현-메모-2026-11-29). 표 밖 4/6(`attributes`·`getComputedStyle`·`AbortController`·`crypto`). 2a-cap 확인 라벨 `r4-js-1cap` = `r4-js-1`(빈 diff) |
 | 2a-keep 떼어 낸 노드 살림(**끼워 넣기 1/2**) | ✅(커밋 대기, 2a 와 함께) | | | | | | | | jQuery `buildFragment` 가 비운 상자의 노드를 다시 넣음 — tombstone 대신 떼어 놓기(`innerHTML =` 만 tombstone). 대가: 떼어 낸 서브트리는 문서가 바뀔 때까지 아레나에 남음(사용자 결정 2026-11-29) |
-| 3 레이아웃 | 설계 | | | | | | | | |
+| 3 레이아웃 | 진행 중 — **P ✅(커밋 대기)** | P 커밋 대기 | 1298(P 는 probe 만) | `r4-layout-p`: ok 17 + ok\* 4(crates.io 포함 — hani `ok*` → `ok`) · nav-fail 0 · panic 0 · timeout 0 · `[mb-budget]` 0 | 8/20(그대로) | `r4-layout-p` **0.1164 (417/3,583)** · 0/76/95/246 | | | "전" = `r4-layout-p`(`r4-js-sup` 과 옛 열 같음 — hani 광고 미스 1 → 0 만). 넓은 상자 8곳 · 3c 원인표 모양 다섯(S1 3b · S2·S3 엔진 3c · S4 browser-too · S5 D7) · 목차 토글 = 블록 흐름 absolute 채움 폭(S7, 3a–3e 밖) · 3d·3e 코퍼스 대상 없음 — [3단계 메모](#3단계-구현-메모-2026-11-29) |
 | 4 셀렉터 | 설계 | | | | | | | | |
 | 5 CSS 값 | 설계 | | | | | | | | |
 
