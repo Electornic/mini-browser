@@ -526,10 +526,19 @@ export {};
 /// Names next to `aria-hidden` (compat round 5 step 0 P6 — D7·1d): an
 /// `aria-hidden` icon inside a button, and a button `aria-labelledby` an
 /// `aria-hidden` element directly.
+///
+/// Round 5 1d adds: a subtree under `aria-hidden="true"` with an
+/// `aria-hidden="false"` inside it (ARIA: that doesn't show it again), a
+/// shown label whose hidden part is left out, and one control outside.
 const ARIA_NAMES_PAGE: &str = r#"<html><head><title>Names</title></head><body>
 <button>Save <span aria-hidden="true">icon</span></button>
 <span id="cl" aria-hidden="true">Close dialog</span>
 <button aria-labelledby="cl">x</button>
+<span id="part">Delete <span aria-hidden="true">trash</span> file</span>
+<button aria-labelledby="part">y</button>
+<div aria-hidden="true"><a href="/welcome">Hidden home</a>
+  <div aria-hidden="false"><button>Still hidden</button></div></div>
+<button>Outside</button>
 </body></html>"#;
 
 /// Covers (compat round 4 step 1b): a link under a button that a script
@@ -1427,16 +1436,6 @@ fn element_line<'a>(text: &'a str, name: &str) -> &'a str {
 }
 
 #[test]
-fn compat5_7_aria_hidden_body_is_unmarked_today() {
-    let server = Server::start();
-    let mut b = browser(ApproveMode::Deny);
-    let page = compat5_page(&mut b, &server);
-    let text = page.to_text();
-    assert!(!element_line(&text, "Background story").contains("(aria-hidden)"));
-}
-
-#[test]
-#[ignore = "compat5 item 7 — step 1d (aria-hidden mark)"]
 fn compat5_7_aria_hidden_body_is_marked_and_still_clickable() {
     let server = Server::start();
     let mut b = browser(ApproveMode::Deny);
@@ -1808,15 +1807,49 @@ fn aria_labelledby_reads_hidden_text() {
 }
 
 #[test]
-fn aria_hidden_text_still_names_today() {
-    // Round 5 P6 pins today's name: `aria-hidden` descendants still name
-    // their ancestor ("Save icon"). accname 1.2 §2A leaves them out
-    // ("Save") — step 1d fixes it, and this test becomes the doc's
-    // `aria_hidden_text_is_left_out_of_names`.
+fn aria_hidden_text_is_left_out_of_names() {
+    // Round 5 1d (P6 pinned the old "Save icon"): accname 1.2 §2A leaves
+    // `aria-hidden` descendants out of a name from content.
     let server = Server::start();
     let mut b = browser(ApproveMode::Deny);
     let page = b.navigate(&server.url("/aria-names")).unwrap();
-    find(&page, Role::Button, "Save icon");
+    find(&page, Role::Button, "Save");
+}
+
+#[test]
+fn aria_hidden_subtree_is_marked_in_observation() {
+    // D7 (나): kept in the observation, marked in the trusted line, still
+    // clickable; its own text still names it (the mark says why).
+    let server = Server::start();
+    let mut b = browser(ApproveMode::Deny);
+    let page = b.navigate(&server.url("/aria-names")).unwrap();
+    let text = page.to_text();
+    assert!(element_line(&text, "Hidden home").contains("(aria-hidden)"));
+    assert!(!element_line(&text, "Outside").contains("(aria-hidden)"));
+    assert!(!element_line(&text, "Save").contains("(aria-hidden)"));
+    let after = b.click(find(&page, Role::Link, "Hidden home")).unwrap();
+    assert_eq!(path_of(&after), "/welcome");
+}
+
+#[test]
+fn aria_hidden_false_does_not_unmark() {
+    // ARIA: `aria-hidden="false"` under a hidden ancestor doesn't show it.
+    let server = Server::start();
+    let mut b = browser(ApproveMode::Deny);
+    let page = b.navigate(&server.url("/aria-names")).unwrap();
+    let text = page.to_text();
+    assert!(element_line(&text, "Still hidden").contains("(aria-hidden)"));
+}
+
+#[test]
+fn labelledby_hidden_text_still_names() {
+    // accname §2B: a shown element `aria-labelledby` points at leaves out
+    // its `aria-hidden` part; a hidden one pointed at directly names whole.
+    let server = Server::start();
+    let mut b = browser(ApproveMode::Deny);
+    let page = b.navigate(&server.url("/aria-names")).unwrap();
+    find(&page, Role::Button, "Delete file");
+    find(&page, Role::Button, "Close dialog");
 }
 
 #[test]
@@ -1877,12 +1910,15 @@ fn opacity_zero_button_stays_observed_and_clickable() {
 }
 
 #[test]
-fn aria_hidden_is_ignored_by_the_observation() {
-    // N4: round 4 keeps `aria-hidden` content (revisit in round 5).
+fn aria_hidden_content_stays_observed_with_a_mark() {
+    // N4 kept `aria-hidden` content; round 5 D7 keeps it and marks it
+    // (was `aria_hidden_is_ignored_by_the_observation`).
     let server = Server::start();
     let mut b = browser(ApproveMode::Deny);
     let page = b.navigate(&server.url("/concealed")).unwrap();
     find(&page, Role::Link, "Background link");
+    let text = page.to_text();
+    assert!(element_line(&text, "Background link").contains("(aria-hidden)"));
 }
 
 #[test]

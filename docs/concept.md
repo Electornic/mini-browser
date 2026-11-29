@@ -236,7 +236,7 @@ G0 구현 ([mb-agent/src/index.rs](../crates/mb-agent/src/index.rs), [role.rs](.
 
 1. **DOM 한 바퀴** (pre-order DFS) → 문서 순서 목록, `id` 속성 → 노드, `<label for>` → 라벨.
 2. **layout 트리 한 바퀴** → 노드마다 border-box rect (문서 좌표). 한 노드가 박스를 여러 개 가지면 합집합. 모든 맵은 `BTreeMap` (결정성).
-3. 문서 순서대로 interactive 판정: `role` 속성 → 태그(`a[href]`, `button`, `input`(type 별), `textarea`, `select`) → `onclick`/`tabindex>=0`. `input[type=hidden]`, rect 없음·크기 0, `<head>`/`<template>`/`[hidden]` 안은 제외. **호환성 4차 1a**: 계산값 `visibility: hidden/collapse` 인 요소(자손이 `visible` 이면 그 자손은 남음)와 `inert` 안의 요소도 제외하고, `text:` 에서도 숨은 글자를 뺀다(inert 글자는 그려지므로 남김). `opacity: 0` 은 남긴다(Chrome 도 누름). `aria-hidden` 은 4차에서 무시한다(5차 재검토). D5·N4.
+3. 문서 순서대로 interactive 판정: `role` 속성 → 태그(`a[href]`, `button`, `input`(type 별), `textarea`, `select`) → `onclick`/`tabindex>=0`. `input[type=hidden]`, rect 없음·크기 0, `<head>`/`<template>`/`[hidden]` 안은 제외. **호환성 4차 1a**: 계산값 `visibility: hidden/collapse` 인 요소(자손이 `visible` 이면 그 자손은 남음)와 `inert` 안의 요소도 제외하고, `text:` 에서도 숨은 글자를 뺀다(inert 글자는 그려지므로 남김). `opacity: 0` 은 남긴다(Chrome 도 누름). `aria-hidden` 은 관찰에 남기되 줄에 `(aria-hidden)` 을 단다(자신 또는 조상이 `aria-hidden="true"` — 자손의 `"false"` 는 되돌리지 않음; 클릭은 허용; 이름 계산에서는 `aria-hidden` 자손의 글을 뺌 — 호환성 5차 1d, D7). D5·N4.
 4. `DocumentView.links` 는 쓰지 않는다 (NodeId 가 없고, 2번으로 충분).
 5. **아직 못 잡는 것**: `addEventListener` 로만 클릭 핸들러를 단 요소 — DOM 속성이 아니라 JS 런타임 리스너 레지스트리에 있다 (G1 에서 연결).
 

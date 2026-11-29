@@ -159,12 +159,13 @@ fn aria_labelledby(index: &DomIndex<'_>, id: NodeId) -> Option<String> {
         .split_whitespace()
         .filter_map(|r| index.by_id_attr(r))
         // accname 1.2 §2A: a hidden element referenced directly still
-        // names (all of it); a shown one leaves out its hidden parts.
+        // names (all of it); a shown one leaves out its hidden parts —
+        // `visibility` and `aria-hidden` alike (compat round 5 1d).
         .map(|target| {
-            if index.is_invisible(target) {
+            if index.is_invisible(target) || index.is_aria_hidden(target) {
                 index.text_content(target, &|_| false)
             } else {
-                index.text_content(target, &|n| index.is_invisible(n))
+                index.text_content(target, &|n| hidden_part(index, target, n))
             }
         })
         .filter(|text| !text.is_empty())
@@ -201,35 +202,50 @@ fn role_specific_name(index: &DomIndex<'_>, id: NodeId, role: Role) -> Option<St
                 }
             }),
         Role::Link | Role::Button | Role::Clickable => {
-            // Hidden descendants don't name it (accname 1.2 §2A).
-            non_empty(&index.text_content(id, &|n| index.is_invisible(n)))
+            // Hidden descendants don't name it (accname 1.2 §2A) —
+            // `visibility` and, from round 5 1d, `aria-hidden`.
+            non_empty(&index.text_content(id, &|n| hidden_part(index, id, n)))
                 .or_else(|| descendant_img_alt(index, id))
         }
     }
 }
 
+/// Below `root`, a part accname leaves out of a name from content: not
+/// rendered visibly, or `aria-hidden="true"` set on it (its subtree goes
+/// with it). `root` itself never counts — an element inside an
+/// `aria-hidden` region is still observed (D7, marked) and its own text
+/// still names it.
+fn hidden_part(index: &DomIndex<'_>, root: NodeId, node: NodeId) -> bool {
+    index.is_invisible(node) || (node != root && index.sets_aria_hidden(node))
+}
+
 /// `<label for="x">` first, then an enclosing `<label>`. The control's own
 /// subtree (and other controls inside the label) don't contribute text.
 fn label_text(index: &DomIndex<'_>, id: NodeId) -> Option<String> {
-    let skip_controls = |node: NodeId| {
-        matches!(
-            index.tag(node),
-            Some("input" | "select" | "textarea" | "button")
-        ) || index.is_invisible(node)
+    let skip_controls = |label: NodeId| {
+        move |node: NodeId| {
+            matches!(
+                index.tag(node),
+                Some("input" | "select" | "textarea" | "button")
+            ) || hidden_part(index, label, node)
+        }
     };
     if let Some(label) = index
         .attr(id, "id")
         .and_then(|attr_id| index.label_for(attr_id))
-        && let Some(text) = non_empty(&index.text_content(label, &skip_controls))
+        && let Some(text) = non_empty(&index.text_content(label, &skip_controls(label)))
     {
         return Some(text);
     }
     let label = index.ancestor_with_tag(id, "label")?;
-    non_empty(&index.text_content(label, &skip_controls))
+    non_empty(&index.text_content(label, &skip_controls(label)))
 }
 
 fn descendant_img_alt(index: &DomIndex<'_>, id: NodeId) -> Option<String> {
     for &child in index.children(id) {
+        if index.sets_aria_hidden(child) {
+            continue;
+        }
         if index.tag(child) == Some("img")
             && !index.is_invisible(child)
             && let Some(alt) = non_empty(index.attr(child, "alt").unwrap_or(""))

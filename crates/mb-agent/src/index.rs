@@ -58,6 +58,10 @@ pub(crate) struct DomIndex<'a> {
     invisible: BTreeSet<NodeId>,
     /// Nodes inside an `inert` subtree (computed — N4).
     inert: BTreeSet<NodeId>,
+    /// Nodes that are or sit under `aria-hidden="true"` (compat round 5
+    /// 1d, D7) — inherited down the DOM; a descendant's
+    /// `aria-hidden="false"` doesn't take it back (ARIA).
+    aria_hidden: BTreeSet<NodeId>,
     /// `::before`/`::after` text a name reads (compat round 4 5c-1), from
     /// the styled nodes of the layout: (before, after), each already the
     /// alternative text when there is one and empty for icon-font glyphs.
@@ -85,12 +89,13 @@ impl<'a> DomIndex<'a> {
             rects: BTreeMap::new(),
             invisible: BTreeSet::new(),
             inert: BTreeSet::new(),
+            aria_hidden: BTreeSet::new(),
             generated: BTreeMap::new(),
             click_listeners: click_listeners.iter().copied().collect(),
             contents: BTreeMap::new(),
         };
         for &root in document.roots() {
-            index.visit(root);
+            index.visit(root, false);
         }
         index.collect_rects(layout_root, scroll);
         // A `contents` element is hidden / inert when every box lifted out
@@ -106,11 +111,15 @@ impl<'a> DomIndex<'a> {
         index
     }
 
-    fn visit(&mut self, id: NodeId) {
+    fn visit(&mut self, id: NodeId, under_aria_hidden: bool) {
         let Some(node) = self.document.get(id) else {
             return;
         };
         self.order.push(id);
+        let aria_hidden = under_aria_hidden || has_aria_hidden_true(self.document, id);
+        if aria_hidden {
+            self.aria_hidden.insert(id);
+        }
         if let NodeType::Element(element) = &node.node_type {
             if let Some(attr_id) = element.attributes.get("id") {
                 self.ids.entry(attr_id.clone()).or_insert(id);
@@ -122,7 +131,7 @@ impl<'a> DomIndex<'a> {
             }
         }
         for &child in &node.children {
-            self.visit(child);
+            self.visit(child, aria_hidden);
         }
     }
 
@@ -234,6 +243,17 @@ impl<'a> DomIndex<'a> {
 
     /// Computed `visibility: hidden`/`collapse` (its box exists and keeps
     /// its space, but nothing of it shows).
+    /// `id` is or sits under `aria-hidden="true"` (compat round 5 1d).
+    pub(crate) fn is_aria_hidden(&self, id: NodeId) -> bool {
+        self.aria_hidden.contains(&id)
+    }
+
+    /// `id` itself carries `aria-hidden="true"` — where accname stops
+    /// reading a name from content (its subtree is skipped).
+    pub(crate) fn sets_aria_hidden(&self, id: NodeId) -> bool {
+        has_aria_hidden_true(self.document, id)
+    }
+
     pub(crate) fn is_invisible(&self, id: NodeId) -> bool {
         self.invisible.contains(&id)
     }
@@ -395,6 +415,14 @@ fn styled_node(b: &LayoutBox) -> Option<&mb_runtime::style::StyledNode> {
         | BoxType::TableNode(node) => Some(node),
         BoxType::AnonymousBlock => None,
     }
+}
+
+/// `aria-hidden="true"` (ASCII case-insensitive, trimmed) on `id` itself.
+fn has_aria_hidden_true(document: &Document, id: NodeId) -> bool {
+    document
+        .element_data(id)
+        .and_then(|e| e.attributes.get("aria-hidden"))
+        .is_some_and(|v| v.trim().eq_ignore_ascii_case("true"))
 }
 
 /// Where `id` can be clicked: each of its boxes' border box mapped through

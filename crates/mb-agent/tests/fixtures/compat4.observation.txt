@@ -8,7 +8,7 @@ title: "Northwind Docs Hub"
 [e15] button    name="Menu"
 [e75] link      name="Sign in" → /compat4#signin
 [e47] button    name="Send feedback"
-[e51] link      name="Background link" → /compat4#background
+[e51] link      name="Background link" → /compat4#background  (aria-hidden)
 [e57] button    name="Search as you type"
 [e64] button    name="Close"
 [e67] button    name="Subscribe"
@@ -31,7 +31,7 @@ title: "Northwind Docs Hub"
 [e25] link      name="Pricing" → /compat4#pricing
 [e75] link      name="Sign in" → /compat4#signin
 [e47] button    name="Send feedback"
-[e51] link      name="Background link" → /compat4#background
+[e51] link      name="Background link" → /compat4#background  (aria-hidden)
 [e57] button    name="Search as you type"
 [e64] button    name="Close"
 [e67] button    name="Subscribe"

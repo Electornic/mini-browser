@@ -12,7 +12,7 @@ title: "Harbor Field Guide"
 [e44] button    name="Account"
 [e53] link      name="Chapter 9" → /compat5#chapter-9
 [e87] link      name="Legacy app" → /compat5#legacy
-[e73] link      name="Background story" → /compat5#story
+[e73] link      name="Background story" → /compat5#story  (aria-hidden)
 [e79] button    name="Accept all"
 text:
   "Harbor Field Guide"
@@ -33,7 +33,7 @@ elements: 4 shown / 4 in viewport / 9 total   next_cursor: -
 title: "Harbor Field Guide"
 [e53] link      name="Chapter 9" → /compat5#chapter-9
 [e87] link      name="Legacy app" → /compat5#legacy
-[e73] link      name="Background story" → /compat5#story
+[e73] link      name="Background story" → /compat5#story  (aria-hidden)
 [e79] button    name="Accept all"
 text:
   "Chapters 1–8"

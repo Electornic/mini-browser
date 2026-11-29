@@ -88,6 +88,10 @@ pub enum ElementValue {
 pub enum Flag {
     Password,
     Disabled,
+    /// It or an ancestor is `aria-hidden="true"` (compat round 5 1d, D7):
+    /// kept and clickable, but Chrome's accessibility tree leaves it out —
+    /// often the page behind an open dialog, or a decorative duplicate.
+    AriaHidden,
     /// A submit control. `risky` = anything but a same-origin GET, i.e.
     /// what the policy gate will hold for approval.
     Submits {
@@ -420,6 +424,9 @@ fn describe_element(
     }
     if index.has_attr(id, "disabled") {
         flags.push(Flag::Disabled);
+    }
+    if index.is_aria_hidden(id) {
+        flags.push(Flag::AriaHidden);
     }
 
     let mut href = None;
@@ -1021,6 +1028,7 @@ impl ElementObservation {
             line.push_str(&match flag {
                 Flag::Password => "⚠ password".to_string(),
                 Flag::Disabled => "(disabled)".to_string(),
+                Flag::AriaHidden => "(aria-hidden)".to_string(),
                 Flag::Submits {
                     method,
                     target,
