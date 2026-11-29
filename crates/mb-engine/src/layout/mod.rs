@@ -10,8 +10,8 @@ use crate::{css::Value, dom::NodeType, style::StyledNode};
 
 mod absolute;
 mod block;
+mod box_tree;
 pub mod clip;
-mod contents;
 mod flex;
 mod grid;
 mod inline;
@@ -114,9 +114,10 @@ pub fn layout_tree_with_viewport(
     viewport_width: f32,
     viewport_height: Option<f32>,
 ) -> LayoutBox {
-    // Every layout path below sees `display: contents` already flattened
-    // (3a) — one copy, one decision, no path can disagree.
-    let root = contents::flatten_display_contents(root);
+    // Every layout path below sees the prepared box tree — `display:
+    // contents` flattened (3a), inlines holding a block made blocks (3b):
+    // one copy, one decision, no path can disagree.
+    let root = box_tree::prepare(root);
     inline::with_inline_size_memo(|| {
         with_containing_block_height(viewport_height, || {
             layout_tree_pass(&root, viewport_width, viewport_height)
@@ -4849,7 +4850,7 @@ mod tests {
             .nth(1)
             .and_then(|rest| rest.split("\nfn layout_tree_pass(").next())
             .expect("layout_tree_with_viewport");
-        assert!(body.contains("contents::flatten_display_contents(root)"));
+        assert!(body.contains("box_tree::prepare(root)"));
         assert!(body.contains("layout_tree_pass(&root,"));
         assert_eq!(
             entry.matches("layout_tree_pass(").count(),
@@ -4869,7 +4870,7 @@ mod tests {
         for (name, source) in sources {
             assert!(
                 !source.contains("\"contents\""),
-                "{name} reads `display: contents` itself — use layout::contents"
+                "{name} reads `display: contents` itself — use layout::box_tree"
             );
         }
     }
@@ -4933,5 +4934,37 @@ mod tests {
             assert_eq!(content(&layout, "banner").width, 324.0, "{extra:?}");
             assert_eq!(content(&layout, "slide").width, 324.0, "{extra:?}");
         }
+    }
+
+    #[test]
+    fn inline_wrapping_a_block_takes_the_container_width() {
+        // 3b (shape S1). bbc: a card `<a>` holding a block in a 300px
+        // column came out 973px (the inline was one atom, its content's
+        // widths summed). apple: a `span` holding two `<p>` laid them side
+        // by side (2,947px). Chrome splits the inline around the block: the
+        // block gets the container's width, and the inline's box is the
+        // union of its fragments — the column's width.
+        let layout = page(
+            r#"<div class="col">before <a class="card" href="x"><div class="pic">a picture that is wide</div><span class="t">title</span></a> after
+               <span class="fn"><p class="p1">first footnote paragraph</p> <p class="p2">second footnote paragraph</p></span>
+               <span class="outer"><b class="inner"><div class="deep">deep</div></b></span>
+               <span class="ib" style="display:inline-block"><div class="ibk">atom</div></span></div>"#,
+            ".col { width: 300px; } .pic { height: 10px; }",
+            (800.0, 600.0),
+        );
+        let col = content(&layout, "col");
+        let card = content(&layout, "card");
+        assert_eq!((card.x, card.width), (col.x, 300.0), "{card:?}");
+        assert_eq!(content(&layout, "pic").width, 300.0);
+        assert!(card.y > col.y, "after the line `before`");
+        let (p1, p2) = (content(&layout, "p1"), content(&layout, "p2"));
+        assert_eq!((p1.x, p2.x), (col.x, col.x), "stacked, not side by side");
+        assert!(p2.y > p1.y);
+        assert_eq!(content(&layout, "fn").width, 300.0);
+        // A chain of inlines around a block: both become block boxes.
+        assert_eq!(content(&layout, "outer").width, 300.0);
+        assert_eq!(content(&layout, "deep").width, 300.0);
+        // An inline-block is an atom — it keeps shrink-to-fit sizing.
+        assert!(content(&layout, "ib").width < 300.0);
     }
 }
