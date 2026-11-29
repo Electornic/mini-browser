@@ -279,6 +279,9 @@ struct Gen {
     /// A fourth stream for `display: contents` (compat round 4 3a — the
     /// flattening every layout path sees), same reason.
     contents_rng: Rng,
+    /// Round 4 step 4's attributes and selectors, on their own stream so
+    /// the other generators' cases stay as they were.
+    sel_rng: Rng,
     values: Values,
     budget: usize,
     max_depth: usize,
@@ -303,6 +306,7 @@ impl Gen {
             calc_rng: Rng::new(seed ^ 0x5CA1_C0DE),
             hit_rng: Rng::new(seed ^ 0x0001_B17E),
             contents_rng: Rng::new(seed ^ 0xC047_E475),
+            sel_rng: Rng::new(seed ^ 0x5E1E_C704),
             values,
             budget,
             max_depth,
@@ -359,6 +363,15 @@ impl Gen {
         if self.rng.chance(5) {
             attrs.push(("hidden", String::new()));
         }
+        // Round 4 step 4c: `:lang()` / `:dir()` read the ancestor chain.
+        if self.sel_rng.chance(5) {
+            let lang = *self.sel_rng.pick(&["en", "en-US", "", "zh-Hant", "eng"]);
+            attrs.push(("lang", lang.to_string()));
+        }
+        if self.sel_rng.chance(5) {
+            let dir = *self.sel_rng.pick(&["rtl", "ltr", "auto", "bogus"]);
+            attrs.push(("dir", dir.to_string()));
+        }
         match tag {
             "td" if self.rng.chance(20) => {
                 let span = *self.rng.pick(&["0", "1", "2", "3", "-1", "1000", "99999"]);
@@ -403,6 +416,14 @@ impl Gen {
                 attrs.push(("type", kind.to_string()));
                 if self.rng.chance(40) {
                     attrs.push(("value", self.text()));
+                }
+                // Round 4 step 4c: what `:placeholder-shown`/`:read-*`/
+                // `:invalid` read.
+                if self.sel_rng.chance(20) {
+                    attrs.push(("placeholder", "Find".to_string()));
+                }
+                if self.sel_rng.chance(10) {
+                    attrs.push(("required", String::new()));
                 }
                 // Step 4b: the state `:checked`/`:disabled` read.
                 if self.rng.chance(30) {
@@ -504,7 +525,7 @@ impl Gen {
         let a = simple(self);
         let b = simple(self);
         let c = simple(self);
-        match self.rng.below(14) {
+        let picked = match self.rng.below(14) {
             0 => format!(":is({a}, {b}) {c}"),
             1 => format!(":where({a}) > {b}"),
             2 => format!("{a}:is({b}, :frob, ::before)"),
@@ -521,6 +542,17 @@ impl Gen {
             11 => format!("{a}:focus-within {b}"),
             12 => format!("{a}:focus-visible, {b}:disabled"),
             _ => format!(":is(:enabled, :checked) {a}, {b}:not(:disabled)"),
+        };
+        // Round 4 step 4: the selector part's pseudo-classes.
+        if !self.sel_rng.chance(25) {
+            return picked;
+        }
+        match self.sel_rng.below(5) {
+            0 => format!("{a}:lang(en, \"zh-hant\") {b}, {c}:dir(rtl)"),
+            1 => format!("{a}:not(:target) > {b}, [popover]:popover-open"),
+            2 => format!("input:placeholder-shown + {a}, {b}:read-write"),
+            3 => format!("{a}:read-only:not(:indeterminate), {b}:invalid"),
+            _ => format!("{a}:-webkit-autofill, :modal {b}, {c}:window-inactive"),
         }
     }
 
@@ -1967,6 +1999,15 @@ const CSS_TOKENS: &[&str] = &[
     ":where(",
     ":where(:is(",
     ":checked",
+    ":lang(",
+    ":lang(en",
+    ":lang(\"\")",
+    ":dir(",
+    ":dir(rtl)",
+    ":target",
+    ":popover-open",
+    ":placeholder-shown",
+    ":indeterminate",
     ":disabled",
     ":enabled",
     ":focus-visible",

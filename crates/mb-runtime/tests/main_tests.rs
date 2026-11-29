@@ -261,6 +261,7 @@ mod tests {
             current_url: None,
             status_text: "loaded".into(),
             status_color: mb_runtime::palette::Tone::Ink,
+            content_language: None,
         });
 
         browser.go_back();

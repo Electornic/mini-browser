@@ -146,6 +146,10 @@ pub struct BrowserState {
     // Carried alongside `parsed_document` so that history restore can re-execute
     // every script without re-fetching from the network.
     pub external_scripts: HashMap<String, String>,
+    /// The current document's HTTP `Content-Language` header — with the
+    /// `<meta http-equiv>` pragma it gives `Document::default_language`
+    /// (`:lang()`, compat round 4 step 4c). Set before `install_document`.
+    pub content_language: Option<String>,
 
     // Last `build_document_view` result plus the inputs it was built against.
     // Each frame compares the live inputs (document revision, viewport, hover/
@@ -309,6 +313,8 @@ pub struct HistoryEntry {
     pub current_url: Option<net::Url>,
     pub status_text: String,
     pub status_color: crate::palette::Tone,
+    /// The document's HTTP `Content-Language` (4c).
+    pub content_language: Option<String>,
 }
 
 impl BrowserState {
@@ -378,6 +384,7 @@ impl BrowserState {
             focus_from_keyboard: false,
             js,
             external_scripts,
+            content_language: None,
             cached_view: None,
             pending_navigation: None,
             navigation_wake: None,
@@ -399,6 +406,7 @@ impl BrowserState {
         // The first page seen on construction also runs its scripts so the
         // initial document follows the same lifecycle as later navigations
         // (which all funnel through `install_document`).
+        state.apply_default_language();
         state.run_scripts();
         state
     }
@@ -421,6 +429,7 @@ impl BrowserState {
         // and any future caller that holds on to the handle observe the new
         // tree without re-fetching the Rc.
         *self.parsed_document.borrow_mut() = html::parse(&document_html).unwrap_or_default();
+        self.apply_default_language();
         self.document_generation += 1;
         // Reset to just the external sheet; the inline `<style>` slot is
         // re-collected on the first build of the new document (forced by
@@ -538,6 +547,41 @@ impl BrowserState {
         if self.parsed_document.borrow().target().is_none() {
             self.indicate_fragment();
         }
+    }
+
+    /// `Document::default_language` (compat round 4 step 4c): the last
+    /// `<meta http-equiv=content-language>` pragma, else the HTTP
+    /// `Content-Language` — each only when it holds one language (HTML: a
+    /// comma means "not one"; the pragma takes its first token).
+    pub(super) fn apply_default_language(&mut self) {
+        let mut document = self.parsed_document.borrow_mut();
+        let mut pragma = None;
+        let mut stack: Vec<NodeId> = document.roots().iter().rev().copied().collect();
+        while let Some(id) = stack.pop() {
+            let Some(node) = document.get(id) else {
+                continue;
+            };
+            if let NodeType::Element(e) = &node.node_type {
+                if e.tag_name == "meta"
+                    && e.attributes
+                        .get("http-equiv")
+                        .is_some_and(|h| h.trim().eq_ignore_ascii_case("content-language"))
+                    && let Some(content) = e.attributes.get("content")
+                    && !content.contains(',')
+                    && let Some(first) = content.split_whitespace().next()
+                {
+                    pragma = Some(first.to_string());
+                }
+                stack.extend(node.children.iter().rev().copied());
+            }
+        }
+        let http = self
+            .content_language
+            .as_deref()
+            .map(str::trim)
+            .filter(|v| !v.is_empty() && !v.contains(','))
+            .map(str::to_string);
+        document.set_default_language(pragma.or(http));
     }
 
     /// Point `:target` at the current URL's indicated element (compat round
@@ -2264,6 +2308,8 @@ pub fn load_initial_state() -> BrowserState {
                     Some(loaded.final_url),
                     "loaded",
                 );
+                state.content_language = loaded.content_language;
+                state.apply_default_language();
                 state.favicon = loaded.favicon;
                 state
             }
@@ -3006,6 +3052,7 @@ mod tests {
             current_url: None,
             status_text: String::new(),
             status_color: crate::palette::Tone::Ink,
+            content_language: None,
         };
 
         state.commit_navigation(next);
@@ -3032,6 +3079,7 @@ mod tests {
             current_url: None,
             status_text: String::new(),
             status_color: crate::palette::Tone::Ink,
+            content_language: None,
         });
 
         state.commit_navigation(HistoryEntry {
@@ -3044,6 +3092,7 @@ mod tests {
             current_url: None,
             status_text: String::new(),
             status_color: crate::palette::Tone::Ink,
+            content_language: None,
         });
 
         assert!(state.forward_stack.is_empty());
@@ -3069,6 +3118,7 @@ mod tests {
             current_url: None,
             status_text: String::new(),
             status_color: crate::palette::Tone::Ink,
+            content_language: None,
         });
         assert_eq!(state.address_input, "next");
 
@@ -3098,6 +3148,7 @@ mod tests {
             current_url: None,
             status_text: String::new(),
             status_color: crate::palette::Tone::Ink,
+            content_language: None,
         });
         state.go_back();
 
@@ -3146,6 +3197,7 @@ mod tests {
             current_url: None,
             status_text: String::new(),
             status_color: crate::palette::Tone::Ink,
+            content_language: None,
         });
 
         assert_eq!(state.scroll_offset, 0.0);
@@ -3346,6 +3398,7 @@ mod tests {
             current_url: None,
             status_text: String::new(),
             status_color: crate::palette::Tone::Ink,
+            content_language: None,
         });
         let input = input::WindowInput {
             back_pressed: true,

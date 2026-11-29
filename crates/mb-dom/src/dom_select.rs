@@ -247,6 +247,25 @@ impl<'a> selectors::Element for MatchingElement<'a> {
             // The showing state `showPopover()` / `popovertarget` set
             // (4a′); the UA hides the rest (`is_hidden_by_ua`).
             NonTSPseudoClass::Target => self.doc.target() == Some(self.id),
+            NonTSPseudoClass::Lang(ranges) => self
+                .doc
+                .language_of(self.id)
+                .is_some_and(|lang| ranges.iter().any(|r| lang_matches(&lang, r))),
+            NonTSPseudoClass::Dir(rtl) => direction(self.doc, self.id) == *rtl,
+            NonTSPseudoClass::DirOther => false,
+            NonTSPseudoClass::PlaceholderShown => {
+                takes_placeholder(elem)
+                    && elem
+                        .attributes
+                        .get("placeholder")
+                        .is_some_and(|p| !p.replace(['\r', '\n'], "").is_empty())
+                    && self.current_value(elem).is_empty()
+            }
+            NonTSPseudoClass::ReadWrite => self.is_read_write(elem),
+            NonTSPseudoClass::ReadOnly => !self.is_read_write(elem),
+            NonTSPseudoClass::Indeterminate => self.is_indeterminate(elem),
+            NonTSPseudoClass::Invalid => self.is_invalid(elem),
+            NonTSPseudoClass::NeverMatches(_) => false,
             NonTSPseudoClass::PopoverOpen => {
                 elem.attributes.contains_key("popover") && self.doc.is_popover_open(self.id)
             }
@@ -355,6 +374,154 @@ fn is_form_control(elem: &ElementData) -> bool {
 
 /// Focused, these always match `:focus-visible` in Chrome (a keyboard is
 /// how you use them): text-like inputs, `<textarea>`, contenteditable.
+/// A `<textarea>`'s text (its default value): the text children.
+fn child_text(doc: &Document, id: NodeId) -> String {
+    doc.get(id).map_or_else(String::new, |node| {
+        node.children.iter().filter_map(|&c| doc.text(c)).collect()
+    })
+}
+
+fn input_type(elem: &ElementData) -> Option<String> {
+    elem.tag_name.eq_ignore_ascii_case("input").then(|| {
+        elem.attributes
+            .get("type")
+            .map(|t| t.trim().to_ascii_lowercase())
+            .filter(|t| !t.is_empty())
+            .unwrap_or_else(|| "text".into())
+    })
+}
+
+/// `<input>` types whose value is text the user types (HTML's
+/// `readonly` / `placeholder` "applies" set, minus the date family for
+/// placeholder).
+const TEXT_INPUTS: [&str; 7] = [
+    "text", "search", "url", "tel", "email", "password", "number",
+];
+const DATE_INPUTS: [&str; 5] = ["date", "month", "week", "time", "datetime-local"];
+
+/// `placeholder` applies: `<textarea>` and the text-like `<input>`s.
+fn takes_placeholder(elem: &ElementData) -> bool {
+    elem.tag_name.eq_ignore_ascii_case("textarea")
+        || input_type(elem).is_some_and(|t| TEXT_INPUTS.contains(&t.as_str()))
+}
+
+/// `contenteditable` as a state: `Some(true)` for ""/`true`/
+/// `plaintext-only`, `Some(false)` for `false`, `None` = inherit.
+fn content_editable(elem: &ElementData) -> Option<bool> {
+    let value = elem
+        .attributes
+        .get("contenteditable")?
+        .trim()
+        .to_ascii_lowercase();
+    match value.as_str() {
+        "" | "true" | "plaintext-only" => Some(true),
+        "false" => Some(false),
+        _ => None,
+    }
+}
+
+/// Language-range match (selectors-4 `:lang()`, implicit wildcard): equal,
+/// or a prefix ending at a subtag boundary (`en` matches `en-US`, not
+/// `eng`); `*` matches any language. Both already lower-cased.
+fn lang_matches(lang: &str, range: &str) -> bool {
+    if range == "*" {
+        return !lang.is_empty();
+    }
+    if range.is_empty() || lang.is_empty() {
+        return false;
+    }
+    lang == range || (lang.starts_with(range) && lang.as_bytes().get(range.len()) == Some(&b'-'))
+}
+
+/// A strongly right-to-left character (Hebrew, Arabic, Syriac, Thaana,
+/// N'Ko, … and their presentation forms) — the `dir=auto` scan.
+fn is_strong_rtl(c: char) -> bool {
+    matches!(c as u32,
+        0x0590..=0x08FF | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFF | 0x10800..=0x10FFF | 0x1E800..=0x1EFFF)
+}
+
+/// The first strong direction in `text`: `Some(true)` = rtl.
+fn first_strong(text: &str) -> Option<bool> {
+    text.chars().find_map(|c| {
+        if is_strong_rtl(c) {
+            Some(true)
+        } else if c.is_alphabetic() {
+            Some(false)
+        } else {
+            None
+        }
+    })
+}
+
+fn dir_attr(elem: &ElementData) -> Option<String> {
+    elem.attributes
+        .get("dir")
+        .map(|d| d.trim().to_ascii_lowercase())
+}
+
+/// HTML "directionality" — `true` = rtl. `dir=ltr|rtl` wins; `dir=auto`
+/// (and a `<bdi>` without a valid `dir`) takes the first strong character
+/// (an `<input>`/`<textarea>`'s value; otherwise descendant text, skipping
+/// `<bdi>`, `<script>`, `<style>`, `<textarea>` and elements with their own
+/// valid `dir`), ltr when none; anything else inherits; the root is ltr.
+fn direction(doc: &Document, id: NodeId) -> bool {
+    let mut cur = Some(id);
+    while let Some(at) = cur {
+        let Some(elem) = doc.element_data(at) else {
+            cur = doc.get(at).and_then(|n| n.parent);
+            continue;
+        };
+        let dir = dir_attr(elem);
+        match dir.as_deref() {
+            Some("rtl") => return true,
+            Some("ltr") => return false,
+            Some("auto") => return auto_direction(doc, at, elem),
+            _ if elem.tag_name.eq_ignore_ascii_case("bdi") => {
+                return auto_direction(doc, at, elem);
+            }
+            _ => {}
+        }
+        cur = doc.get(at).and_then(|n| n.parent);
+    }
+    false
+}
+
+fn auto_direction(doc: &Document, id: NodeId, elem: &ElementData) -> bool {
+    if elem.tag_name.eq_ignore_ascii_case("input") || elem.tag_name.eq_ignore_ascii_case("textarea")
+    {
+        let value = match elem.attributes.get("value") {
+            Some(v) => v.clone(),
+            None if elem.tag_name.eq_ignore_ascii_case("textarea") => child_text(doc, id),
+            None => String::new(),
+        };
+        return first_strong(&value).unwrap_or(false);
+    }
+    let mut stack: Vec<NodeId> = doc
+        .get(id)
+        .map(|n| n.children.iter().rev().copied().collect())
+        .unwrap_or_default();
+    while let Some(at) = stack.pop() {
+        let Some(node) = doc.get(at) else { continue };
+        match &node.node_type {
+            NodeType::Text(text) => {
+                if let Some(rtl) = first_strong(text) {
+                    return rtl;
+                }
+            }
+            NodeType::Element(child) => {
+                let skip = ["bdi", "script", "style", "textarea"]
+                    .iter()
+                    .any(|t| child.tag_name.eq_ignore_ascii_case(t))
+                    || matches!(dir_attr(child).as_deref(), Some("ltr" | "rtl" | "auto"));
+                if !skip {
+                    stack.extend(node.children.iter().rev().copied());
+                }
+            }
+        }
+    }
+    false
+}
+
 fn is_text_entry(elem: &ElementData) -> bool {
     if elem.tag_name.eq_ignore_ascii_case("textarea") {
         return true;
@@ -462,6 +629,120 @@ impl MatchingElement<'_> {
             cur = self.doc.get(id).and_then(|n| n.parent);
         }
         false
+    }
+
+    /// A control's current value (this engine keeps it in `value`); a
+    /// `<textarea>` without one shows its text.
+    fn current_value(&self, elem: &ElementData) -> String {
+        match elem.attributes.get("value") {
+            Some(v) => v.clone(),
+            None if elem.tag_name.eq_ignore_ascii_case("textarea") => child_text(self.doc, self.id),
+            None => String::new(),
+        }
+    }
+
+    /// `:read-write`: a mutable text control (`readonly` applies, neither
+    /// `readonly` nor disabled) or an editable element (`contenteditable`,
+    /// inherited until `false`).
+    fn is_read_write(&self, elem: &ElementData) -> bool {
+        let control = elem.tag_name.eq_ignore_ascii_case("textarea")
+            || input_type(elem).is_some_and(|t| {
+                TEXT_INPUTS.contains(&t.as_str()) || DATE_INPUTS.contains(&t.as_str())
+            });
+        if control {
+            return !elem.attributes.contains_key("readonly") && !self.is_disabled(elem);
+        }
+        let mut cur = Some(self.id);
+        while let Some(id) = cur {
+            if let Some(editable) = self.doc.element_data(id).and_then(content_editable) {
+                return editable;
+            }
+            cur = self.doc.get(id).and_then(|n| n.parent);
+        }
+        false
+    }
+
+    /// The radio group of `elem` (same `name`, same form owner — the
+    /// nearest `<form>` ancestor), `elem` included; a radio without a name
+    /// is alone.
+    fn radio_group_checked(&self, elem: &ElementData) -> bool {
+        let Some(name) = elem.attributes.get("name").filter(|n| !n.is_empty()) else {
+            return elem.attributes.contains_key("checked");
+        };
+        let form_of = |id: NodeId| {
+            let mut cur = self.doc.get(id).and_then(|n| n.parent);
+            while let Some(at) = cur {
+                if self
+                    .doc
+                    .element_data(at)
+                    .is_some_and(|e| e.tag_name.eq_ignore_ascii_case("form"))
+                {
+                    return Some(at);
+                }
+                cur = self.doc.get(at).and_then(|n| n.parent);
+            }
+            None
+        };
+        let form = form_of(self.id);
+        let mut root = self.id;
+        while let Some(parent) = self.doc.get(root).and_then(|n| n.parent) {
+            root = parent;
+        }
+        let mut stack = vec![form.unwrap_or(root)];
+        while let Some(at) = stack.pop() {
+            let Some(node) = self.doc.get(at) else {
+                continue;
+            };
+            if let NodeType::Element(e) = &node.node_type {
+                if input_type(e).as_deref() == Some("radio")
+                    && e.attributes.get("name") == Some(name)
+                    && e.attributes.contains_key("checked")
+                    && form_of(at) == form
+                {
+                    return true;
+                }
+                stack.extend(node.children.iter().copied());
+            }
+        }
+        false
+    }
+
+    /// `:indeterminate`: a radio whose group has nothing checked, a
+    /// `<progress>` without `value`. Checkboxes: never — no
+    /// `indeterminate` IDL yet.
+    fn is_indeterminate(&self, elem: &ElementData) -> bool {
+        match input_type(elem).as_deref() {
+            Some("radio") => !self.radio_group_checked(elem),
+            Some(_) => false,
+            None => {
+                elem.tag_name.eq_ignore_ascii_case("progress")
+                    && !elem.attributes.contains_key("value")
+            }
+        }
+    }
+
+    /// `:invalid`, only the `required` constraint: an empty text control,
+    /// an unchecked checkbox, a radio group with nothing checked — among
+    /// candidates for validation (not disabled, not `readonly`).
+    fn is_invalid(&self, elem: &ElementData) -> bool {
+        if !elem.attributes.contains_key("required") || self.is_disabled(elem) {
+            return false;
+        }
+        let textarea = elem.tag_name.eq_ignore_ascii_case("textarea");
+        let kind = input_type(elem);
+        let text = textarea
+            || kind.as_deref().is_some_and(|t| {
+                TEXT_INPUTS.contains(&t) || DATE_INPUTS.contains(&t) || t == "file"
+            });
+        if text {
+            return !elem.attributes.contains_key("readonly")
+                && self.current_value(elem).is_empty();
+        }
+        match kind.as_deref() {
+            Some("checkbox") => !elem.attributes.contains_key("checked"),
+            Some("radio") => !self.radio_group_checked(elem),
+            _ => false,
+        }
     }
 
     /// Mirrors `is_engaged` but as a free helper so it doesn't borrow `self`.

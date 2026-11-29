@@ -386,6 +386,7 @@ impl BrowserState {
                     current_url: Some(loaded.final_url),
                     status_text: "loaded".into(),
                     status_color: crate::palette::Tone::Muted,
+                    content_language: loaded.content_language,
                 };
                 self.commit_navigation(next_entry);
                 // Favicon is owned by `BrowserState` rather than
@@ -412,6 +413,7 @@ impl BrowserState {
                 // `location` global picks up the reloaded URL instead
                 // of the previous page's.
                 self.current_url = Some(loaded.final_url);
+                self.content_language = loaded.content_language;
                 self.install_document(
                     loaded.document_html,
                     loaded.stylesheet,

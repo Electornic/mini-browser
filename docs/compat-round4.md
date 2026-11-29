@@ -1413,6 +1413,42 @@ M (5일): 3a 2일(리뷰 반영 — 레거시 경로·링크·호버·rect), 3b 
   - apple 버린 선언 ours 194 → 198(+4)이다. 살아난 규칙 안 선언이라 정상이다(5단계 "전"에 들어감).
   - `style_ms` github **185.6**(×1.01) · apple **16.3**(×1.00).
 
+**4c — 나머지 의사 클래스(라벨 `r4-sel-4c` · 메모 뒤 `r4-sel-4c2` — 시간 기준 걸림 → 사용자가 받아들임 2026-11-29)**. "전" = `r4-sel-4b`.
+- **매칭**(`dom_select.rs`, 파싱은 `selector.rs` — 함수형은 `parse_non_ts_functional_pseudo_class`):
+  - `:lang(a, "b")`: 언어는 `Document::language_of` 가 정한다. 가장 가까운 `xml:lang`(같은 요소의 `lang` 을 이김), 그다음 `lang` 이다. `lang=""` 은 "모름"이라 걷기를 멈춘다. 둘 다 없으면 `Document::default_language` 다.
+    - 비교는 대소문자를 무시하고 하위 태그 경계에서 끊는다(`en` 은 `en-US` 에 맞고 `eng` 에는 안 맞음). `*` 는 아무 언어에나 맞는다.
+    - 기본 언어는 마지막 `<meta http-equiv=content-language>`(쉼표가 없을 때 첫 토큰), 그다음 HTTP `Content-Language`(하나일 때만)다. 헤더는 `LoadedDocument` → `HistoryEntry` → `BrowserState::content_language` 로 가고, 설치 때 `apply_default_language` 가 문서에 넣는다(뒤로 가기도 헤더를 지킴).
+    - 요소별 언어는 리비전마다 메모한다(`LanguageMemo` — 아래 시간 참고).
+  - `:dir(ltr|rtl)`: `dir=ltr|rtl` 이 이긴다. `dir=auto` 와 `dir` 없는 `<bdi>` 는 첫 강한 방향 글자로 정한다(입력칸은 값, 그 밖은 자손 글자 — `bdi`·`script`·`style`·`textarea`·자기 `dir` 가 있는 요소는 건너뜀). 강한 글자가 없으면 ltr 이다. 그 밖의 값은 상속하고, 루트는 ltr 이다. 다른 인자(`:dir(sideways)`)는 유효하지만 아무것도 안 맞는다.
+  - `:placeholder-shown`: 텍스트류 `input`·`textarea` 에 비지 않은 `placeholder` 가 있고 **현재 값**(`value` 속성 — 입력이 이미 `touch()`, `textarea` 는 값이 없으면 글)이 비었을 때다.
+  - `:read-write` / `:read-only`: 텍스트·날짜류 `input`·`textarea` 가 `readonly`·disabled(`fieldset` 포함)가 아닐 때, 또는 `contenteditable`(상속, `false` 에서 끊김)일 때 read-write 다. 나머지는 read-only 다(체크박스·`select`·단추 포함).
+  - `:indeterminate`: 이름 그룹(같은 `name` + 같은 `<form>`)에 체크가 하나도 없는 라디오, `value` 없는 `<progress>` 다. 체크박스는 IDL `indeterminate` 가 없어서 거짓이다.
+  - `:invalid`: `required` 만 본다. 빈 텍스트 값, 체크 안 된 체크박스, 체크가 없는 라디오 그룹이 해당한다. disabled·`readonly` 는 빼고, `form:invalid` 전파와 `select` 는 없다.
+  - 항상 거짓(유효): `:-webkit-autofill`·`:autofill`·`:modal`(4a′ 의 `showModal()` 대화상자도 — 알려진 갭)·`:window-inactive`.
+  - `:has()`·`:host` 는 넣지 않았다(D7).
+- **테스트(+8 → 1330)**:
+  - `mb-dom` 스타일 6: `lang_matches_by_subtag_boundary_through_ancestors`, `empty_lang_breaks_inheritance`, `xml_lang_beats_lang`, `dir_auto_uses_the_first_strong_character`, `read_write_excludes_checkboxes`, `indeterminate_invalid_and_never_matching_pseudo_classes`.
+  - `actions.rs` 2: `placeholder_shown_tracks_the_current_value`(에이전트가 입력하면 힌트가 사라지고, 비우면 돌아옴), `lang_falls_back_to_content_language_meta`(메타 > 헤더, `en, ko` 헤더는 언어 없음, 뒤로 가도 헤더 유지).
+- **퍼저**: 셀렉터 생성기에 4단계 의사 클래스 다섯 모양, 토큰 수프에 열 개, 요소에 `lang`·`dir`·`placeholder`·`required` 를 더했다. 기존 경우들이 바뀌지 않게 별도 난수열(`sel_rng`)을 쓴다 — 처음에 주 난수열을 쓰니 `fuzz_generator_covers_its_spec` 의 클립 모양 하한이 깨졌다. 기본 시드는 통과한다. 긴 실행 3만(레이아웃·CSS·이미지)은 메모 앞 코드와 **메모 뒤 현재 코드(`compat-cache/fuzz-4c2.log`) 모두 실패 0** 이다(레이아웃 3만 · 실패 서명 0, CSS 3만 · 패닉 0, 이미지 3만 · 실패 0).
+- **코퍼스 `r4-sel-4c`**(메모 앞 엔진으로 돌림 — 요소 결과는 메모와 무관):
+  - 요소 diff 없음, 새로 닿지 않음 0, `observation.txt` 는 모든 사이트에서 같다.
+  - 버린 규칙 ours: apple 1,235 → **27**(`:lang` 1,208), enwiki 29 → 4, github 97 → 79, docsrs 5 → 3, google 4 → 3, hani 1 → 0.
+  - 남은 막는 것은 `:has()`·결합자 상한·`:defined`(4d)·`:host`·`::part()`·`:is()`(mdn)·`::none`·`::v-deep` 이다.
+  - d2 의 `(no pseudo)` 0 → 1 은 이름표만 바뀐 것이다. `pre::-webkit-scrollbar-thumb:window-inactive` 는 전에는 `:window-inactive` 탓으로 셌는데, 이제 의사 요소 뒤 상태 의사 클래스라 셀렉터 크레이트가 버린다. 버린 수는 같다.
+  - 살아난 규칙 안 선언 때문에 버린 선언 ours 가 늘었다: apple +30, github +1, google +1(정상, 5단계 "전").
+- **⚠️ 시간 기준 걸림(×1.1)**: apple `style_ms` 가 ×1.1 을 넘는다.
+  - 같은 조건에서 번갈아 세 번씩 쟀다. `:lang` 만 다시 못 읽게 한 빌드(= 4b 동작)가 **16.2** ms, 현재(메모)가 **19.0** ms 로 **×1.17** 이다. 메모 전은 26.6(×1.63)이었다.
+  - 분해: `:lang` 을 파싱만 하고 매칭은 언제나 거짓인 빌드가 18.4 ms(×1.13)였다. 즉 **살아난 1,208 규칙(+@media 438)의 후보 시험만으로 기준을 넘는다**. 언어 계산이 그 위에 0.6 ms 를 더한다.
+  - apple 규칙 모양: `body:lang(ar)` 류(태그 버킷) 1,026, 왼쪽에 `:lang` 156, **`[lang]:lang(ar)` 류(범용 목록 — 모든 요소에서 시험) 56** 이다.
+  - github 는 181.5(×0.98)로 문제없다.
+  - 고를 것: (1) apple +2.8 ms 를 받아들인다, (2) 끼워 넣기 2/2 로 규칙 색인에 속성 이름 버킷(`[lang]`)을 더해 범용 목록을 줄인다(F4 동등성 — `dom_select` 의 속성 매칭과 키를 맞춤), (3) 그 밖.
+  - **결정(2026-11-29, 사용자): (1) 받아들인다.** 원래 기준 "GitHub·apple 스타일 시간 ×1.1 안"은 그대로 남긴다. apple 은 이 기준을 넘었고(×1.17), 넘은 채로 받아들인다. 이유:
+    - 절대 비용이 3 ms 미만이다(16.2 → 19.0 ms).
+    - 비용은 **살아난 `:lang` 1,208 규칙의 후보 시험**에서 나온다. 이것은 4단계가 의도한 효과다. 기준이 막으려던 위험인 조상 걷기는 메모 뒤 0.6 ms 뿐이다.
+    - github 는 ×0.98 그대로다.
+  - **안 쓴 선택지(나중 후보)**: 규칙 색인의 속성 이름 버킷이다. `[lang]:lang(x)` 같은 범용 56규칙을 속성 버킷으로 옮긴다. F4 동등성(평평한 색인·퍼저)이 지킨다. 5차 이후 성능 작업 후보로 둔다.
+  - **메모 뒤 다시 돌림(`r4-sel-4c2`, 코퍼스만 혼자 돌림)**: 시간 열 빼고 모든 열이 `r4-sel-4c` 와 같다. `observation.txt`·`elements.txt`·`unreachable.txt` 도 모든 사이트에서 바이트까지 같다. 이 실행의 `style_ms` 는 apple **17.4**(`r4-sel-p` 16.3 의 ×1.07), github **166.7**(×0.90)이다. 코퍼스 실행 사이의 흔들림이 위 번갈아 잰 차이(×1.17)만큼 커서, 판정은 번갈아 잰 값으로 했다(보수적).
+
 ### 테스트 (4단계)
 
 `lang_matches_by_subtag_boundary_through_ancestors`, `empty_lang_breaks_inheritance`, `xml_lang_beats_lang`, `lang_falls_back_to_content_language_meta`, `target_follows_fragment_navigation_but_not_push_state`, `closed_popover_is_hidden_by_the_ua_rule`, `closed_dialog_is_hidden_by_the_ua_rule`, `placeholder_shown_tracks_the_current_value`, `read_write_excludes_checkboxes`, `dir_auto_uses_the_first_strong_character`, `defined_is_false_until_custom_element_is_defined`(N5 에 따라).
@@ -1536,7 +1572,7 @@ M (3~4일).
 | 2 작은 JS | ✅ **완료(2026-11-29) — ① 목표 미달 8/20(범위 결정 4 + 진단 4, 사용자 결정 "진단 후 닫기")** · 2a ✅ · 2a-cap ✅ · 2b ✅(새로 닿지 않음 2 — 받아들임) · 2b 3겹 ✅ · 2c ✅ · 보충 ② ✅ · ④·③·견고성·새로 닿지 않음 ✅ | 2a `c76b2be` · 2a-cap `e60606f` · 2b `4fafa26` · 보안 `af1a065` · 2b 3겹 `8be909b` · 2c `2d54953` · 보충 ②·2단계 닫기 문서 커밋 대기 | 1243 → 1265(2a +22) → 1268(2a-cap +3) → 1286(2b +18) → 1288(2b 보안 수정 +2 — 따로 커밋) → 1290(2b 3겹 +2) → 1296(2c +6) | `r4-js-1`: ok 12 + ok\* 9 · nav-fail 0 · panic 0 · timeout 0 · `[mb-budget]` 0 → `r4-js-4`: ok 13 + ok\* 8(daum 미스 0) · 그 밖 그대로 | `r4-js-1`…`r4-js-4`·`r4-js-sup`: 8/20(그대로) — **목표 미달**, 진단표는 2단계 완료 기준 | `r4-js-1` **0.1012 (413/4,079)** · 0/76/94/243 — +5 는 korea-kr 새 요소, 새로 닿지 않음 0 → `r4-js-2` **0.1164 (416/3,575)** · 0/76/95/245 — enwiki 접힌 navbox −506, **새로 닿지 않음 2**(enwiki 목차) → `r4-js-4` **0.1164 (417/3,583)** · 0/76/95/246, 새로 닿지 않음 0 | `r4-js-1`: 52 / **224/272 (82.4%)** ← 179/272 / **6 · 9** ← 10 · 14 → `r4-js-2`: 40 / **235/272 (86.4%)** / **2 · 4** → `r4-js-3`: 41 / **236/272 (86.8%)** / **1 · 2** → `r4-js-4`: 36 / **244/272 (89.7%)** / **1 · 1** | | 겹마다 `r4-js-1`… → 보충 ② → `r4-js-sup`(후) / `r4-base-sup`(③④·보조의 기준). 2a: [2단계 메모](#2단계-구현-메모-2026-11-29). 표 밖 4/6(`attributes`·`getComputedStyle`·`AbortController`·`crypto`). 2a-cap 확인 라벨 `r4-js-1cap` = `r4-js-1`(빈 diff) |
 | 2a-keep 떼어 낸 노드 살림(**끼워 넣기 1/2**) | ✅(커밋 대기, 2a 와 함께) | | | | | | | | jQuery `buildFragment` 가 비운 상자의 노드를 다시 넣음 — tombstone 대신 떼어 놓기(`innerHTML =` 만 tombstone). 대가: 떼어 낸 서브트리는 문서가 바뀔 때까지 아레나에 남음(사용자 결정 2026-11-29) |
 | 3 레이아웃 | ✅ **완료(2026-11-29)** — 끼워 넣기 2/2(S7·S6) · 3d·3e → 5차 · P ✅ `ace4989` · **3a(mdn 111 받아들임) + 3c-1(S2, + flex 세로 stretch) ✅ `eb35e2a`** — 남은 5개는 S6 이 맡음 · 3b ✅ `7b9f576` · 3c-2(S3) ✅ `0d43f26` — 넓은 사이트 8 → **3**(기준 ≤3 맞춤) · S7 ✅ `6296a7f` · **S6 — 아홉 다시 닿음 · `offscreen_x` 37 → 1, 새로 닿지 않음 11 받아들임(사용자 2026-11-29)** · 3d·3e → 5차 · 끼워 넣기 2/2(S7·S6) | P `ace4989` · 3a + 3c-1 `eb35e2a` · 3b `7b9f576` · 3c-2 `0d43f26` · S7 `6296a7f` · S6 + 3단계 닫기 커밋 대기 | 1298(P 는 probe 만) → 1308(3a +10) → 1311(3c-1 +3) → 1312(3b +1) → 1313(3c-2 +1) → 1314(S7 +1) → 1315(S6 +1) | `r4-layout-p`: ok 17 + ok\* 4(crates.io 포함 — hani `ok*` → `ok`) · nav-fail 0 · panic 0 · timeout 0 · `[mb-budget]` 0 → `r4-layout-s6`: 같음(ok 17 + ok\* 4 · panic·timeout·nav-fail 0 · `[mb-budget]` 0) | 8/20(3단계 내내 그대로 — 3단계 몫 아님) | `r4-layout-p` **0.1164 (417/3,583)** · 0/76/95/246 → 3a `r4-layout-3a` **0.1281 (459/3,583)** · 0/189/93/177(새로 닿지 않음 123: mdn 111 사이드바 스크롤 상자 · apple 11 + google 1 = S2 가 드러남) → 3c-1 `r4-layout-3c1b` 0.1248 (437/3,501) → 3b 0.1088 (381) → 3c-2 0.0997 (349) → S7 0.0960 (336/3,500) → **S6 `r4-layout-s6` 0.0740 (259/3,499) · 0/183/1/75** — `offscreen_x` ours **95 → 1** | | | "전" = `r4-layout-p`(`r4-js-sup` 과 옛 열 같음 — hani 광고 미스 1 → 0 만). 넓은 상자 8곳 · 3c 원인표 모양 다섯(S1 3b · S2·S3 엔진 3c · S4 browser-too · S5 D7) · 목차 토글 = 블록 흐름 absolute 채움 폭(S7, 3a–3e 밖) · 3d·3e 코퍼스 대상 없음 — [3단계 메모](#3단계-구현-메모-2026-11-29) |
-| 4 셀렉터 | 진행 중 — **P ✅**(측정: 숨김 규칙 0 · 가 에서 잃는 요소 0 → R1 권고 가 · **N5 결정 나**(사용자 2026-11-29)) · **4a ✅**(골든 7번 사라짐, 코퍼스 요소 diff 0) · **4a′ ✅(끼워 넣기 1/2 — 대화상자·팝오버 열기)** · **4b ✅**(`:target` 88규칙 살아남, 요소 diff 0) | P `19608c6` · 4a + 4a′ `dd2be25` · 4b 커밋 대기 | 1315(P 는 probe 만) → 1317(4a +2) → 1321(4a′ +4) → 1322(4b +1) | `r4-sel-p`: `r4-layout-s6` 과 시간 열 빼고 같음 | 8/20(그대로) | 0.0740 (259/3,499) 그대로 | | | "전" = `r4-sel-p`. github·apple `style_ms` 184.4·16.3(×1.1 기준) |
+| 4 셀렉터 | 진행 중 — **P ✅**(측정: 숨김 규칙 0 · 가 에서 잃는 요소 0 → R1 권고 가 · **N5 결정 나**(사용자 2026-11-29)) · **4a ✅**(골든 7번 사라짐, 코퍼스 요소 diff 0) · **4a′ ✅(끼워 넣기 1/2 — 대화상자·팝오버 열기)** · **4b ✅**(`:target` 88규칙 살아남, 요소 diff 0) · **4c ✅**(`:lang` 1,208 등 살아남, 요소 diff 0 · apple 스타일 시간 ×1.17 > 기준 ×1.1 — **사용자가 받아들임** 2026-11-29) | P `19608c6` · 4a + 4a′ `dd2be25` · 4b `4e46194` · 4c 커밋 대기 | 1315(P 는 probe 만) → 1317(4a +2) → 1321(4a′ +4) → 1322(4b +1) → 1330(4c +8) | `r4-sel-p`: `r4-layout-s6` 과 시간 열 빼고 같음 | 8/20(그대로) | 0.0740 (259/3,499) 그대로 | | | "전" = `r4-sel-p`. github·apple `style_ms` 184.4·16.3(×1.1 기준) |
 | 4a′ 대화상자·팝오버 열기(**끼워 넣기 1/2**) | ✅(커밋 대기, 4a 와 함께) | | | | | | | | 4a 의 UA 숨김만으로는 닫힌 대화상자·팝오버를 열 길이 없음 — `show`/`showModal`/`close`, `showPopover`/`hidePopover`/`togglePopover`, `popovertarget`(사용자 "4a′ 넣고 커밋" 2026-11-29). 표 밖 API 아님(기존 요소의 빠진 멤버) |
 | 5 CSS 값 | 설계 | | | | | | | | |
 

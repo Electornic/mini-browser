@@ -22,6 +22,7 @@ impl BrowserState {
             images: self.images.clone(),
             font_data: self.font_data.clone(),
             external_scripts: self.external_scripts.clone(),
+            content_language: self.content_language.clone(),
             current_url: self.current_url.clone(),
             status_text: self.status_text.clone(),
             status_color: self.status_color,
@@ -35,6 +36,7 @@ impl BrowserState {
         // very first script execution rather than the stale previous
         // page (or empty buffer on the bootstrap path).
         self.current_url = entry.current_url;
+        self.content_language = entry.content_language;
         self.install_document(
             entry.document_html,
             entry.stylesheet,
@@ -115,6 +117,7 @@ impl BrowserState {
             current_url: None,
             status_text: title.into(),
             status_color: crate::palette::Tone::Stop,
+            content_language: None,
         }
     }
 }

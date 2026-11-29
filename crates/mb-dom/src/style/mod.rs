@@ -1371,6 +1371,108 @@ mod tests {
         out
     }
 
+    // ---- compat round 4 step 4c -------------------------------------------
+
+    /// `marks_by_id` with the document's default language set.
+    fn marks_with_language(
+        html: &str,
+        css: &str,
+        language: Option<&str>,
+    ) -> std::collections::BTreeMap<String, u8> {
+        let (mut document, root) = parse_html(html);
+        document.set_default_language(language.map(str::to_string));
+        let styled = style::style_tree(&document, root, &[parse_css(css)]);
+        let mut out = std::collections::BTreeMap::new();
+        let mut stack = vec![&styled];
+        while let Some(node) = stack.pop() {
+            if let crate::dom::NodeType::Element(e) = &node.node_type
+                && let Some(id) = e.attributes.get("id")
+            {
+                out.insert(id.clone(), mark(node.value("color").cloned()));
+            }
+            stack.extend(node.children.iter());
+        }
+        out
+    }
+
+    fn marks_of(marks: &std::collections::BTreeMap<String, u8>) -> String {
+        marks
+            .iter()
+            .map(|(k, v)| format!("{k}{v}"))
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    #[test]
+    fn lang_matches_by_subtag_boundary_through_ancestors() {
+        let marks = marks_by_id(
+            r#"<div><div lang="en-US"><p id="a">x</p></div><div lang="eng"><p id="b">x</p></div><div lang="EN"><section><p id="c">x</p></section></div><div lang="fr"><p id="d">x</p></div><div lang="zh-Hant-TW"><p id="e">x</p></div><p id="f">x</p></div>"#,
+            "p { color: #000000 } p:lang(en) { color: #000001 } p:lang(DE, \"zh-hant\") { color: #000002 }",
+        );
+        assert_eq!(marks_of(&marks), "a1 b0 c1 d0 e2 f0");
+    }
+
+    #[test]
+    fn empty_lang_breaks_inheritance() {
+        // `lang=""` is "unknown" — not the ancestor's, not the document's.
+        let marks = marks_with_language(
+            r#"<div><div lang="en"><section lang=""><p id="a">x</p></section><p id="b">x</p></div><p id="c">x</p></div>"#,
+            "p { color: #000000 } p:lang(en) { color: #000001 }",
+            Some("en"),
+        );
+        assert_eq!(marks_of(&marks), "a0 b1 c1");
+    }
+
+    #[test]
+    fn xml_lang_beats_lang() {
+        let marks = marks_by_id(
+            r#"<div><div lang="fr" xml:lang="en"><p id="a">x</p></div><div xml:lang="en"><p lang="fr" id="b">x</p></div></div>"#,
+            "p { color: #000000 } p:lang(en) { color: #000001 } p:lang(fr) { color: #000002 }",
+        );
+        assert_eq!(marks_of(&marks), "a1 b2");
+    }
+
+    #[test]
+    fn dir_auto_uses_the_first_strong_character() {
+        let marks = marks_by_id(
+            r#"<div><div dir="rtl"><p id="a">x</p><p dir="auto" id="b">123 abc</p></div><p dir="auto" id="c">!! שלום abc</p><bdi id="d">مرحبا</bdi><p id="e">x</p><div dir="auto" id="f"><span dir="ltr">abc</span>שלום</div><input dir="auto" id="g" value="שלום"><p dir="bogus" id="h">x</p></div>"#,
+            ":dir(rtl) { color: #000001 } :dir(ltr) { color: #000002 } :dir(sideways) { color: #000000 }",
+        );
+        assert_eq!(marks_of(&marks), "a1 b2 c1 d1 e2 f1 g1 h2");
+    }
+
+    #[test]
+    fn read_write_excludes_checkboxes() {
+        let marks = marks_by_id(
+            r#"<div><input id="a"><input type="checkbox" id="b"><input readonly id="c"><textarea id="d"></textarea><select id="e"></select><div contenteditable id="f"><p id="g">x</p><p contenteditable="false" id="j">x</p></div><input disabled id="h"><button id="i">x</button><input type="date" id="k"></div>"#,
+            ":read-write { color: #000001 } :read-only { color: #000002 }",
+        );
+        assert_eq!(marks_of(&marks), "a1 b2 c2 d1 e2 f1 g1 h2 i2 j2 k1");
+    }
+
+    #[test]
+    fn indeterminate_invalid_and_never_matching_pseudo_classes() {
+        // `:indeterminate`: a radio group with nothing checked, a
+        // `<progress>` without `value` (checkboxes: no IDL yet). `:invalid`:
+        // only `required` with an empty value. The always-false ones are
+        // valid, so the rule's other selectors stay.
+        let marks = marks_by_id(
+            r#"<div><form><input type="radio" name="g" id="a"><input type="radio" name="g" id="b"></form><form><input type="radio" name="g" id="c"><input type="radio" name="g" id="d" checked></form><input type="radio" id="e"><progress id="f"></progress><progress value="1" id="g"></progress><input type="checkbox" id="h"></div>"#,
+            ":indeterminate { color: #000001 }",
+        );
+        assert_eq!(marks_of(&marks), "a1 b1 c0 d0 e1 f1 g0 h0");
+        let marks = marks_by_id(
+            r#"<div><input required id="a"><input required value="x" id="b"><input required disabled id="c"><input required type="checkbox" id="d"><input required type="checkbox" checked id="e"><textarea required id="f"></textarea><textarea required id="g">x</textarea><input id="h"></div>"#,
+            ":invalid { color: #000001 }",
+        );
+        assert_eq!(marks_of(&marks), "a1 b0 c0 d1 e0 f1 g0 h0");
+        let marks = marks_by_id(
+            r#"<div><input id="a"><dialog open id="b">x</dialog><p id="n">x</p></div>"#,
+            "input:-webkit-autofill, input:autofill, :modal, p:window-inactive, #n { color: #000001 }",
+        );
+        assert_eq!(marks_of(&marks), "a0 b0 n1");
+    }
+
     #[test]
     fn checked_matches_checkbox_attribute() {
         let marks = child_marks(

@@ -22,6 +22,9 @@ pub struct LoadedDocument {
     pub external_scripts: HashMap<String, String>,
     pub final_url: net::Url,
     pub favicon: Option<resource::LoadedImage>,
+    /// The response's `Content-Language` header, as sent (`:lang()`'s last
+    /// fallback — compat round 4 step 4c).
+    pub content_language: Option<String>,
 }
 
 /// The HTTP request behind a navigation. Link clicks and the URL bar are a
@@ -172,6 +175,7 @@ fn document_from_response(fetch_result: net::FetchResult) -> Result<LoadedDocume
         )));
     }
 
+    let content_language = response.header("content-language").map(str::to_string);
     let content_type = response.header("content-type").unwrap_or("text/html");
     if content_type.starts_with("text/plain") {
         let body = String::from_utf8(response.body)
@@ -186,6 +190,7 @@ fn document_from_response(fetch_result: net::FetchResult) -> Result<LoadedDocume
             external_scripts: HashMap::new(),
             final_url,
             favicon: None,
+            content_language,
         });
     }
 
@@ -230,6 +235,7 @@ fn document_from_response(fetch_result: net::FetchResult) -> Result<LoadedDocume
         external_scripts,
         final_url,
         favicon,
+        content_language,
     })
 }
 

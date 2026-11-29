@@ -167,6 +167,20 @@ fn route(
         ("GET", "/selectors") => ("200 OK", String::new(), SELECTORS_PAGE.into()),
         ("GET", "/opening") => ("200 OK", String::new(), OPENING_PAGE.into()),
         ("GET", "/target") => ("200 OK", String::new(), TARGET_PAGE.into()),
+        ("GET", "/fields") => ("200 OK", String::new(), FIELDS_PAGE.into()),
+        // `:lang()` fallbacks (4c): the meta pragma beats the header; a
+        // header with two languages is no language.
+        ("GET", "/lang-meta") => (
+            "200 OK",
+            "Content-Language: en\r\n".into(),
+            LANG_PAGE.replace("<head>", "<head><meta http-equiv=\"Content-Language\" content=\"ko\">"),
+        ),
+        ("GET", "/lang-http") => ("200 OK", "Content-Language: en\r\n".into(), LANG_PAGE.into()),
+        ("GET", "/lang-many") => (
+            "200 OK",
+            "Content-Language: en, ko\r\n".into(),
+            LANG_PAGE.into(),
+        ),
         ("GET", "/app/fetcher") => ("200 OK", String::new(), FETCHER_PAGE.into()),
         // A real site over a real network: the document (plus its
         // subresources) takes longer than settle's frame budget lasts.
@@ -228,6 +242,22 @@ const DETACHED_PAGE: &str = r#"<html><head><title>Detached</title></head><body>
     document.body.insertBefore(kept, document.getElementById('out'));
   });
 </script>
+</body></html>"#;
+
+/// 4c: a search hint shown only while the field shows its placeholder.
+const FIELDS_PAGE: &str = r#"<html><head><title>Fields</title><style>
+.hint { display: none }
+#q:placeholder-shown + .hint { display: block }
+</style></head><body>
+<input id="q" placeholder="Search" aria-label="Query"><p class="hint"><a href="/welcome">Search tips</a></p>
+</body></html>"#;
+
+/// 4c: links shown by the document's language (no `lang` anywhere).
+const LANG_PAGE: &str = r#"<html><head><title>Lang</title><style>
+.k, .e { display: none }
+.k:lang(ko), .e:lang(en) { display: block }
+</style></head><body>
+<p class="k"><a href="/welcome">Korean link</a></p><p class="e"><a href="/welcome">English link</a></p>
 </body></html>"#;
 
 /// 4b: `:target` panels — shown only while their id is the fragment; an
@@ -1030,6 +1060,43 @@ fn target_follows_fragment_navigation_but_not_push_state() {
     );
     let d = b.click(find(&back_to_b, Role::Link, "Show D")).unwrap();
     assert_eq!(shown(&d), ["Named D link"]);
+}
+
+#[test]
+fn placeholder_shown_tracks_the_current_value() {
+    // 4c: `:placeholder-shown` reads the current value — typing hides the
+    // hint, clearing the field brings it back (each edit restyles).
+    let server = Server::start();
+    let mut b = browser(ApproveMode::Deny);
+    let page = b.navigate(&server.url("/fields")).unwrap();
+    find(&page, Role::Link, "Search tips");
+    let field = find(&page, Role::Textbox, "Query");
+    let typed = b.type_text(field, "tokio", false, false).unwrap();
+    assert!(!names(&typed).contains(&"Search tips".to_string()));
+    let cleared = b.type_text(field, "", true, false).unwrap();
+    find(&cleared, Role::Link, "Search tips");
+}
+
+#[test]
+fn lang_falls_back_to_content_language_meta() {
+    // 4c: no `lang` anywhere — the `<meta http-equiv=content-language>`
+    // pragma, else the HTTP header; either only when it is one language.
+    let server = Server::start();
+    let mut b = browser(ApproveMode::Deny);
+    let shown = |o: &Observation| {
+        ["Korean link", "English link"]
+            .into_iter()
+            .filter(|n| names(o).contains(&n.to_string()))
+            .collect::<Vec<_>>()
+    };
+    let meta = b.navigate(&server.url("/lang-meta")).unwrap();
+    assert_eq!(shown(&meta), ["Korean link"], "the pragma beats the header");
+    let http = b.navigate(&server.url("/lang-http")).unwrap();
+    assert_eq!(shown(&http), ["English link"]);
+    let many = b.navigate(&server.url("/lang-many")).unwrap();
+    assert!(shown(&many).is_empty(), "two languages: unknown");
+    let back = b.back().unwrap();
+    assert_eq!(shown(&back), ["English link"], "history keeps the header");
 }
 
 #[test]

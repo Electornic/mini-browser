@@ -88,7 +88,7 @@ impl ToCss for CssString {
 /// "never matches" the same way the previous hand-rolled matcher did;
 /// `:checked`/`:disabled`/`:enabled` read attributes — in this engine an
 /// element's current state *is* its attributes (compat round 3 step 4b).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NonTSPseudoClass {
     Hover,
     Focus,
@@ -108,6 +108,24 @@ pub enum NonTSPseudoClass {
     /// `:target` — `Document::target`, the URL fragment's indicated
     /// element (4b).
     Target,
+    // --- compat round 4 step 4c (dom_select.rs) ---
+    /// `:lang(a, b)` — the ranges, lower-cased, as written.
+    Lang(Box<[String]>),
+    /// `:dir(ltr)` / `:dir(rtl)` — `true` = rtl; any other ident matches
+    /// nothing (`DirOther`).
+    Dir(bool),
+    DirOther,
+    PlaceholderShown,
+    ReadOnly,
+    ReadWrite,
+    Indeterminate,
+    /// `required` + an empty value only (no other constraint).
+    Invalid,
+    /// `:-webkit-autofill` / `:autofill`, `:modal`, `:window-inactive` —
+    /// valid, never match (no autofill; no `:modal` state yet — a
+    /// `showModal()` dialog is a known gap; the window never deactivates
+    /// for the cascade).
+    NeverMatches(&'static str),
 }
 
 impl ToCss for NonTSPseudoClass {
@@ -128,6 +146,25 @@ impl ToCss for NonTSPseudoClass {
             NonTSPseudoClass::Enabled => ":enabled",
             NonTSPseudoClass::PopoverOpen => ":popover-open",
             NonTSPseudoClass::Target => ":target",
+            NonTSPseudoClass::Lang(ranges) => {
+                dest.write_str(":lang(")?;
+                for (i, range) in ranges.iter().enumerate() {
+                    if i > 0 {
+                        dest.write_str(", ")?;
+                    }
+                    cssparser::serialize_string(range, dest)?;
+                }
+                return dest.write_str(")");
+            }
+            NonTSPseudoClass::Dir(true) => ":dir(rtl)",
+            NonTSPseudoClass::Dir(false) => ":dir(ltr)",
+            NonTSPseudoClass::DirOther => ":dir(other)",
+            NonTSPseudoClass::PlaceholderShown => ":placeholder-shown",
+            NonTSPseudoClass::ReadOnly => ":read-only",
+            NonTSPseudoClass::ReadWrite => ":read-write",
+            NonTSPseudoClass::Indeterminate => ":indeterminate",
+            NonTSPseudoClass::Invalid => ":invalid",
+            NonTSPseudoClass::NeverMatches(name) => name,
         })
     }
 }
@@ -373,6 +410,36 @@ impl<'i> selectors::parser::Parser<'i> for SelectorParserImpl {
         })
     }
 
+    /// `:lang(a, "b")` and `:dir(ltr|rtl)` (compat round 4 step 4c).
+    fn parse_non_ts_functional_pseudo_class(
+        &self,
+        name: &str,
+        parser: &mut cssparser::Parser<'i>,
+        _after_part: bool,
+    ) -> Result<NonTSPseudoClass, CssParseError<Self::Error>> {
+        match name.to_ascii_lowercase().as_str() {
+            "lang" => {
+                let ranges = parser.parse_comma_separated(|p| {
+                    Ok(p.expect_ident_or_string()?.to_ascii_lowercase())
+                })?;
+                Ok(NonTSPseudoClass::Lang(ranges.into_boxed_slice()))
+            }
+            "dir" => {
+                let ident = parser.expect_ident()?;
+                Ok(if ident.eq_ignore_ascii_case("rtl") {
+                    NonTSPseudoClass::Dir(true)
+                } else if ident.eq_ignore_ascii_case("ltr") {
+                    NonTSPseudoClass::Dir(false)
+                } else {
+                    NonTSPseudoClass::DirOther
+                })
+            }
+            _ => Err(CssParseError::custom(
+                selectors::parser::SelectorParseErrorKind::UnsupportedPseudoClassOrElement,
+            )),
+        }
+    }
+
     fn parse_non_ts_pseudo_class(
         &self,
         name: &str,
@@ -395,6 +462,15 @@ impl<'i> selectors::parser::Parser<'i> for SelectorParserImpl {
             "enabled" => Ok(NonTSPseudoClass::Enabled),
             "popover-open" => Ok(NonTSPseudoClass::PopoverOpen),
             "target" => Ok(NonTSPseudoClass::Target),
+            "placeholder-shown" => Ok(NonTSPseudoClass::PlaceholderShown),
+            "read-only" => Ok(NonTSPseudoClass::ReadOnly),
+            "read-write" => Ok(NonTSPseudoClass::ReadWrite),
+            "indeterminate" => Ok(NonTSPseudoClass::Indeterminate),
+            "invalid" => Ok(NonTSPseudoClass::Invalid),
+            "-webkit-autofill" => Ok(NonTSPseudoClass::NeverMatches(":-webkit-autofill")),
+            "autofill" => Ok(NonTSPseudoClass::NeverMatches(":autofill")),
+            "modal" => Ok(NonTSPseudoClass::NeverMatches(":modal")),
+            "window-inactive" => Ok(NonTSPseudoClass::NeverMatches(":window-inactive")),
             _ => Err(CssParseError::custom(
                 selectors::parser::SelectorParseErrorKind::UnsupportedPseudoClassOrElement,
             )),

@@ -131,6 +131,46 @@ pub struct Document {
     /// a same-document fragment navigation and on traversal — never by
     /// `pushState`. Written only through [`Self::set_target`].
     target: Option<NodeId>,
+    /// The document's default language for `:lang()` when no ancestor
+    /// says (compat round 4 step 4c): the `<meta http-equiv=
+    /// content-language>` pragma, else the HTTP `Content-Language` —
+    /// each only when it is one tag. Set by the browser at install.
+    default_language: Option<String>,
+    /// `:lang()`'s per-element language, memoised per revision (4c — the
+    /// ancestor walk was apple's style-time cost). Not document state:
+    /// equal / cloned / defaulted as empty.
+    language_memo: LanguageMemo,
+}
+
+/// Element → its language (lower-cased; `None` = unknown), valid for one
+/// [`Document::revision`]. Interior mutability: matching only has `&Document`.
+#[derive(Default)]
+pub struct LanguageMemo(std::cell::RefCell<LanguageMap>);
+
+/// (revision, element → language).
+type LanguageMap = (
+    u64,
+    std::collections::HashMap<NodeId, Option<std::rc::Rc<str>>>,
+);
+
+impl Clone for LanguageMemo {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
+impl PartialEq for LanguageMemo {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for LanguageMemo {}
+
+impl std::fmt::Debug for LanguageMemo {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("LanguageMemo")
+    }
 }
 
 impl Document {
@@ -193,6 +233,62 @@ impl Document {
     /// after the write so the cache invariant survives.
     pub fn touch(&mut self) {
         self.revision = self.revision.wrapping_add(1);
+    }
+
+    /// The language `:lang()` falls back to (see the field).
+    pub fn default_language(&self) -> Option<&str> {
+        self.default_language.as_deref()
+    }
+
+    /// The language of element `id` for `:lang()` (lower-cased; `None` =
+    /// unknown): the nearest `xml:lang`, then `lang` (self or ancestor —
+    /// `lang=""` is unknown and stops the walk), else
+    /// [`Self::default_language`]. Memoised until the next revision.
+    pub fn language_of(&self, id: NodeId) -> Option<std::rc::Rc<str>> {
+        let mut memo = self.language_memo.0.borrow_mut();
+        if memo.0 != self.revision {
+            memo.0 = self.revision;
+            memo.1.clear();
+        }
+        let mut path = Vec::new();
+        let mut cur = Some(id);
+        let mut found: Option<Option<std::rc::Rc<str>>> = None;
+        while let Some(at) = cur {
+            if let Some(known) = memo.1.get(&at) {
+                found = Some(known.clone());
+                break;
+            }
+            path.push(at);
+            if let Some(NodeType::Element(elem)) = self.get(at).map(|n| &n.node_type)
+                && let Some(lang) = elem
+                    .attributes
+                    .get("xml:lang")
+                    .or(elem.attributes.get("lang"))
+            {
+                let lang = lang.trim().to_ascii_lowercase();
+                found = Some((!lang.is_empty()).then(|| std::rc::Rc::from(lang)));
+                break;
+            }
+            cur = self.get(at).and_then(|n| n.parent);
+        }
+        let language = found.unwrap_or_else(|| {
+            self.default_language
+                .as_deref()
+                .map(|l| l.trim().to_ascii_lowercase())
+                .filter(|l| !l.is_empty())
+                .map(std::rc::Rc::from)
+        });
+        for at in path {
+            memo.1.insert(at, language.clone());
+        }
+        language
+    }
+
+    pub fn set_default_language(&mut self, language: Option<String>) {
+        if self.default_language != language {
+            self.default_language = language;
+            self.touch();
+        }
     }
 
     /// The element `:target` matches.
