@@ -4967,4 +4967,49 @@ mod tests {
         // An inline-block is an atom — it keeps shrink-to-fit sizing.
         assert!(content(&layout, "ib").width < 300.0);
     }
+
+    #[test]
+    fn inline_wider_than_its_line_wraps_inside_it() {
+        // 3c-2 (shape S3). enwiki's references: `li > span.reference-text >
+        // cite > (text, a, i, a…)` was one unbreakable atom 2,338px wide in
+        // a 706px column, the `doi`/`ISBN` links off to the right. Now the
+        // too-wide inline takes lines of its own at the column's width and
+        // its pieces wrap inside it — every link within the column.
+        let piece = r#"<a class="l" href="x">a link with words</a> some plain text in between, "#;
+        let layout = page(
+            &format!(
+                r#"<ol class="refs"><li class="li"><span class="back">^</span> <span class="ref"><cite class="cite">{}</cite></span></li></ol>"#,
+                piece.repeat(12)
+            ),
+            ".refs { width: 300px; margin: 0; padding: 0; }",
+            (800.0, 600.0),
+        );
+        let li = content(&layout, "li");
+        let reference = content(&layout, "ref");
+        assert!(reference.width <= li.width + 0.5, "{reference:?} in {li:?}");
+        assert!(
+            reference.y > content(&layout, "back").y,
+            "starts its own line"
+        );
+        assert!(reference.height > 20.0, "several lines: {reference:?}");
+        fn links(b: &LayoutBox, out: &mut Vec<super::Rect>) {
+            if box_styled_node(b).is_some_and(|n| matches!(&n.node_type,
+                crate::dom::NodeType::Element(e) if e.attributes.get("class").is_some_and(|c| c == "l")))
+            {
+                out.push(b.dimensions.content);
+            }
+            for c in &b.children {
+                links(c, out);
+            }
+        }
+        let mut found = Vec::new();
+        links(&layout, &mut found);
+        assert_eq!(found.len(), 12);
+        for link in found {
+            assert!(
+                link.x + link.width <= li.x + li.width + 0.5,
+                "{link:?} past the column"
+            );
+        }
+    }
 }

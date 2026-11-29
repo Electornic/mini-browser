@@ -34,6 +34,9 @@ pub(super) fn layout_inline_children(
     let mut line_widths: Vec<f32> = Vec::new();
     let mut current_line: Vec<usize> = Vec::new();
     let mut current_width: f32 = 0.0;
+    // Inline elements wider than a whole line, laid out on lines of their
+    // own (3c-2 — see `splits_across_lines`).
+    let mut own_lines = vec![false; children.len()];
 
     for (idx, child) in children.iter().enumerate() {
         // `display: none` removes the child entirely — no width contribution,
@@ -58,6 +61,17 @@ pub(super) fn layout_inline_children(
             continue;
         }
         let child_w = inline_total_size(child, content_width).width;
+        if splits_across_lines(child, child_w, content_width) {
+            if !current_line.is_empty() {
+                lines.push(std::mem::take(&mut current_line));
+                line_widths.push(current_width);
+                current_width = 0.0;
+            }
+            own_lines[idx] = true;
+            lines.push(vec![idx]);
+            line_widths.push(content_width);
+            continue;
+        }
         if !current_line.is_empty() && current_width + child_w > content_width {
             lines.push(std::mem::take(&mut current_line));
             line_widths.push(current_width);
@@ -90,7 +104,13 @@ pub(super) fn layout_inline_children(
         let mut line_height = 0.0f32;
         for &child_idx in line_children {
             let child = &children[child_idx];
-            let mut child_box = layout_inline_or_inline_block(child, line_x, line_y, content_width);
+            let mut child_box = if own_lines[child_idx] {
+                // The line's width, its content wrapping inside (nested
+                // inlines that are too wide do the same, one level down).
+                layout_grid_item(child, line_x, line_y, content_width)
+            } else {
+                layout_inline_or_inline_block(child, line_x, line_y, content_width)
+            };
             let outer = outer_rect(&child_box);
             line_x += outer.width;
             line_height = line_height.max(outer.height);
@@ -155,6 +175,43 @@ pub(super) fn layout_inline_children(
     // visually spill below the paragraph background.
     let height = (max_bottom - content_y).max(max_float_bottom - content_y);
     (boxes, height)
+}
+
+/// Compat round 4 3c-2 (shape S3): an inline element wider than a whole
+/// line was one unbreakable atom — enwiki's references ran 2,338px to the
+/// right in a 706px column. Chrome breaks the inline box into a fragment
+/// per line. The bounded approximation here: such an element takes lines
+/// of its own, laid out at the line's width with its content wrapping
+/// inside (its box = the union of Chrome's fragments for anything longer
+/// than a line). It starts a new line instead of continuing the one
+/// before it — the difference from Chrome. Not while probing a size: the
+/// min-/max-content of inline content stays what it was (F1b/5f).
+fn splits_across_lines(child: &StyledNode, child_width: f32, line_width: f32) -> bool {
+    line_width > 0.0
+        && child_width > line_width + 0.5
+        && !in_intrinsic_probe()
+        && is_splittable_inline(child)
+        && !child.children.is_empty()
+}
+
+/// An inline box CSS can break across lines or split around a block: an
+/// element laid out as plain `inline` (not an inline-block / inline-flex
+/// atom, not a replaced element or form control — those are atomic).
+pub(super) fn is_splittable_inline(node: &StyledNode) -> bool {
+    let NodeType::Element(element) = &node.node_type else {
+        return false;
+    };
+    let plain_inline = match node.value("display") {
+        None => true,
+        Some(Value::Keyword(k)) => k == "inline",
+        Some(_) => false,
+    };
+    plain_inline
+        && is_inline_node(node)
+        && !matches!(
+            element.tag_name.as_str(),
+            "img" | "input" | "select" | "textarea" | "button" | "svg" | "br" | "wbr"
+        )
 }
 
 /// An absolutely positioned / fixed child at its static position (pass 2

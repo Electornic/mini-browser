@@ -27,7 +27,7 @@ use std::borrow::Cow;
 
 use crate::{css::Value, dom::NodeType, style::StyledNode};
 
-use super::inline::is_inline_node;
+use super::inline::{is_inline_node, is_splittable_inline};
 use super::{has_float, is_display_none, is_layout_whitespace_text, is_out_of_flow};
 
 /// `display: contents` as specified (before the unusual-element and root
@@ -98,26 +98,6 @@ fn needs_copy(root: &StyledNode) -> bool {
         stack.extend(node.children.iter());
     }
     false
-}
-
-/// An inline box that CSS splits around a block child: an element laid
-/// out as plain `inline` (not an inline-block / inline-flex atom, not a
-/// replaced element or form control — those are atomic boxes).
-fn is_splittable_inline(node: &StyledNode) -> bool {
-    let NodeType::Element(element) = &node.node_type else {
-        return false;
-    };
-    let plain_inline = match node.value("display") {
-        None => true,
-        Some(Value::Keyword(k)) => k == "inline",
-        Some(_) => false,
-    };
-    plain_inline
-        && is_inline_node(node)
-        && !matches!(
-            element.tag_name.as_str(),
-            "img" | "input" | "select" | "textarea" | "button" | "svg" | "br" | "wbr"
-        )
 }
 
 /// An in-flow child that is a block-level box (not inline-level, not
