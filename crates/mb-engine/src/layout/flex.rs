@@ -2,7 +2,10 @@
 
 use crate::{css::Value, style::StyledNode};
 
-use super::inline::{layout_grid_item, layout_inline_block_node, layout_out_of_flow};
+use super::inline::{
+    layout_flex_item_at_width, layout_grid_item, layout_inline_block_node, layout_out_of_flow,
+    measure_inline_block_node,
+};
 use super::{
     LayoutBox, clamp_height, clamp_width, containing_block_height, has_height_limits,
     has_width_limits, in_intrinsic_probe, is_display_none, is_layout_whitespace_text,
@@ -92,6 +95,10 @@ pub(super) fn layout_flex_children(
             && !in_intrinsic_probe();
         boxes.push(if stretch_now {
             layout_grid_item(child, content_x, content_y, content_width)
+        } else if matches!(direction, FlexDirection::Row) {
+            // A row item is only measured here; it is laid out once, at the
+            // width flexing gives it, below (S6).
+            measure_inline_block_node(child, content_x, content_y, content_width)
         } else {
             layout_flex_item(child, content_x, content_y, content_width)
         });
@@ -178,6 +185,19 @@ pub(super) fn layout_flex_children(
                     grow_item_main(&mut boxes[i], delta, direction);
                 }
             }
+        }
+    }
+
+    // Row items: now the layout, once, at the resolved width — their
+    // children see the item's final width. Resizing the laid-out box after
+    // the fact (as columns still do on the main axis) left them at the
+    // base size: a 848px column whose articles were 1,240px wide (korea-kr),
+    // a `width: 100%` menu wider than its shrunk parent (github), a search
+    // box wider than its row (enwiki) — compat round 4 3단계 S6.
+    if matches!(direction, FlexDirection::Row) {
+        for &(i, child) in &in_flow {
+            let width = boxes[i].dimensions.content.width;
+            boxes[i] = layout_flex_item_at_width(child, content_x, content_y, content_width, width);
         }
     }
 
@@ -446,10 +466,10 @@ fn force_item_content_main(
 }
 
 fn grow_item_main(layout_box: &mut LayoutBox, delta: f32, direction: FlexDirection) {
-    // Resize is post-hoc on the item's content rect — children that were laid
-    // out in pass 1 keep their original positions, so any extra space appears
-    // as background area at the trailing edge. This is the same simplification
-    // already used by stretch_item_to_cross.
+    // Resize of the item's content rect. A row item is still only measured
+    // at this point and is laid out at the result afterwards; a column
+    // item's children keep their pass-1 positions (extra height appears as
+    // background at the bottom).
     match direction {
         FlexDirection::Row => {
             layout_box.dimensions.content.width =

@@ -5060,4 +5060,34 @@ mod tests {
             "out of flow"
         );
     }
+
+    #[test]
+    fn row_flex_item_children_use_its_flexed_width() {
+        // 3단계 S6. Legacy row flex laid each item out at its base size and
+        // then only resized the item's box: korea-kr's 848px column kept
+        // 1,240px articles (their right-pinned "more" links landed on the
+        // next column), github's `width: 100%` menu stayed wider than its
+        // shrunk parent. Now a row item is laid out once at its flexed
+        // width. Both paths: native taffy and legacy (`LEGACY`).
+        let words = "word ".repeat(60);
+        for extra in ["", LEGACY] {
+            let layout = page(
+                &format!(
+                    r#"<div class="row">{extra}<div class="shrunk"><div class="article">{words}</div></div><div class="side">side</div></div>
+                       <div class="row2"><div class="grown"><div class="menu">menu</div></div><div class="fixed">fixed</div></div>"#
+                ),
+                ".row, .row2 { display: flex; width: 400px; }
+                 .side { width: 150px; flex-shrink: 0; }
+                 .article, .menu { width: 100%; }
+                 .grown { flex-grow: 1; } .fixed { width: 100px; }",
+                (800.0, 600.0),
+            );
+            let shrunk = content(&layout, "shrunk");
+            assert_eq!(shrunk.width, 250.0, "{extra:?}");
+            assert_eq!(content(&layout, "article").width, 250.0, "{extra:?}");
+            assert_eq!(content(&layout, "side").x, shrunk.x + 250.0, "{extra:?}");
+            assert_eq!(content(&layout, "grown").width, 300.0, "{extra:?}");
+            assert_eq!(content(&layout, "menu").width, 300.0, "{extra:?}");
+        }
+    }
 }

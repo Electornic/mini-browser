@@ -691,7 +691,7 @@ pub(super) fn layout_inline_block_node(
     y: f32,
     available_width: f32,
 ) -> LayoutBox {
-    layout_inline_block_node_as(node, x, y, available_width, false)
+    layout_inline_block_node_as(node, x, y, available_width, ItemWidth::ShrinkToFit)
 }
 
 /// A grid item in its area: like an inline-block, except that with no
@@ -699,7 +699,59 @@ pub(super) fn layout_inline_block_node(
 /// stretch`, the default) instead of shrinking to fit — so its content is
 /// laid out at the column's width, not the container's.
 pub(super) fn layout_grid_item(node: &StyledNode, x: f32, y: f32, area_width: f32) -> LayoutBox {
-    layout_inline_block_node_as(node, x, y, area_width, true)
+    layout_inline_block_node_as(node, x, y, area_width, ItemWidth::Stretch)
+}
+
+/// A row flex item laid out once at the content width its flex line
+/// resolved (compat round 4 3단계 S6) — its children see the final width.
+pub(super) fn layout_flex_item_at_width(
+    node: &StyledNode,
+    x: f32,
+    y: f32,
+    available_width: f32,
+    content_width: f32,
+) -> LayoutBox {
+    layout_inline_block_node_as(node, x, y, available_width, ItemWidth::Exact(content_width))
+}
+
+/// What a row flex item would measure without laying it out: its edges
+/// and the content width `layout_inline_block_node` would give it (the
+/// flex line's base size). Same functions, memoised — no layout pass.
+pub(super) fn measure_inline_block_node(
+    node: &StyledNode,
+    x: f32,
+    y: f32,
+    available_width: f32,
+) -> LayoutBox {
+    let margin = edge_sizes(node, "margin", available_width);
+    let padding = edge_sizes(node, "padding", available_width);
+    let border = edge_sizes(node, "border", available_width);
+    LayoutBox {
+        box_type: container_box_type(node),
+        dimensions: Dimensions {
+            content: Rect {
+                x: x + margin.left + border.left + padding.left,
+                y: y + margin.top + border.top + padding.top,
+                width: inline_block_resolved_width(node, available_width),
+                height: 0.0,
+            },
+            padding,
+            border,
+            margin,
+        },
+        children: Vec::new(),
+    }
+}
+
+/// How an inline-block-like box gets its content width.
+#[derive(Clone, Copy)]
+enum ItemWidth {
+    /// Its own `width`, else shrink-to-fit (inline-block, out of flow).
+    ShrinkToFit,
+    /// Fill the available width unless it has a width (grid item).
+    Stretch,
+    /// Decided by the caller (a row flex item after flexing).
+    Exact(f32),
 }
 
 fn layout_inline_block_node_as(
@@ -707,14 +759,14 @@ fn layout_inline_block_node_as(
     x: f32,
     y: f32,
     available_width: f32,
-    stretch: bool,
+    mode: ItemWidth,
 ) -> LayoutBox {
     // Inline-block ignores `margin: auto` (auto only collapses for in-flow
     // blocks), so we just take the raw declared margins here.
     let margin = edge_sizes(node, "margin", available_width);
     let padding = edge_sizes(node, "padding", available_width);
     let border = edge_sizes(node, "border", available_width);
-    let stretched = (stretch
+    let stretched = (matches!(mode, ItemWidth::Stretch)
         && content_width_value(node, "width", available_width).is_none()
         && intrinsic_width(node).is_none())
     .then(|| {
@@ -728,8 +780,10 @@ fn layout_inline_block_node_as(
             .max(0.0);
         clamp_width(node, fill, available_width)
     });
-    let content_width =
-        stretched.unwrap_or_else(|| inline_block_resolved_width(node, available_width));
+    let content_width = match mode {
+        ItemWidth::Exact(width) => width.max(0.0),
+        _ => stretched.unwrap_or_else(|| inline_block_resolved_width(node, available_width)),
+    };
 
     let content_x = x + margin.left + border.left + padding.left;
     let content_y = y + margin.top + border.top + padding.top;
