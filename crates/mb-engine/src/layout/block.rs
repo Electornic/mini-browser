@@ -14,9 +14,35 @@ use super::{
     Dimensions, EdgeSizes, LayoutBox, Rect, apply_relative_offset, child_height, clamp_height,
     clamp_width, container_box_type, content_width_value, definite_height, edge_sizes,
     intrinsic_height, intrinsic_width, is_auto, is_display_none, is_float_left, is_float_right,
-    is_layout_whitespace_text, is_out_of_flow, length_value, outer_rect, shift_layout_subtree,
-    with_containing_block_height,
+    is_layout_whitespace_text, is_out_of_flow, length_like, length_value, outer_rect,
+    shift_layout_subtree, with_containing_block_height,
 };
+
+/// An absolute / fixed child of a block container at its static position
+/// (pass 2 moves it). With `width: auto` it is shrink-to-fit (CSS 2.1
+/// §10.3.7) unless both `left` and `right` are set: then its width is the
+/// containing block's minus the insets, which filling the in-flow parent
+/// approximates (pass 2 doesn't resize). Before 3단계 S7 every block-flow
+/// absolute filled the parent: enwiki's 22px table-of-contents toggle was
+/// 162px and covered the links beside it. Like a float (3d): the
+/// shrink-to-fit width first, then the block algorithm at that width —
+/// not `layout_out_of_flow`'s inline-block path, which stacks every child
+/// (whitespace too) instead of grouping inline runs (yna's carousel
+/// buttons fell below their 30px bar). A table keeps the block path (it
+/// sizes itself). The cursor doesn't move — out of flow.
+pub(super) fn layout_out_of_flow_in_block(
+    child: &StyledNode,
+    x: f32,
+    y: f32,
+    width: f32,
+) -> LayoutBox {
+    let both_insets = length_like(child, "left").is_some() && length_like(child, "right").is_some();
+    let mut frozen = y;
+    if both_insets || is_table_container(child) {
+        return layout_node(child, x, &mut frozen, width);
+    }
+    layout_node_sized(child, x, &mut frozen, width, float_width(child, width))
+}
 
 pub(super) fn layout_node(
     node: &StyledNode,
@@ -168,8 +194,12 @@ fn layout_node_sized(
                     continue;
                 }
                 if is_out_of_flow(child) {
-                    let mut frozen = child_cursor_y;
-                    children.push(layout_node(child, content_x, &mut frozen, content_width));
+                    children.push(layout_out_of_flow_in_block(
+                        child,
+                        content_x,
+                        child_cursor_y,
+                        content_width,
+                    ));
                     continue;
                 }
 

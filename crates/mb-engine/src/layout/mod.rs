@@ -5012,4 +5012,52 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn block_flow_absolute_is_shrink_to_fit() {
+        // 3단계 S7. enwiki's table-of-contents toggle: an icon button,
+        // `position: absolute; left: -11px`, in a block-flow `li`. It filled
+        // the `li` (162px) and, painted above, covered the link text beside
+        // it. CSS 2.1 §10.3.7: `width: auto` without both insets is
+        // shrink-to-fit. Both insets still fill (the containing block minus
+        // them — the in-flow parent here); an explicit width wins.
+        let layout = page(
+            r#"<ul class="toc"><li class="item"><a class="link" href="x">Browser market</a><button class="toggle"><span class="icon"></span><span class="sr">Toggle Browser market subsection</span></button></li></ul>
+               <div class="box"><div class="both">both insets</div><div class="fixed">explicit</div><div class="right">right only</div><p class="after">after</p></div>"#,
+            ".toc { width: 176px; margin: 0; padding: 0; list-style: none; }
+             .item { position: relative; padding-left: 12px; }
+             .link { display: block; }
+             .toggle { display: block; position: absolute; left: -11px; top: 1px; min-width: 22px; padding: 0; border: 1px solid; }
+             .icon { display: inline-block; width: 20px; height: 20px; }
+             .sr { display: block; position: absolute; width: 1px; height: 1px; overflow: hidden; margin: -1px; }
+             .box { position: relative; width: 400px; }
+             .both { position: absolute; left: 0; right: 0; }
+             .fixed { position: absolute; width: 50px; }
+             .right { position: absolute; right: 0; } .after { margin: 0; }",
+            (800.0, 600.0),
+        );
+        let toggle = content(&layout, "toggle");
+        assert!(
+            toggle.width <= 22.0,
+            "shrink-to-fit, not the li: {toggle:?}"
+        );
+        assert!(
+            toggle.x + toggle.width < content(&layout, "link").x + 12.0,
+            "beside the link text"
+        );
+        assert_eq!(content(&layout, "both").width, 400.0);
+        assert_eq!(content(&layout, "fixed").width, 50.0);
+        let right = content(&layout, "right");
+        assert!(right.width < 200.0, "{right:?}");
+        assert_eq!(
+            right.x + right.width,
+            content(&layout, "box").x + 400.0,
+            "pinned right"
+        );
+        assert_eq!(
+            content(&layout, "after").y,
+            content(&layout, "box").y,
+            "out of flow"
+        );
+    }
 }

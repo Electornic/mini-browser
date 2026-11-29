@@ -8,7 +8,7 @@ use crate::{
     style::StyledNode,
 };
 
-use super::block::layout_node;
+use super::block::{layout_node, layout_out_of_flow_in_block};
 use super::flex::{is_flex_container, layout_flex_children};
 use super::grid::{is_grid_container, layout_grid_children};
 use super::{
@@ -753,7 +753,14 @@ fn layout_inline_block_node_as(
                 .children
                 .iter()
                 .filter(|child| !is_display_none(child))
-                .map(|child| layout_node(child, content_x, &mut child_cursor_y, content_width))
+                .map(|child| {
+                    if is_out_of_flow(child) {
+                        // Out of flow: shrink-to-fit, no cursor move (S7).
+                        layout_out_of_flow_in_block(child, content_x, child_cursor_y, content_width)
+                    } else {
+                        layout_node(child, content_x, &mut child_cursor_y, content_width)
+                    }
+                })
                 .collect::<Vec<_>>();
             (children, child_height(node, content_y, child_cursor_y))
         }
