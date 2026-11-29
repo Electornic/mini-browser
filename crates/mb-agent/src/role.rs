@@ -81,6 +81,8 @@ pub(crate) fn classify(index: &DomIndex<'_>, id: NodeId) -> Option<Role> {
     match tag {
         "a" if index.has_attr(id, "href") => return Some(Role::Link),
         "button" => return Some(Role::Button),
+        // A details' summary is its disclosure button (compat round 5 1a).
+        "summary" if is_details_summary(index, id) => return Some(Role::Button),
         "textarea" => return Some(Role::Textbox),
         "select" => return Some(Role::Combobox),
         "input" => {
@@ -116,6 +118,19 @@ pub(crate) fn classify(index: &DomIndex<'_>, id: NodeId) -> Option<Role> {
         return Some(Role::Clickable);
     }
     None
+}
+
+/// `id` is the first `<summary>` child of a `<details>`.
+fn is_details_summary(index: &DomIndex<'_>, id: NodeId) -> bool {
+    index.parent(id).is_some_and(|parent| {
+        index.tag(parent) == Some("details")
+            && index
+                .children(parent)
+                .iter()
+                .copied()
+                .find(|&c| index.tag(c) == Some("summary"))
+                == Some(id)
+    })
 }
 
 /// Accessible name, in priority order: `aria-label`, `aria-labelledby`,

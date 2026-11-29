@@ -301,6 +301,28 @@ const EVENT_BOOT: &str = r#"
     // `load`) and history (`popstate` / `hashchange`). `detail`
     // shallow-copies onto the event (e.g. `{ state }` for popstate).
     // Returns `defaultPrevented`.
+    // An engine event fired from bootstrap JS (compat round 5 1a — the
+    // activation steps run inside JS, `js/activation.rs`): the same event
+    // shape and path as `__mb_dispatch_chain`, with `props` copied on
+    // (`detail`, `clientX`, `oldState`, ...). Taken and deleted by the
+    // activation boot; returns whether the event was NOT canceled.
+    globalThis.__mb_fire_internal = function (targetId, type, props, bubbles, cancelable, trusted) {
+        var event = makeEvent(type, targetId, null, false, bubbles);
+        event.cancelable = cancelable;
+        event.isTrusted = trusted;
+        if (props) {
+            for (var k in props) {
+                if (apply(hasOwn, props, [k])) event[k] = props[k];
+            }
+        }
+        var keys = eventPath(targetId);
+        if (keys.length && nodeConnected(keys[keys.length - 1])) {
+            apply(push, keys, ['document', 'window']);
+        }
+        runPath(event, keys, bubbles);
+        return !(cancelable && event.defaultPrevented);
+    };
+
     globalThis.__mb_dispatch_global = function (which, type, detail) {
         var target = (which === 'window') ? globalThis : doc;
         var event = {

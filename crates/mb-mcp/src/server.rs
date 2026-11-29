@@ -67,7 +67,7 @@ pub struct TypeParams {
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct PressParams {
     #[schemars(
-        description = "Enter, Backspace, Tab, Escape, ArrowUp, ArrowDown, PageUp or PageDown"
+        description = "Enter, Space, Backspace, Tab, Escape, ArrowUp, ArrowDown, PageUp or PageDown"
     )]
     pub key: String,
 }

@@ -256,7 +256,7 @@ G0 구현 ([mb-agent/src/index.rs](../crates/mb-agent/src/index.rs), [role.rs](.
 
 | 키 | 지금 | 계획 |
 |---|---|---|
-| Enter, Backspace, ArrowUp/Down, PageUp/PageDown | ✅ `WindowInput` 에 있음. Enter = 텍스트 칸의 폼 제출(textarea 는 줄바꿈) — **포커스된 버튼·링크를 활성화하지 않는다** | 포커스된 링크·버튼의 Enter 활성화(Chrome 동작) — 호환성 5차 후보 ([compat-round4.md](compat-round4.md) 범위 밖 목록) |
+| Enter, Space, Backspace, ArrowUp/Down, PageUp/PageDown | ✅ `WindowInput` 에 있음(Space 는 친 글자 `" "`). Enter·Space = Chrome 처럼 포커스된 링크·버튼·체크박스·`<summary>` 활성화, 텍스트 칸·체크박스·라디오의 Enter 는 폼의 기본 버튼으로 암묵 제출(textarea 는 줄바꿈) — 호환성 5차 1a ([compat-round5.md](compat-round5.md) D3) | Space 의 페이지 스크롤(Chrome)은 안 함 |
 | Tab | ✅ G1 `tab_pressed` | 렌더된 focusable(링크·컨트롤·`tabindex>=0`, disabled/hidden 제외)을 문서 순서로 순환. keydown preventDefault 존중. 양수 tabindex 순서·Shift+Tab 은 아직 |
 | Escape | ✅ G1 `escape_pressed` | 주소창 또는 페이지 포커스 해제. **셸(mb-shell)에선 Escape = 창 닫기를 유지**하므로 사람 입력으론 안 들어감 |
 | ArrowLeft/Right, Home/End, Delete | ❌ 보류 | 입력값에 **캐럿 위치 개념이 없음**(항상 끝에 추가/삭제) → 캐럿 모델이 생기면 |

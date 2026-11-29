@@ -93,14 +93,15 @@ pub const TYPE: &str = "\
 Type text into a text field or textarea identified by `id` (e.g. \"e12\").
 Returns the observation after typing (and after submit, if requested).
 - `clear: true` empties the field first; otherwise the text is appended to the current value.
-- `submit: true` presses Enter afterwards (submits the field's form).
+- `submit: true` presses Enter afterwards (submits the field's form, as a person's Enter would).
 - Password fields are filled in by the person: with the observation window open the call waits while they type it; otherwise it returns `handoff_required` (ask the user to type it in the browser).
 - Use `click` for buttons, checkboxes and links; `type` only works on fields listed as textbox.";
 
 pub const PRESS: &str = "\
 Press a single key on the focused element.
-Supported: Enter, Backspace, Tab (focus next element), Escape (drop focus), ArrowUp, ArrowDown, PageUp, PageDown (scroll).
-Enter in a text field submits its form (a newline in a textarea); it does not click a focused button or follow a focused link — use `click` for those.
+Supported: Enter, Space, Backspace, Tab (focus next element), Escape (drop focus), ArrowUp, ArrowDown, PageUp, PageDown (scroll).
+Enter follows a focused link and presses a focused button; in a text field, checkbox or radio it submits the form the way a person's Enter does (through its submit button); in a textarea it adds a newline.
+Space presses a focused button and ticks a focused checkbox or radio; in a text field it types a space. Neither key moves focus.
 Returns the observation after the page settles. Other keys return `unsupported_key`.";
 
 pub const SCROLL: &str = "\

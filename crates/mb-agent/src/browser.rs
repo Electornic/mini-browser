@@ -186,6 +186,7 @@ pub struct Screenshot {
 /// Keys `press` accepts.
 pub const SUPPORTED_KEYS: &[&str] = &[
     "Enter",
+    "Space",
     "Backspace",
     "Tab",
     "Escape",
@@ -427,13 +428,8 @@ impl AgentBrowser {
                 .and_then(|e| e.attributes.get("type"))
                 .map(|t| t.trim().to_ascii_lowercase())
                 .unwrap_or_default();
-            let tag = element.map(|e| e.tag_name.as_str()).unwrap_or("");
-            let text_field = tag == "textarea"
-                || (tag == "input"
-                    && matches!(
-                        input_type.as_str(),
-                        "" | "text" | "email" | "search" | "url" | "tel" | "number" | "password"
-                    ));
+            // The engine's own rule — the field its keystrokes edit.
+            let text_field = element.is_some_and(mb_runtime::state::is_text_field);
             (text_field, input_type == "password")
         };
         if !is_text_field {
@@ -488,6 +484,10 @@ impl AgentBrowser {
         let mut input = WindowInput::default();
         match key {
             "Enter" => input.enter_pressed = true,
+            // A space character: typed into a text field, else it
+            // activates a focused button / checkbox / radio / summary on
+            // keyup (compat round 5 1a).
+            "Space" => input.typed = " ".into(),
             "Backspace" => input.backspace_pressed = true,
             "Tab" => input.tab_pressed = true,
             "Escape" => input.escape_pressed = true,

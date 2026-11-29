@@ -476,6 +476,9 @@ impl BrowserState {
         // alone.
         self.cached_view = None;
         self.run_scripts();
+        // A top-level script's `a.click()` / `form.requestSubmit`-like
+        // activation leaves now, as the agent's (compat round 5 1a(b)).
+        self.drain_activation_queue();
     }
 
     // Walks the parsed document in tree order and runs every `<script>` tag
@@ -619,7 +622,9 @@ impl BrowserState {
         // resolves should see the freshly installed document, not the stale
         // one whose paint we're about to discard.
         self.poll_pending_navigation();
+        self.js.set_person_input(!input.from_agent);
         self.apply_input(input, viewport_width, viewport_height);
+        self.js.set_person_input(false);
 
         // Step 7 async: pump the JS event loop once per frame *before* the
         // layout pass. Timers/microtasks that came due since the previous
@@ -657,85 +662,24 @@ impl BrowserState {
             self.scroll_offset,
         );
 
-        // Page-area clicks fire JS click handlers on the live page first,
-        // then fall through to link navigation unless a handler called
-        // `event.preventDefault()`. Dispatch returns true in that case;
-        // the toy's first "JS suppresses a default browser action" path.
+        // A page-area click runs the click's default action through the
+        // one activation path (compat round 5 1a): JS `click` with the
+        // checkbox / radio pre-activation, then the target's action —
+        // a `<summary>` toggle, a popover, a label's second click; links
+        // and submissions are queued and leave through the policy gate
+        // below (`drain_activation_queue`). Same hit as `:hover`, so a
+        // cover takes the click as in Chrome and a hidden /
+        // `pointer-events: none` / inert element is never hit.
         let click_in_page = input.left_mouse_pressed
             && input
                 .mouse_position
                 .is_some_and(|(_, y)| y >= CHROME_HEIGHT);
-        let click_node_id = hover_hit.as_ref().and_then(|hit| hit.node_id);
-        let click_default_prevented = if click_in_page && let Some(node_id) = click_node_id {
-            self.js.dispatch_event(node_id, "click")
-        } else {
-            false
-        };
-
-        // A click that lands on a default-submit `<button>` inside a
-        // `<form>` resolves the form node now, so the post-dispatch
-        // default action below can submit it. We do the resolution
-        // here (before the borrow-mut path of navigation) but defer
-        // the actual submit until we know preventDefault wasn't called.
-        let submit_form_id = if click_in_page && let Some(id) = click_node_id {
-            let document = self.parsed_document.borrow();
-            find_default_submit_button(&document, id)
-                .and_then(|btn_id| find_enclosing_form(&document, btn_id))
-        } else {
-            None
-        };
-
-        // Page clicks are handled after layout exists so hit testing
-        // can use real rectangles. preventDefault on the click bubble
-        // suppresses both default actions (form submit and link nav).
-        // Form submit takes priority over link navigation since you
-        // don't typically nest a default-submit button inside a link.
-        // Checkbox / radio activation (directly, or through a <label>)
-        // is the click's default action too, so preventDefault skips it.
+        self.js.set_person_input(!input.from_agent);
         if click_in_page
-            && !click_default_prevented
-            && let Some(id) = click_node_id
+            && let Some(node_id) = hover_hit.as_ref().and_then(|hit| hit.node_id)
+            && let Some((x, y)) = input.mouse_position
         {
-            let target = {
-                let document = self.parsed_document.borrow();
-                find_checkable_activation_target(&document, id)
-            };
-            if let Some(control) = target {
-                self.toggle_checkable(control);
-            }
-        }
-
-        // The link a click follows is the hit node's nearest `<a href>`
-        // (compat round 4 step 1b-link) — the same hit the JS dispatch and
-        // label activation used, so a cover takes the click as in Chrome
-        // and a hidden / `pointer-events: none` / inert link is never hit.
-        // (`LinkTarget` geometry is left to the cursor and underlines.)
-        let link_href = if click_in_page && let Some(id) = click_node_id {
-            link_href_from(&self.parsed_document.borrow(), id)
-        } else {
-            None
-        };
-        // A `popovertarget` button shows / hides / toggles its popover —
-        // the button's activation behaviour when it doesn't submit a form
-        // (compat round 4 step 4a′). Same hit as everything above.
-        let popover_invoke = if click_in_page
-            && !click_default_prevented
-            && submit_form_id.is_none()
-            && let Some(id) = click_node_id
-        {
-            find_popover_invoker(&self.parsed_document.borrow(), id)
-        } else {
-            None
-        };
-        if let Some((target, action)) = popover_invoke {
-            self.js.invoke_popover(target, action);
-        }
-        if !click_default_prevented {
-            if let Some(form_id) = submit_form_id {
-                self.try_submit_form(form_id);
-            } else if let Some(href) = link_href {
-                self.navigate_to_href(&href);
-            }
+            self.js.activate(node_id, Some((x, y - CHROME_HEIGHT)));
         }
 
         self.clamp_scroll(viewport_height, document_view.document_height);
@@ -759,6 +703,9 @@ impl BrowserState {
         });
 
         self.dispatch_focus_change(input);
+        self.js.set_person_input(false);
+        // The frame's one drain (after input, timers and rAF).
+        self.drain_activation_queue();
         let hovered_href = self
             .hovered_link(input, &document_view.links)
             .map(|link| link.href.to_string());
@@ -971,53 +918,28 @@ impl BrowserState {
         std::mem::take(&mut self.policy_events)
     }
 
-    // Flip a checkbox, or select a radio and clear the others in its group
-    // (same `name`, same form — or the whole document when formless).
-    // Then fire `input` + `change`, which bubble, like a real toggle.
-    fn toggle_checkable(&mut self, control: NodeId) {
-        let changed = {
-            let mut document = self.parsed_document.borrow_mut();
-            let Some(elem) = document.element_data(control) else {
+    /// Run the navigations and submissions activation queued (compat
+    /// round 5 1a(b)) — once per frame and at the end of
+    /// `install_document`. Each goes through the policy gate as the
+    /// person's only when it was queued while a person's input event was
+    /// being dispatched; anything a timer, rAF, a top-level script or the
+    /// agent caused is the agent's (`from_agent`). A submit handler can
+    /// queue more, so a few rounds.
+    pub(super) fn drain_activation_queue(&mut self) {
+        for _ in 0..8 {
+            let queued = self.js.take_queued_actions();
+            if queued.is_empty() {
                 return;
-            };
-            let is_radio = elem
-                .attributes
-                .get("type")
-                .is_some_and(|t| t.trim().eq_ignore_ascii_case("radio"));
-            let was_checked = elem.attributes.contains_key("checked");
-            if is_radio {
-                if was_checked {
-                    false
-                } else {
-                    let group = elem.attributes.get("name").cloned();
-                    let scope = find_enclosing_form(&document, control);
-                    if let Some(group) = group {
-                        for other in radio_group(&document, scope, &group) {
-                            if let Some(e) = document.element_data_mut(other) {
-                                e.attributes.remove("checked");
-                            }
-                        }
-                    }
-                    if let Some(e) = document.element_data_mut(control) {
-                        e.attributes.insert("checked".into(), String::new());
-                    }
-                    true
-                }
-            } else {
-                if let Some(e) = document.element_data_mut(control) {
-                    if was_checked {
-                        e.attributes.remove("checked");
-                    } else {
-                        e.attributes.insert("checked".into(), String::new());
-                    }
-                }
-                true
             }
-        };
-        if changed {
-            self.parsed_document.borrow_mut().touch();
-            self.js.dispatch_event(control, "input");
-            self.js.dispatch_event(control, "change");
+            for item in queued {
+                let previous = self.input_from_agent;
+                self.input_from_agent = !item.from_person;
+                match item.action {
+                    js::ActivationAction::Navigate(href) => self.navigate_to_href(&href),
+                    js::ActivationAction::Submit(form) => self.try_submit_form(form),
+                }
+                self.input_from_agent = previous;
+            }
         }
     }
 
@@ -1672,7 +1594,7 @@ fn push_char_to_input_value(
     let Some(elem) = document.element_data_mut(node_id) else {
         return false;
     };
-    if !is_text_field_tag(&elem.tag_name) {
+    if !is_text_field(elem) {
         return false;
     }
     let mut value = elem.attributes.get("value").cloned().unwrap_or_default();
@@ -1695,7 +1617,7 @@ fn pop_char_from_input_value(document: &Rc<RefCell<dom::Document>>, node_id: Nod
     let Some(elem) = document.element_data_mut(node_id) else {
         return false;
     };
-    if !is_text_field_tag(&elem.tag_name) {
+    if !is_text_field(elem) {
         return false;
     }
     let mut value = elem.attributes.get("value").cloned().unwrap_or_default();
@@ -1708,38 +1630,77 @@ fn pop_char_from_input_value(document: &Rc<RefCell<dom::Document>>, node_id: Nod
     true
 }
 
-// Single source of truth for "is this element one of the typeable form
-// controls the toy understands?". The typing path, the form-data
-// collector, and the layout/render code all gate on the same set so
-// that <textarea> picks up the same affordances <input> already had.
-fn is_text_field_tag(tag: &str) -> bool {
-    matches!(tag, "input" | "textarea")
+/// Single source of truth for "is this a field a person types into?":
+/// `<textarea>` and the text-like `<input>` types (compat round 5 1a — the
+/// tag alone let typed characters land in a checkbox's or a submit
+/// button's `value`). The typing path, Backspace and the agent's `type`
+/// all ask this.
+pub fn is_text_field(element: &dom::ElementData) -> bool {
+    match element.tag_name.as_str() {
+        "textarea" => true,
+        "input" => matches!(
+            element
+                .attributes
+                .get("type")
+                .map(|t| t.trim().to_ascii_lowercase())
+                .as_deref(),
+            None | Some("" | "text" | "email" | "search" | "url" | "tel" | "number" | "password")
+        ),
+        _ => false,
+    }
 }
 
-// Walks the parent chain from `start` looking for the nearest
-// `<button>` ancestor whose default action is "submit the form" —
-// i.e. it has no explicit `type="button"` or `type="reset"`. The HTML
-// spec defaults a `<button>` to `type="submit"` when the attribute is
-// missing or unknown, and that's the case the click path turns into a
-// form submission. Returns None when the click landed outside any
-// button (or inside a non-submit one), in which case the caller falls
-// through to link navigation / nothing.
-fn find_default_submit_button(document: &dom::Document, start: NodeId) -> Option<NodeId> {
-    let mut cur = Some(start);
-    while let Some(id) = cur {
-        let node = document.get(id)?;
-        if let NodeType::Element(elem) = &node.node_type
-            && elem.tag_name == "button"
-        {
-            let button_type = elem.attributes.get("type").map(|s| s.to_ascii_lowercase());
-            return match button_type.as_deref() {
-                Some("button") | Some("reset") => None,
-                _ => Some(id),
-            };
-        }
-        cur = node.parent;
+/// What the keyboard does on a focused element (compat round 5 1a, D3).
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct KeyboardKind {
+    pub(super) is_textarea: bool,
+    /// Enter activates it: a link, a button, a button-type input, a summary.
+    pub(super) enter_activates: bool,
+    /// Space activates it (on keyup): a button, a checkbox or radio, a
+    /// button-type input, a summary — not a link.
+    pub(super) space_activates: bool,
+    /// Enter submits its form implicitly: a text field, checkbox, radio.
+    pub(super) submits_implicitly: bool,
+}
+
+pub(super) fn keyboard_kind(document: &dom::Document, id: NodeId) -> KeyboardKind {
+    let Some(element) = document.element_data(id) else {
+        return KeyboardKind::default();
+    };
+    let input_type = element
+        .attributes
+        .get("type")
+        .map(|t| t.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+    let summary = element.tag_name == "summary"
+        && document
+            .get(id)
+            .and_then(|n| n.parent)
+            .is_some_and(|parent| {
+                document
+                    .element_data(parent)
+                    .is_some_and(|p| p.tag_name == "details")
+                    && document.get(parent).is_some_and(|p| {
+                        p.children.iter().copied().find(|&c| {
+                            document
+                                .element_data(c)
+                                .is_some_and(|e| e.tag_name == "summary")
+                        }) == Some(id)
+                    })
+            });
+    let button_input = element.tag_name == "input"
+        && matches!(input_type.as_str(), "submit" | "reset" | "button" | "image");
+    let checkable =
+        element.tag_name == "input" && matches!(input_type.as_str(), "checkbox" | "radio");
+    let link = matches!(element.tag_name.as_str(), "a" | "area")
+        && element.attributes.contains_key("href");
+    let button = element.tag_name == "button" || button_input || summary;
+    KeyboardKind {
+        is_textarea: element.tag_name == "textarea",
+        enter_activates: link || button,
+        space_activates: button || checkable,
+        submits_implicitly: checkable || (element.tag_name == "input" && is_text_field(element)),
     }
-    None
 }
 
 // (node, event type without the "on", handler source) for every `on*`
@@ -1792,20 +1753,6 @@ fn collect_box_node_ids(
 
 /// The `href` of the nearest `<a href>`/`<area href>` at or above `id` —
 /// the link a click on `id` follows.
-fn link_href_from(document: &dom::Document, id: NodeId) -> Option<String> {
-    let mut current = Some(id);
-    while let Some(node) = current {
-        if let Some(element) = document.element_data(node)
-            && matches!(element.tag_name.as_str(), "a" | "area")
-            && let Some(href) = element.attributes.get("href")
-        {
-            return Some(href.clone());
-        }
-        current = document.get(node)?.parent;
-    }
-    None
-}
-
 // Sequential-focus candidates: links with href, form controls (not
 // hidden / disabled), and anything with tabindex >= 0. Document order;
 // positive tabindex ordering isn't modelled.
@@ -1822,6 +1769,20 @@ fn collect_focusable(document: &dom::Document, id: NodeId, out: &mut Vec<NodeId>
             None => match elem.tag_name.as_str() {
                 "a" => attr("href").is_some(),
                 "button" | "select" | "textarea" => true,
+                // A details' summary (compat round 5 1a — Enter / Space
+                // toggle it).
+                "summary" => node.parent.is_some_and(|parent| {
+                    document.get(parent).is_some_and(|p| {
+                        document
+                            .element_data(parent)
+                            .is_some_and(|d| d.tag_name == "details")
+                            && p.children.iter().copied().find(|&c| {
+                                document
+                                    .element_data(c)
+                                    .is_some_and(|e| e.tag_name == "summary")
+                            }) == Some(id)
+                    })
+                }),
                 "input" => !attr("type").is_some_and(|t| t.trim().eq_ignore_ascii_case("hidden")),
                 _ => false,
             },
@@ -1852,87 +1813,6 @@ fn dom_path_for_node(document: &dom::Document, id: NodeId) -> Option<Vec<usize>>
     }
     path.reverse();
     Some(path)
-}
-
-fn is_checkable(elem: &dom::ElementData) -> bool {
-    elem.tag_name == "input"
-        && elem.attributes.get("type").is_some_and(|t| {
-            let t = t.trim();
-            t.eq_ignore_ascii_case("checkbox") || t.eq_ignore_ascii_case("radio")
-        })
-}
-
-// The checkbox/radio a click at `start` activates: the control itself, or
-// the control a `<label>` around the click points at (`for=` first, then
-// the first checkable inside it). Disabled controls don't activate.
-fn find_checkable_activation_target(document: &dom::Document, start: NodeId) -> Option<NodeId> {
-    let mut cur = Some(start);
-    while let Some(id) = cur {
-        let node = document.get(id)?;
-        if let NodeType::Element(elem) = &node.node_type {
-            if is_checkable(elem) {
-                return (!elem.attributes.contains_key("disabled")).then_some(id);
-            }
-            if elem.tag_name == "label" {
-                let control = match elem.attributes.get("for") {
-                    Some(target) => find_by_id_attr(document, target),
-                    None => first_descendant(document, id, &|e| is_checkable(e)),
-                }?;
-                let control_elem = document.element_data(control)?;
-                return (is_checkable(control_elem)
-                    && !control_elem.attributes.contains_key("disabled"))
-                .then_some(control);
-            }
-        }
-        cur = node.parent;
-    }
-    None
-}
-
-/// The popover a click at `start` invokes, and how (compat round 4 step
-/// 4a′): the nearest `<button>` / `<input type=button|submit|reset|image>`
-/// (self or ancestor) — if it has `popovertarget` naming an element with
-/// `popover` and isn't disabled. The action is `popovertargetaction`
-/// (`show` / `hide`, anything else `toggle`).
-fn find_popover_invoker(document: &dom::Document, start: NodeId) -> Option<(NodeId, &'static str)> {
-    let mut cur = Some(start);
-    while let Some(id) = cur {
-        let node = document.get(id)?;
-        if let NodeType::Element(elem) = &node.node_type {
-            let is_button = elem.tag_name == "button"
-                || (elem.tag_name == "input"
-                    && elem.attributes.get("type").is_some_and(|t| {
-                        matches!(
-                            t.to_ascii_lowercase().as_str(),
-                            "button" | "submit" | "reset" | "image"
-                        )
-                    }));
-            if is_button {
-                if elem.attributes.contains_key("disabled") {
-                    return None;
-                }
-                let target = find_by_id_attr(document, elem.attributes.get("popovertarget")?)?;
-                document
-                    .element_data(target)?
-                    .attributes
-                    .contains_key("popover")
-                    .then_some(())?;
-                let action = match elem
-                    .attributes
-                    .get("popovertargetaction")
-                    .map(|a| a.trim().to_ascii_lowercase())
-                    .as_deref()
-                {
-                    Some("show") => "show",
-                    Some("hide") => "hide",
-                    _ => "toggle",
-                };
-                return Some((target, action));
-            }
-        }
-        cur = node.parent;
-    }
-    None
 }
 
 /// HTML "find a potential indicated element": the first element whose
@@ -2010,68 +1890,6 @@ fn first_descendant_or_self(
         return Some(id);
     }
     first_descendant(document, id, pred)
-}
-
-// Every radio named `group` under `scope` (a form), or in the whole
-// document when the radio isn't in a form.
-fn radio_group(document: &dom::Document, scope: Option<NodeId>, group: &str) -> Vec<NodeId> {
-    fn walk(
-        document: &dom::Document,
-        id: NodeId,
-        group: &str,
-        in_form: bool,
-        out: &mut Vec<NodeId>,
-    ) {
-        let Some(node) = document.get(id) else {
-            return;
-        };
-        if let NodeType::Element(elem) = &node.node_type {
-            // A formless radio's group excludes radios that live in forms.
-            if !in_form && elem.tag_name == "form" {
-                return;
-            }
-            if is_checkable(elem)
-                && elem
-                    .attributes
-                    .get("type")
-                    .is_some_and(|t| t.trim().eq_ignore_ascii_case("radio"))
-                && elem.attributes.get("name").is_some_and(|n| n == group)
-            {
-                out.push(id);
-            }
-        }
-        for &child in &node.children {
-            walk(document, child, group, in_form, out);
-        }
-    }
-    let mut out = Vec::new();
-    match scope {
-        Some(form) => walk(document, form, group, true, &mut out),
-        None => {
-            for &root in document.roots() {
-                walk(document, root, group, false, &mut out);
-            }
-        }
-    }
-    out
-}
-
-// Walks the parent chain from `start` looking for the nearest `<form>`
-// ancestor. Returns the form's NodeId, or None if `start` isn't inside
-// a form. Used by both the Enter-in-input path and the button-click
-// path to figure out which form a submission targets.
-fn find_enclosing_form(document: &dom::Document, start: NodeId) -> Option<NodeId> {
-    let mut cur = Some(start);
-    while let Some(id) = cur {
-        let node = document.get(id)?;
-        if let NodeType::Element(elem) = &node.node_type
-            && elem.tag_name == "form"
-        {
-            return Some(id);
-        }
-        cur = node.parent;
-    }
-    None
 }
 
 // Walks the form subtree and collects (name, value) pairs from every

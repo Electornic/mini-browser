@@ -268,7 +268,7 @@ impl AgentError {
                 "Stay on the allowed origins, or ask the user to allow this one."
             }
             AgentError::UnsupportedKey { .. } => {
-                "Supported keys: Enter, Backspace, Tab, Escape, ArrowUp, ArrowDown, PageUp, PageDown."
+                "Supported keys: Enter, Space, Backspace, Tab, Escape, ArrowUp, ArrowDown, PageUp, PageDown."
             }
             AgentError::InvalidUrl { .. } => "Use an absolute http:// or https:// URL.",
             AgentError::WaitTimeout { .. } => {
@@ -360,14 +360,15 @@ impl NotInteractableReason {
     /// `link`: the error carries the target's link URL (page content).
     fn hint(&self, link: bool) -> String {
         // Past what the engine can't do (no scrolling sideways or inside
-        // boxes): a link can be loaded directly. Nothing else reaches it —
-        // Enter doesn't activate a focused button or link in this engine
-        // (it only submits a form; Chrome's keyboard activation is a
-        // deferred follow-up, docs/compat-round4.md), so no Tab + Enter.
+        // boxes): a link can be loaded directly. Anything else that takes
+        // keyboard focus can be activated from the keyboard — Tab focuses
+        // it, Enter / Space activate it like Chrome (compat round 5 1a).
+        // Only here: a hidden, inert or covered element isn't something a
+        // person could use either, and the keyboard doesn't change that.
         let detour = if link {
             " It is a link: `navigate` to its URL (the `link:` line below)."
         } else {
-            " This browser can't reach it, so a click won't work: use another visible control that does the same thing, or tell the user it is out of reach here."
+            " A click can't reach it here. If it takes keyboard focus (a button or form control), `press` Tab until it has focus, then Enter (Space for a checkbox or radio); otherwise use another visible control that does the same thing, or tell the user it is out of reach here."
         };
         match self {
             Self::Clipped(ClipHint::Carousel) => "It is outside the visible window of a box that hides its overflow — likely a slide of a carousel or slider: use that box's next/previous controls to bring it into view, then `observe` again.".into(),
@@ -439,22 +440,26 @@ mod tests {
     }
 
     #[test]
-    fn no_not_interactable_hint_promises_a_keyboard_activation() {
-        // Enter doesn't activate a focused button or link in this engine
-        // (it only submits a form) — the contract update (2026-11-29) took
-        // the Tab + Enter detour out of every hint.
-        let reasons = [
+    fn keyboard_detour_only_where_a_click_cannot_reach() {
+        // Enter / Space activate a focused element like Chrome (compat
+        // round 5 1a), so the Tab detour is back — but only past the
+        // engine's limits (a scrolled box, sideways), never for what a
+        // person couldn't use either (hidden, inert, covered) or a link
+        // (navigate is simpler).
+        let never = [
             NotInteractableReason::NotRendered,
             NotInteractableReason::ZeroSize,
             NotInteractableReason::Clipped(ClipHint::Carousel),
-            NotInteractableReason::Clipped(ClipHint::ScrollContainer),
             NotInteractableReason::Clipped(ClipHint::Other),
-            NotInteractableReason::OutsideViewportX { right: true },
             NotInteractableReason::Hidden,
             NotInteractableReason::Inert,
             NotInteractableReason::NoFocus,
         ];
-        for reason in reasons {
+        let limits = [
+            NotInteractableReason::Clipped(ClipHint::ScrollContainer),
+            NotInteractableReason::OutsideViewportX { right: true },
+        ];
+        for reason in never {
             for link in [false, true] {
                 let hint = refusal(reason.clone(), Some(NodeId::from_raw(9)), link).hint();
                 assert!(
@@ -462,6 +467,15 @@ mod tests {
                     "{reason:?}: {hint}"
                 );
             }
+        }
+        for reason in limits {
+            let hint = refusal(reason.clone(), None, false).hint();
+            assert!(
+                hint.contains("Tab") && hint.contains("Enter") && hint.contains("Space"),
+                "{reason:?}: {hint}"
+            );
+            let hint = refusal(reason.clone(), None, true).hint();
+            assert!(!hint.contains("Tab"), "a link navigates: {hint}");
         }
     }
 

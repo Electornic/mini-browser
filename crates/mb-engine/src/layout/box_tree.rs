@@ -11,7 +11,15 @@
 //    block box here equals. Before, the inline was one unbreakable atom and
 //    its block children sat side by side (apple's footnote `<p>`s, 2,947px).
 //
-// The copy happens only when one of the two occurs — so every layout path (block / inline runs / flex / grid /
+// 3. A closed `<details>` (compat round 5 1a, D3): only its first
+//    `<summary>` child makes boxes — the rest of its children (text
+//    included) make none. Chrome hides them through the details' shadow
+//    slot, so author `display` can't bring them back; that is why this is
+//    here and not a UA `display: none` rule (`is_hidden_by_ua` — author
+//    wins). Without a `<summary>` nothing is hidden (Chrome makes a
+//    "Details" summary — not modelled, the content stays observed).
+//
+// The copy happens only when one of the three occurs — so every layout path (block / inline runs / flex / grid /
 // table legacy, and the taffy bridge's `native_child_slots`,
 // `build_taffy_node`, `walk`) sees the same child list and none of them can
 // iterate an unflattened one. `flattened_children` is the one function
@@ -91,6 +99,7 @@ fn needs_copy(root: &StyledNode) -> bool {
     let mut stack = vec![root];
     while let Some(node) = stack.pop() {
         if declares_contents(node)
+            || closed_details_summary(node).is_some()
             || (is_splittable_inline(node) && node.children.iter().any(is_block_level))
         {
             return true;
@@ -138,9 +147,27 @@ fn shallow_copy(node: &StyledNode) -> StyledNode {
 /// element in `contents_ancestors`; an unusual element's `contents` becomes
 /// `display: none`. Each node is copied once (the recursion visits every
 /// node of the tree exactly once).
+/// For a closed `<details>` with a `<summary>` child: the index of its
+/// first `<summary>` child (the only child that makes boxes).
+fn closed_details_summary(node: &StyledNode) -> Option<usize> {
+    let NodeType::Element(element) = &node.node_type else {
+        return None;
+    };
+    if element.tag_name != "details" || element.attributes.contains_key("open") {
+        return None;
+    }
+    node.children.iter().position(
+        |child| matches!(&child.node_type, NodeType::Element(e) if e.tag_name == "summary"),
+    )
+}
+
 pub(super) fn flattened_children(node: &StyledNode) -> Vec<StyledNode> {
+    let summary = closed_details_summary(node);
     let mut out = Vec::with_capacity(node.children.len());
-    for child in &node.children {
+    for (index, child) in node.children.iter().enumerate() {
+        if summary.is_some_and(|s| s != index) {
+            continue;
+        }
         if declares_contents(child) && !matches!(child.node_type, NodeType::Text(_)) {
             if contents_acts_as_none(child) {
                 let mut hidden = shallow_copy(child);

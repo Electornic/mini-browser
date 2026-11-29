@@ -2039,6 +2039,9 @@ mod tests {
             800,
             600,
         );
+        // The submission leaves in the frame's activation drain (compat
+        // round 5 1a).
+        let _ = browser.display_list(800, 600, &input::WindowInput::default());
 
         assert_eq!(browser.js.execute("hits").unwrap(), "1");
     }
@@ -2067,6 +2070,9 @@ mod tests {
             800,
             600,
         );
+        // The submission leaves in the frame's activation drain (compat
+        // round 5 1a).
+        let _ = browser.display_list(800, 600, &input::WindowInput::default());
 
         assert_eq!(browser.js.execute("seen").unwrap(), "\"FORM\"");
     }
@@ -2920,6 +2926,9 @@ mod tests {
             800,
             600,
         );
+        // The submission leaves in the frame's activation drain (compat
+        // round 5 1a).
+        let _ = browser.display_list(800, 600, &input::WindowInput::default());
 
         // The handler ran (proves the form heard the submit) and the
         // textarea-bearing form is the one we configured. Empirically
@@ -3637,5 +3646,454 @@ mod tests {
         let p_kids = &document.get(host_kids[0]).unwrap().children;
         assert_eq!(p_kids.len(), 1);
         assert_eq!(document.text(p_kids[0]), Some("rafted"));
+    }
+
+    // ---- compat round 5 step 1a: activation (docs/compat-round5.md 1a) ----
+
+    const ACT_BASE: &str = "http://127.0.0.1:9/page";
+
+    /// A page with `html`, its URL set (fragment links stay same-document,
+    /// so nothing touches the network) and one frame laid out.
+    fn act_page(html: &str) -> BrowserState {
+        act_page_css(html, "")
+    }
+
+    fn act_page_css(html: &str, css: &str) -> BrowserState {
+        let css = format!(
+            "a, button, input, summary, label, p {{ display: block; height: 20px; margin: 0; }} {css}"
+        );
+        // One root: Tab walks the last root of a fragment.
+        let mut b = browser_with_html_and_css(&format!("<div>{html}</div>"), &css);
+        b.current_url = Some(net::Url::parse(ACT_BASE).unwrap());
+        b.address_bar_focused = false;
+        frame(&mut b);
+        b
+    }
+
+    fn act_js(b: &mut BrowserState, source: &str) -> String {
+        b.js.execute(source).unwrap()
+    }
+
+    fn act_focused_id(b: &BrowserState) -> Option<String> {
+        let id = b.focused_element()?;
+        let document = b.parsed_document.borrow();
+        document.element_data(id)?.attributes.get("id").cloned()
+    }
+
+    /// Tab until the element with `id` has focus.
+    fn act_focus(b: &mut BrowserState, id: &str) {
+        for _ in 0..20 {
+            if act_focused_id(b).as_deref() == Some(id) {
+                return;
+            }
+            press_tab(b);
+        }
+        panic!("Tab never reached #{id}");
+    }
+
+    /// One frame carrying `input` (no settle frame after it).
+    fn act_key(b: &mut BrowserState, input: input::WindowInput) {
+        let _ = b.display_list(800, 600, &input);
+    }
+
+    fn act_enter(b: &mut BrowserState) {
+        act_key(
+            b,
+            input::WindowInput {
+                enter_pressed: true,
+                ..input::WindowInput::default()
+            },
+        );
+    }
+
+    fn act_space(b: &mut BrowserState) {
+        act_key(
+            b,
+            input::WindowInput {
+                typed: " ".into(),
+                ..input::WindowInput::default()
+            },
+        );
+    }
+
+    /// A mouse press + release on the middle of `#id`.
+    fn act_click(b: &mut BrowserState, id: &str) {
+        let at = act_js(
+            b,
+            &format!(
+                "var r = document.getElementById('{id}').getBoundingClientRect(); \
+                 (r.left + 4) + ',' + (r.top + r.height / 2)"
+            ),
+        );
+        let (x, y) = at.trim_matches('"').split_once(',').unwrap();
+        click_at(b, x.parse().unwrap(), y.parse().unwrap());
+    }
+
+    fn act_url(b: &BrowserState) -> String {
+        b.current_url
+            .as_ref()
+            .map(|u| u.to_string())
+            .unwrap_or_default()
+    }
+
+    fn act_checked(b: &mut BrowserState, id: &str) -> bool {
+        act_js(
+            b,
+            &format!("document.getElementById('{id}').getAttribute('checked') !== null"),
+        ) == "true"
+    }
+
+    /// Counts `submit` on `#f` (prevented — no navigation) and `click` on
+    /// every element with an id, into `log`.
+    const ACT_LOG: &str = "<script>var log = []; var submits = 0; \
+        var f = document.getElementById('f'); \
+        if (f) f.addEventListener('submit', function (e) { submits++; e.preventDefault(); }); \
+        document.querySelectorAll('[id]').forEach(function (el) { \
+          if (el.id !== 'f') el.addEventListener('click', function (e) { \
+            if (e.currentTarget === e.target) log.push(el.id); }); });</script>";
+
+    #[test]
+    fn enter_on_focused_link_navigates() {
+        let mut b = act_page(r##"<a id="l" href="#next">Next</a>"##);
+        act_focus(&mut b, "l");
+        act_enter(&mut b);
+        assert!(act_url(&b).ends_with("#next"), "{}", act_url(&b));
+    }
+
+    #[test]
+    fn enter_on_type_button_does_not_submit() {
+        let mut b = act_page(&format!(
+            r#"<form id="f"><button id="b" type="button">B</button></form>{ACT_LOG}"#
+        ));
+        act_focus(&mut b, "b");
+        act_enter(&mut b);
+        assert_eq!(act_js(&mut b, "submits"), "0");
+        assert_eq!(act_js(&mut b, "log.join()"), "\"b\"", "Enter clicks it");
+    }
+
+    #[test]
+    fn enter_in_text_field_uses_form_default_button() {
+        let mut b = act_page(&format!(
+            concat!(
+                r#"<form id="f"><input id="q" name="q"><input id="t" name="t">"#,
+                r#"<button id="x" type="button">X</button><button id="s">Go</button></form>{}"#
+            ),
+            ACT_LOG
+        ));
+        act_focus(&mut b, "q");
+        act_enter(&mut b);
+        assert_eq!(act_js(&mut b, "log.join()"), "\"s\"");
+        assert_eq!(act_js(&mut b, "submits"), "1");
+        assert_eq!(act_focused_id(&b).as_deref(), Some("q"));
+    }
+
+    #[test]
+    fn enter_on_checkbox_submits_implicitly() {
+        let mut b = act_page(&format!(
+            r#"<form id="f"><input id="c" type="checkbox"><button id="s">Go</button></form>{ACT_LOG}"#
+        ));
+        act_focus(&mut b, "c");
+        act_enter(&mut b);
+        assert_eq!(act_js(&mut b, "submits"), "1");
+        assert!(!act_checked(&mut b, "c"), "Enter doesn't tick it");
+    }
+
+    #[test]
+    fn mouse_click_on_input_submit_submits() {
+        let mut b = act_page(&format!(
+            r#"<form id="f"><input id="s" type="submit" value="Go"></form>{ACT_LOG}"#
+        ));
+        act_click(&mut b, "s");
+        assert_eq!(act_js(&mut b, "submits"), "1");
+    }
+
+    #[test]
+    fn disabled_default_button_blocks_implicit_submission() {
+        let mut b = act_page(&format!(
+            concat!(
+                r#"<form id="f"><input id="q"><button id="a" disabled>A</button>"#,
+                r#"<button id="z">Z</button></form>{}"#
+            ),
+            ACT_LOG
+        ));
+        act_focus(&mut b, "q");
+        act_enter(&mut b);
+        assert_eq!(act_js(&mut b, "submits"), "0");
+        assert_eq!(act_js(&mut b, "log.join()"), "\"\"", "no next button");
+    }
+
+    #[test]
+    fn form_attribute_control_is_default_button() {
+        let mut b = act_page(&format!(
+            concat!(
+                r#"<button id="s" form="f">Go</button>"#,
+                r#"<form id="f"><input id="q"><input id="r"><button id="late">Late</button></form>{}"#
+            ),
+            ACT_LOG
+        ));
+        act_focus(&mut b, "q");
+        act_enter(&mut b);
+        assert_eq!(act_js(&mut b, "log.join()"), "\"s\"");
+        assert_eq!(act_js(&mut b, "submits"), "1");
+    }
+
+    #[test]
+    fn space_toggles_focused_checkbox_without_editing_value() {
+        let mut b = act_page(concat!(
+            r#"<input id="c" type="checkbox" value="yes">"#,
+            "<script>var changes = 0; document.getElementById('c')",
+            ".addEventListener('change', function () { changes++; });</script>"
+        ));
+        act_focus(&mut b, "c");
+        act_space(&mut b);
+        assert!(act_checked(&mut b, "c"));
+        assert_eq!(
+            act_js(&mut b, "document.getElementById('c').value"),
+            "\"yes\""
+        );
+        assert_eq!(act_js(&mut b, "changes"), "1");
+    }
+
+    #[test]
+    fn typed_text_does_not_edit_checkbox_value() {
+        let mut b = act_page(
+            r#"<input id="c" type="checkbox" value="yes"><input id="s" type="submit" value="Go">"#,
+        );
+        for id in ["c", "s"] {
+            act_focus(&mut b, id);
+            act_key(
+                &mut b,
+                input::WindowInput {
+                    typed: "ab".into(),
+                    ..input::WindowInput::default()
+                },
+            );
+        }
+        assert_eq!(
+            act_js(&mut b, "document.getElementById('c').value"),
+            "\"yes\""
+        );
+        assert_eq!(
+            act_js(&mut b, "document.getElementById('s').value"),
+            "\"Go\""
+        );
+    }
+
+    #[test]
+    fn keyup_prevent_default_blocks_space_activation() {
+        let mut b = act_page(concat!(
+            r#"<input id="c" type="checkbox">"#,
+            "<script>document.getElementById('c').addEventListener('keyup', ",
+            "function (e) { e.preventDefault(); });</script>"
+        ));
+        act_focus(&mut b, "c");
+        act_space(&mut b);
+        assert!(!act_checked(&mut b, "c"));
+    }
+
+    #[test]
+    fn keypress_prevent_default_blocks_enter_activation() {
+        let mut b = act_page(concat!(
+            r##"<a id="l" href="#next">Next</a>"##,
+            "<script>var presses = 0; document.getElementById('l').addEventListener('keypress', ",
+            "function (e) { presses++; if (e.key === 'Enter') e.preventDefault(); });</script>"
+        ));
+        act_focus(&mut b, "l");
+        act_enter(&mut b);
+        assert_eq!(act_js(&mut b, "presses"), "1", "keypress fires for Enter");
+        assert!(!act_url(&b).contains('#'), "{}", act_url(&b));
+    }
+
+    #[test]
+    fn keyboard_activation_does_not_move_focus() {
+        let mut b = act_page(concat!(
+            r#"<label id="lab" for="c">Agree</label><input id="c" type="checkbox">"#,
+            r#"<button id="b">B</button>"#,
+            "<script>var seen = ''; document.getElementById('b').addEventListener('click', ",
+            "function (e) { seen = e.detail + ',' + e.clientX + ',' + e.clientY; });</script>"
+        ));
+        act_focus(&mut b, "b");
+        act_space(&mut b);
+        assert_eq!(act_focused_id(&b).as_deref(), Some("b"));
+        assert_eq!(act_js(&mut b, "seen"), "\"0,0,0\"");
+    }
+
+    #[test]
+    fn checkbox_click_handler_sees_new_checked_and_cancel_reverts() {
+        let mut b = act_page(concat!(
+            r#"<input id="c" type="checkbox">"#,
+            "<script>var seen = null; var changes = 0; var c = document.getElementById('c');",
+            "c.addEventListener('click', function (e) { seen = this.checked; e.preventDefault(); });",
+            "c.addEventListener('change', function () { changes++; });</script>"
+        ));
+        act_click(&mut b, "c");
+        assert_eq!(act_js(&mut b, "seen"), "true", "toggled before the click");
+        assert!(!act_checked(&mut b, "c"), "the cancel reverted it");
+        assert_eq!(act_js(&mut b, "changes"), "0");
+    }
+
+    #[test]
+    fn element_click_runs_sync_part_in_js_and_navigates_after_return() {
+        let mut b = act_page(r##"<a id="l" href="#next">Next</a>"##);
+        let log = act_js(
+            &mut b,
+            "var log = []; var a = document.getElementById('l'); \
+             a.addEventListener('click', function () { log.push('click:' + location.hash); }); \
+             a.click(); log.push('after:' + location.hash); log.join()",
+        );
+        assert_eq!(log, "\"click:,after:\"", "the click ran inside the call");
+        assert!(!act_url(&b).contains('#'), "nothing moved yet");
+        frame(&mut b);
+        assert!(act_url(&b).ends_with("#next"), "{}", act_url(&b));
+    }
+
+    #[test]
+    fn element_click_inside_script_does_not_reenter_runtime() {
+        let mut b = act_page(concat!(
+            r#"<input id="c" type="checkbox"><label id="lab" for="c">Agree</label>"#,
+            "<script>var clicks = 0; var changes = 0; var c = document.getElementById('c');",
+            // A handler that clicks its own element again (ignored — the
+            // click is in progress) and one that clicks a label.
+            "c.addEventListener('click', function () { clicks++; c.click(); });",
+            "c.addEventListener('change', function () { changes++; });</script>"
+        ));
+        act_js(&mut b, "document.getElementById('lab').click()");
+        assert_eq!(act_js(&mut b, "clicks"), "1");
+        assert_eq!(act_js(&mut b, "changes"), "1");
+        assert!(act_checked(&mut b, "c"));
+        frame(&mut b);
+    }
+
+    #[test]
+    fn script_click_navigation_outside_allowlist_is_blocked_in_person_frame() {
+        let mut b = act_page(r#"<a id="away" href="http://elsewhere.test/">Away</a>"#);
+        b.agent_policy.allow_origins = vec!["http://127.0.0.1:9".into()];
+        act_js(
+            &mut b,
+            "requestAnimationFrame(function () { document.getElementById('away').click(); })",
+        );
+        b.take_policy_events();
+        let address = b.address_input.clone();
+        // A person's frame (from_agent false): the page's rAF clicks the link.
+        let _ = b.display_list(
+            800,
+            600,
+            &input::WindowInput {
+                mouse_position: Some((400.0, CHROME_HEIGHT + 300.0)),
+                ..input::WindowInput::default()
+            },
+        );
+        let events = b.take_policy_events();
+        assert!(
+            events
+                .iter()
+                .any(|e| e.action.target.host == "elsewhere.test"
+                    && e.decision == mb_runtime::state::policy::PolicyDecision::Blocked),
+            "{events:?}"
+        );
+        assert_eq!(b.address_input, address, "no load started");
+    }
+
+    #[test]
+    fn radio_click_cancel_restores_previous() {
+        let mut b = act_page(concat!(
+            r#"<input id="a" type="radio" name="p" checked><input id="r" type="radio" name="p">"#,
+            "<script>var seen = null; document.getElementById('r').addEventListener('click', ",
+            "function (e) { seen = this.checked + ',' + document.getElementById('a').checked; ",
+            "e.preventDefault(); });</script>"
+        ));
+        act_click(&mut b, "r");
+        assert_eq!(act_js(&mut b, "seen"), "\"true,false\"");
+        assert!(act_checked(&mut b, "a"), "restored");
+        assert!(!act_checked(&mut b, "r"));
+    }
+
+    #[test]
+    fn label_click_fires_second_click_on_control() {
+        let mut b = act_page(&format!(
+            r#"<label id="lab" for="c">Agree</label><input id="c" type="checkbox">{ACT_LOG}"#
+        ));
+        act_click(&mut b, "lab");
+        assert_eq!(act_js(&mut b, "log.join()"), "\"lab,c\"");
+        assert!(act_checked(&mut b, "c"));
+    }
+
+    fn act_has_box(b: &BrowserState, id: &str) -> bool {
+        frame_value(b, id, "display").is_some() || {
+            fn walk(bx: &layout::LayoutBox, id: &str) -> bool {
+                let own = match &bx.box_type {
+                    layout::BoxType::BlockNode(n)
+                    | layout::BoxType::FlexNode(n)
+                    | layout::BoxType::GridNode(n)
+                    | layout::BoxType::TableNode(n) => matches!(
+                        &n.node_type,
+                        mb_runtime::dom::NodeType::Element(e)
+                            if e.attributes.get("id").is_some_and(|v| v == id)
+                    ),
+                    layout::BoxType::AnonymousBlock => false,
+                };
+                own || bx.children.iter().any(|c| walk(c, id))
+            }
+            b.current_view().is_some_and(|v| walk(&v.layout_root, id))
+        }
+    }
+
+    #[test]
+    fn details_hides_content_until_summary_activates() {
+        let mut b = act_page(
+            r##"<details id="d"><summary id="s">More</summary>Loose text<a id="adv" href="#adv">Advanced</a></details>"##,
+        );
+        assert!(act_has_box(&b, "s"));
+        assert!(!act_has_box(&b, "adv"), "closed: only the summary");
+        act_click(&mut b, "s");
+        assert_eq!(act_js(&mut b, "document.getElementById('d').open"), "true");
+        frame(&mut b);
+        assert!(act_has_box(&b, "adv"));
+        // The summary is focusable; Enter on it closes the details again.
+        act_focus(&mut b, "s");
+        act_enter(&mut b);
+        frame(&mut b);
+        assert_eq!(act_js(&mut b, "document.getElementById('d').open"), "false");
+        assert!(!act_has_box(&b, "adv"));
+    }
+
+    #[test]
+    fn details_content_stays_hidden_against_author_display() {
+        let b = act_page_css(
+            r##"<details id="d"><summary id="s">More</summary><a id="adv" href="#adv">Advanced</a></details>"##,
+            "#adv { display: block !important; } details > * { display: block !important; }",
+        );
+        assert!(act_has_box(&b, "s"));
+        assert!(!act_has_box(&b, "adv"));
+    }
+
+    #[test]
+    fn toggle_event_coalesces_and_fires_on_attribute_change() {
+        let mut b = act_page(concat!(
+            r#"<details id="d"><summary>More</summary><p>Body</p></details>"#,
+            "<script>var log = []; document.getElementById('d').addEventListener('toggle', ",
+            "function (e) { log.push(e.oldState + '>' + e.newState); });</script>"
+        ));
+        let during = act_js(
+            &mut b,
+            "var d = document.getElementById('d'); d.open = true; d.removeAttribute('open'); \
+             d.setAttribute('open', ''); log.length",
+        );
+        assert_eq!(during, "0", "a later task");
+        frame(&mut b);
+        assert_eq!(act_js(&mut b, "log.join()"), "\"closed>open\"");
+        act_js(&mut b, "document.getElementById('d').open = false");
+        frame(&mut b);
+        assert_eq!(act_js(&mut b, "log.join()"), "\"closed>open,open>closed\"");
+    }
+
+    #[test]
+    fn link_inside_summary_does_not_toggle() {
+        let mut b = act_page(
+            r##"<details id="d"><summary id="s"><a id="in" href="#in">Inner</a></summary><p>Body</p></details>"##,
+        );
+        act_click(&mut b, "in");
+        assert_eq!(act_js(&mut b, "document.getElementById('d').open"), "false");
+        assert!(act_url(&b).ends_with("#in"), "{}", act_url(&b));
     }
 }

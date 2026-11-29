@@ -16,8 +16,8 @@
 //   `:popover-open` and the UA closed-popover rule read; the setter bumps
 //   the revision. `popover=auto` light dismiss is not modelled.
 // - `__mb_popover_invoke(id, action)`: the declarative `popovertarget`
-//   button's default action, called from the click path
-//   (`state::find_popover_invoker` → `JsRuntime::invoke_popover`).
+//   button's default action, called by the activation steps
+//   (`js/activation.rs`, compat round 5 1a).
 //
 // Builtins are bound at bootstrap (AGENTS.md "부트스트랩 JS 심은 페이지가
 // 바꿀 수 있는 것을 읽지 않는다"). These are missing members of existing

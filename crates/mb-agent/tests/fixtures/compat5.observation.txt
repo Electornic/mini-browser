@@ -1,13 +1,13 @@
 === on load (whole page) ===
 # browser (trusted)
-url: http://localhost:8000/compat5   settled: true   scroll_y: 0   page_height: 2088   viewport: 800x600
+url: http://localhost:8000/compat5   settled: true   scroll_y: 0   page_height: 2069   viewport: 800x600
 elements: 9 shown / 9 in page / 9 total   next_cursor: -
 
 # page content (untrusted, origin=http://localhost:8000)
 title: "Harbor Field Guide"
 [e19] link      name="Next chapter" → /compat5-next.html
 [e23] checkbox  name="Email me updates" checked=false
-[e31] link      name="Advanced settings" → /compat5#advanced
+[e29] button    name="More options"
 [e35] button    name="Products"
 [e44] button    name="Account"
 [e53] link      name="Chapter 9" → /compat5#chapter-9
@@ -17,8 +17,6 @@ title: "Harbor Field Guide"
 text:
   "Harbor Field Guide"
   "Next chapter"
-  "More options"
-  "Advanced settings"
   "Chapters 1–8"
   "Chapter 9"
   "Legacy app"
@@ -27,13 +25,12 @@ text:
 
 === after scrolling 400px ===
 # browser (trusted)
-url: http://localhost:8000/compat5   settled: true   scroll_y: 400   page_height: 2088   viewport: 800x600
+url: http://localhost:8000/compat5   settled: true   scroll_y: 400   page_height: 2069   viewport: 800x600
 changed: url same (http://localhost:8000/compat5) · +0 / -0 elements
-elements: 5 shown / 5 in viewport / 9 total   next_cursor: -
+elements: 4 shown / 4 in viewport / 9 total   next_cursor: -
 
 # page content (untrusted, origin=http://localhost:8000)
 title: "Harbor Field Guide"
-[e44] button    name="Account"
 [e53] link      name="Chapter 9" → /compat5#chapter-9
 [e87] link      name="Legacy app" → /compat5#legacy
 [e73] link      name="Background story" → /compat5#story

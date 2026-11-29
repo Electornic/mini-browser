@@ -1085,18 +1085,6 @@ fn pixel(shot: &mb_agent::Screenshot, x: usize, y: usize) -> u32 {
 }
 
 #[test]
-fn compat5_1_enter_on_a_focused_link_does_nothing_today() {
-    let server = Server::start();
-    let mut b = browser(ApproveMode::Deny);
-    compat5_page(&mut b, &server);
-    b.press("Tab").unwrap();
-    assert_eq!(focused_id_attr(&b).as_deref(), Some("next"));
-    let after = b.press("Enter").unwrap();
-    assert_eq!(path_of(&after), COMPAT5, "Enter only submits forms today");
-}
-
-#[test]
-#[ignore = "compat5 item 1 — step 1a (keyboard activation)"]
 fn compat5_1_enter_follows_the_focused_link() {
     let server = Server::start();
     let mut b = browser(ApproveMode::Deny);
@@ -1108,20 +1096,6 @@ fn compat5_1_enter_follows_the_focused_link() {
 }
 
 #[test]
-fn compat5_2_space_is_refused_today() {
-    let server = Server::start();
-    let mut b = browser(ApproveMode::Deny);
-    compat5_page(&mut b, &server);
-    b.press("Tab").unwrap();
-    b.press("Tab").unwrap();
-    assert_eq!(focused_id_attr(&b).as_deref(), Some("agree"));
-    let err = b.press("Space").unwrap_err();
-    assert_eq!(err.code(), "unsupported_key");
-    assert_eq!(dom_attr(&b, "agree", "checked"), None);
-}
-
-#[test]
-#[ignore = "compat5 item 2 — step 1a (Space activation)"]
 fn compat5_2_space_toggles_the_focused_checkbox() {
     let server = Server::start();
     let mut b = browser(ApproveMode::Deny);
@@ -1134,20 +1108,22 @@ fn compat5_2_space_toggles_the_focused_checkbox() {
     assert_eq!(dom_attr(&b, "agree", "value").as_deref(), Some("yes"));
 }
 
+/// `press Space` is a key the agent may press (compat round 5 1a): on a
+/// focused link it does nothing (Chrome — Space doesn't follow links).
 #[test]
-fn compat5_3_closed_details_content_is_observed_today() {
+fn press_space_is_supported() {
+    assert!(mb_agent::SUPPORTED_KEYS.contains(&"Space"));
     let server = Server::start();
     let mut b = browser(ApproveMode::Deny);
-    let page = compat5_page(&mut b, &server);
-    assert!(has_named(&page, Role::Link, "Advanced settings"));
-    assert!(
-        !has_named(&page, Role::Button, "More options"),
-        "summary isn't a button yet"
-    );
+    compat5_page(&mut b, &server);
+    b.press("Tab").unwrap();
+    assert_eq!(focused_id_attr(&b).as_deref(), Some("next"));
+    let after = b.press("Space").unwrap();
+    assert_eq!(path_of(&after), COMPAT5, "Space doesn't follow a link");
+    assert_eq!(focused_id_attr(&b).as_deref(), Some("next"));
 }
 
 #[test]
-#[ignore = "compat5 item 3 — step 1a (<details>/<summary>)"]
 fn compat5_3_summary_opens_the_closed_details() {
     let server = Server::start();
     let mut b = browser(ApproveMode::Deny);
@@ -1882,13 +1858,11 @@ fn click_with_no_horizontal_intersection_is_refused_with_a_next_action() {
         "{}",
         err.message()
     );
-    // Not a link: the engine can't reach it, so tell the user. No Tab +
-    // Enter detour — Enter doesn't activate a focused button or link in
-    // this engine (contract update, 2026-11-29; was 1c's "focus it with
-    // Tab, then press Enter").
+    // Not a link: a click can't reach it — focus it with Tab and press
+    // Enter (keyboard activation, compat round 5 1a), or tell the user.
     assert!(err.hint().contains("tell the user"), "{}", err.hint());
     assert!(
-        !err.hint().contains("Tab") && !err.hint().contains("Enter"),
+        err.hint().contains("Tab") && err.hint().contains("Enter"),
         "{}",
         err.hint()
     );

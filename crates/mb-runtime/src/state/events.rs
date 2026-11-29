@@ -18,7 +18,7 @@ use crate::{
 };
 
 use super::{
-    BrowserState, find_enclosing_form, node_id_for_dom_path, page_step, pop_char_from_input_value,
+    BrowserState, keyboard_kind, node_id_for_dom_path, page_step, pop_char_from_input_value,
     push_char_to_input_value,
 };
 
@@ -142,16 +142,21 @@ impl BrowserState {
         }
     }
 
-    // Per-key dispatch path. For each typed character (and Backspace /
-    // Enter) we fire a `keydown`, run the default action only if no
-    // handler called `preventDefault()` AND the target is an <input>,
-    // and finish with a `keyup`. Events bubble per spec. The default
-    // action for a typed character is "append the char to the input's
-    // `value` attribute"; for Backspace it's "pop the last char". Enter
-    // dispatches but has no default action yet — #7 (form submit) is
-    // where that gets wired in. Non-input focus (a div picked up by a
-    // future tab path, etc.) still receives the events; only the value
-    // mutation is gated by the tag check.
+    // Per-key dispatch path (compat round 5 1a — Chrome's keyboard
+    // contract, docs/compat-round5.md D3). Every key fires `keydown`; a
+    // key that makes a character (and Enter) then `keypress` unless the
+    // keydown was canceled; then the default action unless either was
+    // canceled; then `keyup`.
+    //   * a character: appended to a focused text field (`is_text_field`
+    //     — tag and type, so a checkbox's `value` is never typed into).
+    //     Space on a focused button, checkbox, radio, button-type input or
+    //     `<summary>` activates it on keyup instead — unless keyup was
+    //     canceled too.
+    //   * Enter: a newline in a textarea; activation of a focused link,
+    //     button, button-type input or `<summary>`; implicit submission
+    //     from a text field, checkbox or radio (the form's default
+    //     button, `__mb_implicit_submit`).
+    // Keyboard activation's `click` has `detail` 0 and moves no focus.
     fn dispatch_typed_keys(&mut self, focused_path: &[usize], input: &input::WindowInput) {
         if input.typed.is_empty() && !input.backspace_pressed && !input.enter_pressed {
             return;
@@ -160,13 +165,19 @@ impl BrowserState {
         else {
             return;
         };
+        let keyboard = keyboard_kind(&self.parsed_document.borrow(), focused_id);
 
         for ch in input.typed.chars() {
             // `event.key` for printable characters is the character itself
             // ("a", " ", "2"); we surface even control chars (rare in the
             // typed buffer) but the default action drops them.
             let key = ch.to_string();
-            let prevented = self.js.dispatch_keyboard_event(focused_id, "keydown", &key);
+            let mut prevented = self.js.dispatch_keyboard_event(focused_id, "keydown", &key);
+            if !prevented && !ch.is_control() {
+                prevented = self
+                    .js
+                    .dispatch_keyboard_event(focused_id, "keypress", &key);
+            }
             if !prevented
                 && !ch.is_control()
                 && push_char_to_input_value(&self.parsed_document, focused_id, ch)
@@ -174,12 +185,15 @@ impl BrowserState {
                 // Per spec, `input` fires after the value is updated and
                 // before `keyup`. Bubbles, so handlers on ancestors see
                 // it too. Only after a real mutation — control chars and
-                // a tag mismatch leave the helper as a no-op and we skip
+                // a non-text field leave the helper as a no-op and we skip
                 // the event so observers don't see phantom changes.
                 self.focused_input_dirty = true;
                 self.js.dispatch_event(focused_id, "input");
             }
-            self.js.dispatch_keyboard_event(focused_id, "keyup", &key);
+            let keyup_prevented = self.js.dispatch_keyboard_event(focused_id, "keyup", &key);
+            if ch == ' ' && keyboard.space_activates && !prevented && !keyup_prevented {
+                self.js.activate(focused_id, None);
+            }
         }
 
         if input.backspace_pressed {
@@ -197,36 +211,24 @@ impl BrowserState {
         }
 
         if input.enter_pressed {
-            // Enter splits two ways depending on the focused field:
-            //   * <textarea>: insert a literal newline into the value
-            //     buffer (the value-text paint splits on `\n` and the
-            //     caret rides the trailing line).
-            //   * Anything else: submit the enclosing <form>, if any.
-            // preventDefault on keydown blocks both paths — same gate
-            // as the typed-char path. Resolving the form is a separate
-            // borrow from `try_submit_form` so the dispatch inside it
-            // doesn't see an outstanding read borrow on the document.
-            let prevented = self
+            let mut prevented = self
                 .js
                 .dispatch_keyboard_event(focused_id, "keydown", "Enter");
             if !prevented {
-                let is_textarea = matches!(
-                    self.parsed_document
-                        .borrow()
-                        .element_data(focused_id)
-                        .map(|elem| elem.tag_name.as_str()),
-                    Some("textarea")
-                );
-                if is_textarea {
+                prevented = self
+                    .js
+                    .dispatch_keyboard_event(focused_id, "keypress", "Enter");
+            }
+            if !prevented {
+                if keyboard.is_textarea {
                     if push_char_to_input_value(&self.parsed_document, focused_id, '\n') {
                         self.focused_input_dirty = true;
                         self.js.dispatch_event(focused_id, "input");
                     }
-                } else {
-                    let form_id = find_enclosing_form(&self.parsed_document.borrow(), focused_id);
-                    if let Some(form_id) = form_id {
-                        self.try_submit_form(form_id);
-                    }
+                } else if keyboard.enter_activates {
+                    self.js.activate(focused_id, None);
+                } else if keyboard.submits_implicitly {
+                    self.js.implicit_submit(focused_id);
                 }
             }
             self.js

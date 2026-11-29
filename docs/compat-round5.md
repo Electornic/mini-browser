@@ -1,6 +1,6 @@
 # 호환성 5차 설계 — 에이전트 행동 + 스크립트 불러오기 + 생성 콘텐츠
 
-> 상태: **1단계 진행 중 — 1f 완료 (2026-11-29)**([1단계 메모](#1단계-메모)). 다음 = 1a. **0단계 완료 (2026-11-29) — ②′·②s 목표 창 확정(사용자 "네, 둘 다")**([0단계 메모](#0단계--측정-정비)). **설계 확정 (2026-11-29)** — 결정 D1–D10 은 사용자가 2026-11-29 에 권고안대로 정했다("권고대로" — 재검토가 올린 결정 항목 넷 포함). 5차 진행 중에 올 결정 지점은 ②′·②s 목표 창(`r5-base` 직후)과 `:defined`(`r5-load-3d` 측정 뒤)·4a 의 `style_layout_ms` ×1.15 초과 시(넘으면 사용자 확인)다. 출발점은 `main` `8efaca8`(테스트 1365, 호환성 4차 완료 — [compat-round4.md](compat-round4.md#4차-완료-2026-11-29)). 같은 날 두 갈래 리뷰(코드 대조·웹 표준/측정)와 문서 전체 재검토(일관성·구현 가능성)를 반영했다 — 리뷰가 바로잡은 것은 [리뷰가 바로잡은 것](#리뷰가-바로잡은-것)에 모았고, 본문은 이미 고쳤다.
+> 상태: **1단계 진행 중 — 1f·1a 완료 (2026-11-30)**([1단계 메모](#1단계-메모)). 다음 = 1b. **0단계 완료 (2026-11-29) — ②′·②s 목표 창 확정(사용자 "네, 둘 다")**([0단계 메모](#0단계--측정-정비)). **설계 확정 (2026-11-29)** — 결정 D1–D10 은 사용자가 2026-11-29 에 권고안대로 정했다("권고대로" — 재검토가 올린 결정 항목 넷 포함). 5차 진행 중에 올 결정 지점은 ②′·②s 목표 창(`r5-base` 직후)과 `:defined`(`r5-load-3d` 측정 뒤)·4a 의 `style_layout_ms` ×1.15 초과 시(넘으면 사용자 확인)다. 출발점은 `main` `8efaca8`(테스트 1365, 호환성 4차 완료 — [compat-round4.md](compat-round4.md#4차-완료-2026-11-29)). 같은 날 두 갈래 리뷰(코드 대조·웹 표준/측정)와 문서 전체 재검토(일관성·구현 가능성)를 반영했다 — 리뷰가 바로잡은 것은 [리뷰가 바로잡은 것](#리뷰가-바로잡은-것)에 모았고, 본문은 이미 고쳤다.
 >
 > 이 문서의 수치는 전부 4차 동결 코퍼스를 오프라인으로 재생한 `r4-final`(`b6bfba6` 엔진) 출력과, 그 캐시의 문서 본문을 세어 얻었다. 사이트는 다시 방문하지 않았다. 코드 위치는 `8efaca8` 기준이다.
 
@@ -562,6 +562,27 @@ L (7일): 1a 1.5 · 1b 1.75 · 1c 2.25 · 1d 0.25 · 1e 1(셸 이벤트 합성·
 - **미리보기**: `mb-mcp --preview … --preview-scale 2`(라이트·다크)와 1배를 찍어 툴바를 확대해 봤다 — 시안처럼 오른쪽 위가 열린 원 + ㄱ자 화살촉. 1배는 예상대로 조금 거칠다(받아들임). 호버 상태는 `--preview` 로 만들 수 없어 테스트(`…_background_matches_hover_wash`)로만 봤다. 창에서의 최종 확인은 사용자.
 - 레이아웃·뷰·히트 코드는 건드리지 않아 30k 퍼저는 돌리지 않았다. 코퍼스 라벨 없음(문서대로).
 
+**1a — 활성화(2026-11-30 — 완료, `r5-act-1a`)**. 테스트 1400 → **1423**(+23 — 런타임 `main_tests` 22: 문서의 1a 목록 그대로·에이전트 `press_space_is_supported` 1; compat5 끝 상태 1–3 의 `#[ignore]` 를 뗐고 그 `_today` 고정 3개는 지움(합계 ±0), 힌트 단위 테스트는 새 계약으로 바꿔 씀). `#[ignore]` 13 → 10.
+- **한 것**:
+  - (a) 새 `mb-runtime` `js/activation.rs`: JS `__mb_activate`(Rust 의 마우스·키보드 진입)·`__mb_implicit_submit`(Enter 암묵 제출)·`HTMLElement.prototype.click`. 판정은 DOM 만 빌리는 평평한 Rust 훅(`find_activation`·`form_owner`·`form_default_button`·암묵 제출 막는 칸 수·`label_control`·`radio_group`·`popover_target`)이고, 부트가 가져가고 지운다. 진입 전역 셋은 쓰기·설정 불가(`defineProperty`). 이벤트는 `event.rs` 의 새 내부 `__mb_fire_internal`(엔진 이벤트와 같은 모양·경로, 부트가 가져가고 지움). Rust 의 `toggle_checkable`·`find_checkable_activation_target`·`find_default_submit_button`·`link_href_from`·`find_popover_invoker`·`radio_group`·`find_enclosing_form`·`JsRuntime::invoke_popover` 는 지웠다.
+  - (b) 이동·제출은 `JsRuntime` 의 큐(`QueuedAction { action, from_person }`, 상한 64)에만 들어가고 `BrowserState::drain_activation_queue` 가 **프레임마다 한 번**(클릭·포커스 처리 뒤 — 입력·타이머·rAF 다음)과 `install_document` 끝에서 비운다(제출 핸들러가 또 넣을 수 있어 최대 8바퀴). `from_person` 은 `JsRuntime::in_input_scope` 가 켜 둔 동안 — 사람 프레임(`!from_agent`)의 **입력 이벤트 디스패치·활성화 호출 그 자체**에서만 참이고, 그 호출 뒤의 `drain_pending_jobs`(타이머·마이크로태스크)·rAF·최상위 스크립트·에이전트 프레임은 거짓 → `from_agent` 로 정책 게이트. `policy::decide` 는 그대로.
+  - 키보드(`state/events.rs`): 글자 키 = `keydown` → (안 막히면) `keypress` → 텍스트 칸이면 값에 넣고 `input` → `keyup`, Space 는 `keyup` 까지 셋 다 안 막혔고 포커스가 버튼·체크박스·라디오·버튼형 `input`·`<summary>` 면 활성화. Enter = `keydown` → `keypress` → textarea 줄바꿈 / 링크·버튼·버튼형 `input`·`<summary>` 활성화 / 텍스트 칸·체크박스·라디오 암묵 제출 → `keyup`. 키보드 활성화의 `click` 은 `detail` 0·좌표 0, 포커스 안 옮김. 판정은 `state::keyboard_kind`, 텍스트 칸은 새 공개 `state::is_text_field`(에이전트 `type` 도 이것 — 목록은 browser.rs 의 것 그대로).
+  - `<details>`: `box_tree` 가 닫힌 `<details>` 의 첫 `<summary>` 밖 자식(글자 포함)을 상자에서 뺀다(`<summary>` 없으면 안 뺌). `open` 의 변화는 `element.rs` 속성 훅이 기록(`note_details_toggle` — 대기 중이면 첫 옛 상태 유지)하고 `drain_pending_jobs` 가 `toggle`(`oldState`/`newState`, 버블 안 함)을 쏜다. `<summary>`(그 details 의 첫 summary)는 역할 `button`(`role.rs`)이고 Tab 으로 포커스된다(`collect_focusable`).
+  - 계약: `press` 가 `Space` 를 받음(친 글자 `" "`), `SUPPORTED_KEYS`·`unsupported_key` 힌트·`PRESS`·`TYPE` 설명·`server.rs` 매개변수 설명. `not_interactable` 힌트는 클릭이 못 닿는 곳(스크롤 상자 안·옆으로 밖, 링크 아님)에만 "Tab 으로 포커스 → Enter(체크박스·라디오는 Space)"를 다시 권한다 — 숨김·inert·가로챔·0크기·렌더 안 됨·캐러셀·기타 클립·포커스 실패에는 안 권함(`keyboard_detour_only_where_a_click_cannot_reach`). AGENTS.md 함정 줄·concept.md 키 표 갱신.
+- **구현에서 정한 것**(문서가 말하지 않은 자리):
+  - **활성화 대상 = Blink 의 기본 처리기 버블**: 클릭한 요소에서 위로, 실제로 처리하는 첫 요소. `a/area[href]`·체크박스·라디오·그 details 의 `<summary>`·`<label>`·폼이 있는 제출 버튼·`popovertarget` 버튼은 처리, **아무것도 안 하는 버튼(`type=button`, 폼 없는 제출)은 위로 넘긴다**(Chrome: 링크 안 `<button>` 은 링크를 따라감 — 옛 Rust 경로와도 같음). 텍스트형 `input`·`select`·`textarea` 는 걸음을 멈춘다(라벨 안 텍스트 칸을 눌러도 라벨이 두 번째 클릭을 안 쏨).
+  - **비활성 컨트롤**: 클릭한 요소 자체가 `disabled` 인 `button/input/select/textarea` 면 `click` 을 아예 안 쏜다(마우스·키보드·`el.click()` 모두 — HTML `click()`·Chrome 마우스). 전에는 마우스 클릭이 비활성 버튼에도 `click` 을 쐈다(동작 변화). `fieldset[disabled]` 는 안 봄(근사).
+  - **암묵 제출**: 기본 버튼이 있으면 그것을 키보드 활성화(→ `click` → 제출), `disabled` 면 아무것도 안 함, 없으면 그 폼의 "막는 칸"(텍스트형 `input` 타입들)이 하나 이하일 때만 바로 제출(HTML). → **제출 버튼 없는 두 칸 폼에서 Enter·`type submit:true` 가 더는 제출하지 않는다**(Chrome 과 같음, 전에는 늘 감싼 폼을 제출). 테스트 서버 fixture·e2e 는 영향 없음.
+  - `el.click()` = `isTrusted` 거짓·`detail` 0, 마우스 = `detail` 1·`clientX/Y`(뷰포트 기준)·`pageX/Y` 같은 값(페이지 스크롤 안 더함 — 근사), 라벨의 두 번째 클릭은 원래 클릭의 trusted 를 물려받음. "click in progress" 는 요소마다(자기 `click()` 재귀 무시).
+  - 큐 비우기가 `display_list` 안이라 **`apply_input` 만 부르는 옛 런타임 테스트 3개**(Enter 제출)는 프레임을 한 번 더 돌리게 고쳤다.
+  - **`mb-shell`(사람만) 영향**: 정책 기본값이 `Deny` 라, 타이머·rAF·최상위 스크립트의 `a.click()` 이 **다른 출처**로 가거나 스크립트가 **제출**하는 것은 거절된다(`from_agent` 규칙대로 — 같은 출처 GET 링크는 위험이 아니라 허용). `el.click()` 이 새 경로라 퇴행은 아니다. 사람 입력 안의 것(클릭 핸들러의 `a.click()` 등)은 허용.
+  - 근사로 남긴 것: 폼 `reset`(아무것도 안 함)·제출자 이름/값을 폼 데이터에·라벨 클릭의 텍스트 칸 포커스·Space 의 페이지 스크롤(문서대로 안 함)·파서가 만든 `open` 의 `toggle`(안 쏨).
+- **측정 `r5-act-1a`**(전 = `r5-base`, 오프라인·release, 31초): 견고성 0/0/0 · `[mb-budget]` 0. **mdn 만 달라짐**: 요소 −245(링크 — 닫힌 `<details>` 10개 안, P5 예측 245 그대로) +6(버튼 — 보이는 `<summary>`). **새로 닿지 않음 0**. `~-` 122 = 전에 못 닿던 사이드바 링크가 관찰에서 빠진 것. 다른 사이트는 시간 열 말고 모두 같음.
+  - ① 8/20(그대로) · ② 옛 0.0408 (133/3,260) — 옛 clipped 183 → 59 는 mdn 124 가 관찰에서 빠진 몫(진전 아님) · ②′ **0.0405 (132/3,260)** = hidden 0 · clipped 58 · **scrollable 1**(mdn 124 → 0 — 전부 닫힌 `<details>` 안이었다; 남은 것 d2 1) · offscreen_x **1** · intercepted **73** — 늘지 않음 ✅ · ③④ 그대로 · ⑤ **3/12**(1–3).
+  - **②s 분모가 125 → 1 이 됐다**(문서가 예상한 "1a 에서 줄어든다"의 끝값). 목표 창(≥95%)은 그대로지만 판정이 d2 의 1개에 달린다 — 측정 메모(결정 아님).
+  - 시간(전 사이트 합): `load_ms` 4,437 → 4,897, `style_layout_ms` 1,117 → 1,180(+10%/+6%) — 1a 와 무관한 사이트까지 고르게 올라 같은 엔진으로 한 번 더 돌림(`r5-act-1a-t2`, 시간 열 말고 출력 전부 같음): 4,590 · 1,153(+3%/+3%). 잡음으로 본다(1단계의 시간 기준은 1c 의 `scroll_does_not_rebuild_style_or_layout` 뿐).
+- 퍼저 30k(`box_tree` 가 바뀜): 레이아웃 30,000 케이스 실패 0(97.5초, 가장 느린 시드 17421 165ms)·CSS 토큰 30,000·이미지 — 통과. **단 생성기의 태그 풀(`div`…`svg`)에 `details`/`summary` 가 없어 새 규칙은 퍼저가 밟지 않는다** — 풀에 넣으면 모든 시드의 선택이 바뀌므로(AGENTS.md "별도 난수 흐름") 손대지 않았고, 규칙은 단위 테스트 둘(`details_hides_content_until_summary_activates`·`details_content_stays_hidden_against_author_display`)이 지킨다. 넣을지는 부모 세션/사용자 판단.
+
 ---
 
 ## 2단계 — 작은 JS (진단표 몫)
@@ -758,7 +779,7 @@ L (6일): 4a 2.5 · 4b 2.5(레이아웃 포함 블록·클립 탈출 규칙까�
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
 | 4차 끝(`r4-final`) | ✅ | `b6bfba6` · 문서 `8efaca8` | 1365 | 0/0/0 · `[mb-budget]` 0 | 8/20 | 0.0734 (257) · 0/183/1/73 | — | — | 244/272 · — | 1 · 1(옛 목록) | — | 출발점 |
 | 0 측정 정비 | ✅ 완료 · 목표 창 확정 | (이 커밋) | 1397 | 0/0/0 · `[mb-budget]` 0 | 8/20 | 0.0734 (257) · 0/183/1/73 | 0.0377 (132) · 0/58/125/1/73 | 분모 125 (0 — 1c 전) | 240/268 (89.6%) · 0/19 · 0/36 | 3 · 7(D10 제외; 포함 4 · 8) | 0/12 | `r5-p0` 옛 열 = `r4-final`(`near` 몫 3곳), `r5-base` — 0단계 "0단계 메모" |
-| 1 행동 계약 | 진행 중 — 1f ✅ | (1f 커밋) | 1400 | — | — | — | — | — | — | — | — | 1f 는 측정 라벨 없음(크롬 작업) — "1단계 메모" |
+| 1 행동 계약 | 진행 중 — 1f ✅ · 1a ✅ | `ec35976`(1f) · (1a 커밋) | 1423 | 0/0/0 · `[mb-budget]` 0 | 8/20 | 0.0408 (133) · 0/59/1/73 | 0.0405 (132) · 0/58/1/1/73 | 분모 1(d2 — 1c 전 0) | 240/268 · 0/19 · 0/36 | 3 · 7 | 3/12 | `r5-act-1a`: mdn −245/+6 뿐(닫힌 `<details>`), 새로 닿지 않음 0 — "1단계 메모" |
 | 2 작은 JS | 대기 | | | | | | | | | | | |
 | 3 불러오기 | 대기 | | | | | | | | | | | |
 | 4 레이아웃·그리기 | 대기 | | | | | | | | | | | |

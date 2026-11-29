@@ -37,6 +37,7 @@ pub struct ElementRect {
     pub client_height: f32,
 }
 
+mod activation;
 mod computed_style;
 mod console;
 mod cookie;
@@ -101,6 +102,8 @@ const INLINE_HANDLERS_BOOT: &str = r#"
 })
 "#;
 
+pub use activation::{ActivationAction, QueuedAction};
+
 impl std::fmt::Debug for JsOptions {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("JsOptions")
@@ -151,6 +154,16 @@ pub struct JsRuntime {
     layout_scroll: Rc<Cell<f32>>,
     // `getComputedStyle`'s on-demand style pass (sheets + cache).
     computed: computed_style::SharedComputedStyles,
+    // Navigations / submissions activation queued (compat round 5 1a);
+    // `BrowserState` drains them through the policy gate.
+    action_queue: activation::ActionQueue,
+    // Set by the host while this frame's input is a person's; the queue
+    // only reads `person_scope`, which is on just while such an input
+    // event is being dispatched (not while timers drain afterwards).
+    person_input: bool,
+    person_scope: Rc<Cell<bool>>,
+    // `<details>` whose `open` changed, waiting for their `toggle`.
+    details_toggles: activation::DetailsToggles,
 }
 
 /// A page script that threw at top level, located (docs/compat-round3.md 0.5).
@@ -237,6 +250,9 @@ impl JsRuntime {
             Rc::new(Cell::new(crate::css::media::MediaContext::default()));
         let layout_scroll: Rc<Cell<f32>> = Rc::new(Cell::new(0.0));
         let computed = computed_style::SharedComputedStyles::default();
+        let action_queue: activation::ActionQueue = Rc::new(RefCell::new(Vec::new()));
+        let person_scope: Rc<Cell<bool>> = Rc::new(Cell::new(false));
+        let details_toggles: activation::DetailsToggles = Rc::new(RefCell::new(Vec::new()));
 
         context.with(|ctx| {
             ctx.eval::<(), _>(DISPLAY_HELPER)
@@ -249,8 +265,13 @@ impl JsRuntime {
             dom_globals::register_dom_globals(&ctx).expect("dom globals should register");
             window::register_window_aliases(&ctx, location_url.clone())
                 .expect("window aliases should register");
-            element::register_element_hooks(&ctx, dom.clone(), layout_rects.clone())
-                .expect("element hooks should register");
+            element::register_element_hooks(
+                &ctx,
+                dom.clone(),
+                layout_rects.clone(),
+                details_toggles.clone(),
+            )
+            .expect("element hooks should register");
             element::run_dom_bootstrap(&ctx).expect("dom bootstrap should run");
             document::register_document(&ctx, dom.clone()).expect("document should register");
             dom_api::register_event_path_hooks(&ctx, dom.clone())
@@ -294,6 +315,16 @@ impl JsRuntime {
             crypto::register_crypto(&ctx).expect("crypto should register");
             // Dialog + popover methods (4a′): after timers and events.
             popover::register_popover(&ctx, dom.clone()).expect("popover should register");
+            // Activation (round 5 1a): after events and popovers, whose
+            // internals it takes; `click()` is not an insertion or
+            // attribute method, so the wrappers below leave it alone.
+            activation::register_activation(
+                &ctx,
+                dom.clone(),
+                action_queue.clone(),
+                person_scope.clone(),
+            )
+            .expect("activation should register");
             // The always-on script insertion wrapper (round 5 P1; 3b runs
             // scripts from it) — after every module that installs a DOM
             // insertion method, before the custom element reactions wrap it.
@@ -320,6 +351,10 @@ impl JsRuntime {
             viewport,
             layout_scroll,
             computed,
+            action_queue,
+            person_input: false,
+            person_scope,
+            details_toggles,
         }
     }
 
@@ -651,7 +686,9 @@ impl JsRuntime {
                 };
                 runner.call::<_, u32>(()).unwrap_or(0)
             });
-            if !microtask_progress && timers_fired == 0 {
+            // `<details>` toggles are tasks too (round 5 1a).
+            let toggled = self.fire_details_toggles();
+            if !microtask_progress && timers_fired == 0 && !toggled {
                 break;
             }
             // 1024 alternations is generous — nested 0-delay setTimeouts
@@ -708,17 +745,80 @@ impl JsRuntime {
         prevented
     }
 
-    /// The default action of a `popovertarget` button (compat round 4
-    /// step 4a′): show / hide / toggle the popover `target` through the
-    /// same JS path as `showPopover()` (events included).
-    pub fn invoke_popover(&mut self, target: NodeId, action: &str) {
-        let action = action.to_string();
-        self.context.with(|ctx| {
-            if let Ok(invoke) = ctx.globals().get::<_, Function<'_>>("__mb_popover_invoke") {
-                let _ = invoke.call::<_, ()>((target.raw(), action));
-            }
+    /// Mark this frame's input as a person's (`true`) or not. Only events
+    /// dispatched for that input count as the person's for the activation
+    /// queue (compat round 5 1a(b)); the host turns it off before timers,
+    /// rAF and the queue's own drain.
+    pub fn set_person_input(&mut self, person: bool) {
+        self.person_input = person;
+    }
+
+    /// Run `f` (one call into JS for the frame's input) with the person
+    /// scope on when the input is a person's — off again before any
+    /// timer or microtask drain.
+    fn in_input_scope<R>(&self, f: impl FnOnce() -> R) -> R {
+        self.person_scope.set(self.person_input);
+        let result = f();
+        self.person_scope.set(false);
+        result
+    }
+
+    /// A click's default action through `__mb_activate` (compat round 5
+    /// 1a): `click` with pre-activation, then the target's action. `mouse`
+    /// = the click's viewport point (a pointer click), `None` = keyboard
+    /// activation (`detail` 0, no coordinates). Navigations and
+    /// submissions land in the queue ([`Self::take_queued_actions`]).
+    pub fn activate(&mut self, target: NodeId, mouse: Option<(f32, f32)>) {
+        let (is_mouse, x, y) = match mouse {
+            Some((x, y)) => (true, x, y),
+            None => (false, 0.0, 0.0),
+        };
+        self.in_input_scope(|| {
+            self.context.with(|ctx| {
+                if let Ok(activate) = ctx.globals().get::<_, Function<'_>>("__mb_activate") {
+                    let _ = activate.call::<_, ()>((target.raw(), is_mouse, x, y));
+                }
+            })
         });
         self.drain_pending_jobs();
+    }
+
+    /// Enter's implicit submission from `field` (a text field, checkbox or
+    /// radio) — the form's default button is clicked (compat round 5 1a).
+    pub fn implicit_submit(&mut self, field: NodeId) {
+        self.in_input_scope(|| {
+            self.context.with(|ctx| {
+                if let Ok(submit) = ctx.globals().get::<_, Function<'_>>("__mb_implicit_submit") {
+                    let _ = submit.call::<_, ()>((field.raw(),));
+                }
+            })
+        });
+        self.drain_pending_jobs();
+    }
+
+    /// The navigations and submissions activation queued since the last
+    /// call, in order.
+    pub fn take_queued_actions(&self) -> Vec<QueuedAction> {
+        std::mem::take(&mut *self.action_queue.borrow_mut())
+    }
+
+    /// Fire the pending `<details>` `toggle` events. Returns whether any
+    /// were pending.
+    fn fire_details_toggles(&self) -> bool {
+        let pending = std::mem::take(&mut *self.details_toggles.borrow_mut());
+        if pending.is_empty() {
+            return false;
+        }
+        let pairs: Vec<u32> = pending
+            .into_iter()
+            .flat_map(|(id, was_open)| [id, u32::from(was_open)])
+            .collect();
+        self.context.with(|ctx| {
+            if let Ok(fire) = ctx.globals().get::<_, Function<'_>>("__mb_details_toggled") {
+                let _ = fire.call::<_, ()>((pairs,));
+            }
+        });
+        true
     }
 
     /// Synthesise a DOM event at `target` and bubble it through the
@@ -797,22 +897,24 @@ impl JsRuntime {
         let event_type_str = event_type.to_string();
         let key_str: Option<String> = key.map(|s| s.to_string());
         let is_keyboard = key.is_some();
-        let prevented: bool = self.context.with(|ctx| {
-            let dispatcher: Function<'_> = match ctx.globals().get("__mb_dispatch_chain") {
-                Ok(f) => f,
-                Err(_) => return false,
-            };
-            dispatcher
-                .call::<_, bool>((
-                    target_raw,
-                    event_type_str,
-                    key_str,
-                    is_keyboard,
-                    chain,
-                    connected,
-                    bubbles,
-                ))
-                .unwrap_or(false)
+        let prevented: bool = self.in_input_scope(|| {
+            self.context.with(|ctx| {
+                let dispatcher: Function<'_> = match ctx.globals().get("__mb_dispatch_chain") {
+                    Ok(f) => f,
+                    Err(_) => return false,
+                };
+                dispatcher
+                    .call::<_, bool>((
+                        target_raw,
+                        event_type_str,
+                        key_str,
+                        is_keyboard,
+                        chain,
+                        connected,
+                        bubbles,
+                    ))
+                    .unwrap_or(false)
+            })
         });
         // Drain microtasks/timers handlers may have queued before the
         // caller observes the result.
