@@ -49,6 +49,12 @@ pub struct StyledNode {
     pub node_type: NodeType,
     pub specified_values: PropertyMap,
     pub children: Vec<StyledNode>,
+    /// `display: contents` elements this node was lifted through, innermost
+    /// first — filled only by layout's flattening pass (compat round 4 3a,
+    /// `layout::contents`), empty in the style pass's tree. Lets consumers
+    /// of a layout box (link targets, the agent's rects) still find the
+    /// box-less element: its `href`, its role's rect.
+    pub contents_ancestors: Vec<NodeId>,
 }
 
 impl StyledNode {
@@ -612,6 +618,7 @@ fn style_tree_inner(
         node_type: node_data.node_type.clone(),
         specified_values,
         children,
+        contents_ancestors: Vec::new(),
     }
 }
 

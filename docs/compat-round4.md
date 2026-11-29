@@ -281,7 +281,7 @@ enwiki·kowiki 의 첫 스크립트가 `document.cookie.match(…)` 에서 죽�
 
 **노력의 뜻**: 일수는 **상대 크기**다(합계 약 24~26일 상당 — [요약](#4차-전체-노력위험-요약)). 3차는 18일로 어림했지만 달력으로 3일(11-26 녹화 → 11-28 `final`) 만에 끝났고, 중간에 끼운 부분이 10개를 넘었다. 그래서 끝을 정하는 것은 일수가 아니라 **개수 규칙**이다(2단계 "진행 방식", 3c "모양 다섯", 5c "우선순위 넷", 단계당 끼워 넣기 2개).
 
-**범위 밖(5차 이후, [D7](#d7-4차에서-일부러-뺄-것-확정))**: 포커스된 링크·버튼의 Enter 활성화(1단계 계약 갱신에서 발견 — 힌트에서 Tab + Enter 를 뺌, 2026-11-29), ES 모듈, `<body>` taffy 고유, `:is` 메모, `:has()`, 생성 콘텐츠 그리기, CSS 중첩, `@import`·`@container`, longhand 테두리, R7, 이미지 타일 캐시, 둘째 쪽 녹화(D2 다), HTTP 쿠키(D8 c), hover 도구(D5 위험), 가로 스크롤, `position: sticky`(원문 68·9호스트 — 정적 배치로 읽혀도 클릭 좌표는 맞다), 스크롤 컨테이너 안 스크롤, `-webkit-line-clamp`, Shadow DOM(2c), **동적으로 넣은 `<script>` 실행**(5차 후보 — 2b 에서 발견: 이 엔진은 문서에 원래 있던 클래식 스크립트만 돌린다. API 가 아니라 스크립트 불러오기 모델을 바꾸는 일이다. enwiki 의 접힌 navbox "show" 토글(`jquery.makeCollapsible`, ResourceLoader 가 넣음)이 이것으로 생기지 않고, ① enwiki `link:main page` 도 이것 때문에 계속 누락으로 남는다 — 사용자 2026-11-29), **`ReadableStream`**(5차 후보 — velog 첫 에러, Next.js RSC 스트림. 스트림 표면 전체라 너무 큼 — 사용자 2026-11-29), 옛 비표준 **`함수.arguments`**(korea-kr 첫 에러 — QuickJS 엔진 갭, 4차 범위 밖 — 사용자 2026-11-29).
+**범위 밖(5차 이후, [D7](#d7-4차에서-일부러-뺄-것-확정))**: 포커스된 링크·버튼의 Enter 활성화(1단계 계약 갱신에서 발견 — 힌트에서 Tab + Enter 를 뺌, 2026-11-29), ES 모듈, `<body>` taffy 고유, `:is` 메모, `:has()`, 생성 콘텐츠 그리기, CSS 중첩, `@import`·`@container`, longhand 테두리, R7, 이미지 타일 캐시, 둘째 쪽 녹화(D2 다), HTTP 쿠키(D8 c), hover 도구(D5 위험), 가로 스크롤, `position: sticky`(원문 68·9호스트 — 정적 배치로 읽혀도 클릭 좌표는 맞다), 스크롤 컨테이너 안 스크롤(5차 후보 — 3a 뒤 mdn 사이드바 링크 111이 이것으로 `clipped`, 사용자 2026-11-29), `-webkit-line-clamp`, Shadow DOM(2c), **동적으로 넣은 `<script>` 실행**(5차 후보 — 2b 에서 발견: 이 엔진은 문서에 원래 있던 클래식 스크립트만 돌린다. API 가 아니라 스크립트 불러오기 모델을 바꾸는 일이다. enwiki 의 접힌 navbox "show" 토글(`jquery.makeCollapsible`, ResourceLoader 가 넣음)이 이것으로 생기지 않고, ① enwiki `link:main page` 도 이것 때문에 계속 누락으로 남는다 — 사용자 2026-11-29), **`ReadableStream`**(5차 후보 — velog 첫 에러, Next.js RSC 스트림. 스트림 표면 전체라 너무 큼 — 사용자 2026-11-29), 옛 비표준 **`함수.arguments`**(korea-kr 첫 에러 — QuickJS 엔진 갭, 4차 범위 밖 — 사용자 2026-11-29), **3d 표 min-content 바닥·3e shrink-to-fit `%` 폭**(코퍼스에 대상이 없음 — 3단계 P, 사용자 2026-11-29. 계획한 테스트 둘은 3단계 테스트 절에 5차 메모로 남김).
 
 **공통 규칙** (3차 [공통 규칙](compat-round3.md#범위와-순서)을 그대로 잇고, 달라지는 것만):
 - 실패하는 테스트 먼저. 픽스처는 손으로 쓴 작은 HTML/CSS/JS이고, **예외는 MIT 라이선스 jQuery 1.9.1·3.7.1 원본**이다(2a — 라이선스 머리말 유지, `crates/mb-runtime/tests/fixtures/vendor/`. 1.12.4 는 디스크에 없어 동결 캐시의 공식 3.7.1 빌드로 바꿈 — SRI 해시 확인, 다운로드 없음, 부모 세션 확인 2026-11-29). 실사이트 원문은 git-ignored `compat-cache/` 에만 둔다. 이 문서에도 개수·속성 이름·짧은 셀렉터·API 이름만 쓴다.
@@ -1050,8 +1050,10 @@ L (7일 상당): 2a 2.5일(캡처 단계·`remove()`·요소 판 `getElementsBy*
 | 3a | `display: contents` | 원문 31·7호스트. mdn 본문 열이 240px(3차 5b) | mdn 본문이 좁은 열에 눌림, 링크 위치가 틀림 |
 | 3b | 블록을 품은 인라인 폭 | bbc 300px 열 안 인라인 `<a>` 가 973px → 카드 일부가 x 1,264–1,564 | 카드가 화면 밖(오늘은 보이지 않는 클릭이 성공, 1c 뒤엔 거절) |
 | 3c | 뷰포트보다 넓은 상자 | 8곳: microsoft 5,117 · google 3,350 · apple 2,947 · kowiki 2,528 · enwiki 2,338 · naver 1,920 · velog 1,728 · korea-kr 1,300 | 원인별로 묶어 고친다. **진단은 3단계 P 라벨 `r4-layout-p`(2단계 엔진·보충 ② 뒤 캐시)로**(리뷰 반영 — JS 가 DOM 을 바꾼 뒤의 모양). 상자 경로·`white-space`·폭 출처 표가 그 P 의 probe 변경이다 |
-| 3d | 표 min-content 바닥 | enwiki navbox 그룹 셀 0폭 ~56, 관찰 −11 요소 | 그룹 이름 링크가 빠짐 |
-| 3e | shrink-to-fit 측정의 `%` 폭 | kakaocorp 문서 높이 2,102 → 4,244(3차 3d) | 낮음. 3차 3d 선택지 (a) |
+| 3d | 표 min-content 바닥 — **5차로(사용자 2026-11-29)** | enwiki navbox 그룹 셀 0폭 ~56, 관찰 −11 요소(`final`). `r4-layout-p` 는 0폭 셀 0(navbox 가 2단계 뒤 접힘) | 그룹 이름 링크가 빠짐 |
+| 3e | shrink-to-fit 측정의 `%` 폭 — **5차로(사용자 2026-11-29)** | kakaocorp 문서 높이 2,102 → 4,244(3차 3d). `r4-layout-p` 는 관찰 요소 2 | 낮음. 3차 3d 선택지 (a) |
+| S7(끼워 넣기 1/2) | 블록 흐름의 absolute 폭(shrink-to-fit) | enwiki 목차 토글 162px(Chrome ~22) — 3단계 P | 목차 링크 둘(`4 Browser market`·`5 Security`)이 다시 닿음 |
+| S6(끼워 넣기 2/2) | flex 항목 `%` 폭 아래 자식 배치 폭 | github 24·hani 8 `offscreen_x` — 3단계 P | N2 목표 `offscreen_x` ours ≤28 |
 | 후보(2단계에서 옴) | enwiki 목차 토글이 목차 링크를 덮음 | `r4-js-2`: `client-js` 로 드러난 `Toggle … subsection` 버튼이 `4 Browser market`·`5 Security` 위에 놓여 `intercepted:other`(새로 닿지 않음 2 — 2단계에서 받아들임, 사용자 2026-11-29). Chrome 에서는 토글이 링크 왼쪽 여백에 따로 있다 | 링크 두 개가 거절되고 이동 URL 힌트만 남음. 3단계 P 에서 원인(위치·여백·`position`)을 진단해 3a–3e 중 하나에 붙이거나 따로 적는다 |
 
 ### 3단계 구현 메모 (2026-11-29)
@@ -1123,24 +1125,69 @@ L (7일 상당): 2a 2.5일(캡처 단계·`remove()`·요소 판 `getElementsBy*
 - 원인: 블록 흐름이 out-of-flow 자식을 `layout_node`(채움 폭)로 놓는다(`block.rs` 블록 흐름 루프의 `is_out_of_flow` 갈래). 인라인 흐름·inline-block 안에서는 `layout_out_of_flow`(블록화 + shrink-to-fit, CSS 2.1 §10.3.7)로 놓는다 — AGENTS.md 의 "out-of-flow 자식은 `layout_out_of_flow`" 규칙을 블록 흐름만 안 지킨다. `left`·`right` 가 둘 다 있으면 Chrome 은 채움(포함 블록 − left − right)인데, 우리는 2패스(`reposition_absolutes`)가 폭을 다시 정하지 않아 오늘은 "부모 폭 채움" 이 우연히 `left:0;right:0` 을 맞힌다.
 - **3a–3e 어디에도 안 붙는다** — 따로 적는다(모양 S7 "블록 흐름의 absolute 폭"). 고치면 블록 흐름의 모든 `width:auto` absolute 상자 폭이 바뀐다(넓은 영향 — 새로 닿지 않는 요소가 생길 수 있음).
 
+
+**P 뒤 결정(사용자 2026-11-29 — "제 권고대로", 부모 세션 권고)**:
+- **3d·3e → 5차.** 코퍼스에 대상이 없다: 0폭 셀이 20곳 모두 0(enwiki navbox 는 2단계 쿠키 뒤 접힘), kakaocorp 관찰 요소 2개라 "+11 요소"는 판정할 수 없다. 계획한 테스트 둘은 5차 메모로 남긴다.
+- **S7(블록 흐름의 absolute 폭) = 끼워 넣기 1/2.** 블록 흐름의 absolute/fixed 자식도 인라인 흐름처럼 shrink-to-fit. 지정 `width` 나 `left`+`right` 는 그대로 이긴다(CSS 2.1 §10.3.7). 위험: 블록 흐름의 모든 absolute 상자 폭이 바뀜 — 새로 닿지 않는 요소가 생기면 멈추고 묻는다. 목표: enwiki 목차 링크 둘이 다시 닿음.
+- **S6(flex 항목 `%` 폭) = 끼워 넣기 2/2 — 3단계 끼워 넣기 예산 소진.** 이유: N2 목표 `offscreen_x` ours ≤28 은 조정 없는 사용자 결정이고, S6 없이는 약 34 로 못 맞춤이 확실하다. 3차 F1b·5f 증폭이 난 크기 탐색 `%` 영역 — `in_intrinsic_probe`·`content_width_value`·`NodeBoundary::legacy_width` 함정을 먼저 읽고, 뒤에 퍼저 3만·시간 ×1.2. **진단 먼저** — 원인이 경계 있는 고침보다 넓으면 고치기 전에 멈추고 보고.
+- **순서**: 3a → 3b → 3c(S2 → S3) → S7 → S6. 부분마다 멈추고 보고, 커밋은 부모 세션.
+
+**3a — `display: contents`(라벨 `r4-layout-3a`, 커밋 대기 — 새로 닿지 않는 요소 123 으로 멈춤, 아래)**:
+- **펼치는 자리 — 레이아웃 입구 한 곳(설계 결정의 구현 형태)**: 새 `layout/contents.rs`. `layout_tree_with_viewport`(레이아웃의 유일한 공개 입구)가 맨 먼저 `flatten_display_contents(root)` 로 스타일 트리를 펼친 **사본**을 만들고, 모든 경로(block·인라인 런·flex·grid·table 레거시와 taffy 브릿지의 `native_child_slots`/`build_taffy_node`/`walk`)가 그 사본만 본다. 펼침 규칙은 `flattened_children()` 하나. 설계 결정은 "경로마다 `flattened_children()` 를 부르게" 였는데, 이렇게 하면 `&[StyledNode]` 를 받는 함수 수십 개의 시그니처를 `&[&StyledNode]` 로 바꾸고 경로마다 호출을 잊지 않아야 한다. 입구 한 번은 **어떤 경로도 펼치지 않은 목록을 볼 수 없게** 만든다(위험 절의 `is_native_block`·`walk` 짝 어긋남이 구조적으로 불가능). 대가: `contents` 가 있는 페이지(6곳)만 스타일 트리 사본 하나(없으면 빌림 — 복사 없음, 한 번 훑기). 테스트 `layout_code_iterates_children_only_through_flattened_children` 는 입구가 펼침을 지나는지, `layout_tree_pass` 를 다른 곳에서 부르지 않는지, 다른 레이아웃 파일이 `"contents"` 키워드를 읽지 않는지(두 번째 펼침 금지)를 소스에서 확인한다.
+- **흔적**: 들어 올린 자식은 `StyledNode::contents_ancestors`(새 필드 — 레이아웃 사본에서만 채움, 안쪽 먼저)에 거쳐 온 `contents` 요소를 적는다. 이것을 읽는 곳 셋:
+  - 링크 표시(`LinkTarget` — 밑줄·커서): 자기 `href` 가 없으면 `contents` 조상의 `href`(`view::contents_ancestor_href`, 문서를 넘겨받음). 이동 자체는 1b-링크대로 히트 노드의 **DOM** 조상 `href` 라 따로 고칠 것이 없었다.
+  - 에이전트 색인: `contents` 요소의 rect = 들어 올린 상자 중 넓이 있는 것의 합집합(`DomIndex::collect_rects`), 숨김·inert 는 들어 올린 상자가 **모두** 그럴 때. 클릭 점은 **넓이 있는 첫 상자**의 보이는 부분(`index::contents_click_rect` — 합집합 중심이 아님), `find_rect` 도 자기 상자가 없으면 합집합.
+  - `:hover` 는 고칠 것이 없었다 — 호버 경로가 이미 DOM 경로(`dom_path_for_node`)라 `contents` 조상도 호버된다(테스트로 고정).
+- **JS rect**: 상자가 없으니 `getBoundingClientRect` 0·`getClientRects` 빈 목록 — 기존 동작 그대로(테스트로 고정).
+- **예외**: 루트 → `block`. `contents` 가 `none` 이 되는 것은 HTML 렌더링 절의 "unusual elements" 목록(`br`·`wbr`·`meter`·`progress`·`canvas`·`embed`·`object`·`audio`·`iframe`·`img`·`video`·`frame`·`frameset`·`input`·`textarea`·`select`) + 인라인 `svg`(이 엔진의 대체 요소). **`<button>` 은 목록에 없다** — 명세·Chrome 모두 `contents` 버튼은 상자 없이 자식을 그린다. 설계의 테스트 이름 `display_contents_on_a_button_acts_as_none` 은 같은 설계의 "역할이 있는 `contents` 요소(버튼 등)는 첫 자식 상자를 누름" 과 어긋나므로, 명세대로 `display_contents_on_a_form_control_acts_as_none`(`input`·`img`·`select` 는 none, `button` 은 자식이 그려짐)으로 바꿨다(부모 확인 필요).
+- `@supports (display: contents)` 는 이제 참(`UNRENDERED` 에서 뺌 — AGENTS.md 규칙). mb-engine `supports_unrendered_list_matches_layout` 의 `contents` 단언을 지우고 mb-dom 단위의 기대를 참으로.
+- **퍼저**: 넷째 난수 흐름 `contents_rng`(시드 ^ `0xC047_E475`)로 요소마다 8% `display: contents`(폼 컨트롤·대체 요소·중첩 사슬도 자연히 나옴). 커버리지 검사: 200 시드 중 ≥60 케이스. 기존 `DISPLAY` 풀의 `contents`(주 흐름)는 그대로. **긴 실행 3만 무결**(레이아웃 30,000 케이스 99.6s · 실패 0, CSS·이미지 각 3만 실패 0).
+- **테스트(+10 → 1308)**: 엔진 6 — `display_contents_children_become_grid_items`(taffy 고유 + 이름 있는 줄로 레거시), `display_contents_children_join_every_layout_path`(flex·인라인 런·블록·표 칸), `display_contents_on_a_form_control_acts_as_none`, `display_contents_on_the_root_acts_as_block`, `display_contents_records_the_lifted_element`, `layout_code_iterates_children_only_through_flattened_children`; 에이전트 2 — `display_contents_link_children_still_navigate`, `display_contents_button_click_point_is_its_first_child_box`(합집합 중심에 덮개, 첫 자식은 안 덮임 — 버블로 버튼 리스너); 런타임 2 — `display_contents_element_has_empty_client_rects`, `display_contents_ancestor_gets_hover_from_its_child`. 골든 `compat4` 그대로(`contents` 없음).
+- **코퍼스 `r4-layout-3a`**("전" `r4-layout-p`, 오프라인·release):
+  - 견고성 그대로(ok 17 + ok\* 4 · panic·timeout·`[mb-budget]` 0). 요소 목록 diff **없음**(20곳 3,583 그대로).
+  - **mdn 본문 3열 ✅**: 미리보기 `compat-cache/previews/r4-layout-3a/mdn.png` — 왼쪽 사이드바 · 가운데 본문(제목·문단) · 오른쪽 "In this article". 문서 높이 10,118 → 5,696, 슬리버 29 → 3, `viewport_elements` 31 → 61, `intercepted` ours 79 → 0(본문이 사이드바 밑에서 나옴).
+  - ②(ours): **0.1164 (417) → 0.1281 (459)** · hidden 0 · clipped 76 → **189** · offscreen_x 95 → **93**(google 4 → 2) · intercepted 246 → **177**.
+  - 넓은 상자 8곳 그대로(3a 몫 아님). 시간 `style_layout_ms`: enwiki 144.2 → 147.5 · github 257.2 → 265.1 · yna 275.6 → 287.3 — ×1.2 안.
+  - **새로 닿지 않게 된 요소 123 — 멈춤(부모 확인)**:
+    - **mdn 111(`clipped`) — 받아들임(사용자 2026-11-29, "권고대로")**: 왼쪽 사이드바 `aside#main-sidebar{position:sticky; overflow:auto}` 가 이제 격자 칸 높이(4,856px)로 놓여, 그 아래쪽 목록(높이 9,749)의 링크가 스크롤 상자 밖이다. Chrome 도 같은 모양이다(오히려 사이드바가 뷰포트 높이라 더 많이 잘림) — 전에는 본문이 240px 로 눌리고 사이드바가 안 잘려 **틀린 이유로** 닿았다. 남은 것은 "엔진이 상자 안을 스크롤 못 함"(범위 밖 — 스크롤 컨테이너 안 스크롤)이고, 거절은 "scrollable box" 힌트 + 링크 URL 로 알린다. ②의 `clipped` 76 → 189 의 +113 이 대부분 이것(mdn 11 → 124)이다 — 목표 없는 참고 구성 요소(N2).
+    - **apple 11 + google 1(`intercepted:other`)**: `contents` 래퍼가 펼쳐져 메뉴 항목이 Chrome 처럼 **flex 항목**이 됐는데, 항목 폭이 내용보다 좁게(apple "Store" 항목 18px, 안의 목록 47px) 나와 옆 항목이 덮는다. 원인은 **S2**(인라인 폭 측정이 숨은 플라이아웃·팝업 자식까지 더함 → 기준 크기가 부풀고 flex-shrink 가 모두를 같은 비율로 줄임)로 보인다 — S2 고침을 임시로 넣어 보니 apple `Store`·`Mac` 과 google `AI 모드` 가 다시 눌렸다(임시 변경은 되돌림). **결정(사용자 2026-11-29)**: S2(3c-1)를 3b 보다 먼저 하고, 3a 와 S2 를 **한 커밋**으로(main 이 이 12개가 깨진 상태를 갖지 않게).
+
+
+**3c-1 — S2 인라인 크기 측정이 숨은·out-of-flow 자식을 더함(커밋 대기 — 3a 와 한 커밋 예정. 남은 5개로 멈춤, 아래)**:
+- 고침: `inline::takes_inline_space` — `inline_content_size`(인라인 요소의 내용 크기)와 `inline_block_shrink_to_fit_width`(shrink-to-fit 자연 폭)가 `display:none`·absolute/fixed 자식을 건너뛴다(배치하는 `layout_inline_sequence_no_wrap` 은 원래 건너뜀). Chrome 규칙. **유지 결정(사용자 2026-11-29, "권고대로")**.
+- **S2 가 드러낸 legacy flex 세로 stretch 버그 — S2 안에서 고침**: legacy `flex.rs` 는 세로(column) flex 항목을 shrink-to-fit 으로 배치한 뒤 **상자 폭만** 컨테이너 폭으로 늘렸다(자식은 좁은 폭 그대로 — 코드 주석에 "toy renderer 근사"로 적혀 있던 것). korea-kr 슬라이더 배너는 흐름 안 내용이 공백뿐이라, S2 뒤 shrink-to-fit 이 10px 이 되어 absolute 슬라이드·조작부가 10px 폭으로 배치되고 조작부 버튼이 0 으로 줄었다(관찰 −7). 이제 늘어날 세로 항목은 **처음부터** 컨테이너 폭으로 배치한다(`layout_grid_item` 의 stretch 경로 — 배치 한 번, 크기 탐색 중엔 안 늘림). Chrome 과 같다. 테스트 `column_flex_stretch_lays_children_out_at_the_stretched_width`(taffy·레거시 둘 다, 고침을 빼면 레거시가 24px 로 실패함을 확인).
+- 테스트 +3(S2 2·stretch 1) → **1311**. 퍼저 긴 실행 3만 무결(레이아웃 96.6s · 실패 0, 이미지·CSS 0). `[mb-budget]` 0.
+- 코퍼스 **`r4-layout-3c1b`**(S2 + stretch, "전" `r4-layout-p`. 첫 실행 `r4-layout-3c1` 은 stretch 전, 진단용 `-diag-none`·`-diag-oof` 는 필터 반쪽씩):
+  - 기대대로: google 넓은 사이트에서 빠짐(3,350 → 1,280) · kowiki 2,528 → 2,007(남은 것 S3) · microsoft 5,119 → 2,423 · apple 11·google 1 다시 닿음 · korea-kr 슬라이더 −7 되돌아옴.
+  - ② **0.1248 (437/3,501)** · hidden 0 · clipped 189 · offscreen_x 91 · intercepted 157. 넓은 상자 7곳(naver·korea-kr·kowiki·velog·enwiki·apple·microsoft).
+  - 시간 `style_layout_ms`: enwiki 144.2 → 148.8 · github 257.2 → 264.4 · yna 275.6 → **312.9**(한도 330.7 안, 여유 작음).
+  - **enwiki 관찰 −83(참고문헌 되돌아가기 링크 `↑`·`a b c`)** — `display:none` 쪽. 링크 안 글자는 `span.mw-linkback-text{display:none}` 이고 보이는 화살표는 `::before` 생성 콘텐츠다(Chrome 은 보이고 눌림). 이 엔진은 생성 콘텐츠를 그리지 않아(D7 범위 밖) 링크가 0×0 이 되어 관찰에서 빠진다. 전에는 숨은 글자 폭으로 **틀린 이유로** 보였다. **결정(사용자 2026-11-29, "권고대로") — 받아들임, D7 의 결과**: 대가는 정직하게 — Chrome 에서는 이 링크들이 보이고 눌리는데, 에이전트는 참고문헌의 되돌아가기 링크(본문 인용 자리로 가는 길)를 잃는다. 5단계 5c 에 확인 항목을 달았다(아래 5c).
+  - **남은 것 — S2 범위 밖, 멈춤(부모 확인)**. 다섯 다 S2 가 측정을 Chrome 쪽으로 바로잡자 **legacy flex 행의 크기 배분**(기준 크기·shrink)이 다르게 나와 드러난 것이다. S2 를 고쳐서 맞출 것이 아니고, 같은 flex 크기 영역인 S6 쪽 문제다:
+    - **enwiki 2**(`Donate`·`Tools` → `offscreen_x`): 머리말 `div.vector-header-end`(행 flex, 925px) 안 `#p-search.vector-search-box{flex-grow:1}` 가 **983px** 로 행보다 넓게 남아 오른쪽 사용자 링크(`nav.vector-user-links`)가 x 1,294 로 밀림. Chrome 은 검색 상자 안쪽이 `max-width:31.25rem` 이라 사용자 링크까지 한 줄에 들어간다. out-of-flow 필터만 끄면 머리말 시작점이 달라질 뿐(x 640, 사용자 링크 1,623) 더 나쁘다 — 행 flex 가 기준 크기를 "가용 폭으로 자른 shrink-to-fit"으로 잡고 줄이지 않는 것이 원인으로 보인다.
+    - **github 2**(`Sponsor`·알림 버튼 → `master branch` 버튼이 덮음): 저장소 머리말이 이미 크게 어긋나 있다(`header` 576×6,162, `Code` 버튼 x 2,041 — S6 진단의 `.menuWrapper{width:100%}` 류). `display:none` 필터 쪽에서 생김.
+    - **korea-kr 1**(채용 공고 링크 → 다른 칸의 카드 `압축과 연결로 풀어가는 국토대전환` 이 덮음): 칸 겹침, 미진단(out-of-flow 필터 쪽).
+    - 요소 diff microsoft `clickable Search Search Microsoft.com` −1 → `button More`·`clickable More` +2 — 새로 닿지 않음은 아니지만 요소 하나가 바뀜(검색 상자 묶음이 사라지고 "More" 메뉴가 생김 — 머리말 항목이 한 줄에 덜 들어가 "More" 로 접히는 페이지 스크립트, 추정).
+
 ### 설계 결정
 
 - **`display: contents` 를 펼치는 자리(리뷰 반영)**: taffy 쪽만이 아니다. 레거시 경로들이 `children` 을 직접 돈다:
   - `flex.rs` 34–62행, `grid.rs` 39–82행, `table.rs` 67–98행, `block.rs` 8곳;
   - 인라인 묶기(`group_block_children`), taffy `native_child_slots`/`build_taffy_node`/`walk`.
   펼침은 **공용 `flattened_children()` 하나**로 하고, 모든 경로가 그 함수만 쓴다(직접 `children` 순회를 grep 으로 막는 테스트 하나).
+  - **구현에서 바뀐 형태(3a, 사용자 확인 2026-11-29)**: 경로마다 `flattened_children()` 를 부르지 않고, **레이아웃 입구에서 한 번** 펼친다 — `layout_tree_with_viewport` 가 `layout::contents::flatten_display_contents` 로 스타일 트리 사본을 만들고 모든 경로가 그 사본을 돈다(펼침 규칙은 여전히 `flattened_children()` 하나). 이유: 경로마다 부르면 `&[StyledNode]` 를 받는 함수 수십 개를 `&[&StyledNode]` 로 바꾸고 호출을 하나도 잊지 않아야 한다; 입구 한 번은 어떤 경로도 펼치지 않은 목록을 볼 수 없게 해서 아래 위험(`is_native_block`·`walk` 짝 어긋남)을 구조적으로 없앤다. 대가: `contents` 가 있는 페이지만 스타일 트리 사본 하나(없으면 빌림 — 복사 0, 한 번 훑기). 가드 테스트 `layout_code_iterates_children_only_through_flattened_children` 는 grep 대신 소스를 읽어 입구가 펼침을 지나는지·`layout_tree_pass` 를 다른 곳에서 안 부르는지·다른 레이아웃 파일이 `"contents"` 를 따로 판정하지 않는지(두 번째 펼침 금지)를 본다.
 - **`contents` 요소 자신의 흔적**: 상자가 없어도 링크·호버·JS 는 그 요소를 알아야 한다.
   - `<a style="display:contents">` 의 `href` 를 자식이 물려받아야 한다(`collect_link_targets_into` 가 레이아웃 상자 조상으로 href 를 찾으므로, 펼친 자식에 "`contents` 조상" 목록을 단다).
   - `:hover` 경로(`walk_for_hover` 의 경로가 DOM 경로가 되도록)를 맞춘다.
   - JS rect: `getBoundingClientRect` 는 0, `getClientRects` 는 빈 목록 — 인덱스 rect 와 따로.
 - **명세의 예외**(CSS Display 부록 B): 대체 요소·폼 컨트롤에서는 `none` 처럼, 루트에서는 `block` 처럼 동작한다. 텍스트 자식은 익명 flex/grid 항목이 된다(우리는 인라인 런을 항목 하나로 둔다).
+  - **`<button>` 은 예외가 아니다(3a, 사용자 확인 2026-11-29)**: `none` 이 되는 목록은 HTML 렌더링 절의 "unusual elements"(`br`·`wbr`·`meter`·`progress`·`canvas`·`embed`·`object`·`audio`·`iframe`·`img`·`video`·`frame`·`frameset`·`input`·`textarea`·`select`) + 인라인 `svg`(이 엔진의 대체 요소)다. `button` 은 목록에 없고 Chrome 도 `contents` 버튼의 자식을 그린다 — 아래 "역할이 있는 `contents` 요소(버튼 등)" 항목과도 이래야 맞는다. 테스트 이름 `display_contents_on_a_button_acts_as_none` → **`display_contents_on_a_form_control_acts_as_none`**(`input`·`img`·`select` 는 none, `button` 은 자식이 그려짐).
 - **에이전트 인덱스**: 역할이 있는 `contents` 요소(버튼 등)는 관찰에서 안 사라지게 자식 rect 의 합집합을 rect 로 두되, **클릭 점은 넓이가 있는 첫 자식 상자**(합집합 중심이 아님 — 빈 사이를 누를 수 있으므로).
 - **3c 는 원인별로**: P 표에서 같은 모양끼리 묶어 하나씩 고친다. 모양 다섯을 넘으면 남은 것은 5차로.
 - **3d·3e 는 퍼저와 같이**: 크기 탐색의 `%`·min-content 를 건드려 3차 F1b·5f 류 증폭을 다시 낼 수 있다. 고칠 때마다 퍼저 레이아웃 긴 실행 3만을 돌린다.
 
 ### 테스트 (3단계)
 
-`display_contents_children_become_grid_items`(레거시·taffy 둘 다), `display_contents_link_children_still_navigate`, `display_contents_on_a_button_acts_as_none`(폼 컨트롤 예외), `display_contents_element_has_empty_client_rects`, `display_contents_button_click_point_is_its_first_child_box`, `layout_code_iterates_children_only_through_flattened_children`, `inline_wrapping_a_block_takes_the_container_width`, 3c 모양마다 하나, `table_column_has_a_min_content_floor`, `shrink_to_fit_reads_percent_child_width_as_content_width`. 골든 `compat4` 갱신, 퍼저에 `display: contents` 값 풀.
+`display_contents_children_become_grid_items`(레거시·taffy 둘 다), `display_contents_link_children_still_navigate`, `display_contents_on_a_form_control_acts_as_none`(폼 컨트롤 예외 — 옛 이름 `…_on_a_button_acts_as_none`, 위 설계 결정), `display_contents_element_has_empty_client_rects`, `display_contents_button_click_point_is_its_first_child_box`, `layout_code_iterates_children_only_through_flattened_children`, `inline_wrapping_a_block_takes_the_container_width`, 3c 모양마다 하나, `table_column_has_a_min_content_floor`·`shrink_to_fit_reads_percent_child_width_as_content_width`(**5차 메모 — 3d·3e 를 5차로 옮겨 4차에선 쓰지 않음**). 골든 `compat4` 갱신, 퍼저에 `display: contents` 값 풀.
 
 ### 측정·완료 기준 (3단계)
 
@@ -1149,7 +1196,7 @@ L (7일 상당): 2a 2.5일(캡처 단계·`remove()`·요소 판 `getElementsBy*
 | `obs_u_offscreen_x`(ours) | 3단계 "전" = `r4-layout-p`(`r4-js-sup` 뒤 3단계 P). 목표는 N2 목표 창의 값(출발점: `r4-base` 대비 관찰 요소당 비율 −80% — ②의 판정은 `r4-final`, 이 행은 3단계가 그 몫을 맡았는지 보는 참고) |
 | 가장 넓은 상자 > 뷰포트 | 8곳 → ≤3 |
 | mdn 본문 열 | Chrome 과 같은 3열(미리보기 PNG) |
-| enwiki navbox 그룹 셀 | 0폭 0개, 요소 +11 |
+| enwiki navbox 그룹 셀 | 0폭 0개, 요소 +11 — **판정 안 함(3d 5차로, 사용자 2026-11-29)**: `r4-layout-p` 에서 0폭 셀은 이미 20곳 모두 0(2단계 쿠키 뒤 navbox 가 접힘), "+11 요소"는 3d 로 낼 수 없다. 옛 행은 그대로 남긴다 |
 | 에이전트 영향 기준(공통) | 새로 닿지 않게 된 요소 0 |
 | 견고성 | 퍼저 긴 실행 무결, `[mb-budget]` 0, enwiki·github·yna 스타일+레이아웃 시간이 `r4-layout-p` ×1.2 안 |
 
@@ -1242,6 +1289,7 @@ S (2일).
 - **그라디언트 배경**(`background` 96·11곳 다수) — `radial-gradient` 의 위치·크기·`at`. 여러 층 `background` 에서 색은 **마지막 층에서만** 유효하다.
 - **`filter`·`backdrop-filter`**(+`-webkit-`) → 파싱만. 메모: `filter` 는 고정 위치 자손의 포함 블록을 만드는데, 파싱만이라 그 효과도 없다.
 - **`content` 문법**(148 — `"\f8ff"/""` 대체 텍스트, `attr()`, `counter()`) → 파싱 + **접근 가능한 이름에 넣기**(리뷰 반영, accname §2F). `::before`/`::after` 의 글은 이름에 들어가고, `/` 뒤 대체 텍스트가 있으면 그것이 대신한다. 사용 영역(PUA) 글리프만인 글은 뺀다. 그리기는 5차(D7).
+  - **확인 항목(3단계 3c-1 에서 옴, 사용자 2026-11-29)**: enwiki 참고문헌 되돌아가기 링크 83개(`a[rel='mw:referencedBy']` — 안 글자 `span.mw-linkback-text{display:none}`, 보이는 것은 `::before` 의 "↑")가 3c-1 뒤 0×0 이라 관찰에서 빠졌다. 5c 가 이 링크들에 **상자**를 다시 주는지 본다. 5c 가 접근 가능한 이름만 채우고 상자는 안 만들면(그리기 없음), 이 링크들은 생성 콘텐츠를 그리는 5차까지 **빠진 채로 남는다**고 적는다.
   - **관찰 이름이 바뀌는 변경**이다. 아이콘 버튼 이름이 생긴다 — 골든과 에이전트 영향 기준으로 판정한다.
 - **위치 값 3–4개**(`background-position` 29 · `object-position` 28 · `transform-origin` 28).
 - **`transform` 조합 문법**(27 + `-webkit-` 14).
@@ -1308,7 +1356,7 @@ M (3~4일).
 | 1b-z′ 쌓임 맥락(**끼워 넣기 1/2**) | ✅(커밋 대기, 1b 와 함께) | | | | | | | | `z-index:auto` positioned 상자는 쌓임 맥락이 아님(CSS 2.1 부록 E) — 1b-z 가 드러낸 페인터 단순화, `r4-vis-1b` 첫 실행의 새로 닿지 않음 46 중 37 |
 | 2 작은 JS | ✅ **완료(2026-11-29) — ① 목표 미달 8/20(범위 결정 4 + 진단 4, 사용자 결정 "진단 후 닫기")** · 2a ✅ · 2a-cap ✅ · 2b ✅(새로 닿지 않음 2 — 받아들임) · 2b 3겹 ✅ · 2c ✅ · 보충 ② ✅ · ④·③·견고성·새로 닿지 않음 ✅ | 2a `c76b2be` · 2a-cap `e60606f` · 2b `4fafa26` · 보안 `af1a065` · 2b 3겹 `8be909b` · 2c `2d54953` · 보충 ②·2단계 닫기 문서 커밋 대기 | 1243 → 1265(2a +22) → 1268(2a-cap +3) → 1286(2b +18) → 1288(2b 보안 수정 +2 — 따로 커밋) → 1290(2b 3겹 +2) → 1296(2c +6) | `r4-js-1`: ok 12 + ok\* 9 · nav-fail 0 · panic 0 · timeout 0 · `[mb-budget]` 0 → `r4-js-4`: ok 13 + ok\* 8(daum 미스 0) · 그 밖 그대로 | `r4-js-1`…`r4-js-4`·`r4-js-sup`: 8/20(그대로) — **목표 미달**, 진단표는 2단계 완료 기준 | `r4-js-1` **0.1012 (413/4,079)** · 0/76/94/243 — +5 는 korea-kr 새 요소, 새로 닿지 않음 0 → `r4-js-2` **0.1164 (416/3,575)** · 0/76/95/245 — enwiki 접힌 navbox −506, **새로 닿지 않음 2**(enwiki 목차) → `r4-js-4` **0.1164 (417/3,583)** · 0/76/95/246, 새로 닿지 않음 0 | `r4-js-1`: 52 / **224/272 (82.4%)** ← 179/272 / **6 · 9** ← 10 · 14 → `r4-js-2`: 40 / **235/272 (86.4%)** / **2 · 4** → `r4-js-3`: 41 / **236/272 (86.8%)** / **1 · 2** → `r4-js-4`: 36 / **244/272 (89.7%)** / **1 · 1** | | 겹마다 `r4-js-1`… → 보충 ② → `r4-js-sup`(후) / `r4-base-sup`(③④·보조의 기준). 2a: [2단계 메모](#2단계-구현-메모-2026-11-29). 표 밖 4/6(`attributes`·`getComputedStyle`·`AbortController`·`crypto`). 2a-cap 확인 라벨 `r4-js-1cap` = `r4-js-1`(빈 diff) |
 | 2a-keep 떼어 낸 노드 살림(**끼워 넣기 1/2**) | ✅(커밋 대기, 2a 와 함께) | | | | | | | | jQuery `buildFragment` 가 비운 상자의 노드를 다시 넣음 — tombstone 대신 떼어 놓기(`innerHTML =` 만 tombstone). 대가: 떼어 낸 서브트리는 문서가 바뀔 때까지 아레나에 남음(사용자 결정 2026-11-29) |
-| 3 레이아웃 | 진행 중 — **P ✅(커밋 대기)** | P 커밋 대기 | 1298(P 는 probe 만) | `r4-layout-p`: ok 17 + ok\* 4(crates.io 포함 — hani `ok*` → `ok`) · nav-fail 0 · panic 0 · timeout 0 · `[mb-budget]` 0 | 8/20(그대로) | `r4-layout-p` **0.1164 (417/3,583)** · 0/76/95/246 | | | "전" = `r4-layout-p`(`r4-js-sup` 과 옛 열 같음 — hani 광고 미스 1 → 0 만). 넓은 상자 8곳 · 3c 원인표 모양 다섯(S1 3b · S2·S3 엔진 3c · S4 browser-too · S5 D7) · 목차 토글 = 블록 흐름 absolute 채움 폭(S7, 3a–3e 밖) · 3d·3e 코퍼스 대상 없음 — [3단계 메모](#3단계-구현-메모-2026-11-29) |
+| 3 레이아웃 | 진행 중 — P ✅ · **3a 구현됨(커밋 대기 — mdn 111 받아들임)** · **3c-1(S2) 구현됨(+ flex 세로 stretch) — 남은 5개(S6 쪽)로 멈춤, 3a 와 한 커밋 예정** · 3d·3e → 5차 · 끼워 넣기 2/2(S7·S6) | P `ace4989` · 3a 커밋 대기 | 1298(P 는 probe 만) → 1308(3a +10) → 1311(3c-1 +3) | `r4-layout-p`: ok 17 + ok\* 4(crates.io 포함 — hani `ok*` → `ok`) · nav-fail 0 · panic 0 · timeout 0 · `[mb-budget]` 0 | 8/20(그대로) | `r4-layout-p` **0.1164 (417/3,583)** · 0/76/95/246 → 3a `r4-layout-3a` **0.1281 (459/3,583)** · 0/189/93/177(새로 닿지 않음 123: mdn 111 사이드바 스크롤 상자 · apple 11 + google 1 = S2 가 드러남) | | | "전" = `r4-layout-p`(`r4-js-sup` 과 옛 열 같음 — hani 광고 미스 1 → 0 만). 넓은 상자 8곳 · 3c 원인표 모양 다섯(S1 3b · S2·S3 엔진 3c · S4 browser-too · S5 D7) · 목차 토글 = 블록 흐름 absolute 채움 폭(S7, 3a–3e 밖) · 3d·3e 코퍼스 대상 없음 — [3단계 메모](#3단계-구현-메모-2026-11-29) |
 | 4 셀렉터 | 설계 | | | | | | | | |
 | 5 CSS 값 | 설계 | | | | | | | | |
 
@@ -1529,6 +1577,7 @@ MB_NET_CACHE=$PWD/compat-cache/net scripts/compat-corpus.sh record --refetch <�
   | `r4-js-sup` | 2 끝 | 2단계 엔진 · 보충 ② 뒤 캐시 | 2단계 "후" |
   | `r4-base-sup` | 2 끝 | `r4-base` 엔진 · 보충 ② 뒤 캐시 | ③·④·보조 지표의 기준 |
   | `r4-layout-p` | 3 P | 2단계 엔진 + 3단계 probe 변경(3c 진단 표) | 3단계 "전" |
+  | `r4-layout-3a`, `r4-layout-3b`… | 3 | 부분마다(3a·3b·3c-1·3c-2·S7·S6) | 부분별 "후"(다음 부분의 "전") |
   | `r4-layout` | 3 | 3단계 엔진 | 3단계 "후" |
   | `r4-sel-p` | 4 P | + 4단계 probe 변경(N5 측정) | 4단계 "전", N5 결정 근거 |
   | `r4-sel` | 4 | 4단계 엔진 | 4단계 "후" |

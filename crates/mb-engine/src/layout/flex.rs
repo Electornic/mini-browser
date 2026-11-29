@@ -2,7 +2,7 @@
 
 use crate::{css::Value, style::StyledNode};
 
-use super::inline::{layout_inline_block_node, layout_out_of_flow};
+use super::inline::{layout_grid_item, layout_inline_block_node, layout_out_of_flow};
 use super::{
     LayoutBox, clamp_height, clamp_width, containing_block_height, has_height_limits,
     has_width_limits, in_intrinsic_probe, is_display_none, is_layout_whitespace_text,
@@ -79,7 +79,22 @@ pub(super) fn layout_flex_children(
             continue;
         }
         in_flow.push((boxes.len(), child));
-        boxes.push(layout_flex_item(child, content_x, content_y, content_width));
+        // A column item that stretches is laid out at the container's
+        // width up front (its children too) — growing only its box after a
+        // shrink-to-fit layout left the children at the narrow width: a
+        // banner whose only in-flow content was whitespace laid its
+        // absolute slides and controls out 10px wide (korea-kr, exposed by
+        // 3c-1). One layout either way. Not while probing a size: the
+        // proxy width would become the item's (F1b/5f).
+        let stretch_now = matches!(direction, FlexDirection::Column)
+            && matches!(align, AlignItems::Stretch)
+            && !has_explicit_cross_size(child, direction)
+            && !in_intrinsic_probe();
+        boxes.push(if stretch_now {
+            layout_grid_item(child, content_x, content_y, content_width)
+        } else {
+            layout_flex_item(child, content_x, content_y, content_width)
+        });
     }
 
     // Apply explicit `flex-basis: <length>` as a content-axis override on

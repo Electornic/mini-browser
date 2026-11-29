@@ -26,6 +26,9 @@ pub(crate) struct DomIndex<'a> {
     /// Nodes inside an `inert` subtree (computed — N4).
     inert: BTreeSet<NodeId>,
     click_listeners: BTreeSet<NodeId>,
+    /// `display: contents` elements (no box of their own, 3a): whether any
+    /// lifted box is visible / not inert.
+    contents: BTreeMap<NodeId, (bool, bool)>,
 }
 
 impl<'a> DomIndex<'a> {
@@ -43,11 +46,22 @@ impl<'a> DomIndex<'a> {
             invisible: BTreeSet::new(),
             inert: BTreeSet::new(),
             click_listeners: click_listeners.iter().copied().collect(),
+            contents: BTreeMap::new(),
         };
         for &root in document.roots() {
             index.visit(root);
         }
         index.collect_rects(layout_root);
+        // A `contents` element is hidden / inert when every box lifted out
+        // of it is (its own `visibility` reaches them by inheritance).
+        for (&id, &(visible, live)) in &index.contents {
+            if !visible {
+                index.invisible.insert(id);
+            }
+            if !live {
+                index.inert.insert(id);
+            }
+        }
         index
     }
 
@@ -107,6 +121,28 @@ impl<'a> DomIndex<'a> {
             }
             if node.inert() {
                 self.inert.insert(node.node_id);
+            }
+            // A `display: contents` element (3a) gets the union of the
+            // boxes lifted out of it that have area (an empty one would
+            // stretch the union to wherever it sits).
+            for &ancestor in &node.contents_ancestors {
+                if rect.width > 0.0 || rect.height > 0.0 {
+                    self.rects
+                        .entry(ancestor)
+                        .and_modify(|existing| {
+                            *existing = if existing.width > 0.0 || existing.height > 0.0 {
+                                union(*existing, rect)
+                            } else {
+                                rect
+                            }
+                        })
+                        .or_insert(rect);
+                } else {
+                    self.rects.entry(ancestor).or_insert(rect);
+                }
+                let seen = self.contents.entry(ancestor).or_insert((false, false));
+                seen.0 |= !node.visibility_hidden();
+                seen.1 |= !node.inert();
             }
         }
         for child in &layout_box.children {
@@ -221,7 +257,12 @@ fn is_unrendered_text_container(tag: &str) -> bool {
 
 /// Border-box rect of `id` in the current layout (document coordinates),
 /// without building a whole index. Used right before acting on an element.
+/// A `display: contents` element (no box) answers with its lifted boxes.
 pub(crate) fn find_rect(layout_box: &LayoutBox, id: NodeId) -> Option<Rect> {
+    find_own_rect(layout_box, id).or_else(|| contents_rect(layout_box, id))
+}
+
+fn find_own_rect(layout_box: &LayoutBox, id: NodeId) -> Option<Rect> {
     let own = match &layout_box.box_type {
         BoxType::BlockNode(node)
         | BoxType::FlexNode(node)
@@ -250,8 +291,35 @@ pub(crate) fn find_rect(layout_box: &LayoutBox, id: NodeId) -> Option<Rect> {
     layout_box
         .children
         .iter()
-        .filter_map(|child| find_rect(child, id))
+        .filter_map(|child| find_own_rect(child, id))
         .fold(own, |acc, r| Some(acc.map_or(r, |a| union(a, r))))
+}
+
+/// A `display: contents` element's rect (3a): the union of the boxes with
+/// area lifted out of it. One walk.
+fn contents_rect(layout_box: &LayoutBox, id: NodeId) -> Option<Rect> {
+    let mut out: Option<Rect> = None;
+    let mut stack = vec![layout_box];
+    while let Some(b) = stack.pop() {
+        if styled_node(b).is_some_and(|n| n.contents_ancestors.contains(&id)) {
+            let rect = border_box(b);
+            if rect.width > 0.0 || rect.height > 0.0 {
+                out = Some(out.map_or(rect, |o| union(o, rect)));
+            }
+        }
+        stack.extend(b.children.iter());
+    }
+    out
+}
+
+fn styled_node(b: &LayoutBox) -> Option<&mb_runtime::style::StyledNode> {
+    match &b.box_type {
+        BoxType::BlockNode(node)
+        | BoxType::FlexNode(node)
+        | BoxType::GridNode(node)
+        | BoxType::TableNode(node) => Some(node),
+        BoxType::AnonymousBlock => None,
+    }
 }
 
 /// Where `id` can be clicked: each of its boxes' border box mapped through
@@ -287,7 +355,41 @@ pub(crate) fn find_visible_rect(
             stack.push((child, matrix));
         }
     }
-    found.then_some(visible.ok_or(()))
+    if found {
+        return Some(visible.ok_or(()));
+    }
+    contents_click_rect(layout_box, id, clips)
+}
+
+/// Where a `display: contents` element is clicked (3a): its **first**
+/// lifted box with area, not the union (whose centre can fall between the
+/// children). The first such box that shows through its clip; `Err` when
+/// every one is clipped away, `None` when none has area.
+fn contents_click_rect(
+    layout_box: &LayoutBox,
+    id: NodeId,
+    clips: &ClipTable,
+) -> Option<Result<Rect, ()>> {
+    let mut found = false;
+    let mut stack = vec![(layout_box, Affine::IDENTITY)];
+    while let Some((b, inherited)) = stack.pop() {
+        let matrix = inherited.compose(render::transform_for(b));
+        if let Some(node) = styled_node(b)
+            && node.contents_ancestors.contains(&id)
+        {
+            let border = border_box(b);
+            if border.width > 0.0 && border.height > 0.0 {
+                found = true;
+                if let Some(part) = clips.visible_rect(node.node_id, page_rect(border, matrix)) {
+                    return Some(Ok(part));
+                }
+            }
+        }
+        for child in b.children.iter().rev() {
+            stack.push((child, matrix));
+        }
+    }
+    found.then_some(Err(()))
 }
 
 fn border_box(b: &LayoutBox) -> Rect {

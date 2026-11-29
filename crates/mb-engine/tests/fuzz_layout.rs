@@ -276,6 +276,9 @@ struct Gen {
     /// A third stream for what the hit test reads (compat round 4 step 1:
     /// `visibility`, `pointer-events`, `z-index`, `inert`) — same reason.
     hit_rng: Rng,
+    /// A fourth stream for `display: contents` (compat round 4 3a — the
+    /// flattening every layout path sees), same reason.
+    contents_rng: Rng,
     values: Values,
     budget: usize,
     max_depth: usize,
@@ -299,6 +302,7 @@ impl Gen {
             rng,
             calc_rng: Rng::new(seed ^ 0x5CA1_C0DE),
             hit_rng: Rng::new(seed ^ 0x0001_B17E),
+            contents_rng: Rng::new(seed ^ 0xC047_E475),
             values,
             budget,
             max_depth,
@@ -423,6 +427,11 @@ impl Gen {
         }
         if self.hit_rng.chance(3) {
             attrs.push(("inert", String::new()));
+        }
+        // 3a: any element may be `display: contents` (form controls and
+        // replaced elements act as `none`, nested ones chain).
+        if self.contents_rng.chance(8) {
+            style.push("display: contents".to_string());
         }
         let children = if VOID_TAGS.contains(&tag) {
             Vec::new()
@@ -3166,9 +3175,11 @@ fn fuzz_generator_covers_its_spec() {
     let mut clip_shapes = 0;
     let mut clip_kinds = [0usize; 4];
     let mut hit_kinds = [0usize; 4];
+    let mut contents = 0;
     for seed in 1..=200 {
         let case = Gen::case(seed);
         let css = case.css() + &case.html();
+        contents += usize::from(case.html().contains("display: contents"));
         for (i, p) in [
             "visibility: hidden",
             "pointer-events: none",
@@ -3242,6 +3253,11 @@ fn fuzz_generator_covers_its_spec() {
         "{with_areas}/200 cases with grid-template-areas"
     );
     assert!(korean >= 20, "{korean}/200 cases with Korean text");
+    // 3a: `display: contents` from its own stream in many cases.
+    assert!(
+        contents >= 60,
+        "{contents}/200 cases with an inline `display: contents`"
+    );
     // Step 1: what the hit test passes through, and paint-order layers.
     assert!(
         hit_kinds.iter().all(|&n| n >= 20),

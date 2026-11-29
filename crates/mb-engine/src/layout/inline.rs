@@ -621,6 +621,7 @@ pub(super) fn inline_block_shrink_to_fit_width(node: &StyledNode, available_widt
         NodeType::Element(_) => node
             .children
             .iter()
+            .filter(|child| takes_inline_space(child))
             .map(|child| inline_total_size(child, available_width).width)
             .sum(),
     };
@@ -760,10 +761,14 @@ fn inline_content_size(node: &StyledNode, parent_width: f32) -> (f32, f32) {
         }
         NodeType::Element(element) if element.tag_name == "img" => (200.0, intrinsic_height(node)),
         NodeType::Element(_) => {
-            let (width, height) = node.children.iter().fold((0.0, 0.0_f32), |(w, h), child| {
-                let size = inline_total_size(child, parent_width);
-                (w + size.width, h.max(size.height))
-            });
+            let (width, height) = node
+                .children
+                .iter()
+                .filter(|child| takes_inline_space(child))
+                .fold((0.0, 0.0_f32), |(w, h), child| {
+                    let size = inline_total_size(child, parent_width);
+                    (w + size.width, h.max(size.height))
+                });
             // A size, so never negative: children with negative side
             // margins can sum below 0, and nested wrappers then multiply it
             // (see `inline_block_shrink_to_fit_width`).
@@ -774,6 +779,16 @@ fn inline_content_size(node: &StyledNode, parent_width: f32) -> (f32, f32) {
         declared_width.unwrap_or(width),
         declared_height.unwrap_or(height),
     )
+}
+
+/// Whether a child adds to its inline parent's measured size: not
+/// `display: none` (a `<style>` measured its CSS text as words — kowiki's
+/// 2,528px empty span) and not absolute / fixed (out of flow — a hidden
+/// flyout menu inflated every nav item's flex basis, apple). The same
+/// filter `layout_inline_sequence_no_wrap` applies when it places them
+/// (compat round 4 3c-1, shape S2).
+fn takes_inline_space(child: &StyledNode) -> bool {
+    !is_display_none(child) && !is_out_of_flow(child)
 }
 
 fn inline_text_line_count(node: &StyledNode, text: &str, wrap_width: f32) -> u32 {

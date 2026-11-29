@@ -133,6 +133,7 @@ pub fn build_document_view(
             false,
             render::Affine::IDENTITY,
             &clips,
+            Some(parsed_document),
             &mut links,
         );
         links
@@ -308,6 +309,7 @@ pub fn collect_link_targets(
         inherited_no_underline,
         inherited_transform,
         &layout::ClipTable::default(),
+        None,
         &mut targets,
     );
     targets
@@ -319,10 +321,15 @@ fn collect_link_targets_into(
     inherited_no_underline: bool,
     inherited_transform: render::Affine,
     clips: &layout::ClipTable,
+    document: Option<&dom::Document>,
     targets: &mut Vec<LinkTarget>,
 ) {
     let own_href = href_for_layout_box(layout_box);
-    let current_href = own_href.or(inherited_href);
+    // A `display: contents` link has no box: its `href` reaches the
+    // children lifted out of it (3a).
+    let current_href = own_href
+        .or_else(|| contents_ancestor_href(layout_box, document))
+        .or(inherited_href);
     // text-decoration: none on any ancestor (typically the <a> itself) suppresses
     // underlines for everything below it.
     let no_underline = inherited_no_underline || has_text_decoration_none(layout_box);
@@ -361,9 +368,27 @@ fn collect_link_targets_into(
             no_underline,
             effective_transform,
             clips,
+            document,
             targets,
         );
     }
+}
+
+/// The `href` of the nearest `display: contents` element this box was
+/// lifted out of, if any.
+fn contents_ancestor_href<'d>(
+    layout_box: &layout::LayoutBox,
+    document: Option<&'d dom::Document>,
+) -> Option<&'d str> {
+    let node = layout::box_styled_node(layout_box)?;
+    let document = document?;
+    node.contents_ancestors.iter().find_map(|&id| {
+        document
+            .element_data(id)?
+            .attributes
+            .get("href")
+            .map(String::as_str)
+    })
 }
 
 fn has_text_decoration_none(layout_box: &layout::LayoutBox) -> bool {

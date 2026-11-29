@@ -160,6 +160,7 @@ fn route(
         ("GET", "/concealed") => ("200 OK", String::new(), CONCEALED_PAGE.into()),
         ("GET", "/covered") => ("200 OK", String::new(), COVERED_PAGE.into()),
         ("GET", "/wide") => ("200 OK", String::new(), WIDE_PAGE.into()),
+        ("GET", "/contents") => ("200 OK", String::new(), CONTENTS_PAGE.into()),
         ("GET", "/labels") => ("200 OK", String::new(), LABELS_PAGE.into()),
         ("GET", "/dropdown") => ("200 OK", String::new(), DROPDOWN_PAGE.into()),
         ("GET", "/detached") => ("200 OK", String::new(), DETACHED_PAGE.into()),
@@ -396,6 +397,23 @@ body { margin: 0; }
 <div id="win" class="row"><button>Slide 1</button><button onclick="document.getElementById('out').textContent = 'slide 2 pressed'">Slide 2</button></div>
 <div id="scroller" class="row"><a href="/welcome">Item 1</a><a href="/welcome">Item 2</a></div>
 <input id="farfield" aria-label="Far field" style="display: block; margin-left: 900px; width: 100px">
+<p id="out">nothing pressed</p>
+</body></html>"#;
+
+/// `display: contents` (compat round 4 3a): a link and a button with no
+/// box of their own. The button's two children sit 200px apart with a
+/// cover in the gap — the union's centre lands on the cover, the first
+/// child does not.
+const CONTENTS_PAGE: &str = r#"<html><head><title>Contents</title><style>
+body { margin: 0; }
+.c { display: contents; }
+.part { display: block; width: 200px; height: 30px; }
+</style></head><body>
+<a class="c" href="/welcome"><span class="part">Card title</span></a>
+<div style="position: relative">
+<button class="c" onclick="document.getElementById('out').textContent = 'go pressed'"><span class="part">Go</span><span class="part" style="margin-top: 200px">now</span></button>
+<div style="position: absolute; left: 0; top: 60px; width: 200px; height: 140px"></div>
+</div>
 <p id="out">nothing pressed</p>
 </body></html>"#;
 
@@ -1778,5 +1796,33 @@ fn preact_demo_adds_toggles_filters_and_goes_back() {
         3,
         "back to the unfiltered list, state kept: {}",
         all.to_text()
+    );
+}
+
+#[test]
+fn display_contents_link_children_still_navigate() {
+    // The `<a>` has no box: it is observed with the rect of what was
+    // lifted out of it, and the click lands on its child, whose ancestor
+    // `href` (by DOM, like Chrome's hit test) navigates.
+    let server = Server::start();
+    let mut b = browser(ApproveMode::Deny);
+    let page = b.navigate(&server.url("/contents")).unwrap();
+    let after = b.click(find(&page, Role::Link, "Card title")).unwrap();
+    assert_eq!(path_of(&after), "/welcome", "{}", after.to_text());
+}
+
+#[test]
+fn display_contents_button_click_point_is_its_first_child_box() {
+    // The union of the button's two children has its centre on the cover
+    // in the gap; the click goes to the first child box and reaches the
+    // button's listener by bubbling.
+    let server = Server::start();
+    let mut b = browser(ApproveMode::Deny);
+    let page = b.navigate(&server.url("/contents")).unwrap();
+    let after = b.click(find(&page, Role::Button, "Go now")).unwrap();
+    assert!(
+        after.to_text().contains("go pressed"),
+        "{}",
+        after.to_text()
     );
 }

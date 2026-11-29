@@ -11,6 +11,7 @@ use crate::{css::Value, dom::NodeType, style::StyledNode};
 mod absolute;
 mod block;
 pub mod clip;
+mod contents;
 mod flex;
 mod grid;
 mod inline;
@@ -113,9 +114,12 @@ pub fn layout_tree_with_viewport(
     viewport_width: f32,
     viewport_height: Option<f32>,
 ) -> LayoutBox {
+    // Every layout path below sees `display: contents` already flattened
+    // (3a) — one copy, one decision, no path can disagree.
+    let root = contents::flatten_display_contents(root);
     inline::with_inline_size_memo(|| {
         with_containing_block_height(viewport_height, || {
-            layout_tree_pass(root, viewport_width, viewport_height)
+            layout_tree_pass(&root, viewport_width, viewport_height)
         })
     })
 }
@@ -199,7 +203,7 @@ fn saturate_layout(root: &mut LayoutBox) {
     }
 }
 
-pub(super) fn box_styled_node(layout_box: &LayoutBox) -> Option<&StyledNode> {
+pub(crate) fn box_styled_node(layout_box: &LayoutBox) -> Option<&StyledNode> {
     match &layout_box.box_type {
         BoxType::BlockNode(node)
         | BoxType::FlexNode(node)
@@ -3928,15 +3932,6 @@ mod tests {
             (800.0, 600.0),
         );
         assert_eq!(by_class(&layout, "s").dimensions.content.y, 0.0);
-        // `display: contents` still makes a box of its own (it would
-        // have none, its padding gone).
-        assert!(unrendered("display", "contents"));
-        let layout = page(
-            r#"<div class="c"><p>x</p></div>"#,
-            ".c { display: contents; padding: 10px; }",
-            (800.0, 600.0),
-        );
-        assert_eq!(by_class(&layout, "c").dimensions.padding.top, 10.0);
         // `display: -webkit-box` stacks its children (Chrome lays them in
         // a row).
         assert!(unrendered("display", "-webkit-box"));
@@ -4706,5 +4701,237 @@ mod tests {
             50.0,
             "10% margin of 400 + 10px padding"
         );
+    }
+
+    // --- compat round 4 3a: `display: contents` ---------------------------
+
+    fn find_class<'a>(b: &'a LayoutBox, class: &str) -> Option<&'a LayoutBox> {
+        let hit = box_styled_node(b).is_some_and(|n| {
+            matches!(&n.node_type, crate::dom::NodeType::Element(e)
+                if e.attributes.get("class").is_some_and(|c| c.split_whitespace().any(|w| w == class)))
+        });
+        if hit {
+            return Some(b);
+        }
+        b.children.iter().find_map(|c| find_class(c, class))
+    }
+
+    fn any_box_displays(b: &LayoutBox, value: &str) -> bool {
+        box_styled_node(b).is_some_and(
+            |n| matches!(n.value("display"), Some(crate::css::Value::Keyword(k)) if k == value),
+        ) || b.children.iter().any(|c| any_box_displays(c, value))
+    }
+
+    #[test]
+    fn display_contents_children_become_grid_items() {
+        // Native taffy grid, then a legacy one (named lines keep it off
+        // taffy — `grid_needs_legacy`): the wrapper has no box and its two
+        // children fill the grid's two columns.
+        for columns in ["100px 100px", "[a] 100px [b] 100px"] {
+            let layout = page(
+                r#"<div class="g"><div class="c"><div class="x">x</div><div class="y">y</div></div></div>"#,
+                &format!(
+                    ".g {{ display: grid; grid-template-columns: {columns}; }} .c {{ display: contents; padding: 30px; }}"
+                ),
+                (800.0, 600.0),
+            );
+            assert!(find_class(&layout, "c").is_none(), "{columns}: no box");
+            let (x, y) = (content(&layout, "x"), content(&layout, "y"));
+            assert_eq!((x.x, x.width), (0.0, 100.0), "{columns}");
+            assert_eq!((y.x, y.width, y.y), (100.0, 100.0, x.y), "{columns}");
+        }
+    }
+
+    #[test]
+    fn display_contents_children_join_every_layout_path() {
+        // Flex items, an inline run (the lifted text continues the line),
+        // block flow and a table cell's content: no box anywhere is
+        // `display: contents`, and the lifted children sit where their
+        // parent's algorithm puts them.
+        let layout = page(
+            r#"<div class="f"><span class="c"><div class="a">a</div><div class="b">b</div></span></div>
+               <p class="p">one <span class="c">two <b class="t">three</b></span> four</p>
+               <div class="blk"><section class="c"><div class="d">d</div></section></div>
+               <table><tr><td class="cell"><div class="c"><i class="e">e</i></div></td></tr></table>"#,
+            ".f { display: flex; } .a, .b { width: 50px; } .c { display: contents; }",
+            (800.0, 600.0),
+        );
+        assert!(!any_box_displays(&layout, "contents"));
+        let (a, b) = (content(&layout, "a"), content(&layout, "b"));
+        assert_eq!((a.x, b.x, a.y), (0.0, 50.0, b.y), "flex items side by side");
+        assert_eq!(content(&layout, "t").y, content(&layout, "p").y, "one line");
+        assert_eq!(content(&layout, "d").width, 800.0, "block child fills");
+        assert!(content(&layout, "e").x >= content(&layout, "cell").x);
+    }
+
+    #[test]
+    fn display_contents_on_a_form_control_acts_as_none() {
+        // HTML's unusual elements (`input`, `select`, `textarea`, `img`, …):
+        // `contents` computes to `none`. A `<button>` is not one of them —
+        // its children render without its box (Chrome too).
+        let layout = page(
+            r#"<div><input class="i" style="display:contents"><img class="m" style="display:contents" width="20" height="20"><select class="s" style="display:contents"></select>
+               <button class="btn" style="display:contents"><span class="label">Go</span></button></div>"#,
+            "",
+            (800.0, 600.0),
+        );
+        for class in ["i", "m", "s"] {
+            assert!(find_class(&layout, class).is_none(), "{class} acts as none");
+        }
+        assert!(find_class(&layout, "btn").is_none());
+        assert!(
+            content(&layout, "label").width > 0.0,
+            "the button's child renders"
+        );
+    }
+
+    #[test]
+    fn display_contents_on_the_root_acts_as_block() {
+        let document = html::parse("<!DOCTYPE html><html><body><p>x</p></body></html>").unwrap();
+        let root = *document.roots().last().unwrap();
+        let sheet = css::parse("html { display: contents; }").unwrap();
+        let styled = style::style_tree(&document, root, &[sheet]);
+        let layout = layout_tree_with_viewport(&styled, 800.0, Some(600.0));
+        let root_node = box_styled_node(&layout).expect("the root keeps its box");
+        assert_eq!(root_node.node_id, root);
+        assert_eq!(layout.dimensions.content.width, 800.0);
+    }
+
+    #[test]
+    fn display_contents_records_the_lifted_element() {
+        // Each lifted child names the box-less elements it came through,
+        // innermost first (link targets and the agent read this).
+        let document = html::parse(
+            r#"<!DOCTYPE html><html><body><div class="o"><span class="i"><b>x</b></span></div></body></html>"#,
+        )
+        .unwrap();
+        let root = *document.roots().last().unwrap();
+        let sheet = css::parse(".o, .i { display: contents; }").unwrap();
+        let styled = style::style_tree(&document, root, &[sheet]);
+        let layout = layout_tree_with_viewport(&styled, 800.0, None);
+        fn find_tag<'a>(b: &'a LayoutBox, tag: &str) -> Option<&'a crate::style::StyledNode> {
+            box_styled_node(b)
+                .filter(|n| matches!(&n.node_type, crate::dom::NodeType::Element(e) if e.tag_name == tag))
+                .or_else(|| b.children.iter().find_map(|c| find_tag(c, tag)))
+        }
+        let bold = find_tag(&layout, "b").expect("b has a box");
+        let by_class = |class: &str| {
+            let mut stack = document.roots().to_vec();
+            while let Some(id) = stack.pop() {
+                if document
+                    .element_data(id)
+                    .and_then(|e| e.attributes.get("class"))
+                    .is_some_and(|c| c == class)
+                {
+                    return id;
+                }
+                stack.extend(document.get(id).map_or(&[][..], |n| &n.children[..]));
+            }
+            panic!("no element with class {class}")
+        };
+        assert_eq!(bold.contents_ancestors, vec![by_class("i"), by_class("o")]);
+    }
+
+    #[test]
+    fn layout_code_iterates_children_only_through_flattened_children() {
+        // 3a's single point: the layout entry flattens `display: contents`
+        // once, so no path (block / inline / flex / grid / table / taffy)
+        // can see an unflattened child list. Guard the wiring: the one
+        // public entry routes through the flattening pass, and no other
+        // layout file reads the `contents` keyword (a path that tested for
+        // it would be a second, divergent flattening).
+        let entry = include_str!("mod.rs")
+            .split("#[cfg(test)]")
+            .next()
+            .expect("source before the tests");
+        let body = entry
+            .split("pub fn layout_tree_with_viewport(")
+            .nth(1)
+            .and_then(|rest| rest.split("\nfn layout_tree_pass(").next())
+            .expect("layout_tree_with_viewport");
+        assert!(body.contains("contents::flatten_display_contents(root)"));
+        assert!(body.contains("layout_tree_pass(&root,"));
+        assert_eq!(
+            entry.matches("layout_tree_pass(").count(),
+            2,
+            "layout_tree_pass is called only from layout_tree_with_viewport"
+        );
+        let sources = [
+            ("block.rs", include_str!("block.rs")),
+            ("inline.rs", include_str!("inline.rs")),
+            ("flex.rs", include_str!("flex.rs")),
+            ("grid.rs", include_str!("grid.rs")),
+            ("table.rs", include_str!("table.rs")),
+            ("taffy_bridge.rs", include_str!("taffy_bridge.rs")),
+            ("properties.rs", include_str!("properties.rs")),
+            ("absolute.rs", include_str!("absolute.rs")),
+        ];
+        for (name, source) in sources {
+            assert!(
+                !source.contains("\"contents\""),
+                "{name} reads `display: contents` itself — use layout::contents"
+            );
+        }
+    }
+
+    #[test]
+    fn inline_size_ignores_hidden_and_out_of_flow_children() {
+        // 3c-1 (shape S2). kowiki: an empty `span` holding two `<style>`
+        // elements came out 2 × the column wide (their CSS text measured as
+        // words). apple: a hidden absolute flyout inside each nav item
+        // inflated the items' flex basis, flex-shrink squeezed them all
+        // below their content and each covered its neighbour.
+        let layout = page(
+            r#"<div class="col"><span class="e"><style>.x { color: red; } .y { color: blue; } .z { margin: 0; }</style><style>.w { padding: 0; }</style></span></div>
+               <div class="f"><div class="it"><a class="l" href="x">Store</a><div class="fly">Flyout menu with many words in it that would not fit anywhere</div></div><div class="it2"><a href="x">Mac</a></div></div>"#,
+            ".col { width: 300px; } .f { display: flex; width: 300px; }
+             .fly { position: absolute; display: none; }",
+            (800.0, 600.0),
+        );
+        assert_eq!(
+            content(&layout, "e").width,
+            0.0,
+            "styles take no inline space"
+        );
+        let item = content(&layout, "it");
+        let link = content(&layout, "l");
+        assert!(item.width >= link.width, "{item:?} holds {link:?}");
+        assert!(content(&layout, "it2").x >= item.x + link.width);
+    }
+
+    #[test]
+    fn inline_size_ignores_an_absolute_child() {
+        // The flyout is laid out (not `display: none`) but out of flow: it
+        // adds nothing to the shrink-to-fit width of the flex item.
+        let layout = page(
+            r#"<div class="f"><div class="it"><a class="l" href="x">Store</a><div class="fly">Flyout menu with many words in it that would not fit anywhere at all</div></div><div class="it2">Mac</div></div>"#,
+            ".f { display: flex; width: 300px; } .it { position: relative; } .fly { position: absolute; top: 40px; }",
+            (800.0, 600.0),
+        );
+        let item = content(&layout, "it");
+        assert!(item.width <= content(&layout, "l").width + 1.0, "{item:?}");
+        assert!(content(&layout, "it2").x >= item.x + item.width);
+    }
+
+    #[test]
+    fn column_flex_stretch_lays_children_out_at_the_stretched_width() {
+        // A stretched column item's children use its final width. The
+        // legacy path grew only the item's box after a shrink-to-fit
+        // layout (korea-kr's slider banner: in-flow content only
+        // whitespace, so its absolute slides and controls were laid out
+        // 10px wide). Both paths: native taffy, and legacy (`LEGACY`).
+        for extra in ["", LEGACY] {
+            let layout = page(
+                &format!(
+                    r#"<div class="col">{extra}<div class="banner"> <div class="slide"></div> </div></div>"#
+                ),
+                ".col { display: flex; flex-direction: column; width: 324px; }
+                 .banner { position: relative; height: 100px; }
+                 .slide { position: absolute; left: 0; top: 0; width: 100%; height: 50px; }",
+                (800.0, 600.0),
+            );
+            assert_eq!(content(&layout, "banner").width, 324.0, "{extra:?}");
+            assert_eq!(content(&layout, "slide").width, 324.0, "{extra:?}");
+        }
     }
 }

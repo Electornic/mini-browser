@@ -36,7 +36,6 @@ pub const UNRENDERED: &[(&str, Option<&str>)] = &[
     // Layout treats these as static / block.
     ("position", Some("sticky")),
     ("position", Some("-webkit-sticky")),
-    ("display", Some("contents")),
     ("display", Some("-webkit-box")),
     ("display", Some("-webkit-inline-box")),
     ("display", Some("ruby")),
@@ -330,7 +329,8 @@ mod tests {
     fn supports_unrendered_value_false() {
         assert_eq!(supports("(position: sticky)"), Some(false));
         assert_eq!(supports("(position: -webkit-sticky)"), Some(false));
-        assert_eq!(supports("(display: contents)"), Some(false));
+        // Implemented in compat round 4 3a.
+        assert_eq!(supports("(display: contents)"), Some(true));
         assert_eq!(supports("(position: relative)"), Some(true));
         // Properties we don't model at all (`Other`).
         for condition in [

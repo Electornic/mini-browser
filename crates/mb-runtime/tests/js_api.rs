@@ -557,6 +557,47 @@ fn get_client_rects_is_empty_without_a_box() {
 }
 
 #[test]
+fn display_contents_element_has_empty_client_rects() {
+    // Compat round 4 3a: a `display: contents` element has no box — empty
+    // `getClientRects`, a zero `getBoundingClientRect` — while its lifted
+    // child has its own rect (Chrome).
+    let mut b = page(
+        "<html><body><div id=c style='display:contents;padding:20px'><div id=k style='width:50px;height:20px'>k</div></div>\
+         <script>function rects(id) { var e = document.getElementById(id); var r = e.getBoundingClientRect();\
+           return [e.getClientRects().length, r.width, r.height, e.offsetWidth].join(); }</script>\
+         </body></html>",
+    );
+    let _ = b.display_list(800, 600, &Default::default());
+    assert_eq!(run(&mut b, "rects('c')"), "\"0,0,0,0\"");
+    assert_eq!(run(&mut b, "rects('k')"), "\"1,50,20,50\"");
+}
+
+#[test]
+fn display_contents_ancestor_gets_hover_from_its_child() {
+    // Compat round 4 3a: the hover path is a DOM path, so the box-less
+    // `contents` element is hovered when its lifted child is, and its
+    // `:hover` colour reaches the child's text by inheritance.
+    let mut b = page(
+        "<html><head><style>body{margin:0} .c{display:contents} .c:hover{color:rgb(255,0,0)}\
+         .k{display:block;width:100px;height:30px}</style></head>\
+         <body><a class=c href='/x'><span class=k>Lifted</span></a></body></html>",
+    );
+    let over = input::WindowInput {
+        mouse_position: Some((10.0, CHROME_HEIGHT + 10.0)),
+        ..input::WindowInput::default()
+    };
+    let red = |commands: &[render::DisplayCommand]| {
+        commands.iter().any(|c| {
+            matches!(c, render::DisplayCommand::Text(t)
+                if t.text.contains("Lifted") && t.color.r == 255 && t.color.g == 0)
+        })
+    };
+    assert!(!red(&b.display_list(800, 600, &Default::default())));
+    let _ = b.display_list(800, 600, &over);
+    assert!(red(&b.display_list(800, 600, &over)));
+}
+
+#[test]
 fn create_html_document_builds_detached_nodes_the_page_can_adopt() {
     let mut b = page(
         "<html><body><div id=target></div>\
