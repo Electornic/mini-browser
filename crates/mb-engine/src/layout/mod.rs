@@ -5218,17 +5218,134 @@ mod tests {
     #[test]
     fn flex_flow_wrap_wraps() {
         // `flex-flow: row wrap` — three 150px items in 400px wrap to two
-        // lines; without the shorthand they shrank onto one line. Native
-        // taffy only: the legacy flex has no `flex-wrap` (nor `gap`) yet —
-        // docs/compat-round4.md 5a memo.
+        // lines; without the shorthand they shrank onto one line. Both
+        // paths (the legacy one since 5a′).
+        for extra in ["", LEGACY] {
+            let layout = page(
+                &format!(
+                    r#"<div class="f">{extra}<div class="a">a</div><div class="b">b</div><div class="c">c</div></div>"#
+                ),
+                ".f { display: flex; flex-flow: row wrap; width: 400px; }
+                 .a, .b, .c { width: 150px; height: 20px; flex-shrink: 1; }",
+                (800.0, 600.0),
+            );
+            let (a, c) = (content(&layout, "a"), content(&layout, "c"));
+            assert_eq!(a.width, 150.0, "{extra:?}");
+            assert_eq!(
+                (c.x, c.y - a.y),
+                (a.x, 20.0),
+                "{extra:?} third item on line 2"
+            );
+        }
+    }
+
+    #[test]
+    fn legacy_flex_row_gap_spaces_items_and_lines() {
+        // 5a′: `gap: 10px 20px` — 20px between items on a line, 10px
+        // between lines; a nowrap row spaces its items too; and a
+        // shrink-to-fit (absolute) row counts its gaps, so it doesn't wrap
+        // its own line.
+        let layout = legacy(
+            r#"<div class="w"><div class="a">a</div><div class="b">b</div><div class="c">c</div></div>
+               <div class="n"><div class="d">d</div><div class="e">e</div></div>
+               <div class="s"><div class="g">g</div><div class="h">h</div></div>"#,
+            ".w { display: flex; flex-wrap: wrap; gap: 10px 20px; width: 400px; }
+             .n { display: flex; column-gap: 30px; }
+             .s { display: flex; flex-wrap: wrap; column-gap: 25px; position: absolute; top: 300px; }
+             .a, .b, .c, .d, .e, .g, .h { width: 150px; height: 20px; flex-shrink: 0; }",
+        );
+        let (a, b, c) = (
+            content(&layout, "a"),
+            content(&layout, "b"),
+            content(&layout, "c"),
+        );
+        assert_eq!(b.x - a.x, 170.0, "column gap");
+        assert_eq!((c.x, c.y - a.y), (a.x, 30.0), "row gap between lines");
+        assert_eq!(height_of(&layout, "w"), 50.0);
+        let (d, e) = (content(&layout, "d"), content(&layout, "e"));
+        assert_eq!(e.x - d.x, 180.0, "nowrap gap");
+        let (g, h) = (content(&layout, "g"), content(&layout, "h"));
+        assert_eq!(
+            (h.x - g.x, h.y),
+            (175.0, g.y),
+            "shrink-to-fit row keeps one line"
+        );
+        assert_eq!(content(&layout, "s").width, 325.0);
+    }
+
+    #[test]
+    fn legacy_flex_wrap_breaks_lines_and_grows_per_line() {
+        // 5a′: each line flexes on its own — two items share line 1, the
+        // third grows across line 2. `align-content: center` in a definite
+        // height moves the lines; `wrap-reverse` stacks them from the
+        // bottom; `align-self` aligns within the line.
+        let layout = legacy(
+            r#"<div class="w"><div class="a">a</div><div class="b">b</div><div class="c">c</div></div>
+               <div class="v"><div class="p">p</div><div class="q">q</div><div class="r">r</div></div>
+               <div class="x"><div class="t">t</div><div class="u">u</div></div>
+               <div class="y"><div class="k">k</div><div class="m">m</div></div>"#,
+            ".w { display: flex; flex-wrap: wrap; width: 400px; }
+             .a, .b, .c { width: 150px; height: 20px; flex-grow: 1; }
+             .v { display: flex; flex-wrap: wrap; width: 400px; height: 100px; align-content: center; }
+             .p, .q, .r { width: 150px; height: 20px; }
+             .x { display: flex; flex-wrap: wrap-reverse; width: 200px; }
+             .t { width: 150px; height: 20px; }
+             .u { width: 150px; height: 40px; }
+             .y { display: flex; height: 50px; align-items: flex-start; }
+             .k { height: 10px; align-self: flex-end; } .m { height: 10px; align-self: auto; }",
+        );
+        assert_eq!(content(&layout, "a").width, 200.0);
+        assert_eq!(content(&layout, "b").width, 200.0);
+        assert_eq!(content(&layout, "c").width, 400.0);
+        let v = content(&layout, "v");
+        let (p, r) = (content(&layout, "p"), content(&layout, "r"));
+        assert_eq!(
+            (p.y - v.y, r.y - v.y),
+            (30.0, 50.0),
+            "lines centred in 100px"
+        );
+        // wrap-reverse: the first line (`t`, 20px) at the bottom, the
+        // second (`u`, 40px) above it.
+        let x = content(&layout, "x");
+        let (t, u) = (content(&layout, "t"), content(&layout, "u"));
+        assert_eq!(height_of(&layout, "x"), 60.0);
+        assert_eq!((u.y - x.y, t.y - x.y), (0.0, 40.0));
+        // `align-self` against the container's `align-items`.
+        let y = content(&layout, "y");
+        assert_eq!(content(&layout, "k").y - y.y, 40.0);
+        assert_eq!(content(&layout, "m").y - y.y, 0.0);
+    }
+
+    #[test]
+    fn full_span_percent_grid_saturates_finite() {
+        // Fuzzer seed 185 (5a′, user decision 2026-11-29): `-1/1` spans all
+        // 1,001 tracks, each `10px + 10%` of the container, in grids nested
+        // four deep — ~100× wider per level, as the spec (and Chrome)
+        // computes. The fuzzer's width check skips `repeat(1000`; this pins
+        // what must still hold: no panic, every coordinate finite, the
+        // width saturated at the layout cap rather than overflowing.
         let layout = page(
-            r#"<div class="f"><div class="a">a</div><div class="b">b</div><div class="c">c</div></div>"#,
-            ".f { display: flex; flex-flow: row wrap; width: 400px; }
-             .a, .b, .c { width: 150px; height: 20px; flex-shrink: 1; }",
+            "<p>\n <label></label></p>",
+            "* { grid-template-columns: repeat(1000, calc(10px + 2 * max(1em, 5%))) 241px }
+             * { grid-column: -1/1; display: grid }",
             (800.0, 600.0),
         );
-        let (a, c) = (content(&layout, "a"), content(&layout, "c"));
-        assert_eq!(a.width, 150.0);
-        assert_eq!((c.x, c.y - a.y), (a.x, 20.0), "third item on line 2");
+        fn walk(b: &LayoutBox, widest: &mut f32) {
+            let d = &b.dimensions;
+            for v in [d.content.x, d.content.y, d.content.width, d.content.height] {
+                assert!(v.is_finite(), "non-finite coordinate {v}");
+            }
+            *widest = widest.max(d.content.width);
+            for child in &b.children {
+                walk(child, widest);
+            }
+        }
+        let mut widest = 0.0_f32;
+        walk(&layout, &mut widest);
+        assert!(widest >= 1e7, "the amplification is real: {widest}");
+        assert!(
+            widest <= super::MAX_LAYOUT_COORDINATE,
+            "saturated at the cap: {widest}"
+        );
     }
 }

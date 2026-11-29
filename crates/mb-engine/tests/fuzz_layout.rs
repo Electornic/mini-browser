@@ -266,6 +266,13 @@ const UNBOUNDED_MARKERS: &[&str] = &[
     "-100%",
     "99999px",
     "20000px",
+    // A 1,000-track grid: since 5a a line pair like `-1/1` spans all of it,
+    // and with `%` tracks each nested grid is ~100× its container — the
+    // spec's (and Chrome's) arithmetic, like nested `margin: -52%` (user
+    // decision 2026-11-29, docs/compat-round4.md 5a′). Only the width
+    // judgment is skipped; NaN, time and panics still count. The shape is
+    // pinned by `full_span_percent_grid_saturates_finite` (layout/mod.rs).
+    "repeat(1000",
 ];
 
 struct Gen {
@@ -286,6 +293,9 @@ struct Gen {
     /// line pairs, `aspect-ratio`, `flex-flow`), on its own stream: it only
     /// replaces a declaration the main stream already drew.
     val_rng: Rng,
+    /// 5a′: flex wrapping and gaps (the legacy flex lines), its own stream
+    /// — only replaces a declaration the main stream already drew.
+    flex_rng: Rng,
     values: Values,
     budget: usize,
     max_depth: usize,
@@ -312,6 +322,7 @@ impl Gen {
             contents_rng: Rng::new(seed ^ 0xC047_E475),
             sel_rng: Rng::new(seed ^ 0x5E1E_C704),
             val_rng: Rng::new(seed ^ 0x0005_7A1E),
+            flex_rng: Rng::new(seed ^ 0x00F1_E3A9),
             values,
             budget,
             max_depth,
@@ -581,11 +592,66 @@ impl Gen {
         if self.val_rng.chance(12) {
             declaration = self.value_declaration();
         }
+        if self.flex_rng.chance(10) {
+            declaration = self.flex_line_declaration();
+        }
         if self.rng.chance(12) {
             format!("{declaration} !important")
         } else {
             declaration
         }
+    }
+
+    /// 5a′ flex lines from `flex_rng`: wrapping, gaps (hostile ones in
+    /// the unbounded pool), `align-content`, `align-self`.
+    fn flex_line_declaration(&mut self) -> String {
+        let rng = &mut self.flex_rng;
+        let hostile = self.values == Values::Unbounded && rng.chance(50);
+        let (name, value) = match rng.below(5) {
+            0 => ("display", *rng.pick(&["flex", "flex", "inline-flex"])),
+            1 => (
+                *rng.pick(&["flex-wrap", "flex-flow"]),
+                *rng.pick(&["wrap", "wrap-reverse", "row wrap", "nowrap", "column wrap"]),
+            ),
+            2 => (
+                *rng.pick(&["gap", "row-gap", "column-gap"]),
+                *rng.pick(if hostile {
+                    &[
+                        "1e39px",
+                        "1000%",
+                        "3e38px 3e38px",
+                        "-5px",
+                        "calc(100% * 1e9)",
+                    ][..]
+                } else {
+                    &["10px", "5px 20px", "10%", "1em 0", "calc(10% + 2px)"][..]
+                }),
+            ),
+            3 => (
+                "align-content",
+                *rng.pick(&[
+                    "normal",
+                    "stretch",
+                    "center",
+                    "flex-end",
+                    "space-between",
+                    "space-around",
+                    "start",
+                ]),
+            ),
+            _ => (
+                "align-self",
+                *rng.pick(&[
+                    "auto",
+                    "flex-start",
+                    "center",
+                    "flex-end",
+                    "stretch",
+                    "baseline",
+                ]),
+            ),
+        };
+        format!("{name}: {value}")
     }
 
     /// Round 4 step 5a syntax, all from `val_rng` (the unbounded pool's
@@ -3353,6 +3419,7 @@ fn fuzz_generator_covers_its_spec() {
     let mut hit_kinds = [0usize; 4];
     let mut contents = 0;
     let mut layout_values = [0usize; 3];
+    let mut flex_lines = [0usize; 2];
     for seed in 1..=200 {
         let case = Gen::case(seed);
         let css = case.css() + &case.html();
@@ -3362,6 +3429,9 @@ fn fuzz_generator_covers_its_spec() {
             .enumerate()
         {
             layout_values[i] += usize::from(css.contains(p));
+        }
+        for (i, p) in [": wrap", "align-content:"].iter().enumerate() {
+            flex_lines[i] += usize::from(css.contains(p));
         }
         for (i, p) in [
             "visibility: hidden",
@@ -3445,6 +3515,11 @@ fn fuzz_generator_covers_its_spec() {
     assert!(
         layout_values[..2].iter().all(|&n| n >= 20) && layout_values[2] >= 5,
         "5a values per 200 cases: aspect-ratio, flex-flow, overflow: hidden auto = {layout_values:?}"
+    );
+    // 5a′: wrapping flex lines and their alignment.
+    assert!(
+        flex_lines.iter().all(|&n| n >= 15),
+        "5a′ per 200 cases: flex-wrap: wrap, align-content = {flex_lines:?}"
     );
     // Step 1: what the hit test passes through, and paint-order layers.
     assert!(

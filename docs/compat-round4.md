@@ -1631,6 +1631,40 @@ S (2일).
 - **테스트**(+14 → 1345): mb-dom `two_value_gap_sets_row_and_column`·`two_value_overflow_sets_each_axis`·`flex_flow_sets_direction_and_wrap`·`aspect_ratio_parses_ratios_and_auto`·`grid_line_pairs_take_negative_lines_names_and_four_value_areas`·`overflow_visible_on_one_axis_computes_to_auto`(스타일) + `declaration_reasons_follow_the_frozen_order`·`origin_table_is_frozen` 확장(분류표); mb-engine `two_value_gap_spaces_grid_rows_and_columns`·`grid_area_slash_places_by_line_numbers_and_swaps_reversed`·`grid_lines_by_name_and_template_area_edges`·`aspect_ratio_gives_a_replaced_box_its_height`·`aspect_ratio_with_min_height_auto_grows_to_content`·`flex_flow_wrap_wraps`(taffy 만)·`two_value_overflow_hidden_auto_clips_both_axes`(클립 표); 런타임 `get_computed_style_overflow_serialises_both_axes`. 그리드·`gap`·비율은 두 경로(taffy·`LEGACY`) 다. 그리드 상한 테스트(`huge_grid_lines_and_spans_are_clamped`)는 음수 극단을 더했다. 골든 13 그대로.
 - **퍼저**: 5a 문법을 **새 난수열**로 — 레이아웃 생성기 `val_rng`(주 난수열이 이미 뽑은 선언을 12% 로 바꿔 끼움 — 주 난수열 소비는 그대로), CSS 수프 `val_rng`(규칙 본문에 30% 로 하나 덧붙임). 무계 풀에 극단 비율(`1e39 / 1`·`1 / 1e-39`)·줄(`-2000000000 / 2000000000`). `fuzz_generator_covers_its_spec` 에 5a 값 하한. 긴 실행 3만(`compat-cache/fuzz-5a.log`, release, 시드 1부터): **셋 다 실패 0** — 레이아웃 3만 98.3초(3.28 ms/사례, 가장 느림 202ms · 시드 17421, 실패 서명 0) · CSS 토큰 3만(살아남은 선언 236,593, 패닉 0) · 이미지 3만(실패 0).
 
+#### 5a′ — 레거시 flex 의 `gap` + 행 `flex-wrap`(**끼워 넣기 1/2**, 사용자 "5a′ 넣기" 2026-11-29)
+
+- **이유**: 5a 가 찾은 엔진 갭. 실사이트 flex 는 거의 다 레거시(`<body>` 가 경계 잎)인데 레거시 `flex.rs` 가 `gap` 을 안 읽고 한 줄로만 놓는다 — 5a 의 두 값 `gap`·`flex-flow: … wrap` 이 버림 수만 줄이고 배치를 못 바꿨다.
+- **범위(설계 — 구현 전)**:
+  - 간격: 주축 간격(행 = `column-gap`, 세로 = `row-gap`)을 항목 사이에, 교차축 간격(행 = `row-gap`)을 줄 사이에. 5a 의 계산값(`row-gap`/`column-gap`)을 `length_like` 로 읽는다 — `normal` = 0, `%` 는 그 축의 내용 상자(폭 / 확정 높이, 없으면 0). **크기 탐색 중 `%` 간격은 0**(순환 — 대리 폭에 곱하지 않음).
+  - **행 `flex-wrap: wrap`**(+ `wrap-reverse` — 줄 순서와 줄 안 교차축 시작·끝을 뒤집기만 하면 돼서 넣음): 가상 주축 크기(기준 크기를 `min-`/`max-width` 로 클램프한 바깥 폭) + 간격으로 줄을 나눈다(첫 항목은 넘쳐도 그 줄에). 줄마다 grow/shrink(한계가 있으면 §9.7 동결 루프 그대로, 가용 = 주축 − 그 줄의 간격). `justify-content` 도 줄마다.
+  - 교차축: 줄 높이 = 그 줄 항목의 가장 큰 바깥 높이. 줄들을 `align-content` 로 쌓는다 — `normal`/`stretch`(남는 높이를 줄마다 똑같이 더함)·`flex-start`/`start`·`center`·`flex-end`/`end`·`space-between`·`space-around`. 남는 높이는 컨테이너 높이가 확정일 때만 생긴다. 줄 안에서 `align-items`/`align-self`(새로 읽음 — `auto` = 컨테이너 값)로 놓고, `stretch` 는 줄 높이까지 늘린다(상자만 — 기존 근사 그대로).
+  - `nowrap` 은 지금과 같은 한 줄(교차 크기 = 확정 높이 또는 가장 큰 항목) — 바뀌는 것은 간격과 `align-self` 뿐.
+  - **S6 규칙 유지**: 1패스는 재기만 하고(`measure_inline_block_node`), 항목마다 최종 폭으로 **한 번** 배치한다(`layout_flex_item_at_width`) — 줄 나누기는 잰 폭으로 하므로 배치 횟수가 늘지 않는다.
+  - **세로 flex 의 wrap 은 넣지 않는다**(5차 후보 — 코퍼스 yna 3). 세로 주축 간격(`row-gap`)은 한 줄에 더하기만 하면 돼서 넣는다.
+  - 크기 탐색: 감싸는 행의 max-content 는 한 줄 합(대리 폭 1e6 에서 줄이 안 나뉨), min-content 는 가장 큰 항목(대리 폭 0 에서 항목마다 한 줄) — 따로 코드 없이 같은 알고리즘이 그렇게 나온다.
+- **측정**: `r4-css-5a` → `r4-css-5a2`. 사이트별 문서 높이·가장 넓은 상자, `offscreen_x`·`intercepted` 변화, 시간(github·enwiki·yna).
+- **구현**(`layout/flex.rs`): 위 설계 그대로 — 줄 나누기(`lines`), 줄마다 `flex_line`(옛 한 줄 분배를 함수로), 항목은 최종 폭으로 한 번 배치, `align_lines`(`align-content`), `align_self`, `gap_px`(크기 탐색 중 `%` 0). 설계에 없던 하나: shrink-to-fit 측정(`inline_block_shrink_to_fit_width`·`inline_content_size`)이 행 flex 컨테이너의 `column-gap` 을 더한다(`row_flex_measure_gaps`) — 안 더하면 shrink-to-fit 행(absolute·float·inline-block)이 자기 줄보다 좁게 재어져 마지막 항목이 감기거나 넘친다.
+- **결과(`r4-css-5a2`, 전 `r4-css-5a`)**: 요소 diff 없음 · **새로 닿지 않음 0** · `[mb-budget]` 0. ② **0.0740 → 0.0735 (257/3,499)** · 0/183/1/**73** — `intercepted` ours 75 → 73(github "Branches" · yna 바닥글 "소비자" 다시 닿음; korea-kr browser-too 4 도 다시 닿음), `offscreen_x` 1 그대로. 가장 넓은 상자 바뀐 곳 0.
+
+  | 사이트 | 문서 높이 | 원인(짐작 — 슬리버·잘린 글자 수로 봄) |
+  |---|---|---|
+  | github | 13,187 → **6,742** | 줄어들어 한 글자씩 접히던 flex 항목이 줄을 나눔(슬리버 135 → 101, 잘린 글자 18 → 13). 미리보기 `compat-cache/previews/5a2/github-full.png` 에서 주제 알약이 여러 줄로 감김. 본문 열이 아직 좁은 것은 이 단계 전부터(3단계 몫) |
+  | hani | 6,698 → 7,116 | 기사 카드 줄이 감김(슬리버 15 → 6, 잘린 글자 22 → 16) |
+  | yna | 16,151 → 16,381 | 두 값 `gap` 이 이제 간격을 냄(슬리버 67 → 57) |
+  | enwiki | 9,796 → 9,910 | |
+  | mdn | 5,856 → 5,760 | |
+  | korea-kr | 5,552 → 5,546 | |
+
+  첫 화면에서 빠진 관찰 요소(문서 아래로 밀림 — 전체 목록·도달은 그대로): github 2 · enwiki 5 · yna 2.
+- **시간**: `style_layout_ms` github 274.6 → 271.3 · enwiki 156.7 → 152.8 · yna 296.5 → 289.4(상승 없음 — 잡음 안).
+- **퍼저 기본 시드 185 — 예외로 둠(사용자 결정 2026-11-29 "예외로 두기")**: `layout_fuzz_default_seeds_hold_the_invariants` 시드 185 가 `TooWide`(폭 33,554,432 = 포화)였다.
+  - 축소 입력: `<p>\n <label></label></p>` + `* { grid-template-columns: repeat(1000, calc(10px + 2 * max(1em, 5%))) 241px } * { grid-column: -1/1; display: grid }`.
+  - 근거: 원인은 5a′ 가 아니라 **5a 의 그리드 줄** — `-1/1` 이 이제 명시 그리드 전체(1,001 트랙)를 차지하고, 트랙이 컨테이너 폭의 `%`(`10px + 10%`)라 중첩 그리드마다 폭이 약 ×100 이다. **명세대로의 증폭**이고 Chrome 도 같은 식으로 계산한다. **5a 전에도 같은 증폭이 있었다**: `repeat(3, 50%)` + `grid-column: 1/4` 는 단계마다 ×1.5(4단 중첩에서 2,664px — 확인). 5a′ 의 새 난수열이 시드 185 의 선언 몇 개를 바꿔서 드러났고, 5a 의 3만 긴 실행에는 안 걸렸다.
+  - 처리: `repeat(1000` 을 퍼저 `UNBOUNDED_MARKERS` 에 넣음 — **폭 판정만** 건너뛰고 NaN·시간·패닉 판정은 그대로. 축소 모양은 결정적 단위 테스트 `full_span_percent_grid_saturates_finite`(mb-engine `layout/mod.rs`)가 고정한다 — 패닉 없음, 모든 좌표 유한, 폭은 ≥1e7 이면서 레이아웃 상한(`MAX_LAYOUT_COORDINATE`) 이하(포화). 예외가 진짜 회귀(비유한·넘침)를 숨기지 못하게.
+  - 부작용: 긴 실행의 무계 사례가 7,939 → 11,879(3만 중 26% → 40%) — 폭 판정을 받는 사례가 그만큼 준다. 기본 시드의 무계 비율 하한·상한(200 중 20–80)은 그대로 통과.
+- **퍼저 긴 실행 3만**(`compat-cache/fuzz-5a2.log`, release, 시드 1부터): **셋 다 실패 0** — 레이아웃 3만 94.0초(3.13 ms/사례, 가장 느림 172ms · 시드 17421, 실패 서명 0) · CSS 토큰 3만(살아남은 선언 236,593, 패닉 0) · 이미지 3만(실패 0).
+- **테스트**: +3 → 1348 — `legacy_flex_row_gap_spaces_items_and_lines`·`legacy_flex_wrap_breaks_lines_and_grows_per_line`·`full_span_percent_grid_saturates_finite`, `flex_flow_wrap_wraps` 는 레거시 경로까지(두 경로). 퍼저 `flex_rng` 풀(`flex-wrap`·`gap`·`align-content`·`align-self`, 무계 풀에 극단 간격)과 `fuzz_generator_covers_its_spec` 하한.
+
 ### 설계 결정
 
 - **5c 는 우선순위 순서와 개수로 끝낸다**(2차 리뷰 반영 — "남은 시간 안에서" 대신). 5c 의 대부분은 버림 지표만 줄이므로, 아래 순서로 하나씩(항목 하나 = 하위 커밋 하나) 하고 **위 넷은 꼭**, 나머지는 **최대 셋 더** 한다. 그 밖은 5차로 넘기고 진행 표에 적는다.
@@ -1696,6 +1730,7 @@ M (3~4일).
 | 4 셀렉터 | ✅ **완료(2026-11-29)** — P ✅(숨김 규칙 0 · 가 에서 잃는 요소 0 → R1 권고 가 · **N5 결정 나**) · 4a ✅(골든 7번 사라짐) · **4a′ ✅(끼워 넣기 1/2 — 대화상자·팝오버 열기)** · 4b ✅(`:target`) · 4c ✅(apple 스타일 시간 ×1.17 > ×1.1 — **사용자가 받아들임**) · 4d ✅(`:defined` 항상 참) · 표 밖 API 4/6 그대로 | P `19608c6` · 4a + 4a′ `dd2be25` · 4b `4e46194` · 4c `8e2afad` · 4d + 4단계 닫기 커밋 대기 | 1315(P 는 probe 만) → 1317(4a +2) → 1321(4a′ +4) → 1322(4b +1) → 1330(4c +8) → 1331(4d +1) | `r4-sel-p` → `r4-sel`: ok 17 + ok\* 4 · blocked 2 · skip 2 · `[mb-budget]` 0 그대로(바뀐 옛 열은 CSS 셀렉터 몫뿐) | 8/20(그대로 — 4단계 몫 아님) | 0.0740 (259/3,499) 그대로 — 새로 닿지 않음 0, 요소 diff 0 | | 버린 규칙 ours(참고) **1,506 → 152** | "전" = `r4-sel-p`, "후" = `r4-sel`. `style_ms` github 184.4 → 180.1 · apple 16.3 → 18.6([완료 판정](#측정완료-기준-4단계)) |
 | 4a′ 대화상자·팝오버 열기(**끼워 넣기 1/2**) | ✅(커밋 대기, 4a 와 함께) | | | | | | | | 4a 의 UA 숨김만으로는 닫힌 대화상자·팝오버를 열 길이 없음 — `show`/`showModal`/`close`, `showPopover`/`hidePopover`/`togglePopover`, `popovertarget`(사용자 "4a′ 넣고 커밋" 2026-11-29). 표 밖 API 아님(기존 요소의 빠진 멤버) |
 | 5 CSS 값 | 진행 중 — P ✅(probe 변경 없음) · 5a 분류표(`spec-invalid`) ✅ · **5a ✅(남은 5a 버림 = `subgrid` 9, 받지 않기로)** · 찾은 것: 레거시 flex 에 `gap`·`flex-wrap` 없음(끼워 넣기 후보 — 결정 대기) | P `1e8ea6c` · 5a 커밋 대기 | 1331(P 는 문서만) → 1345(5a +14) | `r4-css-p`: `r4-sel` 과 같음(`*_ms` 밖 모든 열 · 요소 diff 0 · `[mb-budget]` 0) | 8/20(그대로) | 0.0740 (259/3,499) · 0/183/1/75 그대로 | | **1,383**(kowiki 제외 — 기준 `r4-base-sup` 1,346, 목표 ≤673) → 5a 분류표 뒤 새 정의 1,369(기준 1,332, 목표 ≤666) → **5a `r4-css-5a` 1,172**(옛 정의 1,186) / 152 | "전" = `r4-css-p` → `r4-css-5a-p`(분류표만) → `r4-css-5a`. 5a: 요소 diff 0 · ② 그대로 · 문서 높이 3곳(bbc +106 · github +52 · hani −16) · 가장 넓은 상자 0곳. 부록 D 라벨 이름 `r4-val-*` → `r4-css-*`(측정 전) — [5단계 메모](#5단계-구현-메모-2026-11-29) |
+| 5a′ 레거시 flex `gap` + 행 `flex-wrap`(**끼워 넣기 1/2**) | ✅ 구현·측정 끝(커밋 대기) — ② 0.0735 (257) · intercepted ours 73 · 새로 닿지 않음 0 · 퍼저 시드 185 는 예외(사용자 2026-11-29 — `repeat(1000` 무계 표식 + 고정 테스트) · 긴 실행 3만 실패 0 · 테스트 1348 | | | | | | | | 5a 가 찾은 엔진 갭 — 실사이트 flex 는 레거시라 5a 의 `gap`·`flex-flow` 가 배치를 못 바꿈(사용자 "5a′ 넣기" 2026-11-29). 세로 wrap 은 5차 |
 
 끼워 넣는 부분이 생기면 행을 더하되 먼저 이 문서에 이름·이유를 적는다(공통 규칙). 미리보기 PNG 는 `compat-cache/previews/<단계>/<사이트>.png`(git-ignored).
 

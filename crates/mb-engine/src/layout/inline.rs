@@ -9,7 +9,7 @@ use crate::{
 };
 
 use super::block::{layout_node, layout_out_of_flow_in_block};
-use super::flex::{is_flex_container, layout_flex_children};
+use super::flex::{is_flex_container, layout_flex_children, row_flex_measure_gaps};
 use super::grid::{is_grid_container, layout_grid_children};
 use super::{
     BoxType, Dimensions, LayoutBox, Rect, apply_relative_offset, child_height, clamp_height,
@@ -688,12 +688,14 @@ pub(super) fn inline_block_shrink_to_fit_width(node: &StyledNode, available_widt
         // form, not the raw source. Same form display_list emits, so the
         // glyph row aligns with the inline box.
         NodeType::Text(text) => measure_inline_text(node, &collapsed_text(node, text)),
-        NodeType::Element(_) => node
-            .children
-            .iter()
-            .filter(|child| takes_inline_space(child))
-            .map(|child| inline_total_size(child, available_width).width)
-            .sum(),
+        NodeType::Element(_) => {
+            node.children
+                .iter()
+                .filter(|child| takes_inline_space(child))
+                .map(|child| inline_total_size(child, available_width).width)
+                .sum::<f32>()
+                + row_flex_measure_gaps(node, available_width)
+        }
     };
     natural.min(available_width).max(0.0)
 }
@@ -911,6 +913,7 @@ fn inline_content_size(node: &StyledNode, parent_width: f32) -> (f32, f32) {
                     let size = inline_total_size(child, parent_width);
                     (w + size.width, h.max(size.height))
                 });
+            let width = width + row_flex_measure_gaps(node, parent_width);
             // A size, so never negative: children with negative side
             // margins can sum below 0, and nested wrappers then multiply it
             // (see `inline_block_shrink_to_fit_width`).

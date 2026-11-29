@@ -1,4 +1,5 @@
-// CSS Flexbox layout — single-axis grow/shrink, justify-content, align-items.
+// CSS Flexbox layout — grow/shrink, justify-content, align-items/-self,
+// gaps and row wrapping (lines, align-content — compat round 4 5a′).
 
 use crate::{css::Value, style::StyledNode};
 
@@ -123,6 +124,16 @@ pub(super) fn layout_flex_children(
         }
     }
 
+    // Gaps (compat round 4 5a′): between items on the main axis
+    // (`column-gap` for a row, `row-gap` for a column) and between lines
+    // on the cross axis (`row-gap`, rows only — columns don't wrap).
+    let main_gap = match direction {
+        FlexDirection::Row => gap_px(container, "column-gap", Some(content_width)),
+        FlexDirection::Column => gap_px(container, "row-gap", containing_block_height()),
+    };
+    let cross_gap = gap_px(container, "row-gap", containing_block_height());
+    let gaps = |n: usize| main_gap * n.saturating_sub(1) as f32;
+
     let total_basis: f32 = in_flow
         .iter()
         .map(|&(i, _)| main_axis_outer(&boxes[i], direction))
@@ -131,52 +142,227 @@ pub(super) fn layout_flex_children(
     // Container's main-axis content size. Row direction is anchored to the
     // already-resolved content_width. Column direction needs an explicit
     // height for `justify-content`/grow to have any leftover to distribute —
-    // height: auto falls back to total_basis so free space is zero.
+    // height: auto falls back to total_basis (+ gaps) so free space is zero.
     let container_main_size = match direction {
         FlexDirection::Row => content_width,
         // Inside our child layout the installed containing-block height
         // is this container's own definite height (step 1p).
-        FlexDirection::Column => containing_block_height().unwrap_or(total_basis),
+        FlexDirection::Column => {
+            containing_block_height().unwrap_or(total_basis + gaps(in_flow.len()))
+        }
     };
 
-    // Distribute free space along the main axis. Positive free space goes to
-    // flex-grow (proportional to grow weight). Negative free space goes to
-    // flex-shrink (proportional to shrink weight × basis, per spec, so larger
-    // items absorb more shrinkage). Items with zero weight are skipped on
-    // their respective passes.
-    let free = container_main_size - total_basis;
-    let limited = in_flow.iter().any(|&(_, child)| match direction {
+    // Flex lines (5a′): a wrapping row breaks before an item whose
+    // hypothetical outer width (base size clamped by min/max-width) plus
+    // the gap would overflow the line; the first item of a line always
+    // stays. `nowrap` (and every column) is one line.
+    let wrap = match direction {
+        FlexDirection::Row => flex_wrap(container),
+        FlexDirection::Column => FlexWrap::NoWrap,
+    };
+    let lines: Vec<Vec<(usize, &StyledNode)>> = if wrap == FlexWrap::NoWrap {
+        vec![in_flow.clone()]
+    } else {
+        let mut lines: Vec<Vec<(usize, &StyledNode)>> = Vec::new();
+        let mut line: Vec<(usize, &StyledNode)> = Vec::new();
+        let mut used = 0.0_f32;
+        for &(i, child) in &in_flow {
+            let content = boxes[i].dimensions.content.width;
+            let hypothetical = main_axis_outer(&boxes[i], direction) - content
+                + clamp_width(child, content, content_width);
+            let needed = if line.is_empty() {
+                hypothetical
+            } else {
+                used + main_gap + hypothetical
+            };
+            if !line.is_empty() && needed > container_main_size + 0.01 {
+                lines.push(std::mem::take(&mut line));
+                used = hypothetical;
+            } else {
+                used = needed;
+            }
+            line.push((i, child));
+        }
+        if !line.is_empty() {
+            lines.push(line);
+        }
+        lines
+    };
+
+    // Distribute free space along the main axis, line by line.
+    for line in &lines {
+        flex_line(
+            &mut boxes,
+            line,
+            direction,
+            container_main_size - gaps(line.len()),
+            content_width,
+        );
+    }
+
+    // Row items: now the layout, once, at the resolved width — their
+    // children see the item's final width. Resizing the laid-out box after
+    // the fact (as columns still do on the main axis) left them at the
+    // base size: a 848px column whose articles were 1,240px wide (korea-kr),
+    // a `width: 100%` menu wider than its shrunk parent (github), a search
+    // box wider than its row (enwiki) — compat round 4 3단계 S6. Lines are
+    // broken on the measured widths, so wrapping adds no layout pass.
+    if matches!(direction, FlexDirection::Row) {
+        for &(i, child) in &in_flow {
+            let width = boxes[i].dimensions.content.width;
+            boxes[i] = layout_flex_item_at_width(child, content_x, content_y, content_width, width);
+        }
+    }
+
+    // Cross sizes. One line (`nowrap`, columns): the container's cross
+    // size — a definite height, or the tallest item for a row; the width
+    // for a column. Several lines: each as tall as its tallest item,
+    // stacked with the cross gap and `align-content`.
+    let line_natural: Vec<f32> = lines
+        .iter()
+        .map(|line| {
+            line.iter()
+                .map(|&(i, _)| cross_axis_outer(&boxes[i], direction))
+                .fold(0.0, f32::max)
+        })
+        .collect();
+    let multi_line = wrap != FlexWrap::NoWrap;
+    let lines_total =
+        line_natural.iter().sum::<f32>() + cross_gap * line_natural.len().saturating_sub(1) as f32;
+    let container_cross_size = match direction {
+        FlexDirection::Row if multi_line => containing_block_height().unwrap_or(lines_total),
+        FlexDirection::Row => containing_block_height()
+            .unwrap_or_else(|| line_natural.first().copied().unwrap_or(0.0)),
+        FlexDirection::Column => content_width,
+    };
+    let (line_offsets, line_sizes) = if multi_line {
+        align_lines(
+            align_content(container),
+            &line_natural,
+            cross_gap,
+            container_cross_size,
+        )
+    } else {
+        (vec![0.0], vec![container_cross_size])
+    };
+    let reverse = wrap == FlexWrap::WrapReverse;
+
+    let mut main_end = 0.0_f32;
+    for (k, line) in lines.iter().enumerate() {
+        // After grow/shrink, `used` is the actually-occupied main size;
+        // what's left (gaps excluded) goes to justify-content.
+        let used: f32 = line
+            .iter()
+            .map(|&(i, _)| main_axis_outer(&boxes[i], direction))
+            .sum();
+        let leftover_main = (container_main_size - used - gaps(line.len())).max(0.0);
+        let item_count = line.len();
+        let (start_offset, between) = match justify {
+            JustifyContent::FlexStart => (0.0, 0.0),
+            JustifyContent::Center => (leftover_main / 2.0, 0.0),
+            JustifyContent::FlexEnd => (leftover_main, 0.0),
+            JustifyContent::SpaceBetween if item_count > 1 => {
+                (0.0, leftover_main / (item_count - 1) as f32)
+            }
+            // Single-item space-between collapses to flex-start (no gap to distribute).
+            JustifyContent::SpaceBetween => (0.0, 0.0),
+        };
+        let (line_size, mut line_offset) = (line_sizes[k], line_offsets[k]);
+        if reverse {
+            // `wrap-reverse`: lines stack from the cross end.
+            line_offset = container_cross_size - line_offset - line_size;
+        }
+        let mut cursor = start_offset;
+        for (idx_in_line, &(i, child)) in line.iter().enumerate() {
+            let align = align_self(child, align);
+            // Stretch grows the item's content cross size to fill its line,
+            // but only when the item didn't declare its own cross size —
+            // explicit sizes always win over stretch per spec.
+            if matches!(align, AlignItems::Stretch) && !has_explicit_cross_size(child, direction) {
+                stretch_item_to_cross(&mut boxes[i], line_size, direction);
+            }
+            let main_size = main_axis_outer(&boxes[i], direction);
+            let cross_size = cross_axis_outer(&boxes[i], direction);
+            let from_start = match align {
+                AlignItems::FlexStart | AlignItems::Stretch => 0.0,
+                AlignItems::Center => ((line_size - cross_size) / 2.0).max(0.0),
+                AlignItems::FlexEnd => (line_size - cross_size).max(0.0),
+            };
+            // `wrap-reverse` also swaps cross-start and cross-end in a line.
+            let cross_offset = if reverse {
+                (line_size - cross_size - from_start).max(0.0)
+            } else {
+                from_start
+            };
+            match direction {
+                FlexDirection::Row => {
+                    shift_layout_subtree(&mut boxes[i], cursor, line_offset + cross_offset)
+                }
+                FlexDirection::Column => {
+                    shift_layout_subtree(&mut boxes[i], line_offset + cross_offset, cursor)
+                }
+            }
+            cursor += main_size;
+            if idx_in_line + 1 < item_count {
+                cursor += between + main_gap;
+            }
+        }
+        main_end = main_end.max(cursor);
+    }
+
+    // Auto height for the container depends on direction:
+    // - row:    cross axis = height — the line (or the lines) post-stretch.
+    //           An explicit height wins anyway in layout_node.
+    // - column: main axis  = height, so it grows to the cumulative cursor.
+    let auto_content_height = match direction {
+        FlexDirection::Row => container_cross_size,
+        FlexDirection::Column => main_end,
+    };
+    (boxes, auto_content_height)
+}
+
+/// Grow or shrink one flex line's items into `available` main size (the
+/// line's gaps already taken off). Positive free space goes to flex-grow
+/// (proportional to grow weight); negative to flex-shrink (proportional to
+/// shrink weight × basis, per spec, so larger items absorb more). Items
+/// with zero weight are skipped; min/max limits go through §9.7.
+fn flex_line(
+    boxes: &mut [LayoutBox],
+    line: &[(usize, &StyledNode)],
+    direction: FlexDirection,
+    available: f32,
+    content_width: f32,
+) {
+    let total: f32 = line
+        .iter()
+        .map(|&(i, _)| main_axis_outer(&boxes[i], direction))
+        .sum();
+    let free = available - total;
+    let limited = line.iter().any(|&(_, child)| match direction {
         FlexDirection::Row => has_width_limits(child),
         FlexDirection::Column => has_height_limits(child),
     });
     if limited {
         // Step 5m: an item's min-/max- main size takes part in flexing.
-        // Unlimited rows keep the single distribution below unchanged.
-        resolve_limited_flex(
-            &mut boxes,
-            &in_flow,
-            direction,
-            container_main_size,
-            content_width,
-        );
+        // Unlimited lines keep the single distribution below unchanged.
+        resolve_limited_flex(boxes, line, direction, available, content_width);
     } else if free > 0.0 {
-        let total_grow: f32 = in_flow.iter().map(|&(_, child)| flex_grow(child)).sum();
+        let total_grow: f32 = line.iter().map(|&(_, child)| flex_grow(child)).sum();
         if total_grow > 0.0 {
-            for &(i, child) in &in_flow {
+            for &(i, child) in line {
                 let grow = flex_grow(child);
                 if grow > 0.0 {
-                    let delta = free * grow / total_grow;
-                    grow_item_main(&mut boxes[i], delta, direction);
+                    grow_item_main(&mut boxes[i], free * grow / total_grow, direction);
                 }
             }
         }
     } else if free < 0.0 {
-        let total_shrink_weight: f32 = in_flow
+        let total_shrink_weight: f32 = line
             .iter()
             .map(|&(i, child)| flex_shrink(child) * main_axis_outer(&boxes[i], direction))
             .sum();
         if total_shrink_weight > 0.0 {
-            for &(i, child) in &in_flow {
+            for &(i, child) in line {
                 let weight = flex_shrink(child) * main_axis_outer(&boxes[i], direction);
                 if weight > 0.0 {
                     // free is negative; delta is the (negative) size delta to
@@ -187,95 +373,127 @@ pub(super) fn layout_flex_children(
             }
         }
     }
+}
 
-    // Row items: now the layout, once, at the resolved width — their
-    // children see the item's final width. Resizing the laid-out box after
-    // the fact (as columns still do on the main axis) left them at the
-    // base size: a 848px column whose articles were 1,240px wide (korea-kr),
-    // a `width: 100%` menu wider than its shrunk parent (github), a search
-    // box wider than its row (enwiki) — compat round 4 3단계 S6.
-    if matches!(direction, FlexDirection::Row) {
-        for &(i, child) in &in_flow {
-            let width = boxes[i].dimensions.content.width;
-            boxes[i] = layout_flex_item_at_width(child, content_x, content_y, content_width, width);
-        }
+/// The main-axis gaps a row flex container adds to its measured
+/// (max-content) width: `column-gap` between its in-flow items (5a′) — the
+/// shrink-to-fit sums of `inline.rs` add only the items, so without this a
+/// shrink-to-fit flex row with a gap would come out narrower than its own
+/// line (and wrap or overflow). 0 for anything else.
+pub(super) fn row_flex_measure_gaps(node: &StyledNode, base: f32) -> f32 {
+    if !is_flex_container(node) || flex_direction(node) != FlexDirection::Row {
+        return 0.0;
     }
-
-    // After grow/shrink, total_used reflects the actually-occupied main size.
-    // When grow consumed all positive free space (or shrink absorbed all
-    // negative free space) the leftover is zero and justify-content has
-    // nothing to distribute.
-    let total_used: f32 = in_flow
+    let items = node
+        .children
         .iter()
-        .map(|&(i, _)| main_axis_outer(&boxes[i], direction))
-        .sum();
-    let leftover_main = (container_main_size - total_used).max(0.0);
-    let item_count = in_flow.len();
+        .filter(|c| !is_display_none(c) && !is_layout_whitespace_text(c) && !is_out_of_flow(c))
+        .count();
+    gap_px(node, "column-gap", Some(base)) * items.saturating_sub(1) as f32
+}
 
-    let (start_offset, between_gap) = match justify {
-        JustifyContent::FlexStart => (0.0, 0.0),
-        JustifyContent::Center => (leftover_main / 2.0, 0.0),
-        JustifyContent::FlexEnd => (leftover_main, 0.0),
-        JustifyContent::SpaceBetween if item_count > 1 => {
-            (0.0, leftover_main / (item_count - 1) as f32)
-        }
-        // Single-item space-between collapses to flex-start (no gap to distribute).
-        JustifyContent::SpaceBetween => (0.0, 0.0),
+/// A gap property in px (5a′): `normal` and anything unset are 0; a
+/// percentage is of `base` (the content box in that axis), 0 against an
+/// indefinite one — and inside an intrinsic-size probe, where the base is
+/// a proxy (cyclic, F1b/5f).
+fn gap_px(node: &StyledNode, name: &str, base: Option<f32>) -> f32 {
+    let Some(length) = length_like(node, name) else {
+        return 0.0;
     };
-
-    // Container's cross size — needed before pass 2 so each item knows what
-    // to align against. For row direction, height may be explicit or fall back
-    // to the tallest item's outer cross size; for column direction the cross
-    // axis is width, which is always already resolved.
-    let max_cross_natural: f32 = in_flow
-        .iter()
-        .map(|&(i, _)| cross_axis_outer(&boxes[i], direction))
-        .fold(0.0, f32::max);
-    let container_cross_size = match direction {
-        FlexDirection::Row => containing_block_height().unwrap_or(max_cross_natural),
-        FlexDirection::Column => content_width,
+    let base = if length.has_percent() && in_intrinsic_probe() {
+        0.0
+    } else {
+        base.unwrap_or(0.0)
     };
+    length.resolve(base).max(0.0)
+}
 
-    let mut cursor = start_offset;
-    for (idx_in_flow, &(i, child)) in in_flow.iter().enumerate() {
-        // Stretch grows the item's content cross size to fill the container,
-        // but only when the item didn't declare its own cross size — explicit
-        // sizes always win over stretch per spec. The growth happens before
-        // we read cross_axis_outer below so the post-stretch height feeds the
-        // alignment math correctly.
-        if matches!(align, AlignItems::Stretch) && !has_explicit_cross_size(child, direction) {
-            stretch_item_to_cross(&mut boxes[i], container_cross_size, direction);
-        }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FlexWrap {
+    NoWrap,
+    Wrap,
+    WrapReverse,
+}
 
-        let main_size = main_axis_outer(&boxes[i], direction);
-        let cross_size = cross_axis_outer(&boxes[i], direction);
-        let cross_offset = match align {
-            AlignItems::FlexStart | AlignItems::Stretch => 0.0,
-            AlignItems::Center => ((container_cross_size - cross_size) / 2.0).max(0.0),
-            AlignItems::FlexEnd => (container_cross_size - cross_size).max(0.0),
-        };
-
-        match direction {
-            FlexDirection::Row => shift_layout_subtree(&mut boxes[i], cursor, cross_offset),
-            FlexDirection::Column => shift_layout_subtree(&mut boxes[i], cross_offset, cursor),
-        }
-        cursor += main_size;
-        if idx_in_flow + 1 < item_count {
-            cursor += between_gap;
-        }
+fn flex_wrap(node: &StyledNode) -> FlexWrap {
+    match node.value("flex-wrap") {
+        Some(Value::Keyword(keyword)) if keyword == "wrap" => FlexWrap::Wrap,
+        Some(Value::Keyword(keyword)) if keyword == "wrap-reverse" => FlexWrap::WrapReverse,
+        _ => FlexWrap::NoWrap,
     }
+}
 
-    // Auto height for the container depends on direction:
-    // - row:    cross axis = height, so it grows to the tallest item
-    //           (post-stretch). When the container has explicit height, that
-    //           wins anyway in layout_node — this fallback only matters in the
-    //           auto case, where container_cross_size == max_cross_natural.
-    // - column: main axis  = height, so it grows to the cumulative cursor.
-    let auto_content_height = match direction {
-        FlexDirection::Row => container_cross_size,
-        FlexDirection::Column => cursor,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AlignContent {
+    Stretch,
+    Start,
+    Center,
+    End,
+    SpaceBetween,
+    SpaceAround,
+}
+
+fn align_content(node: &StyledNode) -> AlignContent {
+    match node.value("align-content") {
+        Some(Value::Keyword(k)) => match k.as_str() {
+            "flex-start" | "start" => AlignContent::Start,
+            "center" => AlignContent::Center,
+            "flex-end" | "end" => AlignContent::End,
+            "space-between" => AlignContent::SpaceBetween,
+            "space-around" | "space-evenly" => AlignContent::SpaceAround,
+            // `normal` behaves as `stretch` in a flex container.
+            _ => AlignContent::Stretch,
+        },
+        _ => AlignContent::Stretch,
+    }
+}
+
+/// Each line's cross offset and size (5a′): the lines at their natural
+/// sizes with `gap` between them, the container's spare cross space
+/// (only a definite height has any) spread by `align-content`.
+fn align_lines(
+    align: AlignContent,
+    natural: &[f32],
+    gap: f32,
+    container: f32,
+) -> (Vec<f32>, Vec<f32>) {
+    let n = natural.len();
+    let total = natural.iter().sum::<f32>() + gap * n.saturating_sub(1) as f32;
+    let spare = (container - total).max(0.0);
+    let mut sizes = natural.to_vec();
+    let (mut offset, between) = match align {
+        AlignContent::Stretch => {
+            if n > 0 {
+                for size in &mut sizes {
+                    *size += spare / n as f32;
+                }
+            }
+            (0.0, 0.0)
+        }
+        AlignContent::Start => (0.0, 0.0),
+        AlignContent::Center => (spare / 2.0, 0.0),
+        AlignContent::End => (spare, 0.0),
+        AlignContent::SpaceBetween if n > 1 => (0.0, spare / (n - 1) as f32),
+        AlignContent::SpaceBetween => (0.0, 0.0),
+        AlignContent::SpaceAround if n > 0 => (spare / n as f32 / 2.0, spare / n as f32),
+        AlignContent::SpaceAround => (0.0, 0.0),
     };
-    (boxes, auto_content_height)
+    let mut offsets = Vec::with_capacity(n);
+    for size in &sizes {
+        offsets.push(offset);
+        offset += size + gap + between;
+    }
+    (offsets, sizes)
+}
+
+/// An item's `align-self` (5a′), `auto` (or unset) = the container's
+/// `align-items`.
+fn align_self(node: &StyledNode, container: AlignItems) -> AlignItems {
+    match node.value("align-self") {
+        Some(Value::Keyword(k)) if k == "auto" => container,
+        Some(Value::Keyword(_)) => align_items_value(node.value("align-self")),
+        _ => container,
+    }
 }
 
 /// Resolve flexible lengths with min/max constraints (CSS Flexbox §9.7):
@@ -405,7 +623,11 @@ fn stretch_item_to_cross(
 }
 
 fn align_items(node: &StyledNode) -> AlignItems {
-    match node.value("align-items") {
+    align_items_value(node.value("align-items"))
+}
+
+fn align_items_value(value: Option<&Value>) -> AlignItems {
+    match value {
         Some(Value::Keyword(keyword)) if keyword == "flex-start" => AlignItems::FlexStart,
         Some(Value::Keyword(keyword)) if keyword == "center" => AlignItems::Center,
         Some(Value::Keyword(keyword)) if keyword == "flex-end" => AlignItems::FlexEnd,
