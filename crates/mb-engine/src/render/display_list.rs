@@ -6,7 +6,7 @@
 use std::collections::HashMap;
 
 use crate::{
-    css::{Color, ColorStop, TransformOp, Unit, Value},
+    css::{Color, ColorStop, StopPosition, TransformOp, Unit, Value},
     dom::NodeType,
     layout::{ClipTable, Dimensions, LayoutBox, Rect, compute_clips},
     resource::LoadedImage,
@@ -781,18 +781,21 @@ fn gradient_command(layout_box: &LayoutBox, alpha: f32) -> Option<DisplayCommand
         Some(Value::Gradient(gradient)) => gradient,
         _ => return None,
     };
-    let stops = resolve_gradient_stops(&gradient.stops, alpha);
+    let rect = layout_box.dimensions.padding_box();
+    let line = super::GradientGeometry::of(&gradient.kind, rect).line_length();
+    let stops = resolve_gradient_stops(&gradient.stops, alpha, line);
     if stops.len() < 2 {
         return None;
     }
     Some(DisplayCommand::Gradient(GradientCommand {
-        rect: layout_box.dimensions.padding_box(),
+        rect,
         kind: gradient.kind,
         stops,
     }))
 }
 
-fn resolve_gradient_stops(stops: &[ColorStop], alpha: f32) -> Vec<ResolvedStop> {
+/// `line`: the gradient line's length in px, what a length stop divides by.
+fn resolve_gradient_stops(stops: &[ColorStop], alpha: f32, line: f32) -> Vec<ResolvedStop> {
     // CSS auto-position rules (simplified):
     //   1. First stop without a position pins to 0.0; last pins to 1.0.
     //   2. Any unpositioned stop between two positioned ones is filled in by
@@ -803,7 +806,16 @@ fn resolve_gradient_stops(stops: &[ColorStop], alpha: f32) -> Vec<ResolvedStop> 
     if n == 0 {
         return Vec::new();
     }
-    let mut positions: Vec<Option<f32>> = stops.iter().map(|stop| stop.position).collect();
+    let mut positions: Vec<Option<f32>> = stops
+        .iter()
+        .map(|stop| {
+            stop.position.map(|position| match position {
+                StopPosition::Fraction(f) => f,
+                StopPosition::Px(px) if line > 0.0 => px / line,
+                StopPosition::Px(_) => 0.0,
+            })
+        })
+        .collect();
     if positions[0].is_none() {
         positions[0] = Some(0.0);
     }

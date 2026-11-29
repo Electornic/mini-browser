@@ -8,7 +8,7 @@
 // the other.
 
 use crate::{
-    css::{Color, GradientKind},
+    css::{Color, GradientDirection, GradientKind},
     layout::Rect,
 };
 
@@ -211,6 +211,84 @@ pub struct GradientCommand {
     pub rect: Rect,
     pub kind: GradientKind,
     pub stops: Vec<ResolvedStop>,
+}
+
+/// Where a gradient sits in its box (compat round 4 5c-3): for a linear
+/// one the gradient line's start and end (CSS Images 3 §3.1.1 — the line
+/// through the centre whose length makes the corners hit 0% and 100%), for
+/// a radial one the centre and the ellipse's radii. Shared by the stop
+/// resolver (a px stop is a fraction of the line) and the rasteriser.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum GradientGeometry {
+    Linear {
+        start: (f32, f32),
+        end: (f32, f32),
+    },
+    Radial {
+        center: (f32, f32),
+        radii: (f32, f32),
+    },
+}
+
+impl GradientGeometry {
+    pub(crate) fn of(kind: &GradientKind, rect: Rect) -> Self {
+        let (w, h) = (rect.width, rect.height);
+        let (cx, cy) = (rect.x + w * 0.5, rect.y + h * 0.5);
+        match kind {
+            GradientKind::Linear(direction) => {
+                let (dx, dy) = match *direction {
+                    GradientDirection::ToBottom => (0.0, 1.0),
+                    GradientDirection::ToTop => (0.0, -1.0),
+                    GradientDirection::ToRight => (1.0, 0.0),
+                    GradientDirection::ToLeft => (-1.0, 0.0),
+                    GradientDirection::Angle(degrees) => {
+                        let radians = degrees.to_radians();
+                        (radians.sin(), -radians.cos())
+                    }
+                    // Perpendicular to the diagonal between the other two
+                    // corners, pointing into the named one.
+                    GradientDirection::Corner { right, bottom } => {
+                        let (sx, sy) = (
+                            if right { 1.0 } else { -1.0 },
+                            if bottom { 1.0 } else { -1.0 },
+                        );
+                        let (x, y) = (sx * h, sy * w);
+                        let norm = (x * x + y * y).sqrt();
+                        if norm > 0.0 {
+                            (x / norm, y / norm)
+                        } else {
+                            (0.0, 1.0)
+                        }
+                    }
+                };
+                let half = ((w * dx).abs() + (h * dy).abs()) * 0.5;
+                GradientGeometry::Linear {
+                    start: (cx - dx * half, cy - dy * half),
+                    end: (cx + dx * half, cy + dy * half),
+                }
+            }
+            GradientKind::Radial { at } => {
+                let center = (rect.x + at.x.0 * w + at.x.1, rect.y + at.y.0 * h + at.y.1);
+                // To the farther side on each axis (a centred one: half the box).
+                let rx = (center.0 - rect.x).abs().max((rect.x + w - center.0).abs());
+                let ry = (center.1 - rect.y).abs().max((rect.y + h - center.1).abs());
+                GradientGeometry::Radial {
+                    center,
+                    radii: (rx, ry),
+                }
+            }
+        }
+    }
+
+    /// The length a px stop position is measured against.
+    pub(crate) fn line_length(&self) -> f32 {
+        match *self {
+            GradientGeometry::Linear { start, end } => {
+                ((end.0 - start.0).powi(2) + (end.1 - start.1).powi(2)).sqrt()
+            }
+            GradientGeometry::Radial { radii, .. } => radii.0.max(radii.1),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -2043,6 +2121,108 @@ mod tests {
         );
         assert!(left_b < 50);
         assert!(right_r < 50);
+    }
+
+    #[test]
+    fn gradient_angles_and_corners_set_the_gradient_line() {
+        // 5c-3: 90deg = to right, 180deg = to bottom; a corner direction
+        // runs perpendicular to the other diagonal; the line is long
+        // enough for the corners to sit at 0% and 100%.
+        use super::GradientGeometry;
+        use crate::css::{GradientDirection, GradientKind};
+        let rect = crate::layout::Rect {
+            x: 0.0,
+            y: 0.0,
+            width: 200.0,
+            height: 100.0,
+        };
+        let line = |d| match GradientGeometry::of(&GradientKind::Linear(d), rect) {
+            GradientGeometry::Linear { start, end } => (start, end),
+            other => panic!("{other:?}"),
+        };
+        let close =
+            |a: (f32, f32), b: (f32, f32)| (a.0 - b.0).abs() < 1e-3 && (a.1 - b.1).abs() < 1e-3;
+        let (s, e) = line(GradientDirection::Angle(90.0));
+        assert!(
+            close(s, (0.0, 50.0)) && close(e, (200.0, 50.0)),
+            "{s:?} {e:?}"
+        );
+        let (s, e) = line(GradientDirection::Angle(180.0));
+        assert!(
+            close(s, (100.0, 0.0)) && close(e, (100.0, 100.0)),
+            "{s:?} {e:?}"
+        );
+        // `to bottom right` of a 200×100 box: direction (100, 200)/|…|,
+        // half length (200·dx + 100·dy)/2 = 200/√5·… — the far corner is
+        // at 100%: its projection equals the end's.
+        let (s, e) = line(GradientDirection::Corner {
+            right: true,
+            bottom: true,
+        });
+        let dir = ((e.0 - s.0), (e.1 - s.1));
+        let project = |p: (f32, f32)| (p.0 - s.0) * dir.0 + (p.1 - s.1) * dir.1;
+        assert!((project((200.0, 100.0)) - project(e)).abs() < 1e-2);
+        assert!(project((0.0, 0.0)).abs() < 1e-2);
+        // The other two corners sit on the 50% line.
+        assert!((project((200.0, 0.0)) - project((0.0, 100.0))).abs() < 1e-2);
+    }
+
+    #[test]
+    fn background_color_only_in_the_final_layer() {
+        // 5c-3: `background: <gradient>, <color>` paints the gradient (the
+        // top layer) over the final layer's colour; a colour in a non-final
+        // layer makes the declaration invalid (the earlier one stays).
+        let commands = display_list(
+            r#"<div><div id="a"></div><div id="b"></div></div>"#,
+            r#"
+                #a, #b { width: 4px; height: 1px; background: lime; }
+                #a { background: linear-gradient(90deg, red, red), blue; }
+                #b { background: red, linear-gradient(blue, blue); }
+            "#,
+        );
+        let colors: Vec<Color> = commands
+            .iter()
+            .filter_map(|c| match c {
+                DisplayCommand::SolidRect(color, _) => Some(*color),
+                _ => None,
+            })
+            .collect();
+        let blue = Color {
+            r: 0,
+            g: 0,
+            b: 255,
+            a: 255,
+        };
+        let lime = Color {
+            r: 0,
+            g: 255,
+            b: 0,
+            a: 255,
+        };
+        assert!(colors.contains(&blue), "{colors:?}");
+        assert!(
+            colors.contains(&lime),
+            "#b keeps its earlier background: {colors:?}"
+        );
+        let gradients = commands
+            .iter()
+            .filter(|c| matches!(c, DisplayCommand::Gradient(_)))
+            .count();
+        assert_eq!(gradients, 1, "only #a has a gradient");
+    }
+
+    #[test]
+    fn length_stops_divide_by_the_gradient_line() {
+        // `red 0, red 2px, blue 2px` on a 4px row: the first half red, the
+        // second blue (a px stop is a fraction of the line).
+        let commands = display_list(
+            r#"<div id="card"></div>"#,
+            "#card { width: 4px; height: 1px; background-image: linear-gradient(90deg, red 0, red 2px, blue 2px); }",
+        );
+        let pixels = render::rasterize(&commands, 4, 1);
+        let red = |p: u32| (p >> 16) & 0xFF;
+        let blue = |p: u32| p & 0xFF;
+        assert!(red(pixels[0]) > 200 && blue(pixels[3]) > 200, "{pixels:x?}");
     }
 
     #[test]

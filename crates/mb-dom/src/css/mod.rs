@@ -46,10 +46,10 @@ pub use selector::{
 };
 use shadow::{parse_box_shadow_value, parse_text_shadow_value};
 use shorthand::{
-    parse_background_position, parse_background_shorthand, parse_background_size,
-    parse_border_radius_shorthand, parse_border_shorthand, parse_border_side_width,
-    parse_border_sides, parse_box_edge_shorthand, parse_flex_shorthand, parse_inset_shorthand,
-    parse_outline_shorthand,
+    parse_background_image_list, parse_background_position, parse_background_shorthand,
+    parse_background_size, parse_border_radius_shorthand, parse_border_shorthand,
+    parse_border_side_width, parse_border_sides, parse_box_edge_shorthand, parse_flex_shorthand,
+    parse_inset_shorthand, parse_outline_shorthand,
 };
 use transform::parse_transform_value;
 
@@ -386,28 +386,61 @@ pub struct Gradient {
     pub stops: Vec<ColorStop>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum GradientKind {
     Linear(GradientDirection),
-    /// MVP radial: ellipse sized to farthest-corner, centered. No explicit
-    /// shape/size/position support yet — extend this variant when adding it.
-    Radial,
+    /// Radial: an ellipse with the box's aspect, its radii reaching the
+    /// farther side on each axis from the centre. `at` is the centre
+    /// (step 5c-3; the shape and size keywords parse but don't change the
+    /// approximation).
+    Radial {
+        at: GradientCenter,
+    },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum GradientDirection {
     ToTop,
     ToBottom,
     ToLeft,
     ToRight,
+    /// An angle in degrees, CSS convention: 0 = up, clockwise (5c-3).
+    Angle(f32),
+    /// `to <vertical> <horizontal>` (5c-3): `right`, `bottom` say which.
+    Corner {
+        right: bool,
+        bottom: bool,
+    },
+}
+
+/// A radial gradient's centre: per axis a fraction of the box plus px.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GradientCenter {
+    pub x: (f32, f32),
+    pub y: (f32, f32),
+}
+
+impl GradientCenter {
+    pub const CENTER: GradientCenter = GradientCenter {
+        x: (0.5, 0.0),
+        y: (0.5, 0.0),
+    };
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ColorStop {
     pub color: Color,
-    /// 0.0–1.0 along the gradient. `None` means "let the renderer place it
-    /// automatically by distributing evenly between defined neighbours."
-    pub position: Option<f32>,
+    /// Where along the gradient line. `None` means "let the renderer place
+    /// it automatically by distributing evenly between defined neighbours."
+    pub position: Option<StopPosition>,
+}
+
+/// A colour stop's position (5c-3): a fraction of the gradient line (from
+/// a percentage) or px (a length — the painter divides by the line).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum StopPosition {
+    Fraction(f32),
+    Px(f32),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -992,6 +1025,7 @@ fn parse_declaration_value<'i>(
         "aspect-ratio" => return single(parse_aspect_ratio(input)?),
         "content" => return single(parse_content(input)?),
         "outline" => return parse_outline_shorthand(input),
+        "background-image" => return single(parse_background_image_list(input)?),
         "grid-area" => return parse_grid_area(input),
         _ if is_parse_only(name) => return single(parse_raw(input)?),
         _ => {}
@@ -2442,7 +2476,12 @@ mod tests {
             Value::Gradient(gradient) => gradient,
             other => panic!("expected Gradient, got {other:?}"),
         };
-        assert_eq!(gradient.kind, GradientKind::Radial);
+        assert_eq!(
+            gradient.kind,
+            GradientKind::Radial {
+                at: super::GradientCenter::CENTER
+            }
+        );
         assert_eq!(gradient.stops.len(), 2);
     }
 
@@ -2583,7 +2622,14 @@ mod tests {
             other => panic!("expected Gradient, got {other:?}"),
         };
         let positions: Vec<_> = gradient.stops.iter().map(|s| s.position).collect();
-        assert_eq!(positions, vec![Some(0.0), Some(0.5), Some(1.0)]);
+        assert_eq!(
+            positions,
+            vec![
+                Some(super::StopPosition::Fraction(0.0)),
+                Some(super::StopPosition::Fraction(0.5)),
+                Some(super::StopPosition::Fraction(1.0))
+            ]
+        );
     }
 
     #[test]
@@ -4113,5 +4159,89 @@ mod tests {
         }
         // CSS-wide keywords reach each longhand.
         assert_eq!(decls("outline: inherit")["outline-style"], kw("inherit"));
+    }
+
+    // ---- compat round 4 step 5c-3: gradients and background layers ----
+
+    #[test]
+    fn gradients_take_angles_corners_length_stops_and_radial_preludes() {
+        use super::{GradientCenter, GradientDirection, GradientKind, StopPosition};
+        let gradient =
+            |v: &str| match decls(&format!("background-image: {v}")).get("background-image") {
+                Some(Value::Gradient(g)) => Some(g.clone()),
+                _ => None,
+            };
+        let g = gradient("linear-gradient(180deg, rgba(0, 0, 0, 0.00) 50%, #000 100%)").unwrap();
+        assert_eq!(
+            g.kind,
+            GradientKind::Linear(GradientDirection::Angle(180.0))
+        );
+        assert_eq!(g.stops[0].position, Some(StopPosition::Fraction(0.5)));
+        let g = gradient("linear-gradient(0.25turn, #fff 0, red 20px)").unwrap();
+        assert_eq!(g.kind, GradientKind::Linear(GradientDirection::Angle(90.0)));
+        assert_eq!(g.stops[0].position, Some(StopPosition::Px(0.0)));
+        assert_eq!(g.stops[1].position, Some(StopPosition::Px(20.0)));
+        let g = gradient("linear-gradient(to top right, red, blue)").unwrap();
+        assert_eq!(
+            g.kind,
+            GradientKind::Linear(GradientDirection::Corner {
+                right: true,
+                bottom: false
+            })
+        );
+        // Two positions = two stops; a colour hint is accepted.
+        let g = gradient("linear-gradient(red 10% 20%, 30%, blue)").unwrap();
+        assert_eq!(g.stops.len(), 3);
+        let g = gradient("radial-gradient(100% 33% at left bottom, red 0%, blue 100%)").unwrap();
+        assert_eq!(
+            g.kind,
+            GradientKind::Radial {
+                at: GradientCenter {
+                    x: (0.0, 0.0),
+                    y: (1.0, 0.0)
+                }
+            }
+        );
+        let g = gradient("radial-gradient(circle at 10px 25%, red, blue)").unwrap();
+        assert_eq!(
+            g.kind,
+            GradientKind::Radial {
+                at: GradientCenter {
+                    x: (0.0, 10.0),
+                    y: (0.25, 0.0)
+                }
+            }
+        );
+        assert!(gradient("radial-gradient(farthest-corner, red, blue)").is_some());
+        // Chrome drops these too (old unprefixed syntax), and a bad unit.
+        assert!(gradient("linear-gradient(top, red, blue)").is_none());
+        assert!(gradient("linear-gradient(10px, red, blue)").is_none());
+        assert!(gradient("linear-gradient(to top bottom, red, blue)").is_none());
+    }
+
+    #[test]
+    fn background_layers_keep_the_top_image_and_the_final_colour() {
+        let d = decls("background: linear-gradient(#34b75926,#2ea44f00),#2ea44f");
+        assert!(matches!(d["background-image"], Value::Gradient(_)));
+        assert_eq!(d["background-color"], rgb(0x2e, 0xa4, 0x4f));
+        let d = decls(
+            "background: url(\"t.svg\"), linear-gradient(transparent, transparent) no-repeat",
+        );
+        assert_eq!(d["background-image"], Value::ImageUrl("t.svg".into()));
+        // A colour before the final layer: invalid.
+        assert!(decls("background: red, url(a.png)").is_empty());
+        let d = decls(
+            "background-image: linear-gradient(#fdecff,#fbefff), linear-gradient(to right,#ffde00,#fff)",
+        );
+        assert!(matches!(d["background-image"], Value::Gradient(_)));
+        assert_eq!(
+            decls("background-image: none, url(b.png)")["background-image"],
+            Value::ImageUrl("b.png".into())
+        );
+        assert!(decls("background-image: url(a.png), red").is_empty());
+        assert_eq!(
+            decls("background: currentColor")["background-color"],
+            kw("currentcolor")
+        );
     }
 }

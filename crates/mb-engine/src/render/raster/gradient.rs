@@ -9,9 +9,7 @@ use tiny_skia::{
     RadialGradient, Rect as TsRect, SpreadMode, Transform as TsTransform,
 };
 
-use crate::css::{GradientDirection, GradientKind};
-
-use super::super::{Affine, GradientCommand};
+use super::super::{Affine, GradientCommand, GradientGeometry};
 use super::shapes::affine_to_ts;
 
 pub(super) fn fill_gradient(pixmap: &mut Pixmap, gradient: &GradientCommand, transform: Affine) {
@@ -37,43 +35,19 @@ pub(super) fn fill_gradient(pixmap: &mut Pixmap, gradient: &GradientCommand, tra
         })
         .collect();
 
-    let cx = rect.x + rect.width * 0.5;
-    let cy = rect.y + rect.height * 0.5;
-    let rx = rect.width * 0.5;
-    let ry = rect.height * 0.5;
-
-    let shader = match gradient.kind {
-        GradientKind::Linear(direction) => {
-            // Pin the gradient axis to whichever box dimension the
-            // direction runs along; the cross axis stays at the box centre
-            // so the colour bands are perpendicular to the axis.
-            let (start, end) = match direction {
-                GradientDirection::ToBottom => (
-                    TsPoint::from_xy(cx, rect.y),
-                    TsPoint::from_xy(cx, rect.y + rect.height),
-                ),
-                GradientDirection::ToTop => (
-                    TsPoint::from_xy(cx, rect.y + rect.height),
-                    TsPoint::from_xy(cx, rect.y),
-                ),
-                GradientDirection::ToRight => (
-                    TsPoint::from_xy(rect.x, cy),
-                    TsPoint::from_xy(rect.x + rect.width, cy),
-                ),
-                GradientDirection::ToLeft => (
-                    TsPoint::from_xy(rect.x + rect.width, cy),
-                    TsPoint::from_xy(rect.x, cy),
-                ),
-            };
-            LinearGradient::new(start, end, stops, SpreadMode::Pad, TsTransform::identity())
-        }
-        GradientKind::Radial => {
-            // Bake the box's aspect ratio into the gradient's transform: a
-            // unit-circle radial at local origin, scaled by (rx, ry) and
-            // translated to the box centre, becomes an ellipse aligned to
-            // the rect. Matches CSS `radial-gradient(...)` with the default
-            // farthest-corner ellipse extent.
-            let gradient_transform = TsTransform::from_scale(rx, ry).post_translate(cx, cy);
+    let shader = match GradientGeometry::of(&gradient.kind, rect) {
+        GradientGeometry::Linear { start, end } => LinearGradient::new(
+            TsPoint::from_xy(start.0, start.1),
+            TsPoint::from_xy(end.0, end.1),
+            stops,
+            SpreadMode::Pad,
+            TsTransform::identity(),
+        ),
+        GradientGeometry::Radial { center, radii } => {
+            // A unit-circle radial at the local origin, scaled by the radii
+            // and moved to the centre, is an ellipse aligned to the box.
+            let gradient_transform = TsTransform::from_scale(radii.0.max(0.01), radii.1.max(0.01))
+                .post_translate(center.0, center.1);
             RadialGradient::new(
                 TsPoint::from_xy(0.0, 0.0),
                 0.0,

@@ -2606,7 +2606,8 @@ fn css_input(
 }
 
 /// Round 4 5c-2… paint-side values for the soup (their own stream):
-/// `outline` (5c-2), with odd numbers swapped in.
+/// `outline` (5c-2), gradients and background layers (5c-3), with odd
+/// numbers swapped in.
 fn soup_paint_value(rng: &mut Rng) -> String {
     let template = *rng.pick(&[
         "outline:1px solid #0000",
@@ -2617,6 +2618,15 @@ fn soup_paint_value(rng: &mut Rng) -> String {
         "outline:hidden",
         "outline:1px solid CanvasText",
         "outline:max(1px,.1rem) dashed currentcolor",
+        // 5c-3: gradients and layers.
+        "background:linear-gradient(1deg,red 1%,blue 1px)",
+        "background:linear-gradient(to top right,red,blue),green",
+        "background:radial-gradient(circle 1px at left 1px,red,blue 1%)",
+        "background:radial-gradient(1px 1% at 1% 1px,red 1px 1px,1%,blue)",
+        "background:red,url(a.png)",
+        "background-image:none,linear-gradient(1turn,red,blue),url(b.png)",
+        "background:linear-gradient(1rad,#fff 0,rgba(1,1,1,.1) 1%,#000 1e1px)",
+        "background:currentColor",
     ]);
     const ODD: &[&str] = &["1e39", "-1", "0", "1e-39", "2147483648", "auto", "/"];
     let mut out = String::new();

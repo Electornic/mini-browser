@@ -293,15 +293,16 @@ fn decl(name: &str, value: Value) -> Declaration {
 /// url(grayarrow.gif) no-repeat; }` silently dropped because cssparser
 /// errored on the trailing tokens after the URL, which left the painter
 /// with no image to draw.
-pub(super) fn parse_background_shorthand<'i>(
-    input: &mut CssParser<'i>,
-) -> Result<Vec<Declaration>, ParseError> {
-    // `<color> || <image> || <repeat> || <position> [/ <size>]?` and the
-    // box keywords (step 1b). Like Chrome, the shorthand resets what it
-    // doesn't name: an omitted color is `transparent`, an omitted image
-    // `none`. Position and size are emitted only when written (an omitted
-    // one would reset to `0 0` / `auto` — not modelled, so earlier
-    // longhands survive; a known approximation).
+/// One `background` layer: `<color> || <image> || <repeat> || <position>
+/// [/ <size>]?` and the box keywords (step 1b).
+struct BackgroundLayer {
+    color: Option<Value>,
+    image: Option<Value>,
+    position: Vec<Value>,
+    size: Option<Value>,
+}
+
+fn parse_background_layer<'i>(input: &mut CssParser<'i>) -> Result<BackgroundLayer, ParseError> {
     let mut color: Option<Value> = None;
     let mut image: Option<Value> = None;
     let mut position: Vec<Value> = Vec::new();
@@ -325,6 +326,8 @@ pub(super) fn parse_background_shorthand<'i>(
         let value = parse_color_value(input)?;
         match value {
             Value::Color(_) if color.is_none() => color = Some(value),
+            // `background: currentColor` (5c-3).
+            Value::Keyword(ref k) if k == "currentcolor" && color.is_none() => color = Some(value),
             Value::ImageUrl(_) | Value::Gradient(_) if image.is_none() => image = Some(value),
             Value::Keyword(ref k) if k.eq_ignore_ascii_case("none") && image.is_none() => {
                 image = Some(Value::Keyword("none".into()))
@@ -353,6 +356,65 @@ pub(super) fn parse_background_shorthand<'i>(
             }
         }
     }
+    Ok(BackgroundLayer {
+        color,
+        image,
+        position,
+        size,
+    })
+}
+
+/// The `,`-separated items of a list value, each through `item` (5c-3).
+fn comma_list<'i, T>(
+    input: &mut CssParser<'i>,
+    item: fn(&mut CssParser<'i>) -> Result<T, ParseError>,
+) -> Result<Vec<T>, ParseError> {
+    let mut items = Vec::new();
+    loop {
+        let parsed = input
+            .parse_until_before(cssparser::Delimiter::Comma, |i| {
+                item(i).map_err(cssparser::ParseError::custom)
+            })
+            .map_err(super::error::convert_error)?;
+        items.push(parsed);
+        if input.try_parse(|i| i.expect_comma()).is_err() {
+            break;
+        }
+    }
+    Ok(items)
+}
+
+pub(super) fn parse_background_shorthand<'i>(
+    input: &mut CssParser<'i>,
+) -> Result<Vec<Declaration>, ParseError> {
+    // Like Chrome, the shorthand resets what it doesn't name: an omitted
+    // color is `transparent`, an omitted image `none`. Position and size
+    // are emitted only when written (an omitted one would reset to `0 0` /
+    // `auto` — not modelled, so earlier longhands survive; a known
+    // approximation).
+    //
+    // Layers (5c-3): a colour is valid in the final layer only (CSS
+    // Backgrounds 3 §3.10). The engine paints one image, so the topmost
+    // layer with an image gives the image, position and size — the layers
+    // under it aren't painted (approximation).
+    let layers = comma_list(input, parse_background_layer)?;
+    let (last, upper) = layers
+        .split_last()
+        .ok_or_else(|| ParseError::new(input.position().byte_index(), "background: empty"))?;
+    if upper.iter().any(|layer| layer.color.is_some()) {
+        return Err(ParseError::new(
+            input.position().byte_index(),
+            "background: a colour only in the final layer",
+        ));
+    }
+    let top = layers
+        .iter()
+        .find(|layer| matches!(layer.image, Some(Value::ImageUrl(_) | Value::Gradient(_))))
+        .unwrap_or(last);
+    let color = last.color.clone();
+    let image = top.image.clone();
+    let position = top.position.clone();
+    let size = top.size.clone();
     let mut decls = vec![
         decl(
             "background-color",
@@ -850,4 +912,34 @@ fn parse_border_color<'i>(input: &mut CssParser<'i>) -> Result<Value, ParseError
             format!("border color: got {other:?}"),
         )),
     }
+}
+
+/// `background-image: <image> [, <image>]*` (5c-3): the topmost layer
+/// that has an image (`none` if none does) — one image is all the engine
+/// paints.
+pub(super) fn parse_background_image_list<'i>(
+    input: &mut CssParser<'i>,
+) -> Result<Value, ParseError> {
+    fn image<'i>(input: &mut CssParser<'i>) -> Result<Value, ParseError> {
+        input.skip_whitespace();
+        let pos = input.position().byte_index();
+        let value = super::parse::parse_value(input)?;
+        input.skip_whitespace();
+        input
+            .expect_exhausted()
+            .map_err(|e| convert_basic_error_at(input.position().byte_index(), e))?;
+        match value {
+            Value::ImageUrl(_) | Value::Gradient(_) => Ok(value),
+            Value::Keyword(ref k) if k.eq_ignore_ascii_case("none") => {
+                Ok(Value::Keyword("none".into()))
+            }
+            _ => Err(ParseError::new(pos, "background-image: not an image")),
+        }
+    }
+    let images = comma_list(input, image)?;
+    Ok(images
+        .iter()
+        .find(|v| !matches!(v, Value::Keyword(_)))
+        .cloned()
+        .unwrap_or(Value::Keyword("none".into())))
 }
