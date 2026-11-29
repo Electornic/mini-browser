@@ -1394,6 +1394,25 @@ M (5일): 3a 2일(리뷰 반영 — 레거시 경로·링크·호버·rect), 3b 
   - `compat4` 골든은 늘리지 않았다 — 별도 픽스처가 더 자연스럽다.
 - **코퍼스 `r4-sel-4a2`**("전" `r4-sel-4a`): 시간 열 빼고 **모든 열이 같다**. `observation.txt` 는 모든 사이트에서 바이트까지 같고, 요소 diff 없음, 새로 닿지 않음 0 이다(코퍼스에 여는 대화상자·팝오버가 없음 — 4a 의 측정과 같음). `style_ms` github **185.3**(`r4-sel-p` 184.4 의 ×1.00) · apple **16.9**(×1.04) — ×1.1 안이다. 테스트와 따로 돌렸다.
 
+**4b — `:target`(라벨 `r4-sel-4b`, 커밋 대기)**. "전" = `r4-sel-4a2`.
+- **상태는 한 곳**: `Document::target`(`set_target` 이 바뀔 때만 `touch()` — 리비전이 뷰 캐시 키라 캐시도 따라온다). `dom_select` 의 `:target` 은 이것만 읽는다.
+- **정하는 곳은 `BrowserState::indicate_fragment` 하나**이고, 세 곳에서 부른다:
+  - 불러오기: 스크립트가 다 돈 뒤 `DOMContentLoaded` 앞에서 부른다. 그때 못 찾았으면 `load` 뒤에 한 번 더 부른다(HTML "try to scroll to the fragment").
+  - 같은 문서 링크(`navigate_to_fragment`): `hashchange` 앞에서 부른다.
+  - 같은 문서 뒤/앞 이동: 프래그먼트가 바뀌었을 때만 부른다.
+- **`pushState`·`replaceState` 는 부르지 않는다**(HTML — 프래그먼트로 스크롤하지 않음). 그래서 URL 은 `#c` 가 돼도 `:target` 은 그대로다. 이 엔진에는 `location.hash =` 세터가 없다(기존 갭 — `location` 은 읽기만 함).
+- **찾기**("find a potential indicated element"): 프래그먼트 그대로의 `id`, 그다음 퍼센트 디코딩한 `id`, 그다음 `<a name>`(디코딩한 값)이다. 빈 프래그먼트는 대상이 없다.
+- **문서 밖 고침 하나(계획 밖 — 부모에게 알림)**: `navigation.rs` `keep_fragment`.
+  - 프래그먼트는 요청으로 나가지 않아서 응답 URL(`final_url`)에서 빠져 있었다. 그래서 `…/page#b` 로 불러도 `current_url`·에이전트의 `url:` 줄에 `#b` 가 없었다.
+  - 이제 응답·리다이렉트 대상에 프래그먼트가 없으면 요청의 것을 잇는다(Fetch 리다이렉트 프래그먼트 상속). `:target` 의 "불러오기" 경로에 꼭 필요하다.
+  - 코퍼스 URL 에는 프래그먼트가 없어서 영향이 0 이다.
+- **테스트(+1 → 1322)**: `actions.rs` 새 `/target` 페이지에 `target_follows_fragment_navigation_but_not_push_state` 를 더했다. `#b` 로 불러오면 B 가 보인다. 링크 `#a` 를 누르면 A 가 보인다. `pushState('#c')` 뒤 URL 은 `#c` 지만 A 그대로다. 뒤로 두 번 가면 B 가 보인다. `#d` 는 `<a name=d>` 다. `report.rs` 막는 것 테스트의 예시 `:target` 은 `:frob` 로 바꿨다(이제 유효하므로).
+- **코퍼스 `r4-sel-4b`**:
+  - **`:target` 몫 요소 diff 판정: 0** — 요소 diff 없음, 새로 닿지 않음 0, `observation.txt` 모든 사이트 같음. 코퍼스 URL 에 프래그먼트가 없으니 `:target` 은 아무것도 맞지 않는다. 살아난 `:not(:target)` 규칙도 관찰을 바꾸지 않았다.
+  - 버린 규칙 ours 가 **88 줄었다**(A.4 의 88 그대로): apple 1,307 → 1,235(−72), github 106 → 97(−9), docsrs 8 → 5(−3), enwiki 31 → 29, mdn 20 → 18.
+  - apple 버린 선언 ours 194 → 198(+4)이다. 살아난 규칙 안 선언이라 정상이다(5단계 "전"에 들어감).
+  - `style_ms` github **185.6**(×1.01) · apple **16.3**(×1.00).
+
 ### 테스트 (4단계)
 
 `lang_matches_by_subtag_boundary_through_ancestors`, `empty_lang_breaks_inheritance`, `xml_lang_beats_lang`, `lang_falls_back_to_content_language_meta`, `target_follows_fragment_navigation_but_not_push_state`, `closed_popover_is_hidden_by_the_ua_rule`, `closed_dialog_is_hidden_by_the_ua_rule`, `placeholder_shown_tracks_the_current_value`, `read_write_excludes_checkboxes`, `dir_auto_uses_the_first_strong_character`, `defined_is_false_until_custom_element_is_defined`(N5 에 따라).
@@ -1517,7 +1536,7 @@ M (3~4일).
 | 2 작은 JS | ✅ **완료(2026-11-29) — ① 목표 미달 8/20(범위 결정 4 + 진단 4, 사용자 결정 "진단 후 닫기")** · 2a ✅ · 2a-cap ✅ · 2b ✅(새로 닿지 않음 2 — 받아들임) · 2b 3겹 ✅ · 2c ✅ · 보충 ② ✅ · ④·③·견고성·새로 닿지 않음 ✅ | 2a `c76b2be` · 2a-cap `e60606f` · 2b `4fafa26` · 보안 `af1a065` · 2b 3겹 `8be909b` · 2c `2d54953` · 보충 ②·2단계 닫기 문서 커밋 대기 | 1243 → 1265(2a +22) → 1268(2a-cap +3) → 1286(2b +18) → 1288(2b 보안 수정 +2 — 따로 커밋) → 1290(2b 3겹 +2) → 1296(2c +6) | `r4-js-1`: ok 12 + ok\* 9 · nav-fail 0 · panic 0 · timeout 0 · `[mb-budget]` 0 → `r4-js-4`: ok 13 + ok\* 8(daum 미스 0) · 그 밖 그대로 | `r4-js-1`…`r4-js-4`·`r4-js-sup`: 8/20(그대로) — **목표 미달**, 진단표는 2단계 완료 기준 | `r4-js-1` **0.1012 (413/4,079)** · 0/76/94/243 — +5 는 korea-kr 새 요소, 새로 닿지 않음 0 → `r4-js-2` **0.1164 (416/3,575)** · 0/76/95/245 — enwiki 접힌 navbox −506, **새로 닿지 않음 2**(enwiki 목차) → `r4-js-4` **0.1164 (417/3,583)** · 0/76/95/246, 새로 닿지 않음 0 | `r4-js-1`: 52 / **224/272 (82.4%)** ← 179/272 / **6 · 9** ← 10 · 14 → `r4-js-2`: 40 / **235/272 (86.4%)** / **2 · 4** → `r4-js-3`: 41 / **236/272 (86.8%)** / **1 · 2** → `r4-js-4`: 36 / **244/272 (89.7%)** / **1 · 1** | | 겹마다 `r4-js-1`… → 보충 ② → `r4-js-sup`(후) / `r4-base-sup`(③④·보조의 기준). 2a: [2단계 메모](#2단계-구현-메모-2026-11-29). 표 밖 4/6(`attributes`·`getComputedStyle`·`AbortController`·`crypto`). 2a-cap 확인 라벨 `r4-js-1cap` = `r4-js-1`(빈 diff) |
 | 2a-keep 떼어 낸 노드 살림(**끼워 넣기 1/2**) | ✅(커밋 대기, 2a 와 함께) | | | | | | | | jQuery `buildFragment` 가 비운 상자의 노드를 다시 넣음 — tombstone 대신 떼어 놓기(`innerHTML =` 만 tombstone). 대가: 떼어 낸 서브트리는 문서가 바뀔 때까지 아레나에 남음(사용자 결정 2026-11-29) |
 | 3 레이아웃 | ✅ **완료(2026-11-29)** — 끼워 넣기 2/2(S7·S6) · 3d·3e → 5차 · P ✅ `ace4989` · **3a(mdn 111 받아들임) + 3c-1(S2, + flex 세로 stretch) ✅ `eb35e2a`** — 남은 5개는 S6 이 맡음 · 3b ✅ `7b9f576` · 3c-2(S3) ✅ `0d43f26` — 넓은 사이트 8 → **3**(기준 ≤3 맞춤) · S7 ✅ `6296a7f` · **S6 — 아홉 다시 닿음 · `offscreen_x` 37 → 1, 새로 닿지 않음 11 받아들임(사용자 2026-11-29)** · 3d·3e → 5차 · 끼워 넣기 2/2(S7·S6) | P `ace4989` · 3a + 3c-1 `eb35e2a` · 3b `7b9f576` · 3c-2 `0d43f26` · S7 `6296a7f` · S6 + 3단계 닫기 커밋 대기 | 1298(P 는 probe 만) → 1308(3a +10) → 1311(3c-1 +3) → 1312(3b +1) → 1313(3c-2 +1) → 1314(S7 +1) → 1315(S6 +1) | `r4-layout-p`: ok 17 + ok\* 4(crates.io 포함 — hani `ok*` → `ok`) · nav-fail 0 · panic 0 · timeout 0 · `[mb-budget]` 0 → `r4-layout-s6`: 같음(ok 17 + ok\* 4 · panic·timeout·nav-fail 0 · `[mb-budget]` 0) | 8/20(3단계 내내 그대로 — 3단계 몫 아님) | `r4-layout-p` **0.1164 (417/3,583)** · 0/76/95/246 → 3a `r4-layout-3a` **0.1281 (459/3,583)** · 0/189/93/177(새로 닿지 않음 123: mdn 111 사이드바 스크롤 상자 · apple 11 + google 1 = S2 가 드러남) → 3c-1 `r4-layout-3c1b` 0.1248 (437/3,501) → 3b 0.1088 (381) → 3c-2 0.0997 (349) → S7 0.0960 (336/3,500) → **S6 `r4-layout-s6` 0.0740 (259/3,499) · 0/183/1/75** — `offscreen_x` ours **95 → 1** | | | "전" = `r4-layout-p`(`r4-js-sup` 과 옛 열 같음 — hani 광고 미스 1 → 0 만). 넓은 상자 8곳 · 3c 원인표 모양 다섯(S1 3b · S2·S3 엔진 3c · S4 browser-too · S5 D7) · 목차 토글 = 블록 흐름 absolute 채움 폭(S7, 3a–3e 밖) · 3d·3e 코퍼스 대상 없음 — [3단계 메모](#3단계-구현-메모-2026-11-29) |
-| 4 셀렉터 | 진행 중 — **P ✅**(측정: 숨김 규칙 0 · 가 에서 잃는 요소 0 → R1 권고 가 · **N5 결정 나**(사용자 2026-11-29)) · **4a ✅**(골든 7번 사라짐, 코퍼스 요소 diff 0) · **4a′ ✅(끼워 넣기 1/2 — 대화상자·팝오버 열기)** | P `19608c6` · 4a + 4a′ 커밋 대기 | 1315(P 는 probe 만) → 1317(4a +2) → 1321(4a′ +4) | `r4-sel-p`: `r4-layout-s6` 과 시간 열 빼고 같음 | 8/20(그대로) | 0.0740 (259/3,499) 그대로 | | | "전" = `r4-sel-p`. github·apple `style_ms` 184.4·16.3(×1.1 기준) |
+| 4 셀렉터 | 진행 중 — **P ✅**(측정: 숨김 규칙 0 · 가 에서 잃는 요소 0 → R1 권고 가 · **N5 결정 나**(사용자 2026-11-29)) · **4a ✅**(골든 7번 사라짐, 코퍼스 요소 diff 0) · **4a′ ✅(끼워 넣기 1/2 — 대화상자·팝오버 열기)** · **4b ✅**(`:target` 88규칙 살아남, 요소 diff 0) | P `19608c6` · 4a + 4a′ `dd2be25` · 4b 커밋 대기 | 1315(P 는 probe 만) → 1317(4a +2) → 1321(4a′ +4) → 1322(4b +1) | `r4-sel-p`: `r4-layout-s6` 과 시간 열 빼고 같음 | 8/20(그대로) | 0.0740 (259/3,499) 그대로 | | | "전" = `r4-sel-p`. github·apple `style_ms` 184.4·16.3(×1.1 기준) |
 | 4a′ 대화상자·팝오버 열기(**끼워 넣기 1/2**) | ✅(커밋 대기, 4a 와 함께) | | | | | | | | 4a 의 UA 숨김만으로는 닫힌 대화상자·팝오버를 열 길이 없음 — `show`/`showModal`/`close`, `showPopover`/`hidePopover`/`togglePopover`, `popovertarget`(사용자 "4a′ 넣고 커밋" 2026-11-29). 표 밖 API 아님(기존 요소의 빠진 멤버) |
 | 5 CSS 값 | 설계 | | | | | | | | |
 

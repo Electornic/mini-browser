@@ -110,6 +110,8 @@ pub fn load_remote_document_guarded(
         };
         let status = fetch_result.response.status_code;
         if !matches!(status, 301 | 302 | 303 | 307 | 308) {
+            let mut fetch_result = fetch_result;
+            fetch_result.final_url = keep_fragment(fetch_result.final_url, &url);
             return LoadOutcome::Loaded(Box::new(document_from_response(fetch_result)));
         }
         let Some(location) = fetch_result.response.header("location") else {
@@ -118,7 +120,7 @@ pub fn load_remote_document_guarded(
             ))));
         };
         let next_url = match url.resolve(location) {
-            Ok(next) => next,
+            Ok(next) => keep_fragment(next, &url),
             Err(error) => {
                 return LoadOutcome::Loaded(Box::new(Err(describe_network_error(&error))));
             }
@@ -140,6 +142,20 @@ pub fn load_remote_document_guarded(
     LoadOutcome::Loaded(Box::new(Err(describe_network_error(
         &net::NetworkError::RedirectLimitExceeded,
     ))))
+}
+
+/// The fragment never goes over the wire, so a response (or a redirect
+/// target) without one keeps the request's (HTML "navigate" / Fetch
+/// redirect fragment inheritance). `:target` and the `url:` line read it
+/// (compat round 4 step 4b).
+fn keep_fragment(url: net::Url, request: &net::Url) -> net::Url {
+    if url.path.contains('#') {
+        return url;
+    }
+    let Some((_, fragment)) = request.path.split_once('#') else {
+        return url;
+    };
+    net::Url::parse(&format!("{url}#{fragment}")).unwrap_or(url)
 }
 
 fn document_from_response(fetch_result: net::FetchResult) -> Result<LoadedDocument, String> {

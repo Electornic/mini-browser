@@ -166,6 +166,7 @@ fn route(
         ("GET", "/detached") => ("200 OK", String::new(), DETACHED_PAGE.into()),
         ("GET", "/selectors") => ("200 OK", String::new(), SELECTORS_PAGE.into()),
         ("GET", "/opening") => ("200 OK", String::new(), OPENING_PAGE.into()),
+        ("GET", "/target") => ("200 OK", String::new(), TARGET_PAGE.into()),
         ("GET", "/app/fetcher") => ("200 OK", String::new(), FETCHER_PAGE.into()),
         // A real site over a real network: the document (plus its
         // subresources) takes longer than settle's frame budget lasts.
@@ -228,6 +229,22 @@ const DETACHED_PAGE: &str = r#"<html><head><title>Detached</title></head><body>
   });
 </script>
 </body></html>"#;
+
+/// 4b: `:target` panels — shown only while their id is the fragment; an
+/// `<a name>` is the fallback.
+const TARGET_PAGE: &str = r##"<html><head><title>Target</title><style>
+.panel { display: none }
+.panel:target { display: block }
+.named { visibility: hidden }
+.named:target { visibility: visible }
+</style></head><body>
+<a href="#a">Show A</a> <a href="#d">Show D</a>
+<button onclick="history.pushState(null, '', '#c')">Push C</button>
+<div class="panel" id="a"><a href="/welcome">Panel A link</a></div>
+<div class="panel" id="b"><a href="/welcome">Panel B link</a></div>
+<div class="panel" id="c"><a href="/welcome">Panel C link</a></div>
+<p><a name="d" class="named" href="/welcome">Named D link</a></p>
+</body></html>"##;
 
 /// 4a′: what opens them again — `showModal()` / `close()` and a
 /// declarative `popovertarget` menu.
@@ -976,6 +993,43 @@ fn popovertarget_button_toggles_the_popover_for_an_agent_click() {
     find(&again, Role::Link, "Account");
     let hidden = b.click(find(&again, Role::Button, "Hide menu")).unwrap();
     assert!(!names(&hidden).contains(&"Account".to_string()));
+}
+
+#[test]
+fn target_follows_fragment_navigation_but_not_push_state() {
+    // 4b: `:target` is the URL fragment's element — on load, after a
+    // same-document link and a back traversal; `pushState` changes the
+    // URL but not `:target` (HTML); `<a name>` when no id matches.
+    let server = Server::start();
+    let mut b = browser(ApproveMode::Deny);
+    let shown = |o: &Observation| {
+        [
+            "Panel A link",
+            "Panel B link",
+            "Panel C link",
+            "Named D link",
+        ]
+        .into_iter()
+        .filter(|n| names(o).contains(&n.to_string()))
+        .collect::<Vec<_>>()
+    };
+    let page = b.navigate(&server.url("/target#b")).unwrap();
+    assert_eq!(shown(&page), ["Panel B link"]);
+    let a = b.click(find(&page, Role::Link, "Show A")).unwrap();
+    assert_eq!(shown(&a), ["Panel A link"]);
+    let pushed = b.click(find(&a, Role::Button, "Push C")).unwrap();
+    assert!(path_of(&pushed).ends_with("#c"), "{}", path_of(&pushed));
+    assert_eq!(shown(&pushed), ["Panel A link"], "pushState leaves :target");
+    let back_to_a = b.back().unwrap();
+    assert_eq!(shown(&back_to_a), ["Panel A link"]);
+    let back_to_b = b.back().unwrap();
+    assert_eq!(
+        shown(&back_to_b),
+        ["Panel B link"],
+        "traversal moves :target"
+    );
+    let d = b.click(find(&back_to_b, Role::Link, "Show D")).unwrap();
+    assert_eq!(shown(&d), ["Named D link"]);
 }
 
 #[test]

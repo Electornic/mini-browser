@@ -105,6 +105,9 @@ pub enum NonTSPseudoClass {
     /// `popovertarget` — compat round 4 step 4a/4a′). The UA's
     /// closed-popover rule lives in `style::defaults::is_hidden_by_ua`.
     PopoverOpen,
+    /// `:target` — `Document::target`, the URL fragment's indicated
+    /// element (4b).
+    Target,
 }
 
 impl ToCss for NonTSPseudoClass {
@@ -124,6 +127,7 @@ impl ToCss for NonTSPseudoClass {
             NonTSPseudoClass::Disabled => ":disabled",
             NonTSPseudoClass::Enabled => ":enabled",
             NonTSPseudoClass::PopoverOpen => ":popover-open",
+            NonTSPseudoClass::Target => ":target",
         })
     }
 }
@@ -390,6 +394,7 @@ impl<'i> selectors::parser::Parser<'i> for SelectorParserImpl {
             "disabled" => Ok(NonTSPseudoClass::Disabled),
             "enabled" => Ok(NonTSPseudoClass::Enabled),
             "popover-open" => Ok(NonTSPseudoClass::PopoverOpen),
+            "target" => Ok(NonTSPseudoClass::Target),
             _ => Err(CssParseError::custom(
                 selectors::parser::SelectorParseErrorKind::UnsupportedPseudoClassOrElement,
             )),

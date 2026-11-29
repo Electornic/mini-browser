@@ -526,11 +526,32 @@ impl BrowserState {
         // Document lifecycle: scripts have run against the parsed tree, so
         // advance readyState and fire the boot events SPA bootstraps wait
         // on. `DOMContentLoaded` fires on document, `load` on window.
+        // `:target` (4b): the parser's "scroll to the fragment" once the
+        // tree (scripts included) is there, and again at load if a later
+        // script made the element.
+        self.indicate_fragment();
         self.js.set_ready_state("interactive");
         self.js
             .dispatch_global_event("document", "DOMContentLoaded");
         self.js.set_ready_state("complete");
         self.js.dispatch_global_event("window", "load");
+        if self.parsed_document.borrow().target().is_none() {
+            self.indicate_fragment();
+        }
+    }
+
+    /// Point `:target` at the current URL's indicated element (compat round
+    /// 4 step 4b) — on load, same-document fragment navigation and history
+    /// traversal that changes the fragment. `pushState` / `replaceState`
+    /// never come here (HTML: they don't scroll to the fragment).
+    pub(super) fn indicate_fragment(&mut self) {
+        let fragment = self
+            .current_url
+            .as_ref()
+            .and_then(|url| url.path.split_once('#').map(|(_, f)| f.to_string()));
+        let mut document = self.parsed_document.borrow_mut();
+        let target = fragment.and_then(|f| indicated_element(&document, &f));
+        document.set_target(target);
     }
 
     pub fn display_list(
@@ -1832,6 +1853,52 @@ fn find_popover_invoker(document: &dom::Document, start: NodeId) -> Option<(Node
         cur = node.parent;
     }
     None
+}
+
+/// HTML "find a potential indicated element": the first element whose
+/// `id` is the fragment (as written, then percent-decoded), else the first
+/// `<a name>` of the decoded fragment. Empty → none (`#top` too — it only
+/// scrolls).
+fn indicated_element(document: &dom::Document, fragment: &str) -> Option<NodeId> {
+    if fragment.is_empty() {
+        return None;
+    }
+    let decoded = percent_decode(fragment);
+    if let Some(found) = find_by_id_attr(document, fragment) {
+        return Some(found);
+    }
+    if decoded.is_empty() {
+        return None;
+    }
+    if let Some(found) = find_by_id_attr(document, &decoded) {
+        return Some(found);
+    }
+    document.roots().iter().find_map(|&root| {
+        first_descendant_or_self(document, root, &|e| {
+            e.tag_name == "a" && e.attributes.get("name").is_some_and(|v| *v == decoded)
+        })
+    })
+}
+
+/// `%XX` → byte, as UTF-8 (lossy); anything else kept.
+fn percent_decode(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let hex = |b: u8| (b as char).to_digit(16);
+        if bytes[i] == b'%'
+            && let (Some(&h), Some(&l)) = (bytes.get(i + 1), bytes.get(i + 2))
+            && let (Some(h), Some(l)) = (hex(h), hex(l))
+        {
+            out.push((h * 16 + l) as u8);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 fn find_by_id_attr(document: &dom::Document, value: &str) -> Option<NodeId> {

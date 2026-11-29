@@ -913,9 +913,9 @@ mod tests {
         );
         // A supported pseudo is never blamed, nor a supported function
         // whose argument is what fails.
-        assert_eq!(blockers(".a:hover:not(:target) {}"), [":target"]);
+        assert_eq!(blockers(".a:hover:not(:frob) {}"), [":frob"]);
         // ... also when the inner blocker was already seen.
-        assert_eq!(blockers(".a:target, .b:not(:target) {}"), [":target"]);
+        assert_eq!(blockers(".a:frob, .b:not(:frob) {}"), [":frob"]);
         // An unsupported function is blamed before what's inside it.
         assert_eq!(
             blockers(":has(> img) p, .c:has(.d:frob) {}"),

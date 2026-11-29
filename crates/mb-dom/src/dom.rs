@@ -126,6 +126,11 @@ pub struct Document {
     /// attribute: HTML keeps it as element state. Written only through
     /// [`Self::set_popover_open`] (which bumps the revision).
     popover_open: std::collections::BTreeSet<NodeId>,
+    /// The target element (HTML "indicated part" of the URL's fragment —
+    /// `:target`, compat round 4 step 4b). Set by the browser on load, on
+    /// a same-document fragment navigation and on traversal — never by
+    /// `pushState`. Written only through [`Self::set_target`].
+    target: Option<NodeId>,
 }
 
 impl Document {
@@ -188,6 +193,22 @@ impl Document {
     /// after the write so the cache invariant survives.
     pub fn touch(&mut self) {
         self.revision = self.revision.wrapping_add(1);
+    }
+
+    /// The element `:target` matches.
+    pub fn target(&self) -> Option<NodeId> {
+        self.target
+    }
+
+    /// Point `:target` at `id` (or nothing); bumps the revision when it
+    /// changes (a state pseudo-class). Returns whether it changed.
+    pub fn set_target(&mut self, id: Option<NodeId>) -> bool {
+        if self.target == id {
+            return false;
+        }
+        self.target = id;
+        self.touch();
+        true
     }
 
     /// Whether `id` is a popover in the showing state (`:popover-open`).

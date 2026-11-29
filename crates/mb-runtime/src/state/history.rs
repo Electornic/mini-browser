@@ -59,7 +59,7 @@ impl BrowserState {
     // history; only past them do they swap documents.
     pub fn go_back(&mut self) {
         if self.js.traverse_history(-1) {
-            self.sync_url_from_js();
+            self.after_same_document_traversal();
             return;
         }
         if let Some(previous) = self.back_stack.pop() {
@@ -70,12 +70,28 @@ impl BrowserState {
 
     pub fn go_forward(&mut self) {
         if self.js.traverse_history(1) {
-            self.sync_url_from_js();
+            self.after_same_document_traversal();
             return;
         }
         if let Some(next) = self.forward_stack.pop() {
             self.back_stack.push(self.snapshot());
             self.restore_entry(next);
+        }
+    }
+
+    /// Same-document back/forward: mirror the URL, and when only the
+    /// fragment changed (the JS side fired `hashchange`) move `:target`
+    /// too — entries `pushState` made with the same fragment leave it
+    /// (compat round 4 step 4b).
+    fn after_same_document_traversal(&mut self) {
+        let fragment = |url: &Option<crate::net::Url>| {
+            url.as_ref()
+                .map(|u| u.path.split_once('#').map(|(_, f)| f.to_string()))
+        };
+        let before = fragment(&self.current_url);
+        self.sync_url_from_js();
+        if fragment(&self.current_url) != before {
+            self.indicate_fragment();
         }
     }
 

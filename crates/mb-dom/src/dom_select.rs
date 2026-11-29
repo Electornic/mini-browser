@@ -246,6 +246,7 @@ impl<'a> selectors::Element for MatchingElement<'a> {
             NonTSPseudoClass::Visited => false,
             // The showing state `showPopover()` / `popovertarget` set
             // (4a′); the UA hides the rest (`is_hidden_by_ua`).
+            NonTSPseudoClass::Target => self.doc.target() == Some(self.id),
             NonTSPseudoClass::PopoverOpen => {
                 elem.attributes.contains_key("popover") && self.doc.is_popover_open(self.id)
             }

@@ -188,6 +188,9 @@ impl BrowserState {
         self.address_bar_selected = false;
         self.address_bar_focused = false;
         self.current_url = Some(target);
+        // `:target` moves before `hashchange` fires (HTML: scroll to the
+        // fragment, then queue the event) — compat round 4 step 4b.
+        self.indicate_fragment();
         self.js.navigate_to_fragment(&href);
     }
 
