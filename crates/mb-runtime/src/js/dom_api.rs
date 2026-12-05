@@ -352,6 +352,7 @@ const DOM_API_BOOT: &str = r#"
     var currentScriptId = globalThis.__mb_doc_current_script;
     var markUninitialized = globalThis.__mb_mark_uninitialized;
     var nodeParent = globalThis.__mb_node_parent;
+    var docRoots = globalThis.__mb_doc_roots;
     var nodeNext = globalThis.__mb_node_next_sibling;
     var nodeFirst = globalThis.__mb_node_first_child;
     var boxMetrics = globalThis.__mb_elem_box_metrics;
@@ -898,6 +899,7 @@ const DOM_API_BOOT: &str = r#"
     function detachedDocument(html, head, body) {
         var d = create(globalThis.Document.prototype);
         apply(weakSetAdd, detachedDocs, [d]);
+        if (html) apply(mapSet, detachedRoots, [html._nodeId, d]);
         var ro = function (name, value) {
             defineProperty(d, name, { value: value, configurable: true, enumerable: true });
         };
@@ -946,6 +948,9 @@ const DOM_API_BOOT: &str = r#"
     // lower-cased, no `<parsererror>`).
     var detachedDocs = new WeakSet();
     var weakSetAdd = WeakSet.prototype.add, weakSetHas = WeakSet.prototype.has;
+    // A detached document's root node id → that document (`getRootNode`).
+    var detachedRoots = new Map();
+    var mapSet = Map.prototype.set, mapGet = Map.prototype.get;
     var PARSE_TYPES = ['text/html', 'text/xml', 'application/xml', 'application/xhtml+xml', 'image/svg+xml'];
     implementation.createDocument = function (namespace, qualifiedName, doctype) {
         var root = null;
@@ -995,6 +1000,27 @@ const DOM_API_BOOT: &str = r#"
     defineProperty(globalThis.Node.prototype, 'hasChildNodes',
                    { value: hasChildNodes, writable: true, configurable: true });
     defineProperty(doc, 'hasChildNodes', { value: hasChildNodes, writable: true, configurable: true });
+    // `getRootNode` (velog layer 2 — off-table 5/6): React 19 finds its
+    // resource root with it and falls back to `ownerDocument`, which is
+    // null for `document` (#446). The root of the node's tree: the page
+    // document for connected nodes, a parsed/created document for its
+    // nodes, otherwise the topmost ancestor. No shadow roots exist, so
+    // `{ composed }` changes nothing. Approximation: a node inside a
+    // fragment answers its topmost ancestor, not the fragment (fragment
+    // children are held on the JS side).
+    function getRootNode(options) {
+        if (this === doc || apply(weakSetHas, detachedDocs, [this]) || this._isFragment) return this;
+        var id = this._nodeId;
+        if (id == null) return this;
+        for (var up = nodeParent(id); up != null; up = nodeParent(id)) id = up;
+        if (apply(indexOf, docRoots(), [id]) !== -1) return doc;
+        var owner = apply(mapGet, detachedRoots, [id]);
+        if (owner !== undefined) return owner;
+        return id === this._nodeId ? this : makeNode(id);
+    }
+    defineProperty(globalThis.Node.prototype, 'getRootNode',
+                   { value: getRootNode, writable: true, configurable: true });
+    defineProperty(doc, 'getRootNode', { value: getRootNode, writable: true, configurable: true });
     // The page document's lookups called on a parsed document (DOMPurify:
     // `getElementsByTagName.call(parsed, 'body')`) look in that document.
     var lookups = ['getElementsByTagName', 'getElementsByClassName', 'getElementById',

@@ -1,6 +1,6 @@
 # 호환성 5차 설계 — 에이전트 행동 + 스크립트 불러오기 + 생성 콘텐츠
 
-> 상태: **2단계 진행 중 — 2a + hani 2–4겹 + daum 2겹 커밋 `b95989d` · 끼워 넣은 측정 1/2(②′ 라벨 대체 규칙 5b) 커밋 `47265a7` — 5b intercepted 73(`r5-base` 73) · 2b 커밋 `666e808` · **2c 끝(커밋 대기) — velog 다음 겹 `getRootNode`(표 밖) 에서 멈춤, 결정 대기**([2단계 메모](#2단계-메모)). **1단계 완료 (2026-12-05)**([1단계 끝](#1단계-끝-2026-12-05)) — eval 재실행·IME 주소창/비밀번호 확인은 사용자 쪽 대기. 다음 = 2단계. **0단계 완료 (2026-11-29) — ②′·②s 목표 창 확정(사용자 "네, 둘 다")**([0단계 메모](#0단계--측정-정비)). **설계 확정 (2026-11-29)** — 결정 D1–D10 은 사용자가 2026-11-29 에 권고안대로 정했다("권고대로" — 재검토가 올린 결정 항목 넷 포함). 5차 진행 중에 올 결정 지점은 ②′·②s 목표 창(`r5-base` 직후)과 `:defined`(`r5-load-3d` 측정 뒤)·4a 의 `style_layout_ms` ×1.15 초과 시(넘으면 사용자 확인)다. 출발점은 `main` `8efaca8`(테스트 1365, 호환성 4차 완료 — [compat-round4.md](compat-round4.md#4차-완료-2026-11-29)). 같은 날 두 갈래 리뷰(코드 대조·웹 표준/측정)와 문서 전체 재검토(일관성·구현 가능성)를 반영했다 — 리뷰가 바로잡은 것은 [리뷰가 바로잡은 것](#리뷰가-바로잡은-것)에 모았고, 본문은 이미 고쳤다.
+> 상태: **2단계 끝 (2026-12-05 — 마감 커밋 대기)** — 2a + hani 2–4겹 + daum 2겹 `b95989d` · 끼워 넣은 측정 1/2(②′ 5b) `47265a7` · 2b `666e808` · 2c `9c5c0c4` · velog 2겹 `getRootNode`(표 밖 5/6, 커밋 대기). 표 밖 5/6 · 끼워 넣은 측정 1/2 · 새로 닿지 않음 0. **사용자 질문 하나 열림**(korea-kr 기대 컨트롤 — [2단계 끝](#2단계-끝-2026-12-05)). 다음 = 3단계. **1단계 완료 (2026-12-05)**([1단계 끝](#1단계-끝-2026-12-05)) — eval 재실행·IME 주소창/비밀번호 확인은 사용자 쪽 대기. 다음 = 2단계. **0단계 완료 (2026-11-29) — ②′·②s 목표 창 확정(사용자 "네, 둘 다")**([0단계 메모](#0단계--측정-정비)). **설계 확정 (2026-11-29)** — 결정 D1–D10 은 사용자가 2026-11-29 에 권고안대로 정했다("권고대로" — 재검토가 올린 결정 항목 넷 포함). 5차 진행 중에 올 결정 지점은 ②′·②s 목표 창(`r5-base` 직후)과 `:defined`(`r5-load-3d` 측정 뒤)·4a 의 `style_layout_ms` ×1.15 초과 시(넘으면 사용자 확인)다. 출발점은 `main` `8efaca8`(테스트 1365, 호환성 4차 완료 — [compat-round4.md](compat-round4.md#4차-완료-2026-11-29)). 같은 날 두 갈래 리뷰(코드 대조·웹 표준/측정)와 문서 전체 재검토(일관성·구현 가능성)를 반영했다 — 리뷰가 바로잡은 것은 [리뷰가 바로잡은 것](#리뷰가-바로잡은-것)에 모았고, 본문은 이미 고쳤다.
 >
 > 이 문서의 수치는 전부 4차 동결 코퍼스를 오프라인으로 재생한 `r4-final`(`b6bfba6` 엔진) 출력과, 그 캐시의 문서 본문을 세어 얻었다. 사이트는 다시 방문하지 않았다. 코드 위치는 `8efaca8` 기준이다.
 
@@ -805,6 +805,11 @@ M (3일, 겹 규칙으로 묶음).
   - **velog**(1겹째 — 앞선 실행은 velog 를 건드리지 않음): 클래식 40/41 → **41/41**, 첫 에러 `ReadableStream is not defined` → **`Minified React error #446`**(+ #423 — 수화 실패 뒤 클라이언트 렌더 폴백, 그것도 #446). 요소 diff 0(10 요소), 기대 컨트롤 1/2 그대로(`button:로그인` 누락). **원인(정적 확인)**: React 19 의 `function cy(e){return"function"==typeof e.getRootNode?e.getRootNode():e.ownerDocument}` — 수화 뿌리가 `document` 라 우리 엔진(`getRootNode` 없음)은 `document.ownerDocument` = `null` → `throw Error(i(446))`(`chunks/b6729ad1-….js:1:120310` 부근, 호이스트 자원 `getResource`). 자동 분류는 page-bug(D9 목록 밖)지만 **D9 ④ 규칙대로 수동 missing-api `getRootNode`**. `Node.prototype.getRootNode` 는 **표 밖**(넣으면 5/6) — 멈춤, 결정 대기.
   - **d2**(곁효과 — 겨냥 안 함): 요소 87 → **89**(빠진 것 0 · 더한 것 `#__next_error__/…` 의 `button:Reload`·`button:Back` — Next 의 전역 오류 화면), 문서 높이 4,711 → 5,511, 콘솔 0 → 2(`Minified React error #418`(HTML 수화 불일치) · `TypeError: not a function` — 스택 없음, 위치 미확인). `ReadableStream` 이 생겨 Next 앱 라우터가 처음으로 수화까지 갔고, 불일치 뒤 오류 화면을 덧붙였다. d2 의 React 는 `getRootNode` 를 `typeof` 로 지키고 9/11 이 아니면 다른 길로 가므로 velog 와 같은 원인은 아니다. d2 는 ① 대상 아님(기대 컨트롤 1/1 그대로). 동적 0/0 → 0/2(수화가 청크를 더 넣음 — 3단계 몫).
 
+**velog 2겹 — `Node.getRootNode`(2026-12-05 — 끝, 커밋 대기, `r5-js-8`)**. 부모 세션 결정(2c 확인 뒤): "add `Node.getRootNode`" — **표 밖 5/6**, velog 2겹. 다음 겹이 또 표 밖이면 멈춤(6/6 은 마지막 자리 — 묻지 않고 쓰지 않음). 테스트 1502 → **1503**(+1 `get_root_node_returns_tree_root_and_document_for_connected_nodes`, 구현 전 실패 확인).
+- **한 것**: `dom_api.rs` `Node.prototype.getRootNode`(+ `document`): 엔진 부모 고리로 맨 위까지 올라가 그 id 가 문서 뿌리(`__mb_doc_roots` — 부트스트랩 때 붙잡음, `traversal.rs` 가 나중에 지움)면 페이지 `document`, 떨어진 문서(`createHTMLDocument`·`DOMParser`·`createDocument`)의 뿌리면 그 문서(뿌리 id → 문서 `Map`), 아니면 맨 위 노드. 문서·떨어진 문서·조각은 자기 자신. `{ composed }` 는 받기만 함(그림자 뿌리 없음). **근사**: 조각 안의 노드는 조각이 아니라 자기 맨 위 조상을 답함(조각 자식은 JS 쪽 배열 — 엔진 부모 없음).
+- **측정 `r5-js-8`**(전 = `r5-js-7`): 바뀐 사이트 **velog 뿐**(d2 그대로) · 요소 diff **0** · 새로 닿지 않음 0 · 견고성 0/0/0 · `[mb-budget]` 0. velog 콘솔 3 → **1**(#446·#423 사라짐), 첫 에러 → **`TypeError: not a function (near "l.removeAttributeNode")`**(`chunks/b6729ad1-….js:1:82232`, 타이머 콜백 — `Uncaught`). 기대 컨트롤 **1/2 그대로**(`button:로그인` 누락). ① 8/20 · ②′ 5b 0.0381 (126) = 0/52/1/73 · ②s 1/1 · ③ 255/268 (95.1%) · 0/19 · 0/52 · ④ 자동 0 · 1(apple `ResizeObserver`) → 수동 포함 **1 · 2**(velog `removeAttributeNode`).
+  - **다음 겹(정적 확인)**: React 19 커밋의 호스트 싱글턴(`case 27` — `<html>`/`<head>`/`<body>`) 획득: `4&r&&null===e.alternate` 일 때 자식 중 HEAD/BODY/SCRIPT/STYLE/stylesheet 아닌 것을 지우고 `for(c=l.attributes;c.length;)l.removeAttributeNode(c[0])` 로 속성을 다 뗀다. `attributes` 는 있고(`dom_api.rs`) **`removeAttributeNode` 가 없다 — 표 밖, 넣으면 6/6** → 지시대로 멈춤. 이 길은 **수화가 아니라 클라이언트 렌더**에서만 탄다(`alternate` 없는 새 싱글턴). velog 진입(`0948b9f0….js`)은 `__next_error__` 도 `__next_root_layout_missing_tags` 도 아니면 `hydrateRoot(document, …)` 이므로, **수화가 어딘가에서 포기되고 클라이언트 렌더로 넘어간 것**이다(d2·hani 의 #418 과 같은 갈래로 보임 — `onRecoverableError` 가 콘솔에 남기지 않아 원인 미확인). 즉 `removeAttributeNode` 를 넣어도 velog 는 "수화 포기 → 클라이언트 렌더" 상태다(hani 와 같은 모양 — 그려지긴 할 것, 미확인).
+
 ### 2단계 양파 기록
 
 겹 세기는 4차 규칙 그대로(그 사이트의 `js_first_error`·`js_api_any5` 에 있던 API 가 들어간 실행만 겹). 사이트당 3겹.
@@ -828,6 +833,51 @@ M (3일, 겹 규칙으로 묶음).
 | `r5-js-6` | korea-kr | `Nethru_SetCookie.arguments.length` → `window.speechSynthesis.cancel`(표 밖) | 2b `함수.arguments` 근사(예 — 표 안 D10) | 31/38 → 33/38 | 2 | | 다음 겹 표 밖 — 멈춤(`speechSynthesis` 안 넣음 — 결정). `textbox:검색` 은 `#sch_layer` 안 — `web.ui.js` 의 클릭 `fadeIn` 으로만 열림(정적 확인) → Chrome 첫 화면에도 없음, 기대 컨트롤 정의 문제 가능(tsv 안 고침 — 사용자 결정 대기) |
 | `r5-js-7` | velog | `ReadableStream is not defined` → `Minified React error #446`(`getRootNode` 없음 → `document.ownerDocument` null) | 2c 최소 `ReadableStream`·`Response.body`(예 — 표 안 D10) | 40/41 → 41/41 | 1 | 자동 page-bug → 수동 missing-api `getRootNode`(React 19 `cy()` — 정적 확인) | 다음(2겹) 표 밖 — 멈춤(`getRootNode` 넣으면 5/6, 결정 대기) |
 | `r5-js-7` | d2 | 없음 → `Minified React error #418`(수화 불일치) · `TypeError: not a function` | — (곁효과 — 2c 가 수화를 열어 줌) | 11/11 → 11/11 · 동적 0/0 → 0/2 | 0 | | ① 대상 아님 — Next 오류 화면 버튼 +2(빠진 것 0), 기록만 |
+| `r5-js-8` | velog | `Minified React error #446` → `TypeError: not a function (near "l.removeAttributeNode")`(클라이언트 렌더의 싱글턴 획득) | `getRootNode`(예 — 표 밖 5/6, 부모 세션 결정) | 41/41 → 41/41 | 2 | 자동 page-bug → 수동 missing-api `removeAttributeNode`(정적 확인) | 다음(3겹) 표 밖 — 넣으면 6/6(마지막 자리) — 멈춤 |
+
+### 2단계 끝 (2026-12-05)
+
+커밋: 2a + hani 2–4겹 + daum 2겹 `b95989d` → 끼워 넣은 측정 1/2(②′ 5b) `47265a7` → 2b `666e808` → 2c `9c5c0c4` → velog 2겹 + 2단계 마감(이 커밋 — 대기). 테스트 1467(1단계 끝) → **1503**. 시작 라벨 `r5-js-0`(2단계 시작 엔진), 끝 라벨 **`r5-js-8`**.
+
+| 지표 | 시작 `r5-js-0` | 끝 `r5-js-8` | 판정 |
+|---|---|---|---|
+| ① 못 맞춘 곳 | 8/20 | **8/20** | ⚠ 그대로 — 다섯 곳 중 기대 컨트롤이 다 돌아온 곳 없음(사이트별 아래). hani 누락 1(`link:경제`)은 `r5-act-1e` 와 같음 |
+| ②′ 5b | 0.0381 (126) · 0/52/1/73(`r5-js-0` 은 5b 열 전 라벨 — 같은 엔진의 `r5-js-5b` 와 `r5-base` 정확 유도 값) | **0.0381 (126/3,307) · 0/52/1/73** | ✅ intercepted 73 ≤ 73 · offscreen_x 1 그대로(옛 열 80 — +7 은 hani 의 라벨로 닿는 라디오, 5b 가 닿음으로 셈) |
+| ②s | 1/1 | **1/1 (100%)** | ✅ |
+| ③ 클래식(`nomodule` 뺌) · 모듈 · 동적 | 240/268 (89.6%) · 0/19 · 0/36 | **255/268 (95.1%)** · 0/19 · 0/52 | ✅ 클래식 +15. 동적 분모 +16 은 앞 스크립트가 더 가서 동적 스크립트를 더 넣은 것(3단계 몫) |
+| ④ 새 목록 첫 · 어느 줄 | 자동 3 · 13 | **자동 0 · 1**(apple `ResizeObserver`) · 수동 포함 1 · 2(+ velog `removeAttributeNode`) | ✅ 줄어듦(목표 ≤1 · ≤3 의 판정은 `r5-final`) |
+| ⑤ | 7/12 | **7/12** | 2단계 몫 아님(1단계) |
+| 새로 닿지 않음 | — | **0**(`r5-js-0` → `r5-js-8` 전 사이트. 요소 diff(역할·이름): hani −3 +46 · korea-kr 이름 8 · yna +1 · apple +1 · d2 +2) | ✅ |
+| 견고성 | 0/0/0 · `[mb-budget]` 0 | **0/0/0 · `[mb-budget]` 0**(모든 `r5-js-*`) | ✅ |
+
+**표 밖 API — 5/6**(단계 전체 상한 6):
+
+| # | API | 사이트·겹 | 라벨 |
+|---|---|---|---|
+| 1 | `DOMParser` + `implementation.createDocument`(+ 떨어진 문서 조회 넘김) | hani 2겹 | `r5-js-2` |
+| 2 | `Node.hasChildNodes` | hani 3겹 | `r5-js-3` |
+| 3 | `Image` 생성자(+ `HTMLImageElement` 프로토타입) | hani 4겹(사용자 일회성 예외) | `r5-js-5` |
+| 4 | `Node.isEqualNode` | hani 4겹(같음) | `r5-js-5` |
+| 5 | `Node.getRootNode` | velog 2겹(부모 세션 결정) | `r5-js-8` |
+| — | 남은 1 자리 — **쓰지 않음**(후보 velog `removeAttributeNode` — 묻지 않고 쓰지 않음) | | |
+
+표 안(진단표·D10)으로 넣은 것: 2a 전체, daum 의 그리지 않는 2D 문맥(사용자 결정 "넣기"), 2b `함수.arguments` 근사, 2c 최소 `ReadableStream`·`Response.body`. **넣지 않기로 한 것**: `CSSStyleSheet`(daum — 3단계로), `speechSynthesis`(korea-kr — 사용자 결정).
+
+**끼워 넣은 측정 — 1/2**: ②′ 라벨 대체 규칙 5b(`47265a7` — 클릭이 라벨로 누르는 체크박스·라디오는 닿음, 클릭의 함수를 그대로 씀). 남은 1.
+
+**사이트별 마지막 상태**(`r5-js-8`):
+
+| 사이트 | 겹 | 스크립트 | 기대 컨트롤 | 남은 첫 막힘 | 다음 |
+|---|---|---|---|---|---|
+| daum | 2(2a `console.debug`·`getContext` → 그리지 않는 2D 문맥) | 클래식 16/18 · 동적 0/5 | **0/4**(`textbox:검색`·`button:검색`·`link:메일`·`link:뉴스` — DOM 에 없음, 스크립트가 만들었어야) | `CSSStyleSheet is not defined`(lottie-player — 장식 스크립트, 표 밖 — 넣지 않음) | **3단계 3b**(동적 스크립트가 본문을 그림) |
+| kakaocorp | 1(2a `platform`·`dataset`) | 10/10 · 동적 0/3 | **0/3**(`textbox:검색어`·`link:채용`·`link:뉴스`) | 에러 없음 | **3단계 3b** — 누락 3 모두 DOM 안, 조상 `visibility: hidden`(동적 스크립트가 풀었어야) |
+| hani | 4(2a `<a>` URL · `DOMParser`·`createDocument` · `hasChildNodes` · `Image`·`isEqualNode` — 4겹은 일회성 예외) | 14/14 · 동적 0/11 | **2/3**(`link:경제` 누락 — `r5-act-1e` 전부터) | `Uncaught` 없음 — 콘솔 11(React #418 ×9 · #425 · #423: 수화 실패 → 클라이언트 렌더로 그려짐) | 수화 불일치 원인 미진단(지시: 돌아왔으므로 안 함). ① 에 남는 이유는 `link:경제` 하나 |
+| korea-kr | 2(2a 뒤쪽 줄 · 2b `함수.arguments`) | 33/38 · 동적 0/4 | **1/2**(`textbox:검색` 누락) | `window.speechSynthesis.cancel`(`commonV4.js:374`, 표 밖 — 사용자 결정 "안 넣음") | **열린 질문**(아래) — 누락 컨트롤이 정의 문제일 수 있음 |
+| velog | 2(2c `ReadableStream`·`Response.body` · `getRootNode`) | 41/41 · 동적 0/0 | **1/2**(`button:로그인` 누락) | `TypeError: not a function (near "l.removeAttributeNode")` — 클라이언트 렌더의 싱글턴 획득(표 밖, 넣으면 6/6) | 사용자 결정 대기: 6/6 을 쓸지. 써도 "수화 포기 → 클라이언트 렌더" 상태(포기 원인 미확인) |
+
+**열린 질문 — korea-kr 기대 컨트롤(사용자 결정)**: `textbox:검색` 은 `#sch_layer`(검색 레이어) 안의 `#hsch_topSearchKeyword`다. 캐시한 `/jsV5/web.ui.js` 225–230행은 `.sch-open`·`.sch-open-dtl` **클릭 때만** 레이어를 `fadeIn` 한다(정적 확인 — 숨기는 CSS 규칙 자체는 캐시한 시트에서 못 찾음). 그렇다면 **Chrome 첫 화면에도 이 입력칸은 보이지 않는다** — 기대 컨트롤 정의(첫 화면에서 닿아야 할 것)가 틀렸을 가능성이 있다. tsv 는 고치지 않았다. 고를 것: (가) 기대 컨트롤을 레이어를 여는 단추로 바꿈, (나) 그대로 두고 3단계·`r5-final` 에서 Chrome 과 대조해 다시 봄. 바꾸면 korea-kr 은 ① 에서 빠질 수 있다(측정 정의 문제 — 엔진 변경 없음).
+
+**곁효과 — d2**(`r5-js-7`, 2c 가 원인): `ReadableStream` 이 생기자 Next 앱 라우터가 처음으로 수화까지 갔고, #418(HTML 수화 불일치) · `TypeError: not a function`(스택 없음 — 위치 미확인) 뒤 Next 전역 오류 화면(`#__next_error__` 의 `button:Reload`·`button:Back`)을 **덧붙였다** — 요소 87 → 89(빠진 것 0), 문서 높이 4,711 → 5,511, 동적 0/0 → 0/2. d2 는 ① 대상 아니고 기대 컨트롤 1/1 그대로라 기록만. hani(#418 ×9)·velog(수화 포기)와 함께 **"Next/React 수화 불일치"가 세 곳의 공통 갈래** — 3단계 또는 별도 조사 후보(우리 파서·직렬화와 서버 HTML 의 차이로 보임, 미확인).
 
 ---
 
@@ -975,7 +1025,7 @@ L (6일): 4a 2.5 · 4b 2.5(레이아웃 포함 블록·클립 탈출 규칙까�
 | 4차 끝(`r4-final`) | ✅ | `b6bfba6` · 문서 `8efaca8` | 1365 | 0/0/0 · `[mb-budget]` 0 | 8/20 | 0.0734 (257) · 0/183/1/73 | — | — | 244/272 · — | 1 · 1(옛 목록) | — | 출발점 |
 | 0 측정 정비 | ✅ 완료 · 목표 창 확정 | (이 커밋) | 1397 | 0/0/0 · `[mb-budget]` 0 | 8/20 | 0.0734 (257) · 0/183/1/73 | 0.0377 (132) · 0/58/125/1/73 | 분모 125 (0 — 1c 전) | 240/268 (89.6%) · 0/19 · 0/36 | 3 · 7(D10 제외; 포함 4 · 8) | 0/12 | `r5-p0` 옛 열 = `r4-final`(`near` 몫 3곳), `r5-base` — 0단계 "0단계 메모" |
 | 1 행동 계약 | ✅ 완료 (2026-12-05) — 1f·1a·1b·1c·1d·1e (IME 창 확인: 주소창·비밀번호 미보고, 첫 키는 OS 한계) | `ec35976`·`2dd2c82`·`87dcac7`·`9ce6634`·`d2a6a63`·`ff545a3` · 마감(이 커밋) | 1467 | 0/0/0 · `[mb-budget]` 0 | 8/20 | 0.0408 (133) · 0/59/1/73 | 0.0405 (132) · 0/58/1/1/73 | **1/1 (100%)** — d2 | 240/268 · 0/19 · 0/36 | 3 · 7 | 7/12 | `r5-act-1e`(1단계 끝): 1a mdn −245/+6, 1d 이름 6, 그 밖 0, 새로 닿지 않음 0 — "1단계 끝" |
-| 2 작은 JS | 진행 중 — 2a + hani 2–4겹 + daum 2겹 · 끼워 넣은 측정 1/2(②′ 5b) · 2b · **2c 끝(커밋 대기) — velog `getRootNode`(표 밖) 결정 대기** | `b95989d` · `47265a7` · `666e808`(+ 2c 커밋 대기) | 1502 | 0/0/0 · `[mb-budget]` 0 | 8/20 (hani 누락 1 — `r5-act-1e` 와 같음) | 0.0405 (134/3,307) | 0.0402 (133) · 0/52/1/1/80(옛 열) → **5b 0.0381 (126) · 0/52/1/1/73** — +7 은 hani 의 라벨로 닿는 라디오(`r5-base` 5b 73 — 정확한 유도) | 1/1 (100%) | **255/268 (95.1%)** · 0/19 · 0/52 | 자동 **0 · 1** · 수동 포함 1 · 2(velog `getRootNode`) | 7/12 | `r5-js-7`(+ 2c — velog 클래식 40 → 41/41, 첫 에러 #446 = `getRootNode`; d2 곁효과 Next 오류 화면 +2 요소, 빠진 것 0); `r5-js-6`(+ 2b — korea-kr 클래식 31 → 33/38, 요소 diff 0); `r5-js-5`(2a + hani 4겹 + daum 2겹, 표 밖 4/6): `r5-js-0` 대비 hani −3 +46(265 요소), korea-kr 이름 8, yna +1, apple +1, 새로 닿지 않음 0 — "2단계 메모" |
+| 2 작은 JS | ✅ 끝 (2026-12-05) — 2a + hani 2–4겹 + daum 2겹 · 끼워 넣은 측정 1/2(②′ 5b) · 2b · 2c · velog 2겹 `getRootNode` · 표 밖 5/6 · 열린 질문 1(korea-kr 기대 컨트롤) | `b95989d` · `47265a7` · `666e808` · `9c5c0c4`(+ 마감 커밋 대기) | 1503 | 0/0/0 · `[mb-budget]` 0 | 8/20 (hani 누락 1 — `r5-act-1e` 와 같음) | 0.0405 (134/3,307) | 0.0402 (133) · 0/52/1/1/80(옛 열) → **5b 0.0381 (126) · 0/52/1/1/73** — +7 은 hani 의 라벨로 닿는 라디오(`r5-base` 5b 73 — 정확한 유도) | 1/1 (100%) | **255/268 (95.1%)** · 0/19 · 0/52 | 자동 **0 · 1** · 수동 포함 1 · 2(velog `removeAttributeNode`) | 7/12 | `r5-js-8`(+ velog 2겹 `getRootNode` — 첫 에러 #446 → `removeAttributeNode`, 요소 diff 0); `r5-js-7`(+ 2c — velog 클래식 40 → 41/41, 첫 에러 #446 = `getRootNode`; d2 곁효과 Next 오류 화면 +2 요소, 빠진 것 0); `r5-js-6`(+ 2b — korea-kr 클래식 31 → 33/38, 요소 diff 0); `r5-js-5`(2a + hani 4겹 + daum 2겹, 표 밖 4/6): `r5-js-0` 대비 hani −3 +46(265 요소), korea-kr 이름 8, yna +1, apple +1, 새로 닿지 않음 0 — "2단계 메모" |
 | 3 불러오기 | 대기 | | | | | | | | | | | |
 | 4 레이아웃·그리기 | 대기 | | | | | | | | | | | |
 
@@ -986,7 +1036,7 @@ L (6일): 4a 2.5 · 4b 2.5(레이아웃 포함 블록·클립 탈출 규칙까�
 - `r5-p0` — probe 만 바뀐 옛 엔진(`r4-final` 과 옛 열이 같아야 함).
 - `r5-base` — 0단계 끝, 0단계 probe 커밋으로 `8efaca8` 엔진. ①②s⑤ 의 기준, ②′ 목표 창을 여는 라벨.
 - `r5-act-*` — 1단계 하위 부분(1a…1e).
-- `r5-js-*` — 2단계 겹. `r5-js-0` = 2단계 시작 엔진(`6a41371`, 변경 없음 — `r5-act-1e` 와 시간 열 말고 같음 확인), `r5-js-1-bug` = 2a 첫 실행(`measure` 의 `navigationStart` 버그 — 버림), `r5-js-1` = 2a, `r5-js-2` = + hani 2겹(`DOMParser`·`createDocument`), `r5-js-3` = + hani 3겹(`hasChildNodes`), `r5-js-4` = + daum 2겹(그리지 않는 2D 문맥), `r5-js-5` = + hani 4겹(`Image`·`isEqualNode` — 사용자 일회성 예외), `r5-js-5b` = 같은 엔진 + ②′ 5b 열(끼워 넣은 측정 1/2), `r5-js-6` = + 2b(`함수.arguments` 근사), `r5-js-7` = + 2c(최소 `ReadableStream`·`Response.body`). `r5-base` 의 5b 값은 0단계 엔진 빌드 실패로 다시 재지 않고 유도(정확 — ②′ ours 에 체크박스·라디오 0, 2단계 메모). `target/r5-stage0-src` 는 그대로 둠.
+- `r5-js-*` — 2단계 겹. `r5-js-0` = 2단계 시작 엔진(`6a41371`, 변경 없음 — `r5-act-1e` 와 시간 열 말고 같음 확인), `r5-js-1-bug` = 2a 첫 실행(`measure` 의 `navigationStart` 버그 — 버림), `r5-js-1` = 2a, `r5-js-2` = + hani 2겹(`DOMParser`·`createDocument`), `r5-js-3` = + hani 3겹(`hasChildNodes`), `r5-js-4` = + daum 2겹(그리지 않는 2D 문맥), `r5-js-5` = + hani 4겹(`Image`·`isEqualNode` — 사용자 일회성 예외), `r5-js-5b` = 같은 엔진 + ②′ 5b 열(끼워 넣은 측정 1/2), `r5-js-6` = + 2b(`함수.arguments` 근사), `r5-js-7` = + 2c(최소 `ReadableStream`·`Response.body`), `r5-js-8` = + velog 2겹(`getRootNode` — 표 밖 5/6, 2단계 끝 라벨). `r5-base` 의 5b 값은 0단계 엔진 빌드 실패로 다시 재지 않고 유도(정확 — ②′ ours 에 체크박스·라디오 0, 2단계 메모). `target/r5-stage0-src` 는 그대로 둠.
 - `r5-load-*` — 3단계 하위 부분, `r5-load-sup` = 보충 뒤 같은 엔진, `r5-base-sup` = 보충 뒤 옛 엔진(③④·②′ 구성 요소의 기준).
 - `r5-lay-*` — 4단계 하위 부분("전" = `r5-load-sup`).
 - `r5-final` — 판정.

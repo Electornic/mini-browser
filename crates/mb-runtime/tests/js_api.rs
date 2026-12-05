@@ -1836,3 +1836,33 @@ fn response_body_streams_whole_body_once() {
         "\"true,true,false,{\\\"k\\\":\\\"héllo\\\"},true,true,true,TypeError|héllo,true,TypeError\""
     );
 }
+
+#[test]
+fn get_root_node_returns_tree_root_and_document_for_connected_nodes() {
+    // velog (stage 2c layer 2 — off-table 5/6): React 19 finds its resource
+    // root with `typeof e.getRootNode == "function" ? e.getRootNode() :
+    // e.ownerDocument`; with no `getRootNode` and the root being `document`
+    // it got `null` and threw "Minified React error #446".
+    let mut b = page(
+        "<html><body><p id=p>hi</p><script>\
+           var p = document.getElementById('p');\
+           var reactRoot = typeof document.getRootNode == 'function'\
+                           ? document.getRootNode() : document.ownerDocument;\
+           var lone = document.createElement('div'), kid = document.createElement('span');\
+           lone.appendChild(kid);\
+           var parsed = new DOMParser().parseFromString('<b>x</b>', 'text/html');\
+           var frag = document.createDocumentFragment();\
+           var result = [typeof Node.prototype.getRootNode, reactRoot === document,\
+                         p.getRootNode() === document, p.firstChild.getRootNode() === document,\
+                         p.getRootNode({ composed: true }) === document,\
+                         kid.getRootNode() === lone, lone.getRootNode() === lone,\
+                         parsed.body.firstChild.getRootNode() === parsed,\
+                         parsed.getRootNode() === parsed, frag.getRootNode() === frag].join(',');\
+         </script></body></html>",
+    );
+    assert_eq!(
+        run(&mut b, "result"),
+        "\"function,true,true,true,true,true,true,true,true,true\""
+    );
+    assert!(console_errors(&b).is_empty());
+}
