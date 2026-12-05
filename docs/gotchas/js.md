@@ -2,8 +2,9 @@
 
 > rquickjs 런타임·DOM 다리·스크립트 불러오기·모듈. `AGENTS.md` 의 함정 절에서 **글자 그대로** 옮겼다(2026-12-06, 5.5차 2단계 — [compat-round5.5.md D4](../compat-round5.5.md#d4-agentsmd-줄이기)). 이 영역을 만지기 전에 읽는다. 새 함정은 여기에 소절로 쓰고 `AGENTS.md` 색인에 한 줄을 더한다.
 
-### `element.rs` 에 NUL 바이트
-- `crates/mb-page/src/js/element.rs` 주석에 `"\0STALE"` 이 리터럴 NUL 로 들어 있어(첫 8KB), 에디터·도구에 따라 바이너리로 취급된다 (Claude Code 의 Edit 이 거부, 일부 grep 은 조용히 건너뜀). 수정은 인코딩을 보존하는 스크립트로, 검색은 `grep -a`.
+### 소스에 NUL 바이트를 넣지 말 것 (옛 `element.rs` 함정)
+- 소스 파일에 리터럴 NUL(`\0` 바이트)이 하나라도 있으면 에디터·도구가 바이너리로 취급한다(Claude Code 의 Edit 이 거부, 일부 grep 은 조용히 건너뜀). JS 문자열의 NUL 은 이스케이프(`"\0"`)로 쓸 것.
+- 5.5차 3단계(2026-12-06)까지 `crates/mb-page/src/js/element.rs` 97 줄 주석에 `"\0STALE"` 이 리터럴 NUL 로 들어 있었다 — 아무 코드도 쓰지 않는 옛 규약을 설명하던 주석이라 지금 동작(낡은 슬롯은 빈 문자열)으로 고쳐 쓰며 없앴다. 이제 추적 파일에 NUL 은 0(`git ls-files -z | xargs -0 grep -lP '\x00'` 빈 출력).
 
 ### 스크립트가 보는 뷰포트·쿠키 (호환성 4차 2b)
 - 스크립트는 첫 프레임 **전에** 돈다. `matchMedia`·`screen` 은 `BrowserState::set_viewport(폭, 페이지 높이)` 로 받은 값을 본다(에이전트가 만들 때·창 크기 바꿀 때 부름, 기본 1280×800). 그 뒤는 `display_list` 가 프레임마다 `@media` 와 같은 값(폭, 창 − 크롬)을 넘긴다 — 새 임베더도 첫 문서를 불러오기 전에 `set_viewport` 를 부를 것.

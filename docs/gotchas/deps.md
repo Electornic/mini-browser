@@ -25,3 +25,8 @@
 ### tiny-skia
 - `Paint::default()` 의 `anti_alias = true` (docs 와 다름). 픽셀 핀 테스트가 partial coverage 로 깨지므로 `paint.anti_alias = false` 명시 필요.
 - `gradient_transform` 은 `local → canvas` 방향.
+
+### release 빌드의 proc-macro 를 strip 하지 말 것 (Xcode 27.2, 5.5차 3단계)
+- **증상**: 깨끗한 대상 디렉터리에서 `cargo build --release` 가 `error[E0463]: can't find crate for \`rquickjs_macro\``(rquickjs 0.14 `lib.rs:129`)로 멈춘다. 파일(`target/…/deps/librquickjs_macro-*.dylib`)은 있다. 이미 빌드된 `target/release` 는 옛 dylib 을 다시 쓰므로 안 드러난다 — 새 클론·`cargo update`·툴체인 바꿈처럼 proc-macro 를 다시 만들 때만.
+- **원인**: Cargo 의 release 기본값 `strip = "debuginfo"` 가 proc-macro dylib 에도 Xcode 의 `strip -S` 를 돌리는데, Xcode 27.2 의 결과물을 dyld 가 거절한다 — `dlopen` 하면 `mis-aligned LINKEDIT string pool`. rustc 는 이를 "크레이트를 못 찾음"(E0463)으로 보고한다. 2026-11-14 에 만든 같은 해시의 dylib(옛 Xcode)은 로드된다 — 그 파일로 바꿔 끼우면 빌드가 지나감(확인).
+- **해결**: 루트 `Cargo.toml` 의 `[profile.release.build-override] strip = false` — proc-macro·빌드 스크립트만 strip 하지 않는다(배포하는 실행 파일은 여전히 strip; 실행 파일은 이 문제 없음 — 새로 만든 `mb-mcp` 가 `initialize` 에 답함). 지우려면 깨끗한 디렉터리에서 `cargo build --release` 가 지나는지 먼저 확인.

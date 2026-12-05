@@ -2,7 +2,7 @@
 // lines (the shapes `console.txt` holds), against the frozen list file.
 // Round 5 step 0 P4: the `r5` rows and the property-read kind.
 
-#[allow(dead_code)]
+#[allow(dead_code)] // shared with examples/compat_probe.rs, which uses the rest
 #[path = "../examples/compat_support/classify.rs"]
 mod classify;
 

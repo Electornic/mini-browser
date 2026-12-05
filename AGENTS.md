@@ -208,7 +208,7 @@ Rust 1.94.1 핀 (`rust-toolchain.toml`).
 
 **JS 다리** — [docs/gotchas/js.md](docs/gotchas/js.md)
 
-- [`element.rs` 에 NUL 바이트](docs/gotchas/js.md#elementrs-에-nul-바이트)
+- [소스에 NUL 바이트를 넣지 말 것](docs/gotchas/js.md#소스에-nul-바이트를-넣지-말-것-옛-elementrs-함정)
 - [스크립트가 보는 뷰포트·쿠키](docs/gotchas/js.md#스크립트가-보는-뷰포트쿠키-호환성-4차-2b) — 스크립트는 첫 프레임 **전에** 돈다.
 - [커스텀 요소 반응](docs/gotchas/js.md#커스텀-요소-반응-호환성-4차-2c)
 - [떼어 낸 노드는 살아 있다](docs/gotchas/js.md#떼어-낸-노드는-살아-있다-호환성-4차-2a-keep) — `removeChild`·`remove()`·`replaceChild`·`replaceWith`·`textContent =` 는 노드를 **떼어 놓기만** 한다(부모 없음, 슬롯은 살아 있음 — 스크립트가 다시 넣을 수 있다.
@@ -235,6 +235,7 @@ Rust 1.94.1 핀 (`rust-toolchain.toml`).
 - [cssparser 0.38 / selectors 0.42](docs/gotchas/deps.md#cssparser-038--selectors-042)
 - [taffy 0.15](docs/gotchas/deps.md#taffy-015)
 - [tiny-skia](docs/gotchas/deps.md#tiny-skia)
+- [release 빌드의 proc-macro 를 strip 하지 말 것](docs/gotchas/deps.md#release-빌드의-proc-macro-를-strip-하지-말-것-xcode-272-55차-3단계) — 깨끗한 `cargo build --release` 가 E0463(`rquickjs_macro`)이면 `Cargo.toml` 의 `[profile.release.build-override] strip = false` 가 빠진 것.
 
 **셸·창·디자인** — [docs/gotchas/shell.md](docs/gotchas/shell.md)
 

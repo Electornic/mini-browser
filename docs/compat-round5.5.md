@@ -1,6 +1,6 @@
 # 5.5차 설계 — 코드 정비·엔진 점검 (크레이트 이름·경계, 큰 파일, 의존성, 성능)
 
-> 상태: **0단계 진행 중 (2026-12-06)** — 설계 확정(결정 D1–D11 은 사용자가 권고안대로 정했다 — "권고대로"), 문서 커밋 `bfdebc5`, 검증 스크립트 만듦, 기준선 `r55-base` 잡음(테스트 1570, `r5-final` 과 잡음 필터 뒤 차이 0 — [0단계](#0단계--기준선)). 0단계 `41952be`, 1단계(크레이트 이름) `b53fe40`, 2단계(`AGENTS.md` 줄이기) 끝. 다음 = 3단계(건강 점검 보고서). 같은 날 코드 대조 검토를 반영했다 — [리뷰가 바로잡은 것](#리뷰가-바로잡은-것). 출발점은 `main` `19798dc`(테스트 1570, 호환성 5차 완료). 6차 설계([compat-round6.md](compat-round6.md) — 2026-12-05 확정, `bfdebc5` 에 커밋)는 **5.5차 뒤**에 시작한다.
+> 상태: **3단계까지 끝, 4단계 앞 (2026-12-06)** — 설계 확정(결정 D1–D11 은 사용자가 권고안대로 정했다 — "권고대로"), 문서 커밋 `bfdebc5`, 검증 스크립트 만듦, 기준선 `r55-base` 잡음(테스트 1570, `r5-final` 과 잡음 필터 뒤 차이 0 — [0단계](#0단계--기준선)). 0단계 `41952be`, 1단계(크레이트 이름) `b53fe40`, 2단계(`AGENTS.md` 줄이기) `7e2bf97`, 3단계(건강 점검) 끝 — [점검 결과](#점검-결과-2026-12-06-7e2bf97-위): 깨끗한 release 빌드 실패(Xcode 27.2 `strip`)를 고쳤고, `url` 취약점이 페이지 스크립트로 닿는다는 것을 찾았다(앞당길지 사용자 결정). 다음 = 4단계(큰 파일 쪼개기). 같은 날 코드 대조 검토를 반영했다 — [리뷰가 바로잡은 것](#리뷰가-바로잡은-것). 출발점은 `main` `19798dc`(테스트 1570, 호환성 5차 완료). 6차 설계([compat-round6.md](compat-round6.md) — 2026-12-05 확정, `bfdebc5` 에 커밋)는 **5.5차 뒤**에 시작한다.
 >
 > 이 문서의 수치는 `19798dc` 의 코드를 읽고 센 값이다(줄 수·참조 수·`cargo outdated`·`cargo update --dry-run`·`rustup check` — 2026-12-05/06). 큰 파일 구조는 읽기 전용 조사 한 갈래(빌드 없음)에서 나왔다. 실사이트 방문 0.
 
@@ -386,6 +386,63 @@ semver 호환 갱신(`cargo update`, 오늘 58개 — `ureq` 제외, D11)은 그
 
 노력 1.5일.
 
+### 점검 결과 (2026-12-06, `7e2bf97` 위)
+
+**바로 고친 것**(동작 변화 0):
+- **깨끗한 release 빌드가 실패하던 것** — 계획에 없던 발견. 따로 대상 디렉터리(`target/timings`)에서 `cargo build --release` 가 `E0463: can't find crate for \`rquickjs_macro\`` 로 멈췄다. 원인: Cargo release 기본 `strip = "debuginfo"` 가 proc-macro dylib 에도 Xcode `strip -S` 를 돌리고, Xcode 27.2 결과물을 dyld 가 `mis-aligned LINKEDIT string pool` 로 거절한다(Python `ctypes` 로 `dlopen` 해서 확인; 2026-11-14 에 만든 같은 해시의 dylib 으로 바꿔 끼우면 지나감). `target/release` 는 옛 dylib 을 다시 써서 안 드러났을 뿐 — 새 클론·5단계의 `cargo update`·툴체인 바꿈이 모두 걸린다. 해결: 루트 `Cargo.toml` 에 `[profile.release.build-override] strip = false`(proc-macro·빌드 스크립트만 — 배포 실행 파일은 그대로 strip, 새로 만든 `mb-mcp` 가 `initialize` 에 답함). 함정 `docs/gotchas/deps.md` + 색인 한 줄.
+- 죽은 코드: `js/util.rs` 의 `#[allow(dead_code)]` 셋(`coerce_string`·`nth_arg_as_string`·`first_arg_as_string`) — 실제로 아무도 안 부름 → 지움. `layout/clip.rs` `ClipGraph::nearest_pin`(4b 에서 생김, `pub` 이라 경고가 안 났다 — 워크스페이스 어디서도 안 부름, 문서에도 없음) → 지움. 남은 `#[allow(dead_code)]` 넷은 `compat_probe` 예제와 테스트가 `#[path]` 로 같은 파일을 나눠 쓰는 것이라 정당 — 테스트 쪽 둘에 이유 주석.
+- NUL 바이트: `element.rs` 의 NUL 이 든 주석은 아무것도 만들지도 읽지도 않는 옛 "stale 표식" 설명이었다 — 주석을 사실대로 다시 씀. 추적 파일의 NUL 0. 함정 절을 일반 규칙("소스에 NUL 바이트를 넣지 말 것")으로.
+- 문서 ↔ 코드: 함정 절의 경로·함수 이름을 다 찾았다 — 낡은 것은 하나(`css.md` popover: `state::find_popover_invoker` → `JsRuntime::invoke_popover` 는 이제 `js/activation.rs` `popover_target` → `__mb_popover_invoke`) → 고침. 나머지 "없는 이름"은 코퍼스 출력 파일 이름·외부 상수·"이제 없음"이라 적은 옛 평평한 경로.
+
+**잰 것**:
+
+| 점검 | 결과 |
+|---|---|
+| 안 쓰는 의존성(`cargo machete` 0.9.1 — 0.10.1 은 rustc 1.94.1 에서 E0658) | 0 |
+| `pub` 인데 다른 크레이트가 안 쓰는 항목 | agent 31·dom 5·mcp 124·page 105·render 49·shell 2·style 49 — 같은 크레이트 안에서는 다 쓰임(`nearest_pin` 하나 빼고 — 지움). `pub(crate)` 로 좁히기는 4단계·6차에서 파일 만질 때 |
+| `unsafe` | 4곳 모두 `SAFETY:` 주석 있음, 아직 필요(`resource.rs` 149 바이트 보기·`decode_peak.rs` 할당 계측·`profile_load.rs` 같은 것·`js/modules.rs` QuickJS FFI) |
+| `TODO`/`FIXME` | 1 — `mb-page/tests/main_tests.rs` 1455 |
+| 같은 이름 모듈 | `resource`(mb-dom = 데이터·디코드, mb-page = 병렬 받기) — 하는 일이 달라 이름 바꿀 후보: mb-page 쪽 `subresource`·`fetch_resources` |
+| `.gitattributes` | `*.rs`·`*.toml`·`*.md`·`*.lock` — D6(4단계)에서 `*.js` 더함 |
+| 내장 JS(D6 준비) | `js/*.rs` 의 상수 31 개·6,271 줄 — 큰 것 `DOM_API_BOOT` 849·`DOM_BOOTSTRAP` 608·`PLATFORM_BOOT` 558·`CUSTOM_ELEMENTS_BOOT` 479·`EVENT_BOOT` 458·`HTML_API_BOOT` 373. `mod.rs`·`window.rs` 에 상수 아닌 원시 문자열도 있음 |
+
+**취약점**(`cargo audit` 0.23.0):
+- **`url` 2.5.8 — RUSTSEC-2026-0592(`Url::origin` 이 중첩 `blob:` URL 에서 끝없이 자기를 부름) — 페이지 스크립트가 닿는다.** `js/url_api.rs` `parts` 가 JS `new URL(…)` 마다 `url::quirks::origin` → `Url::origin` 을 미리 부른다(권고문이 예로 든 Servo `URL.origin` 과 같은 꼴). 잰 것(release `mb-mcp --preview`, 로컬 `127.0.0.1` 테스트 페이지 — `new URL("blob:".repeat(N) + "https://a.test/").origin`): N = 20,000 은 지나감(엔진이 메인 스레드 8 MiB 스택에서 돎), **N = 200,000 은 120 초 넘게 멈춤**(단계마다 남은 문자열을 다시 파싱 — 제곱 시간). 권고문: 2 MiB 스택 스레드면 N = 10,000(50KB)에서 스택 넘침 = **abort**(`catch_unwind` 로 못 막음 — 세션 통째로 죽음). 고침 = `url` 2.5.9(`blob:` 안쪽이 `http`·`https`·`file` 일 때만 그 출처, 아니면 불투명 — 자기를 안 부름; 명세대로라 `blob:blob:https://…` 의 `origin` 은 `"null"` 로 바뀜). 5단계 `cargo update` 에 들어 있지만 **앞당길지 사용자에게**(아래 목록 0번). 처음 점검에서 "닿지 않음"이라 적었던 것은 `origin()` 직접 호출만 찾은 잘못 — `quirks::origin` 을 놓쳤다.
+- 경고: `chrono`·`ttf-parser` 관리 안 됨(둘 다 간접 의존), `pin-project-lite` 0.2.17 yanked(5단계 `cargo update` 가 바꿈).
+
+**중복 버전**(`cargo tree -d`): `base64` 0.22/0.23 · `bitflags` 1/2 · `font-types` 0.11/0.12 · `getrandom` 0.2/0.3/0.4 · `miniz_oxide` 0.8/0.9 · `objc2` 0.5/0.6(+ `app-kit`·`foundation`) · `read-fonts` 0.37/0.41 · `skrifa` 0.40/0.44 · `smol_str` 0.2/0.3 · `syn` 2/3. 우리가 고를 수 있는 것은 5단계의 `base64` 0.23·`getrandom` 0.4(D8) — 폰트 쌍(`read-fonts`·`skrifa`·`font-types`)은 `cosmic-text`/`swash` 와 `resvg` 가 따로 끌어온다(`resvg` 0.50 이 줄일 수도 — 5단계에서 다시 셈).
+
+**내부 의존 그래프**(일반 의존만 — 순환 없음, 위에서 아래로):
+
+```
+mb-dom (2,491 줄)
+  └─ mb-style (20,947)
+       └─ mb-render (24,921)          ← mb-dom 도 직접
+            └─ mb-page (25,616)       ← mb-dom·mb-style 도 직접
+                 ├─ mb-agent (5,384)
+                 ├─ mb-shell (898)    ← mb-render 도 직접
+                 └─ mb-mcp (13,807)   ← mb-agent·mb-shell
+```
+(`src` 의 `.rs` 줄 수 — 테스트 디렉터리 제외, 인라인 테스트 포함)
+
+**빌드 시간**(깨끗한 `target/timings`, `--release --workspace --timings`, 위 `strip` 고친 뒤): 벽시계 **49.2 초**, CPU 394 초, 단위 355. 가장 긴 단위: `image` 19.8 · `read-fonts` 0.41 16.0 · `skrifa` 0.44 15.7 · `read-fonts` 0.37 15.5 · `rustls` 14.3 · `swash` 13.8 · **`mb-style` 13.8** · `rquickjs-sys` 빌드 스크립트 13.6 · `mb-render` 11.2 · `mb-page` 10.0. 우리 크레이트는 사슬이라 줄지어 선다: `mb-dom` 12.8 초에 시작 → `mb-style` 20.7 → `mb-render` 25.7 → `mb-page` 27.5 → `mb-mcp` 42.0 → 끝 49.2. 크레이트 하나를 건드린 뒤 release 다시 빌드(`-p mb-mcp`): `mb-dom` 12.6 초 · `mb-style` 12.2 · `mb-render` 10.3 · `mb-page` 9.0 — 아래쪽 크레이트를 고쳐도 위쪽 재빌드 비용 차이가 3 초 남짓이라 **엔진을 더 나누는 것(C)의 빌드 시간 이득은 작다**. `mb-style` 이 줄 수에 비해 느린 것은 `selectors` 제네릭 구현(`dom_select`) 때문으로 보인다 — 6단계에서 볼 거리.
+
+**테스트 시간**(debug, 데워진 캐시): 테스트 몸통 합 **14.1 초**(대상 30, 1570 통과) + 문서 테스트 12.4 초(문서 테스트 0 개지만 크레이트마다 `rustdoc --test` 가 돈다). 느린 대상: `fuzz_layout` 4.7 · `actions` 2.8 · `mb-mcp` 단위 1.7 · `e2e` 1.0 · `dom_depth` 0.8 · `var_depth` 0.6. 느린 테스트 상위 10: `layout_fuzz_default_seeds_hold_the_invariants` 4.74 · `ten_thousand_levels_of_nesting_do_not_overflow_the_stack` 3.28 · `settle_waits_for_a_slow_document_load_within_the_wall_clock_budget` 2.54(일부러 기다림) · `worker::tests::an_error_says_when_the_person_changed_the_page` 1.54 · e2e 다섯(각 ~1.0 — 실제 바이너리 띄움) · `script_built_depth_cannot_overflow_the_stack` 0.82.
+- **벽시계의 대부분은 테스트가 아니다**: 코드를 고친 뒤 `cargo test --workspace` 는 컴파일 41 초 + 테스트·문서 26 초인데 실제로는 340 초 걸렸다. 차이는 **macOS 가 새로 링크한 실행 파일을 처음 띄울 때 검사하는 시간** — 같은 `actions` 테스트 바이너리를 링크 직후 `--list` 로 띄우면 6.1 초, 두 번째는 0.08 초. 테스트 바이너리 ~30 개 × 수 초. 줄이는 법(사용자 결정 — 아래 목록): 터미널 앱을 "개발자 도구"로 등록(시스템 설정 → 개인정보 보호 및 보안 → 개발자 도구; `spctl developer-mode enable-terminal` 이 그 항목을 보이게 함), 또는 통합 테스트 대상 수를 줄임. 4단계에서는 **테스트 대상을 늘리지 않는다**(계획대로 `main.rs` + 모듈 — 대상 이름 유지).
+- 잰 방법: `RUSTC_BOOTSTRAP=1 cargo test --workspace -- -Z unstable-options --report-time`(안정 툴체인에서 libtest 시간 보고). 이 환경 변수가 지문을 바꿔 `target/debug` 를 통째로 다시 빌드한다(10 분) — 다시 잴 때 주의.
+
+**clippy pedantic**(`-W clippy::pedantic`, 켜지 않고 세기만): 경고 1,252 · 규칙 44. 많은 순: `must_use_candidate` 226 · `cast_precision_loss` 161 · `cast_possible_truncation` 135 · `elidable_lifetime_names` 101(97 이 `mb-style`) · `cast_sign_loss` 92 · `redundant_closure_for_method_calls` 63 · `missing_errors_doc` 48 · `cast_lossless` 38 · `doc_markdown` 36 · `match_same_arms` 34 · `semicolon_if_nothing_returned` 28 · `format_push_string` 28 · `too_many_lines` 27 · `needless_pass_by_value` 23 · `single_match_else` 22 · `needless_raw_string_hashes` 20(D6 가면 사라짐) · 나머지 28 규칙은 각 18 이하.
+
+**사용자에게 — 고를 것**(이번 단계에서 손대지 않음):
+0. **`url` 2.5.9 를 지금 올릴지**(`cargo update -p url` — `Cargo.lock` 만, 4단계 전 커밋 하나) 아니면 계획대로 5단계에서. 권고: 지금 — 페이지 하나가 세션을 멈추거나 죽일 수 있고 바뀌는 것은 중첩 `blob:` 의 `origin` 뿐. 올리면 회귀 테스트(중첩 `blob:` 의 `origin` = `"null"`, 빨리 끝남) 하나를 더한다(테스트 수 +1).
+1. **켤 pedantic 규칙 후보**(기계적으로 고쳐지고 뜻이 바뀌지 않는 것): `elidable_lifetime_names`(101 — 거의 `mb-style`, `cargo clippy --fix`)·`redundant_closure_for_method_calls`(63)·`semicolon_if_nothing_returned`(28)·`needless_raw_string_hashes`(D6 뒤 남는 것)·`manual_let_else`(14)·`unnested_or_patterns`(7). 켜지 말 것 권고: `cast_*`(그래픽 좌표 변환이 본업 — 소음), `must_use_candidate`·`missing_errors_doc`(내부 API), `too_many_lines`·`many_single_char_names`(기하 코드).
+2. 테스트 벽시계 — 터미널을 "개발자 도구"로 등록할지(사용자 시스템 설정이라 내가 하지 않는다).
+3. `resource` 이름 겹침 — mb-page 쪽 이름 바꿀지(바꾼다면 4단계 때 같이).
+4. `pub` → `pub(crate)` 좁히기 — 하면 죽은 코드가 경고로 드러난다(이번엔 손으로 찾은 `nearest_pin` 하나). 6차에서 파일 만질 때 조금씩 할지, 한 번에 할지.
+5. `TODO` 1 개(`main_tests.rs` 1455) — 그대로 둘지.
+
+**사용자 쪽에서 고칠 것**(파일이 사용자 것): `.claude/settings.local.json` 129 줄과 `.idea/mini-browser.iml` 이 옛 경로(`crates/mb-runtime/…`)를 가리킨다.
+
 ## 4단계 — 큰 파일 쪼개기
 
 ### 원칙
@@ -469,8 +526,8 @@ semver 호환 갱신(`cargo update`, 오늘 58개 — `ureq` 제외, D11)은 그
 | 출발점 | ✅ | `19798dc` | 1570 | — | 5차 완료 |
 | 0 기준선 | ✅ | `bfdebc5`(문서)·`41952be` | 1570 (이름 1573·`c0245e7e2c09`) | `r5-final` 대비 0(필터 뒤 — hani 날짜) | `verify.sh`·`compat-compare.py`, 날짜 필터 |
 | 1 크레이트 이름·경계 | ✅ | `b53fe40` | 1570 (이름 같음) | 0 | `mb-style` 분리·`mb-render`·`mb-page`, 퍼저 3만 0 |
-| 2 AGENTS.md | ✅ | (이 커밋) | 1570 (이름 같음) | — (문서만) | 137.8 → 42.1KB, `docs/gotchas/` 9·`docs/history.md` |
-| 3 건강 점검 | 대기 | | | | |
+| 2 AGENTS.md | ✅ | `7e2bf97` | 1570 (이름 같음) | — (문서만) | 137.8 → 42.1KB, `docs/gotchas/` 9·`docs/history.md` |
+| 3 건강 점검 | ✅ | | 1570 (이름 같음) | 0 | release `strip` 고침(`build-override`), 죽은 코드 4 지움, `url` 취약점 닿음 — 결정 대기 |
 | 4 큰 파일 | 대기 | | | | |
 | 5 툴체인·의존성 | 대기 | | | | |
 | 6 성능 프로파일 | 대기 | | | | |

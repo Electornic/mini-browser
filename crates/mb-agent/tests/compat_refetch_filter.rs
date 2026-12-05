@@ -1,7 +1,7 @@
 // compat round 4 step 0 S: the N6 re-fetch filter on a hand-written
 // `misses.tsv` (fake hosts).
 
-#[allow(dead_code)]
+#[allow(dead_code)] // shared with examples/compat_probe.rs, which uses the rest
 #[path = "../examples/compat_support/refetch_filter.rs"]
 mod refetch_filter;
 

@@ -332,23 +332,6 @@ impl ScrollTable {
         }
     }
 
-    /// The nearest pin on `node`'s chain (itself first, when it is one).
-    pub fn nearest_pin(&self, node: impl Into<BoxKey>) -> Option<NodeId> {
-        let mut next = self.frame(node).map(|f| f.link);
-        let mut guard = 0;
-        while let Some(link) = next {
-            guard += 1;
-            if guard > crate::dom::MAX_DOM_DEPTH {
-                break;
-            }
-            if let Link::Pin(id) = link {
-                return Some(id);
-            }
-            next = self.outer_of(link);
-        }
-        None
-    }
-
     /// Number of scroll containers.
     pub fn len(&self) -> usize {
         self.boxes.len()
