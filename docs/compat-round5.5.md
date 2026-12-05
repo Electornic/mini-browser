@@ -1,0 +1,432 @@
+# 5.5차 설계 — 코드 정비·엔진 점검 (크레이트 이름·경계, 큰 파일, 의존성, 성능)
+
+> 상태: **설계 확정 (2026-12-06)** — 결정 D1–D11 은 사용자가 권고안대로 정했다("권고대로"). 다음 = 0단계(기준선). 같은 날 코드 대조 검토를 반영했다 — [리뷰가 바로잡은 것](#리뷰가-바로잡은-것). 출발점은 `main` `19798dc`(테스트 1570, 호환성 5차 완료). 6차 설계([compat-round6.md](compat-round6.md) — 2026-12-05 확정, 커밋 전)는 **5.5차 뒤**에 시작한다.
+>
+> 이 문서의 수치는 `19798dc` 의 코드를 읽고 센 값이다(줄 수·참조 수·`cargo outdated`·`cargo update --dry-run`·`rustup check` — 2026-12-05/06). 큰 파일 구조는 읽기 전용 조사 한 갈래(빌드 없음)에서 나왔다. 실사이트 방문 0.
+
+**왜 지금**: 5차까지 기능을 쌓는 동안 구조는 손대지 않았다. 6차는 DOM 노드 모델(주석·조각·`ShadowRoot`)과 캐스케이드·걷기를 크게 바꾸는 차수라, 그 전에 (1) 이름이 내용과 어긋난 크레이트를 바로잡고, (2) 5천 줄짜리 파일을 나누고, (3) 의존성·툴체인을 올리고, (4) 엔진이 어디서 시간을 쓰는지 재 두면 6차의 변경이 읽기 쉬워지고 6차 3단계(성능)의 과녁이 분명해진다.
+
+**5.5차의 원칙 — 동작 변화 0**: 4·5차와 달리 지표를 올리는 차수가 아니다. 1–4단계의 모든 커밋은 **동작이 같아야** 한다. 5단계(툴체인·의존성)와 D9 의 수정만 동작이 바뀔 수 있고, 그것도 커밋마다 따로 판정한다. 매 커밋 [검증 프로토콜](#검증-프로토콜)로 확인한다. 바뀌면 멈추고 보고한다.
+
+### 리뷰가 바로잡은 것
+
+초안이 틀렸던 것(코드 대조 검토 — 본문은 이미 고쳤다):
+1. **`AGENTS.md` 60KB 목표는 이력만 옮겨서는 안 된다.** 136KB 중 함정 절이 **90KB**, 빌드·테스트 절 14KB(그중 줄 105 가 13KB), 도구 절 11KB 다. 이력은 약 10% — "절반이 이력"은 틀렸다. → D4 에 함정 절을 옮기는 선택지를 넣었다.
+2. **`compat-corpus.sh diff` 는 지표 열을 비교하지 않는다.** 정렬한 `elements.txt` 와 `element_keys`·`unreachable` 집합만 본다(`cmd_diff`) — "시간 열 말고 출력 없음"은 지표에 대해 아무것도 확인하지 않는다. 4·5차는 따로 했다: `corpus-report.tsv` 를 시간 열 다섯(`load_ms`·`raster_ms`·`raster_unclipped_ms`·`style_ms`·`style_layout_ms`)을 빼고 비교 + `observation.txt`·`unreachable.txt`·`element_keys.txt`·`console.txt` 바이트 비교(compat-round4.md 516·524·730). `r5-lay-4d`/`-t2` 등 같은 엔진 두 번 실행은 시간 밖 차이 0 이었다 — 실용적이다. 알려진 잡음: yna 콘솔의 캐시 버스터 URL, `[mb-budget]` 줄 수(벽시계로 걸림). 그리고 **코퍼스에는 픽셀 출력이 없다** — 래스터 변화는 안 보인다. → 0단계에 `scripts/verify.sh`.
+3. **`resvg` 0.50 이 메이저 넷 중 유일하게 코드를 깨고 동작을 바꾼다.** usvg 0.50 은 `Group::abs_stroke_bounding_box()`/`abs_layer_bounding_box()` 등이 `Option` 을 돌려준다 — 우리 견고성 가드(`mb-dom/src/resource.rs` 약 226–229·322 `isolated_layer_pixels`, 3차 0c 안전 상한)가 그대로는 컴파일 안 된다. 그리고 픽셀이 바뀐다(패턴 타일 크기·feDisplacementMap 알파·레이어 상자 없는 그룹 건너뜀). → D8 을 다시 썼다.
+4. **`ureq` 3.6 은 "semver 호환"이지만 TLS 암호 백엔드를 ring → aws-lc-rs 로 바꾼다**(`aws-lc-sys`·`cmake` — C 빌드). 오프라인 코퍼스·로컬 e2e 는 TLS 를 못 본다. → 새 결정 D11.
+5. **`selectors` 0.43 은 가장 위험한 것이 아니라 가장 안전하다.** 0.42 와 소스 차이는 `matches_compound_selector` 가 `pub` 이 된 것뿐, `cssparser` 0.38 그대로, `parse_host`/`parse_slotted`/`parse_part`·`MatchingContext::with_shadow_host` 그대로. 다만 **두 매니페스트(스타일·페이지)를 한 번에** 올려야 한다(`js/document.rs` 19 가 `selectors::context` 를 직접 씀 — 아니면 두 버전이 섞여 타입이 안 맞음). `getrandom` 0.4(`fill()` 그대로)·`base64` 0.23(`STANDARD`·`Engine` 그대로)도 코드 변경 0 이고, 둘 다 이미 잠금 파일에 다른 경로로 있어 올리면 **중복 버전이 사라진다**.
+6. **D1 C(엔진 둘로)의 진짜 막힘은 테스트가 아니라 제품 코드의 순환이다**: 레이아웃이 그리기를 부르고(`layout/inline.rs` 970·1027 `render::measure_text_wrap_with_family`, `layout/clip.rs` 66 `render::{Affine, transform_for}`, `font_system`), 그리기가 레이아웃을 부른다(`render/display_list.rs` 919·1095·1131·1550). 글자 재기·`Affine`·글꼴을 먼저 옮겨야 한다.
+7. **"대상별 테스트 수 같음"은 그대로는 못 지킨다** — 결과 줄은 바이너리(크레이트) 이름별이고 1단계는 이름이, 4단계는 테스트 경로가 바뀐다. → `cargo test --workspace -- --list` 의 **테스트 이름 마지막 조각의 다중집합 + 합계**를 비교.
+8. **레이아웃 소스 검사에 `box_tree.rs` 를 더하면 반드시 실패한다** — `box_tree.rs` 63 은 `"contents"` 를 읽도록 허락된 유일한 파일(펼치기 모듈)이다. → `line_clamp.rs`·`clip.rs` 만 더한다.
+9. **`crates/mb-runtime/` 안에 추적 안 되는 사용자 파일**(`붙여넣음 2026-12-05 오후 11.10.58.textClipping`)이 있다 — `git mv` 가 디스크에서 같이 옮긴다. 사용자 파일이라 지우지 않고 묻는다(D10).
+10. **3단계 "깨끗한 빌드"는 `target/release/mb-mcp`(사용자 MCP 설정이 가리킴)와 probe 를 지운다.** → 따로 `CARGO_TARGET_DIR=target/timings`.
+11. 1단계 손댈 목록이 모자랐다: mb-render·mb-page 에 `mb-style` 의존 추가, `mb-shell` 은 정면을 거치지 않고 `mb_engine` 을 직접 씀(`window.rs` 28–30·685·743–744), `mb-mcp/Cargo.toml` 23 의 `mb-engine` 의존은 **안 쓰는 의존**(코드 사용 0 — 이름을 바꾸지 말고 뺌), 스타일 테스트는 `crate::html` 도 씀(`style/mod.rs` 984–991·1321·3662) → `mb-style` 의 `lib.rs` 에 `pub(crate) use mb_dom::dom;` + `#[cfg(test)] pub(crate) use mb_dom::html;`(바뀌는 줄 최소), 주석 속 옛 이름 18곳.
+12. 6단계가 덜 정해졌다: samply 는 release 디버그 정보가 필요하고(`CARGO_PROFILE_RELEASE_DEBUG=line-tables-only` 환경 변수 — 커밋 안 함), 보기 UI 는 웹앱(profiler.firefox.com)이라 **자료를 올리지 않는다**(`--save-only` + 로컬 집계 스크립트), `profile::time_block` 은 `&'static str` 라벨만 받아 스크립트별 라벨은 API 를 더해야 하고, 외부 스크립트 라벨은 쿼리를 뗀다(AGENTS.md "URL 로그는 쿼리 제외").
+13. 작은 것: 툴체인 1.94 → 1.100 의 호환성 메모는 위험 낮음(never 타입 폴백은 2024 판에서 이미 그렇고, deprecated `std::char`·옛 정수 모듈 사용 0) — 다만 rustfmt 가 1.98 에 바뀌어 **포맷만 바뀌는 커밋**이 생길 수 있고 새 clippy 경고가 `-D warnings` 에 걸린다. 퍼저의 `ten_thousand_levels_of_nesting_do_not_overflow_the_stack` 는 자기 바이너리를 `--exact` 이름으로 다시 부른다(`fuzz_layout.rs` 3896–3901 — `var_depth.rs` 27–31·`dom_depth.rs` 도 같은 꼴) → 나눌 때 `main.rs` 에 둠. 잠금 파일 갱신은 오늘 58개, `mb_runtime::` 는 30 파일 167곳(실행 때 다시 셈). D7·D8 승인은 static.rust-lang.org·crates.io 네트워크를 뜻함을 명시. 더할 것: `[workspace.dependencies]`(`selectors` ×2·`image` ×3·`getrandom` ×2·`url` ×2·`tokio` ×2), `.gitattributes` 에 `*.js`(D6).
+14. **경계 확인(문제 없음)**: DOM 쪽 파일(테스트·`decode_peak.rs` 포함)은 css·style·`cssparser`·`selectors` 를 안 쓴다. DOM 타입의 impl 은 `dom.rs` 밖에 없다. `MatchingElement` 는 `dom_select.rs` 44 의 새 타입이라 고아 규칙 문제 없음. `dom.rs` 는 스타일 타입을 저장하지 않는다.
+
+---
+
+## 출발점 — 지금 구조와 문제 (코드 확인)
+
+### 크레이트
+
+| 크레이트 | 이름이 말하는 것 | 실제 내용(`src` 줄 수) | 문제 |
+|---|---|---|---|
+| `mb-dom` | DOM | DOM·HTML 파서·URL·이미지 디코드·프로파일(약 6k) **+ CSS 파서(`css/` 21 파일)·캐스케이드(`style/`)·선택자 매칭(`dom_select.rs`)**(약 17k) — 합 23,428 | 이름과 내용의 3/4 이 다르다. `lib.rs` 머리 주석은 "`resource` 는 4.9d 에 옮김" 같은 옛 계획을 말한다 |
+| `mb-engine` | 엔진(모호) | 레이아웃 13,530 · 그리기(`render/`) 7,098 · 뷰 조립 2,541 · 크롬 UI 1,044 · 글꼴·입력 모양·디자인 토큰 — 합 24,921 | "엔진"은 브라우저 전체를 뜻하기도 해 모호. 문서에서 "엔진 몫"이 이 크레이트인지 전체인지 헷갈림 |
+| `mb-runtime` | 런타임(모호) | JS(rquickjs 다리)·네트워크·이동·`BrowserState`(프레임 고리·입력·포커스) — 25,658 | 페이지 한 장의 상태와 실행. `pub use mb_dom::{…}; pub use mb_engine::{…}` 로 아래 크레이트 전부를 다시 내보내는 정면(facade) |
+| `mb-agent` · `mb-mcp` · `mb-shell` | 에이전트 API · MCP 서버 · 사람 창 | 5,384 · 13,811 · 898 | 이름이 맞음 |
+
+- **mb-dom 안의 경계는 이미 깨끗하다**: `dom`·`html`·`url`·`resource`·`profile` 은 `css`/`style` 을 쓰지 않는다(검색 0). `css` 는 `dom` 을 쓰지 않는다. `style` 은 `css`(84곳)·`dom`(11곳)을, `dom_select` 는 둘 다 쓴다. 외부 의존도 갈린다 — `html5ever`·`markup5ever_rcdom`·`image`·`resvg`·`url` 은 DOM 쪽만, `cssparser`·`selectors`·`precomputed-hash` 는 스타일 쪽만. 그래서 **나누기는 파일 이동 + 경로 고치기**다.
+- 엔진 쪽 파일은 `pub(crate) use mb_dom::{css, dom, resource, style, url}` 로 `crate::css::…` 경로를 쓴다(이동 때의 지름길). 런타임도 같은 방식.
+
+### 큰 파일 (1,500 줄 넘는 소스 — 테스트 포함)
+
+| 파일 | 줄 | 테스트 아닌 코드 | 안쪽 테스트 | 판단 |
+|---|---:|---|---|---|
+| `mb-mcp/src/overlay.rs` | 5,526 | 1–3,907 | 1,619 | **코드도 나눔**(아이콘·배지·알약·카드·패널·좁은 창·재생·메뉴·에이전트 보기·허용 사이트 — 11 조각) |
+| `mb-engine/src/layout/mod.rs` | 5,520 | 1–401 | 5,119 (199개) | 테스트만 옮김 |
+| `mb-dom/src/css/mod.rs` | 4,346 | 1–1,458 | 2,888 (131) | 테스트 옮김 + `sheet.rs`·`declaration.rs` |
+| `mb-dom/src/style/mod.rs` | 4,242 | 1–981 | 3,261 (151) | 테스트 옮김(+ 선택: `computed.rs`) |
+| `mb-runtime/src/state/mod.rs` | 3,817 | 1–2,594 | 1,223 (61) | **코드도 나눔**(`scripts`·`frame`·`input`·`forms`·`boot`) |
+| `mb-runtime/src/js/mod.rs` | 3,335 | 1–1,523 | 1,812 (91) | 테스트 옮김 + `exec`·`link_tasks`·`dispatch` |
+| `mb-engine/src/render/mod.rs` | 3,134 | 1–497 | 2,637 (81, 두 모듈) | 테스트만 옮김 |
+| `mb-mcp/src/worker.rs` | 2,747 | 1–1,491 | 1,255 | `tool.rs` + 테스트 옮김 |
+| `mb-engine/src/view.rs` | 2,541 | 1–1,636 | 905 (28) | **코드도 나눔**(`links`·`scroll`·`hit`·`caret`) |
+| `mb-runtime/src/js/element.rs` | 1,855 | 전부 | 없음 | 826 줄짜리 함수 하나 + JS 606 줄(원시 문자열) + 도우미 — 나눔(D6). **줄 97 에 NUL 바이트**(주석 안 — `grep` 이 파일을 이진으로 봄, AGENTS.md 171 함정) |
+
+- **열 중 여섯은 대부분이 안쪽 테스트**다 — 그 여섯은 `x/tests/` 로 옮기는 것이 일의 전부다. 코드를 진짜로 나눌 것은 overlay·state·view·element(+ css·js·worker 일부).
+- 테스트 파일: `mb-runtime/tests/main_tests.rs` 5,207(181개 — 통째로 `mod tests {}` 안), `mb-engine/tests/fuzz_layout.rs` 4,391(한 덩어리 하네스), `mb-agent/tests/actions.rs` 2,833(고정물·서버 약 700 줄), `mb-agent/examples/compat_probe.rs` 3,375.
+
+### 경로에 기대는 것 (이름·파일 이동이 건드림)
+
+| 종류 | 위치 |
+|---|---|
+| 소스를 읽는 테스트 | **하나** — `layout/mod.rs` 5007–5047 `layout_code_iterates_children_only_through_flattened_children`: `include_str!("mod.rs")` + 형제 8 파일. `mod.rs` 를 첫 `#[cfg(test)]` 에서 자르고 `layout_tree_with_viewport` → `layout_tree_pass` 순서와 `layout_tree_pass(` 가 정확히 두 번인지 본다. 목록에 `box_tree.rs`·`line_clamp.rs`·`clip.rs` 가 **빠져 있다**(새 파일은 조용히 건너뜀) |
+| `#[path]` | `mb-agent/tests/compat_classify.rs` 6·`compat_refetch_filter.rs` 5·`examples/compat_probe.rs` 39·42·45 |
+| 깊이에 기대는 상대 경로 | `compat_probe.rs` 896·902·`compat_classify.rs` 12·16(`../../../scripts/compat-js-apis.tsv`), `actions.rs` 693(`/../../examples/agent-demo/`), `mb-mcp/src/eval.rs` 640, `js_api.rs` 14–15, `golden.rs` 21, `snapshot_tests.rs` 25·29 — 크레이트 **디렉터리 이름**과는 무관(깊이만) |
+| 바이너리·대상 이름 | `env!("CARGO_BIN_EXE_mb-mcp")`(e2e·http·replay), `scripts/package-macos.sh`(`mb-shell`), `scripts/eval-run.sh`(`mb-mcp`), `scripts/compat-corpus.sh` 84(`-p mb-agent --example compat_probe`)·88(`-p mb-runtime --example survey_cache`), 퍼저 명령 `-p mb-engine --test fuzz_layout`(AGENTS.md·코드 주석 4) |
+| 매니페스트 | 루트 `Cargo.toml` 3–8, `crates/*/Cargo.toml` 의 `path = "../mb-…"` |
+| 문서 | 크레이트 이름 언급: AGENTS.md·README·concept·spa-roadmap·compat-survey·compat-round3–6. **`파일.rs:줄` 인용은 큰 열 파일에 0**(저장소 전체에 9개뿐) — 경로 이름 언급은 element.rs 38·state/mod.rs 28·style/mod.rs 22·view.rs 20 … |
+| 사용자 로컬 설정 | `.claude/settings.local.json` 129 의 권한 규칙 하나가 `crates/mb-runtime/tests/main_tests.rs` 를 가리킨다 — **사용자 파일이라 건드리지 않는다**. 이름을 바꾸면 그 규칙이 낡는다(사용자에게 알림) |
+| 심볼릭 링크 | `examples/agent-demo/compat{3,4,5}.html` → `../../crates/mb-agent/tests/fixtures/…`(mb-agent 는 이름 그대로) |
+
+### `AGENTS.md`
+
+- **136KB·453 줄** — 모든 에이전트 세션이 처음에 읽는다. 줄 105(테스트 기준선) 하나가 **13KB** 다: 1081 → 1570 까지 테스트 수가 바뀔 때마다의 이력이 한 줄에 쌓였다. 2KB 넘는 줄이 넷 더(186·327·388·434).
+- "Hot Paths" 크기 표(113–121)가 낡았다 — `state/mod.rs ~2320`(실제 3,817), `layout/mod.rs ~2920`(5,520) 등.
+- 함정 절(146–)은 대부분 지금도 맞는 규칙이지만 "호환성 N차 X" 꼬리표로 이력이 섞여 있다.
+
+### 의존성·툴체인 (`cargo outdated --root-deps-only`, `cargo update --dry-run`, `rustup check`)
+
+| 항목 | 지금 | 최신 | 쓰는 곳 |
+|---|---|---|---|
+| 툴체인 | **1.94.1**(`rust-toolchain.toml` 핀, 2026-03) | 1.100.1(2026-11-25) | 전체 — 새 clippy 경고가 생길 것 |
+| `selectors` | 0.42 | 0.43 | mb-dom(스타일 쪽)·mb-runtime — **선택자 매칭 동작이 바뀔 수 있음**. `cssparser` 0.38 짝 확인 필요 |
+| `resvg` | 0.49 | 0.50 | mb-dom(SVG 이미지) |
+| `getrandom` | 0.3 | 0.4 | mb-runtime(`crypto`)·mb-mcp |
+| `base64` | 0.22 | 0.23 | mb-mcp |
+| `ureq` | 3.5.1 | 3.6.0 | mb-runtime — semver 호환(`cargo update` 가 올림) |
+| 잠금 파일 | — | 67 패키지 갱신 가능(semver 호환) | — |
+
+그 밖(`taffy` 0.15·`cosmic-text` 0.19·`tiny-skia` 0.12·`rquickjs` 0.14·`html5ever` 0.40·`winit` 0.30 …)은 최신이다.
+
+### 성능을 재는 수단 (지금 있는 것)
+
+- probe 열: `load_ms`·`style_ms`·`style_layout_ms`·`raster_ms`·`raster_unclipped_ms`(사이트별, 5회 최솟값).
+- `MB_PROFILE=1` 의 구간(`profile::time_block`/`Span`): `navigation::{fetch_html, parse_html, load_stylesheets, load_scripts, load_images, load_fonts, load_favicon}`, `view::{style_tree, layout_tree, compute_clips, build_display_list, collect_link_targets, collect_image_commands}`, `taffy::{build_tree, compute_layout, walk_result}`, `layout::{via_taffy_or_legacy, reposition_absolutes}`, `frame::{total, build_document_view, display_list, assemble_display_commands, rasterize_into}`. **JS 실행 시간 구간은 없다**(스크립트 평가·타이머·마이크로태스크).
+- `mb-runtime/examples/profile_load.rs` — URL 하나를 실제 파이프라인으로 불러 첫(차가운)·둘째(따뜻한) 프레임 분해. 기본 URL 이 실사이트(Hacker News)라 오프라인 캐시로 돌려야 한다.
+- 샘플링 프로파일러 없음(`samply`·`cargo-flamegraph` 미설치). `cargo-outdated` 만 있음.
+
+---
+
+## 결정 (사용자 — 2026-12-06)
+
+각 결정은 선택지 → **권고** → 이유 → **결정** 순서다. 사용자가 2026-12-06 에 D1–D11 을 모두 권고안대로 정했다("권고대로" — 도구·툴체인·의존성 내려받기 포함).
+
+### D1. 크레이트 이름·경계
+
+| 선택지 | 대응 |
+|---|---|
+| **A (권고)** | `mb-dom` → **`mb-dom`**(dom·html·url·resource·profile) + **`mb-style`**(css·style·dom_select) · `mb-engine` → **`mb-render`** · `mb-runtime` → **`mb-page`** · 나머지 그대로 |
+| B | A 와 같되 `mb-engine` → **`mb-layout`**(2026-12-05 질문 미리보기에 있던 이름) |
+| C | B + `mb-engine` 을 `mb-layout`(레이아웃 13.5k)과 `mb-render`(그리기·뷰·크롬 11k)로 **둘로 나눔** |
+
+권고 이유:
+- `mb-engine` 의 절반 가까이(그리기 7.1k·뷰 2.5k·크롬 1k)는 레이아웃이 아니다. "렌더링"은 브라우저 용어로 스타일 뒤 레이아웃·페인트·합성을 묶어 부르는 말이라 내용과 맞는다. 다만 안쪽 모듈 `render/`(그리기 명령·래스터)와 이름이 겹친다 — 크레이트 이름 `mb_render::render::…` 가 어색하면 B.
+- C 는 컴파일 병렬화 이득이 있지만 **제품 코드가 순환한다**(리뷰 6 — 레이아웃의 글자 재기·`Affine`·글꼴이 `render` 에, 그리기가 레이아웃 도우미를 씀). 글자 재기·변환·글꼴을 공용 자리로 먼저 옮기는 설계가 따로 든다 — 5.5차의 "이동 + 경로"를 넘는다. 7차 이후 후보.
+- `mb-page` 는 "페이지 한 장의 상태·스크립트·네트워크"다. `mb-browser` 는 바이너리(`mb-shell`) 쪽 뜻과 겹친다.
+- **정면 다시 내보내기는 유지**: `mb-page` 의 `pub use mb_dom::{dom, html, profile}; pub use mb_style::{css, dom_select, style}; pub use mb_render::{…}` — 위쪽 크레이트(agent·mcp·shell)의 `mb_runtime::css::…` 는 `mb_page::css::…` 로 기계적으로 바뀐다. 다시 내보내기를 걷어내는 것은 범위 밖(경로가 수백 곳).
+- 크레이트 안의 `pub(crate) use mb_dom::{css, …}` 지름길도 유지하되 출처만 고친다(`crate::css::…` 경로가 그대로 삶 — 바뀌는 줄 수 최소).
+
+**결정(2026-12-06, 사용자 — "권고대로")**: A — `mb-dom`(dom·html·url·resource·profile) + `mb-style`(css·style·dom_select), `mb-engine` → `mb-render`, `mb-runtime` → `mb-page`, 나머지 그대로. 정면 다시 내보내기·`pub(crate) use` 지름길 유지.
+
+### D2. 옛 문서의 경로
+
+compat-round3·4·5 와 survey 는 **그때 커밋 기준**으로 코드 위치를 적었다("코드 위치는 `8efaca8` 기준").
+
+| 선택지 | 내용 |
+|---|---|
+| **가 (권고)** | 옛 문서는 **고치지 않는다** + 각 문서 머리에 한 줄("크레이트 이름은 5.5차에서 바뀜 — [대응표](compat-round5.5.md#d1-크레이트-이름경계)") + AGENTS.md 에 대응표. 살아 있는 문서(AGENTS.md·README·concept·spa-roadmap·compat-round6)는 새 경로로 |
+| 나 | 모든 문서를 일괄 치환 |
+
+권고 이유: 옛 문서의 경로는 그 커밋에서 맞는 기록이다 — 치환하면 그 커밋으로 돌아가 읽을 때 틀린다.
+
+**결정(2026-12-06, 사용자 — "권고대로")**: 가 — 옛 문서는 고치지 않고 머리에 한 줄 + AGENTS.md 대응표, 살아 있는 문서는 새 경로.
+
+### D3. 바이너리·예제·테스트 대상 이름
+
+`mb-mcp`·`mb-shell`(바이너리), `compat_probe`·`survey_cache`(예제), `main_tests`·`fuzz_layout`·`actions`(테스트 대상)는 **그대로** 둔다(권고). 사용자의 MCP 클라이언트 설정이 `target/release/mb-mcp` 를 가리키고, 스크립트·문서·사용자 명령(`cargo run --release --bin mb-shell -- …`)이 이 이름을 쓴다. 테스트 파일을 디렉터리로 나눌 때도 대상 이름이 같게 `tests/<이름>/main.rs` 꼴로 한다.
+
+**결정(2026-12-06, 사용자 — "권고대로")**: 바이너리·예제·테스트 대상 이름 그대로.
+
+### D4. `AGENTS.md` 줄이기
+
+크기(바이트): 함정 절 **90,448** · 빌드·테스트 14.2K(줄 105 13K) · 도구 11.2K · 나머지 약 20K — 합 136,348.
+
+| 선택지 | 내용 | 결과 크기 |
+|---|---|---|
+| A | 이력만 옮김: 줄 105 의 테스트 수 이력·차수 긴 줄 → `docs/history.md`(글자 그대로). 함정 절 그대로 | 약 120KB |
+| **B (권고)** | A + **함정 절을 `docs/gotchas/<영역>.md` 로 글자 그대로 옮김**(영역: DOM·파서 / CSS·캐스케이드 / 레이아웃 / 그리기 / JS 다리 / 네트워크·캐시 / 에이전트·MCP / 의존성 버전 / 셸·창). AGENTS.md 에는 **함정마다 한 줄 색인**(제목 + 핵심 규칙 한 문장 + 링크)과 "그 영역을 만지기 전에 해당 파일을 읽는다" 규칙 | 약 40KB |
+| C | 그대로 | 136KB |
+
+권고 이유: 매 세션 136KB 를 읽는 비용이 크고, 함정 90KB 는 대부분 특정 영역을 만질 때만 필요하다. 원문은 **글자 그대로** 옮겨 잃는 것이 없고(옮기기 전후 문장 집합 비교로 확인), 한 줄 색인이 "어느 함정이 있는지"를 늘 보이게 한다. 위험: 한 줄 요약을 새로 쓰면서 뜻이 어긋날 수 있다 — 요약은 원문 첫 문장을 따오는 것을 기본으로. 앞으로의 규칙: 테스트 수가 바뀌면 AGENTS.md 한 줄 + `history.md` 덧붙임, 새 함정은 `docs/gotchas/` 에 쓰고 색인 한 줄.
+
+**결정(2026-12-06, 사용자 — "권고대로")**: B — 이력은 `docs/history.md`, 함정은 `docs/gotchas/<영역>.md` 로 글자 그대로, AGENTS.md 는 한 줄 색인. 목표 ≤45KB, 지운 문장 0.
+
+### D5. 도구 설치 (내려받기)
+
+| 도구 | 쓰임 | 권고 |
+|---|---|---|
+| `samply` | 샘플링 프로파일러(macOS 지원, Firefox Profiler 형식) — 6단계 핫스팟. 보기 UI 는 웹앱(profiler.firefox.com)이므로 **`--save-only` 로 파일만 남기고 로컬 스크립트로 집계**, 웹앱에 올리지 않는다 | **설치**(`cargo install --locked samply`, crates.io) |
+| `cargo-machete` | 안 쓰는 의존성 찾기 — 3단계 | **설치**(`cargo install --locked cargo-machete`) |
+| `cargo-udeps` | 같은 일, nightly 필요 | 설치 안 함 |
+| `cargo-audit`/`cargo-deny` | 알려진 취약점·라이선스 | 선택 — 설치하면 RustSec 권고 DB 를 받는다(네트워크). 권고: **설치**, 3단계에 한 번 |
+
+모두 crates.io 의 소스를 내려받아 로컬에서 빌드한다. 내려받기라 사용자 확인이 필요하다.
+
+**결정(2026-12-06, 사용자 — "권고대로")**: `samply`·`cargo-machete`·`cargo-audit` 설치(crates.io 내려받기 승인), `cargo-udeps` 안 함. samply 는 `--save-only` + 로컬 집계, 웹 UI 에 올리지 않음.
+
+### D6. 내장 JS 를 `.js` 파일로
+
+`element.rs` 의 `DOM_BOOTSTRAP`(약 606 줄), `js/mod.rs` 의 `INLINE_HANDLERS_BOOT`·`DISPLAY_HELPER` 는 Rust 원시 문자열이다. 다른 `js/*.rs` 에도 같은 꼴이 더 있을 수 있다(3단계에서 셈).
+
+| 선택지 | 내용 |
+|---|---|
+| **가 (권고)** | `.js` 파일 + `include_str!` — 편집기의 JS 문법 강조·괄호 맞추기, `node --check` 로 문법 검사 가능. **바이트가 같아야** 한다: 옮기는 커밋에서 옛 상수와 새 `include_str!` 의 같음을 일회성 테스트로 확인(커밋 전 지움), `r#"` 바로 뒤 줄바꿈 처리 주의 |
+| 나 | 원시 문자열 그대로, `element/bootstrap.rs` 로 파일만 나눔 |
+
+**결정(2026-12-06, 사용자 — "권고대로")**: 가 — `.js` 파일 + `include_str!`, 바이트 같음을 일회성 테스트로 확인.
+
+### D7. 툴체인 1.94.1 → 1.100.1
+
+| 선택지 | 내용 |
+|---|---|
+| **가 (권고)** | 올림(`rust-toolchain.toml`) — rustup 이 static.rust-lang.org 에서 툴체인을 내려받음(승인 = 이 내려받기 포함). rustfmt 가 1.98 에 바뀌어 **포맷만 바뀌는 커밋**이 따로 생길 수 있음. 새 clippy 경고는 **동작 변화 0** 수정만(자동 수정 `cargo clippy --fix` 는 쓰되 사람이 diff 를 봄). 동작이 바뀌는 제안(예: 정수 산술 변경)은 `#[allow]` + 이유 주석으로 두고 목록화 |
+| 나 | 그대로 1.94.1 |
+
+권고 이유: 8개월 묵었다. 6차의 큰 변경 전에 올려야 6차 diff 에 경고 수정이 섞이지 않는다.
+
+**결정(2026-12-06, 사용자 — "권고대로")**: 가 — 1.100.1 로 올림(static.rust-lang.org 내려받기 승인).
+
+### D8. 메이저 의존성 넷
+
+승인 = crates.io 내려받기 포함. 순서는 위험이 낮은 것부터, 각각 단독 커밋.
+
+| 크레이트 | 코드 변경 | 동작 | 권고 |
+|---|---|---|---|
+| `base64` 0.22 → 0.23 | 0(`general_purpose::STANDARD`·`Engine` 그대로 — `server.rs` 13·288, `e2e.rs` 328·343) | 같음 | 올림 — 잠금 파일의 중복 버전 사라짐 |
+| `getrandom` 0.3 → 0.4 | 0(`fill()` 그대로 — `js/crypto.rs` 23, `mb-mcp/src/http.rs` 74) | 같음 | 올림 — 중복 버전 사라짐 |
+| `selectors` 0.42 → 0.43 | 0(`matches_compound_selector` 가 `pub` 이 된 것뿐, `cssparser` 0.38 그대로, 6차가 쓸 shadow API 그대로) | 같음 | 올림 — **스타일·페이지 두 매니페스트를 한 커밋에**(직접 의존 둘). AGENTS.md "cssparser 0.38 / selectors 0.42" 함정 절의 "늘 함께 올린다" 문장 고침 |
+| `resvg` 0.49 → 0.50 | **있음** — `Group::abs_*_bounding_box()` 가 `Option`(우리 3차 0c 안전 상한 `resource.rs` 약 226–229·322) | **픽셀 바뀜**(패턴 타일 크기·feDisplacementMap 알파·레이어 상자 없는 그룹 건너뜀) | **올림 — 마지막, 따로 판정**: `None` 은 "그리지 않음"(안전 쪽 — 크기를 모르면 상한 검사를 통과시키지 않는다). 확인: 엔진 그림 테스트·퍼저의 SVG 이미지 줄(`fuzz_layout.rs` 3599)·크롬 아이콘(5차 1f SVG) 스냅샷. 픽셀이 바뀐 테스트는 바뀐 그림을 눈으로 확인해 사용자에게 보이고 받아들일 때만 기대값을 고침 |
+
+semver 호환 갱신(`cargo update`, 오늘 58개 — `ureq` 제외, D11)은 그 앞에 한 커밋.
+
+**결정(2026-12-06, 사용자 — "권고대로")**: 넷 다 올림 — `base64` → `getrandom` → `selectors`(두 매니페스트 한 번에) → `resvg`(마지막, `None` = 그리지 않음, 픽셀 변화는 보여 주고 받아들일 때만 기대값 고침). crates.io 내려받기 승인.
+
+### D9. 성능 프로파일의 결과 처리
+
+| 선택지 | 내용 |
+|---|---|
+| **가 (권고)** | **보고만** + 1일 이하의 "빠른 수정"은 목록으로 사용자에게 올려 고른 것만 5.5차에서. 큰 것은 6차 3단계(레이아웃 복사·Bloom)에 근거로 붙이거나 7차 후보 |
+| 나 | 보고만(수정 0) |
+| 다 | 핫스팟 상위 셋을 5.5차에서 고침 |
+
+권고 이유: 5.5차는 동작 변화 0 이 원칙이고, 6차 3단계가 이미 성능 단계다. 프로파일은 그 과녁을 확인·조정하는 근거다.
+
+**결정(2026-12-06, 사용자 — "권고대로")**: 가 — 보고만 + 1일 이하 빠른 수정은 목록으로 올려 고른 것만.
+
+### D10. 6차 문서와 커밋 순서
+
+지금 작업 트리에 커밋 안 된 것: `docs/compat-round6.md`(6차 설계 확정)·`AGENTS.md` 로드맵 한 줄(6차 설계 확정)·이 문서. 그리고 **추적 안 되는 사용자 파일** `crates/mb-runtime/붙여넣음 2026-12-05 오후 11.10.58.textClipping` — 1단계의 `git mv` 가 디스크에서 같이 옮긴다. 사용자 파일이라 지우지 않는다: 1단계 전에 사용자가 지우거나 다른 곳으로 옮겨 달라고 한다(그대로 두면 `mb-page/` 안으로 따라가고, 커밋은 파일을 하나씩 더해 절대 넣지 않는다).
+
+| 선택지 | 내용 |
+|---|---|
+| **가 (권고)** | 0단계에서 **6차 문서 + 5.5차 문서를 먼저 커밋**(문서만) → 이름 변경 커밋이 문서와 섞이지 않음. 5.5차 끝에 6차 문서의 코드 위치(크레이트·파일 경로)를 새 구조로 고치고 "출발점" 커밋을 5.5차 끝 커밋으로 바꿈 |
+| 나 | 6차 문서는 5.5차 끝까지 커밋하지 않고 끝에 경로를 고쳐 커밋 |
+
+**결정(2026-12-06, 사용자 — "권고대로")**: 가 — 0단계에서 6차·5.5차 문서를 먼저 커밋, 5.5차 끝에 6차 문서의 코드 위치를 새 구조로. textClipping 파일은 사용자가 처리, 커밋은 파일을 하나씩 더함.
+
+### D11. `ureq` 3.6 — TLS 백엔드 바뀜
+
+`ureq` 3.6.0 은 `rustls` 기능의 암호 백엔드를 **ring → aws-lc-rs** 로 바꾼다(`cargo info` 기능 목록; `cargo update --dry-run` 이 `aws-lc-rs` 1.19·`aws-lc-sys` 0.47·`cmake` 를 더함). C/cmake 빌드가 생기고 TLS 스택이 바뀐다 — 오프라인 코퍼스·로컬 e2e(HTTP)로는 확인할 수 없다.
+
+| 선택지 | 내용 |
+|---|---|
+| **가 (권고)** | `ureq = "~3.5"` 로 묶어 둔다(5.5차는 동작 변화 0 — TLS 를 안 바꿈). 7차 이후 따로 |
+| 나 | 받아들임 — 확인하려면 실사이트 HTTPS 받기 시험이 필요(실사이트 방문이라 따로 승인) |
+| 다 | `rustls-no-provider` + ring 을 명시 공급자로 — 3.6 의 다른 변경은 받고 암호는 그대로. 기능 조합 확인 필요 |
+
+**결정(2026-12-06, 사용자 — "권고대로")**: 가 — `ureq = "~3.5"` 로 묶음(TLS 그대로).
+
+---
+
+## 범위와 순서
+
+| 단계 | 내용 | 왜 이 순서 | 노력 |
+|---|---|---|---|
+| **0** | 기준선: 문서 커밋(D10) · `scripts/verify.sh`(검증 프로토콜 1–4 를 한 명령으로) · `r55-base`(HEAD 를 오프라인 코퍼스로 — `r5-final` 과 시간 열 밖 같아야 함) · 테스트 이름 목록 기록 | 이후 모든 커밋의 "같음"을 잴 자. CI 가 없어 매 커밋 손으로 돌리므로 스크립트로 | 1일 |
+| **1** | 크레이트 이름·경계(D1·D2·D3) | 파일 경로가 다 바뀌므로 **맨 앞** — 뒤 단계가 새 경로에서 일함 | 1일 |
+| **2** | `AGENTS.md` 줄이기(D4) + 대응표 | 1단계가 AGENTS.md 의 경로를 이미 건드림 — 이어서 | 1일 |
+| **3** | 건강 점검 보고서 + 아주 작은 수정 | 새 구조에서 점검. 결과가 4·5단계 범위를 조정할 수 있음 | 1.5일 |
+| **4** | 큰 파일 쪼개기(D6) | 툴체인 전에 — 새 clippy 수정이 큰 파일 diff 와 섞이지 않게(반대 순서도 가능, 아래) | 3일 |
+| **5** | `[workspace.dependencies]` → 툴체인(D7) → semver 호환(`ureq` 제외 — D11) → 메이저(D8) | 동작이 바뀔 수 있는 단계 — 구조 정리 뒤 따로 | 2일 |
+| **6** | 성능 프로파일(D5·D9) | 최종 코드에서, **조용한 기계**에서 | 2일 |
+
+합계 **약 11.5일** 상당. 4와 5의 순서: 툴체인을 먼저 올리면 4단계에서 옮기는 코드가 이미 새 경고를 고친 상태라 좋지만, 5단계의 메이저 의존성(`selectors`)이 동작을 바꿀 수 있어 구조 이동과 원인이 섞인다 — **툴체인만 4단계 앞으로 당기는 것**도 가능(5a 를 3단계 뒤에). 권고는 위 표 그대로(구조 → 버전).
+
+### 검증 프로토콜
+
+`scripts/verify.sh <라벨>`(0단계에 만듦)이 1–4 를 차례로 돌리고 첫 실패에서 멈춘다. 1–4단계의 모든 커밋에서:
+1. **테스트**: `cargo test --workspace` 통과 + 합계 **1570 그대로**. 그리고 `cargo test --workspace -- --list`(바이너리별 테스트 이름, `#[ignore]` 포함)에서 **테스트 이름의 마지막 조각 다중집합**이 0단계 기록과 같음 — 크레이트 이름이 바뀌고(1단계) 모듈 경로가 바뀌어도(4단계) 테스트가 조용히 빠지지 않았는지. 같은 이름이 둘이면 다중집합이 잡는다. 문서 테스트는 없다(코드 블록은 `text`/`sh` 뿐).
+2. `cargo clippy --workspace --all-targets -- -D warnings`, `cargo fmt --all --check`.
+3. `git ls-files | grep -c compat-cache` → 0.
+4. **코퍼스 같음**(단계 끝마다 — 하위 커밋은 선택): `MB_NET_CACHE=$PWD/compat-cache/net MB_NET_CACHE_OFFLINE=1 scripts/compat-corpus.sh run r55-<단계>` 뒤 두 가지 —
+   (a) `compat-corpus.sh diff r55-base r55-<단계>` 출력 없음(요소·도달 집합),
+   (b) **열 비교**: 사이트별 `corpus-report.tsv` 를 시간 열 다섯(`load_ms`·`raster_ms`·`raster_unclipped_ms`·`style_ms`·`style_layout_ms`)을 빼고 같음 + `observation.txt`·`unreachable.txt`·`element_keys.txt`·`console.txt` 바이트 같음. 알려진 잡음은 걸러서 비교한다: yna 콘솔의 캐시 버스터 URL, 벽시계로 걸리는 `[mb-budget]` 줄 수. 다르면 멈춤.
+   코퍼스에는 **픽셀 출력이 없다** — 그림 변화는 엔진 그림 테스트·스냅샷 테스트(1 에 포함)만 본다.
+5. 레이아웃·그리기·히트 파일을 옮긴 커밋은 **퍼저 3만**(`MB_FUZZ_CASES=30000 cargo test --release -p <그리기 크레이트> --test fuzz_layout -- --ignored --nocapture --test-threads=1`).
+6. 옮긴 파일은 `git mv` 로(이력 보존). 커밋에 파일을 **하나씩 더한다**(`git add -A` 금지 — 사용자 파일이 섞이지 않게).
+
+5단계 커밋은 1–3 + 4 를 돌리되, 4 의 차이를 **판정**한다(멈추고 보고 → 원인이 의존성 변경이고 받아들일 만하면 사용자 확인 뒤 진행).
+
+---
+
+## 0단계 — 기준선
+
+- D10 대로 문서 커밋.
+- `scripts/verify.sh`: 검증 프로토콜 1–4. 테스트 이름 목록은 `target/verify/<라벨>-tests.txt` 에 저장하고 기준(`r55-base`)과 비교. 열 비교는 작은 파이썬 스크립트(시간 열 이름으로 뺌 — 열 순서가 바뀌어도 됨).
+- `cargo test --workspace -- --list` 기준 목록과 합계를 이 문서에 적는다.
+- `r55-base`: HEAD(`19798dc` + 문서) 오프라인 코퍼스. `r5-final` 과 검증 4 — 시간 열 밖 같아야 함(다르면 멈춤 — 캐시나 환경이 바뀐 것).
+- 노력 1일.
+
+## 1단계 — 크레이트 이름·경계 (D1 A 기준)
+
+### 세부 항목
+1. `git mv crates/mb-engine crates/mb-render`, `git mv crates/mb-runtime crates/mb-page`.
+2. `crates/mb-style/` 새로: `git mv` 로 `mb-dom/src/{css, style, dom_select.rs}`·`tests/var_depth.rs`·`examples/css_diag.rs` 를 옮김. `mb-style/Cargo.toml` = `cssparser`·`selectors`·`precomputed-hash` + `mb-dom`. `mb-dom/Cargo.toml` 에서 그 셋을 뺌.
+3. `mb-style/src/lib.rs` 에 `pub(crate) use mb_dom::dom;` + `#[cfg(test)] pub(crate) use mb_dom::html;` — 스타일 코드의 `crate::dom::…`·테스트의 `crate::html::…` 가 그대로(바뀌는 줄 최소, 엔진·런타임의 기존 지름길과 같은 방식).
+4. 매니페스트: 루트 `members`, 각 `path = "../…"`, `[package] name`. **mb-render·mb-page 에 `mb-style` 의존 추가**(mb-page 의 직접 `selectors` 의존은 그대로). **`mb-mcp/Cargo.toml` 23 의 `mb-engine` 의존은 뺀다**(코드 사용 0 — 안 쓰는 의존). `mb-shell` 은 정면을 거치지 않고 `mb_engine` 을 직접 쓴다(`window.rs` 28–30·685·743–744) → `mb_render`.
+5. 경로 치환(코드): `mb_engine` → `mb_render`, `mb_runtime` → `mb_page`, `mb_dom::{css, style, dom_select}` → `mb_style::…`. 정면 다시 내보내기·`pub(crate) use` 지름길의 출처를 고침.
+6. 스크립트·명령: `compat-corpus.sh` 88(`-p mb-page --example survey_cache`), 퍼저 명령(`-p mb-render --test fuzz_layout` — AGENTS.md·`fuzz_layout.rs` 주석 4곳), README·AGENTS.md 의 `-p` 명령.
+7. 모듈 머리 주석(`lib.rs` 넷)을 새 경계로 다시 씀 — 옛 계획("4.9d") 문구 정리. 주석 속 옛 이름 18곳(`compat_probe.rs` 26·`var_depth.rs` 9·`resource.rs` 2·`url.rs` 16·`supports.rs` 33·`window.rs` 25·`error_location.rs` 340·`state/mod.rs` 2591 …). **완료 기준**: `grep -rnE "mb[-_](runtime|engine)"` 가 의도한 곳(옛 문서·대응표·이 문서)만.
+8. 살아 있는 문서 경로(D2 가): AGENTS.md·README·concept·spa-roadmap·compat-round6. 옛 문서 머리에 한 줄.
+9. 사용자에게: `.claude/settings.local.json` 129 의 규칙과 `.idea/mini-browser.iml`(git 무시)이 옛 경로를 가리킴(사용자 파일 — 사용자가 고침), 기억 메모의 퍼저 명령 갱신(이쪽은 내가).
+10. 확인된 것(영향 없음): `build.rs` 없음, `CARGO_PKG_NAME`·`module_path!` 없음, `CARGO_MANIFEST_DIR` 은 깊이만, `#[path]` 는 mb-agent 안, `eval/scenarios` 는 mb-agent 경로만, 골든·고정물에 크레이트 이름 없음, 세션 로그의 `"mb_mcp"` 그대로.
+
+### 위험
+- `target/` 에 옛 크레이트 산출물이 남는다(디스크만 — 필요하면 `cargo clean -p`).
+- 이름이 다른 크레이트끼리 같은 모듈 이름(`resource` 가 mb-dom 과 mb-runtime 둘)이 있다 — 그대로 두되 3단계 점검 항목.
+
+### 노력
+1일.
+
+## 2단계 — `AGENTS.md` 줄이기 (D4 B)
+
+- 새 `docs/history.md`: "테스트 기준선 이력"(줄 105 를 글자 그대로), "호환성 차수 요약"(로드맵 긴 줄들), 그 밖 이력성 단락. 옮긴 단락마다 원래 절 이름을 적음.
+- 새 `docs/gotchas/<영역>.md`(D4 의 영역들): 함정 절의 각 소절을 **글자 그대로** 옮김(1단계에서 바뀐 경로만 반영된 상태).
+- AGENTS.md: 기준선 한 줄 + 링크, 차수당 한 줄, 크기 표를 새 경로·실제 줄 수로(4단계 뒤 한 번 더), 크레이트 대응표(D2), 함정 색인(함정마다 제목 + 원문 첫 문장 + 링크), 규칙 둘("그 영역을 만지기 전에 `docs/gotchas/<영역>.md` 를 읽는다", "테스트 수가 바뀌면 AGENTS.md 한 줄 + `history.md` 덧붙임, 새 함정은 `docs/gotchas/` + 색인 한 줄").
+- 완료 기준: AGENTS.md ≤ 45KB, **지운 문장 0** — 옮기기 전 AGENTS.md 의 문장 집합이 (새 AGENTS.md ∪ history.md ∪ gotchas/*) 에 모두 있음(스크립트로 확인, 경로만 바뀐 문장은 1단계 대응표로 맞춤).
+
+노력 1일.
+
+## 3단계 — 건강 점검 보고서
+
+새 구조에서 아래를 재고 결과를 이 문서의 "점검 결과" 절에 적는다. **바로 고치는 것은 동작 변화 0 이고 한 줄짜리**(주석 정리·`#[allow(dead_code)]` 중 실제로 죽은 코드 지우기·안 쓰는 의존성 빼기)만. 나머지는 목록으로 사용자에게.
+
+| 점검 | 방법 | 결과 처리 |
+|---|---|---|
+| 안 쓰는 의존성 | `cargo machete`(D5) | 확인 뒤 뺌 |
+| 죽은 코드 | `#[allow(dead_code)]` 6곳 하나씩, `pub` 인데 크레이트 밖에서 안 쓰는 항목(검색) | 지우거나 이유 주석 |
+| clippy pedantic 맛보기 | `cargo clippy --workspace -- -W clippy::pedantic` 경고를 **규칙별 개수**로 | 보고만 — 켤 규칙 후보를 사용자에게 |
+| `unsafe` | 4곳(`mb-dom/src/resource.rs`·`tests/decode_peak.rs`·`mb-page/examples/profile_load.rs`·`js/modules.rs` — 5차 3d 때 검토함) | `SAFETY:` 주석이 있는지·아직 필요한지 |
+| NUL 바이트 | `element.rs` 97 | 주석 안의 `\0` 를 이스케이프 글(`\\0`)로 — 동작 0, `grep` 이 다시 읽음. AGENTS.md 함정 절 갱신 |
+| 문서 ↔ 코드 | AGENTS.md 함정 절의 주장(경로·함수 이름)이 지금도 있는지 — 이름 검색 | 낡은 것 목록 |
+| 크레이트 의존 방향 | `cargo tree -e normal --workspace -d`(중복 버전)·내부 의존 그래프 | 그림 + 중복 버전 목록 |
+| 같은 이름 모듈 | `resource`(mb-dom·mb-page) 등 | 이름 바꿀지 목록 |
+| `.gitattributes` | `*.rs` 만 있음 | D6 가면 `*.js` 더함 |
+| 빌드 시간 | `CARGO_TARGET_DIR=target/timings cargo build --release --timings`(따로 대상 디렉터리 — `cargo clean` 은 `target/release/mb-mcp` 와 probe 를 지우므로 쓰지 않음) | 크레이트별 시간 — C(엔진 나누기) 판단 근거 |
+| 테스트 시간 | 대상별 `cargo test` 시간, 느린 테스트 상위 10 | 보고 |
+| 취약점·라이선스 | `cargo audit`(D5) | 보고, 심각하면 바로 사용자에게 |
+| `TODO`/`FIXME` | 1개 | 보고 |
+
+노력 1.5일.
+
+## 4단계 — 큰 파일 쪼개기
+
+### 원칙
+- **옮김만**: 함수 몸통을 고치지 않는다. 바뀌는 것은 `mod`·`use`·가시성(`pub(super)`)·경로 깊이(`super::` → `super::super::`)뿐.
+- 조각 목표 **1,500 줄 이하**(자연스러운 곳에서). `mod.rs` 에는 `mod` 줄·공개 타입·다시 내보내기·핵심 진입점.
+- 바깥 경로 유지: 공개 항목은 `mod.rs` 의 `pub use` 로 옛 경로(`overlay::X`, `view::ScrollState` …)가 그대로.
+- **테스트 옮길 때 주의**(Rust 규칙): 테스트가 한 단계 깊어지면 `super::X` → `super::super::X`(또는 `crate::…`), `include_str!` 경로는 매크로가 있는 파일 기준, `use super::*` 는 부모 이름공간에 있는 이름만. 테스트 수는 대상별로 같아야 한다(검증 1).
+- 크레이트 하나씩 커밋(조각이 많으면 파일 하나씩).
+
+### 파일별 계획 (조사 — 줄 범위는 `19798dc`)
+
+| 파일 | 계획 | 함정 |
+|---|---|---|
+| `overlay.rs` → `overlay/` | `mod.rs`(1–110·1034–1250 공개 타입·`button`·`contains`·`clip`, ~350) · `icons`(111–325) · `badges`(326–906) · `pill`(907–1033) · `cards`+`panel`(1251–2258, ~1,010 — 합침) · `narrow`(2259–2500) · `replay`(2501–2810) · `menu`(2811–3158) · `agent_view`(3159–3588) · `sites`(3589–3898) · `tests/`(배지 ~445·패널 카드 ~357·나머지 ~810) | 아이콘 함수 9 개·`clock`·`mode_word`·`paragraph`·`framed_card`·`minutes`·`clip_start`·`panel_timeline`·`panel_cards`·`VIEW_MARGIN`/`VIEW_PAD` 는 `pub(super)`. 테스트만 쓰는 13 항목(`BADGE_TUCK`·`RowIndex`·`view_rows` …)도 `pub(super)` + 테스트 import |
+| `layout/mod.rs` | 코드 401 줄 그대로, 테스트 → `layout/tests/`(블록·인라인 / 위치 / 여백·줄·float / flex / grid / 견고성 / % 높이 / 3차 / contents·4차 — 각 300–760) | **소스 검사 테스트**: `layout/tests/` 안으로 가면 `include_str!` 경로가 `"../mod.rs"` 등으로. `layout_tree_with_viewport` → `layout_tree_pass` 순서는 mod.rs 에 그대로. **검사 목록에 `line_clamp.rs`·`clip.rs` 를 더한다**(빠져 있던 것 — 둘 다 `"contents"` 글자가 없음). `box_tree.rs` 는 더하지 않는다 — `"contents"` 를 읽도록 허락된 유일한 파일(펼치기 모듈, 63)이라 반드시 실패한다. 검사 안에 "`box_tree.rs` 는 일부러 뺌" 주석. 3761·3763 의 `super::inline::INLINE_SIZE_COMPUTATIONS` 경로 깊이 |
+| `css/mod.rs` | `mod.rs`(1–602) · `sheet.rs`(603–878) · `declaration.rs`(879–1458) · `tests/`(8 주제) | `StylesheetHandler`·`SheetBuild`·`collect_rules`·`parse_declaration_block` 은 `pub(super)`. `CssError`·`selector_over_nesting_cap` 은 mod.rs 에(형제가 `super::` 로 씀) |
+| `style/mod.rs` | 코드 그대로(선택: `computed.rs` 539–981), 테스트 → `style/tests/`(10 주제) | 테스트가 공개 API 만 씀 — 쉬움 |
+| `state/mod.rs` | `mod.rs`(타입·핵심 impl, ~1,000) · `scripts.rs`(1604–1958 + 577–727 메서드를 둘째 `impl BrowserState`) · `frame.rs`(1171–1569) · `input.rs`(1959–2289) · `forms.rs`(2290–2462) · `boot.rs`(2463–2594) · `tests.rs` | 형제(`events`·`lifecycle`·`pointer`)가 `use super::{…}` 로 mod.rs 의 비공개 항목을 씀 — 옮기면 `pub(super)` + mod.rs 에서 다시 `use`. 파일 사이로 불리는 비공개 메서드(`run_scripts`·`refresh_stylesheets`·`build_or_reuse_view` …)는 `pub(super)` |
+| `js/mod.rs` | `mod.rs`(1–734·1439–1523, ~820) · `exec.rs` · `link_tasks.rs` · `dispatch.rs` · `tests/`(6 주제) | `call_hook`·`script_error`·`run_link_tasks`·`settle_link`·`run_script_tasks`·`eval_and_display`·`drain_microtasks`·`in_input_scope`·`fire_details_toggles`·`dispatch_event_inner` 은 `pub(super)` |
+| `render/mod.rs` | 코드 497 줄 그대로, 테스트 → `render/tests/`(5 주제 + 지금의 `clip_tests`) | 두 테스트 모듈이 각자 `display_list`·`texts` 도우미를 정의 — 합치면 이름 충돌(모듈 따로 유지) |
+| `worker.rs` → `worker/` | `mod.rs`(1–1211) · `tool.rs`(1212–1491) · `tests.rs` | **`crate::worker::tests::{serve_page, worker_on}`**(`pub(crate)`)를 `window_mode.rs` 가 씀 — 모듈 경로·가시성 유지 |
+| `view.rs` → `view/` | `mod.rs`(1–327) · `links`(328–568) · `scroll`(569–1222) · `hit`(1223–1438) · `caret`(1439–1636) · `tests.rs` | `collect_link_targets_into`·`collect_image_commands_into`·`moved`·`cut`·`hit_testable`·`box_key`·`node_id_for_layout_box` 는 `pub(super)` |
+| `element.rs` → `element/` | `mod.rs`(훅 등록 함수 1–885) · `bootstrap.js`(D6 가) 또는 `bootstrap.rs` · `helpers.rs`(1495–1855) | 형제(`document.rs` 6·`dom_api.rs` 3·`mod.rs` 2)가 `element::X` 로 쓰는 `pub(super)` 도우미는 `pub(in crate::js)` + `element/mod.rs` 에서 다시 내보냄. NUL 바이트는 3단계에서 이미 없앰 |
+
+테스트 파일:
+
+| 파일 | 계획 |
+|---|---|
+| `mb-page/tests/main_tests.rs` | `tests/main_tests/main.rs` + 주제 모듈(기본·이벤트·타이머·타이핑·키·입력/변경·폼 제출·상태 의사 클래스·textarea·1a 활성화·1b 포인터·1c 스크롤·4b fixed/sticky) — 대상 이름 `main_tests` 유지 |
+| `mb-render/tests/fuzz_layout.rs` | `tests/fuzz_layout/main.rs` + `gen`·`judge`·`shrink`·`css_soup`·`images` — 대상 이름 유지, 시드는 위치와 무관. **자기 바이너리를 `--exact` 이름으로 다시 부르는 테스트**(`ten_thousand_levels_of_nesting_do_not_overflow_the_stack` — 3896–3901)는 `main.rs` 에 둔다(경로가 바뀌면 이름이 안 맞음 — `var_depth.rs`·`dom_depth.rs` 도 같은 꼴) |
+| `mb-agent/tests/actions.rs` | 고정물·서버(~700 줄) → `tests/actions/fixtures.rs` — `demo_file` 의 상대 경로 깊이 확인 |
+| `mb-agent/examples/compat_probe.rs` | `compat_support/*.rs`(`#[path]`)를 더 — CSS 보고(~930)·이상·레이아웃 걷기(~850). `include_str!("../../../scripts/…")` 깊이 확인 |
+
+### 완료 기준
+검증 프로토콜 전부 + 퍼저 3만(레이아웃·그리기·뷰) + 1,500 줄 넘는 `src` 파일 목록(남은 것은 이유와 함께) + AGENTS.md 크기 표 갱신.
+
+### 노력
+3일.
+
+## 5단계 — 툴체인·의존성
+
+- **5a `[workspace.dependencies]`**: 여러 크레이트가 같이 쓰는 의존(`selectors` ×2·`image` ×3·`getrandom` ×2·`url` ×2·`tokio` ×2 …)을 루트 한 곳으로 — 버전은 그대로(동작 0, 검증 1–4). 이후 올리기가 한 줄.
+- **5b 툴체인**(D7): `rust-toolchain.toml` → 1.100.1. 포맷만 바뀌면 그것만 한 커밋, 새 clippy 경고 고침(동작 0 만 — 동작을 바꾸는 제안은 `#[allow]` + 이유). AGENTS.md "Rust 1.94.1 핀" 갱신. 검증 전부 — 컴파일러가 바뀌어 동작이 바뀔 수 있으니 4 의 차이를 판정.
+- **5c semver 호환**: `cargo update`(오늘 58개, **`ureq` 는 D11 대로 `~3.5` 로 묶은 뒤**). 검증 전부 — 차이가 나면 범인 패키지를 반으로 나눠 찾음(`cargo update -p`).
+- **5d 메이저**(D8): `base64` → `getrandom` → `selectors`(두 매니페스트 한 번에) → `resvg`(마지막, 따로 판정). AGENTS.md 함정 절의 버전 이름 갱신.
+- 내려받기: rustup 툴체인(static.rust-lang.org)·crates.io 패키지(개발 도구 — 실사이트 아님, D7·D8 승인에 포함).
+
+노력 2일(`resvg` 의 `Option` 처리·픽셀 판정 포함).
+
+## 6단계 — 성능 프로파일
+
+### 목표
+엔진이 어디서 시간을 쓰는지 사이트별·단계별로 분해하고 핫스팟 목록을 만든다. 6차 3단계(레이아웃 복사·Bloom)의 과녁을 확인한다. 2026-12-05 사용자 셸 "렉"에 대한 답도 여기서(프레임 시간).
+
+### 세부 항목
+- **조용한 기계**: 다른 `cargo`·에이전트·퍼저가 안 돌 때만(5차 교훈 — 병렬 에이전트가 CPU 560%). 시작 전 `uptime`·`ps` 기록.
+- **JS 구간 더하기**(측정 코드만 — 동작 0): `MB_PROFILE` 에 `js::run_scripts`(문서 스크립트 전체)·`js::eval`(스크립트 하나)·`js::drain_jobs`(타이머+마이크로태스크)·`js::dispatch_event` 구간. `profile::time_block` 은 `&'static str` 라벨만 받으므로 스크립트별 라벨은 동적 라벨 함수를 더한다(켜졌을 때만 문자열 만듦). 외부 스크립트 라벨은 **쿼리를 뗀** URL(AGENTS.md "URL 로그는 쿼리 제외").
+- **코퍼스 분해**: 오프라인 코퍼스 25곳 × 5회, 사이트별로 `load_ms` 를 받기(캐시)·파싱·스타일·레이아웃·그리기·래스터·JS 로 나눈 표. 상위 5 사이트 강조.
+- **샘플링**(D5 `samply`): 가장 느린 셋(예: yna·github·enwiki)과 naver 를 `profile_load` 예제로(**오프라인 캐시** — `MB_NET_CACHE_OFFLINE=1`, 기본 URL 쓰지 않음) 차가운·따뜻한 프레임 각각 기록. 빌드는 `CARGO_PROFILE_RELEASE_DEBUG=line-tables-only`(환경 변수 — 매니페스트에 커밋 안 함, 따로 대상 디렉터리). `samply record --save-only` 로 파일만, **웹 UI 에 올리지 않고** 로컬 스크립트(`scripts/profile-top.py` — 프로파일 JSON 에서 함수별 자기 시간 집계)로 상위 20.
+- **프레임 시간(사람 창)**: `mb-shell` 은 사람이 조작해야 하므로 **사용자 실행**: `MB_PROFILE=1 cargo run --release --bin mb-shell -- <url>` 로 스크롤·타이핑할 때 `frame::total` 줄을 붙여 주면 분석. 오프라인 캐시로 띄울 수 있게 명령을 준비(`MB_NET_CACHE=… MB_NET_CACHE_OFFLINE=1`).
+- **보고**: 핫스팟 표(위치·비중·원인 가설·고칠 크기) → D9 대로.
+
+### 노력
+2일(집계 스크립트 포함).
+
+---
+
+## 5.5차 전체 노력·위험 요약
+
+- 합계 **약 11.5일 상당**: 0(1) + 1(1) + 2(1) + 3(1.5) + 4(3) + 5(2) + 6(2).
+- 가장 큰 위험: **테스트가 조용히 사라지는 것**(나누기에서 `mod` 줄 빠뜨림) — 테스트 이름 다중집합 비교로 막음. 그리고 **`resvg` 메이저**(코드 변경 + 픽셀) — 마지막 단독 커밋·그림 판정. 코퍼스는 픽셀을 못 본다.
+- 동작이 바뀔 수 있는 곳은 5단계(툴체인·잠금 파일·메이저)와 D9 의 수정뿐. 1–4단계는 검증 4 의 차이가 0 이어야 한다.
+- 6차 문서의 코드 위치는 5.5차 뒤 낡는다 — D10 대로 5.5차 끝에 고친다.
+
+---
+
+## 진행 표
+
+| 단계 | 상태 | 커밋 | 테스트 수 | 코퍼스 diff(시간 제외) | 메모 |
+|---|---|---|---|---|---|
+| 출발점 | ✅ | `19798dc` | 1570 | — | 5차 완료 |
+| 0 기준선 | 대기 | | | | |
+| 1 크레이트 이름·경계 | 대기 | | | | |
+| 2 AGENTS.md | 대기 | | | | |
+| 3 건강 점검 | 대기 | | | | |
+| 4 큰 파일 | 대기 | | | | |
+| 5 툴체인·의존성 | 대기 | | | | |
+| 6 성능 프로파일 | 대기 | | | | |
+
+## 부록 — 라벨
+
+- `r55-base` — 0단계, HEAD 오프라인(= `r5-final` 과 시간 말고 같아야 함).
+- `r55-crate` · `r55-agents` · `r55-health` · `r55-split-*` · `r55-tc`(툴체인) · `r55-dep-*` — 단계별.
+- `r55-prof-*` — 6단계 시간 측정(조용한 기계).
+
+명령은 5차와 같다(`MB_NET_CACHE=$PWD/compat-cache/net MB_NET_CACHE_OFFLINE=1 scripts/compat-corpus.sh run <라벨>` — 변수 이름은 `net/cache.rs` 에서 다시 확인, release).
