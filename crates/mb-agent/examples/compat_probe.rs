@@ -116,7 +116,10 @@ fn main() {
         ..AgentConfig::default()
     });
     let started = Instant::now();
-    let viewport = match browser.navigate(&url) {
+    // `probe::navigate` (MB_PROFILE) closes the load in stderr —
+    // scripts/profile-corpus.py counts the spans up to it (5.5 stage 6).
+    let navigated = mb_page::profile::time_block("probe::navigate", || browser.navigate(&url));
+    let viewport = match navigated {
         Ok(observation) => observation,
         Err(error) => {
             // Not a page load failure (those show the error page): the URL

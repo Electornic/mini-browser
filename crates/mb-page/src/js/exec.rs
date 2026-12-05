@@ -213,10 +213,16 @@ impl JsRuntime {
                     .borrow_mut()
                     .insert(task.label.clone(), Rc::from(body.as_str()));
                 let mut options = classic_script_options();
+                let label = crate::profile::enabled()
+                    .then(|| crate::profile::url_without_query(&task.label));
                 options.filename = Some(task.label);
                 let previous = self.current_script.get();
                 self.current_script.set(Some(task.node.raw()));
-                let result = self.eval_and_display(&body, options);
+                let result = crate::profile::time_block_detail(
+                    "js::eval",
+                    || label.unwrap_or_default(),
+                    || self.eval_and_display(&body, options),
+                );
                 self.drain_microtasks();
                 self.current_script.set(previous);
                 match result {
@@ -281,6 +287,10 @@ impl JsRuntime {
     }
 
     pub fn drain_pending_jobs(&mut self) {
+        crate::profile::time_block("js::drain_jobs", || self.drain_pending_jobs_inner());
+    }
+
+    fn drain_pending_jobs_inner(&mut self) {
         let mut iterations = 0;
         loop {
             iterations += 1;

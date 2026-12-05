@@ -12,6 +12,14 @@ impl JsRuntime {
     /// `load`, `popstate`, `hashchange`, ...). `which` is "window" or
     /// "document". Returns whether a listener called `preventDefault`.
     pub fn dispatch_global_event(&mut self, which: &str, event_type: &str) -> bool {
+        crate::profile::time_block_detail(
+            "js::dispatch_event",
+            || format!("{which} {event_type}"),
+            || self.dispatch_global_event_inner(which, event_type),
+        )
+    }
+
+    fn dispatch_global_event_inner(&mut self, which: &str, event_type: &str) -> bool {
         let which = which.to_string();
         let event_type = event_type.to_string();
         let prevented = self.context.with(|ctx| {
@@ -178,6 +186,20 @@ impl JsRuntime {
     }
 
     fn dispatch_event_inner(
+        &mut self,
+        target: NodeId,
+        event_type: &str,
+        key: Option<&str>,
+        bubbles: bool,
+    ) -> bool {
+        crate::profile::time_block_detail(
+            "js::dispatch_event",
+            || event_type.to_string(),
+            || self.dispatch_event_untimed(target, event_type, key, bubbles),
+        )
+    }
+
+    fn dispatch_event_untimed(
         &mut self,
         target: NodeId,
         event_type: &str,

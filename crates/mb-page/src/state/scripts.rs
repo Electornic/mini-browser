@@ -8,6 +8,10 @@ impl BrowserState {
     // (network failure, missing entry) are silently dropped — same degradation
     // pattern as broken stylesheets / images.
     pub(super) fn run_scripts(&mut self) {
+        profile::time_block("js::run_scripts", || self.run_scripts_inner());
+    }
+
+    fn run_scripts_inner(&mut self) {
         // Collect script bodies under a short-lived borrow so JS execution
         // (which may take a borrow_mut via the shared Document handle to
         // mutate the DOM) doesn't overlap with our read.
@@ -81,6 +85,15 @@ impl BrowserState {
     /// element while it runs — compat round 4 2a); an error becomes the
     /// console's "Uncaught …" line.
     fn run_document_script(&mut self, script: ScriptSource) {
+        let label = script.url.clone();
+        profile::time_block_detail(
+            "js::eval",
+            || profile::url_without_query(&label),
+            || self.run_document_script_inner(script),
+        );
+    }
+
+    fn run_document_script_inner(&mut self, script: ScriptSource) {
         let ScriptSource {
             source,
             url,

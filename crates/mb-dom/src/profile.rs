@@ -37,6 +37,41 @@ pub fn time_block<R>(label: &'static str, f: impl FnOnce() -> R) -> R {
     result
 }
 
+/// [`time_block`] with a detail after the time —
+/// `[mb-profile] <label>: X.XXms <detail>`. `detail` runs only when
+/// profiling is on, so a dynamic string (a script URL) costs nothing
+/// otherwise. The label stays `'static` so lines aggregate by it.
+pub fn time_block_detail<R>(
+    label: &'static str,
+    detail: impl FnOnce() -> String,
+    f: impl FnOnce() -> R,
+) -> R {
+    if !enabled() {
+        return f();
+    }
+    let start = Instant::now();
+    let result = f();
+    let elapsed = start.elapsed();
+    eprintln!(
+        "[mb-profile] {}: {:.2}ms {}",
+        label,
+        elapsed.as_secs_f64() * 1000.0,
+        detail()
+    );
+    result
+}
+
+/// `url` without its query (`?…`), fragment kept — profile lines name
+/// scripts by URL, and URL logs leave the query out (tokens live there).
+/// `https://a.test/x.js?v=1#inline-0` → `https://a.test/x.js#inline-0`.
+pub fn url_without_query(url: &str) -> String {
+    let hash = url.find('#').unwrap_or(url.len());
+    match url[..hash].find('?') {
+        Some(q) => format!("{}{}", &url[..q], &url[hash..]),
+        None => url.to_string(),
+    }
+}
+
 /// Manual span for cases where `time_block` doesn't fit (e.g. the timed work
 /// spans multiple borrows and rearranging it under a closure would be
 /// awkward). Caller is responsible for calling `.end()`; dropping without
@@ -62,5 +97,31 @@ impl Span {
                 self.start.elapsed().as_secs_f64() * 1000.0
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::url_without_query;
+
+    #[test]
+    fn profile_script_labels_drop_the_query_but_keep_the_fragment() {
+        assert_eq!(
+            url_without_query("https://a.test/x.js"),
+            "https://a.test/x.js"
+        );
+        assert_eq!(
+            url_without_query("https://a.test/x.js?token=s3cret"),
+            "https://a.test/x.js"
+        );
+        assert_eq!(
+            url_without_query("https://a.test/p?q=1#inline-2"),
+            "https://a.test/p#inline-2"
+        );
+        // A `?` inside the fragment is not a query.
+        assert_eq!(
+            url_without_query("https://a.test/p#a?b"),
+            "https://a.test/p#a?b"
+        );
     }
 }
