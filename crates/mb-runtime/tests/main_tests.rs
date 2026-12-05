@@ -4841,4 +4841,39 @@ mod tests {
         assert_eq!(b.address_input, "나무");
         assert!(b.address_bar_focused, "{before}");
     }
+
+    // ---- compat round 5: idle frames stay idle (1e window check, freeze) ----
+
+    #[test]
+    fn idle_frames_with_a_resting_pointer_reuse_the_view() {
+        // A page with every round-5 path armed — a scrolled container, a
+        // focused text field (IME request every frame), a resting person's
+        // pointer over a box with pointer listeners — must not rebuild the
+        // view or ask for continuous redraws once it is quiet.
+        let mut b = scr_page(concat!(
+            r#"<input id="q"><details><summary>More</summary><p>Body</p></details>"#,
+            "<script>var moves = 0; document.getElementById('outer').addEventListener(",
+            "'mousemove', function () { moves++; });</script>"
+        ));
+        act_js(&mut b, "document.getElementById('outer').scrollTop = 40");
+        act_focus(&mut b, "q");
+        let at = ptr_point(&mut b, "outer");
+        for _ in 0..3 {
+            ptr_frame(&mut b, Some(at), false, false, false);
+        }
+        let view = b.current_view().unwrap();
+        let revision = b.parsed_document.borrow().revision();
+        let moves = act_js(&mut b, "moves");
+        for _ in 0..20 {
+            ptr_frame(&mut b, Some(at), false, false, false);
+            let _ = b.ime_request();
+        }
+        assert!(
+            std::rc::Rc::ptr_eq(&view, &b.current_view().unwrap()),
+            "idle frames reuse the view"
+        );
+        assert_eq!(b.parsed_document.borrow().revision(), revision);
+        assert_eq!(act_js(&mut b, "moves"), moves, "no move events at rest");
+        assert!(!b.wants_continuous_redraw(), "nothing asks for frames");
+    }
 }

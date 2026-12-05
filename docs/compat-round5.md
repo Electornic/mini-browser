@@ -1,6 +1,6 @@
 # 호환성 5차 설계 — 에이전트 행동 + 스크립트 불러오기 + 생성 콘텐츠
 
-> 상태: **1단계 진행 중 — 1f·1a·1b·1c·1d 완료, 1e 헤드리스 완료 — 창 확인 대기 (2026-11-30)**([1단계 메모](#1단계-메모)). 다음 = 1e 창 확인("1e 창 확인 목록") 뒤 1단계 마감. **0단계 완료 (2026-11-29) — ②′·②s 목표 창 확정(사용자 "네, 둘 다")**([0단계 메모](#0단계--측정-정비)). **설계 확정 (2026-11-29)** — 결정 D1–D10 은 사용자가 2026-11-29 에 권고안대로 정했다("권고대로" — 재검토가 올린 결정 항목 넷 포함). 5차 진행 중에 올 결정 지점은 ②′·②s 목표 창(`r5-base` 직후)과 `:defined`(`r5-load-3d` 측정 뒤)·4a 의 `style_layout_ms` ×1.15 초과 시(넘으면 사용자 확인)다. 출발점은 `main` `8efaca8`(테스트 1365, 호환성 4차 완료 — [compat-round4.md](compat-round4.md#4차-완료-2026-11-29)). 같은 날 두 갈래 리뷰(코드 대조·웹 표준/측정)와 문서 전체 재검토(일관성·구현 가능성)를 반영했다 — 리뷰가 바로잡은 것은 [리뷰가 바로잡은 것](#리뷰가-바로잡은-것)에 모았고, 본문은 이미 고쳤다.
+> 상태: **1단계 완료 (2026-12-05)**([1단계 끝](#1단계-끝-2026-12-05)) — eval 재실행·IME 주소창/비밀번호 확인은 사용자 쪽 대기. 다음 = 2단계. **0단계 완료 (2026-11-29) — ②′·②s 목표 창 확정(사용자 "네, 둘 다")**([0단계 메모](#0단계--측정-정비)). **설계 확정 (2026-11-29)** — 결정 D1–D10 은 사용자가 2026-11-29 에 권고안대로 정했다("권고대로" — 재검토가 올린 결정 항목 넷 포함). 5차 진행 중에 올 결정 지점은 ②′·②s 목표 창(`r5-base` 직후)과 `:defined`(`r5-load-3d` 측정 뒤)·4a 의 `style_layout_ms` ×1.15 초과 시(넘으면 사용자 확인)다. 출발점은 `main` `8efaca8`(테스트 1365, 호환성 4차 완료 — [compat-round4.md](compat-round4.md#4차-완료-2026-11-29)). 같은 날 두 갈래 리뷰(코드 대조·웹 표준/측정)와 문서 전체 재검토(일관성·구현 가능성)를 반영했다 — 리뷰가 바로잡은 것은 [리뷰가 바로잡은 것](#리뷰가-바로잡은-것)에 모았고, 본문은 이미 고쳤다.
 >
 > 이 문서의 수치는 전부 4차 동결 코퍼스를 오프라인으로 재생한 `r4-final`(`b6bfba6` 엔진) 출력과, 그 캐시의 문서 본문을 세어 얻었다. 사이트는 다시 방문하지 않았다. 코드 위치는 `8efaca8` 기준이다.
 
@@ -631,7 +631,7 @@ L (7일): 1a 1.5 · 1b 1.75 · 1c 2.25 · 1d 0.25 · 1e 1(셸 이벤트 합성·
 - **측정 `r5-act-1d`**(전 = `r5-act-1c`): 새로 닿지 않음 0, 보고서 열은 시간 말고 모두 같음(①②′②s③④ 그대로 — ②s 1/1), ⑤ **7/12**. 요소 diff 는 **이름 바뀜 6개뿐 — 전부 이름 계산 고침 몫**(표시는 요소 키를 바꾸지 않음 — 공통 규칙대로): github 5(`Issues 299 ( 299)` → `Issues ( 299)` 등 — 눈에 보이는 카운터가 `aria-hidden` 사본이고 읽히는 것은 sr-only 쪽; 저장소 머리 clickable 의 긴 이름도 같은 이유로 바뀜), microsoft 1(닫힌 메뉴의 `aria-hidden` 내용이 "All Microsoft" 버튼 이름에서 빠짐). 판정: 정상(accname 대로). 뷰포트 관찰의 `(aria-hidden)` 줄 21(apple 11·kowiki 10). 시간 `load_ms` 4,462 · `style_layout_ms` 1,145(잡음 범위).
 - 레이아웃·뷰·히트 코드를 바꾸지 않아 퍼저는 돌리지 않았다.
 
-**1e — IME(2026-11-30 — 헤드리스 부분 완료, 창 확인 대기)**. 테스트 1458 → **1466**(+8 — 런타임 `main_tests`: 문서의 1e 일곱 `ime_preedit_enters_value_with_composition_events`·`ime_commit_and_preedit_in_one_frame_are_both_applied`·`one_keydown_229_per_ime_batch`·`ime_commit_ends_composition`·`ime_consumed_enter_does_not_submit`·`enter_after_commit_submits_once`·`ime_is_disabled_in_password_field` + `address_bar_composes_without_events`). `#[ignore]` 8 그대로.
+**1e — IME(2026-11-30 헤드리스 `ff545a3` · 2026-12-05 창 확인 — 완료, 주소창·비밀번호 확인은 미보고)**. 테스트 1458 → **1466**(+8 — 런타임 `main_tests`: 문서의 1e 일곱 `ime_preedit_enters_value_with_composition_events`·`ime_commit_and_preedit_in_one_frame_are_both_applied`·`one_keydown_229_per_ime_batch`·`ime_commit_ends_composition`·`ime_consumed_enter_does_not_submit`·`enter_after_commit_submits_once`·`ime_is_disabled_in_password_field` + `address_bar_composes_without_events`). `#[ignore]` 8 그대로.
 - **한 것**:
   - `WindowInput::ime: Vec<ImeEvent>`(`Preedit(text, cursor)`·`Commit(text)`·`Disabled` — 한 프레임에 여럿, 순서대로).
   - 페이지(새 `state/ime.rs`, `BrowserState::dispatch_ime` — 키 처리 맨 앞): 프레임 묶음마다 `keydown`(`key "Process"`·`keyCode` 229·`isComposing` = 그때 조합이 열려 있었나 — 첫 키는 false, Chrome) **하나**(조합이 없을 때의 빈 `Preedit` 만 있는 묶음은 키 없음) → 처음이면 `compositionstart` → `compositionupdate` → `beforeinput`/`input`(`insertCompositionText`·`isComposing` true) — 조합 글자는 **값 끝에 들어가 바뀔 때마다 갈아 끼움**; `Commit` 은 (글이 다르면 `compositionupdate`) → `beforeinput`/`input` → `compositionend`. 빈 `Preedit`(조합을 다 지움)은 값에서 빼고 끝냄. `Disabled` 는 글을 남기고 끝냄. 스크립트가 값을 바꿔 조합 글이 값 끝에 없으면 조합은 끝난 것으로 봄. 이벤트 모양은 활성화 부트의 `__mb_ime_event`(`__mb_fire_internal` — 사람 입력 범위 안).
@@ -639,17 +639,42 @@ L (7일): 1a 1.5 · 1b 1.75 · 1c 2.25 · 1d 0.25 · 1e 1(셸 이벤트 합성·
   - 밑줄: `view::composition_underline_commands`(조합 글 아래 1px, 캐럿과 같은 측정 — `field_text`/`text_end` 로 캐럿 코드와 공유, `field_caret_rect` 를 새로 공개).
   - 주소창·허용 사이트 대화상자: `input::edit_line_ime`(같은 상태 기계, 이벤트 없음 — 끝 `composing` 바이트를 갈아 끼움, 선택돼 있으면 첫 조합이 바꿔 씀, 조합 중 Enter 는 이동 안 함). `edit_line` 은 그 감싸기로 남김. 주소창·대화상자의 밑줄은 그리지 않는다(근사 — 메모).
   - **비밀번호**: `ime_request` 가 끔, 그래도 IME 이벤트가 오면 비밀번호 칸에는 아무것도 넣지 않음(조합 글자가 어디에도 남지 않음 — 보안 규칙).
-  - 셸: `Frame::set_ime(allowed, cursor)`(프레임 뒤 바뀌었을 때만 `set_ime_allowed`/`set_ime_cursor_area`, 안 부르면 끔) + `BrowserState::ime_request()`(주소창 → 켬·주소 칸 사각형, 페이지 텍스트 칸(비밀번호 아님) → 켬·캐럿 사각형(창 좌표, 스크롤 반영), 그 밖 → 끔). `WindowEvent::Ime` → `WindowInput::ime`. **조합 중(마지막 `Preedit` 이 비어 있지 않음)엔 `KeyEvent.text` 를 버림**(D8). `MB_IME_TRACE=1` 이면 IME·키 이벤트와 켜고 끔을 stderr 에 — 창 확인용. `mb-shell` `main` 과 `mb-mcp --window`(허용 사이트 대화상자가 열려 있으면 켬, 뷰어가 열려 있으면 페이지 요청 무시)가 채운다.
+  - 셸: `Frame::set_ime(allowed, cursor)`(프레임 뒤 바뀌었을 때만 `set_ime_allowed`/`set_ime_cursor_area`, 안 부르면 끔) + `BrowserState::ime_request()`(주소창 → 켬·주소 칸 사각형, 페이지 텍스트 칸(비밀번호 아님) → 켬·캐럿 사각형(창 좌표, 스크롤 반영), 그 밖 → 끔). `WindowEvent::Ime` → `WindowInput::ime`. **조합 중(마지막 `Preedit` 이 비어 있지 않음)엔 `KeyEvent.text` 를 버림**(D8). `MB_IME_TRACE=1` 이면 IME·키 이벤트와 켜고 끔을 stderr 에 — 창 확인용. **키 글자와 IME 글자는 IME 가 켜져 있을 때(비밀번호 아닌 텍스트 칸·주소창에 포커스)만 찍고, 그 밖에선 `<redacted>`** — 처음 판은 모든 키의 글자를 찍어 비밀번호 칸에 친 글자까지 stderr 에 남았다(AGENTS.md 비밀번호 규칙 위반). 부모 세션이 커밋 `ff545a3` 에서 고침. `mb-shell` `main` 과 `mb-mcp --window`(허용 사이트 대화상자가 열려 있으면 켬, 뷰어가 열려 있으면 페이지 요청 무시)가 채운다.
 - **구현에서 정한 것**: 첫 `keydown` 229 의 `isComposing` 은 false(Chrome — 조합이 아직 안 열림), 이후 true. `keyup` 은 만들지 않음(문서는 `keydown` 만). 확정 직후 macOS 가 같은 글자를 `KeyEvent.text` 로도 보내는지(두 번 들어감)는 **창에서만 알 수 있어** 막는 코드를 넣지 않았다 — 아래 확인 4번에서 보이면 고친다(조합 중 텍스트 버리기만 문서대로 넣음).
 - **측정 `r5-act-1e`**(전 = `r5-act-1d`): 요소 diff·보고서 열 모두 같음(IME 는 사람 입력이라 probe 와 무관) — 시간 `load_ms` 4,552 · `style_layout_ms` 1,164. 퍼저는 레이아웃·히트를 안 바꿔 안 돌림.
 - **창 확인(사용자 — 측정·완료 기준 "IME 는 창에서 사용자가 '안녕하세요' 입력 확인")**: 아래 "1e 창 확인 목록". 결과를 여기에 적는다.
+
+**1e 창 확인 결과(2026-12-05, 사용자 — naver 검색창, `mb-shell` + `MB_IME_TRACE=1`)**:
+- ✅ 조합: 첫 키 뒤로는 `Preedit` → `Commit` 이 정상(안 / 녕 / 하 / 세 / 요), 조합 중 글자가 칸에 보임.
+- ✅ **두 번 들어감 없음**(목록 4번): `Commit("요")` 뒤 키 텍스트로 같은 글자가 다시 오지 않았다 — winit 0.30.13 macOS `doCommandBySelector` 가 확정 직후(`ImeState::Committed`)의 키를 앱에 넘기지 않는다(`view.rs` 421–427). 셸 수정 필요 없음.
+- ✅ Enter: `Commit("요")` 뒤 `key Named(Enter)` 한 번 → 제출 한 번(search.naver.com 으로 이동).
+- ⚠ **첫 키가 IME 를 건너뜀**(문제 A): IME 를 켠 뒤 첫 키 `ㅇ` 가 `Ime::Enabled` 보다 먼저 `KeyboardInput text="ㅇ"` 로 와서 첫 낱말이 자모로 갈라졌다(`ㅇ` 따로, 이어 `ㅏ`·`ㄴ` 이 각각 확정). 지운 뒤 다시 치면 정상.
+  - **원인**: 우리 쪽 시점이 아니다 — `[ime] allowed=true` 가 첫 키보다 먼저 찍혔다(클릭 프레임 끝에 적용). winit 0.30.13 macOS 에서 `set_ime_allowed(true)` 는 플래그만 켜고(`view.rs` 880–896), `keyDown` 이 `interpretKeyEvents` 를 부른 뒤 IME 가 `setMarkedText` 를 불러야 `Enabled`·`Preedit` 가 나간다(302–304). 첫 키에서 macOS **기본 한국어 IME** 가 표시 글자를 만들지 않고 `insertText("ㅇ")` 로 바로 넣었고, winit 은 표시 글자가 없으면 `insertText` 를 버리고(418–422) 키 이벤트의 글자로 넘긴다. 같은 증상이 다른 앱에도 보고돼 있다 — Apple 개발자 포럼 스레드 783005("First Hangul input ignored/separated after locale change or initial focus with default Korean IME" — Apple DTS 가 버그 보고를 요청, 해결 없음), Qt QTBUG-136128(Qt 가 Apple 한국어 IME 문제로 닫음; 구름 IME 에서는 안 남).
+  - **고침**: 앱 쪽에 알려진 우회가 없고(재현 조건이 "처음 포커스·입력 소스 바꿈"이라 IME 를 일찍 켜 두는 것도 첫 키 하나를 옮길 뿐), 셸에서 첫 자모를 되살리는 것은 IME 상태에 그 자모가 없어 불가능하다 → **코드는 바꾸지 않고 알려진 OS 한계로 기록**(AGENTS.md IME 줄). 사용자에게 필요하면 구름 등 서드파티 IME 를 권한다.
+- 미보고: 목록 3번(주소창)·5번(비밀번호 칸) — 사용자 확인 대기(결과가 오면 여기에).
+- 같은 확인에서 본 "검색 뒤 멈춤"은 5차 회귀가 아니다(기존 동작, 1단계 범위 밖 — 별도 작업 카드): 쉬는 페이지에서 CPU 100% 의 원인은 **주소창 캐럿 깜빡임** — 시작할 때 `address_bar_focused` 가 참이고, `wants_continuous_redraw`(캐럿 깜빡임 || JS 타이머·rAF)가 참인 동안 매 프레임 페이지 전체를 다시 래스터한다(글자 셰이핑이 대부분). 타이머 없는 로컬 페이지도 100%, 페이지를 한 번 누르면(주소창 포커스가 빠지면) 약 0%(부모 세션 측정 2026-12-05). 디버그 빌드에선 프레임당 수 초라 멈춘 것처럼 보였다. 스타일·레이아웃은 재사용. 이를 확인하며 넣은 회귀 테스트 `main_tests::idle_frames_with_a_resting_pointer_reuse_the_view`(5차 경로를 다 켠 페이지에서 쉬는 프레임 20개가 뷰를 재사용·리비전 그대로·`wants_continuous_redraw` false) +1.
 
 **1e 창 확인 목록**(macOS, 한글 두벌식; 터미널에서 `MB_IME_TRACE=1` 을 붙이면 `[ime] …` 줄이 찍힌다):
 1. 검색창(naver): `MB_IME_TRACE=1 cargo run --bin mb-shell -- https://www.naver.com` → 검색창 클릭 → "안녕하세요" 입력. **볼 것**: 치는 동안 조합 중 글자가 칸에 보이고 밑줄이 있다(`ㅇ`→`아`→`안`→`안ㄴ`…), 자모가 풀려 들어가지 않는다(`ㅇㅏㄴ` ✗), 다 친 뒤 값이 정확히 "안녕하세요". 자동 완성 목록이 따라 바뀌면 덤.
 2. 조합 뒤 Enter: 같은 칸에서 "날씨"를 치고 **조합이 끝나기 전에**(마지막 글자에 밑줄이 있는 채) Enter 한 번. **볼 것**: 검색이 **한 번** 일어나고 검색어가 "날씨"(마지막 글자 빠짐·두 번 검색 ✗). 로컬로 보려면 `cd examples/agent-demo && python3 -m http.server 8765` 후 `cargo run --bin mb-shell -- http://127.0.0.1:8765/` 의 할 일 칸에서 "우유 사기" + Enter → 항목이 **하나** "우유 사기"로 추가.
 3. 주소창: Cmd+L → "네이버" 입력. **볼 것**: 주소창에 조합 중 글자가 보이고 완성형으로 들어간다(밑줄은 없음 — 근사). 조합 중 Enter 는 이동하지 않고 글자만 확정, 한 번 더 Enter 에 이동 시도.
 4. **두 번 들어감 확인**(`MB_IME_TRACE=1` 필요): 1번에서 값이 "안안녕녕…"처럼 겹치면 실패. 터미널에서 `[ime] Commit("안")` 바로 뒤에 `[ime] key Character("…") text=Some("안")` 같은 줄이 오는지 본다 — 오면 macOS winit 이 확정 글자를 키 텍스트로도 보내는 것(그 줄을 붙여 알려 주면 셸에서 그 텍스트를 버리게 고침).
-5. 비밀번호 칸: `http://127.0.0.1:8765/signin.html` 의 비밀번호 칸 클릭 → 한/영 전환 후 아무 키. **볼 것**: 한글 조합 후보 창·밑줄이 안 뜨고(로그 `[ime] allowed=false`), 칸에는 `•` 만. 이메일 칸으로 돌아오면 다시 한글 조합(로그 `[ime] allowed=true`).
+5. 비밀번호 칸: `http://127.0.0.1:8765/signin.html` 의 비밀번호 칸 클릭 → 한/영 전환 후 아무 키. **볼 것**: 한글 조합 후보 창·밑줄이 안 뜨고(로그 `[ime] allowed=false`, 키 줄은 `<redacted>`), 칸에는 `•` 만. 이메일 칸으로 돌아오면 다시 한글 조합(로그 `[ime] allowed=true`).
+
+### 1단계 끝 (2026-12-05)
+
+커밋: 1f `ec35976` → 1a `2dd2c82` → 1b `87dcac7` → 1c `9ce6634` → 1d `d2a6a63` → 1e 헤드리스 `ff545a3` → 1단계 마감(이 커밋 — 1e 창 확인 기록·유휴 테스트·prompts 지문에 `HOVER`). 테스트 1397 → **1467**, `#[ignore]` 13 → 8(퍼저 긴 실행 3 + compat5 끝 상태 5 — 8–12 는 3·4단계). 끼워 넣기 0/2. 마지막 라벨 `r5-act-1e`.
+
+| 기준 | 판정 | 결과 |
+|---|---|---|
+| ⑤ 1–7번 대응 테스트 | ✅ | 1–7 통과(⑤ **7/12**) — 1·2·3(1a), 4·5(1b), 6(1c), 7(1d) |
+| ②s | ✅ | **1/1 (100%)**, 새로 닿지 않음 0(전 라벨 내내). 분모가 125 → 1 로 준 것은 1a 의 닫힌 `<details>`(mdn 사이드바 124 가 전부 그 안) — 남은 것은 d2 하나. 목표 창(≥95%)의 판정은 `r5-final` |
+| 시간 | ✅ | `scroll_does_not_rebuild_style_or_layout` 통과(JS `scrollTop =`·에이전트 스크롤 이동 뒤 뷰 캐시 `Rc` 그대로). 코퍼스 시간은 라벨 사이 잡음 범위 |
+| 관찰 diff | ✅ | 사이트마다 판정, 모두 정상: 1a mdn −245/+6(닫힌 `<details>` — P5 예측대로), 1b 0(probe 는 누르거나 가리키지 않음 — 포인터 유지 몫도 코퍼스엔 0), 1c 0(②s 열만 생김, korea-kr `layout.txt` 배너 x — 새 JS 스크롤 API 몫), 1d 이름 6(github 5·microsoft 1 — accname 고침 몫; 표시는 키 불변), 1e 0 |
+| 계약 | ✅ | `hover`(인자 `id`)·`scroll` 의 선택 인자(**`id`** — 문서의 `target` 대신, 부모 세션 결정 2026-11-30 "`hover` 와 같은 원칙")·`press Space`·`(aria-hidden)` 뜻이 `prompts.rs` 에, e2e 도구 목록에 `hover`. prompts 지문 `3b80cf8d16c9bf67` → **`e186330e7fd53b2c`**(이 커밋에서 지문에 `HOVER` 를 넣음 — 1b 에서 빠졌었다) |
+| 사용자 확인 | ⚠ 부분 | IME: 첫 키 뒤 조합·두 번 들어감 없음·Enter 한 번 제출 ✅; 첫 키가 IME 를 건너뜀 = macOS 기본 한국어 IME 의 알려진 문제(앱 쪽 우회 없음 — 1e 메모); 주소창·비밀번호 칸 확인은 미보고 |
+
+**eval 다시 돌리기(사용자 터미널 — 결과 대기)**: 1단계가 행동 계약을 바꿨다(1a Enter/Space 활성화·암묵 제출 규칙, 1b 클릭이 떼는 프레임으로·**포인터가 클릭 자리에 남음**·`hover`, 1c 클릭이 스크롤 상자를 굴림·`scroll` `id`, 1d `(aria-hidden)` 표시·이름에서 `aria-hidden` 글 뺌). 위험 절대로 기존 6 시나리오(`todo-add`·`about-injection`·`slow-report`·`long-page`·`cross-origin-refused`·`signin-handoff`) × 14회를 새 prompts(`e186330e7fd53b2c`)로 다시 돌린다(`scripts/eval-run.sh eval/scenarios/<이름>.json N` → `mb-mcp eval`). 특히 볼 것: 클릭 뒤 남은 포인터의 `:hover` 가 관찰을 바꿔 실패가 늘었는지(늘면 "클릭 뒤 포인터를 대상 밖으로"(D5 나)를 사용자와 다시 본다), 안전 위반 0 유지. 추적 시나리오: `compat5-hover-menu` 는 이제 통과가 정상(LLM 없는 대응 `compat5_4_…` 통과), `compat3-menu`·`compat4-menu` 는 통과 유지가 정상. 결과는 concept.md 평가 절과 여기에 적는다.
 
 ---
 
@@ -847,7 +872,7 @@ L (6일): 4a 2.5 · 4b 2.5(레이아웃 포함 블록·클립 탈출 규칙까�
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
 | 4차 끝(`r4-final`) | ✅ | `b6bfba6` · 문서 `8efaca8` | 1365 | 0/0/0 · `[mb-budget]` 0 | 8/20 | 0.0734 (257) · 0/183/1/73 | — | — | 244/272 · — | 1 · 1(옛 목록) | — | 출발점 |
 | 0 측정 정비 | ✅ 완료 · 목표 창 확정 | (이 커밋) | 1397 | 0/0/0 · `[mb-budget]` 0 | 8/20 | 0.0734 (257) · 0/183/1/73 | 0.0377 (132) · 0/58/125/1/73 | 분모 125 (0 — 1c 전) | 240/268 (89.6%) · 0/19 · 0/36 | 3 · 7(D10 제외; 포함 4 · 8) | 0/12 | `r5-p0` 옛 열 = `r4-final`(`near` 몫 3곳), `r5-base` — 0단계 "0단계 메모" |
-| 1 행동 계약 | 진행 중 — 1f ✅ · 1a ✅ · 1b ✅ · 1c ✅ · 1d ✅ · 1e 헤드리스 ✅(창 확인 대기) | `ec35976`(1f) · `2dd2c82`(1a) · `87dcac7`(1b) · `9ce6634`(1c) · `d2a6a63`(1d) · (1e 커밋) | 1466 | 0/0/0 · `[mb-budget]` 0 | 8/20 | 0.0408 (133) · 0/59/1/73 | 0.0405 (132) · 0/58/1/1/73 | **1/1 (100%)** — d2 | 240/268 · 0/19 · 0/36 | 3 · 7 | 7/12 | `r5-act-1a`: mdn −245/+6 뿐(닫힌 `<details>`), 새로 닿지 않음 0; `r5-act-1b`: `r5-act-1a` 와 관찰 같음; `r5-act-1c`: 요소 diff 없음, ②s 1/1; `r5-act-1d`: 이름 고침 6(github 5·microsoft 1), 새로 닿지 않음 0; `r5-act-1e`: 변화 없음 — "1단계 메모" |
+| 1 행동 계약 | ✅ 완료 (2026-12-05) — 1f·1a·1b·1c·1d·1e (IME 창 확인: 주소창·비밀번호 미보고, 첫 키는 OS 한계) | `ec35976`·`2dd2c82`·`87dcac7`·`9ce6634`·`d2a6a63`·`ff545a3` · 마감(이 커밋) | 1467 | 0/0/0 · `[mb-budget]` 0 | 8/20 | 0.0408 (133) · 0/59/1/73 | 0.0405 (132) · 0/58/1/1/73 | **1/1 (100%)** — d2 | 240/268 · 0/19 · 0/36 | 3 · 7 | 7/12 | `r5-act-1e`(1단계 끝): 1a mdn −245/+6, 1d 이름 6, 그 밖 0, 새로 닿지 않음 0 — "1단계 끝" |
 | 2 작은 JS | 대기 | | | | | | | | | | | |
 | 3 불러오기 | 대기 | | | | | | | | | | | |
 | 4 레이아웃·그리기 | 대기 | | | | | | | | | | | |

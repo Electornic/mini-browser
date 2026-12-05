@@ -147,6 +147,8 @@ pub fn fingerprint() -> String {
         NAVIGATE,
         OBSERVE,
         CLICK,
+        // Compat round 5 1b: the hover tool's text is part of the contract.
+        HOVER,
         TYPE,
         PRESS,
         SCROLL,
