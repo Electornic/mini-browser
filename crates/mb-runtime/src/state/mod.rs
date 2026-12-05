@@ -562,40 +562,67 @@ impl BrowserState {
             out
         };
         self.js.install_inline_handlers(&inline_handlers);
-        for ScriptSource {
-            source,
-            url,
-            node,
-            nomodule,
-        } in sources
-        {
-            // `document.currentScript` while it runs (compat round 4 2a).
-            let result = self.js.execute_script(&source, &url, Some(node));
-            crate::js::note_script_run(result.is_ok(), nomodule);
-            if let Err(err) = result {
-                eprintln!("script error: {err}");
-                // Like a browser's "Uncaught …" line: the agent sees it in
-                // the page block's `console:` (never a trusted note — the
-                // summary quotes page source).
-                self.js
-                    .report_console_error(format!("Uncaught in script: {}", err.summary()));
-            }
+        // Compat round 5 3a: parser-blocking scripts in document order
+        // (the parse), then the end of parsing — readiness `interactive`,
+        // the async ones, the deferred ones, `DOMContentLoaded` — then
+        // readiness `complete` and `load`.
+        let (blocking, after_parse): (Vec<ScriptSource>, Vec<ScriptSource>) = sources
+            .into_iter()
+            .partition(|s| s.timing == ScriptTiming::Blocking);
+        let (async_scripts, deferred): (Vec<ScriptSource>, Vec<ScriptSource>) = after_parse
+            .into_iter()
+            .partition(|s| s.timing == ScriptTiming::Async);
+        for script in blocking {
+            self.run_document_script(script);
         }
-        // Document lifecycle: scripts have run against the parsed tree, so
-        // advance readyState and fire the boot events SPA bootstraps wait
-        // on. `DOMContentLoaded` fires on document, `load` on window.
         // `:target` (4b): the parser's "scroll to the fragment" once the
         // tree (scripts included) is there, and again at load if a later
         // script made the element.
         self.indicate_fragment();
-        self.js.set_ready_state("interactive");
+        self.set_ready_state("interactive");
+        for script in async_scripts.into_iter().chain(deferred) {
+            self.run_document_script(script);
+        }
+        // `DOMContentLoaded` fires on document (and bubbles to window),
+        // `load` on window.
         self.js
             .dispatch_global_event("document", "DOMContentLoaded");
-        self.js.set_ready_state("complete");
+        self.set_ready_state("complete");
         self.js.dispatch_global_event("window", "load");
         if self.parsed_document.borrow().target().is_none() {
             self.indicate_fragment();
         }
+    }
+
+    /// Run one document `<script>` (`document.currentScript` = its
+    /// element while it runs — compat round 4 2a); an error becomes the
+    /// console's "Uncaught …" line.
+    fn run_document_script(&mut self, script: ScriptSource) {
+        let ScriptSource {
+            source,
+            url,
+            node,
+            nomodule,
+            timing: _,
+        } = script;
+        let result = self.js.execute_script(&source, &url, Some(node));
+        crate::js::note_script_run(result.is_ok(), nomodule);
+        if let Err(err) = result {
+            eprintln!("script error: {err}");
+            // Like a browser's "Uncaught …" line: the agent sees it in
+            // the page block's `console:` (never a trusted note — the
+            // summary quotes page source).
+            self.js
+                .report_console_error(format!("Uncaught in script: {}", err.summary()));
+        }
+    }
+
+    /// Document readiness changes fire `readystatechange` at the document
+    /// (HTML "update the current document readiness" — it does not bubble).
+    fn set_ready_state(&mut self, state: &str) {
+        self.js.set_ready_state(state);
+        self.js
+            .dispatch_global_event("document", "readystatechange");
     }
 
     /// `Document::default_language` (compat round 4 step 4c): the last
@@ -1460,6 +1487,39 @@ struct ScriptSource {
     /// `nomodule` is set — runs today, skipped once modules run (round 5
     /// 3d); counted apart for the probe's ③ (P1).
     nomodule: bool,
+    /// When it runs relative to the end of parsing (round 5 3a).
+    timing: ScriptTiming,
+}
+
+/// When a document script runs (compat round 5 3a). HTML runs a
+/// parser-blocking script where the parser meets it, an `async` one as
+/// soon as it arrives, a `defer` one after parsing, before
+/// `DOMContentLoaded`. Every body is fetched before the document is
+/// installed, so `async` is approximated as "at the end of parsing, before
+/// the deferred ones, in document order" — a cached async script also
+/// runs before `DOMContentLoaded` in Chrome, and later would miss the
+/// listeners it adds for that event (docs/compat-round5.md 3a).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum ScriptTiming {
+    Blocking,
+    Async,
+    Defer,
+}
+
+impl ScriptTiming {
+    /// `async` / `defer` only mean something on an external script (an
+    /// inline classic ignores both — HTML); `async` wins over `defer`.
+    fn of_classic(element: &dom::ElementData) -> Self {
+        if !element.attributes.contains_key("src") {
+            ScriptTiming::Blocking
+        } else if element.attributes.contains_key("async") {
+            ScriptTiming::Async
+        } else if element.attributes.contains_key("defer") {
+            ScriptTiming::Defer
+        } else {
+            ScriptTiming::Blocking
+        }
+    }
 }
 
 fn collect_script_sources(
@@ -1496,6 +1556,7 @@ fn collect_script_sources(
             return;
         }
         let nomodule = elem.attributes.contains_key("nomodule");
+        let timing = ScriptTiming::of_classic(elem);
         if let Some(src) = elem.attributes.get("src") {
             if let Some(body) = externals.get(src) {
                 out.push(ScriptSource {
@@ -1503,6 +1564,7 @@ fn collect_script_sources(
                     url: src.clone(),
                     node: node_id,
                     nomodule,
+                    timing,
                 });
             }
             return;
@@ -1522,6 +1584,7 @@ fn collect_script_sources(
                 url: format!("{page}#inline-{inline_counter}"),
                 node: node_id,
                 nomodule,
+                timing,
             });
             *inline_counter += 1;
         }
