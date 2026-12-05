@@ -134,6 +134,11 @@ pub(super) fn specified_values(
     important.sort_by_key(|m| (Reverse(m.rank), m.specificity, m.rule_order));
 
     let mut values = default_values(document, node_id);
+    // The UA `:focus-visible { outline: auto }` (compat round 5 4d): the
+    // focus ring. A UA default, so any author `outline` wins.
+    if element.focus_visible() {
+        values.insert("outline-style".into(), Value::Keyword("auto".into()));
+    }
     // Presentational hints fold in between UA defaults and any author rules —
     // the HTML spec calls them "presentational hints" and gives them less
     // weight than every selector match, so a `<table border="1">` value

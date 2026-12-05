@@ -312,6 +312,9 @@ struct Gen {
     /// boxes with both vertical insets, wrapping columns — rules on their
     /// own stream, appended after the drawn ones.
     lay_rng: Rng,
+    /// Round 5 4d: `outline` (every style, odd widths and offsets, radii)
+    /// — rules on their own stream, appended after the drawn ones.
+    outline_rng: Rng,
     values: Values,
     budget: usize,
     max_depth: usize,
@@ -343,6 +346,7 @@ impl Gen {
             pseudo_rng: Rng::new(seed ^ 0x0BEF_0AF7),
             pin_rng: Rng::new(seed ^ 0x0F1C_5E7D),
             lay_rng: Rng::new(seed ^ 0x04C1_A3B5),
+            outline_rng: Rng::new(seed ^ 0x04D0_7114),
             values,
             budget,
             max_depth,
@@ -361,6 +365,10 @@ impl Gen {
         if generator.lay_rng.chance(30) {
             let extra = generator.lay_rng.range(1, 4);
             rules.extend((0..extra).map(|_| generator.lay_rule()));
+        }
+        if generator.outline_rng.chance(25) {
+            let extra = generator.outline_rng.range(1, 3);
+            rules.extend((0..extra).map(|_| generator.outline_rule()));
         }
         Case { body, rules }
     }
@@ -737,6 +745,72 @@ impl Gen {
                 4 => format!("margin: {}", rng.pick(&["0", "20px", "-10px auto"])),
                 _ => format!("z-index: {}", rng.pick(&["auto", "0", "3", "-1"])),
             });
+        }
+        Rule { selector, decls }
+    }
+
+    /// Round 5 4d: an `outline` — shorthand or longhands, every style,
+    /// widths and offsets from none to negative (huge only in unbounded
+    /// cases, so the marker classification holds), sometimes with rounded
+    /// corners or a transform — from `outline_rng`.
+    fn outline_rule(&mut self) -> Rule {
+        let odd = self.values == Values::Unbounded;
+        let rng = &mut self.outline_rng;
+        let selector = match rng.below(3) {
+            0 => format!(".{}", rng.pick(CLASSES)),
+            1 => rng.pick(TAGS).to_string(),
+            _ => "*".to_string(),
+        };
+        let style = *rng.pick(&[
+            "auto", "solid", "dashed", "dotted", "double", "groove", "none", "inset",
+        ]);
+        let width = if odd && rng.chance(40) {
+            *rng.pick(&["1e9px", "1e39px"])
+        } else {
+            *rng.pick(&[
+                "1px",
+                "3px",
+                "thin",
+                "thick",
+                "0",
+                "0.5em",
+                "calc(1px - 2px)",
+            ])
+        };
+        let color = *rng.pick(&[
+            "red",
+            "#0000",
+            "currentcolor",
+            "rgb(0 0 255 / 50%)",
+            "invert",
+        ]);
+        let mut decls = Vec::new();
+        if rng.chance(50) {
+            decls.push(format!("outline: {width} {style} {color}"));
+        } else {
+            decls.push(format!("outline-style: {style}"));
+            decls.push(format!("outline-width: {width}"));
+            decls.push(format!("outline-color: {color}"));
+        }
+        if rng.chance(60) {
+            let offset = if odd && rng.chance(40) {
+                *rng.pick(&["-1e9px", "1e9px"])
+            } else {
+                *rng.pick(&["2px", "-2px", "-30px", "0.25em", "50%"])
+            };
+            decls.push(format!("outline-offset: {offset}"));
+        }
+        if rng.chance(30) {
+            decls.push(format!(
+                "border-radius: {}",
+                rng.pick(&["4px", "50%", "0 8px", "9px 0 3px"])
+            ));
+        }
+        if rng.chance(15) {
+            decls.push(format!(
+                "transform: {}",
+                rng.pick(&["rotate(10deg)", "scale(2)", "translate(5px, 5px)"])
+            ));
         }
         Rule { selector, decls }
     }
@@ -4194,6 +4268,17 @@ fn fuzz_generator_covers_its_spec() {
     assert!(
         clamp >= 15 && insets >= 15 && column_wrap >= 15,
         "4c per 200 cases: line clamps {clamp}, both insets {insets}, wrapping columns {column_wrap}"
+    );
+    // Round 5 4d: outlines from their own stream, some offset.
+    let (mut outline, mut offset) = (0, 0);
+    for seed in 1..=200 {
+        let css = Gen::case(seed).css();
+        outline += usize::from(css.contains("outline: ") || css.contains("outline-style: "));
+        offset += usize::from(css.contains("outline-offset: "));
+    }
+    assert!(
+        outline >= 30 && offset >= 15,
+        "4d per 200 cases: outlines {outline}, with an offset {offset}"
     );
     // Step 4: `:is()`/`:where()` and pseudo-elements reach the cascade
     // (the indexed == flat check).

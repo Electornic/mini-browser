@@ -344,6 +344,12 @@ fn paint_self(
     // line; the vector is empty when the value is empty.
     commands.extend(input_value_text_commands(layout_box, alpha));
     commands.extend(check_mark_commands(layout_box, alpha));
+    // The outline last: it sits over the box's own paint (CSS 2.1 appendix
+    // E lets it paint with the box; Chrome paints it after the box's
+    // content, so a later sibling's background can cover it — here too).
+    if let Some(command) = outline_command(layout_box, alpha) {
+        commands.push(command);
+    }
     // Push the inherited+own transform onto the commands this box just emitted.
     // The emitters work in logical (untransformed) coordinates; the affine
     // matrix is the only thing that maps logical → screen pixels.
@@ -1335,6 +1341,90 @@ fn input_value_text_commands(layout_box: &LayoutBox, alpha: f32) -> Vec<DisplayC
             })
         })
         .collect()
+}
+
+/// The colour of `outline-style: auto` — a fixed blue ring, close to
+/// Chrome's focus ring (compat round 5 4d).
+const FOCUS_RING_COLOR: Color = Color {
+    r: 0,
+    g: 95,
+    b: 204,
+    a: 255,
+};
+
+/// `outline` (compat round 5 4d): a ring `outline-width` wide,
+/// `outline-offset` outside the border box, its corners the border radii
+/// grown by offset + width (square corners stay square), as one
+/// `RoundedBorder`. Every style paints solid (`dashed`, `double`, … are
+/// approximated); `auto` is a 2px ring in [`FOCUS_RING_COLOR`] whatever
+/// the width and colour say. Paint only: layout, hit test and scroll
+/// extent ignore it (the document height reads painted bottoms, so a ring
+/// at the very bottom adds its few pixels — as a `box-shadow` does).
+fn outline_command(layout_box: &LayoutBox, alpha: f32) -> Option<DisplayCommand> {
+    let node = layout_box.styled_node()?;
+    if !matches!(node.node_type, crate::dom::NodeType::Element(_)) {
+        return None;
+    }
+    let style = match node.value("outline-style") {
+        Some(Value::Keyword(style)) => style.to_ascii_lowercase(),
+        _ => return None,
+    };
+    let (width, color) = match style.as_str() {
+        "none" | "hidden" => return None,
+        "auto" => (2.0, FOCUS_RING_COLOR),
+        _ => {
+            let width = match node.value("outline-width") {
+                Some(Value::Length(v, Unit::Px)) => *v,
+                Some(Value::Keyword(k)) => match k.to_ascii_lowercase().as_str() {
+                    "thin" => 1.0,
+                    "thick" => 5.0,
+                    _ => 3.0,
+                },
+                None => 3.0,
+                _ => return None,
+            };
+            let color = match node.value("outline-color") {
+                Some(Value::Color(color)) => *color,
+                _ => text_color(node),
+            };
+            (width, color)
+        }
+    };
+    if !(width.is_finite() && width > 0.0) || color.a == 0 {
+        return None;
+    }
+    let offset = match node.value("outline-offset") {
+        Some(Value::Length(v, Unit::Px)) if v.is_finite() => *v,
+        _ => 0.0,
+    };
+    let grow = offset + width;
+    let border_box = layout_box.dimensions.border_box();
+    let rect = Rect {
+        x: border_box.x - grow,
+        y: border_box.y - grow,
+        width: border_box.width + 2.0 * grow,
+        height: border_box.height + 2.0 * grow,
+    };
+    let finite = [rect.x, rect.y, rect.width, rect.height]
+        .iter()
+        .all(|v| v.is_finite());
+    if !(finite && rect.width > 0.0 && rect.height > 0.0) {
+        return None;
+    }
+    let corner = |r: f32| if r > 0.0 { (r + grow).max(0.0) } else { 0.0 };
+    let radii = border_radii(node);
+    let color = apply_alpha(color, alpha);
+    Some(DisplayCommand::RoundedBorder(RoundedBorderCommand {
+        rect,
+        radii: CornerRadii {
+            tl: corner(radii.tl),
+            tr: corner(radii.tr),
+            br: corner(radii.br),
+            bl: corner(radii.bl),
+        },
+        widths: [width; 4],
+        colors: [color; 4],
+    }))
 }
 
 fn border_commands(layout_box: &LayoutBox, alpha: f32) -> Vec<DisplayCommand> {

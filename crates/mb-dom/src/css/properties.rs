@@ -952,6 +952,11 @@ pub const RENDERED: &[&str] = &[
     "min-height",
     "min-width",
     "opacity",
+    // Painted as a ring outside the border box (compat round 5 4d).
+    "outline-color",
+    "outline-offset",
+    "outline-style",
+    "outline-width",
     "overflow",
     "overflow-x",
     "overflow-y",

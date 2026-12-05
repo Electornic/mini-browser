@@ -2447,6 +2447,98 @@ mod tests {
         assert_eq!(frame_value(&browser, "a", "color"), Some(RING));
     }
 
+    /// The rings (`RoundedBorder`) the current frame paints whose rect
+    /// strictly contains the border box of the element with `id`.
+    fn rings_around(browser: &BrowserState, id: &str) -> Vec<render::RoundedBorderCommand> {
+        fn find(b: &layout::LayoutBox, id: &str) -> Option<layout::Rect> {
+            let own = match &b.box_type {
+                layout::BoxType::BlockNode(n)
+                | layout::BoxType::FlexNode(n)
+                | layout::BoxType::GridNode(n)
+                | layout::BoxType::TableNode(n) => match &n.node_type {
+                    mb_runtime::dom::NodeType::Element(e)
+                        if e.attributes.get("id").is_some_and(|v| v == id) =>
+                    {
+                        let d = &b.dimensions;
+                        Some(layout::Rect {
+                            x: d.content.x - d.padding.left - d.border.left,
+                            y: d.content.y - d.padding.top - d.border.top,
+                            width: d.content.width
+                                + d.padding.left
+                                + d.padding.right
+                                + d.border.left
+                                + d.border.right,
+                            height: d.content.height
+                                + d.padding.top
+                                + d.padding.bottom
+                                + d.border.top
+                                + d.border.bottom,
+                        })
+                    }
+                    _ => None,
+                },
+                layout::BoxType::AnonymousBlock => None,
+            };
+            own.or_else(|| b.children.iter().find_map(|c| find(c, id)))
+        }
+        let view = browser.current_view().expect("a view");
+        let target = find(&view.layout_root, id).expect("a box");
+        let mut rings = Vec::new();
+        render::walk_commands(&view.commands, &mut |command| {
+            if let render::DisplayCommand::RoundedBorder(ring) = command
+                && ring.rect.x < target.x
+                && ring.rect.y < target.y
+                && ring.rect.x + ring.rect.width > target.x + target.width
+                && ring.rect.y + ring.rect.height > target.y + target.height
+            {
+                rings.push(*ring);
+            }
+        });
+        rings
+    }
+
+    #[test]
+    fn focus_visible_draws_ring() {
+        // 4d: the UA rule `:focus-visible { outline: auto }` — a keyboard
+        // focus paints a blue ring outside the element; a pointer focus on
+        // a button doesn't (Chrome's heuristic, round 3 4b); a text field
+        // always does; an author `outline: none` wins over the UA rule.
+        let mut browser = browser_with_html_and_css(
+            r#"<div><button id="a">A</button><button id="b">B</button><input id="i"><input id="j"></div>"#,
+            "button, input { display: block; margin: 10px; width: 100px; height: 20px; border: 0; padding: 0 }
+             #j:focus-visible { outline: none }",
+        );
+        frame(&mut browser);
+        assert!(rings_around(&browser, "a").is_empty(), "nothing focused");
+        press_tab(&mut browser);
+        let rings = rings_around(&browser, "a");
+        assert_eq!(rings.len(), 1, "a keyboard focus ring on #a: {rings:?}");
+        let ring = rings[0];
+        assert_eq!(ring.widths, [2.0; 4], "auto = a 2px ring");
+        let c = ring.colors[0];
+        assert!(c.b > c.r && c.b > c.g && c.a == 255, "blue: {c:?}");
+        // Pointer focus on a button: no ring anywhere.
+        click_at(&mut browser, 30.0, 45.0);
+        frame(&mut browser);
+        assert!(rings_around(&browser, "a").is_empty(), "#a lost focus");
+        assert!(
+            rings_around(&browser, "b").is_empty(),
+            "clicked button: no ring"
+        );
+        // A clicked text field shows it.
+        click_at(&mut browser, 30.0, 75.0);
+        frame(&mut browser);
+        assert_eq!(rings_around(&browser, "i").len(), 1, "text entry: ring");
+        // The author turns it off.
+        click_at(&mut browser, 30.0, 105.0);
+        frame(&mut browser);
+        assert!(
+            rings_around(&browser, "j").is_empty(),
+            "author outline: none"
+        );
+        assert!(rings_around(&browser, "i").is_empty());
+    }
+
     #[test]
     fn focus_visible_restyles_when_only_the_cause_changes() {
         // One focusable: click it (pointer, no ring), then Tab wraps onto

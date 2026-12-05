@@ -631,7 +631,7 @@ pub(super) fn parse_border_shorthand<'i>(
 /// `outline: <color> || <style> || <width>` (compat round 4 5c-2) →
 /// `outline-width`/`-style`/`-color`; what it omits resets (`medium`,
 /// `none`, `currentcolor`). The style takes `auto` but not `hidden`.
-/// Parsed only: nothing draws outlines yet.
+/// Painted by `render::display_list` (compat round 5 4d).
 pub(super) fn parse_outline_shorthand<'i>(
     input: &mut CssParser<'i>,
 ) -> Result<Vec<Declaration>, ParseError> {

@@ -2377,6 +2377,73 @@ mod tests {
     }
 
     #[test]
+    fn outline_paints_outside_border_box() {
+        // 4d: `outline` is a ring outside the border box, `outline-offset`
+        // away, following the corners (radius + offset + width). It is
+        // paint only — the next block does not move. Styles other than
+        // `solid` paint solid (`RoundedBorder` draws solid only);
+        // `none` and a zero width paint nothing.
+        let (_, view) = doc_view(
+            "<html><body><div id=o></div><div id=r></div><div id=d></div>\
+             <div id=n></div><div id=z></div><p id=after>z</p></body></html>",
+            "body { margin: 0; } p { margin: 0; } div { width: 50px; height: 30px; margin: 20px; } \
+             #o { border: 2px solid #000; outline: 3px solid #ff0000; outline-offset: 4px; } \
+             #r { border-radius: 5px; outline: 1px solid #0000ff; outline-offset: 2px; } \
+             #d { outline: 2px dashed #00ff00; } \
+             #n { outline: 3px none #ff00ff; } #z { outline: 0 solid #ffff00; }",
+        );
+        let mut rings = Vec::new();
+        crate::render::walk_commands(&view.commands, &mut |command| {
+            if let DisplayCommand::RoundedBorder(ring) = command {
+                rings.push(*ring);
+            }
+        });
+        let ring_in = |r: u8, g: u8, b: u8| {
+            rings
+                .iter()
+                .find(|ring| {
+                    let c = ring.colors[0];
+                    (c.r, c.g, c.b) == (r, g, b)
+                })
+                .copied()
+        };
+        let o = box_with_id(&view.layout_root, "o")
+            .unwrap()
+            .dimensions
+            .border_box();
+        let ring = ring_in(255, 0, 0).expect("#o has an outline");
+        assert_eq!(
+            ring.rect,
+            crate::layout::Rect {
+                x: o.x - 7.0,
+                y: o.y - 7.0,
+                width: o.width + 14.0,
+                height: o.height + 14.0,
+            },
+            "border box {o:?} grown by offset 4 + width 3"
+        );
+        assert_eq!(ring.widths, [3.0; 4]);
+        assert_eq!(ring.radii, crate::render::CornerRadii::default());
+        let ring = ring_in(0, 0, 255).expect("#r has an outline");
+        assert_eq!(
+            ring.radii,
+            crate::render::CornerRadii::uniform(8.0),
+            "radius 5 + offset 2 + width 1"
+        );
+        let d = box_with_id(&view.layout_root, "d")
+            .unwrap()
+            .dimensions
+            .border_box();
+        let ring = ring_in(0, 255, 0).expect("a dashed outline paints (solid)");
+        assert_eq!((ring.rect.x, ring.widths), (d.x - 2.0, [2.0; 4]));
+        assert!(ring_in(255, 0, 255).is_none(), "outline-style: none");
+        assert!(ring_in(255, 255, 0).is_none(), "outline-width: 0");
+        let after = box_with_id(&view.layout_root, "after").unwrap();
+        // 20 margin, #o 34 tall, four more 20 + 30, then the last 20.
+        assert_eq!(after.dimensions.content.y, 274.0, "outlines take no space");
+    }
+
+    #[test]
     fn nested_sticky_shift_is_not_exponential() {
         // 4b (layout fuzzer, seed 7969 — `* { position: sticky; overflow-y:
         // hidden; bottom: … }`): a sticky's push reads the shift of the

@@ -56,6 +56,17 @@ impl std::fmt::Debug for MatchingElement<'_> {
 }
 
 impl<'a> MatchingElement<'a> {
+    /// `:focus-visible`: the focused element, focused from the keyboard —
+    /// or text entry, which always shows it. The UA focus ring (compat
+    /// round 5 4d) asks the same question.
+    pub fn focus_visible(&self) -> bool {
+        self.state.focus == Some(self.id)
+            && self
+                .doc
+                .element_data(self.id)
+                .is_some_and(|elem| self.state.focus_visible || is_text_entry(elem))
+    }
+
     pub fn new(id: NodeId, doc: &'a Document, state: &'a MatchingState) -> Self {
         Self { id, doc, state }
     }
@@ -225,10 +236,7 @@ impl<'a> selectors::Element for MatchingElement<'a> {
             }
             // Focus is tied to the focused element itself — no propagation.
             NonTSPseudoClass::Focus => self.state.focus == Some(self.id),
-            NonTSPseudoClass::FocusVisible => {
-                self.state.focus == Some(self.id)
-                    && (self.state.focus_visible || is_text_entry(elem))
-            }
+            NonTSPseudoClass::FocusVisible => self.focus_visible(),
             // Self or an ancestor of the focused element. Nothing focused
             // (the usual case) is one comparison.
             NonTSPseudoClass::FocusWithin => {
