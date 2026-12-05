@@ -2334,6 +2334,49 @@ mod tests {
     }
 
     #[test]
+    fn line_clamp_limits_height_and_hides_overflow_lines() {
+        // 4c (compat round 4 S6 — korea-kr's headline titles): `display:
+        // -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2`
+        // is a block two lines tall, an ellipsis ends the second line, and
+        // `overflow: hidden` clips the lines after it (a link there is
+        // clipped out, not a false target). Each word span fills a 60px
+        // line (4 chars + the space, 12px each without fonts).
+        let (_, view) = doc_view(
+            "<html><body><div id=c><span>aaaa</span> <span>bbbb</span> <span>cccc</span> \
+             <a id=late href=/x>dddd</a></div><p id=after>z</p></body></html>",
+            "body { margin: 0; font-size: 16px; } p { margin: 0; } \
+             #c { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; \
+             overflow: hidden; width: 60px; line-height: 20px; }",
+        );
+        let c = box_with_id(&view.layout_root, "c").unwrap();
+        assert_eq!(c.dimensions.content.height, 40.0, "two 20px lines");
+        let after = box_with_id(&view.layout_root, "after").unwrap();
+        assert_eq!(
+            after.dimensions.content.y, 40.0,
+            "the next block follows the clamp"
+        );
+        let late = box_with_id(&view.layout_root, "late").unwrap();
+        let late_id = node_id_for_layout_box(late).unwrap();
+        let clip = view.clips.clip_of(late_id).expect("clipped by #c");
+        let top = late.dimensions.border_box().y;
+        assert!(
+            clip.y + clip.height <= top,
+            "line 4 ({top}) is below the clip {clip:?}"
+        );
+        let mut texts = Vec::new();
+        crate::render::walk_commands(&view.commands, &mut |command| {
+            if let DisplayCommand::Text(text) = command {
+                texts.push(text.text.clone());
+            }
+        });
+        assert!(
+            texts.iter().any(|t| t == "bbbb\u{2026}"),
+            "ellipsis ends line 2: {texts:?}"
+        );
+        assert!(texts.iter().any(|t| t == "aaaa"), "{texts:?}");
+    }
+
+    #[test]
     fn nested_sticky_shift_is_not_exponential() {
         // 4b (layout fuzzer, seed 7969 — `* { position: sticky; overflow-y:
         // hidden; bottom: … }`): a sticky's push reads the shift of the

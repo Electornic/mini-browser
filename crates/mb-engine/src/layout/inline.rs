@@ -512,7 +512,7 @@ pub(super) fn is_inline_node(node: &StyledNode) -> bool {
 }
 
 /// The replaced elements the layout sizes on its own (`img`, inline `svg`).
-fn is_replaced(node: &StyledNode) -> bool {
+pub(super) fn is_replaced(node: &StyledNode) -> bool {
     matches!(&node.node_type, NodeType::Element(element)
         if element.tag_name.eq_ignore_ascii_case("img")
             || element.tag_name.eq_ignore_ascii_case("svg"))
@@ -824,7 +824,7 @@ fn layout_inline_block_node_as(
     let own_height = definite_height(node);
     let ratio_height = ratio_content_height(node, content_width, available_width);
     let cb_height = own_height.or(ratio_height.map(|h| clamp_height(node, h)));
-    let (children, auto_content_height) = with_containing_block_height(cb_height, || {
+    let (mut children, mut auto_content_height) = with_containing_block_height(cb_height, || {
         if is_flex_container(node) {
             layout_flex_children(node, &node.children, content_x, content_y, content_width)
         } else if is_grid_container(node) {
@@ -851,6 +851,18 @@ fn layout_inline_block_node_as(
         }
     });
 
+    // `-webkit-line-clamp` (compat round 5 4c): the auto height stops at
+    // the clamped line, an ellipsis ends it.
+    if let Some(lines) = super::line_clamp::line_clamp(node) {
+        auto_content_height = super::line_clamp::clamp(
+            lines,
+            &mut children,
+            content_x,
+            content_width,
+            content_y,
+            auto_content_height,
+        );
+    }
     let content_height = match (own_height, ratio_height) {
         (Some(height), _) => height,
         (None, Some(ratio)) => ratio_used_height(node, ratio, auto_content_height),
@@ -950,7 +962,7 @@ fn takes_inline_space(child: &StyledNode) -> bool {
     !is_display_none(child) && !is_out_of_flow(child)
 }
 
-fn inline_text_line_count(node: &StyledNode, text: &str, wrap_width: f32) -> u32 {
+pub(super) fn inline_text_line_count(node: &StyledNode, text: &str, wrap_width: f32) -> u32 {
     if crate::font_system::shared_font_system().is_none() {
         return 1;
     }
@@ -1007,7 +1019,7 @@ fn inline_char_width(node: &StyledNode) -> f32 {
 // `state::install_fonts`) falls back to the legacy character-count ×
 // `font_size * 0.75` estimate so layout assertions stay deterministic
 // without touching the host's font set.
-fn measure_inline_text(node: &StyledNode, text: &str) -> f32 {
+pub(super) fn measure_inline_text(node: &StyledNode, text: &str) -> f32 {
     if crate::font_system::shared_font_system().is_none() {
         return text.chars().count() as f32 * inline_char_width(node);
     }

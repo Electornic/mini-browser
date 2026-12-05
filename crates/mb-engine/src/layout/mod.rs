@@ -15,6 +15,7 @@ pub mod clip;
 mod flex;
 mod grid;
 mod inline;
+mod line_clamp;
 mod properties;
 mod table;
 mod taffy_bridge;
@@ -3979,18 +3980,141 @@ mod tests {
         // (`position: sticky` left the list in compat round 5 4b — it
         // moves at frame time, `view::ScrollState::pin_shift`.)
         assert!(!unrendered("position", "sticky"));
-        // `display: -webkit-box` stacks its children (Chrome lays them in
-        // a row).
-        assert!(unrendered("display", "-webkit-box"));
+        // (`display: -webkit-box` / `-webkit-inline-box` left it in 4c:
+        // a flex box, `webkit_box_lays_children_in_a_row`.)
+        assert!(!unrendered("display", "-webkit-box"));
+        assert!(!unrendered("display", "-webkit-inline-box"));
+    }
+
+    #[test]
+    fn webkit_box_lays_children_in_a_row() {
+        // 4c: `display: -webkit-box` is Chrome's legacy flexbox — a row by
+        // default (`-webkit-box-orient: horizontal`), a column when
+        // vertical; `-webkit-box-flex` is both grow and shrink (0 by
+        // default: items don't shrink); `-webkit-box-pack: justify`
+        // spreads them.
+        for extra in ["", LEGACY] {
+            let layout = page(
+                &format!(
+                    r#"<div class="w">{extra}<div class="a">a</div><div class="b">b</div></div>
+                       <div class="v">{extra}<div class="c">c</div><div class="d">d</div></div>
+                       <div class="p">{extra}<div class="e">e</div><div class="f">f</div></div>"#
+                ),
+                ".w { display: -webkit-box; width: 300px; } .b { width: 50px; } \
+                 .a { -webkit-box-flex: 1; } \
+                 .v { display: -webkit-box; -webkit-box-orient: vertical; width: 300px; } \
+                 .p { display: -webkit-box; -webkit-box-pack: justify; width: 300px; } \
+                 .c, .d, .e, .f { width: 50px; height: 10px; }",
+                (800.0, 600.0),
+            );
+            let (a, b) = (
+                by_class(&layout, "a").dimensions.content,
+                by_class(&layout, "b").dimensions.content,
+            );
+            assert_eq!(a.y, b.y, "a row ({extra})");
+            assert_eq!(a.width, 250.0, "box-flex grows ({extra})");
+            assert_eq!(b.x, a.x + 250.0);
+            let (c, d) = (
+                by_class(&layout, "c").dimensions.content,
+                by_class(&layout, "d").dimensions.content,
+            );
+            assert_eq!(
+                (c.x, d.y),
+                (d.x, c.y + 10.0),
+                "vertical is a column ({extra})"
+            );
+            let (e, f) = (
+                by_class(&layout, "e").dimensions.content,
+                by_class(&layout, "f").dimensions.content,
+            );
+            assert_eq!(f.x - e.x, 250.0, "pack: justify ({extra})");
+        }
+    }
+
+    #[test]
+    fn absolute_top_bottom_sets_height() {
+        // 4c (compat round 4 S6 — korea-kr's `.visual_item { position:
+        // absolute; top: 0; bottom: 0 }` was 580px for a 320px slide): an
+        // auto height with both insets is what the containing block leaves
+        // (CSS 2.1 §10.6.4), and the box is laid out again at it — a flex
+        // row stretches its items to it, a taller child overflows.
         let layout = page(
-            r#"<div class="w"><div class="a">a</div><div class="b">b</div></div>"#,
-            ".w { display: -webkit-box; } .a, .b { width: 50px; }",
+            r#"<div class="cb"><div class="abs"><div class="item">x</div></div>
+               <div class="abs2"><div class="tall"></div></div></div>"#,
+            ".cb { position: relative; height: 300px; } \
+             .abs { position: absolute; top: 10px; bottom: 20px; left: 0; width: 100px; \
+                    padding: 5px; display: flex; } \
+             .abs2 { position: absolute; top: 0; bottom: 0; left: 200px; } \
+             .tall { height: 500px; width: 10px; }",
             (800.0, 600.0),
         );
-        assert!(
-            by_class(&layout, "b").dimensions.content.y
-                > by_class(&layout, "a").dimensions.content.y
+        let abs = by_class(&layout, "abs").dimensions;
+        assert_eq!(abs.content.height, 260.0, "300 - 10 - 20 - 2×5");
+        assert_eq!(abs.content.y, 15.0);
+        assert_eq!(
+            by_class(&layout, "item").dimensions.content.height,
+            260.0,
+            "the item stretches to the used height"
         );
+        assert_eq!(
+            height_of(&layout, "abs2"),
+            300.0,
+            "a taller child overflows"
+        );
+    }
+
+    #[test]
+    fn column_flex_wraps() {
+        // 4c (compat round 4 S6 — yna's footer menu `flex-direction:
+        // column; flex-wrap: wrap; max-height: 610px` piled 15 columns into
+        // one): a wrapping column breaks its lines at the definite height,
+        // or at `max-height` when the height is auto, and stacks the lines
+        // side by side.
+        for extra in ["", LEGACY] {
+            let items = r#"<div class="i">1</div><div class="i">2</div><div class="i">3</div><div class="i">4</div><div class="i k">5</div>"#;
+            let layout = page(
+                &format!(
+                    r#"<div class="f">{extra}{items}</div><div class="g">{extra}{items}</div>"#
+                ),
+                ".f { display: flex; flex-direction: column; flex-wrap: wrap; max-height: 100px; width: 300px; } \
+                 .g { display: flex; flex-direction: column; flex-wrap: wrap; height: 100px; width: 300px; } \
+                 .i { height: 40px; width: 50px; }",
+                (800.0, 600.0),
+            );
+            for container in ["f", "g"] {
+                let c = by_class(&layout, container);
+                let items: Vec<super::Rect> = c
+                    .children
+                    .iter()
+                    .filter(|b| {
+                        box_styled_node(b).is_some_and(|n| {
+                            matches!(&n.node_type, crate::dom::NodeType::Element(e)
+                                if e.attributes.get("class").is_some_and(|v| v.starts_with('i')))
+                        })
+                    })
+                    .map(|b| b.dimensions.content)
+                    .collect();
+                assert_eq!(items.len(), 5, "{container} ({extra})");
+                let origin = c.dimensions.content;
+                let at: Vec<(f32, f32)> = items
+                    .iter()
+                    .map(|r| (r.x - origin.x, r.y - origin.y))
+                    .collect();
+                assert_eq!(
+                    at,
+                    // `align-content: normal` stretches the three lines
+                    // over the 300px width — 100px each.
+                    vec![
+                        (0.0, 0.0),
+                        (0.0, 40.0),
+                        (100.0, 0.0),
+                        (100.0, 40.0),
+                        (200.0, 0.0)
+                    ],
+                    "{container} ({extra})"
+                );
+            }
+        }
     }
 
     fn height_of(layout: &LayoutBox, class: &str) -> f32 {

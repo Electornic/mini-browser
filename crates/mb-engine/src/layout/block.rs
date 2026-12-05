@@ -140,7 +140,7 @@ fn layout_node_sized(
     let own_height = definite_height(node);
     let ratio_height = ratio_content_height(node, content_width, parent_width);
     let cb_height = own_height.or(ratio_height.map(|h| clamp_height(node, h)));
-    let (children, auto_content_height) = with_containing_block_height(cb_height, || {
+    let (mut children, mut auto_content_height) = with_containing_block_height(cb_height, || {
         if is_flex_container(node) {
             layout_flex_children(node, &node.children, content_x, content_y, content_width)
         } else if is_grid_container(node) {
@@ -315,6 +315,18 @@ fn layout_node_sized(
         }
     });
 
+    // `-webkit-line-clamp` (compat round 5 4c): the auto height stops at
+    // the clamped line, an ellipsis ends it.
+    if let Some(lines) = super::line_clamp::line_clamp(node) {
+        auto_content_height = super::line_clamp::clamp(
+            lines,
+            &mut children,
+            content_x,
+            content_width,
+            content_y,
+            auto_content_height,
+        );
+    }
     let content_height = match (own_height, ratio_height) {
         (Some(height), _) => height,
         (None, Some(ratio)) => ratio_used_height(node, ratio, auto_content_height),

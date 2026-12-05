@@ -28,7 +28,17 @@
 //    drops the boxes (they are children now). Generated content is on most
 //    pages, so most layouts copy.
 //
-// The copy happens only when one of the four occurs — so every layout path (block / inline runs / flex / grid /
+// 5. `display: -webkit-box` / `-webkit-inline-box` (compat round 5 4c):
+//    Chrome's legacy flexbox. Vertical with a `-webkit-line-clamp` it is a
+//    block container whose lines are clamped (CSS Overflow 4's legacy
+//    rule — Blink lays that combination out as block flow); otherwise a
+//    `flex` / `inline-flex` box with `-webkit-box-orient` / `-pack` /
+//    `-align` as direction / justify / align and its items' `-webkit-box-
+//    flex` as both grow and shrink (default 0 — items don't shrink). A
+//    `-webkit-line-clamp` that doesn't apply is dropped from the copy, so
+//    layout reads that property alone (`layout::line_clamp`).
+//
+// The copy happens only when one of the five occurs — so every layout path (block / inline runs / flex / grid /
 // table legacy, and the taffy bridge's `native_child_slots`,
 // `build_taffy_node`, `walk`) sees the same child list and none of them can
 // iterate an unflattened one. `flattened_children` is the one function
@@ -97,6 +107,7 @@ pub(super) fn prepare(root: &StyledNode) -> Cow<'_, StyledNode> {
             .insert("display".into(), Value::Keyword("block".into()));
     }
     copy.children = flattened_children(root);
+    map_webkit_box(&mut copy, root);
     blockify_if_holding_a_block(&mut copy);
     Cow::Owned(copy)
 }
@@ -110,6 +121,8 @@ fn needs_copy(root: &StyledNode) -> bool {
         if declares_contents(node)
             || closed_details_summary(node).is_some()
             || node.generated.as_ref().is_some_and(|g| g.has_boxes())
+            || is_webkit_box(node)
+            || node.specified_values.contains_key(LINE_CLAMP)
             || (is_splittable_inline(node) && node.children.iter().any(is_block_level))
         {
             return true;
@@ -210,8 +223,118 @@ pub(super) fn flattened_children(node: &StyledNode) -> Vec<StyledNode> {
         }
         let mut copy = shallow_copy(child);
         copy.children = flattened_children(child);
+        map_webkit_box(&mut copy, child);
         blockify_if_holding_a_block(&mut copy);
         out.push(copy);
     }
+    if is_webkit_box(node) && !clamps_lines(node) {
+        for item in &mut out {
+            webkit_box_item(item);
+        }
+    }
     out
+}
+
+/// The legacy line-clamp property (CSS Overflow 4 appendix): a number of
+/// lines, on a vertical `-webkit-box` only.
+pub(super) const LINE_CLAMP: &str = "-webkit-line-clamp";
+
+fn keyword<'a>(node: &'a StyledNode, name: &str) -> Option<&'a str> {
+    match node.value(name) {
+        Some(Value::Keyword(k)) => Some(k.as_str()),
+        _ => None,
+    }
+}
+
+/// `display: -webkit-box` or `-webkit-inline-box` as specified.
+fn is_webkit_box(node: &StyledNode) -> bool {
+    matches!(
+        keyword(node, "display"),
+        Some(k) if k.eq_ignore_ascii_case("-webkit-box") || k.eq_ignore_ascii_case("-webkit-inline-box")
+    )
+}
+
+fn is_vertical_webkit_box(node: &StyledNode) -> bool {
+    matches!(
+        keyword(node, "-webkit-box-orient"),
+        Some(k) if k.eq_ignore_ascii_case("vertical") || k.eq_ignore_ascii_case("block-axis")
+    )
+}
+
+/// A vertical `-webkit-box` with a positive whole `-webkit-line-clamp`
+/// (`none` and anything else: no clamp).
+fn clamps_lines(node: &StyledNode) -> bool {
+    is_webkit_box(node)
+        && is_vertical_webkit_box(node)
+        && matches!(node.value(LINE_CLAMP), Some(Value::Number(n)) if *n >= 1.0 && n.fract() == 0.0)
+}
+
+/// 5 on a copy of `original`: the `display` it lays out as.
+fn map_webkit_box(copy: &mut StyledNode, original: &StyledNode) {
+    let set = |copy: &mut StyledNode, name: &str, value: &str| {
+        copy.specified_values
+            .insert(name.into(), Value::Keyword(value.into()));
+    };
+    if !is_webkit_box(original) {
+        copy.specified_values.remove(LINE_CLAMP);
+        return;
+    }
+    let inline =
+        keyword(original, "display").is_some_and(|k| k.eq_ignore_ascii_case("-webkit-inline-box"));
+    if clamps_lines(original) {
+        set(
+            copy,
+            "display",
+            if inline { "inline-block" } else { "block" },
+        );
+        return;
+    }
+    copy.specified_values.remove(LINE_CLAMP);
+    set(copy, "display", if inline { "inline-flex" } else { "flex" });
+    let vertical = is_vertical_webkit_box(original);
+    set(
+        copy,
+        "flex-direction",
+        if vertical { "column" } else { "row" },
+    );
+    set(copy, "flex-wrap", "nowrap");
+    if let Some(pack) = keyword(original, "-webkit-box-pack") {
+        let justify = match pack.to_ascii_lowercase().as_str() {
+            "end" => "flex-end",
+            "center" => "center",
+            "justify" => "space-between",
+            _ => "flex-start",
+        };
+        set(copy, "justify-content", justify);
+    } else {
+        copy.specified_values.remove("justify-content");
+    }
+    if let Some(align) = keyword(original, "-webkit-box-align") {
+        let items = match align.to_ascii_lowercase().as_str() {
+            "start" | "baseline" => "flex-start",
+            "end" => "flex-end",
+            "center" => "center",
+            _ => "stretch",
+        };
+        set(copy, "align-items", items);
+    } else {
+        copy.specified_values.remove("align-items");
+    }
+    for name in ["column-gap", "row-gap", "gap"] {
+        copy.specified_values.remove(name);
+    }
+}
+
+/// An item of a flex-mapped `-webkit-box`: `-webkit-box-flex` (default 0)
+/// is its grow and its shrink; `flex-basis` stays auto.
+fn webkit_box_item(item: &mut StyledNode) {
+    let flex = match item.value("-webkit-box-flex") {
+        Some(Value::Number(n)) if *n >= 0.0 && n.is_finite() => *n,
+        _ => 0.0,
+    };
+    item.specified_values
+        .insert("flex-grow".into(), Value::Number(flex));
+    item.specified_values
+        .insert("flex-shrink".into(), Value::Number(flex));
+    item.specified_values.remove("flex-basis");
 }

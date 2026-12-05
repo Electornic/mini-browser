@@ -56,6 +56,15 @@ pub(super) fn layout_flex_children(
     let direction = flex_direction(container);
     let justify = justify_content(container);
     let align = align_items(container);
+    // A wrapping column (compat round 5 4c) breaks its lines at its
+    // definite height, else at a px `max-height` (yna's footer menu);
+    // with neither it is one line.
+    let column_wrap_size = match direction {
+        FlexDirection::Column if flex_wrap(container) != FlexWrap::NoWrap => {
+            containing_block_height().or_else(|| max_height_px(container))
+        }
+        _ => None,
+    };
 
     let mut boxes: Vec<LayoutBox> = Vec::with_capacity(children.len());
     // Track (boxes index, source styled node) for each in-flow item so pass 2
@@ -90,7 +99,10 @@ pub(super) fn layout_flex_children(
         // absolute slides and controls out 10px wide (korea-kr, exposed by
         // 3c-1). One layout either way. Not while probing a size: the
         // proxy width would become the item's (F1b/5f).
+        // In a wrapping column the lines are as wide as their items, so
+        // its items are laid out at their own width and stretched later.
         let stretch_now = matches!(direction, FlexDirection::Column)
+            && column_wrap_size.is_none()
             && matches!(align, AlignItems::Stretch)
             && !has_explicit_cross_size(child, direction)
             && !in_intrinsic_probe();
@@ -126,12 +138,16 @@ pub(super) fn layout_flex_children(
 
     // Gaps (compat round 4 5a′): between items on the main axis
     // (`column-gap` for a row, `row-gap` for a column) and between lines
-    // on the cross axis (`row-gap`, rows only — columns don't wrap).
+    // on the cross axis (`row-gap` for a row, `column-gap` for a column —
+    // 4c).
     let main_gap = match direction {
         FlexDirection::Row => gap_px(container, "column-gap", Some(content_width)),
         FlexDirection::Column => gap_px(container, "row-gap", containing_block_height()),
     };
-    let cross_gap = gap_px(container, "row-gap", containing_block_height());
+    let cross_gap = match direction {
+        FlexDirection::Row => gap_px(container, "row-gap", containing_block_height()),
+        FlexDirection::Column => gap_px(container, "column-gap", Some(content_width)),
+    };
     let gaps = |n: usize| main_gap * n.saturating_sub(1) as f32;
 
     let total_basis: f32 = in_flow
@@ -143,7 +159,7 @@ pub(super) fn layout_flex_children(
     // already-resolved content_width. Column direction needs an explicit
     // height for `justify-content`/grow to have any leftover to distribute —
     // height: auto falls back to total_basis (+ gaps) so free space is zero.
-    let container_main_size = match direction {
+    let mut container_main_size = match direction {
         FlexDirection::Row => content_width,
         // Inside our child layout the installed containing-block height
         // is this container's own definite height (step 1p).
@@ -155,11 +171,14 @@ pub(super) fn layout_flex_children(
     // Flex lines (5a′): a wrapping row breaks before an item whose
     // hypothetical outer width (base size clamped by min/max-width) plus
     // the gap would overflow the line; the first item of a line always
-    // stays. `nowrap` (and every column) is one line.
+    // stays. `nowrap` is one line; a column wraps the same way on heights
+    // within `column_wrap_size` (4c).
     let wrap = match direction {
         FlexDirection::Row => flex_wrap(container),
+        FlexDirection::Column if column_wrap_size.is_some() => flex_wrap(container),
         FlexDirection::Column => FlexWrap::NoWrap,
     };
+    let break_size = column_wrap_size.unwrap_or(container_main_size);
     let lines: Vec<Vec<(usize, &StyledNode)>> = if wrap == FlexWrap::NoWrap {
         vec![in_flow.clone()]
     } else {
@@ -167,15 +186,23 @@ pub(super) fn layout_flex_children(
         let mut line: Vec<(usize, &StyledNode)> = Vec::new();
         let mut used = 0.0_f32;
         for &(i, child) in &in_flow {
-            let content = boxes[i].dimensions.content.width;
-            let hypothetical = main_axis_outer(&boxes[i], direction) - content
-                + clamp_width(child, content, content_width);
+            let hypothetical = match direction {
+                FlexDirection::Row => {
+                    let content = boxes[i].dimensions.content.width;
+                    main_axis_outer(&boxes[i], direction) - content
+                        + clamp_width(child, content, content_width)
+                }
+                FlexDirection::Column => {
+                    let content = boxes[i].dimensions.content.height;
+                    main_axis_outer(&boxes[i], direction) - content + clamp_height(child, content)
+                }
+            };
             let needed = if line.is_empty() {
                 hypothetical
             } else {
                 used + main_gap + hypothetical
             };
-            if !line.is_empty() && needed > container_main_size + 0.01 {
+            if !line.is_empty() && needed > break_size + 0.01 {
                 lines.push(std::mem::take(&mut line));
                 used = hypothetical;
             } else {
@@ -188,6 +215,24 @@ pub(super) fn layout_flex_children(
         }
         lines
     };
+
+    // A wrapping column with an auto height is as tall as its longest
+    // line (within the `max-height` it broke at).
+    if matches!(direction, FlexDirection::Column)
+        && wrap != FlexWrap::NoWrap
+        && containing_block_height().is_none()
+    {
+        container_main_size = lines
+            .iter()
+            .map(|line| {
+                line.iter()
+                    .map(|&(i, _)| main_axis_outer(&boxes[i], direction))
+                    .sum::<f32>()
+                    + gaps(line.len())
+            })
+            .fold(0.0, f32::max)
+            .min(break_size);
+    }
 
     // Distribute free space along the main axis, line by line.
     for line in &lines {
@@ -406,6 +451,16 @@ fn gap_px(node: &StyledNode, name: &str, base: Option<f32>) -> f32 {
         base.unwrap_or(0.0)
     };
     length.resolve(base).max(0.0)
+}
+
+/// A container's `max-height` in px, when it has one that doesn't need a
+/// percentage base (4c — the line length of a wrapping column with an auto
+/// height).
+fn max_height_px(node: &StyledNode) -> Option<f32> {
+    match length_like(node, "max-height")? {
+        length if !length.has_percent() => Some(length.resolve(0.0)).filter(|v| v.is_finite()),
+        _ => None,
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

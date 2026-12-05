@@ -908,6 +908,9 @@ fn is_native_block(node: &StyledNode) -> bool {
         // automatic minimum (content taller than the ratio grows the box),
         // so the legacy path sizes such a box.
         || aspect_ratio(node).is_some()
+        // `-webkit-line-clamp` (compat round 5 4c): the clamp is applied
+        // where the legacy block paths size a box.
+        || super::line_clamp::line_clamp(node).is_some()
     {
         return false;
     }

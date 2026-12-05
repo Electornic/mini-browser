@@ -878,6 +878,13 @@ pub fn lookup(name: &str) -> Option<ValueKind> {
 /// hand from `styled.value("…")` call sites (inherited lookups included):
 /// when the engine starts reading a property, add it here.
 pub const RENDERED: &[&str] = &[
+    // The legacy flexbox and line clamp (compat round 5 4c), read by the
+    // layout box tree (`layout::box_tree::map_webkit_box`).
+    "-webkit-box-align",
+    "-webkit-box-flex",
+    "-webkit-box-orient",
+    "-webkit-box-pack",
+    "-webkit-line-clamp",
     "align-content",
     "align-items",
     "align-self",

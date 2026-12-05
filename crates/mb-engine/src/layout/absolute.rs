@@ -8,9 +8,14 @@
 // are the entry shim in mod.rs and this module itself.
 
 use super::{
-    LayoutBox, Rect, box_is_absolute, box_is_fixed, box_is_positioned, box_styled_node,
-    clamp_height, definite_height, establishes_fixed_containing_block, has_percent, length_value,
-    outer_rect, shift_layout_subtree, with_containing_block_height,
+    BoxType, LayoutBox, Rect, block::layout_node, box_is_absolute, box_is_fixed, box_is_positioned,
+    box_styled_node, clamp_height, definite_height, establishes_fixed_containing_block,
+    has_percent, inline::is_replaced, length_like, length_value, outer_rect, shift_layout_subtree,
+    with_containing_block_height,
+};
+use crate::{
+    css::{Unit, Value},
+    dom::NodeType,
 };
 
 #[derive(Debug, Clone, Copy)]
@@ -26,6 +31,20 @@ pub(super) fn reposition_absolutes(
     cb: ContainingBlock,
     fixed_cb: ContainingBlock,
 ) {
+    let resolution_cb = if box_is_fixed(layout_box) {
+        Some(fixed_cb)
+    } else if box_is_absolute(layout_box) {
+        Some(cb)
+    } else {
+        None
+    };
+    // The box's own height first (compat round 5 4c): its descendants'
+    // containing block is its padding box.
+    if let Some(target_cb) = resolution_cb {
+        resolve_percent_height(layout_box, target_cb);
+        resolve_inset_height(layout_box, target_cb);
+    }
+
     // If THIS box is positioned, descendants resolve their containing block
     // against this box's padding box. The CB inherited from above is what
     // applies to THIS box itself when it is `position: absolute`. Fixed
@@ -48,15 +67,7 @@ pub(super) fn reposition_absolutes(
         reposition_absolutes(child, child_cb, child_fixed_cb);
     }
 
-    let resolution_cb = if box_is_fixed(layout_box) {
-        Some(fixed_cb)
-    } else if box_is_absolute(layout_box) {
-        Some(cb)
-    } else {
-        None
-    };
     if let Some(target_cb) = resolution_cb {
-        resolve_percent_height(layout_box, target_cb);
         let (delta_x, delta_y) = absolute_offset_delta(layout_box, target_cb);
         if delta_x != 0.0 || delta_y != 0.0 {
             shift_layout_subtree(layout_box, delta_x, delta_y);
@@ -82,6 +93,99 @@ fn resolve_percent_height(layout_box: &mut LayoutBox, cb: ContainingBlock) {
         definite_height(node).unwrap_or_else(|| clamp_height(node, current))
     });
     layout_box.dimensions.content.height = height;
+}
+
+/// An absolutely positioned non-replaced box with `top` and `bottom` and
+/// an auto height is as tall as its containing block leaves (CSS 2.1
+/// §10.6.4 — auto margins are 0), clamped by min/max (compat round 5 4c —
+/// korea-kr's `.visual_item { top: 0; bottom: 0 }` came out 580px in a
+/// 320px slide). Pass 1 sized it by its content, so a different height
+/// lays the box out again at it — its flex items stretch, its centring
+/// and its children's `%` heights follow — at the same place, width and
+/// edges (its descendants are repositioned afterwards, by the caller).
+fn resolve_inset_height(layout_box: &mut LayoutBox, cb: ContainingBlock) {
+    let Some(node) = box_styled_node(layout_box) else {
+        return;
+    };
+    if matches!(node.node_type, NodeType::Text(_)) || is_replaced(node) {
+        return;
+    }
+    let auto_height = match node.value("height") {
+        None => true,
+        Some(Value::Keyword(k)) => k.eq_ignore_ascii_case("auto"),
+        Some(_) => false,
+    };
+    if !auto_height {
+        return;
+    }
+    let (Some(top), Some(bottom)) = (length_like(node, "top"), length_like(node, "bottom")) else {
+        return;
+    };
+    let d = layout_box.dimensions;
+    let used = cb.height
+        - top.resolve(cb.height)
+        - bottom.resolve(cb.height)
+        - d.margin.top
+        - d.margin.bottom
+        - d.border.top
+        - d.border.bottom
+        - d.padding.top
+        - d.padding.bottom;
+    if !used.is_finite() {
+        return;
+    }
+    let used = with_containing_block_height(Some(cb.height), || clamp_height(node, used.max(0.0)));
+    if (used - d.content.height).abs() < 0.5 {
+        return;
+    }
+    // Lay it out again with its pass-1 width and edges fixed and the used
+    // height definite, then give the box back its own styles.
+    let px = |v: f32| Value::Length(v, Unit::Px);
+    let forced_values = [
+        ("height", Some(px(used))),
+        ("min-height", None),
+        ("max-height", None),
+        ("width", Some(px(d.content.width))),
+        ("min-width", None),
+        ("max-width", None),
+        ("box-sizing", Some(Value::Keyword("content-box".into()))),
+        ("margin-top", Some(px(d.margin.top))),
+        ("margin-right", Some(px(d.margin.right))),
+        ("margin-bottom", Some(px(d.margin.bottom))),
+        ("margin-left", Some(px(d.margin.left))),
+        ("padding-top", Some(px(d.padding.top))),
+        ("padding-right", Some(px(d.padding.right))),
+        ("padding-bottom", Some(px(d.padding.bottom))),
+        ("padding-left", Some(px(d.padding.left))),
+        ("aspect-ratio", None),
+    ];
+    let mut forced = node.clone();
+    let mut saved = Vec::with_capacity(forced_values.len());
+    for (name, value) in forced_values {
+        let old = match value {
+            Some(value) => forced.specified_values.insert(name.into(), value),
+            None => forced.specified_values.remove(name),
+        };
+        saved.push((name, old));
+    }
+    let outer = outer_rect(layout_box);
+    let mut cursor = outer.y;
+    let mut relaid = with_containing_block_height(Some(cb.height), || {
+        layout_node(&forced, outer.x, &mut cursor, outer.width)
+    });
+    if let BoxType::BlockNode(n)
+    | BoxType::FlexNode(n)
+    | BoxType::GridNode(n)
+    | BoxType::TableNode(n) = &mut relaid.box_type
+    {
+        for (name, old) in saved {
+            match old {
+                Some(value) => n.specified_values.insert(name.into(), value),
+                None => n.specified_values.remove(name),
+            };
+        }
+    }
+    *layout_box = relaid;
 }
 
 fn padding_box_as_cb(layout_box: &LayoutBox) -> ContainingBlock {

@@ -35,10 +35,10 @@ use super::{Value, media::MAX_MEDIA_NESTING};
 pub const UNRENDERED: &[(&str, Option<&str>)] = &[
     // Layout treats these as static / block. (`position: sticky` is
     // rendered from compat round 5 4b; the `-webkit-sticky` spelling isn't
-    // parsed — the keyword list doesn't have it — so it stays false.)
+    // parsed — the keyword list doesn't have it — so it stays false.
+    // `display: -webkit-box` / `-webkit-inline-box` are rendered from 4c —
+    // a flex box, or a line-clamped block.)
     ("position", Some("-webkit-sticky")),
-    ("display", Some("-webkit-box")),
-    ("display", Some("-webkit-inline-box")),
     ("display", Some("ruby")),
     ("display", Some("ruby-text")),
     ("display", Some("math")),

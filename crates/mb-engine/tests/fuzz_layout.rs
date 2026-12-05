@@ -308,6 +308,10 @@ struct Gen {
     /// containing block of fixed boxes) — rules on their own stream,
     /// appended after the drawn ones.
     pin_rng: Rng,
+    /// Round 5 4c: `-webkit-box` (flex-mapped or line-clamped), absolute
+    /// boxes with both vertical insets, wrapping columns — rules on their
+    /// own stream, appended after the drawn ones.
+    lay_rng: Rng,
     values: Values,
     budget: usize,
     max_depth: usize,
@@ -338,6 +342,7 @@ impl Gen {
             color_rng: Rng::new(seed ^ 0x00C0_10B5),
             pseudo_rng: Rng::new(seed ^ 0x0BEF_0AF7),
             pin_rng: Rng::new(seed ^ 0x0F1C_5E7D),
+            lay_rng: Rng::new(seed ^ 0x04C1_A3B5),
             values,
             budget,
             max_depth,
@@ -352,6 +357,10 @@ impl Gen {
         if generator.pin_rng.chance(35) {
             let extra = generator.pin_rng.range(1, 5);
             rules.extend((0..extra).map(|_| generator.pin_rule()));
+        }
+        if generator.lay_rng.chance(30) {
+            let extra = generator.lay_rng.range(1, 4);
+            rules.extend((0..extra).map(|_| generator.lay_rule()));
         }
         Case { body, rules }
     }
@@ -728,6 +737,100 @@ impl Gen {
                 4 => format!("margin: {}", rng.pick(&["0", "20px", "-10px auto"])),
                 _ => format!("z-index: {}", rng.pick(&["auto", "0", "3", "-1"])),
             });
+        }
+        Rule { selector, decls }
+    }
+
+    /// Round 5 4c: a `-webkit-box` / line clamp, a both-insets absolute box
+    /// or a wrapping column, from `lay_rng`.
+    fn lay_rule(&mut self) -> Rule {
+        let rng = &mut self.lay_rng;
+        let selector = match rng.below(3) {
+            0 => format!(".{}", rng.pick(CLASSES)),
+            1 => rng.pick(TAGS).to_string(),
+            _ => format!(".{} > *", rng.pick(CLASSES)),
+        };
+        let mut decls = Vec::new();
+        match rng.below(3) {
+            0 => {
+                decls.push(
+                    rng.pick(&["display: -webkit-box", "display: -webkit-inline-box"])
+                        .to_string(),
+                );
+                if rng.chance(70) {
+                    decls.push(
+                        rng.pick(&[
+                            "-webkit-box-orient: vertical",
+                            "-webkit-box-orient: horizontal",
+                            "-webkit-box-orient: block-axis",
+                        ])
+                        .to_string(),
+                    );
+                }
+                if rng.chance(60) {
+                    decls.push(format!(
+                        "-webkit-line-clamp: {}",
+                        rng.pick(&["1", "2", "3", "0", "none", "1.5", "1e9"])
+                    ));
+                }
+                if rng.chance(40) {
+                    decls.push(format!(
+                        "{}: {}",
+                        rng.pick(&["-webkit-box-pack", "-webkit-box-align"]),
+                        rng.pick(&["start", "end", "center", "justify", "baseline", "stretch"])
+                    ));
+                }
+                if rng.chance(30) {
+                    decls.push(format!(
+                        "-webkit-box-flex: {}",
+                        rng.pick(&["0", "1", "2", "-1"])
+                    ));
+                }
+            }
+            1 => {
+                decls.push(
+                    rng.pick(&["position: absolute", "position: fixed"])
+                        .to_string(),
+                );
+                for side in ["top", "bottom"] {
+                    decls.push(format!(
+                        "{side}: {}",
+                        rng.pick(&["0", "10px", "-20px", "50%", "calc(10% + 5px)", "1e6px"])
+                    ));
+                }
+                if rng.chance(50) {
+                    decls.push(
+                        rng.pick(&[
+                            "height: auto",
+                            "min-height: 30px",
+                            "max-height: 40px",
+                            "display: flex",
+                            "padding: 5px",
+                        ])
+                        .to_string(),
+                    );
+                }
+            }
+            _ => {
+                decls.push("display: flex".to_string());
+                decls.push("flex-direction: column".to_string());
+                decls.push(
+                    rng.pick(&["flex-wrap: wrap", "flex-wrap: wrap-reverse"])
+                        .to_string(),
+                );
+                decls.push(format!(
+                    "{}: {}",
+                    rng.pick(&["max-height", "height"]),
+                    rng.pick(&["0", "30px", "100px", "50%", "1e6px"])
+                ));
+                if rng.chance(40) {
+                    decls.push(format!(
+                        "{}: {}",
+                        rng.pick(&["column-gap", "row-gap", "align-content"]),
+                        rng.pick(&["5px", "10%", "center", "space-between"])
+                    ));
+                }
+            }
         }
         Rule { selector, decls }
     }
@@ -4078,6 +4181,19 @@ fn fuzz_generator_covers_its_spec() {
     assert!(
         sticky >= 30 && held_fixed >= 20 && pinned_scroll >= 30,
         "4b per 200 cases: sticky with an inset {sticky}, held fixed {held_fixed}, pins next to a scroller {pinned_scroll}"
+    );
+    // Round 5 4c: line clamps, both-insets absolute boxes and wrapping
+    // columns from their own stream.
+    let (mut clamp, mut insets, mut column_wrap) = (0, 0, 0);
+    for seed in 1..=200 {
+        let css = Gen::case(seed).css();
+        clamp += usize::from(css.contains("-webkit-line-clamp: ") && css.contains("-webkit-box"));
+        insets += usize::from(css.contains("top: ") && css.contains("bottom: "));
+        column_wrap += usize::from(css.contains("flex-direction: column; flex-wrap: wrap"));
+    }
+    assert!(
+        clamp >= 15 && insets >= 15 && column_wrap >= 15,
+        "4c per 200 cases: line clamps {clamp}, both insets {insets}, wrapping columns {column_wrap}"
     );
     // Step 4: `:is()`/`:where()` and pseudo-elements reach the cascade
     // (the indexed == flat check).
