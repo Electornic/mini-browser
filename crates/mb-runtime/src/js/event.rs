@@ -323,6 +323,19 @@ const EVENT_BOOT: &str = r#"
         return !(cancelable && event.defaultPrevented);
     };
 
+    // A resource's `load` / `error` at an element (compat round 5 3b — a
+    // dynamic `<script>`; 3c `<link>`): not bubbling, not cancelable. Taken
+    // and deleted by the insertion boot.
+    globalThis.__mb_fire_resource_event = function (targetId, type) {
+        var event = makeEvent(type, targetId, null, false, false);
+        event.cancelable = false;
+        var keys = eventPath(targetId);
+        if (keys.length && nodeConnected(keys[keys.length - 1])) {
+            apply(push, keys, ['document', 'window']);
+        }
+        runPath(event, keys, false);
+    };
+
     globalThis.__mb_dispatch_global = function (which, type, detail) {
         var target = (which === 'window') ? globalThis : doc;
         var event = {
@@ -421,6 +434,29 @@ const EVENT_BOOT: &str = r#"
         targets[ti].removeEventListener = ETProto.removeEventListener;
         targets[ti].dispatchEvent = ETProto.dispatchEvent;
     }
+
+    // Event handler IDL attributes of `window` and `document` (compat round
+    // 5 3b): `window.onload = f` is a listener in the same registry, the
+    // way the element ones are (`element.rs` `defineEventHandler`).
+    // Assigning replaces the previous handler; a non-function clears it.
+    // `beforeunload` is accepted and never fired (no unload model).
+    function defineHandler(obj, key, type) {
+        var current = null;
+        defineProperty(obj, 'on' + type, {
+            get: function () { return current; },
+            set: function (fn) {
+                if (current) remove(key, type, current, false);
+                current = typeof fn === 'function' ? fn : null;
+                if (current) add(key, type, current, false);
+            },
+            configurable: true, enumerable: true,
+        });
+    }
+    var windowHandlers = ['load', 'error', 'resize', 'scroll', 'beforeunload'];
+    for (var wh = 0; wh < windowHandlers.length; wh++) {
+        defineHandler(globalThis, 'window', windowHandlers[wh]);
+    }
+    defineHandler(doc, 'document', 'readystatechange');
 
     // Event.prototype: the propagation flags the dispatcher reads, and the
     // legacy initialiser (`document.createEvent` makes an uninitialized

@@ -90,8 +90,14 @@ pub(crate) fn note_module_script() {
     bump(&MODULES);
 }
 
-/// A page script connected one more JS-type script (none runs yet — step
-/// 3b counts completions at the same place).
+/// A page script connected one more JS-type script (compat round 5 P1;
+/// it runs from 3b — [`note_dynamic_completed`]).
 pub(crate) fn note_dynamic_script() {
     bump(&DYNAMIC);
+}
+
+/// A dynamically inserted classic script ran to its end without an
+/// exception (compat round 5 3b).
+pub(crate) fn note_dynamic_completed() {
+    bump(&DYNAMIC_COMPLETED);
 }

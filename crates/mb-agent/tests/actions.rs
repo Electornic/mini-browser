@@ -1453,15 +1453,6 @@ fn compat5_7_aria_hidden_body_is_marked_and_still_clickable() {
 }
 
 #[test]
-fn compat5_8_dynamic_script_does_not_run_today() {
-    let server = Server::start();
-    let mut b = browser(ApproveMode::Deny);
-    let page = compat5_page(&mut b, &server);
-    assert!(!has_named(&page, Role::Button, "Chat with us"));
-}
-
-#[test]
-#[ignore = "compat5 item 8 — step 3b (dynamic <script>)"]
 fn compat5_8_dynamic_script_makes_its_button() {
     let server = Server::start();
     let mut b = browser(ApproveMode::Deny);

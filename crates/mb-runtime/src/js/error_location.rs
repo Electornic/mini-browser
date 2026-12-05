@@ -8,7 +8,8 @@
 // Position and `near` come before the URL so the observation's 200-char cut
 // eats the URL first. URLs lose their query and fragment (ad / SDK URLs
 // carry tokens — AGENTS.md "URL 로그는 쿼리 제외"), except our own
-// `#inline-{n}` label for inline scripts.
+// `#inline-{n}` / `#dynamic-{n}` labels for inline scripts (parser-inserted
+// / inserted by a page script — compat round 5 3b).
 //
 // `near` is page text (a slice of the script source). It may only ever go
 // into the page block's `console:` lines, never a trusted `note:`.
@@ -75,7 +76,7 @@ fn parse_frame(frame: &str) -> Option<Location> {
 }
 
 /// A script URL as we show it: no query, no fragment — except the
-/// `#inline-{n}` label that names an inline script.
+/// `#inline-{n}` / `#dynamic-{n}` label that names an inline script.
 pub fn display_url(url: &str) -> String {
     let (base, fragment) = match url.split_once('#') {
         Some((base, fragment)) => (base, Some(fragment)),
@@ -88,10 +89,13 @@ pub fn display_url(url: &str) -> String {
     }
 }
 
-/// `inline-{n}` — the fragment `collect_script_sources` gives inline scripts.
+/// `inline-{n}` — the fragment `collect_script_sources` gives inline
+/// scripts — or `dynamic-{n}`, an inline script a page script inserted
+/// (`js/insertion.rs`).
 pub fn is_inline_label(fragment: &str) -> bool {
     fragment
         .strip_prefix("inline-")
+        .or_else(|| fragment.strip_prefix("dynamic-"))
         .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
 }
 
@@ -439,6 +443,10 @@ mod tests {
         assert_eq!(
             display_url("https://a.example/p#inline-x"),
             "https://a.example/p"
+        );
+        assert_eq!(
+            display_url("https://a.example/p?q=1#dynamic-12"),
+            "https://a.example/p#dynamic-12"
         );
         let line = describe_error(
             "not a function",

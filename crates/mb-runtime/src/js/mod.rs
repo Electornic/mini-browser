@@ -195,6 +195,9 @@ pub struct JsRuntime {
     details_toggles: activation::DetailsToggles,
     // What scripts see of scrolling and what they wrote (round 5 1c).
     scroll: scroll::SharedScroll,
+    // Dynamically inserted scripts: the external ones waiting for their
+    // task, the per-document cap (round 5 3b).
+    dynamic_scripts: insertion::SharedDynamicScripts,
 }
 
 /// A page script that threw at top level, located (docs/compat-round3.md 0.5).
@@ -287,6 +290,8 @@ impl JsRuntime {
         let details_toggles: activation::DetailsToggles = Rc::new(RefCell::new(Vec::new()));
         let scroll_model: scroll::SharedScroll =
             Rc::new(RefCell::new(scroll::ScrollModel::default()));
+        let dynamic_scripts: insertion::SharedDynamicScripts =
+            Rc::new(RefCell::new(insertion::DynamicScripts::default()));
 
         context.with(|ctx| {
             ctx.eval::<(), _>(DISPLAY_HELPER)
@@ -382,8 +387,16 @@ impl JsRuntime {
             // The always-on script insertion wrapper (round 5 P1; 3b runs
             // scripts from it) — after every module that installs a DOM
             // insertion method, before the custom element reactions wrap it.
-            insertion::register_insertion(&ctx, dom.clone())
-                .expect("script insertion wrapper should register");
+            insertion::register_insertion(
+                &ctx,
+                dom.clone(),
+                location_url.clone(),
+                current_script.clone(),
+                sources.clone(),
+                console_buffer.clone(),
+                dynamic_scripts.clone(),
+            )
+            .expect("script insertion wrapper should register");
             // Last: wraps the tree / attribute methods every other module
             // installed (custom element reactions, 2c).
             custom_elements::register_custom_elements(&ctx, dom.clone())
@@ -411,6 +424,7 @@ impl JsRuntime {
             person_scope,
             details_toggles,
             scroll: scroll_model,
+            dynamic_scripts,
         }
     }
 
@@ -531,7 +545,7 @@ impl JsRuntime {
     /// with the chrome-side reasons (caret blink, in-flight navigation)
     /// to decide whether to keep redrawing.
     pub fn has_pending_work(&self) -> bool {
-        self.pending_jobs.get() > 0
+        self.pending_jobs.get() > 0 || self.dynamic_scripts.borrow().has_tasks()
     }
 
     /// True when a `requestAnimationFrame` callback waits for the next
@@ -705,19 +719,64 @@ impl JsRuntime {
             self.current_script.set(None);
         }
         self.drain_pending_jobs();
-        result.map_err(|caught| {
-            let location = caught.stack.as_deref().and_then(error_location::locate);
-            let sources = self.sources.borrow();
-            let near = location
-                .as_ref()
-                .and_then(|l| error_location::near_for(&caught.message, sources.get(&l.url)?, l));
-            Box::new(ScriptError {
-                message: caught.message,
-                location,
-                near,
-                stack: caught.stack,
-            })
+        result.map_err(|caught| self.script_error(caught))
+    }
+
+    /// A caught top-level exception, located against `sources`.
+    fn script_error(&self, caught: CaughtMessage) -> Box<ScriptError> {
+        let location = caught.stack.as_deref().and_then(error_location::locate);
+        let sources = self.sources.borrow();
+        let near = location
+            .as_ref()
+            .and_then(|l| error_location::near_for(&caught.message, sources.get(&l.url)?, l));
+        Box::new(ScriptError {
+            message: caught.message,
+            location,
+            near,
+            stack: caught.stack,
         })
+    }
+
+    /// Run the external dynamic scripts fetched since the last call, as
+    /// tasks (compat round 5 3b): each runs at top level with
+    /// `document.currentScript` = its element, its microtasks drain, then
+    /// `load` (fetched — even if it threw) or `error` (the fetch failed)
+    /// fires at it. Returns whether there were any. Called from the
+    /// [`Self::drain_pending_jobs`] loop, never from inside a JS call.
+    fn run_script_tasks(&mut self) -> bool {
+        let tasks = self.dynamic_scripts.borrow_mut().take_tasks();
+        if tasks.is_empty() {
+            return false;
+        }
+        for task in tasks {
+            let fetched = task.body.is_some();
+            if let Some(body) = task.body {
+                self.sources
+                    .borrow_mut()
+                    .insert(task.label.clone(), Rc::from(body.as_str()));
+                let mut options = classic_script_options();
+                options.filename = Some(task.label);
+                let previous = self.current_script.get();
+                self.current_script.set(Some(task.node.raw()));
+                let result = self.eval_and_display(&body, options);
+                self.drain_microtasks();
+                self.current_script.set(previous);
+                match result {
+                    Ok(_) => survey::note_dynamic_completed(),
+                    Err(caught) => {
+                        let err = self.script_error(caught);
+                        eprintln!("script error: {err}");
+                        self.report_console_error(format!("Uncaught in script: {}", err.summary()));
+                    }
+                }
+            }
+            self.context.with(|ctx| {
+                if let Ok(settled) = ctx.globals().get::<_, Function<'_>>("__mb_script_settled") {
+                    let _ = settled.call::<_, ()>((task.node.raw(), fetched));
+                }
+            });
+        }
+        true
     }
 
     // Evaluate `source` and render the completion value through
@@ -777,9 +836,11 @@ impl JsRuntime {
                 };
                 runner.call::<_, u32>(()).unwrap_or(0)
             });
-            // `<details>` toggles are tasks too (round 5 1a).
+            // `<details>` toggles are tasks too (round 5 1a), and so are
+            // the external dynamic scripts (3b).
             let toggled = self.fire_details_toggles();
-            if !microtask_progress && timers_fired == 0 && !toggled {
+            let scripts_ran = self.run_script_tasks();
+            if !microtask_progress && timers_fired == 0 && !toggled && !scripts_ran {
                 break;
             }
             // 1024 alternations is generous — nested 0-delay setTimeouts
@@ -1146,7 +1207,7 @@ fn format_caught_error(err: CaughtError) -> CaughtMessage {
 /// mode. rquickjs's default forces strict mode, which breaks the implicit
 /// globals real pages rely on (`RLQ = window.RLQ || []` on Wikipedia). A
 /// script's own `"use strict"` still applies.
-fn classic_script_options() -> EvalOptions {
+pub(super) fn classic_script_options() -> EvalOptions {
     let mut options = EvalOptions::default();
     options.strict = false;
     options

@@ -5,7 +5,11 @@
 //! all; each test reads back what the page's own scripts logged.
 
 use std::collections::HashMap;
+use std::io::{Read, Write};
+use std::net::TcpListener;
+use std::sync::{Arc, Mutex};
 
+use mb_runtime::net;
 use mb_runtime::state::BrowserState;
 
 fn page_with_scripts(html: &str, scripts: &[(&str, &str)]) -> BrowserState {
@@ -118,5 +122,369 @@ fn ready_state_sequence_matches_html() {
         log_of(&mut browser),
         "\"script:loading:first rsc:interactive async:interactive:a defer:interactive:d \
          dcl:interactive:null rsc:complete load:complete:null\""
+    );
+}
+
+// ---- 3b: dynamic <script> -------------------------------------------------
+
+/// A local server for subresources: `path → (status line, content type,
+/// body)`; every other path is a 404. Returns the port and the paths
+/// requested so far.
+fn serve(routes: &[(&str, &str, &str, &str)]) -> (u16, Arc<Mutex<Vec<String>>>) {
+    let routes: HashMap<String, (String, String, String)> = routes
+        .iter()
+        .map(|(path, status, ctype, body)| {
+            (
+                path.to_string(),
+                (status.to_string(), ctype.to_string(), body.to_string()),
+            )
+        })
+        .collect();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let seen_server = seen.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            let mut request = [0; 4096];
+            let n = stream.read(&mut request).unwrap_or(0);
+            let head = String::from_utf8_lossy(&request[..n]).to_string();
+            let path = head.split_whitespace().nth(1).unwrap_or("/").to_string();
+            seen_server.lock().unwrap().push(path.clone());
+            let (status, ctype, body) = routes.get(&path).cloned().unwrap_or((
+                "404 Not Found".into(),
+                "text/plain".into(),
+                "nope".into(),
+            ));
+            let response = format!(
+                "HTTP/1.1 {status}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(response.as_bytes());
+        }
+    });
+    (port, seen)
+}
+
+const JS: &str = "text/javascript";
+
+/// A page served from the test server's origin (its scripts' relative
+/// URLs resolve there).
+fn served_page(port: u16, html: &str) -> BrowserState {
+    BrowserState::new(
+        format!("http://127.0.0.1:{port}/page.html"),
+        html.into(),
+        String::new(),
+        HashMap::new(),
+        Vec::new(),
+        HashMap::new(),
+        Some(net::Url::parse(&format!("http://127.0.0.1:{port}/page.html")).unwrap()),
+        "",
+    )
+}
+
+fn console_lines(browser: &BrowserState, level: &str) -> Vec<String> {
+    browser
+        .js
+        .take_console_messages()
+        .into_iter()
+        .filter(|m| m.level == level)
+        .map(|m| m.text)
+        .collect()
+}
+
+#[test]
+fn appended_external_script_runs_and_fires_load() {
+    // The fetch happens at insertion, the run is a later task (after the
+    // inserting script ends), `currentScript` is the element while it runs,
+    // then `load` — both the `onload` property and a listener.
+    let (port, _) = serve(&[(
+        "/w.js",
+        "200 OK",
+        JS,
+        "log.push('ran:' + document.currentScript.id + ':' + (typeof widget));",
+    )]);
+    let mut browser = served_page(
+        port,
+        "<html><body><script>var log = [];\
+         var s = document.createElement('script'); s.id = 'w'; s.src = '/w.js';\
+         s.onload = function (e) { log.push('onload:' + (e.target === s) + ':' + e.bubbles); };\
+         s.addEventListener('load', function () { log.push('listener'); });\
+         document.body.appendChild(s); var widget = 1; log.push('after-append');\
+         </script></body></html>",
+    );
+    assert_eq!(
+        run(&mut browser, "log.join(' ')"),
+        "\"after-append ran:w:number onload:true:false listener\""
+    );
+    assert!(console_lines(&browser, "error").is_empty());
+}
+
+#[test]
+fn appended_inline_script_runs_immediately() {
+    // Inline: inside the insertion call, `currentScript` = it, and restored
+    // to the parser's script afterwards.
+    let mut browser = page_with_scripts(
+        "<html><body><script id=outer>var log = [];\
+         var s = document.createElement('script');\
+         s.text = \"log.push('in:' + (document.currentScript === s))\";\
+         document.body.appendChild(s);\
+         log.push('after:' + document.currentScript.id);</script></body></html>",
+        &[],
+    );
+    assert_eq!(log_of(&mut browser), "\"in:true after:outer\"");
+}
+
+#[test]
+fn insert_before_script_runs() {
+    // The analytics snippet shape: insertBefore the first script.
+    let (port, _) = serve(&[("/ga.js", "200 OK", JS, "window.gaLoaded = true;")]);
+    let mut browser = served_page(
+        port,
+        "<html><head><script>\
+         (function () { var a = document.createElement('script'),\
+           m = document.getElementsByTagName('script')[0];\
+           a.async = 1; a.src = '/ga.js'; m.parentNode.insertBefore(a, m); })();\
+         </script></head><body></body></html>",
+    );
+    assert_eq!(run(&mut browser, "window.gaLoaded === true"), "true");
+}
+
+#[test]
+fn setting_src_on_connected_script_runs_it() {
+    // A connected script that had neither `src` nor text starts when it
+    // gets a `src` — the property or setAttribute.
+    let (port, _) = serve(&[
+        ("/a.js", "200 OK", JS, "log.push('a');"),
+        ("/b.js", "200 OK", JS, "log.push('b');"),
+    ]);
+    let mut browser = served_page(
+        port,
+        "<html><body><script>var log = [];\
+         var a = document.createElement('script'); document.body.appendChild(a);\
+         var b = document.createElement('script'); document.body.appendChild(b);\
+         log.push('empty');\
+         a.src = '/a.js'; b.setAttribute('src', '/b.js');\
+         </script></body></html>",
+    );
+    assert_eq!(log_of(&mut browser), "\"empty a b\"");
+}
+
+#[test]
+fn setting_text_on_empty_connected_script_runs_it() {
+    // Text put into a connected empty script starts it (`text`, an inserted
+    // text node); once started, more text doesn't run again.
+    let mut browser = page_with_scripts(
+        "<html><body><script>var log = [];\
+         var a = document.createElement('script'); document.body.appendChild(a);\
+         var b = document.createElement('script'); document.body.appendChild(b);\
+         log.push('empty');\
+         a.text = \"log.push('a')\";\
+         b.appendChild(document.createTextNode(\"log.push('b')\"));\
+         a.text = \"log.push('again')\";\
+         </script></body></html>",
+        &[],
+    );
+    assert_eq!(log_of(&mut browser), "\"empty a b\"");
+}
+
+#[test]
+fn script_reinserted_does_not_run_twice() {
+    let (port, seen) = serve(&[("/once.js", "200 OK", JS, "log.push('ext');")]);
+    let mut browser = served_page(
+        port,
+        "<html><body><div id=box></div><script>var log = [];\
+         var box = document.getElementById('box');\
+         var i = document.createElement('script'); i.text = \"log.push('in')\";\
+         box.appendChild(i); box.removeChild(i); document.body.appendChild(i);\
+         var e = document.createElement('script'); e.src = '/once.js';\
+         box.appendChild(e); e.remove(); box.appendChild(e);\
+         </script></body></html>",
+    );
+    assert_eq!(log_of(&mut browser), "\"in ext\"");
+    let fetched = seen
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|p| *p == "/once.js")
+        .count();
+    assert_eq!(fetched, 1);
+}
+
+#[test]
+fn innerhtml_script_does_not_run() {
+    // Scripts made by the HTML parser (`innerHTML`, `insertAdjacentHTML`)
+    // are already started — moving them later doesn't start them either.
+    let (port, seen) = serve(&[("/x.js", "200 OK", JS, "log.push('x');")]);
+    let mut browser = served_page(
+        port,
+        "<html><body><div id=box></div><div id=dest></div><script>var log = [];\
+         var box = document.getElementById('box');\
+         box.innerHTML = \"<script>log.push('inner')</scr\" + \"ipt><script src=/x.js></scr\" + \"ipt>\";\
+         box.insertAdjacentHTML('beforeend', \"<script>log.push('adjacent')</scr\" + \"ipt>\");\
+         var moved = box.getElementsByTagName('script');\
+         var dest = document.getElementById('dest');\
+         while (moved.length) dest.appendChild(moved[0]);\
+         log.push('moved:' + dest.childNodes.length);\
+         </script></body></html>",
+    );
+    assert_eq!(log_of(&mut browser), "\"moved:3\"");
+    assert!(seen.lock().unwrap().iter().all(|p| p != "/x.js"));
+}
+
+#[test]
+fn failed_script_fires_error() {
+    // 404, a `data:` URL (never runs — http(s) only) and an empty `src`
+    // fire `error`, not `load`; nothing reaches the console as Uncaught.
+    let (port, _) = serve(&[]);
+    let mut browser = served_page(
+        port,
+        "<html><body><script>var log = [];\
+         function add(name, src) { var s = document.createElement('script'); s.src = src;\
+           s.onload = function () { log.push(name + ':load'); };\
+           s.onerror = function (e) { log.push(name + ':error:' + e.type); };\
+           document.body.appendChild(s); }\
+         add('missing', '/missing.js');\
+         add('data', 'data:text/javascript,log.push(1)');\
+         add('empty', '');\
+         </script></body></html>",
+    );
+    assert_eq!(
+        log_of(&mut browser),
+        "\"missing:error:error data:error:error empty:error:error\""
+    );
+    assert!(console_lines(&browser, "error").is_empty());
+}
+
+#[test]
+fn nested_dynamic_script_restores_current_script() {
+    // A dynamic inline script that inserts another: inside the inner one
+    // `currentScript` is the inner, back in the outer it is the outer
+    // again (it used to be cleared to null after each run).
+    let mut browser = page_with_scripts(
+        "<html><body><script>var log = [];\
+         var outer = document.createElement('script'); outer.id = 'outer';\
+         outer.text = \"var inner = document.createElement('script'); inner.id = 'inner';\
+           inner.text = 'log.push(document.currentScript.id)';\
+           document.body.appendChild(inner);\
+           log.push(document.currentScript.id);\";\
+         document.body.appendChild(outer);\
+         </script></body></html>",
+        &[],
+    );
+    assert_eq!(log_of(&mut browser), "\"inner outer\"");
+}
+
+#[test]
+fn dynamic_inline_error_reports_dynamic_label() {
+    // An inline dynamic script's exception: the console's "Uncaught in
+    // script" line with the `#dynamic-n` label and `near`; the inserting
+    // script carries on.
+    let (port, _) = serve(&[]);
+    let mut browser = served_page(
+        port,
+        "<html><body><script>var log = [];\
+         var ok = document.createElement('script'); ok.text = 'var fine = 1;';\
+         document.body.appendChild(ok);\
+         var bad = document.createElement('script'); bad.text = 'var x = 1;\\nwindow.nope();';\
+         document.body.appendChild(bad);\
+         log.push('after');</script></body></html>",
+    );
+    assert_eq!(log_of(&mut browser), "\"after\"");
+    assert_eq!(
+        console_lines(&browser, "error"),
+        vec![format!(
+            "Uncaught in script: TypeError: not a function (near \"window.nope\") at http://127.0.0.1:{port}/page.html#dynamic-1:2:8"
+        )]
+    );
+}
+
+#[test]
+fn dynamic_script_chain_is_capped() {
+    // A document runs at most 2,000 dynamic scripts; the rest are skipped
+    // with one console line.
+    let mut browser = page_with_scripts(
+        "<html><body><script>var n = 0;\
+         for (var i = 0; i < 2100; i++) {\
+           var s = document.createElement('script'); s.text = 'n++';\
+           document.body.appendChild(s); }\
+         </script></body></html>",
+        &[],
+    );
+    assert_eq!(run(&mut browser, "n"), "2000");
+    let warnings = console_lines(&browser, "warn");
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(warnings[0].contains("2000"), "{warnings:?}");
+}
+
+#[test]
+fn async_false_scripts_run_in_insertion_order() {
+    // `async = false` scripts run in insertion order; a dynamic script is
+    // async by default (HTML "force async").
+    let (port, _) = serve(&[
+        ("/1.js", "200 OK", JS, "log.push(1);"),
+        ("/2.js", "200 OK", JS, "log.push(2);"),
+        ("/3.js", "200 OK", JS, "log.push(3);"),
+    ]);
+    let mut browser = served_page(
+        port,
+        "<html><body><script>var log = [];\
+         ['/1.js', '/2.js', '/3.js'].forEach(function (src) {\
+           var s = document.createElement('script');\
+           if (src === '/1.js') log.push('default:' + s.async);\
+           s.async = false; s.src = src; document.head.appendChild(s); });\
+         log.push('queued');</script></body></html>",
+    );
+    assert_eq!(log_of(&mut browser), "\"default:true queued 1 2 3\"");
+}
+
+#[test]
+fn window_and_document_handler_properties_fire() {
+    // `window.onload` / `document.onreadystatechange` are listeners like
+    // the element `on*` properties: reassigning replaces, null clears;
+    // `onerror` exists on every element.
+    let mut browser = page_with_scripts(
+        "<html><body><img id=i><script>var log = [];\
+         window.onload = function () { log.push('replaced'); };\
+         window.onload = function (e) { log.push('load:' + e.type); };\
+         document.onreadystatechange = function () { log.push('rsc:' + document.readyState); };\
+         window.onresize = function () {}; window.onresize = null;\
+         log.push(String(window.onresize), typeof window.onbeforeunload,\
+                  String(document.getElementById('i').onerror));\
+         </script></body></html>",
+        &[],
+    );
+    assert_eq!(
+        log_of(&mut browser),
+        "\"null object null rsc:interactive rsc:complete load:load\""
+    );
+}
+
+#[test]
+fn window_load_waits_for_dynamic_script() {
+    // 3a order: a script inserted before `load` (here from
+    // `DOMContentLoaded`) runs — and fires its own `load` — before
+    // readiness `complete` and the window's `load`.
+    let (port, _) = serve(&[(
+        "/late.js",
+        "200 OK",
+        JS,
+        "log.push('late:' + document.readyState);",
+    )]);
+    let mut browser = served_page(
+        port,
+        "<html><body><script>var log = [];\
+         document.addEventListener('DOMContentLoaded', function () {\
+           var s = document.createElement('script'); s.src = '/late.js';\
+           s.onload = function () { log.push('late-load'); };\
+           document.body.appendChild(s); log.push('dcl');\
+         });\
+         window.addEventListener('load', function () { log.push('window-load:' + document.readyState); });\
+         </script></body></html>",
+    );
+    assert_eq!(
+        run(&mut browser, "log.join(' ')"),
+        "\"dcl late:interactive late-load window-load:complete\""
     );
 }
