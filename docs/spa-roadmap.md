@@ -87,7 +87,7 @@ Tier 1은 **API 갭을 메운 것**이지 실제 프레임워크를 띄워 본 �
 
 함께 메운 것: `localName`·`namespaceURI`(Preact 의 기존 노드 재사용 판정), `hasAttribute`·`toggleAttribute`, IDL 속성 반사(`type`·`checked`·`disabled`·`htmlFor` 등 — [호환성 #2](#idl-속성-반사-2026-11-21)).
 
-**고정**: capstone 통합 테스트 `preact_demo_adds_toggles_filters_and_goes_back` (mb-agent `tests/actions.rs`, 픽스처 서버가 `examples/agent-demo/` 를 그대로 서빙) + eval 시나리오 [`preact-todo`](../eval/scenarios/preact-todo.json) (스크립트로 만든 잘한 실행 ✓ / 필터 안 바꾼 실행 ✗ 를 판정이 가르는 것 확인).
+**고정**: capstone 통합 테스트 `preact_demo_adds_toggles_filters_and_goes_back` (mb-agent `tests/actions/main.rs`, 픽스처 서버가 `examples/agent-demo/` 를 그대로 서빙) + eval 시나리오 [`preact-todo`](../eval/scenarios/preact-todo.json) (스크립트로 만든 잘한 실행 ✓ / 필터 안 바꾼 실행 ✗ 를 판정이 가르는 것 확인).
 
 **남은 갭 (실측에선 안 막혔지만 다음에 막힐 것)**:
 - `location.href = …` / `location.assign` / `location.hash = …` setter 없음 — JS 발 이동. 추가 시 반드시 `policy::check` 를 지나게 (AGENTS.md 규칙). 해시 setter 는 위 #19 경로 재사용.

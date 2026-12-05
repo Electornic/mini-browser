@@ -1,6 +1,6 @@
 # 5.5차 설계 — 코드 정비·엔진 점검 (크레이트 이름·경계, 큰 파일, 의존성, 성능)
 
-> 상태: **3단계까지 끝, 4단계 앞 (2026-12-06)** — 설계 확정(결정 D1–D11 은 사용자가 권고안대로 정했다 — "권고대로"), 문서 커밋 `bfdebc5`, 검증 스크립트 만듦, 기준선 `r55-base` 잡음(테스트 1570, `r5-final` 과 잡음 필터 뒤 차이 0 — [0단계](#0단계--기준선)). 0단계 `41952be`, 1단계(크레이트 이름) `b53fe40`, 2단계(`AGENTS.md` 줄이기) `7e2bf97`, 3단계(건강 점검) 끝 — [점검 결과](#점검-결과-2026-12-06-7e2bf97-위): 깨끗한 release 빌드 실패(Xcode 27.2 `strip`)를 고쳤고, `url` 취약점이 페이지 스크립트로 닿는다는 것을 찾았다 → 사용자 "지금 올려"로 `url` 2.5.9(테스트 1571). 다음 = 4단계(큰 파일 쪼개기). 같은 날 코드 대조 검토를 반영했다 — [리뷰가 바로잡은 것](#리뷰가-바로잡은-것). 출발점은 `main` `19798dc`(테스트 1570, 호환성 5차 완료). 6차 설계([compat-round6.md](compat-round6.md) — 2026-12-05 확정, `bfdebc5` 에 커밋)는 **5.5차 뒤**에 시작한다.
+> 상태: **4단계까지 끝, 5단계 앞 (2026-12-06)** — 설계 확정(결정 D1–D11 은 사용자가 권고안대로 정했다 — "권고대로"), 문서 커밋 `bfdebc5`, 검증 스크립트 만듦, 기준선 `r55-base` 잡음(테스트 1570, `r5-final` 과 잡음 필터 뒤 차이 0 — [0단계](#0단계--기준선)). 0단계 `41952be`, 1단계(크레이트 이름) `b53fe40`, 2단계(`AGENTS.md` 줄이기) `7e2bf97`, 3단계(건강 점검) 끝 — [점검 결과](#점검-결과-2026-12-06-7e2bf97-위): 깨끗한 release 빌드 실패(Xcode 27.2 `strip`)를 고쳤고, `url` 취약점이 페이지 스크립트로 닿는다는 것을 찾았다 → 사용자 "지금 올려"로 `url` 2.5.9(`d28a441`, 테스트 1571). 4단계(큰 파일 쪼개기 — 옮김만) 9 커밋 `d2dd69b`…`4195bfa`, 검증 `r55-split` 통과 — [결과](#결과-2026-12-06-2). 다음 = 5단계(툴체인·의존성). 같은 날 코드 대조 검토를 반영했다 — [리뷰가 바로잡은 것](#리뷰가-바로잡은-것). 출발점은 `main` `19798dc`(테스트 1570, 호환성 5차 완료). 6차 설계([compat-round6.md](compat-round6.md) — 2026-12-05 확정, `bfdebc5` 에 커밋)는 **5.5차 뒤**에 시작한다.
 >
 > 이 문서의 수치는 `19798dc` 의 코드를 읽고 센 값이다(줄 수·참조 수·`cargo outdated`·`cargo update --dry-run`·`rustup check` — 2026-12-05/06). 큰 파일 구조는 읽기 전용 조사 한 갈래(빌드 없음)에서 나왔다. 실사이트 방문 0.
 
@@ -489,6 +489,27 @@ mb-dom (2,491 줄)
 ### 노력
 3일.
 
+### 결과 (2026-12-06)
+
+크레이트 하나씩(테스트 파일은 파일 하나씩) 9 커밋 — `d2dd69b`(mb-style)·`e886b8e`(mb-render)·`6fdbce2`(mb-page state·js)·`3c8c0d4`(D6 부트스트랩 JS)·`6ba9a78`(mb-mcp)·`dc74acb`(`main_tests`)·`6c1a770`(`fuzz_layout`)·`87bf4c2`(`actions`)·`4195bfa`(`compat_probe`). 바뀐 것은 `mod`·`use`·`pub(super)`·경로 깊이·`include_str!` 경로뿐 — 커밋마다 원본과 새 파일들의 줄 다중집합을 비교해 차이가 이것들과 `cargo fmt` 의 줄 재배치뿐임을 확인했고, 대상마다 테스트 이름(끝 마디) 목록이 같음을 확인했다.
+
+계획과 다르게 한 것:
+- `state/input.rs` → **`state/editing.rs`**: `input` 은 `crate::input`(WindowInput)과 이름이 겹친다.
+- `element.rs` 는 **나누지 않음**: D6 으로 JS 31 개(`js/boot/*.js`, `include_str!`)가 빠져 1,855 → 1,246 줄이라 목표 안. 바이트 같음은 일회성 테스트로 확인(커밋 전 지움), 31 개 모두 `node --check` 통과, `.gitattributes` 에 `*.js text`.
+- `render/` 의 두 번째 테스트 모듈은 `render/tests/` 안이 아니라 **`render/clip_tests.rs`**(같은 깊이): 두 모듈이 각자 `display_list`·`texts` 도우미를 정의해 합치면 이름이 겹친다(계획의 함정 그대로) — 모듈을 따로 둔 채 파일만 뺐다.
+- `layout/tests/contents.rs` 의 소스 검사에 `line_clamp.rs`·`clip.rs` 를 더했다(계획대로 — 빠져 있던 것), `box_tree.rs` 는 일부러 뺀다는 주석.
+- 퍼저의 `gen` 모듈 → **`generator`**: `gen` 은 2024 판 예약어.
+- `main_tests` 는 파일 전체를 감싸던 `#[cfg(test)] mod tests {}` 껍데기를 걷고 `main.rs`(공유 `use`·헬퍼) + 14 주제 모듈(`chrome`·`scripts`·`page_clicks`·`typing`·`key_events`·`input_events`·`forms`·`focus_links`·`textarea`·`loading`·`activation`·`pointer`·`scrolling`·`ime`) — 통합 테스트 대상은 늘 `cfg(test)` 라 동작 같음.
+- `compat_probe` 는 계획의 둘(CSS 보고 `css_report.rs`·레이아웃 이상 `layout_anomalies.rs`)만으로는 본체가 1,594 줄이라 도달성 구역(4차 P1/P2·`missing_reason`)도 `compat_support/reachability.rs` 로 — 본체 1,161.
+- 테스트 이름의 모듈 경로는 바뀐다(예: `css_soup::css_token_fuzz_long_run`) — 검증은 끝 마디로 비교하고, `--ignored` 긴 실행 셋은 그대로 잡힌다.
+
+1,500 줄 넘게 남은 것(이유):
+- `mb-render/src/render/display_list.rs` 1,612 · `mb-agent/src/browser.rs` 1,584 — 조사 표(`19798dc`)에 없던 둘(계획 밖), 둘 다 한 덩어리 패스(페인트 걷기 / `AgentBrowser` impl)이고 목표를 8% 안쪽으로 넘음. 6차에서 그 파일을 만질 때 나눈다.
+- `mb-agent/tests/actions/main.rs` 2,160 — 계획대로 고정물(677)만 뺌, 테스트 95 개는 한 파일.
+- `mb-page/tests/js_api.rs` 1,921 — 조사 표에 없던 테스트 파일(계획 밖).
+
+**검증** `scripts/verify.sh r55-split --base r55-url --corpus-base r55-base --corpus`: 테스트 1571, 이름 목록 `r55-url` 과 같음(`d8004106648f`), clippy·fmt 통과, 코퍼스 `r55-base` 와 같음(시간 열 밖). 퍼저 3만(`-p mb-render`, release — 긴 실행 셋이 새 모듈 경로로도 잡힘): 레이아웃 30,000 실패 0(4.09 ms/케이스 — 시간은 판정 밖)·CSS 토큰 30,000 패닉 0·이미지 30,000 실패 0. AGENTS.md 크기 표를 새 구조·줄 수로 다시 씀(43.8KB), 살아 있는 문서의 옛 파일 경로 넷(`worker.rs`·`overlay.rs`·`fuzz_layout.rs`·`tests/actions.rs`)을 고침.
+
 ## 5단계 — 툴체인·의존성
 
 - **5a `[workspace.dependencies]`**: 여러 크레이트가 같이 쓰는 의존(`selectors` ×2·`image` ×3·`getrandom` ×2·`url` ×2·`tokio` ×2 …)을 루트 한 곳으로 — 버전은 그대로(동작 0, 검증 1–4). 이후 올리기가 한 줄.
@@ -535,8 +556,8 @@ mb-dom (2,491 줄)
 | 1 크레이트 이름·경계 | ✅ | `b53fe40` | 1570 (이름 같음) | 0 | `mb-style` 분리·`mb-render`·`mb-page`, 퍼저 3만 0 |
 | 2 AGENTS.md | ✅ | `7e2bf97` | 1570 (이름 같음) | — (문서만) | 137.8 → 42.1KB, `docs/gotchas/` 9·`docs/history.md` |
 | 3 건강 점검 | ✅ | `1032dc1` | 1570 (이름 같음) | 0 | release `strip` 고침(`build-override`), 죽은 코드 4 지움, `url` 취약점 닿음 — 결정 대기 |
-| 3′ `url` 2.5.9 | ✅ | | 1571 (+1 `nested_blob_url_origin_is_opaque_and_does_not_recurse`) | | RUSTSEC-2026-0592 — 사용자 "지금 올려" |
-| 4 큰 파일 | 대기 | | | | |
+| 3′ `url` 2.5.9 | ✅ | `d28a441` | 1571 (+1 `nested_blob_url_origin_is_opaque_and_does_not_recurse`) | | RUSTSEC-2026-0592 — 사용자 "지금 올려" |
+| 4 큰 파일 | ✅ | `d2dd69b`·`e886b8e`·`6fdbce2`·`3c8c0d4`·`6ba9a78`·`dc74acb`·`6c1a770`·`87bf4c2`·`4195bfa` | 1571 (이름 같음) | 0 | 옮김만, `src` 1,500 줄 넘는 것 2(이유 — [결과](#결과-2026-12-06-2)), 퍼저 3만 0 |
 | 5 툴체인·의존성 | 대기 | | | | |
 | 6 성능 프로파일 | 대기 | | | | |
 
