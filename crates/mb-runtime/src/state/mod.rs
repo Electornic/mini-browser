@@ -78,7 +78,18 @@ pub struct BrowserState {
 
     // The currently displayed document snapshot.
     pub document_html: String,
+    /// The external sheet the cascade uses now: `base_stylesheet` then the
+    /// active `<link>` sheets composed from the live tree (compat round 5
+    /// 3c — `js/links.rs`). Recomposed with `parsed_stylesheets[0]`.
     pub stylesheet: String,
+    /// The install-time sheet that isn't a `<link>`'s (a test's CSS, a
+    /// text document's) — what history and re-installs carry.
+    base_stylesheet: String,
+    /// The navigation's pre-fetched link sheets (absolute URL → CSS) —
+    /// carried like `external_scripts` so history restores them.
+    pub link_sheets: HashMap<String, String>,
+    /// The link compose key `stylesheet` was built for.
+    link_sheet_key: Option<js::links::ComposeKey>,
     // Parsed forms of `document_html` and `stylesheet`, kept in sync via
     // `install_document`. Caching the parsed trees here keeps the per-frame
     // pipeline from re-parsing the same HTML/CSS at 60 fps — both parses are
@@ -91,8 +102,9 @@ pub struct BrowserState {
     // and the runtime gets a clone in `install_document`.
     pub parsed_document: Rc<RefCell<dom::Document>>,
     // Author stylesheets fed to the cascade, in cascade order:
-    //   [0] = external `<link rel=stylesheet>` bodies, parsed once at
-    //         install time from `self.stylesheet`.
+    //   [0] = external `<link rel=stylesheet>` sheets (`self.stylesheet`),
+    //         re-parsed when the composed text changes (round 5 3c — a link
+    //         connected, loaded, its `media`/`disabled` changed).
     //   [1] = inline `<style>` element text re-collected from the LIVE DOM
     //         (so JS-injected CSS — styled-components / emotion / MUI — is
     //         picked up). Refreshed by `refresh_inline_stylesheet` whenever
@@ -342,6 +354,9 @@ pub struct HistoryEntry {
     pub status_color: crate::palette::Tone,
     /// The document's HTTP `Content-Language` (4c).
     pub content_language: Option<String>,
+    /// Pre-fetched `<link rel=stylesheet>` sheets (absolute URL → CSS —
+    /// compat round 5 3c), restored with the document.
+    pub link_sheets: HashMap<String, String>,
 }
 
 impl BrowserState {
@@ -386,6 +401,7 @@ impl BrowserState {
         if let Some(url) = current_url.as_ref() {
             js.set_location_url(url.to_string());
         }
+        js.install_link_sheets(&HashMap::new());
         let mut state = Self {
             address_input,
             address_bar_focused: true,
@@ -394,7 +410,10 @@ impl BrowserState {
             caret_clock: None,
             frame_caret_clock: None,
             document_html,
+            base_stylesheet: stylesheet.clone(),
             stylesheet,
+            link_sheets: HashMap::new(),
+            link_sheet_key: None,
             parsed_document,
             parsed_stylesheets,
             inline_style_revision: None,
@@ -458,6 +477,25 @@ impl BrowserState {
         stylesheet: String,
         external_scripts: HashMap<String, String>,
     ) {
+        self.install_document_with_links(
+            document_html,
+            stylesheet,
+            HashMap::new(),
+            external_scripts,
+        );
+    }
+
+    /// [`Self::install_document`] with the navigation's pre-fetched link
+    /// sheets (absolute URL → CSS — compat round 5 3c): each document
+    /// `<link rel=stylesheet>` whose `href` resolves to one of them gets
+    /// that sheet; `stylesheet` is the non-link base sheet.
+    pub fn install_document_with_links(
+        &mut self,
+        document_html: String,
+        stylesheet: String,
+        link_sheets: HashMap<String, String>,
+        external_scripts: HashMap<String, String>,
+    ) {
         // Replace the Document in place rather than swapping the Rc itself —
         // any external clones (currently just the now-stale JsRuntime's) get
         // dropped right after, but keeping the Rc identity stable means tests
@@ -472,7 +510,10 @@ impl BrowserState {
         self.parsed_stylesheets = vec![css::parse(&stylesheet).unwrap_or_default()];
         self.inline_style_revision = None;
         self.document_html = document_html;
+        self.base_stylesheet = stylesheet.clone();
         self.stylesheet = stylesheet;
+        self.link_sheets = link_sheets;
+        self.link_sheet_key = None;
         self.external_scripts = external_scripts;
         // Each navigated document starts with a fresh JS runtime — globals from
         // the previous page should not leak into the new one. Back/forward also
@@ -486,7 +527,7 @@ impl BrowserState {
         );
         self.js
             .set_viewport(self.script_viewport.0, self.script_viewport.1);
-        self.js.set_page_css(&self.stylesheet);
+        self.js.set_page_css(&self.base_stylesheet);
         // Mirror the live current_url into the new runtime so the
         // `location` global reflects the page the script is running
         // against. Callers that swap `current_url` must do so *before*
@@ -498,6 +539,9 @@ impl BrowserState {
                 .map(|u| u.to_string())
                 .unwrap_or_default(),
         );
+        // After the location (document links resolve against it).
+        self.js.install_link_sheets(&self.link_sheets);
+        self.refresh_link_stylesheet();
         // Each navigated document starts with a clean dirty flag —
         // a value edited on the previous page must not be allowed to
         // ride into the new page and trigger a spurious `change` on
@@ -575,6 +619,9 @@ impl BrowserState {
         for script in blocking {
             self.run_document_script(script);
         }
+        // The document's stylesheet links (3c): their sheets were active
+        // from the start; `load` / `error` fire as parsing ends.
+        self.js.fire_document_link_events();
         // `:target` (4b): the parser's "scroll to the fragment" once the
         // tree (scripts included) is there, and again at load if a later
         // script made the element.
@@ -851,9 +898,10 @@ impl BrowserState {
     /// under the new runtime — call it before the agent starts working.
     pub fn set_js_options(&mut self, options: js::JsOptions) {
         self.js_options = options;
-        self.install_document(
+        self.install_document_with_links(
             self.document_html.clone(),
-            self.stylesheet.clone(),
+            self.base_stylesheet.clone(),
+            self.link_sheets.clone(),
             self.external_scripts.clone(),
         );
     }
@@ -1181,10 +1229,14 @@ impl BrowserState {
     //     focus move (or just its cause — `:focus-visible`) flips one of
     //     them and forces a rebuild on that frame only. Checked / disabled
     //     state is attributes, so a toggle bumps `revision` instead.
-    //   - The external sheet (`parsed_stylesheets[0]`), `current_url`,
-    //     `images`, and `font_data` all change exclusively at install time,
-    //     so `cached_view = None` in `install_document` covers them
-    //     implicitly without a per-field comparison.
+    //   - `current_url`, `images`, and `font_data` change exclusively at
+    //     install time, so `cached_view = None` in `install_document` covers
+    //     them implicitly without a per-field comparison.
+    //   - The external sheet (`parsed_stylesheets[0]`) changes at runtime
+    //     only through `<link>` (round 5 3c): connecting one, its sheet
+    //     becoming active (`JsRuntime::run_link_tasks` touches the
+    //     document) or its attributes changing all bump `revision`;
+    //     `refresh_link_stylesheet` recomposes it on that same miss.
     //   - The inline `<style>` sheet (`parsed_stylesheets[1]`) DOES change
     //     at runtime (JS injecting CSS), but it lives in the DOM, so any
     //     such change bumps `revision` and invalidates the key anyway;
@@ -1337,6 +1389,7 @@ impl BrowserState {
         if self.inline_style_revision == Some(revision) {
             return;
         }
+        self.refresh_link_stylesheet();
         let css_text = {
             let document = self.parsed_document.borrow();
             collect_inline_style_css(&document)
@@ -1347,6 +1400,26 @@ impl BrowserState {
             None => self.parsed_stylesheets.push(inline),
         }
         self.inline_style_revision = Some(revision);
+    }
+
+    /// Recompose the external sheet (`stylesheet`, `parsed_stylesheets[0]`)
+    /// from the per-link sheets when what decides it changed (compat round
+    /// 5 3c — `js/links.rs`): a link connected or left, its sheet became
+    /// active, its `media` / `disabled` / `rel` changed. Every such change
+    /// moves the document revision, so this rides the inline sheet's memo.
+    fn refresh_link_stylesheet(&mut self) {
+        let key = self.js.link_sheet_key();
+        if self.link_sheet_key.as_ref() == Some(&key) {
+            return;
+        }
+        let linked = self.js.compose_link_sheets(&key);
+        self.stylesheet = js::links::with_base(&self.base_stylesheet, &linked);
+        let parsed = css::parse(&self.stylesheet).unwrap_or_default();
+        match self.parsed_stylesheets.get_mut(0) {
+            Some(slot) => *slot = parsed,
+            None => self.parsed_stylesheets.insert(0, parsed),
+        }
+        self.link_sheet_key = Some(key);
     }
 
     /// Reports whether the browser has *time-driven* visual changes
@@ -3195,6 +3268,7 @@ mod tests {
             images: HashMap::new(),
             font_data: Vec::new(),
             external_scripts: HashMap::new(),
+            link_sheets: HashMap::new(),
             current_url: None,
             status_text: String::new(),
             status_color: crate::palette::Tone::Ink,
@@ -3222,6 +3296,7 @@ mod tests {
             images: HashMap::new(),
             font_data: Vec::new(),
             external_scripts: HashMap::new(),
+            link_sheets: HashMap::new(),
             current_url: None,
             status_text: String::new(),
             status_color: crate::palette::Tone::Ink,
@@ -3235,6 +3310,7 @@ mod tests {
             images: HashMap::new(),
             font_data: Vec::new(),
             external_scripts: HashMap::new(),
+            link_sheets: HashMap::new(),
             current_url: None,
             status_text: String::new(),
             status_color: crate::palette::Tone::Ink,
@@ -3261,6 +3337,7 @@ mod tests {
             images: HashMap::new(),
             font_data: Vec::new(),
             external_scripts: HashMap::new(),
+            link_sheets: HashMap::new(),
             current_url: None,
             status_text: String::new(),
             status_color: crate::palette::Tone::Ink,
@@ -3291,6 +3368,7 @@ mod tests {
             images: HashMap::new(),
             font_data: Vec::new(),
             external_scripts: HashMap::new(),
+            link_sheets: HashMap::new(),
             current_url: None,
             status_text: String::new(),
             status_color: crate::palette::Tone::Ink,
@@ -3340,6 +3418,7 @@ mod tests {
             images: HashMap::new(),
             font_data: Vec::new(),
             external_scripts: HashMap::new(),
+            link_sheets: HashMap::new(),
             current_url: None,
             status_text: String::new(),
             status_color: crate::palette::Tone::Ink,
@@ -3541,6 +3620,7 @@ mod tests {
             images: HashMap::new(),
             font_data: Vec::new(),
             external_scripts: HashMap::new(),
+            link_sheets: HashMap::new(),
             current_url: None,
             status_text: String::new(),
             status_color: crate::palette::Tone::Ink,

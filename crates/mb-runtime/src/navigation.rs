@@ -16,7 +16,12 @@ use crate::{html, net, profile, resource};
 #[derive(Debug)]
 pub struct LoadedDocument {
     pub document_html: String,
+    /// A non-link base sheet (the plain-text view's); an HTML document's
+    /// linked CSS is in `link_sheets`.
     pub stylesheet: String,
+    /// `<link rel=stylesheet>` bodies by absolute URL (compat round 5 3c —
+    /// kept per link, composed from the live tree after install).
+    pub link_sheets: HashMap<String, String>,
     pub images: HashMap<String, resource::LoadedImage>,
     pub font_data: Vec<Vec<u8>>,
     pub external_scripts: HashMap<String, String>,
@@ -191,6 +196,7 @@ fn document_from_response(fetch_result: net::FetchResult) -> Result<LoadedDocume
             final_url,
             favicon: None,
             content_language,
+            link_sheets: HashMap::new(),
         });
     }
 
@@ -204,9 +210,15 @@ fn document_from_response(fetch_result: net::FetchResult) -> Result<LoadedDocume
         .map_err(|error| format!("html parse error {}", error.position))?;
     // Subresources below never fail the navigation — only the document
     // response above can (AGENTS.md "Robustness Rules" 1).
-    let stylesheets = profile::time_block("navigation::load_stylesheets", || {
-        resource::load_stylesheets(&document, &final_url)
+    let link_sheets = profile::time_block("navigation::load_stylesheets", || {
+        resource::load_link_sheets(&document, &final_url)
     });
+    // Fonts and `background-image`s come from the sheets as the document
+    // loaded them (a dynamic link's are not fetched — 3c).
+    let stylesheets: Vec<String> = link_sheets
+        .iter()
+        .map(resource::LinkSheet::scoped)
+        .collect();
     let font_data = profile::time_block("navigation::load_fonts", || {
         resource::load_fonts(&stylesheets, &final_url)
     });
@@ -229,7 +241,11 @@ fn document_from_response(fetch_result: net::FetchResult) -> Result<LoadedDocume
     total.end();
     Ok(LoadedDocument {
         document_html: html,
-        stylesheet: stylesheets.join("\n"),
+        stylesheet: String::new(),
+        link_sheets: link_sheets
+            .into_iter()
+            .map(|sheet| (sheet.url.to_string(), sheet.css))
+            .collect(),
         images,
         font_data,
         external_scripts,

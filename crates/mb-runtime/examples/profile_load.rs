@@ -43,15 +43,23 @@ fn main() {
 
     install_fonts(&loaded.font_data);
 
+    // Start empty, then install like a navigation does (the per-link
+    // sheets — compat round 5 3c — only go in through the install).
     let mut browser = BrowserState::new(
         loaded.final_url.to_string(),
-        loaded.document_html,
-        loaded.stylesheet,
+        String::new(),
+        String::new(),
         loaded.images,
         loaded.font_data,
-        loaded.external_scripts,
+        std::collections::HashMap::new(),
         Some(loaded.final_url),
         "",
+    );
+    browser.install_document_with_links(
+        loaded.document_html,
+        loaded.stylesheet,
+        loaded.link_sheets,
+        loaded.external_scripts,
     );
 
     let input = WindowInput::default();

@@ -18,7 +18,8 @@ impl BrowserState {
         HistoryEntry {
             address_input: self.address_input.clone(),
             document_html: self.document_html.clone(),
-            stylesheet: self.stylesheet.clone(),
+            stylesheet: self.base_stylesheet.clone(),
+            link_sheets: self.link_sheets.clone(),
             images: self.images.clone(),
             font_data: self.font_data.clone(),
             external_scripts: self.external_scripts.clone(),
@@ -37,9 +38,10 @@ impl BrowserState {
         // page (or empty buffer on the bootstrap path).
         self.current_url = entry.current_url;
         self.content_language = entry.content_language;
-        self.install_document(
+        self.install_document_with_links(
             entry.document_html,
             entry.stylesheet,
+            entry.link_sheets,
             entry.external_scripts,
         );
         self.images = entry.images;
@@ -118,6 +120,7 @@ impl BrowserState {
             status_text: title.into(),
             status_color: crate::palette::Tone::Stop,
             content_language: None,
+            link_sheets: HashMap::new(),
         }
     }
 }

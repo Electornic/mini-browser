@@ -1866,3 +1866,38 @@ fn get_root_node_returns_tree_root_and_document_for_connected_nodes() {
     );
     assert!(console_errors(&b).is_empty());
 }
+
+#[test]
+fn document_title_reads_and_writes_the_title_element() {
+    // d2 (stage 3 — off-table 1/6): Naver's `wcslog.js`, now loaded as a
+    // dynamic script, reads `document.title.substring(…)` in its `load`
+    // listener; with no `title` it threw "cannot read property 'substring'
+    // of undefined". Getter: the first `<title>`'s text with ASCII
+    // whitespace stripped and collapsed; setter: replace that text, or make
+    // a `<title>` in `<head>`.
+    let mut b = page(
+        "<html><head><title>\n  Hello \t  world </title><title>second</title></head>\
+         <body><script>\
+           var r = [JSON.stringify(document.title), document.title.substring(0, 5)];\
+           document.title = 'New  title';\
+           r.push(document.getElementsByTagName('title')[0].textContent, document.title,\
+                  document.getElementsByTagName('title').length);\
+           var result = r.join('|');\
+         </script></body></html>",
+    );
+    assert_eq!(
+        run(&mut b, "result"),
+        "\"\\\"Hello world\\\"|Hello|New  title|New title|2\""
+    );
+    let mut empty = page(
+        "<html><head></head><body><script>\
+           var r = [JSON.stringify(document.title)];\
+           document.title = 'Made';\
+           var t = document.head.getElementsByTagName('title');\
+           r.push(t.length, t[0] && t[0].textContent, document.title);\
+           var result = r.join('|');\
+         </script></body></html>",
+    );
+    assert_eq!(run(&mut empty, "result"), "\"\\\"\\\"|1|Made|Made\"");
+    assert!(console_errors(&b).is_empty() && console_errors(&empty).is_empty());
+}

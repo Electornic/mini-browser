@@ -1021,6 +1021,31 @@ const DOM_API_BOOT: &str = r#"
     defineProperty(globalThis.Node.prototype, 'getRootNode',
                    { value: getRootNode, writable: true, configurable: true });
     defineProperty(doc, 'getRootNode', { value: getRootNode, writable: true, configurable: true });
+    // `document.title` (d2 — stage 3 off-table 1/6): Naver's `wcslog.js`
+    // reads `document.title.substring` in its `load` listener. HTML: the
+    // first `<title>` in tree order, its text with ASCII whitespace
+    // stripped and collapsed; the setter replaces that text, or appends a
+    // new `<title>` to `<head>` (nothing when there is no head).
+    defineProperty(doc, 'title', {
+        get: function () {
+            var t = doc.querySelector('title');
+            if (!t) return '';
+            return apply(String.prototype.replace,
+                         apply(String.prototype.replace, t.textContent, [/[\t\n\f\r ]+/g, ' ']),
+                         [/^ | $/g, '']);
+        },
+        set: function (value) {
+            var t = doc.querySelector('title');
+            if (!t) {
+                var head = doc.head;
+                if (!head) return;
+                t = doc.createElement('title');
+                head.appendChild(t);
+            }
+            t.textContent = StringCtor(value);
+        },
+        configurable: true, enumerable: true,
+    });
     // The page document's lookups called on a parsed document (DOMPurify:
     // `getElementsByTagName.call(parsed, 'body')`) look in that document.
     var lookups = ['getElementsByTagName', 'getElementsByClassName', 'getElementById',

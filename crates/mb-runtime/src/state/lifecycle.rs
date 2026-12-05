@@ -387,6 +387,7 @@ impl BrowserState {
                     status_text: "loaded".into(),
                     status_color: crate::palette::Tone::Muted,
                     content_language: loaded.content_language,
+                    link_sheets: loaded.link_sheets,
                 };
                 self.commit_navigation(next_entry);
                 // Favicon is owned by `BrowserState` rather than
@@ -414,9 +415,10 @@ impl BrowserState {
                 // of the previous page's.
                 self.current_url = Some(loaded.final_url);
                 self.content_language = loaded.content_language;
-                self.install_document(
+                self.install_document_with_links(
                     loaded.document_html,
                     loaded.stylesheet,
+                    loaded.link_sheets,
                     loaded.external_scripts,
                 );
                 self.images = loaded.images;

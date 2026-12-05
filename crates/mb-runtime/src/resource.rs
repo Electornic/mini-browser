@@ -18,14 +18,41 @@ pub use mb_dom::resource::{LoadedImage, ResourceError, decode_image};
 // navigation (AGENTS.md "Robustness Rules" 1). Keep it that way — a `?`
 // here would bring back the blank-page bug.
 pub fn load_stylesheets(document: &Document, base_url: &Url) -> Vec<String> {
+    load_link_sheets(document, base_url)
+        .iter()
+        .map(LinkSheet::scoped)
+        .collect()
+}
+
+/// One fetched `<link rel=stylesheet>` (compat round 5 3c — sheets are
+/// kept per link and composed from the live tree after install).
+#[derive(Debug, Clone)]
+pub struct LinkSheet {
+    pub url: Url,
+    pub media: Option<String>,
+    pub css: String,
+}
+
+impl LinkSheet {
+    /// The body wrapped in `@media` by the link's `media` as loaded
+    /// (`css::media::scope_sheet` — compat round 3 2.1).
+    pub fn scoped(&self) -> String {
+        css::media::scope_sheet(&self.css, self.media.as_deref()).into_owned()
+    }
+}
+
+/// Every `<link rel=stylesheet>` body, document order. Fetched in parallel;
+/// per-resource failures are silently dropped so one broken link does not
+/// kill the whole page.
+pub fn load_link_sheets(document: &Document, base_url: &Url) -> Vec<LinkSheet> {
     let links = stylesheet_links(document, base_url);
-    // Fetch all stylesheets in parallel; per-resource failures are silently
-    // dropped so one broken link does not kill the whole page. A `media`
-    // attribute wraps the body in `@media` here, because the sheets are
-    // joined into one string downstream (compat round 3 2.1).
     parallel_fetch(&links, |(url, media)| {
         let css = net::load_css(url).ok()?;
-        Some(css::media::scope_sheet(&css, media.as_deref()).into_owned())
+        Some(LinkSheet {
+            url: url.clone(),
+            media: media.clone(),
+            css,
+        })
     })
 }
 

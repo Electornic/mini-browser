@@ -260,6 +260,7 @@ mod tests {
             images: HashMap::new(),
             font_data: Vec::new(),
             external_scripts: HashMap::new(),
+            link_sheets: HashMap::new(),
             current_url: None,
             status_text: "loaded".into(),
             status_color: mb_runtime::palette::Tone::Ink,

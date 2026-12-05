@@ -10,7 +10,7 @@ use std::net::TcpListener;
 use std::sync::{Arc, Mutex};
 
 use mb_runtime::net;
-use mb_runtime::state::BrowserState;
+use mb_runtime::state::{BrowserState, HistoryEntry};
 
 fn page_with_scripts(html: &str, scripts: &[(&str, &str)]) -> BrowserState {
     let externals: HashMap<String, String> = scripts
@@ -486,5 +486,246 @@ fn window_load_waits_for_dynamic_script() {
     assert_eq!(
         run(&mut browser, "log.join(' ')"),
         "\"dcl late:interactive late-load window-load:complete\""
+    );
+}
+
+// ---- 3c: dynamic `<link rel=stylesheet>` ------------------------------------
+
+const CSS: &str = "text/css";
+const HTML: &str = "text/html";
+
+/// Navigate a fresh browser to `path` on the test server the way the
+/// shell does (load + commit — the document's links pre-fetched).
+fn navigated(port: u16, path: &str) -> BrowserState {
+    let mut browser = page_with_scripts("<html><body></body></html>", &[]);
+    let url = format!("http://127.0.0.1:{port}{path}");
+    let loaded = mb_runtime::navigation::load_remote_document(&url).expect("test page loads");
+    browser.commit_navigation(HistoryEntry {
+        address_input: url,
+        document_html: loaded.document_html,
+        stylesheet: loaded.stylesheet,
+        link_sheets: loaded.link_sheets,
+        images: loaded.images,
+        font_data: loaded.font_data,
+        external_scripts: loaded.external_scripts,
+        current_url: Some(loaded.final_url),
+        status_text: "loaded".into(),
+        status_color: mb_runtime::palette::Tone::Muted,
+        content_language: loaded.content_language,
+    });
+    browser
+}
+
+fn fetches(seen: &Arc<Mutex<Vec<String>>>, path: &str) -> usize {
+    seen.lock().unwrap().iter().filter(|p| *p == path).count()
+}
+
+fn frame(browser: &mut BrowserState) {
+    let _ = browser.display_list(800, 600, &mb_runtime::input::WindowInput::default());
+}
+
+#[test]
+fn appended_stylesheet_applies_and_fires_load() {
+    // Fetched at connect, active (and `load`) in a task after the
+    // inserting script; the view's cascade has it on the next frame.
+    let (port, seen) = serve(&[(
+        "/s.css",
+        "200 OK",
+        CSS,
+        "#box { display: none; color: rgb(1, 2, 3) }",
+    )]);
+    let mut browser = served_page(
+        port,
+        "<html><body><div id=box>x</div><script>var log = [];\
+         var box = document.getElementById('box');\
+         var l = document.createElement('link'); l.rel = 'stylesheet'; l.href = '/s.css';\
+         l.onload = function (e) {\
+           log.push('load:' + (e.target === l) + ':' + getComputedStyle(box).display);\
+         };\
+         document.head.appendChild(l);\
+         log.push('after:' + getComputedStyle(box).display);\
+         </script></body></html>",
+    );
+    assert_eq!(log_of(&mut browser), "\"after:block load:true:none\"");
+    frame(&mut browser);
+    assert!(
+        browser.stylesheet.contains("rgb(1, 2, 3)"),
+        "{}",
+        browser.stylesheet
+    );
+    assert_eq!(fetches(&seen, "/s.css"), 1);
+    assert!(console_lines(&browser, "error").is_empty());
+}
+
+#[test]
+fn link_media_print_to_all_applies_sheet_without_refetch() {
+    // google's shape: a document link with `media=print` whose `onload`
+    // (and a sync `sheet` check) flips it to `all`.
+    let (port, seen) = serve(&[
+        ("/print.css", "200 OK", CSS, "#box { color: rgb(1, 2, 3) }"),
+        (
+            "/page.html",
+            "200 OK",
+            HTML,
+            "<html><head><link id=ogb rel=stylesheet href=/print.css media=print></head>\
+             <body><div id=box>x</div><script>var log = [];\
+             var l = document.getElementById('ogb'), box = document.getElementById('box');\
+             log.push('print:' + getComputedStyle(box).color);\
+             l.onload = function () { l.media = 'all'; log.push('load'); };\
+             if (l.sheet) log.push('sheet-ready');\
+             window.addEventListener('load', function () {\
+               log.push('all:' + getComputedStyle(box).color);\
+             });\
+             </script></body></html>",
+        ),
+    ]);
+    let mut browser = navigated(port, "/page.html");
+    assert_eq!(
+        log_of(&mut browser),
+        "\"print:rgb(0, 0, 0) sheet-ready load all:rgb(1, 2, 3)\""
+    );
+    frame(&mut browser);
+    assert!(browser.stylesheet.contains("rgb(1, 2, 3)"));
+    assert!(
+        !browser.stylesheet.contains("@media print"),
+        "{}",
+        browser.stylesheet
+    );
+    assert_eq!(fetches(&seen, "/print.css"), 1);
+}
+
+#[test]
+fn link_sheet_is_null_until_loaded() {
+    let (port, _) = serve(&[("/s.css", "200 OK", CSS, "p { color: red }")]);
+    let mut browser = served_page(
+        port,
+        "<html><body><script>var log = [];\
+         var l = document.createElement('link'); l.rel = 'stylesheet'; l.href = 's.css';\
+         log.push(String(l.sheet));\
+         document.head.appendChild(l);\
+         log.push(String(l.sheet));\
+         l.onload = function () {\
+           var s = l.sheet;\
+           log.push(s.href.slice(-6) + ':' + (s.ownerNode === l) + ':' + (l.sheet === s));\
+         };\
+         var bad = document.createElement('link'); bad.rel = 'stylesheet'; bad.href = '/nope.css';\
+         bad.onerror = function (e) { log.push('error:' + String(bad.sheet) + ':' + e.type); };\
+         document.head.appendChild(bad);\
+         </script></body></html>",
+    );
+    assert_eq!(
+        log_of(&mut browser),
+        "\"null null /s.css:true:true error:null:error\""
+    );
+}
+
+#[test]
+fn cross_origin_css_rules_throws() {
+    // CSSOM: a cross-origin sheet's rules throw SecurityError (no CORS
+    // mode here — D2); a same-origin sheet answers an empty list.
+    let (other, _) = serve(&[("/x.css", "200 OK", CSS, "p { color: red }")]);
+    let (port, _) = serve(&[("/own.css", "200 OK", CSS, "p { color: blue }")]);
+    let mut browser = served_page(
+        port,
+        &format!(
+            "<html><body><script>var log = [];\
+             function add(href) {{\
+               var l = document.createElement('link'); l.rel = 'stylesheet'; l.href = href;\
+               l.onload = function () {{\
+                 try {{ log.push('rules:' + l.sheet.cssRules.length); }}\
+                 catch (e) {{ log.push(e.name); }}\
+               }};\
+               document.head.appendChild(l);\
+             }}\
+             add('/own.css'); add('http://127.0.0.1:{other}/x.css');\
+             </script></body></html>"
+        ),
+    );
+    assert_eq!(log_of(&mut browser), "\"rules:0 SecurityError\"");
+}
+
+#[test]
+fn initial_link_fires_load() {
+    // The document's own links fire `load` (fetched) / `error` (not) as
+    // parsing ends — after the parser-blocking scripts, before
+    // `DOMContentLoaded`; the `onload` content attribute works too.
+    let (port, _) = serve(&[
+        ("/ok.css", "200 OK", CSS, "p { color: red }"),
+        (
+            "/page.html",
+            "200 OK",
+            HTML,
+            "<html><head><script>var log = [];</script>\
+             <link rel=stylesheet href=/ok.css onload=\"log.push('ok:' + event.type)\">\
+             <link id=bad rel=stylesheet href=/missing.css></head><body><script>\
+             document.getElementById('bad').addEventListener('error', function (e) {\
+               log.push('bad:' + e.type + ':' + e.bubbles);\
+             });\
+             document.addEventListener('DOMContentLoaded', function () { log.push('dcl'); });\
+             </script></body></html>",
+        ),
+    ]);
+    let mut browser = navigated(port, "/page.html");
+    assert_eq!(log_of(&mut browser), "\"ok:load bad:error:false dcl\"");
+}
+
+#[test]
+fn computed_style_sees_dynamic_sheet() {
+    // `getComputedStyle` composes the same per-link sheets as the view:
+    // the dynamic sheet once loaded, then its `media` changing (no
+    // refetch) and `disabled`.
+    let (port, seen) = serve(&[("/c.css", "200 OK", CSS, "#box { color: rgb(9, 8, 7) }")]);
+    let mut browser = served_page(
+        port,
+        "<html><body><div id=box>x</div><script>var log = [];\
+         var box = document.getElementById('box');\
+         function c() { return getComputedStyle(box).color; }\
+         var l = document.createElement('link'); l.rel = 'stylesheet'; l.href = '/c.css';\
+         l.onload = function () {\
+           log.push(c()); l.media = 'print'; log.push(c()); l.media = '';\
+           l.disabled = true; log.push(c()); l.disabled = false; log.push(c());\
+         };\
+         document.head.appendChild(l); log.push(c());\
+         </script></body></html>",
+    );
+    assert_eq!(
+        log_of(&mut browser),
+        "\"rgb(0, 0, 0) rgb(9, 8, 7) rgb(0, 0, 0) rgb(0, 0, 0) rgb(9, 8, 7)\""
+    );
+    assert_eq!(fetches(&seen, "/c.css"), 1);
+}
+
+#[test]
+fn back_forward_restores_link_sheets() {
+    // The per-link sheets ride in the history entry like scripts do.
+    let (port, _) = serve(&[
+        ("/a.css", "200 OK", CSS, "#a { color: rgb(4, 5, 6) }"),
+        (
+            "/a.html",
+            "200 OK",
+            HTML,
+            "<html><head><link rel=stylesheet href=/a.css></head><body><p id=a>a</p></body></html>",
+        ),
+    ]);
+    let mut browser = navigated(port, "/a.html");
+    frame(&mut browser);
+    assert!(browser.stylesheet.contains("rgb(4, 5, 6)"));
+    let entry = browser.snapshot();
+    browser.install_document(
+        "<html><body><p>b</p></body></html>".into(),
+        String::new(),
+        HashMap::new(),
+    );
+    frame(&mut browser);
+    assert!(!browser.stylesheet.contains("rgb(4, 5, 6)"));
+    browser.commit_navigation(entry);
+    frame(&mut browser);
+    assert!(browser.stylesheet.contains("rgb(4, 5, 6)"));
+    assert_eq!(
+        run(
+            &mut browser,
+            "getComputedStyle(document.getElementById('a')).color"
+        ),
+        "\"rgb(4, 5, 6)\""
     );
 }

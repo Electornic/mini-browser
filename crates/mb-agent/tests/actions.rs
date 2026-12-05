@@ -1462,15 +1462,6 @@ fn compat5_8_dynamic_script_makes_its_button() {
 }
 
 #[test]
-fn compat5_9_print_sheet_never_turns_on_today() {
-    let server = Server::start();
-    let mut b = browser(ApproveMode::Deny);
-    let page = compat5_page(&mut b, &server);
-    assert!(!has_named(&page, Role::Link, "Offline reading list"));
-}
-
-#[test]
-#[ignore = "compat5 item 9 — step 3c (<link> load + media)"]
 fn compat5_9_link_onload_turns_the_print_sheet_on() {
     let server = Server::start();
     let mut b = browser(ApproveMode::Deny);

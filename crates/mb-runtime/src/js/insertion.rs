@@ -41,6 +41,15 @@
 // counted and wait for step 3d. At most `MAX_DYNAMIC_SCRIPTS` run per
 // document (one console line, then the rest are skipped).
 //
+// Stylesheet links (3c — `links.rs`) are prepared from the same wrapper: a
+// `<link>` made by `document.createElement` is fetched (blocking
+// `net::load_css`, http(s) only) when it is connected as a stylesheet link
+// with an `href`, and again when its `href` / `rel` changes while it is
+// connected; its sheet becomes active in a task, which fires `load` /
+// `error`. Moving a link whose sheet is already active does nothing.
+// `media` / `disabled` changes need no hook: the composed sheet reads the
+// attributes. At most `links::MAX_DYNAMIC_LINKS` fetches per document.
+//
 // The custom element reactions (`custom_elements.rs`, registered after this
 // one) wrap these wrappers in turn. A new DOM-inserting JS method must be
 // added to both lists (AGENTS.md). With no fresh script around the wrapper
@@ -53,6 +62,7 @@ use std::rc::Rc;
 use rquickjs::{Ctx, Result, prelude::Func};
 
 use super::console::{self, ConsoleBuffer, ScriptSources};
+use super::links::{self, LinkTask, SharedLinkSheets};
 use crate::dom::{Document, NodeId, NodeType};
 use crate::net;
 
@@ -99,8 +109,8 @@ const NOT_STARTED: i32 = -1;
 const STARTED: i32 = 0;
 const RUN_INLINE: i32 = 1;
 
-/// `<script>` elements in the subtrees of the connected ones of `roots`
-/// (roots included), tree order.
+/// `<script>` and `<link>` elements in the subtrees of the connected ones
+/// of `roots` (roots included), tree order.
 fn connected_scripts(document: &Document, roots: &[u32]) -> Vec<u32> {
     let mut out = Vec::new();
     for &root in roots {
@@ -114,7 +124,9 @@ fn connected_scripts(document: &Document, roots: &[u32]) -> Vec<u32> {
                 continue;
             };
             if let NodeType::Element(element) = &node.node_type {
-                if element.tag_name.eq_ignore_ascii_case("script") {
+                if element.tag_name.eq_ignore_ascii_case("script")
+                    || element.tag_name.eq_ignore_ascii_case("link")
+                {
                     out.push(id.raw());
                 }
                 stack.extend(node.children.iter().rev().copied());
@@ -137,15 +149,17 @@ fn connected(document: &Document, id: NodeId) -> bool {
     document.get(cur).is_some() && document.roots().contains(&cur)
 }
 
-/// Everything preparing a script needs.
+/// Everything preparing a script or a link needs (the runtime's shared
+/// handles — `JsRuntime::with_session` builds it).
 #[derive(Clone)]
-struct Env {
-    dom: Rc<RefCell<Document>>,
-    location_url: Rc<RefCell<String>>,
-    current_script: Rc<Cell<Option<u32>>>,
-    sources: ScriptSources,
-    console: ConsoleBuffer,
-    dynamic: SharedDynamicScripts,
+pub(super) struct Env {
+    pub(super) dom: Rc<RefCell<Document>>,
+    pub(super) location_url: Rc<RefCell<String>>,
+    pub(super) current_script: Rc<Cell<Option<u32>>>,
+    pub(super) sources: ScriptSources,
+    pub(super) console: ConsoleBuffer,
+    pub(super) dynamic: SharedDynamicScripts,
+    pub(super) links: SharedLinkSheets,
 }
 
 /// Prepare a connected, not-yet-started script made by a page script (HTML
@@ -223,6 +237,84 @@ fn fetch_script(document_url: &str, src: &str) -> Option<String> {
     }
 }
 
+/// Prepare a stylesheet `<link>` a page script connected, or whose `href` /
+/// `rel` it changed while connected (3c): `NOT_STARTED` (not connected,
+/// not a stylesheet link, no `href` — a later change may start it) or
+/// `STARTED` (fetched and queued, already active from that URL, or over
+/// the cap).
+fn prepare_link(env: &Env, id: NodeId) -> i32 {
+    let href = {
+        let document = env.dom.borrow();
+        let Some(element) = document.element_data(id) else {
+            return NOT_STARTED;
+        };
+        if !element.tag_name.eq_ignore_ascii_case("link")
+            || !links::is_stylesheet_rel(element.attributes.get("rel"))
+            || !connected(&document, id)
+        {
+            return NOT_STARTED;
+        }
+        match element.attributes.get("href").map(|h| h.trim()) {
+            Some(h) if !h.is_empty() => h.to_string(),
+            _ => return NOT_STARTED,
+        }
+    };
+    let document_url = env.location_url.borrow().clone();
+    let url = super::util::resolve_against_document(&document_url, &href);
+    if env
+        .links
+        .borrow()
+        .sheet(id)
+        .is_some_and(|sheet| sheet.url == url)
+    {
+        return STARTED;
+    }
+    if let Err(first) = env.links.borrow_mut().start_fetch() {
+        if first {
+            let text = format!(
+                "more than {} dynamically inserted style sheets in this document; the rest are skipped",
+                links::MAX_DYNAMIC_LINKS
+            );
+            eprintln!("[console.warn] {text}");
+            console::push(&env.console, "warn", text);
+        }
+        return STARTED;
+    }
+    let css = fetch_css(&url);
+    env.links
+        .borrow_mut()
+        .push_task(LinkTask { node: id, url, css });
+    STARTED
+}
+
+/// The CSS at `url`, or `None`: not http(s), a failed or non-200 fetch, a
+/// non-`text/css` response (`net::load_css`). Blocking, the same cache.
+fn fetch_css(url: &str) -> Option<String> {
+    let parsed = net::Url::parse(url).ok()?;
+    match net::load_css(&parsed) {
+        Ok(css) => Some(css),
+        Err(err) => {
+            let shown = super::error_location::display_url(url);
+            eprintln!("[css] {shown}: {err:?}");
+            None
+        }
+    }
+}
+
+/// The URL of the sheet `link.sheet` shows: an active sheet of a connected
+/// stylesheet link, else `None` (`null`).
+fn link_sheet_url(env: &Env, id: NodeId) -> Option<String> {
+    let document = env.dom.borrow();
+    let element = document.element_data(id)?;
+    if !element.tag_name.eq_ignore_ascii_case("link")
+        || !links::is_stylesheet_rel(element.attributes.get("rel"))
+        || !connected(&document, id)
+    {
+        return None;
+    }
+    env.links.borrow().sheet(id).map(|sheet| sheet.url.clone())
+}
+
 /// Run a prepared inline dynamic script now, in this context (see the
 /// header). An exception comes back to the JS caller, which reports it.
 fn run_inline(ctx: &Ctx<'_>, env: &Env, id: NodeId) -> Result<()> {
@@ -260,23 +352,7 @@ fn run_inline(ctx: &Ctx<'_>, env: &Env, id: NodeId) -> Result<()> {
     result
 }
 
-pub(super) fn register_insertion(
-    ctx: &Ctx<'_>,
-    dom: Rc<RefCell<Document>>,
-    location_url: Rc<RefCell<String>>,
-    current_script: Rc<Cell<Option<u32>>>,
-    sources: ScriptSources,
-    console: ConsoleBuffer,
-    dynamic: SharedDynamicScripts,
-) -> Result<()> {
-    let env = Env {
-        dom,
-        location_url,
-        current_script,
-        sources,
-        console,
-        dynamic,
-    };
+pub(super) fn register_insertion(ctx: &Ctx<'_>, env: Env) -> Result<()> {
     let globals = ctx.globals();
     let dom_g = env.dom.clone();
     globals.set(
@@ -289,6 +365,18 @@ pub(super) fn register_insertion(
     globals.set(
         "__mb_insertion_prepare",
         Func::from(move |id: u32| -> i32 { prepare(&env_g, NodeId::from_raw(id)) }),
+    )?;
+    let env_l = env.clone();
+    globals.set(
+        "__mb_insertion_link_prepare",
+        Func::from(move |id: u32| -> i32 { prepare_link(&env_l, NodeId::from_raw(id)) }),
+    )?;
+    let env_s = env.clone();
+    globals.set(
+        "__mb_insertion_link_sheet",
+        Func::from(move |id: u32| -> Option<String> {
+            link_sheet_url(&env_s, NodeId::from_raw(id))
+        }),
     )?;
     globals.set(
         "__mb_insertion_run_inline",
@@ -306,6 +394,8 @@ const INSERTION_BOOT: &str = r#"
     var scriptsUnder = take('__mb_insertion_scripts');
     var prepareHook = take('__mb_insertion_prepare');
     var runInline = take('__mb_insertion_run_inline');
+    var linkPrepare = take('__mb_insertion_link_prepare');
+    var linkSheetUrl = take('__mb_insertion_link_sheet');
     var fireResource = take('__mb_fire_resource_event');
     var reportError = g.__mb_report_error;
     var getAttr = g.__mb_elem_get_attribute;
@@ -321,18 +411,33 @@ const INSERTION_BOOT: &str = r#"
     var getOwnDescriptor = Object.getOwnPropertyDescriptor;
     var StringCtor = String;
     var toLower = String.prototype.toLowerCase;
+    var mapGet = Map.prototype.get;
+    var ErrorCtor = Error;
+    var URLCtor = g.URL;
+    var freeze = Object.freeze;
+    var create = Object.create;
 
     // Scripts made by createElement[NS] and not started yet.
     var fresh = new MapCtor();
     // HTML's "force async" flag: set on a script made by a page script,
     // cleared once the page sets `async` itself.
     var forceAsync = new MapCtor();
+    // Links made by createElement[NS] and not prepared yet (3c).
+    var freshLinks = new MapCtor();
     function markIfScript(el, tag) {
-        if (el && typeof el._nodeId === 'number' && apply(toLower, StringCtor(tag), []) === 'script') {
-            apply(mapSet, fresh, [el._nodeId, true]);
-            apply(mapSet, forceAsync, [el._nodeId, true]);
+        if (el && typeof el._nodeId === 'number') {
+            var name = apply(toLower, StringCtor(tag), []);
+            if (name === 'script') {
+                apply(mapSet, fresh, [el._nodeId, true]);
+                apply(mapSet, forceAsync, [el._nodeId, true]);
+            } else if (name === 'link') {
+                apply(mapSet, freshLinks, [el._nodeId, true]);
+            }
         }
         return el;
+    }
+    function idle() {
+        return apply(sizeGet, fresh, []) === 0 && apply(sizeGet, freshLinks, []) === 0;
     }
     var doc = g.document;
     var nativeCreate = doc.createElement;
@@ -370,6 +475,10 @@ const INSERTION_BOOT: &str = r#"
         var scripts = scriptsUnder(ids);
         for (var i = 0; i < scripts.length; i++) {
             var id = scripts[i];
+            if (apply(mapHas, freshLinks, [id])) {
+                if (linkPrepare(id) !== NOT_STARTED) apply(mapDelete, freshLinks, [id]);
+                continue;
+            }
             if (!apply(mapHas, fresh, [id])) continue;
             var code = prepareHook(id);
             if (code === NOT_STARTED) continue;
@@ -389,7 +498,7 @@ const INSERTION_BOOT: &str = r#"
         var orig = proto && proto[name];
         if (typeof orig !== 'function') return;
         proto[name] = function () {
-            if (apply(sizeGet, fresh, []) === 0) return apply(orig, this, arguments);
+            if (idle()) return apply(orig, this, arguments);
             var ids = idsOf(nodesOf(arguments));
             var self = freshSelf(this);
             if (self !== -1) apply(push, ids, [self]);
@@ -435,10 +544,17 @@ const INSERTION_BOOT: &str = r#"
     wrapSetter(nodeProto, 'innerHTML');
     wrapSetter(nodeProto, 'src');
     var nativeSetAttribute = nodeProto.setAttribute;
+    // A connected link's sheet follows its `href` / `rel` (3c).
+    function relink(el) {
+        if (el && typeof el._nodeId === 'number'
+            && linkPrepare(el._nodeId) !== NOT_STARTED) apply(mapDelete, freshLinks, [el._nodeId]);
+    }
     nodeProto.setAttribute = function (name) {
         var self = freshSelf(this);
         var result = apply(nativeSetAttribute, this, arguments);
-        if (self !== -1 && apply(toLower, StringCtor(name), []) === 'src') settle([self]);
+        var lower = apply(toLower, StringCtor(name), []);
+        if (self !== -1 && lower === 'src') settle([self]);
+        if (lower === 'href' || lower === 'rel') relink(this);
         return result;
     };
 
@@ -471,6 +587,106 @@ const INSERTION_BOOT: &str = r#"
             configurable: true, enumerable: true,
         });
     }
+
+    // HTMLLinkElement members (the `LINK` row of `element.rs` protoFor).
+    var linkProto = g.HTMLLinkElement && g.HTMLLinkElement.prototype;
+    function reflect(proto, prop, attr) {
+        defineProperty(proto, prop, {
+            get: function () { var v = getAttr(this._nodeId, attr); return v == null ? '' : v; },
+            set: function (v) { this.setAttribute(attr, StringCtor(v)); },
+            configurable: true, enumerable: true,
+        });
+    }
+    // `link.sheet`: one object per (link, loaded URL).
+    var sheets = new MapCtor();
+    function CSSStyleSheet() { throw new TypeError('Illegal constructor'); }
+    var sheetProto = CSSStyleSheet.prototype;
+    function securityError() {
+        var err = new ErrorCtor('SecurityError: cannot access rules of a cross-origin style sheet');
+        err.name = 'SecurityError';
+        return err;
+    }
+    function originOf(url) {
+        try { return new URLCtor(url).origin; } catch (e) { return null; }
+    }
+    function makeSheet(link, url) {
+        var sheet = create(sheetProto);
+        var ro = function (name, value) {
+            defineProperty(sheet, name, { value: value, enumerable: true, configurable: true });
+        };
+        ro('href', url);
+        ro('ownerNode', link);
+        ro('type', 'text/css');
+        ro('title', null);
+        ro('parentStyleSheet', null);
+        defineProperty(sheet, 'media', {
+            get: function () {
+                var text = getAttr(link._nodeId, 'media');
+                text = text == null ? '' : text;
+                return { mediaText: text, length: text ? 1 : 0, toString: function () { return text; } };
+            },
+            enumerable: true, configurable: true,
+        });
+        // Approximation: the sheet's flag is the link's `disabled` attribute.
+        defineProperty(sheet, 'disabled', {
+            get: function () { return getAttr(link._nodeId, 'disabled') != null; },
+            set: function (v) {
+                if (v) link.setAttribute('disabled', '');
+                else link.removeAttribute('disabled');
+            },
+            enumerable: true, configurable: true,
+        });
+        // Same origin: an empty rule list (rules aren't exposed);
+        // cross-origin: SecurityError (CSSOM — no CORS mode here).
+        var rules = function () {
+            if (originOf(url) !== originOf(g.location.href)) throw securityError();
+            return freeze({ length: 0, item: function () { return null; } });
+        };
+        defineProperty(sheet, 'cssRules', { get: rules, enumerable: true, configurable: true });
+        defineProperty(sheet, 'rules', { get: rules, enumerable: true, configurable: true });
+        return sheet;
+    }
+    if (linkProto) {
+        defineProperty(linkProto, 'href', {
+            get: function () {
+                var raw = getAttr(this._nodeId, 'href');
+                if (raw == null) return '';
+                try { return new URLCtor(raw, g.location.href).href; } catch (e) { return raw; }
+            },
+            set: function (v) { this.setAttribute('href', StringCtor(v)); },
+            configurable: true, enumerable: true,
+        });
+        reflect(linkProto, 'rel', 'rel');
+        reflect(linkProto, 'media', 'media');
+        reflect(linkProto, 'type', 'type');
+        reflect(linkProto, 'as', 'as');
+        defineProperty(linkProto, 'disabled', {
+            get: function () { return getAttr(this._nodeId, 'disabled') != null; },
+            set: function (v) {
+                if (v) this.setAttribute('disabled', '');
+                else this.removeAttribute('disabled');
+            },
+            configurable: true, enumerable: true,
+        });
+        defineProperty(linkProto, 'sheet', {
+            get: function () {
+                var url = linkSheetUrl(this._nodeId);
+                if (url == null) return null;
+                var cached = apply(mapGet, sheets, [this._nodeId]);
+                if (cached && cached.url === url) return cached.sheet;
+                var sheet = makeSheet(this, url);
+                apply(mapSet, sheets, [this._nodeId, { url: url, sheet: sheet }]);
+                return sheet;
+            },
+            configurable: true, enumerable: true,
+        });
+    }
+    // A link's sheet task ended, or the document's links at parse end
+    // (`JsRuntime::run_link_tasks` / `fire_document_link_events`).
+    defineProperty(g, '__mb_link_settled', {
+        value: function (id, ok) { fireResource(id, ok ? 'load' : 'error'); },
+        enumerable: false,
+    });
 
     // An external dynamic script's task ended (`JsRuntime::run_script_tasks`):
     // `load` when it was fetched (even if it threw), else `error`.
