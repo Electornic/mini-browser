@@ -177,7 +177,10 @@ pub fn rasterize_into(
 fn write_pixmap_into(pixmap: &Pixmap, target: &mut [u32]) {
     let data = pixmap.data();
     let pixel_count = (data.len() / 4).min(target.len());
-    for (slot, chunk) in target[..pixel_count].iter_mut().zip(data.chunks_exact(4)) {
+    for (slot, chunk) in target[..pixel_count]
+        .iter_mut()
+        .zip(data.as_chunks::<4>().0)
+    {
         *slot = (u32::from(chunk[0]) << 16) | (u32::from(chunk[1]) << 8) | u32::from(chunk[2]);
     }
 }

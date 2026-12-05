@@ -654,7 +654,7 @@ pub(super) fn css_drops(
         "\n## keyword fallbacks: typed property kept a Keyword it doesn't accept (count, sample)"
     );
     let mut fallbacks: Vec<_> = fallbacks.into_iter().collect();
-    fallbacks.sort_by(|a, b| b.1.0.cmp(&a.1.0));
+    fallbacks.sort_by_key(|a| std::cmp::Reverse(a.1.0));
     for (name, (count, sample)) in fallbacks.iter().take(40) {
         let _ = writeln!(text, "{count:6}  {name:28} {}", clip(sample, 60));
     }
@@ -671,7 +671,7 @@ pub(super) fn css_drops(
     ] {
         let _ = writeln!(text, "\n## {title}");
         let mut props: Vec<_> = props.into_iter().collect();
-        props.sort_by(|a, b| b.1.0.cmp(&a.1.0));
+        props.sort_by_key(|a| std::cmp::Reverse(a.1.0));
         for (name, (count, sample)) in props.iter().take(40) {
             let _ = writeln!(text, "{count:6}  {name:28} {}", clip(sample, 80));
         }
@@ -679,7 +679,7 @@ pub(super) fn css_drops(
 
     let _ = writeln!(text, "\n## parsed but never read downstream (count)");
     let mut ignored: Vec<_> = ignored.into_iter().collect();
-    ignored.sort_by(|a, b| b.1.cmp(&a.1));
+    ignored.sort_by_key(|a| std::cmp::Reverse(a.1));
     for (name, count) in ignored.iter().take(50) {
         let _ = writeln!(text, "{count:6}  {name}");
     }

@@ -275,9 +275,9 @@ fn walk_for_match(
     if matches_static_selector(document, node_id, selector, state, ctx) {
         return Some(node_id);
     }
-    let children: Vec<NodeId> = match document.get(node_id) {
-        Some(node) => node.children.clone(),
-        None => return None,
+    let children: Vec<NodeId> = {
+        let node = document.get(node_id)?;
+        node.children.clone()
     };
     for child in &children {
         if let Some(found) = walk_for_match(document, *child, selector, state, ctx) {

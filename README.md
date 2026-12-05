@@ -1,6 +1,6 @@
 # mini-browser
 
-[![Rust](https://img.shields.io/badge/Rust-1.94.1-orange?logo=rust&logoColor=white)](https://www.rust-lang.org/)
+[![Rust](https://img.shields.io/badge/Rust-1.100.1-orange?logo=rust&logoColor=white)](https://www.rust-lang.org/)
 [![html5ever](https://img.shields.io/badge/html5ever-0.40-8a2be2)](https://crates.io/crates/html5ever)
 [![cssparser](https://img.shields.io/badge/cssparser-0.38-2ea44f)](https://crates.io/crates/cssparser)
 [![taffy](https://img.shields.io/badge/taffy-0.15-1f6feb)](https://crates.io/crates/taffy)
@@ -57,7 +57,7 @@ URL or sample HTML/CSS
 
 ## Build & Run
 
-Rust toolchain 은 `rust-toolchain.toml` 로 1.94.1 에 핀.
+Rust toolchain 은 `rust-toolchain.toml` 로 1.100.1 에 핀.
 
 ```sh
 # 워크스페이스 전체 빌드
