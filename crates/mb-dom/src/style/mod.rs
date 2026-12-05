@@ -1884,9 +1884,10 @@ mod tests {
 
     #[test]
     fn supports_unrendered_value_takes_the_fallback() {
-        // We don't render `position: sticky`: the fallback branch applies.
-        let css = "@supports (position: sticky) { .t { color: #000009 } }
-                   @supports not (position: sticky) { .t { color: #000002 } }";
+        // We don't render `display: ruby`: the fallback branch applies.
+        // (`position: sticky` was the example until compat round 5 4b.)
+        let css = "@supports (display: ruby) { .t { color: #000009 } }
+                   @supports not (display: ruby) { .t { color: #000002 } }";
         assert_eq!(layered_color(css), rgb(0, 0, 2));
     }
 

@@ -22,7 +22,8 @@
 // Geometry: `getBoundingClientRect` & co. read document coordinates and
 // fold the page scroll and the element's scroll containers' offsets in at
 // read time (`ElementRect::container`), so they follow scrolling without
-// a new layout.
+// a new layout. A box with a pinned (`fixed` / `sticky`) box on its chain
+// (compat round 5 4b) reads its link's shift from `link_shifts` instead.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
@@ -45,6 +46,11 @@ pub struct ScrollModel {
     pub boxes: HashMap<NodeId, ScrollBoxModel>,
     /// The containers' offsets (absent = 0, 0).
     pub offsets: BTreeMap<NodeId, (f32, f32)>,
+    /// Compat round 5 4b: this frame's shift of every link (container and
+    /// pin) when the page has pins — what a box on a pinned chain moves by
+    /// (`ElementRect::pin_link`). Pushed by the host each frame; a script's
+    /// own scroll write shows in it from the next frame.
+    pub link_shifts: HashMap<crate::layout::Link, (f32, f32)>,
     /// Writes since the host last took them.
     pub writes: Vec<ScrollWrite>,
 }

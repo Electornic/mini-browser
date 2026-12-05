@@ -35,6 +35,7 @@ title: "Harbor Field Guide"
 [e73] link      name="Background story" → /compat5#story  (aria-hidden)
 [e79] button    name="Accept all"
 text:
+  "Harbor Field Guide"
   "Chapters 1–8"
   "Chapter 9"
   "Background story"

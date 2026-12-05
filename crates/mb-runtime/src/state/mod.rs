@@ -829,7 +829,7 @@ impl BrowserState {
             &document_view.layout_root,
             &document_view.clips,
             &document_view.scrolls,
-            &self.element_scroll,
+            &self.frame_scroll(),
             self.scroll_offset,
         );
 
@@ -878,7 +878,7 @@ impl BrowserState {
             &document_view.links,
             &document_view.scrolls,
             &document_view.clips,
-            &self.element_scroll,
+            &self.frame_scroll(),
         );
         let hovered_href = self
             .hovered_link(input, &links)
@@ -1189,7 +1189,11 @@ impl BrowserState {
         // scrolling is applied here, outside the cache (compat round 5 1c):
         // each `ScrollGroup` moves by its container's offset.
         let mut commands = render::translate(
-            view::apply_scroll(&document_view.commands, &self.element_scroll),
+            view::apply_scroll(
+                &document_view.commands,
+                &self.frame_scroll(),
+                &document_view.scrolls,
+            ),
             0.0,
             translate_y,
         );
@@ -1197,7 +1201,7 @@ impl BrowserState {
             &document_view.links,
             &document_view.scrolls,
             &document_view.clips,
-            &self.element_scroll,
+            &self.frame_scroll(),
         );
         commands.extend(render::translate(
             link_decoration_commands(&links, hovered_href),
@@ -1209,7 +1213,7 @@ impl BrowserState {
         // z-order story as link underlines.
         let focused_node_id = self.focused_node_id();
         let (caret_dx, caret_dy) = focused_node_id.map_or((0.0, 0.0), |id| {
-            self.element_scroll.box_shift(&document_view.scrolls, id)
+            self.frame_scroll().box_shift(&document_view.scrolls, id)
         });
         // The composition in progress, underlined (compat round 5 1e).
         if let Some(composition) = &self.composition
@@ -1867,6 +1871,7 @@ fn collect_layout_rects(
                 client_width: d.padding.left + d.content.width + d.padding.right,
                 client_height: d.padding.top + d.content.height + d.padding.bottom,
                 container: scroll::container_of(scrolls, node_id),
+                pin_link: scrolls.frame(node_id).map(|frame| frame.link),
             },
         );
     }

@@ -81,7 +81,7 @@ impl BrowserState {
         let cursor = self.cached_view.as_ref().and_then(|cached| {
             let view = &cached.view;
             let caret = view::field_caret_rect(&view.layout_root, id)?;
-            let (dx, dy) = self.element_scroll.box_shift(&view.scrolls, id);
+            let (dx, dy) = self.frame_scroll().box_shift(&view.scrolls, id);
             Some(layout::Rect {
                 x: caret.x - dx,
                 y: caret.y - dy - self.scroll_offset + CHROME_HEIGHT,

@@ -9,8 +9,8 @@
 
 use super::{
     LayoutBox, Rect, box_is_absolute, box_is_fixed, box_is_positioned, box_styled_node,
-    clamp_height, definite_height, has_percent, length_value, outer_rect, shift_layout_subtree,
-    with_containing_block_height,
+    clamp_height, definite_height, establishes_fixed_containing_block, has_percent, length_value,
+    outer_rect, shift_layout_subtree, with_containing_block_height,
 };
 
 #[derive(Debug, Clone, Copy)]
@@ -24,24 +24,32 @@ pub(super) struct ContainingBlock {
 pub(super) fn reposition_absolutes(
     layout_box: &mut LayoutBox,
     cb: ContainingBlock,
-    initial_cb: ContainingBlock,
+    fixed_cb: ContainingBlock,
 ) {
     // If THIS box is positioned, descendants resolve their containing block
     // against this box's padding box. The CB inherited from above is what
     // applies to THIS box itself when it is `position: absolute`. Fixed
-    // boxes ignore the inherited CB entirely and always use the viewport.
+    // boxes ignore it and use `fixed_cb`: the viewport (the initial
+    // containing block), or the padding box of the nearest `transform` /
+    // `filter` / `contain` ancestor (compat round 5 4b, D6).
     let child_cb = if box_is_positioned(layout_box) {
         padding_box_as_cb(layout_box)
     } else {
         cb
     };
+    let child_fixed_cb =
+        if box_styled_node(layout_box).is_some_and(establishes_fixed_containing_block) {
+            padding_box_as_cb(layout_box)
+        } else {
+            fixed_cb
+        };
 
     for child in &mut layout_box.children {
-        reposition_absolutes(child, child_cb, initial_cb);
+        reposition_absolutes(child, child_cb, child_fixed_cb);
     }
 
     let resolution_cb = if box_is_fixed(layout_box) {
-        Some(initial_cb)
+        Some(fixed_cb)
     } else if box_is_absolute(layout_box) {
         Some(cb)
     } else {

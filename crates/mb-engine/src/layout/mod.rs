@@ -34,8 +34,8 @@ pub(super) use properties::{
 use table::is_table_container;
 
 pub use clip::{
-    BoxKey, ClipTable, ScrollBox, ScrollMember, ScrollTable, compute_clips,
-    compute_clips_and_scrolls,
+    BoxKey, ClipTable, Frame, Inset, Link, Pin, PinKind, ScrollBox, ScrollMember, ScrollTable,
+    StickyBox, compute_clips, compute_clips_and_scrolls,
 };
 pub use inline::inline_line_height_px as line_height_px;
 
@@ -225,11 +225,37 @@ pub(super) fn box_position_keyword(layout_box: &LayoutBox) -> Option<&str> {
     }
 }
 
+/// Positioned boxes (compat round 5 4b adds `sticky`): containing blocks
+/// for absolute descendants — the same set as the clip walk's and the
+/// painter's z-layers.
 pub(super) fn box_is_positioned(layout_box: &LayoutBox) -> bool {
     matches!(
         box_position_keyword(layout_box),
-        Some("relative" | "absolute" | "fixed")
+        Some("relative" | "absolute" | "fixed" | "sticky")
     )
+}
+
+/// Whether `node` is the containing block of its `position: fixed`
+/// descendants instead of the viewport (CSS Transforms 1 §2·Filter Effects
+/// 1 §6·Containment 2 §3 — compat round 5 4b, D6): a non-empty
+/// `transform`, a `filter` other than `none`, or `contain` with `layout` /
+/// `paint` (`strict` / `content` included). The clip walk uses the same
+/// test (`clip.rs`) so a fixed box is clipped where it is placed.
+pub(crate) fn establishes_fixed_containing_block(node: &StyledNode) -> bool {
+    let keyword = |name: &str| match node.value(name) {
+        Some(Value::Keyword(k)) => Some(k.to_ascii_lowercase()),
+        _ => None,
+    };
+    if matches!(node.value("transform"), Some(Value::TransformList(ops)) if !ops.is_empty()) {
+        return true;
+    }
+    if keyword("filter").is_some_and(|f| !f.trim().is_empty() && f.trim() != "none") {
+        return true;
+    }
+    keyword("contain").is_some_and(|c| {
+        c.split_whitespace()
+            .any(|w| matches!(w, "layout" | "paint" | "strict" | "content"))
+    })
 }
 
 pub(super) fn box_is_absolute(layout_box: &LayoutBox) -> bool {
@@ -3950,15 +3976,9 @@ mod tests {
         let unrendered = |property: &str, value: &str| {
             css::supports::UNRENDERED.contains(&(property, Some(value)))
         };
-        // `position: sticky` stays where static flow puts it (a sticky box
-        // with `top: 10px` at the top of the page would sit at y = 10).
-        assert!(unrendered("position", "sticky"));
-        let layout = page(
-            r#"<div class="s">x</div><div style="height:2000px"></div>"#,
-            ".s { position: sticky; top: 10px; }",
-            (800.0, 600.0),
-        );
-        assert_eq!(by_class(&layout, "s").dimensions.content.y, 0.0);
+        // (`position: sticky` left the list in compat round 5 4b — it
+        // moves at frame time, `view::ScrollState::pin_shift`.)
+        assert!(!unrendered("position", "sticky"));
         // `display: -webkit-box` stacks its children (Chrome lays them in
         // a row).
         assert!(unrendered("display", "-webkit-box"));

@@ -41,6 +41,11 @@ pub struct ElementRect {
     pub client_height: f32,
     /// The nearest scroll container its box scrolls in.
     pub container: Option<NodeId>,
+    /// Its nearest link when a pinned (`fixed` / `sticky`) box is on its
+    /// chain (compat round 5 4b): the hook then reads the shift the host
+    /// pushed for that link (`ScrollModel::link_shifts`) instead of
+    /// adding up containers.
+    pub pin_link: Option<crate::layout::Link>,
 }
 
 mod activation;
@@ -706,6 +711,12 @@ impl JsRuntime {
             model.boxes = boxes;
         }
         model.offsets = offsets;
+    }
+
+    /// This frame's shift of every link when the page has pins (compat
+    /// round 5 4b — `ScrollModel::link_shifts`; empty without pins).
+    pub fn set_link_shifts(&self, link_shifts: HashMap<crate::layout::Link, (f32, f32)>) {
+        self.scroll.borrow_mut().link_shifts = link_shifts;
     }
 
     /// The scrolls scripts asked for since the last call, in order.
@@ -2489,6 +2500,7 @@ mod tests {
                 client_width: 96.0,
                 client_height: 36.0,
                 container: None,
+                pin_link: None,
             },
         );
         rt.set_layout_rects(rects);

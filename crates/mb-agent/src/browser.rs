@@ -308,6 +308,8 @@ impl AgentBrowser {
             .expect("display_list always leaves a view behind");
         let listeners = self.state.js.nodes_with_listener("click");
         let document = self.state.parsed_document.borrow();
+        // Pins (fixed / sticky) move with the page scroll (compat round 5 4b).
+        let frame_scroll = self.state.frame_scroll();
         observe(
             &ObserveInput {
                 document: &document,
@@ -319,7 +321,7 @@ impl AgentBrowser {
                 viewport_height: self.config.viewport_height as f32,
                 settled: self.last_settled,
                 click_listeners: &listeners,
-                scroll: Some((&view.scrolls, self.state.element_scroll())),
+                scroll: Some((&view.scrolls, &frame_scroll)),
             },
             options,
         )
@@ -1245,13 +1247,13 @@ impl AgentBrowser {
                 id,
                 &view.clips,
                 &view.scrolls,
-                self.state.element_scroll(),
+                &self.state.frame_scroll(),
             ) {
                 Some(Err(())) => match reach::click_scroll(
                     &view.layout_root,
                     &view.scrolls,
                     &view.clips,
-                    self.state.element_scroll(),
+                    &self.state.frame_scroll(),
                     id,
                     self.state.scroll_offset,
                     self.reach_viewport(),
@@ -1336,7 +1338,7 @@ impl AgentBrowser {
             &view.layout_root,
             &view.clips,
             &view.scrolls,
-            self.state.element_scroll(),
+            &self.state.frame_scroll(),
             self.state.scroll_offset,
         )
         .and_then(|hit| hit.node_id);
@@ -1399,7 +1401,7 @@ impl AgentBrowser {
             &view.layout_root,
             &view.scrolls,
             &view.clips,
-            self.state.element_scroll(),
+            &self.state.frame_scroll(),
             id,
             self.state.scroll_offset,
             self.reach_viewport(),

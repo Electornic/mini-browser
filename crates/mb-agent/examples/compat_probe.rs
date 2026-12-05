@@ -2928,7 +2928,8 @@ fn flatten_clips(commands: &[render::DisplayCommand]) -> Vec<render::DisplayComm
         match command {
             render::DisplayCommand::ClipGroup(_, inner) => out.extend(flatten_clips(inner)),
             // Round 5 1c: the probe's frame is unscrolled (offset 0).
-            render::DisplayCommand::ScrollGroup(_, inner) => out.extend(flatten_clips(inner)),
+            render::DisplayCommand::ScrollGroup(_, inner)
+            | render::DisplayCommand::PinGroup(_, inner) => out.extend(flatten_clips(inner)),
             other => out.push(other.clone()),
         }
     }

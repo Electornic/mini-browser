@@ -155,6 +155,12 @@ fn cull(commands: &[DisplayCommand], area: Rect) -> Vec<DisplayCommand> {
                     out.push(DisplayCommand::ScrollGroup(*node, inner));
                 }
             }
+            DisplayCommand::PinGroup(node, inner) => {
+                let inner = cull(inner, area);
+                if !inner.is_empty() {
+                    out.push(DisplayCommand::PinGroup(*node, inner));
+                }
+            }
             other => match conservative_bounds(other) {
                 Some(bounds) if !overlaps(bounds, area) => {}
                 _ => out.push(other.clone()),

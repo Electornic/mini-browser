@@ -46,6 +46,16 @@ impl BrowserState {
         &self.element_scroll
     }
 
+    /// Everything that moves boxes this frame (compat round 5 4b): the
+    /// containers' offsets plus the page's scroll and the page area's size,
+    /// which pinned (`fixed` / `sticky`) boxes move against. Geometry
+    /// consumers (paint, links, the caret, the agent's index and reach)
+    /// read this one — [`Self::element_scroll`] alone leaves pins at rest.
+    pub fn frame_scroll(&self) -> view::ScrollState {
+        self.element_scroll
+            .with_page(self.scroll_offset, Some(self.script_viewport))
+    }
+
     /// A person's wheel (`delta` px, down positive): the innermost
     /// container under the pointer a wheel scrolls that can still move
     /// that way. Returns false when none takes it (the page does).
@@ -58,7 +68,7 @@ impl BrowserState {
             &view.layout_root,
             &view.clips,
             &view.scrolls,
-            &self.element_scroll,
+            &self.frame_scroll(),
             self.scroll_offset,
         )
         .and_then(|hit| hit.node_id);
@@ -225,6 +235,18 @@ impl BrowserState {
         let width = viewport_width as f32;
         let max_y = (view.document_height - page_height).max(0.0);
         let boxes = std::mem::take(&mut self.scroll_boxes_dirty).then(|| scroll_box_models(view));
+        // Pinned chains read their link's shift (compat round 5 4b).
+        let link_shifts = if view.scrolls.has_pins() {
+            let state = self.frame_scroll();
+            view.scrolls
+                .containers()
+                .map(|(id, _)| layout::Link::Scroll(id))
+                .chain(view.scrolls.pins().map(|(id, _)| layout::Link::Pin(id)))
+                .map(|link| (link, state.link_shift(&view.scrolls, link)))
+                .collect()
+        } else {
+            HashMap::new()
+        };
         self.js.set_scroll_model(
             (0.0, self.scroll_offset),
             (0.0, max_y),
@@ -233,6 +255,7 @@ impl BrowserState {
             boxes,
             self.element_scroll.iter().collect(),
         );
+        self.js.set_link_shifts(link_shifts);
         self.js.set_layout_scroll(self.scroll_offset);
     }
 }

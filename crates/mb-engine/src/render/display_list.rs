@@ -178,7 +178,7 @@ pub fn translate(mut commands: Vec<DisplayCommand>, dx: f32, dy: f32) -> Vec<Dis
                 clip.y += dy;
                 *inner = translate(std::mem::take(inner), dx, dy);
             }
-            DisplayCommand::ScrollGroup(_, inner) => {
+            DisplayCommand::ScrollGroup(_, inner) | DisplayCommand::PinGroup(_, inner) => {
                 *inner = translate(std::mem::take(inner), dx, dy);
             }
         }
@@ -371,6 +371,10 @@ pub(crate) fn wrap_box_commands(
     clips: &ClipTable,
     scrolls: &ScrollTable,
 ) {
+    if let Some(frame) = scrolls.frame(node) {
+        wrap_in_links(commands, start, frame, clips, scrolls);
+        return;
+    }
     let Some(member) = scrolls.member(node) else {
         apply_box_clip(commands, start, clips.clip_of(node));
         return;
@@ -411,6 +415,79 @@ pub(crate) fn wrap_box_commands(
     }
 }
 
+/// [`wrap_box_commands`] for a box with a pin on its chain (compat round 5
+/// 4b): the same nesting along its links, innermost first — a container
+/// adds `ClipGroup(port ∩ the clip around it) › ScrollGroup(c)`, a pin
+/// `ClipGroup(the clip around it) › PinGroup(p)` (a viewport-fixed pin has
+/// no clip around it: it escapes every overflow clip). Each piece sits
+/// inside the next link's group, so it moves with that link.
+fn wrap_in_links(
+    commands: &mut Vec<DisplayCommand>,
+    start: usize,
+    frame: crate::layout::Frame,
+    clips: &ClipTable,
+    scrolls: &ScrollTable,
+) {
+    if start >= commands.len() {
+        return;
+    }
+    let mut wrapped: Vec<DisplayCommand> = commands.drain(start..).collect();
+    let visible = |r: Rect| r.width > 0.0 && r.height > 0.0;
+    if let Some(local) = frame.local_clip {
+        if !visible(local) {
+            return;
+        }
+        wrapped = vec![DisplayCommand::ClipGroup(local, wrapped)];
+    }
+    let mut next = Some(frame.link);
+    let mut guard = 0;
+    while let Some(link) = next {
+        guard += 1;
+        if guard > crate::dom::MAX_DOM_DEPTH {
+            break;
+        }
+        let around = match link {
+            crate::layout::Link::Scroll(id) => {
+                let Some(scroll_box) = scrolls.scroll_box(id) else {
+                    break;
+                };
+                wrapped = vec![DisplayCommand::ScrollGroup(id, wrapped)];
+                let around = match scroll_box.outer {
+                    None => clips.clip_of(id),
+                    Some(_) => scroll_box.outer_clip,
+                };
+                match around {
+                    None => Some(scroll_box.port),
+                    Some(clip) => Some(
+                        crate::layout::clip::intersect(scroll_box.port, clip).unwrap_or(Rect {
+                            width: 0.0,
+                            height: 0.0,
+                            ..clip
+                        }),
+                    ),
+                }
+            }
+            crate::layout::Link::Pin(id) => {
+                let Some(pin) = scrolls.pin(id) else {
+                    break;
+                };
+                wrapped = vec![DisplayCommand::PinGroup(id, wrapped)];
+                pin.outer_clip
+            }
+        };
+        if let Some(clip) = around {
+            if !visible(clip) {
+                return;
+            }
+            wrapped = vec![DisplayCommand::ClipGroup(clip, wrapped)];
+        }
+        next = scrolls.outer_of(link);
+    }
+    for command in wrapped {
+        push_merged(commands, command);
+    }
+}
+
 /// Append `command`, folding it into the last command when both are the
 /// same clip / scroll group (recursively), so a run of boxes in one
 /// container shares its groups.
@@ -418,18 +495,24 @@ fn push_merged(list: &mut Vec<DisplayCommand>, command: DisplayCommand) {
     let same = match (list.last(), &command) {
         (Some(DisplayCommand::ClipGroup(a, _)), DisplayCommand::ClipGroup(b, _)) => a == b,
         (Some(DisplayCommand::ScrollGroup(a, _)), DisplayCommand::ScrollGroup(b, _)) => a == b,
+        (Some(DisplayCommand::PinGroup(a, _)), DisplayCommand::PinGroup(b, _)) => a == b,
         _ => false,
     };
     if !same {
         list.push(command);
         return;
     }
-    let (DisplayCommand::ClipGroup(_, inner) | DisplayCommand::ScrollGroup(_, inner)) = command
+    let (DisplayCommand::ClipGroup(_, inner)
+    | DisplayCommand::ScrollGroup(_, inner)
+    | DisplayCommand::PinGroup(_, inner)) = command
     else {
         return;
     };
-    let Some(DisplayCommand::ClipGroup(_, last) | DisplayCommand::ScrollGroup(_, last)) =
-        list.last_mut()
+    let Some(
+        DisplayCommand::ClipGroup(_, last)
+        | DisplayCommand::ScrollGroup(_, last)
+        | DisplayCommand::PinGroup(_, last),
+    ) = list.last_mut()
     else {
         return;
     };
@@ -619,7 +702,9 @@ fn bake_axis_aligned(commands: &mut [DisplayCommand], transform: Affine) {
             // Clips and scroll groups are applied after a box's transform
             // is baked (and are already in page space), so none reach here;
             // ignore defensively.
-            DisplayCommand::ClipGroup(_, _) | DisplayCommand::ScrollGroup(_, _) => {}
+            DisplayCommand::ClipGroup(_, _)
+            | DisplayCommand::ScrollGroup(_, _)
+            | DisplayCommand::PinGroup(_, _) => {}
         }
     }
 }
@@ -662,19 +747,24 @@ fn is_positioned_box(layout_box: &LayoutBox) -> bool {
     matches!(
         node.value("position"),
         Some(Value::Keyword(keyword))
-            if keyword == "relative" || keyword == "absolute" || keyword == "fixed"
+            if keyword == "relative" || keyword == "absolute" || keyword == "fixed" || keyword == "sticky"
     )
 }
 
 /// A positioned box that starts its own stacking context: an integer
-/// `z-index`, or `opacity` < 1, or a `transform`. (`z-index: auto` alone
-/// doesn't — step 1b-z′. Non-positioned boxes never do here: their
-/// `opacity`/`transform` contexts aren't modelled.)
+/// `z-index`, or `opacity` < 1, or a `transform` — and every `fixed` /
+/// `sticky` box (CSS Position 3 §6.1, compat round 5 4b). (`z-index: auto`
+/// alone doesn't otherwise — step 1b-z′. Non-positioned boxes never do
+/// here: their `opacity`/`transform` contexts aren't modelled.)
 fn creates_stacking_context(layout_box: &LayoutBox) -> bool {
     is_positioned_box(layout_box)
         && (has_integer_z_index(layout_box)
             || opacity_of(layout_box) < 1.0
-            || transform_for(layout_box) != Affine::IDENTITY)
+            || transform_for(layout_box) != Affine::IDENTITY
+            || matches!(
+                layout_box.styled_node().and_then(|n| n.value("position")),
+                Some(Value::Keyword(k)) if k == "fixed" || k == "sticky"
+            ))
 }
 
 fn has_integer_z_index(layout_box: &LayoutBox) -> bool {
@@ -1417,6 +1507,16 @@ impl Dimensions {
             y: padding_box.y - self.border.top,
             width: padding_box.width + self.border.left + self.border.right,
             height: padding_box.height + self.border.top + self.border.bottom,
+        }
+    }
+
+    pub(crate) fn margin_box(&self) -> Rect {
+        let border_box = self.border_box();
+        Rect {
+            x: border_box.x - self.margin.left,
+            y: border_box.y - self.margin.top,
+            width: border_box.width + self.margin.left + self.margin.right,
+            height: border_box.height + self.margin.top + self.margin.bottom,
         }
     }
 }

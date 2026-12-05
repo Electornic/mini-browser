@@ -192,6 +192,14 @@ pub enum DisplayCommand {
     /// `ClipGroup` of the container's port. A consumer that ignores scroll
     /// state (a test raster, a bottom measure) reads it as offset 0.
     ScrollGroup(crate::dom::NodeId, Vec<DisplayCommand>),
+    /// A pinned box and what moves with it (compat round 5 4b, D6 —
+    /// `position: fixed` / `sticky`): in place in paint order (no separate
+    /// top layer — z-order stays the painter's), at the layout's own
+    /// positions; `view::apply_scroll` moves it by the pin's move at frame
+    /// time (`ScrollState::pin_shift`). Always inside the `ClipGroup` of
+    /// the clip around the pin (if any). A consumer that ignores scroll
+    /// state reads it as unmoved — like a `ScrollGroup` at offset 0.
+    PinGroup(crate::dom::NodeId, Vec<DisplayCommand>),
 }
 
 /// Visit every command of `commands` in paint order, descending into
@@ -203,7 +211,8 @@ pub fn walk_commands<'a>(commands: &'a [DisplayCommand], f: &mut impl FnMut(&'a 
         f(command);
         if let DisplayCommand::TransformGroup(_, inner)
         | DisplayCommand::ClipGroup(_, inner)
-        | DisplayCommand::ScrollGroup(_, inner) = command
+        | DisplayCommand::ScrollGroup(_, inner)
+        | DisplayCommand::PinGroup(_, inner) = command
         {
             walk_commands(inner, f);
         }
@@ -478,6 +487,9 @@ pub fn scale_display_list(commands: &[DisplayCommand], factor: f32) -> Vec<Displ
             }
             DisplayCommand::ScrollGroup(container, inner) => {
                 DisplayCommand::ScrollGroup(*container, scale_display_list(inner, factor))
+            }
+            DisplayCommand::PinGroup(pin, inner) => {
+                DisplayCommand::PinGroup(*pin, scale_display_list(inner, factor))
             }
         })
         .collect()

@@ -20,11 +20,16 @@
 //   ancestor (its containing block is the viewport). An absolute/fixed box
 //   starts its descendants' `flow` from its own clip, so an outer static
 //   overflow box doesn't cut a dropdown's text while leaving its background.
-// - "Positioned" = relative/absolute/fixed, exactly the boxes the layout
-//   (`absolute::reposition_absolutes`) uses as containing blocks and the
-//   painter lifts into z-layers. Chrome also makes `transform` and `sticky`
-//   boxes containing blocks; the layout doesn't, so neither does this walk
-//   (the clip must follow where the box was actually placed).
+// - "Positioned" = relative/absolute/fixed/sticky, exactly the boxes the
+//   layout (`absolute::reposition_absolutes`) uses as containing blocks and
+//   the painter lifts into z-layers. Chrome also makes `transform` boxes
+//   containing blocks of absolute children; the layout doesn't, so neither
+//   does this walk (the clip must follow where the box was actually
+//   placed). For `position: fixed` it does (compat round 5 4b, D6): a
+//   `transform` / `filter` / `contain` ancestor
+//   (`establishes_fixed_containing_block`) holds its fixed descendants —
+//   they take its clips like absolute boxes take a positioned ancestor's
+//   — and only a fixed box with no such ancestor escapes every clip.
 // - Coordinates: page space *after* axis-aligned transforms — what the
 //   painter emits and the hit test compares against. A clip box's padding
 //   box goes through the matrix in force at that box (its own transform
@@ -43,6 +48,15 @@
 // `clip` (CSSOM View: `hidden` scrolls too — by script and the agent's
 // click, not by a person's wheel). Same containing-block rules as the clip
 // itself, so the two can't disagree. `view::scroll_plan` reads it.
+//
+// Pins (compat round 5 4b, D6): a viewport-`fixed` box and a `sticky` box
+// with an inset move at frame time too — the fixed one against the page
+// scroll, the sticky one by how far its scroller's view pushes it (cut to
+// its containing block). The walk records each as a `Pin` and, for every
+// box whose chain of moving ancestors ("links": scroll containers and
+// pins, innermost first) has a pin on it, a `Frame` — its nearest link and
+// the clip since that link. Boxes with no pin on their chain keep the
+// container-only records (`members`), unchanged.
 
 use std::collections::HashMap;
 
@@ -138,6 +152,11 @@ pub struct ScrollBox {
     /// and this box — what still cuts its port once it is scrolled into
     /// view. `None` = nothing.
     pub local_clip: Option<Rect>,
+    /// The nearest link (scroll container or pin) the box itself moves
+    /// with, and the clip since it (compat round 5 4b). Without pins:
+    /// `parent` and `local_clip` again.
+    pub outer: Option<Link>,
+    pub outer_clip: Option<Rect>,
 }
 
 impl ScrollBox {
@@ -153,20 +172,91 @@ impl ScrollBox {
 }
 
 /// Where a box scrolls: its nearest scroll container and the clip between
-/// that container's port and the box (it moves with the container).
+/// that container's port and the box (it moves with the container). A
+/// sticky box in between doesn't break the chain (compat round 5 4b — it
+/// moves with the container, and more: `ScrollTable::frame`); a fixed one
+/// does (its content scrolls in no outer container).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ScrollMember {
     pub container: NodeId,
     pub local_clip: Option<Rect>,
 }
 
+/// Something a box moves with at frame time (compat round 5 4b): a scroll
+/// container's content, or a pinned (`fixed` / `sticky`) box.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Link {
+    Scroll(NodeId),
+    Pin(NodeId),
+}
+
+/// A box pinned against a scroll (compat round 5 4b, D6).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Pin {
+    pub kind: PinKind,
+    /// The link the pin's place moves with (`None` = the page), and the
+    /// clip between that link and the pin — what still cuts the pin as it
+    /// moves (a fixed box: none).
+    pub outer: Option<Link>,
+    pub outer_clip: Option<Rect>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum PinKind {
+    /// `position: fixed` against the viewport: stays put as the page
+    /// scrolls.
+    Fixed,
+    Sticky(StickyBox),
+}
+
+/// What a sticky box needs at frame time. Rectangles are in the table's
+/// space at rest (the layout's positions, axis-aligned transforms
+/// applied) and move with the pin's `outer` link.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct StickyBox {
+    pub border: Rect,
+    pub margin: Rect,
+    /// Its containing block's content box (a scroller's own content when
+    /// the sticky sits right in it: the scrollable overflow rectangle) —
+    /// the margin box never leaves it.
+    pub bounds: Rect,
+    /// `top`, `right`, `bottom`, `left` (`None` = `auto`).
+    pub insets: [Option<Inset>; 4],
+    /// Its nearest scroll container (`None` = the viewport).
+    pub scroller: Option<NodeId>,
+}
+
+/// An inset: `px + fraction × the scrollport's size on that axis`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Inset {
+    pub px: f32,
+    pub fraction: f32,
+}
+
+impl Inset {
+    pub fn resolve(self, size: f32) -> f32 {
+        self.px + self.fraction * size
+    }
+}
+
+/// A box's nearest link and the clip since it, for a box with a pin on its
+/// chain (compat round 5 4b).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Frame {
+    pub link: Link,
+    pub local_clip: Option<Rect>,
+}
+
 /// Every scroll container under a layout root, and which container each
 /// box scrolls in (boxes outside any container aren't listed — their clip
-/// is the clip table's).
+/// is the clip table's). From compat round 5 4b also every pin and, for
+/// each box with a pin on its chain, its [`Frame`].
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ScrollTable {
     boxes: HashMap<NodeId, ScrollBox>,
     members: HashMap<BoxKey, ScrollMember>,
+    pins: HashMap<NodeId, Pin>,
+    frames: HashMap<BoxKey, Frame>,
 }
 
 impl ScrollTable {
@@ -211,6 +301,54 @@ impl ScrollTable {
         out
     }
 
+    /// The pin `node`, if it is one.
+    pub fn pin(&self, node: NodeId) -> Option<&Pin> {
+        self.pins.get(&node)
+    }
+
+    /// Every pin (any order).
+    pub fn pins(&self) -> impl Iterator<Item = (NodeId, &Pin)> {
+        self.pins.iter().map(|(&id, p)| (id, p))
+    }
+
+    pub fn has_pins(&self) -> bool {
+        !self.pins.is_empty()
+    }
+
+    /// The nearest link of the boxes of `node` when a pin is on their
+    /// chain (`None` for every other box — `member` describes those).
+    pub fn frame(&self, node: impl Into<BoxKey>) -> Option<Frame> {
+        if self.pins.is_empty() {
+            return None;
+        }
+        self.frames.get(&node.into()).copied()
+    }
+
+    /// The link `link` itself moves with (`None` = the page).
+    pub fn outer_of(&self, link: Link) -> Option<Link> {
+        match link {
+            Link::Scroll(id) => self.boxes.get(&id).and_then(|b| b.outer),
+            Link::Pin(id) => self.pins.get(&id).and_then(|p| p.outer),
+        }
+    }
+
+    /// The nearest pin on `node`'s chain (itself first, when it is one).
+    pub fn nearest_pin(&self, node: impl Into<BoxKey>) -> Option<NodeId> {
+        let mut next = self.frame(node).map(|f| f.link);
+        let mut guard = 0;
+        while let Some(link) = next {
+            guard += 1;
+            if guard > crate::dom::MAX_DOM_DEPTH {
+                break;
+            }
+            if let Link::Pin(id) = link {
+                return Some(id);
+            }
+            next = self.outer_of(link);
+        }
+        None
+    }
+
     /// Number of scroll containers.
     pub fn len(&self) -> usize {
         self.boxes.len()
@@ -234,9 +372,16 @@ pub fn compute_clips_and_scrolls(root: &LayoutBox) -> (ClipTable, ScrollTable) {
     // Bottom / right edges of what scrolls in each container, folded into
     // the extents at the end (a container is entered before its content).
     let mut reach: HashMap<NodeId, (f32, f32)> = HashMap::new();
+    let mut sticky_in_scroller: Vec<(NodeId, NodeId)> = Vec::new();
     let mut stack = vec![(root, Context::default())];
     while let Some((layout_box, context)) = stack.pop() {
-        let inner = visit(layout_box, &context, &mut table, &mut scrolls, &mut reach);
+        let mut records = Records {
+            table: &mut table,
+            scrolls: &mut scrolls,
+            reach: &mut reach,
+            sticky_in_scroller: &mut sticky_in_scroller,
+        };
+        let inner = visit(layout_box, &context, &mut records);
         for child in layout_box.children.iter().rev() {
             stack.push((child, inner));
         }
@@ -252,6 +397,21 @@ pub fn compute_clips_and_scrolls(root: &LayoutBox) -> (ClipTable, ScrollTable) {
             };
         }
     }
+    // A sticky box right inside its scroller is held by the scroller's
+    // scrollable content, not its (port-sized) content box.
+    for (pin, scroller) in sticky_in_scroller {
+        let extent = scrolls.boxes.get(&scroller).map(|b| b.extent);
+        if let (
+            Some(extent),
+            Some(Pin {
+                kind: PinKind::Sticky(sticky),
+                ..
+            }),
+        ) = (extent, scrolls.pins.get_mut(&pin))
+        {
+            sticky.bounds = extent;
+        }
+    }
     (table, scrolls)
 }
 
@@ -262,18 +422,42 @@ struct Context {
     flow: Option<Rect>,
     /// Clip for `position: absolute` boxes.
     abs: Option<Rect>,
-    /// The nearest scroll container of in-flow / absolute boxes, and the
-    /// clip since its port (P2 — same containing-block rules as the clip).
+    /// Clip for `position: fixed` boxes under a `transform` / `filter` /
+    /// `contain` ancestor (`fixed_contained`); a fixed box without one
+    /// escapes every clip (compat round 5 4b).
+    fixed: Option<Rect>,
+    fixed_contained: bool,
+    /// The nearest scroll container of in-flow / absolute / contained fixed
+    /// boxes, and the clip since its port (P2 — same containing-block rules
+    /// as the clip).
     flow_scroll: Scroll,
     abs_scroll: Scroll,
+    fixed_scroll: Scroll,
     /// The paint walk's inherited matrix (ancestors' transforms).
     matrix: Affine,
+    /// The parent element's content box in table space (a sticky child's
+    /// containing block), and the parent when it is a scroll container.
+    parent_content: Option<Rect>,
+    parent_scroller: Option<NodeId>,
 }
 
 #[derive(Clone, Copy, Default)]
 struct Scroll {
     container: Option<NodeId>,
     local: Option<Rect>,
+    /// The nearest link (container or pin) and the clip since it; whether
+    /// a pin is on the chain (compat round 5 4b).
+    link: Option<Link>,
+    link_local: Option<Rect>,
+    pinned: bool,
+}
+
+impl Scroll {
+    /// Add a clip met on the way down.
+    fn cut(&mut self, rect: Rect) {
+        self.local = Some(meet(self.local, rect));
+        self.link_local = Some(meet(self.link_local, rect));
+    }
 }
 
 impl Default for Context {
@@ -281,21 +465,34 @@ impl Default for Context {
         Self {
             flow: None,
             abs: None,
+            fixed: None,
+            fixed_contained: false,
             flow_scroll: Scroll::default(),
             abs_scroll: Scroll::default(),
+            fixed_scroll: Scroll::default(),
             matrix: Affine::IDENTITY,
+            parent_content: None,
+            parent_scroller: None,
         }
     }
 }
 
+/// Where [`visit`] writes.
+struct Records<'a> {
+    table: &'a mut ClipTable,
+    scrolls: &'a mut ScrollTable,
+    reach: &'a mut HashMap<NodeId, (f32, f32)>,
+    sticky_in_scroller: &'a mut Vec<(NodeId, NodeId)>,
+}
+
 /// Record `layout_box`'s own clip and return what its children inherit.
-fn visit(
-    layout_box: &LayoutBox,
-    context: &Context,
-    table: &mut ClipTable,
-    scrolls: &mut ScrollTable,
-    reach: &mut HashMap<NodeId, (f32, f32)>,
-) -> Context {
+fn visit(layout_box: &LayoutBox, context: &Context, records: &mut Records<'_>) -> Context {
+    let Records {
+        table,
+        scrolls,
+        reach,
+        sticky_in_scroller,
+    } = records;
     let matrix = context.matrix.compose(transform_for(layout_box));
     let Some(node) = layout_box.styled_node() else {
         // Anonymous boxes are in-flow and clip nothing.
@@ -304,27 +501,66 @@ fn visit(
     let position = keyword(node, "position");
     let (mut own, mut scroll) = match position {
         Some("absolute") => (context.abs, context.abs_scroll),
+        Some("fixed") if context.fixed_contained => (context.fixed, context.fixed_scroll),
         Some("fixed") => (None, Scroll::default()),
         _ => (context.flow, context.flow_scroll),
     };
     let axis_aligned = matrix.is_axis_aligned();
     let border = layout_box.dimensions.border_box();
+    // A pin (element boxes only — a generated box carries its host's id):
+    // what it and its content move with from here on.
+    if node.pseudo.is_none() {
+        let kind = match position {
+            Some("fixed") if !context.fixed_contained => Some(PinKind::Fixed),
+            Some("sticky") if axis_aligned => {
+                sticky_box(layout_box, node, matrix, context, scroll.container)
+            }
+            _ => None,
+        };
+        if let Some(kind) = kind {
+            scrolls.pins.insert(
+                node.node_id,
+                Pin {
+                    kind,
+                    outer: scroll.link,
+                    outer_clip: scroll.link_local,
+                },
+            );
+            if let (PinKind::Sticky(_), Some(parent)) = (kind, context.parent_scroller) {
+                sticky_in_scroller.push((node.node_id, parent));
+            }
+            scroll.link = Some(Link::Pin(node.node_id));
+            scroll.link_local = None;
+            scroll.pinned = true;
+        }
+    }
     if axis_aligned
         && matches!(position, Some("absolute" | "fixed"))
         && let Some(rect) = clip_rect(node, border)
     {
         let rect = map_rect(matrix, rect);
         own = Some(meet(own, rect));
-        scroll.local = Some(meet(scroll.local, rect));
+        scroll.cut(rect);
     }
     if axis_aligned && let Some(rect) = clip_path_inset(node, border) {
         let rect = map_rect(matrix, rect);
         own = Some(meet(own, rect));
-        scroll.local = Some(meet(scroll.local, rect));
+        scroll.cut(rect);
     }
     let key = BoxKey::of(node);
     if let Some(rect) = own {
         table.clips.insert(key, rect);
+    }
+    if scroll.pinned
+        && let Some(link) = scroll.link
+    {
+        scrolls.frames.insert(
+            key,
+            Frame {
+                link,
+                local_clip: scroll.link_local,
+            },
+        );
     }
     if let Some(container) = scroll.container {
         scrolls.members.insert(
@@ -355,6 +591,8 @@ fn visit(
         flow: own,
         flow_scroll: scroll,
         matrix,
+        parent_content: axis_aligned.then(|| map_rect(matrix, layout_box.dimensions.content)),
+        parent_scroller: None,
         ..*context
     };
     if axis_aligned && let Some((rect, scroller)) = overflow_clip(layout_box, node) {
@@ -373,21 +611,65 @@ fn visit(
                         user_scrollable,
                         parent: scroll.container,
                         local_clip: scroll.local,
+                        outer: scroll.link,
+                        outer_clip: scroll.link_local,
                     },
                 );
                 inner.flow_scroll = Scroll {
                     container: Some(node.node_id),
                     local: None,
+                    link: Some(Link::Scroll(node.node_id)),
+                    link_local: None,
+                    pinned: scroll.pinned,
                 };
+                inner.parent_scroller = Some(node.node_id);
             }
-            None => inner.flow_scroll.local = Some(meet(inner.flow_scroll.local, rect)),
+            None => inner.flow_scroll.cut(rect),
         }
     }
-    if matches!(position, Some("relative" | "absolute" | "fixed")) {
+    if matches!(position, Some("relative" | "absolute" | "fixed" | "sticky")) {
         inner.abs = inner.flow;
         inner.abs_scroll = inner.flow_scroll;
     }
+    if node.pseudo.is_none() && super::establishes_fixed_containing_block(node) {
+        inner.fixed = inner.flow;
+        inner.fixed_scroll = inner.flow_scroll;
+        inner.fixed_contained = true;
+    }
     inner
+}
+
+/// The sticky geometry of `node`'s box, or `None` when every inset is
+/// `auto` (it is then just a relatively positioned box at rest).
+fn sticky_box(
+    layout_box: &LayoutBox,
+    node: &StyledNode,
+    matrix: Affine,
+    context: &Context,
+    scroller: Option<NodeId>,
+) -> Option<PinKind> {
+    let inset = |name: &str| {
+        super::length_like(node, name).map(|length| {
+            let px = length.resolve(0.0);
+            Inset {
+                px,
+                fraction: (length.resolve(1000.0) - px) / 1000.0,
+            }
+        })
+    };
+    let insets = [inset("top"), inset("right"), inset("bottom"), inset("left")];
+    if insets.iter().all(Option::is_none) {
+        return None;
+    }
+    let border = map_rect(matrix, layout_box.dimensions.border_box());
+    let margin = map_rect(matrix, layout_box.dimensions.margin_box());
+    Some(PinKind::Sticky(StickyBox {
+        border,
+        margin,
+        bounds: context.parent_content.unwrap_or(margin),
+        insets,
+        scroller,
+    }))
 }
 
 /// `a ∩ b` where `None` = unclipped; an empty intersection is a zero-size

@@ -168,6 +168,7 @@ fn route(
         ("GET", "/covered") => ("200 OK", String::new(), COVERED_PAGE.into()),
         ("GET", "/aria-names") => ("200 OK", String::new(), ARIA_NAMES_PAGE.into()),
         ("GET", "/generated-boxes") => ("200 OK", String::new(), GENERATED_BOXES_PAGE.into()),
+        ("GET", "/fixed-header") => ("200 OK", String::new(), FIXED_HEADER_PAGE.into()),
         // compat5 items 8–10 (docs/compat-round5.md 0단계 G): the dynamic
         // script, the print sheet a `load` handler turns on, the module.
         ("GET", "/compat5/widget.js") => (
@@ -540,6 +541,19 @@ body { margin: 0; }
 <ol><li><a class="back" href="#ref"><span>Jump up</span></a> A reference.</li></ol>
 <a class="more" href="/welcome">story</a>
 <a id="go-top" href="#ref"></a>
+</body></html>"##;
+
+/// Compat round 5 4b: a `position: fixed` bar above a long page — after a
+/// page scroll Chrome still shows (and clicks) the bar at the top.
+const FIXED_HEADER_PAGE: &str = r##"<html><head><title>Fixed header</title><style>
+body { margin: 0; }
+#bar { position: fixed; top: 0; left: 0; right: 0; height: 40px; background: #1f4e79; }
+#bar a { color: white; }
+#body { padding-top: 60px; height: 4000px; }
+</style></head><body>
+<div id="bar"><a href="/welcome">Home menu</a></div>
+<div id="body"><p>Long story.</p></div>
+<a href="/welcome">Footer link</a>
 </body></html>"##;
 
 /// Names next to `aria-hidden` (compat round 5 step 0 P6 — D7·1d): an
@@ -1512,21 +1526,6 @@ fn compat5_11_generated_content_link_is_observed_and_clickable() {
 }
 
 #[test]
-fn compat5_12_fixed_header_scrolls_away_today() {
-    let server = Server::start();
-    let mut b = browser(ApproveMode::Deny);
-    compat5_page(&mut b, &server);
-    assert_eq!(pixel(&b.screenshot(), 400, 20), COMPAT5_HEADER, "on load");
-    b.scroll(400.0).unwrap();
-    assert_ne!(
-        pixel(&b.screenshot(), 400, 20),
-        COMPAT5_HEADER,
-        "scrolled away"
-    );
-}
-
-#[test]
-#[ignore = "compat5 item 12 — step 4b (position: fixed)"]
 fn compat5_12_fixed_header_stays_in_the_screenshot() {
     let server = Server::start();
     let mut b = browser(ApproveMode::Deny);
@@ -2794,6 +2793,23 @@ fn before_text_gets_a_box_and_makes_link_reachable() {
     let after = b.click(top).unwrap();
     assert!(
         after.url.as_deref().unwrap().ends_with("#ref"),
+        "{:?}",
+        after.url
+    );
+}
+
+#[test]
+fn fixed_header_stays_in_viewport_observation_after_scroll() {
+    // 4b: the viewport-scoped observation after a page scroll still lists
+    // the fixed bar's link (it doesn't scroll away), and clicking it works.
+    let server = Server::start();
+    let mut b = browser(ApproveMode::Deny);
+    b.navigate(&server.url("/fixed-header")).unwrap();
+    let page = b.scroll(2000.0).unwrap();
+    let home = find(&page, Role::Link, "Home menu");
+    let after = b.click(home).unwrap();
+    assert!(
+        after.url.as_deref().unwrap().ends_with("/welcome"),
         "{:?}",
         after.url
     );

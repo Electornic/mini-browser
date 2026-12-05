@@ -108,8 +108,20 @@ pub fn click_scroll(
         let x = after.offset(container).0;
         after.set(scrolls, container, (x, y));
     }
-    let visible = visible_rect_in(layout_root, id, clips, scrolls, &after)?.ok()?;
+    // Pins (compat round 5 4b) sit where this page scroll puts them: a
+    // fixed box at the same place in the viewport whatever the page
+    // scroll, a sticky one pushed by it — so where the box is is read at
+    // the page scroll before, and again at the one after.
+    let at_page = |page: f32| after.with_page(page, Some((viewport.width, viewport.height)));
+    let mut visible = if scrolls.has_pins() {
+        visible_rect_in(layout_root, id, clips, scrolls, &at_page(page_scroll))?.ok()?
+    } else {
+        visible_rect_in(layout_root, id, clips, scrolls, &after)?.ok()?
+    };
     let page = scroll_for_click(visible, page_scroll, viewport, document_height);
+    if scrolls.has_pins() && page != page_scroll {
+        visible = visible_rect_in(layout_root, id, clips, scrolls, &at_page(page))?.ok()?;
+    }
     Some(ClickScroll {
         steps: plan.steps,
         state: after,
@@ -490,9 +502,62 @@ impl<'a> ReachContext<'a> {
     /// in-view centre it would press. `None` without a visible box or with
     /// no horizontal overlap with the viewport.
     pub fn click_position(&self, id: NodeId) -> Option<(f32, (f32, f32))> {
-        let visible = visible_rect(self.layout_root, id, self.clips)?.ok()?;
+        let visible = self.visible_at(id, self.scroll)?.ok()?;
         let scroll = scroll_for_click(visible, self.scroll, self.viewport, self.document_height);
+        let visible = self.visible_after(id, scroll, visible);
         Some((scroll, in_view_centre(visible, scroll, self.viewport)?))
+    }
+
+    /// The scroll state of the frozen measurement at page scroll `page`:
+    /// no element scrolled, but pins (compat round 5 4b — `fixed` /
+    /// `sticky`) where that page scroll puts them, as the click sees them.
+    fn page_state(&self, page: f32) -> ScrollState {
+        ScrollState::default().with_page(page, Some((self.viewport.width, self.viewport.height)))
+    }
+
+    /// [`visible_rect`] at page scroll `page` (pins moved; without pins the
+    /// frozen rectangle itself).
+    fn visible_at(&self, id: NodeId, page: f32) -> Option<Result<Rect, ()>> {
+        if self.scrolls.has_pins() {
+            visible_rect_in(
+                self.layout_root,
+                id,
+                self.clips,
+                self.scrolls,
+                &self.page_state(page),
+            )
+        } else {
+            visible_rect(self.layout_root, id, self.clips)
+        }
+    }
+
+    /// Where the box read at [`Self::scroll`] is once the page has scrolled
+    /// to `page` (a pinned box moves with it).
+    fn visible_after(&self, id: NodeId, page: f32, visible: Rect) -> Rect {
+        if !self.scrolls.has_pins() || page == self.scroll {
+            return visible;
+        }
+        match self.visible_at(id, page) {
+            Some(Ok(moved)) => moved,
+            _ => visible,
+        }
+    }
+
+    /// The hit test at window `input` with the page scrolled to `page`.
+    fn hit_at(&self, input: &WindowInput, page: f32) -> Option<NodeId> {
+        if self.scrolls.has_pins() {
+            view::compute_hovered_hit_scrolled(
+                input,
+                self.layout_root,
+                self.clips,
+                self.scrolls,
+                &self.page_state(page),
+                page,
+            )
+        } else {
+            view::compute_hovered_hit(input, self.layout_root, self.clips, page)
+        }
+        .and_then(|hit| hit.node_id)
     }
 
     /// The frozen `obs_unreachable` category of element `id`.
@@ -504,12 +569,13 @@ impl<'a> ReachContext<'a> {
         {
             return Reach::NoBox;
         }
-        let visible = match visible_rect(self.layout_root, id, self.clips) {
+        let visible = match self.visible_at(id, self.scroll) {
             Some(Ok(visible)) => visible,
             Some(Err(())) => return self.clipped_or_scrollable(id),
             None => return Reach::NoBox,
         };
         let scroll = scroll_for_click(visible, self.scroll, self.viewport, self.document_height);
+        let visible = self.visible_after(id, scroll, visible);
         let Some(point) = in_view_centre(visible, scroll, self.viewport) else {
             let browser_too = self
                 .ancestors_or_self(id)
@@ -520,16 +586,20 @@ impl<'a> ReachContext<'a> {
             mouse_position: Some(point),
             ..WindowInput::default()
         };
-        let hit = view::compute_hovered_hit(&input, self.layout_root, self.clips, scroll)
-            .and_then(|hit| hit.node_id);
+        let hit = self.hit_at(&input, scroll);
         if hit.is_some_and(|hit| self.reaches(hit, id)) {
             return Reach::Reached;
         }
+        // (`hit_node_in_paint_order` is the same hit test — the z-order
+        // cause is structurally 0; with pins the hit above stands for it.)
+        let painted = if self.scrolls.has_pins() {
+            hit
+        } else {
+            view::hit_node_in_paint_order(&input, self.layout_root, self.clips, scroll)
+        };
         let cause = if hit.is_some_and(|hit| self.pointer_events_none(hit)) {
             InterceptCause::PointerNoneOverlay
-        } else if view::hit_node_in_paint_order(&input, self.layout_root, self.clips, scroll)
-            .is_some_and(|painted| self.reaches(painted, id))
-        {
+        } else if painted.is_some_and(|painted| self.reaches(painted, id)) {
             InterceptCause::ZOrder
         } else {
             InterceptCause::Other

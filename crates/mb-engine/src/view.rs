@@ -266,7 +266,8 @@ fn command_bottom(command: &render::DisplayCommand) -> f32 {
             .min(clip.y + clip.height),
         // At offset 0 (the layout's own positions) — always inside its
         // port's clip group, which bounds it.
-        render::DisplayCommand::ScrollGroup(_, inner) => {
+        render::DisplayCommand::ScrollGroup(_, inner)
+        | render::DisplayCommand::PinGroup(_, inner) => {
             inner.iter().map(command_bottom).fold(0.0_f32, f32::max)
         }
         render::DisplayCommand::TransformGroup(transform, inner) => {
@@ -307,7 +308,8 @@ fn projected_command_bottom(command: &render::DisplayCommand, transform: render:
         // Inner groups should never appear in practice; treat as 0.
         render::DisplayCommand::TransformGroup(_, _)
         | render::DisplayCommand::ClipGroup(_, _)
-        | render::DisplayCommand::ScrollGroup(_, _) => {
+        | render::DisplayCommand::ScrollGroup(_, _)
+        | render::DisplayCommand::PinGroup(_, _) => {
             return 0.0;
         }
     };
@@ -558,14 +560,44 @@ fn image_command_for_layout_box(
 /// ([`apply_scroll`]), the hit test, clips, links, the caret, JS geometry
 /// and the agent's reach all read the offsets from here — scrolling never
 /// restyles or relays out. A container absent from the map is at (0, 0).
+///
+/// From compat round 5 4b it also carries the page's own scroll and the
+/// page area's size (`with_page`) — what pinned boxes (`position: fixed` /
+/// `sticky`, `layout::Pin`) move against. Those two don't make the state
+/// non-empty: [`Self::is_empty`] is about element offsets.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ScrollState {
     boxes: std::collections::BTreeMap<NodeId, (f32, f32)>,
+    page: f32,
+    viewport: Option<(f32, f32)>,
 }
 
 impl ScrollState {
+    /// No element offsets (the page's scroll may still be set).
     pub fn is_empty(&self) -> bool {
         self.boxes.is_empty()
+    }
+
+    /// These offsets with the page scrolled to `page` (`scrollY`) in a
+    /// page area of `viewport` (width, height) — `None` when unknown (a
+    /// sticky's `bottom` / `right` inset against the viewport then waits).
+    pub fn with_page(&self, page: f32, viewport: Option<(f32, f32)>) -> Self {
+        Self {
+            boxes: self.boxes.clone(),
+            page: if page.is_finite() { page } else { 0.0 },
+            viewport,
+        }
+    }
+
+    /// The page's `scrollY` these offsets were taken with.
+    pub fn page(&self) -> f32 {
+        self.page
+    }
+
+    /// Whether nothing moves at all: no element offsets, and no pins (a
+    /// pin can move even at rest — a sticky pushed by its inset).
+    fn is_still(&self, scrolls: &layout::ScrollTable) -> bool {
+        self.is_empty() && !scrolls.has_pins()
     }
 
     pub fn clear(&mut self) {
@@ -621,31 +653,170 @@ impl ScrollState {
     }
 
     /// How far the content scrolling in `container` is moved, all
-    /// containers it sits in included (subtract from layout coordinates).
+    /// containers (and pins, compat round 5 4b) it sits in included
+    /// (subtract from layout coordinates).
     pub fn content_shift(&self, scrolls: &layout::ScrollTable, container: NodeId) -> (f32, f32) {
-        if self.is_empty() {
+        if self.is_still(scrolls) {
             return (0.0, 0.0);
         }
-        scrolls
-            .chain(container)
-            .into_iter()
-            .fold((0.0, 0.0), |(x, y), id| {
-                let (ox, oy) = self.offset(id);
-                (x + ox, y + oy)
-            })
+        self.link_shift(scrolls, layout::Link::Scroll(container))
     }
 
     /// How far the boxes of `node` are moved by the containers they scroll
-    /// in (its own offset, if it is a container, moves only its content).
+    /// in and the pins they sit in (its own offset, if it is a container,
+    /// moves only its content; a pin moves itself).
     pub fn box_shift(
         &self,
         scrolls: &layout::ScrollTable,
         node: impl Into<layout::BoxKey>,
     ) -> (f32, f32) {
+        let node = node.into();
+        if let Some(frame) = scrolls.frame(node) {
+            return self.link_shift(scrolls, frame.link);
+        }
         match scrolls.member(node) {
             Some(member) if !self.is_empty() => self.content_shift(scrolls, member.container),
             _ => (0.0, 0.0),
         }
+    }
+
+    /// How far what moves with `link` is moved: the link's own move plus
+    /// every outer link's (compat round 5 4b).
+    pub fn link_shift(&self, scrolls: &layout::ScrollTable, link: layout::Link) -> (f32, f32) {
+        self.link_shift_in(scrolls, link, &mut ShiftMemo::new())
+    }
+
+    /// [`Self::link_shift`] with the totals already worked out this call.
+    /// Each link is worked out once: a sticky's push reads the shift of
+    /// the links outside it (its place and its scroller's view), so
+    /// without the memo nested stickies would redo the outer chain at
+    /// every level — twice — and a deep nest takes exponential time.
+    fn link_shift_in(
+        &self,
+        scrolls: &layout::ScrollTable,
+        link: layout::Link,
+        memo: &mut ShiftMemo,
+    ) -> (f32, f32) {
+        if let Some(&total) = memo.get(&link) {
+            return total;
+        }
+        // Innermost first, up to the first link already worked out.
+        let mut chain = Vec::new();
+        let mut base = (0.0, 0.0);
+        let mut next = Some(link);
+        while let Some(link) = next {
+            if let Some(&total) = memo.get(&link) {
+                base = total;
+                break;
+            }
+            // A malformed table can't loop: one tree walk makes it.
+            if chain.len() >= crate::dom::MAX_DOM_DEPTH {
+                break;
+            }
+            chain.push(link);
+            next = scrolls.outer_of(link);
+        }
+        let mut total = base;
+        for &link in chain.iter().rev() {
+            let (dx, dy) = match link {
+                layout::Link::Scroll(id) => self.offset(id),
+                layout::Link::Pin(id) => self.pin_shift_in(scrolls, id, memo),
+            };
+            total = (total.0 + dx, total.1 + dy);
+            memo.insert(link, total);
+        }
+        total
+    }
+
+    /// How far pin `node` moves itself (subtract from layout coordinates):
+    /// a fixed box back by the page's scroll; a sticky box by its push
+    /// (CSS Position 3 §3.4) — toward its scroller's view less the insets,
+    /// never past its containing block. Not a pin: nothing.
+    pub fn pin_shift(&self, scrolls: &layout::ScrollTable, node: NodeId) -> (f32, f32) {
+        self.pin_shift_in(scrolls, node, &mut ShiftMemo::new())
+    }
+
+    fn pin_shift_in(
+        &self,
+        scrolls: &layout::ScrollTable,
+        node: NodeId,
+        memo: &mut ShiftMemo,
+    ) -> (f32, f32) {
+        let Some(pin) = scrolls.pin(node) else {
+            return (0.0, 0.0);
+        };
+        let sticky = match pin.kind {
+            layout::PinKind::Fixed => return (0.0, -self.page),
+            layout::PinKind::Sticky(sticky) => sticky,
+        };
+        // Where the sticky's place and its scroller's view are this frame.
+        let outer = pin
+            .outer
+            .map_or((0.0, 0.0), |link| self.link_shift_in(scrolls, link, memo));
+        let view = match sticky.scroller {
+            Some(container) => {
+                let Some(scroll_box) = scrolls.scroll_box(container) else {
+                    return (0.0, 0.0);
+                };
+                let around = scroll_box
+                    .outer
+                    .map_or((0.0, 0.0), |link| self.link_shift_in(scrolls, link, memo));
+                let port = moved(scroll_box.port, around);
+                (port.x, port.y, Some((port.width, port.height)))
+            }
+            None => (0.0, self.page, self.viewport),
+        };
+        let border = moved(sticky.border, outer);
+        let margin = moved(sticky.margin, outer);
+        let bounds = moved(sticky.bounds, outer);
+        let [top, right, bottom, left] = sticky.insets;
+        let axis = |start: Option<layout::Inset>,
+                    end: Option<layout::Inset>,
+                    view_start: f32,
+                    view_size: Option<f32>,
+                    (b0, b1): (f32, f32),
+                    (m0, m1): (f32, f32),
+                    (c0, c1): (f32, f32)| {
+            let mut push = 0.0f32;
+            if let Some(inset) = start {
+                let size = view_size.unwrap_or(0.0);
+                let wanted = (view_start + inset.resolve(size) - b0).max(0.0);
+                push = wanted.min((c1 - m1).max(0.0));
+            }
+            if push == 0.0
+                && let (Some(inset), Some(size)) = (end, view_size)
+            {
+                let wanted = (b1 - (view_start + size - inset.resolve(size))).max(0.0);
+                push = -wanted.min((m0 - c0).max(0.0));
+            }
+            if push.is_finite() { push } else { 0.0 }
+        };
+        let span = |r: layout::Rect, horizontal: bool| {
+            if horizontal {
+                (r.x, r.x + r.width)
+            } else {
+                (r.y, r.y + r.height)
+            }
+        };
+        let dy = axis(
+            top,
+            bottom,
+            view.1,
+            view.2.map(|v| v.1),
+            span(border, false),
+            span(margin, false),
+            span(bounds, false),
+        );
+        let dx = axis(
+            left,
+            right,
+            view.0,
+            view.2.map(|v| v.0),
+            span(border, true),
+            span(margin, true),
+            span(bounds, true),
+        );
+        (-dx, -dy)
     }
 
     /// The clip the boxes of `node` are painted and hit-tested under with
@@ -662,7 +833,7 @@ impl ScrollState {
         node: impl Into<layout::BoxKey>,
     ) -> Option<layout::Rect> {
         let node = node.into();
-        if self.is_empty() {
+        if self.is_still(scrolls) {
             return clips.clip_of(node);
         }
         self.clip_from_pieces(scrolls, clips, node)
@@ -676,6 +847,11 @@ impl ScrollState {
         node: impl Into<layout::BoxKey>,
     ) -> Option<layout::Rect> {
         let node = node.into();
+        if let Some(frame) = scrolls.frame(node) {
+            let shift = self.link_shift(scrolls, frame.link);
+            let local = frame.local_clip.map(|c| moved(c, shift));
+            return meet_clips(local, self.link_entry_clip(scrolls, clips, frame.link));
+        }
         let Some(member) = scrolls.member(node) else {
             return clips.clip_of(node);
         };
@@ -712,7 +888,60 @@ impl ScrollState {
         }
         clip
     }
+
+    /// The clip on what moves with `link` (compat round 5 4b): each link's
+    /// piece, outermost first — a container's port under the clip around
+    /// it, a pin's clip around it — each moved with the link outside it.
+    fn link_entry_clip(
+        &self,
+        scrolls: &layout::ScrollTable,
+        clips: &layout::ClipTable,
+        link: layout::Link,
+    ) -> Option<layout::Rect> {
+        let mut memo = ShiftMemo::new();
+        let mut chain = Vec::new();
+        let mut next = Some(link);
+        while let Some(link) = next {
+            if chain.len() > crate::dom::MAX_DOM_DEPTH {
+                break;
+            }
+            chain.push(link);
+            next = scrolls.outer_of(link);
+        }
+        let mut clip: Option<layout::Rect> = None;
+        for &link in chain.iter().rev() {
+            let piece = match link {
+                layout::Link::Scroll(id) => {
+                    let Some(scroll_box) = scrolls.scroll_box(id) else {
+                        break;
+                    };
+                    match scroll_box.outer {
+                        None => meet_clips(Some(scroll_box.port), clips.clip_of(id)),
+                        Some(outer) => {
+                            let shift = self.link_shift_in(scrolls, outer, &mut memo);
+                            meet_clips(Some(scroll_box.port), scroll_box.outer_clip)
+                                .map(|c| moved(c, shift))
+                        }
+                    }
+                }
+                layout::Link::Pin(id) => {
+                    let Some(pin) = scrolls.pin(id) else {
+                        break;
+                    };
+                    let shift = pin.outer.map_or((0.0, 0.0), |outer| {
+                        self.link_shift_in(scrolls, outer, &mut memo)
+                    });
+                    pin.outer_clip.map(|c| moved(c, shift))
+                }
+            };
+            clip = meet_clips(clip, piece);
+        }
+        clip
+    }
 }
+
+/// Link totals worked out within one shift query ([`ScrollState::link_shift`]).
+type ShiftMemo = std::collections::HashMap<layout::Link, (f32, f32)>;
 
 fn moved(rect: layout::Rect, (dx, dy): (f32, f32)) -> layout::Rect {
     layout::Rect {
@@ -741,16 +970,31 @@ fn meet_clips(a: Option<layout::Rect>, b: Option<layout::Rect>) -> Option<layout
 /// 1c): every `ScrollGroup(container, …)` is replaced by its commands
 /// moved by that container's offset (nested groups add up). The cached
 /// list itself is never changed.
+///
+/// A `PinGroup(pin, …)` (compat round 5 4b) moves by the pin's own move
+/// ([`ScrollState::pin_shift`] — a fixed box back by the page's scroll,
+/// which the frame's page translation then cancels), read from `scrolls`
+/// with `state`'s page scroll.
 pub fn apply_scroll(
     commands: &[render::DisplayCommand],
     state: &ScrollState,
+    scrolls: &layout::ScrollTable,
 ) -> Vec<render::DisplayCommand> {
     let mut out = Vec::with_capacity(commands.len());
     for command in commands {
         match command {
             render::DisplayCommand::ScrollGroup(container, inner) => {
                 let (dx, dy) = state.offset(*container);
-                let inner = apply_scroll(inner, state);
+                let inner = apply_scroll(inner, state, scrolls);
+                if dx == 0.0 && dy == 0.0 {
+                    out.extend(inner);
+                } else {
+                    out.extend(render::translate(inner, -dx, -dy));
+                }
+            }
+            render::DisplayCommand::PinGroup(pin, inner) => {
+                let (dx, dy) = state.pin_shift(scrolls, *pin);
+                let inner = apply_scroll(inner, state, scrolls);
                 if dx == 0.0 && dy == 0.0 {
                     out.extend(inner);
                 } else {
@@ -760,7 +1004,7 @@ pub fn apply_scroll(
             render::DisplayCommand::ClipGroup(clip, inner) => {
                 out.push(render::DisplayCommand::ClipGroup(
                     *clip,
-                    apply_scroll(inner, state),
+                    apply_scroll(inner, state, scrolls),
                 ));
             }
             other => out.push(other.clone()),
@@ -956,18 +1200,20 @@ pub fn scrolled_links<'a>(
     clips: &layout::ClipTable,
     state: &ScrollState,
 ) -> std::borrow::Cow<'a, [LinkTarget]> {
-    if state.is_empty() {
+    if state.is_still(scrolls) {
         return std::borrow::Cow::Borrowed(links);
     }
     std::borrow::Cow::Owned(
         links
             .iter()
             .map(|link| match link.node {
-                Some(node) if scrolls.member(node).is_some() => LinkTarget {
-                    rect: moved(link.rect, state.box_shift(scrolls, node)),
-                    clip: state.clip_of(scrolls, clips, node),
-                    ..link.clone()
-                },
+                Some(node) if scrolls.member(node).is_some() || scrolls.frame(node).is_some() => {
+                    LinkTarget {
+                        rect: moved(link.rect, state.box_shift(scrolls, node)),
+                        clip: state.clip_of(scrolls, clips, node),
+                        ..link.clone()
+                    }
+                }
                 _ => link.clone(),
             })
             .collect(),
@@ -1044,6 +1290,14 @@ pub fn compute_hovered_hit_scrolled(
         return None;
     }
     let doc_y = mouse_y - CHROME_HEIGHT + scroll_offset;
+    // Pins move against the page scroll this hit test is for.
+    let paged;
+    let state = if scrolls.has_pins() && state.page() != scroll_offset {
+        paged = state.with_page(scroll_offset, state.viewport);
+        &paged
+    } else {
+        state
+    };
     let hit = topmost_box_at(layout_root, mouse_x, doc_y, clips, scrolls, state)?;
     // The layout child-index path to the box (the fallback path for a hit
     // without a NodeId — callers rebuild DOM paths from the NodeId).
@@ -2034,7 +2288,7 @@ mod tests {
                             return Some(found);
                         }
                     }
-                    DisplayCommand::ScrollGroup(_, inner) => {
+                    DisplayCommand::ScrollGroup(_, inner) | DisplayCommand::PinGroup(_, inner) => {
                         if let Some(found) = walk(inner, text, clip) {
                             return Some(found);
                         }
@@ -2077,6 +2331,39 @@ mod tests {
         );
         assert_eq!(wrapper.dimensions.margin.right, 3.0, "var() from the host");
         assert!(texts(&view.commands).contains(&"A".to_string()), "painted");
+    }
+
+    #[test]
+    fn nested_sticky_shift_is_not_exponential() {
+        // 4b (layout fuzzer, seed 7969 — `* { position: sticky; overflow-y:
+        // hidden; bottom: … }`): a sticky's push reads the shift of the
+        // links outside it twice (its place and its scroller's view). Each
+        // link must be worked out once per query — redone at every level,
+        // a nest of 18 takes 2^18 pushes per box (minutes, not ms).
+        const DEPTH: usize = 18;
+        let html = format!(
+            "<html><body>{}<p id=leaf>x</p>{}</body></html>",
+            "<div>".repeat(DEPTH),
+            "</div>".repeat(DEPTH)
+        );
+        let (_, view) = doc_view(
+            &html,
+            "div { position: sticky; overflow-y: hidden; bottom: calc(100% - 16px); \
+             top: 3px; height: 200px; } body { height: 3000px; }",
+        );
+        let leaf = node_id_for_layout_box(box_with_id(&view.layout_root, "leaf").unwrap()).unwrap();
+        assert!(view.scrolls.frame(leaf).is_some(), "the leaf sits in pins");
+        let state = ScrollState::default().with_page(500.0, Some((400.0, 300.0)));
+        let start = std::time::Instant::now();
+        let shift = state.box_shift(&view.scrolls, leaf);
+        let _ = state.clip_of(&view.scrolls, &view.clips, leaf);
+        let _ = apply_scroll(&view.commands, &state, &view.scrolls);
+        let took = start.elapsed();
+        assert!(shift.0.is_finite() && shift.1.is_finite());
+        assert!(
+            took < std::time::Duration::from_secs(1),
+            "shift of a {DEPTH}-deep sticky nest took {took:?}"
+        );
     }
 
     #[test]

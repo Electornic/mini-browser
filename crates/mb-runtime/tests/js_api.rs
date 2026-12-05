@@ -1563,11 +1563,11 @@ fn css_supports_matches_at_supports() {
     // `@supports` ("supported" = rendered), so script and sheet agree.
     let mut b = page(
         "<html><head><style>\
-           #s { color: rgb(1, 1, 1) } @supports (position: sticky) { #s { color: rgb(2, 2, 2) } }\
+           #s { color: rgb(1, 1, 1) } @supports (display: ruby) { #s { color: rgb(2, 2, 2) } }\
            #g { color: rgb(1, 1, 1) } @supports (display: grid) { #g { color: rgb(2, 2, 2) } }\
          </style></head><body><p id=s>s</p><p id=g>g</p><script>\
            var sheet = function (id) { return getComputedStyle(document.getElementById(id)).color === 'rgb(2, 2, 2)'; };\
-           var result = [CSS.supports('position', 'sticky'), sheet('s'),\
+           var result = [CSS.supports('display', 'ruby'), sheet('s'),\
                          CSS.supports('display', 'grid'), sheet('g'),\
                          CSS.supports('(display: flex) and (not (display: frobnicate))'),\
                          CSS.supports('display: flex'), CSS.supports('selector(a > b)'),\

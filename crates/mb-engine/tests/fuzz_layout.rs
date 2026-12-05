@@ -303,6 +303,11 @@ struct Gen {
     /// (content items, display, position, overflow, em lengths), on their
     /// own stream and appended after the drawn rules.
     pseudo_rng: Rng,
+    /// Round 5 4b: `position: fixed` / `sticky` with insets, scroll
+    /// containers and `transform` / `filter` / `contain` holders (the
+    /// containing block of fixed boxes) — rules on their own stream,
+    /// appended after the drawn ones.
+    pin_rng: Rng,
     values: Values,
     budget: usize,
     max_depth: usize,
@@ -332,6 +337,7 @@ impl Gen {
             flex_rng: Rng::new(seed ^ 0x00F1_E3A9),
             color_rng: Rng::new(seed ^ 0x00C0_10B5),
             pseudo_rng: Rng::new(seed ^ 0x0BEF_0AF7),
+            pin_rng: Rng::new(seed ^ 0x0F1C_5E7D),
             values,
             budget,
             max_depth,
@@ -342,6 +348,10 @@ impl Gen {
         if generator.pseudo_rng.chance(30) {
             let extra = generator.pseudo_rng.range(1, 5);
             rules.extend((0..extra).map(|_| generator.pseudo_rule()));
+        }
+        if generator.pin_rng.chance(35) {
+            let extra = generator.pin_rng.range(1, 5);
+            rules.extend((0..extra).map(|_| generator.pin_rule()));
         }
         Case { body, rules }
     }
@@ -664,6 +674,62 @@ impl Gen {
             selector: format!("{host}{side}"),
             decls,
         }
+    }
+
+    /// Round 5 4b: a rule that pins boxes (`fixed` / `sticky` with
+    /// insets), makes scroll containers for them to stick in, or holds
+    /// fixed descendants (`transform` / `filter` / `contain`) — from
+    /// `pin_rng`.
+    fn pin_rule(&mut self) -> Rule {
+        let rng = &mut self.pin_rng;
+        let selector = match rng.below(3) {
+            0 => format!(".{}", rng.pick(CLASSES)),
+            1 => rng.pick(TAGS).to_string(),
+            _ => format!(".{} > *", rng.pick(CLASSES)),
+        };
+        let mut decls = Vec::new();
+        match rng.below(4) {
+            0 => decls.push("position: sticky".to_string()),
+            1 => decls.push("position: fixed".to_string()),
+            2 => decls.push(format!(
+                "overflow: {}",
+                rng.pick(&["auto", "hidden", "scroll", "clip"])
+            )),
+            _ => decls.push(
+                rng.pick(&[
+                    "transform: translateX(3px)",
+                    "transform: scale(2)",
+                    "transform: rotate(10deg)",
+                    "filter: blur(1px)",
+                    "contain: paint",
+                    "contain: strict",
+                    "will-change: transform",
+                ])
+                .to_string(),
+            ),
+        }
+        let n = rng.range(0, 4);
+        for _ in 0..n {
+            decls.push(match rng.below(6) {
+                0..=2 => format!(
+                    "{}: {}",
+                    rng.pick(&["top", "bottom", "left", "right", "inset"]),
+                    rng.pick(&[
+                        "0",
+                        "10px",
+                        "-20px",
+                        "50%",
+                        "auto",
+                        "calc(10% + 5px)",
+                        "1e6px"
+                    ])
+                ),
+                3 => format!("height: {}", rng.pick(&["30px", "200px", "50%", "100vh"])),
+                4 => format!("margin: {}", rng.pick(&["0", "20px", "-10px auto"])),
+                _ => format!("z-index: {}", rng.pick(&["auto", "0", "3", "-1"])),
+            });
+        }
+        Rule { selector, decls }
     }
 
     fn rule(&mut self) -> Rule {
@@ -1621,11 +1687,20 @@ fn check_hits(view: &view::DocumentView) -> Result<(), Failure> {
 /// Also: nothing scrolled, the paint walk's clip pieces meet to the clip
 /// table's clip for every box in a container (what lets the hit test use
 /// the table while nothing is scrolled).
+///
+/// Round 5 4b: pins. The page gets a random scroll too (fixed boxes move
+/// against it), and the pieces check covers pinned boxes while no pin
+/// moves at rest (a sticky pushed by its inset at rest moves its boxes
+/// off the clip table's positions — the table is the unscrolled layout).
 fn check_scrolled(view: &view::DocumentView, text: &str) -> Result<(), Failure> {
-    if view.scrolls.is_empty() {
+    if view.scrolls.is_empty() && !view.scrolls.has_pins() {
         return Ok(());
     }
-    let zero = view::ScrollState::default();
+    let zero = view::ScrollState::default().with_page(0.0, Some((800.0, 600.0)));
+    let pins_rest = view
+        .scrolls
+        .pins()
+        .all(|(id, _)| zero.pin_shift(&view.scrolls, id) == (0.0, 0.0));
     let mut stack = vec![&view.layout_root];
     while let Some(b) = stack.pop() {
         let node = match &b.box_type {
@@ -1636,7 +1711,10 @@ fn check_scrolled(view: &view::DocumentView, text: &str) -> Result<(), Failure> 
             layout::BoxType::AnonymousBlock => None,
         };
         if let Some(node) = node
-            && view.scrolls.member(layout::BoxKey::of(node)).is_some()
+            && match view.scrolls.frame(layout::BoxKey::of(node)) {
+                Some(_) => pins_rest,
+                None => view.scrolls.member(layout::BoxKey::of(node)).is_some(),
+            }
         {
             // Keyed per box: a generated box has its own clip (4a).
             let key = layout::BoxKey::of(node);
@@ -1678,7 +1756,21 @@ fn check_scrolled(view: &view::DocumentView, text: &str) -> Result<(), Failure> 
         let y = pick(&mut rng, b.max_scroll_y());
         state.set(&view.scrolls, id, (x, y));
     }
-    let scrolled = match quietly(|| view::apply_scroll(&view.commands, &state)) {
+    // The page's scroll (its range is the document's height less a
+    // viewport's), drawn after the containers' so their draws are as
+    // before.
+    let page = if view.scrolls.has_pins() {
+        let max = (view.document_height - 600.0).max(0.0);
+        if max.is_finite() {
+            (rng.below(1001) as f32 / 1000.0) * max
+        } else {
+            0.0
+        }
+    } else {
+        0.0
+    };
+    let state = state.with_page(page, Some((800.0, 600.0)));
+    let scrolled = match quietly(|| view::apply_scroll(&view.commands, &state, &view.scrolls)) {
         Ok(commands) => commands,
         Err(payload) => {
             return Err(Failure {
@@ -1706,7 +1798,7 @@ fn check_hits_with(view: &view::DocumentView, state: &view::ScrollState) -> Resu
                     &view.clips,
                     &view.scrolls,
                     state,
-                    0.0,
+                    state.page(),
                 )
             });
             let hit = match hit {
@@ -1814,12 +1906,12 @@ fn check_commands(commands: &[DisplayCommand]) -> Result<(), Failure> {
                 check_commands(inner)?;
                 Some(*clip)
             }
-            // Round 5 1c: a scroll group is never empty either.
-            DisplayCommand::ScrollGroup(_, inner) => {
+            // Round 5 1c / 4b: a scroll or pin group is never empty either.
+            DisplayCommand::ScrollGroup(_, inner) | DisplayCommand::PinGroup(_, inner) => {
                 if inner.is_empty() {
                     return Err(Failure {
                         kind: Kind::NonFinite,
-                        detail: "empty scroll group".into(),
+                        detail: "empty scroll or pin group".into(),
                     });
                 }
                 check_commands(inner)?;
@@ -3959,6 +4051,33 @@ fn fuzz_generator_covers_its_spec() {
     assert!(
         generated >= 40 && generated_out_of_flow >= 10,
         "4a per 200 cases: generated content {generated}, of which out of flow {generated_out_of_flow}"
+    );
+    // Round 5 4b: pins from their own stream — sticky with an inset, fixed
+    // under a fixed-box holder (`transform` / `filter` / `contain`), and
+    // either next to a scroll container.
+    let (mut sticky, mut held_fixed, mut pinned_scroll) = (0, 0, 0);
+    for seed in 1..=200 {
+        let css = Gen::case(seed).css();
+        let has_inset = ["top:", "bottom:", "left:", "right:", "inset:"]
+            .iter()
+            .any(|p| css.contains(p));
+        sticky += usize::from(css.contains("position: sticky") && has_inset);
+        held_fixed += usize::from(
+            css.contains("position: fixed")
+                && ["filter: blur", "contain: ", "transform: "]
+                    .iter()
+                    .any(|p| css.contains(p)),
+        );
+        pinned_scroll += usize::from(
+            (css.contains("position: sticky") || css.contains("position: fixed"))
+                && ["overflow: auto", "overflow: hidden", "overflow: scroll"]
+                    .iter()
+                    .any(|p| css.contains(p)),
+        );
+    }
+    assert!(
+        sticky >= 30 && held_fixed >= 20 && pinned_scroll >= 30,
+        "4b per 200 cases: sticky with an inset {sticky}, held fixed {held_fixed}, pins next to a scroller {pinned_scroll}"
     );
     // Step 4: `:is()`/`:where()` and pseudo-elements reach the cascade
     // (the indexed == flat check).

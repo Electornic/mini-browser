@@ -250,7 +250,7 @@ fn rasterize_command(
         }
         // Scroll offsets are applied before rasterising (`view::apply_scroll`);
         // a list that still has groups is drawn at offset 0.
-        DisplayCommand::ScrollGroup(_, inner) => {
+        DisplayCommand::ScrollGroup(_, inner) | DisplayCommand::PinGroup(_, inner) => {
             for cmd in inner {
                 rasterize_command(pixmap, cmd, transform, scissor);
             }
@@ -351,7 +351,7 @@ fn command_bounds(command: &DisplayCommand, transform: Affine) -> Option<Rect> {
         }
         DisplayCommand::ClipGroup(clip, _) => *clip,
         // Unknown without its content's bounds: the scissored path.
-        DisplayCommand::ScrollGroup(_, _) => return None,
+        DisplayCommand::ScrollGroup(_, _) | DisplayCommand::PinGroup(_, _) => return None,
     };
     let bounds = device_rect(rect, transform);
     (bounds.x.is_finite()
@@ -382,7 +382,7 @@ pub(in crate::render) fn conservative_bounds(command: &DisplayCommand) -> Option
                 height: if one_line { 4.0 * size } else { f32::INFINITY },
             })
         }
-        DisplayCommand::ScrollGroup(_, inner) => inner
+        DisplayCommand::ScrollGroup(_, inner) | DisplayCommand::PinGroup(_, inner) => inner
             .iter()
             .map(conservative_bounds)
             .try_fold(None::<Rect>, |acc, bounds| {

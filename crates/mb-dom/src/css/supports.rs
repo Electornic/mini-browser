@@ -33,8 +33,9 @@ use super::{Value, media::MAX_MEDIA_NESTING};
 /// same change (`supports_unrendered_list_matches_layout` in mb-engine
 /// pins the value entries).
 pub const UNRENDERED: &[(&str, Option<&str>)] = &[
-    // Layout treats these as static / block.
-    ("position", Some("sticky")),
+    // Layout treats these as static / block. (`position: sticky` is
+    // rendered from compat round 5 4b; the `-webkit-sticky` spelling isn't
+    // parsed — the keyword list doesn't have it — so it stays false.)
     ("position", Some("-webkit-sticky")),
     ("display", Some("-webkit-box")),
     ("display", Some("-webkit-inline-box")),
@@ -326,8 +327,9 @@ mod tests {
 
     #[test]
     fn supports_unrendered_value_false() {
-        assert_eq!(supports("(position: sticky)"), Some(false));
         assert_eq!(supports("(position: -webkit-sticky)"), Some(false));
+        // Implemented in compat round 5 4b.
+        assert_eq!(supports("(position: sticky)"), Some(true));
         // Implemented in compat round 4 3a.
         assert_eq!(supports("(display: contents)"), Some(true));
         assert_eq!(supports("(position: relative)"), Some(true));
