@@ -1,6 +1,6 @@
 # 5.5차 설계 — 코드 정비·엔진 점검 (크레이트 이름·경계, 큰 파일, 의존성, 성능)
 
-> 상태: **설계 확정 (2026-12-06)** — 결정 D1–D11 은 사용자가 권고안대로 정했다("권고대로"). 다음 = 0단계(기준선). 같은 날 코드 대조 검토를 반영했다 — [리뷰가 바로잡은 것](#리뷰가-바로잡은-것). 출발점은 `main` `19798dc`(테스트 1570, 호환성 5차 완료). 6차 설계([compat-round6.md](compat-round6.md) — 2026-12-05 확정, 커밋 전)는 **5.5차 뒤**에 시작한다.
+> 상태: **0단계 진행 중 (2026-12-06)** — 설계 확정(결정 D1–D11 은 사용자가 권고안대로 정했다 — "권고대로"), 문서 커밋 `bfdebc5`, 검증 스크립트 만듦, 기준선 `r55-base` 잡음(테스트 1570, `r5-final` 과 잡음 필터 뒤 차이 0 — [0단계](#0단계--기준선)). 다음 = 0단계 커밋, 그 뒤 1단계. 같은 날 코드 대조 검토를 반영했다 — [리뷰가 바로잡은 것](#리뷰가-바로잡은-것). 출발점은 `main` `19798dc`(테스트 1570, 호환성 5차 완료). 6차 설계([compat-round6.md](compat-round6.md) — 2026-12-05 확정, `bfdebc5` 에 커밋)는 **5.5차 뒤**에 시작한다.
 >
 > 이 문서의 수치는 `19798dc` 의 코드를 읽고 센 값이다(줄 수·참조 수·`cargo outdated`·`cargo update --dry-run`·`rustup check` — 2026-12-05/06). 큰 파일 구조는 읽기 전용 조사 한 갈래(빌드 없음)에서 나왔다. 실사이트 방문 0.
 
@@ -264,8 +264,8 @@ semver 호환 갱신(`cargo update`, 오늘 58개 — `ureq` 제외, D11)은 그
 2. `cargo clippy --workspace --all-targets -- -D warnings`, `cargo fmt --all --check`.
 3. `git ls-files | grep -c compat-cache` → 0.
 4. **코퍼스 같음**(단계 끝마다 — 하위 커밋은 선택): `MB_NET_CACHE=$PWD/compat-cache/net MB_NET_CACHE_OFFLINE=1 scripts/compat-corpus.sh run r55-<단계>` 뒤 두 가지 —
-   (a) `compat-corpus.sh diff r55-base r55-<단계>` 출력 없음(요소·도달 집합),
-   (b) **열 비교**: 사이트별 `corpus-report.tsv` 를 시간 열 다섯(`load_ms`·`raster_ms`·`raster_unclipped_ms`·`style_ms`·`style_layout_ms`)을 빼고 같음 + `observation.txt`·`unreachable.txt`·`element_keys.txt`·`console.txt` 바이트 같음. 알려진 잡음은 걸러서 비교한다: yna 콘솔의 캐시 버스터 URL, 벽시계로 걸리는 `[mb-budget]` 줄 수. 다르면 멈춤.
+   (a) `compat-corpus.sh diff r55-base r55-<단계>` — **참고로만 보인다**(잡음 필터가 없어, 오늘 날짜를 그리는 페이지가 날이 바뀌면 다르게 나온다 — 0단계 hani),
+   (b) **판정 = 열 비교**: 사이트별 `corpus-report.tsv` 를 시간 열 여섯(`load_ms`·`raster_ms`·`raster_unclipped_ms`·`style_ms`·`style_layout_ms`, 그리고 벽시계로 걸리는 `[mb-budget]` 줄을 세는 `budget_lines`)을 빼고 같음 + `elements.txt`(정렬한 줄 목록 — (a) 가 보는 것과 같은 집합)·`observation.txt`·`unreachable.txt`·`element_keys.txt`·`console.txt` 같음. 알려진 잡음은 **모든 비교 파일에서** 걸러서 비교한다: yna 콘솔의 캐시 버스터 URL, `[mb-budget]` 줄, hani 페이지 스크립트가 찍는 벽시계 시각(`newsroom -> 22:34:03.588 -> …`)과 taboola `view.id`, hani 머리글이 그리는 오늘 날짜(`2026.12.05 토` — 접근 가능한 이름이라 `elements.txt`·`element_keys.txt`·`observation.txt` 에 들어감). 구현 `scripts/compat-compare.py` — 8자리 이상 숫자·`HH:MM:SS.mmm`·`20YY.MM.DD 요일` 을 `#` 로, `[mb-budget]` 줄 제외. 0단계에서 같은 엔진 두 번 실행 네 쌍(`r5-lay-4d`/`-t2`, `r5-lay-4a`/`-t2`, `r5-act-1a`/`-t2`, `r5-lay-4d-t2`/`r5-final`)이 이 필터로 차이 0 임을 확인. 다르면 멈춤.
    코퍼스에는 **픽셀 출력이 없다** — 그림 변화는 엔진 그림 테스트·스냅샷 테스트(1 에 포함)만 본다.
 5. 레이아웃·그리기·히트 파일을 옮긴 커밋은 **퍼저 3만**(`MB_FUZZ_CASES=30000 cargo test --release -p <그리기 크레이트> --test fuzz_layout -- --ignored --nocapture --test-threads=1`).
 6. 옮긴 파일은 `git mv` 로(이력 보존). 커밋에 파일을 **하나씩 더한다**(`git add -A` 금지 — 사용자 파일이 섞이지 않게).
@@ -276,11 +276,41 @@ semver 호환 갱신(`cargo update`, 오늘 58개 — `ureq` 제외, D11)은 그
 
 ## 0단계 — 기준선
 
-- D10 대로 문서 커밋.
-- `scripts/verify.sh`: 검증 프로토콜 1–4. 테스트 이름 목록은 `target/verify/<라벨>-tests.txt` 에 저장하고 기준(`r55-base`)과 비교. 열 비교는 작은 파이썬 스크립트(시간 열 이름으로 뺌 — 열 순서가 바뀌어도 됨).
+- D10 대로 문서 커밋. → ✅ `bfdebc5`(6차·5.5차 문서 + `AGENTS.md` 로드맵 한 줄).
+- textClipping 사용자 파일(리뷰 9·D10): 사용자 요청으로 `~/Desktop/` 으로 옮김(2026-12-06, 지우지 않음) → `crates/mb-runtime/` 에 추적 안 되는 파일 없음, 1단계 `git mv` 가 끌고 갈 것 없음.
+- `r55-base`: HEAD 오프라인 코퍼스. `r5-final` 과 검증 4 — 시간 열 밖 같아야 함(다르면 멈춤 — 캐시나 환경이 바뀐 것).
 - `cargo test --workspace -- --list` 기준 목록과 합계를 이 문서에 적는다.
-- `r55-base`: HEAD(`19798dc` + 문서) 오프라인 코퍼스. `r5-final` 과 검증 4 — 시간 열 밖 같아야 함(다르면 멈춤 — 캐시나 환경이 바뀐 것).
 - 노력 1일.
+
+### 만든 것 (커밋 전)
+
+**`scripts/verify.sh <라벨> [--base <라벨>] [--corpus-base <라벨>] [--corpus]`** — 검증 프로토콜 1–4 를 차례로, 첫 실패에서 멈춤. `--base` 기본값 `r55-base`(테스트 목록·코퍼스 둘 다의 기준), `--corpus-base` 는 코퍼스 쪽 기준만 바꿈(기본 = `--base`). 결과 파일은 `compat-cache/verify/`(git 무시 — `cargo clean` 에도 남는다; 테스트 이름은 실사이트 내용이 아니지만 추적 안 하는 자리에 둠).
+1. `cargo test --workspace` → 로그 `compat-cache/verify/<라벨>-test.log`. 실패면 `FAILED`·`panicked`·`error` 줄 40 개를 보여 주고 멈춤. `test result: ok.` 줄의 `passed` 를 더한 합계 → `<라벨>-passed.txt`.
+   `cargo test --workspace -- --list` 에서 `: test`/`: bench` 줄의 **마지막 `::` 조각**만 정렬 → `<라벨>-tests.txt`(줄 수·겹친 이름 수·`shasum` 앞 12 자를 찍음; 빈 목록이면 멈춤). 라벨 = 기준이면 기록만. 아니면 기준 목록이 **없을 때 멈추고**(조용히 건너뛰지 않음), `diff`(다르면 `<라벨>-tests.diff` 에 남기고 멈춤) + 합계 같음.
+2. `cargo clippy --workspace --all-targets -- -D warnings`, `cargo fmt --all --check`.
+3. `git ls-files | grep -c compat-cache` → 0.
+4. `--corpus` 일 때만: `MB_NET_CACHE`(기본 `$PWD/compat-cache/net`)·`MB_NET_CACHE_OFFLINE=1` 을 걸고(변수 이름은 코드에서 확인 — 이 둘뿐) `compat-corpus.sh run <라벨>`(release `compat_probe` 를 빌드). 라벨 ≠ 코퍼스 기준이면 `compat-corpus.sh diff <기준> <라벨>` 를 **참고로** 찍고(비어 있지 않아도 멈추지 않음), 판정은 `scripts/compat-compare.py <기준> <라벨>`.
+
+검증 5(퍼저 3만)는 스크립트에 넣지 않았다 — release 빌드 + 레이아웃 30k 약 2분(5차 4d 122초)으로 매 커밋엔 무겁고, 레이아웃·그리기·히트 파일을 옮긴 커밋에만 필요해서 따로 돌린다.
+
+**`scripts/compat-compare.py <기준> <라벨>`** — 검증 4(b). `compat-cache/corpus/<라벨>/corpus-report.tsv` 를 `name` 열로 짝짓고(열 순서가 바뀌어도 됨) 시간 열 여섯을 **이름으로** 뺀 나머지 열이 같은지, 사이트별 `elements.txt`(정렬)·`observation.txt`·`unreachable.txt`·`element_keys.txt`·`console.txt` 가 같은지 본다. 모든 파일이 알려진 잡음 필터를 거친다(검증 4(b)). TSV 는 따옴표를 해석하지 않고 읽는다(`QUOTE_NONE` — 값 속 `"` 가 줄을 합치지 않게). 사이트 목록이 다르거나 한쪽에만 파일이 있어도 차이. 차이마다 한 줄, 있으면 exit 1.
+
+**잡음 필터를 정한 근거(2026-12-06)**: 같은 엔진 두 번 실행 `r5-lay-4d` 대 `r5-final` 이 처음엔 hani 의 `observation.txt`·`console.txt` 에서 달랐다(`compat-corpus.sh diff` 는 빈 출력). 차이는 페이지 스크립트(taboola newsroom)가 찍는 벽시계 시각 `22:34:03.588` ↔ `22:49:52.597` 과 `view.id` 18 자리 숫자뿐 — 엔진과 무관. `HH:MM:SS.mmm` 필터를 더하고 `observation.txt` 에도 같은 필터를 걸자 네 쌍(`r5-lay-4d`/`-t2`, `r5-lay-4a`/`-t2`, `r5-act-1a`/`-t2`, `r5-lay-4d-t2`/`r5-final`)이 모두 차이 0. 다른 엔진 쌍 `r5-lay-4c` 대 `r5-lay-4d`(4d 가 `outline` 을 그리게 됨)는 18 사이트의 `parse_only` 열 차이를 잡고 그 밖은 0 — 필터가 진짜 차이를 가리지 않는다.
+
+**날짜 필터(2026-12-06, 사용자 — "날짜 필터 추가")**: 기준선 `r55-base` 를 `r5-final`(전날 실행)과 비교하자 `compat-corpus.sh diff` 가 hani 한 줄을 냈다 — 머리글 링크 이름의 `2026.12.05 토` → `2026.12.06 일`(페이지 스크립트가 그리는 오늘 날짜, 같은 날 실행한 위 네 쌍에는 안 보였음). `elements.txt`·`element_keys.txt`·`observation.txt` 셋이 이것 때문에 달랐다. 이 꼴(`20YY.MM.DD` + 한글 요일)은 코퍼스 전체에 그 한 곳뿐. 선택지는 가(비교에 날짜 필터 — 도구만) / 나(오프라인 실행의 JS 시계를 고정 시작 시각에서 — 엔진·도구 변경, 동작 변화 0 범위 밖, 기준선 다시)였고 가로 정했다. 그래서 `elements.txt` 도 compare 스크립트가 (정렬·필터 뒤) 비교하고, 필터 없는 `compat-corpus.sh diff` 는 참고로만 남겼다. 확인: 필터 뒤 위 같은 엔진 네 쌍·`r5-final`/`r55-base` 차이 0, 다른 엔진 쌍은 그대로 잡힘(`r5-lay-4c`/`4d` 18 사이트 `parse_only`, `r5-base`/`r5-final` 은 `elements.txt` 11 사이트, `r5-js-0`/`r5-js-8` 5, `r5-act-1a`/`1e` 2).
+
+### 기준선 결과 (2026-12-06, HEAD `bfdebc5` + 커밋 전 스크립트)
+
+명령 `scripts/verify.sh r55-base --corpus-base r5-final --corpus` (다른 빌드·에이전트 없이). 첫 실행은 날짜 잡음에서 멈췄고(위), 필터를 더한 뒤 코퍼스는 다시 돌리지 않고 `compat-compare.py r5-final r55-base` 만 다시 봤다(실행 결과는 그대로, 판정만 바뀜).
+
+- **테스트**: 1570 통과(22 개 결과 줄의 합), `#[ignore]` 3(퍼저 긴 실행 — 합계 밖).
+- **테스트 이름 목록**(`compat-cache/verify/r55-base-tests.txt`): **1573 줄**(= 1570 + `#[ignore]` 3), 겹친 이름 2 개(`absolute_box_resets_flow_clip_for_its_text`·`body_overflow_hidden_does_not_clip_page` — 다른 모듈의 같은 이름, 다중집합이 둘 다 센다), `shasum` 앞 12 자 **`c0245e7e2c09`**. 1–4단계의 모든 커밋은 이 목록과 같아야 한다.
+- **clippy `-D warnings`·fmt**: 통과. **추적된 `compat-cache`**: 0.
+- **코퍼스 `r55-base`**: 25 사이트, 결과 열은 `r5-final` 과 같음(`ok`·`ok*` 21, `skipped` 2 — 11st·oldreddit, `blocked` 2 — stackoverflow·w3c). `r5-final` 대비: 필터 없는 `diff` 는 hani 날짜 한 줄, **`compat-compare.py` 차이 0**.
+
+### 남은 것
+
+- 커밋(사용자 확인 뒤): `scripts/verify.sh`·`scripts/compat-compare.py`·이 문서. 파일을 하나씩 더함.
 
 ## 1단계 — 크레이트 이름·경계 (D1 A 기준)
 
@@ -415,7 +445,7 @@ semver 호환 갱신(`cargo update`, 오늘 58개 — `ureq` 제외, D11)은 그
 | 단계 | 상태 | 커밋 | 테스트 수 | 코퍼스 diff(시간 제외) | 메모 |
 |---|---|---|---|---|---|
 | 출발점 | ✅ | `19798dc` | 1570 | — | 5차 완료 |
-| 0 기준선 | 대기 | | | | |
+| 0 기준선 | 커밋 대기 | `bfdebc5`(문서) | 1570 (이름 1573·`c0245e7e2c09`) | `r5-final` 대비 0(필터 뒤 — hani 날짜) | `verify.sh`·`compat-compare.py`, 날짜 필터 |
 | 1 크레이트 이름·경계 | 대기 | | | | |
 | 2 AGENTS.md | 대기 | | | | |
 | 3 건강 점검 | 대기 | | | | |
@@ -429,4 +459,4 @@ semver 호환 갱신(`cargo update`, 오늘 58개 — `ureq` 제외, D11)은 그
 - `r55-crate` · `r55-agents` · `r55-health` · `r55-split-*` · `r55-tc`(툴체인) · `r55-dep-*` — 단계별.
 - `r55-prof-*` — 6단계 시간 측정(조용한 기계).
 
-명령은 5차와 같다(`MB_NET_CACHE=$PWD/compat-cache/net MB_NET_CACHE_OFFLINE=1 scripts/compat-corpus.sh run <라벨>` — 변수 이름은 `net/cache.rs` 에서 다시 확인, release).
+명령은 5차와 같다(`MB_NET_CACHE=$PWD/compat-cache/net MB_NET_CACHE_OFFLINE=1 scripts/compat-corpus.sh run <라벨>` — 변수는 이 둘뿐(0단계에 코드에서 확인), release. 보통은 `scripts/verify.sh <라벨> --corpus` 로).
