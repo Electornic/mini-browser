@@ -620,6 +620,36 @@ fn link_sheet_is_null_until_loaded() {
 }
 
 #[test]
+fn css_style_sheet_is_a_global_without_constructable_parts() {
+    // Stage 3 off-table 2/6 (docs/compat-round5.md "3e 결정 2 뒤"): the
+    // `link.sheet` class is the global `CSSStyleSheet`, so Lit's
+    // `x instanceof CSSStyleSheet` (its `<style>` fallback) stops throwing
+    // ReferenceError. Nothing constructable: `new` throws, and no
+    // `replace` / `replaceSync` / `adoptedStyleSheets`, so Lit's feature
+    // check keeps choosing the fallback.
+    let (port, _) = serve(&[("/s.css", "200 OK", CSS, "p { color: red }")]);
+    let mut browser = served_page(
+        port,
+        "<html><body><script>var log = [];\
+         log.push(typeof CSSStyleSheet);\
+         log.push(Object.getOwnPropertyDescriptor(globalThis, 'CSSStyleSheet').enumerable);\
+         log.push(({}) instanceof CSSStyleSheet);\
+         log.push('replace' in CSSStyleSheet.prototype);\
+         log.push('replaceSync' in CSSStyleSheet.prototype);\
+         log.push('adoptedStyleSheets' in document);\
+         try { new CSSStyleSheet(); log.push('constructed'); } catch (e) { log.push(e.name); }\
+         var l = document.createElement('link'); l.rel = 'stylesheet'; l.href = 's.css';\
+         l.onload = function () { log.push(l.sheet instanceof CSSStyleSheet); };\
+         document.head.appendChild(l);\
+         </script></body></html>",
+    );
+    assert_eq!(
+        log_of(&mut browser),
+        "\"function false false false false false TypeError true\""
+    );
+}
+
+#[test]
 fn cross_origin_css_rules_throws() {
     // CSSOM: a cross-origin sheet's rules throw SecurityError (no CORS
     // mode here — D2); a same-origin sheet answers an empty list.

@@ -679,6 +679,13 @@ const INSERTION_BOOT: &str = r#"
     var sheets = new MapCtor();
     function CSSStyleSheet() { throw new TypeError('Illegal constructor'); }
     var sheetProto = CSSStyleSheet.prototype;
+    // The class is also the global (stage 3 off-table 2/6): Lit's `<style>`
+    // fallback tests `x instanceof CSSStyleSheet`. Still not constructable,
+    // and no `replace` / `replaceSync` / `adoptedStyleSheets`, so Lit's
+    // feature check keeps choosing that fallback.
+    defineProperty(g, 'CSSStyleSheet', {
+        value: CSSStyleSheet, writable: true, configurable: true, enumerable: false,
+    });
     function securityError() {
         var err = new ErrorCtor('SecurityError: cannot access rules of a cross-origin style sheet');
         err.name = 'SecurityError';
