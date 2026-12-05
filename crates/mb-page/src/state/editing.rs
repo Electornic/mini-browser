@@ -1,0 +1,324 @@
+use super::*;
+
+pub fn page_step(viewport_height: usize) -> f32 {
+    (viewport_height as f32 - CHROME_HEIGHT - 24.0).max(24.0)
+}
+
+// Append `ch` to the focused input's `value` attribute. Returns true when
+// the value actually changed — that's the signal the caller uses to fire
+// the `input` event and mark the input dirty. Silent no-op (returns false)
+// when the slot has been removed by a previous handler or the focused
+// element is not an `<input>` or `<textarea>`.
+pub(super) fn push_char_to_input_value(
+    document: &Rc<RefCell<dom::Document>>,
+    node_id: NodeId,
+    ch: char,
+) -> bool {
+    let mut document = document.borrow_mut();
+    let Some(elem) = document.element_data_mut(node_id) else {
+        return false;
+    };
+    if !is_text_field(elem) {
+        return false;
+    }
+    let mut value = elem.attributes.get("value").cloned().unwrap_or_default();
+    value.push(ch);
+    elem.attributes.insert("value".into(), value);
+    // The keystroke went through `element_data_mut`, which doesn't bump the
+    // Document's revision on its own — touch explicitly so the next frame's
+    // view cache rebuilds and the user actually sees the new caret position
+    // and value text rather than a stale paint.
+    document.touch();
+    true
+}
+
+// Pop the last character off the focused field's `value` attribute.
+// Returns true only when there was a character to pop — pop on an empty
+// value reports false so the caller can skip the `input` event (real
+// browsers don't fire `input` when there's no actual change).
+pub(super) fn pop_char_from_input_value(
+    document: &Rc<RefCell<dom::Document>>,
+    node_id: NodeId,
+) -> bool {
+    let mut document = document.borrow_mut();
+    let Some(elem) = document.element_data_mut(node_id) else {
+        return false;
+    };
+    if !is_text_field(elem) {
+        return false;
+    }
+    let mut value = elem.attributes.get("value").cloned().unwrap_or_default();
+    if value.is_empty() {
+        return false;
+    }
+    value.pop();
+    elem.attributes.insert("value".into(), value);
+    document.touch();
+    true
+}
+
+/// Single source of truth for "is this a field a person types into?":
+/// `<textarea>` and the text-like `<input>` types (compat round 5 1a — the
+/// tag alone let typed characters land in a checkbox's or a submit
+/// button's `value`). The typing path, Backspace and the agent's `type`
+/// all ask this.
+pub fn is_text_field(element: &dom::ElementData) -> bool {
+    match element.tag_name.as_str() {
+        "textarea" => true,
+        "input" => matches!(
+            element
+                .attributes
+                .get("type")
+                .map(|t| t.trim().to_ascii_lowercase())
+                .as_deref(),
+            None | Some("" | "text" | "email" | "search" | "url" | "tel" | "number" | "password")
+        ),
+        _ => false,
+    }
+}
+
+/// What the keyboard does on a focused element (compat round 5 1a, D3).
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct KeyboardKind {
+    pub(super) is_textarea: bool,
+    /// Enter activates it: a link, a button, a button-type input, a summary.
+    pub(super) enter_activates: bool,
+    /// Space activates it (on keyup): a button, a checkbox or radio, a
+    /// button-type input, a summary — not a link.
+    pub(super) space_activates: bool,
+    /// Enter submits its form implicitly: a text field, checkbox, radio.
+    pub(super) submits_implicitly: bool,
+}
+
+pub(super) fn keyboard_kind(document: &dom::Document, id: NodeId) -> KeyboardKind {
+    let Some(element) = document.element_data(id) else {
+        return KeyboardKind::default();
+    };
+    let input_type = element
+        .attributes
+        .get("type")
+        .map(|t| t.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+    let summary = element.tag_name == "summary"
+        && document
+            .get(id)
+            .and_then(|n| n.parent)
+            .is_some_and(|parent| {
+                document
+                    .element_data(parent)
+                    .is_some_and(|p| p.tag_name == "details")
+                    && document.get(parent).is_some_and(|p| {
+                        p.children.iter().copied().find(|&c| {
+                            document
+                                .element_data(c)
+                                .is_some_and(|e| e.tag_name == "summary")
+                        }) == Some(id)
+                    })
+            });
+    let button_input = element.tag_name == "input"
+        && matches!(input_type.as_str(), "submit" | "reset" | "button" | "image");
+    let checkable =
+        element.tag_name == "input" && matches!(input_type.as_str(), "checkbox" | "radio");
+    let link = matches!(element.tag_name.as_str(), "a" | "area")
+        && element.attributes.contains_key("href");
+    let button = element.tag_name == "button" || button_input || summary;
+    KeyboardKind {
+        is_textarea: element.tag_name == "textarea",
+        enter_activates: link || button,
+        space_activates: button || checkable,
+        submits_implicitly: checkable || (element.tag_name == "input" && is_text_field(element)),
+    }
+}
+
+// (node, event type without the "on", handler source) for every `on*`
+// attribute, in document order.
+pub(super) fn collect_inline_handlers(
+    document: &dom::Document,
+    id: NodeId,
+    out: &mut Vec<(NodeId, String, String)>,
+) {
+    let Some(node) = document.get(id) else {
+        return;
+    };
+    if let NodeType::Element(elem) = &node.node_type {
+        for (name, value) in &elem.attributes {
+            let lower = name.to_ascii_lowercase();
+            if let Some(event) = lower.strip_prefix("on")
+                && !event.is_empty()
+                && event.chars().all(|c| c.is_ascii_alphabetic())
+            {
+                out.push((id, event.to_string(), value.clone()));
+            }
+        }
+    }
+    for &child in &node.children {
+        collect_inline_handlers(document, child, out);
+    }
+}
+
+/// Nodes with a box Tab may stop at: rendered, and neither
+/// `visibility: hidden` nor inert (compat round 4 step 1a).
+pub(super) fn collect_box_node_ids(
+    layout_box: &layout::LayoutBox,
+    out: &mut std::collections::BTreeSet<NodeId>,
+) {
+    match &layout_box.box_type {
+        layout::BoxType::BlockNode(node)
+        | layout::BoxType::FlexNode(node)
+        | layout::BoxType::GridNode(node)
+        | layout::BoxType::TableNode(node) => {
+            // A generated box is its host's, not a focus stop of its own.
+            if node.is_generated() {
+                return;
+            }
+            if !node.visibility_hidden() && !node.inert() {
+                out.insert(node.node_id);
+            }
+        }
+        layout::BoxType::AnonymousBlock => {}
+    }
+    for child in &layout_box.children {
+        collect_box_node_ids(child, out);
+    }
+}
+
+/// The `href` of the nearest `<a href>`/`<area href>` at or above `id` —
+/// the link a click on `id` follows.
+// Sequential-focus candidates: links with href, form controls (not
+// hidden / disabled), and anything with tabindex >= 0. Document order;
+// positive tabindex ordering isn't modelled.
+pub(super) fn collect_focusable(document: &dom::Document, id: NodeId, out: &mut Vec<NodeId>) {
+    let Some(node) = document.get(id) else {
+        return;
+    };
+    if let NodeType::Element(elem) = &node.node_type {
+        let attr = |name: &str| elem.attributes.get(name);
+        let tabindex = attr("tabindex").and_then(|v| v.trim().parse::<i32>().ok());
+        let focusable = match tabindex {
+            Some(t) if t < 0 => false,
+            Some(_) => true,
+            None => match elem.tag_name.as_str() {
+                "a" => attr("href").is_some(),
+                "button" | "select" | "textarea" => true,
+                // A details' summary (compat round 5 1a — Enter / Space
+                // toggle it).
+                "summary" => node.parent.is_some_and(|parent| {
+                    document.get(parent).is_some_and(|p| {
+                        document
+                            .element_data(parent)
+                            .is_some_and(|d| d.tag_name == "details")
+                            && p.children.iter().copied().find(|&c| {
+                                document
+                                    .element_data(c)
+                                    .is_some_and(|e| e.tag_name == "summary")
+                            }) == Some(id)
+                    })
+                }),
+                "input" => !attr("type").is_some_and(|t| t.trim().eq_ignore_ascii_case("hidden")),
+                _ => false,
+            },
+        };
+        if focusable && attr("disabled").is_none() && attr("hidden").is_none() {
+            out.push(id);
+        }
+    }
+    for &child in &node.children {
+        collect_focusable(document, child, out);
+    }
+}
+
+// Inverse of `node_id_for_dom_path`: child indices from the last root.
+pub(super) fn dom_path_for_node(document: &dom::Document, id: NodeId) -> Option<Vec<usize>> {
+    let root = *document.roots().last()?;
+    let mut path = Vec::new();
+    let mut current = id;
+    while current != root {
+        let parent = document.get(current)?.parent?;
+        let index = document
+            .get(parent)?
+            .children
+            .iter()
+            .position(|&c| c == current)?;
+        path.push(index);
+        current = parent;
+    }
+    path.reverse();
+    Some(path)
+}
+
+/// HTML "find a potential indicated element": the first element whose
+/// `id` is the fragment (as written, then percent-decoded), else the first
+/// `<a name>` of the decoded fragment. Empty → none (`#top` too — it only
+/// scrolls).
+pub(super) fn indicated_element(document: &dom::Document, fragment: &str) -> Option<NodeId> {
+    if fragment.is_empty() {
+        return None;
+    }
+    let decoded = percent_decode(fragment);
+    if let Some(found) = find_by_id_attr(document, fragment) {
+        return Some(found);
+    }
+    if decoded.is_empty() {
+        return None;
+    }
+    if let Some(found) = find_by_id_attr(document, &decoded) {
+        return Some(found);
+    }
+    document.roots().iter().find_map(|&root| {
+        first_descendant_or_self(document, root, &|e| {
+            e.tag_name == "a" && e.attributes.get("name").is_some_and(|v| *v == decoded)
+        })
+    })
+}
+
+/// `%XX` → byte, as UTF-8 (lossy); anything else kept.
+fn percent_decode(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let hex = |b: u8| (b as char).to_digit(16);
+        if bytes[i] == b'%'
+            && let (Some(&h), Some(&l)) = (bytes.get(i + 1), bytes.get(i + 2))
+            && let (Some(h), Some(l)) = (hex(h), hex(l))
+        {
+            out.push((h * 16 + l) as u8);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn find_by_id_attr(document: &dom::Document, value: &str) -> Option<NodeId> {
+    document.roots().iter().find_map(|&root| {
+        first_descendant_or_self(document, root, &|e| {
+            e.attributes.get("id").is_some_and(|v| v == value)
+        })
+    })
+}
+
+fn first_descendant(
+    document: &dom::Document,
+    id: NodeId,
+    pred: &dyn Fn(&dom::ElementData) -> bool,
+) -> Option<NodeId> {
+    document
+        .get(id)?
+        .children
+        .iter()
+        .find_map(|&child| first_descendant_or_self(document, child, pred))
+}
+
+fn first_descendant_or_self(
+    document: &dom::Document,
+    id: NodeId,
+    pred: &dyn Fn(&dom::ElementData) -> bool,
+) -> Option<NodeId> {
+    if document.element_data(id).is_some_and(pred) {
+        return Some(id);
+    }
+    first_descendant(document, id, pred)
+}

@@ -1,0 +1,465 @@
+use super::*;
+
+impl BrowserState {
+    // Walks the parsed document in tree order and runs every `<script>` tag
+    // through the JS runtime. Inline scripts use their text-child content;
+    // external scripts (with a `src` attribute) look up their pre-fetched body
+    // in `external_scripts`, keyed by the raw `src` value. Lookups that miss
+    // (network failure, missing entry) are silently dropped — same degradation
+    // pattern as broken stylesheets / images.
+    pub(super) fn run_scripts(&mut self) {
+        // Collect script bodies under a short-lived borrow so JS execution
+        // (which may take a borrow_mut via the shared Document handle to
+        // mutate the DOM) doesn't overlap with our read.
+        let mut sources: Vec<ScriptSource> = Vec::new();
+        let page_url = self
+            .current_url
+            .as_ref()
+            .map(|u| u.to_string())
+            .unwrap_or_else(|| "about:blank".to_string());
+        {
+            let document = self.parsed_document.borrow();
+            let mut inline_counter = 0usize;
+            for &root in document.roots() {
+                collect_script_sources(
+                    &document,
+                    root,
+                    &self.external_scripts,
+                    &page_url,
+                    &mut inline_counter,
+                    &mut sources,
+                );
+            }
+        }
+        // HTML `on*` attributes become listeners before any script runs,
+        // as they would during parsing in a real browser.
+        let inline_handlers = {
+            let document = self.parsed_document.borrow();
+            let mut out = Vec::new();
+            for &root in document.roots() {
+                collect_inline_handlers(&document, root, &mut out);
+            }
+            out
+        };
+        self.js.install_inline_handlers(&inline_handlers);
+        // Compat round 5 3a: parser-blocking scripts in document order
+        // (the parse), then the end of parsing — readiness `interactive`,
+        // the async ones, the deferred ones, `DOMContentLoaded` — then
+        // readiness `complete` and `load`.
+        let (blocking, after_parse): (Vec<ScriptSource>, Vec<ScriptSource>) = sources
+            .into_iter()
+            .partition(|s| s.timing == ScriptTiming::Blocking);
+        let (async_scripts, deferred): (Vec<ScriptSource>, Vec<ScriptSource>) = after_parse
+            .into_iter()
+            .partition(|s| s.timing == ScriptTiming::Async);
+        for script in blocking {
+            self.run_document_script(script);
+        }
+        // The document's stylesheet links (3c): their sheets were active
+        // from the start; `load` / `error` fire as parsing ends.
+        self.js.fire_document_link_events();
+        // `:target` (4b): the parser's "scroll to the fragment" once the
+        // tree (scripts included) is there, and again at load if a later
+        // script made the element.
+        self.indicate_fragment();
+        self.set_ready_state("interactive");
+        for script in async_scripts.into_iter().chain(deferred) {
+            self.run_document_script(script);
+        }
+        // `DOMContentLoaded` fires on document (and bubbles to window),
+        // `load` on window.
+        self.js
+            .dispatch_global_event("document", "DOMContentLoaded");
+        self.set_ready_state("complete");
+        self.js.dispatch_global_event("window", "load");
+        if self.parsed_document.borrow().target().is_none() {
+            self.indicate_fragment();
+        }
+    }
+
+    /// Run one document `<script>` (`document.currentScript` = its
+    /// element while it runs — compat round 4 2a); an error becomes the
+    /// console's "Uncaught …" line.
+    fn run_document_script(&mut self, script: ScriptSource) {
+        let ScriptSource {
+            source,
+            url,
+            node,
+            kind,
+            nomodule,
+            timing: _,
+        } = script;
+        match kind {
+            ScriptKind::Classic => {}
+            ScriptKind::ImportMap => {
+                self.js.register_import_map(&source);
+                return;
+            }
+            ScriptKind::ModuleExternal { fetched } => {
+                let script = js::ModuleScript::External {
+                    url,
+                    body: fetched.then_some(source),
+                };
+                self.run_document_module(node, script, true);
+                return;
+            }
+            ScriptKind::ModuleInline => {
+                let script = js::ModuleScript::Inline { label: url, source };
+                self.run_document_module(node, script, false);
+                return;
+            }
+        }
+        let result = self.js.execute_script(&source, &url, Some(node));
+        crate::js::note_script_run(result.is_ok(), nomodule);
+        if let Err(err) = result {
+            eprintln!("script error: {err}");
+            // Like a browser's "Uncaught …" line: the agent sees it in
+            // the page block's `console:` (never a trusted note — the
+            // summary quotes page source).
+            self.js
+                .report_console_error(format!("Uncaught in script: {}", err.summary()));
+        }
+    }
+
+    /// Run one document module script (compat round 5 3d): `error` at it
+    /// when its graph didn't load, `load` after an external one ran (even
+    /// if it threw — HTML), the "Uncaught" line for an exception.
+    fn run_document_module(&mut self, node: NodeId, script: js::ModuleScript, external: bool) {
+        let ok = match self.js.run_module(script) {
+            js::ModuleOutcome::FetchFailed => false,
+            js::ModuleOutcome::Completed => {
+                crate::js::note_module_completed();
+                true
+            }
+            js::ModuleOutcome::Pending => true,
+            js::ModuleOutcome::Threw(err) => {
+                eprintln!("script error: {err}");
+                self.js
+                    .report_console_error(format!("Uncaught in script: {}", err.summary()));
+                true
+            }
+        };
+        if !ok || external {
+            self.js.settle_script(node, ok);
+        } else {
+            self.js.drain_pending_jobs();
+        }
+    }
+
+    /// Document readiness changes fire `readystatechange` at the document
+    /// (HTML "update the current document readiness" — it does not bubble).
+    fn set_ready_state(&mut self, state: &str) {
+        self.js.set_ready_state(state);
+        self.js
+            .dispatch_global_event("document", "readystatechange");
+    }
+}
+
+// Recursive helper that appends every `<script>` body found under `node` to
+// `out`, in document (tree) order. Each entry is paired with a label used
+// for error reporting: external scripts (with a `src` attribute) keep the
+// raw `src` value; inline scripts get a synthetic `{page_url}#inline-N` (page
+// URL without query) where `N` is a 0-based index per inline script in
+// document order — the label script error locations print.
+// `inline_counter` is threaded through the recursion so siblings and nested
+// trees share a single sequence — that keeps the labels stable across the
+// whole document. A `src` whose body is missing from the map silently
+// produces no entry (fetch failure already logged upstream). Recursion stops
+// at the script tag itself so a `<script>` is captured exactly once.
+/// One document `<script>` to run: its text, the label errors are located
+/// by, and the element (`document.currentScript`).
+pub(super) struct ScriptSource {
+    pub(super) source: String,
+    pub(super) url: String,
+    node: NodeId,
+    /// Classic, module or import map (round 5 3d).
+    pub(super) kind: ScriptKind,
+    /// `nomodule` is set — runs today, skipped once modules run (round 5
+    /// 3d); counted apart for the probe's ③ (P1).
+    nomodule: bool,
+    /// When it runs relative to the end of parsing (round 5 3a).
+    timing: ScriptTiming,
+}
+
+/// When a document script runs (compat round 5 3a). HTML runs a
+/// parser-blocking script where the parser meets it, an `async` one as
+/// soon as it arrives, a `defer` one after parsing, before
+/// `DOMContentLoaded`. Every body is fetched before the document is
+/// installed, so `async` is approximated as "at the end of parsing, before
+/// the deferred ones, in document order" — a cached async script also
+/// runs before `DOMContentLoaded` in Chrome, and later would miss the
+/// listeners it adds for that event (docs/compat-round5.md 3a).
+/// What a document `<script>` is (compat round 5 3d).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum ScriptKind {
+    Classic,
+    /// `src` set: `url` is its absolute URL and `source` the pre-fetched
+    /// body (`fetched` false = missing — `error`).
+    ModuleExternal {
+        fetched: bool,
+    },
+    /// `url` is its `{page}#module-{n}` label.
+    ModuleInline,
+    /// `source` is the map's JSON text; merged where the parser meets it.
+    ImportMap,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum ScriptTiming {
+    Blocking,
+    Async,
+    Defer,
+}
+
+impl ScriptTiming {
+    /// `async` / `defer` only mean something on an external script (an
+    /// inline classic ignores both — HTML); `async` wins over `defer`.
+    fn of_classic(element: &dom::ElementData) -> Self {
+        if !element.attributes.contains_key("src") {
+            ScriptTiming::Blocking
+        } else if element.attributes.contains_key("async") {
+            ScriptTiming::Async
+        } else if element.attributes.contains_key("defer") {
+            ScriptTiming::Defer
+        } else {
+            ScriptTiming::Blocking
+        }
+    }
+
+    /// A module script is deferred unless it has `async` (inline ones
+    /// too — HTML).
+    fn of_module(element: &dom::ElementData) -> Self {
+        if element.attributes.contains_key("async") {
+            ScriptTiming::Async
+        } else {
+            ScriptTiming::Defer
+        }
+    }
+}
+
+pub(super) fn collect_script_sources(
+    document: &dom::Document,
+    node_id: NodeId,
+    externals: &HashMap<String, String>,
+    page_url: &str,
+    inline_counter: &mut usize,
+    out: &mut Vec<ScriptSource>,
+) {
+    let Some(node) = document.get(node_id) else {
+        return;
+    };
+    if let NodeType::Element(elem) = &node.node_type
+        && elem.tag_name.eq_ignore_ascii_case("script")
+    {
+        // HTML spec: only "classic" script types execute as JS. Real
+        // pages routinely embed `<script type="application/ld+json">`
+        // (SEO metadata) and `<script type="application/json">`
+        // (config blocks); evaluating those as JS produces spurious
+        // SyntaxErrors. ES modules (`type="module"`) need a module
+        // loader the toy doesn't have — skipping them avoids running
+        // module code in a script context where `import` / `export`
+        // would also fail to parse.
+        let type_attr = elem.attributes.get("type").map(String::as_str);
+        if is_module_script_type(type_attr) {
+            collect_module_script(document, node_id, elem, externals, page_url, out);
+            return;
+        }
+        if is_import_map_type(type_attr) {
+            // An external import map is not a thing (HTML) — ignored.
+            if !elem.attributes.contains_key("src") {
+                out.push(ScriptSource {
+                    source: script_text(document, node_id),
+                    url: String::new(),
+                    node: node_id,
+                    kind: ScriptKind::ImportMap,
+                    nomodule: false,
+                    timing: ScriptTiming::Blocking,
+                });
+            }
+            return;
+        }
+        if !is_classic_script_type(type_attr) {
+            return;
+        }
+        let nomodule = elem.attributes.contains_key("nomodule");
+        if nomodule {
+            // Modules run (round 5 3d): a `nomodule` classic is the
+            // fallback for browsers without them — skipped (HTML).
+            return;
+        }
+        let timing = ScriptTiming::of_classic(elem);
+        if let Some(src) = elem.attributes.get("src") {
+            if let Some(body) = externals.get(src) {
+                out.push(ScriptSource {
+                    source: body.clone(),
+                    url: src.clone(),
+                    node: node_id,
+                    kind: ScriptKind::Classic,
+                    nomodule,
+                    timing,
+                });
+            }
+            return;
+        }
+        let mut source = String::new();
+        for child_id in &node.children {
+            if let Some(NodeType::Text(text)) = document.get(*child_id).map(|n| &n.node_type) {
+                source.push_str(text);
+            }
+        }
+        if !source.trim().is_empty() {
+            // `{page url without query}#inline-{n}`, n counting from 0 —
+            // the label error locations print (docs/compat-round3.md 0.5).
+            let page = crate::js::error_location::display_url(page_url);
+            out.push(ScriptSource {
+                source,
+                url: format!("{page}#inline-{inline_counter}"),
+                node: node_id,
+                kind: ScriptKind::Classic,
+                nomodule,
+                timing,
+            });
+            *inline_counter += 1;
+        }
+        return;
+    }
+    for child in &node.children {
+        collect_script_sources(document, *child, externals, page_url, inline_counter, out);
+    }
+}
+
+/// A document `<script type=module>` (compat round 5 3d): external ones
+/// carry their absolute URL and pre-fetched body (MIME-checked by
+/// `resource::load_scripts`), inline ones a `{page}#module-{n}` label (`n`
+/// counts the document's inline modules — the classic `#inline-n` labels
+/// keep their numbers).
+fn collect_module_script(
+    document: &dom::Document,
+    node_id: NodeId,
+    elem: &dom::ElementData,
+    externals: &HashMap<String, String>,
+    page_url: &str,
+    out: &mut Vec<ScriptSource>,
+) {
+    let timing = ScriptTiming::of_module(elem);
+    if let Some(src) = elem.attributes.get("src") {
+        crate::js::note_module_script();
+        let body = externals.get(src);
+        out.push(ScriptSource {
+            source: body.cloned().unwrap_or_default(),
+            url: crate::js::resolve_module_src(page_url, src),
+            node: node_id,
+            kind: ScriptKind::ModuleExternal {
+                fetched: body.is_some(),
+            },
+            nomodule: false,
+            timing,
+        });
+        return;
+    }
+    let source = script_text(document, node_id);
+    if source.trim().is_empty() {
+        return;
+    }
+    crate::js::note_module_script();
+    let n = out
+        .iter()
+        .filter(|s| s.kind == ScriptKind::ModuleInline)
+        .count();
+    let page = crate::js::error_location::display_url(page_url);
+    out.push(ScriptSource {
+        source,
+        url: format!("{page}#module-{n}"),
+        node: node_id,
+        kind: ScriptKind::ModuleInline,
+        nomodule: false,
+        timing,
+    });
+}
+
+/// A script element's text: its direct Text children.
+fn script_text(document: &dom::Document, node_id: NodeId) -> String {
+    let mut text = String::new();
+    if let Some(node) = document.get(node_id) {
+        for child_id in &node.children {
+            if let Some(NodeType::Text(chunk)) = document.get(*child_id).map(|n| &n.node_type) {
+                text.push_str(chunk);
+            }
+        }
+    }
+    text
+}
+
+// Whether a `<script type="...">` value identifies a *classic* script
+// (i.e. the kind we should hand to the JS engine). Per HTML spec the
+// type attribute's value, case-insensitively trimmed of leading and
+// trailing ASCII whitespace, runs through these rules:
+//
+//   - missing or empty → classic
+//   - "module" → ES module (we don't run it; future module-loader work)
+//   - "importmap" → import map data (we don't run it)
+//   - any of the JavaScript MIME-type aliases → classic
+//   - anything else (json, ld+json, application/x-handlebars-template, …)
+//     is a *data block* and must NOT execute
+//
+// The MIME alias list mirrors the spec's "JavaScript MIME type" table
+// (text/javascript and friends). MIME parameters like ";version=1.7"
+// are stripped before matching since real pages occasionally include
+// them. Any leading/trailing whitespace on the attribute value is
+// trimmed too — `type=" text/javascript "` is technically malformed
+// but appears in older hand-written HTML.
+pub(crate) fn is_classic_script_type(type_attr: Option<&str>) -> bool {
+    let Some(value) = type_attr else {
+        return true;
+    };
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    // Strip MIME parameters (everything after the first `;`) before
+    // matching. The spec's "JavaScript MIME type" check is essentially
+    // a lookup against the bare type/subtype.
+    let bare = trimmed
+        .split_once(';')
+        .map(|(prefix, _)| prefix.trim())
+        .unwrap_or(trimmed);
+    matches!(
+        bare.to_ascii_lowercase().as_str(),
+        "application/ecmascript"
+            | "application/javascript"
+            | "application/x-ecmascript"
+            | "application/x-javascript"
+            | "text/ecmascript"
+            | "text/javascript"
+            | "text/javascript1.0"
+            | "text/javascript1.1"
+            | "text/javascript1.2"
+            | "text/javascript1.3"
+            | "text/javascript1.4"
+            | "text/javascript1.5"
+            | "text/jscript"
+            | "text/livescript"
+            | "text/x-ecmascript"
+            | "text/x-javascript"
+    )
+}
+
+/// `type="module"` (ASCII case-insensitive, trimmed — HTML).
+pub(crate) fn is_module_script_type(type_attr: Option<&str>) -> bool {
+    type_attr.is_some_and(|t| t.trim().eq_ignore_ascii_case("module"))
+}
+
+/// `type="importmap"` (compat round 5 3d).
+pub(crate) fn is_import_map_type(type_attr: Option<&str>) -> bool {
+    type_attr.is_some_and(|t| t.trim().eq_ignore_ascii_case("importmap"))
+}
+
+/// A `<script>` has non-blank text among its text children (what an
+/// inline script would run).
+pub(crate) fn has_script_text(document: &dom::Document, script: NodeId) -> bool {
+    document.get(script).is_some_and(|node| {
+        node.children.iter().any(|&child| {
+            matches!(document.get(child).map(|n| &n.node_type), Some(NodeType::Text(t)) if !t.trim().is_empty())
+        })
+    })
+}

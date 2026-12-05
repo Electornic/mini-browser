@@ -1,0 +1,458 @@
+use super::*;
+
+impl BrowserState {
+    // Painter's-algorithm assembly of the final command list:
+    // page commands first, then link decorations, then the input caret —
+    // all translated by the chrome height minus current scroll — and
+    // finally the chrome strip painted last so it stays pinned on top
+    // even as page content scrolls into the y < CHROME_HEIGHT band.
+    pub(super) fn assemble_display_commands(
+        &self,
+        viewport_width: usize,
+        document_view: &DocumentView,
+        hovered_href: Option<&str>,
+        hovered_action: Option<ChromeAction>,
+    ) -> Vec<render::DisplayCommand> {
+        let tab_title = self
+            .current_url
+            .as_ref()
+            .map(|url| url.host.as_str())
+            .filter(|host| !host.is_empty())
+            .unwrap_or("New Tab");
+        let translate_y = CHROME_HEIGHT - self.scroll_offset;
+        // `document_view` is shared behind `Rc` (the view cache hands out
+        // refcount clones, so deep-cloning the whole struct would defeat the
+        // cache). Only the page commands need an owned Vec because `translate`
+        // mutates in place; links + layout_root stay borrowed. Element
+        // scrolling is applied here, outside the cache (compat round 5 1c):
+        // each `ScrollGroup` moves by its container's offset.
+        let mut commands = render::translate(
+            view::apply_scroll(
+                &document_view.commands,
+                &self.frame_scroll(),
+                &document_view.scrolls,
+            ),
+            0.0,
+            translate_y,
+        );
+        let links = view::scrolled_links(
+            &document_view.links,
+            &document_view.scrolls,
+            &document_view.clips,
+            &self.frame_scroll(),
+        );
+        commands.extend(render::translate(
+            link_decoration_commands(&links, hovered_href),
+            0.0,
+            translate_y,
+        ));
+        // Page input caret rides on top of the page's own painted commands
+        // and any link decorations, but underneath the chrome strip — same
+        // z-order story as link underlines.
+        let focused_node_id = self.focused_node_id();
+        let (caret_dx, caret_dy) = focused_node_id.map_or((0.0, 0.0), |id| {
+            self.frame_scroll().box_shift(&document_view.scrolls, id)
+        });
+        // The composition in progress, underlined (compat round 5 1e).
+        if let Some(composition) = &self.composition
+            && Some(composition.node) == focused_node_id
+        {
+            commands.extend(render::translate(
+                view::composition_underline_commands(
+                    &document_view.layout_root,
+                    composition.node,
+                    &composition.text,
+                ),
+                -caret_dx,
+                translate_y - caret_dy,
+            ));
+        }
+        commands.extend(render::translate(
+            caret_commands_for_focused_input(
+                &document_view.layout_root,
+                focused_node_id,
+                self.caret_on(),
+            ),
+            -caret_dx,
+            translate_y - caret_dy,
+        ));
+        let is_https = self
+            .current_url
+            .as_ref()
+            .is_some_and(|url| url.scheme.eq_ignore_ascii_case("https"));
+        commands.extend(chrome_commands(ChromeState {
+            viewport_width,
+            address_input: &self.address_input,
+            status_text: &self.status_text,
+            status_color: self.status_color,
+            address_bar_focused: self.address_bar_focused,
+            address_bar_selected: self.address_bar_selected,
+            show_caret: self.show_caret(),
+            can_go_back: self.can_go_back(),
+            can_go_forward: self.can_go_forward(),
+            hovered_action,
+            tab_title,
+            is_https,
+            tab_favicon: self.favicon.as_ref(),
+            extras: self.chrome_extras,
+        }));
+        commands
+    }
+
+    // Cache-aware wrapper around `view::build_document_view`. The
+    // function returns a `DocumentView` either by cloning a previously
+    // computed one (if every input that style/layout/paint depends on is
+    // unchanged) or by rerunning the full pipeline and refreshing the
+    // cache. The caller treats the returned value the same way regardless;
+    // the savings come purely from skipping redundant work on idle frames.
+    //
+    // Cache key components:
+    //   - `Document::revision()` covers every DOM mutation that flows
+    //     through the arena's mutating methods or through the JS bridge's
+    //     attribute setters (which now call `document.touch()` themselves).
+    //   - `viewport_width` drives layout. The page height (window minus
+    //     chrome) reaches style only through `@media`, so the key holds the
+    //     block results (`media_results`) and `vh_height` instead of the
+    //     height — see `CachedView`.
+    //   - `hover_path` / `focus_path` / `focus_from_keyboard` / `active`
+    //     snapshot the interaction state that style_tree_with_state
+    //     cascades into the styled tree; a hover transition, a press or a
+    //     focus move (or just its cause — `:focus-visible`) flips one of
+    //     them and forces a rebuild on that frame only. Checked / disabled
+    //     state is attributes, so a toggle bumps `revision` instead.
+    //   - `current_url`, `images`, and `font_data` change exclusively at
+    //     install time, so `cached_view = None` in `install_document` covers
+    //     them implicitly without a per-field comparison.
+    //   - The sheet list (`parsed_stylesheets`, round 5 3c2) changes at
+    //     runtime only through the DOM: a `<style>` added, removed or
+    //     edited, a `<link>` connected, its sheet becoming active
+    //     (`JsRuntime::run_link_tasks` touches the document) or its
+    //     attributes changing — all bump `revision`;
+    //     `refresh_stylesheets` rebuilds it on that same miss.
+    //
+    // Render failures don't get cached — we want the next frame to retry
+    // a fresh build (the failure may have been transient).
+    pub(super) fn build_or_reuse_view(
+        &mut self,
+        viewport_width: usize,
+        viewport_height: usize,
+        active: bool,
+    ) -> Rc<DocumentView> {
+        let revision = self.parsed_document.borrow().revision();
+        let page_height = (viewport_height as f32 - CHROME_HEIGHT).max(0.0) as usize;
+        let media = css::media::MediaContext::new(viewport_width as f32, page_height as f32);
+        // What the height would key a view that read it: compared against
+        // the cached view's own `vh_height` (0 when its style didn't).
+        let vh_height_for = |view: &DocumentView| {
+            if view.style_reads_viewport_height {
+                page_height
+            } else {
+                0
+            }
+        };
+        if let Some(cached) = self.cached_view.as_ref()
+            && cached.revision == revision
+            && cached.viewport_width == viewport_width
+            && cached.active == active
+            && cached.hover_path == self.hovered_dom_path
+            && cached.focus_path == self.focused_dom_path
+            && cached.focus_from_keyboard == self.focus_from_keyboard
+            && cached.vh_height == vh_height_for(&cached.view)
+            && (!cached.view.reads_viewport_height || cached.page_height == page_height)
+            // Last: the only part that costs something (one comparison per
+            // `@media` block), and only worth it when the rest matched.
+            && cached.media_results == media_bitset(&self.parsed_stylesheets, &media)
+        {
+            return Rc::clone(&cached.view);
+        }
+        // Cache miss: the DOM (revision), viewport, or interaction state
+        // moved. Refresh the sheet list if the DOM changed since we last
+        // did (no-op on a hover/focus-only miss — revision unchanged).
+        self.refresh_stylesheets(revision);
+        let media_results = media_bitset(&self.parsed_stylesheets, &media);
+        let interaction = style::InteractionState {
+            hover: self.hovered_dom_path.as_deref(),
+            focus: self.focused_dom_path.as_deref(),
+            // The :active path lights up only while the mouse is held over
+            // the same node :hover already named, so we can reuse the hover
+            // path here — saves a second Vec.
+            active: if active {
+                self.hovered_dom_path.as_deref()
+            } else {
+                None
+            },
+            focus_visible: self.focus_from_keyboard,
+        };
+        // Borrow scope keeps the document Ref out of the way of the
+        // `set_status` mutation below in the error branch, and out of the
+        // way of `self.cached_view = ...` on the success branch.
+        // Wall clock for the `[mb-budget]` watchdog only — stderr, never
+        // observations (the determinism exception in state/budget.rs).
+        let started = std::time::Instant::now();
+        let layout_result = profile::time_block("frame::build_document_view", || {
+            let document = self.parsed_document.borrow();
+            build_document_view(
+                &document,
+                &self.parsed_stylesheets,
+                viewport_width,
+                page_height,
+                self.current_url.as_ref(),
+                &self.images,
+                interaction,
+            )
+        });
+        let url = self.current_url.as_ref().map(|u| u.to_string());
+        if let Some(line) =
+            budget::report(started.elapsed(), budget::budget(), url.as_deref(), || {
+                self.parsed_document.borrow().live_node_count()
+            })
+        {
+            eprintln!("{line}");
+        }
+        match layout_result {
+            Ok(view) => {
+                let shared = Rc::new(view);
+                // A new layout: offsets clamped to the new ranges, gone
+                // containers dropped; scripts get the new containers.
+                self.element_scroll.reconcile(&shared.scrolls);
+                self.scroll_boxes_dirty = true;
+                // Refresh the layout-geometry map the JS bridge serves to
+                // getBoundingClientRect / offset* / client*. Built only here
+                // (on a real build, i.e. layout changed) and folded against
+                // the current scroll so coordinates are content-viewport
+                // relative. JS reads it next frame — the accepted one-frame
+                // lag (SPA Tier 1 #6).
+                let mut rects = HashMap::new();
+                collect_layout_rects(&shared.layout_root, &shared.scrolls, &mut rects);
+                self.js.set_layout_rects(rects);
+                self.js.set_layout_scroll(self.scroll_offset);
+                self.cached_view = Some(CachedView {
+                    revision,
+                    viewport_width,
+                    media_results,
+                    vh_height: vh_height_for(&shared),
+                    page_height,
+                    hover_path: self.hovered_dom_path.clone(),
+                    focus_path: self.focused_dom_path.clone(),
+                    focus_from_keyboard: self.focus_from_keyboard,
+                    active,
+                    view: Rc::clone(&shared),
+                });
+                shared
+            }
+            Err(build_error) => {
+                eprintln!("{build_error}");
+                self.set_status("render failed", crate::palette::Tone::Stop);
+                // Tear down any stale cached view from before the failure
+                // so a subsequent recovery rebuilds against current inputs.
+                self.cached_view = None;
+                Rc::new(DocumentView {
+                    commands: Vec::new(),
+                    links: Vec::new(),
+                    // Empty fallback root so downstream hit-testing can run safely.
+                    layout_root: layout::LayoutBox {
+                        box_type: layout::BoxType::AnonymousBlock,
+                        dimensions: layout::Dimensions::default(),
+                        children: Vec::new(),
+                    },
+                    clips: layout::ClipTable::default(),
+                    scrolls: layout::ScrollTable::default(),
+                    reads_viewport_height: false,
+                    style_reads_viewport_height: false,
+                    document_height: 0.0,
+                })
+            }
+        }
+    }
+
+    // Refresh the document-order sheet list (`parsed_stylesheets`, compat
+    // round 5 3c2) from the live DOM. Memoised on the document revision: a
+    // hover/focus/viewport-only rebuild leaves the revision alone and
+    // short-circuits here, so the tree walk only runs when the DOM actually
+    // changed (the only thing that can add, remove, or edit a `<style>`, or
+    // connect a link or activate its sheet); only new sources are parsed.
+    // This is what makes JS-injected CSS (styled-components / emotion / MUI
+    // / `el = createElement('style')`) apply on the very next frame.
+    fn refresh_stylesheets(&mut self, revision: u64) {
+        if self.inline_style_revision == Some(revision) {
+            return;
+        }
+        self.refresh_link_stylesheet();
+        self.js.refresh_sheet_list(
+            &mut self.sheet_list,
+            &mut self.parsed_stylesheets,
+            &self.base_stylesheet,
+        );
+        self.inline_style_revision = Some(revision);
+    }
+
+    /// Recompose the external CSS text (`stylesheet`) from the per-link
+    /// sheets when what decides it changed (compat round 5 3c —
+    /// `js/links.rs`). Every such change moves the document revision, so
+    /// this rides the sheet list's memo. Text only — the cascade reads the
+    /// sheet list.
+    pub(super) fn refresh_link_stylesheet(&mut self) {
+        let key = self.js.link_sheet_key();
+        if self.link_sheet_key.as_ref() == Some(&key) {
+            return;
+        }
+        let linked = self.js.compose_link_sheets(&key);
+        self.stylesheet = js::links::with_base(&self.base_stylesheet, &linked);
+        self.link_sheet_key = Some(key);
+    }
+
+    /// Rewrite every active `<link>` sheet's text (the compat probe's
+    /// `:defined` what-if; round 5 3c2 — the external CSS is no longer one
+    /// sheet to replace). The next frame restyles.
+    pub fn rewrite_link_sheets(&mut self, f: impl FnMut(&str) -> String) {
+        self.js.rewrite_link_sheets(f);
+    }
+
+    /// Reports whether the browser has *time-driven* visual changes
+    /// that need a follow-up frame even with no input: the caret blink
+    /// (the address bar owns focus and isn't in select-all mode) or any
+    /// live JS-side timer or `requestAnimationFrame` callback
+    /// (`js.has_pending_work()`). Hover, click, scroll and keyboard
+    /// changes are event-driven — the shell redraws on those anyway.
+    /// In-flight navigations ride the `navigation_wake` hook instead.
+    ///
+    /// A window should pace itself with `next_frame_delay`, which says
+    /// *when*: spinning on this re-renders the page every frame while
+    /// the caret blinks (idle CPU at 100%).
+    pub fn wants_continuous_redraw(&self) -> bool {
+        let caret_blinking = self.address_bar_focused && !self.address_bar_selected;
+        caret_blinking || self.js.has_pending_work()
+    }
+
+    /// The caret blink clock for the next frame, in ms on any steady clock
+    /// (a window's time since it opened). Without it frames blink by frame
+    /// count — fine at 60 fps, wrong for a window that sleeps between
+    /// frames. Applies to the next `display_list` only: an agent frame in
+    /// between never sees it (its pixels stay independent of the wall
+    /// clock).
+    pub fn set_caret_clock(&mut self, now_ms: u64) {
+        self.caret_clock = Some(now_ms);
+    }
+
+    /// How long a window may sleep before the next frame with no input,
+    /// `None` = until input (or a navigation wake): the next caret toggle
+    /// (at `now_ms` on the `set_caret_clock` clock), the next JS timer
+    /// deadline (engine clock), or now for a `requestAnimationFrame`
+    /// callback (the window paces those to its frame rate). Read after a
+    /// frame.
+    pub fn next_frame_delay(&self, now_ms: u64) -> Option<std::time::Duration> {
+        use std::time::Duration;
+        let mut next: Option<Duration> = None;
+        let mut sooner = |delay: Duration| next = Some(next.map_or(delay, |n| n.min(delay)));
+        // +1 ms: a wake-up a hair early (ms rounding) would find the
+        // toggle or timer not yet due and need a second frame.
+        if self.caret_blinking() {
+            sooner(Duration::from_millis(
+                CARET_BLINK_MS - now_ms % CARET_BLINK_MS + 1,
+            ));
+        }
+        if self.js.has_animation_frame_callbacks() {
+            sooner(Duration::ZERO);
+        }
+        if let Some(deadline) = self.js.next_timer_deadline() {
+            let now = self.js.clock_now_ms();
+            sooner(if deadline <= now {
+                Duration::ZERO
+            } else {
+                Duration::from_millis(deadline - now + 1)
+            });
+        }
+        next
+    }
+
+    /// A caret is on screen and blinking: the address bar's, or a focused
+    /// page text field's (the caret `assemble_display_commands` paints).
+    fn caret_blinking(&self) -> bool {
+        if self.address_bar_focused {
+            return !self.address_bar_selected;
+        }
+        let Some(id) = self.focused_node_id() else {
+            return false;
+        };
+        self.cached_view
+            .as_ref()
+            .is_some_and(|cached| view::field_caret_rect(&cached.view.layout_root, id).is_some())
+    }
+
+    /// The blink phase this frame paints: by the window's caret clock when
+    /// it set one, else 30 frames on / 30 off.
+    pub(super) fn caret_on(&self) -> bool {
+        match self.frame_caret_clock {
+            Some(ms) => (ms / CARET_BLINK_MS).is_multiple_of(2),
+            None => (self.frame_index / 30).is_multiple_of(2),
+        }
+    }
+
+    /// Install the cross-thread wake hook that the navigation worker
+    /// invokes after `load_remote_document` completes. The shell binds
+    /// this to its winit `EventLoopProxy` on the first frame; tests
+    /// (and any embedder that drives `display_list` synchronously)
+    /// leave it `None` and the change is invisible — the `try_recv`
+    /// inside `poll_pending_navigation` still drains a finished load
+    /// whenever the next frame happens to run.
+    pub fn set_navigation_wake(&mut self, hook: Arc<dyn Fn() + Send + Sync>) {
+        self.navigation_wake = Some(NavigationWake::from_arc(hook));
+    }
+}
+
+/// The document's `@media` block results, packed (the view cache key).
+fn media_bitset(sheets: &[css::Stylesheet], media: &css::media::MediaContext) -> Vec<u64> {
+    css::media::media_bitset(sheets.iter().map(|sheet| sheet.media.as_slice()), media)
+}
+
+// Walk the laid-out box tree and record each element's geometry into a
+// `NodeId -> ElementRect` map for the JS bridge (getBoundingClientRect &
+// co.). Anonymous boxes carry no NodeId and are skipped (their children are
+// still visited). `scroll` is the current page scroll, subtracted from `y`
+// so the rects are content-viewport relative rather than document absolute.
+// Rects are border-box for x/y/width/height and padding-box for client_*.
+fn collect_layout_rects(
+    layout_box: &layout::LayoutBox,
+    scrolls: &layout::ScrollTable,
+    out: &mut HashMap<NodeId, js::ElementRect>,
+) {
+    let node = match &layout_box.box_type {
+        layout::BoxType::BlockNode(n)
+        | layout::BoxType::FlexNode(n)
+        | layout::BoxType::GridNode(n)
+        | layout::BoxType::TableNode(n) => Some(n),
+        layout::BoxType::AnonymousBlock => None,
+    };
+    // A `::before`/`::after` box (compat round 5 4a) carries its host's
+    // id but isn't the host's box — `getBoundingClientRect` leaves it out.
+    if node.is_some_and(|n| n.is_generated()) {
+        return;
+    }
+    if let Some(node_id) = node.map(|n| n.node_id) {
+        let d = &layout_box.dimensions;
+        out.insert(
+            node_id,
+            js::ElementRect {
+                x: d.content.x - d.padding.left - d.border.left,
+                y: d.content.y - d.padding.top - d.border.top,
+                width: d.border.left
+                    + d.padding.left
+                    + d.content.width
+                    + d.padding.right
+                    + d.border.right,
+                height: d.border.top
+                    + d.padding.top
+                    + d.content.height
+                    + d.padding.bottom
+                    + d.border.bottom,
+                client_width: d.padding.left + d.content.width + d.padding.right,
+                client_height: d.padding.top + d.content.height + d.padding.bottom,
+                container: scroll::container_of(scrolls, node_id),
+                pin_link: scrolls.frame(node_id).map(|frame| frame.link),
+            },
+        );
+    }
+    for child in &layout_box.children {
+        collect_layout_rects(child, scrolls, out);
+    }
+}

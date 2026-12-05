@@ -1,0 +1,337 @@
+use super::*;
+
+impl JsRuntime {
+    pub fn execute(&mut self, source: &str) -> Result<String, String> {
+        let result: Result<String, String> = self
+            .eval_and_display(source, classic_script_options())
+            .map_err(|caught| caught.with_stack_if_asked());
+        // Promise/microtask drain mirrors boa's behaviour: the top-level
+        // script completing should not leave a pending `Promise.resolve()
+        // .then(...)` undelivered. Timers (4.8c) hook into the same drain.
+        self.drain_pending_jobs();
+        result
+    }
+
+    pub fn execute_with_url(
+        &mut self,
+        source: &str,
+        url: &str,
+    ) -> Result<String, Box<ScriptError>> {
+        self.execute_script(source, url, None)
+    }
+
+    /// [`Self::execute_with_url`] for a document `<script>` element:
+    /// `document.currentScript` is `script` while the script and the
+    /// microtasks it queued run (HTML "clean up after running script"), and
+    /// `null` again before any timer fires.
+    pub fn execute_script(
+        &mut self,
+        source: &str,
+        url: &str,
+        script: Option<NodeId>,
+    ) -> Result<String, Box<ScriptError>> {
+        // When the caller knows the script's origin URL, hand it to rquickjs
+        // as `EvalOptions::filename`. QuickJS uses this string both as the
+        // source label on the compiled function and as the `Error.stack`
+        // frame name, which is how errors get located (`error_location`).
+        // The source is kept under the same label so a listener defined
+        // here can still be pointed at after the top-level run.
+        if url.is_empty() {
+            return self.execute(source).map_err(|message| {
+                Box::new(ScriptError {
+                    message,
+                    location: None,
+                    near: None,
+                    stack: None,
+                })
+            });
+        }
+        self.sources
+            .borrow_mut()
+            .insert(url.to_string(), Rc::from(source));
+        let mut options = classic_script_options();
+        options.filename = Some(url.to_string());
+        self.current_script.set(script.map(NodeId::raw));
+        let result = self.eval_and_display(source, options);
+        if script.is_some() {
+            self.drain_microtasks();
+            self.current_script.set(None);
+        }
+        self.drain_pending_jobs();
+        result.map_err(|caught| self.script_error(caught))
+    }
+
+    /// A caught top-level exception, located against `sources`.
+    fn script_error(&self, caught: CaughtMessage) -> Box<ScriptError> {
+        let location = caught.stack.as_deref().and_then(error_location::locate);
+        let sources = self.sources.borrow();
+        let near = location
+            .as_ref()
+            .and_then(|l| error_location::near_for(&caught.message, sources.get(&l.url)?, l));
+        Box::new(ScriptError {
+            message: caught.message,
+            location,
+            near,
+            stack: caught.stack,
+        })
+    }
+
+    /// Run one module script (compat round 5 3d) and the microtasks it
+    /// queued (timers and tasks are the caller's to drain — this runs from
+    /// the task loop too). `document.currentScript` is `null` while it
+    /// runs (HTML).
+    /// External: `import` of its URL with the host's body (`load` /
+    /// `error` are the caller's — [`Self::settle_script`]). Inline:
+    /// compiled under its label with `import.meta.url` = the document URL.
+    pub(crate) fn run_module(&mut self, script: ModuleScript) -> ModuleOutcome {
+        let previous = self.current_script.replace(None);
+        let document_url = self.location_url.borrow().clone();
+        let outcome = self.context.with(|ctx| {
+            let promise = match script {
+                ModuleScript::External { body: None, .. } => return Err(None),
+                ModuleScript::External {
+                    url,
+                    body: Some(body),
+                } => {
+                    self.modules.borrow_mut().prefetch(&url, body);
+                    Module::import(&ctx, url)
+                }
+                ModuleScript::Inline { label, source } => {
+                    self.sources
+                        .borrow_mut()
+                        .insert(label.clone(), Rc::from(source.as_str()));
+                    let meta_url = if document_url.is_empty() {
+                        "about:blank".to_string()
+                    } else {
+                        document_url.clone()
+                    };
+                    modules::compile(&ctx, &label, &meta_url, &source)
+                        .and_then(|module| module.eval().map(|(_, promise)| promise))
+                }
+            };
+            let promise = promise
+                .catch(&ctx)
+                .map_err(|caught| Some(format_caught_error(caught)))?;
+            while ctx.execute_pending_job() {}
+            match promise.state() {
+                PromiseState::Pending => Ok(false),
+                PromiseState::Resolved => Ok(true),
+                PromiseState::Rejected => match promise.result::<Value>() {
+                    Some(result) => match result.catch(&ctx) {
+                        Ok(_) => Ok(true),
+                        Err(caught) => Err(Some(format_caught_error(caught))),
+                    },
+                    None => Ok(false),
+                },
+            }
+        });
+        self.current_script.set(previous);
+        match outcome {
+            Ok(true) => ModuleOutcome::Completed,
+            Ok(false) => ModuleOutcome::Pending,
+            Err(None) => ModuleOutcome::FetchFailed,
+            Err(Some(caught)) if caught.message.starts_with(modules::FETCH_FAILED) => {
+                eprintln!("[module] {}", caught.message);
+                ModuleOutcome::FetchFailed
+            }
+            Err(Some(caught)) => ModuleOutcome::Threw(self.script_error(caught)),
+        }
+    }
+
+    /// Merge a `<script type=importmap>`'s text into the document's import
+    /// map (compat round 5 3d).
+    pub(crate) fn register_import_map(&self, text: &str) {
+        let document_url = self.location_url.borrow().clone();
+        self.context.with(|ctx| {
+            modules::register_import_map(&ctx, &self.modules, text, &document_url);
+        });
+    }
+
+    /// Fire `load` (`ok`) or `error` at a script element, then drain.
+    pub(crate) fn settle_script(&mut self, node: NodeId, ok: bool) {
+        self.context.with(|ctx| {
+            if let Ok(settled) = ctx.globals().get::<_, Function<'_>>("__mb_script_settled") {
+                let _ = settled.call::<_, ()>((node.raw(), ok));
+            }
+        });
+        self.drain_pending_jobs();
+    }
+
+    /// Run the external dynamic scripts fetched since the last call, as
+    /// tasks (compat round 5 3b): each runs at top level with
+    /// `document.currentScript` = its element, its microtasks drain, then
+    /// `load` (fetched — even if it threw) or `error` (the fetch failed)
+    /// fires at it. Returns whether there were any. Called from the
+    /// [`Self::drain_pending_jobs`] loop, never from inside a JS call.
+    fn run_script_tasks(&mut self) -> bool {
+        let tasks = self.dynamic_scripts.borrow_mut().take_tasks();
+        if tasks.is_empty() {
+            return false;
+        }
+        for task in tasks {
+            if task.module {
+                // Module scripts (3d): `error` when the graph didn't load
+                // (inline or external), else `load` for an external one.
+                let script = if task.external {
+                    ModuleScript::External {
+                        url: task.label,
+                        body: task.body,
+                    }
+                } else {
+                    ModuleScript::Inline {
+                        label: task.label,
+                        source: task.body.unwrap_or_default(),
+                    }
+                };
+                let ok = match self.run_module(script) {
+                    ModuleOutcome::FetchFailed => false,
+                    ModuleOutcome::Completed => {
+                        survey::note_dynamic_completed();
+                        true
+                    }
+                    ModuleOutcome::Pending => true,
+                    ModuleOutcome::Threw(err) => {
+                        eprintln!("script error: {err}");
+                        self.report_console_error(format!("Uncaught in script: {}", err.summary()));
+                        true
+                    }
+                };
+                if !ok || task.external {
+                    self.context.with(|ctx| {
+                        if let Ok(settled) =
+                            ctx.globals().get::<_, Function<'_>>("__mb_script_settled")
+                        {
+                            let _ = settled.call::<_, ()>((task.node.raw(), ok));
+                        }
+                    });
+                }
+                continue;
+            }
+            let fetched = task.body.is_some();
+            if let Some(body) = task.body {
+                self.sources
+                    .borrow_mut()
+                    .insert(task.label.clone(), Rc::from(body.as_str()));
+                let mut options = classic_script_options();
+                options.filename = Some(task.label);
+                let previous = self.current_script.get();
+                self.current_script.set(Some(task.node.raw()));
+                let result = self.eval_and_display(&body, options);
+                self.drain_microtasks();
+                self.current_script.set(previous);
+                match result {
+                    Ok(_) => survey::note_dynamic_completed(),
+                    Err(caught) => {
+                        let err = self.script_error(caught);
+                        eprintln!("script error: {err}");
+                        self.report_console_error(format!("Uncaught in script: {}", err.summary()));
+                    }
+                }
+            }
+            self.context.with(|ctx| {
+                if let Ok(settled) = ctx.globals().get::<_, Function<'_>>("__mb_script_settled") {
+                    let _ = settled.call::<_, ()>((task.node.raw(), fetched));
+                }
+            });
+        }
+        true
+    }
+
+    // Evaluate `source` and render the completion value through
+    // `__mb_display`, catching a JS exception as message + stack.
+    fn eval_and_display(
+        &self,
+        source: &str,
+        options: EvalOptions,
+    ) -> Result<String, CaughtMessage> {
+        self.context.with(|ctx| {
+            let value: Value = ctx
+                .eval_with_options::<Value, _>(source.as_bytes().to_vec(), options)
+                .catch(&ctx)
+                .map_err(format_caught_error)?;
+            let formatter: Function = ctx
+                .globals()
+                .get("__mb_display")
+                .map_err(|err| CaughtMessage::plain(err.to_string()))?;
+            formatter
+                .call::<_, String>((value,))
+                .catch(&ctx)
+                .map_err(format_caught_error)
+        })
+    }
+
+    /// Drain microtasks (Promise jobs) and any due timers, alternating
+    /// until both queues are quiet. A timer handler that resolves a
+    /// promise must let the microtask drain before the next iteration's
+    /// timer pass observes its side effects, and vice versa.
+    // Promise jobs only (no timers) until the queue is empty.
+    fn drain_microtasks(&mut self) -> bool {
+        let mut progress = false;
+        loop {
+            match self.runtime.execute_pending_job() {
+                Ok(true) => progress = true,
+                Ok(false) => break,
+                Err(err) => {
+                    eprintln!("[jobs] error draining job queue: {err:?}");
+                    break;
+                }
+            }
+        }
+        progress
+    }
+
+    pub fn drain_pending_jobs(&mut self) {
+        let mut iterations = 0;
+        loop {
+            iterations += 1;
+            // Microtasks first.
+            let microtask_progress = self.drain_microtasks();
+            // Then any due timers.
+            let timers_fired: u32 = self.context.with(|ctx| {
+                let runner: Function<'_> = match ctx.globals().get("__mb_run_timers") {
+                    Ok(f) => f,
+                    Err(_) => return 0,
+                };
+                runner.call::<_, u32>(()).unwrap_or(0)
+            });
+            // `<details>` toggles are tasks too (round 5 1a), and so are
+            // dynamic link sheets (3c) and external dynamic scripts (3b).
+            let toggled = self.fire_details_toggles();
+            let links_settled = self.run_link_tasks();
+            let scripts_ran = self.run_script_tasks();
+            if !microtask_progress
+                && timers_fired == 0
+                && !toggled
+                && !links_settled
+                && !scripts_ran
+            {
+                break;
+            }
+            // 1024 alternations is generous — nested 0-delay setTimeouts
+            // resolve quickly in real workloads, and a runaway loop is a
+            // script bug worth surfacing rather than hanging on.
+            if iterations > 1024 {
+                eprintln!("[jobs] gave up draining after {iterations} iterations");
+                break;
+            }
+        }
+    }
+
+    /// Fire every requestAnimationFrame callback that was registered up
+    /// to now, snapshotting the queue first so a handler that
+    /// re-schedules itself queues for the *next* frame (browser-spec
+    /// behaviour). Each callback receives the current engine clock as a
+    /// `DOMHighResTimeStamp` (millis). Microtasks queued by handlers
+    /// drain after the snapshot completes.
+    pub fn run_animation_frame_callbacks(&mut self) {
+        let timestamp = self.clock.now_ms() as f64;
+        self.context.with(|ctx| {
+            let runner: Function<'_> = match ctx.globals().get("__mb_run_raf") {
+                Ok(f) => f,
+                Err(_) => return,
+            };
+            let _ = runner.call::<_, ()>((timestamp,));
+        });
+        self.drain_pending_jobs();
+    }
+}
