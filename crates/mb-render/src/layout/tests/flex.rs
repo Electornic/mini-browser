@@ -1,0 +1,557 @@
+use super::*;
+
+#[test]
+fn flex_container_box_type_is_flex_node() {
+    // The container itself becomes a FlexNode so render/hit-test code can
+    // tell it apart from a plain block. Children stay as BlockNodes — only
+    // the container changes box_type.
+    let styled = styled_root(
+        r#"<div id="row"><div class="item"></div></div>"#,
+        r#"
+                #row { display: flex; width: 400px; }
+                .item { width: 100px; height: 50px; }
+            "#,
+    );
+    let layout = layout_tree(&styled, 800.0);
+    assert!(matches!(
+        layout.box_type,
+        super::super::BoxType::FlexNode(_)
+    ));
+    assert!(matches!(
+        layout.children[0].box_type,
+        super::super::BoxType::BlockNode(_)
+    ));
+}
+
+#[test]
+fn native_flex_row_with_inline_content_block_children_does_not_squash_to_zero() {
+    // HN/Haskell-blog-style nav: a flex row containing children that
+    // each hold inline text. Forcing `display: block` on the children
+    // pushes the parent through the *native* taffy flex path (it would
+    // otherwise route through the boundary path because all children
+    // are inline-displayed by default). The block children themselves
+    // become boundary leaves because their content is inline.
+    //
+    // Before 5.4 the MinContent probe in `measure_boundary` ran the
+    // legacy block algorithm at `parent_width = 0`, which collapsed
+    // the inline shrink-to-fit width to 0. taffy then saw items with
+    // zero min-content size and could legally shrink them all the way
+    // down — the whole nav collapsed.
+    //
+    // After 5.4 the measure callback returns the legacy box width even
+    // for the MinContent probe (using a finite non-zero width that
+    // mirrors the unconstrained natural-text size), so taffy refuses
+    // to shrink each item below its content and the row stays visible.
+    let styled = styled_root(
+        r#"<header id="nav"><a class="link">Posts</a><a class="link">Categories</a><a class="link">About</a><a class="link">Search</a></header>"#,
+        r#"
+                #nav { display: flex; }
+                .link { display: block; font-size: 16px; }
+            "#,
+    );
+    let layout = layout_tree(&styled, 800.0);
+    assert_eq!(
+        layout.children.len(),
+        4,
+        "all four nav items should survive flex sizing"
+    );
+    for (i, child) in layout.children.iter().enumerate() {
+        assert!(
+            child.dimensions.content.width > 0.0,
+            "child {i} squashed to zero width — got {}",
+            child.dimensions.content.width
+        );
+        assert!(
+            child.dimensions.content.height > 0.0,
+            "child {i} squashed to zero height — got {}",
+            child.dimensions.content.height
+        );
+    }
+    let first = &layout.children[0];
+    let second = &layout.children[1];
+    let first_right = first.dimensions.content.x + first.dimensions.content.width;
+    assert!(
+        second.dimensions.content.x >= first_right,
+        "second item should sit to the right of the first, got x={} after right={}",
+        second.dimensions.content.x,
+        first_right
+    );
+}
+
+#[test]
+fn native_flex_row_with_nested_inline_children_keeps_natural_widths() {
+    // Closer to real-world nav: each flex item is itself an `<a>`
+    // wrapping nested inline spans, and the link is forced to
+    // `display: block` so the container goes through the native taffy
+    // flex path. The nested structure exercises the inline-flow branch
+    // of `measure_boundary` more thoroughly than a single text child.
+    let styled = styled_root(
+        r#"<header id="nav"><a class="link"><span>Posts</span></a><a class="link"><span>Categories</span></a></header>"#,
+        r#"
+                #nav { display: flex; }
+                .link { display: block; font-size: 16px; padding: 4px 8px; }
+            "#,
+    );
+    let layout = layout_tree(&styled, 800.0);
+    for child in layout.children.iter() {
+        assert!(
+            child.dimensions.content.width > 0.0,
+            "nested-inline link child squashed: got width {}",
+            child.dimensions.content.width
+        );
+    }
+}
+
+#[test]
+fn native_flex_row_with_padded_inline_block_children_preserves_widths() {
+    // Some pages render nav links as inline-block with padding. Forcing
+    // a native flex row over inline-block children stresses the
+    // boundary measure path because inline-block items also flow
+    // through `layout_inline_block_node` shrink-to-fit, where a
+    // parent_width of 0 used to collapse the natural text size.
+    let styled = styled_root(
+        r#"<header id="nav"><a class="link">Posts</a><a class="link">Categories</a><div></div></header>"#,
+        r#"
+                #nav { display: flex; }
+                .link { display: inline-block; padding: 6px 12px; font-size: 16px; }
+                div { width: 1px; height: 1px; }
+            "#,
+    );
+    let layout = layout_tree(&styled, 800.0);
+    // Two link items + the spacer div.
+    assert_eq!(layout.children.len(), 3);
+    for (i, child) in layout.children.iter().take(2).enumerate() {
+        assert!(
+            child.dimensions.content.width > 0.0,
+            "inline-block link {i} squashed: got width {}",
+            child.dimensions.content.width
+        );
+    }
+}
+
+#[test]
+fn flex_row_lays_children_horizontally_at_flex_start() {
+    // Three explicit-width items in a flex row should sit shoulder-to-shoulder
+    // starting at the container's content_x, not stacked vertically.
+    let styled = styled_root(
+        r#"<div id="row"><div class="a"></div><div class="b"></div><div class="c"></div></div>"#,
+        r#"
+                #row { display: flex; width: 400px; }
+                .a { width: 60px; height: 40px; }
+                .b { width: 80px; height: 30px; }
+                .c { width: 100px; height: 50px; }
+            "#,
+    );
+    let layout = layout_tree(&styled, 800.0);
+    let a = &layout.children[0];
+    let b = &layout.children[1];
+    let c = &layout.children[2];
+
+    assert_eq!(a.dimensions.content.x, 0.0);
+    assert_eq!(b.dimensions.content.x, 60.0);
+    assert_eq!(c.dimensions.content.x, 140.0);
+    // All sit on the same baseline (commit 1 has no align-items, so they
+    // all start at content_y = 0).
+    assert_eq!(a.dimensions.content.y, 0.0);
+    assert_eq!(b.dimensions.content.y, 0.0);
+    assert_eq!(c.dimensions.content.y, 0.0);
+    // Container's auto height = tallest child outer height = 50.
+    assert_eq!(layout.dimensions.content.height, 50.0);
+}
+
+#[test]
+fn flex_direction_column_stacks_children_vertically() {
+    // With flex-direction: column the main axis flips to y. Items still
+    // pack at flex-start by default, so they stack at increasing content_y
+    // and share content_x. Container's auto height becomes the cumulative
+    // main-axis size (sum of children), not the max.
+    let styled = styled_root(
+        r#"<div id="col"><div class="a"></div><div class="b"></div></div>"#,
+        r#"
+                #col { display: flex; flex-direction: column; width: 200px; }
+                .a { width: 80px; height: 30px; }
+                .b { width: 60px; height: 40px; }
+            "#,
+    );
+    let layout = layout_tree(&styled, 800.0);
+    let a = &layout.children[0];
+    let b = &layout.children[1];
+
+    assert_eq!(a.dimensions.content.x, 0.0);
+    assert_eq!(b.dimensions.content.x, 0.0);
+    assert_eq!(a.dimensions.content.y, 0.0);
+    assert_eq!(b.dimensions.content.y, 30.0);
+    // Auto height in column flow = sum of children outer heights = 70.
+    assert_eq!(layout.dimensions.content.height, 70.0);
+}
+
+#[test]
+fn justify_content_center_offsets_items_by_half_leftover() {
+    // 3 items totaling 180px in a 400px row → 220px leftover. center
+    // pushes the start of the run by half (110px) so the cluster sits
+    // centered; items remain shoulder-to-shoulder within the cluster.
+    let styled = styled_root(
+        r#"<div id="row"><div class="a"></div><div class="b"></div><div class="c"></div></div>"#,
+        r#"
+                #row { display: flex; justify-content: center; width: 400px; }
+                .a { width: 60px; height: 20px; }
+                .b { width: 60px; height: 20px; }
+                .c { width: 60px; height: 20px; }
+            "#,
+    );
+    let layout = layout_tree(&styled, 800.0);
+    assert_eq!(layout.children[0].dimensions.content.x, 110.0);
+    assert_eq!(layout.children[1].dimensions.content.x, 170.0);
+    assert_eq!(layout.children[2].dimensions.content.x, 230.0);
+}
+
+#[test]
+fn justify_content_flex_end_pins_run_to_main_axis_end() {
+    // 100 + 80 + 60 = 240 used; 400 - 240 = 160 leftover all up front so
+    // the run ends at the container's right edge.
+    let styled = styled_root(
+        r#"<div id="row"><div class="a"></div><div class="b"></div><div class="c"></div></div>"#,
+        r#"
+                #row { display: flex; justify-content: flex-end; width: 400px; }
+                .a { width: 100px; height: 20px; }
+                .b { width: 80px; height: 20px; }
+                .c { width: 60px; height: 20px; }
+            "#,
+    );
+    let layout = layout_tree(&styled, 800.0);
+    assert_eq!(layout.children[0].dimensions.content.x, 160.0);
+    assert_eq!(layout.children[1].dimensions.content.x, 260.0);
+    assert_eq!(layout.children[2].dimensions.content.x, 340.0);
+}
+
+#[test]
+fn justify_content_space_between_distributes_leftover_into_n_minus_1_gaps() {
+    // 3 items × 60px = 180 used; 400 - 180 = 220 leftover; n-1 = 2 gaps;
+    // each gap = 110. First item pinned to start, last to end.
+    let styled = styled_root(
+        r#"<div id="row"><div class="a"></div><div class="b"></div><div class="c"></div></div>"#,
+        r#"
+                #row { display: flex; justify-content: space-between; width: 400px; }
+                .a { width: 60px; height: 20px; }
+                .b { width: 60px; height: 20px; }
+                .c { width: 60px; height: 20px; }
+            "#,
+    );
+    let layout = layout_tree(&styled, 800.0);
+    assert_eq!(layout.children[0].dimensions.content.x, 0.0);
+    assert_eq!(layout.children[1].dimensions.content.x, 170.0);
+    assert_eq!(layout.children[2].dimensions.content.x, 340.0);
+}
+
+#[test]
+fn justify_content_center_works_in_column_direction_with_explicit_height() {
+    // Column flex needs an explicit container height for justify-content
+    // to mean anything — without it, container height = total used and
+    // there is no leftover to distribute. With height: 200 and total = 100,
+    // leftover = 100, center offsets the run by 50.
+    let styled = styled_root(
+        r#"<div id="col"><div class="a"></div><div class="b"></div></div>"#,
+        r#"
+                #col {
+                    display: flex;
+                    flex-direction: column;
+                    justify-content: center;
+                    width: 200px;
+                    height: 200px;
+                }
+                .a { width: 50px; height: 40px; }
+                .b { width: 50px; height: 60px; }
+            "#,
+    );
+    let layout = layout_tree(&styled, 800.0);
+    assert_eq!(layout.children[0].dimensions.content.y, 50.0);
+    assert_eq!(layout.children[1].dimensions.content.y, 90.0);
+}
+
+#[test]
+fn align_items_default_stretches_items_to_container_cross_size() {
+    // align-items defaults to stretch. The shorter item (height: 20) grows
+    // to match the container's cross size. Container has explicit height
+    // 100, so both items end up at outer_height = 100.
+    let styled = styled_root(
+        r#"<div id="row"><div class="a"></div><div class="b"></div></div>"#,
+        r#"
+                #row { display: flex; width: 400px; height: 100px; }
+                .a { width: 60px; }
+                .b { width: 60px; height: 40px; }
+            "#,
+    );
+    let layout = layout_tree(&styled, 800.0);
+    let a = &layout.children[0];
+    let b = &layout.children[1];
+
+    // Item .a has no explicit height → stretched to fill 100.
+    assert_eq!(a.dimensions.content.height, 100.0);
+    // Item .b had explicit height 40 → stretch leaves it alone.
+    assert_eq!(b.dimensions.content.height, 40.0);
+    // Both items align at content_y = 0 (stretch and flex-start both pin
+    // the cross-start to the container start).
+    assert_eq!(a.dimensions.content.y, 0.0);
+    assert_eq!(b.dimensions.content.y, 0.0);
+}
+
+#[test]
+fn align_items_center_offsets_each_item_by_half_cross_leftover() {
+    // Items have different heights (40, 60). Container height = 100.
+    // center: each item shifts down by (100 - item_height) / 2.
+    let styled = styled_root(
+        r#"<div id="row"><div class="a"></div><div class="b"></div></div>"#,
+        r#"
+                #row {
+                    display: flex;
+                    align-items: center;
+                    width: 400px;
+                    height: 100px;
+                }
+                .a { width: 60px; height: 40px; }
+                .b { width: 60px; height: 60px; }
+            "#,
+    );
+    let layout = layout_tree(&styled, 800.0);
+    let a = &layout.children[0];
+    let b = &layout.children[1];
+
+    assert_eq!(a.dimensions.content.y, 30.0);
+    assert_eq!(b.dimensions.content.y, 20.0);
+    // Heights stay as declared (no stretch when align is not stretch).
+    assert_eq!(a.dimensions.content.height, 40.0);
+    assert_eq!(b.dimensions.content.height, 60.0);
+}
+
+#[test]
+fn align_items_flex_end_pins_each_item_to_cross_end() {
+    // Each item shifts down by (container_cross - item_cross), so both
+    // bottoms land at the container's content-bottom (y = 100).
+    let styled = styled_root(
+        r#"<div id="row"><div class="a"></div><div class="b"></div></div>"#,
+        r#"
+                #row {
+                    display: flex;
+                    align-items: flex-end;
+                    width: 400px;
+                    height: 100px;
+                }
+                .a { width: 60px; height: 40px; }
+                .b { width: 60px; height: 60px; }
+            "#,
+    );
+    let layout = layout_tree(&styled, 800.0);
+    let a = &layout.children[0];
+    let b = &layout.children[1];
+
+    assert_eq!(a.dimensions.content.y, 60.0);
+    assert_eq!(b.dimensions.content.y, 40.0);
+}
+
+#[test]
+fn align_items_flex_start_keeps_items_at_cross_origin() {
+    // flex-start matches the original commit-1 behavior: items pinned to
+    // the cross-start regardless of size differences. Crucially this
+    // disables the default stretch, so the shorter item keeps its natural
+    // (zero) height.
+    let styled = styled_root(
+        r#"<div id="row"><div class="a"></div><div class="b"></div></div>"#,
+        r#"
+                #row {
+                    display: flex;
+                    align-items: flex-start;
+                    width: 400px;
+                    height: 100px;
+                }
+                .a { width: 60px; }
+                .b { width: 60px; height: 60px; }
+            "#,
+    );
+    let layout = layout_tree(&styled, 800.0);
+    let a = &layout.children[0];
+    let b = &layout.children[1];
+
+    assert_eq!(a.dimensions.content.y, 0.0);
+    assert_eq!(b.dimensions.content.y, 0.0);
+    // No stretch — .a's auto height stays 0 (no children, no font-size
+    // intrinsic on a div).
+    assert_eq!(a.dimensions.content.height, 0.0);
+}
+
+#[test]
+fn align_items_stretch_grows_cross_axis_in_column_direction() {
+    // In column flow, cross axis = width. Stretch grows items without an
+    // explicit width to fill the container's content width (200).
+    let styled = styled_root(
+        r#"<div id="col"><div class="a"></div><div class="b"></div></div>"#,
+        r#"
+                #col { display: flex; flex-direction: column; width: 200px; }
+                .a { height: 30px; }
+                .b { width: 80px; height: 30px; }
+            "#,
+    );
+    let layout = layout_tree(&styled, 800.0);
+    let a = &layout.children[0];
+    let b = &layout.children[1];
+
+    // Item .a stretches across the cross axis to 200; .b's explicit width
+    // wins.
+    assert_eq!(a.dimensions.content.width, 200.0);
+    assert_eq!(b.dimensions.content.width, 80.0);
+}
+
+#[test]
+fn flex_grow_distributes_positive_free_space_proportionally() {
+    // Container = 400px. Two items at 50px each → 100px used, 300px free.
+    // .a has flex-grow: 1, .b has flex-grow: 2 → split 100 : 200, so
+    // .a outer becomes 50+100 = 150, .b outer becomes 50+200 = 250.
+    let styled = styled_root(
+        r#"<div id="row"><div class="a"></div><div class="b"></div></div>"#,
+        r#"
+                #row { display: flex; width: 400px; }
+                .a { width: 50px; height: 30px; flex-grow: 1; }
+                .b { width: 50px; height: 30px; flex-grow: 2; }
+            "#,
+    );
+    let layout = layout_tree(&styled, 800.0);
+    let a = &layout.children[0];
+    let b = &layout.children[1];
+
+    assert_eq!(a.dimensions.content.width, 150.0);
+    assert_eq!(b.dimensions.content.width, 250.0);
+    // After grow, items pack shoulder-to-shoulder again from the start.
+    assert_eq!(a.dimensions.content.x, 0.0);
+    assert_eq!(b.dimensions.content.x, 150.0);
+}
+
+#[test]
+fn flex_grow_zero_keeps_item_at_basis() {
+    // Default flex-grow is 0, so an item without an explicit flex-grow
+    // should not absorb any of the 300px free space — only .b grows.
+    let styled = styled_root(
+        r#"<div id="row"><div class="a"></div><div class="b"></div></div>"#,
+        r#"
+                #row { display: flex; width: 400px; }
+                .a { width: 50px; height: 30px; }
+                .b { width: 50px; height: 30px; flex-grow: 1; }
+            "#,
+    );
+    let layout = layout_tree(&styled, 800.0);
+    let a = &layout.children[0];
+    let b = &layout.children[1];
+
+    assert_eq!(a.dimensions.content.width, 50.0);
+    assert_eq!(b.dimensions.content.width, 350.0);
+}
+
+#[test]
+fn flex_shrink_distributes_overflow_weighted_by_basis() {
+    // Container = 200px but items demand 300px (3 × 100). Default shrink
+    // is 1 for each, total weight = sum(1 × 100) = 300. Each item shrinks
+    // by 100 × (100/300) ≈ 33.33 → final width ≈ 66.67.
+    let styled = styled_root(
+        r#"<div id="row"><div class="a"></div><div class="b"></div><div class="c"></div></div>"#,
+        r#"
+                #row { display: flex; width: 200px; }
+                .a { width: 100px; height: 20px; }
+                .b { width: 100px; height: 20px; }
+                .c { width: 100px; height: 20px; }
+            "#,
+    );
+    let layout = layout_tree(&styled, 800.0);
+    let a = &layout.children[0];
+
+    // 100 - (100 * (1*100) / (3*100)) = 100 - 33.333 ≈ 66.67
+    let expected = 100.0 - 100.0 / 3.0;
+    assert!((a.dimensions.content.width - expected).abs() < 0.01);
+}
+
+#[test]
+fn flex_shrink_zero_pins_item_to_basis_during_shrink() {
+    // flex-shrink: 0 opts out of shrinking. .a stays at 200px and .b
+    // absorbs the entire overflow. With container = 250px, .b has
+    // basis = 100px and overflow = -50px; .b ends up at 100 - 50 = 50.
+    let styled = styled_root(
+        r#"<div id="row"><div class="a"></div><div class="b"></div></div>"#,
+        r#"
+                #row { display: flex; width: 250px; }
+                .a { width: 200px; height: 20px; flex-shrink: 0; }
+                .b { width: 100px; height: 20px; }
+            "#,
+    );
+    let layout = layout_tree(&styled, 800.0);
+    let a = &layout.children[0];
+    let b = &layout.children[1];
+
+    assert_eq!(a.dimensions.content.width, 200.0);
+    assert_eq!(b.dimensions.content.width, 50.0);
+}
+
+#[test]
+fn flex_basis_overrides_explicit_width() {
+    // CSS spec: flex-basis takes precedence over width on flex items. With
+    // basis = 80, the item starts at 80 regardless of width = 200, so
+    // free space = 400 - (80 + 50) = 270 and grow:1 makes .a = 80+270=350.
+    let styled = styled_root(
+        r#"<div id="row"><div class="a"></div><div class="b"></div></div>"#,
+        r#"
+                #row { display: flex; width: 400px; }
+                .a { width: 200px; height: 20px; flex-basis: 80px; flex-grow: 1; }
+                .b { width: 50px; height: 20px; }
+            "#,
+    );
+    let layout = layout_tree(&styled, 800.0);
+    let a = &layout.children[0];
+    let b = &layout.children[1];
+
+    assert_eq!(a.dimensions.content.width, 350.0);
+    assert_eq!(b.dimensions.content.width, 50.0);
+}
+
+#[test]
+fn flex_shorthand_one_number_sets_grow_only() {
+    // `flex: 2` = `2 1 0%` (step 1b — the basis used to stay unset,
+    // i.e. the 50px width): all 400px are free space, split 2:1.
+    let styled = styled_root(
+        r#"<div id="row"><div class="a"></div><div class="b"></div></div>"#,
+        r#"
+                #row { display: flex; width: 400px; }
+                .a { width: 50px; height: 20px; flex: 2; }
+                .b { width: 50px; height: 20px; flex: 1; }
+            "#,
+    );
+    let layout = layout_tree(&styled, 800.0);
+    let a = &layout.children[0];
+    let b = &layout.children[1];
+
+    assert!((a.dimensions.content.width - 800.0 / 3.0).abs() < 0.01);
+    assert!((b.dimensions.content.width - 400.0 / 3.0).abs() < 0.01);
+}
+
+#[test]
+fn flex_grow_works_in_column_direction_with_explicit_height() {
+    // Column flex needs an explicit container height for grow to find any
+    // free space. Container height = 200, items use 60 total → 140 free,
+    // split equally between two flex-grow:1 items → +70 each.
+    let styled = styled_root(
+        r#"<div id="col"><div class="a"></div><div class="b"></div></div>"#,
+        r#"
+                #col {
+                    display: flex;
+                    flex-direction: column;
+                    width: 200px;
+                    height: 200px;
+                }
+                .a { width: 50px; height: 30px; flex-grow: 1; }
+                .b { width: 50px; height: 30px; flex-grow: 1; }
+            "#,
+    );
+    let layout = layout_tree(&styled, 800.0);
+    let a = &layout.children[0];
+    let b = &layout.children[1];
+
+    assert_eq!(a.dimensions.content.height, 100.0);
+    assert_eq!(b.dimensions.content.height, 100.0);
+    assert_eq!(a.dimensions.content.y, 0.0);
+    assert_eq!(b.dimensions.content.y, 100.0);
+}

@@ -1,0 +1,898 @@
+use super::*;
+use crate::{html, render::DisplayCommand};
+
+// Builds a layout tree from `html_source` and returns it together with
+// the NodeId of the first <input> in document order. Lets the caret
+// tests below stay terse: each test only cares about "the input" and
+// the helper hides the parse/style/layout boilerplate.
+fn setup(html_source: &str) -> (layout::LayoutBox, NodeId) {
+    let document = html::parse(html_source).unwrap();
+    let root = document.roots()[0];
+    let styled = style::style_tree(&document, root, &[]);
+    let layout_root = layout::layout_tree(&styled, 400.0);
+    let input_id = find_input_node_id(&document, root)
+        .expect("test fixtures must contain at least one <input>");
+    (layout_root, input_id)
+}
+
+fn find_input_node_id(document: &dom::Document, current: NodeId) -> Option<NodeId> {
+    let node = document.get(current)?;
+    if let NodeType::Element(elem) = &node.node_type
+        && elem.tag_name == "input"
+    {
+        return Some(current);
+    }
+    for child in &node.children {
+        if let Some(found) = find_input_node_id(document, *child) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+fn page_view(html_source: &str, css_source: &str) -> DocumentView {
+    let document = html::parse(html_source).unwrap();
+    let sheet = css::parse(css_source).unwrap();
+    build_document_view(
+        &document,
+        std::slice::from_ref(&sheet),
+        400,
+        300,
+        None,
+        &HashMap::new(),
+        style::InteractionState::default(),
+    )
+    .unwrap()
+}
+
+fn canvas_rect(view: &DocumentView) -> Option<(css::Color, layout::Rect)> {
+    match view.commands.first() {
+        Some(DisplayCommand::SolidRect(color, rect)) if rect.x == 0.0 && rect.y == 0.0 => {
+            Some((*color, *rect))
+        }
+        _ => None,
+    }
+}
+
+const SHORT_PAGE: &str = "<html><body><p>x</p></body></html>";
+
+/// The node under page point (`x`, `y`) with and without the clip table.
+fn hit_with_clips(html_source: &str, css_source: &str, x: f32, y: f32) -> [Option<String>; 2] {
+    let document = html::parse(html_source).unwrap();
+    let root = document.roots()[0];
+    let sheet = css::parse(css_source).unwrap();
+    let styled = style::style_tree(&document, root, &[sheet]);
+    let layout_root = layout::layout_tree(&styled, 400.0);
+    let clips = layout::compute_clips(&layout_root);
+    let input = input::WindowInput {
+        mouse_position: Some((x, y + CHROME_HEIGHT)),
+        ..input::WindowInput::default()
+    };
+    let id_of = |hit: Option<HoverHit>| {
+        let id = hit?.node_id?;
+        match &document.get(id)?.node_type {
+            NodeType::Element(e) => e.attributes.get("id").cloned(),
+            NodeType::Text(_) => {
+                let parent = document.get(id)?.parent?;
+                document.element_data(parent)?.attributes.get("id").cloned()
+            }
+        }
+    };
+    [
+        id_of(compute_hovered_hit(
+            &input,
+            &layout_root,
+            &layout::ClipTable::default(),
+            0.0,
+        )),
+        id_of(compute_hovered_hit(&input, &layout_root, &clips, 0.0)),
+    ]
+}
+
+#[test]
+fn paint_order_hit_sees_a_higher_z_index_drawn_over_a_later_box() {
+    // #top comes first in the document but paints above #later
+    // (z-index): the DFS hit test picks #later, the paint-order one
+    // #top — the z_order case of compat round 4 P2.
+    let css = "#top { position: absolute; left: 0; top: 0; width: 100px; height: 50px; z-index: 5; } \
+                   #later { position: relative; width: 100px; height: 50px; }";
+    let html = "<div id=page><div id=top></div><div id=later></div></div>";
+    let document = html::parse(html).unwrap();
+    let root = document.roots()[0];
+    let sheet = css::parse(css).unwrap();
+    let styled = style::style_tree(&document, root, &[sheet]);
+    let layout_root = layout::layout_tree(&styled, 400.0);
+    let clips = layout::compute_clips(&layout_root);
+    let input = input::WindowInput {
+        mouse_position: Some((10.0, 10.0 + CHROME_HEIGHT)),
+        ..input::WindowInput::default()
+    };
+    let attr_id = |id: Option<NodeId>| document.element_data(id?)?.attributes.get("id").cloned();
+    // Step 1b-z: the hit test itself walks in paint order now.
+    let hit = compute_hovered_hit(&input, &layout_root, &clips, 0.0).and_then(|h| h.node_id);
+    assert_eq!(attr_id(hit).as_deref(), Some("top"));
+    let painted = hit_node_in_paint_order(&input, &layout_root, &clips, 0.0);
+    assert_eq!(attr_id(painted).as_deref(), Some("top"));
+}
+
+fn texts(commands: &[DisplayCommand]) -> Vec<String> {
+    let mut out = Vec::new();
+    render::walk_commands(commands, &mut |c| {
+        if let DisplayCommand::Text(t) = c {
+            out.push(t.text.trim().to_string());
+        }
+    });
+    out
+}
+
+fn image_count(commands: &[DisplayCommand]) -> usize {
+    let mut n = 0;
+    render::walk_commands(commands, &mut |c| {
+        if matches!(c, DisplayCommand::Image(_)) {
+            n += 1;
+        }
+    });
+    n
+}
+
+/// A view with one 2×2 image at `http://t/a.png` (and its base URL).
+fn view_with_image(html_source: &str, css_source: &str) -> DocumentView {
+    let document = html::parse(html_source).unwrap();
+    let sheet = css::parse(css_source).unwrap();
+    let base = url::Url::parse("http://t/").unwrap();
+    let image = resource::LoadedImage {
+        url: url::Url::parse("http://t/a.png").unwrap(),
+        width: 2,
+        height: 2,
+        pixels: vec![0xff00_00ff; 4],
+    };
+    let images = HashMap::from([("http://t/a.png".to_string(), image)]);
+    build_document_view(
+        &document,
+        std::slice::from_ref(&sheet),
+        400,
+        300,
+        Some(&base),
+        &images,
+        style::InteractionState::default(),
+    )
+    .unwrap()
+}
+
+#[test]
+fn visibility_hidden_is_not_painted_hit_or_linked() {
+    // Compat round 4 step 1a (D5): the hidden menu's background, text,
+    // image and link are gone; its `visible` child still paints, is
+    // hit and links. The box keeps its space.
+    let html = "<html><body><div id=menu><a id=a href=/x>Hidden <img src=a.png></a>\
+                    <a id=b href=/y><span id=on>Shown</span></a></div></body></html>";
+    let css = "body { margin: 0; } #menu { visibility: hidden; background-color: #ff0000; height: 40px; } \
+                   #on { visibility: visible; } img { width: 10px; height: 10px; }";
+    let view = view_with_image(html, css);
+    assert_eq!(texts(&view.commands), vec!["Shown".to_string()]);
+    assert_eq!(image_count(&view.commands), 0, "the hidden link's image");
+    let red = css::Color {
+        r: 255,
+        g: 0,
+        b: 0,
+        a: 255,
+    };
+    let mut red_fill = false;
+    render::walk_commands(&view.commands, &mut |c| {
+        red_fill |= matches!(c, DisplayCommand::SolidRect(color, _) if *color == red);
+    });
+    assert!(!red_fill, "the hidden box's background");
+    let hrefs: Vec<&str> = view.links.iter().map(|l| l.href.as_str()).collect();
+    assert_eq!(
+        hrefs,
+        vec!["/y"],
+        "only the visible child links (and underlines)"
+    );
+    // Without `visibility` the same page paints all of it.
+    let shown = view_with_image(
+        html,
+        "body { margin: 0; } img { width: 10px; height: 10px; }",
+    );
+    assert_eq!(image_count(&shown.commands), 1);
+    assert!(shown.links.iter().any(|l| l.href == "/x"));
+}
+
+#[test]
+fn hit_test_skips_a_hidden_box_but_not_its_visible_child() {
+    let css = "#menu { visibility: hidden; width: 200px; height: 40px; } \
+                   #on { visibility: visible; display: block; width: 50px; height: 20px; }";
+    let html = "<div id=page><div id=menu><div id=on></div></div></div>";
+    // Over the hidden box only: the page under it.
+    assert_eq!(
+        hit_with_clips(html, css, 150.0, 30.0)[1].as_deref(),
+        Some("page")
+    );
+    // Over its visible child: the child.
+    assert_eq!(
+        hit_with_clips(html, css, 10.0, 10.0)[1].as_deref(),
+        Some("on")
+    );
+}
+
+#[test]
+fn inert_subtree_is_painted_but_not_hit_or_linked() {
+    // N4: Chrome paints `inert` content; hit testing passes through it
+    // (HTML §6.3, like `pointer-events: none`), so its link can't be
+    // followed or hovered.
+    let html = "<html><body><div id=page><div inert id=panel><a href=/x>Draft</a></div></div></body></html>";
+    let css = "body { margin: 0; } #panel { width: 200px; height: 40px; }";
+    let view = page_view(html, css);
+    assert_eq!(texts(&view.commands), vec!["Draft".to_string()]);
+    assert!(view.links.is_empty());
+    assert_eq!(
+        hit_with_clips(html, css, 10.0, 10.0)[1].as_deref(),
+        Some("page")
+    );
+}
+
+#[test]
+fn visibility_hidden_keeps_layout_space_and_document_height() {
+    // Chrome counts hidden boxes in the scroll overflow: the page is as
+    // tall as with the box shown — even where only what it paints
+    // reaches that far (our height counts painted commands too: here a
+    // shadow 500px below the box).
+    let html = "<html><body><div id=menu>menu</div><p id=after>after</p></body></html>";
+    let base = "body { margin: 0; } #menu { height: 10px; box-shadow: 0 500px 0 0 #000000; } p { margin: 0; }";
+    let shown = page_view(html, base);
+    let hidden = page_view(html, &format!("{base} #menu {{ visibility: hidden; }}"));
+    assert!(shown.document_height > 500.0, "{}", shown.document_height);
+    assert_eq!(hidden.document_height, shown.document_height);
+    assert_eq!(texts(&hidden.commands), vec!["after".to_string()]);
+    // `after` sits where it did.
+    let after_y = |view: &DocumentView| {
+        let mut y = None;
+        render::walk_commands(&view.commands, &mut |c| {
+            if let DisplayCommand::Text(t) = c
+                && t.text.trim() == "after"
+            {
+                y = Some(t.y);
+            }
+        });
+        y
+    };
+    assert_eq!(after_y(&hidden), after_y(&shown));
+}
+
+#[test]
+fn pointer_events_none_box_is_skipped_but_an_auto_child_is_hit() {
+    // Step 1b: a `pointer-events: none` decoration over a button lets
+    // the click through; its `auto` child still takes clicks.
+    let css = "#b { position: absolute; left: 0; top: 0; width: 200px; height: 40px; } \
+                   #deco { position: absolute; left: 0; top: 0; width: 200px; height: 40px; pointer-events: none; } \
+                   #grip { position: absolute; left: 150px; top: 0; width: 50px; height: 40px; pointer-events: auto; }";
+    let html = "<div id=page><button id=b>Go</button><div id=deco><div id=grip></div></div></div>";
+    assert_eq!(
+        hit_with_clips(html, css, 10.0, 10.0)[1].as_deref(),
+        Some("b")
+    );
+    assert_eq!(
+        hit_with_clips(html, css, 160.0, 10.0)[1].as_deref(),
+        Some("grip")
+    );
+}
+
+#[test]
+fn hit_test_follows_paint_order_for_z_index() {
+    // Step 1b-z: #top comes first in the document but paints above
+    // #later (z-index) — the hit test now agrees with the screen, and
+    // its path still names the DOM position of the box it picked.
+    let css = "#top { position: absolute; left: 0; top: 0; width: 100px; height: 50px; z-index: 5; } \
+                   #later { position: relative; width: 100px; height: 50px; } \
+                   #neg { position: absolute; left: 0; top: 60px; width: 100px; height: 50px; z-index: -1; } \
+                   #flow { margin-top: 10px; height: 50px; }";
+    let html = "<div id=page><div id=top></div><div id=later></div><div id=neg></div><div id=flow></div></div>";
+    assert_eq!(
+        hit_with_clips(html, css, 10.0, 10.0)[1].as_deref(),
+        Some("top")
+    );
+    // A negative z-index paints under in-flow content.
+    assert_eq!(
+        hit_with_clips(html, css, 10.0, 75.0)[1].as_deref(),
+        Some("flow")
+    );
+    let document = html::parse(html).unwrap();
+    let root = document.roots()[0];
+    let sheet = css::parse(css).unwrap();
+    let styled = style::style_tree(&document, root, &[sheet]);
+    let layout_root = layout::layout_tree(&styled, 400.0);
+    let input = input::WindowInput {
+        mouse_position: Some((10.0, 10.0 + CHROME_HEIGHT)),
+        ..input::WindowInput::default()
+    };
+    let hit =
+        compute_hovered_hit(&input, &layout_root, &layout::ClipTable::default(), 0.0).unwrap();
+    assert_eq!(hit.path, vec![0], "the layout path of #top");
+}
+
+#[test]
+fn a_z_index_auto_positioned_box_makes_no_stacking_context() {
+    // Step 1b-z′ (CSS 2.1 appendix E): #wrap is positioned with
+    // `z-index: auto`, so #btns (z 2) stacks in #sec's context next to
+    // #title (z 2) and, coming later in the document, paints on top —
+    // yna's carousel buttons. With `z-index: 0` #wrap is a context of
+    // its own at 0 and #title (2) covers everything in it.
+    let html = "<div id=page><section id=sec><header id=title>Title</header>\
+                    <div id=wrap><div id=btns></div></div></section></div>";
+    let css = "#sec { position: relative; } \
+                   #title { position: relative; z-index: 2; height: 40px; } \
+                   #wrap { position: relative; } \
+                   #btns { position: absolute; left: 0; top: -40px; width: 100px; height: 40px; z-index: 2; }";
+    assert_eq!(
+        hit_with_clips(html, css, 10.0, 10.0)[1].as_deref(),
+        Some("btns")
+    );
+    let own_context = format!("{css} #wrap {{ z-index: 0; }}");
+    assert_eq!(
+        hit_with_clips(html, &own_context, 10.0, 10.0)[1].as_deref(),
+        Some("title")
+    );
+    // The painter agrees: #btns' fill comes after #title's text.
+    let view = page_view(
+        &format!("<html><body>{html}</body></html>"),
+        &format!("{css} #btns {{ background-color: #0000ff; }}"),
+    );
+    let mut order = Vec::new();
+    render::walk_commands(&view.commands, &mut |c| match c {
+        DisplayCommand::Text(t) if t.text.trim() == "Title" => order.push("title"),
+        DisplayCommand::SolidRect(color, _) if color.b == 255 && color.r == 0 => order.push("btns"),
+        _ => {}
+    });
+    assert_eq!(order, ["title", "btns"]);
+}
+
+#[test]
+fn click_outside_clip_misses() {
+    // (150, 5) is inside the child's box but outside the 100px window.
+    let css =
+        "#w { width: 100px; height: 20px; overflow: hidden; } #k { width: 300px; height: 20px; }";
+    let html = "<div id=page><div id=w><div id=k></div></div></div>";
+    assert_eq!(
+        hit_with_clips(html, css, 150.0, 5.0),
+        [Some("k".to_string()), Some("page".to_string())]
+    );
+    // Inside the window the child is still hit.
+    assert_eq!(
+        hit_with_clips(html, css, 50.0, 5.0)[1].as_deref(),
+        Some("k")
+    );
+}
+
+#[test]
+fn clipped_parent_still_lets_an_absolute_child_be_hit() {
+    // The parent's own record is skipped, its descendants are still
+    // tested: an absolute child outside a static overflow box isn't
+    // clipped by it.
+    let css = "#w { width: 100px; height: 20px; overflow: hidden; } #a { position: absolute; left: 200px; top: 0; width: 50px; height: 20px; }";
+    let html = "<div id=page style='position:relative'><div id=w><div id=a></div></div></div>";
+    assert_eq!(
+        hit_with_clips(html, css, 220.0, 5.0)[1].as_deref(),
+        Some("a")
+    );
+}
+
+#[test]
+fn document_height_counts_content_overflowing_a_viewport_tall_root() {
+    // `html, body {height: 100%}` makes the root box the viewport (1p);
+    // the scrollable height is still the content's — like Chrome's
+    // `scrollHeight` (step 1q).
+    let view = page_view(
+        "<html><body><div class=\"tall\">x</div></body></html>",
+        "html, body { height: 100%; margin: 0; } .tall { height: 3000px; }",
+    );
+    assert_eq!(
+        view.layout_root.dimensions.content.height, 300.0,
+        "root = viewport"
+    );
+    assert_eq!(view.document_height, 3000.0);
+}
+
+#[test]
+fn document_height_of_a_short_page_is_its_root_margin_box() {
+    // Not the viewport and not the canvas fill: a short page reports its
+    // own height (body margins included), with or without a background.
+    for css in ["", "body { background-color: #102030; }"] {
+        let view = page_view(SHORT_PAGE, css);
+        let root = &view.layout_root.dimensions;
+        let bottom = root.content.y
+            + root.content.height
+            + root.padding.bottom
+            + root.border.bottom
+            + root.margin.bottom;
+        assert_eq!(view.document_height, bottom, "{css:?}");
+        assert!(
+            view.document_height < 100.0,
+            "{css:?}: {}",
+            view.document_height
+        );
+    }
+}
+
+#[test]
+fn body_background_propagates_to_the_whole_canvas() {
+    // CSS Backgrounds 3 §2.11.2: html transparent → body's background
+    // paints the canvas (whole viewport, not just the body box).
+    let view = page_view(SHORT_PAGE, "body { background-color: #102030; }");
+    let (color, rect) = canvas_rect(&view).expect("canvas fill first");
+    assert_eq!((color.r, color.g, color.b), (0x10, 0x20, 0x30));
+    assert_eq!((rect.width, rect.height), (400.0, 300.0));
+}
+
+#[test]
+fn html_background_wins_over_body_for_the_canvas() {
+    let view = page_view(
+        SHORT_PAGE,
+        "html { background-color: #ff0000; } body { background-color: #00ff00; }",
+    );
+    let (color, _) = canvas_rect(&view).expect("canvas fill first");
+    assert_eq!((color.r, color.g, color.b), (255, 0, 0));
+}
+
+#[test]
+fn no_canvas_fill_without_a_root_background() {
+    let view = page_view(SHORT_PAGE, "p { background-color: #00ff00; }");
+    assert!(canvas_rect(&view).is_none(), "{:?}", view.commands.first());
+}
+
+#[test]
+fn caret_is_emitted_for_focused_input_during_blink_on_phase() {
+    // In the "on" half of the blink a focused input must produce
+    // exactly one SolidRect command —
+    // the 1px black caret. Empty fonts make measure_text_width fall
+    // back to its fixed-width estimate, so the assertion is determinist.
+    let (layout_root, input_id) = setup(r#"<input type="text" value=""/>"#);
+    let commands = caret_commands_for_focused_input(&layout_root, Some(input_id), true);
+
+    assert_eq!(commands.len(), 1);
+    match &commands[0] {
+        DisplayCommand::SolidRect(color, rect) => {
+            assert_eq!(*color, css::Color::BLACK);
+            assert_eq!(rect.width, 1.0);
+            // 16px default font + 1px bleed on each side = 18px tall.
+            assert_eq!(rect.height, 18.0);
+        }
+        other => panic!("expected SolidRect caret, got {other:?}"),
+    }
+}
+
+#[test]
+fn caret_offsets_to_end_of_value_text() {
+    // The caret sits at content.x + measure_text_width(value). With
+    // the empty-fonts fallback (each char 12px @ 16pt), "ab" is 24px
+    // wide, so the caret lands 24px to the right of content.x.
+    let (layout_root, input_id) = setup(r#"<input type="text" value="ab"/>"#);
+    let commands = caret_commands_for_focused_input(&layout_root, Some(input_id), true);
+    let rect = match &commands[0] {
+        DisplayCommand::SolidRect(_, rect) => *rect,
+        other => panic!("expected caret SolidRect, got {other:?}"),
+    };
+
+    // content.x for the input root = padding-left + border-left = 4 + 1 = 5.
+    let expected_offset = render::measure_text_width("ab", 16.0);
+    assert_eq!(rect.x, 5.0 + expected_offset);
+}
+
+#[test]
+fn caret_disappears_during_blink_off_phase() {
+    // The off half — no SolidRect emitted at all.
+    let (layout_root, input_id) = setup(r#"<input type="text"/>"#);
+    let commands = caret_commands_for_focused_input(&layout_root, Some(input_id), false);
+    assert!(commands.is_empty());
+
+    // And the next on half paints it again.
+    let on_again = caret_commands_for_focused_input(&layout_root, Some(input_id), true);
+    assert_eq!(on_again.len(), 1);
+}
+
+#[test]
+fn caret_skips_when_no_focus() {
+    let (layout_root, _input_id) = setup(r#"<input type="text"/>"#);
+    let commands = caret_commands_for_focused_input(&layout_root, None, true);
+    assert!(commands.is_empty());
+}
+
+#[test]
+fn caret_skips_when_focused_node_is_not_an_input() {
+    // Focus pointed at a non-input NodeId → no caret. Uses a fake
+    // NodeId guaranteed to not match the input slot.
+    let (layout_root, input_id) = setup(r#"<input type="text"/>"#);
+    let bogus_id = NodeId::from_raw(input_id.raw().wrapping_add(99));
+    let commands = caret_commands_for_focused_input(&layout_root, Some(bogus_id), true);
+    assert!(commands.is_empty());
+}
+
+// Textarea-side variant of `setup`. The walker mirrors find_input_node_id
+// but matches `<textarea>` elements, so multi-line caret tests don't
+// accidentally pick up an unrelated `<input>` from the same fixture.
+fn setup_textarea(html_source: &str) -> (layout::LayoutBox, NodeId) {
+    let document = html::parse(html_source).unwrap();
+    let root = document.roots()[0];
+    let styled = style::style_tree(&document, root, &[]);
+    let layout_root = layout::layout_tree(&styled, 400.0);
+    let textarea_id = find_textarea_node_id(&document, root)
+        .expect("test fixtures must contain at least one <textarea>");
+    (layout_root, textarea_id)
+}
+
+fn find_textarea_node_id(document: &dom::Document, current: NodeId) -> Option<NodeId> {
+    let node = document.get(current)?;
+    if let NodeType::Element(elem) = &node.node_type
+        && elem.tag_name == "textarea"
+    {
+        return Some(current);
+    }
+    for child in &node.children {
+        if let Some(found) = find_textarea_node_id(document, *child) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+#[test]
+fn caret_on_textarea_rides_last_line_when_value_has_newlines() {
+    // For a `<textarea value="ab\ncd">` the caret must park at the
+    // end of "cd", one font-size row below the content origin.
+    // That's the contract that lets a freshly-typed Enter park the
+    // caret on a blank trailing row, and a typed char after that
+    // appear on the new line rather than the previous one.
+    let (layout_root, textarea_id) = setup_textarea("<textarea value=\"ab\ncd\"></textarea>");
+    let commands = caret_commands_for_focused_input(&layout_root, Some(textarea_id), true);
+
+    assert_eq!(commands.len(), 1);
+    let render::DisplayCommand::SolidRect(_, rect) = &commands[0] else {
+        panic!("expected caret SolidRect, got {:?}", commands[0]);
+    };
+    // x = content.x + measure_text_width("cd")
+    let cd_width = render::measure_text_width("cd", 16.0);
+    // content.x = padding-left + border-left = 4 + 1 = 5.
+    assert_eq!(rect.x, 5.0 + cd_width);
+    // Two lines → row index 1 → y offset = font-size * 1 = 16. The
+    // -1.0 in the y formula is the visual bleed the chrome caret
+    // also uses; matches how the input caret is positioned.
+    let content_y = layout_root.dimensions.content.y + 3.0; // padding-top
+    // We don't pin the absolute y exactly — the test below
+    // exercises the *delta* between lines instead.
+    let _ = content_y;
+}
+
+#[test]
+fn caret_y_advances_by_font_size_per_textarea_line() {
+    // Adding extra `\n`s pushes the caret further down by exactly
+    // font-size each time. This is the property that makes the
+    // `caret rides the trailing line` rule observable independently
+    // of any specific content-origin math.
+    let (one_line_root, one_line_id) = setup_textarea("<textarea value=\"hi\"></textarea>");
+    let (two_line_root, two_line_id) = setup_textarea("<textarea value=\"hi\n\"></textarea>");
+
+    let one_caret = caret_commands_for_focused_input(&one_line_root, Some(one_line_id), true);
+    let two_caret = caret_commands_for_focused_input(&two_line_root, Some(two_line_id), true);
+
+    let render::DisplayCommand::SolidRect(_, one_rect) = &one_caret[0] else {
+        panic!()
+    };
+    let render::DisplayCommand::SolidRect(_, two_rect) = &two_caret[0] else {
+        panic!()
+    };
+    // Same font-size (16) → second textarea's caret is exactly one
+    // row below the first.
+    assert_eq!(two_rect.y - one_rect.y, 16.0);
+}
+
+// --- compat round 5 4a: generated-content boxes --------------------
+
+/// A full-document view plus its document (to find ids).
+fn doc_view(html_source: &str, css_source: &str) -> (dom::Document, DocumentView) {
+    let document = html::parse(html_source).unwrap();
+    let sheet = css::parse(css_source).unwrap();
+    let view = build_document_view(
+        &document,
+        std::slice::from_ref(&sheet),
+        400,
+        300,
+        None,
+        &HashMap::new(),
+        style::InteractionState::default(),
+    )
+    .unwrap();
+    (document, view)
+}
+
+/// The first layout box whose styled node is the text `text`, and its
+/// parent box.
+fn text_box_and_parent<'a>(
+    b: &'a layout::LayoutBox,
+    text: &str,
+) -> Option<(&'a layout::LayoutBox, &'a layout::LayoutBox)> {
+    for child in &b.children {
+        if matches!(child.styled_node().map(|n| &n.node_type),
+            Some(NodeType::Text(t)) if t.trim() == text)
+        {
+            return Some((child, b));
+        }
+        if let Some(found) = text_box_and_parent(child, text) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+/// The first box of the element whose `id` attribute is `id`.
+fn box_with_id<'a>(b: &'a layout::LayoutBox, id: &str) -> Option<&'a layout::LayoutBox> {
+    if matches!(b.styled_node().map(|n| &n.node_type),
+        Some(NodeType::Element(e)) if e.attributes.get("id").is_some_and(|v| v == id))
+    {
+        return Some(b);
+    }
+    b.children.iter().find_map(|c| box_with_id(c, id))
+}
+
+/// The innermost clip group around the text command `text` (`None` =
+/// painted outside every clip group).
+fn clip_around_text(commands: &[DisplayCommand], text: &str) -> Option<Option<layout::Rect>> {
+    fn walk(
+        commands: &[DisplayCommand],
+        text: &str,
+        clip: Option<layout::Rect>,
+    ) -> Option<Option<layout::Rect>> {
+        for command in commands {
+            match command {
+                DisplayCommand::Text(t) if t.text.trim() == text => return Some(clip),
+                DisplayCommand::ClipGroup(rect, inner) => {
+                    if let Some(found) = walk(inner, text, Some(*rect)) {
+                        return Some(found);
+                    }
+                }
+                DisplayCommand::ScrollGroup(_, inner) | DisplayCommand::PinGroup(_, inner) => {
+                    if let Some(found) = walk(inner, text, clip) {
+                        return Some(found);
+                    }
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+    walk(commands, text, None)
+}
+
+#[test]
+fn pseudo_inherits_host_font_and_color() {
+    // 4a: `::before` is a box inside its host — it inherits the
+    // host's font and colour, and its own lengths go through the same
+    // computed-value steps (`em` against the inherited font, `var()`
+    // from the host's custom properties).
+    let (_, view) = doc_view(
+        "<html><body><div id=h>x</div></body></html>",
+        "body { margin: 0; } \
+             #h { font-size: 20px; color: #ff0000; --gap: 3px; } \
+             #h::before { content: 'A'; padding-left: 1em; margin-right: var(--gap); }",
+    );
+    let (leaf, wrapper) =
+        text_box_and_parent(&view.layout_root, "A").expect("the ::before text has a box");
+    let leaf_node = leaf.styled_node().unwrap();
+    assert_eq!(
+        leaf_node.value("font-size"),
+        Some(&css::Value::Length(20.0, css::Unit::Px))
+    );
+    assert!(
+        matches!(leaf_node.value("color"), Some(css::Value::Color(c)) if c.r == 255 && c.g == 0),
+        "{:?}",
+        leaf_node.value("color")
+    );
+    assert_eq!(
+        wrapper.dimensions.padding.left, 20.0,
+        "1em of the host's font"
+    );
+    assert_eq!(wrapper.dimensions.margin.right, 3.0, "var() from the host");
+    assert!(texts(&view.commands).contains(&"A".to_string()), "painted");
+}
+
+#[test]
+fn line_clamp_limits_height_and_hides_overflow_lines() {
+    // 4c (compat round 4 S6 — korea-kr's headline titles): `display:
+    // -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2`
+    // is a block two lines tall, an ellipsis ends the second line, and
+    // `overflow: hidden` clips the lines after it (a link there is
+    // clipped out, not a false target). Each word span fills a 60px
+    // line (4 chars + the space, 12px each without fonts).
+    let (_, view) = doc_view(
+        "<html><body><div id=c><span>aaaa</span> <span>bbbb</span> <span>cccc</span> \
+             <a id=late href=/x>dddd</a></div><p id=after>z</p></body></html>",
+        "body { margin: 0; font-size: 16px; } p { margin: 0; } \
+             #c { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; \
+             overflow: hidden; width: 60px; line-height: 20px; }",
+    );
+    let c = box_with_id(&view.layout_root, "c").unwrap();
+    assert_eq!(c.dimensions.content.height, 40.0, "two 20px lines");
+    let after = box_with_id(&view.layout_root, "after").unwrap();
+    assert_eq!(
+        after.dimensions.content.y, 40.0,
+        "the next block follows the clamp"
+    );
+    let late = box_with_id(&view.layout_root, "late").unwrap();
+    let late_id = node_id_for_layout_box(late).unwrap();
+    let clip = view.clips.clip_of(late_id).expect("clipped by #c");
+    let top = late.dimensions.border_box().y;
+    assert!(
+        clip.y + clip.height <= top,
+        "line 4 ({top}) is below the clip {clip:?}"
+    );
+    let mut texts = Vec::new();
+    crate::render::walk_commands(&view.commands, &mut |command| {
+        if let DisplayCommand::Text(text) = command {
+            texts.push(text.text.clone());
+        }
+    });
+    assert!(
+        texts.iter().any(|t| t == "bbbb\u{2026}"),
+        "ellipsis ends line 2: {texts:?}"
+    );
+    assert!(texts.iter().any(|t| t == "aaaa"), "{texts:?}");
+}
+
+#[test]
+fn outline_paints_outside_border_box() {
+    // 4d: `outline` is a ring outside the border box, `outline-offset`
+    // away, following the corners (radius + offset + width). It is
+    // paint only — the next block does not move. Styles other than
+    // `solid` paint solid (`RoundedBorder` draws solid only);
+    // `none` and a zero width paint nothing.
+    let (_, view) = doc_view(
+        "<html><body><div id=o></div><div id=r></div><div id=d></div>\
+             <div id=n></div><div id=z></div><p id=after>z</p></body></html>",
+        "body { margin: 0; } p { margin: 0; } div { width: 50px; height: 30px; margin: 20px; } \
+             #o { border: 2px solid #000; outline: 3px solid #ff0000; outline-offset: 4px; } \
+             #r { border-radius: 5px; outline: 1px solid #0000ff; outline-offset: 2px; } \
+             #d { outline: 2px dashed #00ff00; } \
+             #n { outline: 3px none #ff00ff; } #z { outline: 0 solid #ffff00; }",
+    );
+    let mut rings = Vec::new();
+    crate::render::walk_commands(&view.commands, &mut |command| {
+        if let DisplayCommand::RoundedBorder(ring) = command {
+            rings.push(*ring);
+        }
+    });
+    let ring_in = |r: u8, g: u8, b: u8| {
+        rings
+            .iter()
+            .find(|ring| {
+                let c = ring.colors[0];
+                (c.r, c.g, c.b) == (r, g, b)
+            })
+            .copied()
+    };
+    let o = box_with_id(&view.layout_root, "o")
+        .unwrap()
+        .dimensions
+        .border_box();
+    let ring = ring_in(255, 0, 0).expect("#o has an outline");
+    assert_eq!(
+        ring.rect,
+        crate::layout::Rect {
+            x: o.x - 7.0,
+            y: o.y - 7.0,
+            width: o.width + 14.0,
+            height: o.height + 14.0,
+        },
+        "border box {o:?} grown by offset 4 + width 3"
+    );
+    assert_eq!(ring.widths, [3.0; 4]);
+    assert_eq!(ring.radii, crate::render::CornerRadii::default());
+    let ring = ring_in(0, 0, 255).expect("#r has an outline");
+    assert_eq!(
+        ring.radii,
+        crate::render::CornerRadii::uniform(8.0),
+        "radius 5 + offset 2 + width 1"
+    );
+    let d = box_with_id(&view.layout_root, "d")
+        .unwrap()
+        .dimensions
+        .border_box();
+    let ring = ring_in(0, 255, 0).expect("a dashed outline paints (solid)");
+    assert_eq!((ring.rect.x, ring.widths), (d.x - 2.0, [2.0; 4]));
+    assert!(ring_in(255, 0, 255).is_none(), "outline-style: none");
+    assert!(ring_in(255, 255, 0).is_none(), "outline-width: 0");
+    let after = box_with_id(&view.layout_root, "after").unwrap();
+    // 20 margin, #o 34 tall, four more 20 + 30, then the last 20.
+    assert_eq!(after.dimensions.content.y, 274.0, "outlines take no space");
+}
+
+#[test]
+fn nested_sticky_shift_is_not_exponential() {
+    // 4b (layout fuzzer, seed 7969 — `* { position: sticky; overflow-y:
+    // hidden; bottom: … }`): a sticky's push reads the shift of the
+    // links outside it twice (its place and its scroller's view). Each
+    // link must be worked out once per query — redone at every level,
+    // a nest of 18 takes 2^18 pushes per box (minutes, not ms).
+    const DEPTH: usize = 18;
+    let html = format!(
+        "<html><body>{}<p id=leaf>x</p>{}</body></html>",
+        "<div>".repeat(DEPTH),
+        "</div>".repeat(DEPTH)
+    );
+    let (_, view) = doc_view(
+        &html,
+        "div { position: sticky; overflow-y: hidden; bottom: calc(100% - 16px); \
+             top: 3px; height: 200px; } body { height: 3000px; }",
+    );
+    let leaf = node_id_for_layout_box(box_with_id(&view.layout_root, "leaf").unwrap()).unwrap();
+    assert!(view.scrolls.frame(leaf).is_some(), "the leaf sits in pins");
+    let state = ScrollState::default().with_page(500.0, Some((400.0, 300.0)));
+    let start = std::time::Instant::now();
+    let shift = state.box_shift(&view.scrolls, leaf);
+    let _ = state.clip_of(&view.scrolls, &view.clips, leaf);
+    let _ = apply_scroll(&view.commands, &state, &view.scrolls);
+    let took = start.elapsed();
+    assert!(shift.0.is_finite() && shift.1.is_finite());
+    assert!(
+        took < std::time::Duration::from_secs(1),
+        "shift of a {DEPTH}-deep sticky nest took {took:?}"
+    );
+}
+
+#[test]
+fn pseudo_box_does_not_share_host_inline_memo_or_clip() {
+    // 4a: the generated box carries its host's `NodeId` (hits, links
+    // and the agent go to the host) — but the tables keyed by node
+    // must tell the two apart: the inline size memo (else the wrapper
+    // gets its host's size) and the clip table (the host is clipped by
+    // nothing; its absolute `::after` by the host's overflow clip).
+    let (document, view) = doc_view(
+        "<html><body><div><span id=s>ab</span></div><div id=h>z</div></body></html>",
+        "body { margin: 0; } #s { display: inline-block; } #s::before { content: 'WWWWWWWW'; } \
+             #h { position: relative; overflow: hidden; width: 50px; height: 20px; } \
+             #h::after { content: 'q'; position: absolute; left: 100px; top: 0; }",
+    );
+    let host = box_with_id(&view.layout_root, "s").unwrap();
+    let (_, wrapper) =
+        text_box_and_parent(&view.layout_root, "WWWWWWWW").expect("the ::before box");
+    let (host_w, wrapper_w) = (
+        host.dimensions.content.width,
+        wrapper.dimensions.content.width,
+    );
+    assert!(
+        wrapper_w > 0.0 && wrapper_w < host_w,
+        "wrapper {wrapper_w} inside host {host_w}"
+    );
+    // The host's own text follows the wrapper on its line (the
+    // inline-block's line packing read the wrapper's size, not the
+    // host's — with the host's it wrapped).
+    let (ab, _) = text_box_and_parent(&view.layout_root, "ab").unwrap();
+    let wrapper_right = wrapper.dimensions.border_box().x + wrapper.dimensions.border_box().width;
+    assert_eq!(
+        ab.dimensions.content.y, wrapper.dimensions.content.y,
+        "one line"
+    );
+    assert!(
+        (ab.dimensions.border_box().x - wrapper_right).abs() < 0.5,
+        "text at {} after the wrapper's right edge {wrapper_right}",
+        ab.dimensions.border_box().x
+    );
+    let h = box_with_id(&view.layout_root, "h").unwrap();
+    let h_id = h.styled_node().unwrap().node_id;
+    assert_eq!(
+        view.clips.clip_of(h_id),
+        None,
+        "the host itself is unclipped"
+    );
+    let clip = clip_around_text(&view.commands, "q")
+        .expect("the ::after text is painted")
+        .expect("under the host's overflow clip");
+    assert_eq!((clip.x, clip.width), (0.0, 50.0));
+    let _ = document;
+}
+
+#[test]
+fn content_url_is_an_image_box() {
+    // 4a: `content: url()` makes an image box — the `<img>` paint path.
+    let view = view_with_image(
+        "<html><body><span id=h>x</span></body></html>",
+        "#h::before { content: url(a.png); }",
+    );
+    assert_eq!(image_count(&view.commands), 1);
+}

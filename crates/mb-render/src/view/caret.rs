@@ -1,0 +1,215 @@
+use super::*;
+
+/// Emits the blinking 1px caret that sits at the end of a focused
+/// `<input>` or `<textarea>`'s value text. `visible` is the blink phase
+/// (`BrowserState::caret_on` — the same one the address bar caret uses,
+/// so both blinks stay in phase). Returns an empty Vec when no field is
+/// focused or when the blink is in its "off" half; callers extend their
+/// command list unconditionally and the empty case becomes a no-op paint.
+///
+/// `focused_node_id` is what links the styled-tree focus state to a
+/// specific layout box — `BrowserState::focused_dom_path` resolves to
+/// this NodeId on each frame, so the caret follows DOM mutations
+/// (renaming, swapping the focused element) without going stale.
+///
+/// For a `<textarea>` the caret rides the *last* `\n`-delimited line:
+/// y is offset by `font_size * (lines - 1)`, x is the measured width
+/// of the trailing line. That mirrors how the value-text paint code
+/// stacks lines top-to-bottom from the content origin.
+pub fn caret_commands_for_focused_input(
+    layout_root: &layout::LayoutBox,
+    focused_node_id: Option<NodeId>,
+    visible: bool,
+) -> Vec<render::DisplayCommand> {
+    let Some(focused_id) = focused_node_id else {
+        return Vec::new();
+    };
+    if !visible {
+        return Vec::new();
+    }
+    match field_caret_rect(layout_root, focused_id) {
+        Some(rect) => vec![render::DisplayCommand::SolidRect(css::Color::BLACK, rect)],
+        None => Vec::new(),
+    }
+}
+
+/// A text field's painted value and where it is drawn: content box, the
+/// text (bullets for a password — what the field paints), font size and
+/// whether it is a `<textarea>`.
+fn field_text(
+    layout_root: &layout::LayoutBox,
+    node: NodeId,
+) -> Option<(layout::Rect, String, f32, bool)> {
+    let input_box = find_focused_text_field_box(layout_root, node)?;
+    let styled = match &input_box.box_type {
+        layout::BoxType::BlockNode(node)
+        | layout::BoxType::FlexNode(node)
+        | layout::BoxType::GridNode(node)
+        | layout::BoxType::TableNode(node) => node,
+        layout::BoxType::AnonymousBlock => return None,
+    };
+    // Pull the cascaded font-size and current value off the styled node so
+    // the caret position uses the SAME font size that paint_self used to
+    // draw the value text — otherwise wide-glyph fonts would put the caret
+    // in the wrong column. Same text the field paints (bullets for
+    // passwords), so the caret lands after what's visible.
+    let NodeType::Element(elem) = &styled.node_type else {
+        return None;
+    };
+    let value = render::field_display_value(elem).unwrap_or_default();
+    let size = match styled.value("font-size") {
+        Some(css::Value::Length(v, css::Unit::Px)) => *v,
+        _ => 16.0,
+    };
+    Some((
+        input_box.dimensions.content,
+        value,
+        size,
+        elem.tag_name == "textarea",
+    ))
+}
+
+/// Where `text`'s end lands in a field: (x offset of the last line, y
+/// offset of that line). Single-line `<input>` keeps the caret at the end
+/// of the value on the glyph row; `<textarea>` rides the last
+/// `\n`-delimited line so a freshly-typed Enter parks the caret at the
+/// start of an empty next row.
+fn text_end(text: &str, font_size: f32, is_textarea: bool) -> (f32, f32) {
+    if is_textarea {
+        let rows = text.split('\n').count();
+        let last_line = text.rsplit('\n').next().unwrap_or("");
+        (
+            render::measure_text_width(last_line, font_size),
+            font_size * rows.saturating_sub(1) as f32,
+        )
+    } else {
+        (render::measure_text_width(text, font_size), 0.0)
+    }
+}
+
+/// The caret of the text field `node` (page coordinates, unscrolled): a
+/// 1px bar after the value. Also where the input method's candidate window
+/// goes (compat round 5 1e — `BrowserState::ime_request`).
+pub fn field_caret_rect(layout_root: &layout::LayoutBox, node: NodeId) -> Option<layout::Rect> {
+    let (content, value, font_size, is_textarea) = field_text(layout_root, node)?;
+    let (x, y) = text_end(&value, font_size, is_textarea);
+    Some(layout::Rect {
+        x: content.x + x,
+        // The chrome caret bleeds 1px above and below the glyph row to
+        // give the bar a slightly thicker visual footprint; mirror that
+        // here so the page input caret reads the same.
+        y: content.y + y - 1.0,
+        width: 1.0,
+        height: font_size + 2.0,
+    })
+}
+
+/// The underline under a composition in progress (compat round 5 1e, D8):
+/// the last `composing` bytes of the field's value, which the input method
+/// is still composing, underlined in the text colour. Nothing for a
+/// password field (its value paints as bullets — the composition is never
+/// shown, and the IME is off there anyway).
+pub fn composition_underline_commands(
+    layout_root: &layout::LayoutBox,
+    node: NodeId,
+    composing: &str,
+) -> Vec<render::DisplayCommand> {
+    let Some((content, value, font_size, is_textarea)) = field_text(layout_root, node) else {
+        return Vec::new();
+    };
+    if composing.is_empty() || !value.ends_with(composing) {
+        return Vec::new();
+    }
+    let before = &value[..value.len() - composing.len()];
+    let (start, row) = text_end(before, font_size, is_textarea);
+    let (end, end_row) = text_end(&value, font_size, is_textarea);
+    // A composition spanning a line break underlines its last line only.
+    let start = if end_row > row { 0.0 } else { start };
+    vec![render::DisplayCommand::SolidRect(
+        css::Color::BLACK,
+        layout::Rect {
+            x: content.x + start,
+            y: content.y + end_row + font_size + 1.0,
+            width: (end - start).max(1.0),
+            height: 1.0,
+        },
+    )]
+}
+
+// Depth-first search for the layout box that backs the focused
+// `<input>` or `<textarea>`. We can't pre-compute this from
+// `focused_dom_path` alone because the layout box's `node_id` is the
+// canonical identity — DOM mutations between the focus event and the
+// next paint can move the same NodeId to a different position in the
+// tree (insertBefore, etc.) and the caret has to follow.
+fn find_focused_text_field_box(
+    box_node: &layout::LayoutBox,
+    focused_id: NodeId,
+) -> Option<&layout::LayoutBox> {
+    let is_focused_field = match &box_node.box_type {
+        layout::BoxType::BlockNode(node)
+        | layout::BoxType::FlexNode(node)
+        | layout::BoxType::GridNode(node)
+        | layout::BoxType::TableNode(node) => {
+            node.node_id == focused_id
+                && matches!(
+                    &node.node_type,
+                    NodeType::Element(elem) if elem.tag_name == "input" || elem.tag_name == "textarea"
+                )
+        }
+        layout::BoxType::AnonymousBlock => false,
+    };
+    if is_focused_field {
+        return Some(box_node);
+    }
+    for child in &box_node.children {
+        if let Some(found) = find_focused_text_field_box(child, focused_id) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+pub fn link_decoration_commands(
+    links: &[LinkTarget],
+    hovered_href: Option<&str>,
+) -> Vec<render::DisplayCommand> {
+    // Link underlines are drawn as separate commands so hover state can change them cheaply.
+    links
+        .iter()
+        .filter(|link| link.underline)
+        // A clip that hides the link hides its underline too.
+        .filter(|link| link.clip.is_none_or(|c| c.width > 0.0 && c.height > 0.0))
+        .map(|link| {
+            let color = if hovered_href == Some(link.href.as_str()) {
+                css::Color {
+                    r: 180,
+                    g: 60,
+                    b: 140,
+                    a: 255,
+                }
+            } else {
+                css::Color {
+                    r: 0,
+                    g: 102,
+                    b: 204,
+                    a: 255,
+                }
+            };
+
+            let underline = render::DisplayCommand::SolidRect(
+                color,
+                layout::Rect {
+                    x: link.rect.x,
+                    y: link.rect.y + link.rect.height.max(1.0) - 1.0,
+                    width: link.rect.width.max(1.0),
+                    height: 1.0,
+                },
+            );
+            match link.clip {
+                Some(clip) => render::DisplayCommand::ClipGroup(clip, vec![underline]),
+                None => underline,
+            }
+        })
+        .collect()
+}

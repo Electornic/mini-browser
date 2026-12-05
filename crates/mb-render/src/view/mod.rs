@@ -1,0 +1,349 @@
+// Per-frame display-list builder plus the geometry helpers the UI loop needs
+// to handle clicks, hovers, and scroll bounds. Pure functions — `BrowserState`
+// calls in once per frame and gets back a `DocumentView` (paint commands +
+// click rects + the layout root for hit testing). Chrome painting happens
+// separately in `crate::chrome`; this module only knows about the page area.
+
+use std::collections::HashMap;
+
+use crate::{
+    chrome::CHROME_HEIGHT,
+    css, dom,
+    dom::{NodeId, NodeType},
+    input, layout, render, resource, style, url,
+};
+use mb_dom::profile;
+
+mod caret;
+mod hit;
+mod links;
+mod scroll;
+pub use caret::{
+    caret_commands_for_focused_input, composition_underline_commands, field_caret_rect,
+    link_decoration_commands,
+};
+use hit::{box_key, hit_testable, node_id_for_layout_box};
+pub use hit::{
+    compute_hovered_dom_path, compute_hovered_hit, compute_hovered_hit_scrolled,
+    hit_node_in_paint_order, point_in_clip, point_in_rect,
+};
+pub use links::{collect_image_commands, collect_link_targets};
+use links::{collect_image_commands_into, collect_link_targets_into};
+pub use scroll::{
+    ScrollAlign, ScrollPlan, ScrollState, apply_scroll, node_page_rect, scroll_plan,
+    scroll_plan_from, scrolled_links,
+};
+
+#[derive(Debug, Clone)]
+pub struct LinkTarget {
+    pub href: String,
+    pub rect: layout::Rect,
+    pub underline: bool,
+    /// The box's effective overflow clip (`layout::ClipTable`, step 3);
+    /// the underline paints inside it. `None` = unclipped.
+    pub clip: Option<layout::Rect>,
+    /// The box's node, so the frame can move the rect and clip with the
+    /// scroll containers it sits in (compat round 5 1c — [`scrolled_links`]);
+    /// a generated box's key names its part (compat round 5 4a).
+    pub node: Option<layout::BoxKey>,
+}
+
+#[derive(Debug, Clone)]
+pub struct DocumentView {
+    // `commands` are what get painted, `links` are the separately tracked clickable regions.
+    // `layout_root` is kept around so post-render hit-testing (e.g. computing :hover paths
+    // from the mouse position) can walk the same boxes the painter saw.
+    pub commands: Vec<render::DisplayCommand>,
+    pub links: Vec<LinkTarget>,
+    pub layout_root: layout::LayoutBox,
+    /// Each box's effective overflow clip (compat round 3 step 3) — the one
+    /// table paint, hit testing and the agent's click target read.
+    pub clips: layout::ClipTable,
+    /// The scroll containers of the same walk (compat round 5 step 0 P2):
+    /// each one's scrollport and scrollable overflow rectangle
+    /// (`scroll_extent`), and which container each box scrolls in. Layout
+    /// output, independent of any scroll offset — the frame's scroll state
+    /// stays outside the cache (round 5 1c).
+    pub scrolls: layout::ScrollTable,
+    /// The layout resolved the root's percentage `height`/`min-height`/
+    /// `max-height` against the viewport height (step 1p) — so, unlike the
+    /// rest of the view, it changes with a height-only resize.
+    pub reads_viewport_height: bool,
+    /// The style pass resolved a `vh`/`vmin`/`vmax` length (step 5a): the
+    /// styled tree itself changes with a height-only resize.
+    pub style_reads_viewport_height: bool,
+    /// The scrollable height (step 1q), like Chrome's `scrollHeight` minus
+    /// its viewport floor: the furthest of the root's margin-box bottom, any
+    /// box's border-box bottom and any painted content — content can
+    /// overflow a root sized to the viewport (`html, body {height: 100%}`).
+    /// The canvas fill doesn't count. The one source for the scroll limit and
+    /// the agent's `page_height`.
+    pub document_height: f32,
+}
+
+// The deepest layout box under the mouse. `path` is the DOM-order index
+// path used by the style pass for :hover/:focus rules; `node_id` is the
+// back-reference into the arena used by Step 6 click dispatch. `node_id`
+// is `None` only when the deepest hit is an anonymous block — none are
+// produced today, so a None there reads as "no element under the cursor".
+#[derive(Debug, Clone)]
+pub struct HoverHit {
+    pub path: Vec<usize>,
+    pub node_id: Option<NodeId>,
+}
+
+pub fn build_document_view(
+    parsed_document: &dom::Document,
+    stylesheets: &[css::Stylesheet],
+    viewport_width: usize,
+    viewport_height: usize,
+    current_url: Option<&url::Url>,
+    images: &HashMap<String, resource::LoadedImage>,
+    interaction: style::InteractionState<'_>,
+) -> Result<DocumentView, String> {
+    // The HTML/CSS parse steps used to live here and run every frame; they now
+    // happen once at navigate time (see `BrowserState::install_document`) and
+    // this function takes the cached trees, so the per-frame pipeline is just:
+    // styled tree -> layout tree -> display commands + clickable metadata.
+    //
+    // `.last()` over the roots mirrors the original Vec<Node> behavior — when
+    // the parser emits multiple top-level siblings (e.g. fragment-style HTML),
+    // the visible page is the trailing one, which matches how a real browser
+    // treats stray content before `<html>` as preamble.
+    let root = parsed_document
+        .roots()
+        .last()
+        .copied()
+        .ok_or_else(|| "document did not produce a root node".to_string())?;
+    // `@media` sees the page viewport (CSS px, chrome excluded).
+    let media = css::media::MediaContext::new(viewport_width as f32, viewport_height as f32);
+    let (styled, style_reads_viewport_height) = profile::time_block("view::style_tree", || {
+        style::style_tree_reading_viewport(parsed_document, root, stylesheets, interaction, &media)
+    });
+    let layout = profile::time_block("view::layout_tree", || {
+        layout::layout_tree_with_viewport(
+            &styled,
+            viewport_width as f32,
+            Some(viewport_height as f32),
+        )
+    });
+    let paint_ctx = render::PaintContext {
+        base_url: current_url,
+        images,
+    };
+    let (clips, scrolls) = profile::time_block("view::compute_clips", || {
+        layout::compute_clips_and_scrolls(&layout)
+    });
+    let (mut commands, hidden_commands) = profile::time_block("view::build_display_list", || {
+        render::build_display_list_with_hidden(&layout, &paint_ctx, &clips, &scrolls)
+    });
+    profile::time_block("view::collect_image_commands", || {
+        collect_image_commands_into(
+            &layout,
+            current_url,
+            images,
+            &clips,
+            &scrolls,
+            &mut commands,
+        );
+    });
+    // Measured before the canvas fill goes in (it spans the viewport).
+    let scroll_height = margin_box_bottom(&layout)
+        .max(layout_overflow_bottom(&layout, &clips))
+        .max(document_height(&commands))
+        // `visibility: hidden` content still scrolls (step 1a).
+        .max(document_height(&hidden_commands));
+    if let Some(color) = canvas_background(&layout) {
+        // Cover the viewport and the whole document, under everything.
+        let height = (viewport_height as f32).max(scroll_height);
+        let canvas = layout::Rect {
+            x: 0.0,
+            y: 0.0,
+            width: viewport_width as f32,
+            height,
+        };
+        commands.insert(0, render::DisplayCommand::SolidRect(color, canvas));
+    }
+    let links = profile::time_block("view::collect_link_targets", || {
+        let mut links = Vec::new();
+        collect_link_targets_into(
+            &layout,
+            None,
+            false,
+            render::Affine::IDENTITY,
+            &clips,
+            Some(parsed_document),
+            &mut links,
+        );
+        links
+    });
+    // Only a percentage on the root can reach the initial containing
+    // block's height; anything below it chains through the root.
+    let reads_viewport_height =
+        ["height", "min-height", "max-height"]
+            .iter()
+            .any(|name| match styled.value(name) {
+                Some(css::Value::Length(_, css::Unit::Percent)) => true,
+                Some(css::Value::Calc(calc)) => calc.has_percent(),
+                _ => false,
+            });
+    Ok(DocumentView {
+        commands,
+        links,
+        layout_root: layout,
+        clips,
+        scrolls,
+        reads_viewport_height,
+        style_reads_viewport_height,
+        document_height: scroll_height,
+    })
+}
+
+/// The canvas colour (CSS Backgrounds 3 §2.11.2): the root `<html>`'s
+/// `background-color`, or — when that is transparent — the `<body>`'s.
+/// Only a colour propagates; a root background *image* still paints in its
+/// own box only (not modelled). The box itself keeps painting its colour on
+/// top — same colour, so only a translucent one shows twice.
+fn canvas_background(layout: &layout::LayoutBox) -> Option<css::Color> {
+    let opaque_color = |node: &style::StyledNode| match node.value("background-color") {
+        Some(css::Value::Color(color)) if color.a > 0 => Some(*color),
+        _ => None,
+    };
+    let html = layout.styled_node()?;
+    if !matches!(&html.node_type, NodeType::Element(e) if e.tag_name.eq_ignore_ascii_case("html")) {
+        return None;
+    }
+    opaque_color(html).or_else(|| {
+        let body = html.children.iter().find(
+            |child| matches!(&child.node_type, NodeType::Element(e) if e.tag_name.eq_ignore_ascii_case("body")),
+        )?;
+        opaque_color(body)
+    })
+}
+
+/// The lowest border-box bottom in the layout tree — Chrome's scrollable
+/// overflow counts boxes, not just what they paint (an empty 3,000px box
+/// still scrolls). A box counts only as far as its overflow clip lets it
+/// (compat round 3 step 3 — content cut by `overflow: hidden` doesn't
+/// scroll), and not at all when the clip hides it. Iterative: layout trees
+/// are as deep as the DOM.
+fn layout_overflow_bottom(root: &layout::LayoutBox, clips: &layout::ClipTable) -> f32 {
+    let mut bottom = 0.0_f32;
+    let mut stack = vec![root];
+    while let Some(layout_box) = stack.pop() {
+        let d = &layout_box.dimensions;
+        let border = layout::Rect {
+            x: d.content.x - d.padding.left - d.border.left,
+            y: d.content.y - d.padding.top - d.border.top,
+            width: d.content.width
+                + d.padding.left
+                + d.padding.right
+                + d.border.left
+                + d.border.right,
+            height: d.content.height
+                + d.padding.top
+                + d.padding.bottom
+                + d.border.top
+                + d.border.bottom,
+        };
+        let visible = match box_key(layout_box) {
+            Some(key) => clips.visible_rect(key, border),
+            None => Some(border),
+        };
+        if let Some(visible) = visible {
+            bottom = bottom.max(visible.y + visible.height);
+        }
+        stack.extend(layout_box.children.iter());
+    }
+    bottom
+}
+
+fn margin_box_bottom(layout_box: &layout::LayoutBox) -> f32 {
+    let d = &layout_box.dimensions;
+    d.content.y + d.content.height + d.padding.bottom + d.border.bottom + d.margin.bottom
+}
+
+pub fn document_height(commands: &[render::DisplayCommand]) -> f32 {
+    commands.iter().fold(0.0, |max_bottom, command| {
+        let bottom = command_bottom(command);
+        max_bottom.max(bottom)
+    })
+}
+
+fn command_bottom(command: &render::DisplayCommand) -> f32 {
+    match command {
+        render::DisplayCommand::SolidRect(_, rect) => rect.y + rect.height,
+        render::DisplayCommand::RoundedRect(_, rect, _) => rect.y + rect.height,
+        render::DisplayCommand::RoundedBorder(border) => border.rect.y + border.rect.height,
+        render::DisplayCommand::Text(text) => text.y + text.font_size,
+        render::DisplayCommand::Image(image) => image.y + image.height,
+        render::DisplayCommand::Gradient(gradient) => gradient.rect.y + gradient.rect.height,
+        render::DisplayCommand::BoxShadow(shadow) => shadow.rect.y + shadow.rect.height,
+        render::DisplayCommand::ClipGroup(clip, inner) => inner
+            .iter()
+            .map(command_bottom)
+            .fold(0.0_f32, f32::max)
+            .min(clip.y + clip.height),
+        // At offset 0 (the layout's own positions) — always inside its
+        // port's clip group, which bounds it.
+        render::DisplayCommand::ScrollGroup(_, inner)
+        | render::DisplayCommand::PinGroup(_, inner) => {
+            inner.iter().map(command_bottom).fold(0.0_f32, f32::max)
+        }
+        render::DisplayCommand::TransformGroup(transform, inner) => {
+            // Logical bottom is the max-y of inner commands; map every
+            // inner command's logical bbox through the matrix and take the
+            // worst y of the four projected corners. Anything bigger is a
+            // false positive here, but better that than under-reporting and
+            // clipping a rotated element off the bottom of the document.
+            inner
+                .iter()
+                .map(|cmd| projected_command_bottom(cmd, *transform))
+                .fold(0.0_f32, f32::max)
+        }
+    }
+}
+
+fn projected_command_bottom(command: &render::DisplayCommand, transform: render::Affine) -> f32 {
+    let bounds = match command {
+        render::DisplayCommand::SolidRect(_, rect) => *rect,
+        render::DisplayCommand::RoundedRect(_, rect, _) => *rect,
+        render::DisplayCommand::RoundedBorder(border) => border.rect,
+        render::DisplayCommand::Text(text) => layout::Rect {
+            x: text.x,
+            y: text.y,
+            // Bitmap-rasterised text doesn't know its own width here; for
+            // overflow purposes the font_size box is a safe upper bound.
+            width: text.font_size,
+            height: text.font_size,
+        },
+        render::DisplayCommand::Image(image) => layout::Rect {
+            x: image.x,
+            y: image.y,
+            width: image.width,
+            height: image.height,
+        },
+        render::DisplayCommand::Gradient(gradient) => gradient.rect,
+        render::DisplayCommand::BoxShadow(shadow) => shadow.rect,
+        // Inner groups should never appear in practice; treat as 0.
+        render::DisplayCommand::TransformGroup(_, _)
+        | render::DisplayCommand::ClipGroup(_, _)
+        | render::DisplayCommand::ScrollGroup(_, _)
+        | render::DisplayCommand::PinGroup(_, _) => {
+            return 0.0;
+        }
+    };
+    let corners = [
+        transform.apply_point(bounds.x, bounds.y),
+        transform.apply_point(bounds.x + bounds.width, bounds.y),
+        transform.apply_point(bounds.x + bounds.width, bounds.y + bounds.height),
+        transform.apply_point(bounds.x, bounds.y + bounds.height),
+    ];
+    corners
+        .iter()
+        .map(|(_, y)| *y)
+        .fold(f32::NEG_INFINITY, f32::max)
+}
+
+#[cfg(test)]
+mod tests;
