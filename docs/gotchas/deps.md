@@ -11,11 +11,12 @@
 - closure 에서 `Ctx<'js>` + 다른 lifetime-bearing arg 를 같이 받으면 HRTB 통합 불가. 해결: **flat-hook 패턴** — 모든 Rust 콜백은 primitive (u32/String/bool/Vec) 만 받고 wrapper instance 는 JS bootstrap 이 `Object.defineProperty` 로 조립.
 - `IntoJs` 가 plain tuple 미지원 — `convert::List<(...)>` wrapper 필요.
 
-### cssparser 0.38 / selectors 0.42
+### cssparser 0.38 / selectors 0.43
 - `Parser<'i, 't>` → `Parser<'i>`, `ParserInput` 제거 (`Parser::new(&str)` 직접). `ParseError`/`BasicParseError` 에서 lifetime 과 `location` 이 빠졌고, `UnexpectedToken`/`AtRuleInvalid` 는 payload 없는 unit variant → 우리 `css::ParseError.position` 은 basic 에러에서 0.
 - `input.new_custom_error(e)` → `cssparser::ParseError::custom(e)`.
 - selectors: `NonTSPseudoClass`/`PseudoElement` 의 `type Impl` 제거, `parse_non_ts_pseudo_class(&self, name: &str)` (location 인자 없음), `matches_selector` 는 element 를 by-value 로 받음 (`MatchingElement` 는 Copy).
-- 둘은 버전이 묶여 있다 (selectors 가 cssparser 를 re-export 타입으로 노출) — 항상 같이 올릴 것.
+- 둘은 버전이 묶여 있다 (selectors 가 cssparser 를 re-export 타입으로 노출) — cssparser 를 올리면 selectors 도 같이, selectors 를 올릴 땐 그 판이 요구하는 cssparser 가 우리 것과 같은지 본다(`Cargo.lock` 에 cssparser 가 둘이면 안 됨).
+- selectors 0.43(5.5차 5d, 2026-12-06): cssparser 0.38 그대로라 selectors 만 올림, 코드 변경 0(`matches_compound_selector` 가 `pub` 이 된 것뿐). 버전은 루트 `[workspace.dependencies]` 한 줄(mb-style·mb-page 둘이 씀).
 
 ### taffy 0.15
 - `AlignItems`/`AlignContent`/`JustifyContent` 가 enum → struct + 상수 (`AlignItems::FLEX_START`). `align_items`/`align_content`/`justify_content` 필드는 `Option` 아님 (미지정 = `NORMAL`).

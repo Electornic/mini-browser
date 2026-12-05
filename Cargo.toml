@@ -15,7 +15,7 @@ resolver = "2"
 [workspace.dependencies]
 getrandom = "0.4"
 image = { version = "0.25", default-features = false }
-selectors = "0.42"
+selectors = "0.43"
 tokio = { version = "1", default-features = false }
 url = "2"
 

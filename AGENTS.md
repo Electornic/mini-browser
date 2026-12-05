@@ -236,7 +236,7 @@ Rust 1.100.1 핀 (`rust-toolchain.toml` — 5.5차 5b, 2026-12-06; 앞은 1.94.1
 
 - [Workspace split](docs/gotchas/deps.md#workspace-split)
 - [rquickjs](docs/gotchas/deps.md#rquickjs)
-- [cssparser 0.38 / selectors 0.42](docs/gotchas/deps.md#cssparser-038--selectors-042)
+- [cssparser 0.38 / selectors 0.43](docs/gotchas/deps.md#cssparser-038--selectors-043)
 - [taffy 0.15](docs/gotchas/deps.md#taffy-015)
 - [tiny-skia](docs/gotchas/deps.md#tiny-skia)
 - [release 빌드의 proc-macro 를 strip 하지 말 것](docs/gotchas/deps.md#release-빌드의-proc-macro-를-strip-하지-말-것-xcode-272-55차-3단계) — 깨끗한 `cargo build --release` 가 E0463(`rquickjs_macro`)이면 `Cargo.toml` 의 `[profile.release.build-override] strip = false` 가 빠진 것.
