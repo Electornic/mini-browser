@@ -13,7 +13,9 @@ getrandom.workspace = true
 rquickjs = { version = "0.14", features = ["macro", "loader"] }
 selectors.workspace = true
 tokio = { workspace = true, features = ["rt", "rt-multi-thread"] }
-ureq = "3"
+# Held at 3.5 (round 5.5 D11): ureq 3.6 swaps the rustls crypto backend
+# ring -> aws-lc-rs (C/cmake build, different TLS stack) — a separate decision.
+ureq = "~3.5"
 url.workspace = true
 
 [dev-dependencies]
