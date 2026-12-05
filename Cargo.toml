@@ -13,7 +13,7 @@ resolver = "2"
 # Versions of the external crates more than one member uses — bump them here
 # (round 5.5 5a). Members add their own features with `workspace = true`.
 [workspace.dependencies]
-getrandom = "0.3"
+getrandom = "0.4"
 image = { version = "0.25", default-features = false }
 selectors = "0.42"
 tokio = { version = "1", default-features = false }
