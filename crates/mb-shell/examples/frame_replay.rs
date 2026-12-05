@@ -1,0 +1,393 @@
+// Headless frame-time replay (round 5.5 stage 6): what a person does in
+// the mb-shell window — open a page, click a text field, type Korean
+// through the input method, scroll with a trackpad — replayed without a
+// window, timing every frame the way the shell builds it:
+// `BrowserState::display_list` then `window::Canvas::paint` (damage-only
+// raster at the window's scale), with the wall clock driving the caret
+// and the page's timers like the shell's `next_frame_delay` wake-ups.
+//
+//   MB_NET_CACHE=$PWD/compat-cache/net MB_NET_CACHE_OFFLINE=1 \
+//     cargo run --release -p mb-shell --example frame_replay -- \
+//     https://www.naver.com/ '#query' 안녕하세요
+//
+// Arguments: URL, a CSS selector for the field to click (its box comes
+// from the page's own `getBoundingClientRect`), and the text — Hangul
+// syllables are typed as a 2-set Korean IME delivers them (preedit per
+// jamo, commit when the next syllable starts). Enter is never pressed.
+// SELECTOR `-` skips the click and the typing (scroll only).
+// MB_REPLAY_LIST=1 lists every frame over 16.7 ms.
+// MB_REPLAY_NO_POINTER=1 scrolls with no pointer over the page (a
+// what-if: no hover change while the content moves — not something a
+// person's wheel can do).
+// MB_REPLAY_SCALE (default 2 — a Retina display) and MB_PROFILE=1 (span
+// lines; each frame is preceded by `[replay] frame N <phase>`) as usual.
+// Not a test: wall-clock numbers, for a person to read.
+
+use std::time::{Duration, Instant};
+
+use mb_page::input::{ImeEvent, WindowInput};
+use mb_page::state::{BrowserState, install_fonts, load_initial_state};
+use mb_shell::window::Canvas;
+
+const WIDTH: usize = 800;
+const HEIGHT: usize = 600;
+const FRAME_BUDGET_MS: f64 = 1000.0 / 60.0;
+
+struct Sample {
+    phase: &'static str,
+    input: bool,
+    display_list_ms: f64,
+    raster_ms: f64,
+    total_ms: f64,
+    /// Share of the window the damage covered (0 none … 1 full), from
+    /// `render::damage_between` against the previous list.
+    damage: f32,
+}
+
+struct Replay {
+    browser: BrowserState,
+    canvas: Canvas,
+    scale: f32,
+    start: Instant,
+    font_count: usize,
+    mouse: Option<(f32, f32)>,
+    left_held: bool,
+    samples: Vec<Sample>,
+    last: Option<Vec<mb_render::render::DisplayCommand>>,
+}
+
+impl Replay {
+    fn clock_ms(&self) -> u64 {
+        self.start.elapsed().as_millis() as u64
+    }
+
+    /// One shell frame (`mb-shell/src/main.rs`), timed. Returns when the
+    /// page wants the next one without input.
+    fn frame(&mut self, phase: &'static str, mut input: WindowInput) -> Option<Duration> {
+        let moved = input.mouse_position.is_some() && input.mouse_position != self.mouse;
+        let has_input =
+            moved || input.left_mouse_pressed || !input.ime.is_empty() || input.scroll_y != 0.0;
+        input.mouse_position = input.mouse_position.or(self.mouse);
+        input.left_mouse_held = self.left_held;
+        self.mouse = input.mouse_position;
+        eprintln!("[replay] frame {} {phase}", self.samples.len());
+        if self.browser.font_data.len() != self.font_count {
+            install_fonts(&self.browser.font_data);
+            self.font_count = self.browser.font_data.len();
+        }
+        let started = Instant::now();
+        let clock = self.clock_ms();
+        self.browser.set_caret_clock(clock);
+        let commands = self.browser.display_list(WIDTH, HEIGHT, &input);
+        let listed = Instant::now();
+        let (w, h) = (
+            (WIDTH as f32 * self.scale) as usize,
+            (HEIGHT as f32 * self.scale) as usize,
+        );
+        self.canvas.paint(&commands, w, h, self.scale);
+        let _ = self.browser.ime_request();
+        let done = Instant::now();
+        // Outside the timed part: how much of the window changed.
+        use mb_render::render::{Damage, damage_between};
+        let damage = match self
+            .last
+            .as_ref()
+            .map(|last| damage_between(last, &commands))
+        {
+            None | Some(Damage::Full) => 1.0,
+            Some(Damage::None) => 0.0,
+            Some(Damage::Rect(r)) => {
+                (r.width.min(WIDTH as f32) * r.height.min(HEIGHT as f32)) / (WIDTH * HEIGHT) as f32
+            }
+        };
+        self.last = Some(commands);
+        self.samples.push(Sample {
+            phase,
+            input: has_input,
+            display_list_ms: ms(listed - started),
+            raster_ms: ms(done - listed),
+            total_ms: ms(done - started),
+            damage,
+        });
+        self.browser.next_frame_delay(self.clock_ms())
+    }
+
+    /// No input for `span`: frames only when the page asks (caret blink,
+    /// timers), like the shell sleeping on `ControlFlow::WaitUntil`.
+    fn idle(&mut self, phase: &'static str, span: Duration) {
+        let until = Instant::now() + span;
+        loop {
+            let now = Instant::now();
+            if now >= until {
+                return;
+            }
+            match self.frame(phase, WindowInput::default()) {
+                Some(delay) => std::thread::sleep(delay.min(until - now)),
+                None => {
+                    std::thread::sleep(until - now);
+                    return;
+                }
+            }
+        }
+    }
+
+    fn input(&mut self, phase: &'static str, input: WindowInput, then: Duration) {
+        let _ = self.frame(phase, input);
+        self.idle(phase, then);
+    }
+}
+
+impl Replay {
+    /// Read page state for the report (not timed).
+    fn probe(&mut self, source: &str) -> String {
+        self.browser
+            .js
+            .execute(source)
+            .unwrap_or_else(|e| format!("probe error: {e}"))
+    }
+}
+
+fn ms(d: Duration) -> f64 {
+    d.as_secs_f64() * 1000.0
+}
+
+/// What a 2-set Korean IME sends per key for `text`: each jamo updates
+/// the composition; a syllable is committed when the next one starts
+/// (including when its final consonant moves on as the next initial).
+fn ime_keys(text: &str) -> Vec<Vec<ImeEvent>> {
+    const INITIALS: [char; 19] = [
+        'ㄱ', 'ㄲ', 'ㄴ', 'ㄷ', 'ㄸ', 'ㄹ', 'ㅁ', 'ㅂ', 'ㅃ', 'ㅅ', 'ㅆ', 'ㅇ', 'ㅈ', 'ㅉ', 'ㅊ',
+        'ㅋ', 'ㅌ', 'ㅍ', 'ㅎ',
+    ];
+    let preedit = |s: String| {
+        let len = s.len();
+        ImeEvent::Preedit(s, Some((len, len)))
+    };
+    let mut keys: Vec<Vec<ImeEvent>> = Vec::new();
+    let syllables: Vec<char> = text.chars().collect();
+    for (i, &c) in syllables.iter().enumerate() {
+        let code = c as u32;
+        if !(0xAC00..=0xD7A3).contains(&code) {
+            keys.push(vec![ImeEvent::Commit(c.to_string())]);
+            continue;
+        }
+        let index = code - 0xAC00;
+        let (initial, medial, fin) = (index / 588, (index % 588) / 28, index % 28);
+        let open = char::from_u32(0xAC00 + initial * 588 + medial * 28).unwrap();
+        let mut steps = vec![INITIALS[initial as usize].to_string(), open.to_string()];
+        if fin != 0 {
+            steps.push(c.to_string());
+        }
+        for (k, step) in steps.into_iter().enumerate() {
+            let mut events = Vec::new();
+            // The first jamo of a syllable commits the previous one.
+            if k == 0 && i > 0 {
+                events.push(ImeEvent::Commit(syllables[i - 1].to_string()));
+            }
+            events.push(preedit(step));
+            keys.push(events);
+        }
+    }
+    keys
+}
+
+fn summary(samples: &[Sample]) {
+    let mut phases: Vec<&str> = Vec::new();
+    for s in samples {
+        if !phases.contains(&s.phase) {
+            phases.push(s.phase);
+        }
+    }
+    println!(
+        "{:<8} {:<6} {:>6} {:>8} {:>8} {:>8} {:>7} {:>9} {:>11}",
+        "phase", "frames", "count", "median", "p95", "max", "over16", "list-med", "raster-med"
+    );
+    for phase in phases {
+        for (kind, input) in [("input", true), ("other", false)] {
+            let rows: Vec<&Sample> = samples
+                .iter()
+                .filter(|s| s.phase == phase && s.input == input)
+                .collect();
+            if rows.is_empty() {
+                continue;
+            }
+            let pick = |f: &dyn Fn(&Sample) -> f64, q: f64| {
+                let mut v: Vec<f64> = rows.iter().map(|s| f(s)).collect();
+                v.sort_by(f64::total_cmp);
+                v[((v.len() - 1) as f64 * q).round() as usize]
+            };
+            let over = rows.iter().filter(|s| s.total_ms > FRAME_BUDGET_MS).count();
+            println!(
+                "{:<8} {:<6} {:>6} {:>8.1} {:>8.1} {:>8.1} {:>7} {:>9.1} {:>11.1}",
+                phase,
+                kind,
+                rows.len(),
+                pick(&|s| s.total_ms, 0.5),
+                pick(&|s| s.total_ms, 0.95),
+                pick(&|s| s.total_ms, 1.0),
+                over,
+                pick(&|s| s.display_list_ms, 0.5),
+                pick(&|s| s.raster_ms, 0.5),
+            );
+        }
+    }
+    if std::env::var_os("MB_REPLAY_LIST").is_some() {
+        println!(
+            "\nframes over {FRAME_BUDGET_MS:.1} ms (index phase input total = list + raster, damaged share):"
+        );
+        for (i, s) in samples.iter().enumerate() {
+            if s.total_ms > FRAME_BUDGET_MS {
+                println!(
+                    "  #{i:<4} {:<8} {:<5} {:>7.1} = {:>7.1} + {:>6.1}  {:>4.0}%",
+                    s.phase,
+                    s.input,
+                    s.total_ms,
+                    s.display_list_ms,
+                    s.raster_ms,
+                    s.damage * 100.0
+                );
+            }
+        }
+    }
+}
+
+fn main() {
+    let mut args = std::env::args().skip(1);
+    let url = args.next().expect("usage: frame_replay URL SELECTOR TEXT");
+    let selector = args.next().expect("usage: frame_replay URL SELECTOR TEXT");
+    let text = args.next().expect("usage: frame_replay URL SELECTOR TEXT");
+    let scale: f32 = std::env::var("MB_REPLAY_SCALE")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(2.0);
+
+    // `load_initial_state` reads the URL from argv[1], as the shell does.
+    let load = Instant::now();
+    let browser = load_initial_state();
+    install_fonts(&browser.font_data);
+    println!("load {url}: {:.0} ms (not a frame)", ms(load.elapsed()));
+    let font_count = browser.font_data.len();
+    let mut replay = Replay {
+        browser,
+        canvas: Canvas::default(),
+        scale,
+        start: Instant::now(),
+        font_count,
+        mouse: None,
+        left_held: false,
+        samples: Vec::new(),
+        last: None,
+    };
+
+    // 1. The first frame and the page settling (timers, late scripts).
+    replay.idle("open", Duration::from_secs(3));
+
+    if selector != "-" {
+        point_and_type(&mut replay, &selector, &text);
+    }
+    scroll(&mut replay);
+    println!("scale {scale}, window {WIDTH}x{HEIGHT} CSS px\n");
+    summary(&replay.samples);
+}
+
+fn point_and_type(replay: &mut Replay, selector: &str, text: &str) {
+    // 2. Pointer to the field and a click.
+    let rect = replay
+        .browser
+        .js
+        .execute(&format!(
+            "(() => {{ const r = document.querySelector({selector:?}).getBoundingClientRect(); \
+             return [r.x + r.width / 2, r.y + r.height / 2].join(','); }})()"
+        ))
+        .expect("field box");
+    let mut parts = rect
+        .trim_matches('"')
+        .split(',')
+        .map(|v| v.parse::<f32>().unwrap());
+    // The page sits below the browser chrome (tab strip + toolbar).
+    let (cx, cy) = (
+        parts.next().unwrap(),
+        parts.next().unwrap() + mb_render::chrome::CHROME_HEIGHT,
+    );
+    println!("field {selector} centre in the window: ({cx:.0}, {cy:.0}) CSS px");
+    let from = (WIDTH as f32 / 2.0, HEIGHT as f32 * 0.8);
+    for step in 1..=12 {
+        let t = step as f32 / 12.0;
+        let input = WindowInput {
+            mouse_position: Some((from.0 + (cx - from.0) * t, from.1 + (cy - from.1) * t)),
+            ..WindowInput::default()
+        };
+        replay.input("point", input, Duration::from_millis(16));
+    }
+    replay.left_held = true;
+    replay.input(
+        "point",
+        WindowInput {
+            left_mouse_pressed: true,
+            ..WindowInput::default()
+        },
+        Duration::from_millis(90),
+    );
+    replay.left_held = false;
+    replay.input("point", WindowInput::default(), Duration::from_millis(300));
+
+    // 3. Typing, a key every 150 ms (no Enter).
+    for events in ime_keys(text) {
+        let input = WindowInput {
+            ime: events,
+            ..WindowInput::default()
+        };
+        replay.input("type", input, Duration::from_millis(150));
+    }
+    replay.idle("type", Duration::from_millis(500));
+    println!("{}", replay.probe(&format!(
+        "'after typing: focus=' + (document.activeElement === document.querySelector({selector:?})) \
+         + ' value=' + JSON.stringify(document.querySelector({selector:?}).value)"
+    )));
+}
+
+fn scroll(replay: &mut Replay) {
+    // 4. Trackpad scroll over the page: 50 px a frame down, then back up.
+    println!(
+        "{}",
+        replay.probe(
+            "'page: scrollHeight=' + document.documentElement.scrollHeight + ' innerHeight=' + window.innerHeight \
+             + ' bodyHeight=' + document.body.scrollHeight"
+        )
+    );
+    let over_page = Some((WIDTH as f32 / 2.0, HEIGHT as f32 / 2.0));
+    if std::env::var_os("MB_REPLAY_NO_POINTER").is_some() {
+        replay.mouse = None;
+    }
+    let pointer = if replay.mouse.is_none() && std::env::var_os("MB_REPLAY_NO_POINTER").is_some() {
+        None
+    } else {
+        over_page
+    };
+    replay.input(
+        "scroll",
+        WindowInput {
+            mouse_position: pointer,
+            ..WindowInput::default()
+        },
+        Duration::from_millis(16),
+    );
+    for (frames, lines) in [(90, -2.5f32), (45, 5.0)] {
+        for _ in 0..frames {
+            if replay.samples.len().is_multiple_of(30) {
+                let y = replay.probe("String(window.scrollY)");
+                println!(
+                    "  frame {}: page scroll {:.0} px (scrollY {y})",
+                    replay.samples.len(),
+                    replay.browser.scroll_offset
+                );
+            }
+            let input = WindowInput {
+                scroll_y: lines,
+                ..WindowInput::default()
+            };
+            replay.input("scroll", input, Duration::from_millis(16));
+        }
+    }
+    replay.idle("scroll", Duration::from_millis(500));
+}

@@ -139,9 +139,10 @@ impl Frame<'_> {
 
 /// The last presented frame: its pixels (the window's buffer contents) and
 /// the display list they came from, so the next frame can repaint only
-/// what differs (`render::damage_between`).
+/// what differs (`render::damage_between`). Public for the headless frame
+/// replay (`examples/frame_replay.rs`), which paints the same way.
 #[derive(Default)]
-struct Canvas {
+pub struct Canvas {
     pixels: Vec<u32>,
     width: usize,
     height: usize,
@@ -162,7 +163,7 @@ impl Canvas {
         self.last = None;
     }
 
-    fn paint(&mut self, commands: &[DisplayCommand], width: usize, height: usize, scale: f32) {
+    pub fn paint(&mut self, commands: &[DisplayCommand], width: usize, height: usize, scale: f32) {
         let same_surface = self.width == width && self.height == height && self.scale == scale;
         let damage = match &self.last {
             Some(last) if same_surface => damage_between(last, commands),
