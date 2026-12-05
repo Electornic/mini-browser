@@ -73,6 +73,50 @@ fn error_reporter(
     }
 }
 
+/// `console.time` / `timeLog` / `timeEnd` on the engine clock — run after
+/// the timers have installed `__mb_clock_now` (whole milliseconds, so a
+/// virtual-clock run prints the same line every time).
+pub(super) fn register_console_timers(ctx: &Ctx<'_>) -> Result<()> {
+    ctx.eval::<(), _>(CONSOLE_TIMERS_BOOT)
+}
+
+const CONSOLE_TIMERS_BOOT: &str = r#"
+(function () {
+    var now = globalThis.__mb_clock_now;
+    var log = console.log, warn = console.warn;
+    var started = new Map();
+    var apply = Reflect.apply, slice = Array.prototype.slice;
+    var mapGet = Map.prototype.get, mapSet = Map.prototype.set;
+    var mapHas = Map.prototype.has, mapDelete = Map.prototype['delete'];
+    function label(value) { return value === undefined ? 'default' : String(value); }
+    function elapsed(key, extra) {
+        if (!apply(mapHas, started, [key])) {
+            warn("Timer '" + key + "' does not exist");
+            return false;
+        }
+        var args = [key + ': ' + (now() - apply(mapGet, started, [key])) + ' ms'];
+        for (var i = 0; i < extra.length; i++) args[args.length] = extra[i];
+        apply(log, null, args);
+        return true;
+    }
+    console.time = function (name) {
+        var key = label(name);
+        if (apply(mapHas, started, [key])) {
+            warn("Timer '" + key + "' already exists");
+            return;
+        }
+        apply(mapSet, started, [key, now()]);
+    };
+    console.timeLog = function (name) {
+        elapsed(label(name), apply(slice, arguments, [1]));
+    };
+    console.timeEnd = function (name) {
+        var key = label(name);
+        if (elapsed(key, [])) apply(mapDelete, started, [key]);
+    };
+})();
+"#;
+
 pub(super) fn register_console(
     ctx: &Ctx<'_>,
     buffer: ConsoleBuffer,
@@ -111,10 +155,38 @@ const CONSOLE_BOOT: &str = r#"
     var make = function (sink) {
         return function () { sink(join(arguments)); };
     };
+    var log = make(sinks.log);
+    // The rest of the console surface (round 5 2a — daum's ad SDKs call
+    // `console.debug`): everything is a log line in the same format,
+    // `debug` included; a failed `assert` is an error line, as in Chrome.
+    // `group` prints its label (no indentation), `count` keeps its tally
+    // per label. The `time*` family needs the engine clock and is added
+    // after the timers (`register_console_timers`).
+    var counts = new Map(), mapGet = Map.prototype.get, mapSet = Map.prototype.set;
+    var apply = Reflect.apply, slice = Array.prototype.slice;
+    function label(value) { return value === undefined ? 'default' : String(value); }
+    function group(name) {
+        return function () { sinks.log(arguments.length ? join(arguments) : name); };
+    }
     globalThis.console = {
-        log: make(sinks.log),
+        log: log,
         warn: make(sinks.warn),
         error: make(sinks.error),
+        debug: log, info: log, trace: log, dir: log, dirxml: log, table: log,
+        group: group('console.group'),
+        groupCollapsed: group('console.groupCollapsed'),
+        groupEnd: function () {},
+        count: function (name) {
+            var key = label(name), n = (apply(mapGet, counts, [key]) || 0) + 1;
+            apply(mapSet, counts, [key, n]);
+            sinks.log(key + ': ' + n);
+        },
+        countReset: function (name) { apply(mapSet, counts, [label(name), 0]); },
+        assert: function (condition) {
+            if (condition) return;
+            var rest = apply(slice, arguments, [1]);
+            sinks.error(rest.length ? 'Assertion failed: ' + join(rest) : 'Assertion failed');
+        },
     };
     // Uncaught exceptions in listeners / timers: browsers keep going and
     // report them to the console, so do we (the agent sees them as

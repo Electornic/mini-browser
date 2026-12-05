@@ -162,8 +162,126 @@ pub(super) fn register_dom_api(
         Func::from(move || -> Option<u32> { current_script.get() }),
     )?;
 
+    // `compareDocumentPosition` (round 5 2a): the bitmask for two nodes,
+    // `-1` standing for the document.
+    let dom_g = dom.clone();
+    globals.set(
+        "__mb_node_position",
+        Func::from(move |reference: i64, other: i64| -> u32 {
+            node_position(&dom_g.borrow(), reference, other)
+        }),
+    )?;
+    // `isEqualNode` (hani layer 4 — off-table 4/6).
+    let dom_g = dom.clone();
+    globals.set(
+        "__mb_node_equal",
+        Func::from(move |a: u32, b: u32| -> bool {
+            nodes_equal(&dom_g.borrow(), NodeId::from_raw(a), NodeId::from_raw(b))
+        }),
+    )?;
+
     ctx.eval::<(), _>(DOM_API_BOOT)?;
     Ok(())
+}
+
+const POSITION_DISCONNECTED: u32 = 0x01;
+const POSITION_PRECEDING: u32 = 0x02;
+const POSITION_FOLLOWING: u32 = 0x04;
+const POSITION_CONTAINS: u32 = 0x08;
+const POSITION_CONTAINED_BY: u32 = 0x10;
+const POSITION_IMPLEMENTATION_SPECIFIC: u32 = 0x20;
+
+/// The node and its ancestors, root last; a connected node's chain ends
+/// with `None` — the document above the top-level nodes.
+fn ancestor_chain(document: &Document, id: i64) -> Vec<Option<NodeId>> {
+    if id < 0 {
+        return vec![None];
+    }
+    let Ok(raw) = u32::try_from(id) else {
+        return Vec::new();
+    };
+    let mut chain = Vec::new();
+    let mut cur = Some(NodeId::from_raw(raw));
+    while let Some(node) = cur {
+        let Some(data) = document.get(node) else {
+            break;
+        };
+        chain.push(Some(node));
+        cur = data.parent;
+    }
+    if chain
+        .last()
+        .copied()
+        .flatten()
+        .is_some_and(|top| document.roots().contains(&top))
+    {
+        chain.push(None);
+    }
+    chain
+}
+
+/// DOM `compareDocumentPosition(other)` called on `reference` — the flags
+/// describe where `other` is. Disconnected trees order by node id (the
+/// spec only asks for a consistent answer).
+fn node_position(document: &Document, reference: i64, other: i64) -> u32 {
+    if reference == other {
+        return 0;
+    }
+    let mine = ancestor_chain(document, reference);
+    let theirs = ancestor_chain(document, other);
+    if mine.is_empty() || theirs.is_empty() || mine.last() != theirs.last() {
+        let order = if reference < other {
+            POSITION_FOLLOWING
+        } else {
+            POSITION_PRECEDING
+        };
+        return POSITION_DISCONNECTED | POSITION_IMPLEMENTATION_SPECIFIC | order;
+    }
+    // Walk down from the shared top until the chains part.
+    let (mut i, mut j) = (mine.len(), theirs.len());
+    while i > 0 && j > 0 && mine[i - 1] == theirs[j - 1] {
+        i -= 1;
+        j -= 1;
+    }
+    if i == 0 {
+        return POSITION_CONTAINED_BY | POSITION_FOLLOWING;
+    }
+    if j == 0 {
+        return POSITION_CONTAINS | POSITION_PRECEDING;
+    }
+    // Siblings under the shared parent (`None` = among the top-level nodes).
+    let siblings: &[NodeId] = match mine.get(i) {
+        Some(Some(parent)) => document
+            .get(*parent)
+            .map(|n| n.children.as_slice())
+            .unwrap_or(&[]),
+        _ => document.roots(),
+    };
+    let index = |node: Option<NodeId>| node.and_then(|n| siblings.iter().position(|&s| s == n));
+    match (index(mine[i - 1]), index(theirs[j - 1])) {
+        (Some(a), Some(b)) if b < a => POSITION_PRECEDING,
+        _ => POSITION_FOLLOWING,
+    }
+}
+
+/// DOM `isEqualNode`: the same kind, tag, attributes (as a set — the map
+/// is ordered) and text, with children equal pairwise. A work list, not
+/// recursion, so a deep tree can't overflow the stack.
+fn nodes_equal(document: &Document, a: NodeId, b: NodeId) -> bool {
+    let mut pending = vec![(a, b)];
+    while let Some((x, y)) = pending.pop() {
+        if x == y {
+            continue;
+        }
+        let (Some(nx), Some(ny)) = (document.get(x), document.get(y)) else {
+            return false;
+        };
+        if nx.node_type != ny.node_type || nx.children.len() != ny.children.len() {
+            return false;
+        }
+        pending.extend(nx.children.iter().copied().zip(ny.children.iter().copied()));
+    }
+    true
 }
 
 fn collect(document: &Document, kind: u32, root: Option<NodeId>, arg: &str) -> Vec<NodeId> {
@@ -244,6 +362,10 @@ const DOM_API_BOOT: &str = r#"
     var makeElement = globalThis.__mb_make_element;
     var makeNode = globalThis.__mb_make_node;
     var removeChildHook = globalThis.__mb_elem_remove_child;
+    var nodePosition = globalThis.__mb_node_position;
+    delete globalThis.__mb_node_position;
+    var nodeEqual = globalThis.__mb_node_equal;
+    delete globalThis.__mb_node_equal;
     delete globalThis.__mb_collect;
     delete globalThis.__mb_tree_revision;
     delete globalThis.__mb_doc_revision;
@@ -775,6 +897,7 @@ const DOM_API_BOOT: &str = r#"
     };
     function detachedDocument(html, head, body) {
         var d = create(globalThis.Document.prototype);
+        apply(weakSetAdd, detachedDocs, [d]);
         var ro = function (name, value) {
             defineProperty(d, name, { value: value, configurable: true, enumerable: true });
         };
@@ -797,7 +920,12 @@ const DOM_API_BOOT: &str = r#"
             for (var i = 0; i < all.length; i++) if (all[i].id === id) return all[i];
             return null;
         };
-        d.getElementsByTagName = function (n) { return html.getElementsByTagName(n); };
+        d.getElementsByTagName = function (n) {
+            // The root itself is part of a document's tree.
+            var name = StringCtor(n).toLowerCase();
+            if (name === StringCtor(html.nodeName).toLowerCase()) return [html];
+            return html.getElementsByTagName(n);
+        };
         d.getElementsByClassName = function (n) { return html.getElementsByClassName(n); };
         d.querySelector = function (s) { return html.querySelector(s); };
         d.querySelectorAll = function (s) { return html.querySelectorAll(s); };
@@ -805,6 +933,195 @@ const DOM_API_BOOT: &str = r#"
     }
     defineProperty(doc, 'implementation', {
         value: implementation, configurable: true, enumerable: true, writable: false,
+    });
+
+    // ---- DOMParser + createDocument (round 5 2, hani layer 2 — off-table 1/6)
+    // hani's DOMPurify parses with `parseFromString(…, 'text/html')`; with
+    // no DOMParser it fell back to `implementation.createDocument` (also
+    // missing) and threw. The result is a detached document like
+    // `createHTMLDocument`'s: nodes in this arena, never rendered, scripts
+    // never run (they go in through `innerHTML`). Approximations: the
+    // fragment parser has no context, so `<head>` content of the string
+    // lands in the body too; XML types use the HTML parser (names are
+    // lower-cased, no `<parsererror>`).
+    var detachedDocs = new WeakSet();
+    var weakSetAdd = WeakSet.prototype.add, weakSetHas = WeakSet.prototype.has;
+    var PARSE_TYPES = ['text/html', 'text/xml', 'application/xml', 'application/xhtml+xml', 'image/svg+xml'];
+    implementation.createDocument = function (namespace, qualifiedName, doctype) {
+        var root = null;
+        if (qualifiedName != null && StringCtor(qualifiedName) !== '') {
+            root = namespace == null ? apply(createElement, doc, [StringCtor(qualifiedName)])
+                : apply(doc.createElementNS, doc, [StringCtor(namespace), StringCtor(qualifiedName)]);
+        }
+        return xmlDocument(root);
+    };
+    function xmlDocument(root) {
+        if (root === null) root = apply(createElement, doc, ['html']);
+        return detachedDocument(root, null, null);
+    }
+    function DOMParser() {
+        if (!(this instanceof DOMParser)) {
+            throw new TypeErrorCtor("Failed to construct 'DOMParser': Please use the 'new' operator.");
+        }
+    }
+    DOMParser.prototype.parseFromString = function (string, type) {
+        type = StringCtor(type);
+        if (apply(indexOf, PARSE_TYPES, [type]) === -1) {
+            throw new TypeErrorCtor("Failed to execute 'parseFromString' on 'DOMParser': The provided value '" +
+                type + "' is not a valid enum value of type DOMParserSupportedType.");
+        }
+        if (type === 'text/html') {
+            var d = implementation.createHTMLDocument();
+            d.body.innerHTML = StringCtor(string);
+            return d;
+        }
+        var holder = apply(createElement, doc, ['div']);
+        holder.innerHTML = StringCtor(string);
+        var root = null;
+        for (var n = holder.firstChild; n; n = n.nextSibling) {
+            if (n.nodeType === 1) { root = n; break; }
+        }
+        if (root !== null) holder.removeChild(root);
+        return xmlDocument(root);
+    };
+    defineProperty(globalThis, 'DOMParser', { value: DOMParser, writable: true, configurable: true });
+    // `hasChildNodes` (hani layer 3 — off-table 2/6): DOMPurify asks it of
+    // every node it walks. Documents (the page's and parsed ones) always
+    // have their root; fragments keep their own (JS-side children).
+    function hasChildNodes() {
+        if (this === doc || apply(weakSetHas, detachedDocs, [this])) return true;
+        return nodeFirst(this._nodeId) != null;
+    }
+    defineProperty(globalThis.Node.prototype, 'hasChildNodes',
+                   { value: hasChildNodes, writable: true, configurable: true });
+    defineProperty(doc, 'hasChildNodes', { value: hasChildNodes, writable: true, configurable: true });
+    // The page document's lookups called on a parsed document (DOMPurify:
+    // `getElementsByTagName.call(parsed, 'body')`) look in that document.
+    var lookups = ['getElementsByTagName', 'getElementsByClassName', 'getElementById',
+                   'querySelector', 'querySelectorAll'];
+    for (var li = 0; li < lookups.length; li++) {
+        (function (name) {
+            var orig = doc[name];
+            if (typeof orig !== 'function') return;
+            doc[name] = function () {
+                if (this !== doc && this !== null && typeof this === 'object' &&
+                    apply(weakSetHas, detachedDocs, [this])) {
+                    return apply(this[name], this, arguments);
+                }
+                return apply(orig, this, arguments);
+            };
+        })(lookups[li]);
+    }
+
+    // ---- compareDocumentPosition / contains (round 5 2a) ---------------
+    // korea-kr: jQuery 3.7.1 sorts its sets with these. Nodes are wrappers
+    // with `_nodeId`; the document is the parent of the top-level nodes.
+    var nodeProto = globalThis.Node.prototype;
+    function positionId(node, method) {
+        if (node === doc) return -1;
+        if (node !== null && typeof node === 'object' && typeof node._nodeId === 'number') {
+            return node._nodeId;
+        }
+        throw new TypeErrorCtor("Failed to execute '" + method + "' on 'Node': parameter 1 is not of type 'Node'.");
+    }
+    function compareDocumentPosition(other) {
+        return nodePosition(positionId(this, 'compareDocumentPosition'),
+                            positionId(other, 'compareDocumentPosition'));
+    }
+    function contains(other) {
+        if (other == null) return false;
+        var self = positionId(this, 'contains'), them = positionId(other, 'contains');
+        return self === them || (nodePosition(self, them) & 0x10) !== 0;
+    }
+    // `isEqualNode` (hani layer 4 — off-table 4/6, the user's one-time
+    // 4th layer): Next's `updateHead` compares head tags with it. The
+    // document only equals itself.
+    function isEqualNode(other) {
+        if (other == null) return false;
+        var a = positionId(this, 'isEqualNode'), b = positionId(other, 'isEqualNode');
+        if (a === b) return true;
+        if (a === -1 || b === -1) return false;
+        return nodeEqual(a, b);
+    }
+    var methods = { compareDocumentPosition: compareDocumentPosition, contains: contains,
+                    isEqualNode: isEqualNode };
+    for (var m in methods) {
+        defineProperty(nodeProto, m, { value: methods[m], writable: true, configurable: true });
+        defineProperty(doc, m, { value: methods[m], writable: true, configurable: true });
+    }
+
+    // ---- dataset (round 5 2a) ------------------------------------------
+    // `data-*` through a DOMStringMap: kakaocorp's tiara reads
+    // `c.dataset.cookieMonsterSync`, google `b.dataset.ved`. One map per
+    // element; reads and writes go straight to the attributes.
+    var datasets = new WeakMap();
+    var weakGet = WeakMap.prototype.get, weakSet = WeakMap.prototype.set;
+    var replace = String.prototype.replace, strSlice = String.prototype.slice;
+    var test = RegExp.prototype.test;
+    var DASH_LOWER = /-[a-z]/;
+    function attrToProp(attr) {
+        return apply(replace, apply(strSlice, attr, [5]), [/-([a-z])/g, function (_, c) { return c.toUpperCase(); }]);
+    }
+    function propToAttr(prop) {
+        if (apply(test, DASH_LOWER, [prop])) {
+            throw domError('SyntaxError', "'" + prop + "' is not a valid dataset property name");
+        }
+        return 'data-' + apply(replace, prop, [/[A-Z]/g, function (c) { return '-' + c.toLowerCase(); }]);
+    }
+    function dataNames(nodeId) {
+        var out = [], names = attrNames(nodeId);
+        for (var i = 0; i < names.length; i++) {
+            var n = names[i];
+            if (n.length > 5 && apply(strSlice, n, [0, 5]) === 'data-') apply(push, out, [attrToProp(n)]);
+        }
+        return out;
+    }
+    var mapProto = {};
+    defineCtor('DOMStringMap', mapProto);
+    function makeDataset(nodeId) {
+        function key(prop) {
+            return typeof prop === 'string' && !apply(test, DASH_LOWER, [prop]) ? propToAttr(prop) : null;
+        }
+        return new ProxyCtor(create(mapProto), {
+            get: function (t, prop, receiver) {
+                var attr = key(prop);
+                var v = attr === null ? null : getAttr(nodeId, attr);
+                return v == null ? reflectGet(t, prop, receiver) : v;
+            },
+            set: function (t, prop, value) {
+                if (typeof prop !== 'string') return reflectSet(t, prop, value);
+                setAttr(nodeId, propToAttr(prop), StringCtor(value));
+                return true;
+            },
+            deleteProperty: function (t, prop) {
+                var attr = key(prop);
+                if (attr !== null) removeAttr(nodeId, attr);
+                return true;
+            },
+            has: function (t, prop) {
+                var attr = key(prop);
+                return (attr !== null && getAttr(nodeId, attr) != null) || reflectHas(t, prop);
+            },
+            ownKeys: function () { return dataNames(nodeId); },
+            getOwnPropertyDescriptor: function (t, prop) {
+                var attr = key(prop);
+                var v = attr === null ? null : getAttr(nodeId, attr);
+                if (v == null) return undefined;
+                return { value: v, writable: true, enumerable: true, configurable: true };
+            },
+            defineProperty: function () { return false; },
+        });
+    }
+    defineProperty(htmlProto, 'dataset', {
+        get: function () {
+            var map = apply(weakGet, datasets, [this]);
+            if (map === undefined) {
+                map = makeDataset(this._nodeId);
+                apply(weakSet, datasets, [this, map]);
+            }
+            return map;
+        },
+        configurable: true, enumerable: true,
     });
 })();
 "#;

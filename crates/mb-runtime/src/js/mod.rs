@@ -47,6 +47,7 @@ mod computed_style;
 mod console;
 mod cookie;
 mod crypto;
+mod css_api;
 mod custom_elements;
 mod dialogs;
 mod document;
@@ -56,7 +57,9 @@ mod element;
 pub mod error_location;
 mod event;
 mod fetch;
+mod html_api;
 mod insertion;
+mod performance;
 mod platform;
 mod popover;
 mod scroll;
@@ -320,6 +323,8 @@ impl JsRuntime {
                 pending_animation_frames.clone(),
             )
             .expect("timers should register");
+            console::register_console_timers(&ctx).expect("console timers should register");
+            performance::register_performance(&ctx).expect("performance should register");
             fetch::register_fetch(&ctx, location_url.clone()).expect("fetch should register");
             xhr::register_xhr(&ctx, location_url.clone()).expect("xhr should register");
             dialogs::register_dialogs(&ctx, dialog_buffer.clone())
@@ -327,6 +332,11 @@ impl JsRuntime {
             url_api::register_url(&ctx).expect("url should register");
             platform::register_platform(&ctx, viewport.clone(), layout_scroll.clone())
                 .expect("platform objects should register");
+            // Round 5 2a: `<a>`/`<area>` URL parts, `<canvas>`, `Audio`
+            // (prototypes `element.rs` hands out) and the `CSS` namespace.
+            html_api::register_html_api(&ctx, location_url.clone())
+                .expect("element interfaces should register");
+            css_api::register_css_api(&ctx).expect("CSS should register");
             computed_style::register_computed_style(
                 &ctx,
                 dom.clone(),

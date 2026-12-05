@@ -1248,3 +1248,467 @@ fn dialog_show_modal_refuses_an_already_open_dialog() {
         "\"true true false ok true InvalidStateError false a ok ok ok InvalidStateError InvalidStateError undefined\""
     );
 }
+
+// ---- Round 5 step 2a: the diagnosis-table APIs (docs/compat-round5.md) ------
+
+fn console_lines(browser: &BrowserState) -> Vec<String> {
+    browser
+        .js
+        .take_console_messages()
+        .into_iter()
+        .map(|m| format!("{}: {}", m.level, m.text))
+        .collect()
+}
+
+#[test]
+fn canvas_other_contexts_are_null_and_fingerprint_code_continues() {
+    // daum's app bundle fingerprints with a 2D context at top level; with
+    // no `getContext` at all it threw and the whole app never rendered.
+    // The 2D context draws nothing, so the fingerprint is `toDataURL`'s
+    // fixed "data:,"; other context ids are null (no WebGL — D10).
+    let mut b = page(
+        "<html><body><canvas id=k width=20></canvas><script>\
+           var c = document.createElement('canvas');\
+           var ctx = c.getContext('2d'), fp;\
+           if (ctx) { ctx.fillText('x', 0, 0); fp = c.toDataURL(); } else { fp = 'no-canvas'; }\
+           var gl = c.getContext('webgl') || c.getContext('experimental-webgl');\
+           var k = document.getElementById('k');\
+           var sizes = [c.width, c.height, k.width, k.height];\
+           c.width = 64; k.setAttribute('height', 'junk');\
+           sizes.push(c.getAttribute('width'), k.height);\
+           var result = [ctx === null, gl === null, fp, sizes.join(','), c.toDataURL(),\
+                         c instanceof HTMLCanvasElement].join('|');\
+           document.body.appendChild(document.createElement('p')).id = 'after';\
+         </script></body></html>",
+    );
+    assert_eq!(
+        run(&mut b, "result"),
+        "\"false|true|data:,|300,150,20,150,64,150|data:,|true\""
+    );
+    // The script ran past the canvas code.
+    element_by_id(&b, "after");
+    assert!(console_errors(&b).is_empty());
+}
+
+#[test]
+fn lottie_like_fill_style_on_2d_context_does_not_throw() {
+    // daum (stage 2, layer 2): lottie-player writes `fillStyle` on the 2D
+    // context without a null check, so a null `getContext('2d')` threw
+    // "cannot set property 'fillStyle' of null". The user's D10 change
+    // (2026-12-05): a context that keeps state and draws nothing.
+    let mut b = page(
+        "<html><body><canvas id=k></canvas><script>\
+           var c = document.getElementById('k');\
+           var ctx = c.getContext('2d');\
+           var same = ctx === c.getContext('2d') && ctx.canvas === c\
+                      && ctx instanceof CanvasRenderingContext2D;\
+           var defaults = [ctx.fillStyle, ctx.strokeStyle, ctx.font, ctx.lineWidth,\
+                           ctx.globalAlpha, ctx.globalCompositeOperation, ctx.lineCap,\
+                           ctx.textAlign, ctx.textBaseline, ctx.shadowColor,\
+                           ctx.imageSmoothingEnabled].join(',');\
+           ctx.fillStyle = '#123456'; ctx.lineWidth = 3; ctx.lineWidth = -1;\
+           ctx.globalAlpha = 2; ctx.lineCap = 'nope'; ctx.lineJoin = 'round';\
+           ctx.save(); ctx.fillStyle = 'red'; ctx.font = '20px serif';\
+           var inner = ctx.fillStyle + ',' + ctx.font;\
+           ctx.restore(); ctx.restore();\
+           var restored = [ctx.fillStyle, ctx.font, ctx.lineWidth, ctx.globalAlpha,\
+                           ctx.lineCap, ctx.lineJoin].join(',');\
+           ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.beginPath(); ctx.arc(0, 0, 5, 0, 6.3);\
+           ctx.fill(); ctx.fillRect(0, 0, 10, 10); ctx.drawImage(c, 0, 0); ctx.fillText('x', 0, 0);\
+           var g = ctx.createLinearGradient(0, 0, 1, 1); g.addColorStop(0, 'red');\
+           ctx.fillStyle = g; var gradientKept = ctx.fillStyle === g;\
+           ctx.setLineDash([2, 3, 4]); var dash = ctx.getLineDash().join(',');\
+           ctx.font = 'bold 20px serif';\
+           var width = ctx.measureText('ab한d').width;\
+           var img = ctx.getImageData(0, 0, 2, 3), sum = 0;\
+           for (var i = 0; i < img.data.length; i++) sum += img.data[i];\
+           var big; try { ctx.getImageData(0, 0, 100000, 100000); } catch (e) { big = e.name; }\
+           var blank = ctx.createImageData(img);\
+           c.width = 10;\
+           var afterResize = ctx.fillStyle + ',' + (ctx === c.getContext('2d'));\
+           var result = [same, defaults, inner, restored, gradientKept,\
+                         dash, width, img.width + 'x' + img.height,\
+                         img.data.length, sum, big, blank.data.length, afterResize,\
+                         c.getContext('webgl'), c.toDataURL()].join('|');\
+         </script></body></html>",
+    );
+    assert_eq!(
+        run(&mut b, "result"),
+        "\"true|#000000,#000000,10px sans-serif,1,1,source-over,butt,start,alphabetic,\
+         rgba(0, 0, 0, 0),true|red,20px serif|#123456,10px sans-serif,3,1,butt,round|true|\
+         2,3,4,2,3,4|48|2x3|24|0|RangeError|24|#000000,true||data:,\""
+    );
+    assert!(console_errors(&b).is_empty());
+}
+
+#[test]
+fn console_debug_logs() {
+    // daum's ad SDKs call `console.debug` (the round-4 "Na" error); the
+    // other console extras land as log lines in the observation's format.
+    let b = page(
+        "<html><body><script>\
+           console.debug('dbg', 1); console.info('inf'); console.trace('tr');\
+           console.dir({a: 1}); console.table([1, 2]);\
+           console.group('grp'); console.groupCollapsed(); console.groupEnd();\
+           console.count(); console.count(); console.count('k'); console.countReset(); console.count();\
+           console.time('t'); console.timeLog('t', 'mid'); console.timeEnd('t'); console.timeEnd('t');\
+           console.assert(1 === 1, 'fine'); console.assert(false, 'bad', 2); console.assert(0);\
+         </script></body></html>",
+    );
+    let lines = console_lines(&b);
+    assert_eq!(
+        lines,
+        vec![
+            "log: dbg 1",
+            "log: inf",
+            "log: tr",
+            "log: [object Object]",
+            "log: 1,2",
+            "log: grp",
+            "log: console.groupCollapsed",
+            "log: default: 1",
+            "log: default: 2",
+            "log: k: 1",
+            "log: default: 1",
+            "log: t: 0 ms mid",
+            "log: t: 0 ms",
+            "warn: Timer 't' does not exist",
+            "error: Assertion failed: bad 2",
+            "error: Assertion failed",
+        ]
+    );
+}
+
+#[test]
+fn navigator_platform_is_fixed() {
+    // The Kakao SDK builds its client string with
+    // `navigator.platform.replace(…)`; undefined killed the SDK and Nuxt's
+    // hydration with it (kakaocorp, korea-kr). The values are fixed — the
+    // real machine never shows through (determinism, fingerprinting).
+    let mut b = page(
+        "<html><body><script>\
+           var os = 'os/' + navigator.platform.replace(/ /g, '_');\
+           try { navigator.platform = 'Win32'; navigator.hardwareConcurrency = 64; } catch (e) {}\
+           var result = [os, navigator.platform, navigator.vendor, navigator.hardwareConcurrency,\
+                         navigator.maxTouchPoints, navigator.cookieEnabled, navigator.onLine].join('|');\
+         </script></body></html>",
+    );
+    assert_eq!(
+        run(&mut b, "result"),
+        "\"os/MacIntel|MacIntel|Google Inc.|8|0|true|true\""
+    );
+}
+
+#[test]
+fn anchor_url_parts_resolve_against_base() {
+    // hani: axios' `isURLSameOrigin` parses URLs with an `<a>` and reads
+    // `a.pathname.charAt(0)`; with no URL parts the Next `_app` chunk threw.
+    let mut b = page(
+        "<html><body><a id=rel href='../api/x?q=1#h'>r</a><area id=ar href='//cdn.example.test:8443/i.png'>\
+         <a id=none>n</a><a id=bad href='http://[::1'>b</a><script>\
+           function resolveURL(url) {\
+             var a = document.createElement('a'); a.setAttribute('href', url);\
+             return { href: a.href, protocol: a.protocol ? a.protocol.replace(/:$/, '') : '',\
+                      host: a.host, search: a.search ? a.search.replace(/^\\?/, '') : '',\
+                      hash: a.hash ? a.hash.replace(/^#/, '') : '', hostname: a.hostname, port: a.port,\
+                      pathname: (a.pathname.charAt(0) === '/') ? a.pathname : '/' + a.pathname };\
+           }\
+           var here = resolveURL(location.href), api = resolveURL('/v1/items');\
+           var same = api.protocol === here.protocol && api.host === here.host;\
+           var r = document.getElementById('rel'), ar = document.getElementById('ar');\
+           var n = document.getElementById('none'), bad = document.getElementById('bad');\
+           var result = [same, api.href, api.pathname,\
+             r.href, String(r), r + '', r.origin, r.protocol, r.host, r.hostname, r.port,\
+             r.pathname, r.search, r.hash, r.getAttribute('href'),\
+             ar.href, ar.host, ar.port, ar.origin,\
+             JSON.stringify([n.href, n.pathname, n.origin]),\
+             JSON.stringify([bad.href, bad.pathname, bad.host]),\
+             r instanceof HTMLAnchorElement, ar instanceof HTMLAreaElement].join('|');\
+         </script></body></html>",
+    );
+    assert_eq!(
+        run(&mut b, "result"),
+        "\"true|https://www.example.test/v1/items|/v1/items|\
+         https://www.example.test/api/x?q=1#h|https://www.example.test/api/x?q=1#h|\
+         https://www.example.test/api/x?q=1#h|https://www.example.test|https:|www.example.test|\
+         www.example.test||/api/x|?q=1|#h|../api/x?q=1#h|\
+         https://cdn.example.test:8443/i.png|cdn.example.test:8443|8443|https://cdn.example.test:8443|\
+         [\\\"\\\",\\\"\\\",\\\"\\\"]|[\\\"http://[::1\\\",\\\"\\\",\\\"\\\"]|true|true\""
+    );
+}
+
+#[test]
+fn anchor_pathname_setter_rewrites_href() {
+    // Writing a part rewrites the `href` attribute (HTMLHyperlinkElementUtils);
+    // the `href` setter stores what it was given, the getter resolves it.
+    let mut b = page(
+        "<html><body><a id=a href='https://x.test/a?b#c'>a</a><a id=r>r</a><script>\
+           var a = document.getElementById('a');\
+           a.pathname = '/new path'; var p1 = a.getAttribute('href');\
+           a.search = 'q=2'; a.hash = 'top'; a.port = '8080'; a.hostname = 'y.test';\
+           var p2 = a.getAttribute('href');\
+           a.protocol = 'http'; var p3 = a.href;\
+           var r = document.getElementById('r'); r.href = 'next.html';\
+           r.search = '?k=v';\
+           var result = [p1, p2, p3, r.getAttribute('href'), r.href].join('|');\
+         </script></body></html>",
+    );
+    assert_eq!(
+        run(&mut b, "result"),
+        "\"https://x.test/new%20path?b#c|https://y.test:8080/new%20path?q=2#top|\
+         http://y.test:8080/new%20path?q=2#top|https://www.example.test/docs/next.html?k=v|\
+         https://www.example.test/docs/next.html?k=v\""
+    );
+}
+
+#[test]
+fn dataset_reflects_data_attributes() {
+    // kakaocorp (tiara's `c.dataset.cookieMonsterSync`), yna, google
+    // (`b.dataset.ved`) read `data-*` through `dataset`. Key order is the
+    // engine's attribute order (sorted — same as `attributes`), and a
+    // custom element still hears about a write made through `dataset`.
+    let mut b = page(
+        "<html><body><div id=d data-cookie-monster-sync=1 data-ved='abc' data-x-y-z=3 title=t>d</div><script>\
+           var d = document.getElementById('d'), ds = d.dataset;\
+           var read = [ds.cookieMonsterSync, ds.ved, ds.xYZ, ds.title, 'ved' in ds, ds === d.dataset];\
+           ds.fooBar = 7; delete ds.ved;\
+           var err = ''; try { ds['bad-name'] = 1; } catch (e) { err = e.name; }\
+           var result = [read.join(','), d.getAttribute('data-foo-bar'), d.hasAttribute('data-ved'),\
+                         Object.keys(ds).join(','), err, JSON.stringify(ds)].join('|');\
+           var seen = [];\
+           customElements.define('x-w', class extends HTMLElement {\
+             static get observedAttributes() { return ['data-state']; }\
+             attributeChangedCallback(n, o, v) { seen.push(n + ':' + o + '>' + v); } });\
+           var w = document.createElement('x-w'); w.dataset.state = 'on'; delete w.dataset.state;\
+         </script></body></html>",
+    );
+    assert_eq!(
+        run(&mut b, "result + '|' + seen.join(' ')"),
+        "\"1,abc,3,,true,true|7|false|cookieMonsterSync,fooBar,xYZ|SyntaxError|\
+         {\\\"cookieMonsterSync\\\":\\\"1\\\",\\\"fooBar\\\":\\\"7\\\",\\\"xYZ\\\":\\\"3\\\"}|\
+         data-state:null>on data-state:on>null\""
+    );
+}
+
+#[test]
+fn compare_document_position_orders_nodes() {
+    // korea-kr: jQuery 3.7.1 sorts sets with `compareDocumentPosition`
+    // (the timer callback died there); `contains` is its other half.
+    let mut b = page_with_scripts(
+        "<html><body><div id=p><span id=a>a</span><span id=b>b</span></div>\
+         <script src='https://www.example.test/jquery.js'></script><script>\
+           var p = document.getElementById('p'), a = document.getElementById('a'),\
+               b = document.getElementById('b'), t = a.firstChild, loose = document.createElement('i');\
+           var order = $('#b').add('#a').add('#p').get().map(function (e) { return e.id; }).join(',');\
+           var cdp = [a.compareDocumentPosition(b), b.compareDocumentPosition(a),\
+                      p.compareDocumentPosition(t), t.compareDocumentPosition(p),\
+                      a.compareDocumentPosition(a), document.compareDocumentPosition(b),\
+                      loose.compareDocumentPosition(a) & 0x21];\
+           var has = [p.contains(t), a.contains(a), a.contains(b), a.contains(null),\
+                      document.contains(b), document.contains(loose), document.body.contains(p)];\
+           var result = [order, cdp.join(','), has.join(',')].join('|');\
+         </script></body></html>",
+        &[("https://www.example.test/jquery.js", JQUERY_3_7_1)],
+    );
+    assert_eq!(
+        run(&mut b, "result"),
+        "\"p,a,b|4,2,20,10,0,20,33|true,true,false,false,true,false,true\""
+    );
+}
+
+#[test]
+fn performance_mark_uses_engine_clock() {
+    // google's timer callbacks call `window.performance.mark`; hani's Next
+    // app measures from the legacy `'navigationStart'` name. Times come
+    // from the engine clock (deterministic under the agent's virtual
+    // clock), and the buffer keeps the newest 10,000 entries.
+    let html = "<html><body><script>\
+           performance.mark('a');\
+           var errs = [];\
+           try { performance.measure('m', 'nope'); } catch (e) { errs.push(e.name); }\
+           for (var i = 0; i < 10005; i++) performance.mark('n' + i);\
+           var many = performance.getEntriesByType('mark');\
+           var cap = [many.length, many[0].name, many[many.length - 1].name].join(',');\
+           performance.clearMarks(); performance.mark('a');\
+         </script></body></html>";
+    let mut b = page(html);
+    let clock = mb_runtime::js::FixedClock::from_millis(5_000);
+    b.set_js_options(mb_runtime::js::JsOptions {
+        fixed_clock: Some(clock.clone()),
+        random_seed: None,
+    });
+    clock.advance(250);
+    let result = run(
+        &mut b,
+        "var b = performance.mark('b', { detail: 'd' });\
+         var m = performance.measure('ab', 'a', 'b');\
+         var m2 = performance.measure('toNow', { start: 'a' });\
+         var nav = performance.measure('sinceLoad', 'navigationStart').duration;\
+         var e = performance.getEntriesByName('ab')[0];\
+         performance.clearMarks('a');\
+         [cap, errs.join(), performance.now(), b.startTime, b.detail, b.entryType,\
+          e.duration, e.startTime, e.entryType, m === e, m2.duration, nav,\
+          performance.getEntriesByType('mark').map(function (x) { return x.name; }).join(),\
+          performance.getEntries().length, typeof performance.timeOrigin].join('|')",
+    );
+    assert_eq!(
+        result,
+        "\"10000,n5,n10004|SyntaxError|250|250|d|mark|250|0|measure|true|250|250|b|4|number\""
+    );
+}
+
+#[test]
+fn css_supports_matches_at_supports() {
+    // google: `CSS.supports(…)` at top level. Same answer as the cascade's
+    // `@supports` ("supported" = rendered), so script and sheet agree.
+    let mut b = page(
+        "<html><head><style>\
+           #s { color: rgb(1, 1, 1) } @supports (position: sticky) { #s { color: rgb(2, 2, 2) } }\
+           #g { color: rgb(1, 1, 1) } @supports (display: grid) { #g { color: rgb(2, 2, 2) } }\
+         </style></head><body><p id=s>s</p><p id=g>g</p><script>\
+           var sheet = function (id) { return getComputedStyle(document.getElementById(id)).color === 'rgb(2, 2, 2)'; };\
+           var result = [CSS.supports('position', 'sticky'), sheet('s'),\
+                         CSS.supports('display', 'grid'), sheet('g'),\
+                         CSS.supports('(display: flex) and (not (display: frobnicate))'),\
+                         CSS.supports('display: flex'), CSS.supports('selector(a > b)'),\
+                         CSS.supports('--x', 'anything'), CSS.supports('nonsense'),\
+                         CSS.escape('a.b#1'), CSS.escape('1a'), CSS.escape('-'), CSS.escape('x\\0y')].join('|');\
+         </script></body></html>",
+    );
+    assert_eq!(
+        run(&mut b, "result"),
+        "\"false|false|true|true|true|true|true|true|false|a\\\\.b\\\\#1|\\\\31 a|\\\\-|x\u{FFFD}y\""
+    );
+}
+
+#[test]
+fn audio_play_rejects() {
+    // korea-kr's page script builds `new Audio()` up front (the timer
+    // callback died on `Audio is not defined`). We have no sound: `play()`
+    // rejects like an autoplay-blocked browser, the page's catch runs.
+    let mut b = page(
+        "<html><body><script>\
+           var log = [], a = new Audio('clip.mp3'), b = document.createElement('audio');\
+           a.play().then(function () { log.push('played'); }, function (e) { log.push(e.name); });\
+           b.play().catch(function (e) { log.push('b:' + e.name); });\
+           a.pause(); a.load();\
+           var result = [a instanceof HTMLAudioElement, a.tagName, a.getAttribute('src'), a.paused,\
+                         a.canPlayType('audio/mpeg') === '', a.isConnected].join('|');\
+         </script></body></html>",
+    );
+    frame(&mut b, 800, 600);
+    assert_eq!(
+        run(&mut b, "result + '|' + log.join(' ')"),
+        "\"true|AUDIO|clip.mp3|true|true|false|NotAllowedError b:NotAllowedError\""
+    );
+}
+
+// ---- Round 5 step 2 — layer 2 (hani): DOMParser (off-table 1/6) -------------
+
+#[test]
+fn dom_parser_parses_html_into_a_detached_document() {
+    // hani: DOMPurify parses with `new DOMParser().parseFromString(…,
+    // 'text/html')` and finds the body with the page document's own
+    // `getElementsByTagName` called on the parsed document. Without
+    // DOMParser it fell back to `implementation.createDocument` (missing)
+    // and the Next app died. The parsed tree is detached: its scripts
+    // never run and the page's own body is never what gets sanitized.
+    let mut b = page(
+        "<html><body><p id=page>page</p><script>\
+           var html = '<remove></remove><p id=x title=t>hi <b>there</b><script>window.ran = 1<\\/script></p>';\
+           var d = new DOMParser().parseFromString(html, 'text/html');\
+           var body = document.getElementsByTagName.call(d, 'body')[0];\
+           var found = [d.nodeType, d.documentElement.nodeName, body === d.body, body !== document.body,\
+                        d.getElementById('x').title, d.querySelector('b').textContent,\
+                        document.getElementById('x'), typeof window.ran, d.body.firstChild.nodeName];\
+           body.removeChild(body.firstChild);\
+           var clean = body.innerHTML;\
+           document.body.appendChild(body.firstChild);\
+           var xml = new DOMParser().parseFromString('<root><item a=\"1\"></item></root>', 'application/xml');\
+           var created = document.implementation.createDocument('http://www.w3.org/1999/xhtml', 'template', null);\
+           created.documentElement.innerHTML = '<i>x</i>';\
+           var bad = ''; try { new DOMParser().parseFromString('x', 'text/plain'); } catch (e) { bad = e.name; }\
+           var result = [found.join(','), clean, document.getElementById('x').textContent,\
+                         document.getElementById('page').textContent,\
+                         xml.documentElement.nodeName + xml.documentElement.firstChild.getAttribute('a'), xml.body,\
+                         created.documentElement.innerHTML, created.body === null, bad].join('|');\
+         </script></body></html>",
+    );
+    assert_eq!(
+        run(&mut b, "result"),
+        "\"9,HTML,true,true,t,there,,undefined,REMOVE|\
+         <p id=\\\"x\\\" title=\\\"t\\\">hi <b>there</b><script>window.ran = 1</script></p>|\
+         hi therewindow.ran = 1|page|ROOT1||<i>x</i>|true|TypeError\""
+    );
+}
+
+#[test]
+fn has_child_nodes_lets_a_sanitizer_walk_the_tree() {
+    // hani layer 3 (off-table 2/6): DOMPurify asks `e.hasChildNodes()` of
+    // every element it walks; without it the sanitizer threw and the Next
+    // app fell over again.
+    let mut b = page(
+        "<html><body><div id=d><p>x</p></div><span id=e></span><script>\
+           var d = document.getElementById('d'), e = document.getElementById('e');\
+           var parsed = new DOMParser().parseFromString('<i>a</i>', 'text/html');\
+           var kept = [], it = document.createNodeIterator(d, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT), n;\
+           while ((n = it.nextNode())) kept.push(n.nodeName + ':' + n.hasChildNodes());\
+           var result = [kept.join(','), e.hasChildNodes(), document.hasChildNodes(),\
+                         parsed.hasChildNodes(), parsed.body.hasChildNodes(),\
+                         document.createDocumentFragment().hasChildNodes()].join('|');\
+         </script></body></html>",
+    );
+    assert_eq!(
+        run(&mut b, "result"),
+        "\"DIV:true,P:true,#text:false|false|true|true|true|false\""
+    );
+}
+
+#[test]
+fn image_constructor_builds_an_img() {
+    // hani (stage 2, layer 4 — user's one-time exception): Swiper's
+    // `loadImage` does `new window.Image()`; without the constructor it
+    // threw "not a constructor" and the slider code stopped.
+    let mut b = page(
+        "<html><body><script>\
+           var a = new Image(), s = new Image(10, 20);\
+           a.src = 'x.png';\
+           var bad; try { Image(); } catch (e) { bad = e.name; }\
+           var result = [a.tagName, a instanceof HTMLImageElement, a instanceof Image,\
+                         Image.prototype === HTMLImageElement.prototype,\
+                         a.getAttribute('src'), a.hasAttribute('width'),\
+                         s.getAttribute('width') + 'x' + s.getAttribute('height'),\
+                         a.parentNode, document.createElement('img') instanceof HTMLImageElement,\
+                         bad].join('|');\
+         </script></body></html>",
+    );
+    assert_eq!(
+        run(&mut b, "result"),
+        "\"IMG|true|true|true|x.png|false|10x20||true|TypeError\""
+    );
+}
+
+#[test]
+fn is_equal_node_compares_trees() {
+    // hani (layer 4): Next's `updateHead` compares the new `<head>` tags
+    // with `isEqualNode` before swapping them.
+    let mut b = page(
+        "<html><head><meta name=a content=1><meta content=1 name=a><meta name=a content=2>\
+         </head><body><div id=x class=c><p>hi <b>you</b></p></div>\
+         <div class=c id=x><p>hi <b>you</b></p></div><div id=x class=c><p>hi <b>me</b></p></div>\
+         <script>\
+           var m = document.getElementsByTagName('meta');\
+           var d = document.getElementsByTagName('div');\
+           var made = document.createElement('meta');\
+           made.setAttribute('content', '1'); made.setAttribute('name', 'a');\
+           var t1 = document.createTextNode('z'), t2 = document.createTextNode('z');\
+           var result = [m[0].isEqualNode(m[1]), m[0].isEqualNode(m[2]), m[0].isEqualNode(made),\
+                         d[0].isEqualNode(d[1]), d[0].isEqualNode(d[2]), d[0].isEqualNode(null),\
+                         t1.isEqualNode(t2), t1.isEqualNode(m[0]), m[0].isEqualNode(m[0])].join('|');\
+         </script></body></html>",
+    );
+    assert_eq!(
+        run(&mut b, "result"),
+        "\"true|false|true|true|false|false|true|false|true\""
+    );
+}

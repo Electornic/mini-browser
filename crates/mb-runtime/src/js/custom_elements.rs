@@ -392,6 +392,31 @@ const CUSTOM_ELEMENTS_BOOT: &str = r#"
             });
         })(reflected[ri]);
     }
+    // `dataset` writes (round 5 2a): same snapshot / diff around the
+    // map's set and delete.
+    var datasetDesc = getOwnDesc(elemProto, 'dataset');
+    if (datasetDesc && datasetDesc.get) {
+        var getDataset = datasetDesc.get;
+        var ProxyCtor = Proxy, reflectSet = Reflect.set, reflectDelete = Reflect.deleteProperty;
+        defineProperty(elemProto, 'dataset', {
+            get: function () {
+                var map = apply(getDataset, this, []);
+                var rec = anyDefined ? observedOf(this) : null;
+                if (!rec) return map;
+                var el = this;
+                function watched(op) {
+                    return function (t, prop, value) {
+                        var before = snapshot(rec, el._nodeId);
+                        var r = op === 'set' ? reflectSet(map, prop, value) : reflectDelete(map, prop);
+                        diff(rec, el, before);
+                        return r;
+                    };
+                }
+                return new ProxyCtor(map, { set: watched('set'), deleteProperty: watched('delete') });
+            },
+            configurable: true, enumerable: datasetDesc.enumerable,
+        });
+    }
     var classListDesc = getOwnDesc(elemProto, 'classList');
     if (classListDesc && classListDesc.get) {
         var getList = classListDesc.get;

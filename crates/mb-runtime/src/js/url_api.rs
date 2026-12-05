@@ -10,7 +10,7 @@ use url::{Url, quirks};
 
 /// [href, origin, protocol, username, password, host, hostname, port,
 /// pathname, search, hash] — the order the bootstrap indexes.
-fn parts(url: &Url) -> Vec<String> {
+pub(super) fn parts(url: &Url) -> Vec<String> {
     vec![
         quirks::href(url).to_string(),
         quirks::origin(url),
@@ -26,11 +26,43 @@ fn parts(url: &Url) -> Vec<String> {
     ]
 }
 
-fn parse(input: &str, base: Option<&str>) -> Option<Url> {
+pub(super) fn parse(input: &str, base: Option<&str>) -> Option<Url> {
     match base {
         Some(base) => Url::parse(base).ok()?.join(input).ok(),
         None => Url::parse(input).ok(),
     }
+}
+
+/// `href` with one part (`which` — a URL API setter name) set to `value`,
+/// as parts; `None` when `href` (or a new `href`) doesn't parse.
+pub(super) fn set_part(href: &str, which: &str, value: &str) -> Option<Vec<String>> {
+    let mut url = Url::parse(href).ok()?;
+    match which {
+        "href" => url = Url::parse(value).ok()?,
+        "protocol" => {
+            let _ = quirks::set_protocol(&mut url, value);
+        }
+        "username" => {
+            let _ = quirks::set_username(&mut url, value);
+        }
+        "password" => {
+            let _ = quirks::set_password(&mut url, value);
+        }
+        "host" => {
+            let _ = quirks::set_host(&mut url, value);
+        }
+        "hostname" => {
+            let _ = quirks::set_hostname(&mut url, value);
+        }
+        "port" => {
+            let _ = quirks::set_port(&mut url, value);
+        }
+        "pathname" => quirks::set_pathname(&mut url, value),
+        "search" => quirks::set_search(&mut url, value),
+        "hash" => quirks::set_hash(&mut url, value),
+        _ => {}
+    }
+    Some(parts(&url))
 }
 
 pub(super) fn register_url(ctx: &Ctx<'_>) -> Result<()> {
@@ -49,33 +81,7 @@ pub(super) fn register_url(ctx: &Ctx<'_>) -> Result<()> {
         "__mb_url_set",
         Func::from(
             |href: String, which: String, value: String| -> Option<Vec<String>> {
-                let mut url = Url::parse(&href).ok()?;
-                match which.as_str() {
-                    "href" => url = Url::parse(&value).ok()?,
-                    "protocol" => {
-                        let _ = quirks::set_protocol(&mut url, &value);
-                    }
-                    "username" => {
-                        let _ = quirks::set_username(&mut url, &value);
-                    }
-                    "password" => {
-                        let _ = quirks::set_password(&mut url, &value);
-                    }
-                    "host" => {
-                        let _ = quirks::set_host(&mut url, &value);
-                    }
-                    "hostname" => {
-                        let _ = quirks::set_hostname(&mut url, &value);
-                    }
-                    "port" => {
-                        let _ = quirks::set_port(&mut url, &value);
-                    }
-                    "pathname" => quirks::set_pathname(&mut url, &value),
-                    "search" => quirks::set_search(&mut url, &value),
-                    "hash" => quirks::set_hash(&mut url, &value),
-                    _ => {}
-                }
-                Some(parts(&url))
+                set_part(&href, &which, &value)
             },
         ),
     )?;

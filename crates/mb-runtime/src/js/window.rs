@@ -91,6 +91,19 @@ fn register_navigator(ctx: &Ctx<'_>) -> Result<()> {
             Object.defineProperty(navigator, 'languages', {
                 get: function () { return langs; }, enumerable: true,
             });
+            // Round 5 2a — the Kakao SDK builds its client string with
+            // `navigator.platform.replace(…)` (kakaocorp, korea-kr, apple).
+            // Fixed values matching the network User-Agent (Chrome on a
+            // Mac — `net.rs`), never the real machine: determinism, and
+            // nothing to fingerprint. Getters, so writes don't stick.
+            var fixed = { platform: 'MacIntel', vendor: 'Google Inc.', hardwareConcurrency: 8,
+                          maxTouchPoints: 0, cookieEnabled: true, onLine: true };
+            Object.keys(fixed).forEach(function (name) {
+                var value = fixed[name];
+                Object.defineProperty(navigator, name, {
+                    get: function () { return value; }, enumerable: true,
+                });
+            });
         })();"#,
     )?;
     Ok(())

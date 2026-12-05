@@ -1,6 +1,6 @@
 # 호환성 5차 설계 — 에이전트 행동 + 스크립트 불러오기 + 생성 콘텐츠
 
-> 상태: **1단계 완료 (2026-12-05)**([1단계 끝](#1단계-끝-2026-12-05)) — eval 재실행·IME 주소창/비밀번호 확인은 사용자 쪽 대기. 다음 = 2단계. **0단계 완료 (2026-11-29) — ②′·②s 목표 창 확정(사용자 "네, 둘 다")**([0단계 메모](#0단계--측정-정비)). **설계 확정 (2026-11-29)** — 결정 D1–D10 은 사용자가 2026-11-29 에 권고안대로 정했다("권고대로" — 재검토가 올린 결정 항목 넷 포함). 5차 진행 중에 올 결정 지점은 ②′·②s 목표 창(`r5-base` 직후)과 `:defined`(`r5-load-3d` 측정 뒤)·4a 의 `style_layout_ms` ×1.15 초과 시(넘으면 사용자 확인)다. 출발점은 `main` `8efaca8`(테스트 1365, 호환성 4차 완료 — [compat-round4.md](compat-round4.md#4차-완료-2026-11-29)). 같은 날 두 갈래 리뷰(코드 대조·웹 표준/측정)와 문서 전체 재검토(일관성·구현 가능성)를 반영했다 — 리뷰가 바로잡은 것은 [리뷰가 바로잡은 것](#리뷰가-바로잡은-것)에 모았고, 본문은 이미 고쳤다.
+> 상태: **2단계 진행 중 — 2a + hani 2–4겹 + daum 2겹 끝(커밋 대기, 2026-12-05) · hani 회복(265 요소, ① 2/3) · ②′ intercepted 73 → 80(hani 새 `sr-only` 라디오 7) 로 멈춤 규칙 걸림 → 보고·결정 대기**([2단계 메모](#2단계-메모)). **1단계 완료 (2026-12-05)**([1단계 끝](#1단계-끝-2026-12-05)) — eval 재실행·IME 주소창/비밀번호 확인은 사용자 쪽 대기. 다음 = 2단계. **0단계 완료 (2026-11-29) — ②′·②s 목표 창 확정(사용자 "네, 둘 다")**([0단계 메모](#0단계--측정-정비)). **설계 확정 (2026-11-29)** — 결정 D1–D10 은 사용자가 2026-11-29 에 권고안대로 정했다("권고대로" — 재검토가 올린 결정 항목 넷 포함). 5차 진행 중에 올 결정 지점은 ②′·②s 목표 창(`r5-base` 직후)과 `:defined`(`r5-load-3d` 측정 뒤)·4a 의 `style_layout_ms` ×1.15 초과 시(넘으면 사용자 확인)다. 출발점은 `main` `8efaca8`(테스트 1365, 호환성 4차 완료 — [compat-round4.md](compat-round4.md#4차-완료-2026-11-29)). 같은 날 두 갈래 리뷰(코드 대조·웹 표준/측정)와 문서 전체 재검토(일관성·구현 가능성)를 반영했다 — 리뷰가 바로잡은 것은 [리뷰가 바로잡은 것](#리뷰가-바로잡은-것)에 모았고, 본문은 이미 고쳤다.
 >
 > 이 문서의 수치는 전부 4차 동결 코퍼스를 오프라인으로 재생한 `r4-final`(`b6bfba6` 엔진) 출력과, 그 캐시의 문서 본문을 세어 얻었다. 사이트는 다시 방문하지 않았다. 코드 위치는 `8efaca8` 기준이다.
 
@@ -299,7 +299,7 @@ mdn 사이드바 124 와 같은 `clipped` 는 Chrome 에서는 사이드바를 �
 | `:has()`·CSS 중첩·`@import`·`@container`·`:is` 메모·`<body>` taffy 고유 | **뺀다**(4차 D7 그대로) | 같은 이유 |
 | 가로 스크롤·`scroll-snap` | **뺀다** | D4 |
 | HTTP 쿠키(4차 D8 c)·둘째 쪽 녹화(4차 D2 다) | **뺀다** | 자격증명·녹화 설계가 따로 필요 |
-| 캔버스 그리기 | **뺀다** — `getContext` 는 `null` | 명세는 지원 안 하는 문맥에 `null` 을 허락하지만, **실제 브라우저에서 `"2d"` 는 늘 지원된다** — Chrome 에서 `null` 은 안 나온다. 그래서 `null` 을 확인하지 않는 코드는 "not a function" 대신 "… of null" 로 죽는다(④ 에서 missing-api 로 셈 — D9). daum 의 지문 코드는 `null` 이면 넘어가게 짜여 있다. 그리지 않는 2D 문맥 스텁은 지문 코드가 결과를 읽어 다른 길로 갈 수 있어 넣지 않는다(겹이 그것을 요구하면 다시 봄) |
+| 캔버스 그리기 | **뺀다** — `getContext` 는 `null` | 명세는 지원 안 하는 문맥에 `null` 을 허락하지만, **실제 브라우저에서 `"2d"` 는 늘 지원된다** — Chrome 에서 `null` 은 안 나온다. 그래서 `null` 을 확인하지 않는 코드는 "not a function" 대신 "… of null" 로 죽는다(④ 에서 missing-api 로 셈 — D9). daum 의 지문 코드는 `null` 이면 넘어가게 짜여 있다. 그리지 않는 2D 문맥 스텁은 지문 코드가 결과를 읽어 다른 길로 갈 수 있어 넣지 않는다(겹이 그것을 요구하면 다시 봄). **사용자 결정 2026-12-05: 넣기** — daum 2겹(lottie-player 가 `null` 문맥에 `fillStyle`)이 요구해서, `getContext('2d')` 는 상태만 있고 그리지 않는 문맥(다른 id 는 `null` 그대로, 표 안 API 라 표 밖 수에 안 셈 — [2단계 메모](#2단계-메모)) |
 
 **결정(2026-11-29, 사용자 — "권고대로")**: 위 표 그대로 — "뺀다" 행은 6차 이후, `outline` 그리기·`함수.arguments` 근사·최소 `ReadableStream` 은 넣고, `getContext` 는 `null`.
 
@@ -727,6 +727,82 @@ API 마다 증상 테스트 하나(`tests/js_api.rs`): `canvas_get_context_is_nu
 
 M (3일, 겹 규칙으로 묶음).
 
+### 2단계 메모
+
+"전" 라벨은 `r5-act-1e`(1단계 마지막 — 부록 D). 그 뒤 `perf/idle-redraw` 병합(`6a41371`)이 엔진을 바꿨으므로 같은 엔진으로 `r5-js-0` 을 먼저 쟀다 — **시간 열 말고 `r5-act-1e` 와 전부 같다**(요소 diff 0). 2단계는 probe 를 바꾸지 않는다. 하위 부분을 하나씩 끝내고 부모 세션이 검증·커밋한다(2a → 2b → 2c). **표 밖 API 4/6**(hani 2겹 `DOMParser`+`implementation.createDocument` = 한 가족 1 · hani 3겹 `hasChildNodes` = 2 · hani 4겹 `Image` = 3 · `isEqualNode` = 4).
+
+**2a — 진단표 API(2026-12-05 — 끝, 커밋 대기, `r5-js-1`)**. 테스트 1483 → **1493**(+10 — 런타임 `tests/js_api.rs`: 문서의 2a 목록 그대로 `canvas_get_context_is_null_and_fingerprint_code_continues`·`console_debug_logs`·`navigator_platform_is_fixed`·`anchor_url_parts_resolve_against_base`·`anchor_pathname_setter_rewrites_href`·`dataset_reflects_data_attributes`·`compare_document_position_orders_nodes`·`performance_mark_uses_engine_clock`·`css_supports_matches_at_supports`·`audio_play_rejects` — 열 개 모두 구현 전 실패 확인). `#[ignore]` 8 그대로.
+- **한 것**:
+  - 새 `js/html_api.rs`: `<a>`/`<area>` HTMLHyperlinkElementUtils(`href` 절대 URL·`toString`·`origin` 읽기 전용·나머지 아홉은 읽기·쓰기 — 쓰기는 `href` 속성을 고침), `<canvas>`(`getContext` → `null`·`toDataURL` → `"data:,"`·`width`/`height` 반사, 기본 300×150, HTML 음 아닌 정수 규칙), `Audio` 생성자 + `<audio>` 의 `play()`(거절 — `NotAllowedError`)·`pause`·`load`·`canPlayType`(`""`)·`paused`(늘 참). 프로토타입은 `element.rs` `protoFor` 의 태그 표(`DIALOG`·`A`·`AREA`·`CANVAS`·`AUDIO` — `<dialog>` 방식을 표로 넓힘).
+  - `url_api.rs`: `parse`·`parts`·`set_part`(옛 `__mb_url_set` 의 본문)를 `pub(super)` 로 — `URL` 과 링크가 같은 분해·세터를 쓴다.
+  - `dom_api.rs`: `Node.prototype.compareDocumentPosition`·`contains`(+ `document` 에 — `document` 는 평범한 객체), Rust 훅 `node_position`; `HTMLElement.prototype.dataset`(DOMStringMap Proxy, 요소마다 하나 — `WeakMap`, 이름 변환·`-소문자` 는 `SyntaxError`). `custom_elements.rs` 감싸기 목록에 `dataset` 쓰기·지우기(관찰 속성의 `attributeChangedCallback` — AGENTS.md 규칙).
+  - 새 `js/performance.rs`: `performance.now`·`timeOrigin`·`mark`·`measure`(이름·숫자·옵션 객체 `start`/`end`/`duration`/`detail`, 없는 이름은 `SyntaxError`)·`getEntries`·`getEntriesByType`·`getEntriesByName`·`clearMarks`·`clearMeasures`·`toJSON`. 엔진 시계(`__mb_clock_now`, 런타임 시작 기준), 항목 **10,000 상한**(mark + measure, 오래된 것부터 버림 — 첫 버림에 문서당 콘솔 경고 한 줄; 머리 색인으로 버려 push 마다 옮기지 않음).
+  - 새 `js/css_api.rs`: `CSS.supports`(두 인자 = 선언, 한 인자 = 조건 → 안 풀리면 괄호로 감싸 다시 — 브라우저와 같음; 판정은 `css::supports::evaluate`)·`CSS.escape`(CSSOM 식별자 직렬화).
+  - `console.rs`: `debug`·`info`·`trace`·`dir`·`dirxml`·`table` = log 줄, `group`/`groupCollapsed` = 라벨(없으면 `console.group…`) log 줄, `groupEnd` 없음, `count`/`countReset`(`라벨: n`), `assert` 실패 = **error** 줄 `Assertion failed: …`(Chrome 과 같음 — 문서의 "log 로"에서 이것만 다름), `time`/`timeLog`/`timeEnd` = 엔진 시계 정수 ms(`t: 12 ms`, 없는 타이머는 warn) — 타이머 뒤에 붙는 `register_console_timers`.
+  - `window.rs`: `navigator.platform` `"MacIntel"`·`vendor` `"Google Inc."`·`hardwareConcurrency` 8·`maxTouchPoints` 0·`cookieEnabled`·`onLine` 참(게터 — 쓰기 안 먹음).
+- **구현에서 정한 것**(문서가 말하지 않은 자리):
+  - **링크의 기준 URL = 문서 URL**(`location_url`): 링크 이동의 `resolve_href` 와 같다 — 엔진은 `<base>` 를 어디서도 안 본다(근사, 그대로). URL 이 안 풀리면 `href` = 속성 원문, 부분 = `""`(`protocol` 은 명세대로 `":"`), 세터 = 아무것도 안 함. `href` 속성이 없으면 `href` 는 `""`.
+  - `vendor` 는 네트워크 UA(Mac Chrome — `net.rs`)에 맞춰 `"Google Inc."`. JS `navigator.userAgent` 는 `MiniBrowser/0.1` 그대로(범위 밖 — 두 값이 안 맞는 것은 전부터).
+  - **`measure` 의 옛 `PerformanceTiming` 이름**(`navigationStart`·`fetchStart`… 21개)은 모두 **0**(시간 원점)으로 받는다 — 로드 시각이 없어서(근사; 명세는 그 시각의 차). 첫 실행 `r5-js-1-bug` 에서 hani 의 Next 가 `measure(…, 'navigationStart')` 로 `SyntaxError` 를 맞아 찾았고(Chrome 은 받음 — 심 버그), 증상 테스트에 그 경우를 더했다.
+  - `dataset` 의 키 순서는 엔진 속성 순서(BTreeMap → 사전순, `attributes` 와 같은 근사). `defineProperty` 는 거절(대입은 됨).
+  - `compareDocumentPosition`: 떨어진 트리끼리 = `DISCONNECTED | IMPLEMENTATION_SPECIFIC` + NodeId 순서(명세는 "일관된 아무 순서"). Node 가 아닌 인자는 `TypeError`, `contains(null)` 은 거짓.
+  - `Audio()` 는 `preload="auto"` 를 단다(HTML). `Audio.prototype === HTMLAudioElement.prototype`.
+- **측정 `r5-js-1`**(전 = `r5-act-1e`·`r5-js-0`, 오프라인·release): 견고성 ok 14 + ok\* 6(google·apple 이 ok → ok\* — 스크립트가 더 멀리 가 새 오프라인 미스)· nav-fail·panic·timeout 0 · `[mb-budget]` 0. **새로 닿지 않음 0**. 요소 diff:
+  - **hani −222 +1 — 회귀**: Next 의 클라이언트 오류 화면("A client-side exception has occurred")이 SSR 내용 전체를 지웠다(`document_height` 7,116 → 26). 기대 컨트롤 2/3 → **0/3**(`link:정치`·`link:사회` 도 잃음). 원인은 2a 가 연 새 겹: axios 가 URL 분해로 지나가자 DOMPurify(`sanitize`)가 처음 돌고, `new DOMParser().parseFromString(…)`(**`DOMParser` 없음** — try 안이라 삼킴) 뒤 대체 경로 **`document.implementation.createDocument`**(없음 — `createHTMLDocument` 만 있음)에서 `TypeError: not a function` → React 하이드레이션 실패(#423) → Next 오류 화면. 둘 다 진단표·D9 목록 밖. Chrome 은 `DOMParser` 가 있어 대체 경로에 안 간다. → **멈춤(사용자 결정)**.
+  - korea-kr −8 +8: 같은 링크의 이름이 "영상 …"·"오피니언 …" 으로 — 스크립트가 붙이는 분류 표시가 이제 돈다(정상, 키는 이름이라 diff 로 보임). yna +1(링크 "로그인" — 정상). apple +1(메뉴 clickable — 정상).
+  - ① **8/20 그대로**(hani 의 누락 1 → 3). ② 옛 0.0280 (85/3,041) · ②′ 0.0276 (84) = hidden 0 · clipped **10**(58 → 10 은 hani 48 이 사라진 몫 — 진전 아님) · scrollable 1 · offscreen_x **1** · intercepted **73** — 늘지 않음 ✅ · ②s 1/1. ③ 클래식(`nomodule` 뺌) **240 → 252/268 (94.0%)** · 모듈 0/19 · 동적 0/36 → 0/42(앞선 스크립트가 더 가서 동적 스크립트를 더 넣음 — 분모 변화). ④ 자동 첫 **1**(velog `ReadableStream`) · 어느 줄 **2**(+ apple `ResizeObserver` — 옛 목록 이름, apple 이 `platform` 을 지나 새로 드러남) → **수동 판정 포함 2 · 3**(daum 첫 줄 `cannot set property 'fillStyle' of null` — 우리 `getContext` → `null` 위에서 던진 것, D9 ④ 규칙대로 missing-api `getContext`). ⑤ 7/12 그대로.
+  - 시간: 라벨 사이 잡음 범위(판정 없음).
+- **결정 대기(사용자)** — 이 셋 없이 2b 로 가도 되지만 ① 에 걸린다:
+  1. **hani**: (가) 표 밖 API `DOMParser`(`parseFromString` 의 `text/html` — `createHTMLDocument` + 파서 재사용)를 hani 2겹으로 넣는다(표 밖 1/6, `createDocument` 도 필요하면 2/6) / (나) 2a 의 `<a>` URL 분해를 그대로 두고 hani 를 회귀로 받아들인다 / (다) 다른 방법. 권고 (가) — Chrome 에선 대체 경로에 안 가므로 `DOMParser` 하나로 원래 길이 열릴 가능성이 크다(DOMPurify 아래 겹은 미확인).
+  2. **daum**: 요소 0 그대로. 앱 번들(`index.js`)의 `getContext` 줄은 사라졌고, 첫 `Uncaught` 는 lottie-player 가 `null` 문맥에 `fillStyle` 을 쓰는 것이다. D10 은 "그리지 않는 2D 문맥 스텁은 넣지 않는다(겹이 그것을 요구하면 다시 봄)" — 이것이 그 경우인지(lottie 가 요소 0 의 원인인지는 미확인 — 그 뒤 tiara `t.indexOf` 줄도 있음) 진단을 한 겹 더 할지 사용자 결정.
+  3. **kakaocorp**: 콘솔 에러 **0**·클래식 10/10 인데 기대 컨트롤 3 개 모두 그대로 누락(요소 2). 4차 규칙상 "에러 없음 — 멈춤". 동적 스크립트 0/3 을 안 돌리는 것(3단계 3b 몫)이 남은 원인일 수 있다(미확인).
+- **받은 결정**(부모 세션 경유, 2026-12-05): 1 hani = (가) — `DOMParser` 를 2겹으로(`createHTMLDocument`/`createDocument` 는 DOMPurify 가 요구하면 같은 가족), 통과 조건 "hani 가 `r5-act-1e` 요소 이상 · ① 과 새로 닿지 않음 0", DOMPurify 가 더 요구하면 3겹에서 멈춤. 2 daum = 사용자 결정 대기(그리지 않는 2D 문맥 스텁 여부) — **손대지 않음**. 3 kakaocorp = **3단계(3b) 몫**으로 기록, 값싼 확인 하나만(아래).
+
+**hani 2·3겹(2026-12-05 — 끝, 커밋 대기, `r5-js-2`·`r5-js-3`)**. 테스트 1493 → **1495**(+2 — `dom_parser_parses_html_into_a_detached_document`·`has_child_nodes_lets_a_sanitizer_walk_the_tree`, 둘 다 구현 전 실패 확인).
+- **한 것**(`dom_api.rs`):
+  - 2겹 — `DOMParser`(`new` 필수, `parseFromString` 은 `text/html`·`text/xml`·`application/xml`·`application/xhtml+xml`·`image/svg+xml` 만, 나머지는 `TypeError`). `text/html` = `createHTMLDocument()` 의 떨어진 문서에 `body.innerHTML = 문자열`(스크립트는 안 돎 — `innerHTML` 경로). XML 형식 = 조각 파서로 읽어 첫 요소 자식을 뿌리로 떼어낸 떨어진 문서(XML 파서 없음 — 근사). `document.implementation.createDocument(ns, qname, doctype)` = 그 이름의 뿌리(없으면 `html`)를 가진 떨어진 문서.
+  - 2겹 덤(같은 겹 — 없으면 DOMPurify 가 **페이지 본문을** 소독함): 페이지 `document` 의 조회 메서드(`getElementsByTagName`·`getElementsByClassName`·`getElementById`·`querySelector`·`querySelectorAll`)가 `this` 가 떨어진 문서면 그 문서의 것으로 넘긴다 — DOMPurify 는 `Document.prototype.getElementsByTagName` 을 잡아 두고 `.call(떨어진문서, 'body')` 로 부른다. 떨어진 문서는 `WeakSet` 으로 알아본다. 떨어진 문서의 `getElementsByTagName` 은 뿌리 이름이 맞으면 `[뿌리]` 를 준다.
+  - 3겹 — `Node.prototype.hasChildNodes`(+ `document`): `document`·떨어진 문서는 참, 나머지는 첫 자식 유무. 조각은 자기 것 그대로.
+  - 엔진에 `firstElementChild` 가 없어 XML 뿌리는 `firstChild`/`nextSibling` 고리로 찾는다(AGENTS.md 함정).
+- **측정**(전 = `r5-js-1`): `r5-js-2`(2겹) = `r5-js-1` 과 요소 diff **0** — 스택을 보니 DOMPurify `tr` 의 `e.hasChildNodes()`(not a function)에서 다음 겹. `r5-js-3`(3겹) = hani 콘솔 에러 31 → 23 · 동적 0/3 → 0/11(앞선 스크립트가 더 감) · **요소 1 그대로** — **통과 조건 못 맞춤**, 지시대로 3겹에서 멈춤. `r5-js-0 → r5-js-3` diff 는 `r5-js-1` 과 같다(hani −222 · korea-kr 이름 8 · yna +1 · apple +1 · **새로 닿지 않음 0**). 견고성 0/0/0 · `[mb-budget]` 0 · ① **8/20** · ② 0.0280 · ②′ 0.0276 (0/10/1/1/73 — intercepted·offscreen_x 늘지 않음 ✅) · ②s 1/1 · ③ 252/268 (94.0%) · 모듈 0/19 · 동적 0/50 · ④ 자동 1 · 2(수동 daum 포함 2 · 3).
+  - **hani 에 남은 것**(`r5-js-3` 콘솔 23, 모두 `Uncaught` 아님 — 앱이 잡음): React #418 ×9 · #423 · #425(하이드레이션 불일치) · Next "client-side exception" ×4 · `TypeError: not a constructor` ×4 = Swiper `loadImage` 의 **`new Image`**(`Image` 생성자 없음) · `TypeError: not a function` ×4 = Next `updateHead` 의 **`isEqualNode`**(없음). 셋 다 표 밖 — 넣으면 3·4/6, 사이트당 3겹 규칙도 넘음 → **결정 대기**. #418/#425 는 SSR 과 우리 첫 렌더의 텍스트 차이라 API 하나로 안 풀릴 수 있다(미확인).
+- **kakaocorp 값싼 확인**(`r5-js-3`): 누락 컨트롤 3 개(`textbox:검색어`·`link:채용`·`link:뉴스`) 모두 **DOM 에 있고 조상이 `visibility: hidden`**(`div.inner_search`·`div.inner_floating`·`div.inner_box`) — 1단계 진단과 같은 모양. 콘솔 에러 0 · 클래식 10/10 · 동적 0/3 → 3단계 3b(동적 스크립트) 몫으로 넘김. 겹 더 안 씀.
+
+**daum 2겹 — 그리지 않는 2D 문맥(2026-12-05 — 끝, 커밋 대기, `r5-js-4`)**. 사용자 결정 2026-12-05 "넣기"(부모 세션 경유) — D10 을 바꿈(D10 표에 적음). `getContext` 는 표 안 API 라 **표 밖 수에 안 셈(2/6 그대로)**. 테스트 1495 → **1496**(+1 `lottie_like_fill_style_on_2d_context_does_not_throw`, 구현 전 실패 확인; 옛 `canvas_get_context_is_null_and_fingerprint_code_continues` 는 `canvas_other_contexts_are_null_and_fingerprint_code_continues` 로 바꿔 씀 — 이제 `'2d'` 는 문맥, 지문은 `"data:,"`).
+- **한 것**(`html_api.rs`): `getContext('2d')` = 캔버스마다 같은 `CanvasRenderingContext2D`(전역 생성자도 — `instanceof` 용, `new` 는 `Illegal constructor`), 다른 id 는 `null` 그대로. 상태 속성 27 개(Chrome 기본값 — `#000000`·`10px sans-serif`·`rgba(0, 0, 0, 0)`·`source-over`…)는 쓴 대로 읽힘: 스타일은 문자열 또는 그라디언트/패턴 객체(색 파싱 안 함 — 근사), 숫자는 유한·범위(`lineWidth`·`miterLimit` > 0, `shadowBlur` ≥ 0, `globalAlpha` 0–1) 밖이면 무시, 열거형은 모르는 키워드 무시. `save`/`restore` 스택(빈 스택 `restore` 는 무시)·`reset`·`setLineDash`/`getLineDash`(홀수면 두 번)·`isContextLost` 거짓. 그리기·경로·변형 메서드 28 개는 아무것도 안 함. `createLinearGradient`/`Radial`/`Conic` = `addColorStop`(0–1 밖은 `IndexSizeError`)만 있는 `CanvasGradient`, `createPattern` = `CanvasPattern`. `measureText` = `TextMetrics`(너비 = 코드 포인트 × 0.6em — `font` 의 px/pt, 없으면 10px; 위·아래 0.8/0.2em). `getImageData`/`createImageData` = 0 으로 찬 `ImageData`(`colorSpace` `srgb`), 0 크기는 `IndexSizeError`, 유한 아님은 `TypeError`, **4,194,304 픽셀(16 MiB) 상한** — 넘으면 `RangeError`(Chrome 의 메모리 부족 꼴). `canvas.width`/`height` 프로퍼티 쓰기는 문맥 상태를 처음으로(HTML).
+- **구현에서 정한 것**: `measureText` 에 엔진 글꼴 측정을 **안 씀** — 설치된 글꼴에 따라 달라져 기계를 새고(지문) 테스트(폰트 없음)와 실행이 달라진다. `isPointInPath`·`getTransform`·`getContextAttributes` 는 안 넣음(겹이 요구 안 함 — 빈 스텁 금지). `ImageData`·`TextMetrics`·`CanvasGradient`·`CanvasPattern` 전역은 안 둠(프로토타입만).
+- **측정 `r5-js-4`**(전 = `r5-js-3`, 오프라인·release): 요소 diff **0** · 새로 닿지 않음 0 · 견고성 0/0/0 · `[mb-budget]` 0. **daum 요소 0 그대로, 기대 컨트롤 0/4**(`textbox:검색`·`button:검색`·`link:메일`·`link:뉴스` — 모두 "DOM 에 없음, 스크립트가 만들었어야"). daum 첫 `Uncaught` `cannot set property 'fillStyle' of null`(lottie-player 76행) → **`CSSStyleSheet is not defined`**(같은 lottie-player 20행 — 생성 가능한 스타일시트, 표 밖) · 뒤 tiara `t.indexOf` 그대로 · 클래식 16/18 그대로 · 동적 0/5. ① **8/20** · ② 0.0280 · ②′ 0.0276 (0/10/1/1/73 — 늘지 않음 ✅) · ②s 1/1 · ③ 252/268 (94.0%) · 0/19 · 0/50 · ④ 자동 **1 · 2**(velog `ReadableStream` / + apple `ResizeObserver`) — daum 의 수동 missing-api `getContext` 가 사라짐(`CSSStyleSheet` 는 D9 목록 밖 → 자동 page-bug).
+  - **멈춤**: 다음 겹 `CSSStyleSheet` 는 표 밖(넣으면 3/6) + lottie-player 는 장식 스크립트(`daumtop_deco`)라 요소 0 의 원인인지 미확인. daum 의 컨트롤은 스크립트가 만드는데 동적 스크립트 0/5 — kakaocorp 처럼 3단계 3b 몫일 수 있다(미확인). → 결정 대기.
+
+**사용자 결정 2026-12-05**(부모 세션 경유): hani = "4겹 한 번 더 (권고)" — **사이트당 3겹 규칙의 일회성 예외, hani 만**. 4겹 = `Image`·`isEqualNode`(표 밖 3·4/6). 돌아오면 보고, 안 돌아오면 하이드레이션 불일치 진단만 하고 API 더 안 넣음. daum = 2D 문맥 스텁 유지, `CSSStyleSheet` 는 넣지 않음, **daum 은 3단계 몫으로 넘김**(동적 스크립트 0/5 — 3b).
+
+**hani 4겹(2026-12-05 — 끝, 커밋 대기, `r5-js-5`)**. 테스트 1496 → **1498**(+2 `image_constructor_builds_an_img`·`is_equal_node_compares_trees`, 둘 다 구현 전 실패 확인).
+- **한 것**: `html_api.rs` `Image(width, height)` = `createElement('img')` + `width`/`height` 속성(`unsigned long` 세터처럼 `>>> 0`), `new` 필수, `Image.prototype === HTMLImageElement.prototype`. `element.rs` `protoFor` 표에 `IMG` → `HTMLImageElement`(이제 모든 `<img>` 가 `instanceof HTMLImageElement` — 전에는 거짓). `dom_api.rs` `Node.prototype.isEqualNode`(+ `document` — 자기 자신만 같음): Rust `nodes_equal` 이 종류·태그·속성 집합·텍스트·자식을 짝지어 비교(재귀 아닌 작업 목록 — 깊은 트리에서 스택 넘침 없음). `null` 은 거짓, Node 아닌 값은 `TypeError`(조각·떨어진 문서도 — 근사).
+- **측정 `r5-js-5`**(전 = `r5-js-4`; 바뀐 사이트는 hani 뿐): **hani 요소 1 → 265**(`r5-act-1e`·`r5-js-0` 222 이상 ✅) · 기대 컨트롤 0/3 → **2/3**(`link:정치`·`link:사회` 다시 — `link:경제` 는 전부터 누락) ✅ · `r5-js-0 → r5-js-5` 새로 닿지 않음 **0** ✅(diff: hani −3 +46, korea-kr 이름 8, yna +1, apple +1). hani 콘솔 23 → 11(React #418 ×9 · #425 · #423 그대로 — 하이드레이션은 여전히 실패하고 #423 의 클라이언트 렌더로 내용이 그려진다; Next 오류 화면은 사라짐). ① **8/20** 그대로(hani 누락 1 = `r5-act-1e` 와 같음) · ② 옛 0.0405 (134/3,305) · ②′ 0.0402 (133) = hidden 0 · clipped 52 · scrollable 1 · offscreen_x 1 · **intercepted 80**(73 → 80 ⚠) · ②s 1/1 · ③ 252/268 (94.0%) · 0/19 · 0/50 · ④ 자동 1 · 2 · 견고성 0/0/0 · `[mb-budget]` 0.
+  - **멈춤 규칙 걸림 — ②′ intercepted +7**: 7 개 모두 hani 의 **새 요소**(클라이언트 렌더가 처음 그린 "많이 본 기사" 탭 `#most-read-category-full-0…6` 라디오 — `r5-js-0` 에 없던 것, 이전에 닿던 요소가 막힌 것 아님). 앱의 `.sr-only` 는 `position:absolute; inset:0; z-index:-1; opacity:0; pointer-events:none` 이고 짝 `<label for>` 가 눌림을 받는다 — **Chrome 에서도 라디오 자체는 히트되지 않는다**(`pointer-events:none`). 도구가 `intercepted:other`(조상) · `ours` 로 센 것은 P2b 분류가 이 모양(`pointer-events:none` 인 자기 자신)을 browser-too 로 안 보기 때문으로 보인다(`obs_pointer_none` 0 → 7 과 같은 7 개). 엔진 회귀가 아니라 측정 분류 문제로 판단하나, 규칙대로 멈추고 결정 대기.
+  - 하이드레이션 불일치(#418/#425) 진단은 hani 가 돌아왔으므로 하지 않음(지시: 안 돌아올 때만).
+
+### 2단계 양파 기록
+
+겹 세기는 4차 규칙 그대로(그 사이트의 `js_first_error`·`js_api_any5` 에 있던 API 가 들어간 실행만 겹). 사이트당 3겹.
+
+| 라벨 | 사이트 | `js_first_error` 전 → 후 | 더한 API(이 사이트를 겨냥했나) | 스크립트 완주 전 → 후 | 겹(최대 3) | ④ 판정 근거(수동일 때만) | 멈춘 이유 |
+|---|---|---|---|---|---|---|---|
+| `r5-js-1` | daum | `Na` not a function(= `console.debug`) → `cannot set property 'fillStyle' of null`(lottie-player) | 2a `console.debug`·`getContext`(예) | 15/18 → 16/18 | 1 | 우리 `getContext` → `null` 위에서 던짐 → missing-api `getContext`(D9 ④) | 결정 대기 — D10 "겹이 요구하면 다시 봄". 요소 0 그대로 |
+| `r5-js-1` | kakaocorp | `Xt.platform.replace` → 없음 | 2a `platform`·`dataset`(예) | 7/10 → 10/10 | 1 | | 에러 없음 — 멈춤. 기대 컨트롤 3 그대로 누락(원인 미확인 — 동적 스크립트 0/3?) |
+| `r5-js-1` | hani | 없음(콘솔 `charAt` of undefined — axios) → 없음(콘솔 `TypeError: not a function` ×20 + Next 오류 화면) | 2a `<a>` URL 분해(예) | 14/14 → 14/14 | 1 | `Uncaught` 아님(앱이 잡아 `console.error`). 실제는 `DOMParser`·`implementation.createDocument` 부재(표 밖) | **회귀로 멈춤 — 요소 222 → 1, ① 2/3 → 0/3**. 사용자 결정 |
+| `r5-js-1` | korea-kr | `Nethru_SetCookie.arguments.length` 그대로 · 뒤쪽 `platform`·`compareDocumentPosition`·`Audio` 사라짐 | 2a(예 — 뒤쪽 줄) | 30/38 → 31/38 | 1 | | 계속(2b `함수.arguments`) |
+| `r5-js-1` | naver | `Na`(= `console.debug`) → 없음 | 2a `console.debug`(예) | 10/11 → 11/11 | 1 | | 에러 없음 — 멈춤(본문은 모듈 — 3단계) |
+| `r5-js-1` | google | `Error: zd` 그대로 · 뒤쪽 `mark`·`CSS`·`dataset` 사라짐 | 2a(예 — 뒤쪽 줄) | 10/13 → 12/13 | 1 | | page-bug 그대로 — 멈춤(`link:gmail` 은 3단계) |
+| `r5-js-1` | yna | firebase 그대로 · 뒤쪽 `dataset`·`platform` 사라짐 | 2a(예 — 뒤쪽 줄) | 23/26 → 24/26 | 1 | | page-bug 그대로 — 멈춤(① 대상 아님) |
+| `r5-js-1` | apple | `A.platform.indexOf` → `navigator.javaEnabled` not a function · 뒤쪽 `ResizeObserver` 새로 | 2a `platform`(예) | 6/9 → 8/9 | 1 | | 첫 에러 표 밖 — 멈춤(① 대상 아님) |
+| `r5-js-1` | docsrs | `this.attachShadow` 그대로 · 뒤쪽 `cannot set property 'docsRsTheme' of undefined`(`dataset` 쓰기) 사라짐 | — (덤, 겹 안 씀) | 5/7 → 6/7 | 0 | | D10 범위 밖 |
+| `r5-js-2` | hani | 없음(콘솔 31) → 없음(콘솔 31) | `DOMParser`·`implementation.createDocument` + 떨어진 문서 조회 넘김(예 — 표 밖 1/6) | 14/14 → 14/14 | 2 | `Uncaught` 아님. 스택: DOMPurify `tr` 의 `e.hasChildNodes` not a function(표 밖) | 계속 — 요소 1 그대로 |
+| `r5-js-3` | hani | 없음(콘솔 31) → 없음(콘솔 23) | `hasChildNodes`(예 — 표 밖 2/6) | 14/14 → 14/14 · 동적 0/3 → 0/11 | 3 | `Uncaught` 아님. 남은 것: `new Image`(not a constructor ×4)·`isEqualNode`(not a function ×4)·React #418/#423/#425 | **3겹 — 멈춤. 요소 1 그대로(통과 조건 못 맞춤)** — 결정 대기 |
+| `r5-js-3` | kakaocorp | 없음 → 없음 | — (값싼 확인만) | 10/10 → 10/10 · 동적 0/3 | 1 | | 누락 3 모두 DOM 안 · 조상 `visibility: hidden` → 3단계 3b 몫 |
+| `r5-js-4` | daum | `cannot set property 'fillStyle' of null`(lottie-player) → `CSSStyleSheet is not defined`(lottie-player) | 그리지 않는 2D 문맥(예 — 표 안 `getContext`, 사용자 결정 "넣기") | 16/18 → 16/18 · 동적 0/5 | 2 | 자동 page-bug(`CSSStyleSheet` 는 D9 목록 밖) | 다음 겹 표 밖 — 멈춤. 요소 0 · 컨트롤 0/4 그대로(동적 0/5 — 3b?) |
+| `r5-js-5` | hani | 없음(콘솔 23) → 없음(콘솔 11) | `Image`·`isEqualNode`(예 — 표 밖 3·4/6, 사용자 일회성 4겹 예외) | 14/14 → 14/14 · 동적 0/11 | 4 | `Uncaught` 아님. 남은 것: React #418/#425/#423(하이드레이션 실패 → 클라이언트 렌더) | **회복 — 요소 1 → 265, ① 0/3 → 2/3**. ②′ intercepted +7(새 `sr-only` 라디오) 로 멈춤 — 결정 대기 |
+
 ---
 
 ## 3단계 — 스크립트 불러오기 모델
@@ -873,7 +949,7 @@ L (6일): 4a 2.5 · 4b 2.5(레이아웃 포함 블록·클립 탈출 규칙까�
 | 4차 끝(`r4-final`) | ✅ | `b6bfba6` · 문서 `8efaca8` | 1365 | 0/0/0 · `[mb-budget]` 0 | 8/20 | 0.0734 (257) · 0/183/1/73 | — | — | 244/272 · — | 1 · 1(옛 목록) | — | 출발점 |
 | 0 측정 정비 | ✅ 완료 · 목표 창 확정 | (이 커밋) | 1397 | 0/0/0 · `[mb-budget]` 0 | 8/20 | 0.0734 (257) · 0/183/1/73 | 0.0377 (132) · 0/58/125/1/73 | 분모 125 (0 — 1c 전) | 240/268 (89.6%) · 0/19 · 0/36 | 3 · 7(D10 제외; 포함 4 · 8) | 0/12 | `r5-p0` 옛 열 = `r4-final`(`near` 몫 3곳), `r5-base` — 0단계 "0단계 메모" |
 | 1 행동 계약 | ✅ 완료 (2026-12-05) — 1f·1a·1b·1c·1d·1e (IME 창 확인: 주소창·비밀번호 미보고, 첫 키는 OS 한계) | `ec35976`·`2dd2c82`·`87dcac7`·`9ce6634`·`d2a6a63`·`ff545a3` · 마감(이 커밋) | 1467 | 0/0/0 · `[mb-budget]` 0 | 8/20 | 0.0408 (133) · 0/59/1/73 | 0.0405 (132) · 0/58/1/1/73 | **1/1 (100%)** — d2 | 240/268 · 0/19 · 0/36 | 3 · 7 | 7/12 | `r5-act-1e`(1단계 끝): 1a mdn −245/+6, 1d 이름 6, 그 밖 0, 새로 닿지 않음 0 — "1단계 끝" |
-| 2 작은 JS | 대기 | | | | | | | | | | | |
+| 2 작은 JS | 진행 중 — 2a + hani 2–4겹 + daum 2겹 끝(커밋 대기) · **hani 회복 · ②′ intercepted +7 로 멈춤**(결정 대기) | (커밋 대기) | 1498 | 0/0/0 · `[mb-budget]` 0 | 8/20 (hani 누락 1 — `r5-act-1e` 와 같음) | 0.0405 (134/3,305) | 0.0402 (133) · 0/52/1/1/**80** — intercepted +7 은 hani 새 `sr-only` 라디오(멈춤 규칙 — 결정 대기) | 1/1 (100%) | 252/268 (94.0%) · 0/19 · 0/50 | 자동 **1 · 2**(daum 수동 `getContext` 사라짐) | 7/12 | `r5-js-5`(2a + hani 4겹 + daum 2겹, 표 밖 4/6): `r5-js-0` 대비 hani −3 +46(265 요소), korea-kr 이름 8, yna +1, apple +1, 새로 닿지 않음 0 — "2단계 메모" |
 | 3 불러오기 | 대기 | | | | | | | | | | | |
 | 4 레이아웃·그리기 | 대기 | | | | | | | | | | | |
 
@@ -884,7 +960,7 @@ L (6일): 4a 2.5 · 4b 2.5(레이아웃 포함 블록·클립 탈출 규칙까�
 - `r5-p0` — probe 만 바뀐 옛 엔진(`r4-final` 과 옛 열이 같아야 함).
 - `r5-base` — 0단계 끝, 0단계 probe 커밋으로 `8efaca8` 엔진. ①②s⑤ 의 기준, ②′ 목표 창을 여는 라벨.
 - `r5-act-*` — 1단계 하위 부분(1a…1e).
-- `r5-js-*` — 2단계 겹.
+- `r5-js-*` — 2단계 겹. `r5-js-0` = 2단계 시작 엔진(`6a41371`, 변경 없음 — `r5-act-1e` 와 시간 열 말고 같음 확인), `r5-js-1-bug` = 2a 첫 실행(`measure` 의 `navigationStart` 버그 — 버림), `r5-js-1` = 2a, `r5-js-2` = + hani 2겹(`DOMParser`·`createDocument`), `r5-js-3` = + hani 3겹(`hasChildNodes`), `r5-js-4` = + daum 2겹(그리지 않는 2D 문맥), `r5-js-5` = + hani 4겹(`Image`·`isEqualNode` — 사용자 일회성 예외).
 - `r5-load-*` — 3단계 하위 부분, `r5-load-sup` = 보충 뒤 같은 엔진, `r5-base-sup` = 보충 뒤 옛 엔진(③④·②′ 구성 요소의 기준).
 - `r5-lay-*` — 4단계 하위 부분("전" = `r5-load-sup`).
 - `r5-final` — 판정.
