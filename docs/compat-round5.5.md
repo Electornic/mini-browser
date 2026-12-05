@@ -1,6 +1,6 @@
 # 5.5차 설계 — 코드 정비·엔진 점검 (크레이트 이름·경계, 큰 파일, 의존성, 성능)
 
-> 상태: **3단계까지 끝, 4단계 앞 (2026-12-06)** — 설계 확정(결정 D1–D11 은 사용자가 권고안대로 정했다 — "권고대로"), 문서 커밋 `bfdebc5`, 검증 스크립트 만듦, 기준선 `r55-base` 잡음(테스트 1570, `r5-final` 과 잡음 필터 뒤 차이 0 — [0단계](#0단계--기준선)). 0단계 `41952be`, 1단계(크레이트 이름) `b53fe40`, 2단계(`AGENTS.md` 줄이기) `7e2bf97`, 3단계(건강 점검) 끝 — [점검 결과](#점검-결과-2026-12-06-7e2bf97-위): 깨끗한 release 빌드 실패(Xcode 27.2 `strip`)를 고쳤고, `url` 취약점이 페이지 스크립트로 닿는다는 것을 찾았다(앞당길지 사용자 결정). 다음 = 4단계(큰 파일 쪼개기). 같은 날 코드 대조 검토를 반영했다 — [리뷰가 바로잡은 것](#리뷰가-바로잡은-것). 출발점은 `main` `19798dc`(테스트 1570, 호환성 5차 완료). 6차 설계([compat-round6.md](compat-round6.md) — 2026-12-05 확정, `bfdebc5` 에 커밋)는 **5.5차 뒤**에 시작한다.
+> 상태: **3단계까지 끝, 4단계 앞 (2026-12-06)** — 설계 확정(결정 D1–D11 은 사용자가 권고안대로 정했다 — "권고대로"), 문서 커밋 `bfdebc5`, 검증 스크립트 만듦, 기준선 `r55-base` 잡음(테스트 1570, `r5-final` 과 잡음 필터 뒤 차이 0 — [0단계](#0단계--기준선)). 0단계 `41952be`, 1단계(크레이트 이름) `b53fe40`, 2단계(`AGENTS.md` 줄이기) `7e2bf97`, 3단계(건강 점검) 끝 — [점검 결과](#점검-결과-2026-12-06-7e2bf97-위): 깨끗한 release 빌드 실패(Xcode 27.2 `strip`)를 고쳤고, `url` 취약점이 페이지 스크립트로 닿는다는 것을 찾았다 → 사용자 "지금 올려"로 `url` 2.5.9(테스트 1571). 다음 = 4단계(큰 파일 쪼개기). 같은 날 코드 대조 검토를 반영했다 — [리뷰가 바로잡은 것](#리뷰가-바로잡은-것). 출발점은 `main` `19798dc`(테스트 1570, 호환성 5차 완료). 6차 설계([compat-round6.md](compat-round6.md) — 2026-12-05 확정, `bfdebc5` 에 커밋)는 **5.5차 뒤**에 시작한다.
 >
 > 이 문서의 수치는 `19798dc` 의 코드를 읽고 센 값이다(줄 수·참조 수·`cargo outdated`·`cargo update --dry-run`·`rustup check` — 2026-12-05/06). 큰 파일 구조는 읽기 전용 조사 한 갈래(빌드 없음)에서 나왔다. 실사이트 방문 0.
 
@@ -407,7 +407,7 @@ semver 호환 갱신(`cargo update`, 오늘 58개 — `ureq` 제외, D11)은 그
 | 내장 JS(D6 준비) | `js/*.rs` 의 상수 31 개·6,271 줄 — 큰 것 `DOM_API_BOOT` 849·`DOM_BOOTSTRAP` 608·`PLATFORM_BOOT` 558·`CUSTOM_ELEMENTS_BOOT` 479·`EVENT_BOOT` 458·`HTML_API_BOOT` 373. `mod.rs`·`window.rs` 에 상수 아닌 원시 문자열도 있음 |
 
 **취약점**(`cargo audit` 0.23.0):
-- **`url` 2.5.8 — RUSTSEC-2026-0592(`Url::origin` 이 중첩 `blob:` URL 에서 끝없이 자기를 부름) — 페이지 스크립트가 닿는다.** `js/url_api.rs` `parts` 가 JS `new URL(…)` 마다 `url::quirks::origin` → `Url::origin` 을 미리 부른다(권고문이 예로 든 Servo `URL.origin` 과 같은 꼴). 잰 것(release `mb-mcp --preview`, 로컬 `127.0.0.1` 테스트 페이지 — `new URL("blob:".repeat(N) + "https://a.test/").origin`): N = 20,000 은 지나감(엔진이 메인 스레드 8 MiB 스택에서 돎), **N = 200,000 은 120 초 넘게 멈춤**(단계마다 남은 문자열을 다시 파싱 — 제곱 시간). 권고문: 2 MiB 스택 스레드면 N = 10,000(50KB)에서 스택 넘침 = **abort**(`catch_unwind` 로 못 막음 — 세션 통째로 죽음). 고침 = `url` 2.5.9(`blob:` 안쪽이 `http`·`https`·`file` 일 때만 그 출처, 아니면 불투명 — 자기를 안 부름; 명세대로라 `blob:blob:https://…` 의 `origin` 은 `"null"` 로 바뀜). 5단계 `cargo update` 에 들어 있지만 **앞당길지 사용자에게**(아래 목록 0번). 처음 점검에서 "닿지 않음"이라 적었던 것은 `origin()` 직접 호출만 찾은 잘못 — `quirks::origin` 을 놓쳤다.
+- **`url` 2.5.8 — RUSTSEC-2026-0592(`Url::origin` 이 중첩 `blob:` URL 에서 끝없이 자기를 부름) — 페이지 스크립트가 닿는다.** `js/url_api.rs` `parts` 가 JS `new URL(…)` 마다 `url::quirks::origin` → `Url::origin` 을 미리 부른다(권고문이 예로 든 Servo `URL.origin` 과 같은 꼴). 잰 것(release `mb-mcp --preview`, 로컬 `127.0.0.1` 테스트 페이지 — `new URL("blob:".repeat(N) + "https://a.test/").origin`): N = 20,000 은 지나감(엔진이 메인 스레드 8 MiB 스택에서 돎), **N = 200,000 은 120 초 넘게 멈춤**(단계마다 남은 문자열을 다시 파싱 — 제곱 시간). 권고문: 2 MiB 스택 스레드면 N = 10,000(50KB)에서 스택 넘침 = **abort**(`catch_unwind` 로 못 막음 — 세션 통째로 죽음). 고침 = `url` 2.5.9(`blob:` 안쪽이 `http`·`https`·`file` 일 때만 그 출처, 아니면 불투명 — 자기를 안 부름; 명세대로라 `blob:blob:https://…` 의 `origin` 은 `"null"` 로 바뀜). 5단계 `cargo update` 에 들어 있었지만 **사용자 "지금 올려" — 4단계 전 커밋 하나로 앞당김**([3단계 뒤 — `url` 2.5.9](#3단계-뒤--url-259-사용자-지금-올려)). 처음 점검에서 "닿지 않음"이라 적었던 것은 `origin()` 직접 호출만 찾은 잘못 — `quirks::origin` 을 놓쳤다.
 - 경고: `chrono`·`ttf-parser` 관리 안 됨(둘 다 간접 의존), `pin-project-lite` 0.2.17 yanked(5단계 `cargo update` 가 바꿈).
 
 **중복 버전**(`cargo tree -d`): `base64` 0.22/0.23 · `bitflags` 1/2 · `font-types` 0.11/0.12 · `getrandom` 0.2/0.3/0.4 · `miniz_oxide` 0.8/0.9 · `objc2` 0.5/0.6(+ `app-kit`·`foundation`) · `read-fonts` 0.37/0.41 · `skrifa` 0.40/0.44 · `smol_str` 0.2/0.3 · `syn` 2/3. 우리가 고를 수 있는 것은 5단계의 `base64` 0.23·`getrandom` 0.4(D8) — 폰트 쌍(`read-fonts`·`skrifa`·`font-types`)은 `cosmic-text`/`swash` 와 `resvg` 가 따로 끌어온다(`resvg` 0.50 이 줄일 수도 — 5단계에서 다시 셈).
@@ -434,7 +434,7 @@ mb-dom (2,491 줄)
 **clippy pedantic**(`-W clippy::pedantic`, 켜지 않고 세기만): 경고 1,252 · 규칙 44. 많은 순: `must_use_candidate` 226 · `cast_precision_loss` 161 · `cast_possible_truncation` 135 · `elidable_lifetime_names` 101(97 이 `mb-style`) · `cast_sign_loss` 92 · `redundant_closure_for_method_calls` 63 · `missing_errors_doc` 48 · `cast_lossless` 38 · `doc_markdown` 36 · `match_same_arms` 34 · `semicolon_if_nothing_returned` 28 · `format_push_string` 28 · `too_many_lines` 27 · `needless_pass_by_value` 23 · `single_match_else` 22 · `needless_raw_string_hashes` 20(D6 가면 사라짐) · 나머지 28 규칙은 각 18 이하.
 
 **사용자에게 — 고를 것**(이번 단계에서 손대지 않음):
-0. **`url` 2.5.9 를 지금 올릴지**(`cargo update -p url` — `Cargo.lock` 만, 4단계 전 커밋 하나) 아니면 계획대로 5단계에서. 권고: 지금 — 페이지 하나가 세션을 멈추거나 죽일 수 있고 바뀌는 것은 중첩 `blob:` 의 `origin` 뿐. 올리면 회귀 테스트(중첩 `blob:` 의 `origin` = `"null"`, 빨리 끝남) 하나를 더한다(테스트 수 +1).
+0. ~~`url` 2.5.9 를 지금 올릴지~~ — 결정됨: 사용자 "지금 올려"(아래 절).
 1. **켤 pedantic 규칙 후보**(기계적으로 고쳐지고 뜻이 바뀌지 않는 것): `elidable_lifetime_names`(101 — 거의 `mb-style`, `cargo clippy --fix`)·`redundant_closure_for_method_calls`(63)·`semicolon_if_nothing_returned`(28)·`needless_raw_string_hashes`(D6 뒤 남는 것)·`manual_let_else`(14)·`unnested_or_patterns`(7). 켜지 말 것 권고: `cast_*`(그래픽 좌표 변환이 본업 — 소음), `must_use_candidate`·`missing_errors_doc`(내부 API), `too_many_lines`·`many_single_char_names`(기하 코드).
 2. 테스트 벽시계 — 터미널을 "개발자 도구"로 등록할지(사용자 시스템 설정이라 내가 하지 않는다).
 3. `resource` 이름 겹침 — mb-page 쪽 이름 바꿀지(바꾼다면 4단계 때 같이).
@@ -442,6 +442,13 @@ mb-dom (2,491 줄)
 5. `TODO` 1 개(`main_tests.rs` 1455) — 그대로 둘지.
 
 **사용자 쪽에서 고칠 것**(파일이 사용자 것): `.claude/settings.local.json` 129 줄과 `.idea/mini-browser.iml` 이 옛 경로(`crates/mb-runtime/…`)를 가리킨다.
+
+### 3단계 뒤 — `url` 2.5.9 (사용자 "지금 올려")
+
+- `cargo update -p url --precise 2.5.9` — `Cargo.lock` 에서 `url` 2.5.8 → 2.5.9 와 짝 `form_urlencoded` 1.2.2 → 1.2.3 만 바뀜.
+- 회귀 테스트 `tests/js_api.rs` `nested_blob_url_origin_is_opaque_and_does_not_recurse`: `blob:https://a.test/x` 의 `origin` 은 그대로 `https://a.test`, `blob:blob:…` 과 `blob:` ×10,000 은 `null`. **2.5.8 로 잠깐 되돌려 돌리면 테스트 스레드가 스택 넘침으로 abort**(SIGABRT) — 엔진에서 실제로 죽는 것을 확인, 2.5.9 에서는 0.02 초.
+- 테스트 1570 → **1571**(이름 하나 더 — 이름 목록 1574·sha `d8004106648f`; `verify.sh r55-url --base r55-url --corpus-base r55-base --corpus` 통과, `r55-base` 와 이름 차이는 이 테스트 하나, 코퍼스 차이 0). `verify.sh` 의 이름 비교 기준을 새 기준선 `r55-url` 로 바꾼다 — `r55-base` 와의 차이가 이 테스트 하나뿐인지 따로 확인. 4단계부터 `--base r55-url`(코퍼스는 계속 `--corpus-base r55-base`).
+- 5단계 5c(`cargo update`)에서 `url` 은 이미 올라가 있음.
 
 ## 4단계 — 큰 파일 쪼개기
 
@@ -527,7 +534,8 @@ mb-dom (2,491 줄)
 | 0 기준선 | ✅ | `bfdebc5`(문서)·`41952be` | 1570 (이름 1573·`c0245e7e2c09`) | `r5-final` 대비 0(필터 뒤 — hani 날짜) | `verify.sh`·`compat-compare.py`, 날짜 필터 |
 | 1 크레이트 이름·경계 | ✅ | `b53fe40` | 1570 (이름 같음) | 0 | `mb-style` 분리·`mb-render`·`mb-page`, 퍼저 3만 0 |
 | 2 AGENTS.md | ✅ | `7e2bf97` | 1570 (이름 같음) | — (문서만) | 137.8 → 42.1KB, `docs/gotchas/` 9·`docs/history.md` |
-| 3 건강 점검 | ✅ | | 1570 (이름 같음) | 0 | release `strip` 고침(`build-override`), 죽은 코드 4 지움, `url` 취약점 닿음 — 결정 대기 |
+| 3 건강 점검 | ✅ | `1032dc1` | 1570 (이름 같음) | 0 | release `strip` 고침(`build-override`), 죽은 코드 4 지움, `url` 취약점 닿음 — 결정 대기 |
+| 3′ `url` 2.5.9 | ✅ | | 1571 (+1 `nested_blob_url_origin_is_opaque_and_does_not_recurse`) | | RUSTSEC-2026-0592 — 사용자 "지금 올려" |
 | 4 큰 파일 | 대기 | | | | |
 | 5 툴체인·의존성 | 대기 | | | | |
 | 6 성능 프로파일 | 대기 | | | | |

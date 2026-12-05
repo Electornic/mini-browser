@@ -761,6 +761,24 @@ fn url_search_params_write_back_to_href() {
     );
 }
 
+/// RUSTSEC-2026-0592: `url` ≤ 2.5.8 took a `blob:` URL's origin by calling
+/// itself on the inner URL, so a page's `new URL("blob:".repeat(N) + …)`
+/// recursed N deep — 10,000 overflows a 2 MiB thread stack (an abort, not
+/// a panic). 2.5.9 follows the URL Standard: only an `http`/`https`/`file`
+/// inner URL lends its origin, anything else (`blob:` included) is opaque.
+#[test]
+fn nested_blob_url_origin_is_opaque_and_does_not_recurse() {
+    let mut b = page(
+        "<html><body><script>\
+           var deep = new URL('blob:'.repeat(10000) + 'https://a.test/');\
+           var result = [new URL('blob:https://a.test/x').origin,\
+                         new URL('blob:blob:https://a.test/x').origin,\
+                         deep.origin, deep.protocol].join(' ');\
+         </script></body></html>",
+    );
+    assert_eq!(run(&mut b, "result"), "\"https://a.test null null blob:\"");
+}
+
 #[test]
 fn text_decoder_rejects_unknown_labels() {
     let mut b = page(
