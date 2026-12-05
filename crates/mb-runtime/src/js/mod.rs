@@ -57,6 +57,7 @@ mod element;
 pub mod error_location;
 mod event;
 mod fetch;
+mod function_api;
 mod html_api;
 mod insertion;
 mod performance;
@@ -337,6 +338,8 @@ impl JsRuntime {
             html_api::register_html_api(&ctx, location_url.clone())
                 .expect("element interfaces should register");
             css_api::register_css_api(&ctx).expect("CSS should register");
+            function_api::register_function_api(&ctx)
+                .expect("function arguments approximation should register");
             computed_style::register_computed_style(
                 &ctx,
                 dom.clone(),

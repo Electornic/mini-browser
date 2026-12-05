@@ -1712,3 +1712,35 @@ fn is_equal_node_compares_trees() {
         "\"true|false|true|true|false|false|true|false|true\""
     );
 }
+
+#[test]
+fn sloppy_function_arguments_is_empty_array_like() {
+    // korea-kr (stage 2b): Nethru's cookie helper reads its own
+    // `Nethru_SetCookie.arguments.length`. quickjs-ng answers `undefined`
+    // for a sloppy function, so the read threw "length of undefined".
+    // The approximation (D10): an empty, frozen arguments object — never
+    // the real arguments (that needs an engine patch). Strict functions
+    // and arrows still throw, as in Chrome.
+    let mut b = page(
+        "<html><body><script>\
+           function Nethru_SetCookie(name, value) {\
+             var argv = Nethru_SetCookie.arguments;\
+             var argc = Nethru_SetCookie.arguments.length;\
+             var expires = (argc > 2) ? argv[2] : null;\
+             return argc + ':' + expires;\
+           }\
+           var r1 = Nethru_SetCookie('a', 'b', 'c');\
+           var a = (function f() { return f.arguments; })();\
+           var plain = function () {};\
+           var strict; try { (function g() { 'use strict'; return g.arguments; })(); } catch (e) { strict = e.name; }\
+           var arrow; try { var h = () => h.arguments; h(); } catch (e) { arrow = e.name; }\
+           var result = [r1, a.length, Object.isFrozen(a), Object.prototype.toString.call(a),\
+                         a === plain.arguments, strict, arrow].join('|');\
+         </script></body></html>",
+    );
+    assert_eq!(
+        run(&mut b, "result"),
+        "\"0:null|0|true|[object Arguments]|true|TypeError|TypeError\""
+    );
+    assert!(console_errors(&b).is_empty());
+}
