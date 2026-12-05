@@ -597,6 +597,29 @@ impl<'a> ReachContext<'a> {
         .is_some_and(|hit| self.reaches(hit, id))
     }
 
+    /// D9 ②′ rule 5b (round 5 stage 2, inserted measurement 1/2 — user
+    /// decision 2026-12-05): a checkbox / radio the click still acts on
+    /// through its label fallback (round 4 1c′ — `AgentBrowser::click`'s
+    /// `label_candidates` / `label_press_point`). The labels are the
+    /// click's own list (`observation::labels_of_checkable`); one counts
+    /// when the click pressing it would land on it — the hit test and
+    /// `hit_reaches` of [`Self::classify`], or the scrolled hit test of
+    /// [`Self::scrollable_reaches`] for one its containers' scrolling
+    /// shows. Never for an inert control: the click doesn't fall back
+    /// there.
+    pub fn reached_through_label(&self, id: NodeId) -> bool {
+        if self.inert(id) {
+            return false;
+        }
+        crate::observation::labels_of_checkable(self.document, self.layout_root, id)
+            .into_iter()
+            .any(|label| match self.classify(label) {
+                Reach::Reached => true,
+                Reach::Scrollable => self.scrollable_reaches(label),
+                _ => false,
+            })
+    }
+
     /// P2b browser-too `intercepted`: between the hit and the element they
     /// share, a fixed / sticky / absolute box covers at least 30% of the
     /// viewport (cookie banners, modal backdrops — Chrome is covered too).
@@ -1090,5 +1113,38 @@ mod tests {
         // The button's middle (doc y 570) at that scroll, in window terms.
         assert_eq!(point.1, 570.0 - 300.0 + CHROME_HEIGHT);
         assert_eq!(page.reach("b"), Reach::Reached);
+    }
+
+    #[test]
+    fn radio_reached_through_its_label_counts_as_reached() {
+        // hani's chip tabs (round 5 stage 2, D9 ②′ rule 5b): the radios
+        // are `.sr-only` — absolute over the whole tab bar, `z-index: -1`,
+        // `pointer-events: none` — so the hit at their centre is the bar
+        // itself. The click presses the `<label for>` instead (round 4
+        // 1c′); a radio with no label stays intercepted.
+        let page = Page::new(
+            "<html><body><div id=wrap>\
+               <div><input type=radio id=r1 name=t class=sr><label for=r1 id=l1>One</label></div>\
+               <div><input type=radio id=r2 name=t class=sr></div>\
+             </div><div inert><input type=radio id=r3 class=sr2><label for=r3>Three</label></div>\
+             </body></html>",
+            "#wrap { position: relative; width: 300px; height: 40px; } \
+             .sr { position: absolute; top: 0; left: 0; right: 0; bottom: 0; z-index: -1; \
+                   width: 100%; height: 100%; opacity: 0; pointer-events: none; } \
+             label { display: inline-block; width: 50px; height: 20px; }",
+        );
+        let ctx = page.context();
+        for id in ["r1", "r2"] {
+            assert!(
+                matches!(ctx.classify(page.by_id(id)), Reach::Intercepted(_)),
+                "{id} is intercepted by the bar: {:?}",
+                ctx.classify(page.by_id(id))
+            );
+        }
+        assert_eq!(ctx.classify(page.by_id("l1")), Reach::Reached);
+        assert!(ctx.reached_through_label(page.by_id("r1")));
+        assert!(!ctx.reached_through_label(page.by_id("r2")));
+        // The click doesn't fall back for an inert control.
+        assert!(!ctx.reached_through_label(page.by_id("r3")));
     }
 }

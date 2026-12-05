@@ -759,6 +759,25 @@ fn push_columns(row: &mut Row, columns: Option<&Columns>) {
     col("scrollable_reached", &|c| {
         c.reach.scrollable_reached.to_string()
     });
+    // Round 5 stage 2, inserted measurement 1/2 (D9 ②′ rule 5b): the ours
+    // components without the checkboxes / radios the click reaches through
+    // a label (`ReachContext::reached_through_label`), their sum (②′'s new
+    // numerator) and what the rule took out. The columns before stay.
+    col("obs_u_hidden5b", &|c| c.reach.hidden5b.to_string());
+    col("obs_u_clipped5b", &|c| c.reach.clipped5b.to_string());
+    col("obs_u_offscreen_x5b", &|c| {
+        c.reach.offscreen_x5b.to_string()
+    });
+    col("obs_u_intercepted5b", &|c| {
+        c.reach.intercepted5b.to_string()
+    });
+    col("obs_unreachable5b", &|c| {
+        (c.reach.hidden5b + c.reach.clipped5b + c.reach.offscreen_x5b + c.reach.intercepted5b)
+            .to_string()
+    });
+    col("obs_u_label_reached", &|c| {
+        c.reach.label_reached.to_string()
+    });
 }
 
 /// Round 5 P3 + P4 columns (the new list), shared by a run's row and
@@ -917,6 +936,14 @@ struct Reachability {
     /// in a gap of its boxes: a wrapped inline's union, its border).
     other_no_hit: usize,
     other_ancestor: usize,
+    /// Round 5 D9 ②′ rule 5b: the ours `hidden` / `clipped` (round 5
+    /// definition) / `offscreen_x` / `intercepted` counts without the
+    /// elements the click reaches through a label, and how many those were.
+    hidden5b: usize,
+    clipped5b: usize,
+    offscreen_x5b: usize,
+    intercepted5b: usize,
+    label_reached: usize,
     /// `key<TAB>category[:cause]<TAB>ours|browser-too` per unreachable
     /// element (`unreachable.txt`).
     unreachable: String,
@@ -985,14 +1012,22 @@ fn reachability(
         r.ours_p2b0 += usize::from(!browser_too_p2b0);
         r.total += 1;
         r.ours += usize::from(!browser_too);
+        // Rule 5b applies to the ②′ ours components (not `scrollable` —
+        // already reachable, nor browser-too ones — not counted).
+        let via_label =
+            !browser_too && !verdict.scrollable() && ctx.reached_through_label(element.id);
+        r.label_reached += usize::from(via_label);
+        let kept = usize::from(!via_label);
         let label = match verdict {
             Reach::Hidden => {
                 r.hidden += 1;
+                r.hidden5b += kept;
                 category.to_string()
             }
             Reach::Clipped => {
                 r.clipped += 1;
                 r.clipped5 += 1;
+                r.clipped5b += kept;
                 category.to_string()
             }
             Reach::Scrollable => {
@@ -1004,11 +1039,13 @@ fn reachability(
             Reach::OffscreenX { .. } => {
                 r.offscreen_x += 1;
                 r.offscreen_x_ours += usize::from(!browser_too);
+                r.offscreen_x5b += usize::from(!browser_too) * kept;
                 category.to_string()
             }
             Reach::Intercepted(i) => {
                 r.intercepted += 1;
                 r.intercepted_ours += usize::from(!browser_too);
+                r.intercepted5b += usize::from(!browser_too) * kept;
                 r.intercepted_ours_p2b0 += usize::from(!i.overlay);
                 r.above_page += usize::from(i.above_page);
                 let cause = match i.cause {
@@ -1077,6 +1114,11 @@ fn reachability(
         r.above_page,
         r.hidden_visibility,
         r.pointer_none
+    );
+    let _ = writeln!(
+        r.summary,
+        "reach 5b (②′ rule — reached through a label counts as reached): hidden {} · clipped {} · offscreen_x {} · intercepted {} (ours) — {} reached through a label",
+        r.hidden5b, r.clipped5b, r.offscreen_x5b, r.intercepted5b, r.label_reached
     );
     if !hidden_samples.is_empty() {
         let _ = writeln!(
