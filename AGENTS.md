@@ -405,7 +405,7 @@ Rust 1.94.1 핀 (`rust-toolchain.toml`).
 
 - **메인**: [docs/concept.md](docs/concept.md) — 에이전트용 브라우저 (MCP). 로드맵 G0~G5, 결정 기록, 열린 결정이 여기 있다. Phase 를 끝내면 상단 상태 줄 + 로드맵 표 + 결정 기록을 같이 갱신.
 - **호환성 트랙**: [docs/spa-roadmap.md](docs/spa-roadmap.md) — SPA 렌더링 Tier 0~3. 에이전트 데모가 깨지는 지점이 나올 때 우선순위를 올린다.
-- **호환성 차수**: 3차 완료(2026-11-28, [docs/compat-round3.md](docs/compat-round3.md)) · **4차 완료(2026-11-29, [docs/compat-round4.md](docs/compat-round4.md) — "4차 완료" 절에 판정·받아들인 손실·5차 후보)**. **5차 설계 확정(2026-11-29, [docs/compat-round5.md](docs/compat-round5.md))** — 에이전트 행동 계약 + 스크립트 불러오기(동적 스크립트·ES 모듈) + 생성 콘텐츠·`fixed`. 0단계(측정 정비) 측정 끝(`r5-base`) — ②′·②s 목표 창 사용자 확인 대기, 다음은 1단계.
+- **호환성 차수**: 3차 완료(2026-11-28, [docs/compat-round3.md](docs/compat-round3.md)) · **4차 완료(2026-11-29, [docs/compat-round4.md](docs/compat-round4.md) — "4차 완료" 절에 판정·받아들인 손실·5차 후보)**. **5차 완료(2026-12-05, [docs/compat-round5.md](docs/compat-round5.md) — "판정" 절에 못 맞춤·6차 후보)** — 에이전트 행동 계약 + 스크립트 불러오기(동적 스크립트·ES 모듈) + 생성 콘텐츠·`fixed`/`sticky`. ①만 못 맞춤(6/20).
 
 ## Agent-track Rules
 
