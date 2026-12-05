@@ -67,6 +67,14 @@ pub struct BrowserState {
     pub address_bar_focused: bool,
     pub address_bar_selected: bool,
     pub frame_index: usize,
+    // The caret blink clock (ms, any epoch) for the next frame: a window
+    // sets it before each of its frames (`set_caret_clock`) so the caret
+    // blinks in time however rarely frames run; `display_list` takes it.
+    // Frames without it (the agent's, tests) blink by `frame_index`, as
+    // before — their pixels never depend on the wall clock.
+    caret_clock: Option<u64>,
+    // The clock this frame paints with (taken from `caret_clock`).
+    frame_caret_clock: Option<u64>,
 
     // The currently displayed document snapshot.
     pub document_html: String,
@@ -383,6 +391,8 @@ impl BrowserState {
             address_bar_focused: true,
             address_bar_selected: false,
             frame_index: 0,
+            caret_clock: None,
+            frame_caret_clock: None,
             document_html,
             stylesheet,
             parsed_document,
@@ -645,6 +655,7 @@ impl BrowserState {
     ) -> Vec<render::DisplayCommand> {
         // The browser re-builds its visible scene every frame from current state + fresh input.
         self.frame_index = self.frame_index.wrapping_add(1);
+        self.frame_caret_clock = self.caret_clock.take();
         self.input_from_agent = input.from_agent;
         // Drain any completed async load before input dispatch. Refresh today,
         // navigate / navigate_to_href once 5.8b lands. Doing it before
@@ -1094,7 +1105,7 @@ impl BrowserState {
             caret_commands_for_focused_input(
                 &document_view.layout_root,
                 focused_node_id,
-                self.frame_index,
+                self.caret_on(),
             ),
             -caret_dx,
             translate_y - caret_dy,
@@ -1312,29 +1323,83 @@ impl BrowserState {
     }
 
     /// Reports whether the browser has *time-driven* visual changes
-    /// that need a follow-up frame even with no input. The shell uses
-    /// this to decide whether to schedule another `request_redraw`
-    /// after the current paint — `false` lets winit block on the next
-    /// real event and drops idle CPU to ~0%.
-    ///
-    /// Hover, click, scroll, and keyboard changes are *event-driven*:
-    /// the shell already calls `request_redraw` from the matching
-    /// winit event handler, so they don't need to live here.
-    ///
-    /// Today this covers the caret blink (animating only while the
-    /// address bar owns focus and isn't in select-all mode) and any
+    /// that need a follow-up frame even with no input: the caret blink
+    /// (the address bar owns focus and isn't in select-all mode) or any
     /// live JS-side timer or `requestAnimationFrame` callback
-    /// (`js.has_pending_work()` surfaces a Rust-mirrored count that
-    /// the timer module syncs at every queue mutation). In-flight
-    /// navigations used to ride here too, which forced a 60 fps poll
-    /// for the worker channel; that arm now flows through the
-    /// `navigation_wake` hook instead — the worker thread pokes the
-    /// shell's `EventLoopProxy` when its `mpsc::Sender` lands, so the
-    /// next frame fires once and the shell sleeps at 0% CPU in
-    /// between.
+    /// (`js.has_pending_work()`). Hover, click, scroll and keyboard
+    /// changes are event-driven — the shell redraws on those anyway.
+    /// In-flight navigations ride the `navigation_wake` hook instead.
+    ///
+    /// A window should pace itself with `next_frame_delay`, which says
+    /// *when*: spinning on this re-renders the page every frame while
+    /// the caret blinks (idle CPU at 100%).
     pub fn wants_continuous_redraw(&self) -> bool {
         let caret_blinking = self.address_bar_focused && !self.address_bar_selected;
         caret_blinking || self.js.has_pending_work()
+    }
+
+    /// The caret blink clock for the next frame, in ms on any steady clock
+    /// (a window's time since it opened). Without it frames blink by frame
+    /// count — fine at 60 fps, wrong for a window that sleeps between
+    /// frames. Applies to the next `display_list` only: an agent frame in
+    /// between never sees it (its pixels stay independent of the wall
+    /// clock).
+    pub fn set_caret_clock(&mut self, now_ms: u64) {
+        self.caret_clock = Some(now_ms);
+    }
+
+    /// How long a window may sleep before the next frame with no input,
+    /// `None` = until input (or a navigation wake): the next caret toggle
+    /// (at `now_ms` on the `set_caret_clock` clock), the next JS timer
+    /// deadline (engine clock), or now for a `requestAnimationFrame`
+    /// callback (the window paces those to its frame rate). Read after a
+    /// frame.
+    pub fn next_frame_delay(&self, now_ms: u64) -> Option<std::time::Duration> {
+        use std::time::Duration;
+        let mut next: Option<Duration> = None;
+        let mut sooner = |delay: Duration| next = Some(next.map_or(delay, |n| n.min(delay)));
+        // +1 ms: a wake-up a hair early (ms rounding) would find the
+        // toggle or timer not yet due and need a second frame.
+        if self.caret_blinking() {
+            sooner(Duration::from_millis(
+                CARET_BLINK_MS - now_ms % CARET_BLINK_MS + 1,
+            ));
+        }
+        if self.js.has_animation_frame_callbacks() {
+            sooner(Duration::ZERO);
+        }
+        if let Some(deadline) = self.js.next_timer_deadline() {
+            let now = self.js.clock_now_ms();
+            sooner(if deadline <= now {
+                Duration::ZERO
+            } else {
+                Duration::from_millis(deadline - now + 1)
+            });
+        }
+        next
+    }
+
+    /// A caret is on screen and blinking: the address bar's, or a focused
+    /// page text field's (the caret `assemble_display_commands` paints).
+    fn caret_blinking(&self) -> bool {
+        if self.address_bar_focused {
+            return !self.address_bar_selected;
+        }
+        let Some(id) = self.focused_node_id() else {
+            return false;
+        };
+        self.cached_view
+            .as_ref()
+            .is_some_and(|cached| view::field_caret_rect(&cached.view.layout_root, id).is_some())
+    }
+
+    /// The blink phase this frame paints: by the window's caret clock when
+    /// it set one, else 30 frames on / 30 off.
+    pub(super) fn caret_on(&self) -> bool {
+        match self.frame_caret_clock {
+            Some(ms) => (ms / CARET_BLINK_MS).is_multiple_of(2),
+            None => (self.frame_index / 30).is_multiple_of(2),
+        }
     }
 
     /// Install the cross-thread wake hook that the navigation worker
@@ -1632,6 +1697,10 @@ pub(crate) fn has_script_text(document: &dom::Document, script: NodeId) -> bool 
 /// The page area scripts see until the embedder says otherwise — the
 /// agent's default (`MediaContext::DESKTOP`, 1280 × 800).
 const DEFAULT_SCRIPT_VIEWPORT: (f32, f32) = (1280.0, 800.0);
+
+/// Half a caret blink, ms: on this long, then off this long (30 frames at
+/// 60 fps — what the frame-count cadence gives).
+const CARET_BLINK_MS: u64 = 500;
 
 pub fn page_step(viewport_height: usize) -> f32 {
     (viewport_height as f32 - CHROME_HEIGHT - 24.0).max(24.0)
@@ -2262,6 +2331,7 @@ pub use mb_engine::font_system::{install_fonts, shared_font_system, shared_swash
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
 
     #[test]
     fn url_encode_passes_unreserved_chars_unchanged() {
@@ -2903,6 +2973,108 @@ mod tests {
         state.address_bar_focused = true;
         state.address_bar_selected = true;
         assert!(!state.wants_continuous_redraw());
+    }
+
+    #[test]
+    fn next_frame_is_the_next_caret_toggle_while_the_address_bar_blinks() {
+        // A window sleeps until the caret's next toggle instead of drawing
+        // frame after frame (idle CPU at 100% before). Toggles are every
+        // 500 ms on the window's clock; +1 ms so the wake-up isn't early.
+        let mut state = make_state("");
+        state.address_bar_focused = true;
+        state.address_bar_selected = false;
+        assert_eq!(
+            state.next_frame_delay(1_200),
+            Some(Duration::from_millis(301))
+        );
+        assert_eq!(
+            state.next_frame_delay(1_500),
+            Some(Duration::from_millis(501))
+        );
+        // Select-all paints no caret: nothing is due.
+        state.address_bar_selected = true;
+        assert_eq!(state.next_frame_delay(1_200), None);
+    }
+
+    #[test]
+    fn next_frame_waits_for_input_when_nothing_is_time_driven() {
+        let mut state = make_state("<html><body><p>still</p></body></html>");
+        state.address_bar_focused = false;
+        state.display_list(400, 300, &input::WindowInput::default());
+        assert_eq!(state.next_frame_delay(0), None);
+    }
+
+    #[test]
+    fn next_frame_is_the_next_timer_deadline_not_every_frame() {
+        // A 1 s interval that changes nothing kept the window at 100%:
+        // `has_pending_work` only says "something is queued". The window
+        // now sleeps until the deadline.
+        let mut state = make_state("<html><body></body></html>");
+        state.address_bar_focused = false;
+        state
+            .js
+            .execute("setInterval(function(){}, 1000);")
+            .unwrap();
+        let delay = state.next_frame_delay(0).expect("a timer is queued");
+        assert!(
+            delay > Duration::from_millis(900) && delay <= Duration::from_millis(1_001),
+            "{delay:?}"
+        );
+        // A cancelled timer is nothing to wake up for.
+        state.js.execute("clearInterval(1);").unwrap();
+        assert_eq!(state.next_frame_delay(0), None);
+    }
+
+    #[test]
+    fn next_frame_is_now_for_an_animation_frame_callback() {
+        let mut state = make_state("<html><body></body></html>");
+        state.address_bar_focused = false;
+        state
+            .js
+            .execute("requestAnimationFrame(function(){});")
+            .unwrap();
+        assert_eq!(state.next_frame_delay(0), Some(Duration::ZERO));
+        // The shell's pacing: it ran, nothing is queued any more.
+        state.display_list(400, 300, &input::WindowInput::default());
+        assert_eq!(state.next_frame_delay(0), None);
+    }
+
+    #[test]
+    fn next_frame_blinks_a_focused_page_text_field() {
+        // The page caret blinks too (before, only when frames happened to
+        // run): a toggle is due while a text field has focus.
+        let mut state = make_state(r#"<html><body><input id="q"></body></html>"#);
+        state.address_bar_focused = false;
+        state.display_list(400, 300, &input::WindowInput::default());
+        assert_eq!(state.next_frame_delay(0), None);
+        state.focus_next(); // Tab onto the field
+        assert!(state.focused_element().is_some());
+        state.display_list(400, 300, &input::WindowInput::default());
+        assert_eq!(
+            state.next_frame_delay(100),
+            Some(Duration::from_millis(401))
+        );
+    }
+
+    #[test]
+    fn caret_clock_sets_the_blink_phase_for_one_frame_only() {
+        // The window's clock decides the phase of its own frame; a frame
+        // without it (the agent's) keeps the frame-count cadence, so its
+        // pixels never depend on the wall clock.
+        let mut state = make_state("");
+        state.address_bar_focused = true;
+        state.address_bar_selected = false;
+        let input = input::WindowInput::default();
+        state.set_caret_clock(600); // second half-period: off
+        state.display_list(400, 300, &input);
+        assert!(!state.show_caret());
+        state.set_caret_clock(1_100); // third: on
+        state.display_list(400, 300, &input);
+        assert!(state.show_caret());
+        // No clock: frame-count cadence (frame 3 is in the first 30).
+        state.display_list(400, 300, &input);
+        assert!(state.frame_index < 30);
+        assert!(state.show_caret());
     }
 
     #[test]

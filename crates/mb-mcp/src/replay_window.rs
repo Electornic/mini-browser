@@ -78,7 +78,7 @@ pub fn run(options: &ReplayOptions) -> ExitCode {
                 compose(&mut replayer, &mut view, &read_only(input), frame.height);
             view.buttons = buttons;
             frame.present(&commands);
-            false
+            mb_shell::window::NextFrame::Idle
         },
     );
     if let Err(error) = result {

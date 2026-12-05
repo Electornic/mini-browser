@@ -157,6 +157,9 @@ pub struct JsRuntime {
     // so the count can be slightly stale-high — that costs one extra
     // frame of redraw, never under-redraw.
     pending_jobs: Rc<Cell<u32>>,
+    // The `requestAnimationFrame` part of `pending_jobs`: a window paces
+    // frames for these, but sleeps until the next deadline for timers.
+    pending_animation_frames: Rc<Cell<u32>>,
     console: console::ConsoleBuffer,
     dialogs: dialogs::DialogBuffer,
     // Script label → source, for cutting `near "callee"` out of errors
@@ -265,6 +268,7 @@ impl JsRuntime {
         let layout_rects: Rc<RefCell<HashMap<NodeId, ElementRect>>> =
             Rc::new(RefCell::new(HashMap::new()));
         let pending_jobs: Rc<Cell<u32>> = Rc::new(Cell::new(0));
+        let pending_animation_frames: Rc<Cell<u32>> = Rc::new(Cell::new(0));
         let console_buffer: console::ConsoleBuffer = Rc::new(RefCell::new(Vec::new()));
         let dialog_buffer: dialogs::DialogBuffer = Rc::new(RefCell::new(Vec::new()));
         let sources: console::ScriptSources = Rc::new(RefCell::new(HashMap::new()));
@@ -309,8 +313,13 @@ impl JsRuntime {
             cookie::register_cookie(&ctx, cookies, location_url.clone(), clock.clone())
                 .expect("cookie should register");
             storage::register_storage(&ctx).expect("storage should register");
-            timers::register_timers(&ctx, clock.clone(), pending_jobs.clone())
-                .expect("timers should register");
+            timers::register_timers(
+                &ctx,
+                clock.clone(),
+                pending_jobs.clone(),
+                pending_animation_frames.clone(),
+            )
+            .expect("timers should register");
             fetch::register_fetch(&ctx, location_url.clone()).expect("fetch should register");
             xhr::register_xhr(&ctx, location_url.clone()).expect("xhr should register");
             dialogs::register_dialogs(&ctx, dialog_buffer.clone())
@@ -374,6 +383,7 @@ impl JsRuntime {
             layout_rects,
             clock,
             pending_jobs,
+            pending_animation_frames,
             console: console_buffer,
             dialogs: dialog_buffer,
             sources,
@@ -507,6 +517,12 @@ impl JsRuntime {
     /// to decide whether to keep redrawing.
     pub fn has_pending_work(&self) -> bool {
         self.pending_jobs.get() > 0
+    }
+
+    /// True when a `requestAnimationFrame` callback waits for the next
+    /// frame (part of `has_pending_work`).
+    pub fn has_animation_frame_callbacks(&self) -> bool {
+        self.pending_animation_frames.get() > 0
     }
 
     /// Update the URL backing `window.location.*`. Read-on-access getters

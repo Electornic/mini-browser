@@ -11,6 +11,7 @@
 use std::num::NonZeroU32;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow};
 use softbuffer::{Context as SbContext, Surface};
@@ -25,7 +26,56 @@ use winit::window::{Window, WindowId};
 // speak the shape without depending on winit. Local code paints / reads it
 // through that name.
 use mb_engine::input::{ImeEvent, WindowInput};
-use mb_engine::render::{DisplayCommand, rasterize_into, scale_display_list};
+use mb_engine::layout::Rect;
+use mb_engine::render::{
+    Damage, DisplayCommand, PixelRegion, damage_between, rasterize_into, rasterize_region_into,
+    scale_display_list,
+};
+
+/// When the window wants its next frame without input — what the
+/// per-frame closure returns. The shell sleeps (`ControlFlow::WaitUntil`)
+/// until then instead of drawing frame after frame: a blinking caret needs
+/// a frame per toggle, a 1 s interval one per second.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NextFrame {
+    /// Only on input (or a `WakeHandle` wake).
+    Idle,
+    /// After this long — `ZERO` = as soon as the frame rate allows
+    /// (`requestAnimationFrame`, a pending wait).
+    After(Duration),
+}
+
+impl From<bool> for NextFrame {
+    /// `true` = another frame as soon as possible.
+    fn from(again: bool) -> Self {
+        if again {
+            Self::After(Duration::ZERO)
+        } else {
+            Self::Idle
+        }
+    }
+}
+
+impl From<Option<Duration>> for NextFrame {
+    /// `BrowserState::next_frame_delay`.
+    fn from(delay: Option<Duration>) -> Self {
+        delay.map_or(Self::Idle, Self::After)
+    }
+}
+
+impl NextFrame {
+    /// The sooner of two.
+    pub fn min(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Idle, next) | (next, Self::Idle) => next,
+            (Self::After(a), Self::After(b)) => Self::After(a.min(b)),
+        }
+    }
+}
+
+/// Scheduled frames (not input-driven ones) come no faster than this:
+/// ~60 fps for `requestAnimationFrame` pages.
+const MIN_FRAME_INTERVAL: Duration = Duration::from_millis(16);
 
 /// One frame's drawing surface. Sizes are in CSS px (logical): lay out and
 /// build display lists against `width` × `height`, then hand the commands to
@@ -38,13 +88,17 @@ pub struct Frame<'a> {
     pub width: usize,
     pub height: usize,
     pub scale: f32,
+    /// Ms since the window opened, at this frame's start — the caret
+    /// blink clock (`BrowserState::set_caret_clock`). Wall time: for what
+    /// the window paints only, never for what an agent observes.
+    pub clock_ms: u64,
     /// The OS appearance as winit reports it (`None` = unknown). The
     /// palette's theme is already set from it for this frame; an embedder
     /// with its own appearance setting (`mb-mcp --window`) overrides it.
     pub system_dark: Option<bool>,
     physical_width: usize,
     physical_height: usize,
-    target: &'a mut [u32],
+    canvas: &'a mut Canvas,
     ime: Option<ImeSetting>,
 }
 
@@ -69,20 +123,94 @@ impl Frame<'_> {
         self.ime = Some(ImeSetting { allowed, cursor });
     }
 
+    /// Paint `commands` (CSS px) into the window. Only what changed since
+    /// the last presented frame is rasterised — nothing at all for the
+    /// same list (a timer that changed nothing), a small area for a caret
+    /// toggle — and the window is presented only when pixels changed.
     pub fn present(&mut self, commands: &[DisplayCommand]) {
-        let scaled;
-        let commands = if (self.scale - 1.0).abs() < f32::EPSILON {
-            commands
-        } else {
-            scaled = scale_display_list(commands, self.scale);
-            &scaled
-        };
-        rasterize_into(
+        self.canvas.paint(
             commands,
             self.physical_width,
             self.physical_height,
-            self.target,
+            self.scale,
         );
+    }
+}
+
+/// The last presented frame: its pixels (the window's buffer contents) and
+/// the display list they came from, so the next frame can repaint only
+/// what differs (`render::damage_between`).
+#[derive(Default)]
+struct Canvas {
+    pixels: Vec<u32>,
+    width: usize,
+    height: usize,
+    scale: f32,
+    /// `None` = the pixels are not a known frame: repaint everything.
+    last: Option<Vec<DisplayCommand>>,
+    /// Pixels changed since the window was last presented.
+    dirty: bool,
+}
+
+/// Device pixels added around a damaged area (edge rounding).
+const DAMAGE_PAD: f32 = 2.0;
+
+impl Canvas {
+    /// Forget the last frame: the next one repaints and presents in full
+    /// (the window's own contents may have been lost).
+    fn invalidate(&mut self) {
+        self.last = None;
+    }
+
+    fn paint(&mut self, commands: &[DisplayCommand], width: usize, height: usize, scale: f32) {
+        let same_surface = self.width == width && self.height == height && self.scale == scale;
+        let damage = match &self.last {
+            Some(last) if same_surface => damage_between(last, commands),
+            _ => Damage::Full,
+        };
+        let region = match damage {
+            Damage::None => return,
+            Damage::Full => None,
+            Damage::Rect(rect) => {
+                let device = Rect {
+                    x: rect.x * scale,
+                    y: rect.y * scale,
+                    width: rect.width * scale,
+                    height: rect.height * scale,
+                };
+                match PixelRegion::covering(device, DAMAGE_PAD, width, height) {
+                    // Off screen: the pixels stand.
+                    None => {
+                        self.last = Some(commands.to_vec());
+                        return;
+                    }
+                    // A big change costs about a full repaint anyway.
+                    Some(region) if region.area() * 2 > width * height => None,
+                    Some(region) => Some(region),
+                }
+            }
+        };
+        let scaled;
+        let device_commands = if (scale - 1.0).abs() < f32::EPSILON {
+            commands
+        } else {
+            scaled = scale_display_list(commands, scale);
+            &scaled
+        };
+        match region {
+            Some(region) => {
+                rasterize_region_into(device_commands, width, height, &mut self.pixels, region)
+            }
+            None => {
+                self.pixels.resize(width * height, 0);
+                rasterize_into(device_commands, width, height, &mut self.pixels);
+            }
+        }
+        self.width = width;
+        self.height = height;
+        self.scale = scale;
+        self.last = Some(commands.to_vec());
+        self.dirty = true;
     }
 }
 
@@ -112,10 +240,10 @@ impl WakeHandle {
 }
 
 /// The per-frame closure builds its scene at the frame's logical size and
-/// paints it with `Frame::present`, then returns whether the browser wants another frame even
-/// without input: `true` schedules another `request_redraw` from
-/// `about_to_wait`, `false` lets winit block on the next real input
-/// event and drops idle CPU to ~0%. The `wake` handle is the same on
+/// paints it with `Frame::present`, then returns when the browser wants
+/// its next frame without input (`NextFrame`): the shell sleeps until then
+/// (`ControlFlow::WaitUntil`), or until real input with `Idle` — idle CPU
+/// stays near 0% while a caret blinks or a timer ticks. The `wake` handle is the same on
 /// every invocation; callers typically register it with their state
 /// on the first frame so background workers can poke the shell when
 /// they finish.
@@ -126,7 +254,7 @@ pub fn run<F>(
     build_scene: F,
 ) -> Result<()>
 where
-    F: FnMut(&mut Frame<'_>, &WindowInput, &WakeHandle) -> bool,
+    F: FnMut(&mut Frame<'_>, &WindowInput, &WakeHandle) -> NextFrame,
 {
     run_with(title, initial_width, initial_height, true, build_scene)
 }
@@ -144,7 +272,7 @@ pub fn run_with<F>(
     build_scene: F,
 ) -> Result<()>
 where
-    F: FnMut(&mut Frame<'_>, &WindowInput, &WakeHandle) -> bool,
+    F: FnMut(&mut Frame<'_>, &WindowInput, &WakeHandle) -> NextFrame,
 {
     let event_loop = EventLoop::new().context("create event loop")?;
     // `Wait` lets winit block on the next real event when no animation
@@ -174,7 +302,7 @@ where
 
 struct App<F>
 where
-    F: FnMut(&mut Frame<'_>, &WindowInput, &WakeHandle) -> bool,
+    F: FnMut(&mut Frame<'_>, &WindowInput, &WakeHandle) -> NextFrame,
 {
     title: String,
     initial_size: (u32, u32),
@@ -184,7 +312,17 @@ where
     surface: Option<Surface<Rc<Window>, Rc<Window>>>,
     pending: PendingInput,
     last_left_down: bool,
-    last_wants_redraw: bool,
+    /// What the last frame asked for, and when it started.
+    next_frame: NextFrame,
+    frame_started: Instant,
+    /// The window opened: `Frame::clock_ms` counts from here.
+    epoch: Instant,
+    /// The last presented frame (partial repaints).
+    canvas: Canvas,
+    /// A redraw we asked for is pending. A `RedrawRequested` without one
+    /// came from the OS (an expose): the window may have lost its
+    /// contents, so that frame presents in full.
+    redraw_requested: std::cell::Cell<bool>,
     escape_quits: bool,
     error: Option<anyhow::Error>,
     /// What the window's IME was last set to.
@@ -251,7 +389,7 @@ impl PendingInput {
 
 impl<F> App<F>
 where
-    F: FnMut(&mut Frame<'_>, &WindowInput, &WakeHandle) -> bool,
+    F: FnMut(&mut Frame<'_>, &WindowInput, &WakeHandle) -> NextFrame,
 {
     fn new(title: String, w: u32, h: u32, build_scene: F, wake: WakeHandle) -> Self {
         Self {
@@ -265,7 +403,11 @@ where
             last_left_down: false,
             // The first frame is unconditionally requested from `resumed`,
             // and that frame's closure reports back what to do next.
-            last_wants_redraw: false,
+            next_frame: NextFrame::Idle,
+            frame_started: Instant::now(),
+            epoch: Instant::now(),
+            canvas: Canvas::default(),
+            redraw_requested: std::cell::Cell::new(false),
             escape_quits: true,
             error: None,
             ime_applied: None,
@@ -280,6 +422,7 @@ where
 
     fn request_redraw(&self) {
         if let Some(window) = self.window.as_ref() {
+            self.redraw_requested.set(true);
             window.request_redraw();
         }
     }
@@ -287,7 +430,7 @@ where
 
 impl<F> ApplicationHandler for App<F>
 where
-    F: FnMut(&mut Frame<'_>, &WindowInput, &WakeHandle) -> bool,
+    F: FnMut(&mut Frame<'_>, &WindowInput, &WakeHandle) -> NextFrame,
 {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.window.is_some() {
@@ -308,9 +451,9 @@ where
             Ok(s) => s,
             Err(e) => return self.fail(event_loop, anyhow!("softbuffer surface: {e}")),
         };
-        window.request_redraw();
         self.window = Some(window);
         self.surface = Some(surface);
+        self.request_redraw();
     }
 
     fn window_event(
@@ -408,6 +551,12 @@ where
             | WindowEvent::ThemeChanged(_) => {
                 self.request_redraw();
             }
+            // Visible again: the contents may be gone (not on macOS, where
+            // the layer keeps them — a full repaint is cheap insurance).
+            WindowEvent::Occluded(false) => {
+                self.canvas.invalidate();
+                self.request_redraw();
+            }
             WindowEvent::RedrawRequested => {
                 if let Err(err) = self.redraw() {
                     self.fail(event_loop, err);
@@ -426,21 +575,32 @@ where
         self.request_redraw();
     }
 
-    fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) {
-        // Drop into `ControlFlow::Wait` (set in `run`) unless the last
-        // frame told us it was animating — caret blink while the
-        // address bar is focused, a live JS timer / rAF, etc. Every
-        // other case waits for an actual input event (or a worker
-        // `user_event` wake) and burns no CPU on idle.
-        if self.last_wants_redraw {
-            self.request_redraw();
-        }
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        // Sleep until the last frame's `NextFrame` is due — the next caret
+        // toggle, JS timer deadline, or (rAF) the next frame slot — and on
+        // `Idle` until an actual input event (or a worker `user_event`
+        // wake). Spinning instead re-rendered the page every frame.
+        let flow = match self.next_frame {
+            NextFrame::Idle => ControlFlow::Wait,
+            NextFrame::After(delay) => {
+                let due = self.frame_started + delay.max(MIN_FRAME_INTERVAL);
+                if Instant::now() >= due {
+                    if !self.redraw_requested.get() {
+                        self.request_redraw();
+                    }
+                    ControlFlow::Wait
+                } else {
+                    ControlFlow::WaitUntil(due)
+                }
+            }
+        };
+        event_loop.set_control_flow(flow);
     }
 }
 
 impl<F> App<F>
 where
-    F: FnMut(&mut Frame<'_>, &WindowInput, &WakeHandle) -> bool,
+    F: FnMut(&mut Frame<'_>, &WindowInput, &WakeHandle) -> NextFrame,
 {
     fn handle_keyboard(&mut self, event_loop: &ActiveEventLoop, event: KeyEvent) {
         if event.state != ElementState::Pressed {
@@ -497,6 +657,14 @@ where
     }
 
     fn redraw(&mut self) -> Result<()> {
+        // Whatever the last frame asked for is answered by this one (a
+        // skipped frame — minimised — must not leave a due request behind
+        // for `about_to_wait` to spin on).
+        self.next_frame = NextFrame::Idle;
+        self.frame_started = Instant::now();
+        if !self.redraw_requested.replace(false) {
+            self.canvas.invalidate();
+        }
         let window = self.window.as_ref().ok_or_else(|| anyhow!("no window"))?;
         let surface = self.surface.as_mut().ok_or_else(|| anyhow!("no surface"))?;
         let size = window.inner_size();
@@ -518,24 +686,18 @@ where
         let input = self.pending.drain_for_frame(self.last_left_down, scale);
         self.last_left_down = input.left_mouse_held;
 
-        let mut buffer = surface
-            .buffer_mut()
-            .map_err(|e| anyhow!("softbuffer buffer: {e}"))?;
-        // softbuffer's `resize` above guarantees `buffer.len() == width *
-        // height`, and the renderer paints every pixel inside that
-        // rectangle starting from an opaque-white pixmap. No prior-frame
-        // residue can leak through, so no explicit zero pass is needed.
         let mut frame = Frame {
             width: ((size.width as f32) / scale).floor().max(1.0) as usize,
             height: ((size.height as f32) / scale).floor().max(1.0) as usize,
             scale,
+            clock_ms: self.epoch.elapsed().as_millis() as u64,
             system_dark,
             physical_width: size.width as usize,
             physical_height: size.height as usize,
-            target: &mut buffer,
+            canvas: &mut self.canvas,
             ime: None,
         };
-        let wants_redraw = (self.build_scene)(&mut frame, &input, &self.wake);
+        let next_frame = (self.build_scene)(&mut frame, &input, &self.wake);
         let ime = frame.ime.unwrap_or(ImeSetting {
             allowed: false,
             cursor: None,
@@ -555,10 +717,113 @@ where
             }
             self.ime_applied = Some(ime);
         }
-        self.last_wants_redraw = wants_redraw;
-        buffer
-            .present()
-            .map_err(|e| anyhow!("softbuffer present: {e}"))?;
+        self.next_frame = next_frame;
+        // Present only when pixels changed. The canvas holds the whole
+        // frame (`buffer_mut` contents aren't kept between presents on
+        // every platform), so a partial repaint still hands over a full
+        // buffer.
+        if self.canvas.dirty {
+            let mut buffer = surface
+                .buffer_mut()
+                .map_err(|e| anyhow!("softbuffer buffer: {e}"))?;
+            let len = buffer.len().min(self.canvas.pixels.len());
+            buffer[..len].copy_from_slice(&self.canvas.pixels[..len]);
+            buffer
+                .present()
+                .map_err(|e| anyhow!("softbuffer present: {e}"))?;
+            self.canvas.dirty = false;
+        }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mb_engine::palette;
+    use mb_engine::render::rasterize;
+
+    fn solid(tone: u8, x: f32, y: f32, width: f32, height: f32) -> DisplayCommand {
+        let color = match tone {
+            0 => palette::ink(),
+            90 => palette::agent(),
+            _ => palette::person_tint(),
+        };
+        DisplayCommand::SolidRect(
+            color,
+            Rect {
+                x,
+                y,
+                width,
+                height,
+            },
+        )
+    }
+
+    fn page(caret: bool) -> Vec<DisplayCommand> {
+        let mut commands = vec![
+            solid(220, 0.0, 0.0, 64.0, 48.0),
+            solid(90, 8.0, 20.0, 40.0, 20.0),
+        ];
+        if caret {
+            commands.push(solid(0, 30.0, 4.0, 1.0, 10.0));
+        }
+        commands
+    }
+
+    #[test]
+    fn an_unchanged_frame_is_neither_rasterised_nor_presented() {
+        // A 1 s interval that changes nothing, or a hover that moved
+        // nothing: no raster, no present.
+        let mut canvas = Canvas::default();
+        canvas.paint(&page(true), 64, 48, 1.0);
+        assert!(canvas.dirty);
+        canvas.dirty = false; // presented
+        canvas.pixels.fill(0x123456); // would show if it were repainted
+        canvas.paint(&page(true), 64, 48, 1.0);
+        assert!(!canvas.dirty);
+        assert!(canvas.pixels.iter().all(|&p| p == 0x123456));
+    }
+
+    #[test]
+    fn a_caret_toggle_repaints_only_its_area_with_full_frame_pixels() {
+        let mut canvas = Canvas::default();
+        canvas.paint(&page(true), 64, 48, 1.0);
+        canvas.dirty = false;
+        // Mark a pixel far from the caret: a full repaint would clear it.
+        canvas.pixels[47 * 64 + 63] = 0x123456;
+        canvas.paint(&page(false), 64, 48, 1.0);
+        assert!(canvas.dirty);
+        assert_eq!(canvas.pixels[47 * 64 + 63], 0x123456);
+        let mut want = rasterize(&page(false), 64, 48);
+        want[47 * 64 + 63] = 0x123456;
+        assert_eq!(canvas.pixels, want);
+    }
+
+    #[test]
+    fn a_resize_or_lost_contents_repaint_everything() {
+        let mut canvas = Canvas::default();
+        canvas.paint(&page(true), 64, 48, 1.0);
+        canvas.dirty = false;
+        canvas.pixels.fill(0x123456);
+        canvas.invalidate();
+        canvas.paint(&page(true), 64, 48, 1.0);
+        assert!(canvas.dirty);
+        assert_eq!(canvas.pixels, rasterize(&page(true), 64, 48));
+        // Retina: the same list at scale 2 is a new frame.
+        canvas.dirty = false;
+        canvas.paint(&page(true), 128, 96, 2.0);
+        assert!(canvas.dirty);
+        assert_eq!(canvas.pixels.len(), 128 * 96);
+    }
+
+    #[test]
+    fn next_frame_from_a_delay() {
+        assert_eq!(NextFrame::from(None), NextFrame::Idle);
+        let soon = NextFrame::After(Duration::from_millis(5));
+        let later = NextFrame::After(Duration::from_millis(500));
+        assert_eq!(later.min(soon), soon);
+        assert_eq!(NextFrame::Idle.min(later), later);
+        assert_eq!(NextFrame::from(true), NextFrame::After(Duration::ZERO));
     }
 }
