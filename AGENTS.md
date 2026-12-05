@@ -230,6 +230,7 @@ Rust 1.94.1 핀 (`rust-toolchain.toml`).
 - winit `KeyEvent.text` 가 control char 도 흘려보냄 — `is_control()` 필터 안 걸면 input 박스에 invisible char 박힘.
 - IME(5차 1e): 셸은 `Frame::set_ime` 로 켜고 끈다(안 부르면 끔) — 새 임베더는 프레임마다 `BrowserState::ime_request()` 로 채울 것(안 그러면 한글이 자모로 풀려 `KeyEvent.text` 로 들어온다). 조합 중엔 `KeyEvent.text` 를 버린다. 한 프레임에 `Commit` + `Preedit` 가 같이 오므로 `WindowInput::ime` 는 `Vec`. 한 줄 칸은 `input::edit_line_ime`(끝 `composing` 바이트 상태를 칸마다 들고 있을 것). 비밀번호 칸은 IME 를 끄고, 와도 넣지 않는다. 창 확인은 `MB_IME_TRACE=1`.
 - GUI 검증은 메인 스레드 blocking 이라 백그라운드 task 로 못 돌림. `cargo run --bin mb-shell` 로 직접 확인.
+- 창은 **필요할 때만 프레임을 돈다**(유휴 CPU, 2026-12-05): 프레임 클로저는 `NextFrame`(`Idle` | `After(지연)`)을 돌려주고 셸은 `ControlFlow::WaitUntil` 로 잔다 — `BrowserState::next_frame_delay(frame.clock_ms)`(다음 캐럿 토글 500ms·다음 JS 타이머 마감·rAF 면 0 → 16ms 간격). `wants_continuous_redraw` 로 프레임마다 다시 요청하지 말 것(캐럿이 깜빡이는 동안 페이지 전체를 매 프레임 래스터해 100%). 캐럿 위상은 창이 프레임마다 `set_caret_clock(frame.clock_ms)` 로 정한다(그 프레임 한 번만 — 에이전트 프레임은 예전처럼 `frame_index` 30프레임 주기, 벽시계가 픽셀에 안 샌다); mb-mcp 는 에이전트 작업 **뒤**, `compose` 바로 앞에서 부른다. `Frame::present` 는 직전 표시 목록과 비교해(`render::damage_between`) 같으면 래스터·present 를 건너뛰고, 글자 아닌 명령만 바뀌었으면 그 영역만(`rasterize_region_into` — 닿지 않는 명령은 셰이핑 전에 뺌, 전체 래스터와 픽셀 동일) 다시 그린다. 남는 비용은 softbuffer CG 백엔드의 present(DeviceRGB 이미지를 CA 가 매번 전체 색변환, 토글당 수 ms).
 
 ### ureq
 - ureq 는 헤더 이름을 wire 에 lowercase 로 보냄 (RFC 9110 §5.1 적합). 헤더 contains 검증 테스트는 `to_ascii_lowercase()` 후 비교.

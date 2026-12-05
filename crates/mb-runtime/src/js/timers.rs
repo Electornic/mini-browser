@@ -68,6 +68,7 @@ pub(super) fn register_timers(
     ctx: &Ctx<'_>,
     clock: ClockSource,
     pending: Rc<Cell<u32>>,
+    pending_animation_frames: Rc<Cell<u32>>,
 ) -> Result<()> {
     let clock_now = clock.clone();
     ctx.globals().set(
@@ -75,15 +76,16 @@ pub(super) fn register_timers(
         Func::from(move || -> f64 { clock_now.now_ms() as f64 }),
     )?;
     // JS-side queue mutations call `__mb_set_pending(queue.length +
-    // rafQueue.length)` so the Rust side knows whether the runtime
+    // rafQueue.length, rafQueue.length)` so the Rust side knows whether the runtime
     // still has time-driven callbacks to fire. `JsRuntime::
     // has_pending_work()` reads this; `wants_continuous_redraw`
     // uses it to keep scheduling frames while timers/rAFs are live.
     let pending_setter = pending.clone();
     ctx.globals().set(
         "__mb_set_pending",
-        Func::from(move |count: u32| {
+        Func::from(move |count: u32, animation_frames: u32| {
             pending_setter.set(count);
+            pending_animation_frames.set(animation_frames);
         }),
     )?;
     ctx.eval::<(), _>(TIMERS_BOOT)
@@ -108,7 +110,7 @@ const TIMERS_BOOT: &str = r#"
     // next `__mb_run_timers` filter pass — so they piggyback on that
     // drain's sync instead of syncing here.
     function syncPending() {
-        globalThis.__mb_set_pending(queue.length + rafQueue.length);
+        globalThis.__mb_set_pending(queue.length + rafQueue.length, rafQueue.length);
     }
 
     globalThis.setTimeout = function (cb, ms) {

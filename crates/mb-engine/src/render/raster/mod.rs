@@ -361,6 +361,50 @@ fn command_bounds(command: &DisplayCommand, transform: Affine) -> Option<Rect> {
     .then_some(bounds)
 }
 
+/// Where `command` may paint, in its own coordinates — for skipping work
+/// outside a repaint area (`render::damage`). Unlike `command_bounds`,
+/// text gets an answer without shaping: a conservative box from its
+/// origin (glyphs never reach more than a font size above or left of it),
+/// open to the right, and downwards too unless it is a single unwrapped
+/// line. `None` = unknown (a rotated group holding text).
+pub(in crate::render) fn conservative_bounds(command: &DisplayCommand) -> Option<Rect> {
+    match command {
+        DisplayCommand::Text(text) => {
+            let size = text.font_size.max(8.0);
+            if !(size.is_finite() && text.x.is_finite() && text.y.is_finite()) {
+                return None;
+            }
+            let one_line = text.wrap_width.is_none() && !text.text.contains('\n');
+            Some(Rect {
+                x: text.x - size,
+                y: text.y - size,
+                width: f32::INFINITY,
+                height: if one_line { 4.0 * size } else { f32::INFINITY },
+            })
+        }
+        DisplayCommand::ScrollGroup(_, inner) => inner
+            .iter()
+            .map(conservative_bounds)
+            .try_fold(None::<Rect>, |acc, bounds| {
+                let bounds = bounds?;
+                Some(Some(match acc {
+                    None => bounds,
+                    Some(acc) => union(acc, bounds),
+                }))
+            })
+            // An empty group paints nothing.
+            .map(|area| {
+                area.unwrap_or(Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    width: 0.0,
+                    height: 0.0,
+                })
+            }),
+        other => command_bounds(other, Affine::IDENTITY),
+    }
+}
+
 fn union(a: Rect, b: Rect) -> Rect {
     let x = a.x.min(b.x);
     let y = a.y.min(b.y);

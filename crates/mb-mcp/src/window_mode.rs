@@ -28,6 +28,7 @@ use mb_runtime::input::WindowInput;
 use mb_runtime::layout::Rect;
 use mb_runtime::palette;
 use mb_runtime::render::{DisplayCommand, rasterize, scale_display_list};
+use mb_shell::window::NextFrame;
 
 use crate::cli::Options;
 use crate::overlay;
@@ -237,7 +238,9 @@ pub fn run(options: Options, jobs: Receiver<Job>, wake_slot: WakeSlot) {
             }
 
             // 3. The page as the person drives it, with what the agent sees
-            //    drawn over it.
+            //    drawn over it. The caret blinks by the window's clock (set
+            //    here, after the agent's jobs: it is for this frame only).
+            worker.browser().state_mut().set_caret_clock(frame.clock_ms);
             let composed = compose(
                 &mut worker,
                 &page_input,
@@ -305,7 +308,15 @@ pub fn run(options: Options, jobs: Receiver<Job>, wake_slot: WakeSlot) {
                     });
                 }
             }
-            worker.browser().state().wants_continuous_redraw() || worker.page_wait().is_some()
+            // The next frame: a caret toggle or timer deadline (the window
+            // sleeps until then), or right away while a `wait_for` is
+            // pending.
+            let next: NextFrame = worker
+                .browser()
+                .state()
+                .next_frame_delay(frame.clock_ms)
+                .into();
+            next.min(worker.page_wait().is_some().into())
         },
     );
     if let Err(error) = result {

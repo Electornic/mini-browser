@@ -12,9 +12,11 @@ use crate::{
     layout::Rect,
 };
 
+mod damage;
 mod display_list;
 mod raster;
 
+pub use damage::{Damage, PixelRegion, damage_between, rasterize_region_into};
 pub(crate) use display_list::wrap_box_commands;
 pub use display_list::{
     PaintContext, build_display_list, build_display_list_with_clips,

@@ -33,13 +33,14 @@ fn main() {
         }
 
         let frame_span = profile::Span::start("frame::total");
+        // The caret blinks by the window's clock: frames come only when
+        // something is due (see the return value), not 60 times a second.
+        browser.set_caret_clock(frame.clock_ms);
         let commands = profile::time_block("frame::display_list", || {
             browser.display_list(frame.width, frame.height, input)
         });
-        // Paint straight into the softbuffer surface to skip the
-        // intermediate `Vec<u32>` allocation + memcpy that the
-        // previous `rasterize` + caller-copy pattern produced
-        // every frame.
+        // Repaints only what changed since the last presented frame
+        // (nothing for an unchanged list, the caret's area for a blink).
         profile::time_block("frame::rasterize_into", || {
             frame.present(&commands);
         });
@@ -52,10 +53,11 @@ fn main() {
         );
         frame_span.end();
         // Caret blink + live JS timers need follow-up frames even
-        // with no input. Navigation completion no longer rides here
-        // — the worker thread pokes the wake proxy directly when
-        // it's done, so the shell sleeps at 0% CPU until then.
-        browser.wants_continuous_redraw()
+        // with no input — at the next toggle / deadline, not every
+        // frame. Navigation completion no longer rides here — the
+        // worker thread pokes the wake proxy directly when it's done,
+        // so the shell sleeps at 0% CPU until then.
+        browser.next_frame_delay(frame.clock_ms).into()
     }) {
         eprintln!("window error: {error}");
     }

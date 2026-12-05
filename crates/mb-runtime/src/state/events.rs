@@ -256,9 +256,7 @@ impl BrowserState {
     }
 
     pub(super) fn show_caret(&self) -> bool {
-        self.address_bar_focused
-            && !self.address_bar_selected
-            && (self.frame_index / 30).is_multiple_of(2)
+        self.address_bar_focused && !self.address_bar_selected && self.caret_on()
     }
 
     pub(super) fn clamp_scroll(&mut self, viewport_height: usize, document_height: f32) {

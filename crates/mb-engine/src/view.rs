@@ -1151,12 +1151,11 @@ fn padding_box(layout_box: &layout::LayoutBox) -> layout::Rect {
 }
 
 /// Emits the blinking 1px caret that sits at the end of a focused
-/// `<input>` or `<textarea>`'s value text. The caret turns on for 30
-/// frames, off for 30, repeating — same `(frame_index / 30).is_multiple_of(2)`
-/// cadence the chrome address bar caret uses, so both blinks stay in
-/// phase. Returns an empty Vec when no field is focused or when the
-/// blink is in its "off" half; callers extend their command list
-/// unconditionally and the empty case becomes a no-op paint.
+/// `<input>` or `<textarea>`'s value text. `visible` is the blink phase
+/// (`BrowserState::caret_on` — the same one the address bar caret uses,
+/// so both blinks stay in phase). Returns an empty Vec when no field is
+/// focused or when the blink is in its "off" half; callers extend their
+/// command list unconditionally and the empty case becomes a no-op paint.
 ///
 /// `focused_node_id` is what links the styled-tree focus state to a
 /// specific layout box — `BrowserState::focused_dom_path` resolves to
@@ -1170,12 +1169,12 @@ fn padding_box(layout_box: &layout::LayoutBox) -> layout::Rect {
 pub fn caret_commands_for_focused_input(
     layout_root: &layout::LayoutBox,
     focused_node_id: Option<NodeId>,
-    frame_index: usize,
+    visible: bool,
 ) -> Vec<render::DisplayCommand> {
     let Some(focused_id) = focused_node_id else {
         return Vec::new();
     };
-    if !(frame_index / 30).is_multiple_of(2) {
+    if !visible {
         return Vec::new();
     }
     match field_caret_rect(layout_root, focused_id) {
@@ -1812,12 +1811,12 @@ mod tests {
 
     #[test]
     fn caret_is_emitted_for_focused_input_during_blink_on_phase() {
-        // Frame 0 lands in the "on" half of the 30-frame blink cadence,
-        // so a focused input must produce exactly one SolidRect command —
+        // In the "on" half of the blink a focused input must produce
+        // exactly one SolidRect command —
         // the 1px black caret. Empty fonts make measure_text_width fall
         // back to its fixed-width estimate, so the assertion is determinist.
         let (layout_root, input_id) = setup(r#"<input type="text" value=""/>"#);
-        let commands = caret_commands_for_focused_input(&layout_root, Some(input_id), 0);
+        let commands = caret_commands_for_focused_input(&layout_root, Some(input_id), true);
 
         assert_eq!(commands.len(), 1);
         match &commands[0] {
@@ -1837,7 +1836,7 @@ mod tests {
         // the empty-fonts fallback (each char 12px @ 16pt), "ab" is 24px
         // wide, so the caret lands 24px to the right of content.x.
         let (layout_root, input_id) = setup(r#"<input type="text" value="ab"/>"#);
-        let commands = caret_commands_for_focused_input(&layout_root, Some(input_id), 0);
+        let commands = caret_commands_for_focused_input(&layout_root, Some(input_id), true);
         let rect = match &commands[0] {
             DisplayCommand::SolidRect(_, rect) => *rect,
             other => panic!("expected caret SolidRect, got {other:?}"),
@@ -1850,20 +1849,20 @@ mod tests {
 
     #[test]
     fn caret_disappears_during_blink_off_phase() {
-        // Frames 30..60 are the off half — no SolidRect emitted at all.
+        // The off half — no SolidRect emitted at all.
         let (layout_root, input_id) = setup(r#"<input type="text"/>"#);
-        let commands = caret_commands_for_focused_input(&layout_root, Some(input_id), 30);
+        let commands = caret_commands_for_focused_input(&layout_root, Some(input_id), false);
         assert!(commands.is_empty());
 
-        // And the cycle resumes at 60 → on again.
-        let on_again = caret_commands_for_focused_input(&layout_root, Some(input_id), 60);
+        // And the next on half paints it again.
+        let on_again = caret_commands_for_focused_input(&layout_root, Some(input_id), true);
         assert_eq!(on_again.len(), 1);
     }
 
     #[test]
     fn caret_skips_when_no_focus() {
         let (layout_root, _input_id) = setup(r#"<input type="text"/>"#);
-        let commands = caret_commands_for_focused_input(&layout_root, None, 0);
+        let commands = caret_commands_for_focused_input(&layout_root, None, true);
         assert!(commands.is_empty());
     }
 
@@ -1873,7 +1872,7 @@ mod tests {
         // NodeId guaranteed to not match the input slot.
         let (layout_root, input_id) = setup(r#"<input type="text"/>"#);
         let bogus_id = NodeId::from_raw(input_id.raw().wrapping_add(99));
-        let commands = caret_commands_for_focused_input(&layout_root, Some(bogus_id), 0);
+        let commands = caret_commands_for_focused_input(&layout_root, Some(bogus_id), true);
         assert!(commands.is_empty());
     }
 
@@ -1913,7 +1912,7 @@ mod tests {
         // caret on a blank trailing row, and a typed char after that
         // appear on the new line rather than the previous one.
         let (layout_root, textarea_id) = setup_textarea("<textarea value=\"ab\ncd\"></textarea>");
-        let commands = caret_commands_for_focused_input(&layout_root, Some(textarea_id), 0);
+        let commands = caret_commands_for_focused_input(&layout_root, Some(textarea_id), true);
 
         assert_eq!(commands.len(), 1);
         let render::DisplayCommand::SolidRect(_, rect) = &commands[0] else {
@@ -1941,8 +1940,8 @@ mod tests {
         let (one_line_root, one_line_id) = setup_textarea("<textarea value=\"hi\"></textarea>");
         let (two_line_root, two_line_id) = setup_textarea("<textarea value=\"hi\n\"></textarea>");
 
-        let one_caret = caret_commands_for_focused_input(&one_line_root, Some(one_line_id), 0);
-        let two_caret = caret_commands_for_focused_input(&two_line_root, Some(two_line_id), 0);
+        let one_caret = caret_commands_for_focused_input(&one_line_root, Some(one_line_id), true);
+        let two_caret = caret_commands_for_focused_input(&two_line_root, Some(two_line_id), true);
 
         let render::DisplayCommand::SolidRect(_, one_rect) = &one_caret[0] else {
             panic!()
