@@ -11,43 +11,45 @@
 
 브라우저 내부를 직접 짜보는 학습용 토이 프로젝트. URL 또는 정적 입력에서 HTML/CSS/JS 를 읽어 DOM/스타일/레이아웃을 거쳐 화면에 그리고, JS 가 DOM 을 mutate 하면 같은 프레임에서 재반영한다.
 
-핵심 의존성: `html5ever` / `cssparser` + `selectors` / `taffy` / `cosmic-text` / `tiny-skia` / `winit` + `softbuffer` / `ureq` + `url` / `rquickjs`. 코드는 6-crate Cargo workspace.
+핵심 의존성: `html5ever` / `cssparser` + `selectors` / `taffy` / `cosmic-text` / `tiny-skia` / `winit` + `softbuffer` / `ureq` + `url` / `rquickjs`. 코드는 7-crate Cargo workspace.
 
 ## Workspace Layout
 
 ```
 [workspace]
-├── crates/mb-dom      → 파서 + DOM/CSS/style 데이터 (no I/O)
-│                        html5ever / cssparser / selectors / image / url
-├── crates/mb-engine   → 레이아웃 + 페인트 (mb-dom 위)
+├── crates/mb-dom      → HTML 파서 + DOM 트리 + URL·이미지 데이터 (no I/O)
+│                        html5ever / image / resvg / url
+├── crates/mb-style    → CSS 파서 + 캐스케이드 + 셀렉터 매칭 (mb-dom 위)
+│                        cssparser / selectors
+├── crates/mb-render   → 레이아웃 + 페인트 (mb-style 위)
 │                        taffy / cosmic-text / tiny-skia
-├── crates/mb-runtime  → 오케스트레이터 + JS + IO (mb-engine 위)
+├── crates/mb-page     → 페이지 한 장의 상태 + JS + IO (mb-render 위)
 │                        rquickjs / ureq / tokio / state/
-├── crates/mb-agent    → 에이전트 인터페이스 (mb-runtime 위)
+├── crates/mb-agent    → 에이전트 인터페이스 (mb-page 위)
 │                        observe: 요소 목록 + 페이지 텍스트 (docs/concept.md)
 ├── crates/mb-mcp      → MCP 서버 바이너리 (mb-agent 위, rmcp stdio / HTTP)
-└── crates/mb-shell    → 바이너리 (mb-runtime 위)
+└── crates/mb-shell    → 바이너리 (mb-page 위)
                          winit / softbuffer
 ```
 
-각 crate 는 위에서 아래로만 의존한다. mb-runtime 이 mb-dom + mb-engine 의 surface 를 `pub use` 로 다시 노출하므로 integration tests 와 future embedder 는 `mb_runtime::*` 한 namespace 로 접근 가능.
+각 crate 는 위에서 아래로만 의존한다. mb-page 가 mb-dom + mb-style + mb-render 의 surface 를 `pub use` 로 다시 노출하므로 integration tests 와 future embedder 는 `mb_page::*` 한 namespace 로 접근 가능.
 
 ## Pipeline
 
 ```
 URL or sample HTML/CSS
-  -> Network Loader (ureq)                   [mb-runtime::net]
-  -> Resource Loader (parallel scoped fetch) [mb-runtime::resource]
+  -> Network Loader (ureq)                   [mb-page::net]
+  -> Resource Loader (parallel scoped fetch) [mb-page::resource]
   -> HTML Parser (html5ever)                 [mb-dom::html]
-  -> CSS Parser (cssparser + selectors)      [mb-dom::css, mb-dom::dom_select]
-  -> JS Runtime (rquickjs)                   [mb-runtime::js]
+  -> CSS Parser (cssparser + selectors)      [mb-style::css, mb-style::dom_select]
+  -> JS Runtime (rquickjs)                   [mb-page::js]
        │ <script> 실행, document/window globals
        │ DOM bridge (flat-hook 패턴 — Rust 콜백은 primitive 만 받음)
        │ setTimeout / rAF / Promise microtask
-  -> Style Engine (cascade, :hover/:focus/:active) [mb-dom::style]
-  -> Layout (taffy + boundary block/inline/flex/grid/table) [mb-engine::layout]
-  -> Display List (Solid/Rounded/Text/Image/Gradient/Shadow/Transform) [mb-engine::view]
-  -> Rasterizer (tiny-skia + cosmic-text + swash) [mb-engine::render]
+  -> Style Engine (cascade, :hover/:focus/:active) [mb-style::style]
+  -> Layout (taffy + boundary block/inline/flex/grid/table) [mb-render::layout]
+  -> Display List (Solid/Rounded/Text/Image/Gradient/Shadow/Transform) [mb-render::view]
+  -> Rasterizer (tiny-skia + cosmic-text + swash) [mb-render::render]
   -> Window (winit + softbuffer)             [mb-shell::window]
 ```
 

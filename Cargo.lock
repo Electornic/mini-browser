@@ -1470,31 +1470,18 @@ dependencies = [
 name = "mb-agent"
 version = "0.1.0"
 dependencies = [
- "mb-runtime",
+ "mb-page",
 ]
 
 [[package]]
 name = "mb-dom"
 version = "0.1.0"
 dependencies = [
- "cssparser",
  "html5ever",
  "image",
  "markup5ever_rcdom",
- "precomputed-hash",
  "resvg",
- "selectors",
  "url",
-]
-
-[[package]]
-name = "mb-engine"
-version = "0.1.0"
-dependencies = [
- "cosmic-text",
- "mb-dom",
- "taffy",
- "tiny-skia 0.12.0",
 ]
 
 [[package]]
@@ -1511,8 +1498,7 @@ dependencies = [
  "image",
  "libc",
  "mb-agent",
- "mb-engine",
- "mb-runtime",
+ "mb-page",
  "mb-shell",
  "rmcp",
  "schemars",
@@ -1522,13 +1508,14 @@ dependencies = [
 ]
 
 [[package]]
-name = "mb-runtime"
+name = "mb-page"
 version = "0.1.0"
 dependencies = [
  "getrandom 0.3.4",
  "image",
  "mb-dom",
- "mb-engine",
+ "mb-render",
+ "mb-style",
  "rquickjs",
  "selectors",
  "tokio",
@@ -1537,14 +1524,35 @@ dependencies = [
 ]
 
 [[package]]
+name = "mb-render"
+version = "0.1.0"
+dependencies = [
+ "cosmic-text",
+ "mb-dom",
+ "mb-style",
+ "taffy",
+ "tiny-skia 0.12.0",
+]
+
+[[package]]
 name = "mb-shell"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "mb-engine",
- "mb-runtime",
+ "mb-page",
+ "mb-render",
  "softbuffer",
  "winit",
+]
+
+[[package]]
+name = "mb-style"
+version = "0.1.0"
+dependencies = [
+ "cssparser",
+ "mb-dom",
+ "precomputed-hash",
+ "selectors",
 ]
 
 [[package]]

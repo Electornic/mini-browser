@@ -4,7 +4,7 @@
 
 use std::fmt;
 
-use mb_runtime::dom::NodeId;
+use mb_page::dom::NodeId;
 
 use crate::Observation;
 use crate::role::Role;

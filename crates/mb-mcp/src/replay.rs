@@ -11,7 +11,7 @@ use std::process::ExitCode;
 use mb_agent::{
     AgentBrowser, AgentConfig, AgentError, ApproveMode, ClockMode, ObserveOptions, Scope,
 };
-use mb_runtime::dom::NodeId;
+use mb_page::dom::NodeId;
 use serde_json::Value;
 
 use crate::cli::ReplayOptions;

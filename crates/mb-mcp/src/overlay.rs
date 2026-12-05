@@ -8,7 +8,7 @@
 //     the action timeline), the ⋮ menu and the replay panel.
 //
 // Styled after the design draft "Agent Browser" (docs/concept.md "디자인
-// 적용"): colors come from `mb_runtime::palette` — blue = the agent,
+// 적용"): colors come from `mb_page::palette` — blue = the agent,
 // orange = needs the person, green = done, red = stop.
 //
 // Pure functions from data to display commands, so they're unit-tested
@@ -17,12 +17,12 @@
 use std::time::Duration;
 
 use mb_agent::{ApproveMode, ElementObservation};
-use mb_runtime::chrome::{CHROME_HEIGHT, accessory_rect, framed_rect};
-use mb_runtime::css::Color;
-use mb_runtime::dom::NodeId;
-use mb_runtime::layout::Rect;
-use mb_runtime::palette::{self as p, centered_text_y, text_width};
-use mb_runtime::render::{CornerRadii, DisplayCommand, TextCommand};
+use mb_page::chrome::{CHROME_HEIGHT, accessory_rect, framed_rect};
+use mb_page::css::Color;
+use mb_page::dom::NodeId;
+use mb_page::layout::Rect;
+use mb_page::palette::{self as p, centered_text_y, text_width};
+use mb_page::render::{CornerRadii, DisplayCommand, TextCommand};
 
 use crate::http::Attach;
 use crate::worker::{Answer, Refusal, TimelineEntry, Waiting};
@@ -671,7 +671,7 @@ fn inset(r: Rect, by: f32) -> Rect {
 /// 3); text inside a `TransformGroup` is in that group's logical space and
 /// isn't an obstacle (rotated text is rare and was never counted).
 pub fn text_obstacles(commands: &[DisplayCommand], page: Rect) -> Vec<Rect> {
-    let mut runs: Vec<(&mb_runtime::render::TextCommand, Option<Rect>)> = Vec::new();
+    let mut runs: Vec<(&mb_page::render::TextCommand, Option<Rect>)> = Vec::new();
     collect_text_runs(commands, None, &mut runs);
     runs.into_iter()
         .filter(|(t, _)| !t.text.trim().is_empty())
@@ -679,7 +679,7 @@ pub fn text_obstacles(commands: &[DisplayCommand], page: Rect) -> Vec<Rect> {
         // most off screen): drop runs that can't reach the page first.
         .filter(|(t, _)| could_reach(t, &page))
         .filter_map(|(t, clip)| {
-            let (width, lines) = mb_runtime::render::measure_text_wrap_with_family(
+            let (width, lines) = mb_page::render::measure_text_wrap_with_family(
                 &t.text,
                 t.font_size,
                 t.wrap_width,
@@ -695,7 +695,7 @@ pub fn text_obstacles(commands: &[DisplayCommand], page: Rect) -> Vec<Rect> {
                 height: line * lines as f32 - t.font_size * 0.25,
             };
             let r = match clip {
-                Some(clip) => mb_runtime::layout::clip::intersect(r, clip)?,
+                Some(clip) => mb_page::layout::clip::intersect(r, clip)?,
                 None => r,
             };
             (overlap(&r, &page) > 0.0).then_some(r)
@@ -708,7 +708,7 @@ pub fn text_obstacles(commands: &[DisplayCommand], page: Rect) -> Vec<Rect> {
 fn collect_text_runs<'a>(
     commands: &'a [DisplayCommand],
     clip: Option<Rect>,
-    out: &mut Vec<(&'a mb_runtime::render::TextCommand, Option<Rect>)>,
+    out: &mut Vec<(&'a mb_page::render::TextCommand, Option<Rect>)>,
 ) {
     for command in commands {
         match command {
@@ -716,7 +716,7 @@ fn collect_text_runs<'a>(
             DisplayCommand::ClipGroup(rect, inner) => {
                 let inner_clip = match clip {
                     None => Some(*rect),
-                    Some(outer) => match mb_runtime::layout::clip::intersect(outer, *rect) {
+                    Some(outer) => match mb_page::layout::clip::intersect(outer, *rect) {
                         Some(both) => Some(both),
                         None => continue,
                     },
@@ -2270,7 +2270,7 @@ const SHEET_ROWS: usize = 4;
 /// Width the narrow window reserves in the tab strip for the agent bar
 /// (`ChromeExtras::strip_reserved`).
 pub fn bar_reserved(page_width: f32) -> f32 {
-    (page_width - 12.0 - mb_runtime::chrome::TAB_X - 8.0 - NARROW_TAB).clamp(0.0, BAR_MAX)
+    (page_width - 12.0 - mb_page::chrome::TAB_X - 8.0 - NARROW_TAB).clamp(0.0, BAR_MAX)
 }
 
 /// Whether something on the panel needs the person (a question card or the
@@ -2338,7 +2338,7 @@ pub fn agent_bar(
     open: bool,
     page_width: f32,
 ) -> AgentBar {
-    let rect = mb_runtime::chrome::strip_slot_rect(page_width, bar_reserved(page_width));
+    let rect = mb_page::chrome::strip_slot_rect(page_width, bar_reserved(page_width));
     let (fill, border, dot, bold, rest) = bar_text(info, recording);
     let mut commands = framed_rect(rect, 10.0, border, fill).to_vec();
     commands.extend(ring_icon(
@@ -2470,7 +2470,7 @@ pub fn sheet(info: &PanelInfo<'_>, width: f32, window_height: f32) -> Sheet {
             2.0,
         ),
     ];
-    commands.extend(mb_runtime::render::translate(body, 0.0, top));
+    commands.extend(mb_page::render::translate(body, 0.0, top));
     let mut buttons: Vec<Button> = buttons
         .into_iter()
         .map(|b| Button {
@@ -2848,7 +2848,7 @@ fn contains(rect: &Rect, (x, y): (f32, f32)) -> bool {
 /// the page area. Agent section first (pause, approval mode): the controls
 /// a watcher needs. Items that aren't built yet are listed greyed out.
 pub fn menu(info: &MenuInfo<'_>, page_width: f32) -> Menu {
-    let button = mb_runtime::chrome::menu_button_rect(page_width);
+    let button = mb_page::chrome::menu_button_rect(page_width);
     let right = button.x + button.width;
     let x = (right - MENU_WIDTH).max(4.0);
     let width = MENU_WIDTH.min(page_width - 8.0).max(0.0);
@@ -3909,7 +3909,7 @@ fn clip(s: &str, max_chars: usize) -> String {
 mod tests {
     use super::*;
     use mb_agent::Role;
-    use mb_runtime::chrome::accessory_rect;
+    use mb_page::chrome::accessory_rect;
 
     fn element(id: u32, y: f32) -> ElementObservation {
         ElementObservation {
@@ -4768,7 +4768,7 @@ mod tests {
                 .any(|b| b.action == PanelAction::Window(WindowAction::ShowAllowedSites))
         );
         // Hangs under the ⋮ button, right-aligned to it, inside the page.
-        let button = mb_runtime::chrome::menu_button_rect(900.0);
+        let button = mb_page::chrome::menu_button_rect(900.0);
         assert!(menu.rect.y > button.y + button.height);
         assert_eq!(menu.rect.x + menu.rect.width, button.x + button.width);
         for b in &menu.buttons {
@@ -4884,7 +4884,7 @@ mod tests {
                     _ => {}
                 }
             }
-            assert!(slot.x + slot.width < mb_runtime::chrome::menu_button_rect(900.0).x);
+            assert!(slot.x + slot.width < mb_page::chrome::menu_button_rect(900.0).x);
         }
         let texts = badge_texts(&Pill::Attached(ApproveMode::Deny).commands(900.0));
         assert_eq!(texts, ["Agent attached · refuse"]);
@@ -5444,9 +5444,9 @@ mod tests {
         // The bar always leaves the tab some room, and stays in the strip.
         for width in [320.0, 400.0, 600.0, 899.0] {
             let reserved = bar_reserved(width);
-            let slot = mb_runtime::chrome::strip_slot_rect(width, reserved);
-            assert!(slot.x >= mb_runtime::chrome::TAB_X + NARROW_TAB, "{width}");
-            assert!(slot.y >= 0.0 && slot.y + slot.height <= mb_runtime::chrome::TAB_STRIP_HEIGHT);
+            let slot = mb_page::chrome::strip_slot_rect(width, reserved);
+            assert!(slot.x >= mb_page::chrome::TAB_X + NARROW_TAB, "{width}");
+            assert!(slot.y >= 0.0 && slot.y + slot.height <= mb_page::chrome::TAB_STRIP_HEIGHT);
         }
     }
 

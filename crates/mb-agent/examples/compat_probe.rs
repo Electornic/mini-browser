@@ -23,7 +23,7 @@
 // `role:a|b` accepts either, for sites that pick a language by IP).
 // `compat_probe --header` prints the summary.tsv header and exits.
 //
-// Always run it with MB_NET_CACHE (see crates/mb-runtime/src/net/cache.rs)
+// Always run it with MB_NET_CACHE (see crates/mb-page/src/net/cache.rs)
 // so the site is fetched once, and keep OUT_DIR out of the repo: it holds
 // third-party text.
 
@@ -47,7 +47,7 @@ mod defined_probe;
 
 use mb_agent::reach::{self, InterceptCause, Reach, ReachContext};
 use mb_agent::{AgentBrowser, AgentConfig, ClockMode, Observation};
-use mb_runtime::{
+use mb_page::{
     css::{self, DropReason, Origin, Value, properties},
     dom::{Document, NodeId, NodeType},
     js,
@@ -841,7 +841,7 @@ fn closed_details(document: &Document, whole: &Observation) -> ClosedDetails {
         let mut guard = 0;
         while let Some(parent) = at {
             guard += 1;
-            if guard > 4 * mb_runtime::dom::MAX_DOM_DEPTH {
+            if guard > 4 * mb_page::dom::MAX_DOM_DEPTH {
                 break;
             }
             if closed(parent)
@@ -2908,7 +2908,7 @@ fn clip_style(layout: &LayoutBox, node: &style::StyledNode) -> Option<ClipStyle>
     })
 }
 
-fn tag_label(element: &mb_runtime::dom::ElementData) -> String {
+fn tag_label(element: &mb_page::dom::ElementData) -> String {
     let mut label = element.tag_name.clone();
     if let Some(id_attr) = element.attributes.get("id") {
         let _ = write!(label, "#{id_attr}");

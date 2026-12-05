@@ -2,10 +2,11 @@
 members = [
     "crates/mb-agent",
     "crates/mb-dom",
-    "crates/mb-engine",
     "crates/mb-mcp",
-    "crates/mb-runtime",
+    "crates/mb-page",
+    "crates/mb-render",
     "crates/mb-shell",
+    "crates/mb-style",
 ]
 resolver = "2"
 

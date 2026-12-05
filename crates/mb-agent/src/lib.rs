@@ -28,7 +28,7 @@ pub use browser::{
     is_local_dev_host,
 };
 pub use error::{AgentError, ClipHint, Interceptor, NotInteractableReason, PageLink};
-pub use mb_runtime::state::policy::ApproveMode;
+pub use mb_page::state::policy::ApproveMode;
 pub use observation::{
     Changes, ElementObservation, ElementValue, Flag, Observation, ObserveInput, ObserveOptions,
     Scope, ValueChange, observe,

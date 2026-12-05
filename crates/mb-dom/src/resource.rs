@@ -1,7 +1,7 @@
 // Pure data + decoder half of the resource layer. The fetching half (which
-// reaches into `net::*`) lives in the root crate (will move to `mb-runtime`
-// in 4.9d). Engine code only ever reads `LoadedImage`'s pixel buffer, so
-// keeping the data type in mb-dom lets the renderer stay below the runtime.
+// reaches into `net::*`) lives in `mb-page::resource`. Rendering only ever
+// reads `LoadedImage`'s pixel buffer, so keeping the data type in mb-dom
+// lets mb-render stay below the page layer.
 
 use crate::url::{NetworkError, Url};
 

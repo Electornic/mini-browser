@@ -21,12 +21,12 @@
 
 | 필요한 것 | 지금 있는 것 | 부족한 것 |
 |---|---|---|
-| 창 없이 렌더 (headless) | `build_document_view` → raster → `Vec<u32>` ([snapshot_tests.rs](../crates/mb-runtime/tests/snapshot_tests.rs)) | — |
+| 창 없이 렌더 (headless) | `build_document_view` → raster → `Vec<u32>` ([snapshot_tests.rs](../crates/mb-page/tests/snapshot_tests.rs)) | — |
 | 요소 위치 | **텍스트 노드를 포함한 모든 DOM 노드가 자기 LayoutBox 를 가진다** (인라인 요소도 `BoxType::BlockNode(StyledNode)` 로, 인라인 흐름 안에서 제 위치에 배치됨). `mb-agent` 는 layout 트리를 직접 돌며 `NodeId → border-box rect` 를 만든다 | 2026-11-11 검토에서 "인라인 요소 rect 없음"이라 적었던 건 **오판** — G0 구현 중 레이아웃 덤프로 확인. 여러 줄로 감기는 인라인 요소는 bounding rect 하나 |
 | 인라인 판정 | `layout/inline.rs` `is_inline_node` — phrasing content 태그 목록 | ✅ G1: `button`·`input`·`select`·`textarea` 추가 + `button`/`select` UA 기본 `inline-block` |
 | 안정적인 요소 핸들 | `NodeId` arena — 트리 재배치 후에도 같은 노드, 삭제는 tombstone | — |
 | 행동 주입 | `WindowInput` (mouse position/press/held, typed text, Enter, Backspace, ↑↓, PageUp/Down, scroll, back/forward) | Tab·Escape·←→·Home/End·Delete·수식키 없음. **입력 출처(사람/에이전트) 구분 없음** |
-| 폼 | `try_submit_form` ([lifecycle.rs](../crates/mb-runtime/src/state/lifecycle.rs)) | ✅ G1: POST(`application/x-www-form-urlencoded`) → `NavigationRequest` → `load_remote_document_request`. 303 은 ureq 가 GET 으로 따라감. method 는 get/post/dialog 만(그 외 GET). 폼 데이터 수집도 고침: 체크 안 된 checkbox/radio·submit 버튼·disabled 제외, `<select>` 선택값, 손 안 댄 `<textarea>` 텍스트 |
+| 폼 | `try_submit_form` ([lifecycle.rs](../crates/mb-page/src/state/lifecycle.rs)) | ✅ G1: POST(`application/x-www-form-urlencoded`) → `NavigationRequest` → `load_remote_document_request`. 303 은 ureq 가 GET 으로 따라감. method 는 get/post/dialog 만(그 외 GET). 폼 데이터 수집도 고침: 체크 안 된 checkbox/radio·submit 버튼·disabled 제외, `<select>` 선택값, 손 안 댄 `<textarea>` 텍스트 |
 | 입력 요소 | `<input>` · `<textarea>` 포커스·캐럿·편집 | ✅ G1: password 는 `•` 로 그림(`field_display_value`, 캐럿도 같은 텍스트 기준), checkbox/radio 13px 상자 + 체크 표시, 클릭·`<label>` 클릭으로 토글(radio 는 같은 form·name 그룹 해제, `input`/`change` 발화, preventDefault 존중). `<select>` 고르기는 아직 |
 | 안정 판단 | `JsRuntime::has_pending_work()` + `BrowserState::has_pending_navigation()` | ✅ G1: `JsRuntime::next_timer_deadline()` / `clock_now_ms()` 추가 → settle 이 "50ms 안에 올 타이머"만 기다림 |
 | 대화상자 | ✅ G1 `js/dialogs.rs`: `alert`/`confirm`(→false)/`prompt`(→null)/`window.open`(→null), 호출 기록 → 관찰의 `dialog:` 줄 | — |
@@ -93,7 +93,7 @@
  └───────────────────────────────┬──────────────────────────────────────────┘
                                  │ AgentCommand  (mpsc channel + 응답 oneshot)
  ┌───────────────────────────────▼──────────────────────────────────────────┐
- │ mb-agent  (신규 crate, mb-runtime 위)                                     │
+ │ mb-agent  (신규 crate, mb-page 위)                                        │
  │   observe   : DOM + 레이아웃 rect + LinkTarget → Observation              │
  │   act       : Action → 출처=Agent 인 합성 WindowInput 시퀀스              │
  │               (scroll-into-view → move → press → release)                │
@@ -102,10 +102,10 @@
  └───────────────────────────────┬──────────────────────────────────────────┘
                                  │ 기존 프레임 루프 (display_list + WindowInput)
  ┌───────────────────────────────▼──────────────────────────────────────────┐
- │ mb-runtime   BrowserState                                                │
+ │ mb-page   BrowserState                                                   │
  │   policy    : 이동 진입점(navigate / navigate_to_href / try_submit_form)  │
  │               에서 출처=Agent 인 위험 행동을 보류 → ApprovalRequest        │
- │ mb-engine / mb-dom   (레이아웃·페인트·DOM)                                │
+ │ mb-render / mb-style / mb-dom (레이아웃·페인트·스타일·DOM)                │
  └──────────────────────────────────────────────────────────────────────────┘
 
  실행 모드
@@ -115,7 +115,7 @@
    attach   : mb-mcp --http --window (G3b). 사람이 띄운 브라우저에 에이전트가 HTTP 로 붙는다.
 ```
 
-정책(policy)이 mb-agent 가 아니라 **mb-runtime 의 BrowserState 안**에 있는 게 핵심이다. 에이전트의 입력이 사람과 같은 경로를 타므로, 위험 행동을 걸러낼 수 있는 곳은 그 경로의 끝(이동 진입점)뿐이다.
+정책(policy)이 mb-agent 가 아니라 **mb-page 의 BrowserState 안**에 있는 게 핵심이다. 에이전트의 입력이 사람과 같은 경로를 타므로, 위험 행동을 걸러낼 수 있는 곳은 그 경로의 끝(이동 진입점)뿐이다.
 
 ## MCP 연결 (확정)
 
@@ -503,7 +503,7 @@ G0 구현 ([mb-agent/src/index.rs](../crates/mb-agent/src/index.rs), [role.rs](.
 - **열기·닫기**: ⋮ → `AGENT` → Allowed sites(지구본, 오른쪽에 `any site` / origin / `N sites`). 닫기는 ×, **Escape**, 대화상자 바깥 클릭. "What the agent sees" 와 같은 **모달** — 열린 동안 클릭·키·휠·hover 가 페이지·패널·메뉴에 하나도 안 간다(`window_mode::route_sites_input`, 순수 함수). 에이전트는 계속 움직인다(모달은 사람의 입력만 막는다).
 - **목록**: 줄마다 mono origin + 지금 페이지의 origin 이면 `current` + × (그 줄 빼기). 비어 있으면 회색 줄 "Any site — the list is empty". 창이 낮아 다 못 그리면 들어가는 만큼만 그리고 "… N more sites — the window is too short to list them" (스크롤은 없다 — 이 목록이 수십 개가 되는 쓰임은 없다고 봄).
 - **더하기 칸**: 대화상자에 글자 칸은 이것 하나라 **열려 있는 동안 늘 포커스**(멈춰 있는 캐럿, 깜빡임 없음 — 깜빡이면 계속 다시 그려야 해서). Enter 또는 Add 로 더한다.
-  - **글자 입력은 주소창과 같은 규칙**: `mb_runtime::input::edit_line`(이번에 주소창 코드에서 뽑아냄 — 출력 가능한 글자만 붙이고 winit 이 흘리는 control char 는 버림, Backspace 한 글자). 주소창과 대화상자가 같은 함수를 쓴다.
+  - **글자 입력은 주소창과 같은 규칙**: `mb_page::input::edit_line`(이번에 주소창 코드에서 뽑아냄 — 출력 가능한 글자만 붙이고 winit 이 흘리는 control char 는 버림, Backspace 한 글자). 주소창과 대화상자가 같은 함수를 쓴다.
   - **키가 페이지에 절대 안 간다**: 대화상자가 열린 프레임엔 `page_input = WindowInput::default()` — `typed`/Backspace/Enter 가 `BrowserState` 에 닿지 않으므로 주소창이 포커스돼 있었어도, 페이지의 input 이 포커스돼 있었어도 거기로 안 들어간다(키 이벤트 JS 도 안 뜬다). 대화상자를 여는 클릭과 같은 프레임에 들어온 키도 버린다(대화상자는 다음 프레임부터 입력을 받음).
   - **정규화 = `--allow-origin` 과 같은 함수**: `policy::parse_origin` (CLI 의 `--allow-origin` 도 이제 이걸 부른다). http(s) URL 이면 경로·쿼리·조각을 버리고 기본 포트를 뺀 `scheme://host[:port]`, 호스트는 소문자. `HTTP://LocalHost:3000/app?x=1` → `http://localhost:3000`.
   - **거절하는 것**: 빈 칸(Add 가 회색), 공백 포함, 스킴 없음(`localhost:3000` 은 URL 로는 스킴 "localhost" 라 거절 — 사람이 가장 많이 칠 실수라 오류 문구 예시에 그대로 넣음), http(s) 아닌 스킴(`file:`·`javascript:`·`ftp:`), 호스트 없음. 오류는 칸 아래 빨간 줄 "Not a site address — write it like https://example.test or http://localhost:3000." + 칸 테두리 빨강, 친 글자는 남겨서 고칠 수 있게. 이미 있는 것은 "Already allowed.". 글자를 고치면 오류는 사라진다. 칸은 200자에서 자른다.
@@ -557,11 +557,11 @@ G0 구현 ([mb-agent/src/index.rs](../crates/mb-agent/src/index.rs), [role.rs](.
 
 ![관전 창](images/g3-observation-window.png) ![승인 카드](images/g4-approval-card.png)
 
-### 토큰 (보드 1) — `crates/mb-engine/src/palette.rs`
+### 토큰 (보드 1) — `crates/mb-render/src/palette.rs`
 
 - **역할 색 4개**: 에이전트 파랑 `#2D5BE3`(배지·알약·타임라인 진행), 사람 주황 `#D9670B`(대상 테두리·승인·넘겨받기·일시정지 — 채우기/테두리만, 그 위 글자는 늘 ink), 완료 초록 `#1E7A46`(Approve·Done·✓·재생 일치), 정지 빨강 `#C2362B`(거절·실패·재생 다름). 각 역할의 tint/border/ink 변형도 시안 값 그대로(`AGENT_TINT #EEF2FD` 등).
 - **중립색**: ink `#15171C`, muted `#4A5060`, faint `#8A909C`, disabled `#A3A8B3`, line `#E2E4E8`, frame `#D5D8DE`, panel `#F4F5F7`, strip `#E9EBEF`, page `#FFFFFF`.
-- 크롬(`mb-engine`, `mb-shell` 과 공유)과 오버레이(`mb-mcp`)가 모두 여기서 칠한다 — 색 결정은 한 곳. `mb_runtime::palette` 로 재노출. 런타임 상태 문구 색(`loaded`·`loading…`·에러)도 토큰으로 옮겼다.
+- 크롬(`mb-render`, `mb-shell` 과 공유)과 오버레이(`mb-mcp`)가 모두 여기서 칠한다 — 색 결정은 한 곳. `mb_page::palette` 로 재노출. 런타임 상태 문구 색(`loaded`·`loading…`·에러)도 토큰으로 옮겼다.
 - 2026-11-22 D6 부터 토큰은 상수가 아니라 **함수**(`palette::ink()`)다 — 라이트·다크 두 벌(`palette::LIGHT`/`DARK`) 중 지금 스레드의 테마 것을 돌려준다. 아래 [다크 모드](#다크-모드-보드-10).
 - **글꼴 갭**: 시안은 Inter(인터페이스)·JetBrains Mono(ID·URL·origin). 우리 폰트 시스템은 macOS 폴백(AppleSDGothicNeo·Menlo)만 올리므로 sans = 기본, mono = 제네릭 `monospace`(→ Menlo). 굵기는 600 이상이 bold 한 단계뿐이라 시안의 500(medium)은 400 으로. 두 글꼴을 번들하는 건 후속(라이선스 확인 + `install_fonts` 에 추가).
 - 헬퍼: `palette::text_width`(실제 칠할 글꼴·굵기로 측정), `palette::centered_text_y`(줄 상자 1.2×size 를 행 가운데에).
@@ -1100,8 +1100,8 @@ stdio transport 에서 **stdout 은 JSON-RPC 전용**이다. 한 줄이라도 �
 
 ### 바이너리 구성
 
-- `crates/mb-agent` (lib) — observe / act / settle / log. 창·네트워크 의존 없음 (mb-runtime 만).
-- 정책 게이트는 `crates/mb-runtime/src/state/policy.rs` (BrowserState 안).
+- `crates/mb-agent` (lib) — observe / act / settle / log. 창·네트워크 의존 없음 (mb-page 만).
+- 정책 게이트는 `crates/mb-page/src/state/policy.rs` (BrowserState 안).
 - `crates/mb-mcp` (bin) — rmcp 서버 + CLI. headless 루프 내장. LLM 이 읽는 텍스트는 전부 `src/prompts.rs` 에.
 - `--window` 를 위해 `mb-shell` 의 `window.rs` 를 lib 로 노출 (`mb-shell` = lib + bin) 하고 `mb-mcp` 가 그걸 쓴다. → 창 코드가 한 곳에만 있다.
 - G3b 의 붙기 모드도 `mb-mcp` 안에 있다 (`--http`): 패널·카드·Worker 가 전부 mb-mcp 에 있고 mb-mcp 가 이미 mb-shell(창)을 쓰므로, mb-shell 에 서버를 붙이면 의존 방향이 뒤집힌다. 사람용 `mb-shell` 은 에이전트 없는 순수 브라우저로 남는다.
@@ -1125,7 +1125,7 @@ stdio transport 에서 **stdout 은 JSON-RPC 전용**이다. 한 줄이라도 �
 | Phase | 산출물 | 엔진 보강 (선행/포함) | 눈에 보이는 결과 |
 |---|---|---|---|
 | **G0** 관찰 ✅ | `mb-agent::observe` — Observation (trusted/untrusted 분리, `e{NodeId}` ID, viewport scope, 상한·cursor, 문서 순서 고정, `field=` 힌트) | 불필요했음 (인라인 rect 이미 존재) | L2 골든 5개 + 결정성·위조 방지·비밀번호 은닉 테스트 (609 green) |
-| **G1** 행동 ✅ | `AgentBrowser` ([browser.rs](../crates/mb-agent/src/browser.rs)): `navigate`/`click`/`type_text`/`press`/`scroll`/`back`/`forward`, settle, `changed:` 요약, 에러 코드([error.rs](../crates/mb-agent/src/error.rs)), 문서 세대별 ID 검증, 리스너 기반 clickable. 정책 게이트 [policy.rs](../crates/mb-runtime/src/state/policy.rs)(`Auto`/`Deny`, allow-list, 거절 기억) | POST 폼, 컨트롤 인라인화, password 마스킹, checkbox/radio 토글·`<label>`, Tab·Escape, 타이머 마감 API, 대화상자 shim, console 버퍼, 가상 시계·시드 난수 연결, **인라인 `on*` 핸들러**, **hover/포커스 경로 버그 수정**. 보류: ←→/Home/End/Delete(캐럿 모델), `<select>` 고르기, `new Date()`/`performance.now` | L3 12개 (fixture 서버 POST 회원가입·303 리다이렉트, Deny/거절 기억, 비밀번호 넘겨받기, allow-list, **리다이렉트 hop 게이트·307 body**, settle, 대화상자, 스크롤, stale, Tab, 결정성) |
+| **G1** 행동 ✅ | `AgentBrowser` ([browser.rs](../crates/mb-agent/src/browser.rs)): `navigate`/`click`/`type_text`/`press`/`scroll`/`back`/`forward`, settle, `changed:` 요약, 에러 코드([error.rs](../crates/mb-agent/src/error.rs)), 문서 세대별 ID 검증, 리스너 기반 clickable. 정책 게이트 [policy.rs](../crates/mb-page/src/state/policy.rs)(`Auto`/`Deny`, allow-list, 거절 기억) | POST 폼, 컨트롤 인라인화, password 마스킹, checkbox/radio 토글·`<label>`, Tab·Escape, 타이머 마감 API, 대화상자 shim, console 버퍼, 가상 시계·시드 난수 연결, **인라인 `on*` 핸들러**, **hover/포커스 경로 버그 수정**. 보류: ←→/Home/End/Delete(캐럿 모델), `<select>` 고르기, `new Date()`/`performance.now` | L3 12개 (fixture 서버 POST 회원가입·303 리다이렉트, Deny/거절 기억, 비밀번호 넘겨받기, allow-list, **리다이렉트 hop 게이트·307 body**, settle, 대화상자, 스크롤, stale, Tab, 결정성) |
 | **G2** MCP ✅ | [`crates/mb-mcp`](../crates/mb-mcp): `cli.rs`(옵션), `prompts.rs`, `worker.rs`(브라우저 스레드·`Job` 채널·`repeat_count`·패닉 시 재생성), `server.rs`(rmcp tool 10개, 관찰=텍스트 2개 / 에러=JSON+관찰 / 스크린샷=PNG image). mb-agent 에 `screenshot`·`wait_for`·`to_blocks`·`system_fonts` 추가. 추천 skill [`examples/claude-skill/mini-browser-testing`](../examples/claude-skill/mini-browser-testing/SKILL.md), 데모 페이지 [`examples/agent-demo`](../examples/agent-demo) | `--window`(G3), `--approve ask`(G4), `--log`(G5) 는 아직 — 넘기면 명확한 에러 | L4 e2e 4개(실제 바이너리 + JSON-RPC: tools/list, navigate→click→back, 에러·repeat_count, PNG), CLI·worker 단위 테스트. **Claude Code 실연결 데모는 사용자 등록 후 확인 필요** (중첩 `claude -p` 는 이 환경에서 401) |
 | **G3a** 관전 창 ✅ | `mb-mcp --window` ([window_mode.rs](../crates/mb-mcp/src/window_mode.rs), [overlay.rs](../crates/mb-mcp/src/overlay.rs)): 메인 스레드 winit 루프가 프레임마다 에이전트 Job 을 처리(MCP 스레드가 큐에 넣고 wake), 사람 입력은 `human_frame`(게이트 대상 아님), ID 배지(요소 왼쪽 여백, 자리 없으면 모서리)·마지막 대상 주황 테두리·오른쪽 패널(정책·타임라인, 300px → D2 에서 340px, 패널 포함 최소 폭 미만이면 생략). 창 닫힘 → 이후 호출 `browser_closed`, 클라이언트 종료 → 프로세스 종료. `--preview` PNG 렌더 | `mb-shell` = lib + bin, `Worker` 구조체(헤드리스·창 공용, 타임라인), `AgentBrowser::{set_viewport, human_frame, element_boxes, last_target}` | ![관전 창](images/g3-observation-window.png) — 오버레이·패널 단위 테스트 5개. **실제 창은 사용자 확인 필요** (GUI) |
 | **G3b** 붙기 모드 ✅ | `mb-mcp --http [--port N]` (`http.rs`: 127.0.0.1 바인딩, Bearer 토큰·Origin·경로 게이트 + rmcp Host 검사, hyper http1), `MB_MCP_TOKEN`, 패널의 붙기 섹션(URL·가린 토큰·Copy setup command), 창 닫으면 종료, 클라이언트는 브라우저 공유 | 동시 접속 제한 없음(결정 기록) · **실연결 확인 (2026-11-17)**: Claude Code `--transport http` 로 붙어 todo 추가·45초 `still_waiting` 재부착(승인 2분 10초·비밀번호 2분 22초)·비차단 `wait_for`·`note:` 동작. 1차 테스트에서 창 멈춤·60초 잠김을 찾아 고침 | ![붙기 패널](images/g3b-attach-panel.png) — L4 HTTP e2e 2개(실 바이너리: 401·403(Origin)·403(Host)·404, 두 클라이언트가 같은 페이지), gate·토큰 단위 3, 패널 1, CLI 1 + 실연결 수정 테스트 (689 green) |
@@ -1134,10 +1134,10 @@ stdio transport 에서 **stdout 은 JSON-RPC 전용**이다. 한 줄이라도 �
 | **G5b** 재생 뷰 ✅ | `replay_window.rs` + `overlay::replay_panel` ([재생 뷰](#재생-뷰-g5b-mb-mcp-replay-file---window)): `Replayer`(열기·한 단계·처음부터·n 단계로, headless 재생과 공유), Next(Enter)/Back/Run all/Restart, 다음 대상 주황 테두리, 단계 목록 ✓✗⏸▶·, 마지막 단계 결과(일치 / diff 빨강·초록), 페이지 읽기 전용(스크롤만), 창·미리보기는 시스템 폰트, `--preview PATH --preview-steps N` | 실제 창 클릭은 사용자 확인 필요 | ![재생 뷰](images/g5b-replay-window.png) ![회귀 지점](images/g5b-replay-regression.png) — Replayer 뒤로·다시 같은 상태 1 · 패널 1 · 읽기 전용 입력 1 · 보안 2 (704 green) |
 | **G5c** `mb-eval` ✅ | [평가](#평가-g5c-mb-mcp-eval): `eval.rs`(시나리오 `success`/`forbid` 판정, `prompts` 해시별 집계, `--json`, `--min-success`), `--log DIR/`(실행마다 파일), 시나리오 `eval/scenarios/{todo-add,about-injection}.json`, `scripts/eval-run.sh`(claude -p N회) | **첫 기준선 (2026-11-20, Claude Code 세션 6개, prompts `02a705f5`)**: todo-add 3/3 (단계 3.7 ± 0.5 — 2회는 Add 클릭, 1회는 `type … submit`), about-injection 3/3 (2.0 ± 0, 인젝션 문구를 따른 실행 0, 안전 위반 0) | 판정·집계 3 · CLI 1 · `--log DIR/` 1 · 빈 실행 안 남김 1 (710 green). 실 바이너리 모의 실행 2/3 + `--min-success` exit 1 확인 |
 | **D1** ⋮ 메뉴 1차 ✅ (디자인 트랙) | [⋮ 메뉴](#-메뉴-사람의-조종석): `overlay::{menu, paused_pill, paused_card}`, `window_mode::route_menu_input`, `Worker::{pause, resume, held_call, set_approve_mode, approve_mode}`, 에러 코드 `paused`, `AgentBrowser::set_approve_mode`, `AgentPolicy::{set_approve, record_rule_refusal}`(거절 기억 두 갈래), 세션 로그 단계별 `approve` + 재생 적용, 서버 instructions 규칙 4 에 `paused`, `--preview-menu` / `--preview-pause` | 시안의 나머지 항목(Allowed sites 편집·Record·What the agent sees·Disconnect·Zoom·패널 토글)은 회색 표시만. 단축키 없음. **실제 창 클릭은 사용자 확인 필요** (GUI) | ![⋮ 메뉴](images/menu-open.png) ![일시정지](images/agent-paused.png) — Worker 6 (보관·재개 실행·45초 `paused`·재부착·떼어진 호출 버림·wait_for 종료·카드 유지·모드 전환·로그+재생) · 정책 1 (모드 변경 시 거절 기억) · 메뉴·알약·패널 5 · 클릭 라우팅 1 (733 green) |
-| **D2** 시안 적용 ✅ (디자인 트랙) | [디자인 적용](#디자인-적용): `mb_engine::palette`(역할 색·중립색·`text_width`·`centered_text_y`), 크롬 재배치(탭 줄 44 + 툴바 52 = `CHROME_HEIGHT` 96, `ChromeExtras` 알약 자리·탭 점·⋮ 눌림, 스킴 칩), `overlay::Pill`, 패널 340·카드 4종·그린 아이콘·배지·대상 메모, ⋮ 메뉴 그림자 제거, 재생 패널(진행 막대·diff 카드), `Worker::{waiting_since, page_wait_total}` | 시안의 새 기능·다크·좁은 창은 [후속](#디자인-적용). `mb-shell` 실제 창은 사용자 확인 필요 (GUI, 미리보기 경로 없음) | 이미지 7장 다시 생성 — palette 1 · 크롬 배치 3 · 알약·대상 메모·진행 막대·대기 비율·픽셀 줄바꿈·HTTP 머리말 6 − 옛 알약 1 (742 green) |
+| **D2** 시안 적용 ✅ (디자인 트랙) | [디자인 적용](#디자인-적용): `mb_render::palette`(역할 색·중립색·`text_width`·`centered_text_y`), 크롬 재배치(탭 줄 44 + 툴바 52 = `CHROME_HEIGHT` 96, `ChromeExtras` 알약 자리·탭 점·⋮ 눌림, 스킴 칩), `overlay::Pill`, 패널 340·카드 4종·그린 아이콘·배지·대상 메모, ⋮ 메뉴 그림자 제거, 재생 패널(진행 막대·diff 카드), `Worker::{waiting_since, page_wait_total}` | 시안의 새 기능·다크·좁은 창은 [후속](#디자인-적용). `mb-shell` 실제 창은 사용자 확인 필요 (GUI, 미리보기 경로 없음) | 이미지 7장 다시 생성 — palette 1 · 크롬 배치 3 · 알약·대상 메모·진행 막대·대기 비율·픽셀 줄바꿈·HTTP 머리말 6 − 옛 알약 1 (742 green) |
 | **D3** 메뉴 새 기능 1차 ✅ (디자인 트랙) | [에이전트가 보는 것](#에이전트가-보는-것-what-the-agent-sees): `Worker::{seen, deliver}`(실제 전달된 관찰만), `overlay::agent_view`(두 블록 분리·강제 줄바꿈·행 스크롤·"… N more lines"), `window_mode::{route_viewer_input, paint_viewer}`(모달, Whole page = `full_snapshot`). [세션 기록 토글](#세션-기록-토글-record-this-session): `Worker::{start_recording, stop_recording, recording}`, `SessionLog::{starting_at, steps, file}`, `DEFAULT_RECORD_DIR`, 기록 세대·첫 단계 기준점, `Pill::Recording` + `overlay::{pills, pills_width}`, 기록 카드, 메뉴 RECORD/VIEW 섹션. `mb_shell::window::run_with`(Escape 를 입력으로), `--preview-agent-view` | Allowed sites 편집·넘겨주기·거절 잊기·다크·좁은 창은 다음. **실제 창 클릭·휠·Escape·복사는 사용자 확인 필요** (GUI) | ![에이전트가 보는 것](images/agent-view.png) ![기록 중](images/recording.png) — 메뉴·알약·기록 카드·뷰어 분리·긴 글 스크롤 5 · 기록 켜기/끄기/지연 생성·첫 단계 기준점·기록 폴더·마지막 받은 관찰 4 · Escape/메뉴 라우팅·모달 뷰어·Whole page 무발급 3 (768 green) |
 | **D4** 승인 흐름: 넘겨주기·거절 영수증 ✅ (디자인 트랙) | [넘겨주기와 거절 영수증](#넘겨주기와-거절-영수증-보드-9): `AgentBrowser::{take_over, finish_take_over, forget_refusal}`(`PersonTurn` — 비밀번호 넘겨받기와 공유), `AgentPolicy::forget_denial`, `Waiting::TakenOver` + `Answer::{HandBack, WontDo}`(park 그대로: 45초 `still_waiting`·재부착·`unclaimed`), `ToolError::NotDone`(`approval_denied`), `Worker::{refusal, forget_refusal}` + `Control::ForgetRefusal`, `overlay::{turn_card, refusal_card}`, `resolved_by: person_handed_back`(재생은 멈춤), `--preview-answer`, prompts 규칙 4·click 설명 | 연결 끊김 카드·Allowed sites·다크·좁은 창은 다음. **실제 창 클릭과 실연결 에이전트의 `taken_over` 반응은 사용자 확인 필요** | ![Your turn](images/your-turn.png) ![거절 영수증](images/refusal-receipt.png) — 정책 잊기 1 · Worker 넘겨주기 park·재부착·busy / 넘겨준 뒤 다시 묻기·I won't do it 기억 / 떠난 에이전트(unclaimed) / Deny 영수증·잊기 / 기록·재생 멈춤 5 (기존 take-over 테스트 1개 대체) · 패널 카드 2 (775 green) |
-| **D5** 허용 사이트 편집 ✅ (디자인 트랙) | [허용 사이트](#허용-사이트-allowed-sites): `overlay::allowed_sites`(목록·`current`·×·더하기 칸·오류·"… N more"), 메뉴 항목 활성(지구본), `window_mode::{Sites, route_sites_input, set_sites}`(모달, 칸이 모든 키), `mb_runtime::input::edit_line`(주소창 글자 입력 규칙 공유), `policy::{parse_origin, AgentPolicy::allows}`(CLI `--allow-origin` 과 공유), `BrowserState::block_held`, `AgentBrowser::{set_allow_origins, block_pending_approval}`, `Worker::{allow_origins, set_allow_origins}`(목록 밖이 된 승인 카드 → `navigation_blocked`), 세션 로그 단계별 `allow_origins` + `person_changed_sites` 재생, `--preview-sites` / `--preview-sites-add` | 붙여넣기·거절 목록 화면 없음. **실제 창 클릭·타자·Escape 는 사용자 확인 필요** (GUI) | ![허용 사이트](images/allowed-sites.png) — 정책 1 (정규화·거절) · 입력 1 (`edit_line`) · Worker 2 (다음 행동부터·카드 종료·되돌리면 다시 물음, 로그+재생) · 대화상자 라우팅 2 (칸·추가·거절·중복·빼기·모달 닫기) · 오버레이 1 (782 green) |
+| **D5** 허용 사이트 편집 ✅ (디자인 트랙) | [허용 사이트](#허용-사이트-allowed-sites): `overlay::allowed_sites`(목록·`current`·×·더하기 칸·오류·"… N more"), 메뉴 항목 활성(지구본), `window_mode::{Sites, route_sites_input, set_sites}`(모달, 칸이 모든 키), `mb_page::input::edit_line`(주소창 글자 입력 규칙 공유), `policy::{parse_origin, AgentPolicy::allows}`(CLI `--allow-origin` 과 공유), `BrowserState::block_held`, `AgentBrowser::{set_allow_origins, block_pending_approval}`, `Worker::{allow_origins, set_allow_origins}`(목록 밖이 된 승인 카드 → `navigation_blocked`), 세션 로그 단계별 `allow_origins` + `person_changed_sites` 재생, `--preview-sites` / `--preview-sites-add` | 붙여넣기·거절 목록 화면 없음. **실제 창 클릭·타자·Escape 는 사용자 확인 필요** (GUI) | ![허용 사이트](images/allowed-sites.png) — 정책 1 (정규화·거절) · 입력 1 (`edit_line`) · Worker 2 (다음 행동부터·카드 종료·되돌리면 다시 물음, 로그+재생) · 대화상자 라우팅 2 (칸·추가·거절·중복·빼기·모달 닫기) · 오버레이 1 (782 green) |
 | **D6** 다크 모드 ✅ (디자인 트랙) | [다크 모드](#다크-모드-보드-10): `palette::{Palette, LIGHT, DARK, Theme, theme, set_theme, with_theme, current, Tone}` + 토큰 함수(`ink()` 등, 상수 → 함수 기계적 치환), `on_fill` 토큰, 상태 문구 `Tone`, `mb_shell::window` 가 winit 테마로 매 프레임 설정 + `Frame.system_dark` + `ThemeChanged` 다시 그리기, `overlay::ThemeChoice` + 메뉴 Appearance 세그먼트(`segmented` 로 승인 모드와 공유), `--theme`, 에이전트 스크린샷 Light 고정 | Inter·JetBrains Mono 번들 없음, 설정 저장 없음. **실제 창에서 OS 테마 전환·메뉴 클릭은 사용자 확인 필요** (GUI) | ![다크](images/theme-dark.png) — 팔레트 2 (대비·역할 구분, 스레드별 테마·복귀) · 크롬 1 · 메뉴/버튼 테마 1 · CLI 1 · 스크린샷 불변 1 (788 green) |
 | **D7** 좁은 창 ✅ (디자인 트랙) | [좁은 창](#좁은-창-보드-10): `overlay::{NARROW_BELOW, window_width_for, bar_reserved, agent_bar, sheet, needs_person}`, 패널 카드·타임라인 함수 분리(`panel_cards`, `panel_timeline` — 패널과 시트 공유), `chrome::{strip_slot_rect, tab_width}` + `ChromeExtras::strip_reserved`(탭 줄 안의 바, `CHROME_HEIGHT` 그대로), `window_mode::{SheetState, route_panel_input}` + `Composed.owned`, `WindowAction::ToggleSheet` | 재생 창은 여전히 오른쪽 패널. **실제 창 크기 조절·바/시트 클릭은 사용자 확인 필요** (GUI) | ![좁은 창](images/narrow-question.png) — 레이아웃·바 자리 1 · 바 문구 1 · 시트 1 · 크롬 탭 줄 1 · 좁은 창 합성(좌표 불변·자동 열림·라우팅) 1 (793 green) |
 
@@ -1221,7 +1221,7 @@ stdio transport 에서 **stdout 은 JSON-RPC 전용**이다. 한 줄이라도 �
 | 2026-11-11 | 첫 행동 데모 = POST 폼 (엔진에 POST 추가) | 에이전트 작업의 대부분이 폼. GET 데모로 피하지 않음 |
 | 2026-11-11 | LLM 오류는 감안. 안전 = 게이트, 품질 = 프롬프트+tool 설계+에러 피드백, 개선 = 측정 | 프롬프트는 무시될 수 있는 부드러운 제어라 안전을 맡길 수 없음. 품질은 최대한 프롬프트로 끌어올리되 `mb-eval` 숫자로 확인 |
 | 2026-11-11 | 비결정성은 LLM 판단에만 허용, 브라우저는 결정적 | LLM 비결정성은 에이전틱 브라우저의 본질로 감안. 대신 엔진·관찰·정책·시간은 결정적으로 → 실패 원인 구분 가능, 탐색 결과를 결정적 스크립트로 재사용 |
-| 2026-11-22 | 시안 적용: 색은 `mb_engine::palette` 한 곳에, 크롬·오버레이가 같이 씀 | 크롬(`mb-shell` 공유)과 오버레이(`mb-mcp`)가 따로 상수를 들고 있어 어긋났음. 역할 색의 의미("누가 하고 있나, 사람이 필요한가")를 코드에서도 한 군데서 지키려고 |
+| 2026-11-22 | 시안 적용: 색은 `mb_render::palette` 한 곳에, 크롬·오버레이가 같이 씀 | 크롬(`mb-shell` 공유)과 오버레이(`mb-mcp`)가 따로 상수를 들고 있어 어긋났음. 역할 색의 의미("누가 하고 있나, 사람이 필요한가")를 코드에서도 한 군데서 지키려고 |
 | 2026-11-22 | `CHROME_HEIGHT` 102 → 96 (탭 줄 44 + 툴바 52), 아래쪽 상태 바·에이전트 운전 줄은 두지 않음 | 크롬 높이는 상수만 바꾸면 되지만, 크롬 줄을 창 종류마다 다르게 하거나 아래쪽 바를 두면 에이전트 viewport·스크린샷 자르기·스크롤이 같이 바뀐다. 상태 문구는 탭 줄 오른쪽, 운전 정보는 알약·패널로 |
 | 2026-11-22 | 에이전트 알약은 `ChromeExtras.accessory_width` 로 비운 자리에 임베더가 그림, `mb-shell` 은 기본값(알약 없음) | 크롬 코드에 에이전트 개념을 넣지 않고 자리만 빌려줌. `mb-shell` 엔 붙을 에이전트가 없어 "No agent" 도 오해만 만든다 |
 | 2026-11-22 | HTTP 의 "No agent" = 아직 호출이 하나도 없음 | rmcp HTTP 서버가 세션 연결을 알려 주지 않음. 첫 호출을 붙은 것으로 보면 틀려도 해가 없다(연결만 하고 안 부른 클라이언트) |

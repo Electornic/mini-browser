@@ -1,11 +1,11 @@
 // Binary entry: parse `argv[1]` (if any) as the initial URL, install the
 // shared font system, and hand the per-frame closure to `window::run`. All
-// real work lives in `mb_runtime::state::BrowserState::display_list`.
+// real work lives in `mb_page::state::BrowserState::display_list`.
 
 use mb_shell::window;
 
-use mb_runtime::profile;
-use mb_runtime::state::{install_fonts, load_initial_state};
+use mb_page::profile;
+use mb_page::state::{install_fonts, load_initial_state};
 
 fn main() {
     let mut browser = load_initial_state();

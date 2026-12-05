@@ -1,6 +1,6 @@
 # 5.5차 설계 — 코드 정비·엔진 점검 (크레이트 이름·경계, 큰 파일, 의존성, 성능)
 
-> 상태: **0단계 진행 중 (2026-12-06)** — 설계 확정(결정 D1–D11 은 사용자가 권고안대로 정했다 — "권고대로"), 문서 커밋 `bfdebc5`, 검증 스크립트 만듦, 기준선 `r55-base` 잡음(테스트 1570, `r5-final` 과 잡음 필터 뒤 차이 0 — [0단계](#0단계--기준선)). 다음 = 0단계 커밋, 그 뒤 1단계. 같은 날 코드 대조 검토를 반영했다 — [리뷰가 바로잡은 것](#리뷰가-바로잡은-것). 출발점은 `main` `19798dc`(테스트 1570, 호환성 5차 완료). 6차 설계([compat-round6.md](compat-round6.md) — 2026-12-05 확정, `bfdebc5` 에 커밋)는 **5.5차 뒤**에 시작한다.
+> 상태: **0단계 진행 중 (2026-12-06)** — 설계 확정(결정 D1–D11 은 사용자가 권고안대로 정했다 — "권고대로"), 문서 커밋 `bfdebc5`, 검증 스크립트 만듦, 기준선 `r55-base` 잡음(테스트 1570, `r5-final` 과 잡음 필터 뒤 차이 0 — [0단계](#0단계--기준선)). 0단계 `41952be`, 1단계(크레이트 이름) 끝. 다음 = 2단계(`AGENTS.md`). 같은 날 코드 대조 검토를 반영했다 — [리뷰가 바로잡은 것](#리뷰가-바로잡은-것). 출발점은 `main` `19798dc`(테스트 1570, 호환성 5차 완료). 6차 설계([compat-round6.md](compat-round6.md) — 2026-12-05 확정, `bfdebc5` 에 커밋)는 **5.5차 뒤**에 시작한다.
 >
 > 이 문서의 수치는 `19798dc` 의 코드를 읽고 센 값이다(줄 수·참조 수·`cargo outdated`·`cargo update --dry-run`·`rustup check` — 2026-12-05/06). 큰 파일 구조는 읽기 전용 조사 한 갈래(빌드 없음)에서 나왔다. 실사이트 방문 0.
 
@@ -333,6 +333,17 @@ semver 호환 갱신(`cargo update`, 오늘 58개 — `ureq` 제외, D11)은 그
 ### 노력
 1일.
 
+### 결과 (2026-12-06)
+
+계획대로 했다 — 벗어난 것 없음.
+- `git mv`: `crates/mb-engine` → `crates/mb-render`, `crates/mb-runtime` → `crates/mb-page`, `mb-dom/src/{css,style}/`·`dom_select.rs`·`tests/var_depth.rs`·`examples/css_diag.rs` → `crates/mb-style/`. 경계 재확인: 스타일 쪽 외부 의존은 `cssparser`·`selectors`·`precomputed_hash` 뿐, DOM 쪽(dom·html·url·resource·profile·`decode_peak.rs`)은 그 셋을 안 씀 → `mb-dom/Cargo.toml` 에서 셋을 뺌.
+- 크레이트 머리 주석 넷(`mb-dom`·`mb-style`·`mb-render`·`mb-page` `lib.rs`)을 새 경계로 다시 씀. 옛 계획 문구("4.9d"·"4.9e"·"root crate")가 남아 있던 `mb-dom` `resource.rs`·`url.rs`, `mb-render` `input.rs` 머리 주석도 지금 구조로.
+- 코드 치환은 바이트 단위(`element.rs` 의 NUL 보존 — 이 파일은 옛 이름이 없어 안 바뀜): `mb_engine`/`mb-engine` → `mb_render`/`mb-render`, `mb_runtime`/`mb-runtime` → `mb_page`/`mb-page`(36 파일). `mb_dom::{css,style}` 을 직접 쓰던 곳 넷(`var_depth.rs`·`css_diag.rs`·`fuzz_layout.rs`·`layout/mod.rs` `MAX_CSS_LENGTH`)을 `mb_style` 로. 첫 빌드에서 통과.
+- 문서: 살아 있는 문서(AGENTS.md·README·concept·spa-roadmap·compat-round6)는 새 이름·경로(크레이트 트리 다시 씀, concept 의 상자 그림 폭 맞춤), 옛 문서 넷(compat-round3·4·5·survey)은 머리에 한 줄, AGENTS.md 에 대응표. 한국어 조사가 이름에 붙은 곳(`mb-page 이`)은 README 한 곳뿐 — 고침. 살아 있는 문서가 인용하는 `crates/…` 경로는 모두 있음(스크립트로 확인).
+- 완료 기준 `git grep -nE "mb[-_](runtime|engine)"` → 옛 문서 넷·이 문서·AGENTS.md 대응표 두 줄만.
+- 사용자 파일은 안 건드림: `.claude/settings.local.json` 129 와 `.idea/mini-browser.iml` 이 옛 경로를 가리킨다(사용자가 고침).
+- **검증** `scripts/verify.sh r55-crate --corpus`: 테스트 1570, 이름 목록 같음(`c0245e7e2c09`), clippy·fmt 통과, 코퍼스 `r55-base` 와 같음(필터 없는 `diff` 도 빈 출력). 퍼저 3만(`-p mb-render`, release): 레이아웃 30,000 실패 0(4.54 ms/케이스 — 시간은 판정 밖)·CSS 토큰 30,000 패닉 0·이미지 30,000 실패 0.
+
 ## 2단계 — `AGENTS.md` 줄이기 (D4 B)
 
 - 새 `docs/history.md`: "테스트 기준선 이력"(줄 105 를 글자 그대로), "호환성 차수 요약"(로드맵 긴 줄들), 그 밖 이력성 단락. 옮긴 단락마다 원래 절 이름을 적음.
@@ -445,8 +456,8 @@ semver 호환 갱신(`cargo update`, 오늘 58개 — `ureq` 제외, D11)은 그
 | 단계 | 상태 | 커밋 | 테스트 수 | 코퍼스 diff(시간 제외) | 메모 |
 |---|---|---|---|---|---|
 | 출발점 | ✅ | `19798dc` | 1570 | — | 5차 완료 |
-| 0 기준선 | 커밋 대기 | `bfdebc5`(문서) | 1570 (이름 1573·`c0245e7e2c09`) | `r5-final` 대비 0(필터 뒤 — hani 날짜) | `verify.sh`·`compat-compare.py`, 날짜 필터 |
-| 1 크레이트 이름·경계 | 대기 | | | | |
+| 0 기준선 | ✅ | `bfdebc5`(문서)·`41952be` | 1570 (이름 1573·`c0245e7e2c09`) | `r5-final` 대비 0(필터 뒤 — hani 날짜) | `verify.sh`·`compat-compare.py`, 날짜 필터 |
+| 1 크레이트 이름·경계 | ✅ | (이 커밋) | 1570 (이름 같음) | 0 | `mb-style` 분리·`mb-render`·`mb-page`, 퍼저 3만 0 |
 | 2 AGENTS.md | 대기 | | | | |
 | 3 건강 점검 | 대기 | | | | |
 | 4 큰 파일 | 대기 | | | | |

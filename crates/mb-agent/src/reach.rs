@@ -24,15 +24,15 @@
 
 use std::collections::BTreeMap;
 
-use mb_runtime::chrome::CHROME_HEIGHT;
-use mb_runtime::css::{Unit, Value};
-use mb_runtime::dom::{Document, NodeId};
-use mb_runtime::input::WindowInput;
-use mb_runtime::layout::{BoxType, ClipTable, LayoutBox, Rect, ScrollTable};
-use mb_runtime::render;
-use mb_runtime::state::clamped_scroll;
-use mb_runtime::style::StyledNode;
-use mb_runtime::view::{self, DocumentView, ScrollAlign, ScrollPlan, ScrollState};
+use mb_page::chrome::CHROME_HEIGHT;
+use mb_page::css::{Unit, Value};
+use mb_page::dom::{Document, NodeId};
+use mb_page::input::WindowInput;
+use mb_page::layout::{BoxType, ClipTable, LayoutBox, Rect, ScrollTable};
+use mb_page::render;
+use mb_page::state::clamped_scroll;
+use mb_page::style::StyledNode;
+use mb_page::view::{self, DocumentView, ScrollAlign, ScrollPlan, ScrollState};
 
 use crate::error::ClipHint;
 use crate::index;
@@ -820,8 +820,8 @@ fn styled(layout_box: &LayoutBox) -> Option<&StyledNode> {
 mod tests {
     use std::collections::HashMap;
 
-    use mb_runtime::view::{DocumentView, build_document_view};
-    use mb_runtime::{css, html, style};
+    use mb_page::view::{DocumentView, build_document_view};
+    use mb_page::{css, html, style};
 
     use super::*;
 

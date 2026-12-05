@@ -12,8 +12,8 @@ use mb_agent::{
     AgentBrowser, AgentError, ApproveMode, Observation, ObserveOptions, PendingWait, Scope,
     Screenshot, WaitCondition,
 };
-use mb_runtime::dom::NodeId;
-use mb_runtime::state::policy::GatedAction;
+use mb_page::dom::NodeId;
+use mb_page::state::policy::GatedAction;
 use tokio::sync::oneshot;
 
 use crate::cli::Options;
@@ -1126,9 +1126,9 @@ impl Refusal {
             action: action.into(),
             taken_over,
             gated: GatedAction {
-                kind: mb_runtime::state::policy::GatedKind::Submit,
+                kind: mb_page::state::policy::GatedKind::Submit,
                 method: "POST".into(),
-                target: mb_runtime::net::Url::parse("http://127.0.0.1:8765/signup").unwrap(),
+                target: mb_page::net::Url::parse("http://127.0.0.1:8765/signup").unwrap(),
             },
         }
     }
@@ -1439,7 +1439,7 @@ pub(crate) fn execute(browser: &mut AgentBrowser, request: &Request) -> Result<R
                     .state()
                     .current_url
                     .as_ref()
-                    .map(mb_runtime::state::policy::origin_of),
+                    .map(mb_page::state::policy::origin_of),
             });
         }
         Request::WaitFor {
@@ -1492,7 +1492,7 @@ pub fn encode_rgb_png(pixels: &[u32], width: usize, height: usize) -> Vec<u8> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use mb_runtime::input::WindowInput;
+    use mb_page::input::WindowInput;
 
     #[test]
     fn parses_ids_with_or_without_prefix() {
@@ -1621,7 +1621,7 @@ pub(crate) mod tests {
             .rect;
         let at = (
             rect.x + rect.width / 2.0,
-            rect.y + rect.height / 2.0 + mb_runtime::chrome::CHROME_HEIGHT,
+            rect.y + rect.height / 2.0 + mb_page::chrome::CHROME_HEIGHT,
         );
         worker.browser().human_frame(&WindowInput {
             mouse_position: Some(at),

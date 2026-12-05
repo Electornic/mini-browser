@@ -3,10 +3,10 @@
 
 use std::fmt::Write as _;
 
-use mb_runtime::dom::{Document, NodeId, NodeType};
-use mb_runtime::js::{ConsoleMessage, DialogRecord};
-use mb_runtime::layout::{LayoutBox, Rect};
-use mb_runtime::net::Url;
+use mb_page::dom::{Document, NodeId, NodeType};
+use mb_page::js::{ConsoleMessage, DialogRecord};
+use mb_page::layout::{LayoutBox, Rect};
+use mb_page::net::Url;
 
 use crate::index::DomIndex;
 use crate::role::{Role, accessible_name, classify, input_type};

@@ -8,10 +8,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use mb_runtime::dom::{Document, ElementData, NodeId, NodeType};
-use mb_runtime::layout::{BoxType, ClipTable, LayoutBox, Rect, ScrollTable};
-use mb_runtime::render::{self, Affine};
-use mb_runtime::view::ScrollState;
+use mb_page::dom::{Document, ElementData, NodeId, NodeType};
+use mb_page::layout::{BoxType, ClipTable, LayoutBox, Rect, ScrollTable};
+use mb_page::render::{self, Affine};
+use mb_page::view::ScrollState;
 
 /// The frame's element scrolling (compat round 5 1c): the view's scroll
 /// table and the offsets. `None` = nothing scrolled (the probe's frozen
@@ -40,7 +40,7 @@ fn visible_part(clips: &ClipTable, scroll: Scrolled<'_>, node: NodeId, rect: Rec
         None => clips.visible_rect(node, rect),
         Some((table, state)) => match state.clip_of(table, clips, node) {
             None => Some(rect),
-            Some(clip) => mb_runtime::layout::clip::intersect(rect, clip),
+            Some(clip) => mb_page::layout::clip::intersect(rect, clip),
         },
     }
 }
@@ -180,7 +180,7 @@ impl<'a> DomIndex<'a> {
                 self.inert.insert(node.node_id);
             }
             if let Some(generated) = &node.generated {
-                let text = |side: &Option<mb_runtime::style::GeneratedText>| {
+                let text = |side: &Option<mb_page::style::GeneratedText>| {
                     side.as_ref().map(name_text).unwrap_or_default()
                 };
                 let (before, after) = (text(&generated.before), text(&generated.after));
@@ -341,7 +341,7 @@ impl<'a> DomIndex<'a> {
 /// alternative text after `/` when there is one (CSS Content 3 — an empty
 /// one reads nothing), else the text — but not icon-font glyphs: text made
 /// only of private-use characters (and whitespace) reads nothing.
-fn name_text(generated: &mb_runtime::style::GeneratedText) -> String {
+fn name_text(generated: &mb_page::style::GeneratedText) -> String {
     let text = generated.alt.as_deref().unwrap_or(&generated.text);
     let private_use =
         |c: char| matches!(c as u32, 0xE000..=0xF8FF | 0xF0000..=0xFFFFD | 0x100000..=0x10FFFD);
@@ -419,7 +419,7 @@ fn contents_rect(layout_box: &LayoutBox, id: NodeId) -> Option<Rect> {
     out
 }
 
-fn styled_node(b: &LayoutBox) -> Option<&mb_runtime::style::StyledNode> {
+fn styled_node(b: &LayoutBox) -> Option<&mb_page::style::StyledNode> {
     match &b.box_type {
         BoxType::BlockNode(node)
         | BoxType::FlexNode(node)

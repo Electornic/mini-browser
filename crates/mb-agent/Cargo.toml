@@ -4,4 +4,4 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-mb-runtime = { path = "../mb-runtime" }
+mb-page = { path = "../mb-page" }

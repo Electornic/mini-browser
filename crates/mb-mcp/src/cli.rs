@@ -475,7 +475,7 @@ fn parse_dimension(raw: &str, whole: &str) -> Result<usize, String> {
 /// policy prints origins (default ports dropped).
 // Same rule as the window's "Allowed sites" add field.
 fn normalize_origin(raw: &str) -> Result<String, String> {
-    mb_runtime::state::policy::parse_origin(raw)
+    mb_page::state::policy::parse_origin(raw)
         .ok_or_else(|| format!("--allow-origin {raw:?} is not an http(s) URL"))
 }
 

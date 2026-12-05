@@ -18,9 +18,8 @@ hyper-util = { version = "0.1", features = ["tokio", "service"] }
 libc = "0.2"
 image = { version = "0.25", default-features = false, features = ["png"] }
 mb-agent = { path = "../mb-agent" }
-mb-runtime = { path = "../mb-runtime" }
+mb-page = { path = "../mb-page" }
 mb-shell = { path = "../mb-shell" }
-mb-engine = { path = "../mb-engine" }
 rmcp = { version = "3", features = ["server", "macros", "transport-io", "schemars", "transport-streamable-http-server"] }
 schemars = "1.2.3"
 serde = { version = "1", features = ["derive"] }

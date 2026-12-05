@@ -71,7 +71,7 @@
 | 레이아웃 복사 | 생성 상자가 **하나라도** 있으면 스타일 트리 전체를 깊이 복사 — 5차 enwiki 시간 퇴보의 82% | `layout/box_tree.rs` 118 `needs_copy` |
 | 요소 캐스케이드 Bloom | 조상 필터는 걷기에서 유지되지만 요소 캐스케이드는 `None`. 의사 요소 경로는 넘기지만 후보마다 `AncestorHashes` 를 다시 만든다 | `style/cascade.rs` 47·106·331 |
 | 에러 귀속 | 잡히지 않은 에러를 **맨 위 프레임의 URL** 로 귀속(daum 오분류) | `examples/compat_support/classify.rs`, `error_location` |
-| 받기 시간 제한 | 엔진·보충 모두 공유 에이전트, 시간 제한 없음 — 보충은 5차 3e 에서 11.5분 대기, 엔진은 멈춘 서버가 라이브 탐색을 얼린다(JS 안에서 막고 받음) | `mb-runtime/src/net.rs` 461 `build_agent`, `scripts/compat-corpus.sh` 449 |
+| 받기 시간 제한 | 엔진·보충 모두 공유 에이전트, 시간 제한 없음 — 보충은 5차 3e 에서 11.5분 대기, 엔진은 멈춘 서버가 라이브 탐색을 얼린다(JS 안에서 막고 받음) | `mb-page/src/net.rs` 461 `build_agent`, `scripts/compat-corpus.sh` 449 |
 | 노드 수 상한 | 없음(`MAX_DOM_DEPTH` 만) | `dom.rs` 73 |
 | 마이크로태스크 상한 | 없음(`drain_microtasks` 는 큐가 빌 때까지, 인터럽트 처리기 없음) | `js/mod.rs` 1112–1125 |
 
@@ -559,4 +559,4 @@ mdn DSD 23 root 의 내용을 에이전트가 보고 누를 수 있게 하고(�
 - `r6-t-*` — ⑦ 같은 세션 번갈아 재기(엔진 커밋을 이름에).
 - `r6-final` — 판정.
 
-명령은 5차와 같다(`MB_NET_CACHE=$PWD/compat-cache/net MB_NET_CACHE_OFFLINE=1 scripts/compat-corpus.sh run <라벨>` — 변수 이름은 `crates/mb-runtime/src/net/cache.rs` 에서 다시 확인, release).
+명령은 5차와 같다(`MB_NET_CACHE=$PWD/compat-cache/net MB_NET_CACHE_OFFLINE=1 scripts/compat-corpus.sh run <라벨>` — 변수 이름은 `crates/mb-page/src/net/cache.rs` 에서 다시 확인, release).

@@ -85,7 +85,7 @@ build_probe() {
 }
 
 build_helper() {
-    (cd "$ROOT" && cargo build --release -p mb-runtime --example survey_cache >&2)
+    (cd "$ROOT" && cargo build --release -p mb-page --example survey_cache >&2)
 }
 
 # name<TAB>url<TAB>expected, comments and blank lines skipped.

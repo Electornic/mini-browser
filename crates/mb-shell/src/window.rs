@@ -22,12 +22,12 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy}
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::{Window, WindowId};
 
-// `WindowInput` lives in `mb-engine::input` so the engine and runtime can
+// `WindowInput` lives in `mb-render::input` so the engine and runtime can
 // speak the shape without depending on winit. Local code paints / reads it
 // through that name.
-use mb_engine::input::{ImeEvent, WindowInput};
-use mb_engine::layout::Rect;
-use mb_engine::render::{
+use mb_render::input::{ImeEvent, WindowInput};
+use mb_render::layout::Rect;
+use mb_render::render::{
     Damage, DisplayCommand, PixelRegion, damage_between, rasterize_into, rasterize_region_into,
     scale_display_list,
 };
@@ -682,7 +682,7 @@ where
         let system_dark = window
             .theme()
             .map(|theme| theme == winit::window::Theme::Dark);
-        mb_engine::palette::set_theme(mb_engine::palette::Theme::from_system(system_dark));
+        mb_render::palette::set_theme(mb_render::palette::Theme::from_system(system_dark));
         let input = self.pending.drain_for_frame(self.last_left_down, scale);
         self.last_left_down = input.left_mouse_held;
 
@@ -740,8 +740,8 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mb_engine::palette;
-    use mb_engine::render::rasterize;
+    use mb_render::palette;
+    use mb_render::render::rasterize;
 
     fn solid(tone: u8, x: f32, y: f32, width: f32, height: f32) -> DisplayCommand {
         let color = match tone {

@@ -23,11 +23,11 @@ use std::sync::{Arc, OnceLock};
 
 use std::time::Duration;
 
-use mb_runtime::chrome::{CHROME_HEIGHT, ChromeExtras, menu_button_rect};
-use mb_runtime::input::WindowInput;
-use mb_runtime::layout::Rect;
-use mb_runtime::palette;
-use mb_runtime::render::{DisplayCommand, rasterize, scale_display_list};
+use mb_page::chrome::{CHROME_HEIGHT, ChromeExtras, menu_button_rect};
+use mb_page::input::WindowInput;
+use mb_page::layout::Rect;
+use mb_page::palette;
+use mb_page::render::{DisplayCommand, rasterize, scale_display_list};
 use mb_shell::window::NextFrame;
 
 use crate::cli::Options;
@@ -524,12 +524,8 @@ fn route_sites_input(sites: &mut Sites, current: &[String], input: &WindowInput)
     }
     let mut ignored = false;
     let before = sites.field.clone();
-    let enter = mb_runtime::input::edit_line_ime(
-        &mut sites.field,
-        &mut ignored,
-        &mut sites.composing,
-        input,
-    );
+    let enter =
+        mb_page::input::edit_line_ime(&mut sites.field, &mut ignored, &mut sites.composing, input);
     if sites.field.chars().count() > overlay::SITES_FIELD_MAX {
         sites.field = sites.field.chars().take(overlay::SITES_FIELD_MAX).collect();
     }
@@ -559,7 +555,7 @@ fn route_sites_input(sites: &mut Sites, current: &[String], input: &WindowInput)
             SitesOutcome::Set(origins)
         }
         Some(overlay::WindowAction::AddSite) if !sites.field.trim().is_empty() => {
-            match mb_runtime::state::policy::parse_origin(&sites.field) {
+            match mb_page::state::policy::parse_origin(&sites.field) {
                 None => {
                     sites.error = Some(
                         "Not a site address — write it like https://example.test or http://localhost:3000.",
@@ -843,7 +839,7 @@ fn compose(
             .state()
             .current_url
             .as_ref()
-            .map(mb_runtime::state::policy::origin_of);
+            .map(mb_page::state::policy::origin_of);
         let painted = overlay::allowed_sites(
             &overlay::SitesInfo {
                 origins: worker.allow_origins(),
@@ -1404,7 +1400,7 @@ mod tests {
             "--viewport is untouched"
         );
         let bar = idle.owned[0];
-        assert!(bar.y + bar.height <= mb_runtime::chrome::TAB_STRIP_HEIGHT);
+        assert!(bar.y + bar.height <= mb_page::chrome::TAB_STRIP_HEIGHT);
         assert!(!sheet.open, "nothing to ask yet");
         assert_eq!(idle.owned.len(), 1);
 

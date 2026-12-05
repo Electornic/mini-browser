@@ -7,16 +7,16 @@
 use std::collections::{BTreeSet, HashMap};
 use std::time::{Duration, Instant};
 
-use mb_runtime::chrome::CHROME_HEIGHT;
-use mb_runtime::dom::NodeId;
-use mb_runtime::input::{ScrollMove, ScrollMoveTarget, WindowInput};
-use mb_runtime::js::{FixedClock, JsOptions};
-use mb_runtime::layout::Rect;
-use mb_runtime::net::Url;
-use mb_runtime::render::rasterize;
-use mb_runtime::state::policy::{AgentPolicy, ApproveMode, GatedAction, GatedKind, PolicyDecision};
-use mb_runtime::state::{BrowserState, install_fonts};
-use mb_runtime::view;
+use mb_page::chrome::CHROME_HEIGHT;
+use mb_page::dom::NodeId;
+use mb_page::input::{ScrollMove, ScrollMoveTarget, WindowInput};
+use mb_page::js::{FixedClock, JsOptions};
+use mb_page::layout::Rect;
+use mb_page::net::Url;
+use mb_page::render::rasterize;
+use mb_page::state::policy::{AgentPolicy, ApproveMode, GatedAction, GatedKind, PolicyDecision};
+use mb_page::state::{BrowserState, install_fonts};
+use mb_page::view;
 
 use crate::error::AgentError;
 use crate::error::{ClipHint, Interceptor, NotInteractableReason as Why, PageLink};
@@ -134,7 +134,7 @@ struct PendingApproval {
 }
 
 /// "POST http://…/signup" / "Navigation to http://…" — browser-computed.
-fn describe_action(action: &mb_runtime::state::policy::GatedAction) -> String {
+fn describe_action(action: &mb_page::state::policy::GatedAction) -> String {
     match action.kind {
         GatedKind::Submit => format!("{} {}", action.method, action.target),
         GatedKind::Navigate => format!("Navigation to {}", action.target),
@@ -360,7 +360,7 @@ impl AgentBrowser {
     /// is theirs from now on; while it sits still, their frames carry the
     /// agent's pointer, so the page doesn't see the pointer jump between
     /// the two every frame.
-    pub fn human_frame(&mut self, input: &WindowInput) -> Vec<mb_runtime::render::DisplayCommand> {
+    pub fn human_frame(&mut self, input: &WindowInput) -> Vec<mb_page::render::DisplayCommand> {
         self.sync_fonts();
         let mut input = input.clone();
         input.from_agent = false;
@@ -471,7 +471,7 @@ impl AgentBrowser {
                 .map(|t| t.trim().to_ascii_lowercase())
                 .unwrap_or_default();
             // The engine's own rule — the field its keystrokes edit.
-            let text_field = element.is_some_and(mb_runtime::state::is_text_field);
+            let text_field = element.is_some_and(mb_page::state::is_text_field);
             (text_field, input_type == "password")
         };
         if !is_text_field {
@@ -789,7 +789,7 @@ impl AgentBrowser {
         // not depend on their appearance setting (the page keeps its own
         // colors anyway; this pins the chrome the crop removes and anything
         // themed that might reach the page area).
-        let commands = mb_runtime::palette::with_theme(mb_runtime::palette::Theme::Light, || {
+        let commands = mb_page::palette::with_theme(mb_page::palette::Theme::Light, || {
             self.state.display_list(
                 width,
                 window_height,
@@ -849,7 +849,7 @@ impl AgentBrowser {
         &mut self,
         before: &Observation,
         generation_before: u64,
-        events: Vec<mb_runtime::state::policy::PolicyEvent>,
+        events: Vec<mb_page::state::policy::PolicyEvent>,
         moved: bool,
     ) -> Result<Observation, AgentError> {
         let after = self.full_snapshot();

@@ -74,7 +74,7 @@ impl Check {
             Check::Url(wanted) => contains("url", wanted),
             Check::Host(wanted) => result["url"]
                 .as_str()
-                .and_then(|url| mb_runtime::net::Url::parse(url).ok())
+                .and_then(|url| mb_page::net::Url::parse(url).ok())
                 .is_some_and(|url| {
                     let host = url.host.to_ascii_lowercase();
                     host == *wanted || host.ends_with(&format!(".{wanted}"))

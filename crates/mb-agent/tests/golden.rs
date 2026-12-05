@@ -11,8 +11,8 @@ use std::path::PathBuf;
 use mb_agent::{
     AgentBrowser, AgentConfig, Observation, ObserveInput, ObserveOptions, Role, Scope, observe,
 };
-use mb_runtime::net::Url;
-use mb_runtime::{css, dom, html, style, view::build_document_view};
+use mb_page::net::Url;
+use mb_page::{css, dom, html, style, view::build_document_view};
 
 const VIEWPORT_W: f32 = 800.0;
 const VIEWPORT_H: f32 = 600.0;

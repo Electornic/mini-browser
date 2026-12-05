@@ -9,10 +9,10 @@
 
 use std::process::ExitCode;
 
-use mb_runtime::chrome::{CHROME_HEIGHT, ChromeExtras};
-use mb_runtime::dom::NodeId;
-use mb_runtime::input::WindowInput;
-use mb_runtime::render::{DisplayCommand, rasterize, scale_display_list};
+use mb_page::chrome::{CHROME_HEIGHT, ChromeExtras};
+use mb_page::dom::NodeId;
+use mb_page::input::WindowInput;
+use mb_page::render::{DisplayCommand, rasterize, scale_display_list};
 
 use crate::cli::ReplayOptions;
 use crate::overlay::{self, PanelAction, ReplayControl, ReplayPanelInfo, StepMark};

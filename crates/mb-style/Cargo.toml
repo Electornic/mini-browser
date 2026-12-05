@@ -1,0 +1,10 @@
+[package]
+name = "mb-style"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+cssparser = "0.38"
+mb-dom = { path = "../mb-dom" }
+precomputed-hash = "0.1"
+selectors = "0.42"

@@ -18,7 +18,7 @@ use std::{
 };
 
 use mb_agent::{AgentBrowser, Observation};
-use mb_runtime::{
+use mb_page::{
     css::{self, Value},
     dom::{Document, NodeId, NodeType},
     net, style,

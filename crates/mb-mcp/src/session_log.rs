@@ -12,7 +12,7 @@ use std::io::{BufWriter, Write};
 use std::path::Path;
 
 use mb_agent::{AgentBrowser, ApproveMode, ElementObservation, ElementValue, Observation};
-use mb_runtime::dom::NodeId;
+use mb_page::dom::NodeId;
 use serde_json::{Map, Value, json};
 
 use crate::cli::Options;

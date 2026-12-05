@@ -11,7 +11,7 @@ use std::thread;
 use mb_agent::{
     AgentBrowser, AgentConfig, AgentError, ApproveMode, Observation, ObserveOptions, Role,
 };
-use mb_runtime::dom::NodeId;
+use mb_page::dom::NodeId;
 
 // ---------------------------------------------------------------------------
 // Fixture server
@@ -1236,7 +1236,7 @@ fn scrollers(b: &mut AgentBrowser, server: &Server) -> Observation {
 /// `(scrollTop of #id, page scroll)` as scripts read them.
 fn tops(b: &mut AgentBrowser, id: &str) -> (f32, f32) {
     let js = &mut b.state_mut().js;
-    let read = |js: &mut mb_runtime::js::JsRuntime, src: &str| -> f32 {
+    let read = |js: &mut mb_page::js::JsRuntime, src: &str| -> f32 {
         js.execute(src).unwrap().parse().unwrap()
     };
     (
@@ -1332,7 +1332,7 @@ fn agent_scroll_matches_probe_plan() {
             &view.layout_root,
             &view.scrolls,
             &view.clips,
-            &mb_runtime::view::ScrollState::default(),
+            &mb_page::view::ScrollState::default(),
             button,
             0.0,
             viewport,
@@ -1418,9 +1418,9 @@ fn last_mover_owns_the_pointer() {
         ..ObserveOptions::default()
     };
     let person_at = |b: &mut AgentBrowser, y: f32| {
-        b.human_frame(&mb_runtime::input::WindowInput {
+        b.human_frame(&mb_page::input::WindowInput {
             mouse_position: Some((700.0, y)),
-            ..mb_runtime::input::WindowInput::default()
+            ..mb_page::input::WindowInput::default()
         });
     };
     b.hover(account).unwrap();
@@ -2408,7 +2408,7 @@ fn screenshot_renders_the_page_area_without_chrome() {
 
 #[test]
 fn the_screenshot_is_the_same_whatever_the_window_theme() {
-    use mb_runtime::palette::{Theme, set_theme};
+    use mb_page::palette::{Theme, set_theme};
     let server = Server::start();
     let mut b = browser(ApproveMode::Deny);
     b.navigate(&server.url("/signup")).unwrap();
@@ -2417,7 +2417,7 @@ fn the_screenshot_is_the_same_whatever_the_window_theme() {
     set_theme(Theme::Dark);
     let dark = b.screenshot().pixels;
     // …and the screenshot didn't leave it light.
-    assert_eq!(mb_runtime::palette::theme(), Theme::Dark);
+    assert_eq!(mb_page::palette::theme(), Theme::Dark);
     set_theme(Theme::Light);
     assert!(
         light == dark,
@@ -2512,7 +2512,7 @@ fn a_page_the_person_changed_is_flagged_once() {
     let stale = find(&welcome, Role::Link, "Back");
 
     // The person presses back in the window between two tool calls.
-    b.human_frame(&mb_runtime::input::WindowInput {
+    b.human_frame(&mb_page::input::WindowInput {
         back_pressed: true,
         ..Default::default()
     });

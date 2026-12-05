@@ -4,7 +4,7 @@
 
 use std::fmt;
 
-use mb_runtime::dom::NodeId;
+use mb_page::dom::NodeId;
 
 use crate::index::DomIndex;
 use crate::text::{collapse_whitespace, truncate_chars};

@@ -1,6 +1,6 @@
 // `Url` is the toy's flat 4-field representation of an absolute URL. It lives
-// in mb-dom so the engine layer (which paints `Image` commands keyed by URL)
-// can refer to the type without depending on the runtime's network stack.
+// in mb-dom so mb-render (which paints `Image` commands keyed by URL) can
+// refer to the type without depending on mb-page's network stack.
 // Parsing and resolution wrap the `url` crate.
 use std::fmt;
 
@@ -13,9 +13,8 @@ pub struct Url {
 }
 
 // Shared error enum for URL parsing + (separately) HTTP fetching. The
-// non-parse variants are produced from `mb-runtime::net` once the workspace
-// split lands; keeping the type in mb-dom avoids a `mb_runtime::NetworkError`
-// dependency hop for the engine layer.
+// non-parse variants are produced by `mb-page::net`; keeping the type in
+// mb-dom spares mb-render a dependency on mb-page.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NetworkError {
     UnsupportedScheme(String),
