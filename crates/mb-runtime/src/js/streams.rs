@@ -1,0 +1,297 @@
+// Compat round 5 step 2c — a minimal `ReadableStream` (D10,
+// docs/compat-round5.md "2c"): velog's Next app router builds
+// `new ReadableStream({ start(c) { c.enqueue(…); c.close(); } })` and
+// React's flight client reads it with `getReader().read()`.
+//
+// The surface is the default (non-byte) stream of the Streams spec:
+// `new ReadableStream(source, strategy)` with `start` / `pull` / `cancel`,
+// the controller's `enqueue` / `close` / `error` / `desiredSize`,
+// `locked`, `cancel`, `getReader()` and the default reader's `read` /
+// `releaseLock` / `cancel` / `closed`. Pull runs when the spec's
+// "should call pull" says so. Not here (D10 — minimal): byte streams and
+// BYOB readers, `tee`, `pipeTo` / `pipeThrough`, async iteration,
+// `ReadableStream.from`, the queuing strategy's `size` (every chunk
+// counts 1).
+//
+// `Response.body` (fetch's responses — `fetch.rs`): a stream of the whole
+// body as one `Uint8Array` chunk, then closed. The engine's fetch hands
+// JS the body as decoded text, so the bytes are its UTF-8 re-encoding
+// (an approximation for non-UTF-8 bodies). Reading the stream marks the
+// body used, so `text()` / `json()` reject after it and the other way
+// round.
+//
+// Every built-in used is bound at bootstrap (AGENTS.md).
+
+use rquickjs::{Ctx, Result};
+
+/// Must run after `fetch.rs` (the response prototype) and `platform.rs`
+/// (`TextEncoder`).
+pub(super) fn register_streams(ctx: &Ctx<'_>) -> Result<()> {
+    ctx.eval::<(), _>(STREAMS_BOOT)
+}
+
+const STREAMS_BOOT: &str = r#"
+(function () {
+    var apply = Reflect.apply;
+    var defineProperty = Object.defineProperty;
+    var objectCreate = Object.create;
+    var WeakMapCtor = WeakMap;
+    var weakGet = WeakMap.prototype.get, weakSet = WeakMap.prototype.set;
+    var PromiseCtor = Promise;
+    var promiseResolve = Promise.resolve, promiseReject = Promise.reject;
+    var promiseThen = Promise.prototype.then;
+    var TypeErrorCtor = TypeError;
+    var RangeErrorCtor = RangeError;
+    var NumberCtor = Number;
+    var push = Array.prototype.push, shift = Array.prototype.shift;
+    var encode = TextEncoder.prototype.encode, encoder = new TextEncoder();
+    var responseBody = globalThis.__mb_response_body;
+    delete globalThis.__mb_response_body;
+
+    // A high-water mark past this is clamped (robustness: a page's
+    // `Infinity` would make "should call pull" true forever).
+    var MAX_HIGH_WATER_MARK = 65536;
+
+    function resolved(v) { return apply(promiseResolve, PromiseCtor, [v]); }
+    function rejected(e) { return apply(promiseReject, PromiseCtor, [e]); }
+    function then(p, onOk, onErr) { return apply(promiseThen, p, [onOk, onErr]); }
+    function noop() {}
+    function deferred() {
+        var d = {};
+        d.promise = new PromiseCtor(function (res, rej) { d.resolve = res; d.reject = rej; });
+        return d;
+    }
+    // A promise whose rejection nobody has to handle (`reader.closed`).
+    function quiet(d) { then(d.promise, undefined, noop); return d; }
+    function result(value, done) { return { value: value, done: done }; }
+
+    var streams = new WeakMapCtor();      // ReadableStream → state
+    var controllers = new WeakMapCtor();  // controller → state
+    var readers = new WeakMapCtor();      // reader → { st, closed, requests }
+    function stateOf(map, obj, what) {
+        var st = obj !== null && typeof obj === 'object' ? apply(weakGet, map, [obj]) : undefined;
+        if (!st) throw new TypeErrorCtor("Illegal invocation: not a " + what);
+        return st;
+    }
+
+    // ---- the stream's internal steps (Streams spec, default controller) ---
+    function desiredSize(st) {
+        if (st.state === 'errored') return null;
+        if (st.state === 'closed') return 0;
+        return st.highWaterMark - st.queue.length;
+    }
+    function pendingReads(st) { return st.reader ? st.reader.requests.length : 0; }
+    function shouldPull(st) {
+        if (st.state !== 'readable' || st.closeRequested || !st.started) return false;
+        return pendingReads(st) > 0 || desiredSize(st) > 0;
+    }
+    function callPullIfNeeded(st) {
+        if (!shouldPull(st)) return;
+        if (st.pulling) { st.pullAgain = true; return; }
+        if (typeof st.pull !== 'function') return;
+        st.pulling = true;
+        var p;
+        try { p = resolved(apply(st.pull, st.source, [st.controller])); }
+        catch (e) { errorStream(st, e); return; }
+        then(p, function () {
+            st.pulling = false;
+            if (st.pullAgain) { st.pullAgain = false; callPullIfNeeded(st); }
+        }, function (e) { errorStream(st, e); });
+    }
+    function closeStream(st) {
+        st.state = 'closed';
+        var r = st.reader;
+        if (!r) return;
+        while (r.requests.length) apply(shift, r.requests, []).resolve(result(undefined, true));
+        r.closed.resolve(undefined);
+    }
+    function errorStream(st, e) {
+        if (st.state !== 'readable') return;
+        st.state = 'errored';
+        st.storedError = e;
+        st.queue = [];
+        var r = st.reader;
+        if (!r) return;
+        while (r.requests.length) apply(shift, r.requests, []).reject(e);
+        r.closed.reject(e);
+    }
+    function cancelStream(st, reason) {
+        st.disturbed = true;
+        if (st.onDisturb) st.onDisturb();
+        if (st.state === 'closed') return resolved(undefined);
+        if (st.state === 'errored') return rejected(st.storedError);
+        st.queue = [];
+        closeStream(st);
+        var p;
+        try {
+            p = typeof st.cancel === 'function' ? resolved(apply(st.cancel, st.source, [reason])) : resolved(undefined);
+        } catch (e) { return rejected(e); }
+        return then(p, function () { return undefined; });
+    }
+    function readFrom(st) {
+        st.disturbed = true;
+        if (st.onDisturb) st.onDisturb();
+        if (st.queue.length) {
+            var chunk = apply(shift, st.queue, []);
+            if (st.closeRequested && !st.queue.length) closeStream(st);
+            else callPullIfNeeded(st);
+            return resolved(result(chunk, false));
+        }
+        if (st.state === 'closed') return resolved(result(undefined, true));
+        if (st.state === 'errored') return rejected(st.storedError);
+        var d = deferred();
+        apply(push, st.reader.requests, [d]);
+        callPullIfNeeded(st);
+        return d.promise;
+    }
+
+    // ---- ReadableStreamDefaultController ----------------------------------
+    function ReadableStreamDefaultController() { throw new TypeErrorCtor('Illegal constructor'); }
+    var controllerProto = ReadableStreamDefaultController.prototype;
+    function method(proto, name, fn) {
+        defineProperty(proto, name, { value: fn, writable: true, configurable: true, enumerable: true });
+    }
+    function getter(proto, name, fn) {
+        defineProperty(proto, name, { get: fn, configurable: true, enumerable: true });
+    }
+    getter(controllerProto, 'desiredSize', function () {
+        return desiredSize(stateOf(controllers, this, 'ReadableStreamDefaultController'));
+    });
+    method(controllerProto, 'enqueue', function enqueue(chunk) {
+        var st = stateOf(controllers, this, 'ReadableStreamDefaultController');
+        if (st.closeRequested || st.state !== 'readable') {
+            throw new TypeErrorCtor("Failed to execute 'enqueue' on 'ReadableStreamDefaultController': Cannot enqueue a chunk into a readable stream that is closed or has been requested to be closed");
+        }
+        if (pendingReads(st)) apply(shift, st.reader.requests, []).resolve(result(chunk, false));
+        else apply(push, st.queue, [chunk]);
+        callPullIfNeeded(st);
+    });
+    method(controllerProto, 'close', function close() {
+        var st = stateOf(controllers, this, 'ReadableStreamDefaultController');
+        if (st.closeRequested || st.state !== 'readable') {
+            throw new TypeErrorCtor("Failed to execute 'close' on 'ReadableStreamDefaultController': Unable to close a stream that is closed or has been requested to be closed");
+        }
+        st.closeRequested = true;
+        if (!st.queue.length) closeStream(st);
+    });
+    method(controllerProto, 'error', function error(e) {
+        errorStream(stateOf(controllers, this, 'ReadableStreamDefaultController'), e);
+    });
+
+    // ---- ReadableStreamDefaultReader --------------------------------------
+    function ReadableStreamDefaultReader(stream) {
+        if (!(this instanceof ReadableStreamDefaultReader)) {
+            throw new TypeErrorCtor("Failed to construct 'ReadableStreamDefaultReader': Please use the 'new' operator.");
+        }
+        var st = stateOf(streams, stream, 'ReadableStream');
+        if (st.reader) {
+            throw new TypeErrorCtor("Failed to construct 'ReadableStreamDefaultReader': ReadableStreamDefaultReader constructor can only accept readable streams that are not yet locked to a reader");
+        }
+        var r = { st: st, closed: quiet(deferred()), requests: [] };
+        if (st.state === 'closed') r.closed.resolve(undefined);
+        else if (st.state === 'errored') r.closed.reject(st.storedError);
+        st.reader = r;
+        apply(weakSet, readers, [this, r]);
+    }
+    var readerProto = ReadableStreamDefaultReader.prototype;
+    function readerOf(reader) { return stateOf(readers, reader, 'ReadableStreamDefaultReader'); }
+    getter(readerProto, 'closed', function () { return readerOf(this).closed.promise; });
+    method(readerProto, 'read', function read() {
+        var r;
+        try { r = readerOf(this); } catch (e) { return rejected(e); }
+        if (!r.st) return rejected(new TypeErrorCtor('This readable stream reader has been released and cannot be used to read from its previous owner stream'));
+        return readFrom(r.st);
+    });
+    method(readerProto, 'releaseLock', function releaseLock() {
+        var r = readerOf(this);
+        if (!r.st) return;
+        var released = new TypeErrorCtor('Releasing reader');
+        while (r.requests.length) apply(shift, r.requests, []).reject(released);
+        // A settled `closed` is replaced by a rejected one (spec).
+        if (r.st.state !== 'readable') r.closed = quiet(deferred());
+        r.closed.reject(released);
+        r.st.reader = null;
+        r.st = null;
+    });
+    method(readerProto, 'cancel', function cancel(reason) {
+        var r;
+        try { r = readerOf(this); } catch (e) { return rejected(e); }
+        if (!r.st) return rejected(new TypeErrorCtor('This readable stream reader has been released and cannot be used to cancel its previous owner stream'));
+        return cancelStream(r.st, reason);
+    });
+
+    // ---- ReadableStream ---------------------------------------------------
+    function ReadableStream(source, strategy) {
+        if (!(this instanceof ReadableStream)) {
+            throw new TypeErrorCtor("Failed to construct 'ReadableStream': Please use the 'new' operator, this DOM object constructor cannot be called as a function.");
+        }
+        if (source === undefined || source === null) source = {};
+        if (source.type !== undefined) {
+            throw new RangeErrorCtor("Failed to construct 'ReadableStream': byte streams are not supported");
+        }
+        var hwm = strategy && strategy.highWaterMark !== undefined ? NumberCtor(strategy.highWaterMark) : 1;
+        if (hwm !== hwm || hwm < 0) {
+            throw new RangeErrorCtor("Failed to construct 'ReadableStream': Cannot construct a ReadableStream with a negative or NaN highWaterMark");
+        }
+        var st = {
+            state: 'readable', queue: [], reader: null, disturbed: false, storedError: undefined,
+            closeRequested: false, started: false, pulling: false, pullAgain: false,
+            highWaterMark: hwm > MAX_HIGH_WATER_MARK ? MAX_HIGH_WATER_MARK : hwm,
+            source: source, pull: source.pull, cancel: source.cancel, controller: null, onDisturb: null,
+        };
+        var controller = objectCreate(controllerProto);
+        st.controller = controller;
+        apply(weakSet, controllers, [controller, st]);
+        apply(weakSet, streams, [this, st]);
+        var started = typeof source.start === 'function' ? apply(source.start, source, [controller]) : undefined;
+        then(resolved(started), function () {
+            st.started = true;
+            callPullIfNeeded(st);
+        }, function (e) { errorStream(st, e); });
+    }
+    var streamProto = ReadableStream.prototype;
+    getter(streamProto, 'locked', function () { return !!stateOf(streams, this, 'ReadableStream').reader; });
+    method(streamProto, 'getReader', function getReader(options) {
+        stateOf(streams, this, 'ReadableStream');
+        if (options && options.mode !== undefined) {
+            throw new RangeErrorCtor("Failed to execute 'getReader' on 'ReadableStream': BYOB readers are not supported");
+        }
+        return new ReadableStreamDefaultReader(this);
+    });
+    method(streamProto, 'cancel', function cancel(reason) {
+        var st;
+        try { st = stateOf(streams, this, 'ReadableStream'); } catch (e) { return rejected(e); }
+        if (st.reader) return rejected(new TypeErrorCtor("Failed to execute 'cancel' on 'ReadableStream': Cannot cancel a locked stream"));
+        return cancelStream(st, reason);
+    });
+
+    function expose(name, value) {
+        defineProperty(globalThis, name, { value: value, writable: true, configurable: true });
+    }
+    expose('ReadableStream', ReadableStream);
+    expose('ReadableStreamDefaultReader', ReadableStreamDefaultReader);
+    expose('ReadableStreamDefaultController', ReadableStreamDefaultController);
+
+    // ---- Response.body ------------------------------------------------------
+    if (!responseBody) return;
+    var NULL_BODY_STATUS = [101, 204, 205, 304];
+    var indexOf = Array.prototype.indexOf;
+    getter(responseBody.proto, 'body', function () {
+        var b = responseBody.of(this);
+        if (apply(indexOf, NULL_BODY_STATUS, [b.status]) !== -1) return null;
+        if (b.stream) return b.stream;
+        var bytes = apply(encode, encoder, [b.text]);
+        var stream = new ReadableStream({
+            start: function (c) { c.enqueue(bytes); c.close(); },
+        });
+        var st = apply(weakGet, streams, [stream]);
+        st.onDisturb = function () { b.used = true; };
+        b.isLocked = function () { return !!st.reader; };
+        // Already read through `text()` / `json()`: the stream is locked
+        // and disturbed, as in browsers.
+        if (b.used) { st.disturbed = true; new ReadableStreamDefaultReader(stream); }
+        b.stream = stream;
+        return stream;
+    });
+})();
+"#;

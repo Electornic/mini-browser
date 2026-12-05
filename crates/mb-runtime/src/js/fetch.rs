@@ -17,7 +17,8 @@
 //     `(ok, status, statusText, finalUrl, body, headers_flat)`.
 //   - JS-side `fetch` global: parses init, calls the hook, wraps the
 //     tuple into a Response object with `.text()` / `.json()` Promise-
-//     returning methods. Errors from the hook propagate through
+//     returning methods (the body reads once — `bodyUsed`; `body` is
+//     `streams.rs`'s). Errors from the hook propagate through
 //     `Promise.reject`.
 
 use std::cell::RefCell;
@@ -97,21 +98,62 @@ fn pair_up(flat: &[String]) -> Vec<(String, String)> {
 
 const FETCH_BOOT: &str = r#"
 (function () {
+    // Responses share one prototype; each one's body lives in `bodies`
+    // (round 5 2c): `text()` / `json()` read it once (`bodyUsed`, a second
+    // read rejects — as in browsers). `streams.rs` adds `body` (a
+    // `ReadableStream` of the whole body) to the same prototype through
+    // `__mb_response_body`, which it takes and deletes at bootstrap.
+    var WeakMapCtor = WeakMap;
+    var weakGet = WeakMap.prototype.get, weakSet = WeakMap.prototype.set;
+    var PromiseCtor = Promise;
+    var promiseResolve = Promise.resolve, promiseReject = Promise.reject;
+    var TypeErrorCtor = TypeError;
+    var parseJson = JSON.parse;
+    var apply = Reflect.apply;
+    var bodies = new WeakMapCtor();
+    function bodyOf(res) {
+        var b = apply(weakGet, bodies, [res]);
+        if (!b) throw new TypeErrorCtor('Illegal invocation');
+        return b;
+    }
+    // The body for a reader: `null` once it was read (or its stream is
+    // locked), else the text — now marked read.
+    function take(res, method) {
+        var b = bodyOf(res);
+        if (b.used || (b.isLocked && b.isLocked())) {
+            return [false, new TypeErrorCtor("Failed to execute '" + method + "' on 'Response': body stream already read")];
+        }
+        b.used = true;
+        return [true, b.text];
+    }
+    var responseProto = {
+        text: function () {
+            var t = take(this, 'text');
+            return t[0] ? apply(promiseResolve, PromiseCtor, [t[1]])
+                        : apply(promiseReject, PromiseCtor, [t[1]]);
+        },
+        json: function () {
+            var t = take(this, 'json');
+            if (!t[0]) return apply(promiseReject, PromiseCtor, [t[1]]);
+            try { return apply(promiseResolve, PromiseCtor, [parseJson(t[1])]); }
+            catch (err) { return apply(promiseReject, PromiseCtor, [err]); }
+        },
+    };
+    Object.defineProperty(responseProto, 'bodyUsed', {
+        get: function () { return bodyOf(this).used; },
+        configurable: true,
+    });
+    globalThis.__mb_response_body = { proto: responseProto, of: bodyOf };
+
     function makeResponse(ok, status, statusText, url, body) {
-        return {
-            ok: ok,
-            status: status,
-            statusText: statusText,
-            url: url,
-            // Keep a single decoded body buffer; .text() / .json() each
-            // resolve a fresh Promise off it so callers can read either
-            // (or both) without consuming the other.
-            text: function () { return Promise.resolve(body); },
-            json: function () {
-                try { return Promise.resolve(JSON.parse(body)); }
-                catch (err) { return Promise.reject(err); }
-            },
-        };
+        var res = Object.create(responseProto);
+        res.ok = ok;
+        res.status = status;
+        res.statusText = statusText;
+        res.url = url;
+        apply(weakSet, bodies, [res, { text: body, used: false, stream: null, isLocked: null,
+                                       status: status }]);
+        return res;
     }
 
     globalThis.fetch = function (url, init) {

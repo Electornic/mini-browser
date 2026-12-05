@@ -65,6 +65,7 @@ mod platform;
 mod popover;
 mod scroll;
 mod storage;
+mod streams;
 mod survey;
 mod timers;
 mod traversal;
@@ -333,6 +334,7 @@ impl JsRuntime {
             url_api::register_url(&ctx).expect("url should register");
             platform::register_platform(&ctx, viewport.clone(), layout_scroll.clone())
                 .expect("platform objects should register");
+            streams::register_streams(&ctx).expect("streams should register");
             // Round 5 2a: `<a>`/`<area>` URL parts, `<canvas>`, `Audio`
             // (prototypes `element.rs` hands out) and the `CSS` namespace.
             html_api::register_html_api(&ctx, location_url.clone())

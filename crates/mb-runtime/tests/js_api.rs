@@ -1744,3 +1744,95 @@ fn sloppy_function_arguments_is_empty_array_like() {
     );
     assert!(console_errors(&b).is_empty());
 }
+
+#[test]
+fn readable_stream_reader_reads_enqueued_chunks() {
+    // velog (stage 2c): Next's app router builds
+    // `new ReadableStream({ start(c) { … c.enqueue(…); c.close(); } })` and
+    // React's flight client reads it with `getReader().read()` until done.
+    let mut b = page(
+        "<html><body><script>\
+           var enc = new TextEncoder(), dec = new TextDecoder(), log = [], errs = [], ctl;\
+           var s = new ReadableStream({ start: function (c) { ctl = c; c.enqueue(enc.encode('ab')); } });\
+           var before = [s.locked, ctl.desiredSize].join(',');\
+           var r = s.getReader();\
+           var second; try { s.getReader(); } catch (e) { second = e.name; }\
+           function pump() {\
+             return r.read().then(function (x) {\
+               if (x.done) { log.push('done:' + x.value); return; }\
+               log.push(dec.decode(x.value)); return pump();\
+             });\
+           }\
+           pump();\
+           ctl.enqueue(enc.encode('cd'));\
+           ctl.close();\
+           var late; try { ctl.enqueue(1); } catch (e) { late = e.name; }\
+           var bad = new ReadableStream({ start: function (c) { c.error(new TypeError('boom')); } });\
+           bad.getReader().read().then(null, function (e) { errs.push('read:' + e.message); });\
+           var pulls = 0;\
+           var pulled = new ReadableStream({ pull: function (c) { pulls++; c.enqueue(pulls); } });\
+           var pr = pulled.getReader();\
+           pr.read().then(function (x) { errs.push('pull:' + x.value); pr.releaseLock();\
+             errs.push('locked:' + pulled.locked); return pulled.cancel('stop'); })\
+             .then(function () { errs.push('cancelled'); });\
+           var result = [typeof ReadableStream, before, s.locked, second, late,\
+                         s instanceof ReadableStream].join('|');\
+         </script></body></html>",
+    );
+    assert_eq!(
+        run(
+            &mut b,
+            "result + '|' + log.join(' ') + '|' + errs.join(' ')"
+        ),
+        "\"function|false,0|true|TypeError|TypeError|true|ab cd done:undefined|\
+         read:boom pull:1 locked:false cancelled\""
+    );
+    assert!(console_errors(&b).is_empty());
+}
+
+#[test]
+fn response_body_streams_whole_body_once() {
+    // 2c: `Response.body` is a stream of the whole body as one chunk; the
+    // body can be read once — `bodyUsed`, a second read rejects.
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = std::thread::spawn(move || {
+        for _ in 0..2 {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = [0; 2048];
+            let _ = stream.read(&mut request).unwrap();
+            let body = "{\"k\":\"héllo\"}";
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            stream.write_all(response.as_bytes()).unwrap();
+        }
+    });
+    let mut b = page(&format!(
+        "<html><body><script>\
+           var url = 'http://127.0.0.1:{port}/data', out = [], out2 = [];\
+           fetch(url).then(function (res) {{\
+             var body = res.body;\
+             out.push(body === res.body, body instanceof ReadableStream, res.bodyUsed);\
+             var r = body.getReader();\
+             return r.read().then(function (x) {{\
+               out.push(new TextDecoder().decode(x.value), x.value instanceof Uint8Array, res.bodyUsed);\
+               return r.read();\
+             }}).then(function (x) {{ out.push(x.done); return res.text(); }})\
+               .then(null, function (e) {{ out.push(e.name); }});\
+           }});\
+           fetch(url).then(function (res) {{\
+             return res.json().then(function (j) {{ out2.push(j.k, res.bodyUsed); return res.text(); }})\
+               .then(null, function (e) {{ out2.push(e.name); }});\
+           }});\
+         </script></body></html>"
+    ));
+    server.join().unwrap();
+    assert_eq!(
+        run(&mut b, "out.join(',') + '|' + out2.join(',')"),
+        "\"true,true,false,{\\\"k\\\":\\\"héllo\\\"},true,true,true,TypeError|héllo,true,TypeError\""
+    );
+}
