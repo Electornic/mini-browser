@@ -167,6 +167,7 @@ fn route(
         ("GET", "/concealed") => ("200 OK", String::new(), CONCEALED_PAGE.into()),
         ("GET", "/covered") => ("200 OK", String::new(), COVERED_PAGE.into()),
         ("GET", "/aria-names") => ("200 OK", String::new(), ARIA_NAMES_PAGE.into()),
+        ("GET", "/generated-boxes") => ("200 OK", String::new(), GENERATED_BOXES_PAGE.into()),
         // compat5 items 8–10 (docs/compat-round5.md 0단계 G): the dynamic
         // script, the print sheet a `load` handler turns on, the module.
         ("GET", "/compat5/widget.js") => (
@@ -522,6 +523,24 @@ app.textContent = "Module app";
 document.getElementById("module-slot").appendChild(app);
 export {};
 "##;
+
+/// Compat round 5 4a: links whose visible content is generated — enwiki's
+/// reference back-links (`↑` from `::before`, the inner text
+/// `display: none`) and d2's fixed "top" link (no text, an icon glyph).
+const GENERATED_BOXES_PAGE: &str = r##"<html><head><title>Generated boxes</title><style>
+body { margin: 0; }
+.back > span { display: none; }
+.back::before { content: "\2191 "; }
+.more::before { content: "Read "; }
+.more::after { content: " now"; }
+#go-top { position: fixed; right: 10px; bottom: 10px; display: block; height: 24px; }
+#go-top::before { content: "Top"; }
+</style></head><body>
+<p id="ref">A cited sentence.</p>
+<ol><li><a class="back" href="#ref"><span>Jump up</span></a> A reference.</li></ol>
+<a class="more" href="/welcome">story</a>
+<a id="go-top" href="#ref"></a>
+</body></html>"##;
 
 /// Names next to `aria-hidden` (compat round 5 step 0 P6 — D7·1d): an
 /// `aria-hidden` icon inside a button, and a button `aria-labelledby` an
@@ -1479,15 +1498,6 @@ fn compat5_10_module_runs_and_nomodule_does_not() {
 }
 
 #[test]
-fn compat5_11_generated_content_link_has_no_box_today() {
-    let server = Server::start();
-    let mut b = browser(ApproveMode::Deny);
-    let page = compat5_page(&mut b, &server);
-    assert!(!has_named(&page, Role::Link, "Back to top"));
-}
-
-#[test]
-#[ignore = "compat5 item 11 — step 4a (generated content boxes)"]
 fn compat5_11_generated_content_link_is_observed_and_clickable() {
     let server = Server::start();
     let mut b = browser(ApproveMode::Deny);
@@ -2759,5 +2769,49 @@ fn content_alt_text_replaces_the_glyph_in_the_name() {
         listed.iter().filter(|n| n.is_empty()).count(),
         3,
         "icon, quiet and gone stay unnamed: {listed:?}"
+    );
+}
+
+#[test]
+fn before_text_gets_a_box_and_makes_link_reachable() {
+    // 4a: the back-link's only visible content is its `::before`; Chrome
+    // shows it and the click follows it. Same for the fixed, text-less
+    // "top" link sized by its generated glyph (d2).
+    let server = Server::start();
+    let mut b = browser(ApproveMode::Deny);
+    let page = b.navigate(&server.url("/generated-boxes")).unwrap();
+    // (The name also reads the `display: none` span — the name walk's own
+    // rule, not 4a's.)
+    let back = find(&page, Role::Link, "\u{2191} Jump up");
+    let after = b.click(back).unwrap();
+    assert!(
+        after.url.as_deref().unwrap().ends_with("#ref"),
+        "{:?}",
+        after.url
+    );
+    let page = b.navigate(&server.url("/generated-boxes")).unwrap();
+    let top = find(&page, Role::Link, "Top");
+    let after = b.click(top).unwrap();
+    assert!(
+        after.url.as_deref().unwrap().ends_with("#ref"),
+        "{:?}",
+        after.url
+    );
+}
+
+#[test]
+fn generated_text_not_double_counted_in_name() {
+    // 4a: the name reads `::before`/`::after` once (accname §2F, from the
+    // style pass) — the generated boxes' text isn't read a second time.
+    let server = Server::start();
+    let mut b = browser(ApproveMode::Deny);
+    let page = b.navigate(&server.url("/generated-boxes")).unwrap();
+    find(&page, Role::Link, "Read story now");
+    assert!(
+        !names(&page)
+            .iter()
+            .any(|n| n.contains("Read Read") || n.contains("now now")),
+        "{:?}",
+        names(&page)
     );
 }

@@ -19,7 +19,16 @@
 //    wins). Without a `<summary>` nothing is hidden (Chrome makes a
 //    "Details" summary — not modelled, the content stays observed).
 //
-// The copy happens only when one of the three occurs — so every layout path (block / inline runs / flex / grid /
+// 4. Generated content (compat round 5 4a): an element's `::before` /
+//    `::after` boxes (built by the style pass, `GeneratedContent::
+//    before_box`/`after_box`) become its first and last child, and go
+//    through the same fix-ups as any child (a `display: block` pseudo in an
+//    inline makes it a block). They keep the host's `NodeId` and are told
+//    apart by `StyledNode::pseudo`. The copied host keeps its name text but
+//    drops the boxes (they are children now). Generated content is on most
+//    pages, so most layouts copy.
+//
+// The copy happens only when one of the four occurs — so every layout path (block / inline runs / flex / grid /
 // table legacy, and the taffy bridge's `native_child_slots`,
 // `build_taffy_node`, `walk`) sees the same child list and none of them can
 // iterate an unflattened one. `flattened_children` is the one function
@@ -100,6 +109,7 @@ fn needs_copy(root: &StyledNode) -> bool {
     while let Some(node) = stack.pop() {
         if declares_contents(node)
             || closed_details_summary(node).is_some()
+            || node.generated.as_ref().is_some_and(|g| g.has_boxes())
             || (is_splittable_inline(node) && node.children.iter().any(is_block_level))
         {
             return true;
@@ -129,7 +139,8 @@ fn blockify_if_holding_a_block(node: &mut StyledNode) {
     }
 }
 
-/// `node` without its children.
+/// `node` without its children (and without its generated boxes, which
+/// [`flattened_children`] makes children; the name text stays).
 fn shallow_copy(node: &StyledNode) -> StyledNode {
     StyledNode {
         node_id: node.node_id,
@@ -137,7 +148,15 @@ fn shallow_copy(node: &StyledNode) -> StyledNode {
         specified_values: node.specified_values.clone(),
         children: Vec::new(),
         contents_ancestors: node.contents_ancestors.clone(),
-        generated: node.generated.clone(),
+        generated: node.generated.as_ref().map(|g| {
+            Box::new(crate::style::GeneratedContent {
+                before: g.before.clone(),
+                after: g.after.clone(),
+                before_box: None,
+                after_box: None,
+            })
+        }),
+        pseudo: node.pseudo,
     }
 }
 
@@ -163,11 +182,17 @@ fn closed_details_summary(node: &StyledNode) -> Option<usize> {
 
 pub(super) fn flattened_children(node: &StyledNode) -> Vec<StyledNode> {
     let summary = closed_details_summary(node);
-    let mut out = Vec::with_capacity(node.children.len());
-    for (index, child) in node.children.iter().enumerate() {
-        if summary.is_some_and(|s| s != index) {
-            continue;
-        }
+    let generated = node.generated.as_deref();
+    let before = generated.and_then(|g| g.before_box.as_ref());
+    let after = generated.and_then(|g| g.after_box.as_ref());
+    let kept = node
+        .children
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| summary.is_none_or(|s| s == *index))
+        .map(|(_, child)| child);
+    let mut out = Vec::with_capacity(node.children.len() + 2);
+    for child in before.into_iter().chain(kept).chain(after) {
         if declares_contents(child) && !matches!(child.node_type, NodeType::Text(_)) {
             if contents_acts_as_none(child) {
                 let mut hidden = shallow_copy(child);

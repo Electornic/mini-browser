@@ -299,6 +299,10 @@ struct Gen {
     /// Round 4 step 5b colour syntax (modern `rgb()`/`hsl()`, system
     /// colours) on its own stream, added next to a drawn declaration.
     color_rng: Rng,
+    /// Round 5 4a: `::before`/`::after` rules that make generated boxes
+    /// (content items, display, position, overflow, em lengths), on their
+    /// own stream and appended after the drawn rules.
+    pseudo_rng: Rng,
     values: Values,
     budget: usize,
     max_depth: usize,
@@ -327,13 +331,18 @@ impl Gen {
             val_rng: Rng::new(seed ^ 0x0005_7A1E),
             flex_rng: Rng::new(seed ^ 0x00F1_E3A9),
             color_rng: Rng::new(seed ^ 0x00C0_10B5),
+            pseudo_rng: Rng::new(seed ^ 0x0BEF_0AF7),
             values,
             budget,
             max_depth,
         };
         let body = generator.children(0);
         let rule_count = generator.rng.range(0, 12);
-        let rules = (0..rule_count).map(|_| generator.rule()).collect();
+        let mut rules: Vec<Rule> = (0..rule_count).map(|_| generator.rule()).collect();
+        if generator.pseudo_rng.chance(30) {
+            let extra = generator.pseudo_rng.range(1, 5);
+            rules.extend((0..extra).map(|_| generator.pseudo_rule()));
+        }
         Case { body, rules }
     }
 
@@ -573,6 +582,87 @@ impl Gen {
             2 => format!("input:placeholder-shown + {a}, {b}:read-write"),
             3 => format!("{a}:read-only:not(:indeterminate), {b}:invalid"),
             _ => format!("{a}:-webkit-autofill, :modal {b}, {c}:window-inactive"),
+        }
+    }
+
+    /// Round 5 4a: a `::before`/`::after` rule from `pseudo_rng` — the
+    /// generated box (or its content children) goes through every layout
+    /// mode the host can be in.
+    fn pseudo_rule(&mut self) -> Rule {
+        let rng = &mut self.pseudo_rng;
+        let host = match rng.below(3) {
+            0 => format!(".{}", rng.pick(CLASSES)),
+            1 => rng.pick(TAGS).to_string(),
+            _ => "*".to_string(),
+        };
+        let side = *rng.pick(&["::before", "::after", ":before", ":after"]);
+        let content = *rng.pick(&[
+            "''",
+            "'x'",
+            // A private-use icon (not `e900`: `e9` marks the unbounded pool).
+            "'\\f101'",
+            "'\\2191  top'",
+            "url(a.png)",
+            "url('b.svg') 'y'",
+            "attr(class)",
+            "open-quote 'q' close-quote",
+            "counter(c)",
+            "none",
+            "normal",
+            "var(--c, 'v')",
+            "'a' attr(missing) url(c.png) 'b'",
+        ]);
+        let mut decls = vec![format!("content: {content}")];
+        let n = rng.range(0, 5);
+        for _ in 0..n {
+            decls.push(match rng.below(9) {
+                0 => format!(
+                    "display: {}",
+                    rng.pick(&[
+                        "block",
+                        "inline-block",
+                        "none",
+                        "flex",
+                        "table",
+                        "table-cell",
+                        "contents",
+                        "list-item",
+                        "grid",
+                    ])
+                ),
+                1 => format!(
+                    "position: {}",
+                    rng.pick(&["absolute", "fixed", "relative", "sticky"])
+                ),
+                2 => format!("float: {}", rng.pick(&["left", "right", "none"])),
+                3 => format!(
+                    "width: {}",
+                    rng.pick(&["0", "1em", "50%", "100vw", "auto", "calc(100% - 2em)"])
+                ),
+                4 => format!("height: {}", rng.pick(&["0", "1em", "40px", "100%"])),
+                5 => format!("padding: {}", rng.pick(&["0 1em", "2em", "1rem 0"])),
+                6 => format!("overflow: {}", rng.pick(&["hidden", "auto", "scroll"])),
+                7 => format!(
+                    "{}: {}",
+                    rng.pick(&["top", "left", "right", "bottom", "inset"]),
+                    rng.pick(&["0", "-1em", "50%", "auto"])
+                ),
+                _ => rng
+                    .pick(&[
+                        "clear: both",
+                        "--c: 'w'",
+                        "font-size: 2em",
+                        "visibility: hidden",
+                        "white-space: nowrap",
+                        "line-height: 0",
+                        "z-index: -1",
+                    ])
+                    .to_string(),
+            });
+        }
+        Rule {
+            selector: format!("{host}{side}"),
+            decls,
         }
     }
 
@@ -1546,10 +1636,12 @@ fn check_scrolled(view: &view::DocumentView, text: &str) -> Result<(), Failure> 
             layout::BoxType::AnonymousBlock => None,
         };
         if let Some(node) = node
-            && view.scrolls.member(node.node_id).is_some()
+            && view.scrolls.member(layout::BoxKey::of(node)).is_some()
         {
-            let table = view.clips.clip_of(node.node_id);
-            let pieces = zero.clip_from_pieces(&view.scrolls, &view.clips, node.node_id);
+            // Keyed per box: a generated box has its own clip (4a).
+            let key = layout::BoxKey::of(node);
+            let table = view.clips.clip_of(key);
+            let pieces = zero.clip_from_pieces(&view.scrolls, &view.clips, key);
             let hidden =
                 |c: Option<layout::Rect>| c.is_some_and(|c| c.width <= 0.0 || c.height <= 0.0);
             if table != pieces && !(hidden(table) && hidden(pieces)) {
@@ -3852,6 +3944,22 @@ fn fuzz_generator_covers_its_spec() {
         "{root_rules}/200 cases with an `html, body` rule"
     );
     assert!(var_uses >= 20, "{var_uses}/200 cases using var(--g)");
+    // Round 5 4a: generated boxes from their own stream — boxes of every
+    // content kind, some taken out of flow.
+    let generated = (1..=200)
+        .filter(|&seed| Gen::case(seed).css().contains("content: "))
+        .count();
+    let generated_out_of_flow = (1..=200)
+        .filter(|&seed| {
+            let css = Gen::case(seed).css();
+            css.contains("content: ")
+                && (css.contains("position: absolute") || css.contains("position: fixed"))
+        })
+        .count();
+    assert!(
+        generated >= 40 && generated_out_of_flow >= 10,
+        "4a per 200 cases: generated content {generated}, of which out of flow {generated_out_of_flow}"
+    );
     // Step 4: `:is()`/`:where()` and pseudo-elements reach the cascade
     // (the indexed == flat check).
     let step4 = (1..=200)

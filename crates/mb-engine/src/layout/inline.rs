@@ -154,7 +154,9 @@ pub(super) fn layout_inline_children(
     let mut max_float_bottom = content_y;
     for child in children
         .iter()
-        .filter(|child| has_float(child) && !is_display_none(child))
+        // Absolute/fixed floats were placed above (CSS 2.1 §9.7: their
+        // `float` computes to `none`) — not a second time here.
+        .filter(|child| has_float(child) && !is_out_of_flow(child) && !is_display_none(child))
     {
         let mut throwaway = content_y;
         let mut float_box = layout_node(child, content_x, &mut throwaway, content_width);
@@ -520,9 +522,20 @@ fn is_inline_block(node: &StyledNode) -> bool {
     matches!(node.value("display"), Some(Value::Keyword(keyword)) if keyword == "inline-block")
 }
 
-/// Keyed by node, available width, containing-block height and whether an
-/// intrinsic-size probe is running (`%` padding differs there — F1b).
-type InlineSizeMemo = std::collections::HashMap<(crate::dom::NodeId, u32, u32, bool), Rect>;
+/// Keyed by node (and generated part — a `::before` box carries its host's
+/// id, compat round 5 4a), available width, containing-block height and
+/// whether an intrinsic-size probe is running (`%` padding differs there —
+/// F1b).
+type InlineSizeMemo = std::collections::HashMap<
+    (
+        crate::dom::NodeId,
+        Option<crate::style::PseudoPart>,
+        u32,
+        u32,
+        bool,
+    ),
+    Rect,
+>;
 
 thread_local! {
     /// Inline outer sizes already computed in the current layout pass, by
@@ -565,6 +578,7 @@ fn inline_total_size(node: &StyledNode, parent_width: f32) -> Rect {
     let cb_height = containing_block_height().map_or(u32::MAX, f32::to_bits);
     let key = (
         node.node_id,
+        node.pseudo,
         parent_width.to_bits(),
         cb_height,
         in_intrinsic_probe(),
@@ -1045,5 +1059,41 @@ fn inline_font_weight(node: &StyledNode) -> u16 {
         },
         Some(Value::Number(n)) => (n.round() as i32).clamp(1, 1000) as u16,
         _ => 400,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{css, html, style};
+
+    #[test]
+    fn pseudo_part_is_in_the_inline_memo_key() {
+        // Compat round 5 4a: a `::before` box carries its host's NodeId.
+        // Measuring the host measures the box first with the same width;
+        // without the part in the key the host's size then overwrote the
+        // box's, and the next read of the box got the host's.
+        let document = html::parse("<html><body><span id=s>ab</span></body></html>").unwrap();
+        let root = document.roots()[0];
+        let sheet = css::parse("#s::before { content: 'WWWWWWWW'; }").unwrap();
+        let styled = style::style_tree(&document, root, &[sheet]);
+        let prepared = super::super::box_tree::prepare(&styled);
+        fn find(n: &StyledNode) -> Option<&StyledNode> {
+            if matches!(&n.node_type, NodeType::Element(e) if e.attributes.get("id").is_some_and(|v| v == "s"))
+            {
+                return Some(n);
+            }
+            n.children.iter().find_map(find)
+        }
+        let host = find(&prepared).expect("the span");
+        let wrapper = &host.children[0];
+        assert!(wrapper.pseudo.is_some(), "the ::before box comes first");
+        let fresh = compute_inline_total_size(wrapper, 400.0).width;
+        let (host_w, wrapper_w) = with_inline_size_memo(|| {
+            let host_w = inline_total_size(host, 400.0).width;
+            (host_w, inline_total_size(wrapper, 400.0).width)
+        });
+        assert_eq!(wrapper_w, fresh);
+        assert!(wrapper_w < host_w, "{wrapper_w} < {host_w}");
     }
 }

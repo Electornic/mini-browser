@@ -254,6 +254,10 @@ pub fn clip_hint(document: &Document, layout_root: &LayoutBox, id: NodeId) -> Cl
 }
 
 fn first_boxes<'a>(layout_box: &'a LayoutBox, out: &mut BTreeMap<NodeId, &'a LayoutBox>) {
+    // A generated box (compat round 5 4a) is not its host's own box.
+    if styled(layout_box).is_some_and(|n| n.is_generated()) {
+        return;
+    }
     if let Some(node) = styled(layout_box) {
         out.entry(node.node_id).or_insert(layout_box);
     }
@@ -691,6 +695,8 @@ fn collect_facts(
     out: &mut BTreeMap<NodeId, BoxFacts>,
 ) {
     let facts = match styled(layout_box) {
+        // A generated box (compat round 5 4a) is its host's, not its own.
+        Some(node) if node.is_generated() => return,
         Some(node) => {
             // Text boxes too: they are what most clicks hit.
             let facts = own_facts(layout_box, node, inherited, viewport_width);

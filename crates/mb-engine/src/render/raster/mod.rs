@@ -42,7 +42,7 @@ mod gradient;
 mod image;
 mod shadow;
 mod shapes;
-mod text;
+pub(crate) mod text;
 
 use tiny_skia::{Color as TsColor, Pixmap};
 

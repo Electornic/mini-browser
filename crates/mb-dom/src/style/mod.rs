@@ -3,7 +3,7 @@ mod defaults;
 mod presentational;
 mod variables;
 
-use cascade::{element_hashes, generated_content, specified_values};
+use cascade::{PseudoHost, element_hashes, generated_content, specified_values};
 use variables::{CustomScope, VarMemo, resolve_var_references};
 
 use std::{
@@ -55,16 +55,51 @@ pub struct StyledNode {
     /// of a layout box (link targets, the agent's rects) still find the
     /// box-less element: its `href`, its role's rect.
     pub contents_ancestors: Vec<NodeId>,
-    /// `::before`/`::after` text (compat round 4 5c-1) — for accessible
-    /// names only; nothing lays it out or paints it (D7).
+    /// `::before`/`::after` of this element: their text for accessible
+    /// names (compat round 4 5c-1) and their boxes (compat round 5 4a).
     pub generated: Option<Box<GeneratedContent>>,
+    /// `Some` on the nodes of a generated box (compat round 5 4a): the
+    /// `::before`/`::after` box and its content children. They carry the
+    /// host's `node_id` — hits, links and the agent go to the element —
+    /// so tables keyed by node take this as part of the key (layout's
+    /// inline size memo, the clip and scroll tables). Only layout's box
+    /// tree (`layout::box_tree::prepare`) puts these nodes in a tree.
+    pub pseudo: Option<PseudoPart>,
 }
 
-/// An element's generated content as text (5c-1).
+/// `::before` or `::after`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Pseudo {
+    Before,
+    After,
+}
+
+/// One node of a generated box (compat round 5 4a): `item` 0 is the
+/// pseudo-element's own box, `n` its `n`-th child (a text run or an
+/// image of its `content`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct PseudoPart {
+    pub pseudo: Pseudo,
+    pub item: u16,
+}
+
+/// An element's generated content (5c-1): the text a name reads, and
+/// (compat round 5 4a) the boxes layout inserts as its first and last
+/// child. A hidden pseudo-element (`visibility: hidden`) has a box but no
+/// name text; `display: none` or no `content` has neither.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct GeneratedContent {
     pub before: Option<GeneratedText>,
     pub after: Option<GeneratedText>,
+    pub before_box: Option<StyledNode>,
+    pub after_box: Option<StyledNode>,
+}
+
+impl GeneratedContent {
+    /// Whether layout has a box to insert.
+    pub fn has_boxes(&self) -> bool {
+        self.before_box.is_some() || self.after_box.is_some()
+    }
 }
 
 /// One pseudo-element's `content`: its text and, after `/`, the
@@ -103,6 +138,13 @@ impl StyledNode {
     /// `pointer-events: none`), not focusable, and not offered to the agent.
     pub fn inert(&self) -> bool {
         self.specified_values.contains_key(INERT_FLAG)
+    }
+
+    /// A node of a `::before`/`::after` box (compat round 5 4a) — not one
+    /// of the element's own boxes: element geometry (JS rects, the agent's
+    /// rects) skips it; paint, hits and links take it as the host's.
+    pub fn is_generated(&self) -> bool {
+        self.pseudo.is_some()
     }
 }
 
@@ -403,13 +445,110 @@ fn style_tree_inner(
     root_font_size: f32,
     state: &MatchingState,
 ) -> StyledNode {
+    let (mut specified_values, custom) = computed_values(
+        specified_values(document, node_id, cascade, state),
+        parent_values,
+        parent_custom,
+        root_font_size,
+        cascade,
+    );
+
+    // The selectors crate walks the live DOM via the `Element` trait
+    // implementation in `dom_select.rs`, so we no longer need to thread an
+    // explicit ancestor chain through the recursion.
+    // Arena invariant: children lists only hold live ids — every removal
+    // path (remove_child, replace_with_text, innerHTML, replace_child)
+    // detaches first; only innerHTML then tombstones. The root comes from
+    // the caller.
+    let node_data = document
+        .get(node_id)
+        .expect("style_tree_inner called with invalid NodeId");
+    // `inert` (step 1a): from the attribute or the parent, nothing else.
+    specified_values.remove(INERT_FLAG);
+    let own_inert = matches!(&node_data.node_type,
+        NodeType::Element(element) if element.attributes.contains_key("inert"));
+    if own_inert || parent_values.is_some_and(|values| values.contains_key(INERT_FLAG)) {
+        specified_values.insert(INERT_FLAG.to_string(), Value::Keyword("inert".into()));
+    }
+    // An inline `<svg>` is replaced content (follow-up F1): the engine
+    // doesn't render SVG, and its `<title>`/`<text>`/shapes must not lay
+    // out as page boxes — layout sizes the `<svg>` box from its attributes.
+    let replaced = matches!(&node_data.node_type,
+        NodeType::Element(element) if element.tag_name == "svg");
+    // This element is an ancestor of everything below it (Bloom filter
+    // for the generated-content pass); taken out again after.
+    let hashes = element_hashes(document, node_id);
+    {
+        let mut filter = cascade.ancestor_filter.borrow_mut();
+        for &hash in &hashes {
+            filter.insert_hash(hash);
+        }
+    }
+    let children = node_data
+        .children
+        .iter()
+        .filter(|_| !replaced)
+        .map(|child_id| {
+            style_tree_inner(
+                document,
+                *child_id,
+                cascade,
+                Some(&specified_values),
+                &custom,
+                root_font_size,
+                state,
+            )
+        })
+        .collect();
+    {
+        let mut filter = cascade.ancestor_filter.borrow_mut();
+        for &hash in &hashes {
+            filter.remove_hash(hash);
+        }
+    }
+
+    // `display: none` elements generate nothing (and have no box to name).
+    let generated = if matches!(specified_values.get("display"), Some(Value::Keyword(k)) if k == "none")
+    {
+        None
+    } else {
+        let host = PseudoHost {
+            values: &specified_values,
+            custom: &custom,
+            root_font_size,
+        };
+        generated_content(document, node_id, cascade, state, &host)
+    };
+    StyledNode {
+        node_id,
+        node_type: node_data.node_type.clone(),
+        specified_values,
+        children,
+        contents_ancestors: Vec::new(),
+        generated,
+        pseudo: None,
+    }
+}
+
+/// Computed values from one node's cascaded values (`cascaded` — custom
+/// properties included): `var()`, CSS-wide keywords, inheritance,
+/// `currentcolor`, border-style widths, overflow axes, then font, em/rem/
+/// ch/pt, viewport units and `calc()` to px. Returns the values and the
+/// node's custom-property scope. Elements and (compat round 5 4a) their
+/// `::before`/`::after` boxes and those boxes' children all go through it.
+fn computed_values(
+    cascaded: PropertyMap,
+    parent_values: Option<&PropertyMap>,
+    parent_custom: &Rc<CustomScope>,
+    root_font_size: f32,
+    cascade: &Cascade<'_>,
+) -> (PropertyMap, Rc<CustomScope>) {
     // Custom properties (`--*`) leave the property map: nothing downstream
     // reads them, they only feed `var()`. They inherit through a shared
     // scope chain instead of being copied into every node.
-    let (own_custom, mut specified_values): (PropertyMap, PropertyMap) =
-        specified_values(document, node_id, cascade, state)
-            .into_iter()
-            .partition(|(name, _)| name.starts_with("--"));
+    let (own_custom, mut specified_values): (PropertyMap, PropertyMap) = cascaded
+        .into_iter()
+        .partition(|(name, _)| name.starts_with("--"));
     let custom = CustomScope::child(parent_custom, own_custom);
 
     // Resolve `var()` references against the `--*` declarations now in scope.
@@ -597,75 +736,7 @@ fn style_tree_inner(
         saturate_value(value);
     }
 
-    // The selectors crate walks the live DOM via the `Element` trait
-    // implementation in `dom_select.rs`, so we no longer need to thread an
-    // explicit ancestor chain through the recursion.
-    // Arena invariant: children lists only hold live ids — every removal
-    // path (remove_child, replace_with_text, innerHTML, replace_child)
-    // detaches first; only innerHTML then tombstones. The root comes from
-    // the caller.
-    let node_data = document
-        .get(node_id)
-        .expect("style_tree_inner called with invalid NodeId");
-    // `inert` (step 1a): from the attribute or the parent, nothing else.
-    specified_values.remove(INERT_FLAG);
-    let own_inert = matches!(&node_data.node_type,
-        NodeType::Element(element) if element.attributes.contains_key("inert"));
-    if own_inert || parent_values.is_some_and(|values| values.contains_key(INERT_FLAG)) {
-        specified_values.insert(INERT_FLAG.to_string(), Value::Keyword("inert".into()));
-    }
-    // An inline `<svg>` is replaced content (follow-up F1): the engine
-    // doesn't render SVG, and its `<title>`/`<text>`/shapes must not lay
-    // out as page boxes — layout sizes the `<svg>` box from its attributes.
-    let replaced = matches!(&node_data.node_type,
-        NodeType::Element(element) if element.tag_name == "svg");
-    // This element is an ancestor of everything below it (Bloom filter
-    // for the generated-content pass); taken out again after.
-    let hashes = element_hashes(document, node_id);
-    {
-        let mut filter = cascade.ancestor_filter.borrow_mut();
-        for &hash in &hashes {
-            filter.insert_hash(hash);
-        }
-    }
-    let children = node_data
-        .children
-        .iter()
-        .filter(|_| !replaced)
-        .map(|child_id| {
-            style_tree_inner(
-                document,
-                *child_id,
-                cascade,
-                Some(&specified_values),
-                &custom,
-                root_font_size,
-                state,
-            )
-        })
-        .collect();
-    {
-        let mut filter = cascade.ancestor_filter.borrow_mut();
-        for &hash in &hashes {
-            filter.remove_hash(hash);
-        }
-    }
-
-    // `display: none` elements generate nothing (and have no box to name).
-    let generated = if matches!(specified_values.get("display"), Some(Value::Keyword(k)) if k == "none")
-    {
-        None
-    } else {
-        generated_content(document, node_id, cascade, state)
-    };
-    StyledNode {
-        node_id,
-        node_type: node_data.node_type.clone(),
-        specified_values,
-        children,
-        contents_ancestors: Vec::new(),
-        generated,
-    }
+    (specified_values, custom)
 }
 
 /// The properties this engine inherits (CSS defines more; these are the

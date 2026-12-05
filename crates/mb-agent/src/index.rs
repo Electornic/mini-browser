@@ -138,7 +138,13 @@ impl<'a> DomIndex<'a> {
     // Layout coordinates are already document-absolute (scroll is applied
     // only at paint / hit-test time), so the border box is stored as-is.
     // A node that owns several boxes gets the union of them.
+    /// A generated box (compat round 5 4a) isn't one of its host's boxes
+    /// (`getBoundingClientRect` leaves it out too): skipped, with its
+    /// children. The host's name still reads its text (`generated`).
     fn collect_rects(&mut self, layout_box: &LayoutBox, scroll: Scrolled<'_>) {
+        if styled_node(layout_box).is_some_and(|n| n.is_generated()) {
+            return;
+        }
         let styled = match &layout_box.box_type {
             BoxType::BlockNode(node)
             | BoxType::FlexNode(node)
@@ -358,6 +364,9 @@ pub(crate) fn find_rect(layout_box: &LayoutBox, id: NodeId) -> Option<Rect> {
 }
 
 fn find_own_rect(layout_box: &LayoutBox, id: NodeId) -> Option<Rect> {
+    if styled_node(layout_box).is_some_and(|n| n.is_generated()) {
+        return None;
+    }
     let own = match &layout_box.box_type {
         BoxType::BlockNode(node)
         | BoxType::FlexNode(node)
@@ -396,6 +405,9 @@ fn contents_rect(layout_box: &LayoutBox, id: NodeId) -> Option<Rect> {
     let mut out: Option<Rect> = None;
     let mut stack = vec![layout_box];
     while let Some(b) = stack.pop() {
+        if styled_node(b).is_some_and(|n| n.is_generated()) {
+            continue;
+        }
         if styled_node(b).is_some_and(|n| n.contents_ancestors.contains(&id)) {
             let rect = border_box(b);
             if rect.width > 0.0 || rect.height > 0.0 {
@@ -445,6 +457,9 @@ pub(crate) fn find_visible_rect(
     let mut visible: Option<Rect> = None;
     let mut stack = vec![(layout_box, Affine::IDENTITY)];
     while let Some((b, inherited)) = stack.pop() {
+        if styled_node(b).is_some_and(|n| n.is_generated()) {
+            continue;
+        }
         let matrix = inherited.compose(render::transform_for(b));
         if let BoxType::BlockNode(node)
         | BoxType::FlexNode(node)
@@ -478,6 +493,9 @@ pub(crate) fn find_page_rect(layout_box: &LayoutBox, id: NodeId) -> Option<(Node
     let mut first_lifted: Option<(NodeId, Rect)> = None;
     let mut stack = vec![(layout_box, Affine::IDENTITY)];
     while let Some((b, inherited)) = stack.pop() {
+        if styled_node(b).is_some_and(|n| n.is_generated()) {
+            continue;
+        }
         let matrix = inherited.compose(render::transform_for(b));
         if let Some(node) = styled_node(b) {
             if node.node_id == id {

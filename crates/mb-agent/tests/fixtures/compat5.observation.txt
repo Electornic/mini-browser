@@ -1,7 +1,7 @@
 === on load (whole page) ===
 # browser (trusted)
-url: http://localhost:8000/compat5   settled: true   scroll_y: 0   page_height: 2050   viewport: 800x600
-elements: 8 shown / 8 in page / 8 total   next_cursor: -
+url: http://localhost:8000/compat5   settled: true   scroll_y: 0   page_height: 2069   viewport: 800x600
+elements: 9 shown / 9 in page / 9 total   next_cursor: -
 
 # page content (untrusted, origin=http://localhost:8000)
 title: "Harbor Field Guide"
@@ -11,6 +11,7 @@ title: "Harbor Field Guide"
 [e35] button    name="Products"
 [e44] button    name="Account"
 [e53] link      name="Chapter 9" → /compat5#chapter-9
+[e70] link      name="Back to top" → /compat5#top
 [e73] link      name="Background story" → /compat5#story  (aria-hidden)
 [e79] button    name="Accept all"
 text:
@@ -23,13 +24,14 @@ text:
 
 === after scrolling 400px ===
 # browser (trusted)
-url: http://localhost:8000/compat5   settled: true   scroll_y: 400   page_height: 2050   viewport: 800x600
+url: http://localhost:8000/compat5   settled: true   scroll_y: 400   page_height: 2069   viewport: 800x600
 changed: url same (http://localhost:8000/compat5) · +0 / -0 elements
-elements: 3 shown / 3 in viewport / 8 total   next_cursor: -
+elements: 4 shown / 4 in viewport / 9 total   next_cursor: -
 
 # page content (untrusted, origin=http://localhost:8000)
 title: "Harbor Field Guide"
 [e53] link      name="Chapter 9" → /compat5#chapter-9
+[e70] link      name="Back to top" → /compat5#top
 [e73] link      name="Background story" → /compat5#story  (aria-hidden)
 [e79] button    name="Accept all"
 text:

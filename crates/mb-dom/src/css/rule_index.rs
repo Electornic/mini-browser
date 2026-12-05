@@ -36,10 +36,11 @@ pub struct RuleIndex {
     by_class: HashMap<String, Vec<IndexEntry>>,
     by_tag: HashMap<String, Vec<IndexEntry>>,
     universal: Vec<IndexEntry>,
-    /// `::before`/`::after` selectors of rules that declare `content`,
-    /// `display` or `visibility` (compat round 4 5c-1), filed by the compound the
-    /// pseudo-element hangs on (`a.x::before` → class `x`). Only the
-    /// generated-content pass reads it ([`RuleIndex::generated_candidates`]).
+    /// `::before`/`::after` selectors (compat round 4 5c-1 — every rule
+    /// since compat round 5 4a, which styles the generated boxes with all
+    /// their declarations), filed by the compound the pseudo-element hangs
+    /// on (`a.x::before` → class `x`). Only the generated-content pass
+    /// reads it ([`RuleIndex::generated_candidates`]).
     generated: Option<Box<RuleIndex>>,
 }
 
@@ -52,15 +53,6 @@ pub fn is_generated_content_selector(
         selector.pseudo_element(),
         Some(super::PseudoElement::Before | super::PseudoElement::After)
     )
-}
-
-/// Whether a rule can change generated content: it declares `content`,
-/// `display` or `visibility` (any other property doesn't change what a
-/// name reads).
-fn affects_generated_content(rule: &Rule) -> bool {
-    rule.declarations
-        .iter()
-        .any(|d| matches!(d.name.as_str(), "content" | "display" | "visibility"))
 }
 
 /// The bucket of a `::before`/`::after` selector: like [`key`], but for
@@ -138,7 +130,7 @@ impl RuleIndex {
                 // index keeps it — and it never matches there either.
                 let entry = (rule_i, selector_i);
                 if selector.has_pseudo_element() {
-                    if is_generated_content_selector(selector) && affects_generated_content(rule) {
+                    if is_generated_content_selector(selector) {
                         index
                             .generated
                             .get_or_insert_with(Box::default)

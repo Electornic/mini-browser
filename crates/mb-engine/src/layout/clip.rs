@@ -50,10 +50,37 @@ use crate::{
     css::{ClipEdge, ClipFunction, Unit, Value},
     dom::{NodeId, NodeType},
     render::{Affine, transform_for},
-    style::StyledNode,
+    style::{PseudoPart, StyledNode},
 };
 
 use super::{LayoutBox, Rect};
+
+/// Which boxes a clip / scroll table entry is for (compat round 5 4a): an
+/// element's (or text node's) own boxes, or one node of its `::before` /
+/// `::after` box — those carry the host's `NodeId`. A plain `NodeId`
+/// converts to the element's own key, so callers that look up an element
+/// pass its id; the paint and hit walks pass [`BoxKey::of`] each box.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct BoxKey {
+    pub node: NodeId,
+    pub part: Option<PseudoPart>,
+}
+
+impl BoxKey {
+    /// The key of `node`'s boxes.
+    pub fn of(node: &StyledNode) -> Self {
+        Self {
+            node: node.node_id,
+            part: node.pseudo,
+        }
+    }
+}
+
+impl From<NodeId> for BoxKey {
+    fn from(node: NodeId) -> Self {
+        Self { node, part: None }
+    }
+}
 
 /// Each clipped box's effective clip rectangle, in page (layout) coordinates,
 /// already intersected with every clipping ancestor's. A node that isn't in
@@ -61,18 +88,18 @@ use super::{LayoutBox, Rect};
 /// `width: 1px; height: 0; overflow: hidden`) hides its whole box.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ClipTable {
-    clips: HashMap<NodeId, Rect>,
+    clips: HashMap<BoxKey, Rect>,
 }
 
 impl ClipTable {
     /// The clip the boxes of `node` paint under; `None` = unclipped.
-    pub fn clip_of(&self, node: NodeId) -> Option<Rect> {
-        self.clips.get(&node).copied()
+    pub fn clip_of(&self, node: impl Into<BoxKey>) -> Option<Rect> {
+        self.clips.get(&node.into()).copied()
     }
 
     /// What is left of `rect` (a box of `node`) after its clip: `rect` itself
     /// when unclipped, `None` when nothing of it is visible.
-    pub fn visible_rect(&self, node: NodeId, rect: Rect) -> Option<Rect> {
+    pub fn visible_rect(&self, node: impl Into<BoxKey>, rect: Rect) -> Option<Rect> {
         match self.clip_of(node) {
             None => Some(rect),
             Some(clip) => intersect(rect, clip),
@@ -139,7 +166,7 @@ pub struct ScrollMember {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ScrollTable {
     boxes: HashMap<NodeId, ScrollBox>,
-    members: HashMap<NodeId, ScrollMember>,
+    members: HashMap<BoxKey, ScrollMember>,
 }
 
 impl ScrollTable {
@@ -154,8 +181,8 @@ impl ScrollTable {
     }
 
     /// The nearest scroll container the boxes of `node` scroll in.
-    pub fn member(&self, node: NodeId) -> Option<ScrollMember> {
-        self.members.get(&node).copied()
+    pub fn member(&self, node: impl Into<BoxKey>) -> Option<ScrollMember> {
+        self.members.get(&node.into()).copied()
     }
 
     /// Every scroll container (any order).
@@ -295,12 +322,13 @@ fn visit(
         own = Some(meet(own, rect));
         scroll.local = Some(meet(scroll.local, rect));
     }
+    let key = BoxKey::of(node);
     if let Some(rect) = own {
-        table.clips.insert(node.node_id, rect);
+        table.clips.insert(key, rect);
     }
     if let Some(container) = scroll.container {
         scrolls.members.insert(
-            node.node_id,
+            key,
             ScrollMember {
                 container,
                 local_clip: scroll.local,
@@ -332,7 +360,10 @@ fn visit(
     if axis_aligned && let Some((rect, scroller)) = overflow_clip(layout_box, node) {
         let rect = map_rect(matrix, rect);
         inner.flow = Some(meet(inner.flow, rect));
-        match scroller {
+        // A generated box clips but isn't a scroll container: the scroll
+        // tables (and every consumer of a container id — groups, JS,
+        // the agent's plan) are by element.
+        match scroller.filter(|_| node.pseudo.is_none()) {
             Some(user_scrollable) => {
                 scrolls.boxes.insert(
                     node.node_id,

@@ -3137,7 +3137,10 @@ impl<'a> Walk<'a> {
         }
         // Step 3b: whether any box of each element survives its clip (the
         // agent's click target — page coordinates ∩ clip table).
-        if let Some(node) = styled
+        // A `::before`/`::after` box (compat round 5 4a) carries its host's
+        // id: not one of the host's own boxes, and no DOM text.
+        let own = styled.filter(|n| !n.is_generated());
+        if let Some(node) = own
             && matches!(node.node_type, NodeType::Element(_))
         {
             let d = &layout.dimensions;
@@ -3161,7 +3164,7 @@ impl<'a> Walk<'a> {
                 .is_some();
             *out.element_visible.entry(node.node_id).or_default() |= visible;
         }
-        if let Some(node) = styled {
+        if let Some(node) = own {
             if let NodeType::Text(text) = &node.node_type {
                 let trimmed = text.trim();
                 if !trimmed.is_empty() {

@@ -1835,14 +1835,19 @@ fn collect_layout_rects(
     scrolls: &layout::ScrollTable,
     out: &mut HashMap<NodeId, js::ElementRect>,
 ) {
-    let node_id = match &layout_box.box_type {
+    let node = match &layout_box.box_type {
         layout::BoxType::BlockNode(n)
         | layout::BoxType::FlexNode(n)
         | layout::BoxType::GridNode(n)
-        | layout::BoxType::TableNode(n) => Some(n.node_id),
+        | layout::BoxType::TableNode(n) => Some(n),
         layout::BoxType::AnonymousBlock => None,
     };
-    if let Some(node_id) = node_id {
+    // A `::before`/`::after` box (compat round 5 4a) carries its host's
+    // id but isn't the host's box — `getBoundingClientRect` leaves it out.
+    if node.is_some_and(|n| n.is_generated()) {
+        return;
+    }
+    if let Some(node_id) = node.map(|n| n.node_id) {
         let d = &layout_box.dimensions;
         out.insert(
             node_id,
@@ -2116,6 +2121,10 @@ fn collect_box_node_ids(
         | layout::BoxType::FlexNode(node)
         | layout::BoxType::GridNode(node)
         | layout::BoxType::TableNode(node) => {
+            // A generated box is its host's, not a focus stop of its own.
+            if node.is_generated() {
+                return;
+            }
             if !node.visibility_hidden() && !node.inert() {
                 out.insert(node.node_id);
             }

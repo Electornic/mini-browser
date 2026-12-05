@@ -23,8 +23,9 @@ pub struct LinkTarget {
     /// the underline paints inside it. `None` = unclipped.
     pub clip: Option<layout::Rect>,
     /// The box's node, so the frame can move the rect and clip with the
-    /// scroll containers it sits in (compat round 5 1c — [`scrolled_links`]).
-    pub node: Option<NodeId>,
+    /// scroll containers it sits in (compat round 5 1c — [`scrolled_links`]);
+    /// a generated box's key names its part (compat round 5 4a).
+    pub node: Option<layout::BoxKey>,
 }
 
 #[derive(Debug, Clone)]
@@ -225,8 +226,8 @@ fn layout_overflow_bottom(root: &layout::LayoutBox, clips: &layout::ClipTable) -
                 + d.border.top
                 + d.border.bottom,
         };
-        let visible = match node_id_for_layout_box(layout_box) {
-            Some(id) => clips.visible_rect(id, border),
+        let visible = match box_key(layout_box) {
+            Some(key) => clips.visible_rect(key, border),
             None => Some(border),
         };
         if let Some(visible) = visible {
@@ -383,8 +384,8 @@ fn collect_link_targets_into(
                 height: content.height,
             },
             underline: own_href.is_none() && !no_underline,
-            clip: node_id_for_layout_box(layout_box).and_then(|id| clips.clip_of(id)),
-            node: node_id_for_layout_box(layout_box),
+            clip: box_key(layout_box).and_then(|key| clips.clip_of(key)),
+            node: box_key(layout_box),
         });
     }
 
@@ -462,11 +463,11 @@ fn collect_image_commands_into(
     if let Some(command) = image_command_for_layout_box(layout_box, base_url, images)
         .filter(|_| !render::is_visibility_hidden(layout_box))
     {
-        match node_id_for_layout_box(layout_box) {
-            Some(id) => {
+        match box_key(layout_box) {
+            Some(key) => {
                 let start = commands.len();
                 commands.push(command);
-                render::wrap_box_commands(commands, start, id, clips, scrolls);
+                render::wrap_box_commands(commands, start, key, clips, scrolls);
             }
             None => commands.push(command),
         }
@@ -636,7 +637,11 @@ impl ScrollState {
 
     /// How far the boxes of `node` are moved by the containers they scroll
     /// in (its own offset, if it is a container, moves only its content).
-    pub fn box_shift(&self, scrolls: &layout::ScrollTable, node: NodeId) -> (f32, f32) {
+    pub fn box_shift(
+        &self,
+        scrolls: &layout::ScrollTable,
+        node: impl Into<layout::BoxKey>,
+    ) -> (f32, f32) {
         match scrolls.member(node) {
             Some(member) if !self.is_empty() => self.content_shift(scrolls, member.container),
             _ => (0.0, 0.0),
@@ -654,8 +659,9 @@ impl ScrollState {
         &self,
         scrolls: &layout::ScrollTable,
         clips: &layout::ClipTable,
-        node: NodeId,
+        node: impl Into<layout::BoxKey>,
     ) -> Option<layout::Rect> {
+        let node = node.into();
         if self.is_empty() {
             return clips.clip_of(node);
         }
@@ -667,8 +673,9 @@ impl ScrollState {
         &self,
         scrolls: &layout::ScrollTable,
         clips: &layout::ClipTable,
-        node: NodeId,
+        node: impl Into<layout::BoxKey>,
     ) -> Option<layout::Rect> {
+        let node = node.into();
         let Some(member) = scrolls.member(node) else {
             return clips.clip_of(node);
         };
@@ -897,7 +904,11 @@ fn cut(rect: Option<layout::Rect>, clip: Option<layout::Rect>) -> Option<layout:
 pub fn node_page_rect(layout_root: &layout::LayoutBox, node: NodeId) -> Option<layout::Rect> {
     let mut out: Option<layout::Rect> = None;
     for (layout_box, transform) in render::paint_order(layout_root) {
-        if node_id_for_layout_box(layout_box) != Some(node) {
+        // Not a generated box (compat round 5 4a — its host's id, not its
+        // host's geometry).
+        if node_id_for_layout_box(layout_box) != Some(node)
+            || layout_box.styled_node().is_some_and(|n| n.is_generated())
+        {
             continue;
         }
         let b = layout_box.dimensions.border_box();
@@ -1072,7 +1083,7 @@ fn topmost_box_at<'a>(
         if !hit_testable(layout_box) {
             continue;
         }
-        let node = node_id_for_layout_box(layout_box);
+        let node = box_key(layout_box);
         // The scroll move is the outermost link of the box's chain: the
         // page point goes back through it before the box's own transform.
         let (dx, dy) = node.map_or((0.0, 0.0), |id| state.box_shift(scrolls, id));
@@ -1126,6 +1137,11 @@ fn hit_testable(layout_box: &layout::LayoutBox) -> bool {
         }
         layout::BoxType::AnonymousBlock => true,
     }
+}
+
+/// The clip / scroll table key of a box (its node and generated part).
+fn box_key(layout_box: &layout::LayoutBox) -> Option<layout::BoxKey> {
+    layout_box.styled_node().map(layout::BoxKey::of)
 }
 
 fn node_id_for_layout_box(layout_box: &layout::LayoutBox) -> Option<NodeId> {
@@ -1952,5 +1968,177 @@ mod tests {
         // Same font-size (16) → second textarea's caret is exactly one
         // row below the first.
         assert_eq!(two_rect.y - one_rect.y, 16.0);
+    }
+
+    // --- compat round 5 4a: generated-content boxes --------------------
+
+    /// A full-document view plus its document (to find ids).
+    fn doc_view(html_source: &str, css_source: &str) -> (dom::Document, DocumentView) {
+        let document = html::parse(html_source).unwrap();
+        let sheet = css::parse(css_source).unwrap();
+        let view = build_document_view(
+            &document,
+            std::slice::from_ref(&sheet),
+            400,
+            300,
+            None,
+            &HashMap::new(),
+            style::InteractionState::default(),
+        )
+        .unwrap();
+        (document, view)
+    }
+
+    /// The first layout box whose styled node is the text `text`, and its
+    /// parent box.
+    fn text_box_and_parent<'a>(
+        b: &'a layout::LayoutBox,
+        text: &str,
+    ) -> Option<(&'a layout::LayoutBox, &'a layout::LayoutBox)> {
+        for child in &b.children {
+            if matches!(child.styled_node().map(|n| &n.node_type),
+                Some(NodeType::Text(t)) if t.trim() == text)
+            {
+                return Some((child, b));
+            }
+            if let Some(found) = text_box_and_parent(child, text) {
+                return Some(found);
+            }
+        }
+        None
+    }
+
+    /// The first box of the element whose `id` attribute is `id`.
+    fn box_with_id<'a>(b: &'a layout::LayoutBox, id: &str) -> Option<&'a layout::LayoutBox> {
+        if matches!(b.styled_node().map(|n| &n.node_type),
+            Some(NodeType::Element(e)) if e.attributes.get("id").is_some_and(|v| v == id))
+        {
+            return Some(b);
+        }
+        b.children.iter().find_map(|c| box_with_id(c, id))
+    }
+
+    /// The innermost clip group around the text command `text` (`None` =
+    /// painted outside every clip group).
+    fn clip_around_text(commands: &[DisplayCommand], text: &str) -> Option<Option<layout::Rect>> {
+        fn walk(
+            commands: &[DisplayCommand],
+            text: &str,
+            clip: Option<layout::Rect>,
+        ) -> Option<Option<layout::Rect>> {
+            for command in commands {
+                match command {
+                    DisplayCommand::Text(t) if t.text.trim() == text => return Some(clip),
+                    DisplayCommand::ClipGroup(rect, inner) => {
+                        if let Some(found) = walk(inner, text, Some(*rect)) {
+                            return Some(found);
+                        }
+                    }
+                    DisplayCommand::ScrollGroup(_, inner) => {
+                        if let Some(found) = walk(inner, text, clip) {
+                            return Some(found);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            None
+        }
+        walk(commands, text, None)
+    }
+
+    #[test]
+    fn pseudo_inherits_host_font_and_color() {
+        // 4a: `::before` is a box inside its host — it inherits the
+        // host's font and colour, and its own lengths go through the same
+        // computed-value steps (`em` against the inherited font, `var()`
+        // from the host's custom properties).
+        let (_, view) = doc_view(
+            "<html><body><div id=h>x</div></body></html>",
+            "body { margin: 0; } \
+             #h { font-size: 20px; color: #ff0000; --gap: 3px; } \
+             #h::before { content: 'A'; padding-left: 1em; margin-right: var(--gap); }",
+        );
+        let (leaf, wrapper) =
+            text_box_and_parent(&view.layout_root, "A").expect("the ::before text has a box");
+        let leaf_node = leaf.styled_node().unwrap();
+        assert_eq!(
+            leaf_node.value("font-size"),
+            Some(&css::Value::Length(20.0, css::Unit::Px))
+        );
+        assert!(
+            matches!(leaf_node.value("color"), Some(css::Value::Color(c)) if c.r == 255 && c.g == 0),
+            "{:?}",
+            leaf_node.value("color")
+        );
+        assert_eq!(
+            wrapper.dimensions.padding.left, 20.0,
+            "1em of the host's font"
+        );
+        assert_eq!(wrapper.dimensions.margin.right, 3.0, "var() from the host");
+        assert!(texts(&view.commands).contains(&"A".to_string()), "painted");
+    }
+
+    #[test]
+    fn pseudo_box_does_not_share_host_inline_memo_or_clip() {
+        // 4a: the generated box carries its host's `NodeId` (hits, links
+        // and the agent go to the host) — but the tables keyed by node
+        // must tell the two apart: the inline size memo (else the wrapper
+        // gets its host's size) and the clip table (the host is clipped by
+        // nothing; its absolute `::after` by the host's overflow clip).
+        let (document, view) = doc_view(
+            "<html><body><div><span id=s>ab</span></div><div id=h>z</div></body></html>",
+            "body { margin: 0; } #s { display: inline-block; } #s::before { content: 'WWWWWWWW'; } \
+             #h { position: relative; overflow: hidden; width: 50px; height: 20px; } \
+             #h::after { content: 'q'; position: absolute; left: 100px; top: 0; }",
+        );
+        let host = box_with_id(&view.layout_root, "s").unwrap();
+        let (_, wrapper) =
+            text_box_and_parent(&view.layout_root, "WWWWWWWW").expect("the ::before box");
+        let (host_w, wrapper_w) = (
+            host.dimensions.content.width,
+            wrapper.dimensions.content.width,
+        );
+        assert!(
+            wrapper_w > 0.0 && wrapper_w < host_w,
+            "wrapper {wrapper_w} inside host {host_w}"
+        );
+        // The host's own text follows the wrapper on its line (the
+        // inline-block's line packing read the wrapper's size, not the
+        // host's — with the host's it wrapped).
+        let (ab, _) = text_box_and_parent(&view.layout_root, "ab").unwrap();
+        let wrapper_right =
+            wrapper.dimensions.border_box().x + wrapper.dimensions.border_box().width;
+        assert_eq!(
+            ab.dimensions.content.y, wrapper.dimensions.content.y,
+            "one line"
+        );
+        assert!(
+            (ab.dimensions.border_box().x - wrapper_right).abs() < 0.5,
+            "text at {} after the wrapper's right edge {wrapper_right}",
+            ab.dimensions.border_box().x
+        );
+        let h = box_with_id(&view.layout_root, "h").unwrap();
+        let h_id = h.styled_node().unwrap().node_id;
+        assert_eq!(
+            view.clips.clip_of(h_id),
+            None,
+            "the host itself is unclipped"
+        );
+        let clip = clip_around_text(&view.commands, "q")
+            .expect("the ::after text is painted")
+            .expect("under the host's overflow clip");
+        assert_eq!((clip.x, clip.width), (0.0, 50.0));
+        let _ = document;
+    }
+
+    #[test]
+    fn content_url_is_an_image_box() {
+        // 4a: `content: url()` makes an image box — the `<img>` paint path.
+        let view = view_with_image(
+            "<html><body><span id=h>x</span></body></html>",
+            "#h::before { content: url(a.png); }",
+        );
+        assert_eq!(image_count(&view.commands), 1);
     }
 }

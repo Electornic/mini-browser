@@ -1,7 +1,7 @@
 // `content` (compat round 4 step 5c-1): the value of `::before`/`::after`.
-// The engine doesn't lay out or paint generated content (D7, round 5); the
-// style pass resolves it to text for the agent's accessible names
-// (`style::GeneratedContent`).
+// The style pass resolves it to text for the agent's accessible names and,
+// since compat round 5 4a, to the generated box's children
+// (`style::GeneratedContent`) — text leaves and `url()` image boxes.
 
 use cssparser::{Parser as CssParser, Token};
 
@@ -19,8 +19,10 @@ pub enum ContentItem {
     Counter,
     /// `open-quote` (true) / `close-quote` (false).
     Quote(bool),
-    /// `no-open-quote`/`no-close-quote`, an image (`url()`, a gradient):
-    /// nothing a name can read.
+    /// `url(…)` (compat round 5 4a): an image box — nothing a name reads.
+    Image(String),
+    /// `no-open-quote`/`no-close-quote`, a gradient or `image-set()`:
+    /// nothing a name reads, nothing laid out.
     Nothing,
 }
 
@@ -92,7 +94,7 @@ fn parse_items<'i>(input: &mut CssParser<'i>, alt: bool) -> Result<Vec<ContentIt
                     })
                     .map_err(|_| ParseError::new(pos, "content: invalid function"))?
             }
-            Token::UnquotedUrl(_) if !alt => ContentItem::Nothing,
+            Token::UnquotedUrl(url) if !alt => ContentItem::Image(url.to_string()),
             Token::Ident(ident) if !alt => match ident.to_ascii_lowercase().as_str() {
                 "open-quote" => ContentItem::Quote(true),
                 "close-quote" => ContentItem::Quote(false),
@@ -141,9 +143,16 @@ fn function_item<'i>(
             rest(input);
             Ok(ContentItem::Counter)
         }
-        "url" | "linear-gradient" | "radial-gradient" | "image-set" | "-webkit-image-set"
-            if !alt =>
-        {
+        "url" if !alt => {
+            input.skip_whitespace();
+            let pos = input.position().byte_index();
+            let url = input
+                .expect_string_cloned()
+                .map_err(|e| convert_basic_error_at(pos, e))?;
+            rest(input);
+            Ok(ContentItem::Image(url.to_string()))
+        }
+        "linear-gradient" | "radial-gradient" | "image-set" | "-webkit-image-set" if !alt => {
             rest(input);
             Ok(ContentItem::Nothing)
         }

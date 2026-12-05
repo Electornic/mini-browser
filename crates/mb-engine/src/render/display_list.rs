@@ -7,7 +7,6 @@ use std::collections::HashMap;
 
 use crate::{
     css::{Color, ColorStop, StopPosition, TransformOp, Unit, Value},
-    dom::NodeId,
     dom::NodeType,
     layout::{ClipTable, Dimensions, LayoutBox, Rect, ScrollTable, compute_clips},
     resource::LoadedImage,
@@ -350,7 +349,8 @@ fn paint_self(
     // matrix is the only thing that maps logical → screen pixels.
     finalize_box_transform(commands, start, transform);
     if let Some(node) = layout_box.styled_node() {
-        wrap_box_commands(commands, start, node.node_id, ctx.clips, ctx.scrolls);
+        let key = crate::layout::BoxKey::of(node);
+        wrap_box_commands(commands, start, key, ctx.clips, ctx.scrolls);
     }
 }
 
@@ -367,7 +367,7 @@ fn paint_self(
 pub(crate) fn wrap_box_commands(
     commands: &mut Vec<DisplayCommand>,
     start: usize,
-    node: NodeId,
+    node: crate::layout::BoxKey,
     clips: &ClipTable,
     scrolls: &ScrollTable,
 ) {

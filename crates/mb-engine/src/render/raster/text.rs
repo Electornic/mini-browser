@@ -381,6 +381,10 @@ fn shape_to_physicals(fs: &mut FontSystem, text: &TextCommand) -> Vec<PhysicalGl
         // where `draw_text_bitmap` would have placed it.
         let baseline = text.y + run.line_y;
         for glyph in run.glyphs.iter() {
+            let first = text.text.get(glyph.start..).and_then(|t| t.chars().next());
+            if first.is_some_and(|ch| skips_missing_glyph(glyph.glyph_id, ch)) {
+                continue;
+            }
             out.push(glyph.physical((text.x, baseline), 1.0));
         }
     }
@@ -490,10 +494,30 @@ fn blit_swash_color(
     }
 }
 
+/// A private-use character no font has (glyph 0, `.notdef`) is left
+/// blank — its advance stays — rather than drawn as a placeholder box
+/// (compat round 5 4a): icon fonts put their glyphs there, and a page's
+/// icon without its font shows as nothing in practice. Other missing
+/// characters still draw `.notdef`.
+pub(crate) fn skips_missing_glyph(glyph_id: u16, ch: char) -> bool {
+    glyph_id == 0 && is_private_use(ch)
+}
+
+fn is_private_use(ch: char) -> bool {
+    matches!(ch as u32, 0xE000..=0xF8FF | 0xF0000..=0xFFFFD | 0x100000..=0x10FFFD)
+}
+
 fn draw_text_bitmap(pixmap: &mut Pixmap, text: &TextCommand, scissor: Scissor) {
     let mut cursor_x = text.x;
 
     for ch in text.text.chars() {
+        // The bitmap font has no private-use glyphs (see
+        // `skips_missing_glyph`): advance, draw nothing.
+        if is_private_use(ch) {
+            let scale = (text.font_size / 8.0).max(1.0).round();
+            cursor_x += 6.0 * scale;
+            continue;
+        }
         draw_bitmap_char(
             pixmap,
             ch,

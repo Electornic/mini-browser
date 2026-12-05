@@ -34,7 +34,8 @@ pub(super) use properties::{
 use table::is_table_container;
 
 pub use clip::{
-    ClipTable, ScrollBox, ScrollMember, ScrollTable, compute_clips, compute_clips_and_scrolls,
+    BoxKey, ClipTable, ScrollBox, ScrollMember, ScrollTable, compute_clips,
+    compute_clips_and_scrolls,
 };
 pub use inline::inline_line_height_px as line_height_px;
 
@@ -1911,6 +1912,28 @@ mod tests {
             assert!(b.width < 150.0, "shrunk to its text: {boxes:?}");
             x += b.width;
         }
+    }
+
+    #[test]
+    fn absolute_float_in_inline_run_is_laid_out_once() {
+        // Round 5 4a (fuzzer): a `float` that is also absolutely positioned
+        // is out of flow — CSS 2.1 §9.7: with `position: absolute`/`fixed`
+        // `float` computes to `none`. The inline-run path placed it twice
+        // (once out of flow, once as a float), which doubled per nesting
+        // level; generated boxes put inline runs in most elements.
+        let styled = styled_root(
+            r#"<div id="root">x <a style="position: absolute; float: right">y</a><b style="position: fixed; float: left">z</b></div>"#,
+            "",
+        );
+        let layout = layout_tree(&styled, 800.0);
+        fn count(b: &LayoutBox, tag: &str) -> usize {
+            let own = b.styled_node().is_some_and(
+                |n| matches!(&n.node_type, mb_dom::dom::NodeType::Element(e) if e.tag_name == tag),
+            );
+            usize::from(own) + b.children.iter().map(|c| count(c, tag)).sum::<usize>()
+        }
+        assert_eq!(count(&layout, "a"), 1, "absolute float laid out once");
+        assert_eq!(count(&layout, "b"), 1, "fixed float laid out once");
     }
 
     #[test]

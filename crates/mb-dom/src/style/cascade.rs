@@ -21,9 +21,12 @@ use crate::{
     dom_select::{MatchingElement, MatchingState},
 };
 
+use std::rc::Rc;
+
 use super::{
-    Cascade, GeneratedContent, GeneratedText, PropertyMap, defaults::default_values,
-    presentational::presentational_hints,
+    Cascade, GeneratedContent, GeneratedText, INERT_FLAG, PropertyMap, Pseudo, PseudoPart,
+    StyledNode, computed_values, defaults::default_values, presentational::presentational_hints,
+    variables::CustomScope,
 };
 
 pub(super) fn specified_values(
@@ -237,17 +240,31 @@ fn apply_all(values: &mut PropertyMap, keyword: &Value) {
     }
 }
 
-/// `::before`/`::after` text of an element (compat round 4 5c-1): the
-/// winning `content`, `display` and `visibility` of each pseudo-element's
-/// matching rules
-/// — the sheets' `generated` index, matched in
+/// What a host element passes its `::before`/`::after` (compat round 5
+/// 4a): its computed values and custom-property scope — the pseudo-
+/// elements inherit from it like children.
+pub(super) struct PseudoHost<'a> {
+    pub values: &'a PropertyMap,
+    pub custom: &'a Rc<CustomScope>,
+    pub root_font_size: f32,
+}
+
+/// `::before`/`::after` of an element (compat round 4 5c-1; boxes since
+/// compat round 5 4a): the matching rules of each pseudo-element — the
+/// sheets' `generated` index, matched in
 /// `MatchingMode::ForStatelessPseudoElement`, ordered like the element
-/// cascade — resolved to text. `None` when neither has any.
+/// cascade. The name text reads the winning `content`, `display` and
+/// `visibility` as declared (5c-1, unchanged). The box takes every
+/// declaration through the element's computed-value steps with the host
+/// as parent (`var()`, em/rem, `currentcolor`, inheritance) — when its
+/// `content` computes to a list and it isn't `display: none`. `None` when
+/// neither side has either.
 pub(super) fn generated_content(
     document: &Document,
     node_id: NodeId,
     cascade: &Cascade<'_>,
     state: &MatchingState,
+    host: &PseudoHost<'_>,
 ) -> Option<Box<GeneratedContent>> {
     let Some(NodeType::Element(element_data)) = document.get(node_id).map(|n| &n.node_type) else {
         return None;
@@ -335,21 +352,36 @@ pub(super) fn generated_content(
     if matched.is_empty() {
         return None;
     }
-    let resolve = |after: bool| -> Option<GeneratedText> {
+    let boxes_allowed = has_generated_boxes(&element_data.tag_name);
+    let resolve = |after: bool| -> (Option<GeneratedText>, Option<StyledNode>) {
         let mut rules: Vec<_> = matched.iter().filter(|m| m.0 == after).collect();
+        if !rules
+            .iter()
+            .any(|m| m.4.declarations.iter().any(|d| d.name == "content"))
+        {
+            // No `content`: `normal`, which is `none` here — nothing.
+            return (None, None);
+        }
         // A selector list can match twice through the same rule: keep the
         // highest specificity once (as the element cascade does).
         rules.sort_by_key(|m| (m.3, Reverse(m.2)));
         rules.dedup_by_key(|m| m.3);
         rules.sort_by_key(|m| (m.1, m.2, m.3));
         let mut values = PropertyMap::new();
+        let mut cascaded = PropertyMap::new();
         for m in &rules {
             apply_generated(&mut values, &m.4.declarations, false);
+            apply_declarations(&mut cascaded, &m.4.declarations, false);
         }
         rules.sort_by_key(|m| (Reverse(m.1), m.2, m.3));
         for m in rules.iter().filter(|m| m.4.has_important) {
             apply_generated(&mut values, &m.4.declarations, true);
+            apply_declarations(&mut cascaded, &m.4.declarations, true);
         }
+        let pseudo = if after { Pseudo::After } else { Pseudo::Before };
+        let boxed = boxes_allowed
+            .then(|| pseudo_box(node_id, pseudo, cascaded, element_data, host, cascade))
+            .flatten();
         // No box, or a hidden one (github's `[data-content]::before`
         // reserves the bold width with `visibility: hidden`): nothing to
         // read. `visibility` inherits from the element, whose own hiding the
@@ -358,9 +390,9 @@ pub(super) fn generated_content(
             || matches!(values.get("visibility"), Some(Value::Keyword(k))
                 if k.eq_ignore_ascii_case("hidden") || k.eq_ignore_ascii_case("collapse"))
         {
-            return None;
+            return (None, boxed);
         }
-        match values.get("content") {
+        let text = match values.get("content") {
             Some(Value::Content(content)) => Some(GeneratedText {
                 text: content_text(&content.items, element_data),
                 alt: content
@@ -369,15 +401,144 @@ pub(super) fn generated_content(
                     .map(|alt| content_text(alt, element_data)),
             }),
             _ => None,
-        }
+        };
+        (text, boxed)
     };
+    let (before, before_box) = resolve(false);
+    let (after, after_box) = resolve(true);
     let generated = GeneratedContent {
-        before: resolve(false),
-        after: resolve(true),
+        before,
+        after,
+        before_box,
+        after_box,
     };
-    (generated.before.is_some() || generated.after.is_some()).then(|| Box::new(generated))
+    (generated.before.is_some() || generated.after.is_some() || generated.has_boxes())
+        .then(|| Box::new(generated))
 }
 
+/// Whether an element's `::before`/`::after` make boxes: not on replaced
+/// elements and form controls whose rendering is their own (Chrome draws
+/// none there — HTML's "unusual elements", layout's `display: contents`
+/// list).
+fn has_generated_boxes(tag: &str) -> bool {
+    !matches!(
+        tag,
+        "br" | "wbr"
+            | "meter"
+            | "progress"
+            | "canvas"
+            | "embed"
+            | "object"
+            | "audio"
+            | "iframe"
+            | "img"
+            | "video"
+            | "frame"
+            | "frameset"
+            | "input"
+            | "textarea"
+            | "select"
+            | "svg"
+    )
+}
+
+/// The `::before`/`::after` box (compat round 5 4a): an inline-by-default
+/// box tagged with the pseudo-element's name, whose children are its
+/// `content` — one text leaf per run of text, an image box per `url()` —
+/// styled as children of the box. `None` when `display` computes to
+/// `none` or `content` to anything but a list.
+fn pseudo_box(
+    node_id: NodeId,
+    pseudo: Pseudo,
+    cascaded: PropertyMap,
+    element: &crate::dom::ElementData,
+    host: &PseudoHost<'_>,
+    cascade: &Cascade<'_>,
+) -> Option<StyledNode> {
+    let (mut values, custom) = computed_values(
+        cascaded,
+        Some(host.values),
+        host.custom,
+        host.root_font_size,
+        cascade,
+    );
+    if matches!(values.get("display"), Some(Value::Keyword(k)) if k == "none") {
+        return None;
+    }
+    let Some(Value::Content(content)) = values.get("content").cloned() else {
+        return None;
+    };
+    values
+        .entry("display".to_string())
+        .or_insert_with(|| Value::Keyword("inline".into()));
+    if host.values.contains_key(INERT_FLAG) {
+        values.insert(INERT_FLAG.to_string(), Value::Keyword("inert".into()));
+    }
+    let part = |item: usize| PseudoPart {
+        pseudo,
+        item: u16::try_from(item).unwrap_or(u16::MAX),
+    };
+    let tag = match pseudo {
+        Pseudo::Before => "::before",
+        Pseudo::After => "::after",
+    };
+    let mut children = Vec::new();
+    for segment in content_segments(&content.items, element) {
+        let leaf = |node_type: NodeType| {
+            let (mut leaf_values, _) = computed_values(
+                PropertyMap::new(),
+                Some(&values),
+                &custom,
+                host.root_font_size,
+                cascade,
+            );
+            if values.contains_key(INERT_FLAG) {
+                leaf_values.insert(INERT_FLAG.to_string(), Value::Keyword("inert".into()));
+            }
+            (leaf_values, node_type)
+        };
+        let (mut leaf_values, node_type) = match segment {
+            Segment::Text(text) => leaf(NodeType::Text(text)),
+            Segment::Image(url) => leaf(NodeType::Element(crate::dom::ElementData {
+                tag_name: "img".into(),
+                attributes: [("src".to_string(), url)].into_iter().collect(),
+            })),
+        };
+        // An image's natural size isn't known to layout (the `<img>` path
+        // uses its attributes or 200×150): a generated image — an icon in
+        // practice — is a 1em square.
+        if matches!(&node_type, NodeType::Element(_)) {
+            let em = leaf_values.get("font-size").cloned();
+            if let Some(em @ Value::Length(_, crate::css::Unit::Px)) = em {
+                leaf_values.insert("width".into(), em.clone());
+                leaf_values.insert("height".into(), em);
+            }
+        }
+        children.push(StyledNode {
+            node_id,
+            node_type,
+            specified_values: leaf_values,
+            children: Vec::new(),
+            contents_ancestors: Vec::new(),
+            generated: None,
+            pseudo: Some(part(children.len() + 1)),
+        });
+    }
+    Some(StyledNode {
+        node_id,
+        node_type: NodeType::Element(crate::dom::ElementData {
+            tag_name: tag.into(),
+            attributes: Default::default(),
+        }),
+        specified_values: values,
+        children,
+        contents_ancestors: Vec::new(),
+        generated: None,
+        pseudo: Some(part(0)),
+    })
+}
+
+/// The declarations a name's generated text depends on (5c-1).
 fn apply_generated(values: &mut PropertyMap, declarations: &[Declaration], important: bool) {
     for declaration in declarations {
         if declaration.important == important
@@ -391,12 +552,54 @@ fn apply_generated(values: &mut PropertyMap, declarations: &[Declaration], impor
     }
 }
 
+/// A generated box's children: runs of text and images.
+enum Segment {
+    Text(String),
+    Image(String),
+}
+
+/// `items` as box children: text pieces joined into runs (quotes and
+/// `attr()` as [`content_text`] reads them), each `url()` an image between
+/// them; counters contribute nothing. Empty runs make no leaf.
+fn content_segments(items: &[ContentItem], element: &crate::dom::ElementData) -> Vec<Segment> {
+    let mut out = Vec::new();
+    let mut run: Vec<ContentItem> = Vec::new();
+    let mut depth = 0usize;
+    let flush = |run: &mut Vec<ContentItem>, depth: &mut usize, out: &mut Vec<Segment>| {
+        let (text, end) = content_text_from(run, element, *depth);
+        *depth = end;
+        run.clear();
+        if !text.is_empty() {
+            out.push(Segment::Text(text));
+        }
+    };
+    for item in items {
+        match item {
+            ContentItem::Image(url) => {
+                flush(&mut run, &mut depth, &mut out);
+                out.push(Segment::Image(url.clone()));
+            }
+            other => run.push(other.clone()),
+        }
+    }
+    flush(&mut run, &mut depth, &mut out);
+    out
+}
+
 /// A `content` list as text: strings as written, `attr()` from the element
 /// (missing = empty), quotes as `“ ” ‘ ’` (one nesting level), counters and
 /// images as nothing.
 fn content_text(items: &[ContentItem], element: &crate::dom::ElementData) -> String {
+    content_text_from(items, element, 0).0
+}
+
+/// [`content_text`] from quote nesting `depth`, with the depth after.
+fn content_text_from(
+    items: &[ContentItem],
+    element: &crate::dom::ElementData,
+    mut depth: usize,
+) -> (String, usize) {
     let mut text = String::new();
-    let mut depth = 0usize;
     for item in items {
         match item {
             ContentItem::Text(s) => text.push_str(s),
@@ -413,10 +616,10 @@ fn content_text(items: &[ContentItem], element: &crate::dom::ElementData) -> Str
                 depth = depth.saturating_sub(1);
                 text.push(if depth == 0 { '\u{201D}' } else { '\u{2019}' });
             }
-            ContentItem::Counter | ContentItem::Nothing => {}
+            ContentItem::Counter | ContentItem::Image(_) | ContentItem::Nothing => {}
         }
     }
-    text
+    (text, depth)
 }
 
 /// The hashes an element puts in the ancestor Bloom filter while its

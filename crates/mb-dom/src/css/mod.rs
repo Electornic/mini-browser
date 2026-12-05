@@ -4134,6 +4134,15 @@ mod tests {
                 None
             )
         );
+        // Compat round 5 4a: `url()` is an image item (both spellings).
+        assert_eq!(
+            content("url(a.png) 'x'"),
+            list(vec![ContentItem::Image("a.png".into()), text("x")], None)
+        );
+        assert_eq!(
+            content("url('b.svg')"),
+            list(vec![ContentItem::Image("b.svg".into())], None)
+        );
         assert_eq!(content("none"), Some(kw("none")));
         assert_eq!(content("normal"), Some(kw("normal")));
         for bad in [

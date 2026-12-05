@@ -2874,6 +2874,40 @@ mod clip_tests {
         buffer[y * width + x] == 0x00FF_0000
     }
 
+    #[test]
+    fn pua_glyph_without_font_paints_nothing() {
+        // 4a: icon fonts put their glyphs in the private-use area. With no
+        // font for one, the glyph is left blank (its advance stays) rather
+        // than drawn as a placeholder box. Tests run on the bitmap font;
+        // the shaped path drops a missing (`.notdef`) private-use glyph.
+        let text = |s: &str| {
+            DisplayCommand::Text(TextCommand {
+                text: s.into(),
+                x: 0.0,
+                y: 0.0,
+                color: RED,
+                font_size: 8.0,
+                wrap_width: None,
+                font_family: None,
+                font_weight: 400,
+            })
+        };
+        let any_red = |b: &[u32]| (0..8).any(|y| (0..32).any(|x| red(b, 32, x, y)));
+        assert!(any_red(&rasterize(&[text("H")], 32, 8)), "control");
+        assert!(!any_red(&rasterize(&[text("\u{E900}\u{F0001}")], 32, 8)));
+        assert!(crate::render::raster::text::skips_missing_glyph(
+            0, '\u{E900}'
+        ));
+        assert!(
+            !crate::render::raster::text::skips_missing_glyph(0, 'A'),
+            "other tofu stays"
+        );
+        assert!(
+            !crate::render::raster::text::skips_missing_glyph(7, '\u{E900}'),
+            "a font has it"
+        );
+    }
+
     fn white(buffer: &[u32], width: usize, x: usize, y: usize) -> bool {
         buffer[y * width + x] == 0x00FF_FFFF
     }
