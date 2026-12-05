@@ -13,10 +13,12 @@
 // connected) are fetched by the insertion wrapper (`insertion.rs`) and
 // become active in a task, which fires `load` / `error`.
 //
-// Both style passes compose from here: the view's (`BrowserState`,
-// `parsed_stylesheets[0]`) and `getComputedStyle`'s (`computed_style.rs`).
-// A sheet becoming active touches the document, so every revision-keyed
-// cache sees it.
+// Since 3c2 each active link is its own sheet in the document-order sheet
+// list (`sheet_list.rs` — the view's `parsed_stylesheets` and
+// `getComputedStyle`'s); the composed text here is what
+// `BrowserState::stylesheet` keeps (the external CSS, for the compat
+// probe). A sheet becoming active touches the document, so every
+// revision-keyed cache sees it.
 
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
@@ -33,6 +35,9 @@ pub(crate) struct LinkSheet {
     /// The absolute URL it was fetched from (`link.sheet.href`).
     pub(crate) url: String,
     pub(crate) css: String,
+    /// The generation it became active at (or was last rewritten) — the
+    /// sheet list re-parses a link's sheet when this moves (3c2).
+    pub(crate) serial: u64,
 }
 
 /// A dynamic link fetch waiting for its task.
@@ -68,9 +73,22 @@ impl LinkSheets {
         self.sheets.get(&node.raw())
     }
 
-    pub(crate) fn activate(&mut self, node: NodeId, sheet: LinkSheet) {
-        self.sheets.insert(node.raw(), sheet);
+    pub(crate) fn activate(&mut self, node: NodeId, url: String, css: String) {
         self.generation += 1;
+        let serial = self.generation;
+        self.sheets
+            .insert(node.raw(), LinkSheet { url, css, serial });
+    }
+
+    /// Rewrite every active sheet's text (the compat probe's `:defined`
+    /// what-if — `BrowserState::rewrite_link_sheets`).
+    pub(crate) fn rewrite(&mut self, mut f: impl FnMut(&str) -> String) {
+        self.generation += 1;
+        let serial = self.generation;
+        for sheet in self.sheets.values_mut() {
+            sheet.css = f(&sheet.css);
+            sheet.serial = serial;
+        }
     }
 
     pub(crate) fn set_document_links(&mut self, links: Vec<(u32, bool)>) {

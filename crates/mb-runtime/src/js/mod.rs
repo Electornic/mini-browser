@@ -65,6 +65,7 @@ mod performance;
 mod platform;
 mod popover;
 mod scroll;
+pub(crate) mod sheet_list;
 mod storage;
 mod streams;
 mod survey;
@@ -762,7 +763,7 @@ impl JsRuntime {
             if let Some(css) = task.css {
                 self.link_sheets
                     .borrow_mut()
-                    .activate(task.node, links::LinkSheet { url: task.url, css });
+                    .activate(task.node, task.url, css);
                 // A new sheet is a style change: every revision-keyed
                 // cache (the view, `getComputedStyle`, live collections
                 // keyed on attributes) must miss.
@@ -808,13 +809,7 @@ impl JsRuntime {
             let url = url.to_string();
             match fetched.get(&url) {
                 Some(css) => {
-                    sheets.activate(
-                        id,
-                        links::LinkSheet {
-                            url,
-                            css: css.clone(),
-                        },
-                    );
+                    sheets.activate(id, url, css.clone());
                     document_links.push((id.raw(), true));
                 }
                 None => document_links.push((id.raw(), false)),
@@ -835,6 +830,26 @@ impl JsRuntime {
             self.settle_link(node, ok);
         }
         self.drain_pending_jobs();
+    }
+
+    /// Bring a document-order sheet list (`sheet_list.rs` — compat round 5
+    /// 3c2) up to date with the document and its link sheets; `base`
+    /// first. Returns whether `sheets` changed.
+    pub(crate) fn refresh_sheet_list(
+        &self,
+        list: &mut sheet_list::SheetList,
+        sheets: &mut Vec<crate::css::Stylesheet>,
+        base: &str,
+    ) -> bool {
+        list.refresh(sheets, base, &self.dom.borrow(), &self.link_sheets.borrow())
+    }
+
+    /// Rewrite every active link sheet's text and restyle (the compat
+    /// probe's `:defined` what-if — it used to replace the joined
+    /// external sheet, which is no longer one sheet since 3c2).
+    pub fn rewrite_link_sheets(&self, f: impl FnMut(&str) -> String) {
+        self.link_sheets.borrow_mut().rewrite(f);
+        self.dom.borrow_mut().touch();
     }
 
     /// The composed link sheet's key for the document now (`links.rs`).

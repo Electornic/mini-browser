@@ -78,9 +78,11 @@ pub struct BrowserState {
 
     // The currently displayed document snapshot.
     pub document_html: String,
-    /// The external sheet the cascade uses now: `base_stylesheet` then the
-    /// active `<link>` sheets composed from the live tree (compat round 5
-    /// 3c — `js/links.rs`). Recomposed with `parsed_stylesheets[0]`.
+    /// The external CSS now: `base_stylesheet` then the active `<link>`
+    /// sheets composed from the live tree (compat round 5 3c —
+    /// `js/links.rs`). Not what the cascade reads since 3c2 (that is
+    /// `parsed_stylesheets`, one sheet per source in document order); kept
+    /// for the compat probe's byte counts and rule scans.
     pub stylesheet: String,
     /// The install-time sheet that isn't a `<link>`'s (a test's CSS, a
     /// text document's) — what history and re-installs carry.
@@ -101,21 +103,22 @@ pub struct BrowserState {
     // up the new tree without a re-parse. BrowserState owns the canonical Rc
     // and the runtime gets a clone in `install_document`.
     pub parsed_document: Rc<RefCell<dom::Document>>,
-    // Author stylesheets fed to the cascade, in cascade order:
-    //   [0] = external `<link rel=stylesheet>` sheets (`self.stylesheet`),
-    //         re-parsed when the composed text changes (round 5 3c — a link
-    //         connected, loaded, its `media`/`disabled` changed).
-    //   [1] = inline `<style>` element text re-collected from the LIVE DOM
-    //         (so JS-injected CSS — styled-components / emotion / MUI — is
-    //         picked up). Refreshed by `refresh_inline_stylesheet` whenever
-    //         the document revision moves; see `inline_style_revision`.
-    // UA defaults are applied separately in the cascade code, not here.
+    // Author stylesheets fed to the cascade, in document order (compat
+    // round 5 3c2 — `js/sheet_list.rs`): `base_stylesheet` (if any), then
+    // one sheet per `<style>` (its text from the LIVE DOM, so JS-injected
+    // CSS — styled-components / emotion / MUI — is picked up) and one per
+    // active `<link rel=stylesheet>`, tree order. Refreshed by
+    // `refresh_stylesheets` whenever the document revision moves (see
+    // `inline_style_revision`); only new sources are re-parsed. UA defaults
+    // are applied separately in the cascade code, not here.
     pub parsed_stylesheets: Vec<css::Stylesheet>,
-    // Document revision the inline `<style>` sheet ([1] above) was last
-    // collected at. A memo so hover/focus-only view rebuilds (which leave
-    // the revision untouched) don't re-walk the tree and re-parse CSS;
-    // only a real DOM mutation re-collects. `None` forces a collect on the
-    // next build (set at construction and on every `install_document`).
+    // What each of `parsed_stylesheets` was built from.
+    sheet_list: js::sheet_list::SheetList,
+    // Document revision the sheet list was last refreshed at. A memo so
+    // hover/focus-only view rebuilds (which leave the revision untouched)
+    // don't re-walk the tree; only a real DOM mutation refreshes. `None`
+    // forces a refresh on the next build (set at construction and on
+    // every `install_document`).
     inline_style_revision: Option<u64>,
     pub images: HashMap<String, resource::LoadedImage>,
     pub font_data: Vec<Vec<u8>>,
@@ -379,10 +382,9 @@ impl BrowserState {
         let parsed_document = Rc::new(RefCell::new(
             html::parse(&document_html).unwrap_or_default(),
         ));
-        // Slot [0] = external linked CSS; the inline `<style>` slot [1] is
-        // collected lazily on the first `build_or_reuse_view` (driven by
-        // `inline_style_revision == None` below).
-        let parsed_stylesheets = vec![css::parse(&stylesheet).unwrap_or_default()];
+        // The sheet list is built lazily on the first `build_or_reuse_view`
+        // (driven by `inline_style_revision == None` below).
+        let parsed_stylesheets = Vec::new();
         // The runtime shares the document handle so JS-side mutations land
         // in the same arena BrowserState reads for layout.
         let cookies = js::SharedCookieJar::default();
@@ -416,6 +418,7 @@ impl BrowserState {
             link_sheet_key: None,
             parsed_document,
             parsed_stylesheets,
+            sheet_list: js::sheet_list::SheetList::default(),
             inline_style_revision: None,
             images,
             font_data,
@@ -504,10 +507,10 @@ impl BrowserState {
         *self.parsed_document.borrow_mut() = html::parse(&document_html).unwrap_or_default();
         self.apply_default_language();
         self.document_generation += 1;
-        // Reset to just the external sheet; the inline `<style>` slot is
-        // re-collected on the first build of the new document (forced by
-        // clearing the revision memo below).
-        self.parsed_stylesheets = vec![css::parse(&stylesheet).unwrap_or_default()];
+        // The sheet list is rebuilt on the first build of the new document
+        // (forced by clearing the revision memo below).
+        self.parsed_stylesheets = Vec::new();
+        self.sheet_list.clear();
         self.inline_style_revision = None;
         self.document_html = document_html;
         self.base_stylesheet = stylesheet.clone();
@@ -1232,15 +1235,12 @@ impl BrowserState {
     //   - `current_url`, `images`, and `font_data` change exclusively at
     //     install time, so `cached_view = None` in `install_document` covers
     //     them implicitly without a per-field comparison.
-    //   - The external sheet (`parsed_stylesheets[0]`) changes at runtime
-    //     only through `<link>` (round 5 3c): connecting one, its sheet
-    //     becoming active (`JsRuntime::run_link_tasks` touches the
-    //     document) or its attributes changing all bump `revision`;
-    //     `refresh_link_stylesheet` recomposes it on that same miss.
-    //   - The inline `<style>` sheet (`parsed_stylesheets[1]`) DOES change
-    //     at runtime (JS injecting CSS), but it lives in the DOM, so any
-    //     such change bumps `revision` and invalidates the key anyway;
-    //     `refresh_inline_stylesheet` re-collects it on that same miss.
+    //   - The sheet list (`parsed_stylesheets`, round 5 3c2) changes at
+    //     runtime only through the DOM: a `<style>` added, removed or
+    //     edited, a `<link>` connected, its sheet becoming active
+    //     (`JsRuntime::run_link_tasks` touches the document) or its
+    //     attributes changing — all bump `revision`;
+    //     `refresh_stylesheets` rebuilds it on that same miss.
     //
     // Render failures don't get cached — we want the next frame to retry
     // a fresh build (the failure may have been transient).
@@ -1278,9 +1278,9 @@ impl BrowserState {
             return Rc::clone(&cached.view);
         }
         // Cache miss: the DOM (revision), viewport, or interaction state
-        // moved. Re-collect inline `<style>` CSS if the DOM changed since we
-        // last did (no-op on a hover/focus-only miss — revision unchanged).
-        self.refresh_inline_stylesheet(revision);
+        // moved. Refresh the sheet list if the DOM changed since we last
+        // did (no-op on a hover/focus-only miss — revision unchanged).
+        self.refresh_stylesheets(revision);
         let media_results = media_bitset(&self.parsed_stylesheets, &media);
         let interaction = style::InteractionState {
             hover: self.hovered_dom_path.as_deref(),
@@ -1377,36 +1377,32 @@ impl BrowserState {
         }
     }
 
-    // Re-collect the inline `<style>` element text from the live DOM into
-    // `parsed_stylesheets[1]`, parsed as CSS. Memoised on the document
-    // revision: a hover/focus/viewport-only rebuild leaves the revision
-    // alone and short-circuits here, so the tree walk + CSS parse only run
-    // when the DOM actually changed (which is the only thing that can add,
-    // remove, or edit a `<style>`). This is what makes JS-injected CSS
-    // (styled-components / emotion / MUI / `el = createElement('style')`)
-    // apply on the very next frame after injection.
-    fn refresh_inline_stylesheet(&mut self, revision: u64) {
+    // Refresh the document-order sheet list (`parsed_stylesheets`, compat
+    // round 5 3c2) from the live DOM. Memoised on the document revision: a
+    // hover/focus/viewport-only rebuild leaves the revision alone and
+    // short-circuits here, so the tree walk only runs when the DOM actually
+    // changed (the only thing that can add, remove, or edit a `<style>`, or
+    // connect a link or activate its sheet); only new sources are parsed.
+    // This is what makes JS-injected CSS (styled-components / emotion / MUI
+    // / `el = createElement('style')`) apply on the very next frame.
+    fn refresh_stylesheets(&mut self, revision: u64) {
         if self.inline_style_revision == Some(revision) {
             return;
         }
         self.refresh_link_stylesheet();
-        let css_text = {
-            let document = self.parsed_document.borrow();
-            collect_inline_style_css(&document)
-        };
-        let inline = css::parse(&css_text).unwrap_or_default();
-        match self.parsed_stylesheets.get_mut(1) {
-            Some(slot) => *slot = inline,
-            None => self.parsed_stylesheets.push(inline),
-        }
+        self.js.refresh_sheet_list(
+            &mut self.sheet_list,
+            &mut self.parsed_stylesheets,
+            &self.base_stylesheet,
+        );
         self.inline_style_revision = Some(revision);
     }
 
-    /// Recompose the external sheet (`stylesheet`, `parsed_stylesheets[0]`)
-    /// from the per-link sheets when what decides it changed (compat round
-    /// 5 3c — `js/links.rs`): a link connected or left, its sheet became
-    /// active, its `media` / `disabled` / `rel` changed. Every such change
-    /// moves the document revision, so this rides the inline sheet's memo.
+    /// Recompose the external CSS text (`stylesheet`) from the per-link
+    /// sheets when what decides it changed (compat round 5 3c —
+    /// `js/links.rs`). Every such change moves the document revision, so
+    /// this rides the sheet list's memo. Text only — the cascade reads the
+    /// sheet list.
     fn refresh_link_stylesheet(&mut self) {
         let key = self.js.link_sheet_key();
         if self.link_sheet_key.as_ref() == Some(&key) {
@@ -1414,12 +1410,14 @@ impl BrowserState {
         }
         let linked = self.js.compose_link_sheets(&key);
         self.stylesheet = js::links::with_base(&self.base_stylesheet, &linked);
-        let parsed = css::parse(&self.stylesheet).unwrap_or_default();
-        match self.parsed_stylesheets.get_mut(0) {
-            Some(slot) => *slot = parsed,
-            None => self.parsed_stylesheets.insert(0, parsed),
-        }
         self.link_sheet_key = Some(key);
+    }
+
+    /// Rewrite every active `<link>` sheet's text (the compat probe's
+    /// `:defined` what-if; round 5 3c2 — the external CSS is no longer one
+    /// sheet to replace). The next frame restyles.
+    pub fn rewrite_link_sheets(&mut self, f: impl FnMut(&str) -> String) {
+        self.js.rewrite_link_sheets(f);
     }
 
     /// Reports whether the browser has *time-driven* visual changes
@@ -1668,51 +1666,9 @@ fn collect_script_sources(
     }
 }
 
-// Concatenate the CSS text of every `<style>` element in the live document,
-// in tree order. Each `<style>`'s contribution is the text of its direct
-// Text-node children (how `el.textContent = '...'` / `appendChild(textNode)`
-// land CSS in the arena). Blocks are newline-separated so a missing trailing
-// `;`/`}` in one doesn't fuse into the next. Used by
-// `refresh_inline_stylesheet` to feed `parsed_stylesheets[1]`.
 /// The document's `@media` block results, packed (the view cache key).
 fn media_bitset(sheets: &[css::Stylesheet], media: &css::media::MediaContext) -> Vec<u64> {
     css::media::media_bitset(sheets.iter().map(|sheet| sheet.media.as_slice()), media)
-}
-
-pub(crate) fn collect_inline_style_css(document: &dom::Document) -> String {
-    let mut buf = String::new();
-    for &root in document.roots() {
-        collect_style_text(document, root, &mut buf);
-    }
-    buf
-}
-
-fn collect_style_text(document: &dom::Document, node_id: NodeId, buf: &mut String) {
-    let Some(node) = document.get(node_id) else {
-        return;
-    };
-    if let NodeType::Element(elem) = &node.node_type
-        && elem.tag_name.eq_ignore_ascii_case("style")
-    {
-        let mut text = String::new();
-        for child_id in &node.children {
-            if let Some(NodeType::Text(chunk)) = document.get(*child_id).map(|n| &n.node_type) {
-                text.push_str(chunk);
-            }
-        }
-        // `<style media=…>`: the sheets are joined into one, so the
-        // attribute travels as an `@media` block (compat round 3 2.1).
-        buf.push_str(&css::media::scope_sheet(
-            &text,
-            elem.attributes.get("media").map(String::as_str),
-        ));
-        buf.push('\n');
-        // A `<style>`'s only meaningful content is its text; don't descend.
-        return;
-    }
-    for child in &node.children {
-        collect_style_text(document, *child, buf);
-    }
 }
 
 // Walk the laid-out box tree and record each element's geometry into a
@@ -2694,9 +2650,9 @@ mod tests {
             has_solid_rect_rgb(&cmds, 1, 2, 3),
             "inline <style> background-color should paint a SolidRect"
         );
-        // The collected inline sheet occupies slot [1] alongside the
-        // (empty) external sheet at [0].
-        assert_eq!(state.parsed_stylesheets.len(), 2);
+        // One sheet per `<style>`, document order (round 5 3c2); no base
+        // sheet and no links here.
+        assert_eq!(state.parsed_stylesheets.len(), 1);
     }
 
     #[test]

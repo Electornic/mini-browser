@@ -729,3 +729,199 @@ fn back_forward_restores_link_sheets() {
         "\"rgb(4, 5, 6)\""
     );
 }
+
+// ---- 3c2: `<link>` and `<style>` sheets cascade in document order ----------
+
+/// The view paints a solid rect of this colour (its cascade — not
+/// `getComputedStyle`'s).
+fn view_paints(browser: &mut BrowserState, (r, g, b): (u8, u8, u8)) -> bool {
+    browser
+        .display_list(800, 600, &mb_runtime::input::WindowInput::default())
+        .iter()
+        .any(|command| {
+            matches!(
+                command,
+                mb_runtime::render::DisplayCommand::SolidRect(color, _)
+                    if color.r == r && color.g == g && color.b == b
+            )
+        })
+}
+
+#[test]
+fn later_link_beats_earlier_style() {
+    // google's shape: the head `<style>` hides `.gb_R`, a link late in
+    // the body shows it — same specificity, so document order decides.
+    let (port, _) = serve(&[
+        (
+            "/s.css",
+            "200 OK",
+            CSS,
+            "#box { color: rgb(2, 2, 2); background-color: rgb(2, 2, 2) }",
+        ),
+        (
+            "/page.html",
+            "200 OK",
+            HTML,
+            "<html><head><style>#box { color: rgb(1, 1, 1); background-color: rgb(1, 1, 1) }</style></head>\
+             <body><div id=box>x</div><link rel=stylesheet href=/s.css></body></html>",
+        ),
+    ]);
+    let mut browser = navigated(port, "/page.html");
+    assert!(view_paints(&mut browser, (2, 2, 2)));
+    assert!(!view_paints(&mut browser, (1, 1, 1)));
+    assert_eq!(
+        run(
+            &mut browser,
+            "getComputedStyle(document.getElementById('box')).color"
+        ),
+        "\"rgb(2, 2, 2)\""
+    );
+}
+
+#[test]
+fn later_style_beats_earlier_link() {
+    let (port, _) = serve(&[
+        (
+            "/s.css",
+            "200 OK",
+            CSS,
+            "#box { color: rgb(2, 2, 2); background-color: rgb(2, 2, 2) }",
+        ),
+        (
+            "/page.html",
+            "200 OK",
+            HTML,
+            "<html><head><link rel=stylesheet href=/s.css></head>\
+             <body><div id=box>x</div><style>#box { color: rgb(1, 1, 1); background-color: rgb(1, 1, 1) }</style></body></html>",
+        ),
+    ]);
+    let mut browser = navigated(port, "/page.html");
+    assert!(view_paints(&mut browser, (1, 1, 1)));
+    assert!(!view_paints(&mut browser, (2, 2, 2)));
+    assert_eq!(
+        run(
+            &mut browser,
+            "getComputedStyle(document.getElementById('box')).color"
+        ),
+        "\"rgb(1, 1, 1)\""
+    );
+}
+
+#[test]
+fn appended_link_after_style_beats_it() {
+    let (port, _) = serve(&[(
+        "/s.css",
+        "200 OK",
+        CSS,
+        "#box { color: rgb(2, 2, 2); background-color: rgb(2, 2, 2) }",
+    )]);
+    let mut browser = served_page(
+        port,
+        "<html><head><style>#box { color: rgb(1, 1, 1); background-color: rgb(1, 1, 1) }</style></head>\
+         <body><div id=box>x</div><script>var log = [];\
+         var box = document.getElementById('box');\
+         var l = document.createElement('link'); l.rel = 'stylesheet'; l.href = '/s.css';\
+         l.onload = function () { log.push('load:' + getComputedStyle(box).color); };\
+         document.body.appendChild(l);\
+         log.push('before:' + getComputedStyle(box).color);\
+         </script></body></html>",
+    );
+    assert_eq!(
+        log_of(&mut browser),
+        "\"before:rgb(1, 1, 1) load:rgb(2, 2, 2)\""
+    );
+    assert!(view_paints(&mut browser, (2, 2, 2)));
+    assert!(!view_paints(&mut browser, (1, 1, 1)));
+}
+
+#[test]
+fn link_inserted_before_style_loses_to_it() {
+    let (port, _) = serve(&[(
+        "/s.css",
+        "200 OK",
+        CSS,
+        "#box { color: rgb(2, 2, 2); background-color: rgb(2, 2, 2) }",
+    )]);
+    let mut browser = served_page(
+        port,
+        "<html><head><style id=st>#box { color: rgb(1, 1, 1); background-color: rgb(1, 1, 1) }</style></head>\
+         <body><div id=box>x</div><script>var log = [];\
+         var box = document.getElementById('box');\
+         var l = document.createElement('link'); l.rel = 'stylesheet'; l.href = '/s.css';\
+         l.onload = function () { log.push('load:' + getComputedStyle(box).color); };\
+         document.head.insertBefore(l, document.getElementById('st'));\
+         </script></body></html>",
+    );
+    assert_eq!(log_of(&mut browser), "\"load:rgb(1, 1, 1)\"");
+    assert!(view_paints(&mut browser, (1, 1, 1)));
+    assert!(!view_paints(&mut browser, (2, 2, 2)));
+}
+
+#[test]
+fn computed_style_follows_document_sheet_order() {
+    // style, link, style: each sheet wins over the ones before it.
+    let (port, _) = serve(&[
+        (
+            "/s.css",
+            "200 OK",
+            CSS,
+            "#a { color: rgb(2, 2, 2) } #b { color: rgb(2, 2, 2) }",
+        ),
+        (
+            "/page.html",
+            "200 OK",
+            HTML,
+            "<html><head><style>#a { color: rgb(1, 1, 1) } #b { color: rgb(1, 1, 1) }</style>\
+             <link rel=stylesheet href=/s.css>\
+             <style>#b { color: rgb(3, 3, 3) }</style></head>\
+             <body><p id=a>a</p><p id=b>b</p></body></html>",
+        ),
+    ]);
+    let mut browser = navigated(port, "/page.html");
+    assert_eq!(
+        run(
+            &mut browser,
+            "getComputedStyle(document.getElementById('a')).color + ' ' +\
+             getComputedStyle(document.getElementById('b')).color"
+        ),
+        "\"rgb(2, 2, 2) rgb(3, 3, 3)\""
+    );
+}
+
+#[test]
+fn removed_style_leaves_the_sheet_list() {
+    // A later `<style>` wins; removed, the link applies; put back before
+    // the link, it loses to it.
+    let (port, _) = serve(&[
+        (
+            "/s.css",
+            "200 OK",
+            CSS,
+            "#box { color: rgb(2, 2, 2); background-color: rgb(2, 2, 2) }",
+        ),
+        (
+            "/page.html",
+            "200 OK",
+            HTML,
+            "<html><head><link id=l rel=stylesheet href=/s.css></head>\
+             <body><div id=box>x</div>\
+             <style id=st>#box { color: rgb(1, 1, 1); background-color: rgb(1, 1, 1) }</style></body></html>",
+        ),
+    ]);
+    let mut browser = navigated(port, "/page.html");
+    let color = "getComputedStyle(document.getElementById('box')).color";
+    assert_eq!(run(&mut browser, color), "\"rgb(1, 1, 1)\"");
+    run(
+        &mut browser,
+        "window.st = document.getElementById('st'); st.remove()",
+    );
+    assert_eq!(run(&mut browser, color), "\"rgb(2, 2, 2)\"");
+    assert!(view_paints(&mut browser, (2, 2, 2)));
+    run(
+        &mut browser,
+        "document.head.insertBefore(st, document.getElementById('l'))",
+    );
+    assert_eq!(run(&mut browser, color), "\"rgb(2, 2, 2)\"");
+    assert!(view_paints(&mut browser, (2, 2, 2)));
+    assert!(!view_paints(&mut browser, (1, 1, 1)));
+}

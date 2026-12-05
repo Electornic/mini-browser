@@ -491,9 +491,10 @@ pub fn run(
         .collect();
 
     // --- scenario 나: rewritten sheets, no marker -------------------------
-    if let Some(first) = browser.state_mut().parsed_stylesheets.get_mut(0) {
-        *first = css::parse(&rewrite(external_css)).unwrap_or_default();
-    }
+    // The linked sheets are rewritten at their source (compat round 5
+    // 3c2: the cascade's sheets are one per `<style>`/`<link>`, document
+    // order — there is no single external sheet to replace).
+    browser.state_mut().rewrite_link_sheets(rewrite);
     {
         let mut document = doc_rc.borrow_mut();
         let mut style_texts = Vec::new();

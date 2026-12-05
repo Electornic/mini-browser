@@ -39,16 +39,14 @@ use crate::style::{self, InteractionState, PropertyMap, StyledNode};
 /// What the on-demand style pass needs besides the document.
 #[derive(Default)]
 pub(super) struct ComputedStyles {
-    /// The install-time base sheet (`JsRuntime::set_page_css`); the
-    /// per-link sheets (round 5 3c) are composed after it.
+    /// The install-time base sheet (`JsRuntime::set_page_css`) — first in
+    /// the sheet list.
     page_css: String,
     links: super::links::SharedLinkSheets,
-    /// The link compose key `sheets[0]` was built for.
-    link_key: Option<super::links::ComposeKey>,
-    /// `[linked, inline <style>]`, the view's order; `None` until first use.
-    sheets: Option<Vec<css::Stylesheet>>,
-    /// The `<style>` text `sheets[1]` was parsed from.
-    inline_text: String,
+    /// The document-order sheet list (round 5 3c2 — `sheet_list.rs`, the
+    /// view's list built the same way) and what it was built from.
+    list: super::sheet_list::SheetList,
+    sheets: Vec<css::Stylesheet>,
     cache: Option<Cached>,
 }
 
@@ -65,15 +63,13 @@ pub(super) type SharedComputedStyles = Rc<RefCell<ComputedStyles>>;
 impl ComputedStyles {
     pub(super) fn set_page_css(&mut self, text: String) {
         self.page_css = text;
-        self.sheets = None;
-        self.link_key = None;
+        self.list.clear();
         self.cache = None;
     }
 
     pub(super) fn set_link_sheets(&mut self, links: super::links::SharedLinkSheets) {
         self.links = links;
-        self.sheets = None;
-        self.link_key = None;
+        self.list.clear();
         self.cache = None;
     }
 
@@ -108,25 +104,16 @@ impl ComputedStyles {
     ) -> Option<Cached> {
         // The view styles the last root (`view::build_document_view`).
         let root = *document.roots().last()?;
-        let inline_text = crate::state::collect_inline_style_css(document);
-        let sheets = self
-            .sheets
-            .get_or_insert_with(|| vec![css::Stylesheet::default(), css::Stylesheet::default()]);
-        let key = super::links::compose_key(document, &self.links.borrow());
-        if self.link_key.as_ref() != Some(&key) {
-            let linked = super::links::compose(&key, &self.links.borrow());
-            let text = super::links::with_base(&self.page_css, &linked);
-            sheets[0] = css::parse(&text).unwrap_or_default();
-            self.link_key = Some(key);
-        }
-        if inline_text != self.inline_text {
-            sheets[1] = css::parse(&inline_text).unwrap_or_default();
-            self.inline_text = inline_text;
-        }
+        self.list.refresh(
+            &mut self.sheets,
+            &self.page_css,
+            document,
+            &self.links.borrow(),
+        );
         let styled = style::style_tree_with_state(
             document,
             root,
-            sheets,
+            &self.sheets,
             InteractionState::default(),
             &viewport,
         );
