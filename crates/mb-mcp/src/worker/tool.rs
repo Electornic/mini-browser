@@ -1,0 +1,286 @@
+use super::*;
+
+/// Parse a client error before it reaches the browser.
+#[derive(Debug)]
+pub(crate) enum ToolError {
+    Agent(AgentError),
+    InvalidId(String),
+    InvalidArguments(&'static str),
+    /// The person did the held action themselves and handed back: the
+    /// page now, with what they changed.
+    TakenOver((String, String)),
+    /// The person took the held action over, then chose not to do it.
+    NotDone((String, String)),
+    /// The person declined to fill in the field handed to them.
+    HandoffDeclined,
+    /// The engine panicked; the browser was rebuilt.
+    Crashed,
+    /// Another call is waiting for the person (approval / password).
+    Busy(Waiting),
+    /// This call waited a while; the question is still on screen.
+    StillWaiting(Waiting),
+    /// The person paused the agent from the window.
+    Paused,
+}
+
+impl ToolError {
+    pub(super) fn code(&self) -> &'static str {
+        match self {
+            ToolError::Agent(e) => e.code(),
+            ToolError::InvalidId(_) => "invalid_id",
+            ToolError::InvalidArguments(_) => "invalid_arguments",
+            ToolError::TakenOver(_) => "taken_over",
+            ToolError::NotDone(_) => "approval_denied",
+            ToolError::HandoffDeclined => "handoff_declined",
+            ToolError::Crashed => "engine_crashed",
+            ToolError::Busy(Waiting::Approval { .. }) => "approval_pending",
+            ToolError::Busy(Waiting::Handoff { .. } | Waiting::TakenOver { .. }) => {
+                "handoff_pending"
+            }
+            ToolError::StillWaiting(_) => "still_waiting",
+            ToolError::Paused => "paused",
+        }
+    }
+
+    fn message(&self) -> String {
+        match self {
+            ToolError::Agent(e) => e.message(),
+            ToolError::InvalidId(raw) => format!("{raw:?} is not an element id."),
+            ToolError::InvalidArguments(why) => (*why).to_string(),
+            ToolError::TakenOver(_) => {
+                "The person watching did this step themselves in the browser window and handed control back. The observation below is the page now; `changed:` says what changed while they had it.".into()
+            }
+            ToolError::NotDone(_) => {
+                "The person watching took this step over, then decided not to do it; your action was not done and is refused for the rest of this session.".into()
+            }
+            ToolError::HandoffDeclined => {
+                "The person watching declined to fill in that field.".into()
+            }
+            ToolError::Crashed => {
+                "The browser engine crashed and was restarted on the same URL.".into()
+            }
+            ToolError::Paused => {
+                "The person watching paused the agent from the browser window; nothing was done."
+                    .into()
+            }
+            ToolError::Busy(waiting) | ToolError::StillWaiting(waiting) => {
+                let prefix = if matches!(self, ToolError::Busy(_)) {
+                    "Another call is waiting for the person: "
+                } else {
+                    "The person hasn't answered yet: "
+                };
+                let what = match waiting {
+                    Waiting::Approval { action } => format!(
+                        "an approval card for \"{action}\" is shown in the browser window (Approve / Deny / Do it myself)."
+                    ),
+                    Waiting::Handoff { id } => format!(
+                        "they are typing the password into field {id} in the browser window and press Done when finished."
+                    ),
+                    Waiting::TakenOver { action } => format!(
+                        "they are doing \"{action}\" themselves in the browser window and hand control back when done."
+                    ),
+                };
+                format!("{prefix}{what}")
+            }
+        }
+    }
+
+    fn hint(&self) -> String {
+        let hint = match self {
+            ToolError::Agent(e) => return e.hint(),
+            ToolError::InvalidId(_) => {
+                "Element ids look like \"e21\"; copy one from the latest observation."
+            }
+            ToolError::InvalidArguments(_) => "Check the tool's parameters.",
+            ToolError::TakenOver(_) => {
+                "Don't repeat the action: the person already did it. Read the observation and continue from the page as it is now."
+            }
+            ToolError::NotDone(_) => {
+                "Do not retry or look for a workaround; report this to the user."
+            }
+            ToolError::HandoffDeclined => "Ask the user how they want to proceed.",
+            ToolError::Crashed => "Call `observe` to see the reloaded page; form input was lost.",
+            ToolError::Busy(_) => {
+                "Repeat the call that is waiting (same tool, same arguments) to keep waiting for the answer, or tell the user what they need to do in the window."
+            }
+            ToolError::StillWaiting(_) => {
+                "Call the same tool with the same arguments again to keep waiting (nothing was done yet), or tell the user what they need to do in the window."
+            }
+            ToolError::Paused => {
+                "Call the same tool with the same arguments again to wait until they resume (it runs then), or tell the user the browser is paused."
+            }
+        };
+        hint.to_string()
+    }
+
+    fn observation_blocks(&self) -> Option<(String, String)> {
+        match self {
+            ToolError::Agent(e) => e.observation().map(Observation::to_blocks),
+            ToolError::TakenOver(blocks) | ToolError::NotDone(blocks) => Some(blocks.clone()),
+            _ => None,
+        }
+    }
+}
+
+impl ToolError {
+    // Waiting for the person or the page: repeating the call is the
+    // right move, so the repeat warning doesn't apply.
+    fn is_waiting(&self) -> bool {
+        matches!(
+            self.code(),
+            "approval_pending" | "handoff_pending" | "still_waiting" | "wait_timeout" | "paused"
+        )
+    }
+
+    fn person_changed_page(&self) -> bool {
+        matches!(self, ToolError::Agent(e) if e.observation().is_some_and(|o| o.changed_by_person))
+    }
+}
+
+pub(crate) fn error_reply(error: &ToolError, repeat_count: u32) -> Reply {
+    let hint = if repeat_count >= REPEAT_LIMIT && !error.is_waiting() {
+        STOP_REPEATING.to_string()
+    } else {
+        error.hint()
+    };
+    let mut message = error.message();
+    if error.person_changed_page() {
+        // Errors are read by code first; don't let this hide in the
+        // observation block.
+        message.push_str(
+            " Meanwhile the person changed the page in the window: read the observation below (earlier ids are invalid).",
+        );
+    }
+    Reply::Error(ErrorReport {
+        code: error.code().to_string(),
+        message,
+        hint,
+        repeat_count,
+        observation: error.observation_blocks(),
+        page: match error {
+            ToolError::Agent(e) => e.page_content(),
+            _ => None,
+        },
+    })
+}
+
+impl From<AgentError> for ToolError {
+    fn from(error: AgentError) -> Self {
+        ToolError::Agent(error)
+    }
+}
+
+pub(super) fn parse_id(raw: &str) -> Result<NodeId, ToolError> {
+    let digits = raw.trim().strip_prefix(['e', 'E']).unwrap_or(raw.trim());
+    digits
+        .parse::<u32>()
+        .map(NodeId::from_raw)
+        .map_err(|_| ToolError::InvalidId(raw.to_string()))
+}
+
+// A browser-written note at the end of the trusted block (never page text).
+pub(super) fn add_note(reply: &mut Reply, note: &'static str) {
+    let browser = match reply {
+        Reply::Observation { browser, .. } => browser,
+        Reply::Error(ErrorReport {
+            observation: Some((browser, _)),
+            ..
+        }) => browser,
+        _ => return,
+    };
+    if !browser.ends_with('\n') {
+        browser.push('\n');
+    }
+    browser.push_str(&format!("note: {note}\n"));
+}
+
+pub(crate) fn observation_reply(observation: Observation) -> Reply {
+    let (browser, page) = observation.to_blocks();
+    Reply::Observation { browser, page }
+}
+
+pub(crate) fn execute(browser: &mut AgentBrowser, request: &Request) -> Result<Reply, ToolError> {
+    let observation = match request {
+        Request::Navigate { url } => browser.navigate(url)?,
+        Request::Observe { full, cursor } => browser.observe(&ObserveOptions {
+            scope: if *full { Scope::Full } else { Scope::Viewport },
+            cursor: *cursor,
+            ..ObserveOptions::default()
+        }),
+        Request::Click { id } => browser.click(parse_id(id)?)?,
+        Request::Hover { id } => browser.hover(parse_id(id)?)?,
+        Request::Type {
+            id,
+            text,
+            clear,
+            submit,
+        } => browser.type_text(parse_id(id)?, text, *clear, *submit)?,
+        Request::Press { key } => browser.press(key)?,
+        Request::Scroll { dy, id } => {
+            let target = id.as_deref().map(parse_id).transpose()?;
+            browser.scroll_in(*dy as f32, target)?
+        }
+        Request::Back => browser.back()?,
+        Request::Forward => browser.forward()?,
+        Request::Screenshot => {
+            let shot = browser.screenshot();
+            return Ok(Reply::Screenshot {
+                png: encode_png(&shot),
+                width: shot.width,
+                height: shot.height,
+                origin: browser
+                    .state()
+                    .current_url
+                    .as_ref()
+                    .map(mb_page::state::policy::origin_of),
+            });
+        }
+        Request::WaitFor {
+            text,
+            id,
+            timeout_ms,
+        } => {
+            let condition = wait_condition(text, id)?;
+            browser.wait_for(condition, Duration::from_millis(*timeout_ms))?
+        }
+    };
+    Ok(observation_reply(observation))
+}
+
+pub(super) fn wait_condition(
+    text: &Option<String>,
+    id: &Option<String>,
+) -> Result<WaitCondition, ToolError> {
+    match (text, id) {
+        (Some(text), None) if !text.is_empty() => Ok(WaitCondition::Text(text.clone())),
+        (None, Some(id)) => Ok(WaitCondition::Element(parse_id(id)?)),
+        _ => Err(ToolError::InvalidArguments(
+            "wait_for needs exactly one of `text` or `id`.",
+        )),
+    }
+}
+
+fn encode_png(shot: &Screenshot) -> Vec<u8> {
+    encode_rgb_png(&shot.pixels, shot.width, shot.height)
+}
+
+/// `0x00RRGGBB` pixels → PNG bytes.
+pub fn encode_rgb_png(pixels: &[u32], width: usize, height: usize) -> Vec<u8> {
+    use image::ImageEncoder;
+    let mut rgb = Vec::with_capacity(pixels.len() * 3);
+    for pixel in pixels {
+        rgb.push((pixel >> 16) as u8);
+        rgb.push((pixel >> 8) as u8);
+        rgb.push(*pixel as u8);
+    }
+    let mut png = Vec::new();
+    image::codecs::png::PngEncoder::new(&mut png)
+        .write_image(
+            &rgb,
+            width as u32,
+            height as u32,
+            image::ExtendedColorType::Rgb8,
+        )
+        .expect("encoding an in-memory RGB buffer as PNG can't fail");
+    png
+}

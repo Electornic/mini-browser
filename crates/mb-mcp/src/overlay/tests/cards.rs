@@ -1,0 +1,183 @@
+use super::*;
+
+#[test]
+fn approval_card_offers_three_answers_with_hit_boxes() {
+    let waiting = Waiting::Approval {
+        action: "POST http://127.0.0.1:8765/signup".into(),
+    };
+    let (commands, buttons) = panel(
+        &PanelInfo {
+            approve: ApproveMode::Ask,
+            paused: None,
+            allow_origins: &[],
+            timeline: &[],
+            waiting: Some(&waiting),
+            waited: Duration::from_secs(38),
+            page_wait: None,
+            attach: None,
+            copied: false,
+            refusal: None,
+            recording: None,
+        },
+        900.0,
+        300.0,
+        700.0,
+    );
+    let texts = badge_texts(&commands);
+    assert!(
+        texts.contains(&"Submit this form?".to_string()),
+        "{texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t.starts_with("Waiting 0:38")),
+        "{texts:?}"
+    );
+    assert!(texts.iter().any(|t| t.contains("/signup")), "{texts:?}");
+    let answers: Vec<PanelAction> = buttons.iter().map(|b| b.action).collect();
+    assert_eq!(
+        answers,
+        [Answer::Approve, Answer::Deny, Answer::TakeOver].map(PanelAction::Answer)
+    );
+    // Buttons sit inside the panel and don't overlap.
+    for b in &buttons {
+        assert!(
+            b.rect.x >= 900.0 && b.rect.x + b.rect.width <= 1200.0,
+            "{b:?}"
+        );
+    }
+    let centre = |b: &Button| {
+        (
+            b.rect.x + b.rect.width / 2.0,
+            b.rect.y + b.rect.height / 2.0,
+        )
+    };
+    let (x, y) = centre(&buttons[1]);
+    assert!(buttons[1].contains(x, y));
+    assert!(!buttons[0].contains(x, y));
+}
+
+#[test]
+fn handoff_card_offers_done_and_cancel() {
+    let waiting = Waiting::Handoff { id: "e15".into() };
+    let (_, buttons) = panel(
+        &PanelInfo {
+            approve: ApproveMode::Ask,
+            paused: None,
+            allow_origins: &[],
+            timeline: &[],
+            waiting: Some(&waiting),
+            waited: Duration::from_secs(38),
+            page_wait: None,
+            attach: None,
+            copied: false,
+            refusal: None,
+            recording: None,
+        },
+        900.0,
+        300.0,
+        700.0,
+    );
+    let answers: Vec<PanelAction> = buttons.iter().map(|b| b.action).collect();
+    assert_eq!(
+        answers,
+        [Answer::HandoffDone, Answer::HandoffCancel].map(PanelAction::Answer)
+    );
+}
+
+fn panel_with(waiting: Option<&Waiting>, refusal: Option<&Refusal>) -> (Vec<String>, Vec<Button>) {
+    let (commands, buttons) = panel(
+        &PanelInfo {
+            approve: ApproveMode::Ask,
+            paused: None,
+            allow_origins: &[],
+            timeline: &[],
+            waiting,
+            waited: Duration::from_secs(5),
+            page_wait: None,
+            attach: None,
+            copied: false,
+            recording: None,
+            refusal,
+        },
+        900.0,
+        340.0,
+        900.0,
+    );
+    (badge_texts(&commands), buttons)
+}
+
+#[test]
+fn the_your_turn_card_hands_back_or_declines() {
+    let waiting = Waiting::TakenOver {
+        action: "POST http://127.0.0.1:8765/signup".into(),
+    };
+    let (texts, buttons) = panel_with(Some(&waiting), None);
+    assert!(texts.contains(&"Your turn".to_string()), "{texts:?}");
+    assert!(texts.iter().any(|t| t.contains("/signup")), "{texts:?}");
+    assert!(
+        texts.contains(&"I'm done — hand back to the agent".to_string()),
+        "{texts:?}"
+    );
+    // Not the approval card any more: no Approve / Deny.
+    assert!(!texts.contains(&"Approve".to_string()), "{texts:?}");
+    let answers: Vec<PanelAction> = buttons.iter().map(|b| b.action).collect();
+    assert_eq!(
+        answers,
+        [Answer::HandBack, Answer::WontDo].map(PanelAction::Answer)
+    );
+    assert!(buttons[0].rect.y + buttons[0].rect.height <= buttons[1].rect.y);
+}
+
+#[test]
+fn a_refusal_leaves_a_receipt_with_forget() {
+    let denied = Refusal::sample("POST http://127.0.0.1:8765/signup", false);
+    let (texts, buttons) = panel_with(None, Some(&denied));
+    assert!(texts.contains(&"Refused".to_string()), "{texts:?}");
+    let body = texts.join(" ");
+    assert!(body.contains("Nothing was sent."), "{body}");
+    assert!(body.contains("approval_denied"), "{body}");
+    assert!(body.contains("this session"), "{body}");
+    assert_eq!(
+        buttons.iter().map(|b| b.action).collect::<Vec<_>>(),
+        [PanelAction::Control(Control::ForgetRefusal)]
+    );
+
+    // A navigation says the page didn't change; "I won't do it" says so.
+    let nav = Refusal::sample("Navigation to http://localhost:8765/x", false);
+    let (texts, _) = panel_with(None, Some(&nav));
+    let body = texts.join(" ");
+    assert!(body.contains("The page didn't change."), "{body}");
+    assert!(
+        texts.iter().any(|t| t.starts_with("http://localhost")),
+        "{texts:?}"
+    );
+    assert!(!body.contains("Navigation to"), "{body}");
+    let wont = Refusal::sample("POST http://127.0.0.1:8765/signup", true);
+    let (texts, _) = panel_with(None, Some(&wont));
+    assert!(texts.join(" ").contains("You took this over"), "{texts:?}");
+
+    // Under a question that is up meanwhile, both cards are answerable.
+    let asking = Waiting::Approval {
+        action: "POST http://127.0.0.1:8765/login".into(),
+    };
+    let (_, buttons) = panel_with(Some(&asking), Some(&denied));
+    let actions: Vec<PanelAction> = buttons.iter().map(|b| b.action).collect();
+    assert_eq!(actions.len(), 4, "{actions:?}");
+    assert_eq!(actions[3], PanelAction::Control(Control::ForgetRefusal));
+}
+
+#[test]
+fn wrap_breaks_long_actions_into_lines() {
+    let lines = wrap(
+        "POST http://127.0.0.1:8765/a-very-long-path/that/keeps/going",
+        20,
+        3,
+    );
+    assert!(lines.len() <= 3);
+    assert!(lines.iter().all(|l| l.chars().count() <= 20), "{lines:?}");
+    // URLs break after a '/', not inside a path segment.
+    assert_eq!(
+        wrap("http://localhost:8790/about.html", 31, 3),
+        ["http://localhost:8790/", "about.html"]
+    );
+}
