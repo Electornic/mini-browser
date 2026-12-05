@@ -116,21 +116,7 @@ pub struct JsOptions {
 // Returns the installer. Registered through the same listener registry as
 // addEventListener, so dispatch, preventDefault (via `return false` too)
 // and the agent's listener lookup all see inline handlers.
-const INLINE_HANDLERS_BOOT: &str = r#"
-(function (ids, events, bodies) {
-    for (var i = 0; i < ids.length; i++) {
-        var fn;
-        try { fn = new Function('event', bodies[i]); }
-        catch (err) { console.error('inline ' + events[i] + ' handler: ' + err); continue; }
-        (function (id, type, handler) {
-            globalThis.__mb_listener_add(id, type, function (event) {
-                var result = handler.call(this, event);
-                if (result === false && event && event.preventDefault) event.preventDefault();
-            });
-        })(ids[i], events[i], fn);
-    }
-})
-"#;
+const INLINE_HANDLERS_BOOT: &str = include_str!("boot/inline_handlers_boot.js");
 
 pub use activation::{ActivationAction, QueuedAction};
 pub use scroll::{ScrollBoxModel, ScrollWrite};
@@ -747,17 +733,7 @@ impl std::fmt::Debug for JsRuntime {
 // integration tests assert against this exact shape (e.g. quoted strings
 // for `'a' + 'b'`, bare numbers for `1 + 2`) so we install it once at
 // construction and call it on every eval result inside `execute`.
-const DISPLAY_HELPER: &str = r#"
-globalThis.__mb_display = function (v) {
-    if (typeof v === 'string') return JSON.stringify(v);
-    if (v === undefined) return 'undefined';
-    if (v === null) return 'null';
-    if (typeof v === 'function') return '[Function]';
-    if (typeof v === 'number' || typeof v === 'boolean' || typeof v === 'bigint') return String(v);
-    if (typeof v === 'symbol') return String(v);
-    try { return JSON.stringify(v); } catch (e) { return String(v); }
-};
-"#;
+const DISPLAY_HELPER: &str = include_str!("boot/display_helper.js");
 
 // A caught JS exception: QuickJS's bare message plus its `stack` string
 // (frames baked with the `EvalOptions::filename` label).

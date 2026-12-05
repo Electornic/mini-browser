@@ -156,33 +156,7 @@ fn register_location(ctx: &Ctx<'_>, buf: Rc<RefCell<String>>) -> Result<()> {
     Ok(())
 }
 
-const LOCATION_BOOT: &str = r#"
-(function () {
-    var src = {
-        href:     globalThis.__mb_loc_href,
-        protocol: globalThis.__mb_loc_protocol,
-        host:     globalThis.__mb_loc_host,
-        hostname: globalThis.__mb_loc_hostname,
-        pathname: globalThis.__mb_loc_pathname,
-        search:   globalThis.__mb_loc_search,
-        hash:     globalThis.__mb_loc_hash,
-        origin:   globalThis.__mb_loc_origin,
-    };
-    var loc = {};
-    Object.keys(src).forEach(function (name) {
-        Object.defineProperty(loc, name, {
-            get: src[name],
-            configurable: true,
-            enumerable: true,
-        });
-    });
-    loc.toString = function () { return this.href; };
-    globalThis.location = loc;
-    Object.keys(src).forEach(function (name) {
-        delete globalThis['__mb_loc_' + name];
-    });
-})();
-"#;
+const LOCATION_BOOT: &str = include_str!("boot/location_boot.js");
 
 fn install_string_getter(
     globals: &Object<'_>,
@@ -260,118 +234,7 @@ fn register_history(ctx: &Ctx<'_>, location_url: Rc<RefCell<String>>) -> Result<
     Ok(())
 }
 
-const HISTORY_BOOT: &str = r#"
-(function () {
-    // entries[index] is the current entry. Each: { state, url }.
-    var entries = [{ state: null, url: null }];
-    var index = 0;
-
-    var history = {};
-    Object.defineProperty(history, 'length', {
-        get: function () { return entries.length; },
-        configurable: true, enumerable: true,
-    });
-    Object.defineProperty(history, 'state', {
-        get: function () { return entries[index].state; },
-        configurable: true, enumerable: true,
-    });
-    Object.defineProperty(history, 'scrollRestoration', {
-        value: 'auto', writable: true, configurable: true, enumerable: true,
-    });
-
-    function normState(s) { return s === undefined ? null : s; }
-    function hashOf(href) { var i = href.indexOf('#'); return i < 0 ? '' : href.slice(i); }
-    function withoutHash(href) { var i = href.indexOf('#'); return i < 0 ? href : href.slice(0, i); }
-
-    // Resolve + write the location buffer, or throw like browsers do when
-    // a same-document entry would change the origin.
-    function moveTo(url, method) {
-        var resolved = globalThis.__mb_loc_set(String(url));
-        if (resolved === '') {
-            var err = new Error("Failed to execute '" + method + "' on 'History': " +
-                "a history state object with URL '" + url + "' cannot be created " +
-                "in a document with a different origin.");
-            err.name = 'SecurityError';
-            throw err;
-        }
-        return resolved;
-    }
-
-    // The first entry's URL is bound after this module boots (the host
-    // calls set_location_url post-construction), so capture the live href
-    // onto the current entry before leaving it — otherwise back() to
-    // entry 0 would have no URL to restore.
-    function bindCurrentUrl() {
-        if (entries[index].url == null) entries[index].url = globalThis.location.href;
-    }
-
-    function push(state, resolved) {
-        // Drop any forward entries, then append.
-        entries.length = index + 1;
-        entries.push({ state: normState(state), url: resolved });
-        index = entries.length - 1;
-    }
-
-    history.pushState = function (state, title, url) {
-        bindCurrentUrl();
-        var resolved = (url == null) ? globalThis.location.href : moveTo(url, 'pushState');
-        push(state, resolved);
-    };
-
-    history.replaceState = function (state, title, url) {
-        var resolved = (url == null) ? globalThis.location.href : moveTo(url, 'replaceState');
-        entries[index] = { state: normState(state), url: resolved };
-    };
-
-    // Returns whether it moved. Traversing between entries that differ
-    // only in the fragment also fires hashchange (after popstate, as
-    // browsers do).
-    function go(delta) {
-        delta = delta | 0;
-        if (delta === 0) return false;
-        var target = index + delta;
-        if (target < 0 || target >= entries.length) return false;
-        bindCurrentUrl();
-        var from = globalThis.location.href;
-        index = target;
-        var entry = entries[index];
-        if (entry.url != null) globalThis.__mb_loc_set(entry.url);
-        var to = globalThis.location.href;
-        globalThis.__mb_dispatch_global('window', 'popstate', { state: entry.state });
-        if (withoutHash(from) === withoutHash(to) && hashOf(from) !== hashOf(to)) {
-            globalThis.__mb_dispatch_global('window', 'hashchange', { oldURL: from, newURL: to });
-        }
-        return true;
-    }
-    history.go = function (delta) { go(delta); };
-    history.back = function () { go(-1); };
-    history.forward = function () { go(1); };
-
-    globalThis.history = history;
-
-    // Host hooks (BrowserState): the chrome's back/forward walk these
-    // same-document entries before leaving the document, and a link to
-    // `#fragment` of the current document becomes a new entry here
-    // instead of a reload.
-    function hostHook(name, fn) {
-        Object.defineProperty(globalThis, name, { value: fn, enumerable: false });
-    }
-    hostHook('__mb_history_traverse', go);
-    hostHook('__mb_history_can_traverse', function (delta) {
-        var target = index + (delta | 0);
-        return delta !== 0 && target >= 0 && target < entries.length;
-    });
-    hostHook('__mb_fragment_navigate', function (href) {
-        bindCurrentUrl();
-        var from = globalThis.location.href;
-        var to = globalThis.__mb_loc_set(String(href));
-        if (to === '') return;
-        push(null, to);
-        globalThis.__mb_dispatch_global('window', 'popstate', { state: null });
-        globalThis.__mb_dispatch_global('window', 'hashchange', { oldURL: from, newURL: to });
-    });
-})();
-"#;
+const HISTORY_BOOT: &str = include_str!("boot/history_boot.js");
 
 // Default-port-aware host serialisation: an http:80 / https:443 URL
 // drops the port, anything else keeps it. Matches the WHATWG URL spec's

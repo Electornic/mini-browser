@@ -1,0 +1,69 @@
+
+(function () {
+    var join = function (args) {
+        var parts = [];
+        for (var i = 0; i < args.length; i++) parts.push(String(args[i]));
+        return parts.join(' ');
+    };
+    var sinks = {
+        log: globalThis.__mb_console_log,
+        warn: globalThis.__mb_console_warn,
+        error: globalThis.__mb_console_error,
+    };
+    var reportNative = globalThis.__mb_report_error_native;
+    var make = function (sink) {
+        return function () { sink(join(arguments)); };
+    };
+    var log = make(sinks.log);
+    // The rest of the console surface (round 5 2a — daum's ad SDKs call
+    // `console.debug`): everything is a log line in the same format,
+    // `debug` included; a failed `assert` is an error line, as in Chrome.
+    // `group` prints its label (no indentation), `count` keeps its tally
+    // per label. The `time*` family needs the engine clock and is added
+    // after the timers (`register_console_timers`).
+    var counts = new Map(), mapGet = Map.prototype.get, mapSet = Map.prototype.set;
+    var apply = Reflect.apply, slice = Array.prototype.slice;
+    function label(value) { return value === undefined ? 'default' : String(value); }
+    function group(name) {
+        return function () { sinks.log(arguments.length ? join(arguments) : name); };
+    }
+    globalThis.console = {
+        log: log,
+        warn: make(sinks.warn),
+        error: make(sinks.error),
+        debug: log, info: log, trace: log, dir: log, dirxml: log, table: log,
+        group: group('console.group'),
+        groupCollapsed: group('console.groupCollapsed'),
+        groupEnd: function () {},
+        count: function (name) {
+            var key = label(name), n = (apply(mapGet, counts, [key]) || 0) + 1;
+            apply(mapSet, counts, [key, n]);
+            sinks.log(key + ': ' + n);
+        },
+        countReset: function (name) { apply(mapSet, counts, [label(name), 0]); },
+        assert: function (condition) {
+            if (condition) return;
+            var rest = apply(slice, arguments, [1]);
+            sinks.error(rest.length ? 'Assertion failed: ' + join(rest) : 'Assertion failed');
+        },
+    };
+    // Uncaught exceptions in listeners / timers: browsers keep going and
+    // report them to the console, so do we (the agent sees them as
+    // `console:` errors). Bound to the captured sink, so a page that
+    // replaces `console` can't hide them. `err.stack` goes to Rust so the
+    // line gets `at url:line:col` like a top-level script error. Every
+    // read is guarded: `err` is whatever the page threw.
+    Object.defineProperty(globalThis, '__mb_report_error', {
+        value: function (where, err) {
+            var message = 'exception', stack = '';
+            try { message = String(err); } catch (e) {}
+            try { if (err && typeof err.stack === 'string') stack = err.stack; } catch (e) {}
+            reportNative('' + where, message, stack);
+        },
+        enumerable: false,
+    });
+    delete globalThis.__mb_console_log;
+    delete globalThis.__mb_console_warn;
+    delete globalThis.__mb_console_error;
+    delete globalThis.__mb_report_error_native;
+})();

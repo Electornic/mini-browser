@@ -19,22 +19,4 @@ pub(super) fn register_function_api(ctx: &Ctx<'_>) -> Result<()> {
     ctx.eval::<(), _>(FUNCTION_API_BOOT)
 }
 
-const FUNCTION_API_BOOT: &str = r#"
-(function () {
-    var apply = Reflect.apply;
-    var proto = Function.prototype;
-    var original = Object.getOwnPropertyDescriptor(proto, 'arguments');
-    if (!original || typeof original.get !== 'function') return;
-    var originalGet = original.get;
-    var empty = Object.freeze((function () { return arguments; })());
-    Object.defineProperty(proto, 'arguments', {
-        get: function () {
-            var value = apply(originalGet, this, []);
-            return value === undefined ? empty : value;
-        },
-        set: original.set,
-        enumerable: original.enumerable,
-        configurable: original.configurable,
-    });
-})();
-"#;
+const FUNCTION_API_BOOT: &str = include_str!("boot/function_api_boot.js");

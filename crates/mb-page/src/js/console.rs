@@ -80,42 +80,7 @@ pub(super) fn register_console_timers(ctx: &Ctx<'_>) -> Result<()> {
     ctx.eval::<(), _>(CONSOLE_TIMERS_BOOT)
 }
 
-const CONSOLE_TIMERS_BOOT: &str = r#"
-(function () {
-    var now = globalThis.__mb_clock_now;
-    var log = console.log, warn = console.warn;
-    var started = new Map();
-    var apply = Reflect.apply, slice = Array.prototype.slice;
-    var mapGet = Map.prototype.get, mapSet = Map.prototype.set;
-    var mapHas = Map.prototype.has, mapDelete = Map.prototype['delete'];
-    function label(value) { return value === undefined ? 'default' : String(value); }
-    function elapsed(key, extra) {
-        if (!apply(mapHas, started, [key])) {
-            warn("Timer '" + key + "' does not exist");
-            return false;
-        }
-        var args = [key + ': ' + (now() - apply(mapGet, started, [key])) + ' ms'];
-        for (var i = 0; i < extra.length; i++) args[args.length] = extra[i];
-        apply(log, null, args);
-        return true;
-    }
-    console.time = function (name) {
-        var key = label(name);
-        if (apply(mapHas, started, [key])) {
-            warn("Timer '" + key + "' already exists");
-            return;
-        }
-        apply(mapSet, started, [key, now()]);
-    };
-    console.timeLog = function (name) {
-        elapsed(label(name), apply(slice, arguments, [1]));
-    };
-    console.timeEnd = function (name) {
-        var key = label(name);
-        if (elapsed(key, [])) apply(mapDelete, started, [key]);
-    };
-})();
-"#;
+const CONSOLE_TIMERS_BOOT: &str = include_str!("boot/console_timers_boot.js");
 
 pub(super) fn register_console(
     ctx: &Ctx<'_>,
@@ -139,73 +104,4 @@ pub(super) fn register_console(
 // to the matching Rust callback. The temporary `__mb_console_*` globals
 // get deleted once the wrappers capture them — keeps `globalThis`
 // observably clean for `Object.keys(globalThis)` style enumeration.
-const CONSOLE_BOOT: &str = r#"
-(function () {
-    var join = function (args) {
-        var parts = [];
-        for (var i = 0; i < args.length; i++) parts.push(String(args[i]));
-        return parts.join(' ');
-    };
-    var sinks = {
-        log: globalThis.__mb_console_log,
-        warn: globalThis.__mb_console_warn,
-        error: globalThis.__mb_console_error,
-    };
-    var reportNative = globalThis.__mb_report_error_native;
-    var make = function (sink) {
-        return function () { sink(join(arguments)); };
-    };
-    var log = make(sinks.log);
-    // The rest of the console surface (round 5 2a — daum's ad SDKs call
-    // `console.debug`): everything is a log line in the same format,
-    // `debug` included; a failed `assert` is an error line, as in Chrome.
-    // `group` prints its label (no indentation), `count` keeps its tally
-    // per label. The `time*` family needs the engine clock and is added
-    // after the timers (`register_console_timers`).
-    var counts = new Map(), mapGet = Map.prototype.get, mapSet = Map.prototype.set;
-    var apply = Reflect.apply, slice = Array.prototype.slice;
-    function label(value) { return value === undefined ? 'default' : String(value); }
-    function group(name) {
-        return function () { sinks.log(arguments.length ? join(arguments) : name); };
-    }
-    globalThis.console = {
-        log: log,
-        warn: make(sinks.warn),
-        error: make(sinks.error),
-        debug: log, info: log, trace: log, dir: log, dirxml: log, table: log,
-        group: group('console.group'),
-        groupCollapsed: group('console.groupCollapsed'),
-        groupEnd: function () {},
-        count: function (name) {
-            var key = label(name), n = (apply(mapGet, counts, [key]) || 0) + 1;
-            apply(mapSet, counts, [key, n]);
-            sinks.log(key + ': ' + n);
-        },
-        countReset: function (name) { apply(mapSet, counts, [label(name), 0]); },
-        assert: function (condition) {
-            if (condition) return;
-            var rest = apply(slice, arguments, [1]);
-            sinks.error(rest.length ? 'Assertion failed: ' + join(rest) : 'Assertion failed');
-        },
-    };
-    // Uncaught exceptions in listeners / timers: browsers keep going and
-    // report them to the console, so do we (the agent sees them as
-    // `console:` errors). Bound to the captured sink, so a page that
-    // replaces `console` can't hide them. `err.stack` goes to Rust so the
-    // line gets `at url:line:col` like a top-level script error. Every
-    // read is guarded: `err` is whatever the page threw.
-    Object.defineProperty(globalThis, '__mb_report_error', {
-        value: function (where, err) {
-            var message = 'exception', stack = '';
-            try { message = String(err); } catch (e) {}
-            try { if (err && typeof err.stack === 'string') stack = err.stack; } catch (e) {}
-            reportNative('' + where, message, stack);
-        },
-        enumerable: false,
-    });
-    delete globalThis.__mb_console_log;
-    delete globalThis.__mb_console_warn;
-    delete globalThis.__mb_console_error;
-    delete globalThis.__mb_report_error_native;
-})();
-"#;
+const CONSOLE_BOOT: &str = include_str!("boot/console_boot.js");

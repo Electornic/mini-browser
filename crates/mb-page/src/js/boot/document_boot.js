@@ -1,0 +1,91 @@
+
+(function () {
+    var doc = {};
+
+    doc.getElementById = function (id) {
+        var nid = globalThis.__mb_doc_get_element_by_id(String(id));
+        return nid == null ? null : globalThis.__mb_make_element(nid);
+    };
+
+    doc.querySelector = function (selector) {
+        var nid = globalThis.__mb_doc_query_selector(String(selector));
+        return nid == null ? null : globalThis.__mb_make_element(nid);
+    };
+
+    doc.querySelectorAll = function (selector) {
+        var ids = globalThis.__mb_doc_query_selector_all(String(selector));
+        var out = [];
+        for (var i = 0; i < ids.length; i++) out.push(globalThis.__mb_make_element(ids[i]));
+        return out;
+    };
+
+    doc.getElementsByClassName = function (className) {
+        var ids = globalThis.__mb_doc_get_elements_by_class_name(String(className));
+        var out = [];
+        for (var i = 0; i < ids.length; i++) out.push(globalThis.__mb_make_element(ids[i]));
+        return out;
+    };
+
+    doc.createElement = function (tag) {
+        var nid = globalThis.__mb_doc_create_element(String(tag));
+        return globalThis.__mb_make_element(nid);
+    };
+
+    // createElementNS — frameworks call this for SVG (`http://www.w3.org/
+    // 2000/svg`). We don't render SVG, but the call must not throw or the
+    // whole render aborts; the namespace is dropped and a plain element is
+    // created so the DOM tree still builds.
+    doc.createElementNS = function (_ns, tag) {
+        var nid = globalThis.__mb_doc_create_element(String(tag));
+        return globalThis.__mb_make_element(nid);
+    };
+
+    doc.createTextNode = function (text) {
+        var nid = globalThis.__mb_doc_create_text_node(String(text));
+        return globalThis.__mb_make_text(nid);
+    };
+
+    doc.createDocumentFragment = function () {
+        return globalThis.__mb_make_fragment();
+    };
+
+    Object.defineProperty(doc, 'body', {
+        get: function () {
+            var nid = globalThis.__mb_doc_body();
+            return nid == null ? null : globalThis.__mb_make_element(nid);
+        },
+        configurable: true, enumerable: true,
+    });
+
+    Object.defineProperty(doc, 'documentElement', {
+        get: function () {
+            var nid = globalThis.__mb_doc_document_element();
+            return nid == null ? null : globalThis.__mb_make_element(nid);
+        },
+        configurable: true, enumerable: true,
+    });
+
+    Object.defineProperty(doc, 'head', {
+        get: function () {
+            var nid = globalThis.__mb_doc_head();
+            return nid == null ? null : globalThis.__mb_make_element(nid);
+        },
+        configurable: true, enumerable: true,
+    });
+
+    // addEventListener / removeEventListener / dispatchEvent are installed
+    // by event.rs (one definition for every target, the 'document' key).
+
+    // readyState: a string backed by a global the host's lifecycle drives
+    // ('loading' at parse time -> 'interactive' after scripts ->
+    // 'complete' after load). Defaults to 'loading' for a fresh runtime.
+    if (typeof globalThis.__mb_ready_state !== 'string') {
+        globalThis.__mb_ready_state = 'loading';
+    }
+    Object.defineProperty(doc, 'readyState', {
+        get: function () { return globalThis.__mb_ready_state; },
+        configurable: true, enumerable: true,
+    });
+
+    globalThis.document = doc;
+})();

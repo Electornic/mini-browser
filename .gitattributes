@@ -2,3 +2,4 @@
 *.toml text
 *.md text
 *.lock text
+*.js text
