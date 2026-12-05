@@ -225,15 +225,22 @@ fn decode_svg(url: Url, bytes: &[u8]) -> Result<LoadedImage, ResourceError> {
     // 1e9–1e10. Refuse content reaching past MAX_SVG_CANVAS_COORDINATE (100×
     // under that, 244× the raster side) before tiny-skia sees it. The root
     // group's stroke / layer boxes cover every descendant, strokes and
-    // filter regions included.
+    // filter regions included. usvg 0.50 returns `None` for "no such box":
+    // an empty root has neither. A path whose box can't be computed (a
+    // non-finite transform, e.g. a 3e38 size over a tiny viewBox) is left
+    // out of the unions — usvg 0.49 dropped such a path at parse time, 0.50
+    // keeps it and tiny-skia draws nothing for it (same blank pixels; the
+    // image fuzzer's decoded count is unchanged). Any finite extent, however
+    // large, is in the root box and checked here.
     let root = tree.root();
     let extents = [
         root.abs_stroke_bounding_box(),
-        root.abs_layer_bounding_box().to_rect(),
+        root.abs_layer_bounding_box().map(|r| r.to_rect()),
     ];
     let within = |v: f32| v.is_finite() && (v * scale).abs() <= MAX_SVG_CANVAS_COORDINATE;
     if !extents
         .iter()
+        .flatten()
         .all(|r| within(r.left()) && within(r.top()) && within(r.right()) && within(r.bottom()))
     {
         return Err(ResourceError::DecodeImage(
@@ -309,14 +316,15 @@ fn xml_depth(doc: &resvg::usvg::roxmltree::Document) -> usize {
 
 /// Upper bound on the pixels resvg allocates for isolated-group layers:
 /// each layer box (scaled to the raster), capped like resvg caps it at 25×
-/// the raster area. Iterative — group nesting is page input.
+/// the raster area. A group without a layer box (usvg 0.50 `None` — empty
+/// or zero-sized) gets no layer: resvg skips it. Iterative — group nesting
+/// is page input.
 fn isolated_layer_pixels(root: &resvg::usvg::Group, scale: f32, raster_area: f64) -> f64 {
     let per_layer_cap = 25.0 * raster_area;
     let mut total = 0.0;
     let mut stack = vec![root];
     while let Some(group) = stack.pop() {
-        if group.should_isolate() {
-            let layer = group.abs_layer_bounding_box();
+        if let (true, Some(layer)) = (group.should_isolate(), group.abs_layer_bounding_box()) {
             let area = f64::from(layer.width() * scale) * f64::from(layer.height() * scale);
             total += if area.is_finite() {
                 area.min(per_layer_cap)
