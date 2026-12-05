@@ -562,6 +562,52 @@ mb-dom (2,491 줄)
 ### 노력
 2일(집계 스크립트 포함).
 
+### 결과 (2026-12-06)
+
+**측정 코드** `7eb598f`(동작 0 — 프로파일이 꺼지면 같은 경로): `js::run_scripts`·`js::eval`(스크립트마다, 상세 = 쿼리 뗀 URL — `profile::time_block_detail`·`url_without_query`, 단위 테스트 +1 → 1572)·`js::drain_jobs`·`js::dispatch_event`. `compat_probe` 가 `probe::navigate` 로 로드 끝을 표시. `scripts/profile-corpus.py`(사이트·구간 표, 5회 중앙값/`--min`, `--scripts N`)·`scripts/profile-top.py`(samply 집계 — 자기·포함 시간, `--under`·`--callers`). 검증 `r55-prof`: 테스트 1572(이름은 새 테스트 하나만 늘어남), 코퍼스 `r55-base` 와 같음 — `MB_PROFILE=1` 로 돌린 `r55-prof-try` 도 같음.
+
+**기계**: M4 Pro 12코어. 다른 `cargo`·에이전트·퍼저 없음. 사용자 VM(`Virtualization`)·Android 에뮬레이터가 켜져 있어 부하 평균 4.5–6(`compat-cache/corpus/r55-prof-machine.log`). 5회 중앙값과 최솟값 차이 약 2% — 표는 안정.
+
+#### 코퍼스 분해 — `r55-prof-1…5`(`MB_PROFILE=1`, 오프라인, ms 중앙값, 로드 = `probe::navigate`)
+
+| 사이트 | 로드 | 받기·파싱(`load_remote_document`) | 스크립트(`run_scripts`) | 스타일(`style_tree`) | 레이아웃(`layout_tree`) | 나머지 |
+|---|---|---|---|---|---|---|
+| yna | 1031 | 48 | 187 | 497 | 194 | 105 |
+| hani | 780 | 14 | 364 | 39 | 250 | 113 |
+| korea-kr | 729 | 28 | 495 | 22 | 110 | 74 |
+| apple | 546 | 21 | 123 | 73 | 144 | 185 |
+| github | 537 | 36 | 91 | 206 | 160 | 44 |
+| 23곳 합 | 6417 | 261(4%) | 2381(37%) | 1050(16%) | 1712(27%) | 1013(16%) |
+
+- 레이아웃의 87% 가 `taffy::compute_layout`(그 안이 우리 `measure_boundary` → 블록·글 배치). 받기·파싱의 77% 는 이미지(`load_images` — 캐시에서 읽기 + 디코드). 그리기·래스터는 에이전트 로드에 없다(관찰은 상자까지).
+- **한 로드에 스타일·레이아웃 전체 패스가 여러 번**: 빈 페이지 한 번(0 ms) 다음에 진짜 패스 1–4번(yna·apple·microsoft 2, hani 4). yna 는 255 + 251 ms — 스크립트·정착 뒤 DOM 이 바뀌어 처음부터 다시 함.
+- "나머지" = 스크립트 뒤 정착(가상 시계 타이머·`load` 처리), 관찰 만들기 등 — 구간이 없는 곳.
+- 느린 스크립트는 대개 남의 것(광고 `gpt.js`·`pubads_impl.js`, 분석 `gtag`, 결제벽 `tinypass`): 사이트당 상위 하나가 30–220 ms. hani 의 Next.js 페이지 번들 하나가 221 ms, google 검색 번들 하나가 162 ms.
+
+#### 샘플링 — samply(`profile_load`, 오프라인, 4 kHz, `line-tables-only`, 파일은 `compat-cache/prof/`)
+
+yna·hani·korea-kr·github(가장 느린 넷) + naver. 숫자는 프로파일 전체 샘플 대비(`profile_load` 는 받기·스크립트·첫 프레임·둘째 프레임 — 코퍼스 경로와 같은 부품).
+
+| # | 핫스팟 | 위치 | 비중 | 원인 | 고칠 크기 → D9 |
+|---|---|---|---|---|---|
+| H1 | 선택자 매칭 | `selectors::matching::matches_complex_selector_internal`(`cascade::specified_values` 에서) | 스타일 패스의 53–79%(yna 60%·github 79%·korea-kr 53%) | 조상 결합자마다 조상을 걷는다 — Bloom 없음 | **6차 3b(Bloom) 과녁 확인** |
+| H2 | 클래스 비교마다 공백 나누기 | `dom_select::MatchingElement::has_class` → `str::split_whitespace` | 전체의 yna 8.2%·github 12.1%·korea-kr 7.5%·hani 2.6% (자기 시간) | `class` 속성 글을 호출마다 나눔. 대부분은 없는 이름(조상 검사) | **빠른 수정 Q1** |
+| H3 | 폰트 파일 다시 열기 | cosmic-text `FontMatchKey::new` 의 가변 굵기 검사 → fontdb `with_face_data` → `open`/`mmap`/`munmap` | 전체의 naver 13.1%·hani 9.7%·github 6.6%·yna 4.0%·korea-kr 2.8%. 레이아웃 패스 안에서는 27–43% | 시스템 폰트가 `Source::File` 이라 굵기가 다른 면을 볼 때마다 파일을 열고 매핑하고 닫음 | **빠른 수정 Q2** |
+| H4 | 레이아웃 깊은 복사 | 레이아웃 패스 안 `Clone`(`StyledNode`·`Value`·`String`·`BTreeMap`) | 레이아웃 패스의 yna 41%·github 33%·hani 22% | `box_tree::prepare` 의 `needs_copy` 복사 | **6차 3a 과녁 확인** |
+| H5 | `getComputedStyle` 이 전체 스타일을 다시 | `js::computed_style::ComputedStyles::values` → `style_tree_with_state` | korea-kr 57%·hani 17% | 캐시가 문서 `revision` 단위 — 스크립트가 DOM 을 바꾸고 읽기를 번갈아 하면 매번 전체 패스 | 큼(부분 다시 스타일) — **7차 후보** |
+| H6 | 폰트 시스템 시작 | `font_system::install_fonts` → fontdb 시스템 폰트 훑기 + SipHash | 33–48 ms(프로세스·폰트 묶음당 한 번) | `FontSystem::new` | 세션당 한 번이라 낮음 — 손대지 않음 |
+| H7 | JS 파싱·실행 | QuickJS(`JS_CallInternal`·`js_parse_*`) | hani 52%·korea-kr 68%(H5 포함) | 페이지·광고 스크립트 자체 | 엔진 밖 — 없음 |
+
+**빠른 수정 후보(D9 가 — 사용자가 고른 것만, 동작 0)**:
+- **Q1 `has_class` 앞에 부분 문자열 검사**(0.5일): 대소문자 구분일 때 `class` 글에 이름이 부분 문자열로도 없으면 바로 `false`(토큰이면 반드시 부분 문자열 — 답이 같음). 무작위 속성 테스트(앞뒤 같음). 기대: H2 의 대부분(없는 이름) 제거 — github 스타일 패스 약 −30%.
+- **Q2 시스템 폰트 면을 공유 매핑으로**(0.5–1일): `FontSystem::new` 뒤 fontdb `make_shared_face_data` 로 파일당 한 번 매핑해 두면 `with_face_data` 가 다시 열지 않음. 시작 비용(H6)이 조금 늘 수 있어 재고, `unsafe`(매핑 중 파일이 바뀌면 안 됨 — 시스템 폰트라 받아들일 만한지) 판단 필요. 기대: H3 대부분 — naver 로드 약 −10%.
+
+**프레임 시간(사람 창)** — 2026-12-05 "렉"의 답은 사용자 실행이 필요(아래 명령, 스크롤·타이핑 뒤 창을 닫으면 `frame::total` 줄을 분석):
+
+```bash
+MB_PROFILE=1 MB_NET_CACHE=$PWD/compat-cache/net MB_NET_CACHE_OFFLINE=1 cargo run --release --bin mb-shell -- https://www.naver.com/ 2> compat-cache/prof/shell-naver.stderr
+```
+
 ---
 
 ## 5.5차 전체 노력·위험 요약
@@ -585,7 +631,7 @@ mb-dom (2,491 줄)
 | 3′ `url` 2.5.9 | ✅ | `d28a441` | 1571 (+1 `nested_blob_url_origin_is_opaque_and_does_not_recurse`) | | RUSTSEC-2026-0592 — 사용자 "지금 올려" |
 | 4 큰 파일 | ✅ | `d2dd69b`·`e886b8e`·`6fdbce2`·`3c8c0d4`·`6ba9a78`·`dc74acb`·`6c1a770`·`87bf4c2`·`4195bfa` | 1571 (이름 같음) | 0 | 옮김만, `src` 1,500 줄 넘는 것 2(이유 — [결과](#결과-2026-12-06-2)), 퍼저 3만 0 |
 | 5 툴체인·의존성 | ✅ | `5536b33`·`be7786a`·`23c1cda`·`410ae88`·`b7875c6`·`bb2f2d4`·`cc3b4cb` | 1571 (이름 같음) | 0(5a 광고 표본 잡음 — 재실행 같음) | 1.100.1, `cargo update` 52, 메이저 넷, `resvg` 합성 SVG 픽셀만 바뀜(사용자 받아들임), 퍼저 3만 0 — [결과](#결과-2026-12-06-3) |
-| 6 성능 프로파일 | 대기 | | | | |
+| 6 성능 프로파일 | 진행 — 측정·보고 끝, 빠른 수정 선택·프레임 시간 대기 | `7eb598f`(측정 코드) | 1572 (+1 `url_without_query`) | 0 | 코퍼스 5회 분해·samply 5곳, 핫스팟 H1–H7, 빠른 수정 Q1·Q2 — [결과](#결과-2026-12-06-4) |
 
 ## 부록 — 라벨
 
