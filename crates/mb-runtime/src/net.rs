@@ -178,6 +178,63 @@ pub fn load_script(url: &Url) -> Result<String, NetworkError> {
     String::from_utf8(response.body).map_err(|_| NetworkError::InvalidBodyEncoding)
 }
 
+/// A module script (compat round 5 3d): like [`load_script`] — same request
+/// kind, so the same cache entry — but, as Chrome does for modules only,
+/// the response must carry a JavaScript MIME type (HTML "JavaScript MIME
+/// type essence match"); anything else (a cached HTML soft-404, a
+/// `text/plain` file) is refused, which the page sees as the script's
+/// `error`, not a syntax error. Classic scripts stay lenient
+/// (`load_script` is not changed).
+pub fn load_module_script(url: &Url) -> Result<String, NetworkError> {
+    let response = fetch_as(RequestKind::Script, url, "GET", &[], &[])?.response;
+
+    if response.status_code != 200 {
+        return Err(NetworkError::HttpStatus(
+            response.status_code,
+            response.reason_phrase,
+        ));
+    }
+
+    let content_type = response.header("content-type").unwrap_or("");
+    if !is_javascript_mime(content_type) {
+        return Err(NetworkError::UnexpectedContentType(
+            content_type.to_string(),
+        ));
+    }
+
+    String::from_utf8(response.body).map_err(|_| NetworkError::InvalidBodyEncoding)
+}
+
+/// HTML's JavaScript MIME type essences (parameters such as `charset`
+/// ignored, ASCII case-insensitive).
+pub fn is_javascript_mime(content_type: &str) -> bool {
+    let essence = content_type
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    matches!(
+        essence.as_str(),
+        "application/ecmascript"
+            | "application/javascript"
+            | "application/x-ecmascript"
+            | "application/x-javascript"
+            | "text/ecmascript"
+            | "text/javascript"
+            | "text/javascript1.0"
+            | "text/javascript1.1"
+            | "text/javascript1.2"
+            | "text/javascript1.3"
+            | "text/javascript1.4"
+            | "text/javascript1.5"
+            | "text/jscript"
+            | "text/livescript"
+            | "text/x-ecmascript"
+            | "text/x-javascript"
+    )
+}
+
 pub fn load_image(url: &Url) -> Result<Vec<u8>, NetworkError> {
     let response = fetch_as(RequestKind::Image, url, "GET", &[], &[])?.response;
 

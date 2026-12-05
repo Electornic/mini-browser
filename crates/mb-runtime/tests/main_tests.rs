@@ -817,8 +817,9 @@ mod tests {
 
     #[test]
     fn script_survey_counts_modules_and_nomodule_apart() {
-        // The document's module scripts (none runs), nomodule classics (they
-        // run today — inside `run` too), JSON-LD in neither.
+        // The document's module scripts (counted; neither completes here —
+        // `/app.js` and `/x.js` aren't served), nomodule classics (skipped
+        // since modules run — round 5 3d), JSON-LD in neither.
         let before = mb_runtime::js::script_survey_stats();
         let _browser = browser_with_html(
             "<div><script type=module src=/app.js></script><script type=module>import x from '/x.js';</script>\
@@ -833,10 +834,10 @@ mod tests {
             "external + inline with text"
         );
         assert_eq!(after.modules_completed, before.modules_completed);
-        assert_eq!(after.nomodule_run - before.nomodule_run, 2);
-        assert_eq!(after.nomodule_completed - before.nomodule_completed, 1);
-        assert_eq!(after.run - before.run, 3);
-        assert_eq!(after.completed - before.completed, 2);
+        assert_eq!(after.nomodule_run, before.nomodule_run);
+        assert_eq!(after.nomodule_completed, before.nomodule_completed);
+        assert_eq!(after.run - before.run, 1);
+        assert_eq!(after.completed - before.completed, 1);
     }
 
     #[test]

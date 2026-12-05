@@ -78,6 +78,12 @@ pub(super) struct ScriptTask {
     pub(super) label: String,
     /// `None` = the fetch failed or the URL isn't http(s): `error`.
     pub(super) body: Option<String>,
+    /// A module script (round 5 3d): run through the module loader.
+    /// `label` is then the absolute URL (external) or `{doc}#dynamic-n`.
+    pub(super) module: bool,
+    /// It has a `src` (only `load` / `error` for those; an inline module
+    /// still gets `error` when its imports fail).
+    pub(super) external: bool,
 }
 
 /// One document's dynamic script state (lives in its `JsRuntime`).
@@ -160,14 +166,15 @@ pub(super) struct Env {
     pub(super) console: ConsoleBuffer,
     pub(super) dynamic: SharedDynamicScripts,
     pub(super) links: SharedLinkSheets,
+    pub(super) modules: super::modules::SharedModuleHost,
 }
 
 /// Prepare a connected, not-yet-started script made by a page script (HTML
 /// "prepare the script element"): `NOT_STARTED` (no `src`, no text — stays
 /// eligible), `STARTED` (nothing more to do now: not JS, a module, over the
 /// cap, or an external one fetched and queued) or `RUN_INLINE`.
-fn prepare(env: &Env, id: NodeId) -> i32 {
-    let (src, type_attr) = {
+fn prepare(ctx: &Ctx<'_>, env: &Env, id: NodeId) -> i32 {
+    let (src, type_attr, nomodule) = {
         let document = env.dom.borrow();
         let Some(element) = document.element_data(id) else {
             return NOT_STARTED;
@@ -176,17 +183,33 @@ fn prepare(env: &Env, id: NodeId) -> i32 {
         if src.is_none() && !crate::state::has_script_text(&document, id) {
             return NOT_STARTED;
         }
-        (src, element.attributes.get("type").cloned())
+        (
+            src,
+            element.attributes.get("type").cloned(),
+            element.attributes.contains_key("nomodule"),
+        )
     };
     let classic = crate::state::is_classic_script_type(type_attr.as_deref());
-    if !classic && !crate::state::is_module_script_type(type_attr.as_deref()) {
+    let module = crate::state::is_module_script_type(type_attr.as_deref());
+    if crate::state::is_import_map_type(type_attr.as_deref()) {
+        // An inserted import map merges (round 5 3d — HTML today); one with
+        // `src` is not a thing.
+        if src.is_none() {
+            let text = script_text(env, id);
+            let document_url = env.location_url.borrow().clone();
+            super::modules::register_import_map(ctx, &env.modules, &text, &document_url);
+        }
+        return STARTED;
+    }
+    if !classic && !module {
+        return STARTED;
+    }
+    // Modules run (3d), so a classic `nomodule` script never does (HTML
+    // "prepare the script element").
+    if classic && nomodule {
         return STARTED;
     }
     super::survey::note_dynamic_script();
-    if !classic {
-        // Module scripts run from step 3d.
-        return STARTED;
-    }
     {
         let mut dynamic = env.dynamic.borrow_mut();
         if dynamic.started >= MAX_DYNAMIC_SCRIPTS {
@@ -203,17 +226,87 @@ fn prepare(env: &Env, id: NodeId) -> i32 {
         }
         dynamic.started += 1;
     }
+    let document_url = env.location_url.borrow().clone();
+    if module {
+        // A module runs in a task (HTML: once its graph is fetched); the
+        // entry is fetched here like a classic one, MIME-checked, and its
+        // imports by the module loader when the task imports it.
+        let task = match src {
+            Some(src) => {
+                let url = super::util::resolve_against_document(&document_url, src.trim());
+                let body = if src.trim().is_empty() {
+                    None
+                } else {
+                    fetch_module(&url)
+                };
+                ScriptTask {
+                    node: id,
+                    label: url,
+                    body,
+                    module: true,
+                    external: true,
+                }
+            }
+            None => ScriptTask {
+                node: id,
+                label: next_dynamic_label(env),
+                body: Some(script_text(env, id)),
+                module: true,
+                external: false,
+            },
+        };
+        env.dynamic.borrow_mut().tasks.push_back(task);
+        return STARTED;
+    }
     let Some(src) = src else {
         return RUN_INLINE;
     };
-    let document_url = env.location_url.borrow().clone();
     let body = fetch_script(&document_url, &src);
     env.dynamic.borrow_mut().tasks.push_back(ScriptTask {
         node: id,
         label: src,
         body,
+        module: false,
+        external: true,
     });
     STARTED
+}
+
+/// A dynamic module entry's body: http(s) only, a JavaScript MIME type
+/// (`net::load_module_script`), else `None` — `error`.
+fn fetch_module(url: &str) -> Option<String> {
+    let parsed = net::Url::parse(url).ok()?;
+    match net::load_module_script(&parsed) {
+        Ok(body) => Some(body),
+        Err(err) => {
+            let shown = super::error_location::display_url(url);
+            eprintln!("[module] {shown}: {err:?}");
+            None
+        }
+    }
+}
+
+/// A script element's text (its direct Text children).
+fn script_text(env: &Env, id: NodeId) -> String {
+    let document = env.dom.borrow();
+    let mut text = String::new();
+    if let Some(node) = document.get(id) {
+        for &child in &node.children {
+            if let Some(NodeType::Text(t)) = document.get(child).map(|n| &n.node_type) {
+                text.push_str(t);
+            }
+        }
+    }
+    text
+}
+
+/// The next `{document}#dynamic-{n}` label.
+fn next_dynamic_label(env: &Env) -> String {
+    let mut dynamic = env.dynamic.borrow_mut();
+    let n = dynamic.next_inline;
+    dynamic.next_inline += 1;
+    let page = super::error_location::display_url(&env.location_url.borrow());
+    format!("{page}#dynamic-{n}")
 }
 
 /// The body of `src` resolved against the document, or `None`: an empty
@@ -318,25 +411,8 @@ fn link_sheet_url(env: &Env, id: NodeId) -> Option<String> {
 /// Run a prepared inline dynamic script now, in this context (see the
 /// header). An exception comes back to the JS caller, which reports it.
 fn run_inline(ctx: &Ctx<'_>, env: &Env, id: NodeId) -> Result<()> {
-    let source = {
-        let document = env.dom.borrow();
-        let mut text = String::new();
-        if let Some(node) = document.get(id) {
-            for &child in &node.children {
-                if let Some(NodeType::Text(t)) = document.get(child).map(|n| &n.node_type) {
-                    text.push_str(t);
-                }
-            }
-        }
-        text
-    };
-    let label = {
-        let mut dynamic = env.dynamic.borrow_mut();
-        let n = dynamic.next_inline;
-        dynamic.next_inline += 1;
-        let page = super::error_location::display_url(&env.location_url.borrow());
-        format!("{page}#dynamic-{n}")
-    };
+    let source = script_text(env, id);
+    let label = next_dynamic_label(env);
     env.sources
         .borrow_mut()
         .insert(label.clone(), Rc::from(source.as_str()));
@@ -364,7 +440,9 @@ pub(super) fn register_insertion(ctx: &Ctx<'_>, env: Env) -> Result<()> {
     let env_g = env.clone();
     globals.set(
         "__mb_insertion_prepare",
-        Func::from(move |id: u32| -> i32 { prepare(&env_g, NodeId::from_raw(id)) }),
+        Func::from(move |ctx: Ctx<'_>, id: u32| -> i32 {
+            prepare(&ctx, &env_g, NodeId::from_raw(id))
+        }),
     )?;
     let env_l = env.clone();
     globals.set(

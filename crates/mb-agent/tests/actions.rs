@@ -1470,16 +1470,6 @@ fn compat5_9_link_onload_turns_the_print_sheet_on() {
 }
 
 #[test]
-fn compat5_10_nomodule_fallback_runs_today() {
-    let server = Server::start();
-    let mut b = browser(ApproveMode::Deny);
-    let page = compat5_page(&mut b, &server);
-    assert!(has_named(&page, Role::Link, "Legacy app"));
-    assert!(!has_named(&page, Role::Link, "Module app"));
-}
-
-#[test]
-#[ignore = "compat5 item 10 — step 3d (ES modules)"]
 fn compat5_10_module_runs_and_nomodule_does_not() {
     let server = Server::start();
     let mut b = browser(ApproveMode::Deny);

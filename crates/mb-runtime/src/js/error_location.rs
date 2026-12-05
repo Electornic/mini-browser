@@ -90,12 +90,13 @@ pub fn display_url(url: &str) -> String {
 }
 
 /// `inline-{n}` — the fragment `collect_script_sources` gives inline
-/// scripts — or `dynamic-{n}`, an inline script a page script inserted
-/// (`js/insertion.rs`).
+/// scripts — `dynamic-{n}`, an inline script a page script inserted
+/// (`js/insertion.rs`), or `module-{n}`, an inline module (round 5 3d).
 pub fn is_inline_label(fragment: &str) -> bool {
     fragment
         .strip_prefix("inline-")
         .or_else(|| fragment.strip_prefix("dynamic-"))
+        .or_else(|| fragment.strip_prefix("module-"))
         .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
 }
 

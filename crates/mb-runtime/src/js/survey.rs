@@ -16,7 +16,8 @@
 //!     `completed`, the old `js_scripts` value — unchanged);
 //!   * nomodule — the subset of those carrying `nomodule` (they run today
 //!     and stop running once modules do, step 3d);
-//!   * module — the document's `type=module` scripts (none run yet);
+//!   * module — the document's `type=module` scripts (they run from 3d —
+//!     `completed` = evaluated to the end);
 //!   * dynamic — JS-type scripts a page script connected through a DOM
 //!     insertion method (`js/insertion.rs` — none run yet, step 3b).
 
@@ -84,10 +85,15 @@ pub(crate) fn note_script_run(completed: bool, nomodule: bool) {
     }
 }
 
-/// The document holds one more module script (none runs yet — step 3d
-/// counts completions beside it).
+/// The document holds one more module script (3d counts completions
+/// beside it — [`note_module_completed`]).
 pub(crate) fn note_module_script() {
     bump(&MODULES);
+}
+
+/// A document module script evaluated to its end (compat round 5 3d).
+pub(crate) fn note_module_completed() {
+    bump(&MODULES_COMPLETED);
 }
 
 /// A page script connected one more JS-type script (compat round 5 P1;

@@ -925,3 +925,243 @@ fn removed_style_leaves_the_sheet_list() {
     assert!(view_paints(&mut browser, (2, 2, 2)));
     assert!(!view_paints(&mut browser, (1, 1, 1)));
 }
+
+// ---- 3d: ES modules ----------------------------------------------------------
+
+#[test]
+fn module_static_import_runs_in_defer_order() {
+    // A module runs with the deferred scripts, in document order, after
+    // its static imports; all before `DOMContentLoaded`.
+    let (port, _) = serve(&[
+        (
+            "/m.js",
+            "200 OK",
+            JS,
+            "import { x } from './dep.js'; log.push('m:' + x);",
+        ),
+        (
+            "/dep.js",
+            "200 OK",
+            JS,
+            "export const x = 'dep'; log.push('dep');",
+        ),
+        ("/d.js", "200 OK", JS, "log.push('d');"),
+        (
+            "/page.html",
+            "200 OK",
+            HTML,
+            "<html><body><script>var log = ['c1'];\
+             document.addEventListener('DOMContentLoaded', function () { log.push('dcl'); });</script>\
+             <script type=module src=/m.js></script><script defer src=/d.js></script>\
+             <script>log.push('c2');</script></body></html>",
+        ),
+    ]);
+    let mut browser = navigated(port, "/page.html");
+    assert_eq!(log_of(&mut browser), "\"c1 c2 dep m:dep d dcl\"");
+}
+
+#[test]
+fn dynamic_import_resolves() {
+    let (port, _) = serve(&[("/m.js", "200 OK", JS, "export const v = 'loaded';")]);
+    let mut browser = served_page(
+        port,
+        "<html><body><script>var log = [];\
+         import('/m.js').then(function (ns) { log.push(ns.v); }, function (e) { log.push('rejected:' + e); });\
+         log.push('sync');</script></body></html>",
+    );
+    assert_eq!(log_of(&mut browser), "\"sync loaded\"");
+}
+
+#[test]
+fn dynamic_import_in_external_classic_script_resolves_against_its_url() {
+    let (port, _) = serve(&[
+        (
+            "/js/a.js",
+            "200 OK",
+            JS,
+            "import('./b.js').then(function (ns) { log.push(ns.v); }, function (e) { log.push('rejected'); });",
+        ),
+        ("/js/b.js", "200 OK", JS, "export const v = 'js/b';"),
+        ("/b.js", "200 OK", JS, "export const v = 'root b';"),
+        (
+            "/page.html",
+            "200 OK",
+            HTML,
+            "<html><body><script>var log = [];</script><script src=js/a.js></script></body></html>",
+        ),
+    ]);
+    let mut browser = navigated(port, "/page.html");
+    assert_eq!(log_of(&mut browser), "\"js/b\"");
+}
+
+#[test]
+fn import_meta_url_is_module_url() {
+    let (port, _) = serve(&[
+        ("/js/m.js", "200 OK", JS, "log.push(import.meta.url);"),
+        (
+            "/page.html",
+            "200 OK",
+            HTML,
+            "<html><body><script>var log = [];</script>\
+             <script type=module src=/js/m.js></script>\
+             <script type=module>log.push(import.meta.url);</script></body></html>",
+        ),
+    ]);
+    let mut browser = navigated(port, "/page.html");
+    assert_eq!(
+        log_of(&mut browser),
+        format!("\"http://127.0.0.1:{port}/js/m.js http://127.0.0.1:{port}/page.html\"")
+    );
+}
+
+#[test]
+fn import_maps_merge_first_wins() {
+    // Two document maps and one a script inserts: merged, the first rule
+    // for a specifier wins; an unmapped bare specifier is a TypeError.
+    let (port, _) = serve(&[
+        ("/a1.js", "200 OK", JS, "export default 'a1';"),
+        ("/a2.js", "200 OK", JS, "export default 'a2';"),
+        ("/b.js", "200 OK", JS, "export default 'b';"),
+        ("/c.js", "200 OK", JS, "export default 'c';"),
+        ("/lib/x.js", "200 OK", JS, "export default 'lib/x';"),
+    ]);
+    let mut browser = served_page(
+        port,
+        "<html><head>\
+         <script type=importmap>{\"imports\": {\"a\": \"/a1.js\", \"lib/\": \"/lib/\"}}</script>\
+         <script type=importmap>{\"imports\": {\"a\": \"/a2.js\", \"b\": \"/b.js\"}}</script>\
+         </head><body><script>var log = [];\
+         var m = document.createElement('script'); m.type = 'importmap';\
+         m.textContent = '{\"imports\": {\"c\": \"/c.js\", \"b\": \"/a2.js\"}}';\
+         document.head.appendChild(m);\
+         function load(s) { return import(s).then(function (ns) { return ns.default; }, function (e) { return e.name; }); }\
+         Promise.all([load('a'), load('b'), load('c'), load('lib/x.js'), load('zzz')])\
+           .then(function (all) { log.push(all.join(',')); });\
+         </script></body></html>",
+    );
+    assert_eq!(log_of(&mut browser), "\"a1,b,c,lib/x,TypeError\"");
+}
+
+#[test]
+fn nomodule_is_skipped_when_modules_run() {
+    let mut browser = page_with_scripts(
+        "<html><body><script>var log = [];</script>\
+         <script nomodule>log.push('legacy');</script>\
+         <script type=module>log.push('module');\
+         var s = document.createElement('script'); s.noModule = true; s.setAttribute('nomodule', '');\
+         s.textContent = \"log.push('dynamic legacy')\"; document.body.appendChild(s);\
+         log.push('after');</script></body></html>",
+        &[],
+    );
+    assert_eq!(log_of(&mut browser), "\"module after\"");
+}
+
+#[test]
+fn module_is_strict_and_current_script_null() {
+    let mut browser = page_with_scripts(
+        "<html><body><script>var log = [];</script><script type=module>\
+         log.push(String(document.currentScript));\
+         try { undeclaredGlobal = 1; log.push('sloppy'); } catch (e) { log.push(e.name); }\
+         log.push(typeof this);\
+         </script></body></html>",
+        &[],
+    );
+    assert_eq!(log_of(&mut browser), "\"null ReferenceError undefined\"");
+}
+
+#[test]
+fn module_evaluation_error_reports_module_url() {
+    let (port, _) = serve(&[
+        ("/js/m.js", "200 OK", JS, "var a = 1;\nnull.boom;\n"),
+        (
+            "/page.html",
+            "200 OK",
+            HTML,
+            "<html><body><script type=module src=/js/m.js></script></body></html>",
+        ),
+    ]);
+    let browser = navigated(port, "/page.html");
+    let errors = console_lines(&browser, "error");
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert!(errors[0].starts_with("Uncaught in script: "), "{errors:?}");
+    assert!(
+        errors[0].contains(&format!("http://127.0.0.1:{port}/js/m.js:2:")),
+        "{errors:?}"
+    );
+}
+
+#[test]
+fn non_js_mime_module_fires_error() {
+    // Chrome refuses a module served as something other than JavaScript
+    // (a cached HTML soft-404 must be an `error`, not a syntax error).
+    let (port, _) = serve(&[
+        ("/html.js", "200 OK", HTML, "log.push('ran-html');"),
+        ("/plain.js", "200 OK", "text/plain", "export default 1;"),
+        (
+            "/page.html",
+            "200 OK",
+            HTML,
+            "<html><body><script>var log = [];</script>\
+             <script type=module src=/html.js onload=\"log.push('load')\" onerror=\"log.push('error')\"></script>\
+             <script>\
+             var s = document.createElement('script'); s.type = 'module'; s.src = '/plain.js';\
+             s.onerror = function () { log.push('dynamic-error'); };\
+             document.body.appendChild(s);\
+             import('/plain.js').then(function () { log.push('resolved'); }, function (e) { log.push(e.name); });\
+             </script></body></html>",
+        ),
+    ]);
+    let mut browser = navigated(port, "/page.html");
+    let log = log_of(&mut browser);
+    for part in ["error", "dynamic-error", "TypeError"] {
+        assert!(
+            log.split(['"', ' ']).any(|p| p == part),
+            "{part} missing: {log}"
+        );
+    }
+    assert!(!log.contains("ran-html"), "{log}");
+    assert!(!log.contains("resolved"), "{log}");
+    assert!(!log.contains("load"), "{log}");
+}
+
+#[test]
+fn module_graph_is_capped() {
+    // A static import chain deeper than the cap (64) fails instead of
+    // running on; one warning line.
+    let bodies: Vec<String> = (0..80)
+        .map(|n| format!("import './c{}.js'; log.push({n});", n + 1))
+        .collect();
+    let paths: Vec<String> = (0..80).map(|n| format!("/c{n}.js")).collect();
+    let routes: Vec<(&str, &str, &str, &str)> = paths
+        .iter()
+        .zip(&bodies)
+        .map(|(p, b)| (p.as_str(), "200 OK", JS, b.as_str()))
+        .collect();
+    let (port, _) = serve(&routes);
+    let mut browser = served_page(
+        port,
+        "<html><body><script>var log = [];\
+         import('/c0.js').then(function () { log.push('resolved'); }, function (e) { log.push('rejected'); });\
+         </script></body></html>",
+    );
+    assert_eq!(log_of(&mut browser), "\"rejected\"");
+    let warnings = console_lines(&browser, "warn");
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(warnings[0].contains("64"), "{warnings:?}");
+}
+
+#[test]
+fn data_url_module_is_refused() {
+    // Nothing executes from `data:` / `blob:` (compat round 5 보안).
+    let mut browser = page_with_scripts(
+        "<html><body><script>var log = [];</script>\
+         <script type=module src=\"data:text/javascript,log.push('data-entry')\" onerror=\"log.push('error')\"></script>\
+         <script>import('data:text/javascript,log.push(\"data-import\")')\
+           .then(function () { log.push('resolved'); }, function (e) { log.push(e.name); });</script>\
+         </body></html>",
+        &[],
+    );
+    let log = log_of(&mut browser);
+    assert!(!log.contains("data-"), "{log}");
+    assert!(log.contains("error") && log.contains("TypeError"), "{log}");
+}

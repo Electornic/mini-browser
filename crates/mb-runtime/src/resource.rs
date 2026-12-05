@@ -79,11 +79,18 @@ pub fn load_scripts(document: &Document, base_url: &Url) -> HashMap<String, Stri
     let fetched: Vec<(String, String)> = std::thread::scope(|scope| {
         let handles: Vec<_> = pairs
             .iter()
-            .map(|(raw_src, url)| {
+            .map(|(raw_src, url, module)| {
                 scope.spawn(move || {
-                    net::load_script(url)
-                        .ok()
-                        .map(|body| (raw_src.clone(), body))
+                    // A module entry (round 5 3d) must be JavaScript by
+                    // MIME, as the module loader checks for the rest of
+                    // its graph; a refused one is simply not here, which
+                    // the document sees as its `error`.
+                    let body = if *module {
+                        net::load_module_script(url)
+                    } else {
+                        net::load_script(url)
+                    };
+                    body.ok().map(|body| (raw_src.clone(), body))
                 })
             })
             .collect();
@@ -280,7 +287,7 @@ fn collect_script_src_pairs(
     document: &Document,
     id: NodeId,
     base_url: &Url,
-    out: &mut Vec<(String, Url)>,
+    out: &mut Vec<(String, Url, bool)>,
 ) {
     let Some(node) = document.get(id) else {
         return;
@@ -293,7 +300,10 @@ fn collect_script_src_pairs(
         if let Some(src) = element.attributes.get("src")
             && let Some(url) = resolve_attr(Some(src), base_url)
         {
-            out.push((src.clone(), url));
+            let module = crate::state::is_module_script_type(
+                element.attributes.get("type").map(String::as_str),
+            );
+            out.push((src.clone(), url, module));
         }
         // `<script>` content is never nested HTML — don't recurse into it.
         return;

@@ -13,7 +13,8 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use rquickjs::{
-    CatchResultExt, CaughtError, Context, Function, Runtime, Value, context::EvalOptions,
+    CatchResultExt, CaughtError, Context, Function, Module, Runtime, Value, context::EvalOptions,
+    promise::PromiseState,
 };
 
 use crate::dom::{Document, NodeId, NodeType};
@@ -61,6 +62,7 @@ mod function_api;
 mod html_api;
 mod insertion;
 pub(crate) mod links;
+pub(crate) mod modules;
 mod performance;
 mod platform;
 mod popover;
@@ -81,7 +83,13 @@ pub use cookie::{CookieJar, SharedCookieJar};
 pub use console::ConsoleMessage;
 pub use dialogs::DialogRecord;
 pub use survey::{ScriptSurveyStats, script_survey_stats};
-pub(crate) use survey::{note_module_script, note_script_run};
+pub(crate) use survey::{note_module_completed, note_module_script, note_script_run};
+
+/// A module `<script src>`'s absolute URL against the page (round 5 3d);
+/// the raw value when it doesn't resolve (its run then fails — `error`).
+pub(crate) fn resolve_module_src(page_url: &str, src: &str) -> String {
+    util::resolve_against_document(page_url, src.trim())
+}
 use timers::ClockSource;
 pub use timers::FixedClock;
 
@@ -202,6 +210,31 @@ pub struct JsRuntime {
     dynamic_scripts: insertion::SharedDynamicScripts,
     /// Sheets kept per `<link>` (round 5 3c — `links.rs`).
     link_sheets: links::SharedLinkSheets,
+    /// ES module state: import map, caps, entry bodies (round 5 3d —
+    /// `modules.rs`).
+    modules: modules::SharedModuleHost,
+}
+
+/// One module script to run (compat round 5 3d).
+pub(crate) enum ModuleScript {
+    /// `<script type=module src>`: its absolute URL and the body the host
+    /// fetched for it (`None` = the fetch failed or was refused).
+    External { url: String, body: Option<String> },
+    /// An inline module: its label (errors, `import()` base) and text.
+    Inline { label: String, source: String },
+}
+
+/// How a module script's run ended.
+pub(crate) enum ModuleOutcome {
+    /// Its graph didn't load (fetch failure, refused URL or MIME, the
+    /// cap): the element's `error`, no "Uncaught" line.
+    FetchFailed,
+    /// Evaluated to the end.
+    Completed,
+    /// Still waiting (top-level `await`).
+    Pending,
+    /// Threw (or failed to compile / resolve) — the "Uncaught" line.
+    Threw(Box<ScriptError>),
 }
 
 /// A page script that threw at top level, located (docs/compat-round3.md 0.5).
@@ -298,6 +331,18 @@ impl JsRuntime {
             Rc::new(RefCell::new(insertion::DynamicScripts::default()));
         let link_sheets = links::SharedLinkSheets::default();
         computed.borrow_mut().set_link_sheets(link_sheets.clone());
+        let module_host = modules::SharedModuleHost::default();
+        runtime.set_loader(
+            modules::HostResolver {
+                host: module_host.clone(),
+                location_url: location_url.clone(),
+            },
+            modules::HostLoader {
+                host: module_host.clone(),
+                sources: sources.clone(),
+                console: console_buffer.clone(),
+            },
+        );
 
         context.with(|ctx| {
             ctx.eval::<(), _>(DISPLAY_HELPER)
@@ -403,6 +448,7 @@ impl JsRuntime {
                     console: console_buffer.clone(),
                     dynamic: dynamic_scripts.clone(),
                     links: link_sheets.clone(),
+                    modules: module_host.clone(),
                 },
             )
             .expect("script insertion wrapper should register");
@@ -435,6 +481,7 @@ impl JsRuntime {
             scroll: scroll_model,
             dynamic_scripts,
             link_sheets,
+            modules: module_host,
         }
     }
 
@@ -749,6 +796,87 @@ impl JsRuntime {
         })
     }
 
+    /// Run one module script (compat round 5 3d) and the microtasks it
+    /// queued (timers and tasks are the caller's to drain — this runs from
+    /// the task loop too). `document.currentScript` is `null` while it
+    /// runs (HTML).
+    /// External: `import` of its URL with the host's body (`load` /
+    /// `error` are the caller's — [`Self::settle_script`]). Inline:
+    /// compiled under its label with `import.meta.url` = the document URL.
+    pub(crate) fn run_module(&mut self, script: ModuleScript) -> ModuleOutcome {
+        let previous = self.current_script.replace(None);
+        let document_url = self.location_url.borrow().clone();
+        let outcome = self.context.with(|ctx| {
+            let promise = match script {
+                ModuleScript::External { body: None, .. } => return Err(None),
+                ModuleScript::External {
+                    url,
+                    body: Some(body),
+                } => {
+                    self.modules.borrow_mut().prefetch(&url, body);
+                    Module::import(&ctx, url)
+                }
+                ModuleScript::Inline { label, source } => {
+                    self.sources
+                        .borrow_mut()
+                        .insert(label.clone(), Rc::from(source.as_str()));
+                    let meta_url = if document_url.is_empty() {
+                        "about:blank".to_string()
+                    } else {
+                        document_url.clone()
+                    };
+                    modules::compile(&ctx, &label, &meta_url, &source)
+                        .and_then(|module| module.eval().map(|(_, promise)| promise))
+                }
+            };
+            let promise = promise
+                .catch(&ctx)
+                .map_err(|caught| Some(format_caught_error(caught)))?;
+            while ctx.execute_pending_job() {}
+            match promise.state() {
+                PromiseState::Pending => Ok(false),
+                PromiseState::Resolved => Ok(true),
+                PromiseState::Rejected => match promise.result::<Value>() {
+                    Some(result) => match result.catch(&ctx) {
+                        Ok(_) => Ok(true),
+                        Err(caught) => Err(Some(format_caught_error(caught))),
+                    },
+                    None => Ok(false),
+                },
+            }
+        });
+        self.current_script.set(previous);
+        match outcome {
+            Ok(true) => ModuleOutcome::Completed,
+            Ok(false) => ModuleOutcome::Pending,
+            Err(None) => ModuleOutcome::FetchFailed,
+            Err(Some(caught)) if caught.message.starts_with(modules::FETCH_FAILED) => {
+                eprintln!("[module] {}", caught.message);
+                ModuleOutcome::FetchFailed
+            }
+            Err(Some(caught)) => ModuleOutcome::Threw(self.script_error(caught)),
+        }
+    }
+
+    /// Merge a `<script type=importmap>`'s text into the document's import
+    /// map (compat round 5 3d).
+    pub(crate) fn register_import_map(&self, text: &str) {
+        let document_url = self.location_url.borrow().clone();
+        self.context.with(|ctx| {
+            modules::register_import_map(&ctx, &self.modules, text, &document_url);
+        });
+    }
+
+    /// Fire `load` (`ok`) or `error` at a script element, then drain.
+    pub(crate) fn settle_script(&mut self, node: NodeId, ok: bool) {
+        self.context.with(|ctx| {
+            if let Ok(settled) = ctx.globals().get::<_, Function<'_>>("__mb_script_settled") {
+                let _ = settled.call::<_, ()>((node.raw(), ok));
+            }
+        });
+        self.drain_pending_jobs();
+    }
+
     /// Activate the dynamic link sheets fetched since the last call and
     /// fire `load` / `error` at their links, as tasks (compat round 5 3c).
     /// Returns whether there were any. Called from the
@@ -874,6 +1002,44 @@ impl JsRuntime {
             return false;
         }
         for task in tasks {
+            if task.module {
+                // Module scripts (3d): `error` when the graph didn't load
+                // (inline or external), else `load` for an external one.
+                let script = if task.external {
+                    ModuleScript::External {
+                        url: task.label,
+                        body: task.body,
+                    }
+                } else {
+                    ModuleScript::Inline {
+                        label: task.label,
+                        source: task.body.unwrap_or_default(),
+                    }
+                };
+                let ok = match self.run_module(script) {
+                    ModuleOutcome::FetchFailed => false,
+                    ModuleOutcome::Completed => {
+                        survey::note_dynamic_completed();
+                        true
+                    }
+                    ModuleOutcome::Pending => true,
+                    ModuleOutcome::Threw(err) => {
+                        eprintln!("script error: {err}");
+                        self.report_console_error(format!("Uncaught in script: {}", err.summary()));
+                        true
+                    }
+                };
+                if !ok || task.external {
+                    self.context.with(|ctx| {
+                        if let Ok(settled) =
+                            ctx.globals().get::<_, Function<'_>>("__mb_script_settled")
+                        {
+                            let _ = settled.call::<_, ()>((task.node.raw(), ok));
+                        }
+                    });
+                }
+                continue;
+            }
             let fetched = task.body.is_some();
             if let Some(body) = task.body {
                 self.sources

@@ -652,9 +652,30 @@ impl BrowserState {
             source,
             url,
             node,
+            kind,
             nomodule,
             timing: _,
         } = script;
+        match kind {
+            ScriptKind::Classic => {}
+            ScriptKind::ImportMap => {
+                self.js.register_import_map(&source);
+                return;
+            }
+            ScriptKind::ModuleExternal { fetched } => {
+                let script = js::ModuleScript::External {
+                    url,
+                    body: fetched.then_some(source),
+                };
+                self.run_document_module(node, script, true);
+                return;
+            }
+            ScriptKind::ModuleInline => {
+                let script = js::ModuleScript::Inline { label: url, source };
+                self.run_document_module(node, script, false);
+                return;
+            }
+        }
         let result = self.js.execute_script(&source, &url, Some(node));
         crate::js::note_script_run(result.is_ok(), nomodule);
         if let Err(err) = result {
@@ -664,6 +685,31 @@ impl BrowserState {
             // summary quotes page source).
             self.js
                 .report_console_error(format!("Uncaught in script: {}", err.summary()));
+        }
+    }
+
+    /// Run one document module script (compat round 5 3d): `error` at it
+    /// when its graph didn't load, `load` after an external one ran (even
+    /// if it threw — HTML), the "Uncaught" line for an exception.
+    fn run_document_module(&mut self, node: NodeId, script: js::ModuleScript, external: bool) {
+        let ok = match self.js.run_module(script) {
+            js::ModuleOutcome::FetchFailed => false,
+            js::ModuleOutcome::Completed => {
+                crate::js::note_module_completed();
+                true
+            }
+            js::ModuleOutcome::Pending => true,
+            js::ModuleOutcome::Threw(err) => {
+                eprintln!("script error: {err}");
+                self.js
+                    .report_console_error(format!("Uncaught in script: {}", err.summary()));
+                true
+            }
+        };
+        if !ok || external {
+            self.js.settle_script(node, ok);
+        } else {
+            self.js.drain_pending_jobs();
         }
     }
 
@@ -1555,6 +1601,8 @@ struct ScriptSource {
     source: String,
     url: String,
     node: NodeId,
+    /// Classic, module or import map (round 5 3d).
+    kind: ScriptKind,
     /// `nomodule` is set — runs today, skipped once modules run (round 5
     /// 3d); counted apart for the probe's ③ (P1).
     nomodule: bool,
@@ -1570,6 +1618,21 @@ struct ScriptSource {
 /// the deferred ones, in document order" — a cached async script also
 /// runs before `DOMContentLoaded` in Chrome, and later would miss the
 /// listeners it adds for that event (docs/compat-round5.md 3a).
+/// What a document `<script>` is (compat round 5 3d).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum ScriptKind {
+    Classic,
+    /// `src` set: `url` is its absolute URL and `source` the pre-fetched
+    /// body (`fetched` false = missing — `error`).
+    ModuleExternal {
+        fetched: bool,
+    },
+    /// `url` is its `{page}#module-{n}` label.
+    ModuleInline,
+    /// `source` is the map's JSON text; merged where the parser meets it.
+    ImportMap,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum ScriptTiming {
     Blocking,
@@ -1589,6 +1652,16 @@ impl ScriptTiming {
             ScriptTiming::Defer
         } else {
             ScriptTiming::Blocking
+        }
+    }
+
+    /// A module script is deferred unless it has `async` (inline ones
+    /// too — HTML).
+    fn of_module(element: &dom::ElementData) -> Self {
+        if element.attributes.contains_key("async") {
+            ScriptTiming::Async
+        } else {
+            ScriptTiming::Defer
         }
     }
 }
@@ -1616,17 +1689,33 @@ fn collect_script_sources(
         // module code in a script context where `import` / `export`
         // would also fail to parse.
         let type_attr = elem.attributes.get("type").map(String::as_str);
-        if !is_classic_script_type(type_attr) {
-            // Round 5 P1 (probe only): the document's module scripts — none
-            // runs until step 3d.
-            if is_module_script_type(type_attr)
-                && (elem.attributes.contains_key("src") || has_script_text(document, node_id))
-            {
-                crate::js::note_module_script();
+        if is_module_script_type(type_attr) {
+            collect_module_script(document, node_id, elem, externals, page_url, out);
+            return;
+        }
+        if is_import_map_type(type_attr) {
+            // An external import map is not a thing (HTML) — ignored.
+            if !elem.attributes.contains_key("src") {
+                out.push(ScriptSource {
+                    source: script_text(document, node_id),
+                    url: String::new(),
+                    node: node_id,
+                    kind: ScriptKind::ImportMap,
+                    nomodule: false,
+                    timing: ScriptTiming::Blocking,
+                });
             }
             return;
         }
+        if !is_classic_script_type(type_attr) {
+            return;
+        }
         let nomodule = elem.attributes.contains_key("nomodule");
+        if nomodule {
+            // Modules run (round 5 3d): a `nomodule` classic is the
+            // fallback for browsers without them — skipped (HTML).
+            return;
+        }
         let timing = ScriptTiming::of_classic(elem);
         if let Some(src) = elem.attributes.get("src") {
             if let Some(body) = externals.get(src) {
@@ -1634,6 +1723,7 @@ fn collect_script_sources(
                     source: body.clone(),
                     url: src.clone(),
                     node: node_id,
+                    kind: ScriptKind::Classic,
                     nomodule,
                     timing,
                 });
@@ -1654,6 +1744,7 @@ fn collect_script_sources(
                 source,
                 url: format!("{page}#inline-{inline_counter}"),
                 node: node_id,
+                kind: ScriptKind::Classic,
                 nomodule,
                 timing,
             });
@@ -1664,6 +1755,68 @@ fn collect_script_sources(
     for child in &node.children {
         collect_script_sources(document, *child, externals, page_url, inline_counter, out);
     }
+}
+
+/// A document `<script type=module>` (compat round 5 3d): external ones
+/// carry their absolute URL and pre-fetched body (MIME-checked by
+/// `resource::load_scripts`), inline ones a `{page}#module-{n}` label (`n`
+/// counts the document's inline modules — the classic `#inline-n` labels
+/// keep their numbers).
+fn collect_module_script(
+    document: &dom::Document,
+    node_id: NodeId,
+    elem: &dom::ElementData,
+    externals: &HashMap<String, String>,
+    page_url: &str,
+    out: &mut Vec<ScriptSource>,
+) {
+    let timing = ScriptTiming::of_module(elem);
+    if let Some(src) = elem.attributes.get("src") {
+        crate::js::note_module_script();
+        let body = externals.get(src);
+        out.push(ScriptSource {
+            source: body.cloned().unwrap_or_default(),
+            url: crate::js::resolve_module_src(page_url, src),
+            node: node_id,
+            kind: ScriptKind::ModuleExternal {
+                fetched: body.is_some(),
+            },
+            nomodule: false,
+            timing,
+        });
+        return;
+    }
+    let source = script_text(document, node_id);
+    if source.trim().is_empty() {
+        return;
+    }
+    crate::js::note_module_script();
+    let n = out
+        .iter()
+        .filter(|s| s.kind == ScriptKind::ModuleInline)
+        .count();
+    let page = crate::js::error_location::display_url(page_url);
+    out.push(ScriptSource {
+        source,
+        url: format!("{page}#module-{n}"),
+        node: node_id,
+        kind: ScriptKind::ModuleInline,
+        nomodule: false,
+        timing,
+    });
+}
+
+/// A script element's text: its direct Text children.
+fn script_text(document: &dom::Document, node_id: NodeId) -> String {
+    let mut text = String::new();
+    if let Some(node) = document.get(node_id) {
+        for child_id in &node.children {
+            if let Some(NodeType::Text(chunk)) = document.get(*child_id).map(|n| &n.node_type) {
+                text.push_str(chunk);
+            }
+        }
+    }
+    text
 }
 
 /// The document's `@media` block results, packed (the view cache key).
@@ -1774,6 +1927,11 @@ pub(crate) fn is_classic_script_type(type_attr: Option<&str>) -> bool {
 /// `type="module"` (ASCII case-insensitive, trimmed — HTML).
 pub(crate) fn is_module_script_type(type_attr: Option<&str>) -> bool {
     type_attr.is_some_and(|t| t.trim().eq_ignore_ascii_case("module"))
+}
+
+/// `type="importmap"` (compat round 5 3d).
+pub(crate) fn is_import_map_type(type_attr: Option<&str>) -> bool {
+    type_attr.is_some_and(|t| t.trim().eq_ignore_ascii_case("importmap"))
 }
 
 /// A `<script>` has non-blank text among its text children (what an
@@ -2553,13 +2711,24 @@ mod tests {
                 &mut out,
             );
         }
-        let out: Vec<(String, String)> = out.into_iter().map(|s| (s.source, s.url)).collect();
+        // Round 5 3d: the module is collected too (it runs), as a module
+        // with its own label; the JSON-LD block still isn't.
+        let out: Vec<(String, String, ScriptKind)> =
+            out.into_iter().map(|s| (s.source, s.url, s.kind)).collect();
         assert_eq!(
             out,
-            vec![(
-                "var ok = 1;".to_string(),
-                "https://example.com/page#inline-0".to_string(),
-            )]
+            vec![
+                (
+                    "var ok = 1;".to_string(),
+                    "https://example.com/page#inline-0".to_string(),
+                    ScriptKind::Classic,
+                ),
+                (
+                    "import x from 'a';".to_string(),
+                    "https://example.com/page#module-0".to_string(),
+                    ScriptKind::ModuleInline,
+                ),
+            ]
         );
     }
 
