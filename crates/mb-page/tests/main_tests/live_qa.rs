@@ -79,7 +79,6 @@ fn script_submit_from_enter_handler_navigates() {
 /// throws `FormData is not defined` while it evaluates, so the whole
 /// module graph (the page) never runs. The minimal surface a logger uses.
 #[test]
-#[ignore = "live-qa 1: FormData / Blob / navigator.sendBeacon / global Headers missing"]
 fn logger_globals_exist() {
     let mut b = act_page(r#"<form id="f"><input name="q" value="v"></form>"#);
     assert_eq!(

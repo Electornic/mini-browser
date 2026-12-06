@@ -1248,3 +1248,75 @@ fn start_url_failure_shows_the_error_page() {
     assert_eq!(browser.status_text, "load failed");
     assert!(browser.current_url.is_none());
 }
+
+// ---- compat round 7 stage 2: naver's module graph -----------------------------
+
+#[test]
+fn body_modules_with_a_logger_dependency_render() {
+    // naver's shape (docs/live-qa-2026-12-06.md §1): two root modules
+    // statically import a logger that touches FormData / Blob /
+    // sendBeacon / Headers while it is evaluated. One missing global threw
+    // at evaluation and failed the whole graph — neither root ran and the
+    // body stayed empty.
+    let (port, seen) = serve(&[
+        (
+            "/nlog.js",
+            "200 OK",
+            JS,
+            "const queue = new FormData();\
+             queue.append('ev', 'pageview');\
+             queue.append('blob', new Blob([JSON.stringify({ t: 1 })], { type: 'application/json' }));\
+             const headers = new Headers({ 'X-Log': '1' });\
+             export function send(path, data) {\
+               return navigator.sendBeacon(path, data);\
+             }\
+             export const ready = send('/beacon', queue) && headers.has('x-log');",
+        ),
+        (
+            "/cookie.js",
+            "200 OK",
+            JS,
+            "export const cookies = { get: function () { return ''; } };",
+        ),
+        (
+            "/main.js",
+            "200 OK",
+            JS,
+            "import { cookies } from './cookie.js';\
+             import { ready, send } from './nlog.js';\
+             const form = new FormData(document.getElementById('search'));\
+             document.getElementById('root').innerHTML =\
+               '<section id=\"news\">뉴스판 ' + form.get('query') + '</section>';\
+             log.push('main:' + ready + ':' + typeof cookies.get);\
+             send('/beacon', 'main');",
+        ),
+        (
+            "/search.js",
+            "200 OK",
+            JS,
+            "import { ready } from './nlog.js'; log.push('search:' + ready);",
+        ),
+        (
+            "/page.html",
+            "200 OK",
+            HTML,
+            "<html><body><script>var log = [];</script>\
+             <form id=search><input name=query value=hi></form><div id=root></div>\
+             <script type=module src=/main.js></script>\
+             <script type=module src=/search.js></script></body></html>",
+        ),
+    ]);
+    let mut browser = navigated(port, "/page.html");
+    browser.js.drain_pending_jobs();
+    assert_eq!(log_of(&mut browser), "\"main:true:function search:true\"");
+    assert!(console_lines(&browser, "error").is_empty());
+    let painted = browser
+        .display_list(800, 600, &mb_page::input::WindowInput::default())
+        .iter()
+        .any(|command| {
+            matches!(command, mb_page::render::DisplayCommand::Text(t) if t.text.contains("뉴스판"))
+        });
+    assert!(painted, "the body module's content is painted");
+    // Both beacons left after the module code that queued them.
+    assert_eq!(fetches(&seen, "/beacon"), 2);
+}
