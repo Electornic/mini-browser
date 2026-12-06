@@ -1,6 +1,8 @@
 # 호환성 6차 설계 — DOM 기초(주석·템플릿·조각) + 앱 깨우기 + 카운터·성능 + Shadow DOM
 
-> 상태: **3단계 끝 (2026-12-06) — 3a `b4af68c`·3b `8ef9a41`·3c `1334a2f`·3d `4dfabc6`·3c′ `48da0dc`** — [결과](#결과-3단계-2026-12-06). ⑦ enwiki **맞춤**(같은 세션 B 209.4 / A `fdb3b3a` 239.9 = ×0.873 ≤ ×1.05). 3a·3b 동작 0. 3c: enwiki 되돌아가기 77 → 83 · korea-kr 순위 숫자 · 참고문헌 마커 · 내비 마커 없음 · 새로 닿지 않음 0 — yna 순위·kowiki 되돌아가기 숫자는 캐시 공백(엔진 원인 아님). ⑤ 10/12. 테스트 1653. 문서 바로잡음: 카운터 순서는 reset → increment → set. 결정 대기(그대로): velog 전역 `Headers` · enwiki 기대 컨트롤 정의 · ②′ `intercepted6` 98 대 기준 44. 다음 = 4단계(Shadow DOM) — 사용자 시작 신호 대기.
+> 상태: **4단계 끝 (2026-12-06) — 4a `2f21586`·`95d56ee`·4b `c7f1d77`·4c `97cd83c`** — [결과](#결과-4단계-2026-12-06). mdn DSD 23 root 가 그려지고 관찰되고(⑥ 관찰 0/9 → 6/9), Lit 이 수화되어 눌린다(반응 0/9 → **5/9**). **⑥ 목표 ≥8/9 못 맞춤** — 동결 목록 셋은 mdn 자신의 CSS 가 1280 px 에서 숨기고(Chrome 도 안 보임), 입력칸은 정의상 반응하지 않아 이 목록의 상한이 5/9(사용자 결정: 목록·정의를 고칠지). mdn `button:html` 그대로 · 새로 닿지 않음 0 · 표 밖 2/2(`getAttributeNames`/`hasAttributes` · 주석의 `nextElementSibling`) — 다음 겹 `input.select()` 는 한도라 안 넣음. d2·velog +1 = 라우트 안내기 포털(명세대로 — 문서 기대의 전제 오류). mdn 시간 ×0.894(맞춤 — `2f87f46` 대비 같은 세션) · 퍼저 3만 0 · 테스트 1678(`compat6` 모두 켜짐). 결정 대기(그대로): velog 전역 `Headers` · enwiki 기대 컨트롤 정의 · ②′ `intercepted6` 99 대 기준 44 — 그리고 ⑥. 다음 = 6차 판정(`r6-final`) — 사용자 신호 대기.
+>
+> 앞 상태: **3단계 끝 (2026-12-06) — 3a `b4af68c`·3b `8ef9a41`·3c `1334a2f`·3d `4dfabc6`·3c′ `48da0dc`** — [결과](#결과-3단계-2026-12-06). ⑦ enwiki **맞춤**(같은 세션 B 209.4 / A `fdb3b3a` 239.9 = ×0.873 ≤ ×1.05). 3a·3b 동작 0. 3c: enwiki 되돌아가기 77 → 83 · korea-kr 순위 숫자 · 참고문헌 마커 · 내비 마커 없음 · 새로 닿지 않음 0 — yna 순위·kowiki 되돌아가기 숫자는 캐시 공백(엔진 원인 아님). ⑤ 10/12. 테스트 1653. 문서 바로잡음: 카운터 순서는 reset → increment → set. 결정 대기(그대로): velog 전역 `Headers` · enwiki 기대 컨트롤 정의 · ②′ `intercepted6` 98 대 기준 44. 다음 = 4단계(Shadow DOM) — 사용자 시작 신호 대기.
 >
 > 앞 상태: **2단계 끝 (2026-12-06) — 2a `2b14ede`·2b `28c2a89`·2c·429 `4ae027d`·2d 보충(메인 세션 실행, kakaocorp D1 B 포함)·양파 1겹 `r6-onion-1`(이 커밋)** — [결과](#결과-2단계-2026-12-06)·[양파 기록](#2단계-양파-기록). ① 6/20 → **4/20**(kakaocorp = 2a MO + D1 B 캐시, daum = `focus()`/`blur()`). 표 밖 2/2(`fetch` 응답 `headers`·`focus`/`blur`). 테스트 1631. 2b 슬라이드 교대 2 = **사용자 수용**(2026-12-06). kakaocorp 은 D1 B 로 **다시 기준 잡음**(새 스냅숏 — 수치 따로, [아래](#kakaocorp-다시-기준-잡기-d1-b-2026-12-06)). 결정 대기: velog 전역 `Headers` · enwiki 기대 컨트롤 정의 · ②′ `intercepted6` 98(kakaocorp 빼면 95) 대 기준 44(`r6-base-sup`). 다음 = 3단계 — 사용자 시작 신호 대기.
 >
@@ -266,6 +268,8 @@ naver 의 본문 모듈은 robots 가 막아 영영 녹화할 수 없다. 엔진
 **결정(2026-12-05, 사용자 — "권고대로")**: 표 그대로 — `referrer`·`compatMode`(상수)·창 크기·최소 `contentWindow`·`style` `has`/`ownKeys`·`removeAttributeNode`(다시 넣음)·`ResizeObserver` 넣음, `speechSynthesis` 안 넣음. 표 밖 예산 단계당 2.
 
 **2단계가 쓴 표 밖 — 2/2**(양파 1겹, [기록](#2단계-양파-기록)): `fetch` 응답 `headers`(velog — 읽기 전용, 전역 `Headers` 생성자는 안 넣음) · `HTMLElement.prototype.focus`/`blur`(daum — 활성화 큐로 엔진 포커스를 옮김, 이벤트는 호출 뒤).
+
+**4단계가 쓴 표 밖 — 2/2**(mdn 양파 1겹, [결과](#결과-4단계-2026-12-06)): `Element.getAttributeNames`/`hasAttributes`(Lit 템플릿 준비) · `CharacterData.previousElementSibling`/`nextElementSibling`(Lit 수화 — `<!--lit-node N-->` 표식 다음 요소). 다음 겹 `HTMLInputElement.select()` 는 한도라 안 넣음.
 
 ### D8. 측정 변경 넷 (0단계)
 
@@ -766,6 +770,53 @@ mdn DSD 23 root 의 내용을 에이전트가 보고 누를 수 있게 하고(�
 ### 노력 (4단계)
 14일(4a 8 · 4b 4.5 · 4c 1.5). 닫힌 root "나"면 +3–4일.
 
+
+### 결과 (4단계, 2026-12-06)
+작업 세션 하나가 4a → 4b → 4c 를 이어서 했다(사용자 "4단계 시작", 출발 `43d7bd1`). 라벨마다 `MB_NET_CACHE_OFFLINE=1 scripts/verify.sh <라벨> --base <앞 라벨> --corpus-base <앞 라벨> --added-tests --base-columns --corpus` — **4a·4b 는 1단계(테스트 이름 다중 집합)에서 멈춘다**: 이름이 바뀐 테스트가 있어서다(4a 둘·4b 하나 — [history.md](history.md#테스트-기준선-이력)). 그 둘은 clippy `-D warnings`·fmt·추적 파일 검사·오프라인 코퍼스·`compat-compare.py --base-columns` 를 손으로 돌렸다(모두 통과, 비교는 아래 차이로 종료 코드 1). 실사이트 방문 0.
+
+| 부분 | 커밋 | 테스트 | 라벨 | 요소 diff(앞 라벨 대비) | 새로 닿지 않음 |
+|---|---|---|---|---|---|
+| 4a 준비(hover/focus NodeId·평탄 트리 바탕) | `2f21586` | 1653 → 1653 | — | (4a 라벨에 합침) | — |
+| 4a DSD·평탄 트리·범위 시트·관찰 | `95d56ee` | → 1670 | `r6-sd-4a` | mdn +6(Search the site · Switch color theme · English (US) · Yes · No · textbox Filter sidebar) · **d2 +1 · velog +1**(아래) | 0 |
+| 4b JS 표면·이벤트·`slotchange`·`:defined` | `c7f1d77` | → 1677 | `r6-sd-4b` | mdn +2(`clickable` Yes · No — 아래) | 0 |
+| 4c mdn Lit 수화 | `97cd83c` | → 1678 | `r6-sd-4c` | mdn +13(수화된 헤더 메뉴 `clickable` 11 — About·All·CSS·English (US)·HTML·JavaScript JS·Learn·Log in·Theme·Tools·Web APIs · `link` Log in · `link` 40% off Black Friday) | 0(새 `link` Log in 은 `intercepted:other` — ours, 새 요소라 "새로" 아님) |
+
+- **4a 구현**: DSD 는 문서 파싱에서만(`html.rs` `declarative_shadow_root` — 첫 `<template shadowrootmode=open|closed>` 하나, host 가 될 수 있는 요소만, 템플릿 요소는 버림). 평탄 트리는 `mb-dom` `dom/shadow.rs`(`flat_children`·`flat_parent`·`assigned_slot`·`is_connected` — 슬롯 배정은 `revision` 마다 모든 host 를 한꺼번에 메모). 캐스케이드는 `mb-style` `style/shadow.rs`: 요소마다 매칭 범위 넷(자기 트리 · 자기 shadow root 의 `:host`(featureless) · 배정된 슬롯마다의 `::slotted` · 바깥 트리의 `::part` — 둘째 경계부터는 안쪽 host 의 `exportparts` 가 있을 때만), 정렬 키 보통 `(문맥 깊이 역순, 범위, 붙음, 층, 명시도, 순서)`·`!important` `(문맥 깊이, 범위, 붙음, 층 역순, …)` — 바깥 보통 선언이 이기고 `!important` 는 안쪽이 이긴다(층보다 앞). 같은 shadow `<style>` 글은 스레드마다 한 번 파싱(상한 256 종류). `sheet_list.rs` 는 문서 뿌리에서 걸으므로 shadow `<style>` 을 안 모은다. 부모 걷기 확인 목록(활성화·링크 판정·`hit_reaches`·`:hover`/`:focus-within` 사슬·`inert`/`aria-hidden`/`lang`·`connected()`·깊이 상한 root → host) 전부 평탄 트리. hover·focus 는 `NodeId`(Q3 테스트 셋 그대로 통과 — 단언 바뀜 0). 관찰 색인은 평탄 트리 + 트리 범위별 `id`/`label for`.
+- **4a 판정 — d2·velog +1 은 명세대로(문서 기대의 전제 오류)**: 세부 항목의 "mdn·docsrs 외 요소 diff 0(shadow 를 안 쓰므로)"는 d2·velog 에 안 맞는다 — 둘은 1d 부터 Next 라우트 안내기(`#__next-route-announcer__`)를 `attachShadow` 로 만든다. 4a 에서 그 shadow 안이 그려지고 관찰되면서, React 포털 컨테이너(위임 click 리스너가 있는 빈 `div`)가 이름 없는 `clickable` 로 나왔다(잘려 보임 — `obs_unreachable_ours` d2 4 → 5, velog 도 +1, "새로 닿지 않음"은 0). Chrome 에서도 같은 요소가 있다. 멈춤 조건("shadow 를 안 쓰는 사이트의 요소 diff")에는 안 걸린다(두 곳은 shadow 를 쓴다).
+- **4a mdn 열**: `display_contents` 16 → 30(슬롯) · `dom_nodes6` 3932 → 3703(DSD 템플릿 요소가 빠지고 그 내용은 shadow root 로 — 이 열은 문서 트리만 센다) · `::part()` 막힘 사라짐 · `controls_found` 3/3(`button:html` — 슬롯된 light DOM — 그대로 발견). docsrs `:host` 막힘 3 사라짐.
+- **⑥ 의 세 개는 페이지 CSS 가 1280 px 에서 숨긴다(엔진 원인 아님)**: `Toggle sidebar` = `.breadcrumbs-bar mdn-toggle-sidebar{display:none}`(뷰포트 폭 ≥ 67rem 에서 — 좁을 때만 `display:block`), 둘째 `Search the site` = 좁은 화면용 `div.navigation__search` 가 `display:none`, `Clear filter input` = `:placeholder-shown~.button{visibility:hidden}`(빈 필터 칸). 0단계 P5 의 "처음부터 보이는 것"은 DSD 안 컨트롤을 센 것이지 CSS 를 적용해 본 것이 아니었다 — Chrome 1280 px 에서도 이 셋은 안 보인다. 그래서 **⑥ 의 상한은 6/9** 이고 목표 ≥8/9 는 이 목록으로는 닿을 수 없다(아래 판정).
+- **4b 구현**: `Document::event_path`(DOM "get the parent" — 슬롯 → shadow root → host, `composed` 가 아니면 대상 자신의 root 에서 멈춤 — 와 항목마다 다시 겨눈 대상) 하나를 JS 디스패처의 모든 진입점(`__mb_dispatch_chain`·`__mb_fire_internal`·자원 이벤트·`dispatchEvent`)이 쓴다. host 는 안쪽에서 온 이벤트를 "대상에서"(phase 2) 받는다. 엔진 이벤트의 `composed` 는 종류별(`change`·`submit`·`reset`·`toggle`·`load`·`error`·`slotchange`·`scroll`·`select`·`cancel`·`close` 등은 아님), `composedPath()` 는 디스패치 동안. Text 대상은 평탄 부모로(슬롯된 글 → 슬롯 — Chrome 과 같음). `assignedSlot`·`assignedNodes`/`assignedElements`(`{flatten}`)·`HTMLSlotElement` 래퍼. `slotchange` 는 마이크로태스크 체크포인트에서 배정 스냅숏을 비교해(큐가 빌 때 — 근사: 명세는 MO 알림 단계), 체크포인트당 100 회 상한(D11 꼴 — 콘솔 한 줄). `ShadowRoot` 의 트리 메서드가 삽입·커스텀 요소 감싸기 목록에 들어가고, 커스텀 요소 후보는 shadow-including 순서(`define` 이 shadow 안 컴포넌트도 업그레이드 — mdn 에 필요). `:defined` 명세대로(`Document::set_custom_defined` — JS 레지스트리가 "custom" 상태를 기록).
+- **4b 판정 — mdn +2 `clickable` Yes · No**: 피드백 위젯의 `mdn-button` host 에 Lit 이 붙인 click 리스너(수화가 일부 돎). 명세대로.
+- **N5 다시 셈(`:defined`)**: 코퍼스의 `:defined` 규칙 0 그대로, 로드 끝 정의 안 된 커스텀 요소 mdn 0(모듈 5/5 가 다 정의) — 명세로 바꿔도 관찰은 안 바뀐다(4b 요소 diff 가 mdn +2 뿐 — 그것도 `:defined` 원인 아님).
+- **닫힌 root(D5 가 — 근사)**: `mode` 만 "closed", `host.shadowRoot` 도 root 를 돌려주고, `composedPath()` 는 닫힌 트리를 숨기지 않는다. `AGENTS.md` 함정 색인·[gotchas/dom.md](gotchas/dom.md#평탄-트리--새-걷기는-flat_childrenflat_parent-호환성-6차-4a4b).
+- **그 밖의 근사**: shadow 안 `<link rel=stylesheet>`·`@import` 는 안 읽음(Lit·DSD 는 `<style>`) · 포커스 순서는 평탄 트리 문서 순서(명세의 범위별 순서 아님) · `relatedTarget` 은 다시 겨누지 않음 · 새로 붙는 host 의 **중첩** shadow 트리 안 스크립트는 돌지 않음(직접 넣은 것은 돎) · `getAttributeNames()` 는 이름 순(속성 지도가 `BTreeMap` — 원문 순서 아님. Lit 은 한 요소에 묶인 속성이 둘 이상이면 원문 순서에 기대므로 원문 순서가 알파벳 순이 아니면 잘못 묶일 수 있다 — mdn 수화에서는 문제가 안 보였다).
+- **4c 구현 — mdn Lit 양파 1겹**(`r6-sd-4c`): 4b 까지 DSD 를 가진 최상위 컴포넌트(`mdn-color-theme`·`mdn-content-feedback`·`mdn-sidebar-filter`·`mdn-toggle-sidebar`·`mdn-search-button`·`mdn-dropdown` …)는 첫 업데이트가 끝나지 않았다(`hasUpdated` 거짓 — 처리 안 된 Promise 거부라 콘솔에 안 보임; 진단은 `updateComplete` 에 `catch` 를 달아서). 원인 둘: 수화가 `<!--lit-node N-->` 표식 **주석의 `nextElementSibling`**(없어서 `undefined` → `removeAttribute of undefined`), 클라이언트 렌더가 템플릿 속성을 `getAttributeNames()`/`hasAttributes()` 로 걷는다(`not a function`). 더한 것 — **표 밖 2/2**(2단계처럼 짝을 한 항목으로 셈): `Element.getAttributeNames`/`hasAttributes` · `CharacterData.previousElementSibling`/`nextElementSibling`. 그리고 shadow 안 `<dialog>` 의 `showModal` 연결 판정을 shadow-including 으로(4a 확인 목록에서 빠졌던 `popover.rs`). 뒤에 모든 컴포넌트 `hasUpdated` 참.
+- **다음 겹(보임, 안 넣음)**: 검색 대화상자 열기 처리기의 `input.select()`(`HTMLInputElement.select` — `not a function`, 대화상자가 열린 **뒤**). 넣으면 표 밖 3/2 — 개수 규칙 한도라 넣지 않았다. ⑥ 의 "Search the site" 반응에는 영향 없음(열림이 먼저).
+- **probe 바로잡음(⑥ 반응)**: P5 의 반응 재기가 다시 불러온 페이지에서 `full_snapshot`(아이디를 발급하지 않는 관찰)으로 컨트롤을 찾아 눌러, 화면 아래의 Yes/No 는 늘 `StaleElement` 였다. 아이디를 발급하는 전체 관찰(`observe`, `Scope::Full`)로 바꿨다 — 정의는 그대로(새로 불러와 누르고 `revision` 이 바뀌거나 이동). `r6-sd-4c` 부터 적용.
+
+#### ⑥ 판정 — **못 맞춤**(반응 5/9, 목표 ≥8/9)
+| 컨트롤 | 관찰 | 닿음 | 반응 | 메모 |
+|---|---|---|---|---|
+| Search the site(1) | ✓ | ✓ | ✓ | 검색 대화상자 `showModal`(다음 겹 `select()` 는 그 뒤) |
+| Search the site(2) | — | — | — | 좁은 화면용 — 페이지 CSS 가 1280 px 에서 숨김 |
+| Toggle sidebar | — | — | — | 페이지 CSS(`display:none` ≥ 67rem) |
+| Switch color theme | ✓ | ✓ | ✓ | 드롭다운 — DOM 바뀜 |
+| English (US) | ✓ | ✓ | ✓ | 드롭다운 — DOM 바뀜 |
+| Yes · No | ✓ ✓ | ✓ ✓ | ✓ ✓ | DOM 바뀜(probe 바로잡음 뒤 잼) |
+| Filter sidebar(입력칸) | ✓ | ✓ | — | 글 칸을 누르면 포커스만 — DOM 변경·이동이 없다(정의상 "반응" 아님. Chrome 도 같음) |
+| Clear filter input | — | — | — | 페이지 CSS(빈 칸이면 `visibility:hidden`) |
+
+이 목록으로는 관찰 상한이 6/9, 반응 상한이 5/9 다 — 셋은 Chrome 1280 px 에서도 안 보이고, 입력칸은 정의상 반응하지 않는다. 엔진이 할 수 있는 것은 다 했다(보이는 버튼 5 모두 반응). 목록·정의를 고칠지는 사용자 결정(조정 없이 "못 맞춤"으로 기록).
+
+#### 그 밖 판정
+- mdn `button:html`(슬롯된 light DOM) 그대로 발견 ✓(`controls_found` 3/3, 세 라벨 모두).
+- ④ docsrs·mdn `attachShadow` 사라짐 ✓ — 1d 부터 이미 0(이번 단계에서 안 바뀜). docsrs 의 첫 에러(`menu.js` `firstElementChild.setAttribute`)는 3c2 와 같다(shadow 무관).
+- 새로 닿지 않음 0 ✓(세 라벨). `intercepted6` 98 → 99(mdn 새 "Log in" 링크 — 수화로 생긴 새 요소, ours, 원인 미확인 — 레이아웃 몫).
+- shadow 를 안 쓰는 사이트 요소 diff 0 ✓(d2·velog 는 shadow 를 씀 — 위 4a 판정).
+- D11 상한 걸림 0 · `slotchange` 상한 걸림 0 · 코퍼스 fail/panic/timeout 0.
+- 퍼저 3만(`97cd83c`, `compat-cache/fuzz-6-4.log`): 레이아웃 30,000 실패 0(가장 느림 276 ms, 최대 트리 769) · CSS 30,000 패닉 0 · 이미지 30,000 실패 0. 생성기는 shadow root 를 만들지 않는다 — 평탄 트리의 "shadow 없음" 빠른 길만 덮는다(DSD 생성은 7차 후보).
+- ⑦ mdn 시간 **맞춤**: 같은 세션 번갈아(A×5 B×5 A×5 B×5 — 엔진마다 10회 최솟값, 빌드·퍼저가 안 돌 때), A = `2f87f46`(5.5차 끝 — 임시 작업 트리, `CARGO_PROFILE_RELEASE_BUILD_OVERRIDE_STRIP=false`, 캐시는 `cp -c` 사본) · B = `97cd83c`, 라벨 `r6-t-2f87f46-97cd83c`, `style_layout_ms`: **A 27.3 · B 24.4 = ×0.894** ≤ ×1.10. B 는 DSD 23 root 를 그리고(요소 141 → 162) 그래도 빠르다 — 3단계 Bloom·제자리 손질 몫. 임시 작업 트리는 지웠다.
+
 ---
 
 ## 6차 전체 노력·위험 요약
@@ -794,7 +845,7 @@ mdn DSD 23 root 의 내용을 에이전트가 보고 누를 수 있게 하고(�
 | 2d D1 B(kakaocorp) | ✅ | (실행 — 메인 세션) | 1629 | 0/0/0 | **5/20** | 0/**5**/92 | 5/9 | 260/270 · 8/19 · **73/95** | 0 · 0 | 9/12 | 0/9 | 안 잼 | `r6-wake-supb`(양파 전 엔진) — kakaocorp 0/3 → 3/3(2a MO + 다시 받은 문서·청크) |
 | 2 양파 1겹 | ✅ | (이 커밋) | **1631** | 0/0/0 | **4/20** | 0/5/**98** | 5/9 | 그대로 | 0 · 0 | 9/12 | 0/9 | 안 잼(레이아웃 안 바뀜) | `r6-onion-1` — daum `focus`/`blur` 1/4 → 4/4(+6 intercepted — 새 GNB 겹침) · velog 응답 `headers`(콘솔 4 → 0, ① 은 측정 벽) · 표 밖 2/2 |
 | 3 카운터·성능 | ✅ | `b4af68c` · `8ef9a41` · `1334a2f` · `4dfabc6` · `48da0dc` | **1653**(`compat6` 2 `#[ignore]` 남음) | 0/0/0 · 퍼저 3만 0 | 4/20 | 0/5/98 | 5/9 | 260/270 · 8/19 · 73/95 | 0 · 0 | **10/12** | 0/9 | **209.4**(같은 세션 A `fdb3b3a` 239.9 — ×0.873, **맞춤**) | 3a·3b 동작 0 · enwiki 되돌아가기 83 · korea-kr 순위 숫자 · yna·kowiki 캐시 공백 · 새로 닿지 않음 0 · 상한 걸림 0 |
-| 4 Shadow DOM | 대기 | | | | | | | | | | | | |
+| 4 Shadow DOM | ✅(⑥ 못 맞춤) | `2f21586` · `95d56ee` · `c7f1d77` · `97cd83c` | **1678**(`compat6` `#[ignore]` 0) | 0/0/0 · 퍼저 3만 0 | 4/20 | 0/5/**99**(mdn "Log in" +1) | 5/9 | 260/270 · 8/19 · 73/95 | 0 · 0 | 10/12 | **6/9 · 6/9 · 5/9**(목표 ≥8/9 — 못 맞춤, 상한 6/9) | mdn 24.4(같은 세션 A `2f87f46` 27.3 — ×0.894, **맞춤**) | `r6-sd-4a`·`-4b`·`-4c` — mdn Lit 수화 · d2·velog +1(라우트 안내기 포털 — 명세대로) · 표 밖 2/2 · 새로 닿지 않음 0 |
 
 ---
 

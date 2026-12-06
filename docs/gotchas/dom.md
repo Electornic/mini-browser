@@ -7,7 +7,15 @@
 - 완전한 문서(원문에 `<html`)의 루트는 **`<html>` 하나**다 — `<head>`·`<body>` 는 그 자식(호환성 3차 1r 에서 고침; 전엔 `<html>` 을 버려 `:root` 가 `<head>` 에만 맞았다). `<body>`/`<head>` 는 인덱스가 아니라 `Document::body()`/`head()`/`document_element()` 로 찾을 것. `<html` 없이 `<head>`/`<body>` 만 쓴 원문은 옛 동작(쓴 래퍼가 루트, 문서 요소 없음) — 픽스처에서 `:root`·`html{}`·rem 을 시험하려면 `<html>` 을 쓸 것. 커스텀 속성(`--*`)은 `StyledNode` 의 맵에 없다(`style/variables.rs::CustomScope` 사슬로만 상속).
 
 ### 레이아웃 경로 ≠ DOM 경로
-- 레이아웃 트리는 `display:none` 자식(`<head>`, `<script>`, `<style>`)과 공백 텍스트를 뺀다. 그래서 레이아웃 자식 인덱스로 만든 경로를 DOM 에서 풀면 엉뚱한 노드가 나온다 (G1 에서 hover/포커스가 이 버그였음). 노드를 가리킬 땐 **NodeId** 를, 경로가 필요하면 `dom_path_for_node` 로 DOM 기준 경로를 만든다.
+- 레이아웃 트리는 `display:none` 자식(`<head>`, `<script>`, `<style>`)과 공백 텍스트를 뺀다. 그래서 레이아웃 자식 인덱스로 만든 경로를 DOM 에서 풀면 엉뚱한 노드가 나온다 (G1 에서 hover/포커스가 이 버그였음). 노드를 가리킬 땐 **NodeId** 를 쓴다(6차 4a 부터 hover·focus 도 `BrowserState::hovered_node`/`focused_node` — NodeId; `dom_path_for_node` 는 없어졌다, 테스트는 `node_at_dom_path`).
 
 ### NodeId 는 문서마다 재사용
 - 이동·뒤로·새로고침마다 새 `Document` 가 생기고 NodeId 가 0 부터 다시 매겨진다. NodeId 를 문서 밖으로 들고 다니면(에이전트 요소 ID 등) 반드시 `BrowserState::document_generation()` 과 짝지을 것.
+
+### 평탄 트리 — 새 걷기는 `flat_children`/`flat_parent` (호환성 6차 4a·4b)
+- 아레나는 DOM 을 쓴 그대로 둔다: host 의 light 자식은 여전히 `children`, shadow root 는 부모 없는 조각(`Document::shadow_root(host)`). **그려지고 관찰되고 눌리는 것은 평탄 트리**다 — host 의 평탄 자식 = shadow root 의 자식, `<slot>` 의 평탄 자식 = 배정된 노드(없으면 자기 자식 = 대체 내용), 어느 슬롯도 안 받은 light 자식은 평탄 트리에 없다. 스타일 걷기·관찰 색인·활성화·링크 판정·히트 사슬·`inert`/`aria-hidden`/`lang`·포커스 순서가 모두 `Document::flat_children`/`flat_parent` 를 쓴다. **화면·입력·관찰에 닿는 새 걷기는 `node.children`/`node.parent` 가 아니라 이 둘을 쓸 것** — 안 그러면 shadow 안이 안 보이거나 안 붙은 light 자식이 보인다.
+- "붙어 있음"은 shadow-including(`Document::is_connected` — shadow root → host 를 건넘), 깊이 상한(`MAX_DOM_DEPTH`)도 root → host 를 건너 센다. 평탄 걷기는 `MAX_FLAT_DEPTH`(= `MAX_DOM_DEPTH + 32`)에서 멈춘다(슬롯을 거치면 DOM 깊이보다 깊어질 수 있다).
+- 슬롯 배정은 `revision` 마다 한 번(모든 host 를 한꺼번에) 메모 — 속성을 `element_data_mut` 로 바꾸면 `touch()` 를 불러야 배정이 다시 계산된다.
+- `id`·`label for` 는 **트리 범위별**(mb-agent `DomIndex::by_id_attr`·`label_for`) — shadow 안 `id="input"` 과 문서의 `id="input"` 은 다른 것.
+- 이벤트 경로는 `Document::event_path`(슬롯 → shadow root → host, `composed` 가 아니면 대상 자신의 root 에서 멈춤, 항목마다 다시 겨눈 대상). JS 디스패처의 모든 진입점(`__mb_dispatch_chain`·`__mb_fire_internal`·`dispatchEvent`)이 이것을 쓴다 — 새 진입점도 `pathOf` 를 거칠 것.
+- 닫힌 root 는 열린 root 처럼 다룬다(`mode` 만 "closed", `host.shadowRoot` 도 돌려줌 — D5 가, 근사).

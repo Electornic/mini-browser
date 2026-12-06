@@ -118,7 +118,7 @@ cargo clippy --workspace --all-targets
 cargo fmt --all
 ```
 
-테스트 baseline 은 **1653** (workspace 합계 — 2026-12-06 6차 3c′ 마커를 항목의 첫 글 앞에 +1; 그 앞 1652 는 6차 3d `-webkit-sticky`·taffy 경계 잎 폭). `#[ignore]` 된 6차 골든 `compat6` 2개(단계마다 떼어 냄)도 합계에 없음. `#[ignore]` 된 퍼저 긴 실행 3개는 합계에 없음. 수가 바뀐 이력은 [docs/history.md](docs/history.md#테스트-기준선-이력). 작업 중 카운트가 변하면 의도된 건지 확인하고 commit message 에 명시 — 그리고 이 줄을 고치고 `history.md` 에 한 줄을 덧붙인다.
+테스트 baseline 은 **1678** (workspace 합계 — 2026-12-06 6차 4단계 Shadow DOM: 4a 1670 · 4b 1677 · 4c 1678; 그 앞 1653 은 6차 3c′ 마커를 항목의 첫 글 앞에). 6차 골든 `compat6` 은 이제 `#[ignore]` 0 — 12개 모두 합계에 있음. `#[ignore]` 된 퍼저 긴 실행 3개는 합계에 없음. 수가 바뀐 이력은 [docs/history.md](docs/history.md#테스트-기준선-이력). 작업 중 카운트가 변하면 의도된 건지 확인하고 commit message 에 명시 — 그리고 이 줄을 고치고 `history.md` 에 한 줄을 덧붙인다.
 
 Rust 1.100.1 핀 (`rust-toolchain.toml` — 5.5차 5b, 2026-12-06; 앞은 1.94.1).
 
@@ -178,6 +178,7 @@ Rust 1.100.1 핀 (`rust-toolchain.toml` — 5.5차 5b, 2026-12-06; 앞은 1.94.1
 - [테스트 HTML 과 루트](docs/gotchas/dom.md#테스트-html-과-루트) — `html::parse` 는 `<html>`/`<body>` 가 없으면 fragment 로 파싱해서 **최상위 형제가 각각 루트**가 되고, 화면에 그리는 건 `roots().last()` 뿐이다.
 - [레이아웃 경로 ≠ DOM 경로](docs/gotchas/dom.md#레이아웃-경로--dom-경로) — 레이아웃 트리는 `display:none` 자식(`<head>`, `<script>`, `<style>`)과 공백 텍스트를 뺀다.
 - [NodeId 는 문서마다 재사용](docs/gotchas/dom.md#nodeid-는-문서마다-재사용) — 이동·뒤로·새로고침마다 새 `Document` 가 생기고 NodeId 가 0 부터 다시 매겨진다.
+- [평탄 트리 — 새 걷기는 `flat_children`/`flat_parent`](docs/gotchas/dom.md#평탄-트리--새-걷기는-flat_childrenflat_parent-호환성-6차-4a4b) — 화면·입력·관찰에 닿는 걷기는 DOM `children`/`parent` 가 아니라 평탄 트리(shadow root·슬롯 배정)를 걷는다. 닫힌 shadow root 는 열린 것처럼(`mode` 만 다름 — 근사).
 
 **CSS·캐스케이드** — [docs/gotchas/css.md](docs/gotchas/css.md)
 
