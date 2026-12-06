@@ -151,6 +151,12 @@ fn parse_declaration_value<'i>(
         "flex-flow" => return parse_flex_flow_shorthand(input),
         "aspect-ratio" => return single(parse_aspect_ratio(input)?),
         "content" => return single(parse_content(input)?),
+        // Compat round 6 3c: counters and list markers.
+        "counter-reset" | "counter-increment" | "counter-set" => {
+            return single(parse_counter_changes(name, input)?);
+        }
+        "list-style" => return parse_list_style_shorthand(input),
+        "list-style-type" => return single(parse_list_style_type(input)?),
         "outline" => return parse_outline_shorthand(input),
         "background-image" => return single(parse_background_image_list(input)?),
         // Step 5c-4: parsed, nothing reads them yet.
@@ -528,6 +534,9 @@ fn longhands_of(name: &str) -> Vec<String> {
         "gap" | "grid-gap" => ["row-gap", "column-gap"].map(String::from).to_vec(),
         "overflow" => ["overflow-x", "overflow-y"].map(String::from).to_vec(),
         "flex-flow" => ["flex-direction", "flex-wrap"].map(String::from).to_vec(),
+        "list-style" => ["list-style-position", "list-style-image", "list-style-type"]
+            .map(String::from)
+            .to_vec(),
         "outline" => ["outline-width", "outline-style", "outline-color"]
             .map(String::from)
             .to_vec(),

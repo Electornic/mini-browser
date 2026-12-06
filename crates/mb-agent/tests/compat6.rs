@@ -231,13 +231,12 @@ fn compat6_9_child_list_records_and_a_self_feeding_observer_stops() {
 }
 
 #[test]
-#[ignore = "round 6 step 3c"]
 fn compat6_10_counters_name_links_and_list_markers_show() {
     let (_, observation) = page(
-        "<style>ol { counter-reset: n; } li { counter-increment: n; } a::before { content: counter(n); }\
-         ul.nav { list-style: none; }</style>\
+        "<html><head><style>ol { counter-reset: n; } li { counter-increment: n; } a::before { content: counter(n); }\
+         ul.nav { list-style: none; }</style></head><body>\
          <ol><li><a href=#one></a></li><li><a href=#two></a></li><li><a href=#three></a></li></ol>\
-         <ul class=nav><li>Alpha</li><li>Beta</li></ul>",
+         <ul class=nav><li>Alpha</li><li>Beta</li></ul></body></html>",
     );
     for name in ["1", "2", "3"] {
         find(&observation, Role::Link, name);

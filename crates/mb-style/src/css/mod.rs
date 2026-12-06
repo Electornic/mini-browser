@@ -7,6 +7,7 @@
 pub mod calc;
 mod color;
 mod content;
+mod counters;
 mod declaration;
 use declaration::parse_declaration_block;
 pub use declaration::{MAX_VAR_NESTING, parse_property_value};
@@ -32,6 +33,8 @@ mod transform;
 
 use content::parse_content;
 pub use content::{ContentItem, ContentValue};
+pub use counters::CounterChange;
+use counters::{parse_counter_changes, parse_list_style_shorthand, parse_list_style_type};
 use grid::{
     parse_grid_area, parse_grid_placement, parse_grid_template_areas,
     parse_grid_template_shorthand, parse_grid_track_list,
@@ -201,6 +204,9 @@ pub enum Value {
     // `content` (compat round 4 step 5c-1): read by the style pass for
     // `::before`/`::after` text (accessible names); never painted.
     Content(Box<ContentValue>),
+    // `counter-reset`/`-increment`/`-set` (compat round 6 3c): the
+    // counters and their numbers, in order (`none` is a `Keyword`).
+    CounterChanges(Vec<CounterChange>),
 }
 
 /// `background-size`: a keyword, or a width and height (`auto` keeps the

@@ -15,8 +15,16 @@ pub enum ContentItem {
     Text(String),
     /// `attr(<name>)` — the element's attribute, read by the style pass.
     Attr(String),
-    /// `counter()`/`counters()` — no counter model: contributes nothing.
-    Counter,
+    /// `counter(<name>, <style>?)` (compat round 6 3c): the innermost
+    /// counter's value in the style (lower-cased, `decimal` when left out).
+    Counter { name: String, style: String },
+    /// `counters(<name>, <string>, <style>?)`: every counter of the name
+    /// in scope, outermost first, joined by `separator`.
+    Counters {
+        name: String,
+        separator: String,
+        style: String,
+    },
     /// `open-quote` (true) / `close-quote` (false).
     Quote(bool),
     /// `url(…)` (compat round 5 4a): an image box — nothing a name reads.
@@ -137,11 +145,52 @@ fn function_item<'i>(
         "counter" | "counters" if !alt => {
             input.skip_whitespace();
             let pos = input.position().byte_index();
-            input
-                .expect_ident()
-                .map_err(|e| convert_basic_error_at(pos, e))?;
+            let counter = input
+                .expect_ident_cloned()
+                .map_err(|e| convert_basic_error_at(pos, e))?
+                .to_string();
+            let comma = |input: &mut CssParser<'i>| {
+                input.skip_whitespace();
+                input.try_parse(|i| i.expect_comma()).is_ok()
+            };
+            let separator = if name == "counters" {
+                if !comma(input) {
+                    return Err(ParseError::new(pos, "counters(): no separator"));
+                }
+                input.skip_whitespace();
+                let pos = input.position().byte_index();
+                Some(
+                    input
+                        .expect_string_cloned()
+                        .map_err(|e| convert_basic_error_at(pos, e))?
+                        .to_string(),
+                )
+            } else {
+                None
+            };
+            // The style: a name, or `symbols()` and the like — not
+            // modelled, read as `decimal`.
+            let style = if comma(input) {
+                input.skip_whitespace();
+                match input.next() {
+                    Ok(Token::Ident(style)) => style.to_ascii_lowercase(),
+                    _ => "decimal".to_string(),
+                }
+            } else {
+                "decimal".to_string()
+            };
             rest(input);
-            Ok(ContentItem::Counter)
+            Ok(match separator {
+                Some(separator) => ContentItem::Counters {
+                    name: counter,
+                    separator,
+                    style,
+                },
+                None => ContentItem::Counter {
+                    name: counter,
+                    style,
+                },
+            })
         }
         "url" if !alt => {
             input.skip_whitespace();

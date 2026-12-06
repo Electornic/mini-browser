@@ -474,6 +474,7 @@ pub(super) mod reference {
                     after: g.after.clone(),
                     before_box: None,
                     after_box: None,
+                    marker: g.marker.clone(),
                 })
             }),
             pseudo: node.pseudo,

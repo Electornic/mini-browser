@@ -26,8 +26,44 @@ fn content_parses_strings_attr_counters_quotes_and_alt_text() {
     );
     assert_eq!(
         content("counter(li) \".\""),
-        list(vec![ContentItem::Counter, text(".")], None)
+        list(
+            vec![
+                ContentItem::Counter {
+                    name: "li".into(),
+                    style: "decimal".into()
+                },
+                text(".")
+            ],
+            None
+        )
     );
+    // Compat round 6 3c: the name keeps its case, the style lower-cased;
+    // `counters()` keeps its separator; an unmodelled style is decimal.
+    assert_eq!(
+        content(
+            "counter(Ref, Lower-Alpha) counters(sec, '.') counters(s, '-', symbols(cyclic '*'))"
+        ),
+        list(
+            vec![
+                ContentItem::Counter {
+                    name: "Ref".into(),
+                    style: "lower-alpha".into()
+                },
+                ContentItem::Counters {
+                    name: "sec".into(),
+                    separator: ".".into(),
+                    style: "decimal".into()
+                },
+                ContentItem::Counters {
+                    name: "s".into(),
+                    separator: "-".into(),
+                    style: "decimal".into()
+                },
+            ],
+            None
+        )
+    );
+    assert_eq!(content("counters(sec)"), None);
     assert_eq!(
         content("open-quote \"x\" close-quote"),
         list(
@@ -246,4 +282,109 @@ fn positions_take_keywords_in_either_order_and_edge_offsets() {
     );
     assert!(decls("transform-origin: left 10px top 5px").is_empty());
     assert!(decls("transform-origin: 1px 2px 3%").is_empty());
+}
+
+// ---- compat round 6 3c: counters and `list-style` ----
+
+#[test]
+fn counter_properties_parse_names_numbers_and_reversed() {
+    use super::super::CounterChange;
+    let change = |name: &str, value: i32, reversed: bool, explicit: bool| CounterChange {
+        name: name.into(),
+        value,
+        reversed,
+        explicit,
+    };
+    let get = |body: &str, name: &str| decls(body).get(name).cloned();
+    assert_eq!(
+        get("counter-reset: a 1 B", "counter-reset"),
+        Some(Value::CounterChanges(vec![
+            change("a", 1, false, true),
+            change("B", 0, false, false)
+        ]))
+    );
+    assert_eq!(
+        get("counter-increment: a b -2", "counter-increment"),
+        Some(Value::CounterChanges(vec![
+            change("a", 1, false, false),
+            change("b", -2, false, true)
+        ]))
+    );
+    assert_eq!(
+        get("counter-reset: reversed(list-item) x", "counter-reset"),
+        Some(Value::CounterChanges(vec![
+            change("list-item", 0, true, false),
+            change("x", 0, false, false)
+        ]))
+    );
+    assert_eq!(
+        get("counter-set: none", "counter-set"),
+        Some(Value::Keyword("none".into()))
+    );
+    // A number with no name, `none` as a name, `reversed()` outside
+    // `counter-reset`, two numbers in a row: dropped.
+    for body in [
+        "counter-reset: 1",
+        "counter-increment: none 2",
+        "counter-set: reversed(a)",
+        "counter-reset: a 1 2",
+        "counter-reset: a 1.5",
+    ] {
+        let name = body.split(':').next().unwrap();
+        assert_eq!(get(body, name), None, "{body}");
+    }
+}
+
+#[test]
+fn list_style_shorthand_sets_all_three_longhands() {
+    let kw = |k: &str| Value::Keyword(k.into());
+    let longhands = |body: &str| {
+        let d = decls(body);
+        (
+            d.get("list-style-position").cloned(),
+            d.get("list-style-image").cloned(),
+            d.get("list-style-type").cloned(),
+        )
+    };
+    assert_eq!(
+        longhands("list-style: none"),
+        (Some(kw("outside")), Some(kw("none")), Some(kw("none")))
+    );
+    assert_eq!(
+        longhands("list-style: none outside"),
+        (Some(kw("outside")), Some(kw("none")), Some(kw("none")))
+    );
+    assert_eq!(
+        longhands("list-style: Inside"),
+        (Some(kw("inside")), Some(kw("none")), Some(kw("disc")))
+    );
+    assert_eq!(
+        longhands("list-style: square inside"),
+        (Some(kw("inside")), Some(kw("none")), Some(kw("square")))
+    );
+    assert_eq!(
+        longhands("list-style: url(a.png) none"),
+        (
+            Some(kw("outside")),
+            Some(Value::ImageUrl("a.png".into())),
+            Some(kw("none"))
+        )
+    );
+    assert_eq!(
+        longhands("list-style: decimal none"),
+        (Some(kw("outside")), Some(kw("none")), Some(kw("decimal")))
+    );
+    for body in [
+        "list-style: disc circle",
+        "list-style: inside outside",
+        "list-style: none none none",
+        "list-style: url(a.png) disc none",
+        "list-style: 3",
+    ] {
+        assert_eq!(longhands(body), (None, None, None), "{body}");
+    }
+    assert_eq!(
+        decls("list-style-type: Lower-Roman").get("list-style-type"),
+        Some(&kw("lower-roman"))
+    );
 }

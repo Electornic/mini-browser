@@ -764,6 +764,14 @@ fn walk_text(
             if block {
                 out.flush();
             }
+            // A list item's marker (compat round 6 3c, D6 A) — before its
+            // text, when the item itself is read.
+            if let Some(marker) = index.marker(id)
+                && index.rect(id).is_some_and(in_scope)
+                && !index.is_invisible(id)
+            {
+                push_text_piece_after(&mut out.current, marker, false);
+            }
             for &child in &node.children {
                 walk_text(index, child, in_scope, out);
             }

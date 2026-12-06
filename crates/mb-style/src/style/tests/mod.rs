@@ -8,6 +8,7 @@ mod bloom;
 mod calc;
 mod combinators_dynamic;
 mod computed;
+mod counters;
 mod custom_properties;
 mod important_root;
 mod media_layers;

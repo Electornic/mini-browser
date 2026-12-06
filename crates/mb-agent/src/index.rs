@@ -66,6 +66,9 @@ pub(crate) struct DomIndex<'a> {
     /// the styled nodes of the layout: (before, after), each already the
     /// alternative text when there is one and empty for icon-font glyphs.
     generated: BTreeMap<NodeId, (String, String)>,
+    /// List items' marker text (compat round 6 3c, D6 A — `"1. "`,
+    /// `"• "`): read before the item's text, never part of a name.
+    markers: BTreeMap<NodeId, String>,
     click_listeners: BTreeSet<NodeId>,
     /// `display: contents` elements (no box of their own, 3a): whether any
     /// lifted box is visible / not inert.
@@ -91,6 +94,7 @@ impl<'a> DomIndex<'a> {
             inert: BTreeSet::new(),
             aria_hidden: BTreeSet::new(),
             generated: BTreeMap::new(),
+            markers: BTreeMap::new(),
             click_listeners: click_listeners.iter().copied().collect(),
             contents: BTreeMap::new(),
         };
@@ -187,6 +191,9 @@ impl<'a> DomIndex<'a> {
                 if !before.is_empty() || !after.is_empty() {
                     self.generated.insert(node.node_id, (before, after));
                 }
+                if let Some(marker) = &generated.marker {
+                    self.markers.insert(node.node_id, marker.clone());
+                }
             }
             // A `display: contents` element (3a) gets the union of the
             // boxes lifted out of it that have area (an empty one would
@@ -241,6 +248,11 @@ impl<'a> DomIndex<'a> {
             .get(id)
             .map(|node| node.children.as_slice())
             .unwrap_or(&[])
+    }
+
+    /// A list item's marker text (compat round 6 3c).
+    pub(crate) fn marker(&self, id: NodeId) -> Option<&str> {
+        self.markers.get(&id).map(String::as_str)
     }
 
     pub(crate) fn rect(&self, id: NodeId) -> Option<Rect> {

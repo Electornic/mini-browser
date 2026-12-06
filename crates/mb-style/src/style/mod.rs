@@ -1,9 +1,10 @@
 mod cascade;
+mod counters;
 mod defaults;
 mod presentational;
 mod variables;
 
-use cascade::{PseudoHost, element_hashes, generated_content, specified_values};
+use cascade::{PseudoHost, element_hashes, match_generated, resolve_generated, specified_values};
 use variables::{CustomScope, VarMemo, resolve_var_references};
 
 use std::{
@@ -93,6 +94,10 @@ pub struct GeneratedContent {
     pub after: Option<GeneratedText>,
     pub before_box: Option<StyledNode>,
     pub after_box: Option<StyledNode>,
+    /// A list item's marker as text (compat round 6 3c, D6 A — `"1. "`,
+    /// `"• "`): the observation reads it before the item's text. Nothing
+    /// draws it, and it is no part of a name.
+    pub marker: Option<String>,
 }
 
 impl GeneratedContent {
@@ -318,6 +323,7 @@ fn style_pass(
             read_height: Cell::new(false),
         },
         ancestor_filter: RefCell::new(root_ancestor_filter(document, root)),
+        counters: RefCell::new(counters::CounterState::default()),
     };
     // Resolve the user-supplied paths into NodeIds once. The matching layer
     // walks parent links from these NodeIds to compute :hover / :focus /
@@ -422,6 +428,10 @@ pub(super) struct Cascade<'a> {
     /// pass fast-reject selectors with it. Starts with the pass root's own
     /// ancestors ([`root_ancestor_filter`]).
     pub ancestor_filter: RefCell<selectors::bloom::BloomFilter>,
+    /// The counters and list styles in scope at the node being styled
+    /// (compat round 6 3c) — new for every pass: a pass over a node inside
+    /// the tree (`getComputedStyle`) starts with none.
+    pub counters: RefCell<counters::CounterState>,
 }
 
 impl Cascade<'_> {
@@ -516,8 +526,36 @@ fn style_tree_inner(
     // out as page boxes — layout sizes the `<svg>` box from its attributes.
     let replaced = matches!(&node_data.node_type,
         NodeType::Element(element) if element.tag_name == "svg");
-    // This element is an ancestor of everything below it (Bloom filter
-    // for the generated-content pass); taken out again after.
+    // Counters (compat round 6 3c), in CSS Lists 3 order: the element's
+    // own changes on the way in, then `::before` (its first child), the
+    // children, `::after` (its last), and on the way out the counters its
+    // children made go. `display: none` elements count nothing and
+    // generate nothing (and have no box to name); their rules are matched
+    // with the element's ancestors in the Bloom filter, before its own
+    // hashes go in.
+    let display_none =
+        matches!(specified_values.get("display"), Some(Value::Keyword(k)) if k == "none");
+    let (entered, marker) = cascade.counters.borrow_mut().enter(&counters::Entering {
+        document,
+        node_id,
+        values: &specified_values,
+        display_none,
+    });
+    let pseudo = if display_none {
+        None
+    } else {
+        match_generated(document, node_id, cascade, state)
+    };
+    let host = PseudoHost {
+        values: &specified_values,
+        custom: &custom,
+        root_font_size,
+    };
+    let (before, before_box) = pseudo.as_ref().map_or((None, None), |matches| {
+        resolve_generated(document, node_id, matches, false, cascade, &host)
+    });
+    // This element is an ancestor of everything below it (Bloom filter);
+    // taken out again after.
     let hashes = element_hashes(document, node_id);
     {
         let mut filter = cascade.ancestor_filter.borrow_mut();
@@ -550,19 +588,22 @@ fn style_tree_inner(
             filter.remove_hash(hash);
         }
     }
-
-    // `display: none` elements generate nothing (and have no box to name).
-    let generated = if matches!(specified_values.get("display"), Some(Value::Keyword(k)) if k == "none")
-    {
-        None
-    } else {
-        let host = PseudoHost {
-            values: &specified_values,
-            custom: &custom,
-            root_font_size,
-        };
-        generated_content(document, node_id, cascade, state, &host)
+    let (after, after_box) = pseudo.as_ref().map_or((None, None), |matches| {
+        resolve_generated(document, node_id, matches, true, cascade, &host)
+    });
+    cascade.counters.borrow_mut().leave(entered);
+    let generated = GeneratedContent {
+        before,
+        after,
+        before_box,
+        after_box,
+        marker,
     };
+    let generated = (generated.before.is_some()
+        || generated.after.is_some()
+        || generated.has_boxes()
+        || generated.marker.is_some())
+    .then(|| Box::new(generated));
     StyledNode {
         node_id,
         node_type: node_data.node_type.clone(),
