@@ -24,6 +24,7 @@ mod forms;
 mod ime;
 mod input_events;
 mod key_events;
+mod live_qa;
 mod loading;
 mod page_clicks;
 mod pointer;
