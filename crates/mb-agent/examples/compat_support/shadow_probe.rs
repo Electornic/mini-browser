@@ -9,7 +9,7 @@
 use std::fmt::Write as _;
 
 use mb_agent::reach::{Reach, ReachContext};
-use mb_agent::{AgentBrowser, Observation};
+use mb_agent::{AgentBrowser, Observation, ObserveOptions, Scope};
 use mb_page::dom::NodeId;
 
 /// The list file, parsed: the host it applies to and its controls.
@@ -148,8 +148,16 @@ fn react(
     let loaded = browser
         .navigate(url)
         .map_err(|e| format!("reload: {e:?}"))?;
-    let whole = browser.full_snapshot();
     let _ = loaded;
+    // A whole-page observation that issues its ids (4b fix: the snapshot
+    // didn't, so a control below the fold — the feedback Yes / No — was
+    // refused as stale).
+    let whole = browser.observe(&ObserveOptions {
+        scope: Scope::Full,
+        max_elements: usize::MAX,
+        max_text_chars: 100_000,
+        cursor: 0,
+    });
     let Some(id) = find_controls(list, &whole)[index] else {
         return Err("not found after reload".into());
     };

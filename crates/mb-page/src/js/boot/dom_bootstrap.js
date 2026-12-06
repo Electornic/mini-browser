@@ -100,6 +100,13 @@
         },
         configurable: true, enumerable: true,
     });
+    // Text and comments have them too (DOM `NonDocumentTypeChildNode` on
+    // `CharacterData` — compat round 6 4c, mdn: Lit hydration reads the
+    // element after a `<!--lit-node N-->` marker; table-outside 2/2).
+    Object.defineProperty(charProto, 'previousElementSibling',
+        Object.getOwnPropertyDescriptor(elemProto, 'previousElementSibling'));
+    Object.defineProperty(charProto, 'nextElementSibling',
+        Object.getOwnPropertyDescriptor(elemProto, 'nextElementSibling'));
     Object.defineProperty(elemProto, 'classList', {
         get: function () { return makeClassList(this._nodeId); },
         configurable: true, enumerable: true,

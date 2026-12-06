@@ -42,20 +42,9 @@ pub(super) fn register_popover(ctx: &Ctx<'_>, dom: Rc<RefCell<Document>>) -> Res
     let dom_g = dom.clone();
     globals.set(
         "__mb_popover_connected",
-        Func::from(move |id: u32| -> bool {
-            let document = dom_g.borrow();
-            let mut at = Some(NodeId::from_raw(id));
-            while let Some(cur) = at {
-                let Some(node) = document.get(cur) else {
-                    return false;
-                };
-                if node.parent.is_none() {
-                    return document.roots().contains(&cur);
-                }
-                at = node.parent;
-            }
-            false
-        }),
+        // Shadow-including (compat round 6 4c — mdn's search dialog lives
+        // in a shadow tree).
+        Func::from(move |id: u32| -> bool { dom_g.borrow().is_connected(NodeId::from_raw(id)) }),
     )?;
     let dom_g = dom;
     globals.set(

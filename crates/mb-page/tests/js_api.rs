@@ -2195,6 +2195,31 @@ fn nodes_inserted_into_a_shadow_root_run_their_scripts_and_reactions() {
 }
 
 #[test]
+fn lit_hydration_helpers_attribute_names_comment_siblings_and_shadow_dialogs() {
+    // Compat round 6 4c (mdn's Lit): `getAttributeNames` / `hasAttributes`
+    // (template preparation), `nextElementSibling` on a comment (the
+    // `<!--lit-node N-->` marker), and a dialog in a shadow tree is
+    // connected for `showModal`.
+    let mut b = page(
+        "<html><body><div id=d><!--marker--><p id=p b=2 a=1></p></div><x-h id=h></x-h>\
+         <script>\
+           var p = document.getElementById('p');\
+           var c = document.getElementById('d').firstChild;\
+           var r = document.getElementById('h').attachShadow({ mode: 'open' });\
+           r.innerHTML = '<dialog id=dlg>x</dialog>';\
+           var dlg = r.getElementById('dlg');\
+           dlg.showModal();\
+           var shape = [p.getAttributeNames().length, p.getAttributeNames().indexOf('a') >= 0,\
+             p.hasAttributes(), document.createElement('i').hasAttributes(),\
+             c.nodeType, c.nextElementSibling === p, c.previousElementSibling,\
+             dlg.open].join();\
+         </script></body></html>",
+    );
+    assert_eq!(run(&mut b, "shape"), "\"3,true,true,false,8,true,,true\"");
+    assert!(console_errors(&b).is_empty(), "{:?}", console_errors(&b));
+}
+
+#[test]
 fn attach_shadow_makes_a_root_on_valid_hosts() {
     // Compat round 6, minimal `attachShadow` (pulled forward from step 4):
     // the root is an arena fragment with the ShadowRoot surface; the host

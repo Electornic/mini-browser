@@ -271,6 +271,21 @@
         },
         configurable: true, enumerable: true,
     });
+    // `getAttributeNames()` / `hasAttributes()` (compat round 6 4c — mdn:
+    // Lit's template preparation walks attributes with them; table-outside
+    // 1/2 and 2/2 of step 4). Names in the element's attribute order.
+    defineProperty(elementProto, 'getAttributeNames', {
+        value: function getAttributeNames() {
+            var names = attrNames(this._nodeId), out = [];
+            for (var i = 0; i < names.length; i++) apply(push, out, [names[i]]);
+            return out;
+        },
+        writable: true, configurable: true,
+    });
+    defineProperty(elementProto, 'hasAttributes', {
+        value: function hasAttributes() { return attrNames(this._nodeId).length > 0; },
+        writable: true, configurable: true,
+    });
 
     // ---- ChildNode / ParentNode ----------------------------------------
     // Strings become Text nodes; nodes go through the element hooks
