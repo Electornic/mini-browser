@@ -919,6 +919,11 @@ pub const RENDERED: &[&str] = &[
     "box-shadow",
     "box-sizing",
     "clear",
+    // Read by `layout::clip` (`clip_rect`, `clip_path_inset`) — missing
+    // here until compat round 7 0g, so `@supports (clip-path: inset(50%))`
+    // was false and the probe counted both as parse-only.
+    "clip",
+    "clip-path",
     "color",
     "column-gap",
     // Compat round 6 3c: counters (a generated box's text) and list

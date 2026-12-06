@@ -224,8 +224,28 @@ fn declaration_supported(name: &str, value: &str) -> bool {
     // Every longhand it sets must be one something downstream reads.
     !declarations.is_empty()
         && declarations.iter().all(|declaration| {
-            value_fits(kind, &declaration.value) && properties::is_rendered(&declaration.name)
+            value_fits(kind, &declaration.value)
+                && properties::is_rendered(&declaration.name)
+                && clip_value_drawn(&declaration.name, &declaration.value)
         })
+}
+
+/// `clip` / `clip-path` draw only `rect()` / `inset()` (`layout::clip`):
+/// another shape (`circle()`, `polygon()`, `url()`) parses through the
+/// generic fallback and is ignored, so it stays unsupported (compat
+/// round 7 0g).
+fn clip_value_drawn(name: &str, value: &Value) -> bool {
+    match name {
+        "clip" | "clip-path" => match value {
+            Value::ClipBox(_) => true,
+            Value::Keyword(k) => matches!(
+                k.to_ascii_lowercase().as_str(),
+                "auto" | "none" | "initial" | "inherit" | "unset" | "revert"
+            ),
+            _ => false,
+        },
+        _ => true,
+    }
 }
 
 fn is_unrendered(name: &str, value: &str) -> bool {
@@ -350,6 +370,25 @@ mod tests {
             assert_eq!(supports(condition), Some(false), "{condition}");
         }
         assert!(UNRENDERED.iter().all(|(name, _)| !name.is_empty()));
+    }
+
+    #[test]
+    fn supports_clip_and_clip_path() {
+        // Drawn since compat round 4 (`layout::clip`), on the rendered
+        // list since round 7 0g — the sr-only probes sites use.
+        assert_eq!(supports("(clip-path: inset(50%))"), Some(true));
+        assert_eq!(supports("(-webkit-clip-path: inset(50%))"), Some(true));
+        assert_eq!(supports("(clip: rect(0 0 0 0))"), Some(true));
+        assert_eq!(supports("(clip: rect(1px, 1px, 1px, 1px))"), Some(true));
+        assert_eq!(supports("(clip-path: none)"), Some(true));
+        assert_eq!(supports("not (clip-path: inset(50%))"), Some(false));
+        // Shapes we don't draw stay false.
+        assert_eq!(supports("(clip-path: circle(50%))"), Some(false));
+        assert_eq!(
+            supports("(clip-path: polygon(0 0, 1px 0, 0 1px))"),
+            Some(false)
+        );
+        assert_eq!(supports("(clip-path: url(#a))"), Some(false));
     }
 
     #[test]
