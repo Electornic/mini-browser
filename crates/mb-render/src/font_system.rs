@@ -99,6 +99,7 @@ fn install_shared_font_system(font_data: &[Vec<u8>], macos_fallbacks: &[Vec<u8>]
     }
 
     let mut fs = FontSystem::new();
+    share_system_font_files(fs.db_mut());
     for data in font_data {
         fs.db_mut().load_font_data(data.clone());
     }
@@ -138,4 +139,70 @@ fn install_shared_font_system(font_data: &[Vec<u8>], macos_fallbacks: &[Vec<u8>]
     // ids no longer match. Clear here so the cache repopulates from the
     // new fonts on the next measure call.
     crate::render::clear_measure_cache();
+}
+
+/// Map every font file under `/System/` once, for the life of the
+/// FontSystem (round 5.5 stage 6, Q2). cosmic-text's `get_font_matches`
+/// visits every face in the database for each new (family, weight, style,
+/// stretch) it is asked about, and for a face whose weight differs it
+/// reads the face's `wght` axis through `with_face_data` — which, for a
+/// `Source::File`, opens, maps and unmaps the file each time (916 faces in
+/// 429 files on a stock macOS: 60 new combinations took ~500 ms, ~6 ms
+/// once shared). A shared face hands its bytes over without touching the
+/// file. Only `/System/` (the sealed, read-only system volume — 913 of
+/// the 916 faces): a font a person installs elsewhere could be replaced
+/// or truncated while mapped, which a mapping must never see. Returns the
+/// number of faces now shared.
+fn share_system_font_files(db: &mut cosmic_text::fontdb::Database) -> usize {
+    use cosmic_text::fontdb::Source;
+    let ids: Vec<_> = db
+        .faces()
+        .filter(|face| matches!(&face.source, Source::File(path) if path.starts_with("/System/")))
+        .map(|face| face.id)
+        .collect();
+    let mut shared = 0;
+    for id in ids {
+        // SAFETY: fontdb requires that the file not change while mapped.
+        // Files under `/System/` live on macOS's sealed read-only system
+        // volume — only an OS update replaces them, and that swaps the
+        // whole volume (a running process keeps the old one).
+        if unsafe { db.make_shared_face_data(id) }.is_some() {
+            shared += 1;
+        }
+    }
+    shared
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cosmic_text::fontdb::{Database, Source};
+
+    #[test]
+    fn system_font_files_are_mapped_once_and_others_left_alone() {
+        let mut db = Database::new();
+        db.load_system_fonts();
+        let system = db
+            .faces()
+            .filter(|f| matches!(&f.source, Source::File(p) if p.starts_with("/System/")))
+            .count();
+        let elsewhere = db
+            .faces()
+            .filter(|f| matches!(&f.source, Source::File(p) if !p.starts_with("/System/")))
+            .count();
+        assert_eq!(share_system_font_files(&mut db), system);
+        for face in db.faces() {
+            match &face.source {
+                Source::SharedFile(path, _) => assert!(path.starts_with("/System/")),
+                Source::File(path) => assert!(!path.starts_with("/System/")),
+                Source::Binary(_) => {}
+            }
+        }
+        // Faces outside `/System/` keep reading their file.
+        let still_files = db
+            .faces()
+            .filter(|f| matches!(f.source, Source::File(_)))
+            .count();
+        assert_eq!(still_files, elsewhere);
+    }
 }
