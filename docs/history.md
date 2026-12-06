@@ -6,6 +6,7 @@
 
 원래 자리: `AGENTS.md` "Build / Test / Lint Commands" 의 기준선 줄(2026-12-06 까지). 앞으로 테스트 수가 바뀌면 `AGENTS.md` 의 한 줄을 고치고 여기에 한 줄을 덧붙인다(최신이 위).
 
+- 2026-12-06 **5.5차 끝** — 1579: 6단계 측정 코드 +1(`mb-dom` `profile_script_labels_drop_the_query_but_keep_the_fragment`, `7eb598f`) · Q2 +1(`mb-render` `system_font_files_are_mapped_once_and_others_left_alone`, `a3d881f`) · Q4′ +4 −1(`mb-render` `render::damage` — 글 띠 손상으로 바뀐 1, 끼움·뺌 손상·먼 변경·무작위 부분 래스터 = 전체 래스터 1000건, `0130b2a`) · Q3 +3(`mb-page` `tests/main_tests/pointer.rs` 휠 호버 멈춤 셋, `2f87f46`).
 - 2026-12-06 **5.5차** — 1570 그대로(코드 정비, 동작 변화 0 — 0단계 `41952be`·1단계 `b53fe40`).
 - 2026-12-06 **5.5차 3단계 뒤** — 1571: `url` 2.5.8 → 2.5.9(RUSTSEC-2026-0592 — 페이지 JS 의 중첩 `blob:` URL 이 `Url::origin` 을 끝없이 부름, 사용자 "지금 올려") +1 — 런타임 `tests/js_api.rs` `nested_blob_url_origin_is_opaque_and_does_not_recurse`(2.5.8 에서는 테스트 스레드가 스택 넘침으로 abort).
 

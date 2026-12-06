@@ -118,7 +118,7 @@ cargo clippy --workspace --all-targets
 cargo fmt --all
 ```
 
-테스트 baseline 은 **1571** (workspace 합계 — 2026-12-06 5.5차 3단계 뒤 `url` 2.5.9 회귀 테스트 +1; 그 앞 1570 은 호환성 5차 4단계 4d). `#[ignore]` 된 퍼저 긴 실행 3개는 합계에 없음. 수가 바뀐 이력은 [docs/history.md](docs/history.md#테스트-기준선-이력). 작업 중 카운트가 변하면 의도된 건지 확인하고 commit message 에 명시 — 그리고 이 줄을 고치고 `history.md` 에 한 줄을 덧붙인다.
+테스트 baseline 은 **1579** (workspace 합계 — 2026-12-06 5.5차 끝: 6단계 측정 +1·빠른 수정 Q2 +1·Q4′ +3·Q3 +3; 그 앞 1571 은 5.5차 3단계 `url` 2.5.9). `#[ignore]` 된 퍼저 긴 실행 3개는 합계에 없음. 수가 바뀐 이력은 [docs/history.md](docs/history.md#테스트-기준선-이력). 작업 중 카운트가 변하면 의도된 건지 확인하고 commit message 에 명시 — 그리고 이 줄을 고치고 `history.md` 에 한 줄을 덧붙인다.
 
 Rust 1.100.1 핀 (`rust-toolchain.toml` — 5.5차 5b, 2026-12-06; 앞은 1.94.1).
 
@@ -251,7 +251,7 @@ Rust 1.100.1 핀 (`rust-toolchain.toml` — 5.5차 5b, 2026-12-06; 앞은 1.94.1
 
 - **메인**: [docs/concept.md](docs/concept.md) — 에이전트용 브라우저 (MCP). 로드맵 G0~G5, 결정 기록, 열린 결정이 여기 있다. Phase 를 끝내면 상단 상태 줄 + 로드맵 표 + 결정 기록을 같이 갱신.
 - **호환성 트랙**: [docs/spa-roadmap.md](docs/spa-roadmap.md) — SPA 렌더링 Tier 0~3. 에이전트 데모가 깨지는 지점이 나올 때 우선순위를 올린다.
-- **호환성 차수**: 3차 완료(2026-11-28, [compat-round3.md](docs/compat-round3.md)) · 4차 완료(2026-11-29, [compat-round4.md](docs/compat-round4.md)) · 5차 완료(2026-12-05, [compat-round5.md](docs/compat-round5.md)) · **5.5차 진행 중**(코드 정비·엔진 점검, 동작 변화 0 — [compat-round5.5.md](docs/compat-round5.5.md)) · 6차 설계 확정(2026-12-05, [compat-round6.md](docs/compat-round6.md) — 5.5차 뒤). 차수마다의 요약은 [docs/history.md](docs/history.md#호환성-차수-요약).
+- **호환성 차수**: 3차 완료(2026-11-28, [compat-round3.md](docs/compat-round3.md)) · 4차 완료(2026-11-29, [compat-round4.md](docs/compat-round4.md)) · 5차 완료(2026-12-05, [compat-round5.md](docs/compat-round5.md)) · 5.5차 완료(2026-12-06, 코드 정비·엔진 점검 — 코퍼스 출력 그대로, 빠른 성능 수정 Q2·Q3·Q4′ — [compat-round5.5.md](docs/compat-round5.5.md)) · **다음 = 6차**(설계 확정 2026-12-05, 코드 위치는 5.5차 끝 기준 — [compat-round6.md](docs/compat-round6.md)). 차수마다의 요약은 [docs/history.md](docs/history.md#호환성-차수-요약).
 
 ## Agent-track Rules
 
