@@ -4,6 +4,13 @@
 //! fetched there, so a survey can run the engine over a real page many times
 //! while the site sees one visit. `MB_NET_CACHE_OFFLINE=1` turns a miss into
 //! an error instead of a fetch (replay only, never touch the network).
+//! `MB_NET_CACHE_DELAY_MS=N` (compat round 7 0d) holds every answer the
+//! cache gives — a hit, or an offline miss — for N ms first, on the
+//! fetching thread, so a replay pays a network round trip per request the
+//! way a live load does: the loader's parallel batches overlap their waits,
+//! a synchronous `fetch`/XHR blocks for it. Without it, replay is
+//! near-instant and "first paint waits for every subresource" can't be
+//! seen offline. A recording fetch (a miss going to the wire) isn't held.
 //!
 //! File names are a 64-bit hash of the request, so two requests can share a
 //! name; each entry also stores the full request identity and only an exact
@@ -36,6 +43,8 @@ use super::{FetchResult, HttpResponse, NetworkError, RequestKind, Url};
 pub(super) struct Cache {
     dir: PathBuf,
     offline: bool,
+    /// `MB_NET_CACHE_DELAY_MS`: how long each cache answer waits.
+    delay: Option<std::time::Duration>,
 }
 
 /// What the cache refused this process, for the survey probe's report
@@ -50,6 +59,8 @@ pub struct SurveyCacheStats {
     pub misses: Vec<SurveyMiss>,
     /// Requests with a method other than `GET`, failed without sending.
     pub refused_non_get: usize,
+    /// Cache answers held for `MB_NET_CACHE_DELAY_MS` (round 7 0d).
+    pub delayed: usize,
 }
 
 /// One offline miss: the request's kind and URL (query kept).
@@ -63,6 +74,7 @@ static STATS: Mutex<SurveyCacheStats> = Mutex::new(SurveyCacheStats {
     offline_misses: Vec::new(),
     misses: Vec::new(),
     refused_non_get: 0,
+    delayed: 0,
 });
 
 /// Snapshot of [`SurveyCacheStats`] since the process started.
@@ -80,10 +92,24 @@ impl Cache {
     pub(super) fn from_env() -> Option<Self> {
         let dir = std::env::var_os("MB_NET_CACHE")?;
         let offline = std::env::var_os("MB_NET_CACHE_OFFLINE").is_some();
+        let delay = std::env::var("MB_NET_CACHE_DELAY_MS")
+            .ok()
+            .and_then(|ms| ms.trim().parse::<u64>().ok())
+            .filter(|ms| *ms > 0)
+            .map(std::time::Duration::from_millis);
         Some(Self {
             dir: PathBuf::from(dir),
             offline,
+            delay,
         })
+    }
+
+    /// The round trip a cache answer stands in for.
+    fn hold(&self) {
+        if let Some(delay) = self.delay {
+            note(|stats| stats.delayed += 1);
+            std::thread::sleep(delay);
+        }
     }
 
     pub(super) fn fetch(
@@ -108,9 +134,11 @@ impl Cache {
         let meta_path = self.dir.join(format!("{key}.meta"));
         let body_path = self.dir.join(format!("{key}.body"));
         if let Some(hit) = read_entry(&meta_path, &body_path, &identity) {
+            self.hold();
             return Ok(hit);
         }
         if self.offline {
+            self.hold();
             note(|stats| {
                 stats.offline_misses.push(format!("{method} {url}"));
                 stats.misses.push(SurveyMiss {
@@ -398,7 +426,11 @@ mod tests {
     fn temp_cache(name: &str, offline: bool) -> Cache {
         let dir = std::env::temp_dir().join(format!("mb-net-cache-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        Cache { dir, offline }
+        Cache {
+            dir,
+            offline,
+            delay: None,
+        }
     }
 
     #[test]
@@ -438,6 +470,43 @@ mod tests {
             response("ok")
         });
         assert!(fetched.get() && result.is_ok(), "GET still goes out");
+        let _ = std::fs::remove_dir_all(&cache.dir);
+    }
+
+    #[test]
+    fn replay_answers_wait_for_the_delay() {
+        // Round 7 0d: a hit and an offline miss each hold the delay.
+        let url = Url::parse("https://a.test/delayed.css").unwrap();
+        let cache = temp_cache("delay", false);
+        assert!(
+            cache
+                .fetch(RequestKind::Css, (&url, "GET", true, b""), || response("x"))
+                .is_ok()
+        );
+        let delayed = Cache {
+            dir: cache.dir.clone(),
+            offline: true,
+            delay: Some(std::time::Duration::from_millis(60)),
+        };
+        let before = survey_stats().delayed;
+        let started = std::time::Instant::now();
+        let hit = delayed.fetch(RequestKind::Css, (&url, "GET", true, b""), || {
+            panic!("a hit never fetches")
+        });
+        assert_eq!(hit.unwrap().response.body, b"x");
+        assert!(started.elapsed() >= std::time::Duration::from_millis(60));
+        let missing = Url::parse("https://a.test/delayed-missing.css").unwrap();
+        let started = std::time::Instant::now();
+        assert!(
+            delayed
+                .fetch(RequestKind::Css, (&missing, "GET", true, b""), || {
+                    panic!("offline never fetches")
+                })
+                .is_err()
+        );
+        assert!(started.elapsed() >= std::time::Duration::from_millis(60));
+        // Other tests may run in parallel, so only a lower bound holds.
+        assert!(survey_stats().delayed >= before + 2);
         let _ = std::fs::remove_dir_all(&cache.dir);
     }
 
@@ -533,6 +602,7 @@ mod tests {
         let offline = Cache {
             dir: cache.dir.clone(),
             offline: true,
+            delay: None,
         };
         assert!(
             offline
