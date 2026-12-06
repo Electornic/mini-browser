@@ -357,6 +357,14 @@ pub(super) fn intrinsic_width(node: &StyledNode) -> Option<f32> {
         NodeType::Element(element) if element.tag_name == "svg" => {
             Some(properties::svg_intrinsic_size(node, element).0)
         }
+        // A button-type `<input>` is as wide as its label (compat round 7
+        // 1b — it had the 200px text-field width and painted no label).
+        NodeType::Element(element) if element.tag_name == "input" => {
+            crate::render::button_input_label(element).map(|label| {
+                let size = length_value(node, "font-size", 0.0).unwrap_or(16.0);
+                crate::render::measure_text_width(&label, size)
+            })
+        }
         _ => None,
     }
 }

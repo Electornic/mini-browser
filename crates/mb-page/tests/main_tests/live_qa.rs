@@ -171,7 +171,6 @@ fn caret_row_matches_the_value_row() {
 /// box but never its label (`field_display_value` returns None for button
 /// types and nothing else draws it).
 #[test]
-#[ignore = "live-qa 5: input type=submit/button/reset label not painted"]
 fn submit_input_paints_its_label() {
     let mut b = act_page(r#"<form><input type="submit" value="Go search"></form>"#);
     let commands = b.display_list(800, 600, &input::WindowInput::default());
@@ -251,4 +250,56 @@ fn bounding_rect_includes_translate() {
         "#t { position: absolute; left: 400px; top: 0; width: 200px; transform: translate(-50%); }",
     );
     assert_eq!(rect_of(&mut b, "#t").0, 300.0);
+}
+
+/// Round 7 1b: a button-type `<input>`'s label is centred both ways, keeps
+/// its spaces, sizes an `auto`-width box, and falls back to the default
+/// label; `type=button` without a value paints nothing.
+#[test]
+fn button_inputs_center_their_labels() {
+    let mut b = act_page_css(
+        concat!(
+            r#"<input id="s" type="submit" value="Go  search">"#,
+            r#"<input id="r" type="reset"><input id="n" type="button">"#,
+            r#"<input id="w" type="submit" value="Wide">"#,
+        ),
+        "input { display: inline-block; font-size: 20px; height: 40px; padding: 0; border: 0; }
+         #w { width: 200px; }",
+    );
+    let commands = b.display_list(800, 600, &input::WindowInput::default());
+    let all = texts(&commands);
+    let label = all
+        .iter()
+        .find(|t| t.text == "Go  search")
+        .expect("label with both spaces");
+    assert!(all.iter().any(|t| t.text == "Reset"), "default label");
+    let (sx, sy, sw, sh) = rect_of(&mut b, "#s");
+    let width = render::measure_text_width("Go  search", 20.0);
+    assert!(
+        (sw - width).abs() < 1.0,
+        "auto width = label {sw} vs {width}"
+    );
+    assert!(
+        (label.x - sx).abs() < 1.0,
+        "label at the box's left: {}",
+        label.x
+    );
+    // The display list is in window coordinates: the page starts below
+    // the chrome strip.
+    assert!(
+        (label.y - CHROME_HEIGHT - (sy + (sh - 20.0) / 2.0)).abs() < 1.0,
+        "vertically centred: {} in {sy}+{sh}",
+        label.y - CHROME_HEIGHT
+    );
+    let wide = all.iter().find(|t| t.text == "Wide").expect("label");
+    let (wx, _, ww, _) = rect_of(&mut b, "#w");
+    let w = render::measure_text_width("Wide", 20.0);
+    assert!(
+        (wide.x - (wx + (ww - w) / 2.0)).abs() < 1.0,
+        "centred in a 200px box: {} vs {}",
+        wide.x,
+        wx + (ww - w) / 2.0
+    );
+    let (_, _, nw, _) = rect_of(&mut b, "#n");
+    assert!(nw < 1.0, "empty type=button is as wide as no label: {nw}");
 }

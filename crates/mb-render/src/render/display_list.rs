@@ -1168,6 +1168,34 @@ fn text_command(layout_box: &LayoutBox, alpha: f32) -> Option<DisplayCommand> {
 // line, stacked top-to-bottom from the content origin. Author content
 // with a long unwrapped line still over-runs the right edge — soft
 // wrapping at the box width is a follow-up.
+/// The label a button-type `<input>` (`submit` / `reset` / `button`) shows
+/// (compat round 7 1b): its `value` — kept as written, spaces and all
+/// (`white-space: pre`) — else the default label (`Submit` / `Reset`,
+/// nothing for `button`). `None` for every other element.
+pub fn button_input_label(element: &crate::dom::ElementData) -> Option<String> {
+    if element.tag_name != "input" {
+        return None;
+    }
+    let input_type = element
+        .attributes
+        .get("type")
+        .map(|t| t.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+    let default = match input_type.as_str() {
+        "submit" => "Submit",
+        "reset" => "Reset",
+        "button" => "",
+        _ => return None,
+    };
+    Some(
+        element
+            .attributes
+            .get("value")
+            .cloned()
+            .unwrap_or_else(|| default.to_string()),
+    )
+}
+
 /// What a text field shows for its `value`: the value itself, or one bullet
 /// per character for `type=password` (the value must never be painted).
 /// `None` for inputs that don't display their value as text (checkbox,
@@ -1285,6 +1313,9 @@ fn input_value_text_commands(layout_box: &LayoutBox, alpha: f32) -> Vec<DisplayC
         "textarea" => true,
         _ => return Vec::new(),
     };
+    if let Some(label) = button_input_label(element) {
+        return button_label_commands(layout_box, node, &label, alpha);
+    }
     let Some(value) = field_display_value(element) else {
         return Vec::new();
     };
@@ -1341,6 +1372,33 @@ fn input_value_text_commands(layout_box: &LayoutBox, alpha: f32) -> Vec<DisplayC
             })
         })
         .collect()
+}
+
+/// A button-type `<input>`'s label (compat round 7 1b): one row, never
+/// wrapped or collapsed (`white-space: pre`), centred both ways in the
+/// content box — left-aligned when it is wider than the box.
+fn button_label_commands(
+    layout_box: &LayoutBox,
+    node: &crate::style::StyledNode,
+    label: &str,
+    alpha: f32,
+) -> Vec<DisplayCommand> {
+    if label.is_empty() {
+        return Vec::new();
+    }
+    let glyph_size = font_size(node);
+    let content = layout_box.dimensions.content;
+    let width = crate::render::measure_text_width(label, glyph_size);
+    vec![DisplayCommand::Text(TextCommand {
+        text: label.to_string(),
+        x: content.x + ((content.width - width) / 2.0).max(0.0),
+        y: content.y + ((content.height - glyph_size) / 2.0).max(0.0),
+        color: apply_alpha(text_color(node), alpha),
+        font_size: glyph_size,
+        wrap_width: None,
+        font_family: font_family_keyword(node),
+        font_weight: font_weight_value(node),
+    })]
 }
 
 /// The colour of `outline-style: auto` — a fixed blue ring, close to

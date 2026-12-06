@@ -379,6 +379,29 @@ pub(super) fn default_values(document: &Document, node_id: NodeId) -> PropertyMa
                     Value::Length(4.0, crate::css::Unit::Px),
                 );
             }
+            // Button-type inputs (compat round 7 1b) look like `<button>`:
+            // as wide as their label (layout's intrinsic width — no 200px
+            // text-field width), the light gray face and 1px 6px padding.
+            if element.tag_name == "input"
+                && matches!(input_type.as_str(), "submit" | "reset" | "button")
+            {
+                values.remove("width");
+                values.insert(
+                    "background-color".into(),
+                    Value::Color(crate::css::Color {
+                        r: 239,
+                        g: 239,
+                        b: 239,
+                        a: 255,
+                    }),
+                );
+                for (side, px) in [("top", 1.0), ("bottom", 1.0), ("left", 6.0), ("right", 6.0)] {
+                    values.insert(
+                        format!("padding-{side}"),
+                        Value::Length(px, crate::css::Unit::Px),
+                    );
+                }
+            }
         }
         // Buttons and selects are inline-block widgets like <input>: they
         // sit on the text line instead of breaking it, which is what keeps
