@@ -21,6 +21,9 @@ fn page(html: &str) -> (AgentBrowser, Observation) {
 }
 
 fn whole(b: &mut AgentBrowser) -> Observation {
+    // `js()` runs outside the frame loop: settle first so the view is
+    // rebuilt from the changed tree, as after any page script.
+    b.settle();
     b.observe(&ObserveOptions {
         scope: Scope::Full,
         ..ObserveOptions::default()
@@ -47,7 +50,6 @@ fn page_text(observation: &Observation) -> String {
 }
 
 #[test]
-#[ignore = "round 6 step 1a"]
 fn compat6_1_inner_html_keeps_a_comment() {
     let (mut b, _) = page("<div id=d></div>");
     js(
@@ -63,7 +65,6 @@ fn compat6_1_inner_html_keeps_a_comment() {
 }
 
 #[test]
-#[ignore = "round 6 step 1a"]
 fn compat6_2_create_comment_leaves_the_element_empty() {
     let (mut b, _) = page("<style>#e:empty { color: rgb(1, 2, 3); }</style><p id=e></p>");
     js(

@@ -4,14 +4,14 @@ elements: 8 shown / 8 in viewport / 8 total   next_cursor: -
 
 # page content (untrusted, origin=http://localhost:8000)
 title: "Acme Tools"
-[e13] link      name="Skip to content" → /compat3#main
-[e19] link      name="Features" → /compat3#features
-[e22] link      name="Pricing" → /compat3#pricing
-[e29] textbox   name="Search docs" value=""
-[e31] button    name="Search"  submits GET /compat3#search
-[e36] checkbox  name="Menu" checked=false
-[e67] link      name="safe deploys" → /compat3#safe
-[e71] link      name="happy teams" → /compat3#teams
+[e14] link      name="Skip to content" → /compat3#main
+[e20] link      name="Features" → /compat3#features
+[e23] link      name="Pricing" → /compat3#pricing
+[e30] textbox   name="Search docs" value=""
+[e32] button    name="Search"  submits GET /compat3#search
+[e37] checkbox  name="Menu" checked=false
+[e68] link      name="safe deploys" → /compat3#safe
+[e72] link      name="happy teams" → /compat3#teams
 text:
   "Skip to content"
   "Features Pricing"

@@ -457,6 +457,8 @@ pub(super) fn is_inline_node(node: &StyledNode) -> bool {
     }
 
     match &node.node_type {
+        // Comments never reach the styled tree (style_tree_inner skips them).
+        NodeType::Comment(_) => false,
         NodeType::Text(_) => true,
         // The inline set covers HTML5 "phrasing content" — the tags that
         // real pages mix freely with text inside paragraphs, headings, and
@@ -697,6 +699,8 @@ pub(super) fn inline_block_shrink_to_fit_width(node: &StyledNode, available_widt
     // round 3 fuzzer — `-1e7px` ten levels down). Chrome's intrinsic sizes
     // are clamped the same way.
     let natural = match &node.node_type {
+        // Comments never reach the styled tree (style_tree_inner skips them).
+        NodeType::Comment(_) => 0.0,
         // CSS-collapsed character count: runs of whitespace render as a
         // single space, so width must be measured against the collapsed
         // form, not the raw source. Same form display_list emits, so the
@@ -914,6 +918,8 @@ fn inline_content_size(node: &StyledNode, parent_width: f32) -> (f32, f32) {
         return (width, height);
     }
     let (width, height) = match &node.node_type {
+        // Comments never reach the styled tree (style_tree_inner skips them).
+        NodeType::Comment(_) => (0.0, 0.0),
         NodeType::Text(text) => {
             let text = collapsed_text(node, text);
             let width = match declared_width {

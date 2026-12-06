@@ -1093,7 +1093,7 @@ fn text_shadow_command(layout_box: &LayoutBox, alpha: f32) -> Option<DisplayComm
     let node = layout_box.styled_node()?;
     let text = match &node.node_type {
         NodeType::Text(text) => crate::layout::collapsed_text(node, text),
-        NodeType::Element(_) => return None,
+        NodeType::Element(_) | NodeType::Comment(_) => return None,
     };
     let shadow = match node.value("text-shadow") {
         Some(Value::TextShadow(shadow)) => *shadow,
@@ -1129,7 +1129,7 @@ fn text_command(layout_box: &LayoutBox, alpha: f32) -> Option<DisplayCommand> {
         // sees the collapsed form, matching what real browsers do at
         // layout time.
         NodeType::Text(text) => crate::layout::collapsed_text(node, text),
-        NodeType::Element(_) => return None,
+        NodeType::Element(_) | NodeType::Comment(_) => return None,
     };
 
     // CSS half-leading: when line-height > font-size, the extra space splits
@@ -1278,7 +1278,7 @@ fn input_value_text_commands(layout_box: &LayoutBox, alpha: f32) -> Vec<DisplayC
     };
     let element = match &node.node_type {
         NodeType::Element(element) => element,
-        NodeType::Text(_) => return Vec::new(),
+        NodeType::Text(_) | NodeType::Comment(_) => return Vec::new(),
     };
     let is_textarea = match element.tag_name.as_str() {
         "input" => false,

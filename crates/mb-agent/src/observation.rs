@@ -10,7 +10,7 @@ use mb_page::net::Url;
 
 use crate::index::DomIndex;
 use crate::role::{Role, accessible_name, classify, input_type};
-use crate::text::{collapse_whitespace, push_text_piece, quote, truncate_chars};
+use crate::text::{collapse_whitespace, push_text_piece_after, quote, truncate_chars};
 
 /// How far outside the viewport (each direction) still counts as "in view".
 const VIEWPORT_SLACK_PX: f32 = 200.0;
@@ -746,11 +746,14 @@ fn walk_text(
         return;
     };
     match &node.node_type {
+        // Comments are never read (round 6 1a).
+        NodeType::Comment(_) => {}
         NodeType::Text(text) => {
             // Hidden text isn't read (D5); inert text is — it is painted,
             // and Chrome's accessibility tree keeps it (N4).
             if index.rect(id).is_some_and(in_scope) && !index.is_invisible(id) {
-                push_text_piece(&mut out.current, text);
+                let continuing = crate::index::continues_text(index.document, id);
+                push_text_piece_after(&mut out.current, text, continuing);
             }
         }
         NodeType::Element(element) => {

@@ -585,6 +585,7 @@
         d.createElement = doc.createElement;
         d.createElementNS = doc.createElementNS;
         d.createTextNode = doc.createTextNode;
+        d.createComment = doc.createComment;
         d.createDocumentFragment = doc.createDocumentFragment;
         d.createEvent = doc.createEvent;
         d.getElementById = function (id) {

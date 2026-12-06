@@ -69,6 +69,7 @@ pub(super) fn register_element_hooks(
             match document.get(NodeId::from_raw(id)).map(|n| &n.node_type) {
                 Some(NodeType::Element(_)) => 1,
                 Some(NodeType::Text(_)) => 3,
+                Some(NodeType::Comment(_)) => 8,
                 None => 0,
             }
         }),
@@ -857,7 +858,9 @@ pub(super) fn register_element_hooks(
         "__mb_text_content",
         Func::from(move |id: u32| -> Option<String> {
             let document = dom_g.borrow();
-            document.text(NodeId::from_raw(id)).map(String::from)
+            document
+                .character_data(NodeId::from_raw(id))
+                .map(String::from)
         }),
     )?;
 
@@ -1122,6 +1125,12 @@ fn serialize_node(document: &Document, id: NodeId, buf: &mut String) {
     };
     match &node.node_type {
         NodeType::Text(text) => escape_html_text(text, buf),
+        // HTML "serialising HTML fragments": comment data is written as-is.
+        NodeType::Comment(data) => {
+            buf.push_str("<!--");
+            buf.push_str(data);
+            buf.push_str("-->");
+        }
         NodeType::Element(elem) => {
             buf.push('<');
             buf.push_str(&elem.tag_name);
@@ -1191,6 +1200,8 @@ fn walk_text(document: &Document, node_id: NodeId, buf: &mut String) {
     };
     match &node.node_type {
         NodeType::Text(text) => buf.push_str(text),
+        // An element's `textContent` is its Text descendants only.
+        NodeType::Comment(_) => {}
         NodeType::Element(_) => {
             for child in &node.children {
                 walk_text(document, *child, buf);

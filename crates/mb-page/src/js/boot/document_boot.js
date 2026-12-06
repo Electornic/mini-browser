@@ -45,6 +45,11 @@
         return globalThis.__mb_make_text(nid);
     };
 
+    doc.createComment = function (data) {
+        var nid = globalThis.__mb_doc_create_comment(String(data));
+        return globalThis.__mb_make_comment(nid);
+    };
+
     doc.createDocumentFragment = function () {
         return globalThis.__mb_make_fragment();
     };

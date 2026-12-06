@@ -45,7 +45,7 @@ fn visible_part(clips: &ClipTable, scroll: Scrolled<'_>, node: NodeId, rect: Rec
     }
 }
 
-use crate::text::{collapse_whitespace, push_text_piece};
+use crate::text::{collapse_whitespace, push_text_piece, push_text_piece_after};
 
 pub(crate) struct DomIndex<'a> {
     pub(crate) document: &'a Document,
@@ -309,9 +309,11 @@ impl<'a> DomIndex<'a> {
             return;
         };
         match &node.node_type {
+            // Comments are never read (round 6 1a).
+            NodeType::Comment(_) => {}
             NodeType::Text(text) => {
                 if !skip(id) {
-                    push_text_piece(out, text);
+                    push_text_piece_after(out, text, continues_text(self.document, id));
                 }
             }
             NodeType::Element(element) => {
@@ -603,4 +605,23 @@ fn union(a: Rect, b: Rect) -> Rect {
         width: right - left,
         height: bottom - top,
     }
+}
+
+/// Whether Text node `id` directly follows another Text node of the same
+/// parent, with only comments between (see `text::push_text_piece_after`).
+pub(crate) fn continues_text(document: &Document, id: NodeId) -> bool {
+    let Some(parent) = document.get(id).and_then(|n| n.parent) else {
+        return false;
+    };
+    let Some(siblings) = document.get(parent).map(|p| &p.children) else {
+        return false;
+    };
+    let Some(at) = siblings.iter().position(|&c| c == id) else {
+        return false;
+    };
+    siblings[..at]
+        .iter()
+        .rev()
+        .find(|&&c| !document.is_comment(c))
+        .is_some_and(|&c| document.text(c).is_some())
 }

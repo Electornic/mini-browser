@@ -35,6 +35,13 @@ impl NodeId {
 pub enum NodeType {
     Element(ElementData),
     Text(String),
+    /// A comment (compat round 6 1a, D4): a real tree node — it shows in
+    /// `childNodes`/`firstChild`/`nextSibling` and round-trips through
+    /// `innerHTML` — that style, layout, painting, the agent's index, an
+    /// element's `textContent`, `:empty`/`:nth-*` and `children` all skip.
+    /// New passes over the tree must skip it too (match on `Element` /
+    /// `Text`, never "not an element = text").
+    Comment(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -381,6 +388,14 @@ impl Document {
         })
     }
 
+    pub fn create_comment(&mut self, data: impl Into<String>) -> NodeId {
+        self.alloc(NodeData {
+            node_type: NodeType::Comment(data.into()),
+            parent: None,
+            children: Vec::new(),
+        })
+    }
+
     /// Make `child` a top-level node of the document.
     pub fn append_root(&mut self, child: NodeId) {
         self.roots.push(child);
@@ -478,22 +493,38 @@ impl Document {
     pub fn element_data(&self, id: NodeId) -> Option<&ElementData> {
         match &self.get(id)?.node_type {
             NodeType::Element(e) => Some(e),
-            NodeType::Text(_) => None,
+            NodeType::Text(_) | NodeType::Comment(_) => None,
         }
     }
 
     pub fn element_data_mut(&mut self, id: NodeId) -> Option<&mut ElementData> {
         match &mut self.get_mut(id)?.node_type {
             NodeType::Element(e) => Some(e),
-            NodeType::Text(_) => None,
+            NodeType::Text(_) | NodeType::Comment(_) => None,
         }
     }
 
+    /// A Text node's data (`None` for elements and comments).
     pub fn text(&self, id: NodeId) -> Option<&str> {
         match &self.get(id)?.node_type {
             NodeType::Text(s) => Some(s.as_str()),
+            NodeType::Element(_) | NodeType::Comment(_) => None,
+        }
+    }
+
+    /// A Text or Comment node's data — DOM `CharacterData.data`.
+    pub fn character_data(&self, id: NodeId) -> Option<&str> {
+        match &self.get(id)?.node_type {
+            NodeType::Text(s) | NodeType::Comment(s) => Some(s.as_str()),
             NodeType::Element(_) => None,
         }
+    }
+
+    pub fn is_comment(&self, id: NodeId) -> bool {
+        matches!(
+            self.get(id).map(|n| &n.node_type),
+            Some(NodeType::Comment(_))
+        )
     }
 
     /// Unhook `id` from its current location — either a parent's children list
@@ -590,12 +621,12 @@ impl Document {
         Ok(())
     }
 
-    /// Replace a Text node's data in place. Returns `false` for stale ids
-    /// or when `id` points at an Element — the JS bridge uses the bool to
-    /// distinguish "do nothing" from "throw".
+    /// Replace a Text or Comment node's data in place (`CharacterData`).
+    /// Returns `false` for stale ids or when `id` points at an Element —
+    /// the JS bridge uses the bool to distinguish "do nothing" from "throw".
     pub fn set_text(&mut self, id: NodeId, text: String) -> bool {
         match self.get_mut(id).map(|n| &mut n.node_type) {
-            Some(NodeType::Text(s)) => {
+            Some(NodeType::Text(s) | NodeType::Comment(s)) => {
                 *s = text;
                 self.touch();
                 true

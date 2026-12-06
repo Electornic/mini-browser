@@ -86,7 +86,7 @@ impl<'a> MatchingElement<'a> {
     fn tag_name(&self) -> Option<&'a str> {
         match &self.doc.get(self.id)?.node_type {
             NodeType::Element(e) => Some(e.tag_name.as_str()),
-            NodeType::Text(_) => None,
+            NodeType::Text(_) | NodeType::Comment(_) => None,
         }
     }
 }
@@ -360,7 +360,8 @@ impl<'a> selectors::Element for MatchingElement<'a> {
             .all(|child| match self.doc.get(*child).map(|n| &n.node_type) {
                 Some(NodeType::Element(_)) => false,
                 Some(NodeType::Text(s)) => s.is_empty(),
-                None => true,
+                // `:empty` ignores comments (Selectors 4).
+                Some(NodeType::Comment(_)) | None => true,
             })
     }
 
@@ -534,6 +535,7 @@ fn auto_direction(doc: &Document, id: NodeId, elem: &ElementData) -> bool {
                     stack.extend(node.children.iter().rev().copied());
                 }
             }
+            NodeType::Comment(_) => {}
         }
     }
     false

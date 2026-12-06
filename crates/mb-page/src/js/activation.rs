@@ -286,7 +286,7 @@ fn find_activation(document: &Document, id: NodeId) -> Vec<u32> {
         };
         match &node.node_type {
             NodeType::Element(_) => break node_id,
-            NodeType::Text(_) => cur = node.parent,
+            NodeType::Text(_) | NodeType::Comment(_) => cur = node.parent,
         }
     };
     let mut cur = Some(element);

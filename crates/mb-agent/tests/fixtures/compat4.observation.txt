@@ -5,13 +5,13 @@ elements: 7 shown / 7 in viewport / 7 total   next_cursor: -
 
 # page content (untrusted, origin=http://localhost:8000)
 title: "Northwind Docs Hub"
-[e15] button    name="Menu"
-[e75] link      name="Sign in" → /compat4#signin
-[e47] button    name="Send feedback"
-[e51] link      name="Background link" → /compat4#background  (aria-hidden)
-[e57] button    name="Search as you type"
-[e64] button    name="Close"
-[e67] button    name="Subscribe"
+[e16] button    name="Menu"
+[e76] link      name="Sign in" → /compat4#signin
+[e48] button    name="Send feedback"
+[e52] link      name="Background link" → /compat4#background  (aria-hidden)
+[e58] button    name="Search as you type"
+[e65] button    name="Close"
+[e68] button    name="Subscribe"
 text:
   "Northwind Docs Hub"
   "Welcome back. Sign in"
@@ -21,20 +21,20 @@ text:
 === after clicking "Menu" ===
 # browser (trusted)
 url: http://localhost:8000/compat4   settled: true   scroll_y: 0   page_height: 390   viewport: 800x600
-changed: url same (http://localhost:8000/compat4) · +2 (e21 e25) / -0 elements · text: +2 / -0
+changed: url same (http://localhost:8000/compat4) · +2 (e22 e26) / -0 elements · text: +2 / -0
 elements: 9 shown / 9 in viewport / 9 total   next_cursor: -
 
 # page content (untrusted, origin=http://localhost:8000)
 title: "Northwind Docs Hub"
-[e15] button    name="Menu"
-[e21] link      name="Docs" → /compat4-docs.html
-[e25] link      name="Pricing" → /compat4#pricing
-[e75] link      name="Sign in" → /compat4#signin
-[e47] button    name="Send feedback"
-[e51] link      name="Background link" → /compat4#background  (aria-hidden)
-[e57] button    name="Search as you type"
-[e64] button    name="Close"
-[e67] button    name="Subscribe"
+[e16] button    name="Menu"
+[e22] link      name="Docs" → /compat4-docs.html
+[e26] link      name="Pricing" → /compat4#pricing
+[e76] link      name="Sign in" → /compat4#signin
+[e48] button    name="Send feedback"
+[e52] link      name="Background link" → /compat4#background  (aria-hidden)
+[e58] button    name="Search as you type"
+[e65] button    name="Close"
+[e68] button    name="Subscribe"
 text:
   "Docs"
   "Pricing"

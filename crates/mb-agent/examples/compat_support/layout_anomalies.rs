@@ -499,6 +499,7 @@ fn box_label(layout: &LayoutBox) -> String {
     let tag = match &n.node_type {
         NodeType::Element(e) => e.tag_name.clone(),
         NodeType::Text(_) => "#text".into(),
+        NodeType::Comment(_) => "#comment".into(),
     };
     let kw = |name: &str| match n.value(name) {
         Some(Value::Keyword(k)) => k.clone(),

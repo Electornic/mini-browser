@@ -543,3 +543,15 @@ fn currentcolor_resolves_to_the_color_property() {
     assert_eq!(u.value("color").cloned(), rgb(0, 0, 1));
     assert_eq!(u.value("outline-color").cloned(), rgb(0, 0, 1));
 }
+
+#[test]
+fn comments_are_invisible_to_structural_pseudo_classes() {
+    // Compat round 6 1a: `:empty` and the child-indexed pseudo-classes
+    // count elements (and, for `:empty`, text) — never comments.
+    let marks = marks_by_id(
+        r#"<div><p id="a"><!--x--></p><ul><!--c--><li id="b">x</li><!--c--><li id="c">x</li><!--c--></ul></div>"#,
+        "p, li { color: #000000 } p:empty { color: #000001 } li:first-child { color: #000002 } \
+         li:nth-child(2):last-child { color: #000001 }",
+    );
+    assert_eq!(marks_of(&marks), "a1 b2 c1");
+}

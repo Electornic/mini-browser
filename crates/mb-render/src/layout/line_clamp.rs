@@ -144,6 +144,8 @@ fn collect(
     }
     let content = layout_box.dimensions.content;
     match &node.node_type {
+        // Comments never reach the styled tree (style_tree_inner skips them).
+        NodeType::Comment(_) => {}
         NodeType::Text(text) => {
             let line_height = inline_line_height_px(node);
             let count = if line_height > 0.0 {

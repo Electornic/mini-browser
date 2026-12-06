@@ -188,6 +188,7 @@ fn box_tag(layout_box: &LayoutBox) -> String {
         | layout::BoxType::TableNode(s) => match &s.node_type {
             mb_dom::dom::NodeType::Element(el) => el.tag_name.clone(),
             mb_dom::dom::NodeType::Text(_) => "#text".to_string(),
+            mb_dom::dom::NodeType::Comment(_) => "#comment".to_string(),
         },
         layout::BoxType::AnonymousBlock => "#anon".to_string(),
     }

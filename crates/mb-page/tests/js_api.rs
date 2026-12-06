@@ -1919,3 +1919,52 @@ fn document_title_reads_and_writes_the_title_element() {
     assert_eq!(run(&mut empty, "result"), "\"\\\"\\\"|1|Made|Made\"");
     assert!(console_errors(&b).is_empty() && console_errors(&empty).is_empty());
 }
+
+// ---- compat round 6 1a: comment nodes -------------------------------------
+
+#[test]
+fn comments_are_child_nodes_but_not_text_or_children() {
+    let mut b = page(
+        "<html><body><div id=d>a<!--x-->b<i>c</i></div>\
+         <script>\
+           var d = document.getElementById('d'), c = d.childNodes[1];\
+           var before = [d.childNodes.length, c.nodeType, c instanceof Comment, c instanceof CharacterData,\
+                         c.nodeName, c.data, c.nodeValue, c.textContent, c.length, c.parentNode === d,\
+                         c.nextSibling.data, d.textContent, d.children.length, d.innerHTML].join(',');\
+           c.data = 'yz';\
+           var made = document.createComment('q'); d.appendChild(made);\
+           var copy = made.cloneNode();\
+           var after = [d.innerHTML, d.lastChild === made, copy.data, copy !== made, copy.parentNode,\
+                        made.isEqualNode(copy), c.isEqualNode(made)].join(',');\
+           c.remove();\
+           var removed = [d.childNodes.length, d.innerHTML].join(',');\
+         </script></body></html>",
+    );
+    assert_eq!(
+        run(&mut b, "before"),
+        "\"4,8,true,true,#comment,x,x,x,1,true,b,abc,1,a<!--x-->b<i>c</i>\""
+    );
+    assert_eq!(
+        run(&mut b, "after"),
+        "\"a<!--yz-->b<i>c</i><!--q-->,true,q,true,,true,false\""
+    );
+    assert_eq!(run(&mut b, "removed"), "\"4,ab<i>c</i><!--q-->\"");
+    assert!(console_errors(&b).is_empty());
+}
+
+#[test]
+fn inner_html_round_trips_comments_and_a_tree_walker_shows_them() {
+    let mut b = page(
+        "<html><body><div id=d></div>\
+         <script>\
+           var d = document.getElementById('d');\
+           d.innerHTML = '<!--a--><p>t<!--b--></p>';\
+           var w = document.createTreeWalker(d, NodeFilter.SHOW_COMMENT), seen = [];\
+           while (w.nextNode()) seen.push(w.currentNode.data);\
+           var all = document.createTreeWalker(d, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT), kinds = [];\
+           while (all.nextNode()) kinds.push(all.currentNode.nodeType);\
+           var result = [d.innerHTML, seen.join('+'), kinds.join('')].join('|');\
+         </script></body></html>",
+    );
+    assert_eq!(run(&mut b, "result"), "\"<!--a--><p>t<!--b--></p>|a+b|13\"");
+}

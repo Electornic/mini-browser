@@ -25,7 +25,7 @@ fn parses_nested_elements_and_text() {
     let root = document.get(root_id).unwrap();
     let root_element = match &root.node_type {
         NodeType::Element(data) => data,
-        NodeType::Text(_) => panic!("expected element node"),
+        NodeType::Text(_) | NodeType::Comment(_) => panic!("expected element node"),
     };
 
     assert_eq!(root_element.tag_name, "div");
@@ -47,7 +47,7 @@ fn parses_nested_elements_and_text() {
     let paragraph = document.get(*elem_kids[0]).unwrap();
     let paragraph_element = match &paragraph.node_type {
         NodeType::Element(data) => data,
-        NodeType::Text(_) => panic!("expected paragraph element"),
+        NodeType::Text(_) | NodeType::Comment(_) => panic!("expected paragraph element"),
     };
     assert_eq!(paragraph_element.tag_name, "p");
     assert_eq!(paragraph.children.len(), 1);
@@ -62,7 +62,7 @@ fn parses_multiple_attributes_with_mixed_quotes() {
     let root_id = document.roots()[0];
     let element = match &document.get(root_id).unwrap().node_type {
         NodeType::Element(data) => data,
-        NodeType::Text(_) => panic!("expected element node"),
+        NodeType::Text(_) | NodeType::Comment(_) => panic!("expected element node"),
     };
 
     assert_eq!(element.tag_name, "img");

@@ -7,6 +7,8 @@
     var nodeProto = globalThis.Node.prototype;
     var elemProto = globalThis.HTMLElement.prototype;
     var textProto = globalThis.Text.prototype;
+    var commentProto = globalThis.Comment.prototype;
+    var charProto = globalThis.CharacterData.prototype;
     var fragProto = globalThis.DocumentFragment.prototype;
 
     // `el.onclick = fn` style event-handler IDL attributes store the
@@ -175,10 +177,13 @@
         globalThis.__mb_elem_replace_child(this._nodeId, newNode._nodeId, oldNode._nodeId);
         return oldNode;
     };
-    elemProto.cloneNode = function (deep) {
+    // Every arena node clones the same way — elements, text and comments
+    // (compat round 6 1a; text used to have no `cloneNode`).
+    nodeProto.cloneNode = function (deep) {
         var newId = globalThis.__mb_elem_clone_node(this._nodeId, !!deep);
         return makeNode(newId);
     };
+    elemProto.cloneNode = nodeProto.cloneNode;
     elemProto.matches = function (selector) {
         return globalThis.__mb_elem_matches(this._nodeId, String(selector));
     };
@@ -419,6 +424,32 @@
         value: '#text', writable: false, configurable: true, enumerable: true,
     });
 
+    // ---- Comment.prototype (compat round 6 1a) -------------------------
+    // A real arena node: `data`/`nodeValue`/`textContent` read and write
+    // its data through the same hooks as Text (`CharacterData`).
+    Object.defineProperty(commentProto, 'nodeType', {
+        value: 8, writable: false, configurable: true, enumerable: false,
+    });
+    Object.defineProperty(commentProto, 'nodeName', {
+        value: '#comment', writable: false, configurable: true, enumerable: true,
+    });
+    var charDataAccessor = {
+        get: function () { return globalThis.__mb_text_content(this._nodeId); },
+        set: function (v) { globalThis.__mb_text_set(this._nodeId, String(v)); },
+        configurable: true, enumerable: true,
+    };
+    Object.defineProperty(commentProto, 'data', charDataAccessor);
+    Object.defineProperty(commentProto, 'nodeValue', charDataAccessor);
+    Object.defineProperty(commentProto, 'textContent', charDataAccessor);
+    // CharacterData.length (UTF-16 code units, like the string's own).
+    Object.defineProperty(charProto, 'length', {
+        get: function () {
+            var d = globalThis.__mb_text_content(this._nodeId);
+            return d == null ? 0 : d.length;
+        },
+        configurable: true, enumerable: true,
+    });
+
     // ---- factories ---------------------------------------------------
     // Each instance carries only `_nodeId`; everything else is inherited.
     function attachNodeId(obj, nodeId) {
@@ -475,11 +506,17 @@
         return wrapperFor(nodeId, textProto);
     }
 
+    function makeComment(nodeId) {
+        if (nodeId == null) return null;
+        return wrapperFor(nodeId, commentProto);
+    }
+
     function makeNode(nodeId) {
         if (nodeId == null) return null;
         var nt = globalThis.__mb_elem_node_type(nodeId);
         if (nt === 1) return makeElement(nodeId);
         if (nt === 3) return makeText(nodeId);
+        if (nt === 8) return makeComment(nodeId);
         return null;
     }
 
@@ -602,6 +639,7 @@
 
     globalThis.__mb_make_element = makeElement;
     globalThis.__mb_make_text = makeText;
+    globalThis.__mb_make_comment = makeComment;
     globalThis.__mb_make_node = makeNode;
     globalThis.__mb_make_fragment = makeFragment;
 })();

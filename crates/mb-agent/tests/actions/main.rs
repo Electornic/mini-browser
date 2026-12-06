@@ -2158,3 +2158,26 @@ fn generated_text_not_double_counted_in_name() {
         names(&page)
     );
 }
+
+#[test]
+fn comments_are_neither_read_nor_named_and_do_not_split_words() {
+    // Compat round 6 1a: comment data never reaches the observation, and
+    // text split only by comments (Lit's `<!---->` markers) reads as one
+    // run — no word break is made up between the pieces.
+    let mut b = browser(ApproveMode::Deny);
+    b.state_mut().current_url = Some(mb_page::net::Url::parse("http://localhost:8000/c").unwrap());
+    b.state_mut().install_document(
+        "<div><p>Hel<!---->lo <!--secret note-->world</p>\
+         <button>Sa<!--?lit$1$-->ve</button><a href=#x><!--x-->Docs</a></div>"
+            .into(),
+        String::new(),
+        HashMap::new(),
+    );
+    b.settle();
+    let page = b.observe(&ObserveOptions::default());
+    let text = page.to_text();
+    find(&page, Role::Button, "Save");
+    find(&page, Role::Link, "Docs");
+    assert!(page.text.iter().any(|t| t == "Hello world"), "{text}");
+    assert!(!text.contains("secret") && !text.contains("lit$"), "{text}");
+}

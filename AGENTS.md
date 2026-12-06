@@ -118,7 +118,7 @@ cargo clippy --workspace --all-targets
 cargo fmt --all
 ```
 
-테스트 baseline 은 **1584** (workspace 합계 — 2026-12-06 6차 0단계 측정 정비 +5; 그 앞 1579 는 5.5차 끝). `#[ignore]` 된 6차 골든 `compat6` 12개(단계마다 떼어 냄)도 합계에 없음. `#[ignore]` 된 퍼저 긴 실행 3개는 합계에 없음. 수가 바뀐 이력은 [docs/history.md](docs/history.md#테스트-기준선-이력). 작업 중 카운트가 변하면 의도된 건지 확인하고 commit message 에 명시 — 그리고 이 줄을 고치고 `history.md` 에 한 줄을 덧붙인다.
+테스트 baseline 은 **1591** (workspace 합계 — 2026-12-06 6차 1a 주석 노드 +7: 골든 `compat6` 1·2 뗌 + 단위 5; 그 앞 1584 는 6차 0단계). `#[ignore]` 된 6차 골든 `compat6` 10개(단계마다 떼어 냄)도 합계에 없음. `#[ignore]` 된 퍼저 긴 실행 3개는 합계에 없음. 수가 바뀐 이력은 [docs/history.md](docs/history.md#테스트-기준선-이력). 작업 중 카운트가 변하면 의도된 건지 확인하고 commit message 에 명시 — 그리고 이 줄을 고치고 `history.md` 에 한 줄을 덧붙인다.
 
 Rust 1.100.1 핀 (`rust-toolchain.toml` — 5.5차 5b, 2026-12-06; 앞은 1.94.1).
 

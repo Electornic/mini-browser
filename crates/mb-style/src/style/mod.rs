@@ -488,6 +488,9 @@ fn style_tree_inner(
         .children
         .iter()
         .filter(|_| !replaced)
+        // Comments (round 6 1a) are tree nodes but never styled or laid
+        // out — the styled tree, and everything built from it, has none.
+        .filter(|&&child_id| !document.is_comment(child_id))
         .map(|child_id| {
             style_tree_inner(
                 document,

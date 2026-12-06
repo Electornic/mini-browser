@@ -1048,7 +1048,7 @@ fn dom_text_of(document: &Document, id: NodeId) -> String {
                     stack.extend(d.children.iter().rev());
                 }
             }
-            None => {}
+            Some(NodeType::Comment(_)) | None => {}
         }
         if text.len() > 2000 {
             break;

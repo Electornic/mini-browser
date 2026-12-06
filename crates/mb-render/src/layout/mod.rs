@@ -361,6 +361,8 @@ pub(super) fn intrinsic_width(node: &StyledNode) -> Option<f32> {
 
 pub(super) fn intrinsic_height(node: &StyledNode) -> f32 {
     match &node.node_type {
+        // Comments never reach the styled tree (style_tree_inner skips them).
+        NodeType::Comment(_) => 0.0,
         // font-size is always Px after the style pass, so the percent base is irrelevant.
         NodeType::Text(_) => length_value(node, "font-size", 0.0).unwrap_or(16.0),
         // Images also get a default height so the renderer has an area to paint into.

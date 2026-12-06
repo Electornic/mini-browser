@@ -27,6 +27,18 @@ pub(crate) fn collapse_whitespace(input: &str) -> String {
 /// otherwise touch; punctuation ("terms</a>.") still attaches directly.
 /// Known miss: `<b>Hel</b>lo` becomes "Hel lo" — rare enough to accept.
 pub(crate) fn push_text_piece(buf: &mut String, piece: &str) {
+    push_text_piece_after(buf, piece, false);
+}
+
+/// [`push_text_piece`], except that a piece `continuing` the previous Text
+/// node of the same parent (only comments between — Lit's `<!---->`
+/// markers, Svelte's anchors, `a<!--x-->b`) is glued on as is: it renders
+/// as one run of text, so no word break is made up (compat round 6 1a).
+pub(crate) fn push_text_piece_after(buf: &mut String, piece: &str, continuing: bool) {
+    if continuing {
+        buf.push_str(piece);
+        return;
+    }
     let ends_in_word = buf.chars().last().is_some_and(|c| !c.is_whitespace());
     let starts_with_word = piece.chars().next().is_some_and(char::is_alphanumeric);
     if ends_in_word && starts_with_word {

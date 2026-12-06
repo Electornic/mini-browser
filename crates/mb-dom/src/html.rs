@@ -192,7 +192,8 @@ fn build_into_arena(document: &mut Document, handle: &Handle) -> Option<NodeId> 
 /// Translate rcdom `handles` (siblings) and their subtrees into our arena;
 /// returns the top-level NodeIds, detached, in document order. The handles
 /// sit at `top_depth` (≤ [`MAX_DOM_DEPTH`]). Nodes we don't model (Document,
-/// Doctype, Comment, ProcessingInstruction) are skipped with their subtree.
+/// Doctype, ProcessingInstruction) are skipped with their subtree; comments
+/// are nodes (compat round 6 1a).
 ///
 /// Iterative, and depth-capped at [`MAX_DOM_DEPTH`]: the children of a node
 /// at the cap are attached to that node's parent instead, right after it
@@ -253,6 +254,7 @@ fn create_node(document: &mut Document, handle: &Handle) -> Option<NodeId> {
             Some(document.create_element(name.local.to_string(), attrmap))
         }
         NodeData::Text { contents } => Some(document.create_text(contents.borrow().to_string())),
+        NodeData::Comment { contents } => Some(document.create_comment(contents.to_string())),
         _ => None,
     }
 }
@@ -298,6 +300,7 @@ mod tests {
                     deepest = deepest.max(depth);
                 }
                 NodeType::Text(t) => text.push_str(t),
+                NodeType::Comment(_) => {}
             }
             for child in node.children.iter().rev() {
                 stack.push((*child, depth + 1));
@@ -310,6 +313,7 @@ mod tests {
         match &document.get(id).unwrap().node_type {
             NodeType::Element(e) => e.tag_name.clone(),
             NodeType::Text(t) => format!("#text {t:?}"),
+            NodeType::Comment(c) => format!("#comment {c:?}"),
         }
     }
 
@@ -547,5 +551,49 @@ mod tests {
         let (deepest, elements, _) = shape(&document, roots[0]);
         assert_eq!(deepest, MAX_DOM_DEPTH);
         assert_eq!(elements, MAX_DOM_DEPTH * 2);
+    }
+
+    #[test]
+    fn comments_are_nodes_where_the_source_put_them() {
+        // Compat round 6 1a: comments survive parsing, in place — the
+        // document, a fragment and inside a table (foster-parented text
+        // around them is html5ever's business).
+        let document = parse("<div><!--a-->x<!-- b --><p>y<!--c--></p></div>").unwrap();
+        let div = document.roots()[0];
+        let kids: Vec<String> = document
+            .get(div)
+            .unwrap()
+            .children
+            .iter()
+            .map(|&k| tag(&document, k))
+            .collect();
+        assert_eq!(
+            kids,
+            ["#comment \"a\"", "#text \"x\"", "#comment \" b \"", "p"]
+        );
+        let p = document.get(div).unwrap().children[3];
+        let inner: Vec<String> = document
+            .get(p)
+            .unwrap()
+            .children
+            .iter()
+            .map(|&k| tag(&document, k))
+            .collect();
+        assert_eq!(inner, ["#text \"y\"", "#comment \"c\""]);
+
+        let mut fragment_doc = Document::new();
+        let top = parse_fragment("<!--lit-part-->t<!--/lit-part-->", &mut fragment_doc).unwrap();
+        let tops: Vec<String> = top.iter().map(|&k| tag(&fragment_doc, k)).collect();
+        assert_eq!(
+            tops,
+            [
+                "#comment \"lit-part\"",
+                "#text \"t\"",
+                "#comment \"/lit-part\""
+            ]
+        );
+        assert!(fragment_doc.is_comment(top[0]));
+        assert_eq!(fragment_doc.character_data(top[0]), Some("lit-part"));
+        assert_eq!(fragment_doc.text(top[0]), None, "text() is Text only");
     }
 }

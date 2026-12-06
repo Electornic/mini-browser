@@ -112,6 +112,12 @@ pub(super) fn register_document(ctx: &Ctx<'_>, dom: Rc<RefCell<Document>>) -> Re
 
     let dom_g = dom.clone();
     globals.set(
+        "__mb_doc_create_comment",
+        Func::from(move |data: String| -> u32 { dom_g.borrow_mut().create_comment(data).raw() }),
+    )?;
+
+    let dom_g = dom.clone();
+    globals.set(
         "__mb_doc_body",
         Func::from(move || -> Option<u32> {
             let document = dom_g.borrow();
