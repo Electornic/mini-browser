@@ -104,7 +104,6 @@ fn logger_globals_exist() {
 /// block's `box-sizing: border-box` applies to its width but not its
 /// height / min-height (`layout/properties.rs` `definite_height`).
 #[test]
-#[ignore = "live-qa 2/5: box-sizing:border-box ignored for height and min-height"]
 fn border_box_height_includes_padding_and_border() {
     let mut b = act_page_css(
         r#"<div id="h" class="bb">a</div><div id="m" class="bb mh">b</div>"#,
@@ -302,4 +301,48 @@ fn button_inputs_center_their_labels() {
     );
     let (_, _, nw, _) = rect_of(&mut b, "#n");
     assert!(nw < 1.0, "empty type=button is as wide as no label: {nw}");
+}
+
+/// Round 7 1c: `box-sizing: border-box` names the border box for every
+/// vertical size, in each layout path — naver's inline-block search field
+/// (58px, was 92), a `max-height`, a flex item, an `aspect-ratio` box with
+/// a definite height, and a percentage height.
+#[test]
+fn border_box_heights_in_each_layout_path() {
+    let mut b = act_page_css(
+        concat!(
+            r#"<span><input id="q" class="bb"></span>"#,
+            r#"<div id="max" class="bb">tall<br>tall<br>tall<br>tall<br>tall</div>"#,
+            r#"<div class="flex"><div id="item" class="bb">x</div></div>"#,
+            r#"<div id="ratio" class="bb"></div>"#,
+            r#"<div class="parent"><div id="pct" class="bb"></div></div>"#,
+        ),
+        ".bb { box-sizing: border-box; padding: 10px 0 7px; border: 2px solid; }
+         #q { display: inline-block; height: 58px; padding: 15px 0 15px; border: 2px solid; }
+         #max { display: block; height: auto; max-height: 40px; line-height: 20px; overflow: hidden; }
+         .flex { display: flex; } #item { height: 50px; }
+         #ratio { display: inline-block; height: 60px; width: auto; aspect-ratio: 2; }
+         .parent { display: block; height: 200px; } #pct { display: block; height: 50%; }",
+    );
+    assert_eq!(rect_of(&mut b, "#q").3, 58.0, "inline-block input");
+    assert_eq!(rect_of(&mut b, "#max").3, 40.0, "max-height");
+    assert_eq!(rect_of(&mut b, "#item").3, 50.0, "flex item");
+    let (_, _, rw, rh) = rect_of(&mut b, "#ratio");
+    assert_eq!(
+        (rw, rh),
+        (120.0, 60.0),
+        "the ratio holds for the border box"
+    );
+    assert_eq!(rect_of(&mut b, "#pct").3, 100.0, "percentage height");
+}
+
+/// Padding and borders taller than a border-box height: the content box is
+/// 0, the box as tall as its padding and borders (CSS — never negative).
+#[test]
+fn border_box_height_smaller_than_its_edges() {
+    let mut b = act_page_css(
+        r#"<div id="h">x</div>"#,
+        "#h { display: block; box-sizing: border-box; height: 10px; padding: 8px 0; border: 1px solid; }",
+    );
+    assert_eq!(rect_of(&mut b, "#h").3, 18.0);
 }

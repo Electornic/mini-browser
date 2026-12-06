@@ -166,15 +166,27 @@ pub(crate) fn with_containing_block_height<R>(
     layout()
 }
 
-/// A vertical size property (`height`, `min-height`, `max-height`) in px:
-/// a length, or a percentage of the definite containing-block height.
-/// `None` = auto / none / a percentage against an indefinite height.
+/// A vertical size property (`height`, `min-height`, `max-height`) as a
+/// content-box height in px: a length, or a percentage of the definite
+/// containing-block height, less the vertical padding and borders under
+/// `box-sizing: border-box` (never below 0 — compat round 7 1c; the width
+/// side has done this since round 3 step 5m). `None` = auto / none / a
+/// percentage against an indefinite height.
+///
+/// A percentage padding comes off as 0 here: it resolves against the
+/// containing block's width, which this read doesn't have. The common case
+/// (`height: 0; padding-top: 56%`) clamps to 0 either way.
 pub(crate) fn height_value(node: &StyledNode, name: &str) -> Option<f32> {
     let length = length_like(node, name)?;
-    if length.has_percent() {
-        containing_block_height().map(|base| length.resolve(base))
+    let declared = if length.has_percent() {
+        containing_block_height().map(|base| length.resolve(base))?
     } else {
-        Some(length.resolve(0.0))
+        length.resolve(0.0)
+    };
+    if is_border_box(node) {
+        Some((declared - vertical_edges(node, 0.0)).max(0.0))
+    } else {
+        Some(declared)
     }
 }
 
