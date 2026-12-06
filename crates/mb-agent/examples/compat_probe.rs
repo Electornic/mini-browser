@@ -21,6 +21,8 @@
 //   uncaught.tsv     round 6 P2: each uncaught exception's script (the one
 //                    running, or for a callback the one that registered
 //                    it) and console line
+//   shadow7.txt      round 7 0f: shadow.txt for the round-7 mdn list (a
+//                    text field taking focus counts as reacting)
 //   overlap.txt      round 7 0c: pairs of painted text boxes that overlap,
 //                    by kind (size0 / dup / stack / other), every pair
 //                    listed
@@ -306,6 +308,12 @@ fn main() {
     let shadow_seen = shadow_list
         .applies_to(&url)
         .then(|| shadow_probe::found_and_reached(&shadow_list, &whole, &reach_ctx));
+    // Round 7 0f: the round-7 list, same steps.
+    let shadow_list7 =
+        shadow_probe::ShadowList::parse(include_str!("../../../scripts/compat-shadow-mdn-r7.tsv"));
+    let shadow_seen7 = shadow_list7
+        .applies_to(&url)
+        .then(|| shadow_probe::found_and_reached(&shadow_list7, &whole, &reach_ctx));
 
     let cache = net::survey_stats();
     let console_errors = viewport
@@ -492,14 +500,37 @@ fn main() {
     // Round 6 P5 (iii): clicks on fresh loads — after everything else.
     let shadow = match &shadow_seen {
         Some((found, reached)) => {
-            let shadow = shadow_probe::run(&mut browser, &url, &shadow_list, found, reached);
+            let shadow = shadow_probe::run(
+                &mut browser,
+                &url,
+                &shadow_list,
+                found,
+                reached,
+                shadow_probe::Reacts::Revision,
+            );
             write(&out, "shadow.txt", &shadow.text);
+            shadow
+        }
+        None => shadow_probe::ShadowControls::default(),
+    };
+    let shadow7 = match &shadow_seen7 {
+        Some((found, reached)) => {
+            let shadow = shadow_probe::run(
+                &mut browser,
+                &url,
+                &shadow_list7,
+                found,
+                reached,
+                shadow_probe::Reacts::RevisionOrFocus,
+            );
+            write(&out, "shadow7.txt", &shadow.text);
             shadow
         }
         None => shadow_probe::ShadowControls::default(),
     };
     let round7 = Round7 {
         overlap: text_overlap,
+        shadow: shadow7,
     };
 
     round6.shadow = shadow;
@@ -856,7 +887,8 @@ fn push_columns(row: &mut Row, columns: Option<&Columns>) {
 }
 
 /// Round 7 step 0 columns: 0c the overlapping painted text pairs (and the
-/// texts counted, and the pairs by kind `size0/dup/stack/other`).
+/// texts counted, and the pairs by kind `size0/dup/stack/other`); 0f ⑥ on the
+/// round-7 mdn list (`-` elsewhere, like round 6's).
 fn push_columns7(row: &mut Row, columns: Option<&Columns>) {
     let mut col = |name: &'static str, value: &dyn Fn(&Columns) -> String| {
         row.push(name, &columns.map(value).unwrap_or_default());
@@ -867,11 +899,22 @@ fn push_columns7(row: &mut Row, columns: Option<&Columns>) {
         let o = &c.round7.overlap;
         format!("{}/{}/{}/{}", o.size0, o.dup, o.stack, o.other)
     });
+    let shadow = |c: &Columns, n: usize| {
+        if c.round7.shadow.applies {
+            format!("{n}/{}", c.round7.shadow.total)
+        } else {
+            String::new()
+        }
+    };
+    col("shadow7_found", &|c| shadow(c, c.round7.shadow.found));
+    col("shadow7_reached", &|c| shadow(c, c.round7.shadow.reached));
+    col("shadow7_reacts", &|c| shadow(c, c.round7.shadow.reacts));
 }
 
 /// What round 7's step 0 adds to a run's row.
 struct Round7 {
     overlap: overlap::TextOverlap,
+    shadow: shadow_probe::ShadowControls,
 }
 
 /// Round 6 step 0 columns: P3 `obs_u_intercepted6`; P2/P4 the first

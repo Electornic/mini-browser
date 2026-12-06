@@ -5,6 +5,11 @@
 // (`Document::revision` moved — a DOM write) or the page navigated.
 // Only for the list's host; (iii) reloads the page once per reached
 // control, so it runs last.
+//
+// Round 7 (docs/compat-round7.md D6, 0f): a second list
+// (`scripts/compat-shadow-mdn-r7.tsv`) whose "reacts" also counts a text
+// field that has focus after the click ([`Reacts::RevisionOrFocus`]) — the
+// round-6 list and definition stay as they were.
 
 use std::fmt::Write as _;
 
@@ -68,6 +73,16 @@ pub fn find_controls(list: &ShadowList, whole: &Observation) -> Vec<Option<NodeI
         .collect()
 }
 
+/// What (iii) counts as a reaction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reacts {
+    /// Round 6: a DOM write (`Document::revision` moved) or a navigation.
+    Revision,
+    /// Round 7: the same, or a text field (`textbox`/`combobox`/
+    /// `searchbox`) that holds focus after the click.
+    RevisionOrFocus,
+}
+
 #[derive(Debug, Default)]
 pub struct ShadowControls {
     pub applies: bool,
@@ -105,6 +120,7 @@ pub fn run(
     list: &ShadowList,
     found: &[Option<NodeId>],
     reached: &[bool],
+    rule: Reacts,
 ) -> ShadowControls {
     let mut out = ShadowControls {
         applies: true,
@@ -115,13 +131,22 @@ pub fn run(
     };
     let _ = writeln!(
         out.text,
-        "# round 6 ⑥ — mdn shadow controls: found / reached / reacts (fresh load per click)"
+        "{}",
+        match rule {
+            Reacts::Revision => {
+                "# round 6 ⑥ — mdn shadow controls: found / reached / reacts (fresh load per click)"
+            }
+            Reacts::RevisionOrFocus => {
+                "# round 7 ⑥ — mdn shadow controls (r7 list): found / reached / reacts \
+                 (fresh load per click; a text field taking focus reacts)"
+            }
+        }
     );
     for (index, (role, name)) in list.controls.iter().enumerate() {
         let mut reacts = false;
         let mut note = String::new();
         if reached[index] {
-            match react(browser, url, list, index) {
+            match react(browser, url, list, index, rule) {
                 Ok(changed) => reacts = changed,
                 Err(error) => note = format!(" ({error})"),
             }
@@ -144,6 +169,7 @@ fn react(
     url: &str,
     list: &ShadowList,
     index: usize,
+    rule: Reacts,
 ) -> Result<bool, String> {
     let loaded = browser
         .navigate(url)
@@ -166,5 +192,11 @@ fn react(
     browser.click(id).map_err(|e| format!("click: {e:?}"))?;
     let after_url = browser.state().current_url.as_ref().map(|u| u.to_string());
     let after = browser.state().parsed_document.borrow().revision();
-    Ok(after != before || after_url != before_url)
+    let text_field = matches!(
+        list.controls[index].0.as_str(),
+        "textbox" | "combobox" | "searchbox"
+    );
+    let focused =
+        rule == Reacts::RevisionOrFocus && text_field && browser.state().focused_node == Some(id);
+    Ok(after != before || after_url != before_url || focused)
 }

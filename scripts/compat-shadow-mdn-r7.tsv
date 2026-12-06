@@ -1,0 +1,18 @@
+# Round 7 ⑥ (docs/compat-round7.md D6, 0f) — round 6's frozen list
+# (scripts/compat-shadow-mdn.tsv, unchanged — round 6's verdict stands)
+# minus the three controls mdn's own CSS hides at the probe's 1280px
+# viewport, so Chrome can't click them either (round 6 step 4 finding):
+#   - "Toggle sidebar"       display:none at >= 67rem
+#   - the 2nd "Search the site"  the narrow-screen search container,
+#                            display:none at this width
+#   - "Clear filter input"   `:placeholder-shown ~ .button {visibility:hidden}`
+# Same format and matching rules as the round-6 file. The probe's "reacts"
+# for this list also counts a text field that takes focus on the click
+# (`shadow7_*` columns); applies from the round-7 baseline (r7-base) on.
+host	developer.mozilla.org
+button	Search the site
+button	Switch color theme
+button	English (US)
+button	Yes
+button	No
+textbox	Filter sidebar
