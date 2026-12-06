@@ -1,6 +1,6 @@
 # 호환성 7차 설계 — 써 보니 깨지는 것 (체감 품질)
 
-> 상태: **결정 반영 (2026-12-06)** — D1–D7 은 사용자 "권고대로 반영해줘"로 정함(아래 각 항목). 초안은 사용자 "일단 문서로 정리하자 이걸 7차로 잡으면 될듯"(`3b3a1cf`). 근거는 [라이브 QA 진단](live-qa-2026-12-06.md)(작업 세션 r7-diag, 아직 일부 측정 중)과 메인 세션의 Chrome 비교. 진단 문서가 끝나면 숫자·순위를 이 문서에 다시 맞춘다.
+> 상태: **결정 반영 (2026-12-06)** — D1–D7 은 사용자 "권고대로 반영해줘"로 정함(아래 각 항목). 초안은 사용자 "일단 문서로 정리하자 이걸 7차로 잡으면 될듯"(`3b3a1cf`). 근거는 [라이브 QA 진단](live-qa-2026-12-06.md)(작업 세션 r7-diag, 완료 — `fdd02f1`·`8c0e5b5`·`0a69d32`·`0ad3bc4`)과 메인 세션의 Chrome 비교. 진단 최종 순위로 단계를 다시 짰다(2026-12-06) — 범위가 늘어 **D8(범위) 결정 대기**.
 
 ## 왜 7차를 이렇게 잡나
 
@@ -28,22 +28,27 @@
 | 1 | naver 본문 없음 | 본문 모듈이 정적 import 하는 `nlog2.js` 가 평가 중 `FormData is not defined` → 모듈 그래프 전체 실패. 우리에게 `FormData`·`Blob`·`navigator.sendBeacon`·전역 `Headers` 없음. 6차 D10 이 `FormData`/`Blob` 을 "로그 전송"이라 뺀 것이 naver 전체를 죽이고 있었다. 6차 D2 의 "본문 모듈이 robots 로 막힘"도 부정확 — 막힌 것은 의존성 `nlog2` | M |
 | 2 | 캐럿·조합 밑줄 위치 | ① 캐럿·밑줄·IME 사각형이 **transform 전** 좌표 ② 세로 가운데 맞춤이 글자만 ③ `box-sizing:border-box` 높이를 무시(58→92px) | M |
 | 3 | 글 겹침 | `.blind`(`clip`) 가설은 기각 — 잘 숨김. 같은 증상을 내는 엔진 원인 둘: 인라인 흐름 속 float 이 한 점에 쌓임, `text-indent` 미구현. search.naver.com 은 받을 수 없어 그 페이지의 원인은 미확정 | float M · indent S |
-| 4 | 느림 | 큰 페이지 타이핑 = 한 타마다 스타일+레이아웃 전체(enwiki 164 ms). 스크롤 = 전체 래스터(enwiki 50 ms/프레임, 래스터 94%). 로드 = enwiki·github 레이아웃, yna 스타일, daum 스크립트(699 ms). 라이브만: 첫 그림 전에 이미지까지 다 받음(`navigation.rs` 213–233), `fetch`/XHR 이 메인 스레드 동기 | L |
+| 4 | 느림 | CSS 있는 페이지로 다시 잼(0번 고친 경로): 스크롤 = `scroll` 처리기 페이지는 매 프레임 스타일+레이아웃 전체(yna 211·hani 89 ms/프레임), 그 밖은 전체 래스터(enwiki 45 중 42 ms). 타이핑 = 한 타마다 전체 다시(daum 96 ms). 로드 = 레이아웃(enwiki)·스타일(yna)·스크립트(daum). 라이브만: 첫 그림 전에 이미지까지 다 받음(`navigation.rs` 213–233), `fetch`/XHR 이 메인 스레드 동기 | L |
 | 5a | google Enter 무반응 | google 은 `textarea` + keydown 처리기가 `form.submit()` 을 부름(Chrome 에서 확인 — submit 이벤트 없이 이동). 우리 `<form>` 에 `submit`·`requestSubmit`·`element.form`·`form.elements`·`document.forms` 없음 | S |
 | 5b | "Google 정보" 두 줄 | 폭 100% 자손이 shrink-to-fit 폭을 줄 폭으로 → flex-shrink(Chrome: 한 줄, 83 px) | S–M |
 | 5c | 로그인 알약이 큼 | border-box `min-height` | S |
 | 5d | 빈 단추 | `input type=submit` 의 `value` 라벨을 안 그림 | S |
 
-### Chrome 비교에서 더 본 것 (진단 세션이 확인 중)
+### Chrome 비교 패턴 A–I — 진단 판정 (live-qa 6절)
 
-| 패턴 | 어디 | 추정 |
+| 패턴 | 판정 | 원인 → 7차 항목 |
 |---|---|---|
-| 아이콘이 검은/파란 네모 | enwiki 햄버거·언어 아이콘, github·daum 아이콘 | `mask`/`mask-image` 가 파싱만 되고 그려지지 않음(렌더 속성 목록에 없음 — 배경색만 칠해짐). **그림 품질에서 가장 큰 한 덩어리로 보임** |
-| 여유 폭에서 꺾임 | github "Branche/s" | 5b 와 같은 계열 |
-| 글 겹침·줄 자르기 | daum 뉴스 카드 둘째 줄, "오늘의 소식" 탭 머리 | 3 의 float/`text-indent`, 또는 `-webkit-line-clamp` + `overflow` |
-| 크게 틀어진 간격 | enwiki 머리 영역·검색칸 3줄, github 탭이 전체 폭으로 흩어짐 | 사이트마다 |
-| 사라짐·가림 | apple 상단 메뉴 글자 없음, 히어로 글자를 불투명 사각형이 가림 | 쌓임 순서·잘라내기 |
-| 회색 썸네일 | daum, google 로고 | 캐시 공백인지 엔진인지 확인 중 |
+| A. 아이콘이 네모 | 확인 | `mask`/`mask-image` 파싱만(배경색 + 마스크 아이콘 꼴) → 3f |
+| B. `clip`/`clip-path` 미적용 | **기각** | 잘 그린다. 다만 `RENDERED` 목록에서 빠진 장부 오류로 `@supports (clip-path: …)` 가 거짓 → 0g |
+| C. 여유 폭에서 꺾임 | 원인 둘 | google = 순환 퍼센트(5b) → 3d. github "Branche/s" = `white-space:nowrap` 무시 + `inline-flex` 를 블록으로 → 3a·3c |
+| D. daum 겹침 | 새 원인 넷 | 여러 줄 글 세로 위치(N1) · float 새 줄을 잊음(N2) · BFC 가 float 를 안 피함 · nowrap 무시 → 3a·3b(BFC 는 D8) |
+| E. apple | 확인(일부 추정) | 글로벌 내비 = 인라인 SVG → 3e · 히어로 가림 = 이미지 실제 크기 모름 → D8 · 겹침 169 = JS transform 갤러리(추정) |
+| F. github | 새 원인 셋 | `inline-flex` 판정 · 인라인 SVG(로고·옥티콘) · 글자 크기 0 을 그림 → 3a·3c·3e |
+| G. enwiki | 새 원인 셋 + A | 레거시 경로 공백 글·shrink-to-fit 합·box-shadow 안쪽 잘라내기 → 3c, 아이콘 → 3f |
+| H. google 빈 단추·큰 알약 | 확인 | 5d·5c → 1b·1c |
+| I. 회색 썸네일·google 로고 | **엔진**(캐시 공백 아님) | 스크립트가 넣은 `<img>` 를 받지 않음 → D8 · google 로고는 인라인 SVG → 3e |
+
+**뿌리 하나**: 바깥 흐름 자식(absolute/float 등)이 하나라도 있으면 그 서브트리 전체가 레거시 레이아웃 경로로 간다 → 레거시 경로의 빈틈이 페이지 전체로 번진다(3c). 근본(네이티브 경로가 바깥 흐름 자식을 품기)은 L — 8차.
 
 **덤 — 6차 enwiki 의심 확인**: 내장 Chromium 1280×800 첫 화면에서 enwiki 의 Main menu 는 햄버거 안에 접혀 있고 "Main page" 링크는 보이지 않는다(왼쪽은 목차). 6차 판정의 "Chrome 도 숨길 것" 의심이 맞다 → D6.
 
@@ -51,37 +56,44 @@
 
 단계마다 작업 세션 하나, 하위 부분마다 라벨·로컬 커밋(6차와 같은 방식). 각 단계 끝에 **라이브 스모크**(D5)를 사용자가 한 번 돌린다.
 
-### 0단계 — 측정 정비 + 시작 경로 회귀 (약 1.5일)
-- **0a 시작 URL CSS 회귀 고치기**(#0): 시작 URL 도 창 안 이동과 같은 설치 경로(`install_document_with_links`)로. 두 경로가 다시 갈라지지 않게 하나로 합침. 테스트: 로컬 서버의 `<link>` 페이지를 시작 경로로 열어 계산값 확인.
-- **0b `frame_replay` 가 고친 경로를 씀**(진단 세션이 예제에 임시로 넣은 것을 정식으로) + 7차 기준 숫자 다시 재기(타이핑·스크롤·로드).
-- **0c probe "겹친 글 쌍" 열**: 글 상자끼리 겹치는 쌍을 센다(지금 daum 143·apple 169·enwiki 45 — 먼저 분류). 3단계 지표.
+### 0단계 — 측정 정비 + 시작 경로 회귀 (약 2일) — 진단 순위 1
+- **0a 시작 URL CSS 회귀 고치기**(#0): 시작 URL 도 창 안 이동과 같은 설치 경로(`install_document_with_links`)로. 두 경로가 다시 갈라지지 않게 하나로 합침. 테스트: 로컬 서버의 `<link>` 페이지를 시작 경로로 열어 계산값 확인. 이것을 먼저 고쳐야 다른 고침의 라이브 확인이 흐려지지 않는다.
+- **0b `frame_replay` 정식화**: 진단 세션이 예제에 넣은 창 안 설치 경로를 정식으로(6차 이전 숫자와 비교할 땐 `MB_REPLAY_SHELL_LOAD=1`) + 7차 기준 숫자 다시 재기(타이핑·스크롤·로드).
+- **0c probe "겹친 글 쌍" 열**: 글 상자끼리 겹치는 쌍(4px 미만 글도 센다 — 글자 크기 0 몫). 지금 daum 143·apple 169·enwiki 45. 3단계 지표.
 - **0d 캐시 재생 지연 주입**(`MB_NET_CACHE_DELAY_MS` 같은 것): 라이브에서만 생기는 "첫 그림 대기·동기 fetch" 를 오프라인에서 재현. 4단계 지표.
-- **0e 라이브 스모크 목록**(D5) 확정.
+- **0e 라이브 스모크 목록**(D5) 확정 — 진단 제안을 합쳐: 셸 시작 URL naver 의 CSS · naver 본문 · naver 검색칸 한글 · google·daum Enter · daum 카드 판 · enwiki 머리글 · daum·github 아이콘 · 스크롤 체감.
 - **0f 6차 측정 고치기**(D6): enwiki 기대 컨트롤, ⑥ 동결 목록.
+- **0g `RENDERED` 장부**(패턴 B): `clip`·`clip-path` 를 목록에 넣어 `@supports` 가 참이 되게 + 테스트. XS.
 
-### 1단계 — 폼·입력 (약 4–5일)
-- **1a 폼 스크립트 API**(#5a): `form.submit()`(이벤트 없이 제출 — 명세), `requestSubmit(submitter)`(검증 + submit 이벤트), `element.form`, `form.elements`, `document.forms`. GET 쿼리 인코딩은 기존 암묵 제출 경로를 재사용.
-- **1b 버튼형 `<input>` 라벨**(#5d): `type=submit|button|reset` 의 `value`(없으면 기본 라벨) 그리기, `white-space:pre`, 세로 가운데.
-- **1c `box-sizing:border-box` 높이·`min-height`·`max-height`**(#2③·#5c). 파급이 넓다 — 코퍼스 사각형 diff 를 다시 기준으로 삼는다.
-- **1d transform 을 아는 캐럿·조합 밑줄·IME 후보 창·`getBoundingClientRect`**(#2①②): 상자 transform 표를 하나 두고 셋이 같이 쓴다(에이전트 클릭은 이미 transform 을 반영).
-- 완료: google 에서 "입력 + Enter → `/search` 요청"(오프라인은 캐시 미스가 성공 신호), naver 검색칸 한글 조합이 글자 자리에, 빈 단추 0.
+### 1단계 — 폼·입력 (약 4–5일) — 진단 순위 2·5·10·13 일부
+- **1a 폼 스크립트 API**(#5a, 순위 2): `form.submit()`(이벤트 없이 제출 — 명세), `requestSubmit(submitter)`(검증 + submit 이벤트), `element.form`, `form.elements`, `document.forms`. GET 쿼리 인코딩은 기존 암묵 제출 경로를 재사용. google 과 **daum** 검색 Enter 가 같은 길.
+- **1b 버튼형 `<input>` 라벨**(#5d, 순위 13 일부): `type=submit|button|reset` 의 `value`(없으면 기본 라벨) 그리기, `white-space:pre`, 세로 가운데.
+- **1c `box-sizing:border-box` 높이·`min-height`·`max-height`**(#2③·#5c, 순위 5): naver 칸 92→58 · google 알약 60→40 · enwiki 검색 42→32 · apple 히어로 684→580. 파급이 넓다 — 코퍼스 사각형 diff 를 다시 기준으로.
+- **1d 상자 transform 표**(#2①②, 순위 10): 캐럿·조합 밑줄·IME 후보 창·`getBoundingClientRect` + 값 글자 원점이 같이 쓴다(에이전트 클릭은 이미 반영).
+- 완료: google·daum 에서 "입력 + Enter → 검색 요청"(오프라인은 캐시 미스가 성공 신호), naver 검색칸 한글 조합이 글자 자리에, 빈 단추 0.
 
-### 2단계 — 웹 데이터 객체 (약 2–2.5일)
-- **`FormData`·`Blob`·`navigator.sendBeacon`·전역 `Headers`** + `fetch`/XHR 본문이 이것들을 받음(#1, 6차 velog 첫 후보).
+### 2단계 — 웹 데이터 객체 (약 2–2.5일) — 진단 순위 7
+- **`FormData`·`Blob`·`navigator.sendBeacon`·전역 `Headers`** + `fetch`/XHR 본문이 이것들을 받음(#1, 6차 velog 첫 후보). 0a 를 고쳐도 naver 본문은 이것 없이는 빈다.
 - 완료: naver 메인 본문이 라이브에서 그려짐(사용자 스모크 — 코퍼스는 `nlog2` 캐시 공백이라 못 잼), velog 콘솔 `Headers` 에러 0.
 
-### 3단계 — 그리기 정확도 (약 5–7일, 진단 결과로 범위 확정)
-- **3a `mask-image`**(진단 확인 후): 아이콘 네모. 최소 범위 — `url()` 이미지 하나 + `mask-size`/`-position`/`-repeat` 기본, 알파 마스크.
-- **3b 겹침**(#3): 인라인 흐름 float 쌓기 + `text-indent`. 지표 = 0c "겹친 글 쌍" 감소.
-- **3c shrink-to-fit 의 순환 퍼센트**(#5b, github "Branches" 같은 계열).
-- **3d 사이트별 큰 것 한두 개**(진단 결과 — apple 가림, enwiki 머리 높이, github 탭 흩어짐 중 원인이 공통인 것부터).
-- 완료: 다섯 사이트 Chrome 비교를 다시 찍어 위 표의 줄마다 고쳐짐/남음 기록.
+### 3단계 — 글·배치·그림 (약 10–12일, 작업 세션 둘) — 진단 순위 3·4·6·8·9·13 일부
+**3-1 글·배치**(약 5–6일)
+- **3a 글 그리기 셋**(순위 3): 여러 줄 글의 세로 위치·줄 간격(N1), 글자 크기 0 은 그리지 않기, `white-space:nowrap` 지키기(줄바꿈 계산과 래스터 둘 다 — 지금 cosmic-text 기본 줄바꿈이 낱말 안에서도 끊음).
+- **3b float 둘 + `text-indent`**(순위 4, #3): float 뒤 새 줄을 기억(N2), 공백 사이 float 이 한 점에 쌓임, `text-indent` 구현.
+- **3c 레거시 경로의 빈틈 넷**(순위 6): 블록 자식 루프의 공백 글(G1a) · shrink-to-fit 블록 합(G1b) · `inline-flex`/`inline-grid` 판정(F1) · box-shadow 안쪽 잘라내기(G3). 바깥 흐름 자식 하나로 페이지 전체가 레거시로 가므로 파급이 크다.
+- **3d 순환 퍼센트**(#5b, 순위 13 일부): google "Google 정보" 두 줄.
+- 완료: 0c "겹친 글 쌍" 감소(daum·apple·enwiki), 코퍼스 사각형 diff 를 다시 기준으로.
 
-### 4단계 — 성능 (D4 로 범위 확정)
-- **4a 스크롤 블릿**: 이미 그린 화면을 옮기고 새로 드러난 띠만 래스터. 스크롤 프레임 50 → 목표 ≤16 ms(enwiki).
-- **4b 첫 그림을 이미지 뒤로 미루지 않기**: 시트·글꼴·동기 스크립트 뒤 첫 그림, 이미지는 오는 대로(0d 로 잼).
+**3-2 그림**(약 5–6일)
+- **3e 인라인 SVG 그리기**(순위 8): github 로고·옥티콘, apple 글로벌 내비 글, google 로고. 최소 범위 — `path`·`rect`·`circle`·`line`·`polygon`, `fill`/`stroke`/`currentColor`, `viewBox`. 그라디언트·필터·`<text>` 는 밖.
+- **3f `mask-image`**(순위 9): 배경색 + 마스크 아이콘 꼴. `url()` 이미지 하나 + `mask-size`/`-position`/`-repeat` 기본, 알파 마스크.
+- 완료: 다섯 사이트 Chrome 비교를 다시 찍어 패턴 A–I 표의 줄마다 고쳐짐/남음 기록.
+
+### 4단계 — 성능 (D4 가) — 진단 순위 11 + 라이브 몫
+- **4a 스크롤 블릿 + 스크롤 뒤 hover 묶기**(순위 11): 이미 그린 화면을 옮기고 새로 드러난 띠만 래스터. enwiki 스크롤 프레임 래스터 몫 42 ms → 목표 ≤16 ms, 사이 스파이크 p95 232 → 11.
+- **4b 첫 그림을 하위 리소스 뒤로 미루지 않기**: 시트·글꼴·동기 스크립트 뒤 첫 그림, 이미지는 오는 대로(0d 로 잼).
 - **4c 비동기 `fetch`/XHR**: 메인 스레드를 막지 않게.
-- **4d (D4 에 따라) 한 타 다시 스타일·레이아웃 줄이기**: 3a 의 남은 복사 둘, H5 `getComputedStyle`, 부분 다시 스타일·레이아웃. 가장 크고 위험 — 따로 결정.
+- 8차로(D4): 부분 다시 스타일·레이아웃(순위 14) — `scroll` 처리기 페이지 스크롤(yna 211·hani 89 ms/프레임)과 타이핑 한 타(daum 96 ms)의 가장 큰 몫이지만 설계가 필요.
 
 ### 5단계 — 빈 시작 화면 (D3)
 - URL 없이 `mb-shell` 을 띄우면 지금은 옛 "Chrome 새 탭 흉내"(`mb-page/src/state/boot.rs` `sample_html` — "mini browser" 글자·회색 검색 알약·타일 넷)가 나온다. 아이덴티티 시안(아티팩트 "Agent Browser design")의 이름·마크·색·글꼴과 맞지 않는다.
@@ -147,9 +159,20 @@
 
 **결정(2026-12-06, 사용자 "권고대로 반영해줘")**: 권고안이 없던 항목이라 **7차에는 넣지 않고 7차 판정 때 다시 정한다**(0단계 +1일 없음).
 
+### D8. 진단 최종 순위로 늘어난 범위 (결정 대기)
+진단이 끝나며 처음 초안에 없던 것이 들어왔다: 0g · 3a 글 그리기 셋 · 3c 레거시 빈틈 넷 · 3e 인라인 SVG. 위 단계는 아래 **가** 기준으로 짰다.
+
+| 선택지 | 들어가는 것 | 노력 |
+|---|---|---|
+| **가 (권고)** | 진단 순위 1–11 + 1b 버튼 라벨 + 3d 순환 퍼센트 + 5단계 시작 화면. **8차로**: 순위 12(스크립트가 넣은 `<img>` 받기 + 이미지 실제 크기로 다시 배치 — daum 썸네일·apple 히어로), 순위 13 의 BFC-float 피하기·`:has()`, 순위 14 | 약 26–30일 |
+| 나 | 가 + 순위 12·13 전부 | 약 31–36일 |
+| 다 | 작게 — 순위 1–6(XS·S 위주) + 2단계 + 5단계. 그림(SVG·mask)·transform·성능은 8차 | 약 15–18일 |
+
+권고 이유: 사용자가 직접 겪은 다섯 가지(naver 본문·캐럿·google Enter·글 겹침·느림)가 모두 가 안에 있고, 아이콘(SVG·mask)은 다섯 사이트 비교에서 가장 눈에 띄는 차이다. 순위 12 는 이미지 받기 경로를 바꾸는 M+M 이라 성능(4b)과 겹쳐 8차에 같이 보는 편이 낫다.
+
 ## 노력 (대략)
 
-0단계 1.5 · 1단계 4–5 · 2단계 2–2.5 · 3단계 5–7 · 4단계 가 4–5(나 +5–8) · 5단계 시안 0.5(완료) + 구현 2–3 → **약 19–24일**(D4 가).
+D8 가 기준: 0단계 2 · 1단계 4–5 · 2단계 2–2.5 · 3단계 10–12(3-1 5–6 · 3-2 5–6) · 4단계 4–5 · 5단계 구현 2–3(시안 완료) → **약 26–30일**. 처음 초안(19–24일)보다 늘어난 몫은 진단이 새로 찾은 3a·3c·3e·0g.
 
 ## 지킬 것 (6차와 같음)
 
