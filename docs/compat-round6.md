@@ -1,6 +1,6 @@
 # 호환성 6차 설계 — DOM 기초(주석·템플릿·조각) + 앱 깨우기 + 카운터·성능 + Shadow DOM
 
-> 상태: **설계 확정 (2026-12-05)** — 결정 D1–D11 은 사용자가 권고안대로 정했다("권고대로" — D1 의 설명형 UA·저장소 주소 포함). 다음 = 0단계(측정 정비). 진행 중에 올 결정 지점: P3 의 `intercepted6` 이 사람 판정(56)과 다를 때, 보충 청크 404(D1 B 로 갈지), 단계마다의 멈춤 조건. 같은 날 코드 대조 검토를 반영했다 — 바로잡은 것은 [리뷰가 바로잡은 것](#리뷰가-바로잡은-것)에 모았고 본문은 이미 고쳤다. 출발점은 `main` 5.5차 끝 — 엔진 `2f87f46`(테스트 1579, 코퍼스 출력은 5차 완료 `19798dc` 와 같다 — [compat-round5.5.md](compat-round5.5.md), [compat-round5.md](compat-round5.md#판정--r5-final-2026-12-05--5차-완료-사용자-확인-이대로-완료)). 2026-12-06 5.5차 끝 코드로 다시 검토했다 — [5.5차 뒤 재검토](#55차-뒤-재검토-2026-12-06)(⑦ 그 밖 사이트의 비교 엔진을 `2f87f46` 으로 바꾼 것은 사용자 확인 — "권고대로 반영").
+> 상태: **0단계 완료 (2026-12-06, `f9e1179` — [결과](#결과-0단계-2026-12-06))** — `intercepted6` 46 은 사용자 확정, ⑦ enwiki 목표 = `fdb3b3a` 150.5 × 1.05 = 158.0 ms(같은 세션). **⑥ 분모 13 → 9 사용자 확인 대기**(권고 ≥8/9). 다음 = 1단계(DOM 기초). 아래는 설계 확정(2026-12-05) 때의 상태 — 결정 D1–D11 은 사용자가 권고안대로 정했다("권고대로" — D1 의 설명형 UA·저장소 주소 포함). 다음 = 0단계(측정 정비). 진행 중에 올 결정 지점: P3 의 `intercepted6` 이 사람 판정(56)과 다를 때, 보충 청크 404(D1 B 로 갈지), 단계마다의 멈춤 조건. 같은 날 코드 대조 검토를 반영했다 — 바로잡은 것은 [리뷰가 바로잡은 것](#리뷰가-바로잡은-것)에 모았고 본문은 이미 고쳤다. 출발점은 `main` 5.5차 끝 — 엔진 `2f87f46`(테스트 1579, 코퍼스 출력은 5차 완료 `19798dc` 와 같다 — [compat-round5.5.md](compat-round5.5.md), [compat-round5.md](compat-round5.md#판정--r5-final-2026-12-05--5차-완료-사용자-확인-이대로-완료)). 2026-12-06 5.5차 끝 코드로 다시 검토했다 — [5.5차 뒤 재검토](#55차-뒤-재검토-2026-12-06)(⑦ 그 밖 사이트의 비교 엔진을 `2f87f46` 으로 바꾼 것은 사용자 확인 — "권고대로 반영").
 >
 > 이 문서의 수치는 모두 5차 동결 코퍼스(보충 뒤)를 오프라인으로 재생한 `r5-final`(`fcaa09f` 엔진) 출력, 그 캐시 본문을 센 값, 그리고 2026-12-05 의 오프라인 진단 네 갈래(daum·kakaocorp·Shadow DOM 수요·카운터/Bloom/작은 공백 — 모두 읽기 전용, `MB_NET_CACHE_OFFLINE=1`, 실사이트 방문 0)에서 나왔다. 예외 하나: [naver 라이브 로그](#naver-라이브-로그-2026-12-05-사용자-실행)는 사용자가 직접 띄운 `mb-shell` 의 터미널 출력이다(코퍼스가 아님 — 판정에 쓰지 않는다). 코드 위치는 5.5차 끝(`2f87f46`) 기준이다 — 5.5차 D10 이 파일 분리(JS 다리 본문 → `js/boot/*.js`, `state/editing.rs`·`js/exec.rs`·`view/mod.rs` 등) 뒤의 경로·줄로 고쳤다. 수치는 그대로 `fcaa09f`/`19798dc` 엔진에서 나온 것이다(5.5차는 코퍼스 출력을 바꾸지 않았다 — 시간만 다름, ⑦ 참고).
 
@@ -276,7 +276,7 @@ naver 의 본문 모듈은 robots 가 막아 영영 녹화할 수 없다. 엔진
 |---|---|---|---|
 | 견고성 | panic/timeout/nav-fail · `[mb-budget]` · 퍼저 3만 · **새 상한(D11) 걸림 0** | 0 · 0 · 0 | 그대로 0 |
 | ① 기대 컨트롤 누락 | 분모 20(D2 가 면 참고 열 19) | 6/20 | **≤3** |
-| ②′ ours(6 열 — D8 P3) | hidden · offscreen_x · intercepted | 0 · 1 · 67(5b 도구 열) | hidden 0 유지 · offscreen_x ≤1 · intercepted ≤ `r6-base-sup` |
+| ②′ ours(6 열 — D8 P3) | hidden · offscreen_x · intercepted | 0 · 1 · 67(5b 도구 열) → `r6-p0` 6 열 **46**(사용자 확정) | hidden 0 유지 · offscreen_x ≤1 · intercepted ≤ `r6-base-sup` |
 | ②s 스크롤 도달 | 5차 정의 | 3/3 | ≥95% |
 | ③ 스크립트 완주 | 5차 네 열 | 257/268 · 8/19 · 45/75 | 클래식 비율 떨어지지 않음 · 모듈·동적 완주 수 상승 |
 | ④ missing-api | 새 목록(0단계 P4). D10 이 뺀 것은 따로 | 0 · 1 | 첫 **≤1** · 어느 줄 **≤3** |
@@ -399,12 +399,35 @@ P2 가 콜백의 "등록한 스크립트"를 잘못 잡으면 ④ 첫 에러가 
 - **P1**: `net::survey_refetch` 가 엔진 에이전트 대신 **요청마다 새 에이전트**(`survey_fetch`) — UA `net::SURVEY_USER_AGENT` = D1 "나" 문자열, `timeout_global` 30초(`SURVEY_TIMEOUT`), 종류별 `Accept`·문서는 리다이렉트 안 따름(엔진과 같은 모양). `compat-corpus.sh` `refetch_list_file` 은 robots.txt 도 같은 UA(`SURVEY_UA`), 도우미마다 `timeout 45`(124 → `timeout` 상태). 녹화(`record`)는 엔진 UA 그대로. 테스트: 로컬 소켓으로 UA·`Accept` 확인, 답 안 하는 서버는 1초 제한으로 실패. **D1 의 429 재시도(`Retry-After`)는 아직 없다** — 2단계 보충 전에 넣는다.
 - **P2**: `js/survey.rs` 에 스크립트 스택과 잡히지 않은 에러 곁 목록(`uncaught_survey`). 클래식(`execute_script`)·모듈(`run_module`)·동적(외부 작업·인라인 `run_inline`)이 자기 라벨로 들어가고 나온다. 콜백은 **등록할 때** `__mb_survey.src()` 를 적어 두고 그 아래서 돈다 — 타이머·`setInterval`(다시 넣을 때도)·rAF·리스너(`event_boot.js` 기록)·`IntersectionObserver`·사용자 정의 요소 반응(`define` 때). 호스트의 "Uncaught in script:" 넷은 `JsRuntime::report_uncaught(라벨, …)`, JS 경로(`__mb_report_error`)는 지금 스택 맨 위(인라인 동적 스크립트는 실패한 라벨을 잠깐 들고 있다가). 프라미스 작업은 따로 귀속하지 않는다 — 처리 안 된 거절은 콘솔 줄이 없다. 콘솔 줄 꼴 불변. 새 파일 `uncaught.tsv`, 새 열 `js_first_err6`(6차 목록의 첫 줄 종류)·`js_first_err6_src`(그 줄의 스크립트, 쿼리 뺌). 테스트: 인라인 다섯 개로 "맨 위 프레임은 앞 스크립트인데 귀속은 부른 스크립트"(5차 daum 모양)·타이머·리스너(보낸 쪽이 아니라 등록한 쪽)·인라인 동적.
 - **P3**: `Interception::self_pointer_none`(대상 자신의 계산값) + `browser_too6()` — 옛 `browser_too()` 는 동결. 새 열 `obs_u_intercepted6`(5b 규칙 + P3). 테스트: 자기 자신 `none` 은 browser-too6, 조상 `none`·자신 `auto` 는 ours.
-  - **멈춤 규칙 걸림(`r6-p0`)**: `intercepted6` **46** ≠ 사람 판정 56. apple 29 → 8, 옮겨진 21 = 사람이 고른 globalnav 메뉴 버튼 11 + **미디어 갤러리 링크 10**("Stream now …"·"Listen now …"·"Play now …"·"Watch now …"). 10 개는 apple CSS `.media-gallery-wrapper-link{pointer-events:none}` 라 규칙대로 browser-too 다. 다만 같은 CSS 의 `.current-item .media-gallery-wrapper-link{pointer-events:all}` 이 있고, 페이지 JS 가 `window.innerWidth`·`offsetWidth` 로 지금 타일(폭에 따라 이웃 1~2 개 더)에 `current-item` 을 붙인다 — 우리 엔진에선 안 붙었다(P4 `innerWidth` 미지원과 같은 줄기로 추정). 그래서 Chrome 에서 클릭되는 것은 10 개 중 **현재 보이는 1~5 개뿐**이고 나머지는 Chrome 도 못 누른다. 5차 사람 판정 56 은 이 10 개를 전부 ours 로 센 것. 진단: `compat-cache/diag/r6-apple/summary.txt`(`moved6_samples`).
+  - **멈춤 규칙 걸림(`r6-p0`)**: `intercepted6` **46** ≠ 사람 판정 56. apple 29 → 8, 옮겨진 21 = 사람이 고른 globalnav 메뉴 버튼 11 + **미디어 갤러리 링크 10**("Stream now …"·"Listen now …"·"Play now …"·"Watch now …"). 10 개는 apple CSS `.media-gallery-wrapper-link{pointer-events:none}` 라 규칙대로 browser-too 다. 다만 같은 CSS 의 `.current-item .media-gallery-wrapper-link{pointer-events:all}` 이 있고, 페이지 JS 가 `window.innerWidth`·`offsetWidth` 로 지금 타일(폭에 따라 이웃 1~2 개 더)에 `current-item` 을 붙인다 — 우리 엔진에선 안 붙었다(P4 `innerWidth` 미지원과 같은 줄기로 추정). 그래서 Chrome 에서 클릭되는 것은 10 개 중 **현재 보이는 1~5 개뿐**이고 나머지는 Chrome 도 못 누른다. 5차 사람 판정 56 은 이 10 개를 전부 ours 로 센 것. 진단: `compat-cache/diag/r6-apple/summary.txt`(`moved6_samples`). **결정(2026-12-06, 사용자 — "46으로 확정")**: `intercepted6` 도구 값 46 을 6차 ②′ 출발값으로 쓴다(사람 판정으로 고치지 않음 — 갤러리 링크 중 Chrome 이 누를 수 있는 1~5 개는 `current-item` 이 붙어야 생기는 것이라, 그것이 붙으면 도구 값이 스스로 따라간다). ②′ 목표 `intercepted ≤ r6-base-sup` 은 그대로 6 열로 판정.
 - **P4**: `compat-js-apis.tsv` 에 `r6` 행 일곱(이름 `createComment`·`importNode`·`removeAttributeNode`, 속성 `compatMode`·`innerWidth`·`innerHeight`·`contentWindow`). `ResizeObserver`·`attachShadow` 는 4차부터 목록에 있다. `ApiList::parse` 는 이제 r5 까지(옛 열 동결), `parse_round6` 이 전부. 새 열 `js_api_any6`, `--classify` 도 `js_first_err6`·`js_api_any6` 를 낸다(옛 라벨 재분류 — 귀속은 없음).
 - **P5**: `scripts/compat-shadow-mdn.tsv` 동결 + `compat_support/shadow_probe.rs` — 관찰(역할 같음·이름 같음, 요소마다 한 번)·닿음(`classify` 가 `Reached`, 또는 `Scrollable` 이고 스크롤 클릭이 닿음)·반응(닿은 것마다 **새로 불러온** 페이지에서 클릭 → `Document::revision` 이 바뀌거나 이동). 새 열 `shadow_ctl_found`·`_reached`·`_reacts`(`n/9`, 다른 사이트는 `-`), mdn 은 `shadow.txt`. **목록이 13 이 아니라 9 다** — 캐시의 mdn 문서에서 DSD 23 개 안의 컨트롤을 직접 세었더니, 진단의 "약 13"은 드롭다운 안 컨트롤을 섞은 근사였다(`mdn-dropdown` 의 `:host(:not([loaded],:focus-within)) slot[name=dropdown]{display:none}` — 테마 메뉴 셋·언어 메뉴의 "Remember language"·"Learn more"·언어 링크는 열기 전에 Chrome 에서도 안 보임). 처음부터 보이는 것: 검색 ×2 · Toggle sidebar · Switch color theme · English (US) · 피드백 Yes/No · "Filter sidebar" 입력칸 · Clear filter input. **⑥ 목표 "≥11/13" 의 분모 — 사용자 확인 대기**(권고: 같은 비율 ≥8/9).
 - **세기**: 새 열 `dom_nodes6`(불러온 뒤 살아 있는 아레나 노드 — D11 200만 상한의 여유). D3 C 용 정적 셈(캐시 본문): `new MutationObserver` 를 쓰는 본문 28, 그중 눈에 보이는 존재 검사(`typeof MutationObserver` 등)가 없는 것 17(bbc 4·github 2·GTM 2·yna 2·apple·google·adsense·gstatic·taboola·daum·kakaocorp 각 1) — D3 는 이미 A(진짜 MO)라 기록만.
 - **G**: `crates/mb-agent/tests/compat6.rs` — 12 항목을 표의 단언대로, 각자 `#[ignore = "round 6 step …"]`. 지금은 12 개 모두 예상한 이유로 실패(1·2 주석, 3 **`table.tBodies` 도 없음** — 1b 에서 같이, 4·5 조각, 6·7 `in`·`referrer`, 8·9 MO, 10 카운터, 11·12 shadow).
 - **검증 도구**: `verify.sh --added-tests`(기준 테스트 이름이 다 있고 새 것만 더해짐 — 더해진 이름을 보임)·`--base-columns`(→ `compat-compare.py --base-columns`: 기준 보고서의 열만 비교, 새 열은 이름만 보임).
+
+### 결과 (0단계, 2026-12-06)
+- `verify.sh r6-p0 --base r55-q3 --corpus-base r55-q3 --added-tests --base-columns --corpus` 통과 — 1579 → 1584(이름 17 더함: 새 테스트 5 + `#[ignore]` 골든 12), 옛 열 `r55-q3` == `r6-p0`, 새 열 8. `r6-base` = 커밋 `f9e1179` 그대로 다시 돌림 — `verify.sh r6-base --base r6-p0 --corpus-base r6-p0 --corpus` 통과(같은 테스트, `r6-p0 == r6-base`).
+- 새 열 값(`r6-base`):
+  - ②′ 6 열: hidden 0 · offscreen_x 1 · `intercepted6` **46**(5b 열 67 그대로) — apple 29 → 8(위 P3 멈춤 보고·결정).
+  - ④ 6차 목록: 첫 줄 **3**(mdn·docsrs `attachShadow`, velog `removeAttributeNode`), 어느 줄 **4**(+ apple `ResizeObserver`). 옛 목록은 0 · 1 그대로.
+  - P2 귀속: daum `js_first_err6_src` = `index.js`(5차 수동 판정과 같음 — 이제 도구가 낸다).
+  - ⑥ mdn `shadow_ctl_found`·`_reached`·`_reacts` = 0/9 · 0/9 · 0/9.
+  - `dom_nodes6` 최대 enwiki 7669(mdn 2931) — D11 200만 상한까지 약 260배.
+- ⑦: 아래 [⑦ 기준 다시 재기](#⑦-기준-다시-재기-0단계-2026-12-06).
+
+### ⑦ 기준 다시 재기 (0단계, 2026-12-06)
+같은 세션, 같은 캐시(보충 전 — 보충 뒤엔 판정 때 다시 같은 방식으로 잰다), 다른 빌드·probe 없음(1분 load < 3 에서 시작, 끝 3.8 — 12코어). 엔진 A = `fdb3b3a`(작업 트리, 1.94.1, `CARGO_PROFILE_RELEASE_BUILD_OVERRIDE_STRIP=false`), 엔진 B = `f9e1179` probe(스타일·레이아웃 코드는 `2f87f46` 과 같음, 1.100.1). 사이트마다 A×5 → B×5 → A×5 → B×5, 값은 각 실행의 `style_layout_ms`(그 자체가 5회 최솟값), 엔진별 10회 최솟값. 라벨 `r6-t-fdb3b3a-2f87f46`(`times.tsv`).
+
+| 사이트 | `fdb3b3a` | `2f87f46` | 배 | 요소 수 A·B | 메모 |
+|---|---|---|---|---|---|
+| enwiki | **150.5**(152.0–159.3) | **177.9**(177.9–185.4) | ×1.18 | 415 · 492 | 4a 뒤 DOM 이 커짐(5차 퇴보) + 아래 공통 몫 |
+| github | 269.3 | 291.0 | ×1.08 | 133 · 133 | DOM 같음 — 코드·툴체인·의존성 몫만 |
+| yna | 302.9 | 323.0 | ×1.07 | 390 · 391 | 거의 같은 DOM |
+
+- **enwiki 목표 = `fdb3b3a` × 1.05 = 158.0 ms**(이 세션 값 기준 — 판정 때는 같은 방식으로 다시 재어 그 세션의 A 값 × 1.05). 문서의 "참고 절대값 약 158ms" 와 우연히 같다.
+- 툴체인 몫을 따로 가르지는 못했다: A·B 는 코드(5차 4a~5.5차)와 툴체인(1.94.1 → 1.100.1)·의존성이 함께 다르다. DOM 이 같은 github 의 ×1.08·yna ×1.07 이 "코드 + 툴체인" 공통 몫의 위쪽 한계 — enwiki 의 ×1.18 중 약 ×1.09 는 DOM 증가(415 → 492, 4a)로 읽힌다. 가르려면 `fdb3b3a` 를 1.100.1 로 빌드해야 하는데 이 판정에는 필요 없다(목표가 A 기준이므로).
+- 그 밖 사이트 기준(`2f87f46` × 1.10): 판정 때 같은 세션에서 다시 잰다 — 위 B 값은 참고.
 
 ---
 
@@ -567,7 +590,7 @@ mdn DSD 23 root 의 내용을 에이전트가 보고 누를 수 있게 하고(�
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|
 | 5차 끝(`r5-final`) | ✅ | `fcaa09f` · 문서 `19798dc` | 1570 | 0/0/0 · `[mb-budget]` 0 | 6/20 | 0/1/67(5b 도구 열) | 3/3 | 257/268 · 8/19 · 45/75 | 0 · 1 | — | 0/13 | 168.9 | 5차 판정 |
 | 5.5차 끝(`r55-q3`) | ✅ | `2f87f46` | 1579 | 코퍼스 출력 = `r5-final`(`r55-base` 대조) | 6/20 | 0/1/67 | 3/3 | 그대로 | 0 · 1 | — | 0/13 | 0단계에서 다시 잼 | 출발점 — 파일 분리·툴체인·빠른 수정 Q2·Q3·Q4′(시간만 바뀜) |
-| 0 측정 정비 | 대기 | | | | | | | | | 0/12 | | | |
+| 0 측정 정비 | ✅ | `f9e1179` | 1584(+5, `#[ignore]` 골든 12 따로) | 0/0/0(옛 열 = `r55-q3`) | 6/20 | 0/1/**46**(6 열, 사용자 확정) | 3/3 | 그대로 | **3 · 4**(6차 목록) | 0/12 | 0/9 | 177.9(`fdb3b3a` 150.5) | `r6-p0` = `r6-base`(옛 열·새 열 모두, 시간 말고) |
 | 1 DOM 기초 | 대기 | | | | | | | | | | | | |
 | 2 앱 깨우기 | 대기 | | | | | | | | | | | | |
 | 3 카운터·성능 | 대기 | | | | | | | | | | | | |
