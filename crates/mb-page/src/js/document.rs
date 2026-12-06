@@ -5,7 +5,7 @@
 // `element::run_dom_bootstrap`) so the wrapper population is a single
 // concern.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use rquickjs::{Ctx, Exception, Result, prelude::Func};
@@ -25,8 +25,23 @@ pub(super) fn register_document(
     ctx: &Ctx<'_>,
     dom: Rc<RefCell<Document>>,
     quota: NodeQuota,
+    focused: Rc<Cell<Option<NodeId>>>,
 ) -> Result<()> {
     let globals = ctx.globals();
+
+    // `document.activeElement` / `shadowRoot.activeElement` (compat round
+    // 7 2e): the page focus `BrowserState` keeps (pushed through
+    // `JsRuntime::set_focused_element`), retargeted to the asked scope.
+    // `scope` -1 = the document. The boot takes and deletes it.
+    let dom_g = dom.clone();
+    globals.set(
+        "__mb_active_element",
+        Func::from(move |scope: i32| -> Option<u32> {
+            let document = dom_g.borrow();
+            let scope = u32::try_from(scope).ok().map(NodeId::from_raw);
+            active_element(&document, focused.get(), scope).map(|n| n.raw())
+        }),
+    )?;
 
     let dom_g = dom.clone();
     globals.set(
@@ -303,6 +318,42 @@ pub(super) fn register_document(
 }
 
 const DOCUMENT_BOOT: &str = include_str!("boot/document_boot.js");
+
+/// HTML's `activeElement` for `scope` (`None` = the document, else a
+/// shadow root): the focused element retargeted into that tree — its
+/// shadow host, the host's host, … until the element is in `scope`'s own
+/// tree. For the document, nothing focused (or a focus no longer in the
+/// document) is the body, else the document element; for a shadow root
+/// it is `None`.
+pub(super) fn active_element(
+    document: &Document,
+    focused: Option<NodeId>,
+    scope: Option<NodeId>,
+) -> Option<NodeId> {
+    let focused = focused.filter(|&id| document.is_connected(id));
+    let mut candidate = match (focused, scope) {
+        (Some(id), _) => id,
+        (None, None) => return document.body().or_else(|| document.document_element()),
+        (None, Some(_)) => return None,
+    };
+    let mut steps = 0;
+    loop {
+        let root = document.containing_shadow_root(candidate);
+        if root == scope {
+            return Some(candidate);
+        }
+        let Some(root) = root else {
+            // Reached the document tree without passing `scope`.
+            return None;
+        };
+        // Each hop leaves one shadow tree; the DOM depth cap bounds them.
+        steps += 1;
+        if steps > crate::dom::MAX_DOM_DEPTH {
+            return None;
+        }
+        candidate = document.shadow_host(root)?;
+    }
+}
 
 // ---- Pure DOM walk helpers (lifted from boa version) ------------------
 

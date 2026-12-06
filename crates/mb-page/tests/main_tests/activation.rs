@@ -431,3 +431,70 @@ fn script_focus_moves_page_focus_after_the_script_and_fires_the_events() {
         "\"after call,focus b,blur b\""
     );
 }
+
+// ---- compat round 7 2e: `document.activeElement` ----
+
+#[test]
+fn active_element_follows_page_focus() {
+    let mut b = act_page(r#"<input id="a"><input id="b"><span id="host"></span>"#);
+    // Nothing focused: the body.
+    assert_eq!(
+        act_js(&mut b, "document.activeElement === document.body"),
+        "true"
+    );
+    act_focus(&mut b, "a");
+    assert_eq!(act_js(&mut b, "document.activeElement.id"), "\"a\"");
+    // While `blur` runs it is the body, while `focus` runs the new element.
+    act_js(
+        &mut b,
+        "window.seen = [];\
+         document.getElementById('a').addEventListener('blur', function () {\
+           seen.push('blur:' + (document.activeElement === document.body)); });\
+         document.getElementById('b').addEventListener('focus', function () {\
+           seen.push('focus:' + document.activeElement.id); });\
+         document.getElementById('b').focus();",
+    );
+    frame(&mut b);
+    assert_eq!(
+        act_js(&mut b, "seen.join() + '/' + document.activeElement.id"),
+        "\"blur:true,focus:b/b\""
+    );
+    // A focused element removed from the document: the body again.
+    act_js(&mut b, "document.getElementById('b').remove();");
+    frame(&mut b);
+    assert_eq!(
+        act_js(&mut b, "document.activeElement === document.body"),
+        "true"
+    );
+}
+
+#[test]
+fn active_element_retargets_out_of_a_shadow_tree() {
+    let mut b = act_page(r#"<input id="a"><div id="host"></div>"#);
+    act_js(
+        &mut b,
+        "var host = document.getElementById('host');\
+         window.sr = host.attachShadow({ mode: 'open' });\
+         sr.innerHTML = '<input id=\"inner\">';\
+         window.inner = sr.firstChild;",
+    );
+    frame(&mut b);
+    assert_eq!(act_js(&mut b, "sr.activeElement"), "null");
+    act_js(&mut b, "inner.focus();");
+    frame(&mut b);
+    assert_eq!(
+        act_js(
+            &mut b,
+            "[document.activeElement.id, sr.activeElement === inner].join()"
+        ),
+        "\"host,true\""
+    );
+    act_focus(&mut b, "a");
+    assert_eq!(
+        act_js(
+            &mut b,
+            "[document.activeElement.id, sr.activeElement].join()"
+        ),
+        "\"a,\""
+    );
+}

@@ -106,5 +106,25 @@
         configurable: true, enumerable: true,
     });
 
+    // `document.activeElement` / `shadowRoot.activeElement` (compat round
+    // 7 2e): the page focus the host keeps, retargeted to the tree asked
+    // about — the document falls back to the body; a shadow root to null
+    // when focus is outside it.
+    var activeHook = globalThis.__mb_active_element;
+    delete globalThis.__mb_active_element;
+    var makeElement = globalThis.__mb_make_element;
+    function activeIn(scope) {
+        var nid = activeHook(scope);
+        return nid == null ? null : makeElement(nid);
+    }
+    Object.defineProperty(doc, 'activeElement', {
+        get: function () { return activeIn(-1); },
+        configurable: true, enumerable: true,
+    });
+    Object.defineProperty(globalThis.ShadowRoot.prototype, 'activeElement', {
+        get: function () { return activeIn(this._nodeId); },
+        configurable: true, enumerable: true,
+    });
+
     globalThis.document = doc;
 })();

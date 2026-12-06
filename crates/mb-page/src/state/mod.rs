@@ -1004,11 +1004,15 @@ impl BrowserState {
             if self.focused_input_dirty {
                 self.js.dispatch_event(id, "change");
             }
+            // `document.activeElement` is the body while `blur` runs
+            // (Chrome), the new element while `focus` runs.
+            self.js.set_focused_element(None);
             self.js.dispatch_event_at(id, "blur");
         }
         // Reset for the next focus session whether or not we
         // fired change — the new input starts with a clean slate.
         self.focused_input_dirty = false;
+        self.js.set_focused_element(new_id);
         if let Some(id) = new_id {
             self.js.dispatch_event_at(id, "focus");
         }

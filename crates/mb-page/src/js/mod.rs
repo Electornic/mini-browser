@@ -194,6 +194,9 @@ pub struct JsRuntime {
     // The document `<script>` running at top level right now
     // (`document.currentScript`); the host sets it around each run.
     current_script: Rc<Cell<Option<u32>>>,
+    // Page focus as `BrowserState` keeps it (`document.activeElement` —
+    // compat round 7 2e); the host pushes every change.
+    focused: Rc<Cell<Option<NodeId>>>,
     // The page area `matchMedia` / `screen` / IntersectionObserver see
     // (compat round 4 2b); the host pushes it before scripts run and on
     // every frame.
@@ -347,6 +350,7 @@ impl JsRuntime {
         let dialog_buffer: dialogs::DialogBuffer = Rc::new(RefCell::new(Vec::new()));
         let sources: console::ScriptSources = Rc::new(RefCell::new(HashMap::new()));
         let current_script: Rc<Cell<Option<u32>>> = Rc::new(Cell::new(None));
+        let focused: Rc<Cell<Option<NodeId>>> = Rc::new(Cell::new(None));
         let viewport: platform::SharedViewport =
             Rc::new(Cell::new(crate::css::media::MediaContext::default()));
         let layout_scroll: Rc<Cell<f32>> = Rc::new(Cell::new(0.0));
@@ -399,7 +403,7 @@ impl JsRuntime {
             )
             .expect("element hooks should register");
             element::run_dom_bootstrap(&ctx).expect("dom bootstrap should run");
-            document::register_document(&ctx, dom.clone(), node_quota.clone())
+            document::register_document(&ctx, dom.clone(), node_quota.clone(), focused.clone())
                 .expect("document should register");
             dom_api::register_event_path_hooks(&ctx, dom.clone())
                 .expect("event path hooks should register");
@@ -514,6 +518,7 @@ impl JsRuntime {
             dialogs: dialog_buffer,
             sources,
             current_script,
+            focused,
             viewport,
             layout_scroll,
             computed,
@@ -529,6 +534,13 @@ impl JsRuntime {
             microtasks_left: Cell::new(false),
             slot_snapshot: RefCell::new((u64::MAX, std::collections::HashMap::new())),
         }
+    }
+
+    /// The element with page focus, for `document.activeElement` (compat
+    /// round 7 2e). `BrowserState` calls this as focus moves — before the
+    /// `focus` event, after `blur` — and once a frame.
+    pub fn set_focused_element(&self, id: Option<NodeId>) {
+        self.focused.set(id);
     }
 
     /// The page's linked CSS text, for `getComputedStyle`'s style pass

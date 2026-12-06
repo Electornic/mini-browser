@@ -141,6 +141,10 @@ impl BrowserState {
         active: bool,
     ) -> Rc<DocumentView> {
         let revision = self.parsed_document.borrow().revision();
+        // `document.activeElement` (round 7 2e): `set_focus` pushes each
+        // move; this catches focus set any other way (tests write
+        // `focused_node`) and a focused element that left the document.
+        self.js.set_focused_element(self.focused_node_id());
         let page_height = (viewport_height as f32 - CHROME_HEIGHT).max(0.0) as usize;
         let media = css::media::MediaContext::new(viewport_width as f32, page_height as f32);
         // What the height would key a view that read it: compared against
