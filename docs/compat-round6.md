@@ -1,6 +1,8 @@
 # 호환성 6차 설계 — DOM 기초(주석·템플릿·조각) + 앱 깨우기 + 카운터·성능 + Shadow DOM
 
-> 상태: **2단계 끝 (2026-12-06) — 2a `2b14ede`·2b `28c2a89`·2c·429 `4ae027d`·2d 보충(메인 세션 실행, kakaocorp D1 B 포함)·양파 1겹 `r6-onion-1`(이 커밋)** — [결과](#결과-2단계-2026-12-06)·[양파 기록](#2단계-양파-기록). ① 6/20 → **4/20**(kakaocorp = 2a MO + D1 B 캐시, daum = `focus()`/`blur()`). 표 밖 2/2(`fetch` 응답 `headers`·`focus`/`blur`). 테스트 1631. 2b 슬라이드 교대 2 = **사용자 수용**(2026-12-06). kakaocorp 은 D1 B 로 **다시 기준 잡음**(새 스냅숏 — 수치 따로, [아래](#kakaocorp-다시-기준-잡기-d1-b-2026-12-06)). 결정 대기: velog 전역 `Headers` · enwiki 기대 컨트롤 정의 · ②′ `intercepted6` 98(kakaocorp 빼면 95) 대 기준 44(`r6-base-sup`). 다음 = 3단계 — 사용자 시작 신호 대기.
+> 상태: **3단계 끝 (2026-12-06) — 3a `b4af68c`·3b `8ef9a41`·3c `1334a2f`·3d `4dfabc6`·3c′ `48da0dc`** — [결과](#결과-3단계-2026-12-06). ⑦ enwiki **맞춤**(같은 세션 B 209.4 / A `fdb3b3a` 239.9 = ×0.873 ≤ ×1.05). 3a·3b 동작 0. 3c: enwiki 되돌아가기 77 → 83 · korea-kr 순위 숫자 · 참고문헌 마커 · 내비 마커 없음 · 새로 닿지 않음 0 — yna 순위·kowiki 되돌아가기 숫자는 캐시 공백(엔진 원인 아님). ⑤ 10/12. 테스트 1653. 문서 바로잡음: 카운터 순서는 reset → increment → set. 결정 대기(그대로): velog 전역 `Headers` · enwiki 기대 컨트롤 정의 · ②′ `intercepted6` 98 대 기준 44. 다음 = 4단계(Shadow DOM) — 사용자 시작 신호 대기.
+>
+> 앞 상태: **2단계 끝 (2026-12-06) — 2a `2b14ede`·2b `28c2a89`·2c·429 `4ae027d`·2d 보충(메인 세션 실행, kakaocorp D1 B 포함)·양파 1겹 `r6-onion-1`(이 커밋)** — [결과](#결과-2단계-2026-12-06)·[양파 기록](#2단계-양파-기록). ① 6/20 → **4/20**(kakaocorp = 2a MO + D1 B 캐시, daum = `focus()`/`blur()`). 표 밖 2/2(`fetch` 응답 `headers`·`focus`/`blur`). 테스트 1631. 2b 슬라이드 교대 2 = **사용자 수용**(2026-12-06). kakaocorp 은 D1 B 로 **다시 기준 잡음**(새 스냅숏 — 수치 따로, [아래](#kakaocorp-다시-기준-잡기-d1-b-2026-12-06)). 결정 대기: velog 전역 `Headers` · enwiki 기대 컨트롤 정의 · ②′ `intercepted6` 98(kakaocorp 빼면 95) 대 기준 44(`r6-base-sup`). 다음 = 3단계 — 사용자 시작 신호 대기.
 >
 > 앞 상태: **2단계 진행 중 (2026-12-06)** — 2a·2b·2c 완료, 2d 는 방문 승인 대기였다.
 >
@@ -651,7 +653,7 @@ D1 B(사용자가 메인 세션에서 직접 승인 — "kakaocorp 문서 받기
 - **3b Bloom**(5.5차 프로파일 H1 — 선택자 매칭이 스타일 패스의 yna 60%·github 79%·korea-kr 53%, 조상 결합자마다 조상을 걸음, 과녁 확인. H5 `getComputedStyle` 전체 다시 스타일은 7차): 요소 캐스케이드에 `Some(filter)` + 규칙마다 한 번 만든 `AncestorHashes`(`rule_index` 에 저장, 의사 요소 경로와 공유 — 331 의 후보마다 다시 만들기 제거). **함정**: 뿌리 호출(`style/mod.rs` 346 `raw_root`)과 문서 뿌리 아닌 부분 다시 스타일은 필터가 비어 있는데 실제 조상이 있다 → 틀리게 거절. 조상을 미리 채운다(의사 요소 경로에 이미 숨은 같은 문제 — 같이 고침). `dom_select::add_element_unique_hashes` 의 낡은 주석 정리. **같이 고칠 것(5.5차 Q1 조사)**: `has_class` 시간의 98% 이상이 조상 걷기라 클래스 검사 자체를 빠르게 하는 것(옛 Q1)은 버리고 이 Bloom 으로 넘겼다. 또 `has_class`·`element_hashes`·`rule_index` 가 `split_whitespace`(유니코드 공백)로 나누는데 HTML 클래스는 ASCII 공백만 가른다 — `split_ascii_whitespace` 로 셋을 함께 바꾼다(골든에 `class="a\u00a0b"` 한 건).
 - **3c 카운터·목록**(D6):
   - 파싱: `counter()`/`counters()` 의 이름·스타일·구분자, `counter-reset`/`-increment`/`-set` 값, `list-style` 축약·`list-style-type`. UA: `li{display:list-item}`, `ol,ul{counter-reset:list-item}`, `ul{list-style-type:disc}`, `ol{list-style-type:decimal}`.
-  - `style_tree_inner`(`style/mod.rs` 439–535)의 순서: 요소에 들어갈 때 reset → set → increment 적용(`display:none` 은 건너뜀, `display:contents` 는 셈, `list-item` 은 암묵 `list-item` 증가) → **`::before` 계산**(자기 `counter-increment` 포함 — enwiki 가 기대, 호스트 해시가 Bloom 에 있을 때) → 자식 재귀 → **`::after` 계산** → 나갈 때 이 요소의 자식들이 만든 인스턴스를 꺼냄. 지금의 `generated_content` 를 둘로 나눈다.
+  - `style_tree_inner`(`style/mod.rs` 439–535)의 순서: 요소에 들어갈 때 reset → ~~set → increment~~ **increment → set**(CSS Lists 3 — [3단계 결과](#결과-3단계-2026-12-06)에서 바로잡음) 적용(`display:none` 은 건너뜀, `display:contents` 는 셈, `list-item` 은 암묵 `list-item` 증가) → **`::before` 계산**(자기 `counter-increment` 포함 — enwiki 가 기대, 호스트 해시가 Bloom 에 있을 때) → 자식 재귀 → **`::after` 계산** → 나갈 때 이 요소의 자식들이 만든 인스턴스를 꺼냄. 지금의 `generated_content` 를 둘로 나눈다.
   - 상태: `Cascade` 의 `RefCell`(`ancestor_filter` 처럼 — `style/mod.rs` 320·422), **패스마다 새로**(`getComputedStyle`·probe 가 따로 패스를 돌림).
   - 이름·관찰: 계산된 상자 내용(카운터 글 포함, `var()` 포함)에서 이름, `list-style-type` 이 `none` 이 아닌 목록 항목의 마커 글을 관찰 글 앞에.
 - **3d 작은 레이아웃**(D10): `-webkit-sticky` 키워드 별칭(`css/properties.rs` 647·`supports.rs` 41), taffy 경계 잎 `width`+`flex-grow`(`measure_boundary` → `legacy_block_layout` 이 선언 폭을 다시 씀 — taffy 의 확정 폭으로 덮음, `legacy_width` 의 `%` 경우처럼 `taffy_bridge.rs` 529).
@@ -672,6 +674,60 @@ D1 B(사용자가 메인 세션에서 직접 승인 — "kakaocorp 문서 받기
 
 ### 노력 (3단계)
 7.5일(3a 1 · 3b 1 · 3c 5 · 3d 0.5).
+
+### 결과 (3단계, 2026-12-06)
+작업 세션 하나가 3a → 3b → 3c → 3d → 3c′ 를 이어서 했다. 단계마다 `MB_NET_CACHE_OFFLINE=1 scripts/verify.sh <라벨> --base <앞 라벨> --corpus-base <앞 라벨> --added-tests --base-columns --corpus`(오프라인 — 1–3 통과, 코퍼스 비교는 아래 차이로 종료 코드 1). 실사이트 방문 0. 퍼저 3만(`4dfabc6` — 3a·3c·3d 를 덮음): 레이아웃 30,000 실패 0 · CSS 30,000 패닉 0 · 이미지 30,000 실패 0.
+
+| 부분 | 커밋 | 테스트 | 라벨 | 요소 diff(앞 라벨 대비) | 새로 닿지 않음 |
+|---|---|---|---|---|---|
+| 3a 레이아웃 제자리 손질 | `b4af68c` | 1631 → 1634 | `r6-perf-3a` | **없음**(동작 0 — 열은 시간만) | 0 |
+| 3b 요소 캐스케이드 Bloom | `8ef9a41` | 1634 → 1638 | `r6-perf-3b` | **없음**(동작 0). hani 의 한 번뿐인 잡음은 다시 돌려 앞 값 7 로 돌아옴, mdn 은 Glean UUID | 0 |
+| 3c 카운터·목록 | `1334a2f` | 1638 → 1650 | `r6-ctr-3c` | korea-kr −11 +11(순위 링크 이름 앞에 숫자) · enwiki −35 +41(되돌아가기 "a Jump up to: 1"·"b 2" … — 새 링크 6) · kowiki −40 +40(되돌아가기 이름에 "0" — 아래 캐시 공백). 열: `decl_kept` +282 · `parse_only` −110(16 사이트 — `counter-*`·`list-style*` 가 렌더링 속성이 됨) · enwiki `decl_drop_total` 42 → 38 · kowiki 10 → 8 · korea-kr `clip_boxes` 1044 → 1055(순위 `::before` 상자) · 관찰 글 7 곳(마커) | 0 |
+| 3d `-webkit-sticky`·경계 잎 폭 | `4dfabc6` | 1650 → 1652 | `r6-lay-3d` | **없음**. 열: kakaocorp `decl_drop_total` 445 → 436 · `_ours` 76 → 67 · `keyword_fallback` 191 → 182(`-webkit-sticky` 9). mdn Glean 잡음 | 0 |
+| 3c′ 마커 자리 | `48da0dc` | 1652 → 1653 | `r6-ctr-3c2` | **없음**. 열: github `text_blocks` 190 → 177(3c 전 값) · kowiki 689 → 678 · 관찰 글 둘. mdn Glean 잡음 | 0 |
+
+- **3a 구현**: `box_tree::prepare` 가 `StyledNode` 를 값으로 받아 제자리에서 생성 상자를 끼운다(`needs_copy`·깊은 복사 없앰). 옛 복사 알고리즘은 `box_tree::reference`(`#[cfg(test)]`)로 남겨 기준 구현 — 무작위 300 문서에서 제자리 손질 = 옛 복사. **남은 복사 둘(7차 후보, 이번 범위 밖)**: `container_box_type` 이 상자마다 `node.clone()`(깊은 복사), `BoundaryContent::Node(StyledNode)` 가 사본을 소유한다.
+- **3b 구현**: 요소 캐스케이드에 `Some(filter)` + 규칙마다 `AncestorHashes` 한 번(`rule_index` 에 저장, 의사 요소 경로와 공유). 뿌리·부분 다시 스타일의 조상 미리 채우기(의사 요소 경로의 같은 문제도). 클래스 나누기 셋을 `split_ascii_whitespace` 로. 켬/끔 같음 — 무작위 150 문서 × 요소마다의 부분 패스.
+- **3c 구현**(D6 A): 파싱 `css/counters.rs`(`counter-reset`/`-increment`/`-set` — `reversed()` 포함, `list-style` 축약·`list-style-type` — 문자열 마커), `content` 의 `counter()`/`counters()` 가 이름·스타일·구분자를 가짐(모르는 스타일·`@counter-style` 이름은 decimal). 상태 `style/counters.rs` `CounterState`(`Cascade` 의 `RefCell`, 패스마다 새로, 인스턴스 상한 1000). `style_tree_inner`: 들어갈 때 카운터 → `::before`·`::after` 매칭 → `::before` 내용 풀기(의사 요소 자신의 `counter-*` 먼저) → 자식 → `::after` 풀기 → 나감. 이름은 계산된 상자 내용(`var()` 포함)에서. 마커는 `GeneratedContent.marker` → `mb-agent` `DomIndex::marker` → 관찰 글(이름엔 안 들어감).
+- **문서 바로잡음 — 카운터 순서**: 세부 항목이 "reset → set → increment" 라 했으나 CSS Lists 3 은 **reset → increment → set** 이다(`set` 이 마지막에 이김). 구현은 명세대로.
+- **근사 — 목록 항목**: UA 시트에 `li{display:list-item}` 을 넣지 않았다(계산값 지도에 `display` 를 새로 넣으면 레이아웃·캐스케이드가 다 바뀜). 대신 `CounterState` 가 "작성자 `display` 가 없는 `li` 또는 `display: list-item`" 을 목록 항목으로 보고, `ol`/`ul` 의 `list-item` reset·`start`·`reversed`·`li[value]`·UA 글머리(중첩 깊이에 따라 •◦▪)를 안에서 처리한다. 작성자 `display: block` 인 `li` 는 마커 없음(Chrome 과 같음).
+- **3d 구현**(D10): `position: -webkit-sticky` → `sticky`(`supports` 도 참). taffy 경계 잎: `NodeBoundary::layout_known` 이 taffy 가 정한 폭과 **taffy 에 넘긴 선언 폭**(`max-width`·`min-width` 로 자른 `width`)의 차이만큼 내용 폭을 고쳐 다시 배치한다 — 패딩·`box-sizing` 이 섞여도 늘어난 몫만 더함(처음 시도 "taffy 폭으로 덮기"는 `content-box` + 패딩 잎을 줄여 ResizeObserver 테스트를 깼다). **줄어듦(shrink)은 범위 밖**: 고정 폭 잎의 min-content 탐침이 선언 폭을 보고해서 taffy 가 줄이지 않는다.
+- **`compat6` 10**: `#[ignore]` 뗌. 입력 HTML 을 `<html><head><style>…</style></head><body>…</body></html>` 로 감쌌다 — 감싸지 않으면 조각 뿌리 여럿이 되어 마지막 뿌리만 그려진다([함정](gotchas/dom.md#테스트-html-과-루트)). 단언 글은 그대로. ⑤ 9/12 → **10/12**.
+
+#### 3c 판정 (D6 기준)
+- **enwiki 되돌아가기 77 → 83 ✓**: "Jump up" 42 + 묶인 되돌아가기 41(이름 "a Jump up to: 1"·"b 2" …) = 83. 참고문헌 번호 마커 글 48(관찰 "1. "…).
+- **korea-kr 순위 링크 이름에 숫자 ✓**(−11 +11 — 같은 링크의 이름만 바뀜).
+- **yna 순위 링크 — 바뀜 없음(캐시 공백, 엔진 원인 아님)**: 캐시된 `common.css` 에 `[class*='list-type'][class*='number0'] … .news-con:before{content:counter(number01)}` 류 규칙이 있으나, "많이 본 뉴스"·"오래 머문 뉴스"·"공감 많은 뉴스" 목록(`div.list-type040.number01`)은 핸들바 템플릿을 `cf-api.pfrt.yna.co.kr/awp/v1/recommend/news/{mostview,longstay,…}` 응답으로 채운다 — 이 fetch 들이 오프라인 미스(`misses.tsv`)라 목록이 비어 있다. 7차 보충 후보.
+- **kowiki 되돌아가기 이름 "0 2" 류 — 캐시 공백**: kowiki 의 `ext.cite.styles` `load.php` 캐시 항목(`ab0fef8eb5bd4c66.body`)이 Wikimedia 429 에러 쪽이라 `counter-increment` 규칙이 없다 → 캐시된 CSS 로는 "0" 이 맞다. `@counter-style custom-backlink` 는 decimal 로 떨어진다(모델 밖).
+- **내비 `li` 에 마커 없음 ✓**: `list-style: none`(축약의 `none outside` 포함)이 마커를 지운다(단위 테스트 `list_style_picks_the_marker_and_none_clears_it`).
+- **생성 콘텐츠 회귀 없음 ✓**(위험 1): 세 사이트의 빠진 요소는 모두 같은 링크의 이름 바뀜(짝이 +쪽에 있음), 빠지기만 한 생성 콘텐츠 링크 0. 새로 닿지 않음(`!`) 0.
+
+#### 3c′ 마커 자리 (`48da0dc`)
+3c 의 관찰에서 `<li><p>…` 꼴(github 등)이 홀로 선 "•" 줄을 냈다(github `text_blocks` 177 → 190). 3c′: 마커는 항목의 **첫 비지 않은 글 앞**에 붙고, 글이 없는 항목(그림만)은 항목 끝에 홀로, 바깥 항목의 기다리던 마커는 안쪽 항목이 시작될 때 먼저 나간다. 단언 바뀜 0(골든 그대로 — `compat6` 10 의 "1." 유지).
+
+#### ⑦ 시간 — enwiki 판정 **맞춤**
+같은 세션 번갈아(A×5 B×5 A×5 B×5 — 각 엔진 10회 최솟값, 빌드·probe 가 안 돌 때, 시작 부하 2.94), 라벨 `r6-t-fdb3b3a-a796cde-8ef9a41`, `style_layout_ms`:
+
+| 사이트 | A `fdb3b3a`(5차 4a 전) | C `a796cde`(3단계 전) | B `8ef9a41`(3b) | B/A |
+|---|---|---|---|---|
+| enwiki | 239.9 | 297.7 | **209.4** | **×0.873** |
+| github | 275.6 | 298.7 | 152.3 | ×0.553 |
+| yna | 305.6 | 328.7 | 184.3 | ×0.603 |
+
+목표 B ≤ A × 1.05(= 251.9) → **맞춤**. 0단계의 150.5 ms 기준은 더 쓸 수 없다: 2d 보충으로 enwiki DOM 이 커졌다(요소 A 943 대 B·C 1007) — 같은 캐시에서 같은 세션으로 잰 비율이 판정이다.
+
+#### 참고 — 프레임 재생 타이핑(목표 아님)
+`frame_replay` enwiki `#searchInput` "안녕하세요", 입력 프레임 중앙값(ms), 세 번 번갈아:
+
+| 회 | 3단계 전 | 3a | 3b |
+|---|---|---|---|
+| 1 | 198.9 | 197.6 | 164.7 |
+| 2 | 198.9 | 197.4 | 164.9 |
+| 3 | 198.0 | 198.1 | 166.7 |
+
+3a 는 타이핑에 거의 안 닿음, 3b 는 약 −17%. 사람이 느끼는 렉은 아직 약 165 ms — 남은 몫은 레이아웃(3a 의 남은 복사 둘·전체 다시 레이아웃)과 H5 `getComputedStyle` 다시 스타일(7차).
+
+- 지표(`r6-onion-1` → `r6-lay-3d` → `r6-ctr-3c2`, 오프라인): ①~④·⑥ **같음**(① 4/20 · ②′ 0/5/98 · ②s 5/9 · ③ 260/270 · 8/19 · 73/95 · ④ 0 · 0 · ⑥ 0/9). ⑤ 9/12 → **10/12**. D11 상한 걸림 0.
 
 ---
 
@@ -737,7 +793,7 @@ mdn DSD 23 root 의 내용을 에이전트가 보고 누를 수 있게 하고(�
 | 2d 표적 보충 | ✅ | (실행 — 메인 세션) | 1629 | 0/0/0 | 6/20 | 0/3/**89** | 5/9 | 260/270 · 8/19 · **70/94** | 0 · 0 | 9/12 | 0/9 | 안 잼 | `r6-wake-sup` — 200 저장 31 · 404 7(kakaocorp 청크 2) · robots 막힘 8 · 시간 초과 1. 옛 엔진 `r6-base-sup` = ①6/20 · 0/1/**44** · 동적 67/89 · ④ 0·4 |
 | 2d D1 B(kakaocorp) | ✅ | (실행 — 메인 세션) | 1629 | 0/0/0 | **5/20** | 0/**5**/92 | 5/9 | 260/270 · 8/19 · **73/95** | 0 · 0 | 9/12 | 0/9 | 안 잼 | `r6-wake-supb`(양파 전 엔진) — kakaocorp 0/3 → 3/3(2a MO + 다시 받은 문서·청크) |
 | 2 양파 1겹 | ✅ | (이 커밋) | **1631** | 0/0/0 | **4/20** | 0/5/**98** | 5/9 | 그대로 | 0 · 0 | 9/12 | 0/9 | 안 잼(레이아웃 안 바뀜) | `r6-onion-1` — daum `focus`/`blur` 1/4 → 4/4(+6 intercepted — 새 GNB 겹침) · velog 응답 `headers`(콘솔 4 → 0, ① 은 측정 벽) · 표 밖 2/2 |
-| 3 카운터·성능 | 대기 | | | | | | | | | | | | |
+| 3 카운터·성능 | ✅ | `b4af68c` · `8ef9a41` · `1334a2f` · `4dfabc6` · `48da0dc` | **1653**(`compat6` 2 `#[ignore]` 남음) | 0/0/0 · 퍼저 3만 0 | 4/20 | 0/5/98 | 5/9 | 260/270 · 8/19 · 73/95 | 0 · 0 | **10/12** | 0/9 | **209.4**(같은 세션 A `fdb3b3a` 239.9 — ×0.873, **맞춤**) | 3a·3b 동작 0 · enwiki 되돌아가기 83 · korea-kr 순위 숫자 · yna·kowiki 캐시 공백 · 새로 닿지 않음 0 · 상한 걸림 0 |
 | 4 Shadow DOM | 대기 | | | | | | | | | | | | |
 
 ---
