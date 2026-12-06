@@ -18,7 +18,7 @@ fn enter_in_input_inside_form_dispatches_submit_event_on_the_form() {
     ));
     browser.address_bar_focused = false;
     // last root = form, child 0 = input
-    browser.focused_dom_path = Some(vec![0]);
+    browser.focused_node = browser.node_at_dom_path(&[0]);
 
     browser.apply_input(
         &input::WindowInput {
@@ -49,7 +49,7 @@ fn submit_event_target_is_the_form_not_the_input() {
         r#"<form id="f"><input name="q"/></form>"#,
     ));
     browser.address_bar_focused = false;
-    browser.focused_dom_path = Some(vec![0]);
+    browser.focused_node = browser.node_at_dom_path(&[0]);
 
     browser.apply_input(
         &input::WindowInput {
@@ -74,7 +74,7 @@ fn enter_in_input_outside_form_does_not_attempt_navigation() {
     let mut browser = browser_with_html(r#"<input id="q" value="hi"/>"#);
     let original_html = browser.document_html.clone();
     browser.address_bar_focused = false;
-    browser.focused_dom_path = Some(vec![]);
+    browser.focused_node = browser.node_at_dom_path(&[]);
 
     browser.apply_input(
         &input::WindowInput {
@@ -104,7 +104,7 @@ fn submit_prevent_default_blocks_form_navigation() {
     ));
     let original_html = browser.document_html.clone();
     browser.address_bar_focused = false;
-    browser.focused_dom_path = Some(vec![0]);
+    browser.focused_node = browser.node_at_dom_path(&[0]);
 
     browser.apply_input(
         &input::WindowInput {
@@ -133,7 +133,7 @@ fn keydown_prevent_default_on_enter_blocks_form_submit_dispatch() {
         r#"<form id="f"><input id="q" name="q"/></form>"#,
     ));
     browser.address_bar_focused = false;
-    browser.focused_dom_path = Some(vec![0]);
+    browser.focused_node = browser.node_at_dom_path(&[0]);
 
     browser.apply_input(
         &input::WindowInput {

@@ -237,25 +237,6 @@ pub(super) fn is_focusable(document: &dom::Document, id: NodeId) -> bool {
     false
 }
 
-// Inverse of `node_id_for_dom_path`: child indices from the last root.
-pub(super) fn dom_path_for_node(document: &dom::Document, id: NodeId) -> Option<Vec<usize>> {
-    let root = *document.roots().last()?;
-    let mut path = Vec::new();
-    let mut current = id;
-    while current != root {
-        let parent = document.get(current)?.parent?;
-        let index = document
-            .get(parent)?
-            .children
-            .iter()
-            .position(|&c| c == current)?;
-        path.push(index);
-        current = parent;
-    }
-    path.reverse();
-    Some(path)
-}
-
 /// HTML "find a potential indicated element": the first element whose
 /// `id` is the fragment (as written, then percent-decoded), else the first
 /// `<a name>` of the decoded fragment. Empty → none (`#top` too — it only

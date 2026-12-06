@@ -301,13 +301,12 @@ pub(super) fn revealed_by(
     hider: NodeId,
 ) -> Option<&'static str> {
     let root = *document.roots().last()?;
-    let path = dom_path(document, root, hider)?;
     let hover = style::InteractionState {
-        hover: Some(&path),
+        hover: Some(hider),
         ..style::InteractionState::default()
     };
     let focus = style::InteractionState {
-        focus: Some(&path),
+        focus: Some(hider),
         ..style::InteractionState::default()
     };
     [(":hover", hover), (":focus-within", focus)]
@@ -334,24 +333,6 @@ fn styled_hidden(root: &style::StyledNode, id: NodeId) -> Option<bool> {
         stack.extend(node.children.iter().map(|child| (child, hidden)));
     }
     None
-}
-
-fn dom_path(document: &Document, root: NodeId, id: NodeId) -> Option<Vec<usize>> {
-    let mut path = Vec::new();
-    let mut current = id;
-    while current != root {
-        let parent = document.get(current)?.parent?;
-        path.push(
-            document
-                .get(parent)?
-                .children
-                .iter()
-                .position(|&c| c == current)?,
-        );
-        current = parent;
-    }
-    path.reverse();
-    Some(path)
 }
 
 /// The label-to-label key of an observed element: its path below the

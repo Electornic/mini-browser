@@ -8,9 +8,9 @@ use super::*;
 /// command list unconditionally and the empty case becomes a no-op paint.
 ///
 /// `focused_node_id` is what links the styled-tree focus state to a
-/// specific layout box — `BrowserState::focused_dom_path` resolves to
-/// this NodeId on each frame, so the caret follows DOM mutations
-/// (renaming, swapping the focused element) without going stale.
+/// specific layout box — `BrowserState::focused_element()` hands this
+/// NodeId over on each frame, so the caret follows DOM mutations
+/// (renaming, moving the focused element) without going stale.
 ///
 /// For a `<textarea>` the caret rides the *last* `\n`-delimited line:
 /// y is offset by `font_size * (lines - 1)`, x is the measured width
@@ -137,11 +137,10 @@ pub fn composition_underline_commands(
 }
 
 // Depth-first search for the layout box that backs the focused
-// `<input>` or `<textarea>`. We can't pre-compute this from
-// `focused_dom_path` alone because the layout box's `node_id` is the
-// canonical identity — DOM mutations between the focus event and the
-// next paint can move the same NodeId to a different position in the
-// tree (insertBefore, etc.) and the caret has to follow.
+// `<input>` or `<textarea>`: the layout box's `node_id` is the canonical
+// identity — DOM mutations between the focus event and the next paint can
+// move the same NodeId to a different position in the tree (insertBefore,
+// etc.) and the caret has to follow.
 fn find_focused_text_field_box(
     box_node: &layout::LayoutBox,
     focused_id: NodeId,

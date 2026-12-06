@@ -129,7 +129,7 @@ fn page_click_fires_focus_on_target_and_blur_on_previously_focused_element() {
     // First click: a fresh focus lands on `a`. Second click on `b`:
     // blur fires on `a` first (the previously-focused path), then
     // focus on `b`. Tracing the order pins the contract end-to-end:
-    // focused_dom_path tracking + non-bubbling dispatch + ordering.
+    // focused_node tracking + non-bubbling dispatch + ordering.
     let mut browser = browser_with_html_and_css(
         concat!(
             "<script>",

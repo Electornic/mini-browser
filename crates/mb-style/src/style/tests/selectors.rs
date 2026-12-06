@@ -256,8 +256,17 @@ fn rule_index_matches_the_flat_cascade_with_is_where_and_pseudo_elements() {
 
 /// For every element child of the root, in order: 1 if its `color` is
 /// `#000001`, 2 if `#000002`, else 0 (form controls have a UA colour).
-fn child_marks(html: &str, css: &str, state: style::InteractionState<'_>) -> Vec<u8> {
+/// `focus` names the focused node by child-index path from the root
+/// (`style::node_at_path`), with its `focus_visible` flag.
+fn child_marks(html: &str, css: &str, focus: (Option<&[usize]>, bool)) -> Vec<u8> {
     let (document, root) = parse_html(html);
+    let state = style::InteractionState {
+        focus: focus
+            .0
+            .and_then(|p| style::node_at_path(&document, root, p)),
+        focus_visible: focus.1,
+        ..Default::default()
+    };
     let styled = style::style_tree_with_state(
         &document,
         root,
@@ -397,14 +406,14 @@ fn checked_matches_checkbox_attribute() {
     let marks = child_marks(
         r#"<div><input type="checkbox" checked><input type="checkbox"><input type="radio" checked><input type="text" checked><p checked></p><input type="CHECKBOX" checked></div>"#,
         ":checked { color: #000001 }",
-        Default::default(),
+        (None, false),
     );
     assert_eq!(marks, [1, 0, 1, 0, 0, 1]);
     // The checkbox hack: `:checked ~ .menu`.
     let marks = child_marks(
         r#"<div><input type="checkbox" id="t" checked><label for="t">Menu</label><ul class="menu"></ul></div>"#,
         ".menu { color: #000002 } #t:checked ~ .menu { color: #000001 }",
-        Default::default(),
+        (None, false),
     );
     assert_eq!(marks[2], 1);
 }
@@ -446,7 +455,7 @@ fn disabled_and_enabled_on_controls() {
     let marks = child_marks(
         r##"<div><button disabled></button><button></button><input disabled><textarea></textarea><select disabled></select><p disabled></p><a href="#"></a><fieldset disabled></fieldset></div>"##,
         ":disabled { color: #000001 } :enabled { color: #000002 }",
-        Default::default(),
+        (None, false),
     );
     // `<p>` and `<a>` are not form controls: neither.
     assert_eq!(marks, [1, 2, 1, 2, 1, 0, 0, 1]);
@@ -471,8 +480,12 @@ fn focus_within_matches_ancestors() {
     // not inherited.)
     let html = r##"<div class="r"><p class="s">x</p><section class="t"><a href="#">l</a></section></div>"##;
     let css = ":focus-within { background-color: #000001 }";
-    let bg = |state: style::InteractionState<'_>| {
+    let bg = |focus: Option<&[usize]>| {
         let (document, root) = parse_html(html);
+        let state = style::InteractionState {
+            focus: focus.and_then(|p| style::node_at_path(&document, root, p)),
+            ..Default::default()
+        };
         let styled = style::style_tree_with_state(
             &document,
             root,
@@ -488,12 +501,9 @@ fn focus_within_matches_ancestors() {
             of(&styled.children[1].children[0]),
         ]
     };
-    let focused = bg(style::InteractionState {
-        focus: Some(&[1, 0]),
-        ..Default::default()
-    });
+    let focused = bg(Some(&[1, 0]));
     assert_eq!(focused, [1, 0, 1, 1], "root, p, section, the focused link");
-    assert_eq!(bg(Default::default()), [0, 0, 0, 0], "nothing focused");
+    assert_eq!(bg(None), [0, 0, 0, 0], "nothing focused");
 }
 
 #[test]
@@ -502,15 +512,7 @@ fn focus_visible_follows_the_keyboard_flag_except_for_text_entry() {
     let css = ":focus-visible { color: #000001 }";
     let marks = |index: usize, keyboard: bool| {
         let path = [index];
-        child_marks(
-            html,
-            css,
-            style::InteractionState {
-                focus: Some(&path),
-                focus_visible: keyboard,
-                ..Default::default()
-            },
-        )
+        child_marks(html, css, (Some(&path), keyboard))
     };
     // Focus moved by the pointer: only text entry shows a ring.
     let pointer: Vec<u8> = (0..6).map(|i| marks(i, false)[i]).collect();

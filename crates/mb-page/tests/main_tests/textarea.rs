@@ -16,7 +16,7 @@ fn typing_into_focused_textarea_appends_to_value_attribute() {
     // characters into <textarea> the same way it does into <input>.
     let mut browser = browser_with_html(r#"<textarea id="t" value="hi"></textarea>"#);
     browser.address_bar_focused = false;
-    browser.focused_dom_path = Some(vec![]);
+    browser.focused_node = browser.node_at_dom_path(&[]);
 
     browser.apply_input(
         &input::WindowInput {
@@ -53,7 +53,7 @@ fn enter_in_focused_textarea_inserts_newline_instead_of_submitting() {
     ));
     browser.address_bar_focused = false;
     // last root = form, child 0 = textarea
-    browser.focused_dom_path = Some(vec![0]);
+    browser.focused_node = browser.node_at_dom_path(&[0]);
 
     browser.apply_input(
         &input::WindowInput {
@@ -91,7 +91,7 @@ fn enter_in_textarea_fires_input_event_on_dirty_mutation() {
         r#"<textarea id="t" value="ab"></textarea>"#,
     ));
     browser.address_bar_focused = false;
-    browser.focused_dom_path = Some(vec![]);
+    browser.focused_node = browser.node_at_dom_path(&[]);
 
     browser.apply_input(
         &input::WindowInput {
@@ -122,7 +122,7 @@ fn form_submit_collects_textarea_value_alongside_inputs() {
     browser.address_bar_focused = false;
     // Focus the input and press Enter to trigger a submit (the
     // input path keeps its form-submit default action).
-    browser.focused_dom_path = Some(vec![0]);
+    browser.focused_node = browser.node_at_dom_path(&[0]);
 
     browser.apply_input(
         &input::WindowInput {

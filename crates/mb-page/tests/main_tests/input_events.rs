@@ -16,7 +16,7 @@ fn typing_into_focused_input_fires_input_event_with_updated_value() {
         r#"<input id="q" value="ab"/>"#,
     ));
     browser.address_bar_focused = false;
-    browser.focused_dom_path = Some(vec![]);
+    browser.focused_node = browser.node_at_dom_path(&[]);
 
     browser.apply_input(
         &input::WindowInput {
@@ -41,7 +41,7 @@ fn backspace_on_non_empty_value_fires_input_event() {
         r#"<input id="q" value="x"/>"#,
     ));
     browser.address_bar_focused = false;
-    browser.focused_dom_path = Some(vec![]);
+    browser.focused_node = browser.node_at_dom_path(&[]);
 
     browser.apply_input(
         &input::WindowInput {
@@ -68,7 +68,7 @@ fn backspace_on_empty_value_does_not_fire_input_event() {
         r#"<input id="q" value=""/>"#,
     ));
     browser.address_bar_focused = false;
-    browser.focused_dom_path = Some(vec![]);
+    browser.focused_node = browser.node_at_dom_path(&[]);
 
     browser.apply_input(
         &input::WindowInput {
@@ -95,7 +95,7 @@ fn keydown_prevent_default_also_suppresses_input_event() {
         r#"<input id="q"/>"#,
     ));
     browser.address_bar_focused = false;
-    browser.focused_dom_path = Some(vec![]);
+    browser.focused_node = browser.node_at_dom_path(&[]);
 
     browser.apply_input(
         &input::WindowInput {
@@ -148,7 +148,7 @@ fn change_event_fires_on_blur_after_user_typed() {
         "",
     );
     browser.address_bar_focused = false;
-    browser.focused_dom_path = Some(vec![]);
+    browser.focused_node = browser.node_at_dom_path(&[]);
 
     // Type a character — sets the dirty flag.
     browser.apply_input(
@@ -192,7 +192,7 @@ fn change_event_silent_when_no_user_edit_during_focus() {
         "",
     );
     browser.address_bar_focused = false;
-    browser.focused_dom_path = Some(vec![]);
+    browser.focused_node = browser.node_at_dom_path(&[]);
 
     let _ = browser.display_list(
         800,
@@ -224,7 +224,7 @@ fn js_value_assignment_does_not_dirty_focused_input_for_change() {
         "",
     );
     browser.address_bar_focused = false;
-    browser.focused_dom_path = Some(vec![]);
+    browser.focused_node = browser.node_at_dom_path(&[]);
 
     browser
         .js

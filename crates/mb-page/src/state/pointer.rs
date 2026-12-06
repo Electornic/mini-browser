@@ -34,7 +34,7 @@ use crate::{
     js::PointerEventInit,
 };
 
-use super::{BrowserState, FocusCause, dom_path_for_node};
+use super::{BrowserState, FocusCause, node_id_for_dom_path};
 
 #[derive(Debug, Default)]
 pub(super) struct PointerState {
@@ -238,12 +238,13 @@ impl BrowserState {
                     let focus =
                         mouse_suppressed || self.fire_pointer(pressed, "mousedown", p, 1, None);
                     if focus {
-                        // The hit's DOM path now (a handler may have moved
-                        // it), else the layout path.
-                        let path = hit
-                            .and_then(|id| dom_path_for_node(&self.parsed_document.borrow(), id))
-                            .or(hit_path);
-                        self.set_focus_path(path, FocusCause::Pointer);
+                        // The hit, else the layout path read as a DOM path.
+                        let node = hit.or_else(|| {
+                            hit_path.as_deref().and_then(|path| {
+                                node_id_for_dom_path(&self.parsed_document.borrow(), path)
+                            })
+                        });
+                        self.set_focus(node, FocusCause::Pointer);
                     }
                     self.pointer.press = Some(Press {
                         target: pressed,
@@ -253,7 +254,7 @@ impl BrowserState {
                 }
                 // A press outside the page (the chrome, the address bar)
                 // takes focus off the page.
-                _ => self.set_focus_path(None, FocusCause::Pointer),
+                _ => self.set_focus(None, FocusCause::Pointer),
             }
         }
 

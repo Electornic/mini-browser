@@ -17,7 +17,7 @@ fn typing_fires_keydown_then_keyup_on_focused_input() {
         r#"<input id="q"/>"#,
     ));
     browser.address_bar_focused = false;
-    browser.focused_dom_path = Some(vec![]);
+    browser.focused_node = browser.node_at_dom_path(&[]);
 
     browser.apply_input(
         &input::WindowInput {
@@ -43,7 +43,7 @@ fn backspace_dispatches_keydown_with_backspace_key() {
         r#"<input id="q" value="ab"/>"#,
     ));
     browser.address_bar_focused = false;
-    browser.focused_dom_path = Some(vec![]);
+    browser.focused_node = browser.node_at_dom_path(&[]);
 
     browser.apply_input(
         &input::WindowInput {
@@ -69,7 +69,7 @@ fn enter_dispatches_keydown_with_enter_key_even_without_default_action() {
         r#"<input id="q"/>"#,
     ));
     browser.address_bar_focused = false;
-    browser.focused_dom_path = Some(vec![]);
+    browser.focused_node = browser.node_at_dom_path(&[]);
 
     browser.apply_input(
         &input::WindowInput {
@@ -96,7 +96,7 @@ fn keydown_prevent_default_suppresses_typing_into_value() {
         r#"<input id="q" value=""/>"#,
     ));
     browser.address_bar_focused = false;
-    browser.focused_dom_path = Some(vec![]);
+    browser.focused_node = browser.node_at_dom_path(&[]);
 
     browser.apply_input(
         &input::WindowInput {
@@ -125,7 +125,7 @@ fn keydown_prevent_default_suppresses_backspace_pop() {
         r#"<input id="q" value="hello"/>"#,
     ));
     browser.address_bar_focused = false;
-    browser.focused_dom_path = Some(vec![]);
+    browser.focused_node = browser.node_at_dom_path(&[]);
 
     browser.apply_input(
         &input::WindowInput {
@@ -163,7 +163,7 @@ fn keydown_bubbles_to_ancestor_listener() {
     );
     browser.address_bar_focused = false;
     // last root is the <div>, whose first child (index 0) is the input.
-    browser.focused_dom_path = Some(vec![0]);
+    browser.focused_node = browser.node_at_dom_path(&[0]);
 
     browser.apply_input(
         &input::WindowInput {
@@ -195,7 +195,7 @@ fn keydown_event_target_is_the_focused_element() {
         "",
     );
     browser.address_bar_focused = false;
-    browser.focused_dom_path = Some(vec![0]);
+    browser.focused_node = browser.node_at_dom_path(&[0]);
 
     browser.apply_input(
         &input::WindowInput {
@@ -223,7 +223,7 @@ fn address_bar_focus_suppresses_page_keydown_dispatch() {
     ));
     browser.address_bar_focused = true;
     browser.address_bar_selected = false;
-    browser.focused_dom_path = Some(vec![]);
+    browser.focused_node = browser.node_at_dom_path(&[]);
     browser.address_input.clear();
 
     browser.apply_input(
@@ -255,7 +255,7 @@ fn keydown_fires_on_focused_non_input_without_value_mutation() {
         r#"<div id="host"></div>"#,
     ));
     browser.address_bar_focused = false;
-    browser.focused_dom_path = Some(vec![]);
+    browser.focused_node = browser.node_at_dom_path(&[]);
 
     browser.apply_input(
         &input::WindowInput {

@@ -1,5 +1,8 @@
 use std::collections::BTreeMap;
 
+mod shadow;
+pub use shadow::SlotMemo;
+
 // Attributes live in a deterministic map so debug output and snapshot-like tests stay stable.
 pub type AttrMap = BTreeMap<String, String>;
 
@@ -51,10 +54,10 @@ pub enum NodeType {
     DocumentFragment,
 }
 
-/// A host's shadow root (compat round 6 — minimal `attachShadow`, pulled
-/// forward from step 4 by the user on 2026-12-06): a fragment node that
-/// is **not rendered and not observed** — the host keeps rendering its
-/// light DOM children. Steps 4a/4b build slots and the flat tree on it.
+/// A host's shadow root (compat round 6 — minimal `attachShadow` in 1d,
+/// rendered from 4a): a parentless fragment node, never in
+/// [`Document::roots`]. The host renders its shadow tree, its light
+/// children only through slots — the flat tree (`dom/shadow.rs`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ShadowRoot {
     pub root: NodeId,
@@ -253,6 +256,8 @@ pub struct Document {
     /// Follow tombstoning; never cloned (DOM `clonable` defaults to false).
     shadow_roots: BTreeMap<NodeId, ShadowRoot>,
     shadow_hosts: BTreeMap<NodeId, NodeId>,
+    /// Slot assignment, memoised per revision (`shadow.rs`, 4a).
+    slot_memo: SlotMemo,
     /// A lower node cap than [`MAX_DOM_NODES`] for this document — tests
     /// reach the cap without two million nodes. `None` = the cap.
     node_limit: Option<usize>,
@@ -385,7 +390,9 @@ impl Document {
                 found = Some((!lang.is_empty()).then(|| std::rc::Rc::from(lang)));
                 break;
             }
-            cur = self.get(at).and_then(|n| n.parent);
+            // Across a shadow boundary too: a shadow tree inherits its
+            // host's language (HTML "language", 4a).
+            cur = self.shadow_including_parent(at);
         }
         let language = found.unwrap_or_else(|| {
             self.default_language
@@ -620,7 +627,8 @@ impl Document {
     }
 
     /// Whether `child` may become a child of `parent`: not a cycle, and
-    /// `depth(parent) + height(child) <= MAX_DOM_DEPTH`. Moving a subtree
+    /// `depth(parent) + height(child) <= MAX_DOM_DEPTH` — both counted
+    /// across shadow boundaries (a root sits one level below its host, 4a). Moving a subtree
     /// moves every descendant, so the subtree's height counts, not just the
     /// node. Cost: the walk up from `parent` (≤ the cap) plus a walk of
     /// `child`'s subtree, cut off as soon as it is too tall — O(1) for the
@@ -642,11 +650,12 @@ impl Document {
             if parent_depth > self.nodes.len() {
                 return Err(TreeError::Cycle);
             }
-            current = self.get(node).and_then(|n| n.parent);
+            // Through a shadow root to its host (4a): a shadow tree renders
+            // under its host, so the cap counts root → host.
+            current = self.shadow_including_parent(node);
         }
         // DOM's "host-including inclusive ancestor": a host can't go into
-        // its own shadow tree. Depth stays per tree (shadow trees aren't
-        // rendered yet).
+        // its own shadow tree.
         let mut current = self.tree_root(parent).and_then(|r| self.shadow_host(r));
         let mut steps = 0;
         while let Some(host) = current {
@@ -672,7 +681,8 @@ impl Document {
     }
 
     /// Whether `id`'s subtree has more than `levels` levels (`id` alone is
-    /// one), iteratively, stopping at the first node past the limit.
+    /// one) — shadow trees of hosts in it included — iteratively, stopping
+    /// at the first node past the limit.
     fn subtree_taller_than(&self, id: NodeId, levels: usize) -> bool {
         let mut stack = vec![(id, 1usize)];
         while let Some((node, level)) = stack.pop() {
@@ -681,6 +691,10 @@ impl Document {
             }
             if let Some(data) = self.get(node) {
                 stack.extend(data.children.iter().map(|c| (*c, level + 1)));
+            }
+            // A host's shadow tree hangs one level below it (4a).
+            if let Some(shadow) = self.shadow_roots.get(&node) {
+                stack.push((shadow.root, level + 1));
             }
         }
         false
@@ -756,8 +770,8 @@ impl Document {
         self.template_contents.insert(template, content);
     }
 
-    /// DOM `attachShadow`: give `host` a new, empty shadow root. Nothing
-    /// renders it — see [`ShadowRoot`].
+    /// DOM `attachShadow`: give `host` a new, empty shadow root. From then
+    /// on the host renders the shadow tree (the flat tree — `shadow.rs`).
     pub fn attach_shadow(&mut self, host: NodeId, open: bool) -> Result<NodeId, AttachShadowError> {
         let hostable = self
             .element_data(host)
@@ -771,6 +785,9 @@ impl Document {
         let root = self.create_fragment();
         self.shadow_roots.insert(host, ShadowRoot { root, open });
         self.shadow_hosts.insert(root, host);
+        // The host now renders its (empty) shadow tree instead of its
+        // light children (4a).
+        self.reshape();
         Ok(root)
     }
 

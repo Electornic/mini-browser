@@ -114,7 +114,7 @@ impl BrowserState {
     //     chrome) reaches style only through `@media`, so the key holds the
     //     block results (`media_results`) and `vh_height` instead of the
     //     height — see `CachedView`.
-    //   - `hover_path` / `focus_path` / `focus_from_keyboard` / `active`
+    //   - `hover` / `focus` / `focus_from_keyboard` / `active`
     //     snapshot the interaction state that style_tree_with_state
     //     cascades into the styled tree; a hover transition, a press or a
     //     focus move (or just its cause — `:focus-visible`) flips one of
@@ -154,8 +154,8 @@ impl BrowserState {
             && cached.revision == revision
             && cached.viewport_width == viewport_width
             && cached.active == active
-            && cached.hover_path == self.hovered_dom_path
-            && cached.focus_path == self.focused_dom_path
+            && cached.hover == self.hovered_node
+            && cached.focus == self.focused_node_id()
             && cached.focus_from_keyboard == self.focus_from_keyboard
             && cached.vh_height == vh_height_for(&cached.view)
             && (!cached.view.reads_viewport_height || cached.page_height == page_height)
@@ -170,17 +170,13 @@ impl BrowserState {
         // did (no-op on a hover/focus-only miss — revision unchanged).
         self.refresh_stylesheets(revision);
         let media_results = media_bitset(&self.parsed_stylesheets, &media);
+        let focus = self.focused_node_id();
         let interaction = style::InteractionState {
-            hover: self.hovered_dom_path.as_deref(),
-            focus: self.focused_dom_path.as_deref(),
-            // The :active path lights up only while the mouse is held over
-            // the same node :hover already named, so we can reuse the hover
-            // path here — saves a second Vec.
-            active: if active {
-                self.hovered_dom_path.as_deref()
-            } else {
-                None
-            },
+            hover: self.hovered_node,
+            focus,
+            // :active lights up only while the mouse is held over the same
+            // node :hover already named.
+            active: if active { self.hovered_node } else { None },
             focus_visible: self.focus_from_keyboard,
         };
         // Borrow scope keeps the document Ref out of the way of the
@@ -232,8 +228,8 @@ impl BrowserState {
                     media_results,
                     vh_height: vh_height_for(&shared),
                     page_height,
-                    hover_path: self.hovered_dom_path.clone(),
-                    focus_path: self.focused_dom_path.clone(),
+                    hover: self.hovered_node,
+                    focus,
                     focus_from_keyboard: self.focus_from_keyboard,
                     active,
                     view: Rc::clone(&shared),

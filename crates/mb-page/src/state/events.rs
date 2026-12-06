@@ -18,8 +18,7 @@ use crate::{
 };
 
 use super::{
-    BrowserState, keyboard_kind, node_id_for_dom_path, page_step, pop_char_from_input_value,
-    push_char_to_input_value,
+    BrowserState, keyboard_kind, page_step, pop_char_from_input_value, push_char_to_input_value,
 };
 
 impl BrowserState {
@@ -84,7 +83,7 @@ impl BrowserState {
                 self.navigate();
                 self.address_bar_focused = false;
             }
-        } else if let Some(focused_path) = self.focused_dom_path.clone() {
+        } else if let Some(focused_id) = self.focused_element() {
             // Address bar didn't claim the keystrokes — fire JS keyboard
             // events on the focused page element, then (if not prevented
             // and the target is an <input>) apply the default text-edit
@@ -92,7 +91,7 @@ impl BrowserState {
             // at all — still gets the keydown/keyup events but skips the
             // default action; Enter is reserved for #7 (form submit) and
             // currently has no default action of its own.
-            self.dispatch_typed_keys(&focused_path, input);
+            self.dispatch_typed_keys(focused_id, input);
         }
 
         if input.tab_pressed {
@@ -118,7 +117,7 @@ impl BrowserState {
                     None => false,
                 };
                 if !prevented {
-                    self.set_focus_path(None, super::FocusCause::Keyboard);
+                    self.set_focus(None, super::FocusCause::Keyboard);
                 }
             }
         }
@@ -169,7 +168,7 @@ impl BrowserState {
     //     from a text field, checkbox or radio (the form's default
     //     button, `__mb_implicit_submit`).
     // Keyboard activation's `click` has `detail` 0 and moves no focus.
-    fn dispatch_typed_keys(&mut self, focused_path: &[usize], input: &input::WindowInput) {
+    fn dispatch_typed_keys(&mut self, focused_id: crate::dom::NodeId, input: &input::WindowInput) {
         if input.typed.is_empty()
             && !input.backspace_pressed
             && !input.enter_pressed
@@ -177,10 +176,6 @@ impl BrowserState {
         {
             return;
         }
-        let Some(focused_id) = node_id_for_dom_path(&self.parsed_document.borrow(), focused_path)
-        else {
-            return;
-        };
         // The input method first (compat round 5 1e): an Enter that ends a
         // composition is the IME's, not a key for the page.
         let enter_was_ime = self.dispatch_ime(focused_id, input);

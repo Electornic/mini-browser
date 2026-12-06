@@ -168,7 +168,7 @@ fn focus_pseudo_class_matches_only_the_focused_node_not_ancestors() {
         root,
         &[stylesheet],
         style::InteractionState {
-            focus: Some(&[0]),
+            focus: style::node_at_path(&document, root, &[0]),
             ..Default::default()
         },
         &crate::css::media::MediaContext::default(),
@@ -204,7 +204,7 @@ fn focus_pseudo_class_does_not_propagate_to_ancestors() {
         root,
         &[stylesheet],
         style::InteractionState {
-            focus: Some(&[0, 0]),
+            focus: style::node_at_path(&document, root, &[0, 0]),
             ..Default::default()
         },
         &crate::css::media::MediaContext::default(),
@@ -240,7 +240,7 @@ fn active_pseudo_class_propagates_like_hover() {
         root,
         &[stylesheet],
         style::InteractionState {
-            active: Some(&[0, 0]),
+            active: style::node_at_path(&document, root, &[0, 0]),
             ..Default::default()
         },
         &crate::css::media::MediaContext::default(),

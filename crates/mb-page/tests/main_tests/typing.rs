@@ -5,11 +5,11 @@ use super::*;
 #[test]
 fn typed_chars_append_to_focused_input_value_attribute() {
     // <input> wrapped in a div so the input sits at DOM path [0].
-    // Setting focused_dom_path directly skips the click+hit-test
+    // Setting focused_node directly skips the click+hit-test
     // dance — the typing logic itself is what's under test.
     let mut browser = browser_with_html(r#"<div><input value="ab"/></div>"#);
     browser.address_bar_focused = false;
-    browser.focused_dom_path = Some(vec![0]);
+    browser.focused_node = browser.node_at_dom_path(&[0]);
 
     browser.apply_input(
         &input::WindowInput {
@@ -33,7 +33,7 @@ fn typed_chars_append_to_focused_input_value_attribute() {
 fn backspace_pops_last_char_from_focused_input() {
     let mut browser = browser_with_html(r#"<div><input value="hello"/></div>"#);
     browser.address_bar_focused = false;
-    browser.focused_dom_path = Some(vec![0]);
+    browser.focused_node = browser.node_at_dom_path(&[0]);
 
     browser.apply_input(
         &input::WindowInput {
@@ -59,7 +59,7 @@ fn typing_with_no_focus_does_not_mutate_dom() {
     // stays exactly as parsed; no panic on the missing focus path.
     let mut browser = browser_with_html(r#"<input value="frozen"/>"#);
     browser.address_bar_focused = false;
-    browser.focused_dom_path = None;
+    browser.focused_node = None;
 
     browser.apply_input(
         &input::WindowInput {
@@ -88,7 +88,7 @@ fn typing_into_focused_non_input_element_is_no_op() {
     // locks this contract.
     let mut browser = browser_with_html(r#"<div id="host"></div>"#);
     browser.address_bar_focused = false;
-    browser.focused_dom_path = Some(vec![]);
+    browser.focused_node = browser.node_at_dom_path(&[]);
 
     browser.apply_input(
         &input::WindowInput {
@@ -114,7 +114,7 @@ fn address_bar_focus_takes_priority_over_page_input() {
     let mut browser = browser_with_html(r#"<div><input value=""/></div>"#);
     browser.address_bar_focused = true;
     browser.address_bar_selected = false;
-    browser.focused_dom_path = Some(vec![0]);
+    browser.focused_node = browser.node_at_dom_path(&[0]);
     // Reset the seeded "about:blank" address so we can pin the typed
     // suffix exactly. Real users would already be typing into a fresh
     // bar after Cmd+L (which sets selected=true and clears on first key).
@@ -149,7 +149,7 @@ fn page_input_keyboard_typing_is_visible_to_javascript() {
     // observe the same text the user just typed.
     let mut browser = browser_with_html(r#"<input id="q" value="hi"/>"#);
     browser.address_bar_focused = false;
-    browser.focused_dom_path = Some(vec![]);
+    browser.focused_node = browser.node_at_dom_path(&[]);
 
     browser.apply_input(
         &input::WindowInput {

@@ -105,7 +105,7 @@ pub(super) fn index_matches_flat(
     };
     let flat = sheet.clone().with_flat_index();
     let media = css::media::MediaContext::default();
-    let same = |state: style::InteractionState<'_>| {
+    let same = |state: style::InteractionState| {
         style::style_tree_with_state(document, root, std::slice::from_ref(sheet), state, &media)
             == style::style_tree_with_state(
                 document,
@@ -118,9 +118,8 @@ pub(super) fn index_matches_flat(
     // Step 4b: with focus too (`:focus-within` walks the ancestors of the
     // focused node, `:focus-visible` reads the keyboard flag) — only when
     // the sheet can tell the difference, to keep the fuzzer fast.
-    let path = [0, 0, 0];
     let focused = style::InteractionState {
-        focus: Some(&path),
+        focus: style::node_at_path(document, root, &[0, 0, 0]),
         focus_visible: true,
         ..Default::default()
     };

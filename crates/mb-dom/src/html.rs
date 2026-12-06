@@ -87,7 +87,7 @@ pub fn parse(source: &str) -> Result<Document, ParseError> {
             }
         }
     } else {
-        let roots = parse_fragment(source, &mut document)?;
+        let roots = parse_top_level(source, &mut document)?;
         for root in roots {
             document.append_root(root);
         }
@@ -127,6 +127,23 @@ pub fn parse_fragment_in(
     depth: usize,
     context: &str,
 ) -> Result<Vec<NodeId>, ParseError> {
+    fragment_nodes(source, document, depth, context, false)
+}
+
+/// A document source without `<html>`/`<head>`/`<body>` (test fixtures,
+/// snippets): parsed as a fragment, but it *is* the document — so its
+/// declarative shadow roots attach, unlike an `innerHTML` fragment's.
+fn parse_top_level(source: &str, document: &mut Document) -> Result<Vec<NodeId>, ParseError> {
+    fragment_nodes(source, document, 1, "body", true)
+}
+
+fn fragment_nodes(
+    source: &str,
+    document: &mut Document,
+    depth: usize,
+    context: &str,
+    declarative_shadow: bool,
+) -> Result<Vec<NodeId>, ParseError> {
     if depth > MAX_DOM_DEPTH {
         return Ok(Vec::new());
     }
@@ -143,7 +160,7 @@ pub fn parse_fragment_in(
         return Ok(Vec::new());
     };
     let top_level: Vec<Handle> = context_root.children.borrow().clone();
-    Ok(build_nodes(document, &top_level, depth))
+    Ok(build_nodes(document, &top_level, depth, declarative_shadow))
 }
 
 /// Scripting is on (compat round 4 step 1e): we run page scripts
@@ -196,7 +213,7 @@ fn contains_tag_open(source: &str, tag: &str) -> bool {
 /// Translate one rcdom `Handle` and its subtree into our arena (a document
 /// root: depth 1). `None` for nodes we don't model.
 fn build_into_arena(document: &mut Document, handle: &Handle) -> Option<NodeId> {
-    build_nodes(document, std::slice::from_ref(handle), 1)
+    build_nodes(document, std::slice::from_ref(handle), 1, true)
         .into_iter()
         .next()
 }
@@ -219,7 +236,12 @@ fn build_into_arena(document: &mut Document, handle: &Handle) -> Option<NodeId> 
 /// become top-level nodes too. rcdom itself drops iteratively, so a
 /// 100 000-deep source is fine up to here. Fresh nodes and the cap make
 /// the unchecked attach safe.
-fn build_nodes(document: &mut Document, handles: &[Handle], top_depth: usize) -> Vec<NodeId> {
+fn build_nodes(
+    document: &mut Document,
+    handles: &[Handle],
+    top_depth: usize,
+    declarative_shadow: bool,
+) -> Vec<NodeId> {
     let mut top = Vec::new();
     // (handle, arena parent — None = top level, depth the handle will sit at)
     let mut stack: Vec<(Handle, Option<NodeId>, usize)> = handles
@@ -231,6 +253,15 @@ fn build_nodes(document: &mut Document, handles: &[Handle], top_depth: usize) ->
         // At the node cap (D11) the rest of the source is dropped.
         if document.node_room() == 0 {
             break;
+        }
+        if declarative_shadow
+            && depth < MAX_DOM_DEPTH
+            && let Some(root) = declarative_shadow_root(document, &handle, parent)
+        {
+            // The template itself is gone; its content becomes the root's
+            // children, one level below the host — where the template sat.
+            push_template_contents(&mut stack, &handle, root, depth + 1);
+            continue;
         }
         let Some(id) = create_node(document, &handle) else {
             continue;
@@ -256,6 +287,52 @@ fn build_nodes(document: &mut Document, handles: &[Handle], top_depth: usize) ->
         }
     }
     top
+}
+
+/// HTML "declarative shadow root" (compat round 6 4a): a `<template
+/// shadowrootmode=open|closed>` whose parent element can host a shadow
+/// root and doesn't have one yet attaches one to the parent and returns
+/// the root; otherwise (`None`) it stays an ordinary template. Only on a
+/// document parse — never for `innerHTML` (Chrome's `setHTMLUnsafe` /
+/// `parseHTMLUnsafe` aren't modelled). `shadowrootdelegatesfocus` /
+/// `shadowrootclonable` / `shadowrootserializable` are ignored.
+fn declarative_shadow_root(
+    document: &mut Document,
+    handle: &Handle,
+    parent: Option<NodeId>,
+) -> Option<NodeId> {
+    let NodeData::Element { name, attrs, .. } = &handle.data else {
+        return None;
+    };
+    if &*name.local != "template" || name.ns != ns!(html) {
+        return None;
+    }
+    let mode = attrs
+        .borrow()
+        .iter()
+        .find_map(|a| (&*a.name.local == "shadowrootmode").then(|| a.value.to_ascii_lowercase()))?;
+    let open = match mode.as_str() {
+        "open" => true,
+        "closed" => false,
+        _ => return None,
+    };
+    document.attach_shadow(parent?, open).ok()
+}
+
+/// Queue a template handle's parsed content under `parent` at `depth`.
+fn push_template_contents(
+    stack: &mut Vec<(Handle, Option<NodeId>, usize)>,
+    handle: &Handle,
+    parent: NodeId,
+    depth: usize,
+) {
+    if let NodeData::Element {
+        template_contents, ..
+    } = &handle.data
+        && let Some(contents) = template_contents.borrow().as_ref()
+    {
+        push_children(stack, contents, Some(parent), depth);
+    }
 }
 
 /// Queue `handle`'s children (reversed, so they pop in document order) to

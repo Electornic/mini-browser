@@ -160,13 +160,15 @@ impl StyledNode {
 const INERT_FLAG: &str = "-internal-inert";
 
 /// User-facing interaction state passed into `style_tree_with_state`. Each field is the
-/// DOM path (sequence of child indices from the root) of the corresponding node, or
-/// `None` if the state is not active.
+/// node under that interaction, or `None` if the state is not active.
+/// NodeIds, not child-index paths (compat round 6 4a): a node inside a
+/// shadow tree has no path from the document root. [`node_at_path`] turns
+/// a path into one for callers that think in paths (tests, probes).
 #[derive(Default, Copy, Clone, Debug)]
-pub struct InteractionState<'a> {
-    pub hover: Option<&'a [usize]>,
-    pub focus: Option<&'a [usize]>,
-    pub active: Option<&'a [usize]>,
+pub struct InteractionState {
+    pub hover: Option<NodeId>,
+    pub focus: Option<NodeId>,
+    pub active: Option<NodeId>,
     /// The focus got there by keyboard (`:focus-visible`, compat round 3
     /// step 4b — `BrowserState` records the cause of each focus move).
     pub focus_visible: bool,
@@ -185,7 +187,8 @@ pub fn style_tree(document: &Document, root: NodeId, stylesheets: &[Stylesheet])
 }
 
 /// Backward-compatible convenience: same as `style_tree_with_state` with only the
-/// hovered path filled in. New callers should reach for `style_tree_with_state` directly.
+/// hovered path filled in — a child-index path from `root` ([`node_at_path`]).
+/// New callers should reach for `style_tree_with_state` directly.
 pub fn style_tree_with_hover(
     document: &Document,
     root: NodeId,
@@ -197,7 +200,7 @@ pub fn style_tree_with_hover(
         root,
         stylesheets,
         InteractionState {
-            hover: hovered_path,
+            hover: hovered_path.and_then(|p| node_at_path(document, root, p)),
             ..Default::default()
         },
         &MediaContext::default(),
@@ -215,7 +218,7 @@ pub fn style_tree_with_state(
     document: &Document,
     root: NodeId,
     stylesheets: &[Stylesheet],
-    state: InteractionState<'_>,
+    state: InteractionState,
     media: &MediaContext,
 ) -> StyledNode {
     style_pass(document, root, stylesheets, state, media, None).0
@@ -228,7 +231,7 @@ pub fn style_tree_reading_viewport(
     document: &Document,
     root: NodeId,
     stylesheets: &[Stylesheet],
-    state: InteractionState<'_>,
+    state: InteractionState,
     media: &MediaContext,
 ) -> (StyledNode, bool) {
     style_pass(document, root, stylesheets, state, media, None)
@@ -287,7 +290,7 @@ pub fn style_tree_with_report(
     document: &Document,
     root: NodeId,
     stylesheets: &[Stylesheet],
-    state: InteractionState<'_>,
+    state: InteractionState,
     media: &MediaContext,
 ) -> (StyledNode, StyleReport) {
     let report = RefCell::new(StyleReport::default());
@@ -299,7 +302,7 @@ fn style_pass(
     document: &Document,
     root: NodeId,
     stylesheets: &[Stylesheet],
-    state: InteractionState<'_>,
+    state: InteractionState,
     media: &MediaContext,
     report: Option<&RefCell<StyleReport>>,
 ) -> (StyledNode, bool) {
@@ -325,26 +328,10 @@ fn style_pass(
         ancestor_filter: RefCell::new(root_ancestor_filter(document, root)),
         counters: RefCell::new(counters::CounterState::default()),
     };
-    // Resolve the user-supplied paths into NodeIds once. The matching layer
-    // walks parent links from these NodeIds to compute :hover / :focus /
-    // :active per element, which is cheaper than re-comparing path slices
-    // for every selector evaluation.
-    //
-    // The original cascade interpreted the empty path `[]` as "the root
-    // currently being styled" and `[0]` as that root's first child. We
-    // mirror that here so `style_tree_with_hover(..., Some(&[0]))` keeps
-    // its old meaning rather than the document-roots interpretation
-    // `Document::resolve_path` exposes.
     let matching_state = MatchingState {
-        hover: state
-            .hover
-            .and_then(|p| resolve_relative_path(document, root, p)),
-        focus: state
-            .focus
-            .and_then(|p| resolve_relative_path(document, root, p)),
-        active: state
-            .active
-            .and_then(|p| resolve_relative_path(document, root, p)),
+        hover: state.hover,
+        focus: state.focus,
+        active: state.active,
         focus_visible: state.focus_visible,
     };
     // The root font-size feeds rem resolution for every descendant. Compute it up front
@@ -475,10 +462,10 @@ fn root_ancestor_filter(document: &Document, root: NodeId) -> selectors::bloom::
 
 /// Walk a `Vec<usize>` child-index path starting from `root` (rather than
 /// the document's first root, which is what `Document::resolve_path`
-/// does). Used to resolve the InteractionState paths the cascade is
-/// handed by callers — the empty path means `root` itself, `[0]` means
-/// `root`'s first child, etc.
-fn resolve_relative_path(document: &Document, root: NodeId, path: &[usize]) -> Option<NodeId> {
+/// does) — for callers that name an [`InteractionState`] node by path:
+/// the empty path means `root` itself, `[0]` means `root`'s first child,
+/// etc. DOM children; a path never enters a shadow tree.
+pub fn node_at_path(document: &Document, root: NodeId, path: &[usize]) -> Option<NodeId> {
     let mut current = root;
     for idx in path {
         let node = document.get(current)?;

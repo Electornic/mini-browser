@@ -99,7 +99,7 @@ pub fn build_document_view(
     viewport_height: usize,
     current_url: Option<&url::Url>,
     images: &HashMap<String, resource::LoadedImage>,
-    interaction: style::InteractionState<'_>,
+    interaction: style::InteractionState,
 ) -> Result<DocumentView, String> {
     // The HTML/CSS parse steps used to live here and run every frame; they now
     // happen once at navigate time (see `BrowserState::install_document`) and

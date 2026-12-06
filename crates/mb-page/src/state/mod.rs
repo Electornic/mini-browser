@@ -25,8 +25,8 @@ use scripts::{ScriptKind, collect_script_sources};
 mod editing;
 mod frame;
 use editing::{
-    collect_box_node_ids, collect_focusable, collect_inline_handlers, dom_path_for_node,
-    indicated_element, keyboard_kind, pop_char_from_input_value, push_char_to_input_value,
+    collect_box_node_ids, collect_focusable, collect_inline_handlers, indicated_element,
+    keyboard_kind, pop_char_from_input_value, push_char_to_input_value,
 };
 mod forms;
 #[cfg(test)]
@@ -163,14 +163,16 @@ pub struct BrowserState {
     pub back_stack: Vec<HistoryEntry>,
     pub forward_stack: Vec<HistoryEntry>,
 
-    // DOM path of the element under the mouse, computed from the previous frame's layout
-    // and fed into the next frame's style pass so :hover rules light up. Carries one frame
-    // of latency, which is invisible at 60fps.
-    pub hovered_dom_path: Option<Vec<usize>>,
-    // DOM path of the most recently clicked page element. Persists across frames so
+    // The node under the mouse, computed from the previous frame's layout and fed into
+    // the next frame's style pass so :hover rules light up. Carries one frame of latency,
+    // which is invisible at 60fps. A NodeId, not a child-index path (compat round 6 4a):
+    // a node in a shadow tree has no path from the document root.
+    pub hovered_node: Option<NodeId>,
+    // The most recently clicked (or tabbed-to) page element. Persists across frames so
     // :focus rules keep matching after the click; cleared when the user clicks anywhere
-    // outside the page (chrome buttons, the address bar, off-window).
-    pub focused_dom_path: Option<Vec<usize>>,
+    // outside the page (chrome buttons, the address bar, off-window). Read it through
+    // `focused_element()`, which drops a node that left the document.
+    pub focused_node: Option<NodeId>,
 
     // True once the focused <input> has had its value mutated by a user
     // keystroke since focus arrived. Read on focus-change to decide
@@ -181,7 +183,7 @@ pub struct BrowserState {
 
     // Whether the last focus move came from the keyboard (Tab) rather than
     // the pointer — Chrome's `:focus-visible` heuristic (compat round 3
-    // step 4b). Deterministic: set only by `set_focus_path`'s caller.
+    // step 4b). Deterministic: set only by `set_focus`'s caller.
     pub focus_from_keyboard: bool,
 
     // JavaScript runtime. Globals (var bindings, declared functions) survive across
@@ -233,16 +235,6 @@ pub struct BrowserState {
     // `try_recv` inside `poll_pending_navigation` covers those.
     navigation_wake: Option<NavigationWake>,
 
-    // Resolved `focused_dom_path → NodeId` from the last time it was
-    // asked for, paired with the document revision and the path slice
-    // it was resolved against. The caret renderer asks for this every
-    // frame; without the cache we walk the DOM by index path each
-    // time. `RefCell` because lookups happen through `&self` paths
-    // (e.g. `assemble_display_commands`); the borrow scopes never
-    // overlap with `parsed_document.borrow()` so refcell panics aren't
-    // possible.
-    focused_node_cache: RefCell<Option<FocusCache>>,
-
     /// What the gate does with risky actions the agent's input causes.
     pub agent_policy: policy::AgentPolicy,
     // Provenance of the frame currently being processed — copied from
@@ -280,13 +272,6 @@ pub struct BrowserState {
     // each new Document, so an id is only meaningful together with the
     // generation it was observed in.
     document_generation: u64,
-}
-
-#[derive(Debug, Clone)]
-struct FocusCache {
-    path: Option<Vec<usize>>,
-    revision: u64,
-    node_id: Option<NodeId>,
 }
 
 #[derive(Debug)]
@@ -349,8 +334,8 @@ struct CachedView {
     // layout read it (`DocumentView::reads_viewport_height`: a percentage
     // height on the root, step 1p).
     page_height: usize,
-    hover_path: Option<Vec<usize>>,
-    focus_path: Option<Vec<usize>>,
+    hover: Option<NodeId>,
+    focus: Option<NodeId>,
     focus_from_keyboard: bool,
     active: bool,
     view: Rc<DocumentView>,
@@ -451,8 +436,8 @@ impl BrowserState {
             scroll_offset: 0.0,
             back_stack: Vec::new(),
             forward_stack: Vec::new(),
-            hovered_dom_path: None,
-            focused_dom_path: None,
+            hovered_node: None,
+            focused_node: None,
             focused_input_dirty: false,
             focus_from_keyboard: false,
             js,
@@ -461,7 +446,6 @@ impl BrowserState {
             cached_view: None,
             pending_navigation: None,
             navigation_wake: None,
-            focused_node_cache: RefCell::new(None),
             // Favicon arrives via `commit_navigate` / `commit_refresh` /
             // `load_initial_state`; the constructor only receives the
             // document strings + resources, not the favicon. Tests
@@ -685,7 +669,7 @@ impl BrowserState {
         // already-hovered element — capturing it as a bool here means a
         // mouse-still page hits the view cache every frame, while a
         // press/release cycle naturally produces two cache misses.
-        let active = input.left_mouse_held && self.hovered_dom_path.is_some();
+        let active = input.left_mouse_held && self.hovered_node.is_some();
         let document_view = self.build_or_reuse_view(viewport_width, viewport_height, active);
 
         // Compute the deepest layout-box hit once: `path` feeds the next
@@ -734,25 +718,20 @@ impl BrowserState {
         // layout and scroll (compat round 6 2b).
         self.js.update_resize_observers();
         self.js.update_intersection_observers(self.scroll_offset);
-        // The next frame's style pass picks up `hovered_dom_path` — a
+        // The next frame's style pass picks up `hovered_node` — a
         // deliberate one-frame lag that keeps style and layout strictly
         // forward, no double-pass per frame required.
         //
-        // The path is rebuilt from the hit's NodeId against the DOM, not
-        // taken from the layout walk: layout drops `display:none` children
-        // (<head>, <script>, <style>) and whitespace text, so layout child
-        // indices drift from DOM child indices on any real page, and the
-        // DOM-indexed consumers (:hover styling, focus) landed on the wrong
-        // element. The layout path stays as the fallback for hits without
-        // a NodeId.
+        // The hit's NodeId; for a hit without one, its layout path read as
+        // a DOM path (the fallback the path era had — layout drops
+        // `display:none` children and whitespace text, so it can drift).
         if !hold_hover {
-            let path = hover_hit.map(|hit| {
+            let hovered = hover_hit.and_then(|hit| {
                 hit.node_id
-                    .and_then(|id| dom_path_for_node(&self.parsed_document.borrow(), id))
-                    .unwrap_or(hit.path)
+                    .or_else(|| node_id_for_dom_path(&self.parsed_document.borrow(), &hit.path))
             });
-            self.hover_hit_tested(path != self.hovered_dom_path);
-            self.hovered_dom_path = path;
+            self.hover_hit_tested(hovered != self.hovered_node);
+            self.hovered_node = hovered;
         }
 
         self.js.set_person_input(false);
@@ -799,11 +778,7 @@ impl BrowserState {
                 .into_iter()
                 .filter(|id| rendered.contains(id))
                 .collect();
-            let current = self
-                .focused_dom_path
-                .as_deref()
-                .and_then(|path| node_id_for_dom_path(&document, path));
-            (candidates, current)
+            (candidates, self.focused_element())
         };
         if candidates.is_empty() {
             return;
@@ -812,10 +787,7 @@ impl BrowserState {
             Some(i) => candidates[(i + 1) % candidates.len()],
             None => candidates[0],
         };
-        let path = dom_path_for_node(&self.parsed_document.borrow(), next);
-        if path.is_some() {
-            self.set_focus_path(path, FocusCause::Keyboard);
-        }
+        self.set_focus(Some(next), FocusCause::Keyboard);
     }
 
     /// The page area scripts see before the first frame (`matchMedia`,
@@ -1004,29 +976,18 @@ impl BrowserState {
         }
     }
 
-    // Move page focus to `new_focus` (a DOM path), firing change/blur on
-    // the old element and focus on the new one. Shared by click and Tab.
-    // `cause` is recorded even when the target doesn't change: Tab onto
-    // the element a click already focused shows the ring (Chrome does too).
-    pub(super) fn set_focus_path(&mut self, new_focus: Option<Vec<usize>>, cause: FocusCause) {
+    // Move page focus to `new_focus`, firing change/blur on the old
+    // element and focus on the new one. Shared by click and Tab. `cause`
+    // is recorded even when the target doesn't change: Tab onto the
+    // element a click already focused shows the ring (Chrome does too).
+    pub(super) fn set_focus(&mut self, new_focus: Option<NodeId>, cause: FocusCause) {
         self.focus_from_keyboard = cause == FocusCause::Keyboard;
-        if new_focus == self.focused_dom_path {
+        if new_focus == self.focused_node {
             return;
         }
-        // Resolve both old and new paths in a single short-lived
-        // borrow so the dispatch calls below (which re-borrow the
-        // shared Document via the JsRuntime) don't conflict.
-        let (old_id, new_id) = {
-            let document = self.parsed_document.borrow();
-            (
-                self.focused_dom_path
-                    .as_deref()
-                    .and_then(|path| node_id_for_dom_path(&document, path)),
-                new_focus
-                    .as_deref()
-                    .and_then(|path| node_id_for_dom_path(&document, path)),
-            )
-        };
+        // An old focus that left the document gets no blur.
+        let old_id = self.focused_element();
+        let new_id = new_focus;
         if let Some(id) = old_id {
             // `change` fires when focus leaves an input whose
             // value was edited during this focus session. Spec
@@ -1046,7 +1007,7 @@ impl BrowserState {
         if let Some(id) = new_id {
             self.js.dispatch_event_at(id, "focus");
         }
-        self.focused_dom_path = new_focus;
+        self.focused_node = new_focus;
     }
 
     /// `el.focus()` (compat round 6 2d): the element takes page focus when
@@ -1055,49 +1016,34 @@ impl BrowserState {
     /// an element that isn't focusable. No focus ring (`Script` — not the
     /// keyboard).
     fn focus_from_script(&mut self, id: NodeId) {
-        let path = {
+        let focusable = {
             let document = self.parsed_document.borrow();
-            if !editing::is_focusable(&document, id) {
-                return;
-            }
-            editing::dom_path_for_node(&document, id)
+            document.is_connected(id) && editing::is_focusable(&document, id)
         };
-        if path.is_some() {
-            self.set_focus_path(path, FocusCause::Script);
+        if focusable {
+            self.set_focus(Some(id), FocusCause::Script);
         }
     }
 
     /// `el.blur()`: page focus goes to nothing if `id` has it.
     fn blur_from_script(&mut self, id: NodeId) {
         if self.focused_node_id() == Some(id) {
-            self.set_focus_path(None, FocusCause::Script);
+            self.set_focus(None, FocusCause::Script);
         }
     }
 
-    /// Resolve `focused_dom_path` to a `NodeId` against the current
-    /// document, memoised against the path + document revision. The
-    /// caret renderer hits this every frame, so the cache turns what
-    /// was a per-frame DOM walk into a single-pointer comparison on
-    /// idle frames. The cache invalidates automatically when either
-    /// the focus path or the document revision changes.
+    /// The focused page element while it is still in the document (a
+    /// removed element keeps no focus — Chrome moves it to the body).
     fn focused_node_id(&self) -> Option<NodeId> {
-        let revision = self.parsed_document.borrow().revision();
-        if let Some(cache) = self.focused_node_cache.borrow().as_ref()
-            && cache.revision == revision
-            && cache.path == self.focused_dom_path
-        {
-            return cache.node_id;
-        }
-        let resolved = self
-            .focused_dom_path
-            .as_deref()
-            .and_then(|path| node_id_for_dom_path(&self.parsed_document.borrow(), path));
-        *self.focused_node_cache.borrow_mut() = Some(FocusCache {
-            path: self.focused_dom_path.clone(),
-            revision,
-            node_id: resolved,
-        });
-        resolved
+        self.focused_node
+            .filter(|&id| self.parsed_document.borrow().is_connected(id))
+    }
+
+    /// The node at child-index `path` from the page root (`roots().last()`
+    /// — what the view renders), for tests and probes that name nodes by
+    /// position. DOM children: never inside a shadow tree.
+    pub fn node_at_dom_path(&self, path: &[usize]) -> Option<NodeId> {
+        node_id_for_dom_path(&self.parsed_document.borrow(), path)
     }
 }
 
