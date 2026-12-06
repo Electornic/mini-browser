@@ -135,7 +135,7 @@
 ### 0g `clip`·`clip-path`
 
 - `RENDERED` 에 둘을 넣었다. 다만 `@supports` 는 값이 우리가 그리는 꼴일 때만 참이다 — `inset()`·`rect()`·`auto`/`none` 등. `circle()`·`polygon()`·`url()` 은 그리지 않으니 거짓 그대로. 테스트 1.
-- 코퍼스(`r7-s0g` 대 `r7-s0a`): `parse_only` 열만 18곳에서 줄었다 — 이 두 선언이 이제 "그리는 속성"으로 세어진다(apple 1666→1639 · github 2903→2863 · yna 1798→1777 · enwiki 594→588 · rustlang 177→168 …). 요소 diff 0, ①–⑥ 그대로.
+- 코퍼스(`r7-s0g` 대 `r7-s0a`): `parse_only` 열만 17곳에서 줄었다 — 이 두 선언이 이제 "그리는 속성"으로 세어진다(apple 1666→1639 · github 2903→2863 · yna 1798→1777 · enwiki 594→588 · rustlang 177→168 …). 요소 diff 0, ①–⑥ 그대로.
 
 ### 0c 겹친 글 쌍 (3단계 지표)
 
@@ -230,7 +230,7 @@
 
 - ① 못 맞춤 4/20 → 3/20 — 0f 의 정의 변경 몫(enwiki). 엔진 몫 0.
 - ②′(숨김·화면 밖 x·`intercepted6`) · ②s · ③ · ④ · 옛 ⑥ · `dom_nodes6`: 그대로.
-- `parse_only`: 18곳 감소 — 0g 몫(위).
+- `parse_only`: 17곳 감소 — 0g 몫(위).
 - 새 열: `texts7`·`text_overlap7`·`text_overlap7_kinds`(0c) · `shadow7_*`(0f).
 - 늘 있는 잡음 둘: mdn 의 Glean 핑 UUID(`observation.txt`·`console.txt`, 매번 다름 — compare 가 1 로 끝나는 이유), yna `offline_miss` 30/31(타이머에 걸린 광고 요청 하나 — `r6-wake-2a/2b` 도 31).
 - ⑦(같은 세션 교대 — r6-final 엔진 probe 를 따로 빌드해 A×5 B×5 A×5 B×5, 각 값은 probe 의 5회 최소, 표는 10회 최소, ms):
@@ -244,7 +244,7 @@
 
   요소 수도 넷 다 같다. 0단계는 레이아웃 시간에 영향 없음(예상대로 — 엔진 쪽 변경은 셸 설치 길과 `@supports` 판정뿐).
 
-회귀 없음. 문서 커밋 뒤 `scripts/verify.sh r7-base --base r7-s0d --corpus-base r7-s0d …` 를 다시 돌려 확인(잡음 둘 말고 차이 없음).
+회귀 없음. 문서 커밋 뒤 `scripts/verify.sh r7-base --base r7-s0d --corpus-base r7-s0d --added-tests --base-columns --corpus` — 1682 통과, clippy·fmt 깨끗, 코퍼스 차이는 mdn 잡음 둘뿐. `r6-final` 대 `r7-base` 직접 비교: 차이 21 = `parse_only` 17(0g) + enwiki 기대 컨트롤 2(0f) + mdn 잡음 2.
 
 ### 0e 라이브 스모크
 
