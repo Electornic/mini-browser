@@ -7,6 +7,8 @@
     var runInline = take('__mb_insertion_run_inline');
     var linkPrepare = take('__mb_insertion_link_prepare');
     var linkSheetUrl = take('__mb_insertion_link_sheet');
+    var sheetOwners = take('__mb_insertion_sheet_owners');
+    var styleHasSheet = take('__mb_insertion_style_sheet');
     var fireResource = take('__mb_fire_resource_event');
     var reportError = g.__mb_report_error;
     var getAttr = g.__mb_elem_get_attribute;
@@ -217,7 +219,8 @@
             configurable: true, enumerable: true,
         });
     }
-    // `link.sheet`: one object per (link, loaded URL).
+    // `link.sheet`: one object per (link, loaded URL); `style.sheet`: one
+    // per `<style>` (url null).
     var sheets = new MapCtor();
     function CSSStyleSheet() { throw new TypeError('Illegal constructor'); }
     var sheetProto = CSSStyleSheet.prototype;
@@ -236,41 +239,85 @@
     function originOf(url) {
         try { return new URLCtor(url).origin; } catch (e) { return null; }
     }
-    function makeSheet(link, url) {
+    // `owner` is the `<link>` (url: its loaded sheet) or the `<style>`
+    // (url null — an inline sheet is always same-origin).
+    function makeSheet(owner, url) {
         var sheet = create(sheetProto);
         var ro = function (name, value) {
             defineProperty(sheet, name, { value: value, enumerable: true, configurable: true });
         };
         ro('href', url);
-        ro('ownerNode', link);
+        ro('ownerNode', owner);
         ro('type', 'text/css');
-        ro('title', null);
+        var title = getAttr(owner._nodeId, 'title');
+        ro('title', title == null || title === '' ? null : title);
         ro('parentStyleSheet', null);
+        ro('ownerRule', null);
         defineProperty(sheet, 'media', {
             get: function () {
-                var text = getAttr(link._nodeId, 'media');
+                var text = getAttr(owner._nodeId, 'media');
                 text = text == null ? '' : text;
                 return { mediaText: text, length: text ? 1 : 0, toString: function () { return text; } };
             },
             enumerable: true, configurable: true,
         });
-        // Approximation: the sheet's flag is the link's `disabled` attribute.
-        defineProperty(sheet, 'disabled', {
-            get: function () { return getAttr(link._nodeId, 'disabled') != null; },
+        // Approximation: a link sheet's flag is the link's `disabled`
+        // attribute. A `<style>` sheet's is a flag of its own that the
+        // cascade doesn't follow (2f).
+        var ownFlag = false;
+        defineProperty(sheet, 'disabled', url == null ? {
+            get: function () { return ownFlag; },
+            set: function (v) { ownFlag = !!v; },
+            enumerable: true, configurable: true,
+        } : {
+            get: function () { return getAttr(owner._nodeId, 'disabled') != null; },
             set: function (v) {
-                if (v) link.setAttribute('disabled', '');
-                else link.removeAttribute('disabled');
+                if (v) setAttr(owner._nodeId, 'disabled', '');
+                else removeAttr(owner._nodeId, 'disabled');
             },
             enumerable: true, configurable: true,
         });
         // Same origin: an empty rule list (rules aren't exposed);
         // cross-origin: SecurityError (CSSOM — no CORS mode here).
         var rules = function () {
-            if (originOf(url) !== originOf(g.location.href)) throw securityError();
+            if (url != null && originOf(url) !== originOf(g.location.href)) throw securityError();
             return freeze({ length: 0, item: function () { return null; } });
         };
         defineProperty(sheet, 'cssRules', { get: rules, enumerable: true, configurable: true });
         defineProperty(sheet, 'rules', { get: rules, enumerable: true, configurable: true });
+        return sheet;
+    }
+    // `insertRule` / `deleteRule` (2f): accepted and dropped — the rule
+    // list stays empty and the cascade never sees them. Not throwing keeps
+    // CSS-in-JS "speedy" inserts (emotion, styled-components) from
+    // breaking the page; their styles are still missing.
+    defineProperty(sheetProto, 'insertRule', {
+        value: function (rule, index) {
+            if (arguments.length < 1) throw new TypeError('insertRule: 1 argument required');
+            return index === undefined ? 0 : index >>> 0;
+        },
+        writable: true, configurable: true, enumerable: true,
+    });
+    defineProperty(sheetProto, 'deleteRule', {
+        value: function (index) {
+            if (arguments.length < 1) throw new TypeError('deleteRule: 1 argument required');
+        },
+        writable: true, configurable: true, enumerable: true,
+    });
+    function linkSheetOf(link) {
+        var url = linkSheetUrl(link._nodeId);
+        if (url == null) return null;
+        var cached = apply(mapGet, sheets, [link._nodeId]);
+        if (cached && cached.url === url) return cached.sheet;
+        var sheet = makeSheet(link, url);
+        apply(mapSet, sheets, [link._nodeId, { url: url, sheet: sheet }]);
+        return sheet;
+    }
+    function styleSheetOf(style) {
+        var cached = apply(mapGet, sheets, [style._nodeId]);
+        if (cached) return cached.sheet;
+        var sheet = makeSheet(style, null);
+        apply(mapSet, sheets, [style._nodeId, { url: null, sheet: sheet }]);
         return sheet;
     }
     if (linkProto) {
@@ -296,18 +343,88 @@
             configurable: true, enumerable: true,
         });
         defineProperty(linkProto, 'sheet', {
-            get: function () {
-                var url = linkSheetUrl(this._nodeId);
-                if (url == null) return null;
-                var cached = apply(mapGet, sheets, [this._nodeId]);
-                if (cached && cached.url === url) return cached.sheet;
-                var sheet = makeSheet(this, url);
-                apply(mapSet, sheets, [this._nodeId, { url: url, sheet: sheet }]);
-                return sheet;
-            },
+            get: function () { return linkSheetOf(this); },
             configurable: true, enumerable: true,
         });
     }
+    // `style.sheet` (2f): a connected `<style>`'s sheet, else null.
+    var styleProto = g.HTMLStyleElement && g.HTMLStyleElement.prototype;
+    if (styleProto) {
+        defineProperty(styleProto, 'sheet', {
+            get: function () { return styleHasSheet(this._nodeId) ? styleSheetOf(this) : null; },
+            configurable: true, enumerable: true,
+        });
+    }
+
+    // `document.styleSheets` (compat round 7 2f — google's xjs base script
+    // reads `.length` before and after adding a `<style>`): a live
+    // StyleSheetList in tree order, `<style>` and `<link rel=stylesheet>`
+    // sheets of the document tree (`insertion.rs` `style_sheet_owners`).
+    // Each read of the list asks the host again, so it is live.
+    var makeElement = g.__mb_make_element;
+    var tagName = g.__mb_elem_tag_name;
+    function sheetAt(owners, i) {
+        var owner = makeElement(owners[i]);
+        return apply(toLower, tagName(owners[i]), []) === 'link'
+            ? linkSheetOf(owner)
+            : styleSheetOf(owner);
+    }
+    function StyleSheetList() { throw new TypeError('Illegal constructor'); }
+    var listProto = StyleSheetList.prototype;
+    defineProperty(g, 'StyleSheetList', {
+        value: StyleSheetList, writable: true, configurable: true, enumerable: false,
+    });
+    defineProperty(listProto, 'length', {
+        get: function () { return sheetOwners().length; },
+        configurable: true, enumerable: true,
+    });
+    defineProperty(listProto, 'item', {
+        value: function (i) {
+            var owners = sheetOwners();
+            i = i >>> 0;
+            return i < owners.length ? sheetAt(owners, i) : null;
+        },
+        writable: true, configurable: true, enumerable: true,
+    });
+    defineProperty(listProto, Symbol.iterator, {
+        value: function () {
+            var owners = sheetOwners(), i = 0;
+            return {
+                next: function () {
+                    return i < owners.length
+                        ? { value: sheetAt(owners, i++), done: false }
+                        : { value: undefined, done: true };
+                },
+            };
+        },
+        writable: true, configurable: true, enumerable: false,
+    });
+    // Index access (`styleSheets[i]`) through a proxy over the one list
+    // object; everything else falls through to it.
+    var isIndex = /^(0|[1-9][0-9]*)$/;
+    var reTest = RegExp.prototype.test;
+    var ProxyCtor = Proxy;
+    var reflectGet = Reflect.get, reflectHas = Reflect.has;
+    var styleSheets = new ProxyCtor(create(listProto), {
+        get: function (target, key, receiver) {
+            if (typeof key === 'string' && apply(reTest, isIndex, [key])) {
+                var owners = sheetOwners(), i = +key;
+                return i < owners.length ? sheetAt(owners, i) : undefined;
+            }
+            return reflectGet(target, key, receiver);
+        },
+        has: function (target, key) {
+            if (typeof key === 'string' && apply(reTest, isIndex, [key])) {
+                return +key < sheetOwners().length;
+            }
+            return reflectHas(target, key);
+        },
+    });
+    defineProperty(g.document, 'styleSheets', {
+        get: function () { return styleSheets; },
+        configurable: true, enumerable: true,
+    });
+
     // A link's sheet task ended, or the document's links at parse end
     // (`JsRuntime::run_link_tasks` / `fire_document_link_events`).
     defineProperty(g, '__mb_link_settled', {

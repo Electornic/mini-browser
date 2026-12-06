@@ -473,8 +473,8 @@
     // `show`/`showModal`/`close` (compat round 4 step 4a′, `popover.rs`),
     // `<a>`/`<area>` URL parts, `<canvas>` and `<audio>` (round 5 2a,
     // `html_api.rs`), `<img>` for `new Image()` (hani layer 4), `<script>` (round 5 3b,
-    // `insertion.rs`), `<link>` (3c), `<slot>` (round 6 4b) and forms with their
-    // controls (round 7 1a). Every other element uses
+    // `insertion.rs`), `<link>` (3c), `<slot>` (round 6 4b), forms with their
+    // controls (round 7 1a) and `<style>` (round 7 2f). Every other element uses
     // `HTMLElement.prototype`.
     var tagProtos = new Map();
     var tagInterfaces = [['DIALOG', 'HTMLDialogElement'], ['A', 'HTMLAnchorElement'],
@@ -483,6 +483,8 @@
         ['LINK', 'HTMLLinkElement'], ['TEMPLATE', 'HTMLTemplateElement'],
         ['TABLE', 'HTMLTableElement'], ['IFRAME', 'HTMLIFrameElement'],
         ['SLOT', 'HTMLSlotElement'],
+        // `<style>` for `sheet` (round 7 2f, `insertion_boot.js`).
+        ['STYLE', 'HTMLStyleElement'],
         // Forms and their controls (compat round 7 1a — `submit()`,
         // `elements`, `form`; `activation_boot.js`, `dom_api_boot.js`).
         ['FORM', 'HTMLFormElement'], ['INPUT', 'HTMLInputElement'],

@@ -418,6 +418,50 @@ fn link_sheet_url(env: &Env, id: NodeId) -> Option<String> {
     env.links.borrow().sheet(id).map(|sheet| sheet.url.clone())
 }
 
+/// Whether `style.sheet` is a sheet: a connected `<style>` (in a shadow
+/// tree too — that sheet just isn't in `document.styleSheets`).
+fn style_has_sheet(env: &Env, id: NodeId) -> bool {
+    let document = env.dom.borrow();
+    document
+        .element_data(id)
+        .is_some_and(|e| e.tag_name.eq_ignore_ascii_case("style"))
+        && connected(&document, id)
+}
+
+/// The owner nodes of `document.styleSheets` in tree order (compat round 7
+/// 2f): every `<style>` in the document tree, and every link `link.sheet`
+/// shows (`link_sheet_url`). The walk is `sheet_list::sources`' — shadow
+/// trees and `<template>` contents are outside it — except that an empty
+/// `<style>` counts (it has a sheet with no rules; the cascade skips it)
+/// and a link keeps its sheet while it has `disabled` (`sheet.disabled`
+/// reads true), so the list and `link.sheet` agree.
+fn style_sheet_owners(env: &Env) -> Vec<u32> {
+    let document = env.dom.borrow();
+    let links = env.links.borrow();
+    let mut out = Vec::new();
+    let mut stack: Vec<NodeId> = document.roots().iter().rev().copied().collect();
+    while let Some(id) = stack.pop() {
+        let Some(node) = document.get(id) else {
+            continue;
+        };
+        let NodeType::Element(element) = &node.node_type else {
+            continue;
+        };
+        if element.tag_name.eq_ignore_ascii_case("style") {
+            out.push(id.raw());
+            continue;
+        }
+        if element.tag_name.eq_ignore_ascii_case("link")
+            && links::is_stylesheet_rel(element.attributes.get("rel"))
+            && links.sheet(id).is_some()
+        {
+            out.push(id.raw());
+        }
+        stack.extend(node.children.iter().rev().copied());
+    }
+    out
+}
+
 /// Run a prepared inline dynamic script now, in this context (see the
 /// header). An exception comes back to the JS caller, which reports it.
 fn run_inline(ctx: &Ctx<'_>, env: &Env, id: NodeId) -> Result<()> {
@@ -471,6 +515,16 @@ pub(super) fn register_insertion(ctx: &Ctx<'_>, env: Env) -> Result<()> {
         Func::from(move |id: u32| -> Option<String> {
             link_sheet_url(&env_s, NodeId::from_raw(id))
         }),
+    )?;
+    let env_o = env.clone();
+    globals.set(
+        "__mb_insertion_sheet_owners",
+        Func::from(move || -> Vec<u32> { style_sheet_owners(&env_o) }),
+    )?;
+    let env_t = env.clone();
+    globals.set(
+        "__mb_insertion_style_sheet",
+        Func::from(move |id: u32| -> bool { style_has_sheet(&env_t, NodeId::from_raw(id)) }),
     )?;
     globals.set(
         "__mb_insertion_run_inline",

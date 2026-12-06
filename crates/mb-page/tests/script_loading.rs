@@ -675,6 +675,75 @@ fn cross_origin_css_rules_throws() {
 }
 
 #[test]
+fn document_style_sheets_lists_style_and_link_sheets_in_tree_order() {
+    // Compat round 7 2f: a live StyleSheetList of the document tree's
+    // `<style>` and stylesheet `<link>` sheets, the same objects as
+    // `link.sheet` / `style.sheet`, and one added by script shows at once.
+    let (port, _) = serve(&[
+        ("/a.css", "200 OK", CSS, "p { color: red }"),
+        (
+            "/page.html",
+            "200 OK",
+            HTML,
+            "<html><head><link id=l rel=stylesheet href=/a.css media=screen>\
+             <style id=s title=main>p { color: blue }</style><style id=e></style></head>\
+             <body><script>var log = [];\
+             var ss = document.styleSheets, l = document.getElementById('l'),\
+                 s = document.getElementById('s');\
+             log.push(ss.length + ':' + (ss instanceof StyleSheetList) + ':' + (document.styleSheets === ss));\
+             log.push(ss[0].href.slice(-6) + ':' + (ss[0].ownerNode === l) + ':' + (ss[0] === l.sheet)\
+               + ':' + ss[0].media.mediaText);\
+             log.push(String(ss[1].href) + ':' + (ss.item(1).ownerNode === s) + ':' + (s.sheet === ss[1])\
+               + ':' + ss[1].title + ':' + ss[1].type + ':' + (ss[1] instanceof CSSStyleSheet));\
+             log.push(ss.item(9) + ':' + ss[9] + ':' + (1 in ss) + ':' + (9 in ss));\
+             var n = 0; for (var x of ss) n++; log.push('iter:' + n);\
+             log.push('rules:' + ss[1].cssRules.length + ':' + ss[1].insertRule('a{}', 0)\
+               + ':' + ss[1].cssRules.length);\
+             ss[1].deleteRule(0);\
+             var d = document.createElement('style'); log.push('detached:' + d.sheet);\
+             document.head.appendChild(d); d.appendChild(document.createTextNode('b { color: red }'));\
+             log.push('added:' + ss.length + ':' + (ss[ss.length - 1].ownerNode === d));\
+             s.remove(); log.push('removed:' + ss.length + ':' + s.sheet);\
+             </script></body></html>",
+        ),
+    ]);
+    let mut browser = navigated(port, "/page.html");
+    assert_eq!(
+        log_of(&mut browser),
+        "\"3:true:true /a.css:true:true:screen null:true:true:main:text/css:true \
+         null:undefined:true:false iter:3 rules:0:0:0 detached:null added:4:true \
+         removed:3:null\""
+    );
+    assert!(console_lines(&browser, "error").is_empty());
+}
+
+#[test]
+fn google_install_css_shape_sees_its_style_sheet() {
+    // google's xjs base script (`_F_installCss`): count the sheets, add a
+    // `<style>` to the head, check the count grew, then find the sheet by
+    // `ownerNode` (an Array `find` over the list) and read its rules. It
+    // threw on `document.styleSheets.length` before 2f.
+    let (port, _) = serve(&[(
+        "/page.html",
+        "200 OK",
+        HTML,
+        "<html><head></head><body><script>var log = [];\
+         var b = document.styleSheets.length, head = document.getElementsByTagName('HEAD')[0],\
+             d = document.createElement('STYLE');\
+         d.setAttribute('data-late-css', ''); head.appendChild(d);\
+         d.appendChild(document.createTextNode('.x { color: red }'));\
+         log.push(document.styleSheets.length <= b ? 'Cc' : 'grew');\
+         var found = Array.prototype.find.call(document.styleSheets, function (c) {\
+           return c.ownerNode === d; });\
+         log.push((found === d.sheet) + ':' + found.cssRules.length);\
+         </script></body></html>",
+    )]);
+    let mut browser = navigated(port, "/page.html");
+    assert_eq!(log_of(&mut browser), "\"grew true:0\"");
+    assert!(console_lines(&browser, "error").is_empty());
+}
+
+#[test]
 fn initial_link_fires_load() {
     // The document's own links fire `load` (fetched) / `error` (not) as
     // parsing ends — after the parser-blocking scripts, before
