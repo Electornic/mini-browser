@@ -10,7 +10,8 @@
 // inserting every rule into its own empty `<style>` (bbc); emotion inserts
 // at `cssRules.length`.
 //
-// An edit list remembers the element text it was split from. When the text
+// Reading `cssRules` only splits the text; the text stays the sheet until
+// an edit. An edit list remembers the element text it was split from. When the text
 // changes (`textContent = …`, a text node added) the sheet is that new text
 // again and the edits are gone — Chrome makes a new sheet then too.
 //
@@ -29,6 +30,9 @@ pub(crate) struct CssomSheet {
     /// The element text the list was split from.
     base: String,
     rules: Vec<String>,
+    /// An `insertRule` / `deleteRule` changed the list. Until then the
+    /// list is only a reading (`cssRules`) and the text stays the sheet.
+    edited: bool,
 }
 
 /// Every `<style>` sheet with a materialized rule list, by node.
@@ -57,35 +61,37 @@ impl EditError {
 }
 
 impl CssomSheets {
-    /// The sheet's rules while the element's text is still `text` (the
-    /// edits stand), else `None` — the text is the sheet.
+    /// The sheet's rules while edits stand on text that is still `text`,
+    /// else `None` — the text is the sheet.
     pub(crate) fn rules(&self, node: NodeId, text: &str) -> Option<&[String]> {
         self.sheets
             .get(&node.raw())
-            .filter(|sheet| sheet.base == text)
+            .filter(|sheet| sheet.edited && sheet.base == text)
             .map(|sheet| sheet.rules.as_slice())
     }
 
-    /// The rule list for `text`, split from it when there is none (or the
-    /// text moved on).
-    fn list(&mut self, node: NodeId, text: String) -> &mut Vec<String> {
+    /// The sheet for `text`, its list split from it when there is none (or
+    /// the text moved on).
+    fn list(&mut self, node: NodeId, text: String) -> &mut CssomSheet {
         let sheet = self.sheets.entry(node.raw()).or_insert_with(|| CssomSheet {
             base: String::new(),
             rules: Vec::new(),
+            edited: false,
         });
         if sheet.base != text {
             sheet.rules = split_rules(&text);
             sheet.base = text;
+            sheet.edited = false;
         }
-        &mut sheet.rules
+        sheet
     }
 
     pub(crate) fn len(&mut self, node: NodeId, text: String) -> usize {
-        self.list(node, text).len()
+        self.list(node, text).rules.len()
     }
 
     pub(crate) fn rule(&mut self, node: NodeId, text: String, index: usize) -> Option<String> {
-        self.list(node, text).get(index).cloned()
+        self.list(node, text).rules.get(index).cloned()
     }
 
     /// CSSOM `insertRule`: `rule` must be exactly one rule; `index` at
@@ -101,14 +107,15 @@ impl CssomSheets {
         if parsed.len() != 1 {
             return Err(EditError::Syntax);
         }
-        let list = self.list(node, text);
-        if index > list.len() {
+        let sheet = self.list(node, text);
+        if index > sheet.rules.len() {
             return Err(EditError::IndexSize);
         }
-        if list.len() >= MAX_RULES_PER_SHEET {
+        if sheet.rules.len() >= MAX_RULES_PER_SHEET {
             return Err(EditError::Quota);
         }
-        list.insert(index, parsed.remove(0));
+        sheet.rules.insert(index, parsed.remove(0));
+        sheet.edited = true;
         Ok(index)
     }
 
@@ -119,11 +126,12 @@ impl CssomSheets {
         text: String,
         index: usize,
     ) -> Result<(), EditError> {
-        let list = self.list(node, text);
-        if index >= list.len() {
+        let sheet = self.list(node, text);
+        if index >= sheet.rules.len() {
             return Err(EditError::IndexSize);
         }
-        list.remove(index);
+        sheet.rules.remove(index);
+        sheet.edited = true;
         Ok(())
     }
 }
@@ -238,6 +246,8 @@ mod tests {
         let mut sheets = CssomSheets::default();
         let node = NodeId::from_raw(7);
         assert_eq!(sheets.len(node, ".a{}".into()), 1);
+        // Read only: the text is still the sheet.
+        assert!(sheets.rules(node, ".a{}").is_none());
         assert_eq!(sheets.insert(node, ".a{}".into(), ".b{}", 1), Ok(1));
         assert_eq!(sheets.insert(node, ".a{}".into(), ".c{}", 0), Ok(0));
         assert_eq!(
@@ -265,6 +275,6 @@ mod tests {
         // New text: the sheet is that text again.
         assert!(sheets.rules(node, ".z{}").is_none());
         assert_eq!(sheets.len(node, ".z{}".into()), 1);
-        assert_eq!(sheets.rules(node, ".z{}").unwrap(), &[".z{}".to_string()]);
+        assert!(sheets.rules(node, ".z{}").is_none());
     }
 }
