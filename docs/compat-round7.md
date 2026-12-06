@@ -1,6 +1,6 @@
 # 호환성 7차 설계 — 써 보니 깨지는 것 (체감 품질)
 
-> 상태: **결정 반영 (2026-12-06)** — D1–D7 은 사용자 "권고대로 반영해줘"로 정함(아래 각 항목). 초안은 사용자 "일단 문서로 정리하자 이걸 7차로 잡으면 될듯"(`3b3a1cf`). 근거는 [라이브 QA 진단](live-qa-2026-12-06.md)(작업 세션 r7-diag, 완료 — `fdd02f1`·`8c0e5b5`·`0a69d32`·`0ad3bc4`)과 메인 세션의 Chrome 비교. 진단 최종 순위로 단계를 다시 짰다(2026-12-06) — D8(범위)은 사용자 "가 (권고, 26–30일)"로 정함. **0단계 완료(2026-12-06, 작업 세션 — [결과](#결과--0단계-2026-12-06), 기준 라벨 `r7-base`) — 1단계 대기.** D2 숫자 목표도 사용자 "권고대로"로 정함. 남은 것: 라이브 스모크 1번(사용자).
+> 상태: **결정 반영 (2026-12-06)** — D1–D7 은 사용자 "권고대로 반영해줘"로 정함(아래 각 항목). 초안은 사용자 "일단 문서로 정리하자 이걸 7차로 잡으면 될듯"(`3b3a1cf`). 근거는 [라이브 QA 진단](live-qa-2026-12-06.md)(작업 세션 r7-diag, 완료 — `fdd02f1`·`8c0e5b5`·`0a69d32`·`0ad3bc4`)과 메인 세션의 Chrome 비교. 진단 최종 순위로 단계를 다시 짰다(2026-12-06) — D8(범위)은 사용자 "가 (권고, 26–30일)"로 정함. **0단계 완료(2026-12-06, 작업 세션 — [결과](#결과--0단계-2026-12-06), 기준 라벨 `r7-base`).** D2 숫자 목표도 사용자 "권고대로"로 정함. **1단계 완료(2026-12-06, 작업 세션 — [결과](#결과--1단계-2026-12-06), 라벨 `r7-s1`, 1699) — 2단계 대기.** 남은 것: 1단계 끝 라이브 스모크 1·3·4·5(사용자).
 
 ## 왜 7차를 이렇게 잡나
 
@@ -269,6 +269,105 @@
   - 라이브 스모크: 단계별 표 그대로.
 
 **결정(2026-12-06, 사용자 "권고대로")**: 위 숫자 목표 그대로 — 7차 판정은 이 표와 코퍼스 ①–⑦ 회귀 금지(`r6-final`)로 한다.
+
+## 결과 — 1단계 (2026-12-06)
+
+작업 세션 하나. 하위 부분마다 로컬 커밋과 코퍼스 라벨을 남겼다. 모두 오프라인(`MB_NET_CACHE_OFFLINE=1`)으로 돌렸고 실사이트에는 가지 않았다. 테스트 1682 → **1699**(+17 = 새 테스트 11 + `live_qa` 의 `#[ignore]` 를 뗀 6), clippy·fmt 깨끗. 1단계 끝 라벨은 **`r7-s1`**.
+
+| 부분 | 커밋 | 라벨 | 테스트 | 무엇 |
+|---|---|---|---|---|
+| 1a | `0932381` | `r7-s1a` | 1688 | `form.submit()`·`requestSubmit()`·`element.form`·`form.elements`·`document.forms` + 키보드 이벤트 `keyCode` 등 |
+| 1b | `daedd35` | `r7-s1b` | 1690 | 버튼형 `<input>` 라벨 그리기 |
+| 1c | `8a55648` | `r7-s1c` | 1693 | `box-sizing:border-box` 의 `height`·`min-height`·`max-height` |
+| 1d | `1c78168` | `r7-s1d` | 1699 | 상자 transform 표(캐럿·조합 밑줄·IME 자리·`getBoundingClientRect`·값 글자 원점) |
+| 문서 | 이 절의 커밋 | `r7-s1` | 1699 | 이 절, `AGENTS.md`·`history.md` 테스트 수 |
+
+`live_qa.rs` 의 진단 `#[ignore]` 10 개 중 6 개를 뗐다(1a `script_submit_from_enter_handler_navigates` · 1b `submit_input_paints_its_label` · 1c `border_box_height_includes_padding_and_border` · 1d `caret_follows_a_transformed_field`·`caret_row_matches_the_value_row`·`bounding_rect_includes_translate`). 남은 4 개는 뒤 단계 몫이다(2단계 `logger_globals_exist` · 3단계 `floats_between_whitespace_sit_side_by_side`·`percent_width_descendant_does_not_squeeze_flex_siblings`·`text_indent_moves_the_first_line`).
+
+### 1a 폼 스크립트 API
+
+- `HTMLFormElement.prototype.submit` = 이벤트·검증 없이 제출(명세). 활성화 큐에 새 종류 `SUBMIT_SILENT` 를 넣고, 호스트 쪽은 `ActivationAction::Submit { form, submitter, event }` 하나로 받는다 — 암묵 제출(Enter)·단추 클릭과 같은 `try_submit_form` 길(정책 게이트·GET 쿼리 인코딩 그대로).
+- `requestSubmit(submitter?)`: submitter 가 제출 단추가 아니면 `TypeError`, 다른 폼 것이면 `NotFoundError`. 그다음 검증(`invalid` 이벤트) → 취소 가능한 신뢰 `submit` 이벤트(`event.submitter`) → 막히지 않으면 제출. 검증은 `required` 만 본다(글칸·textarea·체크박스·라디오 묶음·select; `novalidate`·`formnovalidate`, `disabled`·`readonly` 는 뺌). `checkValidity`·`reportValidity` 도 같은 판정.
+- `element.form`(input·button·select·textarea·fieldset·output·object), `form.elements`(라이브 — 폼 주인이 이 폼인 listed 요소, `input type=image` 제외)·`form.length`, `document.forms`. 태그별 프로토타입 표에 위 여덟 태그를 더했다.
+- **바뀐 동작 둘**(테스트로 고정):
+  - 단추를 눌러 제출하면 그 단추의 `name=value` 가 쿼리에 들어간다(명세 — 전엔 빠졌다). `formaction`·`formmethod` 도 그 단추 것이 이긴다.
+  - 키보드 이벤트에 `keyCode`·`which`·`charCode`·`code`·`location`·`repeat`·`isComposing`·수정 키 false 가 생겼다. google 의 Enter 처리기는 `e.keyCode === 13` 을 본다 — 이것이 없어 처리기가 아무 일도 안 하고 우리 암묵 제출이 대신 돌았다(첫 테스트가 그걸 잡았다).
+- 에이전트 시나리오(새 예제 `mb-agent` `agent_search URL SELECTOR TEXT` — MCP `type` + `submit` 과 같은 `AgentBrowser::type_text`, 오프라인 강제):
+  - google `textarea[name=q]` "안녕 abc" → 주소창 `https://www.google.com/search?q=%EC%95%88%EB%85%95+abc&sca_esv=…` — **검색 요청 나감**(캐시 미스가 성공 신호).
+  - daum `#q` → `https://search.daum.net/search?w=tot&DA=YZR&t__nil_searchbox=btn&q=…&q=…` — **나감**. `q` 가 두 번인 것은 daum 처리기가 `submit()` 전에 숨은 `q` 를 하나 더 붙이기 때문(페이지 자신의 DOM — 우리 몫 아님).
+  - 기본 승인 정책(`deny`)에선 daum 이 다른 출처(`search.daum.net`)라 거절된다 — 정책대로. 예제는 "페이지가 요청했는가" 를 보려고 `auto` 로 돈다.
+- 코퍼스(`r7-s1a` 대 `r7-base`): 차이 0(mdn 잡음만).
+
+### 1b 버튼형 `<input>` 라벨
+
+- `type=submit|reset|button` 은 `value`(없으면 "Submit"/"Reset"/"") 를 상자 가운데에 그린다 — 줄바꿈 없음(`white-space:pre` 처럼), 세로는 반 행간으로 가운데, 라벨이 상자보다 넓으면 왼쪽 맞춤. 고유 폭은 라벨 폭(`measure_text_width`) + padding.
+- UA 기본: 이 셋은 글칸의 폭 200 을 쓰지 않고 회색(239) 배경 + `padding: 1px 6px`.
+- google 오프라인: "Google 검색" 104×38 · "I'm Feeling Lucky" 134×38(Chrome 107×36 · 143×36). **빈 단추 0.**
+- 코퍼스(`r7-s1b` 대 `r7-s1a`): `texts7` google 13→15(그 두 라벨) · d2 166→167("구독신청" 단추). 나머지 0.
+
+### 1c `box-sizing:border-box` 높이
+
+- `height_value`(`layout/properties.rs`)가 border-box 면 선언값에서 세로 padding + border 를 뺀다(0 아래로는 안 감). `min-height`·`max-height`·aspect-ratio 의 폭 계산이 모두 이 함수를 지나 같이 맞는다(aspect-ratio 가 padding 을 두 번 세던 것도 같이 고쳐짐). taffy 경로(flex·grid)는 원래 맞았다.
+- 한계: 퍼센트 padding 은 여기서 0 으로 친다(높이를 정하는 시점에 폭 기준을 안 넘김). 코퍼스에서 걸린 곳은 못 봤다.
+- 오프라인 측정(목표와 같음): naver `#query` **58**(92) · google `a.gb_A` 알약 **40**(60) · enwiki `#searchInput` **32**(42) · apple `.tile-wrapper`(min-height 580) **580**(684).
+- 코퍼스(`r7-s1c` 대 `r7-s1b`, 차이 28 — 요소 목록 diff 는 전부 0, 관찰 diff 는 좌표뿐):
+
+| 사이트 | 바뀐 것 | 왜 |
+|---|---|---|
+| apple | 문서 높이 6879→6183 | 히어로 타일들 684→580 등 border-box `min-height` |
+| kakaocorp | 문서 높이 10810→8310 | `div.cont_home` 안 판들이 줄어 본문 9576→7076. `elements.txt` 같음. 어느 판이 얼마인지 하나하나 대조하진 않았다 |
+| daum | 문서 높이 4810→4574 · `text_overlap7` 102→**97**(other 23→18) · `viewport_elements` 49→53 · `unreachable.txt` 한 줄 교체 | 판 높이가 줄어 위쪽 판끼리 덜 겹침 · 첫 화면에 요소 넷 더 들어옴 · 뉴스 목록 한 링크가 덮이고 다른 한 링크가 풀림(개수 같음) |
+| github | 문서 높이 6742→6720 · `text_cut` 16→23 · `text_hidden` 24→27(other 2→5) · `texts7` 453→450 | UnderlineNav 탭 라벨: 글 상자 21px 이 18px span 클립 안에 — 3px 잘림이 새로 셈에 듦(옛 "299" 같은 숫자 잘림은 사라짐). 화면에선 글자 아래 3px |
+| yna | 문서 높이 12916→12743 · `text_cut` 29→25 | 칸 높이가 맞아 잘림 넷 풀림 |
+| enwiki · korea-kr · mdn · rustlang | 문서 높이 −10 · −33 · −27 · −60 | 검색칸·단추 높이 |
+
+- github `text_cut` +7 은 숫자로는 나빠졌지만 원인은 span 이 border-box 선언대로 18 로 줄어든 것 — 그 안에 줄 높이 21 의 글 상자를 어떻게 넣느냐가 3단계(글) 몫이다. Chrome 화면과 나란히 대 보진 않았다. 회귀로 보지 않았다.
+
+### 1d 상자 transform 표
+
+- `view::TransformTable`(`view/transforms.rs`): 레이아웃 트리를 한 번 걸어 상자마다 루트부터 쌓인 그리기 행렬(`render::transform_for` 를 표시 목록과 같은 순서로 합성)을 담는다. 단위 행렬이 아닌 것만, 요소의 첫 상자가 대표. `DocumentView.transforms` 로 프레임마다 만든다(daum 0.10ms/프레임 중앙값 — `MB_PROFILE` `view::transforms`).
+- 이 표를 읽는 곳: 캐럿 · 조합 밑줄 · IME 후보 창 자리(`field_caret_rect`) · 스크립트에 넘기는 사각형(`getBoundingClientRect` — `ElementRect.painted`). 값 글자 원점은 `render::field_text_origin` 하나를 값 그리기와 캐럿이 같이 쓴다. 축 정렬 행렬이면 캐럿 막대를 변환된 좌표의 사각형으로, 회전이면 `TransformGroup` 으로 그린다.
+- `offsetWidth/Height` 는 레이아웃 크기 그대로(명세 — transform 무시), `getBoundingClientRect` 만 그린 자리. 에이전트 클릭 대상(`mb-agent` `index.rs`)은 원래 자기 걷기로 transform 을 반영했고, 사각형 변환만 같은 `transformed_bounds` 를 쓰게 했다.
+- naver 오프라인(`live_qa caret`): "안" 글자 x 384 · y 203.2, 밑줄 x **384** · y 225.2 · 폭 18.2, 캐럿 **402.2** / 202.2, IME 자리 402.2 / 202.2. 전: 밑줄 738 · 캐럿 756.2(353px 오른쪽). **조합 글자·밑줄·캐럿이 한 자리.**
+- 코퍼스(`r7-s1d` 대 `r7-s1c`): 차이 0(mdn 잡음만).
+
+### 측정 — `r7-base` 대비
+
+- **코퍼스 ①–⑥**: `compat-compare.py --base-columns r7-base r7-s1d` 차이 30 = 위 1b 의 `texts7` 2 + 1c 의 28(mdn 잡음 2 포함). ① 못 맞춤 3/20 · ②′ · ②s · ③ · ④ · ⑤ · ⑥(`shadow7_*` 6/6) 그대로.
+- **0c 겹친 글 쌍**: daum 102 → **97**(1c — other 23→18), apple 169 · enwiki 45 · korea-kr 6 · kakaocorp 5 · kowiki 3 그대로. 3단계 목표 숫자는 이 열로 다시 본다.
+- **⑦**(같은 세션 교대 — `r7-base`(=`5c35545`) 엔진 probe 를 임시 worktree 에서 빌드, A×5 B×5 A×5 B×5, 각 값은 probe 의 5회 최소, 표는 10회 최소, ms):
+
+| 사이트 | `r7-base` | `r7-s1d` | 비 |
+|---|---:|---:|---:|
+| enwiki | 213.7 | 210.7 | 0.986 |
+| github | 149.6 | 149.2 | 0.997 |
+| yna | 184.4 | 183.7 | 0.996 |
+| apple | 69.1 | 69.4 | 1.004 |
+
+  요소 수·DOM 노드 수도 넷 다 같다. `style_layout_ms` 는 transform 표를 안 잰다 — 그 몫은 위 0.10ms.
+- **0b 타이핑**("안녕하세요", `frame_replay`, release, 오프라인, 다른 빌드 없을 때). 처음 한 번 따로 잰 daum 이 100.0 → 104.0 으로 보여, `r7-base` `frame_replay` 를 따로 빌드해 같은 세션에서 base/head 를 셋씩 번갈아 다시 쟀다(중앙값의 중앙값, ms/타):
+
+| 사이트 · 칸 | `r7-base` 중앙값 | `r7-s1d` 중앙값 | `r7-base` p95 | `r7-s1d` p95 | 래스터 몫 |
+|---|---:|---:|---:|---:|---:|
+| daum `#q` | 102.4 | 101.5 | 103.6 | 102.9 | 6.4 → 6.3 |
+| google `textarea[name=q]` | 20.7 | 20.6 | 23.6 | 22.6 | 1.5 → 1.7 |
+
+  회귀 없음. 0단계 표의 숫자(100.0 · 23.8)와의 차이는 세션 사이 흔들림이다.
+
+### 찾은 것 (1단계 범위 밖)
+
+- **`document.activeElement` 가 없다**(Document 에 — shadow root 쪽 흉내만 있음). 포커스 자체는 맞게 옮겨지지만 `frame_replay`·`live_qa` 의 "focus=false" 는 이것 때문. 스크립트가 이것으로 포커스를 확인하는 사이트가 있으면 깨진다. 2단계(웹 데이터 객체)와 같이 볼 만한 작은 일.
+- github 탭 라벨 3px 잘림(위 1c) — 3단계 글 상자 높이와 같이.
+- border-box 높이의 퍼센트 padding(위 1c 한계).
+
+### 1단계 끝 스모크 (사용자 — [`live-smoke.md`](live-smoke.md) 1·3·4·5)
+
+| # | 결과 | 메모 |
+|---|---|---|
+| 1 | | |
+| 3 | | |
+| 4 | | |
+| 5 | | |
 
 ## 결정 (2026-12-06 확정)
 
