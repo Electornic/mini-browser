@@ -1,8 +1,8 @@
 # 호환성 6차 설계 — DOM 기초(주석·템플릿·조각) + 앱 깨우기 + 카운터·성능 + Shadow DOM
 
-> 상태: **설계 확정 (2026-12-05)** — 결정 D1–D11 은 사용자가 권고안대로 정했다("권고대로" — D1 의 설명형 UA·저장소 주소 포함). 다음 = 0단계(측정 정비). 진행 중에 올 결정 지점: P3 의 `intercepted6` 이 사람 판정(56)과 다를 때, 보충 청크 404(D1 B 로 갈지), 단계마다의 멈춤 조건. 같은 날 코드 대조 검토를 반영했다 — 바로잡은 것은 [리뷰가 바로잡은 것](#리뷰가-바로잡은-것)에 모았고 본문은 이미 고쳤다. 출발점은 `main` `19798dc`(테스트 1570, 호환성 5차 완료 — [compat-round5.md](compat-round5.md#판정--r5-final-2026-12-05--5차-완료-사용자-확인-이대로-완료)).
+> 상태: **설계 확정 (2026-12-05)** — 결정 D1–D11 은 사용자가 권고안대로 정했다("권고대로" — D1 의 설명형 UA·저장소 주소 포함). 다음 = 0단계(측정 정비). 진행 중에 올 결정 지점: P3 의 `intercepted6` 이 사람 판정(56)과 다를 때, 보충 청크 404(D1 B 로 갈지), 단계마다의 멈춤 조건. 같은 날 코드 대조 검토를 반영했다 — 바로잡은 것은 [리뷰가 바로잡은 것](#리뷰가-바로잡은-것)에 모았고 본문은 이미 고쳤다. 출발점은 `main` 5.5차 끝 — 엔진 `2f87f46`(테스트 1579, 코퍼스 출력은 5차 완료 `19798dc` 와 같다 — [compat-round5.5.md](compat-round5.5.md), [compat-round5.md](compat-round5.md#판정--r5-final-2026-12-05--5차-완료-사용자-확인-이대로-완료)).
 >
-> 이 문서의 수치는 모두 5차 동결 코퍼스(보충 뒤)를 오프라인으로 재생한 `r5-final`(`fcaa09f` 엔진) 출력, 그 캐시 본문을 센 값, 그리고 2026-12-05 의 오프라인 진단 네 갈래(daum·kakaocorp·Shadow DOM 수요·카운터/Bloom/작은 공백 — 모두 읽기 전용, `MB_NET_CACHE_OFFLINE=1`, 실사이트 방문 0)에서 나왔다. 예외 하나: [naver 라이브 로그](#naver-라이브-로그-2026-12-05-사용자-실행)는 사용자가 직접 띄운 `mb-shell` 의 터미널 출력이다(코퍼스가 아님 — 판정에 쓰지 않는다). 코드 위치는 `19798dc` 기준이다.
+> 이 문서의 수치는 모두 5차 동결 코퍼스(보충 뒤)를 오프라인으로 재생한 `r5-final`(`fcaa09f` 엔진) 출력, 그 캐시 본문을 센 값, 그리고 2026-12-05 의 오프라인 진단 네 갈래(daum·kakaocorp·Shadow DOM 수요·카운터/Bloom/작은 공백 — 모두 읽기 전용, `MB_NET_CACHE_OFFLINE=1`, 실사이트 방문 0)에서 나왔다. 예외 하나: [naver 라이브 로그](#naver-라이브-로그-2026-12-05-사용자-실행)는 사용자가 직접 띄운 `mb-shell` 의 터미널 출력이다(코퍼스가 아님 — 판정에 쓰지 않는다). 코드 위치는 5.5차 끝(`2f87f46`) 기준이다 — 5.5차 D10 이 파일 분리(JS 다리 본문 → `js/boot/*.js`, `state/editing.rs`·`js/exec.rs`·`view/mod.rs` 등) 뒤의 경로·줄로 고쳤다. 수치는 그대로 `fcaa09f`/`19798dc` 엔진에서 나온 것이다(5.5차는 코퍼스 출력을 바꾸지 않았다 — 시간만 다름, ⑦ 참고).
 
 이 문서만 읽고 어느 단계든 이어받을 수 있게 쓴다. 5차와 같은 틀이다: 단계마다 **목표 → 세부 항목 → 설계 결정 → 테스트 → 측정·완료 기준 → 위험 → 노력**. 용어(ours/browser-too, `ok*`, 라벨, 양파, 끼워 넣기, 표 밖 API)와 측정 프로토콜은 5차 [범위와 순서](compat-round5.md#범위와-순서)의 공통 규칙을 그대로 잇는다. 여기에는 6차에서 **달라지는 것**만 적는다.
 
@@ -16,25 +16,25 @@
 
 초안이 틀렸던 것(코드 대조 검토 — 본문은 이미 고쳤다):
 1. **보충 도구의 UA 는 `MiniBrowser/0.1` 이 아니다.** 하위 리소스·보충·robots 요청은 모두 **위장한 데스크톱 Chrome UA** 를 보낸다(`net.rs` 461–475 `build_agent`, `compat-corpus.sh` 46). `MiniBrowser/0.1` 은 JS 의 `navigator.userAgent` 뿐이다(`js/window.rs` 81). 그래서 D1 의 결정은 "설명형 UA 를 쓸까"가 아니라 "자동 수집에 위장 UA 를 계속 보낼까"다.
-2. **`template.content` 의 주 경로가 빠졌다.** Svelte 5·Lit 둘 다 `createElement('template'); t.innerHTML = html; t.content` 다. 지금 `innerHTML` 설정자(`element.rs` 170–220)는 템플릿의 **자식**으로 넣고, 늘 `<body>` 문맥으로 파싱한다(`html.rs` 120–131 — `<tr>`·`<td>`·`<option>` 이 버려짐). 직렬화(`serialize_node`, `element.rs` 1728–1755)에는 주석·템플릿 내용 분기가 없다. → 1b 에 넣었다.
-3. **MO 고리는 1024바퀴 상한에 걸리지 않는다.** 그 상한은 바깥 작업 고리만 지킨다(`js/mod.rs` 1127–1160). `drain_microtasks`(1112–1125)는 큐가 빌 때까지 돌고 QuickJS 인터럽트 처리기도 없다 — 자기 대상을 바꾸는 MO 콜백이 마이크로태스크로 전달되면 **영원히 돈다**(Robustness 규칙 3). → 전달 상한을 따로 둔다(D11).
-4. **MO 훅을 `mb-dom` 한 곳에 두면 Chrome 이 안 내는 기록이 생긴다.** 타이핑은 `value` 콘텐츠 속성을 쓰고(`state/mod.rs` 1988·2014, `state/ime.rs` 212), 체크 토글은 `checked` 속성을 쓴다(`js/activation.rs` 527). 훅은 **콘텐츠 속성 API 층**(`setAttribute`·`removeAttribute`·반사 설정자)에 둔다. Rust 훅은 `dom.borrow_mut()` 를 쥔 채 돌므로 기록은 `dom` 과 따로인 `RefCell` 에 `NodeId` 로 쌓고 **전달 때** 감싼다. 그리고 `innerHTML =` 는 옛 자식을 묘비로 만들고(`element.rs` 196–210) `makeNode` 는 죽은 id 에 `null` 을 준다(1364–1370) — `removedNodes` 에 `null` 이 들어간다. → D11.
+2. **`template.content` 의 주 경로가 빠졌다.** Svelte 5·Lit 둘 다 `createElement('template'); t.innerHTML = html; t.content` 다. 지금 `innerHTML` 설정자(`js/element.rs` 168–218)는 템플릿의 **자식**으로 넣고, 늘 `<body>` 문맥으로 파싱한다(`html.rs` 120–131 — `<tr>`·`<td>`·`<option>` 이 버려짐). 직렬화(`serialize_node`, `js/element.rs` 1119–1146)에는 주석·템플릿 내용 분기가 없다. → 1b 에 넣었다.
+3. **MO 고리는 1024바퀴 상한에 걸리지 않는다.** 그 상한은 바깥 작업 고리만 지킨다(`js/exec.rs` 289–326). `drain_microtasks`(274–287)는 큐가 빌 때까지 돌고 QuickJS 인터럽트 처리기도 없다 — 자기 대상을 바꾸는 MO 콜백이 마이크로태스크로 전달되면 **영원히 돈다**(Robustness 규칙 3). → 전달 상한을 따로 둔다(D11).
+4. **MO 훅을 `mb-dom` 한 곳에 두면 Chrome 이 안 내는 기록이 생긴다.** 타이핑은 `value` 콘텐츠 속성을 쓰고(`state/editing.rs` 26·55, `state/ime.rs` 212), 체크 토글은 `checked` 속성을 쓴다(`js/boot/activation_boot.js` 30). 훅은 **콘텐츠 속성 API 층**(`setAttribute`·`removeAttribute`·반사 설정자)에 둔다. Rust 훅은 `dom.borrow_mut()` 를 쥔 채 돌므로 기록은 `dom` 과 따로인 `RefCell` 에 `NodeId` 로 쌓고 **전달 때** 감싼다. 그리고 `innerHTML =` 는 옛 자식을 묘비로 만들고(`js/element.rs` 194–208) `makeNode` 는 죽은 id 에 `null` 을 준다(1364–1370) — `removedNodes` 에 `null` 이 들어간다. → D11.
 5. **아레나 노드 수 상한은 없다.** `MAX_DOM_DEPTH`(`dom.rs` 73)뿐이다. 초안은 있는 것처럼 썼다. → D11.
 6. **`compatMode` 를 "파서의 quirks 판정 그대로" 줄 수 없다.** `RcDom.quirks_mode` 는 읽히지 않고(`html.rs` 46–96), 조각 파싱 경로(대부분의 테스트 고정물)에는 doctype 이 없고(`drop_doctype: true`), 엔진은 늘 NoQuirks 로 캐스케이드·레이아웃한다(`cascade.rs` 51·309, `layout/mod.rs` 112–116). → 상수 `"CSS1Compat"`(엔진이 실제로 하는 것).
-7. **조각을 아레나 부모로 만들면 선택자가 틀린다.** `MatchingElement::parent_element`(`dom_select.rs` 112–114)는 아무 부모나 돌려준다 — 조각·`ShadowRoot` 가 부모가 되면 `>`·`:first-child`·`closest`·`frag.querySelector` 가 조각을 요소로 본다. 요소 아닌 부모면 `None`. 조각 흉내의 실제 자리도 더 많다(`element.rs` `makeFragment` 1449–1490·`appendChild`/`insertBefore` 의 펼치기 1029–1058, `_isFragment` 사용처 `custom_elements.rs` 247·`insertion.rs` 540·`platform.rs` 361·`dom_api.rs` 598·1012).
-8. **템플릿 ↔ 내용 연결이 정해지지 않았다.** `ElementData` 에 자리가 없어 곁 표가 필요하고, `clone_node`(`dom.rs` 692)·묘비·`nodes_equal`(`dom_api.rs` 270)·직렬화가 내용을 따라가야 한다. `content` 는 `protoFor`(`element.rs` 1349)로 `HTMLTemplateElement.prototype` 에 둔다(AGENTS.md 태그별 규칙 — `HTMLElement.prototype` 이면 `meta.content` 와 부딪힘). `contentWindow` 도 iframe 프로토타입에.
-9. **목록 마커 글을 넣으면 관찰이 넘친다.** `list-style`·`list-style-type` 은 `ValueKind::Other`(`properties.rs` 518–524 — `list-style: none outside` 는 통째로 버려지고 축약 펼치기 없음), `<li>` 에 UA `display: list-item` 이 없다. 그대로 마커 글을 내면 작성자가 `list-style: none` 으로 지운 내비 `<li>` 마다 "•" 가 붙는다. → D6 A 에 `list-style` 축약 파서·UA 기본값·"목록 항목" 정의를 넣고 노력을 올렸다.
+7. **조각을 아레나 부모로 만들면 선택자가 틀린다.** `MatchingElement::parent_element`(`dom_select.rs` 112–114)는 아무 부모나 돌려준다 — 조각·`ShadowRoot` 가 부모가 되면 `>`·`:first-child`·`closest`·`frag.querySelector` 가 조각을 요소로 본다. 요소 아닌 부모면 `None`. 조각 흉내의 실제 자리도 더 많다(`js/boot/dom_bootstrap.js` `makeFragment` 563–604·`appendChild`/`insertBefore` 의 펼치기 1029–1058, `_isFragment` 사용처 `js/boot/custom_elements_boot.js` 149·`js/boot/insertion_boot.js` 73·`js/boot/platform_boot.js` 272·`js/boot/dom_api_boot.js` 269·683).
+8. **템플릿 ↔ 내용 연결이 정해지지 않았다.** `ElementData` 에 자리가 없어 곁 표가 필요하고, `clone_node`(`dom.rs` 692)·묘비·`nodes_equal`(`dom_api.rs` 270)·직렬화가 내용을 따라가야 한다. `content` 는 `protoFor`(`js/boot/dom_bootstrap.js` 463)로 `HTMLTemplateElement.prototype` 에 둔다(AGENTS.md 태그별 규칙 — `HTMLElement.prototype` 이면 `meta.content` 와 부딪힘). `contentWindow` 도 iframe 프로토타입에.
+9. **목록 마커 글을 넣으면 관찰이 넘친다.** `list-style`·`list-style-type` 은 `ValueKind::Other`(`css/properties.rs` 518–524 — `list-style: none outside` 는 통째로 버려지고 축약 펼치기 없음), `<li>` 에 UA `display: list-item` 이 없다. 그대로 마커 글을 내면 작성자가 `list-style: none` 으로 지운 내비 `<li>` 마다 "•" 가 붙는다. → D6 A 에 `list-style` 축약 파서·UA 기본값·"목록 항목" 정의를 넣고 노력을 올렸다.
 10. **골든 #10 은 Chrome 이 1·1·1 을 냈을 것이다**(`ol` 에 `counter-reset` 없이 `li` 마다 따로 있는 `a` 가 각자 새 카운터를 만든다). #2 의 `before()` 는 요소 **밖**에 넣어 `:empty` 단언과 안 맞았다. → 둘 다 고침.
 11. **카운터 자리가 구체적이지 않았다.** `generated_content` 는 `::before`·`::after` 를 한 번에, 자식 고리 **뒤**에, 호스트 해시가 Bloom 필터에서 빠진 **뒤** 계산한다(`style/mod.rs` 439–535) — 둘로 나눠야 한다. 순서·상태 자리는 3c 에 적었다.
-12. **3a 의 두 방법 다 결함.** `StyledNode.children` 은 소유한 `Vec`(`style/mod.rs` 51)라 "경로 복사"도 경로 위 형제를 다 깊이 복사하고, 곁 목록은 소스 검사 `layout_code_iterates_children_only_through_flattened_children` 를 깬다. `build_document_view` 는 `styled` 를 소유하고 레이아웃 뒤엔 뿌리 값만 읽는다(`view.rs` 100–108·161–169) → `prepare` 가 트리를 **값으로 받아 제자리에서** 고친다(복사 0).
+12. **3a 의 두 방법 다 결함.** `StyledNode.children` 은 소유한 `Vec`(`style/mod.rs` 51)라 "경로 복사"도 경로 위 형제를 다 깊이 복사하고, 곁 목록은 소스 검사 `layout_code_iterates_children_only_through_flattened_children` 를 깬다. `build_document_view` 는 `styled` 를 소유하고 레이아웃 뒤엔 뿌리 값만 읽는다(`view/mod.rs` 120–128·181–189) → `prepare` 가 트리를 **값으로 받아 제자리에서** 고친다(복사 0).
 13. **shadow 캐스케이드 순서가 틀렸다.** "명시도 앞에 shadow 문맥"이 아니라 Cascade 5 는 **문맥이 층(layer)보다 앞**이고(요소에 붙은 스타일보다도), `!important` 에서 뒤집힌다. 지금 키는 (층 순위, 명시도, 순서).
-14. **4단계 11일은 낙관.** 평탄 트리로 부모를 걸어야 할 곳이 더 있다(`find_activation`·`contents_ancestor_href`·`reach::hit_reaches`·`:hover`/`:focus-within` 사슬·`inert`/`aria-hidden`/`lang` 상속·`insertion.rs`/`custom_elements.rs` 감싸기 목록에 `ShadowRoot` 메서드). 호버·포커스 경로를 `NodeId` 로 옮기는 것은 `dom.rs`·`style/mod.rs`·`state/{mod,events,pointer}.rs` 약 17곳. 닫힌 root 단단히 하기는 다리 전역 140개 중 39개만 지워지고 Rust 가 `__mb_dispatch_chain`·`__mb_run_timers`·`__mb_run_raf` 등을 **이름으로** 부르므로 그냥 지울 수 없다 — 코퍼스의 닫힌 root 는 0. → D5 에 "닫힘을 열림처럼(근사)" 하위 결정, 노력 14일.
+14. **4단계 11일은 낙관.** 평탄 트리로 부모를 걸어야 할 곳이 더 있다(`find_activation`·`contents_ancestor_href`·`reach::hit_reaches`·`:hover`/`:focus-within` 사슬·`inert`/`aria-hidden`/`lang` 상속·`js/boot/insertion_boot.js` 143–153·`js/boot/custom_elements_boot.js` 218–232 감싸기 목록에 `ShadowRoot` 메서드). 호버·포커스 경로를 `NodeId` 로 옮기는 것은 `dom.rs`·`style/mod.rs`·`state/{mod,events,pointer}.rs` 약 17곳. 닫힌 root 단단히 하기는 다리 전역 140개 중 39개만 지워지고 Rust 가 `__mb_dispatch_chain`·`__mb_run_timers`·`__mb_run_raf` 등을 **이름으로** 부르므로 그냥 지울 수 없다 — 코퍼스의 닫힌 root 는 0. → D5 에 "닫힘을 열림처럼(근사)" 하위 결정, 노력 14일.
 15. **⑦ 의 기준이 캐시 상태와 노이즈를 섞었다.** 보충이 enwiki `load.php` 를 채우면 DOM 이 바뀌고, `r6-base` 는 daum·kakaocorp·mdn 이 깨어나기 전이라 정당하게 느려진다. 5차 실행 간 흔들림은 ×1.124–1.163 — 5% 여유보다 크다. → **같은 세션에서 옛 엔진과 번갈아 재는** 방식으로(D9).
 16. **P2 의 `[src=…]` 는 콘솔 줄 꼴을 바꾼다.** 그 줄은 관찰의 `console:` 블록(관찰 계약·골든)으로 가고 `classify.rs` `message_of` 가 마지막 " at " 으로 자른다. → probe 전용 곁 통로로.
 17. **D3 에 선택지 C(MO 껍데기 없애기)가 빠졌다.** 껍데기 자체가 기능 검사를 속이는 표면(AGENTS.md)이고, core-js 가 죽은 MO 길을 고른 이유다.
 18. **노력 숫자가 D 표와 단계 표에서 달랐다**(D3 4 대 2a 3, D4 6 대 1a+1b 5, D6 4 대 3c 2.5). → 하나로 맞췄다.
 19. ⑤ 12/12 는 D5·D6 에 따라 항목 수가 달라지고, ⑥ 은 측정 절차·동결 목록이 없었고, 3d 는 결정이 없었고, ④ 의 `content`·`referrer` 속성 행은 너무 흔한 이름이라(`x.content.y of undefined` 가 모두 missing-api 가 됨) 오분류를 부른다. → D9·D10·0단계 P4·P5 에서 고침.
-20. 작은 것: `outerHTML`·`innerText` 는 다리에 **없다**(새 API 가 된다 — 6차에 안 넣음), `makeAttr` 는 `dom_api.rs` 522, Chrome 에서 `'--x' in el.style` 은 거짓(사용자 지정 속성은 `has` 에서 뺌, camelCase → kebab 변환 필요), `iframe.contentWindow` 근사와 `speechSynthesis` 거절의 차이 근거, `ResizeObserver` 의 `next_frame_delay`·settle 연결, React 19 의 `while (attrs.length) removeAttributeNode(attrs[0])` — 실제로 지우지 않으면 무한 고리, DSD 후처리는 문서 파싱에서만(`innerHTML` 은 shadow root 를 만들지 않음 — rcdom `attach_declarative_shadow` 가 `false` 라 `<template shadowrootmode>` 가 host 자식으로 남으니 떼어 냄), Lit 의 `walker.currentNode = fragment`(뿌리 = 문서)·`makeNode` 가 1·3 말고는 `null`, 4단계 뒤 보충 없음(mdn 미스 1 — 위험 낮음), 엔진 하위 리소스 받기에 시간 제한 없음(D11).
+20. 작은 것: `outerHTML`·`innerText` 는 다리에 **없다**(새 API 가 된다 — 6차에 안 넣음), `makeAttr` 는 `js/boot/dom_api_boot.js` 193, Chrome 에서 `'--x' in el.style` 은 거짓(사용자 지정 속성은 `has` 에서 뺌, camelCase → kebab 변환 필요), `iframe.contentWindow` 근사와 `speechSynthesis` 거절의 차이 근거, `ResizeObserver` 의 `next_frame_delay`·settle 연결, React 19 의 `while (attrs.length) removeAttributeNode(attrs[0])` — 실제로 지우지 않으면 무한 고리, DSD 후처리는 문서 파싱에서만(`innerHTML` 은 shadow root 를 만들지 않음 — rcdom `attach_declarative_shadow` 가 `false` 라 `<template shadowrootmode>` 가 host 자식으로 남으니 떼어 냄), Lit 의 `walker.currentNode = fragment`(뿌리 = 문서)·`makeNode` 가 1·3 말고는 `null`, 4단계 뒤 보충 없음(mdn 미스 1 — 위험 낮음), 엔진 하위 리소스 받기에 시간 제한 없음(D11).
 
 ---
 
@@ -44,8 +44,8 @@
 
 | 사이트 | 누락 | 원인(2026-12-05 진단) | 고치는 것 | 6차 자리 |
 |---|---|---|---|---|
-| daum | `textbox:검색` · `button:검색` · `link:메일` · `link:뉴스` | 서버 HTML `<body>` 에 마크업이 없다 — 메일·뉴스는 `tillerInitData` JSON, 검색 폼은 Svelte 5 번들(`t1.daumcdn.net/…/index.js`)의 문자열 템플릿(클라이언트 마운트, 수화 아님). 앱이 **마운트 전에 죽는다**. 5차가 본 "tiara `indexOf` page-bug"는 **오분류**: 스택은 `l ← _getReferrer ← … track(tiara) ← EL(index.js) ← index.js 최상위` — 죽는 것은 index.js(클래식 17/18 의 안 끝난 하나)이고 맨 위 프레임이 tiara 라 그쪽으로 잡혔다. 막힘 순서: ① `document.referrer` 없음 ② `iframe.contentWindow` 없음(`postMessage`) ③ Svelte 5 DOM 기본기 — `template.content` 없음, `innerHTML` 이 주석을 버림, `createComment` 없음, 글자 노드 `cloneNode` 없음, `importNode` 없음, 글자를 담은 조각 복제가 던짐, `Node.prototype` 의 `firstChild` 접근자를 조각에 부르면 던짐(우리 조각은 JS 껍데기 — `element.rs` `makeFragment`). Svelte 는 주석 앵커(`instanceof Comment`·`.data===""`·`before()`)를 곳곳에 쓴다 | 1단계 전부 | 1단계(+ 분류기 — 0단계 P2) |
-| kakaocorp | `textbox:검색어` · `link:채용` · `link:뉴스` | 셋 다 `div.container-doc[style="visibility:hidden"]` 아래. Vue 가 `windowWidth` 를 커밋하면 풀린다. **세 겹**: ① core-js 2.6.12(`_nuxt/de3c3b6.js`)가 `PromiseRejectionEvent` 가 없어 자기 Promise 로 바꾸고, 그 Promise 는 `MutationObserver`(`characterData`)로 콜백을 예약하는데 **우리 `MutationObserver` 는 아무 일도 안 하는 껍데기**(`dom_globals.rs` 238–251) → `.then` 이 영원히 안 돈다 → Nuxt `createApp` 이 첫 `await` 에서 멈춤(에러 0 — 그래서 콘솔이 조용했다). 5차 추측("동적 스크립트")은 틀렸다. ② `el.style` 프록시(`element.rs` 1404–1440 `makeStyle`)에 `has` 트랩이 없어 `'visibility' in el.style` 이 거짓 → Vue 2 가 `style="undefined: hidden"` 을 쓴다(실제 Vue 2.7.16 으로 확인) → 서버가 넣은 숨김이 안 풀린다. ③ `window.innerWidth`/`innerHeight` 없음 → 너비 분기가 모두 틀린 쪽. **그리고 캐시 공백**: ①을 모의로 풀면 `ChunkLoadError` — 라우트 `/` 가 요구하는 청크 `d8fba5e.js`·`40bfd0a.js` 가 녹화에 없다(녹화 때도 같은 자리에서 멈췄으므로) | 1c(`has`·`innerWidth`) · 2a(MO — D3) · 2d 보충(D1) | 1·2단계 |
+| daum | `textbox:검색` · `button:검색` · `link:메일` · `link:뉴스` | 서버 HTML `<body>` 에 마크업이 없다 — 메일·뉴스는 `tillerInitData` JSON, 검색 폼은 Svelte 5 번들(`t1.daumcdn.net/…/index.js`)의 문자열 템플릿(클라이언트 마운트, 수화 아님). 앱이 **마운트 전에 죽는다**. 5차가 본 "tiara `indexOf` page-bug"는 **오분류**: 스택은 `l ← _getReferrer ← … track(tiara) ← EL(index.js) ← index.js 최상위` — 죽는 것은 index.js(클래식 17/18 의 안 끝난 하나)이고 맨 위 프레임이 tiara 라 그쪽으로 잡혔다. 막힘 순서: ① `document.referrer` 없음 ② `iframe.contentWindow` 없음(`postMessage`) ③ Svelte 5 DOM 기본기 — `template.content` 없음, `innerHTML` 이 주석을 버림, `createComment` 없음, 글자 노드 `cloneNode` 없음, `importNode` 없음, 글자를 담은 조각 복제가 던짐, `Node.prototype` 의 `firstChild` 접근자를 조각에 부르면 던짐(우리 조각은 JS 껍데기 — `js/boot/dom_bootstrap.js` `makeFragment`). Svelte 는 주석 앵커(`instanceof Comment`·`.data===""`·`before()`)를 곳곳에 쓴다 | 1단계 전부 | 1단계(+ 분류기 — 0단계 P2) |
+| kakaocorp | `textbox:검색어` · `link:채용` · `link:뉴스` | 셋 다 `div.container-doc[style="visibility:hidden"]` 아래. Vue 가 `windowWidth` 를 커밋하면 풀린다. **세 겹**: ① core-js 2.6.12(`_nuxt/de3c3b6.js`)가 `PromiseRejectionEvent` 가 없어 자기 Promise 로 바꾸고, 그 Promise 는 `MutationObserver`(`characterData`)로 콜백을 예약하는데 **우리 `MutationObserver` 는 아무 일도 안 하는 껍데기**(`js/boot/dom_globals_boot.js` 200–213) → `.then` 이 영원히 안 돈다 → Nuxt `createApp` 이 첫 `await` 에서 멈춤(에러 0 — 그래서 콘솔이 조용했다). 5차 추측("동적 스크립트")은 틀렸다. ② `el.style` 프록시(`js/boot/dom_bootstrap.js` 518–554 `makeStyle`)에 `has` 트랩이 없어 `'visibility' in el.style` 이 거짓 → Vue 2 가 `style="undefined: hidden"` 을 쓴다(실제 Vue 2.7.16 으로 확인) → 서버가 넣은 숨김이 안 풀린다. ③ `window.innerWidth`/`innerHeight` 없음 → 너비 분기가 모두 틀린 쪽. **그리고 캐시 공백**: ①을 모의로 풀면 `ChunkLoadError` — 라우트 `/` 가 요구하는 청크 `d8fba5e.js`·`40bfd0a.js` 가 녹화에 없다(녹화 때도 같은 자리에서 멈췄으므로) | 1c(`has`·`innerWidth`) · 2a(MO — D3) · 2d 보충(D1) | 1·2단계 |
 | hani | `link:경제` | React #418 ×9·#425·#423 — 수화 실패 뒤 클라이언트 렌더. **주석 가설은 기각**: 캐시 HTML 에 `<!--` 가 0개(Suspense·글자 구분 표시 없음) | 2c 조사(시간 상한) | 2단계 |
 | velog | `button:로그인` | 수화 포기 뒤 React 19 호스트 싱글턴 획득의 `removeAttributeNode` 없음(5차 "안 쓰기"). 캐시 HTML 주석 0 — 주석 가설 기각 | 1c `removeAttributeNode`(D7) · 2c 조사 | 1·2단계 |
 | enwiki | `link:main page` | 동적 `load.php` 2 가 5차 보충 때 **429** — 캐시가 비어 잴 수 없음 | 2d 보충(D1) | 2단계 |
@@ -58,14 +58,14 @@
 | 공백 | 지금 | 위치 |
 |---|---|---|
 | 노드 종류 | `NodeType` 은 `Element`·`Text` 뿐. 파서가 주석을 버린다. `<template>` 의 내용(rcdom `template_contents`)을 안 걷는다 | `mb-dom/src/dom.rs` 35, `mb-dom/src/html.rs` 256 `create_node` |
-| `DocumentFragment` | JS 껍데기 — 아레나 노드가 아님. `Node.prototype` 접근자·`before`/`append` 가 조각에서 안 됨 | `element.rs` `makeFragment` 1449–1490 · 펼치기 1029–1058, `_isFragment` 사용처 `custom_elements.rs` 247·`insertion.rs` 540·`platform.rs` 361·`dom_api.rs` 598·1012 |
-| `innerHTML` | 템플릿에도 자식으로 넣음, 늘 `<body>` 문맥 파싱, 직렬화에 주석·템플릿 내용 분기 없음. 옛 자식은 묘비(떼어 내지 않음) | `element.rs` 170–220·196–210·1728–1755, `html.rs` 120–131 |
+| `DocumentFragment` | JS 껍데기 — 아레나 노드가 아님. `Node.prototype` 접근자·`before`/`append` 가 조각에서 안 됨 | `js/boot/dom_bootstrap.js` `makeFragment` 563–604 · 펼치기 1029–1058, `_isFragment` 사용처 `js/boot/custom_elements_boot.js` 149·`js/boot/insertion_boot.js` 73·`js/boot/platform_boot.js` 272·`js/boot/dom_api_boot.js` 269·683 |
+| `innerHTML` | 템플릿에도 자식으로 넣음, 늘 `<body>` 문맥 파싱, 직렬화에 주석·템플릿 내용 분기 없음. 옛 자식은 묘비(떼어 내지 않음) | `js/element.rs` 168–218·194–208·1119–1146, `html.rs` 120–131 |
 | 문서 API | `createComment`·`importNode`·`template.content`·글자 노드 `cloneNode` 없음. `document.referrer`·`document.compatMode` 없음. `outerHTML`·`innerText` 도 없음(6차 범위 밖) | `js/` 전체에 정의 없음(검색 0) |
-| 창 크기 | `window.innerWidth`/`innerHeight`/`outerWidth`/`outerHeight` 없음(`matchMedia` 는 뷰포트를 안다) | `js/dom_globals.rs` |
-| `iframe.contentWindow` | 없음 | `js/element.rs` |
-| `MutationObserver` | 생성자·`observe`·`disconnect` 가 아무 일도 안 함(`typeof` 검사를 통과시키려는 껍데기) | `js/dom_globals.rs` 238–251 |
-| `el.style` 프록시 | `get`/`set` 만 — `has`·`ownKeys` 없음 | `js/element.rs` 1404–1440 |
-| 선택자 부모 | `parent_element` 가 요소 아닌 부모도 돌려줌(지금은 부모가 늘 요소라 문제없음) | `style/dom_select.rs` 112–114 |
+| 창 크기 | `window.innerWidth`/`innerHeight`/`outerWidth`/`outerHeight` 없음(`matchMedia` 는 뷰포트를 안다) | `js/boot/dom_globals_boot.js`(창 전역 — `matchMedia` 는 `js/boot/platform_boot.js`) |
+| `iframe.contentWindow` | 없음 | `js/boot/dom_bootstrap.js`(요소 원형) |
+| `MutationObserver` | 생성자·`observe`·`disconnect` 가 아무 일도 안 함(`typeof` 검사를 통과시키려는 껍데기) | `js/boot/dom_globals_boot.js` 200–213 |
+| `el.style` 프록시 | `get`/`set` 만 — `has`·`ownKeys` 없음 | `js/boot/dom_bootstrap.js` 518–554 |
+| 선택자 부모 | `parent_element` 가 요소 아닌 부모도 돌려줌(지금은 부모가 늘 요소라 문제없음) | `dom_select.rs` 112–114 |
 | CSS 카운터 | `counter()`/`counters()` 는 이름·스타일·구분자를 버린 빈 `ContentItem::Counter`, `counter-*` 는 `ValueKind::Other`. 생성 콘텐츠는 자식 다음(후위)에 `::before`·`::after` 한꺼번에 | `css/content.rs` 137, `css/properties.rs` 396, `style/mod.rs` 439–535 |
 | 목록 | `list-item` 은 블록(`taffy_bridge.rs` 124), `<li>` 에 UA `display: list-item` 없음, `::marker` 는 파싱만(`selector.rs` 205), `list-style`·`list-style-type` 은 `ValueKind::Other`(518–524 — 축약 펼치기 없음) | |
 | 레이아웃 복사 | 생성 상자가 **하나라도** 있으면 스타일 트리 전체를 깊이 복사 — 5차 enwiki 시간 퇴보의 82% | `layout/box_tree.rs` 118 `needs_copy` |
@@ -73,7 +73,7 @@
 | 에러 귀속 | 잡히지 않은 에러를 **맨 위 프레임의 URL** 로 귀속(daum 오분류) | `examples/compat_support/classify.rs`, `error_location` |
 | 받기 시간 제한 | 엔진·보충 모두 공유 에이전트, 시간 제한 없음 — 보충은 5차 3e 에서 11.5분 대기, 엔진은 멈춘 서버가 라이브 탐색을 얼린다(JS 안에서 막고 받음) | `mb-page/src/net.rs` 461 `build_agent`, `scripts/compat-corpus.sh` 449 |
 | 노드 수 상한 | 없음(`MAX_DOM_DEPTH` 만) | `dom.rs` 73 |
-| 마이크로태스크 상한 | 없음(`drain_microtasks` 는 큐가 빌 때까지, 인터럽트 처리기 없음) | `js/mod.rs` 1112–1125 |
+| 마이크로태스크 상한 | 없음(`drain_microtasks` 는 큐가 빌 때까지, 인터럽트 처리기 없음) | `js/exec.rs` 274–287 |
 
 ### 시간 — 5차 enwiki 퇴보의 원인 (카운터/Bloom 진단)
 
@@ -236,8 +236,8 @@ naver 의 본문 모듈은 robots 가 막아 영영 녹화할 수 없다. 엔진
 | `document.compatMode` | naver 라이브 KaTeX | 넣음(1c) — **상수 `"CSS1Compat"`**: 엔진은 quirks 를 흉내 내지 않고 늘 표준 모드로 캐스케이드·레이아웃하므로 그게 사실이다 |
 | `innerWidth`/`innerHeight`/`outerWidth`/`outerHeight` | kakaocorp 3겹 | 넣음(1c) — `matchMedia` 뷰포트 재사용 |
 | `iframe.contentWindow` | daum 2겹 | **최소**(iframe 프로토타입): 연결된 iframe 이면 `postMessage` 가 아무 일도 안 하는 객체, 아니면 `null`. 근사로 표시. `speechSynthesis` 를 거절한 것과의 차이: Chrome 에서도 다른 출처 iframe 으로의 `postMessage` 는 보내는 쪽이 전달을 관찰할 수 없다(보내고 끝) — 관찰 가능한 동작을 속이지 않는다. `speechSynthesis.speak` 는 소리·이벤트가 기대되는 능력을 거짓으로 알린다 |
-| `el.style` `has`/`ownKeys` | kakaocorp 2겹, Vue 2 전체 | 넣음(1c) — camelCase → kebab 변환 뒤 **엔진이 아는 속성 이름**(`properties.rs` 표)에만 참. 사용자 지정 `--*` 는 거짓(Chrome 과 같음) |
-| `removeAttributeNode` | velog(5차 "안 쓰기") | **다시 묻는다** — 5차에 뺀 이유는 표 밖 예산이었다. `Attr`/`makeAttr` 가 이미 있어(`dom_api.rs` 522) 작다. 실제로 지우고 `attributes` 가 살아 있는 길이여야 한다(React 19 `while (attrs.length) removeAttributeNode(attrs[0])` — 아니면 무한 고리). 권고: 넣음 |
+| `el.style` `has`/`ownKeys` | kakaocorp 2겹, Vue 2 전체 | 넣음(1c) — camelCase → kebab 변환 뒤 **엔진이 아는 속성 이름**(`css/properties.rs` 표)에만 참. 사용자 지정 `--*` 는 거짓(Chrome 과 같음) |
+| `removeAttributeNode` | velog(5차 "안 쓰기") | **다시 묻는다** — 5차에 뺀 이유는 표 밖 예산이었다. `Attr`/`makeAttr` 가 이미 있어(`js/boot/dom_api_boot.js` 193) 작다. 실제로 지우고 `attributes` 가 살아 있는 길이여야 한다(React 19 `while (attrs.length) removeAttributeNode(attrs[0])` — 아니면 무한 고리). 권고: 넣음 |
 | `ResizeObserver` | ④ apple 어느 줄, 참조 105(15 호스트) | 넣음(2b) |
 | `speechSynthesis` | korea-kr 최상위 1(5차 "안 넣음") | 넣지 않음 — 위 이유 |
 
@@ -258,7 +258,7 @@ naver 의 본문 모듈은 robots 가 막아 영영 녹화할 수 없다. 엔진
 
 ### D9. 목표 수준
 
-5차 D9 의 틀을 잇는다: ①②s⑤⑥ 의 기준 라벨은 0단계 끝 `r6-base`(0단계 probe 커밋으로 `19798dc` 엔진), ③④·②′ 구성 요소는 보충 뒤 옛 엔진 `r6-base-sup`. 판정은 `r6-final`. 못 맞추면 조정 없이 "못 맞춤". crates.io 는 ①②③④ 합계에서 뺀다.
+5차 D9 의 틀을 잇는다: ①②s⑤⑥ 의 기준 라벨은 0단계 끝 `r6-base`(0단계 probe 커밋으로 5.5차 끝 `2f87f46` 엔진), ③④·②′ 구성 요소는 보충 뒤 옛 엔진 `r6-base-sup`. 판정은 `r6-final`. 못 맞추면 조정 없이 "못 맞춤". crates.io 는 ①②③④ 합계에서 뺀다.
 
 | 지표 | 정의 | `r5-final` | 권고 목표 |
 |---|---|---|---|
@@ -270,7 +270,7 @@ naver 의 본문 모듈은 robots 가 막아 영영 녹화할 수 없다. 엔진
 | ④ missing-api | 새 목록(0단계 P4). D10 이 뺀 것은 따로 | 0 · 1 | 첫 **≤1** · 어느 줄 **≤3** |
 | ⑤ 행동 시험 | 골든 `compat6`(0단계 G) — **D5·D6 결정으로 범위 밖이 된 항목은 분모에서 뺀다**(#11·#12 는 D5 A·B, #10 의 마커 단언은 D6 A·B) | — | **전부 통과**(권고 결정이면 12/12) |
 | ⑥ mdn shadow 컨트롤(새 — D8 P5) | 동결 목록 13 중 관찰·닿음·반응 | 0/13 | D5 A: 반응 **≥11/13** · C: 관찰·닿음만 참고 · 빼기: 없음 |
-| ⑦ 시간(새) | `style_layout_ms` 5회 최솟값. **같은 세션에서 옛 엔진과 번갈아** 잰다(엔진 A 5회 → B 5회 → A 5회 → B 5회, 각 엔진 10회 최솟값), 다른 빌드·probe 가 안 돌 때. 같은 캐시(보충 뒤) | enwiki 168.9(기준 150.3) | **enwiki: 3단계 끝 엔진 ≤ 3단계(5차) 끝 엔진(`fdb3b3a` — 4a 전) × 1.05**(같은 세션 — 5차 퇴보 되돌림, 참고 절대값 약 158ms) · 그 밖 사이트: `r6-final` ≤ `19798dc` × 1.10(같은 세션, 같은 캐시 — 깨어난 앱으로 DOM 이 커진 사이트는 판정에서 빼고 따로 적음) |
+| ⑦ 시간(새) | `style_layout_ms` 5회 최솟값. **같은 세션에서 옛 엔진과 번갈아** 잰다(엔진 A 5회 → B 5회 → A 5회 → B 5회, 각 엔진 10회 최솟값), 다른 빌드·probe 가 안 돌 때. 같은 캐시(보충 뒤) | enwiki 168.9(기준 150.3) | **enwiki: 3단계 끝 엔진 ≤ 3단계(5차) 끝 엔진(`fdb3b3a` — 4a 전) × 1.05**(같은 세션 — 5차 퇴보 되돌림, 참고 절대값 약 158ms) · 그 밖 사이트: `r6-final` ≤ 5.5차 끝 `2f87f46` × 1.10(같은 세션, 같은 캐시 — 깨어난 앱으로 DOM 이 커진 사이트는 판정에서 빼고 따로 적음) |
 
 - **④ 의 새 목록**(0단계 P4): 이름 행 `createComment`·`importNode`·`removeAttributeNode`·`ResizeObserver`·`attachShadow`(D5 A·B 면 D10 제외 해제). 속성 행(`kind=prop`)은 **흔한 이름이 아닌 것만** — `compatMode`·`innerWidth`·`innerHeight`·`contentWindow`. `content`·`referrer` 는 `x.content.y` 같은 페이지 자료 오류를 missing-api 로 잘못 세므로 속성 행에 넣지 않고, `near` 가 `document.referrer.`·`.content.firstChild` 처럼 수신자가 분명한 줄만 **사람이 판정**.
 
@@ -341,7 +341,7 @@ naver 의 본문 모듈은 robots 가 막아 영영 녹화할 수 없다. 엔진
 ## 0단계 — 측정 정비
 
 ### 목표
-6차 지표의 정의를 바꾸고, 옛 엔진(`19798dc`)으로 `r6-base` 를 잰다.
+6차 지표의 정의를 바꾸고, 옛 엔진(5.5차 끝 `2f87f46`)으로 `r6-base` 를 잰다. **⑦ 기준 다시 재기**: 위 168.9·150.3 은 5.5차 전 엔진 값이다 — 5.5차 Q2(시스템 글꼴 한 번 매핑)가 차가운 레이아웃을 줄였으므로(hani 134 → 75 ms 등) 0단계에서 `fdb3b3a`·`2f87f46` 를 같은 세션에서 번갈아 다시 재고 이 문서의 기준 칸을 고친다(enwiki 목표 `fdb3b3a` × 1.05 는 그대로 두되 `2f87f46` 값도 함께 적어 5.5차 몫을 가른다).
 
 ### 세부 항목
 - **P1 보충 시간 제한·UA**(D8·D1): `net::survey_refetch` 전용 에이전트(`timeout_global(30s)`, UA 는 D1 결정). `compat-corpus.sh` `refetch_list_file` 은 자식마다 감시. 테스트: 응답 안 하는 로컬 소켓으로 30초 안에 실패.
@@ -396,8 +396,8 @@ P2 가 콜백의 "등록한 스크립트"를 잘못 잡으면 ④ 첫 에러가 
 - **1b 조각 = 아레나 노드**(D4 A):
   - `NodeType::DocumentFragment`. 부모 없는 뿌리로 아레나에 산다(`roots()` 에 안 넣음 — 스타일·뷰 뿌리는 문서 하나 그대로).
   - 선택자 `MatchingElement::parent_element`(`dom_select.rs` 112–114)는 요소 아닌 부모면 `None`. `frag.querySelector` 는 조각 아래를 검색(조각 자신은 맞지 않음).
-  - JS 조각 흉내(`element.rs` `makeFragment` 1449–1490·펼치기 1029–1058, `_isFragment` 사용처 다섯)를 아레나 연산으로 교체. 조각을 붙이면 자식을 옮기고 조각은 비움(명세).
-  - `<template>`: 템플릿 ↔ 내용 조각은 **곁 표**(`BTreeMap<NodeId, NodeId>` — `ElementData` 에 자리 없음). 파서가 `template_contents` 를 그 조각으로 옮김. 템플릿 `innerHTML` 설정은 **내용 조각**을 비우고 **템플릿 문맥**으로 파싱해 넣음(지금은 늘 `<body>` 문맥 — `html.rs` 120–131 에 문맥 인자), 읽기는 내용을 직렬화. `content` 는 `protoFor`(`element.rs` 1349)로 `HTMLTemplateElement.prototype` 에. 템플릿 자식은 렌더·관찰 안 함(확인).
+  - JS 조각 흉내(`js/boot/dom_bootstrap.js` `makeFragment` 563–604·펼치기 1029–1058, `_isFragment` 사용처 다섯)를 아레나 연산으로 교체. 조각을 붙이면 자식을 옮기고 조각은 비움(명세).
+  - `<template>`: 템플릿 ↔ 내용 조각은 **곁 표**(`BTreeMap<NodeId, NodeId>` — `ElementData` 에 자리 없음). 파서가 `template_contents` 를 그 조각으로 옮김. 템플릿 `innerHTML` 설정은 **내용 조각**을 비우고 **템플릿 문맥**으로 파싱해 넣음(지금은 늘 `<body>` 문맥 — `html.rs` 120–131 에 문맥 인자), 읽기는 내용을 직렬화. `content` 는 `protoFor`(`js/boot/dom_bootstrap.js` 463)로 `HTMLTemplateElement.prototype` 에. 템플릿 자식은 렌더·관찰 안 함(확인).
   - `clone_node`(`dom.rs` 692)는 템플릿이면 내용도 복제(명세 복제 단계), 글자·주석·조각도 복제. `document.importNode`. 묘비·문서 회수가 내용 조각을 따라감.
 - **1c 작은 문서 API**(D7) + **D11 일부**: `document.referrer` · `document.compatMode`(상수) · `innerWidth`/`innerHeight`/`outerWidth`/`outerHeight` · `iframe.contentWindow`(iframe 프로토타입, 최소) · `el.style` `has`/`ownKeys` · `removeAttributeNode`(D7 결정대로) · 노드 수 상한 · `innerHTML =` 떼어 내기 · 엔진 받기 시간 제한.
 
@@ -414,7 +414,7 @@ P2 가 콜백의 "등록한 스크립트"를 잘못 잡으면 ④ 첫 에러가 
 
 ### 위험 (1단계)
 - **가장 큼 — 주석이 `childNodes` 에 나타나 페이지 스크립트가 달리 간다**(명세대로지만 지금까지 맞춰 온 사이트의 요소 diff 가 날 수 있음). 요소 diff 를 사이트별로 판정, 원인이 "명세대로"면 정상.
-- 조각 교체는 JS 다리 전체(삽입·삭제 훅·`custom_elements.rs` 감싸기·`insertion.rs`)를 건드린다.
+- 조각 교체는 JS 다리 전체(삽입·삭제 훅·`custom_elements.rs`/`js/boot/custom_elements_boot.js` 감싸기·`insertion.rs`/`js/boot/insertion_boot.js`)를 건드린다.
 - 메모리: mdn 은 `<!--lit-part-->` 270 — 노드 상한(D11)과 0단계 셈으로 확인.
 
 ### 노력 (1단계)
@@ -430,10 +430,10 @@ P2 가 콜백의 "등록한 스크립트"를 잘못 잡으면 ④ 첫 에러가 
 ### 세부 항목
 - **2a `MutationObserver`**(D3 A — C 면 껍데기 지우기만):
   - 등록은 노드별(`BTreeMap<NodeId, Vec<Registration>>`), `subtree` 는 조상 걷기.
-  - 훅 자리(리뷰 4): **트리 변경 API**(삽입·삭제·`innerHTML`·`textContent` 대입·조각 펼치기)와 **콘텐츠 속성 API**(`setAttribute`·`removeAttribute`·`toggleAttribute`·반사 설정자·`style` 속성·`dataset`·`classList`) — `Document` 내부가 아님. 그래서 엔진이 상태를 속성에 쓰는 곳(타이핑의 `value` — `state/mod.rs` 1988·2014·`state/ime.rs` 212, 체크 토글의 `checked` — `js/activation.rs` 527)은 기록을 내지 않는다(Chrome 은 IDL 상태라 안 냄).
+  - 훅 자리(리뷰 4): **트리 변경 API**(삽입·삭제·`innerHTML`·`textContent` 대입·조각 펼치기)와 **콘텐츠 속성 API**(`setAttribute`·`removeAttribute`·`toggleAttribute`·반사 설정자·`style` 속성·`dataset`·`classList`) — `Document` 내부가 아님. 그래서 엔진이 상태를 속성에 쓰는 곳(타이핑의 `value` — `state/editing.rs` 26·55·`state/ime.rs` 212, 체크 토글의 `checked` — `js/boot/activation_boot.js` 30)은 기록을 내지 않는다(Chrome 은 IDL 상태라 안 냄).
   - 기록은 `dom` 과 따로인 `RefCell` 큐에 `NodeId` 로 — Rust 훅은 `dom.borrow_mut()` 를 쥔 채 돌므로 JS 감싸기는 **전달 때**.
   - 전달: 마이크로태스크 하나로 묶음(명세 "mutation observer microtask"), `takeRecords`·`disconnect`·옛 값. 상한은 D11.
-- **2b `ResizeObserver`**: 레이아웃 뒤 관찰 요소의 content box 가 바뀌면 다음 rAF 전에 전달(`IntersectionObserver` — `platform.rs` 415 와 같은 자리). 관찰 중이면 `next_frame_delay` 가 프레임을 요청하고 에이전트 settle 이 그것을 기다림. 고리 상한: 프레임당 한 번.
+- **2b `ResizeObserver`**: 레이아웃 뒤 관찰 요소의 content box 가 바뀌면 다음 rAF 전에 전달(`IntersectionObserver` — `js/boot/platform_boot.js` 326 와 같은 자리). 관찰 중이면 `next_frame_delay` 가 프레임을 요청하고 에이전트 settle 이 그것을 기다림. 고리 상한: 프레임당 한 번.
 - **2c #418 조사**(시간 상한 1일): 서버 HTML 첫 화면 트리와 수화 직전 우리 DOM 을 노드 단위로 비교(오프라인 캐시, hani·velog·d2) — 공백 글자·`<head>` 요소 위치·속성 직렬화·자동 닫힘. 원인이 작으면 이 단계 끼워 넣기로, 크면 7차 후보로 기록. 주석 가설은 기각됨(캐시 HTML 주석 0).
 - **2d 표적 보충**(D1): 2a 뒤 미스 목록 → 보충 → `r6-wake-sup`·`r6-base-sup`(보충 뒤 옛 엔진). 사이트별 양파 3겹(daum·kakaocorp·velog·enwiki), 겹마다 라벨.
 
@@ -461,14 +461,14 @@ P2 가 콜백의 "등록한 스크립트"를 잘못 잡으면 ④ 첫 에러가 
 5차 enwiki 시간 퇴보를 되돌리고(⑦), 카운터로 enwiki 되돌아가기 6·순위 번호·참고문헌 번호를 에이전트에게 보인다.
 
 ### 세부 항목
-- **3a 레이아웃 복사 없애기**: `box_tree::prepare` 가 `StyledNode` 트리를 **값으로 받아 제자리에서** 생성 상자를 끼운다(`needs_copy` 와 깊은 복사 제거). `build_document_view` 는 `styled` 를 소유하고 레이아웃 뒤엔 뿌리 값만 읽으므로(`view.rs` 100–108·161–169) 그 값을 먼저 꺼내 둔다. 소스 검사 `layout_code_iterates_children_only_through_flattened_children` 그대로 통과. 4a 의 인라인 크기 메모·클립 표 키(`pseudo` 표시)는 그대로.
-- **3b Bloom**: 요소 캐스케이드에 `Some(filter)` + 규칙마다 한 번 만든 `AncestorHashes`(`rule_index` 에 저장, 의사 요소 경로와 공유 — 331 의 후보마다 다시 만들기 제거). **함정**: 뿌리 호출(`style/mod.rs` 346 `raw_root`)과 문서 뿌리 아닌 부분 다시 스타일은 필터가 비어 있는데 실제 조상이 있다 → 틀리게 거절. 조상을 미리 채운다(의사 요소 경로에 이미 숨은 같은 문제 — 같이 고침). `dom_select::add_element_unique_hashes` 의 낡은 주석 정리.
+- **3a 레이아웃 복사 없애기**: `box_tree::prepare` 가 `StyledNode` 트리를 **값으로 받아 제자리에서** 생성 상자를 끼운다(`needs_copy` 와 깊은 복사 제거). `build_document_view` 는 `styled` 를 소유하고 레이아웃 뒤엔 뿌리 값만 읽으므로(`view/mod.rs` 120–128·181–189) 그 값을 먼저 꺼내 둔다. 소스 검사 `layout_code_iterates_children_only_through_flattened_children` 그대로 통과. 4a 의 인라인 크기 메모·클립 표 키(`pseudo` 표시)는 그대로.
+- **3b Bloom**: 요소 캐스케이드에 `Some(filter)` + 규칙마다 한 번 만든 `AncestorHashes`(`rule_index` 에 저장, 의사 요소 경로와 공유 — 331 의 후보마다 다시 만들기 제거). **함정**: 뿌리 호출(`style/mod.rs` 346 `raw_root`)과 문서 뿌리 아닌 부분 다시 스타일은 필터가 비어 있는데 실제 조상이 있다 → 틀리게 거절. 조상을 미리 채운다(의사 요소 경로에 이미 숨은 같은 문제 — 같이 고침). `dom_select::add_element_unique_hashes` 의 낡은 주석 정리. **같이 고칠 것(5.5차 Q1 조사)**: `has_class` 시간의 98% 이상이 조상 걷기라 클래스 검사 자체를 빠르게 하는 것(옛 Q1)은 버리고 이 Bloom 으로 넘겼다. 또 `has_class`·`element_hashes`·`rule_index` 가 `split_whitespace`(유니코드 공백)로 나누는데 HTML 클래스는 ASCII 공백만 가른다 — `split_ascii_whitespace` 로 셋을 함께 바꾼다(골든에 `class="a\u00a0b"` 한 건).
 - **3c 카운터·목록**(D6):
   - 파싱: `counter()`/`counters()` 의 이름·스타일·구분자, `counter-reset`/`-increment`/`-set` 값, `list-style` 축약·`list-style-type`. UA: `li{display:list-item}`, `ol,ul{counter-reset:list-item}`, `ul{list-style-type:disc}`, `ol{list-style-type:decimal}`.
   - `style_tree_inner`(`style/mod.rs` 439–535)의 순서: 요소에 들어갈 때 reset → set → increment 적용(`display:none` 은 건너뜀, `display:contents` 는 셈, `list-item` 은 암묵 `list-item` 증가) → **`::before` 계산**(자기 `counter-increment` 포함 — enwiki 가 기대, 호스트 해시가 Bloom 에 있을 때) → 자식 재귀 → **`::after` 계산** → 나갈 때 이 요소의 자식들이 만든 인스턴스를 꺼냄. 지금의 `generated_content` 를 둘로 나눈다.
   - 상태: `Cascade` 의 `RefCell`(`ancestor_filter` 처럼 — `style/mod.rs` 320·422), **패스마다 새로**(`getComputedStyle`·probe 가 따로 패스를 돌림).
   - 이름·관찰: 계산된 상자 내용(카운터 글 포함, `var()` 포함)에서 이름, `list-style-type` 이 `none` 이 아닌 목록 항목의 마커 글을 관찰 글 앞에.
-- **3d 작은 레이아웃**(D10): `-webkit-sticky` 키워드 별칭(`properties.rs` 647·`supports.rs` 41), taffy 경계 잎 `width`+`flex-grow`(`measure_boundary` → `legacy_block_layout` 이 선언 폭을 다시 씀 — taffy 의 확정 폭으로 덮음, `legacy_width` 의 `%` 경우처럼 `taffy_bridge.rs` 528).
+- **3d 작은 레이아웃**(D10): `-webkit-sticky` 키워드 별칭(`css/properties.rs` 647·`supports.rs` 41), taffy 경계 잎 `width`+`flex-grow`(`measure_boundary` → `legacy_block_layout` 이 선언 폭을 다시 씀 — taffy 의 확정 폭으로 덮음, `legacy_width` 의 `%` 경우처럼 `taffy_bridge.rs` 528).
 
 ### 설계 결정 (3단계)
 - 3a·3b 는 **동작 변화 0** 이어야 한다(요소 diff 0, 상자 같음) — 시간만 바뀜. 각각 따로 라벨, ⑦ 방식으로 잼.
@@ -500,20 +500,20 @@ mdn DSD 23 root 의 내용을 에이전트가 보고 누를 수 있게 하고(�
   - 선택자: `dom_select.rs` 의 `parent_node_is_shadow_root`·`containing_shadow_host`·`is_html_slot_element`·`is_part`·`assigned_slot` 스텁을 채우고 `css/selector.rs` 에서 `parse_host`/`parse_slotted`/`parse_part` 켬, `MatchingContext::with_shadow_host`.
   - 캐스케이드: 범위별 시트·색인(같은 글의 shadow `<style>` 은 한 번만 파싱 — mdn 23 root 에 9 종류). 순서 키는 **(출처·중요도, 문맥, 층, 명시도, 순서)** — Cascade 5: 문맥(shadow 안 / 밖)이 층보다 앞이고, 보통 선언은 바깥 문맥이 이기며 `!important` 에서 뒤집힌다. `js/sheet_list.rs` `sources` 가 shadow `<style>` 을 문서 시트로 모으지 않게.
   - 걷기: `style_tree_inner` 가 평탄 트리(슬롯은 `display: contents`)를 걷고 Bloom 필터도 따라감(3b).
-  - **부모 걷기를 평탄 트리로**(확인 목록): `find_activation`·`contents_ancestor_href`·링크 판정·`reach::hit_reaches`·`:hover`/`:focus-within` 사슬·`inert`/`aria-hidden`/`lang` 상속·`insertion.rs` `connected()`·`MAX_DOM_DEPTH`(root → host 를 건넘). 호버·포커스 경로(`resolve_relative_path` — 자식 번호)를 `NodeId` 로(`dom.rs`·`style/mod.rs`·`state/{mod,events,pointer}.rs` 약 17곳).
+  - **부모 걷기를 평탄 트리로**(확인 목록): `find_activation`·`contents_ancestor_href`·링크 판정·`reach::hit_reaches`·`:hover`/`:focus-within` 사슬·`inert`/`aria-hidden`/`lang` 상속·`js/insertion.rs` `connected()`(145)·`MAX_DOM_DEPTH`(root → host 를 건넘). 호버·포커스 경로(`resolve_relative_path` — 자식 번호)를 `NodeId` 로(`dom.rs`·`style/mod.rs`·`state/{mod,events,pointer}.rs` 약 17곳).
   - 관찰: `mb-agent/src/index.rs` `visit`·`push_text`·`children` 이 평탄 트리. `ids`·`labels_for`·`aria_labelledby` 는 **트리 범위별**(mdn 필터 칸이 shadow 안 `id="input"` + `<label for="input">`).
-- **4b JS 표면**: `attachShadow`/`shadowRoot`/`host`/`mode`(닫힘은 D5 하위 결정), `slot.assignedNodes()`/`assignedElements()`/`el.assignedSlot`, `slotchange`(MO 와 같은 마이크로태스크 고리·상한), `getRootNode({composed})`(`dom_api.rs` 1011), `insertion.rs`·`custom_elements.rs` 감싸기 목록에 `ShadowRoot` 메서드, 이벤트: Rust `dispatch_event_inner` 의 조상 사슬이 평탄 트리 + JS `runPath`/`__mb_dispatch_chain` 이 리스너마다 다시 겨눔·`composed`·`composedPath()`. `:defined` 명세대로(`dom_select.rs` 285) + 5차 N5 다시 셈.
+- **4b JS 표면**: `attachShadow`/`shadowRoot`/`host`/`mode`(닫힘은 D5 하위 결정), `slot.assignedNodes()`/`assignedElements()`/`el.assignedSlot`, `slotchange`(MO 와 같은 마이크로태스크 고리·상한), `getRootNode({composed})`(`js/boot/dom_api_boot.js` 682), `js/boot/insertion_boot.js` 143–153·`js/boot/custom_elements_boot.js` 218–232 감싸기 목록에 `ShadowRoot` 메서드, 이벤트: Rust `dispatch_event_inner` 의 조상 사슬이 평탄 트리 + JS `runPath`/`__mb_dispatch_chain` 이 리스너마다 다시 겨눔·`composed`·`composedPath()`. `:defined` 명세대로(`dom_select.rs` 285) + 5차 N5 다시 셈.
 - **4c mdn 확인**: Lit 수화(`defer-hydration`)가 도는지, ⑥ 판정(P5 목록). `mdn-button`(shadow `<button><slot>`)이 ⑥ 의 대표 경우.
 
 ### 설계 결정 (4단계)
-- 레이아웃은 거의 안 바뀐다 — `box_tree::prepare` 가 `StyledNode` 위에서 일하므로 스타일이 평탄 트리를 내면 된다. 히트는 이미 `node_id` 를 들고 있다(`view.rs` `HoverHit`).
+- 레이아웃은 거의 안 바뀐다 — `box_tree::prepare` 가 `StyledNode` 위에서 일하므로 스타일이 평탄 트리를 내면 된다. 히트는 이미 `node_id` 를 들고 있다(`view/mod.rs` `HoverHit`).
 - shadow 안 글은 관찰의 신뢰 안 함 블록, 닫힌 root 의 그려진 내용도 관찰에 나옴.
 
 ### 테스트 (4단계)
 `compat6` 11·12. 선택자(`:host`·`:host()`·`::slotted`·`::part`·범위 밖 규칙이 안 들어감), 캐스케이드 순서(문맥 대 층·`!important` 뒤집힘), 슬롯 배정(이름·기본·늦은 삽입), 이벤트 다시 겨누기·`composed:false` 가 host 에서 멈춤, 범위별 `id`/`label for`, 평탄 트리 부모 걷기(슬롯된 버튼의 활성화·링크 판정·`inert` 상속), 깊이 상한. **퍼저 3만**(걷기·히트 경로).
 
 ### 측정·완료 기준 (4단계)
-라벨 `r6-sd-4a`·`-4b`·`-4c`. ⑥ 반응 ≥11/13. mdn `button:html`(슬롯) 그대로 발견 — 깨지면 멈춤. ④ docsrs·mdn `attachShadow` 사라짐. 새로 닿지 않음 0. mdn 시간(23 root) ≤ `19798dc` × 1.10(⑦ 방식).
+라벨 `r6-sd-4a`·`-4b`·`-4c`. ⑥ 반응 ≥11/13. mdn `button:html`(슬롯) 그대로 발견 — 깨지면 멈춤. ④ docsrs·mdn `attachShadow` 사라짐. 새로 닿지 않음 0. mdn 시간(23 root) ≤ `2f87f46` × 1.10(⑦ 방식).
 
 ### 위험 (4단계)
 - **가장 큼 — 걷기·캐스케이드·이벤트·관찰을 동시에 바꾼다.** 하위 부분마다 따로 라벨, mdn·docsrs 외 사이트 요소 diff 0 이 기대(shadow 를 안 쓰므로).
@@ -539,7 +539,8 @@ mdn DSD 23 root 의 내용을 에이전트가 보고 누를 수 있게 하고(�
 
 | 단계 | 상태 | 커밋 | 테스트 수 | 코퍼스 fail/panic/timeout | ① | ②′ ours(6 열) hidden/offscreen_x/intercepted | ②s | ③ classic · module/dynamic | ④ 첫·어느 줄 | ⑤ | ⑥ | ⑦ enwiki ms | 메모 |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| 5차 끝(`r5-final`) | ✅ | `fcaa09f` · 문서 `19798dc` | 1570 | 0/0/0 · `[mb-budget]` 0 | 6/20 | 0/1/67(5b 도구 열) | 3/3 | 257/268 · 8/19 · 45/75 | 0 · 1 | — | 0/13 | 168.9 | 출발점 |
+| 5차 끝(`r5-final`) | ✅ | `fcaa09f` · 문서 `19798dc` | 1570 | 0/0/0 · `[mb-budget]` 0 | 6/20 | 0/1/67(5b 도구 열) | 3/3 | 257/268 · 8/19 · 45/75 | 0 · 1 | — | 0/13 | 168.9 | 5차 판정 |
+| 5.5차 끝(`r55-q3`) | ✅ | `2f87f46` | 1579 | 코퍼스 출력 = `r5-final`(`r55-base` 대조) | 6/20 | 0/1/67 | 3/3 | 그대로 | 0 · 1 | — | 0/13 | 0단계에서 다시 잼 | 출발점 — 파일 분리·툴체인·빠른 수정 Q2·Q3·Q4′(시간만 바뀜) |
 | 0 측정 정비 | 대기 | | | | | | | | | 0/12 | | | |
 | 1 DOM 기초 | 대기 | | | | | | | | | | | | |
 | 2 앱 깨우기 | 대기 | | | | | | | | | | | | |
@@ -551,7 +552,7 @@ mdn DSD 23 root 의 내용을 에이전트가 보고 누를 수 있게 하고(�
 ## 부록 D — 라벨
 
 - `r6-p0` — probe 만 바뀐 옛 엔진(옛 열이 `r5-final` 과 같아야 함).
-- `r6-base` — 0단계 끝, `19798dc` 엔진. ①②s⑤⑥ 의 기준.
+- `r6-base` — 0단계 끝, 5.5차 끝 `2f87f46` 엔진(+ probe). ①②s⑤⑥ 의 기준.
 - `r6-dom-*` — 1단계 하위 부분.
 - `r6-wake-*` — 2단계, `r6-wake-sup` = 보충 뒤 같은 엔진, `r6-base-sup` = 보충 뒤 옛 엔진(③④·②′ 의 기준).
 - `r6-perf-*`·`r6-ctr-*`·`r6-lay-*` — 3단계.
