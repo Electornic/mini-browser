@@ -313,8 +313,48 @@
             },
             composedPath: composedPath,
         };
-        if (isKeyboard) event.key = key == null ? '' : String(key);
+        if (isKeyboard) {
+            event.key = key == null ? '' : String(key);
+            // The legacy fields pages still test (compat round 7 1a — a
+            // search box's `e.keyCode === 13`). No modifier is tracked.
+            var code = legacyKeyCode(event.key);
+            event.keyCode = code;
+            event.which = code;
+            event.charCode = type === 'keypress' && event.key.length === 1 ?
+                event.key.charCodeAt(0) : (type === 'keypress' && code === 13 ? 13 : 0);
+            event.code = keyCodeName(event.key);
+            event.location = 0;
+            event.repeat = false;
+            event.isComposing = false;
+            event.ctrlKey = false; event.shiftKey = false;
+            event.altKey = false; event.metaKey = false;
+        }
         return event;
+    }
+
+    // Null prototype: `in` reads nothing the page can change.
+    var NAMED_KEY_CODES = Object.assign(Object.create(null), {
+        Enter: 13, Tab: 9, Escape: 27, Backspace: 8, Delete: 46, ' ': 32,
+        ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40,
+        Home: 36, End: 35, PageUp: 33, PageDown: 34,
+    });
+    // `keyCode` as Chrome gives it for a US layout: named keys from the
+    // table, letters their upper-case code, digits theirs, anything else
+    // (Hangul, punctuation) 229 like a composing key — 0 if empty.
+    function legacyKeyCode(key) {
+        if (key in NAMED_KEY_CODES) return NAMED_KEY_CODES[key];
+        if (key.length !== 1) return 0;
+        var c = key >= 'a' && key <= 'z' ? key.charCodeAt(0) - 32 : key.charCodeAt(0);
+        if ((c >= 65 && c <= 90) || (c >= 48 && c <= 57)) return c;
+        return 229;
+    }
+    function keyCodeName(key) {
+        if (key === ' ') return 'Space';
+        if (key in NAMED_KEY_CODES) return key;
+        var c = legacyKeyCode(key);
+        if (c >= 65 && c <= 90) return 'Key' + String.fromCharCode(c);
+        if (c >= 48 && c <= 57) return 'Digit' + key;
+        return '';
     }
 
     // Engine input at `targetId` ([`pathOf`] — a connected node's path

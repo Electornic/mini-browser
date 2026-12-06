@@ -52,8 +52,16 @@ use crate::dom::{Document, NodeId, NodeType};
 pub enum ActivationAction {
     /// Follow a link (`href` as written).
     Navigate(String),
-    /// Submit this `<form>`.
-    Submit(NodeId),
+    /// Submit this `<form>`. `submitter`: the button that submitted it
+    /// (its name / value join the data, its `formaction` / `formmethod`
+    /// win). `event`: fire `submit` first — false for `form.submit()`
+    /// (HTML: no event, no validation) and for `requestSubmit()`, which
+    /// fired its own event inside the call (compat round 7 1a).
+    Submit {
+        form: NodeId,
+        submitter: Option<NodeId>,
+        event: bool,
+    },
     /// `el.focus()` (compat round 6 2d): move page focus here if the
     /// element can take it — after the script returns, like the rest of
     /// this queue, so the `focus` / `blur` events fire then, not inside
@@ -83,6 +91,9 @@ const LINK: u32 = 1;
 const SUBMIT: u32 = 2;
 const FOCUS: u32 = 8;
 const BLUR: u32 = 9;
+/// A submission whose `submit` event already ran or never runs —
+/// `form.submit()` / `requestSubmit()` (compat round 7 1a).
+const SUBMIT_SILENT: u32 = 10;
 const CHECKBOX: u32 = 3;
 const RADIO: u32 = 4;
 const SUMMARY: u32 = 5;
@@ -171,7 +182,7 @@ pub(super) fn register_activation(
                 .and_then(|e| e.attributes.get("href").cloned())
         }),
     )?;
-    let dom_g = dom;
+    let dom_g = dom.clone();
     globals.set(
         "__mb_act_details_of",
         Func::from(move |summary: u32| -> i64 {
@@ -185,9 +196,30 @@ pub(super) fn register_activation(
             )
         }),
     )?;
+    let dom_g = dom.clone();
+    globals.set(
+        "__mb_act_invalid_controls",
+        Func::from(move |form: u32, submitter: i64| -> Vec<u32> {
+            let submitter = u32::try_from(submitter).ok().map(NodeId::from_raw);
+            invalid_controls(&dom_g.borrow(), NodeId::from_raw(form), submitter)
+                .into_iter()
+                .map(NodeId::raw)
+                .collect()
+        }),
+    )?;
+    let dom_g = dom.clone();
+    globals.set(
+        "__mb_act_is_submit_button",
+        Func::from(move |id: u32| -> bool {
+            dom_g
+                .borrow()
+                .element_data(NodeId::from_raw(id))
+                .is_some_and(is_submit_button)
+        }),
+    )?;
     globals.set(
         "__mb_act_queue",
-        Func::from(move |kind: u32, form: u32, href: String| {
+        Func::from(move |kind: u32, form: u32, href: String, submitter: i64| {
             let mut queue = queue.borrow_mut();
             if queue.len() >= MAX_QUEUED {
                 return;
@@ -196,7 +228,11 @@ pub(super) fn register_activation(
                 LINK => ActivationAction::Navigate(href),
                 FOCUS => ActivationAction::Focus(NodeId::from_raw(form)),
                 BLUR => ActivationAction::Blur(NodeId::from_raw(form)),
-                _ => ActivationAction::Submit(NodeId::from_raw(form)),
+                _ => ActivationAction::Submit {
+                    form: NodeId::from_raw(form),
+                    submitter: u32::try_from(submitter).ok().map(NodeId::from_raw),
+                    event: kind != SUBMIT_SILENT,
+                },
             };
             queue.push(QueuedAction {
                 action,
@@ -427,6 +463,61 @@ fn implicit_submission_blockers(document: &Document, form: NodeId) -> u32 {
             }) && form_owner(document, id) == Some(form)
         })
         .count() as u32
+}
+
+/// The controls that fail constraint validation when `form` is submitted
+/// with `submitter` (compat round 7 1a — `requestSubmit()`,
+/// `checkValidity()`): none when the form has `novalidate` or the
+/// submitter `formnovalidate`. Only `required` is checked — an empty
+/// text-like field / textarea, an unchecked checkbox, a radio group with
+/// nothing checked, a select whose chosen option has an empty value.
+/// `pattern`, `min` / `max`, type mismatches are not.
+pub(crate) fn invalid_controls(
+    document: &Document,
+    form: NodeId,
+    submitter: Option<NodeId>,
+) -> Vec<NodeId> {
+    if attr(document, form, "novalidate").is_some()
+        || submitter.is_some_and(|s| attr(document, s, "formnovalidate").is_some())
+    {
+        return Vec::new();
+    }
+    tree_order(document)
+        .into_iter()
+        .filter(|&id| {
+            document.element_data(id).is_some_and(|e| {
+                e.attributes.contains_key("required")
+                    && !is_disabled_control(e)
+                    && !e.attributes.contains_key("readonly")
+                    && missing_value(document, id, e)
+            }) && form_owner(document, id) == Some(form)
+        })
+        .collect()
+}
+
+fn missing_value(document: &Document, id: NodeId, e: &crate::dom::ElementData) -> bool {
+    let value = || e.attributes.get("value").map_or("", String::as_str);
+    match e.tag_name.as_str() {
+        "input" => match input_type(e).as_str() {
+            "checkbox" => !e.attributes.contains_key("checked"),
+            "radio" => radio_group(document, id)
+                .iter()
+                .all(|&r| attr(document, r, "checked").is_none()),
+            "hidden" | "submit" | "image" | "reset" | "button" | "range" | "color" => false,
+            _ => value().is_empty(),
+        },
+        "textarea" => match e.attributes.get("value") {
+            Some(v) => v.is_empty(),
+            None => document.get(id).is_none_or(|n| {
+                n.children
+                    .iter()
+                    .filter_map(|c| document.text(*c))
+                    .all(str::is_empty)
+            }),
+        },
+        "select" => crate::state::selected_option_value(document, id).is_none_or(|v| v.is_empty()),
+        _ => false,
+    }
 }
 
 fn is_labelable(element: &crate::dom::ElementData) -> bool {

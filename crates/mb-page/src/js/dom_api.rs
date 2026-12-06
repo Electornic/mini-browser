@@ -27,6 +27,10 @@ use crate::html;
 const BY_TAG: u32 = 0;
 const BY_CLASS: u32 = 1;
 const BY_NAME: u32 = 2;
+/// A form's listed controls (`form.elements` — compat round 7 1a): every
+/// `button` / `fieldset` / `input` (not `image`) / `object` / `output` /
+/// `select` / `textarea` in the document whose form owner is the root.
+const BY_FORM: u32 = 3;
 
 /// Hooks the event bootstrap captures (registered before `event.rs`).
 pub(super) fn register_event_path_hooks(ctx: &Ctx<'_>, dom: Rc<RefCell<Document>>) -> Result<()> {
@@ -286,6 +290,9 @@ fn nodes_equal(document: &Document, a: NodeId, b: NodeId) -> bool {
 }
 
 fn collect(document: &Document, kind: u32, root: Option<NodeId>, arg: &str) -> Vec<NodeId> {
+    if kind == BY_FORM {
+        return root.map_or_else(Vec::new, |form| form_controls(document, form));
+    }
     let classes: Vec<&str> = arg.split_ascii_whitespace().collect();
     if kind == BY_CLASS && classes.is_empty() {
         return Vec::new();
@@ -320,6 +327,33 @@ fn collect(document: &Document, kind: u32, root: Option<NodeId>, arg: &str) -> V
         };
         if matches!(node.node_type, NodeType::Element(_)) {
             if matches(id) {
+                hits.push(id);
+            }
+            stack.extend(node.children.iter().rev().copied());
+        }
+    }
+    hits
+}
+
+/// `form.elements` in tree order — the whole document, since a `form=`
+/// attribute can tie a control outside the form to it.
+fn form_controls(document: &Document, form: NodeId) -> Vec<NodeId> {
+    let mut stack: Vec<NodeId> = document.roots().iter().rev().copied().collect();
+    let mut hits = Vec::new();
+    while let Some(id) = stack.pop() {
+        let Some(node) = document.get(id) else {
+            continue;
+        };
+        if let NodeType::Element(e) = &node.node_type {
+            let listed = match e.tag_name.as_str() {
+                "button" | "fieldset" | "object" | "output" | "select" | "textarea" => true,
+                "input" => !e
+                    .attributes
+                    .get("type")
+                    .is_some_and(|t| t.trim().eq_ignore_ascii_case("image")),
+                _ => false,
+            };
+            if listed && super::activation::form_owner(document, id) == Some(form) {
                 hits.push(id);
             }
             stack.extend(node.children.iter().rev().copied());

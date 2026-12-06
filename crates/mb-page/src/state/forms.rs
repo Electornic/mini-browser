@@ -5,20 +5,52 @@ use super::*;
 // without `name` are not submittable per the HTML spec — same rule
 // real browsers apply. Recursive so fields nested inside
 // `<div>`/`<fieldset>` still surface.
+//
+// `submitter` (compat round 7 1a): the button that submitted the form —
+// its own name / value join the list where it stands in tree order (an
+// image button sends `name.x` / `name.y`, 0 here — no click point).
 pub(super) fn collect_form_data(
     document: &dom::Document,
     form_id: NodeId,
+    submitter: Option<NodeId>,
 ) -> Vec<(String, String)> {
     let mut out = Vec::new();
-    walk_form_subtree(document, form_id, &mut out);
+    walk_form_subtree(document, form_id, submitter, &mut out);
     out
 }
 
-fn walk_form_subtree(document: &dom::Document, node_id: NodeId, out: &mut Vec<(String, String)>) {
+fn walk_form_subtree(
+    document: &dom::Document,
+    node_id: NodeId,
+    submitter: Option<NodeId>,
+    out: &mut Vec<(String, String)>,
+) {
     let Some(node) = document.get(node_id) else {
         return;
     };
     if let NodeType::Element(elem) = &node.node_type
+        && Some(node_id) == submitter
+        && !elem.attributes.contains_key("disabled")
+    {
+        let image = elem.tag_name == "input"
+            && elem
+                .attributes
+                .get("type")
+                .is_some_and(|t| t.trim().eq_ignore_ascii_case("image"));
+        let name = elem.attributes.get("name").cloned().unwrap_or_default();
+        if image {
+            let prefix = if name.is_empty() {
+                String::new()
+            } else {
+                format!("{name}.")
+            };
+            out.push((format!("{prefix}x"), "0".into()));
+            out.push((format!("{prefix}y"), "0".into()));
+        } else if !name.is_empty() {
+            let value = elem.attributes.get("value").cloned().unwrap_or_default();
+            out.push((name, value));
+        }
+    } else if let NodeType::Element(elem) = &node.node_type
         && let Some(name) = elem.attributes.get("name")
         && !elem.attributes.contains_key("disabled")
     {
@@ -30,8 +62,8 @@ fn walk_form_subtree(document: &dom::Document, node_id: NodeId, out: &mut Vec<(S
                     .map(|t| t.trim().to_ascii_lowercase())
                     .unwrap_or_default();
                 match input_type.as_str() {
-                    // Buttons only submit their value when they're the
-                    // submitter; the toy doesn't track which one was.
+                    // Buttons submit their value only as the submitter
+                    // (above).
                     "submit" | "button" | "reset" | "image" | "file" => {}
                     // Unchecked boxes aren't part of the form data at all;
                     // a checked one without a value sends "on".
@@ -70,13 +102,13 @@ fn walk_form_subtree(document: &dom::Document, node_id: NodeId, out: &mut Vec<(S
         }
     }
     for child in &node.children {
-        walk_form_subtree(document, *child, out);
+        walk_form_subtree(document, *child, submitter, out);
     }
 }
 
 /// The `<option>` a `<select>` submits: the one marked `selected`, else
 /// the first. Its `value` attribute, falling back to its text.
-fn selected_option_value(document: &dom::Document, select_id: NodeId) -> Option<String> {
+pub(crate) fn selected_option_value(document: &dom::Document, select_id: NodeId) -> Option<String> {
     fn options(document: &dom::Document, id: NodeId, out: &mut Vec<NodeId>) {
         let Some(node) = document.get(id) else {
             return;

@@ -35,7 +35,6 @@ fn rect_of(b: &mut BrowserState, selector: &str) -> (f32, f32, f32, f32) {
 /// search `<textarea>` and calls `form.submit()` — which we don't have, so
 /// the guarded call (`f.submit && f.submit()`) silently does nothing.
 #[test]
-#[ignore = "live-qa 5: HTMLFormElement.submit()/requestSubmit()/element.form/document.forms missing"]
 fn script_submit_from_enter_handler_navigates() {
     let mut b = act_page(concat!(
         r#"<form id="f" action="/search" method="get"><textarea id="q" name="q"></textarea></form>"#,
@@ -67,7 +66,13 @@ fn script_submit_from_enter_handler_navigates() {
         },
     );
     frame(&mut b);
-    assert!(act_url(&b).contains("q=abc"), "{}", act_url(&b));
+    // The request leaves (the address bar shows its URL the same frame);
+    // the test port refuses it, so `current_url` never gets there.
+    assert!(
+        b.address_input.ends_with("/search?q=abc"),
+        "{}",
+        b.address_input
+    );
 }
 
 /// Problem 1 (naver): `nlog2` — a static import of both body modules —

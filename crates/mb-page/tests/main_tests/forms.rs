@@ -306,3 +306,167 @@ fn selecting_a_radio_clears_the_rest_of_its_group() {
     // Same name but outside the form: a different group.
     assert_eq!(checked("other"), "true");
 }
+
+// ---- compat round 7 1a: the form script API (docs/compat-round7.md) ----
+
+/// Type into the focused field, then press Enter (one frame each, and a
+/// settle frame for the activation drain).
+fn type_and_enter(b: &mut BrowserState, text: &str) {
+    act_key(
+        b,
+        input::WindowInput {
+            typed: text.into(),
+            ..input::WindowInput::default()
+        },
+    );
+    act_key(
+        b,
+        input::WindowInput {
+            enter_pressed: true,
+            ..input::WindowInput::default()
+        },
+    );
+    frame(b);
+}
+
+/// daum's shape: an `<input>` whose own keydown handler cancels Enter and
+/// calls `form.submit()` on the form it reaches through `this.form`.
+/// `submit()` fires no `submit` event (HTML) — the listener below never
+/// runs — and the GET query carries the typed value.
+#[test]
+fn input_keydown_handler_submits_through_this_form() {
+    let mut b = act_page(concat!(
+        r#"<form id="f" name="sf" action="/search/top" method="get">"#,
+        r#"<input type="hidden" name="w" value="tot"><input id="q" name="q">"#,
+        r#"<button id="go" name="btn" value="1">Go</button></form>"#,
+        "<script>var submits = 0; document.forms.sf.addEventListener('submit', function () { submits++; });",
+        "document.getElementById('q').addEventListener('keydown', function (e) {",
+        "  if (e.keyCode === 13) { e.preventDefault(); var n = this.form; n.submit(); } });</script>",
+    ));
+    act_focus(&mut b, "q");
+    type_and_enter(&mut b, "안녕 a");
+    assert_eq!(act_js(&mut b, "submits"), "0", "submit() fires no event");
+    assert!(
+        b.address_input
+            .ends_with("/search/top?w=tot&q=%EC%95%88%EB%85%95+a"),
+        "{}",
+        b.address_input
+    );
+}
+
+#[test]
+fn form_surface_matches_html() {
+    let mut b = act_page(concat!(
+        r#"<form id="f" name="main"><input id="a" name="a"><fieldset id="fs"><select id="s" name="s"></select></fieldset>"#,
+        r#"<input id="img" type="image"><div id="d"></div></form>"#,
+        r#"<textarea id="t" form="f"></textarea><form id="g"></form><input id="loose">"#,
+    ));
+    assert_eq!(
+        act_js(
+            &mut b,
+            "var f = document.getElementById('f'); \
+             [document.forms.length, document.forms[1].id, document.forms.main === f, \
+              f.elements.length, Array.from(f.elements).map(function (e) { return e.id; }).join('+'), \
+              f.elements.a.id, f.length, document.getElementById('t').form === f, \
+              document.getElementById('loose').form, document.getElementById('d').form, \
+              f instanceof HTMLFormElement, document.getElementById('a') instanceof HTMLInputElement].join()"
+        ),
+        "\"2,g,true,4,a+fs+s+t,a,4,true,,,true,true\""
+    );
+    // Live: a control added later is there on the next read.
+    assert_eq!(
+        act_js(
+            &mut b,
+            "var els = document.getElementById('f').elements; var n = els.length; \
+             var i = document.createElement('input'); document.getElementById('d').appendChild(i); \
+             n + '->' + els.length"
+        ),
+        "\"4->5\""
+    );
+}
+
+/// `requestSubmit(submitter)` validates, fires a `submit` event that
+/// names the submitter, and the submitter's name / value and
+/// `formaction` ride along.
+#[test]
+fn request_submit_validates_then_fires_submit_with_the_submitter() {
+    let mut b = act_page(concat!(
+        r#"<form id="f" action="/a"><input id="q" name="q" required>"#,
+        r#"<button id="b" name="go" value="yes" formaction="/b">B</button><button id="c" type="button">C</button></form>"#,
+        "<form id=\"other\"><button id=\"x\">X</button></form>",
+        "<script>var log = []; var f = document.getElementById('f');",
+        "f.addEventListener('submit', function (e) { log.push('submit:' + (e.submitter && e.submitter.id)); });",
+        "document.getElementById('q').addEventListener('invalid', function () { log.push('invalid'); });</script>",
+    ));
+    assert_eq!(
+        act_js(
+            &mut b,
+            "f.requestSubmit(); [f.checkValidity(), log.join()].join('|')"
+        ),
+        "\"false|invalid,invalid\"",
+        "an empty required field stops it"
+    );
+    frame(&mut b);
+    assert!(!b.address_input.contains("/a"), "{}", b.address_input);
+    assert_eq!(
+        act_js(
+            &mut b,
+            "var errs = []; \
+             try { f.requestSubmit(document.getElementById('c')); } catch (e) { errs.push(e.name); } \
+             try { f.requestSubmit(document.getElementById('x')); } catch (e) { errs.push(e.name); } \
+             errs.join()"
+        ),
+        "\"TypeError,NotFoundError\""
+    );
+    act_js(
+        &mut b,
+        "log = []; document.getElementById('q').value = 'hi'; \
+         f.requestSubmit(document.getElementById('b'));",
+    );
+    assert_eq!(act_js(&mut b, "log.join()"), "\"submit:b\"");
+    frame(&mut b);
+    assert!(
+        b.address_input.ends_with("/b?q=hi&go=yes"),
+        "{}",
+        b.address_input
+    );
+}
+
+#[test]
+fn request_submit_canceled_does_not_submit() {
+    let mut b = act_page(concat!(
+        r#"<form id="f" action="/a"><input name="q" value="v"></form>"#,
+        "<script>var f = document.getElementById('f');",
+        "f.addEventListener('submit', function (e) { e.preventDefault(); });</script>",
+    ));
+    act_js(&mut b, "f.requestSubmit()");
+    frame(&mut b);
+    assert!(!b.address_input.contains("/a?"), "{}", b.address_input);
+    act_js(&mut b, "f.submit()");
+    frame(&mut b);
+    assert!(b.address_input.ends_with("/a?q=v"), "{}", b.address_input);
+}
+
+/// A clicked submit button is the submitter: its name / value join the
+/// query (HTML; Chrome sends `btnK=…` for google's button).
+#[test]
+fn clicked_submit_button_value_joins_the_query() {
+    let mut b = act_page(concat!(
+        r#"<form id="f" action="/s"><input id="q" name="q" value="x">"#,
+        r#"<input id="k" type="submit" name="btnK" value="Search it"></form>"#,
+    ));
+    act_focus(&mut b, "q");
+    act_key(
+        &mut b,
+        input::WindowInput {
+            enter_pressed: true,
+            ..input::WindowInput::default()
+        },
+    );
+    frame(&mut b);
+    assert!(
+        b.address_input.ends_with("/s?q=x&btnK=Search+it"),
+        "{}",
+        b.address_input
+    );
+}

@@ -60,9 +60,16 @@ impl BrowserState {
     // the network goal lands (#15-17 in the Notion plan) it can route
     // through here too. Empty action falls back to the current URL so
     // self-submitting forms (`<form>` with no action attribute) work.
-    pub(super) fn try_submit_form(&mut self, form_id: NodeId) {
-        let prevented = self.js.dispatch_event(form_id, "submit");
-        if prevented {
+    /// `event`: fire `submit` first (a click / implicit submission);
+    /// false for `form.submit()` and `requestSubmit()` (compat round 7 1a
+    /// — the first fires none, the second fired it inside the call).
+    pub(super) fn try_submit_form(
+        &mut self,
+        form_id: NodeId,
+        submitter: Option<NodeId>,
+        event: bool,
+    ) {
+        if event && self.js.dispatch_event(form_id, "submit") {
             return;
         }
 
@@ -74,13 +81,20 @@ impl BrowserState {
             let Some(elem) = document.element_data(form_id) else {
                 return;
             };
-            let action = elem.attributes.get("action").cloned().unwrap_or_default();
-            let method = elem
-                .attributes
-                .get("method")
+            // The submitter's `formaction` / `formmethod` win.
+            let from_submitter = |name: &str| {
+                submitter
+                    .and_then(|s| document.element_data(s))
+                    .and_then(|e| e.attributes.get(name).cloned())
+            };
+            let action = from_submitter("formaction")
+                .or_else(|| elem.attributes.get("action").cloned())
+                .unwrap_or_default();
+            let method = from_submitter("formmethod")
+                .or_else(|| elem.attributes.get("method").cloned())
                 .map(|s| s.to_ascii_lowercase())
                 .unwrap_or_else(|| "get".to_string());
-            let data = collect_form_data(&document, form_id);
+            let data = collect_form_data(&document, form_id, submitter);
             (action, method, data)
         };
 

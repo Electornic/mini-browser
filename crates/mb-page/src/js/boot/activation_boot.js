@@ -12,6 +12,8 @@
     var popoverOf = take('__mb_act_popover');
     var hrefOf = take('__mb_act_href');
     var detailsOf = take('__mb_act_details_of');
+    var invalidControls = take('__mb_act_invalid_controls');
+    var isSubmitButton = take('__mb_act_is_submit_button');
     var queue = take('__mb_act_queue');
     var fire = take('__mb_fire_internal');
     var getAttr = g.__mb_elem_get_attribute;
@@ -95,9 +97,9 @@
         if (!ok) return;
         if (kind === LINK) {
             var href = hrefOf(target);
-            if (href != null) queue(LINK, 0, String(href));
+            if (href != null) queue(LINK, 0, String(href), -1);
         } else if (kind === SUBMIT) {
-            queue(SUBMIT, extra, '');
+            queue(SUBMIT, extra, '', target);
         } else if (kind === POPOVER) {
             var p = popoverOf(target);
             if (p.length) popoverInvoke(p[0], POPOVER_ACTIONS[p[1]]);
@@ -138,7 +140,7 @@
             if (!isDisabled(button)) activate(button, false, 0, 0, true);
             return;
         }
-        if (blockers(form) <= 1) queue(SUBMIT, form, '');
+        if (blockers(form) <= 1) queue(SUBMIT, form, '', -1);
     });
 
     // Rust: `toggle` for details whose `open` changed — flat pairs of
@@ -210,6 +212,69 @@
     // navigation: the host moves page focus after the script returns
     // (`ActivationAction::Focus` — only an element Tab could reach).
     var FOCUS = 8, BLUR = 9;
-    g.HTMLElement.prototype.focus = function () { queue(FOCUS, this._nodeId, ''); };
-    g.HTMLElement.prototype.blur = function () { queue(BLUR, this._nodeId, ''); };
+    g.HTMLElement.prototype.focus = function () { queue(FOCUS, this._nodeId, '', -1); };
+    g.HTMLElement.prototype.blur = function () { queue(BLUR, this._nodeId, '', -1); };
+
+    // Forms (compat round 7 1a). google and daum cancel Enter in their
+    // search field and call `form.submit()` from the keydown handler;
+    // without it Enter did nothing. The submission is queued like a
+    // submit button's and leaves through the same path (GET query
+    // encoding, the policy gate) after the script returns.
+    var SUBMIT_SILENT = 10;
+    var formProto = g.HTMLFormElement.prototype;
+    var makeElement = g.__mb_make_element;
+    function domError(name, message) {
+        var err = new Error(name + ': ' + message);
+        err.name = name;
+        return err;
+    }
+    // `submit()`: no `submit` event, no validation (HTML).
+    formProto.submit = function () { queue(SUBMIT_SILENT, this._nodeId, '', -1); };
+    // `requestSubmit(submitter?)`: like clicking `submitter` (or the form
+    // with none) — validation, then a cancelable `submit` event carrying
+    // `submitter`, then the submission. Validation covers `required` only
+    // (`activation.rs` `invalid_controls`); each invalid control gets an
+    // `invalid` event and nothing is submitted.
+    formProto.requestSubmit = function (submitter) {
+        var form = this._nodeId;
+        var by = -1;
+        if (submitter !== undefined && submitter !== null) {
+            by = submitter._nodeId;
+            if (by === undefined || !isSubmitButton(by)) {
+                throw new TypeError("Failed to execute 'requestSubmit' on 'HTMLFormElement': " +
+                    'The specified element is not a submit button.');
+            }
+            if (formOwner(by) !== form) {
+                throw domError('NotFoundError', "Failed to execute 'requestSubmit' on " +
+                    "'HTMLFormElement': The specified element is not owned by this form element.");
+            }
+        }
+        if (!checkForm(form, by)) return;
+        // Fired by the browser, so trusted (Chrome: `isTrusted` true).
+        var ok = fire(form, 'submit', { submitter: by >= 0 ? makeElement(by) : null },
+            true, true, true);
+        if (ok) queue(SUBMIT_SILENT, form, '', by);
+    };
+    // `invalid` (cancelable, not bubbling) at each failing control.
+    function checkForm(form, by) {
+        var bad = invalidControls(form, by);
+        for (var i = 0; i < bad.length; i++) fire(bad[i], 'invalid', {}, false, true, true);
+        return bad.length === 0;
+    }
+    formProto.checkValidity = function () { return checkForm(this._nodeId, -1); };
+    formProto.reportValidity = formProto.checkValidity;
+    // `control.form`: the form owner (a `form=` id, else the nearest
+    // ancestor form).
+    var formGetter = {
+        get: function () {
+            var f = formOwner(this._nodeId);
+            return f >= 0 ? makeElement(f) : null;
+        },
+        configurable: true, enumerable: true,
+    };
+    var controls = ['HTMLInputElement', 'HTMLButtonElement', 'HTMLSelectElement',
+        'HTMLTextAreaElement', 'HTMLFieldSetElement', 'HTMLOutputElement', 'HTMLObjectElement'];
+    for (var ci = 0; ci < controls.length; ci++) {
+        defineProperty(g[controls[ci]].prototype, 'form', formGetter);
+    }
 })();

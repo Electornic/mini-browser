@@ -29,6 +29,7 @@ use editing::{
     keyboard_kind, pop_char_from_input_value, push_char_to_input_value,
 };
 mod forms;
+pub(crate) use forms::selected_option_value;
 #[cfg(test)]
 use forms::url_encode;
 use forms::{build_form_submit_url, collect_form_data, encode_form_body, node_id_for_dom_path};
@@ -967,7 +968,11 @@ impl BrowserState {
                 self.input_from_agent = !item.from_person;
                 match item.action {
                     js::ActivationAction::Navigate(href) => self.navigate_to_href(&href),
-                    js::ActivationAction::Submit(form) => self.try_submit_form(form),
+                    js::ActivationAction::Submit {
+                        form,
+                        submitter,
+                        event,
+                    } => self.try_submit_form(form, submitter, event),
                     js::ActivationAction::Focus(id) => self.focus_from_script(id),
                     js::ActivationAction::Blur(id) => self.blur_from_script(id),
                 }

@@ -182,6 +182,29 @@
     elementProto.getElementsByTagName = function (name) { return byTag(this._nodeId, name); };
     elementProto.getElementsByClassName = function (names) { return byClass(this._nodeId, names); };
 
+    // Forms (compat round 7 1a — google and daum submit their search from
+    // a keydown handler: `form.submit()`, `this.form`, `form.elements`).
+    // `document.forms` is the live `<form>` collection; `form.elements`
+    // the form's listed controls, `form=` owners outside it included
+    // (keyed on every DOM write — `form=` is an attribute). Named access
+    // (`form.elements.q`) comes with the collection; `form.q` doesn't.
+    var BY_FORM = 3;
+    defineProperty(doc, 'forms', {
+        get: function () { return byTag(null, 'form'); },
+        configurable: true, enumerable: true,
+    });
+    var formProto = globalThis.HTMLFormElement.prototype;
+    defineProperty(formProto, 'elements', {
+        get: function () {
+            return liveCollection(BY_FORM, this._nodeId, '', collectionProto, docRevision);
+        },
+        configurable: true, enumerable: true,
+    });
+    defineProperty(formProto, 'length', {
+        get: function () { return this.elements.length; },
+        configurable: true, enumerable: true,
+    });
+
     // ---- Element.attributes (off-table API 1/6 — jQuery 1.9.1) ----------
     // A minimal live NamedNodeMap: `length`, indices, `item`,
     // `getNamedItem`, `removeNamedItem`, named access and iteration. Each
