@@ -212,7 +212,9 @@ fn main() {
                 style::InteractionState::default(),
                 &css::media::MediaContext::new(media_ctx.0, media_ctx.1),
             );
-            layout::layout_tree_with_viewport(&styled, media_ctx.0, Some(viewport_height))
+            // By value, as `build_document_view` does (compat round 6 3a —
+            // layout fixes the owned tree up in place).
+            layout::layout_tree_with_viewport(styled, media_ctx.0, Some(viewport_height))
         })
     });
     // Step 3 P (3a): rendered elements whose computed `display` is

@@ -1,5 +1,5 @@
 // The box tree layout runs on, prepared once at the layout entry (compat
-// round 4 step 3): two fix-ups of the styled tree, decided in one copy.
+// round 4 step 3): fix-ups of the styled tree, made in one walk.
 //
 // 1. `display: contents` (CSS Display 3 §2.5, 3a): the element generates no
 //    box; its children take its place in its parent's box tree.
@@ -38,10 +38,13 @@
 //    `-webkit-line-clamp` that doesn't apply is dropped from the copy, so
 //    layout reads that property alone (`layout::line_clamp`).
 //
-// The copy happens only when one of the five occurs — so every layout path (block / inline runs / flex / grid /
+// The tree is fixed up in place when layout owns it (the per-frame view —
+// compat round 6 3a; before, any of the five meant a deep copy of the whole
+// tree, most of round 5's enwiki regression), and copied only when a caller
+// lends it and one of the five occurs — so every layout path (block / inline runs / flex / grid /
 // table legacy, and the taffy bridge's `native_child_slots`,
 // `build_taffy_node`, `walk`) sees the same child list and none of them can
-// iterate an unflattened one. `flattened_children` is the one function
+// iterate an unflattened one. `flatten_children` is the one function
 // that decides that list (`layout_code_iterates_children_only_through_
 // flattened_children` checks the entry still routes through it).
 //
@@ -95,29 +98,66 @@ fn contents_acts_as_none(node: &StyledNode) -> bool {
     }
 }
 
-/// The styled tree layout runs on: `root` itself when neither fix-up
-/// applies anywhere (no copy), else a copy with every `contents` element
-/// replaced by its children and every inline holding a block made a block.
-/// A `contents` root acts as `block`.
-pub(super) fn prepare(root: &StyledNode) -> Cow<'_, StyledNode> {
-    if !needs_copy(root) {
-        return Cow::Borrowed(root);
+/// A styled tree handed to layout: lent (tests, probes that keep the tree)
+/// or given (the per-frame view — `build_document_view` has no use for the
+/// tree after layout, so the fix-ups happen in place, no copy).
+pub trait StyledRoot {
+    /// The prepared tree: a `Cow` for a lent tree, the tree itself (boxed —
+    /// the root struct moves, nothing below it) for a given one.
+    type Prepared: std::ops::Deref<Target = StyledNode>;
+
+    /// The box tree layout runs on (see [`prepare`]).
+    fn into_box_tree(self) -> Self::Prepared;
+}
+
+/// A lent tree stays borrowed when nothing applies, else is cloned once and
+/// fixed up.
+impl<'a> StyledRoot for &'a StyledNode {
+    type Prepared = Cow<'a, StyledNode>;
+
+    fn into_box_tree(self) -> Cow<'a, StyledNode> {
+        if !needs_fixups(self) {
+            return Cow::Borrowed(self);
+        }
+        let mut root = self.clone();
+        prepare_root(&mut root);
+        Cow::Owned(root)
     }
-    let mut copy = shallow_copy(root);
-    if declares_contents(root) {
-        copy.specified_values
+}
+
+/// A given tree is fixed up in place (compat round 6 3a — the deep copy
+/// was most of the round 5 enwiki regression).
+impl StyledRoot for StyledNode {
+    type Prepared = Box<StyledNode>;
+
+    fn into_box_tree(mut self) -> Box<StyledNode> {
+        prepare_root(&mut self);
+        Box::new(self)
+    }
+}
+
+/// The styled tree layout runs on, every `contents` element replaced by
+/// its children, every inline holding a block made a block (and the other
+/// fix-ups above). A `contents` root acts as `block`.
+pub(super) fn prepare<R: StyledRoot>(root: R) -> R::Prepared {
+    root.into_box_tree()
+}
+
+fn prepare_root(root: &mut StyledNode) {
+    let contents = declares_contents(root);
+    flatten_children(root);
+    map_webkit_box(root);
+    if contents {
+        root.specified_values
             .insert("display".into(), Value::Keyword("block".into()));
     }
-    copy.children = flattened_children(root);
-    map_webkit_box(&mut copy, root);
-    blockify_if_holding_a_block(&mut copy);
-    Cow::Owned(copy)
+    blockify_if_holding_a_block(root);
 }
 
 /// One walk, no recursion (page trees can be deep): a `contents` element,
 /// or an inline whose own children include a block-level one. (A chain of
 /// inlines around a block always has such an innermost inline.)
-fn needs_copy(root: &StyledNode) -> bool {
+fn needs_fixups(root: &StyledNode) -> bool {
     let mut stack = vec![root];
     while let Some(node) = stack.pop() {
         if declares_contents(node)
@@ -145,8 +185,8 @@ fn is_block_level(child: &StyledNode) -> bool {
         && !is_layout_whitespace_text(child)
 }
 
-/// 3b on a copied node whose children are already prepared (so an inner
-/// inline that became a block counts as block-level here).
+/// 3b on a node whose children are already prepared (so an inner inline
+/// that became a block counts as block-level here).
 fn blockify_if_holding_a_block(node: &mut StyledNode) {
     if is_splittable_inline(node) && node.children.iter().any(is_block_level) {
         node.specified_values
@@ -154,33 +194,15 @@ fn blockify_if_holding_a_block(node: &mut StyledNode) {
     }
 }
 
-/// `node` without its children (and without its generated boxes, which
-/// [`flattened_children`] makes children; the name text stays).
-fn shallow_copy(node: &StyledNode) -> StyledNode {
-    StyledNode {
-        node_id: node.node_id,
-        node_type: node.node_type.clone(),
-        specified_values: node.specified_values.clone(),
-        children: Vec::new(),
-        contents_ancestors: node.contents_ancestors.clone(),
-        generated: node.generated.as_ref().map(|g| {
-            Box::new(crate::style::GeneratedContent {
-                before: g.before.clone(),
-                after: g.after.clone(),
-                before_box: None,
-                after_box: None,
-            })
-        }),
-        pseudo: node.pseudo,
+/// The generated boxes of `node`, taken out (they become its children; the
+/// name text stays in `generated`).
+fn take_generated_boxes(node: &mut StyledNode) -> (Option<StyledNode>, Option<StyledNode>) {
+    match node.generated.as_deref_mut() {
+        Some(g) => (g.before_box.take(), g.after_box.take()),
+        None => (None, None),
     }
 }
 
-/// `node`'s children as boxes see them (both fix-ups applied below them):
-/// a `display: contents` child is
-/// replaced by its own (flattened) children, each recording the lifted
-/// element in `contents_ancestors`; an unusual element's `contents` becomes
-/// `display: none`. Each node is copied once (the recursion visits every
-/// node of the tree exactly once).
 /// For a closed `<details>` with a `<summary>` child: the index of its
 /// first `<summary>` child (the only child that makes boxes).
 fn closed_details_summary(node: &StyledNode) -> Option<usize> {
@@ -195,46 +217,75 @@ fn closed_details_summary(node: &StyledNode) -> Option<usize> {
     )
 }
 
-pub(super) fn flattened_children(node: &StyledNode) -> Vec<StyledNode> {
+/// A `contents` child (not a text node — `display` on text is inherited
+/// noise) — it is replaced by its children or, on an unusual element, made
+/// `display: none`.
+fn is_contents_child(child: &StyledNode) -> bool {
+    declares_contents(child) && !matches!(child.node_type, NodeType::Text(_))
+}
+
+/// Make `node`'s children the list boxes see (all fix-ups applied below
+/// them): its generated boxes first and last, a closed `<details>`' only
+/// its summary, a `display: contents` child replaced by its own (flattened)
+/// children, each recording the lifted element in `contents_ancestors`; an
+/// unusual element's `contents` becomes `display: none`. Each node is
+/// visited once. `layout_code_iterates_children_only_through_flattened_
+/// children` holds the layout entry to this function's caller.
+pub(super) fn flatten_children(node: &mut StyledNode) {
     let summary = closed_details_summary(node);
-    let generated = node.generated.as_deref();
-    let before = generated.and_then(|g| g.before_box.as_ref());
-    let after = generated.and_then(|g| g.after_box.as_ref());
-    let kept = node
-        .children
-        .iter()
-        .enumerate()
-        .filter(|(index, _)| summary.is_none_or(|s| s == *index))
-        .map(|(_, child)| child);
-    let mut out = Vec::with_capacity(node.children.len() + 2);
-    for child in before.into_iter().chain(kept).chain(after) {
-        if declares_contents(child) && !matches!(child.node_type, NodeType::Text(_)) {
-            if contents_acts_as_none(child) {
-                let mut hidden = shallow_copy(child);
-                hidden
-                    .specified_values
-                    .insert("display".into(), Value::Keyword("none".into()));
-                out.push(hidden);
+    let (before, after) = take_generated_boxes(node);
+    let restructures = summary.is_some()
+        || before.is_some()
+        || after.is_some()
+        || node.children.iter().any(is_contents_child);
+    if restructures {
+        let children = std::mem::take(&mut node.children);
+        let mut out = Vec::with_capacity(children.len() + 2);
+        let kept = children
+            .into_iter()
+            .enumerate()
+            .filter(|(index, _)| summary.is_none_or(|s| s == *index))
+            .map(|(_, child)| child);
+        for mut child in before.into_iter().chain(kept).chain(after) {
+            if is_contents_child(&child) {
+                if contents_acts_as_none(&child) {
+                    child.children = Vec::new();
+                    take_generated_boxes(&mut child);
+                    child
+                        .specified_values
+                        .insert("display".into(), Value::Keyword("none".into()));
+                    out.push(child);
+                    continue;
+                }
+                flatten_children(&mut child);
+                let lifted_through = child.node_id;
+                for mut lifted in child.children {
+                    lifted.contents_ancestors.push(lifted_through);
+                    out.push(lifted);
+                }
                 continue;
             }
-            for mut lifted in flattened_children(child) {
-                lifted.contents_ancestors.push(child.node_id);
-                out.push(lifted);
-            }
-            continue;
+            prepare_box(&mut child);
+            out.push(child);
         }
-        let mut copy = shallow_copy(child);
-        copy.children = flattened_children(child);
-        map_webkit_box(&mut copy, child);
-        blockify_if_holding_a_block(&mut copy);
-        out.push(copy);
+        node.children = out;
+    } else {
+        for child in &mut node.children {
+            prepare_box(child);
+        }
     }
     if is_webkit_box(node) && !clamps_lines(node) {
-        for item in &mut out {
+        for item in &mut node.children {
             webkit_box_item(item);
         }
     }
-    out
+}
+
+/// A node that keeps its box: its children flattened, then 5 and 3b on it.
+fn prepare_box(node: &mut StyledNode) {
+    flatten_children(node);
+    map_webkit_box(node);
+    blockify_if_holding_a_block(node);
 }
 
 /// The legacy line-clamp property (CSS Overflow 4 appendix): a number of
@@ -271,59 +322,64 @@ fn clamps_lines(node: &StyledNode) -> bool {
         && matches!(node.value(LINE_CLAMP), Some(Value::Number(n)) if *n >= 1.0 && n.fract() == 0.0)
 }
 
-/// 5 on a copy of `original`: the `display` it lays out as.
-fn map_webkit_box(copy: &mut StyledNode, original: &StyledNode) {
-    let set = |copy: &mut StyledNode, name: &str, value: &str| {
-        copy.specified_values
+/// 5 on `node` (read before any of its values is rewritten): the
+/// `display` it lays out as.
+fn map_webkit_box(node: &mut StyledNode) {
+    let set = |node: &mut StyledNode, name: &str, value: &str| {
+        node.specified_values
             .insert(name.into(), Value::Keyword(value.into()));
     };
-    if !is_webkit_box(original) {
-        copy.specified_values.remove(LINE_CLAMP);
+    if !is_webkit_box(node) {
+        node.specified_values.remove(LINE_CLAMP);
         return;
     }
     let inline =
-        keyword(original, "display").is_some_and(|k| k.eq_ignore_ascii_case("-webkit-inline-box"));
-    if clamps_lines(original) {
+        keyword(node, "display").is_some_and(|k| k.eq_ignore_ascii_case("-webkit-inline-box"));
+    if clamps_lines(node) {
         set(
-            copy,
+            node,
             "display",
             if inline { "inline-block" } else { "block" },
         );
         return;
     }
-    copy.specified_values.remove(LINE_CLAMP);
-    set(copy, "display", if inline { "inline-flex" } else { "flex" });
-    let vertical = is_vertical_webkit_box(original);
-    set(
-        copy,
-        "flex-direction",
-        if vertical { "column" } else { "row" },
-    );
-    set(copy, "flex-wrap", "nowrap");
-    if let Some(pack) = keyword(original, "-webkit-box-pack") {
-        let justify = match pack.to_ascii_lowercase().as_str() {
+    let vertical = is_vertical_webkit_box(node);
+    let justify =
+        keyword(node, "-webkit-box-pack").map(|pack| match pack.to_ascii_lowercase().as_str() {
             "end" => "flex-end",
             "center" => "center",
             "justify" => "space-between",
             _ => "flex-start",
-        };
-        set(copy, "justify-content", justify);
-    } else {
-        copy.specified_values.remove("justify-content");
-    }
-    if let Some(align) = keyword(original, "-webkit-box-align") {
-        let items = match align.to_ascii_lowercase().as_str() {
+        });
+    let items =
+        keyword(node, "-webkit-box-align").map(|align| match align.to_ascii_lowercase().as_str() {
             "start" | "baseline" => "flex-start",
             "end" => "flex-end",
             "center" => "center",
             _ => "stretch",
-        };
-        set(copy, "align-items", items);
-    } else {
-        copy.specified_values.remove("align-items");
+        });
+    node.specified_values.remove(LINE_CLAMP);
+    set(node, "display", if inline { "inline-flex" } else { "flex" });
+    set(
+        node,
+        "flex-direction",
+        if vertical { "column" } else { "row" },
+    );
+    set(node, "flex-wrap", "nowrap");
+    match justify {
+        Some(justify) => set(node, "justify-content", justify),
+        None => {
+            node.specified_values.remove("justify-content");
+        }
+    }
+    match items {
+        Some(items) => set(node, "align-items", items),
+        None => {
+            node.specified_values.remove("align-items");
+        }
     }
     for name in ["column-gap", "row-gap", "gap"] {
-        copy.specified_values.remove(name);
+        node.specified_values.remove(name);
     }
 }
 
@@ -339,4 +395,186 @@ fn webkit_box_item(item: &mut StyledNode) {
     item.specified_values
         .insert("flex-shrink".into(), Value::Number(flex));
     item.specified_values.remove("flex-basis");
+}
+
+/// The round 5 copy-based preparation, kept verbatim as the reference the
+/// in-place one must equal (compat round 6 3a — behaviour change 0).
+#[cfg(test)]
+pub(super) mod reference {
+    use std::borrow::Cow;
+
+    use super::{
+        LINE_CLAMP, clamps_lines, closed_details_summary, contents_acts_as_none, declares_contents,
+        is_block_level, is_vertical_webkit_box, is_webkit_box, keyword, webkit_box_item,
+    };
+    use crate::{css::Value, dom::NodeType, style::StyledNode};
+
+    use super::is_splittable_inline;
+
+    /// The styled tree layout runs on: `root` itself when neither fix-up
+    /// applies anywhere (no copy), else a copy with every `contents` element
+    /// replaced by its children and every inline holding a block made a block.
+    /// A `contents` root acts as `block`.
+    pub(in crate::layout) fn prepare(root: &StyledNode) -> Cow<'_, StyledNode> {
+        if !needs_copy(root) {
+            return Cow::Borrowed(root);
+        }
+        let mut copy = shallow_copy(root);
+        if declares_contents(root) {
+            copy.specified_values
+                .insert("display".into(), Value::Keyword("block".into()));
+        }
+        copy.children = flattened_children(root);
+        map_webkit_box(&mut copy, root);
+        blockify_if_holding_a_block(&mut copy);
+        Cow::Owned(copy)
+    }
+
+    /// One walk, no recursion (page trees can be deep): a `contents` element,
+    /// or an inline whose own children include a block-level one. (A chain of
+    /// inlines around a block always has such an innermost inline.)
+    fn needs_copy(root: &StyledNode) -> bool {
+        let mut stack = vec![root];
+        while let Some(node) = stack.pop() {
+            if declares_contents(node)
+                || closed_details_summary(node).is_some()
+                || node.generated.as_ref().is_some_and(|g| g.has_boxes())
+                || is_webkit_box(node)
+                || node.specified_values.contains_key(LINE_CLAMP)
+                || (is_splittable_inline(node) && node.children.iter().any(is_block_level))
+            {
+                return true;
+            }
+            stack.extend(node.children.iter());
+        }
+        false
+    }
+
+    /// 3b on a copied node whose children are already prepared (so an inner
+    /// inline that became a block counts as block-level here).
+    fn blockify_if_holding_a_block(node: &mut StyledNode) {
+        if is_splittable_inline(node) && node.children.iter().any(is_block_level) {
+            node.specified_values
+                .insert("display".into(), Value::Keyword("block".into()));
+        }
+    }
+
+    /// `node` without its children (and without its generated boxes, which
+    /// [`flattened_children`] makes children; the name text stays).
+    fn shallow_copy(node: &StyledNode) -> StyledNode {
+        StyledNode {
+            node_id: node.node_id,
+            node_type: node.node_type.clone(),
+            specified_values: node.specified_values.clone(),
+            children: Vec::new(),
+            contents_ancestors: node.contents_ancestors.clone(),
+            generated: node.generated.as_ref().map(|g| {
+                Box::new(crate::style::GeneratedContent {
+                    before: g.before.clone(),
+                    after: g.after.clone(),
+                    before_box: None,
+                    after_box: None,
+                })
+            }),
+            pseudo: node.pseudo,
+        }
+    }
+
+    fn flattened_children(node: &StyledNode) -> Vec<StyledNode> {
+        let summary = closed_details_summary(node);
+        let generated = node.generated.as_deref();
+        let before = generated.and_then(|g| g.before_box.as_ref());
+        let after = generated.and_then(|g| g.after_box.as_ref());
+        let kept = node
+            .children
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| summary.is_none_or(|s| s == *index))
+            .map(|(_, child)| child);
+        let mut out = Vec::with_capacity(node.children.len() + 2);
+        for child in before.into_iter().chain(kept).chain(after) {
+            if declares_contents(child) && !matches!(child.node_type, NodeType::Text(_)) {
+                if contents_acts_as_none(child) {
+                    let mut hidden = shallow_copy(child);
+                    hidden
+                        .specified_values
+                        .insert("display".into(), Value::Keyword("none".into()));
+                    out.push(hidden);
+                    continue;
+                }
+                for mut lifted in flattened_children(child) {
+                    lifted.contents_ancestors.push(child.node_id);
+                    out.push(lifted);
+                }
+                continue;
+            }
+            let mut copy = shallow_copy(child);
+            copy.children = flattened_children(child);
+            map_webkit_box(&mut copy, child);
+            blockify_if_holding_a_block(&mut copy);
+            out.push(copy);
+        }
+        if is_webkit_box(node) && !clamps_lines(node) {
+            for item in &mut out {
+                webkit_box_item(item);
+            }
+        }
+        out
+    }
+
+    /// 5 on a copy of `original`: the `display` it lays out as.
+    fn map_webkit_box(copy: &mut StyledNode, original: &StyledNode) {
+        let set = |copy: &mut StyledNode, name: &str, value: &str| {
+            copy.specified_values
+                .insert(name.into(), Value::Keyword(value.into()));
+        };
+        if !is_webkit_box(original) {
+            copy.specified_values.remove(LINE_CLAMP);
+            return;
+        }
+        let inline = keyword(original, "display")
+            .is_some_and(|k| k.eq_ignore_ascii_case("-webkit-inline-box"));
+        if clamps_lines(original) {
+            set(
+                copy,
+                "display",
+                if inline { "inline-block" } else { "block" },
+            );
+            return;
+        }
+        copy.specified_values.remove(LINE_CLAMP);
+        set(copy, "display", if inline { "inline-flex" } else { "flex" });
+        let vertical = is_vertical_webkit_box(original);
+        set(
+            copy,
+            "flex-direction",
+            if vertical { "column" } else { "row" },
+        );
+        set(copy, "flex-wrap", "nowrap");
+        if let Some(pack) = keyword(original, "-webkit-box-pack") {
+            let justify = match pack.to_ascii_lowercase().as_str() {
+                "end" => "flex-end",
+                "center" => "center",
+                "justify" => "space-between",
+                _ => "flex-start",
+            };
+            set(copy, "justify-content", justify);
+        } else {
+            copy.specified_values.remove("justify-content");
+        }
+        if let Some(align) = keyword(original, "-webkit-box-align") {
+            let items = match align.to_ascii_lowercase().as_str() {
+                "start" | "baseline" => "flex-start",
+                "end" => "flex-end",
+                "center" => "center",
+                _ => "stretch",
+            };
+            set(copy, "align-items", items);
+        } else {
+            copy.specified_values.remove("align-items");
+        }
+        for name in ["column-gap", "row-gap", "gap"] {
+            copy.specified_values.remove(name);
+        }
+    }
 }

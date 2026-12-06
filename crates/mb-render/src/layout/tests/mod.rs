@@ -5,6 +5,7 @@ use super::{box_styled_node, layout_tree, outer_rect};
 use super::{LayoutBox, layout_tree_with_viewport};
 
 mod block_inline;
+mod box_tree;
 mod contents;
 mod flex;
 mod grid;

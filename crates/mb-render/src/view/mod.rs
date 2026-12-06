@@ -120,9 +120,20 @@ pub fn build_document_view(
     let (styled, style_reads_viewport_height) = profile::time_block("view::style_tree", || {
         style::style_tree_reading_viewport(parsed_document, root, stylesheets, interaction, &media)
     });
+    // Only a percentage on the root can reach the initial containing
+    // block's height; anything below it chains through the root. Read
+    // before layout takes the styled tree (it fixes it up in place).
+    let reads_viewport_height =
+        ["height", "min-height", "max-height"]
+            .iter()
+            .any(|name| match styled.value(name) {
+                Some(css::Value::Length(_, css::Unit::Percent)) => true,
+                Some(css::Value::Calc(calc)) => calc.has_percent(),
+                _ => false,
+            });
     let layout = profile::time_block("view::layout_tree", || {
         layout::layout_tree_with_viewport(
-            &styled,
+            styled,
             viewport_width as f32,
             Some(viewport_height as f32),
         )
@@ -177,16 +188,6 @@ pub fn build_document_view(
         );
         links
     });
-    // Only a percentage on the root can reach the initial containing
-    // block's height; anything below it chains through the root.
-    let reads_viewport_height =
-        ["height", "min-height", "max-height"]
-            .iter()
-            .any(|name| match styled.value(name) {
-                Some(css::Value::Length(_, css::Unit::Percent)) => true,
-                Some(css::Value::Calc(calc)) => calc.has_percent(),
-                _ => false,
-            });
     Ok(DocumentView {
         commands,
         links,

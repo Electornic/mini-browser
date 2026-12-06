@@ -11,6 +11,7 @@ use crate::{css::Value, dom::NodeType, style::StyledNode};
 mod absolute;
 mod block;
 mod box_tree;
+pub use box_tree::StyledRoot;
 pub mod clip;
 mod flex;
 mod grid;
@@ -115,13 +116,14 @@ pub fn layout_tree(root: &StyledNode, viewport_width: f32) -> LayoutBox {
 /// mode; the quirks-mode body/html percentage quirk is not modelled).
 /// `layout_tree` leaves it indefinite — the root's percentage is `auto`.
 pub fn layout_tree_with_viewport(
-    root: &StyledNode,
+    root: impl StyledRoot,
     viewport_width: f32,
     viewport_height: Option<f32>,
 ) -> LayoutBox {
     // Every layout path below sees the prepared box tree — `display:
     // contents` flattened (3a), inlines holding a block made blocks (3b):
-    // one copy, one decision, no path can disagree.
+    // one walk, one decision, no path can disagree. An owned tree is fixed
+    // up in place (compat round 6 3a).
     let root = box_tree::prepare(root);
     inline::with_inline_size_memo(|| {
         with_containing_block_height(viewport_height, || {
