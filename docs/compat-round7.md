@@ -1,6 +1,6 @@
 # 호환성 7차 설계 — 써 보니 깨지는 것 (체감 품질)
 
-> 상태: **결정 반영 (2026-12-06)** — D1–D7 은 사용자 "권고대로 반영해줘"로 정함(아래 각 항목). 초안은 사용자 "일단 문서로 정리하자 이걸 7차로 잡으면 될듯"(`3b3a1cf`). 근거는 [라이브 QA 진단](live-qa-2026-12-06.md)(작업 세션 r7-diag, 완료 — `fdd02f1`·`8c0e5b5`·`0a69d32`·`0ad3bc4`)과 메인 세션의 Chrome 비교. 진단 최종 순위로 단계를 다시 짰다(2026-12-06) — D8(범위)은 사용자 "가 (권고, 26–30일)"로 정함. **0단계 완료(2026-12-06, 작업 세션 — [결과](#결과--0단계-2026-12-06), 기준 라벨 `r7-base`).** D2 숫자 목표도 사용자 "권고대로"로 정함. **1단계 완료(2026-12-06, 작업 세션 — [결과](#결과--1단계-2026-12-06), 라벨 `r7-s1`, 1699) — 2단계 대기.** 남은 것: 1단계 끝 라이브 스모크 1·3·4·5(사용자).
+> 상태: **결정 반영 (2026-12-06)** — D1–D7 은 사용자 "권고대로 반영해줘"로 정함(아래 각 항목). 초안은 사용자 "일단 문서로 정리하자 이걸 7차로 잡으면 될듯"(`3b3a1cf`). 근거는 [라이브 QA 진단](live-qa-2026-12-06.md)(작업 세션 r7-diag, 완료 — `fdd02f1`·`8c0e5b5`·`0a69d32`·`0ad3bc4`)과 메인 세션의 Chrome 비교. 진단 최종 순위로 단계를 다시 짰다(2026-12-06) — D8(범위)은 사용자 "가 (권고, 26–30일)"로 정함. **0단계 완료(2026-12-06, 작업 세션 — [결과](#결과--0단계-2026-12-06), 기준 라벨 `r7-base`).** D2 숫자 목표도 사용자 "권고대로"로 정함. **1단계 완료(2026-12-06, 작업 세션 — [결과](#결과--1단계-2026-12-06), 라벨 `r7-s1`, 1699).** **2단계 완료(2026-12-06, 작업 세션 — [결과](#결과--2단계-2026-12-06), 라벨 `r7-s2`, 1712) — 3단계 대기.** 남은 것: 2단계 끝 라이브 스모크 1–5(사용자). 정할 것: 정책 게이트가 페이지 요청(fetch·XHR·비콘)을 보지 않는 점([2단계 찾은 것](#찾은-것-2단계-범위-밖)).
 
 ## 왜 7차를 이렇게 잡나
 
@@ -76,6 +76,7 @@
 ### 2단계 — 웹 데이터 객체 (약 2–2.5일) — 진단 순위 7
 - **`FormData`·`Blob`·`navigator.sendBeacon`·전역 `Headers`** + `fetch`/XHR 본문이 이것들을 받음(#1, 6차 velog 첫 후보). 0a 를 고쳐도 naver 본문은 이것 없이는 빈다.
 - 완료: naver 메인 본문이 라이브에서 그려짐(사용자 스모크 — 코퍼스는 `nlog2` 캐시 공백이라 못 잼), velog 콘솔 `Headers` 에러 0.
+- **완료(2026-12-06)** — [결과 — 2단계](#결과--2단계-2026-12-06). `document.activeElement`(1단계에서 찾은 것)도 여기서 2e 로.
 
 ### 3단계 — 글·배치·그림 (약 10–12일, 작업 세션 둘) — 진단 순위 3·4·6·8·9·13 일부
 **3-1 글·배치**(약 5–6일)
@@ -375,6 +376,115 @@
 | 5 | **통과** | Enter → `search.daum.net/search?…` 결과 페이지가 대체로 그려짐(광고·실시간 트렌드·검색 결과). 깨진 것: "관련" 낱말 칩 글이 아주 작음, 아이콘·스프라이트 조각, 회색 판 — 3단계 몫 |
 
 사용자 체감(같은 때): **daum 검색칸 타이핑이 가장 느림**("프레임이 가장 떨어짐"). 0b 기준값 daum 한 타 약 100ms(목록 몫 94 — 한 타마다 스타일·레이아웃 전체)와 맞는다. 1단계 회귀는 아니다(102.4 → 101.5). D4 로 부분 다시 스타일·레이아웃은 8차 — 아래 D9 에서 다시 본다.
+
+## 결과 — 2단계 (2026-12-06)
+
+작업 세션 하나. 하위 부분마다 로컬 커밋과 코퍼스 라벨을 남겼다. 모두 오프라인(`MB_NET_CACHE_OFFLINE=1`)으로 돌렸고 실사이트에는 가지 않았다(naver `nlog2` 도 받지 않음). 테스트 1699 → **1712**(+13 = 새 12 + `live_qa` 의 `#[ignore]` 를 뗀 1), clippy·fmt 깨끗. 2단계 끝 라벨은 **`r7-s2`**.
+
+| 부분 | 커밋 | 라벨 | 테스트 | 무엇 |
+|---|---|---|---|---|
+| 2a | `cb6aee9` | `r7-s2a` | 1702 | `Blob`·`File` |
+| 2b | `a797a55` | `r7-s2b` | 1704 | `FormData` |
+| 2c | `4d6ef28` | `r7-s2c` | 1706 | 전역 `Headers` + fetch·XHR 본문(`Blob`·`FormData`·`URLSearchParams`·버퍼·문자열) |
+| 2d | `8f91953` | `r7-s2d` | 1708 | `navigator.sendBeacon` |
+| 2e | `dc2ee46` | `r7-s2e` | 1710 | `document.activeElement`(1단계에서 찾은 것) |
+| 완료 테스트 | `13ab432` | — | 1712 | naver 모양 모듈 그래프 테스트 + `logger_globals_exist` `#[ignore]` 뗌 |
+| 문서 | 이 절의 커밋 | `r7-s2` | 1712 | 이 절, `AGENTS.md`·`history.md`·`gotchas/js.md` |
+
+남은 진단 `#[ignore]` 는 3 개(3단계 몫 — `floats_between_whitespace_sit_side_by_side`·`percent_width_descendant_does_not_squeeze_flex_siblings`·`text_indent_moves_the_first_line`).
+
+### 2a `Blob`·`File`
+
+- 새 모듈 `js/web_data.rs` + `boot/web_data_boot.js`. `platform` 뒤에 등록한다(부트스트랩의 `TextEncoder`·`TextDecoder` 를 씀).
+- `new Blob(parts, {type, endings})`: 문자열(UTF-8)·`ArrayBuffer`·타입 배열/`DataView`·`Blob` 조각. `type` 은 U+0020–U+007E 밖 글자가 있으면 `""`, 아니면 소문자. `endings: 'native'` 는 줄 끝을 `\n` 으로. 시퀀스가 아니면(`new Blob('abc')`) `TypeError`.
+- `size`·`type`·`slice(start, end, contentType)`(음수 인덱스)·`text()`·`arrayBuffer()`·`bytes()`. 바이트는 객체 밖 `WeakMap` 에 둔다(페이지가 못 바꿈). `stream()` 은 없다.
+- `File` 은 얇은 하위 클래스(`name`·`lastModified`·`webkitRelativePath`). `lastModified` 기본값은 엔진 시계의 `Date.now()`.
+- 테스트 3. 코퍼스(`r7-s2a` 대 `r7-s1`): 차이 7 = mdn 잡음 2 + yna 타이머 광고 잡음(`r7-s1` 쪽이 그 스크립트가 돈 실행 — 0단계에 적은 것). 엔진 몫 0.
+
+### 2b `FormData`
+
+- 항목 목록 `[이름, 문자열 | File]`. `append`·`set`·`get`·`getAll`·`has`·`delete`·`entries`·`keys`·`values`·`forEach`·반복. `Blob` 값은 `File`("blob" 또는 준 파일 이름)이 된다. 반복자는 살아 있는 목록을 인덱스로 걷는다.
+- `new FormData(form, submitter?)` 는 **1a 제출 경로와 같은 Rust 걷기**(`state::collect_form_data`)로 시작한다 — 스크립트가 보는 것과 제출이 보내는 것이 같다. Rust 훅 하나가 HTML 검사도 한다: 폼이 아니면 `TypeError`, submitter 가 제출 단추가 아니면 `TypeError`, 다른 폼 것이면 `NotFoundError`. submitter 의 `name=value` 는 그 자리에 들어간다(1a 와 같음).
+- `formdata` 이벤트는 쏘지 않는다.
+- 테스트 2. 코퍼스(`r7-s2b` 대 `r7-s2a`): 차이 2(mdn 잡음만).
+
+### 2c 전역 `Headers` + 요청 본문
+
+- **`Headers`**: 6차 2d 의 응답 `headers` 객체를 전역 생성자로 키웠다(`fetch_boot.js`). `HeadersInit` = `Headers`·쌍 배열·객체(자기 키). 이름은 토큰 문자만(아니면 `TypeError`), 값은 앞뒤 공백을 자르고 `\0`·`\r`·`\n` 이 있으면 `TypeError`. `append`·`set`·`delete`·`get`(같은 이름은 `", "` 로 합침)·`has`·`getSetCookie`·반복(이름 순, 합쳐서 — `set-cookie` 만 따로). 응답의 `headers` 는 변경 불가. 요청 쪽 금지 이름 거르기는 하지 않는다.
+- `fetch` 의 `init.headers` 도 이 길을 지난다. 전엔 객체의 자기 키만 읽어서 `Headers` 인스턴스를 주면 **헤더가 하나도 안 나갔다**.
+- **본문**: fetch·XHR(·2d 비콘)이 추출기 하나를 같이 쓴다(`__mb_body_slot` — `fetch_boot.js` 가 만들고 `web_data_boot.js` 가 채운 뒤 지움). 문자열 → `text/plain;charset=UTF-8`, `Blob` → 그 바이트·`type`, `FormData` → `multipart/form-data`, `URLSearchParams` → urlencoded, `ArrayBuffer`·뷰 → 바이트. `Content-Type` 은 페이지가 안 줬을 때만. 바이트는 "한 글자 = 한 바이트" 문자열 + `binary` 표시로 Rust 훅에 넘긴다(`js::util::body_bytes` — `unsafe` 없이). multipart 경계는 무작위가 아니라 카운터(결정성 · 캐시 키가 본문을 해시함).
+- **바뀐 동작 둘**(명세대로): `Content-Type` 없이 보낸 문자열 본문에 `text/plain;charset=UTF-8` 이 붙는다. 요청 헤더 이름이 소문자로 나간다.
+- 테스트 2(로컬 기록 서버 — 실제로 나간 바이트를 봄: multipart 본문 바이트 그대로, Blob 의 0xFF, urlencoded, XHR 버퍼, 페이지가 준 `Content-Type` 유지).
+- 코퍼스(`r7-s2c` 대 `r7-s2b`, 차이 5):
+
+| 사이트 | 바뀐 것 | 왜 |
+|---|---|---|
+| velog | `non_get_refused` 0→1 | 그래프QL 호출부가 `new Headers(...)` 를 넘어 `POST https://v3.velog.io/graphql` 을 보낸다(임시 로그로 URL 확인 — 되돌림). 오프라인 캐시는 GET 만 받아 거절 — 6차 2단계 양파 2겹의 "측정 벽" 그대로. ① `button:로그인` 은 여전히 못 맞춤 |
+| hani | `offline_miss` 7→8(fetch `securepubads.g.doubleclick.net/pagead/purl_config`) | 광고 스크립트(GPT)가 한 걸음 더 간다. 다만 이 요청은 `r7-s2c`·`r7-s2e` 에만 있고 `r7-s2d`·`r7-s2` 엔 없다 — settle 경계에 걸린 타이머 요청으로 보고 잡음으로 둔다 |
+| mdn | 2 | 잡음 |
+
+- **velog 콘솔 `Headers` 에러**: 코퍼스 콘솔에는 원래 찍히지 않았다(`r6-final`·`r7-s1` 의 velog `console.txt`·`uncaught.tsv`·stderr 모두 0 — React Query 가 삼킴. 6차는 번들을 읽어 찾았다). 그래서 "에러 0" 은 원래 0 이고, 고쳐진 신호는 위의 POST 가 나가는 것이다.
+
+### 2d `navigator.sendBeacon`
+
+- 호출 때 URL·본문을 읽는다: 잘못된 URL·HTTP(S) 아닌 scheme 은 `TypeError`, 64 KiB 넘으면 `false`(Beacon 명세). POST 는 0 ms **엔진 타이머**로 미뤄 `fetch` 로 나간다 — 같은 네트워크 길·캐시, 호출하는 스크립트는 기다리지 않는다(테스트: 비콘 뒤 같은 스크립트의 동기 XHR 이 서버에 먼저 닿음). 실패(서버 없음·오프라인 미스)는 조용히 버린다. 큐에 넣으면 `true`.
+- **정책(설계 문서·과제 설명과 다른 점)**: 에이전트 정책 게이트는 **이동만** 본다(`state/policy.rs` `gate` — `navigate`·`navigate_to_href`·`try_submit_form`). 페이지 스크립트의 fetch·XHR 은 원래 게이트를 지나지 않는다. 그래서 "fetch 와 같은 길" 인 비콘도 게이트를 지나지 않고, 정책 때문에 `false` 를 돌려주거나 던지는 일은 없다. 비콘만 게이트에 넣는 것은 범위를 넓히는 일이라 하지 않았다 — 필요하면 결정할 것(아래 "찾은 것").
+- 페이지가 떠나며 넣은 비콘은 페이지 타이머와 함께 사라진다(Chrome 은 보냄).
+- 테스트 2. 코퍼스(`r7-s2d` 대 `r7-s2c`, 차이 19 — 요소 diff 0):
+
+| 사이트 | 바뀐 것 | 왜 |
+|---|---|---|
+| enwiki · google · hani · kakaocorp · yna | `non_get_refused` 0→1·0→4·0→1·0→1·0→1 | 로거가 이제 비콘을 보낸다(POST — 오프라인 캐시가 거절) |
+| hani · kakaocorp · yna | `dom_nodes6` −2·−2·−1, 관찰 ID 밀림 | 비콘이 없을 때 대체 경로가 만들던 노드가 안 생김(위 POST 가 생긴 바로 그 세 사이트 — 어느 요소인지 하나하나 보진 않음). hani 의 `unreachable.txt`·`element_keys.txt` 차이는 swiper 의 무작위 id(시드 난수 — 앞의 호출 수가 바뀜)뿐이고 내용은 같다 |
+| mdn | `console_errors` 5→1 · `non_get_refused` 9→4 | Glean 원격 측정이 "`sendBeacon` is not available → fetch 업로더" 경고·네트워크 에러·재시도를 하던 것이 비콘 업로더로 바뀜 |
+| yna | `ars.yna.co.kr` 요청의 `v=` 값 +2 | 시계 기반 캐시 버스터 — 타이머가 하나 늘어 값만 밀림 |
+| hani | `offline_miss` 8→7 | 위 2c 의 doubleclick 잡음 |
+
+### 2e `document.activeElement`
+
+- `BrowserState` 가 페이지 포커스를 런타임에 넣는다(`JsRuntime::set_focused_element`): `set_focus` 안에서 — `blur` 가 도는 동안은 없음(=body), `focus` 가 도는 동안은 새 요소(Chrome 과 같음) — 그리고 프레임마다 한 번(다른 길로 정한 포커스·문서에서 빠진 포커스까지).
+- 훅 하나가 두 범위를 답한다. 포커스 요소를 shadow 트리 밖으로 다시 겨눔: `document.activeElement` = 가장 바깥 호스트(포커스가 없으면 body, body 도 없으면 문서 요소), `shadowRoot.activeElement` = 그 루트 안으로 겨눈 요소, 밖이면 `null`(6차 1d 의 상수 `null` 을 대신함).
+- `document.hasFocus()` 는 넣지 않았다(범위 밖).
+- 테스트 2. 코퍼스(`r7-s2e` 대 `r7-s2d`): 차이 3 = hani doubleclick 잡음 + mdn 잡음. 엔진 몫 0.
+
+### 완료 테스트
+
+- `script_loading.rs` `body_modules_with_a_logger_dependency_render`: 루트 모듈 둘(`main`·`search`)이 정적 import 하는 로거가 **평가 중** `FormData`·`Blob`·`Headers`·`sendBeacon` 을 쓴다(naver `nlog2` 모양). 두 루트가 다 돌고, 본문 글("뉴스판")이 그려지고, 콘솔 에러 0, 비콘 둘이 모듈 코드 뒤에 서버에 닿는다. 2단계 전에는 로거 평가 에러로 그래프 전체가 실패하는 모양이다.
+- `live_qa.rs` `logger_globals_exist`: 진단이 쓴 단언 그대로 통과 — `#[ignore]` 를 뗐다.
+
+### 측정 — `r7-s1`·`r6-final` 대비
+
+- **verify**: `scripts/verify.sh r7-s2 --base r7-s1 --corpus-base r7-s1 --added-tests --base-columns --corpus` — 1712 통과(기준 1699 의 이름 모두 있음 + 새 12), clippy·fmt 깨끗, 추적된 `compat-cache` 0. 코드 마지막 커밋 `13ab432` 에서 돌렸다(문서 커밋은 엔진 변경 0). 코퍼스 차이 21 = 위 2c·2d 표의 것(velog·enwiki·google·hani·kakaocorp·yna POST 거절, hani·kakaocorp·yna 노드, mdn Glean) + yna 타이머 광고 잡음(`r7-s1` 쪽 31 → 30, `js_dynamic` 16/18 → 16/17 — 0단계에 적은 것) + mdn 잡음.
+- **코퍼스 ①–⑥ 대 `r6-final`**(`compat-compare.py --base-columns r6-final r7-s2`, 차이 58): 0단계 몫(`parse_only` 17 · enwiki 기대 컨트롤 2) + 1단계 몫(문서 높이 · github `text_cut`·`text_hidden` · yna `text_cut` · daum `viewport_elements`) + 위 2단계 몫. **① 못 맞춤 3/20**(naver·hani·velog — 그대로) · ②′ · ②s · ③(`js_module` 등 모든 사이트 그대로) · ④ · ⑥(`shadow7_*` 6/6) **그대로 — 회귀 없음.**
+- **naver 오프라인**: 그대로(① 1/5 · `js_module` 0/2 · `dom_nodes6` 272). 캐시에 `nlog2` 가 없어 모듈 그래프가 가져오기 단계에서 먼저 실패한다(진단 §1). 쫓지 않았고 받지도 않았다 — naver 본문은 라이브 스모크 2번으로 본다.
+- **0c 겹친 글 쌍**: 그대로 — daum 97 · apple 169 · enwiki 45 · korea-kr 6 · kakaocorp 5 · kowiki 3(종류 열도 같음).
+- **⑦**(같은 세션 교대 — `r7-s1` 코드(`344e9ea`, 1단계 뒤 문서만 바뀐 커밋) 엔진 probe 를 임시 worktree 에서 빌드, A×5 B×5 A×5 B×5, 각 값은 probe 의 5회 최소, 표는 10회 최소, 다른 빌드 없을 때, ms):
+
+| 사이트 | `r7-s1` | `r7-s2` | 비 |
+|---|---:|---:|---:|
+| enwiki | 217.5 | 216.5 | 0.995 |
+| github | 153.2 | 151.2 | 0.987 |
+| yna | 187.3 | 184.7 | 0.986 |
+| apple | 70.8 | 70.3 | 0.993 |
+
+  요소 수도 넷 다 같다(1013 · 133 · 391 · 158). 2단계는 스타일·레이아웃을 건드리지 않는다(예상대로). 절대값이 1단계 표보다 3–4 ms 큰 것은 세션 사이 흔들림이다(같은 세션 비로 본다).
+
+### 찾은 것 (2단계 범위 밖)
+
+- **정책 게이트는 페이지 요청을 보지 않는다.** 과제 설명은 "approve 정책에서 다른 출처 비콘은 다른 출처 POST 처럼 거절" 을 기대했지만, 게이트는 이동(주소창·링크·폼 제출·리다이렉트 hop)만 판정하고 페이지 스크립트의 fetch·XHR(이제 비콘도)은 늘 그대로 나간다. 에이전트가 누른 단추의 클릭 처리기가 다른 출처로 fetch POST 를 보내도 게이트는 모른다. 바꿀지(페이지 요청에도 게이트를 걸지, 건다면 Ask 모드에서 무엇을 묻는지)는 설계 결정 몫이다.
+- 넣지 않은 것: `Blob.stream()`·`FileReader`·`formdata` 이벤트·전역 `Request`/`Response`·`document.hasFocus()`·요청 금지 헤더 거르기·떠나는 페이지의 비콘 보내기. 코퍼스·진단에 걸린 곳은 못 봤다.
+
+### 2단계 끝 스모크 (사용자 — [`live-smoke.md`](live-smoke.md) 1–5)
+
+스크린샷은 실사이트 화면이라 저장소에 넣지 않는다.
+
+| # | 결과 | 메모 |
+|---|---|---|
+| 1 | | |
+| 2 | | naver 본문(뉴스·쇼핑 판 등) + 터미널에 `FormData is not defined` 없음 |
+| 3 | | |
+| 4 | | |
+| 5 | | |
 
 ## 결정 (2026-12-06 확정)
 
