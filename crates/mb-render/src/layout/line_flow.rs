@@ -99,12 +99,15 @@ fn breakable_text(node: &StyledNode) -> bool {
     white_space_normal && crate::font_system::shared_font_system().is_some()
 }
 
-/// Leading white space a wrapped line drops (not under `pre` / `pre-wrap`).
+/// Leading white space a wrapped line drops: `normal` / `nowrap` text,
+/// one row tall. Not under `pre*` — preserved spaces stay, and a `pre-line`
+/// box keeps the rows its newlines give it.
 fn collapsible_text(node: &StyledNode) -> bool {
-    !matches!(
-        node.value("white-space"),
-        Some(crate::css::Value::Keyword(kw)) if kw == "pre" || kw == "pre-wrap"
-    )
+    match node.value("white-space") {
+        None => true,
+        Some(crate::css::Value::Keyword(kw)) => kw == "normal" || kw == "nowrap",
+        Some(_) => false,
+    }
 }
 
 fn left_edges(node: &StyledNode, base: f32) -> f32 {
