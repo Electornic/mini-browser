@@ -21,6 +21,9 @@
 //   uncaught.tsv     round 6 P2: each uncaught exception's script (the one
 //                    running, or for a callback the one that registered
 //                    it) and console line
+//   overlap.txt      round 7 0c: pairs of painted text boxes that overlap,
+//                    by kind (size0 / dup / stack / other), every pair
+//                    listed
 //
 // The optional third argument is the site's expected controls from
 // scripts/compat-sites.tsv; each `role:substring` must match some element
@@ -58,6 +61,9 @@ mod reachability;
 // Round 6 P5: mdn's shadow controls — the clicks run last.
 #[path = "compat_support/shadow_probe.rs"]
 mod shadow_probe;
+// Round 7 0c: overlapping painted text.
+#[path = "compat_support/overlap.rs"]
+mod overlap;
 use css_report::*;
 use layout_anomalies::*;
 use reachability::*;
@@ -241,6 +247,9 @@ fn main() {
     write(&out, "css.txt", &css_report.text);
 
     let view = state.current_view().expect("a laid-out view");
+    // Round 7 0c: on the page's own display list, as laid out now.
+    let text_overlap = overlap::text_overlap(&view.commands);
+    write(&out, "overlap.txt", &text_overlap.text);
     let mut anomalies = Anomalies {
         page_width: browser.config().viewport_width as f32,
         ..Anomalies::default()
@@ -489,6 +498,9 @@ fn main() {
         }
         None => shadow_probe::ShadowControls::default(),
     };
+    let round7 = Round7 {
+        overlap: text_overlap,
+    };
 
     round6.shadow = shadow;
     let columns = Columns {
@@ -521,6 +533,7 @@ fn main() {
         js5: &js_verdict5,
         details,
         round6: &round6,
+        round7: &round7,
     };
     let mut row = Row::default();
     push_columns(&mut row, Some(&columns));
@@ -529,6 +542,7 @@ fn main() {
 
 struct Columns<'a> {
     round6: &'a Round6,
+    round7: &'a Round7,
     js5: &'a classify::JsVerdict,
     details: ClosedDetails,
     defined: &'a defined_probe::DefinedProbe,
@@ -837,6 +851,27 @@ fn push_columns(row: &mut Row, columns: Option<&Columns>) {
     // Round 6 step 0 (docs/compat-round6.md D8) — new columns after every
     // frozen one; the columns before stay.
     push_columns6(row, columns);
+    // Round 7 step 0 (docs/compat-round7.md) — after round 6's.
+    push_columns7(row, columns);
+}
+
+/// Round 7 step 0 columns: 0c the overlapping painted text pairs (and the
+/// texts counted, and the pairs by kind `size0/dup/stack/other`).
+fn push_columns7(row: &mut Row, columns: Option<&Columns>) {
+    let mut col = |name: &'static str, value: &dyn Fn(&Columns) -> String| {
+        row.push(name, &columns.map(value).unwrap_or_default());
+    };
+    col("texts7", &|c| c.round7.overlap.texts.to_string());
+    col("text_overlap7", &|c| c.round7.overlap.pairs.to_string());
+    col("text_overlap7_kinds", &|c| {
+        let o = &c.round7.overlap;
+        format!("{}/{}/{}/{}", o.size0, o.dup, o.stack, o.other)
+    });
+}
+
+/// What round 7's step 0 adds to a run's row.
+struct Round7 {
+    overlap: overlap::TextOverlap,
 }
 
 /// Round 6 step 0 columns: P3 `obs_u_intercepted6`; P2/P4 the first

@@ -87,6 +87,14 @@ pub fn clear_measure_cache() {
 // real shaping (kerning, ligatures, font fallback). Tests that never call
 // `state::install_fonts` see the deterministic toy estimate so layout
 // assertions don't depend on the host's font set.
+/// The size text is shaped and painted at for a computed `font_size` — today
+/// never under 8 px (a bitmap-font-era floor: `font-size: 0` text paints at
+/// 8 px — docs/live-qa-2026-12-06.md 6). One function so the corpus probe's
+/// overlap count (compat round 7 0c) follows whatever the rasterizer does.
+pub fn painted_font_size(font_size: f32) -> f32 {
+    font_size.max(8.0)
+}
+
 pub fn measure_text_width(text: &str, font_size: f32) -> f32 {
     measure_text_wrap(text, font_size, None).0
 }
@@ -159,7 +167,7 @@ fn measure_with_cosmic(
     family_keyword: Option<&str>,
     font_weight: u16,
 ) -> Option<(f32, u32)> {
-    let size = font_size.max(8.0);
+    let size = painted_font_size(font_size);
     // Build the lookup key once. Constructing the key always allocates
     // `text.to_string()` and (when set) `family_keyword.to_string()`,
     // even on a cache hit — but a short string copy is orders of
@@ -360,7 +368,7 @@ fn shape_and_images(text: &TextCommand) -> Option<Vec<(PhysicalGlyph, cosmic_tex
 }
 
 fn shape_to_physicals(fs: &mut FontSystem, text: &TextCommand) -> Vec<PhysicalGlyph> {
-    let size = text.font_size.max(8.0);
+    let size = painted_font_size(text.font_size);
     let metrics = Metrics::new(size, size * 1.2);
     let mut buffer = Buffer::new(fs, metrics);
     let mut bw = buffer.borrow_with(fs);

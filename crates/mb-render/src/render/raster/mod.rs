@@ -54,6 +54,7 @@ use text::draw_text;
 
 pub use text::{
     clear_measure_cache, measure_text_width, measure_text_wrap, measure_text_wrap_with_family,
+    painted_font_size,
 };
 
 use super::{Affine, DisplayCommand};
@@ -411,7 +412,7 @@ fn command_bounds(command: &DisplayCommand, transform: Affine) -> Option<Rect> {
 pub(in crate::render) fn conservative_bounds(command: &DisplayCommand) -> Option<Rect> {
     match command {
         DisplayCommand::Text(text) => {
-            let size = text.font_size.max(8.0);
+            let size = text::painted_font_size(text.font_size);
             if !(size.is_finite() && text.x.is_finite() && text.y.is_finite()) {
                 return None;
             }

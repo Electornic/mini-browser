@@ -25,7 +25,7 @@ pub use display_list::{
 };
 pub use raster::{
     clear_measure_cache, measure_text_width, measure_text_wrap, measure_text_wrap_with_family,
-    rasterize, rasterize_into,
+    painted_font_size, rasterize, rasterize_into,
 };
 
 /// 2-D affine transform stored as the six matrix entries of
