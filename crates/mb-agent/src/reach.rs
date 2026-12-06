@@ -738,7 +738,7 @@ impl<'a> ReachContext<'a> {
     }
 
     fn ancestors_or_self(&self, id: NodeId) -> impl Iterator<Item = NodeId> + '_ {
-        std::iter::successors(Some(id), |&n| self.document.get(n)?.parent)
+        ancestors_or_self(self.document, id)
     }
 }
 
@@ -761,16 +761,23 @@ pub fn label_labels(document: &Document, label: NodeId, target: NodeId) -> bool 
         .element_data(label)
         .and_then(|e| e.attributes.get("for"))
     {
-        Some(for_id) => document
-            .element_data(target)
-            .and_then(|e| e.attributes.get("id"))
-            .is_some_and(|id| id == for_id),
+        // An IDREF stays in its tree (4a).
+        Some(for_id) => {
+            document
+                .element_data(target)
+                .and_then(|e| e.attributes.get("id"))
+                .is_some_and(|id| id == for_id)
+                && document.containing_shadow_root(label) == document.containing_shadow_root(target)
+        }
         None => ancestors_or_self(document, target).any(|n| n == label),
     }
 }
 
+/// Up the flat tree (compat round 6 4a): a slotted node's slot, a shadow
+/// tree's host — a click on slotted text inside a shadow `<button>`
+/// reaches the button.
 fn ancestors_or_self(document: &Document, id: NodeId) -> impl Iterator<Item = NodeId> + '_ {
-    std::iter::successors(Some(id), |&n| document.get(n)?.parent)
+    std::iter::successors(Some(id), |&n| document.flat_parent(n))
 }
 
 fn intersection_area(a: Rect, b: Rect) -> f32 {

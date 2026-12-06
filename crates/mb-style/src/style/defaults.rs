@@ -31,6 +31,11 @@ pub(super) fn default_values(document: &Document, node_id: NodeId) -> PropertyMa
         "body" => {
             edge_defaults(&mut values, "margin", 8.0);
         }
+        // HTML's UA sheet: `slot { display: contents }` — a slot's box is
+        // its assigned nodes' (or its fallback's), compat round 6 4a.
+        "slot" => {
+            values.insert("display".into(), Value::Keyword("contents".into()));
+        }
         // Legacy `<center>`: text-align centers inline descendants
         // (text, inline images, inline-block buttons). Centering of
         // block children — the historical reason this tag still
@@ -460,7 +465,8 @@ fn edge_defaults(values: &mut PropertyMap, prefix: &str, amount: f32) {
 // when the `<code>` is already sitting inside a `<pre>` block — the
 // pre panel carries the look and a second one would double up.
 fn has_pre_ancestor(document: &Document, node_id: NodeId) -> bool {
-    let mut current = document.get(node_id).and_then(|n| n.parent);
+    // The flat tree (4a): a slotted node inherits from its slot's side.
+    let mut current = document.flat_parent(node_id);
     while let Some(parent_id) = current {
         match document.get(parent_id).map(|n| &n.node_type) {
             Some(NodeType::Element(element)) if element.tag_name.eq_ignore_ascii_case("pre") => {
@@ -468,7 +474,7 @@ fn has_pre_ancestor(document: &Document, node_id: NodeId) -> bool {
             }
             _ => {}
         }
-        current = document.get(parent_id).and_then(|n| n.parent);
+        current = document.flat_parent(parent_id);
     }
     false
 }

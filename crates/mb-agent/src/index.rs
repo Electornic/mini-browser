@@ -51,8 +51,11 @@ pub(crate) struct DomIndex<'a> {
     pub(crate) document: &'a Document,
     /// Every live node, in document (pre-order DFS) order.
     pub(crate) order: Vec<NodeId>,
-    ids: BTreeMap<String, NodeId>,
-    labels_for: BTreeMap<String, NodeId>,
+    /// `id` attribute → the first element with it, per tree (compat round
+    /// 6 4a): an id names an element of its own tree — the document's
+    /// (`None`) or one shadow root's.
+    ids: BTreeMap<(Option<NodeId>, String), NodeId>,
+    labels_for: BTreeMap<(Option<NodeId>, String), NodeId>,
     rects: BTreeMap<NodeId, Rect>,
     /// Nodes whose computed `visibility` hides them (compat round 4 1a).
     invisible: BTreeSet<NodeId>,
@@ -99,7 +102,7 @@ impl<'a> DomIndex<'a> {
             contents: BTreeMap::new(),
         };
         for &root in document.roots() {
-            index.visit(root, false);
+            index.visit(root, false, 1);
         }
         index.collect_rects(layout_root, scroll);
         // A `contents` element is hidden / inert when every box lifted out
@@ -115,8 +118,12 @@ impl<'a> DomIndex<'a> {
         index
     }
 
-    fn visit(&mut self, id: NodeId, under_aria_hidden: bool) {
-        let Some(node) = self.document.get(id) else {
+    /// Pre-order over the flat tree (compat round 6 4a): what renders, in
+    /// the order it renders — a host's shadow tree, a slot's assigned
+    /// nodes; down to `MAX_FLAT_DEPTH`.
+    fn visit(&mut self, id: NodeId, under_aria_hidden: bool, depth: usize) {
+        let document = self.document;
+        let Some(node) = document.get(id) else {
             return;
         };
         self.order.push(id);
@@ -125,17 +132,21 @@ impl<'a> DomIndex<'a> {
             self.aria_hidden.insert(id);
         }
         if let NodeType::Element(element) = &node.node_type {
+            let tree = document.containing_shadow_root(id);
             if let Some(attr_id) = element.attributes.get("id") {
-                self.ids.entry(attr_id.clone()).or_insert(id);
+                self.ids.entry((tree, attr_id.clone())).or_insert(id);
             }
             if element.tag_name == "label"
                 && let Some(target) = element.attributes.get("for")
             {
-                self.labels_for.entry(target.clone()).or_insert(id);
+                self.labels_for.entry((tree, target.clone())).or_insert(id);
             }
         }
-        for &child in &node.children {
-            self.visit(child, aria_hidden);
+        if depth >= mb_page::dom::MAX_FLAT_DEPTH {
+            return;
+        }
+        for &child in document.flat_children(id).iter() {
+            self.visit(child, aria_hidden, depth + 1);
         }
     }
 
@@ -239,15 +250,15 @@ impl<'a> DomIndex<'a> {
         self.attr(id, name).is_some()
     }
 
+    /// The flat-tree parent (4a): a slotted node's slot, a shadow tree's
+    /// host — the accessibility tree's.
     pub(crate) fn parent(&self, id: NodeId) -> Option<NodeId> {
-        self.document.get(id)?.parent
+        self.document.flat_parent(id)
     }
 
-    pub(crate) fn children(&self, id: NodeId) -> &'a [NodeId] {
-        self.document
-            .get(id)
-            .map(|node| node.children.as_slice())
-            .unwrap_or(&[])
+    /// The flat-tree children (4a).
+    pub(crate) fn children(&self, id: NodeId) -> std::borrow::Cow<'a, [NodeId]> {
+        self.document.flat_children(id)
     }
 
     /// A list item's marker text (compat round 6 3c).
@@ -286,12 +297,17 @@ impl<'a> DomIndex<'a> {
         self.click_listeners.contains(&id)
     }
 
-    pub(crate) fn by_id_attr(&self, value: &str) -> Option<NodeId> {
-        self.ids.get(value).copied()
+    /// The element with `id` `value` in `from`'s tree (4a: an IDREF
+    /// never crosses a shadow boundary).
+    pub(crate) fn by_id_attr(&self, from: NodeId, value: &str) -> Option<NodeId> {
+        let tree = self.document.containing_shadow_root(from);
+        self.ids.get(&(tree, value.to_string())).copied()
     }
 
-    pub(crate) fn label_for(&self, id_attr: &str) -> Option<NodeId> {
-        self.labels_for.get(id_attr).copied()
+    /// The `<label for>` naming `id_attr` in `from`'s tree.
+    pub(crate) fn label_for(&self, from: NodeId, id_attr: &str) -> Option<NodeId> {
+        let tree = self.document.containing_shadow_root(from);
+        self.labels_for.get(&(tree, id_attr.to_string())).copied()
     }
 
     /// Nearest ancestor (excluding `id` itself) with the given tag.
@@ -340,7 +356,7 @@ impl<'a> DomIndex<'a> {
                 if let Some((before, _)) = generated.filter(|(b, _)| !b.is_empty()) {
                     push_text_piece(out, before);
                 }
-                for &child in &node.children {
+                for &child in self.document.flat_children(id).iter() {
                     self.push_text(child, skip, out);
                 }
                 if let Some((_, after)) = generated.filter(|(_, a)| !a.is_empty()) {

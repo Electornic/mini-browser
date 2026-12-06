@@ -175,6 +175,7 @@ fn route(
         ),
         ("GET", "/wide") => ("200 OK", String::new(), WIDE_PAGE.into()),
         ("GET", "/contents") => ("200 OK", String::new(), CONTENTS_PAGE.into()),
+        ("GET", "/shadow") => ("200 OK", String::new(), SHADOW_PAGE.into()),
         ("GET", "/labels") => ("200 OK", String::new(), LABELS_PAGE.into()),
         ("GET", "/dropdown") => ("200 OK", String::new(), DROPDOWN_PAGE.into()),
         ("GET", "/detached") => ("200 OK", String::new(), DETACHED_PAGE.into()),
@@ -696,4 +697,16 @@ body { margin: 0; }
 .dd-cb:checked ~ .dd-content { height: auto; visibility: visible; }
 </style></head><body>
 <div class="dd"><input type="checkbox" id="cb" class="dd-cb" role="button" aria-label="145 languages"><label for="cb" class="dd-label">145 languages</label><div class="dd-content"><a href="/welcome">Afrikaans</a></div></div>
+</body></html>"#;
+
+/// Compat round 6 4a: declarative shadow roots read through the flat tree
+/// — a link and a label around slotted text, an `inert` ancestor outside
+/// the host, and an `id` used once inside a shadow tree and once outside
+/// (an mdn-style filter: each `<label for>` names its own tree's input).
+const SHADOW_PAGE: &str = r#"<html><body>
+<x-link><template shadowrootmode="open"><a href="/welcome"><slot></slot></a></template>Next page</x-link>
+<x-box><template shadowrootmode="open"><label><input type="checkbox"><slot></slot></label></template>Remember me</x-box>
+<div inert><x-in><template shadowrootmode="open"><button>Inert inner</button></template></x-in></div>
+<x-filter><template shadowrootmode="open"><label for="input">Filter</label><input id="input"></template></x-filter>
+<label for="input">Outer</label><input id="input">
 </body></html>"#;

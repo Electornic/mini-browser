@@ -188,14 +188,24 @@ pub(super) fn collect_box_node_ids(
 // hidden / disabled), and anything with tabindex >= 0. Document order;
 // positive tabindex ordering isn't modelled.
 pub(super) fn collect_focusable(document: &dom::Document, id: NodeId, out: &mut Vec<NodeId>) {
-    let Some(node) = document.get(id) else {
+    collect_focusable_at(document, id, out, 1);
+}
+
+/// In flat-tree order (compat round 6 4a): a shadow tree's controls in
+/// their host's place — one sequential order for the page, an
+/// approximation of per-tree focus navigation scopes.
+fn collect_focusable_at(document: &dom::Document, id: NodeId, out: &mut Vec<NodeId>, depth: usize) {
+    if document.get(id).is_none() {
         return;
-    };
+    }
     if is_focusable(document, id) {
         out.push(id);
     }
-    for &child in &node.children {
-        collect_focusable(document, child, out);
+    if depth >= dom::MAX_FLAT_DEPTH {
+        return;
+    }
+    for &child in document.flat_children(id).iter() {
+        collect_focusable_at(document, child, out, depth + 1);
     }
 }
 

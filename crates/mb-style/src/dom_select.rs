@@ -117,12 +117,23 @@ impl<'a> selectors::Element for MatchingElement<'a> {
             .map(|p| self.with_id(p))
     }
 
+    /// Shadow trees (compat round 6 4a): matching walks the DOM — a
+    /// shadow root's child steps to the host only through these two
+    /// (featureless, so only `:host` matches it there).
     fn parent_node_is_shadow_root(&self) -> bool {
-        false
+        self.parent_id()
+            .is_some_and(|p| self.doc.shadow_host(p).is_some())
     }
 
     fn containing_shadow_host(&self) -> Option<Self> {
-        None
+        let root = self.doc.containing_shadow_root(self.id)?;
+        self.doc.shadow_host(root).map(|host| self.with_id(host))
+    }
+
+    fn assigned_slot(&self) -> Option<Self> {
+        self.doc
+            .assigned_slot(self.id)
+            .map(|slot| self.with_id(slot))
     }
 
     fn is_pseudo_element(&self) -> bool {
@@ -318,7 +329,8 @@ impl<'a> selectors::Element for MatchingElement<'a> {
     }
 
     fn is_html_slot_element(&self) -> bool {
-        false
+        self.tag_name()
+            .is_some_and(|t| t.eq_ignore_ascii_case("slot"))
     }
 
     fn has_id(&self, id: &CssString, case_sensitivity: CaseSensitivity) -> bool {
@@ -349,12 +361,28 @@ impl<'a> selectors::Element for MatchingElement<'a> {
         false
     }
 
-    fn imported_part(&self, _name: &CssString) -> Option<CssString> {
-        None
+    /// `exportparts` (CSS Shadow Parts): the inner part name this host
+    /// exports as `name` — `inner: outer` pairs, a bare `inner` exporting
+    /// itself.
+    fn imported_part(&self, name: &CssString) -> Option<CssString> {
+        let exports = self
+            .doc
+            .element_data(self.id)?
+            .attributes
+            .get("exportparts")?;
+        exports.split(',').find_map(|pair| {
+            let mut sides = pair.split(':').map(str::trim);
+            let inner = sides.next().filter(|s| !s.is_empty())?;
+            let outer = sides.next().unwrap_or(inner);
+            (outer == name.as_str()).then(|| CssString::from(inner))
+        })
     }
 
-    fn is_part(&self, _name: &CssString) -> bool {
-        false
+    fn is_part(&self, name: &CssString) -> bool {
+        self.doc
+            .element_data(self.id)
+            .and_then(|e| e.attributes.get("part"))
+            .is_some_and(|parts| parts.split_ascii_whitespace().any(|p| p == name.as_str()))
     }
 
     fn is_empty(&self) -> bool {
@@ -780,7 +808,9 @@ impl MatchingElement<'_> {
             if cur == candidate {
                 return true;
             }
-            match doc.get(cur).and_then(|n| n.parent) {
+            // The flat tree (4a): a slotted node's slot, a shadow tree's
+            // host — what `:hover` / `:focus-within` / `:active` follow.
+            match doc.flat_parent(cur) {
                 Some(p) => cur = p,
                 None => return false,
             }

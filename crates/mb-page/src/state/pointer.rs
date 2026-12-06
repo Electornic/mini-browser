@@ -66,24 +66,26 @@ struct Press {
     mouse_suppressed: bool,
 }
 
-/// The element a hit node stands for (a text node's parent).
+/// The element a hit node stands for (a text node's flat-tree parent).
 fn element_of(document: &dom::Document, id: NodeId) -> Option<NodeId> {
     let mut cur = Some(id);
     while let Some(node_id) = cur {
         let node = document.get(node_id)?;
         match &node.node_type {
             NodeType::Element(_) => return Some(node_id),
+            // The flat tree (4a): slotted text stands for its slot's
+            // side, as Chrome's hit-test `InnerElement`.
             NodeType::Text(_) | NodeType::Comment(_) | NodeType::DocumentFragment => {
-                cur = node.parent
+                cur = document.flat_parent(node_id)
             }
         }
     }
     None
 }
 
-/// `id` and its ancestors, innermost first (elements only).
+/// `id` and its flat-tree ancestors, innermost first (elements only).
 fn chain(document: &dom::Document, id: NodeId) -> Vec<NodeId> {
-    std::iter::successors(Some(id), |&n| document.get(n)?.parent)
+    std::iter::successors(Some(id), |&n| document.flat_parent(n))
         .filter(|&n| document.element_data(n).is_some())
         .collect()
 }

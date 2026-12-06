@@ -403,6 +403,20 @@ impl<'i> selectors::parser::Parser<'i> for SelectorParserImpl {
         true
     }
 
+    /// `:host` / `:host()`, `::slotted()`, `::part()` (compat round 6 4a):
+    /// matched by the cascade's tree scopes (`style/shadow.rs`).
+    fn parse_host(&self) -> bool {
+        true
+    }
+
+    fn parse_slotted(&self) -> bool {
+        true
+    }
+
+    fn parse_part(&self) -> bool {
+        true
+    }
+
     fn parse_pseudo_element(
         &self,
         name: &str,

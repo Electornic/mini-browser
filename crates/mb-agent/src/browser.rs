@@ -1372,7 +1372,8 @@ impl AgentBrowser {
     /// http(s) URL `navigate` accepts (no `javascript:`, `mailto:`, …).
     fn link_url_of(&self, id: NodeId) -> Option<String> {
         let document = self.state.parsed_document.borrow();
-        let href = std::iter::successors(Some(id), |&n| document.get(n)?.parent).find_map(|n| {
+        // Up the flat tree (4a): slotted text inside a shadow `<a>`.
+        let href = std::iter::successors(Some(id), |&n| document.flat_parent(n)).find_map(|n| {
             let element = document.element_data(n)?;
             matches!(element.tag_name.as_str(), "a" | "area")
                 .then(|| element.attributes.get("href"))

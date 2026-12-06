@@ -2012,10 +2012,11 @@ fn a_fragment_is_a_real_node_with_the_parent_node_surface() {
 }
 
 #[test]
-fn attach_shadow_makes_an_unconnected_root_on_valid_hosts() {
+fn attach_shadow_makes_a_root_on_valid_hosts() {
     // Compat round 6, minimal `attachShadow` (pulled forward from step 4):
     // the root is an arena fragment with the ShadowRoot surface; the host
-    // keeps its light DOM; nodes in the root aren't connected.
+    // keeps its light DOM. Since 4a a connected host's shadow tree is
+    // connected (`isConnected` — shadow-including).
     let mut b = page(
         "<html><body><x-card id=h><span>light</span></x-card><div id=c></div><input id=i>\
          <script>\
@@ -2042,7 +2043,7 @@ fn attach_shadow_makes_an_unconnected_root_on_valid_hosts() {
     );
     assert_eq!(
         run(&mut b, "shape"),
-        "\"true,true,11,open,true,true,<p id=\\\"in\\\">shadow</p>,true,true,false,\
+        "\"true,true,11,open,true,true,<p id=\\\"in\\\">shadow</p>,true,true,true,\
          <span>light</span>,1,,true,false,named\""
     );
     assert_eq!(

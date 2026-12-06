@@ -157,7 +157,7 @@ fn aria_labelledby(index: &DomIndex<'_>, id: NodeId) -> Option<String> {
     let refs = index.attr(id, "aria-labelledby")?;
     let joined: Vec<String> = refs
         .split_whitespace()
-        .filter_map(|r| index.by_id_attr(r))
+        .filter_map(|r| index.by_id_attr(id, r))
         // accname 1.2 §2A: a hidden element referenced directly still
         // names (all of it); a shown one leaves out its hidden parts —
         // `visibility` and `aria-hidden` alike (compat round 5 1d).
@@ -232,7 +232,7 @@ fn label_text(index: &DomIndex<'_>, id: NodeId) -> Option<String> {
     };
     if let Some(label) = index
         .attr(id, "id")
-        .and_then(|attr_id| index.label_for(attr_id))
+        .and_then(|attr_id| index.label_for(id, attr_id))
         && let Some(text) = non_empty(&index.text_content(label, &skip_controls(label)))
     {
         return Some(text);
@@ -242,7 +242,7 @@ fn label_text(index: &DomIndex<'_>, id: NodeId) -> Option<String> {
 }
 
 fn descendant_img_alt(index: &DomIndex<'_>, id: NodeId) -> Option<String> {
-    for &child in index.children(id) {
+    for &child in index.children(id).iter() {
         if index.sets_aria_hidden(child) {
             continue;
         }

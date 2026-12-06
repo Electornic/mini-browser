@@ -58,18 +58,10 @@ fn custom_candidates(document: &Document, roots: &[NodeId]) -> Vec<u32> {
     out
 }
 
-/// Whether `id` is in the document (its top ancestor is a root).
+/// Whether `id` is in the document: its shadow-including root is a root
+/// (compat round 6 4a — a shadow tree of a connected host is connected).
 fn connected(document: &Document, id: NodeId) -> bool {
-    let mut cur = id;
-    let mut steps = 0usize;
-    while let Some(parent) = document.get(cur).and_then(|n| n.parent) {
-        cur = parent;
-        steps += 1;
-        if steps > crate::dom::MAX_DOM_DEPTH * 4 {
-            return false;
-        }
-    }
-    document.get(cur).is_some() && document.roots().contains(&cur)
+    document.is_connected(id)
 }
 
 pub(super) fn register_custom_elements(ctx: &Ctx<'_>, dom: Rc<RefCell<Document>>) -> Result<()> {

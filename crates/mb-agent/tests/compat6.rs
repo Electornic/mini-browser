@@ -252,7 +252,6 @@ fn compat6_10_counters_name_links_and_list_markers_show() {
 }
 
 #[test]
-#[ignore = "round 6 step 4a"]
 fn compat6_11_declarative_shadow_root_and_a_slotted_button() {
     let (mut b, observation) = page(
         "<div id=host><template shadowrootmode=open><button>Inner</button><slot></slot></template>\

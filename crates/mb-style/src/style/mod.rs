@@ -2,6 +2,7 @@ mod cascade;
 mod counters;
 mod defaults;
 mod presentational;
+mod shadow;
 mod variables;
 
 use cascade::{PseudoHost, element_hashes, match_generated, resolve_generated, specified_values};
@@ -9,7 +10,7 @@ use variables::{CustomScope, VarMemo, resolve_var_references};
 
 use std::{
     cell::{Cell, RefCell},
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashMap},
     rc::Rc,
 };
 
@@ -327,6 +328,9 @@ fn style_pass(
         },
         ancestor_filter: RefCell::new(root_ancestor_filter(document, root)),
         counters: RefCell::new(counters::CounterState::default()),
+        media_context: media,
+        shadow_scopes: RefCell::new(HashMap::new()),
+        flat_depth: Cell::new(0),
     };
     let matching_state = MatchingState {
         hover: state.hover,
@@ -419,6 +423,15 @@ pub(super) struct Cascade<'a> {
     /// (compat round 6 3c) — new for every pass: a pass over a node inside
     /// the tree (`getComputedStyle`) starts with none.
     pub counters: RefCell<counters::CounterState>,
+    /// The viewport `@media` is evaluated against — shadow sheets
+    /// (`shadow.rs`) evaluate theirs when first met.
+    pub media_context: &'a MediaContext,
+    /// Each shadow root's sheets met so far this pass (`None` = it has no
+    /// `<style>`), compat round 6 4a.
+    pub(super) shadow_scopes: RefCell<HashMap<NodeId, Option<Rc<shadow::ShadowSheets>>>>,
+    /// Flat-tree depth of the node being styled below the pass root
+    /// (`MAX_FLAT_DEPTH`).
+    pub flat_depth: Cell<usize>,
 }
 
 impl Cascade<'_> {
@@ -440,11 +453,13 @@ impl Cascade<'_> {
 /// element ancestors (compat round 6 3b). A pass over a document root
 /// starts empty; one over a node inside the tree must not — its selectors
 /// can need those ancestors (`.page p` styled from the `<p>`), and an
-/// empty filter would wrongly reject them. Up to the first non-element
-/// parent, as `MatchingElement::parent_element` stops there.
+/// empty filter would wrongly reject them. Its flat-tree ancestors (4a:
+/// the style walk's — a superset of what any selector can step to: DOM
+/// parents, the slot, the host), up to the first non-element.
 fn root_ancestor_filter(document: &Document, root: NodeId) -> selectors::bloom::BloomFilter {
     let mut filter = selectors::bloom::BloomFilter::new();
-    let mut parent = document.get(root).and_then(|n| n.parent);
+    let mut parent = document.flat_parent(root);
+    let mut steps = 0;
     while let Some(id) = parent {
         let Some(node) = document.get(id) else {
             break;
@@ -455,7 +470,11 @@ fn root_ancestor_filter(document: &Document, root: NodeId) -> selectors::bloom::
         for hash in element_hashes(document, id) {
             filter.insert_hash(hash);
         }
-        parent = node.parent;
+        steps += 1;
+        if steps > crate::dom::MAX_FLAT_DEPTH {
+            break;
+        }
+        parent = document.flat_parent(id);
     }
     filter
 }
@@ -550,10 +569,17 @@ fn style_tree_inner(
             filter.insert_hash(hash);
         }
     }
-    let children = node_data
-        .children
+    // The flat tree (4a): a host's shadow tree, a slot's assigned nodes —
+    // down to `MAX_FLAT_DEPTH`.
+    let flat_children = document.flat_children(node_id);
+    let too_deep = {
+        let depth = cascade.flat_depth.get() + 1;
+        cascade.flat_depth.set(depth);
+        depth >= crate::dom::MAX_FLAT_DEPTH
+    };
+    let children = flat_children
         .iter()
-        .filter(|_| !replaced)
+        .filter(|_| !replaced && !too_deep)
         // Comments (round 6 1a) are tree nodes but never styled or laid
         // out — the styled tree, and everything built from it, has none.
         .filter(|&&child_id| !document.is_comment(child_id))
@@ -569,6 +595,7 @@ fn style_tree_inner(
             )
         })
         .collect();
+    cascade.flat_depth.set(cascade.flat_depth.get() - 1);
     {
         let mut filter = cascade.ancestor_filter.borrow_mut();
         for &hash in &hashes {

@@ -2197,14 +2197,16 @@ fn comments_are_neither_read_nor_named_and_do_not_split_words() {
 }
 
 #[test]
-fn a_shadow_root_is_not_rendered_and_the_host_keeps_its_light_dom() {
-    // Compat round 6, minimal `attachShadow` (pulled forward from step 4):
-    // nothing styles, lays out or observes the shadow tree yet — the host
-    // renders its light DOM children as before (slots come in step 4a).
+fn a_shadow_root_renders_with_the_light_dom_through_its_slot() {
+    // Compat round 6 1d made `attachShadow` and left the shadow tree
+    // unrendered; 4a renders the flat tree: the shadow button, then the
+    // light button through the slot — and a light child no slot takes is
+    // gone.
     let mut b = browser(ApproveMode::Deny);
     b.state_mut().current_url = Some(mb_page::net::Url::parse("http://localhost:8000/s").unwrap());
     b.state_mut().install_document(
-        "<html><body><x-card id=host><button>Light save</button></x-card>\
+        "<html><body><x-card id=host><button>Light save</button>\
+           <button slot=nowhere>Unslotted</button></x-card>\
          <script>document.getElementById('host').attachShadow({ mode: 'open' })\
            .innerHTML = '<button>Shadow save</button><slot></slot>';</script></body></html>"
             .into(),
@@ -2214,14 +2216,35 @@ fn a_shadow_root_is_not_rendered_and_the_host_keeps_its_light_dom() {
     b.settle();
     let page = b.observe(&ObserveOptions::default());
     let text = page.to_text();
-    assert!(!text.contains("Shadow save"), "{text}");
+    let shadow = text.find("Shadow save").expect("the shadow button shows");
+    let light = text.find("Light save").expect("the slotted button shows");
+    assert!(shadow < light, "flat-tree order: {text}");
+    assert!(!text.contains("Unslotted"), "{text}");
     find(&page, Role::Button, "Light save");
-    let shadow = b
-        .state_mut()
-        .js
-        .execute("document.getElementById('host').shadowRoot.querySelector('button').textContent")
-        .unwrap();
-    assert_eq!(shadow, "\"Shadow save\"");
+    find(&page, Role::Button, "Shadow save");
+}
+
+#[test]
+fn shadow_trees_are_read_and_acted_on_through_the_flat_tree() {
+    // Compat round 6 4a: names, labels, `inert` and link activation follow
+    // the flat tree; ids are per tree.
+    let server = Server::start();
+    let mut b = browser(ApproveMode::Deny);
+    let page = b.navigate(&server.url("/shadow")).unwrap();
+    find(&page, Role::Checkbox, "Remember me");
+    find(&page, Role::Textbox, "Filter");
+    find(&page, Role::Textbox, "Outer");
+    assert!(
+        !names(&page).contains(&"Inert inner".to_string()),
+        "{}",
+        page.to_text()
+    );
+    let after = b.click(find(&page, Role::Link, "Next page")).unwrap();
+    assert_eq!(
+        path_of(&after),
+        "/welcome",
+        "slotted text inside a shadow link follows it"
+    );
 }
 
 #[test]

@@ -13,6 +13,7 @@ mod custom_properties;
 mod important_root;
 mod media_layers;
 mod selectors;
+mod shadow;
 mod supports_ua;
 mod units_presentational;
 mod units_tags;

@@ -297,7 +297,7 @@ fn find_activation(document: &Document, id: NodeId) -> Vec<u32> {
         match &node.node_type {
             NodeType::Element(_) => break node_id,
             NodeType::Text(_) | NodeType::Comment(_) | NodeType::DocumentFragment => {
-                cur = node.parent
+                cur = document.flat_parent(node_id)
             }
         }
     };
@@ -344,7 +344,9 @@ fn find_activation(document: &Document, id: NodeId) -> Vec<u32> {
                 _ => {}
             }
         }
-        cur = node.parent;
+        // The event path (4a): a slot's side, then out to the host — a
+        // click inside a component inside a link follows the link.
+        cur = document.flat_parent(node_id);
     }
     vec![element.raw()]
 }

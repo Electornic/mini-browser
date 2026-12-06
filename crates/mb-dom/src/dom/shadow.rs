@@ -235,3 +235,175 @@ impl Document {
         map
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::super::{AttrMap, MAX_DOM_DEPTH, TreeError};
+    use super::*;
+    use crate::html;
+
+    fn by_id(document: &Document, id: &str) -> NodeId {
+        (0..document.nodes.len() as u32)
+            .map(NodeId::from_raw)
+            .find(|&n| {
+                document
+                    .element_data(n)
+                    .is_some_and(|e| e.attributes.get("id").is_some_and(|v| v == id))
+            })
+            .unwrap_or_else(|| panic!("no #{id}"))
+    }
+
+    fn element(document: &mut Document, tag: &str, attrs: &[(&str, &str)]) -> NodeId {
+        let attrs: AttrMap = attrs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        document.create_element(tag, attrs)
+    }
+
+    #[test]
+    fn a_declarative_shadow_root_attaches_to_its_parent() {
+        let document = html::parse(
+            "<div id=h><template shadowrootmode=closed><p id=in>x</p></template><b id=light>y</b></div>",
+        )
+        .unwrap();
+        let host = by_id(&document, "h");
+        let shadow = document.shadow_root(host).expect("a root");
+        assert!(!shadow.open);
+        // The template is gone; the host's DOM children are its light ones.
+        let kids = &document.get(host).unwrap().children;
+        assert_eq!(kids, &[by_id(&document, "light")]);
+        let inner = by_id(&document, "in");
+        assert_eq!(document.containing_shadow_root(inner), Some(shadow.root));
+        assert!(document.is_connected(inner));
+        // No slot: the light child is not in the flat tree.
+        assert_eq!(document.flat_children(host).as_ref(), &[inner]);
+        assert_eq!(document.flat_parent(inner), Some(host));
+        assert_eq!(document.flat_parent(by_id(&document, "light")), None);
+    }
+
+    #[test]
+    fn only_the_first_declarative_root_counts_and_only_on_a_host() {
+        let document = html::parse(
+            "<div id=h><template shadowrootmode=open><i>1</i></template>\
+             <template id=second shadowrootmode=open><i>2</i></template></div>\
+             <button id=b><template id=t shadowrootmode=open><i>3</i></template></button>\
+             <div id=bad><template id=t2 shadowrootmode=sideways></template></div>",
+        )
+        .unwrap();
+        assert!(document.shadow_root(by_id(&document, "h")).is_some());
+        // The second stays an ordinary (inert) template.
+        assert!(
+            document
+                .template_content(by_id(&document, "second"))
+                .is_some()
+        );
+        assert!(document.shadow_root(by_id(&document, "b")).is_none());
+        assert!(document.template_content(by_id(&document, "t")).is_some());
+        assert!(document.shadow_root(by_id(&document, "bad")).is_none());
+    }
+
+    #[test]
+    fn inner_html_never_attaches_a_declarative_root() {
+        let mut document = Document::new();
+        let nodes = html::parse_fragment_at(
+            "<div id=h><template shadowrootmode=open><p>x</p></template></div>",
+            &mut document,
+            2,
+        )
+        .unwrap();
+        assert!(document.shadow_root(nodes[0]).is_none());
+        assert!(!document.has_shadow_roots());
+    }
+
+    #[test]
+    fn slots_take_children_by_name_then_the_default_and_follow_inserts() {
+        let document = html::parse(
+            "<div id=h><template shadowrootmode=open>\
+               <slot id=named name=a></slot><slot id=dup name=a></slot><slot id=def></slot>\
+             </template><span id=x slot=a>x</span>text<span id=y>y</span><span id=z slot=b>z</span></div>",
+        )
+        .unwrap();
+        let mut document = document;
+        let (named, dup, def) = (
+            by_id(&document, "named"),
+            by_id(&document, "dup"),
+            by_id(&document, "def"),
+        );
+        let (x, y, z) = (
+            by_id(&document, "x"),
+            by_id(&document, "y"),
+            by_id(&document, "z"),
+        );
+        assert_eq!(document.assigned_nodes(named), vec![x]);
+        assert!(
+            document.assigned_nodes(dup).is_empty(),
+            "first slot per name"
+        );
+        let text = document.get(by_id(&document, "h")).unwrap().children[1];
+        assert_eq!(document.assigned_nodes(def), vec![text, y]);
+        assert_eq!(document.assigned_slot(z), None, "no slot named b");
+        // A late insert, and a renamed slot attribute.
+        let host = by_id(&document, "h");
+        let late = element(&mut document, "span", &[("slot", "a")]);
+        document.append_child(host, late).unwrap();
+        assert_eq!(document.assigned_nodes(named), vec![x, late]);
+        document
+            .element_data_mut(z)
+            .unwrap()
+            .attributes
+            .insert("slot".into(), "a".into());
+        document.touch();
+        assert_eq!(document.assigned_slot(z), Some(named));
+        assert_eq!(document.flat_children(named).as_ref(), &[x, z, late]);
+    }
+
+    #[test]
+    fn the_depth_cap_counts_through_the_host() {
+        let mut document = Document::new();
+        let mut parent = element(&mut document, "div", &[]);
+        document.append_root(parent);
+        // A host at depth MAX - 2: its root is one deeper, the root's child
+        // one more — the cap; nothing fits below that.
+        for _ in 0..MAX_DOM_DEPTH - 3 {
+            let child = element(&mut document, "div", &[]);
+            document.append_child(parent, child).unwrap();
+            parent = child;
+        }
+        let host = parent;
+        assert_eq!(document.depth(host), MAX_DOM_DEPTH - 2);
+        let root = document.attach_shadow(host, true).unwrap();
+        let leaf = element(&mut document, "div", &[]);
+        document.append_child(root, leaf).unwrap();
+        let below = element(&mut document, "div", &[]);
+        assert_eq!(document.append_child(leaf, below), Err(TreeError::TooDeep));
+        // And a host carrying a deep shadow tree can't move under a deep
+        // parent.
+        let mut other = Document::new();
+        let top = element(&mut other, "div", &[]);
+        other.append_root(top);
+        let mut deep = top;
+        for _ in 0..MAX_DOM_DEPTH - 2 {
+            let child = element(&mut other, "div", &[]);
+            other.append_child(deep, child).unwrap();
+            deep = child;
+        }
+        let host = element(&mut other, "div", &[]);
+        let root = other.attach_shadow(host, true).unwrap();
+        let inside = element(&mut other, "div", &[]);
+        other.append_child(root, inside).unwrap();
+        assert_eq!(other.append_child(deep, host), Err(TreeError::TooDeep));
+    }
+
+    #[test]
+    fn language_inherits_through_the_host() {
+        let document = html::parse(
+            "<div lang=ko id=h><template shadowrootmode=open><p id=in>x</p></template></div>",
+        )
+        .unwrap();
+        assert_eq!(
+            document.language_of(by_id(&document, "in")).as_deref(),
+            Some("ko")
+        );
+    }
+}

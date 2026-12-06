@@ -165,6 +165,13 @@ pub struct NodeData {
 /// of the tree (`parentNode` not what it set), which frameworks rely on.
 pub const MAX_DOM_DEPTH: usize = 256;
 
+/// How deep a walk of the **flat tree** goes (compat round 6 4a): slots
+/// can put a node deeper there than its DOM depth (a light child at depth
+/// 3 slotted 250 levels down a shadow tree). Style, layout and the agent's
+/// index stop descending past it — the rest is not rendered, as content
+/// past the DOM cap is flattened.
+pub const MAX_FLAT_DEPTH: usize = MAX_DOM_DEPTH + 32;
+
 /// The most arena slots one document may use (compat round 6 D11) —
 /// attached, detached, fragments and template contents alike. Counted as
 /// slots, not live nodes: a NodeId is never reused, so freed slots still

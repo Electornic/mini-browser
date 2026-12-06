@@ -142,17 +142,10 @@ fn connected_scripts(document: &Document, roots: &[u32]) -> Vec<u32> {
     out
 }
 
+/// Whether `id` is in the document: its shadow-including root is a root
+/// (compat round 6 4a — a shadow tree of a connected host is connected).
 fn connected(document: &Document, id: NodeId) -> bool {
-    let mut cur = id;
-    let mut steps = 0usize;
-    while let Some(parent) = document.get(cur).and_then(|n| n.parent) {
-        cur = parent;
-        steps += 1;
-        if steps > crate::dom::MAX_DOM_DEPTH * 4 {
-            return false;
-        }
-    }
-    document.get(cur).is_some() && document.roots().contains(&cur)
+    document.is_connected(id)
 }
 
 /// Everything preparing a script or a link needs (the runtime's shared

@@ -520,7 +520,7 @@ fn submit_flag(index: &DomIndex<'_>, page_url: Option<&Url>, id: NodeId) -> Opti
     }
     let form = index
         .attr(id, "form")
-        .and_then(|form_id| index.by_id_attr(form_id))
+        .and_then(|form_id| index.by_id_attr(id, form_id))
         .filter(|&f| index.tag(f) == Some("form"))
         .or_else(|| index.ancestor_with_tag(id, "form"))?;
 

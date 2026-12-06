@@ -20,6 +20,8 @@ use crate::{
     dom_select::{MatchingElement, MatchingState},
 };
 
+use super::shadow::{ShadowSheets, match_scopes, own_tree_depth};
+
 use std::rc::Rc;
 
 use super::{
@@ -65,6 +67,8 @@ pub(super) fn specified_values(
     // come out in source order, as the old all-rules walk produced them.
     // A rule in a `@media` block that doesn't match is skipped; its slot
     // in `rule_order` stays, so source order is unchanged for the rest.
+    // Per tree scope (compat round 6 4a — `shadow.rs`): on a page without
+    // shadow roots, the document's sheets alone.
     let (id, class, tag) = match document.get(node_id).map(|n| &n.node_type) {
         Some(NodeType::Element(e)) => (
             e.attributes.get("id").map(String::as_str),
@@ -73,72 +77,81 @@ pub(super) fn specified_values(
         ),
         _ => (None, None, None),
     };
-    let no_ranks = Vec::new();
-    let no_media = Vec::new();
+    let scopes = match_scopes(document, node_id, cascade);
     let mut candidates = Vec::new();
-    let mut sheet_offset = 0usize;
-    for (sheet_i, sheet) in cascade.stylesheets.iter().enumerate() {
-        let media = cascade.media.get(sheet_i).unwrap_or(&no_media);
-        let ranks = cascade.layer_ranks.get(sheet_i).unwrap_or(&no_ranks);
-        candidates.clear();
-        sheet.index.candidates(id, class, tag, &mut candidates);
-        candidates.sort_unstable();
-        candidates.dedup();
-        let mut at = 0;
-        while let Some(&(rule_i, _)) = candidates.get(at) {
-            // This rule's candidate selectors are consecutive.
-            let end = candidates[at..]
-                .iter()
-                .position(|&(r, _)| r != rule_i)
-                .map_or(candidates.len(), |n| at + n);
-            let selectors = &candidates[at..end];
-            at = end;
-            let Some(rule) = sheet.rules.get(rule_i as usize) else {
-                continue;
-            };
-            let applies = rule
-                .media
-                .as_ref()
-                .is_none_or(|block| media.get(block.index).copied().unwrap_or(false));
-            if !applies {
-                continue;
-            }
-            let list = rule.selectors.list().slice();
-            let specificity = selectors
-                .iter()
-                .filter_map(|&entry| Some((list.get(entry.1 as usize)?, entry)))
-                .filter(|&(selector, entry)| {
-                    let hashes = sheet.index.ancestor_hashes(entry);
-                    selectors::matching::matches_selector(selector, 0, hashes, element, &mut ctx)
-                })
-                .map(|(selector, _)| selector.specificity())
-                .max();
-            if let Some(specificity) = specificity {
-                let rank = rule
-                    .layer
-                    .and_then(|layer| ranks.get(layer as usize).copied())
-                    .unwrap_or(UNLAYERED);
-                matched.push(Matched {
-                    rank,
-                    specificity,
-                    rule_order: sheet_offset + rule_i as usize,
-                    rule,
-                });
-            }
-        }
-        sheet_offset += sheet.rules.len();
+    for (scope_i, scope) in scopes.iter().enumerate() {
+        let (sheets, media_results, layer_ranks) = cascade.scope_sheets(scope);
+        let host = scope.host.map(|h| MatchingElement::new(h, document, state));
+        let context = Context {
+            depth: scope.depth,
+            scope: scope_i as u32,
+        };
+        ctx.with_shadow_host(host, |ctx| {
+            ctx.with_featureless(scope.featureless, |ctx| {
+                let no_ranks = Vec::new();
+                let no_media = Vec::new();
+                let mut sheet_offset = 0usize;
+                for (sheet_i, sheet) in sheets.iter().enumerate() {
+                    let media = media_results.get(sheet_i).unwrap_or(&no_media);
+                    let ranks = layer_ranks.get(sheet_i).unwrap_or(&no_ranks);
+                    candidates.clear();
+                    sheet.index.candidates(id, class, tag, &mut candidates);
+                    candidates.sort_unstable();
+                    candidates.dedup();
+                    let mut at = 0;
+                    while let Some(&(rule_i, _)) = candidates.get(at) {
+                        // This rule's candidate selectors are consecutive.
+                        let end = candidates[at..]
+                            .iter()
+                            .position(|&(r, _)| r != rule_i)
+                            .map_or(candidates.len(), |n| at + n);
+                        let selectors = &candidates[at..end];
+                        at = end;
+                        let Some(rule) = sheet.rules.get(rule_i as usize) else {
+                            continue;
+                        };
+                        let applies = rule
+                            .media
+                            .as_ref()
+                            .is_none_or(|block| media.get(block.index).copied().unwrap_or(false));
+                        if !applies {
+                            continue;
+                        }
+                        let list = rule.selectors.list().slice();
+                        let specificity = selectors
+                            .iter()
+                            .filter_map(|&entry| Some((list.get(entry.1 as usize)?, entry)))
+                            .filter(|&(selector, entry)| {
+                                scope.kind.admits(selector) && {
+                                    let hashes = sheet.index.ancestor_hashes(entry);
+                                    selectors::matching::matches_selector(
+                                        selector, 0, hashes, element, ctx,
+                                    )
+                                }
+                            })
+                            .map(|(selector, _)| selector.specificity())
+                            .max();
+                        if let Some(specificity) = specificity {
+                            let rank = rule
+                                .layer
+                                .and_then(|layer| ranks.get(layer as usize).copied())
+                                .unwrap_or(UNLAYERED);
+                            matched.push(Matched {
+                                context,
+                                attached: false,
+                                rank,
+                                specificity,
+                                rule_order: sheet_offset + rule_i as usize,
+                                declarations: &rule.declarations,
+                                has_important: rule.has_important,
+                            });
+                        }
+                    }
+                    sheet_offset += sheet.rules.len();
+                }
+            })
+        });
     }
-
-    // Lower-priority rules are applied first so later, more specific
-    // matches overwrite them. Normal declarations: an earlier layer loses
-    // to a later one and every layer loses to unlayered rules (step 2.2).
-    matched.sort_by_key(|m| (m.rank, m.specificity, m.rule_order));
-    // `!important` reverses the layer order (CSS Cascade 5 §6.4): unlayered
-    // important loses to every layer's, an earlier layer's beats a later's.
-    let mut important: Vec<&Matched<'_>> =
-        matched.iter().filter(|m| m.rule.has_important).collect();
-    important.sort_by_key(|m| (Reverse(m.rank), m.specificity, m.rule_order));
-
     let mut values = default_values(document, node_id);
     // The UA `:focus-visible { outline: auto }` (compat round 5 4d): the
     // focus ring. A UA default, so any author `outline` wins.
@@ -155,10 +168,10 @@ pub(super) fn specified_values(
             values.insert(name, value);
         }
     }
-    // Inline `style="..."` carries the highest author specificity per the CSS
-    // spec — it beats every selector match, even an ID selector. Applied
-    // after the matched rules so a `<td style="width: 60px">` value lands on
-    // top of any author `td { width: 100px; }` rule.
+    // Inline `style="..."` (element-attached, CSS Cascade 5 §6.1): in the
+    // element's own tree context, after every rule of that context and
+    // before layers — so it beats every selector match there, even an ID
+    // selector, whatever its layer.
     let inline_decls = match document.get(node_id).map(|n| &n.node_type) {
         Some(NodeType::Element(elem_data)) => elem_data
             .attributes
@@ -167,22 +180,58 @@ pub(super) fn specified_values(
             .unwrap_or_default(),
         _ => Vec::new(),
     };
+    if !inline_decls.is_empty() {
+        // Its tree's context: the own-tree scope is the first
+        // (`match_scopes`) — and no other scope has the own tree's depth.
+        matched.push(Matched {
+            context: Context {
+                depth: own_tree_depth(document, node_id),
+                scope: 0,
+            },
+            attached: true,
+            rank: UNLAYERED,
+            specificity: 0,
+            rule_order: 0,
+            declarations: &inline_decls,
+            has_important: inline_decls.iter().any(|d| d.important),
+        });
+    }
 
-    // Two passes in the spec's origin order (CSS Cascade 4 §6.1; no UA
-    // `!important` or user sheets here): author normal < inline normal <
-    // author important < inline important. Within a pass, the
-    // (layer, specificity, source order) sort decides — the style
-    // attribute is compared before layers, so it beats every layer in its
-    // pass. Rules without an `!important` declaration skip the second
-    // pass (`Rule::has_important`).
+    // Two passes in the spec's origin order (CSS Cascade 5 §6.1; no UA
+    // `!important` or user sheets here): normal, then `!important`. Within
+    // a pass: context (a normal declaration from the outer tree wins, an
+    // important one from the inner), then element-attached (the style
+    // attribute), then layer (an earlier layer loses to a later one and
+    // every layer to unlayered rules — reversed for `!important`, step
+    // 2.2), specificity, source order. Rules without an `!important`
+    // declaration skip the second pass (`Rule::has_important`).
+    matched.sort_by_key(|m| {
+        (
+            Reverse(m.context.depth),
+            m.context.scope,
+            m.attached,
+            m.rank,
+            m.specificity,
+            m.rule_order,
+        )
+    });
     for m in &matched {
-        apply_declarations(&mut values, &m.rule.declarations, false);
+        apply_declarations(&mut values, m.declarations, false);
     }
-    apply_declarations(&mut values, &inline_decls, false);
+    let mut important: Vec<&Matched<'_>> = matched.iter().filter(|m| m.has_important).collect();
+    important.sort_by_key(|m| {
+        (
+            m.context.depth,
+            m.context.scope,
+            m.attached,
+            Reverse(m.rank),
+            m.specificity,
+            m.rule_order,
+        )
+    });
     for m in important {
-        apply_declarations(&mut values, &m.rule.declarations, true);
+        apply_declarations(&mut values, m.declarations, true);
     }
-    apply_declarations(&mut values, &inline_decls, true);
 
     // Legacy `<center>` element: real browsers center every block child
     // through quirks-mode magic (effectively `margin: 0 auto`). HN still
@@ -202,17 +251,31 @@ pub(super) fn specified_values(
     values
 }
 
-/// A rule matching the node, with what the cascade sorts it by.
+/// A rule matching the node — or its style attribute (`attached`) — with
+/// what the cascade sorts it by.
 struct Matched<'a> {
-    /// Document-wide layer rank ([`UNLAYERED`] outside every layer).
+    context: Context,
+    attached: bool,
+    /// Layer rank within its tree ([`UNLAYERED`] outside every layer).
     rank: u32,
     specificity: u32,
     rule_order: usize,
-    rule: &'a Rule,
+    declarations: &'a [Declaration],
+    has_important: bool,
+}
+
+/// The tree context a declaration comes from (CSS Cascade 5 §6.1): its
+/// tree's shadow-including depth (0 = the document), then the scope's
+/// place in `match_scopes` — two scopes of one depth (rare: a host's own
+/// shadow tree and its slot's) keep a fixed order.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct Context {
+    depth: u32,
+    scope: u32,
 }
 
 fn parent_is_center(document: &Document, node_id: NodeId) -> bool {
-    let Some(parent_id) = document.get(node_id).and_then(|n| n.parent) else {
+    let Some(parent_id) = document.flat_parent(node_id) else {
         return false;
     };
     matches!(
@@ -265,9 +328,34 @@ pub(super) struct PseudoHost<'a> {
 /// in `MatchingMode::ForStatelessPseudoElement`. Matched once, before the
 /// children (compat round 6 3c — `::before` is resolved before them and
 /// `::after` after, for counters); [`resolve_generated`] resolves each.
+/// Per tree scope like the element's own rules (4a — `:host::before`).
 pub(super) struct PseudoMatches<'a> {
-    /// (pseudo is ::after, rank, specificity, order, rule)
-    matched: Vec<(bool, u32, u32, usize, &'a Rule)>,
+    matched: Vec<GeneratedMatch<'a>>,
+}
+
+struct GeneratedMatch<'a> {
+    after: bool,
+    context: Context,
+    rank: u32,
+    specificity: u32,
+    order: usize,
+    rule: RuleRef<'a>,
+}
+
+/// A matched rule: the document's borrowed, a shadow tree's held by its
+/// scope (which outlives no pass, so it can't be borrowed for `'a`).
+enum RuleRef<'a> {
+    Document(&'a Rule),
+    Shadow(Rc<ShadowSheets>, usize, usize),
+}
+
+impl RuleRef<'_> {
+    fn get(&self) -> &Rule {
+        match self {
+            RuleRef::Document(rule) => rule,
+            RuleRef::Shadow(scope, sheet, rule) => &scope.parsed.sheets[*sheet].rules[*rule],
+        }
+    }
 }
 
 /// The `::before`/`::after` rules matching an element; `None` when there
@@ -291,70 +379,102 @@ pub(super) fn match_generated<'a>(
     let no_ranks = Vec::new();
     let no_media = Vec::new();
     let mut candidates = Vec::new();
-    // (pseudo is ::after, rank, specificity, order, rule)
-    let mut matched: Vec<(bool, u32, u32, usize, &Rule)> = Vec::new();
-    let mut sheet_offset = 0usize;
-    for (sheet_i, sheet) in cascade.stylesheets.iter().enumerate() {
-        candidates.clear();
-        sheet
-            .index
-            .generated_candidates(id, class, tag, &mut candidates);
-        if candidates.is_empty() {
-            sheet_offset += sheet.rules.len();
-            continue;
-        }
-        candidates.sort_unstable();
-        candidates.dedup();
-        let media = cascade.media.get(sheet_i).unwrap_or(&no_media);
-        let ranks = cascade.layer_ranks.get(sheet_i).unwrap_or(&no_ranks);
-        let caches = caches.get_or_insert_with(SelectorCaches::default);
-        let ancestors = cascade.ancestor_filter.borrow();
-        let mut ctx = MatchingContext::<MiniBrowserSelectorImpl>::new(
-            MatchingMode::ForStatelessPseudoElement,
-            cascade.bloom().then_some(&*ancestors),
-            caches,
-            QuirksMode::NoQuirks,
-            NeedsSelectorFlags::No,
-            MatchingForInvalidation::No,
-        );
-        for &(rule_i, selector_i) in &candidates {
-            let Some(rule) = sheet.rules.get(rule_i as usize) else {
-                continue;
+    let mut matched: Vec<GeneratedMatch<'a>> = Vec::new();
+    let scopes = match_scopes(document, node_id, cascade);
+    for (scope_i, scope) in scopes.iter().enumerate() {
+        let context = Context {
+            depth: scope.depth,
+            scope: scope_i as u32,
+        };
+        let host = scope.host.map(|h| MatchingElement::new(h, document, state));
+        let sheet_count = match &scope.sheets {
+            None => cascade.stylesheets.len(),
+            Some(shadow) => shadow.parsed.sheets.len(),
+        };
+        let mut sheet_offset = 0usize;
+        for sheet_i in 0..sheet_count {
+            let (sheet, media, ranks) = match &scope.sheets {
+                None => (
+                    &cascade.stylesheets[sheet_i],
+                    cascade.media.get(sheet_i).unwrap_or(&no_media),
+                    cascade.layer_ranks.get(sheet_i).unwrap_or(&no_ranks),
+                ),
+                Some(shadow) => (
+                    &shadow.parsed.sheets[sheet_i],
+                    shadow.media.get(sheet_i).unwrap_or(&no_media),
+                    shadow.parsed.layer_ranks.get(sheet_i).unwrap_or(&no_ranks),
+                ),
             };
-            let applies = rule
-                .media
-                .as_ref()
-                .is_none_or(|block| media.get(block.index).copied().unwrap_or(false));
-            let Some(selector) = rule.selectors.list().slice().get(selector_i as usize) else {
-                continue;
-            };
-            let after = match selector.pseudo_element() {
-                Some(PseudoElement::Before) => false,
-                Some(PseudoElement::After) => true,
-                _ => continue,
-            };
-            // The ancestor Bloom filter rejects most candidates before an
-            // ancestor walk (`span[rel] a::after` is tried on every link) —
-            // with the hashes the index made once (compat round 6 3b).
-            let hashes = sheet.index.ancestor_hashes((rule_i, selector_i));
-            if !applies
-                || !selectors::matching::matches_selector(selector, 0, hashes, element, &mut ctx)
-            {
+            candidates.clear();
+            sheet
+                .index
+                .generated_candidates(id, class, tag, &mut candidates);
+            if candidates.is_empty() {
+                sheet_offset += sheet.rules.len();
                 continue;
             }
-            let rank = rule
-                .layer
-                .and_then(|layer| ranks.get(layer as usize).copied())
-                .unwrap_or(UNLAYERED);
-            matched.push((
-                after,
-                rank,
-                selector.specificity(),
-                sheet_offset + rule_i as usize,
-                rule,
-            ));
+            candidates.sort_unstable();
+            candidates.dedup();
+            let caches = caches.get_or_insert_with(SelectorCaches::default);
+            let ancestors = cascade.ancestor_filter.borrow();
+            let mut ctx = MatchingContext::<MiniBrowserSelectorImpl>::new(
+                MatchingMode::ForStatelessPseudoElement,
+                cascade.bloom().then_some(&*ancestors),
+                caches,
+                QuirksMode::NoQuirks,
+                NeedsSelectorFlags::No,
+                MatchingForInvalidation::No,
+            );
+            for &(rule_i, selector_i) in &candidates {
+                let Some(rule) = sheet.rules.get(rule_i as usize) else {
+                    continue;
+                };
+                let applies = rule
+                    .media
+                    .as_ref()
+                    .is_none_or(|block| media.get(block.index).copied().unwrap_or(false));
+                let Some(selector) = rule.selectors.list().slice().get(selector_i as usize) else {
+                    continue;
+                };
+                let after = match selector.pseudo_element() {
+                    Some(PseudoElement::Before) => false,
+                    Some(PseudoElement::After) => true,
+                    _ => continue,
+                };
+                if !applies || !scope.kind.admits(selector) {
+                    continue;
+                }
+                // The ancestor Bloom filter rejects most candidates before an
+                // ancestor walk (`span[rel] a::after` is tried on every link) —
+                // with the hashes the index made once (compat round 6 3b).
+                let hashes = sheet.index.ancestor_hashes((rule_i, selector_i));
+                let hit = ctx.with_shadow_host(host, |ctx| {
+                    ctx.with_featureless(scope.featureless, |ctx| {
+                        selectors::matching::matches_selector(selector, 0, hashes, element, ctx)
+                    })
+                });
+                if !hit {
+                    continue;
+                }
+                let rank = rule
+                    .layer
+                    .and_then(|layer| ranks.get(layer as usize).copied())
+                    .unwrap_or(UNLAYERED);
+                let rule = match &scope.sheets {
+                    None => RuleRef::Document(&cascade.stylesheets[sheet_i].rules[rule_i as usize]),
+                    Some(shadow) => RuleRef::Shadow(Rc::clone(shadow), sheet_i, rule_i as usize),
+                };
+                matched.push(GeneratedMatch {
+                    after,
+                    context,
+                    rank,
+                    specificity: selector.specificity(),
+                    order: sheet_offset + rule_i as usize,
+                    rule,
+                });
+            }
+            sheet_offset += sheet.rules.len();
         }
-        sheet_offset += sheet.rules.len();
     }
     (!matched.is_empty()).then_some(PseudoMatches { matched })
 }
@@ -379,29 +499,56 @@ pub(super) fn resolve_generated(
     let Some(NodeType::Element(element_data)) = document.get(node_id).map(|n| &n.node_type) else {
         return (None, None);
     };
-    let mut rules: Vec<_> = matches.matched.iter().filter(|m| m.0 == after).collect();
-    if !rules
+    let mut rules: Vec<_> = matches
+        .matched
         .iter()
-        .any(|m| m.4.declarations.iter().any(|d| d.name == "content"))
-    {
+        .filter(|m| m.after == after)
+        .collect();
+    if !rules.iter().any(|m| {
+        m.rule
+            .get()
+            .declarations
+            .iter()
+            .any(|d| d.name == "content")
+    }) {
         // No `content`: `normal`, which is `none` here — nothing.
         return (None, None);
     }
     // A selector list can match twice through the same rule: keep the
     // highest specificity once (as the element cascade does).
-    rules.sort_by_key(|m| (m.3, Reverse(m.2)));
-    rules.dedup_by_key(|m| m.3);
-    rules.sort_by_key(|m| (m.1, m.2, m.3));
+    rules.sort_by_key(|m| (m.context, m.order, Reverse(m.specificity)));
+    rules.dedup_by_key(|m| (m.context, m.order));
+    // Ordered as the element cascade orders its rules (context, layer,
+    // specificity, order — reversed context and layer for `!important`).
+    rules.sort_by_key(|m| {
+        (
+            Reverse(m.context.depth),
+            m.context.scope,
+            m.rank,
+            m.specificity,
+            m.order,
+        )
+    });
     let mut values = PropertyMap::new();
     let mut cascaded = PropertyMap::new();
     for m in &rules {
-        apply_generated(&mut values, &m.4.declarations, false);
-        apply_declarations(&mut cascaded, &m.4.declarations, false);
+        let declarations = &m.rule.get().declarations;
+        apply_generated(&mut values, declarations, false);
+        apply_declarations(&mut cascaded, declarations, false);
     }
-    rules.sort_by_key(|m| (Reverse(m.1), m.2, m.3));
-    for m in rules.iter().filter(|m| m.4.has_important) {
-        apply_generated(&mut values, &m.4.declarations, true);
-        apply_declarations(&mut cascaded, &m.4.declarations, true);
+    rules.sort_by_key(|m| {
+        (
+            m.context.depth,
+            m.context.scope,
+            Reverse(m.rank),
+            m.specificity,
+            m.order,
+        )
+    });
+    for m in rules.iter().filter(|m| m.rule.get().has_important) {
+        let declarations = &m.rule.get().declarations;
+        apply_generated(&mut values, declarations, true);
+        apply_declarations(&mut cascaded, declarations, true);
     }
     let pseudo = if after { Pseudo::After } else { Pseudo::Before };
     let boxed = has_generated_boxes(&element_data.tag_name)
