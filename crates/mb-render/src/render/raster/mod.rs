@@ -168,6 +168,44 @@ pub fn rasterize_into(
     write_pixmap_into(&pixmap, target);
 }
 
+/// Rasterize `commands` exactly as [`rasterize_into`] does — same pixmap
+/// size, same coordinates, the whole pixmap as the scissor — but copy only
+/// the device-pixel rectangle `x0..x1` × `y0..y1` into `target` (a `width`
+/// × `height` frame), leaving the rest of `target` alone. Drawn in place on
+/// purpose (round 5.5 Q4′): the rasterizer's pixel snapping (half-pixel
+/// edges, glyph origins, the scratch pixmap a clipped shape is drawn in)
+/// depends on where a shape sits and on the scissor, so drawing shifted to
+/// the region's corner or under a region scissor moved some edges by a
+/// pixel. Here the only difference from a full raster is which commands
+/// are drawn — the caller leaves out only commands that can't reach the
+/// region.
+pub(in crate::render) fn rasterize_region_of_into(
+    commands: &[DisplayCommand],
+    width: usize,
+    height: usize,
+    target: &mut [u32],
+    (x0, y0, x1, y1): (usize, usize, usize, usize),
+) {
+    if width == 0 || height == 0 || x1 <= x0 || y1 <= y0 || x1 > width || y1 > height {
+        return;
+    }
+    let mut pixmap = Pixmap::new(width as u32, height as u32)
+        .expect("non-zero width/height should fit a Pixmap allocation");
+    pixmap.fill(TsColor::WHITE);
+    let full = Scissor::full(&pixmap);
+    for command in commands {
+        rasterize_command(&mut pixmap, command, Affine::IDENTITY, full);
+    }
+    let data = pixmap.data();
+    for y in y0..y1 {
+        let row = &data[(y * width + x0) * 4..(y * width + x1) * 4];
+        let out = &mut target[y * width + x0..y * width + x1];
+        for (slot, chunk) in out.iter_mut().zip(row.as_chunks::<4>().0) {
+            *slot = (u32::from(chunk[0]) << 16) | (u32::from(chunk[1]) << 8) | u32::from(chunk[2]);
+        }
+    }
+}
+
 // The pixmap's alpha is always 255 (we start with opaque white and every
 // blend equation is source-over, which preserves dst.a == 255), so
 // premultiplied RGB bytes equal straight RGB bytes — drop the alpha and
