@@ -377,6 +377,10 @@ pub struct TextCommand {
     // values land here; relative `bolder`/`lighter` resolve to the parent
     // weight at cascade time.
     pub font_weight: u16,
+    // CSS line height (px) between the lines of a wrapped run — the line
+    // boxes layout reserved (compat round 7 3a, N1). `None` = 1.2 × the
+    // font size (chrome, overlay and single-line UI text).
+    pub line_height: Option<f32>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -453,6 +457,7 @@ pub fn scale_display_list(commands: &[DisplayCommand], factor: f32) -> Vec<Displ
                 y: text.y * factor,
                 font_size: text.font_size * factor,
                 wrap_width: text.wrap_width.map(|w| w * factor),
+                line_height: text.line_height.map(|h| h * factor),
                 ..text.clone()
             }),
             DisplayCommand::Image(image) => DisplayCommand::Image(ImageCommand {

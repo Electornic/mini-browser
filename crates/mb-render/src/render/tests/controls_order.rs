@@ -109,6 +109,7 @@ fn scaling_a_display_list_scales_geometry_and_font_size() {
             wrap_width: Some(100.0),
             font_family: None,
             font_weight: 400,
+            line_height: None,
         }),
     ];
     let scaled = super::super::scale_display_list(&commands, 2.0);
@@ -196,6 +197,7 @@ fn absurd_font_size_text_is_skipped_by_the_rasterizer() {
             wrap_width: None,
             font_family: None,
             font_weight: 400,
+            line_height: None,
         })
     };
     let text = |font_size: f32| text_at(0.0, 0.0, font_size);
@@ -270,6 +272,7 @@ fn translates_display_commands() {
                 wrap_width: None,
                 font_family: None,
                 font_weight: 400,
+                line_height: None,
             }),
             DisplayCommand::Image(ImageCommand {
                 x: 7.0,
@@ -311,6 +314,7 @@ fn translates_display_commands() {
             wrap_width: None,
             font_family: None,
             font_weight: 400,
+            line_height: None,
         })
     );
     assert_eq!(

@@ -87,13 +87,24 @@ pub fn clear_measure_cache() {
 // real shaping (kerning, ligatures, font fallback). Tests that never call
 // `state::install_fonts` see the deterministic toy estimate so layout
 // assertions don't depend on the host's font set.
-/// The size text is shaped and painted at for a computed `font_size` — today
-/// never under 8 px (a bitmap-font-era floor: `font-size: 0` text paints at
-/// 8 px — docs/live-qa-2026-12-06.md 6). One function so the corpus probe's
-/// overlap count (compat round 7 0c) follows whatever the rasterizer does.
+/// The size text is shaped and painted at for a computed `font_size`: the
+/// size itself, and 0 — nothing painted, nothing measured — below
+/// [`MIN_PAINTED_FONT_SIZE`]. Until compat round 7 3a this was never under
+/// 8 px (a bitmap-font-era floor), so `font-size: 0` — a common way to
+/// hide image-replacement text or the spaces between inline-blocks —
+/// painted and measured as 8 px text (docs/live-qa-2026-12-06.md 6). One
+/// function so the corpus probe's overlap count (compat round 7 0c)
+/// follows whatever the rasterizer does.
 pub fn painted_font_size(font_size: f32) -> f32 {
-    font_size.max(8.0)
+    if font_size >= MIN_PAINTED_FONT_SIZE {
+        font_size
+    } else {
+        0.0
+    }
 }
+
+/// Text smaller than this neither paints nor takes width (also NaN).
+const MIN_PAINTED_FONT_SIZE: f32 = 0.5;
 
 pub fn measure_text_width(text: &str, font_size: f32) -> f32 {
     measure_text_wrap(text, font_size, None).0
@@ -147,6 +158,9 @@ pub fn measure_text_wrap_with_family(
     family_keyword: Option<&str>,
     font_weight: u16,
 ) -> (f32, u32) {
+    if painted_font_size(font_size) == 0.0 {
+        return (0.0, 1);
+    }
     if let Some(metrics) =
         measure_with_cosmic(text, font_size, wrap_width, family_keyword, font_weight)
     {
@@ -241,7 +255,9 @@ pub(super) fn draw_text(
     transform: Affine,
     scissor: Scissor,
 ) {
-    if !(text.font_size.is_finite() && text.font_size <= MAX_RASTER_FONT_SIZE) {
+    if !(text.font_size.is_finite() && text.font_size <= MAX_RASTER_FONT_SIZE)
+        || painted_font_size(text.font_size) == 0.0
+    {
         return;
     }
     if transform.is_identity() {
@@ -381,13 +397,20 @@ fn shape_to_physicals(fs: &mut FontSystem, text: &TextCommand) -> Vec<PhysicalGl
     bw.set_text(&text.text, &attrs, Shaping::Advanced, None);
     bw.shape_until_scroll(true);
 
+    // Rows are shaped 1.2 × size apart and moved to the CSS line height:
+    // the first row keeps its baseline (`text.y` already holds the
+    // half-leading), each later one moves by the difference (3a, N1).
+    let row_shift = text
+        .line_height
+        .filter(|h| h.is_finite())
+        .map_or(0.0, |h| h - size * 1.2);
     let mut out = Vec::new();
-    for run in bw.layout_runs() {
+    for (row, run) in bw.layout_runs().enumerate() {
         // `run.line_y` is the baseline of this line in buffer-local
         // coordinates. Offsetting by `(text.x, text.y + run.line_y)` maps
         // the run to absolute screen coordinates with the baseline aligned
         // where `draw_text_bitmap` would have placed it.
-        let baseline = text.y + run.line_y;
+        let baseline = text.y + run.line_y + row as f32 * row_shift;
         for glyph in run.glyphs.iter() {
             let first = text.text.get(glyph.start..).and_then(|t| t.chars().next());
             if first.is_some_and(|ch| skips_missing_glyph(glyph.glyph_id, ch)) {

@@ -1,0 +1,184 @@
+//! Text with real shaping (compat round 7 3a). The shared font system is
+//! process-wide, so these live in their own test binary: installing fonts
+//! in the library's unit tests would change every other test's toy
+//! measurements underneath them.
+
+use std::collections::HashMap;
+
+use mb_dom::html;
+use mb_render::layout;
+use mb_render::render::{self, DisplayCommand, TextCommand};
+use mb_style::{css, style};
+
+fn fonts() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| mb_render::font_system::install_fonts(&[]));
+}
+
+fn display_list(html_source: &str, css_source: &str, width: f32) -> Vec<DisplayCommand> {
+    fonts();
+    let document = html::parse(html_source).unwrap();
+    let root = *document.roots().last().unwrap();
+    let sheet = css::parse(css_source).unwrap();
+    let styled = style::style_tree(&document, root, &[sheet]);
+    let tree = layout::layout_tree(&styled, width);
+    let images = HashMap::new();
+    render::build_display_list(&tree, &render::PaintContext::empty(&images))
+}
+
+fn texts(commands: &[DisplayCommand]) -> Vec<TextCommand> {
+    let mut out = Vec::new();
+    render::walk_commands(commands, &mut |c| {
+        if let DisplayCommand::Text(t) = c {
+            out.push(t.clone());
+        }
+    });
+    out
+}
+
+fn text(commands: &[DisplayCommand], needle: &str) -> TextCommand {
+    texts(commands)
+        .into_iter()
+        .find(|t| t.text.contains(needle))
+        .unwrap_or_else(|| panic!("no text {needle:?}"))
+}
+
+/// Rows painted with ink, top to bottom, as (first, last) pixel rows.
+fn ink_rows(commands: &[DisplayCommand], width: usize, height: usize) -> Vec<(usize, usize)> {
+    let pixels = render::rasterize(commands, width, height);
+    let paper = pixels[width * height - 1];
+    let inked: Vec<bool> = (0..height)
+        .map(|y| {
+            pixels[y * width..(y + 1) * width]
+                .iter()
+                .any(|&p| p != paper)
+        })
+        .collect();
+    let mut rows = Vec::new();
+    let mut start = None;
+    for (y, &ink) in inked.iter().enumerate() {
+        match (ink, start) {
+            (true, None) => start = Some(y),
+            (false, Some(s)) => {
+                rows.push((s, y - 1));
+                start = None;
+            }
+            _ => {}
+        }
+    }
+    if let Some(s) = start {
+        rows.push((s, height - 1));
+    }
+    rows
+}
+
+/// live-qa N1: a wrapped paragraph's first row sat in the middle of the
+/// whole N-row box and the rows were 1.2 × font size apart. The first row
+/// gets one line box's half-leading; the rows are `line-height` apart.
+#[test]
+fn wrapped_text_rows_follow_line_height() {
+    let commands = display_list(
+        "<html><body><p id=p>one two three four five six seven eight nine ten</p></body></html>",
+        "body { margin: 0; } p { margin: 0; width: 120px; font-size: 17px; line-height: 24px; }",
+        400.0,
+    );
+    let t = text(&commands, "one two");
+    assert_eq!(t.line_height, Some(24.0));
+    assert_eq!(t.wrap_width, Some(120.0));
+    // (24 − 17) / 2: the first line box's half-leading, not the box's.
+    assert!((t.y - 3.5).abs() < 0.01, "first row y {}", t.y);
+
+    let rows = ink_rows(&commands, 200, 200);
+    assert!(rows.len() >= 3, "wrapped into rows: {rows:?}");
+    let gaps: Vec<usize> = rows.windows(2).map(|w| w[1].0 - w[0].0).collect();
+    // Row tops 24px apart (± a pixel for glyph shapes: ascenders differ).
+    assert!(
+        gaps.iter().all(|g| (23..=25).contains(g)),
+        "row gaps {gaps:?} (rows {rows:?})"
+    );
+    // The last row ends inside the box layout reserved.
+    let rows_reserved = rows.len() * 24;
+    assert!(rows.last().unwrap().1 < rows_reserved, "{rows:?}");
+}
+
+/// A one-row text box keeps the half-leading of its own height.
+#[test]
+fn single_row_text_keeps_its_half_leading() {
+    let commands = display_list(
+        "<html><body><p>Hi</p></body></html>",
+        "body { margin: 0; } p { margin: 0; font-size: 20px; line-height: 40px; }",
+        400.0,
+    );
+    let t = text(&commands, "Hi");
+    assert!((t.y - 10.0).abs() < 0.01, "y {}", t.y);
+}
+
+/// live-qa 6 "글자 크기 0": `font-size: 0` text painted at 8 px. It paints
+/// nothing and takes no width (the spaces between inline-blocks that
+/// `font-size: 0` exists to remove).
+#[test]
+fn zero_font_size_text_is_not_painted_or_measured() {
+    assert_eq!(render::painted_font_size(0.0), 0.0);
+    assert_eq!(render::measure_text_width("Name", 0.0), 0.0);
+    let commands = display_list(
+        "<html><body><div class=row><span class=b>A</span> <span class=b>B</span></div><p class=z>Name</p></body></html>",
+        "body { margin: 0; } .row { font-size: 0; } .b { display: inline-block; width: 50px; height: 10px; background: red; }
+         .z { font-size: 0; margin: 0; }",
+        400.0,
+    );
+    let pixels = render::rasterize(&texts_only(&commands, "Name"), 200, 100);
+    assert!(pixels.iter().all(|&p| p == pixels[0]), "0px text painted");
+    // The two inline-blocks touch: the space between them is 0px wide.
+    let reds: Vec<f32> = rects(&commands);
+    assert_eq!(reds.len(), 2, "{reds:?}");
+    assert!((reds[1] - reds[0] - 50.0).abs() < 0.01, "{reds:?}");
+}
+
+fn texts_only(commands: &[DisplayCommand], needle: &str) -> Vec<DisplayCommand> {
+    vec![DisplayCommand::Text(text(commands, needle))]
+}
+
+/// x of each solid red box, in paint order.
+fn rects(commands: &[DisplayCommand]) -> Vec<f32> {
+    let mut out = Vec::new();
+    render::walk_commands(commands, &mut |c| {
+        if let DisplayCommand::SolidRect(color, rect) = c
+            && color.r == 255
+            && color.g == 0
+        {
+            out.push(rect.x);
+        }
+    });
+    out
+}
+
+/// live-qa C (github "Branche/s") and D (daum one-line titles):
+/// `white-space: nowrap` text was counted and painted wrapped — and inside
+/// a word. It is one row: one line box, painted unwrapped.
+#[test]
+fn nowrap_text_is_one_row() {
+    let commands = display_list(
+        "<html><body><div id=d><span>Branches and more words</span></div></body></html>",
+        "body { margin: 0; } #d { width: 60px; white-space: nowrap; font-size: 16px; line-height: 20px; }",
+        400.0,
+    );
+    let t = text(&commands, "Branches");
+    assert_eq!(t.wrap_width, None);
+    let rows = ink_rows(&commands, 400, 100);
+    assert_eq!(rows.len(), 1, "one row: {rows:?}");
+    // And layout reserved one line box for it.
+    let tree = {
+        let document = html::parse(
+            "<html><body><div id=d><span>Branches and more words</span></div></body></html>",
+        )
+        .unwrap();
+        let root = *document.roots().last().unwrap();
+        let sheet = css::parse(
+            "body { margin: 0; } #d { width: 60px; white-space: nowrap; font-size: 16px; line-height: 20px; }",
+        )
+        .unwrap();
+        let styled = style::style_tree(&document, root, &[sheet]);
+        layout::layout_tree(&styled, 400.0)
+    };
+    assert_eq!(tree.dimensions.content.height, 20.0);
+}

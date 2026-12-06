@@ -288,6 +288,7 @@ mod tests {
             wrap_width: None,
             font_family: None,
             font_weight: 400,
+            line_height: None,
         })
     }
 

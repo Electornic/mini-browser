@@ -675,7 +675,11 @@ fn bake_axis_aligned(commands: &mut [DisplayCommand], transform: Affine) {
                 // scale a == d so this is exact; non-uniform scale is a
                 // compromise (real CSS would distort glyphs along one axis,
                 // which the bitmap rasterizer here doesn't do).
-                text.font_size *= scalar_scale(transform);
+                let scale = scalar_scale(transform);
+                text.font_size *= scale;
+                if let Some(line_height) = text.line_height.as_mut() {
+                    *line_height *= scale;
+                }
             }
             DisplayCommand::Image(image) => {
                 let (x, y) = transform.apply_point(image.x, image.y);
@@ -1100,24 +1104,62 @@ fn text_shadow_command(layout_box: &LayoutBox, alpha: f32) -> Option<DisplayComm
         _ => return None,
     };
 
-    let glyph_size = font_size(node);
-    let half_leading = ((layout_box.dimensions.content.height - glyph_size) / 2.0).max(0.0);
+    let lines = text_lines(layout_box, node, &text);
 
     // The shadow is just a second Text command at the offset position with
     // the shadow color. blur_radius is parsed but ignored for now — proper
-    // glyph blur would need a per-glyph rasterize-then-blur pass.
+    // glyph blur would need a per-glyph rasterize-then-blur pass. It
+    // mirrors the visible text's lines (wrap, leading, spacing).
     Some(DisplayCommand::Text(TextCommand {
         text,
         x: layout_box.dimensions.content.x + shadow.offset_x,
-        y: layout_box.dimensions.content.y + half_leading + shadow.offset_y,
+        y: layout_box.dimensions.content.y + lines.leading + shadow.offset_y,
         color: apply_alpha(shadow.color, alpha),
-        font_size: glyph_size,
-        // Mirror the visible text's wrap so the shadow tracks line breaks
-        // instead of running off the right edge as a single line.
-        wrap_width: Some(layout_box.dimensions.content.width),
+        font_size: lines.font_size,
+        wrap_width: lines.wrap_width,
         font_family: font_family_keyword(node),
         font_weight: font_weight_value(node),
+        line_height: Some(lines.line_height),
     }))
+}
+
+/// How a text box's glyph rows sit in the line boxes layout gave it.
+struct TextLines {
+    font_size: f32,
+    /// From the content box's top to the first row's glyph box.
+    leading: f32,
+    /// `None` = one unwrapped row (`white-space: nowrap` / `pre`).
+    wrap_width: Option<f32>,
+    line_height: f32,
+}
+
+/// Compat round 7 3a. A wrapped text box is one command for all its rows.
+/// Its first row used to sit at the middle of the whole N-row box (the
+/// half-leading of the box height) and the rows were 1.2 × font size
+/// apart whatever `line-height` said — a paragraph slid down by
+/// (N−1)·lh/2 and its last row covered the next block (live-qa N1). Now a
+/// wrapped box's first row gets the half-leading of one line box and the
+/// rows are `line-height` apart. A one-row box keeps the half-leading of
+/// its own height (a stretched box still centres its single row, as
+/// before). No wrapping where `white-space` forbids it: the width and row
+/// count layout measured unwrapped are what paint draws.
+fn text_lines(layout_box: &LayoutBox, node: &crate::style::StyledNode, text: &str) -> TextLines {
+    let font_size = font_size(node);
+    let content = layout_box.dimensions.content;
+    let line_height = crate::layout::inline_line_height_px(node);
+    let wrap_width = (!crate::layout::text_never_wraps(node)).then_some(content.width);
+    let rows = crate::layout::text_line_count(node, text, wrap_width);
+    let row_box = if rows > 1 && content.height > line_height * 1.5 {
+        line_height
+    } else {
+        content.height
+    };
+    TextLines {
+        font_size,
+        leading: ((row_box - font_size) / 2.0).max(0.0),
+        wrap_width,
+        line_height,
+    }
 }
 
 fn text_command(layout_box: &LayoutBox, alpha: f32) -> Option<DisplayCommand> {
@@ -1135,22 +1177,22 @@ fn text_command(layout_box: &LayoutBox, alpha: f32) -> Option<DisplayCommand> {
     // CSS half-leading: when line-height > font-size, the extra space splits
     // evenly above and below the glyph so the text sits centered inside its
     // line box. This is what makes `line-height: 2` look balanced rather than
-    // pushing the glyph to the top of an oversized box.
-    let glyph_size = font_size(node);
-    let half_leading = ((layout_box.dimensions.content.height - glyph_size) / 2.0).max(0.0);
+    // pushing the glyph to the top of an oversized box. Inline layout
+    // reserved `content.height` for the wrapped paragraph (Phase 4.4c); the
+    // same wrap budget at paint time puts the glyphs on the lines layout
+    // planned for (`text_lines`).
+    let lines = text_lines(layout_box, node, &text);
 
     Some(DisplayCommand::Text(TextCommand {
         text,
         x: layout_box.dimensions.content.x,
-        y: layout_box.dimensions.content.y + half_leading,
+        y: layout_box.dimensions.content.y + lines.leading,
         color: apply_alpha(text_color(node), alpha),
-        font_size: glyph_size,
-        // Inline layout reserved `content.height` for the wrapped paragraph
-        // (Phase 4.4c); honour the same wrap budget at paint time so the
-        // glyphs fall on the lines layout planned for.
-        wrap_width: Some(layout_box.dimensions.content.width),
+        font_size: lines.font_size,
+        wrap_width: lines.wrap_width,
         font_family: font_family_keyword(node),
         font_weight: font_weight_value(node),
+        line_height: Some(lines.line_height),
     }))
 }
 
@@ -1361,6 +1403,7 @@ fn input_value_text_commands(layout_box: &LayoutBox, alpha: f32) -> Vec<DisplayC
             wrap_width: None,
             font_family: family,
             font_weight: weight,
+            line_height: None,
         })];
     }
 
@@ -1385,6 +1428,7 @@ fn input_value_text_commands(layout_box: &LayoutBox, alpha: f32) -> Vec<DisplayC
                 wrap_width: None,
                 font_family: family.clone(),
                 font_weight: weight,
+                line_height: None,
             })
         })
         .collect()
@@ -1414,6 +1458,7 @@ fn button_label_commands(
         wrap_width: None,
         font_family: font_family_keyword(node),
         font_weight: font_weight_value(node),
+        line_height: None,
     })]
 }
 

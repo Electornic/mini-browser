@@ -129,6 +129,8 @@ fn paints_text_nodes_with_inherited_style() {
             wrap_width: Some(67.5),
             font_family: None,
             font_weight: 400,
+            // Rows of a wrapped run are the CSS line height apart (7차 3a).
+            line_height: Some(21.6),
         })]
     );
 }

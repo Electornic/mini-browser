@@ -49,6 +49,7 @@ fn pua_glyph_without_font_paints_nothing() {
             wrap_width: None,
             font_family: None,
             font_weight: 400,
+            line_height: None,
         })
     };
     let any_red = |b: &[u32]| (0..8).any(|y| (0..32).any(|x| red(b, 32, x, y)));
@@ -182,6 +183,7 @@ fn partially_clipped_text_is_scissored() {
         wrap_width: None,
         font_family: None,
         font_weight: 400,
+        line_height: None,
     });
     let full = rasterize(std::slice::from_ref(&text), 32, 8);
     let cut = rasterize(&[clipped(rect(0.0, 0.0, 6.0, 8.0), text)], 32, 8);
@@ -269,6 +271,7 @@ fn walk_commands_descends_into_groups() {
             wrap_width: None,
             font_family: None,
             font_weight: 400,
+            line_height: None,
         })
     };
     let list = vec![

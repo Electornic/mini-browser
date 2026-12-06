@@ -281,6 +281,7 @@ fn text_far_off_the_page_is_skipped_before_measuring() {
         wrap_width: wrap,
         font_family: None,
         font_weight: 400,
+        line_height: None,
     };
     // Below the page, or one line well above it: never measured.
     assert!(!could_reach(
@@ -345,6 +346,7 @@ fn text_obstacles_cover_page_text_only_and_skip_the_leading() {
             wrap_width: Some(400.0),
             font_family: None,
             font_weight: 400,
+            line_height: None,
         })
     };
     let commands = [
@@ -374,6 +376,7 @@ fn text_obstacles_see_grouped_text_only_where_its_clip_shows_it() {
             wrap_width: Some(400.0),
             font_family: None,
             font_weight: 400,
+            line_height: None,
         })
     };
     let clip = |x: f32, y: f32, inner: DisplayCommand| {

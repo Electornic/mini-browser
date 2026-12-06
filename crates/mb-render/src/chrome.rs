@@ -164,6 +164,7 @@ fn label(
         wrap_width: None,
         font_family: mono.then(|| palette::MONO.to_string()),
         font_weight: weight,
+        line_height: None,
     })
 }
 

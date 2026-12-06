@@ -100,6 +100,7 @@ fn text_cmd(
         wrap_width: None,
         font_family: mono.then(|| p::MONO.to_string()),
         font_weight: weight,
+        line_height: None,
     })
 }
 

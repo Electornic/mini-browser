@@ -969,6 +969,14 @@ fn takes_inline_space(child: &StyledNode) -> bool {
 }
 
 pub(super) fn inline_text_line_count(node: &StyledNode, text: &str, wrap_width: f32) -> u32 {
+    let wrap = (!text_never_wraps(node)).then_some(wrap_width);
+    text_line_count(node, text, wrap)
+}
+
+/// Rows of `text` (already collapsed) at `node`'s font, broken at
+/// `wrap_width` when it is `Some` — and at preserved newlines either way.
+/// Layout reserves this many line boxes; paint lays the rows out the same.
+pub(crate) fn text_line_count(node: &StyledNode, text: &str, wrap_width: Option<f32>) -> u32 {
     if crate::font_system::shared_font_system().is_none() {
         return 1;
     }
@@ -976,11 +984,22 @@ pub(super) fn inline_text_line_count(node: &StyledNode, text: &str, wrap_width: 
     crate::render::measure_text_wrap_with_family(
         text,
         inline_font_size(node),
-        Some(wrap_width),
+        wrap_width,
         family.as_deref(),
         inline_font_weight(node),
     )
     .1
+}
+
+/// `white-space: nowrap` / `pre`: the text breaks only at preserved
+/// newlines, never to fit the width (compat round 7 3a — line counting
+/// wrapped it anyway, and cosmic-text's default wrap broke inside words:
+/// github's "Branche/s", daum's one-line titles on two rows).
+pub(crate) fn text_never_wraps(node: &StyledNode) -> bool {
+    matches!(
+        node.value("white-space"),
+        Some(Value::Keyword(kw)) if kw == "nowrap" || kw == "pre"
+    )
 }
 
 fn inline_font_size(node: &StyledNode) -> f32 {
