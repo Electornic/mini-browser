@@ -1195,3 +1195,56 @@ fn data_url_module_is_refused() {
     assert!(!log.contains("data-"), "{log}");
     assert!(log.contains("error") && log.contains("TypeError"), "{log}");
 }
+
+// ---- compat round 7 0a: the shell's start URL installs like navigation ----
+
+#[test]
+fn start_url_page_has_its_link_sheets() {
+    // mb-shell's start URL (`initial_state`) used to build the page from
+    // the joined `stylesheet` alone — empty for an HTML document since
+    // round 5 3c — so the first page had no `<link>` CSS at all. It now
+    // lands through the navigation's install.
+    let (port, _) = serve(&[
+        (
+            "/s.css",
+            "200 OK",
+            CSS,
+            "#a { color: rgb(7, 8, 9); background-color: rgb(7, 8, 9); margin-top: 31px }",
+        ),
+        (
+            "/a.html",
+            "200 OK",
+            HTML,
+            "<html><head><link rel=stylesheet href=/s.css></head><body><p id=a>a</p></body></html>",
+        ),
+    ]);
+    let url = format!("http://127.0.0.1:{port}/a.html");
+    let mut browser = mb_page::state::initial_state(Some(url.clone()));
+    assert_eq!(browser.address_input, url);
+    assert_eq!(
+        run(
+            &mut browser,
+            "var s = getComputedStyle(document.getElementById('a')); s.color + ' ' + s.marginTop"
+        ),
+        "\"rgb(7, 8, 9) 31px\""
+    );
+    assert!(view_paints(&mut browser, (7, 8, 9)));
+    // The first page has nothing before it.
+    let snapshot = browser.snapshot();
+    browser.go_back();
+    assert_eq!(browser.address_input, snapshot.address_input);
+}
+
+#[test]
+fn start_url_failure_shows_the_error_page() {
+    // A port nothing listens on (bound, then released).
+    let port = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let url = format!("http://127.0.0.1:{port}/a.html");
+    let browser = mb_page::state::initial_state(Some(url));
+    assert_eq!(browser.status_text, "load failed");
+    assert!(browser.current_url.is_none());
+}

@@ -78,42 +78,18 @@ fn sample_css() -> &'static str {
     "#
 }
 
+/// mb-shell's first page: `argv[1]` as the start URL, else the new-tab page.
 pub fn load_initial_state() -> BrowserState {
-    match env::args().nth(1) {
-        Some(raw_url) => match load_remote_document(&raw_url) {
-            Ok(loaded) => {
-                let mut state = BrowserState::new(
-                    raw_url,
-                    loaded.document_html,
-                    loaded.stylesheet,
-                    loaded.images,
-                    loaded.font_data,
-                    loaded.external_scripts,
-                    Some(loaded.final_url),
-                    "loaded",
-                );
-                state.content_language = loaded.content_language;
-                state.apply_default_language();
-                state.favicon = loaded.favicon;
-                state
-            }
-            Err(error) => {
-                eprintln!("{error}");
-                let mut state = BrowserState::new(
-                    raw_url,
-                    String::new(),
-                    String::new(),
-                    HashMap::new(),
-                    Vec::new(),
-                    HashMap::new(),
-                    None,
-                    "load failed",
-                );
-                state.show_error_page("load failed", &error);
-                state
-            }
-        },
-        None => BrowserState::new(
+    initial_state(env::args().nth(1))
+}
+
+/// The first page for a start URL (or the new-tab page for `None`). The
+/// URL loads synchronously, then lands through the same install an
+/// in-window navigation uses ([`BrowserState::land_load`]) — in place,
+/// with no history entry before it.
+pub fn initial_state(start_url: Option<String>) -> BrowserState {
+    let Some(raw_url) = start_url else {
+        return BrowserState::new(
             // NTP starts with an empty address bar so the placeholder text shows in
             // muted gray rather than as a real URL the user appears to have typed.
             String::new(),
@@ -124,6 +100,19 @@ pub fn load_initial_state() -> BrowserState {
             HashMap::new(),
             None,
             "",
-        ),
-    }
+        );
+    };
+    let mut state = BrowserState::new(
+        raw_url.clone(),
+        String::new(),
+        String::new(),
+        HashMap::new(),
+        Vec::new(),
+        HashMap::new(),
+        None,
+        "",
+    );
+    let result = load_remote_document(&raw_url);
+    state.land_load(result, "load failed", super::lifecycle::Landing::Replace);
+    state
 }

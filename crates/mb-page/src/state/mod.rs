@@ -33,7 +33,7 @@ mod forms;
 use forms::url_encode;
 use forms::{build_form_submit_url, collect_form_data, encode_form_body, node_id_for_dom_path};
 mod boot;
-pub use boot::load_initial_state;
+pub use boot::{initial_state, load_initial_state};
 pub use editing::{is_text_field, page_step};
 pub(crate) use scripts::{
     has_script_text, is_classic_script_type, is_import_map_type, is_module_script_type,
@@ -446,8 +446,8 @@ impl BrowserState {
             cached_view: None,
             pending_navigation: None,
             navigation_wake: None,
-            // Favicon arrives via `commit_navigate` / `commit_refresh` /
-            // `load_initial_state`; the constructor only receives the
+            // Favicon arrives via `land_load` (navigation, refresh and
+            // the shell's start URL); the constructor only receives the
             // document strings + resources, not the favicon. Tests
             // without a favicon naturally see `None`.
             favicon: None,

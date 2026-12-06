@@ -20,6 +20,13 @@ use super::{
     collect_form_data, encode_form_body,
 };
 
+/// Where [`BrowserState::land_load`] puts the page: a new history entry
+/// (navigation) or in place of the current one (refresh, the first page).
+pub(super) enum Landing {
+    Push,
+    Replace,
+}
+
 impl BrowserState {
     pub(super) fn navigate(&mut self) {
         let target = self.address_input.trim().to_string();
@@ -369,14 +376,31 @@ impl BrowserState {
         error_title: &'static str,
     ) {
         // Both URL-bar Enter and link/form clicks land here. Successful
-        // loads push to the back/forward stack via `commit_navigation`;
-        // failed loads commit the canned error page through the same
-        // funnel so the user can `back` out of a broken navigation —
-        // matching the pre-async behaviour exactly, just delayed by
-        // the worker round-trip.
-        match result {
-            Ok(loaded) => {
-                let next_entry = HistoryEntry {
+        // loads push to the back/forward stack; failed loads commit the
+        // canned error page the same way so the user can `back` out of a
+        // broken navigation.
+        self.land_load(result, error_title, Landing::Push);
+    }
+
+    fn commit_refresh(&mut self, result: Result<LoadedDocument, String>) {
+        self.land_load(result, "refresh failed", Landing::Replace);
+    }
+
+    /// The one funnel a loaded (or failed) document takes onto the page —
+    /// in-window navigation, refresh and the shell's start URL
+    /// (`boot::initial_state`) all come here, so the install (link sheets,
+    /// language, favicon, status) can't drift apart again (compat round 7
+    /// 0a: the start URL used to build the state from the joined
+    /// `stylesheet` alone and dropped every `<link>` sheet).
+    pub(super) fn land_load(
+        &mut self,
+        result: Result<LoadedDocument, String>,
+        error_title: &str,
+        landing: Landing,
+    ) {
+        let (entry, favicon) = match result {
+            Ok(loaded) => (
+                HistoryEntry {
                     address_input: loaded.final_url.to_string(),
                     document_html: loaded.document_html,
                     stylesheet: loaded.stylesheet,
@@ -388,51 +412,23 @@ impl BrowserState {
                     status_color: crate::palette::Tone::Muted,
                     content_language: loaded.content_language,
                     link_sheets: loaded.link_sheets,
-                };
-                self.commit_navigation(next_entry);
-                // Favicon is owned by `BrowserState` rather than
-                // `HistoryEntry` for now — back/forward will not
-                // restore the icon in 5.9c. Set after `commit_navigation`
-                // so a back-forward push doesn't snapshot the new icon
-                // onto the *previous* page's history record.
-                self.favicon = loaded.favicon;
-            }
+                },
+                loaded.favicon,
+            ),
             Err(error) => {
                 eprintln!("{error}");
-                let entry = self.error_entry(error_title, &error);
-                self.commit_navigation(entry);
-                self.favicon = None;
+                (self.error_entry(error_title, &error), None)
             }
+        };
+        match landing {
+            Landing::Push => self.commit_navigation(entry),
+            Landing::Replace => self.restore_entry(entry),
         }
-    }
-
-    fn commit_refresh(&mut self, result: Result<LoadedDocument, String>) {
-        match result {
-            Ok(loaded) => {
-                // Same install_document precondition as restore_entry:
-                // current_url has to land first so the runtime's
-                // `location` global picks up the reloaded URL instead
-                // of the previous page's.
-                self.current_url = Some(loaded.final_url);
-                self.content_language = loaded.content_language;
-                self.install_document_with_links(
-                    loaded.document_html,
-                    loaded.stylesheet,
-                    loaded.link_sheets,
-                    loaded.external_scripts,
-                );
-                self.images = loaded.images;
-                self.font_data = loaded.font_data;
-                self.favicon = loaded.favicon;
-                self.scroll_offset = 0.0;
-                self.set_status("loaded", crate::palette::Tone::Muted);
-            }
-            Err(error) => {
-                eprintln!("{error}");
-                self.favicon = None;
-                self.show_error_page("refresh failed", &error);
-            }
-        }
+        // Favicon is owned by `BrowserState` rather than `HistoryEntry`
+        // for now — back/forward does not restore the icon. Set after the
+        // commit so a push doesn't snapshot the new icon onto the
+        // *previous* page's history record.
+        self.favicon = favicon;
     }
 
     /// Returns true while a navigation is awaiting its worker thread.
