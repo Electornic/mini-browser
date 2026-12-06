@@ -126,8 +126,8 @@ pub enum NonTSPseudoClass {
     /// `showModal()` dialog is a known gap; the window never deactivates
     /// for the cascade).
     NeverMatches(&'static str),
-    /// `:defined` — always true in round 4 (decision N5 나, 4d); see the
-    /// match site in `dom_select.rs`.
+    /// `:defined` — per HTML since compat round 6 4b (round 4 had it
+    /// always true, N5 나); see the match site in `dom_select.rs`.
     Defined,
 }
 

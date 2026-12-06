@@ -29,8 +29,8 @@
 // Kept out (noted in the step-2 memo): customized built-ins (`extends` is
 // recorded but nothing upgrades through `is`); `adoptedCallback`; moving an
 // already-connected custom element fires nothing (the DOM fires
-// disconnected + connected). `:defined` does not read this registry: it is
-// always true in round 4 (decision N5 나, step 4d — `dom_select.rs`).
+// disconnected + connected). `:defined` reads the "custom" state the
+// registry records in the document (`__mb_ce_defined`, compat round 6 4b).
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -39,8 +39,11 @@ use rquickjs::{Ctx, Result, prelude::Func};
 
 use crate::dom::{Document, NodeId, NodeType};
 
-/// Elements whose name can be a custom element name (has a `-`), in tree
-/// order — `root`'s subtree, root included.
+/// Elements whose name can be a custom element name (has a `-`), in
+/// shadow-including tree order — `root`'s subtree, root included, and the
+/// shadow trees of hosts in it (an element, then its shadow tree, then its
+/// children — compat round 6 4b: `define` upgrades, and connecting a host
+/// connects, the components inside its shadow root).
 fn custom_candidates(document: &Document, roots: &[NodeId]) -> Vec<u32> {
     let mut out = Vec::new();
     let mut stack: Vec<NodeId> = roots.iter().rev().copied().collect();
@@ -48,11 +51,19 @@ fn custom_candidates(document: &Document, roots: &[NodeId]) -> Vec<u32> {
         let Some(node) = document.get(id) else {
             continue;
         };
-        if let NodeType::Element(element) = &node.node_type {
-            if element.tag_name.contains('-') {
-                out.push(id.raw());
+        match &node.node_type {
+            NodeType::Element(element) => {
+                if element.tag_name.contains('-') {
+                    out.push(id.raw());
+                }
+                stack.extend(node.children.iter().rev().copied());
+                if let Some(shadow) = document.shadow_root(id) {
+                    stack.push(shadow.root);
+                }
             }
-            stack.extend(node.children.iter().rev().copied());
+            // A shadow root (pushed above) or a fragment root.
+            NodeType::DocumentFragment => stack.extend(node.children.iter().rev().copied()),
+            _ => {}
         }
     }
     out
@@ -82,9 +93,15 @@ pub(super) fn register_custom_elements(ctx: &Ctx<'_>, dom: Rc<RefCell<Document>>
             custom_candidates(&document, &roots)
         }),
     )?;
+    let d = dom.clone();
     globals.set(
         "__mb_ce_connected",
-        Func::from(move |id: u32| -> bool { connected(&dom.borrow(), NodeId::from_raw(id)) }),
+        Func::from(move |id: u32| -> bool { connected(&d.borrow(), NodeId::from_raw(id)) }),
+    )?;
+    // The element reached the "custom" state (`:defined`, round 6 4b).
+    globals.set(
+        "__mb_ce_defined",
+        Func::from(move |id: u32| dom.borrow_mut().set_custom_defined(NodeId::from_raw(id))),
     )?;
     ctx.eval::<(), _>(CUSTOM_ELEMENTS_BOOT)
 }

@@ -2011,12 +2011,197 @@ fn a_fragment_is_a_real_node_with_the_parent_node_surface() {
     assert!(console_errors(&b).is_empty(), "{:?}", console_errors(&b));
 }
 
+// ---- compat round 6 4b: shadow DOM's JS surface and events ---------------
+
+/// A host with an open root: `<div id=wrap><slot></slot></div>` and a
+/// `<button id=inner>` inside; a light `<span id=light>` slotted.
+const SHADOW_EVENTS: &str = "<html><body><div id=outer><x-a id=host><span id=light>l</span></x-a></div>\
+    <script>\
+      var host = document.getElementById('host');\
+      var root = host.attachShadow({ mode: 'open' });\
+      root.innerHTML = '<div id=wrap><slot id=slot></slot></div><button id=inner>b</button>';\
+      var inner = root.getElementById('inner'), slot = root.getElementById('slot');\
+      var light = document.getElementById('light'), outer = document.getElementById('outer');\
+      var log = [];\
+      function name(n) { return n === window ? 'window' : n === document ? 'document'\
+        : n === root ? 'root' : n.id || n.nodeName.toLowerCase(); }\
+      function watch(n) { n.addEventListener('ping', function (e) {\
+        log.push(name(e.currentTarget) + ':' + name(e.target) + ':' + e.eventPhase); }); }\
+      [inner, root, slot, host, outer, document, window, light].forEach(watch);\
+    </script></body></html>";
+
+#[test]
+fn events_from_a_shadow_tree_are_retargeted_and_stop_at_the_root_unless_composed() {
+    let mut b = page(SHADOW_EVENTS);
+    // Composed: the host and everything outside see the host — the host
+    // at target (phase 2).
+    run(
+        &mut b,
+        "log = []; inner.dispatchEvent(new Event('ping', { bubbles: true, composed: true }));",
+    );
+    assert_eq!(
+        run(&mut b, "log.join(' ')"),
+        "\"inner:inner:2 root:inner:3 host:host:2 outer:host:3 document:host:3 window:host:3\""
+    );
+    // Not composed: it stays in the shadow tree.
+    run(
+        &mut b,
+        "log = []; inner.dispatchEvent(new Event('ping', { bubbles: true }));",
+    );
+    assert_eq!(
+        run(&mut b, "log.join(' ')"),
+        "\"inner:inner:2 root:inner:3\""
+    );
+    // A non-bubbling composed event still reaches the host's own
+    // listeners (at target), not its ancestors' bubble listeners.
+    run(
+        &mut b,
+        "log = []; inner.dispatchEvent(new Event('ping', { composed: true }));",
+    );
+    assert_eq!(
+        run(&mut b, "log.join(' ')"),
+        "\"inner:inner:2 host:host:2\""
+    );
+    // composedPath() during dispatch, [] after.
+    run(
+        &mut b,
+        "var seen = null, ev = new Event('pong', { bubbles: true, composed: true });\
+         host.addEventListener('pong', function (e) { seen = e.composedPath().map(name).join(','); });\
+         inner.dispatchEvent(ev);",
+    );
+    assert_eq!(
+        run(&mut b, "seen + '|' + ev.composedPath().length"),
+        "\"inner,root,host,outer,body,html,document,window|0\""
+    );
+    assert!(console_errors(&b).is_empty(), "{:?}", console_errors(&b));
+}
+
+#[test]
+fn a_slotted_node_s_event_goes_through_its_slot_and_engine_events_are_composed() {
+    let mut b = page(SHADOW_EVENTS);
+    run(
+        &mut b,
+        "log = []; light.dispatchEvent(new Event('ping', { bubbles: true }));",
+    );
+    assert_eq!(
+        run(&mut b, "log.join(' ')"),
+        "\"light:light:2 slot:light:3 root:light:3 host:light:3 outer:light:3 document:light:3 window:light:3\""
+    );
+    // An engine click on the shadow button: the document sees the host;
+    // `change`-like engine events are not composed.
+    run(
+        &mut b,
+        "var clicks = [];\
+         document.addEventListener('click', function (e) { clicks.push(e.target.id + ':' + e.composed); });\
+         root.addEventListener('click', function (e) { clicks.push('root:' + e.target.id); });",
+    );
+    let id: u32 = run(&mut b, "inner._nodeId").parse().unwrap();
+    b.js.dispatch_event(NodeId::from_raw(id), "click");
+    assert_eq!(run(&mut b, "clicks.join(' ')"), "\"root:inner host:true\"");
+    assert!(console_errors(&b).is_empty(), "{:?}", console_errors(&b));
+}
+
+#[test]
+fn slots_report_their_assigned_nodes_and_signal_changes() {
+    let mut b = page(
+        "<html><body><x-s id=h>text<b id=one slot=a>1</b><i id=two>2</i></x-s>\
+         <script>\
+           var h = document.getElementById('h');\
+           var r = h.attachShadow({ mode: 'open' });\
+           r.innerHTML = '<slot id=sa name=a></slot><slot id=sd><em id=fb>fallback</em></slot>' +\
+             '<slot id=empty name=none><u id=fb2>f</u></slot>';\
+           var sa = r.getElementById('sa'), sd = r.getElementById('sd'), empty = r.getElementById('empty');\
+           var changes = [];\
+           r.addEventListener('slotchange', function (e) { changes.push(e.target.id + ':' + e.composed); });\
+           h.addEventListener('slotchange', function () { changes.push('host!'); });\
+         </script></body></html>",
+    );
+    assert_eq!(
+        run(
+            &mut b,
+            "[sa.assignedNodes().map(function (n) { return n.id; }).join(),\
+              sd.assignedNodes().length, sd.assignedElements().map(function (n) { return n.id; }).join(),\
+              document.getElementById('one').assignedSlot === sa,\
+              h.firstChild.assignedSlot === sd,\
+              empty.assignedNodes().length,\
+              empty.assignedNodes({ flatten: true }).map(function (n) { return n.id; }).join(),\
+              sa instanceof HTMLSlotElement].join('|')"
+        ),
+        "\"one|2|two|true|true|0|fb2|true\""
+    );
+    // The initial assignment was signalled once per slot; a later insert
+    // signals its slot (bubbling to the root, never composed to the host).
+    run(
+        &mut b,
+        "changes.sort(); var first = changes.join(' '); changes = [];",
+    );
+    assert_eq!(run(&mut b, "first"), "\"sa:false sd:false\"");
+    run(
+        &mut b,
+        "var c = document.createElement('span'); c.slot = 'a'; c.setAttribute('slot', 'a');\
+         h.appendChild(c); Promise.resolve().then(function () {});",
+    );
+    assert_eq!(run(&mut b, "changes.join(' ')"), "\"sa:false\"");
+    assert!(console_errors(&b).is_empty(), "{:?}", console_errors(&b));
+}
+
+#[test]
+fn defined_follows_the_custom_element_registry() {
+    let mut b = page(
+        "<html><head><style>x-late { color: rgb(1, 2, 3) } x-late:not(:defined) { color: rgb(9, 9, 9) }</style>\
+         </head><body><x-late id=a></x-late><x-host id=h></x-host><font-face id=r></font-face><p id=p></p>\
+         <script>\
+           var a = document.getElementById('a');\
+           var r = document.getElementById('h').attachShadow({ mode: 'open' });\
+           r.innerHTML = '<x-late id=deep></x-late>';\
+           var deep = r.getElementById('deep');\
+           var before = [a.matches(':defined'), getComputedStyle(a).color,\
+                         document.getElementById('r').matches(':defined'),\
+                         document.getElementById('p').matches(':defined')].join();\
+           var upgraded = [];\
+           customElements.define('x-late', class extends HTMLElement {\
+             connectedCallback() { upgraded.push(this.id); } });\
+           var after = [a.matches(':defined'), getComputedStyle(a).color, deep.matches(':defined'),\
+                        document.createElement('x-late').matches(':defined'),\
+                        document.createElement('x-never').matches(':defined')].join();\
+         </script></body></html>",
+    );
+    assert_eq!(run(&mut b, "before"), "\"false,rgb(9, 9, 9),true,true\"");
+    // `define` upgrades the one inside the shadow tree too (shadow-including
+    // tree order).
+    assert_eq!(
+        run(&mut b, "after + '|' + upgraded.join()"),
+        "\"true,rgb(1, 2, 3),true,true,false|a,deep\""
+    );
+    assert!(console_errors(&b).is_empty(), "{:?}", console_errors(&b));
+}
+
+#[test]
+fn nodes_inserted_into_a_shadow_root_run_their_scripts_and_reactions() {
+    let mut b = page(
+        "<html><body><div id=h></div>\
+         <script>\
+           var seen = [];\
+           customElements.define('x-in', class extends HTMLElement {\
+             connectedCallback() { seen.push('connected:' + this.getRootNode().nodeType); } });\
+           var r = document.getElementById('h').attachShadow({ mode: 'open' });\
+           r.appendChild(document.createElement('x-in'));\
+           var s = document.createElement('script'); s.textContent = 'seen.push(\"script\")';\
+           r.appendChild(s);\
+         </script></body></html>",
+    );
+    assert_eq!(run(&mut b, "seen.join()"), "\"connected:11,script\"");
+    assert!(console_errors(&b).is_empty(), "{:?}", console_errors(&b));
+}
+
 #[test]
 fn attach_shadow_makes_a_root_on_valid_hosts() {
     // Compat round 6, minimal `attachShadow` (pulled forward from step 4):
     // the root is an arena fragment with the ShadowRoot surface; the host
     // keeps its light DOM. Since 4a a connected host's shadow tree is
-    // connected (`isConnected` — shadow-including).
+    // connected (`isConnected` — shadow-including). Since 4b a closed root
+    // answers `host.shadowRoot` too (D5 가 — closed acts as open but for
+    // `mode`).
     let mut b = page(
         "<html><body><x-card id=h><span>light</span></x-card><div id=c></div><input id=i>\
          <script>\
@@ -2032,7 +2217,7 @@ fn attach_shadow_makes_a_root_on_valid_hosts() {
            function err(f) { try { f(); return 'none'; } catch (e) { return e.name; } }\
            var c = document.getElementById('c');\
            var closed = c.attachShadow({ mode: 'closed' });\
-           var refusals = [c.shadowRoot, closed.mode, closed.host === c,\
+           var refusals = [c.shadowRoot === closed, closed.mode, closed.host === c,\
                            err(function () { h.attachShadow({ mode: 'open' }); }),\
                            err(function () { document.getElementById('i').attachShadow({ mode: 'open' }); }),\
                            err(function () { document.createElement('x-other').attachShadow({}); }),\
@@ -2048,7 +2233,7 @@ fn attach_shadow_makes_a_root_on_valid_hosts() {
     );
     assert_eq!(
         run(&mut b, "refusals"),
-        "\",closed,true,NotSupportedError,NotSupportedError,TypeError,TypeError,TypeError,TypeError\""
+        "\"true,closed,true,NotSupportedError,NotSupportedError,TypeError,TypeError,TypeError,TypeError\""
     );
     assert!(console_errors(&b).is_empty(), "{:?}", console_errors(&b));
 }

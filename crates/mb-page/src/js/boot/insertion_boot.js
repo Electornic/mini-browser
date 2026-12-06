@@ -152,6 +152,16 @@
     wrap(elementProto, 'insertAdjacentElement', second);
     wrapSetter(nodeProto, 'textContent');
     wrapSetter(nodeProto, 'innerHTML');
+    // A shadow root copied its tree methods from the element prototype
+    // before these wraps (`dom_bootstrap.js`): wrap its own (compat
+    // round 6 4b — a script inserted into a connected host's shadow tree
+    // runs).
+    var shadowRootProto = g.ShadowRoot && g.ShadowRoot.prototype;
+    wrap(shadowRootProto, 'appendChild', first);
+    wrap(shadowRootProto, 'insertBefore', first);
+    wrap(shadowRootProto, 'replaceChild', first);
+    wrap(shadowRootProto, 'append', all);
+    wrap(shadowRootProto, 'prepend', all);
     wrapSetter(nodeProto, 'src');
     var nativeSetAttribute = nodeProto.setAttribute;
     // A connected link's sheet follows its `href` / `rel` (3c).

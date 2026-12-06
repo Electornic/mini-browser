@@ -176,6 +176,111 @@ impl Document {
         }
     }
 
+    /// Every slot with assigned nodes → those nodes (for `slotchange`:
+    /// the caller diffs two of these). Empty without shadow roots.
+    pub fn slot_assignments(&self) -> HashMap<NodeId, Vec<NodeId>> {
+        if !self.has_shadow_roots() {
+            return HashMap::new();
+        }
+        self.with_slots(|map| map.assigned.clone())
+    }
+
+    /// An event's propagation path from `target` (DOM "dispatch" — the
+    /// "get the parent" steps and retargeting, compat round 6 4b): each
+    /// entry is `(invocation target, event.target there)`, target first.
+    /// A slotted node's parent is its slot; a shadow root's is its host,
+    /// except the root of `target`'s own tree when the event isn't
+    /// `composed` (the path stops there). The second value is `target`
+    /// retargeted against the entry — the outermost host whose tree the
+    /// entry can see. The last item is the target the document and window
+    /// see, `None` when the path doesn't end at a document root (a
+    /// disconnected node, or an uncomposed event stopping at a shadow
+    /// root). Bounded by [`super::MAX_FLAT_DEPTH`] twice over.
+    pub fn event_path(
+        &self,
+        target: NodeId,
+        composed: bool,
+    ) -> (Vec<(NodeId, NodeId)>, Option<NodeId>) {
+        let mut path = Vec::new();
+        if self.get(target).is_none() {
+            return (path, None);
+        }
+        if !self.has_shadow_roots() {
+            let mut cur = Some(target);
+            while let Some(id) = cur {
+                path.push((id, target));
+                cur = self.get(id).and_then(|n| n.parent);
+            }
+            let connected = path.last().is_some_and(|(top, _)| self.roots.contains(top));
+            return (path, connected.then_some(target));
+        }
+        let target_root = self.containing_shadow_root(target);
+        // The entry's tree's shadow root (`None` = the document's or a
+        // detached tree), kept as the walk crosses trees; the retargeted
+        // target depends only on it.
+        let mut tree = target_root;
+        let mut retargeted: HashMap<Option<NodeId>, NodeId> = HashMap::new();
+        let mut cur = Some(target);
+        let cap = super::MAX_FLAT_DEPTH * 2;
+        while let Some(id) = cur {
+            if path.len() >= cap {
+                break;
+            }
+            let adjusted = *retargeted
+                .entry(tree)
+                .or_insert_with(|| self.retarget(target, tree));
+            path.push((id, adjusted));
+            cur = if let Some(slot) = self.assigned_slot(id) {
+                tree = self.containing_shadow_root(slot);
+                Some(slot)
+            } else if let Some(host) = self.shadow_host(id) {
+                if !composed && Some(id) == target_root {
+                    None
+                } else {
+                    tree = self.containing_shadow_root(host);
+                    Some(host)
+                }
+            } else {
+                self.get(id).and_then(|n| n.parent)
+            };
+        }
+        let connected = path.last().is_some_and(|(top, _)| self.roots.contains(top));
+        (path, connected.then(|| self.retarget(target, None)))
+    }
+
+    /// DOM "retarget `a` against" a node in the tree whose shadow root is
+    /// `tree` (`None`: the document's tree): climb hosts while `a`'s tree
+    /// is a shadow tree that isn't `tree` or one of its shadow-including
+    /// ancestors.
+    fn retarget(&self, target: NodeId, tree: Option<NodeId>) -> NodeId {
+        // `tree` and the shadow roots around it.
+        let mut visible = Vec::new();
+        let mut r = tree;
+        while let Some(root) = r {
+            if visible.len() > super::MAX_DOM_DEPTH {
+                break;
+            }
+            visible.push(root);
+            r = self
+                .shadow_host(root)
+                .and_then(|host| self.containing_shadow_root(host));
+        }
+        let mut a = target;
+        for _ in 0..=super::MAX_DOM_DEPTH {
+            let Some(root) = self.containing_shadow_root(a) else {
+                return a;
+            };
+            if visible.contains(&root) {
+                return a;
+            }
+            match self.shadow_host(root) {
+                Some(host) => a = host,
+                None => return a,
+            }
+        }
+        a
+    }
+
     fn is_slot(&self, id: NodeId) -> bool {
         self.element_data(id)
             .is_some_and(|e| e.tag_name.eq_ignore_ascii_case("slot"))
@@ -405,5 +510,49 @@ mod tests {
             document.language_of(by_id(&document, "in")).as_deref(),
             Some("ko")
         );
+    }
+
+    #[test]
+    fn event_paths_go_through_slots_and_retarget_at_each_boundary() {
+        let document = html::parse(
+            "<div id=outer><x-a id=host><template shadowrootmode=open>\
+               <div id=wrap><slot id=slot></slot></div><button id=inner>b</button></template>\
+             <span id=light>l</span></x-a></div>",
+        )
+        .unwrap();
+        let id = |name| by_id(&document, name);
+        let (outer, host, wrap, slot, inner, light) = (
+            id("outer"),
+            id("host"),
+            id("wrap"),
+            id("slot"),
+            id("inner"),
+            id("light"),
+        );
+        let root = document.shadow_root(host).unwrap().root;
+        // From inside the shadow tree: the host and everything outside
+        // see the host.
+        let (path, doc_target) = document.event_path(inner, true);
+        let nodes: Vec<_> = path.iter().map(|e| e.0).collect();
+        assert_eq!(&nodes[..4], &[inner, root, host, outer]);
+        assert_eq!(path[0].1, inner);
+        assert_eq!(path[1].1, inner, "the shadow root still sees the button");
+        assert_eq!(path[2].1, host);
+        assert_eq!(path[3].1, host);
+        assert_eq!(doc_target, Some(host));
+        // Not composed: it stops at the shadow root, never connected.
+        let (path, doc_target) = document.event_path(inner, false);
+        assert_eq!(
+            path.iter().map(|e| e.0).collect::<Vec<_>>(),
+            vec![inner, root]
+        );
+        assert_eq!(doc_target, None);
+        // A slotted light node: through its slot and the shadow tree,
+        // seen as itself everywhere (its tree is the document's).
+        let (path, doc_target) = document.event_path(light, false);
+        let nodes: Vec<_> = path.iter().map(|e| e.0).collect();
+        assert_eq!(&nodes[..5], &[light, slot, wrap, root, host]);
+        assert!(path.iter().all(|e| e.1 == light));
+        assert_eq!(doc_target, Some(light));
     }
 }

@@ -187,16 +187,57 @@ pub(super) fn register_document(
         }),
     )?;
 
-    // `host.shadowRoot`: the root when open, else null.
+    // `host.shadowRoot`: the root — closed ones too (an approximation,
+    // compat round 6 D5 가: a closed root acts as an open one except for
+    // `mode`; AGENTS.md).
     let dom_g = dom.clone();
     globals.set(
-        "__mb_elem_open_shadow_root",
+        "__mb_elem_shadow_root",
         Func::from(move |id: u32| -> Option<u32> {
             let document = dom_g.borrow();
             document
                 .shadow_root(NodeId::from_raw(id))
-                .filter(|shadow| shadow.open)
                 .map(|shadow| shadow.root.raw())
+        }),
+    )?;
+
+    // `assignedSlot` (round 6 4b): the slot a node is assigned to.
+    let dom_g = dom.clone();
+    globals.set(
+        "__mb_assigned_slot",
+        Func::from(move |id: u32| -> Option<u32> {
+            dom_g
+                .borrow()
+                .assigned_slot(NodeId::from_raw(id))
+                .map(|n| n.raw())
+        }),
+    )?;
+
+    // Whether a node's tree is a shadow tree (round 6 4b — flattening
+    // only follows slots in shadow trees).
+    let dom_g = dom.clone();
+    globals.set(
+        "__mb_in_shadow_tree",
+        Func::from(move |id: u32| -> bool {
+            dom_g
+                .borrow()
+                .containing_shadow_root(NodeId::from_raw(id))
+                .is_some()
+        }),
+    )?;
+
+    // `slot.assignedNodes()` (round 6 4b): the nodes assigned to a slot,
+    // in order — not flattened (the boot flattens).
+    let dom_g = dom.clone();
+    globals.set(
+        "__mb_assigned_nodes",
+        Func::from(move |id: u32| -> Vec<u32> {
+            let document = dom_g.borrow();
+            document
+                .assigned_nodes(NodeId::from_raw(id))
+                .iter()
+                .map(|n| n.raw())
+                .collect()
         }),
     )?;
 

@@ -32,32 +32,24 @@ const BY_NAME: u32 = 2;
 pub(super) fn register_event_path_hooks(ctx: &Ctx<'_>, dom: Rc<RefCell<Document>>) -> Result<()> {
     let globals = ctx.globals();
 
-    // The target-first chain of a node and its ancestors (the event path
-    // before document / window).
-    let dom_g = dom.clone();
+    // An event's path from a node (`Document::event_path` — slots,
+    // shadow roots, retargeting; compat round 6 4b): `n` invocation
+    // targets target-first, then the `n` targets they see, then the
+    // target the document and window see (-1: the path doesn't reach the
+    // document — no document / window entries).
     globals.set(
         "__mb_event_path",
-        Func::from(move |id: u32| -> Vec<u32> {
-            let document = dom_g.borrow();
-            let mut chain = Vec::new();
-            let mut cur = Some(NodeId::from_raw(id));
-            while let Some(node) = cur {
-                let Some(data) = document.get(node) else {
-                    break;
-                };
-                chain.push(node.raw());
-                cur = data.parent;
-            }
-            chain
+        Func::from(move |id: u32, composed: bool| -> Vec<i64> {
+            let document = dom.borrow();
+            let (path, doc_target) = document.event_path(NodeId::from_raw(id), composed);
+            let mut out = Vec::with_capacity(path.len() * 2 + 1);
+            out.extend(path.iter().map(|(node, _)| i64::from(node.raw())));
+            out.extend(path.iter().map(|(_, seen)| i64::from(seen.raw())));
+            out.push(doc_target.map_or(-1, |t| i64::from(t.raw())));
+            out
         }),
     )?;
 
-    // Whether `id` is one of the document's top-level nodes — the end of
-    // a connected node's ancestor chain.
-    globals.set(
-        "__mb_node_connected",
-        Func::from(move |id: u32| -> bool { dom.borrow().roots().contains(&NodeId::from_raw(id)) }),
-    )?;
     Ok(())
 }
 

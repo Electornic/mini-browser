@@ -5,6 +5,10 @@ use super::*;
 /// the frame ends.
 const MAX_JOBS_PER_CHECKPOINT: u32 = 100_000;
 
+/// `slotchange` rounds one checkpoint may run (compat round 6 4b, D11's
+/// kind of cap): listeners that keep reassigning slots stop here.
+const MAX_SLOTCHANGE_ROUNDS: u32 = 100;
+
 impl JsRuntime {
     pub fn execute(&mut self, source: &str) -> Result<String, String> {
         let result: Result<String, String> = self
@@ -297,6 +301,7 @@ impl JsRuntime {
         self.microtasks_left.set(false);
         let mut progress = false;
         let mut jobs = 0;
+        let mut slot_rounds = 0;
         loop {
             match self.runtime.execute_pending_job() {
                 Ok(true) => {
@@ -307,7 +312,21 @@ impl JsRuntime {
                         break;
                     }
                 }
-                Ok(false) => break,
+                // The queue is empty: `slotchange` for the slots whose
+                // assigned nodes changed (DOM "signal a slot change" — the
+                // mutation observer microtask), whose listeners may queue
+                // more jobs.
+                Ok(false) => {
+                    if slot_rounds >= MAX_SLOTCHANGE_ROUNDS {
+                        self.note_slotchange_cap();
+                        break;
+                    }
+                    if !self.fire_slotchanges() {
+                        break;
+                    }
+                    slot_rounds += 1;
+                    progress = true;
+                }
                 Err(err) => {
                     eprintln!("[jobs] error draining job queue: {err:?}");
                     break;
@@ -315,6 +334,65 @@ impl JsRuntime {
             }
         }
         progress
+    }
+
+    /// Fire `slotchange` at every slot whose assigned nodes differ from
+    /// the last check (compat round 6 4b), in no particular order — the
+    /// snapshot is a map. Returns whether any fired. A page without shadow
+    /// roots, or one whose revision didn't move, costs one comparison.
+    fn fire_slotchanges(&mut self) -> bool {
+        let changed: Vec<u32> = {
+            let document = self.dom.borrow();
+            let revision = document.revision();
+            let mut snapshot = self.slot_snapshot.borrow_mut();
+            if snapshot.0 == revision {
+                return false;
+            }
+            if !document.has_shadow_roots() && snapshot.1.is_empty() {
+                snapshot.0 = revision;
+                return false;
+            }
+            let now = document.slot_assignments();
+            let mut changed: Vec<u32> = now
+                .iter()
+                .filter(|(slot, nodes)| snapshot.1.get(slot) != Some(nodes))
+                .map(|(slot, _)| slot.raw())
+                .collect();
+            changed.extend(
+                snapshot
+                    .1
+                    .keys()
+                    .filter(|slot| !now.contains_key(slot) && document.get(**slot).is_some())
+                    .map(|slot| slot.raw()),
+            );
+            changed.sort_unstable();
+            *snapshot = (revision, now);
+            changed
+        };
+        if changed.is_empty() {
+            return false;
+        }
+        self.context.with(|ctx| {
+            if let Ok(fire) = ctx.globals().get::<_, Function<'_>>("__mb_fire_slotchange") {
+                for slot in &changed {
+                    let _ = fire.call::<_, ()>((*slot,));
+                }
+            }
+        });
+        true
+    }
+
+    /// `slotchange` kept changing slots past the round cap: one console
+    /// line; the rest is seen at the next checkpoint.
+    fn note_slotchange_cap(&self) {
+        console::push(
+            &self.console,
+            "warn",
+            format!(
+                "[mb] slotchange: more than {MAX_SLOTCHANGE_ROUNDS} rounds in one checkpoint — \
+                 the rest wait for the next one"
+            ),
+        );
     }
 
     /// The job cap was hit: one console line, the rest waits a frame.

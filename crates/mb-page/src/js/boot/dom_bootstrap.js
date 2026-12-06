@@ -464,13 +464,15 @@
     // `show`/`showModal`/`close` (compat round 4 step 4a′, `popover.rs`),
     // `<a>`/`<area>` URL parts, `<canvas>` and `<audio>` (round 5 2a,
     // `html_api.rs`), `<img>` for `new Image()` (hani layer 4), `<script>` (round 5 3b,
-    // `insertion.rs`) and `<link>` (3c). Every other element uses `HTMLElement.prototype`.
+    // `insertion.rs`), `<link>` (3c) and `<slot>` (round 6 4b). Every other element uses
+    // `HTMLElement.prototype`.
     var tagProtos = new Map();
     var tagInterfaces = [['DIALOG', 'HTMLDialogElement'], ['A', 'HTMLAnchorElement'],
         ['AREA', 'HTMLAreaElement'], ['CANVAS', 'HTMLCanvasElement'], ['AUDIO', 'HTMLAudioElement'],
         ['IMG', 'HTMLImageElement'], ['SCRIPT', 'HTMLScriptElement'],
         ['LINK', 'HTMLLinkElement'], ['TEMPLATE', 'HTMLTemplateElement'],
-        ['TABLE', 'HTMLTableElement'], ['IFRAME', 'HTMLIFrameElement']];
+        ['TABLE', 'HTMLTableElement'], ['IFRAME', 'HTMLIFrameElement'],
+        ['SLOT', 'HTMLSlotElement']];
     for (var ti = 0; ti < tagInterfaces.length; ti++) {
         var iface = globalThis[tagInterfaces[ti][1]];
         if (iface) tagProtos.set(tagInterfaces[ti][0], iface.prototype);
@@ -646,13 +648,12 @@
         return null;
     };
 
-    // ShadowRoot — minimal `attachShadow` (compat round 6, pulled forward
-    // from step 4 by the user on 2026-12-06 — d2/velog: Next's route
-    // announcer; Lit components on mdn/docsrs). The root is an arena
-    // fragment (`dom::ShadowRoot`) that nothing renders or observes: the
-    // host keeps rendering its light DOM, and nodes in the root are not
-    // connected. No slots, no event retargeting, no declarative shadow
-    // roots — steps 4a/4b build those on this node.
+    // ShadowRoot (compat round 6 — minimal `attachShadow` pulled forward
+    // to 1d for d2/velog's Next route announcer; rendered, slotted and
+    // observed through the flat tree since 4a; slots, `assignedSlot` and
+    // event retargeting since 4b). The root is an arena fragment
+    // (`dom::ShadowRoot`). A closed root acts as an open one except for
+    // `mode` — `host.shadowRoot` answers it too (D5 가, an approximation).
     var shadowProto = globalThis.ShadowRoot.prototype;
     Object.defineProperty(shadowProto, 'host', {
         get: function () { return makeNode(globalThis.__mb_shadow_host(this._nodeId)); },
@@ -685,9 +686,63 @@
         return wrapperFor(globalThis.__mb_elem_attach_shadow(this._nodeId, mode === 'open'), shadowProto);
     };
     Object.defineProperty(elemProto, 'shadowRoot', {
-        get: function () { return makeNode(globalThis.__mb_elem_open_shadow_root(this._nodeId)); },
+        get: function () { return makeNode(globalThis.__mb_elem_shadow_root(this._nodeId)); },
         configurable: true, enumerable: true,
     });
+    // Slots (round 6 4b): `assignedSlot` on elements and text,
+    // `assignedNodes` / `assignedElements` (with `{ flatten: true }`: a
+    // slot's fallback when nothing is assigned, and nested slots replaced
+    // by theirs — DOM "find flattened slottables").
+    var assignedSlotDesc = {
+        get: function () { return makeNode(globalThis.__mb_assigned_slot(this._nodeId)); },
+        configurable: true, enumerable: true,
+    };
+    Object.defineProperty(elemProto, 'assignedSlot', assignedSlotDesc);
+    Object.defineProperty(textProto, 'assignedSlot', assignedSlotDesc);
+    function isSlotId(id) {
+        return globalThis.__mb_elem_node_type(id) === 1
+            && String(globalThis.__mb_elem_tag_name(id)).toLowerCase() === 'slot';
+    }
+    function flattenedIds(slotId, out, depth) {
+        var ids = globalThis.__mb_assigned_nodes(slotId);
+        if (ids.length === 0) {
+            var kids = globalThis.__mb_node_child_nodes(slotId);
+            ids = [];
+            for (var k = 0; k < kids.length; k++) {
+                var t = globalThis.__mb_elem_node_type(kids[k]);
+                if (t === 1 || t === 3) ids.push(kids[k]);
+            }
+        }
+        for (var i = 0; i < ids.length; i++) {
+            if (depth < 32 && isSlotId(ids[i]) && globalThis.__mb_in_shadow_tree(ids[i])) {
+                flattenedIds(ids[i], out, depth + 1);
+            } else {
+                out.push(ids[i]);
+            }
+        }
+        return out;
+    }
+    function assignedIds(slot, options) {
+        var flatten = options != null && typeof options === 'object' && !!options.flatten;
+        if (!flatten) return globalThis.__mb_assigned_nodes(slot._nodeId);
+        if (!globalThis.__mb_in_shadow_tree(slot._nodeId)) return [];
+        return flattenedIds(slot._nodeId, [], 0);
+    }
+    var slotProto = globalThis.HTMLSlotElement.prototype;
+    slotProto.assignedNodes = function (options) {
+        var ids = assignedIds(this, options);
+        var out = [];
+        for (var i = 0; i < ids.length; i++) out.push(makeNode(ids[i]));
+        return out;
+    };
+    slotProto.assignedElements = function (options) {
+        var ids = assignedIds(this, options);
+        var out = [];
+        for (var i = 0; i < ids.length; i++) {
+            if (globalThis.__mb_elem_node_type(ids[i]) === 1) out.push(makeElement(ids[i]));
+        }
+        return out;
+    };
 
     // `<template>`: `content` is its content fragment (made on first ask
     // for a created template); its markup is the content's (`element.rs`).

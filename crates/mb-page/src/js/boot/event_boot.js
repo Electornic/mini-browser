@@ -17,15 +17,13 @@
     var TypeErrorCtor = TypeError;
     var ErrorCtor = Error;
     var doc = globalThis.document;
-    var makeElement = globalThis.__mb_make_element;
+    var makeNode = globalThis.__mb_make_node;
     var reportError = globalThis.__mb_report_error;
     // Round 6 P2: a listener record keeps the script that added it (`src`)
     // and runs under it — the probe's error attribution only.
     var survey = globalThis.__mb_survey;
-    var eventPath = globalThis.__mb_event_path;
-    var nodeConnected = globalThis.__mb_node_connected;
+    var nativeEventPath = globalThis.__mb_event_path;
     delete globalThis.__mb_event_path;
-    delete globalThis.__mb_node_connected;
     var EventProto = globalThis.Event.prototype;
 
     // { key: { type: [record, ...] } } for numeric node ids and the two
@@ -141,9 +139,39 @@
     function targetOf(key) {
         if (key === 'window') return globalThis;
         if (key === 'document') return doc;
-        if (typeof key === 'number') return makeElement(key);
+        if (typeof key === 'number') return makeNode(key);
         return key;
     }
+
+    // A node's event path (compat round 6 4b — `Document::event_path`):
+    // `keys` target-first through slots and shadow roots (a shadow root
+    // goes on to its host unless the event isn't `composed` and it is the
+    // target's own tree's root), then `document` / `window` when it
+    // reaches the document; `targets[i]` is the node id `event.target`
+    // is at `keys[i]` (retargeted to the outermost host that entry can
+    // see).
+    function pathOf(targetId, composed) {
+        var raw = nativeEventPath(targetId, !!composed);
+        var n = (raw.length - 1) / 2;
+        var keys = apply(slice, raw, [0, n]);
+        var targets = apply(slice, raw, [n, 2 * n]);
+        var docTarget = raw[raw.length - 1];
+        if (docTarget >= 0) {
+            apply(push, keys, ['document', 'window']);
+            apply(push, targets, [docTarget, docTarget]);
+        }
+        return { keys: keys, targets: targets };
+    }
+
+    // Engine events that are not `composed` (stay in the target's shadow
+    // tree); every other engine event — UI, mouse, pointer, key, focus,
+    // input, composition — is (UI Events / HTML).
+    var NOT_COMPOSED = create(null);
+    var notComposedList = ['change', 'submit', 'reset', 'toggle', 'beforetoggle', 'load',
+        'error', 'invalid', 'slotchange', 'scroll', 'select', 'cancel', 'close', 'formdata',
+        'abort', 'loadstart', 'loadend', 'progress', 'readystatechange'];
+    for (var nci = 0; nci < notComposedList.length; nci++) NOT_COMPOSED[notComposedList[nci]] = true;
+    function composedByDefault(type) { return NOT_COMPOSED[type] !== true; }
 
     function hide(obj, name, value) {
         try {
@@ -195,7 +223,11 @@
         }
     }
 
-    function visit(event, key, phase, type, which) {
+    function visit(event, key, phase, type, which, seen) {
+        if (seen !== undefined) {
+            var shown = targetOf(seen);
+            if (event.target !== shown) setField(event, 'target', shown);
+        }
         setField(event, 'currentTarget', targetOf(key));
         setField(event, 'eventPhase', phase);
         invoke(key, event, type, which);
@@ -207,31 +239,65 @@
     // rest (Chrome 89+ / current DOM); then, if the event bubbles, the
     // ancestors' non-capture listeners (phase 3). stopPropagation ends the
     // walk after the current target.
-    function runPath(event, keys, bubbles) {
+    //
+    // `targets` (node paths only) is what `event.target` is at each key —
+    // retargeted across shadow boundaries; a key whose target is not
+    // itself is "at target" for its own listeners (a host seeing an event
+    // from inside its shadow tree runs capture then bubble listeners in
+    // phase 2, DOM "invoke" with AT_TARGET). `composedPath()` answers the
+    // keys while the walk runs.
+    function runPath(event, keys, bubbles, targets) {
+        hide(event, '__mb_path', keys);
+        try {
+            walk(event, keys, bubbles, targets);
+        } finally {
+            hide(event, '__mb_path', null);
+        }
+    }
+
+    function walk(event, keys, bubbles, targets) {
         var type = String(event.type);
+        var seen = function (i) { return targets === undefined ? undefined : targets[i]; };
+        var atTarget = function (i) { return i === 0 || (targets !== undefined && targets[i] === keys[i]); };
         var i;
         for (i = keys.length - 1; i > 0; i--) {
             if (stopped(event)) return;
-            visit(event, keys[i], 1, type, CAPTURE_ONLY);
+            if (atTarget(i)) {
+                visit(event, keys[i], 2, type, CAPTURE_ONLY, seen(i));
+            } else {
+                visit(event, keys[i], 1, type, CAPTURE_ONLY, seen(i));
+            }
         }
         if (keys.length === 0 || stopped(event)) return;
-        visit(event, keys[0], 2, type, CAPTURE_ONLY);
+        visit(event, keys[0], 2, type, CAPTURE_ONLY, seen(0));
         if (stopped(event)) return;
-        visit(event, keys[0], 2, type, BUBBLE_ONLY);
-        if (!bubbles) return;
+        visit(event, keys[0], 2, type, BUBBLE_ONLY, seen(0));
         for (i = 1; i < keys.length; i++) {
             if (stopped(event)) return;
-            visit(event, keys[i], 3, type, BUBBLE_ONLY);
+            if (atTarget(i)) {
+                visit(event, keys[i], 2, type, BUBBLE_ONLY, seen(i));
+            } else if (bubbles) {
+                visit(event, keys[i], 3, type, BUBBLE_ONLY, seen(i));
+            }
         }
+    }
+
+    function composedPath() {
+        var keys = this.__mb_path;
+        if (!keys) return [];
+        var out = [];
+        for (var i = 0; i < keys.length; i++) apply(push, out, [targetOf(keys[i])]);
+        return out;
     }
 
     function makeEvent(type, targetId, key, isKeyboard, bubbles) {
         var event = {
             type: type,
-            target: makeElement(targetId),
+            target: makeNode(targetId),
             currentTarget: null,
             eventPhase: 0,
             bubbles: bubbles,
+            composed: composedByDefault(type),
             cancelable: true,
             isTrusted: true,
             defaultPrevented: false,
@@ -245,25 +311,23 @@
                 this.__propStopped = true;
                 this.__immediateStopped = true;
             },
+            composedPath: composedPath,
         };
         if (isKeyboard) event.key = key == null ? '' : String(key);
         return event;
     }
 
-    // Engine input: `ancestorIds` is target-first → root; `connected`
-    // (the root is in the document) extends the path to document and
-    // window. A non-bubbling event (`focus` / `blur`) still has the whole
-    // path for capture listeners (`document.addEventListener('focus', f,
-    // true)`). Returns `defaultPrevented` so the Rust caller can decide
-    // whether to skip the default action (link navigate, form submit,
-    // default text-input handling).
-    globalThis.__mb_dispatch_chain = function (
-        targetId, type, key, isKeyboard, ancestorIds, connected, bubbles
-    ) {
+    // Engine input at `targetId` ([`pathOf`] — a connected node's path
+    // goes on to document and window). A non-bubbling event (`focus` /
+    // `blur`) still has the whole path for capture listeners
+    // (`document.addEventListener('focus', f, true)`). Returns
+    // `defaultPrevented` so the Rust caller can decide whether to skip
+    // the default action (link navigate, form submit, default text-input
+    // handling).
+    globalThis.__mb_dispatch_chain = function (targetId, type, key, isKeyboard, bubbles) {
         var event = makeEvent(type, targetId, key, isKeyboard, bubbles);
-        var keys = apply(slice, ancestorIds, []);
-        if (connected) apply(push, keys, ['document', 'window']);
-        runPath(event, keys, bubbles);
+        var path = pathOf(targetId, event.composed);
+        runPath(event, path.keys, bubbles, path.targets);
         return event.defaultPrevented;
     };
 
@@ -285,12 +349,19 @@
                 if (apply(hasOwn, props, [k])) event[k] = props[k];
             }
         }
-        var keys = eventPath(targetId);
-        if (keys.length && nodeConnected(keys[keys.length - 1])) {
-            apply(push, keys, ['document', 'window']);
-        }
-        runPath(event, keys, bubbles);
+        var path = pathOf(targetId, event.composed);
+        runPath(event, path.keys, bubbles, path.targets);
         return !(cancelable && event.defaultPrevented);
+    };
+
+    // `slotchange` at a slot whose assigned nodes changed (compat round 6
+    // 4b — fired by the microtask checkpoint, `exec.rs`): bubbles, not
+    // composed, not cancelable.
+    globalThis.__mb_fire_slotchange = function (slotId) {
+        var event = makeEvent('slotchange', slotId, null, false, true);
+        event.cancelable = false;
+        var path = pathOf(slotId, false);
+        runPath(event, path.keys, true, path.targets);
     };
 
     // A resource's `load` / `error` at an element (compat round 5 3b — a
@@ -299,11 +370,8 @@
     globalThis.__mb_fire_resource_event = function (targetId, type) {
         var event = makeEvent(type, targetId, null, false, false);
         event.cancelable = false;
-        var keys = eventPath(targetId);
-        if (keys.length && nodeConnected(keys[keys.length - 1])) {
-            apply(push, keys, ['document', 'window']);
-        }
-        runPath(event, keys, false);
+        var path = pathOf(targetId, false);
+        runPath(event, path.keys, false, path.targets);
     };
 
     globalThis.__mb_dispatch_global = function (which, type, detail) {
@@ -357,11 +425,11 @@
         }
         var key = keyOf(target);
         var keys;
+        var targets;
         if (typeof key === 'number') {
-            keys = eventPath(key);
-            if (keys.length && nodeConnected(keys[keys.length - 1])) {
-                apply(push, keys, ['document', 'window']);
-            }
+            var path = pathOf(key, event.composed === true);
+            keys = path.keys;
+            targets = path.targets;
         } else if (key === 'document') {
             keys = ['document', 'window'];
         } else {
@@ -373,7 +441,7 @@
         setField(event, 'target', target);
         setField(event, 'isTrusted', false);
         try {
-            runPath(event, keys, event.bubbles === true);
+            runPath(event, keys, event.bubbles === true, targets);
         } finally {
             hide(event, '__mb_dispatching', false);
             hide(event, '__propStopped', false);
@@ -436,6 +504,7 @@
         hide(this, '__propStopped', true);
         hide(this, '__immediateStopped', true);
     };
+    EventProto.composedPath = composedPath;
     EventProto.initEvent = function (type, bubbles, cancelable) {
         if (this.__mb_dispatching === true) return;
         hide(this, '__mb_uninitialized', false);

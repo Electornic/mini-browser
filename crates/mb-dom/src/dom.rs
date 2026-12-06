@@ -265,9 +265,46 @@ pub struct Document {
     shadow_hosts: BTreeMap<NodeId, NodeId>,
     /// Slot assignment, memoised per revision (`shadow.rs`, 4a).
     slot_memo: SlotMemo,
+    /// Custom elements in the "custom" state — upgraded or constructed by
+    /// their definition (compat round 6 4b, `:defined`). Written only
+    /// through [`Self::set_custom_defined`] (which bumps the revision).
+    custom_defined: std::collections::BTreeSet<NodeId>,
     /// A lower node cap than [`MAX_DOM_NODES`] for this document — tests
     /// reach the cap without two million nodes. `None` = the cap.
     node_limit: Option<usize>,
+}
+
+/// HTML "valid custom element name", simplified as the JS registry's
+/// (`custom_elements_boot.js` `validName`): starts with a–z, has a `-`, no
+/// ASCII upper case or excluded punctuation, not one of the reserved SVG /
+/// MathML names.
+pub fn is_custom_element_name(name: &str) -> bool {
+    const RESERVED: [&str; 8] = [
+        "annotation-xml",
+        "color-profile",
+        "font-face",
+        "font-face-src",
+        "font-face-uri",
+        "font-face-format",
+        "font-face-name",
+        "missing-glyph",
+    ];
+    if !name.starts_with(|c: char| c.is_ascii_lowercase())
+        || !name.contains('-')
+        || RESERVED.contains(&name)
+    {
+        return false;
+    }
+    name.chars().all(|c| {
+        let c = c as u32;
+        !(c < 0x2D
+            || c == 0x2F
+            || (0x3A..=0x40).contains(&c)
+            || (0x41..=0x5A).contains(&c)
+            || (0x5B..=0x5E).contains(&c)
+            || c == 0x60
+            || ((0x7B..=0xB6).contains(&c) && c != 0xB7))
+    })
 }
 
 /// Element → its language (lower-cased; `None` = unknown), valid for one
@@ -455,6 +492,27 @@ impl Document {
             self.touch();
         }
         changed
+    }
+
+    /// Record that the custom element `id` reached the "custom" state
+    /// (HTML custom element state — the JS registry upgraded or
+    /// constructed it). Bumps the revision the first time (`:defined`
+    /// flips).
+    pub fn set_custom_defined(&mut self, id: NodeId) {
+        if self.custom_defined.insert(id) {
+            self.touch();
+        }
+    }
+
+    /// HTML `:defined`: the element's custom element state is
+    /// "uncustomized" (its name can't be a custom element's) or "custom"
+    /// ([`Self::set_custom_defined`]). An element with a valid custom
+    /// element name stays undefined until its definition upgrades it.
+    pub fn is_defined(&self, id: NodeId) -> bool {
+        let Some(element) = self.element_data(id) else {
+            return true;
+        };
+        !is_custom_element_name(&element.tag_name) || self.custom_defined.contains(&id)
     }
 
     /// Like [`Self::revision`], but bumped only when the tree's shape changes
@@ -876,6 +934,7 @@ impl Document {
         if let Some(content) = self.template_contents.remove(&id) {
             self.tombstone_subtree(content);
         }
+        self.custom_defined.remove(&id);
         if let Some(host) = self.shadow_hosts.remove(&id) {
             self.shadow_roots.remove(&host);
         }

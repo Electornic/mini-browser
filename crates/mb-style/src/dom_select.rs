@@ -289,15 +289,11 @@ impl<'a> selectors::Element for MatchingElement<'a> {
             NonTSPseudoClass::Indeterminate => self.is_indeterminate(elem),
             NonTSPseudoClass::Invalid => self.is_invalid(elem),
             NonTSPseudoClass::NeverMatches(_) => false,
-            // Always true for round 4 — decision N5 나 (docs/compat-round4.md
-            // "N5", 2026-11-29). The spec makes an undefined custom element
-            // not `:defined`, but without ES modules (D3) the module-defined
-            // ones (github, mdn) would stay undefined — and hidden by
-            // `:not(:defined){visibility:hidden}` — forever, while Chrome
-            // runs the modules and shows them. Revisit when modules land:
-            // then switch to the spec (custom elements: the 2c registry's
-            // state). Test: `defined_is_always_true_in_round_4`.
-            NonTSPseudoClass::Defined => true,
+            // HTML `:defined` (compat round 6 4b — D5 A, the spec back from
+            // round 4's "always true", N5): uncustomized, or upgraded /
+            // constructed by its definition (the JS registry records it,
+            // `Document::set_custom_defined`).
+            NonTSPseudoClass::Defined => self.doc.is_defined(self.id),
             NonTSPseudoClass::PopoverOpen => {
                 elem.attributes.contains_key("popover") && self.doc.is_popover_open(self.id)
             }

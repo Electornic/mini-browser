@@ -223,6 +223,9 @@ pub struct JsRuntime {
     /// The last checkpoint stopped at the job cap (D11) with jobs left:
     /// the next frame drains them (`has_pending_work`).
     microtasks_left: Cell<bool>,
+    /// Slot assignments at the last `slotchange` check, with the document
+    /// revision they were taken at (compat round 6 4b — `exec.rs`).
+    slot_snapshot: RefCell<(u64, std::collections::HashMap<NodeId, Vec<NodeId>>)>,
 }
 
 /// One module script to run (compat round 5 3d).
@@ -515,6 +518,7 @@ impl JsRuntime {
             modules: module_host,
             mutations,
             microtasks_left: Cell::new(false),
+            slot_snapshot: RefCell::new((u64::MAX, std::collections::HashMap::new())),
         }
     }
 

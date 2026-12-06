@@ -16,6 +16,8 @@
     var childIds = globalThis.__mb_node_child_nodes;
     var documentHook = globalThis.__mb_ce_document;
     var connectedHook = globalThis.__mb_ce_connected;
+    var definedHook = globalThis.__mb_ce_defined;
+    delete globalThis.__mb_ce_defined;
     delete globalThis.__mb_ce_subtree;
     delete globalThis.__mb_ce_document;
     delete globalThis.__mb_ce_connected;
@@ -96,6 +98,7 @@
             return;
         }
         rec.state = 'custom';
+        definedHook(id);
         // Reactions queued by the upgrade, in order.
         for (var i = 0; i < def.observed.length; i++) {
             var v = getAttr(id, def.observed[i]);
@@ -135,6 +138,7 @@
         var el = makeElement(id);
         setPrototypeOf(el, nt.prototype);
         apply(mapSet, records, [id, { def: def, state: 'custom', connected: false }]);
+        definedHook(id);
         return el;
     }
     HTMLElement.prototype = elemProto;
@@ -234,6 +238,17 @@
     wrapTree(ElementProto, 'prepend', function (s, a) { return args(a); });
     wrapTree(ElementProto, 'insertAdjacentElement', function (s, a) { return [a[1]]; });
     wrapTree(ElementProto, 'insertAdjacentHTML', parentOrSelf);
+    // A shadow root's own copies of the tree methods (compat round 6 4b —
+    // components rendered into a shadow tree connect and upgrade).
+    var ShadowRootProto = globalThis.ShadowRoot.prototype;
+    wrapTree(ShadowRootProto, 'appendChild', function (s, a) { return [a[0]]; });
+    wrapTree(ShadowRootProto, 'insertBefore', function (s, a) { return [a[0]]; });
+    wrapTree(ShadowRootProto, 'removeChild', function (s, a) { return [a[0]]; });
+    wrapTree(ShadowRootProto, 'replaceChild', function (s, a) { return [a[0], a[1]]; });
+    wrapTree(ShadowRootProto, 'append', function (s, a) { return args(a); });
+    wrapTree(ShadowRootProto, 'prepend', function (s, a) { return args(a); });
+    wrapTreeSetter(ShadowRootProto, 'innerHTML', onlySelf);
+    wrapTreeSetter(ShadowRootProto, 'textContent', onlySelf);
 
     // Attribute writes on an observed name.
     function observedOf(self) {

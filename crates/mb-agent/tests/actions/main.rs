@@ -1032,12 +1032,11 @@ fn lang_falls_back_to_content_language_meta() {
 }
 
 #[test]
-fn defined_is_always_true_in_round_4() {
-    // 4d, decision N5 나: `:defined` matches every element — also a custom
-    // element only a module script defines (D3: modules don't run, so it
-    // is never defined here). The spec (and Chrome before the module runs)
-    // would hide this menu; Chrome after the module runs shows it, and so
-    // do we. Switch to the spec when modules land.
+fn defined_follows_the_registry_and_the_module_defines_the_menu() {
+    // `:defined` per HTML since compat round 6 4b (round 4's 4d had it
+    // always true — N5 나 — while modules didn't run). The classic script
+    // runs before the (deferred) module: the menu is not yet defined
+    // there; once the module defines it the menu shows, badge included.
     let server = Server::start();
     let mut b = browser(ApproveMode::Deny);
     let page = b.navigate(&server.url("/defined")).unwrap();
@@ -1045,8 +1044,8 @@ fn defined_is_always_true_in_round_4() {
     find(&page, Role::Link, "Defined badge");
     find(&page, Role::Link, "Plain badge");
     assert!(
-        page.text.iter().any(|t| t.contains("defined true false")),
-        "never defined, still :defined: {:?}",
+        page.text.iter().any(|t| t.contains("defined false false")),
+        "not defined before the module runs: {:?}",
         page.text
     );
 }

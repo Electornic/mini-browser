@@ -208,7 +208,8 @@ impl JsRuntime {
     ) -> bool {
         // Retarget Text → nearest Element ancestor (Text wrappers don't
         // expose addEventListener; click handlers expect event.target to
-        // be the Element it lives on).
+        // be the Element it lives on) — in the flat tree, as Chrome does:
+        // slotted text targets its slot (compat round 6 4b).
         let event_target = {
             let dom = self.dom.borrow();
             let mut cur = Some(target);
@@ -217,9 +218,10 @@ impl JsRuntime {
                     Some(id) => match dom.get(id) {
                         Some(node) => match &node.node_type {
                             NodeType::Element(_) => break Some(id),
-                            NodeType::Text(_)
-                            | NodeType::Comment(_)
-                            | NodeType::DocumentFragment => cur = node.parent,
+                            NodeType::Text(_) | NodeType::Comment(_) => {
+                                cur = dom.flat_parent(id).or(node.parent)
+                            }
+                            NodeType::DocumentFragment => break None,
                         },
                         None => break None,
                     },
@@ -230,28 +232,10 @@ impl JsRuntime {
         let Some(event_target) = event_target else {
             return false;
         };
-        // Compute the path (target-first → root) in Rust, since it needs
-        // the live arena. Non-bubbling events get it too: capture listeners
-        // on the ancestors see them (2a-cap). JS-side dispatcher walks it.
-        let chain: Vec<u32> = {
-            let dom = self.dom.borrow();
-            let mut chain = Vec::new();
-            let mut cur = Some(event_target);
-            while let Some(id) = cur {
-                match dom.get(id) {
-                    Some(node) => {
-                        chain.push(id.raw());
-                        cur = node.parent;
-                    }
-                    None => break,
-                }
-            }
-            chain
-        };
-        // A connected node's path goes on to document and window.
-        let connected = chain
-            .last()
-            .is_some_and(|top| self.dom.borrow().roots().contains(&NodeId::from_raw(*top)));
+        // The JS dispatcher builds the path (`Document::event_path` —
+        // through slots and shadow roots, on to document and window when
+        // connected). Non-bubbling events get it too: capture listeners on
+        // the ancestors see them (2a-cap).
         let target_raw = event_target.raw();
         let event_type_str = event_type.to_string();
         let key_str: Option<String> = key.map(|s| s.to_string());
@@ -263,15 +247,7 @@ impl JsRuntime {
                     Err(_) => return false,
                 };
                 dispatcher
-                    .call::<_, bool>((
-                        target_raw,
-                        event_type_str,
-                        key_str,
-                        is_keyboard,
-                        chain,
-                        connected,
-                        bubbles,
-                    ))
+                    .call::<_, bool>((target_raw, event_type_str, key_str, is_keyboard, bubbles))
                     .unwrap_or(false)
             })
         });

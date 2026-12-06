@@ -278,7 +278,6 @@ fn compat6_11_declarative_shadow_root_and_a_slotted_button() {
 }
 
 #[test]
-#[ignore = "round 6 step 4b"]
 fn compat6_12_events_from_a_shadow_button_are_retargeted() {
     let (mut b, _) = page("<div id=host></div>");
     js(
