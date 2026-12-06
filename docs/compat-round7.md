@@ -1,6 +1,6 @@
 # 호환성 7차 설계 — 써 보니 깨지는 것 (체감 품질)
 
-> 상태: **결정 반영 (2026-12-06)** — D1–D7 은 사용자 "권고대로 반영해줘"로 정함(아래 각 항목). 초안은 사용자 "일단 문서로 정리하자 이걸 7차로 잡으면 될듯"(`3b3a1cf`). 근거는 [라이브 QA 진단](live-qa-2026-12-06.md)(작업 세션 r7-diag, 완료 — `fdd02f1`·`8c0e5b5`·`0a69d32`·`0ad3bc4`)과 메인 세션의 Chrome 비교. 진단 최종 순위로 단계를 다시 짰다(2026-12-06) — D8(범위)은 사용자 "가 (권고, 26–30일)"로 정함. **0단계 완료(2026-12-06, 작업 세션 — [결과](#결과--0단계-2026-12-06), 기준 라벨 `r7-base`).** D2 숫자 목표도 사용자 "권고대로"로 정함. **1단계 완료(2026-12-06, 작업 세션 — [결과](#결과--1단계-2026-12-06), 라벨 `r7-s1`, 1699).** **2단계 완료(2026-12-06, 작업 세션 — [결과](#결과--2단계-2026-12-06), 라벨 `r7-s2`, 1712) — 3단계 대기.** 남은 것: 2단계 끝 라이브 스모크 1–5(사용자). 정할 것: 정책 게이트가 페이지 요청(fetch·XHR·비콘)을 보지 않는 점([2단계 찾은 것](#찾은-것-2단계-범위-밖)).
+> 상태: **결정 반영 (2026-12-06)** — D1–D7 은 사용자 "권고대로 반영해줘"로 정함(아래 각 항목). 초안은 사용자 "일단 문서로 정리하자 이걸 7차로 잡으면 될듯"(`3b3a1cf`). 근거는 [라이브 QA 진단](live-qa-2026-12-06.md)(작업 세션 r7-diag, 완료 — `fdd02f1`·`8c0e5b5`·`0a69d32`·`0ad3bc4`)과 메인 세션의 Chrome 비교. 진단 최종 순위로 단계를 다시 짰다(2026-12-06) — D8(범위)은 사용자 "가 (권고, 26–30일)"로 정함. **0단계 완료(2026-12-06, 작업 세션 — [결과](#결과--0단계-2026-12-06), 기준 라벨 `r7-base`).** D2 숫자 목표도 사용자 "권고대로"로 정함. **1단계 완료(2026-12-06, 작업 세션 — [결과](#결과--1단계-2026-12-06), 라벨 `r7-s1`, 1699).** **2단계 완료(2026-12-06, 작업 세션 — [결과](#결과--2단계-2026-12-06), 라벨 `r7-s2`, 1712). 스모크 4에서 찾은 2f `document.styleSheets` 완료(라벨 `r7-s2f`, 1718 — [2f](#2f-documentstylesheets)) — 3단계 대기.** 남은 것: 2단계 끝 라이브 스모크 1–5(사용자). 정할 것: 정책 게이트가 페이지 요청(fetch·XHR·비콘)을 보지 않는 점([2단계 찾은 것](#찾은-것-2단계-범위-밖)).
 
 ## 왜 7차를 이렇게 잡나
 
@@ -390,6 +390,7 @@
 | 2e | `dc2ee46` | `r7-s2e` | 1710 | `document.activeElement`(1단계에서 찾은 것) |
 | 완료 테스트 | `13ab432` | — | 1712 | naver 모양 모듈 그래프 테스트 + `logger_globals_exist` `#[ignore]` 뗌 |
 | 문서 | 이 절의 커밋 | `r7-s2` | 1712 | 이 절, `AGENTS.md`·`history.md`·`gotchas/js.md` |
+| 2f | `cb25504`·`952cd08`·`57fdba8` | `r7-s2f` | 1718 | `document.styleSheets`·`style.sheet`·`<style>` 시트 CSSOM 편집(2단계 끝 스모크 4에서 — [아래](#2f-documentstylesheets)) |
 
 남은 진단 `#[ignore]` 는 3 개(3단계 몫 — `floats_between_whitespace_sit_side_by_side`·`percent_width_descendant_does_not_squeeze_flex_siblings`·`text_indent_moves_the_first_line`).
 
@@ -446,6 +447,50 @@
 - 훅 하나가 두 범위를 답한다. 포커스 요소를 shadow 트리 밖으로 다시 겨눔: `document.activeElement` = 가장 바깥 호스트(포커스가 없으면 body, body 도 없으면 문서 요소), `shadowRoot.activeElement` = 그 루트 안으로 겨눈 요소, 밖이면 `null`(6차 1d 의 상수 `null` 을 대신함).
 - `document.hasFocus()` 는 넣지 않았다(범위 밖).
 - 테스트 2. 코퍼스(`r7-s2e` 대 `r7-s2d`): 차이 3 = hani doubleclick 잡음 + mdn 잡음. 엔진 몫 0.
+
+### 2f `document.styleSheets`
+
+2단계 끝 스모크 4에서 찾은 것(google 결과 본문이 안 그려짐). 사용자 "2f로 지금 넣기". 작업 세션 하나, 오프라인만.
+
+- **왜**: google 의 `xjs` 기본 스크립트(`_F_installCss`)가 `<style>` 을 넣기 전후로 `document.styleSheets.length` 를 읽다가 죽었다. 결과 페이지는 캐시에 없다(받지 않았다). 같은 기본 스크립트가 홈에도 있어서 홈 코퍼스로 봤다(`r7-s2` 콘솔에 같은 에러 ×2).
+- **`document.styleSheets`**: 살아 있는 `StyleSheetList`(`length`·`item`·`[i]`·순회). 문서 트리의 `<style>` 과 `link.sheet` 가 있는 스타일시트 `<link>` 를 트리 순서로 담는다(`insertion.rs` `style_sheet_owners` — `sheet_list` 와 같은 순회). 엔진의 시트 목록과 다른 점은 둘이다. 빈 `<style>` 도 넣는다(Chrome 처럼 규칙 0인 시트). `disabled` 링크도 시트를 유지한다(`link.sheet` 와 맞추려고 — `sheet.disabled` 가 true). shadow 트리의 `<style>` 은 목록 밖이다(Chrome 과 같음). 그 요소의 `style.sheet` 는 있다.
+- **`style.sheet`**: `<style>` 의 래퍼가 `HTMLStyleElement` 가 됐다. 연결된 동안 요소마다 한 객체, 아니면 null.
+- **`CSSStyleSheet`**: 링크·`<style>` 공통으로 `href`(`<style>` 은 null)·`ownerNode`·`type`·`title`·`media`·`disabled`·`ownerRule`. `<style>` 시트의 `disabled` 는 자기 플래그일 뿐이고 캐스케이드는 따르지 않는다.
+- **`cssRules`**: `<style>` 시트는 살아 있는 `CSSRuleList`. 규칙은 `CSSRule`/`CSSStyleRule` 이고 `cssText` 는 원문 조각이다(다시 직렬화하지 않음). `selectorText`·`type` 도 있다. google 의 늦은 CSS 확인(마지막 규칙이 `instanceof CSSStyleRule` 이고 `selectorText === "sentinel"`)이 이것을 읽는다. `<link>` 시트는 그대로 둔다(같은 출처는 빈 목록, 다른 출처는 SecurityError).
+- **`insertRule`/`deleteRule`**: `<style>` 시트에서는 진짜로 동작한다(`cssom.rs`). 넣는 글은 규칙 하나여야 하고(아니면 SyntaxError), 자리는 길이 이하여야 하며(아니면 IndexSizeError), 시트당 100,000 개까지. 편집한 규칙 목록이 그대로 캐스케이드의 시트다. 두 스타일 패스가 이미 읽는 `LinkSheets` 에 두고, 편집할 때마다 문서를 touch 해 다시 스타일한다. 요소 글이 바뀌면 그 글이 다시 시트가 되고 편집은 사라진다(Chrome 도 새 시트를 만든다). `cssRules` 를 읽기만 해서는 글이 그대로 시트다. `<link>` 시트는 읽기 전용이다(같은 출처는 받고 버림, 다른 출처는 SecurityError).
+- **probe**: 편집이 걸린 `<style>` 은 그 규칙 목록을 인라인 CSS 로 센다(`JsRuntime::style_sheet_cssom_text`).
+- **고친 순서**: 첫 판 `cb25504` 은 `insertRule` 을 받고 버렸다. 그랬더니 bbc 가 CSS 를 잃었다(아래). 메인 세션이 "진짜로 넣기"(A, 약 0.5일)로 정했고 `952cd08` 이 그 일이다. `57fdba8` 은 읽기만 한 시트도 규칙 목록이 글을 대신하던 것을 고쳤다(google `css_bytes` 가 95 바이트 달랐다).
+- **테스트 6**: `script_loading.rs` 4 — 목록 자체, google 모양, styled-components 리하이드레이션 모양(SSR `<style data-styled>` 를 지우고 `insertRule` 로 다시 넣어도 계산된 색 그대로, 뷰의 스타일 패스도 같은 목록을 봄), 글을 바꾸면 편집이 사라짐. `cssom.rs` 단위 2.
+
+**코퍼스 `r7-s2` → `r7-s2f`** — 차이 63 = google 26 + bbc 36 + mdn 잡음 1. ①–⑥ 기준 열(`controls_*`·offx·intercepted·shadow·`js_module`)은 그대로이고, `r6-final` 대비 차이 58 → 117 이 늘어난 몫은 이 둘뿐이다.
+
+| | `r7-s2` | 첫 판 `cb25504` | `r7-s2f` |
+|---|---:|---:|---:|
+| google 콘솔 에러 | 3 | 1 | 1 |
+| google `js_dynamic` | 0/3 | 2/3 | 2/3 |
+| google 규칙 · CSS 바이트 | 1155 · 91,814 | 1395 · 115,188 | 1395 · 115,188 |
+| bbc 규칙 · 인라인 CSS 바이트 | 713 · 77,049 | 99 · 17,298 | 619 · 63,271 |
+| bbc 문서 높이 · `text_blocks` | 7336 · 208 | — | 3210 · 89 |
+
+- **google(홈)**: `styleSheets` 에러 2개가 사라졌다. 남은 콘솔 에러 1은 원래 있던 og `_._DumpException` 이다. `dom_nodes6` 536→623, 규칙·CSS 가 는 것은 `_F_installCss` 가 넣는 늦은 CSS 다.
+- **bbc**: 전에는 styled-components(6.1.19) 생성자가 `document.styleSheets.length` TypeError 로 죽어서 Next.js 하이드레이션 전체가 멈췄고, 서버 HTML 이 그대로 남아 있었다. 이제는 하이드레이션까지 간다.
+  - **규칙 713 → 619**: SC 가 SSR `<style data-styled>`(59,750 바이트, 606 조각)를 지우고 규칙을 자기 `<style>` 에 `insertRule` 로 다시 넣는다. 그중 그룹 표식 120개(`data-styled.gN[id=…]{content:…}`)는 SC 가 이름 등록에만 쓰고 다시 넣지 않는다(Chrome 에서도 같다). 713 − 120 = 593 에 클라이언트 렌더가 새로 넣은 규칙 ~26 을 더하면 619. 바이트도 맞는다: 77,049 − 59,750 + 표식을 뺀 규칙 43,776 = 61,075 ≈ 63,271. `parse_only` 288→176 도 대부분 표식의 `content` 선언 몫이다.
+  - **본문이 줄어듦(문서 높이 7336→3210)**: React #418 ×25 + #423 — 서버 HTML 과 첫 클라이언트 렌더가 달라서 클라이언트 렌더로 바뀐다. 그 렌더가 기록 때 받지 않은 Next.js 청크 7개와 분석 스크립트 3개를 부르는데 오프라인이라 없다(`offline_miss` 1→12, `js_dynamic` 5/5→2/12). 오프라인 재생의 공백이고 라이브에서는 받는다. #418 의 원인은 보지 않았다(재생 시계가 기록 시각과 달라 "몇 시간 전" 같은 글이 달라질 수 있다 — 추정). **bbc 는 라이브 스모크로 볼 것.**
+- **naver·나머지**: 그대로. yna 타이머 잡음은 이번 실행에 없었다.
+
+**verify**: `scripts/verify.sh r7-s2f --base r7-s2 --corpus-base r7-s2 --added-tests --base-columns --corpus` — 1718 통과(기준 1712 의 이름 모두 있음 + 새 6), clippy·fmt 깨끗, 추적된 `compat-cache` 0. `57fdba8` 에서 돌렸다.
+
+**⑦**(같은 세션 교대 — `r7-s2` 코드(`b9756a9`, 문서만 바뀐 커밋) probe 를 임시 worktree 에서 빌드, A×5 B×5 A×5 B×5, 각 값은 probe 의 5회 최소, 표는 10회 최소, 다른 빌드 없을 때, ms):
+
+| 사이트 | `r7-s2` | `r7-s2f` | 비 | 요소 |
+|---|---:|---:|---:|---|
+| enwiki | 213.8 | 214.5 | 1.003 | 1013 그대로 |
+| github | 149.5 | 148.7 | 0.995 | 133 그대로 |
+| yna | 182.6 | 182.9 | 1.002 | 391 그대로 |
+| apple | 69.1 | 68.7 | 0.994 | 158 그대로 |
+| bbc | 38.0 | 20.2 | (0.53) | 116 → 95 |
+
+  넷은 흔들림 안이다. bbc 는 비교 대상이 아니다 — 위의 오프라인 공백으로 본문이 줄어 다른 페이지가 됐다(요소 116→95, 문서 높이 7336→3210). 편집한 규칙 목록 길이(SC 시트 ~490 규칙)로 느려진 흔적은 없다.
 
 ### 완료 테스트
 
