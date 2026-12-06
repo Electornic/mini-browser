@@ -548,3 +548,41 @@ fn affine_inverse_undoes_translate() {
     assert!((x - 3.0).abs() < 1e-5);
     assert!((y - 13.5).abs() < 1e-5);
 }
+
+/// Compat round 7 3c, live-qa G3 (enwiki's Article/Talk/Read row): an
+/// outer shadow shows only outside the border box. With a transparent
+/// background the whole offset rect showed — `0 1px` became a grey slab
+/// instead of a 1px underline.
+#[test]
+fn box_shadow_is_clipped_to_outside_the_border_box() {
+    let commands = display_list(
+        r#"<div id="bar"></div>"#,
+        "#bar { width: 6px; height: 4px; box-shadow: 0 1px 0 0 red; }",
+    );
+    let pixels = render::rasterize(&commands, 8, 8);
+    let paper = pixels[7 * 8 + 7];
+    // Inside the box: nothing painted, the box is transparent.
+    for y in 0..4 {
+        assert_eq!(pixels[y * 8 + 2], paper, "row {y} inside the box");
+    }
+    // The 1px row under it: the shadow.
+    assert_eq!(pixels[4 * 8 + 2], 0x00FF0000);
+    assert_eq!(pixels[5 * 8 + 2], paper);
+}
+
+/// A rounded box's shadow is clipped along the corner curve, so the
+/// shadow still shows just outside the rounded corner.
+#[test]
+fn box_shadow_hole_follows_rounded_corners() {
+    let commands = display_list(
+        r#"<div id="pill"></div>"#,
+        "#pill { margin: 4px; width: 20px; height: 20px; border-radius: 10px; box-shadow: 0 0 0 4px red; }",
+    );
+    let pixels = render::rasterize(&commands, 32, 32);
+    let paper = pixels[31 * 32 + 31];
+    // Centre of the circle: inside the box, not painted.
+    assert_eq!(pixels[14 * 32 + 14], paper);
+    // (5, 5): inside the border-box rect, outside the corner curve — the
+    // spread shadow shows there.
+    assert_eq!(pixels[5 * 32 + 5], 0x00FF0000);
+}

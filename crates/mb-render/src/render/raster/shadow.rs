@@ -12,7 +12,7 @@ use tiny_skia::Pixmap;
 use crate::css::Color;
 use crate::layout::Rect;
 
-use super::super::{Affine, ShadowCommand};
+use super::super::{Affine, CornerRadii, ShadowCommand};
 use super::Scissor;
 use super::blend::{blend_pixel_bytes, paint_through};
 
@@ -43,8 +43,12 @@ pub(super) fn fill_box_shadow(
         };
         let color = shadow.color;
         let rect = shadow.rect;
+        let hole = shadow.hole;
         let inverse = transform.inverse();
         paint_through(pixmap, bounds, transform, inverse, scissor, |lx, ly| {
+            if hole.is_some_and(|hole| in_hole(lx, ly, hole)) {
+                return None;
+            }
             let coverage = shadow_coverage(lx, ly, rect, blur);
             if coverage <= 0.0 {
                 return None;
@@ -89,6 +93,9 @@ fn fill_box_shadow_aligned(
         for x in x_start..x_end {
             let px = x as f32 + 0.5;
             let py = y as f32 + 0.5;
+            if shadow.hole.is_some_and(|hole| in_hole(px, py, hole)) {
+                continue;
+            }
             // Distance from this pixel to the *closest* point inside the
             // shadow rect. Pixels inside the rect score zero distance and
             // therefore full coverage — outside, the linear ramp falls off
@@ -116,6 +123,46 @@ fn fill_box_shadow_aligned(
             blend_pixel_bytes(data, (y * width + x) * 4, blended);
         }
     }
+}
+
+/// Whether a point lies inside the box the shadow belongs to (its border
+/// box, rounded corners included) — where an outer shadow is clipped away.
+fn in_hole(x: f32, y: f32, (rect, radii): (Rect, CornerRadii)) -> bool {
+    let (left, top) = (rect.x, rect.y);
+    let (right, bottom) = (rect.x + rect.width, rect.y + rect.height);
+    if x < left || x > right || y < top || y > bottom {
+        return false;
+    }
+    // Each corner's quarter circle: outside it, the point is outside the box.
+    let corners = [
+        (
+            radii.tl,
+            left + radii.tl,
+            top + radii.tl,
+            x < left + radii.tl && y < top + radii.tl,
+        ),
+        (
+            radii.tr,
+            right - radii.tr,
+            top + radii.tr,
+            x > right - radii.tr && y < top + radii.tr,
+        ),
+        (
+            radii.br,
+            right - radii.br,
+            bottom - radii.br,
+            x > right - radii.br && y > bottom - radii.br,
+        ),
+        (
+            radii.bl,
+            left + radii.bl,
+            bottom - radii.bl,
+            x < left + radii.bl && y > bottom - radii.bl,
+        ),
+    ];
+    corners.into_iter().all(|(r, cx, cy, in_corner)| {
+        !in_corner || r <= 0.0 || (x - cx).powi(2) + (y - cy).powi(2) <= r * r
+    })
 }
 
 fn shadow_coverage(lx: f32, ly: f32, rect: Rect, blur: f32) -> f32 {

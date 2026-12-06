@@ -425,6 +425,11 @@ fn flex_line(
 /// shrink-to-fit sums of `inline.rs` add only the items, so without this a
 /// shrink-to-fit flex row with a gap would come out narrower than its own
 /// line (and wrap or overflow). 0 for anything else.
+/// A flex container whose items stack vertically.
+pub(super) fn is_column_flex(node: &StyledNode) -> bool {
+    is_flex_container(node) && flex_direction(node) == FlexDirection::Column
+}
+
 pub(super) fn row_flex_measure_gaps(node: &StyledNode, base: f32) -> f32 {
     if !is_flex_container(node) || flex_direction(node) != FlexDirection::Row {
         return 0.0;
@@ -789,8 +794,11 @@ pub(super) fn layout_flex_item(
     layout_inline_block_node(node, x, y, available_width)
 }
 
+/// `flex` or `inline-flex` — the legacy path read only `flex`, so an
+/// `inline-flex` box was laid out as a block of stacked children (compat
+/// round 7 3c, live-qa F1: github's tabs spread across the whole row).
 pub(super) fn is_flex_container(node: &StyledNode) -> bool {
-    matches!(node.value("display"), Some(Value::Keyword(keyword)) if keyword == "flex")
+    matches!(node.value("display"), Some(Value::Keyword(keyword)) if keyword == "flex" || keyword == "inline-flex")
 }
 
 fn flex_direction(node: &StyledNode) -> FlexDirection {

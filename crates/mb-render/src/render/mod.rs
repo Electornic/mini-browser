@@ -224,6 +224,10 @@ pub struct ShadowCommand {
     pub rect: Rect,
     pub blur_radius: f32,
     pub color: Color,
+    /// The box's border box (with its corner radii): an outer shadow is
+    /// clipped to outside it (CSS Backgrounds §7.1). None paints the whole
+    /// shadow (test and synthetic commands).
+    pub hole: Option<(Rect, CornerRadii)>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -476,6 +480,17 @@ pub fn scale_display_list(commands: &[DisplayCommand], factor: f32) -> Vec<Displ
                 rect: rect(&shadow.rect),
                 blur_radius: shadow.blur_radius * factor,
                 color: shadow.color,
+                hole: shadow.hole.map(|(hole, radii)| {
+                    (
+                        rect(&hole),
+                        CornerRadii {
+                            tl: radii.tl * factor,
+                            tr: radii.tr * factor,
+                            br: radii.br * factor,
+                            bl: radii.bl * factor,
+                        },
+                    )
+                }),
             }),
             // Conjugate by the scale: the linear part is unchanged, the
             // translation is in (now scaled) pixel units.

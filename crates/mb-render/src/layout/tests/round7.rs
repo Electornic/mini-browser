@@ -76,3 +76,70 @@ fn text_indent_moves_the_first_line() {
         );
     }
 }
+
+/// 3c, live-qa F1 (github's repo tabs spread over the whole width):
+/// `inline-flex` and `inline-grid` boxes sit on the line beside text like
+/// any atomic inline, and lay their items out as flex/grid containers —
+/// the flex gap; the grid's one implicit column. The legacy path only knew
+/// `flex` and `grid`, and laid them out as inline content.
+#[test]
+fn inline_flex_and_inline_grid_sit_on_the_line() {
+    for (display, step, width) in [
+        ("inline-flex", (25.0, 0.0), 45.0),
+        ("inline-grid", (0.0, 10.0), 20.0),
+    ] {
+        both(
+            &format!(
+                r#"<div class="row">ab <span class="f" style="display:{display}"><i class="a"></i><i class="b"></i></span> cd</div>"#
+            ),
+            ".a, .b { display: block; width: 20px; height: 10px; } .f { column-gap: 5px; }",
+            400.0,
+            |layout, label| {
+                let f = content(layout, "f");
+                let (a, b) = (content(layout, "a"), content(layout, "b"));
+                assert!(f.x > 0.0, "{display} {label}: beside the text, {f:?}");
+                assert!(f.y < 19.2, "{display} {label}: on the first line, {f:?}");
+                assert_eq!(f.width, width, "{display} {label}: {f:?}");
+                assert_eq!(
+                    (b.x - a.x, b.y - a.y),
+                    step,
+                    "{display} {label}: {a:?} {b:?}"
+                );
+            },
+        );
+    }
+}
+
+/// 3c, live-qa G1a: whitespace between the block children of an
+/// inline-block takes no line of its own. It came out as an empty line
+/// box between them, so the inline-block grew a line taller per gap.
+#[test]
+fn whitespace_between_blocks_in_an_inline_block_takes_no_line() {
+    let layout = legacy(
+        "<span class=\"ib\">\n  <div class=\"x\"></div>\n  <div class=\"y\"></div>\n</span>",
+        ".ib { display: inline-block; } .x, .y { width: 30px; height: 10px; }",
+    );
+    let (x, y) = (content(&layout, "x"), content(&layout, "y"));
+    assert_eq!(y.y, x.y + 10.0, "{x:?} {y:?}");
+    assert_eq!(height_of(&layout, "ib"), 20.0);
+}
+
+/// 3c, live-qa G1b (enwiki's logo 290px for Chrome's 140): a shrink-to-fit
+/// box is as wide as its widest line, and each block child is a line of
+/// its own — not the sum of its block children. Floats beside each other
+/// and a column flex container's items work the same way.
+#[test]
+fn shrink_to_fit_takes_the_widest_block_not_their_sum() {
+    both(
+        r#"<span class="ib"><div class="p"></div><div class="q"></div></span><span class="fl"><i class="l"></i><i class="r"></i></span><span class="col"><i class="p"></i><i class="q"></i></span>"#,
+        ".ib, .fl { display: inline-block; vertical-align: top; } .p { display: block; width: 100px; height: 5px; } .q { display: block; width: 140px; height: 5px; }
+         .l, .r { float: left; width: 30px; height: 5px; }
+         .col { display: inline-flex; flex-direction: column; }",
+        800.0,
+        |layout, label| {
+            assert_eq!(content(layout, "ib").width, 140.0, "{label}: widest block");
+            assert_eq!(content(layout, "fl").width, 60.0, "{label}: floats side by side");
+            assert_eq!(content(layout, "col").width, 140.0, "{label}: column flex");
+        },
+    );
+}

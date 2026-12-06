@@ -166,6 +166,10 @@ pub fn translate(mut commands: Vec<DisplayCommand>, dx: f32, dy: f32) -> Vec<Dis
             DisplayCommand::BoxShadow(shadow) => {
                 shadow.rect.x += dx;
                 shadow.rect.y += dy;
+                if let Some((hole, _)) = &mut shadow.hole {
+                    hole.x += dx;
+                    hole.y += dy;
+                }
             }
             DisplayCommand::TransformGroup(transform, _) => {
                 // The inner primitives are in logical coords; shifting them
@@ -313,8 +317,8 @@ fn paint_self(
 ) {
     // Per-box paint order is shadow -> background-color -> background-image
     // (gradient) -> border -> text, matching CSS spec stacking within a
-    // single element. Shadow is emitted first so the box's own bg covers
-    // the part of the shadow that overlaps with the box.
+    // single element. The shadow is emitted first; it carries the border
+    // box as a hole, so it never shows under the box itself.
     let start = commands.len();
     if let Some(command) = shadow_command(layout_box, alpha) {
         commands.push(command);
@@ -700,6 +704,13 @@ fn bake_axis_aligned(commands: &mut [DisplayCommand], transform: Affine) {
             }
             DisplayCommand::BoxShadow(shadow) => {
                 transform_rect_in_place(&mut shadow.rect, transform);
+                if let Some((hole, radii)) = &mut shadow.hole {
+                    transform_rect_in_place(hole, transform);
+                    let scale = scalar_scale(transform);
+                    for r in [&mut radii.tl, &mut radii.tr, &mut radii.br, &mut radii.bl] {
+                        *r *= scale;
+                    }
+                }
                 // Blur falloff travels with the box, so its pixel-space
                 // size has to scale with the matrix too — otherwise a 4x
                 // scaled card keeps a tiny shadow that no longer reads
@@ -840,10 +851,15 @@ fn shadow_command(layout_box: &LayoutBox, alpha: f32) -> Option<DisplayCommand> 
         width: (border.width + 2.0 * shadow.spread_radius).max(0.0),
         height: (border.height + 2.0 * shadow.spread_radius).max(0.0),
     };
+    // An outer shadow shows only outside the border box: with a
+    // transparent background the whole offset rect showed through — enwiki's
+    // `0 1px` toolbar underline was a large grey slab (compat round 7 3c,
+    // live-qa G3).
     Some(DisplayCommand::BoxShadow(ShadowCommand {
         rect,
         blur_radius: shadow.blur_radius,
         color: apply_alpha(shadow.color, alpha),
+        hole: Some((border, border_radii(node))),
     }))
 }
 

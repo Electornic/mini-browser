@@ -799,7 +799,7 @@ fn clip_path_inset(node: &StyledNode, border: Rect) -> Option<Rect> {
 /// controls, and out-of-flow or floated boxes (blockified).
 fn is_inline_non_replaced(node: &StyledNode) -> bool {
     if !super::inline::is_inline_node(node)
-        || keyword(node, "display") == Some("inline-block")
+        || super::inline::is_inline_block(node)
         || matches!(keyword(node, "position"), Some("absolute" | "fixed"))
         || matches!(keyword(node, "float"), Some("left" | "right"))
     {

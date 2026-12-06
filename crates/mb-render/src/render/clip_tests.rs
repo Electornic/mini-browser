@@ -212,6 +212,7 @@ fn clipped_rounded_rect_and_shadow_stop_at_the_clip() {
             rect: rect(0.0, 0.0, 8.0, 8.0),
             blur_radius: 0.0,
             color: RED,
+            hole: None,
         }),
     ] {
         let buffer = rasterize(&[clipped(clip, command.clone())], 8, 8);

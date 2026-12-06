@@ -441,6 +441,7 @@ mod tests {
                     rect: rect(x, y, 10.0, 6.0),
                     blur_radius: self.below(9) as f32,
                     color: crate::css::Color::BLACK,
+                    hole: None,
                 }),
                 6 => DisplayCommand::RoundedRect(
                     crate::css::Color::BLACK,

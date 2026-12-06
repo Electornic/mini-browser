@@ -8,12 +8,12 @@ use crate::{
     style::StyledNode,
 };
 
-use super::block::{Floats, layout_node, layout_out_of_flow_in_block, text_indent};
-use super::flex::{is_flex_container, layout_flex_children, row_flex_measure_gaps};
-use super::grid::{is_grid_container, layout_grid_children};
+use super::block::{Floats, layout_block_flow_children, text_indent};
+use super::flex::{is_column_flex, is_flex_container, layout_flex_children, row_flex_measure_gaps};
+use super::grid::{is_grid_container, is_one_column_grid, layout_grid_children};
 use super::{
-    BoxType, Dimensions, LayoutBox, Rect, apply_relative_offset, child_height, clamp_height,
-    clamp_width, collapsed_text, container_box_type, containing_block_height, content_width_value,
+    BoxType, Dimensions, LayoutBox, Rect, apply_relative_offset, clamp_height, clamp_width,
+    collapsed_text, container_box_type, containing_block_height, content_width_value,
     definite_height, edge_sizes, has_float, in_intrinsic_probe, intrinsic_height, intrinsic_width,
     is_display_none, is_out_of_flow, length_value, outer_rect, ratio_content_height,
     ratio_content_width, ratio_used_height, with_containing_block_height,
@@ -471,7 +471,9 @@ pub(super) fn is_inline_node(node: &StyledNode) -> bool {
         Some(Value::Keyword(keyword)) if keyword == "block" => return false,
         // inline-block participates in inline flow (sits on a line) but is sized
         // and laid out internally like a block — that dispatch happens later.
-        Some(Value::Keyword(keyword)) if keyword == "inline" || keyword == "inline-block" => {
+        Some(Value::Keyword(keyword))
+            if keyword == "inline" || is_atomic_inline_keyword(keyword) =>
+        {
             return true;
         }
         _ => {}
@@ -541,8 +543,16 @@ pub(super) fn is_replaced(node: &StyledNode) -> bool {
             || element.tag_name.eq_ignore_ascii_case("svg"))
 }
 
-fn is_inline_block(node: &StyledNode) -> bool {
-    matches!(node.value("display"), Some(Value::Keyword(keyword)) if keyword == "inline-block")
+/// An atomic inline box laid out inside like a block container:
+/// `inline-block`, and `inline-flex` / `inline-grid` (compat round 7 3c —
+/// those two were left to the tag list, so a `div` one was a block and an
+/// `a` one a plain inline box).
+pub(super) fn is_inline_block(node: &StyledNode) -> bool {
+    matches!(node.value("display"), Some(Value::Keyword(keyword)) if is_atomic_inline_keyword(keyword))
+}
+
+fn is_atomic_inline_keyword(keyword: &str) -> bool {
+    matches!(keyword, "inline-block" | "inline-flex" | "inline-grid")
 }
 
 /// Keyed by node (and generated part — a `::before` box carries its host's
@@ -727,16 +737,60 @@ pub(super) fn inline_block_shrink_to_fit_width(node: &StyledNode, available_widt
         // form, not the raw source. Same form display_list emits, so the
         // glyph row aligns with the inline box.
         NodeType::Text(text) => measure_inline_text(node, &collapsed_text(node, text)),
-        NodeType::Element(_) => {
-            node.children
-                .iter()
-                .filter(|child| takes_inline_space(child))
-                .map(|child| inline_total_size(child, available_width).width)
-                .sum::<f32>()
-                + row_flex_measure_gaps(node, available_width)
-        }
+        NodeType::Element(_) => natural_children_width(node, available_width),
     };
     natural.min(available_width).max(0.0)
+}
+
+/// The width `node`'s children want side by side where they share a line.
+/// A row flex container or grid, or inline content: all of them, summed.
+/// A block flow (compat round 7 3c, live-qa G1b): its widest line — an
+/// inline run and the floats beside it — or its widest block child; each
+/// block child is a line of its own. Summing every block child made
+/// enwiki's logo 290px for Chrome's 140 and pushed its search box onto a
+/// second row. A column flex container, or a grid with one column (no
+/// tracks): its widest item.
+fn natural_children_width(node: &StyledNode, available_width: f32) -> f32 {
+    let width = |child: &StyledNode| inline_total_size(child, available_width).width;
+    let in_flow = |child: &&StyledNode| takes_inline_space(child);
+    if is_column_flex(node) || is_one_column_grid(node) {
+        return node
+            .children
+            .iter()
+            .filter(in_flow)
+            .map(width)
+            .fold(0.0, f32::max);
+    }
+    if is_flex_container(node) || is_grid_container(node) || uses_inline_flow(node) {
+        return node.children.iter().filter(in_flow).map(width).sum::<f32>()
+            + row_flex_measure_gaps(node, available_width);
+    }
+    let mut widest = 0.0_f32;
+    let mut line = 0.0_f32;
+    for group in group_block_children(&node.children) {
+        match group {
+            BlockChild::InlineRun(range) => {
+                line += node.children[range]
+                    .iter()
+                    .filter(in_flow)
+                    .map(width)
+                    .sum::<f32>();
+            }
+            BlockChild::Single(i) => {
+                let child = &node.children[i];
+                if !takes_inline_space(child) {
+                    continue;
+                }
+                if has_float(child) {
+                    line += width(child);
+                } else {
+                    widest = widest.max(line).max(width(child));
+                    line = 0.0;
+                }
+            }
+        }
+    }
+    widest.max(line)
 }
 
 pub(super) fn layout_inline_block_node(
@@ -866,21 +920,14 @@ fn layout_inline_block_node_as(
                 indent,
             )
         } else {
-            let mut child_cursor_y = content_y;
-            let children = node
-                .children
-                .iter()
-                .filter(|child| !is_display_none(child))
-                .map(|child| {
-                    if is_out_of_flow(child) {
-                        // Out of flow: shrink-to-fit, no cursor move (S7).
-                        layout_out_of_flow_in_block(child, content_x, child_cursor_y, content_width)
-                    } else {
-                        layout_node(child, content_x, &mut child_cursor_y, content_width)
-                    }
-                })
-                .collect::<Vec<_>>();
-            (children, child_height(node, content_y, child_cursor_y))
+            // The same block flow a block runs (compat round 7 3c, live-qa
+            // G1a): inline runs grouped into line boxes, inter-element
+            // whitespace dropped, floats placed, sibling margins collapsed.
+            // Each child used to be laid out on its own — a whitespace text
+            // node between two blocks became a line of its own (enwiki's
+            // header was 256px tall for Chrome's ~80), and floats were
+            // stacked as blocks.
+            layout_block_flow_children(node, content_x, content_y, content_width)
         }
     });
 

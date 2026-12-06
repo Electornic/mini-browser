@@ -13,8 +13,9 @@ use super::{
     shift_layout_subtree,
 };
 
+/// `grid` or `inline-grid` (compat round 7 3c — see `is_flex_container`).
 pub(super) fn is_grid_container(node: &StyledNode) -> bool {
-    matches!(node.value("display"), Some(Value::Keyword(keyword)) if keyword == "grid")
+    matches!(node.value("display"), Some(Value::Keyword(keyword)) if keyword == "grid" || keyword == "inline-grid")
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -466,6 +467,12 @@ fn definite_track_size(track: &TrackSize, calcs: &[Calc], base: Option<f32>) -> 
         .or(min)
         .unwrap_or(0.0)
         .max(0.0)
+}
+
+/// A grid with no column tracks (no template, no areas): one implicit
+/// column, its items stacked.
+pub(super) fn is_one_column_grid(container: &StyledNode) -> bool {
+    is_grid_container(container) && effective_column_tracks(container, 0.0, 0.0).tracks.len() <= 1
 }
 
 /// `grid-template-columns`, widened to the column count
