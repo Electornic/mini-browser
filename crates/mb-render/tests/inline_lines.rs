@@ -1,0 +1,302 @@
+//! Inline continuation (compat round 7 3g), with real shaping — line
+//! breaking needs the shared font system, so these live in their own test
+//! binary (see `shaped_text.rs`).
+//!
+//! Until 3g a text node after a link dropped whole to the next line when it
+//! didn't fit the room left, and the inline after a multi-line text started
+//! a new line at x = 0. Chrome fills the line and continues on the last one.
+
+use mb_dom::html;
+use mb_render::layout::{self, BoxType, LayoutBox, Rect};
+use mb_render::{chrome::CHROME_HEIGHT, input::WindowInput, render, view};
+use mb_style::{css, style};
+
+fn fonts() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| mb_render::font_system::install_fonts(&[]));
+}
+
+const BASE_CSS: &str = "body { margin: 0; } p { margin: 0; font-size: 16px; }";
+/// `line-height: normal` at 16px.
+const LINE: f32 = 19.2;
+
+fn lay_out(body: &str, css_source: &str) -> LayoutBox {
+    fonts();
+    let document = html::parse(&format!("<html><body>{body}</body></html>")).unwrap();
+    let root = *document.roots().last().unwrap();
+    let sheet = css::parse(&format!("{BASE_CSS} {css_source}")).unwrap();
+    let styled = style::style_tree(&document, root, &[sheet]);
+    layout::layout_tree(&styled, 800.0)
+}
+
+fn element_id(b: &LayoutBox) -> Option<&str> {
+    let BoxType::BlockNode(node) = &b.box_type else {
+        return None;
+    };
+    match &node.node_type {
+        mb_dom::dom::NodeType::Element(e) => e.attributes.get("id").map(String::as_str),
+        _ => None,
+    }
+}
+
+/// Every box of the element with `id` (one per line it spans), in order.
+fn boxes<'a>(b: &'a LayoutBox, id: &str, out: &mut Vec<&'a LayoutBox>) {
+    if element_id(b) == Some(id) {
+        out.push(b);
+    }
+    for child in &b.children {
+        boxes(child, id, out);
+    }
+}
+
+fn rects(layout: &LayoutBox, id: &str) -> Vec<Rect> {
+    let mut found = Vec::new();
+    boxes(layout, id, &mut found);
+    found.iter().map(|b| b.dimensions.content).collect()
+}
+
+/// Every text box under `b` in document order: (text, rect).
+fn text_boxes(b: &LayoutBox, out: &mut Vec<(String, Rect)>) {
+    if let BoxType::BlockNode(node) = &b.box_type
+        && let mb_dom::dom::NodeType::Text(text) = &node.node_type
+        && !text.trim().is_empty()
+    {
+        out.push((text.clone(), b.dimensions.content));
+    }
+    for child in &b.children {
+        text_boxes(child, out);
+    }
+}
+
+fn texts(layout: &LayoutBox) -> Vec<(String, Rect)> {
+    let mut out = Vec::new();
+    text_boxes(layout, &mut out);
+    out
+}
+
+fn right(r: Rect) -> f32 {
+    r.x + r.width
+}
+
+fn close(a: f32, b: f32) -> bool {
+    (a - b).abs() < 0.01
+}
+
+/// No line after the first starts with a space; the fragments read in
+/// order and never overlap.
+fn assert_lines_read_in_order(layout: &LayoutBox) {
+    let all = texts(layout);
+    for (text, rect) in &all {
+        if rect.y > 0.0 && rect.x == 0.0 {
+            assert!(!text.starts_with(' '), "line starts with a space: {text:?}");
+        }
+    }
+    for pair in all.windows(2) {
+        let ((ta, a), (tb, b)) = (&pair[0], &pair[1]);
+        if close(a.y, b.y) {
+            assert!(
+                b.x >= right(*a) - 0.01,
+                "{ta:?} {a:?} overlaps {tb:?} {b:?}"
+            );
+        } else {
+            assert!(b.y > a.y, "{tb:?} {b:?} above {ta:?} {a:?}");
+        }
+    }
+}
+
+/// The repro from the live smoke after 3-1 (synthetic): `#l2` sits on the
+/// second line after "fifteen", the text after `#l1` continues the first.
+#[test]
+fn text_after_a_link_fills_the_line_and_the_next_link_continues() {
+    let layout = lay_out(
+        r##"<p id=p style="width:400px">One two three four five six <a id="l1" href="#">link</a> seven eight nine ten eleven twelve thirteen fourteen fifteen <a id="l2" href="#">end</a></p>"##,
+        "",
+    );
+    let l1 = rects(&layout, "l1");
+    let l2 = rects(&layout, "l2");
+    assert_eq!((l1.len(), l2.len()), (1, 1));
+    let (l1, l2) = (l1[0], l2[0]);
+    assert_eq!(l1.y, 0.0, "{l1:?}");
+    // Before 3g: x = 0 on the third line (y = 38.4).
+    assert!(close(l2.y, LINE), "second line: {l2:?}");
+    assert!(l2.x > 100.0, "after fifteen: {l2:?}");
+
+    let all = texts(&layout);
+    let seven: Vec<&(String, Rect)> = all
+        .iter()
+        .filter(|(t, _)| t.contains("seven") || t.contains("fifteen"))
+        .collect();
+    assert_eq!(seven.len(), 2, "one box per line: {seven:?}");
+    let (first, rest) = (seven[0].1, seven[1].1);
+    assert_eq!(first.y, 0.0);
+    assert!(
+        close(first.x, right(l1)),
+        "continues after the link: {first:?}"
+    );
+    assert!(right(first) <= 400.01, "{first:?}");
+    assert_eq!(rest.x, 0.0);
+    assert!(close(rest.y, LINE));
+    assert!(
+        close(l2.x, right(rest)),
+        "end of the last row: {rest:?} {l2:?}"
+    );
+    assert_lines_read_in_order(&layout);
+    let p = rects(&layout, "p")[0];
+    assert!(close(p.height, 2.0 * LINE), "two lines: {p:?}");
+}
+
+/// A link whose words run past the line end has a box per line; links
+/// (underline / click rects) and the hit test find both.
+#[test]
+fn link_across_two_lines_has_a_box_and_a_hit_per_line() {
+    let layout = lay_out(
+        r#"<p id=p style="width:300px">Some words before the link here <a id=l href="/x">a link whose words run past the end of the line</a> and after.</p>"#,
+        "",
+    );
+    let fragments = {
+        let mut found = Vec::new();
+        boxes(&layout, "l", &mut found);
+        found
+    };
+    assert_eq!(fragments.len(), 2, "one per line");
+    let (a, b) = (
+        fragments[0].dimensions.content,
+        fragments[1].dimensions.content,
+    );
+    assert_eq!(a.y, 0.0);
+    assert!(a.x > 0.0 && right(a) <= 300.01, "{a:?}");
+    assert_eq!(b.x, 0.0);
+    assert!(close(b.y, LINE), "{b:?}");
+
+    // Link rects: one per text fragment inside the link.
+    let links: Vec<Rect> =
+        view::collect_link_targets(&layout, None, false, render::Affine::IDENTITY)
+            .into_iter()
+            .filter(|t| t.href == "/x")
+            .map(|t| t.rect)
+            .collect();
+    assert!(links.iter().any(|r| r.y == 0.0 && r.x >= a.x), "{links:?}");
+    assert!(
+        links.iter().any(|r| close(r.y, LINE) && r.x == 0.0),
+        "{links:?}"
+    );
+
+    // The hit test at either fragment's centre lands in the link's text.
+    let link_text = |fragment: &LayoutBox| match &fragment.children[0].box_type {
+        BoxType::BlockNode(node) => node.node_id,
+        _ => panic!("text box"),
+    };
+    let hit = |x: f32, y: f32| {
+        let input = WindowInput {
+            mouse_position: Some((x, y + CHROME_HEIGHT)),
+            ..WindowInput::default()
+        };
+        view::compute_hovered_hit(&input, &layout, &layout::ClipTable::default(), 0.0)
+            .and_then(|h| h.node_id)
+    };
+    let text_id = link_text(fragments[0]);
+    assert_eq!(link_text(fragments[1]), text_id, "the same text node");
+    for r in [a, b] {
+        assert_eq!(
+            hit(r.x + r.width / 2.0, r.y + r.height / 2.0),
+            Some(text_id)
+        );
+    }
+    // Not the link: the words before it on the first line, and the words
+    // after it on the second.
+    assert_ne!(hit(5.0, LINE / 2.0), Some(text_id));
+    assert_ne!(hit(right(b) + 5.0, LINE * 1.5), Some(text_id));
+    assert_lines_read_in_order(&layout);
+}
+
+/// `text-indent` (3b) moves the first line; the text continuing after an
+/// inline on that line still wraps at the container's edge.
+#[test]
+fn text_indent_and_continuation() {
+    let layout = lay_out(
+        r#"<p id=p style="width:300px; text-indent: 40px">Indented words <b id=b>bold</b> then a long run of plain words that wraps onto the next line</p>"#,
+        "",
+    );
+    let all = texts(&layout);
+    assert!(all[0].0.starts_with("Indented"));
+    assert_eq!(all[0].1.x, 40.0);
+    let b = rects(&layout, "b");
+    assert_eq!(b.len(), 1);
+    assert_eq!(b[0].y, 0.0);
+    let then: Vec<Rect> = all
+        .iter()
+        .filter(|(t, _)| t.contains("then") || t.contains("next line"))
+        .map(|(_, r)| *r)
+        .collect();
+    assert!(then.len() >= 2, "{then:?}");
+    assert!(
+        close(then[0].x, right(b[0])) && then[0].y == 0.0,
+        "{then:?}"
+    );
+    assert!(right(then[0]) <= 300.01, "{then:?}");
+    assert_eq!((then[1].x, then[1].y), (0.0, LINE), "{then:?}");
+    assert_lines_read_in_order(&layout);
+}
+
+/// A `nowrap` piece that doesn't fit the room left moves to the next line
+/// whole (no break inside it); the words before it fill the line.
+#[test]
+fn nowrap_piece_mid_line_moves_whole() {
+    let layout = lay_out(
+        r#"<p id=p style="width:300px">The words before the piece fill up much <span id=n style="white-space:nowrap">a nowrap piece of text</span> and words after it</p>"#,
+        "",
+    );
+    let n = rects(&layout, "n");
+    assert_eq!(n.len(), 1, "never split: {n:?}");
+    let all = texts(&layout);
+    let before: Vec<Rect> = all
+        .iter()
+        .filter(|(t, _)| t.contains("before") || t.contains("much"))
+        .map(|(_, r)| *r)
+        .collect();
+    let last_before = *before.last().unwrap();
+    if n[0].y == 0.0 {
+        panic!("the test text must not fit: {n:?} after {last_before:?}");
+    }
+    assert!(right(last_before) + n[0].width > 300.0, "it didn't fit");
+    assert_eq!(n[0].x, 0.0, "starts the next line: {n:?}");
+    let piece: Vec<&(String, Rect)> = all.iter().filter(|(t, _)| t.contains("nowrap")).collect();
+    assert_eq!(piece.len(), 1);
+    assert_eq!(piece[0].0, "a nowrap piece of text");
+    assert_lines_read_in_order(&layout);
+}
+
+/// A paragraph of plain words, bold runs and links (one nested in bold):
+/// every line but the last is filled — the next line's first word would
+/// not have fit — and the pieces read in order without overlapping.
+#[test]
+fn mixed_bold_and_link_paragraph_fills_its_lines() {
+    let width = 260.0;
+    let layout = lay_out(
+        r#"<p id=p style="width:260px">Alpha <b>bravo charlie</b> delta <a href="/e">echo foxtrot golf</a> hotel <b>india <a href="/j">juliet kilo</a> lima</b> mike november oscar papa quebec romeo.</p>"#,
+        "",
+    );
+    assert_lines_read_in_order(&layout);
+    let all = texts(&layout);
+    let mut lines: Vec<(f32, f32, String)> = Vec::new(); // (y, right, first word)
+    for (text, rect) in &all {
+        match lines.last_mut() {
+            Some(line) if close(line.0, rect.y) => line.1 = right(*rect),
+            _ => lines.push((
+                rect.y,
+                right(*rect),
+                text.split_whitespace().next().unwrap_or("").to_string(),
+            )),
+        }
+    }
+    assert!(lines.len() >= 3, "{lines:?}");
+    for pair in lines.windows(2) {
+        let gap = width - pair[0].1;
+        // Bold words measure a little wider than regular: 20% slack.
+        let next = render::measure_text_width(&format!(" {}", pair[1].2), 16.0) * 1.2;
+        assert!(
+            gap < next,
+            "line {pair:?} left {gap}px, the next word needs {next}"
+        );
+    }
+}

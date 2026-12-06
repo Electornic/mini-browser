@@ -34,6 +34,22 @@ pub(super) fn layout_inline_children(
     // `text-indent` (compat round 7 3b): the first line starts `indent`
     // from the start edge and has that much less room (more, when it is
     // negative — `-9999px` puts the whole label on one line off screen).
+    // Compat round 7 3g: text and plain inline elements continue on the
+    // current line (`line_flow`). Intrinsic-size probes keep the one-box
+    // packing below — min-/max-content stay what they were.
+    if !in_intrinsic_probe() {
+        let (mut boxes, lines_height) = super::line_flow::layout_lines(
+            children,
+            content_x,
+            content_y,
+            content_width,
+            align,
+            indent,
+        );
+        let height =
+            place_out_of_flow_and_floats(children, content_x, content_y, content_width, &mut boxes);
+        return (boxes, lines_height.max(height));
+    }
     let mut lines: Vec<Vec<usize>> = Vec::new();
     let mut line_widths: Vec<f32> = Vec::new();
     let mut current_line: Vec<usize> = Vec::new();
@@ -147,6 +163,22 @@ pub(super) fn layout_inline_children(
         line_y += line_height;
     }
 
+    let floats_height =
+        place_out_of_flow_and_floats(children, content_x, content_y, content_width, &mut boxes);
+    let height = (max_bottom - content_y).max(floats_height);
+    (boxes, height)
+}
+
+/// After the lines: absolute children at the content origin and floats
+/// beside each other at the top of the run. Returns the height the floats
+/// need below `content_y`.
+fn place_out_of_flow_and_floats(
+    children: &[StyledNode],
+    content_x: f32,
+    content_y: f32,
+    content_width: f32,
+    boxes: &mut Vec<LayoutBox>,
+) -> f32 {
     // Lay out absolute children at the parent's content origin (their static
     // position approximation). Pass 2 will replace this with the offsets
     // resolved against their containing block.
@@ -173,14 +205,11 @@ pub(super) fn layout_inline_children(
     {
         boxes.push(floats.place(child, content_y));
     }
-    let max_float_bottom = floats.bottom();
-
-    // The container needs to grow to enclose its tallest float too —
-    // otherwise `<p>text<aside style="float: right; height: 200px">…</aside>
-    // </p>` would close at the inline run's bottom and the float would
-    // visually spill below the paragraph background.
-    let height = (max_bottom - content_y).max(max_float_bottom - content_y);
-    (boxes, height)
+    // The container grows to enclose its tallest float too — otherwise
+    // `<p>text<aside style="float: right; height: 200px">…</aside></p>`
+    // would close at the inline run's bottom and the float would spill
+    // below the paragraph background.
+    floats.bottom() - content_y
 }
 
 /// Compat round 4 3c-2 (shape S3): an inline element wider than a whole
@@ -192,7 +221,7 @@ pub(super) fn layout_inline_children(
 /// than a line). It starts a new line instead of continuing the one
 /// before it — the difference from Chrome. Not while probing a size: the
 /// min-/max-content of inline content stays what it was (F1b/5f).
-fn splits_across_lines(child: &StyledNode, child_width: f32, line_width: f32) -> bool {
+pub(super) fn splits_across_lines(child: &StyledNode, child_width: f32, line_width: f32) -> bool {
     line_width > 0.0
         && child_width > line_width + 0.5
         && !in_intrinsic_probe()
@@ -605,7 +634,7 @@ pub(super) fn with_inline_size_memo<R>(pass: impl FnOnce() -> R) -> R {
     pass()
 }
 
-fn inline_total_size(node: &StyledNode, parent_width: f32) -> Rect {
+pub(super) fn inline_total_size(node: &StyledNode, parent_width: f32) -> Rect {
     // Percent heights make the size depend on the containing block's
     // height too (step 1p).
     let cb_height = containing_block_height().map_or(u32::MAX, f32::to_bits);
@@ -1085,7 +1114,7 @@ pub(crate) fn text_never_wraps(node: &StyledNode) -> bool {
     )
 }
 
-fn inline_font_size(node: &StyledNode) -> f32 {
+pub(super) fn inline_font_size(node: &StyledNode) -> f32 {
     // font-size is always Px after the style pass, so the percent base is irrelevant here.
     length_value(node, "font-size", 0.0).unwrap_or(16.0)
 }
@@ -1154,7 +1183,7 @@ fn inline_font_family(node: &StyledNode) -> Option<String> {
 /// child's font (which is ~0.33× the parent under the `font-size:
 /// smaller` ratio) is the conservative offset Chrome and Firefox both
 /// land near for footnote markers.
-fn vertical_align_shift_dy(node: &StyledNode) -> Option<f32> {
+pub(super) fn vertical_align_shift_dy(node: &StyledNode) -> Option<f32> {
     match node.value("vertical-align") {
         Some(Value::Keyword(keyword)) => match keyword.as_str() {
             "super" => Some(-0.4 * inline_font_size(node)),
@@ -1165,7 +1194,7 @@ fn vertical_align_shift_dy(node: &StyledNode) -> Option<f32> {
     }
 }
 
-fn inline_font_weight(node: &StyledNode) -> u16 {
+pub(super) fn inline_font_weight(node: &StyledNode) -> u16 {
     // Mirrors `display_list::font_weight_value`: keyword bold/normal map to
     // 700/400, numeric values pass through clamped, anything else falls
     // back to the cosmic-text default of 400. Inline measurement consults

@@ -17,6 +17,7 @@ mod flex;
 mod grid;
 mod inline;
 mod line_clamp;
+mod line_flow;
 mod properties;
 mod table;
 mod taffy_bridge;

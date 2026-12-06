@@ -469,7 +469,8 @@ fn has_aria_hidden_true(document: &Document, id: NodeId) -> bool {
 
 /// Where `id` can be clicked: each of its boxes' border box mapped through
 /// the paint transforms (page coordinates, the space the hit test and the
-/// clip table use), cut to the box's overflow clip, unioned. `None` = no
+/// clip table use), cut to the box's overflow clip, unioned — or, for an
+/// inline with a box per line (compat round 7 3g), its first visible line. `None` = no
 /// box; `Some(Err(()))` = boxes exist but the clip hides all of them.
 /// Under a rotation the box's bounding box stands in (the hit test maps
 /// the point back exactly; the bounding-box centre is inside for the
@@ -484,7 +485,9 @@ pub(crate) fn find_visible_rect(
     scroll: Scrolled<'_>,
 ) -> Option<Result<Rect, ()>> {
     let mut found = false;
+    let mut fragments = 0;
     let mut visible: Option<Rect> = None;
+    let mut first_line: Option<Rect> = None;
     let mut stack = vec![(layout_box, Affine::IDENTITY)];
     while let Some((b, inherited)) = stack.pop() {
         if styled_node(b).is_some_and(|n| n.is_generated()) {
@@ -498,8 +501,12 @@ pub(crate) fn find_visible_rect(
             && node.node_id == id
         {
             found = true;
+            fragments += 1;
             let page = moved(page_rect(border_box(b), matrix), shift_of(scroll, id));
             if let Some(part) = visible_part(clips, scroll, id, page) {
+                if first_line.is_none() && part.width > 0.0 && part.height > 0.0 {
+                    first_line = Some(part);
+                }
                 visible = Some(visible.map_or(part, |v| union(v, part)));
             }
         }
@@ -508,6 +515,13 @@ pub(crate) fn find_visible_rect(
         }
     }
     if found {
+        // A node with a box per line (compat round 7 3g — an inline laid
+        // out across lines) is pressed on its first visible line, as
+        // WebDriver presses the first client rect: the union's centre can
+        // sit on other text between the lines.
+        if fragments > 1 {
+            return Some(first_line.or(visible).ok_or(()));
+        }
         return Some(visible.ok_or(()));
     }
     contents_click_rect(layout_box, id, clips, scroll)

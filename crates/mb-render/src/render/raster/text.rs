@@ -76,6 +76,11 @@ pub fn clear_measure_cache() {
     {
         map.clear();
     }
+    if let Some(slot) = WRAP_CACHE.get()
+        && let Ok(mut map) = slot.lock()
+    {
+        map.clear();
+    }
 }
 
 // Measures the rendered width of `text` at `font_size`. Callers use this to
@@ -239,6 +244,89 @@ fn measure_with_cosmic(
         map.insert(key, result);
     }
     Some(result)
+}
+
+/// Where each visual line of `text` starts when cosmic-text wraps it at
+/// `width` (compat round 7 3g — layout breaks a text node into one box per
+/// line so the next inline continues on its last line). Byte offsets into
+/// `text`, the first always 0, ascending. `words_only` never breaks inside
+/// a word: a word wider than `width` overflows its line (the first line of
+/// a text placed after other content — it moves to the next line instead);
+/// otherwise the default `WordOrGlyph`, the wrap paint used for a whole
+/// box. `None` without the shared font system, or for a single-paragraph
+/// assumption breach (a preserved newline — callers pass collapsed text).
+pub fn wrap_line_starts(
+    text: &str,
+    font_size: f32,
+    width: f32,
+    family_keyword: Option<&str>,
+    font_weight: u16,
+    words_only: bool,
+) -> Option<Vec<usize>> {
+    let size = painted_font_size(font_size);
+    if size == 0.0 || !width.is_finite() || text.contains('\n') {
+        return None;
+    }
+    let key = WrapKey {
+        text: text.to_string(),
+        font_size_bits: size.to_bits(),
+        width_bits: width.to_bits(),
+        family: family_keyword.map(str::to_string),
+        weight: font_weight,
+        words_only,
+    };
+    if let Ok(map) = wrap_cache().lock()
+        && let Some(hit) = map.get(&key)
+    {
+        return Some(hit.clone());
+    }
+    let slot = crate::font_system::shared_font_system()?;
+    let mut fs = slot.lock().ok()?;
+    let mut buffer = Buffer::new(&mut fs, Metrics::new(size, size * 1.2));
+    let mut buffer = buffer.borrow_with(&mut fs);
+    buffer.set_size(Some(width.max(0.0)), None);
+    if words_only {
+        buffer.set_wrap(cosmic_text::Wrap::Word);
+    }
+    let attrs = attrs_for_run(family_keyword, font_weight);
+    buffer.set_text(text, &attrs, Shaping::Advanced, None);
+    buffer.shape_until_scroll(true);
+    let mut starts = vec![0];
+    for run in buffer.layout_runs() {
+        // A line starts at its first glyph in text order (an RTL run's
+        // glyphs are stored visually); the spaces at a break belong to
+        // the line before (they hang).
+        let Some(start) = run.glyphs.iter().map(|g| g.start).min() else {
+            continue;
+        };
+        if start > *starts.last().unwrap_or(&0) && start < text.len() {
+            starts.push(start);
+        }
+    }
+    drop(fs);
+    if let Ok(mut map) = wrap_cache().lock() {
+        if map.len() >= MEASURE_CACHE_MAX {
+            map.clear();
+        }
+        map.insert(key, starts.clone());
+    }
+    Some(starts)
+}
+
+#[derive(Hash, PartialEq, Eq, Clone)]
+struct WrapKey {
+    text: String,
+    font_size_bits: u32,
+    width_bits: u32,
+    family: Option<String>,
+    weight: u16,
+    words_only: bool,
+}
+
+static WRAP_CACHE: OnceLock<Mutex<HashMap<WrapKey, Vec<usize>>>> = OnceLock::new();
+
+fn wrap_cache() -> &'static Mutex<HashMap<WrapKey, Vec<usize>>> {
+    WRAP_CACHE.get_or_init(|| Mutex::new(HashMap::with_capacity(256)))
 }
 
 /// The largest font size (device px) we rasterize. Glyphs are rendered as

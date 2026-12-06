@@ -274,9 +274,10 @@ fn inline_wrapping_a_block_takes_the_container_width() {
 fn inline_wider_than_its_line_wraps_inside_it() {
     // 3c-2 (shape S3). enwiki's references: `li > span.reference-text >
     // cite > (text, a, i, a…)` was one unbreakable atom 2,338px wide in
-    // a 706px column, the `doi`/`ISBN` links off to the right. Now the
-    // too-wide inline takes lines of its own at the column's width and
-    // its pieces wrap inside it — every link within the column.
+    // a 706px column, the `doi`/`ISBN` links off to the right. 3c-2 gave
+    // the too-wide inline lines of its own; since compat round 7 3g it
+    // continues the line after `^` and breaks into one fragment per line,
+    // like Chrome — every link within the column either way.
     let piece = r#"<a class="l" href="x">a link with words</a> some plain text in between, "#;
     let layout = page(
         &format!(
@@ -287,26 +288,31 @@ fn inline_wider_than_its_line_wraps_inside_it() {
         (800.0, 600.0),
     );
     let li = content(&layout, "li");
-    let reference = content(&layout, "ref");
-    assert!(reference.width <= li.width + 0.5, "{reference:?} in {li:?}");
-    assert!(
-        reference.y > content(&layout, "back").y,
-        "starts its own line"
-    );
-    assert!(reference.height > 20.0, "several lines: {reference:?}");
-    fn links(b: &LayoutBox, out: &mut Vec<super::super::Rect>) {
+    fn boxes(b: &LayoutBox, class: &str, out: &mut Vec<super::super::Rect>) {
         if box_styled_node(b).is_some_and(|n| {
             matches!(&n.node_type,
-            crate::dom::NodeType::Element(e) if e.attributes.get("class").is_some_and(|c| c == "l"))
+            crate::dom::NodeType::Element(e) if e.attributes.get("class").is_some_and(|c| c == class))
         }) {
             out.push(b.dimensions.content);
         }
         for c in &b.children {
-            links(c, out);
+            boxes(c, class, out);
         }
     }
+    let mut fragments = Vec::new();
+    boxes(&layout, "ref", &mut fragments);
+    assert!(fragments.len() > 1, "one per line: {fragments:?}");
+    let back = content(&layout, "back");
+    assert_eq!(fragments[0].y, back.y, "continues the `^` line");
+    assert!(fragments[0].x > back.x);
+    for fragment in &fragments {
+        assert!(
+            fragment.x + fragment.width <= li.x + li.width + 0.5,
+            "{fragment:?} in {li:?}"
+        );
+    }
     let mut found = Vec::new();
-    links(&layout, &mut found);
+    boxes(&layout, "l", &mut found);
     assert_eq!(found.len(), 12);
     for link in found {
         assert!(

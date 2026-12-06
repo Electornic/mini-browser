@@ -27,6 +27,7 @@
     var nodeNext = globalThis.__mb_node_next_sibling;
     var nodeFirst = globalThis.__mb_node_first_child;
     var boxMetrics = globalThis.__mb_elem_box_metrics;
+    var clientRects = globalThis.__mb_elem_client_rects;
     var getAttr = globalThis.__mb_elem_get_attribute;
     var setAttr = globalThis.__mb_elem_set_attribute;
     var removeAttr = globalThis.__mb_elem_remove_attribute;
@@ -467,7 +468,18 @@
     elementProto.getClientRects = function () {
         var m = boxMetrics(this._nodeId);
         var list = [];
-        if (m) {
+        // One rectangle per line for an inline laid out across lines
+        // (compat round 7 3g).
+        var lines = m ? clientRects(this._nodeId) : null;
+        if (lines) {
+            for (var i = 0; i + 3 < lines.length; i += 4) {
+                apply(push, list, [{
+                    x: lines[i], y: lines[i + 1], width: lines[i + 2], height: lines[i + 3],
+                    left: lines[i], top: lines[i + 1],
+                    right: lines[i] + lines[i + 2], bottom: lines[i + 1] + lines[i + 3],
+                }]);
+            }
+        } else if (m) {
             apply(push, list, [{
                 x: m[0], y: m[1], width: m[2], height: m[3],
                 left: m[0], top: m[1], right: m[0] + m[2], bottom: m[1] + m[3],

@@ -944,6 +944,7 @@ pub(super) fn register_element_hooks(
     // scroll containers' offsets are folded in here, at read time (compat
     // round 5 1c), so a scroll needs no new layout.
     let rects = layout_rects.clone();
+    let scroll_lines = scroll.clone();
     globals.set(
         "__mb_elem_box_metrics",
         Func::from(move |id: u32| -> Option<Vec<f64>> {
@@ -970,6 +971,40 @@ pub(super) fn register_element_hooks(
                     r.height as f64,
                 ]
             })
+        }),
+    )?;
+
+    // Each line's box of an element or text laid out across lines (compat
+    // round 7 3g) as flat [x, y, width, height, …], scroll folded in like
+    // `__mb_elem_box_metrics`; null for a node with one box.
+    let rects = layout_rects.clone();
+    let scroll_g = scroll_lines;
+    globals.set(
+        "__mb_elem_client_rects",
+        Func::from(move |id: u32| -> Option<Vec<f64>> {
+            let scroll = scroll_g.borrow();
+            let rects = rects.borrow();
+            let r = rects.get(&NodeId::from_raw(id))?;
+            if r.fragments.is_empty() {
+                return None;
+            }
+            let (sx, sy) = match r.pin_link {
+                Some(link) => scroll.link_shifts.get(&link).copied().unwrap_or((0.0, 0.0)),
+                None => scroll.content_shift(r.container),
+            };
+            Some(
+                r.fragments
+                    .iter()
+                    .flat_map(|f| {
+                        [
+                            (f.x - sx) as f64,
+                            (f.y - sy - scroll.page.1) as f64,
+                            f.width as f64,
+                            f.height as f64,
+                        ]
+                    })
+                    .collect(),
+            )
         }),
     )?;
 

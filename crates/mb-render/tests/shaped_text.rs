@@ -84,9 +84,17 @@ fn wrapped_text_rows_follow_line_height() {
     );
     let t = text(&commands, "one two");
     assert_eq!(t.line_height, Some(24.0));
-    assert_eq!(t.wrap_width, Some(120.0));
+    // Compat round 7 3g: one box — one command — per row, each as wide
+    // as its text (within the 120px line).
+    assert!(t.wrap_width.is_some_and(|w| w <= 120.0), "{t:?}");
     // (24 − 17) / 2: the first line box's half-leading, not the box's.
     assert!((t.y - 3.5).abs() < 0.01, "first row y {}", t.y);
+    let ys: Vec<f32> = texts(&commands).iter().map(|t| t.y).collect();
+    assert!(ys.len() >= 3, "{ys:?}");
+    assert!(
+        ys.windows(2).all(|w| (w[1] - w[0] - 24.0).abs() < 0.01),
+        "{ys:?}"
+    );
 
     let rows = ink_rows(&commands, 200, 200);
     assert!(rows.len() >= 3, "wrapped into rows: {rows:?}");

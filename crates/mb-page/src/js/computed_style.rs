@@ -262,7 +262,7 @@ fn property(
     values: &PropertyMap,
     document: &Document,
     id: NodeId,
-    rect: Option<ElementRect>,
+    rect: Option<&ElementRect>,
     name: &str,
 ) -> String {
     let name = name.trim().to_ascii_lowercase();
@@ -383,8 +383,8 @@ pub(super) fn register_computed_style(
             let Some(values) = styles.values(&document, vp_g.get(), nid) else {
                 return String::new();
             };
-            let rect = rects.borrow().get(&nid).copied();
-            property(values, &document, nid, rect, &name)
+            let rects = rects.borrow();
+            property(values, &document, nid, rects.get(&nid), &name)
         }),
     )?;
     globals.set(

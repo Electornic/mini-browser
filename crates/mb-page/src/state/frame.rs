@@ -465,6 +465,15 @@ fn collect_layout_rects(
         let painted = (!transforms.is_empty())
             .then(|| transforms.map_rect(node_id, border))
             .filter(|p| *p != border);
+        // A node laid out across lines has a box per line (compat round 7
+        // 3g): the rect is their union, each line's box a client rect.
+        if let Some(existing) = out.get_mut(&node_id) {
+            merge_fragment(existing, border, painted.unwrap_or(border));
+            for child in &layout_box.children {
+                collect_layout_rects(child, scrolls, transforms, out);
+            }
+            return;
+        }
         out.insert(
             node_id,
             js::ElementRect {
@@ -481,10 +490,51 @@ fn collect_layout_rects(
                 content_height: d.content.height,
                 container: scroll::container_of(scrolls, node_id),
                 pin_link: scrolls.frame(node_id).map(|frame| frame.link),
+                fragments: Vec::new(),
             },
         );
     }
     for child in &layout_box.children {
         collect_layout_rects(child, scrolls, transforms, out);
+    }
+}
+
+/// Folds another line's box of the same node into its rect: the border
+/// box and client sizes become the union, both boxes are listed.
+fn merge_fragment(rect: &mut js::ElementRect, border: layout::Rect, painted: layout::Rect) {
+    let first_border = layout::Rect {
+        x: rect.x,
+        y: rect.y,
+        width: rect.width,
+        height: rect.height,
+    };
+    if rect.fragments.is_empty() {
+        rect.fragments.push(rect.painted.unwrap_or(first_border));
+    }
+    rect.fragments.push(painted);
+    let union = rect_union(first_border, border);
+    let painted_union = rect_union(rect.painted.unwrap_or(first_border), painted);
+    rect.painted = (painted_union != union).then_some(painted_union);
+    // The other sizes grow with the box (an inline element's are the
+    // bounding box's, as `offsetWidth` is in Chrome).
+    let (grow_w, grow_h) = (union.width - rect.width, union.height - rect.height);
+    rect.client_width += grow_w;
+    rect.client_height += grow_h;
+    rect.content_width += grow_w;
+    rect.content_height += grow_h;
+    rect.x = union.x;
+    rect.y = union.y;
+    rect.width = union.width;
+    rect.height = union.height;
+}
+
+fn rect_union(a: layout::Rect, b: layout::Rect) -> layout::Rect {
+    let x = a.x.min(b.x);
+    let y = a.y.min(b.y);
+    layout::Rect {
+        x,
+        y,
+        width: (a.x + a.width).max(b.x + b.width) - x,
+        height: (a.y + a.height).max(b.y + b.height) - y,
     }
 }

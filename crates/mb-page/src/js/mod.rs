@@ -32,7 +32,7 @@ mod link_tasks;
 /// script reads are from the previous layout (the accepted one-frame lag —
 /// see SPA roadmap Tier 1 #6). Pure scrolling without a relayout leaves
 /// `x/y` stale by the scroll delta until the next rebuild.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct ElementRect {
     /// Where the border box paints when a transform moves it (compat round
     /// 7 1d — its bounding box, document coordinates): what
@@ -62,6 +62,11 @@ pub struct ElementRect {
     /// pushed for that link (`ScrollModel::link_shifts`) instead of
     /// adding up containers.
     pub pin_link: Option<crate::layout::Link>,
+    /// Each line's border box (painted, document coordinates) when the
+    /// element or text is laid out across lines — one layout box per line
+    /// (compat round 7 3g): `getClientRects` lists them, the fields above
+    /// hold their union. Empty for a node with one box.
+    pub fragments: Vec<crate::layout::Rect>,
 }
 
 mod activation;

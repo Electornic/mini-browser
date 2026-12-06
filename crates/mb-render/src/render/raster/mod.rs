@@ -54,7 +54,7 @@ use text::draw_text;
 
 pub use text::{
     clear_measure_cache, measure_text_width, measure_text_wrap, measure_text_wrap_with_family,
-    painted_font_size,
+    painted_font_size, wrap_line_starts,
 };
 
 use super::{Affine, DisplayCommand};

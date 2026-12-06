@@ -980,6 +980,25 @@ mod tests {
     }
 
     #[test]
+    fn link_across_lines_is_pressed_on_its_first_line() {
+        // Compat round 7 3g: the link continues the line after `pre` and
+        // its bold part wraps — a box per line. The union of the two
+        // boxes is centred on `post` (second line); WebDriver presses the
+        // first client rect, so do we.
+        let page = Page::new(
+            "<html><body><p id=p><span id=pre>xxxxxxxxxxxx</span><a id=l href=/x>y<b>z</b></a><span id=post>qqqqqq</span></p></body></html>",
+            "body { margin: 0; } p { margin: 0; width: 160px; font-size: 16px; } b { font-size: 32px; }",
+        );
+        assert_eq!(page.reach("l"), Reach::Reached);
+        let link = page.by_id("l");
+        let rect = visible_rect(&page.view.layout_root, link, &page.view.clips)
+            .unwrap()
+            .unwrap();
+        // 12 toy glyphs of 12px, then the link's `y` on the first line.
+        assert_eq!((rect.x, rect.y, rect.width), (144.0, 0.0, 12.0));
+    }
+
+    #[test]
     fn link_under_an_overlay_is_intercepted_like_chrome() {
         // Today the link still navigates (geometric LinkTarget match), but
         // in Chrome the click lands on the cover: measured by Chrome's rule.
