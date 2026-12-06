@@ -378,6 +378,20 @@ fn relative_fetch_resolves_against_the_document() {
 }
 
 #[test]
+fn a_fetched_response_carries_read_only_headers() {
+    let server = Server::start();
+    let mut b = browser(ApproveMode::Deny);
+    let page = b.navigate(&server.url("/headers")).unwrap();
+    assert!(
+        page.text
+            .iter()
+            .any(|t| t == "text/x-component / true / null / vary=RSC, Next-Url;x-dup=a, b / a, b"),
+        "{}",
+        page.to_text()
+    );
+}
+
+#[test]
 fn detached_nodes_are_not_observed_until_put_back() {
     let server = Server::start();
     let mut b = browser(ApproveMode::Deny);

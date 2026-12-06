@@ -6,6 +6,7 @@
 
 원래 자리: `AGENTS.md` "Build / Test / Lint Commands" 의 기준선 줄(2026-12-06 까지). 앞으로 테스트 수가 바뀌면 `AGENTS.md` 의 한 줄을 고치고 여기에 한 줄을 덧붙인다(최신이 위).
 
+- 2026-12-06 **6차 2단계 양파 1겹**(`r6-onion-1` — velog·daum) — 1631: +2 — `mb-agent` `actions` `a_fetched_response_carries_read_only_headers` · `mb-page` `tests/main_tests/activation.rs` `script_focus_moves_page_focus_after_the_script_and_fires_the_events`. 바꾼 단언 0(`collect_focusable` 의 규칙을 `is_focusable` 로 뽑아냄 — 동작 같음).
 - 2026-12-06 **6차 2d 429 재시도(D1)** — 1629: +1 — `mb-page` `net` `retry_after_reads_seconds_and_http_dates_and_caps_the_wait`.
 - 2026-12-06 **6차 2b `ResizeObserver`** — 1628: +2 — `mb-page` `js/tests/prototypes_geometry.rs` `resize_observer_reports_content_boxes_from_pushed_layout_rects` · `mb-agent` `actions` `resize_observer_reports_after_layout_and_again_when_a_box_changes`. 바꾼 단언 0(`ElementRect` 에 내용 상자 네 필드 — 테스트 생성자 하나에 값만 더함).
 - 2026-12-06 **6차 2a `MutationObserver`** — 1626: +15 — `compat6` 골든 8·9 `#[ignore]` 뗌 · `mb-page` `js::mutation` 2(`records_json_escapes_strings_and_writes_nulls`·`per_observer_queue_drops_the_oldest_past_the_cap`) · `mb-page` `js/tests/mutation.rs` 10(속성 필터·옛 값·`subtree` 밖·`disconnect`·`takeRecords`·이동과 조각·`innerHTML`/`textContent`·한 마이크로태스크 묶음·옵션 검사·전달 상한·작업 상한) · `mb-agent` `actions` `typing_and_a_checkbox_click_queue_no_mutation_records`.

@@ -47,12 +47,71 @@
     });
     globalThis.__mb_response_body = { proto: responseProto, of: bodyOf };
 
-    function makeResponse(ok, status, statusText, url, body) {
+    // `response.headers` (compat round 6 2d — velog: the Next router reads
+    // `res.headers.get('content-type')` before it takes an RSC payload).
+    // Read-only, like a response's guard: names lower-cased, a repeated
+    // name's values joined with ", ", iteration in sorted name order. No
+    // global `Headers` constructor — only what a fetched response carries.
+    var lists = new WeakMapCtor();
+    function listOf(h) {
+        var l = apply(weakGet, lists, [h]);
+        if (!l) throw new TypeErrorCtor('Illegal invocation');
+        return l;
+    }
+    function lower(name) { return String(name).toLowerCase(); }
+    function pairs(h) {
+        var l = listOf(h), out = [];
+        for (var i = 0; i < l.length; i++) out.push([l[i][0], l[i][1]]);
+        return out;
+    }
+    function iterate(h, pick) {
+        var p = pairs(h), i = 0;
+        var it = {
+            next: function () {
+                return i < p.length ? { value: pick(p[i++]), done: false } : { value: undefined, done: true };
+            },
+        };
+        it[Symbol.iterator] = function () { return it; };
+        return it;
+    }
+    var headersProto = {
+        get: function (name) {
+            var l = listOf(this), n = lower(name);
+            for (var i = 0; i < l.length; i++) if (l[i][0] === n) return l[i][1];
+            return null;
+        },
+        has: function (name) { return this.get(name) !== null; },
+        forEach: function (callback, thisArg) {
+            var p = pairs(this);
+            for (var i = 0; i < p.length; i++) apply(callback, thisArg, [p[i][1], p[i][0], this]);
+        },
+        entries: function () { return iterate(this, function (e) { return e; }); },
+        keys: function () { return iterate(this, function (e) { return e[0]; }); },
+        values: function () { return iterate(this, function (e) { return e[1]; }); },
+    };
+    headersProto[Symbol.iterator] = headersProto.entries;
+    function makeHeaders(flat) {
+        var byName = {}, names = [];
+        for (var i = 0; i + 1 < flat.length; i += 2) {
+            var n = lower(flat[i]);
+            if (Object.prototype.hasOwnProperty.call(byName, n)) byName[n] += ', ' + flat[i + 1];
+            else { byName[n] = String(flat[i + 1]); names.push(n); }
+        }
+        names.sort();
+        var list = [];
+        for (var j = 0; j < names.length; j++) list.push([names[j], byName[names[j]]]);
+        var h = Object.create(headersProto);
+        apply(weakSet, lists, [h, list]);
+        return h;
+    }
+
+    function makeResponse(ok, status, statusText, url, body, headers) {
         var res = Object.create(responseProto);
         res.ok = ok;
         res.status = status;
         res.statusText = statusText;
         res.url = url;
+        res.headers = makeHeaders(headers || []);
         apply(weakSet, bodies, [res, { text: body, used: false, stream: null, isLocked: null,
                                        status: status }]);
         return res;
@@ -97,7 +156,7 @@
         }
         try {
             var t = globalThis.__mb_fetch_sync(String(url), method, headers_flat, body);
-            return Promise.resolve(makeResponse(t[0], t[1], t[2], t[3], t[4]));
+            return Promise.resolve(makeResponse(t[0], t[1], t[2], t[3], t[4], t[5]));
         } catch (err) {
             return Promise.reject(err);
         }

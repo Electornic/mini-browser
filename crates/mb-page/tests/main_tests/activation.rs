@@ -395,3 +395,39 @@ fn link_inside_summary_does_not_toggle() {
     assert_eq!(act_js(&mut b, "document.getElementById('d').open"), "false");
     assert!(act_url(&b).ends_with("#in"), "{}", act_url(&b));
 }
+
+// ---- compat round 6 2d: `focus()` / `blur()` from a script ----
+
+#[test]
+fn script_focus_moves_page_focus_after_the_script_and_fires_the_events() {
+    let mut b =
+        act_page(r#"<input id="a"><input id="b"><input id="h" type="hidden"><p id="plain">x</p>"#);
+    act_js(
+        &mut b,
+        "window.log = []; var b = document.getElementById('b');\
+         b.addEventListener('focus', function () { log.push('focus b'); });\
+         b.addEventListener('blur', function () { log.push('blur b'); });\
+         b.focus(); log.push('after call');",
+    );
+    // Queued: the events fire when the host applies it, after the call.
+    assert_eq!(act_focused_id(&b), None);
+    frame(&mut b);
+    assert_eq!(act_focused_id(&b).as_deref(), Some("b"));
+    assert_eq!(act_js(&mut b, "log.join(',')"), "\"after call,focus b\"");
+    // An element Tab can't reach doesn't take focus — and focus stays put.
+    act_js(
+        &mut b,
+        "document.getElementById('h').focus(); document.getElementById('plain').focus();\
+         document.getElementById('a').blur();",
+    );
+    frame(&mut b);
+    assert_eq!(act_focused_id(&b).as_deref(), Some("b"));
+    // `blur()` on the focused element drops focus.
+    act_js(&mut b, "document.getElementById('b').blur();");
+    frame(&mut b);
+    assert_eq!(act_focused_id(&b), None);
+    assert_eq!(
+        act_js(&mut b, "log.join(',')"),
+        "\"after call,focus b,blur b\""
+    );
+}

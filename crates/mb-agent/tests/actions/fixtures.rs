@@ -198,6 +198,12 @@ fn route(
             LANG_PAGE.into(),
         ),
         ("GET", "/app/fetcher") => ("200 OK", String::new(), FETCHER_PAGE.into()),
+        ("GET", "/headers") => ("200 OK", String::new(), HEADERS_PAGE.into()),
+        ("GET", "/rsc") => (
+            "200 OK",
+            "Content-Type: text/x-component\r\nVary: RSC, Next-Url\r\nX-Dup: a\r\nX-Dup: b\r\n".into(),
+            "0:payload".into(),
+        ),
         // A real site over a real network: the document (plus its
         // subresources) takes longer than settle's frame budget lasts.
         ("GET", "/slow") => {
@@ -237,6 +243,22 @@ const FETCHER_PAGE: &str = r#"<html><head><title>Fetcher</title></head><body>
   };
   xhr.open('GET', '/welcome');
   xhr.send();
+</script>
+</body></html>"#;
+
+/// `response.headers` (compat round 6 2d — velog's Next router reads the
+/// RSC response's `content-type` and `vary` before it takes the payload).
+const HEADERS_PAGE: &str = r#"<html><head><title>Headers</title></head><body>
+<p id="h">headers waiting</p>
+<script>
+  fetch('/rsc').then(function (r) {
+    var names = [];
+    r.headers.forEach(function (v, k) { if (k.indexOf('x-') === 0 || k === 'vary') names.push(k + '=' + v); });
+    var seen = [];
+    for (var e of r.headers) if (e[0] === 'x-dup') seen.push(e[1]);
+    document.getElementById('h').textContent = [r.headers.get('Content-Type'), r.headers.has('VARY'),
+      String(r.headers.get('missing')), names.join(';'), seen.join('|')].join(' / ');
+  }, function (e) { document.getElementById('h').textContent = 'fetch failed ' + e; });
 </script>
 </body></html>"#;
 

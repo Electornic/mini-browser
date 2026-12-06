@@ -362,6 +362,8 @@ struct CachedView {
 pub(super) enum FocusCause {
     Pointer,
     Keyboard,
+    /// `el.focus()` / `el.blur()` from a script.
+    Script,
 }
 
 #[derive(Debug, Clone)]
@@ -994,6 +996,8 @@ impl BrowserState {
                 match item.action {
                     js::ActivationAction::Navigate(href) => self.navigate_to_href(&href),
                     js::ActivationAction::Submit(form) => self.try_submit_form(form),
+                    js::ActivationAction::Focus(id) => self.focus_from_script(id),
+                    js::ActivationAction::Blur(id) => self.blur_from_script(id),
                 }
                 self.input_from_agent = previous;
             }
@@ -1043,6 +1047,31 @@ impl BrowserState {
             self.js.dispatch_event_at(id, "focus");
         }
         self.focused_dom_path = new_focus;
+    }
+
+    /// `el.focus()` (compat round 6 2d): the element takes page focus when
+    /// it is in the document and Tab could reach it (`is_focusable` — the
+    /// same rule as sequential focus); otherwise nothing, as in Chrome for
+    /// an element that isn't focusable. No focus ring (`Script` — not the
+    /// keyboard).
+    fn focus_from_script(&mut self, id: NodeId) {
+        let path = {
+            let document = self.parsed_document.borrow();
+            if !editing::is_focusable(&document, id) {
+                return;
+            }
+            editing::dom_path_for_node(&document, id)
+        };
+        if path.is_some() {
+            self.set_focus_path(path, FocusCause::Script);
+        }
+    }
+
+    /// `el.blur()`: page focus goes to nothing if `id` has it.
+    fn blur_from_script(&mut self, id: NodeId) {
+        if self.focused_node_id() == Some(id) {
+            self.set_focus_path(None, FocusCause::Script);
+        }
     }
 
     /// Resolve `focused_dom_path` to a `NodeId` against the current

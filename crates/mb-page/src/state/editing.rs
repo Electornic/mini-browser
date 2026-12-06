@@ -191,6 +191,20 @@ pub(super) fn collect_focusable(document: &dom::Document, id: NodeId, out: &mut 
     let Some(node) = document.get(id) else {
         return;
     };
+    if is_focusable(document, id) {
+        out.push(id);
+    }
+    for &child in &node.children {
+        collect_focusable(document, child, out);
+    }
+}
+
+/// One element of [`collect_focusable`]'s rule (also `el.focus()` —
+/// compat round 6 2d).
+pub(super) fn is_focusable(document: &dom::Document, id: NodeId) -> bool {
+    let Some(node) = document.get(id) else {
+        return false;
+    };
     if let NodeType::Element(elem) = &node.node_type {
         let attr = |name: &str| elem.attributes.get(name);
         let tabindex = attr("tabindex").and_then(|v| v.trim().parse::<i32>().ok());
@@ -218,13 +232,9 @@ pub(super) fn collect_focusable(document: &dom::Document, id: NodeId, out: &mut 
                 _ => false,
             },
         };
-        if focusable && attr("disabled").is_none() && attr("hidden").is_none() {
-            out.push(id);
-        }
+        return focusable && attr("disabled").is_none() && attr("hidden").is_none();
     }
-    for &child in &node.children {
-        collect_focusable(document, child, out);
-    }
+    false
 }
 
 // Inverse of `node_id_for_dom_path`: child indices from the last root.

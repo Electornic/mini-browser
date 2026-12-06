@@ -204,4 +204,12 @@
     g.HTMLElement.prototype.click = function () {
         activate(this._nodeId, false, 0, 0, false);
     };
+    // `focus()` / `blur()` (compat round 6 2d — daum's header focuses its
+    // search box from a Svelte action; without the method the header's
+    // boundary threw and dropped the whole header). Queued like a link's
+    // navigation: the host moves page focus after the script returns
+    // (`ActivationAction::Focus` — only an element Tab could reach).
+    var FOCUS = 8, BLUR = 9;
+    g.HTMLElement.prototype.focus = function () { queue(FOCUS, this._nodeId, ''); };
+    g.HTMLElement.prototype.blur = function () { queue(BLUR, this._nodeId, ''); };
 })();

@@ -54,6 +54,13 @@ pub enum ActivationAction {
     Navigate(String),
     /// Submit this `<form>`.
     Submit(NodeId),
+    /// `el.focus()` (compat round 6 2d): move page focus here if the
+    /// element can take it — after the script returns, like the rest of
+    /// this queue, so the `focus` / `blur` events fire then, not inside
+    /// the call (an approximation; Chrome fires them synchronously).
+    Focus(NodeId),
+    /// `el.blur()`: drop page focus if this element has it.
+    Blur(NodeId),
 }
 
 /// A queued [`ActivationAction`] and whether a person's input caused it.
@@ -74,6 +81,8 @@ const MAX_QUEUED: usize = 64;
 
 const LINK: u32 = 1;
 const SUBMIT: u32 = 2;
+const FOCUS: u32 = 8;
+const BLUR: u32 = 9;
 const CHECKBOX: u32 = 3;
 const RADIO: u32 = 4;
 const SUMMARY: u32 = 5;
@@ -183,10 +192,11 @@ pub(super) fn register_activation(
             if queue.len() >= MAX_QUEUED {
                 return;
             }
-            let action = if kind == LINK {
-                ActivationAction::Navigate(href)
-            } else {
-                ActivationAction::Submit(NodeId::from_raw(form))
+            let action = match kind {
+                LINK => ActivationAction::Navigate(href),
+                FOCUS => ActivationAction::Focus(NodeId::from_raw(form)),
+                BLUR => ActivationAction::Blur(NodeId::from_raw(form)),
+                _ => ActivationAction::Submit(NodeId::from_raw(form)),
             };
             queue.push(QueuedAction {
                 action,

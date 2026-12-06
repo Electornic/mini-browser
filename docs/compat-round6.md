@@ -1,6 +1,8 @@
 # 호환성 6차 설계 — DOM 기초(주석·템플릿·조각) + 앱 깨우기 + 카운터·성능 + Shadow DOM
 
-> 상태: **2단계 진행 중 (2026-12-06) — 2a `2b14ede`·2b `28c2a89`·2c 완료, 429 재시도 넣음, 2d 표적 보충은 사용자 방문 승인 대기** — [결과](#결과-2단계-2026-12-06). 진짜 `MutationObserver`(요소 diff 0, kakaocorp Nuxt 가 깨어나 캐시에 없는 청크 2 를 요청)·`ResizeObserver`(apple 에러 해소, hani·korea-kr Swiper 깨어남)·#418 은 캐시 날짜 탓(엔진 원인 없음). 테스트 1629. 결정 대기 둘: 보충 목록(61 URL·31 호스트) 방문 승인, 2b 의 "새로 닿지 않음" 2(슬라이드 교대) 받아들일지.
+> 상태: **2단계 끝 (2026-12-06) — 2a `2b14ede`·2b `28c2a89`·2c·429 `4ae027d`·2d 보충(메인 세션 실행, kakaocorp D1 B 포함)·양파 1겹 `r6-onion-1`(이 커밋)** — [결과](#결과-2단계-2026-12-06)·[양파 기록](#2단계-양파-기록). ① 6/20 → **4/20**(kakaocorp = 2a MO + D1 B 캐시, daum = `focus()`/`blur()`). 표 밖 2/2(`fetch` 응답 `headers`·`focus`/`blur`). 테스트 1631. 결정 대기: 2b 슬라이드 교대 2 · velog 전역 `Headers` · enwiki 기대 컨트롤 정의 · ②′ `intercepted6` 98 대 기준 44(`r6-base-sup`). 다음 = 3단계 — 사용자 시작 신호 대기.
+>
+> 앞 상태: **2단계 진행 중 (2026-12-06)** — 2a·2b·2c 완료, 2d 는 방문 승인 대기였다.
 >
 > 앞 상태: **1단계 완료 (2026-12-06, `8666330`·`c12e72f`·`340aa2e` + 1d `77ae2f5` — [결과](#결과-1단계-2026-12-06))** — 주석·조각·`template.content`·작은 API·D11 상한, 그리고 사용자 결정("최소 attachShadow 지금")으로 4단계에서 앞당긴 그리지 않는 그림자 뿌리(1d — d2·velog 돌아옴, ① 6/20, ④ 0·1). 테스트 1611, 시간 ×1.003(멈춤 안 걸림). 다음 = 2단계(앱 깨우기) — 사용자 시작 신호 대기.
 >
@@ -260,6 +262,8 @@ naver 의 본문 모듈은 robots 가 막아 영영 녹화할 수 없다. 엔진
 표 밖 예산(이 표에 없는 새 API)은 단계당 2.
 
 **결정(2026-12-05, 사용자 — "권고대로")**: 표 그대로 — `referrer`·`compatMode`(상수)·창 크기·최소 `contentWindow`·`style` `has`/`ownKeys`·`removeAttributeNode`(다시 넣음)·`ResizeObserver` 넣음, `speechSynthesis` 안 넣음. 표 밖 예산 단계당 2.
+
+**2단계가 쓴 표 밖 — 2/2**(양파 1겹, [기록](#2단계-양파-기록)): `fetch` 응답 `headers`(velog — 읽기 전용, 전역 `Headers` 생성자는 안 넣음) · `HTMLElement.prototype.focus`/`blur`(daum — 활성화 큐로 엔진 포커스를 옮김, 이벤트는 호출 뒤).
 
 ### D8. 측정 변경 넷 (0단계)
 
@@ -580,9 +584,47 @@ P2 가 콜백의 "등록한 스크립트"를 잘못 잡으면 ④ 첫 에러가 
 - 지표(`r6-dom-1d` → `r6-wake-2a` → `r6-wake-2b`, 오프라인): ① 6/20 · 6/20 · 6/20 · ②′ hidden 0 · 0 · 0, offscreen_x 3 · 3 · 3, `intercepted6` 87 · 87 · **91**(hani 페이지 단추 4 — `intercepted:other`) · ②s 5/9 그대로 · ③ classic 그대로 · module 8/19 그대로 · dynamic 46/78 · **46/80**(kakaocorp 3/4 → 3/6 — 받지 못한 청크) · 46/80 · ④ 6차 목록 첫 줄 0 · 0 · 0, 어느 줄 1 · 1 · **0**(apple `ResizeObserver`) · ⑤ 7/12 · **9/12** · 9/12 · ⑥ 0/9 그대로 · D11 상한 걸림 0 · 0.
 - 시간: 스타일·레이아웃 코드를 안 건드려(2a 는 JS 훅·관찰자 없으면 건너뜀, 2b 는 레이아웃 뒤 읽기) 1d 처럼 재지 않음.
 
-#### 2d 표적 보충 — 사용자 방문 승인 대기
-- 목록은 `r6-wake-2b` 의 미스에서 N6 거르개로 만들었다(`scripts/compat-corpus.sh refetch-list r6-wake-2b` — 오프라인, `compat-cache/corpus/r6-wake-2b/refetch-list.tsv`, 커밋 안 함): **61 URL · 31 호스트**, search.naver.com 0. 사이트별: hani 14(js 12 — 광고·추적 스크립트 포함, xhr 2 `api/auth/check-session`·`api/sitemap`) · yna 10(xhr 9 `?cp=…`, js 1 youtube) · github 7(img 5·js 2) · velog 5(RSC `fetch` 4·gtag) · kakaocorp 3(Nuxt 청크 2·facebook) · kowiki 3·enwiki 2(`load.php`) · naver 3(pm.naver.net·pm.pstatic.net) · korea-kr 3 · bbc 3 · apple 2 · microsoft 2 · daum·google·mdn(`whoami`)·cratesio 1씩. 거르개가 뺀 것 29(yna 21 등).
-- 방문 규칙(D1): 한 번만, robots.txt 새로 확인(막히면 `blocked`), GET 만, 순차·2초 간격, 설명형 UA `MiniBrowserCompatSurvey/6 (+https://github.com/Electornic/mini-browser)`, 200 일 때만 덮기, 429 는 위 재시도 한 번, 403 은 `failed`(위장 재시도 없음). 승인 뒤 라벨 `r6-wake-sup`·`r6-base-sup`(보충 뒤 옛 엔진 `r6-base`)·양파 겹 라벨(daum·kakaocorp·velog·enwiki). kakaocorp 청크가 404 면 D1 B(문서까지 다시)로 갈지 사용자에게.
+#### 2d 표적 보충 — 결과 (2026-12-06)
+- 목록은 `r6-wake-2b` 의 미스에서 N6 거르개로 만들었다(`scripts/compat-corpus.sh refetch-list r6-wake-2b` — 오프라인, `compat-cache/corpus/r6-wake-2b/refetch-list.tsv`, 커밋 안 함): **61 URL · 31 호스트**, search.naver.com 0. 거르개가 뺀 것 29(yna 21 등).
+- 방문 규칙(D1): 한 번만, robots.txt 새로 확인(막히면 `blocked`), GET 만, 순차·2초 간격, 설명형 UA `MiniBrowserCompatSurvey/6 (+https://github.com/Electornic/mini-browser)`, 200 일 때만 덮기, 429 는 재시도 한 번(`Retry-After` 뒤, 120초 넘으면 안 함), 403 은 `failed`. 도우미 실행 감시 시간은 200초(요청 하나는 30초 — 429 재시도를 기다릴 자리).
+- **실행**: 사용자 승인("보충 진행") 뒤 **메인 세션이 사용자 요청으로 직접 돌렸다**(작업 세션의 실행은 Claude Code 자동 모드 권한 검사가 막음 — 승인이 다른 세션을 거쳐 와서). 같은 명령, 같은 목록 한 번. 결과(`refetched.tsv` 마지막 61 줄): **200 저장 31** · 404 7(kakaocorp Nuxt 청크 `40bfd0a.js`·`d8fba5e.js` 2 — 유지, github 그림 5) · robots 막힘 8(hani 4 — `api/auth/check-session`·`api/sitemap`·criteo·crwdcntrl, korea-kr 1, mdn `whoami` 1, microsoft 2) · korea-kr 전체 시간 초과 1(`rum.beusable.net`). 429 0.
+- **D1 B(kakaocorp 문서부터 다시)**: 청크 404 뒤 메인 세션이 사용자에게 물었고, 14:25:52–14:27:03(KST) 에 kakaocorp 문서·청크·API 13 줄을 다시 받았다(`refetched.tsv` 254–266 — 이 작업 세션이 돌린 것 아님). 그래서 라벨마다 kakaocorp 캐시가 다르다: `r6-wake-sup`(14:25:06 측정)은 **D1 B 전**, `r6-base-sup`·`r6-wake-supb`·`r6-onion-1` 은 **D1 B 뒤**.
+
+| 라벨 | 엔진 | 캐시 | 무엇 |
+|---|---|---|---|
+| `r6-wake-sup` | `4ae027d`(2단계 2c 끝) | 보충 뒤 · kakaocorp D1 B 전 | 보충 효과 |
+| `r6-base-sup` | `f9e1179`(`r6-base` — 임시 작업 트리, 지움) | 보충 뒤 · D1 B 뒤 | ③④·②′ 의 기준(D9) |
+| `r6-wake-supb` | `4ae027d`(임시 작업 트리, 지움) | 보충 뒤 · D1 B 뒤 | 양파 전 — kakaocorp 의 캐시 몫과 엔진 몫을 가름 |
+| `r6-onion-1` | 이 커밋 | 보충 뒤 · D1 B 뒤 | 양파 1겹(velog·daum) |
+
+- **보충 효과(`r6-wake-2b` → `r6-wake-sup`, 엔진 같음)**: 요소 diff 는 enwiki −48 +563(`load.php` 2 가 차서 둘러보기 상자·각주 되돌아가기 — `Jump up`·브라우저 목록 상자 링크) · kowiki −104 +64(`load.php` 3 — 같은 줄기, 닿지 않음 9 → 4) · hani +4(광고·추적 스크립트 — 미스 14 → 7). **새로 닿지 않음 0**. 동적 46/80 → **70/94**(bbc 2/5 → 5/5 · hani 11/23 → 20/24 · kowiki 0/3 → 4/10 · enwiki 1/3 → 4/8 · velog 1/2 → 2/2 · daum·yna·korea-kr·kakaocorp +1). `intercepted6` 91 → **89**(kowiki −5 · enwiki +3). velog: RSC 4 개가 캐시에 들어와 에러 문구가 "캐시에 없음" → `cannot read property 'get' of undefined` 로 바뀜(= 아래 1겹). enwiki·kowiki: 깨어난 `load.php` 가 새 `load.php` 를 요청(`ok*` — 보충은 한 번, D1) — enwiki 콘솔 `Failed dependency: mw.config.values.wbRepo` 한 줄. mdn 은 Glean UUID 잡음.
+- **옛 엔진 `r6-base-sup`**(`r6-base` 대비): daum 요소 0 그대로(1a 전 엔진), kakaocorp 요소 2 그대로(MO 없음 — Nuxt 가 안 깨어남), 나머지는 보충 몫(enwiki 492 → 1020 · kowiki 997 → 963 · hani 265 → 269 · 동적 45/75 → 67/89). **값**: ① 6/20(naver·daum·hani·kakaocorp·velog·enwiki) · ②′ hidden 0 · offscreen_x 1 · `intercepted6` **44** · ③ 클래식 259/270 · 모듈 8/19 · 동적 67/89 · ④ 6차 목록 첫 0 · 어느 줄 4. → **②′ 목표 "intercepted ≤ `r6-base-sup`" 의 수는 44**(판정은 `r6-final`). 지금 엔진은 89–98 — 늘어난 것은 거의 1단계에서 깨어난 daum(+39~45)과 hani·velog·kakaocorp 의 새 요소다(새로 닿지 않음은 단계마다 0). 이 창을 어떻게 볼지는 3·4단계 뒤 판정 때 다시 적는다.
+- 처음 `r6-base-sup` 시도는 버렸다: `target/` 안에 `git archive` 로 풀어 돌렸더니 옛 스크립트의 `ROOT=$(git rev-parse --show-toplevel)` 이 메인 저장소를 가리켜 **HEAD 바이너리**로 잰 것 — 진짜 `git worktree`(자기 최상위·자기 `target/`)와 캐시 사본(`cp -c`)으로 다시 쟀다. 다음에 옛 엔진을 잴 때도 작업 트리 + `MB_NET_CACHE`·`compat-cache/corpus` 를 그 안에(무시 경로) 두고, 끝나면 라벨 폴더만 옮긴다.
+
+### 2단계 양파 기록
+
+겹 세기는 5차 규칙(그 사이트의 첫 막힘에 걸린 API 가 들어간 실행만 겹). 사이트당 3겹. 표 밖 예산 단계당 2.
+
+| 라벨 | 사이트 | 전 → 후 | 더한 것(표 밖?) | ① 기대 컨트롤 | 겹 | 멈춘 이유 |
+|---|---|---|---|---|---|---|
+| `r6-onion-1` | velog | 보충 뒤 Next 라우터 `n.headers.get` 에서 `cannot read property 'get' of undefined` ×4(RSC 미리 받기 실패) → **콘솔 에러 0** | `fetch` 응답 `headers`(읽기 전용 — 표 밖 **1/2**) | 1/2 그대로(`button:로그인`) | 1 | **2겹 = 측정 벽**: 로그인 단추는 `currentUser` 그래프QL 이 끝나야 그려짐(`isLoading` 동안 `HeaderSkeleton`). 그 호출부가 `new Headers(...)`(전역 `Headers` 없음 — 표 밖) — 캐시 사본에 `Headers` 를 흉내 내 넣으면 POST 를 보내지만 **오프라인 캐시는 GET 만**(녹화도 POST 안 보냄) → 거절 → React Query 재시도 타이머(1초+ — settle 지평 50ms 밖) 동안 뼈대. 전역 `Headers` 를 넣어도 코퍼스 ① 은 안 움직임 → 안 넣음(사용자 결정 몫으로 남김) |
+| `r6-onion-1` | daum | 헤더(검색창·메일 GNB)가 아예 없음, 콘솔은 광고 에러 2 뿐(`na.min.js` `location`, AdSense `not a function`) → **헤더 그려짐** | `HTMLElement.prototype.focus`/`blur`(표 밖 **2/2**) — 헤더의 검색 상자 Svelte 액션 `g=function(t){t.focus()}` 가 `not a function` → `<svelte:boundary>` 가 잡고 헤더 전체를 지움(진단: 캐시 사본에 경계 `onerror` 계측) | **1/4 → 4/4** | 1 | 해소. 요소 232 → 244, `intercepted6` 39 → **45**(새 헤더 GNB 링크 6 — `a.link_service` 가 이웃 `a.link_service` 에 가려짐, ours, 원인 미확인 — 레이아웃 몫) · 페이지 높이 4518 → 4810. 다음 겹(같은 진단에서 보임): kamp 동영상 SDK 의 `querySelector([object Object])` — Chrome 도 `SyntaxError`(browser-too), 컨트롤과 무관 |
+| `r6-wake-supb` | kakaocorp | `ChunkLoadError`(청크 2 미스) → D1 B 캐시로 Nuxt 앱 완주: 요소 2 → 100 · 동적 4/6 → 7/7 · 콘솔 에러 0 | — (엔진 그대로 — `r6-wake-supb` 는 양파 전 엔진) | **0/3 → 3/3** | 0 | 해소 — **엔진 겹이 아니다**: 2a `MutationObserver` + D1 B 캐시(옛 엔진 `r6-base-sup` 은 같은 캐시에서 요소 2 그대로). 새 요소 중 offscreen_x 2(캐러셀 "다음 슬라이드 보기"·"자동 재생 시작" — ours) · `intercepted6` +3. 새로 닿지 않음 0 |
+| — | enwiki | `link:main page` 숨김 그대로(`visibility: hidden`) | — | 2/3 그대로 | 0 | **정의 문제 가능**: 캐시 HTML 의 `<html>` 이 `vector-feature-main-menu-pinned-disabled`(clientpref 아님) — 로그아웃 Vector 2022 는 Main menu 를 사이드바에 고정하지 않고 햄버거 드롭다운(`vector-dropdown-checkbox`)에 둔다. "Main page" 는 그 안이라 **Chrome 첫 화면에도 안 보일 것**(정적 확인 — 실제 Chrome 로 확인 안 함). 보충으로 `load.php` 는 찼고(요소 492 → 1007), 남은 것은 여는 단추 "Main menu"(`clickable` — 이제 보임). 5차 D11 korea-kr 처럼 기대 컨트롤을 여는 단추로 바꿀지 사용자 결정 |
+
+**양파 1겹 측정**(`verify.sh r6-onion-1 --base r6-wake-sup --corpus-base r6-wake-sup --added-tests --base-columns --corpus`, 오프라인 — 1–3 통과, 비교는 차이로 종료 코드 1; 엔진 몫은 같은 캐시의 `r6-wake-supb` 대비): 요소 diff daum +12 뿐(새로 닿지 않음 0) · velog 콘솔 4 → 0 · 나머지 사이트 같음(mdn Glean 잡음). 테스트 1629 → **1631**(+2). 레이아웃 경로 안 바뀜 — 퍼저·시간 생략. D11 상한 걸림 0.
+
+**2단계 지표**(오프라인):
+
+| 라벨 | ① | ②′ hidden/offscreen_x/`intercepted6` | ②s | ③ 클래식 · 모듈 · 동적 | ④ 첫 · 어느 줄 | 견고성 | ⑤ | ⑥ |
+|---|---|---|---|---|---|---|---|---|
+| `r6-wake-2b` | 6/20 | 0/3/91 | 5/9 | 260/270 · 8/19 · 46/80 | 0 · 0 | 0/0/0 · `[mb-budget]` 0 | 9/12 | 0/9 |
+| `r6-wake-sup` | 6/20 | 0/3/**89** | 5/9 | 260/270 · 8/19 · **70/94** | 0 · 0 | 0/0/0 · 0 | 9/12 | 0/9 |
+| `r6-base-sup`(옛 엔진) | 6/20 | 0/1/**44** | 3/3 | 259/270 · 8/19 · 67/89 | 0 · 4 | 0/0/0 · 0 | — | 0/9 |
+| `r6-wake-supb` | **5/20**(kakaocorp) | 0/**5**/92 | 5/9 | 260/270 · 8/19 · **73/95** | 0 · 0 | 0/0/0 · 0 | 9/12 | 0/9 |
+| `r6-onion-1` | **4/20**(daum) | 0/5/**98** | 5/9 | 260/270 · 8/19 · 73/95 | 0 · 0 | 0/0/0 · 0 | 9/12 | 0/9 |
+
+남은 ① 넷: naver(본문 모듈 — 3·4단계 전부터 그대로) · hani(`link:경제` — 5차부터) · velog(위 측정 벽) · enwiki(위 정의 문제 가능). **결정 대기**: (1) 2b 의 "새로 닿지 않음" 2(슬라이드 교대) — 사용자 판정 대기, 받아들인 것으로 치지 않음 · (2) velog 전역 `Headers` 를 넣을지(코퍼스 ① 은 안 움직임 — 표 밖 예산은 2단계 2/2 다 씀) · (3) enwiki 기대 컨트롤을 "Main menu" 여는 단추로 바꿀지(측정 정의 변경) · (4) ②′ `intercepted6` 98 대 기준 44 — 판정은 `r6-final`.
 
 ---
 
@@ -679,7 +721,9 @@ mdn DSD 23 root 의 내용을 에이전트가 보고 누를 수 있게 하고(�
 | 2a `MutationObserver` | ✅ | `2b14ede` | 1626 | 0/0/0 | 6/20 | 0/3/87 | 5/9 | 그대로 · 8/19 · **46/80** | 0 · 1 | **9/12** | 0/9 | 안 잼(레이아웃 안 바뀜) | 요소 diff 0 · kakaocorp 청크 2 요청(미스 → 2d) · 상한 걸림 0 |
 | 2b `ResizeObserver` | ✅ | `28c2a89` | 1628 | 0/0/0 | 6/20 | 0/3/**91** | 5/9 | 그대로 · 8/19 · 46/80 | **0 · 0** | 9/12 | 0/9 | 안 잼(읽기만) | apple 에러 해소 · hani·korea-kr Swiper 깨어남 · 새로 닿지 않음 2 = 슬라이드 교대(사용자 확인 대기) |
 | 2c #418 · 429 재시도 | ✅ | (문서 커밋) | 1629 | — | — | — | — | — | — | — | — | — | #418 = hani 캐시 날짜(엔진 원인 없음) · D1 429 재시도 |
-| 2d 표적 보충 | **대기** | | | | | | | | | | | | 사용자 방문 승인 대기(61 URL · 31 호스트) |
+| 2d 표적 보충 | ✅ | (실행 — 메인 세션) | 1629 | 0/0/0 | 6/20 | 0/3/**89** | 5/9 | 260/270 · 8/19 · **70/94** | 0 · 0 | 9/12 | 0/9 | 안 잼 | `r6-wake-sup` — 200 저장 31 · 404 7(kakaocorp 청크 2) · robots 막힘 8 · 시간 초과 1. 옛 엔진 `r6-base-sup` = ①6/20 · 0/1/**44** · 동적 67/89 · ④ 0·4 |
+| 2d D1 B(kakaocorp) | ✅ | (실행 — 메인 세션) | 1629 | 0/0/0 | **5/20** | 0/**5**/92 | 5/9 | 260/270 · 8/19 · **73/95** | 0 · 0 | 9/12 | 0/9 | 안 잼 | `r6-wake-supb`(양파 전 엔진) — kakaocorp 0/3 → 3/3(2a MO + 다시 받은 문서·청크) |
+| 2 양파 1겹 | ✅ | (이 커밋) | **1631** | 0/0/0 | **4/20** | 0/5/**98** | 5/9 | 그대로 | 0 · 0 | 9/12 | 0/9 | 안 잼(레이아웃 안 바뀜) | `r6-onion-1` — daum `focus`/`blur` 1/4 → 4/4(+6 intercepted — 새 GNB 겹침) · velog 응답 `headers`(콘솔 4 → 0, ① 은 측정 벽) · 표 밖 2/2 |
 | 3 카운터·성능 | 대기 | | | | | | | | | | | | |
 | 4 Shadow DOM | 대기 | | | | | | | | | | | | |
 
@@ -690,7 +734,8 @@ mdn DSD 23 root 의 내용을 에이전트가 보고 누를 수 있게 하고(�
 - `r6-p0` — probe 만 바뀐 옛 엔진(옛 열이 `r55-q3` 과 `compat-compare.py` 로 같아야 함).
 - `r6-base` — 0단계 끝, 5.5차 끝 `2f87f46` 엔진(+ probe). ①②s⑤⑥ 의 기준.
 - `r6-dom-*` — 1단계 하위 부분.
-- `r6-wake-*` — 2단계, `r6-wake-sup` = 보충 뒤 같은 엔진, `r6-base-sup` = 보충 뒤 옛 엔진(③④·②′ 의 기준).
+- `r6-wake-*` — 2단계, `r6-wake-sup` = 보충 뒤 같은 엔진, `r6-base-sup` = 보충 뒤 옛 엔진(③④·②′ 의 기준 — kakaocorp 은 D1 B 뒤 캐시), `r6-wake-supb` = D1 B 뒤 캐시를 양파 전 엔진(`4ae027d`)으로.
+- `r6-onion-*` — 2단계 양파 겹(사이트 여럿을 한 라벨에).
 - `r6-perf-*`·`r6-ctr-*`·`r6-lay-*` — 3단계.
 - `r6-sd-*` — 4단계.
 - `r6-t-*` — ⑦ 같은 세션 번갈아 재기(엔진 커밋을 이름에).
