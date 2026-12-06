@@ -19,8 +19,14 @@
 // MB_REPLAY_NO_POINTER=1 scrolls with no pointer over the page (a
 // what-if: no hover change while the content moves — not something a
 // person's wheel can do).
-// MB_REPLAY_SHELL_LOAD=1 loads through `load_initial_state` (the shell's
-// start URL — no linked sheets since round 5 3c; round 5.5's numbers).
+// The page loads the way mb-shell's start URL does (`state::initial_state`
+// — since round 7 0a the navigation's install, `<link>` sheets included;
+// round 7's baselines are measured this way). MB_REPLAY_SHELL_LOAD=1 builds
+// it the way the start URL did before 0a — the joined `stylesheet` only, no
+// linked sheets — to compare with round 5.5's numbers.
+// "first paint" = the load (fetch + parse + scripts, before any frame) +
+// the first frame; with MB_NET_CACHE_DELAY_MS (round 7 0d) the load pays a
+// round trip per request. MB_REPLAY_OPEN_ONLY=1 stops after the open phase.
 // MB_REPLAY_SCALE (default 2 — a Retina display) and MB_PROFILE=1 (span
 // lines; each frame is preceded by `[replay] frame N <phase>`) as usual.
 // Not a test: wall-clock numbers, for a person to read.
@@ -28,7 +34,7 @@
 use std::time::{Duration, Instant};
 
 use mb_page::input::{ImeEvent, WindowInput};
-use mb_page::state::{BrowserState, install_fonts, load_initial_state};
+use mb_page::state::{BrowserState, initial_state, install_fonts};
 use mb_shell::window::Canvas;
 
 const WIDTH: usize = 800;
@@ -263,19 +269,26 @@ fn main() {
         .and_then(|v| v.parse().ok())
         .unwrap_or(2.0);
 
-    // The page as an in-window navigation installs it (sheets per
-    // `<link>`). `load_initial_state` — mb-shell's start URL — drops the
-    // linked sheets since compat round 5 3c (docs/live-qa-2026-12-06.md
-    // "0"); MB_REPLAY_SHELL_LOAD=1 replays that path instead, as round 5.5
-    // measured it.
+    // mb-shell's start URL (round 7 0a: the navigation's install), or the
+    // pre-0a start path for comparing with round 5.5.
     let load = Instant::now();
+    let delayed_before = mb_page::net::survey_stats().delayed;
     let browser = if std::env::var_os("MB_REPLAY_SHELL_LOAD").is_some() {
-        load_initial_state()
+        pre_0a_start(&url)
     } else {
-        navigated(&url)
+        initial_state(Some(url.clone()))
     };
     install_fonts(&browser.font_data);
-    println!("load {url}: {:.0} ms (not a frame)", ms(load.elapsed()));
+    let load_ms = ms(load.elapsed());
+    let delayed = mb_page::net::survey_stats().delayed - delayed_before;
+    println!(
+        "load {url}: {load_ms:.0} ms (not a frame){}",
+        if delayed > 0 {
+            format!(", {delayed} cache answers held by MB_NET_CACHE_DELAY_MS")
+        } else {
+            String::new()
+        }
+    );
     let font_count = browser.font_data.len();
     let mut replay = Replay {
         browser,
@@ -291,6 +304,17 @@ fn main() {
 
     // 1. The first frame and the page settling (timers, late scripts).
     replay.idle("open", Duration::from_secs(3));
+    if let Some(first) = replay.samples.first() {
+        println!(
+            "first paint: {:.0} ms (load {load_ms:.0} + first frame {:.0})",
+            load_ms + first.total_ms,
+            first.total_ms
+        );
+    }
+    if std::env::var_os("MB_REPLAY_OPEN_ONLY").is_some() {
+        summary(&replay.samples);
+        return;
+    }
 
     if selector != "-" {
         point_and_type(&mut replay, &selector, &text);
@@ -300,24 +324,22 @@ fn main() {
     summary(&replay.samples);
 }
 
-fn navigated(url: &str) -> BrowserState {
+/// The start URL before round 7 0a: `BrowserState::new` with the joined
+/// `stylesheet` (empty for an HTML document since round 5 3c) and no
+/// `link_sheets` — what round 5.5's numbers measured.
+fn pre_0a_start(url: &str) -> BrowserState {
     let loaded = mb_page::navigation::load_remote_document(url).expect("load");
     let mut browser = BrowserState::new(
-        loaded.final_url.to_string(),
-        String::new(),
-        String::new(),
+        url.to_string(),
+        loaded.document_html,
+        loaded.stylesheet,
         loaded.images,
         loaded.font_data,
-        std::collections::HashMap::new(),
+        loaded.external_scripts,
         Some(loaded.final_url),
         "loaded",
     );
-    browser.install_document_with_links(
-        loaded.document_html,
-        loaded.stylesheet,
-        loaded.link_sheets,
-        loaded.external_scripts,
-    );
+    browser.favicon = loaded.favicon;
     browser
 }
 

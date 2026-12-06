@@ -27,8 +27,9 @@
 //   overlap URL               pairs of visible painted Text commands whose
 //                             boxes overlap (the 9.webp symptom), counted.
 //
-// MB_QA_SHELL_LOAD=1 loads the page the way mb-shell's start URL does
-// (`load_initial_state`) instead of the navigation's install.
+// MB_QA_SHELL_LOAD=1 loads the page the way mb-shell's start URL did
+// before round 7 0a (no linked sheets) instead of the navigation's install
+// (which the start URL uses since 0a).
 //
 // URL may be `file:PATH` for a synthetic page (caret / enter / boxes /
 // overlap). Synthetic repros used by the doc live outside the repo; the
@@ -543,9 +544,9 @@ fn load_with_url(url: &str) -> BrowserState {
     let loaded = load_remote_document(url).expect("load");
     install_fonts(&loaded.font_data);
     if std::env::var_os("MB_QA_SHELL_LOAD").is_some() {
-        // What `load_initial_state` (mb-shell's start URL, frame_replay)
-        // builds: `BrowserState::new` with the navigation's `stylesheet`
-        // and scripts — and no `link_sheets`.
+        // What `load_initial_state` (mb-shell's start URL) built before
+        // round 7 0a: `BrowserState::new` with the navigation's
+        // `stylesheet` and scripts — and no `link_sheets`.
         return BrowserState::new(
             url.to_string(),
             loaded.document_html,
