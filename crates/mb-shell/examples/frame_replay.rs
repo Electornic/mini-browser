@@ -19,6 +19,8 @@
 // MB_REPLAY_NO_POINTER=1 scrolls with no pointer over the page (a
 // what-if: no hover change while the content moves — not something a
 // person's wheel can do).
+// MB_REPLAY_SHELL_LOAD=1 loads through `load_initial_state` (the shell's
+// start URL — no linked sheets since round 5 3c; round 5.5's numbers).
 // MB_REPLAY_SCALE (default 2 — a Retina display) and MB_PROFILE=1 (span
 // lines; each frame is preceded by `[replay] frame N <phase>`) as usual.
 // Not a test: wall-clock numbers, for a person to read.
@@ -261,9 +263,17 @@ fn main() {
         .and_then(|v| v.parse().ok())
         .unwrap_or(2.0);
 
-    // `load_initial_state` reads the URL from argv[1], as the shell does.
+    // The page as an in-window navigation installs it (sheets per
+    // `<link>`). `load_initial_state` — mb-shell's start URL — drops the
+    // linked sheets since compat round 5 3c (docs/live-qa-2026-12-06.md
+    // "0"); MB_REPLAY_SHELL_LOAD=1 replays that path instead, as round 5.5
+    // measured it.
     let load = Instant::now();
-    let browser = load_initial_state();
+    let browser = if std::env::var_os("MB_REPLAY_SHELL_LOAD").is_some() {
+        load_initial_state()
+    } else {
+        navigated(&url)
+    };
     install_fonts(&browser.font_data);
     println!("load {url}: {:.0} ms (not a frame)", ms(load.elapsed()));
     let font_count = browser.font_data.len();
@@ -288,6 +298,27 @@ fn main() {
     scroll(&mut replay);
     println!("scale {scale}, window {WIDTH}x{HEIGHT} CSS px\n");
     summary(&replay.samples);
+}
+
+fn navigated(url: &str) -> BrowserState {
+    let loaded = mb_page::navigation::load_remote_document(url).expect("load");
+    let mut browser = BrowserState::new(
+        loaded.final_url.to_string(),
+        String::new(),
+        String::new(),
+        loaded.images,
+        loaded.font_data,
+        std::collections::HashMap::new(),
+        Some(loaded.final_url),
+        "loaded",
+    );
+    browser.install_document_with_links(
+        loaded.document_html,
+        loaded.stylesheet,
+        loaded.link_sheets,
+        loaded.external_scripts,
+    );
+    browser
 }
 
 fn point_and_type(replay: &mut Replay, selector: &str, text: &str) {

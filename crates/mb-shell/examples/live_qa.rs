@@ -19,10 +19,16 @@
 //                             keydown events the page saw and where the
 //                             browser went (a cache miss for the target is
 //                             expected offline).
+//                             Times the press frame and the next.
 //   boxes URL SELECTOR...     each selector's first match: its box, computed
 //                             `display` / `width` / `float` / … and text.
+//   js URL EXPR               settle 1.5 s (MB_QA_IDLE_MS), then print EXPR evaluated in the
+//                             page (a read-only question about the layout).
 //   overlap URL               pairs of visible painted Text commands whose
 //                             boxes overlap (the 9.webp symptom), counted.
+//
+// MB_QA_SHELL_LOAD=1 loads the page the way mb-shell's start URL does
+// (`load_initial_state`) instead of the navigation's install.
 //
 // URL may be `file:PATH` for a synthetic page (caret / enter / boxes /
 // overlap). Synthetic repros used by the doc live outside the repo; the
@@ -36,18 +42,32 @@ use mb_page::state::{BrowserState, install_fonts};
 use mb_render::layout::Rect;
 use mb_render::render::DisplayCommand;
 
-const WIDTH: usize = 1280;
-const HEIGHT: usize = 800;
+/// The window, 1280x800 unless `MB_QA_WINDOW=WxH` (e.g. `800x600`, the
+/// size `frame_replay` uses).
+fn window() -> (usize, usize) {
+    std::env::var("MB_QA_WINDOW")
+        .ok()
+        .and_then(|v| {
+            let (w, h) = v.split_once('x')?;
+            Some((w.parse().ok()?, h.parse().ok()?))
+        })
+        .unwrap_or((1280, 800))
+}
 
 fn frame(browser: &mut BrowserState, input: WindowInput) -> Vec<DisplayCommand> {
-    browser.display_list(WIDTH, HEIGHT, &input)
+    let (width, height) = window();
+    browser.display_list(width, height, &input)
 }
 
 fn idle(browser: &mut BrowserState, span: Duration) {
     let until = Instant::now() + span;
     while Instant::now() < until {
         let _ = frame(browser, WindowInput::default());
-        std::thread::sleep(Duration::from_millis(16));
+        // MB_QA_SPIN=1: no pause between frames (what `frame_replay` does
+        // when the page keeps asking for the next frame at once).
+        if std::env::var_os("MB_QA_SPIN").is_none() {
+            std::thread::sleep(Duration::from_millis(16));
+        }
     }
 }
 
@@ -357,13 +377,25 @@ fn mode_enter(mut browser: BrowserState, selector: &str, text: &str) {
     );
     let url_before = browser.current_url.as_ref().map(|u| u.to_string());
     eprintln!("=== Enter ===");
-    let _ = frame(
-        &mut browser,
-        WindowInput {
-            enter_pressed: true,
-            ..WindowInput::default()
-        },
-    );
+    // The press's own frame (submit → navigation → the target's fetch,
+    // a cache miss offline) and the next, timed: with MB_PROFILE=1 the
+    // spans between the markers split it into phases.
+    for n in 0..2 {
+        let started = Instant::now();
+        let _ = frame(
+            &mut browser,
+            WindowInput {
+                enter_pressed: n == 0,
+                ..WindowInput::default()
+            },
+        );
+        println!(
+            "frame {} after Enter: {:.1} ms",
+            n,
+            started.elapsed().as_secs_f64() * 1000.0
+        );
+        eprintln!("=== frame {n} done ===");
+    }
     idle(&mut browser, Duration::from_millis(1500));
     println!(
         "{}",
@@ -490,6 +522,15 @@ fn main() {
         "enter" => mode_enter(browser, &rest[0], &rest[1]),
         "boxes" => mode_boxes(browser, &rest),
         "overlap" => mode_overlap(browser),
+        "js" => {
+            let mut browser = browser;
+            let settle = std::env::var("MB_QA_IDLE_MS")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(1500);
+            idle(&mut browser, Duration::from_millis(settle));
+            println!("{}", js(&mut browser, &rest[0]));
+        }
         other => panic!("unknown mode {other}"),
     }
 }
@@ -501,6 +542,21 @@ fn load_with_url(url: &str) -> BrowserState {
     use mb_page::navigation::load_remote_document;
     let loaded = load_remote_document(url).expect("load");
     install_fonts(&loaded.font_data);
+    if std::env::var_os("MB_QA_SHELL_LOAD").is_some() {
+        // What `load_initial_state` (mb-shell's start URL, frame_replay)
+        // builds: `BrowserState::new` with the navigation's `stylesheet`
+        // and scripts — and no `link_sheets`.
+        return BrowserState::new(
+            url.to_string(),
+            loaded.document_html,
+            loaded.stylesheet,
+            loaded.images,
+            loaded.font_data,
+            loaded.external_scripts,
+            Some(loaded.final_url),
+            "loaded",
+        );
+    }
     let mut browser = BrowserState::new(
         loaded.final_url.to_string(),
         String::new(),
