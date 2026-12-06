@@ -2181,3 +2181,35 @@ fn comments_are_neither_read_nor_named_and_do_not_split_words() {
     assert!(page.text.iter().any(|t| t == "Hello world"), "{text}");
     assert!(!text.contains("secret") && !text.contains("lit$"), "{text}");
 }
+
+#[test]
+fn template_content_is_neither_read_nor_reachable_until_it_is_inserted() {
+    // Compat round 6 1b: a `<template>`'s content is a fragment outside the
+    // document — not styled, laid out or observed — until a script puts a
+    // copy in.
+    let mut b = browser(ApproveMode::Deny);
+    b.state_mut().current_url = Some(mb_page::net::Url::parse("http://localhost:8000/t").unwrap());
+    b.state_mut().install_document(
+        "<div id=host><p>Visible</p><template id=t><button>Hidden save</button><p>inert</p></template></div>"
+            .into(),
+        String::new(),
+        HashMap::new(),
+    );
+    b.settle();
+    let page = b.observe(&ObserveOptions::default());
+    let text = page.to_text();
+    assert!(
+        !text.contains("Hidden save") && !text.contains("inert"),
+        "{text}"
+    );
+    b.state_mut()
+        .js
+        .execute(
+            "var t = document.getElementById('t');\
+             document.getElementById('host').appendChild(t.content.cloneNode(true));",
+        )
+        .unwrap();
+    b.settle();
+    let page = b.observe(&ObserveOptions::default());
+    find(&page, Role::Button, "Hidden save");
+}

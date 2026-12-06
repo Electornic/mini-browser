@@ -1968,3 +1968,76 @@ fn inner_html_round_trips_comments_and_a_tree_walker_shows_them() {
     );
     assert_eq!(run(&mut b, "result"), "\"<!--a--><p>t<!--b--></p>|a+b|13\"");
 }
+
+#[test]
+fn a_fragment_is_a_real_node_with_the_parent_node_surface() {
+    // Compat round 6 1b: DocumentFragment is an arena node — Node,
+    // ParentNode and selector lookups work on it; inserting it moves its
+    // children and empties it.
+    let mut b = page(
+        "<html><body><div id=d><hr id=hr></div>\
+         <script>\
+           var f = document.createDocumentFragment();\
+           f.append('t', document.createElement('p'));\
+           f.prepend(document.createComment('c'));\
+           var p = f.querySelector('p'); p.id = 'pp';\
+           var shape = [f.nodeType, f.nodeName, f instanceof DocumentFragment, f.childNodes.length,\
+                        f.firstChild.nodeType, f.lastChild === p, p.parentNode === f, p.parentElement,\
+                        f.children.length, f.textContent, f.getElementById('pp') === p,\
+                        p.getRootNode() === f, f.querySelectorAll('* > p').length,\
+                        f.hasChildNodes()].join(',');\
+           var copy = f.cloneNode(true);\
+           var cloned = [copy.childNodes.length, copy.lastChild !== p, f.childNodes.length].join(',');\
+           f.removeChild(f.firstChild);\
+           var d = document.getElementById('d');\
+           d.insertBefore(f, document.getElementById('hr'));\
+           var moved = [f.childNodes.length, d.innerHTML, p.parentNode === d, p.getRootNode() === document].join(',');\
+           var g = document.createDocumentFragment(); g.appendChild(document.createElement('b'));\
+           d.replaceChild(g, document.getElementById('hr'));\
+           var replaced = d.innerHTML;\
+         </script></body></html>",
+    );
+    assert_eq!(
+        run(&mut b, "shape"),
+        "\"11,#document-fragment,true,3,8,true,true,,1,t,true,true,0,true\""
+    );
+    assert_eq!(run(&mut b, "cloned"), "\"3,true,3\"");
+    assert_eq!(
+        run(&mut b, "moved"),
+        "\"0,t<p id=\\\"pp\\\"></p><hr id=\\\"hr\\\">,true,true\""
+    );
+    assert_eq!(run(&mut b, "replaced"), "\"t<p id=\\\"pp\\\"></p><b></b>\"");
+    assert!(console_errors(&b).is_empty(), "{:?}", console_errors(&b));
+}
+
+#[test]
+fn template_content_is_parsed_serialized_cloned_and_imported() {
+    let mut b = page(
+        "<html><body><table id=tb><tbody></tbody></table>\
+         <template id=t><tr><td>a</td></tr></template>\
+         <script>\
+           var t = document.getElementById('t');\
+           var parsed = [t.childNodes.length, t.content === t.content, t.content.nodeType,\
+                         t.content.firstChild.localName, t.innerHTML, t instanceof HTMLTemplateElement].join(',');\
+           var made = document.createElement('template');\
+           made.innerHTML = '<td>x</td><!--c-->';\
+           var set = [made.childNodes.length, made.content.childNodes.length, made.innerHTML].join(',');\
+           var deep = made.cloneNode(true), shallow = made.cloneNode(false);\
+           var clones = [deep.innerHTML, shallow.innerHTML, deep.content !== made.content].join(',');\
+           var imported = document.importNode(t.content, true);\
+           var tb = document.getElementById('tb');\
+           tb.tBodies[0].appendChild(imported);\
+           var table = [tb instanceof HTMLTableElement, tb.tBodies.length, tb.querySelectorAll('td').length,\
+                        t.content.childNodes.length, document.querySelectorAll('td').length].join(',');\
+         </script></body></html>",
+    );
+    assert_eq!(
+        run(&mut b, "parsed"),
+        "\"0,true,11,tr,<tr><td>a</td></tr>,true\""
+    );
+    assert_eq!(run(&mut b, "set"), "\"0,2,<td>x</td><!--c-->\"");
+    assert_eq!(run(&mut b, "clones"), "\"<td>x</td><!--c-->,,true\"");
+    // The template's own content is never in the document: one `<td>`.
+    assert_eq!(run(&mut b, "table"), "\"true,1,1,1,1\"");
+    assert!(console_errors(&b).is_empty(), "{:?}", console_errors(&b));
+}

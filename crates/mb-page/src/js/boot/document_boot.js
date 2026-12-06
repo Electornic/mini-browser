@@ -54,6 +54,15 @@
         return globalThis.__mb_make_fragment();
     };
 
+    // One document per runtime, so importing is copying (compat round 6
+    // 1b — a `<template>`'s content is the usual source).
+    doc.importNode = function (node, deep) {
+        if (node === null || typeof node !== 'object' || typeof node._nodeId !== 'number') {
+            throw new TypeError("Failed to execute 'importNode' on 'Document': parameter 1 is not of type 'Node'.");
+        }
+        return node.cloneNode(!!deep);
+    };
+
     Object.defineProperty(doc, 'body', {
         get: function () {
             var nid = globalThis.__mb_doc_body();

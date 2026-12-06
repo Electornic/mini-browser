@@ -400,7 +400,7 @@ pub fn run(
             if tag.eq_ignore_ascii_case("script") {
                 let attrs = &document.get(id).and_then(|n| match &n.node_type {
                     NodeType::Element(e) => Some(e.attributes.clone()),
-                    NodeType::Text(_) | NodeType::Comment(_) => None,
+                    NodeType::Text(_) | NodeType::Comment(_) | NodeType::DocumentFragment => None,
                 });
                 let Some(attrs) = attrs else { return };
                 let type_attr = attrs.get("type").map(String::as_str);

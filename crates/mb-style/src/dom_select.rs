@@ -86,7 +86,7 @@ impl<'a> MatchingElement<'a> {
     fn tag_name(&self) -> Option<&'a str> {
         match &self.doc.get(self.id)?.node_type {
             NodeType::Element(e) => Some(e.tag_name.as_str()),
-            NodeType::Text(_) | NodeType::Comment(_) => None,
+            NodeType::Text(_) | NodeType::Comment(_) | NodeType::DocumentFragment => None,
         }
     }
 }
@@ -110,7 +110,11 @@ impl<'a> selectors::Element for MatchingElement<'a> {
     }
 
     fn parent_element(&self) -> Option<Self> {
-        self.parent_id().map(|p| self.with_id(p))
+        // A fragment parent (a `<template>`'s content, a detached
+        // DocumentFragment) isn't an element: `.x > .y` never steps into it.
+        self.parent_id()
+            .filter(|&p| self.doc.element_data(p).is_some())
+            .map(|p| self.with_id(p))
     }
 
     fn parent_node_is_shadow_root(&self) -> bool {
@@ -361,7 +365,7 @@ impl<'a> selectors::Element for MatchingElement<'a> {
                 Some(NodeType::Element(_)) => false,
                 Some(NodeType::Text(s)) => s.is_empty(),
                 // `:empty` ignores comments (Selectors 4).
-                Some(NodeType::Comment(_)) | None => true,
+                Some(NodeType::Comment(_) | NodeType::DocumentFragment) | None => true,
             })
     }
 
@@ -535,7 +539,7 @@ fn auto_direction(doc: &Document, id: NodeId, elem: &ElementData) -> bool {
                     stack.extend(node.children.iter().rev().copied());
                 }
             }
-            NodeType::Comment(_) => {}
+            NodeType::Comment(_) | NodeType::DocumentFragment => {}
         }
     }
     false

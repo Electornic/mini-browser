@@ -182,6 +182,7 @@ fn inline_run_beside_block_sibling_shares_one_line() {
             Some(crate::dom::NodeType::Element(e)) => e.tag_name.clone(),
             Some(crate::dom::NodeType::Text(_)) => "#text".to_string(),
             Some(crate::dom::NodeType::Comment(_)) => "#comment".to_string(),
+            Some(crate::dom::NodeType::DocumentFragment) => "#document-fragment".to_string(),
             None => "anon".to_string(),
         })
         .collect();

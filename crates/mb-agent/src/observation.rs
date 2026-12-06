@@ -747,7 +747,7 @@ fn walk_text(
     };
     match &node.node_type {
         // Comments are never read (round 6 1a).
-        NodeType::Comment(_) => {}
+        NodeType::Comment(_) | NodeType::DocumentFragment => {}
         NodeType::Text(text) => {
             // Hidden text isn't read (D5); inert text is — it is painted,
             // and Chrome's accessibility tree keeps it (N4).

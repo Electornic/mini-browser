@@ -13,6 +13,7 @@
     var StringCtor = String;
     var ErrorCtor = Error, TypeErrorCtor = TypeError;
     var subtreeHook = globalThis.__mb_ce_subtree;
+    var childIds = globalThis.__mb_node_child_nodes;
     var documentHook = globalThis.__mb_ce_document;
     var connectedHook = globalThis.__mb_ce_connected;
     delete globalThis.__mb_ce_subtree;
@@ -150,13 +151,12 @@
         for (var i = 0; i < nodes.length; i++) {
             var n = nodes[i];
             if (!n) continue;
-            if (n._isFragment) {
-                var kids = n._fragmentChildren;
+            if (typeof n._nodeId === 'number' && n.nodeType === 11) {
+                // Its children, taken before the insertion empties it.
+                var kids = childIds(n._nodeId);
                 for (var k = 0; k < kids.length; k++) {
-                    if (kids[k] && typeof kids[k]._nodeId === 'number') {
-                        var a = subtreeHook(kids[k]._nodeId);
-                        for (var j = 0; j < a.length; j++) apply(push, out, [a[j]]);
-                    }
+                    var a = subtreeHook(kids[k]);
+                    for (var j = 0; j < a.length; j++) apply(push, out, [a[j]]);
                 }
             } else if (typeof n._nodeId === 'number') {
                 var b = subtreeHook(n._nodeId);

@@ -310,7 +310,7 @@ impl<'a> DomIndex<'a> {
         };
         match &node.node_type {
             // Comments are never read (round 6 1a).
-            NodeType::Comment(_) => {}
+            NodeType::Comment(_) | NodeType::DocumentFragment => {}
             NodeType::Text(text) => {
                 if !skip(id) {
                     push_text_piece_after(out, text, continues_text(self.document, id));

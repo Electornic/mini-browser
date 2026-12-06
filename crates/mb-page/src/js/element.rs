@@ -70,6 +70,7 @@ pub(super) fn register_element_hooks(
                 Some(NodeType::Element(_)) => 1,
                 Some(NodeType::Text(_)) => 3,
                 Some(NodeType::Comment(_)) => 8,
+                Some(NodeType::DocumentFragment) => 11,
                 None => 0,
             }
         }),
@@ -176,12 +177,19 @@ pub(super) fn register_element_hooks(
                 if document.get(nid).is_none() {
                     return Err(stale_node(&ctx));
                 }
+                // A `<template>`'s markup is its content fragment's, parsed
+                // in the template context (`<tr>` survives) — compat round
+                // 6 1b.
+                let (nid, context) = match document.ensure_template_content(nid) {
+                    Some(content) => (content, "template"),
+                    None => (nid, "body"),
+                };
                 // Parse first, at the element's depth, so content past
                 // MAX_DOM_DEPTH flattens like a document parse — and so a
                 // refusal (element already at the cap) changes nothing.
                 let depth = document.depth(nid);
-                let parsed =
-                    html::parse_fragment_at(&html, &mut document, depth + 1).map_err(|err| {
+                let parsed = html::parse_fragment_in(&html, &mut document, depth + 1, context)
+                    .map_err(|err| {
                         Exception::throw_syntax(
                             &ctx,
                             &format!(
@@ -547,13 +555,10 @@ pub(super) fn register_element_hooks(
             if document.get(pid).is_none() || document.get(cid).is_none() {
                 return Err(stale_node(&ctx));
             }
-            // Check before detaching, so a refused move leaves `child` where it was.
+            // Checks everything before moving anything, so a refused move
+            // leaves `child` where it was; a fragment moves its children.
             document
-                .check_insert(pid, cid)
-                .map_err(|err| tree_error(&ctx, "appendChild", err))?;
-            document.detach(cid);
-            document
-                .append_child(pid, cid)
+                .insert_node(pid, cid, None)
                 .map_err(|err| tree_error(&ctx, "appendChild", err))
         }),
     )?;
@@ -590,26 +595,12 @@ pub(super) fn register_element_hooks(
                 if document.get(pid).is_none() {
                     return Err(stale_node(&ctx));
                 }
-                match ref_id {
-                    None => {
-                        if document.get(nid).is_none() {
-                            return Err(stale_node(&ctx));
-                        }
-                        document
-                            .check_insert(pid, nid)
-                            .map_err(|err| tree_error(&ctx, "insertBefore", err))?;
-                        document.detach(nid);
-                        document
-                            .append_child(pid, nid)
-                            .map_err(|err| tree_error(&ctx, "insertBefore", err))?;
-                    }
-                    Some(rid) => {
-                        document
-                            .insert_before(pid, nid, NodeId::from_raw(rid))
-                            .map_err(|err| tree_error(&ctx, "insertBefore", err))?;
-                    }
+                if document.get(nid).is_none() {
+                    return Err(stale_node(&ctx));
                 }
-                Ok(())
+                document
+                    .insert_node(pid, nid, ref_id.map(NodeId::from_raw))
+                    .map_err(|err| tree_error(&ctx, "insertBefore", err))
             },
         ),
     )?;
@@ -1110,7 +1101,10 @@ fn element_sibling(
     }
 }
 
+/// `id`'s children as HTML — a `<template>`'s are its content's (HTML
+/// "serialising HTML fragments").
 fn serialize_children(document: &Document, id: NodeId, buf: &mut String) {
+    let id = document.template_content(id).unwrap_or(id);
     let Some(node) = document.get(id) else {
         return;
     };
@@ -1124,6 +1118,7 @@ fn serialize_node(document: &Document, id: NodeId, buf: &mut String) {
         return;
     };
     match &node.node_type {
+        NodeType::DocumentFragment => serialize_children(document, id, buf),
         NodeType::Text(text) => escape_html_text(text, buf),
         // HTML "serialising HTML fragments": comment data is written as-is.
         NodeType::Comment(data) => {
@@ -1145,9 +1140,7 @@ fn serialize_node(document: &Document, id: NodeId, buf: &mut String) {
             if html::is_void_element(&elem.tag_name) {
                 return;
             }
-            for child in &node.children {
-                serialize_node(document, *child, buf);
-            }
+            serialize_children(document, id, buf);
             buf.push_str("</");
             buf.push_str(&elem.tag_name);
             buf.push('>');
@@ -1202,7 +1195,7 @@ fn walk_text(document: &Document, node_id: NodeId, buf: &mut String) {
         NodeType::Text(text) => buf.push_str(text),
         // An element's `textContent` is its Text descendants only.
         NodeType::Comment(_) => {}
-        NodeType::Element(_) => {
+        NodeType::Element(_) | NodeType::DocumentFragment => {
             for child in &node.children {
                 walk_text(document, *child, buf);
             }

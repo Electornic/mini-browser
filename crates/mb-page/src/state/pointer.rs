@@ -73,7 +73,9 @@ fn element_of(document: &dom::Document, id: NodeId) -> Option<NodeId> {
         let node = document.get(node_id)?;
         match &node.node_type {
             NodeType::Element(_) => return Some(node_id),
-            NodeType::Text(_) | NodeType::Comment(_) => cur = node.parent,
+            NodeType::Text(_) | NodeType::Comment(_) | NodeType::DocumentFragment => {
+                cur = node.parent
+            }
         }
     }
     None

@@ -10,6 +10,7 @@
     var fireResource = take('__mb_fire_resource_event');
     var reportError = g.__mb_report_error;
     var getAttr = g.__mb_elem_get_attribute;
+    var childIds = g.__mb_node_child_nodes;
     var setAttr = g.__mb_elem_set_attribute;
     var removeAttr = g.__mb_elem_remove_attribute;
     var NOT_STARTED = -1, RUN_INLINE = 1;
@@ -70,11 +71,9 @@
         for (var i = 0; i < nodes.length; i++) {
             var n = nodes[i];
             if (!n) continue;
-            if (n._isFragment) {
-                var kids = n._fragmentChildren;
-                for (var k = 0; k < kids.length; k++) {
-                    if (kids[k] && typeof kids[k]._nodeId === 'number') apply(push, out, [kids[k]._nodeId]);
-                }
+            if (typeof n._nodeId === 'number' && n.nodeType === 11) {
+                var kids = childIds(n._nodeId);
+                for (var k = 0; k < kids.length; k++) apply(push, out, [kids[k]]);
             } else if (typeof n._nodeId === 'number') {
                 apply(push, out, [n._nodeId]);
             }

@@ -266,7 +266,7 @@
     // (fragments included — `appendChild` / `insertBefore` splice them).
     function toNode(value) {
         if (value !== null && typeof value === 'object' &&
-            (typeof value._nodeId === 'number' || value._isFragment)) {
+            typeof value._nodeId === 'number') {
             return value;
         }
         return apply(createText, doc, [StringCtor(value)]);
@@ -278,7 +278,7 @@
     }
     function parentOf(node) {
         var p = nodeParent(node._nodeId);
-        return p == null ? null : makeElement(p);
+        return p == null ? null : makeNode(p);
     }
     // The first following sibling that isn't one of `nodes` (DOM "viable
     // next sibling").
@@ -341,24 +341,10 @@
         var first = nodeFirst(this._nodeId);
         insertAll(this, toNodes(arguments), first == null ? null : makeNode(first));
     };
-    fragProto.append = function () {
-        var nodes = toNodes(arguments);
-        for (var i = 0; i < nodes.length; i++) this.appendChild(nodes[i]);
-    };
-    fragProto.prepend = function () {
-        var nodes = toNodes(arguments), kids = this._fragmentChildren, front = [];
-        for (var i = 0; i < nodes.length; i++) {
-            var n = nodes[i];
-            if (n._isFragment) {
-                var inner = n._fragmentChildren;
-                for (var j = 0; j < inner.length; j++) apply(push, front, [inner[j]]);
-                inner.length = 0;
-            } else {
-                apply(push, front, [n]);
-            }
-        }
-        apply(Array.prototype.splice, kids, [0, 0].concat(front));
-    };
+    // A fragment is an arena node (compat round 6 1b): ParentNode works
+    // on it as on an element.
+    fragProto.append = elementProto.append;
+    fragProto.prepend = elementProto.prepend;
 
     // ---- What jQuery reads off existing objects ---------------------------
     // Sizzle's setDocument only adopts a document whose nodeType is 9, and
@@ -369,50 +355,6 @@
     defineProperty(globalThis.Node.prototype, 'ownerDocument', {
         get: function () { return doc; }, configurable: true, enumerable: true,
     });
-    // The fragment is a JS-side holder (`element.rs` makeFragment): the
-    // rest of its Node surface works on that child array.
-    function fragKids(frag) { return frag._fragmentChildren; }
-    fragProto.cloneNode = function (deep) {
-        var copy = apply(doc.createDocumentFragment, doc, []);
-        if (deep) {
-            var kids = fragKids(this);
-            for (var i = 0; i < kids.length; i++) copy.appendChild(kids[i].cloneNode(true));
-        }
-        return copy;
-    };
-    fragProto.removeChild = function (child) {
-        var kids = fragKids(this), i = apply(indexOf, kids, [child]);
-        if (i < 0) throw domError('NotFoundError', 'removeChild: the node is not a child of this node');
-        apply(Array.prototype.splice, kids, [i, 1]);
-        return child;
-    };
-    fragProto.insertBefore = function (node, ref) {
-        if (ref === null || ref === undefined) return this.appendChild(node);
-        var kids = fragKids(this), i = apply(indexOf, kids, [ref]);
-        if (i < 0) throw domError('NotFoundError', 'insertBefore: the reference node is not a child of this node');
-        apply(Array.prototype.splice, kids, [i, 0, node]);
-        return node;
-    };
-    fragProto.hasChildNodes = function () { return fragKids(this).length > 0; };
-    defineProperty(fragProto, 'lastChild', {
-        get: function () { var k = fragKids(this); return k.length ? k[k.length - 1] : null; },
-        configurable: true, enumerable: true,
-    });
-    defineProperty(fragProto, 'textContent', {
-        get: function () {
-            var k = fragKids(this), out = '';
-            for (var i = 0; i < k.length; i++) out += k[i].textContent;
-            return out;
-        },
-        set: function (v) {
-            var k = fragKids(this);
-            k.length = 0;
-            var text = v == null ? '' : StringCtor(v);
-            if (text !== '') this.appendChild(apply(createText, doc, [text]));
-        },
-        configurable: true, enumerable: true,
-    });
-
     // ---- insertAdjacent* -----------------------------------------------
     function adjacent(self, where, node, strict) {
         var w = StringCtor(where).toLowerCase();
@@ -664,7 +606,7 @@
     defineProperty(globalThis, 'DOMParser', { value: DOMParser, writable: true, configurable: true });
     // `hasChildNodes` (hani layer 3 — off-table 2/6): DOMPurify asks it of
     // every node it walks. Documents (the page's and parsed ones) always
-    // have their root; fragments keep their own (JS-side children).
+    // have their root.
     function hasChildNodes() {
         if (this === doc || apply(weakSetHas, detachedDocs, [this])) return true;
         return nodeFirst(this._nodeId) != null;
@@ -677,11 +619,10 @@
     // null for `document` (#446). The root of the node's tree: the page
     // document for connected nodes, a parsed/created document for its
     // nodes, otherwise the topmost ancestor. No shadow roots exist, so
-    // `{ composed }` changes nothing. Approximation: a node inside a
-    // fragment answers its topmost ancestor, not the fragment (fragment
-    // children are held on the JS side).
+    // `{ composed }` changes nothing. A node inside a fragment answers the
+    // fragment (an arena node since compat round 6 1b).
     function getRootNode(options) {
-        if (this === doc || apply(weakSetHas, detachedDocs, [this]) || this._isFragment) return this;
+        if (this === doc || apply(weakSetHas, detachedDocs, [this])) return this;
         var id = this._nodeId;
         if (id == null) return this;
         for (var up = nodeParent(id); up != null; up = nodeParent(id)) id = up;

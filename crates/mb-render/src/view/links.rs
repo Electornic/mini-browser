@@ -177,7 +177,7 @@ fn href_for_layout_box(layout_box: &layout::LayoutBox) -> Option<&str> {
         | layout::BoxType::GridNode(styled_node)
         | layout::BoxType::TableNode(styled_node) => match &styled_node.node_type {
             NodeType::Element(element) => element.attributes.get("href").map(String::as_str),
-            NodeType::Text(_) | NodeType::Comment(_) => None,
+            NodeType::Text(_) | NodeType::Comment(_) | NodeType::DocumentFragment => None,
         },
         layout::BoxType::AnonymousBlock => None,
     }

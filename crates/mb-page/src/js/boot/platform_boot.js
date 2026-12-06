@@ -271,7 +271,7 @@
         if (t === 'symbol') throw cloneError('Symbol()');
         if (t === 'function') throw cloneError(StringCtor(value).slice(0, 40));
         if (apply(mapHas, memory, [value])) return apply(mapGet, memory, [value]);
-        if (typeof value._nodeId === 'number' || value._isFragment || value === globalThis) {
+        if (typeof value._nodeId === 'number' || value === globalThis) {
             throw cloneError('A DOM node');
         }
         var out;

@@ -71,7 +71,7 @@ fn declares_contents(node: &StyledNode) -> bool {
 fn contents_acts_as_none(node: &StyledNode) -> bool {
     match &node.node_type {
         // Comments never reach the styled tree (style_tree_inner skips them).
-        NodeType::Comment(_) => true,
+        NodeType::Comment(_) | NodeType::DocumentFragment => true,
         NodeType::Element(element) => matches!(
             element.tag_name.as_str(),
             "br" | "wbr"

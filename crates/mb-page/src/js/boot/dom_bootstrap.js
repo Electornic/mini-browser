@@ -142,17 +142,9 @@
         if (!want && present) globalThis.__mb_elem_remove_attribute(this._nodeId, String(name));
         return want;
     };
+    // A DocumentFragment is an arena node (compat round 6 1b): the Rust
+    // hooks move its children in, in order, and leave it empty.
     elemProto.appendChild = function (child) {
-        // A DocumentFragment splices its collected children in and
-        // empties itself — the fragment node never enters the tree.
-        if (child && child._isFragment) {
-            var kids = child._fragmentChildren;
-            for (var i = 0; i < kids.length; i++) {
-                globalThis.__mb_elem_append_child(this._nodeId, kids[i]._nodeId);
-            }
-            kids.length = 0;
-            return child;
-        }
         globalThis.__mb_elem_append_child(this._nodeId, child._nodeId);
         return child;
     };
@@ -162,14 +154,6 @@
     };
     elemProto.insertBefore = function (newNode, refNode) {
         var refId = (refNode == null) ? null : refNode._nodeId;
-        if (newNode && newNode._isFragment) {
-            var kids = newNode._fragmentChildren;
-            for (var i = 0; i < kids.length; i++) {
-                globalThis.__mb_elem_insert_before(this._nodeId, kids[i]._nodeId, refId);
-            }
-            kids.length = 0;
-            return newNode;
-        }
         globalThis.__mb_elem_insert_before(this._nodeId, newNode._nodeId, refId);
         return newNode;
     };
@@ -485,7 +469,8 @@
     var tagInterfaces = [['DIALOG', 'HTMLDialogElement'], ['A', 'HTMLAnchorElement'],
         ['AREA', 'HTMLAreaElement'], ['CANVAS', 'HTMLCanvasElement'], ['AUDIO', 'HTMLAudioElement'],
         ['IMG', 'HTMLImageElement'], ['SCRIPT', 'HTMLScriptElement'],
-        ['LINK', 'HTMLLinkElement']];
+        ['LINK', 'HTMLLinkElement'], ['TEMPLATE', 'HTMLTemplateElement'],
+        ['TABLE', 'HTMLTableElement']];
     for (var ti = 0; ti < tagInterfaces.length; ti++) {
         var iface = globalThis[tagInterfaces[ti][1]];
         if (iface) tagProtos.set(tagInterfaces[ti][0], iface.prototype);
@@ -517,6 +502,7 @@
         if (nt === 1) return makeElement(nodeId);
         if (nt === 3) return makeText(nodeId);
         if (nt === 8) return makeComment(nodeId);
+        if (nt === 11) return wrapperFor(nodeId, fragProto);
         return null;
     }
 
@@ -592,50 +578,51 @@
         });
     }
 
-    // DocumentFragment: a pure JS holder. Children accumulate in a JS
-    // array and are spliced into the real tree when the fragment is
-    // appended/inserted (see appendChild / insertBefore above). The
-    // fragment node itself never enters the arena, so no Rust node type
-    // is needed.
+    // DocumentFragment: an arena node with no parent, never a root
+    // (compat round 6 1b, D4 A). Its ParentNode surface is the element
+    // one — the hooks read only `_nodeId` — so it shares those members.
     function makeFragment() {
-        var kids = [];
-        // Inherit DocumentFragment.prototype so `frag instanceof
-        // DocumentFragment` holds; the fragment-specific members below are
-        // own properties (its appendChild diverges from an element's —
-        // children accumulate in a JS array, not the arena).
-        var frag = Object.create(fragProto);
-        frag._isFragment = true;
-        frag.appendChild = function (child) {
-            if (child && child._isFragment) {
-                var inner = child._fragmentChildren;
-                for (var i = 0; i < inner.length; i++) kids.push(inner[i]);
-                inner.length = 0;
-            } else {
-                kids.push(child);
-            }
-            return child;
-        };
-        Object.defineProperty(frag, 'nodeType', {
-            value: 11, writable: false, configurable: false, enumerable: true,
-        });
-        Object.defineProperty(frag, '_fragmentChildren', {
-            get: function () { return kids; }, enumerable: false, configurable: true,
-        });
-        Object.defineProperty(frag, 'childNodes', {
-            get: function () { return kids.slice(); }, enumerable: true, configurable: true,
-        });
-        Object.defineProperty(frag, 'children', {
-            get: function () {
-                return kids.filter(function (k) { return k && k.nodeType === 1; });
-            },
-            enumerable: true, configurable: true,
-        });
-        Object.defineProperty(frag, 'firstChild', {
-            get: function () { return kids.length ? kids[0] : null; },
-            enumerable: true, configurable: true,
-        });
-        return frag;
+        return wrapperFor(globalThis.__mb_doc_create_fragment(), fragProto);
     }
+    Object.defineProperty(fragProto, 'nodeType', {
+        value: 11, writable: false, configurable: true, enumerable: false,
+    });
+    Object.defineProperty(fragProto, 'nodeName', {
+        value: '#document-fragment', writable: false, configurable: true, enumerable: false,
+    });
+    Object.defineProperty(fragProto, 'nodeValue', {
+        get: function () { return null; }, set: function () {},
+        configurable: true, enumerable: true,
+    });
+    var shared = ['textContent', 'children', 'appendChild', 'removeChild', 'insertBefore',
+        'replaceChild', 'querySelector', 'querySelectorAll'];
+    for (var si = 0; si < shared.length; si++) {
+        Object.defineProperty(fragProto, shared[si],
+            Object.getOwnPropertyDescriptor(elemProto, shared[si]));
+    }
+    fragProto.getElementById = function (id) {
+        id = String(id);
+        var all = this.querySelectorAll('[id]');
+        for (var i = 0; i < all.length; i++) if (all[i].id === id) return all[i];
+        return null;
+    };
+
+    // `<template>`: `content` is its content fragment (made on first ask
+    // for a created template); its markup is the content's (`element.rs`).
+    Object.defineProperty(globalThis.HTMLTemplateElement.prototype, 'content', {
+        get: function () { return makeNode(globalThis.__mb_template_content(this._nodeId)); },
+        configurable: true, enumerable: true,
+    });
+    // `table.tBodies` — the `<tbody>` children (a snapshot array, like
+    // `children` here).
+    Object.defineProperty(globalThis.HTMLTableElement.prototype, 'tBodies', {
+        get: function () {
+            var kids = this.children, out = [];
+            for (var i = 0; i < kids.length; i++) if (kids[i].localName === 'tbody') out.push(kids[i]);
+            return out;
+        },
+        configurable: true, enumerable: true,
+    });
 
     globalThis.__mb_make_element = makeElement;
     globalThis.__mb_make_text = makeText;

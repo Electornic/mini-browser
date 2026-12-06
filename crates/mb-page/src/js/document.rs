@@ -116,6 +116,25 @@ pub(super) fn register_document(ctx: &Ctx<'_>, dom: Rc<RefCell<Document>>) -> Re
         Func::from(move |data: String| -> u32 { dom_g.borrow_mut().create_comment(data).raw() }),
     )?;
 
+    // Compat round 6 1b: fragments are arena nodes (no parent, never a
+    // root); a `<template>`'s content is one, made on first ask.
+    let dom_g = dom.clone();
+    globals.set(
+        "__mb_doc_create_fragment",
+        Func::from(move || -> u32 { dom_g.borrow_mut().create_fragment().raw() }),
+    )?;
+
+    let dom_g = dom.clone();
+    globals.set(
+        "__mb_template_content",
+        Func::from(move |id: u32| -> Option<u32> {
+            dom_g
+                .borrow_mut()
+                .ensure_template_content(NodeId::from_raw(id))
+                .map(|n| n.raw())
+        }),
+    )?;
+
     let dom_g = dom.clone();
     globals.set(
         "__mb_doc_body",

@@ -217,7 +217,9 @@ impl JsRuntime {
                     Some(id) => match dom.get(id) {
                         Some(node) => match &node.node_type {
                             NodeType::Element(_) => break Some(id),
-                            NodeType::Text(_) | NodeType::Comment(_) => cur = node.parent,
+                            NodeType::Text(_)
+                            | NodeType::Comment(_)
+                            | NodeType::DocumentFragment => cur = node.parent,
                         },
                         None => break None,
                     },

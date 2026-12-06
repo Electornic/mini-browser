@@ -42,6 +42,12 @@ pub enum NodeType {
     /// New passes over the tree must skip it too (match on `Element` /
     /// `Text`, never "not an element = text").
     Comment(String),
+    /// A `DocumentFragment` (compat round 6 1b, D4 A): a parentless root
+    /// that lives in the arena but never in [`Document::roots`] — so it is
+    /// never styled, laid out or observed. Inserting one moves its children
+    /// and leaves it empty ([`Document::insert_node`]). Also a `<template>`'s
+    /// content ([`Document::template_content`]).
+    DocumentFragment,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -90,6 +96,9 @@ pub enum TreeError {
     Cycle,
     /// The result would put some node deeper than [`MAX_DOM_DEPTH`].
     TooDeep,
+    /// The parent is a Text or Comment node, which has no children (DOM
+    /// `HierarchyRequestError`).
+    NotAParent,
 }
 
 impl std::fmt::Display for TreeError {
@@ -98,6 +107,7 @@ impl std::fmt::Display for TreeError {
             TreeError::NotAChild => "the reference node is not a child of this node",
             TreeError::Cycle => "HierarchyRequestError: the new child contains the parent",
             TreeError::TooDeep => "HierarchyRequestError: the tree would be nested too deep",
+            TreeError::NotAParent => "HierarchyRequestError: this node cannot have children",
         })
     }
 }
@@ -147,6 +157,11 @@ pub struct Document {
     /// ancestor walk was apple's style-time cost). Not document state:
     /// equal / cloned / defaulted as empty.
     language_memo: LanguageMemo,
+    /// `<template>` element → its content `DocumentFragment` (compat round
+    /// 6 1b — `ElementData` has no room for it). Filled by the parser and
+    /// lazily by [`Self::ensure_template_content`]; follows tombstoning and
+    /// deep clones.
+    template_contents: BTreeMap<NodeId, NodeId>,
 }
 
 /// Element → its language (lower-cased; `None` = unknown), valid for one
@@ -388,6 +403,14 @@ impl Document {
         })
     }
 
+    pub fn create_fragment(&mut self) -> NodeId {
+        self.alloc(NodeData {
+            node_type: NodeType::DocumentFragment,
+            parent: None,
+            children: Vec::new(),
+        })
+    }
+
     pub fn create_comment(&mut self, data: impl Into<String>) -> NodeId {
         self.alloc(NodeData {
             node_type: NodeType::Comment(data.into()),
@@ -455,6 +478,9 @@ impl Document {
         if self.get(parent).is_none() || self.get(child).is_none() {
             return Err(TreeError::NotAChild);
         }
+        if !self.can_have_children(parent) {
+            return Err(TreeError::NotAParent);
+        }
         let mut parent_depth = 0;
         let mut current = Some(parent);
         while let Some(node) = current {
@@ -493,14 +519,14 @@ impl Document {
     pub fn element_data(&self, id: NodeId) -> Option<&ElementData> {
         match &self.get(id)?.node_type {
             NodeType::Element(e) => Some(e),
-            NodeType::Text(_) | NodeType::Comment(_) => None,
+            NodeType::Text(_) | NodeType::Comment(_) | NodeType::DocumentFragment => None,
         }
     }
 
     pub fn element_data_mut(&mut self, id: NodeId) -> Option<&mut ElementData> {
         match &mut self.get_mut(id)?.node_type {
             NodeType::Element(e) => Some(e),
-            NodeType::Text(_) | NodeType::Comment(_) => None,
+            NodeType::Text(_) | NodeType::Comment(_) | NodeType::DocumentFragment => None,
         }
     }
 
@@ -508,7 +534,7 @@ impl Document {
     pub fn text(&self, id: NodeId) -> Option<&str> {
         match &self.get(id)?.node_type {
             NodeType::Text(s) => Some(s.as_str()),
-            NodeType::Element(_) | NodeType::Comment(_) => None,
+            NodeType::Element(_) | NodeType::Comment(_) | NodeType::DocumentFragment => None,
         }
     }
 
@@ -516,8 +542,48 @@ impl Document {
     pub fn character_data(&self, id: NodeId) -> Option<&str> {
         match &self.get(id)?.node_type {
             NodeType::Text(s) | NodeType::Comment(s) => Some(s.as_str()),
-            NodeType::Element(_) => None,
+            NodeType::Element(_) | NodeType::DocumentFragment => None,
         }
+    }
+
+    pub fn is_fragment(&self, id: NodeId) -> bool {
+        matches!(
+            self.get(id).map(|n| &n.node_type),
+            Some(NodeType::DocumentFragment)
+        )
+    }
+
+    /// Whether `id` may have children: an element or a fragment.
+    fn can_have_children(&self, id: NodeId) -> bool {
+        matches!(
+            self.get(id).map(|n| &n.node_type),
+            Some(NodeType::Element(_) | NodeType::DocumentFragment)
+        )
+    }
+
+    /// A `<template>`'s content fragment, if it has one yet.
+    pub fn template_content(&self, template: NodeId) -> Option<NodeId> {
+        self.template_contents.get(&template).copied()
+    }
+
+    /// A `<template>` element's content fragment, made on first ask (a
+    /// `createElement('template')` has none until then). `None` when `id`
+    /// isn't a live `<template>` element.
+    pub fn ensure_template_content(&mut self, id: NodeId) -> Option<NodeId> {
+        if !self.is_element_named(id, "template") {
+            return None;
+        }
+        if let Some(content) = self.template_content(id) {
+            return Some(content);
+        }
+        let content = self.create_fragment();
+        self.template_contents.insert(id, content);
+        Some(content)
+    }
+
+    /// Make `content` (a fragment) `template`'s content — the parser.
+    pub fn set_template_content(&mut self, template: NodeId, content: NodeId) {
+        self.template_contents.insert(template, content);
     }
 
     pub fn is_comment(&self, id: NodeId) -> bool {
@@ -584,6 +650,9 @@ impl Document {
         };
         for child in children {
             self.tombstone_subtree(child);
+        }
+        if let Some(content) = self.template_contents.remove(&id) {
+            self.tombstone_subtree(content);
         }
         if let Some(slot) = self.nodes.get_mut(id.index()) {
             *slot = None;
@@ -674,6 +743,71 @@ impl Document {
         Ok(())
     }
 
+    /// DOM "pre-insert": put `node` into `parent` before `before` (`None` =
+    /// append), moving it from wherever it is. A fragment moves its
+    /// children instead, in order, and ends up empty. Nothing changes on an
+    /// error: `NotAChild` (stale ids, `before` not a child of `parent`),
+    /// `NotAParent`, `Cycle`, `TooDeep` — checked for every moved node first.
+    pub fn insert_node(
+        &mut self,
+        parent: NodeId,
+        node: NodeId,
+        before: Option<NodeId>,
+    ) -> Result<(), TreeError> {
+        if let Some(before) = before
+            && !self
+                .get(parent)
+                .is_some_and(|p| p.children.contains(&before))
+        {
+            return Err(TreeError::NotAChild);
+        }
+        let moved = self.nodes_to_move(parent, node)?;
+        if before.is_some_and(|b| moved.contains(&b)) {
+            return Ok(()); // inserting a node before itself — a no-op move
+        }
+        for id in moved {
+            self.detach(id);
+            let pos = before.and_then(|b| {
+                self.get(parent)
+                    .and_then(|p| p.children.iter().position(|c| *c == b))
+            });
+            if let Some(child) = self.get_mut(id) {
+                child.parent = Some(parent);
+            }
+            if let Some(p) = self.get_mut(parent) {
+                match pos {
+                    Some(pos) => p.children.insert(pos, id),
+                    None => p.children.push(id),
+                }
+            }
+        }
+        self.reshape();
+        Ok(())
+    }
+
+    /// The nodes inserting `node` under `parent` moves — `node`, or a
+    /// fragment's children — each checked with [`Self::check_insert`].
+    fn nodes_to_move(&self, parent: NodeId, node: NodeId) -> Result<Vec<NodeId>, TreeError> {
+        // The fragment itself first: `parent` inside it is a cycle.
+        self.check_insert(parent, node).or_else(|err| match err {
+            // A fragment's own height counts one level its children
+            // don't take — they are checked one by one below.
+            TreeError::TooDeep if self.is_fragment(node) => Ok(()),
+            err => Err(err),
+        })?;
+        if !self.is_fragment(node) {
+            return Ok(vec![node]);
+        }
+        let kids = self
+            .get(node)
+            .map(|n| n.children.clone())
+            .unwrap_or_default();
+        for &kid in &kids {
+            self.check_insert(parent, kid)?;
+        }
+        Ok(kids)
+    }
+
     /// Replace `old_child` with `new_child` in `parent`'s children list.
     /// On success `old_child` is detached and stays alive (2a-keep);
     /// `new_child` is detached from its current location first. `NotAChild` for stale ids
@@ -692,6 +826,12 @@ impl Document {
             return Err(TreeError::NotAChild);
         }
         if new_child == old_child {
+            return Ok(());
+        }
+        if self.is_fragment(new_child) {
+            // Its children go where `old_child` was; `old_child` leaves.
+            self.insert_node(parent, new_child, Some(old_child))?;
+            self.detach(old_child);
             return Ok(());
         }
         self.check_insert(parent, new_child)?;
@@ -742,6 +882,14 @@ impl Document {
                 self.attach_unchecked(new_id, child_clone);
             }
         }
+        // HTML's cloning steps for `<template>`: a deep clone copies the
+        // content too.
+        if deep
+            && let Some(content) = self.template_content(id)
+            && let Some(content_clone) = self.clone_node(content, true)
+        {
+            self.template_contents.insert(new_id, content_clone);
+        }
         Some(new_id)
     }
 
@@ -763,6 +911,99 @@ impl Document {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn el(doc: &mut Document, tag: &str) -> NodeId {
+        doc.create_element(tag, AttrMap::new())
+    }
+
+    fn kids(doc: &Document, id: NodeId) -> Vec<NodeId> {
+        doc.get(id).unwrap().children.clone()
+    }
+
+    #[test]
+    fn inserting_a_fragment_moves_its_children_in_order_and_empties_it() {
+        // Compat round 6 1b: a fragment is an arena node, never a root.
+        let mut doc = Document::new();
+        let host = el(&mut doc, "div");
+        let old = el(&mut doc, "hr");
+        doc.append_child(host, old).unwrap();
+        doc.append_root(host);
+        let frag = doc.create_fragment();
+        let (a, b) = (el(&mut doc, "i"), doc.create_text("t"));
+        doc.insert_node(frag, a, None).unwrap();
+        doc.insert_node(frag, b, None).unwrap();
+        assert!(doc.is_fragment(frag) && doc.element_data(frag).is_none());
+        assert_eq!(doc.roots(), &[host]);
+
+        doc.insert_node(host, frag, Some(old)).unwrap();
+        assert_eq!(kids(&doc, host), vec![a, b, old]);
+        assert!(kids(&doc, frag).is_empty());
+        assert_eq!(doc.get(a).unwrap().parent, Some(host));
+        assert!(doc.get(frag).is_some(), "the emptied fragment stays usable");
+
+        // replaceChild with a fragment: its children take `old`'s place.
+        let c = el(&mut doc, "b");
+        doc.insert_node(frag, c, None).unwrap();
+        doc.replace_child(host, frag, old).unwrap();
+        assert_eq!(kids(&doc, host), vec![a, b, c]);
+        assert_eq!(doc.get(old).unwrap().parent, None);
+    }
+
+    #[test]
+    fn a_refused_fragment_insert_changes_nothing() {
+        let mut doc = Document::new();
+        let frag = doc.create_fragment();
+        let outer = el(&mut doc, "div");
+        doc.insert_node(frag, outer, None).unwrap();
+        let ok = el(&mut doc, "p");
+        doc.insert_node(frag, ok, None).unwrap();
+        // `outer` is inside the fragment: putting the fragment there is a cycle.
+        assert_eq!(doc.insert_node(outer, frag, None), Err(TreeError::Cycle));
+        assert_eq!(kids(&doc, frag), vec![outer, ok]);
+        // Text and comments take no children.
+        let text = doc.create_text("x");
+        let lone = el(&mut doc, "i");
+        assert_eq!(
+            doc.insert_node(text, lone, None),
+            Err(TreeError::NotAParent)
+        );
+        assert_eq!(doc.get(lone).unwrap().parent, None);
+        // A reference node that isn't a child.
+        assert_eq!(
+            doc.insert_node(outer, lone, Some(ok)),
+            Err(TreeError::NotAChild)
+        );
+        // Inserting a node before itself is a no-op move.
+        assert_eq!(doc.insert_node(frag, ok, Some(ok)), Ok(()));
+        assert_eq!(kids(&doc, frag), vec![outer, ok]);
+    }
+
+    #[test]
+    fn template_content_follows_deep_clones_and_tombstoning() {
+        let mut doc = Document::new();
+        let template = el(&mut doc, "template");
+        let content = doc.ensure_template_content(template).unwrap();
+        assert_eq!(doc.ensure_template_content(template), Some(content));
+        let div = el(&mut doc, "div");
+        assert_eq!(doc.ensure_template_content(div), None);
+        let row = el(&mut doc, "tr");
+        doc.insert_node(content, row, None).unwrap();
+
+        let deep = doc.clone_node(template, true).unwrap();
+        let copied = doc.template_content(deep).unwrap();
+        assert_ne!(copied, content);
+        assert_eq!(kids(&doc, copied).len(), 1);
+        assert_ne!(kids(&doc, copied)[0], row);
+        let shallow = doc.clone_node(template, false).unwrap();
+        assert_eq!(doc.template_content(shallow), None);
+        // A fragment clones like any node.
+        let frag_copy = doc.clone_node(content, true).unwrap();
+        assert!(doc.is_fragment(frag_copy));
+
+        doc.tombstone_subtree(template);
+        assert!(doc.get(content).is_none() && doc.get(row).is_none());
+        assert_eq!(doc.template_content(template), None);
+    }
 
     #[test]
     fn create_and_resolve_simple_tree() {

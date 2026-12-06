@@ -78,7 +78,6 @@ fn compat6_2_create_comment_leaves_the_element_empty() {
 }
 
 #[test]
-#[ignore = "round 6 step 1b"]
 fn compat6_3_template_content_parses_in_template_context() {
     let (mut b, _) = page("<table id=t><tbody></tbody></table>");
     js(
@@ -99,7 +98,6 @@ fn compat6_3_template_content_parses_in_template_context() {
 }
 
 #[test]
-#[ignore = "round 6 step 1b"]
 fn compat6_4_node_accessors_work_on_a_fragment() {
     let (mut b, _) = page("<div id=d></div>");
     js(
@@ -119,7 +117,6 @@ fn compat6_4_node_accessors_work_on_a_fragment() {
 }
 
 #[test]
-#[ignore = "round 6 step 1b"]
 fn compat6_5_import_node_and_a_tree_walker_over_a_fragment() {
     let (mut b, _) = page("<div></div>");
     js(

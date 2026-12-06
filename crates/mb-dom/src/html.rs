@@ -115,13 +115,25 @@ pub fn parse_fragment_at(
     document: &mut Document,
     depth: usize,
 ) -> Result<Vec<NodeId>, ParseError> {
+    parse_fragment_in(source, document, depth, "body")
+}
+
+/// [`parse_fragment_at`] with the HTML fragment-parsing **context element**
+/// `context` (a lowercase tag name) — `"template"` for a `<template>`'s
+/// `innerHTML`, where `<tr>`/`<td>`/`<option>` survive (compat round 6 1b).
+pub fn parse_fragment_in(
+    source: &str,
+    document: &mut Document,
+    depth: usize,
+    context: &str,
+) -> Result<Vec<NodeId>, ParseError> {
     if depth > MAX_DOM_DEPTH {
         return Ok(Vec::new());
     }
-    let context = QualName::new(None, ns!(html), LocalName::from("body"));
-    // Last arg = `context_element_allows_scripting` (the fragment's context
-    // is `<body>`, so it doesn't matter here). Scripting itself is on in
-    // `parser_opts` — see there.
+    let context = QualName::new(None, ns!(html), LocalName::from(context));
+    // Last arg = `context_element_allows_scripting` (only matters for a
+    // `<noscript>` context). Scripting itself is on in `parser_opts` — see
+    // there.
     let dom = h5e_fragment(RcDom::default(), parser_opts(), context, Vec::new(), false).one(source);
 
     // `parse_fragment` builds:
@@ -195,6 +207,12 @@ fn build_into_arena(document: &mut Document, handle: &Handle) -> Option<NodeId> 
 /// Doctype, ProcessingInstruction) are skipped with their subtree; comments
 /// are nodes (compat round 6 1a).
 ///
+/// A `<template>`'s parsed content (html5ever's `template_contents`) goes
+/// into a fresh `DocumentFragment` recorded as its content
+/// ([`Document::set_template_content`]); the template element itself has
+/// no children (compat round 6 1b). Content nodes count from the fragment
+/// (a root, depth 1).
+///
 /// Iterative, and depth-capped at [`MAX_DOM_DEPTH`]: the children of a node
 /// at the cap are attached to that node's parent instead, right after it
 /// (pre-order = document order) — for a top-level node at the cap, they
@@ -216,6 +234,15 @@ fn build_nodes(document: &mut Document, handles: &[Handle], top_depth: usize) ->
         match parent {
             Some(parent) => document.attach_unchecked(parent, id),
             None => top.push(id),
+        }
+        if let NodeData::Element {
+            template_contents, ..
+        } = &handle.data
+            && let Some(contents) = template_contents.borrow().as_ref()
+        {
+            let fragment = document.create_fragment();
+            document.set_template_content(id, fragment);
+            push_children(&mut stack, contents, Some(fragment), 2);
         }
         if depth < MAX_DOM_DEPTH {
             push_children(&mut stack, &handle, Some(id), depth + 1);
@@ -284,7 +311,7 @@ pub fn is_void_element(tag_name: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{MAX_DOM_DEPTH, parse, parse_fragment, parse_fragment_at};
+    use super::{MAX_DOM_DEPTH, parse, parse_fragment, parse_fragment_at, parse_fragment_in};
     use crate::dom::{Document, NodeId, NodeType};
 
     /// (deepest element depth, element count, text) — iteratively, because
@@ -300,7 +327,7 @@ mod tests {
                     deepest = deepest.max(depth);
                 }
                 NodeType::Text(t) => text.push_str(t),
-                NodeType::Comment(_) => {}
+                NodeType::Comment(_) | NodeType::DocumentFragment => {}
             }
             for child in node.children.iter().rev() {
                 stack.push((*child, depth + 1));
@@ -314,6 +341,7 @@ mod tests {
             NodeType::Element(e) => e.tag_name.clone(),
             NodeType::Text(t) => format!("#text {t:?}"),
             NodeType::Comment(c) => format!("#comment {c:?}"),
+            NodeType::DocumentFragment => "#document-fragment".to_string(),
         }
     }
 
@@ -595,5 +623,36 @@ mod tests {
         assert!(fragment_doc.is_comment(top[0]));
         assert_eq!(fragment_doc.character_data(top[0]), Some("lit-part"));
         assert_eq!(fragment_doc.text(top[0]), None, "text() is Text only");
+    }
+
+    #[test]
+    fn template_content_is_a_fragment_parsed_in_template_context() {
+        // Compat round 6 1b: the template element has no children; its
+        // content is a fragment (not a root), where `<tr>` survives.
+        let document =
+            parse("<div><template id=t><tr><td>a</td></tr><!--c--></template></div>").unwrap();
+        let div = document.roots()[0];
+        let template = document.get(div).unwrap().children[0];
+        assert_eq!(tag(&document, template), "template");
+        assert!(document.get(template).unwrap().children.is_empty());
+        let content = document.template_content(template).expect("content");
+        assert!(document.is_fragment(content));
+        assert!(!document.roots().contains(&content));
+        let top: Vec<String> = document
+            .get(content)
+            .unwrap()
+            .children
+            .iter()
+            .map(|&k| tag(&document, k))
+            .collect();
+        assert_eq!(top, ["tr", "#comment \"c\""]);
+
+        // The `innerHTML` path: body context drops the row tags, template
+        // context keeps them.
+        let mut doc = Document::new();
+        let body = parse_fragment("<tr><td>x</td></tr>", &mut doc).unwrap();
+        assert_eq!(tag(&doc, body[0]), "#text \"x\"");
+        let kept = parse_fragment_in("<tr><td>x</td></tr>", &mut doc, 2, "template").unwrap();
+        assert_eq!(tag(&doc, kept[0]), "tr");
     }
 }

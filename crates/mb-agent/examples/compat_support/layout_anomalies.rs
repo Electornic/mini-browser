@@ -500,6 +500,7 @@ fn box_label(layout: &LayoutBox) -> String {
         NodeType::Element(e) => e.tag_name.clone(),
         NodeType::Text(_) => "#text".into(),
         NodeType::Comment(_) => "#comment".into(),
+        NodeType::DocumentFragment => "#document-fragment".into(),
     };
     let kw = |name: &str| match n.value(name) {
         Some(Value::Keyword(k)) => k.clone(),

@@ -72,7 +72,7 @@ fn hit_with_clips(html_source: &str, css_source: &str, x: f32, y: f32) -> [Optio
         let id = hit?.node_id?;
         match &document.get(id)?.node_type {
             NodeType::Element(e) => e.attributes.get("id").cloned(),
-            NodeType::Text(_) | NodeType::Comment(_) => {
+            NodeType::Text(_) | NodeType::Comment(_) | NodeType::DocumentFragment => {
                 let parent = document.get(id)?.parent?;
                 document.element_data(parent)?.attributes.get("id").cloned()
             }

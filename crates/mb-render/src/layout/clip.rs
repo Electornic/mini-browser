@@ -807,7 +807,7 @@ fn is_inline_non_replaced(node: &StyledNode) -> bool {
     }
     match &node.node_type {
         // Comments never reach the styled tree (style_tree_inner skips them).
-        NodeType::Comment(_) => false,
+        NodeType::Comment(_) | NodeType::DocumentFragment => false,
         NodeType::Element(e) => !matches!(
             e.tag_name.as_str(),
             "img" | "svg" | "input" | "select" | "textarea" | "button"
