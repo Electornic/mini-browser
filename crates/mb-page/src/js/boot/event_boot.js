@@ -19,6 +19,9 @@
     var doc = globalThis.document;
     var makeElement = globalThis.__mb_make_element;
     var reportError = globalThis.__mb_report_error;
+    // Round 6 P2: a listener record keeps the script that added it (`src`)
+    // and runs under it — the probe's error attribution only.
+    var survey = globalThis.__mb_survey;
     var eventPath = globalThis.__mb_event_path;
     var nodeConnected = globalThis.__mb_node_connected;
     delete globalThis.__mb_event_path;
@@ -87,7 +90,7 @@
         var arr = byType[type];
         if (!arr) arr = byType[type] = [];
         if (findRecord(arr, fn, flags.capture) !== -1) return;
-        apply(push, arr, [{ callback: fn, capture: flags.capture, once: flags.once, removed: false }]);
+        apply(push, arr, [{ callback: fn, capture: flags.capture, once: flags.once, removed: false, src: survey.src() }]);
         if (flags.signal !== null && typeof flags.signal.addEventListener === 'function') {
             var capture = flags.capture;
             flags.signal.addEventListener('abort', function () {
@@ -190,11 +193,13 @@
                 record.removed = true;
             }
             var fn = record.callback;
+            survey.enter(record.src);
             try {
                 if (typeof fn === 'function') apply(fn, event.currentTarget, [event]);
                 else if (typeof fn.handleEvent === 'function') apply(fn.handleEvent, fn, [event]);
             }
             catch (err) { reportError('' + type + ' listener', err); }
+            finally { survey.leave(); }
         }
     }
 

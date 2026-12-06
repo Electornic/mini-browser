@@ -16,6 +16,29 @@ fn round4_list() -> ApiList {
     ApiList::parse_round4(include_str!("../../../scripts/compat-js-apis.tsv"))
 }
 
+fn round6_list() -> ApiList {
+    ApiList::parse_round6(include_str!("../../../scripts/compat-js-apis.tsv"))
+}
+
+#[test]
+fn round_6_rows_are_read_only_by_the_round_6_list() {
+    // Round 6 step 0 P4: `createComment` (naver, daum) is a missing-api
+    // in the round-6 columns only — the round-5 columns stay frozen.
+    let message = "TypeError: not a function (near \"document.createComment\")";
+    assert_eq!(
+        kind_of(message, &round6_list(), false),
+        ErrorKind::MissingApi("createComment".into())
+    );
+    assert_eq!(kind_of(message, &list(), false), ErrorKind::PageBug);
+    assert_eq!(kind_of(message, &round4_list(), false), ErrorKind::PageBug);
+    let read = "TypeError: cannot read property 'postMessage' of undefined (near \"frame.contentWindow.postMessage\")";
+    assert_eq!(
+        kind_of(read, &round6_list(), false),
+        ErrorKind::MissingApi("contentWindow".into())
+    );
+    assert!(round6_list().len() > list().len());
+}
+
 #[test]
 fn readable_stream_not_defined_is_a_missing_api_in_round_5() {
     // Round 4's list didn't have it: `js-classify.tsv` called velog's first

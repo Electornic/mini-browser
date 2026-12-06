@@ -3,8 +3,9 @@
 //
 //   survey_cache key URL KIND       print the entry name the engine uses
 //   MB_NET_CACHE=DIR survey_cache refetch URL KIND
-//                                    GET URL once (engine wire path, Accept
-//                                    by KIND), store it only if it is a 200
+//                                    GET URL once (engine wire shape, Accept
+//                                    by KIND; round 6 P1: the survey UA and
+//                                    a 30 s limit), store it only if a 200
 //
 // KIND is a `net::RequestKind` name: document css js img font fetch xhr
 // other. `refetch` prints `STATUS<TAB>stored|kept` (kept = the cache was

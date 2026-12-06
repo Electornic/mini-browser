@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Compare two offline corpus runs for "same behaviour" (round 5.5 verification 4b).
 
-    scripts/compat-compare.py <base-label> <label>
+    scripts/compat-compare.py [--base-columns] <base-label> <label>
 
 Reads compat-cache/corpus/<label>/. Exits 0 when every site's report row is
 equal outside the time columns and the per-site files are equal after the
@@ -24,6 +24,11 @@ errors; elements.txt / element_keys.txt carry accessible names):
   - today's date `YYYY.MM.DD <Korean weekday>` that page scripts render (hani
     header "2026.12.05 토" vs "2026.12.06 일" — runs on different days).
 The corpus has no pixel output — raster changes are invisible here.
+
+--base-columns (round 6 step 0): compare only the columns the base report
+has; columns only <label> has are printed for information (a probe commit
+that adds columns — its old columns must still be equal). New per-site
+files are outside FILES either way.
 """
 
 import csv
@@ -62,11 +67,15 @@ def denoise(text):
 
 
 def main():
-    if len(sys.argv) != 3:
+    args = sys.argv[1:]
+    base_columns = "--base-columns" in args
+    args = [a for a in args if a != "--base-columns"]
+    if len(args) != 2:
         sys.exit(__doc__)
-    base, label = sys.argv[1], sys.argv[2]
+    base, label = args
     a, b = report(base), report(label)
     problems = []
+    added = set()
 
     if set(a) != set(b):
         problems.append(f"site lists differ: -{sorted(set(a) - set(b))} +{sorted(set(b) - set(a))}")
@@ -74,6 +83,9 @@ def main():
     for name in sorted(set(a) & set(b)):
         ra, rb = a[name], b[name]
         cols = (set(ra) | set(rb)) - TIME_COLUMNS
+        if base_columns:
+            added |= set(rb) - set(ra)
+            cols = set(ra) - TIME_COLUMNS
         for col in sorted(cols):
             if ra.get(col) != rb.get(col):
                 problems.append(f"{name}: {col}: {ra.get(col)!r} -> {rb.get(col)!r}")
@@ -91,6 +103,8 @@ def main():
             if ta != tb:
                 problems.append(f"{name}: {fname} differs")
 
+    if added:
+        print(f"columns only in {label} (not compared): {', '.join(sorted(added))}", file=sys.stderr)
     for p in problems:
         print(p)
     if problems:

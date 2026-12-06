@@ -69,8 +69,29 @@ fn error_reporter(
         };
         let text = format!("Uncaught in {place}: {line}");
         eprintln!("[console.error] {text}");
+        // Round 6 P2: a failed inline dynamic script is reported by its JS
+        // caller after its run ended; everything else while it runs (a
+        // callback runs under the script that registered it).
+        let script = (place == "script")
+            .then(super::survey::take_failed_inline)
+            .flatten()
+            .unwrap_or_else(super::survey::current_script);
+        super::survey::note_uncaught(&script, &text);
         push(&buffer, "error", text);
     }
+}
+
+/// Round 6 P2: `__mb_survey` — callbacks remember the script that
+/// registered them (`src()`) and run under it (`enter` / `leave`).
+fn register_survey(ctx: &Ctx<'_>) -> Result<()> {
+    let globals = ctx.globals();
+    globals.set("__mb_survey_src", Func::from(super::survey::current_script))?;
+    globals.set(
+        "__mb_survey_enter",
+        Func::from(|label: String| super::survey::enter_script(&label)),
+    )?;
+    globals.set("__mb_survey_leave", Func::from(super::survey::leave_script))?;
+    Ok(())
 }
 
 /// `console.time` / `timeLog` / `timeEnd` on the engine clock — run after
@@ -95,6 +116,7 @@ pub(super) fn register_console(
         "__mb_report_error_native",
         Func::from(error_reporter(&buffer, &sources)),
     )?;
+    register_survey(ctx)?;
     ctx.eval::<(), _>(CONSOLE_BOOT)?;
     Ok(())
 }

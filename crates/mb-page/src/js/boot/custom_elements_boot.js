@@ -23,6 +23,8 @@
     var tagName = globalThis.__mb_elem_tag_name;
     var makeElement = globalThis.__mb_make_element;
     var reportError = globalThis.__mb_report_error;
+    // Round 6 P2: reactions run under the script that defined the element.
+    var survey = globalThis.__mb_survey;
     var doc = globalThis.document;
 
     function domError(name, message) {
@@ -62,8 +64,10 @@
     function call(def, el, name, args) {
         var fn = def.callbacks[name];
         if (typeof fn !== 'function') return;
+        survey.enter(def.src);
         try { apply(fn, el, args); }
         catch (err) { reportError(def.name + ' ' + name, err); }
+        finally { survey.leave(); }
     }
 
     // ---- upgrade (HTML "upgrade an element") ---------------------------------
@@ -428,7 +432,7 @@
                 }
             }
             var extendsName = options && options['extends'] != null ? StringCtor(options['extends']) : null;
-            def = { name: name, ctor: ctor, callbacks: callbacks, observed: observed, extendsName: extendsName };
+            def = { name: name, ctor: ctor, callbacks: callbacks, observed: observed, extendsName: extendsName, src: survey.src() };
         } finally {
             defining = false;
         }

@@ -66,4 +66,22 @@
     delete globalThis.__mb_console_warn;
     delete globalThis.__mb_console_error;
     delete globalThis.__mb_report_error_native;
+    // Round 6 P2 (probe-only bookkeeping): a callback is registered with
+    // `src()` — the script running then — and runs between `enter(src)`
+    // and `leave()`, so its uncaught exception is attributed to that
+    // script. Nothing the page can observe changes.
+    var surveySrc = globalThis.__mb_survey_src;
+    var surveyEnter = globalThis.__mb_survey_enter;
+    var surveyLeave = globalThis.__mb_survey_leave;
+    Object.defineProperty(globalThis, '__mb_survey', {
+        value: Object.freeze({
+            src: function () { return surveySrc(); },
+            enter: function (src) { surveyEnter(typeof src === 'string' ? src : ''); },
+            leave: function () { surveyLeave(); },
+        }),
+        enumerable: false,
+    });
+    delete globalThis.__mb_survey_src;
+    delete globalThis.__mb_survey_enter;
+    delete globalThis.__mb_survey_leave;
 })();

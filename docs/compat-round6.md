@@ -387,13 +387,24 @@ naver 의 본문 모듈은 robots 가 막아 영영 녹화할 수 없다. 엔진
 P1 시간 제한 단위 테스트, P2 귀속(동적 스크립트·타이머 콜백·리스너 각각, 콘솔 줄 꼴 불변), P3 분류 단위 테스트(자기 자신 `none` · 조상 `none` 이지만 자신은 `auto` 로 되돌림).
 
 ### 측정·완료 기준 (0단계)
-`verify.sh r6-p0 --base r55-base --corpus-base r55-q3 --corpus` 통과 — 옛 열이 `r55-q3` 과 같음(시간 말고, 잡음 필터 뒤; 테스트 목록은 P1–P3 의 새 테스트만 더해짐). `r6-base` 의 새 열 값을 이 문서에 적는다. ②′ 목표 창(D9) 확인 — 새 `intercepted6` 이 사람 판정(56)과 다르면 멈추고 보고.
+`verify.sh r6-p0 --base r55-q3 --corpus-base r55-q3 --added-tests --base-columns --corpus` 통과 — 옛 열이 `r55-q3` 과 같음(시간 말고, 잡음 필터 뒤; 테스트 목록은 P1–P3 의 새 테스트만 더해짐). `r6-base` 의 새 열 값을 이 문서에 적는다. ②′ 목표 창(D9) 확인 — 새 `intercepted6` 이 사람 판정(56)과 다르면 멈추고 보고.
 
 ### 위험 (0단계)
 P2 가 콜백의 "등록한 스크립트"를 잘못 잡으면 ④ 첫 에러가 흔들린다 — 옛 열과 나란히 사람이 훑는다.
 
 ### 노력 (0단계)
 2.5일.
+
+### 구현 (0단계, 2026-12-06 — 사용자 "0단계 시작")
+- **P1**: `net::survey_refetch` 가 엔진 에이전트 대신 **요청마다 새 에이전트**(`survey_fetch`) — UA `net::SURVEY_USER_AGENT` = D1 "나" 문자열, `timeout_global` 30초(`SURVEY_TIMEOUT`), 종류별 `Accept`·문서는 리다이렉트 안 따름(엔진과 같은 모양). `compat-corpus.sh` `refetch_list_file` 은 robots.txt 도 같은 UA(`SURVEY_UA`), 도우미마다 `timeout 45`(124 → `timeout` 상태). 녹화(`record`)는 엔진 UA 그대로. 테스트: 로컬 소켓으로 UA·`Accept` 확인, 답 안 하는 서버는 1초 제한으로 실패. **D1 의 429 재시도(`Retry-After`)는 아직 없다** — 2단계 보충 전에 넣는다.
+- **P2**: `js/survey.rs` 에 스크립트 스택과 잡히지 않은 에러 곁 목록(`uncaught_survey`). 클래식(`execute_script`)·모듈(`run_module`)·동적(외부 작업·인라인 `run_inline`)이 자기 라벨로 들어가고 나온다. 콜백은 **등록할 때** `__mb_survey.src()` 를 적어 두고 그 아래서 돈다 — 타이머·`setInterval`(다시 넣을 때도)·rAF·리스너(`event_boot.js` 기록)·`IntersectionObserver`·사용자 정의 요소 반응(`define` 때). 호스트의 "Uncaught in script:" 넷은 `JsRuntime::report_uncaught(라벨, …)`, JS 경로(`__mb_report_error`)는 지금 스택 맨 위(인라인 동적 스크립트는 실패한 라벨을 잠깐 들고 있다가). 프라미스 작업은 따로 귀속하지 않는다 — 처리 안 된 거절은 콘솔 줄이 없다. 콘솔 줄 꼴 불변. 새 파일 `uncaught.tsv`, 새 열 `js_first_err6`(6차 목록의 첫 줄 종류)·`js_first_err6_src`(그 줄의 스크립트, 쿼리 뺌). 테스트: 인라인 다섯 개로 "맨 위 프레임은 앞 스크립트인데 귀속은 부른 스크립트"(5차 daum 모양)·타이머·리스너(보낸 쪽이 아니라 등록한 쪽)·인라인 동적.
+- **P3**: `Interception::self_pointer_none`(대상 자신의 계산값) + `browser_too6()` — 옛 `browser_too()` 는 동결. 새 열 `obs_u_intercepted6`(5b 규칙 + P3). 테스트: 자기 자신 `none` 은 browser-too6, 조상 `none`·자신 `auto` 는 ours.
+  - **멈춤 규칙 걸림(`r6-p0`)**: `intercepted6` **46** ≠ 사람 판정 56. apple 29 → 8, 옮겨진 21 = 사람이 고른 globalnav 메뉴 버튼 11 + **미디어 갤러리 링크 10**("Stream now …"·"Listen now …"·"Play now …"·"Watch now …"). 10 개는 apple CSS `.media-gallery-wrapper-link{pointer-events:none}` 라 규칙대로 browser-too 다. 다만 같은 CSS 의 `.current-item .media-gallery-wrapper-link{pointer-events:all}` 이 있고, 페이지 JS 가 `window.innerWidth`·`offsetWidth` 로 지금 타일(폭에 따라 이웃 1~2 개 더)에 `current-item` 을 붙인다 — 우리 엔진에선 안 붙었다(P4 `innerWidth` 미지원과 같은 줄기로 추정). 그래서 Chrome 에서 클릭되는 것은 10 개 중 **현재 보이는 1~5 개뿐**이고 나머지는 Chrome 도 못 누른다. 5차 사람 판정 56 은 이 10 개를 전부 ours 로 센 것. 진단: `compat-cache/diag/r6-apple/summary.txt`(`moved6_samples`).
+- **P4**: `compat-js-apis.tsv` 에 `r6` 행 일곱(이름 `createComment`·`importNode`·`removeAttributeNode`, 속성 `compatMode`·`innerWidth`·`innerHeight`·`contentWindow`). `ResizeObserver`·`attachShadow` 는 4차부터 목록에 있다. `ApiList::parse` 는 이제 r5 까지(옛 열 동결), `parse_round6` 이 전부. 새 열 `js_api_any6`, `--classify` 도 `js_first_err6`·`js_api_any6` 를 낸다(옛 라벨 재분류 — 귀속은 없음).
+- **P5**: `scripts/compat-shadow-mdn.tsv` 동결 + `compat_support/shadow_probe.rs` — 관찰(역할 같음·이름 같음, 요소마다 한 번)·닿음(`classify` 가 `Reached`, 또는 `Scrollable` 이고 스크롤 클릭이 닿음)·반응(닿은 것마다 **새로 불러온** 페이지에서 클릭 → `Document::revision` 이 바뀌거나 이동). 새 열 `shadow_ctl_found`·`_reached`·`_reacts`(`n/9`, 다른 사이트는 `-`), mdn 은 `shadow.txt`. **목록이 13 이 아니라 9 다** — 캐시의 mdn 문서에서 DSD 23 개 안의 컨트롤을 직접 세었더니, 진단의 "약 13"은 드롭다운 안 컨트롤을 섞은 근사였다(`mdn-dropdown` 의 `:host(:not([loaded],:focus-within)) slot[name=dropdown]{display:none}` — 테마 메뉴 셋·언어 메뉴의 "Remember language"·"Learn more"·언어 링크는 열기 전에 Chrome 에서도 안 보임). 처음부터 보이는 것: 검색 ×2 · Toggle sidebar · Switch color theme · English (US) · 피드백 Yes/No · "Filter sidebar" 입력칸 · Clear filter input. **⑥ 목표 "≥11/13" 의 분모 — 사용자 확인 대기**(권고: 같은 비율 ≥8/9).
+- **세기**: 새 열 `dom_nodes6`(불러온 뒤 살아 있는 아레나 노드 — D11 200만 상한의 여유). D3 C 용 정적 셈(캐시 본문): `new MutationObserver` 를 쓰는 본문 28, 그중 눈에 보이는 존재 검사(`typeof MutationObserver` 등)가 없는 것 17(bbc 4·github 2·GTM 2·yna 2·apple·google·adsense·gstatic·taboola·daum·kakaocorp 각 1) — D3 는 이미 A(진짜 MO)라 기록만.
+- **G**: `crates/mb-agent/tests/compat6.rs` — 12 항목을 표의 단언대로, 각자 `#[ignore = "round 6 step …"]`. 지금은 12 개 모두 예상한 이유로 실패(1·2 주석, 3 **`table.tBodies` 도 없음** — 1b 에서 같이, 4·5 조각, 6·7 `in`·`referrer`, 8·9 MO, 10 카운터, 11·12 shadow).
+- **검증 도구**: `verify.sh --added-tests`(기준 테스트 이름이 다 있고 새 것만 더해짐 — 더해진 이름을 보임)·`--base-columns`(→ `compat-compare.py --base-columns`: 기준 보고서의 열만 비교, 새 열은 이름만 보임).
 
 ---
 

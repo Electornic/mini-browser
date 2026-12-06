@@ -34,6 +34,52 @@ fn console_errors(browser: &BrowserState) -> Vec<String> {
 }
 
 #[test]
+fn uncaught_errors_are_attributed_to_the_running_or_registering_script() {
+    // Round 6 P2 (docs/compat-round6.md D8): the probe's side list names
+    // the script that was running — for a callback, the one that
+    // registered it — not the top stack frame's (5차 daum: index.js died
+    // inside a call into tiara). The console lines don't change.
+    let browser = browser_with_html(
+        "<div id=d></div><script>function tiara() { return null.x; }</script>\
+         <script>tiara();</script>\
+         <script>setTimeout(function () { tiara(); }, 0);</script>\
+         <script>document.addEventListener('probe', function () { tiara(); });</script>\
+         <script>document.dispatchEvent(new Event('probe'));\
+           var s = document.createElement('script'); s.textContent = 'tiara()';\
+           document.getElementById('d').appendChild(s);</script>",
+    );
+    let errors = console_errors(&browser);
+    let notes: Vec<_> = mb_page::js::uncaught_survey()
+        .into_iter()
+        .filter(|n| errors.contains(&n.text))
+        .collect();
+    let by = |prefix: &str| -> Vec<String> {
+        notes
+            .iter()
+            .filter(|n| n.text.starts_with(prefix))
+            .map(|n| n.script.rsplit('#').next().unwrap_or_default().to_string())
+            .collect()
+    };
+    // Top level: the second script, though the frame that threw is the
+    // first one's (the line says `at …#inline-0`, as before).
+    assert_eq!(
+        by("Uncaught in script:"),
+        ["inline-1", "dynamic-0"],
+        "{notes:?}"
+    );
+    assert!(
+        errors
+            .iter()
+            .any(|e| e.starts_with("Uncaught in script:") && e.contains("#inline-0:")),
+        "{errors:?}"
+    );
+    // Callbacks: the script that registered them, not the dispatcher.
+    assert_eq!(by("Uncaught in timer callback:"), ["inline-2"], "{notes:?}");
+    assert_eq!(by("Uncaught in probe listener:"), ["inline-3"], "{notes:?}");
+    assert_eq!(notes.len(), errors.len(), "{notes:?} {errors:?}");
+}
+
+#[test]
 fn install_document_reports_top_level_script_error_with_location() {
     // Top-level errors used to go to stderr only, as a bare `not a
     // function`; now the agent's console gets where and what.

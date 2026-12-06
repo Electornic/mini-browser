@@ -371,12 +371,24 @@ pub struct Interception {
     /// wholly above the page top (added after `r4-p0`, user decision
     /// 2026-11-28).
     pub above_page: bool,
+    /// Round 6 P3 (docs/compat-round6.md D8): the element's own computed
+    /// `pointer-events` is `none` — Chrome's click goes through it too.
+    /// (Computed, so inherited: an `auto` under a `none` ancestor is not
+    /// this.) Not in the frozen [`Self::browser_too`].
+    pub self_pointer_none: bool,
 }
 
 impl Interception {
-    /// Chrome's click fails the same way (either browser-too row).
+    /// Chrome's click fails the same way (either browser-too row). Frozen
+    /// (round 4 P2b, round 5 columns).
     pub fn browser_too(self) -> bool {
         self.overlay || self.above_page
+    }
+
+    /// Round 6 P3: [`Self::browser_too`] or the element itself is
+    /// `pointer-events: none` (the `obs_u_intercepted6` columns).
+    pub fn browser_too6(self) -> bool {
+        self.browser_too() || self.self_pointer_none
     }
 }
 
@@ -416,6 +428,14 @@ impl Reach {
             Self::OffscreenX { browser_too } => browser_too,
             Self::Intercepted(i) => i.browser_too(),
             _ => false,
+        }
+    }
+
+    /// Round 6 P3: [`Self::browser_too`] with [`Interception::browser_too6`].
+    pub fn browser_too6(self) -> bool {
+        match self {
+            Self::Intercepted(i) => i.browser_too6(),
+            other => other.browser_too(),
         }
     }
 }
@@ -611,6 +631,7 @@ impl<'a> ReachContext<'a> {
             by: hit,
             overlay,
             above_page: visible.y + visible.height <= 0.0,
+            self_pointer_none: self.pointer_events_none(id),
         })
     }
 
@@ -1008,6 +1029,37 @@ mod tests {
             "#b { width: 100px; height: 30px; } #over { margin-top: -30px; width: 100px; height: 30px; position: relative; pointer-events: none; }",
         );
         assert_eq!(page.reach("b"), Reach::Reached);
+    }
+
+    #[test]
+    fn own_pointer_events_none_is_browser_too_in_round_6_only() {
+        // Round 6 P3: a keyboard-only toggle that is itself
+        // `pointer-events: none` (5차 apple 11): the click goes through it
+        // to the box under it — Chrome too. The frozen split keeps it ours.
+        let page = Page::new(
+            "<html><body><div id=under></div><button id=b>Go</button></body></html>",
+            "#under { width: 100px; height: 30px; } \
+             #b { position: absolute; left: 0; top: 0; width: 100px; height: 30px; pointer-events: none; }",
+        );
+        let Reach::Intercepted(i) = page.reach("b") else {
+            panic!("{:?}", page.reach("b"))
+        };
+        assert!(i.self_pointer_none);
+        assert!(!i.browser_too() && i.browser_too6());
+        assert!(!page.reach("b").browser_too() && page.reach("b").browser_too6());
+        // Computed, so inherited: `auto` under a `none` ancestor takes
+        // clicks again — covered by a static box it is ours in both.
+        let page = Page::new(
+            "<html><body><div id=wrap><button id=b>Go</button></div><div id=over></div></body></html>",
+            "#wrap { pointer-events: none; } \
+             #b { pointer-events: auto; width: 100px; height: 30px; } \
+             #over { margin-top: -30px; width: 100px; height: 30px; position: relative; }",
+        );
+        let Reach::Intercepted(i) = page.reach("b") else {
+            panic!("{:?}", page.reach("b"))
+        };
+        assert!(!i.self_pointer_none);
+        assert!(!i.browser_too6());
     }
 
     #[test]

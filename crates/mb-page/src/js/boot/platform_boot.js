@@ -34,6 +34,8 @@
     var removeListenerFn = ETProto.removeEventListener;
     var dispatch = ETProto.dispatchEvent;
     var reportError = globalThis.__mb_report_error;
+    // Round 6 P2: observers run under the script that made them.
+    var survey = globalThis.__mb_survey;
     var boxMetrics = globalThis.__mb_elem_box_metrics;
     var matchMediaHook = globalThis.__mb_match_media;
     var viewportHook = globalThis.__mb_viewport;
@@ -345,6 +347,7 @@
         }
         apply(sortFn, list, [function (a, b) { return a - b; }]);
         hide(this, '__callback', callback);
+        hide(this, '__src', survey.src());
         hide(this, '__targets', []);
         hide(this, '__records', []);
         defineProperty(this, 'root', { value: (options && options.root) || null, enumerable: true });
@@ -412,8 +415,10 @@
             }
             if (io.__records.length) {
                 var records = io.takeRecords();
+                survey.enter(io.__src);
                 try { apply(io.__callback, io, [records, io]); }
                 catch (err) { reportError('IntersectionObserver callback', err); }
+                finally { survey.leave(); }
             }
         }
     };

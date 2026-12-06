@@ -8,6 +8,9 @@
     var nextId = 0;
     var nextRafId = 0;
     var cancelled = Object.create(null);
+    // Round 6 P2: each entry keeps the script that registered it (`src`)
+    // and runs under it — the probe's error attribution only.
+    var survey = globalThis.__mb_survey;
 
     // Push the current pending count out to Rust so `has_pending_work()`
     // (and through it `wants_continuous_redraw`) can decide whether the
@@ -26,7 +29,7 @@
         var delay = Math.max(0, +ms || 0);
         queue.push({
             id: id, cb: cb, delay: delay, repeat: false,
-            deadline: globalThis.__mb_clock_now() + delay,
+            deadline: globalThis.__mb_clock_now() + delay, src: survey.src(),
         });
         syncPending();
         return id;
@@ -38,7 +41,7 @@
         var delay = Math.max(0, +ms || 0);
         queue.push({
             id: id, cb: cb, delay: delay, repeat: true,
-            deadline: globalThis.__mb_clock_now() + delay,
+            deadline: globalThis.__mb_clock_now() + delay, src: survey.src(),
         });
         syncPending();
         return id;
@@ -50,7 +53,7 @@
     globalThis.requestAnimationFrame = function (cb) {
         var id = ++nextRafId;
         if (typeof cb !== 'function') { cancelled['raf:' + id] = true; return id; }
-        rafQueue.push({ id: id, cb: cb });
+        rafQueue.push({ id: id, cb: cb, src: survey.src() });
         syncPending();
         return id;
     };
@@ -79,11 +82,13 @@
                 var entry = due[j];
                 if (cancelled[entry.id]) continue;
                 fired++;
+                survey.enter(entry.src);
                 try { entry.cb(); } catch (err) { globalThis.__mb_report_error('timer callback', err); }
+                finally { survey.leave(); }
                 if (entry.repeat && !cancelled[entry.id]) {
                     queue.push({
                         id: entry.id, cb: entry.cb, delay: entry.delay, repeat: true,
-                        deadline: globalThis.__mb_clock_now() + entry.delay,
+                        deadline: globalThis.__mb_clock_now() + entry.delay, src: entry.src,
                     });
                 }
             }
@@ -114,7 +119,9 @@
         for (var i = 0; i < snapshot.length; i++) {
             var entry = snapshot[i];
             if (cancelled['raf:' + entry.id]) continue;
+            survey.enter(entry.src);
             try { entry.cb(timestamp); } catch (err) { globalThis.__mb_report_error('animation frame callback', err); }
+            finally { survey.leave(); }
         }
         // A handler may have queued a new rAF or timer; resync after.
         syncPending();

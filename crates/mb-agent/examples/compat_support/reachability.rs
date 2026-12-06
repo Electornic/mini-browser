@@ -42,6 +42,12 @@ pub(super) struct Reachability {
     pub(super) offscreen_x5b: usize,
     pub(super) intercepted5b: usize,
     pub(super) label_reached: usize,
+    /// Round 6 P3 (D8): `intercepted5b` with an element that is itself
+    /// `pointer-events: none` counted browser-too (5차 apple 11 — the
+    /// person's judgement, now the tool's).
+    pub(super) intercepted6: usize,
+    /// Of `intercepted5b`, the ones P3 moves to browser-too.
+    pub(super) self_pointer_none: usize,
     /// `key<TAB>category[:cause]<TAB>ours|browser-too` per unreachable
     /// element (`unreachable.txt`).
     pub(super) unreachable: String,
@@ -63,6 +69,8 @@ pub(super) fn reachability(
     let mut r = Reachability::default();
     let mut hidden_samples = Vec::new();
     let mut intercepted_samples = Vec::new();
+    // Round 6 P3: the elements it moves to browser-too (summary only).
+    let mut moved6_samples = Vec::new();
     let mut tested_hiders: BTreeMap<NodeId, Option<&'static str>> = BTreeMap::new();
     for element in &whole.elements {
         let key = element_key(document, element.id, element.role.as_str(), &element.name);
@@ -144,6 +152,16 @@ pub(super) fn reachability(
                 r.intercepted += 1;
                 r.intercepted_ours += usize::from(!browser_too);
                 r.intercepted5b += usize::from(!browser_too) * kept;
+                r.intercepted6 += usize::from(!i.browser_too6()) * kept;
+                let moved6 = !browser_too && i.browser_too6() && kept == 1;
+                r.self_pointer_none += usize::from(moved6);
+                if moved6 && moved6_samples.len() < 40 {
+                    moved6_samples.push(format!(
+                        "    {} {:?}",
+                        element.role.as_str(),
+                        clip(&one_line(&element.name), 40)
+                    ));
+                }
                 r.intercepted_ours_p2b0 += usize::from(!i.overlay);
                 r.above_page += usize::from(i.above_page);
                 let cause = match i.cause {
@@ -218,6 +236,17 @@ pub(super) fn reachability(
         "reach 5b (②′ rule — reached through a label counts as reached): hidden {} · clipped {} · offscreen_x {} · intercepted {} (ours) — {} reached through a label",
         r.hidden5b, r.clipped5b, r.offscreen_x5b, r.intercepted5b, r.label_reached
     );
+    let _ = writeln!(
+        r.summary,
+        "reach 6 (P3 — an element that is itself pointer-events:none is browser-too): intercepted {} (ours) — {} moved to browser-too",
+        r.intercepted6, r.self_pointer_none
+    );
+    if !moved6_samples.is_empty() {
+        let _ = writeln!(r.summary, "  moved by P3 (first 40):");
+        for line in &moved6_samples {
+            let _ = writeln!(r.summary, "{line}");
+        }
+    }
     if !hidden_samples.is_empty() {
         let _ = writeln!(
             r.summary,

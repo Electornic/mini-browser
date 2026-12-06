@@ -44,6 +44,13 @@ CORPUS=${COMPAT_CORPUS_DIR:-$ROOT/compat-cache/corpus}
 PROBE=$ROOT/target/release/examples/compat_probe
 HELPER=$ROOT/target/release/examples/survey_cache
 UA='Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36'
+# Round 6 D1 "나": the targeted re-fetch (refetch_list_file) says what it
+# is — robots.txt and the helper's GET both (the helper's string is
+# net::SURVEY_USER_AGENT). Recording keeps $UA (the engine's own).
+SURVEY_UA='MiniBrowserCompatSurvey/6 (+https://github.com/Electornic/mini-browser)'
+# Round 6 P1: one re-fetch helper run may take this long (its own request
+# limit is 30 s — this is the watchdog over the whole process).
+REFETCH_LIMIT_SECS=45
 LIMIT_SECS=120
 GAP_SECS=2
 
@@ -401,11 +408,14 @@ diff_unreachable() { # before after
 #     only (the helper uses the engine's wire path), no retries — a 429 is
 #     recorded and left alone
 #   - the cache entry is replaced only by a 200 (survey_cache refetch)
+#   - round 6 P1: the survey UA ($SURVEY_UA — D1), and every helper run
+#     under a watchdog ($REFETCH_LIMIT_SECS; `timeout` → status `timeout`)
 # Every line lands in refetched.tsv (supp_status).
 refetch_list_file() { # list
     local list=$1
     [[ -f $list ]] || die "no list file $list"
     require_ignored "$CORPUS"
+    find_timeout
     build_helper
     local stamp robots_dir log=$CORPUS/refetched.tsv
     stamp=$(date -u +%Y%m%dT%H%M%SZ)
@@ -434,7 +444,7 @@ refetch_list_file() { # list
         if [[ ! -f $file.code ]]; then
             pace
             echo "robots $origin/robots.txt" >&2
-            ROBOTS_CODE=$(curl -sS -L --max-time 20 -A "$UA" -o "$file" -w '%{http_code}' "$origin/robots.txt" 2>/dev/null) || ROBOTS_CODE=000
+            ROBOTS_CODE=$(curl -sS -L --max-time 20 -A "$SURVEY_UA" -o "$file" -w '%{http_code}' "$origin/robots.txt" 2>/dev/null) || ROBOTS_CODE=000
             printf '%s\n' "$ROBOTS_CODE" >"$file.code"
         fi
         ROBOTS_CODE=$(cat "$file.code")
@@ -445,8 +455,11 @@ refetch_list_file() { # list
             echo "  blocked $url ($ROBOTS_RULE)" >&2
         else
             pace
-            local out
-            out=$("$HELPER" refetch "$url" "$kind") || true
+            local out code=0
+            out=$("$TIMEOUT" "$REFETCH_LIMIT_SECS" "$HELPER" refetch "$url" "$kind") || code=$?
+            if ((code == 124)); then
+                out=$'timeout\t-'
+            fi
             status=${out%%$'\t'*}
             cache=${out#*$'\t'}
             [[ $status == error ]] && status="error:$(printf '%s' "$cache" | tr -s ' ' '_' | cut -c1-60)" cache=-

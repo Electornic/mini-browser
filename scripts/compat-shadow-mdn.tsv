@@ -1,0 +1,29 @@
+# Round 6 ⑥ (docs/compat-round6.md D8 P5) — mdn's controls that live inside
+# declarative shadow roots, frozen 2026-12-06 at step 0 (before any engine
+# change). Read (compiled in) by compat_probe for the site whose host is on
+# the `host` line; other sites get "-" columns.
+#
+#   role<TAB>name
+#
+# One line per control (a repeated line = that many controls). Matched
+# against the whole-page observation: role exactly, name equal ignoring
+# case and surrounding space, each element used once. Short UI labels only.
+#
+# Chosen from the cached mdn document (offline, read only): the
+# interactive elements inside its 23 DSD templates that show on load.
+# Left out — hidden until a dropdown opens (`:host(:not([loaded],
+# :focus-within)) slot[name=dropdown]{display:none}` in mdn-dropdown): the
+# theme menu's OS default / Light / Dark, the language menu's links,
+# "Remember language" and "Learn more". The design's "about 13" counted
+# some of those; this list is 9 (the ⑥ target's denominator — user
+# confirmation pending).
+host	developer.mozilla.org
+button	Search the site
+button	Search the site
+button	Toggle sidebar
+button	Switch color theme
+button	English (US)
+button	Yes
+button	No
+textbox	Filter sidebar
+button	Clear filter input

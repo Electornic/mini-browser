@@ -417,13 +417,19 @@ fn run_inline(ctx: &Ctx<'_>, env: &Env, id: NodeId) -> Result<()> {
         .borrow_mut()
         .insert(label.clone(), Rc::from(source.as_str()));
     let mut options = super::classic_script_options();
-    options.filename = Some(label);
+    options.filename = Some(label.clone());
     let previous = env.current_script.get();
     env.current_script.set(Some(id.raw()));
+    super::survey::enter_script(&label);
     let result = ctx.eval_with_options::<(), _>(source.into_bytes(), options);
+    super::survey::leave_script();
     env.current_script.set(previous);
     if result.is_ok() {
         super::survey::note_dynamic_completed();
+    } else {
+        // The JS caller reports it (`insertion_boot.js`) after this run
+        // has ended — round 6 P2 attributes that report here.
+        super::survey::note_failed_inline(&label);
     }
     result
 }

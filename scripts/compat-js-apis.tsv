@@ -2,7 +2,7 @@
 # 2026-11-28, before any r4 label was classified). Read by
 # `compat_probe --classify` / `scripts/compat-corpus.sh classify`.
 #
-#   name<TAB>kind<TAB>note[<TAB>r5]
+#   name<TAB>kind<TAB>note[<TAB>r5|r6]
 #
 # kind:
 #   api      a web-platform name the engine's JS has no definition of:
@@ -14,7 +14,13 @@
 #
 # A fourth field `r5` marks a round-5 addition (docs/compat-round5.md D9 ④,
 # step 0 P4): the frozen round-4 columns (`js_missing_api`, …) read the rows
-# without it, the round-5 columns (`js_api_*5`, `js_first_blocker`) read all.
+# without it, the round-5 columns (`js_api_*5`, `js_first_blocker`) read
+# those and `r5`. `r6` (docs/compat-round6.md D9 ④, step 0 P4): read only by
+# the round-6 columns (`js_first_err6`, `js_api_any6`). Round 6 adds
+# property rows only for uncommon names — `content` / `referrer` would
+# count page data bugs (`x.content.y of undefined`); lines whose `near`
+# names the receiver (`document.referrer.`, `.content.firstChild`) are
+# judged by a person.
 #
 # Changing this file means changing the doc first, then re-classifying every
 # earlier label (the rule is post-processing of saved console.txt). Targets
@@ -125,3 +131,11 @@ ReactDOM	cascade	React UMD
 Vue	cascade	Vue UMD
 Swiper	cascade	Swiper
 Kakao	cascade	Kakao SDK
+# --- round 6 (docs/compat-round6.md D9 ④) ---
+createComment	api	document (comment nodes — step 1a)	r6
+importNode	api	document (step 1b)	r6
+removeAttributeNode	api	Element (step 1)	r6
+compatMode	prop	document (step 1c)	r6
+innerWidth	prop	window (step 1c)	r6
+innerHeight	prop	window (step 1c)	r6
+contentWindow	prop	HTMLIFrameElement (daum postMessage)	r6

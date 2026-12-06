@@ -52,11 +52,13 @@ impl JsRuntime {
         let mut options = classic_script_options();
         options.filename = Some(url.to_string());
         self.current_script.set(script.map(NodeId::raw));
+        survey::enter_script(url);
         let result = self.eval_and_display(source, options);
         if script.is_some() {
             self.drain_microtasks();
             self.current_script.set(None);
         }
+        survey::leave_script();
         self.drain_pending_jobs();
         result.map_err(|caught| self.script_error(caught))
     }
@@ -86,6 +88,7 @@ impl JsRuntime {
     pub(crate) fn run_module(&mut self, script: ModuleScript) -> ModuleOutcome {
         let previous = self.current_script.replace(None);
         let document_url = self.location_url.borrow().clone();
+        survey::enter_script(script.label());
         let outcome = self.context.with(|ctx| {
             let promise = match script {
                 ModuleScript::External { body: None, .. } => return Err(None),
@@ -125,6 +128,7 @@ impl JsRuntime {
                 },
             }
         });
+        survey::leave_script();
         self.current_script.set(previous);
         match outcome {
             Ok(true) => ModuleOutcome::Completed,
@@ -172,6 +176,7 @@ impl JsRuntime {
             if task.module {
                 // Module scripts (3d): `error` when the graph didn't load
                 // (inline or external), else `load` for an external one.
+                let label = task.label.clone();
                 let script = if task.external {
                     ModuleScript::External {
                         url: task.label,
@@ -192,7 +197,7 @@ impl JsRuntime {
                     ModuleOutcome::Pending => true,
                     ModuleOutcome::Threw(err) => {
                         eprintln!("script error: {err}");
-                        self.report_console_error(format!("Uncaught in script: {}", err.summary()));
+                        self.report_uncaught(&label, &err);
                         true
                     }
                 };
@@ -215,22 +220,25 @@ impl JsRuntime {
                 let mut options = classic_script_options();
                 let label = crate::profile::enabled()
                     .then(|| crate::profile::url_without_query(&task.label));
+                let script_label = task.label.clone();
                 options.filename = Some(task.label);
                 let previous = self.current_script.get();
                 self.current_script.set(Some(task.node.raw()));
+                survey::enter_script(&script_label);
                 let result = crate::profile::time_block_detail(
                     "js::eval",
                     || label.unwrap_or_default(),
                     || self.eval_and_display(&body, options),
                 );
                 self.drain_microtasks();
+                survey::leave_script();
                 self.current_script.set(previous);
                 match result {
                     Ok(_) => survey::note_dynamic_completed(),
                     Err(caught) => {
                         let err = self.script_error(caught);
                         eprintln!("script error: {err}");
-                        self.report_console_error(format!("Uncaught in script: {}", err.summary()));
+                        self.report_uncaught(&script_label, &err);
                     }
                 }
             }

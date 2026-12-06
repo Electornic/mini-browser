@@ -91,7 +91,7 @@ pub use cookie::{CookieJar, SharedCookieJar};
 
 pub use console::ConsoleMessage;
 pub use dialogs::DialogRecord;
-pub use survey::{ScriptSurveyStats, script_survey_stats};
+pub use survey::{ScriptSurveyStats, UncaughtNote, script_survey_stats, uncaught_survey};
 pub(crate) use survey::{note_module_completed, note_module_script, note_script_run};
 
 /// A module `<script src>`'s absolute URL against the page (round 5 3d);
@@ -217,6 +217,16 @@ pub(crate) enum ModuleScript {
     External { url: String, body: Option<String> },
     /// An inline module: its label (errors, `import()` base) and text.
     Inline { label: String, source: String },
+}
+
+impl ModuleScript {
+    /// Its URL or inline label (round 6 P2's attribution).
+    pub(crate) fn label(&self) -> &str {
+        match self {
+            Self::External { url, .. } => url,
+            Self::Inline { label, .. } => label,
+        }
+    }
 }
 
 /// How a module script's run ended.
@@ -584,6 +594,15 @@ impl JsRuntime {
     /// logs its own line.
     pub fn report_console_error(&self, text: String) {
         console::push(&self.console, "error", text);
+    }
+
+    /// A script's uncaught exception: the console's "Uncaught in script:"
+    /// line, and the probe's side note attributing it to `script` (its URL
+    /// or label — round 6 P2).
+    pub(crate) fn report_uncaught(&self, script: &str, err: &ScriptError) {
+        let text = format!("Uncaught in script: {}", err.summary());
+        survey::note_uncaught(script, &text);
+        self.report_console_error(text);
     }
 
     /// `alert`/`confirm`/`prompt`/`window.open` calls since the last call.

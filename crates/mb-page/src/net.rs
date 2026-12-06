@@ -1,4 +1,4 @@
-use std::sync::OnceLock;
+use std::{sync::OnceLock, time::Duration};
 
 use ureq::{
     Agent, ResponseExt,
@@ -367,13 +367,45 @@ fn wire_fetch(
 /// and store it in `MB_NET_CACHE` only when it is a 200, replacing what is
 /// there. Returns (status, stored). Errors without `MB_NET_CACHE` or with
 /// `MB_NET_CACHE_OFFLINE`.
+///
+/// Round 6 P1 (docs/compat-round6.md D1·D8): its own agent, not the
+/// engine's — the survey's descriptive User-Agent ([`SURVEY_USER_AGENT`],
+/// user decision D1 "나") instead of the engine's desktop-Chrome string,
+/// and a whole-request time limit ([`SURVEY_TIMEOUT`]) so a server that
+/// never answers can't stall the re-fetch run.
 pub fn survey_refetch(kind: RequestKind, url: &Url) -> Result<(u16, bool), NetworkError> {
     let cache = cache::Cache::from_env()
         .ok_or_else(|| NetworkError::Io("MB_NET_CACHE is not set".into()))?;
-    let follows_redirects = kind != RequestKind::Document;
-    cache.refetch(kind, url, || {
-        wire_fetch(kind, follows_redirects, url, "GET", &[], &[])
-    })
+    cache.refetch(kind, url, || survey_fetch(kind, url, SURVEY_TIMEOUT))
+}
+
+/// What the survey re-fetch tells the sites it visits (D1 "나": the public
+/// repository's address as the contact, no email). The engine's own
+/// requests keep [`build_agent`]'s string.
+pub const SURVEY_USER_AGENT: &str =
+    "MiniBrowserCompatSurvey/6 (+https://github.com/Electornic/mini-browser)";
+
+/// The survey re-fetch's whole-request limit (connect, redirects, body).
+pub const SURVEY_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// One survey GET on a fresh agent (a re-fetch run is one request per
+/// process — nothing to pool): the engine's wire shape (`Accept` by kind,
+/// a document doesn't follow redirects), the survey UA, `timeout`.
+fn survey_fetch(
+    kind: RequestKind,
+    url: &Url,
+    timeout: Duration,
+) -> Result<FetchResult, NetworkError> {
+    let max_redirects = if kind == RequestKind::Document { 0 } else { 10 };
+    let agent: Agent = Config::builder()
+        .user_agent(SURVEY_USER_AGENT)
+        .max_redirects(max_redirects)
+        .http_status_as_error(false)
+        .timeout_global(Some(timeout))
+        .build()
+        .into();
+    let headers = [("accept".to_string(), kind.default_accept().to_string())];
+    fetch_with_agent(&agent, url, "GET", &headers, &[])
 }
 
 fn fetch_with_agent(
@@ -506,9 +538,64 @@ mod tests {
     };
 
     use super::{
-        NetworkError, RequestKind, Url, fetch, fetch_as, fetch_without_redirects, http_get,
-        load_css, load_html, load_html_document, load_image, load_script,
+        NetworkError, RequestKind, SURVEY_USER_AGENT, Url, fetch, fetch_as,
+        fetch_without_redirects, http_get, load_css, load_html, load_html_document, load_image,
+        load_script, survey_fetch,
     };
+
+    #[test]
+    fn survey_fetch_sends_the_survey_user_agent_and_the_kind_accept() {
+        // Round 6 P1 / D1: the re-fetch says what it is; the engine's own
+        // requests keep the desktop-Chrome string.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buffer = [0; 4096];
+            let read = stream.read(&mut buffer).unwrap();
+            let text = String::from_utf8_lossy(&buffer[..read]).into_owned();
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+                .unwrap();
+            text.to_ascii_lowercase()
+        });
+        let url = Url::parse(&format!("http://127.0.0.1:{port}/a.js")).unwrap();
+        let result =
+            survey_fetch(RequestKind::Script, &url, std::time::Duration::from_secs(5)).unwrap();
+        assert_eq!(result.response.status_code, 200);
+        let request = server.join().unwrap();
+        let ua = format!("user-agent: {}", SURVEY_USER_AGENT.to_ascii_lowercase());
+        assert!(request.lines().any(|l| l == ua), "{request}");
+        assert!(!request.contains("chrome/"), "{request}");
+        assert!(
+            request.lines().any(|l| l.starts_with("accept: ")),
+            "{request}"
+        );
+    }
+
+    #[test]
+    fn survey_fetch_gives_up_on_a_server_that_never_answers() {
+        // Round 6 P1: accepts the connection, reads, never answers — the
+        // whole-request limit ends it (the real limit is 30 s; 1 s here).
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buffer = [0; 4096];
+            let _ = stream.read(&mut buffer);
+            thread::sleep(std::time::Duration::from_secs(2));
+        });
+        let url = Url::parse(&format!("http://127.0.0.1:{port}/slow")).unwrap();
+        let started = std::time::Instant::now();
+        let result = survey_fetch(
+            RequestKind::Document,
+            &url,
+            std::time::Duration::from_secs(1),
+        );
+        assert!(result.is_err(), "{result:?}");
+        assert!(started.elapsed() < std::time::Duration::from_secs(3));
+        server.join().unwrap();
+    }
 
     /// Serves one request with `content_type` and returns the request's
     /// `accept` header lines (ureq sends names lower-cased).

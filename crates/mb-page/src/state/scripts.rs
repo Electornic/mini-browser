@@ -129,8 +129,7 @@ impl BrowserState {
             // Like a browser's "Uncaught …" line: the agent sees it in
             // the page block's `console:` (never a trusted note — the
             // summary quotes page source).
-            self.js
-                .report_console_error(format!("Uncaught in script: {}", err.summary()));
+            self.js.report_uncaught(&url, &err);
         }
     }
 
@@ -138,6 +137,7 @@ impl BrowserState {
     /// when its graph didn't load, `load` after an external one ran (even
     /// if it threw — HTML), the "Uncaught" line for an exception.
     fn run_document_module(&mut self, node: NodeId, script: js::ModuleScript, external: bool) {
+        let label = script.label().to_string();
         let ok = match self.js.run_module(script) {
             js::ModuleOutcome::FetchFailed => false,
             js::ModuleOutcome::Completed => {
@@ -147,8 +147,7 @@ impl BrowserState {
             js::ModuleOutcome::Pending => true,
             js::ModuleOutcome::Threw(err) => {
                 eprintln!("script error: {err}");
-                self.js
-                    .report_console_error(format!("Uncaught in script: {}", err.summary()));
+                self.js.report_uncaught(&label, &err);
                 true
             }
         };

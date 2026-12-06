@@ -20,8 +20,18 @@
 //!     `completed` = evaluated to the end);
 //!   * dynamic — JS-type scripts a page script connected through a DOM
 //!     insertion method (`js/insertion.rs` — none run yet, step 3b).
+//!
+//! Round 6 P2 (docs/compat-round6.md D8): every uncaught exception's
+//! console line, attributed to the script that was running — a classic,
+//! module or dynamic script's own run, and for a callback (timer, rAF,
+//! listener, observer, custom element reaction) the script that was
+//! running when it was registered. The console line itself is unchanged
+//! (the observation's `console:` block and the probe's classifier read
+//! it); this side list is the probe's only (`js_first_err6_src`). 5차's
+//! daum misattribution: index.js died inside a call into tiara, and the
+//! top stack frame's URL named tiara.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 
 thread_local! {
     static RUN: Cell<usize> = const { Cell::new(0) };
@@ -32,6 +42,67 @@ thread_local! {
     static MODULES_COMPLETED: Cell<usize> = const { Cell::new(0) };
     static DYNAMIC: Cell<usize> = const { Cell::new(0) };
     static DYNAMIC_COMPLETED: Cell<usize> = const { Cell::new(0) };
+    static SCRIPT_STACK: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    static UNCAUGHT: RefCell<Vec<UncaughtNote>> = const { RefCell::new(Vec::new()) };
+    static FAILED_INLINE: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+/// Round 6 P2: one uncaught exception — the script it is attributed to
+/// (its URL or inline label, `""` when none was running) and its console
+/// line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UncaughtNote {
+    pub script: String,
+    pub text: String,
+}
+
+/// More than any page logs; past it the list stops growing.
+const MAX_UNCAUGHT: usize = 10_000;
+
+/// The uncaught exceptions this thread's pages reported, in console order.
+pub fn uncaught_survey() -> Vec<UncaughtNote> {
+    UNCAUGHT.with(|list| list.borrow().clone())
+}
+
+/// A script's run (or a callback attributed to `label`) begins.
+pub(crate) fn enter_script(label: &str) {
+    SCRIPT_STACK.with(|stack| stack.borrow_mut().push(label.to_string()));
+}
+
+/// The run [`enter_script`] began ended.
+pub(crate) fn leave_script() {
+    SCRIPT_STACK.with(|stack| {
+        stack.borrow_mut().pop();
+    });
+}
+
+/// The label of the script running now (`""` outside every script).
+pub(crate) fn current_script() -> String {
+    SCRIPT_STACK.with(|stack| stack.borrow().last().cloned().unwrap_or_default())
+}
+
+/// Record an uncaught exception's console line against `script`.
+pub(crate) fn note_uncaught(script: &str, text: &str) {
+    UNCAUGHT.with(|list| {
+        let mut list = list.borrow_mut();
+        if list.len() < MAX_UNCAUGHT {
+            list.push(UncaughtNote {
+                script: script.to_string(),
+                text: text.to_string(),
+            });
+        }
+    });
+}
+
+/// An inline dynamic script threw: its run has ended by the time the JS
+/// caller reports the exception (`insertion_boot.js`), so the label waits
+/// here for that report ([`take_failed_inline`]).
+pub(crate) fn note_failed_inline(label: &str) {
+    FAILED_INLINE.with(|slot| *slot.borrow_mut() = Some(label.to_string()));
+}
+
+pub(crate) fn take_failed_inline() -> Option<String> {
+    FAILED_INLINE.with(|slot| slot.borrow_mut().take())
 }
 
 /// Scripts this thread's pages ran since the thread started.

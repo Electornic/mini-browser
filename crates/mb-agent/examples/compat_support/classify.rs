@@ -16,9 +16,10 @@
 // Lines are deduplicated by their whole text (message + location) first.
 //
 // Round 5 (docs/compat-round5.md D9 ④): rows with `r5` in a fourth field
-// are the round-5 additions. `ApiList::parse` reads every row (the new
-// `js_api_*5` columns); `ApiList::parse_round4` leaves them out (the frozen
-// round-4 columns).
+// are the round-5 additions. `ApiList::parse` reads the rows up to round 5
+// (the `js_api_*5` columns); `ApiList::parse_round4` leaves them out (the
+// frozen round-4 columns). Round 6 (docs/compat-round6.md D9 ④, step 0
+// P4): `r6` rows, read only by `ApiList::parse_round6` (the `*6` columns).
 
 use std::collections::BTreeSet;
 
@@ -31,18 +32,23 @@ pub struct ApiList {
 }
 
 impl ApiList {
-    /// `name<TAB>kind<TAB>note[<TAB>r5]` lines; `#` comments and blanks
-    /// skipped. Every row (round 5's list).
+    /// `name<TAB>kind<TAB>note[<TAB>r5|r6]` lines; `#` comments and blanks
+    /// skipped. Round 5's list: the rows without a round field and `r5`.
     pub fn parse(tsv: &str) -> Self {
-        Self::parse_rows(tsv, true)
+        Self::parse_rows(tsv, 5)
     }
 
-    /// The frozen round-4 list: rows without the `r5` field.
+    /// The frozen round-4 list: rows without a round field.
     pub fn parse_round4(tsv: &str) -> Self {
-        Self::parse_rows(tsv, false)
+        Self::parse_rows(tsv, 4)
     }
 
-    fn parse_rows(tsv: &str, round5: bool) -> Self {
+    /// Round 6's list: every row.
+    pub fn parse_round6(tsv: &str) -> Self {
+        Self::parse_rows(tsv, 6)
+    }
+
+    fn parse_rows(tsv: &str, max_round: u32) -> Self {
         let mut list = Self::default();
         for line in tsv.lines() {
             if line.starts_with('#') || line.trim().is_empty() {
@@ -52,8 +58,11 @@ impl ApiList {
             let (Some(name), Some(kind)) = (fields.next(), fields.next()) else {
                 continue;
             };
-            let added_in_round5 = fields.nth(1).is_some_and(|since| since.trim() == "r5");
-            if added_in_round5 && !round5 {
+            let added_in = fields
+                .nth(1)
+                .and_then(|since| since.trim().strip_prefix('r')?.parse::<u32>().ok())
+                .unwrap_or(4);
+            if added_in > max_round {
                 continue;
             }
             let name = name.trim().to_string();

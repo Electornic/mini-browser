@@ -16,6 +16,11 @@
 //                    boxes, boxes pushed off-page)
 //   summary.txt      the headline numbers
 //   summary.tsv      the same, machine-readable: a header line + one row
+//   shadow.txt       round 6 P5: mdn's frozen shadow controls, found /
+//                    reached / reacts (only for the list's host)
+//   uncaught.tsv     round 6 P2: each uncaught exception's script (the one
+//                    running, or for a callback the one that registered
+//                    it) and console line
 //
 // The optional third argument is the site's expected controls from
 // scripts/compat-sites.tsv; each `role:substring` must match some element
@@ -50,6 +55,9 @@ mod defined_probe;
 mod layout_anomalies;
 #[path = "compat_support/reachability.rs"]
 mod reachability;
+// Round 6 P5: mdn's shadow controls — the clicks run last.
+#[path = "compat_support/shadow_probe.rs"]
+mod shadow_probe;
 use css_report::*;
 use layout_anomalies::*;
 use reachability::*;
@@ -84,9 +92,14 @@ fn main() {
         let console = fs::read_to_string(dir.join("console.txt")).unwrap_or_default();
         let verdict = classify::classify_console(&console, &api_list());
         let verdict5 = classify::classify_console(&console, &api_list5());
+        let verdict6 = classify::classify_console(&console, &api_list6());
         let mut row = Row::default();
         push_js_columns(&mut row, Some(&verdict));
         push_js_columns5(&mut row, Some(&verdict5));
+        // Round 6 P4 re-classification of an old label (its script
+        // attribution needs a run — not here).
+        row.push("js_first_err6", &verdict6.first_blocker());
+        row.push("js_api_any6", &verdict6.any_missing_api.join(","));
         print!("{}", row.render());
         return;
     }
@@ -276,6 +289,12 @@ fn main() {
     });
     write(&out, "unreachable.txt", &reachability.unreachable);
     write(&out, "element_keys.txt", &reachability.keys);
+    // Round 6 P5: (i)/(ii) on the page as loaded; (iii) at the end.
+    let shadow_list =
+        shadow_probe::ShadowList::parse(include_str!("../../../scripts/compat-shadow-mdn.tsv"));
+    let shadow_seen = shadow_list
+        .applies_to(&url)
+        .then(|| shadow_probe::found_and_reached(&shadow_list, &whole, &reach_ctx));
 
     let cache = net::survey_stats();
     let console_errors = viewport
@@ -292,6 +311,17 @@ fn main() {
     let js_verdict = classify::classify_console(&console, &api_list());
     // Round 5 P4: the same console under the new list (`js_api_*5`).
     let js_verdict5 = classify::classify_console(&console, &api_list5());
+    // Round 6 P2/P4: the round-6 list, and which script the first
+    // uncaught exception belongs to (the runtime's side list — the
+    // console line doesn't say).
+    let uncaught = js::uncaught_survey();
+    let mut round6 = Round6 {
+        js: classify::classify_console(&console, &api_list6()),
+        first_err_src: first_error_script(&console, &uncaught),
+        shadow: shadow_probe::ShadowControls::default(),
+        dom_nodes: document.live_node_count(),
+    };
+    write(&out, "uncaught.tsv", &uncaught_lines(&uncaught));
     // Round 5 P5: what step 1a's closed `<details>` will take away.
     let details = closed_details(&document, &whole);
     let scripts = js::script_survey_stats();
@@ -448,7 +478,17 @@ fn main() {
         media_ctx,
     );
     write(&out, "defined.txt", &defined.text);
+    // Round 6 P5 (iii): clicks on fresh loads — after everything else.
+    let shadow = match &shadow_seen {
+        Some((found, reached)) => {
+            let shadow = shadow_probe::run(&mut browser, &url, &shadow_list, found, reached);
+            write(&out, "shadow.txt", &shadow.text);
+            shadow
+        }
+        None => shadow_probe::ShadowControls::default(),
+    };
 
+    round6.shadow = shadow;
     let columns = Columns {
         defined: &defined,
         url: &url,
@@ -478,6 +518,7 @@ fn main() {
         style_layout_ms,
         js5: &js_verdict5,
         details,
+        round6: &round6,
     };
     let mut row = Row::default();
     push_columns(&mut row, Some(&columns));
@@ -485,6 +526,7 @@ fn main() {
 }
 
 struct Columns<'a> {
+    round6: &'a Round6,
     js5: &'a classify::JsVerdict,
     details: ClosedDetails,
     defined: &'a defined_probe::DefinedProbe,
@@ -790,6 +832,81 @@ fn push_columns(row: &mut Row, columns: Option<&Columns>) {
     col("obs_u_label_reached", &|c| {
         c.reach.label_reached.to_string()
     });
+    // Round 6 step 0 (docs/compat-round6.md D8) — new columns after every
+    // frozen one; the columns before stay.
+    push_columns6(row, columns);
+}
+
+/// Round 6 step 0 columns: P3 `obs_u_intercepted6`; P2/P4 the first
+/// uncaught exception under the round-6 list and its script, every
+/// missing-api name under that list.
+fn push_columns6(row: &mut Row, columns: Option<&Columns>) {
+    let mut col = |name: &'static str, value: &dyn Fn(&Columns) -> String| {
+        row.push(name, &columns.map(value).unwrap_or_default());
+    };
+    col("obs_u_intercepted6", &|c| c.reach.intercepted6.to_string());
+    col("js_first_err6", &|c| c.round6.js.first_blocker());
+    col("js_first_err6_src", &|c| c.round6.first_err_src.clone());
+    col("js_api_any6", &|c| c.round6.js.any_missing_api.join(","));
+    // P5 ⑥: `-` on sites the mdn list doesn't apply to.
+    let shadow = |c: &Columns, n: usize| {
+        if c.round6.shadow.applies {
+            format!("{n}/{}", c.round6.shadow.total)
+        } else {
+            String::new()
+        }
+    };
+    col("shadow_ctl_found", &|c| shadow(c, c.round6.shadow.found));
+    col("shadow_ctl_reached", &|c| {
+        shadow(c, c.round6.shadow.reached)
+    });
+    col("shadow_ctl_reacts", &|c| shadow(c, c.round6.shadow.reacts));
+    col("dom_nodes6", &|c| c.round6.dom_nodes.to_string());
+}
+
+/// What round 6's step 0 adds to a run's row.
+struct Round6 {
+    js: classify::JsVerdict,
+    /// The script the first `Uncaught` console line is attributed to
+    /// (P2): its URL without the query, `(none)` outside every script,
+    /// empty without an uncaught line, `?` when the side list lacks it.
+    first_err_src: String,
+    /// P5 ⑥.
+    shadow: shadow_probe::ShadowControls,
+    /// D11's node cap check: the document's live arena nodes after load.
+    dom_nodes: usize,
+}
+
+/// P2: the first `Uncaught` line of `console.txt` (the line the
+/// classifier's "first" is), looked up in the runtime's side list.
+fn first_error_script(console: &str, uncaught: &[js::UncaughtNote]) -> String {
+    let Some(first) = console
+        .lines()
+        .filter_map(|line| line.split_once('\t').map(|(_, text)| text))
+        .find(|text| text.starts_with("Uncaught"))
+    else {
+        return String::new();
+    };
+    match uncaught.iter().find(|note| one_line(&note.text) == first) {
+        Some(note) if note.script.is_empty() => "(none)".into(),
+        Some(note) => without_query(&note.script).to_string(),
+        None => "?".into(),
+    }
+}
+
+/// `uncaught.tsv`: `script<TAB>console line` per uncaught exception (P2).
+fn uncaught_lines(uncaught: &[js::UncaughtNote]) -> String {
+    uncaught
+        .iter()
+        .map(|note| {
+            let script = if note.script.is_empty() {
+                "(none)"
+            } else {
+                without_query(&note.script)
+            };
+            format!("{}\t{}\n", one_line(script), one_line(&note.text))
+        })
+        .collect()
 }
 
 /// Round 5 P3 + P4 columns (the new list), shared by a run's row and
@@ -908,10 +1025,15 @@ fn api_list() -> classify::ApiList {
     classify::ApiList::parse_round4(include_str!("../../../scripts/compat-js-apis.tsv"))
 }
 
-/// Round 5's list (every row) — the `js_api_*5` / `js_first_blocker`
-/// columns.
+/// Round 5's list (up to the `r5` rows) — the `js_api_*5` /
+/// `js_first_blocker` columns.
 fn api_list5() -> classify::ApiList {
     classify::ApiList::parse(include_str!("../../../scripts/compat-js-apis.tsv"))
+}
+
+/// Round 6's list (every row) — the `*6` js columns.
+fn api_list6() -> classify::ApiList {
+    classify::ApiList::parse_round6(include_str!("../../../scripts/compat-js-apis.tsv"))
 }
 
 fn dom_text_of(document: &Document, id: NodeId) -> String {

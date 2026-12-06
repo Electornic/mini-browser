@@ -2,6 +2,7 @@
 # Round 5.5 verification protocol (docs/compat-round5.5.md "검증 프로토콜").
 #
 #   scripts/verify.sh <label> [--base <label>] [--corpus-base <label>] [--corpus]
+#                     [--added-tests] [--base-columns]
 #
 # --base (default r55-base): the label whose test list and corpus run this
 # one must equal. --corpus-base overrides the corpus side only (the
@@ -22,22 +23,30 @@
 #    `compat-corpus.sh diff` is printed first, for information only — a page
 #    that renders today's date makes it differ across days.
 #
+# Round 6 step 0 (docs/compat-round6.md): --added-tests lets step 1 pass
+# when the label's test names are the base's plus new ones (printed) — a
+# commit that adds tests and changes nothing else; --base-columns makes
+# step 4 compare only the base report's columns (a probe that added
+# columns — compat-compare.py --base-columns).
+#
 # Stops at the first failure. Never touches the network: the corpus step
 # forces MB_NET_CACHE_OFFLINE=1.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-label= base=r55-base corpus_base= corpus=0
+label= base=r55-base corpus_base= corpus=0 added_tests=0 base_columns=
 while (($#)); do
     case $1 in
         --base) base=$2; shift 2 ;;
         --corpus-base) corpus_base=$2; shift 2 ;;
         --corpus) corpus=1; shift ;;
+        --added-tests) added_tests=1; shift ;;
+        --base-columns) base_columns=--base-columns; shift ;;
         -*) echo "unknown flag $1" >&2; exit 2 ;;
         *) label=$1; shift ;;
     esac
 done
-[[ $label =~ ^[A-Za-z0-9._-]+$ ]] || { echo "usage: $0 <label> [--base <label>] [--corpus-base <label>] [--corpus]" >&2; exit 2; }
+[[ $label =~ ^[A-Za-z0-9._-]+$ ]] || { echo "usage: $0 <label> [--base <label>] [--corpus-base <label>] [--corpus] [--added-tests] [--base-columns]" >&2; exit 2; }
 corpus_base=${corpus_base:-$base}
 
 out=compat-cache/verify
@@ -59,14 +68,25 @@ cargo test --workspace -- --list 2>/dev/null |
 echo "test names: $(wc -l <"$out/$label-tests.txt" | tr -d ' ') ($(uniq -d "$out/$label-tests.txt" | wc -l | tr -d ' ') repeated), sha $(shasum "$out/$label-tests.txt" | cut -c1-12)" >&2
 if [[ $label != "$base" ]]; then
     [[ -f $out/$base-tests.txt ]] || { echo "no recorded test list for base $base ($out/$base-tests.txt)" >&2; exit 1; }
-    if ! diff "$out/$base-tests.txt" "$out/$label-tests.txt" >"$out/$label-tests.diff"; then
-        echo "test-name multiset differs from $base:" >&2
-        cat "$out/$label-tests.diff" >&2
-        exit 1
-    fi
     base_passed=$(cut -d' ' -f2 "$out/$base-passed.txt")
-    [[ $passed == "$base_passed" ]] || { echo "passed $passed != $base $base_passed" >&2; exit 1; }
-    echo "same tests as $base" >&2
+    if ((added_tests)); then
+        # Every base name still there (multiset), the rest printed as added.
+        missing=$(comm -23 "$out/$base-tests.txt" "$out/$label-tests.txt")
+        [[ -z $missing ]] || { echo "tests missing from $base:" >&2; echo "$missing" >&2; exit 1; }
+        comm -13 "$out/$base-tests.txt" "$out/$label-tests.txt" >"$out/$label-tests.diff"
+        echo "added tests ($(grep -c . "$out/$label-tests.diff" || true)):" >&2
+        sed 's/^/  + /' "$out/$label-tests.diff" >&2
+        ((passed >= base_passed)) || { echo "passed $passed < $base $base_passed" >&2; exit 1; }
+        echo "base tests kept; passed $base_passed -> $passed" >&2
+    else
+        if ! diff "$out/$base-tests.txt" "$out/$label-tests.txt" >"$out/$label-tests.diff"; then
+            echo "test-name multiset differs from $base:" >&2
+            cat "$out/$label-tests.diff" >&2
+            exit 1
+        fi
+        [[ $passed == "$base_passed" ]] || { echo "passed $passed != $base $base_passed" >&2; exit 1; }
+        echo "same tests as $base" >&2
+    fi
 fi
 
 step "2. clippy + fmt"
@@ -85,7 +105,7 @@ if ((corpus)); then
     if [[ $label != "$corpus_base" ]]; then
         d=$(scripts/compat-corpus.sh diff "$corpus_base" "$label")
         [[ -z $d ]] || { echo "$d" >&2; echo "(unfiltered element diff vs $corpus_base — information only)" >&2; }
-        python3 scripts/compat-compare.py "$corpus_base" "$label"
+        python3 scripts/compat-compare.py $base_columns "$corpus_base" "$label"
     fi
 fi
 
