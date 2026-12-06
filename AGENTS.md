@@ -222,7 +222,7 @@ Rust 1.100.1 핀 (`rust-toolchain.toml` — 5.5차 5b, 2026-12-06; 앞은 1.94.1
 - [부트스트랩 JS 심은 페이지가 바꿀 수 있는 것을 읽지 않는다](docs/gotchas/js.md#부트스트랩-js-심은-페이지가-바꿀-수-있는-것을-읽지-않는다) — 엔진이 JS 로 만든 내장(`queueMicrotask` 등)은 페이지 스크립트와 같은 전역을 공유한다.
 - [작은 JS 표면](docs/gotchas/js.md#작은-js-표면-호환성-5차-2단계)
 - [MutationObserver 기록은 스크립트 API 층에서](docs/gotchas/js.md#mutationobserver-기록은-스크립트-api-층에서-호환성-6차-2a) — DOM 을 바꾸는 새 스크립트 진입점은 `mutation.rs` 의 `queue_*` + `schedule` 을 부를 것. 엔진 상태 쓰기는 `_state` 쓰개.
-- [`focus()`·`blur()`·응답 `headers`](docs/gotchas/js.md#focusblur응답-headers-호환성-6차-2d) — 스크립트 포커스는 활성화 큐로 호스트가 옮김(이벤트는 호출 뒤). 전역 `Headers` 생성자는 없음.
+- [`focus()`·`blur()`·응답 `headers`](docs/gotchas/js.md#focusblur응답-headers-호환성-6차-2d) — 스크립트 포커스는 활성화 큐로 호스트가 옮김(이벤트는 호출 뒤). 전역 `Headers`·요청 본문(`Blob`·`FormData`·`URLSearchParams`)은 7차 2c.
 - [문서 스크립트의 순서](docs/gotchas/js.md#문서-스크립트의-순서-호환성-5차-3a)
 - [ES 모듈](docs/gotchas/js.md#es-모듈-호환성-5차-3d)
 - [rquickjs 기본 eval 은 strict](docs/gotchas/js.md#rquickjs-기본-eval-은-strict) — `EvalOptions::default()` 는 `strict: true` 다.

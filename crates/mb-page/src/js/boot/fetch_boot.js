@@ -47,63 +47,184 @@
     });
     globalThis.__mb_response_body = { proto: responseProto, of: bodyOf };
 
-    // `response.headers` (compat round 6 2d — velog: the Next router reads
-    // `res.headers.get('content-type')` before it takes an RSC payload).
-    // Read-only, like a response's guard: names lower-cased, a repeated
-    // name's values joined with ", ", iteration in sorted name order. No
-    // global `Headers` constructor — only what a fetched response carries.
-    var lists = new WeakMapCtor();
-    function listOf(h) {
-        var l = apply(weakGet, lists, [h]);
-        if (!l) throw new TypeErrorCtor('Illegal invocation');
-        return l;
+    // `Headers` (compat round 6 2d gave responses read-only headers —
+    // velog's Next router reads `res.headers.get('content-type')`; round 7
+    // 2c makes it the global constructor velog's GraphQL client calls).
+    // A header list of [lower-cased name, value] in insertion order; `get`
+    // joins a name's values with ", ", iteration sorts by name and combines
+    // (each `set-cookie` value separately — Fetch "sort and combine"). A
+    // response's headers are immutable (its guard). Request-guard
+    // filtering of forbidden names is not done.
+    var states = new WeakMapCtor();
+    var weakHas = WeakMap.prototype.has;
+    var reTest = RegExp.prototype.test, strReplace = String.prototype.replace;
+    var sortFn = Array.prototype.sort, arrPush = Array.prototype.push, arrSplice = Array.prototype.splice;
+    var iteratorSym = Symbol.iterator;
+    var HEADER_NAME = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
+    var BAD_VALUE = /[\0\r\n]/;
+    var EDGE_WS = /^[\t\n\r ]+|[\t\n\r ]+$/g;
+    function stateOf(h, what) {
+        var st = apply(weakGet, states, [h]);
+        if (!st) throw new TypeErrorCtor("Failed to execute '" + what + "' on 'Headers': Illegal invocation");
+        return st;
     }
-    function lower(name) { return String(name).toLowerCase(); }
-    function pairs(h) {
-        var l = listOf(h), out = [];
-        for (var i = 0; i < l.length; i++) out.push([l[i][0], l[i][1]]);
+    function isHeaders(x) {
+        return x !== null && typeof x === 'object' && apply(weakHas, states, [x]);
+    }
+    function headerName(name, what) {
+        var n = String(name);
+        if (!apply(reTest, HEADER_NAME, [n])) {
+            throw new TypeErrorCtor("Failed to execute '" + what + "' on 'Headers': Invalid name");
+        }
+        return n.toLowerCase();
+    }
+    function headerValue(value, what) {
+        var v = apply(strReplace, String(value), [EDGE_WS, '']);
+        if (apply(reTest, BAD_VALUE, [v])) {
+            throw new TypeErrorCtor("Failed to execute '" + what + "' on 'Headers': Invalid value");
+        }
+        return v;
+    }
+    function mutable(st, what) {
+        if (st.immutable) throw new TypeErrorCtor("Failed to execute '" + what + "' on 'Headers': Headers are immutable");
+    }
+    function appendTo(st, name, value, what) {
+        apply(arrPush, st.list, [[headerName(name, what), headerValue(value, what)]]);
+    }
+    // HeadersInit: Headers, a sequence of [name, value] pairs, or a record.
+    function fill(st, init) {
+        if (isHeaders(init)) {
+            var from = stateOf(init, 'constructor').list;
+            for (var i = 0; i < from.length; i++) apply(arrPush, st.list, [[from[i][0], from[i][1]]]);
+            return;
+        }
+        if (init === null || (typeof init !== 'object' && typeof init !== 'function')) {
+            throw new TypeErrorCtor("Failed to construct 'Headers': The provided value is not of type " +
+                "'(record<ByteString, ByteString> or sequence<sequence<ByteString>>)'.");
+        }
+        if (typeof init[iteratorSym] === 'function') {
+            var it = init[iteratorSym]();
+            for (var step = it.next(); !step.done; step = it.next()) {
+                var pair = step.value;
+                if (pair === null || typeof pair !== 'object' || typeof pair[iteratorSym] !== 'function') {
+                    throw new TypeErrorCtor("Failed to construct 'Headers': The provided value cannot be converted to a sequence.");
+                }
+                var items = [], pit = pair[iteratorSym]();
+                for (var ps = pit.next(); !ps.done; ps = pit.next()) apply(arrPush, items, [ps.value]);
+                if (items.length !== 2) {
+                    throw new TypeErrorCtor("Failed to construct 'Headers': Invalid value");
+                }
+                appendTo(st, items[0], items[1], 'append');
+            }
+            return;
+        }
+        // Own keys only — symbol-keyed and inherited slots aren't headers.
+        var keys = Object.keys(init);
+        for (var k = 0; k < keys.length; k++) appendTo(st, keys[k], init[keys[k]], 'append');
+    }
+    function Headers(init) {
+        if (!(this instanceof Headers)) {
+            throw new TypeErrorCtor("Failed to construct 'Headers': Please use the 'new' operator, " +
+                'this DOM object constructor cannot be called as a function.');
+        }
+        var st = { list: [], immutable: false };
+        if (init !== undefined) fill(st, init);
+        apply(weakSet, states, [this, st]);
+    }
+    function sortedPairs(h, what) {
+        var l = stateOf(h, what).list, byName = {}, names = [], out = [];
+        for (var i = 0; i < l.length; i++) {
+            var n = l[i][0];
+            if (!Object.prototype.hasOwnProperty.call(byName, n)) { byName[n] = []; apply(arrPush, names, [n]); }
+            apply(arrPush, byName[n], [l[i][1]]);
+        }
+        apply(sortFn, names, []);
+        for (var j = 0; j < names.length; j++) {
+            var vs = byName[names[j]];
+            if (names[j] === 'set-cookie') {
+                for (var c = 0; c < vs.length; c++) apply(arrPush, out, [[names[j], vs[c]]]);
+            } else {
+                apply(arrPush, out, [[names[j], vs.join(', ')]]);
+            }
+        }
         return out;
     }
-    function iterate(h, pick) {
-        var p = pairs(h), i = 0;
-        var it = {
-            next: function () {
-                return i < p.length ? { value: pick(p[i++]), done: false } : { value: undefined, done: true };
-            },
+    var headersIterProto = {};
+    headersIterProto[iteratorSym] = function () { return this; };
+    Object.defineProperty(headersIterProto, Symbol.toStringTag, { value: 'Headers Iterator', configurable: true });
+    function iterate(h, what, pick) {
+        var p = sortedPairs(h, what), i = 0;
+        var it = Object.create(headersIterProto);
+        it.next = function () {
+            return i < p.length ? { value: pick(p[i++]), done: false } : { value: undefined, done: true };
         };
-        it[Symbol.iterator] = function () { return it; };
         return it;
     }
-    var headersProto = {
-        get: function (name) {
-            var l = listOf(this), n = lower(name);
-            for (var i = 0; i < l.length; i++) if (l[i][0] === n) return l[i][1];
-            return null;
-        },
-        has: function (name) { return this.get(name) !== null; },
-        forEach: function (callback, thisArg) {
-            var p = pairs(this);
-            for (var i = 0; i < p.length; i++) apply(callback, thisArg, [p[i][1], p[i][0], this]);
-        },
-        entries: function () { return iterate(this, function (e) { return e; }); },
-        keys: function () { return iterate(this, function (e) { return e[0]; }); },
-        values: function () { return iterate(this, function (e) { return e[1]; }); },
+    var headersProto = Headers.prototype;
+    headersProto.append = function (name, value) {
+        var st = stateOf(this, 'append');
+        mutable(st, 'append');
+        appendTo(st, name, value, 'append');
     };
-    headersProto[Symbol.iterator] = headersProto.entries;
-    function makeHeaders(flat) {
-        var byName = {}, names = [];
-        for (var i = 0; i + 1 < flat.length; i += 2) {
-            var n = lower(flat[i]);
-            if (Object.prototype.hasOwnProperty.call(byName, n)) byName[n] += ', ' + flat[i + 1];
-            else { byName[n] = String(flat[i + 1]); names.push(n); }
+    headersProto.set = function (name, value) {
+        var st = stateOf(this, 'set');
+        mutable(st, 'set');
+        var n = headerName(name, 'set'), v = headerValue(value, 'set'), l = st.list, found = false;
+        for (var i = 0; i < l.length; i++) {
+            if (l[i][0] !== n) continue;
+            if (!found) { l[i] = [n, v]; found = true; } else { apply(arrSplice, l, [i, 1]); i--; }
         }
-        names.sort();
-        var list = [];
-        for (var j = 0; j < names.length; j++) list.push([names[j], byName[names[j]]]);
+        if (!found) apply(arrPush, l, [[n, v]]);
+    };
+    headersProto['delete'] = function (name) {
+        var st = stateOf(this, 'delete');
+        mutable(st, 'delete');
+        var n = headerName(name, 'delete'), l = st.list;
+        for (var i = l.length - 1; i >= 0; i--) if (l[i][0] === n) apply(arrSplice, l, [i, 1]);
+    };
+    headersProto.get = function (name) {
+        var l = stateOf(this, 'get').list, n = headerName(name, 'get'), vs = [];
+        for (var i = 0; i < l.length; i++) if (l[i][0] === n) apply(arrPush, vs, [l[i][1]]);
+        return vs.length ? vs.join(', ') : null;
+    };
+    headersProto.has = function (name) {
+        var l = stateOf(this, 'has').list, n = headerName(name, 'has');
+        for (var i = 0; i < l.length; i++) if (l[i][0] === n) return true;
+        return false;
+    };
+    headersProto.getSetCookie = function () {
+        var l = stateOf(this, 'getSetCookie').list, out = [];
+        for (var i = 0; i < l.length; i++) if (l[i][0] === 'set-cookie') apply(arrPush, out, [l[i][1]]);
+        return out;
+    };
+    headersProto.forEach = function (callback, thisArg) {
+        var p = sortedPairs(this, 'forEach');
+        for (var i = 0; i < p.length; i++) apply(callback, thisArg, [p[i][1], p[i][0], this]);
+    };
+    headersProto.entries = function () { return iterate(this, 'entries', function (e) { return e; }); };
+    headersProto.keys = function () { return iterate(this, 'keys', function (e) { return e[0]; }); };
+    headersProto.values = function () { return iterate(this, 'values', function (e) { return e[1]; }); };
+    headersProto[iteratorSym] = headersProto.entries;
+    Object.defineProperty(headersProto, Symbol.toStringTag, { value: 'Headers', configurable: true });
+    globalThis.Headers = Headers;
+    // A response's headers, from the hook's flat [name, value, …] list.
+    function makeHeaders(flat) {
         var h = Object.create(headersProto);
-        apply(weakSet, lists, [h, list]);
+        var st = { list: [], immutable: true };
+        for (var i = 0; i + 1 < flat.length; i += 2) apply(arrPush, st.list, [[String(flat[i]).toLowerCase(), String(flat[i + 1])]]);
+        apply(weakSet, states, [h, st]);
         return h;
     }
+
+    // Request bodies (round 7 2c): `web_data.rs` fills `extract` (Blob,
+    // FormData, URLSearchParams, buffers) after it registers — fetch and
+    // XHR share this slot (XHR takes it from `__mb_body_slot`, web_data
+    // takes and deletes it). Until then a body is its string.
+    // `extract(body)` → [payload, binary, content type | null]; a binary
+    // payload is a byte string (one char per byte) the hook turns back
+    // into bytes.
+    var bodySlot = { extract: function (body) { return [String(body), false, 'text/plain;charset=UTF-8']; } };
+    globalThis.__mb_body_slot = bodySlot;
 
     function makeResponse(ok, status, statusText, url, body, headers) {
         var res = Object.create(responseProto);
@@ -120,7 +241,7 @@
     globalThis.fetch = function (url, init) {
         var method = 'GET';
         var headers_flat = [];
-        var body = '';
+        var body = '', binary = false, contentType = null;
         // init must be undefined / null / object — primitives are
         // explicitly rejected per the WHATWG spec, mirroring boa's
         // parse_request_init synchronous TypeError.
@@ -130,23 +251,24 @@
                 return Promise.reject(new TypeError('fetch: init argument must be an object'));
             }
             if (init.method != null) method = String(init.method).toUpperCase();
-            if (init.headers != null) {
-                var ht = typeof init.headers;
-                if (ht !== 'object') {
-                    return Promise.reject(new TypeError('fetch: headers must be an object'));
+            try {
+                if (init.headers != null) {
+                    var l = stateOf(isHeaders(init.headers) ? init.headers : new Headers(init.headers), 'fetch').list;
+                    for (var i = 0; i < l.length; i++) apply(arrPush, headers_flat, [l[i][0], l[i][1]]);
                 }
-                var h = init.headers;
-                // Walk own keys only — symbol-keyed entries are not HTTP
-                // headers (matching boa) and inherited prototype slots
-                // shouldn't leak through.
-                var keys = Object.keys(h);
-                for (var i = 0; i < keys.length; i++) {
-                    var k = keys[i];
-                    headers_flat.push(String(k));
-                    headers_flat.push(String(h[k]));
+                if (init.body != null) {
+                    var e = bodySlot.extract(init.body);
+                    body = e[0]; binary = e[1]; contentType = e[2];
                 }
+            } catch (err) {
+                return Promise.reject(err);
             }
-            if (init.body != null) body = String(init.body);
+            // The body's own type unless the page set one (Fetch "extract").
+            if (contentType !== null) {
+                var has = false;
+                for (var j = 0; j < headers_flat.length; j += 2) if (headers_flat[j] === 'content-type') has = true;
+                if (!has) apply(arrPush, headers_flat, ['content-type', contentType]);
+            }
             // AbortSignal (compat round 4 2b): the request runs to completion
             // inside this call, so only an already-aborted signal can stop
             // it — rejected with the signal's reason, as in a browser.
@@ -155,7 +277,7 @@
             }
         }
         try {
-            var t = globalThis.__mb_fetch_sync(String(url), method, headers_flat, body);
+            var t = globalThis.__mb_fetch_sync(String(url), method, headers_flat, body, binary);
             return Promise.resolve(makeResponse(t[0], t[1], t[2], t[3], t[4], t[5]));
         } catch (err) {
             return Promise.reject(err);

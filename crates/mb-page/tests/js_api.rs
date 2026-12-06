@@ -2376,3 +2376,157 @@ QuotaExceededError,QuotaExceededError,QuotaExceededError,ok\""
     assert_eq!(notes.len(), 1, "{messages:?}");
     assert_eq!(notes[0].level, "warn");
 }
+
+// ---- compat round 7 stage 2: request bodies --------------------------------
+
+/// A local server that answers `n` requests with 200 "ok" and keeps each
+/// raw request (head + body, read to its Content-Length).
+fn record_requests(n: usize) -> (u16, std::thread::JoinHandle<Vec<Vec<u8>>>) {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = std::thread::spawn(move || {
+        let mut requests = Vec::new();
+        for _ in 0..n {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut raw = Vec::new();
+            let mut buf = [0; 4096];
+            loop {
+                let got = stream.read(&mut buf).unwrap();
+                raw.extend_from_slice(&buf[..got]);
+                let Some(end) = raw.windows(4).position(|w| w == b"\r\n\r\n") else {
+                    if got == 0 {
+                        break;
+                    }
+                    continue;
+                };
+                let head = String::from_utf8_lossy(&raw[..end]).to_ascii_lowercase();
+                let length: usize = head
+                    .lines()
+                    .find_map(|l| l.strip_prefix("content-length:"))
+                    .map_or(0, |v| v.trim().parse().unwrap());
+                if raw.len() >= end + 4 + length || got == 0 {
+                    break;
+                }
+            }
+            let _ = stream.write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+            );
+            requests.push(raw);
+        }
+        requests
+    });
+    (port, server)
+}
+
+/// A recorded request's lower-cased head lines and its body.
+fn split_request(raw: &[u8]) -> (Vec<String>, Vec<u8>) {
+    let end = raw.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+    let head = String::from_utf8_lossy(&raw[..end])
+        .lines()
+        .map(str::to_ascii_lowercase)
+        .collect();
+    (head, raw[end + 4..].to_vec())
+}
+
+fn header<'a>(head: &'a [String], name: &str) -> Option<&'a str> {
+    head.iter()
+        .find_map(|l| l.strip_prefix(&format!("{name}:")))
+        .map(str::trim)
+}
+
+#[test]
+fn fetch_and_xhr_send_form_data_blob_params_and_text_bodies() {
+    let (port, server) = record_requests(5);
+    let mut b = page(&format!(
+        "<html><body><form id=f><input name=q value='안녕'></form><script>\
+           var url = 'http://127.0.0.1:{port}/log', out = [];\
+           var fd = new FormData(document.getElementById('f'));\
+           fd.append('file', new Blob([new Uint8Array([0, 255, 10])], {{ type: 'application/x-bin' }}), 'a.bin');\
+           fetch(url, {{ method: 'POST', body: fd }}).then(function (r) {{ out.push(r.status); }});\
+           fetch(url, {{ method: 'POST', body: new Blob(['한'], {{ type: 'text/x-k' }}) }});\
+           fetch(url, {{ method: 'POST', body: new URLSearchParams('a=1&b=two words'),\
+                         headers: new Headers([['X-Mine', ' v ']]) }});\
+           var x = new XMLHttpRequest(); x.open('POST', url); x.send(new Uint8Array([1, 2, 3]));\
+           var y = new XMLHttpRequest(); y.open('POST', url);\
+           y.setRequestHeader('Content-Type', 'application/json'); y.send('{{}}');\
+         </script></body></html>"
+    ));
+    let requests = server.join().unwrap();
+    assert_eq!(run(&mut b, "out.join()"), "\"200\"");
+
+    let (head, body) = split_request(&requests[0]);
+    let ctype = header(&head, "content-type").unwrap();
+    assert!(
+        ctype.starts_with("multipart/form-data; boundary="),
+        "{ctype}"
+    );
+    // The boundary as sent (the head above is lower-cased).
+    let boundary =
+        String::from_utf8_lossy(&body[2..body.iter().position(|&c| c == b'\r').unwrap()])
+            .to_string();
+    assert_eq!(
+        ctype,
+        format!(
+            "multipart/form-data; boundary={}",
+            boundary.to_ascii_lowercase()
+        )
+    );
+    let mut expected = format!(
+        "--{boundary}\r\nContent-Disposition: form-data; name=\"q\"\r\n\r\n안녕\r\n\
+         --{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.bin\"\r\n\
+         Content-Type: application/x-bin\r\n\r\n"
+    )
+    .into_bytes();
+    expected.extend_from_slice(&[0, 255, 10]);
+    expected.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+    assert_eq!(body, expected, "{}", String::from_utf8_lossy(&body));
+
+    let (head, body) = split_request(&requests[1]);
+    assert_eq!(header(&head, "content-type"), Some("text/x-k"));
+    assert_eq!(body, "한".as_bytes());
+
+    let (head, body) = split_request(&requests[2]);
+    assert_eq!(
+        header(&head, "content-type"),
+        Some("application/x-www-form-urlencoded;charset=utf-8")
+    );
+    assert_eq!(header(&head, "x-mine"), Some("v"));
+    assert_eq!(body, b"a=1&b=two+words");
+
+    let (head, body) = split_request(&requests[3]);
+    assert_eq!(header(&head, "content-type"), None);
+    assert_eq!(body, [1, 2, 3]);
+
+    let (head, body) = split_request(&requests[4]);
+    assert_eq!(header(&head, "content-type"), Some("application/json"));
+    assert_eq!(body, b"{}");
+}
+
+#[test]
+fn headers_is_a_global_constructor() {
+    // velog's GraphQL client builds `new Headers(...)` before its POST
+    // (compat round 6 — "Headers is not defined").
+    let mut b = page(
+        "<html><body><script>\
+           var h = new Headers({ 'Content-Type': 'a/b', 'X-A': '1' });\
+           h.append('x-a', '2'); h.append('Set-Cookie', 'k=1'); h.append('set-cookie', 'j=2');\
+           var copy = new Headers(h); copy.set('X-A', 'z'); copy.delete('content-type');\
+           var errs = [];\
+           try { h.append('bad name', 'v'); } catch (e) { errs.push(e.name); }\
+           try { h.set('x', 'a\\nb'); } catch (e) { errs.push(e.name); }\
+           try { new Headers([['a']]); } catch (e) { errs.push(e.name); }\
+           try { Headers(); } catch (e) { errs.push(e.name); }\
+           var result = [h.get('X-A'), h.get('missing'), h.has('content-type'),\
+             Array.from(h.keys()).join('+'), h.getSetCookie().join('+'),\
+             Array.from(copy).map(function (e) { return e.join(':'); }).join('+'),\
+             Object.prototype.toString.call(h), errs.join('+')].join('|');\
+         </script></body></html>",
+    );
+    assert_eq!(
+        run(&mut b, "result"),
+        "\"1, 2||true|content-type+set-cookie+set-cookie+x-a|k=1+j=2|\
+         set-cookie:k=1+set-cookie:j=2+x-a:z|[object Headers]|TypeError+TypeError+TypeError+TypeError\""
+    );
+}

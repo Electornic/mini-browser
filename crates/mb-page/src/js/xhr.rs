@@ -21,7 +21,11 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use rquickjs::{Ctx, Exception, Result, convert::List, prelude::Func};
+use rquickjs::{
+    Ctx, Exception, Result,
+    convert::List,
+    prelude::{Func, Opt},
+};
 
 use crate::net;
 
@@ -37,7 +41,8 @@ pub(super) fn register_xhr(ctx: &Ctx<'_>, location_url: Rc<RefCell<String>>) -> 
                   method: String,
                   url: String,
                   headers_flat: Vec<String>,
-                  body: String|
+                  body: String,
+                  binary: Opt<bool>|
                   -> Result<XhrSendTuple> {
                 // Relative to the document (compat round 4 2b — K7).
                 let url = super::util::resolve_against_document(&location_url.borrow(), &url);
@@ -62,7 +67,7 @@ pub(super) fn register_xhr(ctx: &Ctx<'_>, location_url: Rc<RefCell<String>>) -> 
                     &parsed_url,
                     &method,
                     &headers,
-                    body.as_bytes(),
+                    &super::util::body_bytes(&body, binary.0.unwrap_or(false)),
                 ) {
                     Ok(result) => {
                         let ok = (200..300).contains(&result.response.status_code);

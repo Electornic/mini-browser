@@ -1,5 +1,7 @@
 
 (function () {
+    // Request bodies (round 7 2c): the extractor fetch shares (`fetch_boot.js`).
+    var bodySlot = globalThis.__mb_body_slot;
     var UNSENT = 0;
     var OPENED = 1;
     var HEADERS_RECEIVED = 2;
@@ -74,13 +76,26 @@
             if (requestUrl == null) {
                 throw new TypeError('XMLHttpRequest.send: open() not called');
             }
-            var bodyStr = (body == null) ? '' : String(body);
+            var bodyStr = '', binary = false;
+            if (body != null) {
+                var e = bodySlot.extract(body);
+                bodyStr = e[0]; binary = e[1];
+                // The body's own type unless the page set one (XHR send()).
+                var has = false;
+                for (var i = 0; i < requestHeaders.length; i += 2) {
+                    if (requestHeaders[i].toLowerCase() === 'content-type') has = true;
+                }
+                if (e[2] !== null && !has) {
+                    requestHeaders.push('Content-Type');
+                    requestHeaders.push(e[2]);
+                }
+            }
             // Hook throws on URL parse failure; let it propagate so the
             // caller sees the same TypeError shape boa surfaced. A
             // network-error response comes back as the (false,0,...)
             // sentinel below.
             var t = globalThis.__mb_xhr_send_sync(
-                requestMethod, requestUrl, requestHeaders, bodyStr
+                requestMethod, requestUrl, requestHeaders, bodyStr, binary
             );
             var ok = t[0];
             var status = t[1];

@@ -60,7 +60,8 @@
 
 ### `focus()`·`blur()`·응답 `headers` (호환성 6차 2d)
 - `el.focus()`/`el.blur()` 는 `activation_boot.js` 에서 활성화 큐(`__mb_act_queue` 종류 8·9 → `ActivationAction::Focus`/`Blur`)에 넣는다 — 스크립트는 `BrowserState` 에 못 닿으므로 호스트가 `drain_activation_queue`(프레임마다·문서 설치 끝)에서 `set_focus_path` 로 옮긴다. 그래서 `focus`/`blur` 이벤트는 **호출이 끝난 뒤** 난다(Chrome 은 호출 안에서 동기 — 근사). 받는 요소는 Tab 이 닿는 것만(`editing::is_focusable` — `collect_focusable` 와 같은 규칙), 렌더 여부는 안 봄. `FocusCause::Script` 는 포커스 링 없음. `document.activeElement` 는 아직 없음.
-- `fetch` 응답의 `headers` 는 `fetch_boot.js` 의 읽기 전용 객체(`get`·`has`·`forEach`·`entries`/`keys`/`values`·반복) — 이름 소문자, 같은 이름은 `", "` 로 합침, 이름 순. 전역 `Headers` 생성자는 **없다**(velog 의 그래프QL 호출부가 `new Headers(...)` 를 씀 — 넣을지는 사용자 결정, 아래 6차 2d 기록). 요청의 `init.headers` 는 여전히 평범한 객체의 자기 키만 읽는다.
+- `fetch` 응답의 `headers` 는 전역 `Headers`(7차 2c — `fetch_boot.js`)의 **변경 불가** 인스턴스 — 이름 소문자, `get` 은 같은 이름 값을 `", "` 로 합침, 반복은 이름 순으로 합쳐서(`set-cookie` 만 따로). `new Headers(init)` 는 `Headers`·쌍 배열·객체(자기 키)를 받고, 이름·값을 검사한다(잘못되면 `TypeError`). 요청의 `init.headers` 도 이 길을 지난다. 요청 쪽 금지 헤더 이름(`Cookie` 등) 거르기는 **안 한다**.
+- 요청 본문(7차 2c): fetch·XHR·`sendBeacon` 은 `__mb_body_slot.extract` 하나를 같이 쓴다 — `fetch_boot.js` 가 슬롯을 만들고(그때까지는 문자열), `web_data_boot.js` 가 `Blob`·`FormData`(multipart)·`URLSearchParams`·버퍼를 채운 뒤 전역을 지운다. 바이트는 "한 글자 = 한 바이트" 문자열 + `binary` 표시로 Rust 훅에 넘긴다(`js::util::body_bytes`). multipart 경계는 무작위가 아니라 카운터(결정성·캐시 키).
 
 ### 문서 스크립트의 순서 (호환성 5차 3a)
 - `run_scripts` 는 문서 스크립트를 `ScriptTiming` 으로 나눠 돈다: 파서 막는 것(문서 순서) → `:target` → `readyState` `interactive`(+ `readystatechange`) → `async`(문서 순서 — 본문을 다 미리 받아 두므로 "파싱 끝, defer 앞"의 근사) → `defer`(문서 순서) → `DOMContentLoaded` → `complete`(+ `readystatechange`) → `load`. `async`/`defer` 는 `src` 가 있을 때만(인라인은 무시), 둘 다면 `async`. 스크립트 하나는 `run_document_script`(에러 줄·P1 카운터) — 문서 스크립트를 도는 새 경로는 이것을 지날 것. readyState 는 `BrowserState::set_ready_state` 로 바꿀 것(이벤트를 같이 쏨 — `js.set_ready_state` 를 직접 부르면 `readystatechange` 가 빠진다).

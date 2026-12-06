@@ -21,6 +21,7 @@
     var decoder = new TextDecoder(), decode = TextDecoder.prototype.decode;
     var PromiseCtor = Promise, promiseResolve = Promise.resolve;
     var TypeErrorCtor = TypeError, StringCtor = String, NumberCtor = Number;
+    var fromCharCode = String.fromCharCode;
     var mathTrunc = Math.trunc, mathMax = Math.max, mathMin = Math.min;
     var dateNow = Date.now, DateCtor = Date;
     var replace = String.prototype.replace, toLowerCase = String.prototype.toLowerCase;
@@ -347,5 +348,66 @@
     fdProto[iteratorSym] = fdProto.entries;
     tag(fdProto, 'FormData');
     g.FormData = FormData;
-    void isFormData; // request bodies (2c)
+
+    // ---- Request bodies (2c) ---------------------------------------------
+    // Fetch "extract a body" for what fetch / XHR / sendBeacon are given:
+    // [payload, binary, content type | null]. A binary payload is a byte
+    // string (one char per byte) the Rust hooks turn back into bytes.
+    var bodySlot = g.__mb_body_slot;
+    delete g.__mb_body_slot;
+    var URLSearchParamsCtor = g.URLSearchParams;
+    var uspToString = URLSearchParamsCtor.prototype.toString;
+    var CHUNK = 8192;
+    function byteString(bytes) {
+        var out = '';
+        for (var i = 0; i < bytes.length; i += CHUNK) {
+            out += apply(fromCharCode, null, apply(u8Slice, bytes, [i, i + CHUNK]));
+        }
+        return out;
+    }
+    // multipart/form-data (HTML "multipart/form-data encoding algorithm").
+    // The boundary is a counter, not random: requests stay deterministic
+    // (AGENTS.md) and so does the replay cache's key (it hashes the body).
+    var boundaryCount = 0;
+    function escapeName(n) {
+        return apply(replace, apply(replace, StringCtor(n), [/\r\n|\r|\n/g, '\r\n']),
+            [/[\n\r"]/g, function (c) { return c === '\n' ? '%0A' : c === '\r' ? '%0D' : '%22'; }]);
+    }
+    function multipart(list) {
+        boundaryCount++;
+        var boundary = '----MiniBrowserFormBoundary' + StringCtor(1000000 + boundaryCount);
+        var chunks = [];
+        function text(s) { apply(push, chunks, [apply(encode, encoder, [s])]); }
+        for (var i = 0; i < list.length; i++) {
+            var name = list[i][0], value = list[i][1];
+            text('--' + boundary + '\r\nContent-Disposition: form-data; name="' + escapeName(name) + '"');
+            if (isFile(value)) {
+                var type = value.type || 'application/octet-stream';
+                text('; filename="' + escapeName(value.name) + '"\r\nContent-Type: ' + type + '\r\n\r\n');
+                apply(push, chunks, [apply(weakGet, blobs, [value]).bytes]);
+                text('\r\n');
+            } else {
+                text('\r\n\r\n' + apply(replace, value, [/\r\n|\r|\n/g, '\r\n']) + '\r\n');
+            }
+        }
+        text('--' + boundary + '--\r\n');
+        return [byteString(concat(chunks)), true, 'multipart/form-data; boundary=' + boundary];
+    }
+    function extract(body) {
+        if (typeof body === 'string') return [body, false, 'text/plain;charset=UTF-8'];
+        if (isBlob(body)) {
+            var s = apply(weakGet, blobs, [body]);
+            return [byteString(s.bytes), true, s.type === '' ? null : s.type];
+        }
+        if (isFormData(body)) return multipart(apply(weakGet, lists, [body]));
+        if (body instanceof URLSearchParamsCtor) {
+            return [apply(uspToString, body, []), false, 'application/x-www-form-urlencoded;charset=UTF-8'];
+        }
+        if (body instanceof ArrayBufferCtor) return [byteString(new Uint8ArrayCtor(body)), true, null];
+        if (isView(body)) {
+            return [byteString(new Uint8ArrayCtor(body.buffer, body.byteOffset, body.byteLength)), true, null];
+        }
+        return [StringCtor(body), false, 'text/plain;charset=UTF-8'];
+    }
+    bodySlot.extract = extract;
 })();
