@@ -118,7 +118,7 @@ cargo clippy --workspace --all-targets
 cargo fmt --all
 ```
 
-테스트 baseline 은 **1735** (workspace 합계 — 2026-12-06 7차 3-1단계: 3a 1723 · 3b 1728 · 3c 1733 · 3d 1735; 그 앞 1718 은 7차 2단계 2f). 라이브 QA 진단의 `#[ignore]` 는 10개 모두 뗐다(`mb-page` `tests/main_tests/live_qa.rs` — 마지막 3개는 3-1단계). 6차 골든 `compat6` 은 이제 `#[ignore]` 0 — 12개 모두 합계에 있음. `#[ignore]` 된 퍼저 긴 실행 3개는 합계에 없음. 수가 바뀐 이력은 [docs/history.md](docs/history.md#테스트-기준선-이력). 작업 중 카운트가 변하면 의도된 건지 확인하고 commit message 에 명시 — 그리고 이 줄을 고치고 `history.md` 에 한 줄을 덧붙인다.
+테스트 baseline 은 **1742** (workspace 합계 — 2026-12-06 7차 3g 인라인 이어 쓰기; 그 앞 1735 는 7차 3-1단계: 3a 1723 · 3b 1728 · 3c 1733 · 3d 1735). 라이브 QA 진단의 `#[ignore]` 는 10개 모두 뗐다(`mb-page` `tests/main_tests/live_qa.rs` — 마지막 3개는 3-1단계). 6차 골든 `compat6` 은 이제 `#[ignore]` 0 — 12개 모두 합계에 있음. `#[ignore]` 된 퍼저 긴 실행 3개는 합계에 없음. 수가 바뀐 이력은 [docs/history.md](docs/history.md#테스트-기준선-이력). 작업 중 카운트가 변하면 의도된 건지 확인하고 commit message 에 명시 — 그리고 이 줄을 고치고 `history.md` 에 한 줄을 덧붙인다.
 
 Rust 1.100.1 핀 (`rust-toolchain.toml` — 5.5차 5b, 2026-12-06; 앞은 1.94.1).
 
@@ -254,7 +254,7 @@ Rust 1.100.1 핀 (`rust-toolchain.toml` — 5.5차 5b, 2026-12-06; 앞은 1.94.1
 
 - **메인**: [docs/concept.md](docs/concept.md) — 에이전트용 브라우저 (MCP). 로드맵 G0~G5, 결정 기록, 열린 결정이 여기 있다. Phase 를 끝내면 상단 상태 줄 + 로드맵 표 + 결정 기록을 같이 갱신.
 - **호환성 트랙**: [docs/spa-roadmap.md](docs/spa-roadmap.md) — SPA 렌더링 Tier 0~3. 에이전트 데모가 깨지는 지점이 나올 때 우선순위를 올린다.
-- **호환성 차수**: 3차 완료(2026-11-28, [compat-round3.md](docs/compat-round3.md)) · 4차 완료(2026-11-29, [compat-round4.md](docs/compat-round4.md)) · 5차 완료(2026-12-05, [compat-round5.md](docs/compat-round5.md)) · 5.5차 완료(2026-12-06, 코드 정비·엔진 점검 — 코퍼스 출력 그대로, 빠른 성능 수정 Q2·Q3·Q4′ — [compat-round5.5.md](docs/compat-round5.5.md)) · **6차 완료**(2026-12-06, `r6-final` — DOM 기초·앱 깨우기·카운터·성능·Shadow DOM; 못 맞춤·7차 후보는 [compat-round6.md "판정"](docs/compat-round6.md#판정--r6-final-2026-12-06--6차-완료-사용자-확인-이대로-닫기) 절, 사용자 확인 "이대로 닫기") · **7차 진행 중**(체감 품질 — [compat-round7.md](docs/compat-round7.md), 0단계 완료 `r7-base` · 1단계 완료 `r7-s1` · 2단계 완료 `r7-s2` · 3-1단계(글·배치) 완료 `r7-s31` 2026-12-06). 차수마다의 요약은 [docs/history.md](docs/history.md#호환성-차수-요약).
+- **호환성 차수**: 3차 완료(2026-11-28, [compat-round3.md](docs/compat-round3.md)) · 4차 완료(2026-11-29, [compat-round4.md](docs/compat-round4.md)) · 5차 완료(2026-12-05, [compat-round5.md](docs/compat-round5.md)) · 5.5차 완료(2026-12-06, 코드 정비·엔진 점검 — 코퍼스 출력 그대로, 빠른 성능 수정 Q2·Q3·Q4′ — [compat-round5.5.md](docs/compat-round5.5.md)) · **6차 완료**(2026-12-06, `r6-final` — DOM 기초·앱 깨우기·카운터·성능·Shadow DOM; 못 맞춤·7차 후보는 [compat-round6.md "판정"](docs/compat-round6.md#판정--r6-final-2026-12-06--6차-완료-사용자-확인-이대로-닫기) 절, 사용자 확인 "이대로 닫기") · **7차 진행 중**(체감 품질 — [compat-round7.md](docs/compat-round7.md), 0단계 완료 `r7-base` · 1단계 완료 `r7-s1` · 2단계 완료 `r7-s2` · 3-1단계(글·배치) 완료 `r7-s31` · 3g(인라인 이어 쓰기) 완료 `r7-s3g` 2026-12-06). 차수마다의 요약은 [docs/history.md](docs/history.md#호환성-차수-요약).
 
 ## Agent-track Rules
 
