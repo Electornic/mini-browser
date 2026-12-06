@@ -1,6 +1,8 @@
 # 호환성 6차 설계 — DOM 기초(주석·템플릿·조각) + 앱 깨우기 + 카운터·성능 + Shadow DOM
 
-> 상태: **1단계 완료 (2026-12-06, `8666330`·`c12e72f`·`340aa2e` + 1d `77ae2f5` — [결과](#결과-1단계-2026-12-06))** — 주석·조각·`template.content`·작은 API·D11 상한, 그리고 사용자 결정("최소 attachShadow 지금")으로 4단계에서 앞당긴 그리지 않는 그림자 뿌리(1d — d2·velog 돌아옴, ① 6/20, ④ 0·1). 테스트 1611, 시간 ×1.003(멈춤 안 걸림). 다음 = 2단계(앱 깨우기) — 사용자 시작 신호 대기.
+> 상태: **2단계 진행 중 (2026-12-06) — 2a `2b14ede`·2b `28c2a89`·2c 완료, 429 재시도 넣음, 2d 표적 보충은 사용자 방문 승인 대기** — [결과](#결과-2단계-2026-12-06). 진짜 `MutationObserver`(요소 diff 0, kakaocorp Nuxt 가 깨어나 캐시에 없는 청크 2 를 요청)·`ResizeObserver`(apple 에러 해소, hani·korea-kr Swiper 깨어남)·#418 은 캐시 날짜 탓(엔진 원인 없음). 테스트 1629. 결정 대기 둘: 보충 목록(61 URL·31 호스트) 방문 승인, 2b 의 "새로 닿지 않음" 2(슬라이드 교대) 받아들일지.
+>
+> 앞 상태: **1단계 완료 (2026-12-06, `8666330`·`c12e72f`·`340aa2e` + 1d `77ae2f5` — [결과](#결과-1단계-2026-12-06))** — 주석·조각·`template.content`·작은 API·D11 상한, 그리고 사용자 결정("최소 attachShadow 지금")으로 4단계에서 앞당긴 그리지 않는 그림자 뿌리(1d — d2·velog 돌아옴, ① 6/20, ④ 0·1). 테스트 1611, 시간 ×1.003(멈춤 안 걸림). 다음 = 2단계(앱 깨우기) — 사용자 시작 신호 대기.
 >
 > 앞 상태: **0단계 완료 (2026-12-06, `f9e1179` — [결과](#결과-0단계-2026-12-06))** — `intercepted6` 46 은 사용자 확정, ⑦ enwiki 목표 = `fdb3b3a` 150.5 × 1.05 = 158.0 ms(같은 세션). ⑥ 목표 ≥11/13 → **≥8/9**(사용자 "≥8/9로 변경" — 동결 목록 9). 다음 = 1단계(DOM 기초). 아래는 설계 확정(2026-12-05) 때의 상태 — 결정 D1–D11 은 사용자가 권고안대로 정했다("권고대로" — D1 의 설명형 UA·저장소 주소 포함). 다음 = 0단계(측정 정비). 진행 중에 올 결정 지점: P3 의 `intercepted6` 이 사람 판정(56)과 다를 때, 보충 청크 404(D1 B 로 갈지), 단계마다의 멈춤 조건. 같은 날 코드 대조 검토를 반영했다 — 바로잡은 것은 [리뷰가 바로잡은 것](#리뷰가-바로잡은-것)에 모았고 본문은 이미 고쳤다. 출발점은 `main` 5.5차 끝 — 엔진 `2f87f46`(테스트 1579, 코퍼스 출력은 5차 완료 `19798dc` 와 같다 — [compat-round5.5.md](compat-round5.5.md), [compat-round5.md](compat-round5.md#판정--r5-final-2026-12-05--5차-완료-사용자-확인-이대로-완료)). 2026-12-06 5.5차 끝 코드로 다시 검토했다 — [5.5차 뒤 재검토](#55차-뒤-재검토-2026-12-06)(⑦ 그 밖 사이트의 비교 엔진을 `2f87f46` 으로 바꾼 것은 사용자 확인 — "권고대로 반영").
 >
@@ -559,6 +561,29 @@ P2 가 콜백의 "등록한 스크립트"를 잘못 잡으면 ④ 첫 에러가 
 ### 노력 (2단계)
 6일(2a 4 · 2b 0.5 · 2c 1 · 2d 0.5 + 양파).
 
+### 결과 (2단계, 2026-12-06)
+작업 세션 하나가 2a → 2b → 2c 를 이어서 하고 2d 앞에서 멈췄다(실사이트 방문은 사용자 승인 뒤). 단계마다 `MB_NET_CACHE_OFFLINE=1 scripts/verify.sh <라벨> --base <앞 라벨> --corpus-base <앞 라벨> --added-tests --base-columns --corpus`(오프라인 — 1–3 단계 통과, 코퍼스 비교는 아래 차이로 종료 코드 1).
+
+| 부분 | 커밋 | 테스트 | 라벨 | 요소 diff(앞 라벨 대비) | 새로 닿지 않음 |
+|---|---|---|---|---|---|
+| 2a `MutationObserver` | `2b14ede` | 1611 → 1626 | `r6-wake-2a` | **없음**. kakaocorp: Nuxt 앱이 깨어나 녹화 때 요청한 적 없는 청크 2(`_nuxt/40bfd0a.js`·`d8fba5e.js`)를 요청 → 오프라인 미스 1 → 3, `ChunkLoadError` 한 줄(2d 보충 대상). mdn 은 Glean 핑 UUID(OS 난수)만 다름 — 잡음 | 0 |
+| 2b `ResizeObserver` | `28c2a89` | 1626 → 1628 | `r6-wake-2b` | apple: `globalheader.umd.js` 의 `ResizeObserver is not defined` 사라짐(④ 어느 줄 해소). **hani**: Swiper 캐러셀이 깨어남 −1 +10(페이지 단추 "1–5페이지로 이동"·`clickable` 2, "Previous slide" 빠짐) — 미도달 50 → 46. korea-kr: Swiper 루프 경고 한 줄, 요소 같음(`eN` 번호만) | **2 — 슬라이드 교대**(아래) |
+| 2c #418 조사 | (코드 없음) | — | — | — | — |
+| 429 재시도(D1) | (이 문서 커밋) | 1628 → 1629 | — | 보충 도구만(`net::survey_refetch`) — 코퍼스 출력 안 바뀜 | — |
+
+- **2a 구현**: 기록은 `js/mutation.rs` 의 따로인 `RefCell`(관찰자별 `VecDeque`, 등록은 `BTreeMap<노드, Vec<등록>>` + 문서 등록 하나)에 `NodeId` 로 — 훅은 `element.rs` 의 스크립트 변경 훅(삽입·삭제·교체는 `insert_recorded`/`replace_recorded` — 옛 부모·조각에서 나가는 기록 먼저, `innerHTML`·`textContent` 는 기록 하나, 속성·`classList`(`toggle` 은 바뀔 때만)·`style`·`CharacterData.data`). JS 감싸기는 전달 때(`boot/mutation_boot.js` — 기록 목록을 JSON 한 줄로 넘겨 부트스트랩이 붙잡은 `JSON.parse`). 관찰자가 하나도 없으면 훅은 기록 계산을 건너뜀. **엔진 상태 쓰기는 기록 없음**: 타이핑 `value` 는 원래 `Document` 를 직접 씀, 클릭의 `checked` 토글과 `checked`/`selected` 프로퍼티 세터는 새 `__mb_elem_{set,remove}_attribute_state` 쓰개로(`dialog.open`·`details` 토글은 Chrome 처럼 콘텐츠 속성이라 기록함). 근사(함정 문서에 적음): 일시 등록 없음, `observe(document)` 는 문서 뿌리 아래만(문서 자체의 `childList` 없음), 떨어진 문서는 기록 없음. 껍데기(`dom_globals_boot.js`)는 지움.
+- **D11 상한**: 체크포인트(`exec.rs` `drain_microtasks` 한 번 — 모듈 평가의 작업 고리도)당 전달 100회·관찰자당 기록 10,000·작업 100,000(넘으면 남은 작업은 다음 프레임 — `has_microtasks_left` 가 `has_pending_work`·`next_frame_delay` 에). 콘솔 한 줄씩. **코퍼스 걸림 0**(2a·2b 모두 — `MutationObserver:`·`microtasks in one checkpoint` 줄 없음).
+- **2b 구현**: `platform_boot.js` 의 IO 옆, 호스트가 레이아웃 뒤 IO 바로 앞에 `update_resize_observers`. `ElementRect` 에 내용 상자(패딩 왼쪽·위, 내용 폭·높이) 넷을 더해 `contentRect`·`contentBoxSize`·`borderBoxSize`·`devicePixelContentBoxSize`(DPR 1). 상자 없는 요소(인라인·안 그려짐)는 0×0, 첫 확인은 늘 보고(−1×−1에서 시작), 프레임당 한 번(명세의 깊이 고리 없음). 확인 안 된 관찰·이번 프레임의 전달이 있으면 `next_frame_delay` 0 이고 에이전트 `settle` 은 가까운 타이머처럼 기다린다. 레이아웃 경로는 안 바뀜(읽기만) — 퍼저 생략.
+- **2b 의 "새로 닿지 않음" 2 — 판정: 정상(슬라이드 교대), 사용자 확인 대기**: 둘 다 Swiper 캐러셀이 깨어나 다른 장을 보이게 된 것이다. korea-kr `#swiper-wrapper-a2883…/li[1]/a[1]` "2027년 예산안 … 바로가기" 가 잘렸지만 **같은 이름의 루프 복제본** `li[4]/a[1]` 이 대신 닿는다(전엔 반대). hani `#swiper-wrapper-9a21…/div[1]/a[1]` "필사책 스마트스토어" 가 잘리고 `div[2]` "체험구독 이벤트" 가 닿게 됐다(두 장짜리 — Chrome 도 한 번에 한 장). 같은 hani 의 다른 캐러셀(`186c…`)은 8 링크가 새로 닿아 hani 미도달은 50 → 46. 4차 1b 의 갤러리 슬라이드처럼 완료 기준(0)의 글자와 어긋나므로 받아들일지는 사용자 몫.
+- **2c #418 — 결론: 엔진 원인 없음(캐시 날짜)**, 끼워 넣기 0. 지금 #418/#425/#423 이 나는 곳은 **hani 하나**(d2·velog 는 1a·1c·1d 뒤 하이드레이션이 끝까지 감). 진단(임시 — 저장소 밖 캐시 사본에서 문서 머리에 계측 스크립트를 넣어 오프라인 재생, 되돌릴 것 없음): `Error` 를 감싸 #418/#425 가 만들어질 때 마지막으로 읽힌 글자·`nextSibling`/`firstChild` 고리를 찍었다. #425 는 `div.index_date` 의 **"2026.11.26 목"**(녹화한 날의 서버 HTML) 대 클라이언트가 그린 오늘 날짜, #418 아홉은 모두 사이드 배너 카드("오늘의 운세" 뒤) 자리. 같은 계측에 `Date` 를 녹화 시각(2026-11-26 14:37:06 GMT — 캐시 `date` 머리)으로 돌리자 **#418·#425·#423 이 모두 사라졌고** 요소는 274 그대로 — 두 불일치 모두 날짜에 따라 다르게 그리는 앱이 오래된 캐시 HTML 위에 깨어난 것이다. 실사이트(서버·클라이언트 같은 날)에선 안 난다. 공백·`<head>` 위치·속성 직렬화·자동 닫힘 가설은 이 진단에서 볼 일이 없었다. 7차 후보로 남길 것은 **측정 쪽** 하나: 코퍼스 재생 때 가상 시계의 시작을 캐시 문서의 `date` 머리로 맞추는 선택(정의 변경 — D8 같은 사용자 결정 몫).
+- **429 재시도(D1, 0단계가 남긴 것)**: `net::survey_refetch` 가 429 를 **한 번만** 다시 — `Retry-After`(초 또는 IMF 날짜, 없거나 못 읽으면 60초) 뒤, 120초(`SURVEY_MAX_RETRY_AFTER`)를 넘으면 다시 안 함(429 그대로). 감시 시간 `REFETCH_LIMIT_SECS` 45 → 200(30 + 120 + 30 초). 테스트 `retry_after_reads_seconds_and_http_dates_and_caps_the_wait`.
+- 지표(`r6-dom-1d` → `r6-wake-2a` → `r6-wake-2b`, 오프라인): ① 6/20 · 6/20 · 6/20 · ②′ hidden 0 · 0 · 0, offscreen_x 3 · 3 · 3, `intercepted6` 87 · 87 · **91**(hani 페이지 단추 4 — `intercepted:other`) · ②s 5/9 그대로 · ③ classic 그대로 · module 8/19 그대로 · dynamic 46/78 · **46/80**(kakaocorp 3/4 → 3/6 — 받지 못한 청크) · 46/80 · ④ 6차 목록 첫 줄 0 · 0 · 0, 어느 줄 1 · 1 · **0**(apple `ResizeObserver`) · ⑤ 7/12 · **9/12** · 9/12 · ⑥ 0/9 그대로 · D11 상한 걸림 0 · 0.
+- 시간: 스타일·레이아웃 코드를 안 건드려(2a 는 JS 훅·관찰자 없으면 건너뜀, 2b 는 레이아웃 뒤 읽기) 1d 처럼 재지 않음.
+
+#### 2d 표적 보충 — 사용자 방문 승인 대기
+- 목록은 `r6-wake-2b` 의 미스에서 N6 거르개로 만들었다(`scripts/compat-corpus.sh refetch-list r6-wake-2b` — 오프라인, `compat-cache/corpus/r6-wake-2b/refetch-list.tsv`, 커밋 안 함): **61 URL · 31 호스트**, search.naver.com 0. 사이트별: hani 14(js 12 — 광고·추적 스크립트 포함, xhr 2 `api/auth/check-session`·`api/sitemap`) · yna 10(xhr 9 `?cp=…`, js 1 youtube) · github 7(img 5·js 2) · velog 5(RSC `fetch` 4·gtag) · kakaocorp 3(Nuxt 청크 2·facebook) · kowiki 3·enwiki 2(`load.php`) · naver 3(pm.naver.net·pm.pstatic.net) · korea-kr 3 · bbc 3 · apple 2 · microsoft 2 · daum·google·mdn(`whoami`)·cratesio 1씩. 거르개가 뺀 것 29(yna 21 등).
+- 방문 규칙(D1): 한 번만, robots.txt 새로 확인(막히면 `blocked`), GET 만, 순차·2초 간격, 설명형 UA `MiniBrowserCompatSurvey/6 (+https://github.com/Electornic/mini-browser)`, 200 일 때만 덮기, 429 는 위 재시도 한 번, 403 은 `failed`(위장 재시도 없음). 승인 뒤 라벨 `r6-wake-sup`·`r6-base-sup`(보충 뒤 옛 엔진 `r6-base`)·양파 겹 라벨(daum·kakaocorp·velog·enwiki). kakaocorp 청크가 404 면 D1 B(문서까지 다시)로 갈지 사용자에게.
+
 ---
 
 ## 3단계 — 카운터·성능
@@ -651,7 +676,10 @@ mdn DSD 23 root 의 내용을 에이전트가 보고 누를 수 있게 하고(�
 | 0 측정 정비 | ✅ | `f9e1179` | 1584(+5, `#[ignore]` 골든 12 따로) | 0/0/0(옛 열 = `r55-q3`) | 6/20 | 0/1/**46**(6 열, 사용자 확정) | 3/3 | 그대로 | **3 · 4**(6차 목록) | 0/12 | 0/9 | 177.9(`fdb3b3a` 150.5) | `r6-p0` = `r6-base`(옛 열·새 열 모두, 시간 말고) |
 | 1 DOM 기초 | ✅ | `8666330` · `c12e72f` · `340aa2e` | 1608(`compat6` 5 `#[ignore]` 남음) | 0/0/0 | **7/20** | 0/1/**80**(daum 깨어남 +39) | 4/8(daum 새로 6) | 258/268 · 8/19 · 43/75 | **2 · 3** | 7/12 | 0/9 | 182.5(같은 세션 A 183.2 — ×1.00) | d2·velog = Next 라우트 안내기 `attachShadow` 에러 화면 → 1d |
 | 1d 최소 `attachShadow` | ✅ | `77ae2f5` | 1611 | 0/0/0 | **6/20** | 0/**3**/**87**(velog 돌아옴) | 5/9 | 258/268 · 8/19 · **46/78** | **0 · 1** | 7/12 | 0/9 | 안 잼(레이아웃 안 바뀜) | 사용자 "최소 attachShadow 지금" — 4단계에서 앞당김, d2·velog 돌아옴 |
-| 2 앱 깨우기 | 대기 | | | | | | | | | | | | |
+| 2a `MutationObserver` | ✅ | `2b14ede` | 1626 | 0/0/0 | 6/20 | 0/3/87 | 5/9 | 그대로 · 8/19 · **46/80** | 0 · 1 | **9/12** | 0/9 | 안 잼(레이아웃 안 바뀜) | 요소 diff 0 · kakaocorp 청크 2 요청(미스 → 2d) · 상한 걸림 0 |
+| 2b `ResizeObserver` | ✅ | `28c2a89` | 1628 | 0/0/0 | 6/20 | 0/3/**91** | 5/9 | 그대로 · 8/19 · 46/80 | **0 · 0** | 9/12 | 0/9 | 안 잼(읽기만) | apple 에러 해소 · hani·korea-kr Swiper 깨어남 · 새로 닿지 않음 2 = 슬라이드 교대(사용자 확인 대기) |
+| 2c #418 · 429 재시도 | ✅ | (문서 커밋) | 1629 | — | — | — | — | — | — | — | — | — | #418 = hani 캐시 날짜(엔진 원인 없음) · D1 429 재시도 |
+| 2d 표적 보충 | **대기** | | | | | | | | | | | | 사용자 방문 승인 대기(61 URL · 31 호스트) |
 | 3 카운터·성능 | 대기 | | | | | | | | | | | | |
 | 4 Shadow DOM | 대기 | | | | | | | | | | | | |
 

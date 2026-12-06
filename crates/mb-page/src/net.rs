@@ -373,10 +373,107 @@ fn wire_fetch(
 /// user decision D1 "나") instead of the engine's desktop-Chrome string,
 /// and a whole-request time limit ([`SURVEY_TIMEOUT`]) so a server that
 /// never answers can't stall the re-fetch run.
+///
+/// A 429 is retried **once** (D1): after its `Retry-After` (seconds or an
+/// HTTP date; 60 s without one), unless that asks for more than
+/// [`SURVEY_MAX_RETRY_AFTER`] — then the 429 stands. The wait goes to
+/// stderr; the result is the second answer.
 pub fn survey_refetch(kind: RequestKind, url: &Url) -> Result<(u16, bool), NetworkError> {
     let cache = cache::Cache::from_env()
         .ok_or_else(|| NetworkError::Io("MB_NET_CACHE is not set".into()))?;
-    cache.refetch(kind, url, || survey_fetch(kind, url, SURVEY_TIMEOUT))
+    let mut wait = None;
+    let first = cache.refetch(kind, url, || {
+        let result = survey_fetch(kind, url, SURVEY_TIMEOUT)?;
+        if result.response.status_code == 429 {
+            wait = Some(retry_after_delay(
+                &result.response.headers,
+                std::time::SystemTime::now(),
+            ));
+        }
+        Ok(result)
+    })?;
+    match wait {
+        Some(Some(delay)) => {
+            eprintln!(
+                "429: retrying once after {}s (Retry-After) {url}",
+                delay.as_secs()
+            );
+            std::thread::sleep(delay);
+            cache.refetch(kind, url, || survey_fetch(kind, url, SURVEY_TIMEOUT))
+        }
+        Some(None) => {
+            eprintln!("429: Retry-After over {SURVEY_MAX_RETRY_AFTER:?} — not retried {url}");
+            Ok(first)
+        }
+        None => Ok(first),
+    }
+}
+
+/// The longest `Retry-After` the survey waits for before its one retry.
+pub const SURVEY_MAX_RETRY_AFTER: Duration = Duration::from_secs(120);
+
+/// How long a 429 asks to wait (D1): `Retry-After` as delta-seconds or an
+/// IMF-fixdate (`Sun, 06 Nov 1994 08:49:37 GMT`), 60 s when absent or
+/// unreadable; `None` past [`SURVEY_MAX_RETRY_AFTER`].
+fn retry_after_delay(headers: &[(String, String)], now: std::time::SystemTime) -> Option<Duration> {
+    let value = headers
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case("retry-after"))
+        .map(|(_, value)| value.trim());
+    let delay = match value {
+        Some(v) if !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit()) => {
+            Duration::from_secs(v.parse().unwrap_or(u64::MAX))
+        }
+        Some(v) => match http_date_seconds(v) {
+            Some(at) => {
+                let now = now
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| d.as_secs());
+                Duration::from_secs(at.saturating_sub(now))
+            }
+            None => Duration::from_secs(60),
+        },
+        None => Duration::from_secs(60),
+    };
+    (delay <= SURVEY_MAX_RETRY_AFTER).then_some(delay)
+}
+
+/// Seconds since the Unix epoch of an IMF-fixdate.
+fn http_date_seconds(text: &str) -> Option<u64> {
+    let parts: Vec<&str> = text.split_whitespace().collect();
+    let [_, day, month, year, time, "GMT"] = parts.as_slice() else {
+        return None;
+    };
+    let day: u64 = day.parse().ok()?;
+    let month = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ]
+    .iter()
+    .position(|m| m == month)? as u64
+        + 1;
+    let year: u64 = year.parse().ok()?;
+    let hms: Vec<u64> = time
+        .split(':')
+        .map(|p| p.parse().ok())
+        .collect::<Option<_>>()?;
+    let [h, m, s] = hms.as_slice() else {
+        return None;
+    };
+    if year < 1970 || !(1..=31).contains(&day) || *h > 23 || *m > 59 || *s > 60 {
+        return None;
+    }
+    // Days from the civil date (Howard Hinnant's algorithm), March-based.
+    let (y, mo) = if month <= 2 {
+        (year - 1, month + 9)
+    } else {
+        (year, month - 3)
+    };
+    let era = y / 400;
+    let yoe = y - era * 400;
+    let doy = (153 * mo + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    Some(days * 86_400 + h * 3600 + m * 60 + s)
 }
 
 /// What the survey re-fetch tells the sites it visits (D1 "나": the public
@@ -550,6 +647,38 @@ fn map_ureq_error(error: ureq::Error) -> NetworkError {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn retry_after_reads_seconds_and_http_dates_and_caps_the_wait() {
+        use std::time::{Duration, UNIX_EPOCH};
+        let now = UNIX_EPOCH + Duration::from_secs(784_111_717); // Sun, 06 Nov 1994 08:48:37 GMT
+        let h = |v: &str| vec![("Retry-After".to_string(), v.to_string())];
+        assert_eq!(
+            super::retry_after_delay(&h("5"), now),
+            Some(Duration::from_secs(5))
+        );
+        assert_eq!(
+            super::retry_after_delay(&[], now),
+            Some(Duration::from_secs(60))
+        );
+        assert_eq!(
+            super::retry_after_delay(&h("Sun, 06 Nov 1994 08:49:37 GMT"), now),
+            Some(Duration::from_secs(60))
+        );
+        assert_eq!(
+            super::retry_after_delay(&h("soon"), now),
+            Some(Duration::from_secs(60))
+        );
+        assert_eq!(super::retry_after_delay(&h("121"), now), None);
+        assert_eq!(
+            super::retry_after_delay(&h("99999999999999999999"), now),
+            None
+        );
+        assert_eq!(
+            super::http_date_seconds("Thu, 26 Nov 2026 14:37:06 GMT"),
+            Some(1_795_703_826)
+        );
+    }
+
     use std::{
         io::{Read, Write},
         net::TcpListener,

@@ -49,8 +49,9 @@ UA='Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, l
 # net::SURVEY_USER_AGENT). Recording keeps $UA (the engine's own).
 SURVEY_UA='MiniBrowserCompatSurvey/6 (+https://github.com/Electornic/mini-browser)'
 # Round 6 P1: one re-fetch helper run may take this long (its own request
-# limit is 30 s — this is the watchdog over the whole process).
-REFETCH_LIMIT_SECS=45
+# limit is 30 s — this is the watchdog over the whole process). Round 6 2d:
+# room for the one 429 retry too (30 s + Retry-After ≤ 120 s + 30 s).
+REFETCH_LIMIT_SECS=200
 LIMIT_SECS=120
 GAP_SECS=2
 
@@ -405,8 +406,9 @@ diff_unreachable() { # before after
 #     never reused from earlier runs), `*` group; disallowed → `blocked`,
 #     the old cache entry stays
 #   - sequential, GAP_SECS between every request (robots included), GET
-#     only (the helper uses the engine's wire path), no retries — a 429 is
-#     recorded and left alone
+#     only (the helper uses the engine's wire path); round 6 2d (D1): a 429
+#     is retried once by the helper after its Retry-After (60 s without
+#     one; over 120 s it isn't retried) — anything else is not retried
 #   - the cache entry is replaced only by a 200 (survey_cache refetch)
 #   - round 6 P1: the survey UA ($SURVEY_UA — D1), and every helper run
 #     under a watchdog ($REFETCH_LIMIT_SECS; `timeout` → status `timeout`)

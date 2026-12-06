@@ -9,7 +9,8 @@
 //
 // KIND is a `net::RequestKind` name: document css js img font fetch xhr
 // other. `refetch` prints `STATUS<TAB>stored|kept` (kept = the cache was
-// not changed), or `error<TAB>message` and exits 2. It never retries; the
+// not changed), or `error<TAB>message` and exits 2. It retries only a 429,
+// once, after its Retry-After (round 6 D1 — `net::survey_refetch`); the
 // caller spaces requests and checks robots.txt.
 
 use mb_page::net::{self, RequestKind, Url};

@@ -6,6 +6,7 @@
 
 원래 자리: `AGENTS.md` "Build / Test / Lint Commands" 의 기준선 줄(2026-12-06 까지). 앞으로 테스트 수가 바뀌면 `AGENTS.md` 의 한 줄을 고치고 여기에 한 줄을 덧붙인다(최신이 위).
 
+- 2026-12-06 **6차 2d 429 재시도(D1)** — 1629: +1 — `mb-page` `net` `retry_after_reads_seconds_and_http_dates_and_caps_the_wait`.
 - 2026-12-06 **6차 2b `ResizeObserver`** — 1628: +2 — `mb-page` `js/tests/prototypes_geometry.rs` `resize_observer_reports_content_boxes_from_pushed_layout_rects` · `mb-agent` `actions` `resize_observer_reports_after_layout_and_again_when_a_box_changes`. 바꾼 단언 0(`ElementRect` 에 내용 상자 네 필드 — 테스트 생성자 하나에 값만 더함).
 - 2026-12-06 **6차 2a `MutationObserver`** — 1626: +15 — `compat6` 골든 8·9 `#[ignore]` 뗌 · `mb-page` `js::mutation` 2(`records_json_escapes_strings_and_writes_nulls`·`per_observer_queue_drops_the_oldest_past_the_cap`) · `mb-page` `js/tests/mutation.rs` 10(속성 필터·옛 값·`subtree` 밖·`disconnect`·`takeRecords`·이동과 조각·`innerHTML`/`textContent`·한 마이크로태스크 묶음·옵션 검사·전달 상한·작업 상한) · `mb-agent` `actions` `typing_and_a_checkbox_click_queue_no_mutation_records`.
 - 2026-12-06 **6차 1d 최소 `attachShadow`**(사용자 "최소 attachShadow 지금" — 4단계에서 앞당김) — 1611: +3 — `mb-dom` `attach_shadow_makes_one_unrendered_root_per_valid_host` · `mb-page` `tests/js_api.rs` `attach_shadow_makes_an_unconnected_root_on_valid_hosts` · `mb-agent` `actions` `a_shadow_root_is_not_rendered_and_the_host_keeps_its_light_dom`. 옛 단언 하나 고침(`custom_element_defined_after_parse_…` 의 `typeof attachShadow` → `function`).
