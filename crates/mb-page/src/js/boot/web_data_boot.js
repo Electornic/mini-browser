@@ -409,5 +409,54 @@
         }
         return [StringCtor(body), false, 'text/plain;charset=UTF-8'];
     }
-    bodySlot.extract = extract;
+    // ---- navigator.sendBeacon (2d) ---------------------------------------
+    // Beacon spec: the URL and the body are read at the call (TypeError
+    // for a bad URL or a non-HTTP(S) scheme, false over 64 KiB); the POST
+    // itself is queued (a 0 ms engine timer) and leaves through `fetch` —
+    // the same network path, cache and (no) policy as a page's own fetch.
+    // The agent policy gate judges navigations only (`state/policy.rs`),
+    // so a beacon is never "refused"; offline (`MB_NET_CACHE_OFFLINE`) the
+    // POST misses the cache and the rejection is dropped here. Returns
+    // true once queued. A beacon queued as the page goes away is lost
+    // with the page's timers (Chrome would still send it).
+    var prepared = new WeakMapCtor();
+    var fetchFn = g.fetch, setTimeoutFn = g.setTimeout, URLCtor = g.URL, loc = g.location;
+    var promiseThen = Promise.prototype.then;
+    var BEACON_LIMIT = 65536;
+    function noop() {}
+    function beaconError(message) {
+        return new TypeErrorCtor("Failed to execute 'sendBeacon' on 'Navigator': " + message);
+    }
+    function sendBeacon(url, data) {
+        if (arguments.length < 1) throw beaconError('1 argument required, but only 0 present.');
+        var target;
+        try { target = new URLCtor(StringCtor(url), loc.href); } catch (e) { throw beaconError('Invalid URL'); }
+        if (target.protocol !== 'http:' && target.protocol !== 'https:') {
+            throw beaconError('Beacons are only supported over HTTP(S).');
+        }
+        var init = { method: 'POST', keepalive: true };
+        if (data !== undefined && data !== null) {
+            var body = extract(data);
+            var size = body[1] ? body[0].length : apply(encode, encoder, [body[0]]).length;
+            if (size > BEACON_LIMIT) return false;
+            var token = {};
+            apply(weakSet, prepared, [token, body]);
+            init.body = token;
+        }
+        var href = target.href;
+        apply(setTimeoutFn, g, [function () {
+            apply(promiseThen, apply(fetchFn, g, [href, init]), [noop, noop]);
+        }, 0]);
+        return true;
+    }
+    defineProperty(g.navigator, 'sendBeacon', {
+        value: sendBeacon, writable: true, configurable: true, enumerable: true,
+    });
+
+    bodySlot.extract = function (body) {
+        if (body !== null && typeof body === 'object' && apply(weakHas, prepared, [body])) {
+            return apply(weakGet, prepared, [body]);
+        }
+        return extract(body);
+    };
 })();

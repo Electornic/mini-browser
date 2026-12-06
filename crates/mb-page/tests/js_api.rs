@@ -2530,3 +2530,74 @@ fn headers_is_a_global_constructor() {
          set-cookie:k=1+set-cookie:j=2+x-a:z|[object Headers]|TypeError+TypeError+TypeError+TypeError\""
     );
 }
+
+#[test]
+fn send_beacon_queues_a_post_after_the_script() {
+    // naver's logger (`nlog2`) reads `navigator.sendBeacon` while it is
+    // evaluated. The POST leaves after the calling script (a queued task),
+    // through fetch's path: the synchronous XHR sent after the call
+    // reaches the server first.
+    let (port, server) = record_requests(3);
+    let mut b = page(&format!(
+        "<html><body><script>\
+           var url = 'http://127.0.0.1:{port}/b';\
+           var fd = new FormData(); fd.append('ev', 'view');\
+           var r = [navigator.sendBeacon(url, fd), navigator.sendBeacon(url + '?t=1', 'text')];\
+           var x = new XMLHttpRequest(); x.open('POST', url); x.send('sync');\
+           var errs = [];\
+           try {{ navigator.sendBeacon('ftp://h/x', 'a'); }} catch (e) {{ errs.push(e.name); }}\
+           try {{ navigator.sendBeacon('http://[', 'a'); }} catch (e) {{ errs.push(e.name); }}\
+           r.push(navigator.sendBeacon(url, new Array(70000).join('x')), typeof navigator.sendBeacon);\
+         </script></body></html>"
+    ));
+    b.js.drain_pending_jobs();
+    let requests = server.join().unwrap();
+    assert_eq!(
+        run(&mut b, "r.join() + '|' + errs.join()"),
+        "\"true,true,false,function|TypeError,TypeError\""
+    );
+    let heads: Vec<String> = requests
+        .iter()
+        .map(|raw| split_request(raw).0[0].clone())
+        .collect();
+    assert_eq!(
+        heads,
+        [
+            "post /b http/1.1",
+            "post /b http/1.1",
+            "post /b?t=1 http/1.1"
+        ]
+    );
+    assert_eq!(split_request(&requests[0]).1, b"sync");
+    let (head, body) = split_request(&requests[1]);
+    assert!(
+        header(&head, "content-type").is_some_and(|c| c.starts_with("multipart/form-data")),
+        "{head:?}"
+    );
+    assert!(String::from_utf8_lossy(&body).contains("name=\"ev\"\r\n\r\nview\r\n"));
+    assert_eq!(split_request(&requests[2]).1, b"text");
+}
+
+#[test]
+fn send_beacon_to_an_unreachable_host_is_quiet() {
+    // A beacon that can't be sent (no server; offline replay misses the
+    // cache the same way) still returns true and leaves no error behind.
+    let port = {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.local_addr().unwrap().port()
+    };
+    let mut b = page(&format!(
+        "<html><body><script>\
+           var ok = navigator.sendBeacon('http://127.0.0.1:{port}/gone', new Blob(['x']));\
+         </script></body></html>"
+    ));
+    b.js.drain_pending_jobs();
+    assert_eq!(run(&mut b, "ok"), "true");
+    let errors: Vec<String> =
+        b.js.take_console_messages()
+            .into_iter()
+            .filter(|m| m.level == "error")
+            .map(|m| m.text)
+            .collect();
+    assert!(errors.is_empty(), "{errors:?}");
+}
