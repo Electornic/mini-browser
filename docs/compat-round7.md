@@ -354,6 +354,8 @@
 
   회귀 없음. 0단계 표의 숫자(100.0 · 23.8)와의 차이는 세션 사이 흔들림이다.
 
+문서 커밋(`4b17a9e`) 뒤 `scripts/verify.sh r7-s1 --base r7-s1d --corpus-base r7-s1d --added-tests --base-columns --corpus` — 1699 통과, clippy·fmt 깨끗, 코퍼스 차이 7 = mdn 잡음 2 + yna 타이머 광고 요청 하나(0단계에 적은 `offline_miss` 30/31 잡음 — 이번엔 그 스크립트가 돌아 `dom_nodes6` +1·`js_dynamic` 16/18·관찰 ID 한 칸 밀림까지 같이). 문서만 바꾼 커밋이라 엔진 몫 0.
+
 ### 찾은 것 (1단계 범위 밖)
 
 - **`document.activeElement` 가 없다**(Document 에 — shadow root 쪽 흉내만 있음). 포커스 자체는 맞게 옮겨지지만 `frame_replay`·`live_qa` 의 "focus=false" 는 이것 때문. 스크립트가 이것으로 포커스를 확인하는 사이트가 있으면 깨진다. 2단계(웹 데이터 객체)와 같이 볼 만한 작은 일.
