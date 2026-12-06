@@ -16,7 +16,7 @@ use super::{
     collapsed_text, container_box_type, containing_block_height, content_width_value,
     definite_height, edge_sizes, has_float, in_intrinsic_probe, intrinsic_height, intrinsic_width,
     is_display_none, is_out_of_flow, length_value, outer_rect, ratio_content_height,
-    ratio_content_width, ratio_used_height, with_containing_block_height,
+    ratio_content_width, ratio_used_height, with_containing_block_height, with_intrinsic_probe,
 };
 
 pub(super) fn layout_inline_children(
@@ -737,7 +737,14 @@ pub(super) fn inline_block_shrink_to_fit_width(node: &StyledNode, available_widt
         // form, not the raw source. Same form display_list emits, so the
         // glyph row aligns with the inline box.
         NodeType::Text(text) => measure_inline_text(node, &collapsed_text(node, text)),
-        NodeType::Element(_) => natural_children_width(node, available_width),
+        // Compat round 7 3d (live-qa 5, google "Google 정보" on two lines):
+        // the natural width is an intrinsic size, so a percentage width
+        // below is cyclic and behaves as `auto` (CSS Sizing 3 §5.2.1) — it
+        // took the whole line and made a `flex-grow` inline-block's flex
+        // base size the line, squeezing its siblings.
+        NodeType::Element(_) => {
+            with_intrinsic_probe(true, || natural_children_width(node, available_width))
+        }
     };
     natural.min(available_width).max(0.0)
 }

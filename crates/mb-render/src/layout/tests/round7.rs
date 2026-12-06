@@ -143,3 +143,35 @@ fn shrink_to_fit_takes_the_widest_block_not_their_sum() {
         },
     );
 }
+
+/// 3d, live-qa 5 (google "Google 정보" on two lines): inside a
+/// shrink-to-fit box a percentage width is cyclic and acts as `auto` for
+/// its natural width. `width: 100%` took the whole line, so a `flex-grow`
+/// inline-block's flex base size was the line and flex-shrink squeezed its
+/// sibling. Once sized, the percentage fills the box.
+#[test]
+fn percent_width_inside_shrink_to_fit_does_not_take_the_line() {
+    let body = |inner: &str| {
+        format!(
+            r#"<div class="n"><a class="w">Google about</a><div class="g"><div><header class="h {inner}"><span>Gmail</span></header></div></div></div>"#
+        )
+    };
+    let css = ".n { display: flex; } .w { display: inline-block; padding: 5px; }
+               .g { display: inline-block; flex-grow: 1; } .h { display: flex; } .full { width: 100%; }";
+    both(&body("auto"), css, 800.0, |plain, label| {
+        let full = if label == "taffy" {
+            page(&body("full"), css, (800.0, 600.0))
+        } else {
+            legacy(&body("full"), css)
+        };
+        // Toy measure: 12 characters × 12px.
+        assert_eq!(content(plain, "w").width, 144.0, "{label}");
+        assert_eq!(content(&full, "w").width, 144.0, "{label}");
+        // The percentage fills the grown box.
+        assert_eq!(
+            content(&full, "h").width,
+            content(&full, "g").width,
+            "{label}"
+        );
+    });
+}

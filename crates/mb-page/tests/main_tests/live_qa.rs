@@ -203,7 +203,6 @@ fn floats_between_whitespace_sit_side_by_side() {
 /// flex-shrink squeezes its siblings (Chrome: a cyclic percentage is auto
 /// for the intrinsic size).
 #[test]
-#[ignore = "live-qa 5: percentage width inside shrink-to-fit sizes the flex item to the line"]
 fn percent_width_descendant_does_not_squeeze_flex_siblings() {
     let html = |inner: &str| {
         format!(
