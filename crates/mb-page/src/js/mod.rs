@@ -97,6 +97,7 @@ mod timers;
 mod traversal;
 mod url_api;
 mod util;
+mod web_data;
 mod window;
 mod xhr;
 
@@ -429,6 +430,8 @@ impl JsRuntime {
             url_api::register_url(&ctx).expect("url should register");
             platform::register_platform(&ctx, viewport.clone(), layout_scroll.clone())
                 .expect("platform objects should register");
+            // Round 7 stage 2: after `platform` (its TextEncoder/Decoder).
+            web_data::register_web_data(&ctx).expect("web data objects should register");
             streams::register_streams(&ctx).expect("streams should register");
             // Round 5 2a: `<a>`/`<area>` URL parts, `<canvas>`, `Audio`
             // (prototypes `element.rs` hands out) and the `CSS` namespace.
