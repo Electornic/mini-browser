@@ -26,8 +26,12 @@
     var inProgress = create(null);
 
     function has(id, name) { return getAttr(id, name) != null; }
+    // Checkedness is IDL state in Chrome (no MutationObserver record);
+    // this engine keeps it in the attribute — the `_state` writers.
+    var setState = g.__mb_elem_set_attribute_state;
+    var removeState = g.__mb_elem_remove_attribute_state;
     function setChecked(id, on) {
-        if (on) setAttr(id, 'checked', ''); else removeAttr(id, 'checked');
+        if (on) setState(id, 'checked', ''); else removeState(id, 'checked');
     }
     function changed(id, trusted) {
         fire(id, 'input', {}, true, false, trusted);

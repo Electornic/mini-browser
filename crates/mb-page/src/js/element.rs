@@ -40,6 +40,7 @@ use std::rc::Rc;
 use rquickjs::{Ctx, Exception, Result, prelude::Func};
 
 use super::ElementRect;
+use super::mutation::{self, SharedObservers};
 use crate::css::{self, Selector};
 use crate::dom::{AttrMap, Document, MAX_DOM_DEPTH, NodeId, NodeType, TreeError};
 use crate::dom_select::{MatchingElement, MatchingState};
@@ -57,6 +58,7 @@ pub(super) fn register_element_hooks(
     details_toggles: super::activation::DetailsToggles,
     scroll: super::scroll::SharedScroll,
     quota: NodeQuota,
+    mutations: SharedObservers,
 ) -> Result<()> {
     let globals = ctx.globals();
 
@@ -109,6 +111,7 @@ pub(super) fn register_element_hooks(
 
     let dom_g = dom.clone();
     let quota_g = quota.clone();
+    let mo = mutations.clone();
     globals.set(
         "__mb_elem_set_text_content",
         Func::from(move |ctx: Ctx<'_>, id: u32, text: String| -> Result<()> {
@@ -123,9 +126,22 @@ pub(super) fn register_element_hooks(
                 "textContent",
                 usize::from(!text.is_empty()),
             )?;
+            let removed = document
+                .get(nid)
+                .map(|n| n.children.clone())
+                .unwrap_or_default();
             document
                 .replace_with_text(nid, text)
-                .map_err(|err| tree_error(&ctx, "textContent", err))
+                .map_err(|err| tree_error(&ctx, "textContent", err))?;
+            let added = document
+                .get(nid)
+                .map(|n| n.children.clone())
+                .unwrap_or_default();
+            mo.borrow_mut()
+                .queue_child_list(&document, nid, &added, &removed, None, None);
+            drop(document);
+            mutation::schedule(&ctx, &mo);
+            Ok(())
         }),
     )?;
 
@@ -178,6 +194,7 @@ pub(super) fn register_element_hooks(
     // their listeners. Memory is bounded by the node cap.
     let dom_g = dom.clone();
     let quota_g = quota.clone();
+    let mo = mutations.clone();
     globals.set(
         "__mb_elem_set_inner_html",
         Func::from(move |ctx: Ctx<'_>, id: u32, html: String| -> Result<()> {
@@ -225,16 +242,21 @@ pub(super) fn register_element_hooks(
                 .get(nid)
                 .map(|n| n.children.clone())
                 .unwrap_or_default();
-            for kid in old_kids {
+            for &kid in &old_kids {
                 document.detach(kid);
             }
-            for child in parsed {
+            for &child in &parsed {
                 // Fits by construction (parsed at depth + 1); the check
                 // runs anyway.
                 document
                     .append_child(nid, child)
                     .map_err(|err| tree_error(&ctx, "innerHTML", err))?;
             }
+            // One record: "replace all" (DOM).
+            mo.borrow_mut()
+                .queue_child_list(&document, nid, &parsed, &old_kids, None, None);
+            drop(document);
+            mutation::schedule(&ctx, &mo);
             Ok(())
         }),
     )?;
@@ -388,63 +410,98 @@ pub(super) fn register_element_hooks(
         }),
     )?;
 
-    let dom_g = dom.clone();
-    let toggles = details_toggles.clone();
-    globals.set(
-        "__mb_elem_set_attribute",
-        Func::from(
-            move |ctx: Ctx<'_>, id: u32, name: String, value: String| -> Result<()> {
+    // Two of each: the content attribute API (`setAttribute`, reflected
+    // setters — MutationObserver records, compat round 6 2a) and the
+    // `_state` pair for state this engine keeps in an attribute where
+    // Chrome keeps IDL state (`checked`/`selected` — a click's toggle and
+    // the property setters): no record.
+    for (set_name, remove_name, recorded) in [
+        (
+            "__mb_elem_set_attribute",
+            "__mb_elem_remove_attribute",
+            true,
+        ),
+        (
+            "__mb_elem_set_attribute_state",
+            "__mb_elem_remove_attribute_state",
+            false,
+        ),
+    ] {
+        let dom_g = dom.clone();
+        let toggles = details_toggles.clone();
+        let mo = recorded.then(|| mutations.clone());
+        globals.set(
+            set_name,
+            Func::from(
+                move |ctx: Ctx<'_>, id: u32, name: String, value: String| -> Result<()> {
+                    let nid = NodeId::from_raw(id);
+                    let mut document = dom_g.borrow_mut();
+                    let old = match document.element_data_mut(nid) {
+                        Some(elem) => {
+                            if name == "open" && elem.tag_name == "details" {
+                                note_details_toggle(
+                                    &toggles,
+                                    id,
+                                    elem.attributes.contains_key("open"),
+                                    true,
+                                );
+                            }
+                            elem.attributes.insert(name.clone(), value)
+                        }
+                        None => return Err(stale_node(&ctx)),
+                    };
+                    document.touch();
+                    if let Some(mo) = &mo {
+                        mo.borrow_mut().queue_attribute(&document, nid, &name, old);
+                        drop(document);
+                        mutation::schedule(&ctx, mo);
+                    }
+                    Ok(())
+                },
+            ),
+        )?;
+
+        // removeAttribute: differs only by removing the key. Missing key
+        // is a silent no-op (per spec — no record either), but a stale
+        // receiver still throws so the contract matches the other
+        // element mutators.
+        let dom_g = dom.clone();
+        let toggles = details_toggles.clone();
+        let mo = recorded.then(|| mutations.clone());
+        globals.set(
+            remove_name,
+            Func::from(move |ctx: Ctx<'_>, id: u32, name: String| -> Result<()> {
+                let nid = NodeId::from_raw(id);
                 let mut document = dom_g.borrow_mut();
-                match document.element_data_mut(NodeId::from_raw(id)) {
+                let old = match document.element_data_mut(nid) {
                     Some(elem) => {
                         if name == "open" && elem.tag_name == "details" {
                             note_details_toggle(
                                 &toggles,
                                 id,
                                 elem.attributes.contains_key("open"),
-                                true,
+                                false,
                             );
                         }
-                        elem.attributes.insert(name, value);
-                        document.touch();
-                        Ok(())
+                        elem.attributes.remove(&name)
                     }
-                    None => Err(stale_node(&ctx)),
+                    None => return Err(stale_node(&ctx)),
+                };
+                if old.is_some() {
+                    document.touch();
+                    if let Some(mo) = &mo {
+                        mo.borrow_mut().queue_attribute(&document, nid, &name, old);
+                        drop(document);
+                        mutation::schedule(&ctx, mo);
+                    }
                 }
-            },
-        ),
-    )?;
-
-    // removeAttribute: differs only by removing the key. Missing key is a
-    // silent no-op (per spec), but a stale receiver still throws so the
-    // contract matches the other element mutators.
-    let dom_g = dom.clone();
-    let toggles = details_toggles;
-    globals.set(
-        "__mb_elem_remove_attribute",
-        Func::from(move |ctx: Ctx<'_>, id: u32, name: String| -> Result<()> {
-            let mut document = dom_g.borrow_mut();
-            match document.element_data_mut(NodeId::from_raw(id)) {
-                Some(elem) => {
-                    if name == "open" && elem.tag_name == "details" {
-                        note_details_toggle(
-                            &toggles,
-                            id,
-                            elem.attributes.contains_key("open"),
-                            false,
-                        );
-                    }
-                    if elem.attributes.remove(&name).is_some() {
-                        document.touch();
-                    }
-                    Ok(())
-                }
-                None => Err(stale_node(&ctx)),
-            }
-        }),
-    )?;
+                Ok(())
+            }),
+        )?;
+    }
 
     let dom_g = dom.clone();
+    let mo = mutations.clone();
     globals.set(
         "__mb_elem_class_list_add",
         Func::from(
@@ -467,14 +524,16 @@ pub(super) fn register_element_hooks(
                         existing.push(t);
                     }
                 }
-                elem.attributes.insert("class".into(), existing.join(" "));
+                let old = elem.attributes.insert("class".into(), existing.join(" "));
                 document.touch();
+                record_attribute(&ctx, &mo, document, id, "class", old);
                 Ok(())
             },
         ),
     )?;
 
     let dom_g = dom.clone();
+    let mo = mutations.clone();
     globals.set(
         "__mb_elem_class_list_remove",
         Func::from(
@@ -493,8 +552,9 @@ pub(super) fn register_element_hooks(
                         .unwrap_or(""),
                 );
                 existing.retain(|t| !tokens.iter().any(|d| d == t));
-                elem.attributes.insert("class".into(), existing.join(" "));
+                let old = elem.attributes.insert("class".into(), existing.join(" "));
                 document.touch();
+                record_attribute(&ctx, &mo, document, id, "class", old);
                 Ok(())
             },
         ),
@@ -502,6 +562,7 @@ pub(super) fn register_element_hooks(
 
     // toggle returns the post-call presence (bool).
     let dom_g = dom.clone();
+    let mo = mutations.clone();
     globals.set(
         "__mb_elem_class_list_toggle",
         Func::from(
@@ -519,13 +580,19 @@ pub(super) fn register_element_hooks(
                 );
                 let already = tokens.iter().any(|t| t == &token);
                 let want = force.unwrap_or(!already);
+                let changed = want != already;
                 if want && !already {
                     tokens.push(token);
                 } else if !want && already {
                     tokens.retain(|t| t != &token);
                 }
-                elem.attributes.insert("class".into(), tokens.join(" "));
+                let old = elem.attributes.insert("class".into(), tokens.join(" "));
                 document.touch();
+                // DOMTokenList `toggle` runs the update steps only when
+                // the token set changed.
+                if changed {
+                    record_attribute(&ctx, &mo, document, id, "class", old);
+                }
                 Ok(want)
             },
         ),
@@ -555,6 +622,7 @@ pub(super) fn register_element_hooks(
     // ---- Tree mutation -------------------------------------------------
 
     let dom_g = dom.clone();
+    let mo = mutations.clone();
     globals.set(
         "__mb_elem_append_child",
         Func::from(move |ctx: Ctx<'_>, parent: u32, child: u32| -> Result<()> {
@@ -566,13 +634,16 @@ pub(super) fn register_element_hooks(
             }
             // Checks everything before moving anything, so a refused move
             // leaves `child` where it was; a fragment moves its children.
-            document
-                .insert_node(pid, cid, None)
-                .map_err(|err| tree_error(&ctx, "appendChild", err))
+            insert_recorded(&mut document, &mo, pid, cid, None)
+                .map_err(|err| tree_error(&ctx, "appendChild", err))?;
+            drop(document);
+            mutation::schedule(&ctx, &mo);
+            Ok(())
         }),
     )?;
 
     let dom_g = dom.clone();
+    let mo = mutations.clone();
     globals.set(
         "__mb_elem_remove_child",
         Func::from(move |ctx: Ctx<'_>, parent: u32, child: u32| -> Result<()> {
@@ -582,6 +653,7 @@ pub(super) fn register_element_hooks(
             if document.get(pid).is_none() {
                 return Err(stale_node(&ctx));
             }
+            let (previous, next) = mutation::siblings(&document, cid);
             if !document.remove_child(pid, cid) {
                 return Err(Exception::throw_type(
                     &ctx,
@@ -589,11 +661,16 @@ pub(super) fn register_element_hooks(
                 ));
             }
             // Detached, alive: a script may insert it again (2a-keep).
+            mo.borrow_mut()
+                .queue_child_list(&document, pid, &[], &[cid], previous, next);
+            drop(document);
+            mutation::schedule(&ctx, &mo);
             Ok(())
         }),
     )?;
 
     let dom_g = dom.clone();
+    let mo = mutations.clone();
     globals.set(
         "__mb_elem_insert_before",
         Func::from(
@@ -607,14 +684,17 @@ pub(super) fn register_element_hooks(
                 if document.get(nid).is_none() {
                     return Err(stale_node(&ctx));
                 }
-                document
-                    .insert_node(pid, nid, ref_id.map(NodeId::from_raw))
-                    .map_err(|err| tree_error(&ctx, "insertBefore", err))
+                insert_recorded(&mut document, &mo, pid, nid, ref_id.map(NodeId::from_raw))
+                    .map_err(|err| tree_error(&ctx, "insertBefore", err))?;
+                drop(document);
+                mutation::schedule(&ctx, &mo);
+                Ok(())
             },
         ),
     )?;
 
     let dom_g = dom.clone();
+    let mo = mutations.clone();
     globals.set(
         "__mb_elem_replace_child",
         Func::from(
@@ -624,9 +704,17 @@ pub(super) fn register_element_hooks(
                 if document.get(pid).is_none() {
                     return Err(stale_node(&ctx));
                 }
-                document
-                    .replace_child(pid, NodeId::from_raw(new_id), NodeId::from_raw(old_id))
-                    .map_err(|err| tree_error(&ctx, "replaceChild", err))
+                replace_recorded(
+                    &mut document,
+                    &mo,
+                    pid,
+                    NodeId::from_raw(new_id),
+                    NodeId::from_raw(old_id),
+                )
+                .map_err(|err| tree_error(&ctx, "replaceChild", err))?;
+                drop(document);
+                mutation::schedule(&ctx, &mo);
+                Ok(())
             },
         ),
     )?;
@@ -792,6 +880,7 @@ pub(super) fn register_element_hooks(
     )?;
 
     let dom_g = dom.clone();
+    let mo = mutations.clone();
     globals.set(
         "__mb_elem_style_set",
         Func::from(
@@ -802,8 +891,9 @@ pub(super) fn register_element_hooks(
                     .ok_or_else(|| stale_node(&ctx))?;
                 let current = elem.attributes.get("style").cloned().unwrap_or_default();
                 let updated = style_set(&current, &prop, &value);
-                elem.attributes.insert("style".into(), updated);
+                let old = elem.attributes.insert("style".into(), updated);
                 document.touch();
+                record_attribute(&ctx, &mo, document, id, "style", old);
                 Ok(())
             },
         ),
@@ -822,6 +912,7 @@ pub(super) fn register_element_hooks(
     )?;
 
     let dom_g = dom.clone();
+    let mo = mutations.clone();
     globals.set(
         "__mb_elem_set_style_css_text",
         Func::from(move |ctx: Ctx<'_>, id: u32, text: String| -> Result<()> {
@@ -831,8 +922,9 @@ pub(super) fn register_element_hooks(
                 .ok_or_else(|| stale_node(&ctx))?;
             // Re-canonicalise through the parser so reads are stable.
             let canonical = serialize_style_decls(&parse_style_decls(&text));
-            elem.attributes.insert("style".into(), canonical);
+            let old = elem.attributes.insert("style".into(), canonical);
             document.touch();
+            record_attribute(&ctx, &mo, document, id, "style", old);
             Ok(())
         }),
     )?;
@@ -883,11 +975,20 @@ pub(super) fn register_element_hooks(
     )?;
 
     let dom_g = dom.clone();
+    let mo = mutations;
     globals.set(
         "__mb_text_set",
         Func::from(move |ctx: Ctx<'_>, id: u32, text: String| -> Result<()> {
-            if !dom_g.borrow_mut().set_text(NodeId::from_raw(id), text) {
+            let nid = NodeId::from_raw(id);
+            let mut document = dom_g.borrow_mut();
+            let old = document.character_data(nid).map(str::to_string);
+            if !document.set_text(nid, text) {
                 return Err(stale_node(&ctx));
+            }
+            if let Some(old) = old {
+                mo.borrow_mut().queue_character_data(&document, nid, old);
+                drop(document);
+                mutation::schedule(&ctx, &mo);
             }
             Ok(())
         }),
@@ -974,6 +1075,132 @@ impl NodeQuota {
             Err(err) => err,
         }
     }
+}
+
+/// The nodes `insert_node(parent, node, …)` would move and where `node`
+/// came from, before the move: a fragment's children (the fragment loses
+/// them — its own record), or `node` and its old parent with its
+/// siblings there.
+struct MoveSource {
+    moved: Vec<NodeId>,
+    fragment: Option<NodeId>,
+    old_parent: Option<(NodeId, Option<NodeId>, Option<NodeId>)>,
+}
+
+fn move_source(document: &Document, node: NodeId) -> MoveSource {
+    if document.is_fragment(node) {
+        return MoveSource {
+            moved: document
+                .get(node)
+                .map(|n| n.children.clone())
+                .unwrap_or_default(),
+            fragment: Some(node),
+            old_parent: None,
+        };
+    }
+    let old_parent = document.get(node).and_then(|n| n.parent).map(|p| {
+        let (previous, next) = mutation::siblings(document, node);
+        (p, previous, next)
+    });
+    MoveSource {
+        moved: vec![node],
+        fragment: None,
+        old_parent,
+    }
+}
+
+/// The records a move queues before the insertion's own: the fragment's
+/// children leaving, or the node leaving its old parent.
+fn record_move_out(document: &Document, mo: &SharedObservers, source: &MoveSource) {
+    if let Some(fragment) = source.fragment {
+        mo.borrow_mut()
+            .queue_child_list(document, fragment, &[], &source.moved, None, None);
+    }
+    if let Some((old_parent, previous, next)) = source.old_parent {
+        mo.borrow_mut()
+            .queue_child_list(document, old_parent, &[], &source.moved, previous, next);
+    }
+}
+
+/// [`Document::insert_node`] with its MutationObserver records (compat
+/// round 6 2a): the move out (old parent / fragment), then `parent`'s
+/// record with the inserted nodes' siblings after the move.
+fn insert_recorded(
+    document: &mut Document,
+    mo: &SharedObservers,
+    parent: NodeId,
+    node: NodeId,
+    before: Option<NodeId>,
+) -> std::result::Result<(), TreeError> {
+    if mo.borrow().idle() {
+        return document.insert_node(parent, node, before);
+    }
+    let source = move_source(document, node);
+    document.insert_node(parent, node, before)?;
+    // Inserting a node before itself changes nothing (and records nothing).
+    if before == Some(node) || source.moved.is_empty() {
+        return Ok(());
+    }
+    record_move_out(document, mo, &source);
+    let previous = mutation::siblings(document, source.moved[0]).0;
+    let next = mutation::siblings(document, *source.moved.last().unwrap_or(&node)).1;
+    mo.borrow_mut()
+        .queue_child_list(document, parent, &source.moved, &[], previous, next);
+    Ok(())
+}
+
+/// [`Document::replace_child`] with its records: the move out, then one
+/// record on `parent` (added = the new node or the fragment's children,
+/// removed = `old`).
+fn replace_recorded(
+    document: &mut Document,
+    mo: &SharedObservers,
+    parent: NodeId,
+    new: NodeId,
+    old: NodeId,
+) -> std::result::Result<(), TreeError> {
+    if mo.borrow().idle() {
+        return document.replace_child(parent, new, old);
+    }
+    let source = move_source(document, new);
+    let (old_previous, old_next) = mutation::siblings(document, old);
+    document.replace_child(parent, new, old)?;
+    if new == old {
+        return Ok(());
+    }
+    record_move_out(document, mo, &source);
+    let (previous, next) = match (source.moved.first(), source.moved.last()) {
+        (Some(&first), Some(&last)) => (
+            mutation::siblings(document, first).0,
+            mutation::siblings(document, last).1,
+        ),
+        _ => (
+            old_previous.filter(|p| *p != new),
+            old_next.filter(|n| *n != new),
+        ),
+    };
+    mo.borrow_mut()
+        .queue_child_list(document, parent, &source.moved, &[old], previous, next);
+    Ok(())
+}
+
+/// Queue an `attributes` record for `id` and schedule its delivery —
+/// after the write, releasing the DOM borrow first.
+fn record_attribute(
+    ctx: &Ctx<'_>,
+    mo: &SharedObservers,
+    document: std::cell::RefMut<'_, Document>,
+    id: u32,
+    name: &str,
+    old: Option<String>,
+) {
+    if mo.borrow().idle() {
+        return;
+    }
+    mo.borrow_mut()
+        .queue_attribute(&document, NodeId::from_raw(id), name, old);
+    drop(document);
+    mutation::schedule(ctx, mo);
 }
 
 pub(super) fn stale_node<'js>(ctx: &Ctx<'js>) -> rquickjs::Error {

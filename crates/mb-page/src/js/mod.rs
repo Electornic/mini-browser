@@ -72,6 +72,7 @@ mod html_api;
 mod insertion;
 pub(crate) mod links;
 pub(crate) mod modules;
+mod mutation;
 mod performance;
 mod platform;
 mod popover;
@@ -208,6 +209,13 @@ pub struct JsRuntime {
     /// ES module state: import map, caps, entry bodies (round 5 3d —
     /// `modules.rs`).
     modules: modules::SharedModuleHost,
+    /// `MutationObserver` registrations and queued records (compat round
+    /// 6 2a — `mutation.rs`); the checkpoint delivery cap resets per
+    /// drain of the job queue (`exec.rs`).
+    mutations: mutation::SharedObservers,
+    /// The last checkpoint stopped at the job cap (D11) with jobs left:
+    /// the next frame drains them (`has_pending_work`).
+    microtasks_left: Cell<bool>,
 }
 
 /// One module script to run (compat round 5 3d).
@@ -350,6 +358,9 @@ impl JsRuntime {
         );
 
         let node_quota = element::NodeQuota::new(console_buffer.clone());
+        let mutations: mutation::SharedObservers = Rc::new(RefCell::new(
+            mutation::MutationObservers::new(console_buffer.clone()),
+        ));
         context.with(|ctx| {
             ctx.eval::<(), _>(DISPLAY_HELPER)
                 .expect("display helper should compile");
@@ -368,6 +379,7 @@ impl JsRuntime {
                 details_toggles.clone(),
                 scroll_model.clone(),
                 node_quota.clone(),
+                mutations.clone(),
             )
             .expect("element hooks should register");
             element::run_dom_bootstrap(&ctx).expect("dom bootstrap should run");
@@ -379,6 +391,10 @@ impl JsRuntime {
             dom_api::register_dom_api(&ctx, dom.clone(), current_script.clone(), node_quota)
                 .expect("dom api should register");
             traversal::register_traversal(&ctx).expect("traversal should register");
+            // After the DOM bootstrap and `document` (it captures the node
+            // factory and the document), and the console's error reporter.
+            mutation::register_mutation_observer(&ctx, mutations.clone())
+                .expect("MutationObserver should register");
             cookie::register_cookie(&ctx, cookies, location_url.clone(), clock.clone())
                 .expect("cookie should register");
             storage::register_storage(&ctx).expect("storage should register");
@@ -490,6 +506,8 @@ impl JsRuntime {
             dynamic_scripts,
             link_sheets,
             modules: module_host,
+            mutations,
+            microtasks_left: Cell::new(false),
         }
     }
 
@@ -620,8 +638,15 @@ impl JsRuntime {
     /// to decide whether to keep redrawing.
     pub fn has_pending_work(&self) -> bool {
         self.pending_jobs.get() > 0
+            || self.microtasks_left.get()
             || self.dynamic_scripts.borrow().has_tasks()
             || self.link_sheets.borrow().has_tasks()
+    }
+
+    /// True when the last microtask checkpoint stopped at the job cap
+    /// (D11) and jobs wait for the next frame.
+    pub fn has_microtasks_left(&self) -> bool {
+        self.microtasks_left.get()
     }
 
     /// True when a `requestAnimationFrame` callback waits for the next

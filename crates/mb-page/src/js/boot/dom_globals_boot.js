@@ -205,18 +205,7 @@
         defineEventCtor(eventTypes[j]);
     }
 
-    // ---- MutationObserver stub ---------------------------------------
-    //
-    // The polyfill that died at `r.prototype = window.Event.prototype`
-    // is wrapped by an IntersectionObserver/ResizeObserver shim that
-    // also probes `typeof MutationObserver`. A constructor that records
-    // nothing (no real DOM mutation pipe yet) keeps the shim's
-    // `if (typeof MutationObserver !== 'undefined') { ... }` branch
-    // satisfied without us pretending to deliver records.
-    if (typeof globalThis.MutationObserver !== 'function') {
-        globalThis.MutationObserver = function MutationObserver(/* callback */) {};
-        globalThis.MutationObserver.prototype.observe    = function () {};
-        globalThis.MutationObserver.prototype.disconnect = function () {};
-        globalThis.MutationObserver.prototype.takeRecords = function () { return []; };
-    }
+    // `MutationObserver` is real since compat round 6 2a — `mutation.rs`
+    // (registered after the DOM bootstrap; it replaced the stub that
+    // stood here).
 })();

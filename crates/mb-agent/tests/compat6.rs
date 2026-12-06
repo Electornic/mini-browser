@@ -170,7 +170,6 @@ fn compat6_7_referrer_compat_mode_and_inner_width() {
 }
 
 #[test]
-#[ignore = "round 6 step 2a"]
 fn compat6_8_character_data_observer_runs_before_the_next_timer() {
     // core-js's Promise: a text node's `characterData` observer schedules
     // the callback (a microtask), so it runs before any timer.
@@ -187,7 +186,6 @@ fn compat6_8_character_data_observer_runs_before_the_next_timer() {
 }
 
 #[test]
-#[ignore = "round 6 step 2a"]
 fn compat6_9_child_list_records_and_a_self_feeding_observer_stops() {
     let (mut b, _) = page("<div id=root></div>");
     js(

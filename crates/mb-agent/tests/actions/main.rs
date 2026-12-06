@@ -2241,3 +2241,45 @@ fn template_content_is_neither_read_nor_reachable_until_it_is_inserted() {
     let page = b.observe(&ObserveOptions::default());
     find(&page, Role::Button, "Hidden save");
 }
+
+#[test]
+fn typing_and_a_checkbox_click_queue_no_mutation_records() {
+    // Compat round 6 2a: the engine keeps a field's value and a box's
+    // checkedness in attributes, but Chrome keeps them as IDL state — a
+    // MutationObserver sees neither (only the page's own attribute writes).
+    let mut b = browser(ApproveMode::Deny);
+    b.state_mut().current_url = Some(mb_page::net::Url::parse("http://localhost:8000/mo").unwrap());
+    b.state_mut().install_document(
+        "<html><body><form id=f><input id=q aria-label=Query>\
+         <label><input type=checkbox id=c>Agree</label></form>\
+         <script>window.seen = [];\
+           new MutationObserver(function (rs) { rs.forEach(function (r) {\
+             seen.push(r.type + ':' + r.attributeName); }); })\
+             .observe(document.getElementById('f'), { attributes: true, subtree: true });</script>\
+         </body></html>"
+            .into(),
+        String::new(),
+        HashMap::new(),
+    );
+    b.settle();
+    let page = b.observe(&ObserveOptions::default());
+    let query = find(&page, Role::Textbox, "Query");
+    let agree = find(&page, Role::Checkbox, "Agree");
+    b.type_text(query, "hello", false, false).unwrap();
+    b.click(agree).unwrap();
+    b.settle();
+    let js = &mut b.state_mut().js;
+    assert_eq!(
+        js.execute("document.getElementById('c').checked").unwrap(),
+        "true"
+    );
+    assert_eq!(
+        js.execute("document.getElementById('q').value").unwrap(),
+        "\"hello\""
+    );
+    assert_eq!(js.execute("seen.join()").unwrap(), "\"\"");
+    // A page write to the same attribute is recorded.
+    js.execute("document.getElementById('q').setAttribute('value', 'x')")
+        .unwrap();
+    assert_eq!(js.execute("seen.join()").unwrap(), "\"attributes:value\"");
+}

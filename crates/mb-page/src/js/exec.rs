@@ -1,5 +1,10 @@
 use super::*;
 
+/// Jobs one microtask checkpoint may run (compat round 6 D11): a promise
+/// or MutationObserver loop that never empties the queue stops here, and
+/// the frame ends.
+const MAX_JOBS_PER_CHECKPOINT: u32 = 100_000;
+
 impl JsRuntime {
     pub fn execute(&mut self, source: &str) -> Result<String, String> {
         let result: Result<String, String> = self
@@ -115,7 +120,15 @@ impl JsRuntime {
             let promise = promise
                 .catch(&ctx)
                 .map_err(|caught| Some(format_caught_error(caught)))?;
-            while ctx.execute_pending_job() {}
+            self.mutations.borrow_mut().begin_checkpoint();
+            let mut jobs = 0;
+            while ctx.execute_pending_job() {
+                jobs += 1;
+                if jobs >= MAX_JOBS_PER_CHECKPOINT {
+                    self.note_job_cap();
+                    break;
+                }
+            }
             match promise.state() {
                 PromiseState::Pending => Ok(false),
                 PromiseState::Resolved => Ok(true),
@@ -274,16 +287,26 @@ impl JsRuntime {
         })
     }
 
-    /// Drain microtasks (Promise jobs) and any due timers, alternating
-    /// until both queues are quiet. A timer handler that resolves a
-    /// promise must let the microtask drain before the next iteration's
-    /// timer pass observes its side effects, and vice versa.
-    // Promise jobs only (no timers) until the queue is empty.
+    /// One microtask checkpoint: Promise jobs only (no timers) until the
+    /// queue is empty — or until [`MAX_JOBS_PER_CHECKPOINT`] jobs ran
+    /// (D11), which leaves the rest for the next frame (one console line)
+    /// and sets `microtasks_left`. The MutationObserver delivery count
+    /// starts again here.
     fn drain_microtasks(&mut self) -> bool {
+        self.mutations.borrow_mut().begin_checkpoint();
+        self.microtasks_left.set(false);
         let mut progress = false;
+        let mut jobs = 0;
         loop {
             match self.runtime.execute_pending_job() {
-                Ok(true) => progress = true,
+                Ok(true) => {
+                    progress = true;
+                    jobs += 1;
+                    if jobs >= MAX_JOBS_PER_CHECKPOINT && self.runtime.is_job_pending() {
+                        self.note_job_cap();
+                        break;
+                    }
+                }
                 Ok(false) => break,
                 Err(err) => {
                     eprintln!("[jobs] error draining job queue: {err:?}");
@@ -294,6 +317,19 @@ impl JsRuntime {
         progress
     }
 
+    /// The job cap was hit: one console line, the rest waits a frame.
+    fn note_job_cap(&self) {
+        self.microtasks_left.set(true);
+        console::push(
+            &self.console,
+            "warn",
+            format!(
+                "[mb] more than {MAX_JOBS_PER_CHECKPOINT} microtasks in one checkpoint — \
+                 the rest run in the next frame"
+            ),
+        );
+    }
+
     pub fn drain_pending_jobs(&mut self) {
         crate::profile::time_block("js::drain_jobs", || self.drain_pending_jobs_inner());
     }
@@ -302,8 +338,12 @@ impl JsRuntime {
         let mut iterations = 0;
         loop {
             iterations += 1;
-            // Microtasks first.
+            // Microtasks first. At the job cap the rest waits for the
+            // next frame (D11) — no timers or tasks after it either.
             let microtask_progress = self.drain_microtasks();
+            if self.microtasks_left.get() {
+                break;
+            }
             // Then any due timers.
             let timers_fired: u32 = self.context.with(|ctx| {
                 let runner: Function<'_> = match ctx.globals().get("__mb_run_timers") {

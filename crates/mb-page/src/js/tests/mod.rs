@@ -5,6 +5,7 @@ use crate::dom::Document;
 mod basics;
 mod dom_bridge;
 mod fetch_xhr;
+mod mutation;
 mod prototypes_geometry;
 mod spa;
 mod storage_timers_events;

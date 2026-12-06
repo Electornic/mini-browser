@@ -293,14 +293,19 @@
             configurable: true, enumerable: true,
         });
     }
+    // `checked`/`selected` are IDL state in Chrome — the `_state`
+    // writers queue no MutationObserver record (compat round 6 2a).
+    var stateProps = { checked: true, selected: true };
     function reflectBool(prop, attr) {
+        var setName = stateProps[prop] ? '__mb_elem_set_attribute_state' : '__mb_elem_set_attribute';
+        var removeName = stateProps[prop] ? '__mb_elem_remove_attribute_state' : '__mb_elem_remove_attribute';
         Object.defineProperty(elemProto, prop, {
             get: function () {
                 return globalThis.__mb_elem_get_attribute(this._nodeId, attr) != null;
             },
             set: function (v) {
-                if (v) globalThis.__mb_elem_set_attribute(this._nodeId, attr, '');
-                else globalThis.__mb_elem_remove_attribute(this._nodeId, attr);
+                if (v) globalThis[setName](this._nodeId, attr, '');
+                else globalThis[removeName](this._nodeId, attr);
             },
             configurable: true, enumerable: true,
         });

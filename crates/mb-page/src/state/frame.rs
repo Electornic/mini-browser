@@ -351,7 +351,7 @@ impl BrowserState {
                 CARET_BLINK_MS - now_ms % CARET_BLINK_MS + 1,
             ));
         }
-        if self.js.has_animation_frame_callbacks() {
+        if self.js.has_animation_frame_callbacks() || self.js.has_microtasks_left() {
             sooner(Duration::ZERO);
         }
         if let Some(delay) = self.hover_wake(now_ms) {
