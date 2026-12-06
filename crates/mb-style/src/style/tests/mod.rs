@@ -4,6 +4,7 @@ use crate::{
     html, style,
 };
 
+mod bloom;
 mod calc;
 mod combinators_dynamic;
 mod computed;
@@ -15,6 +16,12 @@ mod supports_ua;
 mod units_presentational;
 mod units_tags;
 mod variables_report;
+
+thread_local! {
+    /// Set by `bloom::with_bloom_off`: the pass ignores its ancestor Bloom
+    /// filter (`Cascade::bloom`).
+    pub(super) static BLOOM_OFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
 
 fn parse_html(source: &str) -> (Document, NodeId) {
     let document = html::parse(source).unwrap();

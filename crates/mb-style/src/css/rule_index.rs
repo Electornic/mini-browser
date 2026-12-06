@@ -11,7 +11,8 @@
 //! The keys follow `dom_select`'s matching exactly, so the result is the
 //! same set of matching selectors: ids and classes compare case-sensitively
 //! (the cascade matches in no-quirks mode), class tokens split like
-//! `has_class` (`split_whitespace`), tag names compare ASCII
+//! `has_class` (`split_ascii_whitespace` — HTML splits a class attribute on
+//! ASCII whitespace only, compat round 6 3b), tag names compare ASCII
 //! case-insensitively (bucketed lower-cased). Only top-level components of
 //! the rightmost compound count — `.a` inside `:not(.a)`, `:is(.a, .b)` or
 //! `:where(.a)` requires nothing (those go by their other components, else
@@ -20,10 +21,15 @@
 //!
 //! Lookups only: nothing iterates the maps (determinism); candidates are
 //! sorted by (rule, selector) before matching.
+//!
+//! Each selector's `AncestorHashes` (compat round 6 3b) are made once here
+//! too, so the cascade's ancestor Bloom filter can reject a selector whose
+//! ancestors can't be there without building them per node.
 
 use std::collections::HashMap;
 
-use selectors::parser::Component;
+use selectors::context::QuirksMode;
+use selectors::parser::{AncestorHashes, Component};
 
 use super::{MiniBrowserSelectorImpl, Rule};
 
@@ -42,6 +48,10 @@ pub struct RuleIndex {
     /// on (`a.x::before` → class `x`). Only the generated-content pass
     /// reads it ([`RuleIndex::generated_candidates`]).
     generated: Option<Box<RuleIndex>>,
+    /// `ancestor_hashes[rule][selector]`: the selector's ancestor hashes
+    /// for the Bloom filter (compat round 6 3b) — every selector, filed or
+    /// not (the generated-content pass reads its own selectors' too).
+    ancestor_hashes: Vec<Vec<AncestorHashes>>,
 }
 
 /// Whether a selector's pseudo-element is `::before`/`::after` — the only
@@ -112,11 +122,29 @@ fn key(selector: &selectors::parser::Selector<MiniBrowserSelectorImpl>) -> Key {
     }
 }
 
+/// Every selector's [`AncestorHashes`], by rule then selector.
+fn ancestor_hashes(rules: &[Rule]) -> Vec<Vec<AncestorHashes>> {
+    rules
+        .iter()
+        .map(|rule| {
+            rule.selectors
+                .list()
+                .slice()
+                .iter()
+                .map(|selector| AncestorHashes::new(selector, QuirksMode::NoQuirks))
+                .collect()
+        })
+        .collect()
+}
+
 impl RuleIndex {
     /// Index a sheet's rules (rule and selector positions past `u32` are
     /// filed as universal — matched, just not skipped).
     pub fn build(rules: &[Rule]) -> Self {
-        let mut index = RuleIndex::default();
+        let mut index = RuleIndex {
+            ancestor_hashes: ancestor_hashes(rules),
+            ..RuleIndex::default()
+        };
         for (rule_i, rule) in rules.iter().enumerate() {
             for (selector_i, selector) in rule.selectors.list().slice().iter().enumerate() {
                 let (Ok(rule_i), Ok(selector_i)) =
@@ -148,7 +176,10 @@ impl RuleIndex {
     /// one on every node, as before the index (tests and the fuzzer compare
     /// the two).
     pub fn flat(rules: &[Rule]) -> Self {
-        let mut index = RuleIndex::default();
+        let mut index = RuleIndex {
+            ancestor_hashes: ancestor_hashes(rules),
+            ..RuleIndex::default()
+        };
         let mut generated = RuleIndex::default();
         for (rule_i, rule) in rules.iter().enumerate() {
             for (selector_i, selector) in rule.selectors.list().slice().iter().enumerate() {
@@ -162,6 +193,14 @@ impl RuleIndex {
         }
         index.generated = Some(Box::new(generated));
         index
+    }
+
+    /// The ancestor hashes of selector `selector_i` of rule `rule_i`
+    /// (`None` past the rules the index was built from).
+    pub fn ancestor_hashes(&self, (rule_i, selector_i): IndexEntry) -> Option<&AncestorHashes> {
+        self.ancestor_hashes
+            .get(rule_i as usize)?
+            .get(selector_i as usize)
     }
 
     fn file(&mut self, key: Key, entry: IndexEntry) {
@@ -202,7 +241,7 @@ impl RuleIndex {
             out.extend_from_slice(found);
         }
         if let Some(class) = class {
-            for token in class.split_whitespace() {
+            for token in class.split_ascii_whitespace() {
                 if let Some(found) = self.by_class.get(token) {
                     out.extend_from_slice(found);
                 }
@@ -262,5 +301,23 @@ mod tests {
         assert!(!candidates(css, None, Some("d"), "a").contains(&(3, 0)));
         let d = candidates(css, None, Some("d"), "a");
         assert!(d.contains(&(4, 1)) && !d.contains(&(4, 0)));
+    }
+
+    #[test]
+    fn class_tokens_split_on_ascii_whitespace_and_every_selector_has_ancestor_hashes() {
+        let css = ".a {} .b {} .c .d, #x > p {} span::before {}";
+        // A no-break space is part of a class name; tab and newline split.
+        assert!(!candidates(css, None, Some("a\u{a0}b"), "p").contains(&(0, 0)));
+        let split = candidates(css, None, Some("a\tb\nq"), "p");
+        assert!(split.contains(&(0, 0)) && split.contains(&(1, 0)));
+        // Made once per selector — the pseudo-element ones too.
+        let sheet = parse(css).unwrap();
+        for entry in [(0, 0), (1, 0), (2, 0), (2, 1), (3, 0)] {
+            assert!(sheet.index.ancestor_hashes(entry).is_some(), "{entry:?}");
+        }
+        assert!(sheet.index.ancestor_hashes((4, 0)).is_none());
+        // `.c .d` needs `.c` above it; `.a` needs nothing.
+        let needs = |entry| sheet.index.ancestor_hashes(entry).unwrap().packed_hashes[0] != 0;
+        assert!(needs((2, 0)) && needs((2, 1)) && !needs((0, 0)));
     }
 }

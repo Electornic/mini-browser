@@ -317,7 +317,7 @@ fn style_pass(
             vh: media.viewport_height / 100.0,
             read_height: Cell::new(false),
         },
-        ancestor_filter: RefCell::new(selectors::bloom::BloomFilter::new()),
+        ancestor_filter: RefCell::new(root_ancestor_filter(document, root)),
     };
     // Resolve the user-supplied paths into NodeIds once. The matching layer
     // walks parent links from these NodeIds to compute :hover / :focus /
@@ -418,8 +418,49 @@ pub(super) struct Cascade<'a> {
     /// What viewport units resolve against (step 5a).
     pub viewport: Viewport,
     /// Hashes of the element ancestors of the node being styled (5c-1):
-    /// the generated-content pass fast-rejects selectors with it.
+    /// the element cascade (compat round 6 3b) and the generated-content
+    /// pass fast-reject selectors with it. Starts with the pass root's own
+    /// ancestors ([`root_ancestor_filter`]).
     pub ancestor_filter: RefCell<selectors::bloom::BloomFilter>,
+}
+
+impl Cascade<'_> {
+    /// Whether matching may use [`Cascade::ancestor_filter`] — always, but
+    /// tests turn it off to check it changes no result.
+    pub(super) fn bloom(&self) -> bool {
+        #[cfg(test)]
+        {
+            !tests::BLOOM_OFF.with(std::cell::Cell::get)
+        }
+        #[cfg(not(test))]
+        {
+            true
+        }
+    }
+}
+
+/// The filter a pass over `root` starts from: the hashes of `root`'s
+/// element ancestors (compat round 6 3b). A pass over a document root
+/// starts empty; one over a node inside the tree must not — its selectors
+/// can need those ancestors (`.page p` styled from the `<p>`), and an
+/// empty filter would wrongly reject them. Up to the first non-element
+/// parent, as `MatchingElement::parent_element` stops there.
+fn root_ancestor_filter(document: &Document, root: NodeId) -> selectors::bloom::BloomFilter {
+    let mut filter = selectors::bloom::BloomFilter::new();
+    let mut parent = document.get(root).and_then(|n| n.parent);
+    while let Some(id) = parent {
+        let Some(node) = document.get(id) else {
+            break;
+        };
+        if !matches!(node.node_type, NodeType::Element(_)) {
+            break;
+        }
+        for hash in element_hashes(document, id) {
+            filter.insert_hash(hash);
+        }
+        parent = node.parent;
+    }
+    filter
 }
 
 /// Walk a `Vec<usize>` child-index path starting from `root` (rather than

@@ -336,8 +336,10 @@ impl<'a> selectors::Element for MatchingElement<'a> {
             return false;
         };
         match elem.attributes.get("class") {
+            // HTML splits a class attribute on ASCII whitespace only — a
+            // no-break space is part of a class name (compat round 6 3b).
             Some(value) => value
-                .split_whitespace()
+                .split_ascii_whitespace()
                 .any(|cls| case_sensitivity.eq(cls.as_bytes(), name.as_str().as_bytes())),
             None => false,
         }
@@ -379,8 +381,10 @@ impl<'a> selectors::Element for MatchingElement<'a> {
     }
 
     fn add_element_unique_hashes(&self, _filter: &mut BloomFilter) -> bool {
-        // We don't run the bloom-filter fast-reject path (we don't construct
-        // an `AncestorHashes` per selector), so contributing nothing is fine.
+        // Only `:has()`'s relative-selector filter calls this. The cascade's
+        // ancestor Bloom filter is filled by the style walk itself
+        // (`style::cascade::element_hashes`), not through this; contributing
+        // nothing makes the `:has()` filter fall back to plain matching.
         false
     }
 }

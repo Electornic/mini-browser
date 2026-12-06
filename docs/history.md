@@ -6,6 +6,7 @@
 
 원래 자리: `AGENTS.md` "Build / Test / Lint Commands" 의 기준선 줄(2026-12-06 까지). 앞으로 테스트 수가 바뀌면 `AGENTS.md` 의 한 줄을 고치고 여기에 한 줄을 덧붙인다(최신이 위).
 
+- 2026-12-06 **6차 3b 요소 캐스케이드 Bloom**(`r6-perf-3b`) — 1638: +4 — `mb-style` `style/tests/bloom.rs` `the_bloom_filter_changes_no_style_on_random_pages`(무작위 150 문서 × 뿌리와 안쪽 요소마다의 부분 패스, 켬/끔) · `a_pass_from_inside_the_tree_sees_the_ancestors_above_its_root` · `class_attributes_split_on_ascii_whitespace_only` · `css::rule_index` `class_tokens_split_on_ascii_whitespace_and_every_selector_has_ancestor_hashes`. 바꾼 단언 0.
 - 2026-12-06 **6차 3a 레이아웃 제자리 손질**(`r6-perf-3a`) — 1634: +3 — `mb-render` `layout/tests/box_tree.rs` `in_place_preparation_equals_the_round5_copy` · `…_on_random_pages`(무작위 300) · `a_lent_tree_with_nothing_to_fix_is_not_copied`. 바꾼 단언 0(옛 복사 알고리즘은 `box_tree::reference` 에 `#[cfg(test)]` 로 남겨 기준 구현으로 씀).
 - 2026-12-06 **6차 2단계 양파 1겹**(`r6-onion-1` — velog·daum) — 1631: +2 — `mb-agent` `actions` `a_fetched_response_carries_read_only_headers` · `mb-page` `tests/main_tests/activation.rs` `script_focus_moves_page_focus_after_the_script_and_fires_the_events`. 바꾼 단언 0(`collect_focusable` 의 규칙을 `is_focusable` 로 뽑아냄 — 동작 같음).
 - 2026-12-06 **6차 2d 429 재시도(D1)** — 1629: +1 — `mb-page` `net` `retry_after_reads_seconds_and_http_dates_and_caps_the_wait`.

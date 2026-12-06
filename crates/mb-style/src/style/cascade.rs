@@ -10,7 +10,6 @@ use selectors::context::{
     MatchingContext, MatchingForInvalidation, MatchingMode, NeedsSelectorFlags, QuirksMode,
     SelectorCaches,
 };
-use selectors::parser::AncestorHashes;
 
 use crate::{
     css::{
@@ -44,9 +43,15 @@ pub(super) fn specified_values(
     // the course of one styling pass which is exactly the reuse window
     // the design intends; recreating per-rule would erase that benefit.
     let mut caches = SelectorCaches::default();
+    // The ancestor Bloom filter (compat round 6 3b) holds the element
+    // ancestors of `node_id` — `style_tree_inner` adds each element's
+    // hashes before styling its children and `style_pass` puts the root's
+    // own ancestors in first — so a selector needing an ancestor that is
+    // not there is rejected without walking up.
+    let ancestors = cascade.ancestor_filter.borrow();
     let mut ctx = MatchingContext::<MiniBrowserSelectorImpl>::new(
         MatchingMode::Normal,
-        None,
+        cascade.bloom().then_some(&*ancestors),
         &mut caches,
         QuirksMode::NoQuirks,
         NeedsSelectorFlags::No,
@@ -101,11 +106,12 @@ pub(super) fn specified_values(
             let list = rule.selectors.list().slice();
             let specificity = selectors
                 .iter()
-                .filter_map(|&(_, selector_i)| list.get(selector_i as usize))
-                .filter(|selector| {
-                    selectors::matching::matches_selector(selector, 0, None, element, &mut ctx)
+                .filter_map(|&entry| Some((list.get(entry.1 as usize)?, entry)))
+                .filter(|&(selector, entry)| {
+                    let hashes = sheet.index.ancestor_hashes(entry);
+                    selectors::matching::matches_selector(selector, 0, hashes, element, &mut ctx)
                 })
-                .map(|selector| selector.specificity())
+                .map(|(selector, _)| selector.specificity())
                 .max();
             if let Some(specificity) = specificity {
                 let rank = rule
@@ -304,7 +310,7 @@ pub(super) fn generated_content(
         let ancestors = cascade.ancestor_filter.borrow();
         let mut ctx = MatchingContext::<MiniBrowserSelectorImpl>::new(
             MatchingMode::ForStatelessPseudoElement,
-            Some(&*ancestors),
+            cascade.bloom().then_some(&*ancestors),
             caches,
             QuirksMode::NoQuirks,
             NeedsSelectorFlags::No,
@@ -327,16 +333,11 @@ pub(super) fn generated_content(
                 _ => continue,
             };
             // The ancestor Bloom filter rejects most candidates before an
-            // ancestor walk (`span[rel] a::after` is tried on every link).
-            let hashes = AncestorHashes::new(selector, QuirksMode::NoQuirks);
+            // ancestor walk (`span[rel] a::after` is tried on every link) —
+            // with the hashes the index made once (compat round 6 3b).
+            let hashes = sheet.index.ancestor_hashes((rule_i, selector_i));
             if !applies
-                || !selectors::matching::matches_selector(
-                    selector,
-                    0,
-                    Some(&hashes),
-                    element,
-                    &mut ctx,
-                )
+                || !selectors::matching::matches_selector(selector, 0, hashes, element, &mut ctx)
             {
                 continue;
             }
@@ -641,7 +642,7 @@ pub(super) fn element_hashes(document: &Document, node_id: NodeId) -> Vec<u32> {
         hashes.push(hash(id));
     }
     if let Some(class) = element.attributes.get("class") {
-        hashes.extend(class.split_whitespace().map(hash));
+        hashes.extend(class.split_ascii_whitespace().map(hash));
     }
     hashes
 }
