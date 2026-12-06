@@ -432,3 +432,23 @@ fn negative_z_index_paints_behind_in_flow_content() {
         "z=-1 red ({red_idx}) should paint before in-flow blue ({blue_idx})"
     );
 }
+
+#[test]
+fn inline_svg_raster_is_cached_across_frames() {
+    // Compat round 7 3e: a repaint of the same document draws from the
+    // cache; a new device size renders once more.
+    let commands = display_list(
+        r#"<html><body style="margin:0"><svg width="16" height="16" viewBox="0 0 2 2"><rect width="1" height="2" fill="red"/></svg></body></html>"#,
+        "",
+    );
+    let before = crate::render::raster::svg_renders_so_far();
+    let first = rasterize(&commands, 40, 40);
+    let after_first = crate::render::raster::svg_renders_so_far();
+    assert_eq!(after_first, before + 1);
+    assert_eq!(first[8 * 40 + 4], 0xFF_00_00);
+    let second = rasterize(&commands, 40, 40);
+    assert_eq!(first, second);
+    assert_eq!(crate::render::raster::svg_renders_so_far(), after_first);
+    let _ = rasterize(&render::scale_display_list(&commands, 2.0), 80, 80);
+    assert_eq!(crate::render::raster::svg_renders_so_far(), after_first + 1);
+}

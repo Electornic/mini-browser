@@ -524,6 +524,51 @@ pub(crate) fn shift_layout_subtree(layout_box: &mut LayoutBox, dx: f32, dy: f32)
 /// from the `viewBox` ratio, else 300×150. Callers use this only where CSS gave no size. The
 /// engine doesn't paint inline SVG; the box keeps icons and icon-only
 /// buttons their real size.
+/// An inline `<svg>` with a `viewBox` and no size at all — no `width`/
+/// `height` from CSS (hints included) nor attributes — has a ratio but no
+/// natural size: Chrome makes it as wide as its containing block (CSS 2.1
+/// §10.3.2) and tall by the ratio, not 300×150 (compat round 7 3e — the
+/// google apps icon, a 24px box). The size for a `base`-wide containing
+/// block; `None` for anything else.
+pub(crate) fn svg_fill_size(node: &StyledNode, base: f32) -> Option<(f32, f32)> {
+    if !(base.is_finite() && base > 0.0) {
+        return None;
+    }
+    let ratio = svg_fill_ratio(node)?;
+    Some((base, (base / ratio).min(MAX_CSS_LENGTH)))
+}
+
+/// The ratio of an `<svg>` [`svg_fill_size`] applies to.
+pub(crate) fn svg_fill_ratio(node: &StyledNode) -> Option<f32> {
+    let NodeType::Element(element) = &node.node_type else {
+        return None;
+    };
+    if element.tag_name != "svg" {
+        return None;
+    }
+    let sized = |name: &str| {
+        element.attributes.contains_key(name)
+            || !matches!(node.value(name), None | Some(Value::Keyword(_)))
+    };
+    if sized("width") || sized("height") {
+        return None;
+    }
+    svg_view_box_ratio(element)
+}
+
+fn svg_view_box_ratio(element: &ElementData) -> Option<f32> {
+    let view_box = element.attributes.get("viewBox")?;
+    let numbers: Vec<f32> = view_box
+        .split(|c: char| c.is_whitespace() || c == ',')
+        .filter(|part| !part.is_empty())
+        .map(|part| part.parse::<f32>().ok())
+        .collect::<Option<_>>()?;
+    match numbers.as_slice() {
+        [_, _, w, h] if w.is_finite() && h.is_finite() && *w > 0.0 && *h > 0.0 => Some(w / h),
+        _ => None,
+    }
+}
+
 pub(crate) fn svg_intrinsic_size(node: &StyledNode, element: &ElementData) -> (f32, f32) {
     const DEFAULT: (f32, f32) = (300.0, 150.0);
     // The used CSS size when there is one (hints included), else the
@@ -553,17 +598,7 @@ pub(crate) fn svg_intrinsic_size(node: &StyledNode, element: &ElementData) -> (f
     };
     // viewBox = "min-x min-y width height" (commas allowed); width/height
     // must be positive for a ratio.
-    let ratio = element.attributes.get("viewBox").and_then(|view_box| {
-        let numbers: Vec<f32> = view_box
-            .split(|c: char| c.is_whitespace() || c == ',')
-            .filter(|part| !part.is_empty())
-            .map(|part| part.parse::<f32>().ok())
-            .collect::<Option<_>>()?;
-        match numbers.as_slice() {
-            [_, _, w, h] if w.is_finite() && h.is_finite() && *w > 0.0 && *h > 0.0 => Some(w / h),
-            _ => None,
-        }
-    });
+    let ratio = svg_view_box_ratio(element);
     let bounded = |v: f32| (v.is_finite() && v >= 0.0).then(|| v.min(MAX_CSS_LENGTH));
     match (px("width"), px("height")) {
         (Some(w), Some(h)) => (w, h),

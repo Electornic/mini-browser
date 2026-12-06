@@ -285,6 +285,7 @@ fn command_bottom(command: &render::DisplayCommand) -> f32 {
         render::DisplayCommand::RoundedBorder(border) => border.rect.y + border.rect.height,
         render::DisplayCommand::Text(text) => text.y + text.font_size,
         render::DisplayCommand::Image(image) => image.y + image.height,
+        render::DisplayCommand::Svg(svg) => svg.rect.y + svg.rect.height,
         render::DisplayCommand::Gradient(gradient) => gradient.rect.y + gradient.rect.height,
         render::DisplayCommand::BoxShadow(shadow) => shadow.rect.y + shadow.rect.height,
         render::DisplayCommand::ClipGroup(clip, inner) => inner
@@ -332,6 +333,7 @@ fn projected_command_bottom(command: &render::DisplayCommand, transform: render:
             height: image.height,
         },
         render::DisplayCommand::Gradient(gradient) => gradient.rect,
+        render::DisplayCommand::Svg(svg) => svg.rect,
         render::DisplayCommand::BoxShadow(shadow) => shadow.rect,
         // Inner groups should never appear in practice; treat as 0.
         render::DisplayCommand::TransformGroup(_, _)

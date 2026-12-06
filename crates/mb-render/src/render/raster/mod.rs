@@ -42,6 +42,9 @@ mod gradient;
 mod image;
 mod shadow;
 mod shapes;
+mod svg;
+#[cfg(test)]
+pub(crate) use svg::renders_so_far as svg_renders_so_far;
 pub(crate) mod text;
 
 use tiny_skia::{Color as TsColor, Pixmap};
@@ -269,6 +272,15 @@ fn rasterize_command(
                 draw_image(pixmap, image, transform)
             }
         }
+        DisplayCommand::Svg(svg) => {
+            if clipped {
+                crop(pixmap, svg.rect, transform, scissor, |sub, offset| {
+                    svg::draw_svg(sub, svg, offset)
+                });
+            } else {
+                svg::draw_svg(pixmap, svg, transform)
+            }
+        }
         DisplayCommand::Gradient(gradient) => {
             if clipped {
                 crop(pixmap, gradient.rect, transform, scissor, |sub, offset| {
@@ -361,6 +373,7 @@ fn command_bounds(command: &DisplayCommand, transform: Affine) -> Option<Rect> {
         DisplayCommand::SolidRect(_, rect) | DisplayCommand::RoundedRect(_, rect, _) => *rect,
         DisplayCommand::RoundedBorder(border) => border.rect,
         DisplayCommand::Gradient(gradient) => gradient.rect,
+        DisplayCommand::Svg(svg) => svg.rect,
         DisplayCommand::Image(image) => Rect {
             x: image.x,
             y: image.y,

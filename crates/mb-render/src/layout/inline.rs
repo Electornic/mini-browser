@@ -1017,6 +1017,9 @@ fn layout_inline_block_node_as(
 /// no-fonts test path). Percent heights should reference the parent's
 /// height, but only `parent_width` is on hand — toy pages haven't needed it.
 fn inline_content_size(node: &StyledNode, parent_width: f32) -> (f32, f32) {
+    if let Some(size) = super::properties::svg_fill_size(node, parent_width) {
+        return size;
+    }
     let declared_width = content_width_value(node, "width", parent_width)
         .or_else(|| ratio_content_width(node, parent_width).filter(|_| is_replaced(node)))
         .or_else(|| intrinsic_width(node));

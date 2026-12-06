@@ -478,6 +478,7 @@ pub(super) mod reference {
                 })
             }),
             pseudo: node.pseudo,
+            svg: node.svg.clone(),
         }
     }
 

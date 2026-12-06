@@ -26,6 +26,9 @@
 //                             page (a read-only question about the layout).
 //   overlap URL               pairs of visible painted Text commands whose
 //                             boxes overlap (the 9.webp symptom), counted.
+//   shot URL OUT.ppm          settle, then write the frame as a binary PPM
+//                             (compat round 7 3-2 — for a person to look at;
+//                             real-site frames stay outside the repo).
 //
 // MB_QA_SHELL_LOAD=1 loads the page the way mb-shell's start URL did
 // before round 7 0a (no linked sheets) instead of the navigation's install
@@ -508,6 +511,19 @@ fn mode_overlap(mut browser: BrowserState) {
     println!("texts {} overlapping pairs {pairs}", boxes.len());
 }
 
+fn mode_shot(mut browser: BrowserState, out: &str) {
+    idle(&mut browser, Duration::from_millis(1500));
+    let commands = frame(&mut browser, WindowInput::default());
+    let (width, height) = window();
+    let pixels = mb_render::render::rasterize(&commands, width, height);
+    let mut bytes = format!("P6\n{width} {height}\n255\n").into_bytes();
+    for pixel in pixels {
+        bytes.extend_from_slice(&[(pixel >> 16) as u8, (pixel >> 8) as u8, pixel as u8]);
+    }
+    std::fs::write(out, bytes).expect("write");
+    println!("wrote {out}");
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mode = args.first().expect("usage: live_qa MODE ...").clone();
@@ -523,6 +539,7 @@ fn main() {
         "enter" => mode_enter(browser, &rest[0], &rest[1]),
         "boxes" => mode_boxes(browser, &rest),
         "overlap" => mode_overlap(browser),
+        "shot" => mode_shot(browser, &rest[0]),
         "js" => {
             let mut browser = browser;
             let settle = std::env::var("MB_QA_IDLE_MS")

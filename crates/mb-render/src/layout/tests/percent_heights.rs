@@ -56,7 +56,10 @@ fn size_of(layout: &LayoutBox, class: &str) -> (f32, f32) {
 /// Inline `<svg>` is a replaced element (follow-up F1): its size comes
 /// from `width`/`height` attributes, a missing one from the `viewBox`
 /// ratio, else 300×150 — and CSS still wins. Every layout path: inline
-/// flow, block, flex (taffy), legacy boundary.
+/// flow, block, flex (taffy), legacy boundary. A `viewBox` alone (a ratio,
+/// no size) fills the containing block's width like Chrome (compat round
+/// 7 3e) — except as a flex item, still 300×150 there (not compared with
+/// Chrome).
 #[test]
 fn inline_svg_takes_its_attribute_size() {
     let svg = |attrs: &str| {
@@ -89,6 +92,11 @@ fn inline_svg_takes_its_attribute_size() {
                 css,
                 (800.0, 600.0),
             );
+            let size = if attrs == r#"viewBox="0 0 24 24""# && !wrap_open.contains("flex") {
+                (800.0, 800.0)
+            } else {
+                size
+            };
             assert_eq!(size_of(&layout, "s"), size, "{attrs} in {wrap_open}{css}");
         }
     }

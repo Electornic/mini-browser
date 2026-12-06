@@ -456,6 +456,7 @@ pub(super) fn check_commands(commands: &[DisplayCommand]) -> Result<(), Failure>
                 width: i.width,
                 height: i.height,
             }),
+            DisplayCommand::Svg(s) => Some(s.rect),
             DisplayCommand::TransformGroup(_, inner) => {
                 check_commands(inner)?;
                 None

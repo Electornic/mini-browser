@@ -161,6 +161,9 @@ pub enum DisplayCommand {
     RoundedBorder(RoundedBorderCommand),
     Text(TextCommand),
     Image(ImageCommand),
+    /// An inline `<svg>` (compat round 7 3e), rasterized at draw time at
+    /// the device size of its rect (cached — `raster::svg`).
+    Svg(SvgCommand),
     /// Linear or radial gradient fill. Stops are pre-resolved to absolute
     /// positions in 0..1 along the gradient axis so the rasterizer doesn't
     /// have to redo the auto-position math.
@@ -414,6 +417,23 @@ pub struct ImageCommand {
     pub tile: Option<crate::layout::Rect>,
 }
 
+/// An inline `<svg>`'s document drawn into `rect` (its content box).
+#[derive(Debug, Clone, PartialEq)]
+pub struct SvgCommand {
+    pub rect: Rect,
+    /// The CSS px size the document is laid out at — the box's, before any
+    /// device scale (`scale_display_list` scales `rect` only).
+    pub css_width: f32,
+    pub css_height: f32,
+    pub source: std::rc::Rc<crate::style::InlineSvg>,
+    /// The box's opacity (ancestors' included).
+    pub opacity: f32,
+    /// Mirrored by a negative-scale transform baked into `rect`
+    /// (`transform: scaleX(-1)` chevrons).
+    pub flip_x: bool,
+    pub flip_y: bool,
+}
+
 /// Multiply every coordinate, size and font size in a display list by
 /// `factor`. Used to paint a list laid out in CSS px onto a HiDPI surface
 /// (device pixel ratio > 1): text is re-shaped at the larger size instead of
@@ -471,6 +491,10 @@ pub fn scale_display_list(commands: &[DisplayCommand], factor: f32) -> Vec<Displ
                 height: image.height * factor,
                 tile: image.tile.as_ref().map(rect),
                 ..image.clone()
+            }),
+            DisplayCommand::Svg(svg) => DisplayCommand::Svg(SvgCommand {
+                rect: rect(&svg.rect),
+                ..svg.clone()
             }),
             DisplayCommand::Gradient(gradient) => DisplayCommand::Gradient(GradientCommand {
                 rect: rect(&gradient.rect),

@@ -852,7 +852,26 @@ fn build_taffy_node(tree: &mut TaffyTree<NodeBoundary>, node: &StyledNode) -> Op
         let mut children = Vec::new();
         for (index, slot) in native_child_slots(node).into_iter().enumerate() {
             let id = match slot {
-                BlockChild::Single(i) => build_taffy_node(tree, &node.children[i])?,
+                BlockChild::Single(i) => {
+                    let child = &node.children[i];
+                    let id = build_taffy_node(tree, child)?;
+                    // A block `<svg>` with only a ratio fills the block's
+                    // width (compat round 7 3e — `svg_fill_size`); as a
+                    // flex or grid item it keeps its 300×150.
+                    if let Some(ratio) = super::properties::svg_fill_ratio(child).filter(|_| {
+                        !super::flex::is_flex_container(node)
+                            && !super::grid::is_grid_container(node)
+                    }) && let Ok(mut style) = tree.style(id).cloned()
+                    {
+                        style.size = Size {
+                            width: Dimension::auto(),
+                            height: Dimension::auto(),
+                        };
+                        style.aspect_ratio = Some(ratio);
+                        tree.set_style(id, style).ok()?;
+                    }
+                    id
+                }
                 BlockChild::InlineRun(range) => tree
                     .new_leaf_with_context(
                         Style {

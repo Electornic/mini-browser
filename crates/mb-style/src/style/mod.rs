@@ -3,7 +3,10 @@ mod counters;
 mod defaults;
 mod presentational;
 mod shadow;
+mod svg;
 mod variables;
+
+pub use svg::InlineSvg;
 
 use cascade::{PseudoHost, element_hashes, match_generated, resolve_generated, specified_values};
 use variables::{CustomScope, VarMemo, resolve_var_references};
@@ -67,6 +70,10 @@ pub struct StyledNode {
     /// inline size memo, the clip and scroll tables). Only layout's box
     /// tree (`layout::box_tree::prepare`) puts these nodes in a tree.
     pub pseudo: Option<PseudoPart>,
+    /// An inline `<svg>`'s document (compat round 7 3e): its descendants
+    /// are styled and serialized here instead of being `children` — the
+    /// `<svg>` is one replaced box for layout, painted from this markup.
+    pub svg: Option<Rc<InlineSvg>>,
 }
 
 /// `::before` or `::after`.
@@ -331,6 +338,7 @@ fn style_pass(
         media_context: media,
         shadow_scopes: RefCell::new(HashMap::new()),
         flat_depth: Cell::new(0),
+        svg_ids: RefCell::new(svg::IdIndex::default()),
     };
     let matching_state = MatchingState {
         hover: state.hover,
@@ -432,6 +440,9 @@ pub(super) struct Cascade<'a> {
     /// Flat-tree depth of the node being styled below the pass root
     /// (`MAX_FLAT_DEPTH`).
     pub flat_depth: Cell<usize>,
+    /// The document's ids, for inline `<svg>` references to elements
+    /// outside the `<svg>` (compat round 7 3e) — built on first use.
+    pub(crate) svg_ids: RefCell<svg::IdIndex>,
 }
 
 impl Cascade<'_> {
@@ -527,9 +538,11 @@ fn style_tree_inner(
     if own_inert || parent_values.is_some_and(|values| values.contains_key(INERT_FLAG)) {
         specified_values.insert(INERT_FLAG.to_string(), Value::Keyword("inert".into()));
     }
-    // An inline `<svg>` is replaced content (follow-up F1): the engine
-    // doesn't render SVG, and its `<title>`/`<text>`/shapes must not lay
-    // out as page boxes — layout sizes the `<svg>` box from its attributes.
+    // An inline `<svg>` is replaced content (follow-up F1): its
+    // `<title>`/`<text>`/shapes must not lay out as page boxes — layout
+    // sizes the `<svg>` box from its attributes. Its descendants are still
+    // styled (page CSS reaches `path`, `g` …), then serialized into the
+    // node's markup instead of its children (compat round 7 3e).
     let replaced = matches!(&node_data.node_type,
         NodeType::Element(element) if element.tag_name == "svg");
     // Counters (compat round 6 3c), in CSS Lists 3 order: the element's
@@ -579,7 +592,7 @@ fn style_tree_inner(
     };
     let children = flat_children
         .iter()
-        .filter(|_| !replaced && !too_deep)
+        .filter(|_| !too_deep)
         // Comments (round 6 1a) are tree nodes but never styled or laid
         // out — the styled tree, and everything built from it, has none.
         .filter(|&&child_id| !document.is_comment(child_id))
@@ -594,7 +607,7 @@ fn style_tree_inner(
                 state,
             )
         })
-        .collect();
+        .collect::<Vec<_>>();
     cascade.flat_depth.set(cascade.flat_depth.get() - 1);
     {
         let mut filter = cascade.ancestor_filter.borrow_mut();
@@ -618,7 +631,7 @@ fn style_tree_inner(
         || generated.has_boxes()
         || generated.marker.is_some())
     .then(|| Box::new(generated));
-    StyledNode {
+    let mut node = StyledNode {
         node_id,
         node_type: node_data.node_type.clone(),
         specified_values,
@@ -626,7 +639,19 @@ fn style_tree_inner(
         contents_ancestors: Vec::new(),
         generated,
         pseudo: None,
+        svg: None,
+    };
+    if replaced {
+        node.svg = svg::serialize(
+            &node,
+            parent_values,
+            document,
+            &mut cascade.svg_ids.borrow_mut(),
+        )
+        .map(Rc::new);
+        node.children = Vec::new();
     }
+    node
 }
 
 /// Computed values from one node's cascaded values (`cascaded` — custom
@@ -868,6 +893,20 @@ pub(super) const INHERITED_PROPERTIES: &[&str] = &[
     // Compat round 7 3b: CSS inherits it — a block or inline-block inside
     // an indented container indents its own first line (Chrome too).
     "text-indent",
+    // Compat round 7 3e: SVG paint inherits — `fill` on a button reaches
+    // the icon `<svg>` in it, `fill` on the `<svg>` its paths (`style::svg`
+    // writes what each element ends up with into the markup).
+    "fill",
+    "fill-opacity",
+    "fill-rule",
+    "stroke",
+    "stroke-dasharray",
+    "stroke-dashoffset",
+    "stroke-linecap",
+    "stroke-linejoin",
+    "stroke-miterlimit",
+    "stroke-opacity",
+    "stroke-width",
 ];
 
 /// Replace `currentcolor` keywords with the computed `color` (see the call).

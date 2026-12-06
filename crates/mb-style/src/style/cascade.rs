@@ -707,6 +707,7 @@ fn pseudo_box(
             contents_ancestors: Vec::new(),
             generated: None,
             pseudo: Some(part(children.len() + 1)),
+            svg: None,
         });
     }
     Some(StyledNode {
@@ -720,6 +721,7 @@ fn pseudo_box(
         contents_ancestors: Vec::new(),
         generated: None,
         pseudo: Some(part(0)),
+        svg: None,
     })
 }
 

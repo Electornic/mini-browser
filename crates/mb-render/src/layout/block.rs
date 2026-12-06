@@ -75,6 +75,7 @@ pub(super) fn layout_node_sized(
     let specified_width = used_width
         .or_else(|| content_width_value(node, "width", parent_width))
         .or_else(|| ratio_content_width(node, parent_width))
+        .or_else(|| super::properties::svg_fill_size(node, parent_width).map(|(w, _)| w))
         .or_else(|| intrinsic_width(node));
     let left_auto = used_width.is_none() && is_auto(node, "margin-left");
     let right_auto = used_width.is_none() && is_auto(node, "margin-right");
@@ -179,7 +180,10 @@ pub(super) fn layout_node_sized(
     let content_height = match (own_height, ratio_height) {
         (Some(height), _) => height,
         (None, Some(ratio)) => ratio_used_height(node, ratio, auto_content_height),
-        (None, None) => clamp_height(node, auto_content_height.max(intrinsic_height(node))),
+        (None, None) => match super::properties::svg_fill_size(node, content_width) {
+            Some((width, height)) if width > 0.0 => clamp_height(node, height),
+            _ => clamp_height(node, auto_content_height.max(intrinsic_height(node))),
+        },
     };
 
     let dimensions = Dimensions {

@@ -167,35 +167,9 @@ fn looks_like_svg(bytes: &[u8]) -> bool {
 }
 
 fn decode_svg(url: Url, bytes: &[u8]) -> Result<LoadedImage, ResourceError> {
-    use resvg::tiny_skia;
-    use resvg::usvg;
-
-    let opts = usvg::Options::default();
-    // Parse the XML ourselves first (same options as `Tree::from_data`) to
-    // bound the nesting: usvg's converter and resvg's renderer recurse per
-    // element, and 1 000 nested `<svg>` viewports overflowed the 2 MB stack
-    // of the image loader's threads at ~630 levels — an abort, below usvg's
-    // own 1 024-level limit (compat round 3 0c). roxmltree itself is
-    // iterative.
     let text = std::str::from_utf8(bytes)
         .map_err(|_| ResourceError::DecodeImage("svg: not UTF-8".into()))?;
-    let xml = usvg::roxmltree::Document::parse_with_options(
-        text,
-        usvg::roxmltree::ParsingOptions {
-            allow_dtd: true,
-            ..Default::default()
-        },
-    )
-    .map_err(|error| {
-        ResourceError::DecodeImage(format!("SVG data parsing failed cause {error}"))
-    })?;
-    if xml_depth(&xml) > MAX_SVG_ELEMENT_DEPTH {
-        return Err(ResourceError::DecodeImage(
-            "svg: elements nested too deep".into(),
-        ));
-    }
-    let tree = usvg::Tree::from_xmltree(&xml, &opts)
-        .map_err(|error| ResourceError::DecodeImage(error.to_string()))?;
+    let tree = parse_svg_tree(text)?;
     // The document's own width/height is page input: `width="1e9"
     // height="1e9"` is a few bytes asking for a ~4e18-byte pixmap, and an
     // allocation failure aborts (tiny-skia only bounds the row width; the
@@ -217,6 +191,124 @@ fn decode_svg(url: Url, bytes: &[u8]) -> Result<LoadedImage, ResourceError> {
         raster_side(svg_size.width()),
         raster_side(svg_size.height()),
     );
+    let pixmap = render_svg_tree(&tree, width, height, scale, scale)?;
+
+    // tiny-skia hands back premultiplied RGBA. The renderer's draw_image
+    // path always paints with alpha=255 (the existing raster format is
+    // 0xRRGGBB), so transparent SVG regions are flattened against white
+    // here — that matches what a logo on a white page would look like.
+    let pixels = pixmap
+        .pixels()
+        .iter()
+        .map(|p| {
+            let a = f32::from(p.alpha()) / 255.0;
+            let r = f32::from(p.red()) + (1.0 - a) * 255.0;
+            let g = f32::from(p.green()) + (1.0 - a) * 255.0;
+            let b = f32::from(p.blue()) + (1.0 - a) * 255.0;
+            (clamp_u8(r) << 16) | (clamp_u8(g) << 8) | clamp_u8(b)
+        })
+        .collect();
+
+    Ok(LoadedImage {
+        url,
+        width: width as usize,
+        height: height as usize,
+        pixels,
+    })
+}
+
+/// An SVG drawn to premultiplied RGBA bytes (tiny-skia's pixmap layout,
+/// row-major, `width * height * 4`) — [`rasterize_svg_markup`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct SvgRaster {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+}
+
+/// Draw an SVG document (an inline `<svg>` serialized by the style pass,
+/// compat round 7 3e) into a `width` × `height` pixel raster: the
+/// document's own size (its root `width`/`height`) is stretched to fill
+/// it, so a caller passes the device-pixel size of the box it paints. The
+/// same parser and guards as `<img src=*.svg>` ([`decode_image`]): nesting
+/// depth, the reachable canvas range, the isolated-layer budget and a
+/// caught renderer panic. A side past [`MAX_SVG_RASTER_SIDE`] is scaled
+/// down (both sides, keeping the ratio) — the caller draws the raster at
+/// its box size anyway.
+pub fn rasterize_svg_markup(
+    markup: &str,
+    width: u32,
+    height: u32,
+) -> Result<SvgRaster, ResourceError> {
+    if width == 0 || height == 0 {
+        return Err(ResourceError::DecodeImage("svg: zero-sized pixmap".into()));
+    }
+    let tree = parse_svg_tree(markup)?;
+    let size = tree.size();
+    let longest = width.max(height) as f32;
+    let fit = if longest > MAX_SVG_RASTER_SIDE as f32 {
+        MAX_SVG_RASTER_SIDE as f32 / longest
+    } else {
+        1.0
+    };
+    let side = |v: u32| ((v as f32 * fit).round() as u32).clamp(1, MAX_SVG_RASTER_SIDE as u32);
+    let (width, height) = (side(width), side(height));
+    let scale_x = width as f32 / size.width();
+    let scale_y = height as f32 / size.height();
+    let pixmap = render_svg_tree(&tree, width, height, scale_x, scale_y)?;
+    Ok(SvgRaster {
+        width,
+        height,
+        rgba: pixmap.take(),
+    })
+}
+
+/// Parse SVG text into a usvg tree, refusing documents nested deeper than
+/// [`MAX_SVG_ELEMENT_DEPTH`].
+fn parse_svg_tree(text: &str) -> Result<resvg::usvg::Tree, ResourceError> {
+    use resvg::usvg;
+
+    let opts = usvg::Options::default();
+    // Parse the XML ourselves first (same options as `Tree::from_data`) to
+    // bound the nesting: usvg's converter and resvg's renderer recurse per
+    // element, and 1 000 nested `<svg>` viewports overflowed the 2 MB stack
+    // of the image loader's threads at ~630 levels — an abort, below usvg's
+    // own 1 024-level limit (compat round 3 0c). roxmltree itself is
+    // iterative.
+    let xml = usvg::roxmltree::Document::parse_with_options(
+        text,
+        usvg::roxmltree::ParsingOptions {
+            allow_dtd: true,
+            ..Default::default()
+        },
+    )
+    .map_err(|error| {
+        ResourceError::DecodeImage(format!("SVG data parsing failed cause {error}"))
+    })?;
+    if xml_depth(&xml) > MAX_SVG_ELEMENT_DEPTH {
+        return Err(ResourceError::DecodeImage(
+            "svg: elements nested too deep".into(),
+        ));
+    }
+    usvg::Tree::from_xmltree(&xml, &opts)
+        .map_err(|error| ResourceError::DecodeImage(error.to_string()))
+}
+
+/// Render `tree` scaled by (`scale_x`, `scale_y`) into a fresh `width` ×
+/// `height` pixmap, after the range and layer checks.
+fn render_svg_tree(
+    tree: &resvg::usvg::Tree,
+    width: u32,
+    height: u32,
+    scale_x: f32,
+    scale_y: f32,
+) -> Result<resvg::tiny_skia::Pixmap, ResourceError> {
+    use resvg::tiny_skia;
+
+    if !(scale_x.is_finite() && scale_y.is_finite() && scale_x > 0.0 && scale_y > 0.0) {
+        return Err(ResourceError::DecodeImage("svg: zero-sized pixmap".into()));
+    }
+    let scale = scale_x.max(scale_y);
     // tiny-skia only rejects paths beyond f32's range; past ~1e9 px its
     // fixed-point scan converter indexes out of bounds, and for some shapes
     // the panic repeats in `SuperBlitter`'s `Drop` while unwinding — a
@@ -268,37 +360,15 @@ fn decode_svg(url: Url, bytes: &[u8]) -> Result<LoadedImage, ResourceError> {
     // safety: on a panic the half-drawn pixmap is dropped unread.
     let rendered = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         resvg::render(
-            &tree,
-            tiny_skia::Transform::from_scale(scale, scale),
+            tree,
+            tiny_skia::Transform::from_scale(scale_x, scale_y),
             &mut pixmap.as_mut(),
         );
     }));
     if rendered.is_err() {
         return Err(ResourceError::DecodeImage("svg: renderer panicked".into()));
     }
-
-    // tiny-skia hands back premultiplied RGBA. The renderer's draw_image
-    // path always paints with alpha=255 (the existing raster format is
-    // 0xRRGGBB), so transparent SVG regions are flattened against white
-    // here — that matches what a logo on a white page would look like.
-    let pixels = pixmap
-        .pixels()
-        .iter()
-        .map(|p| {
-            let a = f32::from(p.alpha()) / 255.0;
-            let r = f32::from(p.red()) + (1.0 - a) * 255.0;
-            let g = f32::from(p.green()) + (1.0 - a) * 255.0;
-            let b = f32::from(p.blue()) + (1.0 - a) * 255.0;
-            (clamp_u8(r) << 16) | (clamp_u8(g) << 8) | clamp_u8(b)
-        })
-        .collect();
-
-    Ok(LoadedImage {
-        url,
-        width: width as usize,
-        height: height as usize,
-        pixels,
-    })
+    Ok(pixmap)
 }
 
 /// The deepest element nesting in `doc`, iteratively.

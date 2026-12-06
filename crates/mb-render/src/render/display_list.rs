@@ -159,6 +159,10 @@ pub fn translate(mut commands: Vec<DisplayCommand>, dx: f32, dy: f32) -> Vec<Dis
                     tile.y += dy;
                 }
             }
+            DisplayCommand::Svg(svg) => {
+                svg.rect.x += dx;
+                svg.rect.y += dy;
+            }
             DisplayCommand::Gradient(gradient) => {
                 gradient.rect.x += dx;
                 gradient.rect.y += dy;
@@ -333,6 +337,9 @@ fn paint_self(
         commands.push(command);
     }
     commands.extend(border_commands(layout_box, alpha));
+    if let Some(command) = svg_command(layout_box, alpha) {
+        commands.push(command);
+    }
     if let Some(command) = text_shadow_command(layout_box, alpha) {
         commands.push(command);
     }
@@ -699,6 +706,11 @@ fn bake_axis_aligned(commands: &mut [DisplayCommand], transform: Affine) {
                     tile.height *= transform.d;
                 }
             }
+            DisplayCommand::Svg(svg) => {
+                transform_rect_in_place(&mut svg.rect, transform);
+                svg.flip_x ^= transform.a < 0.0;
+                svg.flip_y ^= transform.d < 0.0;
+            }
             DisplayCommand::Gradient(gradient) => {
                 transform_rect_in_place(&mut gradient.rect, transform)
             }
@@ -877,6 +889,26 @@ fn background_command(layout_box: &LayoutBox, alpha: f32) -> Option<DisplayComma
     } else {
         Some(DisplayCommand::RoundedRect(color, rect, radii))
     }
+}
+
+/// An inline `<svg>` box's document, drawn into its content box (compat
+/// round 7 3e).
+fn svg_command(layout_box: &LayoutBox, alpha: f32) -> Option<DisplayCommand> {
+    let node = layout_box.styled_node()?;
+    let source = node.svg.as_ref()?;
+    let rect = layout_box.dimensions.content;
+    if !(rect.width > 0.0 && rect.height > 0.0 && alpha > 0.0) {
+        return None;
+    }
+    Some(DisplayCommand::Svg(crate::render::SvgCommand {
+        rect,
+        css_width: rect.width,
+        css_height: rect.height,
+        source: source.clone(),
+        opacity: alpha.clamp(0.0, 1.0),
+        flip_x: false,
+        flip_y: false,
+    }))
 }
 
 fn background_image_command(layout_box: &LayoutBox, ctx: &PaintContext) -> Option<DisplayCommand> {
