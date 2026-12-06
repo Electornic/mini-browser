@@ -14,6 +14,7 @@ use crate::{
 
 mod damage;
 mod display_list;
+mod mask;
 mod raster;
 
 pub use damage::{Damage, PixelRegion, damage_between, rasterize_region_into};
@@ -415,6 +416,12 @@ pub struct ImageCommand {
     /// `x`/`y` — `background-size` (step 1b). The box rect clips it. When
     /// set it replaces both legacy shapes above (stretch / sprite offset).
     pub tile: Option<crate::layout::Rect>,
+    /// A `mask-image` (compat round 7 3f): paint this colour through the
+    /// image's alpha instead of the image itself.
+    pub tint: Option<Color>,
+    /// Tile the image across the box (`mask-repeat: repeat`) instead of
+    /// padding its edges — only with a `tile`.
+    pub repeat: bool,
 }
 
 /// An inline `<svg>`'s document drawn into `rect` (its content box).

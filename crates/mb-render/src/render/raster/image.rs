@@ -27,9 +27,11 @@ pub(super) fn draw_image(pixmap: &mut Pixmap, image: &ImageCommand, transform: A
 
     // Stage the source pixels into a tiny-skia tile pixmap once, then
     // rely on the Pattern shader to handle scaling + rotation natively.
-    // Source pixels arrive as 0xRRGGBB (alpha-stripped); bake them into
-    // RGBA bytes with alpha=255 — the test surface treats every loaded
-    // image as fully opaque.
+    // Source pixels arrive as 0xTTRRGGBB — flattened on white, TT = 255 −
+    // alpha (`LoadedImage::pixels`, compat round 7 3f) — so the
+    // premultiplied colour tiny-skia wants is `RGB − TT`; an opaque pixel
+    // (TT = 0) is staged exactly as before. A mask (`tint`) keeps only the
+    // alpha and paints the tint colour through it.
     let sw = image.source_width as u32;
     let sh = image.source_height as u32;
     let Some(mut tile) = Pixmap::new(sw, sh) else {
@@ -37,6 +39,10 @@ pub(super) fn draw_image(pixmap: &mut Pixmap, image: &ImageCommand, transform: A
     };
     {
         let dst = tile.data_mut();
+        let tint = image.tint.map(|c| {
+            let a = u32::from(c.a);
+            [u32::from(c.r), u32::from(c.g), u32::from(c.b), a]
+        });
         for (i, &pixel) in image
             .pixels
             .iter()
@@ -44,10 +50,22 @@ pub(super) fn draw_image(pixmap: &mut Pixmap, image: &ImageCommand, transform: A
             .enumerate()
         {
             let off = i * 4;
-            dst[off] = ((pixel >> 16) & 0xFF) as u8;
-            dst[off + 1] = ((pixel >> 8) & 0xFF) as u8;
-            dst[off + 2] = (pixel & 0xFF) as u8;
-            dst[off + 3] = 255;
+            let clear = pixel >> 24;
+            let alpha = 255 - clear;
+            if let Some([r, g, b, a]) = tint {
+                let alpha = (alpha * a + 127) / 255;
+                let premul = |c: u32| ((c * alpha + 127) / 255) as u8;
+                dst[off] = premul(r);
+                dst[off + 1] = premul(g);
+                dst[off + 2] = premul(b);
+                dst[off + 3] = alpha as u8;
+            } else {
+                let premul = |c: u32| c.saturating_sub(clear).min(alpha) as u8;
+                dst[off] = premul((pixel >> 16) & 0xFF);
+                dst[off + 1] = premul((pixel >> 8) & 0xFF);
+                dst[off + 2] = premul(pixel & 0xFF);
+                dst[off + 3] = alpha as u8;
+            }
         }
     }
 
@@ -80,15 +98,21 @@ pub(super) fn draw_image(pixmap: &mut Pixmap, image: &ImageCommand, transform: A
         TsTransform::from_scale(scale_x, scale_y).post_translate(image.x, image.y)
     };
 
+    // A mask is an icon drawn at whatever size the page asked: smooth it
+    // when scaled (images keep the crisp nearest-neighbour look they had).
+    let filter = if image.tint.is_some() {
+        FilterQuality::Bilinear
+    } else {
+        FilterQuality::Nearest
+    };
+    let spread = if image.repeat && image.tile.is_some() {
+        SpreadMode::Repeat
+    } else {
+        SpreadMode::Pad
+    };
     let paint = Paint {
         anti_alias: false,
-        shader: Pattern::new(
-            tile.as_ref(),
-            SpreadMode::Pad,
-            FilterQuality::Nearest,
-            1.0,
-            pattern_transform,
-        ),
+        shader: Pattern::new(tile.as_ref(), spread, filter, 1.0, pattern_transform),
         ..Default::default()
     };
 

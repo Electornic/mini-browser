@@ -159,6 +159,12 @@ fn parse_declaration_value<'i>(
         "list-style-type" => return single(parse_list_style_type(input)?),
         "outline" => return parse_outline_shorthand(input),
         "background-image" => return single(parse_background_image_list(input)?),
+        // Compat round 7 3f: one mask image, painted as an alpha mask.
+        "mask" => return parse_mask_shorthand(input),
+        "mask-image" => return single(parse_background_image_list(input)?),
+        "mask-size" => return single(parse_background_size(input)?),
+        "mask-position" => return parse_mask_position(input),
+        "mask-repeat" => return single(parse_mask_repeat(input)?),
         // Step 5c-4: parsed, nothing reads them yet.
         "object-position" => {
             return single(position::parse_position_property(
@@ -563,6 +569,18 @@ fn longhands_of(name: &str) -> Vec<String> {
         .map(String::from)
         .to_vec(),
         "background-position" => ["background-position-x", "background-position-y"]
+            .map(String::from)
+            .to_vec(),
+        "mask" => [
+            "mask-image",
+            "mask-position-x",
+            "mask-position-y",
+            "mask-size",
+            "mask-repeat",
+        ]
+        .map(String::from)
+        .to_vec(),
+        "mask-position" => ["mask-position-x", "mask-position-y"]
             .map(String::from)
             .to_vec(),
         "grid-template" => [

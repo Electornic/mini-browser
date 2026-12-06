@@ -300,13 +300,26 @@ struct BackgroundLayer {
     image: Option<Value>,
     position: Vec<Value>,
     size: Option<Value>,
+    /// The `<repeat-style>` keywords as written (one or two).
+    repeat: Vec<String>,
 }
 
 fn parse_background_layer<'i>(input: &mut CssParser<'i>) -> Result<BackgroundLayer, ParseError> {
+    parse_layer(input, false)
+}
+
+/// One `mask` layer (compat round 7 3f): a `background` layer without a
+/// colour, plus the mask-only keywords (mode, composite, the SVG boxes).
+fn parse_mask_layer<'i>(input: &mut CssParser<'i>) -> Result<BackgroundLayer, ParseError> {
+    parse_layer(input, true)
+}
+
+fn parse_layer<'i>(input: &mut CssParser<'i>, mask: bool) -> Result<BackgroundLayer, ParseError> {
     let mut color: Option<Value> = None;
     let mut image: Option<Value> = None;
     let mut position: Vec<Value> = Vec::new();
     let mut size: Option<Value> = None;
+    let mut repeat: Vec<String> = Vec::new();
     loop {
         input.skip_whitespace();
         if input.is_exhausted() {
@@ -334,15 +347,21 @@ fn parse_background_layer<'i>(input: &mut CssParser<'i>) -> Result<BackgroundLay
         let start = input.position().byte_index();
         let value = parse_color_value(input)?;
         match value {
-            Value::Color(_) if color.is_none() => color = Some(value),
+            Value::Color(_) if color.is_none() && !mask => color = Some(value),
             // `background: currentColor` (5c-3).
-            Value::Keyword(ref k) if k == "currentcolor" && color.is_none() => color = Some(value),
+            Value::Keyword(ref k) if k == "currentcolor" && color.is_none() && !mask => {
+                color = Some(value)
+            }
             Value::ImageUrl(_) | Value::Gradient(_) if image.is_none() => image = Some(value),
             Value::Keyword(ref k) if k.eq_ignore_ascii_case("none") && image.is_none() => {
                 image = Some(Value::Keyword("none".into()))
             }
-            // repeat / attachment / box keywords: accepted, not modelled.
+            Value::Keyword(ref k) if is_repeat_keyword(k) && repeat.len() < 2 => {
+                repeat.push(k.to_ascii_lowercase());
+            }
+            // attachment / box keywords: accepted, not modelled.
             Value::Keyword(ref k) if is_background_keyword(k) => {}
+            Value::Keyword(ref k) if mask && is_mask_keyword(k) => {}
             other => {
                 return Err(ParseError::new(
                     start,
@@ -356,7 +375,60 @@ fn parse_background_layer<'i>(input: &mut CssParser<'i>) -> Result<BackgroundLay
         image,
         position,
         size,
+        repeat,
     })
+}
+
+fn is_repeat_keyword(keyword: &str) -> bool {
+    matches!(
+        keyword.to_ascii_lowercase().as_str(),
+        "repeat" | "no-repeat" | "repeat-x" | "repeat-y" | "space" | "round"
+    )
+}
+
+/// `mask` layer keywords besides the background ones: `<masking-mode>`,
+/// `<compositing-operator>` and the SVG `<geometry-box>`es — parsed, not
+/// modelled.
+fn is_mask_keyword(keyword: &str) -> bool {
+    matches!(
+        keyword.to_ascii_lowercase().as_str(),
+        "alpha"
+            | "luminance"
+            | "match-source"
+            | "add"
+            | "subtract"
+            | "intersect"
+            | "exclude"
+            | "no-clip"
+            | "margin-box"
+            | "fill-box"
+            | "stroke-box"
+            | "view-box"
+    )
+}
+
+/// `<repeat-style>` as one keyword: `repeat`, `no-repeat`, `repeat-x` or
+/// `repeat-y` — the two-value form folded (`repeat no-repeat` is
+/// `repeat-x`); `space` / `round` tile like `repeat` (approximation).
+fn repeat_style(words: &[String]) -> Option<&'static str> {
+    let axis = |word: &str| word != "no-repeat";
+    match words {
+        [one] => Some(match one.as_str() {
+            "no-repeat" => "no-repeat",
+            "repeat-x" => "repeat-x",
+            "repeat-y" => "repeat-y",
+            _ => "repeat",
+        }),
+        [x, y] if !x.starts_with("repeat-") && !y.starts_with("repeat-") => {
+            Some(match (axis(x), axis(y)) {
+                (true, true) => "repeat",
+                (true, false) => "repeat-x",
+                (false, true) => "repeat-y",
+                (false, false) => "no-repeat",
+            })
+        }
+        _ => None,
+    }
 }
 
 /// The `,`-separated items of a list value, each through `item` (5c-3).
@@ -556,6 +628,93 @@ pub(super) fn parse_background_position<'i>(
         decl("background-position-x", x),
         decl("background-position-y", y),
     ])
+}
+
+/// `mask` (compat round 7 3f): the `background` layer grammar without a
+/// colour. Like `background` the topmost layer with an image wins (one
+/// mask image is painted); unlike it, an omitted position / size / repeat
+/// resets to its initial value (`0% 0%`, `auto`, `repeat`) — all four are
+/// read by paint.
+pub(super) fn parse_mask_shorthand<'i>(
+    input: &mut CssParser<'i>,
+) -> Result<Vec<Declaration>, ParseError> {
+    let layers = comma_list(input, parse_mask_layer)?;
+    let top = layers
+        .iter()
+        .find(|layer| matches!(layer.image, Some(Value::ImageUrl(_) | Value::Gradient(_))))
+        .or(layers.first())
+        .ok_or_else(|| ParseError::new(input.position().byte_index(), "mask: empty"))?;
+    let repeat = if top.repeat.is_empty() {
+        "repeat"
+    } else {
+        repeat_style(&top.repeat).ok_or_else(|| {
+            ParseError::new(input.position().byte_index(), "mask: bad repeat style")
+        })?
+    };
+    let zero = Value::Length(0.0, Unit::Percent);
+    let x = top.position.first().cloned().unwrap_or(zero.clone());
+    let y = top.position.get(1).cloned().unwrap_or(zero);
+    Ok(vec![
+        decl(
+            "mask-image",
+            top.image.clone().unwrap_or(Value::Keyword("none".into())),
+        ),
+        decl("mask-position-x", x),
+        decl("mask-position-y", y),
+        decl(
+            "mask-size",
+            top.size
+                .clone()
+                .unwrap_or(Value::BackgroundSize(BackgroundSize::Size(
+                    SizeAxis::Auto,
+                    SizeAxis::Auto,
+                ))),
+        ),
+        decl("mask-repeat", Value::Keyword(repeat.into())),
+    ])
+}
+
+/// `mask-position` (3f): `<position>` like `background-position`, into
+/// `mask-position-x` / `-y`; a comma list keeps the first layer.
+pub(super) fn parse_mask_position<'i>(
+    input: &mut CssParser<'i>,
+) -> Result<Vec<Declaration>, ParseError> {
+    let mut decls = parse_background_position(input)?;
+    for decl in &mut decls {
+        decl.name = decl.name.replacen("background", "mask", 1);
+    }
+    Ok(decls)
+}
+
+/// `mask-repeat` (3f): one `<repeat-style>` per layer, the first kept, as
+/// a single keyword (see `repeat_style`).
+pub(super) fn parse_mask_repeat<'i>(input: &mut CssParser<'i>) -> Result<Value, ParseError> {
+    fn layer<'i>(input: &mut CssParser<'i>) -> Result<&'static str, ParseError> {
+        let mut words = Vec::new();
+        loop {
+            input.skip_whitespace();
+            if input.is_exhausted() {
+                break;
+            }
+            let pos = input.position().byte_index();
+            let word = input
+                .expect_ident_cloned()
+                .map_err(|e| convert_basic_error_at(pos, e))?
+                .to_ascii_lowercase();
+            if !is_repeat_keyword(&word) || words.len() == 2 {
+                return Err(ParseError::new(pos, "mask-repeat: not a repeat style"));
+            }
+            words.push(word);
+        }
+        repeat_style(&words).ok_or_else(|| {
+            ParseError::new(
+                input.position().byte_index(),
+                "mask-repeat: bad repeat style",
+            )
+        })
+    }
+    let layers = comma_list(input, layer)?;
+    Ok(Value::Keyword(layers[0].into()))
 }
 
 // -----------------------------------------------------------------------------

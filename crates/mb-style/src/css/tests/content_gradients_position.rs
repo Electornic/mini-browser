@@ -217,6 +217,49 @@ fn background_layers_keep_the_top_image_and_the_final_colour() {
     );
 }
 
+// ---- compat round 7 3f: `mask` ----
+
+#[test]
+fn mask_shorthand_and_longhands_feed_the_painted_mask() {
+    use super::super::{BackgroundSize, SizeAxis};
+    let pct = |v: f32| Value::Length(v, Unit::Percent);
+    let d = decls("-webkit-mask: url(i.svg) no-repeat center / 20px 10px");
+    assert_eq!(d["mask-image"], Value::ImageUrl("i.svg".into()));
+    assert_eq!(d["mask-position-x"], pct(50.0));
+    assert_eq!(d["mask-position-y"], pct(50.0));
+    assert_eq!(
+        d["mask-size"],
+        Value::BackgroundSize(BackgroundSize::Size(
+            SizeAxis::Length(20.0, Unit::Px),
+            SizeAxis::Length(10.0, Unit::Px)
+        ))
+    );
+    assert_eq!(d["mask-repeat"], kw("no-repeat"));
+    // What the shorthand leaves out resets; mask-only keywords parse.
+    let d = decls("mask: url(a.png) alpha add");
+    assert_eq!(d["mask-position-x"], pct(0.0));
+    assert_eq!(d["mask-repeat"], kw("repeat"));
+    assert_eq!(
+        d["mask-size"],
+        Value::BackgroundSize(BackgroundSize::Size(SizeAxis::Auto, SizeAxis::Auto))
+    );
+    // No colour in a mask layer.
+    assert!(decls("mask: red url(a.png)").is_empty());
+    // Longhands, the `-webkit-` spellings included.
+    let d = decls(
+        "-webkit-mask-image: url(b.svg); mask-position: right 2px top; -webkit-mask-repeat: repeat no-repeat; mask-size: contain",
+    );
+    assert_eq!(d["mask-image"], Value::ImageUrl("b.svg".into()));
+    assert!(matches!(d["mask-position-x"], Value::Calc(_)));
+    assert_eq!(d["mask-position-y"], pct(0.0));
+    assert_eq!(d["mask-repeat"], kw("repeat-x"));
+    assert_eq!(
+        d["mask-size"],
+        Value::BackgroundSize(BackgroundSize::Contain)
+    );
+    assert!(decls("mask-repeat: repeat-x repeat-y").is_empty());
+}
+
 // ---- compat round 4 step 5c-4: position values ----
 
 #[test]

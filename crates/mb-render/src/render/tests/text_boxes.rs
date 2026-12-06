@@ -439,9 +439,10 @@ fn background_size_scales_sprite() {
 #[test]
 fn background_size_tile_rasterises_at_the_given_scale() {
     // 2×2 source, red top-left pixel, drawn into a 4×4 box at 4×4: the
-    // red pixel covers the top-left 2×2 device pixels.
-    let mut pixels = vec![0xFF_00_00_FF_u32; 4];
-    pixels[0] = 0xFF_FF_00_00;
+    // red pixel covers the top-left 2×2 device pixels. (The top byte is
+    // transparency since compat round 7 3f — 0 is opaque.)
+    let mut pixels = vec![0x00_00_00_FF_u32; 4];
+    pixels[0] = 0x00_FF_00_00;
     let commands = vec![DisplayCommand::Image(ImageCommand {
         x: 0.0,
         y: 0.0,
@@ -458,6 +459,8 @@ fn background_size_tile_rasterises_at_the_given_scale() {
             width: 4.0,
             height: 4.0,
         }),
+        tint: None,
+        repeat: false,
     })];
     let buffer = render::rasterize(&commands, 4, 4);
     let red = |x: usize, y: usize| {

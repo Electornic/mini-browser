@@ -111,6 +111,9 @@ pub use cookie::{CookieJar, SharedCookieJar};
 
 pub use console::ConsoleMessage;
 pub use dialogs::DialogRecord;
+/// Whether any element of a document matches a selector (compat round 7
+/// 3f: which mask images to fetch).
+pub(crate) use document::find_first_match;
 pub use survey::{ScriptSurveyStats, UncaughtNote, script_survey_stats, uncaught_survey};
 pub(crate) use survey::{note_module_completed, note_module_script, note_script_run};
 

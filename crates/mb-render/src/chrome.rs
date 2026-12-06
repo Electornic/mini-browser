@@ -480,6 +480,8 @@ pub fn chrome_commands(chrome: ChromeState<'_>) -> Vec<render::DisplayCommand> {
             source_x: 0.0,
             source_y: 0.0,
             tile: None,
+            tint: None,
+            repeat: false,
         }));
     }
 
@@ -651,6 +653,8 @@ fn refresh_button_commands(rect: layout::Rect, hovered: bool) -> Vec<render::Dis
             source_x: 0.0,
             source_y: 0.0,
             tile: None,
+            tint: None,
+            repeat: false,
         }));
     }
     commands

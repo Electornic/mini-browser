@@ -327,8 +327,11 @@ fn paint_self(
     if let Some(command) = shadow_command(layout_box, alpha) {
         commands.push(command);
     }
-    if let Some(command) = background_command(layout_box, alpha) {
-        commands.push(command);
+    // A `url()` mask (compat round 7 3f) paints the background colour
+    // through the image instead.
+    match super::mask::mask_command(layout_box, alpha, ctx.paint) {
+        Some(masked) => commands.extend(masked),
+        None => commands.extend(background_command(layout_box, alpha)),
     }
     if let Some(command) = gradient_command(layout_box, alpha) {
         commands.push(command);
@@ -825,7 +828,7 @@ fn opacity_of(layout_box: &LayoutBox) -> f32 {
     }
 }
 
-fn apply_alpha(color: Color, factor: f32) -> Color {
+pub(super) fn apply_alpha(color: Color, factor: f32) -> Color {
     Color {
         r: color.r,
         g: color.g,
@@ -990,12 +993,14 @@ fn background_image_command(layout_box: &LayoutBox, ctx: &PaintContext) -> Optio
         source_x,
         source_y,
         tile,
+        tint: None,
+        repeat: false,
     }))
 }
 
 /// The painted image size for `background-size` in a `box_w × box_h`
 /// background area (CSS Backgrounds 3 §3.9). `None` for a degenerate image.
-fn background_tile_size(
+pub(super) fn background_tile_size(
     size: crate::css::BackgroundSize,
     box_w: f32,
     box_h: f32,

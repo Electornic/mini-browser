@@ -141,6 +141,8 @@ fn collects_image_commands_from_layout_tree() {
             source_x: 0.0,
             source_y: 0.0,
             tile: None,
+            tint: None,
+            repeat: false,
         })]
     );
 }

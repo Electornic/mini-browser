@@ -144,7 +144,7 @@ fn view_with_image(html_source: &str, css_source: &str) -> DocumentView {
         url: url::Url::parse("http://t/a.png").unwrap(),
         width: 2,
         height: 2,
-        pixels: vec![0xff00_00ff; 4],
+        pixels: vec![0x0000_00ff; 4],
     };
     let images = HashMap::from([("http://t/a.png".to_string(), image)]);
     build_document_view(

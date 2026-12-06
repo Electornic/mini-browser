@@ -43,7 +43,14 @@ pub const UNRENDERED: &[(&str, Option<&str>)] = &[
     // Whole properties nothing reads (all `ValueKind::Other` today, so
     // already false — listed so a later typed entry doesn't flip them).
     ("backdrop-filter", None),
-    ("mask*", None),
+    // Compat round 7 3f paints `mask-image` (one `url()`), `-size`,
+    // `-position` and `-repeat`; the rest of the family isn't modelled.
+    ("mask-border*", None),
+    ("mask-clip", None),
+    ("mask-composite", None),
+    ("mask-mode", None),
+    ("mask-origin", None),
+    ("mask-type", None),
     ("container*", None),
     ("content-visibility", None),
     ("field-sizing", None),
@@ -244,6 +251,8 @@ fn clip_value_drawn(name: &str, value: &Value) -> bool {
             ),
             _ => false,
         },
+        // A gradient mask parses but isn't drawn (3f paints `url()` masks).
+        "mask-image" => !matches!(value, Value::Gradient(_)),
         _ => true,
     }
 }
@@ -361,8 +370,8 @@ mod tests {
         for condition in [
             "(backdrop-filter: initial)",
             "(-webkit-backdrop-filter: blur(1px))",
-            "(mask-image: none)",
-            "(-webkit-mask-image: none) or (mask-image: none)",
+            "(mask-composite: add)",
+            "(mask-image: linear-gradient(red, blue))",
             "(container-type: inline-size)",
             "(content-visibility: hidden)",
             "(-webkit-touch-callout: none)",
@@ -370,6 +379,15 @@ mod tests {
             assert_eq!(supports(condition), Some(false), "{condition}");
         }
         assert!(UNRENDERED.iter().all(|(name, _)| !name.is_empty()));
+        // Painted since compat round 7 3f — enwiki's icon guard.
+        for condition in [
+            "(mask-image: none)",
+            "(-webkit-mask-image: none) or (mask-image: none)",
+            "(mask: url(a.svg) no-repeat center / 20px)",
+            "(mask-size: contain)",
+        ] {
+            assert_eq!(supports(condition), Some(true), "{condition}");
+        }
     }
 
     #[test]

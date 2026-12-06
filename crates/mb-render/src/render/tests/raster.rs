@@ -14,6 +14,8 @@ fn rasterizes_image_pixels() {
             source_x: 0.0,
             source_y: 0.0,
             tile: None,
+            tint: None,
+            repeat: false,
         })],
         2,
         2,

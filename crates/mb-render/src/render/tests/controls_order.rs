@@ -285,6 +285,8 @@ fn translates_display_commands() {
                 source_x: 0.0,
                 source_y: 0.0,
                 tile: None,
+                tint: None,
+                repeat: false,
             }),
         ],
         10.0,
@@ -330,6 +332,8 @@ fn translates_display_commands() {
             source_x: 0.0,
             source_y: 0.0,
             tile: None,
+            tint: None,
+            repeat: false,
         })
     );
 }

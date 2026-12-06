@@ -108,7 +108,7 @@ pub fn load_images(
     base_url: &Url,
 ) -> Vec<LoadedImage> {
     let mut urls = image_urls(document, base_url);
-    urls.extend(stylesheet_image_urls(stylesheets, base_url));
+    urls.extend(stylesheet_image_urls(document, stylesheets, base_url));
     // De-dupe by stringified URL — the same asset is often referenced from
     // both an `<img>` tag and a CSS rule, and fetching twice is a waste.
     let mut seen = std::collections::HashSet::new();
@@ -124,7 +124,7 @@ pub fn load_images(
 // declarations and resolves each value against `base_url`. Bad URLs and
 // unparseable stylesheets are silently skipped; the rest of the page still
 // loads, mirroring how broken stylesheet links are tolerated upstream.
-fn stylesheet_image_urls(stylesheets: &[String], base_url: &Url) -> Vec<Url> {
+fn stylesheet_image_urls(document: &Document, stylesheets: &[String], base_url: &Url) -> Vec<Url> {
     let mut urls = Vec::new();
     for css in stylesheets {
         let Ok(parsed) = crate::css::parse(css) else {
@@ -137,13 +137,28 @@ fn stylesheet_image_urls(stylesheets: &[String], base_url: &Url) -> Vec<Url> {
             .iter()
             .filter(|r| r.selectors.can_match_elements())
         {
+            // Whether the rule matches an element now, asked once.
+            let mut matched = None;
             for decl in &rule.declarations {
-                if decl.name != "background-image" {
+                let crate::css::Value::ImageUrl(raw) = &decl.value else {
                     continue;
-                }
-                if let crate::css::Value::ImageUrl(raw) = &decl.value
-                    && let Ok(resolved) = base_url.resolve(raw)
-                {
+                };
+                // `mask-image` (compat round 7 3f) only for a rule that
+                // matches: icon sets declare a mask per icon (enwiki ~150,
+                // a handful used), unlike backgrounds. A `data:` mask isn't
+                // fetched (paint decodes it).
+                let wanted = match decl.name.as_str() {
+                    "background-image" => true,
+                    "mask-image" => {
+                        !raw.get(..5)
+                            .is_some_and(|s| s.eq_ignore_ascii_case("data:"))
+                            && *matched.get_or_insert_with(|| {
+                                crate::js::find_first_match(document, &rule.selectors).is_some()
+                            })
+                    }
+                    _ => false,
+                };
+                if wanted && let Ok(resolved) = base_url.resolve(raw) {
                     urls.push(resolved);
                 }
             }
@@ -478,11 +493,38 @@ mod tests {
                    .b, .c::after { background-image: url(b.png) }
                    .d:before, ::-webkit-scrollbar { background-image: url(d.png) }"
             .to_string();
-        let urls: Vec<String> = super::stylesheet_image_urls(&[css], &base)
+        let document = html::parse("<p></p>").unwrap();
+        let urls: Vec<String> = super::stylesheet_image_urls(&document, &[css], &base)
             .iter()
             .map(|u| u.to_string())
             .collect();
         assert_eq!(urls, ["https://example.com/b.png"]);
+    }
+
+    #[test]
+    fn mask_images_are_fetched_only_for_rules_that_match() {
+        // Compat round 7 3f: an icon set declares a mask per icon; only
+        // the ones on the page are requested, and `data:` masks never.
+        let base = Url::parse("https://example.com/").unwrap();
+        let css = ".i-a { mask-image: url(a.svg) }
+                   .i-b { -webkit-mask-image: url(b.svg); mask-image: url(b.svg) }
+                   .i-c { mask: url(c.svg) no-repeat }
+                   .i-d { mask-image: url(data:image/svg+xml,%3Csvg%2F%3E) }"
+            .to_string();
+        let document =
+            html::parse(r#"<span class="i-b"></span><span class="i-c i-d"></span>"#).unwrap();
+        let urls: Vec<String> = super::stylesheet_image_urls(&document, &[css], &base)
+            .iter()
+            .map(|u| u.to_string())
+            .collect();
+        assert_eq!(
+            urls,
+            [
+                "https://example.com/b.svg",
+                "https://example.com/b.svg",
+                "https://example.com/c.svg"
+            ]
+        );
     }
 
     #[test]

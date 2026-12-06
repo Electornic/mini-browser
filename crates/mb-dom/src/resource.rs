@@ -24,7 +24,26 @@ pub struct LoadedImage {
     pub url: Url,
     pub width: usize,
     pub height: usize,
+    /// Row-major `0xTTRRGGBB`: the colour flattened on white in the low 24
+    /// bits, `TT` = 255 − alpha (compat round 7 3f). An opaque pixel is the
+    /// plain `0x00RRGGBB` every reader started with, and a reader that
+    /// ignores the top byte sees the image on a white page; the painter
+    /// recovers the premultiplied colour as `RGB − TT` ([`pixel_alpha`]).
     pub pixels: Vec<u32>,
+}
+
+/// A straight-alpha RGBA sample as a [`LoadedImage`] pixel: flattened on
+/// white, transparency in the top byte.
+pub fn pack_pixel(r: u8, g: u8, b: u8, a: u8) -> u32 {
+    let clear = 255 - u32::from(a);
+    // c·a/255 + 255·(1 − a/255), rounded.
+    let flat = |c: u8| (u32::from(c) * u32::from(a) + 255 * clear + 127) / 255;
+    (clear << 24) | (flat(r) << 16) | (flat(g) << 8) | flat(b)
+}
+
+/// A [`LoadedImage`] pixel's alpha (0–255).
+pub fn pixel_alpha(pixel: u32) -> u8 {
+    255 - (pixel >> 24) as u8
 }
 
 /// The longest side an SVG is rasterized at — see [`decode_svg`].
@@ -51,8 +70,8 @@ pub fn decode_image(url: Url, bytes: &[u8]) -> Result<LoadedImage, ResourceError
         return decode_svg(url, bytes);
     }
 
-    // Decode to a simple 0xRRGGBB pixel buffer so rendering does not depend
-    // on image crate types.
+    // Decode to a simple 0xTTRRGGBB pixel buffer so rendering does not
+    // depend on image crate types.
     let (width, height, pixels) = decode_raster(bytes)?;
     Ok(LoadedImage {
         url,
@@ -60,6 +79,25 @@ pub fn decode_image(url: Url, bytes: &[u8]) -> Result<LoadedImage, ResourceError
         height: height as usize,
         pixels,
     })
+}
+
+/// [`decode_image`] without a URL — `(width, height, pixels)` for an image
+/// that has none of its own (a `data:` URL, compat round 7 3f).
+pub fn decode_image_pixels(bytes: &[u8]) -> Result<(usize, usize, Vec<u32>), ResourceError> {
+    if looks_like_svg(bytes) {
+        let (width, height, pixels) = decode_svg_pixels(bytes)?;
+        return Ok((width as usize, height as usize, pixels));
+    }
+    let (width, height, pixels) = decode_raster(bytes)?;
+    Ok((width as usize, height as usize, pixels))
+}
+
+/// The body of a `data:` URL (base64 or percent-encoded), as the WHATWG
+/// fetch spec's data: URL processor reads it; `None` for anything else.
+/// The `data-url` crate is usvg's own (already in the build).
+pub fn data_url_bytes(text: &str) -> Option<Vec<u8>> {
+    let url = data_url::DataUrl::process(text.trim()).ok()?;
+    url.decode_to_vec().ok().map(|(bytes, _)| bytes)
 }
 
 /// Decode a raster image straight into the engine's `Vec<u32>`.
@@ -111,12 +149,13 @@ fn decode_raster(bytes: &[u8]) -> Result<(u32, u32, Vec<u32>), ResourceError> {
         .map_err(decode_error)?;
     for i in (0..pixel_count).rev() {
         let at = i * bytes_per_pixel;
-        let (r, g, b) = if bytes_per_pixel >= 3 {
-            (buffer[at], buffer[at + 1], buffer[at + 2])
-        } else {
-            (buffer[at], buffer[at], buffer[at]) // grey (+ alpha, dropped)
+        let (r, g, b, a) = match bytes_per_pixel {
+            4 => (buffer[at], buffer[at + 1], buffer[at + 2], buffer[at + 3]),
+            3 => (buffer[at], buffer[at + 1], buffer[at + 2], 255),
+            2 => (buffer[at], buffer[at], buffer[at], buffer[at + 1]),
+            _ => (buffer[at], buffer[at], buffer[at], 255),
         };
-        let packed = (u32::from(r) << 16) | (u32::from(g) << 8) | u32::from(b);
+        let packed = pack_pixel(r, g, b, a);
         buffer[i * 4..i * 4 + 4].copy_from_slice(&packed.to_ne_bytes());
     }
     Ok((width, height, pixels))
@@ -132,8 +171,8 @@ fn decode_raster_via_rgba8(bytes: &[u8]) -> Result<(u32, u32, Vec<u32>), Resourc
     let pixels = decoded
         .pixels()
         .map(|pixel| {
-            let [r, g, b, _a] = pixel.0;
-            (u32::from(r) << 16) | (u32::from(g) << 8) | u32::from(b)
+            let [r, g, b, a] = pixel.0;
+            pack_pixel(r, g, b, a)
         })
         .collect();
     Ok((width, height, pixels))
@@ -167,6 +206,16 @@ fn looks_like_svg(bytes: &[u8]) -> bool {
 }
 
 fn decode_svg(url: Url, bytes: &[u8]) -> Result<LoadedImage, ResourceError> {
+    let (width, height, pixels) = decode_svg_pixels(bytes)?;
+    Ok(LoadedImage {
+        url,
+        width: width as usize,
+        height: height as usize,
+        pixels,
+    })
+}
+
+fn decode_svg_pixels(bytes: &[u8]) -> Result<(u32, u32, Vec<u32>), ResourceError> {
     let text = std::str::from_utf8(bytes)
         .map_err(|_| ResourceError::DecodeImage("svg: not UTF-8".into()))?;
     let tree = parse_svg_tree(text)?;
@@ -193,28 +242,20 @@ fn decode_svg(url: Url, bytes: &[u8]) -> Result<LoadedImage, ResourceError> {
     );
     let pixmap = render_svg_tree(&tree, width, height, scale, scale)?;
 
-    // tiny-skia hands back premultiplied RGBA. The renderer's draw_image
-    // path always paints with alpha=255 (the existing raster format is
-    // 0xRRGGBB), so transparent SVG regions are flattened against white
-    // here — that matches what a logo on a white page would look like.
+    // tiny-skia hands back premultiplied RGBA: flattened on white (the
+    // premultiplied colour plus the uncovered share of white), the
+    // transparency in the top byte — see [`LoadedImage::pixels`].
     let pixels = pixmap
         .pixels()
         .iter()
         .map(|p| {
-            let a = f32::from(p.alpha()) / 255.0;
-            let r = f32::from(p.red()) + (1.0 - a) * 255.0;
-            let g = f32::from(p.green()) + (1.0 - a) * 255.0;
-            let b = f32::from(p.blue()) + (1.0 - a) * 255.0;
-            (clamp_u8(r) << 16) | (clamp_u8(g) << 8) | clamp_u8(b)
+            let clear = 255 - u32::from(p.alpha());
+            let flat = |c: u8| (u32::from(c) + clear).min(255);
+            (clear << 24) | (flat(p.red()) << 16) | (flat(p.green()) << 8) | flat(p.blue())
         })
         .collect();
 
-    Ok(LoadedImage {
-        url,
-        width: width as usize,
-        height: height as usize,
-        pixels,
-    })
+    Ok((width, height, pixels))
 }
 
 /// An SVG drawn to premultiplied RGBA bytes (tiny-skia's pixmap layout,
@@ -411,16 +452,6 @@ fn isolated_layer_pixels(root: &resvg::usvg::Group, scale: f32, raster_area: f64
     total
 }
 
-fn clamp_u8(value: f32) -> u32 {
-    if value <= 0.0 {
-        0
-    } else if value >= 255.0 {
-        255
-    } else {
-        value.round() as u32
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -459,10 +490,40 @@ mod tests {
     #[test]
     fn flattens_transparent_svg_against_white() {
         // 1x1 fully transparent rect — the fill is meaningless, the alpha
-        // is zero, so flattening over white must produce 0xFFFFFF.
+        // is zero, so flattening over white must produce 0xFFFFFF, and the
+        // top byte says "fully clear" (compat round 7 3f).
         let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"><rect width="1" height="1" fill="#ff0000" fill-opacity="0"/></svg>"##;
         let img = decode_image(fake_url(), svg).expect("svg decode");
-        assert_eq!(img.pixels, vec![0xFFFFFF]);
+        assert_eq!(img.pixels, vec![0xFF_FFFFFF]);
+        assert_eq!(pixel_alpha(img.pixels[0]), 0);
+        // Half-covered red: half red over white, half clear.
+        let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"><rect width="1" height="1" fill="#ff0000" fill-opacity="0.5"/></svg>"##;
+        let pixel = decode_image(fake_url(), svg).expect("svg decode").pixels[0];
+        assert!((127..=128).contains(&pixel_alpha(pixel)), "{pixel:08x}");
+        assert_eq!(pixel & 0xFF0000, 0xFF0000);
+        assert!((0x7F..=0x80).contains(&(pixel & 0xFF)), "{pixel:08x}");
+    }
+
+    #[test]
+    fn pixels_keep_alpha_and_data_urls_decode() {
+        // Opaque stays plain 0xRRGGBB; clear is white with TT = 0xFF.
+        assert_eq!(pack_pixel(0x12, 0x34, 0x56, 255), 0x123456);
+        assert_eq!(pack_pixel(0, 0, 0, 0), 0xFF_FFFFFF);
+        assert_eq!(pack_pixel(0, 0, 0, 51), 0xCC_CCCCCC);
+        // base64 and percent-encoded `data:` SVGs (daum / naver masks).
+        let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="2" height="1"><rect width="1" height="1"/></svg>"#;
+        let encoded = svg
+            .replace('<', "%3C")
+            .replace('>', "%3E")
+            .replace('"', "%22");
+        let bytes = data_url_bytes(&format!("data:image/svg+xml,{encoded}")).unwrap();
+        assert_eq!(bytes, svg.as_bytes());
+        let base64 = "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIyIiBoZWlnaHQ9IjEiPjxyZWN0IHdpZHRoPSIxIiBoZWlnaHQ9IjEiLz48L3N2Zz4=";
+        assert_eq!(data_url_bytes(base64).unwrap(), svg.as_bytes());
+        let (w, h, pixels) = decode_image_pixels(&bytes).unwrap();
+        assert_eq!((w, h), (2, 1));
+        assert_eq!(pixels, vec![0x000000, 0xFF_FFFFFF]);
+        assert_eq!(data_url_bytes("http://example.com/a.svg"), None);
     }
 
     #[test]
@@ -570,13 +631,14 @@ mod tests {
     }
 
     /// The pre-R4 conversion, kept as the reference: decode to the `image`
-    /// crate's buffer, `to_rgba8`, pack 0xRRGGBB (alpha dropped).
+    /// crate's buffer, `to_rgba8`, pack each pixel ([`pack_pixel`] since
+    /// compat round 7 3f — alpha kept).
     fn reference_pixels(bytes: &[u8]) -> (usize, usize, Vec<u32>) {
         let rgba = image::load_from_memory(bytes).unwrap().to_rgba8();
         let (w, h) = rgba.dimensions();
         let pixels = rgba
             .pixels()
-            .map(|p| (u32::from(p.0[0]) << 16) | (u32::from(p.0[1]) << 8) | u32::from(p.0[2]))
+            .map(|p| pack_pixel(p.0[0], p.0[1], p.0[2], p.0[3]))
             .collect();
         (w as usize, h as usize, pixels)
     }

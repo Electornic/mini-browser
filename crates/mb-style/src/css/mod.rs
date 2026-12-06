@@ -58,7 +58,8 @@ use shorthand::{
     parse_background_image_list, parse_background_position, parse_background_shorthand,
     parse_background_size, parse_border_radius_shorthand, parse_border_shorthand,
     parse_border_side_width, parse_border_sides, parse_box_edge_shorthand, parse_flex_shorthand,
-    parse_inset_shorthand, parse_outline_shorthand,
+    parse_inset_shorthand, parse_mask_position, parse_mask_repeat, parse_mask_shorthand,
+    parse_outline_shorthand,
 };
 use transform::parse_transform_value;
 

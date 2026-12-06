@@ -412,7 +412,7 @@ fn walk_collect_by_class(
     }
 }
 
-fn find_first_match(document: &Document, selector: &css::Selector) -> Option<NodeId> {
+pub(crate) fn find_first_match(document: &Document, selector: &css::Selector) -> Option<NodeId> {
     let state = MatchingState::default();
     let mut caches = SelectorCaches::default();
     let mut ctx = MatchingContext::<crate::css::MiniBrowserSelectorImpl>::new(
