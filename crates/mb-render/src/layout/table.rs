@@ -12,18 +12,23 @@
 //     between cells are border-spacing)
 //   - <caption> placement above/below the table
 //   - <col> / <colgroup> column styling
-//   - separate min-content vs max-content tracks (we only measure max)
+//   - a real min-content measure (a shrinking table keeps only the
+//     unbreakable pieces — see `min_content_width`)
 //   - table-cell vertical-align (cells stretched to row height paint
 //     their content from the top)
 
 use crate::{css::Value, dom::NodeType, style::StyledNode};
 
 use super::block::layout_node;
-use super::inline::layout_inline_block_node;
+use super::inline::{
+    BlockChild, group_block_children, layout_inline_block_node, measure_inline_text,
+    text_never_wraps,
+};
 use super::{
-    Dimensions, LayoutBox, Rect, clamp_height, container_box_type, definite_height, edge_sizes,
-    intrinsic_height, is_display_none, is_layout_whitespace_text, length_like, length_value,
-    outer_rect, with_containing_block_height,
+    Dimensions, LayoutBox, Rect, clamp_height, collapsed_text, container_box_type,
+    content_width_value, definite_height, edge_sizes, intrinsic_height, intrinsic_width,
+    is_display_none, is_layout_whitespace_text, is_out_of_flow, length_like, length_value,
+    outer_rect, with_containing_block_height, with_intrinsic_probe,
 };
 
 // Per-table call counters/accumulators. thread_local because layout is
@@ -204,7 +209,10 @@ pub(super) fn layout_table_children(
     if total_natural > 0.0 {
         let must_shrink = total_natural > available_for_cells;
         let want_grow = table_has_explicit_width && total_natural < available_for_cells;
-        if must_shrink || want_grow {
+        if must_shrink {
+            let mins = column_min_widths(&row_cells, column_count, &col_widths);
+            shrink_columns(&mut col_widths, &mins, available_for_cells);
+        } else if want_grow {
             let scale = available_for_cells / total_natural;
             for w in col_widths.iter_mut() {
                 *w *= scale;
@@ -338,6 +346,108 @@ fn cell_colspan(cell: &StyledNode) -> usize {
 }
 
 const MAX_COLSPAN: usize = 1000;
+
+/// Each column's floor when the table must shrink: the widest
+/// single-column cell's [`min_content_width`], never above the column's
+/// max-content width.
+fn column_min_widths(
+    row_cells: &[Vec<&StyledNode>],
+    column_count: usize,
+    max_widths: &[f32],
+) -> Vec<f32> {
+    let mut mins = vec![0.0_f32; column_count];
+    with_intrinsic_probe(true, || {
+        for cells in row_cells {
+            let mut col_idx = 0usize;
+            for cell in cells {
+                let span = cell_colspan(cell).min(column_count.saturating_sub(col_idx));
+                // span == 1 implies col_idx < column_count, so the index holds.
+                if span == 1 {
+                    mins[col_idx] = mins[col_idx].max(min_content_width(cell));
+                }
+                col_idx += span.max(1);
+            }
+        }
+    });
+    for (min, max) in mins.iter_mut().zip(max_widths) {
+        *min = min.min(*max);
+    }
+    mins
+}
+
+/// Compat round 7 3a: a table narrower than its columns' max-content
+/// widths used to scale every column by the same factor, so a column of
+/// `white-space: nowrap` headers (Wikipedia's navbox groups) shrank below
+/// its text — and once 3a stopped wrapping that text, it ran over the
+/// next cell. Like CSS 2.1's auto table layout: each column keeps its
+/// min-content width and the room left is shared in proportion to how
+/// much more each one wants. Below the sum of the minimums the table
+/// overflows at them.
+fn shrink_columns(widths: &mut [f32], mins: &[f32], available: f32) {
+    let total_min: f32 = mins.iter().sum();
+    let total_max: f32 = widths.iter().sum();
+    if total_min >= available || total_max <= total_min {
+        widths.copy_from_slice(mins);
+        return;
+    }
+    let share = (available - total_min) / (total_max - total_min);
+    for (width, min) in widths.iter_mut().zip(mins) {
+        *width = min + (*width - min) * share;
+    }
+}
+
+/// The narrowest `node` can be laid out without its content overflowing,
+/// counting only what can't break: `white-space: nowrap` / `pre` text (a
+/// whole line of it), replaced elements and form controls, boxes with a
+/// fixed width. Wrappable text counts as 0 — Chrome's floor is its
+/// longest word; this one is lower. Called inside an intrinsic probe, so
+/// `%` widths and edges are 0.
+fn min_content_width(node: &StyledNode) -> f32 {
+    if is_display_none(node) || is_out_of_flow(node) {
+        return 0.0;
+    }
+    match &node.node_type {
+        NodeType::Text(text) => {
+            if text_never_wraps(node) {
+                measure_inline_text(node, &collapsed_text(node, text))
+            } else {
+                0.0
+            }
+        }
+        NodeType::Element(_) => {
+            let margin = edge_sizes(node, "margin", 0.0);
+            let padding = edge_sizes(node, "padding", 0.0);
+            let border = edge_sizes(node, "border", 0.0);
+            let edges = margin.left
+                + margin.right
+                + padding.left
+                + padding.right
+                + border.left
+                + border.right;
+            let fixed = content_width_value(node, "width", 0.0).or_else(|| intrinsic_width(node));
+            let inner = match fixed {
+                Some(width) => width,
+                // A line that can't break is as wide as its pieces together.
+                None if text_never_wraps(node) => group_block_children(&node.children)
+                    .into_iter()
+                    .map(|group| match group {
+                        BlockChild::Single(i) => min_content_width(&node.children[i]),
+                        BlockChild::InlineRun(range) => {
+                            node.children[range].iter().map(min_content_width).sum()
+                        }
+                    })
+                    .fold(0.0, f32::max),
+                None => node
+                    .children
+                    .iter()
+                    .map(min_content_width)
+                    .fold(0.0, f32::max),
+            };
+            (inner + edges).max(0.0)
+        }
+        NodeType::Comment(_) | NodeType::DocumentFragment => 0.0,
+    }
+}
 
 fn measure_cell_max_width(cell: &StyledNode) -> f32 {
     // Run the cell through the inline-block path with effectively unbounded

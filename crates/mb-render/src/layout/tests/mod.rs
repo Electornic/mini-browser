@@ -15,6 +15,7 @@ mod percent_heights;
 mod position;
 mod robustness;
 mod round3;
+mod round7;
 
 fn styled_root(html_source: &str, css_source: &str) -> style::StyledNode {
     let document = html::parse(html_source).unwrap();
