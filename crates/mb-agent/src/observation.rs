@@ -693,6 +693,11 @@ fn skips_text(index: &DomIndex<'_>, id: NodeId) -> bool {
 struct TextCollector {
     blocks: Vec<String>,
     current: String,
+    /// A list item's marker (compat round 6 3c) waiting for the item's
+    /// first text — it goes in front of that, even when the text is in a
+    /// block inside the item (`<li><p>…`). An item with no text shows it
+    /// alone at the item's end.
+    marker: Option<String>,
 }
 
 impl TextCollector {
@@ -713,6 +718,7 @@ fn collect_text(
     let mut collector = TextCollector {
         blocks: Vec::new(),
         current: String::new(),
+        marker: None,
     };
     for &root in index.document.roots() {
         walk_text(index, root, in_scope, &mut collector);
@@ -752,6 +758,11 @@ fn walk_text(
             // Hidden text isn't read (D5); inert text is — it is painted,
             // and Chrome's accessibility tree keeps it (N4).
             if index.rect(id).is_some_and(in_scope) && !index.is_invisible(id) {
+                if !text.trim().is_empty()
+                    && let Some(marker) = out.marker.take()
+                {
+                    push_text_piece_after(&mut out.current, &marker, false);
+                }
                 let continuing = crate::index::continues_text(index.document, id);
                 push_text_piece_after(&mut out.current, text, continuing);
             }
@@ -765,15 +776,24 @@ fn walk_text(
                 out.flush();
             }
             // A list item's marker (compat round 6 3c, D6 A) — before its
-            // text, when the item itself is read.
-            if let Some(marker) = index.marker(id)
-                && index.rect(id).is_some_and(in_scope)
-                && !index.is_invisible(id)
+            // first text, when the item itself is read; alone at the item's
+            // end if no text came. An outer item's marker still waiting goes
+            // out when an inner item starts.
+            let marked = index
+                .marker(id)
+                .filter(|_| index.rect(id).is_some_and(in_scope) && !index.is_invisible(id));
+            if let Some(marker) = marked
+                && let Some(outer) = out.marker.replace(marker.to_string())
             {
-                push_text_piece_after(&mut out.current, marker, false);
+                push_text_piece_after(&mut out.current, &outer, false);
             }
             for &child in &node.children {
                 walk_text(index, child, in_scope, out);
+            }
+            if marked.is_some()
+                && let Some(marker) = out.marker.take()
+            {
+                push_text_piece_after(&mut out.current, &marker, false);
             }
             if block {
                 out.flush();

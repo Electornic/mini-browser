@@ -2331,3 +2331,33 @@ fn resize_observer_reports_after_layout_and_again_when_a_box_changes() {
         .unwrap();
     assert_eq!(entry, "\"TypeError:function\"");
 }
+
+#[test]
+fn a_list_marker_goes_before_the_items_first_text() {
+    // Compat round 6 3c (D6 A): the marker is observation text in front of
+    // the item's first text — also when that text is in a block inside the
+    // item — and an item with no text (the picture) shows the marker alone.
+    // The marker is never part of a name.
+    let mut b = browser(ApproveMode::Deny);
+    b.state_mut().current_url =
+        Some(mb_page::net::Url::parse("http://localhost:8000/lists").unwrap());
+    b.state_mut().install_document(
+        "<html><body><ul><li><p>Para item</p></li><li><a href=/x>Linked</a></li>\
+         <li><img src=a.png alt=Pic></li></ul>\
+         <ol start=3><li>Third</li></ol></body></html>"
+            .into(),
+        String::new(),
+        HashMap::new(),
+    );
+    b.settle();
+    let observation = b.observe(&ObserveOptions {
+        scope: mb_agent::Scope::Full,
+        ..ObserveOptions::default()
+    });
+    let text = observation.to_text();
+    assert!(text.contains("\"\u{2022} Para item\""), "{text}");
+    assert!(text.contains("\"\u{2022} Linked\""), "{text}");
+    assert!(text.contains("\"3. Third\""), "{text}");
+    assert_eq!(text.matches("\"\u{2022}\"").count(), 1, "{text}");
+    find(&observation, Role::Link, "Linked");
+}
