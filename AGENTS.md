@@ -254,7 +254,7 @@ Rust 1.100.1 핀 (`rust-toolchain.toml` — 5.5차 5b, 2026-12-06; 앞은 1.94.1
 
 - **메인**: [docs/concept.md](docs/concept.md) — 에이전트용 브라우저 (MCP). 로드맵 G0~G5, 결정 기록, 열린 결정이 여기 있다. Phase 를 끝내면 상단 상태 줄 + 로드맵 표 + 결정 기록을 같이 갱신.
 - **호환성 트랙**: [docs/spa-roadmap.md](docs/spa-roadmap.md) — SPA 렌더링 Tier 0~3. 에이전트 데모가 깨지는 지점이 나올 때 우선순위를 올린다.
-- **호환성 차수**: 3차 완료(2026-11-28, [compat-round3.md](docs/compat-round3.md)) · 4차 완료(2026-11-29, [compat-round4.md](docs/compat-round4.md)) · 5차 완료(2026-12-05, [compat-round5.md](docs/compat-round5.md)) · 5.5차 완료(2026-12-06, 코드 정비·엔진 점검 — 코퍼스 출력 그대로, 빠른 성능 수정 Q2·Q3·Q4′ — [compat-round5.5.md](docs/compat-round5.5.md)) · **6차 판정 끝**(2026-12-06, `r6-final` — DOM 기초·앱 깨우기·카운터·성능·Shadow DOM; 못 맞춤·7차 후보는 [compat-round6.md "판정"](docs/compat-round6.md#판정--r6-final-2026-12-06) 절, 6차를 닫을지는 사용자 확인). 차수마다의 요약은 [docs/history.md](docs/history.md#호환성-차수-요약).
+- **호환성 차수**: 3차 완료(2026-11-28, [compat-round3.md](docs/compat-round3.md)) · 4차 완료(2026-11-29, [compat-round4.md](docs/compat-round4.md)) · 5차 완료(2026-12-05, [compat-round5.md](docs/compat-round5.md)) · 5.5차 완료(2026-12-06, 코드 정비·엔진 점검 — 코퍼스 출력 그대로, 빠른 성능 수정 Q2·Q3·Q4′ — [compat-round5.5.md](docs/compat-round5.5.md)) · **6차 완료**(2026-12-06, `r6-final` — DOM 기초·앱 깨우기·카운터·성능·Shadow DOM; 못 맞춤·7차 후보는 [compat-round6.md "판정"](docs/compat-round6.md#판정--r6-final-2026-12-06--6차-완료-사용자-확인-이대로-닫기) 절, 사용자 확인 "이대로 닫기"). 차수마다의 요약은 [docs/history.md](docs/history.md#호환성-차수-요약).
 
 ## Agent-track Rules
 
