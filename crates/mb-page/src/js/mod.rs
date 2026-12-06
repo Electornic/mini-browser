@@ -431,7 +431,8 @@ impl JsRuntime {
             platform::register_platform(&ctx, viewport.clone(), layout_scroll.clone())
                 .expect("platform objects should register");
             // Round 7 stage 2: after `platform` (its TextEncoder/Decoder).
-            web_data::register_web_data(&ctx).expect("web data objects should register");
+            web_data::register_web_data(&ctx, dom.clone())
+                .expect("web data objects should register");
             streams::register_streams(&ctx).expect("streams should register");
             // Round 5 2a: `<a>`/`<area>` URL parts, `<canvas>`, `Audio`
             // (prototypes `element.rs` hands out) and the `CSS` namespace.

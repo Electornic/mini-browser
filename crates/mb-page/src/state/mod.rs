@@ -29,10 +29,10 @@ use editing::{
     keyboard_kind, pop_char_from_input_value, push_char_to_input_value,
 };
 mod forms;
-pub(crate) use forms::selected_option_value;
 #[cfg(test)]
 use forms::url_encode;
-use forms::{build_form_submit_url, collect_form_data, encode_form_body, node_id_for_dom_path};
+use forms::{build_form_submit_url, encode_form_body, node_id_for_dom_path};
+pub(crate) use forms::{collect_form_data, selected_option_value};
 mod boot;
 pub use boot::{initial_state, load_initial_state};
 pub use editing::{is_text_field, page_step};

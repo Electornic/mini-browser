@@ -9,7 +9,7 @@ use super::*;
 // `submitter` (compat round 7 1a): the button that submitted the form —
 // its own name / value join the list where it stands in tree order (an
 // image button sends `name.x` / `name.y`, 0 here — no click point).
-pub(super) fn collect_form_data(
+pub(crate) fn collect_form_data(
     document: &dom::Document,
     form_id: NodeId,
     submitter: Option<NodeId>,

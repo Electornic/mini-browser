@@ -198,5 +198,154 @@
 
     g.Blob = Blob;
     g.File = File;
-    void isFile; // FormData (2b)
+
+    // ---- FormData ---------------------------------------------------------
+    // An entry list of [name, value]; a value is a string or a File (XHR
+    // spec). `new FormData(form, submitter)` starts from the form data set
+    // a submission of `form` by `submitter` would send — the same Rust
+    // walk as the submission path (`state::collect_form_data`, round 7
+    // 1a). The `formdata` event is not fired.
+    var formDataSet = g.__mb_form_data_set;
+    delete g.__mb_form_data_set;
+    var lists = new WeakMapCtor();
+    function listOf(fd, what) {
+        var l = apply(weakGet, lists, [fd]);
+        if (!l) throw new TypeErrorCtor("Failed to execute '" + what + "' on 'FormData': Illegal invocation");
+        return l;
+    }
+    function isFormData(x) {
+        return x !== null && typeof x === 'object' && apply(weakHas, lists, [x]);
+    }
+    function domError(name, message) {
+        var err = new Error(name + ': ' + message);
+        err.name = name;
+        return err;
+    }
+    function nodeIdOf(x) {
+        return x !== null && typeof x === 'object' && typeof x._nodeId === 'number' ? x._nodeId : -1;
+    }
+    function needArgs(n, what, args) {
+        if (args.length < n) {
+            throw new TypeErrorCtor("Failed to execute '" + what + "' on 'FormData': " + n +
+                ' arguments required, but only ' + args.length + ' present.');
+        }
+    }
+    // "Create an entry": a Blob that isn't a File (or with a filename
+    // given) becomes a File named "blob" / the filename.
+    function entryValue(value, filename, hasFilename, what) {
+        if (isBlob(value)) {
+            if (isFile(value) && !hasFilename) return value;
+            var name = hasFilename ? StringCtor(filename) : (isFile(value) ? value.name : 'blob');
+            var options = { type: value.type };
+            if (isFile(value)) options.lastModified = value.lastModified;
+            return new File([value], name, options);
+        }
+        if (hasFilename) {
+            throw new TypeErrorCtor("Failed to execute '" + what +
+                "' on 'FormData': parameter 2 is not of type 'Blob'.");
+        }
+        return StringCtor(value);
+    }
+
+    function FormData(form, submitter) {
+        newOnly(this, FormData, 'FormData');
+        var list = [];
+        if (form !== undefined) {
+            var formId = nodeIdOf(form);
+            var by = -1;
+            if (submitter !== undefined && submitter !== null) {
+                by = nodeIdOf(submitter);
+                if (by < 0) {
+                    throw new TypeErrorCtor("Failed to construct 'FormData': The specified element is not a submit button.");
+                }
+            }
+            var r = formId < 0 ? [1, []] : formDataSet(formId, by);
+            if (r[0] === 1) {
+                throw new TypeErrorCtor("Failed to construct 'FormData': parameter 1 is not of type 'HTMLFormElement'.");
+            }
+            if (r[0] === 2) {
+                throw new TypeErrorCtor("Failed to construct 'FormData': The specified element is not a submit button.");
+            }
+            if (r[0] === 3) {
+                throw domError('NotFoundError', "Failed to construct 'FormData': The specified element " +
+                    'is not owned by this form element.');
+            }
+            var flat = r[1];
+            for (var i = 0; i + 1 < flat.length; i += 2) apply(push, list, [[flat[i], flat[i + 1]]]);
+        }
+        apply(weakSet, lists, [this, list]);
+    }
+    var fdProto = FormData.prototype;
+    fdProto.append = function (name, value, filename) {
+        var l = listOf(this, 'append');
+        needArgs(2, 'append', arguments);
+        apply(push, l, [[StringCtor(name), entryValue(value, filename, arguments.length > 2, 'append')]]);
+    };
+    fdProto.set = function (name, value, filename) {
+        var l = listOf(this, 'set');
+        needArgs(2, 'set', arguments);
+        var n = StringCtor(name);
+        var entry = [n, entryValue(value, filename, arguments.length > 2, 'set')];
+        var at = -1;
+        for (var i = 0; i < l.length; i++) {
+            if (l[i][0] !== n) continue;
+            if (at < 0) { at = i; l[i] = entry; } else { l.splice(i, 1); i--; }
+        }
+        if (at < 0) apply(push, l, [entry]);
+    };
+    fdProto['delete'] = function (name) {
+        var l = listOf(this, 'delete');
+        needArgs(1, 'delete', arguments);
+        var n = StringCtor(name);
+        for (var i = l.length - 1; i >= 0; i--) if (l[i][0] === n) l.splice(i, 1);
+    };
+    fdProto.get = function (name) {
+        var l = listOf(this, 'get');
+        needArgs(1, 'get', arguments);
+        var n = StringCtor(name);
+        for (var i = 0; i < l.length; i++) if (l[i][0] === n) return l[i][1];
+        return null;
+    };
+    fdProto.getAll = function (name) {
+        var l = listOf(this, 'getAll');
+        needArgs(1, 'getAll', arguments);
+        var n = StringCtor(name), out = [];
+        for (var i = 0; i < l.length; i++) if (l[i][0] === n) apply(push, out, [l[i][1]]);
+        return out;
+    };
+    fdProto.has = function (name) {
+        var l = listOf(this, 'has');
+        needArgs(1, 'has', arguments);
+        var n = StringCtor(name);
+        for (var i = 0; i < l.length; i++) if (l[i][0] === n) return true;
+        return false;
+    };
+    // Iterators walk the live list by index (WebIDL pair iterators).
+    function iterate(fd, what, pick) {
+        var l = listOf(fd, what), i = 0;
+        var it = create(iteratorProto);
+        it.next = function () {
+            if (i >= l.length) return { value: undefined, done: true };
+            var e = l[i++];
+            return { value: pick(e), done: false };
+        };
+        return it;
+    }
+    var iteratorProto = {};
+    iteratorProto[iteratorSym] = function () { return this; };
+    defineProperty(iteratorProto, tagSym, { value: 'FormData Iterator', configurable: true });
+    fdProto.entries = function () { return iterate(this, 'entries', function (e) { return [e[0], e[1]]; }); };
+    fdProto.keys = function () { return iterate(this, 'keys', function (e) { return e[0]; }); };
+    fdProto.values = function () { return iterate(this, 'values', function (e) { return e[1]; }); };
+    fdProto.forEach = function (callback, thisArg) {
+        var l = listOf(this, 'forEach');
+        if (typeof callback !== 'function') {
+            throw new TypeErrorCtor("Failed to execute 'forEach' on 'FormData': The callback provided as parameter 1 is not a function.");
+        }
+        for (var i = 0; i < l.length; i++) apply(callback, thisArg, [l[i][1], l[i][0], this]);
+    };
+    fdProto[iteratorSym] = fdProto.entries;
+    tag(fdProto, 'FormData');
+    g.FormData = FormData;
+    void isFormData; // request bodies (2c)
 })();

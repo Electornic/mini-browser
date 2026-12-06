@@ -270,7 +270,7 @@ fn input_type(element: &crate::dom::ElementData) -> String {
 
 /// Whether `element` is a submit button: `<button>` of type submit (or a
 /// missing / unknown type), `<input type=submit|image>`.
-fn is_submit_button(element: &crate::dom::ElementData) -> bool {
+pub(crate) fn is_submit_button(element: &crate::dom::ElementData) -> bool {
     match element.tag_name.as_str() {
         "button" => !matches!(
             element
