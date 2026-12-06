@@ -1,6 +1,6 @@
 # 호환성 6차 설계 — DOM 기초(주석·템플릿·조각) + 앱 깨우기 + 카운터·성능 + Shadow DOM
 
-> 상태: **1단계 완료 (2026-12-06, `8666330`·`c12e72f`·`340aa2e` — [결과](#결과-1단계-2026-12-06))** — 주석·조각·`template.content`·작은 API·D11 상한. 테스트 1608, 시간 ×1.003(멈춤 안 걸림). **결정 대기**: d2·velog 가 Next 에러 화면으로 퇴보(라우트 안내기 `attachShadow`) — 4단계까지 받아들일지, 최소 `attachShadow` 를 앞당길지. 그 결정 뒤 2단계(앱 깨우기).
+> 상태: **1단계 완료 (2026-12-06, `8666330`·`c12e72f`·`340aa2e` + 1d — [결과](#결과-1단계-2026-12-06))** — 주석·조각·`template.content`·작은 API·D11 상한, 그리고 사용자 결정("최소 attachShadow 지금")으로 4단계에서 앞당긴 그리지 않는 그림자 뿌리(1d — d2·velog 돌아옴, ① 6/20, ④ 0·1). 테스트 1611, 시간 ×1.003(멈춤 안 걸림). 다음 = 2단계(앱 깨우기) — 사용자 시작 신호 대기.
 >
 > 앞 상태: **0단계 완료 (2026-12-06, `f9e1179` — [결과](#결과-0단계-2026-12-06))** — `intercepted6` 46 은 사용자 확정, ⑦ enwiki 목표 = `fdb3b3a` 150.5 × 1.05 = 158.0 ms(같은 세션). ⑥ 목표 ≥11/13 → **≥8/9**(사용자 "≥8/9로 변경" — 동결 목록 9). 다음 = 1단계(DOM 기초). 아래는 설계 확정(2026-12-05) 때의 상태 — 결정 D1–D11 은 사용자가 권고안대로 정했다("권고대로" — D1 의 설명형 UA·저장소 주소 포함). 다음 = 0단계(측정 정비). 진행 중에 올 결정 지점: P3 의 `intercepted6` 이 사람 판정(56)과 다를 때, 보충 청크 404(D1 B 로 갈지), 단계마다의 멈춤 조건. 같은 날 코드 대조 검토를 반영했다 — 바로잡은 것은 [리뷰가 바로잡은 것](#리뷰가-바로잡은-것)에 모았고 본문은 이미 고쳤다. 출발점은 `main` 5.5차 끝 — 엔진 `2f87f46`(테스트 1579, 코퍼스 출력은 5차 완료 `19798dc` 와 같다 — [compat-round5.5.md](compat-round5.5.md), [compat-round5.md](compat-round5.md#판정--r5-final-2026-12-05--5차-완료-사용자-확인-이대로-완료)). 2026-12-06 5.5차 끝 코드로 다시 검토했다 — [5.5차 뒤 재검토](#55차-뒤-재검토-2026-12-06)(⑦ 그 밖 사이트의 비교 엔진을 `2f87f46` 으로 바꾼 것은 사용자 확인 — "권고대로 반영").
 >
@@ -479,7 +479,7 @@ P2 가 콜백의 "등록한 스크립트"를 잘못 잡으면 ④ 첫 에러가 
 | 1b 조각·`template.content` | `c12e72f` | 1591 → 1601 | `r6-dom-1b` | 없음. `observation.txt` 는 `eN` 번호만(템플릿 내용이 아레나에 들어옴 — mdn `dom_nodes6` 2965 → 3581). korea-kr 높이 +16px·상자 +7(요소·이름 같음 — slick·jQuery 의 `createDocumentFragment` 경로, DOM 까지 대조하지는 않음) | 0 |
 | 1c 작은 API·D11 | `340aa2e` | 1601 → 1608 | `r6-dom-1c` | **daum 깨어남** 0 → 232 요소(① 0/4 → 1/4, `link:뉴스`) · **velog 퇴보** 10 → 0(① 1/2 → 0/2, 아래) · google·hani·yna 스크립트 에러 하나씩 줄어듦 · mdn Glean 이 `referrer` 를 보고 핑 POST 를 시도(오프라인 캐시가 거절 — 콘솔 +1) | 0 |
 
-- **d2·velog 퇴보 — 같은 원인, 4단계 몫**: 두 곳 다 Next.js 앱이다. 전에는 React 하이드레이션이 어긋나(#418) 클라이언트 렌더로 넘어가며 살아남았다. 1a(주석이 노드가 됨 — React 가 `<!--$-->` 표식을 읽음) 뒤 d2, 1c(`removeAttributeNode`) 뒤 velog 의 하이드레이션이 끝까지 가고, 이어서 Next 의 라우트 안내기(`route announcer`)가 `e.attachShadow({mode:"open"})` 를 부르다 `not a function` 으로 죽어 Next 의 에러 화면("Application error: a client-side exception…" / "This page couldn't load")이 된다. 진단은 임시로 콘솔에 `err.stack` 을 찍어서(되돌림 확인). velog 는 그 앞에 `SVGElement` 가 없다는 한 겹이 더 있었다 — 표 밖 1/2 로 넣음(framer-motion 의 `instanceof SVGElement`; 모든 요소가 HTML 이름공간이라 인스턴스는 없음). `attachShadow` 는 4단계(D5 A) — **결정 필요**: 4단계까지 이 퇴보를 받아들일지, 최소 `attachShadow`(그리지 않는 그림자 뿌리)를 앞당길지.
+- **d2·velog 퇴보 — 같은 원인, 4단계 몫**: 두 곳 다 Next.js 앱이다. 전에는 React 하이드레이션이 어긋나(#418) 클라이언트 렌더로 넘어가며 살아남았다. 1a(주석이 노드가 됨 — React 가 `<!--$-->` 표식을 읽음) 뒤 d2, 1c(`removeAttributeNode`) 뒤 velog 의 하이드레이션이 끝까지 가고, 이어서 Next 의 라우트 안내기(`route announcer`)가 `e.attachShadow({mode:"open"})` 를 부르다 `not a function` 으로 죽어 Next 의 에러 화면("Application error: a client-side exception…" / "This page couldn't load")이 된다. 진단은 임시로 콘솔에 `err.stack` 을 찍어서(되돌림 확인). velog 는 그 앞에 `SVGElement` 가 없다는 한 겹이 더 있었다 — 표 밖 1/2 로 넣음(framer-motion 의 `instanceof SVGElement`; 모든 요소가 HTML 이름공간이라 인스턴스는 없음). `attachShadow` 는 4단계(D5 A) — 4단계까지 받아들일지, 최소 `attachShadow`(그리지 않는 그림자 뿌리)를 앞당길지 물었고 **사용자 "최소 attachShadow 지금"**(2026-12-06) → [1d](#1d--최소-attachshadow-사용자-결정-2026-12-06).
 - 지표(`r6-base` → `r6-dom-1c`, 오프라인): ① 못 맞춤 6/20 → **7/20**(d2 가 늘고, daum·velog 는 원래 못 맞춤 — daum 은 0/4 → 1/4, velog 는 1/2 → 0/2) · ②′ hidden 0 → 0 · offscreen_x 1 → 1 · `intercepted6` 46 → **80**(daum 이 깨어나며 39 새로 — velog 5 는 빠짐) · ③ classic 257/268 → 258/268 · module 8/19 그대로 · dynamic 45/75 → 43/75 · ④ 6차 목록 첫 줄 3 → **2**(velog `removeAttributeNode` 해소 — 남은 건 mdn·docsrs `attachShadow`), 어느 줄 4 → 3 · ⑥ 0/9 그대로 · `dom_nodes6` 최대 daum 10251(200만 상한까지 약 195배).
 - **D11**: 노드 상한은 살아 있는 노드가 아니라 **아레나 슬롯**으로 센다(NodeId 를 다시 쓰지 않아 해제된 슬롯도 메모리를 씀). 파서는 상한에서 나머지 소스를 버리고, 스크립트 진입점(`create*`·`cloneNode`·`innerHTML`·`insertAdjacentHTML`·`textContent`·템플릿 `content`)은 `QuotaExceededError` + 문서당 콘솔 한 줄. 받기 시간 제한은 엔진 에이전트 전체(문서·하위 리소스·페이지의 `fetch`/XHR 도 같은 에이전트)에 걸린다 — 콘솔 줄은 JS 가 기다리는 동적 스크립트·CSS·모듈에만. `innerHTML =` 떼어 내기로 옛 리스너 정리(`__mb_listener_prune`)가 없어졌다 — 그 단언을 하던 테스트 하나는 새 뜻으로 바꿔 썼고(`inner_html_setter_detaches_old_children_with_their_listeners`), 그래서 1c 의 `verify.sh` 는 "base 테스트 이름 빠짐"으로 1단계에서 멈췄다 — 나머지 단계(clippy·fmt·추적 캐시·코퍼스·비교)는 같은 명령으로 따로 돌려 통과.
 - 퍼저 3만(`MB_FUZZ_CASES=30000`, release): 레이아웃 30000(최대 트리 769 노드, 가장 느림 264 ms)·CSS 30000·이미지 30000 — 실패 0.
@@ -513,6 +513,18 @@ P2 가 콜백의 "등록한 스크립트"를 잘못 잡으면 ④ 첫 에러가 
 | **합(d2 뺌)** | **1269.6** | **1273.5** | **1.003** |
 
 판정: **멈춤 조건 안 걸림** — 가장 큰 비가 hn ×1.022·docsrs ×1.021(둘 다 1ms 아래 차이). enwiki 182.5 는 ⑦ 목표 158.0(`fdb3b3a` 기준, 3단계 몫)과는 다른 비교다 — 1단계는 시간을 바꾸지 않았다는 것만 확인.
+
+#### 1d — 최소 `attachShadow` (사용자 결정, 2026-12-06)
+**결정**: 사용자 "최소 attachShadow 지금" — d2·velog 퇴보를 4단계까지 두지 않고, 그리지 않는 그림자 뿌리를 4단계에서 앞당겨 2단계 전에 넣는다. 4a/4b 는 이 노드 위에 짓는다.
+
+- **노드**: 새 `NodeType` 없이 1b 의 `DocumentFragment` 를 쓴다 — `Document` 의 곁 표 `shadow_roots`(host → `dom::ShadowRoot { root, open }`)·`shadow_hosts`(root → host), `attach_shadow`·`shadow_root`·`shadow_host`. 4a 설계의 `NodeType::ShadowRoot { mode, host }` 대신이다(4a 에서 필요하면 바꾼다 — 지금은 노드 종류 분기를 늘리지 않음). 호스트 자격은 명세 목록(`article`…`span` 18) + 올바른 사용자 정의 요소 이름(`dom::can_host_shadow`), 두 번째 부름·자격 없음은 `NotSupportedError`, `mode` 가 없거나 틀리면 `TypeError`.
+- **그리지 않고 관찰하지 않는다**: 뿌리는 부모 없는 조각이라 `roots()` 밖 — 스타일·레이아웃·색인·관찰 모두 모른다. 호스트는 지금처럼 **light DOM 자식**을 그린다(슬롯·평탄 트리·재타기팅·DSD 없음 — 4a/4b, `compat6` 11·12 는 `#[ignore]` 그대로). 뿌리 안 노드는 `isConnected` 거짓(사용자 정의 요소 반응도 없음).
+- **JS**: `Element.attachShadow`·`shadowRoot`(열림만, 닫힘은 `null`), 전역 `ShadowRoot`(→ `DocumentFragment`), `host`·`mode`·`innerHTML`(요소 것을 그대로 — 본문 문맥 파싱)·`delegatesFocus`/`slotAssignment`/`clonable`/`serializable`/`activeElement` 상수, `getRootNode()` 는 뿌리, `{composed:true}` 는 호스트를 건너 문서. 노드 상한(D11) 셈.
+- **DOM 규칙**: 명세의 "host-including inclusive ancestor" — 호스트(또는 그 조상)를 자기 그림자 트리에 넣으면 `HierarchyRequestError`(`check_insert` 가 뿌리 → 호스트를 건너 오름; 깊이는 트리마다 따로). 호스트를 묘비로 만들면 뿌리도, 복제는 뿌리를 안 가져감(`clonable` 거짓).
+- **테스트**(1608 → 1611): `mb-dom` `attach_shadow_makes_one_unrendered_root_per_valid_host`, `js_api` `attach_shadow_makes_an_unconnected_root_on_valid_hosts`, `actions` `a_shadow_root_is_not_rendered_and_the_host_keeps_its_light_dom`. 옛 단언 하나(`custom_element_defined_after_parse_…` 의 `typeof attachShadow` `undefined` → `function`)를 고침.
+- **코퍼스** `r6-dom-1d`(`verify.sh --base r6-dom-1c --corpus-base r6-dom-1c --added-tests --base-columns --corpus`, 오프라인 — 1–4 통과, 비교는 아래 차이로 종료 코드 1): **새로 닿지 않음 0**. 요소 diff 는 두 곳만 — **d2 돌아옴**(에러 화면 Back·Reload −2, 글 목록·구독 등 +89, ① 0/1 → 1/1) · **velog 돌아옴**(+14, ① 0/2 → 1/2 — `r6-base` 의 10 보다 "이번 주" 고르기 4 가 더 있음). mdn·docsrs 는 `elements.txt` 같음(light DOM 그대로 — `observation.txt` 는 `eN` 번호와 콘솔 줄만): mdn 콘솔 에러 24 → 5(Lit 요소 14개의 `attachShadow` 에러가 사라지고 남은 건 오프라인 캐시가 거절한 Glean POST·`whoami`), `dom_nodes6` 3581 → 3932(그림자 내용), docsrs `rustdoc-topbar` 에러가 사라져 첫 에러가 원래 있던 `menu.js` 페이지 버그로.
+- 지표(`r6-dom-1c` → `r6-dom-1d`): ① 7/20 → **6/20** · ②′ hidden 0 · offscreen_x 1 → **3**(velog "이번 주" 고르기 2 — 돌아온 velog 의 새 요소) · `intercepted6` 80 → **87**(velog 7 — `r6-base` 때 5) · ②s 4/8 → 5/9(velog 1/1) · ③ classic 그대로 · module 8/19 그대로 · dynamic 43/75 → **46/78** · ④ 6차 목록 첫 줄 2 → **0**, 어느 줄 3 → **1**(apple `ResizeObserver`) · ⑤ 7/12 그대로 · ⑥ 0/9 그대로(DSD 는 4a).
+- 시간: 레이아웃·스타일 코드를 건드리지 않아(DOM 곁 표·`check_insert`·JS 만) 재지 않음.
 
 ---
 
@@ -590,7 +602,7 @@ mdn DSD 23 root 의 내용을 에이전트가 보고 누를 수 있게 하고(�
 
 ### 세부 항목
 - **4a DSD 와 평탄 트리**:
-  - `NodeType::ShadowRoot { mode, host }`(조각을 이음 — 1b), `host → root` 표는 `BTreeMap`. DSD 는 **문서 파싱에서만**(`innerHTML` 은 shadow root 를 안 만듦 — 명세): rcdom 의 `attach_declarative_shadow` 는 `false`(markup5ever `tree_builder.rs` 279–286)라 `<template shadowrootmode>` 가 host 자식으로 남으므로 후처리에서 떼어 내고 내용 조각을 root 로.
+  - (2026-12-06 [1d](#1d--최소-attachshadow-사용자-결정-2026-12-06) 가 뿌리를 먼저 만들었다 — 조각 + `Document` 곁 표 `shadow_roots`/`shadow_hosts`; 아래 `NodeType::ShadowRoot` 는 필요할 때만.) `NodeType::ShadowRoot { mode, host }`(조각을 이음 — 1b), `host → root` 표는 `BTreeMap`. DSD 는 **문서 파싱에서만**(`innerHTML` 은 shadow root 를 안 만듦 — 명세): rcdom 의 `attach_declarative_shadow` 는 `false`(markup5ever `tree_builder.rs` 279–286)라 `<template shadowrootmode>` 가 host 자식으로 남으므로 후처리에서 떼어 내고 내용 조각을 root 로.
   - 선택자: `dom_select.rs` 의 `parent_node_is_shadow_root`·`containing_shadow_host`·`is_html_slot_element`·`is_part` 스텁을 채우고 `assigned_slot`(지금은 `selectors::Element` 의 기본 구현 `None`)을 덮어쓰고 `css/selector.rs` 에서 `parse_host`/`parse_slotted`/`parse_part` 켬, `MatchingContext::with_shadow_host`.
   - 캐스케이드: 범위별 시트·색인(같은 글의 shadow `<style>` 은 한 번만 파싱 — mdn 23 root 에 9 종류). 순서 키는 **(출처·중요도, 문맥, 층, 명시도, 순서)** — Cascade 5: 문맥(shadow 안 / 밖)이 층보다 앞이고, 보통 선언은 바깥 문맥이 이기며 `!important` 에서 뒤집힌다. `js/sheet_list.rs` `sources` 가 shadow `<style>` 을 문서 시트로 모으지 않게.
   - 걷기: `style_tree_inner` 가 평탄 트리(슬롯은 `display: contents`)를 걷고 Bloom 필터도 따라감(3b).
@@ -637,7 +649,8 @@ mdn DSD 23 root 의 내용을 에이전트가 보고 누를 수 있게 하고(�
 | 5차 끝(`r5-final`) | ✅ | `fcaa09f` · 문서 `19798dc` | 1570 | 0/0/0 · `[mb-budget]` 0 | 6/20 | 0/1/67(5b 도구 열) | 3/3 | 257/268 · 8/19 · 45/75 | 0 · 1 | — | 0/13 | 168.9 | 5차 판정 |
 | 5.5차 끝(`r55-q3`) | ✅ | `2f87f46` | 1579 | 코퍼스 출력 = `r5-final`(`r55-base` 대조) | 6/20 | 0/1/67 | 3/3 | 그대로 | 0 · 1 | — | 0/13 | 0단계에서 다시 잼 | 출발점 — 파일 분리·툴체인·빠른 수정 Q2·Q3·Q4′(시간만 바뀜) |
 | 0 측정 정비 | ✅ | `f9e1179` | 1584(+5, `#[ignore]` 골든 12 따로) | 0/0/0(옛 열 = `r55-q3`) | 6/20 | 0/1/**46**(6 열, 사용자 확정) | 3/3 | 그대로 | **3 · 4**(6차 목록) | 0/12 | 0/9 | 177.9(`fdb3b3a` 150.5) | `r6-p0` = `r6-base`(옛 열·새 열 모두, 시간 말고) |
-| 1 DOM 기초 | ✅(d2·velog 결정 대기) | `8666330` · `c12e72f` · `340aa2e` | 1608(`compat6` 5 `#[ignore]` 남음) | 0/0/0 | **7/20** | 0/1/**80**(daum 깨어남 +39) | 4/8(daum 새로 6) | 258/268 · 8/19 · 43/75 | **2 · 3** | 7/12 | 0/9 | 182.5(같은 세션 A 183.2 — ×1.00) | d2·velog = Next 라우트 안내기 `attachShadow` 에러 화면 |
+| 1 DOM 기초 | ✅ | `8666330` · `c12e72f` · `340aa2e` | 1608(`compat6` 5 `#[ignore]` 남음) | 0/0/0 | **7/20** | 0/1/**80**(daum 깨어남 +39) | 4/8(daum 새로 6) | 258/268 · 8/19 · 43/75 | **2 · 3** | 7/12 | 0/9 | 182.5(같은 세션 A 183.2 — ×1.00) | d2·velog = Next 라우트 안내기 `attachShadow` 에러 화면 → 1d |
+| 1d 최소 `attachShadow` | ✅ | (이 커밋) | 1611 | 0/0/0 | **6/20** | 0/**3**/**87**(velog 돌아옴) | 5/9 | 258/268 · 8/19 · **46/78** | **0 · 1** | 7/12 | 0/9 | 안 잼(레이아웃 안 바뀜) | 사용자 "최소 attachShadow 지금" — 4단계에서 앞당김, d2·velog 돌아옴 |
 | 2 앱 깨우기 | 대기 | | | | | | | | | | | | |
 | 3 카운터·성능 | 대기 | | | | | | | | | | | | |
 | 4 Shadow DOM | 대기 | | | | | | | | | | | | |

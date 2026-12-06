@@ -1,7 +1,8 @@
 // `customElements` (compat round 4 step 2c — yna's first error, daum's later
-// line; docs/compat-round4.md "2c"). Autonomous custom elements without
-// Shadow DOM: `attachShadow` stays undefined (an "itself" stand-in would
-// let `shadowRoot.innerHTML =` overwrite the light DOM).
+// line; docs/compat-round4.md "2c"). Autonomous custom elements. Since
+// compat round 6 `attachShadow` makes a real, unrendered shadow root
+// (`dom_bootstrap.js`) — never the element itself, which would let
+// `shadowRoot.innerHTML =` overwrite the light DOM.
 //
 // - `define(name, ctor)` validates the name and the constructor, reads the
 //   lifecycle callbacks and `observedAttributes` once, then upgrades the

@@ -46,8 +46,85 @@ pub enum NodeType {
     /// that lives in the arena but never in [`Document::roots`] — so it is
     /// never styled, laid out or observed. Inserting one moves its children
     /// and leaves it empty ([`Document::insert_node`]). Also a `<template>`'s
-    /// content ([`Document::template_content`]).
+    /// content ([`Document::template_content`]) and a host's shadow root
+    /// ([`Document::shadow_root`]).
     DocumentFragment,
+}
+
+/// A host's shadow root (compat round 6 — minimal `attachShadow`, pulled
+/// forward from step 4 by the user on 2026-12-06): a fragment node that
+/// is **not rendered and not observed** — the host keeps rendering its
+/// light DOM children. Steps 4a/4b build slots and the flat tree on it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ShadowRoot {
+    pub root: NodeId,
+    /// `mode: "open"` — `host.shadowRoot` hands it out.
+    pub open: bool,
+}
+
+/// Why [`Document::attach_shadow`] refused (DOM `NotSupportedError`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AttachShadowError {
+    /// Not a live element, or one that can't host a shadow tree.
+    NotAHost,
+    /// The element already hosts one.
+    AlreadyAHost,
+}
+
+impl std::fmt::Display for AttachShadowError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            AttachShadowError::NotAHost => "This element does not support attachShadow",
+            AttachShadowError::AlreadyAHost => {
+                "Shadow root cannot be created on a host which already hosts a shadow tree."
+            }
+        })
+    }
+}
+
+/// Elements DOM lets host a shadow root: the HTML list, plus valid custom
+/// element names (HTML "valid custom element name").
+pub fn can_host_shadow(tag_name: &str) -> bool {
+    const HOSTS: [&str; 18] = [
+        "article",
+        "aside",
+        "blockquote",
+        "body",
+        "div",
+        "footer",
+        "h1",
+        "h2",
+        "h3",
+        "h4",
+        "h5",
+        "h6",
+        "header",
+        "main",
+        "nav",
+        "p",
+        "section",
+        "span",
+    ];
+    let name = tag_name.to_ascii_lowercase();
+    HOSTS.contains(&name.as_str()) || is_valid_custom_element_name(&name)
+}
+
+/// HTML "valid custom element name", for lower-case names: starts with an
+/// ASCII lower-case letter, has a hyphen, isn't a reserved SVG/MathML name.
+fn is_valid_custom_element_name(name: &str) -> bool {
+    const RESERVED: [&str; 8] = [
+        "annotation-xml",
+        "color-profile",
+        "font-face",
+        "font-face-src",
+        "font-face-uri",
+        "font-face-format",
+        "font-face-name",
+        "missing-glyph",
+    ];
+    name.starts_with(|c: char| c.is_ascii_lowercase())
+        && name.contains('-')
+        && !RESERVED.contains(&name)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -172,6 +249,10 @@ pub struct Document {
     /// lazily by [`Self::ensure_template_content`]; follows tombstoning and
     /// deep clones.
     template_contents: BTreeMap<NodeId, NodeId>,
+    /// Host → its shadow root, and root → host ([`Self::attach_shadow`]).
+    /// Follow tombstoning; never cloned (DOM `clonable` defaults to false).
+    shadow_roots: BTreeMap<NodeId, ShadowRoot>,
+    shadow_hosts: BTreeMap<NodeId, NodeId>,
     /// A lower node cap than [`MAX_DOM_NODES`] for this document — tests
     /// reach the cap without two million nodes. `None` = the cap.
     node_limit: Option<usize>,
@@ -522,6 +603,22 @@ impl Document {
         depth
     }
 
+    /// The topmost ancestor of `id` (itself when parentless); `None` for a
+    /// stale id.
+    pub fn tree_root(&self, id: NodeId) -> Option<NodeId> {
+        self.get(id)?;
+        let mut root = id;
+        let mut steps = 0;
+        while let Some(up) = self.get(root).and_then(|n| n.parent) {
+            steps += 1;
+            if steps > self.nodes.len() {
+                break; // a cycle; can't happen through the checked methods
+            }
+            root = up;
+        }
+        Some(root)
+    }
+
     /// Whether `child` may become a child of `parent`: not a cycle, and
     /// `depth(parent) + height(child) <= MAX_DOM_DEPTH`. Moving a subtree
     /// moves every descendant, so the subtree's height counts, not just the
@@ -546,6 +643,25 @@ impl Document {
                 return Err(TreeError::Cycle);
             }
             current = self.get(node).and_then(|n| n.parent);
+        }
+        // DOM's "host-including inclusive ancestor": a host can't go into
+        // its own shadow tree. Depth stays per tree (shadow trees aren't
+        // rendered yet).
+        let mut current = self.tree_root(parent).and_then(|r| self.shadow_host(r));
+        let mut steps = 0;
+        while let Some(host) = current {
+            steps += 1;
+            if steps > self.nodes.len() {
+                return Err(TreeError::Cycle);
+            }
+            let mut node = Some(host);
+            while let Some(n) = node {
+                if n == child {
+                    return Err(TreeError::Cycle);
+                }
+                node = self.get(n).and_then(|d| d.parent);
+            }
+            current = self.tree_root(host).and_then(|r| self.shadow_host(r));
         }
         // Room left below `parent`: `child` sits at parent_depth + 1.
         let room = MAX_DOM_DEPTH.saturating_sub(parent_depth);
@@ -640,6 +756,34 @@ impl Document {
         self.template_contents.insert(template, content);
     }
 
+    /// DOM `attachShadow`: give `host` a new, empty shadow root. Nothing
+    /// renders it — see [`ShadowRoot`].
+    pub fn attach_shadow(&mut self, host: NodeId, open: bool) -> Result<NodeId, AttachShadowError> {
+        let hostable = self
+            .element_data(host)
+            .is_some_and(|element| can_host_shadow(&element.tag_name));
+        if !hostable {
+            return Err(AttachShadowError::NotAHost);
+        }
+        if self.shadow_roots.contains_key(&host) {
+            return Err(AttachShadowError::AlreadyAHost);
+        }
+        let root = self.create_fragment();
+        self.shadow_roots.insert(host, ShadowRoot { root, open });
+        self.shadow_hosts.insert(root, host);
+        Ok(root)
+    }
+
+    /// `host`'s shadow root, open or closed.
+    pub fn shadow_root(&self, host: NodeId) -> Option<ShadowRoot> {
+        self.shadow_roots.get(&host).copied()
+    }
+
+    /// The host of shadow root `root`.
+    pub fn shadow_host(&self, root: NodeId) -> Option<NodeId> {
+        self.shadow_hosts.get(&root).copied()
+    }
+
     pub fn is_comment(&self, id: NodeId) -> bool {
         matches!(
             self.get(id).map(|n| &n.node_type),
@@ -707,6 +851,13 @@ impl Document {
         }
         if let Some(content) = self.template_contents.remove(&id) {
             self.tombstone_subtree(content);
+        }
+        if let Some(host) = self.shadow_hosts.remove(&id) {
+            self.shadow_roots.remove(&host);
+        }
+        if let Some(shadow) = self.shadow_roots.remove(&id) {
+            self.shadow_hosts.remove(&shadow.root);
+            self.tombstone_subtree(shadow.root);
         }
         if let Some(slot) = self.nodes.get_mut(id.index()) {
             *slot = None;
@@ -1057,6 +1208,63 @@ mod tests {
         doc.tombstone_subtree(template);
         assert!(doc.get(content).is_none() && doc.get(row).is_none());
         assert_eq!(doc.template_content(template), None);
+    }
+
+    #[test]
+    fn attach_shadow_makes_one_unrendered_root_per_valid_host() {
+        let mut doc = Document::new();
+        let host = el(&mut doc, "x-card");
+        let light = el(&mut doc, "span");
+        doc.insert_node(host, light, None).unwrap();
+        doc.append_root(host);
+        let root = doc.attach_shadow(host, true).unwrap();
+        assert!(doc.is_fragment(root));
+        assert_eq!(doc.shadow_root(host), Some(ShadowRoot { root, open: true }));
+        assert_eq!(doc.shadow_host(root), Some(host));
+        // Not a child, not a root: the light DOM is what renders.
+        assert_eq!(kids(&doc, host), vec![light]);
+        assert!(!doc.roots().contains(&root));
+        assert_eq!(
+            doc.attach_shadow(host, false),
+            Err(AttachShadowError::AlreadyAHost)
+        );
+        let closed_host = el(&mut doc, "div");
+        let closed = doc.attach_shadow(closed_host, false).unwrap();
+        assert_eq!(doc.shadow_root(closed_host).map(|s| s.open), Some(false));
+        assert_ne!(closed, root);
+        for bad in ["input", "img", "a", "font-face", "1-x", "x"] {
+            let node = el(&mut doc, bad);
+            assert_eq!(
+                doc.attach_shadow(node, true),
+                Err(AttachShadowError::NotAHost),
+                "{bad}"
+            );
+        }
+        let text = doc.create_text("t");
+        assert_eq!(
+            doc.attach_shadow(text, true),
+            Err(AttachShadowError::NotAHost)
+        );
+
+        // A host (or its ancestor) can't go into its own shadow tree.
+        let inner = el(&mut doc, "p");
+        doc.insert_node(root, inner, None).unwrap();
+        assert_eq!(doc.insert_node(inner, host, None), Err(TreeError::Cycle));
+        assert_eq!(doc.insert_node(root, host, None), Err(TreeError::Cycle));
+        let nested_host = el(&mut doc, "section");
+        doc.insert_node(inner, nested_host, None).unwrap();
+        let nested = doc.attach_shadow(nested_host, true).unwrap();
+        assert_eq!(doc.insert_node(nested, host, None), Err(TreeError::Cycle));
+        assert_eq!(doc.insert_node(nested, light, None), Ok(()));
+
+        // A clone has no shadow root; tombstoning the host frees it.
+        let copy = doc.clone_node(host, true).unwrap();
+        assert_eq!(doc.shadow_root(copy), None);
+        doc.tombstone_subtree(host);
+        assert!(doc.get(root).is_none() && doc.get(inner).is_none());
+        assert!(doc.get(nested).is_none());
+        assert_eq!(doc.shadow_root(host), None);
+        assert_eq!(doc.shadow_host(root), None);
     }
 
     #[test]

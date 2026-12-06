@@ -497,7 +497,9 @@
         if (nt === 1) return makeElement(nodeId);
         if (nt === 3) return makeText(nodeId);
         if (nt === 8) return makeComment(nodeId);
-        if (nt === 11) return wrapperFor(nodeId, fragProto);
+        if (nt === 11) {
+            return wrapperFor(nodeId, globalThis.__mb_shadow_host(nodeId) == null ? fragProto : shadowProto);
+        }
         return null;
     }
 
@@ -638,6 +640,49 @@
         for (var i = 0; i < all.length; i++) if (all[i].id === id) return all[i];
         return null;
     };
+
+    // ShadowRoot — minimal `attachShadow` (compat round 6, pulled forward
+    // from step 4 by the user on 2026-12-06 — d2/velog: Next's route
+    // announcer; Lit components on mdn/docsrs). The root is an arena
+    // fragment (`dom::ShadowRoot`) that nothing renders or observes: the
+    // host keeps rendering its light DOM, and nodes in the root are not
+    // connected. No slots, no event retargeting, no declarative shadow
+    // roots — steps 4a/4b build those on this node.
+    var shadowProto = globalThis.ShadowRoot.prototype;
+    Object.defineProperty(shadowProto, 'host', {
+        get: function () { return makeNode(globalThis.__mb_shadow_host(this._nodeId)); },
+        configurable: true, enumerable: true,
+    });
+    Object.defineProperty(shadowProto, 'mode', {
+        get: function () { return globalThis.__mb_shadow_open(this._nodeId) ? 'open' : 'closed'; },
+        configurable: true, enumerable: true,
+    });
+    var shadowConstants = [['delegatesFocus', false], ['slotAssignment', 'named'],
+        ['clonable', false], ['serializable', false], ['activeElement', null]];
+    for (var sci = 0; sci < shadowConstants.length; sci++) {
+        Object.defineProperty(shadowProto, shadowConstants[sci][0], {
+            value: shadowConstants[sci][1], writable: false, configurable: true, enumerable: true,
+        });
+    }
+    Object.defineProperty(shadowProto, 'innerHTML',
+        Object.getOwnPropertyDescriptor(elemProto, 'innerHTML'));
+    elemProto.attachShadow = function (init) {
+        if (init === undefined || init === null || typeof init !== 'object') {
+            throw new TypeError("Failed to execute 'attachShadow' on 'Element': " +
+                "required member mode is undefined.");
+        }
+        var mode = init.mode === undefined ? undefined : String(init.mode);
+        if (mode !== 'open' && mode !== 'closed') {
+            throw new TypeError("Failed to execute 'attachShadow' on 'Element': " +
+                (mode === undefined ? 'required member mode is undefined.'
+                    : "The provided value '" + mode + "' is not a valid enum value of type ShadowRootMode."));
+        }
+        return wrapperFor(globalThis.__mb_elem_attach_shadow(this._nodeId, mode === 'open'), shadowProto);
+    };
+    Object.defineProperty(elemProto, 'shadowRoot', {
+        get: function () { return makeNode(globalThis.__mb_elem_open_shadow_root(this._nodeId)); },
+        configurable: true, enumerable: true,
+    });
 
     // `<template>`: `content` is its content fragment (made on first ask
     // for a created template); its markup is the content's (`element.rs`).

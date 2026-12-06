@@ -145,15 +145,82 @@ pub(super) fn register_document(
     )?;
 
     let dom_g = dom.clone();
+    let quota_g = quota.clone();
     globals.set(
         "__mb_template_content",
         Func::from(move |ctx: Ctx<'_>, id: u32| -> Result<Option<u32>> {
             let mut document = dom_g.borrow_mut();
             let id = NodeId::from_raw(id);
             if document.template_content(id).is_none() {
-                quota.check(&ctx, &document, "content", 1)?;
+                quota_g.check(&ctx, &document, "content", 1)?;
             }
             Ok(document.ensure_template_content(id).map(|n| n.raw()))
+        }),
+    )?;
+
+    // Minimal `attachShadow` (compat round 6, pulled forward from step 4 —
+    // user, 2026-12-06): the root is an unrendered fragment
+    // (`dom::ShadowRoot`). A refusal throws a `NotSupportedError`.
+    let dom_g = dom.clone();
+    globals.set(
+        "__mb_elem_attach_shadow",
+        Func::from(move |ctx: Ctx<'_>, id: u32, open: bool| -> Result<u32> {
+            let mut document = dom_g.borrow_mut();
+            quota.check(&ctx, &document, "attachShadow", 1)?;
+            match document.attach_shadow(NodeId::from_raw(id), open) {
+                Ok(root) => Ok(root.raw()),
+                Err(err) => {
+                    let thrown = Exception::from_message(
+                        ctx.clone(),
+                        &format!("Failed to execute 'attachShadow' on 'Element': {err}"),
+                    )
+                    .and_then(|e| {
+                        e.as_object().set("name", "NotSupportedError")?;
+                        Ok(e)
+                    });
+                    Err(match thrown {
+                        Ok(e) => e.throw(),
+                        Err(e) => e,
+                    })
+                }
+            }
+        }),
+    )?;
+
+    // `host.shadowRoot`: the root when open, else null.
+    let dom_g = dom.clone();
+    globals.set(
+        "__mb_elem_open_shadow_root",
+        Func::from(move |id: u32| -> Option<u32> {
+            let document = dom_g.borrow();
+            document
+                .shadow_root(NodeId::from_raw(id))
+                .filter(|shadow| shadow.open)
+                .map(|shadow| shadow.root.raw())
+        }),
+    )?;
+
+    // A shadow root's host, or `None` for any other node.
+    let dom_g = dom.clone();
+    globals.set(
+        "__mb_shadow_host",
+        Func::from(move |id: u32| -> Option<u32> {
+            let document = dom_g.borrow();
+            document.shadow_host(NodeId::from_raw(id)).map(|n| n.raw())
+        }),
+    )?;
+
+    // A shadow root's mode: `true` = open.
+    let dom_g = dom.clone();
+    globals.set(
+        "__mb_shadow_open",
+        Func::from(move |id: u32| -> bool {
+            let document = dom_g.borrow();
+            let root = NodeId::from_raw(id);
+            document
+                .shadow_host(root)
+                .and_then(|host| document.shadow_root(host))
+                .is_some_and(|shadow| shadow.open)
         }),
     )?;
 

@@ -629,14 +629,22 @@
     // resource root with it and falls back to `ownerDocument`, which is
     // null for `document` (#446). The root of the node's tree: the page
     // document for connected nodes, a parsed/created document for its
-    // nodes, otherwise the topmost ancestor. No shadow roots exist, so
-    // `{ composed }` changes nothing. A node inside a fragment answers the
-    // fragment (an arena node since compat round 6 1b).
+    // nodes, otherwise the topmost ancestor. A node inside a fragment
+    // answers the fragment (an arena node since compat round 6 1b), one in
+    // a shadow tree its shadow root — or, with `{ composed: true }`, the
+    // host's root (minimal shadow roots, round 6).
+    var shadowHost = globalThis.__mb_shadow_host;
     function getRootNode(options) {
         if (this === doc || apply(weakSetHas, detachedDocs, [this])) return this;
         var id = this._nodeId;
         if (id == null) return this;
-        for (var up = nodeParent(id); up != null; up = nodeParent(id)) id = up;
+        var composed = options != null && !!options.composed;
+        for (;;) {
+            for (var up = nodeParent(id); up != null; up = nodeParent(id)) id = up;
+            var host = composed ? shadowHost(id) : null;
+            if (host == null) break;
+            id = host;
+        }
         if (apply(indexOf, docRoots(), [id]) !== -1) return doc;
         var owner = apply(mapGet, detachedRoots, [id]);
         if (owner !== undefined) return owner;

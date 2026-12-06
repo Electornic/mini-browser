@@ -120,7 +120,10 @@
     // `instanceof HTMLDocument` works against the same object.
     /* var HTMLDocument = */ defineCtor('HTMLDocument', Document.prototype);
     void Document;
-    /* var DocumentFragment = */ defineCtor('DocumentFragment', Node.prototype);
+    var DocumentFragment = defineCtor('DocumentFragment', Node.prototype);
+    // Minimal shadow roots (compat round 6, pulled forward from step 4 —
+    // `dom_bootstrap.js`).
+    defineCtor('ShadowRoot', DocumentFragment.prototype);
 
     // Window — used by some scripts as `instanceof Window` even though
     // `window === globalThis`. Chain to EventTarget so the listener

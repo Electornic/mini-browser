@@ -1063,7 +1063,8 @@ fn custom_element_defined_after_parse_is_upgraded_before_define_returns() {
     );
     assert_eq!(
         run(&mut b, "result"),
-        "\"ctor:h1 connected:h1 ctor:h2 connected:h2 define returned|true|true|true|site-header|2|undefined\""
+        // `attachShadow` exists since compat round 6 (minimal, unrendered).
+        "\"ctor:h1 connected:h1 ctor:h2 connected:h2 define returned|true|true|true|site-header|2|function\""
     );
     assert!(painted_text(&mut b, 800, "Home"));
 }
@@ -2007,6 +2008,47 @@ fn a_fragment_is_a_real_node_with_the_parent_node_surface() {
         "\"0,t<p id=\\\"pp\\\"></p><hr id=\\\"hr\\\">,true,true\""
     );
     assert_eq!(run(&mut b, "replaced"), "\"t<p id=\\\"pp\\\"></p><b></b>\"");
+    assert!(console_errors(&b).is_empty(), "{:?}", console_errors(&b));
+}
+
+#[test]
+fn attach_shadow_makes_an_unconnected_root_on_valid_hosts() {
+    // Compat round 6, minimal `attachShadow` (pulled forward from step 4):
+    // the root is an arena fragment with the ShadowRoot surface; the host
+    // keeps its light DOM; nodes in the root aren't connected.
+    let mut b = page(
+        "<html><body><x-card id=h><span>light</span></x-card><div id=c></div><input id=i>\
+         <script>\
+           var h = document.getElementById('h');\
+           var r = h.attachShadow({ mode: 'open' });\
+           r.innerHTML = '<p id=in>shadow</p>';\
+           var p = r.querySelector('p');\
+           var shape = [r instanceof ShadowRoot, r instanceof DocumentFragment, r.nodeType, r.mode,\
+                        r.host === h, h.shadowRoot === r, r.innerHTML, p.getRootNode() === r,\
+                        p.getRootNode({ composed: true }) === document, p.isConnected,\
+                        h.innerHTML, h.childNodes.length, document.getElementById('in'),\
+                        r.getElementById('in') === p, r.delegatesFocus, r.slotAssignment].join(',');\
+           function err(f) { try { f(); return 'none'; } catch (e) { return e.name; } }\
+           var c = document.getElementById('c');\
+           var closed = c.attachShadow({ mode: 'closed' });\
+           var refusals = [c.shadowRoot, closed.mode, closed.host === c,\
+                           err(function () { h.attachShadow({ mode: 'open' }); }),\
+                           err(function () { document.getElementById('i').attachShadow({ mode: 'open' }); }),\
+                           err(function () { document.createElement('x-other').attachShadow({}); }),\
+                           err(function () { document.createElement('x-other').attachShadow({ mode: 'x' }); }),\
+                           err(function () { p.appendChild(h); }),\
+                           err(function () { r.appendChild(document.body); })].join(',');\
+         </script></body></html>",
+    );
+    assert_eq!(
+        run(&mut b, "shape"),
+        "\"true,true,11,open,true,true,<p id=\\\"in\\\">shadow</p>,true,true,false,\
+         <span>light</span>,1,,true,false,named\""
+    );
+    assert_eq!(
+        run(&mut b, "refusals"),
+        "\",closed,true,NotSupportedError,NotSupportedError,TypeError,TypeError,TypeError,TypeError\""
+    );
     assert!(console_errors(&b).is_empty(), "{:?}", console_errors(&b));
 }
 
