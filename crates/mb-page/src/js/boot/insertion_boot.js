@@ -8,6 +8,10 @@
     var linkPrepare = take('__mb_insertion_link_prepare');
     var linkSheetUrl = take('__mb_insertion_link_sheet');
     var sheetOwners = take('__mb_insertion_sheet_owners');
+    var cssomLength = take('__mb_cssom_length');
+    var cssomRule = take('__mb_cssom_rule');
+    var cssomInsert = take('__mb_cssom_insert');
+    var cssomDelete = take('__mb_cssom_delete');
     var styleHasSheet = take('__mb_insertion_style_sheet');
     var fireResource = take('__mb_fire_resource_event');
     var reportError = g.__mb_report_error;
@@ -239,6 +243,116 @@
     function originOf(url) {
         try { return new URLCtor(url).origin; } catch (e) { return null; }
     }
+    function domError(name, message) {
+        var err = new ErrorCtor(name + ': ' + message);
+        err.name = name;
+        return err;
+    }
+    function nonConstructable(name, parentProto) {
+        var ctor = function () { throw new TypeError('Illegal constructor'); };
+        defineProperty(ctor, 'name', { value: name, configurable: true });
+        if (parentProto) ctor.prototype = create(parentProto, {
+            constructor: { value: ctor, writable: true, configurable: true },
+        });
+        defineProperty(g, name, { value: ctor, writable: true, configurable: true, enumerable: false });
+        return ctor.prototype;
+    }
+
+    // A live list object (StyleSheetList, CSSRuleList): `length` / `item`
+    // / iteration on `proto`, index access through a proxy — each read
+    // asks the host again.
+    var isIndex = /^(0|[1-9][0-9]*)$/;
+    var reTest = RegExp.prototype.test;
+    var ProxyCtor = Proxy;
+    var reflectGet = Reflect.get, reflectHas = Reflect.has;
+    var listSlots = new WeakMap();
+    var weakGet = WeakMap.prototype.get, weakSet = WeakMap.prototype.set;
+    function slotOf(list) {
+        var slot = apply(weakGet, listSlots, [list]);
+        if (!slot) throw new TypeError('Illegal invocation');
+        return slot;
+    }
+    function listProtoFor(proto) {
+        defineProperty(proto, 'length', {
+            get: function () { return slotOf(this).length(); },
+            configurable: true, enumerable: true,
+        });
+        defineProperty(proto, 'item', {
+            value: function (i) {
+                var slot = slotOf(this);
+                i = i >>> 0;
+                return i < slot.length() ? slot.item(i) : null;
+            },
+            writable: true, configurable: true, enumerable: true,
+        });
+        defineProperty(proto, Symbol.iterator, {
+            value: function () {
+                var slot = slotOf(this), i = 0;
+                return {
+                    next: function () {
+                        return i < slot.length()
+                            ? { value: slot.item(i++), done: false }
+                            : { value: undefined, done: true };
+                    },
+                };
+            },
+            writable: true, configurable: true, enumerable: false,
+        });
+    }
+    function liveList(proto, length, item) {
+        var slot = { length: length, item: item };
+        var proxy = new ProxyCtor(create(proto), {
+            get: function (target, key, receiver) {
+                if (typeof key === 'string' && apply(reTest, isIndex, [key])) {
+                    var i = +key;
+                    return i < length() ? item(i) : undefined;
+                }
+                return reflectGet(target, key, receiver);
+            },
+            has: function (target, key) {
+                if (typeof key === 'string' && apply(reTest, isIndex, [key])) return +key < length();
+                return reflectHas(target, key);
+            },
+        });
+        apply(weakSet, listSlots, [proxy, slot]);
+        return proxy;
+    }
+
+    // CSSOM rules (2f): `CSSRule`, `CSSStyleRule` (google's late-css check
+    // asks `instanceof CSSStyleRule` + `selectorText`), `CSSRuleList`.
+    // A rule object carries its source text as `cssText` — not
+    // re-serialized — and is made on each read.
+    var ruleProto = nonConstructable('CSSRule', null);
+    var styleRuleProto = nonConstructable('CSSStyleRule', ruleProto);
+    var ruleListProto = nonConstructable('CSSRuleList', null);
+    listProtoFor(ruleListProto);
+    var ruleTypes = new MapCtor([['import', 3], ['charset', 2], ['media', 4], ['font-face', 5],
+        ['page', 6], ['keyframes', 7], ['namespace', 10], ['supports', 12]]);
+    var atKeyword = /^@(?:-[a-z]+-)?([a-z-]+)/i;
+    var strSlice = String.prototype.slice, strIndexOf = String.prototype.indexOf,
+        strTrim = String.prototype.trim, reExec = RegExp.prototype.exec;
+    function makeRule(sheet, text) {
+        var at = apply(reExec, atKeyword, [text]);
+        var rule = create(at ? ruleProto : styleRuleProto);
+        var ro = function (name, value) {
+            defineProperty(rule, name, { value: value, enumerable: true, configurable: true });
+        };
+        ro('cssText', text);
+        ro('parentStyleSheet', sheet);
+        ro('parentRule', null);
+        if (at) {
+            var type = apply(mapGet, ruleTypes, [apply(toLower, at[1], [])]);
+            ro('type', type === undefined ? 0 : type);
+        } else {
+            ro('type', 1);
+            var brace = apply(strIndexOf, text, ['{']);
+            ro('selectorText', apply(strTrim, apply(strSlice, text, [0, brace < 0 ? text.length : brace]), []));
+        }
+        return rule;
+    }
+    // A sheet's owner and URL, for the prototype's `insertRule` /
+    // `deleteRule`.
+    var sheetInfo = new WeakMap();
     // `owner` is the `<link>` (url: its loaded sheet) or the `<style>`
     // (url null — an inline sheet is always same-origin).
     function makeSheet(owner, url) {
@@ -277,30 +391,66 @@
             },
             enumerable: true, configurable: true,
         });
-        // Same origin: an empty rule list (rules aren't exposed);
-        // cross-origin: SecurityError (CSSOM — no CORS mode here).
+        // A `<style>` sheet: its live rule list (`cssom.rs`). A link
+        // sheet: same origin, an empty list (its rules aren't exposed);
+        // cross-origin, SecurityError (CSSOM — no CORS mode here).
+        var id = owner._nodeId;
+        var list = url == null
+            ? liveList(ruleListProto,
+                function () { return cssomLength(id); },
+                function (i) {
+                    var text = cssomRule(id, i);
+                    return text == null ? null : makeRule(sheet, text);
+                })
+            : freeze({ length: 0, item: function () { return null; } });
         var rules = function () {
             if (url != null && originOf(url) !== originOf(g.location.href)) throw securityError();
-            return freeze({ length: 0, item: function () { return null; } });
+            return list;
         };
+        apply(weakSet, sheetInfo, [sheet, { id: id, url: url }]);
         defineProperty(sheet, 'cssRules', { get: rules, enumerable: true, configurable: true });
         defineProperty(sheet, 'rules', { get: rules, enumerable: true, configurable: true });
         return sheet;
     }
-    // `insertRule` / `deleteRule` (2f): accepted and dropped — the rule
-    // list stays empty and the cascade never sees them. Not throwing keeps
-    // CSS-in-JS "speedy" inserts (emotion, styled-components) from
-    // breaking the page; their styles are still missing.
+    // `insertRule` / `deleteRule` (2f). A `<style>` sheet's edits are the
+    // sheet the cascade sees (`cssom.rs` — CSS-in-JS "speedy" inserts:
+    // styled-components, emotion). A link sheet stays read-only: same
+    // origin, accepted and dropped; cross-origin, SecurityError.
+    function infoOf(sheet) {
+        var info = apply(weakGet, sheetInfo, [sheet]);
+        if (!info) throw new TypeError('Illegal invocation');
+        return info;
+    }
+    function editFailed(code) {
+        if (code === -1) return domError('IndexSizeError', 'index out of range');
+        if (code === -2) return domError('SyntaxError', 'failed to parse the rule');
+        return domError('QuotaExceededError', 'too many rules in the sheet');
+    }
     defineProperty(sheetProto, 'insertRule', {
         value: function (rule, index) {
+            var info = infoOf(this);
             if (arguments.length < 1) throw new TypeError('insertRule: 1 argument required');
-            return index === undefined ? 0 : index >>> 0;
+            index = index === undefined ? 0 : index >>> 0;
+            if (info.url != null) {
+                if (originOf(info.url) !== originOf(g.location.href)) throw securityError();
+                return index;
+            }
+            var at = cssomInsert(info.id, StringCtor(rule), index);
+            if (at < 0) throw editFailed(at);
+            return at;
         },
         writable: true, configurable: true, enumerable: true,
     });
     defineProperty(sheetProto, 'deleteRule', {
         value: function (index) {
+            var info = infoOf(this);
             if (arguments.length < 1) throw new TypeError('deleteRule: 1 argument required');
+            if (info.url != null) {
+                if (originOf(info.url) !== originOf(g.location.href)) throw securityError();
+                return;
+            }
+            var code = cssomDelete(info.id, index >>> 0);
+            if (code < 0) throw editFailed(code);
         },
         writable: true, configurable: true, enumerable: true,
     });
@@ -369,57 +519,11 @@
             ? linkSheetOf(owner)
             : styleSheetOf(owner);
     }
-    function StyleSheetList() { throw new TypeError('Illegal constructor'); }
-    var listProto = StyleSheetList.prototype;
-    defineProperty(g, 'StyleSheetList', {
-        value: StyleSheetList, writable: true, configurable: true, enumerable: false,
-    });
-    defineProperty(listProto, 'length', {
-        get: function () { return sheetOwners().length; },
-        configurable: true, enumerable: true,
-    });
-    defineProperty(listProto, 'item', {
-        value: function (i) {
-            var owners = sheetOwners();
-            i = i >>> 0;
-            return i < owners.length ? sheetAt(owners, i) : null;
-        },
-        writable: true, configurable: true, enumerable: true,
-    });
-    defineProperty(listProto, Symbol.iterator, {
-        value: function () {
-            var owners = sheetOwners(), i = 0;
-            return {
-                next: function () {
-                    return i < owners.length
-                        ? { value: sheetAt(owners, i++), done: false }
-                        : { value: undefined, done: true };
-                },
-            };
-        },
-        writable: true, configurable: true, enumerable: false,
-    });
-    // Index access (`styleSheets[i]`) through a proxy over the one list
-    // object; everything else falls through to it.
-    var isIndex = /^(0|[1-9][0-9]*)$/;
-    var reTest = RegExp.prototype.test;
-    var ProxyCtor = Proxy;
-    var reflectGet = Reflect.get, reflectHas = Reflect.has;
-    var styleSheets = new ProxyCtor(create(listProto), {
-        get: function (target, key, receiver) {
-            if (typeof key === 'string' && apply(reTest, isIndex, [key])) {
-                var owners = sheetOwners(), i = +key;
-                return i < owners.length ? sheetAt(owners, i) : undefined;
-            }
-            return reflectGet(target, key, receiver);
-        },
-        has: function (target, key) {
-            if (typeof key === 'string' && apply(reTest, isIndex, [key])) {
-                return +key < sheetOwners().length;
-            }
-            return reflectHas(target, key);
-        },
-    });
+    var listProto = nonConstructable('StyleSheetList', null);
+    listProtoFor(listProto);
+    var styleSheets = liveList(listProto,
+        function () { return sheetOwners().length; },
+        function (i) { return sheetAt(sheetOwners(), i); });
     defineProperty(g.document, 'styleSheets', {
         get: function () { return styleSheets; },
         configurable: true, enumerable: true,

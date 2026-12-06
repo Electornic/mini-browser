@@ -418,6 +418,22 @@ fn link_sheet_url(env: &Env, id: NodeId) -> Option<String> {
     env.links.borrow().sheet(id).map(|sheet| sheet.url.clone())
 }
 
+/// The node, and its sheet text, of a `<style>` (the CSSOM hooks' target).
+fn style_target(env: &Env, id: u32) -> Option<(NodeId, String)> {
+    let id = NodeId::from_raw(id);
+    let document = env.dom.borrow();
+    document
+        .element_data(id)
+        .is_some_and(|e| e.tag_name.eq_ignore_ascii_case("style"))
+        .then(|| (id, super::cssom::style_text(&document, id)))
+}
+
+/// A CSSOM edit changed what the cascade reads: restyle (every
+/// revision-keyed cache sees it — links.rs).
+fn touch(env: &Env) {
+    env.dom.borrow_mut().touch();
+}
+
 /// Whether `style.sheet` is a sheet: a connected `<style>` (in a shadow
 /// tree too — that sheet just isn't in `document.styleSheets`).
 fn style_has_sheet(env: &Env, id: NodeId) -> bool {
@@ -520,6 +536,69 @@ pub(super) fn register_insertion(ctx: &Ctx<'_>, env: Env) -> Result<()> {
     globals.set(
         "__mb_insertion_sheet_owners",
         Func::from(move || -> Vec<u32> { style_sheet_owners(&env_o) }),
+    )?;
+    let env_c = env.clone();
+    globals.set(
+        "__mb_cssom_length",
+        Func::from(move |id: u32| -> u32 {
+            style_target(&env_c, id).map_or(0, |(node, text)| {
+                env_c.links.borrow_mut().cssom.len(node, text) as u32
+            })
+        }),
+    )?;
+    let env_c = env.clone();
+    globals.set(
+        "__mb_cssom_rule",
+        Func::from(move |id: u32, index: u32| -> Option<String> {
+            let (node, text) = style_target(&env_c, id)?;
+            env_c
+                .links
+                .borrow_mut()
+                .cssom
+                .rule(node, text, index as usize)
+        }),
+    )?;
+    let env_c = env.clone();
+    globals.set(
+        "__mb_cssom_insert",
+        Func::from(move |id: u32, rule: String, index: u32| -> i32 {
+            let Some((node, text)) = style_target(&env_c, id) else {
+                return super::cssom::EditError::Syntax.code();
+            };
+            let result = env_c
+                .links
+                .borrow_mut()
+                .cssom
+                .insert(node, text, &rule, index as usize);
+            match result {
+                Ok(at) => {
+                    touch(&env_c);
+                    at as i32
+                }
+                Err(err) => err.code(),
+            }
+        }),
+    )?;
+    let env_c = env.clone();
+    globals.set(
+        "__mb_cssom_delete",
+        Func::from(move |id: u32, index: u32| -> i32 {
+            let Some((node, text)) = style_target(&env_c, id) else {
+                return super::cssom::EditError::IndexSize.code();
+            };
+            let result = env_c
+                .links
+                .borrow_mut()
+                .cssom
+                .delete(node, text, index as usize);
+            match result {
+                Ok(()) => {
+                    touch(&env_c);
+                    0
+                }
+                Err(err) => err.code(),
+            }
+        }),
     )?;
     let env_t = env.clone();
     globals.set(

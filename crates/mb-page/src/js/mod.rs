@@ -70,6 +70,7 @@ mod console;
 mod cookie;
 mod crypto;
 mod css_api;
+mod cssom;
 mod custom_elements;
 mod dialogs;
 mod document;

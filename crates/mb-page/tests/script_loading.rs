@@ -697,9 +697,9 @@ fn document_style_sheets_lists_style_and_link_sheets_in_tree_order() {
                + ':' + ss[1].title + ':' + ss[1].type + ':' + (ss[1] instanceof CSSStyleSheet));\
              log.push(ss.item(9) + ':' + ss[9] + ':' + (1 in ss) + ':' + (9 in ss));\
              var n = 0; for (var x of ss) n++; log.push('iter:' + n);\
-             log.push('rules:' + ss[1].cssRules.length + ':' + ss[1].insertRule('a{}', 0)\
-               + ':' + ss[1].cssRules.length);\
-             ss[1].deleteRule(0);\
+             log.push('rules:' + ss[1].cssRules.length + ':' + ss[1].cssRules[0].cssText\
+               + ':' + ss[1].cssRules[0].selectorText + ':' + (ss[1].cssRules[0] instanceof CSSStyleRule)\
+               + ':' + (ss[1].cssRules instanceof CSSRuleList));\
              var d = document.createElement('style'); log.push('detached:' + d.sheet);\
              document.head.appendChild(d); d.appendChild(document.createTextNode('b { color: red }'));\
              log.push('added:' + ss.length + ':' + (ss[ss.length - 1].ownerNode === d));\
@@ -711,10 +711,86 @@ fn document_style_sheets_lists_style_and_link_sheets_in_tree_order() {
     assert_eq!(
         log_of(&mut browser),
         "\"3:true:true /a.css:true:true:screen null:true:true:main:text/css:true \
-         null:undefined:true:false iter:3 rules:0:0:0 detached:null added:4:true \
+         null:undefined:true:false iter:3 rules:1:p { color: blue }:p:true:true detached:null added:4:true \
          removed:3:null\""
     );
     assert!(console_lines(&browser, "error").is_empty());
+}
+
+#[test]
+fn styled_components_rehydration_keeps_its_rules_through_insert_rule() {
+    // styled-components' client start (bbc — compat round 7 2f): read the
+    // server-rendered `<style data-styled>`, insert every rule into its own
+    // empty `<style>` through `sheet.insertRule` (finding the sheet via
+    // `document.styleSheets` / `ownerNode`), then remove the server tag.
+    // The styles must not change; the edited rule list is the sheet.
+    let (port, _) = serve(&[(
+        "/page.html",
+        "200 OK",
+        HTML,
+        "<html><head><style data-styled=\"\" data-styled-version=\"6\">\
+         .scA1{color:rgb(1, 2, 3)}/*!sc*/\n\
+         @media (min-width:1px){.scB2{color:rgb(4, 5, 6)}}/*!sc*/\n</style></head>\
+         <body><div id=a class=scA1>x</div><div id=b class=scB2>y</div><script>var log = [];\
+         var a = document.getElementById('a'), b = document.getElementById('b');\
+         function colors() { return getComputedStyle(a).color + '|' + getComputedStyle(b).color; }\
+         var before = colors();\
+         var ssr = document.querySelector('style[data-styled]');\
+         var tag = document.createElement('style'); tag.setAttribute('data-styled', 'active');\
+         document.head.appendChild(tag); tag.appendChild(document.createTextNode(''));\
+         var sheet = (function (e) {\
+           for (var t = document.styleSheets, i = 0; i < t.length; i++)\
+             if (t[i].ownerNode === e) return t[i];\
+         })(tag);\
+         var n = 0;\
+         ssr.textContent.split('/*!sc*/\\n').forEach(function (r) {\
+           if (r) log.push('at:' + sheet.insertRule(r, n++));\
+         });\
+         ssr.parentNode.removeChild(ssr);\
+         log.push('same:' + (colors() === before) + ':' + before);\
+         log.push(sheet.cssRules.length + ':' + sheet.cssRules[1].cssText + ':' + sheet.cssRules[1].type);\
+         function fails(f) { try { f(); return 'ok'; } catch (e) { return e.name; } }\
+         log.push(fails(function () { sheet.insertRule('.x{}', 9); })\
+           + ':' + fails(function () { sheet.insertRule('.x{} .y{}', 0); })\
+           + ':' + fails(function () { sheet.deleteRule(9); }));\
+         sheet.deleteRule(0); log.push('deleted:' + colors());\
+         </script></body></html>",
+    )]);
+    let mut browser = navigated(port, "/page.html");
+    assert_eq!(
+        log_of(&mut browser),
+        "\"at:0 at:1 same:true:rgb(1, 2, 3)|rgb(4, 5, 6) \
+         2:@media (min-width:1px){.scB2{color:rgb(4, 5, 6)}}:4 \
+         IndexSizeError:SyntaxError:IndexSizeError deleted:rgb(0, 0, 0)|rgb(4, 5, 6)\""
+    );
+    // The view's own style pass sees the edited list too: the server tag
+    // is gone, `.scB2` is still a rule, `.scA1` was deleted.
+    frame(&mut browser);
+    let sheets = format!("{:?}", browser.parsed_stylesheets);
+    assert!(sheets.contains("scB2"), "{sheets}");
+    assert!(!sheets.contains("scA1"), "{sheets}");
+    assert!(console_lines(&browser, "error").is_empty());
+}
+
+#[test]
+fn style_text_change_replaces_cssom_edits() {
+    // Setting a `<style>`'s text makes a new sheet from it: earlier
+    // `insertRule` edits are gone (Chrome's behavior).
+    let (port, _) = serve(&[(
+        "/page.html",
+        "200 OK",
+        HTML,
+        "<html><head><style id=s>.p{color:rgb(1, 1, 1)}</style></head>\
+         <body><div id=a class=q>x</div><script>var log = [];\
+         var s = document.getElementById('s'), a = document.getElementById('a');\
+         s.sheet.insertRule('.q{color:rgb(2, 2, 2)}', 1);\
+         log.push(s.sheet.cssRules.length + ':' + getComputedStyle(a).color);\
+         s.textContent = '.p{color:rgb(3, 3, 3)}';\
+         log.push(s.sheet.cssRules.length + ':' + getComputedStyle(a).color);\
+         </script></body></html>",
+    )]);
+    let mut browser = navigated(port, "/page.html");
+    assert_eq!(log_of(&mut browser), "\"2:rgb(2, 2, 2) 1:rgb(0, 0, 0)\"");
 }
 
 #[test]
@@ -722,7 +798,8 @@ fn google_install_css_shape_sees_its_style_sheet() {
     // google's xjs base script (`_F_installCss`): count the sheets, add a
     // `<style>` to the head, check the count grew, then find the sheet by
     // `ownerNode` (an Array `find` over the list) and read its rules. It
-    // threw on `document.styleSheets.length` before 2f.
+    // threw on `document.styleSheets.length` before 2f. The last rule is
+    // its `sentinel` style rule (`Wsa`).
     let (port, _) = serve(&[(
         "/page.html",
         "200 OK",
@@ -731,15 +808,17 @@ fn google_install_css_shape_sees_its_style_sheet() {
          var b = document.styleSheets.length, head = document.getElementsByTagName('HEAD')[0],\
              d = document.createElement('STYLE');\
          d.setAttribute('data-late-css', ''); head.appendChild(d);\
-         d.appendChild(document.createTextNode('.x { color: red }'));\
+         d.appendChild(document.createTextNode('.x { color: red } sentinel{}'));\
          log.push(document.styleSheets.length <= b ? 'Cc' : 'grew');\
          var found = Array.prototype.find.call(document.styleSheets, function (c) {\
            return c.ownerNode === d; });\
-         log.push((found === d.sheet) + ':' + found.cssRules.length);\
+         var r = found.cssRules, last = r[r.length - 1];\
+         log.push((found === d.sheet) + ':' + r.length + ':'\
+           + (last instanceof CSSStyleRule && last.selectorText === 'sentinel'));\
          </script></body></html>",
     )]);
     let mut browser = navigated(port, "/page.html");
-    assert_eq!(log_of(&mut browser), "\"grew true:0\"");
+    assert_eq!(log_of(&mut browser), "\"grew true:2:true\"");
     assert!(console_lines(&browser, "error").is_empty());
 }
 

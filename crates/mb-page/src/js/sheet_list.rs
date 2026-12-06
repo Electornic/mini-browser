@@ -121,11 +121,11 @@ fn sources(base: &str, document: &Document, links: &LinkSheets) -> Vec<Source> {
             // A `<style>`'s sheet is the text of its direct Text children
             // (how `textContent = …` / `appendChild(textNode)` land CSS);
             // don't descend.
-            let mut text = String::new();
-            for child in &node.children {
-                if let Some(NodeType::Text(chunk)) = document.get(*child).map(|n| &n.node_type) {
-                    text.push_str(chunk);
-                }
+            let mut text = super::cssom::style_text(document, id);
+            // While `insertRule` / `deleteRule` edits stand, the sheet is
+            // the edited rule list (compat round 7 2f — `cssom.rs`).
+            if let Some(rules) = links.cssom.rules(id, &text) {
+                text = rules.join("\n");
             }
             if !text.trim().is_empty() {
                 let media = element.attributes.get("media").map(String::as_str);

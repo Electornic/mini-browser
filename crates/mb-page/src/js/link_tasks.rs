@@ -113,4 +113,18 @@ impl JsRuntime {
     pub fn compose_link_sheets(&self, key: &links::ComposeKey) -> String {
         links::compose(key, &self.link_sheets.borrow())
     }
+
+    /// The rules a `<style>`'s sheet holds while CSSOM edits stand
+    /// (`insertRule` / `deleteRule` — compat round 7 2f), joined; `None`
+    /// when its sheet is its text. The compat probe counts these as the
+    /// element's inline CSS.
+    pub fn style_sheet_cssom_text(&self, id: crate::dom::NodeId) -> Option<String> {
+        let document = self.dom.borrow();
+        let text = super::cssom::style_text(&document, id);
+        self.link_sheets
+            .borrow()
+            .cssom
+            .rules(id, &text)
+            .map(|rules| rules.join("\n"))
+    }
 }

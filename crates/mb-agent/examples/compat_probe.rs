@@ -177,7 +177,7 @@ fn main() {
     // Read from the DOM, not the observation: the error page's text is
     // what says why (`http status 403`), whether or not it renders.
     let load_error = state.current_url.is_none().then(|| dom_text(&document));
-    let inline_css = inline_style_text(&document);
+    let inline_css = inline_style_text(&document, &state.js);
     let media_ctx = (
         browser.config().viewport_width as f32,
         browser.config().viewport_height as f32,
@@ -1304,7 +1304,10 @@ fn dom_text(document: &Document) -> String {
     parts.join(" ")
 }
 
-fn inline_style_text(document: &Document) -> String {
+/// Every `<style>`'s sheet: its text, or the rule list `insertRule` /
+/// `deleteRule` left (compat round 7 2f — styled-components moves its
+/// server-rendered rules into a script-made `<style>` that way).
+fn inline_style_text(document: &Document, js: &mb_page::js::JsRuntime) -> String {
     let mut css = String::new();
     let mut stack: Vec<NodeId> = document.roots().iter().rev().copied().collect();
     while let Some(id) = stack.pop() {
@@ -1320,10 +1323,15 @@ fn inline_style_text(document: &Document) -> String {
             if let Some(media) = media {
                 let _ = writeln!(css, "@media {media} {{");
             }
-            for child in &node.children {
-                if let Some(NodeType::Text(text)) = document.get(*child).map(|n| &n.node_type) {
-                    css.push_str(text);
-                    css.push('\n');
+            if let Some(rules) = js.style_sheet_cssom_text(id) {
+                css.push_str(&rules);
+                css.push('\n');
+            } else {
+                for child in &node.children {
+                    if let Some(NodeType::Text(text)) = document.get(*child).map(|n| &n.node_type) {
+                        css.push_str(text);
+                        css.push('\n');
+                    }
                 }
             }
             if media.is_some() {

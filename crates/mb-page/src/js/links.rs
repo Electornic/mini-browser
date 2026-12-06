@@ -60,6 +60,10 @@ pub(crate) struct LinkSheets {
     tasks: VecDeque<LinkTask>,
     started: usize,
     cap_reported: bool,
+    /// `<style>` sheets' CSSOM rule lists (compat round 7 2f —
+    /// `cssom.rs`). Here because this is the per-document CSS state both
+    /// style passes' sheet lists already read.
+    pub(crate) cssom: super::cssom::CssomSheets,
 }
 
 pub(crate) type SharedLinkSheets = Rc<RefCell<LinkSheets>>;
