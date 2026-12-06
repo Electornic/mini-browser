@@ -37,6 +37,7 @@
     // Round 6 P2: observers run under the script that made them.
     var survey = globalThis.__mb_survey;
     var boxMetrics = globalThis.__mb_elem_box_metrics;
+    var contentBox = globalThis.__mb_elem_content_box;
     var matchMediaHook = globalThis.__mb_match_media;
     var viewportHook = globalThis.__mb_viewport;
     var layoutScroll = globalThis.__mb_layout_scroll;
@@ -442,6 +443,107 @@
         globalThis.IntersectionObserver = IntersectionObserver;
         globalThis.IntersectionObserverEntry = IntersectionObserverEntry;
     }
+
+    // ---- ResizeObserver (compat round 6 2b) -------------------------------
+    // After each frame's layout (before the IntersectionObserver pass) the
+    // host calls `__mb_ro_update()`: every observed element's box (from the
+    // layout map — an element without a box, inline or not rendered, is
+    // 0×0) against the size last reported; changed ones are delivered, one
+    // callback per observer. The first check always reports (last size
+    // starts at −1×−1). One pass per frame — a size a callback changes is
+    // seen at the next frame's layout, not in a loop inside this one (the
+    // spec's depth loop is left out). `__mb_ro_pending()` (a new
+    // observation not yet checked, or a delivery this frame) asks the host
+    // for another frame.
+    var resizeObservers = [];
+    var resizePending = false;
+    var BOXES = { 'content-box': 1, 'border-box': 1, 'device-pixel-content-box': 1 };
+    function ResizeObserverSize() { throw new TypeErrorCtor('Illegal constructor'); }
+    function ResizeObserverEntry() { throw new TypeErrorCtor('Illegal constructor'); }
+    function sizeOf(inline, block) {
+        var s = create(ResizeObserverSize.prototype);
+        defineProperty(s, 'inlineSize', { value: inline, enumerable: true });
+        defineProperty(s, 'blockSize', { value: block, enumerable: true });
+        return s;
+    }
+    function ResizeObserver(callback) {
+        if (!new.target) {
+            throw new TypeErrorCtor("Failed to construct 'ResizeObserver': Please use the 'new' operator");
+        }
+        if (typeof callback !== 'function') {
+            throw new TypeErrorCtor("Failed to construct 'ResizeObserver': parameter 1 is not of type 'Function'.");
+        }
+        hide(this, '__callback', callback);
+        hide(this, '__src', survey.src());
+        hide(this, '__targets', []);
+    }
+    var roProto = ResizeObserver.prototype;
+    function roIndex(ro, target) {
+        for (var i = 0; i < ro.__targets.length; i++) if (ro.__targets[i].el === target) return i;
+        return -1;
+    }
+    roProto.observe = function (target, options) {
+        if (!target || typeof target._nodeId !== 'number' || target.nodeType !== 1) {
+            throw new TypeErrorCtor("Failed to execute 'observe' on 'ResizeObserver': parameter 1 is not of type 'Element'.");
+        }
+        var box = options && options.box !== undefined ? StringCtor(options.box) : 'content-box';
+        if (!BOXES[box]) {
+            throw new TypeErrorCtor("Failed to execute 'observe' on 'ResizeObserver': The provided value '" +
+                box + "' is not a valid enum value of type ResizeObserverBoxOptions.");
+        }
+        var i = roIndex(this, target);
+        if (i >= 0) apply(splice, this.__targets, [i, 1]);
+        apply(push, this.__targets, [{ el: target, box: box, inline: -1, block: -1 }]);
+        if (apply(indexOf, resizeObservers, [this]) === -1) apply(push, resizeObservers, [this]);
+        resizePending = true;
+    };
+    roProto.unobserve = function (target) {
+        var i = roIndex(this, target);
+        if (i >= 0) apply(splice, this.__targets, [i, 1]);
+    };
+    roProto.disconnect = function () {
+        this.__targets.length = 0;
+        var i = apply(indexOf, resizeObservers, [this]);
+        if (i >= 0) apply(splice, resizeObservers, [i, 1]);
+    };
+    globalThis.__mb_ro_pending = function () { return resizePending; };
+    globalThis.__mb_ro_update = function () {
+        resizePending = false;
+        if (resizeObservers.length === 0) return;
+        var snapshot = resizeObservers.slice();
+        for (var o = 0; o < snapshot.length; o++) {
+            var ro = snapshot[o];
+            var entries = [];
+            for (var t = 0; t < ro.__targets.length; t++) {
+                var rec = ro.__targets[t];
+                // [paddingLeft, paddingTop, contentW, contentH, borderW, borderH]
+                var m = contentBox(rec.el._nodeId) || [0, 0, 0, 0, 0, 0];
+                var inline = rec.box === 'border-box' ? m[4] : m[2];
+                var block = rec.box === 'border-box' ? m[5] : m[3];
+                if (inline === rec.inline && block === rec.block) continue;
+                rec.inline = inline;
+                rec.block = block;
+                var entry = create(ResizeObserverEntry.prototype);
+                defineProperty(entry, 'target', { value: rec.el, enumerable: true });
+                defineProperty(entry, 'contentRect', { value: rectOf(m[0], m[1], m[2], m[3]), enumerable: true });
+                defineProperty(entry, 'contentBoxSize', { value: [sizeOf(m[2], m[3])], enumerable: true });
+                defineProperty(entry, 'borderBoxSize', { value: [sizeOf(m[4], m[5])], enumerable: true });
+                // devicePixelRatio is 1 here.
+                defineProperty(entry, 'devicePixelContentBoxSize', { value: [sizeOf(m[2], m[3])], enumerable: true });
+                apply(push, entries, [entry]);
+            }
+            if (entries.length) {
+                resizePending = true;
+                survey.enter(ro.__src);
+                try { apply(ro.__callback, ro, [entries, ro]); }
+                catch (err) { reportError('ResizeObserver callback', err); }
+                finally { survey.leave(); }
+            }
+        }
+    };
+    globalThis.ResizeObserver = ResizeObserver;
+    globalThis.ResizeObserverEntry = ResizeObserverEntry;
+    globalThis.ResizeObserverSize = ResizeObserverSize;
 
     // ---- AbortController / AbortSignal (off-table API 3/6 — google) ------
     // An AbortSignal is an EventTarget (the real registry): `abort()` sets

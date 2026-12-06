@@ -728,7 +728,9 @@ impl BrowserState {
 
         self.clamp_scroll(viewport_height, document_view.document_height);
         self.push_scroll_to_js(&document_view, viewport_width, viewport_height);
-        // IntersectionObserver: after this frame's layout and scroll.
+        // ResizeObserver, then IntersectionObserver: after this frame's
+        // layout and scroll (compat round 6 2b).
+        self.js.update_resize_observers();
         self.js.update_intersection_observers(self.scroll_offset);
         // The next frame's style pass picks up `hovered_dom_path` — a
         // deliberate one-frame lag that keeps style and layout strictly

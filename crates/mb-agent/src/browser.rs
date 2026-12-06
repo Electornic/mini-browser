@@ -1513,9 +1513,12 @@ impl AgentBrowser {
             if !navigating {
                 frames += 1;
             }
+            // A ResizeObserver observation not yet checked, or a delivery
+            // whose callback may change a size (compat round 6 2b), keeps
+            // the page busy like a near timer.
             let timer_soon = self.state.js.next_timer_deadline().is_some_and(|deadline| {
                 deadline.saturating_sub(self.state.js.clock_now_ms()) <= TIMER_HORIZON_MS
-            });
+            }) || self.state.js.has_pending_resize_observations();
             let revision = self.revision();
             let url = self.state.current_url.clone();
             let unchanged = revision == last_revision && url == last_url;

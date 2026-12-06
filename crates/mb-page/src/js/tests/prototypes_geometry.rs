@@ -107,6 +107,10 @@ fn get_bounding_client_rect_reads_pushed_layout_rects() {
             height: 40.0,
             client_width: 96.0,
             client_height: 36.0,
+            content_left: 2.0,
+            content_top: 2.0,
+            content_width: 92.0,
+            content_height: 32.0,
             container: None,
             pin_link: None,
         },
@@ -500,4 +504,51 @@ fn create_element_ns_creates_a_plain_element() {
             .unwrap(),
         "\"SVG\""
     );
+}
+
+#[test]
+fn resize_observer_reports_content_boxes_from_pushed_layout_rects() {
+    // Compat round 6 2b: `__mb_ro_update` (the host calls it after
+    // layout) reports each observed element whose box changed; an element
+    // without a box is 0×0; unobserve / disconnect stop reports.
+    let mut rt = rt_with_html(r#"<div><div id="a"></div><span id="s"></span></div>"#);
+    let a = id_to_node(&rt, "a");
+    let rect = |w: f32| ElementRect {
+        x: 0.0,
+        y: 0.0,
+        width: w + 4.0,
+        height: 24.0,
+        client_width: w + 4.0,
+        client_height: 24.0,
+        content_left: 2.0,
+        content_top: 2.0,
+        content_width: w,
+        content_height: 20.0,
+        container: None,
+        pin_link: None,
+    };
+    rt.set_layout_rects(HashMap::from([(a, rect(100.0))]));
+    rt.execute(
+        "var log = []; var ro = new ResizeObserver(function (es) { es.forEach(function (e) {\
+           log.push(e.target.id + ':' + e.contentRect.width + 'x' + e.contentRect.height); }); });\
+         ro.observe(document.getElementById('a')); ro.observe(document.getElementById('s'));",
+    )
+    .unwrap();
+    assert!(rt.has_pending_resize_observations());
+    rt.update_resize_observers();
+    assert_eq!(rt.execute("log.join(' ')").unwrap(), "\"a:100x20 s:0x0\"");
+    // A delivery asks for one more frame; a quiet pass clears it.
+    assert!(rt.has_pending_resize_observations());
+    rt.update_resize_observers();
+    assert!(!rt.has_pending_resize_observations());
+    rt.set_layout_rects(HashMap::from([(a, rect(150.0))]));
+    rt.update_resize_observers();
+    assert_eq!(
+        rt.execute("log.join(' ')").unwrap(),
+        "\"a:100x20 s:0x0 a:150x20\""
+    );
+    rt.execute("ro.disconnect();").unwrap();
+    rt.set_layout_rects(HashMap::from([(a, rect(10.0))]));
+    rt.update_resize_observers();
+    assert_eq!(rt.execute("log.length").unwrap(), "3");
 }

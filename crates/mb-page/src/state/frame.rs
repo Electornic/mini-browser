@@ -351,7 +351,10 @@ impl BrowserState {
                 CARET_BLINK_MS - now_ms % CARET_BLINK_MS + 1,
             ));
         }
-        if self.js.has_animation_frame_callbacks() || self.js.has_microtasks_left() {
+        if self.js.has_animation_frame_callbacks()
+            || self.js.has_microtasks_left()
+            || self.js.has_pending_resize_observations()
+        {
             sooner(Duration::ZERO);
         }
         if let Some(delay) = self.hover_wake(now_ms) {
@@ -450,6 +453,10 @@ fn collect_layout_rects(
                     + d.border.bottom,
                 client_width: d.padding.left + d.content.width + d.padding.right,
                 client_height: d.padding.top + d.content.height + d.padding.bottom,
+                content_left: d.padding.left,
+                content_top: d.padding.top,
+                content_width: d.content.width,
+                content_height: d.content.height,
                 container: scroll::container_of(scrolls, node_id),
                 pin_link: scrolls.frame(node_id).map(|frame| frame.link),
             },

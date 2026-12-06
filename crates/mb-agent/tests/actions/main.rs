@@ -2283,3 +2283,37 @@ fn typing_and_a_checkbox_click_queue_no_mutation_records() {
         .unwrap();
     assert_eq!(js.execute("seen.join()").unwrap(), "\"attributes:value\"");
 }
+
+#[test]
+fn resize_observer_reports_after_layout_and_again_when_a_box_changes() {
+    // Compat round 6 2b: delivered after a frame's layout (content box,
+    // padding excluded); the first check always reports; a size change
+    // reports again on a later frame, and settle waits for it.
+    let mut b = browser(ApproveMode::Deny);
+    b.state_mut().current_url = Some(mb_page::net::Url::parse("http://localhost:8000/ro").unwrap());
+    b.state_mut().install_document(
+        "<html><body style='margin:0'><div id=box style='width:200px;height:50px;padding:10px'>x</div>\
+         <script>window.sizes = [];\
+           var box = document.getElementById('box');\
+           new ResizeObserver(function (entries) { entries.forEach(function (e) {\
+             sizes.push(e.contentRect.width + 'x' + e.contentRect.height + '@' + e.contentRect.x +\
+               '/' + e.borderBoxSize[0].inlineSize);\
+             if (e.contentRect.width === 200) box.style.width = '300px'; }); }).observe(box);</script>\
+         </body></html>"
+            .into(),
+        String::new(),
+        HashMap::new(),
+    );
+    b.settle();
+    let sizes = b.state_mut().js.execute("sizes.join(' ')").unwrap();
+    assert_eq!(sizes, "\"200x50@10/220 300x50@10/320\"");
+    let entry = b
+        .state_mut()
+        .js
+        .execute(
+            "(function () { try { new ResizeObserver(function () {}).observe(document.createTextNode('')); }\
+               catch (e) { return e.constructor.name + ':' + typeof ResizeObserverEntry; } })()",
+        )
+        .unwrap();
+    assert_eq!(entry, "\"TypeError:function\"");
+}

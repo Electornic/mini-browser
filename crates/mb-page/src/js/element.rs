@@ -961,6 +961,26 @@ pub(super) fn register_element_hooks(
         }),
     )?;
 
+    // ResizeObserver's box (compat round 6 2b): [paddingLeft, paddingTop,
+    // contentWidth, contentHeight, borderWidth, borderHeight] from the last
+    // layout, or null without a box. Sizes only — no scroll folded in.
+    let rects = layout_rects.clone();
+    globals.set(
+        "__mb_elem_content_box",
+        Func::from(move |id: u32| -> Option<Vec<f64>> {
+            rects.borrow().get(&NodeId::from_raw(id)).map(|r| {
+                vec![
+                    r.content_left as f64,
+                    r.content_top as f64,
+                    r.content_width as f64,
+                    r.content_height as f64,
+                    r.width as f64,
+                    r.height as f64,
+                ]
+            })
+        }),
+    )?;
+
     // ---- Text node accessors -------------------------------------------
 
     let dom_g = dom.clone();

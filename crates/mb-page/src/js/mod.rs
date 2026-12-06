@@ -43,6 +43,13 @@ pub struct ElementRect {
     pub height: f32,
     pub client_width: f32,
     pub client_height: f32,
+    /// The content box: its offset in the border box's padding box (the
+    /// padding's left / top) and its size — `ResizeObserver`'s
+    /// `contentRect` (compat round 6 2b).
+    pub content_left: f32,
+    pub content_top: f32,
+    pub content_width: f32,
+    pub content_height: f32,
     /// The nearest scroll container its box scrolls in.
     pub container: Option<NodeId>,
     /// Its nearest link when a pinned (`fixed` / `sticky`) box is on its
@@ -531,6 +538,24 @@ impl JsRuntime {
         self.viewport.set(next);
         self.call_hook("__mb_media_flush", ());
         self.drain_pending_jobs();
+    }
+
+    /// After a frame's layout: deliver ResizeObserver entries whose
+    /// observed box changed since the last report (compat round 6 2b),
+    /// then their microtasks.
+    pub fn update_resize_observers(&mut self) {
+        self.call_hook("__mb_ro_update", ());
+        self.drain_pending_jobs();
+    }
+
+    /// A ResizeObserver observation not yet checked against a layout, or
+    /// a delivery in the last frame (whose callback may have changed a
+    /// size): the host should run another frame.
+    pub fn has_pending_resize_observations(&self) -> bool {
+        self.context.with(|ctx| {
+            let f: Function<'_> = ctx.globals().get("__mb_ro_pending").ok()?;
+            f.call::<_, bool>(()).ok()
+        }) == Some(true)
     }
 
     /// After a frame's layout and scroll: deliver IntersectionObserver
