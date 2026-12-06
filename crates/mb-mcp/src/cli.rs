@@ -19,9 +19,13 @@ OPTIONS:
     --start-url URL         Page to open before the first tool call
     --allow-origin ORIGIN   Only allow navigation to this origin (repeatable),
                             e.g. http://localhost:3000
-    --approve MODE          auto | deny | ask — risky actions (POST, cross-
-                            origin). ask (needs --window) holds the action
-                            and asks the person watching   [default: deny]
+    --approve MODE          auto | deny | ask — risky navigations (non-GET
+                            form submits, leaving the origin). ask (needs
+                            --window) holds the action and asks the person
+                            watching                       [default: deny]
+                            Not gated yet: requests the page's own scripts
+                            send (fetch, XHR, sendBeacon) — see
+                            docs/page-request-policy.md
     --clock MODE            virtual | system                   [default: virtual]
     --theme MODE            system | light | dark — the observation window's
                             appearance (also in its ⋮ menu)   [default: system]
