@@ -1168,6 +1168,22 @@ fn text_command(layout_box: &LayoutBox, alpha: f32) -> Option<DisplayCommand> {
 // line, stacked top-to-bottom from the content origin. Author content
 // with a long unwrapped line still over-runs the right edge — soft
 // wrapping at the box width is a follow-up.
+/// Where a text field's value starts painting in its content box `content`
+/// (compat round 7 1d): a single-line `<input>`'s glyph row is centred
+/// (half-leading), a `<textarea>`'s rows stack from the top. The one origin
+/// the value paint, the caret and the composition underline share — the
+/// caret used the content box's top, 18px above naver's centred value.
+pub fn field_text_origin(content: Rect, glyph_size: f32, is_textarea: bool) -> (f32, f32) {
+    if is_textarea {
+        (content.x, content.y)
+    } else {
+        (
+            content.x,
+            content.y + ((content.height - glyph_size) / 2.0).max(0.0),
+        )
+    }
+}
+
 /// The label a button-type `<input>` (`submit` / `reset` / `button`) shows
 /// (compat round 7 1b): its `value` — kept as written, spaces and all
 /// (`white-space: pre`) — else the default label (`Submit` / `Reset`,
@@ -1331,12 +1347,12 @@ fn input_value_text_commands(layout_box: &LayoutBox, alpha: f32) -> Vec<DisplayC
     let family = font_family_keyword(node);
     let weight = font_weight_value(node);
 
+    let (origin_x, origin_y) = field_text_origin(content, glyph_size, is_textarea);
     if !is_textarea {
-        let half_leading = ((content.height - glyph_size) / 2.0).max(0.0);
         return vec![DisplayCommand::Text(TextCommand {
             text: value.clone(),
-            x: content.x,
-            y: content.y + half_leading,
+            x: origin_x,
+            y: origin_y,
             color,
             font_size: glyph_size,
             // Single-line `<input>` does not wrap — over-long values just
@@ -1360,8 +1376,8 @@ fn input_value_text_commands(layout_box: &LayoutBox, alpha: f32) -> Vec<DisplayC
         .map(|(row, line)| {
             DisplayCommand::Text(TextCommand {
                 text: line.to_string(),
-                x: content.x,
-                y: content.y + glyph_size * row as f32,
+                x: origin_x,
+                y: origin_y + glyph_size * row as f32,
                 color,
                 font_size: glyph_size,
                 // The caller already split on `\n`; each piece prints as

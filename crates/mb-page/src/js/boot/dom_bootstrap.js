@@ -192,7 +192,9 @@
 
     // ---- Layout geometry ---------------------------------------------
     // All four reads hit the same hook (one map lookup each). Metrics are
-    // [x, y, borderW, borderH, clientW, clientH] or null (no box yet).
+    // [x, y, w, h, clientW, clientH, borderW, borderH] or null (no box
+    // yet): the first four where the box paints (transforms applied —
+    // compat round 7 1d), the last two its layout size.
     elemProto.getBoundingClientRect = function () {
         var m = globalThis.__mb_elem_box_metrics(this._nodeId);
         var x = m ? m[0] : 0, y = m ? m[1] : 0;
@@ -205,14 +207,14 @@
     Object.defineProperty(elemProto, 'offsetWidth', {
         get: function () {
             var m = globalThis.__mb_elem_box_metrics(this._nodeId);
-            return m ? Math.round(m[2]) : 0;
+            return m ? Math.round(m[6]) : 0;
         },
         configurable: true, enumerable: true,
     });
     Object.defineProperty(elemProto, 'offsetHeight', {
         get: function () {
             var m = globalThis.__mb_elem_box_metrics(this._nodeId);
-            return m ? Math.round(m[3]) : 0;
+            return m ? Math.round(m[7]) : 0;
         },
         configurable: true, enumerable: true,
     });

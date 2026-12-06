@@ -594,32 +594,9 @@ fn border_box(b: &LayoutBox) -> Rect {
 
 /// The axis-aligned bounding box of `rect` under `matrix`.
 fn page_rect(rect: Rect, matrix: Affine) -> Rect {
-    if matrix.is_identity() {
-        return rect;
-    }
-    let corners = [
-        (rect.x, rect.y),
-        (rect.x + rect.width, rect.y),
-        (rect.x, rect.y + rect.height),
-        (rect.x + rect.width, rect.y + rect.height),
-    ]
-    .map(|(x, y)| matrix.apply_point(x, y));
-    let min_x = corners.iter().map(|c| c.0).fold(f32::INFINITY, f32::min);
-    let min_y = corners.iter().map(|c| c.1).fold(f32::INFINITY, f32::min);
-    let max_x = corners
-        .iter()
-        .map(|c| c.0)
-        .fold(f32::NEG_INFINITY, f32::max);
-    let max_y = corners
-        .iter()
-        .map(|c| c.1)
-        .fold(f32::NEG_INFINITY, f32::max);
-    Rect {
-        x: min_x,
-        y: min_y,
-        width: max_x - min_x,
-        height: max_y - min_y,
-    }
+    // The rule the engine's box transform table maps the caret, the IME
+    // rect and `getBoundingClientRect` with (compat round 7 1d).
+    mb_page::view::transformed_bounds(rect, matrix)
 }
 
 fn union(a: Rect, b: Rect) -> Rect {

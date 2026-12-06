@@ -18,6 +18,7 @@ use super::*;
 /// stacks lines top-to-bottom from the content origin.
 pub fn caret_commands_for_focused_input(
     layout_root: &layout::LayoutBox,
+    transforms: &TransformTable,
     focused_node_id: Option<NodeId>,
     visible: bool,
 ) -> Vec<render::DisplayCommand> {
@@ -27,19 +28,46 @@ pub fn caret_commands_for_focused_input(
     if !visible {
         return Vec::new();
     }
-    match field_caret_rect(layout_root, focused_id) {
-        Some(rect) => vec![render::DisplayCommand::SolidRect(css::Color::BLACK, rect)],
+    match field_caret_local(layout_root, focused_id) {
+        Some(rect) => vec![bar_on_box(transforms, focused_id, rect)],
         None => Vec::new(),
     }
 }
 
+/// A black bar `rect` (in `id`'s untransformed box coordinates) painted
+/// where the box paints, through its matrix in the transform table (compat
+/// round 7 1d): moved and scaled in place when the matrix keeps axes (as
+/// the display list bakes those — `finalize_box_transform`), inside a
+/// transform group under a rotation or skew.
+fn bar_on_box(
+    transforms: &TransformTable,
+    id: NodeId,
+    rect: layout::Rect,
+) -> render::DisplayCommand {
+    let matrix = transforms.matrix(id);
+    if matrix.is_axis_aligned() {
+        render::DisplayCommand::SolidRect(css::Color::BLACK, transformed_bounds(rect, matrix))
+    } else {
+        render::DisplayCommand::TransformGroup(
+            matrix,
+            vec![render::DisplayCommand::SolidRect(css::Color::BLACK, rect)],
+        )
+    }
+}
+
 /// A text field's painted value and where it is drawn: content box, the
-/// text (bullets for a password — what the field paints), font size and
-/// whether it is a `<textarea>`.
-fn field_text(
-    layout_root: &layout::LayoutBox,
-    node: NodeId,
-) -> Option<(layout::Rect, String, f32, bool)> {
+/// text (bullets for a password — what the field paints), font size,
+/// whether it is a `<textarea>`, and the value's origin
+/// (`render::field_text_origin` — the same one the paint uses, compat
+/// round 7 1d).
+struct FieldText {
+    value: String,
+    font_size: f32,
+    is_textarea: bool,
+    origin: (f32, f32),
+}
+
+fn field_text(layout_root: &layout::LayoutBox, node: NodeId) -> Option<FieldText> {
     let input_box = find_focused_text_field_box(layout_root, node)?;
     let styled = match &input_box.box_type {
         layout::BoxType::BlockNode(node)
@@ -57,16 +85,17 @@ fn field_text(
         return None;
     };
     let value = render::field_display_value(elem).unwrap_or_default();
-    let size = match styled.value("font-size") {
+    let font_size = match styled.value("font-size") {
         Some(css::Value::Length(v, css::Unit::Px)) => *v,
         _ => 16.0,
     };
-    Some((
-        input_box.dimensions.content,
+    let is_textarea = elem.tag_name == "textarea";
+    Some(FieldText {
         value,
-        size,
-        elem.tag_name == "textarea",
-    ))
+        font_size,
+        is_textarea,
+        origin: render::field_text_origin(input_box.dimensions.content, font_size, is_textarea),
+    })
 }
 
 /// Where `text`'s end lands in a field: (x offset of the last line, y
@@ -87,36 +116,54 @@ fn text_end(text: &str, font_size: f32, is_textarea: bool) -> (f32, f32) {
     }
 }
 
-/// The caret of the text field `node` (page coordinates, unscrolled): a
-/// 1px bar after the value. Also where the input method's candidate window
-/// goes (compat round 5 1e — `BrowserState::ime_request`).
-pub fn field_caret_rect(layout_root: &layout::LayoutBox, node: NodeId) -> Option<layout::Rect> {
-    let (content, value, font_size, is_textarea) = field_text(layout_root, node)?;
-    let (x, y) = text_end(&value, font_size, is_textarea);
+/// The caret on the field's own box, before its transforms: a 1px bar
+/// after the value, on the value's glyph row.
+fn field_caret_local(layout_root: &layout::LayoutBox, node: NodeId) -> Option<layout::Rect> {
+    let field = field_text(layout_root, node)?;
+    let (x, y) = text_end(&field.value, field.font_size, field.is_textarea);
     Some(layout::Rect {
-        x: content.x + x,
+        x: field.origin.0 + x,
         // The chrome caret bleeds 1px above and below the glyph row to
         // give the bar a slightly thicker visual footprint; mirror that
         // here so the page input caret reads the same.
-        y: content.y + y - 1.0,
+        y: field.origin.1 + y - 1.0,
         width: 1.0,
-        height: font_size + 2.0,
+        height: field.font_size + 2.0,
     })
+}
+
+/// The caret of the text field `node` where it paints (page coordinates,
+/// unscrolled; its bounding box under a rotation). Also where the input
+/// method's candidate window goes (compat round 5 1e —
+/// `BrowserState::ime_request`).
+pub fn field_caret_rect(
+    layout_root: &layout::LayoutBox,
+    transforms: &TransformTable,
+    node: NodeId,
+) -> Option<layout::Rect> {
+    field_caret_local(layout_root, node).map(|rect| transforms.map_rect(node, rect))
 }
 
 /// The underline under a composition in progress (compat round 5 1e, D8):
 /// the last `composing` bytes of the field's value, which the input method
-/// is still composing, underlined in the text colour. Nothing for a
-/// password field (its value paints as bullets — the composition is never
-/// shown, and the IME is off there anyway).
+/// is still composing, underlined in the text colour, under the value's
+/// glyph row. Nothing for a password field (its value paints as bullets —
+/// the composition is never shown, and the IME is off there anyway).
 pub fn composition_underline_commands(
     layout_root: &layout::LayoutBox,
+    transforms: &TransformTable,
     node: NodeId,
     composing: &str,
 ) -> Vec<render::DisplayCommand> {
-    let Some((content, value, font_size, is_textarea)) = field_text(layout_root, node) else {
+    let Some(field) = field_text(layout_root, node) else {
         return Vec::new();
     };
+    let FieldText {
+        value,
+        font_size,
+        is_textarea,
+        origin,
+    } = field;
     if composing.is_empty() || !value.ends_with(composing) {
         return Vec::new();
     }
@@ -125,11 +172,12 @@ pub fn composition_underline_commands(
     let (end, end_row) = text_end(&value, font_size, is_textarea);
     // A composition spanning a line break underlines its last line only.
     let start = if end_row > row { 0.0 } else { start };
-    vec![render::DisplayCommand::SolidRect(
-        css::Color::BLACK,
+    vec![bar_on_box(
+        transforms,
+        node,
         layout::Rect {
-            x: content.x + start,
-            y: content.y + end_row + font_size + 1.0,
+            x: origin.0 + start,
+            y: origin.1 + end_row + font_size + 1.0,
             width: (end - start).max(1.0),
             height: 1.0,
         },

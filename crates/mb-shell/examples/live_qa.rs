@@ -238,11 +238,11 @@ fn mode_caret(mut browser: BrowserState, selector: &str, text: &str) {
         request.cursor.map(fmt_rect).unwrap_or("-".into())
     );
     if let (Some(view), Some(id)) = (browser.current_view(), browser.focused_element()) {
-        if let Some(caret) = mb_render::view::field_caret_rect(&view.layout_root, id) {
-            println!(
-                "field_caret_rect (page, untransformed): {}",
-                fmt_rect(caret)
-            );
+        if let Some(caret) =
+            mb_render::view::field_caret_rect(&view.layout_root, &view.transforms, id)
+        {
+            // Round 7 1d: through the box transform table.
+            println!("field_caret_rect (page, painted): {}", fmt_rect(caret));
         }
         print_box_chain(&view.layout_root, id);
     }

@@ -34,6 +34,11 @@ mod link_tasks;
 /// `x/y` stale by the scroll delta until the next rebuild.
 #[derive(Debug, Clone, Copy)]
 pub struct ElementRect {
+    /// Where the border box paints when a transform moves it (compat round
+    /// 7 1d — its bounding box, document coordinates): what
+    /// `getBoundingClientRect` / `getClientRects` / `IntersectionObserver`
+    /// read. `None`: where layout put it (`x`, `y`, `width`, `height`).
+    pub painted: Option<crate::layout::Rect>,
     /// Document coordinates of the border box (no scroll folded in — the
     /// metrics hook folds the page's and the containers' offsets in at read
     /// time, compat round 5 1c).

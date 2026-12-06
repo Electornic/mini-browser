@@ -930,8 +930,12 @@ pub(super) fn register_element_hooks(
     )?;
 
     // ---- Layout geometry (getBoundingClientRect & co.) -----------------
-    // Returns [x, y, borderWidth, borderHeight, clientWidth, clientHeight]
-    // for the element's last-laid-out box, or null when it has no box yet
+    // Returns [x, y, width, height, clientWidth, clientHeight,
+    // borderWidth, borderHeight] for the element's last-laid-out box, or
+    // null when it has no box yet. The first four are where the border box
+    // paints (its transformed bounding box — compat round 7 1d), the last
+    // two the layout's border-box size (`offsetWidth` / `offsetHeight`
+    // ignore transforms)
     // (never laid out, display:none, or detached). The JS shim turns the
     // first four into a DOMRect-shaped object and the rest into the
     // offset*/client* integer getters. See `ElementRect` for the coordinate
@@ -949,13 +953,21 @@ pub(super) fn register_element_hooks(
                     Some(link) => scroll.link_shifts.get(&link).copied().unwrap_or((0.0, 0.0)),
                     None => scroll.content_shift(r.container),
                 };
+                let painted = r.painted.unwrap_or(crate::layout::Rect {
+                    x: r.x,
+                    y: r.y,
+                    width: r.width,
+                    height: r.height,
+                });
                 vec![
-                    (r.x - sx) as f64,
-                    (r.y - sy - scroll.page.1) as f64,
-                    r.width as f64,
-                    r.height as f64,
+                    (painted.x - sx) as f64,
+                    (painted.y - sy - scroll.page.1) as f64,
+                    painted.width as f64,
+                    painted.height as f64,
                     r.client_width as f64,
                     r.client_height as f64,
+                    r.width as f64,
+                    r.height as f64,
                 ]
             })
         }),

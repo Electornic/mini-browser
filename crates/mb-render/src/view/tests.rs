@@ -445,7 +445,12 @@ fn caret_is_emitted_for_focused_input_during_blink_on_phase() {
     // the 1px black caret. Empty fonts make measure_text_width fall
     // back to its fixed-width estimate, so the assertion is determinist.
     let (layout_root, input_id) = setup(r#"<input type="text" value=""/>"#);
-    let commands = caret_commands_for_focused_input(&layout_root, Some(input_id), true);
+    let commands = caret_commands_for_focused_input(
+        &layout_root,
+        &TransformTable::default(),
+        Some(input_id),
+        true,
+    );
 
     assert_eq!(commands.len(), 1);
     match &commands[0] {
@@ -465,7 +470,12 @@ fn caret_offsets_to_end_of_value_text() {
     // the empty-fonts fallback (each char 12px @ 16pt), "ab" is 24px
     // wide, so the caret lands 24px to the right of content.x.
     let (layout_root, input_id) = setup(r#"<input type="text" value="ab"/>"#);
-    let commands = caret_commands_for_focused_input(&layout_root, Some(input_id), true);
+    let commands = caret_commands_for_focused_input(
+        &layout_root,
+        &TransformTable::default(),
+        Some(input_id),
+        true,
+    );
     let rect = match &commands[0] {
         DisplayCommand::SolidRect(_, rect) => *rect,
         other => panic!("expected caret SolidRect, got {other:?}"),
@@ -480,18 +490,29 @@ fn caret_offsets_to_end_of_value_text() {
 fn caret_disappears_during_blink_off_phase() {
     // The off half — no SolidRect emitted at all.
     let (layout_root, input_id) = setup(r#"<input type="text"/>"#);
-    let commands = caret_commands_for_focused_input(&layout_root, Some(input_id), false);
+    let commands = caret_commands_for_focused_input(
+        &layout_root,
+        &TransformTable::default(),
+        Some(input_id),
+        false,
+    );
     assert!(commands.is_empty());
 
     // And the next on half paints it again.
-    let on_again = caret_commands_for_focused_input(&layout_root, Some(input_id), true);
+    let on_again = caret_commands_for_focused_input(
+        &layout_root,
+        &TransformTable::default(),
+        Some(input_id),
+        true,
+    );
     assert_eq!(on_again.len(), 1);
 }
 
 #[test]
 fn caret_skips_when_no_focus() {
     let (layout_root, _input_id) = setup(r#"<input type="text"/>"#);
-    let commands = caret_commands_for_focused_input(&layout_root, None, true);
+    let commands =
+        caret_commands_for_focused_input(&layout_root, &TransformTable::default(), None, true);
     assert!(commands.is_empty());
 }
 
@@ -501,7 +522,12 @@ fn caret_skips_when_focused_node_is_not_an_input() {
     // NodeId guaranteed to not match the input slot.
     let (layout_root, input_id) = setup(r#"<input type="text"/>"#);
     let bogus_id = NodeId::from_raw(input_id.raw().wrapping_add(99));
-    let commands = caret_commands_for_focused_input(&layout_root, Some(bogus_id), true);
+    let commands = caret_commands_for_focused_input(
+        &layout_root,
+        &TransformTable::default(),
+        Some(bogus_id),
+        true,
+    );
     assert!(commands.is_empty());
 }
 
@@ -541,7 +567,12 @@ fn caret_on_textarea_rides_last_line_when_value_has_newlines() {
     // caret on a blank trailing row, and a typed char after that
     // appear on the new line rather than the previous one.
     let (layout_root, textarea_id) = setup_textarea("<textarea value=\"ab\ncd\"></textarea>");
-    let commands = caret_commands_for_focused_input(&layout_root, Some(textarea_id), true);
+    let commands = caret_commands_for_focused_input(
+        &layout_root,
+        &TransformTable::default(),
+        Some(textarea_id),
+        true,
+    );
 
     assert_eq!(commands.len(), 1);
     let render::DisplayCommand::SolidRect(_, rect) = &commands[0] else {
@@ -569,8 +600,18 @@ fn caret_y_advances_by_font_size_per_textarea_line() {
     let (one_line_root, one_line_id) = setup_textarea("<textarea value=\"hi\"></textarea>");
     let (two_line_root, two_line_id) = setup_textarea("<textarea value=\"hi\n\"></textarea>");
 
-    let one_caret = caret_commands_for_focused_input(&one_line_root, Some(one_line_id), true);
-    let two_caret = caret_commands_for_focused_input(&two_line_root, Some(two_line_id), true);
+    let one_caret = caret_commands_for_focused_input(
+        &one_line_root,
+        &TransformTable::default(),
+        Some(one_line_id),
+        true,
+    );
+    let two_caret = caret_commands_for_focused_input(
+        &two_line_root,
+        &TransformTable::default(),
+        Some(two_line_id),
+        true,
+    );
 
     let render::DisplayCommand::SolidRect(_, one_rect) = &one_caret[0] else {
         panic!()
@@ -895,4 +936,46 @@ fn content_url_is_an_image_box() {
         "#h::before { content: url(a.png); }",
     );
     assert_eq!(image_count(&view.commands), 1);
+}
+
+/// Round 7 1d: the box transform table composes ancestors' transforms with
+/// the box's own, keeps only non-identity boxes, and a caret under a
+/// rotation paints inside a transform group (its IME rect is the bounding
+/// box).
+#[test]
+fn transform_table_composes_nested_transforms() {
+    let html_source =
+        r#"<div id="o"><div id="i"><input id="q" value="ab"></div><p id="plain">x</p></div>"#;
+    let document = html::parse(html_source).unwrap();
+    let root = document.roots()[0];
+    let sheet = css::parse(
+        "#o { transform: translate(10px, 0); } #i { transform: translate(0, 5px); } \
+         #q { display: block; width: 100px; height: 20px; padding: 0; border: 0; }",
+    )
+    .unwrap();
+    let styled = style::style_tree(&document, root, std::slice::from_ref(&sheet));
+    let layout_root = layout::layout_tree(&styled, 400.0);
+    let table = TransformTable::build(&layout_root);
+    let q = find_input_node_id(&document, root).unwrap();
+    let m = table.matrix(q);
+    assert_eq!((m.e, m.f), (10.0, 5.0), "outer then inner translate");
+    let caret = field_caret_rect(&layout_root, &table, q).unwrap();
+    let plain = field_caret_rect(&layout_root, &TransformTable::default(), q).unwrap();
+    assert_eq!((caret.x - plain.x, caret.y - plain.y), (10.0, 5.0));
+
+    let rotated =
+        css::parse("#q { display: block; width: 100px; transform: rotate(90deg); }").unwrap();
+    let styled = style::style_tree(&document, root, std::slice::from_ref(&rotated));
+    let layout_root = layout::layout_tree(&styled, 400.0);
+    let table = TransformTable::build(&layout_root);
+    let commands = caret_commands_for_focused_input(&layout_root, &table, Some(q), true);
+    assert!(
+        matches!(commands.as_slice(), [DisplayCommand::TransformGroup(..)]),
+        "{commands:?}"
+    );
+    let bar = field_caret_rect(&layout_root, &table, q).unwrap();
+    assert!(
+        bar.width > bar.height,
+        "a vertical bar turned flat: {bar:?}"
+    );
 }

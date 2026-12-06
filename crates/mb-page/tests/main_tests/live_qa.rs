@@ -120,7 +120,6 @@ fn border_box_height_includes_padding_and_border() {
 /// untransformed layout box — `.search_area { left: 50%; transform:
 /// translate(-50%) }` put them 353px right of the painted text.
 #[test]
-#[ignore = "live-qa 2: caret/IME rect ignores ancestor transform (view/caret.rs)"]
 fn caret_follows_a_transformed_field() {
     let mut b = act_page_css(
         r#"<div class="wrap"><input id="q" value="abc"></div>"#,
@@ -145,7 +144,6 @@ fn caret_follows_a_transformed_field() {
 /// Problem 2: the caret's y is the content box top, the value's glyph row
 /// is centred in it (`display_list.rs` half-leading) — 19px apart on naver.
 #[test]
-#[ignore = "live-qa 2: caret/underline y not centred like the painted value"]
 fn caret_row_matches_the_value_row() {
     let mut b = act_page_css(
         r#"<input id="q" value="abc">"#,
@@ -242,7 +240,6 @@ fn text_indent_moves_the_first_line() {
 /// field reports x=738 where it paints at 385) — scripts and the agent's
 /// click point miss transformed boxes.
 #[test]
-#[ignore = "live-qa 2: getBoundingClientRect ignores transform"]
 fn bounding_rect_includes_translate() {
     let mut b = act_page_css(
         r#"<div id="t">x</div>"#,
@@ -345,4 +342,103 @@ fn border_box_height_smaller_than_its_edges() {
         "#h { display: block; box-sizing: border-box; height: 10px; padding: 8px 0; border: 1px solid; }",
     );
     assert_eq!(rect_of(&mut b, "#h").3, 18.0);
+}
+
+fn solid_rects(commands: &[render::DisplayCommand]) -> Vec<layout::Rect> {
+    let mut out = Vec::new();
+    render::walk_commands(commands, &mut |c| {
+        if let render::DisplayCommand::SolidRect(_, r) = c {
+            out.push(*r);
+        }
+    });
+    out
+}
+
+/// Round 7 1d (naver's search area — `left: 50%; transform:
+/// translate(-50%)`, a 58px field): while "안" is composing, the caret, the
+/// composition underline and the input method's rect sit at the painted
+/// glyph, on its row — they read the box transform table, like the paint.
+#[test]
+fn composition_follows_a_transformed_field() {
+    let mut b = act_page_css(
+        r#"<div class="wrap"><input id="q"></div>"#,
+        ".wrap { position: absolute; left: 400px; top: 0; width: 300px; transform: translate(-50%); }
+         #q { width: 300px; height: 58px; padding: 0; border: 0; font-size: 20px; }",
+    );
+    act_focus(&mut b, "q");
+    act_key(
+        &mut b,
+        input::WindowInput {
+            ime: vec![pre("안")],
+            ..input::WindowInput::default()
+        },
+    );
+    let commands = b.display_list(800, 600, &input::WindowInput::default());
+    let glyph = texts(&commands)
+        .into_iter()
+        .find(|t| t.text == "안")
+        .expect("the composing text paints");
+    let width = render::measure_text_width("안", glyph.font_size);
+    assert!(
+        (glyph.x - 250.0).abs() < 1.0,
+        "painted at 400 - 150: {}",
+        glyph.x
+    );
+    let rects = solid_rects(&commands);
+    let underline = rects
+        .iter()
+        .find(|r| r.height == 1.0 && (r.width - width).abs() < 1.0)
+        .expect("a composition underline");
+    assert!(
+        (underline.x - glyph.x).abs() < 1.0,
+        "underline x {} vs glyph x {}",
+        underline.x,
+        glyph.x
+    );
+    let below = glyph.y + glyph.font_size;
+    assert!(
+        underline.y >= below && underline.y <= below + 3.0,
+        "underline right under the glyph row: {} vs {below}",
+        underline.y
+    );
+    let caret = b.ime_request().cursor.expect("an IME rect");
+    assert!(
+        (caret.x - (glyph.x + width)).abs() < 1.0,
+        "IME rect after the glyph: {} vs {}",
+        caret.x,
+        glyph.x + width
+    );
+    assert!(
+        (caret.y - glyph.y).abs() <= 2.0,
+        "IME rect on the glyph row: {} vs {}",
+        caret.y,
+        glyph.y
+    );
+    let painted_caret = rects
+        .iter()
+        .find(|r| r.width == 1.0 && r.height == glyph.font_size + 2.0)
+        .copied();
+    if let Some(bar) = painted_caret {
+        assert!((bar.x - caret.x).abs() < 0.5 && (bar.y - caret.y).abs() < 0.5);
+    }
+}
+
+/// Round 7 1d: `getBoundingClientRect` / `getClientRects` report where a
+/// scaled box paints; `offsetWidth` / `offsetHeight` stay the layout size
+/// (CSSOM View).
+#[test]
+fn bounding_rect_reports_the_painted_box_offset_size_the_layout() {
+    let mut b = act_page_css(
+        r#"<div id="t">x</div>"#,
+        "#t { position: absolute; left: 100px; top: 100px; width: 100px; height: 40px; transform: scale(2); }",
+    );
+    assert_eq!(rect_of(&mut b, "#t"), (50.0, 80.0, 200.0, 80.0));
+    assert_eq!(
+        act_js(
+            &mut b,
+            "var t = document.getElementById('t'); \
+             [t.offsetWidth, t.offsetHeight, t.getClientRects()[0].width].join()"
+        ),
+        "\"100,40,200\""
+    );
 }

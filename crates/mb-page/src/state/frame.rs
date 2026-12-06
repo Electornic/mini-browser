@@ -60,6 +60,7 @@ impl BrowserState {
             commands.extend(render::translate(
                 view::composition_underline_commands(
                     &document_view.layout_root,
+                    &document_view.transforms,
                     composition.node,
                     &composition.text,
                 ),
@@ -70,6 +71,7 @@ impl BrowserState {
         commands.extend(render::translate(
             caret_commands_for_focused_input(
                 &document_view.layout_root,
+                &document_view.transforms,
                 focused_node_id,
                 self.caret_on(),
             ),
@@ -219,7 +221,12 @@ impl BrowserState {
                 // relative. JS reads it next frame — the accepted one-frame
                 // lag (SPA Tier 1 #6).
                 let mut rects = HashMap::new();
-                collect_layout_rects(&shared.layout_root, &shared.scrolls, &mut rects);
+                collect_layout_rects(
+                    &shared.layout_root,
+                    &shared.scrolls,
+                    &shared.transforms,
+                    &mut rects,
+                );
                 self.js.set_layout_rects(rects);
                 self.js.set_layout_scroll(self.scroll_offset);
                 self.cached_view = Some(CachedView {
@@ -253,6 +260,7 @@ impl BrowserState {
                     },
                     clips: layout::ClipTable::default(),
                     scrolls: layout::ScrollTable::default(),
+                    transforms: view::TransformTable::default(),
                     reads_viewport_height: false,
                     style_reads_viewport_height: false,
                     document_height: 0.0,
@@ -376,9 +384,9 @@ impl BrowserState {
         let Some(id) = self.focused_node_id() else {
             return false;
         };
-        self.cached_view
-            .as_ref()
-            .is_some_and(|cached| view::field_caret_rect(&cached.view.layout_root, id).is_some())
+        self.cached_view.as_ref().is_some_and(|cached| {
+            view::field_caret_rect(&cached.view.layout_root, &cached.view.transforms, id).is_some()
+        })
     }
 
     /// The blink phase this frame paints: by the window's caret clock when
@@ -416,6 +424,7 @@ fn media_bitset(sheets: &[css::Stylesheet], media: &css::media::MediaContext) ->
 fn collect_layout_rects(
     layout_box: &layout::LayoutBox,
     scrolls: &layout::ScrollTable,
+    transforms: &view::TransformTable,
     out: &mut HashMap<NodeId, js::ElementRect>,
 ) {
     let node = match &layout_box.box_type {
@@ -432,21 +441,34 @@ fn collect_layout_rects(
     }
     if let Some(node_id) = node.map(|n| n.node_id) {
         let d = &layout_box.dimensions;
+        // Where the border box paints (compat round 7 1d — the box
+        // transform table): `getBoundingClientRect` reads this, the
+        // offset* / client* sizes stay the layout's (CSSOM View).
+        let border = layout::Rect {
+            x: d.content.x - d.padding.left - d.border.left,
+            y: d.content.y - d.padding.top - d.border.top,
+            width: d.border.left
+                + d.padding.left
+                + d.content.width
+                + d.padding.right
+                + d.border.right,
+            height: d.border.top
+                + d.padding.top
+                + d.content.height
+                + d.padding.bottom
+                + d.border.bottom,
+        };
+        let painted = (!transforms.is_empty())
+            .then(|| transforms.map_rect(node_id, border))
+            .filter(|p| *p != border);
         out.insert(
             node_id,
             js::ElementRect {
-                x: d.content.x - d.padding.left - d.border.left,
-                y: d.content.y - d.padding.top - d.border.top,
-                width: d.border.left
-                    + d.padding.left
-                    + d.content.width
-                    + d.padding.right
-                    + d.border.right,
-                height: d.border.top
-                    + d.padding.top
-                    + d.content.height
-                    + d.padding.bottom
-                    + d.border.bottom,
+                painted,
+                x: border.x,
+                y: border.y,
+                width: border.width,
+                height: border.height,
                 client_width: d.padding.left + d.content.width + d.padding.right,
                 client_height: d.padding.top + d.content.height + d.padding.bottom,
                 content_left: d.padding.left,
@@ -459,6 +481,6 @@ fn collect_layout_rects(
         );
     }
     for child in &layout_box.children {
-        collect_layout_rects(child, scrolls, out);
+        collect_layout_rects(child, scrolls, transforms, out);
     }
 }

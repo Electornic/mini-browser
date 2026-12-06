@@ -18,6 +18,7 @@ mod caret;
 mod hit;
 mod links;
 mod scroll;
+mod transforms;
 pub use caret::{
     caret_commands_for_focused_input, composition_underline_commands, field_caret_rect,
     link_decoration_commands,
@@ -33,6 +34,7 @@ pub use scroll::{
     ScrollAlign, ScrollPlan, ScrollState, apply_scroll, node_page_rect, scroll_plan,
     scroll_plan_from, scrolled_links,
 };
+pub use transforms::{TransformTable, transformed_bounds};
 
 #[derive(Debug, Clone)]
 pub struct LinkTarget {
@@ -65,6 +67,9 @@ pub struct DocumentView {
     /// output, independent of any scroll offset — the frame's scroll state
     /// stays outside the cache (round 5 1c).
     pub scrolls: layout::ScrollTable,
+    /// Each box's accumulated paint transform (compat round 7 1d) — what
+    /// the caret, the IME rect and `getBoundingClientRect` map through.
+    pub transforms: TransformTable,
     /// The layout resolved the root's percentage `height`/`min-height`/
     /// `max-height` against the viewport height (step 1p) — so, unlike the
     /// rest of the view, it changes with a height-only resize.
@@ -145,6 +150,7 @@ pub fn build_document_view(
     let (clips, scrolls) = profile::time_block("view::compute_clips", || {
         layout::compute_clips_and_scrolls(&layout)
     });
+    let transforms = profile::time_block("view::transforms", || TransformTable::build(&layout));
     let (mut commands, hidden_commands) = profile::time_block("view::build_display_list", || {
         render::build_display_list_with_hidden(&layout, &paint_ctx, &clips, &scrolls)
     });
@@ -194,6 +200,7 @@ pub fn build_document_view(
         layout_root: layout,
         clips,
         scrolls,
+        transforms,
         reads_viewport_height,
         style_reads_viewport_height,
         document_height: scroll_height,

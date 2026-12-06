@@ -101,6 +101,7 @@ fn get_bounding_client_rect_reads_pushed_layout_rects() {
     rects.insert(
         nid,
         ElementRect {
+            painted: None,
             x: 10.0,
             y: 20.0,
             width: 100.0,
@@ -514,6 +515,7 @@ fn resize_observer_reports_content_boxes_from_pushed_layout_rects() {
     let mut rt = rt_with_html(r#"<div><div id="a"></div><span id="s"></span></div>"#);
     let a = id_to_node(&rt, "a");
     let rect = |w: f32| ElementRect {
+        painted: None,
         x: 0.0,
         y: 0.0,
         width: w + 4.0,
