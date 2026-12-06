@@ -44,7 +44,19 @@ pub(super) struct PointerState {
     position: Option<(f32, f32)>,
     press: Option<Press>,
     generation: u64,
+    /// Window clock (ms) of the person's last wheel step (Q3).
+    wheel_at: Option<u64>,
+    /// A frame kept the hover while the wheel scrolled: the hit test is
+    /// due once the wheel rests.
+    hover_stale: bool,
+    /// The held hover was just re-hit-tested and moved: the frame that
+    /// styles it should come at once, not at the next input.
+    hover_settled: bool,
 }
+
+/// How long the hover stays put after a person's wheel step (Firefox's
+/// `ScheduleSyntheticMouseMove` interval).
+const HOVER_SETTLE_MS: u64 = 100;
 
 #[derive(Debug, Clone, Copy)]
 struct Press {
@@ -80,6 +92,63 @@ fn common_ancestor(document: &dom::Document, a: NodeId, b: NodeId) -> Option<Nod
 }
 
 impl BrowserState {
+    /// Hold the hover still while a person's wheel scrolls the page (round
+    /// 5.5 Q3). A wheel step moves the content under a still pointer, and
+    /// a new element under it is a new `:hover` — a full restyle and
+    /// relayout every step (enwiki: 170 ms a frame). Browsers wait: Chrome
+    /// re-hit-tests once the scroll has ended (`MarkHoverStateDirty` on
+    /// scroll end, then one fake mouse move at the next frame), Firefox
+    /// 100 ms after the last scroll step (`ScheduleSyntheticMouseMove`),
+    /// and Pointer Events lets these boundary events wait "because of
+    /// performance reasons". Here Firefox's 100 ms, by the window's clock.
+    ///
+    /// True when this frame keeps the last frame's hover, hit and pointer
+    /// events: within 100 ms of the person's last wheel step, the pointer
+    /// didn't move, no button is down or pending, and the frame is the
+    /// person's and has a clock (the shell's frames). An agent's frames,
+    /// frames without a clock (tests, MCP) and keyboard scrolling
+    /// hit-test as before. The frame after the hold ends hit-tests where
+    /// the pointer is: boundary events, no move (the pointer stood still).
+    pub(super) fn hover_held_by_wheel(&mut self, input: &input::WindowInput) -> bool {
+        self.pointer.hover_settled = false;
+        let Some(now) = self.frame_caret_clock.filter(|_| !input.from_agent) else {
+            return false;
+        };
+        if input.scroll_y != 0.0 {
+            self.pointer.wheel_at = Some(now);
+        }
+        let held = self
+            .pointer
+            .wheel_at
+            .is_some_and(|at| now < at + HOVER_SETTLE_MS)
+            && page_point(input) == self.pointer.position
+            && !input.left_mouse_pressed
+            && !input.left_mouse_held
+            && self.pointer.press.is_none();
+        self.pointer.hover_stale |= held;
+        held
+    }
+
+    /// A frame hit-tested the hover (`changed`: to another path). Ends a
+    /// hold; a held hover that moved asks for the next frame at once.
+    pub(super) fn hover_hit_tested(&mut self, changed: bool) {
+        if std::mem::take(&mut self.pointer.hover_stale) && changed {
+            self.pointer.hover_settled = true;
+        }
+    }
+
+    /// When the hover wants a frame without input: right away after a held
+    /// hover moved (its style), or when a hold ends (window clock `now`).
+    pub(super) fn hover_wake(&self, now: u64) -> Option<std::time::Duration> {
+        use std::time::Duration;
+        if self.pointer.hover_settled {
+            return Some(Duration::ZERO);
+        }
+        let due = self.pointer.wheel_at.filter(|_| self.pointer.hover_stale)? + HOVER_SETTLE_MS;
+        // +1 ms: a hair early would still find the hold on.
+        Some(Duration::from_millis(due.saturating_sub(now) + 1))
+    }
+
     /// This frame's pointer events and click (see the module comment).
     /// `point` is the pointer in the page area (viewport coordinates) or
     /// `None` (off the page); `hit` the node the hit test found there.

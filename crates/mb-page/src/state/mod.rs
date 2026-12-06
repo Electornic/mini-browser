@@ -691,14 +691,21 @@ impl BrowserState {
         // below. Doing it before `clicked_link` matters because link
         // navigation rebuilds the JS runtime — handlers must run against
         // the page they were registered on, not the next one.
-        let hover_hit = view::compute_hovered_hit_scrolled(
-            input,
-            &document_view.layout_root,
-            &document_view.clips,
-            &document_view.scrolls,
-            &self.frame_scroll(),
-            self.scroll_offset,
-        );
+        // A person's wheel holds the hover still (Q3 — `pointer.rs`): no
+        // hit test, no pointer events, last frame's `:hover`.
+        let hold_hover = self.hover_held_by_wheel(input);
+        let hover_hit = if hold_hover {
+            None
+        } else {
+            view::compute_hovered_hit_scrolled(
+                input,
+                &document_view.layout_root,
+                &document_view.clips,
+                &document_view.scrolls,
+                &self.frame_scroll(),
+                self.scroll_offset,
+            )
+        };
 
         // The pointer's events and the click (compat round 5 1b —
         // `pointer.rs`): boundary and move events, `pointerdown` /
@@ -708,13 +715,15 @@ impl BrowserState {
         // the click as in Chrome and a hidden / `pointer-events: none` /
         // inert element is never hit.
         self.js.set_person_input(!input.from_agent);
-        let hit_path = hover_hit.as_ref().map(|hit| hit.path.clone());
-        self.dispatch_pointer(
-            input,
-            pointer::page_point(input),
-            hover_hit.as_ref().and_then(|hit| hit.node_id),
-            hit_path,
-        );
+        if !hold_hover {
+            let hit_path = hover_hit.as_ref().map(|hit| hit.path.clone());
+            self.dispatch_pointer(
+                input,
+                pointer::page_point(input),
+                hover_hit.as_ref().and_then(|hit| hit.node_id),
+                hit_path,
+            );
+        }
         self.sync_scroll_from_js();
 
         self.clamp_scroll(viewport_height, document_view.document_height);
@@ -732,11 +741,15 @@ impl BrowserState {
         // DOM-indexed consumers (:hover styling, focus) landed on the wrong
         // element. The layout path stays as the fallback for hits without
         // a NodeId.
-        self.hovered_dom_path = hover_hit.map(|hit| {
-            hit.node_id
-                .and_then(|id| dom_path_for_node(&self.parsed_document.borrow(), id))
-                .unwrap_or(hit.path)
-        });
+        if !hold_hover {
+            let path = hover_hit.map(|hit| {
+                hit.node_id
+                    .and_then(|id| dom_path_for_node(&self.parsed_document.borrow(), id))
+                    .unwrap_or(hit.path)
+            });
+            self.hover_hit_tested(path != self.hovered_dom_path);
+            self.hovered_dom_path = path;
+        }
 
         self.js.set_person_input(false);
         // The frame's one drain (after input, timers and rAF).

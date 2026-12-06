@@ -354,6 +354,9 @@ impl BrowserState {
         if self.js.has_animation_frame_callbacks() {
             sooner(Duration::ZERO);
         }
+        if let Some(delay) = self.hover_wake(now_ms) {
+            sooner(delay);
+        }
         if let Some(deadline) = self.js.next_timer_deadline() {
             let now = self.js.clock_now_ms();
             sooner(if deadline <= now {

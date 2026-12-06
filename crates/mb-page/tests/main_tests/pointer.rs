@@ -205,3 +205,101 @@ fn chrome_buttons_still_act_on_press() {
     );
     assert_eq!(b.status_text, "menu (todo)", "acted on the press frame");
 }
+
+// ---- round 5.5 Q3: a person's wheel holds the hover still ----
+
+/// A shell frame: window clock `clock` ms, pointer at page point `at`,
+/// `ticks` wheel ticks (negative = down, 24 px a tick).
+fn wheel_frame(b: &mut BrowserState, at: (f32, f32), clock: u64, ticks: f32, from_agent: bool) {
+    b.set_caret_clock(clock);
+    let _ = b.display_list(
+        800,
+        600,
+        &input::WindowInput {
+            mouse_position: Some((at.0, at.1 + CHROME_HEIGHT)),
+            scroll_y: ticks,
+            from_agent,
+            ..input::WindowInput::default()
+        },
+    );
+}
+
+/// The pointer on `#b`, then two wheel ticks down put `#c` under it.
+fn wheel_page() -> (BrowserState, (f32, f32)) {
+    let mut b = ptr_page(r#"<div style="height: 2000px"></div>"#);
+    let at = ptr_point(&mut b, "b");
+    wheel_frame(&mut b, at, 1000, 0.0, false);
+    assert_eq!(
+        take_log(&mut b),
+        "pointerover:b mouseover:b pointerenter:o mouseenter:o pointerenter:b mouseenter:b \
+             pointermove:b mousemove:b"
+    );
+    (b, at)
+}
+
+#[test]
+fn a_wheel_holds_the_hover_until_it_rests_then_fires_boundary_events_only() {
+    let (mut b, at) = wheel_page();
+    wheel_frame(&mut b, at, 1010, -2.0, false);
+    assert_eq!(take_log(&mut b), "", "held while the wheel turns");
+    // The hold ends 100 ms after the last step: the shell is woken then.
+    assert_eq!(
+        b.next_frame_delay(1010),
+        Some(std::time::Duration::from_millis(101))
+    );
+    wheel_frame(&mut b, at, 1060, 0.0, false);
+    assert_eq!(take_log(&mut b), "", "still within 100 ms");
+    wheel_frame(&mut b, at, 1111, 0.0, false);
+    // Where the pointer is now: boundary events, no move (it stood still).
+    assert_eq!(
+        take_log(&mut b),
+        "pointerout:b mouseout:b pointerleave:b mouseleave:b pointerleave:o mouseleave:o \
+             pointerover:c mouseover:c pointerenter:c mouseenter:c"
+    );
+    // The new `:hover` is styled on the next frame — asked for at once.
+    assert_eq!(b.next_frame_delay(1111), Some(std::time::Duration::ZERO));
+    wheel_frame(&mut b, at, 1112, 0.0, false);
+    assert_eq!(b.next_frame_delay(1112), None, "nothing left to do");
+}
+
+#[test]
+fn a_moving_pointer_an_agent_or_no_clock_hit_tests_at_once() {
+    // The pointer moves during the hold: hit-tested on that frame.
+    let (mut b, at) = wheel_page();
+    wheel_frame(&mut b, at, 1010, -2.0, false);
+    take_log(&mut b);
+    let moved = (at.0 + 5.0, at.1);
+    wheel_frame(&mut b, moved, 1020, 0.0, false);
+    assert!(take_log(&mut b).contains("pointerover:c"));
+    // An agent's wheel never holds.
+    let (mut b, at) = wheel_page();
+    wheel_frame(&mut b, at, 1010, -2.0, true);
+    assert!(take_log(&mut b).contains("pointerover:c"));
+    // No clock (tests, MCP frames): as before.
+    let (mut b, at) = wheel_page();
+    let _ = b.display_list(
+        800,
+        600,
+        &input::WindowInput {
+            mouse_position: Some((at.0, at.1 + CHROME_HEIGHT)),
+            scroll_y: -2.0,
+            ..input::WindowInput::default()
+        },
+    );
+    assert!(take_log(&mut b).contains("pointerover:c"));
+}
+
+#[test]
+fn a_press_during_the_hold_hits_what_is_under_the_pointer() {
+    let (mut b, at) = wheel_page();
+    wheel_frame(&mut b, at, 1010, -2.0, false);
+    take_log(&mut b);
+    b.set_caret_clock(1020);
+    ptr_frame(&mut b, Some(at), true, true, false);
+    ptr_frame(&mut b, Some(at), false, false, false);
+    let log = take_log(&mut b);
+    assert!(
+        log.contains("pointerdown:c") && log.ends_with("click:c"),
+        "{log}"
+    );
+}
