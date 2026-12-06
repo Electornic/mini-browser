@@ -174,6 +174,8 @@ fn supports_unrendered_list_matches_layout() {
     // (`position: sticky` left the list in compat round 5 4b — it
     // moves at frame time, `view::ScrollState::pin_shift`.)
     assert!(!unrendered("position", "sticky"));
+    // (`-webkit-sticky` left it in round 6 3d: parsed as `sticky`.)
+    assert!(!unrendered("position", "-webkit-sticky"));
     // (`display: -webkit-box` / `-webkit-inline-box` left it in 4c:
     // a flex box, `webkit_box_lays_children_in_a_row`.)
     assert!(!unrendered("display", "-webkit-box"));

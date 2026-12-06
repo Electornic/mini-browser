@@ -253,6 +253,13 @@ fn parse_declaration_value<'i>(
     }
 
     let mut value = unitless_zero_as_length(name, parse_value(input)?);
+    // `-webkit-sticky` is Chrome's spelling of `sticky` (compat round 6
+    // 3d — kakaocorp writes it before `position: sticky`).
+    if name == "position"
+        && matches!(&value, Value::Keyword(k) if k.eq_ignore_ascii_case("-webkit-sticky"))
+    {
+        value = Value::Keyword("sticky".into());
+    }
     // A system colour keyword in a colour-valued property (step 5b).
     if matches!(
         properties::lookup(name),

@@ -55,9 +55,10 @@ pub(super) fn layout_node(
 }
 
 /// [`layout_node`] with a used content width decided by the caller — a
-/// float's shrink-to-fit width (step 3d). Such a box ignores `auto`
-/// margins (they are 0 on floats).
-fn layout_node_sized(
+/// float's shrink-to-fit width (step 3d), a taffy leaf's resolved width
+/// (compat round 6 3d). Such a box ignores `auto` margins (they are 0 on
+/// floats; taffy already placed a leaf's).
+pub(super) fn layout_node_sized(
     node: &StyledNode,
     parent_x: f32,
     cursor_y: &mut f32,

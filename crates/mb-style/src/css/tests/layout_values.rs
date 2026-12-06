@@ -175,3 +175,23 @@ fn grid_line_pairs_take_negative_lines_names_and_four_value_areas() {
         assert!(decls(bad).is_empty(), "{bad}");
     }
 }
+
+#[test]
+fn webkit_sticky_is_parsed_as_sticky() {
+    // Compat round 6 3d: Chrome's alias (kakaocorp writes it first).
+    let kw = |k: &str| Some(Value::Keyword(k.into()));
+    assert_eq!(
+        decls("position: -webkit-sticky").get("position").cloned(),
+        kw("sticky")
+    );
+    assert_eq!(
+        decls("position: -WEBKIT-STICKY").get("position").cloned(),
+        kw("sticky")
+    );
+    assert_eq!(
+        decls("position: -webkit-sticky; position: sticky")
+            .get("position")
+            .cloned(),
+        kw("sticky")
+    );
+}

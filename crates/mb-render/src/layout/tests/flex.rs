@@ -555,3 +555,34 @@ fn flex_grow_works_in_column_direction_with_explicit_height() {
     assert_eq!(a.dimensions.content.y, 0.0);
     assert_eq!(b.dimensions.content.y, 100.0);
 }
+
+/// Compat round 6 3d: a flex item laid out by the legacy block algorithm
+/// (a taffy boundary leaf) with its own `width` takes the width taffy
+/// resolved — grown, or from a percentage — not the declared one
+/// (it kept `width: 100px` while taffy placed it 300 wide: 5차 4c, github
+/// and korea-kr). A content-box item with padding keeps its padding
+/// outside the width, as before (`ResizeObserver` test in mb-agent).
+/// (Shrinking is out of 3d: such a leaf's min-content probe reports its
+/// declared width, so taffy's automatic minimum keeps it from shrinking.)
+#[test]
+fn a_boundary_leaf_with_a_width_takes_the_flex_resolved_width() {
+    let border_box = |b: &LayoutBox| {
+        let d = &b.dimensions;
+        d.content.width + d.padding.left + d.padding.right + d.border.left + d.border.right
+    };
+    let layout = page(
+        r#"<div style="display:flex; width:400px"><div class="a" style="width:100px; flex-grow:1; padding:0 10px; box-sizing:border-box">a</div><div class="b" style="width:100px">b</div></div>
+           <div style="display:flex; width:400px"><div class="e" style="width:25%; flex-grow:1">e</div><div class="f" style="width:100px">f</div></div>"#,
+        "",
+        (800.0, 600.0),
+    );
+    let a = by_class(&layout, "a");
+    assert_eq!(border_box(a), 300.0);
+    assert_eq!(a.dimensions.content.width, 280.0);
+    assert_eq!(border_box(by_class(&layout, "b")), 100.0);
+    assert_eq!(border_box(by_class(&layout, "e")), 300.0);
+    // The next item starts after the grown one.
+    let b = by_class(&layout, "b");
+    let a_left = a.dimensions.content.x - a.dimensions.padding.left;
+    assert_eq!(b.dimensions.content.x - a_left, 300.0);
+}

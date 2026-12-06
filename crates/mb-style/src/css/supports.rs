@@ -33,12 +33,10 @@ use super::{Value, media::MAX_MEDIA_NESTING};
 /// same change (`supports_unrendered_list_matches_layout` in mb-render
 /// pins the value entries).
 pub const UNRENDERED: &[(&str, Option<&str>)] = &[
-    // Layout treats these as static / block. (`position: sticky` is
-    // rendered from compat round 5 4b; the `-webkit-sticky` spelling isn't
-    // parsed — the keyword list doesn't have it — so it stays false.
-    // `display: -webkit-box` / `-webkit-inline-box` are rendered from 4c —
-    // a flex box, or a line-clamped block.)
-    ("position", Some("-webkit-sticky")),
+    // Layout treats these as block. (`position: sticky` is rendered from
+    // compat round 5 4b, and its `-webkit-sticky` spelling from round 6 3d
+    // — parsed as `sticky`. `display: -webkit-box` / `-webkit-inline-box`
+    // are rendered from 4c — a flex box, or a line-clamped block.)
     ("display", Some("ruby")),
     ("display", Some("ruby-text")),
     ("display", Some("math")),
@@ -327,9 +325,9 @@ mod tests {
 
     #[test]
     fn supports_unrendered_value_false() {
-        assert_eq!(supports("(position: -webkit-sticky)"), Some(false));
-        // Implemented in compat round 5 4b.
+        // Implemented in compat round 5 4b (`-webkit-sticky`: round 6 3d).
         assert_eq!(supports("(position: sticky)"), Some(true));
+        assert_eq!(supports("(position: -webkit-sticky)"), Some(true));
         // Implemented in compat round 4 3a.
         assert_eq!(supports("(display: contents)"), Some(true));
         assert_eq!(supports("(position: relative)"), Some(true));

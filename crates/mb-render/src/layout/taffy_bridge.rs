@@ -42,7 +42,7 @@ use crate::css::{GridLine, TrackBreadth, TrackSize, Unit, Value};
 use crate::dom::NodeType;
 use crate::style::StyledNode;
 
-use super::block::layout_node as legacy_block_layout;
+use super::block::{layout_node as legacy_block_layout, layout_node_sized};
 use super::inline::{
     BlockChild, InlineAlign, group_block_children, inline_align_for,
     inline_block_shrink_to_fit_width, layout_inline_run, uses_inline_flow,
@@ -549,6 +549,37 @@ impl NodeBoundary {
         }
     }
 
+    /// [`NodeBoundary::layout`] when taffy has decided the leaf's size
+    /// (`known` — its width, compat round 6 3d). Taffy sizes a leaf with its
+    /// own `width` from that width (it sees no padding — it lives inside
+    /// the legacy box); when taffy then grows, shrinks or clamps it, the
+    /// legacy box changes its content width by the same amount — a `width:
+    /// 100px; flex-grow: 1` item that taffy grew to 300 kept 100 (5차 4c).
+    /// `containing` resolves a percentage `width`. Laid out again only when
+    /// taffy changed the width.
+    fn layout_known(
+        &self,
+        parent_width: f32,
+        known: Option<f32>,
+        containing: Option<f32>,
+    ) -> LayoutBox {
+        let laid = self.layout(parent_width);
+        let (Some(known), BoundaryContent::Node(node)) = (known, &self.content) else {
+            return laid;
+        };
+        let Some(declared) = taffy_declared_width(node, containing.or(self.containing_width.get()))
+        else {
+            return laid;
+        };
+        let change = known - declared;
+        if change.abs() < 0.01 {
+            return laid;
+        }
+        let content = (laid.dimensions.content.width + change).max(0.0);
+        let mut cursor_y = 0.0;
+        layout_node_sized(node, 0.0, &mut cursor_y, parent_width, Some(content))
+    }
+
     fn layout(&self, parent_width: f32) -> LayoutBox {
         match &self.content {
             BoundaryContent::Node(node) => {
@@ -643,7 +674,7 @@ pub(super) fn layout_via_taffy(
                     inputs,
                     style,
                     |_, _| 0.0,
-                    |_known, avail| measure_boundary(avail, inputs.parent_size, ctx),
+                    |known, avail| measure_boundary(known, avail, inputs.parent_size, ctx),
                 )
             },
         )
@@ -678,6 +709,7 @@ std::thread_local! {
 /// width for margins, and the height — `Some` only when definite — that the
 /// legacy layout resolves percentage heights against (step 1p).
 fn measure_boundary(
+    known: Size<Option<f32>>,
     avail: Size<AvailableSpace>,
     containing: Size<Option<f32>>,
     ctx: Option<&mut NodeBoundary>,
@@ -710,7 +742,12 @@ fn measure_boundary(
     };
     let probe = !matches!(avail.width, AvailableSpace::Definite(_));
     let mut lb = with_intrinsic_probe(probe, || {
-        with_containing_block_height(containing.height, || boundary.layout(parent_width))
+        // A border-box width taffy already decided (a flex item it grew or
+        // shrank) wins over the leaf's own `width` (compat round 6 3d).
+        let known = known.width.filter(|_| !probe);
+        with_containing_block_height(containing.height, || {
+            boundary.layout_known(parent_width, known, containing_width)
+        })
     });
     if !matches!(avail.width, AvailableSpace::Definite(_))
         && probe_sizes_to_lines(&boundary.content)
@@ -1081,10 +1118,33 @@ fn boundary_box(
     let cached = ctx.cached.borrow_mut().take();
     let mut cached = match cached {
         Some(lb) if (border_box_width(&lb) - final_width).abs() < 0.01 => lb,
-        _ => ctx.layout(ctx.legacy_width(final_width, None)),
+        _ => ctx.layout_known(ctx.legacy_width(final_width, None), Some(final_width), None),
     };
     shift_layout_subtree(&mut cached, abs_outer_x, abs_outer_y);
     cached
+}
+
+/// The width taffy gives a boundary leaf before any flex or grid sizing:
+/// its `width` (as [`boundary_taffy_style`] forwards it) clamped by
+/// `max-width` then `min-width`. `None` = no length `width`, or a
+/// percentage with no base.
+fn taffy_declared_width(node: &StyledNode, base: Option<f32>) -> Option<f32> {
+    let resolve = |name: &str| {
+        let length = length_like(node, name)?;
+        if length.has_percent() {
+            base.map(|base| length.resolve(base))
+        } else {
+            Some(length.resolve(0.0))
+        }
+    };
+    let mut width = resolve("width")?;
+    if let Some(max) = resolve("max-width") {
+        width = width.min(max);
+    }
+    if let Some(min) = resolve("min-width") {
+        width = width.max(min);
+    }
+    Some(width)
 }
 
 fn border_box_width(lb: &LayoutBox) -> f32 {
