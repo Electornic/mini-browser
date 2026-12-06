@@ -1,6 +1,6 @@
 # 호환성 7차 설계 — 써 보니 깨지는 것 (체감 품질)
 
-> 상태: **결정 반영 (2026-12-06)** — D1–D7 은 사용자 "권고대로 반영해줘"로 정함(아래 각 항목). 초안은 사용자 "일단 문서로 정리하자 이걸 7차로 잡으면 될듯"(`3b3a1cf`). 근거는 [라이브 QA 진단](live-qa-2026-12-06.md)(작업 세션 r7-diag, 완료 — `fdd02f1`·`8c0e5b5`·`0a69d32`·`0ad3bc4`)과 메인 세션의 Chrome 비교. 진단 최종 순위로 단계를 다시 짰다(2026-12-06) — D8(범위)은 사용자 "가 (권고, 26–30일)"로 정함. **0단계 완료(2026-12-06, 작업 세션 — [결과](#결과--0단계-2026-12-06), 기준 라벨 `r7-base`).** D2 숫자 목표도 사용자 "권고대로"로 정함. **1단계 완료(2026-12-06, 작업 세션 — [결과](#결과--1단계-2026-12-06), 라벨 `r7-s1`, 1699).** **2단계 완료(2026-12-06, 작업 세션 — [결과](#결과--2단계-2026-12-06), 라벨 `r7-s2`, 1712). 스모크 4에서 찾은 2f `document.styleSheets` 완료(라벨 `r7-s2f`, 1718 — [2f](#2f-documentstylesheets)).** **3-1단계(글·배치) 완료(2026-12-06, 작업 세션 — [결과](#결과--3-1단계-2026-12-06), 라벨 `r7-s31`, 1735).** **3g(인라인 이어 쓰기) 완료(2026-12-06, 작업 세션 — [결과](#결과--3g단계-2026-12-06), 라벨 `r7-s3g`, 1742) — 3-2(그림) 대기.** 3g단계 끝 스모크 통과(사용자). 정책 게이트가 페이지 요청(fetch·XHR·비콘)을 보지 않는 점은 D10 으로 따로 설계([`page-request-policy.md`](page-request-policy.md) — P1–P6 결정 대기).
+> 상태: **결정 반영 (2026-12-06)** — D1–D7 은 사용자 "권고대로 반영해줘"로 정함(아래 각 항목). 초안은 사용자 "일단 문서로 정리하자 이걸 7차로 잡으면 될듯"(`3b3a1cf`). 근거는 [라이브 QA 진단](live-qa-2026-12-06.md)(작업 세션 r7-diag, 완료 — `fdd02f1`·`8c0e5b5`·`0a69d32`·`0ad3bc4`)과 메인 세션의 Chrome 비교. 진단 최종 순위로 단계를 다시 짰다(2026-12-06) — D8(범위)은 사용자 "가 (권고, 26–30일)"로 정함. **0단계 완료(2026-12-06, 작업 세션 — [결과](#결과--0단계-2026-12-06), 기준 라벨 `r7-base`).** D2 숫자 목표도 사용자 "권고대로"로 정함. **1단계 완료(2026-12-06, 작업 세션 — [결과](#결과--1단계-2026-12-06), 라벨 `r7-s1`, 1699).** **2단계 완료(2026-12-06, 작업 세션 — [결과](#결과--2단계-2026-12-06), 라벨 `r7-s2`, 1712). 스모크 4에서 찾은 2f `document.styleSheets` 완료(라벨 `r7-s2f`, 1718 — [2f](#2f-documentstylesheets)).** **3-1단계(글·배치) 완료(2026-12-06, 작업 세션 — [결과](#결과--3-1단계-2026-12-06), 라벨 `r7-s31`, 1735).** **3g(인라인 이어 쓰기) 완료(2026-12-06, 작업 세션 — [결과](#결과--3g단계-2026-12-06), 라벨 `r7-s3g`, 1742).** 3g단계 끝 스모크 통과(사용자). **3-2단계(그림 — 3e 인라인 SVG·3f `mask-image`) 완료(2026-12-06, 작업 세션 — [결과](#결과--3-2단계-2026-12-06), 라벨 `r7-s32`, 1762) — 3-2단계 끝 스모크(1–8) 대기, 4단계 시작 안 함.** 정책 게이트가 페이지 요청(fetch·XHR·비콘)을 보지 않는 점은 D10 으로 따로 설계([`page-request-policy.md`](page-request-policy.md) — P1–P6 결정 대기).
 
 ## 왜 7차를 이렇게 잡나
 
@@ -769,6 +769,113 @@
 - **enwiki 각주 위첨자 `[1]`·`[2][3]`·`[5]` 가 Chrome 보다 높이(글줄 위 약 16px) 떠 있고 뒤 글과 틈이 있다** — 3-1 스크린샷에도 같았다(3g 회귀 아님). `vertical-align: super` 의 올림 폭·줄 안 세로 정렬(3g 의 위 맞춤 한계)과 함께 볼 것.
 - enwiki 본문 위 가는 가로선 둘(첫 문단 위 y≈637, "[5]" 줄 위) — 3-1 때부터 있음, 원인 미확인.
 - daum 콘솔 새 줄: `window.getSelection` not a function(drag-search 스크립트), `[shared-comment] SDK 초기화 실패`.
+
+## 결과 — 3-2단계 (2026-12-06)
+
+작업 세션 하나. 부분마다 로컬 커밋과 코퍼스 라벨을 남겼다. 모두 오프라인(`MB_NET_CACHE_OFFLINE=1`)으로 돌렸고 실사이트에는 가지 않았다. 테스트 1742 → **1762**(+20), clippy·fmt 깨끗. 라벨 `r7-s3e`(3e) · `r7-s3f`(3f) · 끝 **`r7-s32`**(코드 `787a585`). 4단계는 손대지 않았다.
+
+| 커밋 | 라벨 | 무엇 |
+|---|---|---|
+| `4fb0df5` | `r7-s3e` | 3e 인라인 `<svg>` 그리기 — 스타일 패스가 SVG 문서로 직렬화, resvg 로 장치 픽셀 크기에 래스터, 캐시 |
+| `7de0024` | `r7-s3f` | 3f `mask-image` 알파 마스크 + 이미지 알파(투명 PNG·SVG 가 밑을 보임) + `data:` 이미지 |
+| `787a585` | `r7-s32` | 성능 — 상속 고리가 부모를 먼저 찾음(3e 가 상속 목록에 SVG 칠 속성 11개를 더한 몫, 아래 ⑦) |
+| 문서 | `r7-s32` | 이 절, `AGENTS.md`·`history.md` |
+
+### 3e 인라인 SVG
+
+- **길**: 스타일 패스가 `<svg>` 의 자손까지 스타일을 매기고(페이지 CSS 가 `path`·`g`·`use` 에 닿음), 그 하위 트리를 SVG 문서 하나로 직렬화해 `<svg>` 의 `StyledNode.svg` 에 싣는다(`style/svg.rs`). 그리기는 내용 상자에 `DisplayCommand::Svg` 하나 — 그리기 순서·transform·불투명도·클립은 다른 상자 그리기와 같다. 래스터 단계가 `<img src=*.svg>` 와 **같은 resvg 길**(`mb_dom::resource::rasterize_svg_markup` — `decode_svg` 에서 떼어낸 것)로 그린다.
+- **왜 직렬화해 resvg 를 다시 쓰나**: path 문법 전부(호 포함)·도형·`use`→`symbol`·`viewBox`/`preserveAspectRatio`·`fill-rule`·그룹 불투명도·transform 을 이미 맞게 그리고, 깊이·캔버스 범위·격리 층 예산·패닉 잡기 같은 지킴이 `<img>` 용으로 이미 있다. 우리가 할 일은 "캐스케이드가 정한 것"을 문서에 옮기는 것뿐: 각 요소 `style` 에 부모와 다른 칠 속성만(`currentColor` 는 그 요소의 `color` 로 풀어서), 표현 속성은 그대로 두어 resvg 가 보통 우선순위(CSS > 속성)를 적용. 새 의존성 없음.
+- **문서 밖 참조**: `<use href="#id">`·`url(#id)` 가 다른 `<svg>`(스프라이트 시트)의 요소를 가리키면 그 요소를 뒤쪽 `<defs>` 에 그대로 복사(문서당 64개까지).
+- **상속**: `fill`·`stroke`·`stroke-width` 등 SVG 칠 속성을 상속 목록에 넣었다. HTML 부모에서 물려받은 `fill` 은 `<svg>` 의 자기 `fill` 속성을 이기지 않는다(CSS 규칙은 이김).
+- **크기**: CSS·속성의 폭/높이, 없으면 300×150. **`viewBox` 만 있는 `<svg>`** 는 이제 Chrome 처럼 담는 블록 폭 × 비율 높이(인라인 흐름·레거시 블록·taffy 블록 자식) — google 앱 아이콘이 24px 칸에서 300×150 이었다(그려지기 전엔 안 보였고, 그리니 큰 원). flex/grid 항목일 때는 그대로 300×150(아래 남은 것).
+- **캐시**: 스레드 캐시 `(문서 해시, CSS 크기, 장치 픽셀 크기)` → 래스터, 64 MB 넘으면 오래된 것부터, 실패도 기억. 다시 그리기·스크롤은 다시 파싱하지 않는다(테스트 `inline_svg_raster_is_cached_across_frames`). 장치 배율 2 에서는 2배 크기로 래스터(늘이지 않음 — 선명).
+- **히트·관찰·손상**: `<svg>` 는 예전처럼 대체 요소 상자 하나 — 히트·관찰은 상자로, 손상·블릿은 새 명령의 경계(`command_bounds`)로. 자손은 레이아웃 트리에 없다(예전과 같음).
+- **남은 것(손대지 않음)**: 그라디언트·필터·`<text>`·SVG 안 `clipPath`/`mask` 는 resvg 가 하는 대로 두었고 테스트하지 않았다(목표 아이콘에 없음). SVG 안 `:hover` 같은 상태 규칙은 스타일 패스의 상태 그대로(직렬화가 상태마다 다시 됨 — 해시가 다르면 새 래스터). `viewBox` 만 있는 `<svg>` 가 flex/grid 항목일 때 300×150.
+- **확인(오프라인 화면, 1280)**: github 로고·옥티콘·파란 폴더 아이콘, apple 글로벌 내비 글리프, google 로고·검색 아이콘이 그려진다.
+
+### 3f `mask-image`
+
+- **파싱**: `mask` 단축 속성은 "이미 있다"고 했지만 실제로는 펴지지 않고 통째로 저장(`ValueKind::Other`)되고 있었다. 이제 `background` 층 문법(색 없음 + `alpha`/`luminance`·합성·SVG 상자 낱말)으로 `mask-image`·`mask-position-x/-y`·`mask-size`·`mask-repeat` 로 편다(빠진 것은 초기값으로). 롱핸드 넷과 `-webkit-` 별칭도. `@supports (mask-image: none)` 이 이제 참(그리지 않는 `mask-clip`·`-composite`·`-mode`·`-origin`·`-type`·`mask-border*` 와 그라디언트 마스크는 거짓 그대로) — enwiki 가 마스크 쪽 규칙을 탄다.
+- **그리기**: `url()` 마스크가 있는 상자는 배경색을 **그 이미지의 알파를 통해** 칠한다(`render/mask.rs` — 색을 입힌 `ImageCommand`). 위치 영역·칠 영역은 테두리 상자(`mask-origin`/`-clip` 초기값). `mask-size`(cover·contain·길이·%), `mask-position`(%·calc), `mask-repeat`(`no-repeat`·`repeat-x/-y`·`repeat`; `space`/`round` 는 `repeat` 로). 확대·축소는 쌍선형.
+  - 마스크 이미지가 **안 받아졌거나 깨졌으면 아무것도 칠하지 않는다**(Chrome: 실패한 마스크 층은 투명). enwiki 검은 네모의 정체가 마스크 없이 칠한 배경색이었다.
+  - **그라디언트 마스크는 그리지 않는다** — 상자는 예전처럼 마스크 없이(그래서 `@supports` 도 거짓).
+  - **가려지는 것은 배경색만**: 테두리·배경 이미지·글·자손은 마스크 없이 그대로(아이콘 상자엔 없는 것들 — 근사, 남은 것).
+- **`data:` 이미지**: daum(`--mask-image: url(data:image/svg+xml;base64,…)` 를 `var()` 로)·naver·kakaocorp 마스크가 `data:` SVG 다. 받는 쪽은 http(s) 만이라, 그릴 때 `data:` 를 풀어 디코드하고 스레드 캐시(64 MB)에 둔다. 새 의존성 `data-url` 0.3(mb-dom) — **usvg 가 이미 쓰는 크레이트**라 Cargo.lock 에 이미 있고 새로 빌드되는 것 없음(WHATWG data: URL 처리, base64·퍼센트 인코딩).
+- **받기**: `mask-image` URL 은 **문서의 요소에 맞는 규칙의 것만** 받는다(`querySelector` 와 같은 매칭). enwiki 는 아이콘마다 마스크를 선언해 ~150개인데 쓰는 것은 몇 개다. 배경 이미지처럼 `var()` 뒤의 http URL 은 받지 않는다(그대로).
+- **이미지 알파(같은 배관)**: `LoadedImage::pixels` 가 `0xTTRRGGBB` — 흰 바탕에 평탄화한 색 + 위 바이트 TT = 255 − 알파. 불투명 픽셀은 모든 소비자가 쓰던 `0xRRGGBB` 그대로이고, 위 바이트를 안 보는 소비자는 예전처럼 흰 바탕 그림을 본다. `draw_image` 는 `RGB − TT` 로 미리 곱한 색을 되찾아 합성한다. 전에는 래스터 디코드가 알파를 버리고 저장된 RGB 를 그대로 칠해 투명 PNG 의 투명 픽셀이 (흔히) 검게 나왔다 — **daum 아이콘의 검은 테두리**(사용자 라이브 화면의 "뉴스" 아이콘 테두리), 카카오 로그인 단추 아이콘 테두리. 이제 `<img>`·배경 이미지가 밑을 보인다. 마스크가 알파를 읽으려면 어차피 필요한 배관이라 같은 커밋에 넣었다.
+- **확인(오프라인 화면, 1280)**: enwiki 검은 네모가 사라졌다 — 오프라인에선 아이콘 URL(`load.php?…image=…`)이 캐시에 없어 **비어 보인다**(라이브에선 아이콘 모양이어야 함 — 스모크 8). 자물쇠 아이콘은 알파로 깨끗. daum "오늘의 소식" 아이콘·카카오 로그인 아이콘의 검은 테두리 없음. daum 의 `data:` 마스크(`.thumb_cp:after` 썸네일 자리)는 오프라인 첫 화면에 안 나와 화면으로는 못 봤고 합성 테스트로 확인. naver 는 오프라인에서 본문이 안 그려져(`nlog2` 캐시 공백) 볼 수 없었다.
+
+### 진단만 — apple 갤러리 · kakaocorp slick NaN (오프라인 `live_qa js`)
+
+- **apple Apple TV 갤러리**(`li.media-gallery-item` 에 transform 없음): 갤러리 스크립트(`endless-entertainment-gallery.built.js`)가 초기화 중 죽는다 — 키프레임 컨트롤러가 `new DOMMatrix(getComputedStyle(el).getPropertyValue("transform"))` 를 부르는데 **`DOMMatrix` 가 없다**(`typeof DOMMatrix` = `"undefined"`; QuickJS 는 `new undefined` 를 "not a function (near e.getPropertyValue)" 로 보고해 코퍼스는 `page-bug` 로 분류). 항목 18개 모두 `style` 없이 x=169 한 자리. **고칠 크기**: `DOMMatrix`(·`DOMMatrixReadOnly`) 흉내 — `none`·`matrix()`·`matrix3d()` 생성자, `a`–`f`·`m11`–`m44`·`is2D`·`isIdentity`, `multiply`·`translate`·`scale`·`inverse` 정도, JS 약 100줄 + 테스트. 한 줄이 아니라 손대지 않았다.
+- **kakaocorp slick `translate3d(NaNpx…)`**: vue-slick-carousel 의 트랙 위치가 `-1 * slide.offsetLeft`(와 스와이프 쪽 `r.offsetLeft − …`)인데 **`offsetLeft`·`offsetTop`(·`offsetParent`)이 없다**(`undefined` → NaN). 오프라인에선 트랙 자식 찾기가 빗나가 0px 로 남아 NaN 은 재현되지 않았지만 같은 길이다. **고칠 크기**: `offsetParent`·`offsetLeft`·`offsetTop`(상자 − offsetParent 안쪽 여백 가장자리) 약 40줄 + 테스트.
+  - **함께 찾은 것 — 첫 레이아웃 전 측정 0**: `offsetWidth`·`getBoundingClientRect`·`clientWidth` 가 첫 프레임 레이아웃 전에는 모두 0, `getComputedStyle().width` 는 `auto` 다 — 파싱 중 스크립트·`DOMContentLoaded`·`load`·`requestAnimationFrame`·`setTimeout 0` 모두(합성 페이지: 600px div 가 약 300ms 뒤 첫 프레임 다음에야 600). 설계된 "한 프레임 늦음"(`ElementRect` 주석)이다. kakaocorp 는 이것에 걸린다: GSAP ScrollTrigger 가 `load` 에서 고정(pin)할 요소(`.cont_main.area_banner`)를 0 으로 재고 `.pin-spacer` 에 `width: 0px`, 요소에 `width/max-width: 0px` 를 박아 둔다 → slick 목록이 영영 0 폭. **고칠 크기**: 측정을 읽을 때 DOM 이 바뀌었으면 동기 레이아웃(JS 안에서 스타일+레이아웃을 다시 부름 — 재진입) — 크다, 8차 후보.
+  - 덤: Vue 의 접두어 정규화가 `msTransform` 에서 실패해 `el.style[undefined] = "translateX(0px)"` 를 하는데, 우리 `CSSStyleDeclaration` 은 이것을 이름이 `undefined` 인 선언으로 저장한다(Chrome 은 expando — `cssText` 에 안 나옴). 무해하지만 다름.
+
+### 테스트 (+20)
+
+- 3e(+11): `mb-render/tests/inline_svg.rs` 10(`path_fills_with_current_color_and_leaves_the_rest_transparent`·`page_css_reaches_the_svg_children`·`view_box_scales_into_the_css_box_centered`·`shapes_arcs_and_even_odd_fill`·`use_draws_a_symbol_from_a_sprite_sheet_elsewhere_in_the_page`·`group_transform_and_opacity_and_the_box_opacity`·`drawn_at_the_device_scale_not_stretched`·`a_broken_document_paints_nothing_and_keeps_its_box`·`svg_with_only_a_view_box_is_as_wide_as_its_container`·`an_inherited_fill_loses_to_the_svg_attribute_and_a_mirror_flips_it`) + `render::tests::raster::inline_svg_raster_is_cached_across_frames`. `percent_heights::inline_svg_takes_its_attribute_size` 는 `viewBox` 만 있는 svg 가 flex 밖에서 담는 폭이 되도록 기대를 바꿈.
+- 3f(+9): `mb-render/tests/mask_image.rs` 6(`a_data_svg_mask_cuts_the_background_colour_to_its_shape`·`mask_size_position_and_no_repeat_place_one_icon`·`a_repeating_mask_tiles_across_the_box`·`a_mask_that_did_not_load_hides_the_background_and_a_gradient_mask_is_ignored`·`supports_mask_image_takes_the_masked_branch`·`a_transparent_image_shows_the_page_under_it`) + `mb-style` `mask_shorthand_and_longhands_feed_the_painted_mask` + `mb-dom` `pixels_keep_alpha_and_data_urls_decode` + `mb-page` `mask_images_are_fetched_only_for_rules_that_match`. 기존 넷을 새 모양에 맞춤: `supports_unrendered_value_false`(마스크 조건이 참 쪽으로), `flattens_transparent_svg_against_white`·`raster_decode_matches_the_reference_conversion_for_every_format`(위 바이트 = 투명도), `background_size_tile_rasterises_at_the_given_scale`(픽스처가 ARGB 꼴 `0xFF……` 이었음 — 이제 위 바이트 0xFF 는 완전 투명).
+
+### 측정 — `r7-s3g` 대비
+
+- **verify**: `scripts/verify.sh r7-s32 --base r7-s3g --corpus-base r7-s3g --added-tests --base-columns --corpus`(최종 코드 787a585) — 1762 통과(기준 1742 의 이름 모두 있음 + 새 20), clippy·fmt 깨끗, 추적된 `compat-cache` 0. 코퍼스 차이 75(아래 — 모두 설명됨). 787a585 전(7de0024)에 돌린 것과 75 줄이 같다(성능 커밋은 출력에 닿지 않음). 부분 라벨 `r7-s3e`(4fb0df5)·`r7-s3f`(7de0024)도 각각 verify 통과.
+- **①–⑥ 대 `r6-final`**: `controls_found`·`controls_missing`·`obs_*`(닿지 못함·가려짐)·`js_*`·`shadow7_*`·`text_overlap7` 열이 `r7-s3g` 와 한 글자도 다르지 않다 — 3g 에서 정리한 `r6-final` 대비 상태 그대로. **회귀 없음.**
+- **차이의 내역**(부분별 verify 로 나눠 봄 — 3e 는 `r7-s3e` 대 `r7-s3g` 7 줄, 3f 는 `r7-s3f` 대 `r7-s3e` 72 줄):
+  - 3e: apple `clip_groups` 68→69(클립 묶음 안 새 Svg 명령). kakaocorp `iacvt` 202→203 · `decl_drop_total` 436→437 — svg 자식이 이제 스타일을 받아 `fill: var(--26LogoColor)`(선언 안 된 변수) 둘이 새로 세어지고 `fill: var(--colorFg11)` 하나가 빠짐(Chrome 도 같은 IACVT). bbc·mdn 콘솔은 시각·id(잡음).
+  - 3f — `mask` 단축 속성을 읽게 됨: 선언 버림이 준다 — cratesio 107→3(여러 낱말 값), daum 53→25, kakaocorp 67→55(`viewport-unit` 4 의 5단계 버림이 사라짐), github 126→118, docsrs·kowiki. `parse_only` 가 모든 사이트에서 준다(마스크 낱 속성이 이제 형이 있는 값).
+  - 3f — `@supports (mask-image: none)` 참: enwiki `supports_true` 32→66 · `supports_applied` 34→66 · `rule_kept` +32 · `iacvt` 26→10(마스크 쪽 규칙의 변수가 이제 정의됨), kowiki `supports_true` 8→25.
+  - 3f — 문서에 맞는 규칙의 마스크 이미지를 받음: enwiki `offline_miss` 4→16(아이콘 12 개, `load.php` 가 캐시에 없음), mdn `img:2`. enwiki `clip_groups` 15→12(오프라인이라 아이콘이 안 그려짐).
+  - `load_ms` 는 시간 재기 실행이 아니다(enwiki 1060→1040, daum 1557→1489 등 — 회귀 아님). hani 날짜·bbc/mdn 콘솔은 잡음.
+- **0c 겹친 글 쌍**(괄호 = 화면 안): `r7-s3g` 와 같다 — enwiki 0 · daum 59 (4) · apple 633 · korea-kr 6 · kakaocorp 1 · kowiki 3 · github 0 · google 0.
+- **⑦**(같은 세션 교대 — `r7-s3g` 코드 probe 를 임시 worktree 에서 빌드, A×5 B×5 A×5 B×5, 다른 빌드 없을 때, 10회 최소, ms). 두 번 돌렸다 — ㉠ 7de0024(3e+3f) 대, ㉡ 최종 787a585 대. 둘 사이에 3e·3f 나누어 재기(`r7-s3g`·`r7-s3e`·`r7-s3f` 셋 교대) 한 번:
+
+| 사이트 | ㉠ `r7-s3g` → 7de0024 | 비 | ㉡ `r7-s3g` → `r7-s32`(787a585) | 비 | 요소 |
+|---|---|---:|---|---:|---|
+| enwiki | 191.0 → 195.7 | 1.025 | 191.1 → 189.6 | 0.992 | 1024 그대로 |
+| github | 148.2 → 154.1 | 1.040 | 132.5 → 139.9 | **1.056** | 133 그대로 |
+| yna | 182.2 → 188.7 | 1.036 | 166.3 → 168.0 | 1.010 | 391 그대로 |
+| apple | 70.6 → 73.2 | 1.037 | 62.7 → 64.5 | 1.029 | 158 그대로 |
+
+  - ㉠ 의 +2.5–4% 를 나누어 보니(셋 교대, 최소): github 147.3 / 3e 153.4 / 3f 153.6 — 모두 3e. yna 181.9 / 186.2 / 190.9 — 3e·3f 반씩. yna·enwiki 에는 `<svg>` 가 없으니 요소마다의 비용이다. 의심 = 3-2 가 상속 목록에 더한 속성 11 개(`fill`·`fill-opacity`·`fill-rule`·`stroke` 와 `stroke-*` 일곱): 상속 고리가 속성마다 "이 요소에 지정됐나"를 먼저 보고 부모 값을 찾았다. 고친 것(787a585): 부모 값을 먼저 찾고(대부분 없음 — 바로 넘어감) 지정 여부는 그다음. 출력은 같다.
+  - ㉡: enwiki·yna 는 흔들림 안. **github +5.6%** 는 남는다 — github 첫 화면의 `<svg>` 자손 164 개(아이콘 path)가 이제 스타일을 받고 마크업으로 직렬화되는 몫(3e 기능 비용 — 레이아웃은 `<svg>` 상자 하나)으로 본다. apple +2.9% 도 svg(로고·아이콘) 몫. 6차식 상한(×1.10) 안.
+  - 이 교대는 시스템 부하(load average 약 7 — 우리 것이 아닌 색인·전원 서비스)가 있을 때 돌았다. 교대라 두 쪽이 같은 부하를 받지만 ㉠·㉡ 의 절대값(github 148 대 132)이 다른 것은 그 몫이다. 비만 본다.
+- **0b**(`frame_replay`, release, 오프라인, 다른 빌드 없을 때, `r7-s3g`(A)·`r7-s32`(B) 를 같은 세션에서 A B A B A B, 3회 중앙값, ms):
+
+| | `r7-s3g` | `r7-s32` |
+|---|---:|---:|
+| daum 스크롤 입력 중앙값 · p95 · 사이 p95 | 11.7 · 15.7 · 1.6 | 12.0 · 14.8 · 1.9 |
+| ↳ 목록 몫 · 래스터 몫 | 2.4 · 9.0 | 2.2 · 9.8 |
+| enwiki 스크롤 입력 중앙값 · p95 · 사이 p95 | 44.3 · 487.0 · 432.2 | 44.1 · 244.8 · 279.6 |
+| ↳ 목록 몫 · 래스터 몫 | 3.2 · 41.3 | 3.3 · 40.4 |
+
+  - **캐시로 평평한가 — 그렇다.** 스크롤 입력 중앙값이 두 사이트 모두 흔들림 안(daum +0.3, enwiki −0.2). 인라인 SVG 래스터는 프레임 사이에 캐시되고(`inline_svg_raster_is_cached_across_frames`), `data:` 마스크는 한 번 풀어 스레드 캐시에 둔다(1600만 픽셀 한도) — 스크롤 프레임마다 다시 래스터·디코드하지 않는다.
+  - daum 래스터 +0.8ms(9.0→9.8): 투명도 있는 아이콘·마스크가 이제 알파 합성(마스크는 쌍선형 + 색 입힘)으로 그려지는 몫. 흔들림 경계.
+  - enwiki 는 오프라인에서 마스크 아이콘(`load.php`)이 캐시에 없어 마스크가 그려지지 않는다 — enwiki 숫자는 마스크 비용을 재지 않는다. p95·사이 p95 는 이번 부하에서 크게 흔들렸다(A 쪽 487 은 3g 때 248) — 비교하지 않는다.
+  - 두 번째 회차는 A·B 모두 2배(daum 23.8 · 23.3) — 부하 순간. 중앙값이라 빠짐.
+
+### 남은 것 (3-2 범위 밖)
+
+- `DOMMatrix`(apple 갤러리) · `offsetLeft`/`offsetTop`/`offsetParent`(kakaocorp slick) · 첫 레이아웃 전 측정 0(동기 레이아웃) — 위 진단.
+- 마스크: 배경색만 가림(테두리·배경 이미지·글·자손은 그대로), 그라디언트 마스크 안 그림, 층 하나, `mask-size` 의 `calc()` 는 못 읽음(enwiki `calc(max(1rem,10px))` → `auto` = 이미지 제 크기 — 20px 아이콘이 16px 대신 20px), SVG 마스크는 제 크기로 래스터해 늘임(쌍선형 — 2배 화면에서 조금 무름).
+- 인라인 SVG: 그라디언트·필터·`<text>`·안쪽 `clipPath`/`mask` 테스트 안 함, flex/grid 항목의 `viewBox` 만 있는 svg 300×150.
+- `data:` URL 은 마스크만 — `<img src="data:…">`·`background-image: url(data:…)` 는 여전히 안 받음(받는 쪽이 http(s) 만).
+- `CSSStyleDeclaration` 이 `style[undefined]` 를 선언으로 저장.
+
+### 3-2단계 끝 스모크 (사용자 — [`live-smoke.md`](live-smoke.md) 1–8)
+
+스크린샷은 실사이트 화면이라 저장소에 넣지 않는다.
+
+| # | 결과 | 메모 |
+|---|---|---|
+| 1 | | |
+| 2 | | |
+| 3 | | |
+| 4 | | |
+| 5 | | |
+| 6 | | |
+| 7 | | |
+| 8 | | |
 
 ## 결정 (2026-12-06 확정)
 

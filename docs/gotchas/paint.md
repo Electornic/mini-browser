@@ -30,6 +30,11 @@
 - 같은 걸음이 **스크롤 상자 표** `ScrollTable`(`DocumentView::scrolls`, 5차 0단계 P2)도 만든다: `overflow` 가 `clip` 이 아닌 넘침 상자(`hidden` 포함 — CSSOM View)마다 port·`scroll_extent`(스크롤 가능한 넘침 사각형, 위·왼쪽 넘침은 자름)·`user_scrollable`·바깥 상자·사이 클립, 상자마다 가장 가까운 스크롤 상자. 스크롤 오프셋과 무관한 레이아웃 출력이라 캐시 쪽이다 — **스크롤 오프셋을 뷰 캐시 키나 이 표에 넣지 말 것**(스크롤마다 스타일·레이아웃을 다시 돈다 — 1c 는 프레임 입력 `ScrollState`). 굴리기 계획은 `view::scroll_plan` 하나(probe 의 `scrollable` 판정과 1c 의 클릭이 같은 함수) — 따로 계산하지 말 것.
 - 페이지 명령은 `DisplayCommand::ClipGroup(rect, inner)` 안에 있을 수 있다(빈 그룹·면적 0 그룹은 없다 — 숨은 상자는 명령을 내지 않는다). 명령 종류를 찾을 땐 `render::walk_commands` 로 — 평평한 `iter()` 는 그룹 안을 놓친다. 래스터는 `Scissor` 를 원시 함수에 내려보낸다: 바이트 루프(글자·그림자·`paint_through`)는 범위를 자르고, 단색 사각형은 교집합, 그 밖의 tiny-skia 도형은 (도형 ∩ 가위) 크기 스크래치 픽스맵(`raster::crop`). 바이트 루프를 새로 쓰면 `scissor` 범위를 지킬 것.
 
+### 이미지 픽셀의 위 바이트는 투명도 (호환성 7차 3f)
+- `LoadedImage::pixels` 는 `0xTTRRGGBB` — 흰 바탕에 평탄화한 색 + `TT` = 255 − 알파(`resource::pack_pixel`·`pixel_alpha`). 불투명 픽셀은 예전 `0xRRGGBB` 그대로라 위 바이트를 안 보는 코드는 흰 바탕 그림을 본다. 테스트 픽스처에 ARGB 버릇으로 `0xFF_RR_GG_BB` 를 쓰면 **완전 투명**이다 — 불투명은 위 바이트 0.
+- `draw_image` 는 `RGB − TT` 로 미리 곱한 색을 되찾는다. `ImageCommand.tint` 가 있으면(마스크) 알파만 쓰고 그 색을 칠한다.
+- 인라인 `<svg>` 는 스타일 패스가 SVG 문서로 직렬화(`StyledNode.svg`)하고 래스터가 resvg 로 그린다(`DisplayCommand::Svg`, 스레드 캐시) — 자손은 레이아웃 트리에 없다. `mask-image` 는 배경색만 가린다(`render/mask.rs`), `data:` 마스크는 그릴 때 디코드(캐시).
+
 ### Font System
 - `font_system::shared_font_system()` 가 `None` 이면 unit test 환경 — `font_size * 0.75` fallback 으로 토이 측정.
 - `install_fonts()` 가 SwashCache 도 같이 재생성 — 글리프 캐시 키가 FontSystem 의 font id 에 의존하므로.
