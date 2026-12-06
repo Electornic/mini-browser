@@ -150,169 +150,17 @@ pub(super) fn layout_node_sized(
             layout_table_children(node, &node.children, content_x, content_y, content_width)
         } else if uses_inline_flow(node) {
             let align = inline_align_for(node);
-            layout_inline_children(&node.children, content_x, content_y, content_width, align)
+            let indent = text_indent(node, content_width);
+            layout_inline_children(
+                &node.children,
+                content_x,
+                content_y,
+                content_width,
+                align,
+                indent,
+            )
         } else {
-            // Block flow: stack children top-to-bottom while collapsing the
-            // previous in-flow child's margin-bottom against the next child's
-            // margin-top. Out-of-flow children skip both the cursor advance and
-            // the collapse chain — they neither push siblings down nor break
-            // adjacency between the in-flow neighbours that surround them.
-            // Floats are also out of flow but they DO take horizontal space at
-            // the current cursor and let `clear` push later siblings past them.
-            let mut child_cursor_y = content_y;
-            let mut prev_margin_bottom: f32 = 0.0;
-            let mut next_left_float_x = content_x;
-            let mut next_right_float_right = content_x + content_width;
-            let mut float_bottom_left: f32 = content_y;
-            let mut float_bottom_right: f32 = content_y;
-            let mut children: Vec<LayoutBox> = Vec::with_capacity(node.children.len());
-            let align = inline_align_for(node);
-            for group in group_block_children(&node.children) {
-                let child = match group {
-                    BlockChild::Single(i) => &node.children[i],
-                    BlockChild::InlineRun(range) => {
-                        // Anonymous block: no margins of its own, so the previous
-                        // child's margin-bottom (already in the cursor) stands
-                        // and ends the collapse chain.
-                        let (boxes, height) = layout_inline_run(
-                            &node.children[range],
-                            content_x,
-                            child_cursor_y,
-                            content_width,
-                            align,
-                        );
-                        children.extend(boxes);
-                        child_cursor_y += height;
-                        prev_margin_bottom = 0.0;
-                        continue;
-                    }
-                };
-                if is_display_none(child) {
-                    continue;
-                }
-                // Pure-whitespace text children come from the HTML parser's
-                // inter-element whitespace preservation (so inline runs keep
-                // their separating spaces). In block flow that whitespace
-                // would otherwise lay out as a font-size-tall full-width
-                // line — a visible vertical gap between every pair of block
-                // siblings on the page. Real browsers anonymous-inline this
-                // whitespace and then collapse it to nothing in pure-block
-                // context; the toy approximates the same observable result
-                // by dropping the child outright.
-                if is_layout_whitespace_text(child) {
-                    continue;
-                }
-                if is_out_of_flow(child) {
-                    children.push(layout_out_of_flow_in_block(
-                        child,
-                        content_x,
-                        child_cursor_y,
-                        content_width,
-                    ));
-                    continue;
-                }
-
-                if is_float_left(child) {
-                    // Place at the next available x in the left-float column. The
-                    // float's outer top sits at the current in-flow cursor, but
-                    // we never write back to the cursor — siblings flow past it.
-                    let mut throwaway = child_cursor_y;
-                    let width = float_width(child, content_width);
-                    let mut float_box = layout_node_sized(
-                        child,
-                        next_left_float_x,
-                        &mut throwaway,
-                        content_width,
-                        width,
-                    );
-                    let outer = outer_rect(&float_box);
-                    // No room beside the floats already on this row (step
-                    // 3d): start a new row below them, at the left edge.
-                    if next_left_float_x > content_x
-                        && next_left_float_x + outer.width > next_right_float_right + 0.01
-                    {
-                        let row_y = float_bottom_left.max(child_cursor_y);
-                        shift_layout_subtree(
-                            &mut float_box,
-                            content_x - next_left_float_x,
-                            row_y - child_cursor_y,
-                        );
-                        throwaway += row_y - child_cursor_y;
-                        next_left_float_x = content_x;
-                        if row_y >= float_bottom_right {
-                            next_right_float_right = content_x + content_width;
-                        }
-                    }
-                    next_left_float_x += outer.width;
-                    float_bottom_left = float_bottom_left.max(throwaway);
-                    children.push(float_box);
-                    continue;
-                }
-                if is_float_right(child) {
-                    // Right floats need their outer width before placement, so we
-                    // lay out at the left edge first to measure, then shift the
-                    // whole subtree to (right_edge - outer_width).
-                    let mut throwaway = child_cursor_y;
-                    let width = float_width(child, content_width);
-                    let mut float_box =
-                        layout_node_sized(child, content_x, &mut throwaway, content_width, width);
-                    let outer_width = outer_rect(&float_box).width;
-                    let mut dy = 0.0;
-                    if next_right_float_right < content_x + content_width
-                        && next_right_float_right - outer_width < next_left_float_x - 0.01
-                    {
-                        // Same as a left float: a new row below.
-                        let row_y = float_bottom_right.max(child_cursor_y);
-                        dy = row_y - child_cursor_y;
-                        next_right_float_right = content_x + content_width;
-                        if row_y >= float_bottom_left {
-                            next_left_float_x = content_x;
-                        }
-                    }
-                    let dx = (next_right_float_right - outer_width) - content_x;
-                    if dx != 0.0 || dy != 0.0 {
-                        shift_layout_subtree(&mut float_box, dx, dy);
-                    }
-                    throwaway += dy;
-                    next_right_float_right -= outer_width;
-                    float_bottom_right = float_bottom_right.max(throwaway);
-                    children.push(float_box);
-                    continue;
-                }
-
-                // `clear` jumps the cursor past prior floats on the named side(s)
-                // and resets the float-stack column for that side because no
-                // earlier floats are adjacent at the new cursor anymore.
-                let cleared = clear_target_y(child, float_bottom_left, float_bottom_right);
-                if cleared > child_cursor_y {
-                    child_cursor_y = cleared;
-                    prev_margin_bottom = 0.0;
-                    if cleared >= float_bottom_left {
-                        next_left_float_x = content_x;
-                    }
-                    if cleared >= float_bottom_right {
-                        next_right_float_right = content_x + content_width;
-                    }
-                }
-
-                // The cursor at this point already includes prev_margin_bottom from
-                // the previous in-flow child's tail. Subtracting `(sum - combined)`
-                // collapses it against the next margin-top before the child uses
-                // the cursor as its own starting position.
-                let next_margin_top =
-                    length_value(child, "margin-top", content_width).unwrap_or(0.0);
-                let combined = collapse_margins(prev_margin_bottom, next_margin_top);
-                child_cursor_y += combined - (prev_margin_bottom + next_margin_top);
-                let laid_out = layout_node(child, content_x, &mut child_cursor_y, content_width);
-                prev_margin_bottom = laid_out.dimensions.margin.bottom;
-                children.push(laid_out);
-            }
-            // Parent height needs to cover both the in-flow cursor and the
-            // tallest float — without this, floats would spill below the parent's
-            // background.
-            let in_flow_height = child_height(node, content_y, child_cursor_y);
-            let float_height = (float_bottom_left.max(float_bottom_right) - content_y).max(0.0);
-            (children, in_flow_height.max(float_height))
+            layout_block_flow_children(node, content_x, content_y, content_width)
         }
     });
 
@@ -357,6 +205,249 @@ pub(super) fn layout_node_sized(
     };
     apply_relative_offset(&mut layout_box, node, parent_width);
     layout_box
+}
+
+/// Block flow: stack children top-to-bottom while collapsing the previous
+/// in-flow child's margin-bottom against the next child's margin-top.
+/// Out-of-flow children skip both the cursor advance and the collapse
+/// chain — they neither push siblings down nor break adjacency between the
+/// in-flow neighbours that surround them. Floats are also out of flow but
+/// they DO take horizontal space at the current cursor and let `clear`
+/// push later siblings past them. Returns the boxes and the content
+/// height (the in-flow cursor or the lowest float, whichever is lower).
+/// A block's and (since compat round 7 3c) an inline-block's block flow.
+pub(super) fn layout_block_flow_children(
+    node: &StyledNode,
+    content_x: f32,
+    content_y: f32,
+    content_width: f32,
+) -> (Vec<LayoutBox>, f32) {
+    let mut child_cursor_y = content_y;
+    let mut prev_margin_bottom: f32 = 0.0;
+    let mut floats = Floats::new(content_x, content_y, content_width);
+    let mut children: Vec<LayoutBox> = Vec::with_capacity(node.children.len());
+    let align = inline_align_for(node);
+    let mut first_in_flow = true;
+    for group in group_block_children(&node.children) {
+        let child = match group {
+            BlockChild::Single(i) => &node.children[i],
+            BlockChild::InlineRun(range) => {
+                // Anonymous block: no margins of its own, so the previous
+                // child's margin-bottom (already in the cursor) stands
+                // and ends the collapse chain. `text-indent` indents the
+                // block's first line only (3b).
+                let indent = if first_in_flow {
+                    text_indent(node, content_width)
+                } else {
+                    0.0
+                };
+                first_in_flow = false;
+                let (boxes, height) = layout_inline_run(
+                    &node.children[range],
+                    content_x,
+                    child_cursor_y,
+                    content_width,
+                    align,
+                    indent,
+                );
+                children.extend(boxes);
+                child_cursor_y += height;
+                prev_margin_bottom = 0.0;
+                continue;
+            }
+        };
+        if is_display_none(child) {
+            continue;
+        }
+        // Pure-whitespace text children come from the HTML parser's
+        // inter-element whitespace preservation (so inline runs keep
+        // their separating spaces). In block flow that whitespace
+        // would otherwise lay out as a font-size-tall full-width
+        // line — a visible vertical gap between every pair of block
+        // siblings on the page. Real browsers anonymous-inline this
+        // whitespace and then collapse it to nothing in pure-block
+        // context; the toy approximates the same observable result
+        // by dropping the child outright.
+        if is_layout_whitespace_text(child) {
+            continue;
+        }
+        if is_out_of_flow(child) {
+            children.push(layout_out_of_flow_in_block(
+                child,
+                content_x,
+                child_cursor_y,
+                content_width,
+            ));
+            continue;
+        }
+        if is_float_left(child) || is_float_right(child) {
+            children.push(floats.place(child, child_cursor_y));
+            continue;
+        }
+        first_in_flow = false;
+
+        // `clear` jumps the cursor past prior floats on the named side(s).
+        if let Some(cleared) = floats.clear(child, child_cursor_y) {
+            child_cursor_y = cleared;
+            prev_margin_bottom = 0.0;
+        }
+
+        // The cursor at this point already includes prev_margin_bottom from
+        // the previous in-flow child's tail. Subtracting `(sum - combined)`
+        // collapses it against the next margin-top before the child uses
+        // the cursor as its own starting position.
+        let next_margin_top = length_value(child, "margin-top", content_width).unwrap_or(0.0);
+        let combined = collapse_margins(prev_margin_bottom, next_margin_top);
+        child_cursor_y += combined - (prev_margin_bottom + next_margin_top);
+        let laid_out = layout_node(child, content_x, &mut child_cursor_y, content_width);
+        prev_margin_bottom = laid_out.dimensions.margin.bottom;
+        children.push(laid_out);
+    }
+    // Parent height needs to cover both the in-flow cursor and the
+    // tallest float — without this, floats would spill below the parent's
+    // background.
+    let in_flow_height = child_height(node, content_y, child_cursor_y);
+    let float_height = (floats.bottom() - content_y).max(0.0);
+    (children, in_flow_height.max(float_height))
+}
+
+/// `text-indent` of a block container: how far its first line starts from
+/// the line's start edge (negative pulls it out — the image-replacement
+/// `-9999px`). A percentage is of the container's content width.
+pub(super) fn text_indent(node: &StyledNode, content_width: f32) -> f32 {
+    length_value(node, "text-indent", content_width).unwrap_or(0.0)
+}
+
+/// The floats of one block container's flow, placed as they come: left
+/// floats from the left edge rightwards, right floats from the right edge
+/// leftwards, a float that doesn't fit beside the ones on its row starting
+/// a new row below them (step 3d).
+pub(super) struct Floats {
+    content_x: f32,
+    content_width: f32,
+    next_left_x: f32,
+    next_right_edge: f32,
+    bottom_left: f32,
+    bottom_right: f32,
+    /// The top of the last float placed. CSS 2.1 §9.5.1 rule 5: a float's
+    /// top is never above an earlier float's. Before compat round 7 3b a
+    /// float that dropped to a new row didn't move this, so the next one
+    /// went back to the first row and over the float before it (live-qa
+    /// N2 — daum's 2×2 card boards put the fourth card on the second).
+    top: f32,
+}
+
+impl Floats {
+    pub(super) fn new(content_x: f32, content_y: f32, content_width: f32) -> Self {
+        Self {
+            content_x,
+            content_width,
+            next_left_x: content_x,
+            next_right_edge: content_x + content_width,
+            bottom_left: content_y,
+            bottom_right: content_y,
+            top: content_y,
+        }
+    }
+
+    /// The lowest float bottom so far.
+    pub(super) fn bottom(&self) -> f32 {
+        self.bottom_left.max(self.bottom_right)
+    }
+
+    /// Lays out a left or right float whose flow position is `cursor_y`.
+    pub(super) fn place(&mut self, child: &StyledNode, cursor_y: f32) -> LayoutBox {
+        let y = cursor_y.max(self.top);
+        // Floats the flow has already passed no longer narrow this row.
+        if y >= self.bottom_left {
+            self.next_left_x = self.content_x;
+        }
+        if y >= self.bottom_right {
+            self.next_right_edge = self.content_x + self.content_width;
+        }
+        let right_edge = self.content_x + self.content_width;
+        let width = float_width(child, self.content_width);
+        if is_float_right(child) {
+            // Right floats need their outer width before placement, so we
+            // lay out at the left edge first to measure, then shift the
+            // whole subtree to (right_edge - outer_width).
+            let mut bottom = y;
+            let mut float_box = layout_node_sized(
+                child,
+                self.content_x,
+                &mut bottom,
+                self.content_width,
+                width,
+            );
+            let outer_width = outer_rect(&float_box).width;
+            let mut top = y;
+            if self.next_right_edge < right_edge
+                && self.next_right_edge - outer_width < self.next_left_x - 0.01
+            {
+                // No room beside the floats on this row: a new row below.
+                top = self.bottom_right.max(y);
+                self.next_right_edge = right_edge;
+                if top >= self.bottom_left {
+                    self.next_left_x = self.content_x;
+                }
+            }
+            let dx = (self.next_right_edge - outer_width) - self.content_x;
+            let dy = top - y;
+            if dx != 0.0 || dy != 0.0 {
+                shift_layout_subtree(&mut float_box, dx, dy);
+            }
+            self.next_right_edge -= outer_width;
+            self.bottom_right = self.bottom_right.max(bottom + dy);
+            self.top = top;
+            float_box
+        } else {
+            // Placed at the next free x of the left column; its outer top
+            // sits at the flow position — siblings flow past it.
+            let mut bottom = y;
+            let mut float_box = layout_node_sized(
+                child,
+                self.next_left_x,
+                &mut bottom,
+                self.content_width,
+                width,
+            );
+            let outer = outer_rect(&float_box);
+            let mut top = y;
+            if self.next_left_x > self.content_x
+                && self.next_left_x + outer.width > self.next_right_edge + 0.01
+            {
+                // No room beside the floats on this row: a new row below
+                // them, at the left edge.
+                top = self.bottom_left.max(y);
+                shift_layout_subtree(&mut float_box, self.content_x - self.next_left_x, top - y);
+                self.next_left_x = self.content_x;
+                if top >= self.bottom_right {
+                    self.next_right_edge = right_edge;
+                }
+            }
+            self.next_left_x += outer.width;
+            self.bottom_left = self.bottom_left.max(bottom + (top - y));
+            self.top = top;
+            float_box
+        }
+    }
+
+    /// `clear` on an in-flow block at `cursor_y`: the cursor it jumps to
+    /// past the floats on the named side(s), if that is lower; the float
+    /// columns on that side start over there.
+    pub(super) fn clear(&mut self, child: &StyledNode, cursor_y: f32) -> Option<f32> {
+        let cleared = clear_target_y(child, self.bottom_left, self.bottom_right);
+        if cleared <= cursor_y {
+            return None;
+        }
+        if cleared >= self.bottom_left {
+            self.next_left_x = self.content_x;
+        }
+        if cleared >= self.bottom_right {
+            self.next_right_edge = self.content_x + self.content_width;
+        }
+        Some(cleared)
+    }
 }
 
 fn collapse_margins(prev: f32, next: f32) -> f32 {

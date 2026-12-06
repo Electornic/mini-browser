@@ -865,6 +865,9 @@ pub(super) const INHERITED_PROPERTIES: &[&str] = &[
     // Step 1b: a `pointer-events: none` decoration's text and children
     // pass clicks through too.
     "pointer-events",
+    // Compat round 7 3b: CSS inherits it — a block or inline-block inside
+    // an indented container indents its own first line (Chrome too).
+    "text-indent",
 ];
 
 /// Replace `currentcolor` keywords with the computed `color` (see the call).

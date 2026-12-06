@@ -8,15 +8,15 @@ use crate::{
     style::StyledNode,
 };
 
-use super::block::{layout_node, layout_out_of_flow_in_block};
+use super::block::{Floats, layout_node, layout_out_of_flow_in_block, text_indent};
 use super::flex::{is_flex_container, layout_flex_children, row_flex_measure_gaps};
 use super::grid::{is_grid_container, layout_grid_children};
 use super::{
     BoxType, Dimensions, LayoutBox, Rect, apply_relative_offset, child_height, clamp_height,
     clamp_width, collapsed_text, container_box_type, containing_block_height, content_width_value,
     definite_height, edge_sizes, has_float, in_intrinsic_probe, intrinsic_height, intrinsic_width,
-    is_display_none, is_float_right, is_out_of_flow, length_value, outer_rect,
-    ratio_content_height, ratio_content_width, ratio_used_height, with_containing_block_height,
+    is_display_none, is_out_of_flow, length_value, outer_rect, ratio_content_height,
+    ratio_content_width, ratio_used_height, with_containing_block_height,
 };
 
 pub(super) fn layout_inline_children(
@@ -25,18 +25,23 @@ pub(super) fn layout_inline_children(
     content_y: f32,
     content_width: f32,
     align: InlineAlign,
+    indent: f32,
 ) -> (Vec<LayoutBox>, f32) {
     // First pass: pack children into lines using their measured widths so we can know
     // each line's total width before placing any box. The placement pass uses that
     // information to offset the line for non-left alignments. Percent-based widths on
     // inline children resolve against `content_width`, which is the parent's content box.
+    // `text-indent` (compat round 7 3b): the first line starts `indent`
+    // from the start edge and has that much less room (more, when it is
+    // negative — `-9999px` puts the whole label on one line off screen).
     let mut lines: Vec<Vec<usize>> = Vec::new();
     let mut line_widths: Vec<f32> = Vec::new();
     let mut current_line: Vec<usize> = Vec::new();
-    let mut current_width: f32 = 0.0;
+    let mut current_width: f32 = indent;
     // Inline elements wider than a whole line, laid out on lines of their
     // own (3c-2 — see `splits_across_lines`).
     let mut own_lines = vec![false; children.len()];
+    let mut first_line_width: Option<f32> = None;
 
     for (idx, child) in children.iter().enumerate() {
         // `display: none` removes the child entirely — no width contribution,
@@ -76,6 +81,11 @@ pub(super) fn layout_inline_children(
             lines.push(std::mem::take(&mut current_line));
             line_widths.push(current_width);
             current_width = 0.0;
+        } else if lines.is_empty() && current_line.is_empty() && indent != 0.0 {
+            // A text run that starts the first line wraps at the room the
+            // indent leaves it (its later rows too — one box, an
+            // approximation for positive indents).
+            first_line_width = Some((content_width - indent).max(0.0));
         }
         current_line.push(idx);
         current_width += child_w;
@@ -100,16 +110,23 @@ pub(super) fn layout_inline_children(
             InlineAlign::Center => ((content_width - line_width) / 2.0).max(0.0),
             InlineAlign::Right => (content_width - line_width).max(0.0),
         };
-        let mut line_x = content_x + line_offset;
+        // `line_widths[0]` already holds the indent, so centring and
+        // right alignment count it too.
+        let first = line_idx == 0;
+        let mut line_x = content_x + line_offset + if first { indent } else { 0.0 };
         let mut line_height = 0.0f32;
-        for &child_idx in line_children {
+        for (slot, &child_idx) in line_children.iter().enumerate() {
             let child = &children[child_idx];
+            let wrap_at = match (first && slot == 0, first_line_width) {
+                (true, Some(width)) if matches!(child.node_type, NodeType::Text(_)) => width,
+                _ => content_width,
+            };
             let mut child_box = if own_lines[child_idx] {
                 // The line's width, its content wrapping inside (nested
                 // inlines that are too wide do the same, one level down).
                 layout_grid_item(child, line_x, line_y, content_width)
             } else {
-                layout_inline_or_inline_block(child, line_x, line_y, content_width)
+                layout_inline_or_inline_block(child, line_x, line_y, wrap_at)
             };
             let outer = outer_rect(&child_box);
             line_x += outer.width;
@@ -141,35 +158,22 @@ pub(super) fn layout_inline_children(
         boxes.push(abs_box);
     }
 
-    // Float children: place at the named edge of the container at content_y.
-    // We lay each float out via the block algorithm at a throwaway cursor —
-    // siblings already finished line packing without it, so the float just
-    // sits visually beside them. Right floats are measured at the left first
-    // and shifted into place; left floats land at content_x directly. The
-    // MVP doesn't shrink the affected line widths against the float's
-    // outer rect; on long lines this can leave the rightmost word visually
-    // overlapping the float. Real Tufte sidenotes use `margin-right: -60%`
-    // to escape the parent's content box anyway, which sidesteps the
-    // overlap entirely; getting them onto the right Y is the actual fix.
-    let mut max_float_bottom = content_y;
+    // Float children (compat round 7 3b): beside each other at the top of
+    // the run, like the block path's floats — `Floats` shrinks each to fit
+    // and starts a new row when one doesn't fit. Until 3b every float here
+    // was laid out at the content origin at the full width, so a list of
+    // floated links with whitespace between them (enwiki's footer) piled
+    // up on one point. Lines still don't shorten around them.
+    let mut floats = Floats::new(content_x, content_y, content_width);
     for child in children
         .iter()
         // Absolute/fixed floats were placed above (CSS 2.1 §9.7: their
         // `float` computes to `none`) — not a second time here.
         .filter(|child| has_float(child) && !is_out_of_flow(child) && !is_display_none(child))
     {
-        let mut throwaway = content_y;
-        let mut float_box = layout_node(child, content_x, &mut throwaway, content_width);
-        if is_float_right(child) {
-            let outer_w = outer_rect(&float_box).width;
-            let dx = (content_x + content_width - outer_w) - content_x;
-            if dx != 0.0 {
-                super::shift_layout_subtree(&mut float_box, dx, 0.0);
-            }
-        }
-        max_float_bottom = max_float_bottom.max(throwaway);
-        boxes.push(float_box);
+        boxes.push(floats.place(child, content_y));
     }
+    let max_float_bottom = floats.bottom();
 
     // The container needs to grow to enclose its tallest float too —
     // otherwise `<p>text<aside style="float: right; height: 200px">…</aside>
@@ -360,6 +364,22 @@ fn layout_inline_sequence_no_wrap(
 }
 
 pub(super) fn uses_inline_flow(node: &StyledNode) -> bool {
+    // Floats with nothing but inter-element whitespace around them
+    // (`<ul>\n<li style="float:left">…</li>\n…</ul>`) are a block
+    // flow of floats, not a line of text (compat round 7 3b, live-qa 3 A).
+    let has_floats = node
+        .children
+        .iter()
+        .any(|child| has_float(child) && !is_display_none(child));
+    if has_floats
+        && node
+            .children
+            .iter()
+            .filter(|child| !is_display_none(child) && !has_float(child))
+            .all(super::is_layout_whitespace_text)
+    {
+        return false;
+    }
     // Inline flow only kicks in when all visible **in-flow** children are
     // inline-ish. `display: none` siblings are invisible to flow detection —
     // a hidden <script> alongside inline text should not flip the parent
@@ -441,8 +461,9 @@ pub(super) fn layout_inline_run(
     y: f32,
     width: f32,
     align: InlineAlign,
+    indent: f32,
 ) -> (Vec<LayoutBox>, f32) {
-    layout_inline_children(run, x, y, width, align)
+    layout_inline_children(run, x, y, width, align, indent)
 }
 
 pub(super) fn is_inline_node(node: &StyledNode) -> bool {
@@ -835,7 +856,15 @@ fn layout_inline_block_node_as(
             layout_grid_children(node, &node.children, content_x, content_y, content_width)
         } else if uses_inline_flow(node) {
             let align = inline_align_for(node);
-            layout_inline_children(&node.children, content_x, content_y, content_width, align)
+            let indent = text_indent(node, content_width);
+            layout_inline_children(
+                &node.children,
+                content_x,
+                content_y,
+                content_width,
+                align,
+                indent,
+            )
         } else {
             let mut child_cursor_y = content_y;
             let children = node

@@ -508,6 +508,9 @@ enum BoundaryContent {
     InlineRun {
         children: Vec<StyledNode>,
         align: InlineAlign,
+        /// The container's `text-indent` when this run holds its first
+        /// line (compat round 7 3b).
+        indent: Option<crate::css::Value>,
     },
 }
 
@@ -586,8 +589,17 @@ impl NodeBoundary {
                 let mut cursor_y = 0.0;
                 legacy_block_layout(node, 0.0, &mut cursor_y, parent_width)
             }
-            BoundaryContent::InlineRun { children, align } => {
-                let (boxes, height) = layout_inline_run(children, 0.0, 0.0, parent_width, *align);
+            BoundaryContent::InlineRun {
+                children,
+                align,
+                indent,
+            } => {
+                let indent = indent
+                    .as_ref()
+                    .and_then(super::properties::length_like_of)
+                    .map_or(0.0, |length| length.resolve(parent_width));
+                let (boxes, height) =
+                    layout_inline_run(children, 0.0, 0.0, parent_width, *align, indent);
                 LayoutBox {
                     box_type: BoxType::AnonymousBlock,
                     dimensions: Dimensions {
@@ -838,7 +850,7 @@ fn build_taffy_node(tree: &mut TaffyTree<NodeBoundary>, node: &StyledNode) -> Op
     if is_native_block(node) {
         let style = to_taffy_style(node);
         let mut children = Vec::new();
-        for slot in native_child_slots(node) {
+        for (index, slot) in native_child_slots(node).into_iter().enumerate() {
             let id = match slot {
                 BlockChild::Single(i) => build_taffy_node(tree, &node.children[i])?,
                 BlockChild::InlineRun(range) => tree
@@ -850,6 +862,9 @@ fn build_taffy_node(tree: &mut TaffyTree<NodeBoundary>, node: &StyledNode) -> Op
                         NodeBoundary::new(BoundaryContent::InlineRun {
                             children: node.children[range].to_vec(),
                             align: inline_align_for(node),
+                            indent: (index == 0)
+                                .then(|| node.value("text-indent").cloned())
+                                .flatten(),
                         }),
                     )
                     .ok()?,

@@ -113,7 +113,12 @@ impl LengthLike<'_> {
 }
 
 pub(crate) fn length_like<'a>(node: &'a StyledNode, name: &str) -> Option<LengthLike<'a>> {
-    match node.value(name)? {
+    length_like_of(node.value(name)?)
+}
+
+/// [`length_like`] of a value already read.
+pub(crate) fn length_like_of(value: &Value) -> Option<LengthLike<'_>> {
+    match value {
         Value::Length(value, Unit::Px) => Some(LengthLike::Px(*value)),
         Value::Length(value, Unit::Percent) => Some(LengthLike::Percent(*value)),
         Value::Calc(calc) => Some(LengthLike::Calc(calc)),

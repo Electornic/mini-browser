@@ -183,7 +183,6 @@ fn submit_input_paints_its_label() {
 /// the container's content origin at full width (`layout/inline.rs` float
 /// MVP) instead of side by side.
 #[test]
-#[ignore = "live-qa 3: floats in an inline-flow container overlap at the content origin"]
 fn floats_between_whitespace_sit_side_by_side() {
     let mut b = act_page_css(
         "<ul id=\"u\">\n\t<li id=\"a\">Privacy policy</li>\n\t<li id=\"b\">About</li>\n</ul>",
@@ -221,7 +220,6 @@ fn percent_width_descendant_does_not_squeeze_flex_siblings() {
 /// Problem 3 candidate: `text-indent` is parsed but never applied, so
 /// image-replacement text (`text-indent: -9999px`) paints in place.
 #[test]
-#[ignore = "live-qa 3: text-indent not applied"]
 fn text_indent_moves_the_first_line() {
     let mut b = act_page_css(
         r#"<p id="p">Hidden label</p>"#,
