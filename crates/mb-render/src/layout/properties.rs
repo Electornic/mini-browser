@@ -24,21 +24,45 @@ pub(crate) fn edge_sizes(node: &StyledNode, prefix: &str, base: f32) -> EdgeSize
     // for the top and bottom sides — a common gotcha worth keeping in mind here.
     // Inside an intrinsic-size probe the width is a proxy, and a percentage
     // of it is cyclic: it contributes 0 (see [`with_intrinsic_probe`]).
-    let side = |side: &str| {
-        let name = format!("{prefix}-{side}");
-        if in_intrinsic_probe() && has_percent(node, &name) {
+    let side = |name: &str| {
+        if in_intrinsic_probe() && has_percent(node, name) {
             // A calc's own px part still counts (`calc(10% + 4px)` → 4).
-            return length_value(node, &name, 0.0).unwrap_or(0.0);
+            return length_value(node, name, 0.0).unwrap_or(0.0);
         }
-        length_value(node, &name, base).unwrap_or(0.0)
+        length_value(node, name, base).unwrap_or(0.0)
+    };
+    // The property names without a `format!` per side — layout asks for
+    // every box's edges several times (compat round 7 3g).
+    let [left, right, top, bottom] = match prefix {
+        "margin" => MARGIN_SIDES,
+        "padding" => PADDING_SIDES,
+        "border" => BORDER_SIDES,
+        _ => {
+            let name = |s: &str| format!("{prefix}-{s}");
+            return EdgeSizes {
+                left: side(&name("left")),
+                right: side(&name("right")),
+                top: side(&name("top")),
+                bottom: side(&name("bottom")),
+            };
+        }
     };
     EdgeSizes {
-        left: side("left"),
-        right: side("right"),
-        top: side("top"),
-        bottom: side("bottom"),
+        left: side(left),
+        right: side(right),
+        top: side(top),
+        bottom: side(bottom),
     }
 }
+
+const MARGIN_SIDES: [&str; 4] = ["margin-left", "margin-right", "margin-top", "margin-bottom"];
+const PADDING_SIDES: [&str; 4] = [
+    "padding-left",
+    "padding-right",
+    "padding-top",
+    "padding-bottom",
+];
+const BORDER_SIDES: [&str; 4] = ["border-left", "border-right", "border-top", "border-bottom"];
 
 // ---- Intrinsic-size probes (compat round 3 follow-up F1b) --------------
 //

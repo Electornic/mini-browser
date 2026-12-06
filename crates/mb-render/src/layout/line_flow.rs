@@ -66,7 +66,7 @@ enum Item<'a> {
         width: f32,
     },
     /// The start / end of an element the line boxes flow through.
-    Open(&'a StyledNode),
+    Open(&'a StyledNode, Edges),
     Close(&'a StyledNode),
 }
 
@@ -110,17 +110,18 @@ fn collapsible_text(node: &StyledNode) -> bool {
     }
 }
 
-fn left_edges(node: &StyledNode, base: f32) -> f32 {
-    let (m, b, p) = edges(node, base);
+/// An element's margin, border and padding, read once per element.
+type Edges = (EdgeSizes, EdgeSizes, EdgeSizes);
+
+fn left_edges((m, b, p): &Edges) -> f32 {
     m.left + b.left + p.left
 }
 
-fn right_edges(node: &StyledNode, base: f32) -> f32 {
-    let (m, b, p) = edges(node, base);
+fn right_edges((m, b, p): &Edges) -> f32 {
     m.right + b.right + p.right
 }
 
-fn edges(node: &StyledNode, base: f32) -> (EdgeSizes, EdgeSizes, EdgeSizes) {
+fn edges(node: &StyledNode, base: f32) -> Edges {
     (
         edge_sizes(node, "margin", base),
         edge_sizes(node, "border", base),
@@ -144,7 +145,7 @@ impl<'a> Packer<'a> {
     }
 
     fn push(&mut self, item: Item<'a>, width: f32) {
-        if !matches!(item, Item::Open(_)) {
+        if !matches!(item, Item::Open(..)) {
             self.has_content = true;
         }
         self.current.items.push(item);
@@ -156,13 +157,12 @@ impl<'a> Packer<'a> {
     fn break_line(&mut self) {
         let mut carried = Vec::new();
         let mut carried_width = 0.0;
-        while let Some(Item::Open(node)) = self.current.items.last() {
-            let node = *node;
+        while let Some(&Item::Open(node, edges)) = self.current.items.last() {
             self.current.items.pop();
-            let w = left_edges(node, self.width);
+            let w = left_edges(&edges);
             self.current.width -= w;
             carried_width += w;
-            carried.push(Item::Open(node));
+            carried.push(Item::Open(node, edges));
         }
         carried.reverse();
         let done = std::mem::replace(
@@ -189,11 +189,12 @@ impl<'a> Packer<'a> {
             return;
         }
         if flows_through(node, self.width) {
-            self.push(Item::Open(node), left_edges(node, self.width));
+            let edges = edges(node, self.width);
+            self.push(Item::Open(node, edges), left_edges(&edges));
             for child in &node.children {
                 self.piece(child);
             }
-            self.push(Item::Close(node), right_edges(node, self.width));
+            self.push(Item::Close(node), right_edges(&edges));
             return;
         }
         if let NodeType::Text(raw) = &node.node_type {
@@ -426,7 +427,7 @@ pub(super) fn layout_lines(
     let mut boxes = Vec::new();
     let mut line_y = content_y;
     // Elements still open at a line's end continue on the next.
-    let mut open: Vec<&StyledNode> = Vec::new();
+    let mut open: Vec<(&StyledNode, Edges)> = Vec::new();
     for (index, line) in lines.iter().enumerate() {
         let offset = match align {
             super::inline::InlineAlign::Left => 0.0,
@@ -441,18 +442,18 @@ pub(super) fn layout_lines(
             frames: Vec::new(),
             top: Vec::new(),
         };
-        for &node in &open {
-            placer.open(node, false);
+        for &(node, edges) in &open {
+            placer.open(node, edges, false);
         }
         for item in &line.items {
             match item {
-                Item::Open(node) => {
-                    placer.open(node, true);
-                    open.push(node);
+                &Item::Open(node, edges) => {
+                    placer.open(node, edges, true);
+                    open.push((node, edges));
                 }
                 Item::Close(node) => {
                     placer.close(true);
-                    debug_assert!(open.last().is_some_and(|n| std::ptr::eq(*n, *node)));
+                    debug_assert!(open.last().is_some_and(|(n, _)| std::ptr::eq(*n, *node)));
                     open.pop();
                 }
                 Item::Atom {
@@ -522,6 +523,7 @@ fn text_fragment(node: &StyledNode, text: &str, x: f32, y: f32, width: f32) -> L
 /// An element open on the line being placed.
 struct Frame<'a> {
     node: &'a StyledNode,
+    edges: Edges,
     /// This fragment holds the element's start (its inline-start edges).
     first: bool,
     /// Its margin edge's left.
@@ -546,8 +548,8 @@ impl<'a> Placer<'a> {
         self.frames.last().map_or(self.line_y, |f| f.content_y)
     }
 
-    fn open(&mut self, node: &'a StyledNode, first: bool) {
-        let (m, b, p) = edges(node, self.base);
+    fn open(&mut self, node: &'a StyledNode, edges: Edges, first: bool) {
+        let (m, b, p) = edges;
         let content_y = self.y() + m.top + b.top + p.top;
         let start_x = self.x;
         if first {
@@ -555,6 +557,7 @@ impl<'a> Placer<'a> {
         }
         self.frames.push(Frame {
             node,
+            edges,
             first,
             start_x,
             content_y,
@@ -568,7 +571,7 @@ impl<'a> Placer<'a> {
         let Some(frame) = self.frames.pop() else {
             return;
         };
-        let (mut m, mut b, mut p) = edges(frame.node, self.base);
+        let (mut m, mut b, mut p) = frame.edges;
         let content_x = frame.start_x
             + if frame.first {
                 m.left + b.left + p.left
