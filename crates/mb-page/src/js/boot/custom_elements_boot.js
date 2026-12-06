@@ -387,6 +387,29 @@
         configurable: true, enumerable: true,
     });
 
+    // `iframe.contentWindow` (compat round 6 1c, D7 — approximation): no
+    // frames are loaded, so a connected iframe gets a stand-in whose
+    // `postMessage` does nothing — what a sender can observe of a
+    // cross-origin frame anyway (send and done). Disconnected: `null`.
+    var frameWindows = new WeakMap();
+    var weakGet = WeakMap.prototype.get, weakSet = WeakMap.prototype.set;
+    defineProperty(globalThis.HTMLIFrameElement.prototype, 'contentWindow', {
+        get: function () {
+            if (typeof this._nodeId !== 'number' || !connectedHook(this._nodeId)) return null;
+            var w = apply(weakGet, frameWindows, [this]);
+            if (w === undefined) {
+                w = create(null);
+                defineProperty(w, 'postMessage', { value: function () {}, enumerable: true });
+                defineProperty(w, 'closed', { value: false, enumerable: true });
+                defineProperty(w, 'parent', { value: globalThis, enumerable: true });
+                defineProperty(w, 'top', { value: globalThis, enumerable: true });
+                apply(weakSet, frameWindows, [this, w]);
+            }
+            return w;
+        },
+        configurable: true, enumerable: true,
+    });
+
     // ---- CustomElementRegistry ------------------------------------------------
     function CustomElementRegistry() { throw new TypeErrorCtor('Illegal constructor'); }
     var registry = create(CustomElementRegistry.prototype);

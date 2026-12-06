@@ -228,6 +228,10 @@ fn build_nodes(document: &mut Document, handles: &[Handle], top_depth: usize) ->
         .map(|h| (h.clone(), None, top_depth))
         .collect();
     while let Some((handle, parent, depth)) = stack.pop() {
+        // At the node cap (D11) the rest of the source is dropped.
+        if document.node_room() == 0 {
+            break;
+        }
         let Some(id) = create_node(document, &handle) else {
             continue;
         };
@@ -239,6 +243,7 @@ fn build_nodes(document: &mut Document, handles: &[Handle], top_depth: usize) ->
             template_contents, ..
         } = &handle.data
             && let Some(contents) = template_contents.borrow().as_ref()
+            && document.node_room() > 0
         {
             let fragment = document.create_fragment();
             document.set_template_content(id, fragment);
@@ -623,6 +628,17 @@ mod tests {
         assert!(fragment_doc.is_comment(top[0]));
         assert_eq!(fragment_doc.character_data(top[0]), Some("lit-part"));
         assert_eq!(fragment_doc.text(top[0]), None, "text() is Text only");
+    }
+
+    #[test]
+    fn parsing_stops_at_the_node_cap() {
+        // Compat round 6 D11: the rest of the source is dropped.
+        let mut doc = Document::new();
+        doc.set_node_limit(3);
+        let top = parse_fragment("<p>a</p><p>b</p><p>c</p>", &mut doc).unwrap();
+        assert_eq!(doc.live_node_count(), 3);
+        assert_eq!(top.len(), 2, "p, a, p — then the cap");
+        assert_eq!(doc.node_room(), 0);
     }
 
     #[test]

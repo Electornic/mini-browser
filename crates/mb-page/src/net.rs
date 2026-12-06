@@ -490,8 +490,24 @@ fn agent_without_redirects() -> &'static Agent {
     AGENT.get_or_init(|| build_agent(0))
 }
 
+/// The engine's request limits (compat round 6 D11): dynamic scripts, CSS
+/// and modules are fetched while a page script waits, so a server that
+/// never answers would freeze a live session. Past a limit the request
+/// fails like any network error ([`is_timeout`] tells them apart).
+pub const ENGINE_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+pub const ENGINE_TOTAL_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Whether `error` is the engine giving up on a slow request.
+pub fn is_timeout(error: &NetworkError) -> bool {
+    matches!(error, NetworkError::Io(message) if message.starts_with(TIMEOUT_PREFIX))
+}
+
+const TIMEOUT_PREFIX: &str = "timed out";
+
 fn build_agent(max_redirects: u32) -> Agent {
     Config::builder()
+        .timeout_connect(Some(ENGINE_CONNECT_TIMEOUT))
+        .timeout_global(Some(ENGINE_TOTAL_TIMEOUT))
         // Identify as a stock desktop Chrome on macOS. Some sites
         // (Coupang, Naver subdomains, Cloudflare-fronted endpoints)
         // 403 anything that doesn't look like a known browser; using
@@ -518,6 +534,9 @@ fn build_agent(max_redirects: u32) -> Agent {
 // stringified message and only special-case the cases the rest of the code
 // distinguishes (`RedirectLimitExceeded`, `MissingLocationHeader`).
 fn map_ureq_error(error: ureq::Error) -> NetworkError {
+    if let ureq::Error::Timeout(which) = &error {
+        return NetworkError::Io(format!("{TIMEOUT_PREFIX} ({which})"));
+    }
     let message = error.to_string();
     let lower = message.to_ascii_lowercase();
     if lower.contains("too many redirects") {
@@ -542,6 +561,18 @@ mod tests {
         fetch_without_redirects, http_get, load_css, load_html, load_html_document, load_image,
         load_script, survey_fetch,
     };
+
+    #[test]
+    fn an_engine_timeout_is_a_network_error_the_loaders_can_tell_apart() {
+        // Compat round 6 D11: connect 10 s, total 30 s.
+        let timed_out = super::map_ureq_error(ureq::Error::Timeout(ureq::Timeout::Global));
+        assert!(super::is_timeout(&timed_out), "{timed_out:?}");
+        assert!(!super::is_timeout(&NetworkError::Io(
+            "connection refused".into()
+        )));
+        assert_eq!(super::ENGINE_CONNECT_TIMEOUT.as_secs(), 10);
+        assert_eq!(super::ENGINE_TOTAL_TIMEOUT.as_secs(), 30);
+    }
 
     #[test]
     fn survey_fetch_sends_the_survey_user_agent_and_the_kind_accept() {

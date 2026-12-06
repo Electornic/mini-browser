@@ -349,6 +349,7 @@ impl JsRuntime {
             },
         );
 
+        let node_quota = element::NodeQuota::new(console_buffer.clone());
         context.with(|ctx| {
             ctx.eval::<(), _>(DISPLAY_HELPER)
                 .expect("display helper should compile");
@@ -366,14 +367,16 @@ impl JsRuntime {
                 layout_rects.clone(),
                 details_toggles.clone(),
                 scroll_model.clone(),
+                node_quota.clone(),
             )
             .expect("element hooks should register");
             element::run_dom_bootstrap(&ctx).expect("dom bootstrap should run");
-            document::register_document(&ctx, dom.clone()).expect("document should register");
+            document::register_document(&ctx, dom.clone(), node_quota.clone())
+                .expect("document should register");
             dom_api::register_event_path_hooks(&ctx, dom.clone())
                 .expect("event path hooks should register");
             event::register_events(&ctx).expect("events should register");
-            dom_api::register_dom_api(&ctx, dom.clone(), current_script.clone())
+            dom_api::register_dom_api(&ctx, dom.clone(), current_script.clone(), node_quota)
                 .expect("dom api should register");
             traversal::register_traversal(&ctx).expect("traversal should register");
             cookie::register_cookie(&ctx, cookies, location_url.clone(), clock.clone())

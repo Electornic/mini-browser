@@ -115,12 +115,7 @@
     });
     Object.defineProperty(elemProto, 'innerHTML', {
         get: function () { return globalThis.__mb_elem_inner_html(this._nodeId); },
-        set: function (v) {
-            var dropped = globalThis.__mb_elem_set_inner_html(this._nodeId, String(v));
-            if (globalThis.__mb_listener_prune) {
-                globalThis.__mb_listener_prune(dropped);
-            }
-        },
+        set: function (v) { globalThis.__mb_elem_set_inner_html(this._nodeId, String(v)); },
         configurable: true, enumerable: true,
     });
 
@@ -470,7 +465,7 @@
         ['AREA', 'HTMLAreaElement'], ['CANVAS', 'HTMLCanvasElement'], ['AUDIO', 'HTMLAudioElement'],
         ['IMG', 'HTMLImageElement'], ['SCRIPT', 'HTMLScriptElement'],
         ['LINK', 'HTMLLinkElement'], ['TEMPLATE', 'HTMLTemplateElement'],
-        ['TABLE', 'HTMLTableElement']];
+        ['TABLE', 'HTMLTableElement'], ['IFRAME', 'HTMLIFrameElement']];
     for (var ti = 0; ti < tagInterfaces.length; ti++) {
         var iface = globalThis[tagInterfaces[ti][1]];
         if (iface) tagProtos.set(tagInterfaces[ti][0], iface.prototype);
@@ -538,6 +533,25 @@
             .replace(/[A-Z]/g, function (c) { return '-' + c.toLowerCase(); });
     }
 
+    function styleProp(key) {
+        return key === 'cssFloat' ? 'float' : camelToKebab(key);
+    }
+    function kebabToCamel(name) {
+        return name.replace(/^-webkit-/, 'webkit-')
+            .replace(/-([a-z])/g, function (_, c) { return c.toUpperCase(); });
+    }
+    // camelCase names of every known property, made once on first use.
+    var styleNames = null;
+    function styleKeys() {
+        if (styleNames === null) {
+            styleNames = [];
+            var raw = globalThis.__mb_css_property_names();
+            for (var i = 0; i < raw.length; i++) styleNames.push(kebabToCamel(raw[i]));
+            styleNames.push('cssFloat');
+        }
+        return styleNames;
+    }
+
     function makeStyle(nodeId) {
         var methods = {
             getPropertyValue: function (prop) {
@@ -565,13 +579,31 @@
             get: function (target, key) {
                 if (typeof key !== 'string') return target[key];
                 if (key in target) return target[key];
-                return globalThis.__mb_elem_style_get(nodeId, camelToKebab(key));
+                return globalThis.__mb_elem_style_get(nodeId, styleProp(key));
+            },
+            // `'visibility' in el.style` — Vue 2 and kakaocorp feature
+            // checks (compat round 6 1c, D7): known properties only.
+            has: function (target, key) {
+                if (key in target) return true;
+                return typeof key === 'string' && globalThis.__mb_css_known_property(styleProp(key));
+            },
+            ownKeys: function (target) {
+                return Reflect.ownKeys(target).concat(styleKeys());
+            },
+            getOwnPropertyDescriptor: function (target, key) {
+                var own = Reflect.getOwnPropertyDescriptor(target, key);
+                if (own !== undefined || typeof key !== 'string') return own;
+                if (!globalThis.__mb_css_known_property(styleProp(key))) return undefined;
+                return {
+                    value: globalThis.__mb_elem_style_get(nodeId, styleProp(key)),
+                    writable: true, enumerable: true, configurable: true,
+                };
             },
             set: function (target, key, value) {
                 if (typeof key !== 'string') { target[key] = value; return true; }
                 if (key === 'cssText') { target.cssText = value; return true; }
                 globalThis.__mb_elem_style_set(
-                    nodeId, camelToKebab(key), value == null ? '' : String(value)
+                    nodeId, styleProp(key), value == null ? '' : String(value)
                 );
                 return true;
             },

@@ -237,7 +237,7 @@ fn prepare(ctx: &Ctx<'_>, env: &Env, id: NodeId) -> i32 {
                 let body = if src.trim().is_empty() {
                     None
                 } else {
-                    fetch_module(&url)
+                    fetch_module(env, &url)
                 };
                 ScriptTask {
                     node: id,
@@ -261,7 +261,7 @@ fn prepare(ctx: &Ctx<'_>, env: &Env, id: NodeId) -> i32 {
     let Some(src) = src else {
         return RUN_INLINE;
     };
-    let body = fetch_script(&document_url, &src);
+    let body = fetch_script(env, &document_url, &src);
     env.dynamic.borrow_mut().tasks.push_back(ScriptTask {
         node: id,
         label: src,
@@ -274,15 +274,30 @@ fn prepare(ctx: &Ctx<'_>, env: &Env, id: NodeId) -> i32 {
 
 /// A dynamic module entry's body: http(s) only, a JavaScript MIME type
 /// (`net::load_module_script`), else `None` — `error`.
-fn fetch_module(url: &str) -> Option<String> {
+fn fetch_module(env: &Env, url: &str) -> Option<String> {
     let parsed = net::Url::parse(url).ok()?;
     match net::load_module_script(&parsed) {
         Ok(body) => Some(body),
         Err(err) => {
             let shown = super::error_location::display_url(url);
             eprintln!("[module] {shown}: {err:?}");
+            note_timeout(&env.console, &shown, &err);
             None
         }
+    }
+}
+
+/// One console line when the engine gave up on a slow subresource (D11) —
+/// otherwise the page just sees an `error` event, as for any failure.
+pub(super) fn note_timeout(console: &console::ConsoleBuffer, shown: &str, err: &net::NetworkError) {
+    if net::is_timeout(err) {
+        let text = format!(
+            "{shown}: no response within the engine's limit ({} s to connect, {} s in all); treated as a network error",
+            net::ENGINE_CONNECT_TIMEOUT.as_secs(),
+            net::ENGINE_TOTAL_TIMEOUT.as_secs()
+        );
+        eprintln!("[console.warn] {text}");
+        console::push(console, "warn", text);
     }
 }
 
@@ -313,7 +328,7 @@ fn next_dynamic_label(env: &Env) -> String {
 /// `src`, a URL that isn't http(s) (`data:` / `blob:` / `javascript:` never
 /// run — compat round 5 보안), a failed or non-200 fetch. Blocking, through
 /// the same cache as every other subresource.
-fn fetch_script(document_url: &str, src: &str) -> Option<String> {
+fn fetch_script(env: &Env, document_url: &str, src: &str) -> Option<String> {
     let src = src.trim();
     if src.is_empty() {
         return None;
@@ -325,6 +340,7 @@ fn fetch_script(document_url: &str, src: &str) -> Option<String> {
         Err(err) => {
             let shown = super::error_location::display_url(&url.to_string());
             eprintln!("[script] {shown}: {err:?}");
+            note_timeout(&env.console, &shown, &err);
             None
         }
     }
@@ -373,7 +389,7 @@ fn prepare_link(env: &Env, id: NodeId) -> i32 {
         }
         return STARTED;
     }
-    let css = fetch_css(&url);
+    let css = fetch_css(env, &url);
     env.links
         .borrow_mut()
         .push_task(LinkTask { node: id, url, css });
@@ -382,13 +398,14 @@ fn prepare_link(env: &Env, id: NodeId) -> i32 {
 
 /// The CSS at `url`, or `None`: not http(s), a failed or non-200 fetch, a
 /// non-`text/css` response (`net::load_css`). Blocking, the same cache.
-fn fetch_css(url: &str) -> Option<String> {
+fn fetch_css(env: &Env, url: &str) -> Option<String> {
     let parsed = net::Url::parse(url).ok()?;
     match net::load_css(&parsed) {
         Ok(css) => Some(css),
         Err(err) => {
             let shown = super::error_location::display_url(url);
             eprintln!("[css] {shown}: {err:?}");
+            note_timeout(&env.console, &shown, &err);
             None
         }
     }

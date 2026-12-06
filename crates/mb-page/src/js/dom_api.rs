@@ -65,6 +65,7 @@ pub(super) fn register_dom_api(
     ctx: &Ctx<'_>,
     dom: Rc<RefCell<Document>>,
     current_script: Rc<Cell<Option<u32>>>,
+    quota: super::element::NodeQuota,
 ) -> Result<()> {
     let globals = ctx.globals();
 
@@ -121,6 +122,7 @@ pub(super) fn register_dom_api(
                 if document.get(cid).is_none() {
                     return Err(stale_node(&ctx));
                 }
+                quota.check(&ctx, &document, "insertAdjacentHTML", 1)?;
                 let depth = document.depth(cid);
                 let parsed =
                     html::parse_fragment_at(&source, &mut document, depth + 1).map_err(|err| {
@@ -137,6 +139,13 @@ pub(super) fn register_dom_api(
                         document.tombstone_subtree(node);
                     }
                     return Err(tree_error(&ctx, "insertAdjacentHTML", TreeError::TooDeep));
+                }
+                // The parser stopped at the node cap (D11): refuse as a whole.
+                if document.node_room() == 0 {
+                    for node in parsed {
+                        document.tombstone_subtree(node);
+                    }
+                    return Err(quota.refuse(&ctx, "insertAdjacentHTML"));
                 }
                 Ok(parsed.into_iter().map(NodeId::raw).collect())
             },

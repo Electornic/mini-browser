@@ -161,6 +161,22 @@
     defineProperty(screen, 'pixelDepth', { value: 24, enumerable: true });
     defineProperty(screen, 'orientation', { value: orientation, enumerable: true });
     globalThis.screen = screen;
+    // Window sizes (compat round 6 1c, D7): the page area, like `screen` —
+    // no browser chrome to add for the outer size.
+    var windowDims = { innerWidth: 0, innerHeight: 1, outerWidth: 0, outerHeight: 1 };
+    for (var wk in windowDims) {
+        (function (name, index) {
+            // A page may assign over them (a `var innerWidth` polyfill):
+            // the value then sticks, as for a replaceable attribute.
+            defineProperty(globalThis, name, {
+                get: function () { return viewportHook()[index]; },
+                set: function (v) {
+                    defineProperty(globalThis, name, { value: v, writable: true, configurable: true, enumerable: true });
+                },
+                configurable: true, enumerable: true,
+            });
+        })(wk, windowDims[wk]);
+    }
 
     // ---- TextEncoder / TextDecoder (UTF-8) -------------------------------
     function TextEncoder() {}

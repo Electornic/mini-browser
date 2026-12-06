@@ -50,6 +50,11 @@
         return globalThis.__mb_make_comment(nid);
     };
 
+    // Compat round 6 1c (D7): no navigation source is remembered, so
+    // always "no referrer"; the engine always lays out in standards mode.
+    Object.defineProperty(doc, 'referrer', { value: '', enumerable: true, configurable: true });
+    Object.defineProperty(doc, 'compatMode', { value: 'CSS1Compat', enumerable: true, configurable: true });
+
     doc.createDocumentFragment = function () {
         return globalThis.__mb_make_fragment();
     };

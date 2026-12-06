@@ -109,6 +109,11 @@
         defineCtor(htmlElementTypes[i], HTMLElement.prototype);
     }
 
+    // `SVGElement` (compat round 6 1c — off-table 1/2: velog's
+    // framer-motion asks `e instanceof SVGElement`). Every element here is
+    // in the HTML namespace (`namespaceURI`), so it has no instances yet.
+    defineCtor('SVGElement', Element.prototype);
+
     var Document = defineCtor('Document', Node.prototype);
     // Pages still ship under the legacy `HTMLDocument` name. Same
     // prototype contents; the second constructor exists so

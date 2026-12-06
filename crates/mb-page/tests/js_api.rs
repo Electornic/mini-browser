@@ -2041,3 +2041,85 @@ fn template_content_is_parsed_serialized_cloned_and_imported() {
     assert_eq!(run(&mut b, "table"), "\"true,1,1,1,1\"");
     assert!(console_errors(&b).is_empty(), "{:?}", console_errors(&b));
 }
+
+#[test]
+fn small_document_and_window_apis_from_round_6_d7() {
+    // Compat round 6 1c: `referrer`, `compatMode`, window sizes, the
+    // style declaration's `in` / keys, `removeAttributeNode` and a minimal
+    // `iframe.contentWindow`.
+    let mut b = page(
+        "<html><body><div id=d data-a=1 data-b=2 title=t style=\"visibility: hidden\"></div>\
+         <iframe id=f src=\"https://other.test/\"></iframe>\
+         <script>\
+           var d = document.getElementById('d');\
+           var doc = [document.referrer === '', document.compatMode,\
+                      innerWidth > 0, innerWidth === outerWidth, innerHeight === outerHeight,\
+                      innerWidth === screen.width].join(',');\
+           var keys = Object.keys(d.style);\
+           var style = ['visibility' in d.style, 'cssFloat' in d.style, 'background-color' in d.style,\
+                        '--x' in d.style, 'fooBar' in d.style, 'setProperty' in d.style,\
+                        keys.indexOf('color') >= 0, keys.indexOf('borderTopWidth') >= 0,\
+                        d.style.visibility].join(',');\
+           var attrs = d.attributes, removed = 0;\
+           while (attrs.length) { d.removeAttributeNode(attrs[0]); removed++; }\
+           var threw = '';\
+           try { d.removeAttributeNode({ name: 'nope' }); } catch (e) { threw = e.name; }\
+           var f = document.getElementById('f'), w = f.contentWindow;\
+           var frame = [typeof w.postMessage, w === f.contentWindow, w.postMessage('x', '*'),\
+                        f instanceof HTMLIFrameElement].join(',');\
+           f.remove();\
+           var gone = f.contentWindow;\
+           innerWidth = 5;\
+         </script></body></html>",
+    );
+    assert_eq!(
+        run(&mut b, "doc"),
+        "\"true,CSS1Compat,true,true,true,true\""
+    );
+    assert_eq!(
+        run(&mut b, "style"),
+        "\"true,true,true,false,false,true,true,true,hidden\""
+    );
+    assert_eq!(
+        run(&mut b, "[removed, d.attributes.length, threw].join(',')"),
+        "\"5,0,NotFoundError\""
+    );
+    assert_eq!(run(&mut b, "frame"), "\"function,true,,true\"");
+    assert_eq!(run(&mut b, "gone"), "null");
+    assert_eq!(run(&mut b, "innerWidth"), "5", "a page may assign over it");
+    assert!(console_errors(&b).is_empty(), "{:?}", console_errors(&b));
+}
+
+#[test]
+fn the_node_cap_refuses_new_nodes_with_one_console_line() {
+    // Compat round 6 D11 (the cap is 2,000,000 — lowered here).
+    let mut b = page("<html><body><div id=d><i>x</i></div></body></html>");
+    let used = b.parsed_document.borrow().live_node_count();
+    b.parsed_document.borrow_mut().set_node_limit(used + 2);
+    run(
+        &mut b,
+        "var made = [document.createElement('p'), document.createTextNode('t')];\
+         var errors = [];\
+         function attempt(f) { try { f(); errors.push('ok'); } catch (e) { errors.push(e.name); } }\
+         attempt(function () { document.createElement('p'); });\
+         attempt(function () { document.createComment('c'); });\
+         attempt(function () { document.createDocumentFragment(); });\
+         attempt(function () { document.getElementById('d').cloneNode(true); });\
+         attempt(function () { document.getElementById('d').innerHTML = '<b>y</b>'; });\
+         attempt(function () { document.getElementById('d').insertAdjacentHTML('beforeend', '<b>y</b>'); });\
+         attempt(function () { document.getElementById('d').textContent = 'z'; });\
+         attempt(function () { document.getElementById('d').textContent = ''; });",
+    );
+    assert_eq!(
+        run(&mut b, "errors.join(',')"),
+        "\"QuotaExceededError,QuotaExceededError,QuotaExceededError,QuotaExceededError,\
+QuotaExceededError,QuotaExceededError,QuotaExceededError,ok\""
+    );
+    let messages = b.js.take_console_messages();
+    let notes: Vec<_> = messages
+        .iter()
+        .filter(|m| m.text.contains("limit of 2000000 nodes"))
+        .collect();
+    assert_eq!(notes.len(), 1, "{messages:?}");
+    assert_eq!(notes[0].level, "warn");
+}

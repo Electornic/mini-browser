@@ -13,7 +13,7 @@ use rquickjs::{Ctx, Exception, Result, prelude::Func};
 use crate::css;
 use crate::dom::{Document, NodeId, NodeType};
 
-use super::element::{fresh_attr_map, matches_static_selector};
+use super::element::{NodeQuota, fresh_attr_map, matches_static_selector};
 use crate::dom_select::MatchingState;
 
 use selectors::context::{
@@ -21,7 +21,11 @@ use selectors::context::{
     SelectorCaches,
 };
 
-pub(super) fn register_document(ctx: &Ctx<'_>, dom: Rc<RefCell<Document>>) -> Result<()> {
+pub(super) fn register_document(
+    ctx: &Ctx<'_>,
+    dom: Rc<RefCell<Document>>,
+    quota: NodeQuota,
+) -> Result<()> {
     let globals = ctx.globals();
 
     let dom_g = dom.clone();
@@ -92,46 +96,64 @@ pub(super) fn register_document(ctx: &Ctx<'_>, dom: Rc<RefCell<Document>>) -> Re
         }),
     )?;
 
+    // Node creation checks the per-document cap first (D11).
     let dom_g = dom.clone();
+    let quota_g = quota.clone();
     globals.set(
         "__mb_doc_create_element",
-        Func::from(move |tag: String| -> u32 {
+        Func::from(move |ctx: Ctx<'_>, tag: String| -> Result<u32> {
             let lower = tag.to_ascii_lowercase();
-            dom_g
-                .borrow_mut()
-                .create_element(lower, fresh_attr_map())
-                .raw()
+            let mut document = dom_g.borrow_mut();
+            quota_g.check(&ctx, &document, "createElement", 1)?;
+            Ok(document.create_element(lower, fresh_attr_map()).raw())
         }),
     )?;
 
     let dom_g = dom.clone();
+    let quota_g = quota.clone();
     globals.set(
         "__mb_doc_create_text_node",
-        Func::from(move |text: String| -> u32 { dom_g.borrow_mut().create_text(text).raw() }),
+        Func::from(move |ctx: Ctx<'_>, text: String| -> Result<u32> {
+            let mut document = dom_g.borrow_mut();
+            quota_g.check(&ctx, &document, "createTextNode", 1)?;
+            Ok(document.create_text(text).raw())
+        }),
     )?;
 
     let dom_g = dom.clone();
+    let quota_g = quota.clone();
     globals.set(
         "__mb_doc_create_comment",
-        Func::from(move |data: String| -> u32 { dom_g.borrow_mut().create_comment(data).raw() }),
+        Func::from(move |ctx: Ctx<'_>, data: String| -> Result<u32> {
+            let mut document = dom_g.borrow_mut();
+            quota_g.check(&ctx, &document, "createComment", 1)?;
+            Ok(document.create_comment(data).raw())
+        }),
     )?;
 
     // Compat round 6 1b: fragments are arena nodes (no parent, never a
     // root); a `<template>`'s content is one, made on first ask.
     let dom_g = dom.clone();
+    let quota_g = quota.clone();
     globals.set(
         "__mb_doc_create_fragment",
-        Func::from(move || -> u32 { dom_g.borrow_mut().create_fragment().raw() }),
+        Func::from(move |ctx: Ctx<'_>| -> Result<u32> {
+            let mut document = dom_g.borrow_mut();
+            quota_g.check(&ctx, &document, "createDocumentFragment", 1)?;
+            Ok(document.create_fragment().raw())
+        }),
     )?;
 
     let dom_g = dom.clone();
     globals.set(
         "__mb_template_content",
-        Func::from(move |id: u32| -> Option<u32> {
-            dom_g
-                .borrow_mut()
-                .ensure_template_content(NodeId::from_raw(id))
-                .map(|n| n.raw())
+        Func::from(move |ctx: Ctx<'_>, id: u32| -> Result<Option<u32>> {
+            let mut document = dom_g.borrow_mut();
+            let id = NodeId::from_raw(id);
+            if document.template_content(id).is_none() {
+                quota.check(&ctx, &document, "content", 1)?;
+            }
+            Ok(document.ensure_template_content(id).map(|n| n.raw()))
         }),
     )?;
 

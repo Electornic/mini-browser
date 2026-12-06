@@ -56,6 +56,7 @@ pub(super) fn register_element_hooks(
     layout_rects: Rc<RefCell<HashMap<NodeId, ElementRect>>>,
     details_toggles: super::activation::DetailsToggles,
     scroll: super::scroll::SharedScroll,
+    quota: NodeQuota,
 ) -> Result<()> {
     let globals = ctx.globals();
 
@@ -107,6 +108,7 @@ pub(super) fn register_element_hooks(
     )?;
 
     let dom_g = dom.clone();
+    let quota_g = quota.clone();
     globals.set(
         "__mb_elem_set_text_content",
         Func::from(move |ctx: Ctx<'_>, id: u32, text: String| -> Result<()> {
@@ -115,6 +117,12 @@ pub(super) fn register_element_hooks(
             if document.get(nid).is_none() {
                 return Err(stale_node(&ctx));
             }
+            quota_g.check(
+                &ctx,
+                &document,
+                "textContent",
+                usize::from(!text.is_empty()),
+            )?;
             document
                 .replace_with_text(nid, text)
                 .map_err(|err| tree_error(&ctx, "textContent", err))
@@ -164,70 +172,71 @@ pub(super) fn register_element_hooks(
         }),
     )?;
 
-    // Returns the list of dropped (tombstoned) NodeIds so the JS-side
-    // wrapper can prune its event-listener registry once 4.8c lands.
-    // For 4.8b the listener map is empty so the returned list is unused.
+    // The old children are detached, not tombstoned (compat round 6 D11):
+    // like `removeChild`, they stay live nodes a script may still hold
+    // (Svelte/Lit keep references; MutationObserver `removedNodes`), with
+    // their listeners. Memory is bounded by the node cap.
     let dom_g = dom.clone();
+    let quota_g = quota.clone();
     globals.set(
         "__mb_elem_set_inner_html",
-        Func::from(
-            move |ctx: Ctx<'_>, id: u32, html: String| -> Result<Vec<u32>> {
-                let nid = NodeId::from_raw(id);
-                let mut document = dom_g.borrow_mut();
-                if document.get(nid).is_none() {
-                    return Err(stale_node(&ctx));
+        Func::from(move |ctx: Ctx<'_>, id: u32, html: String| -> Result<()> {
+            let nid = NodeId::from_raw(id);
+            let mut document = dom_g.borrow_mut();
+            if document.get(nid).is_none() {
+                return Err(stale_node(&ctx));
+            }
+            quota_g.check(&ctx, &document, "innerHTML", 1)?;
+            // A `<template>`'s markup is its content fragment's, parsed
+            // in the template context (`<tr>` survives) — compat round
+            // 6 1b.
+            let (nid, context) = match document.ensure_template_content(nid) {
+                Some(content) => (content, "template"),
+                None => (nid, "body"),
+            };
+            // Parse first, at the element's depth, so content past
+            // MAX_DOM_DEPTH flattens like a document parse — and so a
+            // refusal (element already at the cap) changes nothing.
+            let depth = document.depth(nid);
+            let parsed = html::parse_fragment_in(&html, &mut document, depth + 1, context)
+                .map_err(|err| {
+                    Exception::throw_syntax(
+                        &ctx,
+                        &format!(
+                            "innerHTML: parse error at byte {}: {}",
+                            err.position, err.message
+                        ),
+                    )
+                })?;
+            if depth >= MAX_DOM_DEPTH && !html.trim().is_empty() {
+                for node in parsed {
+                    document.tombstone_subtree(node);
                 }
-                // A `<template>`'s markup is its content fragment's, parsed
-                // in the template context (`<tr>` survives) — compat round
-                // 6 1b.
-                let (nid, context) = match document.ensure_template_content(nid) {
-                    Some(content) => (content, "template"),
-                    None => (nid, "body"),
-                };
-                // Parse first, at the element's depth, so content past
-                // MAX_DOM_DEPTH flattens like a document parse — and so a
-                // refusal (element already at the cap) changes nothing.
-                let depth = document.depth(nid);
-                let parsed = html::parse_fragment_in(&html, &mut document, depth + 1, context)
-                    .map_err(|err| {
-                        Exception::throw_syntax(
-                            &ctx,
-                            &format!(
-                                "innerHTML: parse error at byte {}: {}",
-                                err.position, err.message
-                            ),
-                        )
-                    })?;
-                if depth >= MAX_DOM_DEPTH && !html.trim().is_empty() {
-                    for node in parsed {
-                        document.tombstone_subtree(node);
-                    }
-                    return Err(tree_error(&ctx, "innerHTML", TreeError::TooDeep));
+                return Err(tree_error(&ctx, "innerHTML", TreeError::TooDeep));
+            }
+            // The parser stopped at the node cap: refuse, as a whole.
+            if document.node_room() == 0 {
+                for node in parsed {
+                    document.tombstone_subtree(node);
                 }
-                let old_kids: Vec<NodeId> = document
-                    .get(nid)
-                    .map(|n| n.children.clone())
-                    .unwrap_or_default();
-                let mut dropped: Vec<NodeId> = Vec::new();
-                for kid in &old_kids {
-                    collect_subtree_ids(&document, *kid, &mut dropped);
-                }
-                if let Some(node) = document.get_mut(nid) {
-                    node.children.clear();
-                }
-                for kid in old_kids {
-                    document.tombstone_subtree(kid);
-                }
-                for child in parsed {
-                    // Fits by construction (parsed at depth + 1); the check
-                    // runs anyway.
-                    document
-                        .append_child(nid, child)
-                        .map_err(|err| tree_error(&ctx, "innerHTML", err))?;
-                }
-                Ok(dropped.into_iter().map(|n| n.raw()).collect())
-            },
-        ),
+                return Err(quota_g.refuse(&ctx, "innerHTML"));
+            }
+            let old_kids: Vec<NodeId> = document
+                .get(nid)
+                .map(|n| n.children.clone())
+                .unwrap_or_default();
+            for kid in old_kids {
+                document.detach(kid);
+            }
+            for child in parsed {
+                // Fits by construction (parsed at depth + 1); the check
+                // runs anyway.
+                document
+                    .append_child(nid, child)
+                    .map_err(|err| tree_error(&ctx, "innerHTML", err))?;
+            }
+            Ok(())
+        }),
     )?;
 
     let dom_g = dom.clone();
@@ -626,10 +635,14 @@ pub(super) fn register_element_hooks(
     // picks the right wrapper). Matching the boa contract: stale receiver
     // throws.
     let dom_g = dom.clone();
+    let quota_g = quota.clone();
     globals.set(
         "__mb_elem_clone_node",
         Func::from(move |ctx: Ctx<'_>, id: u32, deep: bool| -> Result<u32> {
             let mut document = dom_g.borrow_mut();
+            let room = document.node_room();
+            let need = document.clone_size(NodeId::from_raw(id), deep, room);
+            quota_g.check(&ctx, &document, "cloneNode", need)?;
             match document.clone_node(NodeId::from_raw(id), deep) {
                 Some(new_id) => Ok(new_id.raw()),
                 None => Err(stale_node(&ctx)),
@@ -751,6 +764,20 @@ pub(super) fn register_element_hooks(
     // The inline `style` attribute string is the single source of truth.
     // The JS shim normalises camelCase -> kebab-case before calling these;
     // property names arrive already lowercased CSS-style.
+    // `prop in el.style` / `Object.keys(el.style)` (compat round 6 1c, D7):
+    // the properties the engine's table knows. Custom `--*` aren't
+    // properties of the declaration object (as in Chrome).
+    globals.set(
+        "__mb_css_known_property",
+        Func::from(|prop: String| -> bool {
+            !prop.starts_with("--") && css::properties::lookup(&prop).is_some()
+        }),
+    )?;
+    globals.set(
+        "__mb_css_property_names",
+        Func::from(|| -> Vec<String> { css::properties::names().map(str::to_string).collect() }),
+    )?;
+
     let dom_g = dom.clone();
     globals.set(
         "__mb_elem_style_get",
@@ -895,6 +922,58 @@ pub(super) fn tree_error<'js>(ctx: &Ctx<'js>, op: &str, err: TreeError) -> rquic
         _ => format!("{op}: {err}"),
     };
     Exception::throw_type(ctx, &message)
+}
+
+/// The per-document node cap ([`crate::dom::MAX_DOM_NODES`], compat round
+/// 6 D11) as script entry points see it: a refused creation throws a
+/// `QuotaExceededError`-shaped error, and the first refusal in a document
+/// leaves one console line (later ones only throw).
+#[derive(Clone)]
+pub(super) struct NodeQuota {
+    console: super::console::ConsoleBuffer,
+    reported: Rc<std::cell::Cell<bool>>,
+}
+
+impl NodeQuota {
+    pub(super) fn new(console: super::console::ConsoleBuffer) -> Self {
+        Self {
+            console,
+            reported: Rc::new(std::cell::Cell::new(false)),
+        }
+    }
+
+    /// `Ok` when `need` more nodes fit in `document`.
+    pub(super) fn check<'js>(
+        &self,
+        ctx: &Ctx<'js>,
+        document: &Document,
+        op: &str,
+        need: usize,
+    ) -> Result<()> {
+        if need <= document.node_room() {
+            return Ok(());
+        }
+        Err(self.refuse(ctx, op))
+    }
+
+    /// The error (and, the first time, the console line) for `op`.
+    pub(super) fn refuse<'js>(&self, ctx: &Ctx<'js>, op: &str) -> rquickjs::Error {
+        let message = format!(
+            "{op}: the document has reached its limit of {} nodes",
+            crate::dom::MAX_DOM_NODES
+        );
+        if !self.reported.replace(true) {
+            super::console::push(&self.console, "warn", format!("[mb] {message}"));
+        }
+        let thrown = Exception::from_message(ctx.clone(), &message).and_then(|err| {
+            err.as_object().set("name", "QuotaExceededError")?;
+            Ok(err)
+        });
+        match thrown {
+            Ok(err) => err.throw(),
+            Err(err) => err,
+        }
+    }
 }
 
 pub(super) fn stale_node<'js>(ctx: &Ctx<'js>) -> rquickjs::Error {
@@ -1166,17 +1245,6 @@ fn escape_html_attr(value: &str, buf: &mut String) {
             '"' => buf.push_str("&quot;"),
             _ => buf.push(ch),
         }
-    }
-}
-
-fn collect_subtree_ids(document: &Document, id: NodeId, out: &mut Vec<NodeId>) {
-    let Some(node) = document.get(id) else {
-        return;
-    };
-    out.push(id);
-    let kids = node.children.clone();
-    for kid in kids {
-        collect_subtree_ids(document, kid, out);
     }
 }
 

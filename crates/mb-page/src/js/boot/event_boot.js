@@ -130,14 +130,6 @@
         return out;
     };
 
-    // Drop every entry for the listed `nodeId`s. Used by the `innerHTML`
-    // setter to reap listeners that lived on the soon-to-be-tombstoned
-    // subtree.
-    globalThis.__mb_listener_prune = function (nodeIds) {
-        if (!nodeIds || !nodeIds.length) return;
-        for (var i = 0; i < nodeIds.length; i++) delete registry[nodeIds[i]];
-    };
-
     // The registry key of an event target.
     function keyOf(target) {
         if (target === globalThis) return 'window';

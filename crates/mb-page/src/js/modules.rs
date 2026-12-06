@@ -355,6 +355,7 @@ impl Loader for HostLoader {
                     Ok(body) => body,
                     Err(err) => {
                         eprintln!("[module] {shown}: {err:?}");
+                        super::insertion::note_timeout(&self.console, &shown, &err);
                         return Err(Exception::throw_type(
                             ctx,
                             &format!("{FETCH_FAILED} {shown}"),

@@ -85,6 +85,16 @@ pub struct NodeData {
 /// of the tree (`parentNode` not what it set), which frameworks rely on.
 pub const MAX_DOM_DEPTH: usize = 256;
 
+/// The most arena slots one document may use (compat round 6 D11) —
+/// attached, detached, fragments and template contents alike. Counted as
+/// slots, not live nodes: a NodeId is never reused, so freed slots still
+/// take memory. The corpus's largest page uses a few thousand (round 6
+/// step 0, `dom_nodes6`). The parser stops creating nodes at the cap (the
+/// rest of the source is dropped); script entry points check
+/// [`Document::node_room`] first and refuse (`mb-page` throws
+/// `QuotaExceededError`).
+pub const MAX_DOM_NODES: usize = 2_000_000;
+
 /// Why a tree mutation was refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TreeError {
@@ -162,6 +172,9 @@ pub struct Document {
     /// lazily by [`Self::ensure_template_content`]; follows tombstoning and
     /// deep clones.
     template_contents: BTreeMap<NodeId, NodeId>,
+    /// A lower node cap than [`MAX_DOM_NODES`] for this document — tests
+    /// reach the cap without two million nodes. `None` = the cap.
+    node_limit: Option<usize>,
 }
 
 /// Element → its language (lower-cased; `None` = unknown), valid for one
@@ -361,6 +374,47 @@ impl Document {
     fn reshape(&mut self) {
         self.tree_revision = self.tree_revision.wrapping_add(1);
         self.touch();
+    }
+
+    /// How many more nodes fit under [`MAX_DOM_NODES`] (or this
+    /// document's lower limit).
+    pub fn node_room(&self) -> usize {
+        let limit = self
+            .node_limit
+            .map_or(MAX_DOM_NODES, |l| l.min(MAX_DOM_NODES));
+        limit.saturating_sub(self.nodes.len())
+    }
+
+    /// Lower this document's node cap to `limit` slots (never above
+    /// [`MAX_DOM_NODES`]) — for tests of the cap.
+    pub fn set_node_limit(&mut self, limit: usize) {
+        self.node_limit = Some(limit);
+    }
+
+    /// The nodes [`Self::clone_node`] would make for `id` — the subtree
+    /// with template contents when `deep`, else 1 (0 for a stale id).
+    /// Stops counting past `limit`.
+    pub fn clone_size(&self, id: NodeId, deep: bool, limit: usize) -> usize {
+        if self.get(id).is_none() {
+            return 0;
+        }
+        if !deep {
+            return 1;
+        }
+        let (mut count, mut stack) = (0, vec![id]);
+        while let Some(at) = stack.pop() {
+            count += 1;
+            if count > limit {
+                break;
+            }
+            if let Some(node) = self.get(at) {
+                stack.extend(node.children.iter().copied());
+            }
+            if let Some(content) = self.template_content(at) {
+                stack.push(content);
+            }
+        }
+        count
     }
 
     /// Nodes not tombstoned. Walks the arena — for diagnostics, not hot paths.
@@ -1003,6 +1057,24 @@ mod tests {
         doc.tombstone_subtree(template);
         assert!(doc.get(content).is_none() && doc.get(row).is_none());
         assert_eq!(doc.template_content(template), None);
+    }
+
+    #[test]
+    fn clone_size_counts_what_a_clone_would_make() {
+        let mut doc = Document::new();
+        let template = el(&mut doc, "template");
+        let content = doc.ensure_template_content(template).unwrap();
+        let row = el(&mut doc, "tr");
+        doc.insert_node(content, row, None).unwrap();
+        let text = doc.create_text("x");
+        doc.insert_node(row, text, None).unwrap();
+        assert_eq!(doc.clone_size(template, false, 100), 1);
+        assert_eq!(doc.clone_size(template, true, 100), 4);
+        assert_eq!(doc.clone_size(template, true, 2), 3, "stops past the limit");
+        doc.set_node_limit(doc.live_node_count() + 2);
+        assert_eq!(doc.node_room(), 2);
+        doc.set_node_limit(usize::MAX);
+        assert_eq!(doc.node_room(), MAX_DOM_NODES - 4);
     }
 
     #[test]

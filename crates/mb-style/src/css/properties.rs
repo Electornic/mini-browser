@@ -1145,6 +1145,13 @@ pub fn unprefixed(name: &str) -> &str {
     chrome_alias(name).unwrap_or(name)
 }
 
+/// Every standard property name in the table (lowercase, kebab-case,
+/// sorted) — the JS `CSSStyleDeclaration`'s property list (compat round 6
+/// 1c).
+pub fn names() -> impl Iterator<Item = &'static str> {
+    PROPERTIES.iter().map(|(name, _)| *name)
+}
+
 fn find(name: &str) -> Option<ValueKind> {
     PROPERTIES
         .binary_search_by(|(entry, _)| (*entry).cmp(name))

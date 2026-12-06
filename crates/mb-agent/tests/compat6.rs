@@ -143,7 +143,6 @@ fn compat6_5_import_node_and_a_tree_walker_over_a_fragment() {
 }
 
 #[test]
-#[ignore = "round 6 step 1c"]
 fn compat6_6_vue2_style_checks_and_clearing_inline_hidden() {
     let (mut b, before) =
         page("<div id=v style=\"visibility: hidden\"><button>Shown later</button></div>");
@@ -162,7 +161,6 @@ fn compat6_6_vue2_style_checks_and_clearing_inline_hidden() {
 }
 
 #[test]
-#[ignore = "round 6 step 1c"]
 fn compat6_7_referrer_compat_mode_and_inner_width() {
     let (mut b, _) = page("<!doctype html><p>x</p>");
     assert_eq!(js(&mut b, "document.referrer"), "\"\"");

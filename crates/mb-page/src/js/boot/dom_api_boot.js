@@ -232,6 +232,17 @@
         return old;
     };
     attrMapProto[iteratorSymbol] = collectionProto[iteratorSymbol];
+    // `removeAttributeNode` (compat round 6 1c, D7 — velog/React 19's
+    // `while (attrs.length) el.removeAttributeNode(attrs[0])`): really
+    // removes, and `attributes` is live, so that loop ends.
+    elementProto.removeAttributeNode = function (attr) {
+        var name = attr !== null && typeof attr === 'object' ? StringCtor(attr.name) : '';
+        if (getAttr(this._nodeId, name) == null) {
+            throw domError('NotFoundError', "removeAttributeNode: the attribute is not on this element");
+        }
+        removeAttr(this._nodeId, name);
+        return attr;
+    };
     defineCtor('NamedNodeMap', attrMapProto);
     defineProperty(elementProto, 'attributes', {
         get: function () {

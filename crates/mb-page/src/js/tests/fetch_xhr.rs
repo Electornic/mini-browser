@@ -79,22 +79,32 @@ fn xhr_open_with_invalid_url_throws_synchronously() {
 }
 
 #[test]
-fn inner_html_setter_prunes_listeners_on_dropped_subtree() {
+fn inner_html_setter_detaches_old_children_with_their_listeners() {
+    // Compat round 6 D11: `innerHTML =` detaches the old children (like
+    // `removeChild`) instead of tombstoning them — a script's reference
+    // stays a live node, and its listeners stay with it.
     let mut rt = rt_with_html(r#"<div id="root"><span id="kid"></span></div>"#);
     rt.execute(
-        r#"var fired = 0;
-               document.getElementById('kid').addEventListener('click', function(){ fired++; });"#,
+        r#"var fired = 0, kid = document.getElementById('kid');
+               kid.addEventListener('click', function(){ fired++; });"#,
     )
     .unwrap();
-    // Snapshot the kid's NodeId BEFORE the innerHTML setter runs —
-    // afterwards the slot is tombstoned and id_to_node's lookup
-    // would fail.
     let kid = id_to_node(&rt, "kid");
-    // Replace the subtree, which triggers __mb_listener_prune for
-    // the kid's NodeId. Dispatching to the (now-detached) kid id
-    // should surface no handler call.
     let assign = "var raw='<b>new</b>'; document.getElementById('root').innerHTML=raw;";
     rt.execute(assign).unwrap();
+    assert_eq!(
+        rt.execute("[kid.parentNode, kid.id, document.getElementById('kid')].join(',')")
+            .unwrap(),
+        "\",kid,\""
+    );
     rt.dispatch_event(kid, "click");
-    assert_eq!(rt.execute("fired").unwrap(), "0");
+    assert_eq!(rt.execute("fired").unwrap(), "1");
+    // Put back, it is the same node.
+    rt.execute("document.getElementById('root').appendChild(kid)")
+        .unwrap();
+    assert_eq!(
+        rt.execute("document.getElementById('kid') === kid")
+            .unwrap(),
+        "true"
+    );
 }
