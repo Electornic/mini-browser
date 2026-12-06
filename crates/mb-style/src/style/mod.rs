@@ -699,10 +699,13 @@ fn computed_values(
     // Real browsers inherit many properties. Here we only inherit a few text-related ones
     // because they make documents readable without making the style system much more complex
     // (the list and why each is on it: `INHERITED_PROPERTIES`).
+    // The parent's lookup first: most inherited properties (the SVG paint
+    // ones — compat round 7 3e) are absent from most parents, and one miss
+    // is cheaper than also asking the element's own map (per node × list).
     for &property in INHERITED_PROPERTIES {
-        if !specified_values.contains_key(property)
+        if let Some(value) = parent_values.and_then(|values| values.get(property))
+            && !specified_values.contains_key(property)
             && !forced_initial.contains(&property)
-            && let Some(value) = parent_values.and_then(|values| values.get(property))
         {
             specified_values.insert(property.to_string(), value.clone());
         }
