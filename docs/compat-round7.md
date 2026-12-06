@@ -644,8 +644,8 @@
 | 3 | 통과 | "안녕하세요" 가 칸 안 제자리, 밑줄 함께 |
 | 4 | 통과 | 결과 URL 로 이동(기준대로). 결과 본문은 "Google 검색에 액세스하는 데 문제가 있으면…" 한 줄 — 아래 메모 |
 | 5 | 통과 | `search.daum.net` 결과로 이동. 결과 페이지 광고 칸 썸네일이 회색 상자·글과 겹침(목록 밖) |
-| 6 | 아직 | 사용자 확인 대기 |
-| 7 | 아직 | 사용자 확인 대기 |
+| 6 | 통과 | 카드 제목끼리 겹침 없음. 남은 것: 판 머리 "뉴스 ›"·"연예 ›" 의 › 가 첫 탭 글자 위(D2 float 옆 BFC — 8차, 화면 안 4 쌍 그 몫), 썸네일 회색 빈 칸(패턴 I — 스크립트가 넣는 이미지) |
+| 7 | 통과 | 로고·검색칸·Donate/Create account/Log in 한 줄, 검색칸 테두리 한 겹. 검은 네모는 아이콘(3-2 몫) |
 
 메모(2026-12-06 사용자 스모크 — 스크린샷·터미널 로그):
 
@@ -653,6 +653,9 @@
 - **google 결과 본문**: 2단계의 `document.styleSheets` 에러는 사라졌고, 이제 Google 이 JS 로 브라우저를 확인하는 동안 보여 주는 대체 문구 한 줄에서 멈춘다. 봇 확인 성격이라 이 확인을 통과시키려고 엔진을 맞추지는 않는다(규칙 — 봇 차단 우회 금지). 일반 웹 API 를 채우다 저절로 풀리면 그때 적는다.
 - **daum 첫 화면 콘솔**(라이브): `cannot read property 'ready' of undefined`(Unhandled rejection — `document.fonts` 가 없음으로 보임 · 엔진에 `FontFaceSet` 없음), `cannot read property 'endsWith' of undefined` ×4, `cannot read property 'location' of undefined`, timer 콜백 `Promise object expected`. 3-1 범위 밖 — 다음 단계 전에 오프라인으로 원인만 볼 후보.
 - google 첫 화면 콘솔: `_._DumpException` not a function(og 바 스크립트) — 본문에는 영향 안 보임.
+- 사용자: "스크롤 속도 빨라졌다"(daum·enwiki) — 0b 의 daum 래스터 몫 12.6→9.2 와 같은 방향.
+- enwiki 콘솔: `PerformanceObserver is not defined`(jQuery.Deferred), mouseout 처리기 `cannot read property 'cloneNode' of undefined`.
+- **새로 찾은 것 — 인라인 글이 앞 줄 끝에 이어지지 않는다**(enwiki 첫 문단: "…requests a web page ⏎ from a particular website…files from a web server ⏎ and then displays…" — 줄이 반쯤에서 끊기고 다음 줄이 공백으로 시작). 3-1 회귀가 아니다: 같은 오프라인 페이지를 `r7-s2f`(`13148cb`) 와 `r7-s31` 로 재면 링크 위치가 둘 다 같다(`web page`@1203, `files`@791 둘째 줄, `web server`@866). 합성으로도 난다 — 400px `<p>` 에서 링크 뒤 글 노드가 남은 폭에 다 안 들어가면 **통째로 다음 줄**로 내려가 그 폭으로 감기고, 그 뒤 인라인은 그 글 상자의 마지막 줄 끝이 아니라 **새 줄 x=0** 에서 시작한다(Chrome: 첫 줄을 채우고 이어 씀). 감긴 글 노드 하나 = 사각형 상자 하나(N1 과 같은 모델)라서다. 링크·굵은 글이 섞인 **모든 문단**에 닿는다 — 7차 계획에 없던 것.
 
 ## 결정 (2026-12-06 확정)
 
