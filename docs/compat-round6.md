@@ -18,10 +18,10 @@
 1. **보충 도구의 UA 는 `MiniBrowser/0.1` 이 아니다.** 하위 리소스·보충·robots 요청은 모두 **위장한 데스크톱 Chrome UA** 를 보낸다(`net.rs` 461–475 `build_agent`, `compat-corpus.sh` 46). `MiniBrowser/0.1` 은 JS 의 `navigator.userAgent` 뿐이다(`js/window.rs` 81). 그래서 D1 의 결정은 "설명형 UA 를 쓸까"가 아니라 "자동 수집에 위장 UA 를 계속 보낼까"다.
 2. **`template.content` 의 주 경로가 빠졌다.** Svelte 5·Lit 둘 다 `createElement('template'); t.innerHTML = html; t.content` 다. 지금 `innerHTML` 설정자(`js/element.rs` 168–218)는 템플릿의 **자식**으로 넣고, 늘 `<body>` 문맥으로 파싱한다(`html.rs` 120–131 — `<tr>`·`<td>`·`<option>` 이 버려짐). 직렬화(`serialize_node`, `js/element.rs` 1119–1146)에는 주석·템플릿 내용 분기가 없다. → 1b 에 넣었다.
 3. **MO 고리는 1024바퀴 상한에 걸리지 않는다.** 그 상한은 바깥 작업 고리만 지킨다(`js/exec.rs` 289–326). `drain_microtasks`(274–287)는 큐가 빌 때까지 돌고 QuickJS 인터럽트 처리기도 없다 — 자기 대상을 바꾸는 MO 콜백이 마이크로태스크로 전달되면 **영원히 돈다**(Robustness 규칙 3). → 전달 상한을 따로 둔다(D11).
-4. **MO 훅을 `mb-dom` 한 곳에 두면 Chrome 이 안 내는 기록이 생긴다.** 타이핑은 `value` 콘텐츠 속성을 쓰고(`state/editing.rs` 26·55, `state/ime.rs` 212), 체크 토글은 `checked` 속성을 쓴다(`js/boot/activation_boot.js` 30). 훅은 **콘텐츠 속성 API 층**(`setAttribute`·`removeAttribute`·반사 설정자)에 둔다. Rust 훅은 `dom.borrow_mut()` 를 쥔 채 돌므로 기록은 `dom` 과 따로인 `RefCell` 에 `NodeId` 로 쌓고 **전달 때** 감싼다. 그리고 `innerHTML =` 는 옛 자식을 묘비로 만들고(`js/element.rs` 194–208) `makeNode` 는 죽은 id 에 `null` 을 준다(1364–1370) — `removedNodes` 에 `null` 이 들어간다. → D11.
+4. **MO 훅을 `mb-dom` 한 곳에 두면 Chrome 이 안 내는 기록이 생긴다.** 타이핑은 `value` 콘텐츠 속성을 쓰고(`state/editing.rs` 26·55, `state/ime.rs` 212), 체크 토글은 `checked` 속성을 쓴다(`js/boot/activation_boot.js` 30). 훅은 **콘텐츠 속성 API 층**(`setAttribute`·`removeAttribute`·반사 설정자)에 둔다. Rust 훅은 `dom.borrow_mut()` 를 쥔 채 돌므로 기록은 `dom` 과 따로인 `RefCell` 에 `NodeId` 로 쌓고 **전달 때** 감싼다. 그리고 `innerHTML =` 는 옛 자식을 묘비로 만들고(`js/element.rs` 194–208) `makeNode` 는 죽은 id 에 `null` 을 준다(`js/boot/dom_bootstrap.js` 478–484) — `removedNodes` 에 `null` 이 들어간다. → D11.
 5. **아레나 노드 수 상한은 없다.** `MAX_DOM_DEPTH`(`dom.rs` 73)뿐이다. 초안은 있는 것처럼 썼다. → D11.
 6. **`compatMode` 를 "파서의 quirks 판정 그대로" 줄 수 없다.** `RcDom.quirks_mode` 는 읽히지 않고(`html.rs` 46–96), 조각 파싱 경로(대부분의 테스트 고정물)에는 doctype 이 없고(`drop_doctype: true`), 엔진은 늘 NoQuirks 로 캐스케이드·레이아웃한다(`cascade.rs` 51·309, `layout/mod.rs` 112–116). → 상수 `"CSS1Compat"`(엔진이 실제로 하는 것).
-7. **조각을 아레나 부모로 만들면 선택자가 틀린다.** `MatchingElement::parent_element`(`dom_select.rs` 112–114)는 아무 부모나 돌려준다 — 조각·`ShadowRoot` 가 부모가 되면 `>`·`:first-child`·`closest`·`frag.querySelector` 가 조각을 요소로 본다. 요소 아닌 부모면 `None`. 조각 흉내의 실제 자리도 더 많다(`js/boot/dom_bootstrap.js` `makeFragment` 563–604·`appendChild`/`insertBefore` 의 펼치기 1029–1058, `_isFragment` 사용처 `js/boot/custom_elements_boot.js` 149·`js/boot/insertion_boot.js` 73·`js/boot/platform_boot.js` 272·`js/boot/dom_api_boot.js` 269·683).
+7. **조각을 아레나 부모로 만들면 선택자가 틀린다.** `MatchingElement::parent_element`(`dom_select.rs` 112–114)는 아무 부모나 돌려준다 — 조각·`ShadowRoot` 가 부모가 되면 `>`·`:first-child`·`closest`·`frag.querySelector` 가 조각을 요소로 본다. 요소 아닌 부모면 `None`. 조각 흉내의 실제 자리도 더 많다(`js/boot/dom_bootstrap.js` `makeFragment` 563–604·`appendChild`/`insertBefore` 의 펼치기 143–173, `_isFragment` 사용처 `js/boot/custom_elements_boot.js` 149·`js/boot/insertion_boot.js` 73·`js/boot/platform_boot.js` 272·`js/boot/dom_api_boot.js` 269·683).
 8. **템플릿 ↔ 내용 연결이 정해지지 않았다.** `ElementData` 에 자리가 없어 곁 표가 필요하고, `clone_node`(`dom.rs` 692)·묘비·`nodes_equal`(`dom_api.rs` 270)·직렬화가 내용을 따라가야 한다. `content` 는 `protoFor`(`js/boot/dom_bootstrap.js` 463)로 `HTMLTemplateElement.prototype` 에 둔다(AGENTS.md 태그별 규칙 — `HTMLElement.prototype` 이면 `meta.content` 와 부딪힘). `contentWindow` 도 iframe 프로토타입에.
 9. **목록 마커 글을 넣으면 관찰이 넘친다.** `list-style`·`list-style-type` 은 `ValueKind::Other`(`css/properties.rs` 518–524 — `list-style: none outside` 는 통째로 버려지고 축약 펼치기 없음), `<li>` 에 UA `display: list-item` 이 없다. 그대로 마커 글을 내면 작성자가 `list-style: none` 으로 지운 내비 `<li>` 마다 "•" 가 붙는다. → D6 A 에 `list-style` 축약 파서·UA 기본값·"목록 항목" 정의를 넣고 노력을 올렸다.
 10. **골든 #10 은 Chrome 이 1·1·1 을 냈을 것이다**(`ol` 에 `counter-reset` 없이 `li` 마다 따로 있는 `a` 가 각자 새 카운터를 만든다). #2 의 `before()` 는 요소 **밖**에 넣어 `:empty` 단언과 안 맞았다. → 둘 다 고침.
@@ -58,7 +58,7 @@
 | 공백 | 지금 | 위치 |
 |---|---|---|
 | 노드 종류 | `NodeType` 은 `Element`·`Text` 뿐. 파서가 주석을 버린다. `<template>` 의 내용(rcdom `template_contents`)을 안 걷는다 | `mb-dom/src/dom.rs` 35, `mb-dom/src/html.rs` 256 `create_node` |
-| `DocumentFragment` | JS 껍데기 — 아레나 노드가 아님. `Node.prototype` 접근자·`before`/`append` 가 조각에서 안 됨 | `js/boot/dom_bootstrap.js` `makeFragment` 563–604 · 펼치기 1029–1058, `_isFragment` 사용처 `js/boot/custom_elements_boot.js` 149·`js/boot/insertion_boot.js` 73·`js/boot/platform_boot.js` 272·`js/boot/dom_api_boot.js` 269·683 |
+| `DocumentFragment` | JS 껍데기 — 아레나 노드가 아님. `Node.prototype` 접근자·`before`/`append` 가 조각에서 안 됨 | `js/boot/dom_bootstrap.js` `makeFragment` 563–604 · 펼치기 143–173, `_isFragment` 사용처 `js/boot/custom_elements_boot.js` 149·`js/boot/insertion_boot.js` 73·`js/boot/platform_boot.js` 272·`js/boot/dom_api_boot.js` 269·683 |
 | `innerHTML` | 템플릿에도 자식으로 넣음, 늘 `<body>` 문맥 파싱, 직렬화에 주석·템플릿 내용 분기 없음. 옛 자식은 묘비(떼어 내지 않음) | `js/element.rs` 168–218·194–208·1119–1146, `html.rs` 120–131 |
 | 문서 API | `createComment`·`importNode`·`template.content`·글자 노드 `cloneNode` 없음. `document.referrer`·`document.compatMode` 없음. `outerHTML`·`innerText` 도 없음(6차 범위 밖) | `js/` 전체에 정의 없음(검색 0) |
 | 창 크기 | `window.innerWidth`/`innerHeight`/`outerWidth`/`outerHeight` 없음(`matchMedia` 는 뷰포트를 안다) | `js/boot/dom_globals_boot.js`(창 전역 — `matchMedia` 는 `js/boot/platform_boot.js`) |
@@ -71,7 +71,7 @@
 | 레이아웃 복사 | 생성 상자가 **하나라도** 있으면 스타일 트리 전체를 깊이 복사 — 5차 enwiki 시간 퇴보의 82% | `layout/box_tree.rs` 118 `needs_copy` |
 | 요소 캐스케이드 Bloom | 조상 필터는 걷기에서 유지되지만 요소 캐스케이드는 `None`. 의사 요소 경로는 넘기지만 후보마다 `AncestorHashes` 를 다시 만든다 | `style/cascade.rs` 47·106·331 |
 | 에러 귀속 | 잡히지 않은 에러를 **맨 위 프레임의 URL** 로 귀속(daum 오분류) | `examples/compat_support/classify.rs`, `error_location` |
-| 받기 시간 제한 | 엔진·보충 모두 공유 에이전트, 시간 제한 없음 — 보충은 5차 3e 에서 11.5분 대기, 엔진은 멈춘 서버가 라이브 탐색을 얼린다(JS 안에서 막고 받음) | `mb-page/src/net.rs` 461 `build_agent`, `scripts/compat-corpus.sh` 449 |
+| 받기 시간 제한 | 엔진·보충 모두 공유 에이전트, 시간 제한 없음 — 보충은 5차 3e 에서 11.5분 대기, 엔진은 멈춘 서버가 라이브 탐색을 얼린다(JS 안에서 막고 받음) | `mb-page/src/net.rs` 461 `build_agent`, `scripts/compat-corpus.sh` 450 |
 | 노드 수 상한 | 없음(`MAX_DOM_DEPTH` 만) | `dom.rs` 73 |
 | 마이크로태스크 상한 | 없음(`drain_microtasks` 는 큐가 빌 때까지, 인터럽트 처리기 없음) | `js/exec.rs` 274–287 |
 
@@ -341,7 +341,7 @@ naver 의 본문 모듈은 robots 가 막아 영영 녹화할 수 없다. 엔진
 ## 0단계 — 측정 정비
 
 ### 목표
-6차 지표의 정의를 바꾸고, 옛 엔진(5.5차 끝 `2f87f46`)으로 `r6-base` 를 잰다. **⑦ 기준 다시 재기**: 위 168.9·150.3 은 5.5차 전 엔진 값이다 — 5.5차 Q2(시스템 글꼴 한 번 매핑)가 차가운 레이아웃을 줄였으므로(hani 134 → 75 ms 등) 0단계에서 `fdb3b3a`·`2f87f46` 를 같은 세션에서 번갈아 다시 재고 이 문서의 기준 칸을 고친다(enwiki 목표 `fdb3b3a` × 1.05 는 그대로 두되 `2f87f46` 값도 함께 적어 5.5차 몫을 가른다).
+6차 지표의 정의를 바꾸고, 옛 엔진(5.5차 끝 `2f87f46`)으로 `r6-base` 를 잰다. **⑦ 기준 다시 재기**: 위 168.9·150.3 은 절대값으로 쓰지 않는다. 5.5차 코퍼스 기록의 enwiki `style_layout_ms` 는 `r5-final` 168.9 → `r55-base` 184.9(**같은 코드** — ×1.09, 세션 간 흔들림) → `r55-q3` 190.5 다. 5.5차 Q2(시스템 글꼴 한 번 매핑)는 **첫** 레이아웃만 줄이고(hani 134 → 75 ms) 5회 최솟값은 폰트 캐시가 데워진 뒤라 거의 그대로다. 그래서 0단계에서 `fdb3b3a`·`2f87f46` 를 같은 세션에서 번갈아 재어(D9) 이 문서의 기준 칸을 고친다 — enwiki 목표 `fdb3b3a` × 1.05 는 그대로, `2f87f46` 값도 함께 적어 툴체인(1.94.1 → 1.100.1)·의존성 몫을 가른다. **옛 엔진 빌드 함정**: `fdb3b3a`(와 `19798dc`)에는 5.5차 3단계의 `[profile.release.build-override] strip = false` 가 없어 Xcode 27.2 에서 깨끗한 release 빌드가 E0463(`rquickjs_macro`)으로 실패한다 — 따로 작업 트리에서 `CARGO_PROFILE_RELEASE_BUILD_OVERRIDE_STRIP=false` 로 빌드(코드 그대로)하고, 그 작업 트리는 자기 `rust-toolchain.toml`(1.94.1)을 쓴다.
 
 ### 세부 항목
 - **P1 보충 시간 제한·UA**(D8·D1): `net::survey_refetch` 전용 에이전트(`timeout_global(30s)`, UA 는 D1 결정). `compat-corpus.sh` `refetch_list_file` 은 자식마다 감시. 테스트: 응답 안 하는 로컬 소켓으로 30초 안에 실패.
@@ -391,12 +391,12 @@ P2 가 콜백의 "등록한 스크립트"를 잘못 잡으면 ④ 첫 에러가 
 ### 세부 항목
 - **1a 주석 노드**(D4):
   - `mb-dom` `NodeType::Comment { data }`. 파서는 주석을 노드로 만든다(`html.rs` 256 `create_node`). `innerHTML` 설정·읽기가 주석을 왕복(`serialize_node` 에 분기).
-  - JS: `makeNode` 가 `nodeType 8` 을 감쌈, `Comment` 생성자·`instanceof`, `data`/`nodeValue`/`textContent`/`length`, `document.createComment`, TreeWalker·NodeIterator `SHOW_COMMENT`(`traversal.rs`).
+  - JS: `makeNode` 가 `nodeType 8` 을 감쌈, `Comment` 생성자·`instanceof`, `data`/`nodeValue`/`textContent`/`length`, `document.createComment`, TreeWalker·NodeIterator `SHOW_COMMENT`(`js/boot/traversal_boot.js` 64–69 — 거르기는 JS).
   - **무시하는 곳**(확인 목록 — 각각 테스트): 스타일 걷기·박스 트리·인라인 글 모음·요소의 `textContent`·`:empty`·`:nth-*`·`:first-child`/`:last-child`·`children`/`childElementCount`/`firstElementChild`·관찰 색인(`mb-agent/src/index.rs` `visit`·`push_text`)·이름 계산(`role.rs`)·`nodes_equal`(`dom_api.rs` 270 — 주석도 비교)·`insertion.rs` 의 삽입 검사.
 - **1b 조각 = 아레나 노드**(D4 A):
   - `NodeType::DocumentFragment`. 부모 없는 뿌리로 아레나에 산다(`roots()` 에 안 넣음 — 스타일·뷰 뿌리는 문서 하나 그대로).
   - 선택자 `MatchingElement::parent_element`(`dom_select.rs` 112–114)는 요소 아닌 부모면 `None`. `frag.querySelector` 는 조각 아래를 검색(조각 자신은 맞지 않음).
-  - JS 조각 흉내(`js/boot/dom_bootstrap.js` `makeFragment` 563–604·펼치기 1029–1058, `_isFragment` 사용처 다섯)를 아레나 연산으로 교체. 조각을 붙이면 자식을 옮기고 조각은 비움(명세).
+  - JS 조각 흉내(`js/boot/dom_bootstrap.js` `makeFragment` 563–604·펼치기 143–173, `_isFragment` 사용처 다섯)를 아레나 연산으로 교체. 조각을 붙이면 자식을 옮기고 조각은 비움(명세).
   - `<template>`: 템플릿 ↔ 내용 조각은 **곁 표**(`BTreeMap<NodeId, NodeId>` — `ElementData` 에 자리 없음). 파서가 `template_contents` 를 그 조각으로 옮김. 템플릿 `innerHTML` 설정은 **내용 조각**을 비우고 **템플릿 문맥**으로 파싱해 넣음(지금은 늘 `<body>` 문맥 — `html.rs` 120–131 에 문맥 인자), 읽기는 내용을 직렬화. `content` 는 `protoFor`(`js/boot/dom_bootstrap.js` 463)로 `HTMLTemplateElement.prototype` 에. 템플릿 자식은 렌더·관찰 안 함(확인).
   - `clone_node`(`dom.rs` 692)는 템플릿이면 내용도 복제(명세 복제 단계), 글자·주석·조각도 복제. `document.importNode`. 묘비·문서 회수가 내용 조각을 따라감.
 - **1c 작은 문서 API**(D7) + **D11 일부**: `document.referrer` · `document.compatMode`(상수) · `innerWidth`/`innerHeight`/`outerWidth`/`outerHeight` · `iframe.contentWindow`(iframe 프로토타입, 최소) · `el.style` `has`/`ownKeys` · `removeAttributeNode`(D7 결정대로) · 노드 수 상한 · `innerHTML =` 떼어 내기 · 엔진 받기 시간 제한.
@@ -468,7 +468,7 @@ P2 가 콜백의 "등록한 스크립트"를 잘못 잡으면 ④ 첫 에러가 
   - `style_tree_inner`(`style/mod.rs` 439–535)의 순서: 요소에 들어갈 때 reset → set → increment 적용(`display:none` 은 건너뜀, `display:contents` 는 셈, `list-item` 은 암묵 `list-item` 증가) → **`::before` 계산**(자기 `counter-increment` 포함 — enwiki 가 기대, 호스트 해시가 Bloom 에 있을 때) → 자식 재귀 → **`::after` 계산** → 나갈 때 이 요소의 자식들이 만든 인스턴스를 꺼냄. 지금의 `generated_content` 를 둘로 나눈다.
   - 상태: `Cascade` 의 `RefCell`(`ancestor_filter` 처럼 — `style/mod.rs` 320·422), **패스마다 새로**(`getComputedStyle`·probe 가 따로 패스를 돌림).
   - 이름·관찰: 계산된 상자 내용(카운터 글 포함, `var()` 포함)에서 이름, `list-style-type` 이 `none` 이 아닌 목록 항목의 마커 글을 관찰 글 앞에.
-- **3d 작은 레이아웃**(D10): `-webkit-sticky` 키워드 별칭(`css/properties.rs` 647·`supports.rs` 41), taffy 경계 잎 `width`+`flex-grow`(`measure_boundary` → `legacy_block_layout` 이 선언 폭을 다시 씀 — taffy 의 확정 폭으로 덮음, `legacy_width` 의 `%` 경우처럼 `taffy_bridge.rs` 528).
+- **3d 작은 레이아웃**(D10): `-webkit-sticky` 키워드 별칭(`css/properties.rs` 647·`supports.rs` 41), taffy 경계 잎 `width`+`flex-grow`(`measure_boundary` → `legacy_block_layout` 이 선언 폭을 다시 씀 — taffy 의 확정 폭으로 덮음, `legacy_width` 의 `%` 경우처럼 `taffy_bridge.rs` 529).
 
 ### 설계 결정 (3단계)
 - 3a·3b 는 **동작 변화 0** 이어야 한다(요소 diff 0, 상자 같음) — 시간만 바뀜. 각각 따로 라벨, ⑦ 방식으로 잼.
