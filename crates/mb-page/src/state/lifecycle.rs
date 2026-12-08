@@ -10,7 +10,7 @@ use std::sync::mpsc;
 use crate::dom::NodeId;
 use crate::{
     async_runtime,
-    navigation::{LoadOutcome, LoadedDocument, NavigationRequest, load_remote_document_guarded},
+    navigation::{LoadOutcome, LoadedDocument, NavigationRequest},
     net,
 };
 
@@ -252,8 +252,9 @@ impl BrowserState {
         let (sender, receiver) = mpsc::channel();
         let wake = self.navigation_wake.clone();
         let guard = self.hop_guard();
+        let options = self.load_options();
         async_runtime::handle().spawn_blocking(move || {
-            let _ = sender.send(run_guarded_load(&request, guard));
+            let _ = sender.send(run_guarded_load(&request, options, guard));
             // Poke the shell's `EventLoopProxy` so the next frame fires
             // immediately. Without this the main thread would have to
             // poll `pending_navigation.is_some()` via
@@ -312,11 +313,16 @@ impl BrowserState {
         let target = url.to_string();
         let wake = self.navigation_wake.clone();
         let guard = self.hop_guard();
+        let options = self.load_options();
         async_runtime::handle().spawn_blocking(move || {
             // The worker thread owns the blocking `load_remote_document` call.
             // Send may fail if the BrowserState was dropped while the load
             // was in flight (e.g. window close mid-fetch); ignore that case.
-            let _ = sender.send(run_guarded_load(&NavigationRequest::get(target), guard));
+            let _ = sender.send(run_guarded_load(
+                &NavigationRequest::get(target),
+                options,
+                guard,
+            ));
             // Wake the main thread so the next frame fires immediately;
             // same rationale as `spawn_navigation`.
             if let Some(hook) = wake {
@@ -412,6 +418,7 @@ impl BrowserState {
         error_title: &str,
         landing: Landing,
     ) {
+        let mut deferred = crate::navigation::Deferred::default();
         let (entry, favicon) = match result {
             Ok(loaded) => (
                 HistoryEntry {
@@ -427,7 +434,10 @@ impl BrowserState {
                     content_language: loaded.content_language,
                     link_sheets: loaded.link_sheets,
                 },
-                loaded.favicon,
+                {
+                    deferred = loaded.deferred;
+                    loaded.favicon
+                },
             ),
             Err(error) => {
                 eprintln!("{error}");
@@ -443,6 +453,8 @@ impl BrowserState {
         // commit so a push doesn't snapshot the new icon onto the
         // *previous* page's history record.
         self.favicon = favicon;
+        // Images a progressive load left for now (compat round 7 4b).
+        self.start_deferred_loads(deferred);
     }
 
     /// Returns true while a navigation is awaiting its worker thread.
@@ -454,12 +466,18 @@ impl BrowserState {
 }
 
 // Worker-side load: follow redirects hop by hop, asking the guard first.
-fn run_guarded_load(request: &NavigationRequest, mut guard: HopGuard) -> super::WorkerResult {
+fn run_guarded_load(
+    request: &NavigationRequest,
+    options: crate::navigation::LoadOptions,
+    mut guard: HopGuard,
+) -> super::WorkerResult {
     let outcome =
-        load_remote_document_guarded(request, &mut |hop| match net::Url::parse(&hop.url) {
-            Ok(url) => guard.allow(&hop.method, url),
-            // Unparseable hop: let the loader report it as a load error.
-            Err(_) => true,
+        crate::navigation::load_remote_document_guarded_with(request, options, &mut |hop| {
+            match net::Url::parse(&hop.url) {
+                Ok(url) => guard.allow(&hop.method, url),
+                // Unparseable hop: let the loader report it as a load error.
+                Err(_) => true,
+            }
         });
     super::WorkerResult {
         outcome,

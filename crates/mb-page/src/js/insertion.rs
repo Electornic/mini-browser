@@ -31,12 +31,14 @@
 //     drains). Its label is `{document}#dynamic-{n}`, its source goes into
 //     `sources` for `near`, an exception goes through `__mb_report_error`
 //     ("Uncaught in script: …");
-//   * external: fetched right there (blocking `net::load_script`, the same
-//     cache — http(s) only), then run as a task from `drain_pending_jobs`
-//     (`JsRuntime::run_script_tasks`), `load` / `error` fired after it. The
-//     fetch is blocking, so arrival order = insertion order: one FIFO serves
-//     both the async default and the `async = false` "in insertion order"
-//     list.
+//   * external: its fetch starts right there on a worker (`net::load_script`,
+//     the same cache — http(s) only; compat round 7 4b: scripts a page
+//     inserts together download together instead of one after another),
+//     then it runs as a task from `drain_pending_jobs`
+//     (`JsRuntime::run_script_tasks`), which waits for its body, and
+//     `load` / `error` fire after it. Tasks still run in insertion order:
+//     one FIFO serves both the async default and the `async = false` "in
+//     insertion order" list.
 // JSON-LD and other non-JS types are started and skipped; module scripts are
 // counted and wait for step 3d. At most `MAX_DYNAMIC_SCRIPTS` run per
 // document (one console line, then the rest are skipped).
@@ -58,6 +60,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::rc::Rc;
+use std::sync::mpsc;
 
 use rquickjs::{Ctx, Result, prelude::Func};
 
@@ -76,14 +79,95 @@ pub(super) struct ScriptTask {
     /// The `src` value as written — the label errors are located by, like a
     /// parser-inserted external script's.
     pub(super) label: String,
-    /// `None` = the fetch failed or the URL isn't http(s): `error`.
-    pub(super) body: Option<String>,
+    /// Ready `None` = the fetch failed or the URL isn't http(s): `error`.
+    pub(super) body: ScriptBody,
     /// A module script (round 5 3d): run through the module loader.
     /// `label` is then the absolute URL (external) or `{doc}#dynamic-n`.
     pub(super) module: bool,
     /// It has a `src` (only `load` / `error` for those; an inline module
     /// still gets `error` when its imports fail).
     pub(super) external: bool,
+}
+
+/// A dynamic script's body: there already, or still downloading on a
+/// worker (compat round 7 4b).
+pub(super) enum ScriptBody {
+    Ready(Option<String>),
+    Fetching {
+        receiver: mpsc::Receiver<std::result::Result<String, net::NetworkError>>,
+        /// What came back, once [`Self::arrived`] saw it.
+        arrived: Option<std::result::Result<String, net::NetworkError>>,
+        /// `[script]` / `[module]` — the stderr line a failure prints.
+        tag: &'static str,
+        shown: String,
+    },
+}
+
+impl ScriptBody {
+    /// Start downloading `url` with `load` on a worker.
+    fn fetch(
+        url: net::Url,
+        tag: &'static str,
+        load: fn(&net::Url) -> std::result::Result<String, net::NetworkError>,
+    ) -> Self {
+        let shown = super::error_location::display_url(&url.to_string());
+        let (sender, receiver) = mpsc::channel();
+        crate::async_runtime::handle().spawn_blocking(move || {
+            let _ = sender.send(load(&url));
+        });
+        ScriptBody::Fetching {
+            receiver,
+            arrived: None,
+            tag,
+            shown,
+        }
+    }
+
+    /// Whether the body is here (or the download is over), without
+    /// waiting.
+    pub(super) fn arrived(&mut self) -> bool {
+        match self {
+            ScriptBody::Ready(_) => true,
+            ScriptBody::Fetching {
+                receiver, arrived, ..
+            } => {
+                if arrived.is_none() {
+                    match receiver.try_recv() {
+                        Ok(result) => *arrived = Some(result),
+                        Err(mpsc::TryRecvError::Empty) => return false,
+                        Err(mpsc::TryRecvError::Disconnected) => {
+                            *arrived = Some(Err(net::NetworkError::Io(
+                                "download worker went away".into(),
+                            )));
+                        }
+                    }
+                }
+                true
+            }
+        }
+    }
+
+    /// The body, waiting for the download if it is still running; a
+    /// failure prints its line (and the D11 console line for a timeout).
+    pub(super) fn wait(self, console: &ConsoleBuffer) -> Option<String> {
+        match self {
+            ScriptBody::Ready(body) => body,
+            ScriptBody::Fetching {
+                receiver,
+                arrived,
+                tag,
+                shown,
+            } => match arrived.or_else(|| receiver.recv().ok()) {
+                Some(Ok(body)) => Some(body),
+                Some(Err(err)) => {
+                    eprintln!("{tag} {shown}: {err:?}");
+                    note_timeout(console, &shown, &err);
+                    None
+                }
+                None => None,
+            },
+        }
+    }
 }
 
 /// One document's dynamic script state (lives in its `JsRuntime`).
@@ -104,6 +188,14 @@ impl DynamicScripts {
 
     pub(super) fn has_tasks(&self) -> bool {
         !self.tasks.is_empty()
+    }
+
+    /// Put tasks back at the front, in order (their downloads are still
+    /// running — compat round 7 4b).
+    pub(super) fn requeue_front(&mut self, tasks: Vec<ScriptTask>) {
+        for task in tasks.into_iter().rev() {
+            self.tasks.push_front(task);
+        }
     }
 }
 
@@ -227,10 +319,11 @@ fn prepare(ctx: &Ctx<'_>, env: &Env, id: NodeId) -> i32 {
         let task = match src {
             Some(src) => {
                 let url = super::util::resolve_against_document(&document_url, src.trim());
-                let body = if src.trim().is_empty() {
-                    None
-                } else {
-                    fetch_module(env, &url)
+                let body = match net::Url::parse(&url) {
+                    Ok(parsed) if !src.trim().is_empty() => {
+                        ScriptBody::fetch(parsed, "[module]", net::load_module_script)
+                    }
+                    _ => ScriptBody::Ready(None),
                 };
                 ScriptTask {
                     node: id,
@@ -243,7 +336,7 @@ fn prepare(ctx: &Ctx<'_>, env: &Env, id: NodeId) -> i32 {
             None => ScriptTask {
                 node: id,
                 label: next_dynamic_label(env),
-                body: Some(script_text(env, id)),
+                body: ScriptBody::Ready(Some(script_text(env, id))),
                 module: true,
                 external: false,
             },
@@ -254,7 +347,7 @@ fn prepare(ctx: &Ctx<'_>, env: &Env, id: NodeId) -> i32 {
     let Some(src) = src else {
         return RUN_INLINE;
     };
-    let body = fetch_script(env, &document_url, &src);
+    let body = fetch_script(&document_url, &src);
     env.dynamic.borrow_mut().tasks.push_back(ScriptTask {
         node: id,
         label: src,
@@ -263,21 +356,6 @@ fn prepare(ctx: &Ctx<'_>, env: &Env, id: NodeId) -> i32 {
         external: true,
     });
     STARTED
-}
-
-/// A dynamic module entry's body: http(s) only, a JavaScript MIME type
-/// (`net::load_module_script`), else `None` — `error`.
-fn fetch_module(env: &Env, url: &str) -> Option<String> {
-    let parsed = net::Url::parse(url).ok()?;
-    match net::load_module_script(&parsed) {
-        Ok(body) => Some(body),
-        Err(err) => {
-            let shown = super::error_location::display_url(url);
-            eprintln!("[module] {shown}: {err:?}");
-            note_timeout(&env.console, &shown, &err);
-            None
-        }
-    }
 }
 
 /// One console line when the engine gave up on a slow subresource (D11) —
@@ -317,25 +395,20 @@ fn next_dynamic_label(env: &Env) -> String {
     format!("{page}#dynamic-{n}")
 }
 
-/// The body of `src` resolved against the document, or `None`: an empty
-/// `src`, a URL that isn't http(s) (`data:` / `blob:` / `javascript:` never
-/// run — compat round 5 보안), a failed or non-200 fetch. Blocking, through
-/// the same cache as every other subresource.
-fn fetch_script(env: &Env, document_url: &str, src: &str) -> Option<String> {
+/// The body of `src` resolved against the document, downloading on a
+/// worker — or ready `None`: an empty `src`, a URL that isn't http(s)
+/// (`data:` / `blob:` / `javascript:` never run — compat round 5 보안);
+/// a failed or non-200 fetch is `None` when the task waits for it. The
+/// same cache as every other subresource.
+fn fetch_script(document_url: &str, src: &str) -> ScriptBody {
     let src = src.trim();
     if src.is_empty() {
-        return None;
+        return ScriptBody::Ready(None);
     }
     let url = super::util::resolve_against_document(document_url, src);
-    let url = net::Url::parse(&url).ok()?;
-    match net::load_script(&url) {
-        Ok(body) => Some(body),
-        Err(err) => {
-            let shown = super::error_location::display_url(&url.to_string());
-            eprintln!("[script] {shown}: {err:?}");
-            note_timeout(&env.console, &shown, &err);
-            None
-        }
+    match net::Url::parse(&url) {
+        Ok(url) => ScriptBody::fetch(url, "[script]", net::load_script),
+        Err(_) => ScriptBody::Ready(None),
     }
 }
 

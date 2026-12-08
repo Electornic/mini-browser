@@ -104,8 +104,20 @@ impl Cache {
         })
     }
 
-    /// The round trip a cache answer stands in for.
-    fn hold(&self) {
+    /// The round trip a cache answer stands in for. `MB_NET_CACHE_TRACE=1`
+    /// prints each answer (kind, URL, thread, ms since the first) — which
+    /// waits line up one after another before the first paint (round 7 4b).
+    fn hold(&self, kind: RequestKind, url: &Url) {
+        if std::env::var_os("MB_NET_CACHE_TRACE").is_some() {
+            static EPOCH: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+            let epoch = EPOCH.get_or_init(std::time::Instant::now);
+            eprintln!(
+                "[net] {:>6} ms {:?} {} {url}",
+                epoch.elapsed().as_millis(),
+                std::thread::current().id(),
+                kind.as_str()
+            );
+        }
         if let Some(delay) = self.delay {
             note(|stats| stats.delayed += 1);
             std::thread::sleep(delay);
@@ -134,11 +146,11 @@ impl Cache {
         let meta_path = self.dir.join(format!("{key}.meta"));
         let body_path = self.dir.join(format!("{key}.body"));
         if let Some(hit) = read_entry(&meta_path, &body_path, &identity) {
-            self.hold();
+            self.hold(kind, url);
             return Ok(hit);
         }
         if self.offline {
-            self.hold();
+            self.hold(kind, url);
             note(|stats| {
                 stats.offline_misses.push(format!("{method} {url}"));
                 stats.misses.push(SurveyMiss {

@@ -26,7 +26,10 @@
 // linked sheets — to compare with round 5.5's numbers.
 // "first paint" = the load (fetch + parse + scripts, before any frame) +
 // the first frame; with MB_NET_CACHE_DELAY_MS (round 7 0d) the load pays a
-// round trip per request. MB_REPLAY_OPEN_ONLY=1 stops after the open phase.
+// round trip per request. Images arrive after the first paint as in
+// mb-shell (round 7 4b — "images in" says when); MB_REPLAY_ALL_IMAGES=1
+// loads them first, as before. MB_REPLAY_OPEN_ONLY=1 stops after the open
+// phase.
 // MB_REPLAY_MUTATIONS=1 records the page's own DOM changes (a
 // MutationObserver) through the typing and the scroll and prints them by
 // kind after each — what makes a frame restyle besides our own edits.
@@ -37,7 +40,7 @@
 use std::time::{Duration, Instant};
 
 use mb_page::input::{ImeEvent, WindowInput};
-use mb_page::state::{BrowserState, initial_state, install_fonts};
+use mb_page::state::{BrowserState, initial_state_with, install_fonts};
 use mb_shell::window::Canvas;
 
 const WIDTH: usize = 800;
@@ -64,6 +67,8 @@ struct Replay {
     mouse: Option<(f32, f32)>,
     left_held: bool,
     samples: Vec<Sample>,
+    /// Ms after the load when deferred images landed (round 7 4b).
+    images_in: Option<f64>,
 }
 
 impl Replay {
@@ -88,7 +93,11 @@ impl Replay {
         let started = Instant::now();
         let clock = self.clock_ms();
         self.browser.set_caret_clock(clock);
+        let images_pending = self.browser.has_deferred_loads();
         let scene = self.browser.display_scene(WIDTH, HEIGHT, &input);
+        if images_pending && !self.browser.has_deferred_loads() {
+            self.images_in = Some(ms(started - self.start));
+        }
         let listed = Instant::now();
         let built = self.clock_ms();
         self.browser.set_frame_built_clock(built);
@@ -269,7 +278,12 @@ fn main() {
     let browser = if std::env::var_os("MB_REPLAY_SHELL_LOAD").is_some() {
         pre_0a_start(&url)
     } else {
-        initial_state(Some(url.clone()))
+        // As mb-shell loads it: images after the first paint (round 7
+        // 4b); MB_REPLAY_ALL_IMAGES=1 waits for them as before.
+        initial_state_with(
+            Some(url.clone()),
+            std::env::var_os("MB_REPLAY_ALL_IMAGES").is_none(),
+        )
     };
     install_fonts(&browser.font_data);
     let load_ms = ms(load.elapsed());
@@ -292,6 +306,7 @@ fn main() {
         mouse: None,
         left_held: false,
         samples: Vec::new(),
+        images_in: None,
     };
 
     // 1. The first frame and the page settling (timers, late scripts).
@@ -301,6 +316,12 @@ fn main() {
             "first paint: {:.0} ms (load {load_ms:.0} + first frame {:.0})",
             load_ms + first.total_ms,
             first.total_ms
+        );
+    }
+    if let Some(at) = replay.images_in {
+        println!(
+            "images in: {:.0} ms (load {load_ms:.0} + {at:.0})",
+            load_ms + at
         );
     }
     if std::env::var_os("MB_REPLAY_OPEN_ONLY").is_some() {

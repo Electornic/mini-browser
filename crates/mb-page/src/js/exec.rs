@@ -185,11 +185,22 @@ impl JsRuntime {
     /// fires at it. Returns whether there were any. Called from the
     /// [`Self::drain_pending_jobs`] loop, never from inside a JS call.
     fn run_script_tasks(&mut self) -> bool {
-        let tasks = self.dynamic_scripts.borrow_mut().take_tasks();
+        let mut tasks = self.dynamic_scripts.borrow_mut().take_tasks();
+        if !self.wait_for_downloads.get() {
+            // The shell (compat round 7 4b): run the ones whose bodies are
+            // here, in order, up to the first still downloading; that one
+            // and the rest wait for a later frame.
+            if let Some(first) = tasks.iter_mut().position(|t| !t.body.arrived()) {
+                let later = tasks.split_off(first);
+                self.dynamic_scripts.borrow_mut().requeue_front(later);
+            }
+        }
         if tasks.is_empty() {
             return false;
         }
-        for task in tasks {
+        for mut task in tasks {
+            let body = std::mem::replace(&mut task.body, insertion::ScriptBody::Ready(None))
+                .wait(&self.console);
             if task.module {
                 // Module scripts (3d): `error` when the graph didn't load
                 // (inline or external), else `load` for an external one.
@@ -197,12 +208,12 @@ impl JsRuntime {
                 let script = if task.external {
                     ModuleScript::External {
                         url: task.label,
-                        body: task.body,
+                        body,
                     }
                 } else {
                     ModuleScript::Inline {
                         label: task.label,
-                        source: task.body.unwrap_or_default(),
+                        source: body.unwrap_or_default(),
                     }
                 };
                 let ok = match self.run_module(script) {
@@ -229,8 +240,8 @@ impl JsRuntime {
                 }
                 continue;
             }
-            let fetched = task.body.is_some();
-            if let Some(body) = task.body {
+            let fetched = body.is_some();
+            if let Some(body) = body {
                 self.sources
                     .borrow_mut()
                     .insert(task.label.clone(), Rc::from(body.as_str()));

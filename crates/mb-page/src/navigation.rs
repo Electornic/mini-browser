@@ -30,6 +30,33 @@ pub struct LoadedDocument {
     /// The response's `Content-Language` header, as sent (`:lang()`'s last
     /// fallback — compat round 4 step 4c).
     pub content_language: Option<String>,
+    /// What [`LoadOptions::defer_images`] left for after the first paint.
+    pub deferred: Deferred,
+}
+
+/// How a navigation loads its subresources.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct LoadOptions {
+    /// Leave images and the favicon out of the load (compat round 7 4b):
+    /// the document lands — sheets, fonts and scripts as always — and the
+    /// window fetches them after its first paint (`Deferred`), so a slow
+    /// image no longer holds the first frame back. Off for every caller
+    /// that observes the page (tests, the agent, the corpus probe): they
+    /// see the images in the first frame as before.
+    pub defer_images: bool,
+}
+
+/// Subresources a load left for after the first paint.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Deferred {
+    pub images: Vec<net::Url>,
+    pub favicon: Option<net::Url>,
+}
+
+impl Deferred {
+    pub fn is_empty(&self) -> bool {
+        self.images.is_empty() && self.favicon.is_none()
+    }
 }
 
 /// The HTTP request behind a navigation. Link clicks and the URL bar are a
@@ -99,6 +126,15 @@ pub fn load_remote_document_guarded(
     request: &NavigationRequest,
     allow_hop: &mut dyn FnMut(&NavigationRequest) -> bool,
 ) -> LoadOutcome {
+    load_remote_document_guarded_with(request, LoadOptions::default(), allow_hop)
+}
+
+/// [`load_remote_document_guarded`] with [`LoadOptions`].
+pub fn load_remote_document_guarded_with(
+    request: &NavigationRequest,
+    options: LoadOptions,
+    allow_hop: &mut dyn FnMut(&NavigationRequest) -> bool,
+) -> LoadOutcome {
     let mut current = request.clone();
     for _ in 0..=MAX_REDIRECTS {
         let url = match net::Url::parse(&current.url) {
@@ -120,7 +156,7 @@ pub fn load_remote_document_guarded(
         if !matches!(status, 301 | 302 | 303 | 307 | 308) {
             let mut fetch_result = fetch_result;
             fetch_result.final_url = keep_fragment(fetch_result.final_url, &url);
-            return LoadOutcome::Loaded(Box::new(document_from_response(fetch_result)));
+            return LoadOutcome::Loaded(Box::new(document_from_response(fetch_result, options)));
         }
         let Some(location) = fetch_result.response.header("location") else {
             return LoadOutcome::Loaded(Box::new(Err(describe_network_error(
@@ -166,7 +202,10 @@ fn keep_fragment(url: net::Url, request: &net::Url) -> net::Url {
     net::Url::parse(&format!("{url}#{fragment}")).unwrap_or(url)
 }
 
-fn document_from_response(fetch_result: net::FetchResult) -> Result<LoadedDocument, String> {
+fn document_from_response(
+    fetch_result: net::FetchResult,
+    options: LoadOptions,
+) -> Result<LoadedDocument, String> {
     // This function is the app-facing loader. It translates low-level fetch/content-type details
     // into "what document should the browser show?".
     let total = profile::Span::start("navigation::load_remote_document");
@@ -197,6 +236,7 @@ fn document_from_response(fetch_result: net::FetchResult) -> Result<LoadedDocume
             favicon: None,
             content_language,
             link_sheets: HashMap::new(),
+            deferred: Deferred::default(),
         });
     }
 
@@ -210,8 +250,40 @@ fn document_from_response(fetch_result: net::FetchResult) -> Result<LoadedDocume
         .map_err(|error| format!("html parse error {}", error.position))?;
     // Subresources below never fail the navigation — only the document
     // response above can (AGENTS.md "Robustness Rules" 1).
-    let link_sheets = profile::time_block("navigation::load_stylesheets", || {
-        resource::load_link_sheets(&document, &final_url)
+    //
+    // Two rounds of parallel fetches (compat round 7 4b — they used to be
+    // five in a row: sheets, fonts, images, scripts, favicon): what the
+    // document names (sheets, scripts, the favicon), then what the sheets
+    // name (fonts, `background-image`s) with the `<img>`s. With
+    // `defer_images` the images and the favicon are left to the window.
+    let favicon_url = resource::favicon_url(&document, &final_url);
+    let script_requests = resource::script_requests(&document, &final_url);
+    let sheet_requests = resource::link_sheet_requests(&document, &final_url);
+    let (link_sheets, external_scripts, favicon) = std::thread::scope(|scope| {
+        let scripts = scope.spawn(|| {
+            profile::time_block("navigation::load_scripts", || {
+                resource::fetch_scripts(&script_requests)
+            })
+        });
+        // Favicon failures (no `<link rel="icon">`, broken URL, network
+        // 404, unsupported codec) silently fall back to "no icon" — the
+        // rest of the page is still useful, mirroring how broken
+        // stylesheets and missing images degrade.
+        let favicon = (!options.defer_images).then(|| {
+            scope.spawn(|| {
+                profile::time_block("navigation::load_favicon", || {
+                    favicon_url.as_ref().and_then(resource::fetch_favicon)
+                })
+            })
+        });
+        let link_sheets = profile::time_block("navigation::load_stylesheets", || {
+            resource::fetch_link_sheets(&sheet_requests)
+        });
+        (
+            link_sheets,
+            scripts.join().unwrap_or_default(),
+            favicon.and_then(|f| f.join().ok().flatten()),
+        )
     });
     // Fonts and `background-image`s come from the sheets as the document
     // loaded them (a dynamic link's are not fetched — 3c).
@@ -219,25 +291,35 @@ fn document_from_response(fetch_result: net::FetchResult) -> Result<LoadedDocume
         .iter()
         .map(resource::LinkSheet::scoped)
         .collect();
-    let font_data = profile::time_block("navigation::load_fonts", || {
-        resource::load_fonts(&stylesheets, &final_url)
+    let image_urls = resource::image_urls_to_load(&document, &stylesheets, &final_url);
+    let (font_data, images) = std::thread::scope(|scope| {
+        let images = (!options.defer_images).then(|| {
+            scope.spawn(|| {
+                profile::time_block("navigation::load_images", || {
+                    resource::fetch_images(&image_urls)
+                })
+            })
+        });
+        let font_data = profile::time_block("navigation::load_fonts", || {
+            resource::load_fonts(&stylesheets, &final_url)
+        });
+        (
+            font_data,
+            images.and_then(|i| i.join().ok()).unwrap_or_default(),
+        )
     });
-    let images = profile::time_block("navigation::load_images", || {
-        resource::load_images(&document, &stylesheets, &final_url)
-    })
-    .into_iter()
-    .map(|image| (image.url.to_string(), image))
-    .collect();
-    let external_scripts = profile::time_block("navigation::load_scripts", || {
-        resource::load_scripts(&document, &final_url)
-    });
-    // Favicon failures (no `<link rel="icon">`, broken URL, network 404,
-    // unsupported codec) silently fall back to "no icon" — the rest of
-    // the page is still useful, mirroring how broken stylesheets and
-    // missing images degrade.
-    let favicon = profile::time_block("navigation::load_favicon", || {
-        resource::load_favicon(&document, &final_url)
-    });
+    let images = images
+        .into_iter()
+        .map(|image| (image.url.to_string(), image))
+        .collect();
+    let deferred = if options.defer_images {
+        Deferred {
+            images: image_urls,
+            favicon: favicon_url,
+        }
+    } else {
+        Deferred::default()
+    };
     total.end();
     Ok(LoadedDocument {
         document_html: html,
@@ -252,6 +334,7 @@ fn document_from_response(fetch_result: net::FetchResult) -> Result<LoadedDocume
         final_url,
         favicon,
         content_language,
+        deferred,
     })
 }
 

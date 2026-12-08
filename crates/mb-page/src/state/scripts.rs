@@ -8,6 +8,8 @@ impl BrowserState {
     // (network failure, missing entry) are silently dropped — same degradation
     // pattern as broken stylesheets / images.
     pub(super) fn run_scripts(&mut self) {
+        self.load_event_pending = false;
+        self.js.set_wait_for_downloads(!self.progressive_load);
         profile::time_block("js::run_scripts", || self.run_scripts_inner());
     }
 
@@ -74,10 +76,34 @@ impl BrowserState {
         // `load` on window.
         self.js
             .dispatch_global_event("document", "DOMContentLoaded");
+        // Scripts a page inserted still downloading (the shell — compat
+        // round 7 4b): `load` waits for them, as in HTML, but the page
+        // paints meanwhile; a frame finishes the load once they ran.
+        if self.progressive_load && self.js.has_dynamic_script_tasks() {
+            self.load_event_pending = true;
+            return;
+        }
+        self.finish_load();
+    }
+
+    /// Readiness `complete` and the window's `load` — at the end of
+    /// [`Self::run_scripts`], or from the frame where the last dynamic
+    /// script inserted before it ran.
+    fn finish_load(&mut self) {
+        self.load_event_pending = false;
         self.set_ready_state("complete");
         self.js.dispatch_global_event("window", "load");
         if self.parsed_document.borrow().target().is_none() {
             self.indicate_fragment();
+        }
+    }
+
+    /// A frame's part of the load (compat round 7 4b): `load` once the
+    /// dynamic scripts that held it are done.
+    pub(super) fn finish_load_when_ready(&mut self) {
+        if self.load_event_pending && !self.js.has_dynamic_script_tasks() {
+            self.finish_load();
+            self.js.drain_pending_jobs();
         }
     }
 

@@ -391,6 +391,11 @@ impl BrowserState {
         if let Some(delay) = self.hover_wake(now_ms) {
             sooner(delay);
         }
+        // Deferred images (4b) wake the window through the navigation
+        // hook; without one, look again soon.
+        if self.pending_images.is_some() && self.navigation_wake.is_none() {
+            sooner(Duration::from_millis(16));
+        }
         if let Some(deadline) = self.js.next_timer_deadline() {
             let now = self.js.clock_now_ms();
             sooner(if deadline <= now {

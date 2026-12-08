@@ -1468,3 +1468,262 @@ fn body_modules_with_a_logger_dependency_render() {
     // Both beacons left after the module code that queued them.
     assert_eq!(fetches(&seen, "/beacon"), 2);
 }
+
+// ---- compat round 7 4b: a window paints before subresources ------------------
+
+/// Like [`serve`], one thread per connection, but `gated` answers only
+/// after the returned sender says so (or is dropped).
+fn serve_gated(
+    routes: &[(&str, &str, &str)],
+    gated: &str,
+) -> (u16, Arc<Mutex<Vec<String>>>, std::sync::mpsc::Sender<()>) {
+    let routes: Arc<HashMap<String, (String, String)>> = Arc::new(
+        routes
+            .iter()
+            .map(|(path, ctype, body)| (path.to_string(), (ctype.to_string(), body.to_string())))
+            .collect(),
+    );
+    let (release, gate) = std::sync::mpsc::channel::<()>();
+    let gate = Arc::new(Mutex::new(Some(gate)));
+    let gated = gated.to_string();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let seen_server = seen.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            let (routes, seen, gate, gated) = (
+                routes.clone(),
+                seen_server.clone(),
+                gate.clone(),
+                gated.clone(),
+            );
+            std::thread::spawn(move || {
+                let mut request = [0; 4096];
+                let n = stream.read(&mut request).unwrap_or(0);
+                let head = String::from_utf8_lossy(&request[..n]).to_string();
+                let path = head.split_whitespace().nth(1).unwrap_or("/").to_string();
+                seen.lock().unwrap().push(path.clone());
+                if path == gated
+                    && let Some(gate) = gate.lock().unwrap().take()
+                {
+                    let _ = gate.recv();
+                }
+                let (status, (ctype, body)) = match routes.get(&path) {
+                    Some(found) => ("200 OK", found.clone()),
+                    None => ("404 Not Found", ("text/plain".into(), "nope".into())),
+                };
+                let response = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(response.as_bytes());
+            });
+        }
+    });
+    (port, seen, release)
+}
+
+/// A window's browser (progressive load on) navigated to `path`.
+fn window_navigated(port: u16, path: &str) -> BrowserState {
+    let mut browser = page_with_scripts("<html><body></body></html>", &[]);
+    browser.set_progressive_load(true);
+    let url = format!("http://127.0.0.1:{port}{path}");
+    let loaded = mb_page::navigation::load_remote_document(&url).expect("test page loads");
+    browser.commit_navigation(HistoryEntry {
+        address_input: url,
+        document_html: loaded.document_html,
+        stylesheet: loaded.stylesheet,
+        link_sheets: loaded.link_sheets,
+        images: loaded.images,
+        font_data: loaded.font_data,
+        external_scripts: loaded.external_scripts,
+        current_url: Some(loaded.final_url),
+        status_text: "loaded".into(),
+        status_color: mb_page::palette::Tone::Muted,
+        content_language: loaded.content_language,
+    });
+    browser
+}
+
+/// Frames until `done` (at most ~5 s).
+fn frames_until(browser: &mut BrowserState, mut done: impl FnMut(&mut BrowserState) -> bool) {
+    for _ in 0..1000 {
+        frame(browser);
+        if done(browser) {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    panic!("never happened");
+}
+
+#[test]
+fn a_window_paints_while_inserted_scripts_download_and_load_waits_for_them() {
+    // The shell's frames don't stall on a page-inserted script: the page
+    // paints, then the scripts run in insertion order once their bodies
+    // are in, and the window's `load` comes after them (HTML) — both
+    // downloads had started before either answered.
+    let (port, seen, release) = serve_gated(
+        &[
+            ("/slow.js", JS, "log.push('slow:' + document.readyState);"),
+            ("/fast.js", JS, "log.push('fast');"),
+            (
+                "/page.html",
+                HTML,
+                "<html><body><p>hello</p><script>var log = [];\
+                 document.addEventListener('DOMContentLoaded', function () {\
+                   ['/slow.js', '/fast.js'].forEach(function (src) {\
+                     var s = document.createElement('script'); s.src = src; s.async = false;\
+                     document.body.appendChild(s);\
+                   });\
+                   log.push('dcl');\
+                 });\
+                 window.addEventListener('load', function () { log.push('load:' + document.readyState); });\
+                 </script></body></html>",
+            ),
+        ],
+        "/slow.js",
+    );
+    let mut browser = window_navigated(port, "/page.html");
+    frame(&mut browser);
+    assert_eq!(log_of(&mut browser), "\"dcl\"");
+    assert_eq!(run(&mut browser, "document.readyState"), "\"interactive\"");
+    frames_until(&mut browser, |_| fetches(&seen, "/fast.js") == 1);
+    frame(&mut browser);
+    // `fast` is in but waits its turn behind `slow`.
+    assert_eq!(log_of(&mut browser), "\"dcl\"");
+    assert_eq!(fetches(&seen, "/slow.js"), 1);
+    release.send(()).unwrap();
+    frames_until(&mut browser, |b| log_of(b).contains("load"));
+    assert_eq!(
+        log_of(&mut browser),
+        "\"dcl slow:interactive fast load:complete\""
+    );
+}
+
+#[test]
+fn without_progressive_load_the_load_runs_every_inserted_script() {
+    // The agent, the probe and tests: the navigation waits for the
+    // inserted scripts, as before 4b — `load` has fired by the time it
+    // returns, without a frame.
+    let (port, _, release) = serve_gated(
+        &[
+            ("/slow.js", JS, "log.push('slow');"),
+            (
+                "/page.html",
+                HTML,
+                "<html><body><script>var log = [];\
+                 var s = document.createElement('script'); s.src = '/slow.js';\
+                 document.body.appendChild(s);\
+                 window.addEventListener('load', function () { log.push('load'); });\
+                 </script></body></html>",
+            ),
+        ],
+        "/slow.js",
+    );
+    let releaser = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        release.send(()).unwrap();
+    });
+    let mut browser = navigated(port, "/page.html");
+    releaser.join().unwrap();
+    assert_eq!(log_of(&mut browser), "\"slow load\"");
+}
+
+#[test]
+fn a_module_graph_downloads_its_static_imports_ahead() {
+    // QuickJS asks for one module at a time; the host reads each body's
+    // static imports and starts them at once — `c.js` (imported by `b.js`)
+    // is requested while `b.js` is still held, and the graph still runs
+    // in order.
+    let (port, seen, release) = serve_gated(
+        &[
+            (
+                "/a.js",
+                JS,
+                "import { b } from './b.js'; import './c.js'; log.push('a:' + b);",
+            ),
+            ("/b.js", JS, "export const b = 'b'; log.push('b');"),
+            ("/c.js", JS, "log.push('c');"),
+            (
+                "/page.html",
+                HTML,
+                "<html><body><script>var log = [];</script>\
+                 <script type=module src=/a.js></script></body></html>",
+            ),
+        ],
+        "/b.js",
+    );
+    let watcher = {
+        let seen = seen.clone();
+        std::thread::spawn(move || {
+            for _ in 0..1000 {
+                if fetches(&seen, "/c.js") == 1 {
+                    let _ = release.send(());
+                    return true;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            let _ = release.send(());
+            false
+        })
+    };
+    let mut browser = navigated(port, "/page.html");
+    browser.js.drain_pending_jobs();
+    assert!(
+        watcher.join().unwrap(),
+        "c.js was requested only after b.js answered"
+    );
+    assert_eq!(log_of(&mut browser), "\"b c a:b\"");
+}
+
+#[test]
+fn a_window_lands_before_its_images_and_folds_them_in_later() {
+    let svg = "<svg xmlns='http://www.w3.org/2000/svg' width='10' height='10'><rect width='10' height='10' fill='red'/></svg>";
+    let (port, _, release) = serve_gated(
+        &[
+            ("/i.svg", "image/svg+xml", svg),
+            (
+                "/page.html",
+                HTML,
+                "<html><body><img src=/i.svg></body></html>",
+            ),
+        ],
+        "/i.svg",
+    );
+    let url = format!("http://127.0.0.1:{port}/page.html");
+    let mut browser = mb_page::state::initial_state_with(Some(url.clone()), true);
+    assert!(browser.has_deferred_loads());
+    assert!(browser.images.is_empty());
+    frame(&mut browser);
+    assert!(browser.images.is_empty());
+    release.send(()).unwrap();
+    frames_until(&mut browser, |b| !b.has_deferred_loads());
+    assert!(
+        browser
+            .images
+            .contains_key(&format!("http://127.0.0.1:{port}/i.svg"))
+    );
+    // Without progressive load the first frame already has it.
+    let (port, _, release) = serve_gated(
+        &[
+            ("/i.svg", "image/svg+xml", svg),
+            (
+                "/page.html",
+                HTML,
+                "<html><body><img src=/i.svg></body></html>",
+            ),
+        ],
+        "/none",
+    );
+    drop(release);
+    let browser = mb_page::state::initial_state(Some(format!("http://127.0.0.1:{port}/page.html")));
+    assert!(!browser.has_deferred_loads());
+    assert!(
+        browser
+            .images
+            .contains_key(&format!("http://127.0.0.1:{port}/i.svg"))
+    );
+}

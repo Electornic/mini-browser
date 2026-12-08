@@ -80,7 +80,7 @@ fn sample_css() -> &'static str {
 
 /// mb-shell's first page: `argv[1]` as the start URL, else the new-tab page.
 pub fn load_initial_state() -> BrowserState {
-    initial_state(env::args().nth(1))
+    initial_state_with(env::args().nth(1), true)
 }
 
 /// The first page for a start URL (or the new-tab page for `None`). The
@@ -88,6 +88,13 @@ pub fn load_initial_state() -> BrowserState {
 /// in-window navigation uses ([`BrowserState::land_load`]) — in place,
 /// with no history entry before it.
 pub fn initial_state(start_url: Option<String>) -> BrowserState {
+    initial_state_with(start_url, false)
+}
+
+/// [`initial_state`] for a window (`progressive` — compat round 7 4b): the
+/// start URL lands before its images, which arrive on later frames, and so
+/// does every navigation after it ([`BrowserState::set_progressive_load`]).
+pub fn initial_state_with(start_url: Option<String>, progressive: bool) -> BrowserState {
     let Some(raw_url) = start_url else {
         return BrowserState::new(
             // NTP starts with an empty address bar so the placeholder text shows in
@@ -112,7 +119,15 @@ pub fn initial_state(start_url: Option<String>) -> BrowserState {
         None,
         "",
     );
-    let result = load_remote_document(&raw_url);
+    state.set_progressive_load(progressive);
+    let result = match crate::navigation::load_remote_document_guarded_with(
+        &crate::navigation::NavigationRequest::get(raw_url.as_str()),
+        state.load_options(),
+        &mut |_| true,
+    ) {
+        crate::navigation::LoadOutcome::Loaded(result) => *result,
+        crate::navigation::LoadOutcome::Refused => Err("navigation refused".into()),
+    };
     state.land_load(result, "load failed", super::lifecycle::Landing::Replace);
     state
 }

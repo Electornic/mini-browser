@@ -211,6 +211,10 @@ pub struct JsRuntime {
     // frames for these, but sleeps until the next deadline for timers.
     pending_animation_frames: Rc<Cell<u32>>,
     console: console::ConsoleBuffer,
+    // Whether the drain waits for a dynamic script's download (compat
+    // round 7 4b): yes for the probe, the agent and tests (the same result
+    // every run); the shell sets no, so a frame never stalls on one.
+    wait_for_downloads: Cell<bool>,
     dialogs: dialogs::DialogBuffer,
     // Script label → source, for cutting `near "callee"` out of errors
     // that surface after the top-level run (listeners, timers). Lives as
@@ -541,6 +545,7 @@ impl JsRuntime {
             pending_jobs,
             pending_animation_frames,
             console: console_buffer,
+            wait_for_downloads: Cell::new(true),
             dialogs: dialog_buffer,
             sources,
             current_script,
@@ -712,6 +717,17 @@ impl JsRuntime {
     /// queued `requestAnimationFrame` callback. The shell composes this
     /// with the chrome-side reasons (caret blink, in-flight navigation)
     /// to decide whether to keep redrawing.
+    /// Whether the drain waits for dynamic script downloads (compat round
+    /// 7 4b — the shell says no).
+    pub fn set_wait_for_downloads(&self, wait: bool) {
+        self.wait_for_downloads.set(wait);
+    }
+
+    /// Dynamic scripts queued to run (fetched or still downloading).
+    pub fn has_dynamic_script_tasks(&self) -> bool {
+        self.dynamic_scripts.borrow().has_tasks()
+    }
+
     pub fn has_pending_work(&self) -> bool {
         self.pending_jobs.get() > 0
             || self.microtasks_left.get()

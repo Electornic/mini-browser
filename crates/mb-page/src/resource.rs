@@ -45,8 +45,18 @@ impl LinkSheet {
 /// per-resource failures are silently dropped so one broken link does not
 /// kill the whole page.
 pub fn load_link_sheets(document: &Document, base_url: &Url) -> Vec<LinkSheet> {
-    let links = stylesheet_links(document, base_url);
-    parallel_fetch(&links, |(url, media)| {
+    fetch_link_sheets(&link_sheet_requests(document, base_url))
+}
+
+/// What [`load_link_sheets`] fetches: each link's URL and `media`.
+pub fn link_sheet_requests(document: &Document, base_url: &Url) -> Vec<(Url, Option<String>)> {
+    stylesheet_links(document, base_url)
+}
+
+/// Fetch [`link_sheet_requests`] in parallel (off the document — it isn't
+/// `Sync`).
+pub fn fetch_link_sheets(links: &[(Url, Option<String>)]) -> Vec<LinkSheet> {
+    parallel_fetch(links, |(url, media)| {
         let css = net::load_css(url).ok()?;
         Some(LinkSheet {
             url: url.clone(),
@@ -65,10 +75,21 @@ pub fn load_link_sheets(document: &Document, base_url: &Url) -> Vec<LinkSheet> {
 // Per-script failures are dropped (the entry is simply absent from the map),
 // mirroring how `load_stylesheets` and `load_images` degrade.
 pub fn load_scripts(document: &Document, base_url: &Url) -> HashMap<String, String> {
+    fetch_scripts(&script_requests(document, base_url))
+}
+
+/// What [`load_scripts`] fetches: `(raw src, URL, is a module)` per
+/// external script, document order.
+pub fn script_requests(document: &Document, base_url: &Url) -> Vec<(String, Url, bool)> {
     let mut pairs = Vec::new();
     for &root in document.roots() {
         collect_script_src_pairs(document, root, base_url, &mut pairs);
     }
+    pairs
+}
+
+/// Fetch [`script_requests`] in parallel; the map is keyed by raw `src`.
+pub fn fetch_scripts(pairs: &[(String, Url, bool)]) -> HashMap<String, String> {
     if pairs.is_empty() {
         return HashMap::new();
     }
@@ -107,17 +128,36 @@ pub fn load_images(
     stylesheets: &[String],
     base_url: &Url,
 ) -> Vec<LoadedImage> {
+    fetch_images(&image_urls_to_load(document, stylesheets, base_url))
+}
+
+/// The images a document needs (`<img>` and matching `background-image` /
+/// `mask-image` rules), deduplicated, in fetch order — what
+/// [`load_images`] fetches; apart so a window can fetch them after the
+/// first paint (compat round 7 4b).
+pub fn image_urls_to_load(document: &Document, stylesheets: &[String], base_url: &Url) -> Vec<Url> {
     let mut urls = image_urls(document, base_url);
     urls.extend(stylesheet_image_urls(document, stylesheets, base_url));
     // De-dupe by stringified URL — the same asset is often referenced from
     // both an `<img>` tag and a CSS rule, and fetching twice is a waste.
     let mut seen = std::collections::HashSet::new();
     urls.retain(|url| seen.insert(url.to_string()));
+    urls
+}
+
+/// Fetch and decode `urls` in parallel; failures drop, order is kept.
+pub fn fetch_images(urls: &[Url]) -> Vec<LoadedImage> {
     // Same parallel pattern as stylesheets: failures drop, order is preserved.
-    parallel_fetch(&urls, |url| {
+    parallel_fetch(urls, |url| {
         let bytes = net::load_image(url).ok()?;
         decode_image(url.clone(), &bytes).ok()
     })
+}
+
+/// The favicon at `url` (see [`load_favicon`]).
+pub fn fetch_favicon(url: &Url) -> Option<LoadedImage> {
+    let bytes = net::load_image(url).ok()?;
+    decode_image(url.clone(), &bytes).ok()
 }
 
 // Parses every stylesheet body looking for `background-image: url(...)`
@@ -209,12 +249,10 @@ where
 /// of those falls back to "no favicon"; the user just sees the tab
 /// title without an icon, matching the pre-5.9c behaviour.
 pub fn load_favicon(document: &Document, base_url: &Url) -> Option<LoadedImage> {
-    let url = favicon_url(document, base_url)?;
-    let bytes = net::load_image(&url).ok()?;
-    decode_image(url, &bytes).ok()
+    fetch_favicon(&favicon_url(document, base_url)?)
 }
 
-pub(crate) fn favicon_url(document: &Document, base_url: &Url) -> Option<Url> {
+pub fn favicon_url(document: &Document, base_url: &Url) -> Option<Url> {
     for &root in document.roots() {
         if let Some(url) = first_favicon_link(document, root, base_url) {
             return Some(url);

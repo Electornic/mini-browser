@@ -33,6 +33,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::ffi::{CString, c_char};
 use std::rc::Rc;
+use std::sync::mpsc;
 
 use rquickjs::loader::{ImportAttributes, Loader, Resolver};
 use rquickjs::module::Declared;
@@ -77,7 +78,17 @@ pub(crate) struct ModuleHost {
     /// Entry bodies the host already has (absolute URL → source): the
     /// navigation's pre-fetch, an inserted module's fetch.
     prefetched: HashMap<String, String>,
+    /// Static imports downloading ahead of the loader asking for them
+    /// (compat round 7 4b): absolute URL → the worker's answer.
+    inflight: HashMap<String, Download>,
+    /// URLs loaded or started already (no second prefetch).
+    seen: HashSet<String>,
 }
+
+type Download = mpsc::Receiver<std::result::Result<String, net::NetworkError>>;
+
+/// Prefetches one document may start (on top of what the loader asks).
+const MAX_PREFETCHES: usize = MAX_MODULES;
 
 pub(crate) type SharedModuleHost = Rc<RefCell<ModuleHost>>;
 
@@ -86,6 +97,51 @@ impl ModuleHost {
     /// it again.
     pub(crate) fn prefetch(&mut self, url: &str, body: String) {
         self.prefetched.insert(url.to_string(), body);
+    }
+
+    /// Start downloading, on workers, the static imports `source` names
+    /// (compat round 7 4b): QuickJS asks for a graph's modules one at a
+    /// time, depth first, so without this each level of imports waited
+    /// for the one above it. Resolution here has no side effects (a
+    /// speculative resolve must not pin an import map rule); a specifier
+    /// that resolves to nothing, or not to http(s), is left to the
+    /// loader. A wrong guess (an `import` inside a string) costs one
+    /// download nobody uses.
+    fn prefetch_imports(&mut self, importer: &str, source: &str) {
+        let Ok(base) = url::Url::parse(importer) else {
+            return;
+        };
+        for specifier in static_import_specifiers(source) {
+            if self.seen.len() >= MAX_PREFETCHES {
+                return;
+            }
+            let as_url = url_like(&specifier, Some(&base));
+            let normalized = as_url
+                .as_ref()
+                .map_or_else(|| specifier.clone(), |u| u.to_string());
+            let url = match self.map.lookup(importer, &normalized) {
+                Ok(Some(mapped)) => mapped,
+                Ok(None) => match as_url {
+                    Some(url) => url.to_string(),
+                    None => continue,
+                },
+                Err(_) => continue,
+            };
+            if !(url.starts_with("http://") || url.starts_with("https://"))
+                || self.prefetched.contains_key(&url)
+                || !self.seen.insert(url.clone())
+            {
+                continue;
+            }
+            let Ok(parsed) = net::Url::parse(&url) else {
+                continue;
+            };
+            let (sender, receiver) = mpsc::channel();
+            crate::async_runtime::handle().spawn_blocking(move || {
+                let _ = sender.send(net::load_module_script(&parsed));
+            });
+            self.inflight.insert(url, receiver);
+        }
     }
 
     /// Merge one `<script type=importmap>`'s rules (already parsed).
@@ -345,12 +401,21 @@ impl Loader for HostLoader {
                 ));
             }
             host.loaded += 1;
-            host.prefetched.remove(name)
+            host.seen.insert(name.to_string());
+            match host.prefetched.remove(name) {
+                Some(body) => Ok(body),
+                None => Err(host.inflight.remove(name)),
+            }
         };
         let body = match prefetched {
-            Some(body) => body,
-            None => {
-                let fetched = net::Url::parse(name).and_then(|url| net::load_module_script(&url));
+            Ok(body) => body,
+            Err(download) => {
+                let fetched = match download {
+                    Some(download) => download.recv().unwrap_or_else(|_| {
+                        Err(net::NetworkError::Io("download worker went away".into()))
+                    }),
+                    None => net::Url::parse(name).and_then(|url| net::load_module_script(&url)),
+                };
                 match fetched {
                     Ok(body) => body,
                     Err(err) => {
@@ -364,11 +429,74 @@ impl Loader for HostLoader {
                 }
             }
         };
+        self.host.borrow_mut().prefetch_imports(name, &body);
         self.sources
             .borrow_mut()
             .insert(name.to_string(), Rc::from(body.as_str()));
         compile(ctx, name, name, &body)
     }
+}
+
+/// The specifiers of `source`'s static `import … from "x"`, `import "x"`
+/// and `export … from "x"` statements, found by a light scan (no parse):
+/// the keyword, then only import-clause characters (names, `{ } , *`,
+/// spaces) up to a quote, with `from` right before it (or nothing, for a
+/// bare `import "x"`). `import(` and `import.meta` are not imports.
+fn static_import_specifiers(source: &str) -> Vec<String> {
+    let bytes = source.as_bytes();
+    let is_name = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b == b'$';
+    let mut found = Vec::new();
+    let mut at = 0;
+    while let Some(offset) = source[at..].find("port") {
+        let keyword_end = at + offset + 4;
+        at = keyword_end;
+        if keyword_end < 6 {
+            continue;
+        }
+        let start = keyword_end - 6;
+        let export = match &bytes[start..keyword_end] {
+            b"import" => false,
+            b"export" => true,
+            _ => continue,
+        };
+        if start > 0 && (is_name(bytes[start - 1]) || bytes[start - 1] == b'.') {
+            continue;
+        }
+        let mut i = keyword_end;
+        let quote = loop {
+            let Some(&b) = bytes.get(i) else {
+                break None;
+            };
+            if b == b'"' || b == b'\'' {
+                break Some(b);
+            }
+            if !(is_name(b) || b.is_ascii_whitespace() || matches!(b, b'{' | b'}' | b',' | b'*')) {
+                break None;
+            }
+            i += 1;
+        };
+        let Some(quote) = quote else {
+            continue;
+        };
+        let clause = source[keyword_end..i].trim();
+        let from = clause.ends_with("from")
+            && (clause.len() == 4 || !is_name(clause.as_bytes()[clause.len() - 5]));
+        if !(from || (clause.is_empty() && !export)) {
+            continue;
+        }
+        let Some(len) = source[i + 1..].find(quote as char) else {
+            break;
+        };
+        let specifier = &source[i + 1..i + 1 + len];
+        if !specifier.is_empty() && !specifier.contains('\n') {
+            found.push(specifier.to_string());
+        }
+        at = i + 1 + len;
+        if found.len() >= 256 {
+            break;
+        }
+    }
+    found
 }
 
 /// Compile `source` as the module `name` with `import.meta.url` =
@@ -451,4 +579,30 @@ unsafe extern "C" fn compile_pending(
         qjs::JS_FreeValue(ctx, meta);
     }
     module
+}
+
+#[cfg(test)]
+mod tests {
+    use super::static_import_specifiers;
+
+    #[test]
+    fn the_import_scan_finds_static_imports_only() {
+        let source = "import a from './a.js';import{b as c,d}from\"./b.js\";import'./side.js';\
+                      import * as ns from '../ns.js'; export { e } from './e.js'; export*from'./f.js';\
+                      const lazy = import('./lazy.js'); const u = import.meta.url;\
+                      x.import('./prop.js'); export const s = './not.js'; reimport('./no.js');\
+                      const from = 1; import g, { h } from 'https://cdn.example/g.js';";
+        assert_eq!(
+            static_import_specifiers(source),
+            [
+                "./a.js",
+                "./b.js",
+                "./side.js",
+                "../ns.js",
+                "./e.js",
+                "./f.js",
+                "https://cdn.example/g.js"
+            ]
+        );
+    }
 }

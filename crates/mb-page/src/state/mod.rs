@@ -6,6 +6,7 @@
 // font cache builder) live at the bottom so `main` can stay a one-liner.
 
 mod budget;
+mod deferred;
 mod events;
 pub use events::clamped_scroll;
 mod history;
@@ -34,7 +35,7 @@ use forms::url_encode;
 use forms::{build_form_submit_url, encode_form_body, node_id_for_dom_path};
 pub(crate) use forms::{collect_form_data, selected_option_value};
 mod boot;
-pub use boot::{initial_state, load_initial_state};
+pub use boot::{initial_state, initial_state_with, load_initial_state};
 pub use editing::{is_text_field, page_step};
 pub(crate) use scripts::{
     has_script_text, is_classic_script_type, is_import_map_type, is_module_script_type,
@@ -72,9 +73,7 @@ use crate::{
     chrome::{CHROME_HEIGHT, ChromeAction, ChromeExtras, ChromeState, chrome_commands},
     css, dom,
     dom::{NodeId, NodeType},
-    html, input, js, layout,
-    navigation::load_remote_document,
-    net, profile, render, resource, style,
+    html, input, js, layout, net, profile, render, resource, style,
     view::{
         self as view, DocumentView, build_document_view, caret_commands_for_focused_input,
         link_decoration_commands,
@@ -227,6 +226,14 @@ pub struct BrowserState {
     // sub-phase will fold `navigate` and `navigate_to_href` in once their
     // many existing sync tests pick up a wait-for-pending helper.
     pending_navigation: Option<PendingNavigation>,
+    /// Images a progressive load is still fetching (compat round 7 4b —
+    /// `deferred.rs`).
+    pending_images: Option<deferred::PendingImages>,
+    /// Land navigations before their images (a window's — `deferred.rs`).
+    progressive_load: bool,
+    /// The window's `load` waits for dynamic scripts still downloading
+    /// (compat round 7 4b — the shell only).
+    load_event_pending: bool,
 
     // Optional hook the navigation worker calls after sending its
     // result through `mpsc`. The shell wires this up to an
@@ -446,6 +453,9 @@ impl BrowserState {
             content_language: None,
             cached_view: None,
             pending_navigation: None,
+            pending_images: None,
+            progressive_load: false,
+            load_event_pending: false,
             navigation_wake: None,
             // Favicon arrives via `land_load` (navigation, refresh and
             // the shell's start URL); the constructor only receives the
@@ -653,6 +663,7 @@ impl BrowserState {
         // resolves should see the freshly installed document, not the stale
         // one whose paint we're about to discard.
         self.poll_pending_navigation();
+        self.poll_deferred_loads();
         self.js.set_person_input(!input.from_agent);
         self.apply_input(input, viewport_width, viewport_height);
         self.js.set_person_input(false);
@@ -672,6 +683,7 @@ impl BrowserState {
         self.script_viewport = (viewport_width as f32, page_height);
         self.js.set_viewport(viewport_width as f32, page_height);
         self.js.drain_pending_jobs();
+        self.finish_load_when_ready();
         // The rendering step: `scroll` events, then rAF (compat round 5 1c).
         self.sync_scroll_from_js();
         self.fire_scroll_events(viewport_height);
