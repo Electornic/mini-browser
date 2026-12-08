@@ -178,6 +178,32 @@ impl JsRuntime {
         self.drain_pending_jobs();
     }
 
+    /// Hand finished `fetch()` / async XHR requests back to the page
+    /// (compat round 7 4c — `requests.rs`): every one in flight, waiting,
+    /// unless the shell said not to wait. Returns whether any settled.
+    fn run_network_tasks(&mut self) -> bool {
+        if !self.requests.borrow().has_inflight() {
+            return false;
+        }
+        let finished = self
+            .requests
+            .borrow_mut()
+            .take_finished(self.wait_for_downloads.get());
+        if finished.is_empty() {
+            return false;
+        }
+        for (id, answer) in finished {
+            let (response, error) = requests::settle_args(answer);
+            self.context.with(|ctx| {
+                if let Ok(settle) = ctx.globals().get::<_, Function<'_>>("__mb_net_settle") {
+                    let _ = settle.call::<_, ()>((id, response, error));
+                }
+            });
+            self.drain_microtasks();
+        }
+        true
+    }
+
     /// Run the external dynamic scripts fetched since the last call, as
     /// tasks (compat round 5 3b): each runs at top level with
     /// `document.currentScript` = its element, its microtasks drain, then
@@ -432,6 +458,16 @@ impl JsRuntime {
             let microtask_progress = self.drain_microtasks();
             if self.microtasks_left.get() {
                 break;
+            }
+            // Then finished `fetch()` / XHR requests (round 7 4c) — before
+            // timers, so a response and its promise chain come ahead of
+            // a timer, as when the request ran inside the call.
+            if self.run_network_tasks() {
+                if iterations > 1024 {
+                    eprintln!("[jobs] gave up draining after {iterations} iterations");
+                    break;
+                }
+                continue;
             }
             // Then any due timers.
             let timers_fired: u32 = self.context.with(|ctx| {

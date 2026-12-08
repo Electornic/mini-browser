@@ -238,6 +238,23 @@
         return res;
     }
 
+    // Requests off the main thread (round 7 4c — `requests.rs`): the
+    // hook starts one and returns its id; the event loop calls
+    // `__mb_net_settle(id, response, error)` when it is done. Shared with
+    // the asynchronous XMLHttpRequest (`xhr_boot.js`).
+    var inflight = Object.create(null);
+    globalThis.__mb_net_request = function (kind, url, method, headers, body, binary, done) {
+        var id = globalThis.__mb_net_start(kind, url, method, headers, body, binary);
+        inflight[id] = done;
+        return id;
+    };
+    globalThis.__mb_net_settle = function (id, t, error) {
+        var done = inflight[id];
+        if (!done) return;
+        delete inflight[id];
+        done(t, error);
+    };
+
     globalThis.fetch = function (url, init) {
         var method = 'GET';
         var headers_flat = [];
@@ -269,18 +286,31 @@
                 for (var j = 0; j < headers_flat.length; j += 2) if (headers_flat[j] === 'content-type') has = true;
                 if (!has) apply(arrPush, headers_flat, ['content-type', contentType]);
             }
-            // AbortSignal (compat round 4 2b): the request runs to completion
-            // inside this call, so only an already-aborted signal can stop
-            // it — rejected with the signal's reason, as in a browser.
+            // AbortSignal (compat round 4 2b): an already-aborted signal
+            // rejects at once; one aborted while the request is out
+            // rejects then (round 7 4c), with the signal's reason, as in a
+            // browser.
             if (init.signal != null && init.signal.aborted === true) {
                 return Promise.reject(init.signal.reason);
             }
         }
-        try {
-            var t = globalThis.__mb_fetch_sync(String(url), method, headers_flat, body, binary);
-            return Promise.resolve(makeResponse(t[0], t[1], t[2], t[3], t[4], t[5]));
-        } catch (err) {
-            return Promise.reject(err);
-        }
+        var signal = init != null ? init.signal : null;
+        return new PromiseCtor(function (resolve, reject) {
+            var settled = false;
+            globalThis.__mb_net_request('fetch', String(url), method, headers_flat, body, binary,
+                function (t, error) {
+                    if (settled) return;
+                    settled = true;
+                    if (error) reject(new TypeErrorCtor('fetch: network error: ' + error));
+                    else resolve(makeResponse(t[0], t[1], t[2], t[3], t[4], t[5]));
+                });
+            if (signal != null && typeof signal.addEventListener === 'function') {
+                signal.addEventListener('abort', function () {
+                    if (settled) return;
+                    settled = true;
+                    reject(signal.reason);
+                });
+            }
+        });
     };
 })();

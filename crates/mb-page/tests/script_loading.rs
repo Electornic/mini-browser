@@ -1727,3 +1727,77 @@ fn a_window_lands_before_its_images_and_folds_them_in_later() {
             .contains_key(&format!("http://127.0.0.1:{port}/i.svg"))
     );
 }
+
+// ---- compat round 7 4c: fetch / XHR off the main thread ------------------------
+
+#[test]
+fn fetch_and_async_xhr_answer_from_the_event_loop() {
+    // The call returns before the answer; the load (no progressive load)
+    // still has every answer by the time it returns. An `onload` set
+    // after `send()` fires (it came from the event loop); a synchronous
+    // XHR answers inside `send()`; `abort()` drops an answer.
+    let (port, _, release) = serve_gated(
+        &[
+            ("/a.json", "application/json", "{\"v\":1}"),
+            ("/x.txt", "text/plain", "x-body"),
+            ("/s.txt", "text/plain", "s-body"),
+            ("/gone.txt", "text/plain", "never seen"),
+            (
+                "/page.html",
+                HTML,
+                "<html><body><script>var log = [];\
+                 fetch('/a.json').then(function (r) { return r.json(); })\
+                   .then(function (j) { log.push('fetch:' + j.v); });\
+                 var x = new XMLHttpRequest(); x.open('GET', '/x.txt'); x.send();\
+                 log.push('after-send:' + x.readyState);\
+                 x.onload = function () { log.push('xhr:' + x.responseText + ':' + x.readyState); };\
+                 var s = new XMLHttpRequest(); s.open('GET', '/s.txt', false); s.send();\
+                 log.push('sync:' + s.responseText);\
+                 var g = new XMLHttpRequest(); g.open('GET', '/gone.txt');\
+                 g.onload = function () { log.push('gone-loaded'); };\
+                 g.onabort = function () { log.push('abort:' + g.readyState); };\
+                 g.send(); g.abort(); log.push('after-abort:' + g.readyState);\
+                 </script></body></html>",
+            ),
+        ],
+        "/none",
+    );
+    drop(release);
+    let mut browser = navigated(port, "/page.html");
+    assert_eq!(
+        log_of(&mut browser),
+        "\"after-send:1 sync:s-body abort:4 after-abort:0 fetch:1 xhr:x-body:4\""
+    );
+}
+
+#[test]
+fn a_window_frame_does_not_wait_for_a_fetch() {
+    // The shell: a frame with a request out paints; the answer comes on a
+    // later frame. An `AbortSignal` aborted meanwhile rejects the other.
+    let (port, _, release) = serve_gated(
+        &[
+            ("/slow.json", "application/json", "{\"v\":2}"),
+            ("/held.json", "application/json", "{}"),
+            (
+                "/page.html",
+                HTML,
+                "<html><body><script>var log = [];\
+                 fetch('/slow.json').then(function (r) { return r.json(); })\
+                   .then(function (j) { log.push('slow:' + j.v); });\
+                 var ctl = new AbortController();\
+                 fetch('/held.json', { signal: ctl.signal }).then(function () { log.push('held'); },\
+                   function (e) { log.push('aborted:' + e.name); });\
+                 </script></body></html>",
+            ),
+        ],
+        "/slow.json",
+    );
+    let mut browser = window_navigated(port, "/page.html");
+    frame(&mut browser);
+    run(&mut browser, "ctl.abort()");
+    frame(&mut browser);
+    assert_eq!(log_of(&mut browser), "\"aborted:AbortError\"");
+    release.send(()).unwrap();
+    frames_until(&mut browser, |b| log_of(b).contains("slow"));
+    assert_eq!(log_of(&mut browser), "\"aborted:AbortError slow:2\"");
+}

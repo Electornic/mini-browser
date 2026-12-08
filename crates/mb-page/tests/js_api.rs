@@ -2454,9 +2454,24 @@ fn fetch_and_xhr_send_form_data_blob_params_and_text_bodies() {
          </script></body></html>"
     ));
     let requests = server.join().unwrap();
+    b.js.drain_pending_jobs();
     assert_eq!(run(&mut b, "out.join()"), "\"200\"");
 
-    let (head, body) = split_request(&requests[0]);
+    // The five go out together (round 7 4c): told apart by their type.
+    let parsed: Vec<(Vec<String>, Vec<u8>)> = requests.iter().map(|r| split_request(r)).collect();
+    let with_type = |wanted: Option<&str>| {
+        parsed
+            .iter()
+            .find(|(head, _)| match (wanted, header(head, "content-type")) {
+                (Some(wanted), Some(found)) => found.starts_with(wanted),
+                (None, None) => true,
+                _ => false,
+            })
+            .cloned()
+            .unwrap()
+    };
+
+    let (head, body) = with_type(Some("multipart/form-data"));
     let ctype = header(&head, "content-type").unwrap();
     assert!(
         ctype.starts_with("multipart/form-data; boundary="),
@@ -2483,11 +2498,11 @@ fn fetch_and_xhr_send_form_data_blob_params_and_text_bodies() {
     expected.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
     assert_eq!(body, expected, "{}", String::from_utf8_lossy(&body));
 
-    let (head, body) = split_request(&requests[1]);
+    let (head, body) = with_type(Some("text/x-k"));
     assert_eq!(header(&head, "content-type"), Some("text/x-k"));
     assert_eq!(body, "한".as_bytes());
 
-    let (head, body) = split_request(&requests[2]);
+    let (head, body) = with_type(Some("application/x-www-form-urlencoded"));
     assert_eq!(
         header(&head, "content-type"),
         Some("application/x-www-form-urlencoded;charset=utf-8")
@@ -2495,11 +2510,11 @@ fn fetch_and_xhr_send_form_data_blob_params_and_text_bodies() {
     assert_eq!(header(&head, "x-mine"), Some("v"));
     assert_eq!(body, b"a=1&b=two+words");
 
-    let (head, body) = split_request(&requests[3]);
+    let (head, body) = with_type(None);
     assert_eq!(header(&head, "content-type"), None);
     assert_eq!(body, [1, 2, 3]);
 
-    let (head, body) = split_request(&requests[4]);
+    let (head, body) = with_type(Some("application/json"));
     assert_eq!(header(&head, "content-type"), Some("application/json"));
     assert_eq!(body, b"{}");
 }
@@ -2543,7 +2558,7 @@ fn send_beacon_queues_a_post_after_the_script() {
            var url = 'http://127.0.0.1:{port}/b';\
            var fd = new FormData(); fd.append('ev', 'view');\
            var r = [navigator.sendBeacon(url, fd), navigator.sendBeacon(url + '?t=1', 'text')];\
-           var x = new XMLHttpRequest(); x.open('POST', url); x.send('sync');\
+           var x = new XMLHttpRequest(); x.open('POST', url, false); x.send('sync');\
            var errs = [];\
            try {{ navigator.sendBeacon('ftp://h/x', 'a'); }} catch (e) {{ errs.push(e.name); }}\
            try {{ navigator.sendBeacon('http://[', 'a'); }} catch (e) {{ errs.push(e.name); }}\

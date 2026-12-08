@@ -111,6 +111,7 @@ mod mutation;
 mod performance;
 mod platform;
 mod popover;
+mod requests;
 mod scroll;
 pub(crate) mod sheet_list;
 mod storage;
@@ -250,6 +251,8 @@ pub struct JsRuntime {
     // Dynamically inserted scripts: the external ones waiting for their
     // task, the per-document cap (round 5 3b).
     dynamic_scripts: insertion::SharedDynamicScripts,
+    // `fetch()` / async XHR requests in flight (round 7 4c).
+    requests: requests::SharedRequests,
     /// Sheets kept per `<link>` (round 5 3c — `links.rs`).
     link_sheets: links::SharedLinkSheets,
     /// ES module state: import map, caps, entry bodies (round 5 3d —
@@ -392,6 +395,7 @@ impl JsRuntime {
             Rc::new(RefCell::new(scroll::ScrollModel::default()));
         let dynamic_scripts: insertion::SharedDynamicScripts =
             Rc::new(RefCell::new(insertion::DynamicScripts::default()));
+        let requests = requests::SharedRequests::default();
         let link_sheets = links::SharedLinkSheets::default();
         computed.borrow_mut().set_link_sheets(link_sheets.clone());
         let module_host = modules::SharedModuleHost::default();
@@ -457,7 +461,9 @@ impl JsRuntime {
             .expect("timers should register");
             console::register_console_timers(&ctx).expect("console timers should register");
             performance::register_performance(&ctx).expect("performance should register");
-            fetch::register_fetch(&ctx, location_url.clone()).expect("fetch should register");
+            fetch::register_fetch(&ctx).expect("fetch should register");
+            requests::register_requests(&ctx, location_url.clone(), requests.clone())
+                .expect("request hooks should register");
             xhr::register_xhr(&ctx, location_url.clone()).expect("xhr should register");
             dialogs::register_dialogs(&ctx, dialog_buffer.clone())
                 .expect("dialogs should register");
@@ -559,6 +565,7 @@ impl JsRuntime {
             details_toggles,
             scroll: scroll_model,
             dynamic_scripts,
+            requests,
             link_sheets,
             modules: module_host,
             mutations,
@@ -733,6 +740,7 @@ impl JsRuntime {
             || self.microtasks_left.get()
             || self.dynamic_scripts.borrow().has_tasks()
             || self.link_sheets.borrow().has_tasks()
+            || self.requests.borrow().has_inflight()
     }
 
     /// True when the last microtask checkpoint stopped at the job cap

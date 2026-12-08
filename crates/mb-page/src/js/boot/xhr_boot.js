@@ -24,6 +24,11 @@
         };
         var requestMethod = '';
         var requestUrl = null;
+        // `open(method, url, false)` asks for a synchronous request; the
+        // default is asynchronous (round 7 4c — `requests.rs`).
+        var requestSync = false;
+        // The asynchronous request out now: `abort()` drops its answer.
+        var sending = null;
         var requestHeaders = [];
         var responseHeaders = [];
         var listeners = Object.create(null);
@@ -49,9 +54,12 @@
             fireEvent('readystatechange');
         }
 
-        self.open = function (method, url) {
+        self.open = function (method, url, async) {
+            if (sending) sending.dropped = true;
+            sending = null;
             requestMethod = String(method).toUpperCase();
             requestUrl = String(url);
+            requestSync = arguments.length > 2 && !async;
             // open() resets request-side fields per spec — repeat
             // calls on the same instance are legal, with later open()
             // winning.
@@ -94,9 +102,24 @@
             // caller sees the same TypeError shape boa surfaced. A
             // network-error response comes back as the (false,0,...)
             // sentinel below.
-            var t = globalThis.__mb_xhr_send_sync(
-                requestMethod, requestUrl, requestHeaders, bodyStr, binary
-            );
+            if (requestSync) {
+                finish(globalThis.__mb_xhr_send_sync(
+                    requestMethod, requestUrl, requestHeaders, bodyStr, binary
+                ));
+                return;
+            }
+            if (sending) throw new TypeError('XMLHttpRequest.send: already sent');
+            var request = { dropped: false };
+            globalThis.__mb_net_request('xhr', requestUrl, requestMethod, requestHeaders,
+                bodyStr, binary, function (t) {
+                    if (request.dropped) return;
+                    sending = null;
+                    finish(t);
+                });
+            sending = request;
+        };
+
+        function finish(t) {
             var ok = t[0];
             var status = t[1];
             var statusText = t[2];
@@ -126,13 +149,19 @@
             setStateAndFire(LOADING);
             setStateAndFire(DONE);
             fireEvent('load');
-        };
+        }
 
-        // No-op: send() is synchronous, so by the time JS could call
-        // abort the request has already returned. Real browsers fire
-        // an `abort` event here — keeping the call shape compatible
-        // without paying for the never-hit branch.
-        self.abort = function () {};
+        // An asynchronous request still out (round 7 4c): its answer is
+        // dropped, `readystatechange` (DONE) and `abort` fire, and the
+        // object is UNSENT again (XHR "abort()").
+        self.abort = function () {
+            if (!sending) return;
+            sending.dropped = true;
+            sending = null;
+            setStateAndFire(DONE);
+            fireEvent('abort');
+            self.readyState = UNSENT;
+        };
 
         self.getResponseHeader = function (name) {
             var needle = String(name).toLowerCase();

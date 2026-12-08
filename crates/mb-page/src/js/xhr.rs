@@ -1,22 +1,18 @@
-// Synchronous-under-the-hood `XMLHttpRequest` global. The toy keeps
-// the public surface jQuery-shaped — `new XMLHttpRequest()`, `open`,
-// `setRequestHeader`, `send`, `onreadystatechange` / `onload` /
-// `onerror` — but performs the HTTP exchange inline inside `send()`.
-// Once `send` returns, the readyState transitions
-// (HEADERS_RECEIVED → LOADING → DONE) have already happened and every
-// event has fired.
+// `XMLHttpRequest` global (`boot/xhr_boot.js`) — the jQuery-shaped
+// surface: `new XMLHttpRequest()`, `open`, `setRequestHeader`, `send`,
+// `abort`, `onreadystatechange` / `onload` / `onerror` / `onabort` and
+// their `addEventListener` forms.
 //
-// Implementation split (mirrors fetch.rs):
-//   - Rust hook `__mb_xhr_send_sync(method, url, headers_flat, body)`
-//     calls `net::fetch_with_request`. URL parse failures throw; a
-//     network error after open returns a sentinel 6-tuple
-//     `(false, 0, "", "", "", [])` so the JS side can fire `error`
-//     instead of throwing — same "request error" steps the boa bridge
-//     followed.
-//   - JS-side `XMLHttpRequest` class: per-instance closure state for
-//     readyState / headers / response, fires events through both
-//     property-style handlers (`xhr.onload = ...`) and
-//     `addEventListener` registrations.
+// An asynchronous request (the default) runs on a worker (compat round 7
+// 4c — `requests.rs`): `send()` returns at once and the readyState
+// transitions (HEADERS_RECEIVED → LOADING → DONE) and `load` / `error`
+// come from the event loop when the answer is in. A synchronous one
+// (`open(method, url, false)`) still runs inside `send()` through the
+// hook below, every event fired by the time it returns:
+//   - `__mb_xhr_send_sync(method, url, headers_flat, body)`: URL parse
+//     failures throw; a network error returns the sentinel 6-tuple
+//     `(false, 0, "", "", "", [])` so the JS side fires `error` instead
+//     of throwing — the asynchronous path settles with the same shape.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -27,11 +23,8 @@ use rquickjs::{
     prelude::{Func, Opt},
 };
 
+use super::requests::{ResponseTuple, pair_up, response_tuple};
 use crate::net;
-
-// Same shape as fetch.rs's return tuple — `List` surfaces as a JS Array
-// the JS-side bootstrap destructures.
-type XhrSendTuple = List<(bool, u16, String, String, String, Vec<String>)>;
 
 pub(super) fn register_xhr(ctx: &Ctx<'_>, location_url: Rc<RefCell<String>>) -> Result<()> {
     ctx.globals().set(
@@ -43,8 +36,7 @@ pub(super) fn register_xhr(ctx: &Ctx<'_>, location_url: Rc<RefCell<String>>) -> 
                   headers_flat: Vec<String>,
                   body: String,
                   binary: Opt<bool>|
-                  -> Result<XhrSendTuple> {
-                // Relative to the document (compat round 4 2b — K7).
+                  -> Result<ResponseTuple> {
                 let url = super::util::resolve_against_document(&location_url.borrow(), &url);
                 let parsed_url = net::Url::parse(&url).map_err(|err| {
                     Exception::throw_type(
@@ -52,46 +44,14 @@ pub(super) fn register_xhr(ctx: &Ctx<'_>, location_url: Rc<RefCell<String>>) -> 
                         &format!("XMLHttpRequest.send: invalid URL: {err:?}"),
                     )
                 })?;
-                let headers: Vec<(String, String)> = headers_flat
-                    .chunks(2)
-                    .filter_map(|c| {
-                        if c.len() == 2 {
-                            Some((c[0].clone(), c[1].clone()))
-                        } else {
-                            None
-                        }
-                    })
-                    .collect();
                 match net::fetch_as(
                     net::RequestKind::Xhr,
                     &parsed_url,
                     &method,
-                    &headers,
+                    &pair_up(&headers_flat),
                     &super::util::body_bytes(&body, binary.0.unwrap_or(false)),
                 ) {
-                    Ok(result) => {
-                        let ok = (200..300).contains(&result.response.status_code);
-                        let status_text = result.response.reason_phrase.clone();
-                        let response_text =
-                            String::from_utf8_lossy(&result.response.body).into_owned();
-                        let final_url = result.final_url.to_string();
-                        let response_headers_flat: Vec<String> = result
-                            .response
-                            .headers
-                            .iter()
-                            .flat_map(|(n, v)| [n.clone(), v.clone()])
-                            .collect();
-                        Ok(List((
-                            ok,
-                            result.response.status_code,
-                            status_text,
-                            final_url,
-                            response_text,
-                            response_headers_flat,
-                        )))
-                    }
-                    // "Request error" sentinel — JS side maps this to
-                    // status=0 + DONE state + 'error' event, no throw.
+                    Ok(result) => Ok(response_tuple(result)),
                     Err(_) => Ok(List((
                         false,
                         0u16,
