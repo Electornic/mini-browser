@@ -143,44 +143,19 @@ pub fn build_document_view(
             Some(viewport_height as f32),
         )
     });
-    let paint_ctx = render::PaintContext {
-        base_url: current_url,
-        images,
-    };
     let (clips, scrolls) = profile::time_block("view::compute_clips", || {
         layout::compute_clips_and_scrolls(&layout)
     });
     let transforms = profile::time_block("view::transforms", || TransformTable::build(&layout));
-    let (mut commands, hidden_commands) = profile::time_block("view::build_display_list", || {
-        render::build_display_list_with_hidden(&layout, &paint_ctx, &clips, &scrolls)
-    });
-    profile::time_block("view::collect_image_commands", || {
-        collect_image_commands_into(
-            &layout,
-            current_url,
-            images,
-            &clips,
-            &scrolls,
-            &mut commands,
-        );
-    });
-    // Measured before the canvas fill goes in (it spans the viewport).
-    let scroll_height = margin_box_bottom(&layout)
-        .max(layout_overflow_bottom(&layout, &clips))
-        .max(document_height(&commands))
-        // `visibility: hidden` content still scrolls (step 1a).
-        .max(document_height(&hidden_commands));
-    if let Some(color) = canvas_background(&layout) {
-        // Cover the viewport and the whole document, under everything.
-        let height = (viewport_height as f32).max(scroll_height);
-        let canvas = layout::Rect {
-            x: 0.0,
-            y: 0.0,
-            width: viewport_width as f32,
-            height,
-        };
-        commands.insert(0, render::DisplayCommand::SolidRect(color, canvas));
-    }
+    let (commands, scroll_height) = paint(
+        &layout,
+        &clips,
+        &scrolls,
+        viewport_width,
+        viewport_height,
+        current_url,
+        images,
+    );
     let links = profile::time_block("view::collect_link_targets", || {
         let mut links = Vec::new();
         collect_link_targets_into(
@@ -205,6 +180,109 @@ pub fn build_document_view(
         style_reads_viewport_height,
         document_height: scroll_height,
     })
+}
+
+/// Repaint `view` after the only change since it was built was text field
+/// `node`'s value (compat round 7 4e — a keystroke). A field's value is
+/// painted text, never laid out (`field_display_value` /
+/// `input_value_text_commands`; layout sizes a field from its style), so
+/// the style and layout trees stand: the field's box gets the new value
+/// and the display list is built again from the same boxes — about 3 ms
+/// on daum against 65 for a full view. The caller decides that nothing a
+/// selector reads changed (`Selector::reads_control_value`). Copies of the
+/// field inside its ancestors' styled subtrees keep the old value; paint
+/// reads each box's own node only. `false` when no box shows `node`.
+pub fn repaint_field_value(
+    view: &mut DocumentView,
+    node: dom::NodeId,
+    value: Option<&str>,
+    viewport_width: usize,
+    viewport_height: usize,
+    current_url: Option<&url::Url>,
+    images: &HashMap<String, resource::LoadedImage>,
+) -> bool {
+    if !set_field_value(&mut view.layout_root, node, value) {
+        return false;
+    }
+    let (commands, scroll_height) = paint(
+        &view.layout_root,
+        &view.clips,
+        &view.scrolls,
+        viewport_width,
+        viewport_height,
+        current_url,
+        images,
+    );
+    view.commands = commands;
+    view.document_height = scroll_height;
+    true
+}
+
+/// Give every box of `node` the value `value` (`None` = no attribute).
+fn set_field_value(layout: &mut layout::LayoutBox, node: dom::NodeId, value: Option<&str>) -> bool {
+    let mut found = false;
+    if let layout::BoxType::BlockNode(styled)
+    | layout::BoxType::FlexNode(styled)
+    | layout::BoxType::GridNode(styled)
+    | layout::BoxType::TableNode(styled) = &mut layout.box_type
+        && styled.node_id == node
+        && let dom::NodeType::Element(element) = &mut styled.node_type
+    {
+        match value {
+            Some(value) => {
+                element.attributes.insert("value".into(), value.to_string());
+            }
+            None => {
+                element.attributes.remove("value");
+            }
+        }
+        found = true;
+    }
+    for child in &mut layout.children {
+        found |= set_field_value(child, node, value);
+    }
+    found
+}
+
+/// The display list of a laid-out tree — boxes, images, the canvas fill —
+/// and the scrollable height it measures.
+fn paint(
+    layout: &layout::LayoutBox,
+    clips: &layout::ClipTable,
+    scrolls: &layout::ScrollTable,
+    viewport_width: usize,
+    viewport_height: usize,
+    current_url: Option<&url::Url>,
+    images: &HashMap<String, resource::LoadedImage>,
+) -> (Vec<render::DisplayCommand>, f32) {
+    let paint_ctx = render::PaintContext {
+        base_url: current_url,
+        images,
+    };
+    let (mut commands, hidden_commands) = profile::time_block("view::build_display_list", || {
+        render::build_display_list_with_hidden(layout, &paint_ctx, clips, scrolls)
+    });
+    profile::time_block("view::collect_image_commands", || {
+        collect_image_commands_into(layout, current_url, images, clips, scrolls, &mut commands);
+    });
+    // Measured before the canvas fill goes in (it spans the viewport).
+    let scroll_height = margin_box_bottom(layout)
+        .max(layout_overflow_bottom(layout, clips))
+        .max(document_height(&commands))
+        // `visibility: hidden` content still scrolls (step 1a).
+        .max(document_height(&hidden_commands));
+    if let Some(color) = canvas_background(layout) {
+        // Cover the viewport and the whole document, under everything.
+        let height = (viewport_height as f32).max(scroll_height);
+        let canvas = layout::Rect {
+            x: 0.0,
+            y: 0.0,
+            width: viewport_width as f32,
+            height,
+        };
+        commands.insert(0, render::DisplayCommand::SolidRect(color, canvas));
+    }
+    (commands, scroll_height)
 }
 
 /// The canvas colour (CSS Backgrounds 3 §2.11.2): the root `<html>`'s

@@ -158,20 +158,34 @@ impl BrowserState {
                 0
             }
         };
+        let (hovered, focused, keyboard) = (
+            self.hovered_node,
+            self.focused_node_id(),
+            self.focus_from_keyboard,
+        );
+        let same_key = |cached: &CachedView, sheets: &[css::Stylesheet]| {
+            cached.viewport_width == viewport_width
+                && cached.active == active
+                && cached.hover == hovered
+                && cached.focus == focused
+                && cached.focus_from_keyboard == keyboard
+                && cached.vh_height == vh_height_for(&cached.view)
+                && (!cached.view.reads_viewport_height || cached.page_height == page_height)
+                // Last: the only part that costs something (one comparison
+                // per `@media` block), and only worth it when the rest
+                // matched.
+                && cached.media_results == media_bitset(sheets, &media)
+        };
         if let Some(cached) = self.cached_view.as_ref()
             && cached.revision == revision
-            && cached.viewport_width == viewport_width
-            && cached.active == active
-            && cached.hover == self.hovered_node
-            && cached.focus == self.focused_node_id()
-            && cached.focus_from_keyboard == self.focus_from_keyboard
-            && cached.vh_height == vh_height_for(&cached.view)
-            && (!cached.view.reads_viewport_height || cached.page_height == page_height)
-            // Last: the only part that costs something (one comparison per
-            // `@media` block), and only worth it when the rest matched.
-            && cached.media_results == media_bitset(&self.parsed_stylesheets, &media)
+            && same_key(cached, &self.parsed_stylesheets)
         {
             return Rc::clone(&cached.view);
+        }
+        // Only a typed value changed (compat round 7 4e): repaint.
+        if let Some(view) = self.repaint_value_edit(revision, viewport_width, page_height, same_key)
+        {
+            return view;
         }
         if std::env::var_os("MB_VIEW_MISS").is_some() {
             eprintln!(

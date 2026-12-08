@@ -200,6 +200,7 @@ impl BrowserState {
             return;
         };
         let mut document = self.parsed_document.borrow_mut();
+        let before = document.revision();
         let Some(element) = document.element_data_mut(id) else {
             return;
         };
@@ -211,8 +212,10 @@ impl BrowserState {
         value.push_str(text);
         element.attributes.insert("value".into(), value);
         document.touch();
+        drop(document);
         composition.text = text.to_string();
         self.focused_input_dirty = true;
+        self.note_value_edit(id, before);
     }
 
     fn composition_input(&mut self, id: NodeId, text: &str) {

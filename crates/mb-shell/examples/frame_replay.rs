@@ -375,19 +375,23 @@ fn pre_0a_start(url: &str) -> BrowserState {
 /// A MutationObserver on the whole document counting records by kind:
 /// `childList <parent>`, `attributes <attr> <element>`, `characterData`.
 fn watch_mutations(replay: &mut Replay) {
-    let _ = replay.probe(
-        "(() => { const name = n => n && n.nodeType === 1 ? n.localName \
+    // `MB_REPLAY_MUTATIONS=2`: a changed attribute's old → new value too.
+    let detail = std::env::var("MB_REPLAY_MUTATIONS").as_deref() == Ok("2");
+    let _ = replay.probe(&format!(
+        "(() => {{ const detail = {detail}; const name = n => n && n.nodeType === 1 ? n.localName \
            + (n.id ? '#' + n.id : '') + (typeof n.className === 'string' && n.className \
            ? '.' + n.className.trim().split(/\\s+/).slice(0, 2).join('.') : '') : String(n && n.nodeName); \
-         globalThis.__replayMutations = {}; \
-         new MutationObserver(records => { for (const r of records) { \
-           const same = r.type === 'attributes' && r.oldValue === r.target.getAttribute(r.attributeName); \
+         globalThis.__replayMutations = {{}}; \
+         new MutationObserver(records => {{ for (const r of records) {{ \
+           const now = r.type === 'attributes' ? r.target.getAttribute(r.attributeName) : null; \
+           const same = r.type === 'attributes' && r.oldValue === now; \
            const key = r.type + ' ' + (r.type === 'attributes' ? r.attributeName + ' ' : '') + name(r.target) \
-             + (same ? ' (value unchanged)' : ''); \
-           __replayMutations[key] = (__replayMutations[key] || 0) + 1; } }) \
-         .observe(document, { subtree: true, childList: true, attributes: true, attributeOldValue: true, characterData: true }); \
-         return 'watching'; })()",
-    );
+             + (same ? ' (value unchanged)' : '') \
+             + (detail && r.type === 'attributes' && !same ? ' [' + r.oldValue + ' -> ' + now + ']' : ''); \
+           __replayMutations[key] = (__replayMutations[key] || 0) + 1; }} }}) \
+         .observe(document, {{ subtree: true, childList: true, attributes: true, attributeOldValue: true, characterData: true }}); \
+         return 'watching'; }})()"
+    ));
 }
 
 fn take_mutations(replay: &mut Replay) -> String {

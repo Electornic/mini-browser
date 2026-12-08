@@ -352,7 +352,42 @@ fn has_forgiven_argument(selector: &InnerSelector) -> bool {
         })
 }
 
+/// Whether `selector` (at any depth) reads a form control's current value:
+/// an attribute selector on `value` (this engine keeps the value there), or
+/// `:placeholder-shown` / `:invalid` (empty or not) / `:dir()` (`dir=auto`
+/// reads the value's first strong character).
+fn reads_control_value(selector: &InnerSelector) -> bool {
+    selector
+        .iter_raw_match_order()
+        .any(|component| match component {
+            Component::AttributeInNoNamespaceExists {
+                local_name_lower, ..
+            } => local_name_lower.0 == "value",
+            Component::AttributeInNoNamespace { local_name, .. } => local_name.0 == "value",
+            Component::AttributeOther(attribute) => attribute.local_name_lower.0 == "value",
+            Component::NonTSPseudoClass(class) => matches!(
+                class,
+                NonTSPseudoClass::PlaceholderShown
+                    | NonTSPseudoClass::Invalid
+                    | NonTSPseudoClass::Dir(_)
+                    | NonTSPseudoClass::DirOther
+            ),
+            Component::Is(list) | Component::Where(list) | Component::Negation(list) => {
+                list.slice().iter().any(reads_control_value)
+            }
+            Component::Has(relative) => relative.iter().any(|r| reads_control_value(&r.selector)),
+            _ => false,
+        })
+}
+
 impl Selector {
+    /// Whether some branch matches on a form control's current value
+    /// (compat round 7 4e): when no rule does, a keystroke can't change
+    /// what any selector matches.
+    pub fn reads_control_value(&self) -> bool {
+        self.0.slice().iter().any(reads_control_value)
+    }
+
     /// Within [`MAX_COMBINATOR_NESTING`] on every branch.
     pub(super) fn within_nesting_cap(&self) -> bool {
         self.0

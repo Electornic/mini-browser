@@ -8,6 +8,7 @@
 mod budget;
 mod deferred;
 mod events;
+mod value_repaint;
 pub use events::clamped_scroll;
 mod history;
 mod ime;
@@ -234,6 +235,10 @@ pub struct BrowserState {
     /// The window's `load` waits for dynamic scripts still downloading
     /// (compat round 7 4b — the shell only).
     load_event_pending: bool,
+    /// Typed edits the cached view hasn't seen (compat round 7 4e).
+    value_edit: Option<value_repaint::ValueEdit>,
+    /// Frames that took that path (for tests).
+    value_repaints: usize,
 
     // Optional hook the navigation worker calls after sending its
     // result through `mpsc`. The shell wires this up to an
@@ -456,6 +461,8 @@ impl BrowserState {
             pending_images: None,
             progressive_load: false,
             load_event_pending: false,
+            value_edit: None,
+            value_repaints: 0,
             navigation_wake: None,
             // Favicon arrives via `land_load` (navigation, refresh and
             // the shell's start URL); the constructor only receives the

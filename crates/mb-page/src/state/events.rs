@@ -192,10 +192,12 @@ impl BrowserState {
                     .js
                     .dispatch_keyboard_event(focused_id, "keypress", &key);
             }
+            let before = self.parsed_document.borrow().revision();
             if !prevented
                 && !ch.is_control()
                 && push_char_to_input_value(&self.parsed_document, focused_id, ch)
             {
+                self.note_value_edit(focused_id, before);
                 // Per spec, `input` fires after the value is updated and
                 // before `keyup`. Bubbles, so handlers on ancestors see
                 // it too. Only after a real mutation — control chars and
@@ -214,7 +216,9 @@ impl BrowserState {
             let prevented = self
                 .js
                 .dispatch_keyboard_event(focused_id, "keydown", "Backspace");
+            let before = self.parsed_document.borrow().revision();
             if !prevented && pop_char_from_input_value(&self.parsed_document, focused_id) {
+                self.note_value_edit(focused_id, before);
                 // Backspace on an empty value reports no mutation, so we
                 // skip the `input` event — real browsers do the same.
                 self.focused_input_dirty = true;
@@ -235,7 +239,9 @@ impl BrowserState {
             }
             if !prevented {
                 if keyboard.is_textarea {
+                    let before = self.parsed_document.borrow().revision();
                     if push_char_to_input_value(&self.parsed_document, focused_id, '\n') {
+                        self.note_value_edit(focused_id, before);
                         self.focused_input_dirty = true;
                         self.js.dispatch_event(focused_id, "input");
                     }

@@ -189,3 +189,75 @@ fn js_set_value_is_visible_to_browser_state_layout_pass() {
         Some("changed")
     );
 }
+
+// ---- compat round 7 4e: a keystroke repaints the field, no restyle ----
+
+/// The display lists of a frame, three keystrokes and a backspace in the
+/// first `<input>` of `html` (styled by `css`), and how many of those
+/// frames only repainted the field.
+fn typed_frames(html: &str, css: &str, window: bool) -> (Vec<Vec<render::DisplayCommand>>, usize) {
+    let mut browser = browser_with_html_and_css(html, css);
+    browser.set_progressive_load(window);
+    browser.address_bar_focused = false;
+    browser.focused_node = browser.node_at_dom_path(&[0]);
+    let mut lists = vec![browser.display_list(800, 600, &input::WindowInput::default())];
+    for ch in ["a", "b", "c"] {
+        let typed = input::WindowInput {
+            typed: ch.into(),
+            ..input::WindowInput::default()
+        };
+        lists.push(browser.display_list(800, 600, &typed));
+    }
+    let backspace = input::WindowInput {
+        backspace_pressed: true,
+        ..input::WindowInput::default()
+    };
+    lists.push(browser.display_list(800, 600, &backspace));
+    (lists, browser.value_repaint_count())
+}
+
+#[test]
+fn a_keystroke_repaints_the_field_as_a_whole_view_would() {
+    let html = r#"<div><input placeholder="search"><p>after</p></div>"#;
+    let css = "input { width: 120px; color: rgb(0, 0, 200) } p { color: green }";
+    let (window, repaints) = typed_frames(html, css, true);
+    let (whole, none) = typed_frames(html, css, false);
+    assert_eq!(repaints, 4);
+    assert_eq!(none, 0);
+    assert_eq!(window, whole);
+    // And the value is painted.
+    assert!(
+        window[3]
+            .iter()
+            .any(|c| matches!(c, render::DisplayCommand::Text(t) if t.text == "abc"))
+    );
+    assert!(
+        window[4]
+            .iter()
+            .any(|c| matches!(c, render::DisplayCommand::Text(t) if t.text == "ab"))
+    );
+}
+
+#[test]
+fn a_selector_on_the_value_or_a_page_change_takes_a_whole_view() {
+    // `:placeholder-shown` flips at the first character: restyle.
+    let html = r#"<div><input placeholder="search"><p>after</p></div>"#;
+    let css = "input:placeholder-shown { color: rgb(200, 0, 0) }";
+    let (window, repaints) = typed_frames(html, css, true);
+    assert_eq!(repaints, 0);
+    assert_eq!(window, typed_frames(html, css, false).0);
+    // An `input` listener that changes the page: the revision moved past
+    // the keystroke.
+    let html = r#"<div><input id=f><p id=echo>after</p><script>
+        document.getElementById('f').addEventListener('input', function (e) {
+          document.getElementById('echo').textContent = e.target.value;
+        });</script></div>"#;
+    let (window, repaints) = typed_frames(html, "", true);
+    assert_eq!(repaints, 0);
+    assert_eq!(window, typed_frames(html, "", false).0);
+    assert!(
+        window[3]
+            .iter()
+            .any(|c| matches!(c, render::DisplayCommand::Text(t) if t.text == "abc"))
+    );
+}
