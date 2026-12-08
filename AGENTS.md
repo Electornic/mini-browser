@@ -118,7 +118,7 @@ cargo clippy --workspace --all-targets
 cargo fmt --all
 ```
 
-테스트 baseline 은 **1772** (workspace 합계 — 2026-12-09 7차 3h단계 작은 JS API 묶음; 그 앞 1762 는 7차 3-2단계 그림). 라이브 QA 진단의 `#[ignore]` 는 10개 모두 뗐다(`mb-page` `tests/main_tests/live_qa.rs` — 마지막 3개는 3-1단계). 6차 골든 `compat6` 은 이제 `#[ignore]` 0 — 12개 모두 합계에 있음. `#[ignore]` 된 퍼저 긴 실행 3개는 합계에 없음. 수가 바뀐 이력은 [docs/history.md](docs/history.md#테스트-기준선-이력). 작업 중 카운트가 변하면 의도된 건지 확인하고 commit message 에 명시 — 그리고 이 줄을 고치고 `history.md` 에 한 줄을 덧붙인다.
+테스트 baseline 은 **1786** (workspace 합계 — 2026-12-09 7차 4단계 성능: 4a 1777 · 4b 1782 · 4c 1784 · 4e 1786; 그 앞 1772 는 7차 3h단계 작은 JS API 묶음). 라이브 QA 진단의 `#[ignore]` 는 10개 모두 뗐다(`mb-page` `tests/main_tests/live_qa.rs` — 마지막 3개는 3-1단계). 6차 골든 `compat6` 은 이제 `#[ignore]` 0 — 12개 모두 합계에 있음. `#[ignore]` 된 퍼저 긴 실행 3개는 합계에 없음. 수가 바뀐 이력은 [docs/history.md](docs/history.md#테스트-기준선-이력). 작업 중 카운트가 변하면 의도된 건지 확인하고 commit message 에 명시 — 그리고 이 줄을 고치고 `history.md` 에 한 줄을 덧붙인다.
 
 Rust 1.100.1 핀 (`rust-toolchain.toml` — 5.5차 5b, 2026-12-06; 앞은 1.94.1).
 
