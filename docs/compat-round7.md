@@ -980,7 +980,8 @@
 | `afc0daf` | `r7-s4b` | 4b — 하위 리소스 두 바퀴 병렬, 창에서는 이미지·favicon 을 첫 그림 뒤로, 페이지가 넣은 스크립트를 워커에서 받고 셸 프레임은 기다리지 않음, 모듈 정적 import 미리 받기, `MB_NET_CACHE_TRACE` |
 | `1e4da73` | `r7-s4c` | 4c — `fetch`·비동기 XHR 을 워커로, 응답은 이벤트 루프에서(동기 XHR 은 그대로) |
 | `c26685d` | `r7-s4e` | 4e — 키 하나에 입력칸만 다시 그림(스타일·레이아웃 건너뜀, 창만) |
-| 문서 | `r7-s4` | 이 절 |
+| `0bdadfc` | — | 문서 — 이 절 |
+| 다음 커밋 | `r7-s4` | 테스트 셋의 경쟁 고침 — 마지막 verify 에서 드러남: `send_beacon_queues_a_post_after_the_script`(두 비콘이 이제 워커에서 함께 나가 서버 도착 순서가 정해지지 않음 — 동기 XHR 이 먼저인 것만 단언), `a_window_frame_does_not_wait_for_a_fetch`(끊을 요청이 붙잡히지 않아 `abort()` 전에 답이 올 수 있었음 — 그 요청을 붙잡음), `a_window_paints_while_inserted_scripts_download_and_load_waits_for_them`(`/slow.js` 요청이 서버에 닿기 전에 셈 — 둘 다 닿을 때까지 기다림). 엔진 코드는 그대로 |
 
 ### 기준 다시 재기 (`r7-s3h` = `65f499e`, 0b·0d 와 나란히)
 
@@ -1082,7 +1083,7 @@
 | 〃 github | 2112 | 2092 | 1013 | ≤1046 | **맞춤** |
 | daum 한 타 | 100.0 | 107.5 | 11.3 | ≤33 | **맞춤** |
 
-- **verify**(부분마다): `r7-s4a` 1777 · `r7-s4b` 1782 · `r7-s4c` 1784 · `r7-s4e` 1786 통과(앞 라벨의 이름 모두 있음), clippy·fmt 깨끗, 추적된 `compat-cache` 0.
+- **verify**(부분마다): `r7-s4a` 1777 · `r7-s4b` 1782 · `r7-s4c` 1784 · `r7-s4e` 1786 · `r7-s4` 1786 통과(앞 라벨의 이름 모두 있음), clippy·fmt 깨끗, 추적된 `compat-cache` 0. 위 경쟁 셋은 고친 뒤 `script_loading` 40 회·`js_api` 16 회 연속 통과. 따로 본 것 하나: 전체 테스트를 여러 번 돌리면 `console_debug_logs`(`console.time` 의 `t: 0 ms` 단언)가 가끔 실패한다 — 4단계와 무관한 옛 테스트, 부하에서 밀리초 경계를 넘는 것으로 보임(미확인), 손대지 않음.
 - **코퍼스 차이**(앞 라벨 대비):
   - 4a(6): bbc Optimizely 시각, mdn 콘솔 잡음, yna `v=` 시각 파라미터와 새 `TypeError: not a function` 하나(콘솔 에러 4 → 5). 옛 `r7-s3h` probe 를 오늘 다시 돌려도 같은 줄이 3/3 나온다 — 날짜에 따른 광고 스크립트 갈래(GPT 의 `elementFromPoint`)이지 4a 가 아니다.
   - 4b(9): bbc·mdn 잡음 + **`offline_miss` 늘어남** — github 10 → 44(js 5 → 39) · naver 6 → 8 · apple 3 → 4. 모두 모듈 미리 받기가 요청한 **진짜 import 청크 URL**(`assets/11231-….js` 등)이다. 같은 그래프의 다른 모듈이 오프라인 미스로 실패하자 옛 엔진은 거기서 요청을 멈춰서 녹화에 없던 것들 — Chrome 도 정적 그래프를 한꺼번에 받는다. 그 밖의 열(요소·콘솔·레이아웃)은 같다.

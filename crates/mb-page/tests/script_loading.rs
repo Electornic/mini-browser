@@ -1590,11 +1590,14 @@ fn a_window_paints_while_inserted_scripts_download_and_load_waits_for_them() {
     frame(&mut browser);
     assert_eq!(log_of(&mut browser), "\"dcl\"");
     assert_eq!(run(&mut browser, "document.readyState"), "\"interactive\"");
-    frames_until(&mut browser, |_| fetches(&seen, "/fast.js") == 1);
+    // Both requests reach the server while `slow` is held: the two
+    // downloads were out together.
+    frames_until(&mut browser, |_| {
+        fetches(&seen, "/fast.js") == 1 && fetches(&seen, "/slow.js") == 1
+    });
     frame(&mut browser);
     // `fast` is in but waits its turn behind `slow`.
     assert_eq!(log_of(&mut browser), "\"dcl\"");
-    assert_eq!(fetches(&seen, "/slow.js"), 1);
     release.send(()).unwrap();
     frames_until(&mut browser, |b| log_of(b).contains("load"));
     assert_eq!(
@@ -1772,8 +1775,9 @@ fn fetch_and_async_xhr_answer_from_the_event_loop() {
 
 #[test]
 fn a_window_frame_does_not_wait_for_a_fetch() {
-    // The shell: a frame with a request out paints; the answer comes on a
-    // later frame. An `AbortSignal` aborted meanwhile rejects the other.
+    // The shell: frames paint while a request is held at the server, and
+    // an `AbortSignal` aborted meanwhile rejects it; the other request's
+    // answer comes on whichever frame finds it in.
     let (port, _, release) = serve_gated(
         &[
             ("/slow.json", "application/json", "{\"v\":2}"),
@@ -1790,14 +1794,18 @@ fn a_window_frame_does_not_wait_for_a_fetch() {
                  </script></body></html>",
             ),
         ],
-        "/slow.json",
+        "/held.json",
     );
+    // `/held.json` is held at the server: these frames paint with it out.
     let mut browser = window_navigated(port, "/page.html");
     frame(&mut browser);
     run(&mut browser, "ctl.abort()");
-    frame(&mut browser);
-    assert_eq!(log_of(&mut browser), "\"aborted:AbortError\"");
-    release.send(()).unwrap();
     frames_until(&mut browser, |b| log_of(b).contains("slow"));
-    assert_eq!(log_of(&mut browser), "\"aborted:AbortError slow:2\"");
+    release.send(()).unwrap();
+    frame(&mut browser);
+    let log = log_of(&mut browser);
+    assert!(
+        log.contains("aborted:AbortError") && log.contains("slow:2") && !log.contains("held"),
+        "{log}"
+    );
 }

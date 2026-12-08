@@ -2575,22 +2575,22 @@ fn send_beacon_queues_a_post_after_the_script() {
         .iter()
         .map(|raw| split_request(raw).0[0].clone())
         .collect();
-    assert_eq!(
-        heads,
-        [
-            "post /b http/1.1",
-            "post /b http/1.1",
-            "post /b?t=1 http/1.1"
-        ]
-    );
+    // The synchronous XHR leaves first; the two beacons leave together
+    // afterwards (each on its own worker), so their order is not fixed.
+    assert_eq!(heads[0], "post /b http/1.1");
     assert_eq!(split_request(&requests[0]).1, b"sync");
-    let (head, body) = split_request(&requests[1]);
+    let beacon = |path: &str| {
+        let i = heads.iter().rposition(|h| h == path).unwrap();
+        assert!(i > 0, "{heads:?}");
+        split_request(&requests[i])
+    };
+    let (head, body) = beacon("post /b http/1.1");
     assert!(
         header(&head, "content-type").is_some_and(|c| c.starts_with("multipart/form-data")),
         "{head:?}"
     );
     assert!(String::from_utf8_lossy(&body).contains("name=\"ev\"\r\n\r\nview\r\n"));
-    assert_eq!(split_request(&requests[2]).1, b"text");
+    assert_eq!(beacon("post /b?t=1 http/1.1").1, b"text");
 }
 
 #[test]
