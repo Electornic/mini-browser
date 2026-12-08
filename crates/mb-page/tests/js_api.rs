@@ -2958,3 +2958,78 @@ fn range_rects_come_from_the_layout() {
     );
     assert_eq!(got, "\"1,0,true,true,true,0,0,300,40,300,60,0,0\"");
 }
+
+#[test]
+fn outer_html_reads_and_replaces_the_element() {
+    let mut b = page(
+        "<html><body><div id=d><p id=p class=\"a&quot;b\">x &amp; <b>y</b></p><br id=br><span id=s>z</span></div></body></html>",
+    );
+    assert_eq!(
+        run(
+            &mut b,
+            "var p = document.getElementById('p');\
+             [p.outerHTML, document.getElementById('br').outerHTML].join('|')"
+        ),
+        // Attributes come out in name order, as `innerHTML` writes them
+        // (Chrome keeps source order) — the shared serializer.
+        "\"<p class=\\\"a&quot;b\\\" id=\\\"p\\\">x &amp; <b>y</b></p>|<br id=\\\"br\\\">\""
+    );
+    assert_eq!(
+        run(
+            &mut b,
+            "var s = document.getElementById('s'); s.outerHTML = '<i>1</i><u>2</u>';\
+             var lone = document.createElement('em'); lone.outerHTML = '<q>no</q>';\
+             [document.getElementById('d').innerHTML.slice(-16), s.parentNode, lone.tagName].join('|')"
+        ),
+        "\"<i>1</i><u>2</u>||EM\""
+    );
+}
+
+#[test]
+fn media_elements_are_paused_stubs() {
+    let mut b = page(
+        "<html><body><video id=v muted autoplay playsinline poster=p.png></video><audio id=a></audio></body></html>",
+    );
+    assert_eq!(
+        run(
+            &mut b,
+            "var v = document.getElementById('v'), a = document.getElementById('a');\
+             var out = [v instanceof HTMLVideoElement, v instanceof HTMLMediaElement, a instanceof HTMLMediaElement,\
+                        Object.getPrototypeOf(HTMLAudioElement.prototype) === HTMLMediaElement.prototype,\
+                        v.paused, v.muted, a.muted, v.autoplay, v.playsInline, v.poster, v.readyState,\
+                        isNaN(v.duration), v.currentTime, v.canPlayType('video/mp4') === '', v.buffered.length,\
+                        v.crossOrigin, HTMLMediaElement.HAVE_ENOUGH_DATA, v.videoWidth];\
+             v.currentTime = 12.5; v.muted = false; a.volume = 0.5; v.pause(); v.load();\
+             out.push(v.currentTime, v.muted, v.defaultMuted, a.volume, v.paused);\
+             try { a.volume = 2; } catch (e) { out.push(e.name); }\
+             var r = 'pending'; v.play().then(function () { r = 'played'; }, function (e) { r = e.name; });\
+             var r2 = 'pending'; new Audio().play().catch(function (e) { r2 = e.name; });\
+             out.join()"
+        ),
+        "\"true,true,true,true,true,true,false,true,true,p.png,0,true,0,true,0,,4,0,12.5,false,true,0.5,true,IndexSizeError\""
+    );
+    assert_eq!(
+        run(&mut b, "r + ',' + r2"),
+        "\"NotAllowedError,NotAllowedError\""
+    );
+}
+
+#[test]
+fn navigator_java_is_off_and_link_attributes_reflect() {
+    // apple: `navigator.javaEnabled()`; its locale switcher reads
+    // `link.hreflang.split('-')`.
+    let mut b = page(
+        "<html><head><link id=l rel=alternate hreflang=en-GB href=/uk/ integrity=sha-x crossorigin></head>\
+         <body><a id=a href=/x hreflang=ko-KR download=f.txt type=text/plain>a</a><link id=m rel=x></body></html>",
+    );
+    assert_eq!(
+        run(
+            &mut b,
+            "var l = document.getElementById('l'), a = document.getElementById('a'), m = document.getElementById('m');\
+             var out = [navigator.javaEnabled(), l.hreflang.split('-')[1], l.integrity, l.crossOrigin, m.crossOrigin,\
+                        m.hreflang, a.hreflang, a.download, a.type];\
+             m.hreflang = 'fr'; out.push(m.getAttribute('hreflang')); out.join()"
+        ),
+        "\"false,GB,sha-x,anonymous,,,ko-KR,f.txt,text/plain,fr\""
+    );
+}

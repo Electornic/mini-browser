@@ -188,6 +188,19 @@ pub(super) fn register_element_hooks(
         }),
     )?;
 
+    // `outerHTML` (compat round 7 4h): the element and its children, the
+    // same serializer as `innerHTML`.
+    let dom_g = dom.clone();
+    globals.set(
+        "__mb_elem_outer_html",
+        Func::from(move |id: u32| -> String {
+            let document = dom_g.borrow();
+            let mut buf = String::new();
+            serialize_node(&document, NodeId::from_raw(id), &mut buf);
+            buf
+        }),
+    )?;
+
     // The old children are detached, not tombstoned (compat round 6 D11):
     // like `removeChild`, they stay live nodes a script may still hold
     // (Svelte/Lit keep references; MutationObserver `removedNodes`), with

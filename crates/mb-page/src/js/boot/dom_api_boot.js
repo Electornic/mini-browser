@@ -521,6 +521,29 @@
         insertAll(context, nodes, ref);
     };
 
+    // ---- outerHTML (compat round 7 4h) -----------------------------------
+    // Getter: the element's own markup (`__mb_elem_outer_html`, the
+    // `innerHTML` serializer). Setter: the markup parsed in the parent's
+    // context takes the element's place (`insertAdjacentHTML('beforebegin')`
+    // then `remove()`); no parent — nothing happens; the document as parent
+    // — NoModificationAllowedError (HTML).
+    var outerHtml = globalThis.__mb_elem_outer_html;
+    delete globalThis.__mb_elem_outer_html;
+    defineProperty(elementProto, 'outerHTML', {
+        get: function () { return outerHtml(this._nodeId); },
+        set: function (v) {
+            var parent = parentOf(this);
+            if (parent === null) return;
+            if (parent === doc) {
+                throw domError('NoModificationAllowedError',
+                    "Failed to set the 'outerHTML' property on 'Element': This element's parent is of type '#document', which is not an element node.");
+            }
+            this.insertAdjacentHTML('beforebegin', StringCtor(v));
+            this.remove();
+        },
+        configurable: true, enumerable: true,
+    });
+
     // ---- Geometry --------------------------------------------------------
     // One rectangle per box from the (one-frame-late) layout map; no box
     // (display:none, not laid out yet) → an empty list.

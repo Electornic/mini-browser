@@ -510,6 +510,8 @@
     var tagProtos = new Map();
     var tagInterfaces = [['DIALOG', 'HTMLDialogElement'], ['A', 'HTMLAnchorElement'],
         ['AREA', 'HTMLAreaElement'], ['CANVAS', 'HTMLCanvasElement'], ['AUDIO', 'HTMLAudioElement'],
+        // `<video>` (round 7 4h — the `HTMLMediaElement` stubs).
+        ['VIDEO', 'HTMLVideoElement'],
         ['IMG', 'HTMLImageElement'], ['SCRIPT', 'HTMLScriptElement'],
         ['LINK', 'HTMLLinkElement'], ['TEMPLATE', 'HTMLTemplateElement'],
         ['TABLE', 'HTMLTableElement'], ['IFRAME', 'HTMLIFrameElement'],

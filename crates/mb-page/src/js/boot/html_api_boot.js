@@ -331,16 +331,133 @@
     dimension('width', 300);
     dimension('height', 150);
 
-    // ---- Audio / <audio> ---------------------------------------------------
+    // ---- HTMLMediaElement: <audio> / <video> ------------------------------
+    // The engine plays no media (round 5 2a for `<audio>`; round 7 4h moved
+    // it up to `HTMLMediaElement` so `<video>` has it too). A media element
+    // is one that never got its data: paused, nothing buffered, no
+    // duration, `readyState` HAVE_NOTHING, no events. `play()` rejects
+    // with NotAllowedError — the autoplay-blocked answer pages already
+    // handle (`play().catch(…)` shows the poster / a play button); a
+    // resolved promise would tell the page it is playing and wait for
+    // frames that never come.
+    var mediaCtor = globalThis.HTMLMediaElement;
+    var mediaProto = mediaCtor.prototype;
     var audioProto = globalThis.HTMLAudioElement.prototype;
-    method(audioProto, 'play', function play() {
+    var videoProto = globalThis.HTMLVideoElement.prototype;
+    var MapCtor = Map;
+    var mapGet = Map.prototype.get, mapSet = Map.prototype.set;
+    var mediaStates = new MapCtor();
+    function mediaState(el) {
+        var st = apply(mapGet, mediaStates, [el._nodeId]);
+        if (!st) {
+            st = { currentTime: 0, muted: getAttr(el._nodeId, 'muted') != null, volume: 1,
+                   playbackRate: 1, defaultPlaybackRate: 1 };
+            apply(mapSet, mediaStates, [el._nodeId, st]);
+        }
+        return st;
+    }
+    var mediaConstants = { NETWORK_EMPTY: 0, NETWORK_IDLE: 1, NETWORK_LOADING: 2, NETWORK_NO_SOURCE: 3,
+        HAVE_NOTHING: 0, HAVE_METADATA: 1, HAVE_CURRENT_DATA: 2, HAVE_FUTURE_DATA: 3, HAVE_ENOUGH_DATA: 4 };
+    for (var mc in mediaConstants) {
+        defineProperty(mediaCtor, mc, { value: mediaConstants[mc], enumerable: true });
+        defineProperty(mediaProto, mc, { value: mediaConstants[mc], enumerable: true });
+    }
+    method(mediaProto, 'play', function play() {
         return apply(promiseReject, PromiseCtor, [domError('NotAllowedError',
             "play() failed because this browser does not play media.")]);
     });
-    method(audioProto, 'pause', function pause() {});
-    method(audioProto, 'load', function load() {});
-    method(audioProto, 'canPlayType', function canPlayType() { return ''; });
-    accessor(audioProto, 'paused', function () { return true; }, undefined);
+    method(mediaProto, 'pause', function pause() {});
+    method(mediaProto, 'load', function load() {});
+    method(mediaProto, 'canPlayType', function canPlayType() { return ''; });
+    method(mediaProto, 'fastSeek', function fastSeek(t) { mediaState(this).currentTime = NumberCtor(t) || 0; });
+    function ro(proto, name, value) {
+        accessor(proto, name, function () { return value; }, undefined);
+    }
+    ro(mediaProto, 'paused', true);
+    ro(mediaProto, 'ended', false);
+    ro(mediaProto, 'seeking', false);
+    ro(mediaProto, 'readyState', 0);
+    ro(mediaProto, 'networkState', 0);
+    ro(mediaProto, 'error', null);
+    ro(mediaProto, 'currentSrc', '');
+    accessor(mediaProto, 'duration', function () { return NaN; }, undefined);
+    // Empty TimeRanges for `buffered` / `played` / `seekable`.
+    function emptyRanges() {
+        var bad = function (i) {
+            throw domError('IndexSizeError', 'The index provided (' + i + ') is greater than or equal to the maximum bound (0).');
+        };
+        return { length: 0, start: bad, end: bad };
+    }
+    accessor(mediaProto, 'buffered', emptyRanges, undefined);
+    accessor(mediaProto, 'played', emptyRanges, undefined);
+    accessor(mediaProto, 'seekable', emptyRanges, undefined);
+    // Before any data, a set `currentTime` is the "default playback start
+    // position", which the getter reads back (as Chrome does).
+    accessor(mediaProto, 'currentTime', function () { return mediaState(this).currentTime; }, function (v) {
+        var n = NumberCtor(v);
+        if (n !== n || n === Infinity || n === -Infinity) {
+            throw new TypeErrorCtor("Failed to set the 'currentTime' property on 'HTMLMediaElement': The provided double value is non-finite.");
+        }
+        mediaState(this).currentTime = n < 0 ? 0 : n;
+    });
+    accessor(mediaProto, 'muted', function () { return mediaState(this).muted; }, function (v) {
+        mediaState(this).muted = !!v;
+    });
+    accessor(mediaProto, 'volume', function () { return mediaState(this).volume; }, function (v) {
+        var n = NumberCtor(v);
+        if (!(n >= 0 && n <= 1)) {
+            throw domError('IndexSizeError', "Failed to set the 'volume' property on 'HTMLMediaElement': The volume provided (" + v + ') is outside the range [0, 1].');
+        }
+        mediaState(this).volume = n;
+    });
+    ['playbackRate', 'defaultPlaybackRate'].forEach(function (name) {
+        accessor(mediaProto, name, function () { return mediaState(this)[name]; }, function (v) {
+            mediaState(this)[name] = NumberCtor(v);
+        });
+    });
+    function reflectBoolOn(proto, prop, attr) {
+        accessor(proto, prop, function () { return getAttr(this._nodeId, attr) != null; }, function (v) {
+            if (v) setAttr(this._nodeId, attr, '');
+            else this.removeAttribute(attr);
+        });
+    }
+    function reflectStringOn(proto, prop, attr) {
+        accessor(proto, prop, function () {
+            var v = getAttr(this._nodeId, attr);
+            return v == null ? '' : StringCtor(v);
+        }, function (v) { setAttr(this._nodeId, attr, StringCtor(v)); });
+    }
+    reflectBoolOn(mediaProto, 'autoplay', 'autoplay');
+    reflectBoolOn(mediaProto, 'loop', 'loop');
+    reflectBoolOn(mediaProto, 'controls', 'controls');
+    reflectBoolOn(mediaProto, 'defaultMuted', 'muted');
+    reflectStringOn(mediaProto, 'preload', 'preload');
+    accessor(mediaProto, 'crossOrigin', function () {
+        var v = getAttr(this._nodeId, 'crossorigin');
+        if (v == null) return null;
+        return StringCtor(v).toLowerCase() === 'use-credentials' ? 'use-credentials' : 'anonymous';
+    }, function (v) {
+        if (v == null) this.removeAttribute('crossorigin');
+        else setAttr(this._nodeId, 'crossorigin', StringCtor(v));
+    });
+    reflectBoolOn(videoProto, 'playsInline', 'playsinline');
+    reflectStringOn(videoProto, 'poster', 'poster');
+    ro(videoProto, 'videoWidth', 0);
+    ro(videoProto, 'videoHeight', 0);
+
+    // ---- <a> / <area> reflected attributes (compat round 7 4h) ------------
+    // `hreflang` and friends — plain reflected strings (apple's locale
+    // switcher reads `hreflang.split(…)`). `<link>`'s are in
+    // `insertion_boot.js`.
+    var anchorProto = globalThis.HTMLAnchorElement.prototype;
+    var areaProto = globalThis.HTMLAreaElement.prototype;
+    reflectStringOn(anchorProto, 'hreflang', 'hreflang');
+    reflectStringOn(anchorProto, 'type', 'type');
+    [anchorProto, areaProto].forEach(function (proto) {
+        reflectStringOn(proto, 'download', 'download');
+        reflectStringOn(proto, 'ping', 'ping');
+        reflectStringOn(proto, 'referrerPolicy', 'referrerpolicy');
+    });
     function Audio(src) {
         if (!(this instanceof Audio) && new.target === undefined) {
             throw new TypeErrorCtor("Failed to construct 'Audio': Please use the 'new' operator.");

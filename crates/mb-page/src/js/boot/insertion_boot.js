@@ -544,6 +544,28 @@
         reflect(linkProto, 'media', 'media');
         reflect(linkProto, 'type', 'type');
         reflect(linkProto, 'as', 'as');
+        // More reflected strings (compat round 7 4h — apple's locale
+        // switcher reads `link.hreflang.split(…)`).
+        reflect(linkProto, 'hreflang', 'hreflang');
+        reflect(linkProto, 'integrity', 'integrity');
+        reflect(linkProto, 'referrerPolicy', 'referrerpolicy');
+        reflect(linkProto, 'charset', 'charset');
+        reflect(linkProto, 'rev', 'rev');
+        reflect(linkProto, 'imageSrcset', 'imagesrcset');
+        reflect(linkProto, 'imageSizes', 'imagesizes');
+        // `crossOrigin` is nullable: null without the attribute.
+        defineProperty(linkProto, 'crossOrigin', {
+            get: function () {
+                var v = getAttr(this._nodeId, 'crossorigin');
+                if (v == null) return null;
+                return apply(toLower, StringCtor(v), []) === 'use-credentials' ? 'use-credentials' : 'anonymous';
+            },
+            set: function (v) {
+                if (v == null) this.removeAttribute('crossorigin');
+                else this.setAttribute('crossorigin', StringCtor(v));
+            },
+            configurable: true, enumerable: true,
+        });
         defineProperty(linkProto, 'disabled', {
             get: function () { return getAttr(this._nodeId, 'disabled') != null; },
             set: function (v) {

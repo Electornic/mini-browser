@@ -104,6 +104,12 @@ fn register_navigator(ctx: &Ctx<'_>) -> Result<()> {
             // Fixed values matching the network User-Agent (Chrome on a
             // Mac — `net.rs`), never the real machine: determinism, and
             // nothing to fingerprint. Getters, so writes don't stick.
+            // `javaEnabled()` (compat round 7 4h — apple's analytics
+            // calls it): no Java plug-in, as in every current Chrome.
+            Object.defineProperty(navigator, 'javaEnabled', {
+                value: function javaEnabled() { return false; },
+                writable: true, configurable: true, enumerable: true,
+            });
             var fixed = { platform: 'MacIntel', vendor: 'Google Inc.', hardwareConcurrency: 8,
                           maxTouchPoints: 0, cookieEnabled: true, onLine: true };
             Object.keys(fixed).forEach(function (name) {

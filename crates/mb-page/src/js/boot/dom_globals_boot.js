@@ -83,7 +83,7 @@
     // ourselves, but having them be `typeof === 'function'` with the
     // right inheritance is what unblocks the bundles.
     var htmlElementTypes = [
-        'HTMLAnchorElement', 'HTMLAreaElement', 'HTMLAudioElement',
+        'HTMLAnchorElement', 'HTMLAreaElement',
         'HTMLBaseElement', 'HTMLBodyElement', 'HTMLBRElement',
         'HTMLButtonElement', 'HTMLCanvasElement', 'HTMLDataElement',
         'HTMLDataListElement', 'HTMLDetailsElement', 'HTMLDialogElement',
@@ -103,11 +103,16 @@
         'HTMLTableColElement', 'HTMLTableElement', 'HTMLTableRowElement',
         'HTMLTableSectionElement', 'HTMLTemplateElement', 'HTMLTextAreaElement',
         'HTMLTimeElement', 'HTMLTitleElement', 'HTMLTrackElement',
-        'HTMLUListElement', 'HTMLUnknownElement', 'HTMLVideoElement',
+        'HTMLUListElement', 'HTMLUnknownElement',
     ];
     for (var i = 0; i < htmlElementTypes.length; i++) {
         defineCtor(htmlElementTypes[i], HTMLElement.prototype);
     }
+    // `<audio>` and `<video>` share `HTMLMediaElement` (compat round 7 4h
+    // — its stub members are in `html_api_boot.js`).
+    var HTMLMediaElement = defineCtor('HTMLMediaElement', HTMLElement.prototype);
+    defineCtor('HTMLAudioElement', HTMLMediaElement.prototype);
+    defineCtor('HTMLVideoElement', HTMLMediaElement.prototype);
 
     // `SVGElement` (compat round 6 1c — off-table 1/2: velog's
     // framer-motion asks `e instanceof SVGElement`). Every element here is
