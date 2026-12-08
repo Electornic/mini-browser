@@ -2834,3 +2834,127 @@ fn the_page_is_the_top_level_window_and_document_url_is_its_address() {
         format!("\"true,true,true,,,true,{PAGE_URL},{PAGE_URL}\"")
     );
 }
+
+// ---- compat round 7 4h: what github's console asked for ------------------
+
+#[test]
+fn a_constructed_style_sheet_takes_rules_and_applies_nowhere() {
+    // github's lazy custom-element loader: `new CSSStyleSheet()` +
+    // `insertRule(sel + '{}')` + `deleteRule(0)` checks each selector; a
+    // throw drops the selector (its elements never load).
+    let mut b = page("<html><body><p id=p class=x>t</p></body></html>");
+    assert_eq!(
+        run(
+            &mut b,
+            "var s = new CSSStyleSheet();\
+             var a = [s instanceof CSSStyleSheet, s.cssRules.length, s.href, s.ownerNode];\
+             a.push(s.insertRule('.x { color: red }'), s.insertRule('p{}', 1), s.cssRules.length,\
+                    s.cssRules[0].selectorText, s.cssRules[1].cssText);\
+             s.deleteRule(0); a.push(s.cssRules.length, s.cssRules[0].selectorText);\
+             var e = []; try { s.insertRule('a{} b{}'); } catch (x) { e.push(x.name); }\
+             try { s.insertRule('a{}', 5); } catch (x) { e.push(x.name); }\
+             try { s.deleteRule(3); } catch (x) { e.push(x.name); }\
+             try { CSSStyleSheet(); } catch (x) { e.push(x.constructor.name); }\
+             a.push(e.join('/'), 'replace' in CSSStyleSheet.prototype, 'replaceSync' in CSSStyleSheet.prototype,\
+                    'adoptedStyleSheets' in document);\
+             a.push(new CSSStyleSheet({ media: 'print', disabled: true }).media.mediaText,\
+                    new CSSStyleSheet({ disabled: true }).disabled, document.styleSheets.length);\
+             a.join()"
+        ),
+        "\"true,0,,,0,1,2,.x,p{},1,p,SyntaxError/IndexSizeError/IndexSizeError/TypeError,false,false,false,print,true,0\""
+    );
+    // github's check, as its bundle writes it: a valid selector passes.
+    assert_eq!(
+        run(
+            &mut b,
+            "var frag, sheet; function valid(e) { try { (frag ||= document.createDocumentFragment()).querySelector(e);\
+               var t = sheet ||= new CSSStyleSheet; t.insertRule(`${e}{}`); t.deleteRule(0); return true; }\
+               catch (x) { return x.name; } }\
+             [valid('.js-feature[data-x=\"1\"]'), valid('include-fragment:not([src])'), valid('a{')].join()"
+        ),
+        "\"true,true,SyntaxError\""
+    );
+    // Nothing applies it: the paragraph keeps its colour.
+    assert_eq!(
+        run(
+            &mut b,
+            "getComputedStyle(document.getElementById('p')).color"
+        ),
+        "\"rgb(0, 0, 0)\""
+    );
+}
+
+#[test]
+fn document_domain_is_the_host_name() {
+    // github's cookie helper: `document.domain` or "Unable to get document
+    // domain".
+    let mut b = page("<html><body></body></html>");
+    assert_eq!(
+        run(
+            &mut b,
+            "var a = [document.domain];\
+             try { document.domain = 'other.test'; } catch (x) { a.push(x.name); }\
+             try { document.domain = 'test'; } catch (x) { a.push(x.name); }\
+             document.domain = 'example.test'; a.push(document.domain); a.join()"
+        ),
+        "\"www.example.test,SecurityError,SecurityError,example.test\""
+    );
+}
+
+#[test]
+fn ranges_select_compare_and_stringify() {
+    let mut b = page(
+        "<html><body><div id=d><p id=a>Hello <b id=b>big</b> world</p><p id=c>Second</p></div></body></html>",
+    );
+    assert_eq!(
+        run(
+            &mut b,
+            "var r = document.createRange(); var a = document.getElementById('a');\
+             var out = [r instanceof Range, r.collapsed, r.startContainer === document, r.startOffset];\
+             r.selectNodeContents(a);\
+             out.push(r.startContainer === a, r.endOffset, r.toString(), r.commonAncestorContainer === a);\
+             var t = a.firstChild; r.setStart(t, 2); r.setEnd(a.lastChild, 3);\
+             out.push(r.toString(), r.commonAncestorContainer === a);\
+             r.setEnd(document.getElementById('c').firstChild, 3);\
+             out.push(r.toString(), r.commonAncestorContainer === document.getElementById('d'));\
+             var c = r.cloneRange(); c.collapse(true);\
+             out.push(c.collapsed, c.startOffset, r.collapsed, c.compareBoundaryPoints(Range.START_TO_START, r),\
+                      r.compareBoundaryPoints(Range.END_TO_END, c));\
+             r.selectNode(document.getElementById('b'));\
+             out.push(r.startContainer === a, r.startOffset, r.endOffset, r.toString(),\
+                      r.intersectsNode(a), r.intersectsNode(document.getElementById('c')),\
+                      r.isPointInRange(document.getElementById('b').firstChild, 1), r.comparePoint(a, 0));\
+             r.setStart(a, 3); out.push(r.collapsed, r.startOffset, r.endOffset);\
+             var e = []; try { r.setStart(t, 99); } catch (x) { e.push(x.name); }\
+             try { r.selectNode(document); } catch (x) { e.push(x.name); }\
+             out.push(e.join('/')); r.detach();\
+             var f = r.createContextualFragment('<i>x</i>y'); out.push(f.childNodes.length, f.firstChild.tagName);\
+             out.join()"
+        ),
+        "\"true,true,true,0,true,3,Hello big world,true,llo big wo,true,llo big worldSec,true,true,2,false,0,1,true,1,2,big,true,false,true,-1,true,3,3,IndexSizeError/InvalidNodeTypeError,2,I\""
+    );
+}
+
+#[test]
+fn range_rects_come_from_the_layout() {
+    // React DOM (github): a text node's boxes through
+    // `ownerDocument.createRange()` + `selectNodeContents` +
+    // `getClientRects`, in a ResizeObserver callback.
+    let mut b = page(
+        "<html><body style='margin:0'><div id=d style='width:300px;height:40px'>hello</div>\
+         <p id=p style='margin:0;width:100px;height:20px'>x</p></body></html>",
+    );
+    frame(&mut b, 800, 600);
+    let got = run(
+        &mut b,
+        "var d = document.getElementById('d'); var r = d.ownerDocument.createRange();\
+         r.selectNodeContents(d.firstChild); var list = r.getClientRects();\
+         var t = list[0]; var out = [list.length, t.top, t.height > 0, t.width > 0, t.width < 300];\
+         r.selectNode(d); var q = r.getBoundingClientRect(); out.push(q.left, q.top, q.width, q.height);\
+         r.setStartBefore(d); r.setEndAfter(document.getElementById('p')); q = r.getBoundingClientRect();\
+         out.push(q.width, q.height);\
+         r.collapse(true); q = r.getBoundingClientRect(); out.push(r.getClientRects().length, q.width);\
+         out.join()",
+    );
+    assert_eq!(got, "\"1,0,true,true,true,0,0,300,40,300,60,0,0\"");
+}

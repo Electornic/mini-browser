@@ -624,9 +624,10 @@ fn css_style_sheet_is_a_global_without_constructable_parts() {
     // Stage 3 off-table 2/6 (docs/compat-round5.md "3e 결정 2 뒤"): the
     // `link.sheet` class is the global `CSSStyleSheet`, so Lit's
     // `x instanceof CSSStyleSheet` (its `<style>` fallback) stops throwing
-    // ReferenceError. Nothing constructable: `new` throws, and no
-    // `replace` / `replaceSync` / `adoptedStyleSheets`, so Lit's feature
-    // check keeps choosing the fallback.
+    // ReferenceError. No `replace` / `replaceSync` / `adoptedStyleSheets`,
+    // so Lit's feature check keeps choosing the fallback. Since round 7
+    // 4h `new CSSStyleSheet()` makes a detached sheet (github's selector
+    // check — `js_api.rs` `a_constructed_style_sheet_…`).
     let (port, _) = serve(&[("/s.css", "200 OK", CSS, "p { color: red }")]);
     let mut browser = served_page(
         port,
@@ -645,7 +646,7 @@ fn css_style_sheet_is_a_global_without_constructable_parts() {
     );
     assert_eq!(
         log_of(&mut browser),
-        "\"function false false false false false TypeError true\""
+        "\"function false false false false false constructed true\""
     );
 }
 

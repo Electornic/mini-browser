@@ -12,6 +12,7 @@
     var cssomRule = take('__mb_cssom_rule');
     var cssomInsert = take('__mb_cssom_insert');
     var cssomDelete = take('__mb_cssom_delete');
+    var cssomOneRule = take('__mb_cssom_one_rule');
     var styleHasSheet = take('__mb_insertion_style_sheet');
     var fireResource = take('__mb_fire_resource_event');
     var reportError = g.__mb_report_error;
@@ -226,12 +227,23 @@
     // `link.sheet`: one object per (link, loaded URL); `style.sheet`: one
     // per `<style>` (url null).
     var sheets = new MapCtor();
-    function CSSStyleSheet() { throw new TypeError('Illegal constructor'); }
+    // `new CSSStyleSheet()` (compat round 7 4h): github's lazy custom-
+    // element loader checks each selector it waits on with
+    // `new CSSStyleSheet().insertRule(sel + '{}')` and drops the selector
+    // (its elements never load) when that throws — it threw "Illegal
+    // constructor". A constructed sheet is a detached rule list:
+    // `insertRule` / `deleteRule` / `cssRules`, applied nowhere.
+    function CSSStyleSheet(options) {
+        if (new.target === undefined) {
+            throw new TypeError("Failed to construct 'CSSStyleSheet': Please use the 'new' operator.");
+        }
+        return makeConstructedSheet(options, new.target.prototype);
+    }
     var sheetProto = CSSStyleSheet.prototype;
     // The class is also the global (stage 3 off-table 2/6): Lit's `<style>`
-    // fallback tests `x instanceof CSSStyleSheet`. Still not constructable,
-    // and no `replace` / `replaceSync` / `adoptedStyleSheets`, so Lit's
-    // feature check keeps choosing that fallback.
+    // fallback tests `x instanceof CSSStyleSheet`. Still no `replace` /
+    // `replaceSync` / `adoptedStyleSheets` (nothing would apply an adopted
+    // sheet), so Lit's feature check keeps choosing that fallback.
     defineProperty(g, 'CSSStyleSheet', {
         value: CSSStyleSheet, writable: true, configurable: true, enumerable: false,
     });
@@ -412,6 +424,39 @@
         defineProperty(sheet, 'rules', { get: rules, enumerable: true, configurable: true });
         return sheet;
     }
+    // A constructed sheet (4h): its own rule list, owned by no node.
+    function makeConstructedSheet(options, proto) {
+        var sheet = create(proto);
+        var ro = function (name, value) {
+            defineProperty(sheet, name, { value: value, enumerable: true, configurable: true });
+        };
+        var opts = options == null ? {} : options;
+        var mediaText = opts.media === undefined ? '' : StringCtor(opts.media);
+        ro('href', null);
+        ro('ownerNode', null);
+        ro('type', 'text/css');
+        ro('title', null);
+        ro('parentStyleSheet', null);
+        ro('ownerRule', null);
+        var media = { mediaText: mediaText, length: mediaText ? 1 : 0, toString: function () { return mediaText; } };
+        defineProperty(sheet, 'media', { get: function () { return media; }, enumerable: true, configurable: true });
+        var ownFlag = !!opts.disabled;
+        defineProperty(sheet, 'disabled', {
+            get: function () { return ownFlag; },
+            set: function (v) { ownFlag = !!v; },
+            enumerable: true, configurable: true,
+        });
+        var texts = [];
+        var list = liveList(ruleListProto,
+            function () { return texts.length; },
+            function (i) { return makeRule(sheet, texts[i]); });
+        apply(weakSet, sheetInfo, [sheet, { id: null, url: null, rules: texts }]);
+        var rules = function () { return list; };
+        defineProperty(sheet, 'cssRules', { get: rules, enumerable: true, configurable: true });
+        defineProperty(sheet, 'rules', { get: rules, enumerable: true, configurable: true });
+        return sheet;
+    }
+    var splice = Array.prototype.splice;
     // `insertRule` / `deleteRule` (2f). A `<style>` sheet's edits are the
     // sheet the cascade sees (`cssom.rs` — CSS-in-JS "speedy" inserts:
     // styled-components, emotion). A link sheet stays read-only: same
@@ -431,6 +476,15 @@
             var info = infoOf(this);
             if (arguments.length < 1) throw new TypeError('insertRule: 1 argument required');
             index = index === undefined ? 0 : index >>> 0;
+            if (info.rules) {
+                // Constructed (4h): the same one-rule check as `<style>`.
+                var text = cssomOneRule(StringCtor(rule));
+                if (text == null) throw editFailed(-2);
+                if (index > info.rules.length) throw editFailed(-1);
+                if (info.rules.length >= 100000) throw editFailed(-3);
+                apply(splice, info.rules, [index, 0, text]);
+                return index;
+            }
             if (info.url != null) {
                 if (originOf(info.url) !== originOf(g.location.href)) throw securityError();
                 return index;
@@ -445,6 +499,12 @@
         value: function (index) {
             var info = infoOf(this);
             if (arguments.length < 1) throw new TypeError('deleteRule: 1 argument required');
+            if (info.rules) {
+                index = index >>> 0;
+                if (index >= info.rules.length) throw editFailed(-1);
+                apply(splice, info.rules, [index, 1]);
+                return;
+            }
             if (info.url != null) {
                 if (originOf(info.url) !== originOf(g.location.href)) throw securityError();
                 return;

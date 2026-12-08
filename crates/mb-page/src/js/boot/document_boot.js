@@ -63,6 +63,36 @@
         });
     });
 
+    // `document.domain` (compat round 7 4h — github's cookie helper throws
+    // "Unable to get document domain" when it is missing): the host name,
+    // '' for a page without one (`file:`, `about:blank`). The legacy setter
+    // only narrows to the same host or a dot-suffix of it — what pages set
+    // it to — and changes nothing else here (one origin per runtime, no
+    // frames to relax against); anything else is a SecurityError.
+    var domainOverride = null;
+    Object.defineProperty(doc, 'domain', {
+        get: function () {
+            if (domainOverride !== null) return domainOverride;
+            var host = globalThis.location.hostname;
+            return host == null ? '' : String(host);
+        },
+        set: function (v) {
+            var host = String(globalThis.location.hostname || '');
+            var want = String(v).toLowerCase();
+            var ok = host !== '' && want !== '' && (want === host
+                || (host.length > want.length + 1
+                    && host.slice(host.length - want.length - 1) === '.' + want
+                    && want.indexOf('.') !== -1));
+            if (!ok) {
+                var err = new Error("Failed to set the 'domain' property on 'Document': '" + v + "' is not a suffix of '" + host + "'.");
+                err.name = 'SecurityError';
+                throw err;
+            }
+            domainOverride = want;
+        },
+        enumerable: true, configurable: true,
+    });
+
     doc.createDocumentFragment = function () {
         return globalThis.__mb_make_fragment();
     };

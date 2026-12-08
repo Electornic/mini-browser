@@ -652,6 +652,15 @@ pub(super) fn register_insertion(ctx: &Ctx<'_>, env: Env) -> Result<()> {
             }
         }),
     )?;
+    // A constructed sheet's `insertRule` (4h): `rule` as exactly one rule,
+    // else null (the `<style>` check, `CssomSheets::insert`).
+    globals.set(
+        "__mb_cssom_one_rule",
+        Func::from(|rule: String| -> Option<String> {
+            let mut parsed = super::cssom::split_rules(&rule);
+            (parsed.len() == 1).then(|| parsed.remove(0))
+        }),
+    )?;
     let env_c = env.clone();
     globals.set(
         "__mb_cssom_delete",

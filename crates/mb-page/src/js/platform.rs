@@ -86,11 +86,14 @@ pub(super) fn register_platform(
     )?;
     ctx.eval::<(), _>(PLATFORM_BOOT)?;
     // `reportError`, `document.fonts`, `getSelection` (compat round 7 3h).
-    ctx.eval::<(), _>(PAGE_MISC_BOOT)
+    ctx.eval::<(), _>(PAGE_MISC_BOOT)?;
+    // `Range` / `document.createRange()` (compat round 7 4h).
+    ctx.eval::<(), _>(RANGE_BOOT)
 }
 
 const PLATFORM_BOOT: &str = include_str!("boot/platform_boot.js");
 const PAGE_MISC_BOOT: &str = include_str!("boot/page_misc_boot.js");
+const RANGE_BOOT: &str = include_str!("boot/range_boot.js");
 
 #[cfg(test)]
 mod tests {
