@@ -981,7 +981,7 @@
 | `1e4da73` | `r7-s4c` | 4c — `fetch`·비동기 XHR 을 워커로, 응답은 이벤트 루프에서(동기 XHR 은 그대로) |
 | `c26685d` | `r7-s4e` | 4e — 키 하나에 입력칸만 다시 그림(스타일·레이아웃 건너뜀, 창만) |
 | `0bdadfc` | — | 문서 — 이 절 |
-| 다음 커밋 | `r7-s4` | 테스트 셋의 경쟁 고침 — 마지막 verify 에서 드러남: `send_beacon_queues_a_post_after_the_script`(두 비콘이 이제 워커에서 함께 나가 서버 도착 순서가 정해지지 않음 — 동기 XHR 이 먼저인 것만 단언), `a_window_frame_does_not_wait_for_a_fetch`(끊을 요청이 붙잡히지 않아 `abort()` 전에 답이 올 수 있었음 — 그 요청을 붙잡음), `a_window_paints_while_inserted_scripts_download_and_load_waits_for_them`(`/slow.js` 요청이 서버에 닿기 전에 셈 — 둘 다 닿을 때까지 기다림). 엔진 코드는 그대로 |
+| `f32e204` | `r7-s4` | 테스트 셋의 경쟁 고침 — 마지막 verify 에서 드러남: `send_beacon_queues_a_post_after_the_script`(두 비콘이 이제 워커에서 함께 나가 서버 도착 순서가 정해지지 않음 — 동기 XHR 이 먼저인 것만 단언), `a_window_frame_does_not_wait_for_a_fetch`(끊을 요청이 붙잡히지 않아 `abort()` 전에 답이 올 수 있었음 — 그 요청을 붙잡음), `a_window_paints_while_inserted_scripts_download_and_load_waits_for_them`(`/slow.js` 요청이 서버에 닿기 전에 셈 — 둘 다 닿을 때까지 기다림). 엔진 코드는 그대로 |
 
 ### 기준 다시 재기 (`r7-s3h` = `65f499e`, 0b·0d 와 나란히)
 
