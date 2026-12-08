@@ -185,6 +185,22 @@ pub fn rasterize_region_into(
     );
 }
 
+/// Where `command` may paint (text: open to the right and, wrapped,
+/// downwards); `None` = unknown (a non-finite position).
+pub fn painted_bounds(command: &DisplayCommand) -> Option<Rect> {
+    conservative_bounds(command)
+}
+
+/// The commands that may paint inside `area` (in the commands' own
+/// coordinates), groups kept with only their reaching children so clipping
+/// and paint order are unchanged — rastering the result inside `area` gives
+/// the same pixels as rastering all of `commands` there. For a window that
+/// repaints a few regions of a long page (round 7 4a): cut first, then
+/// translate and scale only what is left.
+pub fn cull_to(commands: &[DisplayCommand], area: Rect) -> Vec<DisplayCommand> {
+    cull(commands, area)
+}
+
 /// The commands that may paint inside `area`, groups kept (with only their
 /// reaching children) so clipping and paint order are unchanged.
 fn cull(commands: &[DisplayCommand], area: Rect) -> Vec<DisplayCommand> {

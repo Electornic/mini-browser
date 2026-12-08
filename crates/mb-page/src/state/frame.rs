@@ -6,13 +6,17 @@ impl BrowserState {
     // all translated by the chrome height minus current scroll — and
     // finally the chrome strip painted last so it stays pinned on top
     // even as page content scrolls into the y < CHROME_HEIGHT band.
+    //
+    // Returned as a `FrameScene` (compat round 7 4a): the page part in
+    // page-area coordinates with its offset (`page_y`), the chrome as the
+    // overlay — a window moves the pixels it has when only `page_y` moved.
     pub(super) fn assemble_display_commands(
         &self,
         viewport_width: usize,
         document_view: &DocumentView,
         hovered_href: Option<&str>,
         hovered_action: Option<ChromeAction>,
-    ) -> Vec<render::DisplayCommand> {
+    ) -> render::FrameScene {
         let tab_title = self
             .current_url
             .as_ref()
@@ -26,14 +30,10 @@ impl BrowserState {
         // mutates in place; links + layout_root stay borrowed. Element
         // scrolling is applied here, outside the cache (compat round 5 1c):
         // each `ScrollGroup` moves by its container's offset.
-        let mut commands = render::translate(
-            view::apply_scroll(
-                &document_view.commands,
-                &self.frame_scroll(),
-                &document_view.scrolls,
-            ),
-            0.0,
-            translate_y,
+        let mut commands = view::apply_scroll(
+            &document_view.commands,
+            &self.frame_scroll(),
+            &document_view.scrolls,
         );
         let links = view::scrolled_links(
             &document_view.links,
@@ -41,11 +41,7 @@ impl BrowserState {
             &document_view.clips,
             &self.frame_scroll(),
         );
-        commands.extend(render::translate(
-            link_decoration_commands(&links, hovered_href),
-            0.0,
-            translate_y,
-        ));
+        commands.extend(link_decoration_commands(&links, hovered_href));
         // Page input caret rides on top of the page's own painted commands
         // and any link decorations, but underneath the chrome strip — same
         // z-order story as link underlines.
@@ -65,7 +61,7 @@ impl BrowserState {
                     &composition.text,
                 ),
                 -caret_dx,
-                translate_y - caret_dy,
+                -caret_dy,
             ));
         }
         commands.extend(render::translate(
@@ -76,13 +72,13 @@ impl BrowserState {
                 self.caret_on(),
             ),
             -caret_dx,
-            translate_y - caret_dy,
+            -caret_dy,
         ));
         let is_https = self
             .current_url
             .as_ref()
             .is_some_and(|url| url.scheme.eq_ignore_ascii_case("https"));
-        commands.extend(chrome_commands(ChromeState {
+        let overlay = chrome_commands(ChromeState {
             viewport_width,
             address_input: &self.address_input,
             status_text: &self.status_text,
@@ -97,8 +93,14 @@ impl BrowserState {
             is_https,
             tab_favicon: self.favicon.as_ref(),
             extras: self.chrome_extras,
-        }));
-        commands
+        });
+        render::FrameScene {
+            page: commands,
+            page_y: translate_y,
+            page_top: CHROME_HEIGHT,
+            chrome_len: overlay.len(),
+            overlay,
+        }
     }
 
     // Cache-aware wrapper around `view::build_document_view`. The
@@ -170,6 +172,27 @@ impl BrowserState {
             && cached.media_results == media_bitset(&self.parsed_stylesheets, &media)
         {
             return Rc::clone(&cached.view);
+        }
+        if std::env::var_os("MB_VIEW_MISS").is_some() {
+            eprintln!(
+                "[view-miss] {}",
+                match self.cached_view.as_ref() {
+                    None => "no view".to_string(),
+                    Some(c) => format!(
+                        "rev {}->{} hover {:?}->{:?} focus {:?}->{:?} active {}->{} width {}->{}",
+                        c.revision,
+                        revision,
+                        c.hover,
+                        self.hovered_node,
+                        c.focus,
+                        self.focused_node_id(),
+                        c.active,
+                        active,
+                        c.viewport_width,
+                        viewport_width
+                    ),
+                }
+            );
         }
         // Cache miss: the DOM (revision), viewport, or interaction state
         // moved. Refresh the sheet list if the DOM changed since we last

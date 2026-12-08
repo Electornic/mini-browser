@@ -263,6 +263,34 @@ fn a_wheel_holds_the_hover_until_it_rests_then_fires_boundary_events_only() {
 }
 
 #[test]
+fn a_slow_wheel_frame_holds_the_hover_from_when_it_was_built() {
+    // Round 7 4a: the wheel frame started at 1010 but took until 1250 to
+    // build (a page script restyled everything). A timer frame right after
+    // it must not re-hit-test — the hold counts from 1250.
+    let (mut b, at) = wheel_page();
+    wheel_frame(&mut b, at, 1010, -2.0, false);
+    b.set_frame_built_clock(1250);
+    assert_eq!(take_log(&mut b), "");
+    assert_eq!(
+        b.next_frame_delay(1260),
+        Some(std::time::Duration::from_millis(91))
+    );
+    wheel_frame(&mut b, at, 1266, 0.0, false);
+    b.set_frame_built_clock(1268);
+    assert_eq!(
+        take_log(&mut b),
+        "",
+        "held: 16 ms after the wheel frame ended"
+    );
+    // A frame that isn't a wheel step doesn't move the hold.
+    wheel_frame(&mut b, at, 1351, 0.0, false);
+    assert!(
+        take_log(&mut b).contains("pointerover:c"),
+        "settled once quiet"
+    );
+}
+
+#[test]
 fn a_moving_pointer_an_agent_or_no_clock_hit_tests_at_once() {
     // The pointer moves during the hold: hit-tested on that frame.
     let (mut b, at) = wheel_page();

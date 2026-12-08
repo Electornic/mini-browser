@@ -28,8 +28,8 @@ use winit::window::{Window, WindowId};
 use mb_render::input::{ImeEvent, WindowInput};
 use mb_render::layout::Rect;
 use mb_render::render::{
-    Damage, DisplayCommand, PixelRegion, damage_between, rasterize_into, rasterize_region_into,
-    scale_display_list,
+    Damage, DisplayCommand, FrameScene, PixelRegion, cull_to, damage_between, painted_bounds,
+    rasterize_into, rasterize_region_into, scale_display_list, translate,
 };
 
 /// When the window wants its next frame without input — what the
@@ -135,12 +135,23 @@ impl Frame<'_> {
             self.scale,
         );
     }
+
+    /// [`Self::present`] for a frame whose page part is kept apart
+    /// (`BrowserState::display_scene`): a scroll moves the pixels already
+    /// in the window and rasters only the band it uncovered (compat round
+    /// 7 4a).
+    pub fn present_scene(&mut self, scene: &FrameScene) {
+        self.canvas
+            .paint_scene(scene, self.physical_width, self.physical_height, self.scale);
+    }
 }
 
 /// The last presented frame: its pixels (the window's buffer contents) and
-/// the display list they came from, so the next frame can repaint only
-/// what differs (`render::damage_between`). Public for the headless frame
-/// replay (`examples/frame_replay.rs`), which paints the same way.
+/// the scene they came from, so the next frame can repaint only what
+/// differs (`render::damage_between`) — or, when the page only scrolled,
+/// move the pixels it has and raster the band the scroll uncovered (compat
+/// round 7 4a). Public for the headless frame replay
+/// (`examples/frame_replay.rs`), which paints the same way.
 #[derive(Default)]
 pub struct Canvas {
     pixels: Vec<u32>,
@@ -148,13 +159,40 @@ pub struct Canvas {
     height: usize,
     scale: f32,
     /// `None` = the pixels are not a known frame: repaint everything.
-    last: Option<Vec<DisplayCommand>>,
+    last: Option<FrameScene>,
     /// Pixels changed since the window was last presented.
     dirty: bool,
+    /// What the last `paint` did — for the frame replay's report.
+    report: PaintReport,
+}
+
+/// What one [`Canvas::paint_scene`] did.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct PaintReport {
+    /// Device pixels rasterised (regions may overlap; a full raster is
+    /// the whole surface).
+    pub rastered: usize,
+    /// The page's pixels were moved by this many device rows (a scroll
+    /// blit); 0 = not moved.
+    pub moved_rows: i64,
 }
 
 /// Device pixels added around a damaged area (edge rounding).
 const DAMAGE_PAD: f32 = 2.0;
+
+/// How a frame is brought onto the canvas.
+#[derive(Debug, PartialEq)]
+enum Repaint {
+    /// The pixels stand (same scene, or changes only off screen).
+    Nothing,
+    Full,
+    /// Move the page band's rows by `shift` device rows (`0` = no move),
+    /// then raster these regions.
+    Regions {
+        shift: i64,
+        regions: Vec<PixelRegion>,
+    },
+}
 
 impl Canvas {
     /// Forget the last frame: the next one repaints and presents in full
@@ -163,56 +201,322 @@ impl Canvas {
         self.last = None;
     }
 
+    /// What the last paint did.
+    pub fn report(&self) -> PaintReport {
+        self.report
+    }
+
+    /// Paint one flat list (no page part to move).
     pub fn paint(&mut self, commands: &[DisplayCommand], width: usize, height: usize, scale: f32) {
-        let same_surface = self.width == width && self.height == height && self.scale == scale;
-        let damage = match &self.last {
-            Some(last) if same_surface => damage_between(last, commands),
-            _ => Damage::Full,
+        self.paint_scene(
+            &FrameScene::from_commands(commands.to_vec()),
+            width,
+            height,
+            scale,
+        );
+    }
+
+    pub fn paint_scene(&mut self, scene: &FrameScene, width: usize, height: usize, scale: f32) {
+        self.report = PaintReport::default();
+        let same_surface = self.width == width
+            && self.height == height
+            && self.scale == scale
+            && self.pixels.len() == width * height;
+        let plan = match &self.last {
+            Some(last) if same_surface => plan_repaint(last, scene, width, height, scale),
+            _ => Repaint::Full,
         };
-        let region = match damage {
-            Damage::None => return,
-            Damage::Full => None,
-            Damage::Rect(rect) => {
-                let device = Rect {
-                    x: rect.x * scale,
-                    y: rect.y * scale,
-                    width: rect.width * scale,
-                    height: rect.height * scale,
-                };
-                match PixelRegion::covering(device, DAMAGE_PAD, width, height) {
-                    // Off screen: the pixels stand.
-                    None => {
-                        self.last = Some(commands.to_vec());
-                        return;
-                    }
-                    // A big change costs about a full repaint anyway.
-                    Some(region) if region.area() * 2 > width * height => None,
-                    Some(region) => Some(region),
+        match plan {
+            Repaint::Nothing => {
+                if self.last.as_ref() != Some(scene) {
+                    self.last = Some(scene.clone());
                 }
+                return;
             }
-        };
-        let scaled;
-        let device_commands = if (scale - 1.0).abs() < f32::EPSILON {
-            commands
-        } else {
-            scaled = scale_display_list(commands, scale);
-            &scaled
-        };
-        match region {
-            Some(region) => {
-                rasterize_region_into(device_commands, width, height, &mut self.pixels, region)
-            }
-            None => {
+            Repaint::Full => {
+                let commands = scale_display_list(&scene.flatten(), scale);
                 self.pixels.resize(width * height, 0);
-                rasterize_into(device_commands, width, height, &mut self.pixels);
+                rasterize_into(&commands, width, height, &mut self.pixels);
+                self.report.rastered = width * height;
+            }
+            Repaint::Regions { shift, regions } => {
+                if shift != 0 {
+                    let top = (scene.page_top * scale).round() as usize;
+                    shift_rows(&mut self.pixels, width, top, height, shift);
+                    self.report.moved_rows = shift;
+                }
+                for region in regions {
+                    paint_region(scene, scale, width, height, &mut self.pixels, region);
+                    self.report.rastered += region.area();
+                }
             }
         }
         self.width = width;
         self.height = height;
         self.scale = scale;
-        self.last = Some(commands.to_vec());
+        self.last = Some(scene.clone());
         self.dirty = true;
     }
+}
+
+/// Raster `scene` inside `region` only: the commands that can reach it
+/// are cut out in CSS px first (page part in page coordinates), so a band
+/// of a long page translates and scales a band's worth of commands.
+fn paint_region(
+    scene: &FrameScene,
+    scale: f32,
+    width: usize,
+    height: usize,
+    pixels: &mut [u32],
+    region: PixelRegion,
+) {
+    let area = Rect {
+        x: region.x0 as f32 / scale,
+        y: region.y0 as f32 / scale,
+        width: region.width() as f32 / scale,
+        height: region.height() as f32 / scale,
+    };
+    let mut commands = translate(
+        cull_to(
+            &scene.page,
+            Rect {
+                y: area.y - scene.page_y,
+                ..area
+            },
+        ),
+        0.0,
+        scene.page_y,
+    );
+    commands.extend(cull_to(&scene.overlay, area));
+    let commands = scale_display_list(&commands, scale);
+    rasterize_region_into(&commands, width, height, pixels, region);
+}
+
+/// Move rows `top..height` of a `width`-wide buffer by `shift` rows (down
+/// when positive); the rows uncovered keep stale pixels for the caller to
+/// raster.
+fn shift_rows(pixels: &mut [u32], width: usize, top: usize, height: usize, shift: i64) {
+    let rows = height - top;
+    let by = shift.unsigned_abs() as usize;
+    if by >= rows {
+        return;
+    }
+    if shift > 0 {
+        pixels.copy_within(top * width..(height - by) * width, (top + by) * width);
+    } else {
+        pixels.copy_within((top + by) * width..height * width, top * width);
+    }
+}
+
+/// How to bring the canvas from `last` to `new` (same surface).
+///
+/// Without a scroll: the page parts and the overlays are diffed apart
+/// (`damage_between` on each — any order-preserving pairing of equal
+/// commands is sound, and the page part keeps its place in front of the
+/// overlay), the page's damage moved to the window by `page_y`.
+///
+/// A scroll (`page_y` moved by a whole number of device rows) moves the
+/// page band's pixels instead (compat round 7 4a) when that is sound:
+/// - the overlay covers the band above the page area with opaque rects
+///   on both frames (the chrome strip), so nothing under it shows and the
+///   rows there are never moved;
+/// - the page parts are diffed in page coordinates — the same commands
+///   at the new offset pair up, what really changed (a pinned box that
+///   stayed in the window while the page moved, a scroll container, a
+///   hover) does not and is repainted at its old (moved) and new places;
+/// - every overlay command over the page area is repainted at its old
+///   (moved) place and its new one;
+/// - the band the scroll uncovered (plus `DAMAGE_PAD`) is rastered.
+///
+/// Anything else — a resize, a fractional move, a move of a whole page
+/// area or more, an overlay that isn't opaque over the chrome — is a full
+/// raster, as is a plan whose regions add up to more than half the frame.
+fn plan_repaint(
+    last: &FrameScene,
+    new: &FrameScene,
+    width: usize,
+    height: usize,
+    scale: f32,
+) -> Repaint {
+    let mut areas: Vec<Rect> = Vec::new();
+    // The page's damage moved to the window (cut at `page_floor`: above
+    // it an opaque chrome hides the page), and the overlay's.
+    let diffs = |areas: &mut Vec<Rect>, page_floor: f32| -> bool {
+        for (damage, dy, floor) in [
+            (
+                damage_between(&last.page, &new.page),
+                new.page_y,
+                page_floor,
+            ),
+            (
+                damage_between(&last.overlay, &new.overlay),
+                0.0,
+                f32::NEG_INFINITY,
+            ),
+        ] {
+            match damage {
+                Damage::None => {}
+                Damage::Full => return false,
+                Damage::Rect(rect) => {
+                    let y = rect.y + dy;
+                    let bottom = y + rect.height;
+                    if bottom > floor {
+                        let y = y.max(floor);
+                        areas.push(Rect {
+                            y,
+                            height: bottom - y,
+                            ..rect
+                        });
+                    }
+                }
+            }
+        }
+        true
+    };
+    let moved = new.page_y - last.page_y;
+    let mut shift = 0i64;
+    if moved == 0.0 {
+        if !diffs(&mut areas, f32::NEG_INFINITY) {
+            return Repaint::Full;
+        }
+        if areas.is_empty() {
+            return Repaint::Nothing;
+        }
+    } else {
+        let rows = moved * scale;
+        let top = new.page_top * scale;
+        let page_rows = height as f32 - top;
+        if new.page_top != last.page_top
+            || new.page_top <= 0.0
+            || (rows - rows.round()).abs() > 1e-3
+            || (top - top.round()).abs() > 1e-3
+            || rows.abs() >= page_rows
+            || !covers_opaquely(&last.overlay, width as f32 / scale, last.page_top)
+            || !covers_opaquely(&new.overlay, width as f32 / scale, new.page_top)
+        {
+            return Repaint::Full;
+        }
+        shift = rows.round() as i64;
+        let css_width = width as f32 / scale;
+        // The uncovered band, in CSS px.
+        let band_height = moved.abs() + 2.0 * DAMAGE_PAD / scale;
+        let band_y = if moved > 0.0 {
+            new.page_top
+        } else {
+            height as f32 / scale - band_height
+        };
+        areas.push(Rect {
+            x: 0.0,
+            y: band_y,
+            width: css_width,
+            height: band_height,
+        });
+        // Both overlays are opaque over the chrome band (checked above).
+        if !diffs(&mut areas, new.page_top) {
+            return Repaint::Full;
+        }
+        // Overlay commands over the page area: their pixels moved with the
+        // page — repaint where they went and where they are now.
+        // Only what the old one painted in the page band moved (rows above
+        // it stay); the chrome strip never paints there.
+        let top = new.page_top;
+        for (scene, dy) in [(last, moved), (new, 0.0)] {
+            let embedded = &scene.overlay[scene.chrome_len.min(scene.overlay.len())..];
+            match area_below(embedded, top) {
+                Err(()) => return Repaint::Full,
+                Ok(None) => {}
+                Ok(Some(rect)) => {
+                    let y = rect.y.max(top) + dy;
+                    let bottom = rect.y + rect.height + dy;
+                    if bottom > top {
+                        let y = y.max(top);
+                        areas.push(Rect {
+                            y,
+                            height: bottom - y,
+                            ..rect
+                        });
+                    }
+                }
+            }
+        }
+    }
+    let mut regions = Vec::new();
+    let mut total = 0;
+    for rect in areas {
+        let device = Rect {
+            x: rect.x * scale,
+            y: rect.y * scale,
+            width: rect.width * scale,
+            height: rect.height * scale,
+        };
+        if let Some(region) = PixelRegion::covering(device, DAMAGE_PAD, width, height) {
+            total += region.area();
+            regions.push(region);
+        }
+    }
+    // A big change costs about a full repaint anyway.
+    if total * 2 > width * height {
+        return Repaint::Full;
+    }
+    if regions.is_empty() && shift == 0 {
+        // Changes only off screen: the pixels stand.
+        return Repaint::Nothing;
+    }
+    Repaint::Regions { shift, regions }
+}
+
+/// Whether opaque full-width rects at the top level of `commands` cover
+/// the window's band `0..top` (CSS px): the chrome strip, painted over the
+/// page, hides whatever the page draws there.
+fn covers_opaquely(commands: &[DisplayCommand], width: f32, top: f32) -> bool {
+    let mut spans: Vec<(f32, f32)> = commands
+        .iter()
+        .filter_map(|command| match command {
+            DisplayCommand::SolidRect(color, rect)
+                if color.a == 255 && rect.x <= 0.0 && rect.x + rect.width >= width =>
+            {
+                Some((rect.y, rect.y + rect.height))
+            }
+            _ => None,
+        })
+        .collect();
+    spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut covered = 0.0f32;
+    for (y0, y1) in spans {
+        if y0 > covered {
+            break;
+        }
+        covered = covered.max(y1);
+    }
+    covered >= top
+}
+
+/// The union of what `commands` may paint below window row `top` (CSS
+/// px); `Err` when a command's bounds are unknown.
+fn area_below(commands: &[DisplayCommand], top: f32) -> Result<Option<Rect>, ()> {
+    let mut area: Option<Rect> = None;
+    for command in commands {
+        let Some(bounds) = painted_bounds(command) else {
+            return Err(());
+        };
+        if bounds.y + bounds.height <= top || bounds.width <= 0.0 || bounds.height <= 0.0 {
+            continue;
+        }
+        area = Some(match area {
+            None => bounds,
+            Some(acc) => {
+                let x = acc.x.min(bounds.x);
+                let y = acc.y.min(bounds.y);
+                Rect {
+                    x,
+                    y,
+                    width: (acc.x + acc.width).max(bounds.x + bounds.width) - x,
+                    height: (acc.y + acc.height).max(bounds.y + bounds.height) - y,
+                }
+            }
+        });
+    }
+    Ok(area)
 }
 
 /// Cross-thread wake-up handle. Workers (currently just the navigation
@@ -816,6 +1120,199 @@ mod tests {
         canvas.paint(&page(true), 128, 96, 2.0);
         assert!(canvas.dirty);
         assert_eq!(canvas.pixels.len(), 128 * 96);
+    }
+
+    // ----- scroll blit (compat round 7 4a) -----------------------------
+
+    const W: usize = 64;
+    const H: usize = 80;
+    /// The page area starts below a 16-px chrome strip.
+    const TOP: f32 = 16.0;
+
+    fn colored(rgba: [u8; 4], x: f32, y: f32, width: f32, height: f32) -> DisplayCommand {
+        let [r, g, b, a] = rgba;
+        DisplayCommand::SolidRect(
+            mb_page::css::Color { r, g, b, a },
+            Rect {
+                x,
+                y,
+                width,
+                height,
+            },
+        )
+    }
+
+    /// A long page: stripes of every colour, a few with text.
+    fn long_page() -> Vec<DisplayCommand> {
+        let mut commands = vec![colored([250, 250, 250, 255], 0.0, 0.0, W as f32, 400.0)];
+        for i in 0..40 {
+            let y = i as f32 * 10.0;
+            commands.push(colored(
+                [(i * 6) as u8, 90, (255 - i * 6) as u8, 255],
+                4.0 + (i % 5) as f32,
+                y,
+                30.0,
+                6.0,
+            ));
+            if i % 3 == 0 {
+                commands.push(DisplayCommand::Text(mb_render::render::TextCommand {
+                    text: format!("row {i}"),
+                    x: 36.0,
+                    y,
+                    color: mb_page::css::Color::BLACK,
+                    font_size: 8.0,
+                    wrap_width: None,
+                    font_family: None,
+                    font_weight: 400,
+                    line_height: None,
+                }));
+            }
+        }
+        commands
+    }
+
+    fn chrome(alpha: u8) -> Vec<DisplayCommand> {
+        vec![
+            colored([230, 232, 236, alpha], 0.0, 0.0, W as f32, TOP),
+            colored([20, 20, 20, 255], 4.0, 4.0, 20.0, 8.0),
+        ]
+    }
+
+    fn scene(page: Vec<DisplayCommand>, scroll: f32, overlay: Vec<DisplayCommand>) -> FrameScene {
+        FrameScene {
+            page,
+            page_y: TOP - scroll,
+            page_top: TOP,
+            chrome_len: 2,
+            overlay,
+        }
+    }
+
+    /// Paint `frames` in turn at `scale`; after each, the canvas must hold
+    /// exactly what a fresh full raster of that frame gives. Returns each
+    /// paint's report.
+    fn paint_all(frames: &[FrameScene], scale: f32) -> Vec<PaintReport> {
+        let (w, h) = ((W as f32 * scale) as usize, (H as f32 * scale) as usize);
+        let mut canvas = Canvas::default();
+        let mut reports = Vec::new();
+        for (i, frame) in frames.iter().enumerate() {
+            canvas.paint_scene(frame, w, h, scale);
+            let want = rasterize(&scale_display_list(&frame.flatten(), scale), w, h);
+            assert!(
+                canvas.pixels == want,
+                "frame {i} at scale {scale} differs from a full raster"
+            );
+            reports.push(canvas.report());
+        }
+        reports
+    }
+
+    #[test]
+    fn a_scroll_moves_the_pixels_and_rasters_only_the_uncovered_band() {
+        for scale in [1.0, 2.0] {
+            let frames: Vec<_> = [0.0, 7.0, 19.0, 12.0, 0.0]
+                .iter()
+                .map(|&scroll| scene(long_page(), scroll, chrome(255)))
+                .collect();
+            let reports = paint_all(&frames, scale);
+            let full = (W as f32 * scale * H as f32 * scale) as usize;
+            for (report, moved) in reports[1..].iter().zip([-7.0, -12.0, 7.0, 12.0]) {
+                assert_eq!(report.moved_rows, (moved * scale) as i64);
+                // The band plus its padding, not the frame.
+                assert!(report.rastered * 3 < full, "{report:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_pinned_box_is_repainted_where_it_was_and_where_it_is() {
+        // A `position: fixed` bar stays at the page area's top while the
+        // page scrolls: in page coordinates it moves with the scroll.
+        let page = |scroll: f32| {
+            let mut commands = long_page();
+            commands.push(colored(
+                [200, 30, 30, 255],
+                0.0,
+                scroll + 4.0,
+                W as f32,
+                8.0,
+            ));
+            commands
+        };
+        // Small steps: the band and the bar's two places stay under half
+        // of this small frame (more is a full raster — also right).
+        let frames: Vec<_> = [0.0, 9.0, 17.0, 12.0]
+            .iter()
+            .map(|&scroll| scene(page(scroll), scroll, chrome(255)))
+            .collect();
+        let reports = paint_all(&frames, 2.0);
+        assert!(reports[1..].iter().all(|r| r.moved_rows != 0));
+    }
+
+    #[test]
+    fn an_overlay_over_the_page_and_a_changed_scroller_do_not_smear() {
+        // An embedder's badge over the page area (window coordinates — it
+        // stays put while the page moves), and a scroll container whose
+        // content moved in the same frame.
+        let page = |scroll: f32, inner: f32| {
+            let mut commands = long_page();
+            commands.push(DisplayCommand::ClipGroup(
+                Rect {
+                    x: 40.0,
+                    y: 60.0,
+                    width: 20.0,
+                    height: 30.0,
+                },
+                vec![colored([10, 200, 10, 255], 40.0, 60.0 - inner, 20.0, 12.0)],
+            ));
+            let _ = scroll;
+            commands
+        };
+        let overlay = |x: f32| {
+            let mut commands = chrome(255);
+            commands.push(colored([0, 0, 255, 180], x, 50.0, 10.0, 10.0));
+            commands
+        };
+        let frames = vec![
+            scene(page(0.0, 0.0), 0.0, overlay(10.0)),
+            scene(page(6.0, 5.0), 6.0, overlay(10.0)),
+            scene(page(14.0, 9.0), 14.0, overlay(30.0)),
+        ];
+        let reports = paint_all(&frames, 2.0);
+        assert!(reports[1..].iter().all(|r| r.moved_rows != 0));
+    }
+
+    #[test]
+    fn an_unsafe_scroll_falls_back_to_a_full_raster() {
+        let full = |reports: &[PaintReport], scale: f32| {
+            let all = (W as f32 * scale * H as f32 * scale) as usize;
+            reports[1..]
+                .iter()
+                .all(|r| r.moved_rows == 0 && r.rastered == all)
+        };
+        // A fractional device-row move.
+        let frames = [
+            scene(long_page(), 0.0, chrome(255)),
+            scene(long_page(), 2.5, chrome(255)),
+        ];
+        assert!(full(&paint_all(&frames, 1.0), 1.0));
+        // A chrome that lets the page show through.
+        let frames = [
+            scene(long_page(), 0.0, chrome(200)),
+            scene(long_page(), 5.0, chrome(200)),
+        ];
+        assert!(full(&paint_all(&frames, 2.0), 2.0));
+        // A move of a whole page area or more.
+        let frames = [
+            scene(long_page(), 0.0, chrome(255)),
+            scene(long_page(), H as f32, chrome(255)),
+        ];
+        assert!(full(&paint_all(&frames, 1.0), 1.0));
+        // The page area moved (a different `page_top`).
+        let mut moved_top = scene(long_page(), 4.0, chrome(255));
+        moved_top.page_top = TOP + 4.0;
+        let frames = [scene(long_page(), 0.0, chrome(255)), moved_top];
+        assert!(full(&paint_all(&frames, 1.0), 1.0));
     }
 
     #[test]

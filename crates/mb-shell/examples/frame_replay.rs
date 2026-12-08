@@ -27,6 +27,9 @@
 // "first paint" = the load (fetch + parse + scripts, before any frame) +
 // the first frame; with MB_NET_CACHE_DELAY_MS (round 7 0d) the load pays a
 // round trip per request. MB_REPLAY_OPEN_ONLY=1 stops after the open phase.
+// MB_REPLAY_MUTATIONS=1 records the page's own DOM changes (a
+// MutationObserver) through the typing and the scroll and prints them by
+// kind after each — what makes a frame restyle besides our own edits.
 // MB_REPLAY_SCALE (default 2 — a Retina display) and MB_PROFILE=1 (span
 // lines; each frame is preceded by `[replay] frame N <phase>`) as usual.
 // Not a test: wall-clock numbers, for a person to read.
@@ -47,8 +50,8 @@ struct Sample {
     display_list_ms: f64,
     raster_ms: f64,
     total_ms: f64,
-    /// Share of the window the damage covered (0 none … 1 full), from
-    /// `render::damage_between` against the previous list.
+    /// Share of the window's pixels rastered (0 none … 1 full) —
+    /// `Canvas::report`.
     damage: f32,
 }
 
@@ -61,7 +64,6 @@ struct Replay {
     mouse: Option<(f32, f32)>,
     left_held: bool,
     samples: Vec<Sample>,
-    last: Option<Vec<mb_render::render::DisplayCommand>>,
 }
 
 impl Replay {
@@ -86,29 +88,20 @@ impl Replay {
         let started = Instant::now();
         let clock = self.clock_ms();
         self.browser.set_caret_clock(clock);
-        let commands = self.browser.display_list(WIDTH, HEIGHT, &input);
+        let scene = self.browser.display_scene(WIDTH, HEIGHT, &input);
         let listed = Instant::now();
+        let built = self.clock_ms();
+        self.browser.set_frame_built_clock(built);
         let (w, h) = (
             (WIDTH as f32 * self.scale) as usize,
             (HEIGHT as f32 * self.scale) as usize,
         );
-        self.canvas.paint(&commands, w, h, self.scale);
+        self.canvas.paint_scene(&scene, w, h, self.scale);
         let _ = self.browser.ime_request();
         let done = Instant::now();
-        // Outside the timed part: how much of the window changed.
-        use mb_render::render::{Damage, damage_between};
-        let damage = match self
-            .last
-            .as_ref()
-            .map(|last| damage_between(last, &commands))
-        {
-            None | Some(Damage::Full) => 1.0,
-            Some(Damage::None) => 0.0,
-            Some(Damage::Rect(r)) => {
-                (r.width.min(WIDTH as f32) * r.height.min(HEIGHT as f32)) / (WIDTH * HEIGHT) as f32
-            }
-        };
-        self.last = Some(commands);
+        // How much of the window was rastered (a scroll's blit moves the
+        // rest).
+        let damage = self.canvas.report().rastered as f32 / (w * h) as f32;
         self.samples.push(Sample {
             phase,
             input: has_input,
@@ -241,7 +234,7 @@ fn summary(samples: &[Sample]) {
     }
     if std::env::var_os("MB_REPLAY_LIST").is_some() {
         println!(
-            "\nframes over {FRAME_BUDGET_MS:.1} ms (index phase input total = list + raster, damaged share):"
+            "\nframes over {FRAME_BUDGET_MS:.1} ms (index phase input total = list + raster, rastered share):"
         );
         for (i, s) in samples.iter().enumerate() {
             if s.total_ms > FRAME_BUDGET_MS {
@@ -299,7 +292,6 @@ fn main() {
         mouse: None,
         left_held: false,
         samples: Vec::new(),
-        last: None,
     };
 
     // 1. The first frame and the page settling (timers, late scripts).
@@ -316,10 +308,26 @@ fn main() {
         return;
     }
 
+    let mutations = std::env::var_os("MB_REPLAY_MUTATIONS").is_some();
+    if mutations {
+        watch_mutations(&mut replay);
+    }
     if selector != "-" {
         point_and_type(&mut replay, &selector, &text);
+        if mutations {
+            println!(
+                "page mutations while typing:\n{}",
+                take_mutations(&mut replay)
+            );
+        }
     }
     scroll(&mut replay);
+    if mutations {
+        println!(
+            "page mutations while scrolling:\n{}",
+            take_mutations(&mut replay)
+        );
+    }
     println!("scale {scale}, window {WIDTH}x{HEIGHT} CSS px\n");
     summary(&replay.samples);
 }
@@ -341,6 +349,33 @@ fn pre_0a_start(url: &str) -> BrowserState {
     );
     browser.favicon = loaded.favicon;
     browser
+}
+
+/// A MutationObserver on the whole document counting records by kind:
+/// `childList <parent>`, `attributes <attr> <element>`, `characterData`.
+fn watch_mutations(replay: &mut Replay) {
+    let _ = replay.probe(
+        "(() => { const name = n => n && n.nodeType === 1 ? n.localName \
+           + (n.id ? '#' + n.id : '') + (typeof n.className === 'string' && n.className \
+           ? '.' + n.className.trim().split(/\\s+/).slice(0, 2).join('.') : '') : String(n && n.nodeName); \
+         globalThis.__replayMutations = {}; \
+         new MutationObserver(records => { for (const r of records) { \
+           const same = r.type === 'attributes' && r.oldValue === r.target.getAttribute(r.attributeName); \
+           const key = r.type + ' ' + (r.type === 'attributes' ? r.attributeName + ' ' : '') + name(r.target) \
+             + (same ? ' (value unchanged)' : ''); \
+           __replayMutations[key] = (__replayMutations[key] || 0) + 1; } }) \
+         .observe(document, { subtree: true, childList: true, attributes: true, attributeOldValue: true, characterData: true }); \
+         return 'watching'; })()",
+    );
+}
+
+fn take_mutations(replay: &mut Replay) -> String {
+    let out = replay.probe(
+        "(() => { const m = globalThis.__replayMutations || {}; globalThis.__replayMutations = {}; \
+         const rows = Object.entries(m).sort((a, b) => b[1] - a[1]); \
+         return rows.length ? rows.map(([k, v]) => '  ' + v + ' ' + k).join('\\n') : '  (none)'; })()",
+    );
+    out.trim_matches('"').replace("\\n", "\n")
 }
 
 fn point_and_type(replay: &mut Replay, selector: &str, text: &str) {

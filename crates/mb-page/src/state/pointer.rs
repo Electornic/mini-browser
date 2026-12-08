@@ -52,6 +52,9 @@ pub(super) struct PointerState {
     /// The held hover was just re-hit-tested and moved: the frame that
     /// styles it should come at once, not at the next input.
     hover_settled: bool,
+    /// This frame took a wheel step: `wheel_at` moves to the frame's end
+    /// once it is built (`set_frame_built_clock`).
+    wheel_frame: bool,
 }
 
 /// How long the hover stays put after a person's wheel step (Firefox's
@@ -115,11 +118,13 @@ impl BrowserState {
     /// the pointer is: boundary events, no move (the pointer stood still).
     pub(super) fn hover_held_by_wheel(&mut self, input: &input::WindowInput) -> bool {
         self.pointer.hover_settled = false;
+        self.pointer.wheel_frame = false;
         let Some(now) = self.frame_caret_clock.filter(|_| !input.from_agent) else {
             return false;
         };
         if input.scroll_y != 0.0 {
             self.pointer.wheel_at = Some(now);
+            self.pointer.wheel_frame = true;
         }
         let held = self
             .pointer
@@ -131,6 +136,23 @@ impl BrowserState {
             && self.pointer.press.is_none();
         self.pointer.hover_stale |= held;
         held
+    }
+
+    /// The window clock (ms) when this frame's scene was built — the
+    /// shell's, after `display_scene` (compat round 7 4a). A wheel step
+    /// counts from here, not from the frame's start: a slow wheel frame (a
+    /// page script restyling the whole page, 200 ms on enwiki) no longer
+    /// uses up the 100 ms and lets the next timer frame re-hit-test
+    /// mid-scroll — a new `:hover` there is one more full restyle. The
+    /// hover settles once, 100 ms after the wheel really went quiet.
+    /// Embedders without a window clock don't call it (a hold then counts
+    /// from the frame's start, as before).
+    pub fn set_frame_built_clock(&mut self, now_ms: u64) {
+        if std::mem::take(&mut self.pointer.wheel_frame)
+            && let Some(at) = self.pointer.wheel_at.as_mut()
+        {
+            *at = (*at).max(now_ms);
+        }
     }
 
     /// A frame hit-tested the hover (`changed`: to another path). Ends a

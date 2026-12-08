@@ -36,13 +36,17 @@ fn main() {
         // The caret blinks by the window's clock: frames come only when
         // something is due (see the return value), not 60 times a second.
         browser.set_caret_clock(frame.clock_ms);
-        let commands = profile::time_block("frame::display_list", || {
-            browser.display_list(frame.width, frame.height, input)
+        let built = std::time::Instant::now();
+        let scene = profile::time_block("frame::display_list", || {
+            browser.display_scene(frame.width, frame.height, input)
         });
+        // A wheel step's hover hold counts from here (compat round 7 4a).
+        browser.set_frame_built_clock(frame.clock_ms + built.elapsed().as_millis() as u64);
         // Repaints only what changed since the last presented frame
-        // (nothing for an unchanged list, the caret's area for a blink).
+        // (nothing for an unchanged list, the caret's area for a blink; a
+        // scroll moves the pixels and rasters the uncovered band).
         profile::time_block("frame::rasterize_into", || {
-            frame.present(&commands);
+            frame.present_scene(&scene);
         });
         // The input method: on in a text field / the address bar, off in
         // a password field (compat round 5 1e).

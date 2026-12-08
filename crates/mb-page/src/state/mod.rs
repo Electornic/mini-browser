@@ -630,6 +630,19 @@ impl BrowserState {
         viewport_height: usize,
         input: &input::WindowInput,
     ) -> Vec<render::DisplayCommand> {
+        self.display_scene(viewport_width, viewport_height, input)
+            .into_commands()
+    }
+
+    /// [`Self::display_list`] with the page part kept apart (compat round 7
+    /// 4a): what a window paints from, so a scroll moves pixels instead of
+    /// rastering the whole page again (`mb-shell`'s `Canvas::paint_scene`).
+    pub fn display_scene(
+        &mut self,
+        viewport_width: usize,
+        viewport_height: usize,
+        input: &input::WindowInput,
+    ) -> render::FrameScene {
         // The browser re-builds its visible scene every frame from current state + fresh input.
         self.frame_index = self.frame_index.wrapping_add(1);
         self.frame_caret_clock = self.caret_clock.take();

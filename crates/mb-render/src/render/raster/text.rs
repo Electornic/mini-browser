@@ -81,6 +81,11 @@ pub fn clear_measure_cache() {
     {
         map.clear();
     }
+    if let Some(slot) = SHAPE_CACHE.get()
+        && let Ok(mut map) = slot.lock()
+    {
+        map.clear();
+    }
 }
 
 // Measures the rendered width of `text` at `font_size`. Callers use this to
@@ -471,7 +476,81 @@ fn shape_and_images(text: &TextCommand) -> Option<Vec<(PhysicalGlyph, cosmic_tex
     Some(out)
 }
 
+// ----- shape cache (compat round 7 4a) ------------------------------------
+//
+// Painting reshaped every text command from scratch, every raster: a
+// scroll's uncovered band of enwiki (≈300 commands, most of them lines and
+// paragraphs reaching into the band) cost ≈8 ms, nearly all of it
+// cosmic-text shaping the same runs again. The laid-out glyphs depend only
+// on the run (`MeasureKey` — text, size, wrap width, family, weight), not
+// on where it is drawn: the position is applied per draw
+// (`LayoutGlyph::physical`, which also picks the subpixel bin), and the CSS
+// line height moves rows after shaping. Bounded like the measure cache
+// (cleared when full), and cleared with it when the fonts change.
+
+/// A shaped run: each kept glyph with its row and the row's baseline in
+/// buffer coordinates.
+type ShapedRun = std::sync::Arc<Vec<(usize, f32, cosmic_text::LayoutGlyph)>>;
+
+const SHAPE_CACHE_MAX: usize = 8_192;
+
+static SHAPE_CACHE: OnceLock<Mutex<HashMap<MeasureKey, ShapedRun>>> = OnceLock::new();
+
+fn shape_cache() -> &'static Mutex<HashMap<MeasureKey, ShapedRun>> {
+    SHAPE_CACHE.get_or_init(|| Mutex::new(HashMap::with_capacity(1024)))
+}
+
 fn shape_to_physicals(fs: &mut FontSystem, text: &TextCommand) -> Vec<PhysicalGlyph> {
+    let key = MeasureKey {
+        text: text.text.clone(),
+        font_size_bits: painted_font_size(text.font_size).to_bits(),
+        wrap_width_bits: text.wrap_width.map(f32::to_bits),
+        family: text.font_family.clone(),
+        weight: text.font_weight,
+    };
+    let cached = shape_cache()
+        .lock()
+        .ok()
+        .and_then(|map| map.get(&key).cloned());
+    let run = match cached {
+        Some(run) => run,
+        None => {
+            let run = ShapedRun::new(shape_run(fs, text));
+            if let Ok(mut map) = shape_cache().lock() {
+                if map.len() >= SHAPE_CACHE_MAX {
+                    map.clear();
+                }
+                map.insert(key, ShapedRun::clone(&run));
+            }
+            run
+        }
+    };
+    let size = painted_font_size(text.font_size);
+    // Rows are shaped 1.2 × size apart and moved to the CSS line height:
+    // the first row keeps its baseline (`text.y` already holds the
+    // half-leading), each later one moves by the difference (3a, N1).
+    let row_shift = text
+        .line_height
+        .filter(|h| h.is_finite())
+        .map_or(0.0, |h| h - size * 1.2);
+    run.iter()
+        .map(|(row, line_y, glyph)| {
+            // `line_y` is the baseline of the glyph's line in buffer-local
+            // coordinates. Offsetting by `(text.x, text.y + line_y)` maps
+            // the run to absolute screen coordinates with the baseline
+            // aligned where `draw_text_bitmap` would have placed it.
+            let baseline = text.y + line_y + *row as f32 * row_shift;
+            glyph.physical((text.x, baseline), 1.0)
+        })
+        .collect()
+}
+
+/// Shape `text`'s run (position-free): the glyphs to paint, each with its
+/// row and the row's baseline.
+fn shape_run(
+    fs: &mut FontSystem,
+    text: &TextCommand,
+) -> Vec<(usize, f32, cosmic_text::LayoutGlyph)> {
     let size = painted_font_size(text.font_size);
     let metrics = Metrics::new(size, size * 1.2);
     let mut buffer = Buffer::new(fs, metrics);
@@ -485,26 +564,14 @@ fn shape_to_physicals(fs: &mut FontSystem, text: &TextCommand) -> Vec<PhysicalGl
     bw.set_text(&text.text, &attrs, Shaping::Advanced, None);
     bw.shape_until_scroll(true);
 
-    // Rows are shaped 1.2 × size apart and moved to the CSS line height:
-    // the first row keeps its baseline (`text.y` already holds the
-    // half-leading), each later one moves by the difference (3a, N1).
-    let row_shift = text
-        .line_height
-        .filter(|h| h.is_finite())
-        .map_or(0.0, |h| h - size * 1.2);
     let mut out = Vec::new();
     for (row, run) in bw.layout_runs().enumerate() {
-        // `run.line_y` is the baseline of this line in buffer-local
-        // coordinates. Offsetting by `(text.x, text.y + run.line_y)` maps
-        // the run to absolute screen coordinates with the baseline aligned
-        // where `draw_text_bitmap` would have placed it.
-        let baseline = text.y + run.line_y + row as f32 * row_shift;
         for glyph in run.glyphs.iter() {
             let first = text.text.get(glyph.start..).and_then(|t| t.chars().next());
             if first.is_some_and(|ch| skips_missing_glyph(glyph.glyph_id, ch)) {
                 continue;
             }
-            out.push(glyph.physical((text.x, baseline), 1.0));
+            out.push((row, run.line_y, glyph.clone()));
         }
     }
     out
