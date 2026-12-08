@@ -40,7 +40,11 @@ pub(super) fn register_css_api(ctx: &Ctx<'_>) -> Result<()> {
             }
         }),
     )?;
-    ctx.eval::<(), _>(CSS_API_BOOT)
+    ctx.eval::<(), _>(CSS_API_BOOT)?;
+    // `DOMMatrix` / `DOMPoint` (compat round 7 3h) — pure JS, the CSS
+    // transform side of the geometry interfaces.
+    ctx.eval::<(), _>(GEOMETRY_BOOT)
 }
 
 const CSS_API_BOOT: &str = include_str!("boot/css_api_boot.js");
+const GEOMETRY_BOOT: &str = include_str!("boot/geometry_boot.js");

@@ -54,6 +54,14 @@
     // always "no referrer"; the engine always lays out in standards mode.
     Object.defineProperty(doc, 'referrer', { value: '', enumerable: true, configurable: true });
     Object.defineProperty(doc, 'compatMode', { value: 'CSS1Compat', enumerable: true, configurable: true });
+    // `document.URL` / `documentURI` (compat round 7 3h — daum's ad script
+    // reads `top.document.URL` once `top` exists): the page's address.
+    ['URL', 'documentURI'].forEach(function (name) {
+        Object.defineProperty(doc, name, {
+            get: function () { return globalThis.location.href; },
+            enumerable: true, configurable: true,
+        });
+    });
 
     doc.createDocumentFragment = function () {
         return globalThis.__mb_make_fragment();

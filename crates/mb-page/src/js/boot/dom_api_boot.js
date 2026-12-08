@@ -267,6 +267,34 @@
         removeAttr(this._nodeId, name);
         return attr;
     };
+    // `getAttributeNode` / `setAttributeNode` (compat round 7 3h — google's
+    // search box keydown handler): the same fresh Attr objects as
+    // `attributes`. `setAttributeNode` takes any Attr-shaped object by its
+    // name and value and returns the replaced one detached (no live value).
+    defineProperty(elementProto, 'getAttributeNode', {
+        value: function getAttributeNode(name) {
+            var n = StringCtor(name).toLowerCase();
+            return getAttr(this._nodeId, n) == null ? null : makeAttr(this._nodeId, n);
+        },
+        writable: true, configurable: true,
+    });
+    defineProperty(elementProto, 'setAttributeNode', {
+        value: function setAttributeNode(attr) {
+            if (attr === null || typeof attr !== 'object') {
+                throw new TypeErrorCtor("Failed to execute 'setAttributeNode' on 'Element': parameter 1 is not of type 'Attr'.");
+            }
+            var n = StringCtor(attr.name).toLowerCase();
+            var old = this.getAttributeNode(n);
+            var oldValue = old === null ? null : old.value;
+            setAttr(this._nodeId, n, StringCtor(attr.value));
+            if (old === null) return null;
+            var detached = create(attrProto);
+            detached.name = n;
+            detached.value = oldValue;
+            return detached;
+        },
+        writable: true, configurable: true,
+    });
     defineCtor('NamedNodeMap', attrMapProto);
     defineProperty(elementProto, 'attributes', {
         get: function () {

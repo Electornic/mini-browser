@@ -84,10 +84,13 @@ pub(super) fn register_platform(
         "__mb_layout_scroll",
         Func::from(move || -> f64 { layout_scroll.get() as f64 }),
     )?;
-    ctx.eval::<(), _>(PLATFORM_BOOT)
+    ctx.eval::<(), _>(PLATFORM_BOOT)?;
+    // `reportError`, `document.fonts`, `getSelection` (compat round 7 3h).
+    ctx.eval::<(), _>(PAGE_MISC_BOOT)
 }
 
 const PLATFORM_BOOT: &str = include_str!("boot/platform_boot.js");
+const PAGE_MISC_BOOT: &str = include_str!("boot/page_misc_boot.js");
 
 #[cfg(test)]
 mod tests {

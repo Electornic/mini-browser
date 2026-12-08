@@ -218,6 +218,30 @@
         },
         configurable: true, enumerable: true,
     });
+    // offsetParent / offsetLeft / offsetTop (compat round 7 3h): the hook
+    // answers [parent id or -1, left, top] from the same layout rects
+    // (CSSOM View; `element.rs` `offset_metrics`).
+    Object.defineProperty(elemProto, 'offsetParent', {
+        get: function () {
+            var m = globalThis.__mb_elem_offset(this._nodeId);
+            return m && m[0] >= 0 ? makeElement(m[0]) : null;
+        },
+        configurable: true, enumerable: true,
+    });
+    Object.defineProperty(elemProto, 'offsetLeft', {
+        get: function () {
+            var m = globalThis.__mb_elem_offset(this._nodeId);
+            return m ? Math.round(m[1]) : 0;
+        },
+        configurable: true, enumerable: true,
+    });
+    Object.defineProperty(elemProto, 'offsetTop', {
+        get: function () {
+            var m = globalThis.__mb_elem_offset(this._nodeId);
+            return m ? Math.round(m[2]) : 0;
+        },
+        configurable: true, enumerable: true,
+    });
     Object.defineProperty(elemProto, 'clientWidth', {
         get: function () {
             var m = globalThis.__mb_elem_box_metrics(this._nodeId);

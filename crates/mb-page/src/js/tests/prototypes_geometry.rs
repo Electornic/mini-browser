@@ -115,6 +115,9 @@ fn get_bounding_client_rect_reads_pushed_layout_rects() {
             container: None,
             pin_link: None,
             fragments: Vec::new(),
+            border_left: 2.0,
+            border_top: 2.0,
+            position: Default::default(),
         },
     );
     rt.set_layout_rects(rects);
@@ -530,6 +533,9 @@ fn resize_observer_reports_content_boxes_from_pushed_layout_rects() {
         container: None,
         pin_link: None,
         fragments: Vec::new(),
+        border_left: 0.0,
+        border_top: 0.0,
+        position: Default::default(),
     };
     rt.set_layout_rects(HashMap::from([(a, rect(100.0))]));
     rt.execute(

@@ -491,6 +491,17 @@ fn collect_layout_rects(
                 container: scroll::container_of(scrolls, node_id),
                 pin_link: scrolls.frame(node_id).map(|frame| frame.link),
                 fragments: Vec::new(),
+                border_left: d.border.left,
+                border_top: d.border.top,
+                position: node.map_or(js::BoxPosition::Static, |n| match n.value("position") {
+                    Some(css::Value::Keyword(k)) if k == "fixed" => js::BoxPosition::Fixed,
+                    Some(css::Value::Keyword(k))
+                        if k == "relative" || k == "absolute" || k == "sticky" =>
+                    {
+                        js::BoxPosition::Positioned
+                    }
+                    _ => js::BoxPosition::Static,
+                }),
             },
         );
     }

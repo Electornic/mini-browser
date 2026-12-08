@@ -139,4 +139,27 @@
     };
     defineProperty(perf, 'timeOrigin', { value: origin, enumerable: true });
     defineProperty(globalThis, 'performance', { value: perf, writable: true, configurable: true, enumerable: true });
+
+    // PerformanceObserver (compat round 7 3h — enwiki's startup code calls
+    // `new PerformanceObserver(…)` unguarded). The engine records no
+    // timeline entries a page could observe (paint, LCP, long tasks,
+    // resources …), so `supportedEntryTypes` is empty and an observer
+    // never fires — no entries are made up, `mark`/`measure` included.
+    function PerformanceObserver(callback) {
+        if (!(this instanceof PerformanceObserver)) {
+            throw new TypeErrorCtor("Failed to construct 'PerformanceObserver': Please use the 'new' operator.");
+        }
+        if (typeof callback !== 'function') {
+            throw new TypeErrorCtor("Failed to construct 'PerformanceObserver': The callback provided as parameter 1 is not a function.");
+        }
+    }
+    PerformanceObserver.prototype.observe = function () {};
+    PerformanceObserver.prototype.disconnect = function () {};
+    PerformanceObserver.prototype.takeRecords = function () { return []; };
+    defineProperty(PerformanceObserver, 'supportedEntryTypes', {
+        get: function () { return Object.freeze([]); }, configurable: true, enumerable: true,
+    });
+    if (typeof globalThis.PerformanceObserver !== 'function') {
+        defineProperty(globalThis, 'PerformanceObserver', { value: PerformanceObserver, writable: true, configurable: true });
+    }
 })();

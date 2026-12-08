@@ -22,8 +22,16 @@ pub(super) fn register_window_aliases(
 ) -> Result<()> {
     // `window === self === globalThis`. rquickjs has no direct "set the
     // global object as a property" helper — easier to do it from JS.
+    // The page is always the top-level browsing context (no frames): `top`,
+    // `parent` and `frames` are the window itself, `opener` / `frameElement`
+    // null (compat round 7 3h — daum read `top.location` of undefined).
     let alias_src = r#"globalThis.window = globalThis;
-                       globalThis.self = globalThis;"#;
+                       globalThis.self = globalThis;
+                       globalThis.top = globalThis;
+                       globalThis.parent = globalThis;
+                       globalThis.frames = globalThis;
+                       globalThis.opener = null;
+                       globalThis.frameElement = null;"#;
     ctx.eval::<(), _>(alias_src)?;
 
     // Window-level addEventListener / removeEventListener / dispatchEvent

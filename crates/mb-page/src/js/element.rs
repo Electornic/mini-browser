@@ -974,6 +974,26 @@ pub(super) fn register_element_hooks(
         }),
     )?;
 
+    // `offsetParent` / `offsetLeft` / `offsetTop` (compat round 7 3h —
+    // kakaocorp's vue-slick places its track at `-slide.offsetLeft`), from
+    // the same layout rects as `offsetWidth`, per CSSOM View: the offset
+    // parent is the nearest positioned ancestor (or `td`/`th`/`table` for
+    // a static element, or `body`); none for an element without a box, a
+    // fixed one, or `body`/`html`. Offsets are the border edge minus the
+    // offset parent's padding edge, transforms ignored, unscrolled. Like
+    // Chrome, a static `body` parent measures from the document origin.
+    // Returns [parent id or -1, left, top] or null without a box.
+    let rects = layout_rects.clone();
+    let dom_o = dom.clone();
+    globals.set(
+        "__mb_elem_offset",
+        Func::from(move |id: u32| -> Option<Vec<f64>> {
+            let document = dom_o.borrow();
+            let rects = rects.borrow();
+            offset_metrics(&document, &rects, NodeId::from_raw(id))
+        }),
+    )?;
+
     // Each line's box of an element or text laid out across lines (compat
     // round 7 3g) as flat [x, y, width, height, …], scroll folded in like
     // `__mb_elem_box_metrics`; null for a node with one box.
@@ -1609,4 +1629,63 @@ fn note_details_toggle(
     if !toggles.iter().any(|&(pending, _)| pending == id) {
         toggles.push((id, was_open));
     }
+}
+
+/// `[offsetParent id or -1, offsetLeft, offsetTop]` for `id` (compat round
+/// 7 3h — see `__mb_elem_offset`); `None` without a box.
+fn offset_metrics(
+    document: &Document,
+    rects: &HashMap<NodeId, ElementRect>,
+    id: NodeId,
+) -> Option<Vec<f64>> {
+    let rect = rects.get(&id)?;
+    let tag_of = |node: NodeId| {
+        document
+            .element_data(node)
+            .map(|e| e.tag_name.to_ascii_lowercase())
+            .unwrap_or_default()
+    };
+    let own_tag = tag_of(id);
+    let no_parent =
+        rect.position == super::BoxPosition::Fixed || own_tag == "body" || own_tag == "html";
+    let mut parent = None;
+    if !no_parent {
+        let mut cursor = document.get(id).and_then(|n| n.parent);
+        while let Some(node) = cursor {
+            if matches!(
+                document.get(node).map(|n| &n.node_type),
+                Some(NodeType::Element(_))
+            ) {
+                let tag = tag_of(node);
+                let positioned = rects
+                    .get(&node)
+                    .is_some_and(|r| r.position != super::BoxPosition::Static);
+                if positioned
+                    || tag == "body"
+                    || (rect.position == super::BoxPosition::Static
+                        && matches!(tag.as_str(), "td" | "th" | "table"))
+                {
+                    parent = Some(node);
+                    break;
+                }
+            }
+            cursor = document.get(node).and_then(|n| n.parent);
+        }
+    }
+    let (mut left, mut top) = (rect.x, rect.y);
+    if let Some(p) = parent {
+        let static_body = tag_of(p) == "body"
+            && rects
+                .get(&p)
+                .is_none_or(|r| r.position == super::BoxPosition::Static);
+        if !static_body && let Some(pr) = rects.get(&p) {
+            left -= pr.x + pr.border_left;
+            top -= pr.y + pr.border_top;
+        }
+    }
+    Some(vec![
+        parent.map_or(-1.0, |p| p.raw() as f64),
+        left as f64,
+        top as f64,
+    ])
 }

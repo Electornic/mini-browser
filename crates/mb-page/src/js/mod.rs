@@ -67,6 +67,23 @@ pub struct ElementRect {
     /// (compat round 7 3g): `getClientRects` lists them, the fields above
     /// hold their union. Empty for a node with one box.
     pub fragments: Vec<crate::layout::Rect>,
+    /// The left / top border widths — the padding edge `offsetLeft` /
+    /// `offsetTop` measure from in the offset parent (compat round 7 3h).
+    pub border_left: f32,
+    pub border_top: f32,
+    /// Its computed `position`, as far as `offsetParent` cares (compat
+    /// round 7 3h).
+    pub position: BoxPosition,
+}
+
+/// `position` as `offsetParent` sees it (CSSOM View).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum BoxPosition {
+    #[default]
+    Static,
+    /// `relative` / `absolute` / `sticky`.
+    Positioned,
+    Fixed,
 }
 
 mod activation;

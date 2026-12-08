@@ -2601,3 +2601,221 @@ fn send_beacon_to_an_unreachable_host_is_quiet() {
             .collect();
     assert!(errors.is_empty(), "{errors:?}");
 }
+
+// ---- compat round 7 3h: the small JS API bundle ------------------------------
+
+#[test]
+fn dom_matrix_reads_a_computed_transform_as_chrome_prints_it() {
+    // apple's gallery: `new DOMMatrix(getComputedStyle(el).transform)`.
+    // The computed value is the resolved matrix (percentages against the
+    // border box), not the authored functions; no transform is `none`.
+    let mut b = page(
+        "<html><body style='margin:0'>\
+         <div id=t style='width:100px;height:20px;transform:translate(-50%, 10px) scale(2)'></div>\
+         <div id=n style='width:10px;height:10px'></div></body></html>",
+    );
+    let _ = b.display_list(800, 600, &Default::default());
+    assert_eq!(
+        run(
+            &mut b,
+            "[getComputedStyle(document.getElementById('t')).transform,\
+              getComputedStyle(document.getElementById('n')).getPropertyValue('transform')].join(' | ')"
+        ),
+        "\"matrix(2, 0, 0, 2, -50, 10) | none\""
+    );
+    assert_eq!(
+        run(
+            &mut b,
+            "var m = new DOMMatrix(getComputedStyle(document.getElementById('t')).transform);\
+             [m.a, m.d, m.e, m.f, m.m41, m.is2D, m.isIdentity,\
+              new DOMMatrix(getComputedStyle(document.getElementById('n')).transform).isIdentity].join()"
+        ),
+        "\"2,2,-50,10,-50,true,false,true\""
+    );
+}
+
+#[test]
+fn dom_matrix_constructors_and_methods() {
+    let mut b = page("<html><body></body></html>");
+    // Constructors: empty, `none`, sequences of 6 / 16, matrix3d, and the
+    // plain functions; anything else is a SyntaxError.
+    assert_eq!(
+        run(
+            &mut b,
+            "[new DOMMatrix().isIdentity, new DOMMatrix('none').toString(),\
+              new DOMMatrix([1, 2, 3, 4, 5, 6]).toString(),\
+              new DOMMatrix([1,0,0,0, 0,1,0,0, 0,0,1,0, 7,8,9,1]).is2D,\
+              new DOMMatrix('matrix3d(1,0,0,0, 0,1,0,0, 0,0,1,0, 7,8,9,1)').m43,\
+              new DOMMatrix('translate(10px, 20px) rotate(90deg)').toString().replace(/e-\\d+/g, '')].join(' | ')"
+        ),
+        "\"true | matrix(1, 0, 0, 1, 0, 0) | matrix(1, 2, 3, 4, 5, 6) | false | 9 | matrix(6.123233995736766, 1, -1, 6.123233995736766, 10, 20)\""
+    );
+    assert_eq!(
+        run(
+            &mut b,
+            "var e; try { new DOMMatrix('translate(1em)'); } catch (x) { e = x.name; } e"
+        ),
+        "\"SyntaxError\""
+    );
+    // multiply / translate / scale / inverse, read-only copies vs `…Self`.
+    assert_eq!(
+        run(
+            &mut b,
+            "var m = new DOMMatrix().translate(10, 20).scale(2);\
+             var inv = m.inverse(); var id = m.multiply(inv);\
+             var p = m.transformPoint(new DOMPoint(1, 1));\
+             var s = new DOMMatrix(); s.translateSelf(5, 0).scaleSelf(3, 3, 1, 0, 0);\
+             var ro = new DOMMatrixReadOnly([1, 0, 0, 1, 4, 0]); var moved = ro.translate(1, 0);\
+             [m.toString(), inv.toString(), id.isIdentity, p.x + ',' + p.y,\
+              s.toString(), ro.e, moved.e, moved instanceof DOMMatrix,\
+              new DOMMatrix([0, 0, 0, 0, 0, 0]).inverse().is2D,\
+              new DOMMatrix().translate(0, 0, 5).is2D].join(' | ')"
+        ),
+        "\"matrix(2, 0, 0, 2, 10, 20) | matrix(0.5, 0, 0, 0.5, -5, -10) | true | 12,22 | matrix(3, 0, 0, 3, 5, 0) | 4 | 5 | true | false | false\""
+    );
+}
+
+#[test]
+fn offset_parent_left_and_top_measure_from_the_padding_edge() {
+    // kakaocorp's vue-slick reads `slide.offsetLeft`. CSSOM View: the
+    // nearest positioned ancestor's padding edge (its border is skipped),
+    // a static `body` measures from the document origin (Chrome),
+    // td/th/table for a static element, null without a box or when fixed.
+    let mut b = page(
+        "<html><body style='margin:8px'>\
+         <div style='height:30px'></div>\
+         <div id=rel style='position:relative;margin-left:40px;border:5px solid;padding:10px;width:300px'>\
+           <div style='margin-left:7px'><span id=inner style='display:block;margin-top:3px;width:50px;height:10px'></span></div>\
+           <div id=abs style='position:absolute;left:100px;top:2px;width:10px;height:10px'></div>\
+         </div>\
+         <div id=plain style='width:20px;height:20px'></div>\
+         <table style='border-spacing:0'><tr><td id=cell style='padding:0'><div id=incell style='width:5px;height:5px'></div></td></tr></table>\
+         <div id=none style='display:none'></div>\
+         <div id=fix style='position:fixed;top:0;left:0;width:5px;height:5px'></div>\
+         <script>function off(id) { var e = document.getElementById(id); var p = e.offsetParent;\
+           return [p ? (p.id || p.tagName) : 'null', e.offsetLeft, e.offsetTop, e.offsetWidth].join(); }</script>\
+         </body></html>",
+    );
+    // Before the first layout there is no box: null and zeros.
+    assert_eq!(run(&mut b, "off('inner')"), "\"null,0,0,0\"");
+    let _ = b.display_list(800, 600, &Default::default());
+    assert_eq!(run(&mut b, "off('inner')"), "\"rel,17,13,50\"");
+    assert_eq!(run(&mut b, "off('abs')"), "\"rel,100,2,10\"");
+    assert_eq!(run(&mut b, "off('rel')"), "\"BODY,48,38,330\"");
+    assert_eq!(run(&mut b, "off('plain')"), "\"BODY,8,81,20\"");
+    assert_eq!(run(&mut b, "off('incell')"), "\"cell,0,0,5\"");
+    assert_eq!(run(&mut b, "off('none')"), "\"null,0,0,0\"");
+    assert_eq!(run(&mut b, "off('fix')"), "\"null,0,0,5\"");
+    assert_eq!(run(&mut b, "document.body.offsetParent === null"), "true");
+}
+
+#[test]
+fn report_error_fires_an_error_event_and_logs_unless_cancelled() {
+    let mut b = page(
+        "<html><body><script>var seen = [];\
+         window.addEventListener('error', function (e) { seen.push(e.type + ':' + e.message + ':' + (e.error && e.error.message));\
+           if (e.message === 'quiet') e.preventDefault(); });</script></body></html>",
+    );
+    let _ = console_errors(&b);
+    run(
+        &mut b,
+        "reportError(new Error('boom')); reportError(new Error('quiet'))",
+    );
+    assert_eq!(
+        run(&mut b, "seen.join('|')"),
+        "\"error:boom:boom|error:quiet:quiet\""
+    );
+    let errors = console_errors(&b);
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert!(errors[0].contains("boom"), "{errors:?}");
+}
+
+#[test]
+fn get_attribute_node_and_set_attribute_node() {
+    let mut b = page("<html><body><div id=d data-x='1'></div></body></html>");
+    assert_eq!(
+        run(
+            &mut b,
+            "var d = document.getElementById('d'); var a = d.getAttributeNode('DATA-X');\
+             a.value = '2'; var old = d.setAttributeNode({ name: 'data-x', value: '3' });\
+             [a instanceof Attr, a.name, old.value, d.getAttribute('data-x'),\
+              d.getAttributeNode('missing'), d.setAttributeNode({ name: 'n', value: 'v' })].join()"
+        ),
+        "\"true,data-x,2,3,,\""
+    );
+}
+
+#[test]
+fn document_fonts_is_a_settled_font_face_set() {
+    let mut b = page(
+        "<html><body><script>var log = [];\
+         document.fonts.ready.then(function (f) { log.push('ready:' + (f === document.fonts)); });\
+         document.fonts.load('16px Foo').then(function (l) { log.push('load:' + l.length); });</script></body></html>",
+    );
+    let _ = b.display_list(800, 600, &Default::default());
+    assert_eq!(
+        run(
+            &mut b,
+            "var f = {}; document.fonts.add(f);\
+             [log.join(' '), document.fonts.status, document.fonts.check('12px x'),\
+              document.fonts.has(f), document.fonts.size, Array.from(document.fonts).length,\
+              document.fonts instanceof FontFaceSet].join()"
+        ),
+        "\"ready:true load:0,loaded,true,true,1,1,true\""
+    );
+}
+
+#[test]
+fn performance_observer_observes_nothing() {
+    let mut b = page("<html><body></body></html>");
+    assert_eq!(
+        run(
+            &mut b,
+            "var calls = 0; var o = new PerformanceObserver(function () { calls++; });\
+             o.observe({ type: 'largest-contentful-paint', buffered: true }); performance.mark('m');\
+             var r = o.takeRecords(); o.disconnect();\
+             [calls, r.length, PerformanceObserver.supportedEntryTypes.length].join()"
+        ),
+        "\"0,0,0\""
+    );
+    let _ = b.display_list(800, 600, &Default::default());
+    assert_eq!(run(&mut b, "calls"), "0");
+}
+
+#[test]
+fn get_selection_is_an_empty_selection() {
+    let mut b = page("<html><body><p id=p>text</p></body></html>");
+    assert_eq!(
+        run(
+            &mut b,
+            "var s = window.getSelection();\
+             [s === document.getSelection(), s instanceof Selection, s.rangeCount, s.type,\
+              s.isCollapsed, String(s) === '', s.anchorNode].join()"
+        ),
+        "\"true,true,0,None,true,true,\""
+    );
+    assert_eq!(
+        run(
+            &mut b,
+            "var e; try { s.getRangeAt(0); } catch (x) { e = x.name; }\
+             s.addRange({ collapsed: false, toString: function () { return 'hi'; } });\
+             var t = [e, s.rangeCount, s.toString(), s.type]; s.removeAllRanges(); t.push(s.rangeCount); t.join()"
+        ),
+        "\"IndexSizeError,1,hi,Range,0\""
+    );
+}
+
+#[test]
+fn the_page_is_the_top_level_window_and_document_url_is_its_address() {
+    // daum: `top.location` read of undefined; then an ad script read
+    // `top.document.URL`.
+    let mut b = page("<html><body></body></html>");
+    assert_eq!(
+        run(
+            &mut b,
+            "[top === window, parent === window, frames === window, opener, frameElement,\
+              top.location.href === location.href, document.URL, document.documentURI].join()"
+        ),
+        format!("\"true,true,true,,,true,{PAGE_URL},{PAGE_URL}\"")
+    );
+}

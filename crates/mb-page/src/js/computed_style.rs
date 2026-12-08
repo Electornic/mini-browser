@@ -173,6 +173,52 @@ fn serialize(value: &Value) -> String {
     }
 }
 
+/// A transform list as one affine `[a, b, c, d, e, f]` (source order,
+/// left to right, as paint composes it — `display_list::transform_for`
+/// without the origin, which a computed value leaves out).
+fn compose_transform(ops: &[css::TransformOp], (w, h): (f32, f32)) -> [f32; 6] {
+    use css::TransformOp;
+    let mut m = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+    for op in ops {
+        let n = match *op {
+            TransformOp::Translate { x, y } => [1.0, 0.0, 0.0, 1.0, x, y],
+            TransformOp::TranslatePercent { x, y } => {
+                [1.0, 0.0, 0.0, 1.0, x / 100.0 * w, y / 100.0 * h]
+            }
+            TransformOp::Scale { x, y } => [x, 0.0, 0.0, y, 0.0, 0.0],
+            TransformOp::Rotate(theta) => {
+                let (s, c) = theta.sin_cos();
+                [c, s, -s, c, 0.0, 0.0]
+            }
+            TransformOp::Matrix(k) => k,
+        };
+        m = [
+            m[0] * n[0] + m[2] * n[1],
+            m[1] * n[0] + m[3] * n[1],
+            m[0] * n[2] + m[2] * n[3],
+            m[1] * n[2] + m[3] * n[3],
+            m[0] * n[4] + m[2] * n[5] + m[4],
+            m[1] * n[4] + m[3] * n[5] + m[5],
+        ];
+    }
+    m
+}
+
+/// A matrix entry the way Chrome prints it: up to six significant
+/// digits, no trailing zeros, no `-0`.
+fn matrix_number(v: f32) -> String {
+    let v = v as f64;
+    if v == 0.0 || !v.is_finite() {
+        return "0".into();
+    }
+    let digits = (5 - v.abs().log10().floor() as i32).clamp(0, 12) as usize;
+    let mut text = format!("{v:.digits$}");
+    if text.contains('.') {
+        text = text.trim_end_matches('0').trim_end_matches('.').to_string();
+    }
+    if text == "-0" { "0".into() } else { text }
+}
+
 /// HTML phrasing elements laid out inline when `display` isn't set (the
 /// engine's `layout::inline::is_inline_node` list), with Chrome's
 /// `inline-block` for form controls.
@@ -287,6 +333,22 @@ fn property(
         let x = property(values, document, id, rect, "overflow-x");
         let y = property(values, document, id, rect, "overflow-y");
         return if x == y { x } else { format!("{x} {y}") };
+    }
+    // Resolved value of `transform` (compat round 7 3h — apple's gallery
+    // feeds it to `new DOMMatrix(…)`): `none`, or the composed matrix as
+    // `matrix(a, b, c, d, e, f)` like Chrome, percentages against the
+    // border box of the last layout (0 without one). The engine is 2D:
+    // a z part (`translate3d(…, z)`) is dropped, so never `matrix3d`.
+    if name == "transform" {
+        return match values.get("transform") {
+            Some(Value::TransformList(ops)) if !ops.is_empty() => {
+                let size = rect.map_or((0.0, 0.0), |r| (r.width, r.height));
+                let m = compose_transform(ops, size);
+                let parts: Vec<String> = m.iter().map(|v| matrix_number(*v)).collect();
+                format!("matrix({})", parts.join(", "))
+            }
+            _ => "none".into(),
+        };
     }
     if let Some(value) = values.get(&engine_key(&name)) {
         return serialize(value);
@@ -407,6 +469,30 @@ const COMPUTED_BOOT: &str = include_str!("boot/computed_boot.js");
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn transform_resolves_to_a_matrix_like_chrome() {
+        use css::TransformOp;
+        let ops = [
+            TransformOp::TranslatePercent { x: -50.0, y: 0.0 },
+            TransformOp::Translate { x: 10.0, y: 20.0 },
+            TransformOp::Scale { x: 2.0, y: 2.0 },
+        ];
+        let m = compose_transform(&ops, (200.0, 50.0));
+        let text: Vec<String> = m.iter().map(|v| matrix_number(*v)).collect();
+        assert_eq!(text.join(", "), "2, 0, 0, 2, -90, 20");
+        let r = compose_transform(
+            &[TransformOp::Rotate(std::f32::consts::FRAC_PI_4)],
+            (0.0, 0.0),
+        );
+        let text: Vec<String> = r.iter().map(|v| matrix_number(*v)).collect();
+        assert_eq!(
+            text.join(", "),
+            "0.707107, 0.707107, -0.707107, 0.707107, 0, 0"
+        );
+        assert_eq!(matrix_number(-0.0), "0");
+        assert_eq!(matrix_number(1234.5), "1234.5");
+    }
 
     #[test]
     fn serialises_the_value_kinds_pages_branch_on() {
