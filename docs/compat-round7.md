@@ -1,6 +1,6 @@
 # 호환성 7차 설계 — 써 보니 깨지는 것 (체감 품질)
 
-> 상태: **결정 반영 (2026-12-06)** — D1–D7 은 사용자 "권고대로 반영해줘"로 정함(아래 각 항목). 초안은 사용자 "일단 문서로 정리하자 이걸 7차로 잡으면 될듯"(`3b3a1cf`). 근거는 [라이브 QA 진단](live-qa-2026-12-06.md)(작업 세션 r7-diag, 완료 — `fdd02f1`·`8c0e5b5`·`0a69d32`·`0ad3bc4`)과 메인 세션의 Chrome 비교. 진단 최종 순위로 단계를 다시 짰다(2026-12-06) — D8(범위)은 사용자 "가 (권고, 26–30일)"로 정함. **0단계 완료(2026-12-06, 작업 세션 — [결과](#결과--0단계-2026-12-06), 기준 라벨 `r7-base`).** D2 숫자 목표도 사용자 "권고대로"로 정함. **1단계 완료(2026-12-06, 작업 세션 — [결과](#결과--1단계-2026-12-06), 라벨 `r7-s1`, 1699).** **2단계 완료(2026-12-06, 작업 세션 — [결과](#결과--2단계-2026-12-06), 라벨 `r7-s2`, 1712). 스모크 4에서 찾은 2f `document.styleSheets` 완료(라벨 `r7-s2f`, 1718 — [2f](#2f-documentstylesheets)).** **3-1단계(글·배치) 완료(2026-12-06, 작업 세션 — [결과](#결과--3-1단계-2026-12-06), 라벨 `r7-s31`, 1735).** **3g(인라인 이어 쓰기) 완료(2026-12-06, 작업 세션 — [결과](#결과--3g단계-2026-12-06), 라벨 `r7-s3g`, 1742).** 3g단계 끝 스모크 통과(사용자). **3-2단계(그림 — 3e 인라인 SVG·3f `mask-image`) 완료(2026-12-06, 작업 세션 — [결과](#결과--3-2단계-2026-12-06), 라벨 `r7-s32`, 1762) — **3단계 끝 스모크 1–8 모두 통과(2026-12-08, 사용자)** — 사용자 "3h 넣기"로 작은 JS API 묶음을 4단계 앞에 넣음. **3h(작은 JS API 묶음 — `DOMMatrix`·`offsetLeft/Top/Parent`·`reportError` 등) 완료(2026-12-09, 작업 세션 — [결과](#결과--3h단계-2026-12-09), 라벨 `r7-s3h`, 1772) — apple 겹친 글 633 → 6(D2 맞춤). 3h단계 끝 스모크(2026-12-09): A·B·C·D 통과(A 갤러리 펼쳐짐, 넘김은 안 눌러 봄; apple 히어로 띠는 3h 이전부터, 회귀 아님).** **4단계(성능 — 4a 스크롤 블릿·4b 첫 그림을 하위 리소스 뒤로 미루지 않기·4c 비동기 `fetch`/XHR·4e daum 타이핑 빠른 길) 완료(2026-12-09, 작업 세션 — [결과](#결과--4단계-2026-12-09), 라벨 `r7-s4`, 1786) — D2 성능 목표 7 중 6 맞춤(enwiki 사이 프레임 p95 만 못 맞춤 — 목차 `class` 토글마다 전체 다시 스타일, 4d·8차). 4단계 끝 스모크(2026-12-09): A·B·C 통과, D 부분(파일 목록은 나오나 커밋 칸 회색 — 스크립트 에러 쪽으로 보임). 다음 5단계(시작 페이지).** 정책 게이트가 페이지 요청(fetch·XHR·비콘)을 보지 않는 점은 D10 으로 따로 설계([`page-request-policy.md`](page-request-policy.md) — P1–P6 결정 대기).
+> 상태: **결정 반영 (2026-12-06)** — D1–D7 은 사용자 "권고대로 반영해줘"로 정함(아래 각 항목). 초안은 사용자 "일단 문서로 정리하자 이걸 7차로 잡으면 될듯"(`3b3a1cf`). 근거는 [라이브 QA 진단](live-qa-2026-12-06.md)(작업 세션 r7-diag, 완료 — `fdd02f1`·`8c0e5b5`·`0a69d32`·`0ad3bc4`)과 메인 세션의 Chrome 비교. 진단 최종 순위로 단계를 다시 짰다(2026-12-06) — D8(범위)은 사용자 "가 (권고, 26–30일)"로 정함. **0단계 완료(2026-12-06, 작업 세션 — [결과](#결과--0단계-2026-12-06), 기준 라벨 `r7-base`).** D2 숫자 목표도 사용자 "권고대로"로 정함. **1단계 완료(2026-12-06, 작업 세션 — [결과](#결과--1단계-2026-12-06), 라벨 `r7-s1`, 1699).** **2단계 완료(2026-12-06, 작업 세션 — [결과](#결과--2단계-2026-12-06), 라벨 `r7-s2`, 1712). 스모크 4에서 찾은 2f `document.styleSheets` 완료(라벨 `r7-s2f`, 1718 — [2f](#2f-documentstylesheets)).** **3-1단계(글·배치) 완료(2026-12-06, 작업 세션 — [결과](#결과--3-1단계-2026-12-06), 라벨 `r7-s31`, 1735).** **3g(인라인 이어 쓰기) 완료(2026-12-06, 작업 세션 — [결과](#결과--3g단계-2026-12-06), 라벨 `r7-s3g`, 1742).** 3g단계 끝 스모크 통과(사용자). **3-2단계(그림 — 3e 인라인 SVG·3f `mask-image`) 완료(2026-12-06, 작업 세션 — [결과](#결과--3-2단계-2026-12-06), 라벨 `r7-s32`, 1762) — **3단계 끝 스모크 1–8 모두 통과(2026-12-08, 사용자)** — 사용자 "3h 넣기"로 작은 JS API 묶음을 4단계 앞에 넣음. **3h(작은 JS API 묶음 — `DOMMatrix`·`offsetLeft/Top/Parent`·`reportError` 등) 완료(2026-12-09, 작업 세션 — [결과](#결과--3h단계-2026-12-09), 라벨 `r7-s3h`, 1772) — apple 겹친 글 633 → 6(D2 맞춤). 3h단계 끝 스모크(2026-12-09): A·B·C·D 통과(A 갤러리 펼쳐짐, 넘김은 안 눌러 봄; apple 히어로 띠는 3h 이전부터, 회귀 아님).** **4단계(성능 — 4a 스크롤 블릿·4b 첫 그림을 하위 리소스 뒤로 미루지 않기·4c 비동기 `fetch`/XHR·4e daum 타이핑 빠른 길) 완료(2026-12-09, 작업 세션 — [결과](#결과--4단계-2026-12-09), 라벨 `r7-s4`, 1786) — D2 성능 목표 7 중 6 맞춤(enwiki 사이 프레임 p95 만 못 맞춤 — 목차 `class` 토글마다 전체 다시 스타일, 4d·8차). 4단계 끝 스모크(2026-12-09): A·B·C 통과, D 부분(파일 목록은 나오나 커밋 칸 회색 — 스크립트 에러 쪽으로 보임).** 사용자 "빈 곳 묶음 먼저"로 스모크에서 본 작은 빈 곳을 5단계 앞에 넣음(4h). **4h(빈 곳 묶음 — github 콘솔 셋 `new CSSStyleSheet()`·`document.domain`·`Range`, daum 검색 `q` 두 번 = 폼 이름 접근, `outerHTML`·미디어 자리표시·`javaEnabled`·`hreflang`) 완료(2026-12-09, 작업 세션 — [결과](#결과--4h단계-2026-12-09), 라벨 `r7-s4h`, 1795) — 라이브 스모크 대기(github 커밋 칸은 오프라인에서 확인 못 함). 다음 5단계(시작 페이지).** 정책 게이트가 페이지 요청(fetch·XHR·비콘)을 보지 않는 점은 D10 으로 따로 설계([`page-request-policy.md`](page-request-policy.md) — P1–P6 결정 대기).
 
 ## 왜 7차를 이렇게 잡나
 
@@ -1135,6 +1135,122 @@
 - daum 검색 결과 주소에 `q=` 가 **두 번**(`…&q=안녕하세요&q=안녕하세요`) — 폼 직렬화가 같은 칸을 두 번 넣거나 숨은 `q` 칸이 있는 것(미확인, Chrome 은 한 번).
 - daum 검색 결과 페이지(처음 봄): 영화 정보 칸의 항목 이름(개봉·장르·출연·평점…)이 서로 겹치고, `관련` 칸이 납작함, 탭 옆 작은 아이콘이 깨진 글자처럼 보임.
 - enwiki: `Read` 탭 밑 북마크 아이콘 아래에 작은 파란 네모, `From Wikipedia…` 위 구분선이 본문 가운데부터 시작.
+
+## 결과 — 4h단계 (2026-12-09)
+
+작업 세션 하나. 4단계 끝 스모크와 3h 스모크에서 본 작은 빈 곳을 5단계 앞에 묶었다(사용자 "빈 곳 묶음 먼저" — 3h 와 같은 모양). 부분마다 로컬 커밋과 코퍼스 라벨을 남겼다. 모두 오프라인(`MB_NET_CACHE_OFFLINE=1`)으로 돌렸고 실사이트에는 가지 않았다. 테스트 1786 → **1795**(+9), clippy·fmt 깨끗. 마지막 라벨 **`r7-s4h`**(코드 = `d0b835b`). 5단계·레이아웃 빈 곳·`elementFromPoint`·P1–P6 은 손대지 않았다.
+
+| 커밋 | 라벨 | 무엇 |
+|---|---|---|
+| `bebf8b3` | `r7-s4h1` | 4h-1 — `new CSSStyleSheet()`(떨어진 규칙 목록)·`document.domain`·`Range`/`document.createRange()` |
+| `7a4d072` | `r7-s4h2` | 4h-2 — 폼의 이름·번호 접근(`form.q`·`form[0]`) — daum 검색 주소의 `q` 두 번 |
+| `d0b835b` | `r7-s4h3` = `r7-s4h` | 4h-3 — `outerHTML`·`HTMLMediaElement` 자리표시(`<audio>`·`<video>`)·`navigator.javaEnabled()`·`<link>`/`<a>` 반영 속성(`hreflang` 등) |
+| 문서 | `r7-s4h` | 이 절, `AGENTS.md`·`history.md` |
+
+### 1. github 커밋 칸 — 콘솔 에러 셋
+
+**진단**(캐시된 `core-*.js` 를 읽고):
+
+- **`Illegal constructor`(`eval_script:229:42`) = `new CSSStyleSheet()`.** 229 행 42 열은 우리 `insertion_boot.js` 의 `CSSStyleSheet` 생성자(던지기만 함)다. 던지는 쪽은 github `core-*.js` 의 커스텀 엘리먼트 지연 정의기: 기다리는 선택자마다 `new CSSStyleSheet()` 에 `insertRule(선택자 + '{}')`·`deleteRule(0)` 으로 "올바른 선택자인가"를 보고, 던지면 `reportError` 후 그 선택자를 **버린다** — 그 선택자로 깨어나야 할 요소는 끝내 정의되지 않는다. 3h 에서 `reportError` 가 생겨 이 에러가 처음 보였다.
+- **`Unable to get document domain` ×5** = 같은 `core-*.js` 의 쿠키 도우미가 `document.domain` 을 읽고 `null`/`undefined` 면 던진다.
+- **`e.ownerDocument.createRange is not a function`**(ResizeObserver 콜백) = React DOM 이 글 노드의 상자를 `createRange()` + `selectNodeContents` + `getClientRects` 로 잰다. 코드 보기·복사 단추도 `setStart`/`setEnd`/`selectNode` 로 범위를 만들어 `getSelection().addRange` 에 준다.
+
+**넣은 것**:
+
+- **`new CSSStyleSheet()`**: 어느 노드에도 붙지 않은 규칙 목록 — `insertRule`(규칙 하나인지는 `<style>` 과 같은 `split_rules` 검사, `__mb_cssom_one_rule`)·`deleteRule`·`cssRules`·`media`(옵션)·`disabled`. 어디에도 적용되지 않는다. **`replace`·`replaceSync`·`adoptedStyleSheets` 는 여전히 없다** — 적용할 길이 없고, Lit(mdn)는 `'replace' in CSSStyleSheet.prototype` 과 `adoptedStyleSheets` 로 `<style>` 대체 길을 고르므로 그 길을 지킨다. 옛 테스트 `css_style_sheet_is_a_global_without_constructable_parts` 의 "`new` 는 던짐" 기대만 바꿨다.
+- **`document.domain`**: 호스트 이름(`file:`·`about:blank` 는 `''`). 옛 setter 는 같은 호스트나 점으로 끝나는 상위 도메인(점이 하나 이상 있는 것)만 받아 읽기 값만 바꾼다 — 출처 하나·틀 없음이라 그 밖에 바뀌는 것은 없다. 나머지는 `SecurityError`.
+- **`Range`·`document.createRange()`**(`boot/range_boot.js`): 경계점(조상마다의 자식 번호 + 오프셋을 사전순 비교), `setStart`/`setEnd`/`setStart·EndBefore·After`/`selectNode`/`selectNodeContents`/`collapse`/`cloneRange`/`detach`, `collapsed`·`commonAncestorContainer`, `compareBoundaryPoints`·`comparePoint`·`isPointInRange`·`intersectsNode`, `toString`, `createContextualFragment`(`<template>` 로 파싱 — 스크립트는 안 돎). **기하**는 레이아웃 사각형(`__mb_elem_box_metrics`/`__mb_elem_client_rects`, 한 프레임 늦음)에서: 범위 안 요소는 그 상자, 글 노드는 그 줄 상자들. 일부만 걸친 글 노드도 **노드 전체 상자**(글자 단위 기하 없음). 접힌 범위는 글 안이면 폭 0 사각형 하나, 요소 사이면 빈 목록.
+
+**오프라인 확인 — 여기서 멈춤.** 오프라인으로는 github 커밋 칸을 볼 수 없다:
+
+- github 의 모듈 그래프가 오프라인에서 아예 돌지 않는다 — `core-*.js` 는 캐시에 있지만 정적 import 인 `react-core-*`·`react-compiler-runtime-*`·`scheduler-*` 등이 `compat-cache/net` 에 없어(4b 의 미리 받기 뒤 `offline_miss` 44 — 4단계 절) 그래프 전체가 실패한다. 코퍼스 github 콘솔이 4h 앞뒤 모두 0 줄인 것도 그래서다(라이브에서만 보이는 에러).
+- 커밋 칸 데이터 응답(`latest-commit`·`tree-commit-info` 류)도 캐시에 없다(`MB_NET_CACHE_TRACE=1` — 요청 자체가 나가지 않음). 받지 않았다.
+- 그래서 고친 것은 합성 테스트로만 확인했다: github 번들이 쓰는 그 선택자 검사 모양(`(frag ||= createDocumentFragment()).querySelector(e); (sheet ||= new CSSStyleSheet).insertRule(`${e}{}`); deleteRule(0)`)이 올바른 선택자에 참, 깨진 것에 `SyntaxError`. **칸이 채워지는지는 라이브 스모크 몫**이다. 지연 정의가 막혔던 것이 회색 칸의 원인이라는 것은 아직 가설이다(그 요소들이 커밋 칸을 그리는지 오프라인에서 볼 수 없음).
+
+| 콘솔 줄 (라이브 스모크에서 본 것) | 4h 뒤 (기대) |
+|---|---|
+| `Uncaught in reportError: TypeError: Illegal constructor at eval_script:229:42` | 없음(`new CSSStyleSheet()` 가 됨) |
+| `script error: Unable to get document domain` ×5 | 없음 |
+| `Uncaught in ResizeObserver callback: TypeError: not a function (near "e.ownerDocument.createRange")` | 없음 |
+
+### 2. daum 검색 주소의 `q=` 두 번 — 우리 탓
+
+- **재현**(오프라인, `live_qa enter https://www.daum.net/ '#q' abc`): 주소창 `https://search.daum.net/search?w=tot&DA=YZR&t__nil_searchbox=btn&q=abc&q=abc`.
+- **페이지에 `q` 칸이 둘인가 — 아니다.** 캐시된 daum HTML 에는 폼이 없고(스크립트가 그림), 스크립트가 돈 뒤 폼 `#daumSearch` 의 칸은 숨은 `w`·`DA`·`t__nil_searchbox`·`sug`·`sugo`·`sq`·`o` + 글칸 `q` 하나다(`getElementsByName('q').length` 1).
+- **원인**: daum 검색창 스크립트(amado `main.js`)가 제출 처리기에서 칸마다 `formEl[이름]` 으로 찾아 값을 넣고, **없으면** 숨은 `<input name=이름>` 을 `fieldset` 에 덧붙인다. 우리 폼에 이름 접근(`form.q`)이 없어 `q` 를 못 찾고 하나를 더 넣었다 → 제출 목록에 `q` 둘. (빈 숨은 칸은 그 처리기가 지워서 `sug`·`sugo`·`sq`·`o` 는 주소에 안 나온다 — Chrome 과 같음.)
+- **고침**: `<form>` 래퍼를 Proxy 로 감싸 없는 이름을 `elements`(id·name, 그다음 번호)로 넘긴다(`dom_bootstrap.js` 의 래퍼 훅 + `dom_api_boot.js`). Chrome 의 `[LegacyOverrideBuiltIns]` 와 달리 **칸이 멤버·expando 를 가리지 않는다** — `<input name=submit>` 이 있어도 `form.submit` 은 함수(엔진 코드도 이 래퍼로 폼을 읽기 때문). `form.elements.q` 처럼 이름이 겹치면 첫 것(RadioNodeList 없음).
+- **뒤**: 같은 재현이 `…&t__nil_searchbox=btn&q=abc` — `q` 하나. 합성 테스트는 daum 모양(제출 처리기가 `form[name]` 으로 찾고 없으면 숨은 칸 추가)을 그대로 쓴다(`forms.rs`).
+
+### 3. 작은 JS API
+
+- **`Element.outerHTML`**: getter 는 `innerHTML` 과 같은 직렬화기(`__mb_elem_outer_html`). setter 는 부모 문맥으로 파싱해 그 자리에 넣고 자신을 뺀다(`insertAdjacentHTML('beforebegin')` + `remove()`), 부모 없으면 아무 일 없음. 속성은 **이름순**으로 나온다(`innerHTML` 과 같은 기존 직렬화기 — Chrome 은 원래 순서).
+- **`HTMLMediaElement`** — `<audio>`·`<video>` 가 같이 받는다(전에는 `<audio>` 만 `play` 등이 있었고 `<video>` 는 아무것도 없었다). 데이터를 받지 못한 미디어로 보인다: `paused` 참, `ended`·`seeking` 거짓, `readyState`·`networkState` 0, `duration` NaN, `buffered`·`played`·`seekable` 빈 TimeRanges, `error` null, `currentSrc` `''`, `canPlayType` `''`, `load`·`pause`·`fastSeek` 아무 일 없음, 이벤트 없음. `currentTime` 은 넣은 값을 돌려준다(데이터 전 "기본 재생 시작 위치" — Chrome 과 같음), `muted`(처음 값 = `muted` 속성)·`volume`(0–1 밖은 `IndexSizeError`)·`playbackRate` 는 요소마다 상태. 반영 속성 `autoplay`·`loop`·`controls`·`defaultMuted`·`preload`·`crossOrigin`(없으면 null), `<video>` 의 `poster`·`playsInline`·`videoWidth/Height` 0. 상수 `NETWORK_*`·`HAVE_*`.
+  - **`play()` 는 거절된 약속**(`NotAllowedError`) — `<audio>` 가 5차부터 하던 그대로. 고른 까닭: 이것이 Chrome 의 자동 재생 차단 답이라 페이지가 이미 다루는 길이다(`play().catch(…)` → 포스터·재생 단추). 풀린 약속이면 페이지는 재생 중이라 믿고 오지 않을 프레임·`timeupdate` 를 기다린다(로딩 표시가 남는 등).
+- **`navigator.javaEnabled()`** → `false`(현재 Chrome 과 같음).
+- **반영 속성**: `<link>` `hreflang`·`integrity`·`referrerPolicy`·`charset`·`rev`·`imageSrcset`·`imageSizes`·`crossOrigin`(없으면 null), `<a>` `hreflang`·`type`·`download`·`ping`·`referrerPolicy`(`<area>` 는 `download`·`ping`·`referrerPolicy`). 모든 요소가 아니라 그 인터페이스에만.
+
+**오프라인 확인**(코퍼스 apple 콘솔):
+
+| 전 (`r7-s4h2`) | 뒤 (`r7-s4h3`) |
+|---|---|
+| `Uncaught in timer callback: TypeError: not a function (near "navigator.javaEnabled")`(ac-analytics) | 없음 |
+| `Uncaught in script: cannot read property 'split' of undefined (near "n.hreflang.split")`(localeswitcher) | 없음 |
+
+apple 콘솔 에러 2 → **0**, 클래식 스크립트 8/9 → **9/9**.
+
+### 4. enwiki `mouseout` 의 `cloneNode` — 진단만, 오프라인 재현 안 됨
+
+- 콘솔 이름 "mouseout listener" 는 jQuery 의 `mouseleave` 흉내(jQuery 는 `mouseleave` 를 `mouseout` 으로 붙임)이거나 `mouseout` 을 직접 받는 처리기다. 캐시에서 `en.wikipedia.org` `load.php` 중 `mouseout`/`mouseleave` 를 붙이는 것은 jQuery 묶음과 ReferenceTooltips 가젯(`ext.gadget.ReferenceTooltips`) 둘뿐이다. 가젯의 `mouseleave` 처리기(`hideRef`·툴팁 `hide`)에는 `clone` 이 없다 — `.clone(true)`(jQuery → `cloneNode`)는 툴팁을 만드는 `reallyShow`(타이머) 안에만 있다.
+- 남은 후보 Page Previews/참조 미리보기(`ext.popups`)는 캐시에 **모듈 본문이 없다**(startup 목록에 이름만) — 오프라인에서 돌지 않으니 확인 불가. 받지 않았다.
+- 덤으로 본 것: `undefined.cloneNode` 가 우리 쪽에서 날 만한 곳 — `<template>.content`(만든 것·파싱한 것·`innerHTML` 로 넣은 것 셋 다 객체)·`childNodes` 의 빈 자리(우리 `makeNode` 는 `undefined` 가 아니라 `null` 을 냄) — 둘 다 아님.
+- **4단계 탓인가**: 4a 의 hover 변경은 휠 뒤 hover 다시 계산을 **언제** 하느냐(프레임 끝 기준 100ms 붙잡기)만 바꿨다 — 새 종류의 이벤트나 순서를 만들지 않는다. 4c(비동기 `fetch`/XHR)는 Popups 의 요약 요청 응답이 `mouseout` 뒤에 올 수 있게 바꿨다(Chrome 과 같은 순서) — 그 경쟁을 페이지가 다루지 못하는 것이라면 4c 가 드러낸 것일 수는 있다. **미확인** — 고치지 않았다. 다음에 라이브 콘솔에 스택(파일·열)이 나오면 바로 짚을 수 있다.
+
+### 테스트 (+9)
+
+- 4h-1 `mb-page` `tests/js_api.rs` 4: `a_constructed_style_sheet_takes_rules_and_applies_nowhere`(github 검사 모양 포함)·`document_domain_is_the_host_name`·`ranges_select_compare_and_stringify`·`range_rects_come_from_the_layout`. 기존 `tests/script_loading.rs` `css_style_sheet_is_a_global_without_constructable_parts` 기대 한 칸 바꿈.
+- 4h-2 `main_tests/forms.rs` 2: `a_submit_handler_reaches_controls_by_name_on_the_form`(daum 모양)·`form_named_and_indexed_access`.
+- 4h-3 `tests/js_api.rs` 3: `outer_html_reads_and_replaces_the_element`·`media_elements_are_paused_stubs`·`navigator_java_is_off_and_link_attributes_reflect`.
+
+### 측정
+
+- **verify**(부분마다 앞 라벨 대비, 마지막은 4단계 대비): `r7-s4h1`(대 `r7-s4`) 1790 · `r7-s4h2`(대 `r7-s4h1`) 1792 · `r7-s4h3`(대 `r7-s4h2`) 1795 · `r7-s4h`(대 `r7-s4`) 1795 — 모두 기준 이름 다 있음 + 새 이름, clippy·fmt 깨끗, 추적된 `compat-cache` 0. 코퍼스 차이가 있어 4 단계는 0 이 아닌 코드로 끝남(이전 단계와 같음).
+- **코퍼스 차이**:
+  - `r7-s4h1`·`r7-s4h2`: 차이 3 — bbc Optimizely 시각·mdn Glean 핑 id(잡음, `r7-s4` 때와 같은 셋). 열은 한 글자도 같다. github 은 그래프가 오프라인에서 안 돌아 4h-1 이 코퍼스에 안 보이고, daum 코퍼스는 검색을 제출하지 않아 4h-2 가 안 보인다.
+  - `r7-s4h3`(= `r7-s4h` 대 `r7-s4` 의 53 전부): **apple** 14 — 위 콘솔 두 줄이 사라진 몫(`console_errors`·`script_errors`·`uncaught_dedup` 2 → 0, `js_classic`·`js_scripts` 8/9 → 9/9, `js_first_*` 없음, `dom_nodes6` +1). **daum** 34 — `<video>` 11 개를 쓰는 카카오 KAMP 플레이어 SDK(`kamp.min.js`)가 이제 미디어 멤버를 만나 끝까지 돈다: **스포츠 카드**가 "다시시도" 링크 하나 대신 실제 내용(당구 생중계·경기 결과·스포츠 기사 등 15)으로, **"오늘의 루프"**(짧은 영상 띠, 14)가 새로 그려진다 → 요소 242 → 271, `texts7` 315 → 339, 글·클립·조각 열이 그만큼. KAMP 가 시간 서버(`live-orisa-edge.play.kakao.com/time`)를 11 번 물어 `offline_miss` 3 → 14(라이브에서는 받는 요청), `non_get_refused` 18 → 16, Swiper 경고 한 줄. 닿지 못함 `obs_unreachable_ours` 42 → 55 · `obs_u_clipped` 31 → 44 는 모두 **클립 밖** — 새로 그린 캐러셀 항목이 캐러셀 `overflow` 밖에 있는 것(3h apple 갤러리와 같은 갈래, 넘김 단추로 봄). `iacvt`·`decl_drop` +1 은 새 내용의 선언 하나. **yna** 2 — `dom_nodes6` +1(요소 id 가 하나씩 밀림 — 광고 링크 번호). bbc·mdn 은 잡음.
+- **①–⑥ 대 `r6-final`**: ① `controls_missing` 모든 사이트 그대로. ②′ hidden 0 · offscreen_x 5 · `intercepted6` 합 47 그대로(`r6-final` 99). 닿지 못함 합 `obs_unreachable_ours` 199 → 212 는 daum 의 클립 밖 13(새 내용) — `r6-final` 243 보다 아래. ③ 클래식 apple +1, 모듈·동적 그대로. ④ missing-api 0 그대로. ⑥ `shadow7` 그대로(mdn 은 콘솔 잡음만). **회귀 없음.**
+- **⑦**(같은 세션 교대 — `r7-s4` 코드(`1afc4a8`) probe 를 임시 worktree 에서 따로 `CARGO_TARGET_DIR` 로 빌드, A=`r7-s4` · B=`r7-s4h`, A×5 B×5 A×5 B×5, 다른 빌드 없을 때, 10회 최소, `style_layout_ms`):
+
+| 사이트 | `r7-s4` | `r7-s4h` | 비 | 상한 | 요소 |
+|---|---:|---:|---:|---:|---|
+| enwiki | 193.0 | 194.6 | 1.008 | 1.05 | 1024 그대로 |
+| github | 155.1 | 153.5 | 0.990 | 1.10 | 133 그대로 |
+| yna | 188.1 | 190.8 | 1.014 | 1.10 | 391 그대로 |
+| apple | 76.0 | 73.2 | 0.963 | 1.10 | 158 그대로 |
+
+  - 넷 다 상한 안. 4h 는 JS 표면만 더했고 스타일·레이아웃 경로는 그대로라 늘 자리가 없다. 교대 시작 때 시스템 부하가 높았다(빌드 직후 load average 약 10) — 교대라 두 쪽이 같은 부하를 받는다, 비만 본다.
+
+### 남은 것 (4h 범위 밖)
+
+- **github 커밋 칸이 채워지는지** — 오프라인에서 볼 수 없음(위 1). 라이브 스모크 몫. 채워지지 않으면 다음 원인 후보: github 코드 보기의 Taillight 는 `adoptedStyleSheets` 가 없으면 "constructed and adopted stylesheets" 에러를 던진다(4h 전후 같음 — `adoptedStyleSheets` 는 Lit 길 때문에 일부러 안 넣음).
+- **`CSSStyleSheet` `replace`·`replaceSync`·`adoptedStyleSheets`** — 적용하려면 캐스케이드에 채택 시트 줄을 더해야 함(Lit·github 모두 그 뒤 길로 감). 따로 결정할 것.
+- `Range` 는 트리 변경을 따라가지 않음(읽을 때 오프셋만 잘라 맞춤), `cloneContents`·`extractContents`·`deleteContents`·`insertNode`·`surroundContents` 없음, 글자 단위 기하 없음.
+- 폼 이름 접근은 멤버·expando 를 가리지 않음(Chrome 과 다름 — 일부러), 이름이 겹치면 첫 것(RadioNodeList 없음). `form.action` 이 절대 주소로 풀리지 않음(daum `//search.daum.net/search` 그대로 — 제출은 맞게 감).
+- `innerHTML`/`outerHTML` 속성 순서가 이름순(Chrome 은 원래 순서). `outerHTML` setter 는 문맥이 부모 요소가 아니라 `insertAdjacentHTML` 의 문맥(같은 것), 부모가 문서면 Chrome 은 던지나 우리는 아무 일 없음(루트의 부모를 JS 로 안 보임).
+- 미디어는 이벤트를 쏘지 않음(`loadstart`·`emptied` 등) — 기다리는 페이지는 계속 기다림.
+- enwiki `mouseout` 의 `cloneNode` — 위 4, 미확인.
+- 그대로 남은 것(이번 범위 밖, 배정 안 됨): apple 히어로·타일 absolute `IMG` 폭 · apple 고정 내비 위로 본문이 그려짐 · daum 좁은 창 검색창 넘침 · kakaocorp 내비 · github 좁은 창 흰 띠 · daum 검색 결과 영화 칸 겹침 · `document.elementFromPoint` · 페이지 요청 정책 P1–P6 · 5단계.
+
+### 4h단계 끝 스모크 (사용자 — 라이브)
+
+스크린샷은 실사이트 화면이라 저장소에 넣지 않는다.
+
+| # | 확인 | 결과 | 메모 |
+|---|---|---|---|
+| A | github `tokio-rs/tokio` 최근 커밋 줄과 파일마다 커밋 메시지·시각 칸이 채워짐(오프라인에서는 확인 못 함 — 모듈 그래프·데이터 응답이 캐시에 없음) | | |
+| B | github 콘솔에 `Illegal constructor`·`Unable to get document domain`·`createRange` 에러가 없음 | | |
+| C | daum 검색창에서 검색 Enter → `search.daum.net` 주소에 `q=` 가 한 번 | | |
+| D | apple 콘솔에 `javaEnabled`·`hreflang` 에러가 없음 | | |
+| E | enwiki 콘솔의 `mouseout` `cloneNode` 에러 — 고치지 않음(진단만). 다시 나오면 스택(파일·열)을 적어 주면 다음에 짚음 | | |
 
 ## 결정 (2026-12-06 확정)
 
