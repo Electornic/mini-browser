@@ -1,6 +1,6 @@
 # 호환성 7차 설계 — 써 보니 깨지는 것 (체감 품질)
 
-> 상태: **결정 반영 (2026-12-06)** — D1–D7 은 사용자 "권고대로 반영해줘"로 정함(아래 각 항목). 초안은 사용자 "일단 문서로 정리하자 이걸 7차로 잡으면 될듯"(`3b3a1cf`). 근거는 [라이브 QA 진단](live-qa-2026-12-06.md)(작업 세션 r7-diag, 완료 — `fdd02f1`·`8c0e5b5`·`0a69d32`·`0ad3bc4`)과 메인 세션의 Chrome 비교. 진단 최종 순위로 단계를 다시 짰다(2026-12-06) — D8(범위)은 사용자 "가 (권고, 26–30일)"로 정함. **0단계 완료(2026-12-06, 작업 세션 — [결과](#결과--0단계-2026-12-06), 기준 라벨 `r7-base`).** D2 숫자 목표도 사용자 "권고대로"로 정함. **1단계 완료(2026-12-06, 작업 세션 — [결과](#결과--1단계-2026-12-06), 라벨 `r7-s1`, 1699).** **2단계 완료(2026-12-06, 작업 세션 — [결과](#결과--2단계-2026-12-06), 라벨 `r7-s2`, 1712). 스모크 4에서 찾은 2f `document.styleSheets` 완료(라벨 `r7-s2f`, 1718 — [2f](#2f-documentstylesheets)).** **3-1단계(글·배치) 완료(2026-12-06, 작업 세션 — [결과](#결과--3-1단계-2026-12-06), 라벨 `r7-s31`, 1735).** **3g(인라인 이어 쓰기) 완료(2026-12-06, 작업 세션 — [결과](#결과--3g단계-2026-12-06), 라벨 `r7-s3g`, 1742).** 3g단계 끝 스모크 통과(사용자). **3-2단계(그림 — 3e 인라인 SVG·3f `mask-image`) 완료(2026-12-06, 작업 세션 — [결과](#결과--3-2단계-2026-12-06), 라벨 `r7-s32`, 1762) — **3단계 끝 스모크 1–8 모두 통과(2026-12-08, 사용자)** — 4단계 시작 안 함. 정할 것: 3h(작은 JS API 묶음 — `DOMMatrix`·`offsetLeft/Top/Parent` 등)를 4단계 앞에 넣을지.** 정책 게이트가 페이지 요청(fetch·XHR·비콘)을 보지 않는 점은 D10 으로 따로 설계([`page-request-policy.md`](page-request-policy.md) — P1–P6 결정 대기).
+> 상태: **결정 반영 (2026-12-06)** — D1–D7 은 사용자 "권고대로 반영해줘"로 정함(아래 각 항목). 초안은 사용자 "일단 문서로 정리하자 이걸 7차로 잡으면 될듯"(`3b3a1cf`). 근거는 [라이브 QA 진단](live-qa-2026-12-06.md)(작업 세션 r7-diag, 완료 — `fdd02f1`·`8c0e5b5`·`0a69d32`·`0ad3bc4`)과 메인 세션의 Chrome 비교. 진단 최종 순위로 단계를 다시 짰다(2026-12-06) — D8(범위)은 사용자 "가 (권고, 26–30일)"로 정함. **0단계 완료(2026-12-06, 작업 세션 — [결과](#결과--0단계-2026-12-06), 기준 라벨 `r7-base`).** D2 숫자 목표도 사용자 "권고대로"로 정함. **1단계 완료(2026-12-06, 작업 세션 — [결과](#결과--1단계-2026-12-06), 라벨 `r7-s1`, 1699).** **2단계 완료(2026-12-06, 작업 세션 — [결과](#결과--2단계-2026-12-06), 라벨 `r7-s2`, 1712). 스모크 4에서 찾은 2f `document.styleSheets` 완료(라벨 `r7-s2f`, 1718 — [2f](#2f-documentstylesheets)).** **3-1단계(글·배치) 완료(2026-12-06, 작업 세션 — [결과](#결과--3-1단계-2026-12-06), 라벨 `r7-s31`, 1735).** **3g(인라인 이어 쓰기) 완료(2026-12-06, 작업 세션 — [결과](#결과--3g단계-2026-12-06), 라벨 `r7-s3g`, 1742).** 3g단계 끝 스모크 통과(사용자). **3-2단계(그림 — 3e 인라인 SVG·3f `mask-image`) 완료(2026-12-06, 작업 세션 — [결과](#결과--3-2단계-2026-12-06), 라벨 `r7-s32`, 1762) — **3단계 끝 스모크 1–8 모두 통과(2026-12-08, 사용자)** — 사용자 "3h 넣기"로 작은 JS API 묶음을 4단계 앞에 넣음. **3h(작은 JS API 묶음 — `DOMMatrix`·`offsetLeft/Top/Parent`·`reportError` 등) 완료(2026-12-09, 작업 세션 — [결과](#결과--3h단계-2026-12-09), 라벨 `r7-s3h`, 1772) — apple 겹친 글 633 → 6(D2 맞춤). 3h단계 끝 스모크 A–D 대기. 4단계 시작 안 함.** 정책 게이트가 페이지 요청(fetch·XHR·비콘)을 보지 않는 점은 D10 으로 따로 설계([`page-request-policy.md`](page-request-policy.md) — P1–P6 결정 대기).
 
 ## 왜 7차를 이렇게 잡나
 
@@ -884,6 +884,86 @@
 - github 콘솔: `reportError is not defined` ×5(전역 `reportError` 없음). 파일 목록의 커밋 메시지 칸이 회색 자리표시(지연 데이터 — 4c 비동기 fetch 후보), 경로 "tokio-rs / tokio" 의 `/` 가 `|` 처럼 위로, `master` 단추 글이 오른쪽에 붙음.
 - enwiki 북마크 아이콘 아래 파란 작은 네모 하나 남음(그리지 못한 아이콘 하나 — 미확인).
 - daum 콘솔은 3-1 때와 같음(`location`·`endsWith`·`Promise object expected`).
+
+## 결과 — 3h단계 (2026-12-09)
+
+작업 세션 하나. 3-2 진단과 스모크 콘솔에서 나온 작은 JS API 를 4단계 앞에 묶었다(사용자 "3h 넣기"). 모두 오프라인(`MB_NET_CACHE_OFFLINE=1`)으로 돌렸고 실사이트에는 가지 않았다. 테스트 1762 → **1772**(+10), clippy·fmt 깨끗. 라벨 **`r7-s3h`**(코드 `65f499e`). 4단계는 손대지 않았다.
+
+| 커밋 | 라벨 | 무엇 |
+|---|---|---|
+| `65f499e` | `r7-s3h` | `DOMMatrix`·계산된 `transform`·`offsetParent/Left/Top`·작은 API 다섯·`top`/`parent`·`document.URL` |
+| 문서 | `r7-s3h` | 이 절, `AGENTS.md`·`history.md` |
+
+### 무엇을 넣었나
+
+- **`DOMMatrix`·`DOMMatrixReadOnly`·`DOMPoint`(·`DOMPointReadOnly`, `WebKitCSSMatrix` 별칭)** — 순수 JS(`boot/geometry_boot.js`, `css_api.rs` 가 부름). 4×4 를 `m11…m44` 순서 16 수 + 2D 표시로 둔다. 생성자: 없음·`none`·`""` → 단위 행렬, `matrix()`·`matrix3d()`, px·각도만 쓰는 `translate*`·`scale*`·`rotate*`·`skew*`, 6·16 개 수열. 그 밖(`translate(1em)` 등)은 `SyntaxError`(Chrome 과 같음). `a`–`f`·`m11`–`m44`·`is2D`·`isIdentity`·`toString()`(2D 면 `matrix(…)`, 아니면 `matrix3d(…)`)·`multiply`·`preMultiplySelf`·`translate`·`scale`·`scale3d`·`rotate`·`skewX/Y`·`flipX/Y`·`inverse`(+ `…Self`, `invertSelf`)·`transformPoint`·`toFloat32/64Array`·`toJSON`·`fromMatrix`. 역행렬이 없으면 모두 NaN·`is2D` 거짓(명세).
+- **계산된 `transform`**: 전에는 transform 이 있으면 `""` 였다(직렬화 없음). 이제 Chrome 처럼 `none` 또는 합성한 `matrix(a, b, c, d, e, f)` — 퍼센트는 마지막 레이아웃의 테두리 상자 크기로(상자가 없으면 0), 숫자는 유효숫자 6 자리. 원점(`transform-origin`)은 계산값에 안 들어간다(Chrome 과 같음). 엔진이 2D 라 z 몫(`translate3d(…, z)`)은 버려지고 `matrix3d` 는 내지 않는다.
+- **`offsetParent`·`offsetLeft`·`offsetTop`** — `getBoundingClientRect` 와 같은 레이아웃 사각형(`ElementRect`)에서. `ElementRect` 에 왼·위 테두리 두께와 `position` 갈래(정적·위치 지정·`fixed`)를 더했다. CSSOM View 대로: 가장 가까운 위치 지정 조상, 정적 요소면 `td`/`th`/`table`, 아니면 `body`. 상자가 없거나 `fixed`·`body`·`html` 이면 `null`. 오프셋 = 테두리 가장자리 − 부모의 안쪽 여백 가장자리(부모 테두리를 건너뜀), transform 무시, 스크롤 무시. Chrome 처럼 **정적 `body` 가 부모면 문서 원점에서** 잰다(본문 여백 8px 이 들어감). `offsetWidth/Height` 는 이미 있었고 같은 사각형이라 맞는다. "한 프레임 늦음"은 그대로(첫 레이아웃 전엔 `null`·0).
+- **작은 것**:
+  - 전역 **`reportError(e)`**: `window` 에 `ErrorEvent('error', {error, message, cancelable})` 를 쏘고, 아무도 취소하지 않으면 잡히지 않은 에러와 같은 콘솔 줄(`Uncaught in reportError: …`).
+  - **`getAttributeNode`·`setAttributeNode`**: `attributes` 가 만드는 것과 같은 `Attr` 객체(값이 살아 있음). `setAttributeNode` 는 이름·값을 읽어 쓰고 바뀐 것은 떨어진 `Attr` 로 돌려준다.
+  - **`document.fonts`**(`FontFaceSet`): 엔진은 웹 폰트를 받지 않으니 기다릴 것이 없다 — `ready` 는 이미 풀린 약속(값 = 집합), `status` `loaded`, `check()` 참, `load()` → `[]`, `add`/`delete`/`has`/`clear`/`size`/`forEach`/반복, 이벤트는 받기만 하고 쏘지 않음. `FontFace` 생성자는 넣지 않았다.
+  - **`PerformanceObserver`**: `observe`·`disconnect`·`takeRecords`(→ `[]`), `supportedEntryTypes` = `[]`. 항목을 만들어 내지 않는다(`mark`·`measure` 도 관찰자에게 안 감).
+  - **`window.getSelection`·`document.getSelection`**(`Selection`): 엔진에 문서 글 선택이 없어(글칸은 따로 가짐) 빈 선택 — `rangeCount` 0, `type` `None`, `toString()` `''`. `addRange` 는 받은 범위 하나를 들고 있고(`getRangeAt(0)`·`toString`), `removeAllRanges`·`collapse` 등은 비운다.
+- **콘솔에서 찾아 같이 넣은 한 줄 둘**(daum, 아래 5):
+  - **`window.top`·`parent`·`frames` = `window`, `opener`·`frameElement` = `null`**(별칭 줄에 한 줄). 지금까지 `top`·`parent` 가 `undefined` 였다 — daum 의 `cannot read property 'location' of undefined` 가 `top.location`.
+  - **`document.URL`·`documentURI`** = `location.href`. `top` 이 생기자 daum 광고 스크립트(GPT)가 `document.URL` 을 읽는 갈래로 가서 `'search' of undefined` 가 났다.
+
+### 테스트 (+10)
+
+- `mb-page` `tests/js_api.rs` 9: `dom_matrix_reads_a_computed_transform_as_chrome_prints_it`·`dom_matrix_constructors_and_methods`·`offset_parent_left_and_top_measure_from_the_padding_edge`·`report_error_fires_an_error_event_and_logs_unless_cancelled`·`get_attribute_node_and_set_attribute_node`·`document_fonts_is_a_settled_font_face_set`·`performance_observer_observes_nothing`·`get_selection_is_an_empty_selection`·`the_page_is_the_top_level_window_and_document_url_is_its_address`.
+- `mb-page` `computed_style::tests::transform_resolves_to_a_matrix_like_chrome`.
+- 기존 `prototypes_geometry.rs` 두 곳은 `ElementRect` 새 필드만 채움.
+
+### 오프라인 확인 (`live_qa js`, 1280)
+
+- **apple Apple TV 갤러리**: 갤러리 스크립트가 끝까지 돈다. `li.media-gallery-item` 18 개가 `style` 을 받는다 — `--progress: i; … transform: translate(943i px, 0px)`, 상자 x 169 · 1112 · 2055 · …(943px 간격으로 펼쳐짐). 0c 겹친 글 쌍 **633 → 6**(D2 목표 ≤84 맞춤). 남은 6 은 모두 `dup`(같은 글·같은 자리 — "YOASOBI"·"Animation" 등, 끝없는 갤러리가 복제한 항목이 원본과 같은 자리에 놓인 것으로 보임 — 미확인).
+  - 덤: 항목 `style` 에 `z-index: NaN` 이 들어간다. 스크립트가 `parseInt(getComputedStyle(el).zIndex)`(`auto` → NaN)를 `el.style.zIndex` 에 넣는데, Chrome 은 잘못된 값이라 버리고 우리 `CSSStyleDeclaration` 은 글자 그대로 저장한다(3-2 의 `style[undefined]` 와 같은 갈래 — 선언 검증 없음). 캐스케이드가 `NaN` 을 받지 않는 낱말로 두어 그리기에는 영향 없음.
+- **kakaocorp slick**: 위치에 NaN 이 없다(`style` 에 NaN 0 개). 트랙 셋 중 셋째(슬라이드 8)는 `offsetLeft` 0 · 659 · 1205 · 1919 로 제대로 재고 `width: 7616px`. **앞 둘은 여전히 0 폭** — GSAP 가 첫 레이아웃 전에 잰 0 으로 `.pin-spacer`·`.cont_main.area_banner` 에 `width: 0px`·`max-width: 0px` 를 박아 둔다(3-2 진단의 "첫 레이아웃 전 측정 0"). 동기 레이아웃(8차 후보)은 하지 않았다.
+- **daum 콘솔**(오프라인 첫 화면): `'location' of undefined` 사라짐(`top`). `document.fonts`·`getSelection` 있음. 새로 보이는 것은 광고 스크립트(GPT `pubads_impl`·AdSense `show_ads_impl`)의 `TypeError: not a function` 둘 — **`document.elementFromPoint` 가 없다**(광고 가시성 검사). 한 줄이 아니라(히트 테스트를 JS 로 잇는 다리) 넣지 않았다 — 아래 남은 것. `'endsWith' of undefined` ×4 와 timer 의 `Promise object expected` 는 **오프라인에서 재현되지 않는다**(5초 기다려도 없음) — 라이브에서만 받는 스크립트로 보이며 원인·크기는 미확인.
+
+### 측정 — `r7-s32` 대비
+
+- **verify**: `scripts/verify.sh r7-s3h --base r7-s32 --corpus-base r7-s32 --added-tests --base-columns --corpus` — 1772 통과(기준 1762 의 이름 모두 있음 + 새 10), clippy·fmt 깨끗, 추적된 `compat-cache` 0. 코퍼스 차이 107(아래 — 모두 설명됨, 4 단계는 차이가 있어 0 이 아닌 코드로 끝남 — 이전 단계와 같음).
+- **①–⑥ 대 `r6-final`**: ① `controls_missing` 모든 사이트 한 글자도 같음. ②′ hidden 0 · offscreen_x 5 그대로, `intercepted6` 합 50 → **47**(apple 8 → 5 — 갤러리 항목이 더는 한 자리에 쌓여 서로 가리지 않음). ③ 클래식 260/270 → **261/270**(google og 바), 모듈 8/19 → **9/19**(apple), 동적 72/102 그대로. ④ missing-api 0 그대로. ⑥ `shadow7` 6/6 그대로. **회귀 없음.**
+- **차이 107 의 내역**(옛 엔진 `r7-s32` probe 를 같은 날 다시 돌려 날짜 잡음이 아님을 확인 — bbc·hani·daum·google 모두 옛 엔진은 `r7-s32` 코퍼스와 같은 값):
+  - **apple(갤러리가 돎)**: `text_overlap7` 633 → 6 · `texts7` 247 → 180(한 자리에 겹쳐 그려지던 캡션이 화면 밖으로 펼쳐져 클립 밖), `clip_groups` 69 → 53, `elements_clipped_out`·`obs_u_clipped` 0 → 14 · `text_hidden_offpage` 0 → 34(943px 간격으로 펼친 항목이 갤러리의 `overflow` 클립 밖 — Chrome 도 같다, 갤러리 단추로 넘김), 닿지 못함 `obs_unreachable_ours` 29 → 35 · `intercepted` 53 → 37(가리던 쌓임이 풀린 대신 클립 밖 항목이 "clipped"로). `newly unreachable 1`: `#endless-entertainment-gallery-item-9-trigger` 항목 9 — 두 라벨에 다 있는 요소, 이제 클립 밖. 콘솔 에러 3 → 2·`js_module` 1/5 → 2/5(`DOMMatrix` 에러 사라짐). `decl_drop`·`iacvt` +2(갤러리가 돈 뒤 새로 매겨지는 `calc()` 선언 둘이 IACVT — 어느 선언인지는 안 봄).
+  - **bbc**: `script_errors` 1 → 27 · `uncaught_dedup` 1 → 4. 동작은 같다 — React 가 복구 가능한 에러(#418·#423 수화 불일치)를 `typeof reportError === 'function' ? reportError : console.error` 로 알리는데, 이제 `reportError` 가 있어 Chrome 처럼 "Uncaught" 줄이 되어 스크립트 에러로 세어진다. 줄 수(26)·내용은 전과 같다.
+  - **hani**: 같은 몫 — React #418 ×9·#423·#425 가 `reportError` 로(`script_errors` 0 → 11, `js_first_error` 가 React #425 가 됨 — 전에는 `console.error` 라 안 세어짐). 그리고 `top` 이 생겨 GPT 광고가 더 돈 몫: GPT 경고 2 줄, openx 요청 오프라인 미스 1(`offline_miss` 7 → 8), `elementFromPoint` 의 `not a function` 1, `dom_nodes6` +2.
+  - **daum**: 요소 244 → 242 — 링크 둘(영상 카드 하나·연예 기사 하나, 둘 다 요소 id 가 늦게 붙은 것)이 빠짐, `dom_nodes6` −23. 카카오 AdFit 네이티브 광고 자리다: `na.min.js` 가 `try { parent.location } catch { return true }` 로 틀(frame) 안인지 보는데, `parent` 가 없을 때는 예외로 광고를 포기하고 그 자리에 대체 카드가 들어갔다. 이제는 맨 위 창으로 보고 광고를 요청한다 → `GET https://display.ad.daum.net/sdk/native` 오프라인 미스(`offline_miss` 2 → 3, `non_get_refused` 19 → 18) → 자리가 빈다. 라이브에서는 광고가 들어갈 자리. 콘솔: `'location' of undefined` → `not a function`(`elementFromPoint`). 나머지(`text_blocks`·`slivers`·`clip_*`)는 이 두 카드 몫.
+  - **google**: og 바 스크립트의 `_._DumpException` not a function 이 사라짐(`js_classic` 12/13 → 13/13, 콘솔 에러 1 → 0). og 바가 끝까지 돌아 요소 하나(이름 없는 `clickable`)가 늘고(20 → 21, 화면 안), GET 아닌 요청 거절(`non_get_refused`) 4 → 7(og 바 핑).
+  - enwiki·kowiki·yna·mdn 은 `observation.txt`·`console.txt` 만(시각·무작위 id 잡음, hani 날짜 줄 2026.12.07 → .09).
+- **0c 겹친 글 쌍**(괄호 = 화면 안): enwiki 0 · daum 59 (4) · **apple 633 → 6** · korea-kr 6 · kakaocorp 1 · kowiki 3 · github 0 · google 0. D2 목표(enwiki 0 · daum 화면 안 ≤44 · apple ≤84) 셋 다 맞춤.
+- **⑦**(같은 세션 교대 — `r7-s32` 코드(`bbf3423`, 문서만 바뀐 커밋) probe 를 임시 worktree 에서 빌드, A×5 B×5 A×5 B×5, 다른 빌드 없을 때, 10회 최소, ms):
+
+| 사이트 | `r7-s32` | `r7-s3h` | 비 | 요소 |
+|---|---:|---:|---:|---|
+| enwiki | 192.0 | 192.7 | 1.004 | 1024 그대로 |
+| github | 152.3 | 151.2 | 0.993 | 133 그대로 |
+| yna | 186.4 | 187.6 | 1.006 | 391 그대로 |
+| apple | 72.2 | 71.6 | 0.992 | 158 그대로 |
+
+  - 넷 다 흔들림 안. 3h 는 JS 표면과 레이아웃 사각형에 필드 셋을 더한 것뿐이라 스타일·레이아웃 비용이 늘 자리가 없다. apple 은 갤러리가 돌아 항목이 펼쳐졌지만 요소 수·레이아웃 비용은 그대로다(같은 18 항목의 transform 만 다름 — 그리기는 이 열에 안 들어감).
+
+### 남은 것 (3h 범위 밖)
+
+- **`document.elementFromPoint`** 없음 — daum·hani 광고 스크립트(GPT·AdSense 가시성 검사). 히트 테스트를 JS 로 잇는 다리가 필요(작지 않음).
+- **첫 레이아웃 전 측정 0**(동기 레이아웃) — kakaocorp 캐러셀 앞 둘이 0 폭. 8차 후보 그대로.
+- `CSSStyleDeclaration` 이 잘못된 값(`z-index: NaN`)과 `style[undefined]` 를 그대로 저장(Chrome 은 버림·expando).
+- daum 라이브 콘솔의 `'endsWith' of undefined` ×4 · `Promise object expected` — 오프라인 재현 안 됨, 미확인.
+- 계산된 `transform` 은 2D 만(`matrix3d` 안 냄). `FontFace` 생성자 없음. 문서 글 선택 없음(`Selection` 은 빈 것). `window.onerror` 는 여전히 이벤트 하나를 받는다(Chrome 은 인자 다섯). `window.length` 없음.
+- apple 남은 겹친 글 6(`dup` — 갤러리 복제 항목으로 보임, 미확인).
+
+### 3h단계 끝 스모크 (사용자 — 라이브)
+
+스크린샷은 실사이트 화면이라 저장소에 넣지 않는다.
+
+| # | 확인 | 결과 | 메모 |
+|---|---|---|---|
+| A | apple 첫 화면 Apple TV 갤러리 — 항목이 한 자리에 겹치지 않고 가로로 펼쳐짐(갤러리 단추로 넘어감) | | |
+| B | kakaocorp 첫 화면 캐러셀 — 위치가 NaN 이 아님(앞 두 캐러셀이 0 폭인 것은 알려진 한계 — 동기 레이아웃) | | |
+| C | github `tokio-rs/tokio` 콘솔에 `reportError is not defined` 가 없음 | | |
+| D | daum 콘솔에 `'location' of undefined`·`'ready' of undefined`·`getSelection` 에러가 없음(광고의 `not a function` 은 `elementFromPoint` — 남은 것) | | |
 
 ## 결정 (2026-12-06 확정)
 
