@@ -188,7 +188,7 @@
     // `document.forms` is the live `<form>` collection; `form.elements`
     // the form's listed controls, `form=` owners outside it included
     // (keyed on every DOM write — `form=` is an attribute). Named access
-    // (`form.elements.q`) comes with the collection; `form.q` doesn't.
+    // (`form.elements.q`) comes with the collection.
     var BY_FORM = 3;
     defineProperty(doc, 'forms', {
         get: function () { return byTag(null, 'form'); },
@@ -204,6 +204,37 @@
     defineProperty(formProto, 'length', {
         get: function () { return this.elements.length; },
         configurable: true, enumerable: true,
+    });
+    // `form.q` / `form[0]` (compat round 7 4h — daum's search box finds
+    // its hidden fields with `formEl[name]` and, finding none, added a
+    // second `<input name=q>`, so the search URL carried `q` twice): a
+    // form wrapper is a Proxy whose missing names fall to its controls
+    // (`elements` by id or name, then by index). Unlike Chrome
+    // ([LegacyOverrideBuiltIns]) a control never shadows a member or an
+    // expando — `<input name=submit>` leaves `form.submit` callable;
+    // engine code reads forms through these wrappers too.
+    var formElementsGet = reflectGetOwn(formProto, 'elements').get;
+    var setWrapperHook = globalThis.__mb_set_wrapper_hook;
+    delete globalThis.__mb_set_wrapper_hook;
+    setWrapperHook(formProto, function (wrapper) {
+        return new ProxyCtor(wrapper, {
+            get: function (target, prop, receiver) {
+                if (typeof prop === 'string' && !reflectHas(target, prop)) {
+                    var els = apply(formElementsGet, target, []);
+                    if (isIndex(prop)) return els[prop];
+                    var hit = apply(collectionProto.namedItem, els, [prop]);
+                    if (hit !== null) return hit;
+                }
+                return reflectGet(target, prop, receiver);
+            },
+            has: function (target, prop) {
+                if (reflectHas(target, prop)) return true;
+                if (typeof prop !== 'string') return false;
+                var els = apply(formElementsGet, target, []);
+                if (isIndex(prop)) return +prop < els.length;
+                return apply(collectionProto.namedItem, els, [prop]) !== null;
+            },
+        });
     });
 
     // ---- Element.attributes (off-table API 1/6 — jQuery 1.9.1) ----------

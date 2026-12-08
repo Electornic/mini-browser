@@ -483,10 +483,17 @@
     // reused within a document (removed nodes stay or are tombstoned) and each
     // document gets a fresh runtime, so entries never go stale.
     var wrappers = new Map();
+    // An interface whose wrappers are wrapped once more when made (compat
+    // round 7 4h — `<form>`'s named access, `dom_api_boot.js`), by
+    // prototype. Registered at boot, before any page script makes one.
+    var wrapHooks = new Map();
+    globalThis.__mb_set_wrapper_hook = function (proto, hook) { wrapHooks.set(proto, hook); };
     function wrapperFor(nodeId, proto) {
         var w = wrappers.get(nodeId);
         if (w === undefined) {
             w = attachNodeId(Object.create(proto), nodeId);
+            var hook = wrapHooks.get(proto);
+            if (hook !== undefined) w = hook(w);
             wrappers.set(nodeId, w);
         }
         return w;

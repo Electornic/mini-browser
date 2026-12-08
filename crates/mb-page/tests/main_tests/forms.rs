@@ -470,3 +470,57 @@ fn clicked_submit_button_value_joins_the_query() {
         b.address_input
     );
 }
+
+// ---- compat round 7 4h: `form.q` (daum's search URL carried `q` twice) ----
+
+/// daum's shape: the submit handler finds each field it sets with
+/// `form[name]` and adds a hidden `<input>` only when there is none. With
+/// `form.q` missing it added a second `q`; Chrome sends one.
+#[test]
+fn a_submit_handler_reaches_controls_by_name_on_the_form() {
+    let mut b = act_page(concat!(
+        r#"<form id="f" action="/search" method="get"><fieldset>"#,
+        r#"<input type="hidden" name="w" value="tot"><input type="hidden" name="sug" id="sug">"#,
+        r#"<input id="q" name="q"></fieldset></form>"#,
+        "<script>var f = document.getElementById('f');",
+        "function setField(t, e) { if (f[t]) f[t].value = e; else f.querySelector('fieldset')",
+        "  .insertAdjacentHTML('beforeend', '<input type=\"hidden\" value=\"' + e + '\" name=\"' + t + '\" >'); }",
+        "f.addEventListener('submit', function () { setField('q', f.q.value); setField('DA', 'YZR');",
+        "  f.querySelectorAll('input[type=hidden]').forEach(function (i) { if (i.value.trim() === '') i.remove(); }); });",
+        "</script>",
+    ));
+    act_focus(&mut b, "q");
+    type_and_enter(&mut b, "abc");
+    assert!(
+        b.address_input.ends_with("/search?w=tot&q=abc&DA=YZR"),
+        "{}",
+        b.address_input
+    );
+}
+
+#[test]
+fn form_named_and_indexed_access() {
+    let mut b = act_page(concat!(
+        r#"<form id="f" action="/a"><input id="i1" name="q"><input id="only-id">"#,
+        r#"<input name="submit" id="s"><input name="action" id="act"></form>"#,
+    ));
+    assert_eq!(
+        act_js(
+            &mut b,
+            "var f = document.getElementById('f'); \
+             [f.q.id, f['only-id'].id, f[0].id, f[1].id, f[4], 'q' in f, 'nope' in f, f.nope, \
+              typeof f.submit, typeof f.action, \
+              f === document.forms[0], f instanceof HTMLFormElement, f.elements.q === f.q].join()"
+        ),
+        "\"i1,only-id,i1,only-id,,true,false,,function,string,true,true,true\""
+    );
+    // Expandos stay expandos; a control added later is found.
+    assert_eq!(
+        act_js(
+            &mut b,
+            "f.mine = 1; var i = document.createElement('input'); i.name = 'late'; f.appendChild(i); \
+             [f.mine, f.late === i, f.length].join()"
+        ),
+        "\"1,true,5\""
+    );
+}
