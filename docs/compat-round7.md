@@ -1,6 +1,6 @@
 # 호환성 7차 설계 — 써 보니 깨지는 것 (체감 품질)
 
-> 상태: **결정 반영 (2026-12-06)** — D1–D7 은 사용자 "권고대로 반영해줘"로 정함(아래 각 항목). 초안은 사용자 "일단 문서로 정리하자 이걸 7차로 잡으면 될듯"(`3b3a1cf`). 근거는 [라이브 QA 진단](live-qa-2026-12-06.md)(작업 세션 r7-diag, 완료 — `fdd02f1`·`8c0e5b5`·`0a69d32`·`0ad3bc4`)과 메인 세션의 Chrome 비교. 진단 최종 순위로 단계를 다시 짰다(2026-12-06) — D8(범위)은 사용자 "가 (권고, 26–30일)"로 정함. **0단계 완료(2026-12-06, 작업 세션 — [결과](#결과--0단계-2026-12-06), 기준 라벨 `r7-base`).** D2 숫자 목표도 사용자 "권고대로"로 정함. **1단계 완료(2026-12-06, 작업 세션 — [결과](#결과--1단계-2026-12-06), 라벨 `r7-s1`, 1699).** **2단계 완료(2026-12-06, 작업 세션 — [결과](#결과--2단계-2026-12-06), 라벨 `r7-s2`, 1712). 스모크 4에서 찾은 2f `document.styleSheets` 완료(라벨 `r7-s2f`, 1718 — [2f](#2f-documentstylesheets)).** **3-1단계(글·배치) 완료(2026-12-06, 작업 세션 — [결과](#결과--3-1단계-2026-12-06), 라벨 `r7-s31`, 1735).** **3g(인라인 이어 쓰기) 완료(2026-12-06, 작업 세션 — [결과](#결과--3g단계-2026-12-06), 라벨 `r7-s3g`, 1742).** 3g단계 끝 스모크 통과(사용자). **3-2단계(그림 — 3e 인라인 SVG·3f `mask-image`) 완료(2026-12-06, 작업 세션 — [결과](#결과--3-2단계-2026-12-06), 라벨 `r7-s32`, 1762) — **3단계 끝 스모크 1–8 모두 통과(2026-12-08, 사용자)** — 사용자 "3h 넣기"로 작은 JS API 묶음을 4단계 앞에 넣음. **3h(작은 JS API 묶음 — `DOMMatrix`·`offsetLeft/Top/Parent`·`reportError` 등) 완료(2026-12-09, 작업 세션 — [결과](#결과--3h단계-2026-12-09), 라벨 `r7-s3h`, 1772) — apple 겹친 글 633 → 6(D2 맞춤). 3h단계 끝 스모크(2026-12-09): A·B·C·D 통과(A 갤러리 펼쳐짐, 넘김은 안 눌러 봄; apple 히어로 띠는 3h 이전부터, 회귀 아님).** **4단계(성능 — 4a 스크롤 블릿·4b 첫 그림을 하위 리소스 뒤로 미루지 않기·4c 비동기 `fetch`/XHR·4e daum 타이핑 빠른 길) 완료(2026-12-09, 작업 세션 — [결과](#결과--4단계-2026-12-09), 라벨 `r7-s4`, 1786) — D2 성능 목표 7 중 6 맞춤(enwiki 사이 프레임 p95 만 못 맞춤 — 목차 `class` 토글마다 전체 다시 스타일, 4d·8차). 4단계 끝 스모크(2026-12-09): A·B·C 통과, D 부분(파일 목록은 나오나 커밋 칸 회색 — 스크립트 에러 쪽으로 보임).** 사용자 "빈 곳 묶음 먼저"로 스모크에서 본 작은 빈 곳을 5단계 앞에 넣음(4h). **4h(빈 곳 묶음 — github 콘솔 셋 `new CSSStyleSheet()`·`document.domain`·`Range`, daum 검색 `q` 두 번 = 폼 이름 접근, `outerHTML`·미디어 자리표시·`javaEnabled`·`hreflang`) 완료(2026-12-09, 작업 세션 — [결과](#결과--4h단계-2026-12-09), 라벨 `r7-s4h`, 1795) — 라이브 스모크 대기(github 커밋 칸은 오프라인에서 확인 못 함). 다음 5단계(시작 페이지).** 정책 게이트가 페이지 요청(fetch·XHR·비콘)을 보지 않는 점은 D10 으로 따로 설계([`page-request-policy.md`](page-request-policy.md) — P1–P6 결정 대기).
+> 상태: **결정 반영 (2026-12-06)** — D1–D7 은 사용자 "권고대로 반영해줘"로 정함(아래 각 항목). 초안은 사용자 "일단 문서로 정리하자 이걸 7차로 잡으면 될듯"(`3b3a1cf`). 근거는 [라이브 QA 진단](live-qa-2026-12-06.md)(작업 세션 r7-diag, 완료 — `fdd02f1`·`8c0e5b5`·`0a69d32`·`0ad3bc4`)과 메인 세션의 Chrome 비교. 진단 최종 순위로 단계를 다시 짰다(2026-12-06) — D8(범위)은 사용자 "가 (권고, 26–30일)"로 정함. **0단계 완료(2026-12-06, 작업 세션 — [결과](#결과--0단계-2026-12-06), 기준 라벨 `r7-base`).** D2 숫자 목표도 사용자 "권고대로"로 정함. **1단계 완료(2026-12-06, 작업 세션 — [결과](#결과--1단계-2026-12-06), 라벨 `r7-s1`, 1699).** **2단계 완료(2026-12-06, 작업 세션 — [결과](#결과--2단계-2026-12-06), 라벨 `r7-s2`, 1712). 스모크 4에서 찾은 2f `document.styleSheets` 완료(라벨 `r7-s2f`, 1718 — [2f](#2f-documentstylesheets)).** **3-1단계(글·배치) 완료(2026-12-06, 작업 세션 — [결과](#결과--3-1단계-2026-12-06), 라벨 `r7-s31`, 1735).** **3g(인라인 이어 쓰기) 완료(2026-12-06, 작업 세션 — [결과](#결과--3g단계-2026-12-06), 라벨 `r7-s3g`, 1742).** 3g단계 끝 스모크 통과(사용자). **3-2단계(그림 — 3e 인라인 SVG·3f `mask-image`) 완료(2026-12-06, 작업 세션 — [결과](#결과--3-2단계-2026-12-06), 라벨 `r7-s32`, 1762) — **3단계 끝 스모크 1–8 모두 통과(2026-12-08, 사용자)** — 사용자 "3h 넣기"로 작은 JS API 묶음을 4단계 앞에 넣음. **3h(작은 JS API 묶음 — `DOMMatrix`·`offsetLeft/Top/Parent`·`reportError` 등) 완료(2026-12-09, 작업 세션 — [결과](#결과--3h단계-2026-12-09), 라벨 `r7-s3h`, 1772) — apple 겹친 글 633 → 6(D2 맞춤). 3h단계 끝 스모크(2026-12-09): A·B·C·D 통과(A 갤러리 펼쳐짐, 넘김은 안 눌러 봄; apple 히어로 띠는 3h 이전부터, 회귀 아님).** **4단계(성능 — 4a 스크롤 블릿·4b 첫 그림을 하위 리소스 뒤로 미루지 않기·4c 비동기 `fetch`/XHR·4e daum 타이핑 빠른 길) 완료(2026-12-09, 작업 세션 — [결과](#결과--4단계-2026-12-09), 라벨 `r7-s4`, 1786) — D2 성능 목표 7 중 6 맞춤(enwiki 사이 프레임 p95 만 못 맞춤 — 목차 `class` 토글마다 전체 다시 스타일, 4d·8차). 4단계 끝 스모크(2026-12-09): A·B·C 통과, D 부분(파일 목록은 나오나 커밋 칸 회색 — 스크립트 에러 쪽으로 보임).** 사용자 "빈 곳 묶음 먼저"로 스모크에서 본 작은 빈 곳을 5단계 앞에 넣음(4h). **4h(빈 곳 묶음 — github 콘솔 셋 `new CSSStyleSheet()`·`document.domain`·`Range`, daum 검색 `q` 두 번 = 폼 이름 접근, `outerHTML`·미디어 자리표시·`javaEnabled`·`hreflang`) 완료(2026-12-09, 작업 세션 — [결과](#결과--4h단계-2026-12-09), 라벨 `r7-s4h`, 1795) — 라이브 스모크(2026-12-11, 창 없이 probe·`mb-mcp` 로 라이브 확인): B·C·D 통과, E 재현 안 됨, **A 실패 → 4h-4 로 고침**(`Intl`·`Request`/`Response`·`replaceChildren` 등 — [4h-4](#4h-4--라이브-스모크의-github-커밋-칸-2026-12-11), 라벨 `r7-s4h4`, 1800). 다음 5단계(시작 페이지).** 정책 게이트가 페이지 요청(fetch·XHR·비콘)을 보지 않는 점은 D10 으로 따로 설계([`page-request-policy.md`](page-request-policy.md) — P1–P6 결정 대기).
 
 ## 왜 7차를 이렇게 잡나
 
@@ -529,7 +529,7 @@
 
 ### 2단계 끝 스모크 (사용자 — [`live-smoke.md`](live-smoke.md) 1–5)
 
-스크린샷은 실사이트 화면이라 저장소에 넣지 않는다.
+스크린샷은 실사이트 화면이라 저장소에 넣지 않는다. 2026-12-11 결과는 창 없이 라이브로 확인한 것(사용자의 눈 확인은 아님).
 
 사용자 2026-12-06(셸, 라이브).
 
@@ -1240,17 +1240,39 @@ apple 콘솔 에러 2 → **0**, 클래식 스크립트 8/9 → **9/9**.
 - enwiki `mouseout` 의 `cloneNode` — 위 4, 미확인.
 - 그대로 남은 것(이번 범위 밖, 배정 안 됨): apple 히어로·타일 absolute `IMG` 폭 · apple 고정 내비 위로 본문이 그려짐 · daum 좁은 창 검색창 넘침 · kakaocorp 내비 · github 좁은 창 흰 띠 · daum 검색 결과 영화 칸 겹침 · `document.elementFromPoint` · 페이지 요청 정책 P1–P6 · 5단계.
 
+### 4h-4 — 라이브 스모크의 github 커밋 칸 (2026-12-11)
+
+4h 끝 스모크를 창 없이 라이브로 돌렸다(`compat_probe` 를 빈 `MB_NET_CACHE` 로 — 받으며 기록, daum 검색은 `mb-mcp` 를 stdio 로 몰아 `type submit`). A 만 실패해서 원인을 셋 차례로 찾았다 — 하나를 고칠 때마다 다음 벽이 드러났다.
+
+1. **`Intl is not defined`**(`code-view-*.js:2:243599`): 코드 보기 모듈 최상위의 `new Intl.DateTimeFormat("en-US", {dateStyle: "long", timeZone: "UTC"})`. QuickJS 에는 `Intl` 이 없어 모듈 평가가 통째로 죽었다(4h 의 콘솔 셋을 없애자 드러난 것). → **`boot/intl_boot.js`**: en-US 하나만 말하는 `Intl` — `DateTimeFormat`(스타일·구성 요소, `format`·`formatToParts`·`formatRange`·`resolvedOptions`)·`RelativeTimeFormat`·`NumberFormat`(소수·퍼센트·통화·단위·compact·유효 숫자·부호)·`PluralRules`·`ListFormat`·`Locale`·`Collator`·`getCanonicalLocales`. 시간대는 `UTC`·고정 오프셋만 정확, 생략은 `Date` 의 지역 시간과 같게, 그 밖의 IANA 이름은 UTC 로 계산(근사 — [gotchas/js.md](gotchas/js.md#작은-js-표면-호환성-5차-2단계)). 없음: `Segmenter`·`DisplayNames`·`DurationFormat`.
+2. **`Request is not defined`**(콘솔에 안 나옴 — 비동기 로더 안이라 거절이 삼켜짐): React Router 가 라우트 로더마다 `new Request(url, {signal})` 을 만든다. 없으면 로더가 던지고 커밋 질의(`latest-commit`·`tree-commit-info`)가 아예 나가지 않는다. → **`Request`·`Response` 생성자**(`fetch_boot.js`): `fetch` 응답이 `Response` 의 인스턴스, `fetch(request, init)`, `clone`, `Response.json`·`error`·`redirect`. 본문은 글(근사 — 위 함정 문서).
+3. **`<relative-time>` 이 `not a function`**: 시각 칸 요소가 shadow root 에 `firstElementChild` 를 읽고 `replaceChildren` 을 부른다 — 둘 다 없어 칸이 서버가 넣은 날짜(`12/11/2026`)로 남았다. → **`firstElementChild`·`lastElementChild`·`childElementCount`·`replaceChildren`** 을 요소·조각·shadow root 에(`dom_api_boot.js`; `replaceChildren` 은 커스텀 요소 반응·스크립트 삽입 감싸기 목록에도). 문서에는 아직 없음.
+4. 코퍼스에서 나온 회귀 하나를 같이 고침: `firstElementChild` 가 생기자 daum 고정 머리글 코드가 `el.firstElementChild.style = "top:…"` 까지 가서 `TypeError: no setter for property`. → **`el.style = 문자열`** 이 `cssText` 에 씀(CSSOM PutForwards).
+
+**라이브 확인**(새 빌드, `ClockMode::System`): github 커밋 질의 4개가 200, 커밋 링크 0 → 110, 시각 칸 27개가 `28 minutes ago`·`3 weeks ago`·`last year`·`7 years ago` 꼴(Chrome 과 같은 relative-time 꼴). 콘솔 에러 0(경고는 React `HydrateFallback` 한 줄과 Primer `Heading component should be an instanceof of h1-h6` — 우리 `<h1>`–`<h6>` 래퍼가 `HTMLHeadingElement` 가 아님, 보이는 영향 없음). probe 기본 가상 시계에서는 엔진 시계가 실제 날짜와 달라 시각 칸이 날짜 꼴로 나온다(정상).
+
+**C 를 처음 실패로 본 것은 내 잘못**: 첫 `mb-mcp` 실행이 12-06 에 만든 낡은 바이너리였다(`cargo build -p mb-agent --example compat_probe -p mb-mcp` 은 `--example` 이 고른 꾸러미 모두에 걸려 `mb-mcp` 본체를 다시 만들지 않음). HEAD 로 다시 만들어 8번 모두 `q=` 하나.
+
+**테스트 (+5, 1795 → 1800)**: `mb-page` `tests/js_api.rs` — `intl_date_time_format_speaks_en_us`·`intl_numbers_lists_plurals_and_relative_time_speak_en_us`·`request_and_response_construct_like_fetch`·`parent_node_element_children_and_replace_children`·`assigning_style_writes_css_text`. 기대 문자열은 Chrome en-US 출력.
+
+**verify `r7-s4h4`(대 `r7-s4h`)**: 기준 이름 다 있음 + 새 5, clippy·fmt 깨끗, 추적된 `compat-cache` 0. 코퍼스 차이 35:
+- **docsrs** — `menu.js` 에러(`cannot read property 'setAttribute' of undefined`)가 없어짐: 클래식 6/7 → 7/7, `script_errors` 1 → 0. 그 스크립트가 이제 부분 페이지 셋(`/-/partial/…`)을 받으러 가서 `offline_miss` 0 → 3·`console_errors` 1 → 3(셋 다 "not in MB_NET_CACHE" — 라이브에서는 받음).
+- **google** — "음성 검색" 단추가 사라짐(요소 21 → 20). 회귀 아님으로 판단: 이제 스크립트가 더 멀리 돌아(지연 청크 하나 더 요청 — 오프라인 미스 +1) `window.webkitSpeechRecognition` 이 없음을 보고 단추를 `display:none` 으로 숨긴다(라이브도 같음). 눌러도 안 되는 단추가 없어진 것 — 엔진 능력과 맞음.
+- **daum** — `dom_nodes6` +2(요소 id 가 밀림), `non_get_refused` 16 → 14. 4 의 에러는 고친 뒤 없음.
+- **korea-kr** — `adsbygoogle.js` 를 `fetch` 로 받으려 함(오프라인 미스 +1). **velog** — `dom_nodes6` +2(id 밀림). bbc·mdn 은 잡음.
+- ①–⑥: ① `controls_missing` 그대로, ③ docsrs 클래식 +1, ④ missing-api 0 그대로. 회귀 없음. ⑦ 은 재지 않음(스타일·레이아웃 경로를 안 바꿈 — JS 표면만).
+
 ### 4h단계 끝 스모크 (사용자 — 라이브)
 
 스크린샷은 실사이트 화면이라 저장소에 넣지 않는다.
 
 | # | 확인 | 결과 | 메모 |
 |---|---|---|---|
-| A | github `tokio-rs/tokio` 최근 커밋 줄과 파일마다 커밋 메시지·시각 칸이 채워짐(오프라인에서는 확인 못 함 — 모듈 그래프·데이터 응답이 캐시에 없음) | | |
-| B | github 콘솔에 `Illegal constructor`·`Unable to get document domain`·`createRange` 에러가 없음 | | |
-| C | daum 검색창에서 검색 Enter → `search.daum.net` 주소에 `q=` 가 한 번 | | |
-| D | apple 콘솔에 `javaEnabled`·`hreflang` 에러가 없음 | | |
-| E | enwiki 콘솔의 `mouseout` `cloneNode` 에러 — 고치지 않음(진단만). 다시 나오면 스택(파일·열)을 적어 주면 다음에 짚음 | | |
+| A | github `tokio-rs/tokio` 최근 커밋 줄과 파일마다 커밋 메시지·시각 칸이 채워짐(오프라인에서는 확인 못 함 — 모듈 그래프·데이터 응답이 캐시에 없음) | 4h 실패 → 4h-4 통과 | 2026-12-11 창 없이 라이브(probe). 4h 빌드: `Intl is not defined` 로 코드 보기 모듈이 죽음. 4h-4 빌드: 커밋 링크 110, 시각 칸 `… ago` — 위 4h-4. 눈으로 보는 확인은 아직 |
+| B | github 콘솔에 `Illegal constructor`·`Unable to get document domain`·`createRange` 에러가 없음 | 통과 | 셋 다 없음(대신 `Intl` 한 줄 — A) |
+| C | daum 검색창에서 검색 Enter → `search.daum.net` 주소에 `q=` 가 한 번 | 통과 | `mb-mcp` `type submit` 8번 모두 `q=` 하나(처음 실패는 낡은 바이너리 — 위) |
+| D | apple 콘솔에 `javaEnabled`·`hreflang` 에러가 없음 | 통과 | 콘솔 0 줄 |
+| E | enwiki 콘솔의 `mouseout` `cloneNode` 에러 — 고치지 않음(진단만). 다시 나오면 스택(파일·열)을 적어 주면 다음에 짚음 | 재현 안 됨 | 대문을 연 직후 콘솔 0 줄 — 마우스를 움직여야 나는 것이면 창 없이는 못 봄 |
 
 ## 결정 (2026-12-06 확정)
 
