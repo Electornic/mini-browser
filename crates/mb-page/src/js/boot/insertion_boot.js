@@ -156,6 +156,7 @@
     }
     wrap(elementProto, 'append', all);
     wrap(elementProto, 'prepend', all);
+    wrap(elementProto, 'replaceChildren', all);
     wrap(elementProto, 'insertAdjacentElement', second);
     wrapSetter(nodeProto, 'textContent');
     wrapSetter(nodeProto, 'innerHTML');
@@ -169,6 +170,7 @@
     wrap(shadowRootProto, 'replaceChild', first);
     wrap(shadowRootProto, 'append', all);
     wrap(shadowRootProto, 'prepend', all);
+    wrap(shadowRootProto, 'replaceChildren', all);
     wrapSetter(nodeProto, 'src');
     var nativeSetAttribute = nodeProto.setAttribute;
     // A connected link's sheet follows its `href` / `rel` (3c).

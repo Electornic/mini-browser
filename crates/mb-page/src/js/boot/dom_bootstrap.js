@@ -111,8 +111,12 @@
         get: function () { return makeClassList(this._nodeId); },
         configurable: true, enumerable: true,
     });
+    // `el.style = "…"` writes `cssText` (CSSOM [PutForwards=cssText] —
+    // compat round 7 4h-4: daum's sticky header does it; with no setter a
+    // strict-mode write threw).
     Object.defineProperty(elemProto, 'style', {
         get: function () { return makeStyle(this._nodeId); },
+        set: function (v) { makeStyle(this._nodeId).cssText = String(v); },
         configurable: true, enumerable: true,
     });
     Object.defineProperty(elemProto, 'value', {

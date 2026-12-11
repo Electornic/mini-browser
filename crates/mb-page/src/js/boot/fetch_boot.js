@@ -233,6 +233,8 @@
         res.statusText = statusText;
         res.url = url;
         res.headers = makeHeaders(headers || []);
+        res.type = 'basic';
+        res.redirected = false;
         apply(weakSet, bodies, [res, { text: body, used: false, stream: null, isLocked: null,
                                        status: status }]);
         return res;
@@ -255,7 +257,227 @@
         done(t, error);
     };
 
+    // `Request` / `Response` constructors (compat round 7 4h — github's
+    // React Router wraps every route loader in `new Request(url, {signal})`;
+    // with no `Request` the loader threw and the code view never asked for
+    // its commit cells). `fetch` responses are `Response`s (one prototype).
+    // Bodies are text: a binary payload (Blob, buffer) reads back as its
+    // UTF-8 decoding. No `arrayBuffer()` / `blob()` / `formData()` yet, and
+    // a constructed body has no `body` stream (`streams.rs` gives one to
+    // fetch responses only).
+    var objectCreate = Object.create, defineProp = Object.defineProperty;
+    var StringCtor = String, RangeErrorCtor = RangeError;
+    var strToUpper = String.prototype.toUpperCase;
+    var stringify = JSON.stringify;
+    var URLCtor = null, AbortControllerCtor = null;
+    function resolveUrl(input, what) {
+        // URL and AbortController register after this file; bound on first use.
+        if (URLCtor === null) URLCtor = globalThis.URL;
+        var base = globalThis.location ? globalThis.location.href : undefined;
+        try { return new URLCtor(StringCtor(input), base).href; }
+        catch (err) { throw new TypeErrorCtor("Failed to construct '" + what + "': Invalid URL"); }
+    }
+    function bytesToText(payload) {
+        try { return decodeURIComponent(escape(payload)); } catch (err) { return payload; }
+    }
+    // [text, content type | null] of a BodyInit; null body → null.
+    function extractBody(body) {
+        if (body == null) return null;
+        var e = bodySlot.extract(body);
+        return [e[1] ? bytesToText(e[0]) : e[0], e[2]];
+    }
+    function freshHeaders(init) {
+        return init === undefined ? new Headers() : new Headers(init);
+    }
+    function setDefaultType(headers, type) {
+        if (type !== null && !headers.has('content-type')) headers.set('content-type', type);
+    }
+    function bodyReaders(proto, what) {
+        proto.text = function () {
+            var t = take(this, 'text');
+            return t[0] ? apply(promiseResolve, PromiseCtor, [t[1]])
+                        : apply(promiseReject, PromiseCtor, [t[1]]);
+        };
+        proto.json = function () {
+            var t = take(this, 'json');
+            if (!t[0]) return apply(promiseReject, PromiseCtor, [t[1]]);
+            try { return apply(promiseResolve, PromiseCtor, [parseJson(t[1])]); }
+            catch (err) { return apply(promiseReject, PromiseCtor, [err]); }
+        };
+        defineProp(proto, 'bodyUsed', {
+            get: function () { return bodyOf(this).used; }, configurable: true,
+        });
+        defineProp(proto, Symbol.toStringTag, { value: what, configurable: true });
+    }
+
+    function Response(body, init) {
+        if (!(this instanceof Response)) {
+            throw new TypeErrorCtor("Failed to construct 'Response': Please use the 'new' operator, " +
+                'this DOM object constructor cannot be called as a function.');
+        }
+        if (init != null && typeof init !== 'object') {
+            throw new TypeErrorCtor("Failed to construct 'Response': The provided value is not of type 'ResponseInit'.");
+        }
+        init = init || {};
+        var status = init.status === undefined ? 200 : +init.status;
+        if (!(status >= 200 && status <= 599) || status !== Math.floor(status)) {
+            throw new RangeErrorCtor("Failed to construct 'Response': The status provided (" + init.status +
+                ') is outside the range [200, 599].');
+        }
+        var headers = freshHeaders(init.headers);
+        var b = extractBody(body);
+        if (b !== null && (status === 204 || status === 205 || status === 304)) {
+            throw new TypeErrorCtor("Failed to construct 'Response': Response with null body status cannot have body");
+        }
+        if (b !== null) setDefaultType(headers, b[1]);
+        this.ok = status >= 200 && status <= 299;
+        this.status = status;
+        this.statusText = init.statusText === undefined ? '' : StringCtor(init.statusText);
+        this.url = '';
+        this.headers = headers;
+        this.type = 'default';
+        this.redirected = false;
+        apply(weakSet, bodies, [this, { text: b === null ? '' : b[0], used: false, stream: null,
+                                        isLocked: null, status: status }]);
+    }
+    Response.prototype = responseProto;
+    defineProp(responseProto, 'constructor', { value: Response, writable: true, configurable: true });
+    defineProp(responseProto, Symbol.toStringTag, { value: 'Response', configurable: true });
+    responseProto.clone = function () {
+        var b = bodyOf(this);
+        if (b.used) throw new TypeErrorCtor("Failed to execute 'clone' on 'Response': Response body is already used");
+        var copy = objectCreate(responseProto);
+        copy.ok = this.ok; copy.status = this.status; copy.statusText = this.statusText;
+        copy.url = this.url; copy.type = this.type; copy.redirected = this.redirected;
+        copy.headers = this.headers;
+        var hs = apply(weakGet, states, [this.headers]);
+        if (hs) {
+            var h = objectCreate(headersProto);
+            var list = [];
+            for (var i = 0; i < hs.list.length; i++) apply(arrPush, list, [[hs.list[i][0], hs.list[i][1]]]);
+            apply(weakSet, states, [h, { list: list, immutable: hs.immutable }]);
+            copy.headers = h;
+        }
+        apply(weakSet, bodies, [copy, { text: b.text, used: false, stream: null, isLocked: null,
+                                        status: b.status }]);
+        return copy;
+    };
+    Response.json = function (data, init) {
+        var text = stringify(data);
+        if (text === undefined) throw new TypeErrorCtor("Failed to execute 'json' on 'Response': The data is not JSON serializable");
+        // `application/json` unless the init's headers name a type.
+        var headers = freshHeaders(init != null ? init.headers : undefined);
+        if (!headers.has('content-type')) headers.set('content-type', 'application/json');
+        var opts = { headers: headers };
+        if (init != null) { opts.status = init.status; opts.statusText = init.statusText; }
+        return new Response(text, opts);
+    };
+    Response.error = function () {
+        var res = new Response(null, { status: 200 });
+        res.ok = false; res.status = 0; res.type = 'error';
+        return res;
+    };
+    Response.redirect = function (url, status) {
+        status = status === undefined ? 302 : +status;
+        if (status !== 301 && status !== 302 && status !== 303 && status !== 307 && status !== 308) {
+            throw new RangeErrorCtor("Failed to execute 'redirect' on 'Response': Invalid status code");
+        }
+        return new Response(null, { status: status, headers: { location: resolveUrl(url, 'Response') } });
+    };
+    globalThis.Response = Response;
+
+    var requests = new WeakMapCtor();
+    var FORBIDDEN_METHODS = { CONNECT: 1, TRACE: 1, TRACK: 1 };
+    var NORMAL_METHODS = { DELETE: 1, GET: 1, HEAD: 1, OPTIONS: 1, POST: 1, PUT: 1, PATCH: 1 };
+    function Request(input, init) {
+        if (!(this instanceof Request)) {
+            throw new TypeErrorCtor("Failed to construct 'Request': Please use the 'new' operator, " +
+                'this DOM object constructor cannot be called as a function.');
+        }
+        if (init != null && typeof init !== 'object' && typeof init !== 'function') {
+            throw new TypeErrorCtor("Failed to construct 'Request': The provided value is not of type 'RequestInit'.");
+        }
+        init = init || {};
+        var from = input instanceof Request ? apply(weakGet, requests, [input]) : null;
+        var st = {
+            url: from ? from.url : resolveUrl(input, 'Request'),
+            method: from ? from.method : 'GET',
+            headers: null,
+            body: from ? from.body : null,
+            signal: init.signal !== undefined ? init.signal : from ? from.signal : null,
+            credentials: StringCtor(init.credentials || (from ? from.credentials : 'same-origin')),
+            mode: StringCtor(init.mode || (from ? from.mode : 'cors')),
+            cache: StringCtor(init.cache || (from ? from.cache : 'default')),
+            redirect: StringCtor(init.redirect || (from ? from.redirect : 'follow')),
+        };
+        if (from && init.body === undefined && bodyOf(input).used) {
+            throw new TypeErrorCtor("Failed to construct 'Request': Cannot construct a Request with a Request object that has already been used.");
+        }
+        if (init.method !== undefined) {
+            var m = StringCtor(init.method);
+            var upper = apply(strToUpper, m, []);
+            if (FORBIDDEN_METHODS[upper]) {
+                throw new TypeErrorCtor("Failed to construct 'Request': '" + m + "' HTTP method is unsupported.");
+            }
+            st.method = NORMAL_METHODS[upper] ? upper : m;
+        }
+        st.headers = freshHeaders(init.headers !== undefined ? init.headers : from ? from.headers : undefined);
+        if (init.body !== undefined) {
+            var b = extractBody(init.body);
+            st.body = b === null ? null : b[0];
+            if (b !== null) setDefaultType(st.headers, b[1]);
+        }
+        if (st.body !== null && (st.method === 'GET' || st.method === 'HEAD')) {
+            throw new TypeErrorCtor("Failed to construct 'Request': Request with GET/HEAD method cannot have body.");
+        }
+        if (st.signal == null) {
+            if (AbortControllerCtor === null) AbortControllerCtor = globalThis.AbortController;
+            st.signal = AbortControllerCtor ? new AbortControllerCtor().signal : null;
+        }
+        apply(weakSet, requests, [this, st]);
+        apply(weakSet, bodies, [this, { text: st.body === null ? '' : st.body, used: false, stream: null,
+                                        isLocked: null, status: 0 }]);
+    }
+    var requestProto = Request.prototype;
+    function reqState(r, name) {
+        var st = apply(weakGet, requests, [r]);
+        if (!st) throw new TypeErrorCtor("Failed to read the '" + name + "' property from 'Request': Illegal invocation");
+        return st;
+    }
+    ['url', 'method', 'headers', 'signal', 'credentials', 'mode', 'cache', 'redirect'].forEach(function (name) {
+        defineProp(requestProto, name, {
+            get: function () { return reqState(this, name)[name]; }, configurable: true, enumerable: true,
+        });
+    });
+    var REQUEST_CONSTANTS = { referrer: 'about:client', referrerPolicy: '', integrity: '',
+                              keepalive: false, destination: '', isHistoryNavigation: false };
+    for (var rk in REQUEST_CONSTANTS) {
+        (function (value) {
+            defineProp(requestProto, rk, { get: function () { return value; }, configurable: true, enumerable: true });
+        })(REQUEST_CONSTANTS[rk]);
+    }
+    bodyReaders(requestProto, 'Request');
+    requestProto.clone = function () {
+        reqState(this, 'clone');
+        if (bodyOf(this).used) throw new TypeErrorCtor("Failed to execute 'clone' on 'Request': Request body is already used");
+        return new Request(this);
+    };
+    globalThis.Request = Request;
+
     globalThis.fetch = function (url, init) {
+        var method = 'GET';
+        var headers_flat = [];
+        var body = '', binary = false, contentType = null;
+        // `fetch(request, init)`: the request's parts, `init` over them.
+        if (url instanceof Request && apply(weakHas, requests, [url])) {
+            var req;
+            try { req = new Request(url, init); } catch (err) { return Promise.reject(err); }
+            var rs = apply(weakGet, requests, [req]);
+            if (rs.body !== null && init == null) bodyOf(url).used = true;
+            init = { method: rs.method, headers: rs.headers, signal: rs.signal,
+                     body: rs.body === null ? undefined : rs.body };
+            url = rs.url;
+        }
         var method = 'GET';
         var headers_flat = [];
         var body = '', binary = false, contentType = null;

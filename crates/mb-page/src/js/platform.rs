@@ -1,7 +1,8 @@
 // Compat round 4 step 2b — platform objects classic scripts expect
 // (docs/compat-round4.md "2b"): `matchMedia`, `screen`, `TextEncoder` /
 // `TextDecoder`, `structuredClone`, a minimal `IntersectionObserver` and a
-// `WebSocket` stub. (`document.cookie` is `cookie.rs`, `URL` /
+// `WebSocket` stub; since round 7 4h also `Range` and an en-US `Intl`.
+// (`document.cookie` is `cookie.rs`, `URL` /
 // `URLSearchParams` `url_api.rs`.)
 //
 // Determinism (AGENTS.md): everything reads the engine's own state — the
@@ -88,12 +89,15 @@ pub(super) fn register_platform(
     // `reportError`, `document.fonts`, `getSelection` (compat round 7 3h).
     ctx.eval::<(), _>(PAGE_MISC_BOOT)?;
     // `Range` / `document.createRange()` (compat round 7 4h).
-    ctx.eval::<(), _>(RANGE_BOOT)
+    ctx.eval::<(), _>(RANGE_BOOT)?;
+    // `Intl`, en-US only (compat round 7 4h — github's code view).
+    ctx.eval::<(), _>(INTL_BOOT)
 }
 
 const PLATFORM_BOOT: &str = include_str!("boot/platform_boot.js");
 const PAGE_MISC_BOOT: &str = include_str!("boot/page_misc_boot.js");
 const RANGE_BOOT: &str = include_str!("boot/range_boot.js");
+const INTL_BOOT: &str = include_str!("boot/intl_boot.js");
 
 #[cfg(test)]
 mod tests {

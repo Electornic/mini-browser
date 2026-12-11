@@ -454,6 +454,50 @@
     // on it as on an element.
     fragProto.append = elementProto.append;
     fragProto.prepend = elementProto.prepend;
+    // ParentNode's element-child members and `replaceChildren` (compat
+    // round 7 4h — github's <relative-time> renders its text into its
+    // shadow root through `firstElementChild` / `replaceChildren` and threw
+    // at the first, so every commit time kept the server's date). Old
+    // children are detached (alive — 2a-keep), then the new ones go in;
+    // MutationObserver sees one record per node, not Chrome's one.
+    function elementChildIds(self) {
+        var out = [];
+        var id = nodeFirst(self._nodeId);
+        while (id != null) {
+            var n = makeNode(id);
+            if (n !== null && n.nodeType === 1) apply(push, out, [id]);
+            id = nodeNext(id);
+        }
+        return out;
+    }
+    var parentNodeProtos = [elementProto, fragProto];
+    for (var pi = 0; pi < parentNodeProtos.length; pi++) {
+        defineProperty(parentNodeProtos[pi], 'firstElementChild', {
+            get: function () { var ids = elementChildIds(this); return ids.length ? makeNode(ids[0]) : null; },
+            configurable: true, enumerable: true,
+        });
+        defineProperty(parentNodeProtos[pi], 'lastElementChild', {
+            get: function () {
+                var ids = elementChildIds(this);
+                return ids.length ? makeNode(ids[ids.length - 1]) : null;
+            },
+            configurable: true, enumerable: true,
+        });
+        defineProperty(parentNodeProtos[pi], 'childElementCount', {
+            get: function () { return elementChildIds(this).length; },
+            configurable: true, enumerable: true,
+        });
+        parentNodeProtos[pi].replaceChildren = function () {
+            var nodes = toNodes(arguments);
+            var id = nodeFirst(this._nodeId);
+            while (id != null) {
+                var next = nodeNext(id);
+                removeChildHook(this._nodeId, id);
+                id = next;
+            }
+            insertAll(this, nodes, null);
+        };
+    }
 
     // ---- What jQuery reads off existing objects ---------------------------
     // Sizzle's setDocument only adopts a document whose nodeType is 9, and

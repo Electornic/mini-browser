@@ -220,6 +220,13 @@
     function selfAndArgs(self, a) { var out = args(a); apply(push, out, [self]); return out; }
     function onlySelf(self) { return [self]; }
     function parentOrSelf(self) { return [self.parentNode || self]; }
+    // `replaceChildren`: the children it drops and the nodes it puts in.
+    function childrenAndArgs(self, a) {
+        var out = [];
+        for (var c = self.firstChild; c; c = c.nextSibling) apply(push, out, [c]);
+        apply(push, out, args(a));
+        return out;
+    }
 
     var ElementProto = globalThis.Element.prototype;
     var CharProto = globalThis.CharacterData.prototype;
@@ -236,6 +243,7 @@
     }
     wrapTree(ElementProto, 'append', function (s, a) { return args(a); });
     wrapTree(ElementProto, 'prepend', function (s, a) { return args(a); });
+    wrapTree(ElementProto, 'replaceChildren', childrenAndArgs);
     wrapTree(ElementProto, 'insertAdjacentElement', function (s, a) { return [a[1]]; });
     wrapTree(ElementProto, 'insertAdjacentHTML', parentOrSelf);
     // A shadow root's own copies of the tree methods (compat round 6 4b —
@@ -247,6 +255,7 @@
     wrapTree(ShadowRootProto, 'replaceChild', function (s, a) { return [a[0], a[1]]; });
     wrapTree(ShadowRootProto, 'append', function (s, a) { return args(a); });
     wrapTree(ShadowRootProto, 'prepend', function (s, a) { return args(a); });
+    wrapTree(ShadowRootProto, 'replaceChildren', childrenAndArgs);
     wrapTreeSetter(ShadowRootProto, 'innerHTML', onlySelf);
     wrapTreeSetter(ShadowRootProto, 'textContent', onlySelf);
 

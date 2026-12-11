@@ -3033,3 +3033,200 @@ fn navigator_java_is_off_and_link_attributes_reflect() {
         "\"false,GB,sha-x,anonymous,,,ko-KR,f.txt,text/plain,fr\""
     );
 }
+
+// ---- compat round 7 4h: `Intl` (github's code view died on it) ----
+
+/// github's code view evaluates this at the top of its module; with no
+/// `Intl` the module — the one that fills the commit cells — never ran.
+/// Expected strings are Chrome's en-US (` ` before AM/PM shown as a
+/// space).
+#[test]
+fn intl_date_time_format_speaks_en_us() {
+    let mut b = page("<p>x</p>");
+    assert_eq!(
+        run(
+            &mut b,
+            "var d = new Date(Date.UTC(2026, 11, 11, 15, 4, 5, 678));\
+             function f(o) { return new Intl.DateTimeFormat('en-US', Object.assign({ timeZone: 'UTC' }, o))\
+               .format(d).replace(/\\u202f/g, ' '); }\
+             [f({ dateStyle: 'long' }), f({ dateStyle: 'full' }), f({ dateStyle: 'medium' }),\
+              f({ dateStyle: 'short' }), f({}), f({ timeStyle: 'short' }),\
+              f({ dateStyle: 'medium', timeStyle: 'short' }), f({ dateStyle: 'long', timeStyle: 'long' }),\
+              f({ weekday: 'short', month: 'short', day: 'numeric' }),\
+              f({ hour: 'numeric', minute: '2-digit', hour12: false }), f({ month: 'long', year: 'numeric' }),\
+              f({ hour: 'numeric', timeZone: '+09:00' }), f({ hour: '2-digit', minute: '2-digit' }),\
+              f({ second: 'numeric', fractionalSecondDigits: 2 })].join('|')"
+        ),
+        "\"December 11, 2026|Friday, December 11, 2026|Dec 11, 2026|12/11/26|12/11/2026|3:04 PM|\
+         Dec 11, 2026, 3:04 PM|December 11, 2026 at 3:04:05 PM UTC|Fri, Dec 11|15:04|December 2026|\
+         12 AM|03:04 PM|5.67\""
+    );
+    // relative-time-element's hour-cycle probe; parts; bound `format`;
+    // no zone = the zone `Date`'s local getters use.
+    assert_eq!(
+        run(
+            &mut b,
+            "var u = new Intl.DateTimeFormat('en-US', { timeZone: 'utc', month: 'short', day: 'numeric' });\
+             var local = new Intl.DateTimeFormat('en-US', { hour: 'numeric', hour12: false }).format(d);\
+             [new Intl.DateTimeFormat([], { hour: 'numeric' }).resolvedOptions().hour12,\
+              u.resolvedOptions().locale, u.resolvedOptions().timeZone,\
+              u.formatToParts(d).map(function (p) { return p.type; }).join('+'),\
+              [d].map(u.format)[0], Intl.DateTimeFormat('de-DE', { timeZone: 'UTC' }).format(0),\
+              local === String(d.getHours()).padStart(2, '0')].join('|')"
+        ),
+        "\"true|en-US|UTC|month+literal+day|Dec 11|1/1/1970|true\""
+    );
+    assert_eq!(
+        run(
+            &mut b,
+            "var errs = [];\
+             try { new Intl.DateTimeFormat('en', { timeZone: 'Not a zone' }); } catch (e) { errs.push(e.name); }\
+             try { new Intl.DateTimeFormat('en').format(NaN); } catch (e) { errs.push(e.name); }\
+             try { new Intl.DateTimeFormat('en', { dateStyle: 'long', year: 'numeric' }); } catch (e) { errs.push(e.name); }\
+             try { Intl.RelativeTimeFormat(); } catch (e) { errs.push(e.name); }\
+             errs.join()"
+        ),
+        "\"RangeError,RangeError,TypeError,TypeError\""
+    );
+}
+
+#[test]
+fn intl_numbers_lists_plurals_and_relative_time_speak_en_us() {
+    let mut b = page("<p>x</p>");
+    assert_eq!(
+        run(
+            &mut b,
+            "function n(v, o) { return new Intl.NumberFormat('en-US', o).format(v); }\
+             [n(1234567.891), n(1234.5, { style: 'currency', currency: 'USD' }),\
+              n(1234.5, { style: 'currency', currency: 'JPY' }), n(0.256, { style: 'percent' }),\
+              n(1234, { notation: 'compact' }), n(12345, { notation: 'compact' }),\
+              n(999999, { notation: 'compact' }), n(1500000, { notation: 'compact' }),\
+              n(2.5, { maximumFractionDigits: 0 }), n(-0), n(5, { signDisplay: 'exceptZero' }),\
+              n(1234.5, { useGrouping: false }), n(3.14159, { maximumSignificantDigits: 3 }),\
+              n(5, { style: 'unit', unit: 'kilometer' }), n(-3, { style: 'currency', currency: 'EUR' })].join('|')"
+        ),
+        "\"1,234,567.891|$1,234.50|¥1,235|26%|1.2K|12K|1M|1.5M|3|-0|+5|1234.5|3.14|5 km|-€3.00\""
+    );
+    assert_eq!(
+        run(
+            &mut b,
+            "var auto = new Intl.RelativeTimeFormat('en', { numeric: 'auto' });\
+             var always = new Intl.RelativeTimeFormat('en');\
+             var short = new Intl.RelativeTimeFormat('en', { style: 'short' });\
+             [auto.format(-1, 'day'), auto.format(0, 'second'), auto.format(-3, 'days'), always.format(2, 'hour'),\
+              always.format(1, 'month'), always.format(-1, 'day'), short.format(-5, 'minute'),\
+              short.format(-3, 'day'), short.format(2, 'year'), always.format(1234, 'second')].join('|')"
+        ),
+        "\"yesterday|now|3 days ago|in 2 hours|in 1 month|1 day ago|5 min. ago|3 days ago|in 2 yr.|in 1,234 seconds\""
+    );
+    assert_eq!(
+        run(
+            &mut b,
+            "var pr = new Intl.PluralRules('en'), po = new Intl.PluralRules('en', { type: 'ordinal' });\
+             var c = new Intl.Collator('en', { numeric: true });\
+             var loc = new Intl.Locale('ko-kr');\
+             [new Intl.ListFormat('en').format(['a', 'b', 'c']),\
+              new Intl.ListFormat('en', { type: 'disjunction' }).format(['a', 'b']),\
+              new Intl.ListFormat('en', { style: 'short' }).format(['a', 'b', 'c']),\
+              pr.select(1), pr.select(2), po.select(22), po.select(13), po.select(23),\
+              ['b', 'a', 'B', '10', '9', 'é'].sort(c.compare).join(' '),\
+              new Intl.Collator('en', { sensitivity: 'base' }).compare('a', 'Á'),\
+              loc.baseName, loc.language, loc.region, Intl.getCanonicalLocales('EN-us')[0],\
+              Intl.NumberFormat.supportedLocalesOf(['en-GB', 'ko']).join(' '),\
+              Object.prototype.toString.call(Intl)].join('|')"
+        ),
+        "\"a, b, and c|a or b|a, b, & c|one|other|two|other|few|9 10 a b B é|0|ko-KR|ko|KR|en-US|en-GB|[object Intl]\""
+    );
+}
+
+/// github's React Router wraps every route loader in `new Request(url,
+/// {signal})`; with no `Request` the loader threw and the code view never
+/// asked for its commit cells.
+#[test]
+fn request_and_response_construct_like_fetch() {
+    let mut b = page("<p>x</p>");
+    assert_eq!(
+        run(
+            &mut b,
+            "var ac = new AbortController();\
+             var r = new Request('/tree-commit-info?x=1', { signal: ac.signal, headers: { Accept: 'application/json' } });\
+             var p = new Request(r, { method: 'post', body: 'a=1' });\
+             [r.url.slice(-21), r.method, r.headers.get('accept'), r.signal === ac.signal, r.credentials,\
+              p.method, p.headers.get('content-type'), r instanceof Request, typeof r.clone().text,\
+              Object.prototype.toString.call(r)].join('|')"
+        ),
+        "\"/tree-commit-info?x=1|GET|application/json|true|same-origin|POST|text/plain;charset=UTF-8|true|function|[object Request]\""
+    );
+    assert_eq!(
+        run(
+            &mut b,
+            "var errs = [];\
+             try { new Request('/x', { method: 'GET', body: 'no' }); } catch (e) { errs.push(e.name); }\
+             try { new Request('http://[bad'); } catch (e) { errs.push(e.name); }\
+             try { new Response('x', { status: 99 }); } catch (e) { errs.push(e.name); }\
+             try { Request('/x'); } catch (e) { errs.push(e.name); }\
+             errs.join()"
+        ),
+        "\"TypeError,TypeError,RangeError,TypeError\""
+    );
+    // Response bodies read once; statics; a clone reads on its own.
+    run(
+        &mut b,
+        "window.out = [];\
+         var res = new Response('{\"a\":1}', { status: 201, headers: { 'X-A': 'b' } });\
+         var copy = res.clone();\
+         res.json().then(function (j) { out.push(j.a, res.bodyUsed, res.status, res.ok, res.headers.get('x-a'),\
+           res.headers.get('content-type'), res instanceof Response); return copy.text(); })\
+           .then(function (t) { out.push(t); return res.text(); })\
+           .catch(function (e) { out.push(e.name);\
+             var j = Response.json({ b: 2 }); out.push(j.headers.get('content-type'), Response.error().type,\
+               Response.redirect('/to', 301).headers.get('location').slice(-3)); });",
+    );
+    assert_eq!(
+        run(&mut b, "out.join('|')"),
+        "\"1|true|201|true|b|text/plain;charset=UTF-8|true|{\\\"a\\\":1}|TypeError|application/json|error|/to\""
+    );
+}
+
+/// github's <relative-time> renders into its shadow root with
+/// `firstElementChild` / `replaceChildren`; it threw at the first, so the
+/// commit times kept the server's date.
+#[test]
+fn parent_node_element_children_and_replace_children() {
+    let mut b = page("<div id=d>a<b>1</b>c<i>2</i><!--x--></div>");
+    assert_eq!(
+        run(
+            &mut b,
+            "var d = document.getElementById('d');\
+             var out = [d.firstElementChild.tagName, d.lastElementChild.tagName, d.childElementCount];\
+             var keep = d.firstElementChild;\
+             d.replaceChildren('t', keep, document.createElement('u'));\
+             out.push(d.innerHTML, d.childElementCount);\
+             var h = document.createElement('p'); var sr = h.attachShadow({ mode: 'open' });\
+             out.push(sr.firstElementChild);\
+             var span = document.createElement('span'); span.textContent = 'now';\
+             sr.replaceChildren(span); out.push(sr.firstElementChild === span, sr.textContent);\
+             var f = document.createDocumentFragment(); f.append('x', document.createElement('em'));\
+             out.push(f.childElementCount, f.firstElementChild.tagName);\
+             d.replaceChildren(); out.push(d.childNodes.length, keep.parentNode);\
+             out.join()"
+        ),
+        "\"B,I,2,t<b>1</b><u></u>,2,,true,now,1,EM,0,\""
+    );
+}
+
+/// daum's sticky header writes `el.style = "top:…"` (CSSOM PutForwards
+/// to `cssText`); with no setter the strict-mode write threw.
+#[test]
+fn assigning_style_writes_css_text() {
+    let mut b = page("<div id=d style='color: red'>x</div>");
+    assert_eq!(
+        run(
+            &mut b,
+            "'use strict'; var d = document.getElementById('d');\
+             d.style = 'top: 3px; position: absolute'; var a = [d.style.top, d.style.color];\
+             d.style = ''; a.push(d.getAttribute('style'), d.style.position); a.join()"
+        ),
+        "\"3px,,,\""
+    );
+}
