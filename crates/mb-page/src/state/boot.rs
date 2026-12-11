@@ -60,7 +60,7 @@ pub fn start_page(recent: &[RecentEntry]) -> (String, String) {
     <p>This window has no agent connection. Start the browser from its MCP server and an agent can open pages, read them and act &#8212; you approve the risky moves.</p>
     <div class="field"><span class="label">Run</span><code>mb-mcp --window --http</code></div>
     <div class="field"><span class="label">Endpoint</span><code>127.0.0.1:7333/mcp</code></div>
-    <p class="small">Only this machine can connect. Its window copies the setup command &#8212; the token goes to your clipboard, never on screen in full.</p>
+    <p class="small">Only this machine can connect. Started that way, the browser&#8217;s own panel copies the setup command &#8212; the token goes to your clipboard, never on screen in full.</p>
   </aside>
 </main></body></html>"##
     );
