@@ -54,7 +54,7 @@
 │
 ├── crates/mb-mcp      (binary [[bin]] mb-mcp)  rmcp 3.x, tokio, hyper, image(png), base64, arboard
 │   - main             tokio 스레드 = rmcp stdio 또는 HTTP 서버, 메인 스레드 = 브라우저
-│   - cli              --viewport / --start-url / --allow-origin / --approve auto|deny|ask / --clock / --seed / --window / --http --port / --theme / --preview(-menu/-pause/-agent-view/-answer/-sites/-sites-add)
+│   - cli              --viewport / --start-url / --allow-origin / --approve auto|deny|ask / --clock / --seed / --settle-timeout-ms / --log / --window / --http --port / --theme / --preview(-click/-scale/-menu/-pause/-agent-view/-answer/-sites/-sites-add); 하위 명령 `replay`(--secret·--ignore-text·--preview-steps)·`eval`(--json·--min-success)
 │   - http             --http: 127.0.0.1 바인딩, Bearer 토큰·Origin·경로 게이트 → rmcp StreamableHttpService
 │   - prompts          서버 instructions + tool 설명 (LLM 이 읽는 텍스트, 영어)
 │   - worker           Job 처리, repeat_count, 패닉 시 재생성, 창 모드의 park(승인·넘겨받기·"Your turn" 대기)/answer(넘겨주기 hand back), 거절 영수증·잊기, 일시정지 보관(held)·재개, 런타임 승인 모드, 허용 사이트 편집(목록 밖이 된 카드 → navigation_blocked), 기록 켜기/끄기, 마지막 받은 관찰(seen)
@@ -72,7 +72,7 @@
     - window.rs        winit 이벤트 루프 + softbuffer 프레임 출력 (run = Escape 로 종료, run_with(escape_quits=false) = Escape 를 입력으로)
 ```
 
-각 crate 는 위에서 아래로만 의존한다. 순환 dep 없음.
+각 crate 는 위에 있는 crate 에만 의존한다 — 예외 하나: mb-mcp 는 mb-shell(lib, `--window` 창 코드)에도 의존. 순환 dep 없음.
 
 ### 크레이트 이름 대응 (5.5차, 2026-12-06)
 
@@ -117,9 +117,13 @@ cargo test --test html_tests -p mb-page
 # 린트 + 포맷
 cargo clippy --workspace --all-targets
 cargo fmt --all
+
+# 커밋 전 검증 (테스트 + 이름 목록 비교 + clippy -D warnings + fmt --check + compat-cache 추적 0; --corpus 면 오프라인 코퍼스 비교)
+# 결과는 compat-cache/verify/<라벨>-*. 7차 방식: 앞 라벨을 기준으로, 새 테스트만 더해졌으면 --added-tests
+scripts/verify.sh <라벨> --base <앞 라벨> --corpus-base <앞 라벨> --added-tests --base-columns --corpus
 ```
 
-테스트 baseline 은 **1809** (workspace 합계 — 2026-12-11 7차 5단계 시작 화면: 최근 방문 기록·시작 화면·끝 스모크 B–D 헤드리스; 그 앞 1800 은 7차 4h-4 라이브 스모크의 github 커밋 칸). 라이브 QA 진단의 `#[ignore]` 는 10개 모두 뗐다(`mb-page` `tests/main_tests/live_qa.rs` — 마지막 3개는 3-1단계). 6차 골든 `compat6` 은 이제 `#[ignore]` 0 — 12개 모두 합계에 있음. `#[ignore]` 된 퍼저 긴 실행 3개는 합계에 없음. 수가 바뀐 이력은 [docs/history.md](docs/history.md#테스트-기준선-이력). 작업 중 카운트가 변하면 의도된 건지 확인하고 commit message 에 명시 — 그리고 이 줄을 고치고 `history.md` 에 한 줄을 덧붙인다.
+테스트 baseline 은 **1809** (workspace 합계 — 2026-12-11 7차 5단계 시작 화면: 최근 방문 기록·시작 화면·끝 스모크 B–D 헤드리스; 그 앞 1800 은 7차 4h-4 라이브 스모크의 github 커밋 칸). `#[ignore]` 는 퍼저 긴 실행 3개뿐 — 합계에 없음(라이브 QA 진단 `live_qa.rs` 10개·`compat6` 12개는 7차·6차에 모두 뗐다). 수가 바뀐 이력은 [docs/history.md](docs/history.md#테스트-기준선-이력). 작업 중 카운트가 변하면 의도된 건지 확인하고 commit message 에 명시 — 그리고 이 줄을 고치고 `history.md` 에 한 줄을 덧붙인다.
 
 Rust 1.100.1 핀 (`rust-toolchain.toml` — 5.5차 5b, 2026-12-06; 앞은 1.94.1).
 
@@ -127,21 +131,21 @@ Rust 1.100.1 핀 (`rust-toolchain.toml` — 5.5차 5b, 2026-12-06; 앞은 1.94.1
 
 | File | Lines | 역할 |
 |---|---:|---|
-| `crates/mb-page/src/state/mod.rs` | 1,073 | BrowserState 본체 — 타입·핵심 impl·view cache. 프레임 루프 `frame.rs` 458, 스크립트 실행·시트 `scripts.rs` 465, 입력 편집 `editing.rs` 324, 폼 `forms.rs` 182, 부팅 `boot.rs` 129 (+ 전부터 `events`·`lifecycle`·`pointer`·`policy`·`scroll`·`ime`·`history`·`budget`), 테스트 `tests.rs` |
-| `crates/mb-render/src/layout/mod.rs` | 403 | 박스 모델 + boundary 알고리즘 진입점 (`layout/absolute.rs`, `layout/properties.rs` 추출), 테스트 `layout/tests/` 10 주제 |
-| `crates/mb-render/src/render/mod.rs` | 503 | DisplayCommand 정의 — 페인트 걷기는 `render/display_list.rs` 1,612, rasterizer 는 `render/raster/`, 테스트 `render/tests/` + `render/clip_tests.rs` |
-| `crates/mb-render/src/view/mod.rs` | 349 | DocumentView 빌더 — `links` 227·`scroll` 670·`hit` 201·`caret` 215, 테스트 `tests.rs` |
-| `crates/mb-style/src/style/mod.rs` | 983 | cascade + 상속 + computed values (`style/cascade.rs`, `style/variables.rs` 추출), 테스트 `style/tests/` 11 |
-| `crates/mb-style/src/css/mod.rs` | 613 | CSS 토큰 파서 진입 — 시트 `sheet.rs` 273, 선언·값 `declaration.rs` 583 (`css/color.rs`, `css/selector.rs` 추출), 테스트 `css/tests/` 12 |
-| `crates/mb-page/src/js/mod.rs` | 802 | rquickjs runtime + 글로벌 등록 — 실행 `exec.rs` 337·링크 작업 `link_tasks.rs` 116·이벤트 `dispatch.rs` 259, 테스트 `js/tests/` 6 |
-| `crates/mb-page/src/js/element.rs` | 1,246 | Element/Node prototype 접근자 + DOM mutate 훅 — 부트스트랩 JS 31 개는 `js/boot/*.js`(`include_str!`) |
-| `crates/mb-agent/src/browser.rs` | 1,584 | AgentBrowser — 행동 → 합성 입력 → settle → 관찰 |
+| `crates/mb-page/src/state/mod.rs` | 1,108 | BrowserState 본체 — 타입·핵심 impl·view cache. 프레임 루프 `frame.rs` 593, 스크립트 실행·시트 `scripts.rs` 503, 입력 편집 `editing.rs` 325, 폼 `forms.rs` 214, 부팅 `boot.rs` 285 (+ `events`·`lifecycle`·`pointer`·`policy`·`scroll`·`ime`·`history`·`budget`·`deferred`·`value_repaint`), 테스트 `tests.rs` |
+| `crates/mb-render/src/layout/mod.rs` | 417 | 박스 모델 + boundary 알고리즘 진입점 (`layout/absolute.rs`, `layout/properties.rs` 추출), 테스트 `layout/tests/` 12 주제 |
+| `crates/mb-render/src/render/mod.rs` | 558 | DisplayCommand 정의 — 페인트 걷기는 `render/display_list.rs` 1,784, rasterizer 는 `render/raster/`, 테스트 `render/tests/` + `render/clip_tests.rs` |
+| `crates/mb-render/src/view/mod.rs` | 437 | DocumentView 빌더 — `links` 229·`scroll` 670·`hit` 201·`caret` 262, 테스트 `tests.rs` |
+| `crates/mb-style/src/style/mod.rs` | 1,127 | cascade + 상속 + computed values (`style/cascade.rs`, `style/variables.rs` 추출), 테스트 `style/tests/` 14 |
+| `crates/mb-style/src/css/mod.rs` | 620 | CSS 토큰 파서 진입 — 시트 `sheet.rs` 273, 선언·값 `declaration.rs` 617 (`css/color.rs`, `css/selector.rs` 추출), 테스트 `css/tests/` 12 |
+| `crates/mb-page/src/js/mod.rs` | 949 | rquickjs runtime + 글로벌 등록 — 실행 `exec.rs` 520·링크 작업 `link_tasks.rs` 130·이벤트 `dispatch.rs` 259, 테스트 `js/tests/` 8 |
+| `crates/mb-page/src/js/element.rs` | 1,704 | Element/Node prototype 접근자 + DOM mutate 훅 — 부트스트랩 JS 37 개는 `js/boot/*.js`(`include_str!`) |
+| `crates/mb-agent/src/browser.rs` | 1,588 | AgentBrowser — 행동 → 합성 입력 → settle → 관찰 |
 | `crates/mb-mcp/src/worker/mod.rs` | 1,216 | 브라우저 스레드의 Job 처리 — 도구 실행·에러 `tool.rs` 286, 테스트 `tests.rs` |
-| `crates/mb-mcp/src/overlay/mod.rs` | 361 | 오버레이 공통 타입 — `icons`·`badges`·`pill`·`panel` 1,009·`narrow`·`replay`·`menu`·`agent_view`·`sites`, 테스트 `overlay/tests/` |
+| `crates/mb-mcp/src/overlay/mod.rs` | 362 | 오버레이 공통 타입 — `icons`·`badges`·`pill`·`panel` 1,009·`narrow`·`replay`·`menu`·`agent_view`·`sites`, 테스트 `overlay/tests/` |
 
 각 모듈은 `dir/mod.rs` 진입점 + 같은 디렉터리의 sibling 파일로 분할되어 있다. 큰 모듈의 안쪽 테스트는 `dir/tests/`(주제별) 또는 `dir/tests.rs` 에 있다. grep 시 옛 flat 경로 (`state.rs`, `css.rs`, `style.rs`, `view.rs`, `overlay.rs`, `worker.rs`) 는 더 이상 존재하지 않음.
 
-줄 수는 2026-12-06(5.5차 4단계 뒤) 실제 값.
+줄 수는 2026-12-12(7차 완료 뒤, `bf09504`) 실제 값.
 
 ## Conventions
 
@@ -165,6 +169,11 @@ Rust 1.100.1 핀 (`rust-toolchain.toml` — 5.5차 5b, 2026-12-06; 앞은 1.94.1
 - 한 단위 작업 끝에 cargo test green + clippy clean 확인 후 단일 commit.
 - 본문은 *왜* 위주 — 변경의 의도, 트레이드오프, 잔존 이슈.
 - Co-Authored-By 트레일러는 자동.
+- 파일을 **하나씩** `git add` 한다(`git add -A`·`git add .` 금지 — 사용자의 추적 안 된 파일이 섞이지 않게, [5.5차 검증 프로토콜](docs/compat-round5.5.md)).
+
+### 지킬 것 (사용자 규칙 — [compat-round7.md "지킬 것"](docs/compat-round7.md#지킬-것-6차와-같음) 원문)
+
+실사이트 HTML/CSS/이미지 커밋 금지(공개 저장소) · robots 존중, 봇 차단 우회 금지 · search.naver.com 받지 않음 · 실사이트 방문은 사용자 확인 · 오프라인 실행은 `MB_NET_CACHE_OFFLINE=1` · 로컬 커밋만(푸시는 사용자 승인) · 빌드 중 시간 재지 않음 · 구현은 작업 세션.
 
 ## Gotchas / 함정 모음
 
@@ -294,12 +303,8 @@ Rust 1.100.1 핀 (`rust-toolchain.toml` — 5.5차 5b, 2026-12-06; 앞은 1.94.1
 - 실사이트 호환성 조사 ([docs/compat-survey.md](docs/compat-survey.md)): `MB_NET_CACHE=DIR` 이면 모든 fetch 가 디스크 캐시를 거친다 (첫 실행만 네트워크, `MB_NET_CACHE_OFFLINE=1` 은 재생 전용). `crates/mb-agent/examples/compat_probe.rs URL OUT_DIR` 가 관찰·CSS 버림(`css::parse_with_report` — 버린 규칙마다 엔진이 못 읽는 의사 `DroppedRule::blockers`)·레이아웃 이상·스타일 패스 시간(`style_ms`, 5회 최소)·버림의 5단계 기능(`css::value_features` — `calc()`·뷰포트 단위·트랙 함수, `drop_step5*` 열)·가장 넓은 상자(`widest_box`)를 덤프. 캐시와 출력은 반드시 git-ignored `compat-cache/` 에 — 실사이트 HTML/CSS/이미지/스크린샷은 커밋 금지(저작권, 공개 저장소). 테스트는 손으로 쓴 작은 페이지로.
 - 3차 코퍼스(~25곳, [compat-round3.md 0.2](docs/compat-round3.md#02-코퍼스-점검)): `scripts/compat-sites.tsv`(이름·URL·기대 컨트롤, 커밋됨) + `scripts/compat-corpus.sh record|run [라벨]|diff A B`. 녹화는 이미 끝났고 캐시 `compat-cache/net/` 는 **3차 동안 동결** — 단계 전후 측정은 `MB_NET_CACHE=$PWD/compat-cache/net scripts/compat-corpus.sh run <라벨>`(항상 오프라인, release) → `compat-cache/corpus/<라벨>/corpus-report.tsv`. `record` 는 녹화된 사이트를 다시 방문하지 않는다(보충은 `--supplement`, 규칙은 문서). 캐시가 켜져 있으면 GET 이 아닌 요청은 보내지 않는다(`net/cache.rs`). 버림 사유·ours/browser-too 분류는 `css/report.rs` `DropReason` + `css/properties.rs`(Chrome 이 아는 속성 표) — 동결된 표는 문서 "0b 분류표"; 계산값 시점(키워드 폴백·IACVT)의 분류는 `keyword_fallback_origin`·`iacvt_origin`(5r, 같은 문서의 "계산값 시점 분류" — 표를 먼저 고치고 코드). 합계 열은 옛 정의 `decl_drop_total`(라벨 사이 비교용, 동결)과 `decl_drop_total_ours`(5r) 둘. `ValueKind::Dedicated` 속성의 `Keyword` 는 전용 파서가 고른 값이라 폴백이 아니다(`accepts_keyword` 참).
 - **기대 컨트롤을 바꿀 때**(4차 D6 d2 철자 · 5차 D11 korea-kr `button:상세검색`): 설계 문서의 표·결정을 먼저 고치고 그다음 tsv. 고르는 기준은 **사이트 자체 마크업·CSS 의 첫 화면**(우리 엔진이 찾는 것 아님 — tsv 머리 주석). 저장된 라벨의 ① 은 엔진을 다시 돌리지 않고 후처리로 다시 판정한다: 각 사이트의 `elements.txt`(전체 페이지 `역할<TAB>이름` — `observation.txt` 는 긴 이름을 "…" 로 자름)에 `compat_probe` 의 `match_expected` 규칙(역할 같음 + 소문자 이름 부분 일치 + `|` 대안)을 적용하고, 먼저 옛 tsv 로 저장된 `controls_found`/`controls_missing` 과 어긋남 0 인지 확인할 것(`skipped` 사이트는 저장값 `-` — 셈에서 뺌). 저장된 `corpus-report.tsv` 는 그 실행의 기록이라 고치지 않는다.
-- 4차 0단계 probe(docs/compat-round4.md 0단계): `compat_probe` 가 `unreachable.txt`(요소 키·범주·ours/browser-too)·`element_keys.txt`·`misses.tsv`(종류·호스트·URL — `net::SurveyMiss`, 요청 종류는 `net::RequestKind`)를 더 쓰고, `obs_*`(P1·P2 — 판정은 `mb_agent::reach`, 클릭과 같은 함수)·`slivers_lines`(P3)·`js_*`(P4)·`import_sheets/cached`(P6) 열을 **맨 뒤에** 붙인다(옛 열은 그대로). 스크립트 에러 판정은 `crates/mb-agent/examples/compat_support/classify.rs`(테스트 `tests/compat_classify.rs` 가 `#[path]` 로 같은 파일을 씀) + 동결 목록 `scripts/compat-js-apis.tsv`(probe 에 컴파일돼 들어감) — 옛 라벨은 `compat-corpus.sh classify <라벨>`(저장된 `console.txt` 후처리 → `js-classify.tsv`). `diff A B` 는 요소 diff 뒤에 "두 라벨에 다 있는데 새로 닿지 않게 된 요소"(`!`)와 짝 못 지은 (역할, 이름) 다중집합(`~±`)을 낸다. `view::hit_node_in_paint_order` 는 1b-z 뒤 `compute_hovered_hit` 과 같은 함수다(reach 의 `z_order`·`pointer_none_overlay` 원인은 구조적으로 0). `js::script_survey_stats` 는 `net::survey_stats` 같은 probe 전용 전역 카운터.
+- probe 열·산출물(차수마다 0단계에서 더함 — 열 정의는 [compat-round4.md](docs/compat-round4.md) 0단계·3단계 메모, [compat-round5.md](docs/compat-round5.md) 0단계, [compat-round7.md](docs/compat-round7.md) "결과 — 0단계"): 새 열은 `corpus-report.tsv` **맨 뒤에** 붙이고 옛 열·옛 목록은 동결(옛 라벨과 비교되게 — 예: 옛 `obs_u_clipped` = 5차 `obs_u_clipped5` + `obs_u_scrollable`, 6차 `shadow_ctl_*` 옆에 7차 `shadow7_*`). 사이트마다 `unreachable.txt`·`element_keys.txt`·`misses.tsv`·`layout.txt`(가장 넓은 상자의 폭 출처 표)·`overlap.txt`·`shadow7.txt` 를 더 쓴다. 클릭 닿음 판정은 `mb_agent::reach`(클릭과 같은 함수 — `view::hit_node_in_paint_order` 는 `compute_hovered_hit` 과 같은 함수라 `z_order`·`pointer_none_overlay` 원인은 구조적으로 0). 스크립트 에러 판정은 `crates/mb-agent/examples/compat_support/classify.rs`(테스트 `tests/compat_classify.rs` 가 `#[path]` 로 같은 파일) + 동결 목록 `scripts/compat-js-apis.tsv`(probe 에 컴파일돼 들어감; 넷째 칸 `r5` = 5차 추가 행 — 옛 열은 `ApiList::parse_round4`, 새 열은 `parse`) — 옛 라벨은 `compat-corpus.sh classify <라벨>`(저장된 `console.txt` → `js-classify.tsv`). `js::script_survey_stats`·`net::survey_stats` 는 probe 전용 카운터(스크립트 쪽은 **스레드 로컬** — `BrowserState` 를 가진 스레드가 그 페이지 스크립트를 다 돌림). `diff A B` 는 요소 diff 뒤에 "두 라벨에 다 있는데 새로 닿지 않게 된 요소"(`!`)와 짝 못 지은 (역할, 이름) 다중집합(`~±`)을 낸다.
 - 4차 표적 보충(0단계 S): `scripts/compat-corpus.sh refetch-list <라벨>`(각 사이트 `misses.tsv` → N6 필터 `examples/compat_support/refetch_filter.rs` → `<라벨>/refetch-list.tsv`) → `MB_NET_CACHE=… compat-corpus.sh record --refetch <목록>`(출처마다 robots 새로 받기·요청 사이 2초·재시도 없음, 받기는 `mb-page` 예제 `survey_cache refetch` = `net::survey_refetch` — 엔진 와이어 경로, **200 일 때만** 캐시 항목을 덮음). 기록은 `compat-cache/corpus/refetched.tsv`(`recorded.tsv` 아님 — `run` 이 그 마지막 줄로 robots 판정을 읽음), 보고서 끝 열 `supp_status`·`supp_skipped`. 항목 이름은 `net::survey_cache_key(종류, URL)`(document 는 리다이렉트 안 따라감). 보충은 문서(D1·N1·N6)가 정한 것만 — 실사이트를 다시 방문하는 일이다. **함정(5차 3e, 2026-12-05)**: `refetch_list_file` 도 `survey_cache refetch` 도 **요청 시간 제한이 없다** — 응답을 끝내지 않는 서버(3e 의 `rum.beusable.net` 비콘 URL)에 11.5 분 걸려 목록 전체가 멈췄고, 부모 세션이 그 자식 프로세스를 죽여 실패(재시도 없음)로 셈했다(그 줄의 `supp_status` 는 빈칸). 다음 보충 전에 시간 제한을 넣거나 지켜볼 것. 위키백과 `load.php` 는 429 를 준다(4차·5차 모두) — 옛 항목 유지·재시도 없음이 규칙.
-- 4차 3단계 P probe(docs/compat-round4.md 3단계 메모): 열 `wide_boxes`·`wide_origins`(뷰포트보다 넓은 상자 / 그중 부모는 안 넓은 것)·`widest_origin`(가장 넓은 상자 경로에서 처음 넓어진 상자 — 3c 모양 열쇠)·`widest_ws`·`cells_zero_width`(글자 있는 0폭 `td`/`th`)·`display_contents`(스타일 트리 기준 — 레이아웃과 무관)·`style_layout_ms`(스타일 + 레이아웃 5회 최소, 3단계 ×1.2 기준)를 `js_*` 뒤에 붙이고, `layout.txt` 에 가장 넓은 상자의 **폭 출처 표**(루트 → 상자)·넓어지기 시작한 상자·0폭 셀 목록을 쓴다.
-- 5차 0단계 probe(docs/compat-round5.md 0단계): 열을 맨 뒤에 붙였다 — `js_classic`·`js_nomodule`·`js_module`·`js_dynamic`(값 `done/total` — P1, `js::script_survey_stats` 의 새 필드; 이 카운터는 **스레드 로컬**: `BrowserState` 를 가진 스레드가 그 페이지 스크립트를 다 돌림)·`obs_u_clipped5`·`obs_u_scrollable`(P2 — 옛 `obs_u_clipped` = 둘의 합, `unreachable.txt` 꼬리표 `clipped:scrollable`)·`js_first_blocker`(P3)·`js_api_first5`·`js_api_any5`·`js_api_kinds5`(P4 — 새 목록)·`details_closed`·`details_hidden_elements`(P5). `scripts/compat-js-apis.tsv` 의 넷째 칸 `r5` = 5차 추가 행: 옛 열은 `ApiList::parse_round4`(동결), 새 열은 `parse`. 종류 `prop` = `cannot read property … (near "….X.b")` 의 `X`.
-- 7차 0단계 측정(docs/compat-round7.md "결과 — 0단계"): probe 열 `texts7`·`text_overlap7`·`text_overlap7_kinds`(겹친 글 쌍 `size0/dup/stack/other` — `compat_support/overlap.rs`, 사이트마다 `overlap.txt` 에 쌍 전부; 글 크기는 래스터가 그리는 크기 `render::painted_font_size` 라 `font-size:0` 도 셈)·`shadow7_found/_reached/_reacts`(⑥ 7차 목록 `scripts/compat-shadow-mdn-r7.tsv` — 6차 아홉에서 mdn CSS 가 1280px 에서 숨기는 셋을 뺀 여섯, 글칸은 포커스를 받으면 "반응", `shadow7.txt`). 6차 `shadow_ctl_*`·목록은 그대로(동결). 오프라인 지연: `MB_NET_CACHE_DELAY_MS=N` 이면 캐시 답(적중·오프라인 미스)마다 N ms 를 가져가는 스레드에서 기다림 — 라이브의 "첫 그림이 하위 리소스를 다 기다림·동기 fetch" 를 재현. 프레임 시간: `mb-shell` 예제 `frame_replay URL SEL TEXT`(셸 시작 경로 `state::initial_state` = 창 안 설치, `first paint:` 줄, `MB_REPLAY_OPEN_ONLY=1`, 0a 전 경로 비교는 `MB_REPLAY_SHELL_LOAD=1`). 라이브 확인은 사용자가 단계 끝마다 [docs/live-smoke.md](docs/live-smoke.md).
-- `crates/mb-agent/tests/fixtures/compat3.html` — 호환성 3차 **추적용** 골든(손으로 쓴 sr-only·`@media`·`!important`·체크박스 해킹·캐러셀). 골든은 오늘의 **틀린** 렌더링을 일부러 기록한다 — 3차 단계가 들어갈 때마다 diff 를 파일 맨 위 주석의 "Chrome 이라면" 목록과 대조. `examples/agent-demo/compat3.html` 은 이 파일의 심볼릭 링크(eval `compat3-menu` 가 씀 — 4b 전엔 실패가 정상, 4b 부터 경로가 열림; LLM 없는 대응 테스트는 mb-agent `compat3_menu_opens_through_its_label_and_leads_to_docs`).
-- `crates/mb-agent/tests/fixtures/compat4.html` — 호환성 4차 **추적용** 골든. compat3 와 달리 **스크립트를 돌린** 관찰이다(`tests/golden.rs` `compat4`: `AgentBrowser` + `install_document`, 불러온 직후와 "Menu" 클릭 뒤 두 관찰을 한 파일에). 파일 맨 위 "Chrome 이라면" 목록에 항목마다 고치는 4차 단계가 있다. 단계가 들어갈 때마다 diff 를 그 목록과 대조. `examples/agent-demo/compat4.html` 은 심볼릭 링크(eval `compat4-menu` — 0단계는 틀린 이유로 통과, 1단계 뒤 실패가 정상, 2단계부터 통과). LLM 없는 대응 테스트 mb-agent `compat4_menu_opens_through_its_script_and_leads_to_docs` 는 단계마다 단언을 다시 쓴다.
-- `crates/mb-agent/tests/fixtures/compat5.html` — 호환성 5차 **추적용** 골든(compat4 처럼 스크립트를 돌린 관찰 — 전체 쪽 + 400px 굴린 뒤). 파일 맨 위 "Chrome 이라면" 12 항목마다 고치는 5차 단계가 있고, **끝 상태 단언은 문서(0단계 "⑤ 끝 상태 단언")에 동결**: `actions.rs` 의 `compat5_<n>_…` 는 `#[ignore]` 로 들어 있고 그 단계는 `#[ignore]` 만 뗀다(단언을 고치려면 문서 먼저), `compat5_<n>_…_today` 는 오늘의 틀린 동작이라 단계가 끝나면 지운다. 4·5 의 끝 상태 코드는 1b(`hover`)에서. 하위 리소스(8–10)는 테스트 서버 라우트 `/compat5/*`(라우트가 `Content-Type` 을 고름). `examples/agent-demo/compat5.html` 은 심볼릭 링크(eval `compat5-hover-menu` — 1b 전엔 실패가 정상).
+- 헤드리스 진단 예제(실사이트는 오프라인 캐시로만 — `MB_NET_CACHE=$PWD/compat-cache/net MB_NET_CACHE_OFFLINE=1 cargo run --release -p <크레이트> --example <이름> -- …`; 사용법은 각 파일 머리 주석): `mb-shell` `live_qa MODE …`(caret·text·enter·boxes·js·overlap·shot — [docs/live-qa-2026-12-06.md](docs/live-qa-2026-12-06.md) 진단용; `shot` 프레임은 저장소 밖에) · `mb-shell` `frame_replay URL SEL TEXT`(프레임 시간 — 셸 시작 경로 `state::initial_state`, `first paint:` 줄, `MB_REPLAY_OPEN_ONLY=1`, 0a 전 경로 비교는 `MB_REPLAY_SHELL_LOAD=1`) · `mb-agent` `agent_search URL SEL TEXT`(에이전트 `type` + Enter 가 어디로 가려는지) · `mb-page` `profile_load URL`(`MB_PROFILE` 구간 시간). `MB_NET_CACHE_DELAY_MS=N` 이면 캐시 답(적중·오프라인 미스)마다 N ms 를 가져가는 스레드에서 기다림 — 라이브의 "첫 그림이 하위 리소스를 다 기다림·동기 fetch" 를 재현. 라이브 확인은 사용자가 단계 끝마다 [docs/live-smoke.md](docs/live-smoke.md).
+- 호환성 **추적용** 골든 `crates/mb-agent/tests/fixtures/compat{3,4,5}.html`(+ `.observation.txt`) — 손으로 쓴 패턴만(실사이트 내용 없음). 골든은 그때의 **틀린** 렌더링도 일부러 기록한다: 관찰이 바뀌면 diff 를 파일 맨 위 "Chrome 이라면" 목록과 대조. compat3 은 스크립트 없는 관찰, compat4·5 는 스크립트를 돌린 관찰(`tests/golden.rs` — `AgentBrowser` + `install_document`; compat4 는 "Menu" 클릭 뒤까지, compat5 는 400px 굴린 뒤까지). `examples/agent-demo/compat{3,4,5}.html` 은 심볼릭 링크(eval `compat3-menu`·`compat4-menu`·`compat5-hover-menu`), LLM 없는 대응 테스트는 `tests/actions/main.rs` 의 `compat3_menu_…`·`compat4_menu_…`·`compat5_<n>_…`(1–12). compat5 끝 상태 단언은 문서([compat-round5.md](docs/compat-round5.md) 0단계 "⑤ 끝 상태 단언")에 동결 — 고치려면 문서 먼저; `#[ignore]`·`_today` 는 이제 0. compat5 하위 리소스(8–10)는 테스트 서버 라우트 `/compat5/*`(라우트가 `Content-Type` 을 고름). 6차는 골든 대신 끝 상태 단언 12개를 코드로(`tests/compat6.rs`).
 - `scripts/package-macos.sh` — `mb-shell` release 빌드를 `dist/mini-browser.app` + `.dmg` 로 패키징.
