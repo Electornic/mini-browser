@@ -1384,6 +1384,42 @@ fn start_url_page_has_its_link_sheets() {
     assert_eq!(browser.address_input, snapshot.address_input);
 }
 
+/// mb-shell's window records every page it lands on (compat round 7 stage
+/// 5) and its start page lists them; a failed load is not a visit.
+#[test]
+fn a_window_records_visits_for_its_start_page() {
+    let (port, _) = serve(&[(
+        "/a.html",
+        "200 OK",
+        HTML,
+        "<html><head><title> Page\nA </title></head><body>a</body></html>",
+    )]);
+    let dir = std::env::temp_dir().join(format!("mb-start-visits-{}", std::process::id()));
+    let store = || Some(mb_page::recent::RecentStore::at(dir.join("recent.tsv")));
+    let url = format!("http://127.0.0.1:{port}/a.html");
+    mb_page::state::start_state(Some(url.clone()), false, store());
+    let closed = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    mb_page::state::start_state(Some(format!("http://127.0.0.1:{closed}/x")), false, store());
+    let entries = store().unwrap().load();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(
+        (entries[0].url.as_str(), entries[0].title.as_str()),
+        (url.as_str(), "Page A")
+    );
+    let start = mb_page::state::start_state(None, false, store());
+    assert!(start.document_html.contains(">Page A</span>"));
+    assert!(
+        start
+            .document_html
+            .contains(&format!("127.0.0.1:{port}/a.html"))
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn start_url_failure_shows_the_error_page() {
     // A port nothing listens on (bound, then released).

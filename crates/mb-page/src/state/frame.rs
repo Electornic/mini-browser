@@ -22,7 +22,7 @@ impl BrowserState {
             .as_ref()
             .map(|url| url.host.as_str())
             .filter(|host| !host.is_empty())
-            .unwrap_or("New Tab");
+            .unwrap_or("New tab");
         let translate_y = CHROME_HEIGHT - self.scroll_offset;
         // `document_view` is shared behind `Rc` (the view cache hands out
         // refcount clones, so deep-cloning the whole struct would defeat the

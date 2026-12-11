@@ -214,7 +214,7 @@ pub fn chrome_commands(chrome: ChromeState<'_>) -> Vec<render::DisplayCommand> {
         if chrome.address_bar_selected {
             String::new()
         } else {
-            "http://example.com".to_string()
+            "Type an address".to_string()
         }
     } else {
         chrome.address_input.to_string()

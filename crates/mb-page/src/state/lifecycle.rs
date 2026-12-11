@@ -419,6 +419,7 @@ impl BrowserState {
         landing: Landing,
     ) {
         let mut deferred = crate::navigation::Deferred::default();
+        let loaded_ok = result.is_ok();
         let (entry, favicon) = match result {
             Ok(loaded) => (
                 HistoryEntry {
@@ -455,6 +456,24 @@ impl BrowserState {
         self.favicon = favicon;
         // Images a progressive load left for now (compat round 7 4b).
         self.start_deferred_loads(deferred);
+        if loaded_ok {
+            self.record_visit();
+        }
+    }
+
+    /// Records visits in `store` from now on (`None` stops). Only a
+    /// person's window sets one (mb-shell) — the agent browser never does.
+    pub fn set_recent_store(&mut self, store: Option<crate::recent::RecentStore>) {
+        self.recent = store;
+    }
+
+    // The landed page into the recent list, under its `<title>` as the
+    // scripts left it at landing (a title set later is not seen).
+    fn record_visit(&mut self) {
+        let Some(store) = &self.recent else { return };
+        let Some(url) = &self.current_url else { return };
+        let title = document_title(&self.parsed_document.borrow());
+        store.record(&url.to_string(), &title);
     }
 
     /// Returns true while a navigation is awaiting its worker thread.
@@ -463,6 +482,31 @@ impl BrowserState {
     pub fn has_pending_navigation(&self) -> bool {
         self.pending_navigation.is_some()
     }
+}
+
+// The text of the first `<title>` in `<head>` (empty when none).
+fn document_title(document: &crate::dom::Document) -> String {
+    let Some(head) = document.head() else {
+        return String::new();
+    };
+    let Some(title) = document.get(head).and_then(|node| {
+        node.children.iter().copied().find(|&child| {
+            document
+                .element_data(child)
+                .is_some_and(|e| e.tag_name == "title")
+        })
+    }) else {
+        return String::new();
+    };
+    let mut text = String::new();
+    if let Some(node) = document.get(title) {
+        for &child in &node.children {
+            if let Some(t) = document.text(child) {
+                text.push_str(t);
+            }
+        }
+    }
+    text
 }
 
 // Worker-side load: follow redirects hop by hop, asking the guard first.

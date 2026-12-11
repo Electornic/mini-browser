@@ -445,7 +445,7 @@ pub fn text_document(body: &str, target: &str) -> (String, String) {
     (html.trim().to_string(), css)
 }
 
-fn escape_html(value: &str) -> String {
+pub(crate) fn escape_html(value: &str) -> String {
     value
         .replace('&', "&amp;")
         .replace('<', "&lt;")

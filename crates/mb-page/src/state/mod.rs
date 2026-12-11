@@ -36,7 +36,7 @@ use forms::url_encode;
 use forms::{build_form_submit_url, encode_form_body, node_id_for_dom_path};
 pub(crate) use forms::{collect_form_data, selected_option_value};
 mod boot;
-pub use boot::{initial_state, initial_state_with, load_initial_state};
+pub use boot::{initial_state, initial_state_with, load_initial_state, start_page, start_state};
 pub use editing::{is_text_field, page_step};
 pub(crate) use scripts::{
     has_script_text, is_classic_script_type, is_import_map_type, is_module_script_type,
@@ -232,6 +232,9 @@ pub struct BrowserState {
     pending_images: Option<deferred::PendingImages>,
     /// Land navigations before their images (a window's — `deferred.rs`).
     progressive_load: bool,
+    // Where landed pages are recorded for the start page (compat round 7
+    // stage 5). Only a person's window sets one — never the agent browser.
+    recent: Option<crate::recent::RecentStore>,
     /// The window's `load` waits for dynamic scripts still downloading
     /// (compat round 7 4b — the shell only).
     load_event_pending: bool,
@@ -460,6 +463,7 @@ impl BrowserState {
             pending_navigation: None,
             pending_images: None,
             progressive_load: false,
+            recent: None,
             load_event_pending: false,
             value_edit: None,
             value_repaints: 0,

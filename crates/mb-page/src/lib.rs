@@ -16,5 +16,6 @@ pub mod async_runtime;
 pub mod js;
 pub mod navigation;
 pub mod net;
+pub mod recent;
 pub mod resource;
 pub mod state;
