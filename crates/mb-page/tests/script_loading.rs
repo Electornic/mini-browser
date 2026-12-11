@@ -1420,6 +1420,93 @@ fn a_window_records_visits_for_its_start_page() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+// A box's page rect as "left top right bottom" (one frame after layout).
+fn rect_of(browser: &mut BrowserState, width: usize, selector: &str) -> [f64; 4] {
+    for _ in 0..2 {
+        let _ = browser.display_list(width, 600, &mb_page::input::WindowInput::default());
+    }
+    let text = run(
+        browser,
+        &format!(
+            "var r = document.querySelector('{selector}').getBoundingClientRect();\
+             [r.left, r.top, r.right, r.bottom].join(' ')"
+        ),
+    );
+    let v: Vec<f64> = text
+        .trim_matches('"')
+        .split(' ')
+        .map(|n| n.parse().unwrap())
+        .collect();
+    [v[0], v[1], v[2], v[3]]
+}
+
+/// Start page smoke B–D headless (compat round 7 stage 5): a visit shows
+/// on the next start page, clicking its row opens it, and a narrow window
+/// puts the agent card under the list instead of over it.
+#[test]
+fn the_start_page_opens_a_recent_visit_and_wraps_when_narrow() {
+    let (port, _) = serve(&[(
+        "/a.html",
+        "200 OK",
+        HTML,
+        "<html><head><title>Page A</title></head><body>a</body></html>",
+    )]);
+    let dir = std::env::temp_dir().join(format!("mb-start-click-{}", std::process::id()));
+    let store = || Some(mb_page::recent::RecentStore::at(dir.join("recent.tsv")));
+    let url = format!("http://127.0.0.1:{port}/a.html");
+    mb_page::state::start_state(Some(url.clone()), false, store());
+
+    // B — the next start page lists it.
+    let mut start = mb_page::state::start_state(None, false, store());
+    assert_eq!(
+        run(&mut start, "document.querySelectorAll('.row').length"),
+        "1"
+    );
+
+    // D — wide: card beside the list; 800px: card below it, same column.
+    let list = rect_of(&mut start, 1280, ".list");
+    let card = rect_of(&mut start, 1280, ".card");
+    assert!(
+        card[0] >= list[2],
+        "wide: card right of the list {list:?} {card:?}"
+    );
+    let list = rect_of(&mut start, 800, ".list");
+    let card = rect_of(&mut start, 800, ".card");
+    assert!(
+        card[1] >= list[3],
+        "narrow: card under the list {list:?} {card:?}"
+    );
+    assert!(
+        list[2] <= 800.0 && card[2] <= 800.0,
+        "nothing wider than the window"
+    );
+
+    // C — a click on the row (800 wide) opens the page.
+    let row = rect_of(&mut start, 800, ".row");
+    let point = (
+        ((row[0] + row[2]) / 2.0) as f32,
+        ((row[1] + row[3]) / 2.0) as f32 + mb_page::chrome::CHROME_HEIGHT,
+    );
+    let _ = start.display_list(
+        800,
+        600,
+        &mb_page::input::WindowInput {
+            mouse_position: Some(point),
+            left_mouse_pressed: true,
+            ..mb_page::input::WindowInput::default()
+        },
+    );
+    let mut frames = 0;
+    while start.has_pending_navigation() && frames < 400 {
+        let _ = start.display_list(800, 600, &mb_page::input::WindowInput::default());
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        frames += 1;
+    }
+    assert_eq!(start.address_input, url);
+    assert!(start.document_html.contains("<title>Page A</title>"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn start_url_failure_shows_the_error_page() {
     // A port nothing listens on (bound, then released).
