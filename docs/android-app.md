@@ -124,7 +124,8 @@ mb-dom ← mb-style ← mb-render ← mb-page ← mb-agent ← mb-mcp
 
 ```
 loop {
-    let delay = browser.next_frame_delay(clock_ms())     // None = 입력까지 대기
+    let delay = min(browser.next_frame_delay(clock_ms()),  // None = 입력까지 대기
+                    bridge.next_delay())                    // 브리지에 남은 합성 입력이 있으면 Some(0)
     let floor = if 표면 있음 { MIN_FRAME_INTERVAL } else { BACKGROUND_INTERVAL }  // 16ms / 1s
     let due = delay.map(|d| last_frame + d.max(floor))
     match rx.recv_deadline(due) { 명령 → pending 에 쌓기, 시간 초과 → 그냥 프레임 }
@@ -142,7 +143,9 @@ loop {
 }
 ```
 
-**프레임 간격**: `next_frame_delay` 는 rAF 를 계속 거는 페이지에서 `Duration::ZERO` 를 돌려주고 속도 조절은 창 쪽에 맡긴다(`crates/mb-page/src/state/frame.rs`). 데스크톱은 `MIN_FRAME_INTERVAL`(16ms, `crates/mb-shell/src/window.rs`)로 막는다. 안드로이드 루프도 같은 하한을 두어, 마지막 프레임 시작에서 16ms 전에는 다시 그리지 않는다(입력은 그동안 모아 다음 프레임에 한 번에). **표면이 없을 때**(백그라운드): `display_scene` 은 계속 불러 JS 가 진행하게 하고(8절, Q6), 래스터·복사만 건너뛴다. 하한은 `BACKGROUND_INTERVAL`(1초)로 올린다 — rAF 를 거는 페이지가 `next_frame_delay` 를 0 으로 돌려줘도 초당 한 번만 돌아 바쁜 루프가 되지 않는다. 브라우저의 숨은 탭이 타이머를 1초로 묶는 것과 비슷한 수준이다. 레이아웃 크기는 마지막 표면 크기를 쓴다. rAF 를 숨은 탭처럼 아예 멈추려면 엔진이 rAF 와 타이머를 나눠 알려 줘야 해서(지금 `next_frame_delay` 는 하나로 합침) 나중 일로 둔다. 나중에 `AChoreographer_postFrameCallback64` 로 화면 vsync 에 맞추는 건 성능을 본 뒤의 개선으로 둔다(120Hz 폰에서 rAF 를 60 으로 묶는 정도는 테스트 앱에서 문제 아님).
+**프레임 간격**: `next_frame_delay` 는 rAF 를 계속 거는 페이지에서 `Duration::ZERO` 를 돌려주고 속도 조절은 창 쪽에 맡긴다(`crates/mb-page/src/state/frame.rs`). 데스크톱은 `MIN_FRAME_INTERVAL`(16ms, `crates/mb-shell/src/window.rs`)로 막는다. 안드로이드 루프도 같은 하한을 두어, 마지막 프레임 시작에서 16ms 전에는 다시 그리지 않는다(입력은 그동안 모아 다음 프레임에 한 번에). **브리지에 남은 일도 마감에 넣는다**: `next_frame_delay` 는 엔진 일(캐럿, JS 타이머, rAF)만 안다. 브리지가 여러 프레임에 나눠 넣는 합성 입력 — 탭의 둘째(release) 프레임, IME 차이의 남은 백스페이스·`Commit`·`Preedit`, 진행 중인 플링 — 이 남아 있으면 `bridge.next_delay()` 가 `Some(0)` 을 돌려 다음 프레임이 하한(16ms) 뒤에 바로 돈다. 그렇지 않으면 정적인 링크를 탭했을 때 press 프레임 뒤 엔진이 `None` 을 돌려 release·click 이 다음 바깥 명령까지 멈춘다. 단위 테스트: 정적 페이지에서 탭 한 번이 명령 하나로 press·release 두 프레임을 모두 낸다.
+
+**표면이 없을 때**(백그라운드): `display_scene` 은 계속 불러 JS 가 진행하게 하고(8절, Q6), 래스터·복사만 건너뛴다. 하한은 `BACKGROUND_INTERVAL`(1초)로 올린다 — rAF 를 거는 페이지가 `next_frame_delay` 를 0 으로 돌려줘도 초당 한 번만 돌아 바쁜 루프가 되지 않는다. 브라우저의 숨은 탭이 타이머를 1초로 묶는 것과 비슷한 수준이다. 레이아웃 크기는 마지막 표면 크기를 쓴다. rAF 를 숨은 탭처럼 아예 멈추려면 엔진이 rAF 와 타이머를 나눠 알려 줘야 해서(지금 `next_frame_delay` 는 하나로 합침) 나중 일로 둔다. 나중에 `AChoreographer_postFrameCallback64` 로 화면 vsync 에 맞추는 건 성능을 본 뒤의 개선으로 둔다(120Hz 폰에서 rAF 를 60 으로 묶는 정도는 테스트 앱에서 문제 아님).
 
 `set_navigation_wake` 의 훅은 같은 채널에 `Command::Wake` 를 넣는다(백그라운드 로더가 문서를 다 받으면 프레임이 돈다).
 
@@ -211,7 +214,7 @@ Rust → Kotlin (엔진 스레드에서 `JavaVM::attach_current_thread` 후 `Han
 ### 7.2 한글 입력 (A4)
 - 엔진 IME 모델: `ime_request()` 가 "지금 글자 칸에 포커스, 비밀번호 아님"이면 IME 를 켜라고 한다. 들어오는 것은 `ImeEvent::Preedit(조합 글자)` / `Commit(확정 글자)` / `Disabled`. **엔진의 캐럿은 항상 값 끝**이고 조합도 값 끝이다(`state/ime.rs` 머리말).
 - Kotlin: `onIme(allowed=true)` 가 오면 0×0 투명 `EditText`(`ImeMirror`)에 포커스를 주고 `showSoftInput`. 미러는 **포커스된 칸의 지금 값으로 시작**하고 선택은 끝에 둔다(엔진 캐럿이 늘 끝이므로). 그래야 키보드가 Backspace 키 대신 `deleteSurroundingText` 로 기존 글자를 지워도 미러 값이 줄고, 아래 차이 계산이 그만큼 `backspace_pressed` 를 낸다. 값과 비밀번호 여부는 엔진의 `ImeRequest` 에 더해 넘긴다(4.7).
-- `ImeMirror` 의 `TextWatcher` + `BaseInputConnection` 조합 범위(`getComposingSpanStart/End`)를 읽어, 바뀔 때마다 `imeState(rev, text, compStart, compEnd)` 를 보낸다.
+- 상태 알림은 `TextWatcher` 가 아니라 **`InputConnection` 감싸개**에서 한다. `TextWatcher` 는 글자 변화만 보는데, `finishComposingText()` 나 `setComposingRegion()` 은 글자는 그대로 두고 조합 범위만 바꾼다 — 그걸 놓치면 엔진은 조합이 남은 줄 알고 다음 Enter 를 조합 끝내기로 써 버린다(`dispatch_ime`). 그래서 `ImeMirror` 는 `EditText` 를 상속해 `onCreateInputConnection` 에서 부모의 연결을 `InputConnectionWrapper` 로 감싸고, `setComposingText`·`commitText`·`finishComposingText`·`setComposingRegion`·`deleteSurroundingText`·`sendKeyEvent` 뒤와 `endBatchEdit` 로 일괄 편집이 끝날 때 `imeState(rev, text, compStart, compEnd)` 를 보낸다(`getComposingSpanStart/End` 로 범위를 읽음, 직전과 같으면 보내지 않음). 일괄 편집 중에는 모았다가 끝날 때 한 번. `TextWatcher` 는 붙여 넣기처럼 연결을 안 거치는 변화를 잡는 보조로만 둔다. 단위 테스트(브리지 쪽): 글자 변화 없이 조합만 끝난 상태 → `Preedit("")` 한 번, 그 뒤 Enter 가 `enter_pressed` 로 간다.
 - Rust `ime.rs` 가 직전 상태와 **글자 내용으로** 비교해 `ImeEvent` 와 `backspace_pressed` 로 바꾼다(길이만 보면 예측 입력이 `teh` → `the` 처럼 같은 길이로 고친 것을 놓친다):
   1. 확정 부분(조합 앞)끼리 공통 앞부분을 찾는다(문자 단위).
   2. 직전 확정 부분에서 공통 앞부분 뒤에 남은 글자 수만큼 `backspace_pressed` — 직전에 조합이 있었으면 먼저 `Preedit("")` 로 조합을 끝낸 뒤.
