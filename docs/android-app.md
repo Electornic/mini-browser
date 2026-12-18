@@ -125,22 +125,24 @@ mb-dom ← mb-style ← mb-render ← mb-page ← mb-agent ← mb-mcp
 ```
 loop {
     let delay = browser.next_frame_delay(clock_ms())     // None = 입력까지 대기
-    let due = delay.map(|d| last_frame + d.max(MIN_FRAME_INTERVAL))  // 16ms, 데스크톱과 같은 하한
+    let floor = if 표면 있음 { MIN_FRAME_INTERVAL } else { BACKGROUND_INTERVAL }  // 16ms / 1s
+    let due = delay.map(|d| last_frame + d.max(floor))
     match rx.recv_deadline(due) { 명령 → pending 에 쌓기, 시간 초과 → 그냥 프레임 }
-    if 입력 명령만 왔고 now < last_frame + MIN_FRAME_INTERVAL { 남은 시간만큼 더 모은 뒤 진행 }
+    if 입력 명령만 왔고 now < last_frame + floor { 남은 시간만큼 더 모은 뒤 진행 }
     while let Ok(cmd) = rx.try_recv() { pending 에 쌓기 }  // 한 프레임에 몰아서
-    if 표면 없음 { continue }                              // 백그라운드
     browser.set_caret_clock(clock_ms())
     if 글꼴 수 바뀜 { install_fonts… }
     let input = pending.drain_into_window_input()          // 7절
-    let scene = browser.display_scene(w_css, h_css, &input)
+    let scene = browser.display_scene(w_css, h_css, &input)  // 표면이 없어도 부름: rAF·타이머·마이크로태스크가 여기서 돈다
+    last_frame = now
+    if 표면 없음 { continue }                              // 백그라운드: 래스터·복사만 건너뜀
     canvas.paint_scene(&scene, w_px, h_px, density)
     surface.copy_dirty(&canvas)                            // 6절
     ime 요청이 바뀌었으면 UI 로 알림
 }
 ```
 
-**프레임 간격**: `next_frame_delay` 는 rAF 를 계속 거는 페이지에서 `Duration::ZERO` 를 돌려주고 속도 조절은 창 쪽에 맡긴다(`crates/mb-page/src/state/frame.rs`). 데스크톱은 `MIN_FRAME_INTERVAL`(16ms, `crates/mb-shell/src/window.rs`)로 막는다. 안드로이드 루프도 같은 하한을 두어, 마지막 프레임 시작에서 16ms 전에는 다시 그리지 않는다(입력은 그동안 모아 다음 프레임에 한 번에). 나중에 `AChoreographer_postFrameCallback64` 로 화면 vsync 에 맞추는 건 성능을 본 뒤의 개선으로 둔다(120Hz 폰에서 rAF 를 60 으로 묶는 정도는 테스트 앱에서 문제 아님).
+**프레임 간격**: `next_frame_delay` 는 rAF 를 계속 거는 페이지에서 `Duration::ZERO` 를 돌려주고 속도 조절은 창 쪽에 맡긴다(`crates/mb-page/src/state/frame.rs`). 데스크톱은 `MIN_FRAME_INTERVAL`(16ms, `crates/mb-shell/src/window.rs`)로 막는다. 안드로이드 루프도 같은 하한을 두어, 마지막 프레임 시작에서 16ms 전에는 다시 그리지 않는다(입력은 그동안 모아 다음 프레임에 한 번에). **표면이 없을 때**(백그라운드): `display_scene` 은 계속 불러 JS 가 진행하게 하고(8절, Q6), 래스터·복사만 건너뛴다. 하한은 `BACKGROUND_INTERVAL`(1초)로 올린다 — rAF 를 거는 페이지가 `next_frame_delay` 를 0 으로 돌려줘도 초당 한 번만 돌아 바쁜 루프가 되지 않는다. 브라우저의 숨은 탭이 타이머를 1초로 묶는 것과 비슷한 수준이다. 레이아웃 크기는 마지막 표면 크기를 쓴다. rAF 를 숨은 탭처럼 아예 멈추려면 엔진이 rAF 와 타이머를 나눠 알려 줘야 해서(지금 `next_frame_delay` 는 하나로 합침) 나중 일로 둔다. 나중에 `AChoreographer_postFrameCallback64` 로 화면 vsync 에 맞추는 건 성능을 본 뒤의 개선으로 둔다(120Hz 폰에서 rAF 를 60 으로 묶는 정도는 테스트 앱에서 문제 아님).
 
 `set_navigation_wake` 의 훅은 같은 채널에 `Command::Wake` 를 넣는다(백그라운드 로더가 문서를 다 받으면 프레임이 돈다).
 
@@ -196,7 +198,7 @@ Rust → Kotlin (엔진 스레드에서 `JavaVM::attach_current_thread` 후 `Han
 | down | 아직 모름 — 아무것도 안 넣음 | — |
 | move, 누른 곳에서 8dp 이내 | 아직 탭 후보 | — |
 | move, 8dp 넘음 | **스크롤** — 그때부터 탭 취소 | 프레임마다 `mouse_position = 손가락 위치`, `scroll_y = Δy_css / 24` (`PX_PER_WHEEL_TICK`; Δy 는 손가락 좌표 변화, 위로 밀면 음수) — 엔진이 `wheel = -scroll_y × 24` 로 한 번 뒤집으므로(`state/events.rs`) 위로 밀면 offset 이 늘어 페이지가 손가락을 따라 올라간다. 휠과 같은 길이라 손가락 아래 안쪽 스크롤 상자가 먼저 움직임 |
-| up, 탭 후보 | **탭** | 프레임 1: `mouse_position` + `left_mouse_held = true` (hover·mousedown) · 프레임 2: `left_mouse_held = false` (mouseup·click) |
+| up, 탭 후보 | **탭** | 프레임 1: `mouse_position` + `left_mouse_pressed = true` + `left_mouse_held = true` (hover·mousedown·포커스, 크롬 버튼도 이 edge 로 동작 — `state/pointer.rs`·`state/events.rs`) · 프레임 2: 같은 `mouse_position`, `left_mouse_pressed = false`, `left_mouse_held = false` (mouseup·click). 데스크톱 셸도 `left_mouse_pressed` 를 "직전 프레임엔 안 눌림 → 이번 프레임 눌림" edge 로 만든다(`mb-shell/src/window.rs`) |
 | up, 스크롤 중 | 남은 속도 → `fling` | 감속 곡선으로 프레임마다 `scroll_y` |
 | 500ms 누르고 안 움직임 | 길게 누름 | v1: 탭과 같게(호버 확인용). 문맥 메뉴는 없음 |
 | up 뒤 | 마우스 떠남 | `mouse_position = None` (hover 가 남지 않게 — 결정 [15절 Q4](#15-정한-것-2026-12-19-사용자-확정)) |
@@ -209,10 +211,12 @@ Rust → Kotlin (엔진 스레드에서 `JavaVM::attach_current_thread` 후 `Han
 - 엔진 IME 모델: `ime_request()` 가 "지금 글자 칸에 포커스, 비밀번호 아님"이면 IME 를 켜라고 한다. 들어오는 것은 `ImeEvent::Preedit(조합 글자)` / `Commit(확정 글자)` / `Disabled`. **엔진의 캐럿은 항상 값 끝**이고 조합도 값 끝이다(`state/ime.rs` 머리말).
 - Kotlin: `onIme(allowed=true)` 가 오면 0×0 투명 `EditText`(`ImeMirror`)에 포커스를 주고 `showSoftInput`. 미러는 **포커스된 칸의 지금 값으로 시작**하고 선택은 끝에 둔다(엔진 캐럿이 늘 끝이므로). 그래야 키보드가 Backspace 키 대신 `deleteSurroundingText` 로 기존 글자를 지워도 미러 값이 줄고, 아래 차이 계산이 그만큼 `backspace_pressed` 를 낸다. 값과 비밀번호 여부는 엔진의 `ImeRequest` 에 더해 넘긴다(4.7).
 - `ImeMirror` 의 `TextWatcher` + `BaseInputConnection` 조합 범위(`getComposingSpanStart/End`)를 읽어, 바뀔 때마다 `imeState(text, compStart, compEnd)` 를 보낸다.
-- Rust `ime.rs` 가 직전 상태와 비교해 `ImeEvent` 와 `typed`/`backspace_pressed` 로 바꾼다:
-  - 확정 부분이 늘었으면 → `Commit(늘어난 글자)`
-  - 조합 부분이 바뀌었으면 → `Preedit(새 조합)` (빈 문자열이면 조합 끝)
-  - 확정 부분이 줄었으면 → 줄어든 글자 수만큼 `backspace_pressed` 프레임
+- Rust `ime.rs` 가 직전 상태와 **글자 내용으로** 비교해 `ImeEvent` 와 `backspace_pressed` 로 바꾼다(길이만 보면 예측 입력이 `teh` → `the` 처럼 같은 길이로 고친 것을 놓친다):
+  1. 확정 부분(조합 앞)끼리 공통 앞부분을 찾는다(문자 단위).
+  2. 직전 확정 부분에서 공통 앞부분 뒤에 남은 글자 수만큼 `backspace_pressed` — 직전에 조합이 있었으면 먼저 `Preedit("")` 로 조합을 끝낸 뒤.
+  3. 새 확정 부분에서 공통 앞부분 뒤의 글자를 `Commit` 으로(조합이 없는 상태에서 `Commit` 은 값 끝에 붙는다).
+  4. 새 조합이 있으면 `Preedit(새 조합)`.
+  순서가 섞이면 안 되므로 2→3→4 를 엔진에 넣는 프레임 순서로 지킨다(백스페이스는 프레임마다 하나이므로 여러 프레임에 걸칠 수 있다). 단위 테스트: 같은 길이 자동 수정(`teh`→`the`), 길어지는 수정(`dont`→`don't`), 조합 중 확정, `deleteSurroundingText` 로 기존 값 지우기, 한글 받침 이동(`안녕` 조합 흐름).
 - 미러 커서를 사용자가 가운데로 옮기면(Gboard 스페이스바 끌기) 엔진이 못 따라간다 → 미러의 선택을 끝으로 되돌린다. v1 의 알려진 한계로 둔다.
 - 비밀번호 칸: `onIme(isPassword=true)` → 미러 `inputType = TYPE_TEXT_VARIATION_PASSWORD`(키보드가 학습·추천을 끔), 글자는 조합 없이 `typed` 로. 엔진 규칙대로 로그에 남기지 않는다.
 - Enter: 미러의 `onEditorAction`/`KEYCODE_ENTER` → `enter_pressed`. 엔진의 D8 규칙(조합 중 Enter 는 조합 끝냄)은 엔진이 그대로 처리한다.
@@ -229,7 +233,7 @@ Rust → Kotlin (엔진 스레드에서 `JavaVM::attach_current_thread` 후 `Han
 - **엔진 스레드**: `BrowserState` 를 만들고 쥔다(`!Send`). `ANativeWindow` 도 이 스레드만 만진다.
 - **엔진 안의 스레드**: 지금처럼 내비게이션 로더 등 엔진이 스스로 만드는 백그라운드 스레드. 바뀌지 않음.
 - `surfaceDestroyed`: 안드로이드는 이 콜백이 돌아오면 표면을 없앤다. Kotlin 이 `surfaceDestroyed()` 를 부르면 Rust 가 `Command::DropSurface(래치)` 를 넣고 엔진이 표면을 놓은 뒤 래치를 연다. Kotlin 은 그때까지 기다린다(최대 1초, 넘으면 로그 남기고 진행).
-- `onPause`/`onStop`: 표면이 없어지므로 엔진은 프레임을 안 그리지만 JS 타이머·로드는 돈다. v1 은 그대로 둔다(테스트 앱). 배터리가 문제면 `onStop` 에 `Command::Pause`(타이머 멈춤)를 더한다.
+- `onPause`/`onStop`: 표면이 없어지므로 엔진은 그리지 않지만 `display_scene` 은 1초 하한으로 계속 불러 JS 타이머·로드가 돈다(4.6). v1 은 그대로 둔다(테스트 앱). 배터리가 문제면 `onStop` 에 `Command::Pause`(타이머 멈춤)를 더한다.
 - 프로세스가 죽었다 살아나면: 마지막 URL 만 `SharedPreferences` 에 두고 다시 연다. 페이지 상태 복원은 안 함.
 - 로그: `android_logger` 를 `init_once` 로, 태그 `mb`. 엔진의 `eprintln!` 은 안드로이드에서 사라지므로 stderr 를 logcat 으로 돌리는 작은 펌프(파이프 + 스레드)를 시작 때 건다 — 엔진 코드는 안 바꾼다.
 
