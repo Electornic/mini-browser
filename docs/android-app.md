@@ -124,8 +124,10 @@ mb-dom ← mb-style ← mb-render ← mb-page ← mb-agent ← mb-mcp
 
 ```
 loop {
-    let timeout = browser.next_frame_delay(clock_ms())   // None = 입력까지 대기
-    match rx.recv_timeout(timeout) { 명령 → pending 에 쌓기, 시간 초과 → 그냥 프레임 }
+    let delay = browser.next_frame_delay(clock_ms())     // None = 입력까지 대기
+    let due = delay.map(|d| last_frame + d.max(MIN_FRAME_INTERVAL))  // 16ms, 데스크톱과 같은 하한
+    match rx.recv_deadline(due) { 명령 → pending 에 쌓기, 시간 초과 → 그냥 프레임 }
+    if 입력 명령만 왔고 now < last_frame + MIN_FRAME_INTERVAL { 남은 시간만큼 더 모은 뒤 진행 }
     while let Ok(cmd) = rx.try_recv() { pending 에 쌓기 }  // 한 프레임에 몰아서
     if 표면 없음 { continue }                              // 백그라운드
     browser.set_caret_clock(clock_ms())
@@ -138,7 +140,12 @@ loop {
 }
 ```
 
+**프레임 간격**: `next_frame_delay` 는 rAF 를 계속 거는 페이지에서 `Duration::ZERO` 를 돌려주고 속도 조절은 창 쪽에 맡긴다(`crates/mb-page/src/state/frame.rs`). 데스크톱은 `MIN_FRAME_INTERVAL`(16ms, `crates/mb-shell/src/window.rs`)로 막는다. 안드로이드 루프도 같은 하한을 두어, 마지막 프레임 시작에서 16ms 전에는 다시 그리지 않는다(입력은 그동안 모아 다음 프레임에 한 번에). 나중에 `AChoreographer_postFrameCallback64` 로 화면 vsync 에 맞추는 건 성능을 본 뒤의 개선으로 둔다(120Hz 폰에서 rAF 를 60 으로 묶는 정도는 테스트 앱에서 문제 아님).
+
 `set_navigation_wake` 의 훅은 같은 채널에 `Command::Wake` 를 넣는다(백그라운드 로더가 문서를 다 받으면 프레임이 돈다).
+
+### 4.7 `ImeRequest` 에 값·종류 더하기
+지금 `ImeRequest` 는 `allowed` 와 `cursor` 만 있다(`crates/mb-page/src/state/ime.rs`). 미러를 맞추려면 `value: String`(포커스된 칸·주소창의 지금 값)과 `password: bool` 을 더한다. 데스크톱 셸은 안 써도 되고, 엔진이 값을 이미 들고 있어 계산은 작다. 비밀번호 값은 안드로이드 쪽에서도 로그에 남기지 않는다. 엔진 쪽에서 스크립트가 값을 바꾸면(예: 자동 완성) 다음 `ime_request` 비교에서 달라진 값을 보고 미러를 다시 맞춘다(조합 중이면 조합을 먼저 끝냄).
 
 ## 5. 경계 API (JNI)
 
@@ -188,7 +195,7 @@ Rust → Kotlin (엔진 스레드에서 `JavaVM::attach_current_thread` 후 `Han
 |---|---|---|
 | down | 아직 모름 — 아무것도 안 넣음 | — |
 | move, 누른 곳에서 8dp 이내 | 아직 탭 후보 | — |
-| move, 8dp 넘음 | **스크롤** — 그때부터 탭 취소 | 프레임마다 `mouse_position = 손가락 위치`, `scroll_y = -Δy_css / 24` (`PX_PER_WHEEL_TICK`) — 휠과 같은 길이라 손가락 아래 안쪽 스크롤 상자가 먼저 움직임 |
+| move, 8dp 넘음 | **스크롤** — 그때부터 탭 취소 | 프레임마다 `mouse_position = 손가락 위치`, `scroll_y = Δy_css / 24` (`PX_PER_WHEEL_TICK`; Δy 는 손가락 좌표 변화, 위로 밀면 음수) — 엔진이 `wheel = -scroll_y × 24` 로 한 번 뒤집으므로(`state/events.rs`) 위로 밀면 offset 이 늘어 페이지가 손가락을 따라 올라간다. 휠과 같은 길이라 손가락 아래 안쪽 스크롤 상자가 먼저 움직임 |
 | up, 탭 후보 | **탭** | 프레임 1: `mouse_position` + `left_mouse_held = true` (hover·mousedown) · 프레임 2: `left_mouse_held = false` (mouseup·click) |
 | up, 스크롤 중 | 남은 속도 → `fling` | 감속 곡선으로 프레임마다 `scroll_y` |
 | 500ms 누르고 안 움직임 | 길게 누름 | v1: 탭과 같게(호버 확인용). 문맥 메뉴는 없음 |
@@ -200,7 +207,7 @@ Rust → Kotlin (엔진 스레드에서 `JavaVM::attach_current_thread` 후 `Han
 
 ### 7.2 한글 입력 (A4)
 - 엔진 IME 모델: `ime_request()` 가 "지금 글자 칸에 포커스, 비밀번호 아님"이면 IME 를 켜라고 한다. 들어오는 것은 `ImeEvent::Preedit(조합 글자)` / `Commit(확정 글자)` / `Disabled`. **엔진의 캐럿은 항상 값 끝**이고 조합도 값 끝이다(`state/ime.rs` 머리말).
-- Kotlin: `onIme(allowed=true)` 가 오면 0×0 투명 `EditText`(`ImeMirror`)에 포커스를 주고 `showSoftInput`. 미러 값은 **빈 문자열에서 시작**한다(엔진이 이미 값을 들고 있으므로, 미러는 이번 입력 세션의 새 글자만 안다).
+- Kotlin: `onIme(allowed=true)` 가 오면 0×0 투명 `EditText`(`ImeMirror`)에 포커스를 주고 `showSoftInput`. 미러는 **포커스된 칸의 지금 값으로 시작**하고 선택은 끝에 둔다(엔진 캐럿이 늘 끝이므로). 그래야 키보드가 Backspace 키 대신 `deleteSurroundingText` 로 기존 글자를 지워도 미러 값이 줄고, 아래 차이 계산이 그만큼 `backspace_pressed` 를 낸다. 값과 비밀번호 여부는 엔진의 `ImeRequest` 에 더해 넘긴다(4.7).
 - `ImeMirror` 의 `TextWatcher` + `BaseInputConnection` 조합 범위(`getComposingSpanStart/End`)를 읽어, 바뀔 때마다 `imeState(text, compStart, compEnd)` 를 보낸다.
 - Rust `ime.rs` 가 직전 상태와 비교해 `ImeEvent` 와 `typed`/`backspace_pressed` 로 바꾼다:
   - 확정 부분이 늘었으면 → `Commit(늘어난 글자)`
