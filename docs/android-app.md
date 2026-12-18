@@ -147,7 +147,8 @@ loop {
 `set_navigation_wake` 의 훅은 같은 채널에 `Command::Wake` 를 넣는다(백그라운드 로더가 문서를 다 받으면 프레임이 돈다).
 
 ### 4.7 `ImeRequest` 에 값·종류 더하기
-지금 `ImeRequest` 는 `allowed` 와 `cursor` 만 있다(`crates/mb-page/src/state/ime.rs`). 미러를 맞추려면 `value: String`(포커스된 칸·주소창의 지금 값)과 `password: bool` 을 더한다. 데스크톱 셸은 안 써도 되고, 엔진이 값을 이미 들고 있어 계산은 작다. 비밀번호 값은 안드로이드 쪽에서도 로그에 남기지 않는다. 엔진 쪽에서 스크립트가 값을 바꾸면(예: 자동 완성) 다음 `ime_request` 비교에서 달라진 값을 보고 미러를 다시 맞춘다(조합 중이면 조합을 먼저 끝냄).
+지금 `ImeRequest` 는 `allowed` 와 `cursor` 만 있다(`crates/mb-page/src/state/ime.rs`). 미러를 맞추려면 `value: String`(포커스된 칸·주소창의 지금 값)과 `password: bool` 을 더한다. 데스크톱 셸은 안 써도 되고, 엔진이 값을 이미 들고 있어 계산은 작다. 비밀번호 값은 안드로이드 쪽에서도 로그에 남기지 않는다. **미러 재설정은 바깥 변경에만**: 조합 중에는 `Preedit` 하나하나가 칸 값을 바꾸므로(`state/ime.rs::replace_composition`), 값이 바뀔 때마다 미러를 다시 맞추면 엔진이 우리 입력을 되돌려 보낸 것까지 조합을 끊는다. 그래서 `onIme` 는 **포커스가 바뀌거나**(다른 칸·주소창으로, IME 켜짐/꺼짐, 비밀번호 여부) **바깥에서 값이 바뀐 때만** 보낸다. 판정은 엔진 스레드의 `ime.rs` 브리지가 한다: 입력 세션을 열 때의 칸 값(`base`)과 지금까지 적용한 미러 상태로 "기대 값"을 계산해 두고, 프레임 뒤 실제 칸 값이 기대 값과 다를 때만(스크립트가 값을 바꿈, 자동 완성 등) 재설정 콜백을 보낸다. 우리 입력의 메아리는 기대 값과 같으므로 콜백이 없다.
+**순서 번호**: `imeState` 는 미러가 매기는 증가 번호 `rev` 를 함께 보내고, 재설정 콜백은 브리지가 마지막으로 적용한 `rev` 를 싣는다. Kotlin 은 콜백의 `rev` 가 지금 미러 번호보다 작으면(그 사이 사용자가 더 쳤음) 무시한다 — 바깥 변경이 아직 남아 있으면 다음 프레임에 브리지가 다시 알린다. 재설정할 때 조합 중이면 `finishComposingText` 로 끝낸 뒤 값을 바꾼다.
 
 ## 5. 경계 API (JNI)
 
@@ -157,11 +158,11 @@ Kotlin → Rust (모두 **채널에 넣고 바로 돌아온다**, 엔진을 기�
 |---|---|
 | `start(filesDir: String, density: Float, darkMode: Boolean, startUrl: String?)` | 엔진 스레드 시작(한 번). 글꼴 목록 준비 |
 | `surfaceCreated(surface: Surface)` / `surfaceChanged(w, h)` | `ANativeWindow_fromSurface`, `setBuffersGeometry(w, h, RGBA_8888)`, 다음 프레임 전체 다시 그림 |
-| `surfaceDestroyed()` | 엔진이 `ANativeWindow` 를 놓을 때까지 **막는다**(래치, 최대 1초) — 8절 |
+| `surfaceDestroyed()` | 공유 슬롯에서 `ANativeWindow` 를 빼서 놓는다. 엔진이 복사 중이면 그 복사(수 ms)가 끝날 때까지만 막힌다 — 8절 |
 | `touch(action, x, y, timeMs)` | 손가락 하나의 down/move/up/cancel (물리 px). 제스처 판정은 Rust `gesture.rs` |
 | `fling(vy)` | Kotlin `OverScroller` 대신 Rust 가 감속 스크롤을 프레임마다 나눠 넣음(초당 px) |
 | `key(code, down)` | 하드웨어 키·키보드의 Enter/Backspace/Tab/Escape/화살표 |
-| `imeState(text, compStart, compEnd)` | 숨은 `EditText` 의 값과 조합 범위가 바뀔 때마다 통째로 |
+| `imeState(rev, text, compStart, compEnd)` | 숨은 `EditText` 의 값과 조합 범위가 바뀔 때마다 통째로, 증가 번호 `rev` 와 함께(4.7) |
 | `back()` | 시스템 뒤로 → `back_pressed` (엔진 기록이 없으면 false 를 돌려줘 앱 종료) |
 | `feedback(note: String)` | 지금 캔버스 픽셀·URL·로그 끝을 파일로 — 10절 |
 | `setDark(Boolean)` | 시스템 테마 변경 |
@@ -170,7 +171,7 @@ Rust → Kotlin (엔진 스레드에서 `JavaVM::attach_current_thread` 후 `Han
 
 | 콜백 | 의미 |
 |---|---|
-| `onIme(allowed, isPassword, x, y, w, h, value)` | `BrowserState::ime_request()` 가 바뀜 → 키보드 열기/닫기, 미러 초기화 |
+| `onIme(allowed, isPassword, x, y, w, h, value, rev)` | 포커스 바뀜 또는 바깥 값 변경일 때만(4.7) → 키보드 열기/닫기, 미러 초기화. 칸 위치만 바뀌면 `onImeRect(x, y, w, h)` 따로 |
 | `onUrl(url, canBack, canForward)` | 주소·뒤로 가능 여부(시스템 뒤로 처리·피드백 메모용) |
 | `onFeedbackSaved(path)` | 공유 인텐트 띄우기 |
 | `onEngineCrashed(message)` | 엔진 스레드가 패닉 → "엔진 멈춤" 화면 + 피드백 버튼 유지 |
@@ -199,9 +200,9 @@ Rust → Kotlin (엔진 스레드에서 `JavaVM::attach_current_thread` 후 `Han
 | move, 누른 곳에서 8dp 이내 | 아직 탭 후보 | — |
 | move, 8dp 넘음 | **스크롤** — 그때부터 탭 취소 | 프레임마다 `mouse_position = 손가락 위치`, `scroll_y = Δy_css / 24` (`PX_PER_WHEEL_TICK`; Δy 는 손가락 좌표 변화, 위로 밀면 음수) — 엔진이 `wheel = -scroll_y × 24` 로 한 번 뒤집으므로(`state/events.rs`) 위로 밀면 offset 이 늘어 페이지가 손가락을 따라 올라간다. 휠과 같은 길이라 손가락 아래 안쪽 스크롤 상자가 먼저 움직임 |
 | up, 탭 후보 | **탭** | 프레임 1: `mouse_position` + `left_mouse_pressed = true` + `left_mouse_held = true` (hover·mousedown·포커스, 크롬 버튼도 이 edge 로 동작 — `state/pointer.rs`·`state/events.rs`) · 프레임 2: 같은 `mouse_position`, `left_mouse_pressed = false`, `left_mouse_held = false` (mouseup·click). 데스크톱 셸도 `left_mouse_pressed` 를 "직전 프레임엔 안 눌림 → 이번 프레임 눌림" edge 로 만든다(`mb-shell/src/window.rs`) |
-| up, 스크롤 중 | 남은 속도 → `fling` | 감속 곡선으로 프레임마다 `scroll_y` |
+| up, 스크롤 중 | 남은 속도 → `fling` | 감속 곡선으로 프레임마다 `scroll_y`. **플링이 끝날 때까지 `mouse_position` 을 손가락을 뗀 자리로 유지**한다 — 휠 대상(안쪽 `overflow: auto` 상자)을 포인터 위치로 찾으므로(`mb-render/src/view/hit.rs`, `state/events.rs` 의 `wheel_element`) 위치를 지우면 남은 플링이 바깥 페이지로 넘어간다. 새 손가락이 닿으면 플링을 멈춘다 |
 | 500ms 누르고 안 움직임 | 길게 누름 | v1: 탭과 같게(호버 확인용). 문맥 메뉴는 없음 |
-| up 뒤 | 마우스 떠남 | `mouse_position = None` (hover 가 남지 않게 — 결정 [15절 Q4](#15-정한-것-2026-12-19-사용자-확정)) |
+| 탭이 끝난 뒤 / 플링이 끝난 뒤 | 마우스 떠남 | `mouse_position = None` (hover 가 남지 않게 — 결정 [15절 Q4](#15-정한-것-2026-12-19-사용자-확정)). 플링 동안은 위 줄대로 위치를 남긴다 |
 
 - 가로 스크롤(`scroll_x`)은 엔진 `WindowInput` 에 사람용 필드가 없다 — v1 은 세로만. 필요하면 엔진에 `scroll_x` 를 더하는 작은 변경(별도 단계).
 - `scroll_moves`(정확한 이동)는 에이전트 전용이라 쓰지 않는다.
@@ -210,7 +211,7 @@ Rust → Kotlin (엔진 스레드에서 `JavaVM::attach_current_thread` 후 `Han
 ### 7.2 한글 입력 (A4)
 - 엔진 IME 모델: `ime_request()` 가 "지금 글자 칸에 포커스, 비밀번호 아님"이면 IME 를 켜라고 한다. 들어오는 것은 `ImeEvent::Preedit(조합 글자)` / `Commit(확정 글자)` / `Disabled`. **엔진의 캐럿은 항상 값 끝**이고 조합도 값 끝이다(`state/ime.rs` 머리말).
 - Kotlin: `onIme(allowed=true)` 가 오면 0×0 투명 `EditText`(`ImeMirror`)에 포커스를 주고 `showSoftInput`. 미러는 **포커스된 칸의 지금 값으로 시작**하고 선택은 끝에 둔다(엔진 캐럿이 늘 끝이므로). 그래야 키보드가 Backspace 키 대신 `deleteSurroundingText` 로 기존 글자를 지워도 미러 값이 줄고, 아래 차이 계산이 그만큼 `backspace_pressed` 를 낸다. 값과 비밀번호 여부는 엔진의 `ImeRequest` 에 더해 넘긴다(4.7).
-- `ImeMirror` 의 `TextWatcher` + `BaseInputConnection` 조합 범위(`getComposingSpanStart/End`)를 읽어, 바뀔 때마다 `imeState(text, compStart, compEnd)` 를 보낸다.
+- `ImeMirror` 의 `TextWatcher` + `BaseInputConnection` 조합 범위(`getComposingSpanStart/End`)를 읽어, 바뀔 때마다 `imeState(rev, text, compStart, compEnd)` 를 보낸다.
 - Rust `ime.rs` 가 직전 상태와 **글자 내용으로** 비교해 `ImeEvent` 와 `backspace_pressed` 로 바꾼다(길이만 보면 예측 입력이 `teh` → `the` 처럼 같은 길이로 고친 것을 놓친다):
   1. 확정 부분(조합 앞)끼리 공통 앞부분을 찾는다(문자 단위).
   2. 직전 확정 부분에서 공통 앞부분 뒤에 남은 글자 수만큼 `backspace_pressed` — 직전에 조합이 있었으면 먼저 `Preedit("")` 로 조합을 끝낸 뒤.
@@ -232,7 +233,10 @@ Rust → Kotlin (엔진 스레드에서 `JavaVM::attach_current_thread` 후 `Han
 - **UI 스레드**: 뷰·제스처·IME 미러. JNI 함수는 채널에 넣기만 하므로 막히지 않는다(ANR 없음).
 - **엔진 스레드**: `BrowserState` 를 만들고 쥔다(`!Send`). `ANativeWindow` 도 이 스레드만 만진다.
 - **엔진 안의 스레드**: 지금처럼 내비게이션 로더 등 엔진이 스스로 만드는 백그라운드 스레드. 바뀌지 않음.
-- `surfaceDestroyed`: 안드로이드는 이 콜백이 돌아오면 표면을 없앤다. Kotlin 이 `surfaceDestroyed()` 를 부르면 Rust 가 `Command::DropSurface(래치)` 를 넣고 엔진이 표면을 놓은 뒤 래치를 연다. Kotlin 은 그때까지 기다린다(최대 1초, 넘으면 로그 남기고 진행).
+- `surfaceDestroyed`: 안드로이드는 이 콜백이 돌아오면 표면을 없애고, 그 전에 그리기 스레드가 표면 접근을 멈춰야 한다. 명령 채널은 엔진이 `display_scene` 안에 있는 동안(레이아웃 감시는 넘침을 알리기만 하고 끊지 않음, `state/budget.rs`) 읽히지 않으므로 쓰지 않는다. 대신 `ANativeWindow` 를 **`Mutex<Option<NativeWindow>>` 슬롯**에 두고:
+  - 엔진은 복사 단계에서만 슬롯을 잠그고, 잠근 채로 `Some` 인지 보고 `lock` → 복사 → `unlockAndPost` 한 뒤 푼다. `None` 이면 복사를 건너뛴다.
+  - `surfaceDestroyed()` 는 UI 스레드에서 슬롯을 잠그고 `take()` 해 놓는다. 엔진이 복사 중이면 그 복사가 끝날 때까지만 기다리고(수 ms), 레이아웃·래스터 중이면 바로 잠긴다.
+  - 그래서 시간 초과가 없고, 콜백이 돌아온 뒤에는 엔진이 표면을 만질 길이 없다. `surfaceCreated`/`surfaceChanged` 는 같은 슬롯에 새 창을 넣고 엔진에 "전체 다시 그림" 명령을 보낸다.
 - `onPause`/`onStop`: 표면이 없어지므로 엔진은 그리지 않지만 `display_scene` 은 1초 하한으로 계속 불러 JS 타이머·로드가 돈다(4.6). v1 은 그대로 둔다(테스트 앱). 배터리가 문제면 `onStop` 에 `Command::Pause`(타이머 멈춤)를 더한다.
 - 프로세스가 죽었다 살아나면: 마지막 URL 만 `SharedPreferences` 에 두고 다시 연다. 페이지 상태 복원은 안 함.
 - 로그: `android_logger` 를 `init_once` 로, 태그 `mb`. 엔진의 `eprintln!` 은 안드로이드에서 사라지므로 stderr 를 logcat 으로 돌리는 작은 펌프(파이프 + 스레드)를 시작 때 건다 — 엔진 코드는 안 바꾼다.
