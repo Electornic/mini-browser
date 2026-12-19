@@ -1080,3 +1080,36 @@ fn a_flex_items_z_index_needs_no_position() {
         assert_eq!(on_box, expected != BLUE, "hit: {display} {z}");
     }
 }
+
+#[test]
+fn an_image_takes_its_boxs_opacity() {
+    // A lazy loader's `opacity: 0` hides the picture until its `load`
+    // (yna); an ancestor's opacity multiplies in, like the box's other
+    // paint. Background pictures too.
+    let css = |own: &str, parent: &str| {
+        format!(
+            "body {{ margin: 0; }} .w {{ opacity: {parent}; }} \
+             img {{ display: block; width: 100px; height: 40px; opacity: {own}; }}"
+        )
+    };
+    assert_ne!(pixel(&view_with_image(IMG, &css("0", "1")), 50, 20), BLUE);
+    assert_eq!(
+        pixel(&view_with_image(IMG, &css("0", "1")), 50, 20),
+        0xffffff
+    );
+    assert_eq!(pixel(&view_with_image(IMG, &css("1", "1")), 50, 20), BLUE);
+    // Half of half: a quarter of the blue over white.
+    let quarter = pixel(&view_with_image(IMG, &css("0.5", "0.5")), 50, 20);
+    let (r, b) = ((quarter >> 16) & 0xff, quarter & 0xff);
+    assert!((185..=200).contains(&r) && b == 0xff, "{quarter:06x}");
+
+    let html = r#"<!DOCTYPE html><html><body><div class="bg"></div></body></html>"#;
+    let css = |opacity: &str| {
+        format!(
+            "body {{ margin: 0; }} .bg {{ width: 100px; height: 40px; opacity: {opacity}; \
+             background-image: url(a.png); background-size: 100% 100%; }}"
+        )
+    };
+    assert_eq!(pixel(&view_with_image(html, &css("1")), 50, 20), BLUE);
+    assert_eq!(pixel(&view_with_image(html, &css("0")), 50, 20), 0xffffff);
+}

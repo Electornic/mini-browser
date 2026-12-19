@@ -123,7 +123,7 @@ cargo fmt --all
 scripts/verify.sh <라벨> --base <앞 라벨> --corpus-base <앞 라벨> --added-tests --base-columns --corpus
 ```
 
-테스트 baseline 은 **1875** (workspace 합계 — 2026-12-19 실사이트 회귀: 그림 한계 폭·페인트 순서·숨은 입력; 그 앞 1868 은 `width: max-content`·감싸는 세로 플렉스 폭, 1842 은 그림의 원래 크기·비율, 1832 은 레거시 블록 경로의 부모–자식 여백 겹침, 1823 은 줄 앞뒤 공백·`&nbsp;` 처리, 1819 는 `<body onload>` → window 처리기, 1814 는 WPT reftest 러너 0단계: doctype 문서·XHTML 열기). `#[ignore]` 는 퍼저 긴 실행 3개뿐 — 합계에 없음(라이브 QA 진단 `live_qa.rs` 10개·`compat6` 12개는 7차·6차에 모두 뗐다). 수가 바뀐 이력은 [docs/history.md](docs/history.md#테스트-기준선-이력). 작업 중 카운트가 변하면 의도된 건지 확인하고 commit message 에 명시 — 그리고 이 줄을 고치고 `history.md` 에 한 줄을 덧붙인다.
+테스트 baseline 은 **1890** (workspace 합계 — 2026-12-19 그림 `load` 이벤트·그림의 `opacity`; 그 앞 1875 는 실사이트 회귀: 그림 한계 폭·페인트 순서·숨은 입력, 1868 은 `width: max-content`·감싸는 세로 플렉스 폭, 1842 은 그림의 원래 크기·비율, 1832 은 레거시 블록 경로의 부모–자식 여백 겹침, 1823 은 줄 앞뒤 공백·`&nbsp;` 처리, 1819 는 `<body onload>` → window 처리기, 1814 는 WPT reftest 러너 0단계: doctype 문서·XHTML 열기). `#[ignore]` 는 퍼저 긴 실행 3개뿐 — 합계에 없음(라이브 QA 진단 `live_qa.rs` 10개·`compat6` 12개는 7차·6차에 모두 뗐다). 수가 바뀐 이력은 [docs/history.md](docs/history.md#테스트-기준선-이력). 작업 중 카운트가 변하면 의도된 건지 확인하고 commit message 에 명시 — 그리고 이 줄을 고치고 `history.md` 에 한 줄을 덧붙인다.
 
 Rust 1.100.1 핀 (`rust-toolchain.toml` — 5.5차 5b, 2026-12-06; 앞은 1.94.1).
 
@@ -236,6 +236,7 @@ Rust 1.100.1 핀 (`rust-toolchain.toml` — 5.5차 5b, 2026-12-06; 앞은 1.94.1
 - [MutationObserver 기록은 스크립트 API 층에서](docs/gotchas/js.md#mutationobserver-기록은-스크립트-api-층에서-호환성-6차-2a) — DOM 을 바꾸는 새 스크립트 진입점은 `mutation.rs` 의 `queue_*` + `schedule` 을 부를 것. 엔진 상태 쓰기는 `_state` 쓰개.
 - [`focus()`·`blur()`·응답 `headers`](docs/gotchas/js.md#focusblur응답-headers-호환성-6차-2d) — 스크립트 포커스는 활성화 큐로 호스트가 옮김(이벤트는 호출 뒤). 전역 `Headers`·요청 본문(`Blob`·`FormData`·`URLSearchParams`)은 7차 2c.
 - [문서 스크립트의 순서](docs/gotchas/js.md#문서-스크립트의-순서-호환성-5차-3a)
+- [`<img>` 의 `load`와 상태](docs/gotchas/js.md#img-의-load와-상태-그림-load-이벤트) — 요청 키는 페인터의 그림 표 키와 같아야 한다. 새 `<img>` 는 아레나 칸으로 찾고, 이벤트는 `DOMContentLoaded` 뒤·window `load` 앞. 그림의 `opacity` 와 짝.
 - [ES 모듈](docs/gotchas/js.md#es-모듈-호환성-5차-3d)
 - [rquickjs 기본 eval 은 strict](docs/gotchas/js.md#rquickjs-기본-eval-은-strict) — `EvalOptions::default()` 는 `strict: true` 다.
 

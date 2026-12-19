@@ -108,6 +108,7 @@ fn tinted(
         tile: Some(tile),
         tint: Some(color),
         repeat: repeat_x || repeat_y,
+        opacity: 1.0,
     }))
 }
 

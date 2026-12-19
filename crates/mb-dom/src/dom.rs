@@ -576,6 +576,14 @@ impl Document {
         self.nodes.iter().filter(|slot| slot.is_some()).count()
     }
 
+    /// Arena slots handed out so far (live or tombstoned). Ids are given
+    /// out in order and never reused within a document, so the slots past
+    /// an earlier count are exactly the nodes made since (`js/images.rs`
+    /// finds new `<img>` elements this way).
+    pub fn slot_count(&self) -> usize {
+        self.nodes.len()
+    }
+
     pub fn get(&self, id: NodeId) -> Option<&NodeData> {
         self.nodes.get(id.index())?.as_ref()
     }
@@ -812,6 +820,14 @@ impl Document {
     }
 
     /// A `<template>`'s content fragment, if it has one yet.
+    /// `id` is some `<template>`'s content fragment (its nodes are inert —
+    /// `js/images.rs` loads no image in one).
+    pub fn is_template_content(&self, id: NodeId) -> bool {
+        self.template_contents
+            .values()
+            .any(|&content| content == id)
+    }
+
     pub fn template_content(&self, template: NodeId) -> Option<NodeId> {
         self.template_contents.get(&template).copied()
     }

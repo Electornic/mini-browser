@@ -445,6 +445,8 @@ impl BrowserState {
                 (self.error_entry(error_title, &error), None)
             }
         };
+        // The deferred images are the new document's (`js/images.rs`).
+        self.expected_images = deferred.images.iter().map(|u| u.to_string()).collect();
         match landing {
             Landing::Push => self.commit_navigation(entry),
             Landing::Replace => self.restore_entry(entry),

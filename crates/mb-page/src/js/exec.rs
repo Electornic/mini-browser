@@ -305,6 +305,52 @@ impl JsRuntime {
         true
     }
 
+    /// `<img>` requests (`images.rs`): pick up new elements and `src`
+    /// changes, take finished downloads (all of them, waiting, unless the
+    /// shell said not to wait), then fire `load` / `error` as tasks.
+    /// Returns whether any fired.
+    fn run_image_tasks(&mut self) -> bool {
+        self.refresh_images();
+        self.images.borrow_mut().poll(self.wait_for_downloads.get());
+        // The ones queued now (handlers may queue more: the next turn of
+        // the loop takes those).
+        let queued = self.images.borrow().queued_events();
+        if queued == 0 {
+            return false;
+        }
+        for _ in 0..queued {
+            // Each handler may have changed another image's `src`: look
+            // again before taking the next event.
+            self.refresh_images();
+            let Some(task) = self.images.borrow_mut().next_event() else {
+                break;
+            };
+            self.context.with(|ctx| {
+                let globals = ctx.globals();
+                let _ = match task {
+                    images::ImageTask::Settled {
+                        node,
+                        ok,
+                        generation,
+                    } => globals
+                        .get::<_, Function<'_>>("__mb_image_settled")
+                        .and_then(|f| f.call::<_, ()>((node, ok, generation))),
+                    images::ImageTask::Superseded { node, generation } => globals
+                        .get::<_, Function<'_>>("__mb_image_superseded")
+                        .and_then(|f| f.call::<_, ()>((node, generation))),
+                };
+            });
+            self.drain_microtasks();
+        }
+        true
+    }
+
+    fn refresh_images(&self) {
+        let document = self.dom.borrow();
+        let base = crate::net::Url::parse(&self.location_url.borrow()).ok();
+        self.images.borrow_mut().refresh(&document, base.as_ref());
+    }
+
     // Evaluate `source` and render the completion value through
     // `__mb_display`, catching a JS exception as message + stack.
     fn eval_and_display(
@@ -482,11 +528,13 @@ impl JsRuntime {
             let toggled = self.fire_details_toggles();
             let links_settled = self.run_link_tasks();
             let scripts_ran = self.run_script_tasks();
+            let images_settled = self.run_image_tasks();
             if !microtask_progress
                 && timers_fired == 0
                 && !toggled
                 && !links_settled
                 && !scripts_ran
+                && !images_settled
             {
                 break;
             }

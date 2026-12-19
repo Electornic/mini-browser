@@ -148,6 +148,7 @@ fn collects_image_commands_from_layout_tree() {
             tile: None,
             tint: None,
             repeat: false,
+            opacity: 1.0,
         })]
     );
 }

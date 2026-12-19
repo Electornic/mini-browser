@@ -407,7 +407,10 @@ impl BrowserState {
         }
         // Deferred images (4b) wake the window through the navigation
         // hook; without one, look again soon.
-        if self.pending_images.is_some() && self.navigation_wake.is_none() {
+        // So do images a page's scripts asked for (`js/images.rs`).
+        if (self.pending_images.is_some() || self.js.has_image_downloads())
+            && self.navigation_wake.is_none()
+        {
             sooner(Duration::from_millis(16));
         }
         if let Some(deadline) = self.js.next_timer_deadline() {
@@ -452,6 +455,7 @@ impl BrowserState {
     /// inside `poll_pending_navigation` still drains a finished load
     /// whenever the next frame happens to run.
     pub fn set_navigation_wake(&mut self, hook: Arc<dyn Fn() + Send + Sync>) {
+        self.js.set_image_wake(Some(hook.clone()));
         self.navigation_wake = Some(NavigationWake::from_arc(hook));
     }
 }
