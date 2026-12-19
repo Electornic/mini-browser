@@ -101,3 +101,58 @@ fn a_stretched_flex_image_takes_its_width_from_the_line_height() {
         );
     }
 }
+
+#[test]
+fn a_pictures_ratio_holds_for_its_content_box_under_border_box_sizing() {
+    // A natural ratio is the content box's: 100px border box, 10px
+    // padding → 80 wide, 40 tall (Codex review on PR #6 — 30 before).
+    for legacy in ["", LEGACY] {
+        let layout = page_with_image(
+            &format!(
+                r#"<div><img class="i" src="a.png" style="display: block; width: 100px; height: auto; padding: 10px; box-sizing: border-box">{legacy}</div>"#
+            ),
+            "",
+            100,
+            50,
+        );
+        assert_eq!(
+            size(&layout, "i"),
+            (80.0, 40.0),
+            "legacy={}",
+            !legacy.is_empty()
+        );
+    }
+}
+
+#[test]
+fn a_flex_row_reserves_an_images_ratio_width() {
+    // `height: 20px` on a 100×50 picture: 40 wide, and its next item
+    // starts there — taffy used to reserve the natural 100 (Codex review
+    // on PR #6).
+    let layout = page_with_image(
+        r#"<div class="row"><img class="i" src="a.png" style="display: block; height: 20px; flex-shrink: 0"><div class="next"></div></div>"#,
+        ".row { display: flex; } .next { width: 10px; height: 10px; }",
+        100,
+        50,
+    );
+    assert_eq!(size(&layout, "i"), (40.0, 20.0));
+    assert_eq!(by_class(&layout, "next").dimensions.content.x, 40.0);
+}
+
+#[test]
+fn a_stretched_ratio_item_goes_through_its_border_box() {
+    // `aspect-ratio: 2` under `box-sizing: border-box` in a 100px row: the
+    // 100px-tall border box is 200 wide, so the content is 180 (Codex
+    // review on PR #6 — 160 before). The legacy flex's transfer; taffy
+    // sizes such an item itself.
+    {
+        let legacy = LEGACY;
+        let layout = page(
+            &format!(r#"<div class="row"><div class="i"></div>{legacy}</div>"#),
+            ".row { display: flex; height: 100px; } \
+             .i { aspect-ratio: 2; box-sizing: border-box; padding: 10px; flex-shrink: 0; }",
+            (800.0, 600.0),
+        );
+        assert_eq!(size(&layout, "i").0, 180.0);
+    }
+}

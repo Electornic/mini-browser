@@ -7,6 +7,7 @@ use super::inline::{
     layout_flex_item_at_width, layout_grid_item, layout_inline_block_node, layout_out_of_flow,
     measure_inline_block_node,
 };
+use super::properties::ratio_holds_for_border_box;
 use super::{
     LayoutBox, aspect_ratio, clamp_height, clamp_width, containing_block_height, has_height_limits,
     has_width_limits, in_intrinsic_probe, is_display_none, is_layout_whitespace_text,
@@ -155,7 +156,16 @@ pub(super) fn layout_flex_children(
                 + d.padding.top
                 + d.padding.bottom;
             let content_height = clamp_height(child, (cross - edges).max(0.0));
-            force_item_content_main(&mut boxes[i], content_height * ratio, direction);
+            // Through the box the ratio holds for (a CSS ratio under
+            // `box-sizing: border-box` — the border box).
+            let content_width = if ratio_holds_for_border_box(child) {
+                let vertical = d.border.top + d.border.bottom + d.padding.top + d.padding.bottom;
+                let horizontal = d.border.left + d.border.right + d.padding.left + d.padding.right;
+                ((content_height + vertical) * ratio - horizontal).max(0.0)
+            } else {
+                content_height * ratio
+            };
+            force_item_content_main(&mut boxes[i], content_width, direction);
         }
         if let Some(basis) = flex_basis_content_main(child, main_size) {
             force_item_content_main(&mut boxes[i], basis, direction);

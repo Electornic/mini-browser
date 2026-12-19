@@ -254,10 +254,22 @@ pub(crate) fn definite_height(node: &StyledNode) -> Option<f32> {
 /// picture's, else its `width`/`height` attributes' (HTML maps them to
 /// `aspect-ratio: auto w / h` — a picture still on its way keeps its box).
 pub(crate) fn aspect_ratio(node: &StyledNode) -> Option<f32> {
+    css_aspect_ratio(node).or_else(|| natural_ratio(node))
+}
+
+/// The `aspect-ratio` property's own ratio, if it has one.
+fn css_aspect_ratio(node: &StyledNode) -> Option<f32> {
     match node.value("aspect-ratio") {
         Some(Value::Number(ratio)) if *ratio > 0.0 && ratio.is_finite() => Some(*ratio),
-        _ => natural_ratio(node),
+        _ => None,
     }
+}
+
+/// Whether the box's ratio holds for its border box: a CSS `aspect-ratio`
+/// does under `box-sizing: border-box`; a natural ratio (a picture's) is
+/// always its content box's (CSS Sizing 4 §5.1).
+pub(crate) fn ratio_holds_for_border_box(node: &StyledNode) -> bool {
+    is_border_box(node) && css_aspect_ratio(node).is_some()
 }
 
 /// An `<img>`'s natural ratio — see [`aspect_ratio`].
@@ -295,7 +307,7 @@ pub(crate) fn ratio_content_height(
     if definite_height(node).is_some() {
         return None;
     }
-    let height = if is_border_box(node) {
+    let height = if ratio_holds_for_border_box(node) {
         (content_width + horizontal_edges(node, base)) / ratio - vertical_edges(node, base)
     } else {
         content_width / ratio
@@ -308,7 +320,7 @@ pub(crate) fn ratio_content_height(
 pub(crate) fn ratio_content_width(node: &StyledNode, base: f32) -> Option<f32> {
     let ratio = aspect_ratio(node)?;
     let height = definite_height(node)?;
-    let width = if is_border_box(node) {
+    let width = if ratio_holds_for_border_box(node) {
         (height + vertical_edges(node, base)) * ratio - horizontal_edges(node, base)
     } else {
         height * ratio

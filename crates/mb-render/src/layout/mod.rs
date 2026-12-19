@@ -368,6 +368,13 @@ pub(super) fn intrinsic_width(node: &StyledNode) -> Option<f32> {
         // An image's natural width (its loaded picture) when it has no
         // `width` attribute; 200 while there is neither.
         NodeType::Element(element) if element.tag_name == "img" => {
+            // With a definite height the width follows the ratio — taffy
+            // reads this as the leaf's width (`boundary_taffy_style`).
+            if attribute_length(element, "width").is_none()
+                && let Some(width) = ratio_content_width(node, 0.0)
+            {
+                return Some(width);
+            }
             let width = attribute_length(element, "width")
                 .or_else(|| images::natural_size(node).map(|(width, _)| width))
                 .unwrap_or(200.0);
