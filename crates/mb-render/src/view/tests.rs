@@ -1113,3 +1113,18 @@ fn an_image_takes_its_boxs_opacity() {
     assert_eq!(pixel(&view_with_image(html, &css("1")), 50, 20), BLUE);
     assert_eq!(pixel(&view_with_image(html, &css("0")), 50, 20), 0xffffff);
 }
+
+#[test]
+fn an_img_srcset_reading_vh_makes_the_view_height_dependent() {
+    // `sizes="100vh"` picks by the height: a height-only resize must
+    // rebuild the view (Codex review on PR #10). A width-only `sizes`
+    // doesn't.
+    let html = |sizes: &str| {
+        format!(
+            r#"<html><body><img srcset="/a.png 400w, /b.png 800w" sizes="{sizes}"></body></html>"#
+        )
+    };
+    assert!(page_view(&html("100vh"), "").reads_viewport_height);
+    assert!(page_view(&html("(orientation: portrait) 50vw, 300px"), "").reads_viewport_height);
+    assert!(!page_view(&html("50vw"), "").reads_viewport_height);
+}

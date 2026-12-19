@@ -9,9 +9,6 @@
 //! unmasked — an approximation; the icon boxes have none of those. A
 //! gradient mask isn't drawn (the box paints unmasked, as before).
 
-use std::cell::RefCell;
-use std::collections::{HashMap, VecDeque};
-use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
 use crate::css::{BackgroundSize, SizeAxis, Value};
@@ -119,8 +116,9 @@ type Decoded = (usize, usize, Rc<Vec<u32>>);
 /// speaks http(s), and the daum / naver / kakaocorp masks are `data:`
 /// SVGs, often behind `var()`.
 fn mask_image(raw: &str, ctx: &PaintContext) -> Option<Decoded> {
-    if raw.len() > 5 && raw[..5].eq_ignore_ascii_case("data:") {
-        return data_image(raw);
+    if crate::image_source::is_data_url(raw) {
+        let image = crate::image_source::data_image(raw)?;
+        return Some((image.width, image.height, image.pixels));
     }
     let key = if raw.contains("://") {
         raw.to_string()
@@ -129,52 +127,4 @@ fn mask_image(raw: &str, ctx: &PaintContext) -> Option<Decoded> {
     };
     let image = ctx.images.get(&key)?;
     Some((image.width, image.height, Rc::new(image.pixels.clone())))
-}
-
-/// Decoded `data:` images by URL (hash and length): the display list is
-/// rebuilt on every change, and decoding an SVG each time would show in a
-/// scroll. Failures are kept too (`None`). Evicted oldest first past
-/// `BUDGET_PIXELS`.
-struct DataCache {
-    entries: HashMap<(u64, usize), Option<Decoded>>,
-    order: VecDeque<(u64, usize)>,
-    pixels: usize,
-}
-
-const BUDGET_PIXELS: usize = 16 * 1024 * 1024; // 64 MB of `u32`s
-
-thread_local! {
-    static DATA_IMAGES: RefCell<DataCache> = RefCell::new(DataCache {
-        entries: HashMap::new(),
-        order: VecDeque::new(),
-        pixels: 0,
-    });
-}
-
-fn data_image(raw: &str) -> Option<Decoded> {
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    raw.hash(&mut hasher);
-    let key = (hasher.finish(), raw.len());
-    if let Some(hit) = DATA_IMAGES.with(|cache| cache.borrow().entries.get(&key).cloned()) {
-        return hit;
-    }
-    let decoded = crate::resource::data_url_bytes(raw)
-        .and_then(|bytes| crate::resource::decode_image_pixels(&bytes).ok())
-        .map(|(w, h, pixels)| (w, h, Rc::new(pixels)));
-    DATA_IMAGES.with(|cache| {
-        let mut cache = cache.borrow_mut();
-        let size = decoded.as_ref().map_or(0, |(w, h, _)| w * h);
-        while cache.pixels + size > BUDGET_PIXELS {
-            let Some(old) = cache.order.pop_front() else {
-                break;
-            };
-            if let Some(Some((w, h, _))) = cache.entries.remove(&old) {
-                cache.pixels -= w * h;
-            }
-        }
-        cache.pixels += size;
-        cache.order.push_back(key);
-        cache.entries.insert(key, decoded.clone());
-    });
-    decoded
 }

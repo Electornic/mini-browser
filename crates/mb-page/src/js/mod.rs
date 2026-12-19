@@ -502,8 +502,14 @@ impl JsRuntime {
             css_api::register_css_api(&ctx).expect("CSS should register");
             // After events (it keeps `__mb_fire_resource_event`, which the
             // insertion wrapper takes away) and the element prototypes.
-            images::register_images(&ctx, dom.clone(), location_url.clone(), image_loads.clone())
-                .expect("image loading should register");
+            images::register_images(
+                &ctx,
+                dom.clone(),
+                location_url.clone(),
+                viewport.clone(),
+                image_loads.clone(),
+            )
+            .expect("image loading should register");
             function_api::register_function_api(&ctx)
                 .expect("function arguments approximation should register");
             computed_style::register_computed_style(

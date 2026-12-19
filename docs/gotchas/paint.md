@@ -33,7 +33,7 @@
 ### 이미지 픽셀의 위 바이트는 투명도 (호환성 7차 3f)
 - `LoadedImage::pixels` 는 `0xTTRRGGBB` — 흰 바탕에 평탄화한 색 + `TT` = 255 − 알파(`resource::pack_pixel`·`pixel_alpha`). 불투명 픽셀은 예전 `0xRRGGBB` 그대로라 위 바이트를 안 보는 코드는 흰 바탕 그림을 본다. 테스트 픽스처에 ARGB 버릇으로 `0xFF_RR_GG_BB` 를 쓰면 **완전 투명**이다 — 불투명은 위 바이트 0.
 - `draw_image` 는 `RGB − TT` 로 미리 곱한 색을 되찾는다. `ImageCommand.tint` 가 있으면(마스크) 알파만 쓰고 그 색을 칠한다.
-- 인라인 `<svg>` 는 스타일 패스가 SVG 문서로 직렬화(`StyledNode.svg`)하고 래스터가 resvg 로 그린다(`DisplayCommand::Svg`, 스레드 캐시) — 자손은 레이아웃 트리에 없다. `mask-image` 는 배경색만 가린다(`render/mask.rs`), `data:` 마스크는 그릴 때 디코드(캐시).
+- 인라인 `<svg>` 는 스타일 패스가 SVG 문서로 직렬화(`StyledNode.svg`)하고 래스터가 resvg 로 그린다(`DisplayCommand::Svg`, 스레드 캐시) — 자손은 레이아웃 트리에 없다. `mask-image` 는 배경색만 가린다(`render/mask.rs`). `data:` 마스크와 `data:` `<img>` 는 그릴 때 디코드한다(`image_source::data_image` — URL 해시로 든 스레드 캐시, 64MB 넘으면 오래된 것부터 버림. 레이아웃이 먼저 원래 크기를 읽으며 채우고 페인트가 같은 픽셀을 쓴다). `background-image: url(data:…)` 는 아직 안 그린다.
 
 ### Font System
 - `font_system::shared_font_system()` 가 `None` 이면 unit test 환경 — `font_size * 0.75` fallback 으로 토이 측정.

@@ -26,6 +26,7 @@ pub(crate) use mb_style::{css, style};
 
 pub mod chrome;
 pub mod font_system;
+pub mod image_source;
 pub mod input;
 pub mod layout;
 pub mod palette;

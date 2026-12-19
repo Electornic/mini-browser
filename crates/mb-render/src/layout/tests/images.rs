@@ -21,7 +21,9 @@ fn page_with_image(body: &str, css: &str, width: usize, height: usize) -> Layout
     };
     let images = HashMap::from([(url.to_string(), image)]);
     let base = Url::parse("http://t/page.html").unwrap();
-    with_natural_image_sizes(&images, Some(&base), || page(body, css, (800.0, 600.0)))
+    with_natural_image_sizes(&images, Some(&base), Default::default(), || {
+        page(body, css, (800.0, 600.0))
+    })
 }
 
 fn size(layout: &LayoutBox, class: &str) -> (f32, f32) {
@@ -202,7 +204,7 @@ fn an_svgs_own_size_wins_over_its_raster() {
     };
     let images = HashMap::from([(url.to_string(), image)]);
     let base = Url::parse("http://t/page.html").unwrap();
-    let layout = with_natural_image_sizes(&images, Some(&base), || {
+    let layout = with_natural_image_sizes(&images, Some(&base), Default::default(), || {
         page(
             r#"<img class="i" src="a.svg" style="display: block; width: 200px">"#,
             "",
@@ -283,4 +285,43 @@ fn a_cards_inline_image_limit_holds_its_column() {
     );
     assert_eq!(size(&layout, "i"), (128.0, 128.0));
     assert_eq!(size(&layout, "card").0, 150.0);
+}
+
+#[test]
+fn a_srcset_picture_lays_out_at_its_density() {
+    // The lazy-loader shape: a placeholder `src`, the real 100×50 picture
+    // as a `2x` candidate — no `1x` candidate, so `src` would join; here
+    // there is none, so the 2x picture shows at half its pixel size.
+    let layout = page_with_image(
+        r#"<img class="i" srcset="a.png 2x" style="display: block">"#,
+        "",
+        100,
+        50,
+    );
+    assert_eq!(size(&layout, "i"), (50.0, 25.0));
+    // A `w` candidate: 100w in a 50px slot is 2x too.
+    let layout = page_with_image(
+        r#"<img class="i" srcset="a.png 100w" sizes="50px" style="display: block">"#,
+        "",
+        100,
+        50,
+    );
+    assert_eq!(size(&layout, "i"), (50.0, 25.0));
+}
+
+#[test]
+fn a_data_url_picture_has_its_natural_size() {
+    // WPT `flex-aspect-ratio-img-row-008`: a `data:` SVG, 50px wide with a
+    // 200×400 viewBox → 50×100. The image map holds fetched pictures only;
+    // layout decodes a `data:` one itself.
+    let images = HashMap::new();
+    let svg = "data:image/svg+xml,%3Csvg viewBox='0 0 200 400' width='50px' xmlns='http://www.w3.org/2000/svg'%3E%3C/svg%3E";
+    let layout = with_natural_image_sizes(&images, None, Default::default(), || {
+        page(
+            &format!(r#"<img class="i" src="{svg}" style="display: block">"#),
+            "",
+            (800.0, 600.0),
+        )
+    });
+    assert_eq!(size(&layout, "i"), (50.0, 100.0));
 }

@@ -35,10 +35,13 @@
 // `external` here until the host reports them (`external_arrived`), so they
 // are not fetched twice.
 //
-// Approximations: `srcset` / `<picture>` are not read (neither does the
-// painter); setting `src` to the value it already has does not start a new
-// request; `data:` images are decoded for their size and events but not
-// painted (the painter's `Url` speaks http(s) only).
+// The source is the painter's (`image_source::img_source`): a `srcset`
+// candidate for the viewport, else `src`. A `data:` one is decoded here
+// for its size and events; paint and layout decode it themselves
+// (`image_source::data_image` — the image map holds fetched pictures only).
+//
+// Approximations: `<picture>` is not read (neither does the painter);
+// setting `src` to the value it already has does not start a new request.
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -48,7 +51,10 @@ use std::sync::mpsc;
 use rquickjs::{Ctx, Result, convert::List, prelude::Func};
 
 use super::console::{self, ConsoleBuffer};
-use crate::dom::{Document, NodeId};
+use super::platform::SharedViewport;
+use crate::css::media::MediaContext;
+use crate::dom::{AttrMap, Document, NodeId};
+use crate::image_source::{self, is_data_url};
 use crate::net;
 use crate::resource::LoadedImage;
 
@@ -88,6 +94,9 @@ enum State {
 
 struct NodeImage {
     request: Request,
+    /// The source's `srcset` density: `naturalWidth` is the picture's over
+    /// it (a `2x` candidate reports half its pixels).
+    density: f32,
     state: State,
     /// Which request this is (counts up per document): a `decode()` is
     /// bound to the request it was called on.
@@ -139,7 +148,9 @@ pub(crate) struct ImageLoads {
     imgs: Vec<u32>,
     /// Arena slots already looked at.
     scanned: usize,
-    seen_revision: Option<u64>,
+    /// The document revision and viewport of the last scan (a resize can
+    /// change a `srcset` pick).
+    seen: Option<(u64, MediaContext)>,
     /// `load` (true) / `error` waiting for their task.
     events: VecDeque<ImageTask>,
     next_generation: u32,
@@ -169,7 +180,7 @@ impl ImageLoads {
             nodes: HashMap::new(),
             imgs: Vec::new(),
             scanned: 0,
-            seen_revision: None,
+            seen: None,
             events: VecDeque::new(),
             next_generation: 0,
             events_open: false,
@@ -241,12 +252,18 @@ impl ImageLoads {
         !self.fetches.is_empty() || (self.events_open && !self.events.is_empty())
     }
 
-    /// Find new `<img>`s and `src` changes since the last look.
-    pub(crate) fn refresh(&mut self, document: &Document, base: Option<&net::Url>) {
-        if self.seen_revision == Some(document.revision()) {
+    /// Find new `<img>`s and source changes since the last look.
+    pub(crate) fn refresh(
+        &mut self,
+        document: &Document,
+        base: Option<&net::Url>,
+        viewport: &MediaContext,
+    ) {
+        let seen = (document.revision(), *viewport);
+        if self.seen == Some(seen) {
             return;
         }
-        self.seen_revision = Some(document.revision());
+        self.seen = Some(seen);
         for raw in self.scanned..document.slot_count() {
             let id = NodeId::from_raw(raw as u32);
             if is_img(document, id) {
@@ -265,14 +282,20 @@ impl ImageLoads {
             }
         });
         for &raw in &imgs {
-            self.update(document, base, raw);
+            self.update(document, base, viewport, raw);
         }
         self.imgs = imgs;
     }
 
-    /// Bring one `<img>`'s request up to date with its `src` (the scan,
+    /// Bring one `<img>`'s request up to date with its source (the scan,
     /// and a script reading `complete` & co. right after setting `src`).
-    pub(crate) fn update(&mut self, document: &Document, base: Option<&net::Url>, raw: u32) {
+    pub(crate) fn update(
+        &mut self,
+        document: &Document,
+        base: Option<&net::Url>,
+        viewport: &MediaContext,
+        raw: u32,
+    ) {
         let id = NodeId::from_raw(raw);
         let Some(element) = document.element_data(id) else {
             return;
@@ -286,12 +309,11 @@ impl ImageLoads {
             self.drop_request(raw);
             return;
         }
-        let request = request_of(element.attributes.get("src"), base);
-        if self
-            .nodes
-            .get(&raw)
-            .is_some_and(|node| node.request == request)
+        let (request, density) = request_of(&element.attributes, base, viewport);
+        if let Some(node) = self.nodes.get_mut(&raw)
+            && node.request == request
         {
+            node.density = density;
             return;
         }
         // A new request replaces the old one: an event the old one queued
@@ -326,6 +348,7 @@ impl ImageLoads {
             raw,
             NodeImage {
                 request,
+                density,
                 state,
                 generation,
             },
@@ -490,8 +513,8 @@ impl ImageLoads {
             State::Pending => (1, 0, 0, src, generation),
             State::Done(Outcome::Loaded { width, height }) => (
                 2,
-                width.round().max(0.0) as u32,
-                height.round().max(0.0) as u32,
+                (width / node.density).round().max(0.0) as u32,
+                (height / node.density).round().max(0.0) as u32,
                 src,
                 generation,
             ),
@@ -506,32 +529,26 @@ fn is_img(document: &Document, id: NodeId) -> bool {
         .is_some_and(|e| e.tag_name.eq_ignore_ascii_case("img"))
 }
 
-/// The request a `src` makes, keyed as `display_list::img_command` keys the
-/// image map: a value with `://` as written, else resolved against `base`.
-fn request_of(src: Option<&String>, base: Option<&net::Url>) -> Request {
-    let Some(src) = src else {
-        return Request::None;
+/// The request an `<img>` makes and its density: its source (`srcset`
+/// candidate or `src`), keyed as paint and layout key the image map
+/// (`image_source::image_key`).
+fn request_of(
+    attributes: &AttrMap,
+    base: Option<&net::Url>,
+    viewport: &MediaContext,
+) -> (Request, f32) {
+    let Some(source) = image_source::img_source(attributes, viewport) else {
+        return (Request::None, 1.0);
     };
-    if src.trim().is_empty() {
-        return Request::Invalid;
+    let density = if source.density > 0.0 {
+        source.density
+    } else {
+        1.0
+    };
+    match image_source::image_key(source.url, base) {
+        Some(key) => (Request::Url(key), density),
+        None => (Request::Invalid, density),
     }
-    if is_data_url(src.trim_start()) {
-        return Request::Url(src.trim().to_string());
-    }
-    if src.contains("://") {
-        return Request::Url(src.clone());
-    }
-    match base.and_then(|base| base.resolve(src).ok()) {
-        Some(url) => Request::Url(url.to_string()),
-        None => Request::Invalid,
-    }
-}
-
-/// `text` starts with `data:` (any case) — read by `get`, which is `None`
-/// rather than a panic when byte 5 falls inside a character (`한글.png`).
-fn is_data_url(text: &str) -> bool {
-    text.get(..5)
-        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("data:"))
 }
 
 /// Download and decode one image (on a worker).
@@ -565,6 +582,7 @@ pub(super) fn register_images(
     ctx: &Ctx<'_>,
     dom: Rc<RefCell<Document>>,
     location_url: Rc<RefCell<String>>,
+    viewport: SharedViewport,
     loads: SharedImageLoads,
 ) -> Result<()> {
     ctx.globals().set(
@@ -574,7 +592,7 @@ pub(super) fn register_images(
             let base = net::Url::parse(&location_url.borrow()).ok();
             let mut loads = loads.borrow_mut();
             if is_img(&document, NodeId::from_raw(id)) {
-                loads.update(&document, base.as_ref(), id);
+                loads.update(&document, base.as_ref(), &viewport.get(), id);
             }
             List(loads.script_state(id))
         }),
