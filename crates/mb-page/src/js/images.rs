@@ -89,6 +89,30 @@ enum State {
 struct NodeImage {
     request: Request,
     state: State,
+    /// Which request this is (counts up per document): a `decode()` is
+    /// bound to the request it was called on.
+    generation: u32,
+}
+
+/// A task for the element's scripts.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum ImageTask {
+    /// Request `generation` ended: `load` (`ok`) or `error`, then its
+    /// `decode()`s settle.
+    Settled {
+        node: u32,
+        ok: bool,
+        generation: u32,
+    },
+    /// Request `generation` was replaced or dropped while loading: its
+    /// `decode()`s reject. No event (HTML aborts it).
+    Superseded { node: u32, generation: u32 },
+}
+
+impl ImageTask {
+    fn is_settled_for(&self, raw: u32) -> bool {
+        matches!(self, ImageTask::Settled { node, .. } if *node == raw)
+    }
 }
 
 /// A download on a worker: the decoded image (`None` = failed). A `data:`
@@ -117,7 +141,8 @@ pub(crate) struct ImageLoads {
     scanned: usize,
     seen_revision: Option<u64>,
     /// `load` (true) / `error` waiting for their task.
-    events: VecDeque<(u32, bool)>,
+    events: VecDeque<ImageTask>,
+    next_generation: u32,
     /// Parsing is over: events may fire.
     events_open: bool,
     /// Fetched images for the host's map, under the view's key.
@@ -146,6 +171,7 @@ impl ImageLoads {
             scanned: 0,
             seen_revision: None,
             events: VecDeque::new(),
+            next_generation: 0,
             events_open: false,
             arrived: Vec::new(),
             started: 0,
@@ -234,6 +260,7 @@ impl ImageLoads {
                 true
             } else {
                 self.nodes.remove(&raw);
+                self.events.retain(|task| !task.is_settled_for(raw));
                 false
             }
         });
@@ -256,9 +283,7 @@ impl ImageLoads {
             .tree_root(id)
             .is_some_and(|root| document.is_template_content(root))
         {
-            if self.nodes.remove(&raw).is_some() {
-                self.events.retain(|&(node, _)| node != raw);
-            }
+            self.drop_request(raw);
             return;
         }
         let request = request_of(element.attributes.get("src"), base);
@@ -271,32 +296,55 @@ impl ImageLoads {
         }
         // A new request replaces the old one: an event the old one queued
         // and hasn't fired is dropped (HTML aborts it).
-        self.events.retain(|&(node, _)| node != raw);
+        self.drop_request(raw);
+        self.next_generation = self.next_generation.wrapping_add(1);
+        let generation = self.next_generation;
         let state = match &request {
             Request::None => State::Unavailable,
-            Request::Invalid => {
-                self.events.push_back((raw, false));
-                State::Done(Outcome::Broken)
-            }
+            Request::Invalid => State::Done(Outcome::Broken),
             Request::Url(key) => match self.known.get(key) {
-                Some(&outcome) => {
-                    self.events
-                        .push_back((raw, matches!(outcome, Outcome::Loaded { .. })));
-                    State::Done(outcome)
-                }
+                Some(&outcome) => State::Done(outcome),
                 None => {
                     let underway =
                         self.external.contains(key) || self.fetches.iter().any(|f| &f.key == key);
                     if underway || self.start_fetch(key) {
                         State::Pending
                     } else {
-                        self.events.push_back((raw, false));
                         State::Done(Outcome::Broken)
                     }
                 }
             },
         };
-        self.nodes.insert(raw, NodeImage { request, state });
+        if let State::Done(outcome) = state {
+            self.events.push_back(ImageTask::Settled {
+                node: raw,
+                ok: matches!(outcome, Outcome::Loaded { .. }),
+                generation,
+            });
+        }
+        self.nodes.insert(
+            raw,
+            NodeImage {
+                request,
+                state,
+                generation,
+            },
+        );
+    }
+
+    /// Forget `raw`'s request: its unfired event goes, and a request still
+    /// loading tells its `decode()`s.
+    fn drop_request(&mut self, raw: u32) {
+        let Some(old) = self.nodes.remove(&raw) else {
+            return;
+        };
+        self.events.retain(|task| !task.is_settled_for(raw));
+        if old.state == State::Pending {
+            self.events.push_back(ImageTask::Superseded {
+                node: raw,
+                generation: old.generation,
+            });
+        }
     }
 
     /// Start downloading `key` on a worker; `false` past the cap.
@@ -375,7 +423,7 @@ impl ImageLoads {
 
     /// Pending elements whose image is now known: done, event queued.
     fn settle_pending(&mut self) {
-        let mut settled: Vec<(u32, Outcome)> = Vec::new();
+        let mut settled: Vec<(u32, Outcome, u32)> = Vec::new();
         for (&raw, node) in &self.nodes {
             if node.state != State::Pending {
                 continue;
@@ -383,18 +431,21 @@ impl ImageLoads {
             if let Request::Url(key) = &node.request
                 && let Some(&outcome) = self.known.get(key)
             {
-                settled.push((raw, outcome));
+                settled.push((raw, outcome, node.generation));
             }
         }
         // Element creation order — the order their requests started in
         // for a page that sets them one after another.
-        settled.sort_by_key(|&(raw, _)| raw);
-        for (raw, outcome) in settled {
+        settled.sort_by_key(|&(raw, _, _)| raw);
+        for (raw, outcome, generation) in settled {
             if let Some(node) = self.nodes.get_mut(&raw) {
                 node.state = State::Done(outcome);
             }
-            self.events
-                .push_back((raw, matches!(outcome, Outcome::Loaded { .. })));
+            self.events.push_back(ImageTask::Settled {
+                node: raw,
+                ok: matches!(outcome, Outcome::Loaded { .. }),
+                generation,
+            });
         }
     }
 
@@ -411,7 +462,7 @@ impl ImageLoads {
     /// [`Self::refresh`]: a handler that changed another image's `src`
     /// dropped that image's queued event (`update`), so it never fires
     /// for a request that is no longer the element's.
-    pub(crate) fn next_event(&mut self) -> Option<(u32, bool)> {
+    pub(crate) fn next_event(&mut self) -> Option<ImageTask> {
         if !self.events_open {
             return None;
         }
@@ -422,26 +473,29 @@ impl ImageLoads {
         std::mem::take(&mut self.arrived)
     }
 
-    /// `[state, naturalWidth, naturalHeight, currentSrc]` for scripts:
-    /// state 0 = nothing requested, 1 = loading, 2 = loaded, 3 = broken.
-    fn script_state(&self, raw: u32) -> (u8, u32, u32, String) {
+    /// `[state, naturalWidth, naturalHeight, currentSrc, generation]` for
+    /// scripts: state 0 = nothing requested, 1 = loading, 2 = loaded,
+    /// 3 = broken.
+    fn script_state(&self, raw: u32) -> (u8, u32, u32, String, u32) {
         let Some(node) = self.nodes.get(&raw) else {
-            return (0, 0, 0, String::new());
+            return (0, 0, 0, String::new(), 0);
         };
+        let generation = node.generation;
         let src = match &node.request {
             Request::Url(key) => key.clone(),
             _ => String::new(),
         };
         match node.state {
-            State::Unavailable => (0, 0, 0, src),
-            State::Pending => (1, 0, 0, src),
+            State::Unavailable => (0, 0, 0, src, generation),
+            State::Pending => (1, 0, 0, src, generation),
             State::Done(Outcome::Loaded { width, height }) => (
                 2,
                 width.round().max(0.0) as u32,
                 height.round().max(0.0) as u32,
                 src,
+                generation,
             ),
-            State::Done(Outcome::Broken) => (3, 0, 0, src),
+            State::Done(Outcome::Broken) => (3, 0, 0, src, generation),
         }
     }
 }
@@ -483,10 +537,12 @@ fn is_data_url(text: &str) -> bool {
 /// Download and decode one image (on a worker).
 fn fetch(key: &str) -> Fetched {
     if is_data_url(key) {
+        // The natural size, as `LoadedImage::natural_size` gives an
+        // http(s) image (an SVG's own, not its capped raster's).
         return match mb_dom::resource::data_url_bytes(key)
-            .and_then(|bytes| mb_dom::resource::decode_image_pixels(&bytes).ok())
+            .and_then(|bytes| mb_dom::resource::decode_image_natural_size(&bytes).ok())
         {
-            Some((width, height, _)) => Fetched::Size(width as f32, height as f32),
+            Some((width, height)) => Fetched::Size(width, height),
             None => Fetched::Failed,
         };
     }
@@ -513,7 +569,7 @@ pub(super) fn register_images(
 ) -> Result<()> {
     ctx.globals().set(
         "__mb_img_state",
-        Func::from(move |id: u32| -> List<(u8, u32, u32, String)> {
+        Func::from(move |id: u32| -> List<(u8, u32, u32, String, u32)> {
             let document = dom.borrow();
             let base = net::Url::parse(&location_url.borrow()).ok();
             let mut loads = loads.borrow_mut();

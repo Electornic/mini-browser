@@ -106,6 +106,19 @@ pub fn decode_image_pixels(bytes: &[u8]) -> Result<(usize, usize, Vec<u32>), Res
     Ok((width as usize, height as usize, pixels))
 }
 
+/// An image's natural size in CSS px without keeping its pixels — what
+/// [`LoadedImage::natural_size`] would say: an SVG's own size (not its
+/// raster's, which is capped), a raster's pixel size. For a `data:` image
+/// scripts read (`mb-page` `js/images.rs`).
+pub fn decode_image_natural_size(bytes: &[u8]) -> Result<(f32, f32), ResourceError> {
+    if looks_like_svg(bytes) {
+        let (_, _, _, natural) = decode_svg_raster(bytes)?;
+        return Ok(natural);
+    }
+    let (width, height, _) = decode_raster(bytes)?;
+    Ok((width as f32, height as f32))
+}
+
 /// The body of a `data:` URL (base64 or percent-encoded), as the WHATWG
 /// fetch spec's data: URL processor reads it; `None` for anything else.
 /// The `data-url` crate is usvg's own (already in the build).

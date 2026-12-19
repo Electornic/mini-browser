@@ -375,3 +375,45 @@ fn a_finished_download_wakes_the_window() {
     }
     panic!("load never came");
 }
+
+#[test]
+fn decode_belongs_to_the_request_it_was_called_on() {
+    // Removing `src` while loading rejects the waiting decode; replacing
+    // it rejects too — the next request's `load` doesn't resolve it.
+    let (url, _) = image_server();
+    let mut browser = browser_at(
+        &url,
+        r#"<script>
+             var log = [];
+             function watch(name, img) {
+               img.decode().then(function () { log.push(name + ':ok'); },
+                                 function (e) { log.push(name + ':' + e.name); });
+             }
+             var removed = new Image();
+             removed.src = '/a.svg';
+             watch('removed', removed);
+             removed.removeAttribute('src');
+             var replaced = new Image();
+             replaced.src = '/a.svg';
+             watch('replaced', replaced);
+             replaced.src = '/b.svg';
+             watch('second', replaced);
+           </script>"#,
+    );
+    assert_eq!(
+        run(&mut browser, "log.slice().sort().join(',')"),
+        "\"removed:EncodingError,replaced:EncodingError,second:ok\""
+    );
+}
+
+#[test]
+fn a_data_svg_reports_its_own_size_not_its_raster() {
+    // The raster is capped at 4096 a side; `naturalWidth` is the SVG's.
+    let mut browser = browser_with_html(
+        "<script>var log = []; var i = new Image(); \
+           i.onload = function () { log.push(i.naturalWidth + 'x' + i.naturalHeight); }; \
+           i.src = 'data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 \
+           width=%228000%22 height=%222000%22/%3E';</script>",
+    );
+    assert_eq!(run(&mut browser, "log.join()"), "\"8000x2000\"");
+}

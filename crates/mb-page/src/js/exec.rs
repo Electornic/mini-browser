@@ -322,13 +322,23 @@ impl JsRuntime {
             // Each handler may have changed another image's `src`: look
             // again before taking the next event.
             self.refresh_images();
-            let Some((id, ok)) = self.images.borrow_mut().next_event() else {
+            let Some(task) = self.images.borrow_mut().next_event() else {
                 break;
             };
             self.context.with(|ctx| {
-                if let Ok(settled) = ctx.globals().get::<_, Function<'_>>("__mb_image_settled") {
-                    let _ = settled.call::<_, ()>((id, ok));
-                }
+                let globals = ctx.globals();
+                let _ = match task {
+                    images::ImageTask::Settled {
+                        node,
+                        ok,
+                        generation,
+                    } => globals
+                        .get::<_, Function<'_>>("__mb_image_settled")
+                        .and_then(|f| f.call::<_, ()>((node, ok, generation))),
+                    images::ImageTask::Superseded { node, generation } => globals
+                        .get::<_, Function<'_>>("__mb_image_superseded")
+                        .and_then(|f| f.call::<_, ()>((node, generation))),
+                };
             });
             self.drain_microtasks();
         }

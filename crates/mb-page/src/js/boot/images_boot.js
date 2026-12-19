@@ -33,8 +33,9 @@
         err.name = 'EncodingError';
         return err;
     }
-    // Pending `decode()` promises per element, settled by the event loop's
-    // task itself — not through a `load` listener, which a page's
+    // Pending `decode()` promises per element, each bound to the request it
+    // was called on (`s[4]`), settled by the event loop's tasks themselves —
+    // not through a `load` listener, which a page's
     // `stopImmediatePropagation()` (or a capturing ancestor) could cut off.
     var MapCtor = Map;
     var mapGet = MapCtor.prototype.get, mapSet = MapCtor.prototype.set;
@@ -52,29 +53,42 @@
                 var id = el._nodeId;
                 var list = apply(mapGet, decodes, [id]);
                 if (!list) { list = []; apply(mapSet, decodes, [id, list]); }
-                apply(push, list, [{ resolve: resolve, reject: reject }]);
+                apply(push, list, [{ generation: s[4], resolve: resolve, reject: reject }]);
             });
         },
         writable: true, configurable: true, enumerable: true,
     });
+    // Settle `id`'s decodes of request `generation` (`ok`) and of every
+    // earlier one (rejected — replaced); later ones keep waiting.
+    function settleDecodes(id, generation, ok) {
+        var list = apply(mapGet, decodes, [id]);
+        if (!list) return;
+        var keep = [];
+        for (var i = 0; i < list.length; i++) {
+            var entry = list[i];
+            if (entry.generation > generation) apply(push, keep, [entry]);
+            else if (ok && entry.generation === generation) entry.resolve(undefined);
+            else entry.reject(encodingError());
+        }
+        if (keep.length) apply(mapSet, decodes, [id, keep]);
+        else apply(mapDelete, decodes, [id]);
+    }
 
-    // The event loop's task (`JsRuntime::run_image_tasks`): the element's
-    // `load` / `error`, then its waiting `decode()`s.
+    // The event loop's tasks (`JsRuntime::run_image_tasks`): a request
+    // ended — the element's `load` / `error`, then its decodes; or a
+    // request was replaced or dropped while loading — its decodes reject.
     defineProperty(g, '__mb_image_settled', {
-        value: function (id, ok) {
+        value: function (id, ok, generation) {
             try {
                 fireResource(id, ok ? 'load' : 'error');
             } finally {
-                var list = apply(mapGet, decodes, [id]);
-                if (list) {
-                    apply(mapDelete, decodes, [id]);
-                    for (var i = 0; i < list.length; i++) {
-                        if (ok) list[i].resolve(undefined);
-                        else list[i].reject(encodingError());
-                    }
-                }
+                settleDecodes(id, generation, ok);
             }
         },
+        enumerable: false,
+    });
+    defineProperty(g, '__mb_image_superseded', {
+        value: function (id, generation) { settleDecodes(id, generation, false); },
         enumerable: false,
     });
 })();
