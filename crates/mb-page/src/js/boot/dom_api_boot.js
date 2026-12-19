@@ -752,6 +752,12 @@
     // A detached document's root node id → that document (`getRootNode`).
     var detachedRoots = new Map();
     var mapSet = Map.prototype.set, mapGet = Map.prototype.get;
+    // Is the node in a `createHTMLDocument()`/`DOMParser` document (no
+    // window)? `<body on*>` forwarding asks (`dom_bootstrap.js`).
+    globalThis.__mb_in_detached_document = function (id) {
+        for (var up = nodeParent(id); up != null; up = nodeParent(id)) id = up;
+        return apply(mapGet, detachedRoots, [id]) !== undefined;
+    };
     var PARSE_TYPES = ['text/html', 'text/xml', 'application/xml', 'application/xhtml+xml', 'image/svg+xml'];
     implementation.createDocument = function (namespace, qualifiedName, doctype) {
         var root = null;

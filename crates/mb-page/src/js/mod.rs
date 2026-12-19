@@ -159,6 +159,21 @@ pub struct JsOptions {
 // and the agent's listener lookup all see inline handlers.
 const INLINE_HANDLERS_BOOT: &str = include_str!("boot/inline_handlers_boot.js");
 
+/// One HTML event-handler attribute (`onclick="..."`), for
+/// [`JsRuntime::install_inline_handlers`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InlineHandler {
+    /// The element that carries the attribute.
+    pub node: NodeId,
+    /// The event type, without the `on`.
+    pub event: String,
+    /// The attribute's value — the handler's body.
+    pub source: String,
+    /// Set on the window, not the element: a window-reflecting attribute
+    /// on `<body>`/`<frameset>` (`<body onload>` is `window.onload`).
+    pub on_window: bool,
+}
+
 pub use activation::{ActivationAction, QueuedAction};
 pub use scroll::{ScrollBoxModel, ScrollWrite};
 
@@ -671,14 +686,18 @@ impl JsRuntime {
     /// Compile HTML event-handler attributes (`onclick="..."`) into
     /// listeners, the way a browser does when it parses them. Each handler
     /// runs with `this` = the element and `event` in scope. Handlers that
-    /// fail to compile are skipped (logged), like a browser would.
-    pub fn install_inline_handlers(&mut self, handlers: &[(NodeId, String, String)]) {
+    /// fail to compile are skipped (logged), like a browser would. A
+    /// handler with [`InlineHandler::on_window`] becomes the window's
+    /// handler (`<body onload>` = `window.onload`), so a later
+    /// `window.onload = f` replaces it.
+    pub fn install_inline_handlers(&mut self, handlers: &[InlineHandler]) {
         if handlers.is_empty() {
             return;
         }
-        let ids: Vec<u32> = handlers.iter().map(|(id, _, _)| id.raw()).collect();
-        let events: Vec<String> = handlers.iter().map(|(_, event, _)| event.clone()).collect();
-        let bodies: Vec<String> = handlers.iter().map(|(_, _, code)| code.clone()).collect();
+        let ids: Vec<u32> = handlers.iter().map(|h| h.node.raw()).collect();
+        let events: Vec<String> = handlers.iter().map(|h| h.event.clone()).collect();
+        let bodies: Vec<String> = handlers.iter().map(|h| h.source.clone()).collect();
+        let on_window: Vec<bool> = handlers.iter().map(|h| h.on_window).collect();
         self.context.with(|ctx| {
             let installer: Function<'_> = match ctx.eval(INLINE_HANDLERS_BOOT) {
                 Ok(f) => f,
@@ -687,7 +706,7 @@ impl JsRuntime {
                     return;
                 }
             };
-            if let Err(err) = installer.call::<_, ()>((ids, events, bodies)) {
+            if let Err(err) = installer.call::<_, ()>((ids, events, bodies, on_window)) {
                 eprintln!("[inline handlers] install failed: {err:?}");
             }
         });

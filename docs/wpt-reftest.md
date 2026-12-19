@@ -1,6 +1,6 @@
 # WPT reftest 러너 — 화면이 맞게 그려졌나를 숫자로
 
-> 상태: **0단계(엔진 수리)·1단계(러너)·출발선 완료(2026-12-19, 라벨 `wpt-base`)**. 근거는 메인 세션의 조사(2026-12-19, "화면 완성도 테스트 방안")와 그 시험 러너 — 테스트는 새로 쓰지 않고 [WPT](https://github.com/web-platform-tests/wpt) reftest 를 가져다 쓰고, 우리는 돌리는 작은 러너만 만든다(Servo·Ladybird·Blitz 와 같은 길).
+> 상태: **0단계(엔진 수리)·1단계(러너)·출발선 완료(2026-12-19, 라벨 `wpt-base`)**. 기대 결과의 현재 라벨은 **`wpt-onload`**(34.6% — 아래 "`<body onload>` 고침"). 근거는 메인 세션의 조사(2026-12-19, "화면 완성도 테스트 방안")와 그 시험 러너 — 테스트는 새로 쓰지 않고 [WPT](https://github.com/web-platform-tests/wpt) reftest 를 가져다 쓰고, 우리는 돌리는 작은 러너만 만든다(Servo·Ladybird·Blitz 와 같은 길).
 
 ## 왜
 
@@ -67,7 +67,21 @@ ERROR·CRASH 0. 같은 라벨을 세 번 돌려 결과가 같았다(가상 시�
 
 실패가 몰린 곳(이름 묶음, 10개 이상): `block-in-inline-insert` 0/38 · `aspect-ratio-intrinsic-size` 0/14 · `col-wrap` 0/15 · `flex-aspect-ratio-img-column` 0/16 · `flex-aspect-ratio-img-row` 0/15 · `flex-minimum-width-flex-items` 0/15 · `inline-replaced-height` 0/10 · `max-width-applies-to` 1/15 · `width-applies-to` 1/14 · `block-formatting-contexts` 1/13 · `flexbox-writing-mode` 2/16 · `max-height` 17/69.
 
-TIMEOUT 43 의 대부분(box-display 33)은 `<body onload="…">` — **속성으로 단 `onload` 처리기를 엔진이 안 부른다**(`window.onload =`·`addEventListener('load')` 는 됨, 러너로 확인). 이름 붙은 요소의 전역 접근(`container` 처럼 `id` 를 전역 변수로 쓰기)도 없어 스크립트 에러가 몇 개 난다. 둘 다 엔진 쪽 할 일이다.
+TIMEOUT 43 의 대부분(box-display 33)은 `<body onload="…">` — **속성으로 단 `onload` 처리기를 엔진이 안 부른다**(`window.onload =`·`addEventListener('load')` 는 됨, 러너로 확인). 이름 붙은 요소의 전역 접근(`container` 처럼 `id` 를 전역 변수로 쓰기)도 없어 스크립트 에러가 몇 개 난다. 둘 다 엔진 쪽 할 일이다 — `onload` 는 아래에서 고쳤다.
+
+## `<body onload>` 고침 — `wpt-onload` (2026-12-19, 클라우드 리눅스)
+
+HTML 은 `<body>`·`<frameset>` 의 `onload`·`onerror`·`onresize`·`onscroll`·`onfocus`·`onblur` 와 `WindowEventHandlers`(`onhashchange`·`onpopstate`·`onmessage` 등) 속성을 요소가 아니라 **window 의 처리기**로 둔다(`<body onload>` = `window.onload`). 엔진은 이것을 `<body>` 요소의 리스너로 달아 window 의 `load` 에 불리지 않았다. 고친 뒤(`state/editing.rs` `WINDOW_REFLECTING_BODY_HANDLERS` → window 칸, `document.body.onload` 도 같은 칸 — [gotchas/js.md](gotchas/js.md#문서-스크립트의-순서-호환성-5차-3a)):
+
+| 폴더 | 테스트 | PASS | FAIL | BLANK | TIMEOUT | 통과율 | `wpt-base` |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `css/css-flexbox` | 1,028 | 344 | 662 | 16 | 6 | 33.5% | 33.3% |
+| `css/CSS2/box-display` | 120 | 58 | 62 | 0 | 0 | 48.3% | 33.3% |
+| `css/CSS2/floats` | 132 | 29 | 103 | 0 | 0 | 22.0% | 22.0% |
+| `css/CSS2/normal-flow` | 753 | 273 | 480 | 0 | 0 | 36.3% | 35.6% |
+| 합계 | 2,033 | **704** | 1,307 | 16 | **6** | **34.6%** | 33.4% |
+
+새로 통과 25(시간초과 → 통과 18, 실패 → 통과 7 — `block-in-inline-remove`·`-append` 처럼 `onload` 로 DOM 을 바꾸던 것), 새로 깨짐 0. 시간초과 → 실패 19 는 이제 끝까지 돌지만 그림이 다른 것 — `insert-inline-in-blocks-n-inlines-*` 9·`*-block-in-inlines-*` 6(블록-인-인라인 쪼개기, 위 실패 묶음 `block-in-inline-insert` 와 같은 갈래)·`floats-wrap-bfc-with-margin-*` 4. 남은 TIMEOUT 6 은 모두 flexbox 이고 `<body onload>` 를 안 쓴다 — `window.onload =`(3)·`img.onload`(1)·`/common/reftest-wait.js` 의 `takeScreenshot()`(2) 안에서 다른 이유로 끝까지 못 간다(원인은 아직 안 봤다 — 이름 붙은 요소의 전역 접근이 그중 하나일 수 있다). 두 번 돌려 결과가 같았다.
 
 ## 못 한 것·알아 둘 것
 

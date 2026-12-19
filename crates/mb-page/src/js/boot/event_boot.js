@@ -517,23 +517,74 @@
     // 5 3b): `window.onload = f` is a listener in the same registry, the
     // way the element ones are (`element.rs` `defineEventHandler`).
     // Assigning replaces the previous handler; a non-function clears it.
-    // `beforeunload` is accepted and never fired (no unload model).
+    // As in HTML ("event handler" activation), one listener stands for the
+    // slot from the first assignment until it is cleared, so replacing
+    // the handler keeps its place among the other listeners (`<body
+    // onload>` stays ahead of a script's `addEventListener('load')` even
+    // after `window.onload = f`); a `false` return cancels the event
+    // ("event handler processing"). `beforeunload` is accepted and never
+    // fired (no unload model).
+    // The window's slots, by type, for the engine's own callers (`<body
+    // on*>` and `document.body.onload` — never through `window.onX`,
+    // which a page can redefine).
+    var windowSlots = Object.create(null);
     function defineHandler(obj, key, type) {
         var current = null;
+        var listener = null;
+        function get() { return current; }
+        function set(fn) {
+            current = typeof fn === 'function' ? fn : null;
+            if (!current && listener) {
+                remove(key, type, listener, false);
+                listener = null;
+            } else if (current && !listener) {
+                listener = function (event) {
+                    if (!current) return undefined;
+                    var result = apply(current, this, [event]);
+                    if (result === false && event && event.preventDefault) event.preventDefault();
+                    return result;
+                };
+                add(key, type, listener, false);
+            } else if (current) {
+                // Same listener, new handler: it runs under the script
+                // that assigned it now (round 6 P2 attribution), not the
+                // one that first filled the slot.
+                var byType = byTypeFor(key, false);
+                var arr = byType ? byType[type] : null;
+                var at = arr ? findRecord(arr, listener, false) : -1;
+                if (at >= 0) arr[at].src = survey.src();
+            }
+        }
+        if (obj === globalThis) windowSlots[type] = { get: get, set: set };
         defineProperty(obj, 'on' + type, {
-            get: function () { return current; },
-            set: function (fn) {
-                if (current) remove(key, type, current, false);
-                current = typeof fn === 'function' ? fn : null;
-                if (current) add(key, type, current, false);
-            },
+            get: get,
+            set: set,
             configurable: true, enumerable: true,
         });
     }
-    var windowHandlers = ['load', 'error', 'resize', 'scroll', 'beforeunload'];
+    // Window's own handlers, and the ones `<body>`/`<frameset>` forward to
+    // it (HTML "Window-reflecting body element event handler set" +
+    // `WindowEventHandlers` — `state/editing.rs`
+    // `WINDOW_REFLECTING_BODY_HANDLERS`), so `<body onhashchange>` has a
+    // slot to land in. Most never fire here; the slot is what pages read.
+    var windowHandlers = [
+        'load', 'error', 'resize', 'scroll', 'focus', 'blur',
+        'afterprint', 'beforeprint', 'beforeunload', 'hashchange',
+        'languagechange', 'message', 'messageerror', 'offline', 'online',
+        'pagehide', 'pagereveal', 'pageshow', 'pageswap', 'popstate',
+        'rejectionhandled', 'storage', 'unhandledrejection', 'unload',
+    ];
     for (var wh = 0; wh < windowHandlers.length; wh++) {
         defineHandler(globalThis, 'window', windowHandlers[wh]);
     }
+    globalThis.__mb_window_handler_get = function (type) {
+        var slot = windowSlots[type];
+        return slot ? slot.get() : null;
+    };
+    globalThis.__mb_window_handler_set = function (type, fn) {
+        var slot = windowSlots[type];
+        if (slot) slot.set(fn);
+    };
     defineHandler(doc, 'document', 'readystatechange');
 
     // Event.prototype: the propagation flags the dispatcher reads, and the
