@@ -137,7 +137,7 @@ pub fn build_document_view(
                 _ => false,
             });
     let layout = profile::time_block("view::layout_tree", || {
-        layout::with_natural_image_sizes(images, current_url, || {
+        layout::with_natural_image_sizes(images, current_url, media, || {
             layout::layout_tree_with_viewport(
                 styled,
                 viewport_width as f32,
@@ -260,6 +260,7 @@ fn paint(
     let paint_ctx = render::PaintContext {
         base_url: current_url,
         images,
+        viewport: css::media::MediaContext::new(viewport_width as f32, viewport_height as f32),
     };
     let (mut commands, hidden_commands) = profile::time_block("view::build_display_list", || {
         render::build_display_list_with_hidden(layout, &paint_ctx, clips, scrolls)

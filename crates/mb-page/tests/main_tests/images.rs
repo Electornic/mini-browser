@@ -417,3 +417,35 @@ fn a_data_svg_reports_its_own_size_not_its_raster() {
     );
     assert_eq!(run(&mut browser, "log.join()"), "\"8000x2000\"");
 }
+
+#[test]
+fn srcset_picks_the_request_and_scales_the_natural_size() {
+    // Only a `2x` candidate: it is fetched and shown, `currentSrc` names
+    // it and `naturalWidth` is half its pixels. `img.srcset =` reflects to
+    // the attribute and starts a new request.
+    let (url, hits) = image_server();
+    let mut browser = browser_at(
+        &url,
+        r#"<img id="p" srcset="/a.svg 2x">
+           <script>
+             var log = [];
+             var p = document.getElementById('p');
+             p.onload = function () {
+               log.push(p.currentSrc.split('/').pop() + ':' + p.naturalWidth + 'x' + p.naturalHeight);
+             };
+           </script>"#,
+    );
+    let _ = browser.display_list(800, 600, &input::WindowInput::default());
+    assert_eq!(run(&mut browser, "log.join()"), "\"a.svg:15x10\"");
+    run(&mut browser, "p.srcset = '/b.svg 1x';");
+    assert_eq!(
+        run(&mut browser, "p.getAttribute('srcset') + '|' + p.srcset"),
+        "\"/b.svg 1x|/b.svg 1x\""
+    );
+    let _ = browser.display_list(800, 600, &input::WindowInput::default());
+    assert_eq!(
+        run(&mut browser, "log.join()"),
+        "\"a.svg:15x10,b.svg:30x20\""
+    );
+    assert_eq!(hits.load(Ordering::SeqCst), 2);
+}

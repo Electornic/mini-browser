@@ -95,15 +95,19 @@ pub fn decode_image(url: Url, bytes: &[u8]) -> Result<LoadedImage, ResourceError
     })
 }
 
-/// [`decode_image`] without a URL — `(width, height, pixels)` for an image
-/// that has none of its own (a `data:` URL, compat round 7 3f).
-pub fn decode_image_pixels(bytes: &[u8]) -> Result<(usize, usize, Vec<u32>), ResourceError> {
+/// [`decode_image`] without a URL — for an image that has none of its own
+/// (a `data:` URL, compat round 7 3f): a [`LoadedImage`]'s fields but the
+/// URL — `(width, height, pixels, natural)`.
+#[allow(clippy::type_complexity)]
+pub fn decode_image_pixels(
+    bytes: &[u8],
+) -> Result<(usize, usize, Vec<u32>, Option<(f32, f32)>), ResourceError> {
     if looks_like_svg(bytes) {
-        let (width, height, pixels) = decode_svg_pixels(bytes)?;
-        return Ok((width as usize, height as usize, pixels));
+        let (width, height, pixels, natural) = decode_svg_raster(bytes)?;
+        return Ok((width as usize, height as usize, pixels, Some(natural)));
     }
     let (width, height, pixels) = decode_raster(bytes)?;
-    Ok((width as usize, height as usize, pixels))
+    Ok((width as usize, height as usize, pixels, None))
 }
 
 /// An image's natural size in CSS px without keeping its pixels — what
@@ -241,11 +245,6 @@ fn decode_svg(url: Url, bytes: &[u8]) -> Result<LoadedImage, ResourceError> {
         natural: Some(natural),
         pixels,
     })
-}
-
-fn decode_svg_pixels(bytes: &[u8]) -> Result<(u32, u32, Vec<u32>), ResourceError> {
-    let (width, height, pixels, _) = decode_svg_raster(bytes)?;
-    Ok((width, height, pixels))
 }
 
 /// An SVG's raster and its own (natural) size.
@@ -555,7 +554,7 @@ mod tests {
         assert_eq!(bytes, svg.as_bytes());
         let base64 = "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIyIiBoZWlnaHQ9IjEiPjxyZWN0IHdpZHRoPSIxIiBoZWlnaHQ9IjEiLz48L3N2Zz4=";
         assert_eq!(data_url_bytes(base64).unwrap(), svg.as_bytes());
-        let (w, h, pixels) = decode_image_pixels(&bytes).unwrap();
+        let (w, h, pixels, _) = decode_image_pixels(&bytes).unwrap();
         assert_eq!((w, h), (2, 1));
         assert_eq!(pixels, vec![0x000000, 0xFF_FFFFFF]);
         assert_eq!(data_url_bytes("http://example.com/a.svg"), None);

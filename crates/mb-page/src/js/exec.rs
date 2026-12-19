@@ -348,7 +348,9 @@ impl JsRuntime {
     fn refresh_images(&self) {
         let document = self.dom.borrow();
         let base = crate::net::Url::parse(&self.location_url.borrow()).ok();
-        self.images.borrow_mut().refresh(&document, base.as_ref());
+        self.images
+            .borrow_mut()
+            .refresh(&document, base.as_ref(), &self.viewport.get());
     }
 
     // Evaluate `source` and render the completion value through

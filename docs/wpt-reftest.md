@@ -1,6 +1,6 @@
 # WPT reftest 러너 — 화면이 맞게 그려졌나를 숫자로
 
-> 상태: **0단계(엔진 수리)·1단계(러너)·출발선 완료(2026-12-19, 라벨 `wpt-base`)**. 기대 결과의 현재 라벨은 **`wpt-realsite`**(47.4% — 아래 "실사이트 회귀"). 근거는 메인 세션의 조사(2026-12-19, "화면 완성도 테스트 방안")와 그 시험 러너 — 테스트는 새로 쓰지 않고 [WPT](https://github.com/web-platform-tests/wpt) reftest 를 가져다 쓰고, 우리는 돌리는 작은 러너만 만든다(Servo·Ladybird·Blitz 와 같은 길).
+> 상태: **0단계(엔진 수리)·1단계(러너)·출발선 완료(2026-12-19, 라벨 `wpt-base`)**. 기대 결과의 현재 라벨은 **`wpt-data-srcset`**(47.8% — 아래 "`data:` 그림과 `srcset`"). 근거는 메인 세션의 조사(2026-12-19, "화면 완성도 테스트 방안")와 그 시험 러너 — 테스트는 새로 쓰지 않고 [WPT](https://github.com/web-platform-tests/wpt) reftest 를 가져다 쓰고, 우리는 돌리는 작은 러너만 만든다(Servo·Ladybird·Blitz 와 같은 길).
 
 ## 왜
 
@@ -197,6 +197,25 @@ HTML 은 `<body>`·`<frameset>` 의 `onload`·`onerror`·`onresize`·`onscroll`�
 | 합계 | 2,033 | **963** | 1,048 | 16 | 6 | **47.4%** | 47.1% |
 
 새로 통과 6 — `flex-item-z-ordering-001`·`002`·`inline-replaced-height-010`·`011`·`inline-replaced-width-016`·`max-width-110`. 새로 깨짐 0.
+
+## `data:` 그림과 `srcset` — `wpt-data-srcset` (2026-12-19, 클라우드 리눅스)
+
+`<img src="data:…">` 는 크기·이벤트만 맞고 화면엔 안 그려졌다(그림 표는 http(s) 로 받은 그림만 든다). 레이아웃의 원래 크기도 그림 표에서 읽어 `data:` 그림은 200×150 기본 크기였다. 이 네 폴더에서 `data:` `<img>` 를 쓰는 reftest 는 14개, 모두 실패였다.
+
+1. **`data:` 그림을 그 자리에서 디코드**한다 — `mb-render` `image_source::data_image`(뷰 스레드 캐시, 원래 `mask-image` 의 것을 옮겨 공유). 레이아웃이 원래 크기를 읽으며 채우고 페인트가 같은 픽셀을 쓴다. SVG 는 자기 크기(`width` + `viewBox` 비율)가 원래 크기다.
+2. **`srcset`·`sizes` 를 읽는다**(HTML "selecting an image source", 기기 픽셀 비 1) — `image_source::img_source`. 후보 밀도는 `x`, 또는 `w` ÷ `sizes` 의 슬롯 폭(첫 번째로 맞는 미디어 조건, 기본 `100vw`). 1 이상 중 가장 작은 것, 없으면 가장 큰 것. `1x` 후보도 `w` 후보도 없으면 `src` 가 `1x` 로 낀다. 고른 그림의 원래 크기는 밀도로 나눈다(`2x` 는 반). 내비게이션의 받기·페인트·레이아웃·스크립트(`currentSrc`·`naturalWidth`)가 같은 함수와 같은 키(`image_key`)를 쓴다. `img.srcset`·`img.sizes` 를 속성에 반영한다. 이 폴더들엔 `srcset` 테스트가 없다 — 실사이트(지연 로딩이 `src` 에 1×1 자리표시, `srcset` 에 진짜 그림)용.
+
+| 폴더 | 테스트 | PASS | FAIL | BLANK | TIMEOUT | 통과율 | `wpt-realsite` |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `css/css-flexbox` | 1,028 | 520 | 487 | 16 | 5 | 50.6% | 49.7% |
+| `css/CSS2/box-display` | 120 | 84 | 36 | 0 | 0 | 70.0% | 70.0% |
+| `css/CSS2/floats` | 132 | 31 | 101 | 0 | 0 | 23.5% | 23.5% |
+| `css/CSS2/normal-flow` | 753 | 337 | 416 | 0 | 0 | 44.8% | 44.8% |
+| 합계 | 2,033 | **972** | 1,040 | 16 | 5 | **47.8%** | 47.4% |
+
+새로 통과 9 — `flex-aspect-ratio-img-column-013`·`014`·`015`·`row-008`·`010`·`011`·`inline-flex-column-image-load`·`intrinsic-size/auto-min-size-001`·`percentage-max-height-003`. 새로 깨짐 0. 두 번 돌려 같았다. `data:` 그림을 쓰는데 아직 실패인 7개(`flex-aspect-ratio-img-row-009`·`016`·`image-nested-within-definite-column-flexbox`·`percentage-max-height-002`·`flexbox-min-width-auto-006`·`flex-aspect-ratio-intrinsic-padding-001`·`flex-item-aspect-ratio-svg-use-symbol-002`)는 이제 그림이 그려지고 다른 원인으로 남았다(안 봄).
+
+**못 한 것**: `<picture>`·`<source>`(고르기는 `<img>` 자기 속성만), `sizes` 의 `calc()`·`auto`(건너뜀 → 다음 항목, 없으면 `100vw`), `background-image: url(data:…)`(아직 안 그림).
 
 ## 못 한 것·알아 둘 것
 

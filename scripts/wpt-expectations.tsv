@@ -1,4 +1,4 @@
-# WPT reftest expectations — scripts/wpt-reftest.sh update img-opacity (WPT 74846a081d792ea143b2ec6861b4f4e2abed79ca).
+# WPT reftest expectations — scripts/wpt-reftest.sh update wpt-data-srcset (WPT 74846a081d792ea143b2ec6861b4f4e2abed79ca).
 # path<TAB>status. Regenerate with update, never by hand (docs/wpt-reftest.md).
 css/css-flexbox/abspos/abspos-autopos-htb-ltr.html	PASS
 css/css-flexbox/abspos/abspos-autopos-htb-rtl.html	PASS
@@ -216,9 +216,9 @@ css/css-flexbox/flex-aspect-ratio-img-column-008.html	FAIL
 css/css-flexbox/flex-aspect-ratio-img-column-009.html	PASS
 css/css-flexbox/flex-aspect-ratio-img-column-010.html	TIMEOUT
 css/css-flexbox/flex-aspect-ratio-img-column-012.html	PASS
-css/css-flexbox/flex-aspect-ratio-img-column-013.html	FAIL
-css/css-flexbox/flex-aspect-ratio-img-column-014.html	FAIL
-css/css-flexbox/flex-aspect-ratio-img-column-015.html	FAIL
+css/css-flexbox/flex-aspect-ratio-img-column-013.html	PASS
+css/css-flexbox/flex-aspect-ratio-img-column-014.html	PASS
+css/css-flexbox/flex-aspect-ratio-img-column-015.html	PASS
 css/css-flexbox/flex-aspect-ratio-img-column-016.html	PASS
 css/css-flexbox/flex-aspect-ratio-img-column-018.html	FAIL
 css/css-flexbox/flex-aspect-ratio-img-row-001.html	PASS
@@ -227,10 +227,10 @@ css/css-flexbox/flex-aspect-ratio-img-row-003.html	PASS
 css/css-flexbox/flex-aspect-ratio-img-row-004.html	TIMEOUT
 css/css-flexbox/flex-aspect-ratio-img-row-006.html	PASS
 css/css-flexbox/flex-aspect-ratio-img-row-007.html	PASS
-css/css-flexbox/flex-aspect-ratio-img-row-008.html	FAIL
+css/css-flexbox/flex-aspect-ratio-img-row-008.html	PASS
 css/css-flexbox/flex-aspect-ratio-img-row-009.html	FAIL
-css/css-flexbox/flex-aspect-ratio-img-row-010.html	FAIL
-css/css-flexbox/flex-aspect-ratio-img-row-011.html	FAIL
+css/css-flexbox/flex-aspect-ratio-img-row-010.html	PASS
+css/css-flexbox/flex-aspect-ratio-img-row-011.html	PASS
 css/css-flexbox/flex-aspect-ratio-img-row-012.html	PASS
 css/css-flexbox/flex-aspect-ratio-img-row-014.html	PASS
 css/css-flexbox/flex-aspect-ratio-img-row-015.html	FAIL
@@ -864,9 +864,9 @@ css/css-flexbox/grid-flex-item-006.html	PASS
 css/css-flexbox/grid-flex-item-007.html	PASS
 css/css-flexbox/image-items-flake-001.html	FAIL
 css/css-flexbox/image-nested-within-definite-column-flexbox.html	FAIL
-css/css-flexbox/inline-flex-column-image-load.html	FAIL
+css/css-flexbox/inline-flex-column-image-load.html	PASS
 css/css-flexbox/inline-flex-min-content-height.html	PASS
-css/css-flexbox/intrinsic-size/auto-min-size-001.html	FAIL
+css/css-flexbox/intrinsic-size/auto-min-size-001.html	PASS
 css/css-flexbox/intrinsic-size/col-flex-grow-negative-margin-001.html	PASS
 css/css-flexbox/intrinsic-size/col-negative-margin-hidden-grid-item-001.html	PASS
 css/css-flexbox/intrinsic-size/col-wrap-001.html	PASS
@@ -949,7 +949,7 @@ css/css-flexbox/percentage-heights-023.html	FAIL
 css/css-flexbox/percentage-heights-024.html	FAIL
 css/css-flexbox/percentage-max-height-001.html	PASS
 css/css-flexbox/percentage-max-height-002.html	FAIL
-css/css-flexbox/percentage-max-height-003.html	FAIL
+css/css-flexbox/percentage-max-height-003.html	PASS
 css/css-flexbox/percentage-max-height-004.html	FAIL
 css/css-flexbox/percentage-max-height-005.html	PASS
 css/css-flexbox/percentage-padding-002.html	PASS
