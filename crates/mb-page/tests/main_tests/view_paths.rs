@@ -273,3 +273,65 @@ fn a_keystroke_whose_handler_flips_a_class_back_repaints_the_field() {
             .any(|c| matches!(c, render::DisplayCommand::Text(t) if t.text == "abc"))
     );
 }
+
+// ---- compat round 8 1c: a pointer move no rule reads ---------------------
+
+/// Two frames with the pointer at `y` on the page: the first hit-tests the
+/// hover, the second builds the view with it. The second's path.
+fn hover_at(browser: &mut BrowserState, y: f32) -> Option<ViewPath> {
+    let input = input::WindowInput {
+        mouse_position: Some((10.0, CHROME_HEIGHT + y)),
+        ..input::WindowInput::default()
+    };
+    browser.display_list(800, 600, &input);
+    browser.display_list(800, 600, &input);
+    path(browser).0
+}
+
+const TWO_ROWS: &str = r#"<div id=list><p id=a>one</p><p id=b class=menu>two</p></div>"#;
+
+#[test]
+fn a_hover_no_rule_reads_keeps_the_view() {
+    let css = "p { margin: 0; height: 40px } .menu:hover { color: rgb(200, 0, 0) }";
+    let mut browser = window_page(TWO_ROWS, css);
+    // Over `#a`: no element of its chain is a `.menu`.
+    assert_eq!(hover_at(&mut browser, 10.0), Some(ViewPath::Pointer));
+    assert!(browser.hovered_node.is_some());
+    assert_eq!(browser.check_view_against_whole(), Ok(()));
+    // Onto `.menu`, and off it again: both restyle.
+    assert_eq!(hover_at(&mut browser, 50.0), Some(ViewPath::Whole));
+    assert_eq!(hover_at(&mut browser, 10.0), Some(ViewPath::Whole));
+    // Off the rows: the chain is the list and up.
+    assert_eq!(hover_at(&mut browser, 300.0), Some(ViewPath::Pointer));
+    assert_eq!(browser.check_view_against_whole(), Ok(()));
+    // Only a window takes the path (D3).
+    let mut agent = browser_with_html_and_css(TWO_ROWS, css);
+    frame(&mut agent);
+    assert_eq!(hover_at(&mut agent, 10.0), Some(ViewPath::Whole));
+}
+
+#[test]
+fn a_hover_rule_on_the_chain_or_anywhere_rebuilds() {
+    for css in [
+        // An ancestor of every row.
+        "#list:hover p { color: rgb(200, 0, 0) }",
+        // A tag on the chain.
+        "div:hover { color: rgb(200, 0, 0) }",
+        // Nothing to key it by: everywhere.
+        ":hover { outline: 1px solid red }",
+        "[id]:hover { color: rgb(200, 0, 0) }",
+        // Read on the element itself, through `:not()`.
+        "p:not(:hover) { color: rgb(200, 0, 0) }",
+    ] {
+        let css = format!("p {{ margin: 0; height: 40px }} {css}");
+        let mut browser = window_page(TWO_ROWS, &css);
+        assert_eq!(hover_at(&mut browser, 10.0), Some(ViewPath::Whole), "{css}");
+    }
+    // An `:active` rule keys the same way.
+    let css = "p { margin: 0; height: 40px } .menu:active { color: rgb(200, 0, 0) }";
+    let mut browser = window_page(TWO_ROWS, css);
+    assert_eq!(hover_at(&mut browser, 10.0), Some(ViewPath::Pointer));
+    let css = "p { margin: 0; height: 40px } p:active { color: rgb(200, 0, 0) }";
+    let mut browser = window_page(TWO_ROWS, css);
+    assert_eq!(hover_at(&mut browser, 10.0), Some(ViewPath::Whole));
+}

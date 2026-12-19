@@ -163,10 +163,9 @@ impl BrowserState {
             self.focused_node_id(),
             self.focus_from_keyboard,
         );
-        let same_key = |cached: &CachedView, sheets: &[css::Stylesheet]| {
+        // The key without the pointer: the viewport and the focus.
+        let same_place = |cached: &CachedView, sheets: &[css::Stylesheet]| {
             cached.viewport_width == viewport_width
-                && cached.active == active
-                && cached.hover == hovered
                 && cached.focus == focused
                 && cached.focus_from_keyboard == keyboard
                 && cached.vh_height == vh_height_for(&cached.view)
@@ -175,6 +174,9 @@ impl BrowserState {
                 // per `@media` block), and only worth it when the rest
                 // matched.
                 && cached.media_results == media_bitset(sheets, &media)
+        };
+        let same_key = |cached: &CachedView, sheets: &[css::Stylesheet]| {
+            cached.active == active && cached.hover == hovered && same_place(cached, sheets)
         };
         if let Some(cached) = self.cached_view.as_ref()
             && cached.revision == revision
@@ -198,6 +200,23 @@ impl BrowserState {
             }
             Some(_) => MissCause::Viewport,
         };
+        // Only the pointer moved (or the press), over elements no rule
+        // reads it on (compat round 8 1c — `hover_view.rs`): the view
+        // stands. A window's fast path (D3).
+        let unseen_pointer_move = cause == MissCause::Interaction
+            && self.fast_paths()
+            && self.cached_view.as_ref().is_some_and(|cached| {
+                same_place(cached, &self.parsed_stylesheets)
+                    && !self.hover_change_restyles(cached.hover, hovered)
+            });
+        if unseen_pointer_move && let Some(cached) = self.cached_view.as_mut() {
+            cached.hover = hovered;
+            cached.active = active;
+            let view = Rc::clone(&cached.view);
+            let check = self.incremental_check();
+            self.note_view(ViewPath::Pointer, Some(cause), check);
+            return view;
+        }
         // The document changed and changed back since the cached view
         // (compat round 8 1b — a class flipped and flipped back): the view
         // stands. A window's fast path (D3).

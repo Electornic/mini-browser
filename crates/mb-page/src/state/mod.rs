@@ -8,6 +8,7 @@
 mod budget;
 mod deferred;
 mod events;
+mod hover_view;
 mod value_repaint;
 mod view_report;
 pub use events::clamped_scroll;
