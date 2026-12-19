@@ -74,11 +74,21 @@ fn main() -> ExitCode {
     }
     fs::create_dir_all(&out).expect("create OUT_DIR");
 
+    // A folder missing from the checkout must not turn into a green run
+    // that simply compared nothing.
     let mut tests = Vec::new();
     for dir in &dirs {
         let before = tests.len();
-        collect_tests(&wpt, Path::new(dir), &mut tests);
-        eprintln!("{dir}: {} reftests", tests.len() - before);
+        if let Err(error) = collect_tests(&wpt, Path::new(dir), &mut tests) {
+            eprintln!("{error}");
+            return ExitCode::from(2);
+        }
+        let found = tests.len() - before;
+        if found == 0 {
+            eprintln!("{dir}: no reftests found");
+            return ExitCode::from(2);
+        }
+        eprintln!("{dir}: {found} reftests");
     }
 
     let base = serve(wpt.clone());
@@ -119,7 +129,7 @@ fn main() -> ExitCode {
 
     match expect {
         Some(file) if Path::new(&file).exists() => {
-            if compare_expectations(&file, &results) {
+            if compare_expectations(&file, &dirs, &results) {
                 ExitCode::from(1)
             } else {
                 ExitCode::SUCCESS
@@ -141,12 +151,12 @@ fn main() -> ExitCode {
 /// sorted order. Mirrors the WPT manifest's split: references, support
 /// files and other test types (`-manual`, `-crash`, `-visual`, and
 /// `-print`, which needs paged media) are not tests.
-fn collect_tests(wpt: &Path, dir: &Path, out: &mut Vec<String>) {
-    let Ok(entries) = fs::read_dir(wpt.join(dir)) else {
-        eprintln!("cannot read {}", wpt.join(dir).display());
-        return;
-    };
-    let mut entries: Vec<_> = entries.flatten().map(|e| e.path()).collect();
+fn collect_tests(wpt: &Path, dir: &Path, out: &mut Vec<String>) -> Result<(), String> {
+    let unreadable = |e: std::io::Error| format!("cannot read {}: {e}", wpt.join(dir).display());
+    let mut entries = Vec::new();
+    for entry in fs::read_dir(wpt.join(dir)).map_err(unreadable)? {
+        entries.push(entry.map_err(unreadable)?.path());
+    }
     entries.sort();
     for full in entries {
         let Ok(rel) = full.strip_prefix(wpt) else {
@@ -161,7 +171,7 @@ fn collect_tests(wpt: &Path, dir: &Path, out: &mut Vec<String>) {
                 name.as_str(),
                 "support" | "reference" | "references" | "resources" | "tools" | "crashtests"
             ) {
-                collect_tests(wpt, rel, out);
+                collect_tests(wpt, rel, out)?;
             }
             continue;
         }
@@ -182,13 +192,12 @@ fn collect_tests(wpt: &Path, dir: &Path, out: &mut Vec<String>) {
             continue;
         }
         let path = rel_path(rel);
-        let Ok(bytes) = fs::read(&full) else {
-            continue;
-        };
+        let bytes = fs::read(&full).map_err(|e| format!("cannot read {}: {e}", full.display()))?;
         if !references(&String::from_utf8_lossy(&bytes)).is_empty() {
             out.push(path);
         }
     }
+    Ok(())
 }
 
 fn rel_path(rel: &Path) -> String {
@@ -206,8 +215,9 @@ enum Relation {
 
 /// The `<link rel=match|mismatch href>`s of a test or reference source.
 fn references(source: &str) -> Vec<(Relation, String)> {
+    let source = active_markup(source);
     let mut refs = Vec::new();
-    for tag in tags(source, "link") {
+    for tag in tags(&source, "link") {
         let attrs = attributes(tag);
         let Some(href) = attrs.get("href") else {
             continue;
@@ -231,8 +241,9 @@ type Fuzzy = ((u64, u64), (u64, u64));
 /// of the file at `path` — keyed by the reference it names, resolved
 /// (`None` = any reference).
 fn fuzzy_metas(path: &str, source: &str) -> Vec<(Option<String>, Fuzzy)> {
+    let source = active_markup(source);
     let mut out = Vec::new();
-    for tag in tags(source, "meta") {
+    for tag in tags(&source, "meta") {
         let attrs = attributes(tag);
         if !attrs
             .get("name")
@@ -285,6 +296,52 @@ fn parse_range(range: &str) -> Option<(u64, u64)> {
             Some((n, n))
         }
     }
+}
+
+/// `source` with comments and `<script>`/`<style>`/`<textarea>`/`<title>`
+/// contents blanked (same length, ASCII spaces), so tags written there —
+/// a commented-out `<link rel=mismatch>`, a string in a script — are not
+/// read as markup. An unclosed comment or raw-text element runs to the end,
+/// as in the HTML tokenizer.
+fn active_markup(source: &str) -> String {
+    let lower = source.to_ascii_lowercase();
+    let mut out = source.as_bytes().to_vec();
+    let mut blank = |from: usize, to: usize| out[from..to].fill(b' ');
+    let mut at = 0;
+    while at < lower.len() {
+        let Some(open) = lower[at..].find('<').map(|i| at + i) else {
+            break;
+        };
+        let rest = &lower[open..];
+        if let Some(comment) = rest.strip_prefix("<!--") {
+            let end = comment
+                .find("-->")
+                .map_or(lower.len(), |i| open + 4 + i + 3);
+            blank(open, end);
+            at = end;
+            continue;
+        }
+        let raw = ["script", "style", "textarea", "title"]
+            .into_iter()
+            .find(|name| {
+                rest[1..].starts_with(name)
+                    && rest
+                        .as_bytes()
+                        .get(1 + name.len())
+                        .is_some_and(|b| b.is_ascii_whitespace() || *b == b'>' || *b == b'/')
+            });
+        let Some(name) = raw else {
+            at = open + 1;
+            continue;
+        };
+        let body = rest.find('>').map_or(lower.len(), |i| open + i + 1);
+        let close = format!("</{name}");
+        let end = lower[body..].find(&close).map_or(lower.len(), |i| body + i);
+        blank(body, end);
+        at = end.max(open + 1);
+    }
+    // Blanked ranges start and end on ASCII bytes, so this stays UTF-8.
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// The opening tags `<name …>` in `source`, raw. Good enough for the
@@ -368,6 +425,10 @@ fn resolve(from: &str, href: &str) -> Option<String> {
         Some(i) => (&href[..i], &href[i..]),
         None => (href, ""),
     };
+    if path.is_empty() {
+        // `?query` / `#fragment`: the same document.
+        return Some(format!("{}{suffix}", without_suffix(from)));
+    }
     let mut parts: Vec<&str> = if path.starts_with('/') {
         Vec::new()
     } else {
@@ -430,6 +491,15 @@ enum Verdict {
     Broken(&'static str, String),
 }
 
+/// What the top-level comparison reports.
+#[derive(Default)]
+struct TopMatch {
+    /// (max channel difference, differing pixels) against a match reference.
+    diff: (u64, u64),
+    /// The match reference that passed.
+    matched: Option<String>,
+}
+
 struct Runner<'a> {
     browser: AgentBrowser,
     base: &'a str,
@@ -461,51 +531,41 @@ impl<'a> Runner<'a> {
         };
         let flat = test.flat();
         shots.insert(path.to_string(), test);
-        let mut worst = (0, 0);
-        match self.check(path, &mut shots, 0, &mut worst) {
-            Verdict::Pass if flat && self.matched_only_flat(path, &shots) => TestResult {
-                status: "BLANK",
-                max_diff: worst.0,
-                pixels: worst.1,
-                note: String::new(),
-            },
-            Verdict::Pass => TestResult {
-                status: "PASS",
-                max_diff: worst.0,
-                pixels: worst.1,
-                note: String::new(),
-            },
-            Verdict::Fail => TestResult {
-                status: "FAIL",
-                max_diff: worst.0,
-                pixels: worst.1,
-                note: String::new(),
-            },
-            Verdict::Broken(status, note) => TestResult::status(status, &note),
+        let mut top = TopMatch::default();
+        let status = match self.check(path, &mut shots, 0, &mut top) {
+            // Blank-vs-blank: the reference that matched is flat too. A flat
+            // test that only had to differ from a mismatch reference drew
+            // something else, so it is not this case.
+            Verdict::Pass
+                if flat
+                    && top
+                        .matched
+                        .as_ref()
+                        .is_some_and(|r| shots.get(r).is_some_and(Shot::flat)) =>
+            {
+                "BLANK"
+            }
+            Verdict::Pass => "PASS",
+            Verdict::Fail => "FAIL",
+            Verdict::Broken(status, note) => return TestResult::status(status, &note),
+        };
+        TestResult {
+            status,
+            max_diff: top.diff.0,
+            pixels: top.diff.1,
+            note: String::new(),
         }
     }
 
-    /// Did the test pass only against flat match references? (A flat test
-    /// passing a mismatch reference drew something different, so it is
-    /// not the blank-vs-blank case.)
-    fn matched_only_flat(&self, path: &str, shots: &HashMap<String, Shot>) -> bool {
-        let source = self.source(path);
-        let matches: Vec<_> = references(&source)
-            .into_iter()
-            .filter(|(rel, _)| *rel == Relation::Match)
-            .filter_map(|(_, href)| resolve(path, &href))
-            .collect();
-        !matches.is_empty() && matches.iter().all(|r| shots.get(r).is_none_or(Shot::flat))
-    }
-
-    /// `node` (already shot) against its references, recursively.
-    /// `worst` gets the comparison of the first match reference at the top.
+    /// `node` (already shot) against its references, recursively. At the
+    /// top (`depth` 0) `top` gets the match reference that passed and its
+    /// comparison — or the first match reference's when none did.
     fn check(
         &mut self,
         node: &str,
         shots: &mut HashMap<String, Shot>,
         depth: usize,
-        worst: &mut (u64, u64),
+        top: &mut TopMatch,
     ) -> Verdict {
         let source = self.source(node);
         let refs = references(&source);
@@ -515,9 +575,28 @@ impl<'a> Runner<'a> {
         let fuzzy = fuzzy_metas(node, &source);
         let mut any_match = false;
         let mut matched = false;
+        // A match alternative that would not load only decides the
+        // verdict when no other alternative passes; a mismatch reference
+        // must always load.
+        let mut broken_match = None;
         for (relation, href) in refs {
-            let Some(target) = resolve(node, &href) else {
-                return Verdict::Broken("ERROR", format!("reference out of reach: {href}"));
+            if relation == Relation::Match && matched {
+                continue;
+            }
+            let target = match resolve(node, &href) {
+                Some(target) => target,
+                None => {
+                    let broken =
+                        Verdict::Broken("ERROR", format!("reference out of reach: {href}"));
+                    match relation {
+                        Relation::Mismatch => return broken,
+                        Relation::Match => {
+                            any_match = true;
+                            broken_match.get_or_insert(broken);
+                            continue;
+                        }
+                    }
+                }
             };
             if !shots.contains_key(&target) {
                 match self.shoot(&target) {
@@ -525,7 +604,15 @@ impl<'a> Runner<'a> {
                         shots.insert(target.clone(), shot);
                     }
                     Err((status, note)) => {
-                        return Verdict::Broken(status, format!("reference {target}: {note}"));
+                        let broken = Verdict::Broken(status, format!("reference {target}: {note}"));
+                        match relation {
+                            Relation::Mismatch => return broken,
+                            Relation::Match => {
+                                any_match = true;
+                                broken_match.get_or_insert(broken);
+                                continue;
+                            }
+                        }
                     }
                 }
             }
@@ -541,31 +628,31 @@ impl<'a> Runner<'a> {
                 }
                 Relation::Match => {
                     if depth == 0 && !any_match {
-                        *worst = (max_diff, pixels);
+                        top.diff = (max_diff, pixels);
                     }
                     any_match = true;
-                    if matched {
-                        continue;
-                    }
                     if within(max_diff, pixels, allowed) {
-                        match self.check(&target, shots, depth + 1, &mut (0, 0)) {
+                        match self.check(&target, shots, depth + 1, &mut TopMatch::default()) {
                             Verdict::Pass => {
                                 matched = true;
                                 if depth == 0 {
-                                    *worst = (max_diff, pixels);
+                                    top.diff = (max_diff, pixels);
+                                    top.matched = Some(target);
                                 }
                             }
                             Verdict::Fail => {}
-                            broken => return broken,
+                            broken => {
+                                broken_match.get_or_insert(broken);
+                            }
                         }
                     }
                 }
             }
         }
-        if any_match && !matched {
-            Verdict::Fail
-        } else {
-            Verdict::Pass
+        match (any_match, matched, broken_match) {
+            (true, false, Some(broken)) => broken,
+            (true, false, None) => Verdict::Fail,
+            _ => Verdict::Pass,
         }
     }
 
@@ -694,8 +781,9 @@ fn summarize(dirs: &[String], results: &[(String, TestResult)]) -> String {
 }
 
 /// Print what changed against the expectations file; true if an
-/// expected PASS no longer passes.
-fn compare_expectations(file: &str, results: &[(String, TestResult)]) -> bool {
+/// expected PASS no longer passes — or is no longer run although its
+/// folder was (a test that vanished from the checkout).
+fn compare_expectations(file: &str, dirs: &[String], results: &[(String, TestResult)]) -> bool {
     let text = fs::read_to_string(file).unwrap_or_default();
     let expected: BTreeMap<&str, &str> = text
         .lines()
@@ -707,6 +795,18 @@ fn compare_expectations(file: &str, results: &[(String, TestResult)]) -> bool {
     let mut broken = Vec::new();
     let mut changed = Vec::new();
     let mut new = 0;
+    let ran: std::collections::HashSet<&str> = results.iter().map(|(p, _)| p.as_str()).collect();
+    for (&path, &was) in &expected {
+        let in_scope = dirs.iter().any(|d| path.starts_with(&format!("{d}/")));
+        if in_scope && !ran.contains(path) {
+            let line = format!("{path} ({was} → not run)");
+            if was == "PASS" {
+                broken.push(line);
+            } else {
+                changed.push(line);
+            }
+        }
+    }
     for (path, r) in results {
         match expected.get(path.as_str()) {
             None => new += 1,
