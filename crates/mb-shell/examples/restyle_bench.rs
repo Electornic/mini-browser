@@ -59,6 +59,9 @@ struct Frame {
     cause: Option<mb_page::state::MissCause>,
     times: Option<mb_page::view::BuildTimes>,
     paint_only: Option<bool>,
+    /// A partial layout would have given this rebuild's layout (round 8
+    /// 4단계 — `Boundaries::would_hold`), and at which boxes.
+    partial_layout: Option<(bool, Vec<String>)>,
     check_failed: bool,
     /// Freeing the view the frame's rebuild let go of, after the frame
     /// (round 8 1d — not in `ms`, as the shell frees it once presented).
@@ -105,6 +108,19 @@ impl Bench {
             cause: report.cause,
             times: report.times,
             paint_only: report.changes.as_ref().map(|c| c.paint_only()),
+            partial_layout: report
+                .changes
+                .as_ref()
+                .filter(|c| !c.paint_only())
+                .map(|c| {
+                    let at = c
+                        .boundaries
+                        .boundaries
+                        .iter()
+                        .map(|key| self.browser.node_label(key.node))
+                        .collect();
+                    (c.boundaries.would_hold(), at)
+                }),
             check_failed: matches!(report.check, Some(Err(_))),
             freed_ms,
         });
@@ -167,6 +183,27 @@ impl Bench {
                 "  freed after the frame (1d, not in the times above): {} frames, median {:.1} ms",
                 freed.len(),
                 freed[freed.len() / 2]
+            );
+        }
+        let layouts: Vec<&(bool, Vec<String>)> = frames
+            .iter()
+            .filter_map(|f| f.partial_layout.as_ref())
+            .collect();
+        if !layouts.is_empty() {
+            let mut at: BTreeMap<&str, usize> = BTreeMap::new();
+            for (_, boxes) in &layouts {
+                for b in boxes {
+                    *at.entry(b).or_default() += 1;
+                }
+            }
+            println!(
+                "  layout rebuilds a partial layout would have held: {} of {} (boundaries: {})",
+                layouts.iter().filter(|(holds, _)| *holds).count(),
+                layouts.len(),
+                at.iter()
+                    .map(|(b, n)| format!("{b} {n}"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
             );
         }
         let failed = frames.iter().filter(|f| f.check_failed).count();

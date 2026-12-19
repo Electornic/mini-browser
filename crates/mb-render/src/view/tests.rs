@@ -1176,3 +1176,64 @@ fn a_box_that_goes_away_is_counted() {
     assert!(!changes.disappeared.is_empty());
     assert!(!changes.paint_only());
 }
+
+// ---- compat round 8 4단계: where a partial layout could start -----------
+
+/// The key of the first box whose element is `tag`.
+fn key_of_tag(b: &layout::LayoutBox, tag: &str) -> Option<layout::BoxKey> {
+    if let Some(styled) = b.styled_node()
+        && matches!(&styled.node_type, NodeType::Element(e) if e.tag_name == tag)
+    {
+        return Some(layout::BoxKey::of(styled));
+    }
+    b.children.iter().find_map(|child| key_of_tag(child, tag))
+}
+
+fn toc(class: &str) -> String {
+    format!(
+        r#"<html><body><div class="row"><nav><ul><li class="{class}">one</li><li>two</li></ul></nav>
+           <main><p>article</p></main></div></body></html>"#
+    )
+}
+
+#[test]
+fn a_change_inside_a_fixed_size_scroller_stays_inside_it() {
+    let css = ".row { display: flex } nav { width: 120px; height: 200px; overflow: auto; flex: none } \
+               .on { font-weight: bold; padding-left: 12px }";
+    let before = page_view(&toc(""), css);
+    let after = page_view(&toc("on"), css);
+    let changes = style_changes(&before.layout_root, &after.layout_root);
+    assert!(!changes.paint_only());
+    let found = &changes.boundaries;
+    let nav = key_of_tag(&before.layout_root, "nav").unwrap();
+    assert_eq!(found.boundaries, [nav].into(), "{found:?}");
+    assert!(found.would_hold(), "{found:?}");
+}
+
+#[test]
+fn no_boundary_without_a_fixed_size_and_a_clip() {
+    let unbounded = [
+        // No clip: its content's minimum reaches the flex row.
+        ".row { display: flex } nav { width: 120px; height: 200px; flex: none }",
+        // Content height.
+        ".row { display: flex } nav { width: 120px; overflow: auto; flex: none }",
+        // A fixed box inside is placed against the viewport.
+        ".row { display: flex } nav { width: 120px; height: 200px; overflow: auto } \
+         li { position: fixed }",
+    ];
+    for css in unbounded {
+        let css = format!("{css} .on {{ font-weight: bold; padding-left: 12px }}");
+        let before = page_view(&toc(""), &css);
+        let after = page_view(&toc("on"), &css);
+        let found = style_changes(&before.layout_root, &after.layout_root).boundaries;
+        assert!(!found.would_hold(), "{css}: {found:?}");
+        assert!(!found.unbounded.is_empty(), "{css}: {found:?}");
+    }
+    // The boundary's own size changing moves it: outside.
+    let css = ".row { display: flex } nav { width: 120px; height: 200px; overflow: auto } \
+               .on { padding-left: 12px } main.wide { width: 300px }";
+    let before = page_view(&toc(""), css);
+    let after = page_view(&toc("on").replace("<main>", r#"<main class="wide">"#), css);
+    let found = style_changes(&before.layout_root, &after.layout_root).boundaries;
+    assert!(!found.would_hold(), "{found:?}");
+}
