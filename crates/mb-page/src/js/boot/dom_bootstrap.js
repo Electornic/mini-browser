@@ -386,13 +386,27 @@
     // on-handler); assigning null/non-function clears it. Reads return the
     // current handler or null. Wired through the same listener registry as
     // addEventListener, so dispatch/bubble/preventDefault all just work.
+    // `<body>`/`<frameset>` forward these to the window (HTML
+    // "Window-reflecting body element event handler set"):
+    // `document.body.onload` is `window.onload`.
+    var forwardedToWindow = { load: true, error: true, focus: true, blur: true };
+    function forwardsToWindow(nodeId, type) {
+        if (!forwardedToWindow[type]) return false;
+        var tag = String(globalThis.__mb_elem_tag_name(nodeId) || '').toUpperCase();
+        return tag === 'BODY' || tag === 'FRAMESET';
+    }
     function defineEventHandler(prop, type) {
         Object.defineProperty(elemProto, prop, {
             get: function () {
+                if (forwardsToWindow(this._nodeId, type)) return globalThis.__mb_window_handler_get(type);
                 var byNode = onHandlers[this._nodeId];
                 return (byNode && byNode[type]) || null;
             },
             set: function (fn) {
+                if (forwardsToWindow(this._nodeId, type)) {
+                    globalThis.__mb_window_handler_set(type, fn);
+                    return;
+                }
                 var nodeId = this._nodeId;
                 var byNode = onHandlers[nodeId] || (onHandlers[nodeId] = Object.create(null));
                 if (byNode[type]) {

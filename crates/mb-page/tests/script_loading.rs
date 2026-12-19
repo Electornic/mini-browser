@@ -462,6 +462,63 @@ fn window_and_document_handler_properties_fire() {
 }
 
 #[test]
+fn body_onload_attribute_is_the_windows_handler() {
+    // HTML forwards `<body onload>` to the window: it fires with the
+    // window's `load` (`this` = window, readiness `complete`), and
+    // `window.onload` / `document.body.onload` read it back.
+    let mut browser = page_with_scripts(
+        "<!DOCTYPE html><html><head><script>var log = [];</script></head>\
+         <body onload=\"log.push('attr:' + event.type + ':' + (this === window) + ':' + document.readyState)\">\
+         <script>log.push(typeof window.onload, String(document.body.onload === window.onload));</script>\
+         </body></html>",
+        &[],
+    );
+    assert_eq!(
+        log_of(&mut browser),
+        "\"function true attr:load:true:complete\""
+    );
+}
+
+#[test]
+fn body_onload_attribute_shares_the_window_slot() {
+    // One slot: a script's `document.body.onload = f` (same as
+    // `window.onload = f`) replaces the attribute's handler but keeps its
+    // place ahead of a listener added in between; other `on*` attributes
+    // on `<body>` (`onclick`) and `onload` on other elements stay theirs.
+    let mut browser = page_with_scripts(
+        "<!DOCTYPE html><html><body onload=\"log.push('attr')\" onclick=\"log.push('click')\">\
+         <div onload=\"log.push('div')\"></div>\
+         <script>var log = [];\
+         window.addEventListener('load', function () { log.push('listener'); });\
+         document.body.onload = function () { log.push('idl:' + (this === window)); };\
+         document.body.dispatchEvent(new Event('click'));\
+         </script></body></html>",
+        &[],
+    );
+    assert_eq!(log_of(&mut browser), "\"click idl:true listener\"");
+}
+
+#[test]
+fn window_handler_slot_clears_and_cancels() {
+    // Clearing the slot (`window.onload = null`) removes the attribute's
+    // handler; a later assignment fires after listeners added meanwhile.
+    // A handler returning `false` cancels the event.
+    let mut browser = page_with_scripts(
+        "<!DOCTYPE html><html><body onload=\"log.push('attr')\">\
+         <script>var log = [];\
+         window.onload = null;\
+         window.addEventListener('load', function () { log.push('listener'); });\
+         window.onload = function () { log.push('late'); };\
+         window.onmessage = function () { return false; };\
+         var e = new Event('message', { cancelable: true }); window.dispatchEvent(e);\
+         log.push('prevented:' + e.defaultPrevented);\
+         </script></body></html>",
+        &[],
+    );
+    assert_eq!(log_of(&mut browser), "\"prevented:true listener late\"");
+}
+
+#[test]
 fn window_load_waits_for_dynamic_script() {
     // 3a order: a script inserted before `load` (here from
     // `DOMContentLoaded`) runs — and fires its own `load` — before

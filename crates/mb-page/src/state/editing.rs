@@ -1,4 +1,5 @@
 use super::*;
+use crate::js::InlineHandler;
 
 pub fn page_step(viewport_height: usize) -> f32 {
     (viewport_height as f32 - CHROME_HEIGHT - 24.0).max(24.0)
@@ -130,24 +131,62 @@ pub(super) fn keyboard_kind(document: &dom::Document, id: NodeId) -> KeyboardKin
     }
 }
 
-// (node, event type without the "on", handler source) for every `on*`
-// attribute, in document order.
+// HTML's "Window-reflecting body element event handler set" plus the
+// `WindowEventHandlers`: on `<body>` and `<frameset>` these attributes set
+// the *window's* handler (`<body onload>` is `window.onload`), not the
+// element's.
+const WINDOW_REFLECTING_BODY_HANDLERS: &[&str] = &[
+    "blur",
+    "error",
+    "focus",
+    "load",
+    "resize",
+    "scroll",
+    "afterprint",
+    "beforeprint",
+    "beforeunload",
+    "hashchange",
+    "languagechange",
+    "message",
+    "messageerror",
+    "offline",
+    "online",
+    "pagehide",
+    "pagereveal",
+    "pageshow",
+    "pageswap",
+    "popstate",
+    "rejectionhandled",
+    "storage",
+    "unhandledrejection",
+    "unload",
+];
+
+// Every `on*` attribute as an [`InlineHandler`], in document order. On
+// `<body>`/`<frameset>` the window-reflecting ones target the window.
 pub(super) fn collect_inline_handlers(
     document: &dom::Document,
     id: NodeId,
-    out: &mut Vec<(NodeId, String, String)>,
+    out: &mut Vec<InlineHandler>,
 ) {
     let Some(node) = document.get(id) else {
         return;
     };
     if let NodeType::Element(elem) = &node.node_type {
+        let body_like = elem.tag_name.eq_ignore_ascii_case("body")
+            || elem.tag_name.eq_ignore_ascii_case("frameset");
         for (name, value) in &elem.attributes {
             let lower = name.to_ascii_lowercase();
             if let Some(event) = lower.strip_prefix("on")
                 && !event.is_empty()
                 && event.chars().all(|c| c.is_ascii_alphabetic())
             {
-                out.push((id, event.to_string(), value.clone()));
+                out.push(InlineHandler {
+                    node: id,
+                    event: event.to_string(),
+                    source: value.clone(),
+                    on_window: body_like && WINDOW_REFLECTING_BODY_HANDLERS.contains(&event),
+                });
             }
         }
     }
