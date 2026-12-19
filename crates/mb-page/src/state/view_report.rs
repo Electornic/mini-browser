@@ -26,6 +26,9 @@ pub enum ViewPath {
     Reused,
     /// Only a typed value changed: the field repainted (compat round 7 4e).
     ValueRepaint,
+    /// The document changed and changed back (compat round 8 1b): the
+    /// cached view, as it was.
+    Reverted,
     /// Style, layout and paint from the root.
     Whole,
 }
@@ -35,6 +38,7 @@ impl ViewPath {
         match self {
             ViewPath::Reused => "reused",
             ViewPath::ValueRepaint => "value",
+            ViewPath::Reverted => "reverted",
             ViewPath::Whole => "whole",
         }
     }

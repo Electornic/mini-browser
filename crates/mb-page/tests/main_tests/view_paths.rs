@@ -176,3 +176,100 @@ fn an_equal_set_attribute_still_reaches_mutation_observers() {
     assert_eq!(browser.js.execute("seen.join(',')").unwrap(), "\"class:a\"");
     assert_eq!(path(&browser).0, Some(ViewPath::Reused));
 }
+
+// ---- compat round 8 1b: changed and changed back -----------------------
+
+fn window_page(html: &str, css: &str) -> BrowserState {
+    let mut browser = browser_with_html_and_css(html, css);
+    browser.set_progressive_load(true);
+    frame(&mut browser);
+    browser
+}
+
+#[test]
+fn a_class_flipped_and_flipped_back_keeps_the_view() {
+    let html = r#"<div id=g class="group add"><p>text</p></div>"#;
+    let css = ".on { padding: 10px }";
+    let mut browser = window_page(html, css);
+    browser
+        .js
+        .execute(
+            "var g = document.getElementById('g'); g.className = 'group add on'; \
+             g.style.color = 'red'; g.className = 'group add'; g.removeAttribute('style');",
+        )
+        .unwrap();
+    frame(&mut browser);
+    assert_eq!(path(&browser).0, Some(ViewPath::Reverted));
+    assert_eq!(browser.check_view_against_whole(), Ok(()));
+    // Not back: a whole view.
+    browser
+        .js
+        .execute("document.getElementById('g').className = 'group add on'")
+        .unwrap();
+    frame(&mut browser);
+    assert_eq!(path(&browser).0, Some(ViewPath::Whole));
+    // Back across two frames: the log runs from the view, so it reverts.
+    browser
+        .js
+        .execute("document.getElementById('g').className = 'group add'")
+        .unwrap();
+    frame(&mut browser);
+    assert_eq!(path(&browser).0, Some(ViewPath::Whole));
+    // Text or a node change is never "back", even when it reads the same.
+    browser
+        .js
+        .execute(
+            "var p = document.querySelector('p'); p.firstChild.data = 'x'; p.firstChild.data = 'text';",
+        )
+        .unwrap();
+    frame(&mut browser);
+    assert_eq!(path(&browser).0, Some(ViewPath::Whole));
+    // Only a window takes the path (D3).
+    let mut agent = browser_with_html_and_css(html, css);
+    frame(&mut agent);
+    agent
+        .js
+        .execute(
+            "var g = document.getElementById('g'); g.className = 'x'; g.className = 'group add';",
+        )
+        .unwrap();
+    frame(&mut agent);
+    assert_eq!(path(&agent).0, Some(ViewPath::Whole));
+}
+
+#[test]
+fn a_keystroke_whose_handler_flips_a_class_back_repaints_the_field() {
+    // daum: the `input` handler adds `on` to the search group and a timer
+    // takes it off again before the frame.
+    let html = r#"<div><div id=g class="group add"><input id=q><p>after</p></div><script>
+        var g = document.getElementById('g');
+        document.getElementById('q').addEventListener('input', function () {
+          g.className = 'group add on';
+          setTimeout(function () { g.className = 'group add'; }, 0);
+        });</script></div>"#;
+    let css = ".on { border: 2px solid blue } input { width: 120px }";
+    let mut browser = window_page(html, css);
+    browser.address_bar_focused = false;
+    browser.focused_node = browser.node_at_dom_path(&[0, 0]);
+    frame(&mut browser);
+    for ch in ["a", "b", "c"] {
+        browser.display_list(
+            800,
+            600,
+            &input::WindowInput {
+                typed: ch.into(),
+                ..input::WindowInput::default()
+            },
+        );
+        assert_eq!(path(&browser).0, Some(ViewPath::ValueRepaint), "{ch}");
+        assert_eq!(browser.check_view_against_whole(), Ok(()));
+    }
+    assert!(
+        browser
+            .current_view()
+            .unwrap()
+            .commands
+            .iter()
+            .any(|c| matches!(c, render::DisplayCommand::Text(t) if t.text == "abc"))
+    );
+}

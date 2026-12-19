@@ -210,8 +210,8 @@ impl BrowserState {
             value.truncate(keep);
         }
         value.push_str(text);
-        element.attributes.insert("value".into(), value);
-        document.touch();
+        let old = element.attributes.insert("value".into(), value);
+        document.touch_attribute(id, "value", old.as_deref());
         drop(document);
         composition.text = text.to_string();
         self.focused_input_dirty = true;

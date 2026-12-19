@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 
+mod change_log;
 mod shadow;
 pub use shadow::SlotMemo;
 
@@ -272,6 +273,9 @@ pub struct Document {
     /// A lower node cap than [`MAX_DOM_NODES`] for this document — tests
     /// reach the cap without two million nodes. `None` = the cap.
     node_limit: Option<usize>,
+    /// Attribute values at the last [`Self::mark_changes`] (compat round 8
+    /// 1b — `dom/change_log.rs`). Bookkeeping: equal / cloned as any.
+    change_log: change_log::ChangeLog,
 }
 
 /// HTML "valid custom element name", simplified as the JS registry's
@@ -398,6 +402,8 @@ impl Document {
     /// `get_mut` to write attributes / children must call this themselves
     /// after the write so the cache invariant survives.
     pub fn touch(&mut self) {
+        // A change the attribute log can't undo (compat round 8 1b).
+        self.change_log.opaque();
         self.revision = self.revision.wrapping_add(1);
     }
 
