@@ -1071,3 +1071,22 @@ fn a_content_keyword_width_flex_row_measures_its_items_as_block_flows() {
         assert_eq!(content.width, 60.0, "legacy={}", !legacy.is_empty());
     }
 }
+
+#[test]
+fn a_fit_content_box_stays_within_its_parent_under_a_large_percentage_max_width() {
+    // Codex review on PR #7: `max-width: 200%` is no bound in a 400px
+    // parent, so fit-content's other bound — the available space — keeps
+    // the box at 400 around a 600px child (it came out 600).
+    for legacy in ["", LEGACY] {
+        let layout = page(
+            &format!(
+                r#"<div class="parent"><div class="box"><div class="w"></div></div></div>{legacy}"#
+            ),
+            ".parent { width: 400px; } .box { width: fit-content; max-width: 200%; } \
+             .w { width: 600px; height: 10px; }",
+            (800.0, 600.0),
+        );
+        let content = by_class(&layout, "box").dimensions.content;
+        assert_eq!(content.width, 400.0, "legacy={}", !legacy.is_empty());
+    }
+}
