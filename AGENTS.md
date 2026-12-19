@@ -118,12 +118,16 @@ cargo test --test html_tests -p mb-page
 cargo clippy --workspace --all-targets
 cargo fmt --all
 
+# 8차 합성 벤치 — 속성 변경 프레임이 어느 길로 뷰를 얻는지·패스별 시간 (클라우드에서도 돎)
+# MB_VIEW_DIFF=1 = 다시 지은 것이 무엇을 바꿨나, MB_INCREMENTAL_CHECK=1 = 빠른 길을 전체와 비교
+cargo run --release -p mb-shell --example restyle_bench -- toc toc-paint search
+
 # 커밋 전 검증 (테스트 + 이름 목록 비교 + clippy -D warnings + fmt --check + compat-cache 추적 0; --corpus 면 오프라인 코퍼스 비교)
 # 결과는 compat-cache/verify/<라벨>-*. 7차 방식: 앞 라벨을 기준으로, 새 테스트만 더해졌으면 --added-tests
 scripts/verify.sh <라벨> --base <앞 라벨> --corpus-base <앞 라벨> --added-tests --base-columns --corpus
 ```
 
-테스트 baseline 은 **1904** (workspace 합계 — 2026-12-19 `data:` 그림 그리기·`srcset`(Codex 1차 포함); 그 앞 1890 은 그림 `load` 이벤트·그림의 `opacity`, 1875 는 실사이트 회귀: 그림 한계 폭·페인트 순서·숨은 입력, 1868 은 `width: max-content`·감싸는 세로 플렉스 폭, 1842 은 그림의 원래 크기·비율, 1832 은 레거시 블록 경로의 부모–자식 여백 겹침, 1823 은 줄 앞뒤 공백·`&nbsp;` 처리, 1819 는 `<body onload>` → window 처리기, 1814 는 WPT reftest 러너 0단계: doctype 문서·XHTML 열기). `#[ignore]` 는 퍼저 긴 실행 3개뿐 — 합계에 없음(라이브 QA 진단 `live_qa.rs` 10개·`compat6` 12개는 7차·6차에 모두 뗐다). 수가 바뀐 이력은 [docs/history.md](docs/history.md#테스트-기준선-이력). 작업 중 카운트가 변하면 의도된 건지 확인하고 commit message 에 명시 — 그리고 이 줄을 고치고 `history.md` 에 한 줄을 덧붙인다.
+테스트 baseline 은 **1913** (workspace 합계 — 2026-12-19 8차 0단계 측정 정비: 뷰 경로 보고·속성 영향 표·다시 짓기 차이; 그 앞 1904 는 `data:` 그림 그리기·`srcset`(Codex 1차 포함), 1890 은 그림 `load` 이벤트·그림의 `opacity`, 1875 는 실사이트 회귀: 그림 한계 폭·페인트 순서·숨은 입력, 1868 은 `width: max-content`·감싸는 세로 플렉스 폭, 1842 은 그림의 원래 크기·비율, 1832 은 레거시 블록 경로의 부모–자식 여백 겹침, 1823 은 줄 앞뒤 공백·`&nbsp;` 처리, 1819 는 `<body onload>` → window 처리기, 1814 는 WPT reftest 러너 0단계: doctype 문서·XHTML 열기). `#[ignore]` 는 퍼저 긴 실행 3개뿐 — 합계에 없음(라이브 QA 진단 `live_qa.rs` 10개·`compat6` 12개는 7차·6차에 모두 뗐다). 수가 바뀐 이력은 [docs/history.md](docs/history.md#테스트-기준선-이력). 작업 중 카운트가 변하면 의도된 건지 확인하고 commit message 에 명시 — 그리고 이 줄을 고치고 `history.md` 에 한 줄을 덧붙인다.
 
 Rust 1.100.1 핀 (`rust-toolchain.toml` — 5.5차 5b, 2026-12-06; 앞은 1.94.1).
 

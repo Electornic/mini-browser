@@ -14,7 +14,9 @@
 // new value and rebuilds only the display list (`view::repaint_field_value`).
 //
 // A window only (`progressive_load`): the agent, the probe and tests keep
-// building a whole view, so what they observe never depends on this.
+// building a whole view, so what they observe never depends on this —
+// unless `MB_INCREMENTAL=1` turns the fast paths on for a sameness check
+// (compat round 8 0d, `view_report.rs`).
 
 use super::*;
 
@@ -52,7 +54,7 @@ impl BrowserState {
         same_key: impl Fn(&CachedView, &[css::Stylesheet]) -> bool,
     ) -> Option<Rc<DocumentView>> {
         let edit = self.value_edit.take()?;
-        if !self.progressive_load || edit.to != revision {
+        if !self.fast_paths() || edit.to != revision {
             return None;
         }
         let value = {

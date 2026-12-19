@@ -1,0 +1,300 @@
+// What the last frame did to get its view (compat round 8 0a·0d).
+//
+// Round 8 adds ways to get a view without building a whole one; each frame
+// records which it took ([`ViewPath`]), why the cached view didn't do
+// ([`MissCause`]), how long a whole build's passes took, and — when asked
+// (`MB_VIEW_DIFF=1` or [`BrowserState::set_view_diagnostics`]) — what the
+// new view changed against the one before ([`view::StyleChanges`]).
+// `frame_replay` and `restyle_bench` read it; nothing on the frame path
+// does.
+//
+// The sameness check (docs/compat-round8.md D5): a frame that took a fast
+// path is built whole too, under `MB_INCREMENTAL_CHECK=1`, and the two are
+// compared ([`BrowserState::check_view_against_whole`]). A fast path's
+// mistake is "sometimes the page is drawn wrong", which nobody spots by
+// eye; this finds it. The fast paths are a window's only (D3); a check run
+// over the agent browser or the probe turns them on with
+// `MB_INCREMENTAL=1`, and [`IncrementalStats`] counts the frames that took
+// one — a check over no fast frame measured nothing.
+
+use super::*;
+
+/// How a frame got its view.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum ViewPath {
+    /// The cached view, as it was.
+    Reused,
+    /// Only a typed value changed: the field repainted (compat round 7 4e).
+    ValueRepaint,
+    /// Style, layout and paint from the root.
+    Whole,
+}
+
+impl ViewPath {
+    pub fn name(self) -> &'static str {
+        match self {
+            ViewPath::Reused => "reused",
+            ViewPath::ValueRepaint => "value",
+            ViewPath::Whole => "whole",
+        }
+    }
+}
+
+/// Why the cached view couldn't be reused as it was.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum MissCause {
+    /// No view yet (a new document, or after a failed build).
+    NoView,
+    /// The document changed (its revision moved).
+    Document,
+    /// Hover, focus or the press moved.
+    Interaction,
+    /// The viewport (width, `@media` results, `vh`).
+    Viewport,
+}
+
+impl MissCause {
+    pub fn name(self) -> &'static str {
+        match self {
+            MissCause::NoView => "no-view",
+            MissCause::Document => "document",
+            MissCause::Interaction => "interaction",
+            MissCause::Viewport => "viewport",
+        }
+    }
+}
+
+/// Fast-path frames since the state was made (all documents), and how
+/// their sameness checks went.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct IncrementalStats {
+    /// Frames that got their view by a fast path (not reused, not whole).
+    pub fast_frames: usize,
+    /// Of those, checked against a whole build (`MB_INCREMENTAL_CHECK=1`).
+    pub checked: usize,
+    /// Of those, the ones that differed.
+    pub differed: usize,
+}
+
+/// The last frame's view, as [`BrowserState::last_view_report`] gives it.
+#[derive(Debug, Clone, Default)]
+pub struct ViewReport {
+    /// `None` before the first frame.
+    pub path: Option<ViewPath>,
+    pub cause: Option<MissCause>,
+    /// A whole build's passes.
+    pub times: Option<view::BuildTimes>,
+    /// What a whole build changed against the view before it (diagnostics
+    /// on, and there was a view before).
+    pub changes: Option<view::StyleChanges>,
+    /// The sameness check of a fast path (`MB_INCREMENTAL_CHECK=1`):
+    /// `Err` says what differed.
+    pub check: Option<Result<(), String>>,
+}
+
+impl BrowserState {
+    /// What the last frame did to get its view.
+    pub fn last_view_report(&self) -> &ViewReport {
+        &self.view_report
+    }
+
+    /// Compute [`ViewReport::changes`] on every whole build (diagnostics —
+    /// it walks both layout trees). Also on with `MB_VIEW_DIFF=1`.
+    pub fn set_view_diagnostics(&mut self, on: bool) {
+        self.view_diff = on;
+    }
+
+    /// Fast-path frames and their checks so far (see [`IncrementalStats`]).
+    pub fn incremental_stats(&self) -> IncrementalStats {
+        self.incremental_stats
+    }
+
+    /// Whether a frame may take a fast path: a window's
+    /// (`progressive_load`), or anywhere under `MB_INCREMENTAL=1` (a
+    /// sameness check run — D3).
+    pub(super) fn fast_paths(&self) -> bool {
+        self.progressive_load || env::var_os("MB_INCREMENTAL").is_some_and(|v| v != "0")
+    }
+
+    pub(super) fn view_diagnostics(&self) -> bool {
+        self.view_diff || env::var_os("MB_VIEW_DIFF").is_some()
+    }
+
+    /// A short name for `node` for reports: `tag#id.class.class`.
+    pub fn node_label(&self, node: NodeId) -> String {
+        let document = self.parsed_document.borrow();
+        let Some(element) = document.element_data(node) else {
+            return match document.get(node).map(|n| &n.node_type) {
+                Some(dom::NodeType::Text(_)) => "#text".into(),
+                _ => format!("node {}", node.raw()),
+            };
+        };
+        let mut label = element.tag_name.to_ascii_lowercase();
+        if let Some(id) = element.attributes.get("id").filter(|id| !id.is_empty()) {
+            label.push('#');
+            label.push_str(id);
+        }
+        if let Some(class) = element.attributes.get("class") {
+            for token in class.split_ascii_whitespace().take(2) {
+                label.push('.');
+                label.push_str(token);
+            }
+        }
+        label
+    }
+
+    pub(super) fn note_view(
+        &mut self,
+        path: ViewPath,
+        cause: Option<MissCause>,
+        check: Option<Result<(), String>>,
+    ) {
+        if !matches!(path, ViewPath::Reused | ViewPath::Whole) {
+            self.incremental_stats.fast_frames += 1;
+        }
+        if let Some(result) = &check {
+            self.incremental_stats.checked += 1;
+            self.incremental_stats.differed += usize::from(result.is_err());
+        }
+        self.view_report = ViewReport {
+            path: Some(path),
+            cause,
+            times: None,
+            changes: None,
+            check,
+        };
+    }
+
+    pub(super) fn note_full_view(
+        &mut self,
+        cause: MissCause,
+        times: view::BuildTimes,
+        changes: Option<view::StyleChanges>,
+    ) {
+        self.view_report = ViewReport {
+            path: Some(ViewPath::Whole),
+            cause: Some(cause),
+            times: Some(times),
+            changes,
+            check: None,
+        };
+    }
+
+    /// Style, layout and paint from the root for this frame's inputs —
+    /// the sheet list refreshed first if the document changed since it last
+    /// was (a no-op on a hover/focus-only miss).
+    pub(super) fn build_whole_view(
+        &mut self,
+        revision: u64,
+        viewport_width: usize,
+        page_height: usize,
+        active: bool,
+    ) -> Result<DocumentView, String> {
+        self.refresh_stylesheets(revision);
+        let interaction = style::InteractionState {
+            hover: self.hovered_node,
+            focus: self.focused_node_id(),
+            // :active lights up only while the mouse is held over the same
+            // node :hover already named.
+            active: if active { self.hovered_node } else { None },
+            focus_visible: self.focus_from_keyboard,
+        };
+        profile::time_block("frame::build_document_view", || {
+            let document = self.parsed_document.borrow();
+            build_document_view(
+                &document,
+                &self.parsed_stylesheets,
+                viewport_width,
+                page_height,
+                self.current_url.as_ref(),
+                &self.images,
+                interaction,
+            )
+        })
+    }
+
+    /// Under `MB_INCREMENTAL_CHECK=1`: [`Self::check_view_against_whole`]
+    /// for a view a fast path produced, the difference printed.
+    pub(super) fn incremental_check(
+        &mut self,
+        view: &DocumentView,
+        viewport_width: usize,
+        page_height: usize,
+        active: bool,
+    ) -> Option<Result<(), String>> {
+        env::var_os("MB_INCREMENTAL_CHECK")?;
+        let result = self.compare_with_whole(view, viewport_width, page_height, active);
+        if let Err(difference) = &result {
+            eprintln!("[mb-incremental] fast view differs from a whole build: {difference}");
+        }
+        Some(result)
+    }
+
+    /// Whether the cached view is what a whole build for the same inputs
+    /// would give: the same display list, scrollable height and link
+    /// targets. `Err` names the first difference. For tests of the fast
+    /// paths (docs/compat-round8.md D5); `Ok` when there is no view.
+    pub fn check_view_against_whole(
+        &mut self,
+        viewport_width: usize,
+        viewport_height: usize,
+    ) -> Result<(), String> {
+        let Some(cached) = self.cached_view.as_ref() else {
+            return Ok(());
+        };
+        let (view, active) = (Rc::clone(&cached.view), cached.active);
+        let page_height = (viewport_height as f32 - CHROME_HEIGHT).max(0.0) as usize;
+        self.compare_with_whole(&view, viewport_width, page_height, active)
+    }
+
+    fn compare_with_whole(
+        &mut self,
+        view: &DocumentView,
+        viewport_width: usize,
+        page_height: usize,
+        active: bool,
+    ) -> Result<(), String> {
+        let revision = self.parsed_document.borrow().revision();
+        let whole = self.build_whole_view(revision, viewport_width, page_height, active)?;
+        compare_views(view, &whole)
+    }
+}
+
+/// The first difference between a fast view and a whole one, if any.
+fn compare_views(fast: &DocumentView, whole: &DocumentView) -> Result<(), String> {
+    if fast.commands != whole.commands {
+        let at = fast
+            .commands
+            .iter()
+            .zip(&whole.commands)
+            .position(|(a, b)| a != b)
+            .unwrap_or(fast.commands.len().min(whole.commands.len()));
+        return Err(format!(
+            "display list: {} commands against {}, first difference at {at}: {:?} against {:?}",
+            fast.commands.len(),
+            whole.commands.len(),
+            fast.commands.get(at),
+            whole.commands.get(at)
+        ));
+    }
+    if fast.document_height != whole.document_height {
+        return Err(format!(
+            "document height {} against {}",
+            fast.document_height, whole.document_height
+        ));
+    }
+    let links = |v: &DocumentView| {
+        v.links
+            .iter()
+            .map(|l| (l.href.clone(), l.rect, l.clip, l.node))
+            .collect::<Vec<_>>()
+    };
+    if links(fast) != links(whole) {
+        return Err(format!(
+            "link targets: {} against {}",
+            fast.links.len(),
+            whole.links.len()
+        ));
+    }
+    Ok(())
+}

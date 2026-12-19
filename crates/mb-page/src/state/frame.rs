@@ -180,13 +180,35 @@ impl BrowserState {
             && cached.revision == revision
             && same_key(cached, &self.parsed_stylesheets)
         {
-            return Rc::clone(&cached.view);
+            let view = Rc::clone(&cached.view);
+            self.note_view(ViewPath::Reused, None, None);
+            return view;
         }
+        // Why this frame can't reuse the view (compat round 8 0a).
+        let cause = match self.cached_view.as_ref() {
+            None => MissCause::NoView,
+            Some(cached) if cached.revision != revision => MissCause::Document,
+            Some(cached)
+                if cached.hover != hovered
+                    || cached.focus != focused
+                    || cached.focus_from_keyboard != keyboard
+                    || cached.active != active =>
+            {
+                MissCause::Interaction
+            }
+            Some(_) => MissCause::Viewport,
+        };
         // Only a typed value changed (compat round 7 4e): repaint.
         if let Some(view) = self.repaint_value_edit(revision, viewport_width, page_height, same_key)
         {
+            let check = self.incremental_check(&view, viewport_width, page_height, active);
+            self.note_view(ViewPath::ValueRepaint, Some(cause), check);
             return view;
         }
+        let previous = self
+            .view_diagnostics()
+            .then(|| self.cached_view.as_ref().map(|c| Rc::clone(&c.view)))
+            .flatten();
         if std::env::var_os("MB_VIEW_MISS").is_some() {
             eprintln!(
                 "[view-miss] {}",
@@ -209,37 +231,12 @@ impl BrowserState {
             );
         }
         // Cache miss: the DOM (revision), viewport, or interaction state
-        // moved. Refresh the sheet list if the DOM changed since we last
-        // did (no-op on a hover/focus-only miss — revision unchanged).
-        self.refresh_stylesheets(revision);
-        let media_results = media_bitset(&self.parsed_stylesheets, &media);
-        let focus = self.focused_node_id();
-        let interaction = style::InteractionState {
-            hover: self.hovered_node,
-            focus,
-            // :active lights up only while the mouse is held over the same
-            // node :hover already named.
-            active: if active { self.hovered_node } else { None },
-            focus_visible: self.focus_from_keyboard,
-        };
-        // Borrow scope keeps the document Ref out of the way of the
-        // `set_status` mutation below in the error branch, and out of the
-        // way of `self.cached_view = ...` on the success branch.
+        // moved.
         // Wall clock for the `[mb-budget]` watchdog only — stderr, never
         // observations (the determinism exception in state/budget.rs).
         let started = std::time::Instant::now();
-        let layout_result = profile::time_block("frame::build_document_view", || {
-            let document = self.parsed_document.borrow();
-            build_document_view(
-                &document,
-                &self.parsed_stylesheets,
-                viewport_width,
-                page_height,
-                self.current_url.as_ref(),
-                &self.images,
-                interaction,
-            )
-        });
+        let layout_result = self.build_whole_view(revision, viewport_width, page_height, active);
+        let media_results = media_bitset(&self.parsed_stylesheets, &media);
         let url = self.current_url.as_ref().map(|u| u.to_string());
         if let Some(line) =
             budget::report(started.elapsed(), budget::budget(), url.as_deref(), || {
@@ -277,15 +274,19 @@ impl BrowserState {
                     vh_height: vh_height_for(&shared),
                     page_height,
                     hover: self.hovered_node,
-                    focus,
+                    focus: focused,
                     focus_from_keyboard: self.focus_from_keyboard,
                     active,
                     view: Rc::clone(&shared),
                 });
+                let changes = previous
+                    .map(|before| view::style_changes(&before.layout_root, &shared.layout_root));
+                self.note_full_view(cause, shared.build_times, changes);
                 shared
             }
             Err(build_error) => {
                 eprintln!("{build_error}");
+                self.note_view(ViewPath::Whole, Some(cause), None);
                 self.set_status("render failed", crate::palette::Tone::Stop);
                 // Tear down any stale cached view from before the failure
                 // so a subsequent recovery rebuilds against current inputs.
@@ -305,6 +306,7 @@ impl BrowserState {
                     reads_viewport_height: false,
                     style_reads_viewport_height: false,
                     document_height: 0.0,
+                    build_times: view::BuildTimes::default(),
                 })
             }
         }
@@ -318,7 +320,7 @@ impl BrowserState {
     // connect a link or activate its sheet); only new sources are parsed.
     // This is what makes JS-injected CSS (styled-components / emotion / MUI
     // / `el = createElement('style')`) apply on the very next frame.
-    fn refresh_stylesheets(&mut self, revision: u64) {
+    pub(super) fn refresh_stylesheets(&mut self, revision: u64) {
         if self.inline_style_revision == Some(revision) {
             return;
         }
