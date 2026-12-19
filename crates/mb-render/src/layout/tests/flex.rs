@@ -586,3 +586,52 @@ fn a_boundary_leaf_with_a_width_takes_the_flex_resolved_width() {
     let a_left = a.dimensions.content.x - a.dimensions.padding.left;
     assert_eq!(b.dimensions.content.x - a_left, 300.0);
 }
+
+// `width: max-content` / `fit-content` and a wrapping column's max-content
+// width (WPT `col-wrap-*`): the keywords used to read as `auto` and fill
+// the line, and a column-wrap container measured as its widest item.
+
+#[test]
+fn max_content_width_is_the_content_not_the_line() {
+    for legacy in ["", LEGACY] {
+        for (width, expected) in [
+            ("max-content", 60.0),
+            ("fit-content", 60.0),
+            ("auto", 800.0),
+        ] {
+            let layout = page(
+                &format!(r#"<div class="box"><div class="in"></div></div>{legacy}"#),
+                &format!(".box {{ width: {width}; }} .in {{ width: 60px; height: 10px; }}"),
+                (800.0, 600.0),
+            );
+            let content = by_class(&layout, "box").dimensions.content;
+            assert_eq!(
+                content.width,
+                expected,
+                "{width} legacy={}",
+                !legacy.is_empty()
+            );
+        }
+    }
+}
+
+#[test]
+fn a_wrapping_column_is_as_wide_as_its_lines_side_by_side() {
+    // Two 100px-tall items in a 100px column wrap onto two lines: the
+    // max-content width is both lines (50 + 30) plus the 20px column gap,
+    // not the widest item.
+    for legacy in ["", LEGACY] {
+        let layout = page(
+            &format!(
+                r#"<div class="col"><div class="a"></div><div class="b"></div></div>{legacy}"#
+            ),
+            ".col { display: flex; flex-flow: column wrap; height: 100px; \
+                    width: max-content; column-gap: 20px; } \
+             .a { width: 50px; flex: 0 0 100px; min-height: 0; } \
+             .b { width: 30px; height: 100px; min-height: 0; }",
+            (800.0, 600.0),
+        );
+        let content = by_class(&layout, "col").dimensions.content;
+        assert_eq!(content.width, 100.0, "legacy={}", !legacy.is_empty());
+    }
+}

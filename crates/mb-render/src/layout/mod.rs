@@ -362,6 +362,19 @@ pub fn collapsed_text(node: &StyledNode, raw: &str) -> String {
     out
 }
 
+/// The available width a max-content measure runs against: big but
+/// finite (the taffy bridge's max-content proxy is the same).
+pub(super) const MAX_CONTENT_WIDTH: f32 = 1.0e6;
+
+/// `width` is a content keyword (`max-content`, `min-content`,
+/// `fit-content`) — sized by the legacy path, which reads them.
+pub(super) fn has_content_keyword_width(node: &StyledNode) -> bool {
+    matches!(
+        node.value("width"),
+        Some(Value::Keyword(k)) if matches!(k.as_str(), "max-content" | "min-content" | "fit-content" | "-moz-fit-content")
+    )
+}
+
 pub(super) fn intrinsic_width(node: &StyledNode) -> Option<f32> {
     match &node.node_type {
         // Images need a visible box even when no author CSS width is provided.

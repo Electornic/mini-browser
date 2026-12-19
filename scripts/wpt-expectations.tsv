@@ -1,4 +1,4 @@
-# WPT reftest expectations — scripts/wpt-reftest.sh update wpt-images (WPT 74846a081d792ea143b2ec6861b4f4e2abed79ca).
+# WPT reftest expectations — scripts/wpt-reftest.sh update wpt-colwrap (WPT 74846a081d792ea143b2ec6861b4f4e2abed79ca).
 # path<TAB>status. Regenerate with update, never by hand (docs/wpt-reftest.md).
 css/css-flexbox/abspos/abspos-autopos-htb-ltr.html	PASS
 css/css-flexbox/abspos/abspos-autopos-htb-rtl.html	PASS
@@ -32,7 +32,7 @@ css/css-flexbox/abspos/position-absolute-010.html	PASS
 css/css-flexbox/abspos/position-absolute-011.html	PASS
 css/css-flexbox/abspos/position-absolute-containing-block-001.html	FAIL
 css/css-flexbox/abspos/position-absolute-containing-block-002.html	FAIL
-css/css-flexbox/align-baseline.html	PASS
+css/css-flexbox/align-baseline.html	FAIL
 css/css-flexbox/align-content-001.htm	PASS
 css/css-flexbox/align-content-002.htm	PASS
 css/css-flexbox/align-content-003.htm	PASS
@@ -850,8 +850,8 @@ css/css-flexbox/gap-014.html	PASS
 css/css-flexbox/gap-015.html	FAIL
 css/css-flexbox/gap-016.html	FAIL
 css/css-flexbox/gap-019.html	FAIL
-css/css-flexbox/gap-020.html	FAIL
-css/css-flexbox/gap-021.html	FAIL
+css/css-flexbox/gap-020.html	PASS
+css/css-flexbox/gap-021.html	PASS
 css/css-flexbox/gap-collapse.html	FAIL
 css/css-flexbox/gap-percentage-wrap.html	FAIL
 css/css-flexbox/grandchild-span-height.html	FAIL
@@ -869,21 +869,21 @@ css/css-flexbox/inline-flex-min-content-height.html	FAIL
 css/css-flexbox/intrinsic-size/auto-min-size-001.html	FAIL
 css/css-flexbox/intrinsic-size/col-flex-grow-negative-margin-001.html	PASS
 css/css-flexbox/intrinsic-size/col-negative-margin-hidden-grid-item-001.html	PASS
-css/css-flexbox/intrinsic-size/col-wrap-001.html	FAIL
-css/css-flexbox/intrinsic-size/col-wrap-002.html	FAIL
-css/css-flexbox/intrinsic-size/col-wrap-003.html	FAIL
+css/css-flexbox/intrinsic-size/col-wrap-001.html	PASS
+css/css-flexbox/intrinsic-size/col-wrap-002.html	PASS
+css/css-flexbox/intrinsic-size/col-wrap-003.html	PASS
 css/css-flexbox/intrinsic-size/col-wrap-006.html	FAIL
-css/css-flexbox/intrinsic-size/col-wrap-007.html	FAIL
-css/css-flexbox/intrinsic-size/col-wrap-008.html	FAIL
+css/css-flexbox/intrinsic-size/col-wrap-007.html	PASS
+css/css-flexbox/intrinsic-size/col-wrap-008.html	PASS
 css/css-flexbox/intrinsic-size/col-wrap-009.html	FAIL
 css/css-flexbox/intrinsic-size/col-wrap-011.html	FAIL
-css/css-flexbox/intrinsic-size/col-wrap-012.html	FAIL
-css/css-flexbox/intrinsic-size/col-wrap-013.html	FAIL
-css/css-flexbox/intrinsic-size/col-wrap-014.html	FAIL
-css/css-flexbox/intrinsic-size/col-wrap-015.html	FAIL
+css/css-flexbox/intrinsic-size/col-wrap-012.html	PASS
+css/css-flexbox/intrinsic-size/col-wrap-013.html	PASS
+css/css-flexbox/intrinsic-size/col-wrap-014.html	PASS
+css/css-flexbox/intrinsic-size/col-wrap-015.html	PASS
 css/css-flexbox/intrinsic-size/col-wrap-016.html	FAIL
-css/css-flexbox/intrinsic-size/col-wrap-017.html	FAIL
-css/css-flexbox/intrinsic-size/col-wrap-020.html	FAIL
+css/css-flexbox/intrinsic-size/col-wrap-017.html	PASS
+css/css-flexbox/intrinsic-size/col-wrap-020.html	PASS
 css/css-flexbox/intrinsic-size/col-wrap-dynamic.html	FAIL
 css/css-flexbox/intrinsic-size/row-001.html	FAIL
 css/css-flexbox/intrinsic-size/row-002.html	FAIL
@@ -909,7 +909,7 @@ css/css-flexbox/min-size-auto-overflow-clip.html	PASS
 css/css-flexbox/multiline-column-max-height.html	PASS
 css/css-flexbox/multiline-last-baseline-item-count.html	PASS
 css/css-flexbox/multiline-reverse-wrap-baseline.html	FAIL
-css/css-flexbox/multiline-shrink-to-fit.html	FAIL
+css/css-flexbox/multiline-shrink-to-fit.html	PASS
 css/css-flexbox/negative-margins-001.html	PASS
 css/css-flexbox/nested-flex-image-loading-invalidates-intrinsic-sizes.html	PASS
 css/css-flexbox/nested-orthogonal-flexbox-relayout.html	PASS

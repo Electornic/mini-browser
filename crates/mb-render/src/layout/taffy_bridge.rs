@@ -1081,6 +1081,9 @@ fn is_native_block(node: &StyledNode) -> bool {
         // `-webkit-line-clamp` (compat round 5 4c): the clamp is applied
         // where the legacy block paths size a box.
         || super::line_clamp::line_clamp(node).is_some()
+        // `width: max-content` / `fit-content`: taffy reads them as
+        // `auto`; the legacy path sizes them (`content_keyword_width`).
+        || super::has_content_keyword_width(node)
     {
         return false;
     }

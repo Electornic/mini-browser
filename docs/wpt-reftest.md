@@ -1,6 +1,6 @@
 # WPT reftest 러너 — 화면이 맞게 그려졌나를 숫자로
 
-> 상태: **0단계(엔진 수리)·1단계(러너)·출발선 완료(2026-12-19, 라벨 `wpt-base`)**. 기대 결과의 현재 라벨은 **`wpt-images`**(45.5% — 아래 "그림의 원래 크기와 비율"). 근거는 메인 세션의 조사(2026-12-19, "화면 완성도 테스트 방안")와 그 시험 러너 — 테스트는 새로 쓰지 않고 [WPT](https://github.com/web-platform-tests/wpt) reftest 를 가져다 쓰고, 우리는 돌리는 작은 러너만 만든다(Servo·Ladybird·Blitz 와 같은 길).
+> 상태: **0단계(엔진 수리)·1단계(러너)·출발선 완료(2026-12-19, 라벨 `wpt-base`)**. 기대 결과의 현재 라벨은 **`wpt-colwrap`**(46.1% — 아래 "`width: max-content` 와 감싸는 세로 플렉스의 폭"). 근거는 메인 세션의 조사(2026-12-19, "화면 완성도 테스트 방안")와 그 시험 러너 — 테스트는 새로 쓰지 않고 [WPT](https://github.com/web-platform-tests/wpt) reftest 를 가져다 쓰고, 우리는 돌리는 작은 러너만 만든다(Servo·Ladybird·Blitz 와 같은 길).
 
 ## 왜
 
@@ -158,6 +158,25 @@ HTML 은 `<body>`·`<frameset>` 의 `onload`·`onerror`·`onresize`·`onscroll`�
 **남은 `flex-aspect-ratio-img` 15** — 원인이 따로다: `src="data:image/svg+xml,…"` 그림 8개(`data:` URL 그림을 아예 안 받는다 — `Url` 이 http(s) 만), 인라인 `<svg viewBox>` 2개(원래 크기 없는 SVG 의 크기), `writing-mode: vertical-lr` 1개, 스크립트가 이름 붙은 요소를 전역으로 쓰다 끝나지 않는 시간초과 2개, `%` 높이 그림의 세로 플렉스 1개(`column-004`), `min-width: auto` 의 지정 크기 제안 1개(`row-017`).
 
 **실사이트 영향**: 크기 속성도 CSS 크기도 없는 그림이 200×150 대신 원래 크기로 놓인다(Chrome 과 같음) — 추적 픽셀(1×1)은 빈 칸을 남기지 않고, 큰 그림은 `max-width` 가 없으면 원래 폭이 된다. 코퍼스 비교에서 차이가 크게 날 것이다.
+
+## `width: max-content` 와 감싸는 세로 플렉스의 폭 — `wpt-colwrap` (2026-12-19, 클라우드 리눅스)
+
+`col-wrap-*`(0/16)의 원인은 taffy 가 아니었다. 테스트 컨테이너는 `<body>` 의 absolute 자식 때문에 옛 경로에 있고, 거기서 둘이 비었다:
+
+1. **`width: max-content`/`fit-content` 를 `auto` 로 읽었다.** 파서는 받지만 레이아웃은 길이만 봐서 줄 전체로 늘어났다. 옛 블록 경로가 이제 max-content 폭(`inline_block_shrink_to_fit_width` 를 큰 대리 폭으로)·fit-content 폭(남은 자리로 shrink-to-fit)을 쓴다(`block::content_keyword_width`). taffy 는 이 키워드를 `auto` 로 읽으므로 그런 상자는 경계 잎으로 보낸다(`is_native_block`). `min-content` 는 글의 min-content 를 잴 수단이 없어 아직 `auto` 다.
+2. **감싸는 세로 플렉스의 max-content 폭이 가장 넓은 항목이었다.** 정해진 높이(또는 px `max-height`)에서 줄을 나눠 줄마다 가장 넓은 항목을 더하고 `column-gap` 을 더한다(`flex::column_wrap_natural_width`, css-flexbox §9.9.1). 항목은 blockify 된 상자로 잰다(`inline_block_outer_size` — 블록 자식 사이 공백을 안 셈). px `flex-basis` 가 항목의 세로 크기다.
+
+| 폴더 | 테스트 | PASS | FAIL | BLANK | TIMEOUT | 통과율 | `wpt-images` |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `css/css-flexbox` | 1,028 | 491 | 515 | 16 | 6 | 47.8% | 46.5% |
+| `css/CSS2/box-display` | 120 | 83 | 37 | 0 | 0 | 69.2% | 69.2% |
+| `css/CSS2/floats` | 132 | 31 | 101 | 0 | 0 | 23.5% | 23.5% |
+| `css/CSS2/normal-flow` | 753 | 333 | 420 | 0 | 0 | 44.2% | 44.2% |
+| 합계 | 2,033 | **938** | 1,073 | 16 | 6 | **46.1%** | 45.5% |
+
+새로 통과 14 — `col-wrap-*` 11(0 → 11/16)·`gap-020`·`gap-021`·`multiline-shrink-to-fit`. 새로 깨짐 1: `align-baseline` — 정답 쪽이 `width: max-content; margin-left: auto` 로 오른쪽에 붙는데 예전엔 그것이 줄 전체로 늘어 왼쪽에 그려져, `wrap-reverse` 세로 플렉스의 교차축 뒤집기를 안 하는 테스트 쪽과 우연히 같았다. 이제 정답이 맞게 그려진다. 두 번 돌려 결과가 같았다.
+
+**남은 `col-wrap` 5**: `column-reverse`(옛 플렉스는 `flex-direction: column-reverse` 를 행으로 읽는다 — 따로 할 일)·`order`(옛 플렉스가 안 봄)·`min-content`·늘어나서 높이가 정해진 플렉스 항목(`009` — CSS `height` 가 없어 줄을 못 나눔)·스크립트로 높이를 바꾸는 `dynamic`.
 
 ## 못 한 것·알아 둘 것
 

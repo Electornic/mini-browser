@@ -466,6 +466,65 @@ pub(super) fn is_column_flex(node: &StyledNode) -> bool {
     is_flex_container(node) && flex_direction(node) == FlexDirection::Column
 }
 
+/// The max-content width of a wrapping column flex container whose lines
+/// break at a definite height (or a px `max-height`) — its lines side by
+/// side: each as wide as its widest item, plus the column gaps between
+/// them (css-flexbox §9.9.1). `None` for any other container. `outer` is an
+/// item's outer size as the caller measures it. Items keep document order
+/// (`order` isn't modelled), as the layout does.
+pub(super) fn column_wrap_natural_width(
+    node: &StyledNode,
+    outer: impl Fn(&StyledNode) -> super::Rect,
+) -> Option<f32> {
+    if !is_column_flex(node) || flex_wrap(node) == FlexWrap::NoWrap {
+        return None;
+    }
+    let limit = super::properties::height_value(node, "height")
+        .or_else(|| max_height_px(node))
+        .filter(|limit| limit.is_finite())?;
+    let main_gap = gap_px(node, "row-gap", Some(limit));
+    let cross_gap = gap_px(node, "column-gap", None);
+    let mut lines: Vec<f32> = Vec::new();
+    let (mut used, mut cross, mut first) = (0.0_f32, 0.0_f32, true);
+    for child in node
+        .children
+        .iter()
+        .filter(|c| !is_display_none(c) && !is_layout_whitespace_text(c) && !is_out_of_flow(c))
+    {
+        let size = outer(child);
+        // The item's hypothetical main size: a px `flex-basis` stands for
+        // its content height; otherwise what it measures.
+        let main = match length_like(child, "flex-basis") {
+            Some(basis) if !basis.has_percent() => {
+                let edges = super::edge_sizes(child, "margin", 0.0);
+                let padding = super::edge_sizes(child, "padding", 0.0);
+                let border = super::edge_sizes(child, "border", 0.0);
+                clamp_height(child, basis.resolve(0.0))
+                    + edges.top
+                    + edges.bottom
+                    + padding.top
+                    + padding.bottom
+                    + border.top
+                    + border.bottom
+            }
+            _ => size.height,
+        };
+        if !first && used + main_gap + main > limit + 0.01 {
+            lines.push(cross);
+            (used, cross) = (main, size.width);
+        } else {
+            used = if first { main } else { used + main_gap + main };
+            cross = cross.max(size.width);
+        }
+        first = false;
+    }
+    if !first {
+        lines.push(cross);
+    }
+    let gaps = cross_gap * lines.len().saturating_sub(1) as f32;
+    Some(lines.iter().sum::<f32>() + gaps)
+}
+
 pub(super) fn row_flex_measure_gaps(node: &StyledNode, base: f32) -> f32 {
     if !is_flex_container(node) || flex_direction(node) != FlexDirection::Row {
         return 0.0;

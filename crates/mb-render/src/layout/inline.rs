@@ -789,6 +789,13 @@ pub(super) fn inline_block_shrink_to_fit_width(node: &StyledNode, available_widt
 fn natural_children_width(node: &StyledNode, available_width: f32) -> f32 {
     let width = |child: &StyledNode| inline_total_size(child, available_width).width;
     let in_flow = |child: &&StyledNode| takes_inline_space(child);
+    // Flex items are blockified: each measures as a shrink-to-fit box
+    // (its block children stacked, inter-element white space dropped).
+    if let Some(width) = super::flex::column_wrap_natural_width(node, |child| {
+        inline_block_outer_size(child, available_width)
+    }) {
+        return width;
+    }
     if is_column_flex(node) || is_one_column_grid(node) {
         return node
             .children
