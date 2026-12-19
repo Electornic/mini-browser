@@ -47,6 +47,10 @@ impl BrowserState {
     pub(super) fn load_options(&self) -> LoadOptions {
         LoadOptions {
             defer_images: self.progressive_load,
+            viewport: crate::css::media::MediaContext::new(
+                self.script_viewport.0,
+                self.script_viewport.1,
+            ),
         }
     }
 

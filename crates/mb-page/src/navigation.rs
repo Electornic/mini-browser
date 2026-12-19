@@ -35,7 +35,7 @@ pub struct LoadedDocument {
 }
 
 /// How a navigation loads its subresources.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct LoadOptions {
     /// Leave images and the favicon out of the load (compat round 7 4b):
     /// the document lands — sheets, fonts and scripts as always — and the
@@ -44,6 +44,9 @@ pub struct LoadOptions {
     /// that observes the page (tests, the agent, the corpus probe): they
     /// see the images in the first frame as before.
     pub defer_images: bool,
+    /// The viewport the page will be shown in: an `<img srcset>` with `w`
+    /// candidates is fetched for it (the default is the agent's 1280×800).
+    pub viewport: crate::css::media::MediaContext,
 }
 
 /// Subresources a load left for after the first paint.
@@ -293,7 +296,8 @@ fn document_from_response(
         .iter()
         .map(resource::LinkSheet::scoped)
         .collect();
-    let image_urls = resource::image_urls_to_load(&document, &stylesheets, &final_url);
+    let image_urls =
+        resource::image_urls_to_load(&document, &stylesheets, &final_url, &options.viewport);
     let (font_data, images) = std::thread::scope(|scope| {
         let images = (!options.defer_images).then(|| {
             scope.spawn(|| {

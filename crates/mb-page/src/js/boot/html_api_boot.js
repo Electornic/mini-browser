@@ -485,5 +485,9 @@
         return el;
     }
     Image.prototype = imageProto;
+    // Lazy loaders copy `data-srcset` with `img.srcset = …` (the view picks
+    // from the attribute — `image_source::img_source`).
+    reflectStringOn(imageProto, 'srcset', 'srcset');
+    reflectStringOn(imageProto, 'sizes', 'sizes');
     defineProperty(globalThis, 'Image', { value: Image, writable: true, configurable: true });
 })();

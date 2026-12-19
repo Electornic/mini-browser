@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use crate::{
-    css,
+    css::{self, media::MediaContext},
     dom::{Document, NodeId, NodeType},
     net::{self, Url},
 };
@@ -128,15 +128,26 @@ pub fn load_images(
     stylesheets: &[String],
     base_url: &Url,
 ) -> Vec<LoadedImage> {
-    fetch_images(&image_urls_to_load(document, stylesheets, base_url))
+    fetch_images(&image_urls_to_load(
+        document,
+        stylesheets,
+        base_url,
+        &MediaContext::default(),
+    ))
 }
 
 /// The images a document needs (`<img>` and matching `background-image` /
 /// `mask-image` rules), deduplicated, in fetch order — what
 /// [`load_images`] fetches; apart so a window can fetch them after the
-/// first paint (compat round 7 4b).
-pub fn image_urls_to_load(document: &Document, stylesheets: &[String], base_url: &Url) -> Vec<Url> {
-    let mut urls = image_urls(document, base_url);
+/// first paint (compat round 7 4b). `viewport` picks an `<img srcset>`
+/// candidate, as the view will.
+pub fn image_urls_to_load(
+    document: &Document,
+    stylesheets: &[String],
+    base_url: &Url,
+    viewport: &MediaContext,
+) -> Vec<Url> {
+    let mut urls = image_urls(document, base_url, viewport);
     urls.extend(stylesheet_image_urls(document, stylesheets, base_url));
     // De-dupe by stringified URL — the same asset is often referenced from
     // both an `<img>` tag and a CSS rule, and fetching twice is a waste.
@@ -298,10 +309,10 @@ fn stylesheet_links(document: &Document, base_url: &Url) -> Vec<(Url, Option<Str
     links
 }
 
-fn image_urls(document: &Document, base_url: &Url) -> Vec<Url> {
+fn image_urls(document: &Document, base_url: &Url, viewport: &MediaContext) -> Vec<Url> {
     let mut urls = Vec::new();
     for &root in document.roots() {
-        collect_image_urls(document, root, base_url, &mut urls);
+        collect_image_urls(document, root, base_url, viewport, &mut urls);
     }
     urls
 }
@@ -325,7 +336,9 @@ fn collect_stylesheet_links(
         {
             // A link without a usable href loads nothing, like in browsers —
             // it must not fail the page.
-            if let Some(url) = resolve_attr(element.attributes.get("href"), base_url) {
+            if let Some(url) =
+                resolve_attr(element.attributes.get("href").map(String::as_str), base_url)
+            {
                 links.push((url, element.attributes.get("media").cloned()));
             }
         }
@@ -351,7 +364,7 @@ fn collect_script_src_pairs(
         // Inline scripts (no `src`) are handled later by walking the parsed
         // document directly; only external scripts need fetching here.
         if let Some(src) = element.attributes.get("src")
-            && let Some(url) = resolve_attr(Some(src), base_url)
+            && let Some(url) = resolve_attr(Some(src.as_str()), base_url)
         {
             let module = crate::state::is_module_script_type(
                 element.attributes.get("type").map(String::as_str),
@@ -369,7 +382,7 @@ fn collect_script_src_pairs(
 
 /// A subresource URL from an attribute, or `None` when it's missing, empty
 /// or doesn't resolve. One bad attribute skips that resource only.
-fn resolve_attr(value: Option<&String>, base_url: &Url) -> Option<Url> {
+fn resolve_attr(value: Option<&str>, base_url: &Url) -> Option<Url> {
     let raw = value?.trim();
     if raw.is_empty() {
         return None;
@@ -377,7 +390,13 @@ fn resolve_attr(value: Option<&String>, base_url: &Url) -> Option<Url> {
     base_url.resolve(raw).ok()
 }
 
-fn collect_image_urls(document: &Document, id: NodeId, base_url: &Url, urls: &mut Vec<Url>) {
+fn collect_image_urls(
+    document: &Document,
+    id: NodeId,
+    base_url: &Url,
+    viewport: &MediaContext,
+    urls: &mut Vec<Url>,
+) {
     let Some(node) = document.get(id) else {
         return;
     };
@@ -385,15 +404,18 @@ fn collect_image_urls(document: &Document, id: NodeId, base_url: &Url, urls: &mu
         // Images are fetched lazily from DOM attributes after the main document is parsed.
         if element.tag_name == "img" {
             // `<img>` without src is common (JS fills it in, lazy loaders
-            // use `data-src`); it just shows nothing.
-            if let Some(url) = resolve_attr(element.attributes.get("src"), base_url) {
+            // use `data-src`); it just shows nothing. The `srcset` candidate
+            // the view will pick, else `src` (a `data:` one isn't fetched —
+            // paint decodes it).
+            let source = crate::image_source::img_source(&element.attributes, viewport);
+            if let Some(url) = resolve_attr(source.map(|s| s.url), base_url) {
                 urls.push(url);
             }
         }
     }
 
     for &child in &node.children {
-        collect_image_urls(document, child, base_url, urls);
+        collect_image_urls(document, child, base_url, viewport, urls);
     }
 }
 
@@ -598,7 +620,11 @@ mod tests {
             .into_iter()
             .map(|(url, _)| url)
             .collect();
-        let images = image_urls(&document, &base);
+        let images = image_urls(
+            &document,
+            &base,
+            &crate::css::media::MediaContext::default(),
+        );
         assert_eq!(
             sheets.iter().map(|u| u.to_string()).collect::<Vec<_>>(),
             ["https://example.com/a.css"]
@@ -606,6 +632,40 @@ mod tests {
         assert_eq!(
             images.iter().map(|u| u.to_string()).collect::<Vec<_>>(),
             ["https://example.com/b.png"]
+        );
+    }
+
+    #[test]
+    fn img_srcset_fetches_the_candidate_the_view_picks() {
+        // The `srcset` pick for the viewport is fetched, not the `src`
+        // placeholder; a `data:` source isn't fetched (paint decodes it).
+        let document = html::parse(
+            r#"<html><body>
+                <img src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" srcset="/a.jpg 400w, /b.jpg 1200w" sizes="(max-width: 500px) 100vw, 400px">
+                <img src="data:image/gif;base64,R0lGODlhAQABAAAAACw=">
+                <img src="/c.png" srcset="/c2.png 2x">
+              </body></html>"#,
+        )
+        .unwrap();
+        let base = Url::parse("https://example.com/").unwrap();
+        let urls = |width: f32| {
+            image_urls(
+                &document,
+                &base,
+                &crate::css::media::MediaContext::new(width, 800.0),
+            )
+            .iter()
+            .map(|u| u.to_string())
+            .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            urls(1280.0),
+            ["https://example.com/a.jpg", "https://example.com/c.png"]
+        );
+        // A narrow viewport: the slot is 100vw = 480px → `b.jpg`.
+        assert_eq!(
+            urls(480.0),
+            ["https://example.com/b.jpg", "https://example.com/c.png"]
         );
     }
 

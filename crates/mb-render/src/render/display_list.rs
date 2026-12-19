@@ -6,8 +6,9 @@
 use std::collections::HashMap;
 
 use crate::{
-    css::{Color, ColorStop, StopPosition, TransformOp, Unit, Value},
+    css::{Color, ColorStop, StopPosition, TransformOp, Unit, Value, media::MediaContext},
     dom::NodeType,
+    image_source,
     layout::{ClipTable, Dimensions, LayoutBox, Rect, ScrollTable, compute_clips},
     resource::LoadedImage,
     url::Url,
@@ -27,6 +28,9 @@ use super::{
 pub struct PaintContext<'a> {
     pub base_url: Option<&'a Url>,
     pub images: &'a HashMap<String, LoadedImage>,
+    /// The page viewport: an `<img srcset>` with `w` candidates picks by
+    /// it (`image_source::img_source`).
+    pub viewport: MediaContext,
 }
 
 impl<'a> PaintContext<'a> {
@@ -34,6 +38,7 @@ impl<'a> PaintContext<'a> {
         Self {
             base_url: None,
             images,
+            viewport: MediaContext::default(),
         }
     }
 }
@@ -966,22 +971,30 @@ fn img_command(layout_box: &LayoutBox, alpha: f32, ctx: &PaintContext) -> Option
     if element.tag_name != "img" {
         return None;
     }
-    let src = element.attributes.get("src")?;
-    let key = if src.contains("://") {
-        src.clone()
-    } else {
-        ctx.base_url?.resolve(src).ok()?.to_string()
+    let source = image_source::img_source(&element.attributes, &ctx.viewport)?;
+    // A `data:` picture is decoded here (the fetchers speak http(s) only);
+    // the rest come from the page's image map, keyed as they were fetched.
+    let (source_width, source_height, pixels) = match image_source::data_image(source.url) {
+        Some(image) => (image.width, image.height, image.pixels),
+        None => {
+            let key = image_source::image_key(source.url, ctx.base_url)?;
+            let image = ctx.images.get(&key)?;
+            (
+                image.width,
+                image.height,
+                std::rc::Rc::new(image.pixels.clone()),
+            )
+        }
     };
-    let image = ctx.images.get(&key)?;
     let content = layout_box.dimensions.content;
     Some(DisplayCommand::Image(ImageCommand {
         x: content.x,
         y: content.y,
         width: content.width,
         height: content.height,
-        source_width: image.width,
-        source_height: image.height,
-        pixels: std::rc::Rc::new(image.pixels.clone()),
+        source_width,
+        source_height,
+        pixels,
         source_x: 0.0,
         source_y: 0.0,
         tile: None,

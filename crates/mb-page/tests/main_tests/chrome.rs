@@ -129,6 +129,7 @@ fn collects_image_commands_from_layout_tree() {
         &render::PaintContext {
             base_url: Some(&base),
             images: &images,
+            viewport: Default::default(),
         },
     );
     commands.retain(|command| matches!(command, render::DisplayCommand::Image(_)));

@@ -12,13 +12,18 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 
-use crate::{dom::NodeType, resource::LoadedImage, style::StyledNode, url::Url};
+use crate::{
+    css::media::MediaContext, dom::NodeType, image_source, resource::LoadedImage,
+    style::StyledNode, url::Url,
+};
 
 struct NaturalSizes {
     /// URL → natural (width, height) in CSS px (a raster pixel is a CSS
     /// px; an SVG's own size, not its raster's).
     sizes: HashMap<String, (f32, f32)>,
     base_url: Option<Url>,
+    /// For `srcset` `w` candidates (`image_source::img_source`).
+    viewport: MediaContext,
 }
 
 std::thread_local! {
@@ -26,10 +31,12 @@ std::thread_local! {
 }
 
 /// Runs `f` (a layout) with the natural sizes of `images` visible to it.
-/// `base_url` resolves a relative `src`, as paint does.
+/// `base_url` resolves a relative `src`, and `viewport` picks a `srcset`
+/// candidate, as paint does.
 pub fn with_natural_image_sizes<R>(
     images: &HashMap<String, LoadedImage>,
     base_url: Option<&Url>,
+    viewport: MediaContext,
     f: impl FnOnce() -> R,
 ) -> R {
     let sizes = images
@@ -41,6 +48,7 @@ pub fn with_natural_image_sizes<R>(
         cell.replace(Some(NaturalSizes {
             sizes,
             base_url: base_url.cloned(),
+            viewport,
         }))
     });
     // Put the outer value back even if layout panics (a nested call, a
@@ -56,7 +64,10 @@ pub fn with_natural_image_sizes<R>(
     f()
 }
 
-/// The natural (width, height) of an `<img>` whose picture has loaded.
+/// The natural (width, height) of an `<img>` whose picture has loaded: the
+/// chosen source's (`srcset` or `src`) over its density — a `2x` picture
+/// lays out at half its pixel size. A `data:` picture is decoded here
+/// (paint reuses it — `image_source::data_image`).
 pub(super) fn natural_size(node: &StyledNode) -> Option<(f32, f32)> {
     let NodeType::Element(element) = &node.node_type else {
         return None;
@@ -64,17 +75,25 @@ pub(super) fn natural_size(node: &StyledNode) -> Option<(f32, f32)> {
     if element.tag_name != "img" {
         return None;
     }
-    let raw = element.attributes.get("src")?.as_str();
-    if raw.trim().is_empty() {
-        return None;
-    }
     NATURAL_SIZES.with(|cell| {
         let cell = cell.borrow();
         let natural = cell.as_ref()?;
-        if raw.contains("://") {
-            return natural.sizes.get(raw).copied();
+        let source = image_source::img_source(&element.attributes, &natural.viewport)?;
+        let (width, height) = match image_source::data_image(source.url) {
+            Some(image) => image.natural_size(),
+            None => {
+                let key = image_source::image_key(source.url, natural.base_url.as_ref())?;
+                *natural.sizes.get(&key)?
+            }
+        };
+        if !(width > 0.0 && height > 0.0) {
+            return None;
         }
-        let key = natural.base_url.as_ref()?.resolve(raw).ok()?.to_string();
-        natural.sizes.get(&key).copied()
+        let density = if source.density > 0.0 {
+            source.density
+        } else {
+            1.0
+        };
+        Some((width / density, height / density))
     })
 }

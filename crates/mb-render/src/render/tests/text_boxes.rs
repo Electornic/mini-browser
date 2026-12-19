@@ -40,6 +40,7 @@ fn paints_background_image_from_url() {
     let ctx = render::PaintContext {
         base_url: Some(&base),
         images: &images,
+        viewport: Default::default(),
     };
     let commands = render::build_display_list(&layout, &ctx);
 
@@ -360,6 +361,7 @@ fn sprite_commands(css: &str) -> Vec<DisplayCommand> {
         &render::PaintContext {
             base_url: Some(&base),
             images: &images,
+            viewport: Default::default(),
         },
     )
 }
@@ -516,6 +518,7 @@ fn background_position_emits_image_with_source_offset() {
     let ctx = render::PaintContext {
         base_url: Some(&base),
         images: &images,
+        viewport: Default::default(),
     };
     let commands = render::build_display_list(&layout, &ctx);
 
@@ -575,6 +578,7 @@ fn hn_votearrow_inline_block_paints_sprite_via_background_shorthand() {
     let ctx = render::PaintContext {
         base_url: Some(&base),
         images: &images,
+        viewport: Default::default(),
     };
     let commands = render::build_display_list(&layout, &ctx);
 
@@ -621,4 +625,47 @@ fn pre_paints_ua_default_background_panel() {
         "padding-box height must include 8px top+bottom padding (got {})",
         bg.height,
     );
+}
+
+#[test]
+fn paints_a_data_url_img_and_a_srcset_pick() {
+    // A `data:` picture is decoded at paint (not in the image map); a
+    // `srcset` candidate is looked up under its own key.
+    let svg = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='4' height='2'%3E%3Crect width='4' height='2' fill='green'/%3E%3C/svg%3E";
+    let document = html::parse(&format!(
+        r#"<div><img src="{svg}" style="display:block;width:40px;height:20px"><img src="small.png" srcset="big.png 2x, small.png 1x, huge.png 3x" sizes="10px" style="display:block;width:10px;height:10px"></div>"#
+    ))
+    .unwrap();
+    let root = document.roots()[0];
+    let styled = style::style_tree(&document, root, &[]);
+    let layout = layout::layout_tree(&styled, 400.0);
+    let base = crate::url::Url::parse("http://example.com/page").unwrap();
+    let mut images = std::collections::HashMap::new();
+    for (name, width) in [("small.png", 1), ("big.png", 2), ("huge.png", 3)] {
+        let url = base.resolve(name).unwrap();
+        images.insert(
+            url.to_string(),
+            crate::resource::LoadedImage {
+                natural: None,
+                url,
+                width,
+                height: 1,
+                pixels: vec![0; width],
+            },
+        );
+    }
+    let ctx = render::PaintContext {
+        base_url: Some(&base),
+        images: &images,
+        viewport: Default::default(),
+    };
+    let sources: Vec<(usize, usize)> = render::build_display_list(&layout, &ctx)
+        .iter()
+        .filter_map(|cmd| match cmd {
+            DisplayCommand::Image(image) => Some((image.source_width, image.source_height)),
+            _ => None,
+        })
+        .collect();
+    // The SVG's raster, then `small.png` (the `1x` candidate).
+    assert_eq!(sources, [(4, 2), (1, 1)]);
 }
