@@ -881,3 +881,21 @@ fn a_content_keyword_width_keeps_a_reversed_flex_inside_it_native() {
     let b = by_class(&layout, "b").dimensions.content;
     assert_eq!((a.x, a.y), (b.x, b.y + 10.0), "a {a:?} b {b:?}");
 }
+
+#[test]
+fn a_content_keyword_width_keeps_its_subtree_native() {
+    // Codex review on PR #7: a keyword-width box used to become a boundary
+    // leaf, so everything inside it lost what only taffy lays out — here
+    // `justify-content: space-around` (the legacy flex packs at the start).
+    // The box now stays native with its measured width.
+    let layout = page(
+        r#"<div class="outer"><div class="row"><div class="a"></div><div class="b"></div></div></div>"#,
+        ".outer { width: max-content; } \
+         .row { display: flex; justify-content: space-around; width: 200px; } \
+         .a, .b { width: 50px; height: 10px; }",
+        (800.0, 600.0),
+    );
+    assert_eq!(by_class(&layout, "outer").dimensions.content.width, 200.0);
+    assert_eq!(by_class(&layout, "a").dimensions.content.x, 25.0);
+    assert_eq!(by_class(&layout, "b").dimensions.content.x, 125.0);
+}

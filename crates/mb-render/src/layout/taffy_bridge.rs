@@ -80,6 +80,7 @@ pub fn to_taffy_style(node: &StyledNode) -> Style {
         width: lpa_or_auto(node.value("max-width")),
         height: lpa_or_auto(node.value("max-height")),
     };
+    apply_content_keyword_width(node, &mut style);
 
     style.margin = edge_lpa(node, "margin");
     style.padding = edge_lp(node, "padding");
@@ -238,6 +239,41 @@ fn dimension(value: Option<&Value>) -> Dimension {
         Some(Value::Length(v, Unit::Percent)) => Dimension::percent(*v / 100.0),
         Some(Value::Keyword(kw)) if kw == "auto" => Dimension::auto(),
         _ => Dimension::auto(),
+    }
+}
+
+/// `width: max-content` / `fit-content`, which taffy reads as `auto`: the
+/// box stays native (its subtree keeps everything taffy lays out — reverse
+/// directions, `space-around`… — Codex review on PR #7) with the width the
+/// legacy measure gives (`inline_block_shrink_to_fit_width`, as
+/// `block::content_keyword_width` uses). `max-content` is that width;
+/// `fit-content` is `auto` capped at it — a block's `auto` fills the
+/// available space, so the cap makes it min(max-content, available).
+/// Taffy's sizes are in the box-sizing box.
+fn apply_content_keyword_width(node: &StyledNode, style: &mut Style) {
+    if !super::has_content_keyword_width(node) {
+        return;
+    }
+    let Some(Value::Keyword(keyword)) = node.value("width") else {
+        return;
+    };
+    let mut width = super::inline::inline_block_shrink_to_fit_width(node, super::MAX_CONTENT_WIDTH);
+    if matches!(style.box_sizing, taffy::BoxSizing::BorderBox) {
+        let padding = super::edge_sizes(node, "padding", 0.0);
+        let border = super::edge_sizes(node, "border", 0.0);
+        width += padding.left + padding.right + border.left + border.right;
+    }
+    match keyword.as_str() {
+        "max-content" => style.size.width = Dimension::length(width),
+        _ => {
+            style.size.width = Dimension::auto();
+            let cap = match length_like(node, "max-width") {
+                Some(author) if author.has_percent() => return,
+                Some(author) => author.resolve(0.0).min(width),
+                None => width,
+            };
+            style.max_size.width = LengthPercentageAuto::length(cap);
+        }
     }
 }
 
@@ -1081,9 +1117,6 @@ fn is_native_block(node: &StyledNode) -> bool {
         // `-webkit-line-clamp` (compat round 5 4c): the clamp is applied
         // where the legacy block paths size a box.
         || super::line_clamp::line_clamp(node).is_some()
-        // `width: max-content` / `fit-content`: taffy reads them as
-        // `auto`; the legacy path sizes them (`content_keyword_width`).
-        || super::has_content_keyword_width(node)
     {
         return false;
     }
