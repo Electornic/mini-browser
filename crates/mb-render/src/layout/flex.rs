@@ -1062,8 +1062,14 @@ pub(super) fn is_flex_container(node: &StyledNode) -> bool {
 }
 
 fn flex_direction(node: &StyledNode) -> FlexDirection {
+    // `column-reverse` is a column too: the legacy flex keeps the forward
+    // order (taffy reverses it), but the axis — and so the measured width
+    // — is the column's (Codex review on PR #7; it read as a row).
+    // `row-reverse` likewise stays a row.
     match node.value("flex-direction") {
-        Some(Value::Keyword(keyword)) if keyword == "column" => FlexDirection::Column,
+        Some(Value::Keyword(keyword)) if keyword == "column" || keyword == "column-reverse" => {
+            FlexDirection::Column
+        }
         _ => FlexDirection::Row,
     }
 }

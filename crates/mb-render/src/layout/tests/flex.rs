@@ -899,3 +899,51 @@ fn a_content_keyword_width_keeps_its_subtree_native() {
     assert_eq!(by_class(&layout, "a").dimensions.content.x, 25.0);
     assert_eq!(by_class(&layout, "b").dimensions.content.x, 125.0);
 }
+
+#[test]
+fn a_reversed_columns_content_keyword_width_is_its_widest_item() {
+    // Codex review on PR #7: a `column-reverse` flex is a column — its
+    // max-content width is its widest item (50), not the sum (80).
+    for keyword in ["max-content", "fit-content"] {
+        for legacy in ["", LEGACY] {
+            let layout = page(
+                &format!(
+                    r#"<div class="col"><div class="a"></div><div class="b"></div></div>{legacy}"#
+                ),
+                &format!(
+                    ".col {{ display: flex; flex-direction: column-reverse; width: {keyword}; }} \
+                     .a {{ width: 50px; height: 10px; }} .b {{ width: 30px; height: 10px; }}"
+                ),
+                (800.0, 600.0),
+            );
+            let content = by_class(&layout, "col").dimensions.content;
+            assert_eq!(
+                content.width,
+                50.0,
+                "{keyword} legacy={}",
+                !legacy.is_empty()
+            );
+        }
+    }
+}
+
+#[test]
+fn a_native_keyword_width_reads_percentage_heights_against_its_parent() {
+    // Codex review on PR #7: the taffy tree measured a keyword-width box
+    // against the viewport's height, so `height: 100%` of a 100px parent
+    // broke lines at 600 (one column, 50) instead of 100 (two, 80).
+    for legacy in ["", LEGACY] {
+        let layout = page(
+            &format!(
+                r#"<div class="box"><div class="col"><div class="a"></div><div class="b"></div></div></div>{legacy}"#
+            ),
+            ".box { height: 100px; } \
+             .col { display: flex; flex-flow: column wrap; height: 100%; width: max-content; } \
+             .a { width: 50px; height: 100px; flex-shrink: 0; } \
+             .b { width: 30px; height: 100px; flex-shrink: 0; }",
+            (800.0, 600.0),
+        );
+        let content = by_class(&layout, "col").dimensions.content;
+        assert_eq!(content.width, 80.0, "legacy={}", !legacy.is_empty());
+    }
+}

@@ -955,12 +955,19 @@ fn build_taffy_node(
     if is_native_block(node) {
         let block_flow = !matches!(display_value(node), Display::Flex | Display::Grid);
         let style = to_taffy_style(node);
+        // Build-time reads under this node (a keyword-width child's
+        // measure, an image's ratio width) resolve percentage heights
+        // against this node's definite height, as layout does — not the
+        // viewport's (Codex review on PR #7).
+        let children_height = super::definite_height(node);
         let mut children = Vec::new();
         for (index, slot) in native_child_slots(node).into_iter().enumerate() {
             let id = match slot {
                 BlockChild::Single(i) => {
                     let child = &node.children[i];
-                    let id = build_taffy_node(tree, child, block_flow)?;
+                    let id = with_containing_block_height(children_height, || {
+                        build_taffy_node(tree, child, block_flow)
+                    })?;
                     // A block `<svg>` with only a ratio fills the block's
                     // width (compat round 7 3e — `svg_fill_size`); as a
                     // flex or grid item it keeps its 300×150.
