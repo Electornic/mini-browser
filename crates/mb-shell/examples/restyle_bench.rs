@@ -52,6 +52,7 @@ fn main() {
 struct Frame {
     ms: f64,
     path: Option<ViewPath>,
+    cause: Option<mb_page::state::MissCause>,
     times: Option<mb_page::view::BuildTimes>,
     paint_only: Option<bool>,
     check_failed: bool,
@@ -89,6 +90,7 @@ impl Bench {
         self.frames.push(Frame {
             ms,
             path: report.path,
+            cause: report.cause,
             times: report.times,
             paint_only: report.changes.as_ref().map(|c| c.paint_only()),
             check_failed: matches!(report.check, Some(Err(_))),
@@ -97,18 +99,23 @@ impl Bench {
 
     fn report(&self, name: &str, skip: usize) {
         let frames = &self.frames[skip.min(self.frames.len())..];
-        let mut by_path: BTreeMap<&str, Vec<f64>> = BTreeMap::new();
+        let mut by_path: BTreeMap<String, Vec<f64>> = BTreeMap::new();
         for f in frames {
-            by_path
-                .entry(f.path.map_or("none", ViewPath::name))
-                .or_default()
-                .push(f.ms);
+            let mut key = f.path.map_or("none", ViewPath::name).to_string();
+            if let Some(cause) = f.cause {
+                key.push('/');
+                key.push_str(cause.name());
+            }
+            by_path.entry(key).or_default().push(f.ms);
         }
-        println!("{name}: {} frames", frames.len());
+        println!(
+            "{name}: {} frames (path/why the cache missed)",
+            frames.len()
+        );
         for (path, mut times) in by_path {
             times.sort_by(f64::total_cmp);
             println!(
-                "  {path:<7} {:>4} frames  median {:>7.1} ms  max {:>7.1} ms  sum {:>8.0} ms",
+                "  {path:<20} {:>4} frames  median {:>7.1} ms  max {:>7.1} ms  sum {:>8.0} ms",
                 times.len(),
                 times[times.len() / 2],
                 times[times.len() - 1],
