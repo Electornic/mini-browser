@@ -65,6 +65,25 @@ pub(super) fn layout_node_sized(
     parent_width: f32,
     used_width: Option<f32>,
 ) -> LayoutBox {
+    layout_block_box(node, parent_x, cursor_y, parent_width, used_width, false)
+}
+
+/// [`layout_node_sized`] for a box laid out in a block container's flow
+/// (`in_flow`): its top margin may then collapse with its first in-flow
+/// child's (CSS 2.1 §8.3.1 — see [`collapses_top_with_children`]). The
+/// box's `margin.top` is the collapsed margin and the child's top border
+/// edge meets the box's, as in Chrome (`<body>` 8px over a `<p>` 16px puts
+/// both at 16). Without a flow parent (a float, an absolute box, a table
+/// cell, the root, a flex or grid item) the box is a formatting-context
+/// root and nothing collapses through it.
+pub(super) fn layout_block_box(
+    node: &StyledNode,
+    parent_x: f32,
+    cursor_y: &mut f32,
+    parent_width: f32,
+    used_width: Option<f32>,
+    in_flow: bool,
+) -> LayoutBox {
     let raw_margin = edge_sizes(node, "margin", parent_width);
     let padding = edge_sizes(node, "padding", parent_width);
     let border = edge_sizes(node, "border", parent_width);
@@ -119,11 +138,24 @@ pub(super) fn layout_node_sized(
         (width, ml, mr)
     };
 
+    // The first in-flow child's top margin (with whatever collapsed into
+    // it) joins this box's own when they are adjoining.
+    let first_child_top = in_flow
+        .then(|| first_child_top_margin(node, content_width))
+        .flatten();
+    // Likewise the last in-flow child's bottom margin, below an auto height.
+    let last_child_bottom = in_flow
+        .then(|| last_child_bottom_margin(node, content_width))
+        .flatten();
     let margin = EdgeSizes {
         left: margin_left,
         right: margin_right,
-        top: raw_margin.top,
-        bottom: raw_margin.bottom,
+        top: first_child_top.map_or(raw_margin.top, |child| {
+            MarginSet::of(raw_margin.top).join(child).value()
+        }),
+        bottom: last_child_bottom.map_or(raw_margin.bottom, |child| {
+            MarginSet::of(raw_margin.bottom).join(child).value()
+        }),
     };
 
     let content_x = parent_x + margin.left + border.left + padding.left;
@@ -161,7 +193,21 @@ pub(super) fn layout_node_sized(
                 indent,
             )
         } else {
-            layout_block_flow_children(node, content_x, content_y, content_width)
+            let flow = layout_block_flow(
+                node,
+                content_x,
+                content_y,
+                content_width,
+                first_child_top.is_some(),
+            );
+            // The last child's bottom margin went into this box's own
+            // (`last_child_bottom`): the content ends at its border edge.
+            let in_flow_height = if last_child_bottom.is_some() {
+                flow.in_flow_height - flow.trailing_margin
+            } else {
+                flow.in_flow_height
+            };
+            (flow.children, in_flow_height.max(flow.float_height))
         }
     });
 
@@ -220,12 +266,43 @@ pub(super) fn layout_node_sized(
 /// push later siblings past them. Returns the boxes and the content
 /// height (the in-flow cursor or the lowest float, whichever is lower).
 /// A block's and (since compat round 7 3c) an inline-block's block flow.
+/// `absorb_first`: the container took its first in-flow child's top margin
+/// into its own ([`first_child_top_margin`]), so that child's top border
+/// edge sits at `content_y`.
 pub(super) fn layout_block_flow_children(
     node: &StyledNode,
     content_x: f32,
     content_y: f32,
     content_width: f32,
+    absorb_first: bool,
 ) -> (Vec<LayoutBox>, f32) {
+    let flow = layout_block_flow(node, content_x, content_y, content_width, absorb_first);
+    (flow.children, flow.in_flow_height.max(flow.float_height))
+}
+
+/// What [`layout_block_flow`] laid out.
+pub(super) struct BlockFlow {
+    pub(super) children: Vec<LayoutBox>,
+    /// From the content top to the in-flow cursor — past the last in-flow
+    /// child's bottom margin.
+    pub(super) in_flow_height: f32,
+    /// From the content top to the lowest float bottom (0 if none).
+    pub(super) float_height: f32,
+    /// The last in-flow child's bottom margin, when nothing in flow (an
+    /// inline run, clearance) came after it; else 0.
+    pub(super) trailing_margin: f32,
+}
+
+/// [`layout_block_flow_children`] with the in-flow and float heights apart
+/// and the trailing margin, for a box whose bottom margin collapses with its
+/// last child's.
+pub(super) fn layout_block_flow(
+    node: &StyledNode,
+    content_x: f32,
+    content_y: f32,
+    content_width: f32,
+    absorb_first: bool,
+) -> BlockFlow {
     let mut child_cursor_y = content_y;
     let mut prev_margin_bottom: f32 = 0.0;
     let mut floats = Floats::new(content_x, content_y, content_width);
@@ -288,6 +365,7 @@ pub(super) fn layout_block_flow_children(
             children.push(floats.place(child, child_cursor_y));
             continue;
         }
+        let absorbed = absorb_first && first_in_flow;
         first_in_flow = false;
 
         // `clear` jumps the cursor past prior floats on the named side(s).
@@ -296,14 +374,31 @@ pub(super) fn layout_block_flow_children(
             prev_margin_bottom = 0.0;
         }
 
-        // The cursor at this point already includes prev_margin_bottom from
-        // the previous in-flow child's tail. Subtracting `(sum - combined)`
-        // collapses it against the next margin-top before the child uses
-        // the cursor as its own starting position.
-        let next_margin_top = length_value(child, "margin-top", content_width).unwrap_or(0.0);
-        let combined = collapse_margins(prev_margin_bottom, next_margin_top);
-        child_cursor_y += combined - (prev_margin_bottom + next_margin_top);
-        let laid_out = layout_node(child, content_x, &mut child_cursor_y, content_width);
+        // The child's top margin as it will lay itself out: its own, with
+        // its first child's collapsed in (`layout_block_box`, in flow).
+        let next_margin_top = top_margin_set(child, content_width);
+        if absorbed {
+            // The container already stands at the collapsed margin: the
+            // child's border edge meets the container's content edge.
+            child_cursor_y -= next_margin_top.value();
+        } else {
+            // The cursor at this point already includes prev_margin_bottom
+            // from the previous in-flow child's tail. Subtracting `(sum -
+            // combined)` collapses it against the next margin-top before
+            // the child uses the cursor as its own starting position.
+            let combined = MarginSet::of(prev_margin_bottom)
+                .join(next_margin_top)
+                .value();
+            child_cursor_y += combined - (prev_margin_bottom + next_margin_top.value());
+        }
+        let laid_out = layout_block_box(
+            child,
+            content_x,
+            &mut child_cursor_y,
+            content_width,
+            None,
+            true,
+        );
         prev_margin_bottom = laid_out.dimensions.margin.bottom;
         children.push(laid_out);
     }
@@ -312,7 +407,12 @@ pub(super) fn layout_block_flow_children(
     // background.
     let in_flow_height = child_height(node, content_y, child_cursor_y);
     let float_height = (floats.bottom() - content_y).max(0.0);
-    (children, in_flow_height.max(float_height))
+    BlockFlow {
+        children,
+        in_flow_height,
+        float_height,
+        trailing_margin: prev_margin_bottom,
+    }
 }
 
 /// `text-indent` of a block container: how far its first line starts from
@@ -454,18 +554,194 @@ impl Floats {
     }
 }
 
-fn collapse_margins(prev: f32, next: f32) -> f32 {
-    // CSS adjacent-margin collapse rules:
-    // - both non-negative → max
-    // - both non-positive → most negative (min)
-    // - mixed signs → algebraic sum
-    if prev >= 0.0 && next >= 0.0 {
-        prev.max(next)
-    } else if prev <= 0.0 && next <= 0.0 {
-        prev.min(next)
-    } else {
-        prev + next
+/// Adjoining vertical margins (CSS 2.1 §8.3.1): they collapse to the
+/// largest positive one plus the most negative one — both non-negative →
+/// max, both non-positive → min, mixed signs → sum.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub(super) struct MarginSet {
+    positive: f32,
+    negative: f32,
+}
+
+impl MarginSet {
+    pub(super) fn of(margin: f32) -> Self {
+        Self::default().with(margin)
     }
+
+    fn with(self, margin: f32) -> Self {
+        Self {
+            positive: self.positive.max(margin),
+            negative: self.negative.min(margin),
+        }
+    }
+
+    pub(super) fn join(self, other: Self) -> Self {
+        Self {
+            positive: self.positive.max(other.positive),
+            negative: self.negative.min(other.negative),
+        }
+    }
+
+    pub(super) fn value(self) -> f32 {
+        self.positive + self.negative
+    }
+
+    /// The largest positive and the most negative margin.
+    pub(super) fn parts(self) -> (f32, f32) {
+        (self.positive, self.negative)
+    }
+}
+
+/// Whether a block box in normal flow lets its first in-flow child's top
+/// margin collapse with its own (CSS 2.1 §8.3.1): a block container
+/// (`block` / `list-item`) that starts no new block formatting context
+/// (not a float, an absolute box, `overflow` other than `visible`/`clip`,
+/// `flow-root`, the root element) and has no top border or padding between
+/// the two margins. The caller knows the box is in a block flow.
+pub(super) fn collapses_top_with_children(node: &StyledNode, containing_width: f32) -> bool {
+    in_parent_flow_context(node)
+        && edge_sizes(node, "border", containing_width).top == 0.0
+        && edge_sizes(node, "padding", containing_width).top == 0.0
+}
+
+/// Whether a block box in normal flow lets its last in-flow child's bottom
+/// margin collapse with its own (CSS 2.1 §8.3.1): as for the top
+/// ([`collapses_top_with_children`]) with the bottom border and padding, and
+/// only below an `auto` height with no `min-height` (nor `aspect-ratio`)
+/// that could hold the bottom edge away.
+pub(super) fn collapses_bottom_with_children(node: &StyledNode, containing_width: f32) -> bool {
+    let min_height_zero = match node.value("min-height") {
+        None => true,
+        Some(Value::Keyword(keyword)) => keyword == "auto",
+        Some(_) => length_value(node, "min-height", containing_width) == Some(0.0),
+    };
+    in_parent_flow_context(node)
+        && length_like(node, "height").is_none()
+        && min_height_zero
+        && super::aspect_ratio(node).is_none()
+        && edge_sizes(node, "border", containing_width).bottom == 0.0
+        && edge_sizes(node, "padding", containing_width).bottom == 0.0
+}
+
+/// A block container (`block` / `list-item`) that starts no block
+/// formatting context of its own — its children's margins can reach its
+/// own. The caller knows the box is in a block flow.
+fn in_parent_flow_context(node: &StyledNode) -> bool {
+    let crate::dom::NodeType::Element(element) = &node.node_type else {
+        return false;
+    };
+    if element.tag_name.eq_ignore_ascii_case("html") {
+        return false;
+    }
+    // No `display` value: the tag decides (block unless phrasing content —
+    // the UA defaults live in `is_inline_node`).
+    let block_display = match node.value("display") {
+        Some(Value::Keyword(display)) => display == "block" || display == "list-item",
+        Some(_) => false,
+        None => !super::inline::is_inline_node(node),
+    };
+    let visible = |name: &str| {
+        let value = node.value(name).or_else(|| node.value("overflow"));
+        match value {
+            Some(Value::Keyword(overflow)) => overflow == "visible" || overflow == "clip",
+            _ => true,
+        }
+    };
+    block_display
+        && !is_flex_container(node)
+        && !is_grid_container(node)
+        && !is_table_container(node)
+        && !is_float_left(node)
+        && !is_float_right(node)
+        && !is_out_of_flow(node)
+        && visible("overflow-x")
+        && visible("overflow-y")
+        && super::line_clamp::line_clamp(node).is_none()
+}
+
+/// The top margin a box in a block flow lays itself out with: its own,
+/// joined with its first in-flow child's when they collapse.
+/// `containing_width` resolves percentages — the child's against it too
+/// (the box's own content width would be exact; the difference only
+/// matters for a percentage margin under a box with side margins).
+pub(super) fn top_margin_set(node: &StyledNode, containing_width: f32) -> MarginSet {
+    let own = MarginSet::of(length_value(node, "margin-top", containing_width).unwrap_or(0.0));
+    first_child_top_margin(node, containing_width).map_or(own, |child| own.join(child))
+}
+
+/// The top margin of `node`'s first in-flow child, when it collapses with
+/// `node`'s own (see [`collapses_top_with_children`]). `None` when nothing
+/// collapses: a border or padding between them, a new formatting context,
+/// line boxes first (text, inline content), no in-flow child at all, or a
+/// first child with clearance (a `clear` after a float sibling —
+/// approximated: any float sibling before it). Floats and absolute boxes
+/// before the first in-flow child don't separate the margins.
+pub(super) fn first_child_top_margin(node: &StyledNode, content_width: f32) -> Option<MarginSet> {
+    if !collapses_top_with_children(node, content_width) {
+        return None;
+    }
+    let mut float_before = false;
+    for group in group_block_children(&node.children) {
+        let child = match group {
+            BlockChild::Single(i) => &node.children[i],
+            BlockChild::InlineRun(_) => return None,
+        };
+        if is_display_none(child) || is_layout_whitespace_text(child) || is_out_of_flow(child) {
+            continue;
+        }
+        if is_float_left(child) || is_float_right(child) {
+            float_before = true;
+            continue;
+        }
+        if !matches!(child.node_type, crate::dom::NodeType::Element(_)) {
+            return None;
+        }
+        if float_before
+            && child
+                .value("clear")
+                .is_some_and(|clear| !matches!(clear, Value::Keyword(k) if k == "none"))
+        {
+            return None;
+        }
+        return Some(top_margin_set(child, content_width));
+    }
+    None
+}
+
+/// The bottom margin a box in a block flow lays itself out with: its own,
+/// joined with its last in-flow child's when they collapse.
+pub(super) fn bottom_margin_set(node: &StyledNode, containing_width: f32) -> MarginSet {
+    let own = MarginSet::of(length_value(node, "margin-bottom", containing_width).unwrap_or(0.0));
+    last_child_bottom_margin(node, containing_width).map_or(own, |child| own.join(child))
+}
+
+/// The bottom margin of `node`'s last in-flow child, when it collapses with
+/// `node`'s own (see [`collapses_bottom_with_children`]). `None` when line
+/// boxes (an inline run) or nothing in flow come last; floats and absolute
+/// boxes after the last in-flow child don't separate the margins.
+pub(super) fn last_child_bottom_margin(node: &StyledNode, content_width: f32) -> Option<MarginSet> {
+    if !collapses_bottom_with_children(node, content_width) {
+        return None;
+    }
+    for group in group_block_children(&node.children).into_iter().rev() {
+        let child = match group {
+            BlockChild::Single(i) => &node.children[i],
+            BlockChild::InlineRun(_) => return None,
+        };
+        if is_display_none(child)
+            || is_layout_whitespace_text(child)
+            || is_out_of_flow(child)
+            || is_float_left(child)
+            || is_float_right(child)
+        {
+            continue;
+        }
+        if !matches!(child.node_type, crate::dom::NodeType::Element(_)) {
+            return None;
+        }
+        return Some(bottom_margin_set(child, content_width));
+    }
+    None
 }
 
 /// The used content width of a float with `width: auto` — shrink-to-fit

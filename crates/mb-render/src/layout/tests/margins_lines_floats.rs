@@ -439,3 +439,103 @@ fn margin_auto_collapses_when_width_is_auto() {
     assert_eq!(layout.dimensions.margin.right, 0.0);
     assert_eq!(layout.dimensions.content.width, 400.0);
 }
+
+// Parent–first-child top margins on the legacy block path (a block with an
+// absolute, float or clear child is laid out there, not by taffy): the
+// margins collapse as in Chrome — WPT's `#reference-overlapped-red`
+// pages put `<body>` (8px) over a `<p>` (16px) and were drawn 8px low.
+
+#[test]
+fn legacy_block_collapses_top_margin_with_first_child() {
+    let styled = styled_root(
+        r#"<html><body><p>x</p><div class="abs"></div></body></html>"#,
+        r#"
+                body { margin: 8px; }
+                p { margin: 16px 0; }
+                .abs { position: absolute; width: 10px; height: 10px; }
+            "#,
+    );
+    let layout = layout_tree(&styled, 800.0);
+    let body = &layout.children[0];
+    let p = &body.children[0];
+    // Both border edges at max(8, 16) = 16; body's margin is the collapsed one.
+    assert_eq!(body.dimensions.content.y, 16.0);
+    assert_eq!(body.dimensions.margin.top, 16.0);
+    assert_eq!(p.dimensions.content.y, 16.0);
+}
+
+#[test]
+fn legacy_block_collapse_reaches_through_nested_blocks() {
+    // body (8) → div (no margin, has the absolute child) → section (4) → p (20):
+    // one collapsed margin of 20, every border edge at it.
+    let styled = styled_root(
+        r#"<html><body><div><div class="abs"></div><section><p>x</p></section></div></body></html>"#,
+        r#"
+                body { margin: 8px; }
+                section { margin-top: 4px; }
+                p { margin: 20px 0 0; }
+                .abs { position: absolute; width: 10px; height: 10px; }
+            "#,
+    );
+    let layout = layout_tree(&styled, 800.0);
+    let body = &layout.children[0];
+    let div = &body.children[0];
+    let section = &div.children[1];
+    let p = &section.children[0];
+    assert_eq!(body.dimensions.content.y, 20.0);
+    assert_eq!(div.dimensions.content.y, 20.0);
+    assert_eq!(section.dimensions.content.y, 20.0);
+    assert_eq!(p.dimensions.content.y, 20.0);
+}
+
+#[test]
+fn legacy_block_top_border_or_new_context_stops_the_collapse() {
+    for (css, p_y) in [
+        // A border between the margins: body 8 + border 1 + p 16.
+        ("body { border-top: 1px solid black; }", 25.0),
+        // `overflow: hidden` starts a block formatting context.
+        ("body { overflow: hidden; }", 24.0),
+        // A float before the first child doesn't separate the margins.
+        (".f { float: left; width: 5px; height: 5px; }", 16.0),
+    ] {
+        let styled = styled_root(
+            r#"<html><body><div class="f"></div><p>x</p><div class="abs"></div></body></html>"#,
+            &format!(
+                "body {{ margin: 8px; }} p {{ margin: 16px 0; }} \
+                 .abs {{ position: absolute; width: 10px; height: 10px; }} {css}"
+            ),
+        );
+        let layout = layout_tree(&styled, 800.0);
+        let body = &layout.children[0];
+        let p = body
+            .children
+            .iter()
+            .find(|child| child.dimensions.content.height > 10.0)
+            .expect("the paragraph");
+        assert_eq!(p.dimensions.content.y, p_y, "{css}");
+    }
+}
+
+#[test]
+fn legacy_block_collapses_bottom_margin_with_last_child() {
+    // .box (legacy path: an absolute child) ends with a <p> whose 16px
+    // bottom margin collapses with the box's own 10px: the next block
+    // starts 16 below the paragraph, not 26, and the box ends at the
+    // paragraph's border edge.
+    let styled = styled_root(
+        r#"<html><body><div class="box"><p>x</p><div class="abs"></div></div><div class="next">y</div></body></html>"#,
+        r#"
+                body { margin: 0; }
+                p { margin: 0 0 16px; height: 20px; }
+                .box { margin-bottom: 10px; }
+                .abs { position: absolute; width: 10px; height: 10px; }
+            "#,
+    );
+    let layout = layout_tree(&styled, 800.0);
+    let body = &layout.children[0];
+    let boxed = &body.children[0];
+    let next = &body.children[1];
+    assert_eq!(boxed.dimensions.content.height, 20.0);
+    assert_eq!(boxed.dimensions.margin.bottom, 16.0);
+    assert_eq!(next.dimensions.content.y, 36.0);
+}

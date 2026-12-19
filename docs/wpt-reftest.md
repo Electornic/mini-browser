@@ -1,6 +1,6 @@
 # WPT reftest 러너 — 화면이 맞게 그려졌나를 숫자로
 
-> 상태: **0단계(엔진 수리)·1단계(러너)·출발선 완료(2026-12-19, 라벨 `wpt-base`)**. 기대 결과의 현재 라벨은 **`wpt-whitespace`**(42.4% — 아래 "줄 앞뒤 공백 고침"). 근거는 메인 세션의 조사(2026-12-19, "화면 완성도 테스트 방안")와 그 시험 러너 — 테스트는 새로 쓰지 않고 [WPT](https://github.com/web-platform-tests/wpt) reftest 를 가져다 쓰고, 우리는 돌리는 작은 러너만 만든다(Servo·Ladybird·Blitz 와 같은 길).
+> 상태: **0단계(엔진 수리)·1단계(러너)·출발선 완료(2026-12-19, 라벨 `wpt-base`)**. 기대 결과의 현재 라벨은 **`wpt-margins`**(44.1% — 아래 "레거시 블록 경로의 여백 겹침"). 근거는 메인 세션의 조사(2026-12-19, "화면 완성도 테스트 방안")와 그 시험 러너 — 테스트는 새로 쓰지 않고 [WPT](https://github.com/web-platform-tests/wpt) reftest 를 가져다 쓰고, 우리는 돌리는 작은 러너만 만든다(Servo·Ladybird·Blitz 와 같은 길).
 
 ## 왜
 
@@ -111,9 +111,29 @@ HTML 은 `<body>`·`<frameset>` 의 `onload`·`onerror`·`onresize`·`onscroll`�
 
 ### 다른 0개 묶음 둘 — 진단만
 
-- **공통 원인(8px)**: 둘 다 `#reference-overlapped-red`(빨간 `position: absolute` 칸)를 `<body>` 에 둔다. 자식에 absolute·float·clear 가 있으면 블록은 taffy 대신 옛 블록 경로(`block::layout_block_flow_children`)로 가는데 거기엔 **부모–첫 자식 여백 겹침이 없다** — `<body>` 의 8px 와 `<p>` 의 12px 가 겹치지 않아 페이지 전체가 정답보다 8px 내려간다. 실패 중 이 무늬를 쓰는 테스트가 99개다(이것만 고쳐 통과할 수는 없고, 각 테스트의 진짜 원인과 겹쳐 있다).
+- **공통 원인(8px)** — 아래 `wpt-margins` 에서 고침: 둘 다 `#reference-overlapped-red`(빨간 `position: absolute` 칸)를 `<body>` 에 둔다. 자식에 absolute·float·clear 가 있으면 블록은 taffy 대신 옛 블록 경로(`block::layout_block_flow_children`)로 가는데 거기엔 **부모–첫 자식 여백 겹침이 없다** — `<body>` 의 8px 와 `<p>` 의 12px 가 겹치지 않아 페이지 전체가 정답보다 8px 내려간다. 실패 중 이 무늬를 쓰는 테스트가 99개다(이것만 고쳐 통과할 수는 없고, 각 테스트의 진짜 원인과 겹쳐 있다).
 - **`flex-aspect-ratio-img-*` 0/32**: 플렉스 항목 `<img>` 의 크기에 그림 비율이 안 쓰인다 — 예: `row-001` 은 `height: 100px` 인 100×100 그림을 200px 폭(그림 기본 폭)으로 그린다. 그림 비율을 taffy 측정 콜백에 넘겨야 한다.
 - **`col-wrap` 0/16**: `flex-flow: column wrap` 컨테이너의 max-content 폭 — `width: max-content` 인데 줄 전체 폭으로 늘어난다(정답 100px). taffy 의 열 감싸기 고유 크기 문제라 손이 가장 크다.
+
+## 레거시 블록 경로의 여백 겹침 — `wpt-margins` (2026-12-19, 클라우드 리눅스)
+
+위 "공통 원인(8px)" 을 고쳤다. 자식에 absolute·float·clear 가 있는 블록은 taffy 가 아니라 경계 잎(옛 블록 경로)으로 배치되는데, 거기엔 형제끼리의 여백 겹침만 있고 **부모–첫 자식·부모–마지막 자식** 겹침(CSS 2.1 §8.3.1)이 없었다. 실사이트의 `<body>` 는 거의 늘 이 경로라([gotchas/layout.md](gotchas/layout.md)) 페이지 전체가 `<body>` 여백만큼 내려가 있었다.
+
+- 블록 흐름 안에서 배치되는 상자(`block::layout_block_box(…, in_flow: true)`)는 위 테두리·안쪽 여백이 없고 새 블록 서식 맥락을 만들지 않으면(float·absolute·`overflow` 가 `visible`/`clip` 아님·`flow-root`·flex/grid/table·루트가 아니면) 첫 흐름 자식의 위 여백(그 자식에 겹친 것까지)을 자기 여백에 합친다. 상자의 `margin.top` 이 겹친 값이고 자식의 테두리 위 끝이 상자의 것과 같다 — Chrome 과 같다. 아래도 같은 규칙에 `height: auto`·`min-height` 0 을 더해 마지막 흐름 자식과 겹친다.
+- 경계 잎은 블록 부모(flex·grid 항목이 아님) 안일 때만 겹치고, 자식 쪽 여백 집합을 taffy 잎 출력의 `top_margin`/`bottom_margin` 으로 넘긴다 — taffy 가 잎 자기 여백과 합쳐 자리를 잡는다(`taffy_bridge` `NodeBoundary::in_flow`).
+- 안 하는 것: 내용 없는 상자를 통과하는 겹침, 클리어런스의 정확한 판정(앞에 float 형제가 있는 `clear` 첫 자식이면 안 겹침으로 근사).
+
+| 폴더 | 테스트 | PASS | FAIL | BLANK | TIMEOUT | 통과율 | `wpt-whitespace` |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `css/css-flexbox` | 1,028 | 456 | 550 | 16 | 6 | 44.4% | 42.1% |
+| `css/CSS2/box-display` | 120 | 83 | 37 | 0 | 0 | 69.2% | 66.7% |
+| `css/CSS2/floats` | 132 | 31 | 101 | 0 | 0 | 23.5% | 23.5% |
+| `css/CSS2/normal-flow` | 753 | 326 | 427 | 0 | 0 | 43.3% | 42.2% |
+| 합계 | 2,033 | **896** | 1,115 | 16 | 6 | **44.1%** | 42.4% |
+
+새로 통과 34, 새로 깨짐 0 — flexbox 23(`gap`·`flex-wrap`·`flexbox-safe-overflow-position`·`display-none` 등)·normal-flow 8·box-display 3. 위쪽 겹침만으로 34 가 모두 나왔고 아래쪽 겹침은 숫자를 바꾸지 않았다(맞는 규칙이라 같이 넣음). `#reference-overlapped-red` 를 쓰는 테스트(이 네 폴더 102개)는 16 통과·84 실패·2 시간초과 — 나머지는 각자의 원인(예: `flex-aspect-ratio-img-*` 는 그림 비율)이 남았다. 두 번 돌려 결과가 같았다.
+
+**실사이트 영향**: 거의 모든 페이지의 `<body>` 가 이 경로라 첫 블록 자식에 위 여백이 있는 페이지는 위쪽이 `<body>` 여백(보통 8px)만큼 올라간다 — Chrome 쪽으로 가는 변화지만 코퍼스 회귀 확인(MacBook)에서 차이가 날 것이다.
 
 ## 못 한 것·알아 둘 것
 

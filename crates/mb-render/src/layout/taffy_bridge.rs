@@ -42,7 +42,7 @@ use crate::css::{GridLine, TrackBreadth, TrackSize, Unit, Value};
 use crate::dom::NodeType;
 use crate::style::StyledNode;
 
-use super::block::{layout_node as legacy_block_layout, layout_node_sized};
+use super::block::{MarginSet, first_child_top_margin, last_child_bottom_margin, layout_block_box};
 use super::inline::{
     BlockChild, InlineAlign, group_block_children, inline_align_for,
     inline_block_shrink_to_fit_width, layout_inline_run, uses_inline_flow,
@@ -497,6 +497,16 @@ struct NodeBoundary {
     /// The containing block width of the last definite measure — the
     /// basis of the leaf's own `%` width (step 5f).
     containing_width: std::cell::Cell<Option<f32>>,
+    /// The leaf sits in a native block container's flow (not a flex or
+    /// grid item, not the root): its top margin may collapse with its first
+    /// in-flow child's, as the legacy layout does it (`layout_block_box`).
+    in_flow: bool,
+    /// That child's collapsed top margin at the last layout — reported to
+    /// taffy as the leaf's top margin set, which taffy joins with the
+    /// leaf's own margin when it places it.
+    child_top: std::cell::Cell<Option<MarginSet>>,
+    /// The same for the last in-flow child's bottom margin.
+    child_bottom: std::cell::Cell<Option<MarginSet>>,
 }
 
 enum BoundaryContent {
@@ -515,11 +525,14 @@ enum BoundaryContent {
 }
 
 impl NodeBoundary {
-    fn new(content: BoundaryContent) -> Self {
+    fn new(content: BoundaryContent, in_flow: bool) -> Self {
         Self {
             content,
             cached: RefCell::new(None),
             containing_width: std::cell::Cell::new(None),
+            in_flow,
+            child_top: std::cell::Cell::new(None),
+            child_bottom: std::cell::Cell::new(None),
         }
     }
 
@@ -580,14 +593,42 @@ impl NodeBoundary {
         }
         let content = (laid.dimensions.content.width + change).max(0.0);
         let mut cursor_y = 0.0;
-        layout_node_sized(node, 0.0, &mut cursor_y, parent_width, Some(content))
+        let laid = layout_block_box(
+            node,
+            0.0,
+            &mut cursor_y,
+            parent_width,
+            Some(content),
+            self.in_flow,
+        );
+        self.note_child_margins(node, &laid);
+        laid
+    }
+
+    /// Records the first and last in-flow children's collapsed margins of
+    /// a legacy layout (see `child_top`).
+    fn note_child_margins(&self, node: &StyledNode, laid: &LayoutBox) {
+        let width = laid.dimensions.content.width;
+        self.child_top.set(
+            self.in_flow
+                .then(|| first_child_top_margin(node, width))
+                .flatten(),
+        );
+        self.child_bottom.set(
+            self.in_flow
+                .then(|| last_child_bottom_margin(node, width))
+                .flatten(),
+        );
     }
 
     fn layout(&self, parent_width: f32) -> LayoutBox {
         match &self.content {
             BoundaryContent::Node(node) => {
                 let mut cursor_y = 0.0;
-                legacy_block_layout(node, 0.0, &mut cursor_y, parent_width)
+                let laid =
+                    layout_block_box(node, 0.0, &mut cursor_y, parent_width, None, self.in_flow);
+                self.note_child_margins(node, &laid);
+                laid
             }
             BoundaryContent::InlineRun {
                 children,
@@ -642,8 +683,9 @@ pub(super) fn layout_via_taffy(
     // our text-shaping cost inside the measure path.
     MEASURE_CALLS.with(|c| c.set(0));
     MEASURE_NANOS.with(|n| n.set(0));
-    let root_id =
-        mb_dom::profile::time_block("taffy::build_tree", || build_taffy_node(&mut tree, node))?;
+    let root_id = mb_dom::profile::time_block("taffy::build_tree", || {
+        build_taffy_node(&mut tree, node, false)
+    })?;
     // The document element establishes the initial block formatting
     // context: its margins never collapse with its children's (CSS 2.1
     // 8.3.1), so `<body>`'s margin stays inside `<html>` and the page height
@@ -681,13 +723,33 @@ pub(super) fn layout_via_taffy(
                 width: AvailableSpace::Definite(viewport_width),
                 height: AvailableSpace::MaxContent,
             },
-            |inputs, _id, ctx, style| {
-                taffy::compute_leaf_layout(
+            |inputs, _id, mut ctx, style| {
+                let mut output = taffy::compute_leaf_layout(
                     inputs,
                     style,
                     |_, _| 0.0,
-                    |known, avail| measure_boundary(known, avail, inputs.parent_size, ctx),
-                )
+                    |known, avail| {
+                        measure_boundary(known, avail, inputs.parent_size, ctx.as_deref_mut())
+                    },
+                );
+                // A leaf whose first (last) child's top (bottom) margin
+                // collapsed into its own (legacy `layout_block_box`): taffy
+                // joins this set with the leaf's own margin, as for a
+                // native block.
+                let to_taffy = |set: MarginSet| {
+                    let (positive, negative) = set.parts();
+                    taffy::CollapsibleMarginSet::from_margin(positive)
+                        .collapse_with_margin(negative)
+                };
+                if let Some(boundary) = ctx {
+                    if let Some(child) = boundary.child_top.get() {
+                        output.top_margin = to_taffy(child);
+                    }
+                    if let Some(child) = boundary.child_bottom.get() {
+                        output.bottom_margin = to_taffy(child);
+                    }
+                }
+                output
             },
         )
         .ok()
@@ -846,15 +908,22 @@ fn native_child_slots(node: &StyledNode) -> Vec<BlockChild> {
     }
 }
 
-fn build_taffy_node(tree: &mut TaffyTree<NodeBoundary>, node: &StyledNode) -> Option<NodeId> {
+/// `in_flow`: `node` is a child of a native block container (a block-flow
+/// box, not a flex or grid item or the root).
+fn build_taffy_node(
+    tree: &mut TaffyTree<NodeBoundary>,
+    node: &StyledNode,
+    in_flow: bool,
+) -> Option<NodeId> {
     if is_native_block(node) {
+        let block_flow = !matches!(display_value(node), Display::Flex | Display::Grid);
         let style = to_taffy_style(node);
         let mut children = Vec::new();
         for (index, slot) in native_child_slots(node).into_iter().enumerate() {
             let id = match slot {
                 BlockChild::Single(i) => {
                     let child = &node.children[i];
-                    let id = build_taffy_node(tree, child)?;
+                    let id = build_taffy_node(tree, child, block_flow)?;
                     // A block `<svg>` with only a ratio fills the block's
                     // width (compat round 7 3e — `svg_fill_size`); as a
                     // flex or grid item it keeps its 300×150.
@@ -878,13 +947,16 @@ fn build_taffy_node(tree: &mut TaffyTree<NodeBoundary>, node: &StyledNode) -> Op
                             display: Display::Block,
                             ..Style::DEFAULT
                         },
-                        NodeBoundary::new(BoundaryContent::InlineRun {
-                            children: node.children[range].to_vec(),
-                            align: inline_align_for(node),
-                            indent: (index == 0)
-                                .then(|| node.value("text-indent").cloned())
-                                .flatten(),
-                        }),
+                        NodeBoundary::new(
+                            BoundaryContent::InlineRun {
+                                children: node.children[range].to_vec(),
+                                align: inline_align_for(node),
+                                indent: (index == 0)
+                                    .then(|| node.value("text-indent").cloned())
+                                    .flatten(),
+                            },
+                            false,
+                        ),
                     )
                     .ok()?,
             };
@@ -895,7 +967,7 @@ fn build_taffy_node(tree: &mut TaffyTree<NodeBoundary>, node: &StyledNode) -> Op
         let style = boundary_taffy_style(node);
         tree.new_leaf_with_context(
             style,
-            NodeBoundary::new(BoundaryContent::Node(node.clone())),
+            NodeBoundary::new(BoundaryContent::Node(node.clone()), in_flow),
         )
         .ok()
     }
@@ -1138,7 +1210,6 @@ fn boundary_box(
 ) -> LayoutBox {
     let layout = tree.layout(id).expect("layout was just computed");
     let abs_outer_x = parent_border_origin.0 + layout.location.x - layout.margin.left;
-    let abs_outer_y = parent_border_origin.1 + layout.location.y - layout.margin.top;
     let ctx = tree
         .get_node_context(id)
         .expect("boundary leaves carry a NodeBoundary context");
@@ -1154,6 +1225,10 @@ fn boundary_box(
         Some(lb) if (border_box_width(&lb) - final_width).abs() < 0.01 => lb,
         _ => ctx.layout_known(ctx.legacy_width(final_width, None), Some(final_width), None),
     };
+    // Vertically by the cached box's own top margin: with a first child's
+    // margin collapsed into it (`layout_block_box`) that is larger than the
+    // CSS margin taffy reports.
+    let abs_outer_y = parent_border_origin.1 + layout.location.y - cached.dimensions.margin.top;
     shift_layout_subtree(&mut cached, abs_outer_x, abs_outer_y);
     cached
 }
