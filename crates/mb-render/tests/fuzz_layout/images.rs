@@ -46,6 +46,13 @@ fn image_case(seed: u64) -> Vec<u8> {
     } else {
         rng.below(4)
     };
+    add_noise(&mut rng, &mut bytes, noise);
+    bytes
+}
+
+/// Noise kind `noise` on `bytes`: 0 a random tail, 1 truncation, 2 a few
+/// flipped bits, anything else none.
+fn add_noise(rng: &mut Rng, bytes: &mut Vec<u8>, noise: usize) {
     match noise {
         0 => {
             for _ in 0..rng.range(0, 256) {
@@ -64,8 +71,105 @@ fn image_case(seed: u64) -> Vec<u8> {
         }
         _ => {}
     }
+}
+
+/// A WebP input (the `image-webp` decoder, behind our budget): a real
+/// tiny lossy or lossless file, or a header built to claim odd sizes and
+/// features (lossless, lossy, extended with animation/alpha flags and
+/// frames) — then the same noise as [`image_case`].
+fn webp_case(seed: u64) -> Vec<u8> {
+    let mut rng = Rng::new(seed ^ 0x3EB9);
+    let mut bytes = match rng.below(5) {
+        0 => LOSSY_WEBP.to_vec(),
+        1 => LOSSLESS_WEBP.to_vec(),
+        2 => {
+            let size = |rng: &mut Rng| *rng.pick(&[0u32, 1, 2, 255, 4096, 16383]);
+            let bits = size(&mut rng) | (size(&mut rng) << 14) | ((rng.below(2) as u32) << 28);
+            let mut data = vec![0x2F];
+            data.extend(bits.to_le_bytes());
+            junk(&mut rng, &mut data);
+            webp_file(&[(b"VP8L", data)])
+        }
+        3 => {
+            let mut data = vec![*rng.pick(&[0x00, 0x10, 0xB0]), 0x03, 0x00, 0x9D, 0x01, 0x2A];
+            data.extend(odd_u16(&mut rng).to_le_bytes());
+            data.extend(odd_u16(&mut rng).to_le_bytes());
+            junk(&mut rng, &mut data);
+            webp_file(&[(b"VP8 ", data)])
+        }
+        _ => {
+            let canvas = |rng: &mut Rng| {
+                let [a, b, c, _] = rng
+                    .pick(&[0u32, 1, 255, 16383, 1 << 20, 0xFF_FFFF])
+                    .to_le_bytes();
+                [a, b, c]
+            };
+            let mut vp8x = vec![*rng.pick(&[0x00, 0x02, 0x10, 0x12, 0x3E]), 0, 0, 0];
+            vp8x.extend(canvas(&mut rng));
+            vp8x.extend(canvas(&mut rng));
+            let mut chunks = vec![(b"VP8X", vp8x)];
+            for _ in 0..rng.range(0, 4) {
+                let fourcc = *rng.pick(&[b"ANIM", b"ANMF", b"ALPH", b"VP8L", b"VP8 ", b"ICCP"]);
+                let mut data = Vec::new();
+                if fourcc == b"ANMF" {
+                    for _ in 0..5 {
+                        data.extend(canvas(&mut rng));
+                    }
+                    data.push(rng.next() as u8);
+                    data.extend(&LOSSLESS_WEBP[12..]);
+                }
+                junk(&mut rng, &mut data);
+                chunks.push((fourcc, data));
+            }
+            webp_file(&chunks)
+        }
+    };
+    let noise = rng.below(4);
+    add_noise(&mut rng, &mut bytes, noise);
     bytes
 }
+
+/// Up to 64 random bytes onto `data`.
+fn junk(rng: &mut Rng, data: &mut Vec<u8>) {
+    for _ in 0..rng.range(0, 64) {
+        data.push(rng.next() as u8);
+    }
+}
+
+/// RIFF `chunks` as a WebP file, each chunk padded to even.
+fn webp_file(chunks: &[(&[u8; 4], Vec<u8>)]) -> Vec<u8> {
+    let mut body = b"WEBP".to_vec();
+    for (fourcc, data) in chunks {
+        body.extend(*fourcc);
+        body.extend((data.len() as u32).to_le_bytes());
+        body.extend(data);
+        if data.len() % 2 == 1 {
+            body.push(0);
+        }
+    }
+    let mut file = b"RIFF".to_vec();
+    file.extend((body.len() as u32).to_le_bytes());
+    file.extend(body);
+    file
+}
+
+/// An 8×8 lossy WebP (`VP8 `), made for these tests (libwebp via Pillow).
+const LOSSY_WEBP: &[u8] = &[
+    0x52, 0x49, 0x46, 0x46, 0x62, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50, 0x56, 0x50, 0x38, 0x20,
+    0x56, 0x00, 0x00, 0x00, 0xB0, 0x03, 0x00, 0x9D, 0x01, 0x2A, 0x08, 0x00, 0x08, 0x00, 0x00, 0x00,
+    0x00, 0x25, 0xA8, 0x02, 0x74, 0xBA, 0x01, 0xF8, 0x01, 0xFA, 0x81, 0xFC, 0x02, 0x94, 0x07, 0xE0,
+    0x05, 0x77, 0xFE, 0xE0, 0x00, 0x23, 0x03, 0xB9, 0x59, 0x80, 0x00, 0xFE, 0xFF, 0xFE, 0xC1, 0x1B,
+    0xFF, 0xF4, 0x28, 0x46, 0x17, 0xFF, 0x95, 0x83, 0x93, 0x17, 0xAB, 0x9F, 0x72, 0x1C, 0xD7, 0x3B,
+    0xF9, 0x39, 0x0C, 0x5F, 0xFF, 0xC6, 0x1B, 0x7F, 0xFD, 0xAB, 0x26, 0x48, 0xBB, 0xC8, 0x95, 0xCF,
+    0x5F, 0x8D, 0x3E, 0x7A, 0x9E, 0xDF, 0xFB, 0x42, 0x00, 0x00,
+];
+
+/// A 3×2 lossless WebP with alpha (`VP8L`), made like [`LOSSY_WEBP`].
+const LOSSLESS_WEBP: &[u8] = &[
+    0x52, 0x49, 0x46, 0x46, 0x22, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50, 0x56, 0x50, 0x38, 0x4C,
+    0x16, 0x00, 0x00, 0x00, 0x2F, 0x02, 0x40, 0x00, 0x10, 0x0F, 0x30, 0xC8, 0x5F, 0xF8, 0x1F, 0x8F,
+    0x07, 0xFE, 0x87, 0x16, 0x6E, 0x70, 0x10, 0xD1, 0xFF, 0x10,
+];
 
 fn odd_u16(rng: &mut Rng) -> u16 {
     *rng.pick(&[0, 1, 2, 255, 4096, 32767, 65535])
@@ -159,8 +263,8 @@ fn crc32(bytes: &[u8]) -> u32 {
 /// Ok(Some(size)) = decoded, Ok(None) = rejected cleanly.
 type ImageVerdict = Result<Option<(usize, usize)>, Failure>;
 
-fn judge_image(seed: u64, cap: Duration) -> (ImageVerdict, Duration) {
-    let bytes = image_case(seed);
+fn judge_image(case: fn(u64) -> Vec<u8>, seed: u64, cap: Duration) -> (ImageVerdict, Duration) {
+    let bytes = case(seed);
     // An abort (allocation failure, a panic that can't unwind) kills the
     // process before any report: `MB_FUZZ_DUMP=1` prints each input first.
     if std::env::var_os("MB_FUZZ_DUMP").is_some() {
@@ -216,7 +320,13 @@ struct ImageReport {
     slowest: Duration,
 }
 
-fn run_images(first: u64, count: u64, hard: Duration, slow: Option<Duration>) -> ImageReport {
+fn run_images(
+    case: fn(u64) -> Vec<u8>,
+    first: u64,
+    count: u64,
+    hard: Duration,
+    slow: Option<Duration>,
+) -> ImageReport {
     install_quiet_panic_hook();
     let mut report = ImageReport {
         failures: Vec::new(),
@@ -225,7 +335,7 @@ fn run_images(first: u64, count: u64, hard: Duration, slow: Option<Duration>) ->
         slowest: Duration::ZERO,
     };
     for seed in first..first + count {
-        let (mut verdict, took) = judge_image(seed, hard);
+        let (mut verdict, took) = judge_image(case, seed, hard);
         report.slowest = report.slowest.max(took);
         if verdict.is_ok()
             && let Some(limit) = slow
@@ -257,7 +367,7 @@ fn run_images(first: u64, count: u64, hard: Duration, slow: Option<Duration>) ->
 
 #[test]
 fn image_bytes_fuzz_never_panics_or_balloons() {
-    let report = run_images(1, 300, Duration::from_secs(5), None);
+    let report = run_images(image_case, 1, 300, Duration::from_secs(5), None);
     fail_css(&report.failures, 300);
     assert!(
         report.decoded >= 30,
@@ -267,25 +377,42 @@ fn image_bytes_fuzz_never_panics_or_balloons() {
 }
 
 #[test]
+fn webp_bytes_fuzz_never_panics_or_balloons() {
+    let report = run_images(webp_case, 1, 300, Duration::from_secs(5), None);
+    fail_css(&report.failures, 300);
+    assert!(
+        report.decoded >= 30,
+        "only {} of 300 WebP inputs decoded",
+        report.decoded
+    );
+}
+
+#[test]
 #[ignore = "long run: MB_FUZZ_CASES=100000 cargo test --release -p mb-render --test fuzz_layout -- --ignored --nocapture"]
 fn image_bytes_fuzz_long_run() {
     let first = env_u64("MB_FUZZ_SEED", 1);
     let count = env_u64("MB_FUZZ_CASES", 10_000);
-    let started = Instant::now();
-    let report = run_images(
-        first,
-        count,
-        Duration::from_secs(5),
-        Some(Duration::from_secs(1)),
-    );
-    eprintln!(
-        "[fuzz] images: {count} inputs, {:.1}s, {} decoded (largest {}×{}), slowest {:?}, {} failure(s)",
-        started.elapsed().as_secs_f64(),
-        report.decoded,
-        report.largest.0,
-        report.largest.1,
-        report.slowest,
-        report.failures.len()
-    );
-    fail_css(&report.failures, count);
+    for (name, case) in [
+        ("images", image_case as fn(u64) -> Vec<u8>),
+        ("webp", webp_case),
+    ] {
+        let started = Instant::now();
+        let report = run_images(
+            case,
+            first,
+            count,
+            Duration::from_secs(5),
+            Some(Duration::from_secs(1)),
+        );
+        eprintln!(
+            "[fuzz] {name}: {count} inputs, {:.1}s, {} decoded (largest {}×{}), slowest {:?}, {} failure(s)",
+            started.elapsed().as_secs_f64(),
+            report.decoded,
+            report.largest.0,
+            report.largest.1,
+            report.slowest,
+            report.failures.len()
+        );
+        fail_css(&report.failures, count);
+    }
 }

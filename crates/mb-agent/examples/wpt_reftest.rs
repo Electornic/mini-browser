@@ -968,6 +968,7 @@ fn mime(file: &Path) -> &'static str {
         "png" => "image/png",
         "gif" => "image/gif",
         "jpg" | "jpeg" => "image/jpeg",
+        "webp" => "image/webp",
         "svg" => "image/svg+xml",
         "ttf" => "font/ttf",
         "otf" => "font/otf",
