@@ -291,7 +291,11 @@ fn children_containing_height(
 /// max-content width, or that clamped to the space the box has
 /// (shrink-to-fit). They used to fill the line like `auto` (WPT
 /// `col-wrap-*`). `min-content` isn't modelled (text has no min-content
-/// measure here) and stays `auto`.
+/// measure here) and stays `auto`. Neither are they for a replaced element
+/// (its natural width already is its content size — the paths after this
+/// one give it), a grid or a table (their intrinsic widths come from their
+/// tracks and columns, which the generic measure doesn't see): those keep
+/// their old sizing ([`super::has_content_keyword_width`]).
 fn content_keyword_width(
     node: &StyledNode,
     parent_width: f32,
@@ -299,6 +303,9 @@ fn content_keyword_width(
     padding: EdgeSizes,
     border: EdgeSizes,
 ) -> Option<f32> {
+    if !super::has_content_keyword_width(node) {
+        return None;
+    }
     let Some(Value::Keyword(keyword)) = node.value("width") else {
         return None;
     };

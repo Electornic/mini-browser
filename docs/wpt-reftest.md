@@ -163,8 +163,8 @@ HTML 은 `<body>`·`<frameset>` 의 `onload`·`onerror`·`onresize`·`onscroll`�
 
 `col-wrap-*`(0/16)의 원인은 taffy 가 아니었다. 테스트 컨테이너는 `<body>` 의 absolute 자식 때문에 옛 경로에 있고, 거기서 둘이 비었다:
 
-1. **`width: max-content`/`fit-content` 를 `auto` 로 읽었다.** 파서는 받지만 레이아웃은 길이만 봐서 줄 전체로 늘어났다. 옛 블록 경로가 이제 max-content 폭(`inline_block_shrink_to_fit_width` 를 큰 대리 폭으로)·fit-content 폭(남은 자리로 shrink-to-fit)을 쓴다(`block::content_keyword_width`). taffy 는 이 키워드를 `auto` 로 읽으므로 그런 상자는 경계 잎으로 보낸다(`is_native_block`). `min-content` 는 글의 min-content 를 잴 수단이 없어 아직 `auto` 다.
-2. **감싸는 세로 플렉스의 max-content 폭이 가장 넓은 항목이었다.** 정해진 높이(또는 px `max-height`)에서 줄을 나눠 줄마다 가장 넓은 항목을 더하고 `column-gap` 을 더한다(`flex::column_wrap_natural_width`, css-flexbox §9.9.1). 항목은 blockify 된 상자로 잰다(`inline_block_outer_size` — 블록 자식 사이 공백을 안 셈). px `flex-basis` 가 항목의 세로 크기다.
+1. **`width: max-content`/`fit-content` 를 `auto` 로 읽었다.** 파서는 받지만 레이아웃은 길이만 봐서 줄 전체로 늘어났다. 옛 블록 경로가 이제 max-content 폭(`inline_block_shrink_to_fit_width` 를 큰 대리 폭으로)·fit-content 폭(남은 자리로 shrink-to-fit)을 쓴다(`block::content_keyword_width`). taffy 는 이 키워드를 `auto` 로 읽으므로 그런 상자는 경계 잎으로 보낸다(`is_native_block`). `min-content` 는 글의 min-content 를 잴 수단이 없어 아직 `auto` 다. 대체 요소(자기 원래 폭이 곧 내용 크기)·그리드·표(트랙·열에서 나오는 폭을 이 측정이 못 봄)는 예전 크기 그대로 둔다.
+2. **감싸는 세로 플렉스의 max-content 폭이 가장 넓은 항목이었다.** 정해진 높이(`min/max-height` 로 클램프한 것 — 레이아웃이 줄을 나누는 높이와 같게, 또는 px `max-height`)에서 줄을 나눠 줄마다 가장 넓은 항목을 더하고 `column-gap` 을 더한다(`flex::column_wrap_natural_width`, css-flexbox §9.9.1). 항목은 blockify 된 상자로 잰다(`inline_block_outer_size` — 블록 자식 사이 공백을 안 셈). px `flex-basis` 가 항목의 세로 크기다.
 
 | 폴더 | 테스트 | PASS | FAIL | BLANK | TIMEOUT | 통과율 | `wpt-images` |
 |---|---:|---:|---:|---:|---:|---:|---:|

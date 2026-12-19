@@ -635,3 +635,52 @@ fn a_wrapping_column_is_as_wide_as_its_lines_side_by_side() {
         assert_eq!(content.width, 100.0, "legacy={}", !legacy.is_empty());
     }
 }
+
+#[test]
+fn content_keyword_widths_leave_replaced_elements_and_grids_alone() {
+    // Codex review on PR #7: a picture keeps its own width (the generic
+    // measure saw no children: 0), a grid its tracks (the generic measure
+    // summed its items: 100 for 400px of tracks).
+    for legacy in ["", LEGACY] {
+        let layout = page(
+            &format!(
+                r#"<img class="pic" width="60" height="30" style="display: block; width: max-content">
+                <div class="grid"><div></div><div></div></div>{legacy}"#
+            ),
+            ".grid { display: grid; grid-template-columns: 200px 200px; width: max-content; } \
+             .grid div { width: 50px; height: 10px; }",
+            (800.0, 600.0),
+        );
+        let legacy = !legacy.is_empty();
+        assert_eq!(
+            by_class(&layout, "pic").dimensions.content.width,
+            60.0,
+            "legacy={legacy}"
+        );
+        assert!(
+            by_class(&layout, "grid").dimensions.content.width >= 400.0,
+            "legacy={legacy}"
+        );
+    }
+}
+
+#[test]
+fn a_wrapping_columns_width_breaks_lines_at_its_clamped_height() {
+    // `height: 200px; max-height: 100px`: the layout breaks at 100, so the
+    // max-content width must too — two lines, 50 + 30 (Codex review on
+    // PR #7; the unclamped 200 gave one line, 50).
+    for legacy in ["", LEGACY] {
+        let layout = page(
+            &format!(
+                r#"<div class="col"><div class="a"></div><div class="b"></div></div>{legacy}"#
+            ),
+            ".col { display: flex; flex-flow: column wrap; height: 200px; max-height: 100px; \
+                    width: max-content; } \
+             .a { width: 50px; height: 100px; min-height: 0; } \
+             .b { width: 30px; height: 100px; min-height: 0; }",
+            (800.0, 600.0),
+        );
+        let content = by_class(&layout, "col").dimensions.content;
+        assert_eq!(content.width, 80.0, "legacy={}", !legacy.is_empty());
+    }
+}

@@ -366,13 +366,17 @@ pub fn collapsed_text(node: &StyledNode, raw: &str) -> String {
 /// finite (the taffy bridge's max-content proxy is the same).
 pub(super) const MAX_CONTENT_WIDTH: f32 = 1.0e6;
 
-/// `width` is a content keyword (`max-content`, `min-content`,
-/// `fit-content`) — sized by the legacy path, which reads them.
+/// `width` is `max-content` or `fit-content` on a box the legacy path
+/// sizes by them (`block::content_keyword_width`): not a replaced element,
+/// a grid or a table, whose intrinsic widths the generic measure doesn't
+/// give. `min-content` isn't modelled.
 pub(super) fn has_content_keyword_width(node: &StyledNode) -> bool {
     matches!(
         node.value("width"),
-        Some(Value::Keyword(k)) if matches!(k.as_str(), "max-content" | "min-content" | "fit-content" | "-moz-fit-content")
-    )
+        Some(Value::Keyword(k)) if matches!(k.as_str(), "max-content" | "fit-content" | "-moz-fit-content")
+    ) && !inline::is_replaced(node)
+        && !is_grid_container(node)
+        && !is_table_container(node)
 }
 
 pub(super) fn intrinsic_width(node: &StyledNode) -> Option<f32> {

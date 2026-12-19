@@ -479,7 +479,10 @@ pub(super) fn column_wrap_natural_width(
     if !is_column_flex(node) || flex_wrap(node) == FlexWrap::NoWrap {
         return None;
     }
-    let limit = super::properties::height_value(node, "height")
+    // The height the layout breaks lines at: the definite height clamped by
+    // min/max-height (what `layout_block_box` installs), else a px
+    // `max-height`.
+    let limit = super::definite_height(node)
         .or_else(|| max_height_px(node))
         .filter(|limit| limit.is_finite())?;
     let main_gap = gap_px(node, "row-gap", Some(limit));
