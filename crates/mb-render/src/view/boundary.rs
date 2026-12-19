@@ -248,17 +248,24 @@ pub(super) fn boundaries(
         }
         stack.extend(b.children.iter());
     }
-    // What the chosen boundaries' subtrees hold, in either view (a box
-    // that came is under one in the new view).
-    let mut inside = keys_under(old, &report.boundaries);
-    inside.extend(keys_under(new, &report.boundaries));
-    for key in changes
-        .moved
-        .iter()
-        .chain(&changes.disappeared)
-        .chain(&changes.appeared)
-    {
-        if !inside.contains(key) {
+    // What the chosen boundaries' subtrees hold, in each view: a box that
+    // moved has to be inside in both (one moved out of a scroller into a
+    // box outside it is placed where a partial layout won't reach), one
+    // that came inside in the new view, one that went in the old.
+    let inside_old = keys_under(old, &report.boundaries);
+    let inside_new = keys_under(new, &report.boundaries);
+    for key in &changes.moved {
+        if !(inside_old.contains(key) && inside_new.contains(key)) {
+            report.changed_outside.insert(*key);
+        }
+    }
+    for key in &changes.appeared {
+        if !inside_new.contains(key) {
+            report.changed_outside.insert(*key);
+        }
+    }
+    for key in &changes.disappeared {
+        if !inside_old.contains(key) {
             report.changed_outside.insert(*key);
         }
     }

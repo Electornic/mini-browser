@@ -1264,3 +1264,60 @@ fn a_box_that_comes_into_a_boundary_and_one_that_breaks_it() {
     assert!(!found.broken.is_empty(), "{found:?}");
     assert!(!found.would_hold(), "{found:?}");
 }
+
+#[test]
+fn a_box_moved_out_of_the_boundary_is_outside_it() {
+    fn by_id(document: &dom::Document, node: dom::NodeId, id: &str) -> Option<dom::NodeId> {
+        if document
+            .element_data(node)
+            .is_some_and(|e| e.attributes.get("id").map(String::as_str) == Some(id))
+        {
+            return Some(node);
+        }
+        let children = document.get(node)?.children.clone();
+        children
+            .into_iter()
+            .find_map(|child| by_id(document, child, id))
+    }
+    let css = ".row { display: flex } nav { width: 120px; height: 200px; overflow: auto; flex: none } \
+               aside { width: 100px; height: 100px; overflow: hidden; flex: none } \
+               .on { font-weight: bold; padding-left: 12px }";
+    let html = r#"<html><body><div class="row"><nav><ul><li id="li">one</li></ul><p id="mv">moving</p></nav>
+                  <aside id="box">x</aside><main><p>article</p></main></div></body></html>"#;
+    let mut document = html::parse(html).unwrap();
+    let sheet = css::parse(css).unwrap();
+    let build = |document: &dom::Document| {
+        build_document_view(
+            document,
+            std::slice::from_ref(&sheet),
+            400,
+            300,
+            None,
+            &HashMap::new(),
+            style::InteractionState::default(),
+        )
+        .unwrap()
+    };
+    let before = build(&document);
+    let root = *document.roots().last().unwrap();
+    let (li, mv, aside) = (
+        by_id(&document, root, "li").unwrap(),
+        by_id(&document, root, "mv").unwrap(),
+        by_id(&document, root, "box").unwrap(),
+    );
+    document
+        .element_data_mut(li)
+        .unwrap()
+        .attributes
+        .insert("class".into(), "on".into());
+    document.detach(mv);
+    document.append_child(aside, mv).unwrap();
+    let after = build(&document);
+    let found = style_changes(&before.layout_root, &after.layout_root).boundaries;
+    let moved = layout::BoxKey {
+        node: mv,
+        part: None,
+    };
+    assert!(found.changed_outside.contains(&moved), "{found:?}");
+    assert!(!found.would_hold(), "{found:?}");
+}
