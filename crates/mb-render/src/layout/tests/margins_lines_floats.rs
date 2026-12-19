@@ -439,3 +439,213 @@ fn margin_auto_collapses_when_width_is_auto() {
     assert_eq!(layout.dimensions.margin.right, 0.0);
     assert_eq!(layout.dimensions.content.width, 400.0);
 }
+
+// Parent–first-child top margins on the legacy block path (a block with an
+// absolute, float or clear child is laid out there, not by taffy): the
+// margins collapse as in Chrome — WPT's `#reference-overlapped-red`
+// pages put `<body>` (8px) over a `<p>` (16px) and were drawn 8px low.
+
+#[test]
+fn legacy_block_collapses_top_margin_with_first_child() {
+    let styled = styled_root(
+        r#"<html><body><p>x</p><div class="abs"></div></body></html>"#,
+        r#"
+                body { margin: 8px; }
+                p { margin: 16px 0; }
+                .abs { position: absolute; width: 10px; height: 10px; }
+            "#,
+    );
+    let layout = layout_tree(&styled, 800.0);
+    let body = &layout.children[0];
+    let p = &body.children[0];
+    // Both border edges at max(8, 16) = 16; body's margin is the collapsed one.
+    assert_eq!(body.dimensions.content.y, 16.0);
+    assert_eq!(body.dimensions.margin.top, 16.0);
+    assert_eq!(p.dimensions.content.y, 16.0);
+}
+
+#[test]
+fn legacy_block_collapse_reaches_through_nested_blocks() {
+    // body (8) → div (no margin, has the absolute child) → section (4) → p (20):
+    // one collapsed margin of 20, every border edge at it.
+    let styled = styled_root(
+        r#"<html><body><div><div class="abs"></div><section><p>x</p></section></div></body></html>"#,
+        r#"
+                body { margin: 8px; }
+                section { margin-top: 4px; }
+                p { margin: 20px 0 0; }
+                .abs { position: absolute; width: 10px; height: 10px; }
+            "#,
+    );
+    let layout = layout_tree(&styled, 800.0);
+    let body = &layout.children[0];
+    let div = &body.children[0];
+    let section = &div.children[1];
+    let p = &section.children[0];
+    assert_eq!(body.dimensions.content.y, 20.0);
+    assert_eq!(div.dimensions.content.y, 20.0);
+    assert_eq!(section.dimensions.content.y, 20.0);
+    assert_eq!(p.dimensions.content.y, 20.0);
+}
+
+#[test]
+fn legacy_block_top_border_or_new_context_stops_the_collapse() {
+    for (css, p_y) in [
+        // A border between the margins: body 8 + border 1 + p 16.
+        ("body { border-top: 1px solid black; }", 25.0),
+        // `overflow: hidden` starts a block formatting context.
+        ("body { overflow: hidden; }", 24.0),
+        // A float before the first child doesn't separate the margins.
+        (".f { float: left; width: 5px; height: 5px; }", 16.0),
+    ] {
+        let styled = styled_root(
+            r#"<html><body><div class="f"></div><p>x</p><div class="abs"></div></body></html>"#,
+            &format!(
+                "body {{ margin: 8px; }} p {{ margin: 16px 0; }} \
+                 .abs {{ position: absolute; width: 10px; height: 10px; }} {css}"
+            ),
+        );
+        let layout = layout_tree(&styled, 800.0);
+        let body = &layout.children[0];
+        let p = body
+            .children
+            .iter()
+            .find(|child| child.dimensions.content.height > 10.0)
+            .expect("the paragraph");
+        assert_eq!(p.dimensions.content.y, p_y, "{css}");
+    }
+}
+
+#[test]
+fn legacy_block_collapses_bottom_margin_with_last_child() {
+    // .box (legacy path: an absolute child) ends with a <p> whose 16px
+    // bottom margin collapses with the box's own 10px: the next block
+    // starts 16 below the paragraph, not 26, and the box ends at the
+    // paragraph's border edge.
+    let styled = styled_root(
+        r#"<html><body><div class="box"><p>x</p><div class="abs"></div></div><div class="next">y</div></body></html>"#,
+        r#"
+                body { margin: 0; }
+                p { margin: 0 0 16px; height: 20px; }
+                .box { margin-bottom: 10px; }
+                .abs { position: absolute; width: 10px; height: 10px; }
+            "#,
+    );
+    let layout = layout_tree(&styled, 800.0);
+    let body = &layout.children[0];
+    let boxed = &body.children[0];
+    let next = &body.children[1];
+    assert_eq!(boxed.dimensions.content.height, 20.0);
+    assert_eq!(boxed.dimensions.margin.bottom, 16.0);
+    assert_eq!(next.dimensions.content.y, 36.0);
+}
+
+#[test]
+fn legacy_block_collapse_resolves_each_childs_percentages_against_its_own_width() {
+    // body (400 wide, legacy) → div (100 wide) → p (`margin-top: 10%` of
+    // the div = 10). Predicting with the body's width said 40 and put the
+    // body below its own child (Codex review on PR #5).
+    let styled = styled_root(
+        r#"<html><body><div class="box"><p>x</p></div><i class="abs"></i></body></html>"#,
+        r#"
+                body { margin: 0; width: 400px; }
+                .box { width: 100px; }
+                p { margin: 10% 0 0; }
+                .abs { position: absolute; }
+            "#,
+    );
+    let layout = layout_tree(&styled, 800.0);
+    let body = &layout.children[0];
+    let div = &body.children[0];
+    let p = &div.children[0];
+    assert_eq!(body.dimensions.content.y, 10.0);
+    assert_eq!(div.dimensions.content.y, 10.0);
+    assert_eq!(p.dimensions.content.y, 10.0);
+}
+
+#[test]
+fn legacy_block_sibling_collapse_keeps_both_signs_of_a_collapsed_margin() {
+    // .a ends with a child whose -10px bottom margin collapses with .a's
+    // 20px; .b's 15px top margin joins the set: max(20, 15) − 10 = 10.
+    let styled = styled_root(
+        r#"<html><body><div class="a"><div class="in"></div></div><div class="b"></div><i class="abs"></i></body></html>"#,
+        r#"
+                body { margin: 0; }
+                .a { margin-bottom: 20px; }
+                .in { height: 30px; margin-bottom: -10px; }
+                .b { height: 5px; margin-top: 15px; }
+                .abs { position: absolute; }
+            "#,
+    );
+    let layout = layout_tree(&styled, 800.0);
+    let body = &layout.children[0];
+    let b = &body.children[1];
+    assert_eq!(b.dimensions.content.y, 40.0);
+}
+
+#[test]
+fn legacy_block_percentage_min_height_reads_the_containing_block_height() {
+    // `min-height: calc(10% - 40px)` of an 800px-high containing block is
+    // 40px: the bottom margins must not collapse. Resolved against the
+    // 400px width it was 0 (Codex review on PR #5).
+    let styled = styled_root(
+        r#"<html><body><div class="box"><div class="in"></div></div><div class="next"></div><i class="abs"></i></body></html>"#,
+        r#"
+                html { height: 800px; }
+                body { margin: 0; height: 800px; }
+                .box { min-height: calc(10% - 40px); margin-bottom: 10px; }
+                .in { height: 20px; margin-bottom: 16px; }
+                .next { height: 5px; }
+                .abs { position: absolute; }
+            "#,
+    );
+    let layout = layout_tree(&styled, 400.0);
+    let body = &layout.children[0];
+    let next = &body.children[1];
+    // The box is max(20 + 16, 40) = 40 tall, then its own 10px margin.
+    assert_eq!(next.dimensions.content.y, 50.0);
+}
+
+#[test]
+fn legacy_block_collapse_reads_its_own_padding_against_the_containing_width() {
+    // `padding-top: calc(40px - 10%)` of the 400px body is 0: the
+    // paragraph's 20px margin collapses through the 100px box (Codex
+    // review on PR #5 — read against the box's own width it was 30px).
+    let styled = styled_root(
+        r#"<html><body><div class="box"><p>x</p></div><i class="abs"></i></body></html>"#,
+        r#"
+                body { margin: 8px 0 0; width: 400px; }
+                .box { width: 100px; padding-top: calc(40px - 10%); }
+                p { margin: 20px 0 0; }
+                .abs { position: absolute; }
+            "#,
+    );
+    let layout = layout_tree(&styled, 800.0);
+    let p = &layout.children[0].children[0].children[0];
+    assert_eq!(p.dimensions.content.y, 20.0);
+}
+
+#[test]
+fn legacy_block_collapse_predicts_a_child_inside_its_parents_height() {
+    // A 200px-high box holds a `height: 50%; aspect-ratio: 1` block: 100
+    // high, so 100 wide, so its paragraph's `margin-top: 10%` is 10. The
+    // prediction used the body's 400px height (→ 200 wide, 20) and pushed
+    // the subtree down (Codex review on PR #5).
+    let styled = styled_root(
+        r#"<html><body><div class="box"><div class="sq"><p>x</p></div></div><i class="abs"></i></body></html>"#,
+        r#"
+                body { margin: 0; height: 400px; }
+                .box { height: 200px; }
+                .sq { height: 50%; aspect-ratio: 1; }
+                p { margin: 10% 0 0; }
+                .abs { position: absolute; }
+            "#,
+    );
+    let layout = layout_tree(&styled, 800.0);
+    let boxed = &layout.children[0].children[0];
+    let sq = &boxed.children[0];
+    let p = &sq.children[0];
+    assert_eq!(sq.dimensions.content.width, 100.0);
+    assert_eq!(boxed.dimensions.content.y, 10.0);
+    assert_eq!(p.dimensions.content.y, 10.0);
+}

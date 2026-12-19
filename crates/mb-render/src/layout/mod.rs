@@ -128,8 +128,10 @@ pub fn layout_tree_with_viewport(
     // up in place (compat round 6 3a).
     let root = box_tree::prepare(root);
     inline::with_inline_size_memo(|| {
-        with_containing_block_height(viewport_height, || {
-            layout_tree_pass(&root, viewport_width, viewport_height)
+        block::with_margin_memo(|| {
+            with_containing_block_height(viewport_height, || {
+                layout_tree_pass(&root, viewport_width, viewport_height)
+            })
         })
     })
 }

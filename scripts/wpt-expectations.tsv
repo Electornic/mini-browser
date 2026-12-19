@@ -1,4 +1,4 @@
-# WPT reftest expectations — scripts/wpt-reftest.sh update wpt-whitespace (WPT 74846a081d792ea143b2ec6861b4f4e2abed79ca).
+# WPT reftest expectations — scripts/wpt-reftest.sh update wpt-margins (WPT 74846a081d792ea143b2ec6861b4f4e2abed79ca).
 # path<TAB>status. Regenerate with update, never by hand (docs/wpt-reftest.md).
 css/css-flexbox/abspos/abspos-autopos-htb-ltr.html	PASS
 css/css-flexbox/abspos/abspos-autopos-htb-rtl.html	PASS
@@ -6,7 +6,7 @@ css/css-flexbox/abspos/abspos-autopos-vlr-ltr.html	PASS
 css/css-flexbox/abspos/abspos-autopos-vlr-rtl.html	PASS
 css/css-flexbox/abspos/abspos-autopos-vrl-ltr.html	PASS
 css/css-flexbox/abspos/abspos-autopos-vrl-rtl.html	PASS
-css/css-flexbox/abspos/dynamic-align-self-001.html	FAIL
+css/css-flexbox/abspos/dynamic-align-self-001.html	PASS
 css/css-flexbox/abspos/flex-abspos-align-self-safe-outer-cb-001.tentative.html	FAIL
 css/css-flexbox/abspos/flex-abspos-align-self-safe-outer-cb-002.tentative.html	FAIL
 css/css-flexbox/abspos/flex-abspos-align-self-safe-outer-cb-003.tentative.html	PASS
@@ -52,7 +52,7 @@ css/css-flexbox/align-items-002.htm	PASS
 css/css-flexbox/align-items-003.htm	PASS
 css/css-flexbox/align-items-004.htm	FAIL
 css/css-flexbox/align-items-005.htm	PASS
-css/css-flexbox/align-items-006.html	FAIL
+css/css-flexbox/align-items-006.html	PASS
 css/css-flexbox/align-items-007.html	FAIL
 css/css-flexbox/align-items-008.html	PASS
 css/css-flexbox/align-items-009.html	FAIL
@@ -105,7 +105,7 @@ css/css-flexbox/aspect-ratio-transferred-max-size.html	PASS
 css/css-flexbox/auto-height-column-with-border-and-padding.html	PASS
 css/css-flexbox/auto-height-with-flex.html	FAIL
 css/css-flexbox/auto-margins-001.html	FAIL
-css/css-flexbox/auto-margins-002.html	FAIL
+css/css-flexbox/auto-margins-002.html	PASS
 css/css-flexbox/auto-margins-003.html	FAIL
 css/css-flexbox/balance/balance-001.html	FAIL
 css/css-flexbox/balance/balance-002.html	FAIL
@@ -253,7 +253,7 @@ css/css-flexbox/flex-basis-010.html	PASS
 css/css-flexbox/flex-basis-011.html	PASS
 css/css-flexbox/flex-basis-012.html	PASS
 css/css-flexbox/flex-basis-fit-content-function-001.html	FAIL
-css/css-flexbox/flex-basis-item-margins-001.html	FAIL
+css/css-flexbox/flex-basis-item-margins-001.html	PASS
 css/css-flexbox/flex-basis-stretch-function-001.html	FAIL
 css/css-flexbox/flex-box-wrap.html	PASS
 css/css-flexbox/flex-child-percent-basis-resize-1.html	PASS
@@ -296,7 +296,7 @@ css/css-flexbox/flex-inline.html	PASS
 css/css-flexbox/flex-item-and-percentage-abspos.html	PASS
 css/css-flexbox/flex-item-aspect-ratio-svg-use-symbol-001.html	PASS
 css/css-flexbox/flex-item-aspect-ratio-svg-use-symbol-002.html	FAIL
-css/css-flexbox/flex-item-contains-size-layout-001.html	FAIL
+css/css-flexbox/flex-item-contains-size-layout-001.html	PASS
 css/css-flexbox/flex-item-content-is-min-width-max-content.html	BLANK
 css/css-flexbox/flex-item-max-height-min-content.html	FAIL
 css/css-flexbox/flex-item-max-width-min-content-002.html	FAIL
@@ -332,7 +332,7 @@ css/css-flexbox/flex-minimum-height-flex-items-008.xht	FAIL
 css/css-flexbox/flex-minimum-height-flex-items-011.xht	FAIL
 css/css-flexbox/flex-minimum-height-flex-items-013.html	PASS
 css/css-flexbox/flex-minimum-height-flex-items-014.html	FAIL
-css/css-flexbox/flex-minimum-height-flex-items-015.html	FAIL
+css/css-flexbox/flex-minimum-height-flex-items-015.html	PASS
 css/css-flexbox/flex-minimum-height-flex-items-016.html	PASS
 css/css-flexbox/flex-minimum-height-flex-items-017.html	PASS
 css/css-flexbox/flex-minimum-height-flex-items-018.html	PASS
@@ -376,10 +376,10 @@ css/css-flexbox/flex-shrink-007.html	PASS
 css/css-flexbox/flex-shrink-008.html	PASS
 css/css-flexbox/flex-svg-no-intrinsic-column-001.html	FAIL
 css/css-flexbox/flex-vertical-align-effect.html	PASS
-css/css-flexbox/flex-wrap-002.html	FAIL
-css/css-flexbox/flex-wrap-003.html	FAIL
+css/css-flexbox/flex-wrap-002.html	PASS
+css/css-flexbox/flex-wrap-003.html	PASS
 css/css-flexbox/flex-wrap-004.html	FAIL
-css/css-flexbox/flex-wrap-005.html	FAIL
+css/css-flexbox/flex-wrap-005.html	PASS
 css/css-flexbox/flex-wrap-006.html	PASS
 css/css-flexbox/flexbox-align-items-center-nested-001.html	FAIL
 css/css-flexbox/flexbox-align-self-baseline-compatability.html	PASS
@@ -397,7 +397,7 @@ css/css-flexbox/flexbox-align-self-horiz-001-table.xhtml	FAIL
 css/css-flexbox/flexbox-align-self-horiz-002.xhtml	FAIL
 css/css-flexbox/flexbox-align-self-horiz-003.xhtml	FAIL
 css/css-flexbox/flexbox-align-self-horiz-004.xhtml	FAIL
-css/css-flexbox/flexbox-align-self-horiz-005.xhtml	FAIL
+css/css-flexbox/flexbox-align-self-horiz-005.xhtml	PASS
 css/css-flexbox/flexbox-align-self-stretch-vert-001.html	PASS
 css/css-flexbox/flexbox-align-self-stretch-vert-002.html	PASS
 css/css-flexbox/flexbox-align-self-vert-001.xhtml	FAIL
@@ -561,10 +561,10 @@ css/css-flexbox/flexbox-root-node-001a.html	FAIL
 css/css-flexbox/flexbox-root-node-001b.html	FAIL
 css/css-flexbox/flexbox-safe-overflow-position-001.html	FAIL
 css/css-flexbox/flexbox-safe-overflow-position-002.html	FAIL
-css/css-flexbox/flexbox-safe-overflow-position-003.html	FAIL
-css/css-flexbox/flexbox-safe-overflow-position-004.html	FAIL
+css/css-flexbox/flexbox-safe-overflow-position-003.html	PASS
+css/css-flexbox/flexbox-safe-overflow-position-004.html	PASS
 css/css-flexbox/flexbox-safe-overflow-position-005.html	FAIL
-css/css-flexbox/flexbox-safe-overflow-position-006.html	FAIL
+css/css-flexbox/flexbox-safe-overflow-position-006.html	PASS
 css/css-flexbox/flexbox-single-line-clamp-1.html	PASS
 css/css-flexbox/flexbox-single-line-clamp-2.html	PASS
 css/css-flexbox/flexbox-single-line-clamp-3.html	PASS
@@ -842,11 +842,11 @@ css/css-flexbox/gap-007-rl.html	PASS
 css/css-flexbox/gap-007-rtl.html	PASS
 css/css-flexbox/gap-008-ltr.html	PASS
 css/css-flexbox/gap-009-ltr.html	PASS
-css/css-flexbox/gap-010-ltr.html	FAIL
-css/css-flexbox/gap-011.html	FAIL
-css/css-flexbox/gap-012.html	FAIL
+css/css-flexbox/gap-010-ltr.html	PASS
+css/css-flexbox/gap-011.html	PASS
+css/css-flexbox/gap-012.html	PASS
 css/css-flexbox/gap-013.html	PASS
-css/css-flexbox/gap-014.html	FAIL
+css/css-flexbox/gap-014.html	PASS
 css/css-flexbox/gap-015.html	FAIL
 css/css-flexbox/gap-016.html	FAIL
 css/css-flexbox/gap-019.html	FAIL
@@ -860,15 +860,15 @@ css/css-flexbox/grid-flex-item-002.html	FAIL
 css/css-flexbox/grid-flex-item-003.html	PASS
 css/css-flexbox/grid-flex-item-004.html	PASS
 css/css-flexbox/grid-flex-item-005.html	PASS
-css/css-flexbox/grid-flex-item-006.html	FAIL
-css/css-flexbox/grid-flex-item-007.html	FAIL
+css/css-flexbox/grid-flex-item-006.html	PASS
+css/css-flexbox/grid-flex-item-007.html	PASS
 css/css-flexbox/image-items-flake-001.html	FAIL
 css/css-flexbox/image-nested-within-definite-column-flexbox.html	FAIL
 css/css-flexbox/inline-flex-column-image-load.html	TIMEOUT
 css/css-flexbox/inline-flex-min-content-height.html	FAIL
 css/css-flexbox/intrinsic-size/auto-min-size-001.html	FAIL
-css/css-flexbox/intrinsic-size/col-flex-grow-negative-margin-001.html	FAIL
-css/css-flexbox/intrinsic-size/col-negative-margin-hidden-grid-item-001.html	FAIL
+css/css-flexbox/intrinsic-size/col-flex-grow-negative-margin-001.html	PASS
+css/css-flexbox/intrinsic-size/col-negative-margin-hidden-grid-item-001.html	PASS
 css/css-flexbox/intrinsic-size/col-wrap-001.html	FAIL
 css/css-flexbox/intrinsic-size/col-wrap-002.html	FAIL
 css/css-flexbox/intrinsic-size/col-wrap-003.html	FAIL
@@ -975,7 +975,7 @@ css/css-flexbox/select-element-zero-height-002.html	FAIL
 css/css-flexbox/stretch-flex-item-checkbox-input.html	FAIL
 css/css-flexbox/stretch-flex-item-radio-input.html	FAIL
 css/css-flexbox/stretch-input-in-column.html	FAIL
-css/css-flexbox/stretch-obeys-min-max-001.html	FAIL
+css/css-flexbox/stretch-obeys-min-max-001.html	PASS
 css/css-flexbox/stretch-obeys-min-max-002.html	FAIL
 css/css-flexbox/stretch-obeys-min-max-003.html	PASS
 css/css-flexbox/stretch-requires-computed-auto-size.html	PASS
@@ -984,7 +984,7 @@ css/css-flexbox/stretched-child-in-nested-flexbox-002.html	PASS
 css/css-flexbox/stretched-child-in-nested-flexbox-003.html	PASS
 css/css-flexbox/stretching-orthogonal-flows.html	PASS
 css/css-flexbox/svg-no-natural-size-grandchild.html	FAIL
-css/css-flexbox/svg-root-as-flex-item-001.html	FAIL
+css/css-flexbox/svg-root-as-flex-item-001.html	PASS
 css/css-flexbox/svg-root-as-flex-item-002.html	FAIL
 css/css-flexbox/svg-root-as-flex-item-003.html	FAIL
 css/css-flexbox/svg-root-as-flex-item-004.html	FAIL
@@ -1110,9 +1110,9 @@ css/CSS2/box-display/display-016.xht	PASS
 css/CSS2/box-display/display-017.xht	PASS
 css/CSS2/box-display/display-018.xht	PASS
 css/CSS2/box-display/display-change-001.xht	FAIL
-css/CSS2/box-display/display-none-001.xht	FAIL
-css/CSS2/box-display/display-none-002.xht	FAIL
-css/CSS2/box-display/display-none-003.xht	FAIL
+css/CSS2/box-display/display-none-001.xht	PASS
+css/CSS2/box-display/display-none-002.xht	PASS
+css/CSS2/box-display/display-none-003.xht	PASS
 css/CSS2/box-display/inline-block-after-block-in-inline-with-intervening-float.html	PASS
 css/CSS2/box-display/inline-text-after-block-in-inline-margin.html	PASS
 css/CSS2/box-display/inline-text-after-block-in-inline-with-intervening-float.html	PASS
@@ -1282,7 +1282,7 @@ css/CSS2/floats/zero-width-floats-positioning.tentative.html	FAIL
 css/CSS2/floats/zero-width-floats.html	FAIL
 css/CSS2/normal-flow/block-formatting-context-height-001.xht	FAIL
 css/CSS2/normal-flow/block-formatting-context-height-002.xht	FAIL
-css/CSS2/normal-flow/block-formatting-context-height-003.xht	FAIL
+css/CSS2/normal-flow/block-formatting-context-height-003.xht	PASS
 css/CSS2/normal-flow/block-formatting-contexts-001.xht	FAIL
 css/CSS2/normal-flow/block-formatting-contexts-003.xht	FAIL
 css/CSS2/normal-flow/block-formatting-contexts-004.xht	FAIL
@@ -1290,7 +1290,7 @@ css/CSS2/normal-flow/block-formatting-contexts-005.xht	FAIL
 css/CSS2/normal-flow/block-formatting-contexts-006.xht	FAIL
 css/CSS2/normal-flow/block-formatting-contexts-007.xht	FAIL
 css/CSS2/normal-flow/block-formatting-contexts-008.xht	PASS
-css/CSS2/normal-flow/block-formatting-contexts-009.xht	FAIL
+css/CSS2/normal-flow/block-formatting-contexts-009.xht	PASS
 css/CSS2/normal-flow/block-formatting-contexts-010.xht	PASS
 css/CSS2/normal-flow/block-formatting-contexts-011.xht	FAIL
 css/CSS2/normal-flow/block-formatting-contexts-012.xht	PASS
@@ -1375,7 +1375,7 @@ css/CSS2/normal-flow/block-non-replaced-height-013.xht	PASS
 css/CSS2/normal-flow/block-non-replaced-width-001.xht	PASS
 css/CSS2/normal-flow/block-non-replaced-width-002.xht	FAIL
 css/CSS2/normal-flow/block-non-replaced-width-003.xht	PASS
-css/CSS2/normal-flow/block-non-replaced-width-004.xht	FAIL
+css/CSS2/normal-flow/block-non-replaced-width-004.xht	PASS
 css/CSS2/normal-flow/block-non-replaced-width-005.xht	PASS
 css/CSS2/normal-flow/block-non-replaced-width-006.xht	PASS
 css/CSS2/normal-flow/block-non-replaced-width-007.xht	FAIL
@@ -1670,7 +1670,7 @@ css/CSS2/normal-flow/max-height-applies-to-014.xht	FAIL
 css/CSS2/normal-flow/max-height-applies-to-015.xht	FAIL
 css/CSS2/normal-flow/max-height-applies-to-016.xht	PASS
 css/CSS2/normal-flow/max-height-applies-to-017.html	FAIL
-css/CSS2/normal-flow/max-height-applies-to-018.html	FAIL
+css/CSS2/normal-flow/max-height-applies-to-018.html	PASS
 css/CSS2/normal-flow/max-height-percentage-001.xht	FAIL
 css/CSS2/normal-flow/max-height-percentage-002.xht	FAIL
 css/CSS2/normal-flow/max-height-percentage-003.xht	PASS
@@ -1745,8 +1745,8 @@ css/CSS2/normal-flow/max-width-101.xht	PASS
 css/CSS2/normal-flow/max-width-102.xht	PASS
 css/CSS2/normal-flow/max-width-103.xht	FAIL
 css/CSS2/normal-flow/max-width-104.xht	FAIL
-css/CSS2/normal-flow/max-width-105.xht	FAIL
-css/CSS2/normal-flow/max-width-106.xht	FAIL
+css/CSS2/normal-flow/max-width-105.xht	PASS
+css/CSS2/normal-flow/max-width-106.xht	PASS
 css/CSS2/normal-flow/max-width-107.xht	FAIL
 css/CSS2/normal-flow/max-width-110.xht	FAIL
 css/CSS2/normal-flow/max-width-applies-to-001.xht	FAIL
@@ -1763,7 +1763,7 @@ css/CSS2/normal-flow/max-width-applies-to-013.xht	FAIL
 css/CSS2/normal-flow/max-width-applies-to-014.xht	FAIL
 css/CSS2/normal-flow/max-width-applies-to-015.xht	FAIL
 css/CSS2/normal-flow/max-width-applies-to-016.xht	PASS
-css/CSS2/normal-flow/max-width-applies-to-018.html	FAIL
+css/CSS2/normal-flow/max-width-applies-to-018.html	PASS
 css/CSS2/normal-flow/max-width-percentage-001.xht	FAIL
 css/CSS2/normal-flow/max-width-percentage-002.xht	PASS
 css/CSS2/normal-flow/min-height-001.xht	PASS
@@ -1834,7 +1834,7 @@ css/CSS2/normal-flow/min-height-102.xht	PASS
 css/CSS2/normal-flow/min-height-103.xht	PASS
 css/CSS2/normal-flow/min-height-104.xht	PASS
 css/CSS2/normal-flow/min-height-105.xht	PASS
-css/CSS2/normal-flow/min-height-106.xht	FAIL
+css/CSS2/normal-flow/min-height-106.xht	PASS
 css/CSS2/normal-flow/min-height-111.xht	FAIL
 css/CSS2/normal-flow/min-height-112.xht	FAIL
 css/CSS2/normal-flow/min-height-applies-to-005.xht	PASS

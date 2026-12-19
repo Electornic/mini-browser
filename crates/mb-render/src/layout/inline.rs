@@ -963,7 +963,7 @@ fn layout_inline_block_node_as(
             // node between two blocks became a line of its own (enwiki's
             // header was 256px tall for Chrome's ~80), and floats were
             // stacked as blocks.
-            layout_block_flow_children(node, content_x, content_y, content_width)
+            layout_block_flow_children(node, content_x, content_y, content_width, false)
         }
     });
 
