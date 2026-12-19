@@ -24,12 +24,13 @@ pub(super) fn push_char_to_input_value(
     }
     let mut value = elem.attributes.get("value").cloned().unwrap_or_default();
     value.push(ch);
-    elem.attributes.insert("value".into(), value);
+    let before = elem.attributes.insert("value".into(), value);
     // The keystroke went through `element_data_mut`, which doesn't bump the
     // Document's revision on its own — touch explicitly so the next frame's
     // view cache rebuilds and the user actually sees the new caret position
-    // and value text rather than a stale paint.
-    document.touch();
+    // and value text rather than a stale paint. Logged as an attribute
+    // write (compat round 8 1b).
+    document.touch_attribute(node_id, "value", before.as_deref());
     true
 }
 
@@ -53,8 +54,8 @@ pub(super) fn pop_char_from_input_value(
         return false;
     }
     value.pop();
-    elem.attributes.insert("value".into(), value);
-    document.touch();
+    let before = elem.attributes.insert("value".into(), value);
+    document.touch_attribute(node_id, "value", before.as_deref());
     true
 }
 

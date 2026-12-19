@@ -54,7 +54,16 @@ impl BrowserState {
         same_key: impl Fn(&CachedView, &[css::Stylesheet]) -> bool,
     ) -> Option<Rc<DocumentView>> {
         let edit = self.value_edit.take()?;
-        if !self.fast_paths() || edit.to != revision {
+        // Since the cached view, only this field's value changed — or other
+        // attributes too, put back as they were (compat round 8 1b: a page
+        // `input` handler that flips a class and flips it back). The log is
+        // marked whenever the cached view is made.
+        let only_the_value = edit.to == revision
+            || self
+                .parsed_document
+                .borrow()
+                .changes_reverted_except_attribute(edit.node, "value");
+        if !self.fast_paths() || !only_the_value {
             return None;
         }
         let value = {
@@ -82,7 +91,8 @@ impl BrowserState {
             return None;
         }
         let cached = self.cached_view.as_mut()?;
-        if cached.revision != edit.from || !same_key(cached, &self.parsed_stylesheets) {
+        let from_the_cached_view = cached.revision == edit.from || edit.to != revision;
+        if !from_the_cached_view || !same_key(cached, &self.parsed_stylesheets) {
             return None;
         }
         let view = Rc::get_mut(&mut cached.view)?;
@@ -104,6 +114,7 @@ impl BrowserState {
         }
         cached.revision = revision;
         let view = Rc::clone(&cached.view);
+        self.parsed_document.borrow_mut().mark_changes();
         self.value_repaints += 1;
         Some(view)
     }

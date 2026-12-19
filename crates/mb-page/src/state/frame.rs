@@ -198,6 +198,23 @@ impl BrowserState {
             }
             Some(_) => MissCause::Viewport,
         };
+        // The document changed and changed back since the cached view
+        // (compat round 8 1b — a class flipped and flipped back): the view
+        // stands. A window's fast path (D3).
+        if self.fast_paths()
+            && self.parsed_document.borrow().changes_reverted()
+            && let Some(cached) = self.cached_view.as_mut()
+            && same_key(cached, &self.parsed_stylesheets)
+        {
+            cached.revision = revision;
+            let view = Rc::clone(&cached.view);
+            self.parsed_document.borrow_mut().mark_changes();
+            // A typed edit in between was put back too.
+            self.value_edit = None;
+            let check = self.incremental_check();
+            self.note_view(ViewPath::Reverted, Some(cause), check);
+            return view;
+        }
         // Only a typed value changed (compat round 7 4e): repaint.
         if let Some(view) = self.repaint_value_edit(revision, viewport_width, page_height, same_key)
         {
@@ -281,6 +298,14 @@ impl BrowserState {
                     active,
                     view: Rc::clone(&shared),
                 });
+                // Changes from here on are against this view (1b) — unless
+                // the document moved while it was built (a sheet refresh
+                // touching it): then the log stays as it is, opaque.
+                let mut document = self.parsed_document.borrow_mut();
+                if document.revision() == revision {
+                    document.mark_changes();
+                }
+                drop(document);
                 let changes = previous
                     .map(|before| view::style_changes(&before.layout_root, &shared.layout_root));
                 self.note_full_view(cause, shared.build_times, changes);
