@@ -35,7 +35,7 @@ use super::inline::{
 use super::{
     BoxType, Dimensions, EdgeSizes, LayoutBox, Rect, apply_relative_offset, collapsed_text,
     content_width_value, definite_height, edge_sizes, has_float, intrinsic_height, is_display_none,
-    is_out_of_flow, outer_rect,
+    is_document_white_space, is_out_of_flow, outer_rect,
 };
 
 /// Width comparisons tolerate float noise from summing shaped advances.
@@ -133,8 +133,13 @@ fn edges(node: &StyledNode, base: f32) -> Edges {
 struct Packer<'a> {
     lines: Vec<Line<'a>>,
     current: Line<'a>,
-    /// The current line holds something besides element starts.
+    /// The current line holds something besides element starts (and
+    /// text that collapsed away).
     has_content: bool,
+    /// The last thing on the current line is collapsible white space: a
+    /// collapsible space starting the next text collapses into it (CSS
+    /// Text 3 §4.1.1 — collapsing runs across inline element boundaries).
+    trailing_space: bool,
     width: f32,
     indent: f32,
 }
@@ -145,8 +150,30 @@ impl<'a> Packer<'a> {
     }
 
     fn push(&mut self, item: Item<'a>, width: f32) {
-        if !matches!(item, Item::Open(..)) {
-            self.has_content = true;
+        match &item {
+            // An element's start or end is not content: a space before it
+            // still collapses with one after it (§4.1.1), and a line that
+            // holds only element edges so far still starts at the next
+            // text (§4.1.2 ignores inline box boundaries).
+            Item::Open(..) | Item::Close(..) => {}
+            // Text that collapsed to nothing is not content: the line
+            // still starts after it (§4.1.2 removes spaces at its start).
+            Item::Text { text: Some(t), .. } if t.is_empty() => {}
+            Item::Text { node, text, .. } => {
+                self.has_content = true;
+                self.trailing_space = collapsible_text(node)
+                    && match text {
+                        Some(t) => t.ends_with(' '),
+                        None => match &node.node_type {
+                            NodeType::Text(raw) => raw.ends_with(is_document_white_space),
+                            _ => false,
+                        },
+                    };
+            }
+            _ => {
+                self.has_content = true;
+                self.trailing_space = false;
+            }
         }
         self.current.items.push(item);
         self.current.width += width;
@@ -165,6 +192,7 @@ impl<'a> Packer<'a> {
             carried.push(Item::Open(node, edges));
         }
         carried.reverse();
+        trim_line_end(&mut self.current);
         let done = std::mem::replace(
             &mut self.current,
             Line {
@@ -176,12 +204,31 @@ impl<'a> Packer<'a> {
             self.lines.push(done);
         }
         self.has_content = false;
+        self.trailing_space = false;
     }
 
-    /// The current line starts after a break (not the first line) and has
-    /// nothing on it yet: its leading white space collapses away.
-    fn at_wrapped_line_start(&self) -> bool {
-        !self.lines.is_empty() && !self.has_content
+    /// The current line has nothing on it yet — the first line too (CSS
+    /// Text 3 §4.1.2: collapsible spaces at the start of a line are
+    /// removed, whichever inline element they are in): its leading white
+    /// space collapses away.
+    fn at_line_start(&self) -> bool {
+        !self.has_content
+    }
+
+    /// `text` without the collapsible white space it starts with when that
+    /// space collapses away: at the start of a line, or after a space that
+    /// ended the text before it on this line.
+    fn drop_collapsed_start(&self, node: &StyledNode, text: &str) -> Option<String> {
+        if !collapsible_text(node) || !text.starts_with(' ') {
+            return None;
+        }
+        if self.at_line_start() {
+            Some(text.trim_start_matches(' ').to_string())
+        } else if self.trailing_space {
+            Some(text[1..].to_string())
+        } else {
+            None
+        }
     }
 
     fn piece(&mut self, node: &'a StyledNode) {
@@ -242,12 +289,9 @@ impl<'a> Packer<'a> {
         let mut text = full;
         let mut whole = true;
         loop {
-            if self.at_wrapped_line_start() {
-                let trimmed = text.trim_start();
-                if trimmed.len() != text.len() {
-                    text = trimmed.to_string();
-                    whole = false;
-                }
+            if let Some(trimmed) = self.drop_collapsed_start(node, &text) {
+                text = trimmed;
+                whole = false;
             }
             if text.is_empty() {
                 return self.push_text(node, (!whole).then_some(text), 0.0);
@@ -317,13 +361,22 @@ impl<'a> Packer<'a> {
         if self.has_content && self.current.width + w > self.width {
             self.break_line();
         }
-        if self.at_wrapped_line_start() && collapsible_text(node) {
-            let trimmed = text.trim_start();
-            if trimmed.len() != text.len() {
-                text = trimmed.to_string();
-                whole = false;
-                w = measure_inline_text(node, &text).min(self.width);
-            }
+        // A trimmed run becomes one row of text (`Item::Text`), so only
+        // text that stays on one row anyway is trimmed everywhere: `nowrap`.
+        // Text here only for want of the font system (unit tests) wraps
+        // inside its own box and keeps the old rule — trimmed only where a
+        // wrapped line starts.
+        let one_row = matches!(
+            node.value("white-space"),
+            Some(crate::css::Value::Keyword(kw)) if kw == "nowrap"
+        );
+        let wrapped_line_start = !self.lines.is_empty() && !self.has_content;
+        if (one_row || wrapped_line_start)
+            && let Some(trimmed) = self.drop_collapsed_start(node, &text)
+        {
+            text = trimmed;
+            whole = false;
+            w = measure_inline_text(node, &text).min(self.width);
         }
         // A text run starting the first line wraps at the room the indent
         // leaves it (its later rows too — one box, an approximation).
@@ -352,10 +405,52 @@ impl<'a> Packer<'a> {
     }
 
     fn finish(mut self) -> Vec<Line<'a>> {
+        trim_line_end(&mut self.current);
         if !self.current.items.is_empty() {
             self.lines.push(std::mem::take(&mut self.current));
         }
         self.lines
+    }
+}
+
+/// Drops the collapsible spaces a line ends with (CSS Text 3 §4.1.2), so
+/// a centred or right-aligned line lines up on its last letter — the
+/// white space before an element's end counts too. Text a `nowrap` box
+/// holds whole (an atom) keeps its own.
+fn trim_line_end(line: &mut Line<'_>) {
+    for item in line.items.iter_mut().rev() {
+        let Item::Text { node, text, width } = item else {
+            if matches!(item, Item::Close(_)) {
+                continue;
+            }
+            return;
+        };
+        if !collapsible_text(node) {
+            return;
+        }
+        let current = match (text.as_deref(), &node.node_type) {
+            (Some(t), _) => t.to_string(),
+            (None, NodeType::Text(raw)) => collapsed_text(node, raw),
+            (None, _) => return,
+        };
+        let trimmed = current.trim_end_matches(' ');
+        if trimmed.len() == current.len() {
+            return;
+        }
+        // Never wider than before: a run that wraps inside its own box
+        // (no font system) was capped at the line width.
+        let trimmed_width = if trimmed.is_empty() {
+            0.0
+        } else {
+            measure_inline_text(node, trimmed).min(*width)
+        };
+        line.width -= *width - trimmed_width;
+        *width = trimmed_width;
+        let done = !trimmed.is_empty();
+        *text = Some(trimmed.to_string());
+        if done {
+            return;
+        }
     }
 }
 
@@ -413,6 +508,7 @@ pub(super) fn layout_lines(
             width: indent,
         },
         has_content: false,
+        trailing_space: false,
         width: content_width,
         indent,
     };

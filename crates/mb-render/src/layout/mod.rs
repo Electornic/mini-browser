@@ -326,6 +326,14 @@ pub(super) fn child_height(node: &StyledNode, content_y: f32, child_cursor_y: f3
 /// painted glyphs stay aligned. The original buffer in the DOM stays
 /// untouched, so JS observers (textContent, innerHTML) keep seeing the
 /// authored source.
+/// White space that CSS collapses (CSS Text 3 §4.1): space, tab and the
+/// line breaks — not every Unicode space. A no-break space (`&nbsp;`) is a
+/// letter as far as collapsing goes: it keeps its width, never merges with
+/// its neighbours and never goes away at a line's start or end.
+pub(crate) fn is_document_white_space(ch: char) -> bool {
+    matches!(ch, ' ' | '\t' | '\n' | '\r' | '\u{c}')
+}
+
 pub fn collapsed_text(node: &StyledNode, raw: &str) -> String {
     let preserve = matches!(
         node.value("white-space"),
@@ -337,7 +345,7 @@ pub fn collapsed_text(node: &StyledNode, raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     let mut prev_was_space = false;
     for ch in raw.chars() {
-        if ch.is_whitespace() {
+        if is_document_white_space(ch) {
             if !prev_was_space {
                 out.push(' ');
                 prev_was_space = true;

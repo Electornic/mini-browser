@@ -123,7 +123,7 @@ cargo fmt --all
 scripts/verify.sh <라벨> --base <앞 라벨> --corpus-base <앞 라벨> --added-tests --base-columns --corpus
 ```
 
-테스트 baseline 은 **1819** (workspace 합계 — 2026-12-19 `<body onload>` → window 처리기; 그 앞 1814 는 WPT reftest 러너 0단계: doctype 문서·XHTML 열기). `#[ignore]` 는 퍼저 긴 실행 3개뿐 — 합계에 없음(라이브 QA 진단 `live_qa.rs` 10개·`compat6` 12개는 7차·6차에 모두 뗐다). 수가 바뀐 이력은 [docs/history.md](docs/history.md#테스트-기준선-이력). 작업 중 카운트가 변하면 의도된 건지 확인하고 commit message 에 명시 — 그리고 이 줄을 고치고 `history.md` 에 한 줄을 덧붙인다.
+테스트 baseline 은 **1823** (workspace 합계 — 2026-12-19 줄 앞뒤 공백·`&nbsp;` 처리; 그 앞 1819 는 `<body onload>` → window 처리기, 1814 는 WPT reftest 러너 0단계: doctype 문서·XHTML 열기). `#[ignore]` 는 퍼저 긴 실행 3개뿐 — 합계에 없음(라이브 QA 진단 `live_qa.rs` 10개·`compat6` 12개는 7차·6차에 모두 뗐다). 수가 바뀐 이력은 [docs/history.md](docs/history.md#테스트-기준선-이력). 작업 중 카운트가 변하면 의도된 건지 확인하고 commit message 에 명시 — 그리고 이 줄을 고치고 `history.md` 에 한 줄을 덧붙인다.
 
 Rust 1.100.1 핀 (`rust-toolchain.toml` — 5.5차 5b, 2026-12-06; 앞은 1.94.1).
 
@@ -211,6 +211,7 @@ Rust 1.100.1 핀 (`rust-toolchain.toml` — 5.5차 5b, 2026-12-06; 앞은 1.94.1
 - [퍼센트 높이는 확정 포함 블록 높이 기준](docs/gotchas/layout.md#퍼센트-높이는-확정-포함-블록-높이-기준-호환성-3차-1p) — 레이아웃 코드에서 `height`/`min-height`/`max-height` 를 `length_value(node, "height", <폭>)` 로 읽지 말 것 — `definite_height(node)`/`height_value`/`clamp_height`(`layout/properties.rs`)를 쓴다.
 - [상자 트리는 레이아웃 입구에서 한 번 손질한다 — `display: contents`·블록을 품은 인라인](docs/gotchas/layout.md#상자-트리는-레이아웃-입구에서-한-번-손질한다--display-contents블록을-품은-인라인-호환성-4차-3a3b)
 - [인라인 런은 펼쳐진다](docs/gotchas/layout.md#인라인-런은-펼쳐진다) — 블록 흐름 부모의 연속된 인라인 수준 자식(텍스트·`span`·`label`·`input`·`button`…)은 `inline::group_block_children` 가 런으로 묶어 줄 상자로 배치한다.
+- [공백은 두 군데서 접힌다](docs/gotchas/layout.md#공백은-두-군데서-접힌다-wpt-wpt-whitespace-2026-12-19) — 노드 안은 `collapsed_text`, 노드를 넘는 줄 첫머리·끝·경계 접기는 `line_flow::Packer`. 접히는 공백에 `char::is_whitespace`(`&nbsp;` 포함) 금지 — `layout::is_document_white_space`.
 - [생성 콘텐츠 = 이름 + 레이아웃 사본의 상자](docs/gotchas/layout.md#생성-콘텐츠--이름--레이아웃-사본의-상자-호환성-4차-5c-1--5차-4a)
 - [float 폭과 줄바꿈](docs/gotchas/layout.md#float-폭과-줄바꿈-호환성-3차-3d)
 

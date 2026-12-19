@@ -1,6 +1,6 @@
 # WPT reftest 러너 — 화면이 맞게 그려졌나를 숫자로
 
-> 상태: **0단계(엔진 수리)·1단계(러너)·출발선 완료(2026-12-19, 라벨 `wpt-base`)**. 기대 결과의 현재 라벨은 **`wpt-onload`**(34.6% — 아래 "`<body onload>` 고침"). 근거는 메인 세션의 조사(2026-12-19, "화면 완성도 테스트 방안")와 그 시험 러너 — 테스트는 새로 쓰지 않고 [WPT](https://github.com/web-platform-tests/wpt) reftest 를 가져다 쓰고, 우리는 돌리는 작은 러너만 만든다(Servo·Ladybird·Blitz 와 같은 길).
+> 상태: **0단계(엔진 수리)·1단계(러너)·출발선 완료(2026-12-19, 라벨 `wpt-base`)**. 기대 결과의 현재 라벨은 **`wpt-whitespace`**(42.4% — 아래 "줄 앞뒤 공백 고침"). 근거는 메인 세션의 조사(2026-12-19, "화면 완성도 테스트 방안")와 그 시험 러너 — 테스트는 새로 쓰지 않고 [WPT](https://github.com/web-platform-tests/wpt) reftest 를 가져다 쓰고, 우리는 돌리는 작은 러너만 만든다(Servo·Ladybird·Blitz 와 같은 길).
 
 ## 왜
 
@@ -19,6 +19,7 @@ scripts/wpt-reftest.sh update <라벨>          # 그 실행 → scripts/wpt-exp
 - `run` 은 기대 결과와 달라진 줄을 `+`(새로 통과)·`-`(새로 깨짐)·`~`(그 밖) 로 찍고, 기대 PASS 가 깨졌으면 종료 코드 1.
 - 러너 본체: `crates/mb-agent/examples/wpt_reftest.rs`(`compat_probe` 와 같은 자리). 혼자 쓸 땐 `wpt_reftest WPT_DIR OUT_DIR [--expect FILE] 폴더…`.
 - 2,033개가 클라우드 4코어에서 약 2분.
+- 진단용 환경 변수 둘(기본은 꺼짐): `MB_WPT_ONLY=조각,조각` 은 경로에 그 조각이 든 테스트만 돌리고, `MB_WPT_DUMP=폴더` 는 그린 화면(테스트·정답 모두)을 그 폴더에 PPM(800×600, `css_CSS2_…xht.ppm` 식 이름)으로 남긴다 — 한 장 1.4MB 라 `MB_WPT_ONLY` 와 같이 쓴다. 예: `MB_WPT_DUMP=/tmp/shots MB_WPT_ONLY=col-wrap scripts/wpt-reftest.sh run diag css/css-flexbox` — 고른 테스트 밖의 기대 결과는 "안 돌림"으로 세지 않는다.
 
 ## 러너가 하는 일
 
@@ -82,6 +83,37 @@ HTML 은 `<body>`·`<frameset>` 의 `onload`·`onerror`·`onresize`·`onscroll`�
 | 합계 | 2,033 | **704** | 1,307 | 16 | **6** | **34.6%** | 33.4% |
 
 새로 통과 25(시간초과 → 통과 18, 실패 → 통과 7 — `block-in-inline-remove`·`-append` 처럼 `onload` 로 DOM 을 바꾸던 것), 새로 깨짐 0. 시간초과 → 실패 19 는 이제 끝까지 돌지만 그림이 다른 것 — `insert-inline-in-blocks-n-inlines-*` 9·`*-block-in-inlines-*` 6(블록-인-인라인 쪼개기, 위 실패 묶음 `block-in-inline-insert` 와 같은 갈래)·`floats-wrap-bfc-with-margin-*` 4. 남은 TIMEOUT 6 은 모두 flexbox 이고 `<body onload>` 를 안 쓴다 — `window.onload =`(3)·`img.onload`(1)·`/common/reftest-wait.js` 의 `takeScreenshot()`(2) 안에서 다른 이유로 끝까지 못 간다(원인은 아직 안 봤다 — 이름 붙은 요소의 전역 접근이 그중 하나일 수 있다). 두 번 돌려 결과가 같았다.
+
+## 줄 앞뒤 공백 고침 — `wpt-whitespace` (2026-12-19, 클라우드 리눅스)
+
+통과 0개 묶음 셋(`block-in-inline-insert` 0/38·`flex-aspect-ratio-img-*` 0/32·`col-wrap` 0/16)을 진단해 원인이 가장 넓은 첫째를 고쳤다. 원인은 블록-인-인라인 쪼개기가 아니라 **공백 처리**였다 — 테스트 쪽은 맞게, 정답(`*-nosplit-ref`, `<span>⏎ <span>One` 식)은 "One" 앞에 공백 한 칸을 그렸다:
+
+1. **줄 첫머리의 공백이 첫 줄에선 안 지워졌다.** CSS Text 3 §4.1.2 는 줄 첫머리의 접히는 공백을 지운다 — 어느 인라인 요소 안에 있든. `line_flow` 는 줄바꿈 뒤의 줄만 지웠다. 이제 첫 줄도(`<p>⏎  글` 의 들여쓰기 한 칸이 사라진다).
+2. **요소 경계를 넘는 공백이 안 접혔다.** `One <span> Two</span>` 는 두 칸이었다(§4.1.1 — 접힘은 인라인 경계를 무시한다). `Packer.trailing_space` 가 줄의 마지막이 접히는 공백인지 들고 다음 글의 첫 공백을 지운다. 요소의 시작·끝은 이 사슬도 "줄 첫머리"도 끊지 않는다.
+3. **줄 끝 공백이 남아 가운데·오른쪽 정렬을 반 칸 밀었다.** 1 을 고치자 앞 공백만 사라져 `anonymous-box-generation-001`(가운데 정렬)이 깨졌다 — 줄을 닫을 때 마지막 글의 끝 공백도 지운다(`trim_line_end`).
+4. **`&nbsp;` 가 공백으로 접혔다.** `collapsed_text`·`is_layout_whitespace_text` 가 `char::is_whitespace`(U+00A0 포함)를 써서 `&nbsp;&nbsp;` 가 한 칸이 되고, 1 뒤엔 줄 첫머리에서 아예 사라졌다(`inline-block-zorder-003`). 접히는 공백은 공백·탭·줄바꿈·CR·FF 뿐이다(`layout::is_document_white_space`).
+
+`white-space: nowrap` 글이 통째로 한 원자(`Item::Atom`)로 들어갈 때와 글꼴 시스템 없이 도는 단위 테스트의 글(자기 상자 안에서 줄바꿈)은 예전 규칙 그대로다 — 잘라 낸 글은 한 줄짜리 `Item::Text` 가 되는데 그 경로의 글은 여러 줄일 수 있어서.
+
+| 폴더 | 테스트 | PASS | FAIL | BLANK | TIMEOUT | 통과율 | `wpt-onload` |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `css/css-flexbox` | 1,028 | 433 | 573 | 16 | 6 | 42.1% | 33.5% |
+| `css/CSS2/box-display` | 120 | 80 | 40 | 0 | 0 | 66.7% | 48.3% |
+| `css/CSS2/floats` | 132 | 31 | 101 | 0 | 0 | 23.5% | 22.0% |
+| `css/CSS2/normal-flow` | 753 | 318 | 435 | 0 | 0 | 42.2% | 36.3% |
+| 합계 | 2,033 | **862** | 1,149 | 16 | 6 | **42.4%** | 34.6% |
+
+새로 통과 159 — `block-in-inline-insert` 29(1/38 → 30/38)·`block-in-inline-remove` 4·`insert-inline-in-blocks-n-inlines-*` 9·`inline-block-*`/`inline-table-width` 6, 그리고 flexbox 89(대부분 `flexbox_flex-*` — `<div>⏎ 글` 의 들여쓰기 칸). 새로 깨짐 1: `floats/float-nowrap-1`(mismatch) — 엔진이 `nowrap` 줄 뒤의 float 도 줄 위쪽에 놓아(float 는 늘 포함 블록 위에서 시작 — 알려진 근사) 테스트와 "달라야 하는" 정답이 원래 같은 그림인데, 앞 공백 한 칸 차이로 우연히 달랐다. 두 번 돌려 결과가 같았다.
+
+**남은 `block-in-inline-insert` 8**: `012`~`017`(쪼개진 인라인의 테두리 + 그 안 `::after { display: block }`)·`010`·`016b` — 공백과 다른 원인.
+
+**알아 둘 것**: XHTML 의 `<style>` 안 `&gt;`(`body &gt; span`)는 XML 이면 `>` 인데 HTML 파서로 여니 글자 그대로 남아 그 규칙이 통째로 버려진다. `block-in-inline-insert` 는 이 규칙이 테두리를 그리므로 지금은 테두리 없이 비교된다(테스트·정답 모두 — 판정은 공정하지만 쉬워진 셈). 고치면 쪼개진 인라인의 테두리(`notstart`·`notend`)를 그려야 맞는다.
+
+### 다른 0개 묶음 둘 — 진단만
+
+- **공통 원인(8px)**: 둘 다 `#reference-overlapped-red`(빨간 `position: absolute` 칸)를 `<body>` 에 둔다. 자식에 absolute·float·clear 가 있으면 블록은 taffy 대신 옛 블록 경로(`block::layout_block_flow_children`)로 가는데 거기엔 **부모–첫 자식 여백 겹침이 없다** — `<body>` 의 8px 와 `<p>` 의 12px 가 겹치지 않아 페이지 전체가 정답보다 8px 내려간다. 실패 중 이 무늬를 쓰는 테스트가 99개다(이것만 고쳐 통과할 수는 없고, 각 테스트의 진짜 원인과 겹쳐 있다).
+- **`flex-aspect-ratio-img-*` 0/32**: 플렉스 항목 `<img>` 의 크기에 그림 비율이 안 쓰인다 — 예: `row-001` 은 `height: 100px` 인 100×100 그림을 200px 폭(그림 기본 폭)으로 그린다. 그림 비율을 taffy 측정 콜백에 넘겨야 한다.
+- **`col-wrap` 0/16**: `flex-flow: column wrap` 컨테이너의 max-content 폭 — `width: max-content` 인데 줄 전체 폭으로 늘어난다(정답 100px). taffy 의 열 감싸기 고유 크기 문제라 손이 가장 크다.
 
 ## 못 한 것·알아 둘 것
 
