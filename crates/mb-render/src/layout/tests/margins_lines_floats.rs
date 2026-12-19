@@ -624,3 +624,28 @@ fn legacy_block_collapse_reads_its_own_padding_against_the_containing_width() {
     let p = &layout.children[0].children[0].children[0];
     assert_eq!(p.dimensions.content.y, 20.0);
 }
+
+#[test]
+fn legacy_block_collapse_predicts_a_child_inside_its_parents_height() {
+    // A 200px-high box holds a `height: 50%; aspect-ratio: 1` block: 100
+    // high, so 100 wide, so its paragraph's `margin-top: 10%` is 10. The
+    // prediction used the body's 400px height (→ 200 wide, 20) and pushed
+    // the subtree down (Codex review on PR #5).
+    let styled = styled_root(
+        r#"<html><body><div class="box"><div class="sq"><p>x</p></div></div><i class="abs"></i></body></html>"#,
+        r#"
+                body { margin: 0; height: 400px; }
+                .box { height: 200px; }
+                .sq { height: 50%; aspect-ratio: 1; }
+                p { margin: 10% 0 0; }
+                .abs { position: absolute; }
+            "#,
+    );
+    let layout = layout_tree(&styled, 800.0);
+    let boxed = &layout.children[0].children[0];
+    let sq = &boxed.children[0];
+    let p = &sq.children[0];
+    assert_eq!(sq.dimensions.content.width, 100.0);
+    assert_eq!(boxed.dimensions.content.y, 10.0);
+    assert_eq!(p.dimensions.content.y, 10.0);
+}

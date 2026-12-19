@@ -126,7 +126,7 @@ pub(super) fn layout_block_box(
     // children too.
     let own_height = definite_height(node);
     let ratio_height = ratio_content_height(node, content_width, parent_width);
-    let cb_height = own_height.or(ratio_height.map(|h| clamp_height(node, h)));
+    let cb_height = children_containing_height(node, content_width, parent_width);
     let (mut children, mut auto_content_height) = with_containing_block_height(cb_height, || {
         if is_flex_container(node) {
             layout_flex_children(node, &node.children, content_x, content_y, content_width)
@@ -271,6 +271,19 @@ fn used_content_width(
         let width = (parent_width - horizontal_non_content).max(0.0);
         (width, ml, mr)
     }
+}
+
+/// The containing block height `node`'s children see (what their
+/// percentages resolve against): its definite height, else the height its
+/// ratio gives its content width — `layout_block_box`'s scope for the
+/// children, and the margin-collapse prediction's.
+fn children_containing_height(
+    node: &StyledNode,
+    content_width: f32,
+    containing_width: f32,
+) -> Option<f32> {
+    definite_height(node).or(ratio_content_height(node, content_width, containing_width)
+        .map(|height| clamp_height(node, height)))
 }
 
 /// Block flow: stack children top-to-bottom while collapsing the previous
@@ -754,7 +767,12 @@ fn first_child_top_margin_uncached(
         {
             return None;
         }
-        return Some(top_margin_set(child, content_width));
+        // The child is sized against `node`'s height, as when it is laid
+        // out (its percentage height, its ratio width).
+        let cb_height = children_containing_height(node, content_width, containing_width);
+        return Some(with_containing_block_height(cb_height, || {
+            top_margin_set(child, content_width)
+        }));
     }
     None
 }
