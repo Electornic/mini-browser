@@ -619,6 +619,14 @@ fn column_wrap_lines_width(
         // `flex_basis_content_main` resolves it in the layout.)
         let basis = length_like(child, "flex-basis")
             .filter(|basis| !basis.has_percent() || definite.is_some());
+        let laid_out = || {
+            column_wrap_memoized(child, available_width, MeasureKind::ItemHeight, || {
+                #[cfg(test)]
+                COLUMN_WRAP_ITEM_LAYOUTS.with(|c| c.set(c.get() + 1));
+                Some(outer_rect(&layout_flex_item(child, 0.0, 0.0, available_width)).height)
+            })
+            .unwrap_or(0.0)
+        };
         let main = match basis {
             Some(basis) => {
                 let edges = super::edge_sizes(child, "margin", 0.0);
@@ -630,20 +638,24 @@ fn column_wrap_lines_width(
                 if super::properties::is_border_box(child) {
                     content = (content - vertical).max(0.0);
                 }
-                clamp_height(child, content)
+                let from_basis = clamp_height(child, content)
                     + edges.top
                     + edges.bottom
                     + padding.top
                     + padding.bottom
                     + border.top
-                    + border.bottom
+                    + border.bottom;
+                // `min-height: auto` keeps a non-scrolling item at least as
+                // tall as its content (css-flexbox §4.5) — what its trial
+                // layout measures when it has no `height` of its own
+                // (Codex review on PR #7).
+                if has_automatic_min_height(child) {
+                    from_basis.max(laid_out())
+                } else {
+                    from_basis
+                }
             }
-            _ => column_wrap_memoized(child, available_width, MeasureKind::ItemHeight, || {
-                #[cfg(test)]
-                COLUMN_WRAP_ITEM_LAYOUTS.with(|c| c.set(c.get() + 1));
-                Some(outer_rect(&layout_flex_item(child, 0.0, 0.0, available_width)).height)
-            })
-            .unwrap_or(0.0),
+            _ => laid_out(),
         };
         if !first && used + main_gap + main > limit + 0.01 {
             lines.push(cross);
@@ -659,6 +671,22 @@ fn column_wrap_lines_width(
     }
     let gaps = cross_gap * lines.len().saturating_sub(1) as f32;
     Some(lines.iter().sum::<f32>() + gaps)
+}
+
+/// A column item whose content sets its minimum height: `min-height` is
+/// `auto`, it doesn't scroll, and it has no `height` (with one, the
+/// minimum is the smaller of the two, which this measure leaves alone).
+fn has_automatic_min_height(child: &StyledNode) -> bool {
+    let auto = |name: &str| match child.value(name) {
+        None => true,
+        Some(Value::Keyword(k)) => k == "auto",
+        Some(_) => false,
+    };
+    let visible = |name: &str| match child.value(name).or_else(|| child.value("overflow")) {
+        Some(Value::Keyword(overflow)) => overflow == "visible" || overflow == "clip",
+        _ => true,
+    };
+    auto("min-height") && auto("height") && visible("overflow-y")
 }
 
 /// A row flex item's contribution to its container's max-content width:

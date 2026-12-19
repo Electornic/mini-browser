@@ -984,3 +984,38 @@ fn a_wrapping_columns_width_reads_flex_bases_in_the_box_sizing_box() {
         assert_eq!(content.width, 50.0, "legacy={}", !legacy.is_empty());
     }
 }
+
+#[test]
+fn a_wrapping_columns_width_counts_an_items_automatic_minimum_height() {
+    // Codex review on PR #7: `flex: 0 0 0px` items with a 100px child keep
+    // a 100px automatic minimum height (`min-height: auto`), so they make
+    // two lines (80), not one 0px-item line (50).
+    for legacy in ["", LEGACY] {
+        let layout = page(
+            &format!(
+                r#"<div class="col"><div class="a"><div class="t"></div></div><div class="b"><div class="t"></div></div></div>{legacy}"#
+            ),
+            ".col { display: flex; flex-flow: column wrap; height: 100px; width: max-content; } \
+             .a, .b { flex: 0 0 0px; } .a { width: 50px; } .b { width: 30px; } \
+             .t { height: 100px; }",
+            (800.0, 600.0),
+        );
+        let content = by_class(&layout, "col").dimensions.content;
+        assert_eq!(content.width, 80.0, "legacy={}", !legacy.is_empty());
+    }
+}
+
+#[test]
+fn a_border_box_keyword_width_keeps_its_percentage_padding() {
+    // Codex review on PR #7: a border-box `max-content` box with `padding:
+    // 0 10%` (80px each side of an 800px parent) keeps its 60px child's
+    // width as its content box — 220px border box, not 60.
+    let layout = page(
+        r#"<div class="box"><div class="w"></div></div>"#,
+        ".box { width: max-content; box-sizing: border-box; padding: 0 10%; } \
+         .w { width: 60px; height: 10px; }",
+        (800.0, 600.0),
+    );
+    let content = by_class(&layout, "box").dimensions.content;
+    assert_eq!(content.width, 60.0);
+}

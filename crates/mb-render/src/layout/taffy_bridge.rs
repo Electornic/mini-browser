@@ -1148,6 +1148,15 @@ fn is_native_block(node: &StyledNode) -> bool {
         // `-webkit-line-clamp` (compat round 5 4c): the clamp is applied
         // where the legacy block paths size a box.
         || super::line_clamp::line_clamp(node).is_some()
+        // A border-box keyword width with a percentage side padding: the
+        // measured width goes to taffy as a border box, which needs that
+        // padding resolved — the legacy path has the containing width
+        // (`block::content_keyword_width`; Codex review on PR #7).
+        || (super::has_content_keyword_width(node)
+            && super::properties::is_border_box(node)
+            && ["padding-left", "padding-right"]
+                .iter()
+                .any(|side| length_like(node, side).is_some_and(|p| p.has_percent())))
     {
         return false;
     }
