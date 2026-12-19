@@ -538,6 +538,14 @@ fn style_tree_inner(
     if own_inert || parent_values.is_some_and(|values| values.contains_key(INERT_FLAG)) {
         specified_values.insert(INERT_FLAG.to_string(), Value::Keyword("inert".into()));
     }
+    // A hidden input never has a box, whatever author CSS says: the HTML UA
+    // sheet's only `!important` `display: none`. korea.kr's
+    // `input { display: inline-block }` laid out a dozen of them at 200px,
+    // and the header's menu shrank to make room.
+    if matches!(&node_data.node_type, NodeType::Element(element) if defaults::is_hidden_input(element))
+    {
+        specified_values.insert("display".into(), Value::Keyword("none".into()));
+    }
     // An inline `<svg>` is replaced content (follow-up F1): its
     // `<title>`/`<text>`/shapes must not lay out as page boxes — layout
     // sizes the `<svg>` box from its attributes. Its descendants are still

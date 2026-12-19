@@ -105,6 +105,20 @@ fn ua_hides_hidden_attribute_hidden_inputs_and_templates() {
 }
 
 #[test]
+fn author_css_cannot_show_a_hidden_input() {
+    // korea.kr: `input { display: inline-block }` gave a dozen hidden
+    // inputs 200px boxes in the header. The UA rule is `!important`.
+    let (document, root) = parse_html(
+        r#"<div><input type="Hidden" style="display: block !important"><input name="q"></div>"#,
+    );
+    let css = "input { display: inline-block !important }";
+    let styled = style::style_tree(&document, root, &[parse_css(css)]);
+    let display = |i: usize| styled.children[i].value("display").cloned();
+    assert_eq!(display(0), Some(Value::Keyword("none".into())));
+    assert_eq!(display(1), Some(Value::Keyword("inline-block".into())));
+}
+
+#[test]
 fn inherits_color_and_font_size_from_parent() {
     let (document, root) = parse_html(r#"<div id="app"><span>Text</span></div>"#);
     let stylesheet = parse_css(
