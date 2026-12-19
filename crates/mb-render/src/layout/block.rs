@@ -88,55 +88,8 @@ pub(super) fn layout_block_box(
     let padding = edge_sizes(node, "padding", parent_width);
     let border = edge_sizes(node, "border", parent_width);
 
-    // CSS auto-margin centering only applies when a width is specified.
-    // `aspect-ratio` with a definite height and an auto width (step 5a)
-    // comes before a replaced element's default width.
-    let specified_width = used_width
-        .or_else(|| content_width_value(node, "width", parent_width))
-        .or_else(|| ratio_content_width(node, parent_width))
-        .or_else(|| super::properties::svg_fill_size(node, parent_width).map(|(w, _)| w))
-        .or_else(|| intrinsic_width(node));
-    let left_auto = used_width.is_none() && is_auto(node, "margin-left");
-    let right_auto = used_width.is_none() && is_auto(node, "margin-right");
-    // min-/max-width (CSS 2.1 §10.4, step 5m): clamp the tentative width —
-    // the specified one, or what `auto` would fill (auto margins as 0). A
-    // clamped `auto` width is then used as if specified, so auto margins
-    // share what's left: `max-width: 1200px; margin: 0 auto` centres.
-    let tentative = specified_width.unwrap_or_else(|| {
-        let margins = if left_auto { 0.0 } else { raw_margin.left }
-            + if right_auto { 0.0 } else { raw_margin.right };
-        (parent_width - margins - padding.left - padding.right - border.left - border.right)
-            .max(0.0)
-    });
-    let clamped = clamp_width(node, tentative, parent_width);
-    let explicit_width = (specified_width.is_some() || clamped != tentative).then_some(clamped);
-
-    let (content_width, margin_left, margin_right) = if let Some(width) = explicit_width {
-        let used = padding.left + padding.right + border.left + border.right + width;
-        let total_margin_space = (parent_width - used).max(0.0);
-        let (ml, mr) = match (left_auto, right_auto) {
-            (true, true) => (total_margin_space / 2.0, total_margin_space / 2.0),
-            (true, false) => (
-                (total_margin_space - raw_margin.right).max(0.0),
-                raw_margin.right,
-            ),
-            (false, true) => (
-                raw_margin.left,
-                (total_margin_space - raw_margin.left).max(0.0),
-            ),
-            (false, false) => (raw_margin.left, raw_margin.right),
-        };
-        (width, ml, mr)
-    } else {
-        // With width: auto, an auto horizontal margin collapses to 0 and the
-        // content stretches to fill the parent.
-        let ml = if left_auto { 0.0 } else { raw_margin.left };
-        let mr = if right_auto { 0.0 } else { raw_margin.right };
-        let horizontal_non_content =
-            ml + mr + padding.left + padding.right + border.left + border.right;
-        let width = (parent_width - horizontal_non_content).max(0.0);
-        (width, ml, mr)
-    };
+    let (content_width, margin_left, margin_right) =
+        used_content_width(node, parent_width, used_width, raw_margin, padding, border);
 
     // The first in-flow child's top margin (with whatever collapsed into
     // it) joins this box's own when they are adjoining.
@@ -257,6 +210,69 @@ pub(super) fn layout_block_box(
     layout_box
 }
 
+/// A block box's used content width and left/right margins in a container
+/// `parent_width` wide (CSS 2.1 §10.3.3, with min/max-width and auto
+/// margins) — `layout_block_box`'s, and the width the margin-collapse
+/// prediction resolves a child's percentages against.
+fn used_content_width(
+    node: &StyledNode,
+    parent_width: f32,
+    used_width: Option<f32>,
+    raw_margin: EdgeSizes,
+    padding: EdgeSizes,
+    border: EdgeSizes,
+) -> (f32, f32, f32) {
+    // CSS auto-margin centering only applies when a width is specified.
+    // `aspect-ratio` with a definite height and an auto width (step 5a)
+    // comes before a replaced element's default width.
+    let specified_width = used_width
+        .or_else(|| content_width_value(node, "width", parent_width))
+        .or_else(|| ratio_content_width(node, parent_width))
+        .or_else(|| super::properties::svg_fill_size(node, parent_width).map(|(w, _)| w))
+        .or_else(|| intrinsic_width(node));
+    let left_auto = used_width.is_none() && is_auto(node, "margin-left");
+    let right_auto = used_width.is_none() && is_auto(node, "margin-right");
+    // min-/max-width (CSS 2.1 §10.4, step 5m): clamp the tentative width —
+    // the specified one, or what `auto` would fill (auto margins as 0). A
+    // clamped `auto` width is then used as if specified, so auto margins
+    // share what's left: `max-width: 1200px; margin: 0 auto` centres.
+    let tentative = specified_width.unwrap_or_else(|| {
+        let margins = if left_auto { 0.0 } else { raw_margin.left }
+            + if right_auto { 0.0 } else { raw_margin.right };
+        (parent_width - margins - padding.left - padding.right - border.left - border.right)
+            .max(0.0)
+    });
+    let clamped = clamp_width(node, tentative, parent_width);
+    let explicit_width = (specified_width.is_some() || clamped != tentative).then_some(clamped);
+
+    if let Some(width) = explicit_width {
+        let used = padding.left + padding.right + border.left + border.right + width;
+        let total_margin_space = (parent_width - used).max(0.0);
+        let (ml, mr) = match (left_auto, right_auto) {
+            (true, true) => (total_margin_space / 2.0, total_margin_space / 2.0),
+            (true, false) => (
+                (total_margin_space - raw_margin.right).max(0.0),
+                raw_margin.right,
+            ),
+            (false, true) => (
+                raw_margin.left,
+                (total_margin_space - raw_margin.left).max(0.0),
+            ),
+            (false, false) => (raw_margin.left, raw_margin.right),
+        };
+        (width, ml, mr)
+    } else {
+        // With width: auto, an auto horizontal margin collapses to 0 and the
+        // content stretches to fill the parent.
+        let ml = if left_auto { 0.0 } else { raw_margin.left };
+        let mr = if right_auto { 0.0 } else { raw_margin.right };
+        let horizontal_non_content =
+            ml + mr + padding.left + padding.right + border.left + border.right;
+        let width = (parent_width - horizontal_non_content).max(0.0);
+        (width, ml, mr)
+    }
+}
+
 /// Block flow: stack children top-to-bottom while collapsing the previous
 /// in-flow child's margin-bottom against the next child's margin-top.
 /// Out-of-flow children skip both the cursor advance and the collapse
@@ -305,6 +321,9 @@ pub(super) fn layout_block_flow(
 ) -> BlockFlow {
     let mut child_cursor_y = content_y;
     let mut prev_margin_bottom: f32 = 0.0;
+    // The same margin as a set — a bottom margin with collapsed
+    // descendants of both signs joins the next top margin part by part.
+    let mut prev_bottom_set = MarginSet::default();
     let mut floats = Floats::new(content_x, content_y, content_width);
     let mut children: Vec<LayoutBox> = Vec::with_capacity(node.children.len());
     let align = inline_align_for(node);
@@ -334,6 +353,7 @@ pub(super) fn layout_block_flow(
                 children.extend(boxes);
                 child_cursor_y += height;
                 prev_margin_bottom = 0.0;
+                prev_bottom_set = MarginSet::default();
                 continue;
             }
         };
@@ -372,6 +392,7 @@ pub(super) fn layout_block_flow(
         if let Some(cleared) = floats.clear(child, child_cursor_y) {
             child_cursor_y = cleared;
             prev_margin_bottom = 0.0;
+            prev_bottom_set = MarginSet::default();
         }
 
         // The child's top margin as it will lay itself out: its own, with
@@ -386,9 +407,7 @@ pub(super) fn layout_block_flow(
             // from the previous in-flow child's tail. Subtracting `(sum -
             // combined)` collapses it against the next margin-top before
             // the child uses the cursor as its own starting position.
-            let combined = MarginSet::of(prev_margin_bottom)
-                .join(next_margin_top)
-                .value();
+            let combined = prev_bottom_set.join(next_margin_top).value();
             child_cursor_y += combined - (prev_margin_bottom + next_margin_top.value());
         }
         let laid_out = layout_block_box(
@@ -400,6 +419,7 @@ pub(super) fn layout_block_flow(
             true,
         );
         prev_margin_bottom = laid_out.dimensions.margin.bottom;
+        prev_bottom_set = bottom_margin_set(child, content_width);
         children.push(laid_out);
     }
     // Parent height needs to cover both the in-flow cursor and the
@@ -610,11 +630,10 @@ pub(super) fn collapses_top_with_children(node: &StyledNode, containing_width: f
 /// only below an `auto` height with no `min-height` (nor `aspect-ratio`)
 /// that could hold the bottom edge away.
 pub(super) fn collapses_bottom_with_children(node: &StyledNode, containing_width: f32) -> bool {
-    let min_height_zero = match node.value("min-height") {
-        None => true,
-        Some(Value::Keyword(keyword)) => keyword == "auto",
-        Some(_) => length_value(node, "min-height", containing_width) == Some(0.0),
-    };
+    // A percentage resolves against the containing block's height (`auto`
+    // — so 0 — when that is indefinite), never the width.
+    let min_height_zero = length_like(node, "min-height").is_none()
+        || super::properties::height_value(node, "min-height").is_none_or(|min| min <= 0.0);
     in_parent_flow_context(node)
         && length_like(node, "height").is_none()
         && min_height_zero
@@ -665,8 +684,19 @@ fn in_parent_flow_context(node: &StyledNode) -> bool {
 /// (the box's own content width would be exact; the difference only
 /// matters for a percentage margin under a box with side margins).
 pub(super) fn top_margin_set(node: &StyledNode, containing_width: f32) -> MarginSet {
-    let own = MarginSet::of(length_value(node, "margin-top", containing_width).unwrap_or(0.0));
-    first_child_top_margin(node, containing_width).map_or(own, |child| own.join(child))
+    let own = MarginSet::of(edge_sizes(node, "margin", containing_width).top);
+    first_child_top_margin(node, flow_content_width(node, containing_width))
+        .map_or(own, |child| own.join(child))
+}
+
+/// The content width `layout_block_box` gives `node` in a block flow
+/// `containing_width` wide — what its children's percentages resolve
+/// against.
+fn flow_content_width(node: &StyledNode, containing_width: f32) -> f32 {
+    let margin = edge_sizes(node, "margin", containing_width);
+    let padding = edge_sizes(node, "padding", containing_width);
+    let border = edge_sizes(node, "border", containing_width);
+    used_content_width(node, containing_width, None, margin, padding, border).0
 }
 
 /// The top margin of `node`'s first in-flow child, when it collapses with
@@ -677,6 +707,12 @@ pub(super) fn top_margin_set(node: &StyledNode, containing_width: f32) -> Margin
 /// approximated: any float sibling before it). Floats and absolute boxes
 /// before the first in-flow child don't separate the margins.
 pub(super) fn first_child_top_margin(node: &StyledNode, content_width: f32) -> Option<MarginSet> {
+    memoized(node, content_width, Side::Top, || {
+        first_child_top_margin_uncached(node, content_width)
+    })
+}
+
+fn first_child_top_margin_uncached(node: &StyledNode, content_width: f32) -> Option<MarginSet> {
     if !collapses_top_with_children(node, content_width) {
         return None;
     }
@@ -711,8 +747,9 @@ pub(super) fn first_child_top_margin(node: &StyledNode, content_width: f32) -> O
 /// The bottom margin a box in a block flow lays itself out with: its own,
 /// joined with its last in-flow child's when they collapse.
 pub(super) fn bottom_margin_set(node: &StyledNode, containing_width: f32) -> MarginSet {
-    let own = MarginSet::of(length_value(node, "margin-bottom", containing_width).unwrap_or(0.0));
-    last_child_bottom_margin(node, containing_width).map_or(own, |child| own.join(child))
+    let own = MarginSet::of(edge_sizes(node, "margin", containing_width).bottom);
+    last_child_bottom_margin(node, flow_content_width(node, containing_width))
+        .map_or(own, |child| own.join(child))
 }
 
 /// The bottom margin of `node`'s last in-flow child, when it collapses with
@@ -720,6 +757,12 @@ pub(super) fn bottom_margin_set(node: &StyledNode, containing_width: f32) -> Mar
 /// boxes (an inline run) or nothing in flow come last; floats and absolute
 /// boxes after the last in-flow child don't separate the margins.
 pub(super) fn last_child_bottom_margin(node: &StyledNode, content_width: f32) -> Option<MarginSet> {
+    memoized(node, content_width, Side::Bottom, || {
+        last_child_bottom_margin_uncached(node, content_width)
+    })
+}
+
+fn last_child_bottom_margin_uncached(node: &StyledNode, content_width: f32) -> Option<MarginSet> {
     if !collapses_bottom_with_children(node, content_width) {
         return None;
     }
@@ -739,7 +782,12 @@ pub(super) fn last_child_bottom_margin(node: &StyledNode, content_width: f32) ->
         if !matches!(child.node_type, crate::dom::NodeType::Element(_)) {
             return None;
         }
-        return Some(bottom_margin_set(child, content_width));
+        // The child's own children sit in a block with an `auto` height
+        // (`node`'s, since its bottom collapses): their percentage
+        // `min-height` is 0.
+        return Some(with_containing_block_height(None, || {
+            bottom_margin_set(child, content_width)
+        }));
     }
     None
 }
@@ -786,4 +834,79 @@ fn clear_target_y(node: &StyledNode, float_bottom_left: f32, float_bottom_right:
         }
         _ => f32::NEG_INFINITY,
     }
+}
+
+// ---- Margin-collapse memo ----------------------------------------------
+//
+// `first_child_top_margin` / `last_child_bottom_margin` walk a chain of
+// first (last) children; a box asks for its own, its flow asks for each
+// child's, and each child asks again when it is laid out — quadratic in a
+// deep chain without this. One memo per layout pass (`with_margin_memo`,
+// beside the inline-size memo), keyed like that one by node and the inputs
+// the answer reads: the width percentages resolve against, the containing
+// block height a `min-height` percentage reads, the intrinsic probe.
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Side {
+    Top,
+    Bottom,
+}
+
+type MarginMemoKey = (
+    crate::dom::NodeId,
+    Option<crate::style::PseudoPart>,
+    u32,
+    u32,
+    bool,
+    Side,
+);
+
+type MarginMemo = std::collections::HashMap<MarginMemoKey, Option<MarginSet>>;
+
+std::thread_local! {
+    static MARGIN_MEMO: std::cell::RefCell<Option<MarginMemo>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Runs one layout pass with the margin-collapse memo (a nested pass gets
+/// its own and the outer one comes back after it).
+pub(super) fn with_margin_memo<R>(pass: impl FnOnce() -> R) -> R {
+    struct Restore(Option<MarginMemo>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let outer = self.0.take();
+            MARGIN_MEMO.with(|memo| *memo.borrow_mut() = outer);
+        }
+    }
+    let outer = MARGIN_MEMO.with(|memo| memo.borrow_mut().replace(MarginMemo::new()));
+    let _restore = Restore(outer);
+    pass()
+}
+
+fn memoized(
+    node: &StyledNode,
+    width: f32,
+    side: Side,
+    compute: impl FnOnce() -> Option<MarginSet>,
+) -> Option<MarginSet> {
+    let cb_height = super::containing_block_height().map_or(u32::MAX, f32::to_bits);
+    let key = (
+        node.node_id,
+        node.pseudo,
+        width.to_bits(),
+        cb_height,
+        super::in_intrinsic_probe(),
+        side,
+    );
+    let hit = MARGIN_MEMO.with(|memo| memo.borrow().as_ref().and_then(|m| m.get(&key).copied()));
+    if let Some(hit) = hit {
+        return hit;
+    }
+    let value = compute();
+    MARGIN_MEMO.with(|memo| {
+        if let Some(memo) = memo.borrow_mut().as_mut() {
+            memo.insert(key, value);
+        }
+    });
+    value
 }

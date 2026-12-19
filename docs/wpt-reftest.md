@@ -121,6 +121,7 @@ HTML 은 `<body>`·`<frameset>` 의 `onload`·`onerror`·`onresize`·`onscroll`�
 
 - 블록 흐름 안에서 배치되는 상자(`block::layout_block_box(…, in_flow: true)`)는 위 테두리·안쪽 여백이 없고 새 블록 서식 맥락을 만들지 않으면(float·absolute·`overflow` 가 `visible`/`clip` 아님·`flow-root`·flex/grid/table·루트가 아니면) 첫 흐름 자식의 위 여백(그 자식에 겹친 것까지)을 자기 여백에 합친다. 상자의 `margin.top` 이 겹친 값이고 자식의 테두리 위 끝이 상자의 것과 같다 — Chrome 과 같다. 아래도 같은 규칙에 `height: auto`·`min-height` 0 을 더해 마지막 흐름 자식과 겹친다.
 - 경계 잎은 블록 부모(flex·grid 항목이 아님) 안일 때만 겹치고, 자식 쪽 여백 집합을 taffy 잎 출력의 `top_margin`/`bottom_margin` 으로 넘긴다 — taffy 가 잎 자기 여백과 합쳐 자리를 잡는다(`taffy_bridge` `NodeBoundary::in_flow`).
+- 겹칠지는 스타일로 미리 정하고(자식마다 그 자식의 내용 폭으로 `%` 를 풂, 한 패스 동안 메모), 형제 겹침은 앞 상자의 아래 여백을 양수·음수 집합으로 넘긴다.
 - 안 하는 것: 내용 없는 상자를 통과하는 겹침, 클리어런스의 정확한 판정(앞에 float 형제가 있는 `clear` 첫 자식이면 안 겹침으로 근사).
 
 | 폴더 | 테스트 | PASS | FAIL | BLANK | TIMEOUT | 통과율 | `wpt-whitespace` |

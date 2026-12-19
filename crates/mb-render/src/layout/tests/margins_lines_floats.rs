@@ -539,3 +539,69 @@ fn legacy_block_collapses_bottom_margin_with_last_child() {
     assert_eq!(boxed.dimensions.margin.bottom, 16.0);
     assert_eq!(next.dimensions.content.y, 36.0);
 }
+
+#[test]
+fn legacy_block_collapse_resolves_each_childs_percentages_against_its_own_width() {
+    // body (400 wide, legacy) → div (100 wide) → p (`margin-top: 10%` of
+    // the div = 10). Predicting with the body's width said 40 and put the
+    // body below its own child (Codex review on PR #5).
+    let styled = styled_root(
+        r#"<html><body><div class="box"><p>x</p></div><i class="abs"></i></body></html>"#,
+        r#"
+                body { margin: 0; width: 400px; }
+                .box { width: 100px; }
+                p { margin: 10% 0 0; }
+                .abs { position: absolute; }
+            "#,
+    );
+    let layout = layout_tree(&styled, 800.0);
+    let body = &layout.children[0];
+    let div = &body.children[0];
+    let p = &div.children[0];
+    assert_eq!(body.dimensions.content.y, 10.0);
+    assert_eq!(div.dimensions.content.y, 10.0);
+    assert_eq!(p.dimensions.content.y, 10.0);
+}
+
+#[test]
+fn legacy_block_sibling_collapse_keeps_both_signs_of_a_collapsed_margin() {
+    // .a ends with a child whose -10px bottom margin collapses with .a's
+    // 20px; .b's 15px top margin joins the set: max(20, 15) − 10 = 10.
+    let styled = styled_root(
+        r#"<html><body><div class="a"><div class="in"></div></div><div class="b"></div><i class="abs"></i></body></html>"#,
+        r#"
+                body { margin: 0; }
+                .a { margin-bottom: 20px; }
+                .in { height: 30px; margin-bottom: -10px; }
+                .b { height: 5px; margin-top: 15px; }
+                .abs { position: absolute; }
+            "#,
+    );
+    let layout = layout_tree(&styled, 800.0);
+    let body = &layout.children[0];
+    let b = &body.children[1];
+    assert_eq!(b.dimensions.content.y, 40.0);
+}
+
+#[test]
+fn legacy_block_percentage_min_height_reads_the_containing_block_height() {
+    // `min-height: calc(10% - 40px)` of an 800px-high containing block is
+    // 40px: the bottom margins must not collapse. Resolved against the
+    // 400px width it was 0 (Codex review on PR #5).
+    let styled = styled_root(
+        r#"<html><body><div class="box"><div class="in"></div></div><div class="next"></div><i class="abs"></i></body></html>"#,
+        r#"
+                html { height: 800px; }
+                body { margin: 0; height: 800px; }
+                .box { min-height: calc(10% - 40px); margin-bottom: 10px; }
+                .in { height: 20px; margin-bottom: 16px; }
+                .next { height: 5px; }
+                .abs { position: absolute; }
+            "#,
+    );
+    let layout = layout_tree(&styled, 400.0);
+    let body = &layout.children[0];
+    let next = &body.children[1];
+    // The box is max(20 + 16, 40) = 40 tall, then its own 10px margin.
+    assert_eq!(next.dimensions.content.y, 50.0);
+}
