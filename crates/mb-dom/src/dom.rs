@@ -348,9 +348,10 @@ impl Document {
     }
 
     /// The `<html>` element when it is a root — every parsed source that
-    /// spelt `<html` (real pages; compat round 3 step 1r). `None` for
-    /// fragment-style documents (test fixtures, canned error pages), whose
-    /// top-level siblings are the roots.
+    /// spelt `<html` or opens with a doctype (real pages; compat round 3
+    /// step 1r, WPT reftest runner). `None` for fragment-style documents
+    /// (test fixtures, canned error pages), whose top-level siblings are
+    /// the roots.
     pub fn document_element(&self) -> Option<NodeId> {
         self.roots
             .iter()

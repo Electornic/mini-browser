@@ -240,12 +240,14 @@ fn document_from_response(
         });
     }
 
-    if !content_type.starts_with("text/html") {
+    if !is_html_type(content_type) {
         return Err(format!("unsupported content type {content_type}"));
     }
 
+    let xhtml = is_xhtml_type(content_type);
     let html = String::from_utf8(response.body)
         .map_err(|_| describe_network_error(&net::NetworkError::InvalidBodyEncoding))?;
+    let html = if xhtml { xhtml_as_html(&html) } else { html };
     let document = profile::time_block("navigation::parse_html", || html::parse(&html))
         .map_err(|error| format!("html parse error {}", error.position))?;
     // Subresources below never fail the navigation — only the document
@@ -336,6 +338,38 @@ fn document_from_response(
         content_language,
         deferred,
     })
+}
+
+/// Content types shown as an HTML document. XHTML goes through the HTML
+/// parser — no XML parser here; well-formed XHTML is valid-enough HTML
+/// for layout, though XML-only rules (case-sensitive names, CDATA,
+/// self-closing `<div/>`) are not honoured. Most of WPT's `css/CSS2` is
+/// `.xht` (WPT reftest runner, docs/wpt-reftest.md).
+fn is_html_type(content_type: &str) -> bool {
+    mime_essence(content_type) == "text/html" || is_xhtml_type(content_type)
+}
+
+fn is_xhtml_type(content_type: &str) -> bool {
+    mime_essence(content_type) == "application/xhtml+xml"
+}
+
+fn mime_essence(content_type: &str) -> String {
+    content_type
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase()
+}
+
+/// The one XML rule XHTML pages lean on that the HTML parser gets wrong:
+/// `<![CDATA[ … ]]>` sections. XML keeps their text and drops the markers;
+/// HTML leaves the markers inside `<style>`/`<script>` (the first CSS rule
+/// and the whole script fail to parse) and hides the text elsewhere. So
+/// the markers go before parsing. `]]>` cannot appear in XML text outside
+/// a CDATA end, so dropping it is safe.
+fn xhtml_as_html(source: &str) -> String {
+    source.replace("<![CDATA[", "").replace("]]>", "")
 }
 
 pub fn describe_network_error(error: &net::NetworkError) -> String {
@@ -513,6 +547,57 @@ mod tests {
             describe_network_error(&net::NetworkError::HttpStatus(500, String::new())),
             "http status 500"
         );
+    }
+
+    #[test]
+    fn html_and_xhtml_content_types_are_documents() {
+        for ok in [
+            "text/html",
+            "text/html; charset=utf-8",
+            "Text/HTML",
+            "application/xhtml+xml",
+            "application/xhtml+xml; charset=UTF-8",
+        ] {
+            assert!(is_html_type(ok), "{ok}");
+        }
+        for not in ["application/pdf", "text/htmlx", "application/xml", ""] {
+            assert!(!is_html_type(not), "{not}");
+        }
+    }
+
+    #[test]
+    fn xhtml_cdata_markers_are_dropped() {
+        // WPT CSS2 `.xht`: style and script bodies wrapped in CDATA.
+        let source =
+            "<style><![CDATA[ p { color: green } ]]></style><script><![CDATA[ f(); ]]></script>";
+        assert_eq!(
+            xhtml_as_html(source),
+            "<style> p { color: green } </style><script> f(); </script>"
+        );
+    }
+
+    #[test]
+    fn xhtml_response_loads_as_a_document() {
+        // WPT's `.xht` tests are served as `application/xhtml+xml`; they
+        // used to become the "unsupported content type" error page.
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = [0; 1024];
+            let _ = stream.read(&mut request).unwrap();
+            let body = "<?xml version=\"1.0\"?><!DOCTYPE html><html xmlns=\"http://www.w3.org/1999/xhtml\"><body><p id=\"x\">xhtml</p></body></html>";
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/xhtml+xml\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            stream.write_all(response.as_bytes()).unwrap();
+        });
+        let loaded =
+            load_remote_document(&format!("http://127.0.0.1:{port}/t.xht")).expect("xhtml loads");
+        assert!(loaded.document_html.contains("<p id=\"x\">xhtml</p>"));
+        server.join().unwrap();
     }
 
     #[test]

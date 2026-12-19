@@ -9,6 +9,8 @@
 //     real `<body>` and read `document.body` / `document.head`). With
 //     `<html` (every real page) the `<html>` element is the single root,
 //     as in the spec tree; with only `<head>`/`<body>` those are the roots.
+//     A source that opens with `<!DOCTYPE` counts as having written
+//     `<html>` — the WPT style of `<!DOCTYPE html><title>…<style>…<div>`.
 //   * Otherwise we use `parse_fragment` with a `<body>` context. The tree
 //     builder is already in "in body" insertion mode, so siblings written
 //     at the top of the source — including `<script>` and `<style>` — stay
@@ -47,7 +49,12 @@ pub use crate::dom::MAX_DOM_DEPTH;
 pub fn parse(source: &str) -> Result<Document, ParseError> {
     let mut document = Document::new();
 
-    let saw_html = contains_tag_open(source, "html");
+    // A source that opens with a doctype is a whole document by its
+    // author's word, `<html>` tag or not — the spec builds the `<html>`
+    // root either way. WPT tests mostly skip `<html>`/`<body>`, and the
+    // fixture path below drew them blank or without their `<style>` (WPT
+    // reftest runner, docs/wpt-reftest.md). Fixtures don't write doctypes.
+    let saw_html = starts_with_doctype(source) || contains_tag_open(source, "html");
     let saw_head = contains_tag_open(source, "head");
     let saw_body = contains_tag_open(source, "body");
 
@@ -193,6 +200,32 @@ fn first_element_named<'a>(handles: &'a [Handle], local: &str) -> Option<&'a Han
 /// Misses content inside HTML comments, but our test inputs don't put real
 /// `<body>` strings inside comments and a false positive only forces the
 /// heavier `parse_document` path — still produces correct output.
+/// Does `source` open with `<!DOCTYPE` — after an optional byte-order
+/// mark, whitespace, comments and an XML declaration (`.xht` files start
+/// `<?xml …?>`)?
+fn starts_with_doctype(source: &str) -> bool {
+    let mut rest = source.trim_start_matches('\u{feff}');
+    loop {
+        rest = rest.trim_start();
+        if let Some(after) = rest.strip_prefix("<!--") {
+            match after.find("-->") {
+                Some(end) => rest = &after[end + 3..],
+                None => return false,
+            }
+        } else if let Some(after) = rest.strip_prefix("<?") {
+            match after.find('>') {
+                Some(end) => rest = &after[end + 1..],
+                None => return false,
+            }
+        } else {
+            break;
+        }
+    }
+    rest.as_bytes()
+        .get(..9)
+        .is_some_and(|head| head.eq_ignore_ascii_case(b"<!doctype"))
+}
+
 fn contains_tag_open(source: &str, tag: &str) -> bool {
     let needle = format!("<{tag}");
     let bytes = source.as_bytes();
@@ -482,6 +515,57 @@ mod tests {
             .map(|&c| tag(&document, c))
             .collect();
         assert_eq!(body_kids, ["p"]);
+    }
+
+    #[test]
+    fn doctype_without_html_tag_is_a_whole_document() {
+        // The WPT style: no `<html>`/`<head>`/`<body>` written. The `<style>`
+        // must land in the head (kept) and the `<div>` in the body, under
+        // one `<html>` root — the fixture path drew this blank.
+        let document = parse(
+            "<!DOCTYPE html>\n<title>t</title>\n<style>div{color:red}</style>\n<div>x</div>\n",
+        )
+        .unwrap();
+        assert_eq!(document.roots().len(), 1);
+        assert_eq!(document.document_element(), Some(document.roots()[0]));
+        let head = document.head().expect("head");
+        let head_kids: Vec<String> = document
+            .get(head)
+            .unwrap()
+            .children
+            .iter()
+            .map(|&c| tag(&document, c))
+            .filter(|t| !t.starts_with('#'))
+            .collect();
+        assert_eq!(head_kids, ["title", "style"]);
+        let body = document.body().expect("body");
+        let body_kids: Vec<String> = document
+            .get(body)
+            .unwrap()
+            .children
+            .iter()
+            .map(|&c| tag(&document, c))
+            .filter(|t| !t.starts_with('#'))
+            .collect();
+        assert_eq!(body_kids, ["div"]);
+    }
+
+    #[test]
+    fn doctype_after_bom_comment_or_xml_declaration_still_counts() {
+        for source in [
+            "\u{feff}<!doctype html><p>x</p>",
+            "<!-- licence -->\n<!DOCTYPE html><p>x</p>",
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE html PUBLIC \"-//W3C//DTD XHTML 1.1//EN\" \"x\"><body><p>x</p></body>",
+        ] {
+            let document = parse(source).unwrap();
+            assert_eq!(document.roots().len(), 1, "{source:?}");
+            assert!(document.document_element().is_some(), "{source:?}");
+        }
+        // No doctype, no wrappers: still the fixture path (every top-level
+        // sibling a root).
+        let fixture = parse("<p>a</p><p>b</p>").unwrap();
+        assert_eq!(fixture.roots().len(), 2);
+        assert_eq!(fixture.document_element(), None);
     }
 
     #[test]
