@@ -194,6 +194,18 @@
         get: function () { return byTag(null, 'form'); },
         configurable: true, enumerable: true,
     });
+    // `document.images` (round 8 — the MacBook corpus check found
+    // `typeof document.images` undefined): the live `<img>` collection,
+    // the same object on every read (HTML [SameObject]), named access by
+    // id / name like `document.forms`.
+    var imagesCollection = null;
+    defineProperty(doc, 'images', {
+        get: function () {
+            if (imagesCollection === null) imagesCollection = byTag(null, 'img');
+            return imagesCollection;
+        },
+        configurable: true, enumerable: true,
+    });
     var formProto = globalThis.HTMLFormElement.prototype;
     defineProperty(formProto, 'elements', {
         get: function () {
@@ -730,6 +742,15 @@
             return html.getElementsByTagName(n);
         };
         d.getElementsByClassName = function (n) { return html.getElementsByClassName(n); };
+        var detachedImages = null;
+        defineProperty(d, 'images', {
+            get: function () {
+                if (!html) return null;
+                if (detachedImages === null) detachedImages = html.getElementsByTagName('img');
+                return detachedImages;
+            },
+            configurable: true, enumerable: true,
+        });
         d.querySelector = function (s) { return html.querySelector(s); };
         d.querySelectorAll = function (s) { return html.querySelectorAll(s); };
         return d;
