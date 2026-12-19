@@ -15,8 +15,12 @@ use std::{
 /// A 30×20 SVG — decodes to a known natural size.
 const PICTURE: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="30" height="20"><rect width="30" height="20" fill="red"/></svg>"#;
 
-/// Serves `/a.svg` (and `/b.svg`) as an image, everything else 404, until
-/// the test ends. Returns the base URL and the count of image requests.
+/// An 8×8 lossy WebP (made for these tests with libwebp), base64.
+const WEBP_BASE64: &str = "UklGRmIAAABXRUJQVlA4IFYAAACwAwCdASoIAAgAAAAAJagCdLoB+AH6gfwClAfgBXf+4AAjA7lZgAD+//7BG//0KEYX/5WDkxern3Ic1zv5OQxf/8Ybf/2rJki7yJXPX40+ep7f+0IAAA==";
+
+/// Serves `/a.svg` (and `/b.svg`, and `/a.webp`) as an image, everything
+/// else 404, until the test ends. Returns the base URL and the count of
+/// image requests.
 fn image_server() -> (net::Url, Arc<AtomicUsize>) {
     image_server_with("")
 }
@@ -41,16 +45,30 @@ fn image_server_with(page: &str) -> (net::Url, Arc<AtomicUsize>) {
                     "HTTP/1.1 200 OK\r\nContent-Type: image/svg+xml\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{PICTURE}",
                     PICTURE.len()
                 )
+                .into_bytes()
+            } else if path == "/a.webp" {
+                counter.fetch_add(1, Ordering::SeqCst);
+                let body = mb_dom::resource::data_url_bytes(&format!(
+                    "data:image/webp;base64,{WEBP_BASE64}"
+                ))
+                .unwrap();
+                let mut response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: image/webp\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                )
+                .into_bytes();
+                response.extend(body);
+                response
             } else if path == "/page.html" {
                 format!(
                     "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{page}",
                     page.len()
                 )
+                .into_bytes()
             } else {
-                "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-                    .to_string()
+                b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec()
             };
-            let _ = stream.write_all(response.as_bytes());
+            let _ = stream.write_all(&response);
         }
     });
     let url = net::Url::parse(&format!("http://127.0.0.1:{port}/page.html")).unwrap();
@@ -106,6 +124,36 @@ fn document_img_fires_load_before_the_window_load() {
         browser.images.contains_key(&key),
         "the fetched image is in the map"
     );
+}
+
+#[test]
+fn webp_images_load_instead_of_erroring() {
+    // daum's album pictures are WebP: before the decoder had the format
+    // they fired `error`, and the page removed them with their link names.
+    let (url, _) = image_server();
+    let mut browser = browser_at(
+        &url,
+        &format!(
+            r#"<img id="p" src="/a.webp">
+               <script>
+                 var log = [];
+                 var p = document.getElementById('p');
+                 p.onload = function () {{ log.push('doc:' + p.naturalWidth + 'x' + p.naturalHeight); }};
+                 p.onerror = function () {{ log.push('doc:error'); }};
+                 var i = new Image();
+                 i.onload = function () {{ log.push('data:' + i.naturalWidth + 'x' + i.naturalHeight); }};
+                 i.onerror = function () {{ log.push('data:error'); }};
+                 i.src = 'data:image/webp;base64,{WEBP_BASE64}';
+               </script>"#
+        ),
+    );
+    assert_eq!(
+        run(&mut browser, "log.slice().sort().join(',')"),
+        "\"data:8x8,doc:8x8\""
+    );
+    let key = url.resolve("/a.webp").unwrap().to_string();
+    let image = browser.images.get(&key).expect("the WebP is in the map");
+    assert_eq!((image.width, image.height), (8, 8));
 }
 
 #[test]

@@ -74,14 +74,18 @@ impl RequestKind {
     /// The `Accept` Chrome sends for this kind of request (compat round 4
     /// K5: some servers pick the response by it — crates.io answers a
     /// document request without an HTML `Accept` with 404). Page scripts
-    /// can set their own (`fetch`/XHR headers win).
+    /// can set their own (`fetch`/XHR headers win). An image request names
+    /// only formats `decode_image` reads: an image CDN picks the format by
+    /// it, and AVIF (Chrome's first choice) we can't decode — without it
+    /// the server falls back to WebP. A document's keeps Chrome's list; no
+    /// server picks an HTML page by its image types.
     pub fn default_accept(self) -> &'static str {
         match self {
             Self::Document => {
                 "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8"
             }
             Self::Css => "text/css,*/*;q=0.1",
-            Self::Image => "image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8",
+            Self::Image => "image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8",
             Self::Script | Self::Font | Self::Fetch | Self::Xhr | Self::Other => "*/*",
         }
     }
@@ -805,7 +809,8 @@ mod tests {
             let _ = load_image(&url);
         });
         assert_eq!(image.len(), 1, "{image:?}");
-        assert!(image[0].starts_with("accept: image/"), "{image:?}");
+        assert!(image[0].starts_with("accept: image/webp,"), "{image:?}");
+        assert!(!image[0].contains("avif"), "not decoded: {image:?}");
         let script = accept_lines_of("text/javascript", |url| {
             load_script(&url).unwrap();
         });

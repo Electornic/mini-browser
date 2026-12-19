@@ -143,9 +143,11 @@ pub fn data_url_bytes(text: &str) -> Option<Vec<u8>> {
 /// (compat round 3 R4). Formats with more than 4 bytes per pixel (16-bit,
 /// float) keep the old path. The `image` crate's 512 MB budget still
 /// applies: the output buffer is reserved from it before the decoder runs,
-/// as `load_from_memory` does.
+/// as `load_from_memory` does — plus, for WebP, the decoder's own
+/// full-size scratch ([`WEBP_SCRATCH_BYTES_PER_PIXEL`]), which `image`
+/// doesn't count.
 fn decode_raster(bytes: &[u8]) -> Result<(u32, u32, Vec<u32>), ResourceError> {
-    use image::{ColorType, ImageDecoder, ImageReader, Limits};
+    use image::{ColorType, ImageDecoder, ImageFormat, ImageReader, Limits};
 
     let decode_error = |error: image::ImageError| ResourceError::DecodeImage(error.to_string());
     let reader = || {
@@ -153,10 +155,17 @@ fn decode_raster(bytes: &[u8]) -> Result<(u32, u32, Vec<u32>), ResourceError> {
             .with_guessed_format()
             .map_err(|error| ResourceError::DecodeImage(error.to_string()))
     };
-    let (width, height) = reader()?.into_dimensions().map_err(decode_error)?;
+    let first = reader()?;
+    let scratch_per_pixel = match first.format() {
+        Some(ImageFormat::WebP) => WEBP_SCRATCH_BYTES_PER_PIXEL,
+        _ => 0,
+    };
+    let (width, height) = first.into_dimensions().map_err(decode_error)?;
     let pixel_count = u64::from(width) * u64::from(height);
     let mut limits = Limits::default();
-    limits.reserve(pixel_count * 4).map_err(decode_error)?;
+    limits
+        .reserve(pixel_count * (4 + scratch_per_pixel))
+        .map_err(decode_error)?;
     let mut reader = reader()?;
     reader.limits(limits);
     let decoder = reader.into_decoder().map_err(decode_error)?;
@@ -191,6 +200,16 @@ fn decode_raster(bytes: &[u8]) -> Result<(u32, u32, Vec<u32>), ResourceError> {
     }
     Ok((width, height, pixels))
 }
+
+/// What the WebP decoder (`image-webp`) allocates on top of the output,
+/// per pixel, at its peak — measured with `tests/decode_peak.rs`'s
+/// counting allocator on a 1200×900 image: lossy ~1.8 (YUV planes),
+/// lossless without alpha 4 (it decodes to RGBA, then drops A), an
+/// animation's first frame 8 (a canvas and a frame buffer, both RGBA).
+/// Reserved from the 512 MB budget with the output, so the largest WebP
+/// we decode is ~44 M pixels (~6,600²) rather than the 128 M of a PNG —
+/// a header can claim up to 16,383² for a few bytes.
+const WEBP_SCRATCH_BYTES_PER_PIXEL: u64 = 8;
 
 /// The general path for sample formats wider than 8 bits: via the `image`
 /// crate's RGBA8 conversion (two copies at the peak — rare on the web).
@@ -716,6 +735,11 @@ mod tests {
             image.write_to(&mut out, format).unwrap();
             cases.push((format!("{format:?}"), out.into_inner()));
         }
+        // WebP (lossless — the encoder `image` has): RGB takes the decoder's
+        // no-alpha path, RGBA the alpha one.
+        for image in &images[2..4] {
+            cases.push((format!("webp {:?}", image.color()), webp_lossless(image)));
+        }
         for (name, bytes) in cases {
             let decoded =
                 decode_image(fake_url(), &bytes).unwrap_or_else(|e| panic!("{name}: {e:?}"));
@@ -769,5 +793,166 @@ mod tests {
             }
             other => panic!("{:?}", other.map(|i| (i.width, i.height))),
         }
+    }
+
+    /// `image` encoded as a lossless WebP file (`RIFF … WEBP VP8L …`).
+    fn webp_lossless(image: &image::DynamicImage) -> Vec<u8> {
+        let mut out = std::io::Cursor::new(Vec::new());
+        image.write_to(&mut out, image::ImageFormat::WebP).unwrap();
+        out.into_inner()
+    }
+
+    /// An 8×8 lossy WebP (`VP8 ` chunk, no alpha): left half red, right
+    /// half blue. Made for this test (libwebp via Pillow, quality 100).
+    const LOSSY_WEBP: &[u8] = &[
+        0x52, 0x49, 0x46, 0x46, 0x62, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50, 0x56, 0x50, 0x38,
+        0x20, 0x56, 0x00, 0x00, 0x00, 0xB0, 0x03, 0x00, 0x9D, 0x01, 0x2A, 0x08, 0x00, 0x08, 0x00,
+        0x00, 0x00, 0x00, 0x25, 0xA8, 0x02, 0x74, 0xBA, 0x01, 0xF8, 0x01, 0xFA, 0x81, 0xFC, 0x02,
+        0x94, 0x07, 0xE0, 0x05, 0x77, 0xFE, 0xE0, 0x00, 0x23, 0x03, 0xB9, 0x59, 0x80, 0x00, 0xFE,
+        0xFF, 0xFE, 0xC1, 0x1B, 0xFF, 0xF4, 0x28, 0x46, 0x17, 0xFF, 0x95, 0x83, 0x93, 0x17, 0xAB,
+        0x9F, 0x72, 0x1C, 0xD7, 0x3B, 0xF9, 0x39, 0x0C, 0x5F, 0xFF, 0xC6, 0x1B, 0x7F, 0xFD, 0xAB,
+        0x26, 0x48, 0xBB, 0xC8, 0x95, 0xCF, 0x5F, 0x8D, 0x3E, 0x7A, 0x9E, 0xDF, 0xFB, 0x42, 0x00,
+        0x00,
+    ];
+
+    /// An 8×8 lossy WebP with alpha (`VP8X` + `ALPH` + `VP8 `): green, the
+    /// left half opaque, the right half transparent. Made like
+    /// [`LOSSY_WEBP`].
+    const LOSSY_ALPHA_WEBP: &[u8] = &[
+        0x52, 0x49, 0x46, 0x46, 0x68, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50, 0x56, 0x50, 0x38,
+        0x58, 0x0A, 0x00, 0x00, 0x00, 0x10, 0x00, 0x00, 0x00, 0x07, 0x00, 0x00, 0x07, 0x00, 0x00,
+        0x41, 0x4C, 0x50, 0x48, 0x0B, 0x00, 0x00, 0x00, 0x01, 0x0F, 0x30, 0xFF, 0x11, 0x11, 0xA2,
+        0x0F, 0x11, 0xFD, 0x0F, 0x00, 0x56, 0x50, 0x38, 0x20, 0x36, 0x00, 0x00, 0x00, 0x50, 0x02,
+        0x00, 0x9D, 0x01, 0x2A, 0x08, 0x00, 0x08, 0x00, 0x00, 0x00, 0x00, 0x25, 0xA0, 0x02, 0x74,
+        0xBA, 0x01, 0xF8, 0x01, 0xFA, 0x01, 0xFC, 0x00, 0x07, 0x90, 0x00, 0xFE, 0xFF, 0x78, 0xF9,
+        0x7F, 0xFC, 0x90, 0x7A, 0xF2, 0x79, 0xF9, 0xFF, 0x92, 0x11, 0xFF, 0xF6, 0x67, 0x9B, 0x7F,
+        0xF2, 0x65, 0xFF, 0xD9, 0x6C, 0x00, 0x00,
+    ];
+
+    /// `(r, g, b, a)` of a packed pixel.
+    fn unpack(pixel: u32) -> (u8, u8, u8, u8) {
+        let [_, r, g, b] = pixel.to_be_bytes();
+        (r, g, b, pixel_alpha(pixel))
+    }
+
+    #[test]
+    fn decodes_lossy_webp_with_and_without_alpha() {
+        // Lossy: colours land near, not on, the source — and the column
+        // next to the red/blue edge blends, so read the outer columns.
+        let opaque = decode_image(fake_url(), LOSSY_WEBP).expect("lossy decodes");
+        assert_eq!((opaque.width, opaque.height), (8, 8));
+        let (r, g, b, a) = unpack(opaque.pixels[3 * 8]);
+        assert!(
+            r > 240 && g < 16 && b < 16 && a == 255,
+            "{:?}",
+            (r, g, b, a)
+        );
+        let (r, g, b, a) = unpack(opaque.pixels[3 * 8 + 7]);
+        assert!(
+            r < 16 && g < 16 && b > 240 && a == 255,
+            "{:?}",
+            (r, g, b, a)
+        );
+
+        let alpha = decode_image(fake_url(), LOSSY_ALPHA_WEBP).expect("lossy+alpha decodes");
+        assert_eq!((alpha.width, alpha.height), (8, 8));
+        let (r, g, b, a) = unpack(alpha.pixels[3 * 8]);
+        assert!(r < 16 && (112..144).contains(&g) && b < 16 && a == 255);
+        assert_eq!(pixel_alpha(alpha.pixels[3 * 8 + 7]), 0);
+        // The data: and size-only entries read the same bytes.
+        let (w, h, pixels, natural) = decode_image_pixels(LOSSY_ALPHA_WEBP).unwrap();
+        assert_eq!((w, h, natural), (8, 8, None));
+        assert_eq!(pixels, alpha.pixels);
+        assert_eq!(decode_image_natural_size(LOSSY_WEBP).unwrap(), (8.0, 8.0));
+    }
+
+    /// RIFF `chunks` (`(fourcc, data)`) as a WebP file, each padded to even.
+    fn webp_file(chunks: &[(&[u8; 4], Vec<u8>)]) -> Vec<u8> {
+        let mut body = b"WEBP".to_vec();
+        for (fourcc, data) in chunks {
+            body.extend(*fourcc);
+            body.extend((data.len() as u32).to_le_bytes());
+            body.extend(data);
+            if data.len() % 2 == 1 {
+                body.push(0);
+            }
+        }
+        let mut file = b"RIFF".to_vec();
+        file.extend((body.len() as u32).to_le_bytes());
+        file.extend(body);
+        file
+    }
+
+    fn u24(value: u32) -> [u8; 3] {
+        let [a, b, c, _] = value.to_le_bytes();
+        [a, b, c]
+    }
+
+    #[test]
+    fn animated_webp_decodes_its_first_frame() {
+        use image::{DynamicImage, ImageBuffer, Rgb};
+        let (w, h) = (6u32, 4u32);
+        // A frame = the `VP8L` chunk (header + data) of a lossless file.
+        let frame = |colour: [u8; 3]| {
+            let file = webp_lossless(&DynamicImage::ImageRgb8(ImageBuffer::from_pixel(
+                w,
+                h,
+                Rgb(colour),
+            )));
+            file[12..].to_vec()
+        };
+        let anmf = |colour| {
+            let mut data = Vec::new();
+            data.extend(u24(0)); // x / 2
+            data.extend(u24(0)); // y / 2
+            data.extend(u24(w - 1));
+            data.extend(u24(h - 1));
+            data.extend(u24(100)); // duration, ms
+            data.push(0); // blend, no dispose
+            data.extend(frame(colour));
+            data
+        };
+        let mut vp8x = vec![0x02, 0, 0, 0]; // animation flag
+        vp8x.extend(u24(w - 1));
+        vp8x.extend(u24(h - 1));
+        let anim = vec![0, 0, 0, 0, 0, 0]; // background, loop forever
+        let file = webp_file(&[
+            (b"VP8X", vp8x),
+            (b"ANIM", anim),
+            (b"ANMF", anmf([255, 0, 0])),
+            (b"ANMF", anmf([0, 0, 255])),
+        ]);
+        let image = decode_image(fake_url(), &file).expect("animated decodes");
+        assert_eq!((image.width, image.height), (6, 4));
+        assert!(
+            image.pixels.iter().all(|&p| unpack(p) == (255, 0, 0, 255)),
+            "first frame is red: {:?}",
+            unpack(image.pixels[0])
+        );
+    }
+
+    #[test]
+    fn webp_header_claiming_too_many_pixels_hits_the_budget() {
+        // A 7000² lossless header: 196 MB of output would pass the PNG
+        // budget, but with the WebP decoder's own scratch it doesn't —
+        // a decode error before anything that size is allocated. Then
+        // junk where the lossless data would be: no panic either way.
+        let (w, h) = (7000u32, 7000u32);
+        let bits = (w - 1) | ((h - 1) << 14) | (1 << 28); // alpha hint, version 0
+        let mut vp8l = vec![0x2F];
+        vp8l.extend(bits.to_le_bytes());
+        vp8l.extend([0xA5; 16]);
+        match decode_image(fake_url(), &webp_file(&[(b"VP8L", vp8l.clone())])) {
+            Err(ResourceError::DecodeImage(message)) => {
+                assert!(
+                    message.to_lowercase().contains("limit") || message.contains("memory"),
+                    "{message}"
+                )
+            }
+            other => panic!("{:?}", other.map(|i| (i.width, i.height))),
+        }
+        let small = (15u32) | (15 << 14) | (1 << 28);
+        vp8l[1..5].copy_from_slice(&small.to_le_bytes());
+        assert!(decode_image(fake_url(), &webp_file(&[(b"VP8L", vp8l)])).is_err());
     }
 }
