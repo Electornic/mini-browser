@@ -109,55 +109,6 @@ fn has_text_decoration_none(layout_box: &layout::LayoutBox) -> bool {
     }
 }
 
-pub fn collect_image_commands(
-    layout_box: &layout::LayoutBox,
-    base_url: Option<&url::Url>,
-    images: &HashMap<String, resource::LoadedImage>,
-) -> Vec<render::DisplayCommand> {
-    let mut commands = Vec::new();
-    collect_image_commands_into(
-        layout_box,
-        base_url,
-        images,
-        render::Affine::IDENTITY,
-        &layout::ClipTable::default(),
-        &layout::ScrollTable::default(),
-        &mut commands,
-    );
-    commands
-}
-
-/// `<img>` commands under each image's `transform` (its own and its
-/// ancestors'), then its overflow clip and, inside scroll containers, its
-/// scroll groups — the paint walk's own order and functions
-/// (`render::finalize_box_transform`, `render::wrap_box_commands`); nothing
-/// when the clip hides it.
-pub(super) fn collect_image_commands_into(
-    layout_box: &layout::LayoutBox,
-    base_url: Option<&url::Url>,
-    images: &HashMap<String, resource::LoadedImage>,
-    inherited_transform: render::Affine,
-    clips: &layout::ClipTable,
-    scrolls: &layout::ScrollTable,
-    commands: &mut Vec<render::DisplayCommand>,
-) {
-    let transform = inherited_transform.compose(render::transform_for(layout_box));
-    if let Some(command) = image_command_for_layout_box(layout_box, base_url, images)
-        .filter(|_| !render::is_visibility_hidden(layout_box))
-    {
-        let start = commands.len();
-        commands.push(command);
-        render::finalize_box_transform(commands, start, transform);
-        if let Some(key) = box_key(layout_box) {
-            render::wrap_box_commands(commands, start, key, clips, scrolls);
-        }
-    }
-
-    for child in &layout_box.children {
-        collect_image_commands_into(child, base_url, images, transform, clips, scrolls, commands);
-    }
-}
-
 fn should_collect_link_target(layout_box: &layout::LayoutBox, own_href: Option<&str>) -> bool {
     if own_href.is_some() {
         return true;
@@ -184,49 +135,4 @@ fn href_for_layout_box(layout_box: &layout::LayoutBox) -> Option<&str> {
         },
         layout::BoxType::AnonymousBlock => None,
     }
-}
-
-fn src_for_layout_box(layout_box: &layout::LayoutBox) -> Option<&str> {
-    match &layout_box.box_type {
-        layout::BoxType::BlockNode(styled_node)
-        | layout::BoxType::FlexNode(styled_node)
-        | layout::BoxType::GridNode(styled_node)
-        | layout::BoxType::TableNode(styled_node) => match &styled_node.node_type {
-            NodeType::Element(element) if element.tag_name == "img" => {
-                element.attributes.get("src").map(String::as_str)
-            }
-            _ => None,
-        },
-        layout::BoxType::AnonymousBlock => None,
-    }
-}
-
-fn image_command_for_layout_box(
-    layout_box: &layout::LayoutBox,
-    base_url: Option<&url::Url>,
-    images: &HashMap<String, resource::LoadedImage>,
-) -> Option<render::DisplayCommand> {
-    // Layout decides *where* an image box goes; the image cache supplies *what* pixels fill it.
-    let src = src_for_layout_box(layout_box)?;
-    let image_key = if src.contains("://") {
-        src.to_string()
-    } else {
-        base_url?.resolve(src).ok()?.to_string()
-    };
-    let image = images.get(&image_key)?;
-
-    Some(render::DisplayCommand::Image(render::ImageCommand {
-        x: layout_box.dimensions.content.x,
-        y: layout_box.dimensions.content.y,
-        width: layout_box.dimensions.content.width,
-        height: layout_box.dimensions.content.height,
-        source_width: image.width,
-        source_height: image.height,
-        pixels: std::rc::Rc::new(image.pixels.clone()),
-        source_x: 0.0,
-        source_y: 0.0,
-        tile: None,
-        tint: None,
-        repeat: false,
-    }))
 }

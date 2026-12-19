@@ -28,8 +28,8 @@ pub use hit::{
     compute_hovered_dom_path, compute_hovered_hit, compute_hovered_hit_scrolled,
     hit_node_in_paint_order, point_in_clip, point_in_rect,
 };
-pub use links::{collect_image_commands, collect_link_targets};
-use links::{collect_image_commands_into, collect_link_targets_into};
+pub use links::collect_link_targets;
+use links::collect_link_targets_into;
 pub use scroll::{
     ScrollAlign, ScrollPlan, ScrollState, apply_scroll, node_page_rect, scroll_plan,
     scroll_plan_from, scrolled_links,
@@ -263,17 +263,6 @@ fn paint(
     };
     let (mut commands, hidden_commands) = profile::time_block("view::build_display_list", || {
         render::build_display_list_with_hidden(layout, &paint_ctx, clips, scrolls)
-    });
-    profile::time_block("view::collect_image_commands", || {
-        collect_image_commands_into(
-            layout,
-            current_url,
-            images,
-            render::Affine::IDENTITY,
-            clips,
-            scrolls,
-            &mut commands,
-        );
     });
     // Measured before the canvas fill goes in (it spans the viewport).
     let scroll_height = margin_box_bottom(layout)

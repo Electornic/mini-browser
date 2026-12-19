@@ -12,8 +12,8 @@ use mb_page::{
     state::{BrowserState, HistoryEntry, page_step},
     style,
     view::{
-        LinkTarget, collect_image_commands, collect_link_targets, compute_hovered_dom_path,
-        document_height, link_decoration_commands, point_in_rect,
+        LinkTarget, collect_link_targets, compute_hovered_dom_path, document_height,
+        link_decoration_commands, point_in_rect,
     },
 };
 

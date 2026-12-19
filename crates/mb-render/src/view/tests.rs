@@ -1031,3 +1031,52 @@ fn a_mirrored_or_rotated_image_is_still_painted() {
     let view = view_with_image(IMG, css);
     assert_eq!(pixel(&view, 50, 20), BLUE, "a mirrored background image");
 }
+
+#[test]
+fn an_image_takes_its_place_in_paint_order() {
+    // apple's tiles: the picture is absolute, the headline over it has a
+    // higher `z-index`. Pictures were all painted after the page, so every
+    // one covered what should lie on it.
+    let html = r#"<!DOCTYPE html><html><body><div class="t"></div><img src="a.png"></body></html>"#;
+    let css = |z: i32| {
+        format!(
+            "body {{ margin: 0; }} img {{ position: absolute; left: 0; top: 0; width: 100px; \
+             height: 40px; }} .t {{ position: relative; z-index: {z}; width: 50px; height: 40px; \
+             background: #ff0000; }}"
+        )
+    };
+    let over = view_with_image(html, &css(1));
+    assert_eq!(pixel(&over, 25, 20), 0xff0000, "the box above the picture");
+    assert_eq!(pixel(&over, 75, 20), BLUE);
+    let under = view_with_image(html, &css(-1));
+    assert_eq!(pixel(&under, 25, 20), BLUE, "the box under the picture");
+}
+
+#[test]
+fn a_flex_items_z_index_needs_no_position() {
+    // apple's tile buttons: `z-index: 3` on a static flex item, beside an
+    // absolute picture. Paint and the hit test share one order.
+    let html = r#"<!DOCTYPE html><html><body><div class="f"><div class="t" id="t"></div><img src="a.png"></div></body></html>"#;
+    let css = |display: &str, z: &str| {
+        format!(
+            "body {{ margin: 0; }} .f {{ position: relative; display: {display}; }} \
+             img {{ position: absolute; left: 0; top: 0; width: 100px; height: 40px; }} \
+             .t {{ z-index: {z}; width: 50px; height: 40px; background: #ff0000; }}"
+        )
+    };
+    for (display, z, expected) in [
+        ("flex", "3", 0xff0000),
+        ("grid", "3", 0xff0000),
+        // No integer: not a layer, the positioned picture is above it.
+        ("flex", "auto", BLUE),
+        ("flex", "-1", BLUE),
+        // A block's child: `z-index` doesn't apply.
+        ("block", "3", BLUE),
+    ] {
+        let view = view_with_image(html, &css(display, z));
+        assert_eq!(pixel(&view, 25, 20), expected, "{display} {z}");
+        let [_, hit] = hit_with_clips(html, &css(display, z), 25.0, 20.0);
+        let on_box = hit.as_deref() == Some("t");
+        assert_eq!(on_box, expected != BLUE, "hit: {display} {z}");
+    }
+}

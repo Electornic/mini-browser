@@ -123,11 +123,15 @@ fn collects_image_commands_from_layout_tree() {
         },
     );
 
-    let commands = collect_image_commands(
+    let base = net::Url::parse("http://example.com/index.html").unwrap();
+    let mut commands = render::build_display_list(
         &layout_tree,
-        Some(&net::Url::parse("http://example.com/index.html").unwrap()),
-        &images,
+        &render::PaintContext {
+            base_url: Some(&base),
+            images: &images,
+        },
     );
+    commands.retain(|command| matches!(command, render::DisplayCommand::Image(_)));
 
     assert_eq!(
         commands,

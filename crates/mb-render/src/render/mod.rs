@@ -26,7 +26,6 @@ pub use display_list::{
     build_display_list_with_hidden, button_input_label, field_display_value, field_text_origin,
     is_visibility_hidden, paint_order, transform_for, translate,
 };
-pub(crate) use display_list::{finalize_box_transform, wrap_box_commands};
 pub use raster::{
     clear_measure_cache, measure_text_width, measure_text_wrap, measure_text_wrap_with_family,
     painted_font_size, rasterize, rasterize_into, wrap_line_starts,
