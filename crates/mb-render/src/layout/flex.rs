@@ -751,10 +751,10 @@ fn gap_px(node: &StyledNode, name: &str, base: Option<f32>) -> f32 {
 /// percentage base (4c — the line length of a wrapping column with an auto
 /// height).
 fn max_height_px(node: &StyledNode) -> Option<f32> {
-    match length_like(node, "max-height")? {
-        length if !length.has_percent() => Some(length.resolve(0.0)).filter(|v| v.is_finite()),
-        _ => None,
-    }
+    // Through the height helper: the content-box limit (a border-box
+    // `max-height` less the vertical padding and borders — Codex review on
+    // PR #7); a percentage of an indefinite height is none.
+    super::properties::height_value(node, "max-height").filter(|v| v.is_finite())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

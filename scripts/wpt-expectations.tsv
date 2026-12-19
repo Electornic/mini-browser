@@ -306,8 +306,8 @@ css/css-flexbox/flex-item-min-height-min-content-overflow.html	FAIL
 css/css-flexbox/flex-item-min-height-min-content.html	PASS
 css/css-flexbox/flex-item-min-width-min-content-max-width.html	FAIL
 css/css-flexbox/flex-item-min-width-min-content.html	PASS
-css/css-flexbox/flex-item-percentage-in-nested-flex-bsize-001.html	FAIL
-css/css-flexbox/flex-item-percentage-in-nested-flex-bsize-002.html	FAIL
+css/css-flexbox/flex-item-percentage-in-nested-flex-bsize-001.html	PASS
+css/css-flexbox/flex-item-percentage-in-nested-flex-bsize-002.html	PASS
 css/css-flexbox/flex-item-position-relative-001.html	PASS
 css/css-flexbox/flex-item-transferred-sizes-padding-border-sizing.html	FAIL
 css/css-flexbox/flex-item-transferred-sizes-padding-content-sizing.html	FAIL
@@ -960,7 +960,7 @@ css/css-flexbox/percentage-size-quirks-003.html	FAIL
 css/css-flexbox/percentage-size-subitems-001.html	FAIL
 css/css-flexbox/percentage-widths-001.html	PASS
 css/css-flexbox/position-absolute-scrollbar-freeze.html	PASS
-css/css-flexbox/position-fixed-001.html	FAIL
+css/css-flexbox/position-fixed-001.html	PASS
 css/css-flexbox/position-relative-percentage-top-002.html	PASS
 css/css-flexbox/position-relative-percentage-top-003.html	PASS
 css/css-flexbox/relayout-intrinsic-block-size.html	FAIL

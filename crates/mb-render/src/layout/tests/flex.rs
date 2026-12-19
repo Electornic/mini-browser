@@ -1090,3 +1090,42 @@ fn a_fit_content_box_stays_within_its_parent_under_a_large_percentage_max_width(
         assert_eq!(content.width, 400.0, "legacy={}", !legacy.is_empty());
     }
 }
+
+#[test]
+fn a_max_content_block_measures_a_nested_column_flex_by_its_axis() {
+    // Codex review on PR #7: a column flex inside a max-content block is
+    // as wide as its widest item (60), not the sum of its items (120).
+    for legacy in ["", LEGACY] {
+        let layout = page(
+            &format!(
+                r#"<div class="parent"><div class="outer"><div class="col"><div class="w"></div><div class="w"></div></div></div></div>{legacy}"#
+            ),
+            ".parent { width: 100px; } .outer { width: max-content; } \
+             .col { display: flex; flex-direction: column; } .w { width: 60px; height: 10px; }",
+            (800.0, 600.0),
+        );
+        let content = by_class(&layout, "outer").dimensions.content;
+        assert_eq!(content.width, 60.0, "legacy={}", !legacy.is_empty());
+    }
+}
+
+#[test]
+fn a_wrapping_columns_width_reads_a_border_box_max_height_as_its_content_limit() {
+    // Codex review on PR #7: a border-box `max-height: 100px` with 10px
+    // padding top and bottom leaves 80px for items, so two 50px items
+    // make two lines (80 wide), not one (50).
+    for legacy in ["", LEGACY] {
+        let layout = page(
+            &format!(
+                r#"<div class="col"><div class="a"></div><div class="b"></div></div>{legacy}"#
+            ),
+            ".col { display: flex; flex-flow: column wrap; box-sizing: border-box; \
+             max-height: 100px; padding: 10px 0; width: max-content; } \
+             .a { width: 50px; height: 50px; flex-shrink: 0; } \
+             .b { width: 30px; height: 50px; flex-shrink: 0; }",
+            (800.0, 600.0),
+        );
+        let content = by_class(&layout, "col").dimensions.content;
+        assert_eq!(content.width, 80.0, "legacy={}", !legacy.is_empty());
+    }
+}

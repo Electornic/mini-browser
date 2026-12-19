@@ -653,11 +653,16 @@ pub(super) fn inline_total_size(node: &StyledNode, parent_width: f32) -> Rect {
 /// A block-level child's outer width in its parent's block flow, measured
 /// as a block flow too: a wrapper of two stacked 60px blocks wants 60, not
 /// the 120 the inline measure sums (Codex review on PR #7). Only a plain
-/// block box — a table, flex or grid box keeps the inline measure it had.
+/// block or block-level flex box (a flex container measures along its own
+/// axis — a column is its widest item) — a table or grid box keeps the
+/// inline measure it had.
 fn block_flow_outer_width(node: &StyledNode, parent_width: f32) -> f32 {
     let plain_block = match node.value("display") {
         Some(Value::Keyword(keyword)) => {
-            matches!(keyword.as_str(), "block" | "flow-root" | "list-item")
+            matches!(
+                keyword.as_str(),
+                "block" | "flow-root" | "list-item" | "flex"
+            )
         }
         None => !is_inline_node(node),
         _ => false,
