@@ -164,8 +164,8 @@ pub(super) fn register_element_hooks(
             let mut document = dom_g.borrow_mut();
             match document.element_data_mut(NodeId::from_raw(id)) {
                 Some(elem) => {
-                    elem.attributes.insert("value".into(), value);
-                    document.touch();
+                    let old = elem.attributes.insert("value".into(), value.clone());
+                    touch_if_changed(&mut document, old.as_deref(), &value);
                     Ok(())
                 }
                 None => Err(stale_node(&ctx)),
@@ -459,11 +459,14 @@ pub(super) fn register_element_hooks(
                                     true,
                                 );
                             }
-                            elem.attributes.insert(name.clone(), value)
+                            elem.attributes.insert(name.clone(), value.clone())
                         }
                         None => return Err(stale_node(&ctx)),
                     };
-                    document.touch();
+                    // The record is queued either way (DOM "change an
+                    // attribute" runs for an equal value too); only an
+                    // unchanged view is kept (compat round 8 1a).
+                    touch_if_changed(&mut document, old.as_deref(), &value);
                     if let Some(mo) = &mo {
                         mo.borrow_mut().queue_attribute(&document, nid, &name, old);
                         drop(document);
@@ -537,8 +540,9 @@ pub(super) fn register_element_hooks(
                         existing.push(t);
                     }
                 }
-                let old = elem.attributes.insert("class".into(), existing.join(" "));
-                document.touch();
+                let class = existing.join(" ");
+                let old = elem.attributes.insert("class".into(), class.clone());
+                touch_if_changed(&mut document, old.as_deref(), &class);
                 record_attribute(&ctx, &mo, document, id, "class", old);
                 Ok(())
             },
@@ -565,8 +569,9 @@ pub(super) fn register_element_hooks(
                         .unwrap_or(""),
                 );
                 existing.retain(|t| !tokens.iter().any(|d| d == t));
-                let old = elem.attributes.insert("class".into(), existing.join(" "));
-                document.touch();
+                let class = existing.join(" ");
+                let old = elem.attributes.insert("class".into(), class.clone());
+                touch_if_changed(&mut document, old.as_deref(), &class);
                 record_attribute(&ctx, &mo, document, id, "class", old);
                 Ok(())
             },
@@ -599,8 +604,9 @@ pub(super) fn register_element_hooks(
                 } else if !want && already {
                     tokens.retain(|t| t != &token);
                 }
-                let old = elem.attributes.insert("class".into(), tokens.join(" "));
-                document.touch();
+                let class = tokens.join(" ");
+                let old = elem.attributes.insert("class".into(), class.clone());
+                touch_if_changed(&mut document, old.as_deref(), &class);
                 // DOMTokenList `toggle` runs the update steps only when
                 // the token set changed.
                 if changed {
@@ -904,8 +910,8 @@ pub(super) fn register_element_hooks(
                     .ok_or_else(|| stale_node(&ctx))?;
                 let current = elem.attributes.get("style").cloned().unwrap_or_default();
                 let updated = style_set(&current, &prop, &value);
-                let old = elem.attributes.insert("style".into(), updated);
-                document.touch();
+                let old = elem.attributes.insert("style".into(), updated.clone());
+                touch_if_changed(&mut document, old.as_deref(), &updated);
                 record_attribute(&ctx, &mo, document, id, "style", old);
                 Ok(())
             },
@@ -935,8 +941,8 @@ pub(super) fn register_element_hooks(
                 .ok_or_else(|| stale_node(&ctx))?;
             // Re-canonicalise through the parser so reads are stable.
             let canonical = serialize_style_decls(&parse_style_decls(&text));
-            let old = elem.attributes.insert("style".into(), canonical);
-            document.touch();
+            let old = elem.attributes.insert("style".into(), canonical.clone());
+            touch_if_changed(&mut document, old.as_deref(), &canonical);
             record_attribute(&ctx, &mo, document, id, "style", old);
             Ok(())
         }),
@@ -1286,6 +1292,18 @@ fn replace_recorded(
 
 /// Queue an `attributes` record for `id` and schedule its delivery —
 /// after the write, releasing the DOM borrow first.
+/// Move the document revision only when an attribute write changed the
+/// value (compat round 8 1a): pages write values that are already there
+/// (daum's search box sets the same `style`, `class` and `value` dozens of
+/// times a keystroke; a `classList.toggle(x, true)` in a `scroll` handler
+/// runs every frame), and a revision that moves for nothing throws the
+/// whole view away. Chrome doesn't restyle for an equal value either.
+fn touch_if_changed(document: &mut Document, old: Option<&str>, new: &str) {
+    if old != Some(new) {
+        document.touch();
+    }
+}
+
 fn record_attribute(
     ctx: &Ctx<'_>,
     mo: &SharedObservers,

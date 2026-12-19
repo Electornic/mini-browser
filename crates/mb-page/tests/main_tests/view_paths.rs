@@ -120,3 +120,59 @@ fn the_check_compares_against_the_hover_the_view_was_built_for() {
     assert!(browser.hovered_node.is_some());
     assert_eq!(browser.check_view_against_whole(), Ok(()));
 }
+
+// ---- compat round 8 1a: writing a value that is already there ----------
+
+#[test]
+fn writing_values_that_are_already_there_keeps_the_view() {
+    let mut browser = browser_with_html_and_css(
+        r#"<div id=d class="a b" style="color: red"><input id=q value="x"><p id=p>text</p></div>"#,
+        ".b { padding: 4px }",
+    );
+    frame(&mut browser);
+    for write in [
+        "document.getElementById('d').setAttribute('class', 'a b')",
+        "document.getElementById('d').className = 'a b'",
+        "document.getElementById('d').classList.add('b')",
+        "document.getElementById('d').classList.remove('zzz')",
+        "document.getElementById('d').classList.toggle('a', true)",
+        "document.getElementById('d').style.color = 'red'",
+        "document.getElementById('d').style.cssText = document.getElementById('d').style.cssText",
+        "document.getElementById('q').value = 'x'",
+        "document.getElementById('p').firstChild.data = 'text'",
+    ] {
+        browser.js.execute(write).unwrap();
+        frame(&mut browser);
+        assert_eq!(path(&browser).0, Some(ViewPath::Reused), "{write}");
+    }
+    // A real change still rebuilds.
+    browser
+        .js
+        .execute("document.getElementById('d').classList.toggle('a')")
+        .unwrap();
+    frame(&mut browser);
+    assert_eq!(
+        path(&browser),
+        (Some(ViewPath::Whole), Some(MissCause::Document))
+    );
+}
+
+#[test]
+fn an_equal_set_attribute_still_reaches_mutation_observers() {
+    // DOM "change an attribute" queues a record for an equal value too;
+    // only the view is kept.
+    let mut browser = browser_with_html(r#"<div id=d class="a"></div>"#);
+    frame(&mut browser);
+    browser
+        .js
+        .execute(
+            "globalThis.seen = []; new MutationObserver(rs => rs.forEach(r => \
+             seen.push(r.attributeName + ':' + r.oldValue))).observe(document.getElementById('d'), \
+             { attributes: true, attributeOldValue: true }); \
+             document.getElementById('d').setAttribute('class', 'a');",
+        )
+        .unwrap();
+    frame(&mut browser);
+    assert_eq!(browser.js.execute("seen.join(',')").unwrap(), "\"class:a\"");
+    assert_eq!(path(&browser).0, Some(ViewPath::Reused));
+}

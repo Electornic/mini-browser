@@ -1001,8 +1001,11 @@ impl Document {
     pub fn set_text(&mut self, id: NodeId, text: String) -> bool {
         match self.get_mut(id).map(|n| &mut n.node_type) {
             Some(NodeType::Text(s) | NodeType::Comment(s)) => {
-                *s = text;
-                self.touch();
+                // An equal value keeps the revision (compat round 8 1a).
+                if *s != text {
+                    *s = text;
+                    self.touch();
+                }
                 true
             }
             _ => false,
@@ -1666,6 +1669,9 @@ mod tests {
         let after_set_text = doc.revision();
         assert!(after_set_text > baseline);
         assert!(!doc.set_text(outer, "x".into()));
+        assert_eq!(doc.revision(), after_set_text);
+        // The same text again changes nothing (compat round 8 1a).
+        assert!(doc.set_text(inner_text, "yo".into()));
         assert_eq!(doc.revision(), after_set_text);
 
         // Tombstone advances the counter once per freed slot — the
