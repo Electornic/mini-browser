@@ -377,6 +377,19 @@ pub(super) fn has_content_keyword_width(node: &StyledNode) -> bool {
     ) && !inline::is_replaced(node)
         && !is_grid_container(node)
         && !is_table_container(node)
+        && !has_reverse_flex_direction(node)
+}
+
+/// `row-reverse` / `column-reverse`: taffy lays these out; the legacy flex
+/// doesn't model the reverse directions, so such a container keeps its
+/// native path (and its `auto`-like keyword width) rather than being
+/// turned around by `has_content_keyword_width`.
+fn has_reverse_flex_direction(node: &StyledNode) -> bool {
+    is_flex_container(node)
+        && matches!(
+            node.value("flex-direction"),
+            Some(Value::Keyword(k)) if k == "row-reverse" || k == "column-reverse"
+        )
 }
 
 pub(super) fn intrinsic_width(node: &StyledNode) -> Option<f32> {

@@ -684,3 +684,38 @@ fn a_wrapping_columns_width_breaks_lines_at_its_clamped_height() {
         assert_eq!(content.width, 80.0, "legacy={}", !legacy.is_empty());
     }
 }
+
+#[test]
+fn a_wrapping_columns_width_reads_percentage_bases_against_its_height() {
+    // `flex: 0 0 100%` of a 100px column: each item is a line, 50 + 30 —
+    // the measure skipped percentage bases and saw one empty line (Codex
+    // review on PR #7).
+    for legacy in ["", LEGACY] {
+        let layout = page(
+            &format!(
+                r#"<div class="col"><div class="a"></div><div class="b"></div></div>{legacy}"#
+            ),
+            ".col { display: flex; flex-flow: column wrap; height: 100px; width: max-content; } \
+             .a { width: 50px; flex: 0 0 100%; min-height: 0; } \
+             .b { width: 30px; flex: 0 0 100%; min-height: 0; }",
+            (800.0, 600.0),
+        );
+        let content = by_class(&layout, "col").dimensions.content;
+        assert_eq!(content.width, 80.0, "legacy={}", !legacy.is_empty());
+    }
+}
+
+#[test]
+fn a_reversed_flex_row_keeps_its_direction_with_a_content_keyword_width() {
+    // Taffy lays out `row-reverse`; the legacy flex doesn't, so a
+    // `width: max-content` container stays native (Codex review on PR #7).
+    let layout = page(
+        r#"<div class="row"><div class="a"></div><div class="b"></div></div>"#,
+        ".row { display: flex; flex-direction: row-reverse; width: max-content; } \
+         .a { width: 50px; height: 10px; } .b { width: 30px; height: 10px; }",
+        (800.0, 600.0),
+    );
+    let a = by_class(&layout, "a").dimensions.content.x;
+    let b = by_class(&layout, "b").dimensions.content.x;
+    assert!(a > b, "a at {a}, b at {b}");
+}

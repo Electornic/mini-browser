@@ -495,14 +495,16 @@ pub(super) fn column_wrap_natural_width(
         .filter(|c| !is_display_none(c) && !is_layout_whitespace_text(c) && !is_out_of_flow(c))
     {
         let size = outer(child);
-        // The item's hypothetical main size: a px `flex-basis` stands for
-        // its content height; otherwise what it measures.
+        // The item's hypothetical main size: a `flex-basis` stands for its
+        // content height; otherwise what it measures.
+        // (A percentage basis is of the column's height, as
+        // `flex_basis_content_main` resolves it in the layout.)
         let main = match length_like(child, "flex-basis") {
-            Some(basis) if !basis.has_percent() => {
+            Some(basis) => {
                 let edges = super::edge_sizes(child, "margin", 0.0);
                 let padding = super::edge_sizes(child, "padding", 0.0);
                 let border = super::edge_sizes(child, "border", 0.0);
-                clamp_height(child, basis.resolve(0.0))
+                clamp_height(child, basis.resolve(limit))
                     + edges.top
                     + edges.bottom
                     + padding.top
