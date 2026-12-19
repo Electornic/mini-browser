@@ -129,10 +129,14 @@ fn main() -> ExitCode {
 
     match expect {
         Some(file) if Path::new(&file).exists() => {
-            if compare_expectations(&file, &dirs, &results) {
-                ExitCode::from(1)
-            } else {
-                ExitCode::SUCCESS
+            match compare_expectations(&file, &dirs, &results) {
+                Ok(true) => ExitCode::from(1),
+                Ok(false) => ExitCode::SUCCESS,
+                // An unreadable baseline must not pass as "nothing expected".
+                Err(error) => {
+                    eprintln!("cannot read expectations {file}: {error}");
+                    ExitCode::from(2)
+                }
             }
         }
         Some(file) => {
@@ -625,6 +629,11 @@ impl<'a> Runner<'a> {
                     if within(max_diff, pixels, allowed) {
                         return Verdict::Fail;
                     }
+                    // The reference's own chain must hold too.
+                    match self.check(&target, shots, depth + 1, &mut TopMatch::default()) {
+                        Verdict::Pass => {}
+                        other => return other,
+                    }
                 }
                 Relation::Match => {
                     if depth == 0 && !any_match {
@@ -667,8 +676,23 @@ impl<'a> Runner<'a> {
         self.browser
             .navigate(&url)
             .map_err(|e| ("ERROR", format!("{e:?}")))?;
-        if self.browser.state().current_url.is_none() {
+        // `navigate` returns after the settle budget even if the load is
+        // still running — the previous page would be on screen.
+        let mut settles = 0;
+        while self.browser.state().has_pending_navigation() {
+            if settles == WAIT_SETTLES {
+                return Err(("TIMEOUT", "navigation never finished".into()));
+            }
+            self.browser.settle();
+            settles += 1;
+        }
+        let Some(current) = self.browser.state().current_url.as_ref() else {
             return Err(("ERROR", self.browser.state().status_text.clone()));
+        };
+        let landed = current.to_string();
+        let wanted = mb_page::net::Url::parse(&url).map_or(url.clone(), |u| u.to_string());
+        if without_suffix(&landed) != without_suffix(&wanted) {
+            return Err(("ERROR", format!("landed on {landed}")));
         }
         let mut waited = 0;
         while self.root_waits() {
@@ -783,8 +807,12 @@ fn summarize(dirs: &[String], results: &[(String, TestResult)]) -> String {
 /// Print what changed against the expectations file; true if an
 /// expected PASS no longer passes — or is no longer run although its
 /// folder was (a test that vanished from the checkout).
-fn compare_expectations(file: &str, dirs: &[String], results: &[(String, TestResult)]) -> bool {
-    let text = fs::read_to_string(file).unwrap_or_default();
+fn compare_expectations(
+    file: &str,
+    dirs: &[String],
+    results: &[(String, TestResult)],
+) -> std::io::Result<bool> {
+    let text = fs::read_to_string(file)?;
     let expected: BTreeMap<&str, &str> = text
         .lines()
         .filter(|l| !l.starts_with('#') && !l.trim().is_empty())
@@ -827,7 +855,7 @@ fn compare_expectations(file: &str, dirs: &[String], results: &[(String, TestRes
             println!("  {mark} {line}");
         }
     }
-    !broken.is_empty()
+    Ok(!broken.is_empty())
 }
 
 // ---------------------------------------------------------------------
