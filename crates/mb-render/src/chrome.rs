@@ -476,7 +476,7 @@ pub fn chrome_commands(chrome: ChromeState<'_>) -> Vec<render::DisplayCommand> {
             // One Vec copy at chrome construction so the raster pass
             // owns its data; subsequent display-list clones (cache
             // hits) only bump the Rc refcount.
-            pixels: std::rc::Rc::new(favicon.pixels.clone()),
+            pixels: favicon.pixels.clone(),
             source_x: 0.0,
             source_y: 0.0,
             tile: None,
@@ -676,12 +676,12 @@ fn hex(color: css::Color) -> String {
 /// colour pair on this thread. The key holds the colours, so a theme switch
 /// or hover picks another entry rather than a stale one (tokens are
 /// functions — AGENTS.md).
-fn refresh_icon_pixels(ink: css::Color, ground: css::Color) -> Option<std::rc::Rc<Vec<u32>>> {
+fn refresh_icon_pixels(ink: css::Color, ground: css::Color) -> Option<std::sync::Arc<Vec<u32>>> {
     use std::cell::RefCell;
-    use std::rc::Rc;
+    use std::sync::Arc;
     type Key = ((u8, u8, u8), (u8, u8, u8));
     thread_local! {
-        static CACHE: RefCell<Vec<(Key, Rc<Vec<u32>>)>> = const { RefCell::new(Vec::new()) };
+        static CACHE: RefCell<Vec<(Key, Arc<Vec<u32>>)>> = const { RefCell::new(Vec::new()) };
     }
     let key: Key = ((ink.r, ink.g, ink.b), (ground.r, ground.g, ground.b));
     if let Some(hit) = CACHE.with(|cache| {
@@ -689,7 +689,7 @@ fn refresh_icon_pixels(ink: css::Color, ground: css::Color) -> Option<std::rc::R
             .borrow()
             .iter()
             .find(|(k, _)| *k == key)
-            .map(|(_, pixels)| Rc::clone(pixels))
+            .map(|(_, pixels)| Arc::clone(pixels))
     }) {
         return Some(hit);
     }
@@ -715,7 +715,7 @@ fn refresh_icon_pixels(ink: css::Color, ground: css::Color) -> Option<std::rc::R
         (image.width, image.height),
         (REFRESH_ICON_RASTER, REFRESH_ICON_RASTER)
     );
-    let pixels = Rc::new(image.pixels);
+    let pixels = image.pixels;
     CACHE.with(|cache| {
         let mut cache = cache.borrow_mut();
         // Light/dark × rest/hover is four; a bound keeps an odd caller
@@ -723,7 +723,7 @@ fn refresh_icon_pixels(ink: css::Color, ground: css::Color) -> Option<std::rc::R
         if cache.len() >= 8 {
             cache.remove(0);
         }
-        cache.push((key, Rc::clone(&pixels)));
+        cache.push((key, Arc::clone(&pixels)));
     });
     Some(pixels)
 }

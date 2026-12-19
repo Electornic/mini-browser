@@ -145,7 +145,7 @@ fn view_with_image(html_source: &str, css_source: &str) -> DocumentView {
         url: url::Url::parse("http://t/a.png").unwrap(),
         width: 2,
         height: 2,
-        pixels: vec![0x0000_00ff; 4],
+        pixels: std::sync::Arc::new(vec![0x0000_00ff; 4]),
     };
     let images = HashMap::from([("http://t/a.png".to_string(), image)]);
     build_document_view(
@@ -1320,4 +1320,44 @@ fn a_box_moved_out_of_the_boundary_is_outside_it() {
     };
     assert!(found.changed_outside.contains(&moved), "{found:?}");
     assert!(!found.would_hold(), "{found:?}");
+}
+
+// ---- compat round 8 1d′: a picture's pixels are shared, not copied ------
+
+#[test]
+fn painting_a_picture_shares_its_pixels() {
+    let document = html::parse(
+        "<html><body><img src=a.png><div style=\"background-image: url(a.png); width: 4px; height: 4px\"></div></body></html>",
+    )
+    .unwrap();
+    let sheet = css::parse("img { width: 10px; height: 10px; }").unwrap();
+    let base = url::Url::parse("http://t/").unwrap();
+    let pixels = std::sync::Arc::new(vec![0x0000_00ff; 4]);
+    let image = resource::LoadedImage {
+        natural: None,
+        url: url::Url::parse("http://t/a.png").unwrap(),
+        width: 2,
+        height: 2,
+        pixels: std::sync::Arc::clone(&pixels),
+    };
+    let images = HashMap::from([("http://t/a.png".to_string(), image)]);
+    let view = build_document_view(
+        &document,
+        std::slice::from_ref(&sheet),
+        400,
+        300,
+        Some(&base),
+        &images,
+        style::InteractionState::default(),
+    )
+    .unwrap();
+    let mut shared = 0;
+    render::walk_commands(&view.commands, &mut |c| {
+        if let DisplayCommand::Image(image) = c {
+            assert!(std::sync::Arc::ptr_eq(&image.pixels, &pixels));
+            shared += 1;
+        }
+    });
+    // The `<img>` and the background tile.
+    assert!(shared >= 2, "{shared}");
 }

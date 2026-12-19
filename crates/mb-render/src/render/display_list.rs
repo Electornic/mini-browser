@@ -979,11 +979,7 @@ fn img_command(layout_box: &LayoutBox, alpha: f32, ctx: &PaintContext) -> Option
         None => {
             let key = image_source::image_key(source.url, ctx.base_url)?;
             let image = ctx.images.get(&key)?;
-            (
-                image.width,
-                image.height,
-                std::rc::Rc::new(image.pixels.clone()),
-            )
+            (image.width, image.height, image.pixels.clone())
         }
     };
     let content = layout_box.dimensions.content;
@@ -1083,7 +1079,7 @@ fn background_image_command(
         height: rect.height,
         source_width: image.width,
         source_height: image.height,
-        pixels: std::rc::Rc::new(image.pixels.clone()),
+        pixels: image.pixels.clone(),
         source_x,
         source_y,
         tile,
