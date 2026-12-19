@@ -156,3 +156,17 @@ fn a_stretched_ratio_item_goes_through_its_border_box() {
         assert_eq!(size(&layout, "i").0, 180.0);
     }
 }
+
+#[test]
+fn a_flex_row_reserves_a_padded_images_border_box() {
+    // A content-box picture 100 wide with 10px padding is 120 wide: its
+    // next item starts there, not at 100 (Codex review on PR #6).
+    let layout = page_with_image(
+        r#"<div class="row"><img class="i" src="a.png" style="display: block; width: 100px; height: 50px; padding: 10px; flex-shrink: 0"><div class="next"></div></div>"#,
+        ".row { display: flex; } .next { width: 10px; height: 10px; }",
+        100,
+        50,
+    );
+    assert_eq!(size(&layout, "i"), (100.0, 50.0));
+    assert_eq!(by_class(&layout, "next").dimensions.content.x, 120.0);
+}
