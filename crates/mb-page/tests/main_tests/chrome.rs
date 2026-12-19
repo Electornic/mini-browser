@@ -115,6 +115,7 @@ fn collects_image_commands_from_layout_tree() {
     images.insert(
         "http://example.com/pixel.png".into(),
         resource::LoadedImage {
+            natural: None,
             url: net::Url::parse("http://example.com/pixel.png").unwrap(),
             width: 1,
             height: 1,

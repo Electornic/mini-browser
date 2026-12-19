@@ -24,12 +24,25 @@ pub struct LoadedImage {
     pub url: Url,
     pub width: usize,
     pub height: usize,
+    /// The picture's natural size in CSS px when it isn't `width` ×
+    /// `height` — an SVG's own size, which its raster can round up or scale
+    /// down to the raster limit. `None`: the pixel size is the natural size.
+    /// Layout reads [`LoadedImage::natural_size`].
+    pub natural: Option<(f32, f32)>,
     /// Row-major `0xTTRRGGBB`: the colour flattened on white in the low 24
     /// bits, `TT` = 255 − alpha (compat round 7 3f). An opaque pixel is the
     /// plain `0x00RRGGBB` every reader started with, and a reader that
     /// ignores the top byte sees the image on a white page; the painter
     /// recovers the premultiplied colour as `RGB − TT` ([`pixel_alpha`]).
     pub pixels: Vec<u32>,
+}
+
+impl LoadedImage {
+    /// The natural (width, height) layout sizes an `<img>` by.
+    pub fn natural_size(&self) -> (f32, f32) {
+        self.natural
+            .unwrap_or((self.width as f32, self.height as f32))
+    }
 }
 
 /// A straight-alpha RGBA sample as a [`LoadedImage`] pixel: flattened on
@@ -77,6 +90,7 @@ pub fn decode_image(url: Url, bytes: &[u8]) -> Result<LoadedImage, ResourceError
         url,
         width: width as usize,
         height: height as usize,
+        natural: None,
         pixels,
     })
 }
@@ -206,16 +220,24 @@ fn looks_like_svg(bytes: &[u8]) -> bool {
 }
 
 fn decode_svg(url: Url, bytes: &[u8]) -> Result<LoadedImage, ResourceError> {
-    let (width, height, pixels) = decode_svg_pixels(bytes)?;
+    let (width, height, pixels, natural) = decode_svg_raster(bytes)?;
     Ok(LoadedImage {
         url,
         width: width as usize,
         height: height as usize,
+        natural: Some(natural),
         pixels,
     })
 }
 
 fn decode_svg_pixels(bytes: &[u8]) -> Result<(u32, u32, Vec<u32>), ResourceError> {
+    let (width, height, pixels, _) = decode_svg_raster(bytes)?;
+    Ok((width, height, pixels))
+}
+
+/// An SVG's raster and its own (natural) size.
+#[allow(clippy::type_complexity)]
+fn decode_svg_raster(bytes: &[u8]) -> Result<(u32, u32, Vec<u32>, (f32, f32)), ResourceError> {
     let text = std::str::from_utf8(bytes)
         .map_err(|_| ResourceError::DecodeImage("svg: not UTF-8".into()))?;
     let tree = parse_svg_tree(text)?;
@@ -224,8 +246,8 @@ fn decode_svg_pixels(bytes: &[u8]) -> Result<(u32, u32, Vec<u32>), ResourceError
     // allocation failure aborts (tiny-skia only bounds the row width; the
     // raster decoders have `image`'s 512 MB limit, this path had none).
     // Scale uniformly so the longest side is at most MAX_SVG_RASTER_SIDE —
-    // paint scales the image to its box anyway, and layout never reads an
-    // image's own size (compat round 3 D2).
+    // paint scales the image to its box anyway, and layout reads the SVG's own size
+    // from `LoadedImage::natural`, not the raster's (WPT `wpt-images`).
     let svg_size = tree.size();
     let longest = svg_size.width().max(svg_size.height());
     let scale = if longest > MAX_SVG_RASTER_SIDE as f32 {
@@ -255,7 +277,7 @@ fn decode_svg_pixels(bytes: &[u8]) -> Result<(u32, u32, Vec<u32>), ResourceError
         })
         .collect();
 
-    Ok((width, height, pixels))
+    Ok((width, height, pixels, (svg_size.width(), svg_size.height())))
 }
 
 /// An SVG drawn to premultiplied RGBA bytes (tiny-skia's pixmap layout,

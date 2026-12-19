@@ -15,7 +15,8 @@ use std::collections::HashMap;
 use crate::{dom::NodeType, resource::LoadedImage, style::StyledNode, url::Url};
 
 struct NaturalSizes {
-    /// URL → (width, height) in CSS px (an image pixel is a CSS px).
+    /// URL → natural (width, height) in CSS px (a raster pixel is a CSS
+    /// px; an SVG's own size, not its raster's).
     sizes: HashMap<String, (f32, f32)>,
     base_url: Option<Url>,
 }
@@ -33,8 +34,8 @@ pub fn with_natural_image_sizes<R>(
 ) -> R {
     let sizes = images
         .iter()
-        .filter(|(_, image)| image.width > 0 && image.height > 0)
-        .map(|(key, image)| (key.clone(), (image.width as f32, image.height as f32)))
+        .map(|(key, image)| (key.clone(), image.natural_size()))
+        .filter(|(_, (width, height))| *width > 0.0 && *height > 0.0)
         .collect();
     let previous = NATURAL_SIZES.with(|cell| {
         cell.replace(Some(NaturalSizes {

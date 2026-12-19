@@ -370,7 +370,11 @@ pub(super) fn intrinsic_width(node: &StyledNode) -> Option<f32> {
         NodeType::Element(element) if element.tag_name == "img" => {
             // With a definite height the width follows the ratio — taffy
             // reads this as the leaf's width (`boundary_taffy_style`).
+            // Only a px height here: this is also read while the taffy
+            // tree is built, before the parent's height is the containing
+            // block's — a percentage then resolves against the wrong one.
             if attribute_length(element, "width").is_none()
+                && length_like(node, "height").is_some_and(|height| !height.has_percent())
                 && let Some(width) = ratio_content_width(node, 0.0)
             {
                 return Some(width);

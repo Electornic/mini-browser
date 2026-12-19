@@ -141,7 +141,7 @@ HTML 은 `<body>`·`<frameset>` 의 `onload`·`onerror`·`onresize`·`onscroll`�
 `flex-aspect-ratio-img-*`(0/32)의 원인은 플렉스가 아니라 더 아래였다: **레이아웃이 그림의 원래 크기를 몰랐다.** 페이지가 받은 그림(`LoadedImage`)은 paint 만 썼고, 레이아웃은 모든 `<img>` 를 `width`/`height` 속성이나 200×150 으로 놓았다 — 100×100 그림에 `height: 100px` 를 주면 200×100 상자가 됐다.
 
 - `layout::with_natural_image_sizes`: 뷰 빌더(`view::build_document_view`)가 한 레이아웃 동안 그림들의 픽셀 크기를 빌려준다. 열쇠는 paint 와 같다(`src` 가 `://` 를 담으면 그대로, 아니면 페이지 URL 로 푼 것). 그림이 늦게 오면(창의 `progressive_load`) 뷰 캐시가 비워져 다시 배치된다 — 이미 그런 길.
-- `intrinsic_width`/`intrinsic_height`: `<img>` 는 속성 → 원래 크기 → 200×150 순. `aspect_ratio`: CSS `aspect-ratio` 가 비율이 아니면 `<img>` 의 원래 비율(받은 그림, 없으면 `width`/`height` 속성 — HTML 의 `aspect-ratio: auto w / h`). 그래서 한 변만 정해지면 다른 변이 비율로 따라오고(5a 의 비율 길 그대로), 비율이 있는 `<img>` 는 taffy 에선 경계 잎이 된다.
+- `intrinsic_width`/`intrinsic_height`: `<img>` 는 속성 → 원래 크기 → 200×150 순. SVG 는 래스터 크기(올림·4096 상한)가 아니라 자기 크기(`LoadedImage::natural`). `aspect_ratio`: CSS `aspect-ratio` 가 비율이 아니면 `<img>` 의 원래 비율(받은 그림, 없으면 `width`/`height` 속성 — HTML 의 `aspect-ratio: auto w / h`). 그래서 한 변만 정해지면 다른 변이 비율로 따라오고(5a 의 비율 길 그대로), 비율이 있는 `<img>` 는 taffy 에선 경계 잎이 된다.
 - 높이 한계의 전이(CSS 2.1 §10.4 표의 높이 줄): `height` 없이 원래 크기로 놓일 때 `max-height`/`min-height` 가 비율을 거쳐 폭을 정한다(`transfer_height_limits`). 폭 한계는 원래대로 `clamp_width` 가 맡고 높이가 비율로 따라온다.
 - 옛 플렉스(`flex.rs`): 한 줄짜리 행에서 정해진 높이로 늘어나는 비율 있는 항목은 그 높이에서 비율로 기본 크기를 얻는다(css-flexbox §9.2 3B). taffy 쪽은 이미 그렇게 한다.
 

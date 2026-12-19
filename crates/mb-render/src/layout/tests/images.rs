@@ -13,6 +13,7 @@ use crate::url::Url;
 fn page_with_image(body: &str, css: &str, width: usize, height: usize) -> LayoutBox {
     let url = Url::parse("http://t/a.png").unwrap();
     let image = LoadedImage {
+        natural: None,
         url: url.clone(),
         width,
         height,
@@ -169,4 +170,44 @@ fn a_flex_row_reserves_a_padded_images_border_box() {
     );
     assert_eq!(size(&layout, "i"), (100.0, 50.0));
     assert_eq!(by_class(&layout, "next").dimensions.content.x, 120.0);
+}
+
+#[test]
+fn a_percentage_height_image_reserves_its_width_in_its_own_row() {
+    // `height: 50%` of a 200px row is 100, so a 200×100 picture is 200 wide
+    // — taffy reserved 600 (50% of the 600px viewport through the ratio,
+    // read before the row's height was in scope; Codex review on PR #6).
+    let layout = page_with_image(
+        r#"<div class="row"><img class="i" src="a.png" style="display: block; height: 50%; flex-shrink: 0"><div class="next"></div></div>"#,
+        ".row { display: flex; height: 200px; } .next { width: 10px; height: 10px; }",
+        200,
+        100,
+    );
+    assert_eq!(size(&layout, "i"), (200.0, 100.0));
+    assert_eq!(by_class(&layout, "next").dimensions.content.x, 200.0);
+}
+
+#[test]
+fn an_svgs_own_size_wins_over_its_raster() {
+    // An SVG is rastered at a rounded-up (or capped) size; layout reads its
+    // own: a 100×0.5 SVG drawn 200 wide is 1 tall, not 2 (Codex review on
+    // PR #6).
+    let url = Url::parse("http://t/a.svg").unwrap();
+    let image = LoadedImage {
+        url: url.clone(),
+        width: 100,
+        height: 1,
+        natural: Some((100.0, 0.5)),
+        pixels: vec![0; 100],
+    };
+    let images = HashMap::from([(url.to_string(), image)]);
+    let base = Url::parse("http://t/page.html").unwrap();
+    let layout = with_natural_image_sizes(&images, Some(&base), || {
+        page(
+            r#"<img class="i" src="a.svg" style="display: block; width: 200px">"#,
+            "",
+            (800.0, 600.0),
+        )
+    });
+    assert_eq!(size(&layout, "i"), (200.0, 1.0));
 }

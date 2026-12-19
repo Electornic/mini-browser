@@ -53,6 +53,7 @@ fn half_image(url: &str, width: usize, height: usize) -> HashMap<String, resourc
         })
         .collect();
     let image = resource::LoadedImage {
+        natural: None,
         url: Url::parse(url).unwrap(),
         width,
         height,
