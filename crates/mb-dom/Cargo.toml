@@ -5,7 +5,7 @@ edition = "2024"
 
 [dependencies]
 html5ever = "0.40"
-image = { workspace = true, features = ["bmp", "gif", "jpeg", "png"] }
+image = { workspace = true, features = ["bmp", "gif", "jpeg", "png", "webp"] }
 markup5ever_rcdom = "0.40"
 data-url = "0.3"
 resvg = { version = "0.50", default-features = false }

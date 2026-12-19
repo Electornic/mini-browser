@@ -31,3 +31,7 @@
 - **증상**: 깨끗한 대상 디렉터리에서 `cargo build --release` 가 `error[E0463]: can't find crate for \`rquickjs_macro\``(rquickjs 0.14 `lib.rs:129`)로 멈춘다. 파일(`target/…/deps/librquickjs_macro-*.dylib`)은 있다. 이미 빌드된 `target/release` 는 옛 dylib 을 다시 쓰므로 안 드러난다 — 새 클론·`cargo update`·툴체인 바꿈처럼 proc-macro 를 다시 만들 때만.
 - **원인**: Cargo 의 release 기본값 `strip = "debuginfo"` 가 proc-macro dylib 에도 Xcode 의 `strip -S` 를 돌리는데, Xcode 27.2 의 결과물을 dyld 가 거절한다 — `dlopen` 하면 `mis-aligned LINKEDIT string pool`. rustc 는 이를 "크레이트를 못 찾음"(E0463)으로 보고한다. 2026-11-14 에 만든 같은 해시의 dylib(옛 Xcode)은 로드된다 — 그 파일로 바꿔 끼우면 빌드가 지나감(확인).
 - **해결**: 루트 `Cargo.toml` 의 `[profile.release.build-override] strip = false` — proc-macro·빌드 스크립트만 strip 하지 않는다(배포하는 실행 파일은 여전히 strip; 실행 파일은 이 문제 없음 — 새로 만든 `mb-mcp` 가 `initialize` 에 답함). 지우려면 깨끗한 디렉터리에서 `cargo build --release` 가 지나는지 먼저 확인.
+
+### image 의 그림 형식 = `mb-dom` 기능 목록 (WebP, 2026-12-19)
+
+`decode_image` 가 읽는 래스터 형식은 `crates/mb-dom/Cargo.toml` 의 `image` 기능(`bmp`·`gif`·`jpeg`·`png`·`webp`)이 전부다 — 형식을 더하면 `net::RequestKind::default_accept` 의 그림 `Accept` 도 같이 본다(그림 CDN 이 그 목록으로 형식을 고른다; 못 읽는 AVIF 는 그래서 뺐다). WebP 디코더(`image-webp`)는 출력 말고도 그림 크기만 한 작업 버퍼를 잡는데(애니메이션 첫 프레임은 픽셀당 8바이트) `image` 의 512 MB 예산이 그걸 세지 않는다 — `decode_raster` 가 `WEBP_SCRATCH_BYTES_PER_PIXEL` 로 미리 떼어 둔다. 애니메이션 WebP·GIF 는 첫 프레임만 그린다.
