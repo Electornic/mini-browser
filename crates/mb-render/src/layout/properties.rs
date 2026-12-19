@@ -249,12 +249,33 @@ pub(crate) fn definite_height(node: &StyledNode) -> Option<f32> {
 // scroll is its content, so taller content grows the box.
 
 /// `aspect-ratio` as width ÷ height, when it is a ratio (the parser stores
-/// `auto` and degenerate ratios as `Keyword("auto")`).
+/// `auto` and degenerate ratios as `Keyword("auto")`). Otherwise an
+/// `<img>`'s natural ratio (CSS Sizing 4 §5.1, `auto`): its loaded
+/// picture's, else its `width`/`height` attributes' (HTML maps them to
+/// `aspect-ratio: auto w / h` — a picture still on its way keeps its box).
 pub(crate) fn aspect_ratio(node: &StyledNode) -> Option<f32> {
     match node.value("aspect-ratio") {
         Some(Value::Number(ratio)) if *ratio > 0.0 && ratio.is_finite() => Some(*ratio),
-        _ => None,
+        _ => natural_ratio(node),
     }
+}
+
+/// An `<img>`'s natural ratio — see [`aspect_ratio`].
+fn natural_ratio(node: &StyledNode) -> Option<f32> {
+    let NodeType::Element(element) = &node.node_type else {
+        return None;
+    };
+    if element.tag_name != "img" {
+        return None;
+    }
+    let (width, height) = super::images::natural_size(node).or_else(|| {
+        Some((
+            attribute_length(element, "width")?,
+            attribute_length(element, "height")?,
+        ))
+    })?;
+    let ratio = width / height;
+    (width > 0.0 && height > 0.0 && ratio.is_finite()).then_some(ratio)
 }
 
 fn vertical_edges(node: &StyledNode, base: f32) -> f32 {

@@ -8,7 +8,7 @@ use super::inline::{
     measure_inline_block_node,
 };
 use super::{
-    LayoutBox, clamp_height, clamp_width, containing_block_height, has_height_limits,
+    LayoutBox, aspect_ratio, clamp_height, clamp_width, containing_block_height, has_height_limits,
     has_width_limits, in_intrinsic_probe, is_display_none, is_layout_whitespace_text,
     is_out_of_flow, length_like, outer_rect, shift_layout_subtree,
 };
@@ -130,7 +130,33 @@ pub(super) fn layout_flex_children(
         FlexDirection::Row => Some(content_width),
         FlexDirection::Column => containing_block_height(),
     };
+    // A row item with an aspect ratio (an `<img>`'s natural one) that
+    // stretches to a definite cross size takes its base size from that
+    // size through the ratio (css-flexbox §9.2 3B, "definite cross size"
+    // includes a stretched one on a single line with a definite height).
+    let stretched_cross = match direction {
+        FlexDirection::Row if wrap_is_single_line(container) && !in_intrinsic_probe() => {
+            containing_block_height()
+        }
+        _ => None,
+    };
     for &(i, child) in &in_flow {
+        if let Some(cross) = stretched_cross
+            && matches!(align_self(child, align), AlignItems::Stretch)
+            && !has_explicit_cross_size(child, direction)
+            && length_like(child, "width").is_none()
+            && let Some(ratio) = aspect_ratio(child)
+        {
+            let d = &boxes[i].dimensions;
+            let edges = d.margin.top
+                + d.margin.bottom
+                + d.border.top
+                + d.border.bottom
+                + d.padding.top
+                + d.padding.bottom;
+            let content_height = clamp_height(child, (cross - edges).max(0.0));
+            force_item_content_main(&mut boxes[i], content_height * ratio, direction);
+        }
         if let Some(basis) = flex_basis_content_main(child, main_size) {
             force_item_content_main(&mut boxes[i], basis, direction);
         }
@@ -473,6 +499,11 @@ enum FlexWrap {
     NoWrap,
     Wrap,
     WrapReverse,
+}
+
+/// `flex-wrap: nowrap` — the container is one flex line.
+fn wrap_is_single_line(node: &StyledNode) -> bool {
+    flex_wrap(node) == FlexWrap::NoWrap
 }
 
 fn flex_wrap(node: &StyledNode) -> FlexWrap {

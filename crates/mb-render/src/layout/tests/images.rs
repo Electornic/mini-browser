@@ -1,0 +1,103 @@
+// `<img>` boxes at their picture's natural size and ratio (WPT
+// `flex-aspect-ratio-img-*`): before, every image without size attributes
+// was laid out 200×150 whatever it showed.
+
+use std::collections::HashMap;
+
+use super::*;
+use crate::layout::with_natural_image_sizes;
+use crate::resource::LoadedImage;
+use crate::url::Url;
+
+/// `page` with `http://t/a.png` loaded as a `width`×`height` picture.
+fn page_with_image(body: &str, css: &str, width: usize, height: usize) -> LayoutBox {
+    let url = Url::parse("http://t/a.png").unwrap();
+    let image = LoadedImage {
+        url: url.clone(),
+        width,
+        height,
+        pixels: vec![0; width * height],
+    };
+    let images = HashMap::from([(url.to_string(), image)]);
+    let base = Url::parse("http://t/page.html").unwrap();
+    with_natural_image_sizes(&images, Some(&base), || page(body, css, (800.0, 600.0)))
+}
+
+fn size(layout: &LayoutBox, class: &str) -> (f32, f32) {
+    let content = by_class(layout, class).dimensions.content;
+    (content.width, content.height)
+}
+
+#[test]
+fn an_image_takes_its_pictures_size_and_ratio() {
+    for legacy in ["", LEGACY] {
+        let cases = [
+            // Natural size; a relative `src` resolves like paint's key.
+            ("", (100.0, 50.0)),
+            // One side given: the other follows the ratio.
+            ("height: 20px;", (40.0, 20.0)),
+            ("width: 30px;", (30.0, 15.0)),
+            // A height limit moves the width through the ratio (CSS 2.1 §10.4).
+            ("max-height: 25px;", (50.0, 25.0)),
+            ("max-width: 60px;", (60.0, 30.0)),
+        ];
+        for (css, expected) in cases {
+            let layout = page_with_image(
+                &format!(
+                    r#"<div><img class="i" src="a.png" style="display: block; {css}">{legacy}</div>"#
+                ),
+                "",
+                100,
+                50,
+            );
+            assert_eq!(
+                size(&layout, "i"),
+                expected,
+                "{css} legacy={}",
+                !legacy.is_empty()
+            );
+        }
+    }
+}
+
+#[test]
+fn an_image_still_loading_keeps_its_attribute_ratio() {
+    // No picture yet: the `width`/`height` attributes give the ratio
+    // (HTML's `aspect-ratio: auto w / h`), so `width: 100px` halves the
+    // 200×100 box instead of keeping its 100px height.
+    let layout = page(
+        r#"<img class="i" src="b.png" width="200" height="100" style="display: block; width: 100px; height: auto">"#,
+        "",
+        (800.0, 600.0),
+    );
+    assert_eq!(size(&layout, "i"), (100.0, 50.0));
+    // Nothing at all: the 200×150 placeholder, as before.
+    let layout = page(
+        r#"<img class="i" src="b.png" style="display: block">"#,
+        "",
+        (800.0, 600.0),
+    );
+    assert_eq!(size(&layout, "i"), (200.0, 150.0));
+}
+
+#[test]
+fn a_stretched_flex_image_takes_its_width_from_the_line_height() {
+    // A single-line row with a definite height stretches the image to it;
+    // its base size comes from that height through the ratio (css-flexbox
+    // §9.2 3B), so a 200×200 picture in a 100px row is 100 wide.
+    for legacy in ["", LEGACY] {
+        let layout = page_with_image(
+            &format!(r#"<div class="row"><img class="i" src="a.png">{legacy}</div>"#),
+            ".row { display: flex; width: 150px; height: 100px; } \
+             .i { min-width: 0; flex-shrink: 0; }",
+            200,
+            200,
+        );
+        assert_eq!(
+            size(&layout, "i"),
+            (100.0, 100.0),
+            "legacy={}",
+            !legacy.is_empty()
+        );
+    }
+}
