@@ -465,7 +465,7 @@ pub(crate) fn is_display_none(node: &StyledNode) -> bool {
 pub(crate) fn is_layout_whitespace_text(node: &StyledNode) -> bool {
     matches!(
         &node.node_type,
-        NodeType::Text(text) if text.chars().all(char::is_whitespace)
+        NodeType::Text(text) if text.chars().all(super::is_document_white_space)
     )
 }
 

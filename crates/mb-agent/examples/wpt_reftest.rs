@@ -27,6 +27,11 @@
 // differing pixels, note) and OUT_DIR/summary.tsv (per DIR), prints the
 // summary, and with --expect the tests whose status changed. Exit status
 // 1 when an expected PASS no longer passes.
+//
+// For diagnosis (off by default): MB_WPT_ONLY=part,part runs only the
+// tests whose path holds one of the parts; MB_WPT_DUMP=DIR writes every
+// page drawn (tests and references) to DIR as an 800×600 PPM named after
+// its path — 1.4MB each, so pair it with MB_WPT_ONLY.
 
 use mb_agent::{AgentBrowser, AgentConfig, ApproveMode, ClockMode};
 use std::{
@@ -91,6 +96,7 @@ fn main() -> ExitCode {
         eprintln!("{dir}: {found} reftests");
     }
 
+    tests.retain(|t| selected(t));
     let base = serve(wpt.clone());
     let mut runner = Runner::new(&base, &wpt);
     let started = Instant::now();
@@ -702,9 +708,16 @@ impl<'a> Runner<'a> {
             self.browser.settle();
             waited += 1;
         }
-        Ok(Shot {
-            pixels: self.browser.screenshot().pixels,
-        })
+        let pixels = self.browser.screenshot().pixels;
+        if let Ok(dir) = std::env::var("MB_WPT_DUMP") {
+            // Diagnosis only: a failed write is not the run's business.
+            let mut ppm = format!("P6 {WIDTH} {HEIGHT} 255\n").into_bytes();
+            for p in &pixels {
+                ppm.extend_from_slice(&[(p >> 16) as u8, (p >> 8) as u8, *p as u8]);
+            }
+            let _ = fs::write(Path::new(&dir).join(path.replace('/', "_") + ".ppm"), ppm);
+        }
+        Ok(Shot { pixels })
     }
 
     /// The root element still has class `reftest-wait`.
@@ -807,6 +820,14 @@ fn summarize(dirs: &[String], results: &[(String, TestResult)]) -> String {
 /// Print what changed against the expectations file; true if an
 /// expected PASS no longer passes — or is no longer run although its
 /// folder was (a test that vanished from the checkout).
+/// The test is in this run's MB_WPT_ONLY selection (every test without it).
+fn selected(path: &str) -> bool {
+    match std::env::var("MB_WPT_ONLY") {
+        Ok(only) => only.split(',').any(|part| path.contains(part)),
+        Err(_) => true,
+    }
+}
+
 fn compare_expectations(
     file: &str,
     dirs: &[String],
@@ -825,7 +846,7 @@ fn compare_expectations(
     let mut new = 0;
     let ran: std::collections::HashSet<&str> = results.iter().map(|(p, _)| p.as_str()).collect();
     for (&path, &was) in &expected {
-        let in_scope = dirs.iter().any(|d| path.starts_with(&format!("{d}/")));
+        let in_scope = dirs.iter().any(|d| path.starts_with(&format!("{d}/"))) && selected(path);
         if in_scope && !ran.contains(path) {
             let line = format!("{path} ({was} → not run)");
             if was == "PASS" {

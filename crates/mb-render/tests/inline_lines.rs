@@ -300,3 +300,73 @@ fn mixed_bold_and_link_paragraph_fills_its_lines() {
         );
     }
 }
+
+/// The x of the first text box reading `word`.
+fn text_x(layout: &LayoutBox, word: &str) -> f32 {
+    texts(layout)
+        .into_iter()
+        .find(|(text, _)| text.contains(word))
+        .unwrap_or_else(|| panic!("no text {word:?}"))
+        .1
+        .x
+}
+
+/// CSS Text 3 §4.1.2: collapsible spaces at the start of a line go away —
+/// on the first line too, and inside an element that starts it (WPT
+/// `block-in-inline-insert-*`: the reference's `<span>⏎ <span>One` drew a
+/// space before "One", the test none).
+#[test]
+fn white_space_at_a_line_start_collapses_away() {
+    for body in [
+        "<p>\n   One</p>",
+        "<p> <b>One</b></p>",
+        "<p><span>\n <span>One</span></span></p>",
+        "<p><span style=\"border-left:2px solid\"> One</span></p>",
+    ] {
+        let layout = lay_out(body, "");
+        let start = if body.contains("border") { 2.0 } else { 0.0 };
+        assert!(close(text_x(&layout, "One"), start), "{body:?}");
+    }
+}
+
+/// A space ending one element's text and a space starting the next
+/// collapse into one — the run crosses the element boundary (§4.1.1).
+#[test]
+fn white_space_collapses_across_element_boundaries() {
+    let single = lay_out("<p>One <span>Two</span></p>", "");
+    for body in [
+        "<p>One <span> Two</span></p>",
+        "<p><b>One </b> <span> Two</span></p>",
+    ] {
+        let layout = lay_out(body, "b { font-weight: normal; }");
+        assert!(
+            close(text_x(&layout, "Two"), text_x(&single, "Two")),
+            "{body:?}"
+        );
+    }
+}
+
+/// The spaces a line ends with go too, so a centred line centres on its
+/// letters (WPT `anonymous-box-generation-001`).
+#[test]
+fn white_space_at_a_line_end_does_not_shift_centred_text() {
+    let css = "p { width: 300px; text-align: center; }";
+    let bare = lay_out("<p>Filler Text</p>", css);
+    let spaced = lay_out("<p>\n  Filler Text\n  </p>", css);
+    assert!(close(text_x(&spaced, "Filler"), text_x(&bare, "Filler")));
+}
+
+/// `&nbsp;` is not collapsible white space: two keep two widths, and one
+/// at a line's start stays.
+#[test]
+fn no_break_spaces_keep_their_width() {
+    let layout = lay_out(
+        "<p><span id=one>\u{a0}x</span></p><p><span id=two>\u{a0}\u{a0}x</span></p>",
+        "",
+    );
+    let one = rects(&layout, "one")[0];
+    let two = rects(&layout, "two")[0];
+    let nbsp = render::measure_text_width("\u{a0}", 16.0);
+    assert!(nbsp > 0.0);
+    assert!(close(two.width - one.width, nbsp), "{one:?} {two:?}");
+}
