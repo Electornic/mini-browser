@@ -40,6 +40,9 @@ pub struct StyleChanges {
     /// Keys whose boxes moved or resized (or split into a different number
     /// of boxes).
     pub moved: BTreeSet<layout::BoxKey>,
+    /// Where a partial layout could have started, and whether it would
+    /// have held (compat round 8 4단계 — `boundary.rs`).
+    pub boundaries: super::boundary::Boundaries,
 }
 
 impl StyleChanges {
@@ -113,6 +116,8 @@ pub fn style_changes(old: &layout::LayoutBox, new: &layout::LayoutBox) -> StyleC
         .filter(|key| !old_boxes.contains_key(key))
         .copied()
         .collect();
+    let old_keys = old_boxes.keys().copied().collect();
+    changes.boundaries = super::boundary::boundaries(old, new, &changes, &old_keys);
     changes
 }
 

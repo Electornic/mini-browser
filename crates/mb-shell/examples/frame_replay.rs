@@ -234,6 +234,24 @@ fn describe_view(browser: &BrowserState) -> String {
         if !named.is_empty() {
             out.push_str(&format!("; e.g. {}", named.join(" ")));
         }
+        // Where a partial layout could have started (round 8 4단계).
+        let found = &changes.boundaries;
+        if !changes.paint_only() {
+            let at: Vec<String> = found
+                .boundaries
+                .iter()
+                .take(3)
+                .map(|key| browser.node_label(key.node))
+                .collect();
+            out.push_str(&format!(
+                "; partial layout {} at [{}], unbounded {}, changed outside {}, broken {}",
+                if found.would_hold() { "holds" } else { "no" },
+                at.join(" "),
+                found.unbounded.len(),
+                found.changed_outside.len(),
+                found.broken.len()
+            ));
+        }
     }
     if let Some(Err(difference)) = &report.check {
         out.push_str(&format!(" | CHECK FAILED: {difference}"));

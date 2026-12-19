@@ -14,12 +14,14 @@ use crate::{
 };
 use mb_dom::profile;
 
+mod boundary;
 mod caret;
 mod changes;
 mod hit;
 mod links;
 mod scroll;
 mod transforms;
+pub use boundary::{Boundaries, is_layout_boundary_style};
 pub use caret::{
     caret_commands_for_focused_input, composition_underline_commands, field_caret_rect,
     link_decoration_commands,

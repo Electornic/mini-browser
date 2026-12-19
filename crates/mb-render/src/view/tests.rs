@@ -1176,3 +1176,148 @@ fn a_box_that_goes_away_is_counted() {
     assert!(!changes.disappeared.is_empty());
     assert!(!changes.paint_only());
 }
+
+// ---- compat round 8 4단계: where a partial layout could start -----------
+
+/// The key of the first box whose element is `tag`.
+fn key_of_tag(b: &layout::LayoutBox, tag: &str) -> Option<layout::BoxKey> {
+    if let Some(styled) = b.styled_node()
+        && matches!(&styled.node_type, NodeType::Element(e) if e.tag_name == tag)
+    {
+        return Some(layout::BoxKey::of(styled));
+    }
+    b.children.iter().find_map(|child| key_of_tag(child, tag))
+}
+
+fn toc(class: &str) -> String {
+    format!(
+        r#"<html><body><div class="row"><nav><ul><li class="{class}">one</li><li>two</li></ul></nav>
+           <main><p>article</p></main></div></body></html>"#
+    )
+}
+
+#[test]
+fn a_change_inside_a_fixed_size_scroller_stays_inside_it() {
+    let css = ".row { display: flex } nav { width: 120px; height: 200px; overflow: auto; flex: none } \
+               .on { font-weight: bold; padding-left: 12px }";
+    let before = page_view(&toc(""), css);
+    let after = page_view(&toc("on"), css);
+    let changes = style_changes(&before.layout_root, &after.layout_root);
+    assert!(!changes.paint_only());
+    let found = &changes.boundaries;
+    let nav = key_of_tag(&before.layout_root, "nav").unwrap();
+    assert_eq!(found.boundaries, [nav].into(), "{found:?}");
+    assert!(found.would_hold(), "{found:?}");
+}
+
+#[test]
+fn no_boundary_without_a_fixed_size_and_a_clip() {
+    let unbounded = [
+        // No clip: its content's minimum reaches the flex row.
+        ".row { display: flex } nav { width: 120px; height: 200px; flex: none }",
+        // Content height.
+        ".row { display: flex } nav { width: 120px; overflow: auto; flex: none }",
+        // A fixed box inside is placed against the viewport.
+        ".row { display: flex } nav { width: 120px; height: 200px; overflow: auto } \
+         li { position: fixed }",
+    ];
+    for css in unbounded {
+        let css = format!("{css} .on {{ font-weight: bold; padding-left: 12px }}");
+        let before = page_view(&toc(""), &css);
+        let after = page_view(&toc("on"), &css);
+        let found = style_changes(&before.layout_root, &after.layout_root).boundaries;
+        assert!(!found.would_hold(), "{css}: {found:?}");
+        assert!(!found.unbounded.is_empty(), "{css}: {found:?}");
+    }
+    // The boundary's own size changing moves it: outside.
+    let css = ".row { display: flex } nav { width: 120px; height: 200px; overflow: auto } \
+               .on { padding-left: 12px } main.wide { width: 300px }";
+    let before = page_view(&toc(""), css);
+    let after = page_view(&toc("on").replace("<main>", r#"<main class="wide">"#), css);
+    let found = style_changes(&before.layout_root, &after.layout_root).boundaries;
+    assert!(!found.would_hold(), "{found:?}");
+}
+
+#[test]
+fn a_box_that_comes_into_a_boundary_and_one_that_breaks_it() {
+    let css = ".row { display: flex } nav { width: 120px; height: 200px; overflow: auto; flex: none } \
+               .hide { display: none } .out { position: fixed }";
+    let page = |class: &str| {
+        format!(
+            r#"<html><body><div class="row"><nav><ul><li>one</li></ul><p class="{class}">two</p></nav>
+               <main><p>article</p></main></div></body></html>"#
+        )
+    };
+    // A direct child of the scroller comes in: the scroller, whose own
+    // style stayed, is its boundary.
+    let before = page_view(&page("hide"), css);
+    let after = page_view(&page(""), css);
+    let found = style_changes(&before.layout_root, &after.layout_root).boundaries;
+    let nav = key_of_tag(&before.layout_root, "nav").unwrap();
+    assert_eq!(found.boundaries, [nav].into(), "{found:?}");
+    assert!(found.would_hold(), "{found:?}");
+    // A box inside becomes fixed: the scroller is no boundary in the new
+    // view.
+    let after = page_view(&page("out"), css);
+    let before = page_view(&page(""), css);
+    let found = style_changes(&before.layout_root, &after.layout_root).boundaries;
+    assert!(!found.broken.is_empty(), "{found:?}");
+    assert!(!found.would_hold(), "{found:?}");
+}
+
+#[test]
+fn a_box_moved_out_of_the_boundary_is_outside_it() {
+    fn by_id(document: &dom::Document, node: dom::NodeId, id: &str) -> Option<dom::NodeId> {
+        if document
+            .element_data(node)
+            .is_some_and(|e| e.attributes.get("id").map(String::as_str) == Some(id))
+        {
+            return Some(node);
+        }
+        let children = document.get(node)?.children.clone();
+        children
+            .into_iter()
+            .find_map(|child| by_id(document, child, id))
+    }
+    let css = ".row { display: flex } nav { width: 120px; height: 200px; overflow: auto; flex: none } \
+               aside { width: 100px; height: 100px; overflow: hidden; flex: none } \
+               .on { font-weight: bold; padding-left: 12px }";
+    let html = r#"<html><body><div class="row"><nav><ul><li id="li">one</li></ul><p id="mv">moving</p></nav>
+                  <aside id="box">x</aside><main><p>article</p></main></div></body></html>"#;
+    let mut document = html::parse(html).unwrap();
+    let sheet = css::parse(css).unwrap();
+    let build = |document: &dom::Document| {
+        build_document_view(
+            document,
+            std::slice::from_ref(&sheet),
+            400,
+            300,
+            None,
+            &HashMap::new(),
+            style::InteractionState::default(),
+        )
+        .unwrap()
+    };
+    let before = build(&document);
+    let root = *document.roots().last().unwrap();
+    let (li, mv, aside) = (
+        by_id(&document, root, "li").unwrap(),
+        by_id(&document, root, "mv").unwrap(),
+        by_id(&document, root, "box").unwrap(),
+    );
+    document
+        .element_data_mut(li)
+        .unwrap()
+        .attributes
+        .insert("class".into(), "on".into());
+    document.detach(mv);
+    document.append_child(aside, mv).unwrap();
+    let after = build(&document);
+    let found = style_changes(&before.layout_root, &after.layout_root).boundaries;
+    let moved = layout::BoxKey {
+        node: mv,
+        part: None,
+    };
+    assert!(found.changed_outside.contains(&moved), "{found:?}");
+    assert!(!found.would_hold(), "{found:?}");
+}
