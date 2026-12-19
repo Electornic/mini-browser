@@ -947,3 +947,40 @@ fn a_native_keyword_width_reads_percentage_heights_against_its_parent() {
         assert_eq!(content.width, 80.0, "legacy={}", !legacy.is_empty());
     }
 }
+
+#[test]
+fn a_fit_content_flex_item_still_grows() {
+    // Codex review on PR #7: `fit-content` became a `max-width` on the
+    // taffy side, which stopped `flex-grow` (50 instead of 400).
+    for legacy in ["", LEGACY] {
+        let layout = page(
+            &format!(
+                r#"<div class="row"><div class="item"><div class="c"></div></div></div>{legacy}"#
+            ),
+            ".row { display: flex; width: 400px; } \
+             .item { width: fit-content; flex-grow: 1; } .c { width: 50px; height: 10px; }",
+            (800.0, 600.0),
+        );
+        let item = by_class(&layout, "item").dimensions.content;
+        assert_eq!(item.width, 400.0, "legacy={}", !legacy.is_empty());
+    }
+}
+
+#[test]
+fn a_wrapping_columns_width_reads_flex_bases_in_the_box_sizing_box() {
+    // Codex review on PR #7: a `border-box` item's 50px basis is its border
+    // box, so two fit one 100px column (50 wide) — not 70px each (80).
+    for legacy in ["", LEGACY] {
+        let layout = page(
+            &format!(
+                r#"<div class="col"><div class="a"></div><div class="b"></div></div>{legacy}"#
+            ),
+            ".col { display: flex; flex-flow: column wrap; height: 100px; width: max-content; } \
+             .a, .b { box-sizing: border-box; padding: 10px 0; flex: 0 0 50px; min-height: 0; } \
+             .a { width: 50px; } .b { width: 30px; }",
+            (800.0, 600.0),
+        );
+        let content = by_class(&layout, "col").dimensions.content;
+        assert_eq!(content.width, 50.0, "legacy={}", !legacy.is_empty());
+    }
+}

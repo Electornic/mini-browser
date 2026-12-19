@@ -624,7 +624,13 @@ fn column_wrap_lines_width(
                 let edges = super::edge_sizes(child, "margin", 0.0);
                 let padding = super::edge_sizes(child, "padding", 0.0);
                 let border = super::edge_sizes(child, "border", 0.0);
-                clamp_height(child, basis.resolve(definite.unwrap_or(0.0)))
+                // The basis is in the item's box-sizing box.
+                let vertical = padding.top + padding.bottom + border.top + border.bottom;
+                let mut content = basis.resolve(definite.unwrap_or(0.0));
+                if super::properties::is_border_box(child) {
+                    content = (content - vertical).max(0.0);
+                }
+                clamp_height(child, content)
                     + edges.top
                     + edges.bottom
                     + padding.top

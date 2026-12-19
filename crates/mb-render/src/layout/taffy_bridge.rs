@@ -277,6 +277,19 @@ fn apply_content_keyword_width(node: &StyledNode, style: &mut Style) {
     }
 }
 
+fn is_row_flex(node: &StyledNode) -> bool {
+    super::flex::is_flex_container(node)
+        && matches!(
+            flex_direction_value(node),
+            FlexDirection::Row | FlexDirection::RowReverse
+        )
+}
+
+fn is_fit_content_width(node: &StyledNode) -> bool {
+    super::has_content_keyword_width(node)
+        && matches!(node.value("width"), Some(Value::Keyword(k)) if k != "max-content")
+}
+
 fn dimension_with_intrinsic(css: Option<&Value>, intrinsic: Option<f32>) -> Dimension {
     // CSS values always win; the intrinsic fallback only kicks in when CSS
     // would otherwise resolve to `auto`. Used so img/input/textarea pull
@@ -968,6 +981,17 @@ fn build_taffy_node(
                     let id = with_containing_block_height(children_height, || {
                         build_taffy_node(tree, child, block_flow)
                     })?;
+                    // A `fit-content` row flex item: its `max-width` cap
+                    // (`apply_content_keyword_width`) would stop
+                    // `flex-grow`; `auto` already sizes a row item from its
+                    // max-content (Codex review on PR #7).
+                    if is_row_flex(node)
+                        && is_fit_content_width(child)
+                        && let Ok(mut style) = tree.style(id).cloned()
+                    {
+                        style.max_size.width = lpa_or_auto(child.value("max-width"));
+                        tree.set_style(id, style).ok()?;
+                    }
                     // A block `<svg>` with only a ratio fills the block's
                     // width (compat round 7 3e — `svg_fill_size`); as a
                     // flex or grid item it keeps its 300×150.
