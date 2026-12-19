@@ -60,6 +60,9 @@ struct Frame {
     times: Option<mb_page::view::BuildTimes>,
     paint_only: Option<bool>,
     check_failed: bool,
+    /// Freeing the view the frame's rebuild let go of, after the frame
+    /// (round 8 1d — not in `ms`, as the shell frees it once presented).
+    freed_ms: Option<f64>,
 }
 
 struct Bench {
@@ -90,6 +93,11 @@ impl Bench {
         let started = Instant::now();
         let _ = self.browser.display_scene(WIDTH, HEIGHT, &input);
         let ms = started.elapsed().as_secs_f64() * 1000.0;
+        let freed_ms = self.browser.take_retired_view().map(|retired| {
+            let freeing = Instant::now();
+            drop(retired);
+            freeing.elapsed().as_secs_f64() * 1000.0
+        });
         let report = self.browser.last_view_report();
         self.frames.push(Frame {
             ms,
@@ -98,6 +106,7 @@ impl Bench {
             times: report.times,
             paint_only: report.changes.as_ref().map(|c| c.paint_only()),
             check_failed: matches!(report.check, Some(Err(_))),
+            freed_ms,
         });
     }
 
@@ -149,6 +158,15 @@ impl Bench {
                 "  rebuilds that changed paint only: {} of {}",
                 diffs.iter().filter(|&&p| p).count(),
                 diffs.len()
+            );
+        }
+        let mut freed: Vec<f64> = frames.iter().filter_map(|f| f.freed_ms).collect();
+        if !freed.is_empty() {
+            freed.sort_by(f64::total_cmp);
+            println!(
+                "  freed after the frame (1d, not in the times above): {} frames, median {:.1} ms",
+                freed.len(),
+                freed[freed.len() / 2]
             );
         }
         let failed = frames.iter().filter(|f| f.check_failed).count();

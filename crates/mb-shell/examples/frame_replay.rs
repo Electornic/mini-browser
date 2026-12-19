@@ -66,6 +66,10 @@ struct Sample {
     damage: f32,
     /// How the frame got its view, and what that took (round 8 0a).
     view: String,
+    /// Freeing the view a rebuild let go of, after the frame (round 8 1d
+    /// — the shell drops it once the frame is presented; not in
+    /// `total_ms`). `None` when nothing was retired.
+    freed_ms: Option<f64>,
 }
 
 const SPIKE_MS: f64 = 50.0;
@@ -120,6 +124,11 @@ impl Replay {
         self.canvas.paint_scene(&scene, w, h, self.scale);
         let _ = self.browser.ime_request();
         let done = Instant::now();
+        let freed_ms = self.browser.take_retired_view().map(|retired| {
+            let freeing = Instant::now();
+            drop(retired);
+            ms(freeing.elapsed())
+        });
         // How much of the window was rastered (a scroll's blit moves the
         // rest).
         let damage = self.canvas.report().rastered as f32 / (w * h) as f32;
@@ -132,6 +141,7 @@ impl Replay {
             total_ms: ms(done - started),
             damage,
             view,
+            freed_ms,
         });
         self.browser.next_frame_delay(self.clock_ms())
     }
@@ -331,6 +341,16 @@ fn summary(samples: &[Sample]) {
                 pick(&|s| s.raster_ms, 0.5),
             );
         }
+    }
+    let mut freed: Vec<f64> = samples.iter().filter_map(|s| s.freed_ms).collect();
+    if !freed.is_empty() {
+        freed.sort_by(f64::total_cmp);
+        println!(
+            "freed after the frame (round 8 1d, not in the times above): {} frames, median {:.1} ms, max {:.1} ms",
+            freed.len(),
+            freed[(freed.len() - 1) / 2],
+            freed[freed.len() - 1],
+        );
     }
     if std::env::var_os("MB_REPLAY_LIST").is_some() {
         println!(

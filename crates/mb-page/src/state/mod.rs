@@ -220,6 +220,9 @@ pub struct BrowserState {
     // page commands (see `display_list()`), so they don't participate in the
     // key — that keeps the cache hit rate high during normal idle.
     cached_view: Option<CachedView>,
+    // A view the cache let go of, freed after the frame is presented
+    // (compat round 8 1d — `frame.rs` `retire_view`).
+    retired_view: Option<Rc<DocumentView>>,
 
     // In-flight navigation kicked off via `async_runtime::handle().spawn_blocking`.
     // `display_list()` polls this at the top of every frame; when the worker
@@ -477,6 +480,7 @@ impl BrowserState {
             external_scripts,
             content_language: None,
             cached_view: None,
+            retired_view: None,
             pending_navigation: None,
             pending_images: None,
             expected_images: Vec::new(),

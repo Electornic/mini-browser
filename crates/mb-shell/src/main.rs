@@ -48,6 +48,11 @@ fn main() {
         profile::time_block("frame::rasterize_into", || {
             frame.present_scene(&scene);
         });
+        // Free the view a rebuild let go of once the frame is shown, not
+        // before (compat round 8 1d — enwiki ~31 ms a rebuilt frame).
+        if let Some(retired) = browser.take_retired_view() {
+            frame.after_present(move || drop(retired));
+        }
         // The input method: on in a text field / the address bar, off in
         // a password field (compat round 5 1e).
         let ime = browser.ime_request();
