@@ -35,7 +35,13 @@ pub fn is_inherited(name: &str) -> bool {
 
 /// Properties that never move a box in this engine. A border's colour is
 /// here but its style and width are not (`border-style: none` takes the
-/// width away); `visibility: hidden` keeps the box's space.
+/// width away); `visibility: hidden` keeps the box's space. `transform`
+/// and `filter` are not: going from `none` to a value makes the box the
+/// containing block of its `position: fixed` descendants
+/// (`layout::establishes_fixed_containing_block`), and a transformed
+/// inline stops splitting across lines (`line_flow::flows_through`) — the
+/// transform properties, `filter`, `backdrop-filter` and `will-change`
+/// stay layout until a contextual check can tell a value ↔ value change.
 const PAINT_PROPERTIES: &[&str] = &[
     "color",
     "background-color",
@@ -65,18 +71,10 @@ const PAINT_PROPERTIES: &[&str] = &[
     "caret-color",
     "accent-color",
     "z-index",
-    "transform",
-    "transform-origin",
-    "translate",
-    "rotate",
-    "scale",
-    "filter",
-    "backdrop-filter",
     "mix-blend-mode",
     "clip-path",
     "mask-image",
     "-webkit-mask-image",
-    "will-change",
     "user-select",
     "-webkit-user-select",
 ];

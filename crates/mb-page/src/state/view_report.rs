@@ -180,25 +180,27 @@ impl BrowserState {
         };
     }
 
-    /// Style, layout and paint from the root for this frame's inputs —
-    /// the sheet list refreshed first if the document changed since it last
-    /// was (a no-op on a hover/focus-only miss).
+    /// The interaction state the style pass sees this frame.
+    pub(super) fn interaction_state(&self, active: bool) -> style::InteractionState {
+        interaction_of(
+            self.hovered_node,
+            self.focused_node_id(),
+            self.focus_from_keyboard,
+            active,
+        )
+    }
+
+    /// Style, layout and paint from the root for these inputs — the sheet
+    /// list refreshed first if the document changed since it last was (a
+    /// no-op on a hover/focus-only miss).
     pub(super) fn build_whole_view(
         &mut self,
         revision: u64,
         viewport_width: usize,
         page_height: usize,
-        active: bool,
+        interaction: style::InteractionState,
     ) -> Result<DocumentView, String> {
         self.refresh_stylesheets(revision);
-        let interaction = style::InteractionState {
-            hover: self.hovered_node,
-            focus: self.focused_node_id(),
-            // :active lights up only while the mouse is held over the same
-            // node :hover already named.
-            active: if active { self.hovered_node } else { None },
-            focus_visible: self.focus_from_keyboard,
-        };
         profile::time_block("frame::build_document_view", || {
             let document = self.parsed_document.borrow();
             build_document_view(
@@ -215,48 +217,57 @@ impl BrowserState {
 
     /// Under `MB_INCREMENTAL_CHECK=1`: [`Self::check_view_against_whole`]
     /// for a view a fast path produced, the difference printed.
-    pub(super) fn incremental_check(
-        &mut self,
-        view: &DocumentView,
-        viewport_width: usize,
-        page_height: usize,
-        active: bool,
-    ) -> Option<Result<(), String>> {
+    pub(super) fn incremental_check(&mut self) -> Option<Result<(), String>> {
         env::var_os("MB_INCREMENTAL_CHECK")?;
-        let result = self.compare_with_whole(view, viewport_width, page_height, active);
+        let result = self.check_view_against_whole();
         if let Err(difference) = &result {
             eprintln!("[mb-incremental] fast view differs from a whole build: {difference}");
         }
         Some(result)
     }
 
-    /// Whether the cached view is what a whole build for the same inputs
-    /// would give: the same display list, scrollable height and link
-    /// targets. `Err` names the first difference. For tests of the fast
-    /// paths (docs/compat-round8.md D5); `Ok` when there is no view.
-    pub fn check_view_against_whole(
-        &mut self,
-        viewport_width: usize,
-        viewport_height: usize,
-    ) -> Result<(), String> {
+    /// Whether the cached view is what a whole build for the inputs it was
+    /// made for would give — its revision's document, its viewport, and its
+    /// hover, focus and press (a frame moves `:hover` after building its
+    /// view, so the live state may already be the next frame's): the same
+    /// display list, scrollable height and link targets. `Err` names the
+    /// first difference. For tests of the fast paths (docs/compat-round8.md
+    /// D5); `Ok` when there is no view.
+    pub fn check_view_against_whole(&mut self) -> Result<(), String> {
         let Some(cached) = self.cached_view.as_ref() else {
             return Ok(());
         };
-        let (view, active) = (Rc::clone(&cached.view), cached.active);
-        let page_height = (viewport_height as f32 - CHROME_HEIGHT).max(0.0) as usize;
-        self.compare_with_whole(&view, viewport_width, page_height, active)
+        let view = Rc::clone(&cached.view);
+        let (revision, width, page_height) =
+            (cached.revision, cached.viewport_width, cached.page_height);
+        let interaction = interaction_of(
+            cached.hover,
+            cached.focus,
+            cached.focus_from_keyboard,
+            cached.active,
+        );
+        if self.parsed_document.borrow().revision() != revision {
+            // The document moved on since; nothing to compare against.
+            return Ok(());
+        }
+        let whole = self.build_whole_view(revision, width, page_height, interaction)?;
+        compare_views(&view, &whole)
     }
+}
 
-    fn compare_with_whole(
-        &mut self,
-        view: &DocumentView,
-        viewport_width: usize,
-        page_height: usize,
-        active: bool,
-    ) -> Result<(), String> {
-        let revision = self.parsed_document.borrow().revision();
-        let whole = self.build_whole_view(revision, viewport_width, page_height, active)?;
-        compare_views(view, &whole)
+fn interaction_of(
+    hover: Option<NodeId>,
+    focus: Option<NodeId>,
+    focus_visible: bool,
+    active: bool,
+) -> style::InteractionState {
+    style::InteractionState {
+        hover,
+        focus,
+        // :active lights up only while the mouse is held over the same
+        // node :hover already named.
+        active: if active { hover } else { None },
+        focus_visible,
     }
 }
 

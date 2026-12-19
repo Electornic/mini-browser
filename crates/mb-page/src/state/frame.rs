@@ -201,7 +201,7 @@ impl BrowserState {
         // Only a typed value changed (compat round 7 4e): repaint.
         if let Some(view) = self.repaint_value_edit(revision, viewport_width, page_height, same_key)
         {
-            let check = self.incremental_check(&view, viewport_width, page_height, active);
+            let check = self.incremental_check();
             self.note_view(ViewPath::ValueRepaint, Some(cause), check);
             return view;
         }
@@ -235,7 +235,9 @@ impl BrowserState {
         // Wall clock for the `[mb-budget]` watchdog only — stderr, never
         // observations (the determinism exception in state/budget.rs).
         let started = std::time::Instant::now();
-        let layout_result = self.build_whole_view(revision, viewport_width, page_height, active);
+        let interaction = self.interaction_state(active);
+        let layout_result =
+            self.build_whole_view(revision, viewport_width, page_height, interaction);
         let media_results = media_bitset(&self.parsed_stylesheets, &media);
         let url = self.current_url.as_ref().map(|u| u.to_string());
         if let Some(line) =

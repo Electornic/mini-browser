@@ -27,12 +27,16 @@ use std::collections::{BTreeMap, HashMap};
 use std::time::Instant;
 
 use mb_page::input::WindowInput;
-use mb_page::state::{BrowserState, ViewPath};
+use mb_page::state::{BrowserState, ViewPath, install_fonts};
 
 const WIDTH: usize = 1280;
 const HEIGHT: usize = 800;
 
 fn main() {
+    // Shaped text, as the window and `frame_replay` measure it: without a
+    // font system, layout falls back to its toy text measure (no line
+    // breaking, bold as wide as regular).
+    install_fonts(&[]);
     let args: Vec<String> = std::env::args().skip(1).collect();
     let pages: Vec<&str> = if args.is_empty() {
         vec!["toc", "toc-paint", "search"]
