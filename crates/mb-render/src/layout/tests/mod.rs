@@ -9,6 +9,7 @@ mod box_tree;
 mod contents;
 mod flex;
 mod grid;
+mod images;
 mod layout_values;
 mod margins_lines_floats;
 mod percent_heights;

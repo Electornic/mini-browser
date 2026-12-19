@@ -137,11 +137,13 @@ pub fn build_document_view(
                 _ => false,
             });
     let layout = profile::time_block("view::layout_tree", || {
-        layout::layout_tree_with_viewport(
-            styled,
-            viewport_width as f32,
-            Some(viewport_height as f32),
-        )
+        layout::with_natural_image_sizes(images, current_url, || {
+            layout::layout_tree_with_viewport(
+                styled,
+                viewport_width as f32,
+                Some(viewport_height as f32),
+            )
+        })
     });
     let (clips, scrolls) = profile::time_block("view::compute_clips", || {
         layout::compute_clips_and_scrolls(&layout)

@@ -1,6 +1,6 @@
 # WPT reftest 러너 — 화면이 맞게 그려졌나를 숫자로
 
-> 상태: **0단계(엔진 수리)·1단계(러너)·출발선 완료(2026-12-19, 라벨 `wpt-base`)**. 기대 결과의 현재 라벨은 **`wpt-margins`**(44.1% — 아래 "레거시 블록 경로의 여백 겹침"). 근거는 메인 세션의 조사(2026-12-19, "화면 완성도 테스트 방안")와 그 시험 러너 — 테스트는 새로 쓰지 않고 [WPT](https://github.com/web-platform-tests/wpt) reftest 를 가져다 쓰고, 우리는 돌리는 작은 러너만 만든다(Servo·Ladybird·Blitz 와 같은 길).
+> 상태: **0단계(엔진 수리)·1단계(러너)·출발선 완료(2026-12-19, 라벨 `wpt-base`)**. 기대 결과의 현재 라벨은 **`wpt-images`**(45.5% — 아래 "그림의 원래 크기와 비율"). 근거는 메인 세션의 조사(2026-12-19, "화면 완성도 테스트 방안")와 그 시험 러너 — 테스트는 새로 쓰지 않고 [WPT](https://github.com/web-platform-tests/wpt) reftest 를 가져다 쓰고, 우리는 돌리는 작은 러너만 만든다(Servo·Ladybird·Blitz 와 같은 길).
 
 ## 왜
 
@@ -135,6 +135,29 @@ HTML 은 `<body>`·`<frameset>` 의 `onload`·`onerror`·`onresize`·`onscroll`�
 새로 통과 34, 새로 깨짐 0 — flexbox 23(`gap`·`flex-wrap`·`flexbox-safe-overflow-position`·`display-none` 등)·normal-flow 8·box-display 3. 위쪽 겹침만으로 34 가 모두 나왔고 아래쪽 겹침은 숫자를 바꾸지 않았다(맞는 규칙이라 같이 넣음). `#reference-overlapped-red` 를 쓰는 테스트(이 네 폴더 102개)는 16 통과·84 실패·2 시간초과 — 나머지는 각자의 원인(예: `flex-aspect-ratio-img-*` 는 그림 비율)이 남았다. 두 번 돌려 결과가 같았다.
 
 **실사이트 영향**: 거의 모든 페이지의 `<body>` 가 이 경로라 첫 블록 자식에 위 여백이 있는 페이지는 위쪽이 `<body>` 여백(보통 8px)만큼 올라간다 — Chrome 쪽으로 가는 변화지만 코퍼스 회귀 확인(MacBook)에서 차이가 날 것이다.
+
+## 그림의 원래 크기와 비율 — `wpt-images` (2026-12-19, 클라우드 리눅스)
+
+`flex-aspect-ratio-img-*`(0/32)의 원인은 플렉스가 아니라 더 아래였다: **레이아웃이 그림의 원래 크기를 몰랐다.** 페이지가 받은 그림(`LoadedImage`)은 paint 만 썼고, 레이아웃은 모든 `<img>` 를 `width`/`height` 속성이나 200×150 으로 놓았다 — 100×100 그림에 `height: 100px` 를 주면 200×100 상자가 됐다.
+
+- `layout::with_natural_image_sizes`: 뷰 빌더(`view::build_document_view`)가 한 레이아웃 동안 그림들의 픽셀 크기를 빌려준다. 열쇠는 paint 와 같다(`src` 가 `://` 를 담으면 그대로, 아니면 페이지 URL 로 푼 것). 그림이 늦게 오면(창의 `progressive_load`) 뷰 캐시가 비워져 다시 배치된다 — 이미 그런 길.
+- `intrinsic_width`/`intrinsic_height`: `<img>` 는 속성 → 원래 크기 → 200×150 순. SVG 는 래스터 크기(올림·4096 상한)가 아니라 자기 크기(`LoadedImage::natural`). `aspect_ratio`: CSS `aspect-ratio` 가 비율이 아니면 `<img>` 의 원래 비율(받은 그림, 없으면 `width`/`height` 속성 — HTML 의 `aspect-ratio: auto w / h`). 그래서 한 변만 정해지면 다른 변이 비율로 따라오고(5a 의 비율 길 그대로), 비율이 있는 `<img>` 는 taffy 에선 경계 잎이 된다.
+- 높이 한계의 전이(CSS 2.1 §10.4 표의 높이 줄): `height` 없이 원래 크기로 놓일 때 `max-height`/`min-height` 가 비율을 거쳐 폭을 정한다(`transfer_height_limits`). 폭 한계는 원래대로 `clamp_width` 가 맡고 높이가 비율로 따라온다.
+- 옛 플렉스(`flex.rs`): 한 줄짜리 행에서 정해진 높이로 늘어나는 비율 있는 항목은 그 높이에서 비율로 기본 크기를 얻는다(css-flexbox §9.2 3B). taffy 쪽은 이미 그렇게 한다.
+
+| 폴더 | 테스트 | PASS | FAIL | BLANK | TIMEOUT | 통과율 | `wpt-margins` |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `css/css-flexbox` | 1,028 | 478 | 528 | 16 | 6 | 46.5% | 44.4% |
+| `css/CSS2/box-display` | 120 | 83 | 37 | 0 | 0 | 69.2% | 69.2% |
+| `css/CSS2/floats` | 132 | 31 | 101 | 0 | 0 | 23.5% | 23.5% |
+| `css/CSS2/normal-flow` | 753 | 333 | 420 | 0 | 0 | 44.2% | 43.3% |
+| 합계 | 2,033 | **925** | 1,086 | 16 | 6 | **45.5%** | 44.1% |
+
+새로 통과 30 — `flex-aspect-ratio-img-*` 17(0 → 17/32), 그 밖에 normal-flow 의 대체 요소 높이·폭 7(`block-replaced-height-002`·`inline-replaced-width-017` 등)·flexbox 6. 새로 깨짐 1: `flex-abspos-inset-nested-001` — `top: 0; bottom: 0` 인 absolute 플렉스 안의 1×1 그림이 200×200 으로 늘어나야 하는데, absolute 상자의 shrink-to-fit 폭을 높이가 정해지기 전에 재서(2패스 `resolve_inset_height` 가 1패스 폭을 고정) 폭이 그림 원래 폭(1px)에 남는다. 예전엔 그림이 늘 200px 폭이라 우연히 맞았다. 두 번 돌려 결과가 같았다.
+
+**남은 `flex-aspect-ratio-img` 15** — 원인이 따로다: `src="data:image/svg+xml,…"` 그림 8개(`data:` URL 그림을 아예 안 받는다 — `Url` 이 http(s) 만), 인라인 `<svg viewBox>` 2개(원래 크기 없는 SVG 의 크기), `writing-mode: vertical-lr` 1개, 스크립트가 이름 붙은 요소를 전역으로 쓰다 끝나지 않는 시간초과 2개, `%` 높이 그림의 세로 플렉스 1개(`column-004`), `min-width: auto` 의 지정 크기 제안 1개(`row-017`).
+
+**실사이트 영향**: 크기 속성도 CSS 크기도 없는 그림이 200×150 대신 원래 크기로 놓인다(Chrome 과 같음) — 추적 픽셀(1×1)은 빈 칸을 남기지 않고, 큰 그림은 `max-width` 가 없으면 원래 폭이 된다. 코퍼스 비교에서 차이가 크게 날 것이다.
 
 ## 못 한 것·알아 둘 것
 

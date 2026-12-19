@@ -141,6 +141,7 @@ fn view_with_image(html_source: &str, css_source: &str) -> DocumentView {
     let sheet = css::parse(css_source).unwrap();
     let base = url::Url::parse("http://t/").unwrap();
     let image = resource::LoadedImage {
+        natural: None,
         url: url::Url::parse("http://t/a.png").unwrap(),
         width: 2,
         height: 2,

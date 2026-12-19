@@ -15,6 +15,8 @@ pub use box_tree::StyledRoot;
 pub mod clip;
 mod flex;
 mod grid;
+mod images;
+pub use images::with_natural_image_sizes;
 mod inline;
 mod line_clamp;
 mod line_flow;
@@ -363,8 +365,24 @@ pub fn collapsed_text(node: &StyledNode, raw: &str) -> String {
 pub(super) fn intrinsic_width(node: &StyledNode) -> Option<f32> {
     match &node.node_type {
         // Images need a visible box even when no author CSS width is provided.
+        // An image's natural width (its loaded picture) when it has no
+        // `width` attribute; 200 while there is neither.
         NodeType::Element(element) if element.tag_name == "img" => {
-            attribute_length(element, "width").or(Some(200.0))
+            // With a definite height the width follows the ratio — taffy
+            // reads this as the leaf's width (`boundary_taffy_style`).
+            // Only a px height here: this is also read while the taffy
+            // tree is built, before the parent's height is the containing
+            // block's — a percentage then resolves against the wrong one.
+            if attribute_length(element, "width").is_none()
+                && length_like(node, "height").is_some_and(|height| !height.has_percent())
+                && let Some(width) = ratio_content_width(node, 0.0)
+            {
+                return Some(width);
+            }
+            let width = attribute_length(element, "width")
+                .or_else(|| images::natural_size(node).map(|(width, _)| width))
+                .unwrap_or(200.0);
+            Some(transfer_height_limits(node, width))
         }
         NodeType::Element(element) if element.tag_name == "svg" => {
             Some(properties::svg_intrinsic_size(node, element).0)
@@ -381,6 +399,28 @@ pub(super) fn intrinsic_width(node: &StyledNode) -> Option<f32> {
     }
 }
 
+/// A replaced box's width at its natural size, moved by its height limits
+/// through its ratio (CSS 2.1 §10.4's table, the height rows): with no
+/// `height`, a `max-height: 100px` on a 200×200 picture makes it 100 wide,
+/// not 200 wide and 100 tall. The width limits are the caller's
+/// (`clamp_width`, which knows the containing block); the height then
+/// follows the ratio.
+fn transfer_height_limits(node: &StyledNode, width: f32) -> f32 {
+    let Some(ratio) = aspect_ratio(node) else {
+        return width;
+    };
+    if properties::height_value(node, "height").is_some() {
+        return width;
+    }
+    let height = width / ratio;
+    let limited = clamp_height(node, height);
+    if (limited - height).abs() < 0.01 {
+        width
+    } else {
+        limited * ratio
+    }
+}
+
 pub(super) fn intrinsic_height(node: &StyledNode) -> f32 {
     match &node.node_type {
         // Comments never reach the styled tree (style_tree_inner skips them).
@@ -389,7 +429,9 @@ pub(super) fn intrinsic_height(node: &StyledNode) -> f32 {
         NodeType::Text(_) => length_value(node, "font-size", 0.0).unwrap_or(16.0),
         // Images also get a default height so the renderer has an area to paint into.
         NodeType::Element(element) if element.tag_name == "img" => {
-            attribute_length(element, "height").unwrap_or(150.0)
+            attribute_length(element, "height")
+                .or_else(|| images::natural_size(node).map(|(_, height)| height))
+                .unwrap_or(150.0)
         }
         NodeType::Element(element) if element.tag_name == "svg" => {
             properties::svg_intrinsic_size(node, element).1

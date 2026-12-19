@@ -30,6 +30,7 @@ fn paints_background_image_from_url() {
     images.insert(
         resolved.to_string(),
         crate::resource::LoadedImage {
+            natural: None,
             url: resolved,
             width: 2,
             height: 2,
@@ -347,6 +348,7 @@ fn sprite_commands(css: &str) -> Vec<DisplayCommand> {
     images.insert(
         resolved.to_string(),
         crate::resource::LoadedImage {
+            natural: None,
             url: resolved,
             width: 4,
             height: 4,
@@ -503,6 +505,7 @@ fn background_position_emits_image_with_source_offset() {
     images.insert(
         resolved.to_string(),
         crate::resource::LoadedImage {
+            natural: None,
             url: resolved,
             width: 30,
             height: 30,
@@ -561,6 +564,7 @@ fn hn_votearrow_inline_block_paints_sprite_via_background_shorthand() {
     images.insert(
         resolved.to_string(),
         crate::resource::LoadedImage {
+            natural: None,
             url: resolved,
             width: 1,
             height: 1,

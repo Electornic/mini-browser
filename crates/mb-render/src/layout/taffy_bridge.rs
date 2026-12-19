@@ -1003,6 +1003,32 @@ fn boundary_taffy_style(node: &StyledNode) -> Style {
         width: lpa_or_auto(node.value("max-width")),
         height: LengthPercentageAuto::auto(),
     };
+    // Taffy reads these widths as the leaf's border box (it sees no
+    // padding — that lives inside the legacy box). A content-box `<img>`
+    // (a boundary leaf since its natural ratio, 2026-12-19) adds its px
+    // padding and borders, as it did as a native node — else a flex row
+    // reserved 100 for a 120px-wide padded picture.
+    let extra = replaced_box_sizing_extra(node);
+    if extra > 0.0 {
+        let px = |name: &str| match node.value(name) {
+            Some(Value::Length(v, Unit::Px)) => Some(*v + extra),
+            _ => None,
+        };
+        let width = match node.value("width") {
+            Some(Value::Length(_, Unit::Px)) => px("width"),
+            Some(Value::Length(_, Unit::Percent)) => None,
+            _ => intrinsic_width(node).map(|width| width + extra),
+        };
+        if let Some(width) = width {
+            style.size.width = Dimension::length(width);
+        }
+        if let Some(min) = px("min-width") {
+            style.min_size.width = LengthPercentageAuto::length(min);
+        }
+        if let Some(max) = px("max-width") {
+            style.max_size.width = LengthPercentageAuto::length(max);
+        }
+    }
     // Item-level properties a flex / grid parent reads. They were missing,
     // so a boundary item (anything holding inline content) never grew and
     // ignored its grid placement — hidden until 0c F11 because its
@@ -1238,6 +1264,20 @@ fn boundary_box(
 /// its `width` (as [`boundary_taffy_style`] forwards it) clamped by
 /// `max-width` then `min-width`. `None` = no length `width`, or a
 /// percentage with no base.
+/// The horizontal padding + borders (px parts) a content-box replaced
+/// element's taffy widths add to name its border box; 0 otherwise. See
+/// `boundary_taffy_style`.
+fn replaced_box_sizing_extra(node: &StyledNode) -> f32 {
+    if !super::inline::is_replaced(node)
+        || matches!(keyword(node.value("box-sizing")), Some("border-box"))
+    {
+        return 0.0;
+    }
+    let padding = super::edge_sizes(node, "padding", 0.0);
+    let border = super::edge_sizes(node, "border", 0.0);
+    padding.left + padding.right + border.left + border.right
+}
+
 fn taffy_declared_width(node: &StyledNode, base: Option<f32>) -> Option<f32> {
     let resolve = |name: &str| {
         let length = length_like(node, name)?;
@@ -1247,14 +1287,22 @@ fn taffy_declared_width(node: &StyledNode, base: Option<f32>) -> Option<f32> {
             Some(length.resolve(0.0))
         }
     };
-    let mut width = resolve("width")?;
+    // A replaced element with no `width` is sized by its natural width,
+    // which `boundary_taffy_style` hands taffy as the leaf's width — so a
+    // flex row that shrinks or grows it is reconciled the same way.
+    let mut width = resolve("width").or_else(|| {
+        super::inline::is_replaced(node)
+            .then(|| intrinsic_width(node))
+            .flatten()
+    })?;
     if let Some(max) = resolve("max-width") {
         width = width.min(max);
     }
     if let Some(min) = resolve("min-width") {
         width = width.max(min);
     }
-    Some(width)
+    // In the same box as `boundary_taffy_style` gives taffy.
+    Some(width + replaced_box_sizing_extra(node))
 }
 
 fn border_box_width(lb: &LayoutBox) -> f32 {

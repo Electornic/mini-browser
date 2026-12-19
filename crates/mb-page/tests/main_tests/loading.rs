@@ -518,6 +518,7 @@ fn favicon_paints_in_tab_strip_and_indents_title() {
     // for the test — we only assert that the chrome built an Image
     // command of the right shape.
     browser.favicon = Some(resource::LoadedImage {
+        natural: None,
         url: net::Url::parse("http://example.com/icon.png").unwrap(),
         width: 1,
         height: 1,

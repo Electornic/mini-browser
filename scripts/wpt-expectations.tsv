@@ -1,4 +1,4 @@
-# WPT reftest expectations — scripts/wpt-reftest.sh update wpt-margins (WPT 74846a081d792ea143b2ec6861b4f4e2abed79ca).
+# WPT reftest expectations — scripts/wpt-reftest.sh update wpt-images (WPT 74846a081d792ea143b2ec6861b4f4e2abed79ca).
 # path<TAB>status. Regenerate with update, never by hand (docs/wpt-reftest.md).
 css/css-flexbox/abspos/abspos-autopos-htb-ltr.html	PASS
 css/css-flexbox/abspos/abspos-autopos-htb-rtl.html	PASS
@@ -195,7 +195,7 @@ css/css-flexbox/flex-002.htm	PASS
 css/css-flexbox/flex-003.htm	PASS
 css/css-flexbox/flex-004.htm	PASS
 css/css-flexbox/flex-abspos-inset-cross-size-001.html	FAIL
-css/css-flexbox/flex-abspos-inset-nested-001.html	PASS
+css/css-flexbox/flex-abspos-inset-nested-001.html	FAIL
 css/css-flexbox/flex-abspos-inset-nested-002.html	FAIL
 css/css-flexbox/flex-align-content-center.html	FAIL
 css/css-flexbox/flex-align-content-end.html	PASS
@@ -205,38 +205,38 @@ css/css-flexbox/flex-align-content-start.html	PASS
 css/css-flexbox/flex-aspect-ratio-content-box-padding-001.html	PASS
 css/css-flexbox/flex-aspect-ratio-cross-size-001.html	FAIL
 css/css-flexbox/flex-aspect-ratio-cross-size-002.html	BLANK
-css/css-flexbox/flex-aspect-ratio-img-column-001.html	FAIL
-css/css-flexbox/flex-aspect-ratio-img-column-002.html	FAIL
-css/css-flexbox/flex-aspect-ratio-img-column-003.html	FAIL
+css/css-flexbox/flex-aspect-ratio-img-column-001.html	PASS
+css/css-flexbox/flex-aspect-ratio-img-column-002.html	PASS
+css/css-flexbox/flex-aspect-ratio-img-column-003.html	PASS
 css/css-flexbox/flex-aspect-ratio-img-column-004.html	FAIL
-css/css-flexbox/flex-aspect-ratio-img-column-005.html	FAIL
-css/css-flexbox/flex-aspect-ratio-img-column-006.html	FAIL
-css/css-flexbox/flex-aspect-ratio-img-column-007.html	FAIL
+css/css-flexbox/flex-aspect-ratio-img-column-005.html	PASS
+css/css-flexbox/flex-aspect-ratio-img-column-006.html	PASS
+css/css-flexbox/flex-aspect-ratio-img-column-007.html	PASS
 css/css-flexbox/flex-aspect-ratio-img-column-008.html	FAIL
-css/css-flexbox/flex-aspect-ratio-img-column-009.html	FAIL
+css/css-flexbox/flex-aspect-ratio-img-column-009.html	PASS
 css/css-flexbox/flex-aspect-ratio-img-column-010.html	TIMEOUT
-css/css-flexbox/flex-aspect-ratio-img-column-012.html	FAIL
+css/css-flexbox/flex-aspect-ratio-img-column-012.html	PASS
 css/css-flexbox/flex-aspect-ratio-img-column-013.html	FAIL
 css/css-flexbox/flex-aspect-ratio-img-column-014.html	FAIL
 css/css-flexbox/flex-aspect-ratio-img-column-015.html	FAIL
-css/css-flexbox/flex-aspect-ratio-img-column-016.html	FAIL
+css/css-flexbox/flex-aspect-ratio-img-column-016.html	PASS
 css/css-flexbox/flex-aspect-ratio-img-column-018.html	FAIL
-css/css-flexbox/flex-aspect-ratio-img-row-001.html	FAIL
-css/css-flexbox/flex-aspect-ratio-img-row-002.html	FAIL
-css/css-flexbox/flex-aspect-ratio-img-row-003.html	FAIL
+css/css-flexbox/flex-aspect-ratio-img-row-001.html	PASS
+css/css-flexbox/flex-aspect-ratio-img-row-002.html	PASS
+css/css-flexbox/flex-aspect-ratio-img-row-003.html	PASS
 css/css-flexbox/flex-aspect-ratio-img-row-004.html	TIMEOUT
-css/css-flexbox/flex-aspect-ratio-img-row-006.html	FAIL
-css/css-flexbox/flex-aspect-ratio-img-row-007.html	FAIL
+css/css-flexbox/flex-aspect-ratio-img-row-006.html	PASS
+css/css-flexbox/flex-aspect-ratio-img-row-007.html	PASS
 css/css-flexbox/flex-aspect-ratio-img-row-008.html	FAIL
 css/css-flexbox/flex-aspect-ratio-img-row-009.html	FAIL
 css/css-flexbox/flex-aspect-ratio-img-row-010.html	FAIL
 css/css-flexbox/flex-aspect-ratio-img-row-011.html	FAIL
-css/css-flexbox/flex-aspect-ratio-img-row-012.html	FAIL
-css/css-flexbox/flex-aspect-ratio-img-row-014.html	FAIL
+css/css-flexbox/flex-aspect-ratio-img-row-012.html	PASS
+css/css-flexbox/flex-aspect-ratio-img-row-014.html	PASS
 css/css-flexbox/flex-aspect-ratio-img-row-015.html	FAIL
 css/css-flexbox/flex-aspect-ratio-img-row-016.html	FAIL
 css/css-flexbox/flex-aspect-ratio-img-row-017.html	FAIL
-css/css-flexbox/flex-aspect-ratio-img-vert-lr.html	FAIL
+css/css-flexbox/flex-aspect-ratio-img-vert-lr.html	PASS
 css/css-flexbox/flex-aspect-ratio-intrinsic-padding-001.html	FAIL
 css/css-flexbox/flex-aspect-ratio-percentage-height-stale-width.html	BLANK
 css/css-flexbox/flex-aspect-ratio-resize-001.html	PASS
@@ -360,8 +360,8 @@ css/css-flexbox/flex-minimum-width-flex-items-010.html	FAIL
 css/css-flexbox/flex-minimum-width-flex-items-011.html	FAIL
 css/css-flexbox/flex-minimum-width-flex-items-012.html	FAIL
 css/css-flexbox/flex-minimum-width-flex-items-013.html	FAIL
-css/css-flexbox/flex-minimum-width-flex-items-015.html	FAIL
-css/css-flexbox/flex-minimum-width-flex-items-016.html	FAIL
+css/css-flexbox/flex-minimum-width-flex-items-015.html	PASS
+css/css-flexbox/flex-minimum-width-flex-items-016.html	PASS
 css/css-flexbox/flex-order-last-baseline-multiple.html	PASS
 css/css-flexbox/flex-order-last-baseline.html	PASS
 css/css-flexbox/flex-order-wrap-reverse-baseline.html	PASS
@@ -461,7 +461,7 @@ css/css-flexbox/flexbox-column-row-gap-001.html	PASS
 css/css-flexbox/flexbox-column-row-gap-002.html	FAIL
 css/css-flexbox/flexbox-column-row-gap-003.html	PASS
 css/css-flexbox/flexbox-column-row-gap-004.html	FAIL
-css/css-flexbox/flexbox-definite-cross-size-constrained-percentage.html	FAIL
+css/css-flexbox/flexbox-definite-cross-size-constrained-percentage.html	PASS
 css/css-flexbox/flexbox-definite-sizes-001.html	FAIL
 css/css-flexbox/flexbox-definite-sizes-002.html	FAIL
 css/css-flexbox/flexbox-definite-sizes-003.html	FAIL
@@ -573,7 +573,7 @@ css/css-flexbox/flexbox-sizing-horiz-002.xhtml	PASS
 css/css-flexbox/flexbox-sizing-vert-001.xhtml	FAIL
 css/css-flexbox/flexbox-sizing-vert-002.xhtml	FAIL
 css/css-flexbox/flexbox-table-fixup-001.xhtml	FAIL
-css/css-flexbox/flexbox-vert-lr-with-img.html	FAIL
+css/css-flexbox/flexbox-vert-lr-with-img.html	PASS
 css/css-flexbox/flexbox-whitespace-handling-001a.xhtml	FAIL
 css/css-flexbox/flexbox-whitespace-handling-001b.xhtml	FAIL
 css/css-flexbox/flexbox-whitespace-handling-002.xhtml	FAIL
@@ -911,7 +911,7 @@ css/css-flexbox/multiline-last-baseline-item-count.html	PASS
 css/css-flexbox/multiline-reverse-wrap-baseline.html	FAIL
 css/css-flexbox/multiline-shrink-to-fit.html	FAIL
 css/css-flexbox/negative-margins-001.html	PASS
-css/css-flexbox/nested-flex-image-loading-invalidates-intrinsic-sizes.html	FAIL
+css/css-flexbox/nested-flex-image-loading-invalidates-intrinsic-sizes.html	PASS
 css/css-flexbox/nested-orthogonal-flexbox-relayout.html	PASS
 css/css-flexbox/order/order-abs-children-painting-order-different-container.html	PASS
 css/css-flexbox/order/order-abs-children-painting-order.html	FAIL
@@ -947,7 +947,7 @@ css/css-flexbox/percentage-heights-021.html	FAIL
 css/css-flexbox/percentage-heights-022.html	FAIL
 css/css-flexbox/percentage-heights-023.html	FAIL
 css/css-flexbox/percentage-heights-024.html	FAIL
-css/css-flexbox/percentage-max-height-001.html	FAIL
+css/css-flexbox/percentage-max-height-001.html	PASS
 css/css-flexbox/percentage-max-height-002.html	FAIL
 css/css-flexbox/percentage-max-height-003.html	FAIL
 css/css-flexbox/percentage-max-height-004.html	FAIL
@@ -1280,8 +1280,8 @@ css/CSS2/floats/table-sizing-with-adjacent-floats.html	FAIL
 css/CSS2/floats/zero-available-space-float-positioning.html	PASS
 css/CSS2/floats/zero-width-floats-positioning.tentative.html	FAIL
 css/CSS2/floats/zero-width-floats.html	FAIL
-css/CSS2/normal-flow/block-formatting-context-height-001.xht	FAIL
-css/CSS2/normal-flow/block-formatting-context-height-002.xht	FAIL
+css/CSS2/normal-flow/block-formatting-context-height-001.xht	PASS
+css/CSS2/normal-flow/block-formatting-context-height-002.xht	PASS
 css/CSS2/normal-flow/block-formatting-context-height-003.xht	PASS
 css/CSS2/normal-flow/block-formatting-contexts-001.xht	FAIL
 css/CSS2/normal-flow/block-formatting-contexts-003.xht	FAIL
@@ -1380,7 +1380,7 @@ css/CSS2/normal-flow/block-non-replaced-width-005.xht	PASS
 css/CSS2/normal-flow/block-non-replaced-width-006.xht	PASS
 css/CSS2/normal-flow/block-non-replaced-width-007.xht	FAIL
 css/CSS2/normal-flow/block-replaced-height-001.xht	FAIL
-css/CSS2/normal-flow/block-replaced-height-002.xht	FAIL
+css/CSS2/normal-flow/block-replaced-height-002.xht	PASS
 css/CSS2/normal-flow/block-replaced-height-004.xht	FAIL
 css/CSS2/normal-flow/block-replaced-height-005.xht	FAIL
 css/CSS2/normal-flow/block-replaced-height-006.xht	FAIL
@@ -1504,7 +1504,7 @@ css/CSS2/normal-flow/inline-block-non-replaced-width-002.xht	FAIL
 css/CSS2/normal-flow/inline-block-non-replaced-width-003.xht	FAIL
 css/CSS2/normal-flow/inline-block-non-replaced-width-004.xht	FAIL
 css/CSS2/normal-flow/inline-block-replaced-height-001.xht	FAIL
-css/CSS2/normal-flow/inline-block-replaced-height-002.xht	FAIL
+css/CSS2/normal-flow/inline-block-replaced-height-002.xht	PASS
 css/CSS2/normal-flow/inline-block-replaced-height-003.xht	FAIL
 css/CSS2/normal-flow/inline-block-replaced-height-004.xht	FAIL
 css/CSS2/normal-flow/inline-block-replaced-height-005.xht	FAIL
@@ -1535,7 +1535,7 @@ css/CSS2/normal-flow/inline-non-replaced-height-003.xht	FAIL
 css/CSS2/normal-flow/inline-non-replaced-width-001.xht	FAIL
 css/CSS2/normal-flow/inline-non-replaced-width-002.xht	FAIL
 css/CSS2/normal-flow/inline-replaced-height-001.xht	FAIL
-css/CSS2/normal-flow/inline-replaced-height-002.xht	FAIL
+css/CSS2/normal-flow/inline-replaced-height-002.xht	PASS
 css/CSS2/normal-flow/inline-replaced-height-003.xht	FAIL
 css/CSS2/normal-flow/inline-replaced-height-004.xht	FAIL
 css/CSS2/normal-flow/inline-replaced-height-005.xht	FAIL
@@ -1556,7 +1556,7 @@ css/CSS2/normal-flow/inline-replaced-width-013.xht	FAIL
 css/CSS2/normal-flow/inline-replaced-width-014.xht	FAIL
 css/CSS2/normal-flow/inline-replaced-width-015.xht	FAIL
 css/CSS2/normal-flow/inline-replaced-width-016.xht	FAIL
-css/CSS2/normal-flow/inline-replaced-width-017.xht	FAIL
+css/CSS2/normal-flow/inline-replaced-width-017.xht	PASS
 css/CSS2/normal-flow/inline-table-002a.xht	FAIL
 css/CSS2/normal-flow/inline-table-002b.xht	FAIL
 css/CSS2/normal-flow/inline-table-003.xht	PASS
@@ -1656,7 +1656,7 @@ css/CSS2/normal-flow/max-height-095.xht	FAIL
 css/CSS2/normal-flow/max-height-100.xht	PASS
 css/CSS2/normal-flow/max-height-101.xht	PASS
 css/CSS2/normal-flow/max-height-102.xht	PASS
-css/CSS2/normal-flow/max-height-103.xht	FAIL
+css/CSS2/normal-flow/max-height-103.xht	PASS
 css/CSS2/normal-flow/max-height-104.xht	FAIL
 css/CSS2/normal-flow/max-height-107.xht	FAIL
 css/CSS2/normal-flow/max-height-110.xht	FAIL
