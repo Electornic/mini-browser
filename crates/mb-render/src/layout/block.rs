@@ -227,6 +227,7 @@ fn used_content_width(
     // comes before a replaced element's default width.
     let specified_width = used_width
         .or_else(|| content_width_value(node, "width", parent_width))
+        .or_else(|| content_keyword_width(node, parent_width, raw_margin, padding, border))
         .or_else(|| ratio_content_width(node, parent_width))
         .or_else(|| super::properties::svg_fill_size(node, parent_width).map(|(w, _)| w))
         .or_else(|| intrinsic_width(node));
@@ -284,6 +285,43 @@ fn children_containing_height(
 ) -> Option<f32> {
     definite_height(node).or(ratio_content_height(node, content_width, containing_width)
         .map(|height| clamp_height(node, height)))
+}
+
+/// `width: max-content` / `fit-content` (CSS Sizing 3 §2.1): the box's
+/// max-content width, or that clamped to the space the box has
+/// (shrink-to-fit). They used to fill the line like `auto` (WPT
+/// `col-wrap-*`). `min-content` isn't modelled (text has no min-content
+/// measure here) and stays `auto`. Neither are they for a replaced element
+/// (its natural width already is its content size — the paths after this
+/// one give it), a grid or a table (their intrinsic widths come from their
+/// tracks and columns, which the generic measure doesn't see): those keep
+/// their old sizing ([`super::has_content_keyword_width`]).
+fn content_keyword_width(
+    node: &StyledNode,
+    parent_width: f32,
+    margin: EdgeSizes,
+    padding: EdgeSizes,
+    border: EdgeSizes,
+) -> Option<f32> {
+    if !super::has_content_keyword_width(node) {
+        return None;
+    }
+    let Some(Value::Keyword(keyword)) = node.value("width") else {
+        return None;
+    };
+    let available = match keyword.as_str() {
+        "max-content" => super::MAX_CONTENT_WIDTH,
+        "fit-content" | "-moz-fit-content" => (parent_width
+            - margin.left
+            - margin.right
+            - padding.left
+            - padding.right
+            - border.left
+            - border.right)
+            .max(0.0),
+        _ => return None,
+    };
+    Some(inline_block_shrink_to_fit_width(node, available))
 }
 
 /// Block flow: stack children top-to-bottom while collapsing the previous

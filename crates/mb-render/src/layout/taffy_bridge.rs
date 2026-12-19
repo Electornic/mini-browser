@@ -80,6 +80,7 @@ pub fn to_taffy_style(node: &StyledNode) -> Style {
         width: lpa_or_auto(node.value("max-width")),
         height: lpa_or_auto(node.value("max-height")),
     };
+    apply_content_keyword_width(node, &mut style);
 
     style.margin = edge_lpa(node, "margin");
     style.padding = edge_lp(node, "padding");
@@ -239,6 +240,106 @@ fn dimension(value: Option<&Value>) -> Dimension {
         Some(Value::Keyword(kw)) if kw == "auto" => Dimension::auto(),
         _ => Dimension::auto(),
     }
+}
+
+/// `width: max-content` / `fit-content`, which taffy reads as `auto`: the
+/// box stays native (its subtree keeps everything taffy lays out — reverse
+/// directions, `space-around`… — Codex review on PR #7) with the width the
+/// legacy measure gives (`inline_block_shrink_to_fit_width`, as
+/// `block::content_keyword_width` uses). `max-content` is that width;
+/// `fit-content` is `auto` capped at it — a block's `auto` fills the
+/// available space, so the cap makes it min(max-content, available).
+/// Taffy's sizes are in the box-sizing box.
+fn apply_content_keyword_width(node: &StyledNode, style: &mut Style) {
+    if !super::has_content_keyword_width(node) {
+        return;
+    }
+    let Some(Value::Keyword(keyword)) = node.value("width") else {
+        return;
+    };
+    let mut width = super::inline::inline_block_shrink_to_fit_width(node, super::MAX_CONTENT_WIDTH);
+    if matches!(style.box_sizing, taffy::BoxSizing::BorderBox) {
+        let padding = super::edge_sizes(node, "padding", 0.0);
+        let border = super::edge_sizes(node, "border", 0.0);
+        width += padding.left + padding.right + border.left + border.right;
+    }
+    match keyword.as_str() {
+        "max-content" => style.size.width = Dimension::length(width),
+        _ => {
+            style.size.width = Dimension::auto();
+            let cap = match length_like(node, "max-width") {
+                // A percentage maximum can't be folded into a px cap: give
+                // the measured width as the preferred width and let taffy
+                // resolve the author's maximum — min(max-content, the
+                // maximum), which is fit-content because that maximum is
+                // within the available space here (`max-width: 100%`, the
+                // usual pairing; any other goes to the legacy path —
+                // `keyword_width_needs_containing_width`).
+                Some(author) if author.has_percent() => {
+                    style.size.width = Dimension::length(width);
+                    return;
+                }
+                Some(author) => author.resolve(0.0).min(width),
+                None => width,
+            };
+            style.max_size.width = LengthPercentageAuto::length(cap);
+        }
+    }
+}
+
+/// A keyword width whose taffy form needs the containing width, which the
+/// tree build doesn't have — such a box stays on the legacy path
+/// (`block::content_keyword_width` has that width; Codex review on PR #7):
+/// - border-box with a percentage side padding: the measured content width
+///   becomes a border box only once that padding is resolved;
+/// - `fit-content` with a percentage `max-width` that may exceed the
+///   available space (over 100%, a `calc`, or side margins — or, outside
+///   border-box, side padding/border — between the two): the measured
+///   width can't be given as a px cap next to it, and as the preferred
+///   width it would lose fit-content's available-space bound.
+fn keyword_width_needs_containing_width(node: &StyledNode) -> bool {
+    if !super::has_content_keyword_width(node) {
+        return false;
+    }
+    let border_box = super::properties::is_border_box(node);
+    let percent_side = |name: &str| {
+        ["-left", "-right"].iter().any(|side| {
+            length_like(node, &format!("{name}{side}")).is_some_and(|l| l.has_percent())
+        })
+    };
+    if border_box && percent_side("padding") {
+        return true;
+    }
+    let fit_content = matches!(node.value("width"), Some(Value::Keyword(k)) if k != "max-content");
+    if !fit_content || !length_like(node, "max-width").is_some_and(|max| max.has_percent()) {
+        return false;
+    }
+    let within_parent =
+        matches!(node.value("max-width"), Some(Value::Length(v, Unit::Percent)) if *v <= 100.0);
+    let sides = |name: &str| {
+        let edges = super::edge_sizes(node, name, 1000.0);
+        edges.left + edges.right
+    };
+    let gap = sides("margin")
+        + if border_box {
+            0.0
+        } else {
+            sides("padding") + sides("border")
+        };
+    !within_parent || gap != 0.0
+}
+
+fn is_row_flex(node: &StyledNode) -> bool {
+    super::flex::is_flex_container(node)
+        && matches!(
+            flex_direction_value(node),
+            FlexDirection::Row | FlexDirection::RowReverse
+        )
+}
+
+fn is_fit_content_width(node: &StyledNode) -> bool {
+    super::has_content_keyword_width(node)
+        && matches!(node.value("width"), Some(Value::Keyword(k)) if k != "max-content")
 }
 
 fn dimension_with_intrinsic(css: Option<&Value>, intrinsic: Option<f32>) -> Dimension {
@@ -919,12 +1020,30 @@ fn build_taffy_node(
     if is_native_block(node) {
         let block_flow = !matches!(display_value(node), Display::Flex | Display::Grid);
         let style = to_taffy_style(node);
+        // Build-time reads under this node (a keyword-width child's
+        // measure, an image's ratio width) resolve percentage heights
+        // against this node's definite height, as layout does — not the
+        // viewport's (Codex review on PR #7).
+        let children_height = super::definite_height(node);
         let mut children = Vec::new();
         for (index, slot) in native_child_slots(node).into_iter().enumerate() {
             let id = match slot {
                 BlockChild::Single(i) => {
                     let child = &node.children[i];
-                    let id = build_taffy_node(tree, child, block_flow)?;
+                    let id = with_containing_block_height(children_height, || {
+                        build_taffy_node(tree, child, block_flow)
+                    })?;
+                    // A `fit-content` row flex item: its `max-width` cap
+                    // (`apply_content_keyword_width`) would stop
+                    // `flex-grow`; `auto` already sizes a row item from its
+                    // max-content (Codex review on PR #7).
+                    if is_row_flex(node)
+                        && is_fit_content_width(child)
+                        && let Ok(mut style) = tree.style(id).cloned()
+                    {
+                        style.max_size.width = lpa_or_auto(child.value("max-width"));
+                        tree.set_style(id, style).ok()?;
+                    }
                     // A block `<svg>` with only a ratio fills the block's
                     // width (compat round 7 3e — `svg_fill_size`); as a
                     // flex or grid item it keeps its 300×150.
@@ -1081,6 +1200,7 @@ fn is_native_block(node: &StyledNode) -> bool {
         // `-webkit-line-clamp` (compat round 5 4c): the clamp is applied
         // where the legacy block paths size a box.
         || super::line_clamp::line_clamp(node).is_some()
+        || keyword_width_needs_containing_width(node)
     {
         return false;
     }

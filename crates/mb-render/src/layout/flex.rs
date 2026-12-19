@@ -466,6 +466,259 @@ pub(super) fn is_column_flex(node: &StyledNode) -> bool {
     is_flex_container(node) && flex_direction(node) == FlexDirection::Column
 }
 
+/// The max-content width of a wrapping column flex container whose lines
+/// break at a definite height (or a px `max-height`) — its lines side by
+/// side: each as wide as its widest item, plus the column gaps between
+/// them (css-flexbox §9.9.1). `None` for any other container. `outer_width`
+/// is an item's outer width as the caller measures it; its height comes
+/// from laying it out as the column does (`layout_flex_item` — stacked
+/// block children summed), under the column's own height as their
+/// containing block's, as in the layout. Items keep document order
+/// (`order` isn't modelled), as the layout does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum MeasureKind {
+    LinesWidth,
+    ItemHeight,
+}
+
+type ColumnWrapMemoKey = (
+    crate::dom::NodeId,
+    Option<crate::style::PseudoPart>,
+    u32,
+    u32,
+    bool,
+    MeasureKind,
+);
+
+type ColumnWrapMemo = std::collections::HashMap<ColumnWrapMemoKey, Option<f32>>;
+
+thread_local! {
+    /// Wrapping-column measurements already done in the current layout
+    /// pass. A column measures each item by a trial layout, and that
+    /// layout measures the item's own columns again — without the memo a
+    /// nest of columns did 2^depth trial layouts. `None` outside a pass.
+    static COLUMN_WRAP_MEMO: std::cell::RefCell<Option<ColumnWrapMemo>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Runs one layout pass with the wrapping-column memo (a nested pass gets
+/// its own and the outer one comes back after it, also on a panic).
+pub(super) fn with_column_wrap_memo<R>(pass: impl FnOnce() -> R) -> R {
+    struct Restore(Option<ColumnWrapMemo>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let outer = self.0.take();
+            COLUMN_WRAP_MEMO.with(|memo| *memo.borrow_mut() = outer);
+        }
+    }
+    let outer = COLUMN_WRAP_MEMO.with(|memo| memo.borrow_mut().replace(ColumnWrapMemo::new()));
+    let _restore = Restore(outer);
+    pass()
+}
+
+/// A measurement keyed like the inline size memo: the DOM node (layout
+/// holds clones of styled subtrees), the available width, the containing
+/// block height and whether an intrinsic probe is running.
+fn column_wrap_memoized(
+    node: &StyledNode,
+    available_width: f32,
+    kind: MeasureKind,
+    compute: impl FnOnce() -> Option<f32>,
+) -> Option<f32> {
+    let cb_height = super::containing_block_height().map_or(u32::MAX, f32::to_bits);
+    let key = (
+        node.node_id,
+        node.pseudo,
+        available_width.to_bits(),
+        cb_height,
+        in_intrinsic_probe(),
+        kind,
+    );
+    let hit =
+        COLUMN_WRAP_MEMO.with(|memo| memo.borrow().as_ref().and_then(|m| m.get(&key).copied()));
+    if let Some(hit) = hit {
+        return hit;
+    }
+    let value = compute();
+    COLUMN_WRAP_MEMO.with(|memo| {
+        if let Some(memo) = memo.borrow_mut().as_mut() {
+            memo.insert(key, value);
+        }
+    });
+    value
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Trial item layouts done to measure wrapping columns — for the
+    /// nesting complexity test.
+    pub(super) static COLUMN_WRAP_ITEM_LAYOUTS: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
+}
+
+pub(super) fn column_wrap_natural_width(
+    node: &StyledNode,
+    available_width: f32,
+    outer_width: impl Fn(&StyledNode) -> f32,
+) -> Option<f32> {
+    if !is_column_flex(node) || flex_wrap(node) == FlexWrap::NoWrap {
+        return None;
+    }
+    column_wrap_memoized(node, available_width, MeasureKind::LinesWidth, || {
+        measure_column_wrap_width(node, available_width, outer_width)
+    })
+}
+
+fn measure_column_wrap_width(
+    node: &StyledNode,
+    available_width: f32,
+    outer_width: impl Fn(&StyledNode) -> f32,
+) -> Option<f32> {
+    // The height the layout breaks lines at: the definite height clamped by
+    // min/max-height (what `layout_block_box` installs), else a px
+    // `max-height`.
+    let definite = super::definite_height(node).filter(|limit| limit.is_finite());
+    let limit = definite
+        .or_else(|| max_height_px(node))
+        .filter(|limit| limit.is_finite())?;
+    // The items' containing block height: the column's definite height,
+    // indefinite when only `max-height` breaks the lines.
+    super::with_containing_block_height(definite, || {
+        column_wrap_lines_width(node, definite, limit, available_width, outer_width)
+    })
+}
+
+fn column_wrap_lines_width(
+    node: &StyledNode,
+    definite: Option<f32>,
+    limit: f32,
+    available_width: f32,
+    outer_width: impl Fn(&StyledNode) -> f32,
+) -> Option<f32> {
+    // Percentages on the main axis (`row-gap`, `flex-basis`) are of the
+    // column's definite height — a real base, not the intrinsic-size
+    // probe's proxy this runs under — and indefinite (gap 0, basis =
+    // content) when only `max-height` breaks the lines, as in the layout.
+    let main_gap = match (length_like(node, "row-gap"), definite) {
+        (Some(gap), Some(height)) if gap.has_percent() => gap.resolve(height).max(0.0),
+        _ => gap_px(node, "row-gap", definite),
+    };
+    let cross_gap = gap_px(node, "column-gap", None);
+    let mut lines: Vec<f32> = Vec::new();
+    let (mut used, mut cross, mut first) = (0.0_f32, 0.0_f32, true);
+    for child in node
+        .children
+        .iter()
+        .filter(|c| !is_display_none(c) && !is_layout_whitespace_text(c) && !is_out_of_flow(c))
+    {
+        let width = outer_width(child);
+        // The item's hypothetical main size: a `flex-basis` stands for its
+        // content height; otherwise what it measures.
+        // (A percentage basis is of the column's definite height and stands
+        // for the content when that is indefinite, as
+        // `flex_basis_content_main` resolves it in the layout.)
+        let basis = length_like(child, "flex-basis")
+            .filter(|basis| !basis.has_percent() || definite.is_some());
+        let laid_out = || {
+            column_wrap_memoized(child, available_width, MeasureKind::ItemHeight, || {
+                #[cfg(test)]
+                COLUMN_WRAP_ITEM_LAYOUTS.with(|c| c.set(c.get() + 1));
+                Some(outer_rect(&layout_flex_item(child, 0.0, 0.0, available_width)).height)
+            })
+            .unwrap_or(0.0)
+        };
+        let main = match basis {
+            Some(basis) => {
+                let edges = super::edge_sizes(child, "margin", 0.0);
+                let padding = super::edge_sizes(child, "padding", 0.0);
+                let border = super::edge_sizes(child, "border", 0.0);
+                // The basis is in the item's box-sizing box.
+                let vertical = padding.top + padding.bottom + border.top + border.bottom;
+                let mut content = basis.resolve(definite.unwrap_or(0.0));
+                if super::properties::is_border_box(child) {
+                    content = (content - vertical).max(0.0);
+                }
+                let from_basis = clamp_height(child, content)
+                    + edges.top
+                    + edges.bottom
+                    + padding.top
+                    + padding.bottom
+                    + border.top
+                    + border.bottom;
+                // `min-height: auto` keeps a non-scrolling item at least as
+                // tall as its content (css-flexbox §4.5) — what its trial
+                // layout measures when it has no `height` of its own
+                // (Codex review on PR #7).
+                if has_automatic_min_height(child) {
+                    from_basis.max(laid_out())
+                } else {
+                    from_basis
+                }
+            }
+            _ => laid_out(),
+        };
+        if !first && used + main_gap + main > limit + 0.01 {
+            lines.push(cross);
+            (used, cross) = (main, width);
+        } else {
+            used = if first { main } else { used + main_gap + main };
+            cross = cross.max(width);
+        }
+        first = false;
+    }
+    if !first {
+        lines.push(cross);
+    }
+    let gaps = cross_gap * lines.len().saturating_sub(1) as f32;
+    Some(lines.iter().sum::<f32>() + gaps)
+}
+
+/// A column item whose content sets its minimum height: `min-height` is
+/// `auto`, it doesn't scroll, and it has no `height` (with one, the
+/// minimum is the smaller of the two, which this measure leaves alone).
+fn has_automatic_min_height(child: &StyledNode) -> bool {
+    let auto = |name: &str| match child.value(name) {
+        None => true,
+        Some(Value::Keyword(k)) => k == "auto",
+        Some(_) => false,
+    };
+    let visible = |name: &str| match child.value(name).or_else(|| child.value("overflow")) {
+        Some(Value::Keyword(overflow)) => overflow == "visible" || overflow == "clip",
+        _ => true,
+    };
+    auto("min-height") && auto("height") && visible("overflow-y")
+}
+
+/// A row flex item's contribution to its container's max-content width:
+/// what it measures, but at least its flex base size when it can't shrink
+/// (css-flexbox §9.9.1) — two `width: 0; flex: 0 0 100px` items would
+/// otherwise measure 0 and be laid out at 200 outside the container
+/// (Codex review on PR #7). Only a length basis: a percentage one is
+/// cyclic here. The other half of §9.9.1 (a non-growable item no larger
+/// than its base) is left out — it only ever narrows the container.
+pub(super) fn row_item_max_content_contribution(
+    child: &StyledNode,
+    measured: f32,
+    available_width: f32,
+) -> f32 {
+    if flex_shrink(child) > 0.0 {
+        return measured;
+    }
+    let Some(basis) = length_like(child, "flex-basis").filter(|basis| !basis.has_percent()) else {
+        return measured;
+    };
+    let margin = super::edge_sizes(child, "margin", available_width);
+    let padding = super::edge_sizes(child, "padding", available_width);
+    let border = super::edge_sizes(child, "border", available_width);
+    let edges = padding.left + padding.right + border.left + border.right;
+    let mut content = basis.resolve(0.0);
+    if super::properties::is_border_box(child) {
+        content -= edges;
+    }
+    let content = super::properties::clamp_width(child, content.max(0.0), available_width);
+    measured.max(content + edges + margin.left + margin.right)
+}
+
 pub(super) fn row_flex_measure_gaps(node: &StyledNode, base: f32) -> f32 {
     if !is_flex_container(node) || flex_direction(node) != FlexDirection::Row {
         return 0.0;
@@ -498,10 +751,10 @@ fn gap_px(node: &StyledNode, name: &str, base: Option<f32>) -> f32 {
 /// percentage base (4c — the line length of a wrapping column with an auto
 /// height).
 fn max_height_px(node: &StyledNode) -> Option<f32> {
-    match length_like(node, "max-height")? {
-        length if !length.has_percent() => Some(length.resolve(0.0)).filter(|v| v.is_finite()),
-        _ => None,
-    }
+    // Through the height helper: the content-box limit (a border-box
+    // `max-height` less the vertical padding and borders — Codex review on
+    // PR #7); a percentage of an indefinite height is none.
+    super::properties::height_value(node, "max-height").filter(|v| v.is_finite())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -843,8 +1096,14 @@ pub(super) fn is_flex_container(node: &StyledNode) -> bool {
 }
 
 fn flex_direction(node: &StyledNode) -> FlexDirection {
+    // `column-reverse` is a column too: the legacy flex keeps the forward
+    // order (taffy reverses it), but the axis — and so the measured width
+    // — is the column's (Codex review on PR #7; it read as a row).
+    // `row-reverse` likewise stays a row.
     match node.value("flex-direction") {
-        Some(Value::Keyword(keyword)) if keyword == "column" => FlexDirection::Column,
+        Some(Value::Keyword(keyword)) if keyword == "column" || keyword == "column-reverse" => {
+            FlexDirection::Column
+        }
         _ => FlexDirection::Row,
     }
 }

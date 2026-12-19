@@ -595,9 +595,19 @@ type InlineSizeMemo = std::collections::HashMap<
         u32,
         u32,
         bool,
+        SizeKind,
     ),
     Rect,
 >;
+
+/// Which measurement a memo entry holds: the inline outer size, or a
+/// block-level box's width measured as a block flow (its block children
+/// one per line).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum SizeKind {
+    Inline,
+    BlockFlow,
+}
 
 thread_local! {
     /// Inline outer sizes already computed in the current layout pass, by
@@ -635,6 +645,43 @@ pub(super) fn with_inline_size_memo<R>(pass: impl FnOnce() -> R) -> R {
 }
 
 pub(super) fn inline_total_size(node: &StyledNode, parent_width: f32) -> Rect {
+    memoized_size(node, parent_width, SizeKind::Inline, || {
+        compute_inline_total_size(node, parent_width)
+    })
+}
+
+/// A block-level child's outer width in its parent's block flow, measured
+/// as a block flow too: a wrapper of two stacked 60px blocks wants 60, not
+/// the 120 the inline measure sums (Codex review on PR #7). Only a plain
+/// block or block-level flex box (a flex container measures along its own
+/// axis — a column is its widest item) — a table or grid box keeps the
+/// inline measure it had.
+fn block_flow_outer_width(node: &StyledNode, parent_width: f32) -> f32 {
+    let plain_block = match node.value("display") {
+        Some(Value::Keyword(keyword)) => {
+            matches!(
+                keyword.as_str(),
+                "block" | "flow-root" | "list-item" | "flex"
+            )
+        }
+        None => !is_inline_node(node),
+        _ => false,
+    };
+    if !plain_block || is_replaced(node) {
+        return inline_total_size(node, parent_width).width;
+    }
+    memoized_size(node, parent_width, SizeKind::BlockFlow, || {
+        inline_block_outer_size(node, parent_width)
+    })
+    .width
+}
+
+fn memoized_size(
+    node: &StyledNode,
+    parent_width: f32,
+    kind: SizeKind,
+    compute: impl FnOnce() -> Rect,
+) -> Rect {
     // Percent heights make the size depend on the containing block's
     // height too (step 1p).
     let cb_height = containing_block_height().map_or(u32::MAX, f32::to_bits);
@@ -644,13 +691,14 @@ pub(super) fn inline_total_size(node: &StyledNode, parent_width: f32) -> Rect {
         parent_width.to_bits(),
         cb_height,
         in_intrinsic_probe(),
+        kind,
     );
     let hit =
         INLINE_SIZE_MEMO.with(|memo| memo.borrow().as_ref().and_then(|m| m.get(&key).copied()));
     if let Some(size) = hit {
         return size;
     }
-    let size = compute_inline_total_size(node, parent_width);
+    let size = compute();
     INLINE_SIZE_MEMO.with(|memo| {
         if let Some(m) = memo.borrow_mut().as_mut() {
             m.insert(key, size);
@@ -789,17 +837,53 @@ pub(super) fn inline_block_shrink_to_fit_width(node: &StyledNode, available_widt
 fn natural_children_width(node: &StyledNode, available_width: f32) -> f32 {
     let width = |child: &StyledNode| inline_total_size(child, available_width).width;
     let in_flow = |child: &&StyledNode| takes_inline_space(child);
+    // A flex or grid container's items: white space between them is no
+    // item (the layouts drop it — Codex review on PR #7).
+    let is_item =
+        |child: &&StyledNode| takes_inline_space(child) && !super::is_layout_whitespace_text(child);
+    // …and each item is blockified: a block item measures as a block flow
+    // (its stacked block children one per line — Codex review on PR #7).
+    let item_width = |child: &StyledNode| block_flow_outer_width(child, available_width);
+    // Flex items are blockified: each measures as a shrink-to-fit box
+    // (its block children stacked, inter-element white space dropped).
+    if let Some(width) = super::flex::column_wrap_natural_width(node, available_width, |child| {
+        inline_block_outer_size(child, available_width).width
+    }) {
+        return width;
+    }
     if is_column_flex(node) || is_one_column_grid(node) {
         return node
             .children
             .iter()
-            .filter(in_flow)
-            .map(width)
+            .filter(is_item)
+            .map(item_width)
             .fold(0.0, f32::max);
     }
-    if is_flex_container(node) || is_grid_container(node) || uses_inline_flow(node) {
-        return node.children.iter().filter(in_flow).map(width).sum::<f32>()
+    if is_flex_container(node) {
+        return node
+            .children
+            .iter()
+            .filter(is_item)
+            .map(|child| {
+                super::flex::row_item_max_content_contribution(
+                    child,
+                    item_width(child),
+                    available_width,
+                )
+            })
+            .sum::<f32>()
             + row_flex_measure_gaps(node, available_width);
+    }
+    if is_grid_container(node) {
+        return node
+            .children
+            .iter()
+            .filter(is_item)
+            .map(item_width)
+            .sum::<f32>();
+    }
+    if uses_inline_flow(node) {
+        return node.children.iter().filter(in_flow).map(width).sum::<f32>();
     }
     let mut widest = 0.0_f32;
     let mut line = 0.0_f32;
@@ -820,7 +904,9 @@ fn natural_children_width(node: &StyledNode, available_width: f32) -> f32 {
                 if has_float(child) {
                     line += width(child);
                 } else {
-                    widest = widest.max(line).max(width(child));
+                    widest = widest
+                        .max(line)
+                        .max(block_flow_outer_width(child, available_width));
                     line = 0.0;
                 }
             }

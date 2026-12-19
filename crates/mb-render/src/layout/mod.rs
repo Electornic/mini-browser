@@ -131,8 +131,10 @@ pub fn layout_tree_with_viewport(
     let root = box_tree::prepare(root);
     inline::with_inline_size_memo(|| {
         block::with_margin_memo(|| {
-            with_containing_block_height(viewport_height, || {
-                layout_tree_pass(&root, viewport_width, viewport_height)
+            flex::with_column_wrap_memo(|| {
+                with_containing_block_height(viewport_height, || {
+                    layout_tree_pass(&root, viewport_width, viewport_height)
+                })
             })
         })
     })
@@ -360,6 +362,23 @@ pub fn collapsed_text(node: &StyledNode, raw: &str) -> String {
         }
     }
     out
+}
+
+/// The available width a max-content measure runs against: big but
+/// finite (the taffy bridge's max-content proxy is the same).
+pub(super) const MAX_CONTENT_WIDTH: f32 = 1.0e6;
+
+/// `width` is `max-content` or `fit-content` on a box the legacy path
+/// sizes by them (`block::content_keyword_width`): not a replaced element,
+/// a grid or a table, whose intrinsic widths the generic measure doesn't
+/// give. `min-content` isn't modelled.
+pub(super) fn has_content_keyword_width(node: &StyledNode) -> bool {
+    matches!(
+        node.value("width"),
+        Some(Value::Keyword(k)) if matches!(k.as_str(), "max-content" | "fit-content" | "-moz-fit-content")
+    ) && !inline::is_replaced(node)
+        && !is_grid_container(node)
+        && !is_table_container(node)
 }
 
 pub(super) fn intrinsic_width(node: &StyledNode) -> Option<f32> {

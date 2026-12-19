@@ -361,7 +361,7 @@ fn horizontal_edges(node: &StyledNode, base: f32) -> f32 {
     padding.left + padding.right + border.left + border.right
 }
 
-fn is_border_box(node: &StyledNode) -> bool {
+pub(crate) fn is_border_box(node: &StyledNode) -> bool {
     matches!(node.value("box-sizing"), Some(Value::Keyword(k)) if k == "border-box")
 }
 
