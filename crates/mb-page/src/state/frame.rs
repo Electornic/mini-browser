@@ -305,7 +305,7 @@ impl BrowserState {
                 );
                 self.js.set_layout_rects(rects);
                 self.js.set_layout_scroll(self.scroll_offset);
-                self.cached_view = Some(CachedView {
+                let replaced = self.cached_view.replace(CachedView {
                     revision,
                     viewport_width,
                     media_results,
@@ -317,6 +317,9 @@ impl BrowserState {
                     active,
                     view: Rc::clone(&shared),
                 });
+                // Let go of the old view after this frame is on screen
+                // (compat round 8 1d).
+                self.retire_view(replaced.map(|cached| cached.view));
                 // Changes from here on are against this view (1b) — unless
                 // the document moved while it was built (a sheet refresh
                 // touching it): then the log stays as it is, opaque.
@@ -641,5 +644,30 @@ fn rect_union(a: layout::Rect, b: layout::Rect) -> layout::Rect {
         y,
         width: (a.x + a.width).max(b.x + b.width) - x,
         height: (a.y + a.height).max(b.y + b.height) - y,
+    }
+}
+
+impl BrowserState {
+    /// The view the cache just let go of (compat round 8 1d). Freeing a
+    /// page's trees — the layout boxes, the styled nodes each holds, the
+    /// display list — took enwiki about 31 ms and daum about 23 ms of every
+    /// rebuilt frame (`r8-base`), before the frame could be shown. A
+    /// window keeps it here until its embedder takes it
+    /// ([`BrowserState::take_retired_view`]) and drops it once the frame is
+    /// presented. At most one is kept: an embedder that never takes it
+    /// pays for the older one at the next rebuild, as before. Anything else
+    /// (the agent, tests) frees it at once.
+    pub(super) fn retire_view(&mut self, view: Option<Rc<DocumentView>>) {
+        if self.progressive_load {
+            let older = std::mem::replace(&mut self.retired_view, view);
+            drop(older);
+        }
+    }
+
+    /// The view a rebuild let go of, to drop after the frame is presented
+    /// (`mb-shell` hands it to `Frame::after_present`). `None` when no
+    /// rebuild retired one since the last call.
+    pub fn take_retired_view(&mut self) -> Option<Rc<DocumentView>> {
+        self.retired_view.take()
     }
 }

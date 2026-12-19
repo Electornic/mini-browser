@@ -100,6 +100,7 @@ pub struct Frame<'a> {
     physical_height: usize,
     canvas: &'a mut Canvas,
     ime: Option<ImeSetting>,
+    after_present: Vec<Box<dyn FnOnce()>>,
 }
 
 /// The input method as a frame asks for it (compat round 5 1e): on or off,
@@ -113,6 +114,13 @@ pub struct ImeSetting {
 }
 
 impl Frame<'_> {
+    /// Run `work` once this frame is on screen — before the next one is
+    /// built (compat round 8 1d: freeing the view a rebuild let go of,
+    /// `BrowserState::take_retired_view`, without holding the frame).
+    pub fn after_present(&mut self, work: impl FnOnce() + 'static) {
+        self.after_present.push(Box::new(work));
+    }
+
     /// Turn the input method on or off for the window and say where the
     /// text goes (compat round 5 1e, D8): on while something that takes
     /// typed text has focus — off for a password field, where Chrome turns
@@ -1001,8 +1009,10 @@ where
             physical_height: size.height as usize,
             canvas: &mut self.canvas,
             ime: None,
+            after_present: Vec::new(),
         };
         let next_frame = (self.build_scene)(&mut frame, &input, &self.wake);
+        let after_present = std::mem::take(&mut frame.after_present);
         let ime = frame.ime.unwrap_or(ImeSetting {
             allowed: false,
             cursor: None,
@@ -1037,6 +1047,9 @@ where
                 .present()
                 .map_err(|e| anyhow!("softbuffer present: {e}"))?;
             self.canvas.dirty = false;
+        }
+        for work in after_present {
+            work();
         }
         Ok(())
     }

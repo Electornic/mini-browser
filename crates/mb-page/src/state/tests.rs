@@ -295,6 +295,46 @@ fn height_only_resize_restyles_only_across_a_query_boundary() {
 }
 
 #[test]
+fn a_window_keeps_the_view_a_rebuild_let_go_of_until_taken() {
+    // Compat round 8 1d: freed after the frame is presented, not inside it.
+    let mut state = make_state("<div id=\"t\">x</div>");
+    state.set_progressive_load(true);
+    let input = input::WindowInput::default();
+    let _ = state.display_list(800, 600, &input);
+    assert!(
+        state.take_retired_view().is_none(),
+        "the first view retires none"
+    );
+    let first = Rc::clone(&state.cached_view.as_ref().unwrap().view);
+    state.parsed_document.borrow_mut().touch();
+    let _ = state.display_list(800, 600, &input);
+    let retired = state
+        .take_retired_view()
+        .expect("the rebuild retired the old view");
+    assert!(Rc::ptr_eq(&retired, &first));
+    assert!(state.take_retired_view().is_none(), "taken once");
+    drop((first, retired));
+    // Never taken: only the newest is kept (the older one is freed at the
+    // next rebuild, as before).
+    let second = Rc::clone(&state.cached_view.as_ref().unwrap().view);
+    for _ in 0..2 {
+        state.parsed_document.borrow_mut().touch();
+        let _ = state.display_list(800, 600, &input);
+    }
+    assert!(
+        Rc::strong_count(&second) == 1,
+        "the older retired view was freed"
+    );
+    assert!(state.take_retired_view().is_some());
+    // Not a window: freed at once.
+    let mut agent = make_state("<div id=\"t\">x</div>");
+    let _ = agent.display_list(800, 600, &input);
+    agent.parsed_document.borrow_mut().touch();
+    let _ = agent.display_list(800, 600, &input);
+    assert!(agent.take_retired_view().is_none());
+}
+
+#[test]
 fn height_resize_restyles_only_with_vh() {
     // Step 5a: a `vh` length makes the style depend on the page height
     // — the cache keys on it (`vh_height`); a page without one still
