@@ -752,3 +752,87 @@ fn a_wrapping_columns_width_measures_items_as_the_column_lays_them_out() {
         }
     }
 }
+
+#[test]
+fn a_wrapping_columns_width_reads_percentage_row_gaps_against_its_height() {
+    // Codex review on PR #7: `row-gap: 50%` of a 100px column is 50px, so
+    // two 40px items make two lines (50 + 30). The measurement ran inside
+    // an intrinsic probe and dropped the percentage gap (one line, 50).
+    for legacy in ["", LEGACY] {
+        let layout = page(
+            &format!(
+                r#"<div class="col"><div class="a"></div><div class="b"></div></div>{legacy}"#
+            ),
+            ".col { display: flex; flex-flow: column wrap; height: 100px; row-gap: 50%; \
+             width: max-content; } .a { width: 50px; height: 40px; min-height: 0; } \
+             .b { width: 30px; height: 40px; min-height: 0; }",
+            (800.0, 600.0),
+        );
+        let content = by_class(&layout, "col").dimensions.content;
+        assert_eq!(content.width, 80.0, "legacy={}", !legacy.is_empty());
+    }
+}
+
+#[test]
+fn a_wrapping_columns_width_keeps_percentage_bases_indefinite_under_max_height() {
+    // Codex review on PR #7: with only `max-height`, the column's height is
+    // indefinite, so `flex: 0 0 0%` falls back to the content (100px) and
+    // the two items make two lines (50 + 30) — not 0px items on one line.
+    for legacy in ["", LEGACY] {
+        let layout = page(
+            &format!(
+                r#"<div class="col"><div class="a"></div><div class="b"></div></div>{legacy}"#
+            ),
+            ".col { display: flex; flex-flow: column wrap; max-height: 100px; \
+             width: max-content; } .a { width: 50px; height: 100px; flex: 0 0 0%; } \
+             .b { width: 30px; height: 100px; flex: 0 0 0%; }",
+            (800.0, 600.0),
+        );
+        let content = by_class(&layout, "col").dimensions.content;
+        assert_eq!(content.width, 80.0, "legacy={}", !legacy.is_empty());
+    }
+}
+
+#[test]
+fn a_max_content_block_measures_a_nested_block_wrapper_as_stacked_lines() {
+    // Codex review on PR #7: a wrapper of two stacked 60px blocks is 60
+    // wide, not 120 (the inline measure summed its block children).
+    for legacy in ["", LEGACY] {
+        let layout = page(
+            &format!(
+                r#"<div class="parent"><div class="outer"><div><div class="w"></div><div class="w"></div></div></div></div>{legacy}"#
+            ),
+            ".parent { width: 100px; } .outer { width: max-content; } \
+             .w { width: 60px; height: 10px; }",
+            (800.0, 600.0),
+        );
+        let content = by_class(&layout, "outer").dimensions.content;
+        assert_eq!(content.width, 60.0, "legacy={}", !legacy.is_empty());
+    }
+}
+
+#[test]
+fn nested_wrapping_columns_are_measured_once_per_level() {
+    // Codex review on PR #7: each column measured its item through both
+    // its width and a trial layout, and the item's own measurement did the
+    // same one level down — 2^depth item layouts.
+    let depth = 12;
+    let open = r#"<div class="c">"#.repeat(depth);
+    let close = "</div>".repeat(depth);
+    for legacy in ["", LEGACY] {
+        super::super::flex::COLUMN_WRAP_ITEM_LAYOUTS.with(|c| c.set(0));
+        let layout = page(
+            &format!(r#"{open}<div class="leaf"></div>{close}{legacy}"#),
+            ".c { display: flex; flex-flow: column wrap; height: 100px; width: max-content; } \
+             .leaf { width: 30px; height: 40px; }",
+            (800.0, 600.0),
+        );
+        let laid = super::super::flex::COLUMN_WRAP_ITEM_LAYOUTS.with(|c| c.get());
+        assert!(
+            laid <= 4 * depth,
+            "{laid} item layouts for {depth} nested columns, legacy={}",
+            !legacy.is_empty()
+        );
+        assert_eq!(by_class(&layout, "leaf").dimensions.content.width, 30.0);
+    }
+}

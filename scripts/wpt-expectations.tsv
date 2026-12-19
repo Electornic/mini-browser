@@ -1031,7 +1031,7 @@ css/css-flexbox/whitespace-in-flexitem-001.html	PASS
 css/CSS2/box-display/anonymous-box-generation-001.xht	PASS
 css/CSS2/box-display/anonymous-boxes-inheritance-001.xht	FAIL
 css/CSS2/box-display/anonymous-inline-whitespace-001.xht	PASS
-css/CSS2/box-display/block-in-inline-001.xht	FAIL
+css/CSS2/box-display/block-in-inline-001.xht	PASS
 css/CSS2/box-display/block-in-inline-002.xht	FAIL
 css/CSS2/box-display/block-in-inline-003.xht	FAIL
 css/CSS2/box-display/block-in-inline-007.xht	FAIL

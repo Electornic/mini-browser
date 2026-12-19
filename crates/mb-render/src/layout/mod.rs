@@ -131,8 +131,10 @@ pub fn layout_tree_with_viewport(
     let root = box_tree::prepare(root);
     inline::with_inline_size_memo(|| {
         block::with_margin_memo(|| {
-            with_containing_block_height(viewport_height, || {
-                layout_tree_pass(&root, viewport_width, viewport_height)
+            flex::with_column_wrap_memo(|| {
+                with_containing_block_height(viewport_height, || {
+                    layout_tree_pass(&root, viewport_width, viewport_height)
+                })
             })
         })
     })
