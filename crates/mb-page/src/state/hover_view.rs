@@ -28,16 +28,18 @@ impl BrowserState {
     /// Whether moving the hover from `old` to `new` — and the press with
     /// it, which follows the same chain — can change any element's style.
     pub(super) fn hover_change_restyles(&self, old: Option<NodeId>, new: Option<NodeId>) -> bool {
+        let document = self.parsed_document.borrow();
+        // First: a shadow tree's sheets are not in `parsed_stylesheets`,
+        // so the document's own reach says nothing about them.
+        if document.has_shadow_roots() {
+            return true;
+        }
         let sheets = &self.parsed_stylesheets;
         if sheets
             .iter()
             .all(|sheet| sheet.index.hover_reach().is_empty())
         {
             return false;
-        }
-        let document = self.parsed_document.borrow();
-        if document.has_shadow_roots() {
-            return true;
         }
         let reached = |node: NodeId| {
             let Some(element) = document.element_data(node) else {

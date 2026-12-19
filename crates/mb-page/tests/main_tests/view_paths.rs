@@ -327,6 +327,18 @@ fn a_hover_rule_on_the_chain_or_anywhere_rebuilds() {
         let mut browser = window_page(TWO_ROWS, &css);
         assert_eq!(hover_at(&mut browser, 10.0), Some(ViewPath::Whole), "{css}");
     }
+    // A shadow tree's sheet is not the document's: always a rebuild, even
+    // with no hover rule in the document's own sheets.
+    let mut browser = window_page(TWO_ROWS, "p { margin: 0; height: 40px }");
+    browser
+        .js
+        .execute(
+            "var root = document.getElementById('a').attachShadow({mode: 'open'}); \
+             root.innerHTML = '<style>span:hover { color: rgb(200, 0, 0) }</style><span>one</span>';",
+        )
+        .unwrap();
+    frame(&mut browser);
+    assert_eq!(hover_at(&mut browser, 10.0), Some(ViewPath::Whole));
     // An `:active` rule keys the same way.
     let css = "p { margin: 0; height: 40px } .menu:active { color: rgb(200, 0, 0) }";
     let mut browser = window_page(TWO_ROWS, css);
