@@ -456,22 +456,27 @@ pub(super) fn default_values(document: &Document, node_id: NodeId) -> PropertyMa
 }
 
 /// The HTML UA stylesheet's other `display: none` rules: `[hidden]`,
-/// `input[type=hidden]`, `<template>` (whose content is inert), and
-/// (compat round 4 step 4a) the closed dialog and popover —
-/// `dialog:not([open])` and `[popover]:not(:popover-open):not(dialog[open])`,
-/// where `:popover-open` is the document's showing state (4a′). They sit
-/// at UA level, so author CSS can still show the element.
+/// `<template>` (whose content is inert), and (compat round 4 step 4a) the
+/// closed dialog and popover — `dialog:not([open])` and
+/// `[popover]:not(:popover-open):not(dialog[open])`, where `:popover-open`
+/// is the document's showing state (4a′). They sit at UA level, so author
+/// CSS can still show the element — unlike [`is_hidden_input`].
 fn is_hidden_by_ua(element: &crate::dom::ElementData, popover_open: bool) -> bool {
     let open_dialog = element.tag_name == "dialog" && element.attributes.contains_key("open");
     element.attributes.contains_key("hidden")
         || element.tag_name == "template"
         || (element.tag_name == "dialog" && !open_dialog)
         || (element.attributes.contains_key("popover") && !popover_open && !open_dialog)
-        || (element.tag_name == "input"
-            && element
-                .attributes
-                .get("type")
-                .is_some_and(|kind| kind.eq_ignore_ascii_case("hidden")))
+}
+
+/// `input[type=hidden i]` — `display: none !important` in the HTML UA
+/// stylesheet. Applied to the computed values, after the cascade.
+pub(super) fn is_hidden_input(element: &crate::dom::ElementData) -> bool {
+    element.tag_name == "input"
+        && element
+            .attributes
+            .get("type")
+            .is_some_and(|kind| kind.eq_ignore_ascii_case("hidden"))
 }
 
 fn edge_defaults(values: &mut PropertyMap, prefix: &str, amount: f32) {

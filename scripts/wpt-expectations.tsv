@@ -1,4 +1,4 @@
-# WPT reftest expectations — scripts/wpt-reftest.sh update wpt-colwrap (WPT 74846a081d792ea143b2ec6861b4f4e2abed79ca).
+# WPT reftest expectations — scripts/wpt-reftest.sh update wpt-realsite (WPT 74846a081d792ea143b2ec6861b4f4e2abed79ca).
 # path<TAB>status. Regenerate with update, never by hand (docs/wpt-reftest.md).
 css/css-flexbox/abspos/abspos-autopos-htb-ltr.html	PASS
 css/css-flexbox/abspos/abspos-autopos-htb-rtl.html	PASS
@@ -312,8 +312,8 @@ css/css-flexbox/flex-item-position-relative-001.html	PASS
 css/css-flexbox/flex-item-transferred-sizes-padding-border-sizing.html	FAIL
 css/css-flexbox/flex-item-transferred-sizes-padding-content-sizing.html	FAIL
 css/css-flexbox/flex-item-vertical-align.html	PASS
-css/css-flexbox/flex-item-z-ordering-001.html	FAIL
-css/css-flexbox/flex-item-z-ordering-002.html	FAIL
+css/css-flexbox/flex-item-z-ordering-001.html	PASS
+css/css-flexbox/flex-item-z-ordering-002.html	PASS
 css/css-flexbox/flex-item-z-ordering-003.html	TIMEOUT
 css/css-flexbox/flex-item-z-ordering-004.html	TIMEOUT
 css/css-flexbox/flex-lines/multi-line-wrap-reverse-column-reverse.html	FAIL
@@ -1542,8 +1542,8 @@ css/CSS2/normal-flow/inline-replaced-height-005.xht	FAIL
 css/CSS2/normal-flow/inline-replaced-height-006.xht	FAIL
 css/CSS2/normal-flow/inline-replaced-height-007.xht	FAIL
 css/CSS2/normal-flow/inline-replaced-height-009.xht	FAIL
-css/CSS2/normal-flow/inline-replaced-height-010.xht	FAIL
-css/CSS2/normal-flow/inline-replaced-height-011.xht	FAIL
+css/CSS2/normal-flow/inline-replaced-height-010.xht	PASS
+css/CSS2/normal-flow/inline-replaced-height-011.xht	PASS
 css/CSS2/normal-flow/inline-replaced-width-001.xht	FAIL
 css/CSS2/normal-flow/inline-replaced-width-002.xht	FAIL
 css/CSS2/normal-flow/inline-replaced-width-003.xht	FAIL
@@ -1555,7 +1555,7 @@ css/CSS2/normal-flow/inline-replaced-width-012.xht	FAIL
 css/CSS2/normal-flow/inline-replaced-width-013.xht	FAIL
 css/CSS2/normal-flow/inline-replaced-width-014.xht	FAIL
 css/CSS2/normal-flow/inline-replaced-width-015.xht	FAIL
-css/CSS2/normal-flow/inline-replaced-width-016.xht	FAIL
+css/CSS2/normal-flow/inline-replaced-width-016.xht	PASS
 css/CSS2/normal-flow/inline-replaced-width-017.xht	PASS
 css/CSS2/normal-flow/inline-table-002a.xht	FAIL
 css/CSS2/normal-flow/inline-table-002b.xht	FAIL
@@ -1748,7 +1748,7 @@ css/CSS2/normal-flow/max-width-104.xht	FAIL
 css/CSS2/normal-flow/max-width-105.xht	PASS
 css/CSS2/normal-flow/max-width-106.xht	PASS
 css/CSS2/normal-flow/max-width-107.xht	FAIL
-css/CSS2/normal-flow/max-width-110.xht	FAIL
+css/CSS2/normal-flow/max-width-110.xht	PASS
 css/CSS2/normal-flow/max-width-applies-to-001.xht	FAIL
 css/CSS2/normal-flow/max-width-applies-to-002.xht	FAIL
 css/CSS2/normal-flow/max-width-applies-to-003.xht	FAIL

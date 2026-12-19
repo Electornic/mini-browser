@@ -233,8 +233,9 @@ fn walk_layer<'a>(
     // 1. Paint this box's own bg/border/text.
     visit(layout_box, effective_alpha, effective_transform);
     if !context {
+        let items = lays_out_items(layout_box);
         for child in &layout_box.children {
-            walk_non_positioned(child, effective_alpha, effective_transform, visit);
+            walk_non_positioned(child, items, effective_alpha, effective_transform, visit);
         }
         return;
     }
@@ -246,69 +247,80 @@ fn walk_layer<'a>(
     // values from the actual ancestor chain, before the positioned box's own
     // opacity / own transform are applied — walk_paint_order applies
     // those itself.
-    let mut positioned: Vec<(&'a LayoutBox, f32, Affine)> = Vec::new();
+    let items = lays_out_items(layout_box);
+    let mut positioned: Vec<Layer<'a>> = Vec::new();
     for child in &layout_box.children {
-        collect_positioned_into(child, &mut positioned, effective_alpha, effective_transform);
+        collect_positioned_into(
+            child,
+            items,
+            &mut positioned,
+            effective_alpha,
+            effective_transform,
+        );
     }
-
-    let mut negative: Vec<(&'a LayoutBox, f32, Affine)> = positioned
-        .iter()
-        .copied()
-        .filter(|(b, _, _)| z_index_of(b) < 0)
-        .collect();
-    let zero_or_auto: Vec<(&'a LayoutBox, f32, Affine)> = positioned
-        .iter()
-        .copied()
-        .filter(|(b, _, _)| z_index_of(b) == 0)
-        .collect();
-    let mut positive: Vec<(&'a LayoutBox, f32, Affine)> = positioned
-        .iter()
-        .copied()
-        .filter(|(b, _, _)| z_index_of(b) > 0)
-        .collect();
     // Stable sort preserves tree order among siblings sharing a z-index.
-    negative.sort_by_key(|(b, _, _)| z_index_of(b));
-    positive.sort_by_key(|(b, _, _)| z_index_of(b));
+    positioned.sort_by_key(|layer| z_index_of(layer.layout_box));
+    let zero = positioned.partition_point(|layer| z_index_of(layer.layout_box) < 0);
+    let (negative, zero_and_up) = positioned.split_at(zero);
 
     // 2. Negative-z layers paint first → they sit BEHIND non-positioned content.
-    for (child, alpha, transform) in &negative {
-        walk_layer(child, *alpha, *transform, true, visit);
+    for layer in negative {
+        layer.walk(visit);
     }
 
     // 3. Non-positioned descendants in tree order. Positioned subtrees are
     //    skipped here because they already belong to a z-layer.
     for child in &layout_box.children {
-        walk_non_positioned(child, effective_alpha, effective_transform, visit);
+        walk_non_positioned(child, items, effective_alpha, effective_transform, visit);
     }
 
     // 4 & 5. Zero/auto layers in tree order, then positive-z (sorted asc).
-    for (child, alpha, transform) in zero_or_auto.iter().chain(positive.iter()) {
+    for layer in zero_and_up {
+        layer.walk(visit);
+    }
+}
+
+/// A box painted as a z-layer of its enclosing stacking context, with the
+/// alpha and transform it inherits.
+struct Layer<'a> {
+    layout_box: &'a LayoutBox,
+    alpha: f32,
+    transform: Affine,
+    /// It starts a stacking context of its own.
+    context: bool,
+}
+
+impl<'a> Layer<'a> {
+    fn walk(&self, visit: &mut dyn FnMut(&'a LayoutBox, f32, Affine)) {
         walk_layer(
-            child,
-            *alpha,
-            *transform,
-            creates_stacking_context(child),
+            self.layout_box,
+            self.alpha,
+            self.transform,
+            self.context,
             visit,
         );
     }
 }
 
+/// `item`: the box is a flex or grid item (its parent [`lays_out_items`]).
 fn walk_non_positioned<'a>(
     layout_box: &'a LayoutBox,
+    item: bool,
     inherited_alpha: f32,
     inherited_transform: Affine,
     visit: &mut dyn FnMut(&'a LayoutBox, f32, Affine),
 ) {
     // Stop at any positioned box — its painting belongs to its enclosing
     // stacking context, where z-order is decided.
-    if is_positioned_box(layout_box) {
+    if is_layer(layout_box, item) {
         return;
     }
     let effective_alpha = inherited_alpha * opacity_of(layout_box);
     let effective_transform = inherited_transform.compose(transform_for(layout_box));
     visit(layout_box, effective_alpha, effective_transform);
+    let items = lays_out_items(layout_box);
     for child in &layout_box.children {
-        walk_non_positioned(child, effective_alpha, effective_transform, visit);
+        walk_non_positioned(child, items, effective_alpha, effective_transform, visit);
     }
 }
 
@@ -340,6 +352,9 @@ fn paint_self(
         commands.push(command);
     }
     commands.extend(border_commands(layout_box, alpha));
+    if let Some(command) = img_command(layout_box, ctx.paint) {
+        commands.push(command);
+    }
     if let Some(command) = svg_command(layout_box, alpha) {
         commands.push(command);
     }
@@ -569,33 +584,35 @@ fn apply_box_clip(commands: &mut Vec<DisplayCommand>, start: usize, clip: Option
 
 fn collect_positioned_into<'a>(
     layout_box: &'a LayoutBox,
-    out: &mut Vec<(&'a LayoutBox, f32, Affine)>,
+    item: bool,
+    out: &mut Vec<Layer<'a>>,
     inherited_alpha: f32,
     inherited_transform: Affine,
 ) {
-    if is_positioned_box(layout_box) {
+    if is_layer(layout_box, item) {
+        let context = creates_stacking_context(layout_box, item);
         // Stash the *inherited* alpha and *inherited* transform (before this
         // box's own opacity / own transform); the recipient walk_layer
         // applies the box's own contributions itself.
-        out.push((layout_box, inherited_alpha, inherited_transform));
-        if creates_stacking_context(layout_box) {
+        out.push(Layer {
+            layout_box,
+            alpha: inherited_alpha,
+            transform: inherited_transform,
+            context,
+        });
+        if context {
             // Its positioned descendants live inside its own stacking
             // context and are handled when we paint it.
             return;
         }
         // `z-index: auto` (step 1b-z′): its positioned descendants stack
         // in this context, after it in tree order.
-        let effective_alpha = inherited_alpha * opacity_of(layout_box);
-        let effective_transform = inherited_transform.compose(transform_for(layout_box));
-        for child in &layout_box.children {
-            collect_positioned_into(child, out, effective_alpha, effective_transform);
-        }
-        return;
     }
     let effective_alpha = inherited_alpha * opacity_of(layout_box);
     let effective_transform = inherited_transform.compose(transform_for(layout_box));
+    let items = lays_out_items(layout_box);
     for child in &layout_box.children {
-        collect_positioned_into(child, out, effective_alpha, effective_transform);
+        collect_positioned_into(child, items, out, effective_alpha, effective_transform);
     }
 }
 
@@ -695,6 +712,12 @@ fn bake_axis_aligned(commands: &mut [DisplayCommand], transform: Affine) {
                     *line_height *= scale;
                 }
             }
+            // A mirrored picture (`scaleX(-1)`) can't be baked: a negative
+            // width draws nothing. The rasterizer maps it instead.
+            DisplayCommand::Image(_) if transform.a < 0.0 || transform.d < 0.0 => {
+                let image = command.clone();
+                *command = DisplayCommand::TransformGroup(transform, vec![image]);
+            }
             DisplayCommand::Image(image) => {
                 let (x, y) = transform.apply_point(image.x, image.y);
                 image.x = x;
@@ -787,13 +810,28 @@ fn is_positioned_box(layout_box: &LayoutBox) -> bool {
     )
 }
 
-/// A positioned box that starts its own stacking context: an integer
+/// Its children are flex or grid items.
+fn lays_out_items(layout_box: &LayoutBox) -> bool {
+    layout_box
+        .styled_node()
+        .is_some_and(crate::layout::is_flex_or_grid_container)
+}
+
+/// The box is painted as a z-layer: positioned, or a flex or grid item with
+/// an integer `z-index` — `z-index` works on items as if they were
+/// `position: relative` (css-flexbox-1 §5.4, css-grid-1 “Z-axis Ordering”). apple's tile
+/// buttons are `z-index: 3` items with no `position`, over a picture.
+fn is_layer(layout_box: &LayoutBox, item: bool) -> bool {
+    is_positioned_box(layout_box) || (item && has_integer_z_index(layout_box))
+}
+
+/// A layer ([`is_layer`]) that starts its own stacking context: an integer
 /// `z-index`, or `opacity` < 1, or a `transform` — and every `fixed` /
 /// `sticky` box (CSS Position 3 §6.1, compat round 5 4b). (`z-index: auto`
 /// alone doesn't otherwise — step 1b-z′. Non-positioned boxes never do
 /// here: their `opacity`/`transform` contexts aren't modelled.)
-fn creates_stacking_context(layout_box: &LayoutBox) -> bool {
-    is_positioned_box(layout_box)
+fn creates_stacking_context(layout_box: &LayoutBox, item: bool) -> bool {
+    is_layer(layout_box, item)
         && (has_integer_z_index(layout_box)
             || opacity_of(layout_box) < 1.0
             || transform_for(layout_box) != Affine::IDENTITY
@@ -911,6 +949,42 @@ fn svg_command(layout_box: &LayoutBox, alpha: f32) -> Option<DisplayCommand> {
         opacity: alpha.clamp(0.0, 1.0),
         flip_x: false,
         flip_y: false,
+    }))
+}
+
+/// An `<img>`'s picture, stretched to its content box. Part of the box's own
+/// paint, so it takes the box's place in paint order, its `transform` and
+/// its clip. (It used to be collected after the whole walk: every picture
+/// lay on top of the page, over text with a higher `z-index` — apple's tile
+/// headlines — and where it was before its `transform`.)
+fn img_command(layout_box: &LayoutBox, ctx: &PaintContext) -> Option<DisplayCommand> {
+    let NodeType::Element(element) = &layout_box.styled_node()?.node_type else {
+        return None;
+    };
+    if element.tag_name != "img" {
+        return None;
+    }
+    let src = element.attributes.get("src")?;
+    let key = if src.contains("://") {
+        src.clone()
+    } else {
+        ctx.base_url?.resolve(src).ok()?.to_string()
+    };
+    let image = ctx.images.get(&key)?;
+    let content = layout_box.dimensions.content;
+    Some(DisplayCommand::Image(ImageCommand {
+        x: content.x,
+        y: content.y,
+        width: content.width,
+        height: content.height,
+        source_width: image.width,
+        source_height: image.height,
+        pixels: std::rc::Rc::new(image.pixels.clone()),
+        source_x: 0.0,
+        source_y: 0.0,
+        tile: None,
+        tint: None,
+        repeat: false,
     }))
 }
 

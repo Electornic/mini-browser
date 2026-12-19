@@ -1,6 +1,6 @@
 # WPT reftest 러너 — 화면이 맞게 그려졌나를 숫자로
 
-> 상태: **0단계(엔진 수리)·1단계(러너)·출발선 완료(2026-12-19, 라벨 `wpt-base`)**. 기대 결과의 현재 라벨은 **`wpt-colwrap`**(47.1% — 아래 "`width: max-content` 와 감싸는 세로 플렉스의 폭"). 근거는 메인 세션의 조사(2026-12-19, "화면 완성도 테스트 방안")와 그 시험 러너 — 테스트는 새로 쓰지 않고 [WPT](https://github.com/web-platform-tests/wpt) reftest 를 가져다 쓰고, 우리는 돌리는 작은 러너만 만든다(Servo·Ladybird·Blitz 와 같은 길).
+> 상태: **0단계(엔진 수리)·1단계(러너)·출발선 완료(2026-12-19, 라벨 `wpt-base`)**. 기대 결과의 현재 라벨은 **`wpt-realsite`**(47.4% — 아래 "실사이트 회귀"). 근거는 메인 세션의 조사(2026-12-19, "화면 완성도 테스트 방안")와 그 시험 러너 — 테스트는 새로 쓰지 않고 [WPT](https://github.com/web-platform-tests/wpt) reftest 를 가져다 쓰고, 우리는 돌리는 작은 러너만 만든다(Servo·Ladybird·Blitz 와 같은 길).
 
 ## 왜
 
@@ -179,6 +179,24 @@ HTML 은 `<body>`·`<frameset>` 의 `onload`·`onerror`·`onresize`·`onscroll`�
 새로 통과 30 — `col-wrap-*` 12(0 → 12/16)·`gap-019`~`021`·`multiline-shrink-to-fit`·`block-in-inline-001`(3번)·`intrinsic-size/row-002`·`007`·`009`·`010`·`flexbox-flex-basis-content-003a`·`003b`·`flexbox-flex-wrap-horiz-002`·`flexbox-gap-position-absolute`·`flexbox-sizing-vert-002`·`flexbox-writing-mode-016`·`percentage-padding-002`(4번 — 플렉스·그리드 측정에서 항목 사이 공백을 항목으로 셌다)·`intrinsic-size/row-006`·`inline-flex-min-content-height`(4번 — 항목을 블록 흐름으로)·`flex-item-percentage-in-nested-flex-bsize-001`·`002`·`position-fixed-001`(3번 — 블록 흐름 안의 플렉스 자식을 자기 축으로). 새로 깨짐 1: `align-baseline` — 정답 쪽이 `width: max-content; margin-left: auto` 로 오른쪽에 붙는데 예전엔 그것이 줄 전체로 늘어 왼쪽에 그려져, `wrap-reverse` 세로 플렉스의 교차축 뒤집기를 안 하는 테스트 쪽과 우연히 같았다. 이제 정답이 맞게 그려진다. 두 번 돌려 결과가 같았다.
 
 **남은 `col-wrap` 4**: `order`(옛 플렉스가 안 봄)·`min-content`·늘어나서 높이가 정해진 플렉스 항목(`009` — CSS `height` 가 없어 줄을 못 나눔)·스크립트로 높이를 바꾸는 `dynamic`.
+
+## 실사이트 회귀 — `wpt-realsite` (2026-12-19, 맥)
+
+`wpt-onload` 부터 `wpt-colwrap` 까지(PR #2–#7)를 맥의 오프라인 코퍼스로 `r7-final` 과 비교해 찾은 셋. 맥 글꼴의 `wpt-colwrap` 통과 수는 클라우드 리눅스와 같았다(957).
+
+1. **인라인 `<img>` 가 `min-/max-width` 를 안 읽었다**(rustlang — 원래 크기를 쓰기 시작하면서 512px SVG 아이콘이 카드를 화면 밖으로 밀었다). `inline_content_size` 가 폭을 자른 뒤 비율로 높이를 얻는다.
+2. **`<img>` 를 페인트 걸음 밖에서 그렸다**(apple·yna·korea-kr). `transform` 이 빠져 그림이 옮기기 전 자리에 있었고, 늘 맨 위라 `z-index` 높은 제목을 덮었다. 이제 상자 자기 그림이다(`display_list::img_command`). 같은 자리에서 플렉스·그리드 항목의 `z-index`(css-flexbox §5.4)도 쌓임에 넣었다.
+3. **작성자 CSS 가 `input[type=hidden]` 을 보이게 했다**(korea-kr — `wpt-colwrap` 이 폭을 바르게 재면서 헤더 메뉴가 더 눌렸다). 계산값에서 늘 `display: none`.
+
+| 폴더 | 테스트 | PASS | FAIL | BLANK | TIMEOUT | 통과율 | `wpt-colwrap` |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `css/css-flexbox` | 1,028 | 511 | 495 | 16 | 6 | 49.7% | 49.5% |
+| `css/CSS2/box-display` | 120 | 84 | 36 | 0 | 0 | 70.0% | 70.0% |
+| `css/CSS2/floats` | 132 | 31 | 101 | 0 | 0 | 23.5% | 23.5% |
+| `css/CSS2/normal-flow` | 753 | 337 | 416 | 0 | 0 | 44.8% | 44.2% |
+| 합계 | 2,033 | **963** | 1,048 | 16 | 6 | **47.4%** | 47.1% |
+
+새로 통과 6 — `flex-item-z-ordering-001`·`002`·`inline-replaced-height-010`·`011`·`inline-replaced-width-016`·`max-width-110`. 새로 깨짐 0.
 
 ## 못 한 것·알아 둘 것
 

@@ -980,3 +980,103 @@ fn transform_table_composes_nested_transforms() {
         "a vertical bar turned flat: {bar:?}"
     );
 }
+
+/// The pixel at (x, y) of `view` drawn on a 400×300 canvas.
+fn pixel(view: &DocumentView, x: usize, y: usize) -> u32 {
+    render::rasterize(&view.commands, 400, 300)[y * 400 + x] & 0x00ff_ffff
+}
+
+const BLUE: u32 = 0x0000ff;
+const IMG: &str =
+    r#"<!DOCTYPE html><html><body><div class="w"><img src="a.png"></div></body></html>"#;
+
+#[test]
+fn an_image_is_painted_where_its_transform_puts_it() {
+    // apple's tiles centre each picture with `left: 50%` and
+    // `translate(-50%)`: its rect was right, but the pixels were painted at
+    // the untransformed place.
+    let css = "body { margin: 0; } .w { position: relative; width: 200px; height: 40px; } \
+               img { position: absolute; left: 50%; width: 100px; height: 40px; \
+                     transform: translate(-50%); }";
+    let view = view_with_image(IMG, css);
+    assert_eq!(pixel(&view, 55, 20), BLUE, "the left half");
+    assert_ne!(pixel(&view, 155, 20), BLUE, "the untransformed right half");
+
+    // An ancestor's transform moves it too, and the clip stays in page space.
+    let css = "body { margin: 0; } \
+               .w { width: 50px; height: 40px; overflow: hidden; transform: translate(100px, 10px); } \
+               img { width: 80px; height: 40px; }";
+    let view = view_with_image(IMG, css);
+    assert_eq!(pixel(&view, 105, 45), BLUE);
+    assert_ne!(pixel(&view, 10, 20), BLUE);
+    assert_ne!(pixel(&view, 160, 30), BLUE, "clipped by the moved box");
+}
+
+#[test]
+fn a_mirrored_or_rotated_image_is_still_painted() {
+    // A negative scale baked into the rect made its width negative, and
+    // the rasterizer draws nothing then.
+    for transform in ["scaleX(-1)", "scale(-1, -1)", "rotate(180deg)"] {
+        let css = format!(
+            "body {{ margin: 0; }} img {{ width: 100px; height: 40px; transform: {transform}; }}"
+        );
+        let view = view_with_image(IMG, &css);
+        assert_eq!(pixel(&view, 10, 20), BLUE, "{transform}");
+        assert_eq!(pixel(&view, 90, 20), BLUE, "{transform}");
+        assert_ne!(pixel(&view, 110, 20), BLUE, "{transform}");
+    }
+    let css = "body { margin: 0; } .w { width: 100px; height: 40px; \
+               background: url(a.png); background-size: 100% 100%; transform: scaleX(-1); } \
+               img { display: none; }";
+    let view = view_with_image(IMG, css);
+    assert_eq!(pixel(&view, 50, 20), BLUE, "a mirrored background image");
+}
+
+#[test]
+fn an_image_takes_its_place_in_paint_order() {
+    // apple's tiles: the picture is absolute, the headline over it has a
+    // higher `z-index`. Pictures were all painted after the page, so every
+    // one covered what should lie on it.
+    let html = r#"<!DOCTYPE html><html><body><div class="t"></div><img src="a.png"></body></html>"#;
+    let css = |z: i32| {
+        format!(
+            "body {{ margin: 0; }} img {{ position: absolute; left: 0; top: 0; width: 100px; \
+             height: 40px; }} .t {{ position: relative; z-index: {z}; width: 50px; height: 40px; \
+             background: #ff0000; }}"
+        )
+    };
+    let over = view_with_image(html, &css(1));
+    assert_eq!(pixel(&over, 25, 20), 0xff0000, "the box above the picture");
+    assert_eq!(pixel(&over, 75, 20), BLUE);
+    let under = view_with_image(html, &css(-1));
+    assert_eq!(pixel(&under, 25, 20), BLUE, "the box under the picture");
+}
+
+#[test]
+fn a_flex_items_z_index_needs_no_position() {
+    // apple's tile buttons: `z-index: 3` on a static flex item, beside an
+    // absolute picture. Paint and the hit test share one order.
+    let html = r#"<!DOCTYPE html><html><body><div class="f"><div class="t" id="t"></div><img src="a.png"></div></body></html>"#;
+    let css = |display: &str, z: &str| {
+        format!(
+            "body {{ margin: 0; }} .f {{ position: relative; display: {display}; }} \
+             img {{ position: absolute; left: 0; top: 0; width: 100px; height: 40px; }} \
+             .t {{ z-index: {z}; width: 50px; height: 40px; background: #ff0000; }}"
+        )
+    };
+    for (display, z, expected) in [
+        ("flex", "3", 0xff0000),
+        ("grid", "3", 0xff0000),
+        // No integer: not a layer, the positioned picture is above it.
+        ("flex", "auto", BLUE),
+        ("flex", "-1", BLUE),
+        // A block's child: `z-index` doesn't apply.
+        ("block", "3", BLUE),
+    ] {
+        let view = view_with_image(html, &css(display, z));
+        assert_eq!(pixel(&view, 25, 20), expected, "{display} {z}");
+        let [_, hit] = hit_with_clips(html, &css(display, z), 25.0, 20.0);
+        let on_box = hit.as_deref() == Some("t");
+        assert_eq!(on_box, expected != BLUE, "hit: {display} {z}");
+    }
+}

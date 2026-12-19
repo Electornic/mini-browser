@@ -381,6 +381,11 @@ pub(super) fn has_content_keyword_width(node: &StyledNode) -> bool {
         && !is_table_container(node)
 }
 
+/// A flex or grid container: its in-flow children are items.
+pub(crate) fn is_flex_or_grid_container(node: &StyledNode) -> bool {
+    is_flex_container(node) || is_grid_container(node)
+}
+
 pub(super) fn intrinsic_width(node: &StyledNode) -> Option<f32> {
     match &node.node_type {
         // Images need a visible box even when no author CSS width is provided.

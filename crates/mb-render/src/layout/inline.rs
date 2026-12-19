@@ -572,6 +572,10 @@ pub(super) fn is_replaced(node: &StyledNode) -> bool {
             || element.tag_name.eq_ignore_ascii_case("svg"))
 }
 
+fn is_image(node: &StyledNode) -> bool {
+    matches!(&node.node_type, NodeType::Element(element) if element.tag_name == "img")
+}
+
 /// An atomic inline box laid out inside like a block container:
 /// `inline-block`, and `inline-flex` / `inline-grid` (compat round 7 3c —
 /// those two were left to the tag list, so a `div` one was a block and an
@@ -1108,12 +1112,23 @@ fn inline_content_size(node: &StyledNode, parent_width: f32) -> (f32, f32) {
     }
     let declared_width = content_width_value(node, "width", parent_width)
         .or_else(|| ratio_content_width(node, parent_width).filter(|_| is_replaced(node)))
-        .or_else(|| intrinsic_width(node));
+        .or_else(|| intrinsic_width(node))
+        // `min-width`/`max-width` apply to an inline picture too (CSS 2.1
+        // §10.4; they don't to a non-replaced inline box). Its height then
+        // follows the limited width: rust-lang.org's icons are 512px SVGs
+        // under `max-width: 8rem`.
+        .map(|width| {
+            if is_image(node) {
+                clamp_width(node, width, parent_width)
+            } else {
+                width
+            }
+        });
     // An inline replaced element takes `aspect-ratio` (step 5a); a
     // non-replaced inline box doesn't.
     let declared_height = definite_height(node).or_else(|| {
         let width = declared_width.filter(|_| is_replaced(node))?;
-        ratio_content_height(node, width, parent_width)
+        ratio_content_height(node, width, parent_width).map(|height| clamp_height(node, height))
     });
     if let (Some(width), Some(height)) = (declared_width, declared_height) {
         return (width, height);

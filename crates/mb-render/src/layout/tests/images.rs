@@ -226,3 +226,61 @@ fn a_shrunk_flex_image_takes_its_flexed_width() {
     assert_eq!(size(&layout, "i").0, 50.0);
     assert_eq!(by_class(&layout, "next").dimensions.content.x, 50.0);
 }
+
+#[test]
+fn an_inline_image_keeps_its_width_limits() {
+    // rust-lang.org's icons: 512×512 SVGs under `max-width: 8rem`, inline in
+    // a block. They were laid out 512 wide and pushed the cards off the page
+    // — only a `display: block` picture was limited.
+    for legacy in ["", LEGACY] {
+        let cases = [
+            ("max-width: 8rem;", (128.0, 128.0)),
+            // A percentage reads the containing block (200px here).
+            ("max-width: 100%;", (200.0, 200.0)),
+            ("min-width: 600px;", (600.0, 600.0)),
+            // A declared width is limited too; the ratio follows.
+            ("width: 300px; max-width: 50%;", (100.0, 100.0)),
+            // A definite height stays (CSS 2.1 §10.4).
+            ("height: 300px; max-width: 100px;", (100.0, 300.0)),
+            // A declared width with a height limit: the height alone gives.
+            ("width: 100px; max-height: 40px;", (100.0, 40.0)),
+            (
+                "box-sizing: border-box; padding: 10px; max-width: 100px;",
+                (80.0, 80.0),
+            ),
+        ];
+        for (css, expected) in cases {
+            let layout = page_with_image(
+                &format!(
+                    r#"<div style="width: 200px"><img class="i" src="a.png" style="{css}">{legacy}</div>"#
+                ),
+                "",
+                512,
+                512,
+            );
+            assert_eq!(
+                size(&layout, "i"),
+                expected,
+                "{css} legacy={}",
+                !legacy.is_empty()
+            );
+        }
+    }
+}
+
+#[test]
+fn a_cards_inline_image_limit_holds_its_column() {
+    // The rust-lang.org row: four `width: 100%` column cards share 1128px
+    // when each picture is at most 128px wide.
+    let card = r#"<div class="card"><div><img class="i" src="a.png"></div><p>text</p></div>"#;
+    let layout = page_with_image(
+        &format!(r#"<div class="row">{}</div>{LEGACY}"#, card.repeat(4)),
+        ".row { display: flex; width: 600px; } \
+         .card { display: flex; flex-direction: column; width: 100%; } \
+         .i { max-width: 128px; }",
+        512,
+        512,
+    );
+    assert_eq!(size(&layout, "i"), (128.0, 128.0));
+    assert_eq!(size(&layout, "card").0, 150.0);
+}
