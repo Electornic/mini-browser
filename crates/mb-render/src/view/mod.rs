@@ -265,7 +265,15 @@ fn paint(
         render::build_display_list_with_hidden(layout, &paint_ctx, clips, scrolls)
     });
     profile::time_block("view::collect_image_commands", || {
-        collect_image_commands_into(layout, current_url, images, clips, scrolls, &mut commands);
+        collect_image_commands_into(
+            layout,
+            current_url,
+            images,
+            render::Affine::IDENTITY,
+            clips,
+            scrolls,
+            &mut commands,
+        );
     });
     // Measured before the canvas fill goes in (it spans the viewport).
     let scroll_height = margin_box_bottom(layout)

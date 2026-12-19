@@ -119,6 +119,7 @@ pub fn collect_image_commands(
         layout_box,
         base_url,
         images,
+        render::Affine::IDENTITY,
         &layout::ClipTable::default(),
         &layout::ScrollTable::default(),
         &mut commands,
@@ -126,32 +127,34 @@ pub fn collect_image_commands(
     commands
 }
 
-/// `<img>` commands under each image's overflow clip and, inside scroll
-/// containers, its scroll groups — the paint walk's own wrapping
-/// (`render::wrap_box_commands`); nothing when the clip hides it.
+/// `<img>` commands under each image's `transform` (its own and its
+/// ancestors'), then its overflow clip and, inside scroll containers, its
+/// scroll groups — the paint walk's own order and functions
+/// (`render::finalize_box_transform`, `render::wrap_box_commands`); nothing
+/// when the clip hides it.
 pub(super) fn collect_image_commands_into(
     layout_box: &layout::LayoutBox,
     base_url: Option<&url::Url>,
     images: &HashMap<String, resource::LoadedImage>,
+    inherited_transform: render::Affine,
     clips: &layout::ClipTable,
     scrolls: &layout::ScrollTable,
     commands: &mut Vec<render::DisplayCommand>,
 ) {
+    let transform = inherited_transform.compose(render::transform_for(layout_box));
     if let Some(command) = image_command_for_layout_box(layout_box, base_url, images)
         .filter(|_| !render::is_visibility_hidden(layout_box))
     {
-        match box_key(layout_box) {
-            Some(key) => {
-                let start = commands.len();
-                commands.push(command);
-                render::wrap_box_commands(commands, start, key, clips, scrolls);
-            }
-            None => commands.push(command),
+        let start = commands.len();
+        commands.push(command);
+        render::finalize_box_transform(commands, start, transform);
+        if let Some(key) = box_key(layout_box) {
+            render::wrap_box_commands(commands, start, key, clips, scrolls);
         }
     }
 
     for child in &layout_box.children {
-        collect_image_commands_into(child, base_url, images, clips, scrolls, commands);
+        collect_image_commands_into(child, base_url, images, transform, clips, scrolls, commands);
     }
 }
 

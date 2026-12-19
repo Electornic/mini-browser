@@ -980,3 +980,54 @@ fn transform_table_composes_nested_transforms() {
         "a vertical bar turned flat: {bar:?}"
     );
 }
+
+/// The pixel at (x, y) of `view` drawn on a 400×300 canvas.
+fn pixel(view: &DocumentView, x: usize, y: usize) -> u32 {
+    render::rasterize(&view.commands, 400, 300)[y * 400 + x] & 0x00ff_ffff
+}
+
+const BLUE: u32 = 0x0000ff;
+const IMG: &str =
+    r#"<!DOCTYPE html><html><body><div class="w"><img src="a.png"></div></body></html>"#;
+
+#[test]
+fn an_image_is_painted_where_its_transform_puts_it() {
+    // apple's tiles centre each picture with `left: 50%` and
+    // `translate(-50%)`: its rect was right, but the pixels were painted at
+    // the untransformed place.
+    let css = "body { margin: 0; } .w { position: relative; width: 200px; height: 40px; } \
+               img { position: absolute; left: 50%; width: 100px; height: 40px; \
+                     transform: translate(-50%); }";
+    let view = view_with_image(IMG, css);
+    assert_eq!(pixel(&view, 55, 20), BLUE, "the left half");
+    assert_ne!(pixel(&view, 155, 20), BLUE, "the untransformed right half");
+
+    // An ancestor's transform moves it too, and the clip stays in page space.
+    let css = "body { margin: 0; } \
+               .w { width: 50px; height: 40px; overflow: hidden; transform: translate(100px, 10px); } \
+               img { width: 80px; height: 40px; }";
+    let view = view_with_image(IMG, css);
+    assert_eq!(pixel(&view, 105, 45), BLUE);
+    assert_ne!(pixel(&view, 10, 20), BLUE);
+    assert_ne!(pixel(&view, 160, 30), BLUE, "clipped by the moved box");
+}
+
+#[test]
+fn a_mirrored_or_rotated_image_is_still_painted() {
+    // A negative scale baked into the rect made its width negative, and
+    // the rasterizer draws nothing then.
+    for transform in ["scaleX(-1)", "scale(-1, -1)", "rotate(180deg)"] {
+        let css = format!(
+            "body {{ margin: 0; }} img {{ width: 100px; height: 40px; transform: {transform}; }}"
+        );
+        let view = view_with_image(IMG, &css);
+        assert_eq!(pixel(&view, 10, 20), BLUE, "{transform}");
+        assert_eq!(pixel(&view, 90, 20), BLUE, "{transform}");
+        assert_ne!(pixel(&view, 110, 20), BLUE, "{transform}");
+    }
+    let css = "body { margin: 0; } .w { width: 100px; height: 40px; \
+               background: url(a.png); background-size: 100% 100%; transform: scaleX(-1); } \
+               img { display: none; }";
+    let view = view_with_image(IMG, css);
+    assert_eq!(pixel(&view, 50, 20), BLUE, "a mirrored background image");
+}

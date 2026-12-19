@@ -643,7 +643,13 @@ pub fn transform_for(layout_box: &LayoutBox) -> Affine {
         .compose(Affine::translate(-cx, -cy))
 }
 
-fn finalize_box_transform(commands: &mut Vec<DisplayCommand>, start: usize, transform: Affine) {
+/// Put `transform` on the commands a box emitted (from `start`). Also the
+/// `<img>` collector's (`view::links`), which runs after the paint walk.
+pub(crate) fn finalize_box_transform(
+    commands: &mut Vec<DisplayCommand>,
+    start: usize,
+    transform: Affine,
+) {
     // Skipping the work when there is nothing to do keeps the painted output
     // bit-identical for pages that do not use `transform`.
     if transform.is_identity() {
@@ -694,6 +700,12 @@ fn bake_axis_aligned(commands: &mut [DisplayCommand], transform: Affine) {
                 if let Some(line_height) = text.line_height.as_mut() {
                     *line_height *= scale;
                 }
+            }
+            // A mirrored picture (`scaleX(-1)`) can't be baked: a negative
+            // width draws nothing. The rasterizer maps it instead.
+            DisplayCommand::Image(_) if transform.a < 0.0 || transform.d < 0.0 => {
+                let image = command.clone();
+                *command = DisplayCommand::TransformGroup(transform, vec![image]);
             }
             DisplayCommand::Image(image) => {
                 let (x, y) = transform.apply_point(image.x, image.y);
