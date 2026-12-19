@@ -601,22 +601,23 @@ impl NodeBoundary {
             Some(content),
             self.in_flow,
         );
-        self.note_child_margins(node, &laid);
+        self.note_child_margins(node, parent_width, &laid);
         laid
     }
 
     /// Records the first and last in-flow children's collapsed margins of
     /// a legacy layout (see `child_top`).
-    fn note_child_margins(&self, node: &StyledNode, laid: &LayoutBox) {
+    /// `parent_width` is the width the leaf was laid out against.
+    fn note_child_margins(&self, node: &StyledNode, parent_width: f32, laid: &LayoutBox) {
         let width = laid.dimensions.content.width;
         self.child_top.set(
             self.in_flow
-                .then(|| first_child_top_margin(node, width))
+                .then(|| first_child_top_margin(node, parent_width, width))
                 .flatten(),
         );
         self.child_bottom.set(
             self.in_flow
-                .then(|| last_child_bottom_margin(node, width))
+                .then(|| last_child_bottom_margin(node, parent_width, width))
                 .flatten(),
         );
     }
@@ -627,7 +628,7 @@ impl NodeBoundary {
                 let mut cursor_y = 0.0;
                 let laid =
                     layout_block_box(node, 0.0, &mut cursor_y, parent_width, None, self.in_flow);
-                self.note_child_margins(node, &laid);
+                self.note_child_margins(node, parent_width, &laid);
                 laid
             }
             BoundaryContent::InlineRun {

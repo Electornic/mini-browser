@@ -605,3 +605,22 @@ fn legacy_block_percentage_min_height_reads_the_containing_block_height() {
     // The box is max(20 + 16, 40) = 40 tall, then its own 10px margin.
     assert_eq!(next.dimensions.content.y, 50.0);
 }
+
+#[test]
+fn legacy_block_collapse_reads_its_own_padding_against_the_containing_width() {
+    // `padding-top: calc(40px - 10%)` of the 400px body is 0: the
+    // paragraph's 20px margin collapses through the 100px box (Codex
+    // review on PR #5 — read against the box's own width it was 30px).
+    let styled = styled_root(
+        r#"<html><body><div class="box"><p>x</p></div><i class="abs"></i></body></html>"#,
+        r#"
+                body { margin: 8px 0 0; width: 400px; }
+                .box { width: 100px; padding-top: calc(40px - 10%); }
+                p { margin: 20px 0 0; }
+                .abs { position: absolute; }
+            "#,
+    );
+    let layout = layout_tree(&styled, 800.0);
+    let p = &layout.children[0].children[0].children[0];
+    assert_eq!(p.dimensions.content.y, 20.0);
+}

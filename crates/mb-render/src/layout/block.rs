@@ -94,11 +94,11 @@ pub(super) fn layout_block_box(
     // The first in-flow child's top margin (with whatever collapsed into
     // it) joins this box's own when they are adjoining.
     let first_child_top = in_flow
-        .then(|| first_child_top_margin(node, content_width))
+        .then(|| first_child_top_margin(node, parent_width, content_width))
         .flatten();
     // Likewise the last in-flow child's bottom margin, below an auto height.
     let last_child_bottom = in_flow
-        .then(|| last_child_bottom_margin(node, content_width))
+        .then(|| last_child_bottom_margin(node, parent_width, content_width))
         .flatten();
     let margin = EdgeSizes {
         left: margin_left,
@@ -685,8 +685,12 @@ fn in_parent_flow_context(node: &StyledNode) -> bool {
 /// matters for a percentage margin under a box with side margins).
 pub(super) fn top_margin_set(node: &StyledNode, containing_width: f32) -> MarginSet {
     let own = MarginSet::of(edge_sizes(node, "margin", containing_width).top);
-    first_child_top_margin(node, flow_content_width(node, containing_width))
-        .map_or(own, |child| own.join(child))
+    first_child_top_margin(
+        node,
+        containing_width,
+        flow_content_width(node, containing_width),
+    )
+    .map_or(own, |child| own.join(child))
 }
 
 /// The content width `layout_block_box` gives `node` in a block flow
@@ -706,14 +710,25 @@ fn flow_content_width(node: &StyledNode, containing_width: f32) -> f32 {
 /// first child with clearance (a `clear` after a float sibling —
 /// approximated: any float sibling before it). Floats and absolute boxes
 /// before the first in-flow child don't separate the margins.
-pub(super) fn first_child_top_margin(node: &StyledNode, content_width: f32) -> Option<MarginSet> {
-    memoized(node, content_width, Side::Top, || {
-        first_child_top_margin_uncached(node, content_width)
+/// `containing_width` is `node`'s containing block's width (its own
+/// padding and border resolve against it), `content_width` its own content
+/// width (its children's margins do).
+pub(super) fn first_child_top_margin(
+    node: &StyledNode,
+    containing_width: f32,
+    content_width: f32,
+) -> Option<MarginSet> {
+    memoized(node, containing_width, content_width, Side::Top, || {
+        first_child_top_margin_uncached(node, containing_width, content_width)
     })
 }
 
-fn first_child_top_margin_uncached(node: &StyledNode, content_width: f32) -> Option<MarginSet> {
-    if !collapses_top_with_children(node, content_width) {
+fn first_child_top_margin_uncached(
+    node: &StyledNode,
+    containing_width: f32,
+    content_width: f32,
+) -> Option<MarginSet> {
+    if !collapses_top_with_children(node, containing_width) {
         return None;
     }
     let mut float_before = false;
@@ -748,22 +763,35 @@ fn first_child_top_margin_uncached(node: &StyledNode, content_width: f32) -> Opt
 /// joined with its last in-flow child's when they collapse.
 pub(super) fn bottom_margin_set(node: &StyledNode, containing_width: f32) -> MarginSet {
     let own = MarginSet::of(edge_sizes(node, "margin", containing_width).bottom);
-    last_child_bottom_margin(node, flow_content_width(node, containing_width))
-        .map_or(own, |child| own.join(child))
+    last_child_bottom_margin(
+        node,
+        containing_width,
+        flow_content_width(node, containing_width),
+    )
+    .map_or(own, |child| own.join(child))
 }
 
 /// The bottom margin of `node`'s last in-flow child, when it collapses with
 /// `node`'s own (see [`collapses_bottom_with_children`]). `None` when line
 /// boxes (an inline run) or nothing in flow come last; floats and absolute
 /// boxes after the last in-flow child don't separate the margins.
-pub(super) fn last_child_bottom_margin(node: &StyledNode, content_width: f32) -> Option<MarginSet> {
-    memoized(node, content_width, Side::Bottom, || {
-        last_child_bottom_margin_uncached(node, content_width)
+/// The widths as for [`first_child_top_margin`].
+pub(super) fn last_child_bottom_margin(
+    node: &StyledNode,
+    containing_width: f32,
+    content_width: f32,
+) -> Option<MarginSet> {
+    memoized(node, containing_width, content_width, Side::Bottom, || {
+        last_child_bottom_margin_uncached(node, containing_width, content_width)
     })
 }
 
-fn last_child_bottom_margin_uncached(node: &StyledNode, content_width: f32) -> Option<MarginSet> {
-    if !collapses_bottom_with_children(node, content_width) {
+fn last_child_bottom_margin_uncached(
+    node: &StyledNode,
+    containing_width: f32,
+    content_width: f32,
+) -> Option<MarginSet> {
+    if !collapses_bottom_with_children(node, containing_width) {
         return None;
     }
     for group in group_block_children(&node.children).into_iter().rev() {
@@ -843,7 +871,7 @@ fn clear_target_y(node: &StyledNode, float_bottom_left: f32, float_bottom_right:
 // child's, and each child asks again when it is laid out — quadratic in a
 // deep chain without this. One memo per layout pass (`with_margin_memo`,
 // beside the inline-size memo), keyed like that one by node and the inputs
-// the answer reads: the width percentages resolve against, the containing
+// the answer reads: the widths percentages resolve against, the containing
 // block height a `min-height` percentage reads, the intrinsic probe.
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -855,6 +883,7 @@ enum Side {
 type MarginMemoKey = (
     crate::dom::NodeId,
     Option<crate::style::PseudoPart>,
+    u32,
     u32,
     u32,
     bool,
@@ -885,7 +914,8 @@ pub(super) fn with_margin_memo<R>(pass: impl FnOnce() -> R) -> R {
 
 fn memoized(
     node: &StyledNode,
-    width: f32,
+    containing_width: f32,
+    content_width: f32,
     side: Side,
     compute: impl FnOnce() -> Option<MarginSet>,
 ) -> Option<MarginSet> {
@@ -893,7 +923,8 @@ fn memoized(
     let key = (
         node.node_id,
         node.pseudo,
-        width.to_bits(),
+        containing_width.to_bits(),
+        content_width.to_bits(),
         cb_height,
         super::in_intrinsic_probe(),
         side,
