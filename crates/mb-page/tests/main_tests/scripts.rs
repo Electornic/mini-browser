@@ -80,6 +80,25 @@ fn uncaught_errors_are_attributed_to_the_running_or_registering_script() {
 }
 
 #[test]
+fn replaced_window_handler_runs_under_the_assigning_script() {
+    // Round 6 P2 attribution for the window's `on*` slots: one listener
+    // stands for the slot (its place among listeners is kept), but a
+    // replacement handler runs under the script that assigned it.
+    let browser = browser_with_html(
+        "<script>window.onmessage = function () {};</script>\
+         <script>window.onmessage = function () { return null.x; };</script>\
+         <script>window.dispatchEvent(new Event('message'));</script>",
+    );
+    let errors = console_errors(&browser);
+    let scripts: Vec<String> = mb_page::js::uncaught_survey()
+        .into_iter()
+        .filter(|n| errors.contains(&n.text) && n.text.starts_with("Uncaught in message listener:"))
+        .map(|n| n.script.rsplit('#').next().unwrap_or_default().to_string())
+        .collect();
+    assert_eq!(scripts, ["inline-1"], "{errors:?}");
+}
+
+#[test]
 fn install_document_reports_top_level_script_error_with_location() {
     // Top-level errors used to go to stderr only, as a bare `not a
     // function`; now the agent's console gets where and what.

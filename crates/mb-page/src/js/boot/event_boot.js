@@ -545,6 +545,14 @@
                     return result;
                 };
                 add(key, type, listener, false);
+            } else if (current) {
+                // Same listener, new handler: it runs under the script
+                // that assigned it now (round 6 P2 attribution), not the
+                // one that first filled the slot.
+                var byType = byTypeFor(key, false);
+                var arr = byType ? byType[type] : null;
+                var at = arr ? findRecord(arr, listener, false) : -1;
+                if (at >= 0) arr[at].src = survey.src();
             }
         }
         if (obj === globalThis) windowSlots[type] = { get: get, set: set };
