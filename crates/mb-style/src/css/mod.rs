@@ -14,6 +14,7 @@ pub use declaration::{MAX_VAR_NESTING, parse_property_value};
 mod error;
 mod gradient;
 mod grid;
+pub mod hover_reach;
 pub mod layer;
 mod layout_values;
 mod logical;
