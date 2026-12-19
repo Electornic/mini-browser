@@ -847,7 +847,18 @@ fn natural_children_width(node: &StyledNode, available_width: f32) -> f32 {
             .map(width)
             .fold(0.0, f32::max);
     }
-    if is_flex_container(node) || is_grid_container(node) || uses_inline_flow(node) {
+    if is_flex_container(node) {
+        return node
+            .children
+            .iter()
+            .filter(in_flow)
+            .map(|child| {
+                super::flex::row_item_max_content_contribution(child, width(child), available_width)
+            })
+            .sum::<f32>()
+            + row_flex_measure_gaps(node, available_width);
+    }
+    if is_grid_container(node) || uses_inline_flow(node) {
         return node.children.iter().filter(in_flow).map(width).sum::<f32>()
             + row_flex_measure_gaps(node, available_width);
     }

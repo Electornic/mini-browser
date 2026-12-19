@@ -655,6 +655,36 @@ fn column_wrap_lines_width(
     Some(lines.iter().sum::<f32>() + gaps)
 }
 
+/// A row flex item's contribution to its container's max-content width:
+/// what it measures, but at least its flex base size when it can't shrink
+/// (css-flexbox §9.9.1) — two `width: 0; flex: 0 0 100px` items would
+/// otherwise measure 0 and be laid out at 200 outside the container
+/// (Codex review on PR #7). Only a length basis: a percentage one is
+/// cyclic here. The other half of §9.9.1 (a non-growable item no larger
+/// than its base) is left out — it only ever narrows the container.
+pub(super) fn row_item_max_content_contribution(
+    child: &StyledNode,
+    measured: f32,
+    available_width: f32,
+) -> f32 {
+    if flex_shrink(child) > 0.0 {
+        return measured;
+    }
+    let Some(basis) = length_like(child, "flex-basis").filter(|basis| !basis.has_percent()) else {
+        return measured;
+    };
+    let margin = super::edge_sizes(child, "margin", available_width);
+    let padding = super::edge_sizes(child, "padding", available_width);
+    let border = super::edge_sizes(child, "border", available_width);
+    let edges = padding.left + padding.right + border.left + border.right;
+    let mut content = basis.resolve(0.0);
+    if super::properties::is_border_box(child) {
+        content -= edges;
+    }
+    let content = super::properties::clamp_width(child, content.max(0.0), available_width);
+    measured.max(content + edges + margin.left + margin.right)
+}
+
 pub(super) fn row_flex_measure_gaps(node: &StyledNode, base: f32) -> f32 {
     if !is_flex_container(node) || flex_direction(node) != FlexDirection::Row {
         return 0.0;

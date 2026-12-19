@@ -836,3 +836,48 @@ fn nested_wrapping_columns_are_measured_once_per_level() {
         assert_eq!(by_class(&layout, "leaf").dimensions.content.width, 30.0);
     }
 }
+
+#[test]
+fn a_content_keyword_width_row_flex_counts_its_items_flex_bases() {
+    // Codex review on PR #7: two `width: 0; flex: 0 0 100px` items make a
+    // 200px max-content row (a non-shrinkable item contributes at least
+    // its flex base size, css-flexbox §9.9.1) — not the 0 their widths sum.
+    for keyword in ["max-content", "fit-content"] {
+        for legacy in ["", LEGACY] {
+            let layout = page(
+                &format!(
+                    r#"<div class="row"><div class="i"></div><div class="i"></div></div>{legacy}"#
+                ),
+                &format!(
+                    ".row {{ display: flex; width: {keyword}; }} \
+                     .i {{ width: 0; height: 10px; flex: 0 0 100px; }}"
+                ),
+                (800.0, 600.0),
+            );
+            let content = by_class(&layout, "row").dimensions.content;
+            assert_eq!(
+                content.width,
+                200.0,
+                "{keyword} legacy={}",
+                !legacy.is_empty()
+            );
+        }
+    }
+}
+
+#[test]
+fn a_content_keyword_width_keeps_a_reversed_flex_inside_it_native() {
+    // Codex review on PR #7: a `column-reverse` flex inside a max-content
+    // block stays a column, last item on top (the legacy flex reads the
+    // reverse directions as a forward row).
+    let layout = page(
+        r#"<div class="outer"><div class="rev"><div class="a"></div><div class="b"></div></div></div>"#,
+        ".outer { width: max-content; } \
+         .rev { display: flex; flex-direction: column-reverse; width: 50px; } \
+         .a, .b { height: 10px; }",
+        (800.0, 600.0),
+    );
+    let a = by_class(&layout, "a").dimensions.content;
+    let b = by_class(&layout, "b").dimensions.content;
+    assert_eq!((a.x, a.y), (b.x, b.y + 10.0), "a {a:?} b {b:?}");
+}

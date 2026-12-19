@@ -379,13 +379,27 @@ pub(super) fn has_content_keyword_width(node: &StyledNode) -> bool {
     ) && !inline::is_replaced(node)
         && !is_grid_container(node)
         && !is_table_container(node)
-        && !has_reverse_flex_direction(node)
+        && !holds_reverse_flex(node)
 }
 
-/// `row-reverse` / `column-reverse`: taffy lays these out; the legacy flex
-/// doesn't model the reverse directions, so such a container keeps its
-/// native path (and its `auto`-like keyword width) rather than being
-/// turned around by `has_content_keyword_width`.
+/// `row-reverse` / `column-reverse` on `node` or anywhere inside it: taffy
+/// lays these out, but the legacy flex doesn't model the reverse
+/// directions, and a keyword-width box sends its whole subtree there
+/// (it becomes a boundary leaf). Such a box keeps its native path (and its
+/// `auto`-like keyword width) rather than turning a reversed flex inside
+/// it around (Codex review on PR #7). Only walked for a keyword-width box.
+fn holds_reverse_flex(node: &StyledNode) -> bool {
+    let mut stack = vec![node];
+    while let Some(node) = stack.pop() {
+        if has_reverse_flex_direction(node) {
+            return true;
+        }
+        stack.extend(node.children.iter());
+    }
+    false
+}
+
+/// `row-reverse` / `column-reverse` on a flex container.
 fn has_reverse_flex_direction(node: &StyledNode) -> bool {
     is_flex_container(node)
         && matches!(
