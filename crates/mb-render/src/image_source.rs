@@ -50,7 +50,11 @@ pub fn img_source<'a>(attributes: &'a AttrMap, viewport: &MediaContext) -> Optio
         .iter()
         .any(|c| matches!(c.descriptor, Descriptor::Width(_)));
     let slot = if has_width {
-        source_size(attributes.get("sizes").map(String::as_str), viewport)
+        let sizes = attributes.get("sizes").map(String::as_str);
+        if sizes.is_some_and(reads_viewport_height) {
+            HEIGHT_READ.with(|read| read.set(true));
+        }
+        source_size(sizes, viewport)
     } else {
         viewport.viewport_width
     };
@@ -83,6 +87,42 @@ pub fn img_source<'a>(attributes: &'a AttrMap, viewport: &MediaContext) -> Optio
     at_least_one
         .or_else(|| set.iter().max_by(|a, b| a.density.total_cmp(&b.density)))
         .copied()
+}
+
+thread_local! {
+    /// A pick on this thread read the viewport height (see
+    /// [`track_viewport_height_reads`]).
+    static HEIGHT_READ: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Runs `f` (a view's layout and paint) and says whether an `<img>` pick
+/// in it depended on the viewport height — a `sizes` with `vh` or a height
+/// condition. The view cache keys only the width otherwise, so a
+/// height-only resize would keep the old pick (Codex review on PR #10).
+pub fn track_viewport_height_reads<R>(f: impl FnOnce() -> R) -> (R, bool) {
+    let outer = HEIGHT_READ.with(|read| read.replace(false));
+    let result = f();
+    let read = HEIGHT_READ.with(|read| read.replace(outer));
+    if read {
+        HEIGHT_READ.with(|cell| cell.set(true));
+    }
+    (result, read)
+}
+
+/// Whether a `sizes` value can depend on the viewport height (by its text —
+/// a conservative look: a match means "maybe").
+fn reads_viewport_height(sizes: &str) -> bool {
+    let lower = sizes.to_ascii_lowercase();
+    [
+        "vh",
+        "vmin",
+        "vmax",
+        "height",
+        "orientation",
+        "aspect-ratio",
+    ]
+    .iter()
+    .any(|word| lower.contains(word))
 }
 
 /// The image-map key of `raw` (a chosen source): a `data:` URL as itself
@@ -178,21 +218,25 @@ fn parse_descriptors(text: &str) -> Option<Descriptor> {
     let mut density = None;
     let mut height = None;
     for token in text.split_ascii_whitespace() {
-        let (number, unit) = token.split_at(token.len().saturating_sub(1));
+        // By the last *character*: a byte split lands inside `☃`.
+        let Some(unit) = token.chars().last() else {
+            continue;
+        };
+        let number = &token[..token.len() - unit.len_utf8()];
         match unit {
-            "w" => {
+            'w' => {
                 let value: u32 = number.parse().ok().filter(|&v| v > 0)?;
                 if width.replace(value).is_some() || density.is_some() {
                     return None;
                 }
             }
-            "x" => {
+            'x' => {
                 let value: f32 = number.parse().ok().filter(|v: &f32| v.is_finite())?;
                 if value < 0.0 || density.replace(value).is_some() || width.is_some() {
                     return None;
                 }
             }
-            "h" => {
+            'h' => {
                 let value: u32 = number.parse().ok().filter(|&v| v > 0)?;
                 if height.replace(value).is_some() {
                     return None;

@@ -71,8 +71,9 @@ pub struct DocumentView {
     /// the caret, the IME rect and `getBoundingClientRect` map through.
     pub transforms: TransformTable,
     /// The layout resolved the root's percentage `height`/`min-height`/
-    /// `max-height` against the viewport height (step 1p) — so, unlike the
-    /// rest of the view, it changes with a height-only resize.
+    /// `max-height` against the viewport height (step 1p), or an `<img
+    /// srcset>` pick read it (`sizes` with `vh` — `image_source`) — so,
+    /// unlike the rest of the view, it changes with a height-only resize.
     pub reads_viewport_height: bool,
     /// The style pass resolved a `vh`/`vmin`/`vmax` length (step 5a): the
     /// styled tree itself changes with a height-only resize.
@@ -136,28 +137,37 @@ pub fn build_document_view(
                 Some(css::Value::Calc(calc)) => calc.has_percent(),
                 _ => false,
             });
-    let layout = profile::time_block("view::layout_tree", || {
-        layout::with_natural_image_sizes(images, current_url, media, || {
-            layout::layout_tree_with_viewport(
-                styled,
-                viewport_width as f32,
-                Some(viewport_height as f32),
-            )
+    // An `<img srcset>` pick whose `sizes` reads the height (`vh`, a
+    // height condition) makes the view height-dependent too.
+    let (layout, layout_images_read_height) = profile::time_block("view::layout_tree", || {
+        crate::image_source::track_viewport_height_reads(|| {
+            layout::with_natural_image_sizes(images, current_url, media, || {
+                layout::layout_tree_with_viewport(
+                    styled,
+                    viewport_width as f32,
+                    Some(viewport_height as f32),
+                )
+            })
         })
     });
     let (clips, scrolls) = profile::time_block("view::compute_clips", || {
         layout::compute_clips_and_scrolls(&layout)
     });
     let transforms = profile::time_block("view::transforms", || TransformTable::build(&layout));
-    let (commands, scroll_height) = paint(
-        &layout,
-        &clips,
-        &scrolls,
-        viewport_width,
-        viewport_height,
-        current_url,
-        images,
-    );
+    let ((commands, scroll_height), paint_images_read_height) =
+        crate::image_source::track_viewport_height_reads(|| {
+            paint(
+                &layout,
+                &clips,
+                &scrolls,
+                viewport_width,
+                viewport_height,
+                current_url,
+                images,
+            )
+        });
+    let reads_viewport_height =
+        reads_viewport_height || layout_images_read_height || paint_images_read_height;
     let links = profile::time_block("view::collect_link_targets", || {
         let mut links = Vec::new();
         collect_link_targets_into(

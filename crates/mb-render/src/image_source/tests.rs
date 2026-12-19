@@ -116,6 +116,15 @@ fn bad_candidates_drop() {
             },
         ]
     );
+    // A descriptor ending in a multibyte character is dropped, not split
+    // inside it (Codex review on PR #10).
+    assert_eq!(
+        parse_srcset("a.png \u{2603}, b.png 1x, c.png 2\u{d55c}"),
+        vec![Candidate {
+            url: "b.png",
+            descriptor: Descriptor::Density(1.0)
+        }]
+    );
     // A comma inside a run of non-space belongs to the URL.
     assert_eq!(
         parse_srcset("a.png,b.png 2x"),
