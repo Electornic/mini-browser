@@ -836,6 +836,9 @@ fn natural_children_width(node: &StyledNode, available_width: f32) -> f32 {
     // item (the layouts drop it — Codex review on PR #7).
     let is_item =
         |child: &&StyledNode| takes_inline_space(child) && !super::is_layout_whitespace_text(child);
+    // …and each item is blockified: a block item measures as a block flow
+    // (its stacked block children one per line — Codex review on PR #7).
+    let item_width = |child: &StyledNode| block_flow_outer_width(child, available_width);
     // Flex items are blockified: each measures as a shrink-to-fit box
     // (its block children stacked, inter-element white space dropped).
     if let Some(width) = super::flex::column_wrap_natural_width(node, available_width, |child| {
@@ -848,7 +851,7 @@ fn natural_children_width(node: &StyledNode, available_width: f32) -> f32 {
             .children
             .iter()
             .filter(is_item)
-            .map(width)
+            .map(item_width)
             .fold(0.0, f32::max);
     }
     if is_flex_container(node) {
@@ -857,13 +860,22 @@ fn natural_children_width(node: &StyledNode, available_width: f32) -> f32 {
             .iter()
             .filter(is_item)
             .map(|child| {
-                super::flex::row_item_max_content_contribution(child, width(child), available_width)
+                super::flex::row_item_max_content_contribution(
+                    child,
+                    item_width(child),
+                    available_width,
+                )
             })
             .sum::<f32>()
             + row_flex_measure_gaps(node, available_width);
     }
     if is_grid_container(node) {
-        return node.children.iter().filter(is_item).map(width).sum::<f32>();
+        return node
+            .children
+            .iter()
+            .filter(is_item)
+            .map(item_width)
+            .sum::<f32>();
     }
     if uses_inline_flow(node) {
         return node.children.iter().filter(in_flow).map(width).sum::<f32>();

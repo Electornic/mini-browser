@@ -1053,3 +1053,21 @@ fn a_content_keyword_width_flex_row_ignores_white_space_between_items() {
         assert_eq!(content.width, 100.0, "legacy={}", !legacy.is_empty());
     }
 }
+
+#[test]
+fn a_content_keyword_width_flex_row_measures_its_items_as_block_flows() {
+    // Codex review on PR #7: a flex item is blockified — its two stacked
+    // 60px blocks make it 60 wide, not the 120 the inline measure summed.
+    for legacy in ["", LEGACY] {
+        let layout = page(
+            &format!(
+                r#"<div class="parent"><div class="row"><div class="item"><div class="w"></div><div class="w"></div></div></div></div>{legacy}"#
+            ),
+            ".parent { width: 100px; } .row { display: flex; width: max-content; } \
+             .w { width: 60px; height: 10px; }",
+            (800.0, 600.0),
+        );
+        let content = by_class(&layout, "row").dimensions.content;
+        assert_eq!(content.width, 60.0, "legacy={}", !legacy.is_empty());
+    }
+}

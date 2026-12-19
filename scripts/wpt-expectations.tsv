@@ -865,7 +865,7 @@ css/css-flexbox/grid-flex-item-007.html	PASS
 css/css-flexbox/image-items-flake-001.html	FAIL
 css/css-flexbox/image-nested-within-definite-column-flexbox.html	FAIL
 css/css-flexbox/inline-flex-column-image-load.html	TIMEOUT
-css/css-flexbox/inline-flex-min-content-height.html	FAIL
+css/css-flexbox/inline-flex-min-content-height.html	PASS
 css/css-flexbox/intrinsic-size/auto-min-size-001.html	FAIL
 css/css-flexbox/intrinsic-size/col-flex-grow-negative-margin-001.html	PASS
 css/css-flexbox/intrinsic-size/col-negative-margin-hidden-grid-item-001.html	PASS
@@ -889,7 +889,7 @@ css/css-flexbox/intrinsic-size/row-001.html	FAIL
 css/css-flexbox/intrinsic-size/row-002.html	PASS
 css/css-flexbox/intrinsic-size/row-003.html	FAIL
 css/css-flexbox/intrinsic-size/row-004.html	FAIL
-css/css-flexbox/intrinsic-size/row-006.html	FAIL
+css/css-flexbox/intrinsic-size/row-006.html	PASS
 css/css-flexbox/intrinsic-size/row-007.html	PASS
 css/css-flexbox/intrinsic-size/row-009.html	PASS
 css/css-flexbox/intrinsic-size/row-010.html	PASS
