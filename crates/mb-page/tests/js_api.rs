@@ -140,15 +140,20 @@ fn document_images_is_the_live_same_object_img_collection() {
         run(&mut b, "result"),
         "\"object,3,3,true,true,logo,true,true,,true,logo+c+late\""
     );
-    // A `createHTMLDocument()` document has its own (empty) collection.
+    // A `createHTMLDocument()` document has its own (empty) collection,
+    // built without the page-replaceable `getElementsByTagName`.
     assert_eq!(
         run(
             &mut b,
             "var d = document.implementation.createHTMLDocument('t'); \
-             var n = d.images.length; d.body.appendChild(d.createElement('img')); \
-             [n, d.images.length, d.images === d.images, document.images.length].join()"
+             var orig = Element.prototype.getElementsByTagName; \
+             Element.prototype.getElementsByTagName = function () { return []; }; \
+             var n = d.images.length; Element.prototype.getElementsByTagName = orig; \
+             d.body.appendChild(d.createElement('img')); \
+             [n, d.images.length, d.images === d.images, d.images instanceof HTMLCollection, \
+              document.images.length].join()"
         ),
-        "\"0,1,true,3\""
+        "\"0,1,true,true,3\""
     );
 }
 

@@ -746,7 +746,7 @@
         defineProperty(d, 'images', {
             get: function () {
                 if (!html) return null;
-                if (detachedImages === null) detachedImages = html.getElementsByTagName('img');
+                if (detachedImages === null) detachedImages = byTag(html._nodeId, 'img');
                 return detachedImages;
             },
             configurable: true, enumerable: true,

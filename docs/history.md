@@ -6,6 +6,7 @@
 
 원래 자리: `AGENTS.md` "Build / Test / Lint Commands" 의 기준선 줄(2026-12-06 까지). 앞으로 테스트 수가 바뀌면 `AGENTS.md` 의 한 줄을 고치고 여기에 한 줄을 덧붙인다(최신이 위).
 
+- 2026-12-20 **`document.images`**(`docimg`) — 1937: +1 — `mb-page` `js_api` 1(`document_images_is_the_live_same_object_img_collection`, Codex 1차 포함). 바꾼 단언 0. 클라우드 리눅스에선 `inline_lines` 4개가 여전히 실패(글꼴 환경).
 - 2026-12-20 **8차 4a 레이아웃 경계 진단**(`r8-boundary`) — 1936: +4 — `mb-render` `view::tests` 4(`a_change_inside_a_fixed_size_scroller_stays_inside_it`·`no_boundary_without_a_fixed_size_and_a_clip`·`a_box_that_comes_into_a_boundary_and_one_that_breaks_it`·`a_box_moved_out_of_the_boundary_is_outside_it`, Codex 1·2차). 바꾼 단언 0.
 - 2026-12-20 **WebP 그림 읽기**(`wpt-webp`) — 1932: +5 — `mb-dom` `resource::tests` 3(`decodes_lossy_webp_with_and_without_alpha`·`animated_webp_decodes_its_first_frame`·`webp_header_claiming_too_many_pixels_hits_the_budget`) · `mb-render` `fuzz_layout` 1(`webp_bytes_fuzz_never_panics_or_balloons`) · `mb-page` `main_tests` `images` 1(`webp_images_load_instead_of_erroring`). `raster_decode_matches_the_reference_conversion_for_every_format` 에 무손실 WebP RGB·RGBA 두 경우 추가(수는 그대로), `net` 의 그림 `Accept` 단언을 `image/webp` 로 시작·`avif` 없음으로 좁힘. 클라우드 리눅스에선 `inline_lines` 4개가 여전히 실패(글꼴 환경).
 - 2026-12-20 **8차 1d 지난 트리 해제를 프레임 밖으로**(`r8-drop`) — 1927: +1 — `mb-page` `state::tests` 1(`a_window_keeps_the_view_a_rebuild_let_go_of_until_taken`). 바꾼 단언 0.
