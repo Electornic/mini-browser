@@ -53,13 +53,13 @@ GitHub PR 로 나눠 간다(사용자 규칙: Codex 리뷰가 깨끗해질 때�
   - 효과(추정): daum 타이핑 뒤 같은 값 쓰기 약 97 번이 리비전을 안 올린다. enwiki 는 실제로 값이 바뀌어 이것만으로는 안 된다.
 - **1b 돌아온 값 건너뛰기**: 뷰를 만든 뒤 처음 바뀐 속성마다 그때 값을 적어 두고(요소·속성 이름 → 옛 값), 다음 뷰를 만들 때 **모든 바뀐 속성이 옛 값으로 돌아왔고 다른 변경(노드 붙이기·떼기·글·상태)이 없으면** 지난 뷰를 그대로 쓴다. 노드 모양 변경·시트 변경은 지금처럼 전체. S.
   - 효과(추정): `add` → `add on` → `add` 가 한 프레임 안이면 그 프레임은 다시 짓지 않는다. 0a 로 확인.
-- **1c 선택자가 안 보는 상호작용 변화**(0단계 합성 벤치에서 찾음): 스크롤로 포인터 밑의 요소가 바뀌면 hover 가 바뀌고, 그것만으로 전체를 다시 짓는다 — `restyle_bench` toc 의 스크롤 중 다시 짓기 160 번 중 134 번이 이것이었다(1a 뒤). 옛·새 hover(active·focus 도) 사슬의 요소 가운데 `:hover`(`:active`·`:focus`·`:focus-within`·`:focus-visible`)가 든 복합 선택자에 맞을 수 있는 것이 **하나도 없으면** 지난 뷰를 그대로 쓴다. 판정은 시트의 그런 복합 선택자를 타입·클래스·id 로 색인해 사슬 요소와 맞춰 보는 것으로 하고, 색인으로 못 거르는 것(`*:hover`·`:hover` 단독)이 있으면 늘 전체. 그 의사 클래스가 선택자의 어디에 있든(조상 쪽 `.menu:hover .item` 도) 바뀌는 것은 "사슬 요소가 그 복합에 맞나"뿐이라 이 판정으로 충분하다. S–M.
+- **1c 선택자가 안 보는 상호작용 변화**(0단계 합성 벤치에서 찾음): 스크롤로 포인터 밑의 요소가 바뀌면 hover 가 바뀌고, 그것만으로 전체를 다시 짓는다 — `restyle_bench` toc 의 스크롤 중 다시 짓기 160 번 중 134 번이 이것이었다(1a 뒤). 옛·새 hover(와 active) 사슬의 요소 가운데 `:hover`·`:active` 가 든 복합 선택자에 맞을 수 있는 것이 **하나도 없으면** 지난 뷰를 그대로 쓴다. **focus 와 그 원인(키보드 여부)이 바뀌면 늘 전체** — UA 의 포커스 테두리는 시트가 아니라 캐스케이드가 직접 넣으므로(`style/cascade.rs` — `focus_visible()` 이면 `outline-style: auto`) 시트 색인으로는 못 본다. 판정은 시트의 그런 복합 선택자를 타입·클래스·id 로 색인해 사슬 요소와 맞춰 보는 것으로 하고, 색인으로 못 거르는 것(`*:hover`·`:hover` 단독)이 있으면 늘 전체. 그 의사 클래스가 선택자의 어디에 있든(조상 쪽 `.menu:hover .item` 도) 바뀌는 것은 "사슬 요소가 그 복합에 맞나"뿐이라 이 판정으로 충분하다. S–M.
 - 1단계의 세 길 모두 리비전·상호작용 비교 앞에서 끝나므로 화면 결과가 같다는 것이 구조로 보장된다(1c 는 색인 판정이 맞는 한). 그래도 0d 검사를 건다.
 
 ### 2단계 — 그림만 바뀐 경우 (약 2–3일)
 
 - 바뀐 요소가 있으면 스타일은 지금처럼 전체 다시 하되, **지난 뷰의 스타일과 요소별로 비교**해서 바뀐 계산값이 모두 "그림만" 속성이면 레이아웃을 건너뛰고 지난 레이아웃 트리의 그 상자들에 새 스타일을 끼운 뒤 그리기 목록만 다시 만든다. 7차 4e(`view::repaint_field_value`)를 넓히는 것.
-- **그림만 속성 표**(보수적으로, 표에 없으면 레이아웃에 닿는다고 본다): `color`·`background-*`(크기·위치가 상자 크기에 기대지 않는 것)·`border-*-color`·`outline-*`(바깥 선은 레이아웃 밖)·`box-shadow`·`text-decoration-*`·`text-shadow`·`opacity`·`visibility`(히트·관찰 표도 함께 다시)·`cursor`·`caret-color`·`filter` 일부·`fill`·`stroke`. `transform` 은 레이아웃 밖이지만 transform 표·히트·클립을 다시 해야 해서 2단계 안에서 따로 판단(표에 넣으면 `TransformTable`·히트를 다시 짓는다).
+- **그림만 속성 표**(보수적으로, 표에 없으면 레이아웃에 닿는다고 본다): `color`·`background-*`(크기·위치가 상자 크기에 기대지 않는 것)·`border-*-color`·`outline-*`(바깥 선은 레이아웃 밖)·`box-shadow`·`text-decoration-*`·`text-shadow`·`opacity`·`visibility`(히트·관찰 표도 함께 다시)·`cursor`·`caret-color`·`fill`·`stroke`(`style::property_effect` — PR #12). `transform`·`filter`(와 `translate`·`rotate`·`scale`·`backdrop-filter`·`will-change`)는 **레이아웃**으로 둔다: `none` 에서 값이 되면 그 상자가 `position: fixed` 자손의 포함 블록이 되고(`layout::establishes_fixed_containing_block` → `absolute::reposition_absolutes`), 변형된 인라인은 줄에서 쪼개지지 않는다(`line_flow::flows_through`). 값 ↔ 값 변화(둘 다 `none` 이 아님)만 그림으로 보는 문맥 판정은 2단계 안에서 따로 — 그때도 transform 표·히트·클립은 다시 짓는다.
 - 상속되는 그림 속성(`color`·`visibility`)은 자손 상자도 바뀐다 — 스타일을 전체로 다시 하므로 자손의 새 스타일도 비교에 들어온다.
 - `::before`·`::after` 의 생성 내용이 바뀌거나, 생성 상자가 생기고 없어지면 전체.
 - M. 효과는 0a 가 "그림만" 비율을 보여 줘야 안다 — enwiki 목차가 굵기를 바꾸면 효과 없음.
