@@ -211,3 +211,18 @@ fn an_svgs_own_size_wins_over_its_raster() {
     });
     assert_eq!(size(&layout, "i"), (200.0, 1.0));
 }
+
+#[test]
+fn a_shrunk_flex_image_takes_its_flexed_width() {
+    // A 100×50 picture in a 60px row beside a 10px item that doesn't
+    // shrink: taffy gives the picture 50 and the box must be 50, not its
+    // natural 100 over its neighbour (Codex review on PR #6).
+    let layout = page_with_image(
+        r#"<div class="row"><img class="i" src="a.png" style="display: block; min-width: 0"><div class="next"></div></div>"#,
+        ".row { display: flex; width: 60px; } .next { width: 10px; height: 10px; flex-shrink: 0; }",
+        100,
+        50,
+    );
+    assert_eq!(size(&layout, "i").0, 50.0);
+    assert_eq!(by_class(&layout, "next").dimensions.content.x, 50.0);
+}

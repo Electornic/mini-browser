@@ -1287,7 +1287,14 @@ fn taffy_declared_width(node: &StyledNode, base: Option<f32>) -> Option<f32> {
             Some(length.resolve(0.0))
         }
     };
-    let mut width = resolve("width")?;
+    // A replaced element with no `width` is sized by its natural width,
+    // which `boundary_taffy_style` hands taffy as the leaf's width — so a
+    // flex row that shrinks or grows it is reconciled the same way.
+    let mut width = resolve("width").or_else(|| {
+        super::inline::is_replaced(node)
+            .then(|| intrinsic_width(node))
+            .flatten()
+    })?;
     if let Some(max) = resolve("max-width") {
         width = width.min(max);
     }
