@@ -387,13 +387,27 @@
     // current handler or null. Wired through the same listener registry as
     // addEventListener, so dispatch/bubble/preventDefault all just work.
     // `<body>`/`<frameset>` forward these to the window (HTML
-    // "Window-reflecting body element event handler set"):
-    // `document.body.onload` is `window.onload`.
-    var forwardedToWindow = { load: true, error: true, focus: true, blur: true };
+    // "Window-reflecting body element event handler set" +
+    // `WindowEventHandlers` — the same list as `state/editing.rs`
+    // `WINDOW_REFLECTING_BODY_HANDLERS`): `document.body.onload` is
+    // `window.onload`. Only for the page's own document — a body in a
+    // `createHTMLDocument()`/`DOMParser` document has no window and keeps
+    // its handlers to itself.
+    var windowReflecting = ['load', 'error', 'focus', 'blur', 'resize', 'scroll'];
+    var windowEventHandlers = [
+        'afterprint', 'beforeprint', 'beforeunload', 'hashchange',
+        'languagechange', 'message', 'messageerror', 'offline', 'online',
+        'pagehide', 'pagereveal', 'pageshow', 'pageswap', 'popstate',
+        'rejectionhandled', 'storage', 'unhandledrejection', 'unload',
+    ];
+    var forwardedToWindow = Object.create(null);
+    for (var fw = 0; fw < windowReflecting.length; fw++) forwardedToWindow[windowReflecting[fw]] = true;
+    for (fw = 0; fw < windowEventHandlers.length; fw++) forwardedToWindow[windowEventHandlers[fw]] = true;
     function forwardsToWindow(nodeId, type) {
         if (!forwardedToWindow[type]) return false;
         var tag = String(globalThis.__mb_elem_tag_name(nodeId) || '').toUpperCase();
-        return tag === 'BODY' || tag === 'FRAMESET';
+        if (tag !== 'BODY' && tag !== 'FRAMESET') return false;
+        return !globalThis.__mb_in_detached_document(nodeId);
     }
     function defineEventHandler(prop, type) {
         Object.defineProperty(elemProto, prop, {
@@ -426,13 +440,38 @@
         'click', 'dblclick', 'input', 'change', 'submit',
         'keydown', 'keyup', 'keypress',
         'mousedown', 'mouseup', 'mouseover', 'mouseout', 'mousemove',
-        'focus', 'blur',
+        'focus', 'blur', 'resize', 'scroll',
         // A resource's `load` / `error` (compat round 5 3b — `<script>`,
         // `<link>`, `<img>`; every element has them, HTML GlobalEventHandlers).
         'load', 'error',
     ];
     for (var hi = 0; hi < handlerTypes.length; hi++) {
         defineEventHandler('on' + handlerTypes[hi], handlerTypes[hi]);
+    }
+    // `WindowEventHandlers` exist only on `<body>`/`<frameset>` (forwarded
+    // to the window); on any other element they act as a plain property
+    // (approximation: `'onhashchange' in div` is true here).
+    var plainProps = Object.create(null);
+    function defineWindowEventHandler(prop, type) {
+        Object.defineProperty(elemProto, prop, {
+            get: function () {
+                if (forwardsToWindow(this._nodeId, type)) return globalThis.__mb_window_handler_get(type);
+                var byNode = plainProps[this._nodeId];
+                return byNode ? byNode[prop] : undefined;
+            },
+            set: function (v) {
+                if (forwardsToWindow(this._nodeId, type)) {
+                    globalThis.__mb_window_handler_set(type, v);
+                    return;
+                }
+                var nodeId = this._nodeId;
+                (plainProps[nodeId] || (plainProps[nodeId] = Object.create(null)))[prop] = v;
+            },
+            configurable: true, enumerable: true,
+        });
+    }
+    for (var wi = 0; wi < windowEventHandlers.length; wi++) {
+        defineWindowEventHandler('on' + windowEventHandlers[wi], windowEventHandlers[wi]);
     }
 
     // ---- Text.prototype ----------------------------------------------

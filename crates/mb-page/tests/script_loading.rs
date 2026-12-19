@@ -499,6 +499,37 @@ fn body_onload_attribute_shares_the_window_slot() {
 }
 
 #[test]
+fn body_window_event_handlers_forward_only_from_the_page_document() {
+    // Every forwarded handler (`onhashchange` too, not only `onload`) reads
+    // and writes the window slot through `document.body`; on other
+    // elements a `WindowEventHandlers` name is a plain property. A body in
+    // a `createHTMLDocument()` / `DOMParser` document has no window: its
+    // `onload` neither clears nor replaces the page's.
+    let mut browser = page_with_scripts(
+        "<!DOCTYPE html><html><body onload=\"log.push('page')\" onhashchange=\"log.push('hash')\">\
+         <script>var log = [];\
+         log.push(typeof document.body.onhashchange);\
+         document.body.onhashchange = null;\
+         log.push(String(window.onhashchange));\
+         window.dispatchEvent(new Event('hashchange'));\
+         var d = document.createElement('div');\
+         log.push(String(d.onhashchange)); d.onhashchange = 5; log.push(String(d.onhashchange));\
+         var dd = document.implementation.createHTMLDocument('');\
+         dd.body.onload = null;\
+         dd.body.onload = function () { log.push('detached'); };\
+         var pd = new DOMParser().parseFromString('<body></body>', 'text/html');\
+         pd.body.onload = function () { log.push('parsed'); };\
+         log.push(String(window.onload === dd.body.onload));\
+         </script></body></html>",
+        &[],
+    );
+    assert_eq!(
+        log_of(&mut browser),
+        "\"function null undefined 5 false page\""
+    );
+}
+
+#[test]
 fn window_handler_slot_clears_and_cancels() {
     // Clearing the slot (`window.onload = null`) removes the attribute's
     // handler; a later assignment fires after listeners added meanwhile.
