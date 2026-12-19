@@ -576,6 +576,14 @@ impl Document {
         self.nodes.iter().filter(|slot| slot.is_some()).count()
     }
 
+    /// Arena slots handed out so far (live or tombstoned). Ids are given
+    /// out in order and never reused within a document, so the slots past
+    /// an earlier count are exactly the nodes made since (`js/images.rs`
+    /// finds new `<img>` elements this way).
+    pub fn slot_count(&self) -> usize {
+        self.nodes.len()
+    }
+
     pub fn get(&self, id: NodeId) -> Option<&NodeData> {
         self.nodes.get(id.index())?.as_ref()
     }

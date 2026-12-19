@@ -38,13 +38,15 @@ impl BrowserState {
         // page (or empty buffer on the bootstrap path).
         self.current_url = entry.current_url;
         self.content_language = entry.content_language;
+        // The images too: the new document's `<img>` requests settle
+        // against them while its scripts run (`js/images.rs`).
+        self.images = entry.images;
         self.install_document_with_links(
             entry.document_html,
             entry.stylesheet,
             entry.link_sheets,
             entry.external_scripts,
         );
-        self.images = entry.images;
         self.font_data = entry.font_data;
         self.status_text = entry.status_text;
         self.status_color = entry.status_color;

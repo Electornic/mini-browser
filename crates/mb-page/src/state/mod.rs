@@ -230,6 +230,10 @@ pub struct BrowserState {
     /// Images a progressive load is still fetching (compat round 7 4b —
     /// `deferred.rs`).
     pending_images: Option<deferred::PendingImages>,
+    /// The image URLs the landing load left for `pending_images`, for the
+    /// next document's scripts to wait on instead of fetching them again
+    /// (`js/images.rs` — taken by `install_document_with_links`).
+    expected_images: Vec<String>,
     /// Land navigations before their images (a window's — `deferred.rs`).
     progressive_load: bool,
     // Where landed pages are recorded for the start page (compat round 7
@@ -427,6 +431,7 @@ impl BrowserState {
             js.set_location_url(url.to_string());
         }
         js.install_link_sheets(&HashMap::new());
+        js.seed_images(&images);
         let mut state = Self {
             address_input,
             address_bar_focused: true,
@@ -462,6 +467,7 @@ impl BrowserState {
             cached_view: None,
             pending_navigation: None,
             pending_images: None,
+            expected_images: Vec::new(),
             progressive_load: false,
             recent: None,
             load_event_pending: false,
@@ -493,6 +499,7 @@ impl BrowserState {
         // (which all funnel through `install_document`).
         state.apply_default_language();
         state.run_scripts();
+        state.absorb_script_images();
         state
     }
 
@@ -572,6 +579,12 @@ impl BrowserState {
         );
         // After the location (document links resolve against it).
         self.js.install_link_sheets(&self.link_sheets);
+        // `<img>` requests settle against the images the load brought
+        // (`js/images.rs`); a progressive load's deferred ones are on
+        // their way.
+        self.js.seed_images(&self.images);
+        self.js
+            .expect_images(std::mem::take(&mut self.expected_images));
         self.refresh_link_stylesheet();
         // Each navigated document starts with a clean dirty flag —
         // a value edited on the previous page must not be allowed to
@@ -591,6 +604,7 @@ impl BrowserState {
         self.scroll_boxes_dirty = true;
         self.composition = None;
         self.run_scripts();
+        self.absorb_script_images();
         // A top-level script's `a.click()` / `form.requestSubmit`-like
         // activation leaves now, as the agent's (compat round 5 1a(b)).
         self.drain_activation_queue();
@@ -701,6 +715,7 @@ impl BrowserState {
         self.js.run_animation_frame_callbacks();
         self.sync_scroll_from_js();
         self.sync_url_from_js();
+        self.absorb_script_images();
 
         // `:active` matches only while the left button is held over an
         // already-hovered element — capturing it as a bool here means a

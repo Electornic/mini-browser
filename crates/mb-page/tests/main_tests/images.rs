@@ -1,0 +1,245 @@
+// `<img>` load events and state (`js/images.rs`).
+
+use super::*;
+
+use std::{
+    io::{Read, Write},
+    net::TcpListener,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+    thread,
+};
+
+/// A 30×20 SVG — decodes to a known natural size.
+const PICTURE: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="30" height="20"><rect width="30" height="20" fill="red"/></svg>"#;
+
+/// Serves `/a.svg` (and `/b.svg`) as an image, everything else 404, until
+/// the test ends. Returns the base URL and the count of image requests.
+fn image_server() -> (net::Url, Arc<AtomicUsize>) {
+    image_server_with("")
+}
+
+/// [`image_server`] that also serves `page` at `/page.html`.
+fn image_server_with(page: &str) -> (net::Url, Arc<AtomicUsize>) {
+    let page = page.to_string();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let hits = Arc::new(AtomicUsize::new(0));
+    let counter = hits.clone();
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            let mut request = [0; 2048];
+            let n = stream.read(&mut request).unwrap_or(0);
+            let text = String::from_utf8_lossy(&request[..n]).to_string();
+            let path = text.split_whitespace().nth(1).unwrap_or("").to_string();
+            let response = if path == "/a.svg" || path == "/b.svg" {
+                counter.fetch_add(1, Ordering::SeqCst);
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: image/svg+xml\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{PICTURE}",
+                    PICTURE.len()
+                )
+            } else if path == "/page.html" {
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{page}",
+                    page.len()
+                )
+            } else {
+                "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    .to_string()
+            };
+            let _ = stream.write_all(response.as_bytes());
+        }
+    });
+    let url = net::Url::parse(&format!("http://127.0.0.1:{port}/page.html")).unwrap();
+    (url, hits)
+}
+
+fn browser_at(url: &net::Url, html: &str) -> BrowserState {
+    BrowserState::new(
+        url.to_string(),
+        html.into(),
+        String::new(),
+        HashMap::new(),
+        Vec::new(),
+        HashMap::new(),
+        Some(url.clone()),
+        "loaded",
+    )
+}
+
+fn run(browser: &mut BrowserState, js: &str) -> String {
+    browser.js.execute(js).unwrap()
+}
+
+#[test]
+fn document_img_fires_load_before_the_window_load() {
+    // A listener a later script adds still hears the document image's
+    // `load` (events wait for the end of parsing), and it comes before
+    // the window's.
+    let (url, _) = image_server();
+    let mut browser = browser_at(
+        &url,
+        r#"<img id="p" src="/a.svg" onload="log.push('attr')">
+           <script>var log = [];</script>
+           <script>
+             document.getElementById('p').addEventListener('load', function (e) {
+               log.push('load:' + e.target.naturalWidth + 'x' + e.target.naturalHeight);
+             });
+             window.addEventListener('load', function () { log.push('window'); });
+           </script>"#,
+    );
+    assert_eq!(
+        run(&mut browser, "log.join(',')"),
+        "\"attr,load:30x20,window\""
+    );
+    assert_eq!(
+        run(&mut browser, "document.getElementById('p').complete"),
+        "true"
+    );
+    let key = url.resolve("/a.svg").unwrap().to_string();
+    assert!(
+        browser.images.contains_key(&key),
+        "the fetched image is in the map"
+    );
+}
+
+#[test]
+fn lazy_loader_pattern_reveals_the_image_after_load() {
+    // yna's shape (vanilla-lazyload): `opacity: 0` until the `load` of a
+    // `src` the script copied from `data-src`.
+    let (url, _) = image_server();
+    let mut browser = browser_at(
+        &url,
+        r#"<style>img.lazy { opacity: 0 } img.loaded { opacity: 1 }</style>
+           <img id="p" class="lazy" data-src="/b.svg" width="30" height="20">
+           <script>
+             var img = document.getElementById('p');
+             img.addEventListener('load', function () {
+               img.classList.add('loaded');
+               img.setAttribute('data-ll-status', 'loaded');
+             });
+             img.setAttribute('data-ll-status', 'loading');
+             img.src = img.getAttribute('data-src');
+             var before = img.complete;
+           </script>"#,
+    );
+    assert_eq!(
+        run(&mut browser, "before"),
+        "false",
+        "loading right after the src set"
+    );
+    assert_eq!(
+        run(
+            &mut browser,
+            "img.getAttribute('data-ll-status') + ' ' + img.className"
+        ),
+        "\"loaded lazy loaded\""
+    );
+    let key = url.resolve("/b.svg").unwrap().to_string();
+    assert!(browser.images.contains_key(&key));
+    let commands = browser.display_list(800, 600, &input::WindowInput::default());
+    let mut images = 0;
+    render::walk_commands(&commands, &mut |command| {
+        if matches!(command, render::DisplayCommand::Image(_)) {
+            images += 1;
+        }
+    });
+    assert_eq!(images, 1, "the late image is painted");
+}
+
+#[test]
+fn preloader_image_and_broken_src() {
+    // `new Image()` loads without being connected; a 404 is `error`.
+    let (url, hits) = image_server();
+    let mut browser = browser_at(
+        &url,
+        r#"<script>
+             var log = [];
+             var pre = new Image();
+             pre.onload = function () { log.push('pre:' + pre.naturalWidth); };
+             pre.src = '/a.svg';
+             var bad = new Image();
+             bad.onerror = function () {
+               log.push('bad:' + bad.complete + ':' + bad.naturalWidth);
+             };
+             bad.src = '/missing.png';
+             var empty = new Image();
+             empty.onerror = function () { log.push('empty'); };
+             empty.src = '';
+             var none = new Image();
+             log.push('none:' + none.complete);
+           </script>"#,
+    );
+    let log = run(&mut browser, "log.slice().sort().join(',')");
+    assert_eq!(log, "\"bad:true:0,empty,none:true,pre:30\"");
+    // Same URL again: settles from what is known, no second request.
+    run(
+        &mut browser,
+        "var again = new Image(); again.onload = function () { log.push('again'); }; \
+         again.src = '/a.svg';",
+    );
+    let _ = browser.display_list(800, 600, &input::WindowInput::default());
+    assert_eq!(run(&mut browser, "log.indexOf('again') >= 0"), "true");
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn decode_resolves_once_loaded() {
+    let (url, _) = image_server();
+    let mut browser = browser_at(
+        &url,
+        r#"<script>
+             var result = 'waiting';
+             var i = new Image();
+             i.src = '/a.svg';
+             i.decode().then(function () { result = 'ok:' + i.naturalHeight; },
+                             function (e) { result = 'failed:' + e.name; });
+             var j = new Image();
+             j.src = '/nope.png';
+             var jresult = 'waiting';
+             j.decode().then(function () { jresult = 'ok'; },
+                             function (e) { jresult = e.name; });
+           </script>"#,
+    );
+    assert_eq!(run(&mut browser, "result"), "\"ok:20\"");
+    assert_eq!(run(&mut browser, "jresult"), "\"EncodingError\"");
+}
+
+#[test]
+fn known_image_settles_without_a_fetch() {
+    // An image the load already brought (here: none for the about:blank
+    // page — a data: URL instead) fires without the network.
+    let mut browser = browser_with_html(
+        "<script>var log = []; var i = new Image(); \
+           i.onload = function () { log.push(i.naturalWidth + 'x' + i.naturalHeight); }; \
+           i.src = 'data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 \
+           width=%224%22 height=%225%22/%3E';</script>",
+    );
+    assert_eq!(run(&mut browser, "log.join()"), "\"4x5\"");
+}
+
+#[test]
+fn a_window_settles_deferred_document_images_without_fetching_twice() {
+    // The shell lands the page before its images (progressive load) and
+    // fetches them itself: the `<img>` waits for that fetch — no second
+    // request — and fires `load` once it arrives.
+    let (url, hits) = image_server_with(
+        "<html><body><img id=p src=/a.svg>\
+         <script>var log = []; document.getElementById('p').onload = function () {\
+           log.push('load:' + this.naturalWidth); };</script></body></html>",
+    );
+    let page = url.resolve("/page.html").unwrap().to_string();
+    let mut browser = mb_page::state::initial_state_with(Some(page), true);
+    for _ in 0..1000 {
+        let _ = browser.display_list(800, 600, &input::WindowInput::default());
+        if run(&mut browser, "log.join()") != "\"\"" {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!(run(&mut browser, "log.join()"), "\"load:30\"");
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
+}

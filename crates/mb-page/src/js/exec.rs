@@ -305,6 +305,33 @@ impl JsRuntime {
         true
     }
 
+    /// `<img>` requests (`images.rs`): pick up new elements and `src`
+    /// changes, take finished downloads (all of them, waiting, unless the
+    /// shell said not to wait), then fire `load` / `error` as tasks.
+    /// Returns whether any fired.
+    fn run_image_tasks(&mut self) -> bool {
+        {
+            let document = self.dom.borrow();
+            let base = crate::net::Url::parse(&self.location_url.borrow()).ok();
+            let mut images = self.images.borrow_mut();
+            images.refresh(&document, base.as_ref());
+            images.poll(self.wait_for_downloads.get());
+        }
+        let events = self.images.borrow_mut().take_events();
+        if events.is_empty() {
+            return false;
+        }
+        for (id, ok) in events {
+            self.context.with(|ctx| {
+                if let Ok(settled) = ctx.globals().get::<_, Function<'_>>("__mb_image_settled") {
+                    let _ = settled.call::<_, ()>((id, ok));
+                }
+            });
+            self.drain_microtasks();
+        }
+        true
+    }
+
     // Evaluate `source` and render the completion value through
     // `__mb_display`, catching a JS exception as message + stack.
     fn eval_and_display(
@@ -482,11 +509,13 @@ impl JsRuntime {
             let toggled = self.fire_details_toggles();
             let links_settled = self.run_link_tasks();
             let scripts_ran = self.run_script_tasks();
+            let images_settled = self.run_image_tasks();
             if !microtask_progress
                 && timers_fired == 0
                 && !toggled
                 && !links_settled
                 && !scripts_ran
+                && !images_settled
             {
                 break;
             }

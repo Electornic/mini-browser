@@ -104,6 +104,7 @@ mod event;
 mod fetch;
 mod function_api;
 mod html_api;
+pub(crate) mod images;
 mod insertion;
 pub(crate) mod links;
 pub(crate) mod modules;
@@ -270,6 +271,8 @@ pub struct JsRuntime {
     requests: requests::SharedRequests,
     /// Sheets kept per `<link>` (round 5 3c — `links.rs`).
     link_sheets: links::SharedLinkSheets,
+    /// `<img>` requests and their `load` / `error` (`images.rs`).
+    images: images::SharedImageLoads,
     /// ES module state: import map, caps, entry bodies (round 5 3d —
     /// `modules.rs`).
     modules: modules::SharedModuleHost,
@@ -412,6 +415,9 @@ impl JsRuntime {
             Rc::new(RefCell::new(insertion::DynamicScripts::default()));
         let requests = requests::SharedRequests::default();
         let link_sheets = links::SharedLinkSheets::default();
+        let image_loads: images::SharedImageLoads = Rc::new(RefCell::new(images::ImageLoads::new(
+            console_buffer.clone(),
+        )));
         computed.borrow_mut().set_link_sheets(link_sheets.clone());
         let module_host = modules::SharedModuleHost::default();
         runtime.set_loader(
@@ -494,6 +500,10 @@ impl JsRuntime {
             html_api::register_html_api(&ctx, location_url.clone())
                 .expect("element interfaces should register");
             css_api::register_css_api(&ctx).expect("CSS should register");
+            // After events (it keeps `__mb_fire_resource_event`, which the
+            // insertion wrapper takes away) and the element prototypes.
+            images::register_images(&ctx, dom.clone(), location_url.clone(), image_loads.clone())
+                .expect("image loading should register");
             function_api::register_function_api(&ctx)
                 .expect("function arguments approximation should register");
             computed_style::register_computed_style(
@@ -582,6 +592,7 @@ impl JsRuntime {
             dynamic_scripts,
             requests,
             link_sheets,
+            images: image_loads,
             modules: module_host,
             mutations,
             microtasks_left: Cell::new(false),
@@ -760,6 +771,40 @@ impl JsRuntime {
             || self.dynamic_scripts.borrow().has_tasks()
             || self.link_sheets.borrow().has_tasks()
             || self.requests.borrow().has_inflight()
+            || self.images.borrow().has_work()
+    }
+
+    /// Images the host already has (the navigation's or a history
+    /// entry's): an `<img>` asking for one settles without a fetch.
+    pub fn seed_images(&self, images: &HashMap<String, crate::resource::LoadedImage>) {
+        self.images.borrow_mut().seed(images);
+    }
+
+    /// Image URLs the host fetches itself after the first paint (a
+    /// progressive load — `state/deferred.rs`); [`Self::external_images_arrived`]
+    /// settles them.
+    pub fn expect_images(&self, urls: impl IntoIterator<Item = String>) {
+        self.images.borrow_mut().expect_external(urls);
+    }
+
+    /// The host's fetch of `attempted` ended: `loaded` came, the rest failed.
+    pub fn external_images_arrived(
+        &self,
+        attempted: &[String],
+        loaded: &[crate::resource::LoadedImage],
+    ) {
+        self.images.borrow_mut().external_arrived(attempted, loaded);
+    }
+
+    /// Parsing is over: `<img>` `load` / `error` may fire from now on.
+    pub fn open_image_events(&self) {
+        self.images.borrow_mut().open_events();
+    }
+
+    /// Images scripts asked for that arrived since the last call, under
+    /// the key the view reads them by — for the host's image map.
+    pub fn take_arrived_images(&self) -> Vec<(String, crate::resource::LoadedImage)> {
+        self.images.borrow_mut().take_arrived()
     }
 
     /// True when the last microtask checkpoint stopped at the job cap

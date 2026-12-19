@@ -76,6 +76,10 @@ impl BrowserState {
         // `load` on window.
         self.js
             .dispatch_global_event("document", "DOMContentLoaded");
+        // `<img>` `load` / `error` from here on (`js/images.rs`): after
+        // the listeners the document's scripts added, before the window's
+        // `load`.
+        self.js.open_image_events();
         // Scripts a page inserted still downloading (the shell — compat
         // round 7 4b): `load` waits for them, as in HTML, but the page
         // paints meanwhile; a frame finishes the load once they ran.
@@ -91,6 +95,10 @@ impl BrowserState {
     /// script inserted before it ran.
     fn finish_load(&mut self) {
         self.load_event_pending = false;
+        // The images' `load` / `error` (all of them for the probe, the
+        // agent and tests, which wait for downloads; the ones in so far
+        // for the shell) come before the window's.
+        self.js.drain_pending_jobs();
         self.set_ready_state("complete");
         self.js.dispatch_global_event("window", "load");
         if self.parsed_document.borrow().target().is_none() {
@@ -105,6 +113,19 @@ impl BrowserState {
             self.finish_load();
             self.js.drain_pending_jobs();
         }
+    }
+
+    /// Images the page's scripts asked for and that arrived (`js/images.rs`)
+    /// into the image map — the next view paints and sizes them.
+    pub(super) fn absorb_script_images(&mut self) {
+        let arrived = self.js.take_arrived_images();
+        if arrived.is_empty() {
+            return;
+        }
+        for (key, image) in arrived {
+            self.images.insert(key, image);
+        }
+        self.cached_view = None;
     }
 
     /// Run one document `<script>` (`document.currentScript` = its

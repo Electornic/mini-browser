@@ -25,6 +25,8 @@ pub(super) struct PendingImages {
     /// before they arrive drops them.
     generation: u64,
     receiver: mpsc::Receiver<DeferredResources>,
+    /// The image URLs asked for (the ones that don't come back failed).
+    urls: Vec<String>,
 }
 
 #[derive(Debug)]
@@ -54,6 +56,7 @@ impl BrowserState {
         if deferred.is_empty() {
             return;
         }
+        let urls = deferred.images.iter().map(|u| u.to_string()).collect();
         let (sender, receiver) = mpsc::channel();
         let wake = self.navigation_wake.clone();
         async_runtime::handle().spawn_blocking(move || {
@@ -71,6 +74,7 @@ impl BrowserState {
         self.pending_images = Some(PendingImages {
             generation: self.document_generation(),
             receiver,
+            urls,
         });
     }
 
@@ -89,10 +93,16 @@ impl BrowserState {
             }
         };
         let current = pending.generation == self.document_generation();
-        self.pending_images = None;
+        let Some(pending) = self.pending_images.take() else {
+            return;
+        };
         if !current {
             return;
         }
+        // The page's `<img>`s waiting on these fire `load` / `error` at
+        // the next drain (`js/images.rs`).
+        self.js
+            .external_images_arrived(&pending.urls, &arrived.images);
         if !arrived.images.is_empty() {
             for image in arrived.images {
                 self.images.insert(image.url.to_string(), image);
