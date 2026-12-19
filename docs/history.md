@@ -6,7 +6,7 @@
 
 원래 자리: `AGENTS.md` "Build / Test / Lint Commands" 의 기준선 줄(2026-12-06 까지). 앞으로 테스트 수가 바뀌면 `AGENTS.md` 의 한 줄을 고치고 여기에 한 줄을 덧붙인다(최신이 위).
 
-- 2026-12-20 **8차 4a 레이아웃 경계 진단**(`r8-boundary`) — 1929: +2 — `mb-render` `view::tests` 2(`a_change_inside_a_fixed_size_scroller_stays_inside_it`·`no_boundary_without_a_fixed_size_and_a_clip`). 바꾼 단언 0.
+- 2026-12-20 **8차 4a 레이아웃 경계 진단**(`r8-boundary`) — 1930: +3 — `mb-render` `view::tests` 3(`a_change_inside_a_fixed_size_scroller_stays_inside_it`·`no_boundary_without_a_fixed_size_and_a_clip`·`a_box_that_comes_into_a_boundary_and_one_that_breaks_it`, Codex 1차). 바꾼 단언 0.
 - 2026-12-20 **8차 1d 지난 트리 해제를 프레임 밖으로**(`r8-drop`) — 1927: +1 — `mb-page` `state::tests` 1(`a_window_keeps_the_view_a_rebuild_let_go_of_until_taken`). 바꾼 단언 0.
 - 2026-12-20 **8차 1c 선택자가 안 보는 hover 변화**(`r8-hover`) — 1926: +5 — `mb-style` `css::hover_reach::tests` 3(`a_hover_compound_is_keyed_by_what_it_requires`·`unkeyed_or_far_reaching_state_reaches_everywhere`·`arguments_take_the_outer_compound_and_other_pseudo_elements_are_skipped`) · `mb-page` `main_tests` `view_paths` 2(`a_hover_no_rule_reads_keeps_the_view`·`a_hover_rule_on_the_chain_or_anywhere_rebuilds`). 바꾼 단언 0.
 - 2026-12-19 **8차 1b 돌아온 값 건너뛰기**(`r8-reverted`) — 1921: +5 — `mb-dom` `dom::change_log::tests` 3(`attributes_put_back_are_reverted`·`any_other_change_is_never_reverted`·`one_attribute_can_be_left_out`) · `mb-page` `main_tests` `view_paths` 2(`a_class_flipped_and_flipped_back_keeps_the_view`·`a_keystroke_whose_handler_flips_a_class_back_repaints_the_field`). 바꾼 단언 0.

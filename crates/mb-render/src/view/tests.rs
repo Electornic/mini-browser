@@ -1237,3 +1237,30 @@ fn no_boundary_without_a_fixed_size_and_a_clip() {
     let found = style_changes(&before.layout_root, &after.layout_root).boundaries;
     assert!(!found.would_hold(), "{found:?}");
 }
+
+#[test]
+fn a_box_that_comes_into_a_boundary_and_one_that_breaks_it() {
+    let css = ".row { display: flex } nav { width: 120px; height: 200px; overflow: auto; flex: none } \
+               .hide { display: none } .out { position: fixed }";
+    let page = |class: &str| {
+        format!(
+            r#"<html><body><div class="row"><nav><ul><li>one</li></ul><p class="{class}">two</p></nav>
+               <main><p>article</p></main></div></body></html>"#
+        )
+    };
+    // A direct child of the scroller comes in: the scroller, whose own
+    // style stayed, is its boundary.
+    let before = page_view(&page("hide"), css);
+    let after = page_view(&page(""), css);
+    let found = style_changes(&before.layout_root, &after.layout_root).boundaries;
+    let nav = key_of_tag(&before.layout_root, "nav").unwrap();
+    assert_eq!(found.boundaries, [nav].into(), "{found:?}");
+    assert!(found.would_hold(), "{found:?}");
+    // A box inside becomes fixed: the scroller is no boundary in the new
+    // view.
+    let after = page_view(&page("out"), css);
+    let before = page_view(&page(""), css);
+    let found = style_changes(&before.layout_root, &after.layout_root).boundaries;
+    assert!(!found.broken.is_empty(), "{found:?}");
+    assert!(!found.would_hold(), "{found:?}");
+}

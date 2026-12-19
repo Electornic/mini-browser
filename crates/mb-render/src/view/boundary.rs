@@ -33,6 +33,9 @@ pub struct Boundaries {
     /// a boundary box moving included. Non-empty: the result check would
     /// have sent the frame to a whole layout.
     pub changed_outside: BTreeSet<BoxKey>,
+    /// Boundaries that are not boundaries any more in the new view (a box
+    /// inside became fixed, or absolute under an unpositioned one).
+    pub broken: BTreeSet<BoxKey>,
 }
 
 impl Boundaries {
@@ -40,7 +43,10 @@ impl Boundaries {
     /// frame's layout: every change is under a boundary and nothing moved
     /// outside them.
     pub fn would_hold(&self) -> bool {
-        !self.boundaries.is_empty() && self.unbounded.is_empty() && self.changed_outside.is_empty()
+        !self.boundaries.is_empty()
+            && self.unbounded.is_empty()
+            && self.changed_outside.is_empty()
+            && self.broken.is_empty()
     }
 }
 
@@ -117,10 +123,13 @@ fn is_boundary(layout_box: &layout::LayoutBox) -> bool {
         && keeps_its_positioned_descendants(layout_box)
 }
 
-/// The nearest boundary above each box of `changed` in `root`.
+/// The nearest boundary above each box of `changed` in `root` — or at it,
+/// for the boxes of `hosts` (a box whose own style stayed, where a new box
+/// came in).
 fn boundaries_above(
     root: &layout::LayoutBox,
     changed: &BTreeSet<BoxKey>,
+    hosts: &BTreeSet<BoxKey>,
 ) -> BTreeMap<BoxKey, Option<BoxKey>> {
     // Iterative walk with the ancestor chain (the tree can be very deep).
     let mut above: BTreeMap<BoxKey, Option<BoxKey>> = BTreeMap::new();
@@ -133,11 +142,15 @@ fn boundaries_above(
             && changed.contains(&key)
             && !above.contains_key(&key)
         {
-            let nearest = chain.iter().rev().find(|ancestor| {
-                *memo
-                    .entry(**ancestor as *const _)
-                    .or_insert_with(|| is_boundary(ancestor))
-            });
+            let at = hosts.contains(&key).then_some(b);
+            let nearest = at
+                .into_iter()
+                .chain(chain.iter().rev().copied())
+                .find(|ancestor| {
+                    *memo
+                        .entry(*ancestor as *const _)
+                        .or_insert_with(|| is_boundary(ancestor))
+                });
             above.insert(key, nearest.and_then(|b| b.styled_node()).map(BoxKey::of));
         }
         chain.push(b);
@@ -197,16 +210,21 @@ pub(super) fn boundaries(
     changes: &StyleChanges,
     old_keys: &BTreeSet<BoxKey>,
 ) -> Boundaries {
-    // Restyled and gone boxes are in the old view; a box that came hangs
-    // under its nearest old ancestor, which changed too.
+    // Restyled and gone boxes are in the old view, and their boundary is
+    // above them; a box that came hangs under its nearest old ancestor,
+    // which may be the boundary itself unless its own style changed too.
     let mut changed: BTreeSet<BoxKey> = changes.restyled.keys().copied().collect();
     changed.extend(changes.disappeared.iter().copied());
-    changed.extend(nearest_old_ancestors(new, &changes.appeared, old_keys));
+    let hosts: BTreeSet<BoxKey> = nearest_old_ancestors(new, &changes.appeared, old_keys)
+        .into_iter()
+        .filter(|key| !changed.contains(key))
+        .collect();
+    changed.extend(hosts.iter().copied());
     let mut report = Boundaries::default();
     if changed.is_empty() {
         return report;
     }
-    let above = boundaries_above(old, &changed);
+    let above = boundaries_above(old, &changed, &hosts);
     for key in &changed {
         match above.get(key).copied().flatten() {
             Some(boundary) => {
@@ -216,6 +234,19 @@ pub(super) fn boundaries(
                 report.unbounded.insert(*key);
             }
         }
+    }
+    // A boundary still has to be one in the new view: a box inside that
+    // became fixed (or absolute under an unpositioned one) is placed
+    // against something outside it.
+    let mut stack = vec![new];
+    while let Some(b) = stack.pop() {
+        if let Some(key) = b.styled_node().map(BoxKey::of)
+            && report.boundaries.contains(&key)
+            && !is_boundary(b)
+        {
+            report.broken.insert(key);
+        }
+        stack.extend(b.children.iter());
     }
     // What the chosen boundaries' subtrees hold, in either view (a box
     // that came is under one in the new view).

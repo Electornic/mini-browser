@@ -244,11 +244,12 @@ fn describe_view(browser: &BrowserState) -> String {
                 .map(|key| browser.node_label(key.node))
                 .collect();
             out.push_str(&format!(
-                "; partial layout {} at [{}], unbounded {}, changed outside {}",
+                "; partial layout {} at [{}], unbounded {}, changed outside {}, broken {}",
                 if found.would_hold() { "holds" } else { "no" },
                 at.join(" "),
                 found.unbounded.len(),
-                found.changed_outside.len()
+                found.changed_outside.len(),
+                found.broken.len()
             ));
         }
     }
