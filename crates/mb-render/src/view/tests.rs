@@ -1128,3 +1128,51 @@ fn an_img_srcset_reading_vh_makes_the_view_height_dependent() {
     assert!(page_view(&html("(orientation: portrait) 50vw, 300px"), "").reads_viewport_height);
     assert!(!page_view(&html("50vw"), "").reads_viewport_height);
 }
+
+// ---- compat round 8 0a: what a rebuild changed --------------------------
+
+#[test]
+fn a_colour_change_is_paint_only() {
+    let css = ".a { color: rgb(200, 0, 0) } .b { color: rgb(0, 0, 200) }";
+    let before = page_view(r#"<div><p class="a">one</p><p>two</p></div>"#, css);
+    let after = page_view(r#"<div><p class="b">one</p><p>two</p></div>"#, css);
+    let changes = style_changes(&before.layout_root, &after.layout_root);
+    assert!(!changes.restyled.is_empty());
+    assert!(changes.moved.is_empty());
+    assert!(changes.paint_only(), "{changes:?}");
+    assert!(
+        changes
+            .property_counts()
+            .iter()
+            .any(|(name, _)| name == "color")
+    );
+    assert!(style_changes(&before.layout_root, &before.layout_root).is_empty());
+    assert!(before.build_times.total_ms() >= 0.0);
+}
+
+#[test]
+fn a_size_change_moves_boxes_and_is_not_paint_only() {
+    let css = ".a { height: 10px } .b { height: 40px }";
+    let before = page_view(r#"<div><p class="a">one</p><p>two</p></div>"#, css);
+    let after = page_view(r#"<div><p class="b">one</p><p>two</p></div>"#, css);
+    let changes = style_changes(&before.layout_root, &after.layout_root);
+    assert!(!changes.paint_only());
+    // The resized paragraph and the one pushed down below it.
+    assert!(changes.moved.len() >= 2, "{changes:?}");
+    assert!(
+        changes
+            .property_counts()
+            .iter()
+            .any(|(name, _)| name == "height")
+    );
+}
+
+#[test]
+fn a_box_that_goes_away_is_counted() {
+    let css = ".gone { display: none }";
+    let before = page_view(r#"<div><p>one</p><p>two</p></div>"#, css);
+    let after = page_view(r#"<div><p class="gone">one</p><p>two</p></div>"#, css);
+    let changes = style_changes(&before.layout_root, &after.layout_root);
+    assert!(!changes.disappeared.is_empty());
+    assert!(!changes.paint_only());
+}

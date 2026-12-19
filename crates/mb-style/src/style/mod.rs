@@ -1,11 +1,13 @@
 mod cascade;
 mod counters;
 mod defaults;
+mod effects;
 mod presentational;
 mod shadow;
 mod svg;
 mod variables;
 
+pub use effects::{PropertyEffect, is_inherited, property_effect};
 pub use svg::InlineSvg;
 
 use cascade::{PseudoHost, element_hashes, match_generated, resolve_generated, specified_values};

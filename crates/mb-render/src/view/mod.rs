@@ -15,6 +15,7 @@ use crate::{
 use mb_dom::profile;
 
 mod caret;
+mod changes;
 mod hit;
 mod links;
 mod scroll;
@@ -23,6 +24,7 @@ pub use caret::{
     caret_commands_for_focused_input, composition_underline_commands, field_caret_rect,
     link_decoration_commands,
 };
+pub use changes::{BuildTimes, StyleChanges, style_changes};
 use hit::{box_key, hit_testable, node_id_for_layout_box};
 pub use hit::{
     compute_hovered_dom_path, compute_hovered_hit, compute_hovered_hit_scrolled,
@@ -85,6 +87,9 @@ pub struct DocumentView {
     /// The canvas fill doesn't count. The one source for the scroll limit and
     /// the agent's `page_height`.
     pub document_height: f32,
+    /// How long each pass of the build took (compat round 8 0a — wall
+    /// clock, diagnostics only).
+    pub build_times: BuildTimes,
 }
 
 // The deepest layout box under the mouse. `path` is the DOM-order index
@@ -123,6 +128,13 @@ pub fn build_document_view(
         .ok_or_else(|| "document did not produce a root node".to_string())?;
     // `@media` sees the page viewport (CSS px, chrome excluded).
     let media = css::media::MediaContext::new(viewport_width as f32, viewport_height as f32);
+    let mut times = BuildTimes::default();
+    let mut lap = std::time::Instant::now();
+    let mut split = |slot: &mut f64| {
+        let now = std::time::Instant::now();
+        *slot = (now - lap).as_secs_f64() * 1000.0;
+        lap = now;
+    };
     let (styled, style_reads_viewport_height) = profile::time_block("view::style_tree", || {
         style::style_tree_reading_viewport(parsed_document, root, stylesheets, interaction, &media)
     });
@@ -137,6 +149,7 @@ pub fn build_document_view(
                 Some(css::Value::Calc(calc)) => calc.has_percent(),
                 _ => false,
             });
+    split(&mut times.style_ms);
     // An `<img srcset>` pick whose `sizes` reads the height (`vh`, a
     // height condition) makes the view height-dependent too.
     let (layout, layout_images_read_height) = profile::time_block("view::layout_tree", || {
@@ -150,10 +163,12 @@ pub fn build_document_view(
             })
         })
     });
+    split(&mut times.layout_ms);
     let (clips, scrolls) = profile::time_block("view::compute_clips", || {
         layout::compute_clips_and_scrolls(&layout)
     });
     let transforms = profile::time_block("view::transforms", || TransformTable::build(&layout));
+    split(&mut times.tables_ms);
     let ((commands, scroll_height), paint_images_read_height) =
         crate::image_source::track_viewport_height_reads(|| {
             paint(
@@ -166,6 +181,7 @@ pub fn build_document_view(
                 images,
             )
         });
+    split(&mut times.paint_ms);
     let reads_viewport_height =
         reads_viewport_height || layout_images_read_height || paint_images_read_height;
     let links = profile::time_block("view::collect_link_targets", || {
@@ -181,6 +197,7 @@ pub fn build_document_view(
         );
         links
     });
+    split(&mut times.links_ms);
     Ok(DocumentView {
         commands,
         links,
@@ -191,6 +208,7 @@ pub fn build_document_view(
         reads_viewport_height,
         style_reads_viewport_height,
         document_height: scroll_height,
+        build_times: times,
     })
 }
 

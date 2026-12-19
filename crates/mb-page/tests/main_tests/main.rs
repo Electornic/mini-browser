@@ -33,6 +33,7 @@ mod scripts;
 mod scrolling;
 mod textarea;
 mod typing;
+mod view_paths;
 
 fn browser_with_html(html: &str) -> BrowserState {
     BrowserState::new(

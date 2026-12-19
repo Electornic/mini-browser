@@ -35,6 +35,14 @@
 // kind after each — what makes a frame restyle besides our own edits.
 // MB_REPLAY_SCALE (default 2 — a Retina display) and MB_PROFILE=1 (span
 // lines; each frame is preceded by `[replay] frame N <phase>`) as usual.
+// Round 8 0a·0b: the table counts frames over 50 ms and their sum (the
+// scroll metric — p95 flips with the number of spikes); MB_REPLAY_LIST
+// shows how each slow frame got its view (`whole`/`value`/`reused`, why
+// the cache missed, style·layout·tables·paint·links ms) and, with
+// MB_VIEW_DIFF=1, what the rebuild changed — restyled boxes, the
+// properties and whether all were paint-only, boxes that moved.
+// MB_INCREMENTAL_CHECK=1 builds every fast-path frame whole too and counts
+// the differences (round 8 D5).
 // Not a test: wall-clock numbers, for a person to read.
 
 use std::time::{Duration, Instant};
@@ -56,7 +64,11 @@ struct Sample {
     /// Share of the window's pixels rastered (0 none … 1 full) —
     /// `Canvas::report`.
     damage: f32,
+    /// How the frame got its view, and what that took (round 8 0a).
+    view: String,
 }
+
+const SPIKE_MS: f64 = 50.0;
 
 struct Replay {
     browser: BrowserState,
@@ -111,6 +123,7 @@ impl Replay {
         // How much of the window was rastered (a scroll's blit moves the
         // rest).
         let damage = self.canvas.report().rastered as f32 / (w * h) as f32;
+        let view = describe_view(&self.browser);
         self.samples.push(Sample {
             phase,
             input: has_input,
@@ -118,6 +131,7 @@ impl Replay {
             raster_ms: ms(done - listed),
             total_ms: ms(done - started),
             damage,
+            view,
         });
         self.browser.next_frame_delay(self.clock_ms())
     }
@@ -155,6 +169,66 @@ impl Replay {
             .execute(source)
             .unwrap_or_else(|e| format!("probe error: {e}"))
     }
+}
+
+/// `whole document 12.0 = style 3.1 + layout 7.2 + tables 0.4 + paint 1.1 +
+/// links 0.2 | restyled 3 (layout) font-weight 2, color 1; moved 14; e.g.
+/// li#toc-a.vector-toc-list-item`.
+fn describe_view(browser: &BrowserState) -> String {
+    let report = browser.last_view_report();
+    let Some(path) = report.path else {
+        return String::new();
+    };
+    let mut out = path.name().to_string();
+    if let Some(cause) = report.cause {
+        out.push(' ');
+        out.push_str(cause.name());
+    }
+    if let Some(t) = report.times {
+        out.push_str(&format!(
+            " {:.1} = style {:.1} + layout {:.1} + tables {:.1} + paint {:.1} + links {:.1}",
+            t.total_ms(),
+            t.style_ms,
+            t.layout_ms,
+            t.tables_ms,
+            t.paint_ms,
+            t.links_ms
+        ));
+    }
+    if let Some(changes) = &report.changes {
+        let props: Vec<String> = changes
+            .property_counts()
+            .into_iter()
+            .take(6)
+            .map(|(name, n)| format!("{name} {n}"))
+            .collect();
+        out.push_str(&format!(
+            " | restyled {} ({}) {}; moved {}; appeared {}; gone {}",
+            changes.restyled.len(),
+            if changes.paint_only() {
+                "paint only"
+            } else {
+                "layout"
+            },
+            props.join(", "),
+            changes.moved.len(),
+            changes.appeared.len(),
+            changes.disappeared.len()
+        ));
+        let named: Vec<String> = changes
+            .restyled
+            .keys()
+            .take(3)
+            .map(|key| browser.node_label(key.node))
+            .collect();
+        if !named.is_empty() {
+            out.push_str(&format!("; e.g. {}", named.join(" ")));
+        }
+    }
+    if let Some(Err(difference)) = &report.check {
+        out.push_str(&format!(" | CHECK FAILED: {difference}"));
+    }
+    out
 }
 
 fn ms(d: Duration) -> f64 {
@@ -209,8 +283,18 @@ fn summary(samples: &[Sample]) {
         }
     }
     println!(
-        "{:<8} {:<6} {:>6} {:>8} {:>8} {:>8} {:>7} {:>9} {:>11}",
-        "phase", "frames", "count", "median", "p95", "max", "over16", "list-med", "raster-med"
+        "{:<8} {:<6} {:>6} {:>8} {:>8} {:>8} {:>7} {:>7} {:>8} {:>9} {:>11}",
+        "phase",
+        "frames",
+        "count",
+        "median",
+        "p95",
+        "max",
+        "over16",
+        "over50",
+        "sum50",
+        "list-med",
+        "raster-med"
     );
     for phase in phases {
         for (kind, input) in [("input", true), ("other", false)] {
@@ -227,8 +311,13 @@ fn summary(samples: &[Sample]) {
                 v[((v.len() - 1) as f64 * q).round() as usize]
             };
             let over = rows.iter().filter(|s| s.total_ms > FRAME_BUDGET_MS).count();
+            let spikes: Vec<f64> = rows
+                .iter()
+                .map(|s| s.total_ms)
+                .filter(|&t| t > SPIKE_MS)
+                .collect();
             println!(
-                "{:<8} {:<6} {:>6} {:>8.1} {:>8.1} {:>8.1} {:>7} {:>9.1} {:>11.1}",
+                "{:<8} {:<6} {:>6} {:>8.1} {:>8.1} {:>8.1} {:>7} {:>7} {:>8.0} {:>9.1} {:>11.1}",
                 phase,
                 kind,
                 rows.len(),
@@ -236,6 +325,8 @@ fn summary(samples: &[Sample]) {
                 pick(&|s| s.total_ms, 0.95),
                 pick(&|s| s.total_ms, 1.0),
                 over,
+                spikes.len(),
+                spikes.iter().fold(0.0, |a, b| a + b),
                 pick(&|s| s.display_list_ms, 0.5),
                 pick(&|s| s.raster_ms, 0.5),
             );
@@ -243,18 +334,19 @@ fn summary(samples: &[Sample]) {
     }
     if std::env::var_os("MB_REPLAY_LIST").is_some() {
         println!(
-            "\nframes over {FRAME_BUDGET_MS:.1} ms (index phase input total = list + raster, rastered share):"
+            "\nframes over {FRAME_BUDGET_MS:.1} ms (index phase input total = list + raster, rastered share; view):"
         );
         for (i, s) in samples.iter().enumerate() {
             if s.total_ms > FRAME_BUDGET_MS {
                 println!(
-                    "  #{i:<4} {:<8} {:<5} {:>7.1} = {:>7.1} + {:>6.1}  {:>4.0}%",
+                    "  #{i:<4} {:<8} {:<5} {:>7.1} = {:>7.1} + {:>6.1}  {:>4.0}%  {}",
                     s.phase,
                     s.input,
                     s.total_ms,
                     s.display_list_ms,
                     s.raster_ms,
-                    s.damage * 100.0
+                    s.damage * 100.0,
+                    s.view
                 );
             }
         }
@@ -351,6 +443,20 @@ fn main() {
     }
     println!("scale {scale}, window {WIDTH}x{HEIGHT} CSS px\n");
     summary(&replay.samples);
+    if std::env::var_os("MB_INCREMENTAL_CHECK").is_some() {
+        let stats = replay.browser.incremental_stats();
+        println!(
+            "\nsameness check (round 8 D5): {} fast frames, {} checked, {} differed{}",
+            stats.fast_frames,
+            stats.checked,
+            stats.differed,
+            if stats.fast_frames == 0 {
+                " — no fast frame, nothing measured"
+            } else {
+                ""
+            }
+        );
+    }
 }
 
 /// The start URL before round 7 0a: `BrowserState::new` with the joined

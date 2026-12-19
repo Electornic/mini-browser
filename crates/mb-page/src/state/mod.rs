@@ -9,7 +9,9 @@ mod budget;
 mod deferred;
 mod events;
 mod value_repaint;
+mod view_report;
 pub use events::clamped_scroll;
+pub use view_report::{IncrementalStats, MissCause, ViewPath, ViewReport};
 mod history;
 mod ime;
 mod lifecycle;
@@ -250,6 +252,12 @@ pub struct BrowserState {
     value_edit: Option<value_repaint::ValueEdit>,
     /// Frames that took that path (for tests).
     value_repaints: usize,
+    /// What the last frame did to get its view (compat round 8 0a).
+    view_report: view_report::ViewReport,
+    /// Diff each whole build against the view before it (`view_report`).
+    view_diff: bool,
+    /// Fast-path frames and their sameness checks (`view_report`).
+    incremental_stats: view_report::IncrementalStats,
 
     // Optional hook the navigation worker calls after sending its
     // result through `mpsc`. The shell wires this up to an
@@ -477,6 +485,9 @@ impl BrowserState {
             load_event_pending: false,
             value_edit: None,
             value_repaints: 0,
+            view_report: view_report::ViewReport::default(),
+            view_diff: false,
+            incremental_stats: view_report::IncrementalStats::default(),
             navigation_wake: None,
             // Favicon arrives via `land_load` (navigation, refresh and
             // the shell's start URL); the constructor only receives the
