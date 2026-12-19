@@ -29,6 +29,9 @@ pub enum ViewPath {
     /// The document changed and changed back (compat round 8 1b): the
     /// cached view, as it was.
     Reverted,
+    /// Only the hover (or the press) moved, and no rule reads it on the
+    /// elements it moved over (compat round 8 1c): the cached view.
+    Pointer,
     /// Style, layout and paint from the root.
     Whole,
 }
@@ -39,6 +42,7 @@ impl ViewPath {
             ViewPath::Reused => "reused",
             ViewPath::ValueRepaint => "value",
             ViewPath::Reverted => "reverted",
+            ViewPath::Pointer => "pointer",
             ViewPath::Whole => "whole",
         }
     }
