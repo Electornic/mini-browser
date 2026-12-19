@@ -1211,12 +1211,14 @@ fn a_change_inside_a_fixed_size_scroller_stays_inside_it() {
 }
 
 #[test]
-fn no_boundary_without_a_fixed_size_and_a_clip() {
+fn no_boundary_without_a_width_from_outside_and_a_clip() {
     let unbounded = [
         // No clip: its content's minimum reaches the flex row.
         ".row { display: flex } nav { width: 120px; height: 200px; flex: none }",
-        // Content height.
-        ".row { display: flex } nav { width: 120px; overflow: auto; flex: none }",
+        // A flex item's content width.
+        ".row { display: flex } nav { overflow: auto; height: 200px }",
+        // A content-sized grid column.
+        ".row { display: grid; grid-template-columns: auto 1fr } nav { overflow: auto; height: 200px }",
         // A fixed box inside is placed against the viewport.
         ".row { display: flex } nav { width: 120px; height: 200px; overflow: auto } \
          li { position: fixed }",
@@ -1236,6 +1238,37 @@ fn no_boundary_without_a_fixed_size_and_a_clip() {
     let after = page_view(&toc("on").replace("<main>", r#"<main class="wide">"#), css);
     let found = style_changes(&before.layout_root, &after.layout_root).boundaries;
     assert!(!found.would_hold(), "{found:?}");
+}
+
+#[test]
+fn a_content_tall_scroller_holds_only_when_its_size_stays() {
+    // enwiki's sidebar: a grid item in a fixed column, as tall as its
+    // contents up to a max-height, clipping both ways.
+    let css = ".row { display: grid; grid-template-columns: 120px minmax(0, 1fr) }                nav { overflow: hidden auto; max-height: 200px }                .on { font-weight: bold } .tall { padding-top: 40px }";
+    let nav_key = |view: &DocumentView| key_of_tag(&view.layout_root, "nav").unwrap();
+    let before = page_view(&toc(""), css);
+    let after = page_view(&toc("on"), css);
+    let found = style_changes(&before.layout_root, &after.layout_root).boundaries;
+    assert_eq!(found.boundaries, [nav_key(&before)].into(), "{found:?}");
+    assert!(found.would_hold(), "{found:?}");
+    // The item grows with its content: the scroller moves, the result
+    // check fails.
+    let after = page_view(&toc("tall"), css);
+    let found = style_changes(&before.layout_root, &after.layout_root).boundaries;
+    assert!(
+        found.changed_outside.contains(&nav_key(&before)),
+        "{found:?}"
+    );
+    assert!(!found.would_hold(), "{found:?}");
+    // A paint-only restyle needs no boundary at all.
+    let css = ".row { display: block } .on { color: rgb(200, 0, 0) }";
+    let before = page_view(&toc(""), css);
+    let after = page_view(&toc("on"), css);
+    let found = style_changes(&before.layout_root, &after.layout_root).boundaries;
+    assert!(
+        found.boundaries.is_empty() && found.unbounded.is_empty(),
+        "{found:?}"
+    );
 }
 
 #[test]

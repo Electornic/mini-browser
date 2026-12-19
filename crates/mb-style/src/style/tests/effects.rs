@@ -9,6 +9,8 @@ fn colours_shadows_and_visibility_only_paint() {
         "background-color",
         "border-left-color",
         "box-shadow",
+        "border-top-left-radius",
+        "border-end-start-radius",
         "opacity",
         "visibility",
         "text-decoration-color",
