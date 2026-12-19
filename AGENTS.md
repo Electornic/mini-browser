@@ -123,7 +123,7 @@ cargo fmt --all
 scripts/verify.sh <라벨> --base <앞 라벨> --corpus-base <앞 라벨> --added-tests --base-columns --corpus
 ```
 
-테스트 baseline 은 **1809** (workspace 합계 — 2026-12-11 7차 5단계 시작 화면: 최근 방문 기록·시작 화면·끝 스모크 B–D 헤드리스; 그 앞 1800 은 7차 4h-4 라이브 스모크의 github 커밋 칸). `#[ignore]` 는 퍼저 긴 실행 3개뿐 — 합계에 없음(라이브 QA 진단 `live_qa.rs` 10개·`compat6` 12개는 7차·6차에 모두 뗐다). 수가 바뀐 이력은 [docs/history.md](docs/history.md#테스트-기준선-이력). 작업 중 카운트가 변하면 의도된 건지 확인하고 commit message 에 명시 — 그리고 이 줄을 고치고 `history.md` 에 한 줄을 덧붙인다.
+테스트 baseline 은 **1814** (workspace 합계 — 2026-12-19 WPT reftest 러너 0단계: doctype 문서·XHTML 열기; 그 앞 1809 는 7차 5단계 시작 화면). `#[ignore]` 는 퍼저 긴 실행 3개뿐 — 합계에 없음(라이브 QA 진단 `live_qa.rs` 10개·`compat6` 12개는 7차·6차에 모두 뗐다). 수가 바뀐 이력은 [docs/history.md](docs/history.md#테스트-기준선-이력). 작업 중 카운트가 변하면 의도된 건지 확인하고 commit message 에 명시 — 그리고 이 줄을 고치고 `history.md` 에 한 줄을 덧붙인다.
 
 Rust 1.100.1 핀 (`rust-toolchain.toml` — 5.5차 5b, 2026-12-06; 앞은 1.94.1).
 
@@ -185,7 +185,7 @@ Rust 1.100.1 핀 (`rust-toolchain.toml` — 5.5차 5b, 2026-12-06; 앞은 1.94.1
 
 **DOM·파서** — [docs/gotchas/dom.md](docs/gotchas/dom.md)
 
-- [테스트 HTML 과 루트](docs/gotchas/dom.md#테스트-html-과-루트) — `html::parse` 는 `<html>`/`<body>` 가 없으면 fragment 로 파싱해서 **최상위 형제가 각각 루트**가 되고, 화면에 그리는 건 `roots().last()` 뿐이다.
+- [테스트 HTML 과 루트](docs/gotchas/dom.md#테스트-html-과-루트) — `html::parse` 는 `<html>`/`<body>` 가 없으면(그리고 doctype 으로 시작하지 않으면) fragment 로 파싱해서 **최상위 형제가 각각 루트**가 되고, 화면에 그리는 건 `roots().last()` 뿐이다.
 - [레이아웃 경로 ≠ DOM 경로](docs/gotchas/dom.md#레이아웃-경로--dom-경로) — 레이아웃 트리는 `display:none` 자식(`<head>`, `<script>`, `<style>`)과 공백 텍스트를 뺀다.
 - [NodeId 는 문서마다 재사용](docs/gotchas/dom.md#nodeid-는-문서마다-재사용) — 이동·뒤로·새로고침마다 새 `Document` 가 생기고 NodeId 가 0 부터 다시 매겨진다.
 - [평탄 트리 — 새 걷기는 `flat_children`/`flat_parent`](docs/gotchas/dom.md#평탄-트리--새-걷기는-flat_childrenflat_parent-호환성-6차-4a4b) — 화면·입력·관찰에 닿는 걷기는 DOM `children`/`parent` 가 아니라 평탄 트리(shadow root·슬롯 배정)를 걷는다. 닫힌 shadow root 는 열린 것처럼(`mode` 만 다름 — 근사).
@@ -299,6 +299,7 @@ Rust 1.100.1 핀 (`rust-toolchain.toml` — 5.5차 5b, 2026-12-06; 앞은 1.94.1
 ## Tooling Notes
 
 - 퍼저 ([compat-round3.md 0.3](docs/compat-round3.md#03-퍼징), `crates/mb-render/tests/fuzz_layout/` — `main.rs` + `generator`·`judge`·`shrink`·`css_soup`·`images`): 기본 `cargo test` 에 시드 200(레이아웃)·500(CSS 토큰 — `@media` 프렐류드·`@supports` 조건 수프·`@layer` 이름·상한 넘는 중첩 포함)·300(이미지 바이트)·깊이 10,000 한 케이스·`@media`·`@layer`·`@supports` 극단 한 케이스(`media_extremes_stay_bounded`)가 들어 있다. 긴 실행은 `MB_FUZZ_CASES=100000 cargo test --release -p mb-render --test fuzz_layout -- --ignored --nocapture --test-threads=1`(`MB_FUZZ_SEED` 시작 시드, `MB_FUZZ_FONTS=1` 실제 셰이핑, `MB_FUZZ_DUMP=1` 이미지 입력을 미리 찍기 — abort 추적용). 실패하면 시드와 **축소된** HTML/CSS 가 찍힌다 → 손으로 정리해 해당 모듈에 증상 이름의 단위 테스트로(시드를 테스트로 쓰지 말 것). 생성기·판정을 바꾸면 `fuzz_generator_covers_its_spec` 가 아직 깊이·값 풀을 다 내는지 본다. 폭 판정을 건너뛰는 무계 표식(`UNBOUNDED_MARKERS`)에는 4차 5a′ 부터 `repeat(1000` 이 있다(1,000 트랙 `%` 그리드 전체를 `-1/1` 로 차지하면 중첩마다 ×100 — 명세대로의 증폭, 사용자 결정; 모양은 `full_span_percent_grid_saturates_finite` 가 고정). 표식을 더하면 그 모양을 유한·포화로 고정하는 단위 테스트도 같이. 새 값 풀을 더할 땐 **별도 난수 흐름**(`Gen::calc_rng` 처럼)에서 뽑을 것 — 같은 흐름에 끼우면 모든 시드의 다른 선택이 섞여 기존 커버리지 검사가 흔들린다(5a). 레이아웃 판정은 표시 목록도 래스터한다(¼ 배율 — 클립 가위·crop 경로, 3a).
+- WPT reftest 러너 ([docs/wpt-reftest.md](docs/wpt-reftest.md)): `scripts/wpt-reftest.sh fetch`(고정 리비전 sparse checkout → git-ignored `compat-cache/wpt`) → `run <라벨>`(`crates/mb-agent/examples/wpt_reftest.rs`, 800×600, 폴더별 통과율 + `scripts/wpt-expectations.tsv` 대비 새로 통과·새로 깨짐, 기대 PASS 가 깨지면 종료 코드 1) → `update <라벨>`. WPT 파일은 커밋하지 않는다. `BLANK`(한 색끼리 맞음)는 통과로 세지 않는다.
 - `crates/mb-style/examples/css_diag.rs` — CSS 파서 진단 (`cargo run -p mb-style --example css_diag -- <file.css>`).
 - 실사이트 호환성 조사 ([docs/compat-survey.md](docs/compat-survey.md)): `MB_NET_CACHE=DIR` 이면 모든 fetch 가 디스크 캐시를 거친다 (첫 실행만 네트워크, `MB_NET_CACHE_OFFLINE=1` 은 재생 전용). `crates/mb-agent/examples/compat_probe.rs URL OUT_DIR` 가 관찰·CSS 버림(`css::parse_with_report` — 버린 규칙마다 엔진이 못 읽는 의사 `DroppedRule::blockers`)·레이아웃 이상·스타일 패스 시간(`style_ms`, 5회 최소)·버림의 5단계 기능(`css::value_features` — `calc()`·뷰포트 단위·트랙 함수, `drop_step5*` 열)·가장 넓은 상자(`widest_box`)를 덤프. 캐시와 출력은 반드시 git-ignored `compat-cache/` 에 — 실사이트 HTML/CSS/이미지/스크린샷은 커밋 금지(저작권, 공개 저장소). 테스트는 손으로 쓴 작은 페이지로.
 - 3차 코퍼스(~25곳, [compat-round3.md 0.2](docs/compat-round3.md#02-코퍼스-점검)): `scripts/compat-sites.tsv`(이름·URL·기대 컨트롤, 커밋됨) + `scripts/compat-corpus.sh record|run [라벨]|diff A B`. 녹화는 이미 끝났고 캐시 `compat-cache/net/` 는 **3차 동안 동결** — 단계 전후 측정은 `MB_NET_CACHE=$PWD/compat-cache/net scripts/compat-corpus.sh run <라벨>`(항상 오프라인, release) → `compat-cache/corpus/<라벨>/corpus-report.tsv`. `record` 는 녹화된 사이트를 다시 방문하지 않는다(보충은 `--supplement`, 규칙은 문서). 캐시가 켜져 있으면 GET 이 아닌 요청은 보내지 않는다(`net/cache.rs`). 버림 사유·ours/browser-too 분류는 `css/report.rs` `DropReason` + `css/properties.rs`(Chrome 이 아는 속성 표) — 동결된 표는 문서 "0b 분류표"; 계산값 시점(키워드 폴백·IACVT)의 분류는 `keyword_fallback_origin`·`iacvt_origin`(5r, 같은 문서의 "계산값 시점 분류" — 표를 먼저 고치고 코드). 합계 열은 옛 정의 `decl_drop_total`(라벨 사이 비교용, 동결)과 `decl_drop_total_ours`(5r) 둘. `ValueKind::Dedicated` 속성의 `Keyword` 는 전용 파서가 고른 값이라 폴백이 아니다(`accepts_keyword` 참).

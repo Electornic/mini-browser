@@ -6,6 +6,7 @@
 
 원래 자리: `AGENTS.md` "Build / Test / Lint Commands" 의 기준선 줄(2026-12-06 까지). 앞으로 테스트 수가 바뀌면 `AGENTS.md` 의 한 줄을 고치고 여기에 한 줄을 덧붙인다(최신이 위).
 
+- 2026-12-19 **WPT reftest 러너 0단계**(`wpt-base`) — 1814: +5 — `mb-dom` `html` 2(`doctype_without_html_tag_is_a_whole_document`·`doctype_after_bom_comment_or_xml_declaration_still_counts`) · `mb-page` `navigation` 3(`html_and_xhtml_content_types_are_documents`·`xhtml_cdata_markers_are_dropped`·`xhtml_response_loads_as_a_document`). 클라우드 리눅스에선 `inline_lines` 4개가 변경 전부터 실패(글꼴 환경).
 - 2026-12-11 **7차 5단계 끝 스모크 헤드리스** — 1809: +1 — `tests/script_loading.rs` `the_start_page_opens_a_recent_visit_and_wraps_when_narrow`.
 - 2026-12-11 **7차 5단계 시작 화면**(`r7-s5`) — 1808: +8 — `mb-page` `recent` 단위 4(`a_visit_goes_first_once_and_the_list_is_capped`·`only_web_urls_and_clean_one_line_titles_are_kept`·`the_file_round_trips_and_skips_bad_lines`·`the_store_writes_and_reads_its_file`) · `state/boot.rs` 3(`a_first_run_has_no_recent_list`·`recent_rows_are_escaped_cut_and_capped`·`display_urls_keep_escapes_that_are_not_text`) · `tests/script_loading.rs` 1(`a_window_records_visits_for_its_start_page`).
 - 2026-12-11 **7차 4h-4 라이브 스모크의 github 커밋 칸**(`r7-s4h4`) — 1800: +5 — `mb-page` `tests/js_api.rs`(`intl_date_time_format_speaks_en_us`·`intl_numbers_lists_plurals_and_relative_time_speak_en_us`·`request_and_response_construct_like_fetch`·`parent_node_element_children_and_replace_children`·`assigning_style_writes_css_text`).
