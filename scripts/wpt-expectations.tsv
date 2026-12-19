@@ -1,4 +1,4 @@
-# WPT reftest expectations — scripts/wpt-reftest.sh update wpt-realsite (WPT 74846a081d792ea143b2ec6861b4f4e2abed79ca).
+# WPT reftest expectations — scripts/wpt-reftest.sh update img-opacity (WPT 74846a081d792ea143b2ec6861b4f4e2abed79ca).
 # path<TAB>status. Regenerate with update, never by hand (docs/wpt-reftest.md).
 css/css-flexbox/abspos/abspos-autopos-htb-ltr.html	PASS
 css/css-flexbox/abspos/abspos-autopos-htb-rtl.html	PASS
@@ -864,7 +864,7 @@ css/css-flexbox/grid-flex-item-006.html	PASS
 css/css-flexbox/grid-flex-item-007.html	PASS
 css/css-flexbox/image-items-flake-001.html	FAIL
 css/css-flexbox/image-nested-within-definite-column-flexbox.html	FAIL
-css/css-flexbox/inline-flex-column-image-load.html	TIMEOUT
+css/css-flexbox/inline-flex-column-image-load.html	FAIL
 css/css-flexbox/inline-flex-min-content-height.html	PASS
 css/css-flexbox/intrinsic-size/auto-min-size-001.html	FAIL
 css/css-flexbox/intrinsic-size/col-flex-grow-negative-margin-001.html	PASS
