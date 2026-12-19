@@ -348,11 +348,11 @@ fn paint_self(
     if let Some(command) = gradient_command(layout_box, alpha) {
         commands.push(command);
     }
-    if let Some(command) = background_image_command(layout_box, ctx.paint) {
+    if let Some(command) = background_image_command(layout_box, alpha, ctx.paint) {
         commands.push(command);
     }
     commands.extend(border_commands(layout_box, alpha));
-    if let Some(command) = img_command(layout_box, ctx.paint) {
+    if let Some(command) = img_command(layout_box, alpha, ctx.paint) {
         commands.push(command);
     }
     if let Some(command) = svg_command(layout_box, alpha) {
@@ -956,8 +956,10 @@ fn svg_command(layout_box: &LayoutBox, alpha: f32) -> Option<DisplayCommand> {
 /// paint, so it takes the box's place in paint order, its `transform` and
 /// its clip. (It used to be collected after the whole walk: every picture
 /// lay on top of the page, over text with a higher `z-index` — apple's tile
-/// headlines — and where it was before its `transform`.)
-fn img_command(layout_box: &LayoutBox, ctx: &PaintContext) -> Option<DisplayCommand> {
+/// headlines — and where it was before its `transform`.) It takes the box's
+/// `opacity` like the rest of the box's paint (a lazy loader's `opacity: 0`
+/// hides it until the image's `load` — `mb-page` `js/images.rs`).
+fn img_command(layout_box: &LayoutBox, alpha: f32, ctx: &PaintContext) -> Option<DisplayCommand> {
     let NodeType::Element(element) = &layout_box.styled_node()?.node_type else {
         return None;
     };
@@ -985,10 +987,15 @@ fn img_command(layout_box: &LayoutBox, ctx: &PaintContext) -> Option<DisplayComm
         tile: None,
         tint: None,
         repeat: false,
+        opacity: alpha.clamp(0.0, 1.0),
     }))
 }
 
-fn background_image_command(layout_box: &LayoutBox, ctx: &PaintContext) -> Option<DisplayCommand> {
+fn background_image_command(
+    layout_box: &LayoutBox,
+    alpha: f32,
+    ctx: &PaintContext,
+) -> Option<DisplayCommand> {
     // `background-image: url(...)` parallels `<img>` rendering but anchored
     // to the padding box rather than the content box, matching CSS spec
     // behaviour for backgrounds. Resolution mirrors the `<img>` path so a
@@ -1069,6 +1076,7 @@ fn background_image_command(layout_box: &LayoutBox, ctx: &PaintContext) -> Optio
         tile,
         tint: None,
         repeat: false,
+        opacity: alpha.clamp(0.0, 1.0),
     }))
 }
 

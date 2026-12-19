@@ -425,6 +425,10 @@ pub struct ImageCommand {
     /// Tile the image across the box (`mask-repeat: repeat`) instead of
     /// padding its edges — only with a `tile`.
     pub repeat: bool,
+    /// The box's effective `opacity` (its own times its ancestors' — the
+    /// paint walk's alpha), 0..=1. A mask carries it in its `tint` instead
+    /// and keeps 1.
+    pub opacity: f32,
 }
 
 /// An inline `<svg>`'s document drawn into `rect` (its content box).

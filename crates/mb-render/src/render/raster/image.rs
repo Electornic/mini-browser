@@ -21,6 +21,10 @@ pub(super) fn draw_image(pixmap: &mut Pixmap, image: &ImageCommand, transform: A
     if image.width <= 0.0 || image.height <= 0.0 {
         return;
     }
+    // `opacity: 0` (a lazy loader's picture before its `load`): nothing.
+    if image.opacity <= 0.0 {
+        return;
+    }
     if image.pixels.len() < image.source_width * image.source_height {
         return;
     }
@@ -112,7 +116,13 @@ pub(super) fn draw_image(pixmap: &mut Pixmap, image: &ImageCommand, transform: A
     };
     let paint = Paint {
         anti_alias: false,
-        shader: Pattern::new(tile.as_ref(), spread, filter, 1.0, pattern_transform),
+        shader: Pattern::new(
+            tile.as_ref(),
+            spread,
+            filter,
+            image.opacity.min(1.0),
+            pattern_transform,
+        ),
         ..Default::default()
     };
 

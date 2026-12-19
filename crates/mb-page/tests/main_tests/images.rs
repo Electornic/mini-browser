@@ -57,10 +57,12 @@ fn image_server_with(page: &str) -> (net::Url, Arc<AtomicUsize>) {
     (url, hits)
 }
 
-fn browser_at(url: &net::Url, html: &str) -> BrowserState {
+/// `body` as a whole document at `url` (a bare fragment parses to several
+/// roots, of which the view lays out only the first).
+fn browser_at(url: &net::Url, body: &str) -> BrowserState {
     BrowserState::new(
         url.to_string(),
-        html.into(),
+        format!("<!DOCTYPE html><html><body>{body}</body></html>"),
         String::new(),
         HashMap::new(),
         Vec::new(),
@@ -141,13 +143,36 @@ fn lazy_loader_pattern_reveals_the_image_after_load() {
     let key = url.resolve("/b.svg").unwrap().to_string();
     assert!(browser.images.contains_key(&key));
     let commands = browser.display_list(800, 600, &input::WindowInput::default());
-    let mut images = 0;
+    let mut opacities = Vec::new();
     render::walk_commands(&commands, &mut |command| {
-        if matches!(command, render::DisplayCommand::Image(_)) {
-            images += 1;
+        // The page's 30×20 picture (the toolbar draws icons as images too).
+        if let render::DisplayCommand::Image(image) = command
+            && image.width == 30.0
+            && image.height == 20.0
+        {
+            opacities.push(image.opacity);
         }
     });
-    assert_eq!(images, 1, "the late image is painted");
+    assert_eq!(opacities, vec![1.0], "the late image is painted, revealed");
+
+    // Without the `load` (no `data-src` to copy) it stays hidden.
+    let mut browser = browser_at(
+        &url,
+        r#"<style>img.lazy { opacity: 0 }</style>
+           <img class="lazy" src="/a.svg" width="30" height="20">"#,
+    );
+    let commands = browser.display_list(800, 600, &input::WindowInput::default());
+    let mut opacities = Vec::new();
+    render::walk_commands(&commands, &mut |command| {
+        // The page's 30×20 picture (the toolbar draws icons as images too).
+        if let render::DisplayCommand::Image(image) = command
+            && image.width == 30.0
+            && image.height == 20.0
+        {
+            opacities.push(image.opacity);
+        }
+    });
+    assert_eq!(opacities, vec![0.0]);
 }
 
 #[test]

@@ -16,12 +16,43 @@ fn rasterizes_image_pixels() {
             tile: None,
             tint: None,
             repeat: false,
+            opacity: 1.0,
         })],
         2,
         2,
     );
 
     assert_eq!(pixels, vec![0xFF0000, 0x00FF00, 0x0000FF, 0xFFFFFF]);
+}
+
+#[test]
+fn an_image_command_paints_through_its_opacity() {
+    let image = |opacity: f32| {
+        rasterize(
+            &[DisplayCommand::Image(ImageCommand {
+                x: 0.0,
+                y: 0.0,
+                width: 1.0,
+                height: 1.0,
+                source_width: 1,
+                source_height: 1,
+                pixels: std::rc::Rc::new(vec![0xFF0000]),
+                source_x: 0.0,
+                source_y: 0.0,
+                tile: None,
+                tint: None,
+                repeat: false,
+                opacity,
+            })],
+            1,
+            1,
+        )[0]
+    };
+    assert_eq!(image(1.0), 0xFF0000);
+    assert_eq!(image(0.0), 0xFFFFFF, "nothing over the white page");
+    let half = image(0.5);
+    assert_eq!(half >> 16, 0xFF);
+    assert!((0x7c..=0x83).contains(&((half >> 8) & 0xFF)), "{half:06x}");
 }
 
 #[test]

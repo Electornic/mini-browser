@@ -463,6 +463,7 @@ fn background_size_tile_rasterises_at_the_given_scale() {
         }),
         tint: None,
         repeat: false,
+        opacity: 1.0,
     })];
     let buffer = render::rasterize(&commands, 4, 4);
     let red = |x: usize, y: usize| {

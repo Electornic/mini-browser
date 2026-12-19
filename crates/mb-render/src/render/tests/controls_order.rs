@@ -287,6 +287,7 @@ fn translates_display_commands() {
                 tile: None,
                 tint: None,
                 repeat: false,
+                opacity: 1.0,
             }),
         ],
         10.0,
@@ -334,6 +335,7 @@ fn translates_display_commands() {
             tile: None,
             tint: None,
             repeat: false,
+            opacity: 1.0,
         })
     );
 }
