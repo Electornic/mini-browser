@@ -11,7 +11,6 @@ fn colours_shadows_and_visibility_only_paint() {
         "box-shadow",
         "opacity",
         "visibility",
-        "transform",
         "text-decoration-color",
         "text-decoration-line",
         "fill",
@@ -37,6 +36,9 @@ fn sizes_fonts_borders_and_unknown_names_reach_layout() {
         "line-height",
         "content",
         "position",
+        // `none` ↔ a value changes fixed descendants' containing block.
+        "transform",
+        "filter",
         "made-up-property",
     ] {
         assert_eq!(property_effect(name), PropertyEffect::Layout, "{name}");

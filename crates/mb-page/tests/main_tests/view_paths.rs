@@ -94,9 +94,31 @@ fn a_typed_value_repaint_matches_a_whole_build() {
             },
         );
         assert_eq!(path(&browser).0, Some(ViewPath::ValueRepaint));
-        assert_eq!(browser.check_view_against_whole(800, 600), Ok(()));
+        assert_eq!(browser.check_view_against_whole(), Ok(()));
     }
     assert_eq!(browser.incremental_stats().fast_frames, 2);
+}
+
+#[test]
+fn the_check_compares_against_the_hover_the_view_was_built_for() {
+    // A frame builds its view with the last frame's hover, then hit-tests
+    // the pointer for the next one: the check must not read that as a
+    // difference.
+    let mut browser = browser_with_html_and_css(
+        r#"<div><p id=p>hover me</p></div>"#,
+        "p { margin: 0; height: 40px } p:hover { color: rgb(200, 0, 0) }",
+    );
+    frame(&mut browser);
+    browser.display_list(
+        800,
+        600,
+        &input::WindowInput {
+            mouse_position: Some((10.0, CHROME_HEIGHT + 10.0)),
+            ..input::WindowInput::default()
+        },
+    );
+    assert!(browser.hovered_node.is_some());
+    assert_eq!(browser.check_view_against_whole(), Ok(()));
 }
 
 // ---- compat round 8 1a: writing a value that is already there ----------
