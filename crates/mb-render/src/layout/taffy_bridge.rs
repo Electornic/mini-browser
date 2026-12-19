@@ -268,7 +268,16 @@ fn apply_content_keyword_width(node: &StyledNode, style: &mut Style) {
         _ => {
             style.size.width = Dimension::auto();
             let cap = match length_like(node, "max-width") {
-                Some(author) if author.has_percent() => return,
+                // A percentage maximum can't be folded into a px cap: give
+                // the measured width as the preferred width and let taffy
+                // resolve the author's maximum — min(max-content, the
+                // maximum), which is fit-content whenever that maximum is
+                // within the available space (`max-width: 100%`, the usual
+                // pairing — Codex review on PR #7).
+                Some(author) if author.has_percent() => {
+                    style.size.width = Dimension::length(width);
+                    return;
+                }
                 Some(author) => author.resolve(0.0).min(width),
                 None => width,
             };

@@ -1019,3 +1019,37 @@ fn a_border_box_keyword_width_keeps_its_percentage_padding() {
     let content = by_class(&layout, "box").dimensions.content;
     assert_eq!(content.width, 60.0);
 }
+
+#[test]
+fn a_fit_content_box_keeps_its_content_width_under_a_percentage_max_width() {
+    // Codex review on PR #7: `width: fit-content; max-width: 100%` fell
+    // back to `auto` on the taffy side and filled the 800px parent.
+    for legacy in ["", LEGACY] {
+        let layout = page(
+            &format!(r#"<div class="box"><div class="w"></div></div>{legacy}"#),
+            ".box { width: fit-content; max-width: 100%; } .w { width: 50px; height: 10px; }",
+            (800.0, 600.0),
+        );
+        let content = by_class(&layout, "box").dimensions.content;
+        assert_eq!(content.width, 50.0, "legacy={}", !legacy.is_empty());
+    }
+}
+
+#[test]
+fn a_content_keyword_width_flex_row_ignores_white_space_between_items() {
+    // Codex review on PR #7: the white space between two 50px items isn't
+    // an item, so the max-content row is 100 and `space-between` leaves
+    // no gap.
+    for legacy in ["", LEGACY] {
+        let layout = page(
+            &format!(
+                "<div class=\"row\">\n  <div class=\"i\"></div>\n  <div class=\"i\"></div>\n</div>{legacy}"
+            ),
+            ".row { display: flex; width: max-content; justify-content: space-between; } \
+             .i { width: 50px; height: 10px; }",
+            (800.0, 600.0),
+        );
+        let content = by_class(&layout, "row").dimensions.content;
+        assert_eq!(content.width, 100.0, "legacy={}", !legacy.is_empty());
+    }
+}

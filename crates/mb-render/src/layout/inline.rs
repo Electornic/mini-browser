@@ -832,6 +832,10 @@ pub(super) fn inline_block_shrink_to_fit_width(node: &StyledNode, available_widt
 fn natural_children_width(node: &StyledNode, available_width: f32) -> f32 {
     let width = |child: &StyledNode| inline_total_size(child, available_width).width;
     let in_flow = |child: &&StyledNode| takes_inline_space(child);
+    // A flex or grid container's items: white space between them is no
+    // item (the layouts drop it — Codex review on PR #7).
+    let is_item =
+        |child: &&StyledNode| takes_inline_space(child) && !super::is_layout_whitespace_text(child);
     // Flex items are blockified: each measures as a shrink-to-fit box
     // (its block children stacked, inter-element white space dropped).
     if let Some(width) = super::flex::column_wrap_natural_width(node, available_width, |child| {
@@ -843,7 +847,7 @@ fn natural_children_width(node: &StyledNode, available_width: f32) -> f32 {
         return node
             .children
             .iter()
-            .filter(in_flow)
+            .filter(is_item)
             .map(width)
             .fold(0.0, f32::max);
     }
@@ -851,16 +855,18 @@ fn natural_children_width(node: &StyledNode, available_width: f32) -> f32 {
         return node
             .children
             .iter()
-            .filter(in_flow)
+            .filter(is_item)
             .map(|child| {
                 super::flex::row_item_max_content_contribution(child, width(child), available_width)
             })
             .sum::<f32>()
             + row_flex_measure_gaps(node, available_width);
     }
-    if is_grid_container(node) || uses_inline_flow(node) {
-        return node.children.iter().filter(in_flow).map(width).sum::<f32>()
-            + row_flex_measure_gaps(node, available_width);
+    if is_grid_container(node) {
+        return node.children.iter().filter(is_item).map(width).sum::<f32>();
+    }
+    if uses_inline_flow(node) {
+        return node.children.iter().filter(in_flow).map(width).sum::<f32>();
     }
     let mut widest = 0.0_f32;
     let mut line = 0.0_f32;

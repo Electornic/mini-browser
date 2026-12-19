@@ -1,6 +1,6 @@
 # WPT reftest 러너 — 화면이 맞게 그려졌나를 숫자로
 
-> 상태: **0단계(엔진 수리)·1단계(러너)·출발선 완료(2026-12-19, 라벨 `wpt-base`)**. 기대 결과의 현재 라벨은 **`wpt-colwrap`**(46.2% — 아래 "`width: max-content` 와 감싸는 세로 플렉스의 폭"). 근거는 메인 세션의 조사(2026-12-19, "화면 완성도 테스트 방안")와 그 시험 러너 — 테스트는 새로 쓰지 않고 [WPT](https://github.com/web-platform-tests/wpt) reftest 를 가져다 쓰고, 우리는 돌리는 작은 러너만 만든다(Servo·Ladybird·Blitz 와 같은 길).
+> 상태: **0단계(엔진 수리)·1단계(러너)·출발선 완료(2026-12-19, 라벨 `wpt-base`)**. 기대 결과의 현재 라벨은 **`wpt-colwrap`**(46.8% — 아래 "`width: max-content` 와 감싸는 세로 플렉스의 폭"). 근거는 메인 세션의 조사(2026-12-19, "화면 완성도 테스트 방안")와 그 시험 러너 — 테스트는 새로 쓰지 않고 [WPT](https://github.com/web-platform-tests/wpt) reftest 를 가져다 쓰고, 우리는 돌리는 작은 러너만 만든다(Servo·Ladybird·Blitz 와 같은 길).
 
 ## 왜
 
@@ -166,16 +166,17 @@ HTML 은 `<body>`·`<frameset>` 의 `onload`·`onerror`·`onresize`·`onscroll`�
 1. **`width: max-content`/`fit-content` 를 `auto` 로 읽었다.** 파서는 받지만 레이아웃은 길이만 봐서 줄 전체로 늘어났다. 옛 블록 경로가 이제 max-content 폭(`inline_block_shrink_to_fit_width` 를 큰 대리 폭으로)·fit-content 폭(남은 자리로 shrink-to-fit)을 쓴다(`block::content_keyword_width`). taffy 는 이 키워드를 `auto` 로 읽으므로 taffy 경로에선 상자를 그대로 두고 같은 측정으로 잰 폭을 넘긴다(`taffy_bridge::apply_content_keyword_width` — fit-content 는 `max-width` 상한으로 주되 가로 플렉스 항목에선 상한 없이 `auto`(`flex-grow` 를 막지 않게); border-box 에 좌우 퍼센트 안쪽 여백이 있으면 포함 폭이 필요해 옛 경로로; 경계 잎으로 보내면 안쪽의 거꾸로 방향 플렉스·`space-around` 가 옛 경로로 가서 틀어졌다). `min-content` 는 글의 min-content 를 잴 수단이 없어 아직 `auto` 다. 대체 요소(자기 원래 폭이 곧 내용 크기)·그리드·표(트랙·열에서 나오는 폭을 이 측정이 못 봄)는 예전 크기 그대로 둔다. 가로 플렉스의 max-content 폭에서 줄어들 수 없는 항목(`flex-shrink: 0`)은 적어도 자기 flex base size 만큼 센다(§9.9.1 의 한쪽 — `width: 0; flex: 0 0 100px` 둘이 0 이 아니라 200).
 2. **감싸는 세로 플렉스의 max-content 폭이 가장 넓은 항목이었다.** 정해진 높이(`min/max-height` 로 클램프한 것 — 레이아웃이 줄을 나누는 높이와 같게, 또는 px `max-height`)에서 줄을 나눠 줄마다 가장 넓은 항목을 더하고 `column-gap` 을 더한다(`flex::column_wrap_natural_width`, css-flexbox §9.9.1). 항목 폭은 blockify 된 상자로(`inline_block_outer_size` — 블록 자식 사이 공백을 안 셈), 높이는 컬럼이 놓는 그대로 배치해서(`layout_flex_item`, 컬럼 자기 높이를 포함 블록으로) 잰다. `flex-basis`(항목의 box-sizing 상자로, `min-height: auto`·`height` 없는 항목은 내용 높이 아래로 안 내려감, 퍼센트는 컬럼의 정해진 높이에 대해 — px `max-height` 만 있으면 정해지지 않았으니 내용 크기)가 있으면 그것이 항목의 세로 크기다. 퍼센트 `row-gap` 도 정해진 높이에 대해 푼다(측정은 intrinsic probe 안에서 돌지만 이 기준은 대리 값이 아니다). 컬럼 측정과 항목 시험 배치는 레이아웃 한 번 동안 메모한다(`flex::with_column_wrap_memo`) — 없으면 겹친 컬럼이 깊이마다 두 배로 다시 쟀다. 옛 플렉스는 `column-reverse` 를 행으로 읽었다 — 이제 세로 축으로 놓는다(순서는 뒤집지 않음 — 그건 taffy 만; 이것으로 `col-wrap-016` 통과). taffy 트리를 만들 때의 측정은 각 상자의 정해진 높이를 포함 블록 높이로 깔고 한다(퍼센트 높이가 뷰포트에 대해 풀리지 않게).
 3. **블록 흐름의 블록 자식을 인라인처럼 쟀다.** shrink-to-fit 이 블록 자식을 한 줄씩 보지만, 그 자식 안의 블록들은 `inline_total_size` 가 옆으로 더했다(블록 둘을 감싼 상자가 60 대신 120). 평범한 블록 자식은 이제 블록 흐름으로 잰다(`inline::block_flow_outer_width` — 표·플렉스·그리드는 예전 측정 그대로).
+4. **플렉스·그리드 측정이 항목 사이 공백을 항목으로 셌다.** 배치(`native_child_slots`·`layout_flex_children`)는 공백 글 노드를 버리는데 측정(`natural_children_width`)은 그 폭을 더해 max-content 플렉스 행이 공백만큼 넓었다(`space-between` 이면 틈이 생김). 이제 버린다. fit-content 에 퍼센트 `max-width` 가 붙으면 taffy 쪽에선 잰 폭을 원하는 폭으로 주고 그 최대를 taffy 가 푼다(`max-width: 100%` 짝).
 
 | 폴더 | 테스트 | PASS | FAIL | BLANK | TIMEOUT | 통과율 | `wpt-images` |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| `css/css-flexbox` | 1,028 | 492 | 514 | 16 | 6 | 47.9% | 46.5% |
-| `css/CSS2/box-display` | 120 | 83 | 37 | 0 | 0 | 69.2% | 69.2% |
+| `css/css-flexbox` | 1,028 | 504 | 502 | 16 | 6 | 49.0% | 46.5% |
+| `css/CSS2/box-display` | 120 | 84 | 36 | 0 | 0 | 70.0% | 69.2% |
 | `css/CSS2/floats` | 132 | 31 | 101 | 0 | 0 | 23.5% | 23.5% |
 | `css/CSS2/normal-flow` | 753 | 333 | 420 | 0 | 0 | 44.2% | 44.2% |
-| 합계 | 2,033 | **940** | 1,071 | 16 | 6 | **46.2%** | 45.5% |
+| 합계 | 2,033 | **952** | 1,059 | 16 | 6 | **46.8%** | 45.5% |
 
-새로 통과 16 — `col-wrap-*` 12(0 → 12/16)·`gap-020`·`gap-021`·`multiline-shrink-to-fit`·`block-in-inline-001`(3번). 새로 깨짐 1: `align-baseline` — 정답 쪽이 `width: max-content; margin-left: auto` 로 오른쪽에 붙는데 예전엔 그것이 줄 전체로 늘어 왼쪽에 그려져, `wrap-reverse` 세로 플렉스의 교차축 뒤집기를 안 하는 테스트 쪽과 우연히 같았다. 이제 정답이 맞게 그려진다. 두 번 돌려 결과가 같았다.
+새로 통과 28 — `col-wrap-*` 12(0 → 12/16)·`gap-019`~`021`·`multiline-shrink-to-fit`·`block-in-inline-001`(3번)·`intrinsic-size/row-002`·`007`·`009`·`010`·`flexbox-flex-basis-content-003a`·`003b`·`flexbox-flex-wrap-horiz-002`·`flexbox-gap-position-absolute`·`flexbox-sizing-vert-002`·`flexbox-writing-mode-016`·`percentage-padding-002`(4번 — 플렉스·그리드 측정에서 항목 사이 공백을 항목으로 셌다). 새로 깨짐 1: `align-baseline` — 정답 쪽이 `width: max-content; margin-left: auto` 로 오른쪽에 붙는데 예전엔 그것이 줄 전체로 늘어 왼쪽에 그려져, `wrap-reverse` 세로 플렉스의 교차축 뒤집기를 안 하는 테스트 쪽과 우연히 같았다. 이제 정답이 맞게 그려진다. 두 번 돌려 결과가 같았다.
 
 **남은 `col-wrap` 4**: `order`(옛 플렉스가 안 봄)·`min-content`·늘어나서 높이가 정해진 플렉스 항목(`009` — CSS `height` 가 없어 줄을 못 나눔)·스크립트로 높이를 바꾸는 `dynamic`.
 
