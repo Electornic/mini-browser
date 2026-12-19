@@ -469,12 +469,16 @@ pub(super) fn is_column_flex(node: &StyledNode) -> bool {
 /// The max-content width of a wrapping column flex container whose lines
 /// break at a definite height (or a px `max-height`) — its lines side by
 /// side: each as wide as its widest item, plus the column gaps between
-/// them (css-flexbox §9.9.1). `None` for any other container. `outer` is an
-/// item's outer size as the caller measures it. Items keep document order
+/// them (css-flexbox §9.9.1). `None` for any other container. `outer_width`
+/// is an item's outer width as the caller measures it; its height comes
+/// from laying it out as the column does (`layout_flex_item` — stacked
+/// block children summed), under the column's own height as their
+/// containing block's, as in the layout. Items keep document order
 /// (`order` isn't modelled), as the layout does.
 pub(super) fn column_wrap_natural_width(
     node: &StyledNode,
-    outer: impl Fn(&StyledNode) -> super::Rect,
+    available_width: f32,
+    outer_width: impl Fn(&StyledNode) -> f32,
 ) -> Option<f32> {
     if !is_column_flex(node) || flex_wrap(node) == FlexWrap::NoWrap {
         return None;
@@ -482,9 +486,23 @@ pub(super) fn column_wrap_natural_width(
     // The height the layout breaks lines at: the definite height clamped by
     // min/max-height (what `layout_block_box` installs), else a px
     // `max-height`.
-    let limit = super::definite_height(node)
+    let definite = super::definite_height(node).filter(|limit| limit.is_finite());
+    let limit = definite
         .or_else(|| max_height_px(node))
         .filter(|limit| limit.is_finite())?;
+    // The items' containing block height: the column's definite height,
+    // indefinite when only `max-height` breaks the lines.
+    super::with_containing_block_height(definite, || {
+        column_wrap_lines_width(node, limit, available_width, outer_width)
+    })
+}
+
+fn column_wrap_lines_width(
+    node: &StyledNode,
+    limit: f32,
+    available_width: f32,
+    outer_width: impl Fn(&StyledNode) -> f32,
+) -> Option<f32> {
     let main_gap = gap_px(node, "row-gap", Some(limit));
     let cross_gap = gap_px(node, "column-gap", None);
     let mut lines: Vec<f32> = Vec::new();
@@ -494,7 +512,7 @@ pub(super) fn column_wrap_natural_width(
         .iter()
         .filter(|c| !is_display_none(c) && !is_layout_whitespace_text(c) && !is_out_of_flow(c))
     {
-        let size = outer(child);
+        let width = outer_width(child);
         // The item's hypothetical main size: a `flex-basis` stands for its
         // content height; otherwise what it measures.
         // (A percentage basis is of the column's height, as
@@ -512,14 +530,14 @@ pub(super) fn column_wrap_natural_width(
                     + border.top
                     + border.bottom
             }
-            _ => size.height,
+            _ => outer_rect(&layout_flex_item(child, 0.0, 0.0, available_width)).height,
         };
         if !first && used + main_gap + main > limit + 0.01 {
             lines.push(cross);
-            (used, cross) = (main, size.width);
+            (used, cross) = (main, width);
         } else {
             used = if first { main } else { used + main_gap + main };
-            cross = cross.max(size.width);
+            cross = cross.max(width);
         }
         first = false;
     }

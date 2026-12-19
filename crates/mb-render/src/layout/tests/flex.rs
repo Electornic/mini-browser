@@ -719,3 +719,36 @@ fn a_reversed_flex_row_keeps_its_direction_with_a_content_keyword_width() {
     let b = by_class(&layout, "b").dimensions.content.x;
     assert!(a > b, "a at {a}, b at {b}");
 }
+
+#[test]
+fn a_wrapping_columns_width_measures_items_as_the_column_lays_them_out() {
+    // Codex review on PR #7: an item of two stacked 40px blocks is 80 tall
+    // (the inline measure took the taller child, 40), and `height: 100%`
+    // items are 100 tall against the column's own height (they measured
+    // against the body's auto height, 0). Both make two lines: 50 + 30.
+    for (items, css) in [
+        (
+            r#"<div class="a"><div class="h"></div><div class="h"></div></div><div class="b"></div>"#,
+            ".a { width: 50px; min-height: 0; } .h { height: 40px; } \
+             .b { width: 30px; height: 40px; min-height: 0; }",
+        ),
+        (
+            r#"<div class="a"></div><div class="b"></div>"#,
+            ".a { width: 50px; height: 100%; min-height: 0; } \
+             .b { width: 30px; height: 100%; min-height: 0; }",
+        ),
+    ] {
+        for legacy in ["", LEGACY] {
+            let layout = page(
+                &format!(r#"<div class="col">{items}</div>{legacy}"#),
+                &format!(
+                    ".col {{ display: flex; flex-flow: column wrap; height: 100px; \
+                     width: max-content; }} {css}"
+                ),
+                (800.0, 600.0),
+            );
+            let content = by_class(&layout, "col").dimensions.content;
+            assert_eq!(content.width, 80.0, "{css} legacy={}", !legacy.is_empty());
+        }
+    }
+}

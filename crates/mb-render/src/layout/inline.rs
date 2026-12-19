@@ -791,8 +791,8 @@ fn natural_children_width(node: &StyledNode, available_width: f32) -> f32 {
     let in_flow = |child: &&StyledNode| takes_inline_space(child);
     // Flex items are blockified: each measures as a shrink-to-fit box
     // (its block children stacked, inter-element white space dropped).
-    if let Some(width) = super::flex::column_wrap_natural_width(node, |child| {
-        inline_block_outer_size(child, available_width)
+    if let Some(width) = super::flex::column_wrap_natural_width(node, available_width, |child| {
+        inline_block_outer_size(child, available_width).width
     }) {
         return width;
     }
