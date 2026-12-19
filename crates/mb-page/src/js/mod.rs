@@ -796,6 +796,17 @@ impl JsRuntime {
         self.images.borrow_mut().external_arrived(attempted, loaded);
     }
 
+    /// The window's wake hook for image downloads that finish between
+    /// frames (`images.rs`).
+    pub fn set_image_wake(&self, wake: Option<std::sync::Arc<dyn Fn() + Send + Sync>>) {
+        self.images.borrow_mut().set_wake(wake);
+    }
+
+    /// Image downloads a page's scripts started are still out.
+    pub fn has_image_downloads(&self) -> bool {
+        self.images.borrow().has_downloads()
+    }
+
     /// Parsing is over: `<img>` `load` / `error` may fire from now on.
     pub fn open_image_events(&self) {
         self.images.borrow_mut().open_events();

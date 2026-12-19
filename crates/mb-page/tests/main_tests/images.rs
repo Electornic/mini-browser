@@ -268,3 +268,110 @@ fn a_window_settles_deferred_document_images_without_fetching_twice() {
     assert_eq!(run(&mut browser, "log.join()"), "\"load:30\"");
     assert_eq!(hits.load(Ordering::SeqCst), 1);
 }
+
+#[test]
+fn a_non_ascii_src_is_an_ordinary_request() {
+    // Byte 5 of `한글.png` falls inside a character: the `data:` check
+    // must not slice there (it panicked the browser thread).
+    let (url, _) = image_server();
+    let mut browser = browser_at(
+        &url,
+        r#"<img id="p" src="한글.png"><script>var log = [];
+             document.getElementById('p').onerror = function () { log.push('error'); };</script>"#,
+    );
+    assert_eq!(run(&mut browser, "log.join()"), "\"error\"");
+}
+
+#[test]
+fn a_handler_that_changes_another_images_src_drops_its_old_event() {
+    // Both requests finish together; the first `load` handler empties the
+    // second's `src` — the second hears only its new `error`.
+    let (url, _) = image_server();
+    let mut browser = browser_at(
+        &url,
+        r#"<script>
+             var log = [];
+             var first = new Image(), second = new Image();
+             first.onload = function () { log.push('first'); second.src = ''; };
+             second.onload = function () { log.push('second:load'); };
+             second.onerror = function () { log.push('second:error'); };
+             first.src = '/a.svg';
+             second.src = '/a.svg';
+           </script>"#,
+    );
+    assert_eq!(run(&mut browser, "log.join()"), "\"first,second:error\"");
+}
+
+#[test]
+fn decode_settles_even_when_a_listener_stops_the_load_event() {
+    let (url, _) = image_server();
+    let mut browser = browser_at(
+        &url,
+        r#"<script>
+             var result = 'waiting';
+             var i = new Image();
+             i.addEventListener('load', function (e) { e.stopImmediatePropagation(); });
+             i.src = '/a.svg';
+             i.decode().then(function () { result = 'ok'; }, function () { result = 'failed'; });
+           </script>"#,
+    );
+    assert_eq!(run(&mut browser, "result"), "\"ok\"");
+}
+
+#[test]
+fn template_content_images_wait_until_they_leave_the_template() {
+    let (url, hits) = image_server();
+    let mut browser = browser_at(
+        &url,
+        r#"<template id="t"><img id="p" src="/a.svg"></template>
+           <script>var log = [];</script>"#,
+    );
+    let _ = browser.display_list(800, 600, &input::WindowInput::default());
+    assert_eq!(hits.load(Ordering::SeqCst), 0, "inert: not fetched");
+    run(
+        &mut browser,
+        "var t = document.getElementById('t'); var img = t.content.firstChild; \
+         img.onload = function () { log.push('load'); }; document.body.appendChild(t.content);",
+    );
+    let _ = browser.display_list(800, 600, &input::WindowInput::default());
+    assert_eq!(run(&mut browser, "log.join()"), "\"load\"");
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn a_finished_download_wakes_the_window() {
+    // The shell sleeps between frames: a script's image that arrives then
+    // must ask for a frame, as the deferred document images do.
+    let (url, _) = image_server_with("<html><body><p>hi</p></body></html>");
+    let page = url.resolve("/page.html").unwrap().to_string();
+    let mut browser = mb_page::state::initial_state_with(Some(page), true);
+    let wakes = Arc::new(AtomicUsize::new(0));
+    let counter = wakes.clone();
+    browser.set_navigation_wake(Arc::new(move || {
+        counter.fetch_add(1, Ordering::SeqCst);
+    }));
+    run(
+        &mut browser,
+        "var log = []; var i = new Image(); i.onload = function () { log.push('load'); }; \
+         i.src = '/a.svg';",
+    );
+    let _ = browser.display_list(800, 600, &input::WindowInput::default());
+    for _ in 0..1000 {
+        if wakes.load(Ordering::SeqCst) > 0 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(
+        wakes.load(Ordering::SeqCst) > 0,
+        "the download woke the window"
+    );
+    for _ in 0..200 {
+        let _ = browser.display_list(800, 600, &input::WindowInput::default());
+        if run(&mut browser, "log.join()") == "\"load\"" {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    panic!("load never came");
+}

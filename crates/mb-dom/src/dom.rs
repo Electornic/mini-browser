@@ -820,6 +820,14 @@ impl Document {
     }
 
     /// A `<template>`'s content fragment, if it has one yet.
+    /// `id` is some `<template>`'s content fragment (its nodes are inert —
+    /// `js/images.rs` loads no image in one).
+    pub fn is_template_content(&self, id: NodeId) -> bool {
+        self.template_contents
+            .values()
+            .any(|&content| content == id)
+    }
+
     pub fn template_content(&self, template: NodeId) -> Option<NodeId> {
         self.template_contents.get(&template).copied()
     }

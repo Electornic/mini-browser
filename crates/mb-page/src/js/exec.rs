@@ -310,18 +310,21 @@ impl JsRuntime {
     /// shell said not to wait), then fire `load` / `error` as tasks.
     /// Returns whether any fired.
     fn run_image_tasks(&mut self) -> bool {
-        {
-            let document = self.dom.borrow();
-            let base = crate::net::Url::parse(&self.location_url.borrow()).ok();
-            let mut images = self.images.borrow_mut();
-            images.refresh(&document, base.as_ref());
-            images.poll(self.wait_for_downloads.get());
-        }
-        let events = self.images.borrow_mut().take_events();
-        if events.is_empty() {
+        self.refresh_images();
+        self.images.borrow_mut().poll(self.wait_for_downloads.get());
+        // The ones queued now (handlers may queue more: the next turn of
+        // the loop takes those).
+        let queued = self.images.borrow().queued_events();
+        if queued == 0 {
             return false;
         }
-        for (id, ok) in events {
+        for _ in 0..queued {
+            // Each handler may have changed another image's `src`: look
+            // again before taking the next event.
+            self.refresh_images();
+            let Some((id, ok)) = self.images.borrow_mut().next_event() else {
+                break;
+            };
             self.context.with(|ctx| {
                 if let Ok(settled) = ctx.globals().get::<_, Function<'_>>("__mb_image_settled") {
                     let _ = settled.call::<_, ()>((id, ok));
@@ -330,6 +333,12 @@ impl JsRuntime {
             self.drain_microtasks();
         }
         true
+    }
+
+    fn refresh_images(&self) {
+        let document = self.dom.borrow();
+        let base = crate::net::Url::parse(&self.location_url.borrow()).ok();
+        self.images.borrow_mut().refresh(&document, base.as_ref());
     }
 
     // Evaluate `source` and render the completion value through

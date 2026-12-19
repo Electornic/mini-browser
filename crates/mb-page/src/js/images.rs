@@ -125,7 +125,13 @@ pub(crate) struct ImageLoads {
     started: usize,
     cap_reported: bool,
     console: ConsoleBuffer,
+    /// Called from a worker when its download is in (the window's wake —
+    /// a shell frame then delivers it; `BrowserState::set_navigation_wake`).
+    wake: Option<Wake>,
 }
+
+/// The host's cross-thread "draw a frame" hook.
+pub(crate) type Wake = std::sync::Arc<dyn Fn() + Send + Sync>;
 
 pub(crate) type SharedImageLoads = Rc<RefCell<ImageLoads>>;
 
@@ -145,7 +151,17 @@ impl ImageLoads {
             started: 0,
             cap_reported: false,
             console,
+            wake: None,
         }
+    }
+
+    pub(crate) fn set_wake(&mut self, wake: Option<Wake>) {
+        self.wake = wake;
+    }
+
+    /// Downloads in flight.
+    pub(crate) fn has_downloads(&self) -> bool {
+        !self.fetches.is_empty()
     }
 
     /// The host's images (the navigation's, a history entry's): known.
@@ -234,6 +250,17 @@ impl ImageLoads {
         let Some(element) = document.element_data(id) else {
             return;
         };
+        // A `<template>`'s content is inert: no request until its nodes
+        // move out (they keep their ids — the next scan starts one).
+        if document
+            .tree_root(id)
+            .is_some_and(|root| document.is_template_content(root))
+        {
+            if self.nodes.remove(&raw).is_some() {
+                self.events.retain(|&(node, _)| node != raw);
+            }
+            return;
+        }
         let request = request_of(element.attributes.get("src"), base);
         if self
             .nodes
@@ -288,8 +315,12 @@ impl ImageLoads {
         self.started += 1;
         let (sender, receiver) = mpsc::channel();
         let target = key.to_string();
+        let wake = self.wake.clone();
         crate::async_runtime::handle().spawn_blocking(move || {
             let _ = sender.send(fetch(&target));
+            if let Some(wake) = wake {
+                wake();
+            }
         });
         self.fetches.push_back(Fetch {
             key: key.to_string(),
@@ -367,12 +398,24 @@ impl ImageLoads {
         }
     }
 
-    /// The events to fire now (none before parsing is over).
-    pub(crate) fn take_events(&mut self) -> Vec<(u32, bool)> {
-        if !self.events_open {
-            return Vec::new();
+    /// Events waiting (none count before parsing is over).
+    pub(crate) fn queued_events(&self) -> usize {
+        if self.events_open {
+            self.events.len()
+        } else {
+            0
         }
-        self.events.drain(..).collect()
+    }
+
+    /// The next event to fire. Take them one at a time, after a
+    /// [`Self::refresh`]: a handler that changed another image's `src`
+    /// dropped that image's queued event (`update`), so it never fires
+    /// for a request that is no longer the element's.
+    pub(crate) fn next_event(&mut self) -> Option<(u32, bool)> {
+        if !self.events_open {
+            return None;
+        }
+        self.events.pop_front()
     }
 
     pub(crate) fn take_arrived(&mut self) -> Vec<(String, LoadedImage)> {
@@ -418,7 +461,7 @@ fn request_of(src: Option<&String>, base: Option<&net::Url>) -> Request {
     if src.trim().is_empty() {
         return Request::Invalid;
     }
-    if src.trim_start().len() > 5 && src.trim_start()[..5].eq_ignore_ascii_case("data:") {
+    if is_data_url(src.trim_start()) {
         return Request::Url(src.trim().to_string());
     }
     if src.contains("://") {
@@ -430,9 +473,16 @@ fn request_of(src: Option<&String>, base: Option<&net::Url>) -> Request {
     }
 }
 
+/// `text` starts with `data:` (any case) — read by `get`, which is `None`
+/// rather than a panic when byte 5 falls inside a character (`한글.png`).
+fn is_data_url(text: &str) -> bool {
+    text.get(..5)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("data:"))
+}
+
 /// Download and decode one image (on a worker).
 fn fetch(key: &str) -> Fetched {
-    if key.len() > 5 && key[..5].eq_ignore_ascii_case("data:") {
+    if is_data_url(key) {
         return match mb_dom::resource::data_url_bytes(key)
             .and_then(|bytes| mb_dom::resource::decode_image_pixels(&bytes).ok())
         {
