@@ -295,9 +295,15 @@ pub fn restyle_tree(
     media: &MediaContext,
     kept: KeptStyle,
 ) -> (StyledNode, bool, KeptStyle, Restyle) {
-    match mb_dom::profile::time_block("style::restyle_plan", || {
-        plan(document, root, stylesheets, state, media, &kept)
-    }) {
+    // Under MB_PROFILE the plan line names what sent the pass whole when
+    // an attribute did (compat round 9 1d — yna's 18 whole passes said
+    // only "an attribute the pass may read otherwise changed").
+    let why = std::cell::RefCell::new(String::new());
+    match mb_dom::profile::time_block_detail(
+        "style::restyle_plan",
+        || why.take(),
+        || plan(document, root, stylesheets, state, media, &kept, &why),
+    ) {
         Ok(plan) => {
             let setup = PassSetup {
                 document,
@@ -430,6 +436,7 @@ fn plan(
     state: InteractionState,
     media: &MediaContext,
     kept: &KeptStyle,
+    why: &std::cell::RefCell<String>,
 ) -> Result<Plan, &'static str> {
     if kept.root != root || kept.tree.node_id != root {
         return Err("another root");
@@ -471,11 +478,15 @@ fn plan(
                 })
             })
     };
-    if let Some((_, name, _)) = changes.iter().find(|(node, name, _)| {
+    let unplaced = |(node, name, _): &&(NodeId, String, Option<String>)| {
         name != "class"
             && !read_only_by_selectors(name)
             && !(name == "value" && value_read_only_by_name(*node))
-    }) {
+    };
+    if let Some((_, name, _)) = changes.iter().find(unplaced) {
+        if mb_dom::profile::enabled() {
+            *why.borrow_mut() = unplaced_detail(document, changes.iter().filter(unplaced));
+        }
         return Err(if is_state_attribute(name) {
             "a state attribute changed"
         } else {
@@ -577,6 +588,40 @@ fn plan(
 /// state pseudo-class, presentational hint, `:lang`/`:dir`, link or
 /// `:target` looks at them (`dom_select`, `presentational`). `style` is
 /// the element's own declarations as well.
+/// `whole on N attribute writes: `src` ×3 (img.thumb), …` — the names
+/// that sent a pass whole, each with its count and its first element
+/// (three names at most), for the plan's profile line.
+pub(super) fn unplaced_detail<'a>(
+    document: &Document,
+    changes: impl Iterator<Item = &'a (NodeId, String, Option<String>)>,
+) -> String {
+    let mut names: Vec<(&str, usize, NodeId)> = Vec::new();
+    let mut total = 0;
+    for (node, name, _) in changes {
+        total += 1;
+        match names.iter_mut().find(|(n, ..)| *n == name.as_str()) {
+            Some(entry) => entry.1 += 1,
+            None => names.push((name.as_str(), 1, *node)),
+        }
+    }
+    names.sort_by_key(|a| std::cmp::Reverse(a.1));
+    let shown: Vec<String> = names
+        .iter()
+        .take(3)
+        .map(|(name, count, node)| format!("`{name}` ×{count} ({})", name_of(document, *node)))
+        .collect();
+    let more = names.len().saturating_sub(3);
+    let more = if more > 0 {
+        format!(" and {more} more names")
+    } else {
+        String::new()
+    };
+    format!(
+        "whole on {total} attribute writes: {}{more}",
+        shown.join(", ")
+    )
+}
+
 fn read_only_by_selectors(name: &str) -> bool {
     matches!(name, "style" | "title" | "role" | "tabindex" | "alt")
         || name.starts_with("data-")

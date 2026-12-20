@@ -199,6 +199,26 @@ fn a_class_on_a_far_ancestor_restyles_only_what_its_selectors_name() {
 }
 
 #[test]
+fn the_profile_names_the_attributes_that_sent_a_pass_whole() {
+    let mut page = Page::new(PAGE, CSS);
+    page.attr("box", "lang", Some("ko"));
+    page.attr("p0", "src", Some("a.png"));
+    page.attr("p1", "src", Some("b.png"));
+    page.attr("box", "title", Some("t"));
+    let changes = page.document.attribute_changes().unwrap();
+    let unplaced: Vec<_> = changes
+        .iter()
+        .filter(|(_, name, _)| name != "title")
+        .collect();
+    let line = super::super::restyle::unplaced_detail(&page.document, unplaced.into_iter());
+    assert!(
+        line.starts_with("whole on 3 attribute writes: `src` ×2 ("),
+        "{line}"
+    );
+    assert!(line.contains("`lang` ×1 ("), "{line}");
+}
+
+#[test]
 fn what_it_cannot_tell_runs_whole() {
     let mut page = Page::new(PAGE, CSS);
     page.attr("box", "checked", Some(""));
