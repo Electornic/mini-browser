@@ -113,7 +113,7 @@ impl ClassReach {
         let mut reach = ClassReach::default();
         for rule in rules {
             for declaration in &rule.declarations {
-                if declaration.name.starts_with("counter-") {
+                if declaration.name.starts_with("counter-") || declaration.name == "all" {
                     reach.counters = true;
                 }
                 if declaration.name == "content" {
@@ -135,6 +135,16 @@ impl ClassReach {
                             }
                         }
                         Value::Unparsed { .. } => reach.counters = true,
+                        // Inherited `content` can bring an inline
+                        // `style`'s counters, which no sheet shows.
+                        Value::Keyword(keyword)
+                            if matches!(
+                                keyword.to_ascii_lowercase().as_str(),
+                                "inherit" | "unset" | "revert" | "revert-layer"
+                            ) =>
+                        {
+                            reach.counters = true;
+                        }
                         _ => {}
                     }
                 }
@@ -370,5 +380,6 @@ mod tests {
         assert!(reach("q::before { content: open-quote }").reads_counters());
         assert!(reach("h2::before { content: counter(s) }").reads_counters());
         assert!(!reach("h2::before { content: 'x' }").reads_counters());
+        assert!(reach("li::before { content: inherit }").reads_counters());
     }
 }

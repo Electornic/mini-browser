@@ -105,6 +105,7 @@ GitHub PR 로 나눠 간다(사용자 규칙: Codex 리뷰가 깨끗해질 때�
   - 합성 벤치(`restyle_bench`, 클라우드): toc 다시 짓기 프레임의 스타일 가운데값 3.7 → 1.1 ms(남은 것은 대부분 남길 트리 복사), toc-paint 같음, 26/26 부분 스타일, 같음 검사 161·161·12 프레임 다름 0. `frame_replay` 는 프레임마다 `partial style: N nodes matched` / `partial style no: 까닭`, 끝에 `partial style (round 8 3): N of M frames, whole: 까닭 수` 를 적는다.
   - 시험: `style::tests::restyle` 8(무작위 클래스 프레임 480개를 전체 패스와 비교, 사용자 지정 속성 범위·목록 표지·되돌리는 경우 포함), `css::class_reach` 3, `view_paths` 2. 비교 단언을 끄는 변이(자손 요구·뒤 형제·범위 비교·표지·목록 걷기)를 하나씩 넣어 시험이 잡는지 확인함.
   - Codex 1차: 인라인 `style` 이 카운터를 바꾸는 노드도 걷는다(시트에는 없어도). 클래스 글이 토큰은 그대로 바뀌어도(`"a b"` → `"b a"`, 빈 값) 글 전체를 읽는 규칙(`[class=…]`·`[class]`·`attr(class)`)이 닿는 곳은 다시 맞춘다. 토큰 비교는 대소문자를 지킨다(따옴표 모드가 아니면 클래스 일치는 대소문자를 가린다 — 도달 범위만 소문자로 찾음).
+  - Codex 2차: 시트의 `content: inherit`(`unset`·`revert`)·`all` 도 전체로 — 물려받은 `content` 가 인라인 `style` 의 `counter()` 를 가져올 수 있음. `view_paths` 의 클래스 시험을 한 뿌리 문서로(조각이면 마지막 뿌리만 스타일해 헛돌았음) 바꾸고 다시 맞춘 노드 수를 2–8 로 단언.
 
 ### 4단계 — 일부만 다시 레이아웃 (약 3–5일, 3단계보다 먼저)
 

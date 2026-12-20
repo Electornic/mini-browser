@@ -244,6 +244,20 @@ fn counters_an_inline_style_sets_still_count() {
 }
 
 #[test]
+fn inherited_content_with_an_inline_counter_runs_whole() {
+    // `content: inherit` can take an inline `style`'s `counter()`.
+    let mut page = Page::new(
+        r#"<html><body><ol><li id="a">a</li><li style="content: counter(list-item)">b</li></ol></body></html>"#,
+        "li::before { content: inherit } .gone { display: none }",
+    );
+    page.class("a", "gone");
+    assert_eq!(
+        page.frame(),
+        Restyle::Whole("the sheets use counters or quotes")
+    );
+}
+
+#[test]
 fn the_class_text_moving_without_its_tokens_restyles_what_reads_it_whole() {
     let mut page = Page::new(
         r#"<html><body><p id="p" class="a b">x</p><b id="q">y</b></body></html>"#,

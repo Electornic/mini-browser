@@ -452,8 +452,8 @@ fn a_value_cleared_by_script_after_typing_reaches_the_field() {
 fn a_class_change_styles_again_only_what_it_reaches() {
     // Round 8 3단계: the style pass starts from the last one and matches
     // again only the item whose class moved and what its rules reach.
-    let html = r#"<ul><li id=a class=item><a href="/a"><span>one</span></a></li>
-                  <li id=b class=item><a href="/b"><span>two</span></a></li></ul><p>text</p>"#;
+    let html = r#"<html><body><ul><li id=a class=item><a href="/a"><span>one</span></a></li>
+                  <li id=b class=item><a href="/b"><span>two</span></a></li></ul><p>text</p></body></html>"#;
     let css = ".item.active > a { font-weight: bold } .item a span { color: rgb(1, 2, 3) }";
     let mut browser = window_page(html, css);
     for script in [
@@ -464,8 +464,10 @@ fn a_class_change_styles_again_only_what_it_reaches() {
         frame(&mut browser);
         let report = browser.last_view_report().clone();
         match report.restyle {
+            // The changed items and their links (bold reaches the text
+            // below too) — and not the rest of the page.
             Some(mb_page::style::Restyle::Partial { restyled }) => {
-                assert!(restyled <= 6, "{restyled}");
+                assert!((2..=8).contains(&restyled), "{restyled}");
             }
             other => panic!("{script}: {other:?}"),
         }
