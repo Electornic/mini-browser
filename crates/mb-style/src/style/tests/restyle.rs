@@ -37,6 +37,8 @@ struct Page {
     sheets: Vec<crate::css::Stylesheet>,
     media: MediaContext,
     kept: Option<KeptStyle>,
+    /// What the next frame styles with (only `hover` moves here).
+    state: InteractionState,
 }
 
 impl Page {
@@ -58,7 +60,13 @@ impl Page {
             sheets,
             media,
             kept: Some(kept),
+            state: InteractionState::default(),
         }
+    }
+
+    /// Put the pointer over the element with this id (`None`: nowhere).
+    fn hover(&mut self, id: Option<&str>) {
+        self.state.hover = id.map(|id| by_id(&self.document, id));
     }
 
     /// Restyle after the changes so far; check against a whole pass.
@@ -68,7 +76,7 @@ impl Page {
             &self.document,
             root,
             &self.sheets,
-            InteractionState::default(),
+            self.state,
             &self.media,
             self.kept.take().unwrap(),
         );
@@ -76,7 +84,7 @@ impl Page {
             &self.document,
             root,
             &self.sheets,
-            InteractionState::default(),
+            self.state,
             &self.media,
         );
         assert_same(&styled, &whole, &format!("{outcome:?}"));
@@ -219,16 +227,43 @@ fn the_profile_names_the_attributes_that_sent_a_pass_whole() {
 }
 
 #[test]
+fn a_hover_read_by_attribute_tests_restyles_only_where_they_hold() {
+    // yna (compat round 9 3단계): `[class*=btn-type][class*=tip0]:hover::after`
+    // sent every hover on the page through a whole style pass.
+    let html = r#"<html><body><div id="list"><p id="p1">one</p><p id="p2">two</p><p id="p3">three</p></div>
+<a id="tip" class="btn-type2 tip01">tip</a><span id="after">after</span></body></html>"#;
+    let css = "[class*=btn-type][class*=tip0]:hover::after { content: 'hint' } \
+               [class*=btn-type]:hover + span { color: red }";
+    let mut page = Page::new(html, css);
+    for (to, most) in [
+        (Some("p2"), 0),
+        (Some("p1"), 0),
+        (Some("tip"), 4),
+        (Some("p3"), 4),
+        (None, 0),
+    ] {
+        page.hover(to);
+        match page.frame() {
+            Restyle::Partial { restyled } => assert!(restyled <= most, "{to:?}: {restyled}"),
+            other => panic!("{to:?}: {other:?}"),
+        }
+    }
+}
+
+#[test]
 fn the_profile_names_the_selector_that_sent_a_hover_whole() {
     let sheets = [
         crate::css::parse(".a:hover { color: red }").unwrap(),
-        crate::css::parse("[data-x]:hover { color: red } li:hover, :hover > p { color: blue }")
-            .unwrap(),
+        crate::css::parse(
+            "*:hover { color: red } li:hover, :hover > p { color: blue } [x]:hover {}",
+        )
+        .unwrap(),
+        crate::css::parse(":active { color: red } .b :not(:hover) {}").unwrap(),
     ];
     let line = super::super::restyle::hover_everywhere_detail(&sheets);
     assert_eq!(
         line,
-        "whole on a hover: `[data-x]:hover` and 1 more selector read it anywhere"
+        "whole on a hover: `:hover`, `:hover > p`, `:active` and 1 more selector read it anywhere"
     );
 }
 
