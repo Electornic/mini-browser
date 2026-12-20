@@ -34,6 +34,17 @@ use std::collections::{HashMap, HashSet};
 use super::*;
 use crate::layout::{BoxKey, LayoutBox};
 
+/// What [`update_document_view`] gives back: the new view, what of the old
+/// one it let go of, how the layout went, and the style pass kept for the
+/// next frame with how it went (compat round 8 3단계).
+pub struct Updated {
+    pub view: DocumentView,
+    pub husk: DocumentView,
+    pub layout: PartialOutcome,
+    pub kept: Option<style::KeptStyle>,
+    pub restyle: Option<style::Restyle>,
+}
+
 /// How a [`update_document_view`] went.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PartialOutcome {
@@ -61,6 +72,7 @@ impl PartialOutcome {
 #[allow(clippy::too_many_arguments)]
 pub fn update_document_view(
     old: DocumentView,
+    keep: StyleKeep,
     parsed_document: &dom::Document,
     stylesheets: &[css::Stylesheet],
     viewport_width: usize,
@@ -68,7 +80,7 @@ pub fn update_document_view(
     current_url: Option<&url::Url>,
     images: &HashMap<String, resource::LoadedImage>,
     interaction: style::InteractionState,
-) -> Result<(DocumentView, DocumentView, PartialOutcome), String> {
+) -> Result<Updated, String> {
     let inputs = ViewInputs {
         document: parsed_document,
         viewport_width,
@@ -76,8 +88,21 @@ pub fn update_document_view(
         current_url,
         images,
     };
-    let (styled, style_reads_viewport_height, mut times, lap) =
-        inputs.style(stylesheets, interaction)?;
+    let Styled {
+        tree: styled,
+        reads_viewport_height: style_reads_viewport_height,
+        mut times,
+        lap,
+        kept,
+        restyle,
+    } = inputs.style_keeping(stylesheets, interaction, keep)?;
+    let done = |view, husk, layout| Updated {
+        view,
+        husk,
+        layout,
+        kept,
+        restyle,
+    };
     let prepared = layout::prepare_owned(styled);
     let plan = match plan(&old.layout_root, &prepared) {
         Ok(plan) => plan,
@@ -88,7 +113,7 @@ pub fn update_document_view(
                 &mut times,
                 lap,
             );
-            return Ok((view, old, PartialOutcome::Whole(reason)));
+            return Ok(done(view, old, PartialOutcome::Whole(reason)));
         }
     };
     let relaid = match relay_out(&inputs, &old.layout_root, &old.stretched_heights, &plan) {
@@ -100,7 +125,7 @@ pub fn update_document_view(
                 &mut times,
                 lap,
             );
-            return Ok((view, old, PartialOutcome::Whole(reason)));
+            return Ok(done(view, old, PartialOutcome::Whole(reason)));
         }
     };
     let Plan {
@@ -187,7 +212,7 @@ pub fn update_document_view(
         build_times,
         stretched_heights: HashMap::new(),
     };
-    Ok((view, husk, outcome))
+    Ok(done(view, husk, outcome))
 }
 
 /// Where the old tree is laid out again and patched.

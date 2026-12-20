@@ -3,11 +3,13 @@ mod counters;
 mod defaults;
 mod effects;
 mod presentational;
+mod restyle;
 mod shadow;
 mod svg;
 mod variables;
 
 pub use effects::{PropertyEffect, is_inherited, property_effect};
+pub use restyle::{KeptStyle, Restyle, restyle_tree, style_tree_kept};
 pub use svg::InlineSvg;
 
 use cascade::{PseudoHost, element_hashes, match_generated, resolve_generated, specified_values};
@@ -15,7 +17,7 @@ use variables::{CustomScope, VarMemo, resolve_var_references};
 
 use std::{
     cell::{Cell, RefCell},
-    collections::{BTreeMap, BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     rc::Rc,
 };
 
@@ -174,7 +176,7 @@ const INERT_FLAG: &str = "-internal-inert";
 /// NodeIds, not child-index paths (compat round 6 4a): a node inside a
 /// shadow tree has no path from the document root. [`node_at_path`] turns
 /// a path into one for callers that think in paths (tests, probes).
-#[derive(Default, Copy, Clone, Debug)]
+#[derive(Default, Copy, Clone, Debug, PartialEq, Eq)]
 pub struct InteractionState {
     pub hover: Option<NodeId>,
     pub focus: Option<NodeId>,
@@ -316,57 +318,102 @@ fn style_pass(
     media: &MediaContext,
     report: Option<&RefCell<StyleReport>>,
 ) -> (StyledNode, bool) {
-    let media_results: Vec<Vec<bool>> = stylesheets
-        .iter()
-        .map(|sheet| media::evaluate_blocks(&sheet.media, media))
-        .collect();
-    // One document-wide layer order across the sheets (step 2.2), once per
-    // pass like the media results.
-    let layer_ranks = crate::css::layer::document_layer_ranks(stylesheets);
-    let var_memo = RefCell::new(VarMemo::new());
-    let cascade = Cascade {
-        stylesheets,
-        media: &media_results,
-        layer_ranks: &layer_ranks,
-        report,
-        var_memo: &var_memo,
-        viewport: Viewport {
-            vw: media.viewport_width / 100.0,
-            vh: media.viewport_height / 100.0,
-            read_height: Cell::new(false),
-        },
-        ancestor_filter: RefCell::new(root_ancestor_filter(document, root)),
-        counters: RefCell::new(counters::CounterState::default()),
-        media_context: media,
-        shadow_scopes: RefCell::new(HashMap::new()),
-        flat_depth: Cell::new(0),
-        svg_ids: RefCell::new(svg::IdIndex::default()),
-    };
-    let matching_state = MatchingState {
-        hover: state.hover,
-        focus: state.focus,
-        active: state.active,
-        focus_visible: state.focus_visible,
-    };
-    // The root font-size feeds rem resolution for every descendant. Compute it up front
-    // by treating the root as if it lived inside the user-agent default font-size.
-    let raw_root = specified_values(document, root, &cascade, &matching_state);
-    let root_font_size = resolve_font_size(
-        raw_root.get("font-size"),
-        DEFAULT_FONT_SIZE,
-        DEFAULT_FONT_SIZE,
-        &cascade.viewport,
-    );
-    let styled = style_tree_inner(
+    let setup = PassSetup {
         document,
         root,
-        &cascade,
+        stylesheets,
+        state,
+        media,
+        report,
+    };
+    setup.run(
+        HashSet::new(),
         None,
-        &Rc::new(CustomScope::default()),
-        root_font_size,
-        &matching_state,
-    );
-    (styled, cascade.viewport.read_height.get())
+        |cascade, matching_state, root_font_size| {
+            let styled = style_tree_inner(
+                document,
+                root,
+                cascade,
+                None,
+                &Rc::new(CustomScope::default()),
+                root_font_size,
+                matching_state,
+            );
+            (styled, cascade.viewport.read_height())
+        },
+    )
+}
+
+/// What a style pass starts from.
+#[derive(Clone, Copy)]
+struct PassSetup<'a> {
+    document: &'a Document,
+    root: NodeId,
+    stylesheets: &'a [Stylesheet],
+    state: InteractionState,
+    media: &'a MediaContext,
+    report: Option<&'a RefCell<StyleReport>>,
+}
+
+impl PassSetup<'_> {
+    /// `pass` with this pass's cascade, matching state and root font size.
+    /// `readers` are the nodes known to read the viewport height before it
+    /// starts (a partial pass's kept ones); `scopes`, when given, is what
+    /// [`Cascade::scopes`] starts from and fills.
+    fn run<R>(
+        self,
+        readers: HashSet<NodeId>,
+        scopes: Option<HashMap<NodeId, Rc<CustomScope>>>,
+        pass: impl FnOnce(&Cascade<'_>, &MatchingState, f32) -> R,
+    ) -> R {
+        let PassSetup {
+            document,
+            root,
+            stylesheets,
+            state,
+            media,
+            report,
+        } = self;
+        let media_results: Vec<Vec<bool>> = stylesheets
+            .iter()
+            .map(|sheet| media::evaluate_blocks(&sheet.media, media))
+            .collect();
+        // One document-wide layer order across the sheets (step 2.2), once per
+        // pass like the media results.
+        let layer_ranks = crate::css::layer::document_layer_ranks(stylesheets);
+        let var_memo = RefCell::new(VarMemo::new());
+        let cascade = Cascade {
+            stylesheets,
+            media: &media_results,
+            layer_ranks: &layer_ranks,
+            report,
+            var_memo: &var_memo,
+            viewport: Viewport::new(media, readers),
+            ancestor_filter: RefCell::new(root_ancestor_filter(document, root)),
+            counters: RefCell::new(counters::CounterState::default()),
+            media_context: media,
+            shadow_scopes: RefCell::new(HashMap::new()),
+            flat_depth: Cell::new(0),
+            svg_ids: RefCell::new(svg::IdIndex::default()),
+            scopes: scopes.map(RefCell::new),
+        };
+        let matching_state = MatchingState {
+            hover: state.hover,
+            focus: state.focus,
+            active: state.active,
+            focus_visible: state.focus_visible,
+        };
+        // The root font-size feeds rem resolution for every descendant. Compute it up front
+        // by treating the root as if it lived inside the user-agent default font-size.
+        let raw_root = specified_values(document, root, &cascade, &matching_state);
+        let root_font_size = resolve_font_size(
+            raw_root.get("font-size"),
+            DEFAULT_FONT_SIZE,
+            DEFAULT_FONT_SIZE,
+            &cascade.viewport,
+        );
+        pass(&cascade, &matching_state, root_font_size)
+    }
 }
 
 /// 1vw / 1vh of the page viewport in px, and whether the pass used the
@@ -374,10 +421,51 @@ fn style_pass(
 pub(super) struct Viewport {
     vw: f32,
     vh: f32,
-    read_height: Cell<bool>,
+    /// The node whose values (or `::before`/`::after`) are being computed.
+    current: Cell<Option<NodeId>>,
+    /// The nodes whose values read the height (compat round 8 3단계: a
+    /// partial pass keeps the others' and drops those it computes again).
+    readers: RefCell<HashSet<NodeId>>,
+    unattributed: Cell<bool>,
 }
 
 impl Viewport {
+    pub(super) fn new(media: &MediaContext, readers: HashSet<NodeId>) -> Self {
+        Viewport {
+            vw: media.viewport_width / 100.0,
+            vh: media.viewport_height / 100.0,
+            current: Cell::new(None),
+            readers: RefCell::new(readers),
+            unattributed: Cell::new(false),
+        }
+    }
+
+    /// `node`'s values are computed from here on: what it read before
+    /// no longer counts.
+    pub(super) fn start_node(&self, node: NodeId) {
+        self.current.set(Some(node));
+        self.readers.borrow_mut().remove(&node);
+    }
+
+    /// Back to `node` (its `::after`, after its children).
+    pub(super) fn resume_node(&self, node: NodeId) {
+        self.current.set(Some(node));
+    }
+
+    fn note_height_read(&self) {
+        if let Some(node) = self.current.get() {
+            self.readers.borrow_mut().insert(node);
+        } else {
+            // Read outside any node (none today): never dropped.
+            self.unattributed.set(true);
+        }
+    }
+
+    /// Whether some node's values read the height.
+    pub(super) fn read_height(&self) -> bool {
+        self.unattributed.get() || !self.readers.borrow().is_empty()
+    }
+
     /// A viewport-unit length in px (`None` for other units).
     fn px(&self, value: f32, unit: Unit) -> Option<f32> {
         let px = match unit {
@@ -388,7 +476,7 @@ impl Viewport {
             _ => return None,
         };
         if unit != Unit::Vw {
-            self.read_height.set(true);
+            self.note_height_read();
         }
         Some(px)
     }
@@ -405,7 +493,7 @@ impl Viewport {
     /// `calc` with its font and viewport units folded (`em` = `em`).
     fn resolve(&self, calc: &Calc, em: f32, rem: f32) -> Calc {
         if calc.uses_viewport_height() {
-            self.read_height.set(true);
+            self.note_height_read();
         }
         calc.resolve(&self.units(em, rem))
     }
@@ -445,6 +533,9 @@ pub(super) struct Cascade<'a> {
     /// The document's ids, for inline `<svg>` references to elements
     /// outside the `<svg>` (compat round 7 3e) — built on first use.
     pub(crate) svg_ids: RefCell<svg::IdIndex>,
+    /// Filled when the pass is kept for the next (compat round 8 3단계):
+    /// each node whose custom-property scope isn't its parent's.
+    scopes: Option<RefCell<HashMap<NodeId, Rc<CustomScope>>>>,
 }
 
 impl Cascade<'_> {
@@ -515,14 +606,60 @@ fn style_tree_inner(
     root_font_size: f32,
     state: &MatchingState,
 ) -> StyledNode {
-    let (mut specified_values, custom) = computed_values(
-        specified_values(document, node_id, cascade, state),
+    style_node(
+        document,
+        node_id,
+        cascade,
         parent_values,
         parent_custom,
         root_font_size,
-        cascade,
-    );
+        state,
+        Own::Match,
+        &mut |child_id, values, custom| {
+            style_tree_inner(
+                document,
+                child_id,
+                cascade,
+                Some(values),
+                custom,
+                root_font_size,
+                state,
+            )
+        },
+    )
+}
 
+/// Where [`style_node`] takes a node's own values from.
+enum Own {
+    /// The cascade: match the rules, compute the values.
+    Match,
+    /// The last pass's (compat round 8 3단계 — `restyle.rs`): nothing it
+    /// reads moved. Its `::before`/`::after` are kept too; only the list
+    /// marker is taken again, from this pass's counters.
+    Kept {
+        node_type: NodeType,
+        values: PropertyMap,
+        custom: Rc<CustomScope>,
+        generated: Option<Box<GeneratedContent>>,
+    },
+}
+
+/// One node of a style pass: its own values ([`Own`]), counters,
+/// generated content and Bloom-filter bookkeeping around `child` — which
+/// styles each flat-tree child (non-comment) under this node's values and
+/// custom-property scope.
+#[allow(clippy::too_many_arguments)]
+fn style_node(
+    document: &Document,
+    node_id: NodeId,
+    cascade: &Cascade<'_>,
+    parent_values: Option<&PropertyMap>,
+    parent_custom: &Rc<CustomScope>,
+    root_font_size: f32,
+    state: &MatchingState,
+    own: Own,
+    child: &mut dyn FnMut(NodeId, &PropertyMap, &Rc<CustomScope>) -> StyledNode,
+) -> StyledNode {
     // The selectors crate walks the live DOM via the `Element` trait
     // implementation in `dom_select.rs`, so we no longer need to thread an
     // explicit ancestor chain through the recursion.
@@ -533,20 +670,47 @@ fn style_tree_inner(
     let node_data = document
         .get(node_id)
         .expect("style_tree_inner called with invalid NodeId");
-    // `inert` (step 1a): from the attribute or the parent, nothing else.
-    specified_values.remove(INERT_FLAG);
-    let own_inert = matches!(&node_data.node_type,
-        NodeType::Element(element) if element.attributes.contains_key("inert"));
-    if own_inert || parent_values.is_some_and(|values| values.contains_key(INERT_FLAG)) {
-        specified_values.insert(INERT_FLAG.to_string(), Value::Keyword("inert".into()));
-    }
-    // A hidden input never has a box, whatever author CSS says: the HTML UA
-    // sheet's only `!important` `display: none`. korea.kr's
-    // `input { display: inline-block }` laid out a dozen of them at 200px,
-    // and the header's menu shrank to make room.
-    if matches!(&node_data.node_type, NodeType::Element(element) if defaults::is_hidden_input(element))
-    {
-        specified_values.insert("display".into(), Value::Keyword("none".into()));
+    let (specified_values, custom, kept) = match own {
+        Own::Match => {
+            cascade.viewport.start_node(node_id);
+            let (mut specified_values, custom) = computed_values(
+                specified_values(document, node_id, cascade, state),
+                parent_values,
+                parent_custom,
+                root_font_size,
+                cascade,
+            );
+            // `inert` (step 1a): from the attribute or the parent, nothing else.
+            specified_values.remove(INERT_FLAG);
+            let own_inert = matches!(&node_data.node_type,
+                NodeType::Element(element) if element.attributes.contains_key("inert"));
+            if own_inert || parent_values.is_some_and(|values| values.contains_key(INERT_FLAG)) {
+                specified_values.insert(INERT_FLAG.to_string(), Value::Keyword("inert".into()));
+            }
+            // A hidden input never has a box, whatever author CSS says: the HTML UA
+            // sheet's only `!important` `display: none`. korea.kr's
+            // `input { display: inline-block }` laid out a dozen of them at 200px,
+            // and the header's menu shrank to make room.
+            if matches!(&node_data.node_type, NodeType::Element(element) if defaults::is_hidden_input(element))
+            {
+                specified_values.insert("display".into(), Value::Keyword("none".into()));
+            }
+            (specified_values, custom, None)
+        }
+        Own::Kept {
+            node_type,
+            values,
+            custom,
+            generated,
+        } => (values, custom, Some((node_type, generated))),
+    };
+    if let Some(scopes) = &cascade.scopes {
+        let mut scopes = scopes.borrow_mut();
+        if Rc::ptr_eq(&custom, parent_custom) {
+            scopes.remove(&node_id);
+        } else {
+            scopes.insert(node_id, Rc::clone(&custom));
+        }
     }
     // An inline `<svg>` is replaced content (follow-up F1): its
     // `<title>`/`<text>`/shapes must not lay out as page boxes — layout
@@ -570,7 +734,7 @@ fn style_tree_inner(
         values: &specified_values,
         display_none,
     });
-    let pseudo = if display_none {
+    let pseudo = if display_none || kept.is_some() {
         None
     } else {
         match_generated(document, node_id, cascade, state)
@@ -606,17 +770,7 @@ fn style_tree_inner(
         // Comments (round 6 1a) are tree nodes but never styled or laid
         // out — the styled tree, and everything built from it, has none.
         .filter(|&&child_id| !document.is_comment(child_id))
-        .map(|child_id| {
-            style_tree_inner(
-                document,
-                *child_id,
-                cascade,
-                Some(&specified_values),
-                &custom,
-                root_font_size,
-                state,
-            )
-        })
+        .map(|child_id| child(*child_id, &specified_values, &custom))
         .collect::<Vec<_>>();
     cascade.flat_depth.set(cascade.flat_depth.get() - 1);
     {
@@ -625,16 +779,30 @@ fn style_tree_inner(
             filter.remove_hash(hash);
         }
     }
+    if pseudo.is_some() {
+        // `::after` reads the viewport for this node too.
+        cascade.viewport.resume_node(node_id);
+    }
     let (after, after_box) = pseudo.as_ref().map_or((None, None), |matches| {
         resolve_generated(document, node_id, matches, true, cascade, &host)
     });
     cascade.counters.borrow_mut().leave(entered);
-    let generated = GeneratedContent {
-        before,
-        after,
-        before_box,
-        after_box,
-        marker,
+    let (node_type, generated) = match kept {
+        Some((node_type, kept_generated)) => {
+            let mut generated = kept_generated.map(|g| *g).unwrap_or_default();
+            generated.marker = marker;
+            (node_type, generated)
+        }
+        None => (
+            node_data.node_type.clone(),
+            GeneratedContent {
+                before,
+                after,
+                before_box,
+                after_box,
+                marker,
+            },
+        ),
     };
     let generated = (generated.before.is_some()
         || generated.after.is_some()
@@ -643,7 +811,7 @@ fn style_tree_inner(
     .then(|| Box::new(generated));
     let mut node = StyledNode {
         node_id,
-        node_type: node_data.node_type.clone(),
+        node_type,
         specified_values,
         children,
         contents_ancestors: Vec::new(),

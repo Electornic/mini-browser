@@ -31,6 +31,7 @@ use std::collections::HashMap;
 use selectors::context::QuirksMode;
 use selectors::parser::{AncestorHashes, Component};
 
+use super::class_reach::ClassReach;
 use super::hover_reach::HoverReach;
 use super::{MiniBrowserSelectorImpl, Rule};
 
@@ -55,6 +56,8 @@ pub struct RuleIndex {
     ancestor_hashes: Vec<Vec<AncestorHashes>>,
     /// What a `:hover`/`:active` change can restyle (compat round 8 1c).
     hover_reach: HoverReach,
+    /// What a `class` change can restyle (compat round 8 3단계).
+    class_reach: ClassReach,
 }
 
 /// Whether a selector's pseudo-element is `::before`/`::after` — the only
@@ -147,6 +150,7 @@ impl RuleIndex {
         let mut index = RuleIndex {
             ancestor_hashes: ancestor_hashes(rules),
             hover_reach: HoverReach::of(rules),
+            class_reach: ClassReach::of(rules),
             ..RuleIndex::default()
         };
         for (rule_i, rule) in rules.iter().enumerate() {
@@ -183,6 +187,7 @@ impl RuleIndex {
         let mut index = RuleIndex {
             ancestor_hashes: ancestor_hashes(rules),
             hover_reach: HoverReach::of(rules),
+            class_reach: ClassReach::of(rules),
             ..RuleIndex::default()
         };
         let mut generated = RuleIndex::default();
@@ -203,6 +208,11 @@ impl RuleIndex {
     /// What a `:hover`/`:active` change can restyle in this sheet.
     pub fn hover_reach(&self) -> &HoverReach {
         &self.hover_reach
+    }
+
+    /// What a `class` change can restyle in this sheet.
+    pub fn class_reach(&self) -> &ClassReach {
+        &self.class_reach
     }
 
     /// The ancestor hashes of selector `selector_i` of rule `rule_i`

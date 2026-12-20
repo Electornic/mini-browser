@@ -113,6 +113,13 @@ impl BrowserState {
             return None;
         }
         cached.revision = revision;
+        // The kept style pass takes the value too: the log no longer will
+        // (compat round 8 3단계).
+        if let Some(kept) = cached.style.as_mut()
+            && !kept.note_attribute(edit.node, "value", value.as_deref())
+        {
+            cached.style = None;
+        }
         let view = Rc::clone(&cached.view);
         self.parsed_document.borrow_mut().mark_changes();
         self.value_repaints += 1;

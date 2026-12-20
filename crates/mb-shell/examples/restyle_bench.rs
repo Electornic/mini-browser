@@ -63,6 +63,8 @@ struct Frame {
     /// 4단계 — `Boundaries::would_hold`), and at which boxes.
     partial_layout: Option<(bool, Vec<String>)>,
     check_failed: bool,
+    /// How a style pass started from the last one went (round 8 3단계).
+    restyle: Option<mb_page::style::Restyle>,
     /// Freeing the view the frame's rebuild let go of, after the frame
     /// (round 8 1d — not in `ms`, as the shell frees it once presented).
     freed_ms: Option<f64>,
@@ -122,6 +124,7 @@ impl Bench {
                     (c.boundaries.would_hold(), at)
                 }),
             check_failed: matches!(report.check, Some(Err(_))),
+            restyle: report.restyle,
             freed_ms,
         });
     }
@@ -204,6 +207,33 @@ impl Bench {
                     .map(|(b, n)| format!("{b} {n}"))
                     .collect::<Vec<_>>()
                     .join(", ")
+            );
+        }
+        let restyles: Vec<mb_page::style::Restyle> =
+            frames.iter().filter_map(|f| f.restyle).collect();
+        if !restyles.is_empty() {
+            let mut whole: BTreeMap<&str, usize> = BTreeMap::new();
+            for r in &restyles {
+                if let mb_page::style::Restyle::Whole(why) = r {
+                    *whole.entry(why).or_default() += 1;
+                }
+            }
+            println!(
+                "  partial style (round 8 3단계): {} of {}{}",
+                restyles.iter().filter(|r| r.is_partial()).count(),
+                restyles.len(),
+                if whole.is_empty() {
+                    String::new()
+                } else {
+                    format!(
+                        ", whole: {}",
+                        whole
+                            .iter()
+                            .map(|(w, n)| format!("{w} {n}"))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    )
+                }
             );
         }
         let failed = frames.iter().filter(|f| f.check_failed).count();

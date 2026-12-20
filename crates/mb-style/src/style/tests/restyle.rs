@@ -1,0 +1,413 @@
+//! A partial style pass (compat round 8 3단계) gives what a whole pass
+//! gives — frame after frame of class changes — and runs whole where it
+//! can't tell.
+
+use crate::css::media::MediaContext;
+use crate::dom::{Document, NodeId, NodeType};
+use crate::style::{
+    InteractionState, KeptStyle, Restyle, StyledNode, restyle_tree, style_tree_kept,
+    style_tree_reading_viewport,
+};
+
+fn root_of(document: &Document) -> NodeId {
+    *document.roots().last().unwrap()
+}
+
+fn by_id(document: &Document, id: &str) -> NodeId {
+    let mut stack = document.roots().to_vec();
+    while let Some(node) = stack.pop() {
+        if let Some(element) = document.element_data(node)
+            && element.attributes.get("id").map(String::as_str) == Some(id)
+        {
+            return node;
+        }
+        stack.extend(document.get(node).unwrap().children.iter().copied());
+    }
+    panic!("no #{id}");
+}
+
+fn set_class(document: &mut Document, node: NodeId, class: &str) {
+    let element = document.element_data_mut(node).unwrap();
+    let before = element.attributes.insert("class".into(), class.into());
+    document.touch_attribute(node, "class", before.as_deref());
+}
+
+struct Page {
+    document: Document,
+    sheets: Vec<crate::css::Stylesheet>,
+    media: MediaContext,
+    kept: Option<KeptStyle>,
+}
+
+impl Page {
+    fn new(html: &str, css: &str) -> Self {
+        let mut document = crate::html::parse(html).unwrap();
+        let sheets = vec![crate::css::parse(css).unwrap()];
+        let media = MediaContext::new(800.0, 600.0);
+        let root = root_of(&document);
+        let (_, _, kept) = style_tree_kept(
+            &document,
+            root,
+            &sheets,
+            InteractionState::default(),
+            &media,
+        );
+        document.mark_changes();
+        Page {
+            document,
+            sheets,
+            media,
+            kept: Some(kept),
+        }
+    }
+
+    /// Restyle after the changes so far; check against a whole pass.
+    fn frame(&mut self) -> Restyle {
+        let root = root_of(&self.document);
+        let (styled, reads, kept, outcome) = restyle_tree(
+            &self.document,
+            root,
+            &self.sheets,
+            InteractionState::default(),
+            &self.media,
+            self.kept.take().unwrap(),
+        );
+        let (whole, whole_reads) = style_tree_reading_viewport(
+            &self.document,
+            root,
+            &self.sheets,
+            InteractionState::default(),
+            &self.media,
+        );
+        assert_same(&styled, &whole, &format!("{outcome:?}"));
+        assert_eq!(reads, whole_reads, "{outcome:?}");
+        self.kept = Some(kept);
+        self.document.mark_changes();
+        outcome
+    }
+
+    fn class(&mut self, id: &str, class: &str) {
+        let node = by_id(&self.document, id);
+        set_class(&mut self.document, node, class);
+    }
+}
+
+fn assert_same(a: &StyledNode, b: &StyledNode, outcome: &str) {
+    if a != b {
+        let (a, b) = (format!("{a:#?}"), format!("{b:#?}"));
+        let at = a
+            .lines()
+            .zip(b.lines())
+            .position(|(x, y)| x != y)
+            .unwrap_or(0);
+        let window = |s: &str| {
+            s.lines()
+                .skip(at.saturating_sub(8))
+                .take(16)
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        panic!(
+            "partial pass ({outcome}) differs from a whole one at line {at}:\n{}\n---- whole ----\n{}",
+            window(&a),
+            window(&b)
+        );
+    }
+}
+
+const PAGE: &str = r##"<html><body class="b">
+<header id="h" class="top"><span id="hs">title</span></header>
+<ul id="toc">
+  <li id="i0" class="item"><a href="#a" id="a0"><span>zero</span></a></li>
+  <li id="i1" class="item"><a href="#b" id="a1"><span>one</span></a></li>
+  <li id="i2" class="item"><a href="#c" id="a2"><span>two</span></a></li>
+</ul>
+<ol id="list"><li id="l0">a</li><li id="l1" class="x">b</li><li id="l2">c</li></ol>
+<div id="box" class="box"><p id="p0">one <b id="b0">bold</b></p><p id="p1" class="q">two</p></div>
+<svg id="s" width="10" height="10"><rect id="r" class="shape" width="5" height="5"></rect></svg>
+</body></html>"##;
+
+const CSS: &str = "
+body { color: rgb(1, 2, 3); font-size: 16px }
+body.scrolled header { box-shadow: 0 2px 4px black }
+.top { --gap: 4px; padding: var(--gap) }
+.top.wide { --gap: 9px }
+.item.active > a { font-weight: bold; color: rgb(200, 0, 0) }
+.item.active > a span { font-size: 1.5em }
+.item + .item.active { margin-top: 3px }
+.x ~ li { color: rgb(0, 0, 200) }
+.hide { display: none }
+.box.dark p { color: white; font-size: 20px }
+.box.dark .q { height: 10vh }
+:not(.quiet) > b { text-decoration: underline }
+.box.quiet > b { text-decoration: none }
+b.mark::before { content: 'x'; color: red }
+.shape.on { fill: red }
+li.big { font-size: 2em }
+";
+
+#[test]
+fn toggled_classes_restyle_only_what_they_reach_and_match_a_whole_pass() {
+    let mut page = Page::new(PAGE, CSS);
+    // Nothing changed: nothing matched.
+    assert_eq!(page.frame(), Restyle::Partial { restyled: 1 });
+    let frames: &[&[(&str, &str)]] = &[
+        &[("i1", "item active")],
+        &[("i1", "item"), ("i2", "item active")],
+        &[("b0", "mark")],
+        &[("h", "top wide")],
+        &[("box", "box dark")],
+        &[("box", "box dark quiet")],
+        &[("l0", "x")],
+        &[("l1", "")],
+        &[("l2", "hide")],
+        &[("l2", "big")],
+        &[("r", "shape on")],
+        &[("p1", "q hide"), ("i0", "item hide")],
+        &[("box", "box"), ("i0", "item"), ("h", "top")],
+    ];
+    for changes in frames {
+        for (id, class) in *changes {
+            page.class(id, class);
+        }
+        let outcome = page.frame();
+        assert!(outcome.is_partial(), "{changes:?}: {outcome:?}");
+    }
+}
+
+#[test]
+fn a_class_on_a_far_ancestor_restyles_only_what_its_selectors_name() {
+    let mut page = Page::new(PAGE, CSS);
+    let body = page.document.body().unwrap();
+    set_class(&mut page.document, body, "b scrolled");
+    match page.frame() {
+        // The body's class reaches `header` below it — not the rest.
+        Restyle::Partial { restyled } => assert!(restyled <= 4, "{restyled}"),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn what_it_cannot_tell_runs_whole() {
+    let mut page = Page::new(PAGE, CSS);
+    let node = by_id(&page.document, "box");
+    let element = page.document.element_data_mut(node).unwrap();
+    let before = element.attributes.insert("title".into(), "t".into());
+    page.document
+        .touch_attribute(node, "title", before.as_deref());
+    assert_eq!(
+        page.frame(),
+        Restyle::Whole("an attribute other than class changed")
+    );
+    page.document.touch();
+    assert_eq!(page.frame(), Restyle::Whole("not only attributes changed"));
+    // Counters anywhere in the sheets: whole.
+    let mut page = Page::new(PAGE, "li { counter-increment: n } .x { color: red }");
+    page.class("l0", "x");
+    assert_eq!(
+        page.frame(),
+        Restyle::Whole("the sheets use counters or quotes")
+    );
+    // A class on the root that moves its font size: whole.
+    let mut page = Page::new(PAGE, "html.big { font-size: 30px } p { font-size: 2rem }");
+    let root = root_of(&page.document);
+    set_class(&mut page.document, root, "big");
+    assert_eq!(page.frame(), Restyle::Whole("the root font size moved"));
+}
+
+#[test]
+fn a_custom_property_that_moves_restyles_what_reads_it_below() {
+    // The box's own values stay (custom properties leave the map); its
+    // scope moves, and the paragraphs read it.
+    let mut page = Page::new(
+        PAGE,
+        ".box.wide { --tone: rgb(1, 1, 1) } .box p { background-color: var(--tone, rgb(2, 2, 2)) }",
+    );
+    page.class("box", "box wide");
+    assert!(page.frame().is_partial());
+    page.class("box", "box");
+    assert!(page.frame().is_partial());
+}
+
+#[test]
+fn counters_an_inline_style_sets_still_count() {
+    // No sheet sets a counter; the inline style does. An unrelated class
+    // change elsewhere must not skip the `div` that steps the list.
+    let mut page = Page::new(
+        r#"<html><body><p id="p">x</p><ol><div style="counter-increment: list-item 5"></div><li id="a">a</li></ol></body></html>"#,
+        ".on { color: red }",
+    );
+    page.class("p", "on");
+    assert!(page.frame().is_partial());
+    page.class("a", "on");
+    assert!(page.frame().is_partial());
+}
+
+#[test]
+fn inherited_content_with_an_inline_counter_runs_whole() {
+    // `content: inherit` can take an inline `style`'s `counter()`.
+    let mut page = Page::new(
+        r#"<html><body><ol><li id="a">a</li><li style="content: counter(list-item)">b</li></ol></body></html>"#,
+        "li::before { content: inherit } .gone { display: none }",
+    );
+    page.class("a", "gone");
+    assert_eq!(
+        page.frame(),
+        Restyle::Whole("the sheets use counters or quotes")
+    );
+}
+
+#[test]
+fn the_class_text_moving_without_its_tokens_restyles_what_reads_it_whole() {
+    let mut page = Page::new(
+        r#"<html><body><p id="p" class="a b">x</p><b id="q">y</b></body></html>"#,
+        r#"[class="a b"] { color: red } b[class] { color: blue } b::after { content: attr(class) }"#,
+    );
+    page.class("p", "b a");
+    assert!(page.frame().is_partial());
+    page.class("q", "");
+    assert!(page.frame().is_partial());
+    page.class("q", "  ");
+    assert!(page.frame().is_partial());
+}
+
+#[test]
+fn a_class_that_changes_only_its_case_is_a_change() {
+    // Matching is case-sensitive outside quirks mode.
+    let mut page = Page::new(
+        r#"<!doctype html><html><body><p id="p" class="active">x</p></body></html>"#,
+        ".active { display: none }",
+    );
+    page.class("p", "ACTIVE");
+    assert!(page.frame().is_partial());
+    page.class("p", "active");
+    assert!(page.frame().is_partial());
+}
+
+#[test]
+fn list_markers_follow_items_hidden_before_them() {
+    // A hidden item counts nothing: the items after it renumber though
+    // their own styles stay.
+    let mut page = Page::new(
+        r#"<html><body><ol><li id="a">a</li><li id="b">b</li><li id="c">c</li></ol></body></html>"#,
+        ".gone { display: none }",
+    );
+    page.class("a", "gone");
+    assert!(page.frame().is_partial());
+    page.class("a", "");
+    assert!(page.frame().is_partial());
+}
+
+/// The same page under sheets that read classes in more ways.
+const CSS_WIDE: &str = "
+[class~=active] { outline-width: 2px }
+.toc .item.active span { letter-spacing: 1px }
+.x + li span, .x ~ .big { color: rgb(9, 9, 9) }
+:is(.dark, .quiet) p { line-height: 30px }
+:where(.wide) span { --c: rgb(5, 5, 5); color: var(--c) }
+.top span { border-color: inherit; border-top-style: inherit }
+.top.on { border-top-style: solid; border-color: rgb(7, 7, 7) }
+li:not(.x) > span { word-spacing: 3px }
+.box > .q:first-child { opacity: 0.5 }
+.hide > * { color: rgb(4, 4, 4) }
+.scrolled .item { width: 10vmin }
+html .item.big a { font-size: 1.2rem }
+.box.wide { --tone: rgb(1, 1, 1) }
+.box p { background-color: var(--tone, rgb(2, 2, 2)) }
+";
+
+fn fuzz(css: &str, mut seed: u64) {
+    let ids = [
+        "h", "hs", "toc", "i0", "i1", "i2", "a1", "l0", "l1", "l2", "box", "p0", "p1", "b0", "r",
+    ];
+    let classes = [
+        "item", "active", "x", "hide", "box", "dark", "quiet", "mark", "big", "top", "wide", "on",
+        "shape", "q", "scrolled", "toc",
+    ];
+    let mut next = |n: usize| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed % n as u64) as usize
+    };
+    let mut page = Page::new(PAGE, css);
+    let mut partial = 0;
+    for _ in 0..120 {
+        for _ in 0..1 + next(3) {
+            if next(5) == 0 {
+                let body = page.document.body().unwrap();
+                let class = ["b", "b scrolled", "scrolled dark"][next(3)];
+                set_class(&mut page.document, body, class);
+                continue;
+            }
+            let id = ids[next(ids.len())];
+            let class = (0..next(3))
+                .map(|_| classes[next(classes.len())])
+                .collect::<Vec<_>>()
+                .join(" ");
+            page.class(id, &class);
+        }
+        if page.frame().is_partial() {
+            partial += 1;
+        }
+    }
+    assert!(partial > 100, "{partial}");
+}
+
+#[test]
+fn random_class_frames_match_a_whole_pass_under_wider_sheets() {
+    for seed in [1, 0xfeed, 0xdead_beef, 77] {
+        fuzz(&format!("{CSS}\n{CSS_WIDE}"), seed);
+    }
+}
+
+#[test]
+fn random_class_frames_match_a_whole_pass() {
+    // A small deterministic fuzz: a few elements, a pool of classes the
+    // sheet reads in every position, random flips frame after frame.
+    let ids = [
+        "h", "hs", "i0", "i1", "i2", "a1", "l0", "l1", "l2", "box", "p0", "p1", "b0", "r",
+    ];
+    let classes = [
+        "item", "active", "x", "hide", "box", "dark", "quiet", "mark", "big", "top", "wide", "on",
+        "shape", "q", "scrolled",
+    ];
+    let mut seed: u64 = 0x5eed;
+    let mut next = |n: usize| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed % n as u64) as usize
+    };
+    let mut page = Page::new(PAGE, CSS);
+    let mut partial = 0;
+    for _ in 0..120 {
+        for _ in 0..1 + next(3) {
+            let id = ids[next(ids.len())];
+            let class = (0..next(3))
+                .map(|_| classes[next(classes.len())])
+                .collect::<Vec<_>>()
+                .join(" ");
+            page.class(id, &class);
+        }
+        if page.frame().is_partial() {
+            partial += 1;
+        }
+    }
+    assert!(partial > 100, "{partial}");
+}
+
+#[test]
+fn an_inline_svg_is_styled_again_each_time() {
+    let mut page = Page::new(PAGE, CSS);
+    page.class("r", "shape on");
+    assert!(page.frame().is_partial());
+    let root = root_of(&page.document);
+    let _ = root;
+    // The `<svg>` keeps no children: its markup carries them.
+    let svg = by_id(&page.document, "s");
+    assert!(matches!(
+        page.document.get(svg).map(|n| &n.node_type),
+        Some(NodeType::Element(_))
+    ));
+}

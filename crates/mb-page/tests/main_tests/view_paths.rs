@@ -201,20 +201,23 @@ fn a_class_flipped_and_flipped_back_keeps_the_view() {
     frame(&mut browser);
     assert_eq!(path(&browser).0, Some(ViewPath::Reverted));
     assert_eq!(browser.check_view_against_whole(), Ok(()));
-    // Not back: a whole view.
+    // Not back: built again (the style pass partly — round 8 3단계).
     browser
         .js
         .execute("document.getElementById('g').className = 'group add on'")
         .unwrap();
     frame(&mut browser);
-    assert_eq!(path(&browser).0, Some(ViewPath::Whole));
-    // Back across two frames: the log runs from the view, so it reverts.
+    let built = path(&browser).0;
+    assert!(rebuilt(&mut browser, built), "{built:?}");
+    // Back across two frames: the log runs from the last view, so it is
+    // a change again.
     browser
         .js
         .execute("document.getElementById('g').className = 'group add'")
         .unwrap();
     frame(&mut browser);
-    assert_eq!(path(&browser).0, Some(ViewPath::Whole));
+    let built = path(&browser).0;
+    assert!(rebuilt(&mut browser, built), "{built:?}");
     // Text or a node change is never "back", even when it reads the same
     // (a partial layout then finds nothing changed and keeps the layout).
     browser
@@ -443,4 +446,69 @@ fn a_value_cleared_by_script_after_typing_reaches_the_field() {
     assert_eq!(browser.check_view_against_whole(), Ok(()));
     let text = format!("{:?}", browser.current_view().expect("a view").commands);
     assert!(!text.contains("\"abc\""), "the typed text is still painted");
+}
+
+#[test]
+fn a_class_change_styles_again_only_what_it_reaches() {
+    // Round 8 3단계: the style pass starts from the last one and matches
+    // again only the item whose class moved and what its rules reach.
+    let html = r#"<html><body><ul><li id=a class=item><a href="/a"><span>one</span></a></li>
+                  <li id=b class=item><a href="/b"><span>two</span></a></li></ul><p>text</p></body></html>"#;
+    let css = ".item.active > a { font-weight: bold } .item a span { color: rgb(1, 2, 3) }";
+    let mut browser = window_page(html, css);
+    for script in [
+        "document.getElementById('a').className = 'item active'",
+        "document.getElementById('a').className = 'item'; document.getElementById('b').className = 'item active'",
+    ] {
+        browser.js.execute(script).unwrap();
+        frame(&mut browser);
+        let report = browser.last_view_report().clone();
+        match report.restyle {
+            // The changed items and their links (bold reaches the text
+            // below too) — and not the rest of the page.
+            Some(mb_page::style::Restyle::Partial { restyled }) => {
+                assert!((2..=8).contains(&restyled), "{restyled}");
+            }
+            other => panic!("{script}: {other:?}"),
+        }
+        let built = report.path;
+        assert!(rebuilt(&mut browser, built), "{built:?}");
+    }
+}
+
+#[test]
+fn a_typed_value_reaches_the_kept_style_pass() {
+    // Typing repaints the field and marks the log; the kept style pass takes
+    // the value too, so a later partial pass doesn't put the old one back.
+    let mut browser = browser_with_html_and_css(
+        r#"<div><input value=""><p id=p>after</p></div>"#,
+        "input { width: 120px } .on { color: rgb(200, 0, 0) }",
+    );
+    browser.set_progressive_load(true);
+    browser.address_bar_focused = false;
+    browser.focused_node = browser.node_at_dom_path(&[0]);
+    frame(&mut browser);
+    browser.display_list(
+        800,
+        600,
+        &input::WindowInput {
+            typed: "abc".into(),
+            ..input::WindowInput::default()
+        },
+    );
+    assert_eq!(path(&browser).0, Some(ViewPath::ValueRepaint));
+    browser
+        .js
+        .execute("document.getElementById('p').className = 'on'")
+        .unwrap();
+    frame(&mut browser);
+    assert!(
+        browser
+            .last_view_report()
+            .restyle
+            .is_some_and(mb_page::style::Restyle::is_partial),
+        "{:?}",
+        browser.last_view_report().restyle
+    );
+    assert_eq!(browser.check_view_against_whole(), Ok(()));
 }

@@ -1457,8 +1457,13 @@ fn partial_view(before: &str, after: &str, css_source: &str) -> PartialOutcome {
     let sheet = css::parse(css_source).unwrap();
     let old = page_view(before, css_source);
     let document = html::parse(after).unwrap();
-    let (view, _let_go, outcome) = update_document_view(
+    let Updated {
+        view,
+        layout: outcome,
+        ..
+    } = update_document_view(
         old,
+        StyleKeep::No,
         &document,
         std::slice::from_ref(&sheet),
         400,
@@ -1597,8 +1602,13 @@ fn partial_steps(pages: &[String], css_source: &str) -> Vec<PartialOutcome> {
     let mut outcomes = Vec::new();
     for page in &pages[1..] {
         let document = html::parse(page).unwrap();
-        let (next, _let_go, outcome) = update_document_view(
+        let Updated {
+            view: next,
+            layout: outcome,
+            ..
+        } = update_document_view(
             view,
+            StyleKeep::No,
             &document,
             std::slice::from_ref(&sheet),
             400,

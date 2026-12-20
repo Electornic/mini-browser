@@ -35,7 +35,7 @@ pub use hit::{
 };
 pub use links::collect_link_targets;
 use links::collect_link_targets_into;
-pub use partial::{PartialOutcome, same_but_rounding, update_document_view};
+pub use partial::{PartialOutcome, Updated, same_but_rounding, update_document_view};
 pub use scroll::{
     ScrollAlign, ScrollPlan, ScrollState, apply_scroll, node_page_rect, scroll_plan,
     scroll_plan_from, scrolled_links,
@@ -140,6 +140,66 @@ pub fn build_document_view(
     Ok(inputs.lay_out_and_finish(styled, style_reads_viewport_height, &mut times, lap))
 }
 
+/// Whether a style pass is kept for the next one (compat round 8 3단계).
+pub enum StyleKeep {
+    /// No (an agent's frame, a test).
+    No,
+    /// Keep this one.
+    Start,
+    /// Start from the last one, and keep this one.
+    From(Box<style::KeptStyle>),
+}
+
+/// A style pass's result.
+pub(crate) struct Styled {
+    pub(crate) tree: style::StyledNode,
+    pub(crate) reads_viewport_height: bool,
+    pub(crate) times: BuildTimes,
+    pub(crate) lap: std::time::Instant,
+    pub(crate) kept: Option<style::KeptStyle>,
+    pub(crate) restyle: Option<style::Restyle>,
+}
+
+/// [`build_document_view`] with the style pass kept for the next frame
+/// (`keep`, compat round 8 3단계): the view, what was kept, and how a pass
+/// started from an earlier one went.
+#[allow(clippy::too_many_arguments)]
+pub fn build_document_view_keeping(
+    parsed_document: &dom::Document,
+    stylesheets: &[css::Stylesheet],
+    viewport_width: usize,
+    viewport_height: usize,
+    current_url: Option<&url::Url>,
+    images: &HashMap<String, resource::LoadedImage>,
+    interaction: style::InteractionState,
+    keep: StyleKeep,
+) -> Result<
+    (
+        DocumentView,
+        Option<style::KeptStyle>,
+        Option<style::Restyle>,
+    ),
+    String,
+> {
+    let inputs = ViewInputs {
+        document: parsed_document,
+        viewport_width,
+        viewport_height,
+        current_url,
+        images,
+    };
+    let Styled {
+        tree,
+        reads_viewport_height,
+        mut times,
+        lap,
+        kept,
+        restyle,
+    } = inputs.style_keeping(stylesheets, interaction, keep)?;
+    let view = inputs.lay_out_and_finish(tree, reads_viewport_height, &mut times, lap);
+    Ok((view, kept, restyle))
+}
+
 /// What a view is built for, besides the sheets and the interaction state.
 pub(crate) struct ViewInputs<'a> {
     pub(crate) document: &'a dom::Document,
@@ -162,6 +222,23 @@ impl ViewInputs<'_> {
         stylesheets: &[css::Stylesheet],
         interaction: style::InteractionState,
     ) -> Result<(style::StyledNode, bool, BuildTimes, std::time::Instant), String> {
+        let styled = self.style_keeping(stylesheets, interaction, StyleKeep::No)?;
+        Ok((
+            styled.tree,
+            styled.reads_viewport_height,
+            styled.times,
+            styled.lap,
+        ))
+    }
+
+    /// [`Self::style`], keeping the pass for the next or starting from the
+    /// last one's (compat round 8 3단계) as `keep` says.
+    pub(crate) fn style_keeping(
+        &self,
+        stylesheets: &[css::Stylesheet],
+        interaction: style::InteractionState,
+        keep: StyleKeep,
+    ) -> Result<Styled, String> {
         // The HTML/CSS parse steps used to live here and run every frame;
         // they now happen once at navigate time (see
         // `BrowserState::install_document`) and this takes the cached
@@ -181,21 +258,53 @@ impl ViewInputs<'_> {
             .ok_or_else(|| "document did not produce a root node".to_string())?;
         let media = self.media();
         let started = std::time::Instant::now();
-        let (styled, reads_viewport_height) = profile::time_block("view::style_tree", || {
-            style::style_tree_reading_viewport(
-                self.document,
-                root,
-                stylesheets,
-                interaction,
-                &media,
-            )
-        });
+        let (tree, reads_viewport_height, kept, restyle) =
+            profile::time_block("view::style_tree", || match keep {
+                StyleKeep::No => {
+                    let (tree, reads) = style::style_tree_reading_viewport(
+                        self.document,
+                        root,
+                        stylesheets,
+                        interaction,
+                        &media,
+                    );
+                    (tree, reads, None, None)
+                }
+                StyleKeep::Start => {
+                    let (tree, reads, kept) = style::style_tree_kept(
+                        self.document,
+                        root,
+                        stylesheets,
+                        interaction,
+                        &media,
+                    );
+                    (tree, reads, Some(kept), None)
+                }
+                StyleKeep::From(kept) => {
+                    let (tree, reads, kept, restyle) = style::restyle_tree(
+                        self.document,
+                        root,
+                        stylesheets,
+                        interaction,
+                        &media,
+                        *kept,
+                    );
+                    (tree, reads, Some(kept), Some(restyle))
+                }
+            });
         let lap = std::time::Instant::now();
         let times = BuildTimes {
             style_ms: ms_between(started, lap),
             ..BuildTimes::default()
         };
-        Ok((styled, reads_viewport_height, times, lap))
+        Ok(Styled {
+            tree,
+            reads_viewport_height,
+            times,
+            lap,
+            kept,
+            restyle,
+        })
     }
 
     /// Layout from the root, then [`Self::finish`].
