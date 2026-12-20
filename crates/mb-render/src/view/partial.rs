@@ -107,24 +107,31 @@ pub fn update_document_view(
     let plan = match plan(&old.layout_root, &prepared) {
         Ok(plan) => plan,
         Err(reason) => {
-            let view = inputs.lay_out_prepared_and_finish(
-                prepared,
-                style_reads_viewport_height,
-                &mut times,
-                lap,
-            );
+            let changed = changed_for_profile(&old.layout_root, &prepared);
+            let view = with_changed(changed, || {
+                inputs.lay_out_prepared_and_finish(
+                    prepared,
+                    style_reads_viewport_height,
+                    &mut times,
+                    lap,
+                )
+            });
             return Ok(done(view, old, PartialOutcome::Whole(reason)));
         }
     };
     let relaid = match relay_out(&inputs, &old.layout_root, &old.stretched_heights, &plan) {
         Ok(relaid) => relaid,
         Err(reason) => {
-            let view = inputs.lay_out_prepared_and_finish(
-                prepared,
-                style_reads_viewport_height,
-                &mut times,
-                lap,
-            );
+            drop(plan);
+            let changed = changed_for_profile(&old.layout_root, &prepared);
+            let view = with_changed(changed, || {
+                inputs.lay_out_prepared_and_finish(
+                    prepared,
+                    style_reads_viewport_height,
+                    &mut times,
+                    lap,
+                )
+            });
             return Ok(done(view, old, PartialOutcome::Whole(reason)));
         }
     };
@@ -213,6 +220,38 @@ pub fn update_document_view(
         stretched_heights: HashMap::new(),
     };
     Ok(done(view, husk, outcome))
+}
+
+/// Under `MB_PROFILE`, which nodes changed for a whole layout — the
+/// layout's reuse line says how much of it a cache could have taken from
+/// the last frame (compat round 9 2단계 C0).
+fn changed_for_profile(
+    old_root: &LayoutBox,
+    new_root: &style::StyledNode,
+) -> Option<layout::reuse::Changed> {
+    if !profile::enabled() {
+        return None;
+    }
+    let sites = sites(old_root.styled_node()?, new_root).ok()?;
+    let mut changed = layout::reuse::Changed::default();
+    for site in &sites {
+        changed
+            .chain
+            .extend(site.chain.iter().map(|node| BoxKey::of(node)));
+        if site.kind != SiteKind::Paint
+            && let Some(node) = site.chain.last()
+        {
+            changed.blocking.insert(BoxKey::of(node));
+        }
+    }
+    Some(changed)
+}
+
+fn with_changed<R>(changed: Option<layout::reuse::Changed>, layout: impl FnOnce() -> R) -> R {
+    match changed {
+        Some(changed) => layout::reuse::with_changed(changed, layout),
+        None => layout(),
+    }
 }
 
 /// Where the old tree is laid out again and patched.

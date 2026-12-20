@@ -21,6 +21,7 @@ mod inline;
 mod line_clamp;
 mod line_flow;
 mod properties;
+pub mod reuse;
 mod table;
 mod taffy_bridge;
 

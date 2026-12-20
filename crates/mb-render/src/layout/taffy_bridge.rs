@@ -608,6 +608,9 @@ struct NodeBoundary {
     child_top: std::cell::Cell<Option<MarginSet>>,
     /// The same for the last in-flow child's bottom margin.
     child_bottom: std::cell::Cell<Option<MarginSet>>,
+    /// Its index in the reuse diagnostic (compat round 9 2단계 C0), when
+    /// that is watching.
+    reuse_leaf: Option<usize>,
 }
 
 enum BoundaryContent {
@@ -627,7 +630,12 @@ enum BoundaryContent {
 
 impl NodeBoundary {
     fn new(content: BoundaryContent, in_flow: bool) -> Self {
+        let reuse_leaf = match &content {
+            BoundaryContent::Node(node) => super::reuse::leaf([node]),
+            BoundaryContent::InlineRun { children, .. } => super::reuse::leaf(children),
+        };
         Self {
+            reuse_leaf,
             content,
             cached: RefCell::new(None),
             containing_width: std::cell::Cell::new(None),
@@ -863,6 +871,9 @@ pub(super) fn layout_via_taffy(
             "[mb-profile] taffy::measure_callback: calls={calls} total={:.2}ms",
             nanos as f64 / 1_000_000.0
         );
+        if let Some(line) = super::reuse::report() {
+            eprintln!("[mb-profile] layout::reuse: {line}");
+        }
     }
     // wrapper sits at (0, 0) and has zero padding/border, so the root's
     // border-box origin in viewport coords is just root.location.
@@ -964,8 +975,10 @@ fn measure_boundary(
     let margin_w = lb.dimensions.margin.left + lb.dimensions.margin.right;
     let margin_h = lb.dimensions.margin.top + lb.dimensions.margin.bottom;
     *boundary.cached.borrow_mut() = Some(lb);
+    let spent = _measure_start.elapsed().as_nanos() as u64;
     MEASURE_CALLS.with(|c| c.set(c.get() + 1));
-    MEASURE_NANOS.with(|n| n.set(n.get() + _measure_start.elapsed().as_nanos() as u64));
+    MEASURE_NANOS.with(|n| n.set(n.get() + spent));
+    super::reuse::note(boundary.reuse_leaf, spent);
     // Return the BORDER-box size; taffy applies the leaf's own margin (set in
     // `boundary_taffy_style`) on top so block-flow margin collapse with native
     // siblings still works.
@@ -1031,7 +1044,7 @@ fn build_taffy_node(
                 BlockChild::Single(i) => {
                     let child = &node.children[i];
                     let id = with_containing_block_height(children_height, || {
-                        build_taffy_node(tree, child, block_flow)
+                        super::reuse::below(node, || build_taffy_node(tree, child, block_flow))
                     })?;
                     // A `fit-content` row flex item: its `max-width` cap
                     // (`apply_content_keyword_width`) would stop
@@ -1067,16 +1080,18 @@ fn build_taffy_node(
                             display: Display::Block,
                             ..Style::DEFAULT
                         },
-                        NodeBoundary::new(
-                            BoundaryContent::InlineRun {
-                                children: node.children[range].to_vec(),
-                                align: inline_align_for(node),
-                                indent: (index == 0)
-                                    .then(|| node.value("text-indent").cloned())
-                                    .flatten(),
-                            },
-                            false,
-                        ),
+                        super::reuse::below(node, || {
+                            NodeBoundary::new(
+                                BoundaryContent::InlineRun {
+                                    children: node.children[range].to_vec(),
+                                    align: inline_align_for(node),
+                                    indent: (index == 0)
+                                        .then(|| node.value("text-indent").cloned())
+                                        .flatten(),
+                                },
+                                false,
+                            )
+                        }),
                     )
                     .ok()?,
             };
