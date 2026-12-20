@@ -82,16 +82,24 @@ pub fn update_document_view(
     let plan = match plan(&old.layout_root, &prepared) {
         Ok(plan) => plan,
         Err(reason) => {
-            let view =
-                inputs.lay_out_and_finish(prepared, style_reads_viewport_height, &mut times, lap);
+            let view = inputs.lay_out_prepared_and_finish(
+                prepared,
+                style_reads_viewport_height,
+                &mut times,
+                lap,
+            );
             return Ok((view, old, PartialOutcome::Whole(reason)));
         }
     };
     let relaid = match relay_out(&inputs, &old.layout_root, &old.stretched_heights, &plan) {
         Ok(relaid) => relaid,
         Err(reason) => {
-            let view =
-                inputs.lay_out_and_finish(prepared, style_reads_viewport_height, &mut times, lap);
+            let view = inputs.lay_out_prepared_and_finish(
+                prepared,
+                style_reads_viewport_height,
+                &mut times,
+                lap,
+            );
             return Ok((view, old, PartialOutcome::Whole(reason)));
         }
     };
@@ -619,7 +627,8 @@ fn lay_out_alone(
     for (name, value) in overrides {
         alone.specified_values.insert(name.to_string(), value);
     }
-    inputs.with_layout_context(|| layout::layout_tree_with_viewport(alone, width, None))
+    // A subtree of a prepared tree: not prepared again.
+    inputs.with_layout_context(|| layout::layout_prepared_tree(&alone, width, None))
 }
 
 fn relay_out(

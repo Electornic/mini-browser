@@ -206,6 +206,23 @@ impl ViewInputs<'_> {
         times: &mut BuildTimes,
         lap: std::time::Instant,
     ) -> DocumentView {
+        self.lay_out_prepared_and_finish(
+            layout::prepare_owned(styled),
+            style_reads_viewport_height,
+            times,
+            lap,
+        )
+    }
+
+    /// [`Self::lay_out_and_finish`] for a tree already prepared for layout
+    /// (`layout::prepare_owned` — preparing twice is not the same).
+    pub(crate) fn lay_out_prepared_and_finish(
+        &self,
+        styled: style::StyledNode,
+        style_reads_viewport_height: bool,
+        times: &mut BuildTimes,
+        lap: std::time::Instant,
+    ) -> DocumentView {
         // Only a percentage on the root can reach the initial containing
         // block's height; anything below it chains through the root. Read
         // before layout takes the styled tree (it fixes it up in place).
@@ -214,8 +231,8 @@ impl ViewInputs<'_> {
         // height condition) makes the view height-dependent too.
         let (layout, layout_images_read_height) = profile::time_block("view::layout_tree", || {
             self.with_layout_context(|| {
-                layout::layout_tree_with_viewport(
-                    styled,
+                layout::layout_prepared_tree(
+                    &styled,
                     self.viewport_width as f32,
                     Some(self.viewport_height as f32),
                 )

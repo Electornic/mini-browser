@@ -136,11 +136,23 @@ pub fn layout_tree_with_viewport(
     // one walk, one decision, no path can disagree. An owned tree is fixed
     // up in place (compat round 6 3a).
     let root = box_tree::prepare(root);
+    layout_prepared_tree(&root, viewport_width, viewport_height)
+}
+
+/// [`layout_tree_with_viewport`] for a tree [`prepare_owned`] already
+/// fixed up (or a subtree of one): preparing is not idempotent — a
+/// `-webkit-box` made a block by the first pass would lose its line clamp
+/// to a second (compat round 8 4b).
+pub fn layout_prepared_tree(
+    root: &StyledNode,
+    viewport_width: f32,
+    viewport_height: Option<f32>,
+) -> LayoutBox {
     inline::with_inline_size_memo(|| {
         block::with_margin_memo(|| {
             flex::with_column_wrap_memo(|| {
                 with_containing_block_height(viewport_height, || {
-                    layout_tree_pass(&root, viewport_width, viewport_height)
+                    layout_tree_pass(root, viewport_width, viewport_height)
                 })
             })
         })

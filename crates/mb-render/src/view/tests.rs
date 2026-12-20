@@ -1659,3 +1659,61 @@ fn same_but_rounding_lets_only_the_last_bits_differ() {
     assert!(same_but_rounding(&Some("a"), &Some("b")).is_err());
     assert!(same_but_rounding(&vec![1, 2], &vec![1, 2, 3]).is_err());
 }
+
+#[test]
+fn a_clamped_box_stays_clamped_when_the_layout_falls_back() {
+    // Preparing a tree twice would drop the clamp of a `-webkit-box` the
+    // first pass made a block.
+    let css = ".clamp { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; \
+               overflow: hidden; width: 120px } .on { padding-top: 10px } \
+               nav { width: 200px; height: 150px; overflow: auto }";
+    let page = |outside: &str, inside: &str| {
+        format!(
+            r#"<html><body><p class="{outside}">top</p>
+               <p class="clamp">one two three four five six seven eight nine ten eleven twelve</p>
+               <nav><p class="clamp {inside}">one two three four five six seven eight nine ten</p></nav>
+               </body></html>"#
+        )
+    };
+    assert_eq!(
+        partial_view(&page("", ""), &page("on", ""), css),
+        PartialOutcome::Whole("a change with no boundary above it")
+    );
+    assert!(partial_view(&page("", ""), &page("", "on"), css).is_partial());
+}
+
+#[test]
+fn no_boundary_in_a_grid_column_its_content_sizes() {
+    // An area past the template's one column makes an implicit `auto`
+    // column, which the item's content sizes.
+    let css = ".row { display: grid; grid-template-columns: 100px; grid-template-areas: \"a b\" } \
+               .side { grid-area: b; overflow: hidden; height: 100px }";
+    let page = |text: &str| {
+        format!(
+            r#"<html><body><div class="row"><div style="grid-area: a">left</div>
+               <div class="side"><p>{text}</p></div></div></body></html>"#
+        )
+    };
+    assert!(!partial_view(&page("short"), &page("a much longer line of text"), css).is_partial());
+    // A line number past the template does the same.
+    let css = ".row { display: grid; grid-template-columns: 100px } \
+               .side { grid-column: 2; overflow: hidden; height: 100px }";
+    let page = |text: &str| {
+        format!(
+            r#"<html><body><div class="row"><div>left</div>
+               <div class="side"><p>{text}</p></div></div></body></html>"#
+        )
+    };
+    assert!(!partial_view(&page("short"), &page("a much longer line of text"), css).is_partial());
+}
+
+#[test]
+fn overflow_clip_lets_margins_through_so_it_is_no_boundary() {
+    let css = "nav { width: 200px; height: 100px; overflow: clip } .on { margin-top: 30px }";
+    let page = |class: &str| {
+        format!(
+            r#"<html><body><p>above</p><nav><p class="{class}">first</p></nav><p>below</p></body></html>"#
+        )
+    };
+    assert!(!partial_view(&page(""), &page("on"), css).is_partial());
+}

@@ -103,21 +103,76 @@ fn track_ignores_content(track: &css::TrackSize) -> bool {
     }
 }
 
-/// Every column of `grid` ignores its items' content (implicit columns
-/// too, when `grid-auto-columns` says so; left `auto`, an item placed past
-/// the template would size one by content — the result check catches that
-/// in this diagnostic, 4b must place items itself).
+/// Every column of `grid` ignores its items' content — the implicit ones
+/// too: those are `auto` (content-sized), so no item may make one. Items
+/// fill rows (`grid-auto-flow` not `column`), `grid-template-areas` is no
+/// wider than the template, and every item's `grid-column` stays inside it
+/// (a line number or span within it, or an area of the template).
 fn grid_columns_ignore_content(grid: &style::StyledNode) -> bool {
-    match grid.value("grid-template-columns") {
-        Some(css::Value::TrackList(list)) => {
-            list.tracks.iter().all(track_ignores_content)
-                && list
-                    .auto_repeat
-                    .as_ref()
-                    .is_none_or(|auto| auto.tracks.iter().all(track_ignores_content))
+    let Some(css::Value::TrackList(list)) = grid.value("grid-template-columns") else {
+        return false;
+    };
+    if !list.tracks.iter().all(track_ignores_content)
+        || !list
+            .auto_repeat
+            .as_ref()
+            .is_none_or(|auto| auto.tracks.iter().all(track_ignores_content))
+    {
+        return false;
+    }
+    if keyword(grid, "grid-auto-flow").is_some_and(|flow| flow.contains("column")) {
+        return false;
+    }
+    // With `repeat(auto-fill/auto-fit, …)` the count depends on the width:
+    // only items placed by the flow.
+    let columns = list
+        .auto_repeat
+        .is_none()
+        .then_some(list.tracks.len() as i64);
+    let areas: Vec<&String> = match grid.value("grid-template-areas") {
+        Some(css::Value::TemplateAreas(rows)) => {
+            let widest = rows.iter().map(Vec::len).max().unwrap_or(0) as i64;
+            if columns.is_none_or(|n| widest > n) {
+                return false;
+            }
+            rows.iter().flatten().flatten().collect()
+        }
+        _ => Vec::new(),
+    };
+    // A start line inside the template has a column after it (1..=n, or
+    // -n-1..=-2 from the end); an end line has one before it (2..=n+1, or
+    // -n..=-1).
+    let index_inside = |i: i32, start: bool| {
+        let (i, n) = (i64::from(i), columns.unwrap_or(-1));
+        if start {
+            (1..=n).contains(&i) || (-(n + 1)..=-2).contains(&i)
+        } else {
+            (2..=n + 1).contains(&i) || (-n..=-1).contains(&i)
+        }
+    };
+    let line_inside = |line: &css::GridLine, start: bool| match line {
+        css::GridLine::Auto => true,
+        css::GridLine::Index(i) => index_inside(*i, start),
+        css::GridLine::Span(span) => columns.is_some_and(|n| i64::from(*span) <= n),
+        css::GridLine::Named(name, 1) => {
+            let area = name
+                .strip_suffix("-start")
+                .or_else(|| name.strip_suffix("-end"))
+                .unwrap_or(name);
+            areas.iter().any(|a| a.as_str() == area)
         }
         _ => false,
-    }
+    };
+    // A lone start line spans one column: it needs one after it.
+    grid.children
+        .iter()
+        .all(|item| match item.value("grid-column") {
+            None => true,
+            Some(css::Value::GridPlacement(placement)) => {
+                line_inside(&placement.start, true) && line_inside(&placement.end, false)
+            }
+            Some(_) => false,
+        })
 }
 
 /// Whether `layout_box`'s width is decided from outside it — by `px`, or
@@ -187,10 +242,9 @@ fn width_from_outside(layout_box: &layout::LayoutBox, ancestors: &[&layout::Layo
 pub fn is_layout_boundary_style(node: &style::StyledNode) -> bool {
     let clips = |axis: &str| {
         let value = keyword(node, axis).or_else(|| keyword(node, "overflow"));
-        matches!(
-            value.as_deref(),
-            Some("hidden" | "auto" | "scroll" | "clip")
-        )
+        // `clip` clips without making a formatting context: margins still
+        // collapse through it (`block::in_parent_flow_context`).
+        matches!(value.as_deref(), Some("hidden" | "auto" | "scroll"))
     };
     !matches!(node.node_type, dom::NodeType::Text(_))
         && limit_ignores_content(node.value("min-height"))
