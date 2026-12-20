@@ -159,6 +159,13 @@ pub fn layout_prepared_tree_legacy(root: &StyledNode, viewport_width: f32) -> La
     layout_prepared(root, viewport_width, None, true)
 }
 
+/// Whether `node` clamps its lines (`-webkit-line-clamp` on a vertical
+/// `-webkit-box`): the clamp rewrites the text boxes of its block
+/// descendants after they are laid out.
+pub fn clamps_lines(node: &StyledNode) -> bool {
+    line_clamp::line_clamp(node).is_some()
+}
+
 /// Whether taffy lays `node`'s box out itself (its descendants may be
 /// leaves); otherwise the legacy paths lay out it and all below it.
 pub fn lays_out_natively(node: &StyledNode) -> bool {

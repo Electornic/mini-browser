@@ -1793,3 +1793,39 @@ fn many_scrollers_changed_at_once_each_lay_out_alone() {
         "{outcome:?}"
     );
 }
+
+#[test]
+fn a_flex_item_is_no_boundary() {
+    // A column flex shrinks the item's outer height after its content was
+    // laid out against its own 200px.
+    let css = ".col { display: flex; flex-direction: column; height: 100px } \
+               .item { width: 100px; height: 200px; overflow: hidden } \
+               .half { height: 50%; width: 30px } .wide { width: 60px }";
+    let page = |class: &str| {
+        format!(
+            r#"<html><body><table><tr><td><div class="col"><div class="item"><div class="half {class}">x</div></div></div></td></tr></table>
+               <div class="col"><div class="item"><div class="half {class}">y</div></div></div></body></html>"#
+        )
+    };
+    assert!(!partial_view(&page(""), &page("wide"), css).is_partial());
+}
+
+#[test]
+fn a_boundary_under_a_line_clamp_is_the_clamping_box() {
+    // The clamp rewrites the text boxes of its block descendants (an
+    // ellipsis) after they are laid out: a scroller inside it can't be laid
+    // out alone.
+    let css = ".clamp { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 1; \
+               overflow: hidden; width: 150px } .s { width: 120px; height: 60px; overflow: hidden }";
+    let page = |text: &str| {
+        format!(
+            r#"<html><body><div class="clamp"><div class="s"><p>{text}</p><p>second</p><p>third</p></div></div><p>below</p></body></html>"#
+        )
+    };
+    // `partial_view` holds it to the whole build, ellipsis and all.
+    partial_view(
+        &page("one two three four five six seven"),
+        &page("eight nine ten eleven twelve thirteen fourteen"),
+        css,
+    );
+}

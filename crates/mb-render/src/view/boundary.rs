@@ -303,6 +303,26 @@ fn keeps_its_positioned_descendants(layout_box: &layout::LayoutBox) -> bool {
     true
 }
 
+/// A flex item the flex lays out at its own size: `px` width and height,
+/// no growing, no shrinking, its basis its size.
+fn flex_keeps_its_size(node: &style::StyledNode) -> bool {
+    let px = |name: &str| matches!(node.value(name), Some(css::Value::Length(_, css::Unit::Px)));
+    let number = |name: &str, default: f32| match node.value(name) {
+        Some(css::Value::Number(n)) => *n,
+        None => default,
+        _ => f32::NAN,
+    };
+    px("width")
+        && px("height")
+        && number("flex-grow", 0.0) == 0.0
+        && number("flex-shrink", 1.0) == 0.0
+        && match node.value("flex-basis") {
+            None => true,
+            Some(css::Value::Keyword(k)) => k.eq_ignore_ascii_case("auto"),
+            _ => false,
+        }
+}
+
 pub(super) fn is_boundary(
     layout_box: &layout::LayoutBox,
     ancestors: &[&layout::LayoutBox],
@@ -310,9 +330,20 @@ pub(super) fn is_boundary(
     matches!(
         layout_box.box_type,
         layout::BoxType::BlockNode(_) | layout::BoxType::FlexNode(_) | layout::BoxType::GridNode(_)
-    ) && layout_box
-        .styled_node()
-        .is_some_and(is_layout_boundary_style)
+    )
+        // Placed by block flow or a grid (or the root), or a flex item the
+        // flex can't resize. Otherwise a flex item's outer size can be set
+        // after its content was laid out against another (a column flex
+        // shrinks it), and a table lays its cells out the same way: a
+        // partial layout can't give its content that size.
+        && ancestors.last().is_none_or(|parent| match parent.box_type {
+            layout::BoxType::BlockNode(_) | layout::BoxType::GridNode(_) => true,
+            layout::BoxType::FlexNode(_) => layout_box.styled_node().is_some_and(flex_keeps_its_size),
+            _ => false,
+        })
+        && layout_box
+            .styled_node()
+            .is_some_and(is_layout_boundary_style)
         && width_from_outside(layout_box, ancestors)
         && keeps_its_positioned_descendants(layout_box)
 }

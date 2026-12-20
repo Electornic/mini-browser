@@ -453,6 +453,9 @@ fn plan<'o, 'n>(
     let mut boundary_memo: HashMap<Vec<usize>, bool> = HashMap::new();
     let mut boundaries: Vec<Boundary<'o, 'n>> = Vec::new();
     let mut seen: HashSet<Vec<usize>> = HashSet::new();
+    // Each new-tree ancestor's (laid out natively, clamps lines) — once,
+    // however many sites share it (`is_native_block` reads its children).
+    let mut ancestor_memo: HashMap<*const style::StyledNode, (bool, bool)> = HashMap::new();
     let mut paint_sites: Vec<&Site<'o, 'n>> = Vec::new();
     for site in &sites {
         let node = *site.chain.last().expect("a site has a node");
@@ -483,6 +486,18 @@ fn plan<'o, 'n>(
         let Some(last) = last else {
             return Err("the root changed");
         };
+        // Over each node's ancestors (`above[i]` for `chain[i]`): one laid
+        // out by the legacy paths, one that clamps lines.
+        let mut above = Vec::with_capacity(site.chain.len());
+        let (mut legacy, mut clamped) = (false, false);
+        for a in &site.chain {
+            above.push((legacy, clamped));
+            let (native, clamps) = *ancestor_memo
+                .entry(*a as *const style::StyledNode)
+                .or_insert_with(|| (layout::lays_out_natively(a), layout::clamps_lines(a)));
+            legacy |= !native;
+            clamped |= clamps;
+        }
         let found = (0..=last).rev().find_map(|i| {
             let (node, old) = (site.chain[i], site.old_chain[i]);
             let key = BoxKey::of(node);
@@ -501,11 +516,14 @@ fn plan<'o, 'n>(
                     && boundary::is_layout_boundary_style(node)
                     && new_subtree_holds(node)
             });
-            holds.then(|| Boundary {
+            // A clamping ancestor rewrites the text boxes below it after
+            // laying them out: the boundary has to be at or above it.
+            let (legacy, clamped) = above[i];
+            (holds && !clamped).then(|| Boundary {
                 path: box_path.clone(),
                 new: node,
                 old,
-                legacy: !site.chain[..i].iter().all(|a| layout::lays_out_natively(a)),
+                legacy,
             })
         });
         let Some(found) = found else {
