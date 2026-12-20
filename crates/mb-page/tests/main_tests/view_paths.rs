@@ -646,3 +646,40 @@ fn a_keystroke_whose_handler_changes_the_page_styles_again_partly() {
     let built = report.path;
     assert!(rebuilt(&mut browser, built), "{built:?}");
 }
+
+#[test]
+fn a_built_view_says_what_the_change_log_could_not_read_past() {
+    // hani's scroll frames ran their style pass whole with only same-value
+    // writes in sight (compat round 9 1a): the report names the change.
+    let html = r#"<div><p id=a class="x">a</p></div>"#;
+    let mut browser = window_page(html, ".on { color: red }");
+    frame(&mut browser);
+    frame(&mut browser);
+    // Only a class: the log can tell.
+    browser
+        .js
+        .execute("document.getElementById('a').className = 'x on'")
+        .unwrap();
+    frame(&mut browser);
+    let report = browser.last_view_report().clone();
+    assert_eq!(report.log_opaque, None, "{report:?}");
+    // A node appended: the first change it can't undo, and from where.
+    browser
+        .js
+        .execute("document.getElementById('a').parentNode.appendChild(document.createElement('p'))")
+        .unwrap();
+    frame(&mut browser);
+    let report = browser.last_view_report().clone();
+    let why = report.log_opaque.clone().unwrap_or_default();
+    assert!(
+        why.starts_with("touch at crates/mb-page/src/js/"),
+        "{report:?}"
+    );
+    // The next view starts a new log.
+    browser
+        .js
+        .execute("document.getElementById('a').className = 'x'")
+        .unwrap();
+    frame(&mut browser);
+    assert_eq!(browser.last_view_report().log_opaque, None);
+}
