@@ -52,10 +52,17 @@ pub struct KeptStyle {
     /// these even when nothing in them changed — the counters run through
     /// lists, and an `<svg>` is styled again each time.
     must_walk: HashSet<NodeId>,
+    /// The nodes of [`Self::must_walk`] for an inline `<svg>` alone (one
+    /// under them): walked even by a pass the counters don't reach (compat
+    /// round 9 1c).
+    svg_walk: HashSet<NodeId>,
     /// Elements whose `::before`/`::after` changed or read a counter, or
     /// read an attribute (perhaps through a `var()`): a partial pass
     /// matches them again, as what it keeps of them can't replay those.
     counter_hosts: HashSet<NodeId>,
+    /// One of those pseudo-elements changes or reads a counter (not only
+    /// an attribute — compat round 9 1c).
+    pseudo_counted: bool,
     root: NodeId,
     root_font_size: f32,
     state: InteractionState,
@@ -174,24 +181,33 @@ pub fn style_tree_kept(
     )
 }
 
-/// [`KeptStyle::must_walk`] of a pass's tree.
-fn must_walk(tree: &StyledNode) -> HashSet<NodeId> {
+/// Whether `values` take part in counting: a counter change, or a list
+/// item (its `list-item` counter and marker).
+fn counts(values: &PropertyMap) -> bool {
+    matches!(values.get("display"),
+        Some(crate::css::Value::Keyword(k)) if k.contains("list-item"))
+        || values.keys().any(|name| name.starts_with("counter-"))
+}
+
+/// [`KeptStyle::must_walk`] and [`KeptStyle::svg_walk`] of a pass's tree.
+fn must_walk(tree: &StyledNode) -> (HashSet<NodeId>, HashSet<NodeId>) {
+    let is_svg = |node: &StyledNode| {
+        matches!(&node.node_type, NodeType::Element(element)
+            if element.tag_name.eq_ignore_ascii_case("svg"))
+    };
     let walks = |node: &StyledNode| {
         let NodeType::Element(element) = &node.node_type else {
             return false;
         };
-        matches!(
-            element.tag_name.to_ascii_lowercase().as_str(),
-            "ol" | "ul" | "menu" | "dir" | "li" | "svg"
-        ) || matches!(node.specified_values.get("display"),
-            Some(crate::css::Value::Keyword(k)) if k.contains("list-item"))
+        is_svg(node)
+            || matches!(
+                element.tag_name.to_ascii_lowercase().as_str(),
+                "ol" | "ul" | "menu" | "dir" | "li"
+            )
             // Counters set where no sheet does: an inline `style`.
-            || node
-                .specified_values
-                .keys()
-                .any(|name| name.starts_with("counter-"))
+            || counts(&node.specified_values)
     };
-    let mut out = HashSet::new();
+    let (mut out, mut svgs) = (HashSet::new(), HashSet::new());
     // Post-order without recursion: (node, children done).
     let mut stack: Vec<(&StyledNode, bool)> = vec![(tree, false)];
     while let Some((node, done)) = stack.pop() {
@@ -199,13 +215,36 @@ fn must_walk(tree: &StyledNode) -> HashSet<NodeId> {
             if walks(node) || node.children.iter().any(|c| out.contains(&c.node_id)) {
                 out.insert(node.node_id);
             }
+            if is_svg(node) || node.children.iter().any(|c| svgs.contains(&c.node_id)) {
+                svgs.insert(node.node_id);
+            }
         } else {
             stack.push((node, true));
             stack.extend(node.children.iter().map(|c| (c, false)));
         }
     }
-    out
+    (out, svgs)
 }
+
+/// Whether anything in `node`'s subtree takes part in counting.
+fn subtree_counts(node: &StyledNode) -> bool {
+    let mut stack = vec![node];
+    while let Some(n) = stack.pop() {
+        if counts(&n.specified_values) {
+            return true;
+        }
+        stack.extend(n.children.iter());
+    }
+    false
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Nodes a partial pass went through without keeping them whole.
+    pub(crate) static WALKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+const COUNTERS_MET: &str = "a pass the counters seemed not to reach met counters";
 
 fn finish(
     styled: StyledNode,
@@ -219,7 +258,8 @@ fn finish(
     // itself for the next frame — yna's partial passes took ~125 ms with
     // one element matched.
     let tree = mb_dom::profile::time_block("style::keep_tree_copy", || styled.clone());
-    let must_walk = mb_dom::profile::time_block("style::keep_must_walk", || must_walk(&styled));
+    let (must_walk, svg_walk) =
+        mb_dom::profile::time_block("style::keep_must_walk", || must_walk(&styled));
     let kept = KeptStyle {
         tree,
         scopes: cascade
@@ -229,7 +269,9 @@ fn finish(
             .unwrap_or_default(),
         readers: cascade.viewport.readers.borrow().clone(),
         must_walk,
+        svg_walk,
         counter_hosts: cascade.counters.borrow().pseudo_hosts.clone(),
+        pseudo_counted: cascade.counters.borrow().pseudo_counted,
         root,
         root_font_size,
         state: setup.state,
@@ -268,9 +310,26 @@ pub fn restyle_tree(
                 scopes: old_scopes,
                 readers,
                 must_walk,
+                svg_walk,
+                pseudo_counted,
                 root_font_size: kept_font_size,
                 ..
             } = kept;
+            // A pass the counters don't reach (compat round 9 1c): no
+            // pseudo-element reads or changes a counter, and no node it matches
+            // again holds a list or a counter below it. Then no counter
+            // value or list marker can move, and the lists it would walk for
+            // them are kept as they were — yna walked nearly its whole tree
+            // (118 ms) for one class. Checked as it goes: a node matched
+            // again that comes out counting, or a pseudo-element that reads
+            // counters, sends it whole.
+            let quiet = !pseudo_counted
+                && plan
+                    .nodes
+                    .iter()
+                    .chain(&plan.subtrees)
+                    .chain(&plan.written)
+                    .all(|node| !must_walk.contains(node));
             let scopes = old_scopes.clone();
             let outcome = setup.run(
                 readers,
@@ -287,6 +346,8 @@ pub fn restyle_tree(
                         plan: &plan,
                         old_scopes: &old_scopes,
                         must_walk: &must_walk,
+                        svg_walk: &svg_walk,
+                        quiet,
                         aborted: std::cell::Cell::new(None),
                         restyled: std::cell::Cell::new(0),
                     };
@@ -296,6 +357,9 @@ pub fn restyle_tree(
                     });
                     if let Some(reason) = walk.aborted.get() {
                         return Err(reason);
+                    }
+                    if quiet && cascade.counters.borrow().pseudo_counted {
+                        return Err(COUNTERS_MET);
                     }
                     let restyled = walk.restyled.get();
                     let (styled, reads, kept) =
@@ -638,6 +702,9 @@ struct Walk<'a, 'c> {
     plan: &'a Plan,
     old_scopes: &'a HashMap<NodeId, Rc<CustomScope>>,
     must_walk: &'a HashSet<NodeId>,
+    svg_walk: &'a HashSet<NodeId>,
+    /// The counters don't reach this pass: lists are kept as they were.
+    quiet: bool,
     aborted: std::cell::Cell<Option<&'static str>>,
     restyled: std::cell::Cell<usize>,
 }
@@ -662,7 +729,7 @@ impl Walk<'_, '_> {
             Some(NodeType::Element(element)) if element.tag_name == "svg");
         if all || svg || self.plan.subtrees.contains(&node) || self.aborted.get().is_some() {
             self.restyled.set(self.restyled.get() + 1);
-            return style_tree_inner(
+            let styled = style_tree_inner(
                 self.document,
                 node,
                 self.cascade,
@@ -671,12 +738,23 @@ impl Walk<'_, '_> {
                 self.root_font_size,
                 self.state,
             );
+            if self.quiet && subtree_counts(&styled) {
+                self.aborted.set(Some(COUNTERS_MET));
+            }
+            return styled;
         }
         let matched = parent_moved || self.plan.nodes.contains(&node);
-        if !matched && !self.plan.above.contains(&node) && !self.must_walk.contains(&node) {
+        let walks = if self.quiet {
+            self.svg_walk.contains(&node)
+        } else {
+            self.must_walk.contains(&node)
+        };
+        if !matched && !self.plan.above.contains(&node) && !walks {
             // Nothing in it moved and nothing runs through it: as it was.
             return old;
         }
+        #[cfg(test)]
+        WALKED.with(|walked| walked.set(walked.get() + 1));
         let StyledNode {
             node_type,
             specified_values: old_values,
@@ -754,6 +832,11 @@ impl Walk<'_, '_> {
         );
         if olds.next().is_some() {
             self.aborted.set(Some("the tree's shape moved"));
+        }
+        // A node outside every list that now counts (a class making it a
+        // list item, say): the quiet pass can't keep the lists after it.
+        if self.quiet && matched && counts(&styled.specified_values) {
+            self.aborted.set(Some(COUNTERS_MET));
         }
         styled
     }

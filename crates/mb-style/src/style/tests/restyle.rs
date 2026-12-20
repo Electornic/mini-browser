@@ -702,3 +702,134 @@ fn generated_content_reading_the_value_follows_it() {
     page.attr("q", "value", Some("ab"));
     assert!(page.frame().is_partial());
 }
+
+/// yna's shape (compat round 9 1c): many lists, a class change far from
+/// them, no pseudo-element counting.
+fn many_lists(lists: usize) -> String {
+    let mut html = String::from(r#"<html><body><header id="h" class="top">t</header><main>"#);
+    for l in 0..lists {
+        html.push_str(&format!(r#"<ul id="u{l}">"#));
+        for i in 0..5 {
+            html.push_str(&format!(
+                r#"<li id="u{l}i{i}"><a href="\#"><span>n</span></a></li>"#
+            ));
+        }
+        html.push_str("</ul>");
+    }
+    html.push_str(r#"<div id="far"><p id="fp">x</p></div></main></body></html>"#);
+    html
+}
+
+const CSS_LISTS: &str = "
+.top.fixed { position: fixed; top: 0 }
+.on { color: rgb(200, 0, 0) }
+.item { display: list-item }
+.step { counter-increment: list-item 2 }
+.num::before { content: counter(list-item) }
+.gone { display: none }
+li.on > a { font-weight: bold }
+";
+
+fn count_walked<T>(f: impl FnOnce() -> T) -> (T, usize) {
+    let before = crate::style::restyle::WALKED.with(|w| w.get());
+    let out = f();
+    (
+        out,
+        crate::style::restyle::WALKED.with(|w| w.get()) - before,
+    )
+}
+
+#[test]
+fn a_change_outside_every_list_leaves_the_lists_unwalked() {
+    let mut page = Page::new(&many_lists(30), CSS_LISTS);
+    page.class("h", "top fixed");
+    let (outcome, walked) = count_walked(|| page.frame());
+    assert!(outcome.is_partial(), "{outcome:?}");
+    // The header and what's above it — none of the 30 lists' 330 nodes.
+    assert!(walked < 10, "{walked}");
+    page.class("fp", "on");
+    let (outcome, walked) = count_walked(|| page.frame());
+    assert!(outcome.is_partial(), "{outcome:?}");
+    assert!(walked < 10, "{walked}");
+    // A change inside a list walks the lists again, as before.
+    page.class("u3i2", "on");
+    let (outcome, walked) = count_walked(|| page.frame());
+    assert!(outcome.is_partial(), "{outcome:?}");
+    assert!(walked > 100, "{walked}");
+}
+
+#[test]
+fn a_change_that_starts_counting_outside_the_lists_runs_whole() {
+    for class in ["item", "step", "num"] {
+        let mut page = Page::new(&many_lists(3), CSS_LISTS);
+        page.class("fp", class);
+        assert_eq!(
+            page.frame(),
+            Restyle::Whole("a pass the counters seemed not to reach met counters"),
+            "{class}"
+        );
+        // Counting now, the next change outside the lists walks them.
+        page.class("h", "top fixed");
+        assert!(page.frame().is_partial(), "{class}");
+    }
+}
+
+#[test]
+fn hiding_a_list_or_what_holds_one_still_renumbers() {
+    let mut page = Page::new(
+        r#"<html><body><p id="p">x</p><div id="d"><ol><li>a</li><li>b</li></ol></div><ol><li id="z">c</li></ol></body></html>"#,
+        CSS_LISTS,
+    );
+    for (id, class) in [
+        ("d", "gone"),
+        ("p", "on"),
+        ("d", ""),
+        ("z", "gone"),
+        ("p", ""),
+    ] {
+        page.class(id, class);
+        assert!(page.frame().is_partial(), "{id} {class}");
+    }
+}
+
+#[test]
+fn pseudo_elements_counting_anywhere_keep_the_lists_walked() {
+    // A counter read in a pseudo-element far from the lists: no quiet pass.
+    let mut page = Page::new(
+        &many_lists(10).replace(r#"<p id="fp">"#, r#"<p id="fp" class="num">"#),
+        CSS_LISTS,
+    );
+    page.class("h", "top fixed");
+    let (outcome, walked) = count_walked(|| page.frame());
+    assert!(outcome.is_partial(), "{outcome:?}");
+    assert!(walked > 50, "{walked}");
+}
+
+#[test]
+fn random_frames_around_many_lists_match_a_whole_pass() {
+    let ids = ["h", "fp", "far", "u0", "u1i0", "u1i3", "u2", "u2i4"];
+    let classes = ["top", "fixed", "on", "item", "step", "num", "gone"];
+    let mut seed: u64 = 0x1157;
+    let mut next = |n: usize| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed % n as u64) as usize
+    };
+    let mut page = Page::new(&many_lists(3), CSS_LISTS);
+    let mut partial = 0;
+    for _ in 0..150 {
+        for _ in 0..1 + next(2) {
+            let id = ids[next(ids.len())];
+            let class = (0..next(3))
+                .map(|_| classes[next(classes.len())])
+                .collect::<Vec<_>>()
+                .join(" ");
+            page.class(id, &class);
+        }
+        if page.frame().is_partial() {
+            partial += 1;
+        }
+    }
+    assert!(partial > 60, "{partial}");
+}

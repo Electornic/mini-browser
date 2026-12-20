@@ -51,6 +51,10 @@ pub(crate) struct CounterState {
     /// matches these again — their pseudo-elements' counters and
     /// attributes can't be replayed from what it keeps).
     pub(crate) pseudo_hosts: std::collections::HashSet<NodeId>,
+    /// A pseudo-element changed or read a counter in this pass (not only
+    /// an attribute) — what a pass the counters don't reach can't replay
+    /// (compat round 9 1c).
+    pub(crate) pseudo_counted: bool,
 }
 
 #[derive(Debug)]
@@ -242,6 +246,7 @@ impl CounterState {
             .any(|name| values.contains_key(*name))
         {
             self.pseudo_hosts.insert(host);
+            self.pseudo_counted = true;
         }
         if self.hidden > 0 {
             return;
@@ -281,6 +286,14 @@ impl CounterState {
             )
         }) {
             self.pseudo_hosts.insert(host);
+        }
+        if items.iter().chain(alt.into_iter().flatten()).any(|item| {
+            matches!(
+                item,
+                ContentItem::Counter { .. } | ContentItem::Counters { .. }
+            )
+        }) {
+            self.pseudo_counted = true;
         }
         items
             .iter()
