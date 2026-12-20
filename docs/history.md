@@ -6,6 +6,7 @@
 
 원래 자리: `AGENTS.md` "Build / Test / Lint Commands" 의 기준선 줄(2026-12-06 까지). 앞으로 테스트 수가 바뀌면 `AGENTS.md` 의 한 줄을 고치고 여기에 한 줄을 덧붙인다(최신이 위).
 
+- 2026-12-20 **9차 1c 카운터가 닿지 않는 부분 스타일은 목록을 걷지 않음**(`r9-quiet-lists`, Codex 1차 포함) — 2002: +6 — `mb-style` `style::tests::restyle` +6(`a_change_outside_every_list_leaves_the_lists_unwalked`·`a_change_that_starts_counting_outside_the_lists_runs_whole`·`hiding_a_list_or_what_holds_one_still_renumbers`·`pseudo_elements_counting_anywhere_keep_the_lists_walked`·`random_frames_around_many_lists_match_a_whole_pass`·`a_change_inside_a_list_item_keeps_the_markers_it_walks_through`). 바꾼 단언 0. 클라우드 리눅스에선 `inline_lines` 4개가 여전히 실패(글꼴 환경).
 - 2026-12-20 **9차 1b 입력칸 `value` 도 부분 스타일**(`r9-value-restyle`) — 1996: +4 — `mb-style` `style::tests::restyle` +3(`a_typed_value_no_selector_reads_restyles_partly`·`a_value_a_selector_or_another_element_reads_runs_whole`·`generated_content_reading_the_value_follows_it`) · `mb-page` `main_tests` `view_paths` +1(`a_keystroke_whose_handler_changes_the_page_styles_again_partly`). 바꾼 단언 0. 클라우드 리눅스에선 `inline_lines` 4개가 여전히 실패(글꼴 환경).
 - 2026-12-20 **9차 0b 경계가 왜 없는지 진단**(`r9-boundary-why`) — 1992: +2 — `mb-render` `view::tests` 2(`boundary_misses_are_empty_exactly_where_a_box_is_a_boundary`·`an_unbounded_change_names_what_each_ancestor_misses`). 바꾼 단언 0. 클라우드 리눅스에선 `inline_lines` 4개가 여전히 실패(글꼴 환경).
 - 2026-12-20 **8차 판정 + 쉬기 규칙**(`r8-final`) — 1990: ±0 — 바꾼 시험: `view_paths::a_page_whose_style_passes_run_whole_stops_keeping_them_for_a_while` 가 글 바뀜 넷은 쉬게 하지 않음, 시트가 부른 전체 셋 뒤 8 번 쉬고 쉰 것도 보고됨을 확인.
