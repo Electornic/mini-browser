@@ -93,3 +93,13 @@ fn a_move_that_rounds_no_coordinate_is_exact() {
     // 0.1 has bits no f32 near 1,300 keeps.
     assert!(!moves_exactly(&tree, 0.0, 0.1));
 }
+
+#[test]
+fn the_layout_cache_is_on_unless_turned_off() {
+    use super::super::reuse::on_for;
+    assert!(on_for(None));
+    assert!(on_for(Some("1")));
+    assert!(on_for(Some("")));
+    assert!(!on_for(Some("0")));
+    assert!(!on_for(Some(" 0 ")));
+}

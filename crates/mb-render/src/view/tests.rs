@@ -2138,7 +2138,7 @@ fn random_frames_with_the_layout_cache_stay_the_whole_builds() {
 }
 
 #[test]
-fn the_layout_cache_is_off_unless_asked() {
+fn the_layout_cache_turned_off_keeps_no_records() {
     layout::reuse::force(Some(false));
     let view = page_view(&sections(&[]), REUSE_CSS);
     layout::reuse::force(None);
