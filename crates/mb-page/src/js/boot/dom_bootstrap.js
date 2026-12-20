@@ -639,25 +639,49 @@
             // first of the two tokens keeps its spot, later copies go.
             // Same token errors as `add` (SyntaxError).
             replace: function (token, newToken) {
+                // Plain loops and string indexing only: a page may have
+                // replaced `Array.prototype` methods or `String` by now
+                // (docs/gotchas/js.md).
                 if (arguments.length < 2) {
                     throw new TypeError("Failed to execute 'replace' on 'DOMTokenList': 2 arguments required.");
                 }
-                token = String(token);
-                newToken = String(newToken);
-                [token, newToken].forEach(function (t) {
+                token = '' + token;
+                newToken = '' + newToken;
+                function isSpace(c) {
+                    return c === ' ' || c === '\t' || c === '\n' || c === '\f' || c === '\r';
+                }
+                function check(t) {
                     if (t === '') throw new SyntaxError('classList: token must not be empty');
-                    if (/[\t\n\f\r ]/.test(t)) throw new SyntaxError('classList: token must not contain whitespace');
-                });
+                    for (var i = 0; i < t.length; i++) {
+                        if (isSpace(t[i])) throw new SyntaxError('classList: token must not contain whitespace');
+                    }
+                }
+                check(token);
+                check(newToken);
                 var raw = globalThis.__mb_elem_get_attribute(nodeId, 'class');
                 if (raw == null) return false;
-                var tokens = String(raw).split(/[\t\n\f\r ]+/).filter(function (t) { return t !== ''; });
-                if (tokens.indexOf(token) === -1) return false;
-                var out = [];
-                tokens.forEach(function (t) {
-                    var keep = t === token ? newToken : t;
-                    if (out.indexOf(keep) === -1) out.push(keep);
-                });
-                globalThis.__mb_elem_set_attribute(nodeId, 'class', out.join(' '));
+                raw = '' + raw;
+                var tokens = [], n = 0, cur = '';
+                for (var i = 0; i <= raw.length; i++) {
+                    if (i === raw.length || isSpace(raw[i])) {
+                        if (cur !== '') { tokens[n++] = cur; cur = ''; }
+                    } else {
+                        cur += raw[i];
+                    }
+                }
+                var found = false, out = [], m = 0, joined = '';
+                for (var j = 0; j < n; j++) {
+                    var keep = tokens[j];
+                    if (keep === token) { found = true; keep = newToken; }
+                    var seen = false;
+                    for (var k = 0; k < m; k++) if (out[k] === keep) { seen = true; break; }
+                    if (!seen) {
+                        out[m++] = keep;
+                        joined += (joined === '' ? '' : ' ') + keep;
+                    }
+                }
+                if (!found) return false;
+                globalThis.__mb_elem_set_attribute(nodeId, 'class', joined);
                 return true;
             },
         };
