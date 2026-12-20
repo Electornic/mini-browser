@@ -41,6 +41,11 @@
 // the cache missed, style·layout·tables·paint·links ms) and, with
 // MB_VIEW_DIFF=1, what the rebuild changed — restyled boxes, the
 // properties and whether all were paint-only, boxes that moved.
+// Round 9 0b: with MB_VIEW_DIFF=1, a change with no boundary above it
+// names its nearest ancestors and the boundary rules each fails (`why …`
+// on the frame's line), and the summary counts those rules over the frames
+// after the page opened — with the ones an ancestor fails alone ("one rule
+// away").
 // MB_INCREMENTAL_CHECK=1 builds every fast-path frame whole too and counts
 // the differences (round 8 D5).
 // MB_REPLAY_WINDOW=WxH (round 8 4b′, default 800x600 — mb-shell's window)
@@ -107,6 +112,37 @@ struct Sample {
     /// — the shell drops it once the frame is presented; not in
     /// `total_ms`). `None` when nothing was retired.
     freed_ms: Option<f64>,
+    /// With MB_VIEW_DIFF=1, each changed box the frame found no boundary
+    /// above (round 9 0b).
+    unbounded: Vec<Unbounded>,
+}
+
+/// Why one changed box found no layout boundary above it (round 9 0b):
+/// the rules its nearest ancestors fail, and those an ancestor fails alone
+/// (one rule away from being its boundary).
+struct Unbounded {
+    why: std::collections::BTreeSet<&'static str>,
+    one_away: std::collections::BTreeSet<&'static str>,
+}
+
+fn unbounded(browser: &BrowserState) -> Vec<Unbounded> {
+    let report = browser.last_view_report();
+    let Some(changes) = &report.changes else {
+        return Vec::new();
+    };
+    changes
+        .boundaries
+        .misses
+        .values()
+        .map(|misses| Unbounded {
+            why: misses.iter().flat_map(|m| m.why.iter().copied()).collect(),
+            one_away: misses
+                .iter()
+                .filter(|m| m.why.len() == 1)
+                .map(|m| m.why[0])
+                .collect(),
+        })
+        .collect()
 }
 
 const SPIKE_MS: f64 = 50.0;
@@ -233,6 +269,7 @@ impl Replay {
         let view = describe_view(&self.browser);
         let partial = self.browser.last_view_report().partial;
         let restyle = self.browser.last_view_report().restyle;
+        let unbounded = unbounded(&self.browser);
         self.samples.push(Sample {
             phase,
             input: has_input,
@@ -244,6 +281,7 @@ impl Replay {
             partial,
             restyle,
             freed_ms,
+            unbounded,
         });
         self.browser.next_frame_delay(self.clock_ms())
     }
@@ -375,6 +413,20 @@ fn describe_view(browser: &BrowserState) -> String {
                 found.changed_outside.len(),
                 found.broken.len()
             ));
+            // Why the first of them found none (round 9 0b): its nearest
+            // ancestors, each with the rules it fails.
+            if let Some((key, misses)) = found.misses.iter().next() {
+                let chain: Vec<String> = misses
+                    .iter()
+                    .take(5)
+                    .map(|m| format!("{} [{}]", browser.node_label(m.key.node), m.why.join(", ")))
+                    .collect();
+                out.push_str(&format!(
+                    "; why {}: {}",
+                    browser.node_label(key.node),
+                    chain.join(" < ")
+                ));
+            }
         }
     }
     if let Some(Err(difference)) = &report.check {
@@ -527,6 +579,49 @@ fn summary(samples: &[Sample], off_frame: &[f64]) {
                 String::new()
             } else {
                 format!(", whole: {}", why.join(", "))
+            }
+        );
+    }
+    // Round 9 0b (MB_VIEW_DIFF=1): why changes found no boundary, after
+    // the page opened — each rule counted once a box over its nearest
+    // ancestors, and the rules an ancestor fails alone.
+    let after_open: Vec<&Sample> = samples
+        .iter()
+        .filter(|s| s.phase != "open" && !s.unbounded.is_empty())
+        .collect();
+    if !after_open.is_empty() {
+        let mut why: std::collections::BTreeMap<&str, usize> = Default::default();
+        let mut one_away: std::collections::BTreeMap<&str, usize> = Default::default();
+        let mut boxes = 0;
+        for s in &after_open {
+            for u in &s.unbounded {
+                boxes += 1;
+                for w in &u.why {
+                    *why.entry(w).or_default() += 1;
+                }
+                for w in &u.one_away {
+                    *one_away.entry(w).or_default() += 1;
+                }
+            }
+        }
+        let ranked = |counts: std::collections::BTreeMap<&str, usize>| {
+            let mut rows: Vec<(&str, usize)> = counts.into_iter().collect();
+            rows.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
+            rows.iter()
+                .map(|(w, n)| format!("{w} {n}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        println!(
+            "no boundary (round 9 0b): {boxes} boxes in {} frames after open; nearest {} ancestors miss: {}; \
+             one rule away: {}",
+            after_open.len(),
+            mb_page::view::MISSES_KEPT,
+            ranked(why),
+            if one_away.is_empty() {
+                "none".to_string()
+            } else {
+                ranked(one_away)
             }
         );
     }

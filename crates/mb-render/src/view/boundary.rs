@@ -42,6 +42,9 @@ pub struct Boundaries {
     /// Boundaries that are not boundaries any more in the new view (a box
     /// inside became fixed, or absolute under an unpositioned one).
     pub broken: BTreeSet<BoxKey>,
+    /// For each box of [`Boundaries::unbounded`], its nearest ancestors
+    /// and the boundary rules each fails (compat round 9 0b).
+    pub misses: BTreeMap<BoxKey, Vec<Miss>>,
 }
 
 impl Boundaries {
@@ -181,7 +184,7 @@ fn grid_columns_ignore_content(grid: &style::StyledNode) -> bool {
 /// What a planning pass found of each grid's columns
 /// ([`grid_columns_ignore_content`] reads every item): once per grid, however
 /// many boundaries sit in it.
-pub(super) type GridMemo = HashMap<*const style::StyledNode, bool>;
+pub(crate) type GridMemo = HashMap<*const style::StyledNode, bool>;
 
 fn width_from_outside(
     layout_box: &layout::LayoutBox,
@@ -360,6 +363,232 @@ pub(super) fn is_boundary(
         && keeps_its_positioned_descendants(layout_box)
 }
 
+/// Why `width_from_outside` says no, or `None` when it says yes — the
+/// same checks in the same order (compat round 9 0b diagnostics).
+fn width_miss(
+    layout_box: &layout::LayoutBox,
+    ancestors: &[&layout::LayoutBox],
+    grids: &mut GridMemo,
+) -> Option<&'static str> {
+    let Some(node) = layout_box.styled_node() else {
+        return Some("no styled node");
+    };
+    if !limit_ignores_content(node.value("min-width"))
+        || !limit_ignores_content(node.value("max-width"))
+    {
+        return Some("min/max-width reads content");
+    }
+    if matches!(
+        node.value("width"),
+        Some(css::Value::Length(_, css::Unit::Px))
+    ) {
+        return None;
+    }
+    let Some((parent, above)) = ancestors.split_last() else {
+        return matches!(
+            node.value("width"),
+            Some(css::Value::Keyword(k)) if !k.eq_ignore_ascii_case("auto")
+        )
+        .then_some("root width is a content keyword");
+    };
+    if !fills_its_container(node) {
+        return Some("width is neither px nor auto/%");
+    }
+    if keyword(node, "float").is_some_and(|f| f != "none") {
+        return Some("floated");
+    }
+    if matches!(
+        keyword(node, "position").as_deref(),
+        Some("absolute" | "fixed")
+    ) {
+        return Some("absolute or fixed");
+    }
+    if matches!(
+        keyword(node, "display").as_deref(),
+        Some("inline-block" | "inline-flex" | "inline-grid" | "inline-table" | "table" | "inline")
+    ) {
+        return Some("inline-level or table (shrink-to-fit width)");
+    }
+    match &parent.box_type {
+        layout::BoxType::BlockNode(_) => (!width_from_outside(parent, above, grids))
+            .then_some("its parent's width is not from outside"),
+        layout::BoxType::GridNode(grid) => {
+            if !*grids
+                .entry(grid as *const style::StyledNode)
+                .or_insert_with(|| grid_columns_ignore_content(grid))
+            {
+                Some("its grid's columns read content")
+            } else if !(keyword(node, "justify-self")
+                .is_none_or(|j| matches!(j.as_str(), "auto" | "normal" | "stretch"))
+                && keyword(grid, "justify-items")
+                    .is_none_or(|j| matches!(j.as_str(), "normal" | "stretch" | "legacy")))
+            {
+                Some("not stretched over its grid columns")
+            } else if !width_from_outside(parent, above, grids) {
+                Some("its parent's width is not from outside")
+            } else {
+                None
+            }
+        }
+        _ => Some("its width comes from a flex, table or inline parent"),
+    }
+}
+
+/// Every rule of [`is_layout_boundary_style`] that `node` fails, in order.
+fn style_misses(node: &style::StyledNode, out: &mut Vec<&'static str>) {
+    let clips = |axis: &str| {
+        let value = keyword(node, axis).or_else(|| keyword(node, "overflow"));
+        matches!(value.as_deref(), Some("hidden" | "auto" | "scroll"))
+    };
+    if matches!(node.node_type, dom::NodeType::Text(_)) {
+        out.push("a text box");
+        return;
+    }
+    if !limit_ignores_content(node.value("min-height"))
+        || !limit_ignores_content(node.value("max-height"))
+    {
+        out.push("min/max-height reads content");
+    }
+    if matches!(
+        node.value("height"),
+        Some(css::Value::Keyword(k)) if !k.eq_ignore_ascii_case("auto")
+    ) {
+        out.push("height is a content keyword");
+    }
+    if matches!(
+        node.value("height"),
+        Some(css::Value::Length(_, css::Unit::Percent))
+    ) || matches!(node.value("height"), Some(css::Value::Calc(calc)) if calc.has_percent())
+    {
+        out.push("a percentage height");
+    }
+    if !(clips("overflow-x") && clips("overflow-y")) {
+        out.push("overflow not clipped both ways");
+    }
+    if keyword(node, "float").is_some_and(|f| f != "none") {
+        out.push("floated");
+    }
+    if matches!(
+        keyword(node, "position").as_deref(),
+        Some("absolute" | "fixed")
+    ) {
+        out.push("absolute or fixed");
+    }
+    if keyword(node, "display").is_some_and(|d| {
+        matches!(
+            d.as_str(),
+            "inline" | "inline-block" | "inline-flex" | "inline-grid" | "contents" | "none"
+        ) || d.starts_with("table")
+            || d.starts_with("inline-table")
+    }) {
+        out.push("inline, contents or a table part");
+    }
+}
+
+/// Every rule of [`is_boundary`] that `layout_box` fails, in the order
+/// `is_boundary` checks them — empty exactly when it is one (compat round
+/// 9 0b: why daum's changes find no boundary). A diagnostic: `is_boundary`
+/// stays the one the partial layout uses.
+pub fn boundary_misses(
+    layout_box: &layout::LayoutBox,
+    ancestors: &[&layout::LayoutBox],
+    grids: &mut GridMemo,
+) -> Vec<&'static str> {
+    let mut out = Vec::new();
+    if !matches!(
+        layout_box.box_type,
+        layout::BoxType::BlockNode(_) | layout::BoxType::FlexNode(_) | layout::BoxType::GridNode(_)
+    ) {
+        out.push("not a block, flex or grid box");
+    }
+    if let Some(parent) = ancestors.last() {
+        match parent.box_type {
+            layout::BoxType::BlockNode(_) | layout::BoxType::GridNode(_) => {}
+            layout::BoxType::FlexNode(_) => {
+                if !layout_box.styled_node().is_some_and(flex_keeps_its_size) {
+                    out.push("a flex item the flex can resize");
+                }
+            }
+            _ => out.push("placed by a table or inline parent"),
+        }
+    }
+    match layout_box.styled_node() {
+        Some(node) => style_misses(node, &mut out),
+        None => out.push("no styled node"),
+    }
+    if let Some(why) = width_miss(layout_box, ancestors, grids) {
+        out.push(why);
+    }
+    if !keeps_its_positioned_descendants(layout_box) {
+        out.push("a fixed or unheld absolute box inside");
+    }
+    let mut seen = BTreeSet::new();
+    out.retain(|why| seen.insert(*why));
+    out
+}
+
+/// An ancestor of a box with no boundary above it, and the rules it fails
+/// (compat round 9 0b).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Miss {
+    pub key: BoxKey,
+    pub why: Vec<&'static str>,
+}
+
+/// How many of a changed box's ancestors [`Boundaries::misses`] keeps,
+/// nearest first.
+pub const MISSES_KEPT: usize = 8;
+
+/// For each box of `unbounded` in `root`, its nearest [`MISSES_KEPT`]
+/// ancestors (and the box itself first when it is in `hosts` — a box that
+/// could have been its own boundary) with the rules each fails.
+fn misses_above(
+    root: &layout::LayoutBox,
+    unbounded: &BTreeSet<BoxKey>,
+    hosts: &BTreeSet<BoxKey>,
+) -> BTreeMap<BoxKey, Vec<Miss>> {
+    let mut out: BTreeMap<BoxKey, Vec<Miss>> = BTreeMap::new();
+    if unbounded.is_empty() {
+        return out;
+    }
+    let mut grids = GridMemo::new();
+    let mut chain: Vec<&layout::LayoutBox> = Vec::new();
+    let mut stack: Vec<(&layout::LayoutBox, usize)> = vec![(root, 0)];
+    while let Some((b, depth)) = stack.pop() {
+        chain.truncate(depth);
+        if let Some(key) = b.styled_node().map(BoxKey::of)
+            && unbounded.contains(&key)
+            && !out.contains_key(&key)
+        {
+            let mut misses = Vec::new();
+            if hosts.contains(&key) {
+                misses.push(Miss {
+                    key,
+                    why: boundary_misses(b, &chain, &mut grids),
+                });
+            }
+            for i in (0..chain.len()).rev() {
+                if misses.len() >= MISSES_KEPT {
+                    break;
+                }
+                let Some(at) = chain[i].styled_node().map(BoxKey::of) else {
+                    continue;
+                };
+                misses.push(Miss {
+                    key: at,
+                    why: boundary_misses(chain[i], &chain[..i], &mut grids),
+                });
+            }
+            out.insert(key, misses);
+        }
+        chain.push(b);
+        for child in b.children.iter().rev() {
+            stack.push((child, depth + 1));
+        }
+    }
+    out
+}
+
 /// The nearest boundary above each box of `changed` in `root` — or at it,
 /// for the boxes of `hosts` (a box whose own style stayed, where a new box
 /// came in).
@@ -488,6 +717,7 @@ pub(super) fn boundaries(
             }
         }
     }
+    report.misses = misses_above(old, &report.unbounded, &hosts);
     // A boundary still has to be one in the new view: a box inside that
     // became fixed (or absolute under an unpositioned one) is placed
     // against something outside it.

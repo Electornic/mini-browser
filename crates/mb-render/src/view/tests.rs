@@ -1888,3 +1888,105 @@ fn a_change_inside_a_hidden_subtree_keeps_the_layout() {
     let outcome = partial_view(&page(""), &page("quiet"), css);
     assert!(outcome.is_partial(), "{outcome:?}");
 }
+
+// ---- compat round 9 0b: why a change finds no boundary ------------------
+
+/// Every box of `root` with its ancestors, depth first.
+fn each_box_with_ancestors<'a>(
+    root: &'a layout::LayoutBox,
+    visit: &mut dyn FnMut(&'a layout::LayoutBox, &[&'a layout::LayoutBox]),
+) {
+    fn walk<'a>(
+        b: &'a layout::LayoutBox,
+        chain: &mut Vec<&'a layout::LayoutBox>,
+        visit: &mut dyn FnMut(&'a layout::LayoutBox, &[&'a layout::LayoutBox]),
+    ) {
+        visit(b, chain);
+        chain.push(b);
+        for child in &b.children {
+            walk(child, chain, visit);
+        }
+        chain.pop();
+    }
+    walk(root, &mut Vec::new(), visit);
+}
+
+#[test]
+fn boundary_misses_are_empty_exactly_where_a_box_is_a_boundary() {
+    let pages = [
+        toc(""),
+        r#"<html><body><div class="row"><nav><ul><li>one</li></ul><p>two</p></nav>
+           <main><p>article <span>inline</span></p><table><tr><td>cell</td></tr></table>
+           <div class="abs"><p>out</p></div><div class="fl">float</div></main></div></body></html>"#
+            .to_string(),
+    ];
+    let sheets = [
+        "",
+        ".row { display: flex } nav { width: 120px; height: 200px; overflow: auto; flex: none }",
+        ".row { display: flex } nav { width: 120px; height: 200px; flex: none }",
+        // Only the flex can resize it.
+        ".row { display: flex } nav { width: 120px; height: 200px; overflow: auto }",
+        ".row { display: flex } nav { overflow: auto; height: 200px }",
+        ".row { display: grid; grid-template-columns: auto 1fr } nav { overflow: auto; height: 200px }",
+        ".row { display: grid; grid-template-columns: 120px minmax(0, 1fr) } \
+         nav { overflow: hidden auto; max-height: 200px } main { overflow: hidden }",
+        ".row { display: flex } nav { width: 120px; height: 200px; overflow: auto; flex: none } \
+         li { position: fixed }",
+        "main { overflow: hidden; min-width: max-content } nav { overflow: hidden }",
+        "main { position: relative; overflow: hidden } .abs { position: absolute; overflow: auto } \
+         .fl { float: left; overflow: hidden } p { overflow: hidden; width: 50% }",
+        "body { overflow: hidden } main { overflow: auto; width: max-content } \
+         nav { overflow: clip; height: 50% } p { overflow: scroll; min-height: min-content }",
+        ".row { display: grid; grid-template-columns: 100px 100px; justify-items: center } \
+         nav, main { overflow: hidden } td { overflow: hidden }",
+    ];
+    let mut boundaries = 0;
+    for page in &pages {
+        for css in sheets {
+            let view = page_view(page, css);
+            let mut grids = boundary::GridMemo::new();
+            let mut grids_too = boundary::GridMemo::new();
+            each_box_with_ancestors(&view.layout_root, &mut |b, ancestors| {
+                let is = boundary::is_boundary(b, ancestors, &mut grids);
+                let misses = boundary::boundary_misses(b, ancestors, &mut grids_too);
+                boundaries += usize::from(is);
+                assert_eq!(
+                    is,
+                    misses.is_empty(),
+                    "{css}: {:?} misses {misses:?}",
+                    b.styled_node().map(|n| &n.node_type)
+                );
+            });
+        }
+    }
+    // Not vacuous: some boxes are boundaries, most are not.
+    assert!(boundaries > 5, "{boundaries}");
+}
+
+#[test]
+fn an_unbounded_change_names_what_each_ancestor_misses() {
+    // No clip on the sidebar: one rule away from a boundary.
+    let css = ".row { display: block } nav { width: 120px } \
+               .on { font-weight: bold; padding-left: 12px }";
+    let before = page_view(&toc(""), css);
+    let after = page_view(&toc("on"), css);
+    let found = style_changes(&before.layout_root, &after.layout_root).boundaries;
+    let li = key_of_tag(&before.layout_root, "li").unwrap();
+    let nav = key_of_tag(&before.layout_root, "nav").unwrap();
+    assert!(found.unbounded.contains(&li), "{found:?}");
+    let misses = &found.misses[&li];
+    assert!(
+        !misses.is_empty() && misses.len() <= MISSES_KEPT,
+        "{misses:?}"
+    );
+    // Nearest first: the list, then the nav.
+    let at_nav = misses.iter().find(|m| m.key == nav).expect("nav listed");
+    assert_eq!(at_nav.why, ["overflow not clipped both ways"], "{misses:?}");
+    // A bounded change lists none.
+    let css = ".row { display: flex } nav { width: 120px; height: 200px; overflow: auto; flex: none } \
+               .on { font-weight: bold; padding-left: 12px }";
+    let before = page_view(&toc(""), css);
+    let after = page_view(&toc("on"), css);
+    let found = style_changes(&before.layout_root, &after.layout_root).boundaries;
+    assert!(found.would_hold() && found.misses.is_empty(), "{found:?}");
+}
