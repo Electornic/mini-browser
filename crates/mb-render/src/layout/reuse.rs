@@ -405,6 +405,18 @@ pub(super) fn take(
         {
             return None;
         }
+        // Where the box sits now against where its layout put it, then
+        // where it goes.
+        let moved_x = slot.dimensions.content.x - record.content.x;
+        let moved_y = slot.dimensions.content.y - record.content.y;
+        let dx = parent_x - (record.parent_x + moved_x);
+        let dy = *cursor - (record.start + moved_y);
+        // A box near the coordinate limit may have been clamped apart from
+        // its children (`saturate_layout`): moving it would not undo that
+        // (Codex review on PR #45).
+        if !super::far_from_the_coordinate_limit(slot, dx, dy) {
+            return None;
+        }
         let mut taken = std::mem::replace(
             slot,
             LayoutBox {
@@ -413,12 +425,6 @@ pub(super) fn take(
                 children: Vec::new(),
             },
         );
-        // Where the box sits now against where its layout put it, then
-        // where it goes.
-        let moved_x = taken.dimensions.content.x - record.content.x;
-        let moved_y = taken.dimensions.content.y - record.content.y;
-        let dx = parent_x - (record.parent_x + moved_x);
-        let dy = *cursor - (record.start + moved_y);
         if dx != 0.0 || dy != 0.0 {
             shift_layout_subtree(&mut taken, dx, dy);
         }

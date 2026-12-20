@@ -1029,32 +1029,40 @@ fn layout_inline_block_node_as(
     let own_height = definite_height(node);
     let ratio_height = ratio_content_height(node, content_width, available_width);
     let cb_height = own_height.or(ratio_height.map(|h| clamp_height(node, h)));
+    // Under a blocking change or a clamp, nothing below comes from the
+    // last frame (compat round 9 2단계 C1, as in `layout_block_box` — Codex
+    // review on PR #45).
+    let clamps = super::line_clamp::line_clamp(node).is_some();
     let (mut children, mut auto_content_height) = with_containing_block_height(cb_height, || {
-        if is_flex_container(node) {
-            layout_flex_children(node, &node.children, content_x, content_y, content_width)
-        } else if is_grid_container(node) {
-            layout_grid_children(node, &node.children, content_x, content_y, content_width)
-        } else if uses_inline_flow(node) {
-            let align = inline_align_for(node);
-            let indent = text_indent(node, content_width);
-            layout_inline_children(
-                &node.children,
-                content_x,
-                content_y,
-                content_width,
-                align,
-                indent,
-            )
-        } else {
-            // The same block flow a block runs (compat round 7 3c, live-qa
-            // G1a): inline runs grouped into line boxes, inter-element
-            // whitespace dropped, floats placed, sibling margins collapsed.
-            // Each child used to be laid out on its own — a whitespace text
-            // node between two blocks became a line of its own (enwiki's
-            // header was 256px tall for Chrome's ~80), and floats were
-            // stacked as blocks.
-            layout_block_flow_children(node, content_x, content_y, content_width, false)
-        }
+        super::reuse::under_clamp(clamps, || {
+            super::reuse::below(node, || {
+                if is_flex_container(node) {
+                    layout_flex_children(node, &node.children, content_x, content_y, content_width)
+                } else if is_grid_container(node) {
+                    layout_grid_children(node, &node.children, content_x, content_y, content_width)
+                } else if uses_inline_flow(node) {
+                    let align = inline_align_for(node);
+                    let indent = text_indent(node, content_width);
+                    layout_inline_children(
+                        &node.children,
+                        content_x,
+                        content_y,
+                        content_width,
+                        align,
+                        indent,
+                    )
+                } else {
+                    // The same block flow a block runs (compat round 7 3c, live-qa
+                    // G1a): inline runs grouped into line boxes, inter-element
+                    // whitespace dropped, floats placed, sibling margins collapsed.
+                    // Each child used to be laid out on its own — a whitespace text
+                    // node between two blocks became a line of its own (enwiki's
+                    // header was 256px tall for Chrome's ~80), and floats were
+                    // stacked as blocks.
+                    layout_block_flow_children(node, content_x, content_y, content_width, false)
+                }
+            })
+        })
     });
 
     // `-webkit-line-clamp` (compat round 5 4c): the auto height stops at

@@ -2140,3 +2140,30 @@ fn the_layout_cache_is_off_unless_asked() {
     layout::reuse::force(None);
     assert!(view.layout_records.is_empty());
 }
+
+#[test]
+fn an_inline_blocks_changed_values_reach_the_blocks_inside_it() {
+    // Codex review on PR #45: the change walk stops at the inline-block;
+    // its paragraphs (the same nodes) take its new font size.
+    let page = |class: &str| {
+        format!(
+            "<html><body><i class=\"fix\">top</i><span>text <div class=\"ib {class}\"><p>one</p><p>two</p></div> more</span></body></html>"
+        )
+    };
+    let css = format!("{REUSE_CSS} .ib {{ display: inline-block; width: 200px }}");
+    reused_steps(&[page(""), page("big"), page("")], &css);
+}
+
+#[test]
+fn a_box_once_past_the_coordinate_limit_is_laid_out_again() {
+    // Codex review on PR #45: past the limit its children were clamped
+    // onto one coordinate; moved back, they must come apart again.
+    let page = |class: &str| {
+        format!(
+            "<html><body><i class=\"fix\">top</i><div class=\"{class}\"></div><div class=\"{class}\"></div>\
+             <section><p>one</p><p>two</p><p>three</p></section></body></html>"
+        )
+    };
+    let css = format!("{REUSE_CSS} .huge {{ height: 33554431px }}");
+    reused_steps(&[page("huge"), page(""), page("huge"), page("")], &css);
+}
