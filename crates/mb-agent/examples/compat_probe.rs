@@ -66,6 +66,9 @@ mod shadow_probe;
 // Round 7 0c: overlapping painted text.
 #[path = "compat_support/overlap.rs"]
 mod overlap;
+// 10th survey: APIs the page's scripts name, media/frame elements.
+#[path = "compat_support/platform_refs.rs"]
+mod platform_refs;
 use css_report::*;
 use layout_anomalies::*;
 use reachability::*;
@@ -316,6 +319,17 @@ fn main() {
         .then(|| shadow_probe::found_and_reached(&shadow_list7, &whole, &reach_ctx));
 
     let cache = net::survey_stats();
+    // 10th survey (docs/compat-survey10.md): the served scripts' API names
+    // and the final document's media / frame elements.
+    let cache_dir = std::env::var_os("MB_NET_CACHE").map(PathBuf::from);
+    let round10 = Round10 {
+        refs: platform_refs::scan_served(&cache, cache_dir.as_deref()),
+        tags: platform_refs::tags(&document),
+    };
+    if let Some(refs) = &round10.refs {
+        write(&out, "apis10.txt", &refs.render());
+    }
+    write(&out, "tags10.txt", &round10.tags.render());
     let console_errors = viewport
         .console
         .iter()
@@ -565,6 +579,7 @@ fn main() {
         details,
         round6: &round6,
         round7: &round7,
+        round10: &round10,
     };
     let mut row = Row::default();
     push_columns(&mut row, Some(&columns));
@@ -574,6 +589,7 @@ fn main() {
 struct Columns<'a> {
     round6: &'a Round6,
     round7: &'a Round7,
+    round10: &'a Round10,
     js5: &'a classify::JsVerdict,
     details: ClosedDetails,
     defined: &'a defined_probe::DefinedProbe,
@@ -884,6 +900,51 @@ fn push_columns(row: &mut Row, columns: Option<&Columns>) {
     push_columns6(row, columns);
     // Round 7 step 0 (docs/compat-round7.md) — after round 6's.
     push_columns7(row, columns);
+    // 10th survey (docs/compat-survey10.md) — after round 7's.
+    push_columns10(row, columns);
+}
+
+/// What the 10th survey adds to a run's row.
+struct Round10 {
+    /// `None` without `MB_NET_CACHE` (nothing to read the scripts from).
+    refs: Option<platform_refs::ApiRefs>,
+    tags: platform_refs::Tags,
+}
+
+/// 10th survey columns: the APIs the served scripts name that the engine
+/// lacks or stubs (`api_refs10`, empty without a cache), how much was
+/// scanned, and the final document's media / frame elements.
+fn push_columns10(row: &mut Row, columns: Option<&Columns>) {
+    let mut col = |name: &'static str, value: &dyn Fn(&Columns) -> String| {
+        row.push(name, &columns.map(value).unwrap_or_default());
+    };
+    col("api_refs10", &|c| {
+        c.round10
+            .refs
+            .as_ref()
+            .map(|r| r.missing_names().join(","))
+            .unwrap_or_default()
+    });
+    col("scripts_scanned10", &|c| {
+        c.round10
+            .refs
+            .as_ref()
+            .map(|r| format!("{}/{}", r.bodies, r.bytes))
+            .unwrap_or_default()
+    });
+    for (name, tag) in [
+        ("tag_video10", "video"),
+        ("tag_audio10", "audio"),
+        ("tag_canvas10", "canvas"),
+        ("tag_iframe10", "iframe"),
+        ("tag_embed10", "embed"),
+    ] {
+        col(name, &|c| c.round10.tags.count(tag).to_string());
+    }
+    col("iframe_hosts10", &|c| c.round10.tags.frame_hosts_column());
+    col("shadow_hosts10", &|c| {
+        c.round10.tags.shadow_hosts.to_string()
+    });
 }
 
 /// Round 7 step 0 columns: 0c the overlapping painted text pairs (and the

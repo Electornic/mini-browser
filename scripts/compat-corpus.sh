@@ -14,7 +14,7 @@
 #   scripts/compat-corpus.sh refetch-list LABEL [NAME…]
 #   MB_NET_CACHE=$PWD/compat-cache/net scripts/compat-corpus.sh record --refetch LIST
 #
-# Sites come from scripts/compat-sites.tsv. Outputs (all git-ignored):
+# Sites come from scripts/compat-sites.tsv (or $COMPAT_SITES). Outputs (all git-ignored):
 #   compat-cache/corpus/recorded.tsv        name, url, robots verdict, rule, http code, date — written by record
 #   compat-cache/corpus/robots/<name>.txt   the robots.txt that verdict came from (+ .code = HTTP status)
 #   compat-cache/corpus/<LABEL>/<name>/     compat_probe output + stdout/stderr ("record" for the recording run)
@@ -37,7 +37,11 @@
 set -euo pipefail
 
 ROOT=$(git rev-parse --show-toplevel)
-SITES=$ROOT/scripts/compat-sites.tsv
+# COMPAT_SITES: another site list in the same format (the 10th survey's
+# scripts/compat-sites-survey10.tsv) — pair it with its own
+# COMPAT_CORPUS_DIR and MB_NET_CACHE so the frozen corpus isn't touched.
+SITES=${COMPAT_SITES:-$ROOT/scripts/compat-sites.tsv}
+[[ -f $SITES ]] || { echo "compat-corpus: no site list $SITES" >&2; exit 1; }
 # COMPAT_CORPUS_DIR: another (git-ignored) corpus directory — for trying
 # the tooling against a loopback server without touching the real records.
 CORPUS=${COMPAT_CORPUS_DIR:-$ROOT/compat-cache/corpus}

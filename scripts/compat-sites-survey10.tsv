@@ -1,0 +1,25 @@
+# 10th survey (docs/compat-survey10.md) — community, video and map sites, the first screen without signing in.
+# Same format as compat-sites.tsv (name<TAB>url<TAB>expected controls), read with COMPAT_SITES=this file and its own
+# COMPAT_CORPUS_DIR / MB_NET_CACHE (compat-cache/survey10/…) so the frozen corpus stays as it is.
+# Expected controls are left empty: the question is what stops each page, not whether its controls are found, and
+# they would have to be checked against each site's own markup first (compat-sites.tsv header rule).
+# naverblog: any public blog works — if this one is gone, use another public blog's home and say so in the doc.
+naverblog-home	https://section.blog.naver.com/	
+naverblog	https://blog.naver.com/naver_diary	
+instagram	https://www.instagram.com/instagram/	
+threads	https://www.threads.com/@threads	
+x	https://x.com/X	
+dcinside	https://gall.dcinside.com/board/lists/?id=programming	
+reddit	https://www.reddit.com/r/rust/	
+fmkorea	https://www.fmkorea.com/	
+theqoo	https://theqoo.net/hot	
+ruliweb	https://bbs.ruliweb.com/	
+clien	https://www.clien.net/service/	
+youtube	https://www.youtube.com/	
+youtube-watch	https://www.youtube.com/watch?v=jNQXAC9IVRw	
+chzzk	https://chzzk.naver.com/	
+twitch	https://www.twitch.tv/	
+soop	https://www.sooplive.co.kr/	
+navermap	https://map.naver.com/	
+kakaomap	https://map.kakao.com/	
+googlemaps	https://www.google.com/maps	
