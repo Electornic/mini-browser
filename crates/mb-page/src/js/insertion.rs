@@ -503,6 +503,7 @@ fn style_target(env: &Env, id: u32) -> Option<(NodeId, String)> {
 
 /// A CSSOM edit changed what the cascade reads: restyle (every
 /// revision-keyed cache sees it — links.rs).
+#[track_caller]
 fn touch(env: &Env) {
     env.dom.borrow_mut().touch();
 }

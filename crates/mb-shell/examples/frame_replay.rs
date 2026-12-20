@@ -46,6 +46,10 @@
 // on the frame's line), and the summary counts those rules over the frames
 // after the page opened — with the ones an ancestor fails alone ("one rule
 // away").
+// Round 9 1a: a built view's line says what first made the change log
+// opaque since the last view (`log opaque: touch at <file>:<line>` — the
+// caller of the document method that touched — or `over 64 attributes`),
+// and the summary counts them after the page opened.
 // MB_INCREMENTAL_CHECK=1 builds every fast-path frame whole too and counts
 // the differences (round 8 D5).
 // MB_REPLAY_WINDOW=WxH (round 8 4b′, default 800x600 — mb-shell's window)
@@ -108,6 +112,9 @@ struct Sample {
     partial: Option<mb_page::view::PartialOutcome>,
     /// How a style pass started from the last one went (round 8 3단계).
     restyle: Option<mb_page::style::Restyle>,
+    /// What first made the change log opaque before a built view (round
+    /// 9 1a).
+    log_opaque: Option<String>,
     /// Freeing the view a rebuild let go of, after the frame (round 8 1d
     /// — the shell drops it once the frame is presented; not in
     /// `total_ms`). `None` when nothing was retired.
@@ -269,6 +276,7 @@ impl Replay {
         let view = describe_view(&self.browser);
         let partial = self.browser.last_view_report().partial;
         let restyle = self.browser.last_view_report().restyle;
+        let log_opaque = self.browser.last_view_report().log_opaque.clone();
         let unbounded = unbounded(&self.browser);
         self.samples.push(Sample {
             phase,
@@ -280,6 +288,7 @@ impl Replay {
             view,
             partial,
             restyle,
+            log_opaque,
             freed_ms,
             unbounded,
         });
@@ -366,6 +375,10 @@ fn describe_view(browser: &BrowserState) -> String {
             out.push_str(&format!(" | partial style no: {why}"))
         }
         None => {}
+    }
+    // Round 9 1a: what the change log couldn't read past.
+    if let Some(opaque) = &report.log_opaque {
+        out.push_str(&format!(" | log opaque: {opaque}"));
     }
     if let Some(changes) = &report.changes {
         let props: Vec<String> = changes
@@ -580,6 +593,27 @@ fn summary(samples: &[Sample], off_frame: &[f64]) {
             } else {
                 format!(", whole: {}", why.join(", "))
             }
+        );
+    }
+    // Round 9 1a: what first made the change log opaque before each built
+    // view after the page opened — what kept a style pass from starting
+    // from the last one.
+    let mut opaque: std::collections::BTreeMap<&str, usize> = Default::default();
+    for s in samples.iter().filter(|s| s.phase != "open") {
+        if let Some(why) = &s.log_opaque {
+            *opaque.entry(why).or_default() += 1;
+        }
+    }
+    if !opaque.is_empty() {
+        let mut rows: Vec<(&str, usize)> = opaque.into_iter().collect();
+        rows.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
+        println!(
+            "change log opaque (round 9 1a), built views after open: {}",
+            rows.iter()
+                .take(8)
+                .map(|(w, n)| format!("{w} {n}"))
+                .collect::<Vec<_>>()
+                .join(", ")
         );
     }
     // Round 9 0b (MB_VIEW_DIFF=1): why changes found no boundary, after

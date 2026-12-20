@@ -108,6 +108,11 @@ pub struct ViewReport {
     /// How a style pass started from the last one went (compat round 8
     /// 3단계): partly, or whole and why.
     pub restyle: Option<style::Restyle>,
+    /// What first made the document's change log opaque since the last
+    /// view, when a view was built (compat round 9 1a): the change a
+    /// partial style pass couldn't read past — "not only attributes
+    /// changed".
+    pub log_opaque: Option<String>,
 }
 
 impl BrowserState {
@@ -182,6 +187,7 @@ impl BrowserState {
             check,
             partial: None,
             restyle: None,
+            log_opaque: None,
         };
     }
 
@@ -215,6 +221,7 @@ impl BrowserState {
             check,
             partial,
             restyle,
+            log_opaque: None,
         };
     }
 

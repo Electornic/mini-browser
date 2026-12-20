@@ -22,6 +22,33 @@ pub struct ChangeLog {
     attributes: Vec<(NodeId, String, Option<String>)>,
     /// Something changed that the log can't undo.
     opaque: bool,
+    /// The first such change since the mark (compat round 9 1a).
+    why: Option<Opaque>,
+}
+
+/// What first made a [`ChangeLog`] opaque since the mark.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Opaque {
+    /// A plain [`Document::touch`] — a node attached or removed, text, a
+    /// state the document keeps — called from here (the caller of the
+    /// document's method that touched).
+    Touch(&'static std::panic::Location<'static>),
+    /// More than [`MAX_ENTRIES`] attributes written; this one was the
+    /// first that didn't fit.
+    Overflow { node: NodeId, name: String },
+}
+
+impl std::fmt::Display for Opaque {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Opaque::Touch(at) => write!(f, "touch at {}:{}", at.file(), at.line()),
+            Opaque::Overflow { node, name } => write!(
+                f,
+                "over {MAX_ENTRIES} attributes ({name} on node {})",
+                node.raw()
+            ),
+        }
+    }
 }
 
 impl PartialEq for ChangeLog {
@@ -45,8 +72,9 @@ impl std::fmt::Debug for ChangeLog {
 }
 
 impl ChangeLog {
-    pub(super) fn opaque(&mut self) {
+    pub(super) fn opaque(&mut self, at: &'static std::panic::Location<'static>) {
         self.opaque = true;
+        self.why.get_or_insert(Opaque::Touch(at));
     }
 
     fn note(&mut self, node: NodeId, name: &str, before: Option<&str>) {
@@ -60,6 +88,10 @@ impl ChangeLog {
         }
         if self.attributes.len() >= MAX_ENTRIES {
             self.opaque = true;
+            self.why.get_or_insert(Opaque::Overflow {
+                node,
+                name: name.to_string(),
+            });
             self.attributes.clear();
             return;
         }
@@ -100,6 +132,13 @@ impl Document {
         (!self.change_log.opaque).then_some(self.change_log.attributes.as_slice())
     }
 
+    /// What first made the log opaque since [`Self::mark_changes`] —
+    /// `None` while it can still tell (diagnostics, compat round 9 1a:
+    /// `frame_replay` prints it beside a whole style pass).
+    pub fn opaque_reason(&self) -> Option<&Opaque> {
+        self.change_log.why.as_ref()
+    }
+
     /// [`Self::changes_reverted`], not counting attribute `name` of `node`
     /// (a typed value the caller repaints itself — compat round 7 4e).
     pub fn changes_reverted_except_attribute(&self, node: NodeId, name: &str) -> bool {
@@ -120,7 +159,7 @@ impl Document {
 
 #[cfg(test)]
 mod tests {
-    use crate::dom::{AttrMap, Document};
+    use crate::dom::{AttrMap, Document, Opaque};
 
     fn doc_with_div() -> (Document, crate::dom::NodeId) {
         let mut doc = Document::new();
@@ -163,6 +202,45 @@ mod tests {
         // A new mark starts over.
         doc.mark_changes();
         assert!(doc.changes_reverted());
+    }
+
+    #[test]
+    fn the_first_change_it_cannot_undo_is_named() {
+        let (mut doc, div) = doc_with_div();
+        assert_eq!(doc.opaque_reason(), None);
+        set(&mut doc, div, "class", Some("b"));
+        assert_eq!(doc.opaque_reason(), None);
+        let text = doc.create_text("t");
+        doc.append_child(div, text).unwrap();
+        let line = line!() - 1;
+        doc.touch();
+        // The first one stands: the append, here.
+        match doc.opaque_reason() {
+            Some(Opaque::Touch(at)) => {
+                assert!(at.file().ends_with("change_log.rs"), "{}", at.file());
+                assert_eq!(at.line(), line);
+            }
+            other => panic!("{other:?}"),
+        }
+        doc.mark_changes();
+        assert_eq!(doc.opaque_reason(), None);
+        // Too many attributes: the first that didn't fit.
+        for i in 0..70 {
+            set(&mut doc, div, &format!("data-{i}"), Some("x"));
+        }
+        assert_eq!(
+            doc.opaque_reason(),
+            Some(&Opaque::Overflow {
+                node: div,
+                name: "data-64".into()
+            })
+        );
+        assert!(
+            doc.opaque_reason()
+                .unwrap()
+                .to_string()
+                .starts_with("over 64 attributes (data-64")
+        );
     }
 
     #[test]

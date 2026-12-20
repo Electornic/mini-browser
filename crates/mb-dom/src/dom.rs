@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 
 mod change_log;
+pub use change_log::Opaque;
 mod shadow;
 pub use shadow::SlotMemo;
 
@@ -401,9 +402,12 @@ impl Document {
     /// their own; external callers that go through `element_data_mut` or
     /// `get_mut` to write attributes / children must call this themselves
     /// after the write so the cache invariant survives.
+    #[track_caller]
     pub fn touch(&mut self) {
-        // A change the attribute log can't undo (compat round 8 1b).
-        self.change_log.opaque();
+        // A change the attribute log can't undo (compat round 8 1b) — and
+        // where it came from (round 9 1a: hani's scroll frames ran whole
+        // with only same-value writes in sight).
+        self.change_log.opaque(std::panic::Location::caller());
         self.revision = self.revision.wrapping_add(1);
     }
 
@@ -458,6 +462,7 @@ impl Document {
         language
     }
 
+    #[track_caller]
     pub fn set_default_language(&mut self, language: Option<String>) {
         if self.default_language != language {
             self.default_language = language;
@@ -472,6 +477,7 @@ impl Document {
 
     /// Point `:target` at `id` (or nothing); bumps the revision when it
     /// changes (a state pseudo-class). Returns whether it changed.
+    #[track_caller]
     pub fn set_target(&mut self, id: Option<NodeId>) -> bool {
         if self.target == id {
             return false;
@@ -489,6 +495,7 @@ impl Document {
     /// Show or hide the popover `id`; bumps the revision when the state
     /// changes (a state pseudo-class — AGENTS.md "상태 의사 클래스").
     /// Returns whether it changed.
+    #[track_caller]
     pub fn set_popover_open(&mut self, id: NodeId, open: bool) -> bool {
         let changed = if open {
             self.popover_open.insert(id)
@@ -505,6 +512,7 @@ impl Document {
     /// (HTML custom element state — the JS registry upgraded or
     /// constructed it). Bumps the revision the first time (`:defined`
     /// flips).
+    #[track_caller]
     pub fn set_custom_defined(&mut self, id: NodeId) {
         if self.custom_defined.insert(id) {
             self.touch();
@@ -531,6 +539,7 @@ impl Document {
         self.tree_revision
     }
 
+    #[track_caller]
     fn reshape(&mut self) {
         self.tree_revision = self.tree_revision.wrapping_add(1);
         self.touch();
@@ -642,6 +651,7 @@ impl Document {
     }
 
     /// Make `child` a top-level node of the document.
+    #[track_caller]
     pub fn append_root(&mut self, child: NodeId) {
         self.roots.push(child);
         self.reshape();
@@ -653,6 +663,7 @@ impl Document {
     /// ancestors, or when `child`'s subtree would end up deeper than
     /// [`MAX_DOM_DEPTH`]. Panics on bogus ids — callers should only pass
     /// NodeIds the same arena just produced.
+    #[track_caller]
     pub fn append_child(&mut self, parent: NodeId, child: NodeId) -> Result<(), TreeError> {
         self.check_insert(parent, child)?;
         self.attach_unchecked(parent, child);
@@ -663,6 +674,7 @@ impl Document {
     /// guarantee both themselves: the HTML parser (fresh nodes, its own
     /// flattening at the cap) and `clone_node` (a copy is no taller than
     /// its source).
+    #[track_caller]
     pub(crate) fn attach_unchecked(&mut self, parent: NodeId, child: NodeId) {
         let child_slot = self
             .get_mut(child)
@@ -860,6 +872,7 @@ impl Document {
 
     /// DOM `attachShadow`: give `host` a new, empty shadow root. From then
     /// on the host renders the shadow tree (the flat tree — `shadow.rs`).
+    #[track_caller]
     pub fn attach_shadow(&mut self, host: NodeId, open: bool) -> Result<NodeId, AttachShadowError> {
         let hostable = self
             .element_data(host)
@@ -900,6 +913,7 @@ impl Document {
     /// or the root list. Used as a precondition by `appendChild`-style moves
     /// so the same node can be reparented without ending up in two places.
     /// No-op for an already-detached node and for a stale handle.
+    #[track_caller]
     pub fn detach(&mut self, id: NodeId) {
         let parent = self.get(id).and_then(|n| n.parent);
         match parent {
@@ -925,6 +939,7 @@ impl Document {
     /// Remove `child` from `parent`'s children list iff it is actually a
     /// direct child. Returns `true` when the unhook happens; callers handle
     /// stale handles / wrong-parent calls by inspecting the bool.
+    #[track_caller]
     pub fn remove_child(&mut self, parent: NodeId, child: NodeId) -> bool {
         let belongs = self
             .get(parent)
@@ -946,6 +961,7 @@ impl Document {
     /// outstanding NodeId handles to the freed nodes will resolve to `None`
     /// on the next `get`. Children are cleared first so the post-condition
     /// is "the entire subtree rooted at `id` is unreachable from the arena".
+    #[track_caller]
     pub fn tombstone_subtree(&mut self, id: NodeId) {
         let children: Vec<NodeId> = match self.get(id) {
             Some(node) => node.children.clone(),
@@ -979,6 +995,7 @@ impl Document {
     /// Refused with [`TreeError::TooDeep`] — nothing changes — when `id`
     /// already sits at [`MAX_DOM_DEPTH`] (its new text child would be past
     /// it); `NotAChild` for a stale id.
+    #[track_caller]
     pub fn replace_with_text(&mut self, id: NodeId, text: String) -> Result<(), TreeError> {
         let kids: Vec<NodeId> = match self.get(id) {
             Some(node) => node.children.clone(),
@@ -1004,6 +1021,7 @@ impl Document {
     /// Replace a Text or Comment node's data in place (`CharacterData`).
     /// Returns `false` for stale ids or when `id` points at an Element —
     /// the JS bridge uses the bool to distinguish "do nothing" from "throw".
+    #[track_caller]
     pub fn set_text(&mut self, id: NodeId, text: String) -> bool {
         match self.get_mut(id).map(|n| &mut n.node_type) {
             Some(NodeType::Text(s) | NodeType::Comment(s)) => {
@@ -1024,6 +1042,7 @@ impl Document {
     /// `new_child` is detached from its current location first, so the same
     /// node can be moved (including reordered among existing siblings)
     /// without ending up in two places. Nothing changes on an error.
+    #[track_caller]
     pub fn insert_before(
         &mut self,
         parent: NodeId,
@@ -1062,6 +1081,7 @@ impl Document {
     /// children instead, in order, and ends up empty. Nothing changes on an
     /// error: `NotAChild` (stale ids, `before` not a child of `parent`),
     /// `NotAParent`, `Cycle`, `TooDeep` — checked for every moved node first.
+    #[track_caller]
     pub fn insert_node(
         &mut self,
         parent: NodeId,
@@ -1127,6 +1147,7 @@ impl Document {
     /// `new_child` is detached from its current location first. `NotAChild` for stale ids
     /// or when `old_child` isn't a direct child of `parent`; `Cycle` /
     /// `TooDeep` as for [`Self::append_child`]. Nothing changes on an error.
+    #[track_caller]
     pub fn replace_child(
         &mut self,
         parent: NodeId,

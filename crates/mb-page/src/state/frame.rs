@@ -418,6 +418,7 @@ impl BrowserState {
                 // the document moved while it was built (a sheet refresh
                 // touching it): then the log stays as it is, opaque.
                 let mut document = self.parsed_document.borrow_mut();
+                let log_opaque = document.opaque_reason().map(ToString::to_string);
                 if document.revision() == revision {
                     document.mark_changes();
                 }
@@ -429,6 +430,7 @@ impl BrowserState {
                 .then(|| self.incremental_check())
                 .flatten();
                 self.note_full_view(cause, shared.build_times, changes, partial, restyle, check);
+                self.view_report.log_opaque = log_opaque;
                 shared
             }
             Err(build_error) => {
