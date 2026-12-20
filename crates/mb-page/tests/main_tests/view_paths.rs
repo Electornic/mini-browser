@@ -545,36 +545,61 @@ fn a_typed_value_reaches_the_kept_style_pass() {
 #[test]
 fn a_page_whose_style_passes_run_whole_stops_keeping_them_for_a_while() {
     // Keeping a pass copies the styled tree; after three partial passes in
-    // a row ran whole, the next rebuilds keep none — then try again.
-    let html = r#"<html><body><p id=p class=a>one</p><p id=q>two</p></body></html>"#;
-    let mut browser = window_page(html, ".on { color: rgb(200, 0, 0) }");
+    // a row that the sheets made run whole, the next rebuilds keep none —
+    // and say so — then try again.
+    let html =
+        r#"<html><body><p id=p class=a>one</p><p id=q>two <i class=c>x</i></p></body></html>"#;
+    let mut browser = window_page(
+        html,
+        ".on { color: rgb(200, 0, 0) } p:is(.b .c) { color: red }",
+    );
     let restyle = |browser: &mut BrowserState, script: &str| {
         browser.js.execute(script).unwrap();
         frame(browser);
         browser.last_view_report().restyle
     };
-    for n in 0..3 {
-        let text = format!("document.getElementById('q').textContent = 'text {n}'");
+    // A load's changes run whole but don't count.
+    for n in 0..4 {
+        let text = format!("document.getElementById('p').textContent = 'text {n}'");
         assert!(matches!(
             restyle(&mut browser, &text),
             Some(mb_page::style::Restyle::Whole(_))
         ));
     }
+    assert!(matches!(
+        restyle(
+            &mut browser,
+            "document.getElementById('p').className = 'a on'"
+        ),
+        Some(mb_page::style::Restyle::Partial { .. })
+    ));
+    // `.b` is read where no reach can place it: three of those in a row.
+    for class in ["b", "", "b"] {
+        let script = format!("document.getElementById('q').className = '{class}'");
+        assert_eq!(
+            restyle(&mut browser, &script),
+            Some(mb_page::style::Restyle::Whole(
+                "a class is read where its reach is unknown"
+            ))
+        );
+    }
     let mut flips = 0;
     let mut partial = None;
+    let mut rested = 0;
     while partial.is_none() && flips < 20 {
         flips += 1;
-        let class = if flips % 2 == 0 { "a" } else { "a on" };
+        let class = if flips % 2 == 1 { "a" } else { "a on" };
         let script = format!("document.getElementById('p').className = '{class}'");
-        if let Some(outcome) = restyle(&mut browser, &script) {
-            partial = Some((flips, outcome));
+        match restyle(&mut browser, &script) {
+            Some(mb_page::style::Restyle::Partial { .. }) => partial = Some(flips),
+            Some(mb_page::style::Restyle::Whole("resting after passes the sheets made whole")) => {
+                rested += 1
+            }
+            other => assert!(flips == 9, "{flips}: {other:?}"),
         }
         assert_eq!(browser.check_view_against_whole(), Ok(()));
     }
-    // Eight rebuilds keep nothing, the ninth keeps a pass, the tenth
-    // starts from it.
-    assert!(
-        matches!(partial, Some((10, mb_page::style::Restyle::Partial { .. }))),
-        "{partial:?}"
-    );
+    // Eight rebuilds keep nothing (and are reported), the ninth keeps a
+    // pass, the tenth starts from it.
+    assert_eq!((partial, rested), (Some(10), 8));
 }

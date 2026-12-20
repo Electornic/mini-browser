@@ -255,10 +255,12 @@ impl BrowserState {
             .cached_view
             .as_mut()
             .and_then(|cached| cached.style.take());
+        let mut resting = false;
         let keep = if !self.fast_paths() || self.parsed_document.borrow().has_shadow_roots() {
             view::StyleKeep::No
         } else if self.restyle_rest > 0 {
             self.restyle_rest -= 1;
+            resting = true;
             view::StyleKeep::No
         } else {
             match kept {
@@ -345,16 +347,22 @@ impl BrowserState {
                     view
                 }),
         };
+        // A rebuild that kept nothing to rest still counts in the reports.
+        if resting && restyle.is_none() {
+            restyle = Some(style::Restyle::Whole(RESTING));
+        }
         match restyle {
             Some(style::Restyle::Partial { .. }) => self.restyle_misses = 0,
-            Some(style::Restyle::Whole(_)) => {
+            // Only whole passes the sheets call for: one a load or a state
+            // change caused says nothing of the next.
+            Some(whole) if whole.sheets_force_whole() => {
                 self.restyle_misses += 1;
                 if self.restyle_misses >= RESTYLE_MISSES_BEFORE_REST {
                     self.restyle_misses = 0;
                     self.restyle_rest = RESTYLE_REST;
                 }
             }
-            None => {}
+            _ => {}
         }
         let media_results = media_bitset(&self.parsed_stylesheets, &media);
         let url = self.current_url.as_ref().map(|u| u.to_string());
@@ -763,9 +771,14 @@ impl BrowserState {
     }
 }
 
-/// Partial style passes in a row that ran whole before the view cache
-/// stops keeping passes for [`RESTYLE_REST`] rebuilds (compat round 8
-/// 3단계: on enwiki every pass once ran whole, and the copy kept for
-/// nothing cost about 8 ms a rebuild).
+/// Partial style passes in a row that the sheets made run whole
+/// ([`style::Restyle::sheets_force_whole`]) before the view cache stops
+/// keeping passes for [`RESTYLE_REST`] rebuilds (compat round 8 3단계: on
+/// enwiki every pass once ran whole, and the copy kept for nothing cost
+/// about 8 ms a rebuild). Whole passes a page's loading or a state change
+/// caused don't count — on daum three while loading once stopped the
+/// keeping for the mouse moves after.
 const RESTYLE_MISSES_BEFORE_REST: u8 = 3;
 const RESTYLE_REST: u8 = 8;
+/// What the reports say of a rebuild that kept no pass to rest.
+const RESTING: &str = "resting after passes the sheets made whole";
