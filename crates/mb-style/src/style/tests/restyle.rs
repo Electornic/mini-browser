@@ -219,6 +219,20 @@ fn the_profile_names_the_attributes_that_sent_a_pass_whole() {
 }
 
 #[test]
+fn the_profile_names_the_selector_that_sent_a_hover_whole() {
+    let sheets = [
+        crate::css::parse(".a:hover { color: red }").unwrap(),
+        crate::css::parse("[data-x]:hover { color: red } li:hover, :hover > p { color: blue }")
+            .unwrap(),
+    ];
+    let line = super::super::restyle::hover_everywhere_detail(&sheets);
+    assert_eq!(
+        line,
+        "whole on a hover: `[data-x]:hover` and 1 more selector read it anywhere"
+    );
+}
+
+#[test]
 fn an_attribute_taken_off_and_put_back_is_no_change() {
     // yna's lazy images (compat round 9 1d): `src` and `srcset` go and
     // come back with the same value in the frame the body's class moves.

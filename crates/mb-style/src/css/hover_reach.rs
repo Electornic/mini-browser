@@ -42,6 +42,11 @@ pub struct HoverReach {
     tags: HashSet<String>,
     /// Some compound reads the state with nothing to key it by.
     everywhere: bool,
+    /// The first selector that made it so, and how many did, for the
+    /// style plan's profile line (compat round 9: yna's one hover frame
+    /// ran the style pass whole, ~135 ms, with no rule to show for it).
+    everywhere_from: Option<String>,
+    everywhere_count: usize,
 }
 
 /// One thing a compound requires of its element.
@@ -65,7 +70,16 @@ impl HoverReach {
                 {
                     continue;
                 }
+                let was = reach.everywhere;
+                reach.everywhere = false;
                 reach.scan(selector, None);
+                if reach.everywhere {
+                    reach.everywhere_count += 1;
+                    if reach.everywhere_from.is_none() {
+                        reach.everywhere_from = Some(cssparser::ToCss::to_css_string(selector));
+                    }
+                }
+                reach.everywhere |= was;
             }
         }
         reach
@@ -83,9 +97,21 @@ impl HoverReach {
         self.everywhere
     }
 
+    /// The first selector that reaches everywhere, and how many do (`None`
+    /// when none does).
+    pub fn everywhere_from(&self) -> Option<(&str, usize)> {
+        self.everywhere_from
+            .as_deref()
+            .map(|from| (from, self.everywhere_count))
+    }
+
     /// Fold `other` in.
     pub fn merge(&mut self, other: &HoverReach) {
         self.everywhere |= other.everywhere;
+        if self.everywhere_from.is_none() {
+            self.everywhere_from = other.everywhere_from.clone();
+        }
+        self.everywhere_count += other.everywhere_count;
         self.ids.extend(other.ids.iter().cloned());
         self.classes.extend(other.classes.iter().cloned());
         self.tags.extend(other.tags.iter().cloned());
@@ -247,6 +273,13 @@ mod tests {
             assert_eq!(parse(css).unwrap().rules.len(), 1, "{css}");
             assert!(reach(css).may_reach(None, None, "p"), "{css}");
         }
+    }
+
+    #[test]
+    fn the_reach_names_the_first_selector_that_reads_the_state_everywhere() {
+        let r = reach(".a:hover {} .b, [data-x]:hover {} *:hover .c {}");
+        assert_eq!(r.everywhere_from(), Some(("[data-x]:hover", 2)));
+        assert_eq!(reach(".a:hover {}").everywhere_from(), None);
     }
 
     #[test]
