@@ -233,7 +233,10 @@ fn keeps_its_positioned_descendants(layout_box: &layout::LayoutBox) -> bool {
     true
 }
 
-fn is_boundary(layout_box: &layout::LayoutBox, ancestors: &[&layout::LayoutBox]) -> bool {
+pub(super) fn is_boundary(
+    layout_box: &layout::LayoutBox,
+    ancestors: &[&layout::LayoutBox],
+) -> bool {
     matches!(
         layout_box.box_type,
         layout::BoxType::BlockNode(_) | layout::BoxType::FlexNode(_) | layout::BoxType::GridNode(_)

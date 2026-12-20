@@ -110,6 +110,13 @@ pub enum BoxType {
 /// [`saturate_layout`].
 pub const MAX_LAYOUT_COORDINATE: f32 = mb_style::style::MAX_CSS_LENGTH;
 
+/// `root` fixed up for layout ([`layout_tree_with_viewport`]'s first
+/// step), kept: partial layout (compat round 8 4b) compares it with the
+/// tree an earlier view was laid out from.
+pub fn prepare_owned(root: StyledNode) -> StyledNode {
+    *box_tree::prepare(root)
+}
+
 pub fn layout_tree(root: &StyledNode, viewport_width: f32) -> LayoutBox {
     layout_tree_with_viewport(root, viewport_width, None)
 }

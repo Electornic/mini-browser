@@ -32,6 +32,9 @@ pub enum ViewPath {
     /// Only the hover (or the press) moved, and no rule reads it on the
     /// elements it moved over (compat round 8 1c): the cached view.
     Pointer,
+    /// Style from the root, layout of the boundaries above the changes
+    /// only (compat round 8 4b), paint from the root.
+    Partial,
     /// Style, layout and paint from the root.
     Whole,
 }
@@ -43,6 +46,7 @@ impl ViewPath {
             ViewPath::ValueRepaint => "value",
             ViewPath::Reverted => "reverted",
             ViewPath::Pointer => "pointer",
+            ViewPath::Partial => "partial",
             ViewPath::Whole => "whole",
         }
     }
@@ -98,6 +102,9 @@ pub struct ViewReport {
     /// The sameness check of a fast path (`MB_INCREMENTAL_CHECK=1`):
     /// `Err` says what differed.
     pub check: Option<Result<(), String>>,
+    /// How a partial layout went, when the frame tried one (compat round 8
+    /// 4b): laid out partly, or whole and why.
+    pub partial: Option<view::PartialOutcome>,
 }
 
 impl BrowserState {
@@ -170,21 +177,36 @@ impl BrowserState {
             times: None,
             changes: None,
             check,
+            partial: None,
         };
     }
 
+    /// A built view: whole, or partly laid out (`partial` says which).
     pub(super) fn note_full_view(
         &mut self,
         cause: MissCause,
         times: view::BuildTimes,
         changes: Option<view::StyleChanges>,
+        partial: Option<view::PartialOutcome>,
+        check: Option<Result<(), String>>,
     ) {
+        let path = if partial.is_some_and(view::PartialOutcome::is_partial) {
+            self.incremental_stats.fast_frames += 1;
+            ViewPath::Partial
+        } else {
+            ViewPath::Whole
+        };
+        if let Some(result) = &check {
+            self.incremental_stats.checked += 1;
+            self.incremental_stats.differed += usize::from(result.is_err());
+        }
         self.view_report = ViewReport {
-            path: Some(ViewPath::Whole),
+            path: Some(path),
             cause: Some(cause),
             times: Some(times),
             changes,
-            check: None,
+            check,
+            partial,
         };
     }
 
@@ -212,6 +234,34 @@ impl BrowserState {
         profile::time_block("frame::build_document_view", || {
             let document = self.parsed_document.borrow();
             build_document_view(
+                &document,
+                &self.parsed_stylesheets,
+                viewport_width,
+                page_height,
+                self.current_url.as_ref(),
+                &self.images,
+                interaction,
+            )
+        })
+    }
+
+    /// The view for these inputs built from `old` (the cached view, taken
+    /// out of the cache): a partial layout where the changes allow it
+    /// (`view::update_document_view`), else whole. Also gives back what of
+    /// `old` is let go of.
+    pub(super) fn update_view(
+        &mut self,
+        old: DocumentView,
+        revision: u64,
+        viewport_width: usize,
+        page_height: usize,
+        interaction: style::InteractionState,
+    ) -> Result<(DocumentView, DocumentView, view::PartialOutcome), String> {
+        self.refresh_stylesheets(revision);
+        profile::time_block("frame::update_document_view", || {
+            let document = self.parsed_document.borrow();
+            view::update_document_view(
+                old,
                 &document,
                 &self.parsed_stylesheets,
                 viewport_width,
@@ -281,22 +331,19 @@ fn interaction_of(
 
 /// The first difference between a fast view and a whole one, if any.
 fn compare_views(fast: &DocumentView, whole: &DocumentView) -> Result<(), String> {
-    if fast.commands != whole.commands {
-        let at = fast
-            .commands
-            .iter()
-            .zip(&whole.commands)
-            .position(|(a, b)| a != b)
-            .unwrap_or(fast.commands.len().min(whole.commands.len()));
+    // A partial layout's coordinates can differ from a whole build's in
+    // the last bits (`view::same_but_rounding`); anything else is a
+    // difference.
+    if fast.commands != whole.commands
+        && let Err(at) = view::same_but_rounding(&fast.commands, &whole.commands)
+    {
         return Err(format!(
-            "display list: {} commands against {}, first difference at {at}: {:?} against {:?}",
+            "display list: {} commands against {}, first difference: {at}",
             fast.commands.len(),
             whole.commands.len(),
-            fast.commands.get(at),
-            whole.commands.get(at)
         ));
     }
-    if fast.document_height != whole.document_height {
+    if (fast.document_height - whole.document_height).abs() > 0.001 {
         return Err(format!(
             "document height {} against {}",
             fast.document_height, whole.document_height
@@ -308,9 +355,9 @@ fn compare_views(fast: &DocumentView, whole: &DocumentView) -> Result<(), String
             .map(|l| (l.href.clone(), l.rect, l.clip, l.node))
             .collect::<Vec<_>>()
     };
-    if links(fast) != links(whole) {
+    if let Err(at) = view::same_but_rounding(&links(fast), &links(whole)) {
         return Err(format!(
-            "link targets: {} against {}",
+            "link targets: {} against {}: {at}",
             fast.links.len(),
             whole.links.len()
         ));

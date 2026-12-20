@@ -66,6 +66,8 @@ struct Sample {
     damage: f32,
     /// How the frame got its view, and what that took (round 8 0a).
     view: String,
+    /// How a partial layout went, when the frame tried one (round 8 4b).
+    partial: Option<mb_page::view::PartialOutcome>,
     /// Freeing the view a rebuild let go of, after the frame (round 8 1d
     /// — the shell drops it once the frame is presented; not in
     /// `total_ms`). `None` when nothing was retired.
@@ -133,6 +135,7 @@ impl Replay {
         // rest).
         let damage = self.canvas.report().rastered as f32 / (w * h) as f32;
         let view = describe_view(&self.browser);
+        let partial = self.browser.last_view_report().partial;
         self.samples.push(Sample {
             phase,
             input: has_input,
@@ -141,6 +144,7 @@ impl Replay {
             total_ms: ms(done - started),
             damage,
             view,
+            partial,
             freed_ms,
         });
         self.browser.next_frame_delay(self.clock_ms())
@@ -204,6 +208,19 @@ fn describe_view(browser: &BrowserState) -> String {
             t.paint_ms,
             t.links_ms
         ));
+    }
+    match report.partial {
+        Some(mb_page::view::PartialOutcome::Partial {
+            boundaries,
+            patched,
+            sites,
+        }) => out.push_str(&format!(
+            " | partial layout: {boundaries} boundaries, {patched} boxes repainted, {sites} places"
+        )),
+        Some(mb_page::view::PartialOutcome::Whole(why)) => {
+            out.push_str(&format!(" | partial layout no: {why}"))
+        }
+        None => {}
     }
     if let Some(changes) = &report.changes {
         let props: Vec<String> = changes
@@ -359,6 +376,29 @@ fn summary(samples: &[Sample]) {
                 pick(&|s| s.raster_ms, 0.5),
             );
         }
+    }
+    // Round 8 4b: the frames that tried a partial layout, and why the
+    // others were laid out whole.
+    let tried: Vec<mb_page::view::PartialOutcome> =
+        samples.iter().filter_map(|s| s.partial).collect();
+    if !tried.is_empty() {
+        let mut whole: std::collections::BTreeMap<&str, usize> = Default::default();
+        for outcome in &tried {
+            if let mb_page::view::PartialOutcome::Whole(why) = outcome {
+                *whole.entry(why).or_default() += 1;
+            }
+        }
+        let partly = tried.iter().filter(|o| o.is_partial()).count();
+        let why: Vec<String> = whole.iter().map(|(w, n)| format!("{w} {n}")).collect();
+        println!(
+            "partial layout (round 8 4b): {partly} of {} frames{}",
+            tried.len(),
+            if why.is_empty() {
+                String::new()
+            } else {
+                format!(", whole: {}", why.join(", "))
+            }
+        );
     }
     let mut freed: Vec<f64> = samples.iter().filter_map(|s| s.freed_ms).collect();
     if !freed.is_empty() {

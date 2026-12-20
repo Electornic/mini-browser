@@ -1394,3 +1394,268 @@ fn painting_a_picture_shares_its_pixels() {
     // The `<img>` and the background tile.
     assert!(shared >= 2, "{shared}");
 }
+
+// Partial layout (compat round 8 4b): the view built from the old one must
+// be the whole build's — display list, height, links and every box's
+// geometry — whichever way it went.
+
+/// Each box's kind, key and geometry, in tree order.
+fn geometry(root: &layout::LayoutBox) -> Vec<(String, Option<layout::BoxKey>, layout::Dimensions)> {
+    let mut out = Vec::new();
+    let mut stack = vec![root];
+    while let Some(b) = stack.pop() {
+        let kind = format!("{:?}", std::mem::discriminant(&b.box_type));
+        out.push((kind, b.styled_node().map(layout::BoxKey::of), b.dimensions));
+        stack.extend(b.children.iter().rev());
+    }
+    out
+}
+
+/// A partial layout's view against a whole build's: the same display list,
+/// height, links, clips and boxes, but for the last bits of a coordinate
+/// (`same_but_rounding`).
+fn assert_same_views(view: &DocumentView, whole: &DocumentView, what: &str) {
+    let same = |name: &str, result: Result<(), String>| {
+        if let Err(at) = result {
+            panic!("{name} differs ({what}): {at}");
+        }
+    };
+    same(
+        "display list",
+        same_but_rounding(&view.commands, &whole.commands),
+    );
+    same(
+        "height",
+        same_but_rounding(&view.document_height, &whole.document_height),
+    );
+    let links = |v: &DocumentView| {
+        v.links
+            .iter()
+            .map(|l| (l.href.clone(), l.rect, l.clip, l.node))
+            .collect::<Vec<_>>()
+    };
+    same("links", same_but_rounding(&links(view), &links(whole)));
+    same(
+        "boxes",
+        same_but_rounding(&geometry(&view.layout_root), &geometry(&whole.layout_root)),
+    );
+    // The clip table is a map: by key, every box's.
+    let clips = |v: &DocumentView| {
+        geometry(&whole.layout_root)
+            .into_iter()
+            .filter_map(|(_, key, _)| key)
+            .map(|key| v.clips.clip_of(key))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(view.clips.len(), whole.clips.len(), "clips ({what})");
+    same("clips", same_but_rounding(&clips(view), &clips(whole)));
+}
+
+/// Builds `before`, then the view of `after` from it, and checks it
+/// against a whole build of `after` (400×300, like `page_view`).
+fn partial_view(before: &str, after: &str, css_source: &str) -> PartialOutcome {
+    let sheet = css::parse(css_source).unwrap();
+    let old = page_view(before, css_source);
+    let document = html::parse(after).unwrap();
+    let (view, _let_go, outcome) = update_document_view(
+        old,
+        &document,
+        std::slice::from_ref(&sheet),
+        400,
+        300,
+        None,
+        &HashMap::new(),
+        style::InteractionState::default(),
+    )
+    .unwrap();
+    let whole = page_view(after, css_source);
+    assert_same_views(&view, &whole, &format!("{outcome:?}"));
+    outcome
+}
+
+/// enwiki's sidebar, as in `a_content_tall_scroller_holds_only_when_its_size_stays`.
+const SIDEBAR_CSS: &str = ".row { display: grid; grid-template-columns: 120px minmax(0, 1fr) } \
+     nav { overflow: hidden auto; max-height: 200px; position: sticky; top: 0 } \
+     .on { font-weight: bold; padding-left: 6px } .tall { padding-top: 40px } \
+     .red { color: rgb(200, 0, 0) } .hide { display: none } \
+     .pin { position: absolute; top: 4px; left: 4px } .out { position: fixed }";
+
+fn sidebar(first: &str, second: &str) -> String {
+    format!(
+        r#"<html><body><div class="row"><nav><ul><li class="{first}"><a href="/one">one</a></li>
+           <li class="{second}">two</li><li>three</li></ul></nav>
+           <main><p>article</p><p><a href="/more">more</a></p></main></div></body></html>"#
+    )
+}
+
+#[test]
+fn a_restyle_inside_the_sidebar_lays_out_only_the_sidebar() {
+    let outcome = partial_view(&sidebar("", ""), &sidebar("on", ""), SIDEBAR_CSS);
+    assert_eq!(
+        outcome,
+        PartialOutcome::Partial {
+            boundaries: 1,
+            patched: 0,
+            sites: 1
+        }
+    );
+    // Back again, and a box coming in.
+    assert!(partial_view(&sidebar("on", ""), &sidebar("", ""), SIDEBAR_CSS).is_partial());
+    assert!(partial_view(&sidebar("", "hide"), &sidebar("", ""), SIDEBAR_CSS).is_partial());
+    // An absolute box placed against the sticky sidebar stays inside.
+    assert!(partial_view(&sidebar("", ""), &sidebar("", "pin"), SIDEBAR_CSS).is_partial());
+}
+
+#[test]
+fn a_sidebar_that_changes_size_or_lets_a_box_out_is_laid_out_whole() {
+    // Taller than before: the result check sends it whole.
+    assert_eq!(
+        partial_view(&sidebar("", ""), &sidebar("tall", ""), SIDEBAR_CSS),
+        PartialOutcome::Whole("a boundary changed size")
+    );
+    // A fixed box inside is placed against the viewport.
+    assert_eq!(
+        partial_view(&sidebar("", ""), &sidebar("", "out"), SIDEBAR_CSS),
+        PartialOutcome::Whole("a change with no boundary above it")
+    );
+}
+
+#[test]
+fn a_paint_only_restyle_keeps_the_layout_and_takes_the_new_values() {
+    // The first `<li>` (its link keeps the link colour); the second, and
+    // the text box that inherits its colour.
+    assert_eq!(
+        partial_view(&sidebar("", ""), &sidebar("red", "red"), SIDEBAR_CSS),
+        PartialOutcome::Partial {
+            boundaries: 0,
+            patched: 3,
+            sites: 3
+        }
+    );
+}
+
+#[test]
+fn a_change_outside_every_boundary_is_laid_out_whole() {
+    let page = |class: &str| {
+        format!(r#"<html><body><p class="{class}">text</p><p>more</p></body></html>"#)
+    };
+    let css = ".on { padding-top: 10px }";
+    assert_eq!(
+        partial_view(&page(""), &page("on"), css),
+        PartialOutcome::Whole("a change with no boundary above it")
+    );
+    // Nothing changed: the layout stands.
+    assert_eq!(
+        partial_view(&page(""), &page(""), css),
+        PartialOutcome::Partial {
+            boundaries: 0,
+            patched: 0,
+            sites: 0
+        }
+    );
+}
+
+#[test]
+fn a_fixed_size_scroller_takes_new_text_and_boxes() {
+    let css = ".row { display: flex } nav { width: 120px; height: 200px; overflow: auto; flex: none } \
+               .hide { display: none }";
+    let page = |text: &str, class: &str| {
+        format!(
+            r#"<html><body><div class="row"><nav><ul><li>{text}</li><li class="{class}">two</li></ul></nav>
+               <main><p>article</p></main></div></body></html>"#
+        )
+    };
+    assert!(
+        partial_view(&page("one", ""), &page("a much longer first item", ""), css).is_partial()
+    );
+    assert!(partial_view(&page("one", "hide"), &page("one", ""), css).is_partial());
+}
+
+#[test]
+fn a_stretched_sidebar_that_made_its_row_tall_is_laid_out_whole() {
+    // The sidebar is the row's tallest item: when its content shrinks, so
+    // would the row.
+    let css = ".row { display: grid; grid-template-columns: 120px minmax(0, 1fr) } \
+               nav { overflow: hidden auto } .gone { display: none }";
+    let page = |class: &str| {
+        format!(
+            r#"<html><body><div class="row"><nav><ul><li>one</li><li class="{class}">two</li><li>three</li></ul></nav>
+               <main><p>short</p></main></div></body></html>"#
+        )
+    };
+    assert_eq!(
+        partial_view(&page(""), &page("gone"), css),
+        PartialOutcome::Whole("a stretched boundary was its row's tallest")
+    );
+}
+
+/// The views of `pages` in turn, each built from the one before, checked
+/// against a whole build every step.
+fn partial_steps(pages: &[String], css_source: &str) -> Vec<PartialOutcome> {
+    let sheet = css::parse(css_source).unwrap();
+    let mut view = page_view(&pages[0], css_source);
+    let mut outcomes = Vec::new();
+    for page in &pages[1..] {
+        let document = html::parse(page).unwrap();
+        let (next, _let_go, outcome) = update_document_view(
+            view,
+            &document,
+            std::slice::from_ref(&sheet),
+            400,
+            300,
+            None,
+            &HashMap::new(),
+            style::InteractionState::default(),
+        )
+        .unwrap();
+        let whole = page_view(page, css_source);
+        assert_same_views(&next, &whole, &format!("{page} ({outcome:?})"));
+        outcomes.push(outcome);
+        view = next;
+    }
+    outcomes
+}
+
+#[test]
+fn partial_layouts_in_a_row_stay_the_whole_builds() {
+    // Mostly inside the sidebar, now and then outside it or its size: a
+    // view built from a partial one must still be right, its stretched
+    // height kept from the step before.
+    let classes = [
+        ("", ""),
+        ("on", ""),
+        ("on", "red"),
+        ("", "hide"),
+        ("red", "on"),
+        ("tall", ""),
+        ("", ""),
+        ("pin", "on"),
+        ("", "pin"),
+        ("on", "on"),
+    ];
+    let mut pages: Vec<String> = classes.iter().map(|(a, b)| sidebar(a, b)).collect();
+    // A change in the article too (outside the sidebar).
+    pages.insert(
+        4,
+        pages[3].replace("<p>article</p>", "<p class=\"on\">article</p>"),
+    );
+    let outcomes = partial_steps(&pages, SIDEBAR_CSS);
+    let partial = outcomes.iter().filter(|o| o.is_partial()).count();
+    assert!(partial >= 6, "{outcomes:?}");
+    assert!(outcomes.iter().any(|o| !o.is_partial()), "{outcomes:?}");
+}
+
+#[test]
+fn same_but_rounding_lets_only_the_last_bits_differ() {
+    let at = |x: f32| layout::Rect {
+        x,
+        y: 2.0,
+        width: 3.0,
+        height: 4.0,
+    };
+    assert_eq!(same_but_rounding(&at(1070.2004), &at(1070.2003)), Ok(()));
+    assert!(same_but_rounding(&at(1070.2), &at(1070.3)).is_err());
+    assert!(same_but_rounding(&at(-1.0), &at(1.0)).is_err());
+    assert!(same_but_rounding(&Some("a"), &Some("b")).is_err());
+    assert!(same_but_rounding(&vec![1, 2], &vec![1, 2, 3]).is_err());
+}
