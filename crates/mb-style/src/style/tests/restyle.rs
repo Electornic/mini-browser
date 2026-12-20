@@ -90,6 +90,17 @@ impl Page {
         let node = by_id(&self.document, id);
         set_class(&mut self.document, node, class);
     }
+
+    /// Set (`Some`) or take off (`None`) an attribute.
+    fn attr(&mut self, id: &str, name: &str, value: Option<&str>) {
+        let node = by_id(&self.document, id);
+        let element = self.document.element_data_mut(node).unwrap();
+        let before = match value {
+            Some(value) => element.attributes.insert(name.into(), value.into()),
+            None => element.attributes.remove(name),
+        };
+        self.document.touch_attribute(node, name, before.as_deref());
+    }
 }
 
 fn assert_same(a: &StyledNode, b: &StyledNode, outcome: &str) {
@@ -190,14 +201,20 @@ fn a_class_on_a_far_ancestor_restyles_only_what_its_selectors_name() {
 #[test]
 fn what_it_cannot_tell_runs_whole() {
     let mut page = Page::new(PAGE, CSS);
-    let node = by_id(&page.document, "box");
-    let element = page.document.element_data_mut(node).unwrap();
-    let before = element.attributes.insert("title".into(), "t".into());
-    page.document
-        .touch_attribute(node, "title", before.as_deref());
+    page.attr("box", "checked", Some(""));
+    assert_eq!(page.frame(), Restyle::Whole("a state attribute changed"));
+    page.attr("box", "lang", Some("ko"));
     assert_eq!(
         page.frame(),
-        Restyle::Whole("an attribute other than class changed")
+        Restyle::Whole("an attribute the pass may read otherwise changed")
+    );
+    page.attr("box", "title", Some("t"));
+    assert!(page.frame().is_partial());
+    let mut page = Page::new(PAGE, "b:is([data-x] *) { color: red }");
+    page.attr("p0", "data-x", Some(""));
+    assert_eq!(
+        page.frame(),
+        Restyle::Whole("an attribute is read where its reach is unknown")
     );
     page.document.touch();
     assert_eq!(page.frame(), Restyle::Whole("not only attributes changed"));
@@ -314,6 +331,54 @@ fn a_counter_written_deep_in_a_hidden_subtree_counts_once_it_shows() {
 }
 
 #[test]
+fn attributes_only_selectors_read_restyle_what_those_selectors_reach() {
+    let css = "[aria-expanded=true] + .menu { display: block } .menu { display: none } \
+        [data-open] .item { color: rgb(9, 9, 9) } [data-open] .item b { font-size: 2em } \
+        li[role=tab] { padding: 1px } p[title]::after { content: attr(title) } \
+        :not([aria-hidden]) > b { font-weight: bold }";
+    let html = r#"<html><body><button id="btn" aria-expanded="false">b</button>
+        <ul id="m" class="menu"><li id="li0" class="item"><b id="bb">x</b></li><li id="li1">y</li></ul>
+        <p id="p">t</p><div id="d"><b>z</b></div></body></html>"#;
+    let mut page = Page::new(html, css);
+    for (id, name, value) in [
+        ("btn", "aria-expanded", Some("true")),
+        ("m", "data-open", Some("")),
+        ("li1", "role", Some("tab")),
+        ("p", "title", Some("hello")),
+        ("p", "title", Some("bye")),
+        ("d", "aria-hidden", Some("true")),
+        ("btn", "aria-expanded", Some("false")),
+        ("m", "data-open", None),
+        ("d", "aria-hidden", None),
+        ("p", "title", None),
+        ("li0", "data-unused", Some("1")),
+    ] {
+        page.attr(id, name, value);
+        assert!(page.frame().is_partial(), "{id} {name} {value:?}");
+    }
+}
+
+#[test]
+fn an_inline_style_that_moves_restyles_its_element_and_what_inherits() {
+    let html =
+        r#"<html><body><div id="d"><p id="p">a <b>b</b></p><i id="i">c</i></div></body></html>"#;
+    let css = "b { color: var(--c, rgb(1, 1, 1)) } i { width: inherit } p::before { content: counter(n) } i { counter-increment: n }";
+    let mut page = Page::new(html, css);
+    for (id, style) in [
+        ("p", Some("color: red; --c: rgb(0, 9, 0)")),
+        ("d", Some("width: 40px")),
+        ("i", Some("counter-increment: n 5")),
+        ("d", Some("width: 50px; font-size: 30px")),
+        ("p", None),
+        ("i", None),
+        ("d", Some("")),
+    ] {
+        page.attr(id, "style", style);
+        assert!(page.frame().is_partial(), "{id} {style:?}");
+    }
+}
+
+#[test]
 fn the_class_text_moving_without_its_tokens_restyles_what_reads_it_whole() {
     let mut page = Page::new(
         r#"<html><body><p id="p" class="a b">x</p><b id="q">y</b></body></html>"#,
@@ -419,6 +484,65 @@ li::before { content: counter(n) '. ' }
 .big { counter-increment: n 3 }
 .mark::before { content: counter(n); counter-increment: n }
 ";
+
+const CSS_ATTRIBUTES: &str = "
+[data-on] > a { color: rgb(200, 0, 0) }
+[data-on] span { font-size: 1.5em }
+li[aria-current] + li { margin-top: 2px }
+[aria-hidden=true] ~ li { color: rgb(0, 0, 200) }
+[data-hide] { display: none }
+[role=region] p { --tone: rgb(4, 4, 4); color: var(--tone) }
+p[title]::after { content: ' ' attr(title) }
+b[data-n]::before { content: attr(data-n) counter(c); counter-increment: c }
+body { counter-reset: c }
+";
+
+#[test]
+fn random_attribute_frames_match_a_whole_pass() {
+    let ids = [
+        "h", "toc", "i0", "i1", "i2", "a1", "l0", "l1", "box", "p0", "p1", "b0",
+    ];
+    let names = [
+        "data-on",
+        "aria-current",
+        "aria-hidden",
+        "data-hide",
+        "role",
+        "title",
+        "data-n",
+        "style",
+    ];
+    let values = [
+        "",
+        "true",
+        "region",
+        "x",
+        "color: red",
+        "--tone: rgb(9, 0, 0)",
+        "font-size: 30px",
+    ];
+    let mut seed: u64 = 0x5eed_a77e;
+    let mut next = |n: usize| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed % n as u64) as usize
+    };
+    let mut page = Page::new(PAGE, &format!("{CSS}{CSS_ATTRIBUTES}"));
+    let mut partial = 0;
+    for _ in 0..150 {
+        for _ in 0..1 + next(3) {
+            let id = ids[next(ids.len())];
+            let name = names[next(names.len())];
+            let value = (next(4) != 0).then(|| values[next(values.len())]);
+            page.attr(id, name, value);
+        }
+        if page.frame().is_partial() {
+            partial += 1;
+        }
+    }
+    assert!(partial > 120, "{partial}");
+}
 
 #[test]
 fn random_class_frames_match_a_whole_pass_with_counters() {
