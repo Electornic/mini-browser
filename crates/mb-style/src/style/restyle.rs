@@ -9,16 +9,21 @@
 //! changed class can restyle ([`ClassReach`]), the ones under a node whose
 //! values or scope then came out different, and every inline `<svg>`; it
 //! takes every other node's values, scope and `::before`/`::after` as they
-//! were. It still walks the whole tree: the counters walk with it, so each
-//! list marker is taken again, and the Bloom filter, depth and scopes stay
-//! what a whole pass would have.
+//! were. A subtree with nothing in it to match is kept whole; the walk goes
+//! into the rest, keeping the Bloom filter, depth and scopes what a whole
+//! pass would have.
+//!
+//! Counters: every node walked takes its list marker from this pass's
+//! counters, and an element whose `::before`/`::after` changed or read a
+//! counter last time is matched again (what is kept of a pseudo-element
+//! can't replay its counters); subtrees that hold a list or set a counter
+//! are walked even when nothing in them changed.
 //!
 //! Anything this doesn't model runs the pass whole: another attribute or
-//! any other change, other sheets, viewport or interaction state, shadow
-//! trees, counters or quotes in the sheets, a root font size that moved,
-//! a class read where [`ClassReach`] can't place it. Wrong here is a stale
-//! style on screen — `MB_INCREMENTAL_CHECK` and the tests hold the result
-//! to a whole pass.
+//! any other change, other sheets, viewport, focus or press, shadow trees,
+//! a root font size that moved, a class read where [`ClassReach`] can't
+//! place it. Wrong here is a stale style on screen — `MB_INCREMENTAL_CHECK`
+//! and the tests hold the result to a whole pass.
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -43,6 +48,10 @@ pub struct KeptStyle {
     /// these even when nothing in them changed — the counters run through
     /// lists, and an `<svg>` is styled again each time.
     must_walk: HashSet<NodeId>,
+    /// Elements whose `::before`/`::after` changed or read a counter: a
+    /// partial pass matches them again, as what it keeps of them can't
+    /// replay their counters.
+    counter_hosts: HashSet<NodeId>,
     root: NodeId,
     root_font_size: f32,
     state: InteractionState,
@@ -196,6 +205,7 @@ fn finish(
             .unwrap_or_default(),
         readers: cascade.viewport.readers.borrow().clone(),
         must_walk: must_walk(&styled),
+        counter_hosts: cascade.counters.borrow().pseudo_hosts.clone(),
         root,
         root_font_size,
         state: setup.state,
@@ -338,9 +348,6 @@ fn plan(
         .iter()
         .map(|sheet| sheet.index.class_reach())
         .collect();
-    if reaches_by_sheet.iter().any(|reach| reach.reads_counters()) {
-        return Err("the sheets use counters or quotes");
-    }
     let reach_of = |class: &str| {
         let mut out = Reach::default();
         for reach in &reaches_by_sheet {
@@ -349,6 +356,10 @@ fn plan(
         out
     };
     let mut plan = Plan::default();
+    // Counters a pseudo-element changes or reads: matched again, with the
+    // counters as this pass has them (a list item's marker, which comes
+    // from the element itself, every node takes again anyway).
+    plan.nodes.extend(kept.counter_hosts.iter().copied());
     if kept.state.hover != state.hover {
         hover_moved(
             document,

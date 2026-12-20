@@ -248,17 +248,23 @@ impl BrowserState {
         // The style pass the cached view came from, for this one to start
         // from (compat round 8 3단계 — `style::restyle_tree`). A window's
         // fast path (D3).
-        let keep = if self.fast_paths() {
-            match self
-                .cached_view
-                .as_mut()
-                .and_then(|cached| cached.style.take())
-            {
+        // Not kept where it can't pay: a document with shadow trees (the
+        // pass always runs whole there), or for a few rebuilds after
+        // several partial passes in a row ran whole.
+        let kept = self
+            .cached_view
+            .as_mut()
+            .and_then(|cached| cached.style.take());
+        let keep = if !self.fast_paths() || self.parsed_document.borrow().has_shadow_roots() {
+            view::StyleKeep::No
+        } else if self.restyle_rest > 0 {
+            self.restyle_rest -= 1;
+            view::StyleKeep::No
+        } else {
+            match kept {
                 Some(kept) => view::StyleKeep::From(Box::new(kept)),
                 None => view::StyleKeep::Start,
             }
-        } else {
-            view::StyleKeep::No
         };
         let partial_from = (self.fast_paths()
             && self.cached_view.as_ref().is_some_and(|cached| {
@@ -339,6 +345,17 @@ impl BrowserState {
                     view
                 }),
         };
+        match restyle {
+            Some(style::Restyle::Partial { .. }) => self.restyle_misses = 0,
+            Some(style::Restyle::Whole(_)) => {
+                self.restyle_misses += 1;
+                if self.restyle_misses >= RESTYLE_MISSES_BEFORE_REST {
+                    self.restyle_misses = 0;
+                    self.restyle_rest = RESTYLE_REST;
+                }
+            }
+            None => {}
+        }
         let media_results = media_bitset(&self.parsed_stylesheets, &media);
         let url = self.current_url.as_ref().map(|u| u.to_string());
         if let Some(line) =
@@ -745,3 +762,10 @@ impl BrowserState {
         self.retired_view.take()
     }
 }
+
+/// Partial style passes in a row that ran whole before the view cache
+/// stops keeping passes for [`RESTYLE_REST`] rebuilds (compat round 8
+/// 3단계: on enwiki every pass once ran whole, and the copy kept for
+/// nothing cost about 8 ms a rebuild).
+const RESTYLE_MISSES_BEFORE_REST: u8 = 3;
+const RESTYLE_REST: u8 = 8;

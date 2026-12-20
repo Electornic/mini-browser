@@ -255,6 +255,12 @@ pub struct BrowserState {
     value_edit: Option<value_repaint::ValueEdit>,
     /// Frames that took that path (for tests).
     value_repaints: usize,
+    // Partial style passes (compat round 8 3단계) that ran whole in a row,
+    // and how many rebuilds to go without keeping a pass after too many:
+    // keeping copies the styled tree, which only pays when the next pass
+    // can start from it.
+    restyle_misses: u8,
+    restyle_rest: u8,
     /// What the last frame did to get its view (compat round 8 0a).
     view_report: view_report::ViewReport,
     /// Diff each whole build against the view before it (`view_report`).
@@ -493,6 +499,8 @@ impl BrowserState {
             load_event_pending: false,
             value_edit: None,
             value_repaints: 0,
+            restyle_misses: 0,
+            restyle_rest: 0,
             view_report: view_report::ViewReport::default(),
             view_diff: false,
             incremental_stats: view_report::IncrementalStats::default(),

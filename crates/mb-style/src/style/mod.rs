@@ -12,7 +12,9 @@ pub use effects::{PropertyEffect, is_inherited, property_effect};
 pub use restyle::{KeptStyle, Restyle, restyle_tree, style_tree_kept};
 pub use svg::InlineSvg;
 
-use cascade::{PseudoHost, element_hashes, match_generated, resolve_generated, specified_values};
+use cascade::{
+    PseudoHost, PseudoMatches, element_hashes, match_generated, resolve_generated, specified_values,
+};
 use variables::{CustomScope, VarMemo, resolve_var_references};
 
 use std::{
@@ -648,6 +650,12 @@ enum Own {
 /// generated content and Bloom-filter bookkeeping around `child` — which
 /// styles each flat-tree child (non-comment) under this node's values and
 /// custom-property scope.
+///
+/// The pass recurses through here once per tree level, so the work before
+/// and after the children lives in [`open_node`] and [`close_node`], which
+/// keep their state on the heap: a debug build's frames for this function
+/// stay small however deep the tree (the parser allows 256 levels, on a
+/// 2 MiB test thread).
 #[allow(clippy::too_many_arguments)]
 fn style_node(
     document: &Document,
@@ -660,6 +668,55 @@ fn style_node(
     own: Own,
     child: &mut dyn FnMut(NodeId, &PropertyMap, &Rc<CustomScope>) -> StyledNode,
 ) -> StyledNode {
+    let open = open_node(
+        document,
+        node_id,
+        cascade,
+        parent_values,
+        parent_custom,
+        root_font_size,
+        state,
+        own,
+    );
+    let children = style_children(document, node_id, cascade, &open, child);
+    close_node(
+        document,
+        node_id,
+        cascade,
+        parent_values,
+        root_font_size,
+        open,
+        children,
+    )
+}
+
+/// What [`open_node`] leaves for the children and [`close_node`].
+struct Opened<'c> {
+    values: PropertyMap,
+    custom: Rc<CustomScope>,
+    kept: Option<(NodeType, Option<Box<GeneratedContent>>)>,
+    entered: counters::Entered,
+    marker: Option<String>,
+    pseudo: Option<PseudoMatches<'c>>,
+    before: Option<GeneratedText>,
+    before_box: Option<StyledNode>,
+    hashes: Vec<u32>,
+}
+
+/// A node's own values, its counters on the way in, `::before`, and its
+/// hashes into the Bloom filter.
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn open_node<'c>(
+    document: &Document,
+    node_id: NodeId,
+    cascade: &Cascade<'c>,
+    parent_values: Option<&PropertyMap>,
+    parent_custom: &Rc<CustomScope>,
+    root_font_size: f32,
+    state: &MatchingState,
+    own: Own,
+) -> Box<Opened<'c>> {
     // The selectors crate walks the live DOM via the `Element` trait
     // implementation in `dom_select.rs`, so we no longer need to thread an
     // explicit ancestor chain through the recursion.
@@ -712,13 +769,6 @@ fn style_node(
             scopes.insert(node_id, Rc::clone(&custom));
         }
     }
-    // An inline `<svg>` is replaced content (follow-up F1): its
-    // `<title>`/`<text>`/shapes must not lay out as page boxes — layout
-    // sizes the `<svg>` box from its attributes. Its descendants are still
-    // styled (page CSS reaches `path`, `g` …), then serialized into the
-    // node's markup instead of its children (compat round 7 3e).
-    let replaced = matches!(&node_data.node_type,
-        NodeType::Element(element) if element.tag_name == "svg");
     // Counters (compat round 6 3c), in CSS Lists 3 order: the element's
     // own changes on the way in, then `::before` (its first child), the
     // children, `::after` (its last), and on the way out the counters its
@@ -739,12 +789,12 @@ fn style_node(
     } else {
         match_generated(document, node_id, cascade, state)
     };
-    let host = PseudoHost {
-        values: &specified_values,
-        custom: &custom,
-        root_font_size,
-    };
     let (before, before_box) = pseudo.as_ref().map_or((None, None), |matches| {
+        let host = PseudoHost {
+            values: &specified_values,
+            custom: &custom,
+            root_font_size,
+        };
         resolve_generated(document, node_id, matches, false, cascade, &host)
     });
     // This element is an ancestor of everything below it (Bloom filter);
@@ -756,34 +806,98 @@ fn style_node(
             filter.insert_hash(hash);
         }
     }
-    // The flat tree (4a): a host's shadow tree, a slot's assigned nodes —
-    // down to `MAX_FLAT_DEPTH`.
+    Box::new(Opened {
+        values: specified_values,
+        custom,
+        kept,
+        entered,
+        marker,
+        pseudo,
+        before,
+        before_box,
+        hashes,
+    })
+}
+
+/// The flat tree's children (4a: a host's shadow tree, a slot's assigned
+/// nodes — down to `MAX_FLAT_DEPTH`), each styled by `child`.
+#[inline(never)]
+fn style_children(
+    document: &Document,
+    node_id: NodeId,
+    cascade: &Cascade<'_>,
+    open: &Opened<'_>,
+    child: &mut dyn FnMut(NodeId, &PropertyMap, &Rc<CustomScope>) -> StyledNode,
+) -> Vec<StyledNode> {
     let flat_children = document.flat_children(node_id);
     let too_deep = {
         let depth = cascade.flat_depth.get() + 1;
         cascade.flat_depth.set(depth);
         depth >= crate::dom::MAX_FLAT_DEPTH
     };
-    let children = flat_children
-        .iter()
-        .filter(|_| !too_deep)
-        // Comments (round 6 1a) are tree nodes but never styled or laid
-        // out — the styled tree, and everything built from it, has none.
-        .filter(|&&child_id| !document.is_comment(child_id))
-        .map(|child_id| child(*child_id, &specified_values, &custom))
-        .collect::<Vec<_>>();
+    let mut children = Vec::new();
+    if !too_deep {
+        for &child_id in flat_children.iter() {
+            // Comments (round 6 1a) are tree nodes but never styled or laid
+            // out — the styled tree, and everything built from it, has none.
+            if !document.is_comment(child_id) {
+                children.push(child(child_id, &open.values, &open.custom));
+            }
+        }
+    }
     cascade.flat_depth.set(cascade.flat_depth.get() - 1);
+    children
+}
+
+/// The Bloom filter back, `::after`, the counters on the way out, and the
+/// node.
+#[inline(never)]
+fn close_node(
+    document: &Document,
+    node_id: NodeId,
+    cascade: &Cascade<'_>,
+    parent_values: Option<&PropertyMap>,
+    root_font_size: f32,
+    open: Box<Opened<'_>>,
+    children: Vec<StyledNode>,
+) -> StyledNode {
+    let Opened {
+        values: specified_values,
+        custom,
+        kept,
+        entered,
+        marker,
+        pseudo,
+        before,
+        before_box,
+        hashes,
+    } = *open;
     {
         let mut filter = cascade.ancestor_filter.borrow_mut();
         for &hash in &hashes {
             filter.remove_hash(hash);
         }
     }
+    let node_data = document
+        .get(node_id)
+        .expect("style_tree_inner called with invalid NodeId");
+    // An inline `<svg>` is replaced content (follow-up F1): its
+    // `<title>`/`<text>`/shapes must not lay out as page boxes — layout
+    // sizes the `<svg>` box from its attributes. Its descendants are still
+    // styled (page CSS reaches `path`, `g` …), then serialized into the
+    // node's markup instead of its children (compat round 7 3e).
+    let replaced = matches!(&node_data.node_type,
+        NodeType::Element(element) if element.tag_name == "svg");
     if pseudo.is_some() {
         // `::after` reads the viewport for this node too.
         cascade.viewport.resume_node(node_id);
     }
     let (after, after_box) = pseudo.as_ref().map_or((None, None), |matches| {
+        let host = PseudoHost {
+            values: &specified_values,
+            custom: &custom,
+            root_font_size,
+        };
         resolve_generated(document, node_id, matches, true, cascade, &host)
     });
     cascade.counters.borrow_mut().leave(entered);

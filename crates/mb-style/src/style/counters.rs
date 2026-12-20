@@ -46,6 +46,11 @@ pub(crate) struct CounterState {
     list_depth: usize,
     /// How deep inside a `display: none` element the walk is.
     hidden: usize,
+    /// Elements whose `::before`/`::after` changed or read a counter this
+    /// pass (compat round 8 3단계: a partial pass matches these again —
+    /// their pseudo-elements' counters can't be replayed from what it
+    /// keeps).
+    pub(crate) pseudo_hosts: std::collections::HashSet<NodeId>,
 }
 
 #[derive(Debug)]
@@ -233,6 +238,12 @@ impl CounterState {
         if self.hidden > 0 {
             return;
         }
+        if ["counter-reset", "counter-increment", "counter-set"]
+            .iter()
+            .any(|name| values.contains_key(*name))
+        {
+            self.pseudo_hosts.insert(host);
+        }
         let parent = Some(host);
         if let Some(Value::CounterChanges(changes)) = values.get("counter-reset") {
             for change in changes {
@@ -257,6 +268,14 @@ impl CounterState {
         items: &[ContentItem],
         host: NodeId,
     ) -> Vec<ContentItem> {
+        if items.iter().any(|item| {
+            matches!(
+                item,
+                ContentItem::Counter { .. } | ContentItem::Counters { .. }
+            )
+        }) {
+            self.pseudo_hosts.insert(host);
+        }
         items
             .iter()
             .map(|item| match item {
