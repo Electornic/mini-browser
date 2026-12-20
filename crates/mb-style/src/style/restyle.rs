@@ -111,7 +111,22 @@ impl Restyle {
     pub fn is_partial(self) -> bool {
         matches!(self, Restyle::Partial { .. })
     }
+
+    /// A whole pass the sheets themselves call for: a rule reads what
+    /// moved where no reach can place it, so the next change of the same
+    /// kind runs whole too. Other reasons pass with the change that caused
+    /// them (a page still loading, a sheet that came, a state attribute).
+    pub fn sheets_force_whole(self) -> bool {
+        matches!(
+            self,
+            Restyle::Whole(CLASS_READ_ANYWHERE | ATTRIBUTE_READ_ANYWHERE | HOVER_READ_ANYWHERE)
+        )
+    }
 }
+
+const CLASS_READ_ANYWHERE: &str = "a class is read where its reach is unknown";
+const ATTRIBUTE_READ_ANYWHERE: &str = "an attribute is read where its reach is unknown";
+const HOVER_READ_ANYWHERE: &str = "the hover moved where any rule may read it";
 
 /// Which sheets a pass ran with: their rule lists, by address and length.
 /// A sheet the page edits is a new parse (and a DOM change); this only
@@ -390,7 +405,7 @@ fn plan(
             // The inline declarations are the element's own.
             reach.own |= name == "style";
             if reach.everywhere {
-                return Err("an attribute is read where its reach is unknown");
+                return Err(ATTRIBUTE_READ_ANYWHERE);
             }
             file_reach(document, *node, &[reach], &mut plan);
             continue;
@@ -421,7 +436,7 @@ fn plan(
             reaches.push(whole);
         }
         if reaches.iter().any(|r| r.everywhere) {
-            return Err("a class is read where its reach is unknown");
+            return Err(CLASS_READ_ANYWHERE);
         }
         file_reach(document, *node, &reaches, &mut plan);
     }
@@ -515,7 +530,7 @@ fn hover_moved(
         .iter()
         .any(|sheet| sheet.index.hover_reach().reaches_everywhere())
     {
-        return Err("the hover moved where any rule may read it");
+        return Err(HOVER_READ_ANYWHERE);
     }
     let chain = |leaf: Option<NodeId>| {
         let mut out = HashSet::new();
