@@ -907,3 +907,57 @@ fn the_largest_whole_subtree_is_named_with_why() {
         "{walk}"
     );
 }
+
+#[test]
+fn a_body_class_no_class_substring_selector_reads_leaves_the_page_alone() {
+    // yna's shape (compat round 9 1c⁗): body classes move on scroll, and a
+    // sheet reads `[class*=…]` deep in the page. The body's class text never
+    // contains those strings, so nothing below it can change.
+    let mut html = String::from(
+        r#"<html><body id="b" class="page-main site-home-web"><div class="comp-box">"#,
+    );
+    for i in 0..30 {
+        html.push_str(&format!(
+            r#"<div id="c{i}" class="img-con-{i}"><span id="l{i}" class="label-box">x</span></div>"#
+        ));
+    }
+    html.push_str("</div></body></html>");
+    let css = ".comp-box [class*=img-con] [class*=label-box] { color: red } \
+               .body-sticky .comp-box { margin-top: 3px } [class^=page] { padding: 1px }";
+    let mut page = Page::new(&html, css);
+    for class in [
+        "page-main site-home-web body-down",
+        "page-main site-home-web body-down body-sticky",
+        "page-main site-home-web body-sticky body-up",
+    ] {
+        page.class("b", class);
+        assert!(page.frame().is_partial(), "{class}");
+        let walk = last_walk();
+        assert!(walk.contains("whole subtrees 0 "), "{class}: {walk}");
+    }
+    // Where the answer moves, it restyles (checked against a whole pass).
+    for (id, class) in [
+        ("c3", "plain"),
+        ("c3", "img-con-3"),
+        ("l4", "x"),
+        ("b", "pagex"),
+    ] {
+        page.class(id, class);
+        assert!(page.frame().is_partial(), "{id} {class}");
+    }
+}
+
+#[test]
+fn random_class_frames_match_a_whole_pass_under_class_substring_selectors() {
+    for seed in [5, 0xabc, 0x1234_5678] {
+        fuzz(
+            &format!(
+                "{CSS}\n.toc [class*=tem] span {{ color: rgb(3, 3, 3) }} \
+                 [class^=bo] p {{ font-size: 18px }} [class$=ive] > a {{ word-spacing: 2px }} \
+                 [class~=dark] .q {{ opacity: 0.5 }} [class|=sh] {{ fill: blue }} \
+                 [class*=AC i] {{ letter-spacing: 1px }}"
+            ),
+            seed,
+        );
+    }
+}

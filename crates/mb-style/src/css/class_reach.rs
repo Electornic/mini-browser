@@ -22,8 +22,13 @@
 //! Anything else that reads a class — inside `:has()`, `:nth-child(… of
 //! …)`, `::slotted()`, `:host()`, `::part()`, or in an `:is()`/`:where()`/
 //! `:not()` argument with combinators of its own — reaches everywhere: the
-//! style pass runs whole. A `[class…]` attribute selector reads every
-//! class, so it files under any class; so does `content: attr(class)`.
+//! style pass runs whole. A `[class]` attribute selector reads every
+//! class, so it files under any class; so does `content: attr(class)`. A
+//! `[class…=value]` (`*=`, `^=`, `~=`…) files under its own condition: a
+//! change of the class text reaches what it reaches only when the
+//! condition's answer on the old and new text differs (compat round 9 1c⁗:
+//! yna's `.comp-box [class*=img-con] [class*=label-box]` made every class
+//! change on its body restyle all 6,607 nodes below).
 //! Classes are filed lower-cased (quirks mode matches them so).
 //!
 //! Other attributes file the same way by their lower-cased name, from
@@ -37,6 +42,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use selectors::attr::{AttrSelectorOperator, CaseSensitivity};
 use selectors::parser::{Combinator, Component};
 
 use super::{ContentItem, MiniBrowserSelectorImpl, Rule, Value};
@@ -129,6 +135,34 @@ enum Relation {
     Everywhere,
 }
 
+/// One `[class<op>=value]` test on the whole class text.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ClassCondition {
+    operator: AttrSelectorOperator,
+    value: String,
+}
+
+impl std::fmt::Debug for ClassCondition {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut op = String::new();
+        let _ = cssparser::ToCss::to_css(&self.operator, &mut op);
+        write!(f, "[class{op}{:?}]", self.value)
+    }
+}
+
+impl ClassCondition {
+    /// The answer on a class text (`None` = no `class`), either case
+    /// sensitivity — the reach errs wide: a flag or a document mode that
+    /// changes it is not looked at.
+    fn answers(&self, text: Option<&str>) -> [bool; 2] {
+        [
+            CaseSensitivity::CaseSensitive,
+            CaseSensitivity::AsciiCaseInsensitive,
+        ]
+        .map(|case| text.is_some_and(|text| self.operator.eval_str(text, &self.value, case)))
+    }
+}
+
 /// What a `class` change can restyle in one sheet (or several,
 /// [`ClassReach::merge`]).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -140,6 +174,9 @@ pub struct ClassReach {
     /// name (`[data-open]`, `[aria-expanded=true] .menu`,
     /// `content: attr(title)`).
     by_attribute: HashMap<String, Reach>,
+    /// What a `[class…=value]` reaches, by its condition: applies to a
+    /// class change only when the condition's answer moves.
+    conditional: Vec<(ClassCondition, Reach)>,
     /// The selector being scanned, as text, while it files every
     /// descendant (for [`Reach::all_descendants_from`]).
     from: Option<String>,
@@ -195,6 +232,9 @@ impl ClassReach {
             self.by_class.entry(class.clone()).or_default().merge(reach);
         }
         self.any_class.merge(&other.any_class);
+        for (condition, reach) in &other.conditional {
+            self.file_condition(condition.clone(), reach);
+        }
         for (name, reach) in &other.by_attribute {
             self.by_attribute
                 .entry(name.clone())
@@ -208,6 +248,26 @@ impl ClassReach {
     /// `attr(class)`), even when its tokens stay (`"a b"` → `"b a"`).
     pub fn of_attribute(&self) -> &Reach {
         &self.any_class
+    }
+
+    /// What the `[class…=value]` conditions reach for a class text that
+    /// went from `before` to `after` (`None` = absent): those whose answer
+    /// moved.
+    pub fn of_class_text(&self, before: Option<&str>, after: Option<&str>) -> Reach {
+        let mut reach = Reach::default();
+        for (condition, r) in &self.conditional {
+            if condition.answers(before) != condition.answers(after) {
+                reach.merge(r);
+            }
+        }
+        reach
+    }
+
+    fn file_condition(&mut self, condition: ClassCondition, reach: &Reach) {
+        match self.conditional.iter_mut().find(|(c, _)| *c == condition) {
+            Some((_, r)) => r.merge(reach),
+            None => self.conditional.push((condition, reach.clone())),
+        }
     }
 
     /// What a change of `class` (one token, any case) can restyle.
@@ -302,6 +362,21 @@ impl ClassReach {
         for part in parts {
             match part {
                 Component::Class(name) => self.file_class(&name.0, relation),
+                Component::AttributeInNoNamespace {
+                    local_name,
+                    operator,
+                    value,
+                    ..
+                } if local_name.0.eq_ignore_ascii_case("class") => {
+                    let mut reach = Reach::default();
+                    reach.file(relation);
+                    reach.note_from(self.from.clone());
+                    let condition = ClassCondition {
+                        operator: *operator,
+                        value: value.0.clone(),
+                    };
+                    self.file_condition(condition, &reach);
+                }
                 Component::AttributeInNoNamespaceExists { local_name, .. }
                 | Component::AttributeInNoNamespace { local_name, .. } => {
                     self.file_attribute(&local_name.0, relation);
@@ -456,8 +531,15 @@ mod tests {
         assert!(reach(".a:is(.b .c) {}").of_class("c").own);
         assert!(reach(".a :not(.n) {}").of_class("n").own);
         assert!(reach(".p * {}").of_class("p").all_descendants);
-        assert!(reach("[class~=z] {}").of_class("anything").own);
-        assert!(reach("[class^=z] span {}").of_class("w").descendants.len() == 1);
+        // `[class…=value]`: only when the answer on the class text moves.
+        let z = reach("[class~=z] {}");
+        assert!(z.of_class("anything").is_empty());
+        assert!(z.of_class_text(Some("a"), Some("a z")).own);
+        assert!(z.of_class_text(Some("a"), Some("a b")).is_empty());
+        let span = reach("[class^=z] span {}");
+        assert_eq!(span.of_class_text(None, Some("zed")).descendants.len(), 1);
+        assert!(span.of_class_text(Some("a"), Some("b")).is_empty());
+        assert!(reach("[class] {}").of_class("anything").own);
         assert!(
             reach("b::before { content: attr(class) }")
                 .of_class("w")

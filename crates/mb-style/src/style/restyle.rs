@@ -544,6 +544,8 @@ fn plan(
             let mut whole = Reach::default();
             for reach in &reaches_by_sheet {
                 whole.merge(reach.of_attribute());
+                // `[class*=…]` and kin: only where their answer moved.
+                whole.merge(&reach.of_class_text(before.as_deref(), now.map(String::as_str)));
             }
             reaches.push(whole);
         }
