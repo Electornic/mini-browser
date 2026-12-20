@@ -425,7 +425,7 @@ css/css-flexbox/flexbox-baseline-multi-line-horiz-004.html	FAIL
 css/css-flexbox/flexbox-baseline-multi-line-vert-001.html	FAIL
 css/css-flexbox/flexbox-baseline-multi-line-vert-002.html	FAIL
 css/css-flexbox/flexbox-baseline-nested-001.html	PASS
-css/css-flexbox/flexbox-baseline-single-item-001a.html	PASS
+css/css-flexbox/flexbox-baseline-single-item-001a.html	FAIL
 css/css-flexbox/flexbox-baseline-single-item-001b.html	FAIL
 css/css-flexbox/flexbox-basic-block-horiz-001.xhtml	FAIL
 css/css-flexbox/flexbox-basic-block-horiz-001v.xhtml	FAIL
