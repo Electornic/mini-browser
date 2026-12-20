@@ -369,10 +369,28 @@ fn plan(
     let changes = document
         .attribute_changes()
         .ok_or("not only attributes changed")?;
-    if let Some((_, name, _)) = changes
-        .iter()
-        .find(|(_, name, _)| name != "class" && !read_only_by_selectors(name))
-    {
+    // A text field's typed value is read only by selectors that say so
+    // (`[value]`, `:placeholder-shown`, `:invalid`, `:dir()` — 7차 4e's
+    // `reads_control_value`) and `attr(value)`: with no such rule it is
+    // filed like the attributes only selectors name (compat round 9 1b —
+    // daum's first key wrote `value` with a class, and the pass ran whole).
+    let value_unread = std::cell::OnceCell::new();
+    let value_read_only_by_name = |node: NodeId| {
+        is_text_field(document, node)
+            && *value_unread.get_or_init(|| {
+                !stylesheets.iter().any(|sheet| {
+                    sheet
+                        .rules
+                        .iter()
+                        .any(|r| r.selectors.reads_control_value())
+                })
+            })
+    };
+    if let Some((_, name, _)) = changes.iter().find(|(node, name, _)| {
+        name != "class"
+            && !read_only_by_selectors(name)
+            && !(name == "value" && value_read_only_by_name(*node))
+    }) {
         return Err(if is_state_attribute(name) {
             "a state attribute changed"
         } else {
@@ -476,6 +494,16 @@ fn read_only_by_selectors(name: &str) -> bool {
     matches!(name, "style" | "title" | "role" | "tabindex" | "alt")
         || name.starts_with("data-")
         || name.starts_with("aria-")
+}
+
+/// An `<input>` or `<textarea>`: the elements whose `value` this engine
+/// keeps as the typed text. Others read it otherwise (`li[value]` sets a
+/// counter, `<progress>` without one is `:indeterminate`).
+fn is_text_field(document: &Document, node: NodeId) -> bool {
+    document.element_data(node).is_some_and(|element| {
+        element.tag_name.eq_ignore_ascii_case("input")
+            || element.tag_name.eq_ignore_ascii_case("textarea")
+    })
 }
 
 /// Attributes that state pseudo-classes read (`:checked`, `:disabled`,
