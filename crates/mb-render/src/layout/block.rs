@@ -127,41 +127,46 @@ pub(super) fn layout_block_box(
     let own_height = definite_height(node);
     let ratio_height = ratio_content_height(node, content_width, parent_width);
     let cb_height = children_containing_height(node, content_width, parent_width);
+    let clamps = super::line_clamp::line_clamp(node).is_some();
     let (mut children, mut auto_content_height) = with_containing_block_height(cb_height, || {
-        if is_flex_container(node) {
-            layout_flex_children(node, &node.children, content_x, content_y, content_width)
-        } else if is_grid_container(node) {
-            layout_grid_children(node, &node.children, content_x, content_y, content_width)
-        } else if is_table_container(node) {
-            layout_table_children(node, &node.children, content_x, content_y, content_width)
-        } else if uses_inline_flow(node) {
-            let align = inline_align_for(node);
-            let indent = text_indent(node, content_width);
-            layout_inline_children(
-                &node.children,
-                content_x,
-                content_y,
-                content_width,
-                align,
-                indent,
-            )
-        } else {
-            let flow = layout_block_flow(
-                node,
-                content_x,
-                content_y,
-                content_width,
-                first_child_top.is_some(),
-            );
-            // The last child's bottom margin went into this box's own
-            // (`last_child_bottom`): the content ends at its border edge.
-            let in_flow_height = if last_child_bottom.is_some() {
-                flow.in_flow_height - flow.trailing_margin
-            } else {
-                flow.in_flow_height
-            };
-            (flow.children, in_flow_height.max(flow.float_height))
-        }
+        super::reuse::under_clamp(clamps, || {
+            super::reuse::below(node, || {
+                if is_flex_container(node) {
+                    layout_flex_children(node, &node.children, content_x, content_y, content_width)
+                } else if is_grid_container(node) {
+                    layout_grid_children(node, &node.children, content_x, content_y, content_width)
+                } else if is_table_container(node) {
+                    layout_table_children(node, &node.children, content_x, content_y, content_width)
+                } else if uses_inline_flow(node) {
+                    let align = inline_align_for(node);
+                    let indent = text_indent(node, content_width);
+                    layout_inline_children(
+                        &node.children,
+                        content_x,
+                        content_y,
+                        content_width,
+                        align,
+                        indent,
+                    )
+                } else {
+                    let flow = layout_block_flow(
+                        node,
+                        content_x,
+                        content_y,
+                        content_width,
+                        first_child_top.is_some(),
+                    );
+                    // The last child's bottom margin went into this box's own
+                    // (`last_child_bottom`): the content ends at its border edge.
+                    let in_flow_height = if last_child_bottom.is_some() {
+                        flow.in_flow_height - flow.trailing_margin
+                    } else {
+                        flow.in_flow_height
+                    };
+                    (flow.children, in_flow_height.max(flow.float_height))
+                }
+            })
+        })
     });
 
     // `-webkit-line-clamp` (compat round 5 4c): the auto height stops at
@@ -461,14 +466,32 @@ pub(super) fn layout_block_flow(
             let combined = prev_bottom_set.join(next_margin_top).value();
             child_cursor_y += combined - (prev_margin_bottom + next_margin_top.value());
         }
-        let laid_out = layout_block_box(
-            child,
-            content_x,
-            &mut child_cursor_y,
-            content_width,
-            None,
-            true,
-        );
+        // The box the last frame made, when it holds no change and meets
+        // the same inputs (compat round 9 2단계 C1 — `reuse.rs`).
+        let laid_out =
+            match super::reuse::take(child, content_x, &mut child_cursor_y, content_width) {
+                Some(taken) => taken,
+                None => {
+                    let start = child_cursor_y;
+                    let laid = layout_block_box(
+                        child,
+                        content_x,
+                        &mut child_cursor_y,
+                        content_width,
+                        None,
+                        true,
+                    );
+                    super::reuse::record(
+                        child,
+                        content_x,
+                        start,
+                        child_cursor_y,
+                        content_width,
+                        &laid,
+                    );
+                    laid
+                }
+            };
         prev_margin_bottom = laid_out.dimensions.margin.bottom;
         prev_bottom_set = bottom_margin_set(child, content_width);
         children.push(laid_out);

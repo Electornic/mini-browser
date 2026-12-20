@@ -98,6 +98,13 @@ pub struct DocumentView {
     /// for the boundaries a partial layout laid out (compat round 8 4b —
     /// `partial.rs`): what the next one compares against.
     pub stretched_heights: HashMap<layout::BoxKey, f32>,
+    /// What each in-flow block child's layout had and made (compat round
+    /// 9 2단계 C1 — `layout::reuse`), for the next frame to take boxes by;
+    /// empty unless `MB_LAYOUT_REUSE=1`.
+    pub layout_records: layout::reuse::Records,
+    /// The natural image sizes the layout ran with ([`ViewInputs::images_key`]):
+    /// a next frame with others takes no box from this one.
+    pub images_key: u64,
 }
 
 // A view is `Send` (compat round 8 1d′): the window frees the one a
@@ -338,23 +345,55 @@ impl ViewInputs<'_> {
         let root_reads_viewport_height = root_reads_viewport_height(&styled);
         // An `<img srcset>` pick whose `sizes` reads the height (`vh`, a
         // height condition) makes the view height-dependent too.
-        let (layout, layout_images_read_height) = profile::time_block("view::layout_tree", || {
-            self.with_layout_context(|| {
-                layout::layout_prepared_tree(
-                    &styled,
-                    self.viewport_width as f32,
-                    Some(self.viewport_height as f32),
-                )
-            })
-        });
+        let ((layout, layout_images_read_height), records) =
+            profile::time_block("view::layout_tree", || {
+                layout::reuse::recording(|| {
+                    self.with_layout_context(|| {
+                        layout::layout_prepared_tree(
+                            &styled,
+                            self.viewport_width as f32,
+                            Some(self.viewport_height as f32),
+                        )
+                    })
+                })
+            });
         let lap = split(lap, &mut times.layout_ms);
-        self.finish(
+        let mut view = self.finish(
             layout,
             root_reads_viewport_height || layout_images_read_height,
             style_reads_viewport_height,
             times,
             lap,
-        )
+        );
+        view.layout_records = records;
+        view.images_key = self.images_key();
+        view
+    }
+
+    /// The natural sizes of the pictures the layout reads, as one number:
+    /// two frames with the same one laid images out at the same sizes
+    /// (compat round 9 2단계 C1). 0 when the layout cache is off.
+    pub(crate) fn images_key(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        if !layout::reuse::enabled() {
+            return 0;
+        }
+        let mut sizes: Vec<_> = self
+            .images
+            .iter()
+            .map(|(src, image)| {
+                (
+                    src.as_str(),
+                    image.width,
+                    image.height,
+                    image.natural.map(|(w, h)| (w.to_bits(), h.to_bits())),
+                )
+            })
+            .collect();
+        sizes.sort();
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        sizes.hash(&mut hasher);
+        hasher.finish() | 1
     }
 
     /// Runs a layout pass the way the view's layout runs: with the page's
@@ -422,6 +461,8 @@ impl ViewInputs<'_> {
             document_height: scroll_height,
             build_times: *times,
             stretched_heights: HashMap::new(),
+            layout_records: layout::reuse::Records::default(),
+            images_key: 0,
         }
     }
 }

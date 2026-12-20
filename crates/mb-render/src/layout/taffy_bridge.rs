@@ -611,6 +611,8 @@ struct NodeBoundary {
     /// Its index in the reuse diagnostic (compat round 9 2단계 C0), when
     /// that is watching.
     reuse_leaf: Option<usize>,
+    /// Made under a blocking site (`reuse::under`): its measures run so.
+    under: bool,
 }
 
 enum BoundaryContent {
@@ -636,6 +638,7 @@ impl NodeBoundary {
         };
         Self {
             reuse_leaf,
+            under: super::reuse::under(),
             content,
             cached: RefCell::new(None),
             containing_width: std::cell::Cell::new(None),
@@ -874,6 +877,9 @@ pub(super) fn layout_via_taffy(
         if let Some(line) = super::reuse::report() {
             eprintln!("[mb-profile] layout::reuse: {line}");
         }
+        if let Some(line) = super::reuse::taken_line() {
+            eprintln!("[mb-profile] layout::reuse_taken: {line}");
+        }
     }
     // wrapper sits at (0, 0) and has zero padding/border, so the root's
     // border-box origin in viewport coords is just root.location.
@@ -933,7 +939,9 @@ fn measure_boundary(
         // shrank) wins over the leaf's own `width` (compat round 6 3d).
         let known = known.width.filter(|_| !probe);
         with_containing_block_height(containing.height, || {
-            boundary.layout_known(parent_width, known, containing_width)
+            super::reuse::with_under(boundary.under, || {
+                boundary.layout_known(parent_width, known, containing_width)
+            })
         })
     });
     if !matches!(avail.width, AvailableSpace::Definite(_))
@@ -1385,7 +1393,9 @@ fn boundary_box(
     let cached = ctx.cached.borrow_mut().take();
     let mut cached = match cached {
         Some(lb) if (border_box_width(&lb) - final_width).abs() < 0.01 => lb,
-        _ => ctx.layout_known(ctx.legacy_width(final_width, None), Some(final_width), None),
+        _ => super::reuse::with_under(ctx.under, || {
+            ctx.layout_known(ctx.legacy_width(final_width, None), Some(final_width), None)
+        }),
     };
     // Vertically by the cached box's own top margin: with a first child's
     // margin collapsed into it (`layout_block_box`) that is larger than the
