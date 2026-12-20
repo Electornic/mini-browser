@@ -86,6 +86,27 @@ impl CustomScope {
         })
     }
 
+    /// Whether `self` and `other` give every `var()` the same text: the
+    /// same scope, or the same own values over parents that are (compat
+    /// round 8 3단계 — a node restyled with nothing changed keeps its
+    /// children's values).
+    pub(super) fn same_as(self: &Rc<Self>, other: &Rc<Self>) -> bool {
+        let (mut a, mut b) = (self, other);
+        loop {
+            if Rc::ptr_eq(a, b) {
+                return true;
+            }
+            if a.vars != b.vars {
+                return false;
+            }
+            match (&a.parent, &b.parent) {
+                (Some(pa), Some(pb)) => (a, b) = (pa, pb),
+                (None, None) => return true,
+                _ => return false,
+            }
+        }
+    }
+
     /// The text `var(--name)` substitutes, or `None` (guaranteed-invalid
     /// or undefined anywhere: the fallback applies, else it fails).
     fn get(&self, name: &str) -> Option<&str> {

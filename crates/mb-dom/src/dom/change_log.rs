@@ -92,6 +92,14 @@ impl Document {
         self.changes_reverted_except(None)
     }
 
+    /// Every attribute written since [`Self::mark_changes`] — (element,
+    /// name, value at the mark) — or `None` when something else changed
+    /// too and the log can't tell what (compat round 8 3단계: a style pass
+    /// that only classes moved can redo just what they reach).
+    pub fn attribute_changes(&self) -> Option<&[(NodeId, String, Option<String>)]> {
+        (!self.change_log.opaque).then_some(self.change_log.attributes.as_slice())
+    }
+
     /// [`Self::changes_reverted`], not counting attribute `name` of `node`
     /// (a typed value the caller repaints itself — compat round 7 4e).
     pub fn changes_reverted_except_attribute(&self, node: NodeId, name: &str) -> bool {

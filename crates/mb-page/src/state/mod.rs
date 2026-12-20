@@ -83,8 +83,7 @@ use crate::{
     dom::{NodeId, NodeType},
     html, input, js, layout, net, profile, render, resource, style,
     view::{
-        self as view, DocumentView, build_document_view, caret_commands_for_focused_input,
-        link_decoration_commands,
+        self as view, DocumentView, caret_commands_for_focused_input, link_decoration_commands,
     },
 };
 
@@ -375,6 +374,10 @@ struct CachedView {
     focus_from_keyboard: bool,
     active: bool,
     view: Rc<DocumentView>,
+    // The style pass the view was built from, kept for the next one to
+    // start from (compat round 8 3단계 — a window's fast path). Taken out
+    // by the next build.
+    style: Option<style::KeptStyle>,
 }
 
 /// What moved page focus — `:focus-visible` matches after a keyboard move

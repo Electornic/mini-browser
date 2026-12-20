@@ -245,6 +245,21 @@ impl BrowserState {
         // 8 4b — `view/partial.rs`): the old view, which only the cache
         // holds, is laid out again where the changes are. A window's fast
         // path (D3).
+        // The style pass the cached view came from, for this one to start
+        // from (compat round 8 3단계 — `style::restyle_tree`). A window's
+        // fast path (D3).
+        let keep = if self.fast_paths() {
+            match self
+                .cached_view
+                .as_mut()
+                .and_then(|cached| cached.style.take())
+            {
+                Some(kept) => view::StyleKeep::From(Box::new(kept)),
+                None => view::StyleKeep::Start,
+            }
+        } else {
+            view::StyleKeep::No
+        };
         let partial_from = (self.fast_paths()
             && self.cached_view.as_ref().is_some_and(|cached| {
                 cached.viewport_width == viewport_width
@@ -290,22 +305,39 @@ impl BrowserState {
         let interaction = self.interaction_state(active);
         let mut partial = None;
         let mut let_go = None;
+        let mut kept_style = None;
+        let mut restyle = None;
         let mut previous = previous;
         let layout_result = match partial_from {
             Some(old) => self
-                .update_view(old, revision, viewport_width, page_height, interaction)
-                .map(|(view, husk, outcome)| {
+                .update_view(
+                    old,
+                    keep,
+                    revision,
+                    viewport_width,
+                    page_height,
+                    interaction,
+                )
+                .map(|updated| {
                     // A whole build after all: the old view is what the
                     // diagnostics compare against.
-                    let husk = Rc::new(husk);
-                    if !outcome.is_partial() && self.view_diagnostics() {
+                    let husk = Rc::new(updated.husk);
+                    if !updated.layout.is_partial() && self.view_diagnostics() {
                         previous = Some(Rc::clone(&husk));
                     }
-                    partial = Some(outcome);
+                    partial = Some(updated.layout);
                     let_go = Some(husk);
+                    kept_style = updated.kept;
+                    restyle = updated.restyle;
+                    updated.view
+                }),
+            None => self
+                .build_whole_view(revision, viewport_width, page_height, interaction, keep)
+                .map(|(view, kept, how)| {
+                    kept_style = kept;
+                    restyle = how;
                     view
                 }),
-            None => self.build_whole_view(revision, viewport_width, page_height, interaction),
         };
         let media_results = media_bitset(&self.parsed_stylesheets, &media);
         let url = self.current_url.as_ref().map(|u| u.to_string());
@@ -349,6 +381,10 @@ impl BrowserState {
                     focus_from_keyboard: self.focus_from_keyboard,
                     active,
                     view: Rc::clone(&shared),
+                    // Only a view made from the document as it is now
+                    // (the log is marked just below).
+                    style: kept_style
+                        .filter(|_| self.parsed_document.borrow().revision() == revision),
                 });
                 // Let go of the old view after this frame is on screen
                 // (compat round 8 1d) — what a partial layout left of it.
@@ -363,11 +399,11 @@ impl BrowserState {
                 drop(document);
                 let changes = previous
                     .map(|before| view::style_changes(&before.layout_root, &shared.layout_root));
-                let check = partial
-                    .is_some_and(view::PartialOutcome::is_partial)
-                    .then(|| self.incremental_check())
-                    .flatten();
-                self.note_full_view(cause, shared.build_times, changes, partial, check);
+                let check = (partial.is_some_and(view::PartialOutcome::is_partial)
+                    || restyle.is_some_and(style::Restyle::is_partial))
+                .then(|| self.incremental_check())
+                .flatten();
+                self.note_full_view(cause, shared.build_times, changes, partial, restyle, check);
                 shared
             }
             Err(build_error) => {

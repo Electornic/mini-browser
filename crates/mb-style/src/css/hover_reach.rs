@@ -76,6 +76,13 @@ impl HoverReach {
         !self.everywhere && self.ids.is_empty() && self.classes.is_empty() && self.tags.is_empty()
     }
 
+    /// Whether some compound reads the state with nothing to key it by, or
+    /// where its reach isn't the element's own subtree and later siblings
+    /// (`:has()` and the like).
+    pub fn reaches_everywhere(&self) -> bool {
+        self.everywhere
+    }
+
     /// Fold `other` in.
     pub fn merge(&mut self, other: &HoverReach) {
         self.everywhere |= other.everywhere;

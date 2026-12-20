@@ -1,0 +1,620 @@
+//! A style pass that starts from the last one (compat round 8 3단계).
+//!
+//! The browser keeps what a pass made ([`KeptStyle`]: the styled tree as
+//! the pass built it, before layout fixes it up, with each node's custom
+//! property scope and the nodes that read the viewport height). When only
+//! `class` attributes moved since — the document's change log says which
+//! and what they were ([`Document::attribute_changes`]) — the next pass
+//! ([`restyle_tree`]) matches and computes again only the elements a
+//! changed class can restyle ([`ClassReach`]), the ones under a node whose
+//! values or scope then came out different, and every inline `<svg>`; it
+//! takes every other node's values, scope and `::before`/`::after` as they
+//! were. It still walks the whole tree: the counters walk with it, so each
+//! list marker is taken again, and the Bloom filter, depth and scopes stay
+//! what a whole pass would have.
+//!
+//! Anything this doesn't model runs the pass whole: another attribute or
+//! any other change, other sheets, viewport or interaction state, shadow
+//! trees, counters or quotes in the sheets, a root font size that moved,
+//! a class read where [`ClassReach`] can't place it. Wrong here is a stale
+//! style on screen — `MB_INCREMENTAL_CHECK` and the tests hold the result
+//! to a whole pass.
+
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
+
+use super::{Cascade, CustomScope};
+use super::{
+    InteractionState, MatchingState, Own, PassSetup, PropertyMap, StyledNode, style_node,
+    style_tree_inner,
+};
+use crate::css::class_reach::{ClassReach, Need, Reach};
+use crate::css::{Stylesheet, media::MediaContext};
+use crate::dom::{Document, NodeId, NodeType};
+
+/// What a style pass leaves for the next to start from.
+pub struct KeptStyle {
+    tree: StyledNode,
+    scopes: HashMap<NodeId, Rc<CustomScope>>,
+    readers: HashSet<NodeId>,
+    /// Nodes whose subtree holds a list (an `ol`, `ul`, `menu`, `dir`, an
+    /// `li` or a `list-item`) or an inline `<svg>`: a partial pass walks
+    /// these even when nothing in them changed — the counters run through
+    /// lists, and an `<svg>` is styled again each time.
+    must_walk: HashSet<NodeId>,
+    root: NodeId,
+    root_font_size: f32,
+    state: InteractionState,
+    viewport: (f32, f32),
+    sheets: Vec<(usize, usize)>,
+}
+
+impl KeptStyle {
+    /// An attribute of `node` the browser changed and marked as seen
+    /// without a style pass (a typed value it repainted — compat round 7
+    /// 4e): the kept tree takes it too, so a later pass that keeps the node
+    /// carries the document's attributes. `false` when the node isn't in
+    /// the tree (the caller drops what it kept).
+    pub fn note_attribute(&mut self, node: NodeId, name: &str, value: Option<&str>) -> bool {
+        let mut stack = vec![&mut self.tree];
+        while let Some(styled) = stack.pop() {
+            if styled.node_id == node {
+                let NodeType::Element(element) = &mut styled.node_type else {
+                    return false;
+                };
+                match value {
+                    Some(value) => {
+                        element.attributes.insert(name.into(), value.into());
+                    }
+                    None => {
+                        element.attributes.remove(name);
+                    }
+                }
+                return true;
+            }
+            stack.extend(styled.children.iter_mut());
+        }
+        false
+    }
+}
+
+impl std::fmt::Debug for KeptStyle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "KeptStyle({:?})", self.root)
+    }
+}
+
+/// How [`restyle_tree`] went.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Restyle {
+    /// Matched and computed again only `restyled` nodes.
+    Partial { restyled: usize },
+    /// The whole pass ran, and why.
+    Whole(&'static str),
+}
+
+impl Restyle {
+    pub fn is_partial(self) -> bool {
+        matches!(self, Restyle::Partial { .. })
+    }
+}
+
+/// Which sheets a pass ran with: their rule lists, by address and length.
+/// A sheet the page edits is a new parse (and a DOM change); this only
+/// guards against being handed other sheets.
+fn sheets_key(stylesheets: &[Stylesheet]) -> Vec<(usize, usize)> {
+    stylesheets
+        .iter()
+        .map(|sheet| (sheet.rules.as_ptr() as usize, sheet.rules.len()))
+        .collect()
+}
+
+/// A whole style pass whose result is kept for [`restyle_tree`]: the styled
+/// tree, whether it read the viewport height, and what to keep (holding a
+/// copy of the tree).
+pub fn style_tree_kept(
+    document: &Document,
+    root: NodeId,
+    stylesheets: &[Stylesheet],
+    state: InteractionState,
+    media: &MediaContext,
+) -> (StyledNode, bool, KeptStyle) {
+    let setup = PassSetup {
+        document,
+        root,
+        stylesheets,
+        state,
+        media,
+        report: None,
+    };
+    setup.run(
+        HashSet::new(),
+        Some(HashMap::new()),
+        |cascade, matching_state, root_font_size| {
+            let styled = style_tree_inner(
+                document,
+                root,
+                cascade,
+                None,
+                &Rc::new(CustomScope::default()),
+                root_font_size,
+                matching_state,
+            );
+            finish(styled, cascade, root, root_font_size, setup)
+        },
+    )
+}
+
+/// [`KeptStyle::must_walk`] of a pass's tree.
+fn must_walk(tree: &StyledNode) -> HashSet<NodeId> {
+    let walks = |node: &StyledNode| {
+        let NodeType::Element(element) = &node.node_type else {
+            return false;
+        };
+        matches!(
+            element.tag_name.to_ascii_lowercase().as_str(),
+            "ol" | "ul" | "menu" | "dir" | "li" | "svg"
+        ) || matches!(node.specified_values.get("display"),
+            Some(crate::css::Value::Keyword(k)) if k.contains("list-item"))
+    };
+    let mut out = HashSet::new();
+    // Post-order without recursion: (node, children done).
+    let mut stack: Vec<(&StyledNode, bool)> = vec![(tree, false)];
+    while let Some((node, done)) = stack.pop() {
+        if done {
+            if walks(node) || node.children.iter().any(|c| out.contains(&c.node_id)) {
+                out.insert(node.node_id);
+            }
+        } else {
+            stack.push((node, true));
+            stack.extend(node.children.iter().map(|c| (c, false)));
+        }
+    }
+    out
+}
+
+fn finish(
+    styled: StyledNode,
+    cascade: &Cascade<'_>,
+    root: NodeId,
+    root_font_size: f32,
+    setup: PassSetup<'_>,
+) -> (StyledNode, bool, KeptStyle) {
+    let reads = cascade.viewport.read_height();
+    let kept = KeptStyle {
+        tree: styled.clone(),
+        scopes: cascade
+            .scopes
+            .as_ref()
+            .map(|scopes| scopes.borrow().clone())
+            .unwrap_or_default(),
+        readers: cascade.viewport.readers.borrow().clone(),
+        must_walk: must_walk(&styled),
+        root,
+        root_font_size,
+        state: setup.state,
+        viewport: (setup.media.viewport_width, setup.media.viewport_height),
+        sheets: sheets_key(setup.stylesheets),
+    };
+    (styled, reads, kept)
+}
+
+/// The style pass for the document as it is now, started from `kept` —
+/// the last pass, made since the document's changes were marked: only
+/// what the changed classes reach is matched again, when that is all that
+/// moved; else the whole pass. The same as [`style_tree_kept`] either way.
+pub fn restyle_tree(
+    document: &Document,
+    root: NodeId,
+    stylesheets: &[Stylesheet],
+    state: InteractionState,
+    media: &MediaContext,
+    kept: KeptStyle,
+) -> (StyledNode, bool, KeptStyle, Restyle) {
+    match plan(document, root, stylesheets, state, media, &kept) {
+        Ok(plan) => {
+            let setup = PassSetup {
+                document,
+                root,
+                stylesheets,
+                state,
+                media,
+                report: None,
+            };
+            let KeptStyle {
+                tree,
+                scopes: old_scopes,
+                readers,
+                must_walk,
+                root_font_size: kept_font_size,
+                ..
+            } = kept;
+            let scopes = old_scopes.clone();
+            let outcome = setup.run(
+                readers,
+                Some(scopes),
+                |cascade, matching_state, root_font_size| {
+                    if root_font_size != kept_font_size {
+                        return Err("the root font size moved");
+                    }
+                    let walk = Walk {
+                        document,
+                        cascade,
+                        state: matching_state,
+                        root_font_size,
+                        plan: &plan,
+                        old_scopes: &old_scopes,
+                        must_walk: &must_walk,
+                        aborted: std::cell::Cell::new(None),
+                        restyled: std::cell::Cell::new(0),
+                    };
+                    let fresh = Rc::new(CustomScope::default());
+                    let styled = walk.node(root, tree, None, &fresh, &fresh, false, false);
+                    if let Some(reason) = walk.aborted.get() {
+                        return Err(reason);
+                    }
+                    let restyled = walk.restyled.get();
+                    let (styled, reads, kept) =
+                        finish(styled, cascade, root, root_font_size, setup);
+                    Ok((styled, reads, kept, Restyle::Partial { restyled }))
+                },
+            );
+            match outcome {
+                Ok(done) => done,
+                Err(reason) => whole(document, root, stylesheets, state, media, reason),
+            }
+        }
+        Err(reason) => whole(document, root, stylesheets, state, media, reason),
+    }
+}
+
+fn whole(
+    document: &Document,
+    root: NodeId,
+    stylesheets: &[Stylesheet],
+    state: InteractionState,
+    media: &MediaContext,
+    reason: &'static str,
+) -> (StyledNode, bool, KeptStyle, Restyle) {
+    let (styled, reads, kept) = style_tree_kept(document, root, stylesheets, state, media);
+    (styled, reads, kept, Restyle::Whole(reason))
+}
+
+/// The nodes a partial pass matches again.
+#[derive(Default)]
+struct Plan {
+    /// Matched again (their children only if their values moved).
+    nodes: HashSet<NodeId>,
+    /// Matched again with everything below them.
+    subtrees: HashSet<NodeId>,
+    /// Their attributes were written: the node takes the document's.
+    written: HashSet<NodeId>,
+    /// Every node above (or at) one of the others: the walk goes into
+    /// these; any other subtree with nothing to walk for is kept whole.
+    above: HashSet<NodeId>,
+}
+
+fn plan(
+    document: &Document,
+    root: NodeId,
+    stylesheets: &[Stylesheet],
+    state: InteractionState,
+    media: &MediaContext,
+    kept: &KeptStyle,
+) -> Result<Plan, &'static str> {
+    if kept.root != root || kept.tree.node_id != root {
+        return Err("another root");
+    }
+    if (
+        kept.state.focus,
+        kept.state.active,
+        kept.state.focus_visible,
+    ) != (state.focus, state.active, state.focus_visible)
+    {
+        return Err("the focus or the press moved");
+    }
+    if kept.viewport != (media.viewport_width, media.viewport_height) {
+        return Err("the viewport moved");
+    }
+    if kept.sheets != sheets_key(stylesheets) {
+        return Err("other sheets");
+    }
+    if document.has_shadow_roots() {
+        return Err("shadow trees");
+    }
+    let changes = document
+        .attribute_changes()
+        .ok_or("not only attributes changed")?;
+    if changes.iter().any(|(_, name, _)| name != "class") {
+        return Err("an attribute other than class changed");
+    }
+    let reaches: Vec<&ClassReach> = stylesheets
+        .iter()
+        .map(|sheet| sheet.index.class_reach())
+        .collect();
+    if reaches.iter().any(|reach| reach.reads_counters()) {
+        return Err("the sheets use counters or quotes");
+    }
+    let reach_of = |class: &str| {
+        let mut out = Reach::default();
+        for reach in &reaches {
+            out.merge(&reach.of_class(class));
+        }
+        out
+    };
+    let mut plan = Plan::default();
+    if kept.state.hover != state.hover {
+        hover_moved(
+            document,
+            stylesheets,
+            kept.state.hover,
+            state.hover,
+            &mut plan,
+        )?;
+    }
+    for (node, _, before) in changes {
+        plan.written.insert(*node);
+        let now = document
+            .element_data(*node)
+            .and_then(|element| element.attributes.get("class"));
+        let tokens = |class: Option<&String>| -> HashSet<String> {
+            class
+                .map(|c| {
+                    c.split_ascii_whitespace()
+                        .map(str::to_ascii_lowercase)
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        let (was, is) = (tokens(before.as_ref()), tokens(now));
+        let mut needs: HashSet<Need> = HashSet::new();
+        for class in was.symmetric_difference(&is) {
+            let r = reach_of(class);
+            if r.everywhere {
+                return Err("a class is read where its reach is unknown");
+            }
+            if r.own {
+                plan.nodes.insert(*node);
+            }
+            if r.all_descendants || r.siblings {
+                plan.subtrees.insert(*node);
+            }
+            if r.siblings
+                && let Some(parent) = document.flat_parent(*node)
+            {
+                let siblings = document.flat_children(parent);
+                let after = siblings.iter().skip_while(|&&s| s != *node).skip(1);
+                plan.subtrees.extend(after.copied());
+            }
+            needs.extend(r.descendants);
+        }
+        if !needs.is_empty() {
+            descendants_with(document, *node, &needs, &mut plan.nodes);
+        }
+    }
+    let starts: Vec<NodeId> = plan
+        .nodes
+        .iter()
+        .chain(&plan.subtrees)
+        .chain(&plan.written)
+        .copied()
+        .collect();
+    for start in starts {
+        let mut node = Some(start);
+        while let Some(at) = node {
+            if !plan.above.insert(at) {
+                break;
+            }
+            node = document.flat_parent(at);
+        }
+    }
+    Ok(plan)
+}
+
+/// The hover moved from `old` to `new` (compat round 8 1c's reach): an
+/// element that entered or left the hovered chain can restyle only where
+/// a rule reads `:hover` on it — its subtree and its later siblings'
+/// (`.nav:hover .item`, `.a:hover + .b`) — and only if a rule's compound
+/// with `:hover` could match it.
+fn hover_moved(
+    document: &Document,
+    stylesheets: &[Stylesheet],
+    old: Option<NodeId>,
+    new: Option<NodeId>,
+    plan: &mut Plan,
+) -> Result<(), &'static str> {
+    if stylesheets
+        .iter()
+        .any(|sheet| sheet.index.hover_reach().reaches_everywhere())
+    {
+        return Err("the hover moved where any rule may read it");
+    }
+    let chain = |leaf: Option<NodeId>| {
+        let mut out = HashSet::new();
+        let mut node = leaf;
+        while let Some(at) = node {
+            out.insert(at);
+            node = document.flat_parent(at);
+        }
+        out
+    };
+    let (was, is) = (chain(old), chain(new));
+    for &node in was.symmetric_difference(&is) {
+        let Some(element) = document.element_data(node) else {
+            continue;
+        };
+        let id = element.attributes.get("id").map(String::as_str);
+        let class = element.attributes.get("class").map(String::as_str);
+        let reached = stylesheets.iter().any(|sheet| {
+            sheet
+                .index
+                .hover_reach()
+                .may_reach(id, class, &element.tag_name)
+        });
+        if reached {
+            plan.subtrees.insert(node);
+            if let Some(parent) = document.flat_parent(node) {
+                let siblings = document.flat_children(parent);
+                let after = siblings.iter().skip_while(|&&s| s != node).skip(1);
+                plan.subtrees.extend(after.copied());
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Every flat-tree descendant of `node` that has one of `needs`, into `out`.
+fn descendants_with(
+    document: &Document,
+    node: NodeId,
+    needs: &HashSet<Need>,
+    out: &mut HashSet<NodeId>,
+) {
+    let mut stack: Vec<NodeId> = document.flat_children(node).to_vec();
+    while let Some(id) = stack.pop() {
+        if let Some(element) = document.element_data(id) {
+            let has = |need: &Need| match need {
+                Need::Id(want) => element.attributes.get("id") == Some(want),
+                Need::Class(want) => element.attributes.get("class").is_some_and(|class| {
+                    class
+                        .split_ascii_whitespace()
+                        .any(|token| token.eq_ignore_ascii_case(want))
+                }),
+                Need::Tag(want) => element.tag_name.eq_ignore_ascii_case(want),
+            };
+            if needs.iter().any(has) {
+                out.insert(id);
+            }
+        }
+        stack.extend(document.flat_children(id).iter().copied());
+    }
+}
+
+struct Walk<'a, 'c> {
+    document: &'a Document,
+    cascade: &'a Cascade<'c>,
+    state: &'a MatchingState,
+    root_font_size: f32,
+    plan: &'a Plan,
+    old_scopes: &'a HashMap<NodeId, Rc<CustomScope>>,
+    must_walk: &'a HashSet<NodeId>,
+    aborted: std::cell::Cell<Option<&'static str>>,
+    restyled: std::cell::Cell<usize>,
+}
+
+impl Walk<'_, '_> {
+    /// `node`, whose last pass gave `old`, under a parent with these new
+    /// values and scope (`parent_old_custom` its scope last time).
+    /// `all`: match everything here; `parent_moved`: the parent's values or
+    /// scope came out different.
+    #[allow(clippy::too_many_arguments)]
+    fn node(
+        &self,
+        node: NodeId,
+        old: StyledNode,
+        parent_values: Option<&PropertyMap>,
+        parent_custom: &Rc<CustomScope>,
+        parent_old_custom: &Rc<CustomScope>,
+        all: bool,
+        parent_moved: bool,
+    ) -> StyledNode {
+        let svg = matches!(self.document.get(node).map(|n| &n.node_type),
+            Some(NodeType::Element(element)) if element.tag_name == "svg");
+        if all || svg || self.plan.subtrees.contains(&node) || self.aborted.get().is_some() {
+            self.restyled.set(self.restyled.get() + 1);
+            return style_tree_inner(
+                self.document,
+                node,
+                self.cascade,
+                parent_values,
+                parent_custom,
+                self.root_font_size,
+                self.state,
+            );
+        }
+        let matched = parent_moved || self.plan.nodes.contains(&node);
+        if !matched && !self.plan.above.contains(&node) && !self.must_walk.contains(&node) {
+            // Nothing in it moved and nothing runs through it: as it was.
+            return old;
+        }
+        let StyledNode {
+            node_type,
+            specified_values: old_values,
+            children: old_children,
+            generated,
+            ..
+        } = old;
+        let old_custom = self
+            .old_scopes
+            .get(&node)
+            .cloned()
+            .unwrap_or_else(|| Rc::clone(parent_old_custom));
+        let mut olds = old_children.into_iter();
+        let (own, old_values) = if matched {
+            self.restyled.set(self.restyled.get() + 1);
+            (Own::Match, Some(old_values))
+        } else {
+            let node_type = if self.plan.written.contains(&node) {
+                self.document
+                    .get(node)
+                    .map_or(node_type, |data| data.node_type.clone())
+            } else {
+                node_type
+            };
+            (
+                Own::Kept {
+                    node_type,
+                    values: old_values,
+                    custom: Rc::clone(&old_custom),
+                    generated,
+                },
+                None,
+            )
+        };
+        let mut moved: Option<bool> = None;
+        let styled = style_node(
+            self.document,
+            node,
+            self.cascade,
+            parent_values,
+            parent_custom,
+            self.root_font_size,
+            self.state,
+            own,
+            &mut |child_id, values, custom| {
+                let moved = *moved.get_or_insert_with(|| {
+                    old_values
+                        .as_ref()
+                        .is_some_and(|old| old != values || !custom.same_as(&old_custom))
+                });
+                match olds.next() {
+                    Some(old_child) if old_child.node_id == child_id => self.node(
+                        child_id,
+                        old_child,
+                        Some(values),
+                        custom,
+                        &old_custom,
+                        false,
+                        moved,
+                    ),
+                    _ => {
+                        self.aborted.set(Some("the tree's shape moved"));
+                        style_tree_inner(
+                            self.document,
+                            child_id,
+                            self.cascade,
+                            Some(values),
+                            custom,
+                            self.root_font_size,
+                            self.state,
+                        )
+                    }
+                }
+            },
+        );
+        if olds.next().is_some() {
+            self.aborted.set(Some("the tree's shape moved"));
+        }
+        styled
+    }
+}

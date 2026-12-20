@@ -101,6 +101,8 @@ struct Sample {
     view: String,
     /// How a partial layout went, when the frame tried one (round 8 4b).
     partial: Option<mb_page::view::PartialOutcome>,
+    /// How a style pass started from the last one went (round 8 3단계).
+    restyle: Option<mb_page::style::Restyle>,
     /// Freeing the view a rebuild let go of, after the frame (round 8 1d
     /// — the shell drops it once the frame is presented; not in
     /// `total_ms`). `None` when nothing was retired.
@@ -230,6 +232,7 @@ impl Replay {
         let damage = self.canvas.report().rastered as f32 / (w * h) as f32;
         let view = describe_view(&self.browser);
         let partial = self.browser.last_view_report().partial;
+        let restyle = self.browser.last_view_report().restyle;
         self.samples.push(Sample {
             phase,
             input: has_input,
@@ -239,6 +242,7 @@ impl Replay {
             damage,
             view,
             partial,
+            restyle,
             freed_ms,
         });
         self.browser.next_frame_delay(self.clock_ms())
@@ -313,6 +317,15 @@ fn describe_view(browser: &BrowserState) -> String {
         )),
         Some(mb_page::view::PartialOutcome::Whole(why)) => {
             out.push_str(&format!(" | partial layout no: {why}"))
+        }
+        None => {}
+    }
+    match report.restyle {
+        Some(mb_page::style::Restyle::Partial { restyled }) => {
+            out.push_str(&format!(" | partial style: {restyled} nodes matched"))
+        }
+        Some(mb_page::style::Restyle::Whole(why)) => {
+            out.push_str(&format!(" | partial style no: {why}"))
         }
         None => {}
     }
@@ -488,6 +501,28 @@ fn summary(samples: &[Sample], off_frame: &[f64]) {
         println!(
             "partial layout (round 8 4b): {partly} of {} frames{}",
             tried.len(),
+            if why.is_empty() {
+                String::new()
+            } else {
+                format!(", whole: {}", why.join(", "))
+            }
+        );
+    }
+    // Round 8 3단계: the frames whose style pass started from the last
+    // one, and why the others ran whole.
+    let restyles: Vec<mb_page::style::Restyle> = samples.iter().filter_map(|s| s.restyle).collect();
+    if !restyles.is_empty() {
+        let mut whole: std::collections::BTreeMap<&str, usize> = Default::default();
+        for outcome in &restyles {
+            if let mb_page::style::Restyle::Whole(why) = outcome {
+                *whole.entry(why).or_default() += 1;
+            }
+        }
+        let partly = restyles.iter().filter(|o| o.is_partial()).count();
+        let why: Vec<String> = whole.iter().map(|(w, n)| format!("{w} {n}")).collect();
+        println!(
+            "partial style (round 8 3): {partly} of {} frames{}",
+            restyles.len(),
             if why.is_empty() {
                 String::new()
             } else {

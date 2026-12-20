@@ -1,0 +1,367 @@
+//! Which elements a `class` change can restyle (compat round 8 3단계).
+//!
+//! A class added to or taken off element E changes what a selector
+//! matches only where a compound of it that reads that class is evaluated
+//! against E. Where that compound sits in the selector says which
+//! elements the result can change on:
+//!
+//! - the rightmost compound (`.on`, `a.on::before`): E itself;
+//! - a compound further left, with only `>` and descendant combinators
+//!   between it and the rightmost (`.open .item`): descendants of E —
+//!   those with the one thing the rightmost compound requires (its id,
+//!   else a class, else its tag, as [`super::rule_index`] files it), or all
+//!   of them when it requires none;
+//! - with a sibling combinator in between (`.on + li`, `.a ~ .b .c`): E's
+//!   subtree and its following siblings' subtrees, all of them.
+//!
+//! Anything else that reads a class — inside `:has()`, `:nth-child(… of
+//! …)`, `::slotted()`, `:host()`, `::part()`, or in an `:is()`/`:where()`/
+//! `:not()` argument with combinators of its own — reaches everywhere: the
+//! style pass runs whole. A `[class…]` attribute selector reads every
+//! class, so it files under any class; so does `content: attr(class)`.
+//! Classes are filed lower-cased (quirks mode matches them so).
+//!
+//! Wrong here means a stale style on screen, so this errs wide, as
+//! [`super::hover_reach`] does.
+
+use std::collections::{HashMap, HashSet};
+
+use selectors::parser::{Combinator, Component};
+
+use super::{ContentItem, MiniBrowserSelectorImpl, Rule, Value};
+
+type InnerSelector = selectors::parser::Selector<MiniBrowserSelectorImpl>;
+
+/// What a change of one class can restyle.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Reach {
+    /// The element itself.
+    pub own: bool,
+    /// Descendants with one of these (lower-cased tags).
+    pub descendants: HashSet<Need>,
+    /// Every descendant.
+    pub all_descendants: bool,
+    /// The element's subtree and its following siblings' subtrees.
+    pub siblings: bool,
+    /// Anything: run the style pass whole.
+    pub everywhere: bool,
+}
+
+/// One thing a compound requires of its element.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Need {
+    Id(String),
+    /// Lower-cased.
+    Class(String),
+    /// Lower-cased.
+    Tag(String),
+}
+
+impl Reach {
+    /// Fold `other` in.
+    pub fn merge(&mut self, other: &Reach) {
+        self.own |= other.own;
+        self.descendants.extend(other.descendants.iter().cloned());
+        self.all_descendants |= other.all_descendants;
+        self.siblings |= other.siblings;
+        self.everywhere |= other.everywhere;
+    }
+
+    fn file(&mut self, relation: &Relation) {
+        match relation {
+            Relation::Own => self.own = true,
+            Relation::Descendants(Some(need)) => {
+                self.descendants.insert(need.clone());
+            }
+            Relation::Descendants(None) => self.all_descendants = true,
+            Relation::Siblings => self.siblings = true,
+            Relation::Everywhere => self.everywhere = true,
+        }
+    }
+
+    /// Whether a change can restyle anything at all.
+    pub fn is_empty(&self) -> bool {
+        *self == Reach::default()
+    }
+}
+
+/// Where the elements whose style a class change can move sit.
+#[derive(Clone)]
+enum Relation {
+    Own,
+    Descendants(Option<Need>),
+    Siblings,
+    Everywhere,
+}
+
+/// What a `class` change can restyle in one sheet (or several,
+/// [`ClassReach::merge`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ClassReach {
+    by_class: HashMap<String, Reach>,
+    /// What any class change reaches (`[class…]`, `attr(class)`).
+    any_class: Reach,
+    /// Some rule sets or reads counters or quotes (or `content` holds a
+    /// `var()`): what an element's `::before`/`::after` shows depends on
+    /// the elements before it, so no part of the pass can be kept.
+    counters: bool,
+}
+
+impl ClassReach {
+    /// The reach of these rules.
+    pub fn of(rules: &[Rule]) -> Self {
+        let mut reach = ClassReach::default();
+        for rule in rules {
+            for declaration in &rule.declarations {
+                if declaration.name.starts_with("counter-") {
+                    reach.counters = true;
+                }
+                if declaration.name == "content" {
+                    match &declaration.value {
+                        Value::Content(content) => {
+                            let items = content.items.iter().chain(content.alt.iter().flatten());
+                            for item in items {
+                                match item {
+                                    ContentItem::Counter { .. }
+                                    | ContentItem::Counters { .. }
+                                    | ContentItem::Quote(_) => reach.counters = true,
+                                    ContentItem::Attr(name)
+                                        if name.eq_ignore_ascii_case("class") =>
+                                    {
+                                        reach.any_class.own = true;
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        }
+                        Value::Unparsed { .. } => reach.counters = true,
+                        _ => {}
+                    }
+                }
+            }
+            for selector in rule.selectors.list().slice() {
+                // A pseudo-element other than `::before`/`::after` never
+                // matches anything.
+                if selector.has_pseudo_element()
+                    && !super::rule_index::is_generated_content_selector(selector)
+                {
+                    continue;
+                }
+                reach.scan(selector);
+            }
+        }
+        reach
+    }
+
+    /// Fold `other` in.
+    pub fn merge(&mut self, other: &ClassReach) {
+        for (class, reach) in &other.by_class {
+            self.by_class.entry(class.clone()).or_default().merge(reach);
+        }
+        self.any_class.merge(&other.any_class);
+        self.counters |= other.counters;
+    }
+
+    /// Whether some rule sets or reads counters or quotes (no partial
+    /// style pass then).
+    pub fn reads_counters(&self) -> bool {
+        self.counters
+    }
+
+    /// What a change of `class` (one token, any case) can restyle.
+    pub fn of_class(&self, class: &str) -> Reach {
+        let mut reach = self.any_class.clone();
+        if let Some(own) = self.by_class.get(&class.to_ascii_lowercase()) {
+            reach.merge(own);
+        }
+        reach
+    }
+
+    fn file_class(&mut self, class: &str, relation: &Relation) {
+        self.by_class
+            .entry(class.to_ascii_lowercase())
+            .or_default()
+            .file(relation);
+    }
+
+    fn scan(&mut self, selector: &InnerSelector) {
+        // Compounds right to left, each with the combinators between it
+        // and the rightmost.
+        let mut compounds: Vec<Vec<&Component<MiniBrowserSelectorImpl>>> = vec![Vec::new()];
+        let mut combinators: Vec<Combinator> = Vec::new();
+        for component in selector.iter_raw_match_order() {
+            match component {
+                // `a.on::before` — one element.
+                Component::Combinator(Combinator::PseudoElement) => {}
+                Component::Combinator(combinator) => {
+                    combinators.push(*combinator);
+                    compounds.push(Vec::new());
+                }
+                other => compounds
+                    .last_mut()
+                    .expect("one compound at least")
+                    .push(other),
+            }
+        }
+        let rightmost_need = need(&compounds[0]);
+        for (k, compound) in compounds.iter().enumerate() {
+            let between = &combinators[..k];
+            let relation = if k == 0 {
+                Relation::Own
+            } else if between
+                .iter()
+                .any(|c| matches!(c, Combinator::SlotAssignment | Combinator::Part))
+            {
+                Relation::Everywhere
+            } else if between
+                .iter()
+                .any(|c| matches!(c, Combinator::NextSibling | Combinator::LaterSibling))
+            {
+                Relation::Siblings
+            } else {
+                Relation::Descendants(rightmost_need.clone())
+            };
+            self.compound(compound, &relation);
+        }
+    }
+
+    fn compound(&mut self, parts: &[&Component<MiniBrowserSelectorImpl>], relation: &Relation) {
+        for part in parts {
+            match part {
+                Component::Class(name) => self.file_class(&name.0, relation),
+                Component::AttributeInNoNamespaceExists { local_name, .. }
+                | Component::AttributeInNoNamespace { local_name, .. }
+                    if local_name.0.eq_ignore_ascii_case("class") =>
+                {
+                    self.any_class.file(relation);
+                }
+                Component::AttributeOther(attribute)
+                    if attribute.local_name.0.eq_ignore_ascii_case("class") =>
+                {
+                    self.any_class.file(relation);
+                }
+                // An argument's rightmost compound is evaluated on this
+                // same element; anything further left in it, elsewhere.
+                Component::Is(list) | Component::Where(list) | Component::Negation(list) => {
+                    for argument in list.slice() {
+                        self.argument(argument, relation);
+                    }
+                }
+                Component::Has(relative) => {
+                    for r in relative.iter() {
+                        self.everywhere_in(&r.selector);
+                    }
+                }
+                Component::NthOf(data) => {
+                    for selector in data.selectors() {
+                        self.everywhere_in(selector);
+                    }
+                }
+                Component::Slotted(inner) | Component::Host(Some(inner)) => {
+                    self.everywhere_in(inner);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn argument(&mut self, argument: &InnerSelector, relation: &Relation) {
+        let mut compound = Vec::new();
+        let mut further_left = false;
+        for component in argument.iter_raw_match_order() {
+            match component {
+                Component::Combinator(Combinator::PseudoElement) => {}
+                Component::Combinator(_) => further_left = true,
+                other if !further_left => compound.push(other),
+                _ => {}
+            }
+        }
+        self.compound(&compound, relation);
+        if further_left {
+            self.everywhere_in(argument);
+        }
+    }
+
+    /// Every class `selector` reads reaches everywhere.
+    fn everywhere_in(&mut self, selector: &InnerSelector) {
+        let mut parts = Vec::new();
+        for component in selector.iter_raw_match_order() {
+            if !matches!(component, Component::Combinator(_)) {
+                parts.push(component);
+            }
+        }
+        self.compound(&parts, &Relation::Everywhere);
+    }
+}
+
+/// The rarest thing a compound requires of its element (id > class > tag),
+/// top-level components only — like `rule_index::key`.
+fn need(parts: &[&Component<MiniBrowserSelectorImpl>]) -> Option<Need> {
+    let mut class = None;
+    let mut tag = None;
+    for part in parts {
+        match part {
+            Component::ID(id) => return Some(Need::Id(id.0.clone())),
+            Component::Class(name) if class.is_none() => {
+                class = Some(name.0.to_ascii_lowercase());
+            }
+            Component::LocalName(local) if tag.is_none() => {
+                tag = Some(local.lower_name.0.to_ascii_lowercase());
+            }
+            _ => {}
+        }
+    }
+    class.map(Need::Class).or(tag.map(Need::Tag))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::parse;
+    use super::{ClassReach, Need};
+
+    fn reach(css: &str) -> ClassReach {
+        ClassReach::of(&parse(css).unwrap().rules)
+    }
+
+    #[test]
+    fn where_a_class_sits_says_what_it_restyles() {
+        let r = reach(
+            ".on { color: red } .open .item { color: red } .open > b { color: red } \
+             .x + li { color: red } .Mixed { color: red }",
+        );
+        assert!(r.of_class("on").own && !r.of_class("on").all_descendants);
+        let open = r.of_class("open");
+        assert!(!open.own && !open.siblings && !open.everywhere);
+        assert!(open.descendants.contains(&Need::Class("item".into())));
+        assert!(open.descendants.contains(&Need::Tag("b".into())));
+        assert!(r.of_class("x").siblings);
+        assert!(r.of_class("mixed").own && r.of_class("MIXED").own);
+        assert!(r.of_class("nowhere").is_empty());
+        assert!(!r.reads_counters());
+    }
+
+    #[test]
+    fn far_reads_reach_everywhere_and_class_attributes_reach_any_class() {
+        assert!(reach(".a:is(.b .c) {}").of_class("b").everywhere);
+        assert!(reach(".a:is(.b .c) {}").of_class("c").own);
+        assert!(reach(".a :not(.n) {}").of_class("n").own);
+        assert!(reach(".p * {}").of_class("p").all_descendants);
+        assert!(reach("[class~=z] {}").of_class("anything").own);
+        assert!(reach("[class^=z] span {}").of_class("w").descendants.len() == 1);
+        assert!(
+            reach("b::before { content: attr(class) }")
+                .of_class("w")
+                .own
+        );
+        assert!(reach("i.k::before { content: 'x' }").of_class("k").own);
+        assert!(reach("::-webkit-scrollbar.k {}").of_class("k").is_empty());
+    }
+
+    #[test]
+    fn counters_and_quotes_are_noted() {
+        assert!(reach("li { counter-increment: x }").reads_counters());
+        assert!(reach("q::before { content: open-quote }").reads_counters());
+        assert!(reach("h2::before { content: counter(s) }").reads_counters());
+        assert!(!reach("h2::before { content: 'x' }").reads_counters());
+    }
+}

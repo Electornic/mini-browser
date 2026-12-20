@@ -105,6 +105,9 @@ pub struct ViewReport {
     /// How a partial layout went, when the frame tried one (compat round 8
     /// 4b): laid out partly, or whole and why.
     pub partial: Option<view::PartialOutcome>,
+    /// How a style pass started from the last one went (compat round 8
+    /// 3단계): partly, or whole and why.
+    pub restyle: Option<style::Restyle>,
 }
 
 impl BrowserState {
@@ -178,6 +181,7 @@ impl BrowserState {
             changes: None,
             check,
             partial: None,
+            restyle: None,
         };
     }
 
@@ -188,9 +192,12 @@ impl BrowserState {
         times: view::BuildTimes,
         changes: Option<view::StyleChanges>,
         partial: Option<view::PartialOutcome>,
+        restyle: Option<style::Restyle>,
         check: Option<Result<(), String>>,
     ) {
-        let path = if partial.is_some_and(view::PartialOutcome::is_partial) {
+        let path = if partial.is_some_and(view::PartialOutcome::is_partial)
+            || restyle.is_some_and(style::Restyle::is_partial)
+        {
             self.incremental_stats.fast_frames += 1;
             ViewPath::Partial
         } else {
@@ -207,6 +214,7 @@ impl BrowserState {
             changes,
             check,
             partial,
+            restyle,
         };
     }
 
@@ -229,11 +237,19 @@ impl BrowserState {
         viewport_width: usize,
         page_height: usize,
         interaction: style::InteractionState,
-    ) -> Result<DocumentView, String> {
+        keep: view::StyleKeep,
+    ) -> Result<
+        (
+            DocumentView,
+            Option<style::KeptStyle>,
+            Option<style::Restyle>,
+        ),
+        String,
+    > {
         self.refresh_stylesheets(revision);
         profile::time_block("frame::build_document_view", || {
             let document = self.parsed_document.borrow();
-            build_document_view(
+            view::build_document_view_keeping(
                 &document,
                 &self.parsed_stylesheets,
                 viewport_width,
@@ -241,6 +257,7 @@ impl BrowserState {
                 self.current_url.as_ref(),
                 &self.images,
                 interaction,
+                keep,
             )
         })
     }
@@ -252,16 +269,18 @@ impl BrowserState {
     pub(super) fn update_view(
         &mut self,
         old: DocumentView,
+        keep: view::StyleKeep,
         revision: u64,
         viewport_width: usize,
         page_height: usize,
         interaction: style::InteractionState,
-    ) -> Result<(DocumentView, DocumentView, view::PartialOutcome), String> {
+    ) -> Result<view::Updated, String> {
         self.refresh_stylesheets(revision);
         profile::time_block("frame::update_document_view", || {
             let document = self.parsed_document.borrow();
             view::update_document_view(
                 old,
+                keep,
                 &document,
                 &self.parsed_stylesheets,
                 viewport_width,
@@ -308,7 +327,13 @@ impl BrowserState {
             // The document moved on since; nothing to compare against.
             return Ok(());
         }
-        let whole = self.build_whole_view(revision, width, page_height, interaction)?;
+        let (whole, _, _) = self.build_whole_view(
+            revision,
+            width,
+            page_height,
+            interaction,
+            view::StyleKeep::No,
+        )?;
         compare_views(&view, &whole)
     }
 }
