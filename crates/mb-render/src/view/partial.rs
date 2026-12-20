@@ -331,6 +331,9 @@ fn sites<'o, 'n>(
         chain.push(new);
         old_chain.truncate(depth);
         old_chain.push(old);
+        if hidden_both_times(old, new, &chain) {
+            continue;
+        }
         if own_differs(old, new) {
             out.push(Site {
                 chain: chain.clone(),
@@ -373,6 +376,25 @@ fn sites<'o, 'n>(
         }
     }
     Ok(out)
+}
+
+/// `display: none` in the old tree and in the new: no box comes from it
+/// or anything under it, so what changed there changes no layout and no
+/// paint (enwiki's titlebar contents button, hidden at 1280, flips a class
+/// on its label as the page scrolls). The new values still reach the
+/// view's tree, which the root box takes whole. Not under a `<select>`,
+/// whose box shows its options' text.
+fn hidden_both_times(
+    old: &style::StyledNode,
+    new: &style::StyledNode,
+    chain: &[&style::StyledNode],
+) -> bool {
+    layout::is_display_none(old)
+        && layout::is_display_none(new)
+        && BoxKey::of(old) == BoxKey::of(new)
+        && !chain.iter().any(
+            |node| matches!(&node.node_type, dom::NodeType::Element(e) if e.tag_name == "select"),
+        )
 }
 
 /// Each key's box paths in `root`.

@@ -1864,3 +1864,17 @@ fn a_boundary_far_down_the_page_keeps_its_coordinates_in_bounds() {
         PartialOutcome::Whole("a boundary reaches toward the coordinate limit")
     );
 }
+
+#[test]
+fn a_change_inside_a_hidden_subtree_keeps_the_layout() {
+    // enwiki's titlebar contents button at 1280: hidden, its label's class
+    // flips on scroll — no box anywhere changes.
+    let css = ".hide { display: none } .quiet { padding: 4px; font-weight: bold }";
+    let page = |class: &str| {
+        format!(
+            r#"<html><body><header><div class="hide"><label class="{class}">Contents</label></div><h1>Title</h1></header><p>text</p></body></html>"#
+        )
+    };
+    let outcome = partial_view(&page(""), &page("quiet"), css);
+    assert!(outcome.is_partial(), "{outcome:?}");
+}
