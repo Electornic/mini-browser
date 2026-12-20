@@ -145,7 +145,7 @@ fn view_with_image(html_source: &str, css_source: &str) -> DocumentView {
         url: url::Url::parse("http://t/a.png").unwrap(),
         width: 2,
         height: 2,
-        pixels: vec![0x0000_00ff; 4],
+        pixels: std::sync::Arc::new(vec![0x0000_00ff; 4]),
     };
     let images = HashMap::from([("http://t/a.png".to_string(), image)]);
     build_document_view(
@@ -1211,12 +1211,14 @@ fn a_change_inside_a_fixed_size_scroller_stays_inside_it() {
 }
 
 #[test]
-fn no_boundary_without_a_fixed_size_and_a_clip() {
+fn no_boundary_without_a_width_from_outside_and_a_clip() {
     let unbounded = [
         // No clip: its content's minimum reaches the flex row.
         ".row { display: flex } nav { width: 120px; height: 200px; flex: none }",
-        // Content height.
-        ".row { display: flex } nav { width: 120px; overflow: auto; flex: none }",
+        // A flex item's content width.
+        ".row { display: flex } nav { overflow: auto; height: 200px }",
+        // A content-sized grid column.
+        ".row { display: grid; grid-template-columns: auto 1fr } nav { overflow: auto; height: 200px }",
         // A fixed box inside is placed against the viewport.
         ".row { display: flex } nav { width: 120px; height: 200px; overflow: auto } \
          li { position: fixed }",
@@ -1236,6 +1238,37 @@ fn no_boundary_without_a_fixed_size_and_a_clip() {
     let after = page_view(&toc("on").replace("<main>", r#"<main class="wide">"#), css);
     let found = style_changes(&before.layout_root, &after.layout_root).boundaries;
     assert!(!found.would_hold(), "{found:?}");
+}
+
+#[test]
+fn a_content_tall_scroller_holds_only_when_its_size_stays() {
+    // enwiki's sidebar: a grid item in a fixed column, as tall as its
+    // contents up to a max-height, clipping both ways.
+    let css = ".row { display: grid; grid-template-columns: 120px minmax(0, 1fr) }                nav { overflow: hidden auto; max-height: 200px }                .on { font-weight: bold } .tall { padding-top: 40px }";
+    let nav_key = |view: &DocumentView| key_of_tag(&view.layout_root, "nav").unwrap();
+    let before = page_view(&toc(""), css);
+    let after = page_view(&toc("on"), css);
+    let found = style_changes(&before.layout_root, &after.layout_root).boundaries;
+    assert_eq!(found.boundaries, [nav_key(&before)].into(), "{found:?}");
+    assert!(found.would_hold(), "{found:?}");
+    // The item grows with its content: the scroller moves, the result
+    // check fails.
+    let after = page_view(&toc("tall"), css);
+    let found = style_changes(&before.layout_root, &after.layout_root).boundaries;
+    assert!(
+        found.changed_outside.contains(&nav_key(&before)),
+        "{found:?}"
+    );
+    assert!(!found.would_hold(), "{found:?}");
+    // A paint-only restyle needs no boundary at all.
+    let css = ".row { display: block } .on { color: rgb(200, 0, 0) }";
+    let before = page_view(&toc(""), css);
+    let after = page_view(&toc("on"), css);
+    let found = style_changes(&before.layout_root, &after.layout_root).boundaries;
+    assert!(
+        found.boundaries.is_empty() && found.unbounded.is_empty(),
+        "{found:?}"
+    );
 }
 
 #[test]
@@ -1320,4 +1353,44 @@ fn a_box_moved_out_of_the_boundary_is_outside_it() {
     };
     assert!(found.changed_outside.contains(&moved), "{found:?}");
     assert!(!found.would_hold(), "{found:?}");
+}
+
+// ---- compat round 8 1d′: a picture's pixels are shared, not copied ------
+
+#[test]
+fn painting_a_picture_shares_its_pixels() {
+    let document = html::parse(
+        "<html><body><img src=a.png><div style=\"background-image: url(a.png); width: 4px; height: 4px\"></div></body></html>",
+    )
+    .unwrap();
+    let sheet = css::parse("img { width: 10px; height: 10px; }").unwrap();
+    let base = url::Url::parse("http://t/").unwrap();
+    let pixels = std::sync::Arc::new(vec![0x0000_00ff; 4]);
+    let image = resource::LoadedImage {
+        natural: None,
+        url: url::Url::parse("http://t/a.png").unwrap(),
+        width: 2,
+        height: 2,
+        pixels: std::sync::Arc::clone(&pixels),
+    };
+    let images = HashMap::from([("http://t/a.png".to_string(), image)]);
+    let view = build_document_view(
+        &document,
+        std::slice::from_ref(&sheet),
+        400,
+        300,
+        Some(&base),
+        &images,
+        style::InteractionState::default(),
+    )
+    .unwrap();
+    let mut shared = 0;
+    render::walk_commands(&view.commands, &mut |c| {
+        if let DisplayCommand::Image(image) = c {
+            assert!(std::sync::Arc::ptr_eq(&image.pixels, &pixels));
+            shared += 1;
+        }
+    });
+    // The `<img>` and the background tile.
+    assert!(shared >= 2, "{shared}");
 }

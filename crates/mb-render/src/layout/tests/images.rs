@@ -17,7 +17,7 @@ fn page_with_image(body: &str, css: &str, width: usize, height: usize) -> Layout
         url: url.clone(),
         width,
         height,
-        pixels: vec![0; width * height],
+        pixels: std::sync::Arc::new(vec![0; width * height]),
     };
     let images = HashMap::from([(url.to_string(), image)]);
     let base = Url::parse("http://t/page.html").unwrap();
@@ -200,7 +200,7 @@ fn an_svgs_own_size_wins_over_its_raster() {
         width: 100,
         height: 1,
         natural: Some((100.0, 0.5)),
-        pixels: vec![0; 100],
+        pixels: std::sync::Arc::new(vec![0; 100]),
     };
     let images = HashMap::from([(url.to_string(), image)]);
     let base = Url::parse("http://t/page.html").unwrap();

@@ -34,7 +34,7 @@ fn paints_background_image_from_url() {
             url: resolved,
             width: 2,
             height: 2,
-            pixels: vec![0xFF0000, 0x00FF00, 0x0000FF, 0xFFFFFF],
+            pixels: std::sync::Arc::new(vec![0xFF0000, 0x00FF00, 0x0000FF, 0xFFFFFF]),
         },
     );
     let ctx = render::PaintContext {
@@ -353,7 +353,7 @@ fn sprite_commands(css: &str) -> Vec<DisplayCommand> {
             url: resolved,
             width: 4,
             height: 4,
-            pixels: vec![0; 16],
+            pixels: std::sync::Arc::new(vec![0; 16]),
         },
     );
     render::build_display_list(
@@ -454,7 +454,7 @@ fn background_size_tile_rasterises_at_the_given_scale() {
         height: 4.0,
         source_width: 2,
         source_height: 2,
-        pixels: std::rc::Rc::new(pixels),
+        pixels: std::sync::Arc::new(pixels),
         source_x: 0.0,
         source_y: 0.0,
         tile: Some(crate::layout::Rect {
@@ -512,7 +512,7 @@ fn background_position_emits_image_with_source_offset() {
             url: resolved,
             width: 30,
             height: 30,
-            pixels: vec![0; 900],
+            pixels: std::sync::Arc::new(vec![0; 900]),
         },
     );
     let ctx = render::PaintContext {
@@ -572,7 +572,7 @@ fn hn_votearrow_inline_block_paints_sprite_via_background_shorthand() {
             url: resolved,
             width: 1,
             height: 1,
-            pixels: vec![0x808080],
+            pixels: std::sync::Arc::new(vec![0x808080]),
         },
     );
     let ctx = render::PaintContext {
@@ -650,7 +650,7 @@ fn paints_a_data_url_img_and_a_srcset_pick() {
                 url,
                 width,
                 height: 1,
-                pixels: vec![0; width],
+                pixels: std::sync::Arc::new(vec![0; width]),
             },
         );
     }

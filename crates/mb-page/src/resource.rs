@@ -939,6 +939,6 @@ mod tests {
         assert_eq!(images.len(), 1);
         assert_eq!(images[0].width, 1);
         assert_eq!(images[0].height, 1);
-        assert_eq!(images[0].pixels, vec![0xFF0000]);
+        assert_eq!(*images[0].pixels, vec![0xFF0000]);
     }
 }

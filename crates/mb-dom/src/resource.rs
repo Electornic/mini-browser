@@ -34,7 +34,10 @@ pub struct LoadedImage {
     /// plain `0x00RRGGBB` every reader started with, and a reader that
     /// ignores the top byte sees the image on a white page; the painter
     /// recovers the premultiplied colour as `RGB − TT` ([`pixel_alpha`]).
-    pub pixels: Vec<u32>,
+    /// Shared (compat round 8): a paint hands the same buffer to every
+    /// display command that draws the picture instead of copying it, and a
+    /// view that holds them can be freed on another thread.
+    pub pixels: std::sync::Arc<Vec<u32>>,
 }
 
 impl LoadedImage {
@@ -91,7 +94,7 @@ pub fn decode_image(url: Url, bytes: &[u8]) -> Result<LoadedImage, ResourceError
         width: width as usize,
         height: height as usize,
         natural: None,
-        pixels,
+        pixels: std::sync::Arc::new(pixels),
     })
 }
 
@@ -262,7 +265,7 @@ fn decode_svg(url: Url, bytes: &[u8]) -> Result<LoadedImage, ResourceError> {
         width: width as usize,
         height: height as usize,
         natural: Some(natural),
-        pixels,
+        pixels: std::sync::Arc::new(pixels),
     })
 }
 
@@ -537,7 +540,7 @@ mod tests {
         let img = decode_image(fake_url(), svg).expect("svg decode");
         assert_eq!(img.width, 2);
         assert_eq!(img.height, 2);
-        assert_eq!(img.pixels, vec![0xFF0000; 4]);
+        assert_eq!(*img.pixels, vec![0xFF0000; 4]);
     }
 
     #[test]
@@ -547,7 +550,7 @@ mod tests {
         // top byte says "fully clear" (compat round 7 3f).
         let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"><rect width="1" height="1" fill="#ff0000" fill-opacity="0"/></svg>"##;
         let img = decode_image(fake_url(), svg).expect("svg decode");
-        assert_eq!(img.pixels, vec![0xFF_FFFFFF]);
+        assert_eq!(*img.pixels, vec![0xFF_FFFFFF]);
         assert_eq!(pixel_alpha(img.pixels[0]), 0);
         // Half-covered red: half red over white, half clear.
         let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"><rect width="1" height="1" fill="#ff0000" fill-opacity="0.5"/></svg>"##;
@@ -746,7 +749,7 @@ mod tests {
             let (rw, rh, reference) = reference_pixels(&bytes);
             assert_eq!((decoded.width, decoded.height), (rw, rh), "{name}");
             assert!(
-                decoded.pixels == reference,
+                *decoded.pixels == reference,
                 "{name}: pixels differ from the reference conversion"
             );
         }
@@ -862,7 +865,7 @@ mod tests {
         // The data: and size-only entries read the same bytes.
         let (w, h, pixels, natural) = decode_image_pixels(LOSSY_ALPHA_WEBP).unwrap();
         assert_eq!((w, h, natural), (8, 8, None));
-        assert_eq!(pixels, alpha.pixels);
+        assert_eq!(pixels, *alpha.pixels);
         assert_eq!(decode_image_natural_size(LOSSY_WEBP).unwrap(), (8.0, 8.0));
     }
 

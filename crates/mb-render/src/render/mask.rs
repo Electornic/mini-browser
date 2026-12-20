@@ -9,8 +9,6 @@
 //! unmasked — an approximation; the icon boxes have none of those. A
 //! gradient mask isn't drawn (the box paints unmasked, as before).
 
-use std::rc::Rc;
-
 use crate::css::{BackgroundSize, SizeAxis, Value};
 use crate::layout::{LayoutBox, Rect};
 
@@ -109,7 +107,7 @@ fn tinted(
     }))
 }
 
-type Decoded = (usize, usize, Rc<Vec<u32>>);
+type Decoded = (usize, usize, std::sync::Arc<Vec<u32>>);
 
 /// The mask image: a fetched one from the page's image map (keyed like
 /// `background-image`), or a `data:` URL decoded here — the fetcher only
@@ -126,5 +124,5 @@ fn mask_image(raw: &str, ctx: &PaintContext) -> Option<Decoded> {
         ctx.base_url?.resolve(raw).ok()?.to_string()
     };
     let image = ctx.images.get(&key)?;
-    Some((image.width, image.height, Rc::new(image.pixels.clone())))
+    Some((image.width, image.height, image.pixels.clone()))
 }
