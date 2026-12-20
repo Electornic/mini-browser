@@ -143,6 +143,7 @@ fn parse_declaration_value<'i>(
         }
         "inset" => return parse_inset_shorthand(input),
         "font-family" => return single(parse_font_family(input)?),
+        "font" => return parse_font_shorthand(input),
         "background-size" => return single(parse_background_size(input)?),
         "clip" | "clip-path" => return single(parse_clip(name, input)?),
         // Step 5a layout values (`grid-gap` arrives as `gap` — alias).
@@ -258,6 +259,7 @@ fn parse_declaration_value<'i>(
         return parse_grid_template_shorthand(input);
     }
 
+    let from_math = parse::peek_math_function(input);
     let mut value = unitless_zero_as_length(name, parse_value(input)?);
     // `-webkit-sticky` is Chrome's spelling of `sticky` (compat round 6
     // 3d — kakaocorp writes it before `position: sticky`).
@@ -294,11 +296,50 @@ fn parse_declaration_value<'i>(
             "negative flex factors are invalid",
         ));
     }
+    // Sizes, padding, `font-size`, `line-height` and `flex-basis` take no
+    // negative value (CSS 2.1 §10.2, §10.4, §10.5, §10.7, §8.4, §15.7,
+    // §10.8.1; css-flexbox §7.2): the declaration drops, as in Chrome, so
+    // an earlier one stays. A negative `calc()` is clamped at computed-value
+    // time instead (CSS Values 4 §10.12) — it parses, and one that folded
+    // to a constant here is clamped now.
+    if takes_no_negative(name)
+        && let Value::Length(n, _) | Value::Number(n) = &mut value
+        && *n < 0.0
+    {
+        if !from_math {
+            return Err(ParseError::new(
+                input.position().byte_index(),
+                "a negative value where none goes",
+            ));
+        }
+        *n = 0.0;
+    }
     Ok(vec![Declaration {
         name: name.to_string(),
         value,
         important: false,
     }])
+}
+
+/// The properties [`parse_declaration_value`]'s generic path refuses a
+/// negative length or number for (their shorthands check their own parts).
+fn takes_no_negative(name: &str) -> bool {
+    matches!(
+        name,
+        "width"
+            | "height"
+            | "min-width"
+            | "min-height"
+            | "max-width"
+            | "max-height"
+            | "padding-top"
+            | "padding-right"
+            | "padding-bottom"
+            | "padding-left"
+            | "font-size"
+            | "line-height"
+            | "flex-basis"
+    )
 }
 
 /// A logical property's value through its physical properties' parsers.
@@ -361,6 +402,134 @@ fn parse_logical<'i>(
             Ok(declarations)
         }
     }
+}
+
+/// What the `font` shorthand sets (CSS Fonts 4 §2.8): everything it can
+/// write, the omitted ones back to `normal`. The longhands it only resets
+/// (`font-size-adjust`, `font-kerning`, the other `font-variant-*`…) are
+/// not modelled here.
+const FONT_LONGHANDS: [&str; 7] = [
+    "font-style",
+    "font-variant",
+    "font-weight",
+    "font-stretch",
+    "font-size",
+    "line-height",
+    "font-family",
+];
+
+/// `font: [<style> || <variant-css2> || <weight> || <stretch-css3>]?
+/// <size> [/ <line-height>]? <family>` (CSS Fonts 4 §2.8), each part
+/// through its longhand's own parser. The system-font keywords (`caption`,
+/// `menu`…) aren't modelled: the declaration drops, as before.
+fn parse_font_shorthand<'i>(input: &mut CssParser<'i>) -> Result<Vec<Declaration>, ParseError> {
+    let start = input.position().byte_index();
+    let invalid = || ParseError::new(start, "font: invalid value");
+    // One top-level component as source text (a function with its block).
+    fn component<'i>(input: &mut CssParser<'i>) -> Option<&'i str> {
+        input.skip_whitespace();
+        let from = input.position();
+        let opens_block = matches!(
+            input.next().ok()?,
+            cssparser::Token::Function(_)
+                | cssparser::Token::ParenthesisBlock
+                | cssparser::Token::SquareBracketBlock
+        );
+        if opens_block {
+            let _ = input.parse_nested_block(|block| {
+                while block.next_including_whitespace_and_comments().is_ok() {}
+                Ok::<(), cssparser::ParseError<()>>(())
+            });
+        }
+        Some(input.slice_from(from))
+    }
+    // The value a longhand gets from `text`, if it is one that longhand
+    // takes: a typed value, or a keyword its table entry lists (the
+    // generic parser keeps any identifier as a fallback `Keyword`).
+    let longhand = |name: &str, text: &str| -> Option<Value> {
+        let mut decls = parse_property_value(name, text)?;
+        let value = (decls.len() == 1).then(|| decls.pop())??.value;
+        let kind = properties::lookup(name)?;
+        let typed = match &value {
+            Value::Keyword(keyword) => kind.accepts_keyword(keyword),
+            Value::Length(..) | Value::Calc(_) => matches!(kind, properties::ValueKind::Length(_)),
+            Value::Number(n) => {
+                name == "line-height" || (name == "font-weight" && (1.0..=1000.0).contains(n))
+            }
+            _ => name == "font-family",
+        };
+        (typed && !properties::CSS_WIDE_KEYWORDS.contains(&text.to_ascii_lowercase().as_str()))
+            .then_some(value)
+    };
+
+    // The optional parts before the size, in any order, each at most once;
+    // `normal` fills any of them.
+    let mut slots: [Option<Value>; 4] = Default::default();
+    let mut taken = 0;
+    let size = loop {
+        let text = component(input).ok_or_else(invalid)?;
+        let lower = text.to_ascii_lowercase();
+        let slot = match lower.as_str() {
+            "normal" => None,
+            "italic" | "oblique" => Some(0),
+            "small-caps" => Some(1),
+            "bold" | "bolder" | "lighter" => Some(2),
+            "ultra-condensed" | "extra-condensed" | "condensed" | "semi-condensed"
+            | "semi-expanded" | "expanded" | "extra-expanded" | "ultra-expanded" => Some(3),
+            _ if longhand("font-weight", text).is_some_and(|v| matches!(v, Value::Number(_))) => {
+                Some(2)
+            }
+            _ => break text,
+        };
+        taken += 1;
+        if taken > 4 {
+            return Err(invalid());
+        }
+        if let Some(slot) = slot {
+            let name = FONT_LONGHANDS[slot];
+            if slots[slot].is_some() {
+                return Err(invalid());
+            }
+            slots[slot] = Some(match name {
+                // Stored as written: nothing reads them yet.
+                "font-variant" | "font-stretch" => Value::Keyword(lower),
+                _ => longhand(name, text).ok_or_else(invalid)?,
+            });
+        }
+    };
+    let size = longhand("font-size", size).ok_or_else(invalid)?;
+    input.skip_whitespace();
+    let line_height = if input.try_parse(|i| i.expect_delim('/')).is_ok() {
+        let text = component(input).ok_or_else(invalid)?;
+        Some(longhand("line-height", text).ok_or_else(invalid)?)
+    } else {
+        None
+    };
+    input.skip_whitespace();
+    let from = input.position();
+    while input.next().is_ok() {}
+    let family = longhand("font-family", input.slice_from(from)).ok_or_else(invalid)?;
+
+    let normal = || Value::Keyword("normal".into());
+    let [style, variant, weight, stretch] = slots;
+    let values = [
+        style.unwrap_or_else(normal),
+        variant.unwrap_or_else(normal),
+        weight.unwrap_or_else(normal),
+        stretch.unwrap_or_else(normal),
+        size,
+        line_height.unwrap_or_else(normal),
+        family,
+    ];
+    Ok(FONT_LONGHANDS
+        .iter()
+        .zip(values)
+        .map(|(name, value)| Declaration {
+            name: name.to_string(),
+            value,
+            important: false,
+        })
+        .collect())
 }
 
 /// How deeply a value may nest blocks, functions and `var()` fallbacks
@@ -559,6 +728,7 @@ fn longhands_of(name: &str) -> Vec<String> {
         "flex" => ["flex-grow", "flex-shrink", "flex-basis"]
             .map(String::from)
             .to_vec(),
+        "font" => FONT_LONGHANDS.map(String::from).to_vec(),
         "background" => [
             "background-color",
             "background-image",

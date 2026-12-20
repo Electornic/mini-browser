@@ -126,6 +126,14 @@ pub(super) fn parse_box_edge_shorthand<'i>(
             Value::Number(0.0) => Value::Length(0.0, Unit::Px),
             other => other,
         };
+        // Padding takes no negative length (CSS 2.1 §8.4): the whole
+        // declaration drops, as in Chrome.
+        if !allow_auto && matches!(value, Value::Length(n, _) if n < 0.0) {
+            return Err(ParseError::new(
+                input.position().byte_index(),
+                "padding: negative length",
+            ));
+        }
         values.push(value);
         if values.len() == 4 {
             break;
