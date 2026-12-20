@@ -903,7 +903,7 @@ fn the_largest_whole_subtree_is_named_with_why() {
     let walk = last_walk();
     assert!(
         walk.contains("largest div#box.box.dark (")
-            && walk.contains("a change every descendant reads"),
+            && walk.contains("a change every descendant reads: `.dark *`"),
         "{walk}"
     );
 }

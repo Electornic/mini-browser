@@ -52,6 +52,9 @@ pub struct Reach {
     pub descendants: HashSet<Need>,
     /// Every descendant.
     pub all_descendants: bool,
+    /// A selector that makes it so, for diagnostics (compat round 9 1c‴:
+    /// yna's body class reached all 6,607 nodes below it).
+    pub all_descendants_from: Option<String>,
     /// The element's subtree and its following siblings' subtrees.
     pub siblings: bool,
     /// Following siblings with one of these.
@@ -78,6 +81,9 @@ impl Reach {
         self.own |= other.own;
         self.descendants.extend(other.descendants.iter().cloned());
         self.all_descendants |= other.all_descendants;
+        if self.all_descendants_from.is_none() {
+            self.all_descendants_from = other.all_descendants_from.clone();
+        }
         self.siblings |= other.siblings;
         self.later_siblings
             .extend(other.later_siblings.iter().cloned());
@@ -98,6 +104,12 @@ impl Reach {
             }
             Relation::LaterSiblings(None) => self.all_later_siblings = true,
             Relation::Everywhere => self.everywhere = true,
+        }
+    }
+
+    fn note_from(&mut self, from: Option<String>) {
+        if self.all_descendants && self.all_descendants_from.is_none() {
+            self.all_descendants_from = from;
         }
     }
 
@@ -128,6 +140,9 @@ pub struct ClassReach {
     /// name (`[data-open]`, `[aria-expanded=true] .menu`,
     /// `content: attr(title)`).
     by_attribute: HashMap<String, Reach>,
+    /// The selector being scanned, as text, while it files every
+    /// descendant (for [`Reach::all_descendants_from`]).
+    from: Option<String>,
 }
 
 impl ClassReach {
@@ -214,21 +229,23 @@ impl ClassReach {
     }
 
     fn file_attribute(&mut self, name: &str, relation: &Relation) {
-        if name.eq_ignore_ascii_case("class") {
-            self.any_class.file(relation);
+        let from = self.from.clone();
+        let reach = if name.eq_ignore_ascii_case("class") {
+            &mut self.any_class
         } else {
             self.by_attribute
                 .entry(name.to_ascii_lowercase())
                 .or_default()
-                .file(relation);
-        }
+        };
+        reach.file(relation);
+        reach.note_from(from);
     }
 
     fn file_class(&mut self, class: &str, relation: &Relation) {
-        self.by_class
-            .entry(class.to_ascii_lowercase())
-            .or_default()
-            .file(relation);
+        let from = self.from.clone();
+        let reach = self.by_class.entry(class.to_ascii_lowercase()).or_default();
+        reach.file(relation);
+        reach.note_from(from);
     }
 
     fn scan(&mut self, selector: &InnerSelector) {
@@ -273,7 +290,11 @@ impl ClassReach {
             } else {
                 Relation::Descendants(rightmost_need.clone())
             };
+            if matches!(relation, Relation::Descendants(None)) {
+                self.from = Some(cssparser::ToCss::to_css_string(selector));
+            }
             self.compound(compound, &relation);
+            self.from = None;
         }
     }
 
@@ -413,6 +434,20 @@ mod tests {
                 .later_siblings
                 .contains(&Need::Class("j".into()))
         );
+    }
+
+    #[test]
+    fn a_reach_to_every_descendant_keeps_a_selector_that_made_it() {
+        let r = reach(".p .a {} .p [data-x] {} .q * {}");
+        assert_eq!(
+            r.of_class("p").all_descendants_from.as_deref(),
+            Some(".p [data-x]")
+        );
+        assert_eq!(
+            r.of_class("q").all_descendants_from.as_deref(),
+            Some(".q *")
+        );
+        assert_eq!(r.of_class("a").all_descendants_from, None);
     }
 
     #[test]

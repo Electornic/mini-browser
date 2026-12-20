@@ -420,7 +420,7 @@ struct Plan {
     above: HashSet<NodeId>,
     /// Why each of `subtrees` is (for the walk's profile line — compat
     /// round 9 1c″).
-    subtree_why: HashMap<NodeId, &'static str>,
+    subtree_why: HashMap<NodeId, String>,
 }
 
 fn plan(
@@ -621,13 +621,18 @@ fn file_reach(document: &Document, node: NodeId, reaches: &[Reach], plan: &mut P
         }
         if r.all_descendants || r.siblings {
             plan.subtrees.insert(node);
-            plan.subtree_why
-                .entry(node)
-                .or_insert(if r.all_descendants {
-                    "a change every descendant reads"
+            plan.subtree_why.entry(node).or_insert_with(|| {
+                if r.all_descendants {
+                    match &r.all_descendants_from {
+                        Some(selector) => {
+                            format!("a change every descendant reads: `{selector}`")
+                        }
+                        None => "a change every descendant reads".to_string(),
+                    }
                 } else {
-                    "a change its own and later siblings' subtrees read"
-                });
+                    "a change its own and later siblings' subtrees read".to_string()
+                }
+            });
         }
         if r.siblings
             && let Some(parent) = document.flat_parent(node)
@@ -638,7 +643,7 @@ fn file_reach(document: &Document, node: NodeId, reaches: &[Reach], plan: &mut P
                 plan.subtrees.insert(sibling);
                 plan.subtree_why
                     .entry(sibling)
-                    .or_insert("after a sibling whose change its subtree reads");
+                    .or_insert_with(|| "after a sibling whose change its subtree reads".into());
             }
         }
         // Only the following siblings themselves (compat round 9 1c″);
@@ -707,13 +712,17 @@ fn hover_moved(
         });
         if reached {
             plan.subtrees.insert(node);
-            plan.subtree_why.entry(node).or_insert("hover");
+            plan.subtree_why
+                .entry(node)
+                .or_insert_with(|| "hover".into());
             if let Some(parent) = document.flat_parent(node) {
                 let siblings = document.flat_children(parent);
                 let after = siblings.iter().skip_while(|&&s| s != node).skip(1);
                 for &sibling in after {
                     plan.subtrees.insert(sibling);
-                    plan.subtree_why.entry(sibling).or_insert("after a hover");
+                    plan.subtree_why
+                        .entry(sibling)
+                        .or_insert_with(|| "after a hover".into());
                 }
             }
         }
@@ -822,8 +831,7 @@ impl WalkTally {
                 name_of(document, node),
                 plan.subtree_why
                     .get(&node)
-                    .copied()
-                    .unwrap_or("after an abort"),
+                    .map_or("after an abort", String::as_str),
             ),
             _ => String::new(),
         };
