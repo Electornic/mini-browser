@@ -783,11 +783,11 @@ fn relay_out(
             own.specified_values = boundary.new.specified_values.clone();
         }
         laid.dimensions.margin = old_box.dimensions.margin;
-        layout::shift_layout_subtree(
-            &mut laid,
-            old_border.x - new_border.x,
-            old_border.y - new_border.y,
-        );
+        let (dx, dy) = (old_border.x - new_border.x, old_border.y - new_border.y);
+        if !layout::far_from_the_coordinate_limit(&laid, dx, dy) {
+            return Err("a boundary reaches toward the coordinate limit");
+        }
+        layout::shift_layout_subtree(&mut laid, dx, dy);
         boxes.push((path.clone(), laid));
     }
     Ok(Relaid {

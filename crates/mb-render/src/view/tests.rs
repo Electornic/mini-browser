@@ -1847,3 +1847,20 @@ fn a_legacy_grid_grows_its_item_after_laying_it_out() {
     };
     partial_view(&page(""), &page("wide"), css);
 }
+
+#[test]
+fn a_boundary_far_down_the_page_keeps_its_coordinates_in_bounds() {
+    // A whole layout clamps every coordinate to ±MAX_LAYOUT_COORDINATE; a
+    // boundary laid out alone and moved there could carry a child past it.
+    let css = ".gap { height: 30000000px } .s { width: 100px; height: 100px; overflow: hidden } \
+               .s div { position: relative; top: 10000000px; width: 30px } .s .wide { width: 60px }";
+    let page = |class: &str| {
+        format!(
+            r#"<html><body><div class="gap"></div><div class="s"><div class="{class}">x</div></div></body></html>"#
+        )
+    };
+    assert_eq!(
+        partial_view(&page(""), &page("wide"), css),
+        PartialOutcome::Whole("a boundary reaches toward the coordinate limit")
+    );
+}

@@ -272,6 +272,41 @@ fn saturate_layout(root: &mut LayoutBox) {
     }
 }
 
+/// Whether every coordinate and size of a subtree, moved by `dx`/`dy`,
+/// stays well inside ±[`MAX_LAYOUT_COORDINATE`] — under half of it, so no
+/// sum a whole layout makes on the way could have reached the clamp in
+/// [`saturate_layout`]. A partial layout lays a boundary out from its own
+/// origin and moves it into place; where this fails, the clamp could fall
+/// elsewhere than a whole layout's and the view lays out whole instead.
+pub(crate) fn far_from_the_coordinate_limit(root: &LayoutBox, dx: f32, dy: f32) -> bool {
+    let fine = |v: f32| v.is_finite() && v.abs() < MAX_LAYOUT_COORDINATE / 2.0;
+    let mut stack = vec![root];
+    while let Some(layout_box) = stack.pop() {
+        let d = &layout_box.dimensions;
+        let edges = [&d.padding, &d.border, &d.margin];
+        if ![
+            d.content.x,
+            d.content.y,
+            d.content.x + dx,
+            d.content.y + dy,
+            d.content.width,
+            d.content.height,
+        ]
+        .into_iter()
+        .chain(
+            edges
+                .into_iter()
+                .flat_map(|e| [e.left, e.right, e.top, e.bottom]),
+        )
+        .all(fine)
+        {
+            return false;
+        }
+        stack.extend(layout_box.children.iter());
+    }
+    true
+}
+
 pub(crate) fn box_styled_node(layout_box: &LayoutBox) -> Option<&StyledNode> {
     match &layout_box.box_type {
         BoxType::BlockNode(node)
