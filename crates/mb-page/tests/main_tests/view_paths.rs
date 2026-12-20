@@ -683,3 +683,26 @@ fn a_built_view_says_what_the_change_log_could_not_read_past() {
     frame(&mut browser);
     assert_eq!(browser.last_view_report().log_opaque, None);
 }
+
+#[test]
+fn an_empty_fragment_appended_keeps_the_view() {
+    // hani's scroll handler appends a fragment with nothing in it on every
+    // frame (compat round 9 1a): nothing is inserted, so the view stands.
+    let html = r#"<div><ul id=list><li>a</li></ul></div>"#;
+    let mut browser = window_page(html, "li { color: red }");
+    frame(&mut browser);
+    frame(&mut browser);
+    let revision = browser.parsed_document.borrow().revision();
+    browser
+        .js
+        .execute(
+            "document.getElementById('list').appendChild(document.createDocumentFragment()); \
+             document.getElementById('list').insertBefore(document.createDocumentFragment(), null)",
+        )
+        .unwrap();
+    assert_eq!(browser.parsed_document.borrow().revision(), revision);
+    frame(&mut browser);
+    let report = browser.last_view_report().clone();
+    assert_eq!(report.log_opaque, None, "{report:?}");
+    assert_eq!(report.path, Some(ViewPath::Reused), "{report:?}");
+}
