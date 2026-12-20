@@ -11,8 +11,13 @@
 //!   those with the one thing the rightmost compound requires (its id,
 //!   else a class, else its tag, as [`super::rule_index`] files it), or all
 //!   of them when it requires none;
-//! - with a sibling combinator in between (`.on + li`, `.a ~ .b .c`): E's
-//!   subtree and its following siblings' subtrees, all of them.
+//! - with only sibling combinators in between (`.on + li`, `.a ~ .b`):
+//!   E's following siblings — those with what the rightmost compound
+//!   requires, or all of them (compat round 9 1c″: a sticky header's
+//!   `.fixed + .content` used to restyle the whole page below it);
+//! - with a sibling combinator and others in between (`.a ~ .b .c`,
+//!   `.a > .b + .c`): E's subtree and its following siblings' subtrees,
+//!   all of them.
 //!
 //! Anything else that reads a class — inside `:has()`, `:nth-child(… of
 //! …)`, `::slotted()`, `:host()`, `::part()`, or in an `:is()`/`:where()`/
@@ -49,6 +54,10 @@ pub struct Reach {
     pub all_descendants: bool,
     /// The element's subtree and its following siblings' subtrees.
     pub siblings: bool,
+    /// Following siblings with one of these.
+    pub later_siblings: HashSet<Need>,
+    /// Every following sibling.
+    pub all_later_siblings: bool,
     /// Anything: run the style pass whole.
     pub everywhere: bool,
 }
@@ -70,6 +79,9 @@ impl Reach {
         self.descendants.extend(other.descendants.iter().cloned());
         self.all_descendants |= other.all_descendants;
         self.siblings |= other.siblings;
+        self.later_siblings
+            .extend(other.later_siblings.iter().cloned());
+        self.all_later_siblings |= other.all_later_siblings;
         self.everywhere |= other.everywhere;
     }
 
@@ -81,6 +93,10 @@ impl Reach {
             }
             Relation::Descendants(None) => self.all_descendants = true,
             Relation::Siblings => self.siblings = true,
+            Relation::LaterSiblings(Some(need)) => {
+                self.later_siblings.insert(need.clone());
+            }
+            Relation::LaterSiblings(None) => self.all_later_siblings = true,
             Relation::Everywhere => self.everywhere = true,
         }
     }
@@ -97,6 +113,7 @@ enum Relation {
     Own,
     Descendants(Option<Need>),
     Siblings,
+    LaterSiblings(Option<Need>),
     Everywhere,
 }
 
@@ -245,6 +262,11 @@ impl ClassReach {
                 Relation::Everywhere
             } else if between
                 .iter()
+                .all(|c| matches!(c, Combinator::NextSibling | Combinator::LaterSibling))
+            {
+                Relation::LaterSiblings(rightmost_need.clone())
+            } else if between
+                .iter()
                 .any(|c| matches!(c, Combinator::NextSibling | Combinator::LaterSibling))
             {
                 Relation::Siblings
@@ -360,9 +382,37 @@ mod tests {
         assert!(!open.own && !open.siblings && !open.everywhere);
         assert!(open.descendants.contains(&Need::Class("item".into())));
         assert!(open.descendants.contains(&Need::Tag("b".into())));
-        assert!(r.of_class("x").siblings);
+        assert!(!r.of_class("x").siblings);
+        assert!(
+            r.of_class("x")
+                .later_siblings
+                .contains(&Need::Tag("li".into()))
+        );
         assert!(r.of_class("mixed").own && r.of_class("MIXED").own);
         assert!(r.of_class("nowhere").is_empty());
+    }
+
+    #[test]
+    fn siblings_alone_reach_the_siblings_and_more_reaches_their_subtrees() {
+        let r =
+            reach(".fixed + .content {} .a ~ * {} .b ~ .c .d {} .e > .f + .g {} .h ~ i ~ .j {}");
+        let fixed = r.of_class("fixed");
+        assert!(!fixed.siblings && !fixed.own);
+        assert_eq!(fixed.later_siblings.len(), 1);
+        assert!(r.of_class("a").all_later_siblings && !r.of_class("a").siblings);
+        assert!(r.of_class("b").siblings);
+        assert!(r.of_class("e").siblings);
+        // `.f` sits one sibling step from the rightmost.
+        assert!(
+            r.of_class("f")
+                .later_siblings
+                .contains(&Need::Class("g".into()))
+        );
+        assert!(
+            r.of_class("h")
+                .later_siblings
+                .contains(&Need::Class("j".into()))
+        );
     }
 
     #[test]
@@ -388,7 +438,11 @@ mod tests {
             "[aria-expanded=true] + .menu {} [data-open] .item {} b[ROLE=tab] {} \
              p::after { content: attr(title) } i:is([data-far] *) {}",
         );
-        assert!(r.of_named_attribute("aria-expanded").siblings);
+        assert!(
+            r.of_named_attribute("aria-expanded")
+                .later_siblings
+                .contains(&Need::Class("menu".into()))
+        );
         let open = r.of_named_attribute("data-open");
         assert!(open.descendants.contains(&Need::Class("item".into())) && !open.own);
         assert!(r.of_named_attribute("role").own);

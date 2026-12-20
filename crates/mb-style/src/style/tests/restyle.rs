@@ -870,3 +870,40 @@ fn a_partial_walk_says_what_it_went_through() {
     let walk = last_walk();
     assert!(walk.contains("planned nodes on the lists' walk"), "{walk}");
 }
+
+#[test]
+fn a_sticky_header_restyles_the_sibling_after_it_not_the_page() {
+    // yna's shape (compat round 9 1c″): a class on the header on scroll,
+    // and a rule for what comes after it — `.fixed + main` used to style
+    // the whole page below the header again.
+    let mut html = String::from(r#"<html><body><header id="h">t</header><main id="m">"#);
+    for i in 0..40 {
+        html.push_str(&format!(r#"<div><p>row {i}</p><span>x</span></div>"#));
+    }
+    html.push_str(r#"</main><footer id="f">f</footer></body></html>"#);
+    let css = ".fixed { position: fixed } .fixed + main { padding-top: 40px; color: red } \
+               .fixed ~ footer { margin-top: 2px } p { margin: 0 }";
+    let mut page = Page::new(&html, css);
+    for class in ["fixed", "", "fixed"] {
+        page.class("h", class);
+        let outcome = page.frame();
+        assert!(outcome.is_partial(), "{class}: {outcome:?}");
+        let walk = last_walk();
+        assert!(walk.contains("whole subtrees 0 "), "{class}: {walk}");
+    }
+    // `main`'s colour moved, so what inherits it below was matched again
+    // (the frame matches a whole pass, checked in `frame`).
+}
+
+#[test]
+fn the_largest_whole_subtree_is_named_with_why() {
+    let mut page = Page::new(PAGE, ".dark * { color: red }");
+    page.class("box", "box dark");
+    assert!(page.frame().is_partial());
+    let walk = last_walk();
+    assert!(
+        walk.contains("largest div#box.box.dark (")
+            && walk.contains("a change every descendant reads"),
+        "{walk}"
+    );
+}
