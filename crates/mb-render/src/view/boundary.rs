@@ -194,8 +194,12 @@ fn width_from_outside(layout_box: &layout::LayoutBox, ancestors: &[&layout::Layo
         return true;
     }
     let Some((parent, above)) = ancestors.split_last() else {
-        // The root fills the viewport.
-        return true;
+        // The root fills the viewport — unless its width is a content
+        // keyword (`max-content`, `fit-content`, …).
+        return !matches!(
+            node.value("width"),
+            Some(css::Value::Keyword(k)) if !k.eq_ignore_ascii_case("auto")
+        );
     };
     if !fills_its_container(node)
         || keyword(node, "float").is_some_and(|f| f != "none")
@@ -253,6 +257,13 @@ pub fn is_layout_boundary_style(node: &style::StyledNode) -> bool {
             node.value("height"),
             Some(css::Value::Keyword(k)) if !k.eq_ignore_ascii_case("auto")
         )
+        // A percentage height is `auto` against a parent of content height
+        // and fixed against one of set height: which, the box can't tell.
+        && !matches!(
+            node.value("height"),
+            Some(css::Value::Length(_, css::Unit::Percent))
+        )
+        && !matches!(node.value("height"), Some(css::Value::Calc(calc)) if calc.has_percent())
         && clips("overflow-x")
         && clips("overflow-y")
         && keyword(node, "float").is_none_or(|f| f == "none")

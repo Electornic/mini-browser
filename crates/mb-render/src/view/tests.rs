@@ -1717,3 +1717,28 @@ fn overflow_clip_lets_margins_through_so_it_is_no_boundary() {
     };
     assert!(!partial_view(&page(""), &page("on"), css).is_partial());
 }
+
+#[test]
+fn a_root_as_wide_as_its_content_is_no_boundary() {
+    let css = "html { width: max-content; height: 40px; overflow: hidden }";
+    let page = |text: &str| format!(r#"<html><body><p>{text}</p></body></html>"#);
+    assert!(
+        !partial_view(
+            &page("short"),
+            &page("a much longer line of text here"),
+            css
+        )
+        .is_partial()
+    );
+}
+
+#[test]
+fn a_percentage_height_is_no_boundary() {
+    // Against an auto-height parent the percentage is `auto`: the box
+    // grows with its content.
+    let css = "nav { width: 100px; height: 50%; overflow: hidden } .tall { height: 40px } .short { height: 20px }";
+    let page = |class: &str| {
+        format!(r#"<html><body><nav><div class="{class}">x</div></nav><p>below</p></body></html>"#)
+    };
+    assert!(!partial_view(&page("short"), &page("tall"), css).is_partial());
+}
