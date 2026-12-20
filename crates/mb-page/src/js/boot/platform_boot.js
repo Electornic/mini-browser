@@ -683,10 +683,19 @@
     // port to get a task) -------------------------------------------------
     // Two entangled ports. `postMessage` clones the data (structuredClone
     // rules) and delivers a `message` event to the other port on a later
-    // task — the engine timer queue, 0 ms, one task per message, in order
-    // — once that port is started: `start()`, or setting `onmessage`, as
-    // in browsers (an `addEventListener` alone waits for `start()`). A
-    // closed port neither sends nor receives. Transfer lists are ignored.
+    // task — the engine timer queue, 0 ms, in order — once that port is
+    // started: `start()`, or setting `onmessage`, as in browsers (an
+    // `addEventListener` alone waits for `start()`). A closed port neither
+    // sends nor receives. Transfer lists are ignored.
+    //
+    // One message per task, with a microtask checkpoint between: the
+    // engine's timer pass runs every due callback before it drains
+    // microtasks, so a port keeps one delivery queued at a time and queues
+    // the next from a microtask after the handler's — the handler's
+    // Promise reactions run before the next message (Codex on #55).
+    var resolvedPromise = Promise.resolve();
+    var promiseThen = Promise.prototype.then;
+    var arrayShift = Array.prototype.shift;
     function MessagePort() { throw new TypeErrorCtor('Illegal constructor'); }
     MessagePort.prototype = create(ETProto);
     MessagePort.prototype.constructor = MessagePort;
@@ -697,20 +706,29 @@
         hide(port, '__started', false);
         hide(port, '__closed', false);
         hide(port, '__queue', []);
+        hide(port, '__scheduled', false);
         return port;
     }
-    function deliverLater(port, data) {
+    function pump(port) {
+        if (port.__scheduled || !port.__started || port.__closed || port.__queue.length === 0) return;
+        port.__scheduled = true;
         setTimeoutFn(function () {
-            if (port.__closed) return;
-            apply(dispatch, port, [new MessageEventCtor('message', { data: data })]);
+            port.__scheduled = false;
+            if (port.__closed || port.__queue.length === 0) return;
+            var data = apply(arrayShift, port.__queue, []);
+            try {
+                apply(dispatch, port, [new MessageEventCtor('message', { data: data })]);
+            } finally {
+                if (port.__queue.length > 0) {
+                    apply(promiseThen, resolvedPromise, [function () { pump(port); }]);
+                }
+            }
         }, 0);
     }
     function startPort(port) {
         if (port.__started || port.__closed) return;
         port.__started = true;
-        var queued = port.__queue;
-        port.__queue = [];
-        for (var i = 0; i < queued.length; i++) deliverLater(port, queued[i]);
+        pump(port);
     }
     portProto.postMessage = function (message) {
         if (arguments.length < 1) {
@@ -719,8 +737,8 @@
         var other = this.__other;
         if (this.__closed || !other || other.__closed) return;
         var data = cloneValue(message, new MapCtor());
-        if (other.__started) deliverLater(other, data);
-        else apply(push, other.__queue, [data]);
+        apply(push, other.__queue, [data]);
+        pump(other);
     };
     portProto.start = function () { startPort(this); };
     portProto.close = function () {

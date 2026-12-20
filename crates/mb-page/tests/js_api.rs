@@ -3335,6 +3335,25 @@ fn message_channel_delivers_on_a_later_task_once_started() {
 }
 
 #[test]
+fn message_channel_runs_the_handlers_microtasks_before_the_next_message() {
+    // Codex on #55: a scheduler's handler queues a Promise reaction; it
+    // must run before the next message task, as in browsers.
+    let mut b = page(
+        "<html><body><script>\
+           var log = [];\
+           var c = new MessageChannel();\
+           c.port1.onmessage = function (e) {\
+             log.push(e.data);\
+             Promise.resolve().then(function () { log.push('m' + e.data); });\
+           };\
+           c.port2.postMessage(1); c.port2.postMessage(2); c.port2.postMessage(3);\
+         </script></body></html>",
+    );
+    frame(&mut b, 800, 600);
+    assert_eq!(run(&mut b, "log.join(' ')"), "\"1 m1 2 m2 3 m3\"");
+}
+
+#[test]
 fn class_list_replace_keeps_the_first_spot() {
     // dcinside calls `el.classList.replace(a, b)`.
     let mut b =
