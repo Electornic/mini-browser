@@ -1394,3 +1394,473 @@ fn painting_a_picture_shares_its_pixels() {
     // The `<img>` and the background tile.
     assert!(shared >= 2, "{shared}");
 }
+
+// Partial layout (compat round 8 4b): the view built from the old one must
+// be the whole build's — display list, height, links and every box's
+// geometry — whichever way it went.
+
+/// Each box's kind, key and geometry, in tree order.
+fn geometry(root: &layout::LayoutBox) -> Vec<(String, Option<layout::BoxKey>, layout::Dimensions)> {
+    let mut out = Vec::new();
+    let mut stack = vec![root];
+    while let Some(b) = stack.pop() {
+        let kind = format!("{:?}", std::mem::discriminant(&b.box_type));
+        out.push((kind, b.styled_node().map(layout::BoxKey::of), b.dimensions));
+        stack.extend(b.children.iter().rev());
+    }
+    out
+}
+
+/// A partial layout's view against a whole build's: the same display list,
+/// height, links, clips and boxes, but for the last bits of a coordinate
+/// (`same_but_rounding`).
+fn assert_same_views(view: &DocumentView, whole: &DocumentView, what: &str) {
+    let same = |name: &str, result: Result<(), String>| {
+        if let Err(at) = result {
+            panic!("{name} differs ({what}): {at}");
+        }
+    };
+    same(
+        "display list",
+        same_but_rounding(&view.commands, &whole.commands),
+    );
+    same(
+        "height",
+        same_but_rounding(&view.document_height, &whole.document_height),
+    );
+    let links = |v: &DocumentView| {
+        v.links
+            .iter()
+            .map(|l| (l.href.clone(), l.rect, l.clip, l.node))
+            .collect::<Vec<_>>()
+    };
+    same("links", same_but_rounding(&links(view), &links(whole)));
+    same(
+        "boxes",
+        same_but_rounding(&geometry(&view.layout_root), &geometry(&whole.layout_root)),
+    );
+    // The clip table is a map: by key, every box's.
+    let clips = |v: &DocumentView| {
+        geometry(&whole.layout_root)
+            .into_iter()
+            .filter_map(|(_, key, _)| key)
+            .map(|key| v.clips.clip_of(key))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(view.clips.len(), whole.clips.len(), "clips ({what})");
+    same("clips", same_but_rounding(&clips(view), &clips(whole)));
+}
+
+/// Builds `before`, then the view of `after` from it, and checks it
+/// against a whole build of `after` (400×300, like `page_view`).
+fn partial_view(before: &str, after: &str, css_source: &str) -> PartialOutcome {
+    let sheet = css::parse(css_source).unwrap();
+    let old = page_view(before, css_source);
+    let document = html::parse(after).unwrap();
+    let (view, _let_go, outcome) = update_document_view(
+        old,
+        &document,
+        std::slice::from_ref(&sheet),
+        400,
+        300,
+        None,
+        &HashMap::new(),
+        style::InteractionState::default(),
+    )
+    .unwrap();
+    let whole = page_view(after, css_source);
+    assert_same_views(&view, &whole, &format!("{outcome:?}"));
+    outcome
+}
+
+/// enwiki's sidebar, as in `a_content_tall_scroller_holds_only_when_its_size_stays`.
+const SIDEBAR_CSS: &str = ".row { display: grid; grid-template-columns: 120px minmax(0, 1fr) } \
+     nav { overflow: hidden auto; max-height: 200px; position: sticky; top: 0 } \
+     .on { font-weight: bold; padding-left: 6px } .tall { padding-top: 40px } \
+     .red { color: rgb(200, 0, 0) } .hide { display: none } \
+     .pin { position: absolute; top: 4px; left: 4px } .out { position: fixed }";
+
+fn sidebar(first: &str, second: &str) -> String {
+    format!(
+        r#"<html><body><div class="row"><nav><ul><li class="{first}"><a href="/one">one</a></li>
+           <li class="{second}">two</li><li>three</li></ul></nav>
+           <main><p>article</p><p><a href="/more">more</a></p></main></div></body></html>"#
+    )
+}
+
+#[test]
+fn a_restyle_inside_the_sidebar_lays_out_only_the_sidebar() {
+    let outcome = partial_view(&sidebar("", ""), &sidebar("on", ""), SIDEBAR_CSS);
+    assert_eq!(
+        outcome,
+        PartialOutcome::Partial {
+            boundaries: 1,
+            patched: 0,
+            sites: 1
+        }
+    );
+    // Back again, and a box coming in.
+    assert!(partial_view(&sidebar("on", ""), &sidebar("", ""), SIDEBAR_CSS).is_partial());
+    assert!(partial_view(&sidebar("", "hide"), &sidebar("", ""), SIDEBAR_CSS).is_partial());
+    // An absolute box placed against the sticky sidebar stays inside.
+    assert!(partial_view(&sidebar("", ""), &sidebar("", "pin"), SIDEBAR_CSS).is_partial());
+}
+
+#[test]
+fn a_sidebar_that_changes_size_or_lets_a_box_out_is_laid_out_whole() {
+    // Taller than before: the result check sends it whole.
+    assert_eq!(
+        partial_view(&sidebar("", ""), &sidebar("tall", ""), SIDEBAR_CSS),
+        PartialOutcome::Whole("a boundary changed size")
+    );
+    // A fixed box inside is placed against the viewport.
+    assert_eq!(
+        partial_view(&sidebar("", ""), &sidebar("", "out"), SIDEBAR_CSS),
+        PartialOutcome::Whole("a change with no boundary above it")
+    );
+}
+
+#[test]
+fn a_paint_only_restyle_keeps_the_layout_and_takes_the_new_values() {
+    // The first `<li>` (its link keeps the link colour); the second, and
+    // the text box that inherits its colour.
+    assert_eq!(
+        partial_view(&sidebar("", ""), &sidebar("red", "red"), SIDEBAR_CSS),
+        PartialOutcome::Partial {
+            boundaries: 0,
+            patched: 3,
+            sites: 3
+        }
+    );
+}
+
+#[test]
+fn a_change_outside_every_boundary_is_laid_out_whole() {
+    let page = |class: &str| {
+        format!(r#"<html><body><p class="{class}">text</p><p>more</p></body></html>"#)
+    };
+    let css = ".on { padding-top: 10px }";
+    assert_eq!(
+        partial_view(&page(""), &page("on"), css),
+        PartialOutcome::Whole("a change with no boundary above it")
+    );
+    // Nothing changed: the layout stands.
+    assert_eq!(
+        partial_view(&page(""), &page(""), css),
+        PartialOutcome::Partial {
+            boundaries: 0,
+            patched: 0,
+            sites: 0
+        }
+    );
+}
+
+#[test]
+fn a_fixed_size_scroller_takes_new_text_and_boxes() {
+    let css = ".row { display: flex } nav { width: 120px; height: 200px; overflow: auto; flex: none } \
+               .hide { display: none }";
+    let page = |text: &str, class: &str| {
+        format!(
+            r#"<html><body><div class="row"><nav><ul><li>{text}</li><li class="{class}">two</li></ul></nav>
+               <main><p>article</p></main></div></body></html>"#
+        )
+    };
+    assert!(
+        partial_view(&page("one", ""), &page("a much longer first item", ""), css).is_partial()
+    );
+    assert!(partial_view(&page("one", "hide"), &page("one", ""), css).is_partial());
+}
+
+#[test]
+fn a_stretched_sidebar_that_made_its_row_tall_is_laid_out_whole() {
+    // The sidebar is the row's tallest item: when its content shrinks, so
+    // would the row.
+    let css = ".row { display: grid; grid-template-columns: 120px minmax(0, 1fr) } \
+               nav { overflow: hidden auto } .gone { display: none }";
+    let page = |class: &str| {
+        format!(
+            r#"<html><body><div class="row"><nav><ul><li>one</li><li class="{class}">two</li><li>three</li></ul></nav>
+               <main><p>short</p></main></div></body></html>"#
+        )
+    };
+    assert_eq!(
+        partial_view(&page(""), &page("gone"), css),
+        PartialOutcome::Whole("a stretched boundary was its row's tallest")
+    );
+}
+
+/// The views of `pages` in turn, each built from the one before, checked
+/// against a whole build every step.
+fn partial_steps(pages: &[String], css_source: &str) -> Vec<PartialOutcome> {
+    let sheet = css::parse(css_source).unwrap();
+    let mut view = page_view(&pages[0], css_source);
+    let mut outcomes = Vec::new();
+    for page in &pages[1..] {
+        let document = html::parse(page).unwrap();
+        let (next, _let_go, outcome) = update_document_view(
+            view,
+            &document,
+            std::slice::from_ref(&sheet),
+            400,
+            300,
+            None,
+            &HashMap::new(),
+            style::InteractionState::default(),
+        )
+        .unwrap();
+        let whole = page_view(page, css_source);
+        assert_same_views(&next, &whole, &format!("{page} ({outcome:?})"));
+        outcomes.push(outcome);
+        view = next;
+    }
+    outcomes
+}
+
+#[test]
+fn partial_layouts_in_a_row_stay_the_whole_builds() {
+    // Mostly inside the sidebar, now and then outside it or its size: a
+    // view built from a partial one must still be right, its stretched
+    // height kept from the step before.
+    let classes = [
+        ("", ""),
+        ("on", ""),
+        ("on", "red"),
+        ("", "hide"),
+        ("red", "on"),
+        ("tall", ""),
+        ("", ""),
+        ("pin", "on"),
+        ("", "pin"),
+        ("on", "on"),
+    ];
+    let mut pages: Vec<String> = classes.iter().map(|(a, b)| sidebar(a, b)).collect();
+    // A change in the article too (outside the sidebar).
+    pages.insert(
+        4,
+        pages[3].replace("<p>article</p>", "<p class=\"on\">article</p>"),
+    );
+    let outcomes = partial_steps(&pages, SIDEBAR_CSS);
+    let partial = outcomes.iter().filter(|o| o.is_partial()).count();
+    assert!(partial >= 6, "{outcomes:?}");
+    assert!(outcomes.iter().any(|o| !o.is_partial()), "{outcomes:?}");
+}
+
+#[test]
+fn same_but_rounding_lets_only_the_last_bits_differ() {
+    let at = |x: f32| layout::Rect {
+        x,
+        y: 2.0,
+        width: 3.0,
+        height: 4.0,
+    };
+    assert_eq!(same_but_rounding(&at(1070.2004), &at(1070.2003)), Ok(()));
+    assert!(same_but_rounding(&at(1070.2), &at(1070.3)).is_err());
+    assert!(same_but_rounding(&at(-1.0), &at(1.0)).is_err());
+    assert!(same_but_rounding(&Some("a"), &Some("b")).is_err());
+    assert!(same_but_rounding(&vec![1, 2], &vec![1, 2, 3]).is_err());
+    // Text and links are compared as they are, digits and all.
+    assert!(same_but_rounding(&Some("1.0001"), &Some("1.0002")).is_err());
+    assert!(same_but_rounding(&"/item/1.0001", &"/item/1.0002").is_err());
+    assert!(same_but_rounding(&("a \"1.0001\" b", 2.0004), &("a \"1.0001\" b", 2.0003)).is_ok());
+}
+
+#[test]
+fn a_clamped_box_stays_clamped_when_the_layout_falls_back() {
+    // Preparing a tree twice would drop the clamp of a `-webkit-box` the
+    // first pass made a block.
+    let css = ".clamp { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; \
+               overflow: hidden; width: 120px } .on { padding-top: 10px } \
+               nav { width: 200px; height: 150px; overflow: auto }";
+    let page = |outside: &str, inside: &str| {
+        format!(
+            r#"<html><body><p class="{outside}">top</p>
+               <p class="clamp">one two three four five six seven eight nine ten eleven twelve</p>
+               <nav><p class="clamp {inside}">one two three four five six seven eight nine ten</p></nav>
+               </body></html>"#
+        )
+    };
+    assert_eq!(
+        partial_view(&page("", ""), &page("on", ""), css),
+        PartialOutcome::Whole("a change with no boundary above it")
+    );
+    assert!(partial_view(&page("", ""), &page("", "on"), css).is_partial());
+}
+
+#[test]
+fn no_boundary_in_a_grid_column_its_content_sizes() {
+    // An area past the template's one column makes an implicit `auto`
+    // column, which the item's content sizes.
+    let css = ".row { display: grid; grid-template-columns: 100px; grid-template-areas: \"a b\" } \
+               .side { grid-area: b; overflow: hidden; height: 100px }";
+    let page = |text: &str| {
+        format!(
+            r#"<html><body><div class="row"><div style="grid-area: a">left</div>
+               <div class="side"><p>{text}</p></div></div></body></html>"#
+        )
+    };
+    assert!(!partial_view(&page("short"), &page("a much longer line of text"), css).is_partial());
+    // A line number past the template does the same.
+    let css = ".row { display: grid; grid-template-columns: 100px } \
+               .side { grid-column: 2; overflow: hidden; height: 100px }";
+    let page = |text: &str| {
+        format!(
+            r#"<html><body><div class="row"><div>left</div>
+               <div class="side"><p>{text}</p></div></div></body></html>"#
+        )
+    };
+    assert!(!partial_view(&page("short"), &page("a much longer line of text"), css).is_partial());
+}
+
+#[test]
+fn overflow_clip_lets_margins_through_so_it_is_no_boundary() {
+    let css = "nav { width: 200px; height: 100px; overflow: clip } .on { margin-top: 30px }";
+    let page = |class: &str| {
+        format!(
+            r#"<html><body><p>above</p><nav><p class="{class}">first</p></nav><p>below</p></body></html>"#
+        )
+    };
+    assert!(!partial_view(&page(""), &page("on"), css).is_partial());
+}
+
+#[test]
+fn a_root_as_wide_as_its_content_is_no_boundary() {
+    let css = "html { width: max-content; height: 40px; overflow: hidden }";
+    let page = |text: &str| format!(r#"<html><body><p>{text}</p></body></html>"#);
+    assert!(
+        !partial_view(
+            &page("short"),
+            &page("a much longer line of text here"),
+            css
+        )
+        .is_partial()
+    );
+}
+
+#[test]
+fn a_percentage_height_is_no_boundary() {
+    // Against an auto-height parent the percentage is `auto`: the box
+    // grows with its content.
+    let css = "nav { width: 100px; height: 50%; overflow: hidden } .tall { height: 40px } .short { height: 20px }";
+    let page = |class: &str| {
+        format!(r#"<html><body><nav><div class="{class}">x</div></nav><p>below</p></body></html>"#)
+    };
+    assert!(!partial_view(&page("short"), &page("tall"), css).is_partial());
+}
+
+#[test]
+fn a_table_cell_is_no_boundary() {
+    // The cell is laid out against its own 20px, then grows to its row:
+    // alone it would lay its content out against the row's height.
+    let css = "td { padding: 0 } .a { width: 100px; height: 20px; overflow: hidden } \
+               .b { height: 100px } .half { height: 50%; width: 30px } .wide { width: 60px }";
+    let page = |class: &str| {
+        format!(
+            r#"<html><body><table><tr><td class="a"><div class="half {class}">x</div></td>
+               <td class="b">tall</td></tr></table></body></html>"#
+        )
+    };
+    assert!(!partial_view(&page(""), &page("wide"), css).is_partial());
+}
+
+#[test]
+fn a_boundary_under_a_legacy_ancestor_is_laid_out_by_the_legacy_paths() {
+    // Inside a table cell taffy hands the subtree to the legacy paths:
+    // laid out alone, the scroller must go the same way (the legacy flex
+    // reads `row-reverse` as a forward row).
+    let css = ".s { display: flex; flex-direction: row-reverse; width: 100px; height: 40px; overflow: hidden } \
+               .s div { width: 20px; height: 20px } .s .wide { width: 40px }";
+    let page = |class: &str| {
+        format!(
+            r#"<html><body><table><tr><td><div class="s"><div class="{class}">a</div><div>b</div></div></td>
+               <td>other</td></tr></table></body></html>"#
+        )
+    };
+    assert!(partial_view(&page(""), &page("wide"), css).is_partial());
+}
+
+#[test]
+fn many_scrollers_changed_at_once_each_lay_out_alone() {
+    let css = ".s { width: 120px; height: 30px; overflow: hidden } .on { font-weight: bold }";
+    let page = |class: &str| {
+        let rows: String = (0..40)
+            .map(|i| format!(r#"<div class="s"><p class="{class}">row {i}</p></div>"#))
+            .collect();
+        format!("<html><body>{rows}</body></html>")
+    };
+    let outcome = partial_view(&page(""), &page("on"), css);
+    assert!(
+        matches!(outcome, PartialOutcome::Partial { boundaries: 40, .. }),
+        "{outcome:?}"
+    );
+}
+
+#[test]
+fn a_flex_item_is_no_boundary() {
+    // A column flex shrinks the item's outer height after its content was
+    // laid out against its own 200px.
+    let css = ".col { display: flex; flex-direction: column; height: 100px } \
+               .item { width: 100px; height: 200px; overflow: hidden } \
+               .half { height: 50%; width: 30px } .wide { width: 60px }";
+    let page = |class: &str| {
+        format!(
+            r#"<html><body><table><tr><td><div class="col"><div class="item"><div class="half {class}">x</div></div></div></td></tr></table>
+               <div class="col"><div class="item"><div class="half {class}">y</div></div></div></body></html>"#
+        )
+    };
+    assert!(!partial_view(&page(""), &page("wide"), css).is_partial());
+}
+
+#[test]
+fn a_boundary_under_a_line_clamp_is_the_clamping_box() {
+    // The clamp rewrites the text boxes of its block descendants (an
+    // ellipsis) after they are laid out: a scroller inside it can't be laid
+    // out alone.
+    let css = ".clamp { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 1; \
+               overflow: hidden; width: 150px } .s { width: 120px; height: 60px; overflow: hidden }";
+    let page = |text: &str| {
+        format!(
+            r#"<html><body><div class="clamp"><div class="s"><p>{text}</p><p>second</p><p>third</p></div></div><p>below</p></body></html>"#
+        )
+    };
+    // `partial_view` holds it to the whole build, ellipsis and all.
+    partial_view(
+        &page("one two three four five six seven"),
+        &page("eight nine ten eleven twelve thirteen fourteen"),
+        css,
+    );
+}
+
+#[test]
+fn a_legacy_grid_grows_its_item_after_laying_it_out() {
+    // A grid with template areas is laid out by the legacy paths, which
+    // grow an item to its row after laying it out at its content height:
+    // a centred child stays at the top, as there.
+    let css = ".g { display: grid; grid-template-columns: 120px 120px; grid-template-areas: \"a b\" } \
+               .s { grid-area: a; overflow: hidden; display: flex; align-items: center } \
+               .s div { width: 30px; height: 20px } .s .wide { width: 60px } \
+               .tall { grid-area: b; height: 100px }";
+    let page = |class: &str| {
+        format!(
+            r#"<html><body><div class="g"><div class="s"><div class="{class}">x</div></div>
+               <div class="tall">t</div></div></body></html>"#
+        )
+    };
+    partial_view(&page(""), &page("wide"), css);
+}
+
+#[test]
+fn a_boundary_far_down_the_page_keeps_its_coordinates_in_bounds() {
+    // A whole layout clamps every coordinate to ±MAX_LAYOUT_COORDINATE; a
+    // boundary laid out alone and moved there could carry a child past it.
+    let css = ".gap { height: 30000000px } .s { width: 100px; height: 100px; overflow: hidden } \
+               .s div { position: relative; top: 10000000px; width: 30px } .s .wide { width: 60px }";
+    let page = |class: &str| {
+        format!(
+            r#"<html><body><div class="gap"></div><div class="s"><div class="{class}">x</div></div></body></html>"#
+        )
+    };
+    assert_eq!(
+        partial_view(&page(""), &page("wide"), css),
+        PartialOutcome::Whole("a boundary reaches toward the coordinate limit")
+    );
+}

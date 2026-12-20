@@ -215,7 +215,8 @@ fn a_class_flipped_and_flipped_back_keeps_the_view() {
         .unwrap();
     frame(&mut browser);
     assert_eq!(path(&browser).0, Some(ViewPath::Whole));
-    // Text or a node change is never "back", even when it reads the same.
+    // Text or a node change is never "back", even when it reads the same
+    // (a partial layout then finds nothing changed and keeps the layout).
     browser
         .js
         .execute(
@@ -223,7 +224,8 @@ fn a_class_flipped_and_flipped_back_keeps_the_view() {
         )
         .unwrap();
     frame(&mut browser);
-    assert_eq!(path(&browser).0, Some(ViewPath::Whole));
+    let built = path(&browser).0;
+    assert!(rebuilt(&mut browser, built), "{built:?}");
     // Only a window takes the path (D3).
     let mut agent = browser_with_html_and_css(html, css);
     frame(&mut agent);
@@ -288,6 +290,13 @@ fn hover_at(browser: &mut BrowserState, y: f32) -> Option<ViewPath> {
     path(browser).0
 }
 
+/// A view built again — partly (compat round 8 4b: the paint-only hover
+/// colour keeps the layout) or whole — and the same as a whole build.
+fn rebuilt(browser: &mut BrowserState, path: Option<ViewPath>) -> bool {
+    matches!(path, Some(ViewPath::Partial | ViewPath::Whole))
+        && browser.check_view_against_whole() == Ok(())
+}
+
 const TWO_ROWS: &str = r#"<div id=list><p id=a>one</p><p id=b class=menu>two</p></div>"#;
 
 #[test]
@@ -299,8 +308,10 @@ fn a_hover_no_rule_reads_keeps_the_view() {
     assert!(browser.hovered_node.is_some());
     assert_eq!(browser.check_view_against_whole(), Ok(()));
     // Onto `.menu`, and off it again: both restyle.
-    assert_eq!(hover_at(&mut browser, 50.0), Some(ViewPath::Whole));
-    assert_eq!(hover_at(&mut browser, 10.0), Some(ViewPath::Whole));
+    let path = hover_at(&mut browser, 50.0);
+    assert!(rebuilt(&mut browser, path), "{path:?}");
+    let path = hover_at(&mut browser, 10.0);
+    assert!(rebuilt(&mut browser, path), "{path:?}");
     // Off the rows: the chain is the list and up.
     assert_eq!(hover_at(&mut browser, 300.0), Some(ViewPath::Pointer));
     assert_eq!(browser.check_view_against_whole(), Ok(()));
@@ -325,7 +336,8 @@ fn a_hover_rule_on_the_chain_or_anywhere_rebuilds() {
     ] {
         let css = format!("p {{ margin: 0; height: 40px }} {css}");
         let mut browser = window_page(TWO_ROWS, &css);
-        assert_eq!(hover_at(&mut browser, 10.0), Some(ViewPath::Whole), "{css}");
+        let path = hover_at(&mut browser, 10.0);
+        assert!(rebuilt(&mut browser, path), "{css} {path:?}");
     }
     // A shadow tree's sheet is not the document's: always a rebuild, even
     // with no hover rule in the document's own sheets.
@@ -338,12 +350,97 @@ fn a_hover_rule_on_the_chain_or_anywhere_rebuilds() {
         )
         .unwrap();
     frame(&mut browser);
-    assert_eq!(hover_at(&mut browser, 10.0), Some(ViewPath::Whole));
+    let path = hover_at(&mut browser, 10.0);
+    assert!(rebuilt(&mut browser, path), "{path:?}");
     // An `:active` rule keys the same way.
     let css = "p { margin: 0; height: 40px } .menu:active { color: rgb(200, 0, 0) }";
     let mut browser = window_page(TWO_ROWS, css);
     assert_eq!(hover_at(&mut browser, 10.0), Some(ViewPath::Pointer));
     let css = "p { margin: 0; height: 40px } p:active { color: rgb(200, 0, 0) }";
     let mut browser = window_page(TWO_ROWS, css);
-    assert_eq!(hover_at(&mut browser, 10.0), Some(ViewPath::Whole));
+    let path = hover_at(&mut browser, 10.0);
+    assert!(rebuilt(&mut browser, path), "{path:?}");
+}
+
+// ---- compat round 8 4b: partial layout -----------------------------------
+
+const SIDEBAR: &str = r#"<div class=row><nav><ul><li id=one>one</li><li>two</li></ul></nav>
+    <main><p>article</p><p>more</p></main></div>"#;
+const SIDEBAR_CSS: &str = ".row { display: grid; grid-template-columns: 160px minmax(0, 1fr) } \
+    nav { overflow: hidden auto; max-height: 300px } .on { font-weight: bold } \
+    .wide { padding-top: 30px }";
+
+#[test]
+fn a_class_inside_the_sidebar_lays_out_only_the_sidebar() {
+    let mut browser = window_page(SIDEBAR, SIDEBAR_CSS);
+    let flip = |browser: &mut BrowserState, class: &str| {
+        browser
+            .js
+            .execute(&format!(
+                "document.getElementById('one').className = '{class}'"
+            ))
+            .unwrap();
+        frame(browser);
+        let report = browser.last_view_report().clone();
+        assert_eq!(browser.check_view_against_whole(), Ok(()), "{class}");
+        report
+    };
+    let report = flip(&mut browser, "on");
+    assert_eq!(report.path, Some(ViewPath::Partial), "{:?}", report.partial);
+    assert_eq!(
+        report.partial,
+        Some(mb_page::view::PartialOutcome::Partial {
+            boundaries: 1,
+            patched: 0,
+            sites: 1
+        })
+    );
+    // From a partly laid out view, again.
+    assert_eq!(flip(&mut browser, "").path, Some(ViewPath::Partial));
+    // The article stays the row's tallest only up to a point: a sidebar
+    // that grows past it is laid out whole.
+    let report = flip(&mut browser, "wide on");
+    assert!(report.partial.is_some(), "{report:?}");
+    // Only a window takes the path (D3).
+    let mut agent = browser_with_html_and_css(SIDEBAR, SIDEBAR_CSS);
+    frame(&mut agent);
+    agent
+        .js
+        .execute("document.getElementById('one').className = 'on'")
+        .unwrap();
+    frame(&mut agent);
+    assert_eq!(path(&agent).0, Some(ViewPath::Whole));
+    assert_eq!(agent.last_view_report().partial, None);
+}
+
+#[test]
+fn a_value_cleared_by_script_after_typing_reaches_the_field() {
+    // Typing repaints the field's box only; the styled tree the view keeps
+    // for the next partial layout has to take the value too, or a script
+    // clearing it back to what that tree held would change nothing.
+    let mut browser = browser_with_html_and_css(
+        r#"<div><input value=""><p>after</p></div>"#,
+        "input { width: 120px }",
+    );
+    browser.set_progressive_load(true);
+    browser.address_bar_focused = false;
+    browser.focused_node = browser.node_at_dom_path(&[0]);
+    frame(&mut browser);
+    browser.display_list(
+        800,
+        600,
+        &input::WindowInput {
+            typed: "abc".into(),
+            ..input::WindowInput::default()
+        },
+    );
+    assert_eq!(path(&browser).0, Some(ViewPath::ValueRepaint));
+    browser
+        .js
+        .execute("document.querySelector('input').value = ''")
+        .unwrap();
+    frame(&mut browser);
+    assert_eq!(browser.check_view_against_whole(), Ok(()));
+    let text = format!("{:?}", browser.current_view().expect("a view").commands);
+    assert!(!text.contains("\"abc\""), "the typed text is still painted");
 }

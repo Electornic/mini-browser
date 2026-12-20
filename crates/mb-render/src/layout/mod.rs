@@ -110,6 +110,13 @@ pub enum BoxType {
 /// [`saturate_layout`].
 pub const MAX_LAYOUT_COORDINATE: f32 = mb_style::style::MAX_CSS_LENGTH;
 
+/// `root` fixed up for layout ([`layout_tree_with_viewport`]'s first
+/// step), kept: partial layout (compat round 8 4b) compares it with the
+/// tree an earlier view was laid out from.
+pub fn prepare_owned(root: StyledNode) -> StyledNode {
+    *box_tree::prepare(root)
+}
+
 pub fn layout_tree(root: &StyledNode, viewport_width: f32) -> LayoutBox {
     layout_tree_with_viewport(root, viewport_width, None)
 }
@@ -129,11 +136,53 @@ pub fn layout_tree_with_viewport(
     // one walk, one decision, no path can disagree. An owned tree is fixed
     // up in place (compat round 6 3a).
     let root = box_tree::prepare(root);
+    layout_prepared_tree(&root, viewport_width, viewport_height)
+}
+
+/// [`layout_tree_with_viewport`] for a tree [`prepare_owned`] already
+/// fixed up (or a subtree of one): preparing is not idempotent — a
+/// `-webkit-box` made a block by the first pass would lose its line clamp
+/// to a second (compat round 8 4b).
+pub fn layout_prepared_tree(
+    root: &StyledNode,
+    viewport_width: f32,
+    viewport_height: Option<f32>,
+) -> LayoutBox {
+    layout_prepared(root, viewport_width, viewport_height, false)
+}
+
+/// [`layout_prepared_tree`] through the legacy block paths only, as a
+/// subtree is laid out under an ancestor taffy hands to them (a table
+/// cell, a grid with template areas — compat round 8 4b): the same
+/// algorithms as there, not taffy's.
+pub fn layout_prepared_tree_legacy(root: &StyledNode, viewport_width: f32) -> LayoutBox {
+    layout_prepared(root, viewport_width, None, true)
+}
+
+/// Whether `node` clamps its lines (`-webkit-line-clamp` on a vertical
+/// `-webkit-box`): the clamp rewrites the text boxes of its block
+/// descendants after they are laid out.
+pub fn clamps_lines(node: &StyledNode) -> bool {
+    line_clamp::line_clamp(node).is_some()
+}
+
+/// Whether taffy lays `node`'s box out itself (its descendants may be
+/// leaves); otherwise the legacy paths lay out it and all below it.
+pub fn lays_out_natively(node: &StyledNode) -> bool {
+    taffy_bridge::is_native_block(node)
+}
+
+fn layout_prepared(
+    root: &StyledNode,
+    viewport_width: f32,
+    viewport_height: Option<f32>,
+    legacy: bool,
+) -> LayoutBox {
     inline::with_inline_size_memo(|| {
         block::with_margin_memo(|| {
             flex::with_column_wrap_memo(|| {
                 with_containing_block_height(viewport_height, || {
-                    layout_tree_pass(&root, viewport_width, viewport_height)
+                    layout_tree_pass(root, viewport_width, viewport_height, legacy)
                 })
             })
         })
@@ -144,13 +193,17 @@ fn layout_tree_pass(
     root: &StyledNode,
     viewport_width: f32,
     viewport_height: Option<f32>,
+    legacy: bool,
 ) -> LayoutBox {
     // Element roots route through taffy (the bridge's measure-callback
     // boundary handles every shape taffy itself doesn't understand). Only
     // a non-element root (e.g. a stand-alone text node — never produced by
     // current callers) falls back to the legacy block path.
     let mut layout_box = mb_dom::profile::time_block("layout::via_taffy_or_legacy", || {
-        match taffy_bridge::layout_via_taffy(root, viewport_width, viewport_height) {
+        let via_taffy = (!legacy)
+            .then(|| taffy_bridge::layout_via_taffy(root, viewport_width, viewport_height))
+            .flatten();
+        match via_taffy {
             Some(layout) => layout,
             None => {
                 let mut cursor_y = 0.0;
@@ -217,6 +270,41 @@ fn saturate_layout(root: &mut LayoutBox) {
         }
         stack.extend(layout_box.children.iter_mut());
     }
+}
+
+/// Whether every coordinate and size of a subtree, moved by `dx`/`dy`,
+/// stays well inside ±[`MAX_LAYOUT_COORDINATE`] — under half of it, so no
+/// sum a whole layout makes on the way could have reached the clamp in
+/// [`saturate_layout`]. A partial layout lays a boundary out from its own
+/// origin and moves it into place; where this fails, the clamp could fall
+/// elsewhere than a whole layout's and the view lays out whole instead.
+pub(crate) fn far_from_the_coordinate_limit(root: &LayoutBox, dx: f32, dy: f32) -> bool {
+    let fine = |v: f32| v.is_finite() && v.abs() < MAX_LAYOUT_COORDINATE / 2.0;
+    let mut stack = vec![root];
+    while let Some(layout_box) = stack.pop() {
+        let d = &layout_box.dimensions;
+        let edges = [&d.padding, &d.border, &d.margin];
+        if ![
+            d.content.x,
+            d.content.y,
+            d.content.x + dx,
+            d.content.y + dy,
+            d.content.width,
+            d.content.height,
+        ]
+        .into_iter()
+        .chain(
+            edges
+                .into_iter()
+                .flat_map(|e| [e.left, e.right, e.top, e.bottom]),
+        )
+        .all(fine)
+        {
+            return false;
+        }
+        stack.extend(layout_box.children.iter());
+    }
+    true
 }
 
 pub(crate) fn box_styled_node(layout_box: &LayoutBox) -> Option<&StyledNode> {

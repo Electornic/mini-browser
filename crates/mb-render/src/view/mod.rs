@@ -19,6 +19,7 @@ mod caret;
 mod changes;
 mod hit;
 mod links;
+mod partial;
 mod scroll;
 mod transforms;
 pub use boundary::{Boundaries, is_layout_boundary_style};
@@ -34,6 +35,7 @@ pub use hit::{
 };
 pub use links::collect_link_targets;
 use links::collect_link_targets_into;
+pub use partial::{PartialOutcome, same_but_rounding, update_document_view};
 pub use scroll::{
     ScrollAlign, ScrollPlan, ScrollState, apply_scroll, node_page_rect, scroll_plan,
     scroll_plan_from, scrolled_links,
@@ -92,6 +94,10 @@ pub struct DocumentView {
     /// How long each pass of the build took (compat round 8 0a — wall
     /// clock, diagnostics only).
     pub build_times: BuildTimes,
+    /// The content height a stretched grid item came to laid out alone,
+    /// for the boundaries a partial layout laid out (compat round 8 4b —
+    /// `partial.rs`): what the next one compares against.
+    pub stretched_heights: HashMap<layout::BoxKey, f32>,
 }
 
 // A view is `Send` (compat round 8 1d′): the window frees the one a
@@ -122,104 +128,216 @@ pub fn build_document_view(
     images: &HashMap<String, resource::LoadedImage>,
     interaction: style::InteractionState,
 ) -> Result<DocumentView, String> {
-    // The HTML/CSS parse steps used to live here and run every frame; they now
-    // happen once at navigate time (see `BrowserState::install_document`) and
-    // this function takes the cached trees, so the per-frame pipeline is just:
-    // styled tree -> layout tree -> display commands + clickable metadata.
-    //
-    // `.last()` over the roots mirrors the original Vec<Node> behavior — when
-    // the parser emits multiple top-level siblings (e.g. fragment-style HTML),
-    // the visible page is the trailing one, which matches how a real browser
-    // treats stray content before `<html>` as preamble.
-    let root = parsed_document
-        .roots()
-        .last()
-        .copied()
-        .ok_or_else(|| "document did not produce a root node".to_string())?;
-    // `@media` sees the page viewport (CSS px, chrome excluded).
-    let media = css::media::MediaContext::new(viewport_width as f32, viewport_height as f32);
-    let mut times = BuildTimes::default();
-    let mut lap = std::time::Instant::now();
-    let mut split = |slot: &mut f64| {
-        let now = std::time::Instant::now();
-        *slot = (now - lap).as_secs_f64() * 1000.0;
-        lap = now;
+    let inputs = ViewInputs {
+        document: parsed_document,
+        viewport_width,
+        viewport_height,
+        current_url,
+        images,
     };
-    let (styled, style_reads_viewport_height) = profile::time_block("view::style_tree", || {
-        style::style_tree_reading_viewport(parsed_document, root, stylesheets, interaction, &media)
-    });
-    // Only a percentage on the root can reach the initial containing
-    // block's height; anything below it chains through the root. Read
-    // before layout takes the styled tree (it fixes it up in place).
-    let reads_viewport_height =
-        ["height", "min-height", "max-height"]
-            .iter()
-            .any(|name| match styled.value(name) {
-                Some(css::Value::Length(_, css::Unit::Percent)) => true,
-                Some(css::Value::Calc(calc)) => calc.has_percent(),
-                _ => false,
-            });
-    split(&mut times.style_ms);
-    // An `<img srcset>` pick whose `sizes` reads the height (`vh`, a
-    // height condition) makes the view height-dependent too.
-    let (layout, layout_images_read_height) = profile::time_block("view::layout_tree", || {
-        crate::image_source::track_viewport_height_reads(|| {
-            layout::with_natural_image_sizes(images, current_url, media, || {
-                layout::layout_tree_with_viewport(
-                    styled,
-                    viewport_width as f32,
-                    Some(viewport_height as f32),
-                )
-            })
-        })
-    });
-    split(&mut times.layout_ms);
-    let (clips, scrolls) = profile::time_block("view::compute_clips", || {
-        layout::compute_clips_and_scrolls(&layout)
-    });
-    let transforms = profile::time_block("view::transforms", || TransformTable::build(&layout));
-    split(&mut times.tables_ms);
-    let ((commands, scroll_height), paint_images_read_height) =
-        crate::image_source::track_viewport_height_reads(|| {
-            paint(
-                &layout,
-                &clips,
-                &scrolls,
-                viewport_width,
-                viewport_height,
-                current_url,
-                images,
+    let (styled, style_reads_viewport_height, mut times, lap) =
+        inputs.style(stylesheets, interaction)?;
+    Ok(inputs.lay_out_and_finish(styled, style_reads_viewport_height, &mut times, lap))
+}
+
+/// What a view is built for, besides the sheets and the interaction state.
+pub(crate) struct ViewInputs<'a> {
+    pub(crate) document: &'a dom::Document,
+    pub(crate) viewport_width: usize,
+    pub(crate) viewport_height: usize,
+    pub(crate) current_url: Option<&'a url::Url>,
+    pub(crate) images: &'a HashMap<String, resource::LoadedImage>,
+}
+
+impl ViewInputs<'_> {
+    /// `@media` sees the page viewport (CSS px, chrome excluded).
+    pub(crate) fn media(&self) -> css::media::MediaContext {
+        css::media::MediaContext::new(self.viewport_width as f32, self.viewport_height as f32)
+    }
+
+    /// The style pass: the styled tree, whether it read the viewport
+    /// height, and the clock the next pass's time starts from.
+    pub(crate) fn style(
+        &self,
+        stylesheets: &[css::Stylesheet],
+        interaction: style::InteractionState,
+    ) -> Result<(style::StyledNode, bool, BuildTimes, std::time::Instant), String> {
+        // The HTML/CSS parse steps used to live here and run every frame;
+        // they now happen once at navigate time (see
+        // `BrowserState::install_document`) and this takes the cached
+        // trees, so the per-frame pipeline is just: styled tree -> layout
+        // tree -> display commands + clickable metadata.
+        //
+        // `.last()` over the roots mirrors the original Vec<Node> behavior
+        // — when the parser emits multiple top-level siblings (e.g.
+        // fragment-style HTML), the visible page is the trailing one,
+        // which matches how a real browser treats stray content before
+        // `<html>` as preamble.
+        let root = self
+            .document
+            .roots()
+            .last()
+            .copied()
+            .ok_or_else(|| "document did not produce a root node".to_string())?;
+        let media = self.media();
+        let started = std::time::Instant::now();
+        let (styled, reads_viewport_height) = profile::time_block("view::style_tree", || {
+            style::style_tree_reading_viewport(
+                self.document,
+                root,
+                stylesheets,
+                interaction,
+                &media,
             )
         });
-    split(&mut times.paint_ms);
-    let reads_viewport_height =
-        reads_viewport_height || layout_images_read_height || paint_images_read_height;
-    let links = profile::time_block("view::collect_link_targets", || {
-        let mut links = Vec::new();
-        collect_link_targets_into(
-            &layout,
-            None,
-            false,
-            render::Affine::IDENTITY,
-            &clips,
-            Some(parsed_document),
-            &mut links,
-        );
-        links
-    });
-    split(&mut times.links_ms);
-    Ok(DocumentView {
-        commands,
-        links,
-        layout_root: layout,
-        clips,
-        scrolls,
-        transforms,
-        reads_viewport_height,
-        style_reads_viewport_height,
-        document_height: scroll_height,
-        build_times: times,
-    })
+        let lap = std::time::Instant::now();
+        let times = BuildTimes {
+            style_ms: ms_between(started, lap),
+            ..BuildTimes::default()
+        };
+        Ok((styled, reads_viewport_height, times, lap))
+    }
+
+    /// Layout from the root, then [`Self::finish`].
+    pub(crate) fn lay_out_and_finish(
+        &self,
+        styled: style::StyledNode,
+        style_reads_viewport_height: bool,
+        times: &mut BuildTimes,
+        lap: std::time::Instant,
+    ) -> DocumentView {
+        self.lay_out_prepared_and_finish(
+            layout::prepare_owned(styled),
+            style_reads_viewport_height,
+            times,
+            lap,
+        )
+    }
+
+    /// [`Self::lay_out_and_finish`] for a tree already prepared for layout
+    /// (`layout::prepare_owned` — preparing twice is not the same).
+    pub(crate) fn lay_out_prepared_and_finish(
+        &self,
+        styled: style::StyledNode,
+        style_reads_viewport_height: bool,
+        times: &mut BuildTimes,
+        lap: std::time::Instant,
+    ) -> DocumentView {
+        // Only a percentage on the root can reach the initial containing
+        // block's height; anything below it chains through the root. Read
+        // before layout takes the styled tree (it fixes it up in place).
+        let root_reads_viewport_height = root_reads_viewport_height(&styled);
+        // An `<img srcset>` pick whose `sizes` reads the height (`vh`, a
+        // height condition) makes the view height-dependent too.
+        let (layout, layout_images_read_height) = profile::time_block("view::layout_tree", || {
+            self.with_layout_context(|| {
+                layout::layout_prepared_tree(
+                    &styled,
+                    self.viewport_width as f32,
+                    Some(self.viewport_height as f32),
+                )
+            })
+        });
+        let lap = split(lap, &mut times.layout_ms);
+        self.finish(
+            layout,
+            root_reads_viewport_height || layout_images_read_height,
+            style_reads_viewport_height,
+            times,
+            lap,
+        )
+    }
+
+    /// Runs a layout pass the way the view's layout runs: with the page's
+    /// natural image sizes, noting whether an image pick read the viewport
+    /// height.
+    pub(crate) fn with_layout_context<T>(&self, run: impl FnOnce() -> T) -> (T, bool) {
+        crate::image_source::track_viewport_height_reads(|| {
+            layout::with_natural_image_sizes(self.images, self.current_url, self.media(), run)
+        })
+    }
+
+    /// The tables, the display list and the link targets of a laid-out
+    /// tree.
+    pub(crate) fn finish(
+        &self,
+        layout: layout::LayoutBox,
+        layout_reads_viewport_height: bool,
+        style_reads_viewport_height: bool,
+        times: &mut BuildTimes,
+        lap: std::time::Instant,
+    ) -> DocumentView {
+        let (viewport_width, viewport_height) = (self.viewport_width, self.viewport_height);
+        let (clips, scrolls) = profile::time_block("view::compute_clips", || {
+            layout::compute_clips_and_scrolls(&layout)
+        });
+        let transforms = profile::time_block("view::transforms", || TransformTable::build(&layout));
+        let lap = split(lap, &mut times.tables_ms);
+        let ((commands, scroll_height), paint_images_read_height) =
+            crate::image_source::track_viewport_height_reads(|| {
+                paint(
+                    &layout,
+                    &clips,
+                    &scrolls,
+                    viewport_width,
+                    viewport_height,
+                    self.current_url,
+                    self.images,
+                )
+            });
+        let lap = split(lap, &mut times.paint_ms);
+        let reads_viewport_height = layout_reads_viewport_height || paint_images_read_height;
+        let links = profile::time_block("view::collect_link_targets", || {
+            let mut links = Vec::new();
+            collect_link_targets_into(
+                &layout,
+                None,
+                false,
+                render::Affine::IDENTITY,
+                &clips,
+                Some(self.document),
+                &mut links,
+            );
+            links
+        });
+        split(lap, &mut times.links_ms);
+        DocumentView {
+            commands,
+            links,
+            layout_root: layout,
+            clips,
+            scrolls,
+            transforms,
+            reads_viewport_height,
+            style_reads_viewport_height,
+            document_height: scroll_height,
+            build_times: *times,
+            stretched_heights: HashMap::new(),
+        }
+    }
+}
+
+/// Whether the root's `height`/`min-height`/`max-height` is a percentage —
+/// what resolves against the viewport height (step 1p).
+pub(crate) fn root_reads_viewport_height(styled: &style::StyledNode) -> bool {
+    ["height", "min-height", "max-height"]
+        .iter()
+        .any(|name| match styled.value(name) {
+            Some(css::Value::Length(_, css::Unit::Percent)) => true,
+            Some(css::Value::Calc(calc)) => calc.has_percent(),
+            _ => false,
+        })
+}
+
+fn ms_between(from: std::time::Instant, to: std::time::Instant) -> f64 {
+    (to - from).as_secs_f64() * 1000.0
+}
+
+/// Puts the time since `lap` in `slot` and returns now.
+fn split(lap: std::time::Instant, slot: &mut f64) -> std::time::Instant {
+    let now = std::time::Instant::now();
+    *slot = ms_between(lap, now);
+    now
 }
 
 /// Repaint `view` after the only change since it was built was text field
@@ -244,6 +362,16 @@ pub fn repaint_field_value(
     if !set_field_value(&mut view.layout_root, node, value) {
         return false;
     }
+    // The root box keeps the whole styled tree the view was laid out from:
+    // a partial layout compares the next one with it (compat round 8 4b),
+    // so it takes the value too.
+    if let layout::BoxType::BlockNode(root)
+    | layout::BoxType::FlexNode(root)
+    | layout::BoxType::GridNode(root)
+    | layout::BoxType::TableNode(root) = &mut view.layout_root.box_type
+    {
+        set_styled_value(root, node, value);
+    }
     let (commands, scroll_height) = paint(
         &view.layout_root,
         &view.clips,
@@ -256,6 +384,27 @@ pub fn repaint_field_value(
     view.commands = commands;
     view.document_height = scroll_height;
     true
+}
+
+/// Give `node` in the styled tree under `root` the value `value`.
+fn set_styled_value(root: &mut style::StyledNode, node: dom::NodeId, value: Option<&str>) {
+    let mut stack = vec![root];
+    while let Some(styled) = stack.pop() {
+        if styled.node_id == node
+            && styled.pseudo.is_none()
+            && let dom::NodeType::Element(element) = &mut styled.node_type
+        {
+            match value {
+                Some(value) => {
+                    element.attributes.insert("value".into(), value.to_string());
+                }
+                None => {
+                    element.attributes.remove("value");
+                }
+            }
+        }
+        stack.extend(styled.children.iter_mut());
+    }
 }
 
 /// Give every box of `node` the value `value` (`None` = no attribute).

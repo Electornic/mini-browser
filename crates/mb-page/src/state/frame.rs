@@ -241,6 +241,22 @@ impl BrowserState {
             self.note_view(ViewPath::ValueRepaint, Some(cause), check);
             return view;
         }
+        // Same place, the document or the interaction moved (compat round
+        // 8 4b — `view/partial.rs`): the old view, which only the cache
+        // holds, is laid out again where the changes are. A window's fast
+        // path (D3).
+        let partial_from = (self.fast_paths()
+            && self.cached_view.as_ref().is_some_and(|cached| {
+                cached.viewport_width == viewport_width
+                    && cached.page_height == page_height
+                    && cached.vh_height == vh_height_for(&cached.view)
+                    && Rc::strong_count(&cached.view) == 1
+                    && Rc::weak_count(&cached.view) == 0
+                    && cached.media_results == media_bitset(&self.parsed_stylesheets, &media)
+            }))
+        .then(|| self.cached_view.take())
+        .flatten()
+        .and_then(|cached| Rc::try_unwrap(cached.view).ok());
         let previous = self
             .view_diagnostics()
             .then(|| self.cached_view.as_ref().map(|c| Rc::clone(&c.view)))
@@ -272,8 +288,25 @@ impl BrowserState {
         // observations (the determinism exception in state/budget.rs).
         let started = std::time::Instant::now();
         let interaction = self.interaction_state(active);
-        let layout_result =
-            self.build_whole_view(revision, viewport_width, page_height, interaction);
+        let mut partial = None;
+        let mut let_go = None;
+        let mut previous = previous;
+        let layout_result = match partial_from {
+            Some(old) => self
+                .update_view(old, revision, viewport_width, page_height, interaction)
+                .map(|(view, husk, outcome)| {
+                    // A whole build after all: the old view is what the
+                    // diagnostics compare against.
+                    let husk = Rc::new(husk);
+                    if !outcome.is_partial() && self.view_diagnostics() {
+                        previous = Some(Rc::clone(&husk));
+                    }
+                    partial = Some(outcome);
+                    let_go = Some(husk);
+                    view
+                }),
+            None => self.build_whole_view(revision, viewport_width, page_height, interaction),
+        };
         let media_results = media_bitset(&self.parsed_stylesheets, &media);
         let url = self.current_url.as_ref().map(|u| u.to_string());
         if let Some(line) =
@@ -318,8 +351,8 @@ impl BrowserState {
                     view: Rc::clone(&shared),
                 });
                 // Let go of the old view after this frame is on screen
-                // (compat round 8 1d).
-                self.retire_view(replaced.map(|cached| cached.view));
+                // (compat round 8 1d) — what a partial layout left of it.
+                self.retire_view(let_go.or(replaced.map(|cached| cached.view)));
                 // Changes from here on are against this view (1b) — unless
                 // the document moved while it was built (a sheet refresh
                 // touching it): then the log stays as it is, opaque.
@@ -330,7 +363,11 @@ impl BrowserState {
                 drop(document);
                 let changes = previous
                     .map(|before| view::style_changes(&before.layout_root, &shared.layout_root));
-                self.note_full_view(cause, shared.build_times, changes);
+                let check = partial
+                    .is_some_and(view::PartialOutcome::is_partial)
+                    .then(|| self.incremental_check())
+                    .flatten();
+                self.note_full_view(cause, shared.build_times, changes, partial, check);
                 shared
             }
             Err(build_error) => {
@@ -356,6 +393,7 @@ impl BrowserState {
                     style_reads_viewport_height: false,
                     document_height: 0.0,
                     build_times: view::BuildTimes::default(),
+                    stretched_heights: Default::default(),
                 })
             }
         }

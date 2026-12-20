@@ -23,7 +23,7 @@
 // changed box itself: its own style moved. A paint-only restyle needs no
 // boundary at all.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use super::*;
 use crate::layout::BoxKey;
@@ -103,27 +103,91 @@ fn track_ignores_content(track: &css::TrackSize) -> bool {
     }
 }
 
-/// Every column of `grid` ignores its items' content (implicit columns
-/// too, when `grid-auto-columns` says so; left `auto`, an item placed past
-/// the template would size one by content — the result check catches that
-/// in this diagnostic, 4b must place items itself).
+/// Every column of `grid` ignores its items' content — the implicit ones
+/// too: those are `auto` (content-sized), so no item may make one. Items
+/// fill rows (`grid-auto-flow` not `column`), `grid-template-areas` is no
+/// wider than the template, and every item's `grid-column` stays inside it
+/// (a line number or span within it, or an area of the template).
 fn grid_columns_ignore_content(grid: &style::StyledNode) -> bool {
-    match grid.value("grid-template-columns") {
-        Some(css::Value::TrackList(list)) => {
-            list.tracks.iter().all(track_ignores_content)
-                && list
-                    .auto_repeat
-                    .as_ref()
-                    .is_none_or(|auto| auto.tracks.iter().all(track_ignores_content))
+    let Some(css::Value::TrackList(list)) = grid.value("grid-template-columns") else {
+        return false;
+    };
+    if !list.tracks.iter().all(track_ignores_content)
+        || !list
+            .auto_repeat
+            .as_ref()
+            .is_none_or(|auto| auto.tracks.iter().all(track_ignores_content))
+    {
+        return false;
+    }
+    if keyword(grid, "grid-auto-flow").is_some_and(|flow| flow.contains("column")) {
+        return false;
+    }
+    // With `repeat(auto-fill/auto-fit, …)` the count depends on the width:
+    // only items placed by the flow.
+    let columns = list
+        .auto_repeat
+        .is_none()
+        .then_some(list.tracks.len() as i64);
+    let areas: Vec<&String> = match grid.value("grid-template-areas") {
+        Some(css::Value::TemplateAreas(rows)) => {
+            let widest = rows.iter().map(Vec::len).max().unwrap_or(0) as i64;
+            if columns.is_none_or(|n| widest > n) {
+                return false;
+            }
+            rows.iter().flatten().flatten().collect()
+        }
+        _ => Vec::new(),
+    };
+    // A start line inside the template has a column after it (1..=n, or
+    // -n-1..=-2 from the end); an end line has one before it (2..=n+1, or
+    // -n..=-1).
+    let index_inside = |i: i32, start: bool| {
+        let (i, n) = (i64::from(i), columns.unwrap_or(-1));
+        if start {
+            (1..=n).contains(&i) || (-(n + 1)..=-2).contains(&i)
+        } else {
+            (2..=n + 1).contains(&i) || (-n..=-1).contains(&i)
+        }
+    };
+    let line_inside = |line: &css::GridLine, start: bool| match line {
+        css::GridLine::Auto => true,
+        css::GridLine::Index(i) => index_inside(*i, start),
+        css::GridLine::Span(span) => columns.is_some_and(|n| i64::from(*span) <= n),
+        css::GridLine::Named(name, 1) => {
+            let area = name
+                .strip_suffix("-start")
+                .or_else(|| name.strip_suffix("-end"))
+                .unwrap_or(name);
+            areas.iter().any(|a| a.as_str() == area)
         }
         _ => false,
-    }
+    };
+    // A lone start line spans one column: it needs one after it.
+    grid.children
+        .iter()
+        .all(|item| match item.value("grid-column") {
+            None => true,
+            Some(css::Value::GridPlacement(placement)) => {
+                line_inside(&placement.start, true) && line_inside(&placement.end, false)
+            }
+            Some(_) => false,
+        })
 }
 
 /// Whether `layout_box`'s width is decided from outside it — by `px`, or
 /// by filling a parent whose width is decided from outside — so nothing
 /// inside it can change it. `ancestors` ends with its parent.
-fn width_from_outside(layout_box: &layout::LayoutBox, ancestors: &[&layout::LayoutBox]) -> bool {
+/// What a planning pass found of each grid's columns
+/// ([`grid_columns_ignore_content`] reads every item): once per grid, however
+/// many boundaries sit in it.
+pub(super) type GridMemo = HashMap<*const style::StyledNode, bool>;
+
+fn width_from_outside(
+    layout_box: &layout::LayoutBox,
+    ancestors: &[&layout::LayoutBox],
+    grids: &mut GridMemo,
+) -> bool {
     let Some(node) = layout_box.styled_node() else {
         return false;
     };
@@ -139,8 +203,12 @@ fn width_from_outside(layout_box: &layout::LayoutBox, ancestors: &[&layout::Layo
         return true;
     }
     let Some((parent, above)) = ancestors.split_last() else {
-        // The root fills the viewport.
-        return true;
+        // The root fills the viewport — unless its width is a content
+        // keyword (`max-content`, `fit-content`, …).
+        return !matches!(
+            node.value("width"),
+            Some(css::Value::Keyword(k)) if !k.eq_ignore_ascii_case("auto")
+        );
     };
     if !fills_its_container(node)
         || keyword(node, "float").is_some_and(|f| f != "none")
@@ -164,15 +232,17 @@ fn width_from_outside(layout_box: &layout::LayoutBox, ancestors: &[&layout::Layo
     }
     match &parent.box_type {
         // A block in block flow fills its container's width.
-        layout::BoxType::BlockNode(_) => width_from_outside(parent, above),
+        layout::BoxType::BlockNode(_) => width_from_outside(parent, above, grids),
         // A grid item stretches over its columns, whose sizes ignore content.
         layout::BoxType::GridNode(grid) => {
-            grid_columns_ignore_content(grid)
+            *grids
+                .entry(grid as *const style::StyledNode)
+                .or_insert_with(|| grid_columns_ignore_content(grid))
                 && keyword(node, "justify-self")
                     .is_none_or(|j| matches!(j.as_str(), "auto" | "normal" | "stretch"))
                 && keyword(grid, "justify-items")
                     .is_none_or(|j| matches!(j.as_str(), "normal" | "stretch" | "legacy"))
-                && width_from_outside(parent, above)
+                && width_from_outside(parent, above, grids)
         }
         _ => false,
     }
@@ -187,10 +257,9 @@ fn width_from_outside(layout_box: &layout::LayoutBox, ancestors: &[&layout::Layo
 pub fn is_layout_boundary_style(node: &style::StyledNode) -> bool {
     let clips = |axis: &str| {
         let value = keyword(node, axis).or_else(|| keyword(node, "overflow"));
-        matches!(
-            value.as_deref(),
-            Some("hidden" | "auto" | "scroll" | "clip")
-        )
+        // `clip` clips without making a formatting context: margins still
+        // collapse through it (`block::in_parent_flow_context`).
+        matches!(value.as_deref(), Some("hidden" | "auto" | "scroll"))
     };
     !matches!(node.node_type, dom::NodeType::Text(_))
         && limit_ignores_content(node.value("min-height"))
@@ -199,6 +268,13 @@ pub fn is_layout_boundary_style(node: &style::StyledNode) -> bool {
             node.value("height"),
             Some(css::Value::Keyword(k)) if !k.eq_ignore_ascii_case("auto")
         )
+        // A percentage height is `auto` against a parent of content height
+        // and fixed against one of set height: which, the box can't tell.
+        && !matches!(
+            node.value("height"),
+            Some(css::Value::Length(_, css::Unit::Percent))
+        )
+        && !matches!(node.value("height"), Some(css::Value::Calc(calc)) if calc.has_percent())
         && clips("overflow-x")
         && clips("overflow-y")
         && keyword(node, "float").is_none_or(|f| f == "none")
@@ -206,10 +282,15 @@ pub fn is_layout_boundary_style(node: &style::StyledNode) -> bool {
             keyword(node, "position").as_deref(),
             Some("absolute" | "fixed")
         )
-        && !matches!(
-            keyword(node, "display").as_deref(),
-            Some("inline" | "inline-block" | "inline-flex" | "inline-grid" | "contents" | "none")
-        )
+        // Table parts are sized and laid out by their table (a cell grows
+        // to its row after its content is laid out against its own height).
+        && !keyword(node, "display").is_some_and(|d| {
+            matches!(
+                d.as_str(),
+                "inline" | "inline-block" | "inline-flex" | "inline-grid" | "contents" | "none"
+            ) || d.starts_with("table")
+                || d.starts_with("inline-table")
+        })
 }
 
 fn position(layout_box: &layout::LayoutBox) -> Option<String> {
@@ -233,14 +314,49 @@ fn keeps_its_positioned_descendants(layout_box: &layout::LayoutBox) -> bool {
     true
 }
 
-fn is_boundary(layout_box: &layout::LayoutBox, ancestors: &[&layout::LayoutBox]) -> bool {
+/// A flex item the flex lays out at its own size: `px` width and height,
+/// no growing, no shrinking, its basis its size.
+fn flex_keeps_its_size(node: &style::StyledNode) -> bool {
+    let px = |name: &str| matches!(node.value(name), Some(css::Value::Length(_, css::Unit::Px)));
+    let number = |name: &str, default: f32| match node.value(name) {
+        Some(css::Value::Number(n)) => *n,
+        None => default,
+        _ => f32::NAN,
+    };
+    px("width")
+        && px("height")
+        && number("flex-grow", 0.0) == 0.0
+        && number("flex-shrink", 1.0) == 0.0
+        && match node.value("flex-basis") {
+            None => true,
+            Some(css::Value::Keyword(k)) => k.eq_ignore_ascii_case("auto"),
+            _ => false,
+        }
+}
+
+pub(super) fn is_boundary(
+    layout_box: &layout::LayoutBox,
+    ancestors: &[&layout::LayoutBox],
+    grids: &mut GridMemo,
+) -> bool {
     matches!(
         layout_box.box_type,
         layout::BoxType::BlockNode(_) | layout::BoxType::FlexNode(_) | layout::BoxType::GridNode(_)
-    ) && layout_box
-        .styled_node()
-        .is_some_and(is_layout_boundary_style)
-        && width_from_outside(layout_box, ancestors)
+    )
+        // Placed by block flow or a grid (or the root), or a flex item the
+        // flex can't resize. Otherwise a flex item's outer size can be set
+        // after its content was laid out against another (a column flex
+        // shrinks it), and a table lays its cells out the same way: a
+        // partial layout can't give its content that size.
+        && ancestors.last().is_none_or(|parent| match parent.box_type {
+            layout::BoxType::BlockNode(_) | layout::BoxType::GridNode(_) => true,
+            layout::BoxType::FlexNode(_) => layout_box.styled_node().is_some_and(flex_keeps_its_size),
+            _ => false,
+        })
+        && layout_box
+            .styled_node()
+            .is_some_and(is_layout_boundary_style)
+        && width_from_outside(layout_box, ancestors, grids)
         && keeps_its_positioned_descendants(layout_box)
 }
 
@@ -255,6 +371,7 @@ fn boundaries_above(
     // Iterative walk with the ancestor chain (the tree can be very deep).
     let mut above: BTreeMap<BoxKey, Option<BoxKey>> = BTreeMap::new();
     let mut memo: BTreeMap<*const layout::LayoutBox, bool> = BTreeMap::new();
+    let mut grids = GridMemo::new();
     let mut chain: Vec<&layout::LayoutBox> = Vec::new();
     let mut stack: Vec<(&layout::LayoutBox, usize)> = vec![(root, 0)];
     while let Some((b, depth)) = stack.pop() {
@@ -267,7 +384,7 @@ fn boundaries_above(
                 |candidate: &layout::LayoutBox, ancestors: &[&layout::LayoutBox]| {
                     *memo
                         .entry(candidate as *const _)
-                        .or_insert_with(|| is_boundary(candidate, ancestors))
+                        .or_insert_with(|| is_boundary(candidate, ancestors, &mut grids))
                 };
             let nearest = if hosts.contains(&key) && boundary_at(b, &chain) {
                 Some(b)
@@ -374,13 +491,14 @@ pub(super) fn boundaries(
     // A boundary still has to be one in the new view: a box inside that
     // became fixed (or absolute under an unpositioned one) is placed
     // against something outside it.
+    let mut grids = GridMemo::new();
     let mut chain: Vec<&layout::LayoutBox> = Vec::new();
     let mut stack: Vec<(&layout::LayoutBox, usize)> = vec![(new, 0)];
     while let Some((b, depth)) = stack.pop() {
         chain.truncate(depth);
         if let Some(key) = b.styled_node().map(BoxKey::of)
             && report.boundaries.contains(&key)
-            && !is_boundary(b, &chain)
+            && !is_boundary(b, &chain, &mut grids)
         {
             report.broken.insert(key);
         }

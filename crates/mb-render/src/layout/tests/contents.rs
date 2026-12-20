@@ -149,11 +149,30 @@ fn layout_code_iterates_children_only_through_flattened_children() {
         .and_then(|rest| rest.split("\nfn layout_tree_pass(").next())
         .expect("layout_tree_with_viewport");
     assert!(body.contains("box_tree::prepare(root)"));
-    assert!(body.contains("layout_tree_pass(&root,"));
+    assert!(body.contains("layout_prepared_tree(&root,"));
+    // The other entry (compat round 8 4b) takes a tree `prepare_owned`
+    // already flattened, or a subtree of one: it is the only caller of the
+    // pass.
+    assert!(entry.contains(
+        "pub fn prepare_owned(root: StyledNode) -> StyledNode {\n    *box_tree::prepare(root)"
+    ));
+    let prepared = entry
+        .split("pub fn layout_prepared_tree(")
+        .nth(1)
+        .and_then(|rest| rest.split("\nfn layout_tree_pass(").next())
+        .expect("layout_prepared_tree");
+    assert!(prepared.contains("layout_prepared(root,"));
+    // Both prepared entries go through the one private pass.
+    let pass = entry
+        .split("\nfn layout_prepared(")
+        .nth(1)
+        .and_then(|rest| rest.split("\nfn layout_tree_pass(").next())
+        .expect("layout_prepared");
+    assert!(pass.contains("layout_tree_pass(root,"));
     assert_eq!(
         entry.matches("layout_tree_pass(").count(),
         2,
-        "layout_tree_pass is called only from layout_tree_with_viewport"
+        "layout_tree_pass is called only from layout_prepared"
     );
     let sources = [
         ("block.rs", include_str!("../block.rs")),

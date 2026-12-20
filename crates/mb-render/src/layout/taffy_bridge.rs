@@ -1162,7 +1162,7 @@ fn boundary_taffy_style(node: &StyledNode) -> Style {
     style
 }
 
-fn is_native_block(node: &StyledNode) -> bool {
+pub(super) fn is_native_block(node: &StyledNode) -> bool {
     // Self-checks: features that disqualify THIS node from being a native
     // taffy block container (we'd lay it out via legacy as a single boundary
     // leaf instead).
