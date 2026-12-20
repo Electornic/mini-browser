@@ -643,6 +643,10 @@ enum Own {
         values: PropertyMap,
         custom: Rc<CustomScope>,
         generated: Option<Box<GeneratedContent>>,
+        /// Keep its list marker too: the pass doesn't run the counters
+        /// that would give it, as it skips the lists around (compat round 9
+        /// 1c).
+        keep_marker: bool,
     },
 }
 
@@ -694,7 +698,7 @@ fn style_node(
 struct Opened<'c> {
     values: PropertyMap,
     custom: Rc<CustomScope>,
-    kept: Option<(NodeType, Option<Box<GeneratedContent>>)>,
+    kept: Option<(NodeType, Option<Box<GeneratedContent>>, bool)>,
     entered: counters::Entered,
     marker: Option<String>,
     pseudo: Option<PseudoMatches<'c>>,
@@ -759,7 +763,8 @@ fn open_node<'c>(
             values,
             custom,
             generated,
-        } => (values, custom, Some((node_type, generated))),
+            keep_marker,
+        } => (values, custom, Some((node_type, generated, keep_marker))),
     };
     if let Some(scopes) = &cascade.scopes {
         let mut scopes = scopes.borrow_mut();
@@ -902,9 +907,11 @@ fn close_node(
     });
     cascade.counters.borrow_mut().leave(entered);
     let (node_type, generated) = match kept {
-        Some((node_type, kept_generated)) => {
+        Some((node_type, kept_generated, keep_marker)) => {
             let mut generated = kept_generated.map(|g| *g).unwrap_or_default();
-            generated.marker = marker;
+            if !keep_marker {
+                generated.marker = marker;
+            }
             (node_type, generated)
         }
         None => (

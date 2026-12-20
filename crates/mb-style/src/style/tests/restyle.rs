@@ -833,3 +833,18 @@ fn random_frames_around_many_lists_match_a_whole_pass() {
     }
     assert!(partial > 60, "{partial}");
 }
+
+#[test]
+fn a_change_inside_a_list_item_keeps_the_markers_it_walks_through() {
+    // The span is in no list's walk set, but the item above it is walked:
+    // its marker must stay "2. ", not come from a count that skipped the
+    // first item.
+    let mut page = Page::new(
+        r#"<html><body><ol><li>a</li><li><span id="s">b</span></li></ol><ul><li><ol><li><b id="d">c</b></li></ol></li></ul></body></html>"#,
+        ".on { color: red }",
+    );
+    for (id, class) in [("s", "on"), ("d", "on"), ("s", ""), ("d", "")] {
+        page.class(id, class);
+        assert!(page.frame().is_partial(), "{id} {class}");
+    }
+}

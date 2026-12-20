@@ -322,7 +322,8 @@ pub fn restyle_tree(
             // them are kept as they were — yna walked nearly its whole tree
             // (118 ms) for one class. Checked as it goes: a node matched
             // again that comes out counting, or a pseudo-element that reads
-            // counters, sends it whole.
+            // counters, sends it whole. A list item above a change inside
+            // it is walked, its marker kept (Codex #33 r1).
             let quiet = !pseudo_counted
                 && plan
                     .nodes
@@ -703,7 +704,8 @@ struct Walk<'a, 'c> {
     old_scopes: &'a HashMap<NodeId, Rc<CustomScope>>,
     must_walk: &'a HashSet<NodeId>,
     svg_walk: &'a HashSet<NodeId>,
-    /// The counters don't reach this pass: lists are kept as they were.
+    /// The counters don't reach this pass: lists are kept as they were,
+    /// and the markers of items it walks through.
     quiet: bool,
     aborted: std::cell::Cell<Option<&'static str>>,
     restyled: std::cell::Cell<usize>,
@@ -785,6 +787,10 @@ impl Walk<'_, '_> {
                     values: old_values,
                     custom: Rc::clone(&old_custom),
                     generated,
+                    // A list item walked to reach a change inside it: the
+                    // pass skipped the items before it, so its count here
+                    // is short — and nothing that counts moved.
+                    keep_marker: self.quiet,
                 },
                 None,
             )
