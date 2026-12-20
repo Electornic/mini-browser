@@ -127,6 +127,19 @@ fn negative_sizes_drop() {
     assert_eq!(d["padding-right"], px(1.0));
     assert_eq!(d["margin-top"], px(-4.0));
     assert_eq!(d["top"], px(-3.0));
+    // …but a negative math function in it clamps (Codex review on #52).
+    let d = decls(
+        "padding: 10px; padding: calc(1px - 2px) 3px; padding-left: 4px; padding-left: calc(1px - 9px)",
+    );
+    assert_eq!(d["padding-top"], px(0.0));
+    assert_eq!(d["padding-right"], px(3.0));
+    assert_eq!(d["padding-left"], px(0.0));
+    let d = decls("padding: max(-5px, -1%) 1px");
+    assert!(
+        !matches!(d["padding-top"], Value::Length(n, _) if n < 0.0),
+        "{:?}",
+        d["padding-top"]
+    );
     // Logical sizes go through the physical ones.
     let d = decls("max-block-size: 4px; max-block-size: -4px");
     assert_eq!(d["max-height"], px(4.0));
