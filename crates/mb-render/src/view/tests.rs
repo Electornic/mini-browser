@@ -2194,3 +2194,21 @@ fn boxes_moved_frame_after_frame_stay_the_whole_build() {
     let late: u64 = steps[20..].iter().map(|(_, t)| t).sum();
     assert!(late > 0, "{steps:?}");
 }
+
+#[test]
+fn boxes_moved_exactly_frame_after_frame_are_taken_every_frame() {
+    // r9-12: every move used to count, so a page-sized box moved every
+    // frame (yna's, as its top bar comes and goes) was laid out again
+    // every fourth frame. A spacer taking whole pixels moves the sections
+    // exactly: each frame takes them.
+    let page = |step: usize| {
+        format!(
+            "<html><body><i class=\"fix\">top</i><div style=\"height: {}px\"></div>\
+             <section><p>one</p><p>two</p></section><section><p>three</p></section></body></html>",
+            40 + (step * 7) % 50
+        )
+    };
+    let pages: Vec<String> = (0..12).map(page).collect();
+    let steps = reused_steps(&pages, REUSE_CSS);
+    assert!(steps.iter().all(|(_, taken)| *taken >= 2), "{steps:?}");
+}

@@ -366,14 +366,26 @@ fn compare_views(fast: &DocumentView, whole: &DocumentView) -> Result<(), String
     // A partial layout's coordinates can differ from a whole build's in
     // the last bits (`view::same_but_rounding`); anything else is a
     // difference.
-    if fast.commands != whole.commands
-        && let Err(at) = view::same_but_rounding(&fast.commands, &whole.commands)
-    {
-        return Err(format!(
-            "display list: {} commands against {}, first difference: {at}",
-            fast.commands.len(),
-            whole.commands.len(),
-        ));
+    // What the last-bits allowance let through is printed (compat round 9
+    // 2단계 C1): "the same" and "the same but for rounding" read apart.
+    let note = |what: &str, gap: Option<(f64, f64)>| {
+        if let Some((gap, at)) = gap {
+            eprintln!(
+                "[mb-incremental] {what} the same but for the last bits: up to {gap} at {at}"
+            );
+        }
+    };
+    if fast.commands != whole.commands {
+        match view::rounding_gap(&fast.commands, &whole.commands) {
+            Ok(gap) => note("display list", gap),
+            Err(at) => {
+                return Err(format!(
+                    "display list: {} commands against {}, first difference: {at}",
+                    fast.commands.len(),
+                    whole.commands.len(),
+                ));
+            }
+        }
     }
     if (fast.document_height - whole.document_height).abs() > 0.001 {
         return Err(format!(
@@ -387,12 +399,15 @@ fn compare_views(fast: &DocumentView, whole: &DocumentView) -> Result<(), String
             .map(|l| (l.href.clone(), l.rect, l.clip, l.node))
             .collect::<Vec<_>>()
     };
-    if let Err(at) = view::same_but_rounding(&links(fast), &links(whole)) {
-        return Err(format!(
-            "link targets: {} against {}: {at}",
-            fast.links.len(),
-            whole.links.len()
-        ));
+    match view::rounding_gap(&links(fast), &links(whole)) {
+        Ok(gap) => note("link targets", gap),
+        Err(at) => {
+            return Err(format!(
+                "link targets: {} against {}: {at}",
+                fast.links.len(),
+                whole.links.len()
+            ));
+        }
     }
     Ok(())
 }
