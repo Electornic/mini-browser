@@ -1099,6 +1099,12 @@ impl Document {
         if before.is_some_and(|b| moved.contains(&b)) {
             return Ok(()); // inserting a node before itself — a no-op move
         }
+        // An empty fragment inserts nothing: no revision, so the views and
+        // the change log stand (compat round 9 1a — hani appends one on
+        // every scroll frame, and each threw the whole style pass away).
+        if moved.is_empty() {
+            return Ok(());
+        }
         for id in moved {
             self.detach(id);
             let pos = before.and_then(|b| {

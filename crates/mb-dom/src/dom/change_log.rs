@@ -244,6 +244,26 @@ mod tests {
     }
 
     #[test]
+    fn an_empty_fragment_inserted_changes_nothing() {
+        // hani appends an empty fragment on every scroll frame (round 9 1a).
+        let (mut doc, div) = doc_with_div();
+        let revision = doc.revision();
+        let fragment = doc.create_fragment();
+        doc.insert_node(div, fragment, None).unwrap();
+        assert_eq!(doc.revision(), revision);
+        assert!(doc.changes_reverted());
+        assert_eq!(doc.opaque_reason(), None);
+        // One with a child inserts it.
+        let text = doc.create_text("t");
+        doc.append_child(fragment, text).unwrap();
+        doc.mark_changes();
+        doc.insert_node(div, fragment, None).unwrap();
+        assert_ne!(doc.revision(), revision);
+        assert!(doc.opaque_reason().is_some());
+        assert_eq!(doc.get(div).unwrap().children, vec![text]);
+    }
+
+    #[test]
     fn one_attribute_can_be_left_out() {
         let (mut doc, div) = doc_with_div();
         set(&mut doc, div, "value", Some("typed"));
