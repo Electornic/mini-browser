@@ -6,6 +6,7 @@
 
 원래 자리: `AGENTS.md` "Build / Test / Lint Commands" 의 기준선 줄(2026-12-06 까지). 앞으로 테스트 수가 바뀌면 `AGENTS.md` 의 한 줄을 고치고 여기에 한 줄을 덧붙인다(최신이 위).
 
+- 2026-12-20 **9차 1a″ 문서 밖 삽입은 바뀜 기록을 무너뜨리지 않음**(`r9-detached-insert`) — 2009: +2 — `mb-dom` `dom::change_log` +1(`inserting_apart_from_the_document_leaves_the_log_alone`) · `mb-page` `main_tests` `view_paths` +1(`a_subtree_built_apart_keeps_the_style_pass_partial`). 바꾼 단언 1: `view_paths` `a_built_view_says_what_the_change_log_could_not_read_past` 가 기대하는 이유 글이 `touch at …` 에서 `insert at …: p into div` 로(삽입은 무엇을 어디에 넣었는지 말함). 클라우드 리눅스에선 `inline_lines` 4개가 여전히 실패(글꼴 환경).
 - 2026-12-20 **9차 1c′ 부분 스타일 걷기가 무엇을 지났는지 진단**(`r9-walk-why`) — 2007: +1 — `mb-style` `style::tests::restyle` +1(`a_partial_walk_says_what_it_went_through`). 바꾼 단언 0. 클라우드 리눅스에선 `inline_lines` 4개가 여전히 실패(글꼴 환경).
 - 2026-12-20 **9차 1a 빈 조각 삽입은 아무것도 바꾸지 않음**(`r9-empty-fragment`) — 2006: +2 — `mb-dom` `dom::change_log` +1(`an_empty_fragment_inserted_changes_nothing`) · `mb-page` `main_tests` `view_paths` +1(`an_empty_fragment_appended_keeps_the_view`). 바꾼 단언 0. 클라우드 리눅스에선 `inline_lines` 4개가 여전히 실패(글꼴 환경).
 - 2026-12-20 **9차 1a′ 바뀜 기록이 왜 불투명해졌는지 진단**(`r9-opaque-why`) — 2004: +2 — `mb-dom` `dom::change_log` +1(`the_first_change_it_cannot_undo_is_named`) · `mb-page` `main_tests` `view_paths` +1(`a_built_view_says_what_the_change_log_could_not_read_past`). 바꾼 단언 0. 클라우드 리눅스에선 `inline_lines` 4개가 여전히 실패(글꼴 환경).

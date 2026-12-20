@@ -672,7 +672,7 @@ fn a_built_view_says_what_the_change_log_could_not_read_past() {
     let report = browser.last_view_report().clone();
     let why = report.log_opaque.clone().unwrap_or_default();
     assert!(
-        why.starts_with("touch at crates/mb-page/src/js/"),
+        why.starts_with("insert at crates/mb-page/src/js/") && why.ends_with(": p into div"),
         "{report:?}"
     );
     // The next view starts a new log.
@@ -705,4 +705,34 @@ fn an_empty_fragment_appended_keeps_the_view() {
     let report = browser.last_view_report().clone();
     assert_eq!(report.log_opaque, None, "{report:?}");
     assert_eq!(report.path, Some(ViewPath::Reused), "{report:?}");
+}
+
+#[test]
+fn a_subtree_built_apart_keeps_the_style_pass_partial() {
+    // hani's scroll handler inserts into a subtree that isn't attached yet
+    // (compat round 9 1a): the page shows nothing new, and a class change
+    // in the same frame still restyles partly.
+    let html = r#"<div><p id=a class="x">a</p></div>"#;
+    let mut browser = window_page(html, ".on { color: red }");
+    frame(&mut browser);
+    frame(&mut browser);
+    browser
+        .js
+        .execute(
+            "var apart = document.createElement('ul'); \
+             apart.appendChild(document.createElement('li')); \
+             apart.insertBefore(document.createElement('li'), null); \
+             document.getElementById('a').className = 'x on'",
+        )
+        .unwrap();
+    frame(&mut browser);
+    let report = browser.last_view_report().clone();
+    assert_eq!(report.log_opaque, None, "{report:?}");
+    assert!(
+        report
+            .restyle
+            .is_some_and(mb_page::style::Restyle::is_partial),
+        "{report:?}"
+    );
+    assert!(rebuilt(&mut browser, report.path), "{report:?}");
 }

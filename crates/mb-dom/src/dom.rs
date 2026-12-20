@@ -1105,6 +1105,22 @@ impl Document {
         if moved.is_empty() {
             return Ok(());
         }
+        // Nothing the document renders moves when neither the place nor a
+        // node comes from or goes into it — a subtree built apart before
+        // it is attached (compat round 9 1a: hani's scroll frames each
+        // insert into one, and the change log went opaque every frame).
+        // The revisions still move (live collections can be rooted there);
+        // the log stays as it was.
+        let rendered = self.is_connected(parent) || moved.iter().any(|&id| self.is_connected(id));
+        let log = (!rendered).then(|| self.change_log.opacity());
+        let first = (!self.change_log.is_opaque() && rendered).then(|| {
+            let name = |id: NodeId| match self.get(id).map(|n| &n.node_type) {
+                Some(NodeType::Element(e)) => e.tag_name.to_ascii_lowercase(),
+                Some(NodeType::Text(_)) => "#text".to_string(),
+                _ => "#node".to_string(),
+            };
+            (name(moved[0]), moved.len(), name(parent))
+        });
         for id in moved {
             self.detach(id);
             let pos = before.and_then(|b| {
@@ -1122,6 +1138,12 @@ impl Document {
             }
         }
         self.reshape();
+        if let Some(log) = log {
+            self.change_log.restore_opacity(log);
+        } else if let Some((node, count, parent)) = first {
+            self.change_log
+                .name_insert(std::panic::Location::caller(), node, count, parent);
+        }
         Ok(())
     }
 
