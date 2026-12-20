@@ -3354,6 +3354,29 @@ fn message_channel_runs_the_handlers_microtasks_before_the_next_message() {
 }
 
 #[test]
+fn message_channel_delivery_ignores_a_page_promise_species() {
+    // Codex on #55: a page (or polyfill) replacing the Promise species
+    // must not stop the queued messages or run its own constructor.
+    let mut b = page(
+        "<html><body><script>\
+           var log = [], speciesCalls = 0;\
+           var Species = function () { speciesCalls++; throw new Error('species'); };\
+           var Ctor = function () {};\
+           Ctor[Symbol.species] = Species;\
+           Object.defineProperty(Promise.prototype, 'constructor', { value: Ctor, configurable: true });\
+           var c = new MessageChannel();\
+           c.port1.onmessage = function (e) { log.push(e.data); };\
+           c.port2.postMessage('a'); c.port2.postMessage('b');\
+         </script></body></html>",
+    );
+    frame(&mut b, 800, 600);
+    assert_eq!(
+        run(&mut b, "log.join(' ') + '|' + speciesCalls"),
+        "\"a b|0\""
+    );
+}
+
+#[test]
 fn class_list_replace_keeps_the_first_spot() {
     // dcinside calls `el.classList.replace(a, b)`.
     let mut b =

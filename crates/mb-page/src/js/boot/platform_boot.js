@@ -693,7 +693,11 @@
     // microtasks, so a port keeps one delivery queued at a time and queues
     // the next from a microtask after the handler's — the handler's
     // Promise reactions run before the next message (Codex on #55).
+    // `constructor: undefined` keeps `then` off page-defined species (a
+    // polyfill that replaces `Promise.prototype.constructor`), as
+    // `queueMicrotask` does (docs/gotchas/js.md, Codex on #55).
     var resolvedPromise = Promise.resolve();
+    defineProperty(resolvedPromise, 'constructor', { value: undefined });
     var promiseThen = Promise.prototype.then;
     var arrayShift = Array.prototype.shift;
     function MessagePort() { throw new TypeErrorCtor('Illegal constructor'); }
