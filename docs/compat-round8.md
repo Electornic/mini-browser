@@ -111,6 +111,8 @@ GitHub PR 로 나눠 간다(사용자 규칙: Codex 리뷰가 깨끗해질 때�
   - Codex 1차: 생성 내용이 사용자 지정 속성을 거쳐 `attr(class)` 를 읽으면(`p { --l: attr(class) } p::before { content: var(--l) }`) 시트만 봐서는 모른다 — 풀린 내용에 `attr()` 가 있는 주인도 `counter_hosts` 에 넣어 다시 맞춘다.
   - Codex 2차: 대체 글(`content: … / attr(class)`, 변수로 숨은 것)도 본다. 숨은 서브트리 안의 `::before` 가 카운터를 바꾸기만 해도 그 주인을 적는다(숨김을 풀 때 깊은 주인이 그대로 남아 카운터를 건너뛰던 것).
   - 합성 벤치 같음: 26/26 부분 스타일, 같음 검사 161·161·12 프레임 다름 0. 카운터 무작위 프레임 시험이 전체 패스와 같음을 지키고, `counter_hosts` 다시 맞춤을 빼면 카운터 시험 셋이 실패함을 확인.
+- **class 밖 속성 변경**(PR `r8-restyle-attrs`, 사용자가 8차 마지막 하나로 고름): r8-s3 에서 daum 부분 스타일이 포기된 프레임 7 은 "class 밖 속성". 선택자가 이름으로만 읽는 속성 — `style`·`data-*`·`aria-*`·`role`·`title`·`tabindex`·`alt` — 도 부분 스타일로 받는다. `ClassReach` 가 속성 선택자(`[aria-expanded=true] + .menu`)와 `content` 의 `attr()` 을 속성 이름별로 클래스와 같은 규칙(그 요소·자손 요구·뒤 형제·어디나)으로 적고, `style` 은 늘 그 요소를 다시 맞춘다(인라인 선언은 그 요소의 것, 값·범위가 바뀌면 자식도). 상태 의사 클래스가 읽는 속성(`checked`·`disabled`·`open`·`value`…)과 `id`·`lang`·`dir`·`href`·표현 속성은 전처럼 전체로(이유를 "a state attribute changed" / "an attribute the pass may read otherwise changed" 로 나눠 적음). 이 목록은 `dom_select`·`presentational` 이 읽는 속성을 훑어 정했고 레이아웃의 `attribute_layout_ignores` 와 맞춘다.
+  - 시험: `style::tests::restyle` 3(속성 선택자 도달 범위, 인라인 `style`·상속·카운터, 무작위 속성 프레임 150 개를 전체 패스와 비교), `css::class_reach` 1, `view_paths` 1(`aria-expanded`·`data-*`·`el.style` 이 부분 스타일). 도달 범위 적기나 `style` 의 그 요소 맞추기를 빼면 시험이 실패함을 확인.
 
 ### 4단계 — 일부만 다시 레이아웃 (약 3–5일, 3단계보다 먼저)
 
@@ -218,6 +220,7 @@ D3·D4·D5 는 권고대로 시작한다 — 다르게 가려면 말해 주면 �
 - 블라인드 세트·에이전트 과제 성공률(7차 D7), velog POST 캐시.
 - 안드로이드 앱([`android-app.md`](android-app.md)) — 따로 가는 트랙.
 - 부분 그리기(그리기 목록 일부만) — 0e 에서 그리기 몫이 크게 나오면 9차 후보로 적는다.
+- daum 의 경계 없는 전체 배치(검색창 열고 닫기·지우기 버튼·날씨/실검 바꾸기 — 4a 진단에서 경계 0) 줄이기 — 새 경계 규칙이 필요해 크고 위험이 커서 9차 후보(사용자가 8차 마지막 하나로 속성 변경 받기를 고름, 2026-12-20).
 - 800 폭 enwiki 의 목차 드롭다운(absolute 상자를 경계로 치기, `visibility: hidden`·높이 0 상자 레이아웃 미루기) — 판정 창 폭이 1280 이라 8차 밖(사용자, 2026-12-20). 제목 줄 버튼 프레임은 1280 에서도 나와 8차로 되돌림(4c, 사용자 "8차에 넣어").
 
 ## 지킬 것 (7차와 같음)

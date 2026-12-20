@@ -21,6 +21,12 @@
 //! class, so it files under any class; so does `content: attr(class)`.
 //! Classes are filed lower-cased (quirks mode matches them so).
 //!
+//! Other attributes file the same way by their lower-cased name, from
+//! attribute selectors (`[aria-expanded=true] .menu`) and `attr()` in
+//! `content` — for the attributes that nothing else in the style pass
+//! reads (`restyle`'s list: no state pseudo-class or presentational hint
+//! looks at them).
+//!
 //! Wrong here means a stale style on screen, so this errs wide, as
 //! [`super::hover_reach`] does.
 
@@ -101,6 +107,10 @@ pub struct ClassReach {
     by_class: HashMap<String, Reach>,
     /// What any class change reaches (`[class…]`, `attr(class)`).
     any_class: Reach,
+    /// What a change of another attribute reaches, by its lower-cased
+    /// name (`[data-open]`, `[aria-expanded=true] .menu`,
+    /// `content: attr(title)`).
+    by_attribute: HashMap<String, Reach>,
 }
 
 impl ClassReach {
@@ -122,6 +132,14 @@ impl ClassReach {
                         });
                     if reads_class {
                         reach.any_class.own = true;
+                    }
+                    let items = content.items.iter().chain(content.alt.iter().flatten());
+                    for item in items {
+                        if let ContentItem::Attr(name) = item
+                            && !name.eq_ignore_ascii_case("class")
+                        {
+                            reach.file_attribute(name, &Relation::Own);
+                        }
                     }
                 }
             }
@@ -145,6 +163,12 @@ impl ClassReach {
             self.by_class.entry(class.clone()).or_default().merge(reach);
         }
         self.any_class.merge(&other.any_class);
+        for (name, reach) in &other.by_attribute {
+            self.by_attribute
+                .entry(name.clone())
+                .or_default()
+                .merge(reach);
+        }
     }
 
     /// What any change of the `class` attribute's text can restyle — the
@@ -161,6 +185,26 @@ impl ClassReach {
             reach.merge(own);
         }
         reach
+    }
+
+    /// What a change of the attribute `name` (not `class`; any case) can
+    /// restyle through the sheet's selectors and `attr()`.
+    pub fn of_named_attribute(&self, name: &str) -> Reach {
+        self.by_attribute
+            .get(&name.to_ascii_lowercase())
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    fn file_attribute(&mut self, name: &str, relation: &Relation) {
+        if name.eq_ignore_ascii_case("class") {
+            self.any_class.file(relation);
+        } else {
+            self.by_attribute
+                .entry(name.to_ascii_lowercase())
+                .or_default()
+                .file(relation);
+        }
     }
 
     fn file_class(&mut self, class: &str, relation: &Relation) {
@@ -216,15 +260,11 @@ impl ClassReach {
             match part {
                 Component::Class(name) => self.file_class(&name.0, relation),
                 Component::AttributeInNoNamespaceExists { local_name, .. }
-                | Component::AttributeInNoNamespace { local_name, .. }
-                    if local_name.0.eq_ignore_ascii_case("class") =>
-                {
-                    self.any_class.file(relation);
+                | Component::AttributeInNoNamespace { local_name, .. } => {
+                    self.file_attribute(&local_name.0, relation);
                 }
-                Component::AttributeOther(attribute)
-                    if attribute.local_name.0.eq_ignore_ascii_case("class") =>
-                {
-                    self.any_class.file(relation);
+                Component::AttributeOther(attribute) => {
+                    self.file_attribute(&attribute.local_name.0, relation);
                 }
                 // An argument's rightmost compound is evaluated on this
                 // same element; anything further left in it, elsewhere.
@@ -340,5 +380,21 @@ mod tests {
         );
         assert!(reach("i.k::before { content: 'x' }").of_class("k").own);
         assert!(reach("::-webkit-scrollbar.k {}").of_class("k").is_empty());
+    }
+
+    #[test]
+    fn other_attributes_file_by_their_name() {
+        let r = reach(
+            "[aria-expanded=true] + .menu {} [data-open] .item {} b[ROLE=tab] {} \
+             p::after { content: attr(title) } i:is([data-far] *) {}",
+        );
+        assert!(r.of_named_attribute("aria-expanded").siblings);
+        let open = r.of_named_attribute("data-open");
+        assert!(open.descendants.contains(&Need::Class("item".into())) && !open.own);
+        assert!(r.of_named_attribute("role").own);
+        assert!(r.of_named_attribute("title").own);
+        assert!(r.of_named_attribute("data-far").everywhere);
+        assert!(r.of_named_attribute("data-none").is_empty());
+        assert!(r.of_class("menu").own && r.of_attribute().is_empty());
     }
 }

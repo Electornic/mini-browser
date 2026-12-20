@@ -3,10 +3,13 @@
 //! The browser keeps what a pass made ([`KeptStyle`]: the styled tree as
 //! the pass built it, before layout fixes it up, with each node's custom
 //! property scope and the nodes that read the viewport height). When only
-//! `class` attributes moved since — the document's change log says which
-//! and what they were ([`Document::attribute_changes`]) — the next pass
+//! attributes moved since — `class`, or one that only selectors naming it
+//! read (`style`, `data-*`, `aria-*`, `role`, `title`, `tabindex`, `alt`);
+//! the document's change log says which and what they were
+//! ([`Document::attribute_changes`]) — the next pass
 //! ([`restyle_tree`]) matches and computes again only the elements a
-//! changed class can restyle ([`ClassReach`]), the ones under a node whose
+//! changed class or attribute can restyle ([`ClassReach`]; an element
+//! whose `style` moved is always one), the ones under a node whose
 //! values or scope then came out different, and every inline `<svg>`; it
 //! takes every other node's values, scope and `::before`/`::after` as they
 //! were. A subtree with nothing in it to match is kept whole; the walk goes
@@ -19,7 +22,8 @@
 //! can't replay its counters); subtrees that hold a list or set a counter
 //! are walked even when nothing in them changed.
 //!
-//! Anything this doesn't model runs the pass whole: another attribute or
+//! Anything this doesn't model runs the pass whole: another attribute (a
+//! state one like `checked`, `id`, `lang`, `href`, presentational ones) or
 //! any other change, other sheets, viewport, focus or press, shadow trees,
 //! a root font size that moved, a class read where [`ClassReach`] can't
 //! place it. Wrong here is a stale style on screen — `MB_INCREMENTAL_CHECK`
@@ -341,8 +345,15 @@ fn plan(
     let changes = document
         .attribute_changes()
         .ok_or("not only attributes changed")?;
-    if changes.iter().any(|(_, name, _)| name != "class") {
-        return Err("an attribute other than class changed");
+    if let Some((_, name, _)) = changes
+        .iter()
+        .find(|(_, name, _)| name != "class" && !read_only_by_selectors(name))
+    {
+        return Err(if is_state_attribute(name) {
+            "a state attribute changed"
+        } else {
+            "an attribute the pass may read otherwise changed"
+        });
     }
     let reaches_by_sheet: Vec<&ClassReach> = stylesheets
         .iter()
@@ -369,8 +380,21 @@ fn plan(
             &mut plan,
         )?;
     }
-    for (node, _, before) in changes {
+    for (node, name, before) in changes {
         plan.written.insert(*node);
+        if name != "class" {
+            let mut reach = Reach::default();
+            for sheet in &reaches_by_sheet {
+                reach.merge(&sheet.of_named_attribute(name));
+            }
+            // The inline declarations are the element's own.
+            reach.own |= name == "style";
+            if reach.everywhere {
+                return Err("an attribute is read where its reach is unknown");
+            }
+            file_reach(document, *node, &[reach], &mut plan);
+            continue;
+        }
         let now = document
             .element_data(*node)
             .and_then(|element| element.attributes.get("class"));
@@ -396,29 +420,10 @@ fn plan(
             }
             reaches.push(whole);
         }
-        let mut needs: HashSet<Need> = HashSet::new();
-        for r in reaches {
-            if r.everywhere {
-                return Err("a class is read where its reach is unknown");
-            }
-            if r.own {
-                plan.nodes.insert(*node);
-            }
-            if r.all_descendants || r.siblings {
-                plan.subtrees.insert(*node);
-            }
-            if r.siblings
-                && let Some(parent) = document.flat_parent(*node)
-            {
-                let siblings = document.flat_children(parent);
-                let after = siblings.iter().skip_while(|&&s| s != *node).skip(1);
-                plan.subtrees.extend(after.copied());
-            }
-            needs.extend(r.descendants);
+        if reaches.iter().any(|r| r.everywhere) {
+            return Err("a class is read where its reach is unknown");
         }
-        if !needs.is_empty() {
-            descendants_with(document, *node, &needs, &mut plan.nodes);
-        }
+        file_reach(document, *node, &reaches, &mut plan);
     }
     let starts: Vec<NodeId> = plan
         .nodes
@@ -437,6 +442,61 @@ fn plan(
         }
     }
     Ok(plan)
+}
+
+/// Attributes only selectors that name them (and `attr()`) read: no
+/// state pseudo-class, presentational hint, `:lang`/`:dir`, link or
+/// `:target` looks at them (`dom_select`, `presentational`). `style` is
+/// the element's own declarations as well.
+fn read_only_by_selectors(name: &str) -> bool {
+    matches!(name, "style" | "title" | "role" | "tabindex" | "alt")
+        || name.starts_with("data-")
+        || name.starts_with("aria-")
+}
+
+/// Attributes that state pseudo-classes read (`:checked`, `:disabled`,
+/// `:open`…) — named apart in the reason a pass runs whole.
+fn is_state_attribute(name: &str) -> bool {
+    matches!(
+        name,
+        "checked"
+            | "selected"
+            | "disabled"
+            | "readonly"
+            | "required"
+            | "open"
+            | "value"
+            | "placeholder"
+            | "multiple"
+            | "popover"
+            | "contenteditable"
+            | "inert"
+            | "hidden"
+    )
+}
+
+/// What `reaches` (of a change on `node`) restyle, into `plan`.
+fn file_reach(document: &Document, node: NodeId, reaches: &[Reach], plan: &mut Plan) {
+    let mut needs: HashSet<Need> = HashSet::new();
+    for r in reaches {
+        if r.own {
+            plan.nodes.insert(node);
+        }
+        if r.all_descendants || r.siblings {
+            plan.subtrees.insert(node);
+        }
+        if r.siblings
+            && let Some(parent) = document.flat_parent(node)
+        {
+            let siblings = document.flat_children(parent);
+            let after = siblings.iter().skip_while(|&&s| s != node).skip(1);
+            plan.subtrees.extend(after.copied());
+        }
+        needs.extend(r.descendants.iter().cloned());
+    }
+    if !needs.is_empty() {
+        descendants_with(document, node, &needs, &mut plan.nodes);
+    }
 }
 
 /// The hover moved from `old` to `new` (compat round 8 1c's reach): an

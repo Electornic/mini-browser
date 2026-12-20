@@ -477,6 +477,35 @@ fn a_class_change_styles_again_only_what_it_reaches() {
 }
 
 #[test]
+fn an_aria_or_inline_style_change_styles_again_only_what_it_reaches() {
+    // Round 8 3단계: `aria-*`, `data-*` and `style` changes take the
+    // partial style pass too (daum's search box sets them while typing).
+    let html = r#"<html><body><div><button id=t aria-expanded="false">menu</button>
+                  <ul class=menu><li><a href="/a">one</a></li></ul></div><p id=p>text</p><p>more</p></body></html>"#;
+    let css =
+        "[aria-expanded=true] + .menu { color: rgb(9, 9, 9) } [data-on] { font-weight: bold }";
+    let mut browser = window_page(html, css);
+    for script in [
+        "document.getElementById('t').setAttribute('aria-expanded', 'true')",
+        "document.getElementById('p').setAttribute('data-on', '')",
+        "document.getElementById('p').style.color = 'red'",
+        "document.getElementById('t').setAttribute('aria-expanded', 'false'); document.getElementById('p').removeAttribute('style')",
+    ] {
+        browser.js.execute(script).unwrap();
+        frame(&mut browser);
+        let report = browser.last_view_report().clone();
+        match report.restyle {
+            Some(mb_page::style::Restyle::Partial { restyled }) => {
+                assert!((1..=8).contains(&restyled), "{script}: {restyled}");
+            }
+            other => panic!("{script}: {other:?}"),
+        }
+        let built = report.path;
+        assert!(rebuilt(&mut browser, built), "{built:?}");
+    }
+}
+
+#[test]
 fn a_typed_value_reaches_the_kept_style_pass() {
     // Typing repaints the field and marks the log; the kept style pass takes
     // the value too, so a later partial pass doesn't put the old one back.
