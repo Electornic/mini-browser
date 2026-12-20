@@ -206,6 +206,32 @@
         },
         configurable: true, enumerable: true,
     });
+    // `XPathResult` (10차 1단계 — google maps reads its constants
+    // unguarded): the interface and its type constants only. There is no
+    // XPath, so `document.evaluate` stays undefined and pages that test
+    // it take their other path.
+    if (typeof globalThis.XPathResult !== 'function') {
+        var XPathResult = function () { throw new TypeError('Illegal constructor'); };
+        var xpathTypes = ['ANY_TYPE', 'NUMBER_TYPE', 'STRING_TYPE', 'BOOLEAN_TYPE',
+            'UNORDERED_NODE_ITERATOR_TYPE', 'ORDERED_NODE_ITERATOR_TYPE',
+            'UNORDERED_NODE_SNAPSHOT_TYPE', 'ORDERED_NODE_SNAPSHOT_TYPE',
+            'ANY_UNORDERED_NODE_TYPE', 'FIRST_ORDERED_NODE_TYPE'];
+        for (var xi = 0; xi < xpathTypes.length; xi++) {
+            defineProperty(XPathResult, xpathTypes[xi], { value: xi, enumerable: true });
+            defineProperty(XPathResult.prototype, xpathTypes[xi], { value: xi, enumerable: true });
+        }
+        defineProperty(globalThis, 'XPathResult', { value: XPathResult, writable: true, configurable: true });
+    }
+    // `document.scripts` (10차 1단계 — ruliweb iterates it with
+    // `for…of`): the live `<script>` collection, same object every read.
+    var scriptsCollection = null;
+    defineProperty(doc, 'scripts', {
+        get: function () {
+            if (scriptsCollection === null) scriptsCollection = byTag(null, 'script');
+            return scriptsCollection;
+        },
+        configurable: true, enumerable: true,
+    });
     var formProto = globalThis.HTMLFormElement.prototype;
     defineProperty(formProto, 'elements', {
         get: function () {

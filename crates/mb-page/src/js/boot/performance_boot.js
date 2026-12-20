@@ -138,6 +138,45 @@
         toJSON: function () { return { timeOrigin: origin }; },
     };
     defineProperty(perf, 'timeOrigin', { value: origin, enumerable: true });
+
+    // `performance.timing` / `performance.navigation` (10차 1단계 —
+    // youtube, chzzk and twitch read `performance.timing.responseStart`
+    // and friends unguarded at startup). The engine keeps no real load
+    // timings, so every point that happened is the time origin (epoch
+    // ms, like the spec's values) and the ones that don't apply to a
+    // plain first visit — unload, redirect, TLS — are 0, as in browsers.
+    // Durations a page computes from them come out 0.
+    function PerformanceTiming() { throw new TypeErrorCtor('Illegal constructor'); }
+    var timingProto = PerformanceTiming.prototype;
+    var timing = Object.create(timingProto);
+    var ZERO_TIMINGS = ['unloadEventStart', 'unloadEventEnd', 'redirectStart', 'redirectEnd',
+        'secureConnectionStart'];
+    var originMs = Math.round(origin);
+    for (var ti = 0; ti < TIMING_NAMES.length; ti++) {
+        var timingName = TIMING_NAMES[ti];
+        var zero = apply(indexOf, ZERO_TIMINGS, [timingName]) !== -1;
+        defineProperty(timing, timingName, { value: zero ? 0 : originMs, enumerable: true });
+    }
+    timingProto.toJSON = function () {
+        var out = {};
+        for (var i = 0; i < TIMING_NAMES.length; i++) out[TIMING_NAMES[i]] = this[TIMING_NAMES[i]];
+        return out;
+    };
+    function PerformanceNavigation() { throw new TypeErrorCtor('Illegal constructor'); }
+    var navigationProto = PerformanceNavigation.prototype;
+    var navigation = Object.create(navigationProto);
+    var navTypes = { TYPE_NAVIGATE: 0, TYPE_RELOAD: 1, TYPE_BACK_FORWARD: 2, TYPE_RESERVED: 255 };
+    for (var nk in navTypes) {
+        defineProperty(PerformanceNavigation, nk, { value: navTypes[nk], enumerable: true });
+        defineProperty(navigationProto, nk, { value: navTypes[nk], enumerable: true });
+    }
+    defineProperty(navigation, 'type', { value: 0, enumerable: true });
+    defineProperty(navigation, 'redirectCount', { value: 0, enumerable: true });
+    navigationProto.toJSON = function () { return { type: this.type, redirectCount: this.redirectCount }; };
+    defineProperty(perf, 'timing', { value: timing, enumerable: true });
+    defineProperty(perf, 'navigation', { value: navigation, enumerable: true });
+    defineProperty(globalThis, 'PerformanceTiming', { value: PerformanceTiming, writable: true, configurable: true });
+    defineProperty(globalThis, 'PerformanceNavigation', { value: PerformanceNavigation, writable: true, configurable: true });
     defineProperty(globalThis, 'performance', { value: perf, writable: true, configurable: true, enumerable: true });
 
     // PerformanceObserver (compat round 7 3h — enwiki's startup code calls

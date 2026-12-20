@@ -635,6 +635,31 @@
             contains: function (token) {
                 return globalThis.__mb_elem_class_list_contains(nodeId, String(token));
             },
+            // 10차 1단계 (dcinside): DOMTokenList.replace — in place, the
+            // first of the two tokens keeps its spot, later copies go.
+            // Same token errors as `add` (SyntaxError).
+            replace: function (token, newToken) {
+                if (arguments.length < 2) {
+                    throw new TypeError("Failed to execute 'replace' on 'DOMTokenList': 2 arguments required.");
+                }
+                token = String(token);
+                newToken = String(newToken);
+                [token, newToken].forEach(function (t) {
+                    if (t === '') throw new SyntaxError('classList: token must not be empty');
+                    if (/[\t\n\f\r ]/.test(t)) throw new SyntaxError('classList: token must not contain whitespace');
+                });
+                var raw = globalThis.__mb_elem_get_attribute(nodeId, 'class');
+                if (raw == null) return false;
+                var tokens = String(raw).split(/[\t\n\f\r ]+/).filter(function (t) { return t !== ''; });
+                if (tokens.indexOf(token) === -1) return false;
+                var out = [];
+                tokens.forEach(function (t) {
+                    var keep = t === token ? newToken : t;
+                    if (out.indexOf(keep) === -1) out.push(keep);
+                });
+                globalThis.__mb_elem_set_attribute(nodeId, 'class', out.join(' '));
+                return true;
+            },
         };
     }
 

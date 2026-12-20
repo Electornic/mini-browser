@@ -3270,3 +3270,132 @@ fn assigning_style_writes_css_text() {
         "\"3px,,,\""
     );
 }
+
+// ---- 10차 1단계 (docs/compat-survey10.md A1–A5): the names community,
+// video and map sites read first at startup.
+
+#[test]
+fn performance_timing_reads_like_a_first_visit() {
+    // youtube / chzzk / twitch read `performance.timing.*` unguarded and
+    // subtract `navigationStart`: every point that happened is the time
+    // origin, the ones a first visit doesn't have are 0.
+    let mut b = page("<html><body></body></html>");
+    assert_eq!(
+        run(
+            &mut b,
+            "var t = performance.timing, n = performance.navigation;\
+             [t.navigationStart === Math.round(performance.timeOrigin),\
+              t.responseStart - t.navigationStart, t.loadEventStart - t.navigationStart,\
+              t.unloadEventStart, t.redirectEnd, t.secureConnectionStart,\
+              t instanceof PerformanceTiming, JSON.parse(JSON.stringify(t)).domComplete === t.domComplete,\
+              n.type, n.redirectCount, n.TYPE_RELOAD, PerformanceNavigation.TYPE_BACK_FORWARD,\
+              performance.timing === t].join()"
+        ),
+        "\"true,0,0,0,0,0,true,true,0,0,1,2,true\""
+    );
+}
+
+#[test]
+fn message_channel_delivers_on_a_later_task_once_started() {
+    // youtube's scheduler: post to one port, get a task on the other.
+    // `onmessage` starts the port; `addEventListener` alone waits for
+    // `start()`; the data is a clone; a closed port gets nothing.
+    let mut b = page(
+        "<html><body><script>\
+           var log = [];\
+           var c = new MessageChannel();\
+           var sent = { n: 1 };\
+           c.port1.onmessage = function (e) { log.push('a' + e.data.n + (e.data === sent)); };\
+           c.port2.postMessage(sent);\
+           c.port2.postMessage({ n: 2 });\
+           log.push('sync');\
+           var d = new MessageChannel();\
+           d.port2.addEventListener('message', function (e) { log.push('b' + e.data); });\
+           d.port1.postMessage('x');\
+           var e = new MessageChannel();\
+           e.port1.onmessage = function () { log.push('closed!'); };\
+           e.port1.close();\
+           e.port2.postMessage('y');\
+           var errs = [];\
+           try { MessageChannel(); } catch (err) { errs.push(err.name); }\
+           try { c.port1.postMessage(); } catch (err) { errs.push(err.name); }\
+         </script></body></html>",
+    );
+    frame(&mut b, 800, 600);
+    assert_eq!(
+        run(
+            &mut b,
+            "[log.join(' '), errs.join(), c.port1 instanceof MessagePort, c.port1 instanceof EventTarget].join('|')"
+        ),
+        "\"sync a1false a2false|TypeError,TypeError|true|true\""
+    );
+    run(&mut b, "d.port2.start()");
+    frame(&mut b, 800, 600);
+    assert_eq!(run(&mut b, "log.join(' ')"), "\"sync a1false a2false bx\"");
+}
+
+#[test]
+fn class_list_replace_keeps_the_first_spot() {
+    // dcinside calls `el.classList.replace(a, b)`.
+    let mut b =
+        page("<html><body><p id=p class='a b c b'></p><p id=q class='x a y'></p></body></html>");
+    assert_eq!(
+        run(
+            &mut b,
+            "var p = document.getElementById('p'), q = document.getElementById('q');\
+             var r = [p.classList.replace('b', 'z'), p.className,\
+                      q.classList.replace('y', 'x'), q.className,\
+                      p.classList.replace('nope', 'w'), p.className];\
+             var errs = [];\
+             try { p.classList.replace('', 'k'); } catch (e) { errs.push(e.name); }\
+             try { p.classList.replace('a', 'k k'); } catch (e) { errs.push(e.name); }\
+             r.concat(errs).join('|')"
+        ),
+        "\"true|a z c|true|x a|false|a z c|SyntaxError|SyntaxError\""
+    );
+}
+
+#[test]
+fn document_scripts_is_a_live_iterable_collection() {
+    // ruliweb: `for (const s of document.scripts)`.
+    let mut b = page(
+        "<html><head><script id=s1>var a = 1;</script></head>\
+         <body><script id=s2>var b = 2;</script></body></html>",
+    );
+    assert_eq!(
+        run(
+            &mut b,
+            "var ids = []; for (var s of document.scripts) ids.push(s.id);\
+             var before = document.scripts.length;\
+             document.body.appendChild(document.createElement('script'));\
+             [ids.join(), before, document.scripts.length, document.scripts === document.scripts,\
+              document.scripts instanceof HTMLCollection].join()"
+        ),
+        "\"s1,s2,2,3,true,true\""
+    );
+}
+
+#[test]
+fn drawing_and_xpath_names_exist_without_new_powers() {
+    // twitch builds a `Path2D`, kakaomap reads `WebGLRenderingContext`,
+    // google maps reads `XPathResult` constants. The names exist; there
+    // is still no WebGL context and no XPath evaluation.
+    let mut b = page("<html><body><canvas id=c></canvas></body></html>");
+    assert_eq!(
+        run(
+            &mut b,
+            "var c = document.getElementById('c'), ctx = c.getContext('2d');\
+             var p = new Path2D(); p.moveTo(0, 0); p.lineTo(5, 5); p.rect(0, 0, 2, 2);\
+             var q = new Path2D('M0 0 L1 1'); var r = new Path2D(p);\
+             ctx.fill(p); ctx.stroke(q);\
+             var errs = [];\
+             try { new WebGLRenderingContext(); } catch (e) { errs.push(e.name); }\
+             try { new XPathResult(); } catch (e) { errs.push(e.name); }\
+             [ctx.isPointInPath(p, 1, 1), typeof WebGLRenderingContext, typeof WebGL2RenderingContext,\
+              c.getContext('webgl'), c.getContext('webgl2'),\
+              XPathResult.ORDERED_NODE_SNAPSHOT_TYPE, XPathResult.FIRST_ORDERED_NODE_TYPE,\
+              typeof document.evaluate, errs.join(), r instanceof Path2D].join()"
+        ),
+        "\"false,function,function,,,7,9,undefined,TypeError,TypeError,true\""
+    );
+}

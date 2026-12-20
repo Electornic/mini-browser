@@ -135,7 +135,7 @@ A 를 고쳐도 youtube 가 다 그려진다는 보장은 없다. 첫 에러 뒤
 
 ## 고칠 순서 제안
 
-1. **A 묶음(A1–A5)** — PR 하나나 둘, 1–2일. 고친 뒤 `s10-1` 로 다시 재서 youtube·chzzk·twitch·googlemaps·kakaomap 이 어디까지 가는지 본다. 사용자가 말한 "유튜브가 아예 안 됨" 에 가장 싸게 다가가는 길.
+1. **A 묶음(A1–A5)** — PR 하나나 둘, 1–2일. *(2026-12-21 사용자 "머지하고 1번부터" → 1단계 PR: A1–A5 일곱 이름. `document.evaluate`(실제 XPath)와 A6 은 빼 둠.)* 고친 뒤 `s10-1` 로 다시 재서 youtube·chzzk·twitch·googlemaps·kakaomap 이 어디까지 가는지 본다. 사용자가 말한 "유튜브가 아예 안 됨" 에 가장 싸게 다가가는 길.
 2. **C 진단** — instagram·threads 가 왜 비는지(어떤 스크립트가 무엇을 기다리다 멈추나). S.
 3. **A6 `document.write`** — 로드 뒤 쓰기부터. M.
 4. **B iframe 문서** — 네이버 블로그를 살리는 길. 설계 문서부터(L). 그 전에 모바일 블로그(`m.blog.naver.com`, iframe 없음)가 되는지 한 번 재 보면 범위를 줄일 수 있다.

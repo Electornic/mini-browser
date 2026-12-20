@@ -619,7 +619,7 @@
     // (code 1006, not clean), readyState CLOSED — what a page sees when the
     // server is unreachable. Events go through the engine timer queue.
     var CloseEventCtor = eventCtor('CloseEvent', [['code', 0], ['reason', ''], ['wasClean', false]]);
-    eventCtor('MessageEvent', [['data', null], ['origin', ''], ['lastEventId', ''], ['source', null], ['ports', []]]);
+    var MessageEventCtor = eventCtor('MessageEvent', [['data', null], ['origin', ''], ['lastEventId', ''], ['source', null], ['ports', []]]);
     function WebSocket(url, protocols) {
         if (!(this instanceof WebSocket)) throw new TypeErrorCtor("Failed to construct 'WebSocket': use 'new'");
         var href = StringCtor(url);
@@ -677,4 +677,79 @@
     var wsEvents = ['open', 'message', 'error', 'close'];
     for (var we = 0; we < wsEvents.length; we++) onProperty(wsProto, wsEvents[we]);
     if (typeof globalThis.WebSocket !== 'function') globalThis.WebSocket = WebSocket;
+
+    // ---- MessageChannel (10차 1단계 — youtube's startup code calls
+    // `new MessageChannel()` unguarded; React-style schedulers post to a
+    // port to get a task) -------------------------------------------------
+    // Two entangled ports. `postMessage` clones the data (structuredClone
+    // rules) and delivers a `message` event to the other port on a later
+    // task — the engine timer queue, 0 ms, one task per message, in order
+    // — once that port is started: `start()`, or setting `onmessage`, as
+    // in browsers (an `addEventListener` alone waits for `start()`). A
+    // closed port neither sends nor receives. Transfer lists are ignored.
+    function MessagePort() { throw new TypeErrorCtor('Illegal constructor'); }
+    MessagePort.prototype = create(ETProto);
+    MessagePort.prototype.constructor = MessagePort;
+    var portProto = MessagePort.prototype;
+    function newPort() {
+        var port = create(portProto);
+        hide(port, '__other', null);
+        hide(port, '__started', false);
+        hide(port, '__closed', false);
+        hide(port, '__queue', []);
+        return port;
+    }
+    function deliverLater(port, data) {
+        setTimeoutFn(function () {
+            if (port.__closed) return;
+            apply(dispatch, port, [new MessageEventCtor('message', { data: data })]);
+        }, 0);
+    }
+    function startPort(port) {
+        if (port.__started || port.__closed) return;
+        port.__started = true;
+        var queued = port.__queue;
+        port.__queue = [];
+        for (var i = 0; i < queued.length; i++) deliverLater(port, queued[i]);
+    }
+    portProto.postMessage = function (message) {
+        if (arguments.length < 1) {
+            throw new TypeErrorCtor("Failed to execute 'postMessage' on 'MessagePort': 1 argument required, but only 0 present.");
+        }
+        var other = this.__other;
+        if (this.__closed || !other || other.__closed) return;
+        var data = cloneValue(message, new MapCtor());
+        if (other.__started) deliverLater(other, data);
+        else apply(push, other.__queue, [data]);
+    };
+    portProto.start = function () { startPort(this); };
+    portProto.close = function () {
+        this.__closed = true;
+        this.__queue = [];
+    };
+    onProperty(portProto, 'message');
+    onProperty(portProto, 'messageerror');
+    var onMessageDesc = Object.getOwnPropertyDescriptor(portProto, 'onmessage');
+    defineProperty(portProto, 'onmessage', {
+        get: onMessageDesc.get,
+        set: function (fn) {
+            apply(onMessageDesc.set, this, [fn]);
+            if (typeof fn === 'function') startPort(this);
+        },
+        configurable: true, enumerable: true,
+    });
+    function MessageChannel() {
+        if (!(this instanceof MessageChannel)) {
+            throw new TypeErrorCtor("Failed to construct 'MessageChannel': Please use the 'new' operator.");
+        }
+        var a = newPort(), b = newPort();
+        a.__other = b;
+        b.__other = a;
+        defineProperty(this, 'port1', { value: a, enumerable: true });
+        defineProperty(this, 'port2', { value: b, enumerable: true });
+    }
+    if (typeof globalThis.MessageChannel !== 'function') {
+        defineProperty(globalThis, 'MessageChannel', { value: MessageChannel, writable: true, configurable: true });
+        defineProperty(globalThis, 'MessagePort', { value: MessagePort, writable: true, configurable: true });
+    }
 })();
