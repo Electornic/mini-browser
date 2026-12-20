@@ -38,7 +38,8 @@ pub struct KeptStyle {
     scopes: HashMap<NodeId, Rc<CustomScope>>,
     readers: HashSet<NodeId>,
     /// Nodes whose subtree holds a list (an `ol`, `ul`, `menu`, `dir`, an
-    /// `li` or a `list-item`) or an inline `<svg>`: a partial pass walks
+    /// `li` or a `list-item`), counters an inline `style` sets, or an
+    /// inline `<svg>`: a partial pass walks
     /// these even when nothing in them changed — the counters run through
     /// lists, and an `<svg>` is styled again each time.
     must_walk: HashSet<NodeId>,
@@ -156,6 +157,11 @@ fn must_walk(tree: &StyledNode) -> HashSet<NodeId> {
             "ol" | "ul" | "menu" | "dir" | "li" | "svg"
         ) || matches!(node.specified_values.get("display"),
             Some(crate::css::Value::Keyword(k)) if k.contains("list-item"))
+            // Counters set where no sheet does: an inline `style`.
+            || node
+                .specified_values
+                .keys()
+                .any(|name| name.starts_with("counter-"))
     };
     let mut out = HashSet::new();
     // Post-order without recursion: (node, children done).
@@ -328,16 +334,16 @@ fn plan(
     if changes.iter().any(|(_, name, _)| name != "class") {
         return Err("an attribute other than class changed");
     }
-    let reaches: Vec<&ClassReach> = stylesheets
+    let reaches_by_sheet: Vec<&ClassReach> = stylesheets
         .iter()
         .map(|sheet| sheet.index.class_reach())
         .collect();
-    if reaches.iter().any(|reach| reach.reads_counters()) {
+    if reaches_by_sheet.iter().any(|reach| reach.reads_counters()) {
         return Err("the sheets use counters or quotes");
     }
     let reach_of = |class: &str| {
         let mut out = Reach::default();
-        for reach in &reaches {
+        for reach in &reaches_by_sheet {
             out.merge(&reach.of_class(class));
         }
         out
@@ -357,19 +363,30 @@ fn plan(
         let now = document
             .element_data(*node)
             .and_then(|element| element.attributes.get("class"));
-        let tokens = |class: Option<&String>| -> HashSet<String> {
+        // Tokens as written: matching is case-sensitive (no quirks mode),
+        // so `active` → `ACTIVE` is a change; only the reach is looked up
+        // lower-cased.
+        fn tokens(class: Option<&String>) -> HashSet<&str> {
             class
-                .map(|c| {
-                    c.split_ascii_whitespace()
-                        .map(str::to_ascii_lowercase)
-                        .collect()
-                })
+                .map(|c| c.split_ascii_whitespace().collect())
                 .unwrap_or_default()
-        };
+        }
         let (was, is) = (tokens(before.as_ref()), tokens(now));
+        let mut reaches: Vec<Reach> = was
+            .symmetric_difference(&is)
+            .map(|class| reach_of(class))
+            .collect();
+        // The text itself moved (order, spaces, the attribute came or
+        // went): what reads it whole.
+        if before.as_ref() != now {
+            let mut whole = Reach::default();
+            for reach in &reaches_by_sheet {
+                whole.merge(reach.of_attribute());
+            }
+            reaches.push(whole);
+        }
         let mut needs: HashSet<Need> = HashSet::new();
-        for class in was.symmetric_difference(&is) {
-            let r = reach_of(class);
+        for r in reaches {
             if r.everywhere {
                 return Err("a class is read where its reach is unknown");
             }

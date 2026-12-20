@@ -230,6 +230,47 @@ fn a_custom_property_that_moves_restyles_what_reads_it_below() {
 }
 
 #[test]
+fn counters_an_inline_style_sets_still_count() {
+    // No sheet sets a counter; the inline style does. An unrelated class
+    // change elsewhere must not skip the `div` that steps the list.
+    let mut page = Page::new(
+        r#"<html><body><p id="p">x</p><ol><div style="counter-increment: list-item 5"></div><li id="a">a</li></ol></body></html>"#,
+        ".on { color: red }",
+    );
+    page.class("p", "on");
+    assert!(page.frame().is_partial());
+    page.class("a", "on");
+    assert!(page.frame().is_partial());
+}
+
+#[test]
+fn the_class_text_moving_without_its_tokens_restyles_what_reads_it_whole() {
+    let mut page = Page::new(
+        r#"<html><body><p id="p" class="a b">x</p><b id="q">y</b></body></html>"#,
+        r#"[class="a b"] { color: red } b[class] { color: blue } b::after { content: attr(class) }"#,
+    );
+    page.class("p", "b a");
+    assert!(page.frame().is_partial());
+    page.class("q", "");
+    assert!(page.frame().is_partial());
+    page.class("q", "  ");
+    assert!(page.frame().is_partial());
+}
+
+#[test]
+fn a_class_that_changes_only_its_case_is_a_change() {
+    // Matching is case-sensitive outside quirks mode.
+    let mut page = Page::new(
+        r#"<!doctype html><html><body><p id="p" class="active">x</p></body></html>"#,
+        ".active { display: none }",
+    );
+    page.class("p", "ACTIVE");
+    assert!(page.frame().is_partial());
+    page.class("p", "active");
+    assert!(page.frame().is_partial());
+}
+
+#[test]
 fn list_markers_follow_items_hidden_before_them() {
     // A hidden item counts nothing: the items after it renumber though
     // their own styles stay.

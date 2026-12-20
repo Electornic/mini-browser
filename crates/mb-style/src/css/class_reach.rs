@@ -168,6 +168,13 @@ impl ClassReach {
         self.counters
     }
 
+    /// What any change of the `class` attribute's text can restyle — the
+    /// rules that read it whole (`[class="a b"]`, `[class]`,
+    /// `attr(class)`), even when its tokens stay (`"a b"` → `"b a"`).
+    pub fn of_attribute(&self) -> &Reach {
+        &self.any_class
+    }
+
     /// What a change of `class` (one token, any case) can restyle.
     pub fn of_class(&self, class: &str) -> Reach {
         let mut reach = self.any_class.clone();
