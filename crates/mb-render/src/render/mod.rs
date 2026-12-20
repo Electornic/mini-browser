@@ -406,7 +406,7 @@ pub struct ImageCommand {
     // bump a refcount rather than copying every decoded pixel. The source
     // `LoadedImage` still owns its own `Vec<u32>` — the wrap happens once
     // at display-list construction.
-    pub pixels: std::rc::Rc<Vec<u32>>,
+    pub pixels: std::sync::Arc<Vec<u32>>,
     // Source-pixel offset that lands at the box's top-left, used by
     // `background-position` to slice a sprite strip without scaling. When
     // both are zero the existing scale-to-fit path runs (current
@@ -439,7 +439,7 @@ pub struct SvgCommand {
     /// device scale (`scale_display_list` scales `rect` only).
     pub css_width: f32,
     pub css_height: f32,
-    pub source: std::rc::Rc<crate::style::InlineSvg>,
+    pub source: std::sync::Arc<crate::style::InlineSvg>,
     /// The box's opacity (ancestors' included).
     pub opacity: f32,
     /// Mirrored by a negative-scale transform baked into `rect`

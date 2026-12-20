@@ -20,7 +20,6 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
 use std::hash::{Hash, Hasher};
-use std::rc::Rc;
 
 use crate::css::media::{self, MediaContext, MediaQueryList};
 use crate::dom::AttrMap;
@@ -346,7 +345,7 @@ fn size_length(text: &str, viewport: &MediaContext) -> Option<f32> {
 pub struct DataImage {
     pub width: usize,
     pub height: usize,
-    pub pixels: Rc<Vec<u32>>,
+    pub pixels: std::sync::Arc<Vec<u32>>,
     pub natural: Option<(f32, f32)>,
 }
 
@@ -394,7 +393,7 @@ pub fn data_image(raw: &str) -> Option<DataImage> {
         .map(|(width, height, pixels, natural)| DataImage {
             width,
             height,
-            pixels: Rc::new(pixels),
+            pixels: std::sync::Arc::new(pixels),
             natural,
         });
     DATA_IMAGES.with(|cache| {

@@ -43,7 +43,7 @@ fn at(pixels: &[u32], x: usize, y: usize) -> u32 {
 /// A `width` × `height` image whose left half is opaque black and right
 /// half fully clear, at `url`.
 fn half_image(url: &str, width: usize, height: usize) -> HashMap<String, resource::LoadedImage> {
-    let pixels = (0..width * height)
+    let pixels: Vec<u32> = (0..width * height)
         .map(|i| {
             if i % width < width / 2 {
                 resource::pack_pixel(0, 0, 0, 255)
@@ -57,7 +57,7 @@ fn half_image(url: &str, width: usize, height: usize) -> HashMap<String, resourc
         url: Url::parse(url).unwrap(),
         width,
         height,
-        pixels,
+        pixels: std::sync::Arc::new(pixels),
     };
     HashMap::from([(url.to_string(), image)])
 }

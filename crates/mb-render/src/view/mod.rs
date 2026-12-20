@@ -94,6 +94,14 @@ pub struct DocumentView {
     pub build_times: BuildTimes,
 }
 
+// A view is `Send` (compat round 8 1d′): the window frees the one a
+// rebuild let go of on another thread (`mb-shell`), so nothing in it may
+// be an `Rc` — pictures' pixels and inline SVG are `Arc`.
+const _: fn() = || {
+    fn send<T: Send>() {}
+    send::<DocumentView>();
+};
+
 // The deepest layout box under the mouse. `path` is the DOM-order index
 // path used by the style pass for :hover/:focus rules; `node_id` is the
 // back-reference into the arena used by Step 6 click dispatch. `node_id`
