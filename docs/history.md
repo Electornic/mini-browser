@@ -6,6 +6,7 @@
 
 원래 자리: `AGENTS.md` "Build / Test / Lint Commands" 의 기준선 줄(2026-12-06 까지). 앞으로 테스트 수가 바뀌면 `AGENTS.md` 의 한 줄을 고치고 여기에 한 줄을 덧붙인다(최신이 위).
 
+- 2026-12-20 **9차 2단계 C2 레이아웃 캐시 기본 켜기**(`r9-c1-default-on`, `MB_LAYOUT_REUSE=0` 이면 꺼짐; 맥북 r9-13 켬 상태 측정 — 불일치 0·코퍼스 differed 0/23·WPT 972) — 2031: +1 — `mb-render` `layout::tests::reuse` +1(`the_layout_cache_is_on_unless_turned_off`). `view::tests::the_layout_cache_is_off_unless_asked` 는 `the_layout_cache_turned_off_keeps_no_records` 로 이름만 바꿈.
 - 2026-12-20 **9차 2단계 C1″ 반올림 없이 옮긴 상자는 옮긴 횟수에 넣지 않음**(`r9-c1-exact-moves`) — 2030: +2 — `mb-render` `layout::tests::reuse` +1(`a_move_that_rounds_no_coordinate_is_exact`), `view::tests` +1(`boxes_moved_exactly_frame_after_frame_are_taken_every_frame`). `MB_INCREMENTAL_CHECK` 가 마지막 자리 허용으로 통과한 차이를 따로 찍음.
 - 2026-12-20 **9차 2단계 C1′ 레이아웃 캐시가 글꼴을 보고 여러 번 옮긴 상자는 다시 놓음**(`r9-c1-reuse-fixes`) — 2028: +1 — `mb-render` `view::tests` +1(`boxes_moved_frame_after_frame_stay_the_whole_build`). 바꾼 단언: `same_but_rounding_lets_only_the_last_bits_differ` 에 큰 좌표의 마지막 자리 차이(허용)와 0.5px 차이(거부) 추가.
 - 2026-12-20 **9차 2단계 C1 블록 흐름 레이아웃 캐시**(`r9-c1-block-reuse`, `MB_LAYOUT_REUSE=1` 일 때만, Codex 1차 포함) — 2027: +5 — `mb-render` `view::tests` +5(`a_whole_layout_takes_the_unchanged_sections_from_the_last_frame`·`random_frames_with_the_layout_cache_stay_the_whole_builds`·`the_layout_cache_is_off_unless_asked`·`an_inline_blocks_changed_values_reach_the_blocks_inside_it`·`a_box_once_past_the_coordinate_limit_is_laid_out_again`). `MB_LAYOUT_REUSE=1` 로 workspace 전체를 돌려도 같은 결과(클라우드 `inline_lines` 4개 실패는 글꼴).

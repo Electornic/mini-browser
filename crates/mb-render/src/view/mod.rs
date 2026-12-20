@@ -100,7 +100,7 @@ pub struct DocumentView {
     pub stretched_heights: HashMap<layout::BoxKey, f32>,
     /// What each in-flow block child's layout had and made (compat round
     /// 9 2단계 C1 — `layout::reuse`), for the next frame to take boxes by;
-    /// empty unless `MB_LAYOUT_REUSE=1`.
+    /// empty when `MB_LAYOUT_REUSE=0`.
     pub layout_records: layout::reuse::Records,
     /// The natural image sizes and the font set the layout ran with
     /// ([`ViewInputs::images_key`]): a next frame with others takes no box

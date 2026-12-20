@@ -11,7 +11,7 @@
 // ([`with_changed`]) and `layout_via_taffy` prints how the measure time
 // splits between such clean leaves and the rest.
 //
-// C1 (`MB_LAYOUT_REUSE=1` for now): the leaf is mostly the whole page
+// C1 (on by default since r9-13; `MB_LAYOUT_REUSE=0` turns it off): the leaf is mostly the whole page
 // (`<body>`), so the reuse is one level in — a block container's in-flow
 // child (`block::layout_block_flow`). Each frame records, for every such
 // child it lays out, the inputs it had (its container's content width,
@@ -230,13 +230,19 @@ fn name_of(node: &StyledNode) -> String {
     }
 }
 
-/// Whether C1 runs (`MB_LAYOUT_REUSE=1`; off by default until it is
-/// measured on real sites).
+/// Whether C1 runs: on unless `MB_LAYOUT_REUSE=0` (on by default since
+/// the r9-13 real-site run — no mismatch, WPT and corpus the same).
 pub fn enabled() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     FORCED.with(Cell::get).unwrap_or_else(|| {
-        *ON.get_or_init(|| std::env::var("MB_LAYOUT_REUSE").is_ok_and(|v| v == "1"))
+        *ON.get_or_init(|| on_for(std::env::var("MB_LAYOUT_REUSE").ok().as_deref()))
     })
+}
+
+/// [`enabled`] for a value of `MB_LAYOUT_REUSE` (`None`: unset): only `0`
+/// turns the cache off.
+pub(super) fn on_for(value: Option<&str>) -> bool {
+    value.map(str::trim) != Some("0")
 }
 
 /// [`enabled`] set on this thread whatever the environment says (`None`:
