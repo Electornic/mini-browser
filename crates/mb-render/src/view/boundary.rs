@@ -552,6 +552,15 @@ fn misses_above(
         return out;
     }
     let mut grids = GridMemo::new();
+    // Siblings changed under one container share its ancestors: each box's
+    // misses (its subtree scan for positioned boxes included) once a pass.
+    let mut memo: HashMap<*const layout::LayoutBox, Vec<&'static str>> = HashMap::new();
+    let mut misses_of =
+        |b: &layout::LayoutBox, ancestors: &[&layout::LayoutBox], grids: &mut GridMemo| {
+            memo.entry(b as *const _)
+                .or_insert_with(|| boundary_misses(b, ancestors, grids))
+                .clone()
+        };
     let mut chain: Vec<&layout::LayoutBox> = Vec::new();
     let mut stack: Vec<(&layout::LayoutBox, usize)> = vec![(root, 0)];
     while let Some((b, depth)) = stack.pop() {
@@ -564,7 +573,7 @@ fn misses_above(
             if hosts.contains(&key) {
                 misses.push(Miss {
                     key,
-                    why: boundary_misses(b, &chain, &mut grids),
+                    why: misses_of(b, &chain, &mut grids),
                 });
             }
             for i in (0..chain.len()).rev() {
@@ -576,7 +585,7 @@ fn misses_above(
                 };
                 misses.push(Miss {
                     key: at,
-                    why: boundary_misses(chain[i], &chain[..i], &mut grids),
+                    why: misses_of(chain[i], &chain[..i], &mut grids),
                 });
             }
             out.insert(key, misses);
