@@ -68,8 +68,8 @@ pub(super) fn parse_color_value<'i>(input: &mut CssParser<'i>) -> Result<Value, 
 }
 
 pub(super) fn length_with_unit(value: f32, unit: &str) -> Value {
-    match super::calc::length_unit(unit) {
-        Some(unit) => Value::Length(value, unit),
+    match super::calc::length(value, unit) {
+        Some((value, unit)) => Value::Length(value, unit),
         // Unsupported dimensions fall back to a keyword that mirrors the original
         // tokens so callers can still distinguish them at the cascade layer.
         None => Value::Keyword(format!("{value}{unit}")),

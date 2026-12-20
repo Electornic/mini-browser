@@ -423,7 +423,7 @@ fn parse_value_term(input: &mut CssParser<'_>, depth: usize) -> Parsed<Term> {
             Term::Length(Calc::Sum(CalcSum::unit(unit_value * 100.0, Unit::Percent)))
         }
         Token::Dimension { value, unit, .. } => {
-            let unit = length_unit(&unit).ok_or(())?;
+            let (value, unit) = length(value, &unit).ok_or(())?;
             Term::Length(Calc::Sum(CalcSum::unit(value, unit)))
         }
         Token::ParenthesisBlock | Token::Function(_) => {
@@ -491,6 +491,23 @@ fn divide_term(a: Term, b: Term) -> Parsed<Term> {
 /// The length units the engine models (`ex` reads as `ch`, 0.5em; the
 /// dynamic / small / large and logical viewport units are the desktop
 /// viewport). `None` = not a length unit (`s`, `deg`, `fr` …).
+/// A dimension as a length: `value` in [`length_unit`]'s units, or — for
+/// the absolute units other than `px`/`pt` (`in`, `cm`, `mm`, `Q`, `pc`)
+/// — already in px, since CSS pins `1in = 96px` (CSS Values 4 §6.2) and
+/// nothing downstream needs to know the unit was written otherwise.
+/// `None` for a unit that is not a length.
+pub(super) fn length(value: f32, unit: &str) -> Option<(f32, Unit)> {
+    let px_per_unit = match unit.to_ascii_lowercase().as_str() {
+        "in" => 96.0,
+        "cm" => 96.0 / 2.54,
+        "mm" => 96.0 / 25.4,
+        "q" => 96.0 / 101.6,
+        "pc" => 16.0,
+        _ => return length_unit(unit).map(|unit| (value, unit)),
+    };
+    Some((value * px_per_unit, Unit::Px))
+}
+
 pub(super) fn length_unit(unit: &str) -> Option<Unit> {
     Some(match unit.to_ascii_lowercase().as_str() {
         "px" => Unit::Px,

@@ -664,8 +664,8 @@ fn breadth_from_token(token: &Token<'_>, pos: usize) -> Result<TrackBreadth, Par
                     Err(ParseError::new(pos, "negative fr"))
                 };
             }
-            match super::calc::length_unit(unit) {
-                Some(unit) => Ok(TrackBreadth::Length(*value, unit)),
+            match super::calc::length(*value, unit) {
+                Some((value, unit)) => Ok(TrackBreadth::Length(value, unit)),
                 None => Err(ParseError::new(
                     pos,
                     format!("unsupported grid track unit '{unit}'"),

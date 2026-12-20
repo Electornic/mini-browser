@@ -122,10 +122,27 @@ pub(super) fn parse_box_edge_shorthand<'i>(
         // length here so the cascade / layout always consume a Length,
         // not a Number — `lpa_or_zero` would silently treat any other
         // unitless number as zero, which would mask malformed input.
-        let value = match parse_length_or_number(input)? {
+        let from_math = peek_math_function(input);
+        let mut value = match parse_length_or_number(input)? {
             Value::Number(0.0) => Value::Length(0.0, Unit::Px),
             other => other,
         };
+        // Padding takes no negative length (CSS 2.1 §8.4): the whole
+        // declaration drops, as in Chrome. A negative math function is
+        // valid and clamps instead (CSS Values 4 §10.12) — one that folded
+        // to a constant here clamps now, one with a `%` at layout.
+        if !allow_auto
+            && let Value::Length(n, _) = &mut value
+            && *n < 0.0
+        {
+            if !from_math {
+                return Err(ParseError::new(
+                    input.position().byte_index(),
+                    "padding: negative length",
+                ));
+            }
+            *n = 0.0;
+        }
         values.push(value);
         if values.len() == 4 {
             break;

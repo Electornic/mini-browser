@@ -1,6 +1,6 @@
 # WPT reftest 러너 — 화면이 맞게 그려졌나를 숫자로
 
-> 상태: **0단계(엔진 수리)·1단계(러너)·출발선 완료(2026-12-19, 라벨 `wpt-base`)**. 기대 결과의 현재 라벨은 **`wpt-data-srcset`**(47.8% — 아래 "`data:` 그림과 `srcset`"). 근거는 메인 세션의 조사(2026-12-19, "화면 완성도 테스트 방안")와 그 시험 러너 — 테스트는 새로 쓰지 않고 [WPT](https://github.com/web-platform-tests/wpt) reftest 를 가져다 쓰고, 우리는 돌리는 작은 러너만 만든다(Servo·Ladybird·Blitz 와 같은 길).
+> 상태: **0단계(엔진 수리)·1단계(러너)·출발선 완료(2026-12-19, 라벨 `wpt-base`)**. 기대 결과의 현재 라벨은 **`wpt-value-parser`**(59.0% — 아래 "값 파서 세 가지"). 근거는 메인 세션의 조사(2026-12-19, "화면 완성도 테스트 방안")와 그 시험 러너 — 테스트는 새로 쓰지 않고 [WPT](https://github.com/web-platform-tests/wpt) reftest 를 가져다 쓰고, 우리는 돌리는 작은 러너만 만든다(Servo·Ladybird·Blitz 와 같은 길).
 
 ## 왜
 
@@ -216,6 +216,31 @@ HTML 은 `<body>`·`<frameset>` 의 `onload`·`onerror`·`onresize`·`onscroll`�
 새로 통과 9 — `flex-aspect-ratio-img-column-013`·`014`·`015`·`row-008`·`010`·`011`·`inline-flex-column-image-load`·`intrinsic-size/auto-min-size-001`·`percentage-max-height-003`. 새로 깨짐 0. 두 번 돌려 같았다. `data:` 그림을 쓰는데 아직 실패인 7개(`flex-aspect-ratio-img-row-009`·`016`·`image-nested-within-definite-column-flexbox`·`percentage-max-height-002`·`flexbox-min-width-auto-006`·`flex-aspect-ratio-intrinsic-padding-001`·`flex-item-aspect-ratio-svg-use-symbol-002`)는 이제 그림이 그려지고 다른 원인으로 남았다(안 봄).
 
 **못 한 것**: `<picture>`·`<source>`(고르기는 `<img>` 자기 속성만), `sizes` 의 `calc()`·`auto`(건너뜀 → 다음 항목, 없으면 `100vw`), `background-image: url(data:…)`(아직 안 그림).
+
+## 값 파서 세 가지 — `wpt-value-parser` (2026-12-21, 클라우드 리눅스)
+
+실패 영역 정리(2026-12-20)에서 고른 첫 묶음. 셋 다 `mb-style` 파서 쪽이라 레이아웃 코드는 안 건드린다.
+
+1. **절대 단위** — `in`·`cm`·`mm`·`Q`·`pc` 를 몰라 `Keyword("1in")` 로 남았다(`pt` 만 알았다). CSS 는 `1in = 96px` 로 못박으니 파서가 바로 px 로 바꾼다(`css::calc::length` — 일반 값·`calc()` 안·그리드 트랙이 같은 함수). `pt` 는 예전대로 `Unit::Pt` 로 두고 캐스케이드가 바꾼다. CSS2 테스트는 크기를 거의 `1in` 으로 쓰니 이것 하나로 normal-flow 가 44.8% → 73.6%.
+2. **`font` 줄임 속성** — `ValueKind::Other` 로 한 토큰만 받아 `font: 64px/1 Ahem` 같은 선언이 통째로 버려졌다. 이제 CSS Fonts 4 §2.8 대로 `[style || variant || weight || stretch]? size [/ line-height]? family` 를 풀어 일곱 개(`font-style`·`font-variant`·`font-weight`·`font-stretch`·`font-size`·`line-height`·`font-family`)를 쓴다 — 빠진 것은 `normal`. 각 조각은 그 속성 자기 파서로 읽고, 그 속성이 안 받는 값이면 선언 전체를 버린다. `var()` 이 든 값은 일곱 개로 펼쳐 두었다가 바꿔 넣은 뒤 다시 읽는다. 시스템 글꼴 키워드(`caption`·`menu`…)는 모델링하지 않아 예전처럼 버린다.
+3. **음수 값** — `width`·`height`·`min-*`·`max-*`·`padding-*`(줄임 포함)·`font-size`·`line-height`·`flex-basis` 의 음수 길이·숫자를 받아들였다. 이제 선언을 버려 앞 선언이 남는다(Chrome 과 같음). `calc()` 은 버리지 않고 0 으로 자른다(상수로 접힌 것은 지금, `%` 가 남은 것은 레이아웃에서). `gap` 은 원래 버렸다.
+
+| 폴더 | 테스트 | PASS | FAIL | BLANK | TIMEOUT | 통과율 | `wpt-data-srcset` |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `css/css-flexbox` | 1,028 | 523 | 484 | 16 | 5 | 50.9% | 50.6% |
+| `css/CSS2/box-display` | 120 | 91 | 29 | 0 | 0 | 75.8% | 70.0% |
+| `css/CSS2/floats` | 132 | 31 | 101 | 0 | 0 | 23.5% | 23.5% |
+| `css/CSS2/normal-flow` | 753 | 554 | 199 | 0 | 0 | 73.6% | 44.8% |
+| 합계 | 2,033 | **1,199** | 813 | 16 | 5 | **59.0%** | 47.8% |
+
+새로 통과 233(소스로 나누면 절대 단위를 쓰는 것 218·`font` 줄임 13·그 밖 2), 새로 깨짐 6. 두 번 돌려 같았다. 맥(r9-16)에선 1,198 — `flexbox-baseline-single-item-001a`(본문 `font: 14px serif`)가 클라우드에선 새로 통과하고 맥에선 전처럼 실패한다(serif 글꼴이 달라 기준선이 어긋나는 것으로 봄, 확인 안 함). 기대 결과엔 이 줄을 FAIL 로 두었다 — 맥 실행은 차이 0, 클라우드 실행은 "새로 통과 1"(종료 코드 0). 새로 깨진 6개는 모두 "빨간 게 없으면 통과" 테스트로, 빨간 상자의 크기(`1in`)나 글꼴(`font:`)을 못 읽어 빨간 게 안 그려져서 우연히 맞던 것 — 이제 진짜 원인이 보인다(안 고침):
+
+- `height-applies-to-008`·`width-applies-to-008`: 빈 `display: inline` 요소에 `width`/`height` 가 적용돼 96px 빨간 칸이 그려짐(인라인엔 안 걸려야 함).
+- `block-non-replaced-height-011`: 새 서식 맥락이 아닌 블록의 `height: auto` 가 float 자식 높이를 품음.
+- `max-width-percentage-002`·`min-width-percentage-002`: 폭이 음수가 되는 absolute 포함 블록에서 `%` 최소·최대 폭을 0 이 아닌 값으로 풂.
+- `max-width-106`: `max-width` 가 걸린 `overflow: scroll` float 가 absolute 형제 아래로 내려가 그려짐.
+
+**실사이트 영향**: 절대 단위는 인쇄용 CSS 말고는 드물다. `font` 줄임은 실사이트가 쓴다(4차 조사 6곳 12선언 — google·docsrs 등) — 그 선언이 이제 적용돼 글자 크기·줄높이·글꼴이 바뀐다(Chrome 쪽으로). 음수 크기·안쪽 여백은 예전엔 레이아웃까지 갔다 — 이제 앞 선언이 남는다. 코퍼스 회귀 확인(MacBook)에서 차이가 날 수 있다.
 
 ## 못 한 것·알아 둘 것
 

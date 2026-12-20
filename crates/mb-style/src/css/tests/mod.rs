@@ -15,6 +15,7 @@ mod rules_selectors;
 mod shadows_transforms;
 mod shorthands_media;
 mod value_gaps;
+mod value_parser_wpt;
 mod values_basic;
 
 /// `(name, value, important)` of every declaration in the sheet.
