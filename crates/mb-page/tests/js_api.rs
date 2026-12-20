@@ -118,6 +118,46 @@ fn get_elements_by_tag_name_is_ascii_case_insensitive_and_supports_star() {
 }
 
 #[test]
+fn document_images_is_the_live_same_object_img_collection() {
+    let mut b = page(
+        "<html><body><img id=a src=x.png><div><IMG name=logo></div><picture><img id=c></picture>\
+         <svg><image href=y.png></image></svg>\
+         <script>\
+           var imgs = document.images;\
+           var before = imgs.length;\
+           document.body.appendChild(document.createElement('img')).id = 'late';\
+           document.getElementById('a').remove();\
+           var result = [typeof document.images, before, imgs.length,\
+                         imgs === document.images, imgs instanceof HTMLCollection,\
+                         imgs[0].name, imgs.logo === imgs[0], imgs.namedItem('late') === imgs[2],\
+                         imgs.item(9), imgs[0] instanceof HTMLImageElement,\
+                         Array.from(imgs).map(function (i) { return i.id || i.name; }).join('+')].join(',');\
+         </script></body></html>",
+    );
+    // The `<svg><image>` isn't an `<img>`; the appended `<img>` shows up and
+    // the removed one drops out without asking again.
+    assert_eq!(
+        run(&mut b, "result"),
+        "\"object,3,3,true,true,logo,true,true,,true,logo+c+late\""
+    );
+    // A `createHTMLDocument()` document has its own (empty) collection,
+    // built without the page-replaceable `getElementsByTagName`.
+    assert_eq!(
+        run(
+            &mut b,
+            "var d = document.implementation.createHTMLDocument('t'); \
+             var orig = Element.prototype.getElementsByTagName; \
+             Element.prototype.getElementsByTagName = function () { return []; }; \
+             var n = d.images.length; Element.prototype.getElementsByTagName = orig; \
+             d.body.appendChild(d.createElement('img')); \
+             [n, d.images.length, d.images === d.images, d.images instanceof HTMLCollection, \
+              document.images.length].join()"
+        ),
+        "\"0,1,true,true,3\""
+    );
+}
+
+#[test]
 fn element_get_elements_by_class_name_and_document_get_elements_by_name() {
     let mut b = page(
         "<html><body><form id=f><input name=q value=1><input name=q value=2><input name=r></form>\
