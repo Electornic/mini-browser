@@ -235,14 +235,16 @@ impl CounterState {
     /// A `::before`/`::after` box's own counter changes — it is a child of
     /// `host` (first or last).
     pub(crate) fn apply_pseudo(&mut self, values: &PropertyMap, host: NodeId) {
-        if self.hidden > 0 {
-            return;
-        }
+        // Noted even while hidden: showing the subtree again may keep this
+        // host as it was, and its counter changes must still run.
         if ["counter-reset", "counter-increment", "counter-set"]
             .iter()
             .any(|name| values.contains_key(*name))
         {
             self.pseudo_hosts.insert(host);
+        }
+        if self.hidden > 0 {
+            return;
         }
         let parent = Some(host);
         if let Some(Value::CounterChanges(changes)) = values.get("counter-reset") {
@@ -262,15 +264,17 @@ impl CounterState {
 
     /// `content` with its `counter()`/`counters()` turned into text, read
     /// from a pseudo-element of `host` (a host whose content reads counters
-    /// or an attribute — maybe through a `var()` no sheet shows — is noted
+    /// or an attribute, in `items` or the alternative text `alt`, maybe
+    /// through a `var()` no sheet shows — is noted
     /// in `pseudo_hosts`). A counter not in scope is made (on
     /// the pseudo-element, value 0) as CSS Lists 3 says.
     pub(crate) fn resolve_content(
         &mut self,
         items: &[ContentItem],
+        alt: Option<&[ContentItem]>,
         host: NodeId,
     ) -> Vec<ContentItem> {
-        if items.iter().any(|item| {
+        if items.iter().chain(alt.into_iter().flatten()).any(|item| {
             matches!(
                 item,
                 ContentItem::Counter { .. } | ContentItem::Counters { .. } | ContentItem::Attr(_)

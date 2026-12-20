@@ -290,6 +290,30 @@ fn generated_content_reading_the_class_through_a_custom_property_follows_it() {
 }
 
 #[test]
+fn alternative_text_reading_the_class_through_a_custom_property_follows_it() {
+    let mut page = Page::new(
+        r#"<html><body><p id="p" class="old">x</p></body></html>"#,
+        "p { --label: 'icon' / attr(class) } p::before { content: var(--label) }",
+    );
+    for class in ["new", "", "last"] {
+        page.class("p", class);
+        assert!(page.frame().is_partial(), "{class}");
+    }
+}
+
+#[test]
+fn a_counter_written_deep_in_a_hidden_subtree_counts_once_it_shows() {
+    let mut page = Page::new(
+        r#"<html><body><div id="w" class="gone"><div><div><span id="inc">i</span></div></div></div><p id="r">r</p></body></html>"#,
+        "body { counter-reset: n } .gone { display: none } #inc::before { content: ''; counter-increment: n } #r::after { content: counter(n) }",
+    );
+    for class in ["", "gone", ""] {
+        page.class("w", class);
+        assert!(page.frame().is_partial(), "{class}");
+    }
+}
+
+#[test]
 fn the_class_text_moving_without_its_tokens_restyles_what_reads_it_whole() {
     let mut page = Page::new(
         r#"<html><body><p id="p" class="a b">x</p><b id="q">y</b></body></html>"#,
