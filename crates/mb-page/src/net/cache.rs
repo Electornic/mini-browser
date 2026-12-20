@@ -61,7 +61,25 @@ pub struct SurveyCacheStats {
     pub refused_non_get: usize,
     /// Cache answers held for `MB_NET_CACHE_DELAY_MS` (round 7 0d).
     pub delayed: usize,
+    /// Every request the cache answered with a stored entry — a hit, or a
+    /// fetch it just recorded — in the order answered (the 10th survey:
+    /// the probe reads the scripts a page actually loaded from these
+    /// entries). Stops growing at [`MAX_SERVED`].
+    pub served: Vec<SurveyServed>,
 }
+
+/// One request the cache answered from (or just wrote to) an entry: what
+/// it was for, its URL and the entry name (`DIR/{key}.body`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SurveyServed {
+    pub kind: RequestKind,
+    pub url: Url,
+    pub key: String,
+}
+
+/// More than any page loads; past it [`SurveyCacheStats::served`] stops
+/// growing.
+const MAX_SERVED: usize = 20_000;
 
 /// One offline miss: the request's kind and URL (query kept).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -75,6 +93,7 @@ static STATS: Mutex<SurveyCacheStats> = Mutex::new(SurveyCacheStats {
     misses: Vec::new(),
     refused_non_get: 0,
     delayed: 0,
+    served: Vec::new(),
 });
 
 /// Snapshot of [`SurveyCacheStats`] since the process started.
@@ -86,6 +105,18 @@ fn note(update: impl FnOnce(&mut SurveyCacheStats)) {
     if let Ok(mut stats) = STATS.lock() {
         update(&mut stats);
     }
+}
+
+fn note_served(kind: RequestKind, url: &Url, key: &str) {
+    note(|stats| {
+        if stats.served.len() < MAX_SERVED {
+            stats.served.push(SurveyServed {
+                kind,
+                url: url.clone(),
+                key: key.to_string(),
+            });
+        }
+    });
 }
 
 impl Cache {
@@ -147,6 +178,7 @@ impl Cache {
         let body_path = self.dir.join(format!("{key}.body"));
         if let Some(hit) = read_entry(&meta_path, &body_path, &identity) {
             self.hold(kind, url);
+            note_served(kind, url, &key);
             return Ok(hit);
         }
         if self.offline {
@@ -162,7 +194,12 @@ impl Cache {
         }
         let result = fetch()?;
         // A failed write only costs a refetch next time; never fail the load.
-        let _ = self.write_entry(&meta_path, &body_path, &identity, url, &result);
+        if self
+            .write_entry(&meta_path, &body_path, &identity, url, &result)
+            .is_ok()
+        {
+            note_served(kind, url, &key);
+        }
         Ok(result)
     }
 
@@ -548,6 +585,44 @@ mod tests {
             kind: RequestKind::Css,
             url,
         }));
+    }
+
+    #[test]
+    fn served_lists_recorded_fetches_and_hits_with_their_entry_but_not_misses() {
+        // The 10th survey reads a page's scripts from these entries: a fetch
+        // the cache just wrote and a later hit both name the body file; an
+        // offline miss has no entry and isn't served.
+        let url = Url::parse("https://a.test/served-entry.js").unwrap();
+        let missing = Url::parse("https://a.test/served-missing.js").unwrap();
+        let cache = temp_cache("served", false);
+        cache
+            .fetch(RequestKind::Script, (&url, "GET", true, b""), || {
+                response("var x = 1;")
+            })
+            .unwrap();
+        cache
+            .fetch(RequestKind::Script, (&url, "GET", true, b""), || {
+                panic!("a hit never fetches")
+            })
+            .unwrap();
+        let offline = temp_cache("served-offline", true);
+        let _ = offline.fetch(RequestKind::Script, (&missing, "GET", true, b""), || {
+            panic!("offline never fetches")
+        });
+        let key = survey_cache_key(RequestKind::Script, &url);
+        let served: Vec<_> = survey_stats()
+            .served
+            .into_iter()
+            .filter(|entry| entry.url == url || entry.url == missing)
+            .collect();
+        assert_eq!(served.len(), 2, "recorded + hit: {served:?}");
+        for entry in &served {
+            assert_eq!(entry.kind, RequestKind::Script);
+            assert_eq!(entry.url, url);
+            assert_eq!(entry.key, key);
+        }
+        let body = std::fs::read(cache.dir.join(format!("{key}.body"))).unwrap();
+        assert_eq!(body, b"var x = 1;");
     }
 
     #[test]

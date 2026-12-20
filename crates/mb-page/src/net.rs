@@ -19,7 +19,9 @@ use ureq::{
 pub use mb_dom::url::{NetworkError, Url};
 
 mod cache;
-pub use cache::{SurveyCacheStats, SurveyMiss, cache_key, survey_cache_key, survey_stats};
+pub use cache::{
+    SurveyCacheStats, SurveyMiss, SurveyServed, cache_key, survey_cache_key, survey_stats,
+};
 
 /// What a request is for. The survey cache records it with each offline
 /// miss (`compat_probe`'s `misses.tsv`, compat round 4 P7), so a targeted
