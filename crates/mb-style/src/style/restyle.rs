@@ -363,7 +363,7 @@ pub fn restyle_tree(
                         "style::restyle_walk",
                         || {
                             walk.tally
-                                .describe(quiet, pseudo_counted, &plan, &must_walk)
+                                .describe(document, quiet, pseudo_counted, &plan, &must_walk)
                         },
                         || walk.node(root, tree, None, &fresh, &fresh, false, false),
                     );
@@ -371,7 +371,7 @@ pub fn restyle_tree(
                     LAST_WALK.with(|last| {
                         *last.borrow_mut() =
                             walk.tally
-                                .describe(quiet, pseudo_counted, &plan, &must_walk)
+                                .describe(document, quiet, pseudo_counted, &plan, &must_walk)
                     });
                     if let Some(reason) = walk.aborted.get() {
                         return Err(reason);
@@ -418,6 +418,9 @@ struct Plan {
     /// Every node above (or at) one of the others: the walk goes into
     /// these; any other subtree with nothing to walk for is kept whole.
     above: HashSet<NodeId>,
+    /// Why each of `subtrees` is (for the walk's profile line — compat
+    /// round 9 1c″).
+    subtree_why: HashMap<NodeId, &'static str>,
 }
 
 fn plan(
@@ -618,13 +621,42 @@ fn file_reach(document: &Document, node: NodeId, reaches: &[Reach], plan: &mut P
         }
         if r.all_descendants || r.siblings {
             plan.subtrees.insert(node);
+            plan.subtree_why
+                .entry(node)
+                .or_insert(if r.all_descendants {
+                    "a change every descendant reads"
+                } else {
+                    "a change its own and later siblings' subtrees read"
+                });
         }
         if r.siblings
             && let Some(parent) = document.flat_parent(node)
         {
             let siblings = document.flat_children(parent);
             let after = siblings.iter().skip_while(|&&s| s != node).skip(1);
-            plan.subtrees.extend(after.copied());
+            for &sibling in after {
+                plan.subtrees.insert(sibling);
+                plan.subtree_why
+                    .entry(sibling)
+                    .or_insert("after a sibling whose change its subtree reads");
+            }
+        }
+        // Only the following siblings themselves (compat round 9 1c″);
+        // what inherits from one that moves follows it in the walk.
+        if (r.all_later_siblings || !r.later_siblings.is_empty())
+            && let Some(parent) = document.flat_parent(node)
+        {
+            let siblings = document.flat_children(parent);
+            let after = siblings.iter().skip_while(|&&s| s != node).skip(1);
+            for &sibling in after {
+                if r.all_later_siblings
+                    || document
+                        .element_data(sibling)
+                        .is_some_and(|e| r.later_siblings.iter().any(|need| has_need(e, need)))
+                {
+                    plan.nodes.insert(sibling);
+                }
+            }
         }
         needs.extend(r.descendants.iter().cloned());
     }
@@ -675,10 +707,14 @@ fn hover_moved(
         });
         if reached {
             plan.subtrees.insert(node);
+            plan.subtree_why.entry(node).or_insert("hover");
             if let Some(parent) = document.flat_parent(node) {
                 let siblings = document.flat_children(parent);
                 let after = siblings.iter().skip_while(|&&s| s != node).skip(1);
-                plan.subtrees.extend(after.copied());
+                for &sibling in after {
+                    plan.subtrees.insert(sibling);
+                    plan.subtree_why.entry(sibling).or_insert("after a hover");
+                }
             }
         }
     }
@@ -694,21 +730,25 @@ fn descendants_with(
 ) {
     let mut stack: Vec<NodeId> = document.flat_children(node).to_vec();
     while let Some(id) = stack.pop() {
-        if let Some(element) = document.element_data(id) {
-            let has = |need: &Need| match need {
-                Need::Id(want) => element.attributes.get("id") == Some(want),
-                Need::Class(want) => element.attributes.get("class").is_some_and(|class| {
-                    class
-                        .split_ascii_whitespace()
-                        .any(|token| token.eq_ignore_ascii_case(want))
-                }),
-                Need::Tag(want) => element.tag_name.eq_ignore_ascii_case(want),
-            };
-            if needs.iter().any(has) {
-                out.insert(id);
-            }
+        if let Some(element) = document.element_data(id)
+            && needs.iter().any(|need| has_need(element, need))
+        {
+            out.insert(id);
         }
         stack.extend(document.flat_children(id).iter().copied());
+    }
+}
+
+/// Whether `element` has what `need` names.
+fn has_need(element: &crate::dom::ElementData, need: &Need) -> bool {
+    match need {
+        Need::Id(want) => element.attributes.get("id") == Some(want),
+        Need::Class(want) => element.attributes.get("class").is_some_and(|class| {
+            class
+                .split_ascii_whitespace()
+                .any(|token| token.eq_ignore_ascii_case(want))
+        }),
+        Need::Tag(want) => element.tag_name.eq_ignore_ascii_case(want),
     }
 }
 
@@ -741,6 +781,9 @@ struct WalkTally {
     /// names, everything after an abort), their nodes and time.
     svgs: std::cell::Cell<(usize, usize, f64)>,
     subtrees: std::cell::Cell<(usize, usize, f64)>,
+    /// The largest subtree styled whole other than an `<svg>`: its root
+    /// and nodes (compat round 9 1c″).
+    largest: std::cell::Cell<(usize, Option<NodeId>)>,
 }
 
 impl WalkTally {
@@ -751,6 +794,7 @@ impl WalkTally {
 
     fn describe(
         &self,
+        document: &Document,
         quiet: bool,
         pseudo_counted: bool,
         plan: &Plan,
@@ -772,14 +816,44 @@ impl WalkTally {
                 .count();
             format!("not quiet: {in_lists} planned nodes on the lists' walk")
         };
+        let largest = match self.largest.get() {
+            (nodes, Some(node)) => format!(
+                " largest {} ({nodes} nodes, {})",
+                name_of(document, node),
+                plan.subtree_why
+                    .get(&node)
+                    .copied()
+                    .unwrap_or("after an abort"),
+            ),
+            _ => String::new(),
+        };
         format!(
             "kept {} matched {} svg {svgs} ({svg_nodes} nodes, {svg_ms:.1}ms) \
-             whole subtrees {subs} ({sub_nodes} nodes, {sub_ms:.1}ms) above {} {quiet}",
+             whole subtrees {subs} ({sub_nodes} nodes, {sub_ms:.1}ms){largest} above {} {quiet}",
             self.kept.get(),
             self.matched.get(),
             plan.above.len(),
         )
     }
+}
+
+/// `tag#id.class` (two classes at most) for a profile line.
+fn name_of(document: &Document, node: NodeId) -> String {
+    let Some(element) = document.element_data(node) else {
+        return "#node".into();
+    };
+    let mut out = element.tag_name.to_ascii_lowercase();
+    if let Some(id) = element.attributes.get("id") {
+        out.push('#');
+        out.push_str(id);
+    }
+    if let Some(class) = element.attributes.get("class") {
+        for token in class.split_ascii_whitespace().take(2) {
+            out.push('.');
+            out.push_str(token);
+        }
+    }
+    out
 }
 
 fn count_nodes(node: &StyledNode) -> usize {
@@ -832,7 +906,11 @@ impl Walk<'_, '_> {
                 } else {
                     &self.tally.subtrees
                 };
-                WalkTally::add(cell, count_nodes(&styled), ms);
+                let nodes = count_nodes(&styled);
+                WalkTally::add(cell, nodes, ms);
+                if !svg && nodes > self.tally.largest.get().0 {
+                    self.tally.largest.set((nodes, Some(node)));
+                }
             }
             return styled;
         }
