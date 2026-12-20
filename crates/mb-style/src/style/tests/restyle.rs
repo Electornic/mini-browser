@@ -276,6 +276,20 @@ fn pseudo_elements_that_count_follow_the_counters_before_them() {
 }
 
 #[test]
+fn generated_content_reading_the_class_through_a_custom_property_follows_it() {
+    // No selector reads the class and the sheet's `content` is a `var()`:
+    // only the resolved content shows that `::before` reads `attr(class)`.
+    let mut page = Page::new(
+        r#"<html><body><div id="d"><p id="p" class="old">x</p></div><p id="q" class="k">y</p></body></html>"#,
+        "p { --label: attr(class) } p::before { content: var(--label) } div { --far: attr(class) } #q::after { content: var(--far, 'none') }",
+    );
+    for (id, class) in [("p", "new"), ("q", "kk"), ("d", "x"), ("p", "")] {
+        page.class(id, class);
+        assert!(page.frame().is_partial(), "{id} {class}");
+    }
+}
+
+#[test]
 fn the_class_text_moving_without_its_tokens_restyles_what_reads_it_whole() {
     let mut page = Page::new(
         r#"<html><body><p id="p" class="a b">x</p><b id="q">y</b></body></html>"#,

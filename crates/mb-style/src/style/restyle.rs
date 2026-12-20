@@ -15,7 +15,7 @@
 //!
 //! Counters: every node walked takes its list marker from this pass's
 //! counters, and an element whose `::before`/`::after` changed or read a
-//! counter last time is matched again (what is kept of a pseudo-element
+//! counter or an attribute last time is matched again (what is kept of a pseudo-element
 //! can't replay its counters); subtrees that hold a list or set a counter
 //! are walked even when nothing in them changed.
 //!
@@ -48,9 +48,9 @@ pub struct KeptStyle {
     /// these even when nothing in them changed — the counters run through
     /// lists, and an `<svg>` is styled again each time.
     must_walk: HashSet<NodeId>,
-    /// Elements whose `::before`/`::after` changed or read a counter: a
-    /// partial pass matches them again, as what it keeps of them can't
-    /// replay their counters.
+    /// Elements whose `::before`/`::after` changed or read a counter, or
+    /// read an attribute (perhaps through a `var()`): a partial pass
+    /// matches them again, as what it keeps of them can't replay those.
     counter_hosts: HashSet<NodeId>,
     root: NodeId,
     root_font_size: f32,

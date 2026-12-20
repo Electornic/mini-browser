@@ -46,10 +46,10 @@ pub(crate) struct CounterState {
     list_depth: usize,
     /// How deep inside a `display: none` element the walk is.
     hidden: usize,
-    /// Elements whose `::before`/`::after` changed or read a counter this
-    /// pass (compat round 8 3단계: a partial pass matches these again —
-    /// their pseudo-elements' counters can't be replayed from what it
-    /// keeps).
+    /// Elements whose `::before`/`::after` changed or read a counter, or
+    /// read an attribute, this pass (compat round 8 3단계: a partial pass
+    /// matches these again — their pseudo-elements' counters and
+    /// attributes can't be replayed from what it keeps).
     pub(crate) pseudo_hosts: std::collections::HashSet<NodeId>,
 }
 
@@ -261,7 +261,9 @@ impl CounterState {
     }
 
     /// `content` with its `counter()`/`counters()` turned into text, read
-    /// from a pseudo-element of `host`. A counter not in scope is made (on
+    /// from a pseudo-element of `host` (a host whose content reads counters
+    /// or an attribute — maybe through a `var()` no sheet shows — is noted
+    /// in `pseudo_hosts`). A counter not in scope is made (on
     /// the pseudo-element, value 0) as CSS Lists 3 says.
     pub(crate) fn resolve_content(
         &mut self,
@@ -271,7 +273,7 @@ impl CounterState {
         if items.iter().any(|item| {
             matches!(
                 item,
-                ContentItem::Counter { .. } | ContentItem::Counters { .. }
+                ContentItem::Counter { .. } | ContentItem::Counters { .. } | ContentItem::Attr(_)
             )
         }) {
             self.pseudo_hosts.insert(host);
