@@ -1742,3 +1742,18 @@ fn a_percentage_height_is_no_boundary() {
     };
     assert!(!partial_view(&page("short"), &page("tall"), css).is_partial());
 }
+
+#[test]
+fn a_table_cell_is_no_boundary() {
+    // The cell is laid out against its own 20px, then grows to its row:
+    // alone it would lay its content out against the row's height.
+    let css = "td { padding: 0 } .a { width: 100px; height: 20px; overflow: hidden } \
+               .b { height: 100px } .half { height: 50%; width: 30px } .wide { width: 60px }";
+    let page = |class: &str| {
+        format!(
+            r#"<html><body><table><tr><td class="a"><div class="half {class}">x</div></td>
+               <td class="b">tall</td></tr></table></body></html>"#
+        )
+    };
+    assert!(!partial_view(&page(""), &page("wide"), css).is_partial());
+}

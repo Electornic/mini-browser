@@ -271,10 +271,15 @@ pub fn is_layout_boundary_style(node: &style::StyledNode) -> bool {
             keyword(node, "position").as_deref(),
             Some("absolute" | "fixed")
         )
-        && !matches!(
-            keyword(node, "display").as_deref(),
-            Some("inline" | "inline-block" | "inline-flex" | "inline-grid" | "contents" | "none")
-        )
+        // Table parts are sized and laid out by their table (a cell grows
+        // to its row after its content is laid out against its own height).
+        && !keyword(node, "display").is_some_and(|d| {
+            matches!(
+                d.as_str(),
+                "inline" | "inline-block" | "inline-flex" | "inline-grid" | "contents" | "none"
+            ) || d.starts_with("table")
+                || d.starts_with("inline-table")
+        })
 }
 
 fn position(layout_box: &layout::LayoutBox) -> Option<String> {
