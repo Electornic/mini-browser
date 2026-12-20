@@ -576,7 +576,11 @@ pub(super) fn resolve_generated(
             Some(Value::Content(content)) => {
                 let mut counters = cascade.counters.borrow_mut();
                 Some(crate::css::ContentValue {
-                    items: counters.resolve_content(&content.items, node_id),
+                    items: counters.resolve_content(
+                        &content.items,
+                        content.alt.as_deref(),
+                        node_id,
+                    ),
                     alt: content.alt.clone(),
                 })
             }
@@ -650,7 +654,7 @@ fn pseudo_box(
     {
         let mut counters = cascade.counters.borrow_mut();
         counters.apply_pseudo(&values, node_id);
-        content.items = counters.resolve_content(&content.items, node_id);
+        content.items = counters.resolve_content(&content.items, content.alt.as_deref(), node_id);
     }
     values.insert("content".to_string(), Value::Content(content.clone()));
     values

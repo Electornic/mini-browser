@@ -101,10 +101,6 @@ pub struct ClassReach {
     by_class: HashMap<String, Reach>,
     /// What any class change reaches (`[class…]`, `attr(class)`).
     any_class: Reach,
-    /// Some rule sets or reads counters or quotes (or `content` holds a
-    /// `var()`): what an element's `::before`/`::after` shows depends on
-    /// the elements before it, so no part of the pass can be kept.
-    counters: bool,
 }
 
 impl ClassReach {
@@ -113,39 +109,19 @@ impl ClassReach {
         let mut reach = ClassReach::default();
         for rule in rules {
             for declaration in &rule.declarations {
-                if declaration.name.starts_with("counter-") || declaration.name == "all" {
-                    reach.counters = true;
+                if declaration.name != "content" {
+                    continue;
                 }
-                if declaration.name == "content" {
-                    match &declaration.value {
-                        Value::Content(content) => {
-                            let items = content.items.iter().chain(content.alt.iter().flatten());
-                            for item in items {
-                                match item {
-                                    ContentItem::Counter { .. }
-                                    | ContentItem::Counters { .. }
-                                    | ContentItem::Quote(_) => reach.counters = true,
-                                    ContentItem::Attr(name)
-                                        if name.eq_ignore_ascii_case("class") =>
-                                    {
-                                        reach.any_class.own = true;
-                                    }
-                                    _ => {}
-                                }
-                            }
-                        }
-                        Value::Unparsed { .. } => reach.counters = true,
-                        // Inherited `content` can bring an inline
-                        // `style`'s counters, which no sheet shows.
-                        Value::Keyword(keyword)
-                            if matches!(
-                                keyword.to_ascii_lowercase().as_str(),
-                                "inherit" | "unset" | "revert" | "revert-layer"
-                            ) =>
-                        {
-                            reach.counters = true;
-                        }
-                        _ => {}
+                if let Value::Content(content) = &declaration.value {
+                    let reads_class = content
+                        .items
+                        .iter()
+                        .chain(content.alt.iter().flatten())
+                        .any(|item| {
+                            matches!(item, ContentItem::Attr(name) if name.eq_ignore_ascii_case("class"))
+                        });
+                    if reads_class {
+                        reach.any_class.own = true;
                     }
                 }
             }
@@ -169,13 +145,6 @@ impl ClassReach {
             self.by_class.entry(class.clone()).or_default().merge(reach);
         }
         self.any_class.merge(&other.any_class);
-        self.counters |= other.counters;
-    }
-
-    /// Whether some rule sets or reads counters or quotes (no partial
-    /// style pass then).
-    pub fn reads_counters(&self) -> bool {
-        self.counters
     }
 
     /// What any change of the `class` attribute's text can restyle — the
@@ -354,7 +323,6 @@ mod tests {
         assert!(r.of_class("x").siblings);
         assert!(r.of_class("mixed").own && r.of_class("MIXED").own);
         assert!(r.of_class("nowhere").is_empty());
-        assert!(!r.reads_counters());
     }
 
     #[test]
@@ -372,14 +340,5 @@ mod tests {
         );
         assert!(reach("i.k::before { content: 'x' }").of_class("k").own);
         assert!(reach("::-webkit-scrollbar.k {}").of_class("k").is_empty());
-    }
-
-    #[test]
-    fn counters_and_quotes_are_noted() {
-        assert!(reach("li { counter-increment: x }").reads_counters());
-        assert!(reach("q::before { content: open-quote }").reads_counters());
-        assert!(reach("h2::before { content: counter(s) }").reads_counters());
-        assert!(!reach("h2::before { content: 'x' }").reads_counters());
-        assert!(reach("li::before { content: inherit }").reads_counters());
     }
 }

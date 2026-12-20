@@ -512,3 +512,40 @@ fn a_typed_value_reaches_the_kept_style_pass() {
     );
     assert_eq!(browser.check_view_against_whole(), Ok(()));
 }
+
+#[test]
+fn a_page_whose_style_passes_run_whole_stops_keeping_them_for_a_while() {
+    // Keeping a pass copies the styled tree; after three partial passes in
+    // a row ran whole, the next rebuilds keep none — then try again.
+    let html = r#"<html><body><p id=p class=a>one</p><p id=q>two</p></body></html>"#;
+    let mut browser = window_page(html, ".on { color: rgb(200, 0, 0) }");
+    let restyle = |browser: &mut BrowserState, script: &str| {
+        browser.js.execute(script).unwrap();
+        frame(browser);
+        browser.last_view_report().restyle
+    };
+    for n in 0..3 {
+        let text = format!("document.getElementById('q').textContent = 'text {n}'");
+        assert!(matches!(
+            restyle(&mut browser, &text),
+            Some(mb_page::style::Restyle::Whole(_))
+        ));
+    }
+    let mut flips = 0;
+    let mut partial = None;
+    while partial.is_none() && flips < 20 {
+        flips += 1;
+        let class = if flips % 2 == 0 { "a" } else { "a on" };
+        let script = format!("document.getElementById('p').className = '{class}'");
+        if let Some(outcome) = restyle(&mut browser, &script) {
+            partial = Some((flips, outcome));
+        }
+        assert_eq!(browser.check_view_against_whole(), Ok(()));
+    }
+    // Eight rebuilds keep nothing, the ninth keeps a pass, the tenth
+    // starts from it.
+    assert!(
+        matches!(partial, Some((10, mb_page::style::Restyle::Partial { .. }))),
+        "{partial:?}"
+    );
+}

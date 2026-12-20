@@ -201,13 +201,6 @@ fn what_it_cannot_tell_runs_whole() {
     );
     page.document.touch();
     assert_eq!(page.frame(), Restyle::Whole("not only attributes changed"));
-    // Counters anywhere in the sheets: whole.
-    let mut page = Page::new(PAGE, "li { counter-increment: n } .x { color: red }");
-    page.class("l0", "x");
-    assert_eq!(
-        page.frame(),
-        Restyle::Whole("the sheets use counters or quotes")
-    );
     // A class on the root that moves its font size: whole.
     let mut page = Page::new(PAGE, "html.big { font-size: 30px } p { font-size: 2rem }");
     let root = root_of(&page.document);
@@ -244,17 +237,80 @@ fn counters_an_inline_style_sets_still_count() {
 }
 
 #[test]
-fn inherited_content_with_an_inline_counter_runs_whole() {
-    // `content: inherit` can take an inline `style`'s `counter()`.
+fn inherited_content_with_an_inline_counter_is_matched_again() {
+    // `content: inherit` can take an inline `style`'s `counter()`: the
+    // second item's `::before` read a counter, so it is matched again.
     let mut page = Page::new(
         r#"<html><body><ol><li id="a">a</li><li style="content: counter(list-item)">b</li></ol></body></html>"#,
         "li::before { content: inherit } .gone { display: none }",
     );
     page.class("a", "gone");
-    assert_eq!(
-        page.frame(),
-        Restyle::Whole("the sheets use counters or quotes")
+    assert!(page.frame().is_partial());
+    page.class("a", "");
+    assert!(page.frame().is_partial());
+}
+
+#[test]
+fn pseudo_elements_that_count_follow_the_counters_before_them() {
+    // enwiki's shape: counters in sheets (`.hlist`, references), a class
+    // change before them that moves what they count — and one far from
+    // them that doesn't.
+    let html = r#"<html><body><p id="far">far</p>
+        <div class="hlist"><ul><li id="h0">a</li><li id="h1">b</li><li id="h2">c</li></ul></div>
+        <ol class="refs"><li id="r0">x</li><li id="r1">y</li></ol>
+        <h2 id="t0">one</h2><h2 id="t1">two</h2></body></html>"#;
+    let css = "body { counter-reset: sec } h2 { counter-increment: sec }         h2::before { content: counter(sec) '. ' }         .hlist li::after { content: ' · ' counter(list-item) }         .refs li::before { content: '[' counters(list-item, '.') ']' }         .gone { display: none } .on { color: red } .skip { counter-increment: sec 2 }";
+    let mut page = Page::new(html, css);
+    for (id, class) in [
+        ("far", "on"),
+        ("h0", "gone"),
+        ("r0", "gone"),
+        ("t0", "skip"),
+        ("h0", ""),
+        ("t0", "gone"),
+        ("far", ""),
+    ] {
+        page.class(id, class);
+        assert!(page.frame().is_partial(), "{id} {class}");
+    }
+}
+
+#[test]
+fn generated_content_reading_the_class_through_a_custom_property_follows_it() {
+    // No selector reads the class and the sheet's `content` is a `var()`:
+    // only the resolved content shows that `::before` reads `attr(class)`.
+    let mut page = Page::new(
+        r#"<html><body><div id="d"><p id="p" class="old">x</p></div><p id="q" class="k">y</p></body></html>"#,
+        "p { --label: attr(class) } p::before { content: var(--label) } div { --far: attr(class) } #q::after { content: var(--far, 'none') }",
     );
+    for (id, class) in [("p", "new"), ("q", "kk"), ("d", "x"), ("p", "")] {
+        page.class(id, class);
+        assert!(page.frame().is_partial(), "{id} {class}");
+    }
+}
+
+#[test]
+fn alternative_text_reading_the_class_through_a_custom_property_follows_it() {
+    let mut page = Page::new(
+        r#"<html><body><p id="p" class="old">x</p></body></html>"#,
+        "p { --label: 'icon' / attr(class) } p::before { content: var(--label) }",
+    );
+    for class in ["new", "", "last"] {
+        page.class("p", class);
+        assert!(page.frame().is_partial(), "{class}");
+    }
+}
+
+#[test]
+fn a_counter_written_deep_in_a_hidden_subtree_counts_once_it_shows() {
+    let mut page = Page::new(
+        r#"<html><body><div id="w" class="gone"><div><div><span id="inc">i</span></div></div></div><p id="r">r</p></body></html>"#,
+        "body { counter-reset: n } .gone { display: none } #inc::before { content: ''; counter-increment: n } #r::after { content: counter(n) }",
+    );
+    for class in ["", "gone", ""] {
+        page.class("w", class);
+        assert!(page.frame().is_partial(), "{class}");
+    }
 }
 
 #[test]
@@ -354,6 +410,23 @@ fn fuzz(css: &str, mut seed: u64) {
     assert!(partial > 100, "{partial}");
 }
 
+/// Counters in the sheets, read and changed by pseudo-elements.
+const CSS_COUNTERS: &str = "
+body { counter-reset: n }
+li { counter-increment: n }
+li::before { content: counter(n) '. ' }
+.x::after { content: ' ' counters(list-item, '.') }
+.big { counter-increment: n 3 }
+.mark::before { content: counter(n); counter-increment: n }
+";
+
+#[test]
+fn random_class_frames_match_a_whole_pass_with_counters() {
+    for seed in [3, 0xc0ffee] {
+        fuzz(&format!("{CSS}\n{CSS_COUNTERS}"), seed);
+    }
+}
+
 #[test]
 fn random_class_frames_match_a_whole_pass_under_wider_sheets() {
     for seed in [1, 0xfeed, 0xdead_beef, 77] {
@@ -410,4 +483,27 @@ fn an_inline_svg_is_styled_again_each_time() {
         page.document.get(svg).map(|n| &n.node_type),
         Some(NodeType::Element(_))
     ));
+}
+
+#[test]
+fn a_deep_tree_styles_partly_and_wholly_in_a_small_stack() {
+    // The pass recurses once per level (the parser keeps 256): a debug
+    // build's frames for it stay small (`style_node`), on a thread with
+    // less stack than a test thread's 2 MiB.
+    std::thread::Builder::new()
+        .stack_size(1536 * 1024)
+        .spawn(|| {
+            let depth = 250;
+            let html = format!(
+                r#"<html><body>{}<b id="deep">x</b>{}</body></html>"#,
+                "<span>a ".repeat(depth),
+                "</span>".repeat(depth)
+            );
+            let mut page = Page::new(&html, ".on { color: red }");
+            page.class("deep", "on");
+            assert!(page.frame().is_partial());
+        })
+        .unwrap()
+        .join()
+        .unwrap();
 }
