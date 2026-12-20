@@ -1,6 +1,6 @@
 # 10차 조사 — 커뮤니티·동영상·지도 사이트는 어디서 막히나
 
-> 상태: **측정 준비 (2026-12-21)** — 도구(이 문서와 같은 PR)만 들어갔다. 맥북 측정 결과·원인별 묶음·고칠 순서는 측정 뒤 이 문서에 채운다. 이번 일은 조사만 한다 — 고치는 작업은 사용자가 순서를 정한 뒤.
+> 상태: **측정 끝 (`s10-0`, 2026-12-21, 맥북, main ddeef0b)** — 결과·원인별 묶음·고칠 순서 제안은 아래. 도구는 PR #53. 이번 일은 조사만 했다 — 고치는 작업은 사용자가 순서를 정한 뒤.
 
 사용자가 직접 열어 보니 네이버 블로그·유튜브 같은 곳은 "아예 안 된다"(2026-12-21). 3차 코퍼스 25곳은 포털·뉴스·문서 위주라 커뮤니티·동영상·지도가 없다. 이 사이트들은 콘솔 에러 없이 막히는 경우가 많다 — 플레이어가 `MediaSource`·`canPlayType` 을 물어보고 "지원하지 않는 브라우저" 를 띄우거나, 지도가 WebGL 컨텍스트를 못 얻어 아무것도 안 그리거나, 블로그가 글을 `<iframe>` 안에 넣는다. 그래서 콘솔 분류(`compat-js-apis.tsv`)에 더해 **페이지 스크립트가 어떤 API 를 부르는지**와 **최종 문서에 어떤 요소가 있는지**를 같이 모은다.
 
@@ -68,10 +68,78 @@ robots.txt 가 막은 사이트는 `skipped` 로 남고 측정하지 않는다(�
 
 **저작권·예의**: 실사이트 HTML/JS/스크린샷은 `compat-cache/` 에만. 이 문서에는 측정치와 API 이름·짧은 판정만 적는다.
 
-## 결과
+## TL;DR
 
-(측정 뒤)
+- 19곳 중 **대체로 되는 곳은 3곳**(dcinside·fmkorea·clien). 일부 3곳(ruliweb·soop·kakaomap), 껍데기·빈 화면 9곳, 사이트가 막은 곳 4곳(robots 3·403 1).
+- 동영상·지도의 첫 에러는 **영상·WebGL 자체가 아니라 작은 빠진 API** 다: `performance.timing`(youtube·youtube-watch·chzzk·twitch), `MessageChannel`(youtube 둘), `Path2D`(twitch), `XPathResult`(googlemaps), `WebGLRenderingContext` 이름(kakaomap), `document.write`(ruliweb·kakaomap), `document.scripts`(ruliweb), `classList.replace`(dcinside). 각각 하루 안쪽이고, 막혀 있던 스크립트가 어디까지 더 가는지 다음 측정에서 보인다.
+- **네이버 블로그는 본문이 `<iframe>` 안**에 있다. 엔진은 iframe 문서를 불러오지도 그리지도 않는다 — 큰 일(L).
+- **instagram·threads 는 에러 없이 빈 화면**이다. 스크립트 6개는 다 끝났다. 이 자료로는 원인을 모른다 → 작은 진단부터.
+- 실제 재생(`MediaSource`·코덱)과 지도 그리기(WebGL·2D 캔버스 그리기)는 모든 동영상·지도 사이트가 이름을 부르지만 가장 큰 일이다. 에이전트 브라우저([concept.md](concept.md))에는 재생보다 제목·목록·버튼이 먼저라, 순서는 뒤로 둔다.
 
-## 원인별 묶음 · 고칠 순서
+## 결과 (`s10-0`)
 
-(측정 뒤)
+녹화 15곳(robots `Disallow: /` 로 naverblog-home·x·reddit 은 방문 안 함). 로그인·동의 화면으로 넘어간 곳은 없다. 수치는 오프라인 재생 기준.
+
+| 사이트 | HTTP | result | 요소(전체/화면) | 글 | 판정 | 첫 에러 |
+|---|---|---|---|---:|---|---|
+| naverblog | 302 | ok | 0 / 0 | 0 | 빈 화면 | — (본문이 iframe) |
+| instagram | 200 | ok | 0 / 0 | 0 | 껍데기만(로고) | — |
+| threads | 200 | ok | 0 / 0 | 0 | 빈 화면 | — |
+| dcinside | 200 | ok* | 239 / 70 | 457 | 대체로 됨 | `classList.replace` 없음 |
+| fmkorea | 200 | settle-timeout | 209 / 83 | 138 | 대체로 됨(메뉴 글자 거의 안 보임) | 페이지 쪽 `length` of undefined |
+| theqoo | 403 | blocked | — | — | 차단 | — |
+| ruliweb | 200 | ok | 741 / 114 | 610 | 일부(머리글 겹침, 큰 빈칸) | `document.write` 없음, `document.scripts` 없음 |
+| clien | 200 | ok* | 386 / 150 | 154 | 대체로 됨 | — |
+| youtube | 200 | ok | 0 / 0 | 0 | 껍데기만(회색 자리표시) | `performance.timing` 없음 → `webcomponents-sd.js` 에서 `prototype` of undefined → `MessageChannel` 없음 |
+| youtube-watch | 200 | settle-timeout | 1 / 1 | 0 | 껍데기만 | youtube 와 같음 + 플레이어 `createElement` 안 에러 |
+| chzzk | 200 | ok | 2 / 2 | 4 | 껍데기만("잠시 후 다시 시도") | `performance.timing` 없음 |
+| twitch | 200 | ok | 0 / 0 | 0 | 껍데기만 | `Path2D` 없음, `performance.timing` 없음 |
+| soop | 301 | ok* | 42 / 41 | 31 | 일부(재생 기준) | — |
+| navermap | 301 | ok* | 4 / 4 | 4 | 껍데기만("일시적인 서비스 오류") | `maps3-gl.js` not a function, 캡차 스크립트의 NUL 바이트 |
+| kakaomap | 200 | ok | 35 / 35 | 31 | 일부(검색창·버튼, 지도 없음) | `sdk.js` not a function, `document.write`, `WebGLRenderingContext` 없음 |
+| googlemaps | 200 | ok | 10 / 10 | 0 | 껍데기만(지도 없음, 아이콘이 한자로) | `XPathResult` 없음 |
+
+요소: youtube-watch 에 `<video>` 1, googlemaps 에 `<canvas>` 4, naverblog 의 iframe 1개가 `blog.naver.com`(본문). 커뮤니티의 iframe 은 대부분 광고.
+
+`api_refs10`(코드에 이름이 있다 — 실행됐다는 뜻은 아님): 동영상·지도 7곳 모두 `MediaSource`, 지도 셋과 youtube·chzzk 은 WebGL, 거의 모든 곳이 `MessageChannel`·`requestIdleCallback`·`crypto.subtle`·`userAgentData`·`serviceWorker`·iframe 문서.
+
+**읽을 때 주의**
+- soop 은 재생에서 요청 10개가 캐시에 없어 녹화(요소 570·글 308)보다 나쁘다.
+- chzzk(2)·navermap(6)은 조사 캐시가 보내지 않은 POST 등 요청이 있다. 오류 안내가 그 때문일 수 있다.
+- naverblog 는 `naver_diary` 가 `naverofficial` 로 넘어갔다(목록과 다른 블로그). 판정에는 상관없다 — 본문 iframe 구조는 같다.
+- 분류기는 위 빠진 API 에러들을 `page-bug` 로 셌다(`compat-js-apis.tsv` 에 없는 이름). 이 문서의 "첫 에러" 는 엔진 코드를 보고 다시 판정한 것이다(아래 근거).
+
+## 원인별 묶음
+
+노력: S 하루 이내 · M 며칠 · L 한 주+ · XL 그 이상.
+
+| # | 원인 | 막는 곳 | 엔진 지금 | 노력 |
+|---|---|---|---|---|
+| A1 | `performance.timing` 객체 없음 | youtube·youtube-watch·chzzk·twitch (첫 에러) | 이름표만 `measure()` 용으로 있음(`performance_boot.js` `TIMING_NAMES`), 객체 없음 | S |
+| A2 | `MessageChannel` 없음 | youtube·youtube-watch (거의 모든 곳이 이름을 부름) | 없음 | S |
+| A3 | `classList.replace` 없음 | dcinside | `add`·`remove`·`toggle`·`contains` 만 | S |
+| A4 | `document.scripts` 없음 | ruliweb | 없음 | S |
+| A5 | `Path2D`, `WebGLRenderingContext` 이름, `XPathResult` 없음 | twitch · kakaomap · googlemaps | 없음 (`getContext("webgl")` 은 `null`) | S (껍데기 정의) · `document.evaluate` 실제 XPath 는 M |
+| A6 | `document.write` 없음 | ruliweb·kakaomap (광고·SDK 가 스크립트를 꽂음) | 없음 | M (로드 뒤 쓰기는 S, 파서 도중 쓰기가 어려움) |
+| B | iframe 문서를 불러오지·그리지 않음 | **naverblog 본문**, 광고·임베드 | 빈 대체 상자 | L (문서·스타일·레이아웃·JS 영역·클릭이 따로) |
+| C | 빈 화면인데 에러 없음 | instagram·threads | — | 진단 S → 원인에 따라 |
+| D | 2D 캔버스가 아무것도 안 그림 | googlemaps(캔버스 4), soop, 플레이어 UI | 상태만 들고 그림 없음 | L |
+| E | WebGL | navermap·kakaomap·googlemaps·chzzk | 없음 | XL |
+| F | 영상 재생(`MediaSource`·코덱·디코드) | 동영상 전부 | 없음, `canPlayType` 늘 `""` | XL |
+| G | 레이아웃 | fmkorea 메뉴 글자, ruliweb 머리글 겹침 | — | 사이트마다 따로 볼 일 |
+| — | 사이트가 막음 | x·reddit·naverblog-home(robots), theqoo(403) | 엔진 밖 | 조사 대상 아님 |
+
+A 묶음의 근거(main ddeef0b): `performance_boot.js` 에 `timing` 속성이 없고, `dom_bootstrap.js` 의 `classList` 는 네 메서드뿐, `document.write`·`document.scripts`·`MessageChannel`·`Path2D`·`XPathResult`·`WebGLRenderingContext` 는 `crates/mb-page/src/js` 어디에도 정의가 없다.
+
+A 를 고쳐도 youtube 가 다 그려진다는 보장은 없다. 첫 에러 뒤에 무엇이 오는지는 고친 뒤 재야 보인다(youtube 는 셋이 이어서 나온다). 다만 A 는 각각 작고, youtube·chzzk·twitch 의 시작 스크립트가 지금 맨 앞에서 멈춘다는 점은 분명하다.
+
+## 고칠 순서 제안
+
+1. **A 묶음(A1–A5)** — PR 하나나 둘, 1–2일. 고친 뒤 `s10-1` 로 다시 재서 youtube·chzzk·twitch·googlemaps·kakaomap 이 어디까지 가는지 본다. 사용자가 말한 "유튜브가 아예 안 됨" 에 가장 싸게 다가가는 길.
+2. **C 진단** — instagram·threads 가 왜 비는지(어떤 스크립트가 무엇을 기다리다 멈추나). S.
+3. **A6 `document.write`** — 로드 뒤 쓰기부터. M.
+4. **B iframe 문서** — 네이버 블로그를 살리는 길. 설계 문서부터(L). 그 전에 모바일 블로그(`m.blog.naver.com`, iframe 없음)가 되는지 한 번 재 보면 범위를 줄일 수 있다.
+5. **D 2D 캔버스 그리기** — 지도 타일·플레이어 UI. L.
+6. **E·F** — 지금은 하지 않는 쪽을 권한다. 대신 `<video>` 자리에 "재생 안 됨" 자리표시와 제목·링크를 두는 정도가 에이전트에는 충분하다.
+
+WPT 퍼센트(CSS 레이아웃)와는 겹치지 않는다. 이 조사가 찾은 막힘은 대부분 JS API 쪽이다.
