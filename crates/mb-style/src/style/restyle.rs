@@ -242,6 +242,8 @@ fn subtree_counts(node: &StyledNode) -> bool {
 thread_local! {
     /// Nodes a partial pass went through without keeping them whole.
     pub(crate) static WALKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// The last partial walk's profile detail (round 9 1c′).
+    pub(crate) static LAST_WALK: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
 }
 
 const COUNTERS_MET: &str = "a pass the counters seemed not to reach met counters";
@@ -351,10 +353,25 @@ pub fn restyle_tree(
                         quiet,
                         aborted: std::cell::Cell::new(None),
                         restyled: std::cell::Cell::new(0),
+                        tally: WalkTally::default(),
                     };
                     let fresh = Rc::new(CustomScope::default());
-                    let styled = mb_dom::profile::time_block("style::restyle_walk", || {
-                        walk.node(root, tree, None, &fresh, &fresh, false, false)
+                    // What the walk went through (MB_PROFILE, compat round 9
+                    // 1c′): yna's walks took ~120 ms with one node matched and
+                    // the lists skipped made no difference.
+                    let styled = mb_dom::profile::time_block_detail(
+                        "style::restyle_walk",
+                        || {
+                            walk.tally
+                                .describe(quiet, pseudo_counted, &plan, &must_walk)
+                        },
+                        || walk.node(root, tree, None, &fresh, &fresh, false, false),
+                    );
+                    #[cfg(test)]
+                    LAST_WALK.with(|last| {
+                        *last.borrow_mut() =
+                            walk.tally
+                                .describe(quiet, pseudo_counted, &plan, &must_walk)
                     });
                     if let Some(reason) = walk.aborted.get() {
                         return Err(reason);
@@ -709,6 +726,70 @@ struct Walk<'a, 'c> {
     quiet: bool,
     aborted: std::cell::Cell<Option<&'static str>>,
     restyled: std::cell::Cell<usize>,
+    tally: WalkTally,
+}
+
+/// What a partial walk went through, for its profile line (compat round 9
+/// 1c′). Counted always (a few adds a node); timed only under MB_PROFILE.
+#[derive(Default)]
+struct WalkTally {
+    /// Nodes walked and kept (their values as they were).
+    kept: std::cell::Cell<usize>,
+    /// Nodes matched again on their own.
+    matched: std::cell::Cell<usize>,
+    /// Subtrees styled whole (an `<svg>`, a node whose subtree the plan
+    /// names, everything after an abort), their nodes and time.
+    svgs: std::cell::Cell<(usize, usize, f64)>,
+    subtrees: std::cell::Cell<(usize, usize, f64)>,
+}
+
+impl WalkTally {
+    fn add(cell: &std::cell::Cell<(usize, usize, f64)>, nodes: usize, ms: f64) {
+        let (n, total, t) = cell.get();
+        cell.set((n + 1, total + nodes, t + ms));
+    }
+
+    fn describe(
+        &self,
+        quiet: bool,
+        pseudo_counted: bool,
+        plan: &Plan,
+        must_walk: &HashSet<NodeId>,
+    ) -> String {
+        let (svgs, svg_nodes, svg_ms) = self.svgs.get();
+        let (subs, sub_nodes, sub_ms) = self.subtrees.get();
+        let quiet = if quiet {
+            "quiet".to_string()
+        } else if pseudo_counted {
+            "not quiet: a pseudo-element counts".to_string()
+        } else {
+            let in_lists = plan
+                .nodes
+                .iter()
+                .chain(&plan.subtrees)
+                .chain(&plan.written)
+                .filter(|node| must_walk.contains(node))
+                .count();
+            format!("not quiet: {in_lists} planned nodes on the lists' walk")
+        };
+        format!(
+            "kept {} matched {} svg {svgs} ({svg_nodes} nodes, {svg_ms:.1}ms) \
+             whole subtrees {subs} ({sub_nodes} nodes, {sub_ms:.1}ms) above {} {quiet}",
+            self.kept.get(),
+            self.matched.get(),
+            plan.above.len(),
+        )
+    }
+}
+
+fn count_nodes(node: &StyledNode) -> usize {
+    let mut stack = vec![node];
+    let mut n = 0;
+    while let Some(at) = stack.pop() {
+        n += 1;
+        stack.extend(at.children.iter());
+    }
+    n
 }
 
 impl Walk<'_, '_> {
@@ -731,6 +812,7 @@ impl Walk<'_, '_> {
             Some(NodeType::Element(element)) if element.tag_name == "svg");
         if all || svg || self.plan.subtrees.contains(&node) || self.aborted.get().is_some() {
             self.restyled.set(self.restyled.get() + 1);
+            let started = (cfg!(test) || mb_dom::profile::enabled()).then(std::time::Instant::now);
             let styled = style_tree_inner(
                 self.document,
                 node,
@@ -742,6 +824,15 @@ impl Walk<'_, '_> {
             );
             if self.quiet && subtree_counts(&styled) {
                 self.aborted.set(Some(COUNTERS_MET));
+            }
+            if let Some(started) = started {
+                let ms = started.elapsed().as_secs_f64() * 1000.0;
+                let cell = if svg {
+                    &self.tally.svgs
+                } else {
+                    &self.tally.subtrees
+                };
+                WalkTally::add(cell, count_nodes(&styled), ms);
             }
             return styled;
         }
@@ -772,6 +863,7 @@ impl Walk<'_, '_> {
         let mut olds = old_children.into_iter();
         let (own, old_values) = if matched {
             self.restyled.set(self.restyled.get() + 1);
+            self.tally.matched.set(self.tally.matched.get() + 1);
             (Own::Match, Some(old_values))
         } else {
             let node_type = if self.plan.written.contains(&node) {
@@ -781,6 +873,7 @@ impl Walk<'_, '_> {
             } else {
                 node_type
             };
+            self.tally.kept.set(self.tally.kept.get() + 1);
             (
                 Own::Kept {
                     node_type,

@@ -848,3 +848,25 @@ fn a_change_inside_a_list_item_keeps_the_markers_it_walks_through() {
         assert!(page.frame().is_partial(), "{id} {class}");
     }
 }
+
+fn last_walk() -> String {
+    crate::style::restyle::LAST_WALK.with(|w| w.borrow().clone())
+}
+
+#[test]
+fn a_partial_walk_says_what_it_went_through() {
+    // The profile line behind yna's ~120 ms walks (compat round 9 1c′).
+    let mut page = Page::new(PAGE, CSS);
+    page.class("b0", "mark");
+    assert!(page.frame().is_partial());
+    let walk = last_walk();
+    // The inline <svg> is styled again whole; the change is outside lists.
+    assert!(walk.contains("matched 1 "), "{walk}");
+    assert!(walk.contains("svg 1 ("), "{walk}");
+    assert!(walk.ends_with(" quiet"), "{walk}");
+    // A change inside a list: not quiet, and it says why.
+    page.class("l1", "big");
+    assert!(page.frame().is_partial());
+    let walk = last_walk();
+    assert!(walk.contains("planned nodes on the lists' walk"), "{walk}");
+}
