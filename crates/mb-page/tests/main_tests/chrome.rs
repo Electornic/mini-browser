@@ -119,7 +119,7 @@ fn collects_image_commands_from_layout_tree() {
             url: net::Url::parse("http://example.com/pixel.png").unwrap(),
             width: 1,
             height: 1,
-            pixels: vec![0xFF0000],
+            pixels: std::sync::Arc::new(vec![0xFF0000]),
         },
     );
 
@@ -143,7 +143,7 @@ fn collects_image_commands_from_layout_tree() {
             height: 8.0,
             source_width: 1,
             source_height: 1,
-            pixels: std::rc::Rc::new(vec![0xFF0000]),
+            pixels: std::sync::Arc::new(vec![0xFF0000]),
             source_x: 0.0,
             source_y: 0.0,
             tile: None,

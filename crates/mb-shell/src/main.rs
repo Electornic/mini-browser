@@ -16,6 +16,19 @@ fn main() {
     // shell — `BrowserState` only sees an `Arc<dyn Fn()>` and stays
     // free of winit dependencies.
     let mut wake_registered = false;
+    // Frees the views rebuilds let go of, off the frame's thread (compat
+    // round 8 1d′ — enwiki ~34 ms, daum ~28 ms a rebuilt frame that the
+    // next frame used to wait for). A view still shared, or a failed send,
+    // is freed after the frame is presented, as before.
+    let (retired_views, freeing) = std::sync::mpsc::channel::<mb_page::view::DocumentView>();
+    let freer = std::thread::Builder::new()
+        .name("view-free".into())
+        .spawn(move || {
+            for view in freeing {
+                drop(view);
+            }
+        })
+        .ok();
 
     if let Err(error) = window::run("mini-browser", 800, 600, |frame, input, wake| {
         if !wake_registered {
@@ -48,10 +61,18 @@ fn main() {
         profile::time_block("frame::rasterize_into", || {
             frame.present_scene(&scene);
         });
-        // Free the view a rebuild let go of once the frame is shown, not
-        // before (compat round 8 1d — enwiki ~31 ms a rebuilt frame).
+        // Free the view a rebuild let go of on the freeing thread, or once
+        // the frame is shown (compat round 8 1d, 1d′).
         if let Some(retired) = browser.take_retired_view() {
-            frame.after_present(move || drop(retired));
+            match std::rc::Rc::try_unwrap(retired) {
+                Ok(view) if freer.is_some() => {
+                    if let Err(unsent) = retired_views.send(view) {
+                        frame.after_present(move || drop(unsent.0));
+                    }
+                }
+                Ok(view) => frame.after_present(move || drop(view)),
+                Err(shared) => frame.after_present(move || drop(shared)),
+            }
         }
         // The input method: on in a text field / the address bar, off in
         // a password field (compat round 5 1e).

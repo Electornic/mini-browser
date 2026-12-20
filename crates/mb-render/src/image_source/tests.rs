@@ -168,7 +168,7 @@ fn data_images_decode_with_their_natural_size() {
     assert!(image.width > 0 && image.height > 0);
     // Cached: the same pixels come back.
     let again = data_image(svg).unwrap();
-    assert!(Rc::ptr_eq(&image.pixels, &again.pixels));
+    assert!(std::sync::Arc::ptr_eq(&image.pixels, &again.pixels));
     assert!(data_image("data:image/png;base64,bm90IGFuIGltYWdl").is_none());
     assert!(data_image("https://example.com/a.png").is_none());
 }

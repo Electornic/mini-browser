@@ -522,7 +522,7 @@ fn favicon_paints_in_tab_strip_and_indents_title() {
         url: net::Url::parse("http://example.com/icon.png").unwrap(),
         width: 1,
         height: 1,
-        pixels: vec![0xC0FFEE],
+        pixels: std::sync::Arc::new(vec![0xC0FFEE]),
     });
     let commands = browser.display_list(800, 600, &input::WindowInput::default());
 

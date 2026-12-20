@@ -75,7 +75,7 @@ pub struct StyledNode {
     /// An inline `<svg>`'s document (compat round 7 3e): its descendants
     /// are styled and serialized here instead of being `children` — the
     /// `<svg>` is one replaced box for layout, painted from this markup.
-    pub svg: Option<Rc<InlineSvg>>,
+    pub svg: Option<std::sync::Arc<InlineSvg>>,
 }
 
 /// `::before` or `::after`.
@@ -658,7 +658,7 @@ fn style_tree_inner(
             document,
             &mut cascade.svg_ids.borrow_mut(),
         )
-        .map(Rc::new);
+        .map(std::sync::Arc::new);
         node.children = Vec::new();
     }
     node
