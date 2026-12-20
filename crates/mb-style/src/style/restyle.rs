@@ -458,9 +458,22 @@ fn plan(
     if document.has_shadow_roots() {
         return Err("shadow trees");
     }
-    let changes = document
+    // An attribute written and put back to its value at the mark changed
+    // nothing a selector or a value reads (compat round 9 1d — yna's lazy
+    // images take `src` off and set the same one again, and every such
+    // frame ran whole).
+    let changes: Vec<(NodeId, String, Option<String>)> = document
         .attribute_changes()
-        .ok_or("not only attributes changed")?;
+        .ok_or("not only attributes changed")?
+        .iter()
+        .filter(|(node, name, before)| {
+            document
+                .element_data(*node)
+                .map(|element| element.attributes.get(name.as_str()).map(String::as_str))
+                != Some(before.as_deref())
+        })
+        .cloned()
+        .collect();
     // A text field's typed value is read only by selectors that say so
     // (`[value]`, `:placeholder-shown`, `:invalid`, `:dir()` — 7차 4e's
     // `reads_control_value`) and `attr(value)`: with no such rule it is
@@ -518,7 +531,7 @@ fn plan(
             &mut plan,
         )?;
     }
-    for (node, name, before) in changes {
+    for (node, name, before) in &changes {
         plan.written.insert(*node);
         if name != "class" {
             let mut reach = Reach::default();

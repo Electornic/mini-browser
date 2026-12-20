@@ -6,6 +6,7 @@
 
 원래 자리: `AGENTS.md` "Build / Test / Lint Commands" 의 기준선 줄(2026-12-06 까지). 앞으로 테스트 수가 바뀌면 `AGENTS.md` 의 한 줄을 고치고 여기에 한 줄을 덧붙인다(최신이 위).
 
+- 2026-12-20 **9차 1d′ 지웠다 같은 값으로 되돌린 속성은 바뀜이 아님**(`r9-same-value-attr`) — 2019: +1 — `mb-style` `style::tests::restyle` +1(`an_attribute_taken_off_and_put_back_is_no_change`). yna 의 지연 그림이 `src`·`srcset` 을 지웠다 같은 값으로 다시 써서 전체 스타일로 가던 프레임.
 - 2026-12-20 **9차 1d 전체 스타일로 보낸 속성 이름 진단**(`r9-whole-attr-diag`) — 2018: +1 — `mb-style` `style::tests::restyle` +1(`the_profile_names_the_attributes_that_sent_a_pass_whole`). MB_PROFILE 의 `style::restyle_plan` 줄 뒤에 전체 패스로 보낸 속성 이름·횟수·첫 요소(셋까지).
 - 2026-12-20 **9차 1c⁗ `[class*=…]` 같은 class 글 조건은 답이 바뀔 때만 닿음**(`r9-class-attr-reach`) — 2017: +2 — `mb-style` `style::tests::restyle` +2(`a_body_class_no_class_substring_selector_reads_leaves_the_page_alone`·`random_class_frames_match_a_whole_pass_under_class_substring_selectors`). 바꾼 단언 2: `css::class_reach` 의 `[class~=z]`·`[class^=z] span` 이 이제 아무 class 변화가 아니라 조건의 답이 바뀔 때만 닿음. 클라우드 리눅스에선 `inline_lines` 4개가 여전히 실패(글꼴 환경), 병렬 실행에서 `forms::input_keydown_handler_submits_through_this_form` 가 가끔 실패(혼자 돌리면 통과).
 - 2026-12-20 **9차 1c‴ 모든 자손에 닿는 변화가 어느 선택자 때문인지 진단**(`r9-reach-why`) — 2015: +1 — `mb-style` `css::class_reach` +1(`a_reach_to_every_descendant_keeps_a_selector_that_made_it`). 바꾼 단언 1: `style::tests::restyle` `the_largest_whole_subtree_is_named_with_why` 가 이유 뒤 선택자(`.dark *`)까지 봄. 클라우드 리눅스에선 `inline_lines` 4개가 여전히 실패(글꼴 환경).

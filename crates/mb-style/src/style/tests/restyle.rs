@@ -219,6 +219,33 @@ fn the_profile_names_the_attributes_that_sent_a_pass_whole() {
 }
 
 #[test]
+fn an_attribute_taken_off_and_put_back_is_no_change() {
+    // yna's lazy images (compat round 9 1d): `src` and `srcset` go and
+    // come back with the same value in the frame the body's class moves.
+    let html = r#"<html><body id="body" class="b"><div class="x">
+<picture><source id="so" srcset="a.webp"><img id="im" class="entered" src="a.png"></picture>
+</div><p id="p">t</p></body></html>"#;
+    let css = ".up .x { color: red } img[src$=png] { width: 10px } [srcset] { order: 2 }";
+    let mut page = Page::new(html, css);
+    page.attr("im", "src", None);
+    page.attr("so", "srcset", None);
+    page.attr("im", "src", Some("a.png"));
+    page.attr("so", "srcset", Some("a.webp"));
+    page.attr("body", "class", Some("b up"));
+    assert!(page.frame().is_partial());
+    // Put back on its own: nothing moved, the pass is partial too.
+    page.attr("im", "src", None);
+    page.attr("im", "src", Some("a.png"));
+    assert!(page.frame().is_partial());
+    // Another value still sends the pass whole.
+    page.attr("im", "src", Some("b.jpg"));
+    assert_eq!(
+        page.frame(),
+        Restyle::Whole("an attribute the pass may read otherwise changed")
+    );
+}
+
+#[test]
 fn what_it_cannot_tell_runs_whole() {
     let mut page = Page::new(PAGE, CSS);
     page.attr("box", "checked", Some(""));
