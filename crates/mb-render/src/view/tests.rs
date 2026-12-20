@@ -1990,3 +1990,153 @@ fn an_unbounded_change_names_what_each_ancestor_misses() {
     let found = style_changes(&before.layout_root, &after.layout_root).boundaries;
     assert!(found.would_hold() && found.misses.is_empty(), "{found:?}");
 }
+
+// The layout cache (compat round 9 2단계 C1 — `layout::reuse`): a whole
+// layout after a frame that could not lay out partly takes the boxes that
+// hold no change from the last frame's view. Each step against a whole
+// build.
+
+/// The view of each page from the one before, with the cache on, checked
+/// against a whole build; and how many boxes each step took.
+fn reused_steps(pages: &[String], css_source: &str) -> Vec<(PartialOutcome, u64)> {
+    layout::reuse::force(Some(true));
+    struct Off;
+    impl Drop for Off {
+        fn drop(&mut self) {
+            layout::reuse::force(None);
+        }
+    }
+    let _off = Off;
+    let sheet = css::parse(css_source).unwrap();
+    let mut view = page_view(&pages[0], css_source);
+    let mut steps = Vec::new();
+    for page in &pages[1..] {
+        let document = html::parse(page).unwrap();
+        let Updated {
+            view: next,
+            layout: outcome,
+            ..
+        } = update_document_view(
+            view,
+            StyleKeep::No,
+            &document,
+            std::slice::from_ref(&sheet),
+            400,
+            300,
+            None,
+            &HashMap::new(),
+            style::InteractionState::default(),
+        )
+        .unwrap();
+        let taken = if outcome.is_partial() {
+            0
+        } else {
+            layout::reuse::last_taken().0
+        };
+        let whole = page_view(page, css_source);
+        assert_same_views(&next, &whole, &format!("{page} ({outcome:?})"));
+        steps.push((outcome, taken));
+        view = next;
+    }
+    steps
+}
+
+const REUSE_CSS: &str = "body { margin: 8px } section { margin: 12px 0; padding: 4px } \
+     .tall { padding-top: 30px } .wide { margin-left: 20px } .hide { display: none } \
+     .rel { position: relative; top: 5px; left: 3px } .pin { position: absolute; top: 2px; right: 4px } \
+     .fix { position: fixed; bottom: 0; left: 0 } .flt { float: left; width: 50px; height: 20px } \
+     .clr { clear: both } .row { display: flex } .row > div { flex: 1 1 auto } \
+     .pct { height: 50% } .clamp { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 1; overflow: hidden } \
+     .mt { margin-top: 30px } .big { font-size: 24px } .box60 { height: 60px } .short .box60 { height: 30px }";
+
+/// A page of sections with no boundary anywhere: `heads[i]` goes on
+/// section `i`'s first paragraph, `outer[i]` on the section itself (its
+/// values reach what is under it), `cell` on the first flex item's text
+/// (the item beside it takes another width).
+fn sections_with(heads: &[&str], outer: &[&str], cell: &str) -> String {
+    // A fixed child of the body: the body is a taffy leaf (as on daum,
+    // korea-kr and yna), laid out by the legacy block flow.
+    let mut body = String::from("<html><body><i class=\"fix\">top</i>");
+    let row = format!(
+        "<div class=\"row\"><div><p class=\"{cell}\">a</p></div><div><p>b b b b b</p><p>c</p></div></div>"
+    );
+    let inner = [
+        "<p>plain text that wraps around a few times in a narrow box</p><p>second</p>",
+        "<div><p>nested <b>bold</b></p><div class=\"rel\"><p>moved</p></div></div>",
+        "<div class=\"flt\">f</div><p>beside a float</p><p class=\"clr\">cleared</p>",
+        row.as_str(),
+        "<div style=\"position: relative\"><p>with a pin</p><i class=\"pin\">x</i></div>",
+        "<div class=\"clamp\"><p>one line</p><p>two lines</p></div>",
+        "<div class=\"box60\"><div class=\"pct\"><p>half</p></div></div>",
+        "<p>last <i class=\"fix\">fixed</i></p>",
+    ];
+    for (i, html) in inner.iter().enumerate() {
+        let head = heads.get(i).copied().unwrap_or("");
+        let class = outer.get(i).copied().unwrap_or("");
+        body.push_str(&format!(
+            "<section id=\"s{i}\" class=\"{class}\"><p class=\"{head}\">head {i}</p>{html}</section>"
+        ));
+    }
+    body.push_str("</body></html>");
+    body
+}
+
+fn sections(heads: &[&str]) -> String {
+    sections_with(heads, &[], "")
+}
+
+#[test]
+fn a_whole_layout_takes_the_unchanged_sections_from_the_last_frame() {
+    let pages = [
+        sections(&[]),
+        sections(&["tall"]),
+        sections(&["tall", "", "", "", "", "", "", "big"]),
+    ];
+    let steps = reused_steps(&pages, REUSE_CSS);
+    for (outcome, taken) in &steps {
+        assert!(!outcome.is_partial(), "{steps:?}");
+        assert!(*taken >= 5, "{steps:?}");
+    }
+}
+
+#[test]
+fn random_frames_with_the_layout_cache_stay_the_whole_builds() {
+    // A fixed pseudo-random walk (no rand crate): each step moves one or
+    // two classes on the sections, their first paragraphs or the flex
+    // item's text.
+    let heads = [
+        "", "tall", "wide", "hide", "rel", "mt", "big", "clr", "pct", "pin",
+    ];
+    let outers = ["", "big", "wide", "short", "tall", "rel", "hide"];
+    let mut state: u64 = 0x2545_f491_4f6c_dd1d;
+    let mut next = || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state
+    };
+    let (mut head, mut outer, mut cell) = (vec![""; 8], vec![""; 8], "");
+    let mut pages = vec![sections_with(&head, &outer, cell)];
+    for _ in 0..60 {
+        for _ in 0..=(next() % 2) {
+            let at = (next() % 8) as usize;
+            match next() % 3 {
+                0 => head[at] = heads[(next() % heads.len() as u64) as usize],
+                1 => outer[at] = outers[(next() % outers.len() as u64) as usize],
+                _ => cell = ["", "big", "tall"][(next() % 3) as usize],
+            }
+        }
+        pages.push(sections_with(&head, &outer, cell));
+    }
+    let steps = reused_steps(&pages, REUSE_CSS);
+    let taken: u64 = steps.iter().map(|(_, t)| t).sum();
+    assert!(taken > 60, "{steps:?}");
+}
+
+#[test]
+fn the_layout_cache_is_off_unless_asked() {
+    layout::reuse::force(Some(false));
+    let view = page_view(&sections(&[]), REUSE_CSS);
+    layout::reuse::force(None);
+    assert!(view.layout_records.is_empty());
+}

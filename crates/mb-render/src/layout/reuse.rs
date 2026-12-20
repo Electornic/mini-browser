@@ -1,5 +1,5 @@
-// What a cross-frame layout cache could take from the last frame (compat
-// round 9 2단계 C0 — a diagnostic; nothing is reused yet).
+// What a cross-frame layout cache takes from the last frame (compat round
+// 9 2단계: C0 measures it, C1 takes it).
 //
 // A frame whose changes have no layout boundary above them lays the whole
 // page out again (`view::partial`). Most of that time is the measure
@@ -10,11 +10,25 @@
 // back. Under `MB_PROFILE` the view says which nodes changed
 // ([`with_changed`]) and `layout_via_taffy` prints how the measure time
 // splits between such clean leaves and the rest.
+//
+// C1 (`MB_LAYOUT_REUSE=1` for now): the leaf is mostly the whole page
+// (`<body>`), so the reuse is one level in — a block container's in-flow
+// child (`block::layout_block_flow`). Each frame records, for every such
+// child it lays out, the inputs it had (its container's content width,
+// the containing-block height) and where it sat then ([`Record`]). The
+// next frame whose layout runs whole hands the old view's tree in
+// ([`with_source`]); a child that holds no change and meets the same
+// inputs takes its old box out of that tree — moved, not copied — and
+// shifts it to where it goes now. Where the old box sits in the old view
+// (`Record` coordinates are the ones of the layout that made it; boxes
+// move afterwards — a taffy leaf into place, an absolute box against its
+// containing block) is read from the old box itself, so the record holds
+// only what doesn't move: sizes and offsets inside the box.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
-use super::BoxKey;
+use super::{BoxKey, LayoutBox, box_styled_node, shift_layout_subtree};
 use crate::dom::NodeType;
 use crate::style::StyledNode;
 
@@ -38,6 +52,11 @@ struct Leaf {
 }
 
 std::thread_local! {
+    static SOURCE: RefCell<Option<Source>> = const { RefCell::new(None) };
+    static RECORDS: RefCell<Option<HashMap<BoxKey, Record>>> = const { RefCell::new(None) };
+    static TAKEN: Cell<(u64, u64)> = const { Cell::new((0, 0)) };
+    static CLAMPED: Cell<bool> = const { Cell::new(false) };
+    static FORCED: Cell<Option<bool>> = const { Cell::new(None) };
     static CHANGED: RefCell<Option<Changed>> = const { RefCell::new(None) };
     static UNDER_BLOCKING: Cell<bool> = const { Cell::new(false) };
     static LEAVES: RefCell<Vec<Leaf>> = const { RefCell::new(Vec::new()) };
@@ -60,6 +79,34 @@ pub fn with_changed<R>(changed: Changed, layout: impl FnOnce() -> R) -> R {
 
 fn active() -> bool {
     CHANGED.with(|c| c.borrow().is_some())
+}
+
+/// Whether the layout running is under a blocking site (a node whose own
+/// values or children changed): nothing under it is the same as before.
+pub(super) fn under() -> bool {
+    UNDER_BLOCKING.with(Cell::get)
+}
+
+/// Run `layout` with "under a blocking site" set to `on` — a taffy leaf's
+/// measure runs with the state its leaf was made in.
+pub(super) fn with_under<R>(on: bool, layout: impl FnOnce() -> R) -> R {
+    let before = UNDER_BLOCKING.with(|u| u.replace(on));
+    let out = layout();
+    UNDER_BLOCKING.with(|u| u.set(before));
+    out
+}
+
+/// Run `layout` (`node`'s children) with "under a clamp" set when `node`
+/// clamps its lines: the clamp rewrites the boxes below it after they are
+/// laid out, so the old ones are not what a layout makes.
+pub(super) fn under_clamp<R>(clamps: bool, layout: impl FnOnce() -> R) -> R {
+    if !clamps {
+        return layout();
+    }
+    let before = CLAMPED.with(|c| c.replace(true));
+    let out = layout();
+    CLAMPED.with(|c| c.set(before));
+    out
 }
 
 /// Build `node`'s children with "under a blocking site" set when `node`
@@ -181,4 +228,270 @@ fn name_of(node: &StyledNode) -> String {
         NodeType::Text(_) => "#text".into(),
         _ => "#node".into(),
     }
+}
+
+/// Whether C1 runs (`MB_LAYOUT_REUSE=1`; off by default until it is
+/// measured on real sites).
+pub fn enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    FORCED.with(Cell::get).unwrap_or_else(|| {
+        *ON.get_or_init(|| std::env::var("MB_LAYOUT_REUSE").is_ok_and(|v| v == "1"))
+    })
+}
+
+/// [`enabled`] set on this thread whatever the environment says (`None`:
+/// the environment again) — for tests.
+pub fn force(on: Option<bool>) {
+    FORCED.with(|f| f.set(on));
+}
+
+/// How many boxes (and boxes in them) the last layout with a source on
+/// this thread took from it.
+pub fn last_taken() -> (u64, u64) {
+    TAKEN.with(Cell::get)
+}
+
+/// What one in-flow block child's layout had and made, in the coordinates
+/// of that layout.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Record {
+    /// The container's content width (the child's `parent_width`).
+    parent_width: f32,
+    /// The containing-block height its children resolved against.
+    cb_height: Option<f32>,
+    /// The container's content x and the flow cursor before and after.
+    parent_x: f32,
+    start: f32,
+    end: f32,
+    /// The box's content rect as laid out.
+    content: super::Rect,
+    /// Laid out more than once in a frame with other inputs or sizes: the
+    /// old box may be any of them.
+    ambiguous: bool,
+}
+
+impl Record {
+    fn same_layout(&self, other: &Record) -> bool {
+        let rel = |r: &Record| {
+            (
+                r.start - r.content.y,
+                r.end - r.content.y,
+                r.parent_x - r.content.x,
+            )
+        };
+        self.parent_width == other.parent_width
+            && self.cb_height == other.cb_height
+            && self.content.width == other.content.width
+            && self.content.height == other.content.height
+            && rel(self) == rel(other)
+    }
+}
+
+/// The records of a view's layout, kept for the next frame.
+#[derive(Debug, Clone, Default)]
+pub struct Records(HashMap<BoxKey, Record>);
+
+impl Records {
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// `newer`'s records over these (a partial layout: the boxes it laid
+    /// out again come with new ones, the rest stand).
+    pub fn updated_with(mut self, newer: Records) -> Records {
+        self.0.extend(newer.0);
+        self
+    }
+}
+
+/// Run `layout`, collecting the records it makes (empty when C1 is off).
+pub fn recording<R>(layout: impl FnOnce() -> R) -> (R, Records) {
+    if !enabled() {
+        return (layout(), Records::default());
+    }
+    let outer = RECORDS.with(|r| r.borrow_mut().replace(HashMap::new()));
+    let out = layout();
+    let made = RECORDS.with(|r| std::mem::replace(&mut *r.borrow_mut(), outer));
+    (out, Records(made.unwrap_or_default()))
+}
+
+/// What a whole layout may take boxes from: the old view's tree, its
+/// records, and what changed since.
+pub struct Source {
+    root: LayoutBox,
+    paths: HashMap<BoxKey, Option<Vec<usize>>>,
+    records: Records,
+}
+
+impl Source {
+    pub fn new(root: LayoutBox, records: Records) -> Self {
+        let mut paths: HashMap<BoxKey, Option<Vec<usize>>> = HashMap::new();
+        let mut stack: Vec<(&LayoutBox, Vec<usize>)> = vec![(&root, Vec::new())];
+        while let Some((layout_box, path)) = stack.pop() {
+            if let Some(node) = box_styled_node(layout_box) {
+                paths
+                    .entry(BoxKey::of(node))
+                    .and_modify(|p| *p = None)
+                    .or_insert_with(|| Some(path.clone()));
+            }
+            for (i, child) in layout_box.children.iter().enumerate() {
+                let mut child_path = path.clone();
+                child_path.push(i);
+                stack.push((child, child_path));
+            }
+        }
+        Source {
+            root,
+            paths,
+            records,
+        }
+    }
+}
+
+/// Run `layout` (a whole layout, recording) with `source` to take boxes
+/// from and `changed` to tell which hold no change. Gives back what of
+/// the old tree is left, to free, and how many boxes (and boxes in them)
+/// were taken.
+pub fn with_source<R>(
+    source: Source,
+    changed: Changed,
+    layout: impl FnOnce() -> R,
+) -> (R, LayoutBox, (u64, u64)) {
+    SOURCE.with(|s| *s.borrow_mut() = Some(source));
+    TAKEN.with(|t| t.set((0, 0)));
+    let out = with_changed(changed, layout);
+    let source = SOURCE.with(|s| s.borrow_mut().take()).expect("the source");
+    (out, source.root, TAKEN.with(Cell::get))
+}
+
+/// The old box for in-flow block child `child` of a container laid out at
+/// `parent_x` with content width `parent_width`, moved to `cursor` (which
+/// it advances), when it holds no change and meets the inputs it had.
+pub(super) fn take(
+    child: &StyledNode,
+    parent_x: f32,
+    cursor: &mut f32,
+    parent_width: f32,
+) -> Option<LayoutBox> {
+    if CLAMPED.with(Cell::get) || super::in_intrinsic_probe() || under() {
+        return None;
+    }
+    let key = BoxKey::of(child);
+    let clean = CHANGED.with(|c| c.borrow().as_ref().is_some_and(|c| !c.chain.contains(&key)));
+    if !clean {
+        return None;
+    }
+    let cb_height = super::containing_block_height();
+    SOURCE.with(|s| {
+        let mut s = s.borrow_mut();
+        let source = s.as_mut()?;
+        let record = *source.records.0.get(&key)?;
+        if record.ambiguous || record.parent_width != parent_width || record.cb_height != cb_height
+        {
+            return None;
+        }
+        let path = source.paths.get(&key)?.as_ref()?;
+        let mut slot = &mut source.root;
+        for &step in path {
+            slot = slot.children.get_mut(step)?;
+        }
+        if box_styled_node(slot).map(BoxKey::of) != Some(key)
+            || slot.dimensions.content.width != record.content.width
+            || slot.dimensions.content.height != record.content.height
+        {
+            return None;
+        }
+        let mut taken = std::mem::replace(
+            slot,
+            LayoutBox {
+                box_type: super::BoxType::AnonymousBlock,
+                dimensions: super::Dimensions::default(),
+                children: Vec::new(),
+            },
+        );
+        // Where the box sits now against where its layout put it, then
+        // where it goes.
+        let moved_x = taken.dimensions.content.x - record.content.x;
+        let moved_y = taken.dimensions.content.y - record.content.y;
+        let dx = parent_x - (record.parent_x + moved_x);
+        let dy = *cursor - (record.start + moved_y);
+        if dx != 0.0 || dy != 0.0 {
+            shift_layout_subtree(&mut taken, dx, dy);
+        }
+        *cursor += record.end - record.start;
+        // The records inside it stand for the next frame (their boxes
+        // moved with it, which their own old boxes will show).
+        let mut boxes = 0u64;
+        RECORDS.with(|r| {
+            let mut r = r.borrow_mut();
+            let mut stack = vec![&taken];
+            while let Some(b) = stack.pop() {
+                boxes += 1;
+                if let (Some(made), Some(node)) = (r.as_mut(), box_styled_node(b))
+                    && let Some(old) = source.records.0.get(&BoxKey::of(node))
+                {
+                    note_record(made, BoxKey::of(node), *old);
+                }
+                stack.extend(b.children.iter());
+            }
+        });
+        TAKEN.with(|t| {
+            let (n, inside) = t.get();
+            t.set((n + 1, inside + boxes));
+        });
+        Some(taken)
+    })
+}
+
+/// A fresh layout of in-flow block child `child`: what it had and made.
+pub(super) fn record(
+    child: &StyledNode,
+    parent_x: f32,
+    start: f32,
+    end: f32,
+    parent_width: f32,
+    laid: &LayoutBox,
+) {
+    if CLAMPED.with(Cell::get) || super::in_intrinsic_probe() {
+        return;
+    }
+    RECORDS.with(|r| {
+        if let Some(made) = r.borrow_mut().as_mut() {
+            note_record(
+                made,
+                BoxKey::of(child),
+                Record {
+                    parent_width,
+                    cb_height: super::containing_block_height(),
+                    parent_x,
+                    start,
+                    end,
+                    content: laid.dimensions.content,
+                    ambiguous: false,
+                },
+            );
+        }
+    });
+}
+
+fn note_record(made: &mut HashMap<BoxKey, Record>, key: BoxKey, record: Record) {
+    made.entry(key)
+        .and_modify(|old| {
+            if !old.same_layout(&record) {
+                old.ambiguous = true;
+            }
+        })
+        .or_insert(record);
+}
+
+/// Whether the source can be taken from at all — for the profile line.
+pub(super) fn taken_line() -> Option<String> {
+    SOURCE.with(|s| s.borrow().is_some()).then(|| {
+        let (n, inside) = TAKEN.with(Cell::get);
+        format!("took {n} boxes ({inside} boxes in them) from the last frame")
+    })
 }

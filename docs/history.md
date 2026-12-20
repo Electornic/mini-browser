@@ -6,6 +6,7 @@
 
 원래 자리: `AGENTS.md` "Build / Test / Lint Commands" 의 기준선 줄(2026-12-06 까지). 앞으로 테스트 수가 바뀌면 `AGENTS.md` 의 한 줄을 고치고 여기에 한 줄을 덧붙인다(최신이 위).
 
+- 2026-12-20 **9차 2단계 C1 블록 흐름 레이아웃 캐시**(`r9-c1-block-reuse`, `MB_LAYOUT_REUSE=1` 일 때만) — 2025: +3 — `mb-render` `view::tests` +3(`a_whole_layout_takes_the_unchanged_sections_from_the_last_frame`·`random_frames_with_the_layout_cache_stay_the_whole_builds`·`the_layout_cache_is_off_unless_asked`). `MB_LAYOUT_REUSE=1` 로 workspace 전체를 돌려도 같은 결과(클라우드 `inline_lines` 4개 실패는 글꼴).
 - 2026-12-20 **9차 2단계 C0 레이아웃 캐시가 지난 프레임에서 가져올 수 있는 몫 진단**(`r9-c0-clean-leaves`) — 2022: +3 — `mb-render` `layout::tests::reuse` +3(`leaves_outside_a_change_are_counted_clean`·`leaves_under_a_changed_block_are_not_clean`·`nothing_is_watched_outside_with_changed`). MB_PROFILE 의 `layout::reuse` 줄: 전체 레이아웃에서 바뀜이 없는 경계 잎과 바뀐 잎의 측정 시간·가장 큰 잎.
 - 2026-12-20 **9차 1d′ 지웠다 같은 값으로 되돌린 속성은 바뀜이 아님**(`r9-same-value-attr`) — 2019: +1 — `mb-style` `style::tests::restyle` +1(`an_attribute_taken_off_and_put_back_is_no_change`). yna 의 지연 그림이 `src`·`srcset` 을 지웠다 같은 값으로 다시 써서 전체 스타일로 가던 프레임.
 - 2026-12-20 **9차 1d 전체 스타일로 보낸 속성 이름 진단**(`r9-whole-attr-diag`) — 2018: +1 — `mb-style` `style::tests::restyle` +1(`the_profile_names_the_attributes_that_sent_a_pass_whole`). MB_PROFILE 의 `style::restyle_plan` 줄 뒤에 전체 패스로 보낸 속성 이름·횟수·첫 요소(셋까지).

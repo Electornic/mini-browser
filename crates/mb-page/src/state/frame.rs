@@ -425,7 +425,10 @@ impl BrowserState {
                 drop(document);
                 let changes = previous
                     .map(|before| view::style_changes(&before.layout_root, &shared.layout_root));
+                // A whole layout from the last frame's view may have taken
+                // boxes from it (the layout cache, compat round 9 2단계 C1).
                 let check = (partial.is_some_and(view::PartialOutcome::is_partial)
+                    || (partial.is_some() && layout::reuse::enabled())
                     || restyle.is_some_and(style::Restyle::is_partial))
                 .then(|| self.incremental_check())
                 .flatten();
@@ -457,6 +460,8 @@ impl BrowserState {
                     document_height: 0.0,
                     build_times: view::BuildTimes::default(),
                     stretched_heights: Default::default(),
+                    layout_records: Default::default(),
+                    images_key: 0,
                 })
             }
         }

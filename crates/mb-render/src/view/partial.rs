@@ -104,34 +104,36 @@ pub fn update_document_view(
         restyle,
     };
     let prepared = layout::prepare_owned(styled);
+    let mut old = old;
     let plan = match plan(&old.layout_root, &prepared) {
         Ok(plan) => plan,
         Err(reason) => {
-            let changed = changed_for_profile(&old.layout_root, &prepared);
-            let view = with_changed(changed, || {
-                inputs.lay_out_prepared_and_finish(
-                    prepared,
-                    style_reads_viewport_height,
-                    &mut times,
-                    lap,
-                )
-            });
+            let view = lay_out_whole(
+                &inputs,
+                &mut old,
+                prepared,
+                style_reads_viewport_height,
+                &mut times,
+                lap,
+            );
             return Ok(done(view, old, PartialOutcome::Whole(reason)));
         }
     };
-    let relaid = match relay_out(&inputs, &old.layout_root, &old.stretched_heights, &plan) {
+    let (relaid, relaid_records) = layout::reuse::recording(|| {
+        relay_out(&inputs, &old.layout_root, &old.stretched_heights, &plan)
+    });
+    let relaid = match relaid {
         Ok(relaid) => relaid,
         Err(reason) => {
             drop(plan);
-            let changed = changed_for_profile(&old.layout_root, &prepared);
-            let view = with_changed(changed, || {
-                inputs.lay_out_prepared_and_finish(
-                    prepared,
-                    style_reads_viewport_height,
-                    &mut times,
-                    lap,
-                )
-            });
+            let view = lay_out_whole(
+                &inputs,
+                &mut old,
+                prepared,
+                style_reads_viewport_height,
+                &mut times,
+                lap,
+            );
             return Ok(done(view, old, PartialOutcome::Whole(reason)));
         }
     };
@@ -160,6 +162,8 @@ pub fn update_document_view(
         document_height,
         build_times,
         mut stretched_heights,
+        layout_records,
+        images_key,
     } = old;
     // Heights kept for boxes laid out again are the new layout's.
     for (_, new_box) in &relaid.boxes {
@@ -202,6 +206,10 @@ pub fn update_document_view(
         lap,
     );
     view.stretched_heights = stretched_heights;
+    // The boxes outside the boundaries stand, with their records; the
+    // boundaries' come new.
+    view.layout_records = layout_records.updated_with(relaid_records);
+    view.images_key = images_key;
     let husk = DocumentView {
         commands,
         links,
@@ -218,20 +226,63 @@ pub fn update_document_view(
         document_height,
         build_times,
         stretched_heights: HashMap::new(),
+        layout_records: layout::reuse::Records::default(),
+        images_key: 0,
     };
     Ok(done(view, husk, outcome))
 }
 
-/// Under `MB_PROFILE`, which nodes changed for a whole layout — the
-/// layout's reuse line says how much of it a cache could have taken from
-/// the last frame (compat round 9 2단계 C0).
-fn changed_for_profile(
+/// A whole layout of `prepared` after a frame that could not lay out
+/// partly: with the layout cache on (`layout::reuse`, compat round 9
+/// 2단계 C1), the boxes that hold no change come from `old`'s tree (what
+/// is left of it stays in `old`, to free); under `MB_PROFILE` the reuse
+/// line says how the measure time split (C0).
+fn lay_out_whole(
+    inputs: &ViewInputs<'_>,
+    old: &mut DocumentView,
+    prepared: style::StyledNode,
+    style_reads_viewport_height: bool,
+    times: &mut BuildTimes,
+    lap: std::time::Instant,
+) -> DocumentView {
+    let reuse = layout::reuse::enabled()
+        && !old.layout_records.is_empty()
+        && old.images_key == inputs.images_key();
+    let changed = (reuse || profile::enabled())
+        .then(|| changed_since(&old.layout_root, &prepared))
+        .flatten();
+    let lay_out =
+        || inputs.lay_out_prepared_and_finish(prepared, style_reads_viewport_height, times, lap);
+    match changed {
+        Some(changed) if reuse => {
+            let root = std::mem::replace(
+                &mut old.layout_root,
+                LayoutBox {
+                    box_type: layout::BoxType::AnonymousBlock,
+                    dimensions: layout::Dimensions::default(),
+                    children: Vec::new(),
+                },
+            );
+            let records = std::mem::take(&mut old.layout_records);
+            let (view, left, _) = layout::reuse::with_source(
+                layout::reuse::Source::new(root, records),
+                changed,
+                lay_out,
+            );
+            old.layout_root = left;
+            view
+        }
+        Some(changed) => layout::reuse::with_changed(changed, lay_out),
+        None => lay_out(),
+    }
+}
+
+/// Which nodes changed from the tree `old_root` was laid out from to
+/// `new_root` (`None` when the trees can't be compared).
+fn changed_since(
     old_root: &LayoutBox,
     new_root: &style::StyledNode,
 ) -> Option<layout::reuse::Changed> {
-    if !profile::enabled() {
-        return None;
-    }
     let sites = sites(old_root.styled_node()?, new_root).ok()?;
     let mut changed = layout::reuse::Changed::default();
     for site in &sites {
@@ -245,13 +296,6 @@ fn changed_for_profile(
         }
     }
     Some(changed)
-}
-
-fn with_changed<R>(changed: Option<layout::reuse::Changed>, layout: impl FnOnce() -> R) -> R {
-    match changed {
-        Some(changed) => layout::reuse::with_changed(changed, layout),
-        None => layout(),
-    }
 }
 
 /// Where the old tree is laid out again and patched.
