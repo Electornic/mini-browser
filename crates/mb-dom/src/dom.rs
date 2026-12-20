@@ -545,6 +545,25 @@ impl Document {
         self.touch();
     }
 
+    /// The change log's opacity, to put back after a change that touches
+    /// none of `ids` in the rendered tree — a subtree built or taken apart
+    /// before it is attached, a parse into fresh nodes (compat round 9 1a:
+    /// hani builds markup apart on every scroll frame). `None` when one of
+    /// them is rendered. The revisions still move.
+    fn opacity_apart(&self, ids: &[NodeId]) -> Option<(bool, Option<Opaque>)> {
+        // Already opaque: a touch changes nothing to put back.
+        if self.change_log.is_opaque() {
+            return None;
+        }
+        (!ids.iter().any(|&id| self.is_connected(id))).then(|| self.change_log.opacity())
+    }
+
+    fn settle_apart(&mut self, saved: Option<(bool, Option<Opaque>)>) {
+        if let Some(saved) = saved {
+            self.change_log.restore_opacity(saved);
+        }
+    }
+
     /// How many more nodes fit under [`MAX_DOM_NODES`] (or this
     /// document's lower limit).
     pub fn node_room(&self) -> usize {
@@ -680,11 +699,13 @@ impl Document {
             .get_mut(child)
             .expect("append_child: child id missing from arena");
         child_slot.parent = Some(parent);
+        let apart = self.opacity_apart(&[parent]);
         let parent_slot = self
             .get_mut(parent)
             .expect("append_child: parent id missing from arena");
         parent_slot.children.push(child);
         self.reshape();
+        self.settle_apart(apart);
     }
 
     /// The depth of `id` in its tree (attached or detached): 1 for a root.
@@ -915,6 +936,13 @@ impl Document {
     /// No-op for an already-detached node and for a stale handle.
     #[track_caller]
     pub fn detach(&mut self, id: NodeId) {
+        let apart = self.opacity_apart(&[id]);
+        self.detach_inner(id);
+        self.settle_apart(apart);
+    }
+
+    #[track_caller]
+    fn detach_inner(&mut self, id: NodeId) {
         let parent = self.get(id).and_then(|n| n.parent);
         match parent {
             Some(p) => {
@@ -947,6 +975,7 @@ impl Document {
         if !belongs {
             return false;
         }
+        let apart = self.opacity_apart(&[parent]);
         if let Some(parent_node) = self.get_mut(parent) {
             parent_node.children.retain(|c| *c != child);
         }
@@ -954,6 +983,7 @@ impl Document {
             child_node.parent = None;
         }
         self.reshape();
+        self.settle_apart(apart);
         true
     }
 
@@ -981,10 +1011,12 @@ impl Document {
             self.shadow_hosts.remove(&shadow.root);
             self.tombstone_subtree(shadow.root);
         }
+        let apart = self.opacity_apart(&[id]);
         if let Some(slot) = self.nodes.get_mut(id.index()) {
             *slot = None;
             self.reshape();
         }
+        self.settle_apart(apart);
     }
 
     /// Detach every child of `id` and replace them with a single text node
@@ -1028,7 +1060,9 @@ impl Document {
                 // An equal value keeps the revision (compat round 8 1a).
                 if *s != text {
                     *s = text;
+                    let apart = self.opacity_apart(&[id]);
                     self.touch();
+                    self.settle_apart(apart);
                 }
                 true
             }
@@ -1112,7 +1146,11 @@ impl Document {
         // The revisions still move (live collections can be rooted there);
         // the log stays as it was.
         let rendered = self.is_connected(parent) || moved.iter().any(|&id| self.is_connected(id));
-        let log = (!rendered).then(|| self.change_log.opacity());
+        let log = if rendered {
+            None
+        } else {
+            self.opacity_apart(&[parent])
+        };
         let first = (!self.change_log.is_opaque() && rendered).then(|| {
             let name = |id: NodeId| match self.get(id).map(|n| &n.node_type) {
                 Some(NodeType::Element(e)) => e.tag_name.to_ascii_lowercase(),
@@ -1138,8 +1176,8 @@ impl Document {
             }
         }
         self.reshape();
-        if let Some(log) = log {
-            self.change_log.restore_opacity(log);
+        if log.is_some() {
+            self.settle_apart(log);
         } else if let Some((node, count, parent)) = first {
             self.change_log
                 .name_insert(std::panic::Location::caller(), node, count, parent);
