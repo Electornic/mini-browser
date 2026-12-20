@@ -148,11 +148,34 @@ pub fn layout_prepared_tree(
     viewport_width: f32,
     viewport_height: Option<f32>,
 ) -> LayoutBox {
+    layout_prepared(root, viewport_width, viewport_height, false)
+}
+
+/// [`layout_prepared_tree`] through the legacy block paths only, as a
+/// subtree is laid out under an ancestor taffy hands to them (a table
+/// cell, a grid with template areas — compat round 8 4b): the same
+/// algorithms as there, not taffy's.
+pub fn layout_prepared_tree_legacy(root: &StyledNode, viewport_width: f32) -> LayoutBox {
+    layout_prepared(root, viewport_width, None, true)
+}
+
+/// Whether taffy lays `node`'s box out itself (its descendants may be
+/// leaves); otherwise the legacy paths lay out it and all below it.
+pub fn lays_out_natively(node: &StyledNode) -> bool {
+    taffy_bridge::is_native_block(node)
+}
+
+fn layout_prepared(
+    root: &StyledNode,
+    viewport_width: f32,
+    viewport_height: Option<f32>,
+    legacy: bool,
+) -> LayoutBox {
     inline::with_inline_size_memo(|| {
         block::with_margin_memo(|| {
             flex::with_column_wrap_memo(|| {
                 with_containing_block_height(viewport_height, || {
-                    layout_tree_pass(root, viewport_width, viewport_height)
+                    layout_tree_pass(root, viewport_width, viewport_height, legacy)
                 })
             })
         })
@@ -163,13 +186,17 @@ fn layout_tree_pass(
     root: &StyledNode,
     viewport_width: f32,
     viewport_height: Option<f32>,
+    legacy: bool,
 ) -> LayoutBox {
     // Element roots route through taffy (the bridge's measure-callback
     // boundary handles every shape taffy itself doesn't understand). Only
     // a non-element root (e.g. a stand-alone text node — never produced by
     // current callers) falls back to the legacy block path.
     let mut layout_box = mb_dom::profile::time_block("layout::via_taffy_or_legacy", || {
-        match taffy_bridge::layout_via_taffy(root, viewport_width, viewport_height) {
+        let via_taffy = (!legacy)
+            .then(|| taffy_bridge::layout_via_taffy(root, viewport_width, viewport_height))
+            .flatten();
+        match via_taffy {
             Some(layout) => layout,
             None => {
                 let mut cursor_y = 0.0;

@@ -206,6 +206,10 @@ struct Boundary<'o, 'n> {
     path: Vec<usize>,
     new: &'n style::StyledNode,
     old: &'o style::StyledNode,
+    /// An ancestor is one taffy hands to the legacy paths (a table cell,
+    /// a grid with template areas…): the box was laid out by them, and is
+    /// laid out alone by them again (`layout::lays_out_natively`).
+    legacy: bool,
 }
 
 /// A place where the new styled tree differs from the old.
@@ -448,6 +452,7 @@ fn plan<'o, 'n>(
     let paths = box_paths(old_root);
     let mut boundary_memo: HashMap<Vec<usize>, bool> = HashMap::new();
     let mut boundaries: Vec<Boundary<'o, 'n>> = Vec::new();
+    let mut seen: HashSet<Vec<usize>> = HashSet::new();
     let mut paint_sites: Vec<&Site<'o, 'n>> = Vec::new();
     for site in &sites {
         let node = *site.chain.last().expect("a site has a node");
@@ -500,26 +505,34 @@ fn plan<'o, 'n>(
                 path: box_path.clone(),
                 new: node,
                 old,
+                legacy: !site.chain[..i].iter().all(|a| layout::lays_out_natively(a)),
             })
         });
         let Some(found) = found else {
             return Err("a change with no boundary above it");
         };
-        if !boundaries.iter().any(|b| b.path == found.path) {
+        if seen.insert(found.path.clone()) {
             boundaries.push(found);
         }
     }
-    // A boundary inside another is laid out with it.
-    let all: Vec<Vec<usize>> = boundaries.iter().map(|b| b.path.clone()).collect();
-    boundaries.retain(|b| {
-        !all.iter()
-            .any(|other| other.len() < b.path.len() && b.path.starts_with(other))
-    });
-    let inside_a_boundary = |path: &[usize]| {
-        boundaries
-            .iter()
-            .any(|b| path.len() >= b.path.len() && path.starts_with(&b.path))
-    };
+    // A boundary inside another is laid out with it. In path order an
+    // ancestor comes first and its descendants right after it: one sweep.
+    boundaries.sort_by(|a, b| a.path.cmp(&b.path));
+    let mut kept: Vec<Boundary<'o, 'n>> = Vec::with_capacity(boundaries.len());
+    for boundary in boundaries {
+        if kept
+            .last()
+            .is_some_and(|outer| boundary.path.starts_with(&outer.path))
+        {
+            continue;
+        }
+        kept.push(boundary);
+    }
+    let boundaries = kept;
+    // A path is inside a boundary when one of its prefixes is one.
+    let boundary_paths: HashSet<&[usize]> = boundaries.iter().map(|b| b.path.as_slice()).collect();
+    let inside_a_boundary =
+        |path: &[usize]| (0..=path.len()).any(|n| boundary_paths.contains(&path[..n]));
     let mut patches = Vec::new();
     let mut patched_keys: HashSet<BoxKey> = HashSet::new();
     for site in paint_sites {
@@ -604,6 +617,7 @@ fn lay_out_alone(
     node: &style::StyledNode,
     width: f32,
     height: Option<f32>,
+    legacy: bool,
 ) -> (LayoutBox, bool) {
     let px = |v: f32| css::Value::Length(v, css::Unit::Px);
     let mut overrides: Vec<(&str, css::Value)> = vec![
@@ -628,7 +642,13 @@ fn lay_out_alone(
         alone.specified_values.insert(name.to_string(), value);
     }
     // A subtree of a prepared tree: not prepared again.
-    inputs.with_layout_context(|| layout::layout_prepared_tree(&alone, width, None))
+    inputs.with_layout_context(|| {
+        if legacy {
+            layout::layout_prepared_tree_legacy(&alone, width)
+        } else {
+            layout::layout_prepared_tree(&alone, width, None)
+        }
+    })
 }
 
 fn relay_out(
@@ -654,13 +674,20 @@ fn relay_out(
                 boundary.new,
                 old_border.width,
                 Some(old_border.height),
+                boundary.legacy,
             )
         } else if stretched_in_its_row(parent, boundary.new) {
             // Its row is as tall as before if its content didn't grow past
             // it, and it didn't shrink from being what made the row that
             // tall (the content height laid out alone, kept from the last
             // time, else measured on the old tree).
-            let (content, read) = lay_out_alone(inputs, boundary.new, old_border.width, None);
+            let (content, read) = lay_out_alone(
+                inputs,
+                boundary.new,
+                old_border.width,
+                None,
+                boundary.legacy,
+            );
             read_viewport_height |= read;
             let content_height = border_box(&content).height;
             heights.insert(BoxKey::of(boundary.new), content_height);
@@ -674,8 +701,13 @@ fn relay_out(
                 let old_content = match old_heights.get(&key) {
                     Some(height) => *height,
                     None => {
-                        let (old_alone, read) =
-                            lay_out_alone(inputs, boundary.old, old_border.width, None);
+                        let (old_alone, read) = lay_out_alone(
+                            inputs,
+                            boundary.old,
+                            old_border.width,
+                            None,
+                            boundary.legacy,
+                        );
                         read_viewport_height |= read;
                         border_box(&old_alone).height
                     }
@@ -688,10 +720,17 @@ fn relay_out(
                     boundary.new,
                     old_border.width,
                     Some(old_border.height),
+                    boundary.legacy,
                 )
             }
         } else {
-            lay_out_alone(inputs, boundary.new, old_border.width, None)
+            lay_out_alone(
+                inputs,
+                boundary.new,
+                old_border.width,
+                None,
+                boundary.legacy,
+            )
         };
         read_viewport_height |= read_height;
         // The result check: the same box, the same size.
@@ -743,6 +782,18 @@ pub fn same_but_rounding<T: std::fmt::Debug>(a: &T, b: &T) -> Result<(), String>
         let mut out = Vec::new();
         let mut i = 0;
         while i < bytes.len() {
+            // A quoted string (text, a URL) is compared as it is: its
+            // digits are not coordinates.
+            if bytes[i] == b'"' {
+                let start = i;
+                i += 1;
+                while i < bytes.len() && bytes[i] != b'"' {
+                    i += if bytes[i] == b'\\' { 2 } else { 1 };
+                }
+                i = (i + 1).min(bytes.len());
+                out.push((false, &text[start..i]));
+                continue;
+            }
             let starts_number = bytes[i].is_ascii_digit()
                 || (bytes[i] == b'-' && bytes.get(i + 1).is_some_and(u8::is_ascii_digit));
             let start = i;
@@ -759,6 +810,7 @@ pub fn same_but_rounding<T: std::fmt::Debug>(a: &T, b: &T) -> Result<(), String>
                 out.push((true, &text[start..i]));
             } else {
                 while i < bytes.len()
+                    && bytes[i] != b'"'
                     && !bytes[i].is_ascii_digit()
                     && !(bytes[i] == b'-' && bytes.get(i + 1).is_some_and(u8::is_ascii_digit))
                 {

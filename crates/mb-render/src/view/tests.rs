@@ -1658,6 +1658,10 @@ fn same_but_rounding_lets_only_the_last_bits_differ() {
     assert!(same_but_rounding(&at(-1.0), &at(1.0)).is_err());
     assert!(same_but_rounding(&Some("a"), &Some("b")).is_err());
     assert!(same_but_rounding(&vec![1, 2], &vec![1, 2, 3]).is_err());
+    // Text and links are compared as they are, digits and all.
+    assert!(same_but_rounding(&Some("1.0001"), &Some("1.0002")).is_err());
+    assert!(same_but_rounding(&"/item/1.0001", &"/item/1.0002").is_err());
+    assert!(same_but_rounding(&("a \"1.0001\" b", 2.0004), &("a \"1.0001\" b", 2.0003)).is_ok());
 }
 
 #[test]
@@ -1756,4 +1760,36 @@ fn a_table_cell_is_no_boundary() {
         )
     };
     assert!(!partial_view(&page(""), &page("wide"), css).is_partial());
+}
+
+#[test]
+fn a_boundary_under_a_legacy_ancestor_is_laid_out_by_the_legacy_paths() {
+    // Inside a table cell taffy hands the subtree to the legacy paths:
+    // laid out alone, the scroller must go the same way (the legacy flex
+    // reads `row-reverse` as a forward row).
+    let css = ".s { display: flex; flex-direction: row-reverse; width: 100px; height: 40px; overflow: hidden } \
+               .s div { width: 20px; height: 20px } .s .wide { width: 40px }";
+    let page = |class: &str| {
+        format!(
+            r#"<html><body><table><tr><td><div class="s"><div class="{class}">a</div><div>b</div></div></td>
+               <td>other</td></tr></table></body></html>"#
+        )
+    };
+    assert!(partial_view(&page(""), &page("wide"), css).is_partial());
+}
+
+#[test]
+fn many_scrollers_changed_at_once_each_lay_out_alone() {
+    let css = ".s { width: 120px; height: 30px; overflow: hidden } .on { font-weight: bold }";
+    let page = |class: &str| {
+        let rows: String = (0..40)
+            .map(|i| format!(r#"<div class="s"><p class="{class}">row {i}</p></div>"#))
+            .collect();
+        format!("<html><body>{rows}</body></html>")
+    };
+    let outcome = partial_view(&page(""), &page("on"), css);
+    assert!(
+        matches!(outcome, PartialOutcome::Partial { boundaries: 40, .. }),
+        "{outcome:?}"
+    );
 }

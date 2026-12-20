@@ -161,11 +161,18 @@ fn layout_code_iterates_children_only_through_flattened_children() {
         .nth(1)
         .and_then(|rest| rest.split("\nfn layout_tree_pass(").next())
         .expect("layout_prepared_tree");
-    assert!(prepared.contains("layout_tree_pass(root,"));
+    assert!(prepared.contains("layout_prepared(root,"));
+    // Both prepared entries go through the one private pass.
+    let pass = entry
+        .split("\nfn layout_prepared(")
+        .nth(1)
+        .and_then(|rest| rest.split("\nfn layout_tree_pass(").next())
+        .expect("layout_prepared");
+    assert!(pass.contains("layout_tree_pass(root,"));
     assert_eq!(
         entry.matches("layout_tree_pass(").count(),
         2,
-        "layout_tree_pass is called only from layout_prepared_tree"
+        "layout_tree_pass is called only from layout_prepared"
     );
     let sources = [
         ("block.rs", include_str!("../block.rs")),

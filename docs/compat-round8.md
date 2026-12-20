@@ -114,6 +114,7 @@ GitHub PR 로 나눠 간다(사용자 규칙: Codex 리뷰가 깨끗해질 때�
   - Codex 1차(2026-12-20): 손질은 두 번 하면 같지 않다(`-webkit-box` 를 블록으로 바꾼 뒤 두 번째에 줄 자르기가 빠짐) — 손질된 트리는 `layout::layout_prepared_tree` 로. 경계 규칙에 그리드의 암묵 열(`auto`, 내용 크기) 막기: `grid-auto-flow: column`, 템플릿보다 넓은 `grid-template-areas`, 템플릿 밖 `grid-column`(줄 번호·span·없는 이름), `repeat(auto-*)` 와 이름 영역. `overflow: clip` 은 서식 맥락을 안 만들어 여백이 겹쳐 지나가므로 경계가 아님.
   - Codex 2차: 내용 키워드 폭(`max-content` 등)의 뿌리는 경계 아님. `%` 높이(`calc` 의 `%` 포함)는 부모 높이가 내용이면 `auto` 라 고정 높이로 볼 수 없어 경계 아님.
   - Codex 3차: 표의 부분(`display: table*`)은 경계 아님 — 칸은 제 높이로 내용을 배치한 뒤 행 높이로 늘어나서, 따로 배치하면 `%` 자손이 달라짐.
+  - Codex 4차: 조상 가운데 taffy 가 옛 길(legacy)에 맡기는 것이 있으면(표 칸, 영역 그리드 등) 그 경계는 옛 길로 따로 배치(`layout::layout_prepared_tree_legacy` — 같은 알고리즘). 경계 중복·중첩 거르기는 경로 정렬 한 번(N² 아님). 같음 검사의 0.001 px 허용은 따옴표 밖 숫자에만(글자·링크 주소는 그대로).
   - 같음 검사: 따로 배치한 서브트리는 원점에서 배치해 옮기므로 좌표의 마지막 자리가 전체 짓기와 다를 수 있다(`1070.2004` 대 `1070.2003`). `MB_INCREMENTAL_CHECK` 와 테스트는 숫자를 0.001 px 안이면 같다고 본다(`view::same_but_rounding`) — 다른 모든 것은 그대로 비교.
   - 합성 벤치(`restyle_bench`, 1280×800, 클라우드): toc 다시 짓기 프레임 가운데값 32.9 → 12.7 ms(레이아웃 21.6 → 2.1, 해제 5.7 → 0.8), toc-paint 34.4 → 11.5 ms, 같음 검사 161 프레임 다름 0. `frame_replay` 는 `partial layout (round 8 4b): N of M frames, whole: 까닭 수` 를 적는다.
 
