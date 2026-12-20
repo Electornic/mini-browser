@@ -102,8 +102,9 @@ pub struct DocumentView {
     /// 9 2단계 C1 — `layout::reuse`), for the next frame to take boxes by;
     /// empty unless `MB_LAYOUT_REUSE=1`.
     pub layout_records: layout::reuse::Records,
-    /// The natural image sizes the layout ran with ([`ViewInputs::images_key`]):
-    /// a next frame with others takes no box from this one.
+    /// The natural image sizes and the font set the layout ran with
+    /// ([`ViewInputs::images_key`]): a next frame with others takes no box
+    /// from this one.
     pub images_key: u64,
 }
 
@@ -370,9 +371,11 @@ impl ViewInputs<'_> {
         view
     }
 
-    /// The natural sizes of the pictures the layout reads, as one number:
-    /// two frames with the same one laid images out at the same sizes
-    /// (compat round 9 2단계 C1). 0 when the layout cache is off.
+    /// The natural sizes of the pictures the layout reads and the font set
+    /// it measures text with, as one number: two frames with the same one
+    /// laid images and text out at the same sizes (compat round 9 2단계 C1;
+    /// the fonts since r9-11, where korea-kr's icon font came in between
+    /// two frames). 0 when the layout cache is off.
     pub(crate) fn images_key(&self) -> u64 {
         use std::hash::{Hash, Hasher};
         if !layout::reuse::enabled() {
@@ -393,6 +396,7 @@ impl ViewInputs<'_> {
         sizes.sort();
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         sizes.hash(&mut hasher);
+        crate::font_system::fonts_key().hash(&mut hasher);
         hasher.finish() | 1
     }
 

@@ -268,7 +268,17 @@ pub struct Record {
     /// Laid out more than once in a frame with other inputs or sizes: the
     /// old box may be any of them.
     ambiguous: bool,
+    /// How many times the box (or a box around it) was moved since it was
+    /// laid out: each move rounds its coordinates once more, so a box moved
+    /// [`MAX_MOVES`] times is laid out again before it moves another time.
+    moves: u8,
 }
+
+/// The moves a taken box may have had before it moves again: each rounds
+/// a coordinate by at most half a unit in the last place, and
+/// `view::same_but_rounding` allows a few (r9-11: kowiki's links 1 unit
+/// off at y ≈ -99,964).
+const MAX_MOVES: u8 = 3;
 
 impl Record {
     fn same_layout(&self, other: &Record) -> bool {
@@ -411,6 +421,10 @@ pub(super) fn take(
         let moved_y = slot.dimensions.content.y - record.content.y;
         let dx = parent_x - (record.parent_x + moved_x);
         let dy = *cursor - (record.start + moved_y);
+        let moves = dx != 0.0 || dy != 0.0;
+        if moves && record.moves >= MAX_MOVES {
+            return None;
+        }
         // A box near the coordinate limit may have been clamped apart from
         // its children (`saturate_layout`): moving it would not undo that
         // (Codex review on PR #45).
@@ -425,7 +439,7 @@ pub(super) fn take(
                 children: Vec::new(),
             },
         );
-        if dx != 0.0 || dy != 0.0 {
+        if moves {
             shift_layout_subtree(&mut taken, dx, dy);
         }
         *cursor += record.end - record.start;
@@ -440,7 +454,11 @@ pub(super) fn take(
                 if let (Some(made), Some(node)) = (r.as_mut(), box_styled_node(b))
                     && let Some(old) = source.records.0.get(&BoxKey::of(node))
                 {
-                    note_record(made, BoxKey::of(node), *old);
+                    let mut kept = *old;
+                    if moves {
+                        kept.moves = kept.moves.saturating_add(1);
+                    }
+                    note_record(made, BoxKey::of(node), kept);
                 }
                 stack.extend(b.children.iter());
             }
@@ -478,6 +496,7 @@ pub(super) fn record(
                     end,
                     content: laid.dimensions.content,
                     ambiguous: false,
+                    moves: 0,
                 },
             );
         }

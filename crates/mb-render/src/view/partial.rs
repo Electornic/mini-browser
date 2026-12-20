@@ -934,6 +934,10 @@ fn relay_out(
 /// so its coordinates are summed in another order than a whole layout's
 /// (`1070.2004` against `1070.2003`): the same layout, not the same bits.
 /// `Err` shows where they part.
+/// How far apart, relative to their size, two numbers may be for
+/// [`same_but_rounding`]: 2⁻²⁰, eight units in the last place of an `f32`.
+const LAST_BITS: f64 = 1.0 / 1_048_576.0;
+
 pub fn same_but_rounding<T: std::fmt::Debug>(a: &T, b: &T) -> Result<(), String> {
     let (a, b) = (format!("{a:?}"), format!("{b:?}"));
     if a == b {
@@ -1003,7 +1007,10 @@ pub fn same_but_rounding<T: std::fmt::Debug>(a: &T, b: &T) -> Result<(), String>
     for (at, (x, y)) in ta.iter().zip(&tb).enumerate() {
         let same = match (x, y) {
             ((true, x), (true, y)) => match (x.parse::<f64>(), y.parse::<f64>()) {
-                (Ok(x), Ok(y)) => (x - y).abs() <= 0.001,
+                // The last bits of an `f32`: a thousandth of a pixel, or
+                // a few units in the last place of a large coordinate
+                // (at y ≈ 100,000 one unit is 0.0078 — r9-11, kowiki).
+                (Ok(x), Ok(y)) => (x - y).abs() <= (x.abs().max(y.abs()) * LAST_BITS).max(0.001),
                 _ => x == y,
             },
             ((false, x), (false, y)) => x == y,

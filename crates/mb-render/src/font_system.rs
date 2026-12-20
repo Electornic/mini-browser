@@ -26,6 +26,17 @@ pub fn shared_swash_cache() -> Option<&'static Mutex<SwashCache>> {
     SHARED_SWASH_CACHE.get()
 }
 
+/// The installed font set, as one number (0 before the first install):
+/// text laid out with one set measures differently with another, so a
+/// layout cache keyed by the style tree also keys on this (compat round 9
+/// 2단계 C1 — a web icon font that came in between two frames).
+pub fn fonts_key() -> u64 {
+    LAST_FONT_HASH
+        .get()
+        .and_then(|slot| slot.lock().ok().and_then(|guard| *guard))
+        .unwrap_or(0)
+}
+
 // Loads `font_data` (web fonts the page declared) plus the macOS system
 // fallbacks (one proportional, one monospace) into the shared cosmic-text
 // `FontSystem` and rebuilds its swash glyph cache. `main` calls this at

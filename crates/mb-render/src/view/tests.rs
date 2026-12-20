@@ -1672,6 +1672,10 @@ fn same_but_rounding_lets_only_the_last_bits_differ() {
     assert!(same_but_rounding(&Some("1.0001"), &Some("1.0002")).is_err());
     assert!(same_but_rounding(&"/item/1.0001", &"/item/1.0002").is_err());
     assert!(same_but_rounding(&("a \"1.0001\" b", 2.0004), &("a \"1.0001\" b", 2.0003)).is_ok());
+    // A large coordinate's last unit is more than a thousandth (r9-11:
+    // kowiki's link at y = -99,964.44 against -99,964.445).
+    assert_eq!(same_but_rounding(&at(-99964.44), &at(-99964.445)), Ok(()));
+    assert!(same_but_rounding(&at(-99964.0), &at(-99964.5)).is_err());
 }
 
 #[test]
@@ -2166,4 +2170,27 @@ fn a_box_once_past_the_coordinate_limit_is_laid_out_again() {
     };
     let css = format!("{REUSE_CSS} .huge {{ height: 33554431px }}");
     reused_steps(&[page("huge"), page(""), page("huge"), page("")], &css);
+}
+
+#[test]
+fn boxes_moved_frame_after_frame_stay_the_whole_build() {
+    // r9-11: a box taken and moved every frame rounds its coordinates once
+    // more each time, so one moved `MAX_MOVES` times is laid out again. A
+    // spacer above the sections takes another height every frame for 30
+    // frames, far down the page: each frame matches a whole build, and
+    // boxes are still taken late in the run.
+    let page = |step: usize| {
+        let spacer = format!(
+            "height: {:.3}px",
+            7.3 + (step * 7919 % 31) as f32 * 1234.567
+        );
+        format!(
+            "<html><body><i class=\"fix\">top</i><div style=\"height: 99000.3px\"></div><div style=\"{spacer}\"></div>\
+             <section><p>one</p><p>two</p></section><section><p>three</p><div class=\"rel\"><p>four</p></div></section></body></html>"
+        )
+    };
+    let pages: Vec<String> = (0..31).map(page).collect();
+    let steps = reused_steps(&pages, REUSE_CSS);
+    let late: u64 = steps[20..].iter().map(|(_, t)| t).sum();
+    assert!(late > 0, "{steps:?}");
 }
