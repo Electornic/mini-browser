@@ -43,6 +43,13 @@
 // properties and whether all were paint-only, boxes that moved.
 // MB_INCREMENTAL_CHECK=1 builds every fast-path frame whole too and counts
 // the differences (round 8 D5).
+// MB_REPLAY_WINDOW=WxH (round 8 4b′, default 800x600 — mb-shell's window)
+// sets the window in CSS px: enwiki's table of contents is a closed
+// dropdown at 800 and a sidebar from 1120.
+// A view a rebuild let go of is freed on a second thread, as mb-shell does
+// since round 8 1d′: "freed" is what the frame's thread still pays (handing
+// it over), "freed off the frame" what the second thread took.
+// MB_REPLAY_FREE_INLINE=1 frees it on the frame's thread, as round 8 1d.
 // Not a test: wall-clock numbers, for a person to read.
 
 use std::time::{Duration, Instant};
@@ -51,8 +58,34 @@ use mb_page::input::{ImeEvent, WindowInput};
 use mb_page::state::{BrowserState, initial_state_with, install_fonts};
 use mb_shell::window::Canvas;
 
-const WIDTH: usize = 800;
-const HEIGHT: usize = 600;
+/// The window in CSS px — `MB_REPLAY_WINDOW=WxH`, else mb-shell's 800×600.
+fn window() -> (usize, usize) {
+    static WINDOW: std::sync::OnceLock<(usize, usize)> = std::sync::OnceLock::new();
+    *WINDOW.get_or_init(|| {
+        std::env::var("MB_REPLAY_WINDOW")
+            .ok()
+            .map(|value| {
+                parse_window(&value).unwrap_or_else(|| {
+                    panic!("MB_REPLAY_WINDOW={value}: expected WxH, e.g. 1280x800")
+                })
+            })
+            .unwrap_or((800, 600))
+    })
+}
+
+fn parse_window(value: &str) -> Option<(usize, usize)> {
+    let (w, h) = value.trim().split_once(['x', 'X'])?;
+    let (w, h) = (w.trim().parse().ok()?, h.trim().parse().ok()?);
+    (w > 0 && h > 0).then_some((w, h))
+}
+
+fn width() -> usize {
+    window().0
+}
+
+fn height() -> usize {
+    window().1
+}
 const FRAME_BUDGET_MS: f64 = 1000.0 / 60.0;
 
 struct Sample {
@@ -87,9 +120,64 @@ struct Replay {
     samples: Vec<Sample>,
     /// Ms after the load when deferred images landed (round 7 4b).
     images_in: Option<f64>,
+    /// The second thread that frees retired views, as mb-shell's
+    /// `view-free` (round 8 1d′); `None` with MB_REPLAY_FREE_INLINE=1.
+    freer: Option<Freer>,
+}
+
+/// Frees views off the frame's thread and keeps how long each took.
+struct Freer {
+    views: Option<std::sync::mpsc::Sender<mb_page::view::DocumentView>>,
+    thread: Option<std::thread::JoinHandle<Vec<f64>>>,
+}
+
+impl Freer {
+    fn start() -> Self {
+        let (views, freeing) = std::sync::mpsc::channel::<mb_page::view::DocumentView>();
+        let thread = std::thread::Builder::new()
+            .name("view-free".into())
+            .spawn(move || {
+                freeing
+                    .into_iter()
+                    .map(|view| {
+                        let started = Instant::now();
+                        drop(view);
+                        ms(started.elapsed())
+                    })
+                    .collect()
+            })
+            .expect("view-free thread");
+        Freer {
+            views: Some(views),
+            thread: Some(thread),
+        }
+    }
+
+    /// Hands `view` to the thread, or frees it here if the thread is gone.
+    fn hand_over(&self, view: mb_page::view::DocumentView) {
+        if let Some(views) = &self.views
+            && let Err(unsent) = views.send(view)
+        {
+            drop(unsent.0);
+        }
+    }
+
+    /// Waits for the thread and returns each view's freeing time.
+    fn finish(&mut self) -> Vec<f64> {
+        self.views = None;
+        self.thread
+            .take()
+            .and_then(|thread| thread.join().ok())
+            .unwrap_or_default()
+    }
 }
 
 impl Replay {
+    /// Stops the freeing thread once it has freed what it was handed.
+    fn finish_freeing(&mut self) -> Vec<f64> {
+        self.freer.as_mut().map(Freer::finish).unwrap_or_default()
+    }
+
     fn clock_ms(&self) -> u64 {
         self.start.elapsed().as_millis() as u64
     }
@@ -112,7 +200,7 @@ impl Replay {
         let clock = self.clock_ms();
         self.browser.set_caret_clock(clock);
         let images_pending = self.browser.has_deferred_loads();
-        let scene = self.browser.display_scene(WIDTH, HEIGHT, &input);
+        let scene = self.browser.display_scene(width(), height(), &input);
         if images_pending && !self.browser.has_deferred_loads() {
             self.images_in = Some(ms(started - self.start));
         }
@@ -120,15 +208,21 @@ impl Replay {
         let built = self.clock_ms();
         self.browser.set_frame_built_clock(built);
         let (w, h) = (
-            (WIDTH as f32 * self.scale) as usize,
-            (HEIGHT as f32 * self.scale) as usize,
+            (width() as f32 * self.scale) as usize,
+            (height() as f32 * self.scale) as usize,
         );
         self.canvas.paint_scene(&scene, w, h, self.scale);
         let _ = self.browser.ime_request();
         let done = Instant::now();
         let freed_ms = self.browser.take_retired_view().map(|retired| {
             let freeing = Instant::now();
-            drop(retired);
+            // As mb-shell: an unshared view goes to the second thread; a
+            // shared one, or with no thread, is dropped here.
+            match (std::rc::Rc::try_unwrap(retired), &self.freer) {
+                (Ok(view), Some(freer)) => freer.hand_over(view),
+                (Ok(view), None) => drop(view),
+                (Err(shared), _) => drop(shared),
+            }
             ms(freeing.elapsed())
         });
         // How much of the window was rastered (a scroll's blit moves the
@@ -320,7 +414,8 @@ fn ime_keys(text: &str) -> Vec<Vec<ImeEvent>> {
     keys
 }
 
-fn summary(samples: &[Sample]) {
+/// `off_frame`: what the second thread took to free each retired view.
+fn summary(samples: &[Sample], off_frame: &[f64]) {
     let mut phases: Vec<&str> = Vec::new();
     for s in samples {
         if !phases.contains(&s.phase) {
@@ -410,6 +505,16 @@ fn summary(samples: &[Sample]) {
             freed[freed.len() - 1],
         );
     }
+    if !off_frame.is_empty() {
+        let mut off: Vec<f64> = off_frame.to_vec();
+        off.sort_by(f64::total_cmp);
+        println!(
+            "freed off the frame (round 8 1d′, second thread): {} views, median {:.1} ms, max {:.1} ms",
+            off.len(),
+            off[(off.len() - 1) / 2],
+            off[off.len() - 1],
+        );
+    }
     if std::env::var_os("MB_REPLAY_LIST").is_some() {
         println!(
             "\nframes over {FRAME_BUDGET_MS:.1} ms (index phase input total = list + raster, rastered share; view):"
@@ -477,6 +582,9 @@ fn main() {
         left_held: false,
         samples: Vec::new(),
         images_in: None,
+        freer: std::env::var_os("MB_REPLAY_FREE_INLINE")
+            .is_none()
+            .then(Freer::start),
     };
 
     // 1. The first frame and the page settling (timers, late scripts).
@@ -495,7 +603,8 @@ fn main() {
         );
     }
     if std::env::var_os("MB_REPLAY_OPEN_ONLY").is_some() {
-        summary(&replay.samples);
+        let off_frame = replay.finish_freeing();
+        summary(&replay.samples, &off_frame);
         return;
     }
 
@@ -519,8 +628,9 @@ fn main() {
             take_mutations(&mut replay)
         );
     }
-    println!("scale {scale}, window {WIDTH}x{HEIGHT} CSS px\n");
-    summary(&replay.samples);
+    println!("scale {scale}, window {}x{} CSS px\n", width(), height());
+    let off_frame = replay.finish_freeing();
+    summary(&replay.samples, &off_frame);
     if std::env::var_os("MB_INCREMENTAL_CHECK").is_some() {
         let stats = replay.browser.incremental_stats();
         println!(
@@ -607,7 +717,7 @@ fn point_and_type(replay: &mut Replay, selector: &str, text: &str) {
         parts.next().unwrap() + mb_render::chrome::CHROME_HEIGHT,
     );
     println!("field {selector} centre in the window: ({cx:.0}, {cy:.0}) CSS px");
-    let from = (WIDTH as f32 / 2.0, HEIGHT as f32 * 0.8);
+    let from = (width() as f32 / 2.0, height() as f32 * 0.8);
     for step in 1..=12 {
         let t = step as f32 / 12.0;
         let input = WindowInput {
@@ -652,7 +762,7 @@ fn scroll(replay: &mut Replay) {
              + ' bodyHeight=' + document.body.scrollHeight"
         )
     );
-    let over_page = Some((WIDTH as f32 / 2.0, HEIGHT as f32 / 2.0));
+    let over_page = Some((width() as f32 / 2.0, height() as f32 / 2.0));
     if std::env::var_os("MB_REPLAY_NO_POINTER").is_some() {
         replay.mouse = None;
     }
