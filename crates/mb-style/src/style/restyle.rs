@@ -215,15 +215,20 @@ fn finish(
     setup: PassSetup<'_>,
 ) -> (StyledNode, bool, KeptStyle) {
     let reads = cascade.viewport.read_height();
+    // Spans (MB_PROFILE, compat round 9 0b): what a pass pays to keep
+    // itself for the next frame — yna's partial passes took ~125 ms with
+    // one element matched.
+    let tree = mb_dom::profile::time_block("style::keep_tree_copy", || styled.clone());
+    let must_walk = mb_dom::profile::time_block("style::keep_must_walk", || must_walk(&styled));
     let kept = KeptStyle {
-        tree: styled.clone(),
+        tree,
         scopes: cascade
             .scopes
             .as_ref()
             .map(|scopes| scopes.borrow().clone())
             .unwrap_or_default(),
         readers: cascade.viewport.readers.borrow().clone(),
-        must_walk: must_walk(&styled),
+        must_walk,
         counter_hosts: cascade.counters.borrow().pseudo_hosts.clone(),
         root,
         root_font_size,
@@ -246,7 +251,9 @@ pub fn restyle_tree(
     media: &MediaContext,
     kept: KeptStyle,
 ) -> (StyledNode, bool, KeptStyle, Restyle) {
-    match plan(document, root, stylesheets, state, media, &kept) {
+    match mb_dom::profile::time_block("style::restyle_plan", || {
+        plan(document, root, stylesheets, state, media, &kept)
+    }) {
         Ok(plan) => {
             let setup = PassSetup {
                 document,
@@ -284,7 +291,9 @@ pub fn restyle_tree(
                         restyled: std::cell::Cell::new(0),
                     };
                     let fresh = Rc::new(CustomScope::default());
-                    let styled = walk.node(root, tree, None, &fresh, &fresh, false, false);
+                    let styled = mb_dom::profile::time_block("style::restyle_walk", || {
+                        walk.node(root, tree, None, &fresh, &fresh, false, false)
+                    });
                     if let Some(reason) = walk.aborted.get() {
                         return Err(reason);
                     }
