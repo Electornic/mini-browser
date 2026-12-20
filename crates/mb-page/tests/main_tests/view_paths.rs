@@ -603,3 +603,46 @@ fn a_page_whose_style_passes_run_whole_stops_keeping_them_for_a_while() {
     // pass, the tenth starts from it.
     assert_eq!((partial, rested), (Some(10), 8));
 }
+
+// ---- compat round 9 1b: a typed value with the page's own changes --------
+
+#[test]
+fn a_keystroke_whose_handler_changes_the_page_styles_again_partly() {
+    // daum's first key: the `input` handler shows the clear button and
+    // marks the group; the value-only repaint can't take it, and the style
+    // pass used to run whole for the field's `value`.
+    let html = r#"<div><div id=g class="group"><input id=q><button id=x>x</button></div><p>after</p><script>
+        var g = document.getElementById('g');
+        document.getElementById('q').addEventListener('input', function () {
+          g.className = 'group on';
+          document.getElementById('x').style.display = 'block';
+        });</script></div>"#;
+    let css = ".on { border: 2px solid blue } #x { display: none } input { width: 120px }";
+    let mut browser = window_page(html, css);
+    browser.address_bar_focused = false;
+    browser.focused_node = browser.node_at_dom_path(&[0, 0]);
+    frame(&mut browser);
+    frame(&mut browser);
+    browser.display_list(
+        800,
+        600,
+        &input::WindowInput {
+            typed: "a".into(),
+            ..input::WindowInput::default()
+        },
+    );
+    // The frame that built a view for the key and the handler's changes.
+    let mut report = browser.last_view_report().clone();
+    if report.restyle.is_none() {
+        frame(&mut browser);
+        report = browser.last_view_report().clone();
+    }
+    assert!(
+        report
+            .restyle
+            .is_some_and(mb_page::style::Restyle::is_partial),
+        "{report:?}"
+    );
+    let built = report.path;
+    assert!(rebuilt(&mut browser, built), "{built:?}");
+}

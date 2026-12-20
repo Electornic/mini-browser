@@ -631,3 +631,74 @@ fn a_deep_tree_styles_partly_and_wholly_in_a_small_stack() {
         .join()
         .unwrap();
 }
+
+// ---- compat round 9 1b: a typed value no selector reads ------------------
+
+const FIELD_PAGE: &str = r##"<html><body>
+<form id="f" class="group"><input id="q" placeholder="search"><button id="x" class="clear">x</button></form>
+<ol id="list"><li id="l0">a</li><li id="l1">b</li></ol>
+<progress id="pr"></progress>
+<p id="out">result</p>
+</body></html>"##;
+
+#[test]
+fn a_typed_value_no_selector_reads_restyles_partly() {
+    // daum's first key: the field's value with the box's class.
+    let css = ".group.on { border: 1px solid } .clear { display: none } .group.on .clear { display: block }";
+    let mut page = Page::new(FIELD_PAGE, css);
+    page.attr("q", "value", Some("ㅇ"));
+    page.class("f", "group on");
+    match page.frame() {
+        Restyle::Partial { restyled } => assert!(restyled <= 4, "{restyled}"),
+        whole => panic!("{whole:?}"),
+    }
+    // The value alone, and written back as it was.
+    page.attr("q", "value", Some("ㅇㅏ"));
+    assert!(page.frame().is_partial());
+    page.attr("q", "value", Some("ㅇㅏ"));
+    assert!(page.frame().is_partial());
+    // A textarea's too.
+    let mut page = Page::new(
+        "<html><body><textarea id=\"t\"></textarea></body></html>",
+        "",
+    );
+    page.attr("t", "value", Some("hi"));
+    assert!(page.frame().is_partial());
+}
+
+#[test]
+fn a_value_a_selector_or_another_element_reads_runs_whole() {
+    // Selectors that read a field's value.
+    for css in [
+        "input:placeholder-shown { color: red }",
+        "input[value=\"\"] { color: red }",
+        ":is(input:invalid) + button { color: red }",
+        "input:dir(rtl) { color: red }",
+    ] {
+        let mut page = Page::new(FIELD_PAGE, css);
+        page.attr("q", "value", Some("ㅇ"));
+        assert_eq!(
+            page.frame(),
+            Restyle::Whole("a state attribute changed"),
+            "{css}"
+        );
+    }
+    // `value` elsewhere: a list item's counter, a progress bar's state.
+    let mut page = Page::new(FIELD_PAGE, "li::marker { color: red }");
+    page.attr("l0", "value", Some("5"));
+    assert_eq!(page.frame(), Restyle::Whole("a state attribute changed"));
+    let mut page = Page::new(FIELD_PAGE, "progress:indeterminate { color: red }");
+    page.attr("pr", "value", Some("0.5"));
+    assert_eq!(page.frame(), Restyle::Whole("a state attribute changed"));
+}
+
+#[test]
+fn generated_content_reading_the_value_follows_it() {
+    // `attr(value)` names the attribute: what reads it is matched again.
+    let css = "#q::after { content: attr(value) } p::before { content: \"x\" }";
+    let mut page = Page::new(FIELD_PAGE, css);
+    page.attr("q", "value", Some("a"));
+    assert!(page.frame().is_partial());
+    page.attr("q", "value", Some("ab"));
+    assert!(page.frame().is_partial());
+}
