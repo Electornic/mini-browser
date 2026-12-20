@@ -45,13 +45,11 @@ impl BrowserState {
             let Some(element) = document.element_data(node) else {
                 return false;
             };
-            let id = element.attributes.get("id").map(String::as_str);
-            let class = element.attributes.get("class").map(String::as_str);
             sheets.iter().any(|sheet| {
                 sheet
                     .index
                     .hover_reach()
-                    .may_reach(id, class, &element.tag_name)
+                    .may_reach(&element.tag_name, &element.attributes)
             })
         };
         [old, new].into_iter().flatten().any(|leaf| {

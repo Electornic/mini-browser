@@ -735,27 +735,31 @@ fn file_reach(document: &Document, node: NodeId, reaches: &[Reach], plan: &mut P
     }
 }
 
-/// `whole on a hover: `[data-x]:hover` and 2 more selectors read it
-/// anywhere` — what made the hover reach everywhere, for the plan's
+/// `whole on a hover: `:hover`, `*:hover > p` and 2 more selectors read
+/// it anywhere` — what made the hover reach everywhere, for the plan's
 /// profile line.
 pub(super) fn hover_everywhere_detail(stylesheets: &[Stylesheet]) -> String {
-    let mut first = None;
+    let mut named: Vec<&str> = Vec::new();
     let mut count = 0;
     for sheet in stylesheets {
-        if let Some((from, n)) = sheet.index.hover_reach().everywhere_from() {
-            first.get_or_insert(from);
-            count += n;
-        }
+        let (from, n) = sheet.index.hover_reach().everywhere_from();
+        named.extend(from.iter().map(String::as_str));
+        count += n;
     }
-    let Some(first) = first else {
+    named.truncate(3);
+    if named.is_empty() {
         return "whole on a hover: no selector to name".into();
-    };
-    let more = match count.saturating_sub(1) {
+    }
+    let shown: Vec<String> = named.iter().map(|from| format!("`{from}`")).collect();
+    let more = match count.saturating_sub(shown.len()) {
         0 => String::new(),
         1 => " and 1 more selector".into(),
         n => format!(" and {n} more selectors"),
     };
-    format!("whole on a hover: `{first}`{more} read it anywhere")
+    format!(
+        "whole on a hover: {}{more} read it anywhere",
+        shown.join(", ")
+    )
 }
 
 /// The hover moved from `old` to `new` (compat round 8 1c's reach): an
@@ -790,13 +794,11 @@ fn hover_moved(
         let Some(element) = document.element_data(node) else {
             continue;
         };
-        let id = element.attributes.get("id").map(String::as_str);
-        let class = element.attributes.get("class").map(String::as_str);
         let reached = stylesheets.iter().any(|sheet| {
             sheet
                 .index
                 .hover_reach()
-                .may_reach(id, class, &element.tag_name)
+                .may_reach(&element.tag_name, &element.attributes)
         });
         if reached {
             plan.subtrees.insert(node);

@@ -6,6 +6,7 @@
 
 원래 자리: `AGENTS.md` "Build / Test / Lint Commands" 의 기준선 줄(2026-12-06 까지). 앞으로 테스트 수가 바뀌면 `AGENTS.md` 의 한 줄을 고치고 여기에 한 줄을 덧붙인다(최신이 위).
 
+- 2026-12-21 **9차 3단계 속성 조건만 있는 `:hover` 도 그 조건으로 닿을 곳을 좁힘**(`r9-hover-attribute-reach`, yna `[class*=btn-type][class*=tip0]:hover::after`) — 2035: +2 — `mb-style` `css::hover_reach` +1(`a_compound_with_only_attribute_tests_is_keyed_by_the_first`, 이름 진단 테스트는 `…_first_selectors_…` 로 바꾸고 세 개까지 적음), `style::tests::restyle` +1(`a_hover_read_by_attribute_tests_restyles_only_where_they_hold`).
 - 2026-12-21 **9차 3단계 hover 를 전체 스타일로 보낸 선택자 진단**(`r9-hover-reach-diag`) — 2033: +2 — `mb-style` `css::hover_reach` +1(`the_reach_names_the_first_selector_that_reads_the_state_everywhere`), `style::tests::restyle` +1(`the_profile_names_the_selector_that_sent_a_hover_whole`). `MB_PROFILE` 의 `style::restyle_plan` 줄이 hover 로 전체가 된 패스에 그 선택자를 적음.
 - 2026-12-20 **9차 2단계 C2 레이아웃 캐시 기본 켜기**(`r9-c1-default-on`, `MB_LAYOUT_REUSE=0` 이면 꺼짐; 맥북 r9-13 켬 상태 측정 — 불일치 0·코퍼스 differed 0/23·WPT 972) — 2031: +1 — `mb-render` `layout::tests::reuse` +1(`the_layout_cache_is_on_unless_turned_off`). `view::tests::the_layout_cache_is_off_unless_asked` 는 `the_layout_cache_turned_off_keeps_no_records` 로 이름만 바꿈.
 - 2026-12-20 **9차 2단계 C1″ 반올림 없이 옮긴 상자는 옮긴 횟수에 넣지 않음**(`r9-c1-exact-moves`) — 2030: +2 — `mb-render` `layout::tests::reuse` +1(`a_move_that_rounds_no_coordinate_is_exact`), `view::tests` +1(`boxes_moved_exactly_frame_after_frame_are_taken_every_frame`). `MB_INCREMENTAL_CHECK` 가 마지막 자리 허용으로 통과한 차이를 따로 찍음.
