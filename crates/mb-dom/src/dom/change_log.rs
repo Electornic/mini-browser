@@ -349,6 +349,35 @@ mod tests {
     }
 
     #[test]
+    fn markup_built_and_cleared_apart_leaves_the_log_alone() {
+        // hani parses markup into nodes the document doesn't render on
+        // every scroll frame (round 9 1a: the parser's attach, then a
+        // scratch element's children cleared and its text set).
+        let (mut doc, div) = doc_with_div();
+        set(&mut doc, div, "class", Some("b"));
+        let scratch = doc.create_element("div", AttrMap::new());
+        let parsed = crate::html::parse_fragment(r#"<p>a <b>b</b></p>c"#, &mut doc).unwrap();
+        for &node in &parsed {
+            doc.append_child(scratch, node).unwrap();
+        }
+        let text = parsed[1];
+        assert!(doc.set_text(text, "d".into()));
+        doc.detach(parsed[0]);
+        assert!(doc.remove_child(scratch, text));
+        doc.tombstone_subtree(parsed[0]);
+        assert_eq!(doc.opaque_reason(), None);
+        assert_eq!(doc.attribute_changes().map(<[_]>::len), Some(1));
+        // The same on rendered nodes: a change it can't undo.
+        let shown = crate::html::parse_fragment("<i>x</i>", &mut doc).unwrap()[0];
+        assert_eq!(doc.opaque_reason(), None);
+        doc.append_child(div, shown).unwrap();
+        assert!(doc.opaque_reason().is_some());
+        doc.mark_changes();
+        doc.detach(shown);
+        assert!(doc.opaque_reason().is_some());
+    }
+
+    #[test]
     fn one_attribute_can_be_left_out() {
         let (mut doc, div) = doc_with_div();
         set(&mut doc, div, "value", Some("typed"));

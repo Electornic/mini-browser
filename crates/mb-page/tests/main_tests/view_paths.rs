@@ -736,3 +736,41 @@ fn a_subtree_built_apart_keeps_the_style_pass_partial() {
     );
     assert!(rebuilt(&mut browser, report.path), "{report:?}");
 }
+
+#[test]
+fn markup_parsed_into_a_scratch_element_keeps_the_style_pass_partial() {
+    // hani decodes markup through an element that is never attached, on
+    // every scroll frame (compat round 9 1a): `innerHTML` parses into
+    // fresh nodes and swaps the scratch element's children.
+    let html = r#"<div><p id=a class="x">a</p></div>"#;
+    let mut browser = window_page(html, ".on { color: red }");
+    frame(&mut browser);
+    frame(&mut browser);
+    browser
+        .js
+        .execute(
+            "var scratch = document.createElement('div'); \
+             scratch.innerHTML = '<b>one</b> &amp; two'; \
+             scratch.innerHTML = '<i>three</i>'; \
+             scratch.textContent; \
+             document.getElementById('a').className = 'x on'",
+        )
+        .unwrap();
+    frame(&mut browser);
+    let report = browser.last_view_report().clone();
+    assert_eq!(report.log_opaque, None, "{report:?}");
+    assert!(
+        report
+            .restyle
+            .is_some_and(mb_page::style::Restyle::is_partial),
+        "{report:?}"
+    );
+    assert!(rebuilt(&mut browser, report.path), "{report:?}");
+    // `innerHTML` on a rendered element is a change it can't read past.
+    browser
+        .js
+        .execute("document.getElementById('a').innerHTML = '<b>b</b>'")
+        .unwrap();
+    frame(&mut browser);
+    assert!(browser.last_view_report().log_opaque.is_some());
+}
