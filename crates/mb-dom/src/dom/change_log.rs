@@ -36,12 +36,36 @@ pub enum Opaque {
     /// More than [`MAX_ENTRIES`] attributes written; this one was the
     /// first that didn't fit.
     Overflow { node: NodeId, name: String },
+    /// A node (or a fragment's `count` children, the first `node`) put into
+    /// the rendered tree under `parent` (tag names), called from `at`.
+    Insert {
+        at: &'static std::panic::Location<'static>,
+        node: String,
+        count: usize,
+        parent: String,
+    },
 }
 
 impl std::fmt::Display for Opaque {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Opaque::Touch(at) => write!(f, "touch at {}:{}", at.file(), at.line()),
+            Opaque::Insert {
+                at,
+                node,
+                count,
+                parent,
+            } => write!(
+                f,
+                "insert at {}:{}: {node}{} into {parent}",
+                at.file(),
+                at.line(),
+                if *count > 1 {
+                    format!(" (+{} more)", count - 1)
+                } else {
+                    String::new()
+                }
+            ),
             Opaque::Overflow { node, name } => write!(
                 f,
                 "over {MAX_ENTRIES} attributes ({name} on node {})",
@@ -72,6 +96,37 @@ impl std::fmt::Debug for ChangeLog {
 }
 
 impl ChangeLog {
+    pub(super) fn is_opaque(&self) -> bool {
+        self.opaque
+    }
+
+    /// Whether it is opaque and why — what a change apart from the
+    /// rendered tree puts back after its touch (it writes no attribute).
+    pub(super) fn opacity(&self) -> (bool, Option<Opaque>) {
+        (self.opaque, self.why.clone())
+    }
+
+    pub(super) fn restore_opacity(&mut self, (opaque, why): (bool, Option<Opaque>)) {
+        self.opaque = opaque;
+        self.why = why;
+    }
+
+    /// The first opacity was an insert into the rendered tree: say what.
+    pub(super) fn name_insert(
+        &mut self,
+        at: &'static std::panic::Location<'static>,
+        node: String,
+        count: usize,
+        parent: String,
+    ) {
+        self.why = Some(Opaque::Insert {
+            at,
+            node,
+            count,
+            parent,
+        });
+    }
+
     pub(super) fn opaque(&mut self, at: &'static std::panic::Location<'static>) {
         self.opaque = true;
         self.why.get_or_insert(Opaque::Touch(at));
@@ -261,6 +316,36 @@ mod tests {
         assert_ne!(doc.revision(), revision);
         assert!(doc.opaque_reason().is_some());
         assert_eq!(doc.get(div).unwrap().children, vec![text]);
+    }
+
+    #[test]
+    fn inserting_apart_from_the_document_leaves_the_log_alone() {
+        // hani builds a subtree apart on each scroll frame (round 9 1a).
+        let (mut doc, div) = doc_with_div();
+        set(&mut doc, div, "class", Some("b"));
+        let apart = doc.create_element("ul", AttrMap::new());
+        let item = doc.create_element("li", AttrMap::new());
+        let revision = doc.revision();
+        doc.insert_node(apart, item, None).unwrap();
+        // The revision moves; the log still reads only the class.
+        assert_ne!(doc.revision(), revision);
+        assert_eq!(doc.opaque_reason(), None);
+        assert_eq!(doc.attribute_changes().map(<[_]>::len), Some(1));
+        // Attaching the subtree is a change it can't undo, and says what.
+        doc.insert_node(div, apart, None).unwrap();
+        let line = line!() - 1;
+        match doc.opaque_reason() {
+            Some(why @ Opaque::Insert { at, .. }) => {
+                assert_eq!(at.line(), line);
+                assert!(why.to_string().ends_with(": ul into div"), "{why}");
+            }
+            other => panic!("{other:?}"),
+        }
+        // Moving a rendered node out into a subtree apart is a change too.
+        doc.mark_changes();
+        let other = doc.create_element("ol", AttrMap::new());
+        doc.insert_node(other, item, None).unwrap();
+        assert!(matches!(doc.opaque_reason(), Some(Opaque::Insert { .. })));
     }
 
     #[test]
