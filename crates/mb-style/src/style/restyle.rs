@@ -529,7 +529,12 @@ fn plan(
             kept.state.hover,
             state.hover,
             &mut plan,
-        )?;
+        )
+        .inspect_err(|_| {
+            if mb_dom::profile::enabled() {
+                *why.borrow_mut() = hover_everywhere_detail(stylesheets);
+            }
+        })?;
     }
     for (node, name, before) in &changes {
         plan.written.insert(*node);
@@ -728,6 +733,29 @@ fn file_reach(document: &Document, node: NodeId, reaches: &[Reach], plan: &mut P
     if !needs.is_empty() {
         descendants_with(document, node, &needs, &mut plan.nodes);
     }
+}
+
+/// `whole on a hover: `[data-x]:hover` and 2 more selectors read it
+/// anywhere` — what made the hover reach everywhere, for the plan's
+/// profile line.
+pub(super) fn hover_everywhere_detail(stylesheets: &[Stylesheet]) -> String {
+    let mut first = None;
+    let mut count = 0;
+    for sheet in stylesheets {
+        if let Some((from, n)) = sheet.index.hover_reach().everywhere_from() {
+            first.get_or_insert(from);
+            count += n;
+        }
+    }
+    let Some(first) = first else {
+        return "whole on a hover: no selector to name".into();
+    };
+    let more = match count.saturating_sub(1) {
+        0 => String::new(),
+        1 => " and 1 more selector".into(),
+        n => format!(" and {n} more selectors"),
+    };
+    format!("whole on a hover: `{first}`{more} read it anywhere")
 }
 
 /// The hover moved from `old` to `new` (compat round 8 1c's reach): an
