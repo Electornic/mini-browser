@@ -362,6 +362,16 @@ pub fn repaint_field_value(
     if !set_field_value(&mut view.layout_root, node, value) {
         return false;
     }
+    // The root box keeps the whole styled tree the view was laid out from:
+    // a partial layout compares the next one with it (compat round 8 4b),
+    // so it takes the value too.
+    if let layout::BoxType::BlockNode(root)
+    | layout::BoxType::FlexNode(root)
+    | layout::BoxType::GridNode(root)
+    | layout::BoxType::TableNode(root) = &mut view.layout_root.box_type
+    {
+        set_styled_value(root, node, value);
+    }
     let (commands, scroll_height) = paint(
         &view.layout_root,
         &view.clips,
@@ -374,6 +384,27 @@ pub fn repaint_field_value(
     view.commands = commands;
     view.document_height = scroll_height;
     true
+}
+
+/// Give `node` in the styled tree under `root` the value `value`.
+fn set_styled_value(root: &mut style::StyledNode, node: dom::NodeId, value: Option<&str>) {
+    let mut stack = vec![root];
+    while let Some(styled) = stack.pop() {
+        if styled.node_id == node
+            && styled.pseudo.is_none()
+            && let dom::NodeType::Element(element) = &mut styled.node_type
+        {
+            match value {
+                Some(value) => {
+                    element.attributes.insert("value".into(), value.to_string());
+                }
+                None => {
+                    element.attributes.remove("value");
+                }
+            }
+        }
+        stack.extend(styled.children.iter_mut());
+    }
 }
 
 /// Give every box of `node` the value `value` (`None` = no attribute).

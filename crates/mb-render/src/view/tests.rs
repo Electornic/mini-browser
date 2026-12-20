@@ -1829,3 +1829,21 @@ fn a_boundary_under_a_line_clamp_is_the_clamping_box() {
         css,
     );
 }
+
+#[test]
+fn a_legacy_grid_grows_its_item_after_laying_it_out() {
+    // A grid with template areas is laid out by the legacy paths, which
+    // grow an item to its row after laying it out at its content height:
+    // a centred child stays at the top, as there.
+    let css = ".g { display: grid; grid-template-columns: 120px 120px; grid-template-areas: \"a b\" } \
+               .s { grid-area: a; overflow: hidden; display: flex; align-items: center } \
+               .s div { width: 30px; height: 20px } .s .wide { width: 60px } \
+               .tall { grid-area: b; height: 100px }";
+    let page = |class: &str| {
+        format!(
+            r#"<html><body><div class="g"><div class="s"><div class="{class}">x</div></div>
+               <div class="tall">t</div></div></body></html>"#
+        )
+    };
+    partial_view(&page(""), &page("wide"), css);
+}

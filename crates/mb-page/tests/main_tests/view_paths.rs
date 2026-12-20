@@ -412,3 +412,35 @@ fn a_class_inside_the_sidebar_lays_out_only_the_sidebar() {
     assert_eq!(path(&agent).0, Some(ViewPath::Whole));
     assert_eq!(agent.last_view_report().partial, None);
 }
+
+#[test]
+fn a_value_cleared_by_script_after_typing_reaches_the_field() {
+    // Typing repaints the field's box only; the styled tree the view keeps
+    // for the next partial layout has to take the value too, or a script
+    // clearing it back to what that tree held would change nothing.
+    let mut browser = browser_with_html_and_css(
+        r#"<div><input value=""><p>after</p></div>"#,
+        "input { width: 120px }",
+    );
+    browser.set_progressive_load(true);
+    browser.address_bar_focused = false;
+    browser.focused_node = browser.node_at_dom_path(&[0]);
+    frame(&mut browser);
+    browser.display_list(
+        800,
+        600,
+        &input::WindowInput {
+            typed: "abc".into(),
+            ..input::WindowInput::default()
+        },
+    );
+    assert_eq!(path(&browser).0, Some(ViewPath::ValueRepaint));
+    browser
+        .js
+        .execute("document.querySelector('input').value = ''")
+        .unwrap();
+    frame(&mut browser);
+    assert_eq!(browser.check_view_against_whole(), Ok(()));
+    let text = format!("{:?}", browser.current_view().expect("a view").commands);
+    assert!(!text.contains("\"abc\""), "the typed text is still painted");
+}

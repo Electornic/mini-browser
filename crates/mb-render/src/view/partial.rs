@@ -453,6 +453,7 @@ fn plan<'o, 'n>(
     let mut boundary_memo: HashMap<Vec<usize>, bool> = HashMap::new();
     let mut boundaries: Vec<Boundary<'o, 'n>> = Vec::new();
     let mut seen: HashSet<Vec<usize>> = HashSet::new();
+    let mut grids = boundary::GridMemo::new();
     // Each new-tree ancestor's (laid out natively, clamps lines) — once,
     // however many sites share it (`is_native_block` reads its children).
     let mut ancestor_memo: HashMap<*const style::StyledNode, (bool, bool)> = HashMap::new();
@@ -512,7 +513,7 @@ fn plan<'o, 'n>(
                     ancestors.push(at);
                     at = &at.children[step];
                 }
-                boundary::is_boundary(at, &ancestors)
+                boundary::is_boundary(at, &ancestors, &mut grids)
                     && boundary::is_layout_boundary_style(node)
                     && new_subtree_holds(node)
             });
@@ -608,7 +609,11 @@ fn same_edges(a: &layout::EdgeSizes, b: &layout::EdgeSizes) -> bool {
 /// Whether `layout_box` is a grid item stretched to its row's height
 /// (`align-self` stretch, `height: auto`): its height is the row's, which
 /// its content is only one of the contributions to.
-fn stretched_in_its_row(parent: Option<&LayoutBox>, node: &style::StyledNode) -> bool {
+fn stretched_in_its_row(
+    parent: Option<&LayoutBox>,
+    node: &style::StyledNode,
+    legacy: bool,
+) -> bool {
     let Some(layout::BoxType::GridNode(grid)) = parent.map(|p| &p.box_type) else {
         return false;
     };
@@ -617,15 +622,18 @@ fn stretched_in_its_row(parent: Option<&LayoutBox>, node: &style::StyledNode) ->
         _ => None,
     };
     let auto_margin = |name: &str| keyword(node, name).as_deref() == Some("auto");
+    // The legacy grid grows every item without a height to its rows,
+    // whatever its alignment.
     height_is_auto(node)
-        && !auto_margin("margin-top")
-        && !auto_margin("margin-bottom")
-        && match keyword(node, "align-self").as_deref() {
-            None | Some("auto") => keyword(grid, "align-items")
-                .as_deref()
-                .is_none_or(|a| matches!(a, "normal" | "stretch")),
-            Some(a) => matches!(a, "normal" | "stretch"),
-        }
+        && (legacy
+            || !auto_margin("margin-top")
+                && !auto_margin("margin-bottom")
+                && match keyword(node, "align-self").as_deref() {
+                    None | Some("auto") => keyword(grid, "align-items")
+                        .as_deref()
+                        .is_none_or(|a| matches!(a, "normal" | "stretch")),
+                    Some(a) => matches!(a, "normal" | "stretch"),
+                })
 }
 
 /// Lays `node` out alone with its border box `width` wide — and `height`
@@ -694,7 +702,7 @@ fn relay_out(
                 Some(old_border.height),
                 boundary.legacy,
             )
-        } else if stretched_in_its_row(parent, boundary.new) {
+        } else if stretched_in_its_row(parent, boundary.new, boundary.legacy) {
             // Its row is as tall as before if its content didn't grow past
             // it, and it didn't shrink from being what made the row that
             // tall (the content height laid out alone, kept from the last
@@ -733,13 +741,21 @@ fn relay_out(
                 if old_content >= old_border.height - 0.01 {
                     return Err("a stretched boundary was its row's tallest");
                 }
-                lay_out_alone(
-                    inputs,
-                    boundary.new,
-                    old_border.width,
-                    Some(old_border.height),
-                    boundary.legacy,
-                )
+                if boundary.legacy {
+                    // The legacy grid grows the item's content box after
+                    // laying it out at its content height.
+                    let mut grown = content;
+                    grown.dimensions.content.height += old_border.height - content_height;
+                    (grown, false)
+                } else {
+                    lay_out_alone(
+                        inputs,
+                        boundary.new,
+                        old_border.width,
+                        Some(old_border.height),
+                        boundary.legacy,
+                    )
+                }
             }
         } else {
             lay_out_alone(

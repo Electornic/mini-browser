@@ -23,7 +23,7 @@
 // changed box itself: its own style moved. A paint-only restyle needs no
 // boundary at all.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use super::*;
 use crate::layout::BoxKey;
@@ -178,7 +178,16 @@ fn grid_columns_ignore_content(grid: &style::StyledNode) -> bool {
 /// Whether `layout_box`'s width is decided from outside it — by `px`, or
 /// by filling a parent whose width is decided from outside — so nothing
 /// inside it can change it. `ancestors` ends with its parent.
-fn width_from_outside(layout_box: &layout::LayoutBox, ancestors: &[&layout::LayoutBox]) -> bool {
+/// What a planning pass found of each grid's columns
+/// ([`grid_columns_ignore_content`] reads every item): once per grid, however
+/// many boundaries sit in it.
+pub(super) type GridMemo = HashMap<*const style::StyledNode, bool>;
+
+fn width_from_outside(
+    layout_box: &layout::LayoutBox,
+    ancestors: &[&layout::LayoutBox],
+    grids: &mut GridMemo,
+) -> bool {
     let Some(node) = layout_box.styled_node() else {
         return false;
     };
@@ -223,15 +232,17 @@ fn width_from_outside(layout_box: &layout::LayoutBox, ancestors: &[&layout::Layo
     }
     match &parent.box_type {
         // A block in block flow fills its container's width.
-        layout::BoxType::BlockNode(_) => width_from_outside(parent, above),
+        layout::BoxType::BlockNode(_) => width_from_outside(parent, above, grids),
         // A grid item stretches over its columns, whose sizes ignore content.
         layout::BoxType::GridNode(grid) => {
-            grid_columns_ignore_content(grid)
+            *grids
+                .entry(grid as *const style::StyledNode)
+                .or_insert_with(|| grid_columns_ignore_content(grid))
                 && keyword(node, "justify-self")
                     .is_none_or(|j| matches!(j.as_str(), "auto" | "normal" | "stretch"))
                 && keyword(grid, "justify-items")
                     .is_none_or(|j| matches!(j.as_str(), "normal" | "stretch" | "legacy"))
-                && width_from_outside(parent, above)
+                && width_from_outside(parent, above, grids)
         }
         _ => false,
     }
@@ -326,6 +337,7 @@ fn flex_keeps_its_size(node: &style::StyledNode) -> bool {
 pub(super) fn is_boundary(
     layout_box: &layout::LayoutBox,
     ancestors: &[&layout::LayoutBox],
+    grids: &mut GridMemo,
 ) -> bool {
     matches!(
         layout_box.box_type,
@@ -344,7 +356,7 @@ pub(super) fn is_boundary(
         && layout_box
             .styled_node()
             .is_some_and(is_layout_boundary_style)
-        && width_from_outside(layout_box, ancestors)
+        && width_from_outside(layout_box, ancestors, grids)
         && keeps_its_positioned_descendants(layout_box)
 }
 
@@ -359,6 +371,7 @@ fn boundaries_above(
     // Iterative walk with the ancestor chain (the tree can be very deep).
     let mut above: BTreeMap<BoxKey, Option<BoxKey>> = BTreeMap::new();
     let mut memo: BTreeMap<*const layout::LayoutBox, bool> = BTreeMap::new();
+    let mut grids = GridMemo::new();
     let mut chain: Vec<&layout::LayoutBox> = Vec::new();
     let mut stack: Vec<(&layout::LayoutBox, usize)> = vec![(root, 0)];
     while let Some((b, depth)) = stack.pop() {
@@ -371,7 +384,7 @@ fn boundaries_above(
                 |candidate: &layout::LayoutBox, ancestors: &[&layout::LayoutBox]| {
                     *memo
                         .entry(candidate as *const _)
-                        .or_insert_with(|| is_boundary(candidate, ancestors))
+                        .or_insert_with(|| is_boundary(candidate, ancestors, &mut grids))
                 };
             let nearest = if hosts.contains(&key) && boundary_at(b, &chain) {
                 Some(b)
@@ -478,13 +491,14 @@ pub(super) fn boundaries(
     // A boundary still has to be one in the new view: a box inside that
     // became fixed (or absolute under an unpositioned one) is placed
     // against something outside it.
+    let mut grids = GridMemo::new();
     let mut chain: Vec<&layout::LayoutBox> = Vec::new();
     let mut stack: Vec<(&layout::LayoutBox, usize)> = vec![(new, 0)];
     while let Some((b, depth)) = stack.pop() {
         chain.truncate(depth);
         if let Some(key) = b.styled_node().map(BoxKey::of)
             && report.boundaries.contains(&key)
-            && !is_boundary(b, &chain)
+            && !is_boundary(b, &chain, &mut grids)
         {
             report.broken.insert(key);
         }
