@@ -66,3 +66,30 @@ fn nothing_is_watched_outside_with_changed() {
     layout_tree_with_viewport(&root, 800.0, Some(600.0));
     assert_eq!(report(), None);
 }
+
+#[test]
+fn a_move_that_rounds_no_coordinate_is_exact() {
+    use super::super::reuse::moves_exactly;
+    use super::super::{Dimensions, LayoutBox, Rect};
+    let at = |x: f32, y: f32, children: Vec<LayoutBox>| LayoutBox {
+        box_type: super::super::BoxType::AnonymousBlock,
+        dimensions: Dimensions {
+            content: Rect {
+                x,
+                y,
+                width: 10.0,
+                height: 10.0,
+            },
+            ..Dimensions::default()
+        },
+        children,
+    };
+    let tree = at(8.0, 1200.25, vec![at(8.5, 1300.125, Vec::new())]);
+    assert!(moves_exactly(&tree, 0.0, 48.0));
+    assert!(moves_exactly(&tree, 0.0, -0.375));
+    // 16,777,215 holds no half: the move rounds it.
+    let far = at(8.0, 1200.25, vec![at(8.0, 16_777_215.0, Vec::new())]);
+    assert!(!moves_exactly(&far, 0.0, 0.5));
+    // 0.1 has bits no f32 near 1,300 keeps.
+    assert!(!moves_exactly(&tree, 0.0, 0.1));
+}

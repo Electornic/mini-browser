@@ -939,9 +939,17 @@ fn relay_out(
 const LAST_BITS: f64 = 1.0 / 1_048_576.0;
 
 pub fn same_but_rounding<T: std::fmt::Debug>(a: &T, b: &T) -> Result<(), String> {
+    rounding_gap(a, b).map(|_| ())
+}
+
+/// [`same_but_rounding`] with what it let through: `None` when the two
+/// print the same, else the largest gap between two numbers and the value
+/// it was at (compat round 9 2단계 C1 — so a check can tell "the same"
+/// from "the same but for the last bits").
+pub fn rounding_gap<T: std::fmt::Debug>(a: &T, b: &T) -> Result<Option<(f64, f64)>, String> {
     let (a, b) = (format!("{a:?}"), format!("{b:?}"));
     if a == b {
-        return Ok(());
+        return Ok(None);
     }
     fn tokens(text: &str) -> Vec<(bool, &str)> {
         // (is a number, text); a number is digits with an optional sign,
@@ -1004,13 +1012,20 @@ pub fn same_but_rounding<T: std::fmt::Debug>(a: &T, b: &T) -> Result<(), String>
             .unwrap_or(ta.len().min(tb.len()));
         return Err(format!("{} against {}", context(&ta, at), context(&tb, at)));
     }
+    let mut largest: Option<(f64, f64)> = None;
     for (at, (x, y)) in ta.iter().zip(&tb).enumerate() {
         let same = match (x, y) {
             ((true, x), (true, y)) => match (x.parse::<f64>(), y.parse::<f64>()) {
                 // The last bits of an `f32`: a thousandth of a pixel, or
                 // a few units in the last place of a large coordinate
                 // (at y ≈ 100,000 one unit is 0.0078 — r9-11, kowiki).
-                (Ok(x), Ok(y)) => (x - y).abs() <= (x.abs().max(y.abs()) * LAST_BITS).max(0.001),
+                (Ok(x), Ok(y)) => {
+                    let gap = (x - y).abs();
+                    if gap > 0.0 && largest.is_none_or(|(g, _)| gap > g) {
+                        largest = Some((gap, x));
+                    }
+                    gap <= (x.abs().max(y.abs()) * LAST_BITS).max(0.001)
+                }
                 _ => x == y,
             },
             ((false, x), (false, y)) => x == y,
@@ -1020,5 +1035,5 @@ pub fn same_but_rounding<T: std::fmt::Debug>(a: &T, b: &T) -> Result<(), String>
             return Err(format!("{} against {}", context(&ta, at), context(&tb, at)));
         }
     }
-    Ok(())
+    Ok(largest)
 }

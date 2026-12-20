@@ -269,16 +269,35 @@ pub struct Record {
     /// old box may be any of them.
     ambiguous: bool,
     /// How many times the box (or a box around it) was moved since it was
-    /// laid out: each move rounds its coordinates once more, so a box moved
-    /// [`MAX_MOVES`] times is laid out again before it moves another time.
+    /// laid out by a move that rounded one of its coordinates: each such
+    /// move rounds it once more, so a box with [`MAX_MOVES`] of them is
+    /// laid out again before it moves inexactly another time. A move that
+    /// lands every coordinate exactly (most do: an `f32` keeps the bits of
+    /// a shift no finer than the coordinates') doesn't count.
     moves: u8,
 }
 
-/// The moves a taken box may have had before it moves again: each rounds
-/// a coordinate by at most half a unit in the last place, and
+/// The rounding moves a taken box may have had before it rounds again:
+/// each rounds a coordinate by at most half a unit in the last place, and
 /// `view::same_but_rounding` allows a few (r9-11: kowiki's links 1 unit
-/// off at y ≈ -99,964).
+/// off at y ≈ -99,964). r9-12 counted every move: yna's page-sized boxes
+/// were laid out again every fourth frame.
 const MAX_MOVES: u8 = 3;
+
+/// Whether moving `root` and everything in it by (`dx`, `dy`) leaves
+/// every coordinate exactly the sum (no rounding).
+pub(super) fn moves_exactly(root: &LayoutBox, dx: f32, dy: f32) -> bool {
+    let exact = |v: f32, d: f32| d == 0.0 || f64::from(v + d) == f64::from(v) + f64::from(d);
+    let mut stack = vec![root];
+    while let Some(b) = stack.pop() {
+        let c = &b.dimensions.content;
+        if !(exact(c.x, dx) && exact(c.y, dy)) {
+            return false;
+        }
+        stack.extend(b.children.iter());
+    }
+    true
+}
 
 impl Record {
     fn same_layout(&self, other: &Record) -> bool {
@@ -422,7 +441,9 @@ pub(super) fn take(
         let dx = parent_x - (record.parent_x + moved_x);
         let dy = *cursor - (record.start + moved_y);
         let moves = dx != 0.0 || dy != 0.0;
-        if moves && record.moves >= MAX_MOVES {
+        // Only a move that rounds counts (`Record::moves`).
+        let rounds = moves && !moves_exactly(slot, dx, dy);
+        if rounds && record.moves >= MAX_MOVES {
             return None;
         }
         // A box near the coordinate limit may have been clamped apart from
@@ -455,7 +476,7 @@ pub(super) fn take(
                     && let Some(old) = source.records.0.get(&BoxKey::of(node))
                 {
                     let mut kept = *old;
-                    if moves {
+                    if rounds {
                         kept.moves = kept.moves.saturating_add(1);
                     }
                     note_record(made, BoxKey::of(node), kept);
