@@ -150,17 +150,31 @@
     // reaches the document; `targets[i]` is the node id `event.target`
     // is at `keys[i]` (retargeted to the outermost host that entry can
     // see).
-    function pathOf(targetId, composed) {
+    function pathOf(targetId, composed, type) {
         var raw = nativeEventPath(targetId, !!composed);
         var n = (raw.length - 1) / 2;
         var keys = apply(slice, raw, [0, n]);
         var targets = apply(slice, raw, [n, 2 * n]);
         var docTarget = raw[raw.length - 1];
         if (docTarget >= 0) {
-            apply(push, keys, ['document', 'window']);
-            apply(push, targets, [docTarget, docTarget]);
+            apply(push, keys, ['document']);
+            apply(push, targets, [docTarget]);
+            if (!stopsAtDocument(type)) {
+                apply(push, keys, ['window']);
+                apply(push, targets, [docTarget]);
+            }
         }
         return { keys: keys, targets: targets };
+    }
+
+    // DOM "get the parent" of a document: null for a `load` event — an
+    // element's `load` (a `<script>`, `<img>`, `<link>`) never reaches
+    // `window`, not even its capture listeners (10차 트위치 고침: a
+    // web-vitals helper re-adds a capture `load` listener on window each
+    // time one fires, so every script load doubled them — 32,769 by the
+    // 16th, s10-5a). The window's own `load` is fired at window itself.
+    function stopsAtDocument(type) {
+        return type === 'load';
     }
 
     // Engine events that are not `composed` (stay in the target's shadow
@@ -366,7 +380,7 @@
     // handling).
     globalThis.__mb_dispatch_chain = function (targetId, type, key, isKeyboard, bubbles) {
         var event = makeEvent(type, targetId, key, isKeyboard, bubbles);
-        var path = pathOf(targetId, event.composed);
+        var path = pathOf(targetId, event.composed, type);
         runPath(event, path.keys, bubbles, path.targets);
         return event.defaultPrevented;
     };
@@ -389,7 +403,7 @@
                 if (apply(hasOwn, props, [k])) event[k] = props[k];
             }
         }
-        var path = pathOf(targetId, event.composed);
+        var path = pathOf(targetId, event.composed, type);
         runPath(event, path.keys, bubbles, path.targets);
         return !(cancelable && event.defaultPrevented);
     };
@@ -400,7 +414,7 @@
     globalThis.__mb_fire_slotchange = function (slotId) {
         var event = makeEvent('slotchange', slotId, null, false, true);
         event.cancelable = false;
-        var path = pathOf(slotId, false);
+        var path = pathOf(slotId, false, 'slotchange');
         runPath(event, path.keys, true, path.targets);
     };
 
@@ -410,7 +424,7 @@
     globalThis.__mb_fire_resource_event = function (targetId, type) {
         var event = makeEvent(type, targetId, null, false, false);
         event.cancelable = false;
-        var path = pathOf(targetId, false);
+        var path = pathOf(targetId, false, type);
         runPath(event, path.keys, false, path.targets);
     };
 
@@ -464,14 +478,15 @@
             throw domError('InvalidStateError', 'the event is not initialized (initEvent)');
         }
         var key = keyOf(target);
+        var eventType = event.type;
         var keys;
         var targets;
         if (typeof key === 'number') {
-            var path = pathOf(key, event.composed === true);
+            var path = pathOf(key, event.composed === true, eventType);
             keys = path.keys;
             targets = path.targets;
         } else if (key === 'document') {
-            keys = ['document', 'window'];
+            keys = stopsAtDocument(eventType) ? ['document'] : ['document', 'window'];
         } else {
             keys = [key];
         }

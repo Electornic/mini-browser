@@ -2048,3 +2048,20 @@ fn a_window_frame_does_not_wait_for_a_fetch() {
         "{log}"
     );
 }
+
+#[test]
+fn script_load_events_do_not_reach_a_window_capture_listener() {
+    // twitch's web-vitals helper (s10-5a): a window capture `load`
+    // listener re-adds itself whenever it fires. Inserted scripts' `load`
+    // stops at document, so only the window's own `load` reaches it — once.
+    let mut browser = page_with_scripts(
+        "<html><body><script>var fired = 0;\
+         function watch() { window.addEventListener('load', function () { fired++; watch(); }, true); }\
+         watch();\
+         for (var i = 0; i < 5; i++) { var s = document.createElement('script');\
+           s.src = 'data:text/javascript,void 0'; document.body.appendChild(s); }\
+         </script></body></html>",
+        &[],
+    );
+    assert_eq!(run(&mut browser, "fired"), "1");
+}

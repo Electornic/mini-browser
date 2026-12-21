@@ -6,6 +6,7 @@
 
 원래 자리: `AGENTS.md` "Build / Test / Lint Commands" 의 기준선 줄(2026-12-06 까지). 앞으로 테스트 수가 바뀌면 `AGENTS.md` 의 한 줄을 고치고 여기에 한 줄을 덧붙인다(최신이 위).
 
+- 2026-12-22 **10차 트위치 고침: 요소의 `load` 는 document 에서 멈춤**(`survey10-load-path`) — 2066: +2 — `mb-page` `tests/js_api.rs` +1(`element_load_events_stop_at_document_and_never_reach_window`), `tests/script_loading.rs` +1(`script_load_events_do_not_reach_a_window_capture_listener`).
 - 2026-12-22 **10차 유튜브 고침: 전역이 `Window.prototype`→`EventTarget.prototype` 을 이음·`AnimationEvent`·`TransitionEvent`**(`survey10-youtube-window`) — 2064: +2 — `mb-page` `tests/js_api.rs` +2(`window_inherits_event_target_like_shady_dom_expects`·`animation_and_transition_events_are_constructible`).
 - 2026-12-22 **10차 진단: 결과를 버리는 호출 자리에서 멈춘 JS 도 위치를 알림(조사 때만)**(`survey10-stop-report`) — 2062: +1 — `mb-page` `js::tests::survey_hooks` +1(`stop_at_check_in_a_host_call_whose_result_is_ignored_still_names_where`).
 - 2026-12-22 **10차 진단: 정한 중단 확인에서 JS 를 한 번 멈춤(조사 때만, Codex 1차 포함)**(`survey10-loop-location`) — 2061: +2 — `mb-page` `js::tests::survey_hooks` +2(`stop_at_check_interrupts_that_check_once_and_names_where`·`stop_at_check_inside_a_timer_or_microtask_still_names_where`).

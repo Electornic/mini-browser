@@ -89,3 +89,4 @@
 
 ### rquickjs 기본 eval 은 strict
 - `EvalOptions::default()` 는 `strict: true` 다. 페이지 스크립트는 `js::classic_script_options()`(sloppy)로 평가할 것 — 안 그러면 암묵 전역(`RLQ = window.RLQ || []`)이 터진다.
+- 이벤트 경로(`event_boot.js` `pathOf`)는 노드 → document → window 인데, **`load` 는 document 에서 멈춘다**(DOM "get the parent" — 10차 트위치 고침). window 의 capture `load` 리스너가 스크립트·그림 load 마다 불리면 다시 다는 코드(web-vitals)가 리스너를 두 배씩 불렸다. 새 엔진 이벤트도 `pathOf` 에 타입을 넘길 것.
