@@ -125,6 +125,31 @@ fn ready_state_sequence_matches_html() {
     );
 }
 
+#[test]
+fn document_data_url_scripts_run_in_place_with_their_own_labels() {
+    // 10차 고침 묶음 (instagram/threads keep their boot code in
+    // `<script src="data:…">`): a document `data:` script runs where it
+    // stands, like any classic one — percent-encoded or base64, `defer`
+    // honoured — and errors are located at `{page}#data-{n}`, never the
+    // URL itself. One that doesn't decode is skipped; `blob:` never runs.
+    let mut browser = page_with_scripts(
+        "<html><head><script>var log = [];</script>\
+         <script src=\"data:text/javascript,log.push(%22one%22)\"></script>\
+         <script>log.push('inline');</script>\
+         <script defer src=\"data:text/javascript;base64,bG9nLnB1c2goJ2RlZmVyJyk=\"></script>\
+         <script src=\"data:text/javascript;base64,%%%\"></script>\
+         <script src=\"blob:https://example.test/x\"></script>\
+         <script src=\"data:,window.nope()\"></script>\
+         </head><body><script>log.push('body');</script></body></html>",
+        &[],
+    );
+    assert_eq!(log_of(&mut browser), "\"one inline body defer\"");
+    let errors = console_lines(&browser, "error");
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert!(errors[0].contains("about:blank#data-2:"), "{errors:?}");
+    assert!(!errors[0].contains("data:,"), "{errors:?}");
+}
+
 // ---- 3b: dynamic <script> -------------------------------------------------
 
 /// A local server for subresources: `path → (status line, content type,
@@ -335,8 +360,9 @@ fn innerhtml_script_does_not_run() {
 
 #[test]
 fn failed_script_fires_error() {
-    // 404, a `data:` URL (never runs — http(s) only) and an empty `src`
-    // fire `error`, not `load`; nothing reaches the console as Uncaught.
+    // 404, a `data:` URL that doesn't decode and an empty `src` fire
+    // `error`, not `load`; nothing reaches the console as Uncaught. A
+    // `data:` script that decodes runs (10차 고침 묶음) and fires `load`.
     let (port, _) = serve(&[]);
     let mut browser = served_page(
         port,
@@ -346,13 +372,14 @@ fn failed_script_fires_error() {
            s.onerror = function (e) { log.push(name + ':error:' + e.type); };\
            document.body.appendChild(s); }\
          add('missing', '/missing.js');\
-         add('data', 'data:text/javascript,log.push(1)');\
+         add('data', 'data:text/javascript,log.push(%22ran%22)');\
+         add('bad', 'data:text/javascript;base64,%%%');\
          add('empty', '');\
          </script></body></html>",
     );
     assert_eq!(
         log_of(&mut browser),
-        "\"missing:error:error data:error:error empty:error:error\""
+        "\"missing:error:error ran data:load bad:error:error empty:error:error\""
     );
     assert!(console_lines(&browser, "error").is_empty());
 }

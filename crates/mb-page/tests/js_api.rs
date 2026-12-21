@@ -3441,3 +3441,62 @@ fn drawing_and_xpath_names_exist_without_new_powers() {
         "\"false,function,function,,,7,9,undefined,TypeError,TypeError,true\""
     );
 }
+
+// ---- 10차 고침 묶음 (docs/compat-survey10.md) ------------------------------
+
+#[test]
+fn shady_dom_style_loop_over_character_data_kinds_runs_to_the_end() {
+    // youtube's webcomponents polyfill: `Object.create(window[name].prototype)`
+    // for all four CharacterData kinds; it threw at `CDATASection`.
+    let mut browser = page(
+        "<html><body><script>var out = [];\
+         ['Text','Comment','CDATASection','ProcessingInstruction'].forEach(function (a) {\
+           var b = window[a], c = Object.create(b.prototype);\
+           out.push(a + ':' + (c instanceof CharacterData) + ':' + (b.name === a));\
+         });\
+         out.push(CDATASection.prototype instanceof Text);\
+         out.push(document.createTextNode('x') instanceof CDATASection);\
+         </script></body></html>",
+    );
+    assert_eq!(
+        run(&mut browser, "out.join(' ')"),
+        "\"Text:true:true Comment:true:true CDATASection:true:true \
+         ProcessingInstruction:true:true true false\""
+    );
+}
+
+#[test]
+fn page_reads_the_document_as_visible() {
+    let mut browser = page(
+        "<html><body><script>var v = [document.visibilityState, document.hidden,\
+         document.visibilityState === 'visible' && !document.hidden ? 'shown' : 'background'];\
+         </script></body></html>",
+    );
+    assert_eq!(run(&mut browser, "v.join(' ')"), "\"visible false shown\"");
+}
+
+#[test]
+fn namespaced_attribute_methods_use_the_local_name() {
+    // youtube's player: `setAttributeNS(XLINK, 'href', …)` on an SVG
+    // `<use>` (it stopped there). The engine keeps only local names, as
+    // its parser does for `xlink:href`; a custom element still hears it.
+    let mut browser = page(
+        "<html><body><svg><use id=\"u\"></use></svg><script>\
+         var XL = 'http://www.w3.org/1999/xlink', u = document.getElementById('u'), out = [];\
+         u.setAttributeNS(XL, 'xlink:href', '#a');\
+         out.push(u.getAttribute('href'), u.getAttributeNS(XL, 'href'), u.hasAttributeNS(XL, 'href'));\
+         u.setAttributeNS(null, 'data-k', 1);\
+         out.push(u.getAttributeNS(null, 'data-k'));\
+         u.removeAttributeNS(XL, 'href');\
+         out.push(u.hasAttribute('href'), u.getAttributeNS(XL, 'href'));\
+         customElements.define('x-a', class extends HTMLElement {\
+           static get observedAttributes() { return ['title']; }\
+           attributeChangedCallback(n, o, v) { out.push('cb:' + n + '=' + v); } });\
+         var x = document.createElement('x-a'); x.setAttributeNS(null, 'title', 't');\
+         </script></body></html>",
+    );
+    assert_eq!(
+        run(&mut browser, "out.join(' ')"),
+        "\"#a #a true 1 false  cb:title=t\""
+    );
+}

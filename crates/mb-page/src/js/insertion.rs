@@ -347,10 +347,18 @@ fn prepare(ctx: &Ctx<'_>, env: &Env, id: NodeId) -> i32 {
     let Some(src) = src else {
         return RUN_INLINE;
     };
-    let body = fetch_script(&document_url, &src);
+    // A `data:` one (10차 고침 묶음) is there already — labelled like an
+    // inline one, as its URL can be megabytes long.
+    let (label, body) = match crate::state::data_script_body(&src) {
+        Some(body) => (next_dynamic_label(env), ScriptBody::Ready(body)),
+        None => {
+            let body = fetch_script(&document_url, &src);
+            (src, body)
+        }
+    };
     env.dynamic.borrow_mut().tasks.push_back(ScriptTask {
         node: id,
-        label: src,
+        label,
         body,
         module: false,
         external: true,
@@ -397,7 +405,8 @@ fn next_dynamic_label(env: &Env) -> String {
 
 /// The body of `src` resolved against the document, downloading on a
 /// worker — or ready `None`: an empty `src`, a URL that isn't http(s)
-/// (`data:` / `blob:` / `javascript:` never run — compat round 5 보안);
+/// (`blob:` / `javascript:` never run — compat round 5 보안; a `data:` one
+/// never gets here, `prepare` reads it);
 /// a failed or non-200 fetch is `None` when the task waits for it. The
 /// same cache as every other subresource.
 fn fetch_script(document_url: &str, src: &str) -> ScriptBody {
