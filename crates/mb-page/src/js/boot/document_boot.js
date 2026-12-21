@@ -54,6 +54,12 @@
     // always "no referrer"; the engine always lays out in standards mode.
     Object.defineProperty(doc, 'referrer', { value: '', enumerable: true, configurable: true });
     Object.defineProperty(doc, 'compatMode', { value: 'CSS1Compat', enumerable: true, configurable: true });
+    // Page visibility (10차 고침 묶음 — youtube, twitch, instagram and threads
+    // all read it, s10-3): the engine paints every page it loads, so it is
+    // always shown — never hidden, never prerendering, and no
+    // `visibilitychange` ever fires.
+    Object.defineProperty(doc, 'visibilityState', { value: 'visible', enumerable: true, configurable: true });
+    Object.defineProperty(doc, 'hidden', { value: false, enumerable: true, configurable: true });
     // `document.URL` / `documentURI` (compat round 7 3h — daum's ad script
     // reads `top.document.URL` once `top` exists): the page's address.
     ['URL', 'documentURI'].forEach(function (name) {

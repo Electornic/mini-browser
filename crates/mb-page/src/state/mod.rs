@@ -42,7 +42,8 @@ mod boot;
 pub use boot::{initial_state, initial_state_with, load_initial_state, start_page, start_state};
 pub use editing::{is_text_field, page_step};
 pub(crate) use scripts::{
-    has_script_text, is_classic_script_type, is_import_map_type, is_module_script_type,
+    data_script_body, has_script_text, is_classic_script_type, is_import_map_type,
+    is_module_script_type,
 };
 
 /// Cross-thread wake-up the navigation worker pokes after the

@@ -162,3 +162,22 @@ WPT 퍼센트(CSS 레이아웃)와는 겹치지 않는다. 이 조사가 찾은 
 - **`MB_JS_WATCHDOG_MS=N`** — JS 가 쉬지 않고(QuickJS 중단 확인 사이 20 ms 넘는 틈 없이) N ms 를 넘게 돌면 stderr 에 `[mb-watchdog] JS has run N ms without a break (script: …)` 를 한 번 적는다(그 콜백을 건 스크립트, 쿼리 뺀 URL). 끊지는 않는다 — 벽시계에 따라 페이지·관찰이 달라지면 안 되기 때문(AGENTS.md 결정성 규칙, `[mb-budget]` 과 같은 예외: stderr 만). 그래서 루프에 빠진 페이지는 여전히 프로브 시간 제한까지 돈다. 실제 브라우징의 시간 제한은 따로 정할 일. 줄 끝에 그때의 중단 확인 번호(`check N`)도 적는다.
 - **`MB_JS_STOP_AT_CHECK=N`** (2026-12-22, twitch 다음 진단) — QuickJS 중단 확인의 N번째(런타임 전체에서 1부터)에서 그때 돌던 JS 를 한 번 멈춘다: 잡을 수 없는 `InternalError: interrupted` 가 콘솔의 "Uncaught" 줄로 그 위치(스크립트·줄·칸, `MB_JS_STACK=1` 이면 스택)를 알려 주고, stderr 에 `[mb-watchdog] stopping JS at check N (script: …)` 한 줄. 타이머·rAF·마이크로태스크 콜백 안에서 멈춰도 엔진의 호출 자리가 같은 줄을 낸다(Codex 1차). 그 뒤 JS 는 그대로 돈다. 이건 페이지를 **바꾼다** — 하지만 QuickJS 는 호출·뒤로 뛰기 수로 확인하므로 N번째 확인은 같은 입력에서 늘 같은 자리다(벽시계가 정하지 않음 — 결정성 규칙 안). 조사가 워치독 줄의 번호를 보고 따로 켠다. 쓰는 법: 워치독으로 한 번 돌려 `check N` 을 얻고, `MB_JS_STOP_AT_CHECK=N MB_JS_STACK=1` 로 다시 돌린다.
 
+### `s10-3` 결과 (2026-12-22, 맥북, main 7854477)
+
+진단 도구는 페이지를 바꾸지 않았다(6곳 모두 요소·에러·`console.txt` 가 `s10-2` 와 같음).
+
+- **instagram · threads** — 첫 문서의 외부 스크립트 44·38개 중 **38·32개가 `data:` URL**. 엔진이 `http(s)` 밖을 조용히 건너뛰어(5차 보안 규칙) 부트 코드(`requireLazy` 스텁·`ServerJSPayloadListener` 등)가 아예 돌지 않았다. "에러 없이 빈 화면" 의 유력한 원인(돌렸을 때 뜨는지는 아직 모름). `visibilityState` 가설은 빠진 이름 기록에 나오지 않았다(그 코드까지 가지 못함).
+- **youtube** — `webcomponents-sd.js` 102줄이 `Text`·`Comment`·`CDATASection`·`ProcessingInstruction` 네 생성자의 `prototype` 을 읽는데 뒤 둘이 없다. 그 뒤의 `ShadyDOM.patch` ×22 도 이것으로 반쯤 만든 폴리필 탓으로 보인다. 재생 화면(`youtube-watch`)은 플레이어가 `setAttributeNS` 에서 멈춘다(추정). 둘 다 `document.visibilityState` 를 읽는다.
+- **twitch** — `core-…js` 한 파일이 5초 넘게 쉬지 않고 돈다. 그 안의 어디인지는 워치독이 알려 주지 못한다 — 다음 진단.
+
+### 고침 묶음 (2026-12-22 — 사용자 "고쳐줘")
+
+한 PR(`survey10-fix-batch`):
+
+1. **`data:` 클래식 스크립트를 돌린다** — 문서의 `<script src="data:…">`(라벨 `{문서}#data-n`, URL 자체는 메가바이트일 수 있어 안 씀)와 페이지가 넣은 것(라벨 `{문서}#dynamic-n`, `load`/`error`). 풀리지 않는 것은 받기 실패처럼 건너뛴다(동적이면 `error`). **5차 보안 규칙을 바꾸는 자리**: 5차는 "`data:`·`blob:`·`javascript:` 에서 아무것도 실행하지 않음" 이었다. `data:` 클래식 스크립트는 글이 이미 페이지 안에 있어 인라인 스크립트와 같은 신뢰다(Chrome 도 페이지 출처로 돌린다) — 새로 받아 오는 것이 없다. `blob:`·`javascript:` 는 그대로 거절, 모듈·`import()` 도 그대로 `http(s)` 만.
+2. **`CDATASection`·`ProcessingInstruction` 생성자** — 사슬만(`CDATASection` → `Text`, `ProcessingInstruction` → `CharacterData`). HTML 문서에는 그런 노드가 없어 인스턴스는 없다.
+3. **`setAttributeNS`·`getAttributeNS`·`hasAttributeNS`·`removeAttributeNS`** — 엔진 속성에는 이름공간이 없고 파서도 로컬 이름만 남기므로(`xlink:href` → `href`) 같은 규칙: 이름공간은 버리고 접두어는 자른다. 시작 때의 `setAttribute`/`removeAttribute`(스크립트 `src` 삽입·`attributeChangedCallback` 감싸기 포함)를 잡아 두고 쓴다.
+4. **`document.visibilityState` = `'visible'`, `document.hidden` = `false`** — 엔진은 연 페이지를 늘 그린다. `visibilitychange` 는 쏘지 않는다.
+
+맥북 측정(`s10-4`)은 머지 뒤에 instagram·threads·youtube·youtube-watch·twitch·chzzk 와 회귀용 19곳·코퍼스.
+

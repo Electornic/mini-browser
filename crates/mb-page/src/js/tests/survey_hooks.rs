@@ -18,9 +18,9 @@ fn missing_names_prelude_logs_lookups_the_engine_cannot_answer() {
     });
     assert_eq!(
         rt.execute(
-            "var r = [document.visibilityState, 'hidden' in document, navigator.userAgentData,\
+            "var r = [document.prerendering, 'webkitHidden' in document, navigator.userAgentData,\
                       performance.eventCounts, typeof document.createElement,\
-                      document.visibilityState, typeof document.body,\
+                      document.prerendering, typeof document.body,\
                       navigator.userAgent === navigator.userAgent];\
              try { bareMissing; } catch (e) { r.push(e.name); }\
              r.join()"
@@ -40,8 +40,8 @@ fn missing_names_prelude_logs_lookups_the_engine_cannot_answer() {
         "\"undefined\""
     );
     for name in [
-        "document.visibilityState",
-        "document.hidden",
+        "document.prerendering",
+        "document.webkitHidden",
         "navigator.userAgentData",
         "performance.eventCounts",
     ] {
@@ -53,7 +53,7 @@ fn missing_names_prelude_logs_lookups_the_engine_cannot_answer() {
     assert_eq!(
         lines
             .iter()
-            .filter(|l| *l == "document.visibilityState")
+            .filter(|l| *l == "document.prerendering")
             .count(),
         1,
         "{lines:?}"
