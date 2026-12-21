@@ -6,18 +6,16 @@ use crate::js::survey_hooks;
 
 const MISSING_NAMES: &str = include_str!("../../../../../scripts/survey-missing-names.js");
 
-fn missing_lines(rt: &JsRuntime) -> Vec<String> {
-    rt.take_console_messages()
-        .into_iter()
-        .filter_map(|m| m.text.strip_prefix("[mb-missing] ").map(str::to_string))
-        .collect()
-}
-
 #[test]
 fn missing_names_prelude_logs_lookups_the_engine_cannot_answer() {
     let mut rt = fresh();
-    rt.context
-        .with(|ctx| survey_hooks::run_prelude(&ctx, MISSING_NAMES));
+    let sink_lines = Rc::new(RefCell::new(Vec::<String>::new()));
+    let sink = sink_lines.clone();
+    rt.context.with(|ctx| {
+        survey_hooks::run_prelude(&ctx, MISSING_NAMES, move |line| {
+            sink.borrow_mut().push(line)
+        })
+    });
     assert_eq!(
         rt.execute(
             "var r = [document.visibilityState, 'hidden' in document, navigator.userAgentData,\
@@ -30,7 +28,17 @@ fn missing_names_prelude_logs_lookups_the_engine_cannot_answer() {
         .unwrap(),
         "\",false,,,function,,object,true,ReferenceError\""
     );
-    let lines = missing_lines(&rt);
+    let lines: Vec<String> = sink_lines
+        .borrow()
+        .iter()
+        .filter_map(|l| l.strip_prefix("[mb-missing] ").map(str::to_string))
+        .collect();
+    // Nothing went to the console, and the sink is gone after the prelude.
+    assert!(rt.take_console_messages().is_empty());
+    assert_eq!(
+        rt.execute("typeof __mb_survey_stderr").unwrap(),
+        "\"undefined\""
+    );
     for name in [
         "document.visibilityState",
         "document.hidden",

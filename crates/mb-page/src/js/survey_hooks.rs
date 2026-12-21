@@ -20,7 +20,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use rquickjs::{Ctx, Runtime};
+use rquickjs::{Ctx, Runtime, prelude::Func};
 
 use super::error_location::display_url;
 use super::survey;
@@ -56,8 +56,20 @@ impl SurveyHooks {
     }
 }
 
-/// Runs the prelude in `ctx` (an error is reported, never fatal).
-pub(crate) fn run_prelude(ctx: &Ctx<'_>, source: &str) {
+/// The name the prelude finds its stderr-only sink under, removed again
+/// once the prelude has run (a page never sees it).
+const PRELUDE_SINK: &str = "__mb_survey_stderr";
+
+/// Runs the prelude in `ctx` (an error is reported, never fatal). While it
+/// runs, `globalThis.__mb_survey_stderr(text)` hands a line to `sink`
+/// (stderr in a survey) — not the console, whose 200-line buffer the
+/// probe's `console.txt` and error counts read.
+pub(crate) fn run_prelude(ctx: &Ctx<'_>, source: &str, sink: impl Fn(String) + 'static) {
+    let globals = ctx.globals();
+    if let Err(err) = globals.set(PRELUDE_SINK, Func::from(move |text: String| sink(text))) {
+        eprintln!("[survey] prelude sink: {err}");
+        return;
+    }
     let options = {
         let mut options = rquickjs::context::EvalOptions::default();
         options.strict = false;
@@ -72,6 +84,7 @@ pub(crate) fn run_prelude(ctx: &Ctx<'_>, source: &str) {
             .unwrap_or_else(|| err.to_string());
         eprintln!("[survey] prelude failed: {detail}");
     }
+    let _ = globals.remove(PRELUDE_SINK);
 }
 
 /// Installs the watchdog on `runtime`; `report` gets each line (stderr in

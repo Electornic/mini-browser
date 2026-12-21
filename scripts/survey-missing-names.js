@@ -3,7 +3,9 @@
 // and every `document` / `navigator` / `performance` / `location` /
 // `screen` property that page code reads or tests (`'x' in document`)
 // and the engine doesn't have is printed once to stderr as
-//   [console.warn] [mb-missing] document.visibilityState
+//   [mb-missing] document.visibilityState
+// (through the engine's prelude sink, never the console — the probe's
+// console.txt and error counts stay as without the prelude)
 // — the silent feature tests that send a page down another path.
 // Diagnostic only: the reads still answer `undefined` / `false` as before.
 //
@@ -17,8 +19,8 @@
 // `apis10.txt` lists the names scripts mention. Symbols and names starting
 // with `__mb` are not logged; at most 2,000 names.
 (function () {
-    var warn = console.warn;
-    var apply = Reflect.apply;
+    var sink = globalThis.__mb_survey_stderr;
+    if (typeof sink !== 'function') return;
     var has = Reflect.has;
     var get = Reflect.get;
     var getProto = Object.getPrototypeOf;
@@ -31,7 +33,7 @@
         if (seen[name] || count >= 2000) return;
         seen[name] = true;
         count++;
-        apply(warn, console, ['[mb-missing] ' + name]);
+        sink('[mb-missing] ' + name);
     }
     function watch(object, owner) {
         if (!object) return;
@@ -52,7 +54,7 @@
         try {
             setProto(object, proxy);
         } catch (e) {
-            apply(warn, console, ['[mb-missing] (cannot watch ' + owner + ': ' + e + ')']);
+            sink('[mb-missing] (cannot watch ' + owner + ': ' + e + ')');
         }
     }
     watch(globalThis.document, 'document');

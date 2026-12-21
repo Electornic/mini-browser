@@ -158,6 +158,6 @@ WPT 퍼센트(CSS 레이아웃)와는 겹치지 않는다. 이 조사가 찾은 
 
 ### 진단 도구 (조사 때만 — `MB_NET_CACHE` 가 있을 때)
 
-- **`MB_JS_PRELUDE=FILE`** — 엔진 전역을 다 깐 뒤, 페이지 스크립트 전에 FILE 의 JS 를 한 번 돌린다. [`scripts/survey-missing-names.js`](../scripts/survey-missing-names.js) 는 `document`·`navigator`·`performance`·`location`·`screen` 에서 페이지가 읽거나 `'x' in …` 로 확인한 이름 중 엔진에 없는 것을 stderr 에 `[mb-missing] document.visibilityState` 처럼 한 번씩 적는다. 값은 전과 같다(없으면 `undefined`). 전역 객체는 보지 않는다 — QuickJS 에서는 전역 쪽에 Proxy 를 끼우면 모르는 이름이 ReferenceError 대신 `undefined` 가 되어 페이지가 달라진다. 빠진 전역은 콘솔의 `is not defined` 와 `apis10.txt` 로 본다.
+- **`MB_JS_PRELUDE=FILE`** — 엔진 전역을 다 깐 뒤, 페이지 스크립트 전에 FILE 의 JS 를 한 번 돌린다. [`scripts/survey-missing-names.js`](../scripts/survey-missing-names.js) 는 `document`·`navigator`·`performance`·`location`·`screen` 에서 페이지가 읽거나 `'x' in …` 로 확인한 이름 중 엔진에 없는 것을 stderr 에 `[mb-missing] document.visibilityState` 처럼 한 번씩 적는다(엔진이 서두 동안만 주는 stderr 전용 통로로 — 콘솔에는 안 들어가서 `console.txt`·에러 수는 서두 없을 때와 같다). 값은 전과 같다(없으면 `undefined`). 전역 객체는 보지 않는다 — QuickJS 에서는 전역 쪽에 Proxy 를 끼우면 모르는 이름이 ReferenceError 대신 `undefined` 가 되어 페이지가 달라진다. 빠진 전역은 콘솔의 `is not defined` 와 `apis10.txt` 로 본다.
 - **`MB_JS_WATCHDOG_MS=N`** — JS 가 쉬지 않고(QuickJS 중단 확인 사이 20 ms 넘는 틈 없이) N ms 를 넘게 돌면 stderr 에 `[mb-watchdog] JS has run N ms without a break (script: …)` 를 한 번 적는다(그 콜백을 건 스크립트, 쿼리 뺀 URL). 끊지는 않는다 — 벽시계에 따라 페이지·관찰이 달라지면 안 되기 때문(AGENTS.md 결정성 규칙, `[mb-budget]` 과 같은 예외: stderr 만). 그래서 루프에 빠진 페이지는 여전히 프로브 시간 제한까지 돈다. 실제 브라우징의 시간 제한은 따로 정할 일.
 

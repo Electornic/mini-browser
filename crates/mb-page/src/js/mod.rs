@@ -575,7 +575,7 @@ impl JsRuntime {
             // 10th survey diagnostics (survey only): after every engine
             // global, before any page script.
             if let Some(prelude) = &survey_hooks_config.prelude {
-                survey_hooks::run_prelude(&ctx, prelude);
+                survey_hooks::run_prelude(&ctx, prelude, |line| eprintln!("{line}"));
             }
         });
         if let Some(limit) = survey_hooks_config.watchdog {
