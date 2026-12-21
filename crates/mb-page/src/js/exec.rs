@@ -88,6 +88,14 @@ impl JsRuntime {
         self.report_uncaught(&script, &err);
     }
 
+    /// The stops (`MB_JS_STOP_AT_CHECK`) that ended a host call whose
+    /// errors nothing else reports ([`survey_hooks::keep_stop`]).
+    fn report_kept_stops(&self) {
+        for caught in survey_hooks::take_kept_stops() {
+            self.report_host_call_failure(caught);
+        }
+    }
+
     /// A caught top-level exception, located against `sources`.
     fn script_error(&self, caught: CaughtMessage) -> Box<ScriptError> {
         let location = caught.stack.as_deref().and_then(error_location::locate);
@@ -188,7 +196,10 @@ impl JsRuntime {
     pub(crate) fn settle_script(&mut self, node: NodeId, ok: bool) {
         self.context.with(|ctx| {
             if let Ok(settled) = ctx.globals().get::<_, Function<'_>>("__mb_script_settled") {
-                let _ = settled.call::<_, ()>((node.raw(), ok));
+                let _ = crate::js::survey_hooks::keep_stop(
+                    &ctx,
+                    settled.call::<_, ()>((node.raw(), ok)),
+                );
             }
         });
         self.drain_pending_jobs();
@@ -212,7 +223,10 @@ impl JsRuntime {
             let (response, error) = requests::settle_args(answer);
             self.context.with(|ctx| {
                 if let Ok(settle) = ctx.globals().get::<_, Function<'_>>("__mb_net_settle") {
-                    let _ = settle.call::<_, ()>((id, response, error));
+                    let _ = crate::js::survey_hooks::keep_stop(
+                        &ctx,
+                        settle.call::<_, ()>((id, response, error)),
+                    );
                 }
             });
             self.drain_microtasks();
@@ -276,7 +290,10 @@ impl JsRuntime {
                         if let Ok(settled) =
                             ctx.globals().get::<_, Function<'_>>("__mb_script_settled")
                         {
-                            let _ = settled.call::<_, ()>((task.node.raw(), ok));
+                            let _ = crate::js::survey_hooks::keep_stop(
+                                &ctx,
+                                settled.call::<_, ()>((task.node.raw(), ok)),
+                            );
                         }
                     });
                 }
@@ -314,7 +331,10 @@ impl JsRuntime {
             }
             self.context.with(|ctx| {
                 if let Ok(settled) = ctx.globals().get::<_, Function<'_>>("__mb_script_settled") {
-                    let _ = settled.call::<_, ()>((task.node.raw(), fetched));
+                    let _ = crate::js::survey_hooks::keep_stop(
+                        &ctx,
+                        settled.call::<_, ()>((task.node.raw(), fetched)),
+                    );
                 }
             });
         }
@@ -488,7 +508,7 @@ impl JsRuntime {
         self.context.with(|ctx| {
             if let Ok(fire) = ctx.globals().get::<_, Function<'_>>("__mb_fire_slotchange") {
                 for slot in &changed {
-                    let _ = fire.call::<_, ()>((*slot,));
+                    let _ = crate::js::survey_hooks::keep_stop(&ctx, fire.call::<_, ()>((*slot,)));
                 }
             }
         });
@@ -526,8 +546,10 @@ impl JsRuntime {
     }
 
     fn drain_pending_jobs_inner(&mut self) {
+        self.report_kept_stops();
         let mut iterations = 0;
         loop {
+            self.report_kept_stops();
             iterations += 1;
             // Microtasks first. At the job cap the rest waits for the
             // next frame (D11) — no timers or tasks after it either.

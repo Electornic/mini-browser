@@ -395,7 +395,7 @@ pub(super) fn schedule(ctx: &Ctx<'_>, observers: &SharedObservers) {
         return;
     }
     if let Ok(queue) = ctx.globals().get::<_, Function<'_>>("__mb_mo_schedule") {
-        let _ = queue.call::<_, ()>(());
+        let _ = crate::js::survey_hooks::keep_stop(ctx, queue.call::<_, ()>(()));
     }
 }
 

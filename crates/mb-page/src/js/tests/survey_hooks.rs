@@ -170,3 +170,37 @@ fn stop_at_check_inside_a_timer_or_microtask_still_names_where() {
         assert_eq!(rt.execute("'after'").unwrap(), "\"after\"", "{kind}");
     }
 }
+
+#[test]
+fn stop_at_check_in_a_host_call_whose_result_is_ignored_still_names_where() {
+    // s10-4: twitch's loop ran under a host call that drops its result (a
+    // settler or hook — their own JS catches page errors); the stop was
+    // swallowed there. It is kept and reported at the next drain. A plain
+    // exception escaping such a call stays unreported, as before.
+    let mut rt = fresh();
+    survey_hooks::install_interrupt_hooks(&rt.runtime, None, Some(5), |_| {});
+    rt.execute_with_url(
+        "var n = 0;\nglobalThis.__mb_test_hook = function () {\n  for (;;) { n++; } };\n\
+         globalThis.__mb_test_throw = function () { throw new Error('plain'); };",
+        "https://example.test/hook.js",
+    )
+    .unwrap();
+    rt.call_hook("__mb_test_throw", ());
+    rt.drain_pending_jobs();
+    assert!(rt.take_console_messages().is_empty());
+    rt.call_hook("__mb_test_hook", ());
+    rt.drain_pending_jobs();
+    let uncaught: Vec<String> = rt
+        .take_console_messages()
+        .into_iter()
+        .map(|m| m.text)
+        .filter(|t| t.starts_with("Uncaught in script: "))
+        .collect();
+    assert_eq!(uncaught.len(), 1, "{uncaught:?}");
+    assert!(uncaught[0].contains("interrupted"), "{uncaught:?}");
+    assert!(
+        uncaught[0].contains("https://example.test/hook.js:3:"),
+        "{uncaught:?}"
+    );
+    assert_eq!(rt.execute("'after'").unwrap(), "\"after\"");
+}

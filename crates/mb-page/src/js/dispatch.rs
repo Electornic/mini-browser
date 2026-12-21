@@ -66,7 +66,10 @@ impl JsRuntime {
         self.in_input_scope(|| {
             self.context.with(|ctx| {
                 if let Ok(activate) = ctx.globals().get::<_, Function<'_>>("__mb_activate") {
-                    let _ = activate.call::<_, ()>((target.raw(), is_mouse, x, y));
+                    let _ = crate::js::survey_hooks::keep_stop(
+                        &ctx,
+                        activate.call::<_, ()>((target.raw(), is_mouse, x, y)),
+                    );
                 }
             })
         });
@@ -119,7 +122,10 @@ impl JsRuntime {
         self.in_input_scope(|| {
             self.context.with(|ctx| {
                 if let Ok(fire) = ctx.globals().get::<_, Function<'_>>("__mb_ime_event") {
-                    let _ = fire.call::<_, bool>((target.raw(), event_type, data, composing));
+                    let _ = crate::js::survey_hooks::keep_stop(
+                        &ctx,
+                        fire.call::<_, bool>((target.raw(), event_type, data, composing)),
+                    );
                 }
             })
         });
@@ -132,7 +138,10 @@ impl JsRuntime {
         self.in_input_scope(|| {
             self.context.with(|ctx| {
                 if let Ok(submit) = ctx.globals().get::<_, Function<'_>>("__mb_implicit_submit") {
-                    let _ = submit.call::<_, ()>((field.raw(),));
+                    let _ = crate::js::survey_hooks::keep_stop(
+                        &ctx,
+                        submit.call::<_, ()>((field.raw(),)),
+                    );
                 }
             })
         });
@@ -158,7 +167,7 @@ impl JsRuntime {
             .collect();
         self.context.with(|ctx| {
             if let Ok(fire) = ctx.globals().get::<_, Function<'_>>("__mb_details_toggled") {
-                let _ = fire.call::<_, ()>((pairs,));
+                let _ = crate::js::survey_hooks::keep_stop(&ctx, fire.call::<_, ()>((pairs,)));
             }
         });
         true

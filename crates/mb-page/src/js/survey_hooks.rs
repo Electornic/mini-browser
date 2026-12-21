@@ -169,3 +169,48 @@ pub(crate) fn install_interrupt_hooks(
         false
     })));
 }
+
+thread_local! {
+    /// Stops (`MB_JS_STOP_AT_CHECK`) that ended a host call whose errors
+    /// nothing reports — kept for `JsRuntime::report_kept_stops`.
+    static KEPT_STOPS: std::cell::RefCell<Vec<super::CaughtMessage>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// After a host call into page JS whose result the engine ignores (event
+/// and task settlers, observers, hooks — their JS catches the page's
+/// errors itself): when it ended in the stop's uncatchable error, keep
+/// it (message and stack) so the next job drain reports where the JS
+/// was; any other pending exception is left as it was (s10-4: twitch's
+/// loop stopped inside one of these and said nothing).
+pub(crate) fn keep_stop<T>(ctx: &Ctx<'_>, result: rquickjs::Result<T>) -> Option<T> {
+    match result {
+        Ok(value) => Some(value),
+        Err(rquickjs::Error::Exception) => {
+            let pending = ctx.catch();
+            // SAFETY: a borrowed value's raw handle, only inspected.
+            if unsafe { rquickjs::qjs::JS_IsUncatchableError(pending.as_raw()) } {
+                let caught = match pending.as_exception() {
+                    Some(exc) => super::CaughtMessage {
+                        message: exc
+                            .message()
+                            .filter(|m| !m.is_empty())
+                            .unwrap_or_else(|| "interrupted".to_string()),
+                        stack: exc.stack().filter(|s| !s.is_empty()),
+                    },
+                    None => super::CaughtMessage::plain("interrupted".to_string()),
+                };
+                KEPT_STOPS.with(|kept| kept.borrow_mut().push(caught));
+            } else {
+                let _ = ctx.throw(pending);
+            }
+            None
+        }
+        Err(_) => None,
+    }
+}
+
+/// The stops [`keep_stop`] kept, oldest first.
+pub(super) fn take_kept_stops() -> Vec<super::CaughtMessage> {
+    KEPT_STOPS.with(|kept| std::mem::take(&mut *kept.borrow_mut()))
+}
