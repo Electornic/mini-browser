@@ -635,6 +635,55 @@
             contains: function (token) {
                 return globalThis.__mb_elem_class_list_contains(nodeId, String(token));
             },
+            // 10차 1단계 (dcinside): DOMTokenList.replace — in place, the
+            // first of the two tokens keeps its spot, later copies go.
+            // Same token errors as `add` (SyntaxError).
+            replace: function (token, newToken) {
+                // Plain loops and string indexing only: a page may have
+                // replaced `Array.prototype` methods or `String` by now
+                // (docs/gotchas/js.md).
+                if (arguments.length < 2) {
+                    throw new TypeError("Failed to execute 'replace' on 'DOMTokenList': 2 arguments required.");
+                }
+                token = '' + token;
+                newToken = '' + newToken;
+                function isSpace(c) {
+                    return c === ' ' || c === '\t' || c === '\n' || c === '\f' || c === '\r';
+                }
+                function check(t) {
+                    if (t === '') throw new SyntaxError('classList: token must not be empty');
+                    for (var i = 0; i < t.length; i++) {
+                        if (isSpace(t[i])) throw new SyntaxError('classList: token must not contain whitespace');
+                    }
+                }
+                check(token);
+                check(newToken);
+                var raw = globalThis.__mb_elem_get_attribute(nodeId, 'class');
+                if (raw == null) return false;
+                raw = '' + raw;
+                var tokens = [], n = 0, cur = '';
+                for (var i = 0; i <= raw.length; i++) {
+                    if (i === raw.length || isSpace(raw[i])) {
+                        if (cur !== '') { tokens[n++] = cur; cur = ''; }
+                    } else {
+                        cur += raw[i];
+                    }
+                }
+                var found = false, out = [], m = 0, joined = '';
+                for (var j = 0; j < n; j++) {
+                    var keep = tokens[j];
+                    if (keep === token) { found = true; keep = newToken; }
+                    var seen = false;
+                    for (var k = 0; k < m; k++) if (out[k] === keep) { seen = true; break; }
+                    if (!seen) {
+                        out[m++] = keep;
+                        joined += (joined === '' ? '' : ' ') + keep;
+                    }
+                }
+                if (!found) return false;
+                globalThis.__mb_elem_set_attribute(nodeId, 'class', joined);
+                return true;
+            },
         };
     }
 

@@ -294,6 +294,37 @@
     });
     defineProperty(globalThis, 'CanvasRenderingContext2D', { value: CanvasRenderingContext2D, writable: true, configurable: true });
 
+    // 10차 1단계: the names pages test before they draw.
+    // - `Path2D` (twitch builds one at startup): a path object a 2D
+    //   context takes in `fill`/`stroke`/`clip`; like the context it
+    //   records nothing, so `isPointInPath`/`isPointInStroke` are false.
+    // - `WebGLRenderingContext` / `WebGL2RenderingContext` (kakaomap reads
+    //   the name unguarded): the interfaces exist and `getContext('webgl')`
+    //   is still `null` — what Chrome does on a machine whose GPU is
+    //   blocked, so pages take their no-WebGL path.
+    function Path2D(path) {
+        if (!(this instanceof Path2D)) {
+            throw new TypeErrorCtor("Failed to construct 'Path2D': Please use the 'new' operator.");
+        }
+        if (path !== undefined && !(path instanceof Path2D)) StringCtor(path);
+    }
+    ['addPath', 'closePath', 'moveTo', 'lineTo', 'bezierCurveTo', 'quadraticCurveTo', 'arc',
+     'arcTo', 'ellipse', 'rect', 'roundRect'].forEach(function (name) {
+        method(Path2D.prototype, name, function () {});
+    });
+    defineProperty(globalThis, 'Path2D', { value: Path2D, writable: true, configurable: true });
+    ['isPointInPath', 'isPointInStroke'].forEach(function (name) {
+        if (typeof ctxProto[name] !== 'function') {
+            method(ctxProto, name, function () { stateOf(this); return false; });
+        }
+    });
+    ['WebGLRenderingContext', 'WebGL2RenderingContext'].forEach(function (name) {
+        if (typeof globalThis[name] === 'function') return;
+        var ctor = function () { throw new TypeErrorCtor('Illegal constructor'); };
+        try { defineProperty(ctor, 'name', { value: name, configurable: true }); } catch (e) {}
+        defineProperty(globalThis, name, { value: ctor, writable: true, configurable: true });
+    });
+
     // ---- <canvas> --------------------------------------------------------
     var canvasProto = globalThis.HTMLCanvasElement.prototype;
     method(canvasProto, 'getContext', function getContext(contextId) {
