@@ -678,7 +678,7 @@ impl JsRuntime {
     fn call_hook<A: for<'js> rquickjs::function::IntoArgs<'js>>(&self, name: &str, args: A) {
         self.context.with(|ctx| {
             if let Ok(hook) = ctx.globals().get::<_, Function<'_>>(name) {
-                let _ = hook.call::<_, ()>(args);
+                let _ = crate::js::survey_hooks::keep_stop(&ctx, hook.call::<_, ()>(args));
             }
         });
     }
@@ -874,7 +874,7 @@ impl JsRuntime {
                 .globals()
                 .get::<_, Function<'_>>("__mb_fragment_navigate")
             {
-                let _ = hook.call::<_, ()>((href,));
+                let _ = crate::js::survey_hooks::keep_stop(&ctx, hook.call::<_, ()>((href,)));
             }
         });
         self.drain_pending_jobs();
