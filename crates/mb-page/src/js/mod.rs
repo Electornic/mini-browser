@@ -579,7 +579,7 @@ impl JsRuntime {
             }
         });
         if let Some(limit) = survey_hooks_config.watchdog {
-            survey_hooks::install_watchdog(&runtime, limit, &console_buffer);
+            survey_hooks::install_watchdog(&runtime, limit, |line| eprintln!("{line}"));
         }
 
         Self {

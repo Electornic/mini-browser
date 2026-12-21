@@ -9,10 +9,12 @@
 //   a page looks up and the engine lacks — a feature check that silently
 //   picks another path).
 // - `MB_JS_WATCHDOG_MS=N`: JS that runs N ms without a break (no gap of
-//   `BREAK` between QuickJS interrupt checks) is interrupted once, with one
-//   console error naming the script it is attributed to — a
-//   page stuck in a loop otherwise holds the thread until the probe's
-//   time limit. An interrupt is uncatchable; whatever was running stops.
+//   `BREAK` between QuickJS interrupt checks) gets one stderr line naming
+//   the script it is attributed to (URL without its query) — where a page
+//   stuck in a loop is stuck. It only reports: the JS keeps running, so
+//   what the page does and what the agent observes don't depend on the
+//   wall clock (AGENTS.md determinism rule — the same exception as
+//   `[mb-budget]`: stderr only, never an observation or a log).
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -20,7 +22,7 @@ use std::time::{Duration, Instant};
 
 use rquickjs::{Ctx, Runtime};
 
-use super::console::{self, ConsoleBuffer};
+use super::error_location::display_url;
 use super::survey;
 
 /// Host time between two interrupt checks that ends a "run": QuickJS
@@ -72,11 +74,16 @@ pub(crate) fn run_prelude(ctx: &Ctx<'_>, source: &str) {
     }
 }
 
-/// Installs the watchdog on `runtime`.
-pub(crate) fn install_watchdog(runtime: &Runtime, limit: Duration, console: &ConsoleBuffer) {
-    let console = console.clone();
+/// Installs the watchdog on `runtime`; `report` gets each line (stderr in
+/// a survey).
+pub(crate) fn install_watchdog(
+    runtime: &Runtime,
+    limit: Duration,
+    mut report: impl FnMut(String) + 'static,
+) {
     let run_start: Rc<Cell<Instant>> = Rc::new(Cell::new(Instant::now()));
     let last_check: Rc<Cell<Option<Instant>>> = Rc::new(Cell::new(None));
+    let reported = Rc::new(Cell::new(false));
     runtime.set_interrupt_handler(Some(Box::new(move || {
         let now = Instant::now();
         let fresh = last_check
@@ -85,22 +92,21 @@ pub(crate) fn install_watchdog(runtime: &Runtime, limit: Duration, console: &Con
         last_check.set(Some(now));
         if fresh {
             run_start.set(now);
-            return false;
+            reported.set(false);
+        } else if !reported.get() && now.duration_since(run_start.get()) >= limit {
+            reported.set(true);
+            let script = survey::current_script();
+            report(format!(
+                "[mb-watchdog] JS has run {} ms without a break (script: {})",
+                limit.as_millis(),
+                if script.is_empty() {
+                    "(none)".to_string()
+                } else {
+                    display_url(&script)
+                }
+            ));
         }
-        if now.duration_since(run_start.get()) < limit {
-            return false;
-        }
-        // One interrupt ends the run (the error is uncatchable); the next
-        // check belongs to whatever JS runs after it.
-        last_check.set(None);
-        let script = survey::current_script();
-        let text = format!(
-            "[mb-watchdog] JS ran {} ms without a break; interrupted (script: {})",
-            limit.as_millis(),
-            if script.is_empty() { "(none)" } else { &script }
-        );
-        eprintln!("{text}");
-        console::push(&console, "error", text);
-        true
+        // Never interrupts: the page runs exactly as without the hook.
+        false
     })));
 }

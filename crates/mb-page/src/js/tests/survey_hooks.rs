@@ -54,35 +54,37 @@ fn missing_names_prelude_logs_lookups_the_engine_cannot_answer() {
 }
 
 #[test]
-fn watchdog_interrupts_a_stuck_loop_once_and_names_its_script() {
+fn watchdog_reports_a_long_run_once_with_its_script_and_never_stops_it() {
+    // A run past the limit gets one line naming its script without the
+    // query; the script still finishes (the hook never interrupts, so a
+    // page behaves the same with it).
     let mut rt = fresh();
+    let lines = Rc::new(RefCell::new(Vec::<String>::new()));
+    let sink = lines.clone();
     survey_hooks::install_watchdog(
         &rt.runtime,
-        std::time::Duration::from_millis(150),
-        &rt.console,
+        std::time::Duration::from_millis(100),
+        move |line| sink.borrow_mut().push(line),
     );
     let started = std::time::Instant::now();
-    let result = rt.execute_with_url("for (;;) {}", "https://example.test/loop.js");
-    assert!(result.is_err(), "the loop must be stopped");
+    rt.execute("var quick = 0; for (var i = 0; i < 1000; i++) quick += i;")
+        .unwrap();
+    assert!(lines.borrow().is_empty(), "short work never reports");
+    while started.elapsed() < std::time::Duration::from_millis(30) {}
+    rt.execute_with_url(
+        "var t0 = Date.now(), n = 0; while (Date.now() - t0 < 400) { n++; } var done = 'yes';",
+        "https://example.test/loop.js?token=secret",
+    )
+    .unwrap();
+    assert_eq!(rt.execute("done").unwrap(), "\"yes\"");
+    let lines = lines.borrow();
+    assert_eq!(lines.len(), 1, "{lines:?}");
     assert!(
-        started.elapsed() < std::time::Duration::from_secs(5),
-        "stopped near the limit, took {:?}",
-        started.elapsed()
+        lines[0].contains("https://example.test/loop.js"),
+        "{lines:?}"
     );
-    let errors: Vec<String> = rt
-        .take_console_messages()
-        .into_iter()
-        .filter(|m| m.text.starts_with("[mb-watchdog]"))
-        .map(|m| m.text)
-        .collect();
-    assert_eq!(errors.len(), 1, "{errors:?}");
-    assert!(errors[0].contains("loop.js"), "{errors:?}");
-    // The next script runs normally, straight away.
-    assert_eq!(rt.execute("1 + 1").unwrap(), "2");
-    // Short work never trips it.
-    assert_eq!(
-        rt.execute("var s = 0; for (var i = 0; i < 100000; i++) s += i; s > 0")
-            .unwrap(),
-        "true"
+    assert!(
+        !lines[0].contains("token"),
+        "no query in the line: {lines:?}"
     );
 }
