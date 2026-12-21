@@ -190,3 +190,7 @@ WPT 퍼센트(CSS 레이아웃)와는 겹치지 않는다. 이 조사가 찾은 
 - **youtube-watch** — 플레이어 틀과 "이 브라우저에서 재생할 수 없음" 까지. `setAttributeNS` 에러는 사라짐.
 - **twitch** — `MB_JS_STOP_AT_CHECK` 가 멈추긴 했는데 위치 줄이 안 나왔다 — 엔진이 결과를 버리는 호출 자리에서 멈춘 것. 위 고침으로 다음 측정에서 위치가 나온다.
 
+### 유튜브 고침 (2026-12-22 — 사용자 "머지하고 고쳐줘")
+
+`survey10-youtube-window`: 전역 객체가 `Window.prototype` → `EventTarget.prototype` → `Object.prototype` 를 잇는다(브라우저와 같음 — Shady DOM 폴리필이 `EventTarget.prototype` 에 둔 `addEventListener` 를 `window` 로 부른다). 전역의 자기 `addEventListener`·`removeEventListener`·`dispatchEvent` 는 그대로. 예전 주석은 "전역 프로토타입을 바꾸면 다른 전역이 깨진다" 고 했지만 근거는 남아 있지 않았고, 워크스페이스 테스트와 WPT(클라우드 1,199)가 그대로다. `AnimationEvent`·`TransitionEvent` 생성자(만들 수만 있음 — 애니메이션은 돌지 않아 쏘지 않는다).
+

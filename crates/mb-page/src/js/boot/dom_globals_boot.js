@@ -137,11 +137,16 @@
     // `dom_bootstrap.js`).
     defineCtor('ShadowRoot', DocumentFragment.prototype);
 
-    // Window — used by some scripts as `instanceof Window` even though
-    // `window === globalThis`. Chain to EventTarget so the listener
-    // methods land naturally. We do NOT swap `globalThis`'s prototype;
-    // that's a deep change that breaks unrelated globals.
-    /* var WindowCtor = */ defineCtor('Window', EventTarget.prototype);
+    // Window — `window === globalThis`, and (10차 유튜브 고침) the global
+    // object inherits `Window.prototype` → `EventTarget.prototype` →
+    // `Object.prototype`, as in a browser: youtube's Shady DOM polyfill
+    // puts its saved `addEventListener` on `EventTarget.prototype` and
+    // reads it back through `window` (s10-4). The global keeps its own
+    // `addEventListener` & co. (event_boot.js), so nothing it had moves.
+    var WindowCtor = defineCtor('Window', EventTarget.prototype);
+    if (Object.getPrototypeOf(globalThis) !== WindowCtor.prototype) {
+        Object.setPrototypeOf(globalThis, WindowCtor.prototype);
+    }
 
     // ---- Event ladder ------------------------------------------------
     //
@@ -190,6 +195,9 @@
         'ProgressEvent', 'StorageEvent', 'PopStateEvent',
         'HashChangeEvent', 'MessageEvent', 'ErrorEvent',
         'BeforeUnloadEvent', 'PageTransitionEvent',
+        // youtube reads `AnimationEvent` (s10-4); the CSS-animation
+        // events are never fired (no animations run), only constructible.
+        'AnimationEvent', 'TransitionEvent',
     ];
     // Real constructors (compat round 4 2a — `new MouseEvent('click',
     // {bubbles: true})` has to make a dispatchable event): Event's own

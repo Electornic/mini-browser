@@ -504,8 +504,9 @@
         remove(keyOf(this), String(type), fn, options);
     };
     ETProto.dispatchEvent = function (event) { return dispatchObject(this, event); };
-    // One definition for every target: element wrappers, `document` and
-    // `window` don't inherit EventTarget.prototype in this engine.
+    // One definition for every target: element wrappers and `document`
+    // don't inherit EventTarget.prototype in this engine; `window` does
+    // (10차, dom_globals_boot.js) but keeps its own copies too.
     var targets = [globalThis.HTMLElement.prototype, doc, globalThis];
     for (var ti = 0; ti < targets.length; ti++) {
         targets[ti].addEventListener = ETProto.addEventListener;
