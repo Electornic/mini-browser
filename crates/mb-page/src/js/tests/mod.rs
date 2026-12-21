@@ -9,6 +9,7 @@ mod mutation;
 mod prototypes_geometry;
 mod spa;
 mod storage_timers_events;
+mod survey_hooks;
 mod web_data;
 
 fn fresh() -> JsRuntime {

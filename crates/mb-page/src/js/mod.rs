@@ -118,6 +118,7 @@ pub(crate) mod sheet_list;
 mod storage;
 mod streams;
 mod survey;
+pub(crate) mod survey_hooks;
 mod timers;
 mod traversal;
 mod url_api;
@@ -391,6 +392,7 @@ impl JsRuntime {
         cookies: SharedCookieJar,
     ) -> Self {
         let runtime = Runtime::new().expect("rquickjs Runtime should construct");
+        let survey_hooks_config = survey_hooks::SurveyHooks::from_env();
         let context = Context::full(&runtime).expect("rquickjs Context should construct");
         let location_url: Rc<RefCell<String>> = Rc::new(RefCell::new(String::new()));
         let layout_rects: Rc<RefCell<HashMap<NodeId, ElementRect>>> =
@@ -570,7 +572,15 @@ impl JsRuntime {
             // installed (custom element reactions, 2c).
             custom_elements::register_custom_elements(&ctx, dom.clone())
                 .expect("customElements should register");
+            // 10th survey diagnostics (survey only): after every engine
+            // global, before any page script.
+            if let Some(prelude) = &survey_hooks_config.prelude {
+                survey_hooks::run_prelude(&ctx, prelude, |line| eprintln!("{line}"));
+            }
         });
+        if let Some(limit) = survey_hooks_config.watchdog {
+            survey_hooks::install_watchdog(&runtime, limit, |line| eprintln!("{line}"));
+        }
 
         Self {
             runtime,

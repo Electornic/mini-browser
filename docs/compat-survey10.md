@@ -143,3 +143,21 @@ A 를 고쳐도 youtube 가 다 그려진다는 보장은 없다. 첫 에러 뒤
 6. **E·F** — 지금은 하지 않는 쪽을 권한다. 대신 `<video>` 자리에 "재생 안 됨" 자리표시와 제목·링크를 두는 정도가 에이전트에는 충분하다.
 
 WPT 퍼센트(CSS 레이아웃)와는 겹치지 않는다. 이 조사가 찾은 막힘은 대부분 JS API 쪽이다.
+
+## 진단 (2026-12-22 — 사용자 "인스타·스레드", "진단은 쭉쭉쭉해줘")
+
+`s10-1`(4ec17dc)·`s10-2`(빠진 파일 다시 받기 8곳) 뒤 남은 셋을 차례로 진단한다. 고치는 것은 사용자가 고른 뒤.
+
+| 사이트 | 지금 | 진단할 것 |
+|---|---|---|
+| instagram · threads | 요소 0, 에러 0, 빠진 파일 0, 고전 스크립트 6/6, 동적 스크립트 0 | 스크립트는 다 끝나는데 아무것도 붙이지 않는다 — 무엇을 확인하고 멈추나 |
+| youtube | 빠진 파일 0, 껍데기만 | `webcomponents-sd.js` 102줄 `b.prototype` of undefined, 그 뒤 `ShadyDOM.patch` not a function ×22 |
+| twitch | 머리줄·캐러셀 틀까지, 120초 제한 | 페이지 JS 가 끝나지 않는다 — 어느 스크립트의 어디서 |
+
+코드에서 먼저 본 것: 엔진에 `document.visibilityState`·`document.hidden` 이 없다(main 4ec17dc, `crates/mb-page/src/js` 어디에도 정의 없음). 화면이 보이는지 확인하고 렌더를 미루는 앱은 에러 없이 멈춘다 — instagram·threads 의 유력한 후보지만 측정 전에는 가설이다.
+
+### 진단 도구 (조사 때만 — `MB_NET_CACHE` 가 있을 때)
+
+- **`MB_JS_PRELUDE=FILE`** — 엔진 전역을 다 깐 뒤, 페이지 스크립트 전에 FILE 의 JS 를 한 번 돌린다. [`scripts/survey-missing-names.js`](../scripts/survey-missing-names.js) 는 `document`·`navigator`·`performance`·`location`·`screen` 에서 페이지가 읽거나 `'x' in …` 로 확인한 이름 중 엔진에 없는 것을 stderr 에 `[mb-missing] document.visibilityState` 처럼 한 번씩 적는다(엔진이 서두 동안만 주는 stderr 전용 통로로 — 콘솔에는 안 들어가서 `console.txt`·에러 수는 서두 없을 때와 같다). 값은 전과 같다(없으면 `undefined`). 전역 객체는 보지 않는다 — QuickJS 에서는 전역 쪽에 Proxy 를 끼우면 모르는 이름이 ReferenceError 대신 `undefined` 가 되어 페이지가 달라진다. 빠진 전역은 콘솔의 `is not defined` 와 `apis10.txt` 로 본다.
+- **`MB_JS_WATCHDOG_MS=N`** — JS 가 쉬지 않고(QuickJS 중단 확인 사이 20 ms 넘는 틈 없이) N ms 를 넘게 돌면 stderr 에 `[mb-watchdog] JS has run N ms without a break (script: …)` 를 한 번 적는다(그 콜백을 건 스크립트, 쿼리 뺀 URL). 끊지는 않는다 — 벽시계에 따라 페이지·관찰이 달라지면 안 되기 때문(AGENTS.md 결정성 규칙, `[mb-budget]` 과 같은 예외: stderr 만). 그래서 루프에 빠진 페이지는 여전히 프로브 시간 제한까지 돈다. 실제 브라우징의 시간 제한은 따로 정할 일.
+
