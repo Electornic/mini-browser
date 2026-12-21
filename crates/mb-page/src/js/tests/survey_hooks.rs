@@ -69,9 +69,10 @@ fn watchdog_reports_a_long_run_once_with_its_script_and_never_stops_it() {
     let mut rt = fresh();
     let lines = Rc::new(RefCell::new(Vec::<String>::new()));
     let sink = lines.clone();
-    survey_hooks::install_watchdog(
+    survey_hooks::install_interrupt_hooks(
         &rt.runtime,
-        std::time::Duration::from_millis(100),
+        Some(std::time::Duration::from_millis(100)),
+        None,
         move |line| sink.borrow_mut().push(line),
     );
     let started = std::time::Instant::now();
@@ -95,4 +96,39 @@ fn watchdog_reports_a_long_run_once_with_its_script_and_never_stops_it() {
         !lines[0].contains("token"),
         "no query in the line: {lines:?}"
     );
+    assert!(lines[0].contains(", check "), "{lines:?}");
+}
+
+#[test]
+fn stop_at_check_interrupts_that_check_once_and_names_where() {
+    // The same page stops at the same point every time (QuickJS counts
+    // checks by calls and jumps, not time): the Uncaught line says where
+    // the loop is, and later JS runs normally.
+    let stop = |n: u64| {
+        let mut rt = fresh();
+        let lines = Rc::new(RefCell::new(Vec::<String>::new()));
+        let sink = lines.clone();
+        survey_hooks::install_interrupt_hooks(&rt.runtime, None, Some(n), move |line| {
+            sink.borrow_mut().push(line)
+        });
+        let err = rt
+            .execute_with_url(
+                "var n = 0;\nfunction spin() { for (;;) { n++; } }\nspin();",
+                "https://example.test/core.js?v=1",
+            )
+            .unwrap_err();
+        let n_at_stop = rt.execute("n").unwrap();
+        assert_eq!(rt.execute("'after'").unwrap(), "\"after\"");
+        (err.summary(), n_at_stop, lines.borrow().clone())
+    };
+    let (err, first, lines) = stop(3);
+    assert!(err.contains("interrupted"), "{err}");
+    assert!(err.contains("https://example.test/core.js:2:"), "{err}");
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(lines[0].contains("stopping JS at check 3"), "{lines:?}");
+    assert!(!lines[0].contains("v=1"), "{lines:?}");
+    let (_, again, _) = stop(3);
+    assert_eq!(first, again, "the same check is the same point");
+    let (_, later, _) = stop(6);
+    assert_ne!(first, later);
 }

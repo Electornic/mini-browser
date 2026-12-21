@@ -578,8 +578,13 @@ impl JsRuntime {
                 survey_hooks::run_prelude(&ctx, prelude, |line| eprintln!("{line}"));
             }
         });
-        if let Some(limit) = survey_hooks_config.watchdog {
-            survey_hooks::install_watchdog(&runtime, limit, |line| eprintln!("{line}"));
+        if survey_hooks_config.interrupts() {
+            survey_hooks::install_interrupt_hooks(
+                &runtime,
+                survey_hooks_config.watchdog,
+                survey_hooks_config.stop_at,
+                |line| eprintln!("{line}"),
+            );
         }
 
         Self {

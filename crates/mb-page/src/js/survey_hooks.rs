@@ -14,7 +14,16 @@
 //   stuck in a loop is stuck. It only reports: the JS keeps running, so
 //   what the page does and what the agent observes don't depend on the
 //   wall clock (AGENTS.md determinism rule — the same exception as
-//   `[mb-budget]`: stderr only, never an observation or a log).
+//   `[mb-budget]`: stderr only, never an observation or a log). The line
+//   also gives the interrupt check it fired at.
+// - `MB_JS_STOP_AT_CHECK=N`: the Nth QuickJS interrupt check stops the JS
+//   running then, once — an uncatchable `InternalError: interrupted`
+//   whose "Uncaught" line (and stack, with `MB_JS_STACK`) says where a
+//   loop the watchdog reported is. QuickJS checks after a fixed count of
+//   calls and backward jumps, so the Nth check is the same point of the
+//   same run every time: this changes the page, but deterministically —
+//   no wall clock decides it. A survey asks for it explicitly, with the
+//   number a watchdog line gave.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -35,6 +44,14 @@ const BREAK: Duration = Duration::from_millis(20);
 pub(crate) struct SurveyHooks {
     pub prelude: Option<String>,
     pub watchdog: Option<Duration>,
+    pub stop_at: Option<u64>,
+}
+
+impl SurveyHooks {
+    /// Whether an interrupt handler is wanted.
+    pub(crate) fn interrupts(&self) -> bool {
+        self.watchdog.is_some() || self.stop_at.is_some()
+    }
 }
 
 impl SurveyHooks {
@@ -52,7 +69,15 @@ impl SurveyHooks {
             .and_then(|ms| ms.trim().parse::<u64>().ok())
             .filter(|ms| *ms > 0)
             .map(Duration::from_millis);
-        Self { prelude, watchdog }
+        let stop_at = std::env::var("MB_JS_STOP_AT_CHECK")
+            .ok()
+            .and_then(|n| n.trim().parse::<u64>().ok())
+            .filter(|n| *n > 0);
+        Self {
+            prelude,
+            watchdog,
+            stop_at,
+        }
     }
 }
 
@@ -87,39 +112,60 @@ pub(crate) fn run_prelude(ctx: &Ctx<'_>, source: &str, sink: impl Fn(String) + '
     let _ = globals.remove(PRELUDE_SINK);
 }
 
-/// Installs the watchdog on `runtime`; `report` gets each line (stderr in
-/// a survey).
-pub(crate) fn install_watchdog(
+/// The script the running JS is attributed to, for a line (URL without
+/// its query).
+fn current_script_label() -> String {
+    let script = survey::current_script();
+    if script.is_empty() {
+        "(none)".to_string()
+    } else {
+        display_url(&script)
+    }
+}
+
+/// Installs the interrupt handler on `runtime`: the watchdog (`limit`)
+/// and/or the stop at check `stop_at` (counted from 1, every check of the
+/// runtime); `report` gets each line (stderr in a survey).
+pub(crate) fn install_interrupt_hooks(
     runtime: &Runtime,
-    limit: Duration,
+    limit: Option<Duration>,
+    stop_at: Option<u64>,
     mut report: impl FnMut(String) + 'static,
 ) {
     let run_start: Rc<Cell<Instant>> = Rc::new(Cell::new(Instant::now()));
     let last_check: Rc<Cell<Option<Instant>>> = Rc::new(Cell::new(None));
     let reported = Rc::new(Cell::new(false));
+    let checks = Rc::new(Cell::new(0u64));
     runtime.set_interrupt_handler(Some(Box::new(move || {
-        let now = Instant::now();
-        let fresh = last_check
-            .get()
-            .is_none_or(|last| now.duration_since(last) > BREAK);
-        last_check.set(Some(now));
-        if fresh {
-            run_start.set(now);
-            reported.set(false);
-        } else if !reported.get() && now.duration_since(run_start.get()) >= limit {
-            reported.set(true);
-            let script = survey::current_script();
-            report(format!(
-                "[mb-watchdog] JS has run {} ms without a break (script: {})",
-                limit.as_millis(),
-                if script.is_empty() {
-                    "(none)".to_string()
-                } else {
-                    display_url(&script)
-                }
-            ));
+        let check = checks.get() + 1;
+        checks.set(check);
+        if let Some(limit) = limit {
+            let now = Instant::now();
+            let fresh = last_check
+                .get()
+                .is_none_or(|last| now.duration_since(last) > BREAK);
+            last_check.set(Some(now));
+            if fresh {
+                run_start.set(now);
+                reported.set(false);
+            } else if !reported.get() && now.duration_since(run_start.get()) >= limit {
+                reported.set(true);
+                report(format!(
+                    "[mb-watchdog] JS has run {} ms without a break (script: {}, check {check})",
+                    limit.as_millis(),
+                    current_script_label()
+                ));
+            }
         }
-        // Never interrupts: the page runs exactly as without the hook.
+        // The watchdog never interrupts: the page runs exactly as without
+        // it. Only the asked-for check stops — once.
+        if stop_at == Some(check) {
+            report(format!(
+                "[mb-watchdog] stopping JS at check {check} (script: {})",
+                current_script_label()
+            ));
+            return true;
+        }
         false
     })));
 }
