@@ -3540,3 +3540,27 @@ fn animation_and_transition_events_are_constructible() {
         "\"true animationend x true opacity\""
     );
 }
+
+#[test]
+fn element_load_events_stop_at_document_and_never_reach_window() {
+    // DOM "get the parent" of a document is null for `load` (10차 트위치
+    // 고침, s10-5a): a window capture `load` listener that re-adds itself
+    // on every load stays one listener, as in Chrome. Other events — and
+    // `document.dispatchEvent` of other types — still reach window.
+    let mut browser = page(
+        "<html><body><img id=\"i\"><script>var out = [], calls = 0;\
+         window.addEventListener('load', function () { calls++; }, true);\
+         document.addEventListener('load', function () { out.push('doc-capture'); }, true);\
+         window.addEventListener('ping', function () { out.push('win-ping'); }, true);\
+         var img = document.getElementById('i');\
+         img.dispatchEvent(new Event('load'));\
+         img.dispatchEvent(new Event('ping'));\
+         document.dispatchEvent(new Event('load'));\
+         out.push('calls:' + calls);\
+         </script></body></html>",
+    );
+    assert_eq!(
+        run(&mut browser, "out.join(' ')"),
+        "\"doc-capture win-ping doc-capture calls:0\""
+    );
+}

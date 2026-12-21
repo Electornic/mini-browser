@@ -194,3 +194,9 @@ WPT 퍼센트(CSS 레이아웃)와는 겹치지 않는다. 이 조사가 찾은 
 
 `survey10-youtube-window`: 전역 객체가 `Window.prototype` → `EventTarget.prototype` → `Object.prototype` 를 잇는다(브라우저와 같음 — Shady DOM 폴리필이 `EventTarget.prototype` 에 둔 `addEventListener` 를 `window` 로 부른다). 전역의 자기 `addEventListener`·`removeEventListener`·`dispatchEvent` 는 그대로. 예전 주석은 "전역 프로토타입을 바꾸면 다른 전역이 깨진다" 고 했지만 근거는 남아 있지 않았고, 워크스페이스 테스트와 WPT(클라우드 1,199)가 그대로다. `AnimationEvent`·`TransitionEvent` 생성자(만들 수만 있음 — 애니메이션은 돌지 않아 쏘지 않는다).
 
+### `s10-5a` 와 트위치 고침 (2026-12-22 — 사용자 "머지하고 고쳐줘")
+
+`s10-5a`(맥북, main 9414d54): 트위치는 무한 루프가 아니었다. web-vitals 의 TTFB 도우미가 `readyState` 가 `complete` 가 아닐 때 `window` 에 capture `load` 리스너를 달고, 그 리스너가 불리면 자기를 다시 단다. 엔진은 요소의 `load`(스크립트·링크)를 `window` 까지 보냈고, 그래서 load 마다 리스너가 두 배(16번째에 32,769개)로 늘어 리스너 찾기(선형)가 n² 가 됐다.
+
+`survey10-load-path`: DOM "get the parent" 대로 **`load` 이벤트는 document 에서 멈춘다**(window 의 capture 리스너도 못 받음 — Chrome 과 같음). 엔진이 쏘는 요소 `load`·페이지의 `el.dispatchEvent(new Event('load'))`·`document.dispatchEvent(new Event('load'))` 모두. window 자신의 `load` 는 그대로 window 에 쏜다. 테스트 2064 → 2066, WPT(클라우드 1,199) 그대로.
+
