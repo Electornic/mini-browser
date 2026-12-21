@@ -72,6 +72,22 @@ impl JsRuntime {
         result.map_err(|caught| self.script_error(caught))
     }
 
+    /// A host call into the page's callbacks (the timer and rAF runners, a
+    /// microtask) that ended in an exception the runner's own JS couldn't
+    /// catch — an uncatchable one, as `MB_JS_STOP_AT_CHECK` throws (10차
+    /// 진단): the console's "Uncaught" line and stderr, located like a
+    /// script's, instead of nothing.
+    fn report_host_call_failure(&self, caught: CaughtMessage) {
+        let err = self.script_error(caught);
+        eprintln!("script error: {err}");
+        let script = err
+            .location
+            .as_ref()
+            .map(|l| l.url.clone())
+            .unwrap_or_default();
+        self.report_uncaught(&script, &err);
+    }
+
     /// A caught top-level exception, located against `sources`.
     fn script_error(&self, caught: CaughtMessage) -> Box<ScriptError> {
         let location = caught.stack.as_deref().and_then(error_location::locate);
@@ -414,6 +430,18 @@ impl JsRuntime {
                 }
                 Err(err) => {
                     eprintln!("[jobs] error draining job queue: {err:?}");
+                    // A job that ended in an exception nothing could catch
+                    // (`MB_JS_STOP_AT_CHECK`): its "Uncaught" line says
+                    // where.
+                    let caught = self.context.with(|ctx| {
+                        format_caught_error(CaughtError::from_error(
+                            &ctx,
+                            rquickjs::Error::Exception,
+                        ))
+                    });
+                    if caught.stack.is_some() {
+                        self.report_host_call_failure(caught);
+                    }
                     break;
                 }
             }
@@ -518,13 +546,22 @@ impl JsRuntime {
                 continue;
             }
             // Then any due timers.
-            let timers_fired: u32 = self.context.with(|ctx| {
+            let timers_fired: u32 = match self.context.with(|ctx| {
                 let runner: Function<'_> = match ctx.globals().get("__mb_run_timers") {
                     Ok(f) => f,
-                    Err(_) => return 0,
+                    Err(_) => return Ok(0),
                 };
-                runner.call::<_, u32>(()).unwrap_or(0)
-            });
+                runner
+                    .call::<_, u32>(())
+                    .catch(&ctx)
+                    .map_err(format_caught_error)
+            }) {
+                Ok(fired) => fired,
+                Err(caught) => {
+                    self.report_host_call_failure(caught);
+                    0
+                }
+            };
             // `<details>` toggles are tasks too (round 5 1a), and so are
             // dynamic link sheets (3c) and external dynamic scripts (3b).
             let toggled = self.fire_details_toggles();
@@ -558,13 +595,20 @@ impl JsRuntime {
     /// drain after the snapshot completes.
     pub fn run_animation_frame_callbacks(&mut self) {
         let timestamp = self.clock.now_ms() as f64;
-        self.context.with(|ctx| {
+        let failed = self.context.with(|ctx| {
             let runner: Function<'_> = match ctx.globals().get("__mb_run_raf") {
                 Ok(f) => f,
-                Err(_) => return,
+                Err(_) => return None,
             };
-            let _ = runner.call::<_, ()>((timestamp,));
+            runner
+                .call::<_, ()>((timestamp,))
+                .catch(&ctx)
+                .map_err(format_caught_error)
+                .err()
         });
+        if let Some(caught) = failed {
+            self.report_host_call_failure(caught);
+        }
         self.drain_pending_jobs();
     }
 }
