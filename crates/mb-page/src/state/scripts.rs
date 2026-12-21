@@ -348,6 +348,25 @@ pub(super) fn collect_script_sources(
         }
         let timing = ScriptTiming::of_classic(elem);
         if let Some(src) = elem.attributes.get("src") {
+            if let Some(body) = data_script_body(src) {
+                // A `data:` script (10차 고침 묶음): its text is in the
+                // page; one that doesn't decode is skipped like a failed
+                // fetch. Labelled `{page}#data-{n}` — the URL itself can
+                // be megabytes long.
+                if let Some(body) = body {
+                    let n = out.iter().filter(|s| is_data_label(&s.url)).count();
+                    let page = crate::js::error_location::display_url(page_url);
+                    out.push(ScriptSource {
+                        source: body,
+                        url: format!("{page}#data-{n}"),
+                        node: node_id,
+                        kind: ScriptKind::Classic,
+                        nomodule,
+                        timing,
+                    });
+                }
+                return;
+            }
             if let Some(body) = externals.get(src) {
                 out.push(ScriptSource {
                     source: body.clone(),
@@ -385,6 +404,33 @@ pub(super) fn collect_script_sources(
     for child in &node.children {
         collect_script_sources(document, *child, externals, page_url, inline_counter, out);
     }
+}
+
+/// Whether `label` is a parser-inserted `data:` script's `{page}#data-{n}`.
+fn is_data_label(label: &str) -> bool {
+    label
+        .rsplit_once('#')
+        .is_some_and(|(_, fragment)| fragment.starts_with("data-"))
+}
+
+/// The classic script a `data:` URL `src` holds (10차 고침 묶음 —
+/// instagram and threads keep most of their boot code in `<script
+/// src="data:…">`, which the engine used to skip without a word, s10-3):
+/// `None` when `src` isn't a `data:` URL, `Some(None)` when it doesn't
+/// decode to UTF-8 text (the script's `error`). Running it trusts nothing
+/// new — the text is in the page, as an inline script's is (HTML runs it
+/// in the page's origin too). `blob:` and `javascript:` stay refused, and
+/// module scripts and `import()` still load only `http(s)` (compat round
+/// 5 보안).
+pub(crate) fn data_script_body(src: &str) -> Option<Option<String>> {
+    let src = src.trim();
+    if !src
+        .get(..5)
+        .is_some_and(|s| s.eq_ignore_ascii_case("data:"))
+    {
+        return None;
+    }
+    Some(mb_dom::resource::data_url_bytes(src).and_then(|bytes| String::from_utf8(bytes).ok()))
 }
 
 /// A document `<script type=module>` (compat round 5 3d): external ones

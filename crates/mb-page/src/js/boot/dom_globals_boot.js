@@ -66,8 +66,15 @@
     Node.DOCUMENT_POSITION_IMPLEMENTATION_SPECIFIC = 0x20;
 
     var CharacterData = defineCtor('CharacterData', Node.prototype);
-    /* var Text = */ defineCtor('Text', CharacterData.prototype);
+    var Text = defineCtor('Text', CharacterData.prototype);
     /* var Comment = */ defineCtor('Comment', CharacterData.prototype);
+    // The two other CharacterData kinds (10차 고침 묶음 — youtube's Shady DOM
+    // polyfill reads `window[name].prototype` for all four and stops at
+    // the first missing one, s10-3). An HTML document never holds either
+    // node, so nothing is ever an instance — the names only have to be
+    // there with the right chain.
+    /* var CDATASection = */ defineCtor('CDATASection', Text.prototype);
+    /* var ProcessingInstruction = */ defineCtor('ProcessingInstruction', CharacterData.prototype);
     // DocumentType (`<!DOCTYPE html>` node). Polyfills sweep its
     // prototype together with Element + CharacterData when patching
     // `.remove()` and friends, so it has to exist on the chain even

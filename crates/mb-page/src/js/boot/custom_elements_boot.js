@@ -285,6 +285,36 @@
     wrapAttr(elemProto, 'setAttribute');
     wrapAttr(elemProto, 'removeAttribute');
     wrapAttr(elemProto, 'toggleAttribute');
+    // The namespaced attribute methods (10차 고침 묶음 — youtube's player
+    // sets `xlink:href` with `setAttributeNS` and stops when it is missing,
+    // s10-3). The engine's attributes have no namespace: the parser keeps
+    // only the local name (`xlink:href` → `href`, mb-dom html.rs), so these
+    // do the same — the namespace is dropped and a prefix cut off. Defined
+    // here, after every wrapper, so they go through the same
+    // `setAttribute` / `removeAttribute` the page sees at startup (script
+    // `src` insertion, `attributeChangedCallback`) — captured now, never
+    // looked up on a page-modifiable object later.
+    var setAttributeAll = elemProto.setAttribute;
+    var removeAttributeAll = elemProto.removeAttribute;
+    var strIndexOf = String.prototype.indexOf, strSlice = String.prototype.slice;
+    function localName(qualified) {
+        var q = StringCtor(qualified);
+        var colon = apply(strIndexOf, q, [':']);
+        return colon === -1 ? q : apply(strSlice, q, [colon + 1]);
+    }
+    elemProto.setAttributeNS = function (namespace, qualifiedName, value) {
+        return apply(setAttributeAll, this, [localName(qualifiedName), value]);
+    };
+    elemProto.getAttributeNS = function (namespace, name) {
+        var v = getAttr(this._nodeId, StringCtor(name));
+        return v == null ? null : v;
+    };
+    elemProto.hasAttributeNS = function (namespace, name) {
+        return getAttr(this._nodeId, StringCtor(name)) != null;
+    };
+    elemProto.removeAttributeNS = function (namespace, name) {
+        return apply(removeAttributeAll, this, [StringCtor(name)]);
+    };
     // Reflected properties and classList: compare the observed values.
     function snapshot(rec, id) {
         var out = [];
