@@ -3500,3 +3500,43 @@ fn namespaced_attribute_methods_use_the_local_name() {
         "\"#a #a true 1 false  cb:title=t\""
     );
 }
+
+#[test]
+fn window_inherits_event_target_like_shady_dom_expects() {
+    // youtube's Shady DOM polyfill saves `addEventListener` on
+    // `EventTarget.prototype` and calls it back through `window` (s10-4):
+    // the global inherits Window.prototype → EventTarget.prototype. A
+    // listener added that way is the window's own, and the global's own
+    // methods and bare-name lookups are as before.
+    let mut browser = page(
+        "<html><body><script>var out = [];\
+         out.push(Object.getPrototypeOf(window) === Window.prototype,\
+                  Object.getPrototypeOf(Window.prototype) === EventTarget.prototype,\
+                  window instanceof EventTarget, window instanceof Window,\
+                  window.constructor === Window);\
+         EventTarget.prototype.__saved_add = EventTarget.prototype.addEventListener;\
+         window.__saved_add('ping', function (e) { out.push('heard:' + e.type); });\
+         window.dispatchEvent(new Event('ping'));\
+         out.push(typeof window.hasOwnProperty, Object.prototype.hasOwnProperty.call(window, 'addEventListener'));\
+         try { notDefinedAnywhere; } catch (e) { out.push(e.name); }\
+         </script></body></html>",
+    );
+    assert_eq!(
+        run(&mut browser, "out.join(' ')"),
+        "\"true true true true true heard:ping function true ReferenceError\""
+    );
+}
+
+#[test]
+fn animation_and_transition_events_are_constructible() {
+    let mut browser = page(
+        "<html><body><script>var a = new AnimationEvent('animationend', { animationName: 'x', bubbles: true });\
+         var t = new TransitionEvent('transitionend', { propertyName: 'opacity' });\
+         var out = [a instanceof Event, a.type, a.animationName, a.bubbles, t.propertyName];\
+         </script></body></html>",
+    );
+    assert_eq!(
+        run(&mut browser, "out.join(' ')"),
+        "\"true animationend x true opacity\""
+    );
+}
