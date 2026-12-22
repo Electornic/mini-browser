@@ -810,7 +810,7 @@ fn is_inline_non_replaced(node: &StyledNode) -> bool {
         NodeType::Comment(_) | NodeType::DocumentFragment => false,
         NodeType::Element(e) => !matches!(
             e.tag_name.as_str(),
-            "img" | "svg" | "input" | "select" | "textarea" | "button"
+            "img" | "canvas" | "svg" | "input" | "select" | "textarea" | "button"
         ),
         NodeType::Text(_) => true,
     }

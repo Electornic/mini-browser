@@ -37,7 +37,7 @@
 | `canPlayType` | 껍데기 | 늘 `""` — "이 형식 못 틂" |
 | `requestVideoFrameCallback`, `RTCPeerConnection` | 없음 | |
 | WebGL (`getContext("webgl")` 등) | 없음 | `getContext` 가 `null` |
-| 2D 캔버스 | 껍데기 | 상태만 들고 아무것도 안 그림(5차 D10) |
+| 2D 캔버스 | 일부 | 도형·경로·그라데이션·클립·그림·패턴·픽셀 읽기와 쓰기(2026-12-22). 글자·그림자는 아직 |
 | `OffscreenCanvas`, `createImageBitmap` | 없음 | |
 | `Worker`/`SharedWorker`, `serviceWorker` | 없음 | |
 | `WebAssembly` | 없음 | QuickJS 에 없음 |

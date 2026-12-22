@@ -153,7 +153,7 @@ css/css-flexbox/baseline-synthesis-002.html	FAIL
 css/css-flexbox/baseline-synthesis-003.html	FAIL
 css/css-flexbox/baseline-synthesis-004.html	FAIL
 css/css-flexbox/baseline-synthesis-vert-lr-line-under.html	FAIL
-css/css-flexbox/canvas-contain-size.html	FAIL
+css/css-flexbox/canvas-contain-size.html	PASS
 css/css-flexbox/checkbox-aspect-ratio-calc-height-in-flex.html	FAIL
 css/css-flexbox/column-flex-child-center-with-indefinite-height.html	FAIL
 css/css-flexbox/column-flex-child-with-max-width.html	PASS
@@ -936,17 +936,17 @@ css/css-flexbox/percentage-heights-007.html	FAIL
 css/css-flexbox/percentage-heights-008.html	PASS
 css/css-flexbox/percentage-heights-009.html	FAIL
 css/css-flexbox/percentage-heights-010.html	PASS
-css/css-flexbox/percentage-heights-014.html	FAIL
+css/css-flexbox/percentage-heights-014.html	PASS
 css/css-flexbox/percentage-heights-015.html	FAIL
 css/css-flexbox/percentage-heights-016.html	FAIL
 css/css-flexbox/percentage-heights-017.html	PASS
 css/css-flexbox/percentage-heights-018.html	PASS
 css/css-flexbox/percentage-heights-019.html	PASS
-css/css-flexbox/percentage-heights-020.html	FAIL
+css/css-flexbox/percentage-heights-020.html	PASS
 css/css-flexbox/percentage-heights-021.html	FAIL
 css/css-flexbox/percentage-heights-022.html	FAIL
 css/css-flexbox/percentage-heights-023.html	FAIL
-css/css-flexbox/percentage-heights-024.html	FAIL
+css/css-flexbox/percentage-heights-024.html	PASS
 css/css-flexbox/percentage-max-height-001.html	PASS
 css/css-flexbox/percentage-max-height-002.html	FAIL
 css/css-flexbox/percentage-max-height-003.html	PASS
@@ -963,7 +963,7 @@ css/css-flexbox/position-absolute-scrollbar-freeze.html	PASS
 css/css-flexbox/position-fixed-001.html	PASS
 css/css-flexbox/position-relative-percentage-top-002.html	PASS
 css/css-flexbox/position-relative-percentage-top-003.html	PASS
-css/css-flexbox/relayout-intrinsic-block-size.html	FAIL
+css/css-flexbox/relayout-intrinsic-block-size.html	PASS
 css/css-flexbox/remove-wrapped-001.html	FAIL
 css/css-flexbox/remove-wrapped-002.html	PASS
 css/css-flexbox/scrollbars-auto.html	FAIL
@@ -1401,7 +1401,7 @@ css/CSS2/normal-flow/blocks-021.xht	FAIL
 css/CSS2/normal-flow/blocks-022.xht	FAIL
 css/CSS2/normal-flow/blocks-025.xht	FAIL
 css/CSS2/normal-flow/blocks-026.xht	PASS
-css/CSS2/normal-flow/canvas-paint-order.html	FAIL
+css/CSS2/normal-flow/canvas-paint-order.html	PASS
 css/CSS2/normal-flow/child-bottom-margin-in-unresolvable-percentage-height.html	PASS
 css/CSS2/normal-flow/clearance-covers-the-margin-of-a-collapsed-through-block-in-inline.html	FAIL
 css/CSS2/normal-flow/cross-domain-iframe-paint-order.sub.html	FAIL

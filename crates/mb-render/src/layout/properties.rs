@@ -272,12 +272,12 @@ pub(crate) fn ratio_holds_for_border_box(node: &StyledNode) -> bool {
     is_border_box(node) && css_aspect_ratio(node).is_some()
 }
 
-/// An `<img>`'s natural ratio — see [`aspect_ratio`].
+/// An `<img>`'s or `<canvas>`'s natural ratio — see [`aspect_ratio`].
 fn natural_ratio(node: &StyledNode) -> Option<f32> {
     let NodeType::Element(element) = &node.node_type else {
         return None;
     };
-    if element.tag_name != "img" {
+    if !matches!(element.tag_name.as_str(), "img" | "canvas") {
         return None;
     }
     let (width, height) = super::images::natural_size(node).or_else(|| {
