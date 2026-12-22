@@ -1,14 +1,14 @@
 //! `drawImage`, `createPattern` and `putImageData`: pixels from elsewhere.
 
-use std::cell::Cell;
-use std::collections::VecDeque;
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
 use std::sync::Arc;
 
 use tiny_skia::{FilterQuality, Path, Pixmap, PixmapRef, Shader, SpreadMode};
 
 use super::path::{CanvasPath, Matrix};
-use super::{Canvas2d, CanvasBitmap};
+use super::{Canvas2d, CanvasBitmap, MAX_PATTERN_PIXELS};
 
 /// A rectangle as canvas calls give one: x, y, width, height.
 pub type Rect4 = [f64; 4];
@@ -97,6 +97,13 @@ impl Staged {
         match self {
             Staged::Own(pixmap) => (**pixmap).as_ref(),
             Staged::Canvas(bitmap) => bitmap.pixmap.as_ref(),
+        }
+    }
+
+    fn address(&self) -> usize {
+        match self {
+            Staged::Own(pixmap) => Rc::as_ptr(pixmap) as usize,
+            Staged::Canvas(bitmap) => Arc::as_ptr(bitmap) as usize,
         }
     }
 }
@@ -349,6 +356,50 @@ pub struct Pattern {
     /// `setTransform`.
     pub matrix: Cell<Matrix>,
     pub(super) clean: bool,
+    held: Rc<RefCell<PatternPixels>>,
+}
+
+/// The pixels a document's patterns hold, each bitmap once however many
+/// share it.
+#[derive(Debug, Default)]
+pub(super) struct PatternPixels {
+    /// By address (a bitmap that is held doesn't move): pixels, patterns.
+    bitmaps: HashMap<usize, (u64, usize)>,
+    pixels: u64,
+}
+
+impl PatternPixels {
+    /// `false`, holding nothing, when there is no room.
+    fn hold(&mut self, staged: &Staged) -> bool {
+        let pixmap = staged.as_ref();
+        let size = u64::from(pixmap.width()) * u64::from(pixmap.height());
+        let held = self.bitmaps.entry(staged.address()).or_insert((size, 0));
+        if held.1 == 0 {
+            if self.pixels + size > MAX_PATTERN_PIXELS {
+                self.bitmaps.remove(&staged.address());
+                return false;
+            }
+            self.pixels += size;
+        }
+        held.1 += 1;
+        true
+    }
+
+    fn release(&mut self, staged: &Staged) {
+        if let Some(held) = self.bitmaps.get_mut(&staged.address()) {
+            held.1 -= 1;
+            if held.1 == 0 {
+                self.pixels -= held.0;
+                self.bitmaps.remove(&staged.address());
+            }
+        }
+    }
+}
+
+impl Drop for Pattern {
+    fn drop(&mut self) {
+        self.held.borrow_mut().release(&self.staged);
+    }
 }
 
 /// What a fill draws with: a shader in canvas pixels, and the only part of
@@ -363,14 +414,19 @@ impl Pattern {
         pictures: &mut StagedPictures,
         source: &Source,
         repeat: (bool, bool),
+        held: &Rc<RefCell<PatternPixels>>,
     ) -> Option<Self> {
         let (width, height) = source.raster();
         let cut = Cut {
             area: [0, 0, width, height],
             halvings: (0, 0),
         };
+        let staged = pictures.stage(source, cut)?;
+        if !held.borrow_mut().hold(&staged) {
+            return None;
+        }
         Some(Self {
-            staged: pictures.stage(source, cut)?,
+            staged,
             unit: (
                 source.size.0 / f64::from(width),
                 source.size.1 / f64::from(height),
@@ -379,6 +435,7 @@ impl Pattern {
             repeat,
             matrix: Cell::new(Matrix::IDENTITY),
             clean: source.clean,
+            held: held.clone(),
         })
     }
 

@@ -507,14 +507,14 @@ pub(super) fn register_canvas(
         }),
     )?;
     let of = sources;
-    let store = canvases.clone();
+    let refusals = surfaces.clone();
     api.set(
         "pattern",
         Func::from(makes_pattern(move |ctx, source, across, down| {
             let Found::Ready(source) = of.get(source) else {
                 return Ok(None);
             };
-            let pattern = store.borrow_mut().pattern(&source, (across, down));
+            let pattern = refusals.pattern(&source, (across, down));
             pattern
                 .map(|pattern| {
                     Class::instance(
@@ -554,7 +554,9 @@ pub(super) fn register_canvas(
         "read",
         Func::from(returns_buffer(move |ctx, id, x, y, width, height| {
             let store = store.borrow();
-            let canvas = store.get(NodeId::from_raw(id));
+            let canvas = store
+                .get(NodeId::from_raw(id))
+                .filter(|canvas| canvas.is_clean());
             let pixels = canvas.map_or_else(
                 || vec![0; width as usize * height as usize * 4],
                 |canvas| canvas.read_pixels(x as i64, y as i64, width as usize, height as usize),
@@ -616,6 +618,10 @@ pub(super) fn register_canvas(
                 &blank
             }
         };
+        // The script side has thrown; no other way in gets the pixels.
+        if !canvas.is_clean() {
+            return None;
+        }
         if jpeg {
             let (width, height) = canvas.size();
             let quality = (quality * 100.0).round().clamp(1.0, 100.0) as u8;
@@ -756,7 +762,22 @@ impl Surfaces {
         store.make_room(&self.document.borrow(), node);
         if store.surface(node).is_some() {
             call(&mut store, node);
-        } else if store.take_first_refusal() {
+        } else {
+            self.tell(&mut store);
+        }
+    }
+
+    /// `createPattern`; `None` paints nothing.
+    fn pattern(&self, source: &Source, repeat: (bool, bool)) -> Option<Pattern> {
+        let mut store = self.store.borrow_mut();
+        let pattern = store.pattern(source, repeat);
+        self.tell(&mut store);
+        pattern
+    }
+
+    /// The warning, the first time a limit refused something.
+    fn tell(&self, store: &mut CanvasStore) {
+        if store.take_first_refusal() {
             let text = format!(
                 "canvas is too large to draw on (at most {} pixels a side, {} in all and {} per page)",
                 canvas2d::MAX_CANVAS_SIDE,

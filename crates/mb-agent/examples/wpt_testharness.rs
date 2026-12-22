@@ -90,9 +90,7 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     }
-    if let Ok(only) = std::env::var("MB_WPT_ONLY") {
-        tests.retain(|t| only.split(',').any(|part| t.contains(part)));
-    }
+    tests.retain(|t| selected(t));
     let base = server::serve(wpt, &[("/resources/testharnessreport.js", REPORT)]);
     let started = Instant::now();
     let mut browser = new_browser(&base);
@@ -121,7 +119,7 @@ fn main() -> ExitCode {
     fs::write(out.join("results.tsv"), tsv).expect("write results.tsv");
     summarize(&results);
     match expect {
-        Some(file) if Path::new(&file).exists() => compare(&file, &results),
+        Some(file) if Path::new(&file).exists() => compare(&file, &dirs, &results),
         _ => ExitCode::SUCCESS,
     }
 }
@@ -218,7 +216,15 @@ fn summarize(results: &BTreeMap<String, TestResult>) {
     }
 }
 
-fn compare(file: &str, results: &BTreeMap<String, TestResult>) -> ExitCode {
+/// The test is in this run's MB_WPT_ONLY selection (every test without it).
+fn selected(path: &str) -> bool {
+    match std::env::var("MB_WPT_ONLY") {
+        Ok(only) => only.split(',').any(|part| path.contains(part)),
+        Err(_) => true,
+    }
+}
+
+fn compare(file: &str, dirs: &[String], results: &BTreeMap<String, TestResult>) -> ExitCode {
     let Ok(text) = fs::read_to_string(file) else {
         eprintln!("cannot read expectations {file}");
         return ExitCode::from(2);
@@ -229,6 +235,13 @@ fn compare(file: &str, results: &BTreeMap<String, TestResult>) -> ExitCode {
         .filter_map(|l| l.split_once('\t'))
         .collect();
     let (mut fixed, mut broken) = (Vec::new(), Vec::new());
+    // One that is gone, or that `collect` no longer takes for a test.
+    for (&path, _) in expected.iter().filter(|&(_, &was)| was == "PASS") {
+        let asked = dirs.iter().any(|d| path.starts_with(&format!("{d}/"))) && selected(path);
+        if asked && !results.contains_key(path) {
+            broken.push(format!("{path} (PASS → not run)"));
+        }
+    }
     for (path, result) in results {
         match (expected.get(path.as_str()), result.status) {
             (Some(&"PASS"), now) if now != "PASS" => {

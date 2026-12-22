@@ -172,14 +172,17 @@
     reflectBoolOn(mediaProto, 'controls', 'controls');
     reflectBoolOn(mediaProto, 'defaultMuted', 'muted');
     reflectStringOn(mediaProto, 'preload', 'preload');
-    accessor(mediaProto, 'crossOrigin', function () {
-        var v = getAttr(this._nodeId, 'crossorigin');
-        if (v == null) return null;
-        return StringCtor(v).toLowerCase() === 'use-credentials' ? 'use-credentials' : 'anonymous';
-    }, function (v) {
-        if (v == null) this.removeAttribute('crossorigin');
-        else setAttr(this._nodeId, 'crossorigin', StringCtor(v));
-    });
+    function reflectCrossOriginOn(proto) {
+        accessor(proto, 'crossOrigin', function () {
+            var v = getAttr(this._nodeId, 'crossorigin');
+            if (v == null) return null;
+            return StringCtor(v).toLowerCase() === 'use-credentials' ? 'use-credentials' : 'anonymous';
+        }, function (v) {
+            if (v == null) this.removeAttribute('crossorigin');
+            else setAttr(this._nodeId, 'crossorigin', StringCtor(v));
+        });
+    }
+    reflectCrossOriginOn(mediaProto);
     reflectBoolOn(videoProto, 'playsInline', 'playsinline');
     reflectStringOn(videoProto, 'poster', 'poster');
     ro(videoProto, 'videoWidth', 0);
@@ -229,5 +232,7 @@
     // from the attribute — `image_source::img_source`).
     reflectStringOn(imageProto, 'srcset', 'srcset');
     reflectStringOn(imageProto, 'sizes', 'sizes');
+    // Whether a canvas it is drawn on stays readable (`canvas.rs`).
+    reflectCrossOriginOn(imageProto);
     defineProperty(globalThis, 'Image', { value: Image, writable: true, configurable: true });
 })();

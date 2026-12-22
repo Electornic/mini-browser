@@ -21,7 +21,7 @@
 //! never change under it, and two frames differ exactly when their `Arc`s
 //! do.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -43,7 +43,7 @@ mod tests;
 use clip::ClipMask;
 pub use paint::CompositeOp;
 use path::{CanvasPath, Matrix};
-use picture::{Pattern, Rect4, Source, StagedPictures, place};
+use picture::{Pattern, PatternPixels, Rect4, Source, StagedPictures, place};
 use style::Paint;
 
 /// The longest side a canvas can draw on. Past a limit the canvas keeps its
@@ -57,6 +57,10 @@ pub const MAX_DOCUMENT_PIXELS: u64 = 3 * MAX_CANVAS_PIXELS;
 /// The most pixels one document's clips can hold, a byte each: `save()` keeps
 /// the clip it finds, so nested clips add up.
 pub const MAX_CLIP_PIXELS: u64 = 8 * MAX_CANVAS_PIXELS;
+
+/// The most pixels one document's patterns can hold (192 MB): each keeps the
+/// ones its source had when it was made, whatever the source does later.
+pub const MAX_PATTERN_PIXELS: u64 = MAX_DOCUMENT_PIXELS;
 
 /// A `<canvas>`'s bitmap size: its `width` and `height` attributes by HTML's
 /// "rules for parsing non-negative integers", 300×150 where one is missing
@@ -294,6 +298,7 @@ pub struct CanvasStore {
     clip_pixels: Rc<Cell<u64>>,
     uses: u64,
     pictures: StagedPictures,
+    patterns: Rc<RefCell<PatternPixels>>,
 }
 
 impl CanvasStore {
@@ -440,9 +445,12 @@ impl CanvasStore {
         }
     }
 
-    /// `createPattern`; `repeat` across and down.
+    /// `createPattern`; `repeat` across and down. `None` past
+    /// [`MAX_PATTERN_PIXELS`]: it paints nothing.
     pub fn pattern(&mut self, source: &Source, repeat: (bool, bool)) -> Option<Pattern> {
-        Pattern::new(&mut self.pictures, source, repeat)
+        let pattern = Pattern::new(&mut self.pictures, source, repeat, &self.patterns);
+        self.refused |= pattern.is_none();
+        pattern
     }
 
     /// `true` once, after the first drawing call a limit refused.

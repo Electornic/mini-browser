@@ -58,6 +58,7 @@
     // limit, `canvas::MAX_CANVAS_PIXELS`); past it the call throws like
     // Chrome's out-of-memory path (robustness rule).
     var MAX_IMAGE_PIXELS = 16777216;
+    var MAX_LONG = 2147483647;
 
     var FILL = 0, STROKE = 1, CLIP = 2, CLEAR = 2;
     var WIDTH = 0, MITER = 1, DASH_OFFSET = 2, ALPHA = 3, SMOOTH = 4;
@@ -532,7 +533,8 @@
     gradientMethod('createRadialGradient', 6, 1);
     gradientMethod('createConicGradient', 3, 2);
     // ---- pictures ---------------------------------------------------------------
-    // [status, width, height] of an `<img>` or `<canvas>`.
+    // [status, width, height, node id] of an `<img>` or `<canvas>`. The id is
+    // read once: a page's object can answer differently the next time.
     function imageSource(source, name) {
         var id = source !== null && typeof source === 'object' ? source._nodeId : undefined;
         var found = typeof id === 'number' ? sourceOf(id) : [NOT_A_SOURCE];
@@ -545,6 +547,7 @@
         if (found[0] === EMPTY) {
             throw domError('InvalidStateError', failed(name) + 'The image argument is a canvas element with a width or height of 0.');
         }
+        found[3] = id;
         return found;
     }
     // (image, dx, dy), (image, dx, dy, dw, dh),
@@ -562,7 +565,7 @@
         if (source[0] === NOT_YET || !finite(v, count - 1)) return;
         if (count === 3) v = [0, 0, source[1], source[2], v[0], v[1], source[1], source[2]];
         else if (count === 5) v = [0, 0, source[1], source[2], v[0], v[1], v[2], v[3]];
-        drawImageNative(st.id, image._nodeId, v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7]);
+        drawImageNative(st.id, source[3], v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7]);
     });
     method(ctxProto, 'createPattern', function createPattern(image, repetition) {
         stateOf(this);
@@ -575,7 +578,7 @@
         }
         if (source[0] === NOT_YET) return null;
         var pattern = objectCreate(CanvasPattern.prototype);
-        var handle = makePattern(image._nodeId, how === 'repeat' || how === 'repeat-x', how === 'repeat' || how === 'repeat-y');
+        var handle = makePattern(source[3], how === 'repeat' || how === 'repeat-x', how === 'repeat' || how === 'repeat-y');
         if (handle) apply(wmSet, patterns, [pattern, handle]);
         return pattern;
     });
@@ -674,8 +677,8 @@
         if (v === 0) throw domError('IndexSizeError', failed(name) + 'The source ' + which + ' is 0.');
         return v;
     }
-    function readable(canvas, what) {
-        if (!isClean(canvas._nodeId)) throw domError('SecurityError', what);
+    function readable(id, what) {
+        if (!isClean(id)) throw domError('SecurityError', what);
     }
     method(ctxProto, 'getImageData', function getImageData(sx, sy, sw, sh) {
         var st = stateOf(this);
@@ -683,11 +686,14 @@
         var x = +sx, y = +sy;
         if (!isFiniteFn(x) || !isFiniteFn(y)) throw new TypeErrorCtor(failed('getImageData') + 'The provided double value is non-finite.');
         var w = side(sw, 'width', 'getImageData'), h = side(sh, 'height', 'getImageData');
-        readable(st.canvas, failed('getImageData') + 'The canvas has been tainted by cross-origin data.');
+        readable(st.id, failed('getImageData') + 'The canvas has been tainted by cross-origin data.');
         checkPixels(w, h);
+        x = mathTrunc(x);
+        y = mathTrunc(y);
+        if (mathAbs(x) > MAX_LONG || mathAbs(y) > MAX_LONG) throw new TypeErrorCtor(failed('getImageData') + "Value is outside the 'long' value range.");
         // A negative size reaches back from (sx, sy).
-        x = mathTrunc(x) - (+sw < 0 ? w : 0);
-        y = mathTrunc(y) - (+sh < 0 ? h : 0);
+        x = x - (+sw < 0 ? w : 0);
+        y = y - (+sh < 0 ? h : 0);
         return imageData(w, h, readPixels(st.id, x, y, w, h));
     });
     method(ctxProto, 'putImageData', function putImageData(image, dx, dy, dirtyX, dirtyY, dirtyWidth, dirtyHeight) {
@@ -774,9 +780,9 @@
     }
     function qualityOf(v) { return typeof v === 'number' && v >= 0 && v <= 1 ? v : 0.92; }
     method(canvasProto, 'toDataURL', function toDataURL(type, quality) {
-        var jpeg = isJpeg(type);
-        readable(this, "Failed to execute 'toDataURL' on 'HTMLCanvasElement': Tainted canvases may not be exported.");
-        return dataUrl(this._nodeId, jpeg, qualityOf(quality));
+        var id = this._nodeId, jpeg = isJpeg(type);
+        readable(id, "Failed to execute 'toDataURL' on 'HTMLCanvasElement': Tainted canvases may not be exported.");
+        return dataUrl(id, jpeg, qualityOf(quality));
     });
     var BlobCtor = g.Blob;
     var later = g.setTimeout;
@@ -785,17 +791,16 @@
         if (typeof callback !== 'function') {
             throw new TypeErrorCtor("Failed to execute 'toBlob' on 'HTMLCanvasElement': parameter 1 is not of type 'Function'.");
         }
-        var jpeg = isJpeg(type);
-        readable(this, "Failed to execute 'toBlob' on 'HTMLCanvasElement': Tainted canvases may not be exported.");
+        var id = this._nodeId, jpeg = isJpeg(type);
+        readable(id, "Failed to execute 'toBlob' on 'HTMLCanvasElement': Tainted canvases may not be exported.");
         // The pixels as they are now; the callback in a task.
-        var bytes = encodeFile(this._nodeId, jpeg, qualityOf(quality));
+        var bytes = encodeFile(id, jpeg, qualityOf(quality));
         var blob = bytes ? new BlobCtor([bytes], { type: jpeg ? 'image/jpeg' : 'image/png' }) : null;
         later(function () { callback(blob); }, 0);
     });
     // HTML "rules for parsing non-negative integers", the reflected
     // `unsigned long` with a default (`canvas::canvas_size` reads the same).
     var LEADING_INT = /^[\t\n\f\r ]*\+?([0-9]+)/;
-    var MAX_LONG = 2147483647;
     function dimension(name, fallback) {
         accessor(canvasProto, name, function () {
             var raw = getAttr(this._nodeId, name);

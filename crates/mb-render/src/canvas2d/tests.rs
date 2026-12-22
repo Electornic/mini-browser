@@ -247,6 +247,32 @@ fn patterns_repeat_along_the_axes_they_name() {
 }
 
 #[test]
+fn patterns_hold_so_many_pixels_and_let_them_go() {
+    let side = (MAX_PATTERN_PIXELS / 4).isqrt() as u32;
+    let mut store = store(side, side);
+    let mut take = |store: &mut CanvasStore| {
+        // A new bitmap each time: the pattern still has the last one.
+        store.surface(node()).unwrap().fill_rect(0.0, 0.0, 1.0, 1.0);
+        let source = store.source(node()).unwrap();
+        store.pattern(&source, (true, true))
+    };
+    let mut kept: Vec<Pattern> = (0..4).map(|_| take(&mut store).unwrap()).collect();
+    assert!(!store.take_first_refusal());
+    assert!(take(&mut store).is_none());
+    assert!(store.take_first_refusal());
+    // One more of a bitmap that is held costs nothing.
+    let source = store.source(node()).unwrap();
+    kept.pop();
+    let first = store.pattern(&source, (true, true)).unwrap();
+    let again = store.pattern(&source, (false, true)).unwrap();
+    drop(first);
+    assert!(take(&mut store).is_none());
+    drop(again);
+    drop(source);
+    assert!(take(&mut store).is_some());
+}
+
+#[test]
 fn an_opaque_canvas_is_black_where_nothing_is_drawn() {
     let mut store = CanvasStore::default();
     store.open(node(), (4, 4), true);
@@ -257,6 +283,24 @@ fn an_opaque_canvas_is_black_where_nothing_is_drawn() {
     canvas.clear_rect(0.0, 0.0, 2.0, 4.0);
     assert_eq!(pixel(canvas, 0, 0), [0, 0, 0, 255]);
     assert_eq!(pixel(canvas, 3, 0), [255, 0, 0, 255]);
+    // Nor does compositing that takes alpha away leave it clear.
+    for op in ["destination-out", "xor", "source-in", "clear", "copy"] {
+        canvas.state.op = CompositeOp::parse(op).unwrap();
+        canvas.state.alpha = 0.5;
+        canvas.fill_rect(0.0, 0.0, 4.0, 2.0);
+        assert_eq!(pixel(canvas, 0, 0)[3], 255, "{op}");
+        assert_eq!(pixel(canvas, 3, 3)[3], 255, "{op}");
+    }
+}
+
+#[test]
+fn pixels_are_read_from_as_far_off_as_a_page_can_ask() {
+    let mut store = store(4, 4);
+    let canvas = store.surface(node()).unwrap();
+    canvas.fill_rect(0.0, 0.0, 4.0, 4.0);
+    for far in [i64::MIN, i64::MIN + 1, i64::MAX] {
+        assert_eq!(pixel(canvas, far, far), [0; 4]);
+    }
 }
 
 #[test]

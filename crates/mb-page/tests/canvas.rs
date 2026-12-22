@@ -447,3 +447,68 @@ fn another_origins_picture_draws_but_its_pixels_stay_unread() {
     let shown = canvases(&commands)[0].bitmap.as_ref().unwrap();
     assert_eq!(shown.pixel(0, 0), Some([255, 0, 0, 255]));
 }
+
+#[test]
+fn reading_pixels_from_out_of_range_throws_and_the_page_goes_on() {
+    let mut browser = page(
+        "<canvas id='c'></canvas><script>\
+         var x = document.getElementById('c').getContext('2d'); x.fillRect(0, 0, 9, 9);\
+         function read(at) { try { return x.getImageData(at, 0, -1, 1).data[3]; }\
+                             catch (e) { return e.name; } }</script>",
+    );
+    assert_eq!(
+        run(
+            &mut browser,
+            "[read(-1e20), read(3e9), read(-2147483647), read(4)].join()"
+        ),
+        r#""TypeError,TypeError,0,255""#
+    );
+}
+
+#[test]
+fn a_tainted_canvas_cannot_be_exported_through_a_lookalike() {
+    let away = picture_server("/plain.svg");
+    let mut b = page_at(
+        Some(net::Url::parse("https://example.test/page").unwrap()),
+        &format!(
+            "<html><body><img id='i' src='{away}/plain.svg'>\
+             <canvas id='clean'></canvas><canvas id='dirty'></canvas><script>\
+             var out = 'none', clean = document.getElementById('clean'),\
+                 dirty = document.getElementById('dirty');\
+             dirty.getContext('2d');\
+             document.getElementById('i').onload = function () {{\
+               dirty.getContext('2d').drawImage(this, 0, 0); out = [];\
+               ['toDataURL', 'toBlob'].forEach(function (name) {{\
+                 [0, 1].forEach(function (from) {{\
+                   var asked = from;\
+                   var it = {{ get _nodeId() {{ return asked++ ? dirty._nodeId : clean._nodeId; }} }};\
+                   try {{ dirty[name].call(it, function () {{}}); out.push('clean'); }}\
+                   catch (e) {{ out.push(e.name); }}\
+                 }});\
+               }});\
+             }};</script></body></html>"
+        ),
+    );
+    frame(&mut b);
+    // The one it names first is the one it gets.
+    assert_eq!(
+        run(&mut b, "String(out)"),
+        r#""clean,SecurityError,clean,SecurityError""#
+    );
+}
+
+#[test]
+fn an_images_cross_origin_is_its_attribute() {
+    let mut b = page("<html><body><p></p></body></html>");
+    assert_eq!(
+        run(
+            &mut b,
+            "var i = new Image(), log = [i.crossOrigin];\
+             i.crossOrigin = 'anonymous'; log.push(i.getAttribute('crossorigin'));\
+             i.crossOrigin = 'USE-credentials'; log.push(i.crossOrigin);\
+             i.crossOrigin = ''; log.push(i.crossOrigin);\
+             i.crossOrigin = null; log.push(i.hasAttribute('crossorigin')); log.join('|')"
+        ),
+        r#""|anonymous|use-credentials|anonymous|false""#
+    );
+}

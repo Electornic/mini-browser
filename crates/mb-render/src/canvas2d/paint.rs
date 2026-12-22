@@ -66,6 +66,13 @@ impl CompositeOp {
     }
 }
 
+impl CompositeOp {
+    /// Whether it can leave a covered pixel clearer than it was.
+    fn clears(self) -> bool {
+        self.reaches_past_shape() || matches!(self.0, BlendMode::DestinationOut | BlendMode::Xor)
+    }
+}
+
 /// Where a drawing call lands: the pixels, how they combine, and the clip.
 struct Target<'a> {
     pixmap: &'a mut Pixmap,
@@ -141,6 +148,20 @@ impl Canvas2d {
 
     /// Run one drawing call through the state's compositing and clip.
     fn composite(&mut self, draw: impl Fn(&mut Target<'_>)) {
+        self.composite_plain(draw);
+        // An opaque canvas has no alpha to lose: black shows instead, which
+        // is what the premultiplied colour is over it.
+        if self.opaque
+            && self.state.op.clears()
+            && let Some(pixmap) = self.pixmap_mut()
+        {
+            for [.., alpha] in pixmap.data_mut().as_chunks_mut::<4>().0 {
+                *alpha = 255;
+            }
+        }
+    }
+
+    fn composite_plain(&mut self, draw: impl Fn(&mut Target<'_>)) {
         let op = self.state.op;
         let clip = self.state.clip.clone();
         let Ok(clip) = clip_mask(clip.as_deref()) else {
@@ -335,8 +356,8 @@ impl Canvas2d {
         let stride = pixmap.width() as usize * 4;
         // The part of a row that is on the bitmap: (from, to) in `out`.
         let span = |at: i64, len: usize, limit: u32| {
-            let from = (-at).clamp(0, len as i64);
-            let to = (i64::from(limit) - at).clamp(from, len as i64);
+            let from = at.saturating_neg().clamp(0, len as i64);
+            let to = i64::from(limit).saturating_sub(at).clamp(from, len as i64);
             (from as usize, to as usize)
         };
         let (from, to) = span(x, width, pixmap.width());
