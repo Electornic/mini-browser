@@ -3,6 +3,7 @@
     var apply = Reflect.apply;
     var construct = Reflect.construct;
     var setPrototypeOf = Object.setPrototypeOf;
+    var ownKeys = Reflect.ownKeys;
     var getOwnDesc = Object.getOwnPropertyDescriptor;
     var defineProperty = Object.defineProperty;
     var create = Object.create;
@@ -384,6 +385,7 @@
         });
     }
     var classListDesc = getOwnDesc(elemProto, 'classList');
+    var CLASS_LIST_WRITES = { add: 1, remove: 1, toggle: 1, replace: 1 };
     if (classListDesc && classListDesc.get) {
         var getList = classListDesc.get;
         defineProperty(elemProto, 'classList', {
@@ -391,17 +393,41 @@
                 var list = apply(getList, this, []);
                 var rec = anyDefined ? observedOf(this) : null;
                 if (!rec) return list;
-                var el = this, wrapped = {};
-                for (var k in list) {
+                // Every own member, the iterator and the live accessors
+                // (`length`, `value`) included; methods and the `value`
+                // setter report observed changes (Codex #71).
+                var el = this, wrapped = {}, keys = ownKeys(list);
+                for (var k = 0; k < keys.length; k++) {
                     (function (key) {
-                        var fn = list[key];
-                        wrapped[key] = typeof fn !== 'function' ? fn : function () {
-                            var before = snapshot(rec, el._nodeId);
-                            var r = apply(fn, list, arguments);
-                            diff(rec, el, before);
-                            return r;
+                        var d = getOwnDesc(list, key);
+                        var report = function (fn) {
+                            return function () {
+                                var before = snapshot(rec, el._nodeId);
+                                var r = apply(fn, list, arguments);
+                                diff(rec, el, before);
+                                return r;
+                            };
                         };
-                    })(k);
+                        if (d.get || d.set) {
+                            defineProperty(wrapped, key, {
+                                get: d.get ? function () { return apply(d.get, list, []); } : undefined,
+                                set: d.set ? report(d.set) : undefined,
+                                configurable: true, enumerable: d.enumerable,
+                            });
+                        } else if (typeof d.value !== 'function') {
+                            wrapped[key] = d.value;
+                        } else if (CLASS_LIST_WRITES[key] === 1) {
+                            wrapped[key] = report(d.value);
+                        } else {
+                            // A read (`forEach`, `item`, an iterator…) — its
+                            // callback's own writes report themselves
+                            // (Codex #71).
+                            // Called on the wrapper, so `forEach` hands its
+                            // callback this list, not the bare one.
+                            var read = d.value;
+                            wrapped[key] = function () { return apply(read, wrapped, arguments); };
+                        }
+                    })(keys[k]);
                 }
                 return wrapped;
             },
