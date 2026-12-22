@@ -28,6 +28,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 
+use super::floats::{self, Touched};
 use super::{BoxKey, LayoutBox, box_styled_node, shift_layout_subtree};
 use crate::dom::NodeType;
 use crate::style::StyledNode;
@@ -259,7 +260,7 @@ pub fn last_taken() -> (u64, u64) {
 
 /// What one in-flow block child's layout had and made, in the coordinates
 /// of that layout.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Record {
     /// The container's content width (the child's `parent_width`).
     parent_width: f32,
@@ -271,6 +272,8 @@ pub struct Record {
     end: f32,
     /// The box's content rect as laid out.
     content: super::Rect,
+    /// What it had to do with the formatting context's floats.
+    floats: std::sync::Arc<Touched>,
     /// Laid out more than once in a frame with other inputs or sizes: the
     /// old box may be any of them.
     ambiguous: bool,
@@ -319,6 +322,8 @@ impl Record {
             && self.content.width == other.content.width
             && self.content.height == other.content.height
             && rel(self) == rel(other)
+            && self.floats.shifted(-self.parent_x, -self.start)
+                == other.floats.shifted(-other.parent_x, -other.start)
     }
 }
 
@@ -424,9 +429,14 @@ pub(super) fn take(
     SOURCE.with(|s| {
         let mut s = s.borrow_mut();
         let source = s.as_mut()?;
-        let record = *source.records.0.get(&key)?;
+        let record = source.records.0.get(&key)?.clone();
         if record.ambiguous || record.parent_width != parent_width || record.cb_height != cb_height
         {
+            return None;
+        }
+        // No float before it had a say in its layout, and none has now.
+        let (float_dx, float_dy) = (parent_x - record.parent_x, *cursor - record.start);
+        if !floats::none_reaches(record.floats.asked + float_dy) {
             return None;
         }
         let path = source.paths.get(&key)?.as_ref()?;
@@ -470,6 +480,7 @@ pub(super) fn take(
             shift_layout_subtree(&mut taken, dx, dy);
         }
         *cursor += record.end - record.start;
+        floats::put_back(&record.floats, float_dx, float_dy);
         // The records inside it stand for the next frame (their boxes
         // moved with it, which their own old boxes will show).
         let mut boxes = 0u64;
@@ -481,7 +492,7 @@ pub(super) fn take(
                 if let (Some(made), Some(node)) = (r.as_mut(), box_styled_node(b))
                     && let Some(old) = source.records.0.get(&BoxKey::of(node))
                 {
-                    let mut kept = *old;
+                    let mut kept = old.clone();
                     if rounds {
                         kept.moves = kept.moves.saturating_add(1);
                     }
@@ -499,6 +510,8 @@ pub(super) fn take(
 }
 
 /// A fresh layout of in-flow block child `child`: what it had and made.
+/// When an earlier float had a say in it (`touched` is `None`) it would
+/// come out another way elsewhere: the box can't be taken.
 pub(super) fn record(
     child: &StyledNode,
     parent_x: f32,
@@ -506,6 +519,7 @@ pub(super) fn record(
     end: f32,
     parent_width: f32,
     laid: &LayoutBox,
+    touched: Option<Touched>,
 ) {
     if CLAMPED.with(Cell::get) || super::in_intrinsic_probe() {
         return;
@@ -522,7 +536,8 @@ pub(super) fn record(
                     start,
                     end,
                     content: laid.dimensions.content,
-                    ambiguous: false,
+                    ambiguous: touched.is_none(),
+                    floats: std::sync::Arc::new(touched.unwrap_or_default()),
                     moves: 0,
                 },
             );
@@ -530,10 +545,24 @@ pub(super) fn record(
     });
 }
 
+/// The box laid out for `node` this frame was changed afterwards by
+/// something its record doesn't hold: the next frame doesn't take it.
+pub(super) fn spoil(node: &StyledNode) {
+    RECORDS.with(|r| {
+        if let Some(record) = r
+            .borrow_mut()
+            .as_mut()
+            .and_then(|made| made.get_mut(&BoxKey::of(node)))
+        {
+            record.ambiguous = true;
+        }
+    });
+}
+
 fn note_record(made: &mut HashMap<BoxKey, Record>, key: BoxKey, record: Record) {
     made.entry(key)
         .and_modify(|old| {
-            if !old.same_layout(&record) {
+            if record.ambiguous || !old.same_layout(&record) {
                 old.ambiguous = true;
             }
         })

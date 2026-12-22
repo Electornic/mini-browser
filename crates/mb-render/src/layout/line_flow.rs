@@ -21,25 +21,33 @@
 // node's boxes need no change; `getBoundingClientRect` unions the
 // fragments, `getClientRects` lists them.
 //
+// Each line is placed as soon as it is full: where the next one goes, and
+// how wide it is, depends on the floats beside it (`floats`, WPT
+// `wpt-floats`). A float among the content goes beside the current line
+// when it fits there, else below it.
+//
+// A newline that `pre*` text keeps ends its line as a `<br>` does
+// (`text_with_newlines`); the text gets a box per line only where something
+// shares one of its lines, else the rows are one box.
+//
 // Not here: intrinsic-size probes (min-/max-content stay what they were —
 // F1b/5f, 3d), text without the shared font system (unit tests: no line
-// breaking at all, as before), `white-space` other than `normal`, and
-// vertical alignment other than top-aligned line boxes (as before).
+// breaking at all, as before), wrapping `pre-wrap` / `pre-line` text with
+// no newline, and vertical alignment other than top-aligned line boxes (as before).
 
 use crate::{dom::NodeType, style::StyledNode};
 
+use super::block::{FloatBox, FloatRoom};
+use super::floats::{self, FIT_EPSILON};
 use super::inline::{
     is_forced_break, is_inline_node, is_splittable_inline, layout_forced_break, layout_grid_item,
-    layout_inline_or_inline_block, measure_inline_text, vertical_align_shift_dy,
+    layout_inline_or_inline_block, measure_inline_text, text_never_wraps, vertical_align_shift_dy,
 };
 use super::{
     BoxType, Dimensions, EdgeSizes, LayoutBox, Rect, apply_relative_offset, collapsed_text,
     content_width_value, definite_height, edge_sizes, has_float, intrinsic_height, is_display_none,
     is_document_white_space, is_out_of_flow, outer_rect,
 };
-
-/// Width comparisons tolerate float noise from summing shaped advances.
-const FIT_EPSILON: f32 = 0.01;
 
 /// One line's content in document order.
 #[derive(Default)]
@@ -57,6 +65,9 @@ enum Item<'a> {
         node: &'a StyledNode,
         wrap_at: f32,
         own_line: bool,
+        /// Laid out already, at this corner: its height was needed to
+        /// find a line beside the floats.
+        laid: Option<(LayoutBox, f32, f32)>,
     },
     /// Part of a text node: `text` is the line's part of its collapsed
     /// text (`None` = all of it, unchanged — laid out exactly as before).
@@ -68,6 +79,13 @@ enum Item<'a> {
     /// A `<br>`: takes no width, holds its line one line-height tall, and
     /// ends it ([`Packer::after_break`]).
     Break(&'a StyledNode),
+    /// A float placed beside this line. No part of it: it takes no width
+    /// and adds no height.
+    Float(LayoutBox),
+    /// A float that goes below this line. It stays where the content has
+    /// it (its inline ancestors move and hold it), and gets its place once
+    /// the line has its height.
+    LowerFloat(LayoutBox, FloatRoom),
     /// The start / end of an element the line boxes flow through.
     Open(&'a StyledNode, Edges),
     Close(&'a StyledNode),
@@ -76,7 +94,7 @@ enum Item<'a> {
 /// Whether the line boxes flow through `node` instead of laying it out as
 /// one box: a plain inline element with no size of its own, no
 /// super/subscript shift (applied to a whole box), no transform, and only
-/// inline-level children (an out-of-flow or floating child keeps the old
+/// inline-level or floating children (an out-of-flow child keeps the old
 /// one-box path, where its static position is defined).
 fn flows_through(node: &StyledNode, base: f32) -> bool {
     is_splittable_inline(node)
@@ -87,7 +105,7 @@ fn flows_through(node: &StyledNode, base: f32) -> bool {
         && !matches!(node.value("transform"), Some(crate::css::Value::TransformList(ops)) if !ops.is_empty())
         && node.children.iter().all(|child| {
             is_display_none(child)
-                || (!is_out_of_flow(child) && !has_float(child) && is_inline_node(child))
+                || (!is_out_of_flow(child) && (has_float(child) || is_inline_node(child)))
         })
 }
 
@@ -105,11 +123,94 @@ fn breakable_text(node: &StyledNode) -> bool {
 /// Leading white space a wrapped line drops: `normal` / `nowrap` text,
 /// one row tall. Not under `pre*` — preserved spaces stay, and a `pre-line`
 /// box keeps the rows its newlines give it.
-fn collapsible_text(node: &StyledNode) -> bool {
+pub(super) fn collapsible_text(node: &StyledNode) -> bool {
     match node.value("white-space") {
         None => true,
         Some(crate::css::Value::Keyword(kw)) => kw == "normal" || kw == "nowrap",
         Some(_) => false,
+    }
+}
+
+/// Text that wraps and keeps its newlines, with the font system that
+/// shapes it installed.
+fn wraps_with_newlines(node: &StyledNode) -> bool {
+    matches!(node.value("white-space"), Some(crate::css::Value::Keyword(kw))
+        if matches!(kw.as_str(), "pre-wrap" | "pre-line" | "break-spaces"))
+        && crate::font_system::shared_font_system().is_some()
+}
+
+/// `text` (a part of `node`'s, with preserved white space) when it holds a
+/// newline that ends a line: `pre*`, with the font system that shapes it
+/// installed. Under `pre-line` without the spaces around its newlines, which
+/// collapse away.
+pub(super) fn rows_of(node: &StyledNode, text: &str) -> Option<String> {
+    let Some(crate::css::Value::Keyword(kw)) = node.value("white-space") else {
+        return None;
+    };
+    if !matches!(kw.as_str(), "pre" | "pre-wrap" | "pre-line")
+        || !text.contains('\n')
+        || crate::font_system::shared_font_system().is_none()
+    {
+        return None;
+    }
+    if kw != "pre-line" {
+        return Some(text.to_string());
+    }
+    let is_space = |c: char| c == ' ' || c == '\t';
+    let last = text.split('\n').count() - 1;
+    let rows = text.split('\n').enumerate().map(|(index, row)| {
+        let row = if index > 0 {
+            row.trim_start_matches(is_space)
+        } else {
+            row
+        };
+        if index < last {
+            row.trim_end_matches(is_space)
+        } else {
+            row
+        }
+    });
+    Some(rows.collect::<Vec<_>>().join("\n"))
+}
+
+/// How many things `nodes` put on lines — texts and boxes, floats too —
+/// counted up to `most`.
+fn pieces(nodes: &[StyledNode], most: usize) -> usize {
+    let mut found = 0;
+    for node in nodes {
+        if found >= most {
+            break;
+        }
+        if is_display_none(node) || is_out_of_flow(node) {
+            continue;
+        }
+        found += if is_splittable_inline(node) && !has_float(node) {
+            pieces(&node.children, most - found)
+        } else {
+            1
+        };
+    }
+    found
+}
+
+/// The widest part of `node` that no line break can split: a word, an
+/// inline-block, an image.
+fn widest_piece(node: &StyledNode, base: f32) -> f32 {
+    if is_display_none(node) || is_out_of_flow(node) {
+        return 0.0;
+    }
+    match &node.node_type {
+        NodeType::Text(raw) => collapsed_text(node, raw)
+            .split(is_document_white_space)
+            .filter(|word| !word.is_empty())
+            .map(|word| measure_inline_text(node, word))
+            .fold(0.0, f32::max),
+        _ if is_splittable_inline(node) => node
+            .children
+            .iter()
+            .map(|child| widest_piece(child, base))
+            .fold(0.0, f32::max),
+        _ => super::inline::inline_total_size(node, base).width,
     }
 }
 
@@ -132,9 +233,10 @@ fn edges(node: &StyledNode, base: f32) -> Edges {
     )
 }
 
-/// The packing pass: lines of items, by width only.
+/// The packing pass: fills a line by width, places it, goes on below it.
 struct Packer<'a> {
-    lines: Vec<Line<'a>>,
+    /// The lines placed so far.
+    placed: PlacedLines<'a>,
     current: Line<'a>,
     /// The current line holds something besides element starts (and
     /// text that collapsed away).
@@ -147,13 +249,112 @@ struct Packer<'a> {
     /// line — except an element's edges and white space that collapses away
     /// (`<b>a<br></b> <i> </i>` makes no second line).
     after_break: bool,
+    /// The floats that `<br>` clears (`<br clear="all">`).
+    break_clears: Option<(bool, bool)>,
+    /// The container's content width: what percentages resolve against,
+    /// and a line's width with no float beside it.
+    base: f32,
+    /// The current line's top, and its left edge and width between the
+    /// floats beside it.
+    line_y: f32,
+    left: f32,
     width: f32,
+    /// A float takes some of the line's width.
+    narrowed: bool,
+    /// The height the current line is known to need.
+    height: f32,
+    /// The current line holds floats that didn't fit beside it: they go
+    /// below it, before the next.
+    waiting: bool,
     indent: f32,
+    /// The container's lines don't wrap: what doesn't fit runs out of its
+    /// line, floats beside it or not (Chrome looks for a wider place further
+    /// down only where lines wrap).
+    no_wrap: bool,
+    /// The current line ends with white space of an element whose text does
+    /// wrap: a line may end there all the same.
+    after_wrapping_space: bool,
+    /// The container holds one text and nothing else on its lines: under
+    /// `pre*` that is one box, however many rows it has.
+    only_text: bool,
 }
 
 impl<'a> Packer<'a> {
     fn room(&self) -> f32 {
         self.width - self.current.width
+    }
+
+    /// Whether `width` more fits on the current line once it is `height`
+    /// tall.
+    fn has_room(&self, width: f32, height: f32) -> bool {
+        let band = self.band(height);
+        let line = band.map_or(self.base, |band| band.width());
+        self.current.width + width <= line + FIT_EPSILON
+    }
+
+    /// The room between the floats for the current line at `height` or its
+    /// own (`None`: all of the container's).
+    fn band(&self, height: f32) -> Option<floats::Band> {
+        let (left, right) = (self.placed.content_x, self.placed.content_x + self.base);
+        let band = floats::band(self.line_y, self.height.max(height), left, right);
+        (band.left > left || band.right < right).then_some(band)
+    }
+
+    /// Ends the current line without what made it taller since `before`
+    /// (its height and room then): that goes to the next one.
+    fn break_line_before(&mut self, before: (f32, f32, f32, bool)) {
+        (self.height, self.left, self.width, self.narrowed) = before;
+        self.break_line();
+    }
+
+    /// The current line's height and room, for [`Self::break_line_before`].
+    fn line_so_far(&self) -> (f32, f32, f32, bool) {
+        (self.height, self.left, self.width, self.narrowed)
+    }
+
+    /// Whether the next piece may start a new line.
+    fn may_break(&self) -> bool {
+        self.has_content && (!self.no_wrap || self.after_wrapping_space)
+    }
+
+    /// Measures the current line's room again: it has to be `height` tall
+    /// at least, or the floats changed.
+    fn fit(&mut self, height: f32) {
+        self.height = self.height.max(height);
+        let band = self.band(0.0);
+        self.narrowed = band.is_some();
+        (self.left, self.width) = match band {
+            Some(band) => (band.left, band.width().max(0.0)),
+            None => (self.placed.content_x, self.base),
+        };
+    }
+
+    /// Moves a line with nothing on it yet down to where the next float
+    /// beside it ends. `false`: no float narrows it.
+    ///
+    /// Down to the first place with room for `width`, at least one step.
+    fn move_down_for(&mut self, width: f32) -> bool {
+        let moved = self.move_down();
+        while moved && self.room() + FIT_EPSILON < width && self.move_down() {}
+        moved
+    }
+
+    /// One step of [`Self::move_down_for`]: past the next float's end.
+    fn move_down(&mut self) -> bool {
+        if self.has_content || !self.narrowed {
+            return false;
+        }
+        let Some(edge) = floats::next_edge(self.line_y) else {
+            return false;
+        };
+        self.line_y = edge;
+        self.fit(0.0);
+        true
+    }
+
+    /// Whether a line from here down can be narrower than the container.
+    fn beside_floats(&self) -> bool {
+        self.waiting || floats::any_below(self.line_y)
     }
 
     fn push(&mut self, item: Item<'a>, width: f32) {
@@ -162,7 +363,11 @@ impl<'a> Packer<'a> {
             // still collapses with one after it (§4.1.1), and a line that
             // holds only element edges so far still starts at the next
             // text (§4.1.2 ignores inline box boundaries).
-            Item::Open(..) | Item::Close(..) | Item::Break(_) => {}
+            Item::Open(..)
+            | Item::Close(..)
+            | Item::Break(_)
+            | Item::Float(_)
+            | Item::LowerFloat(..) => {}
             // Text that collapsed to nothing is not content: the line
             // still starts after it (§4.1.2 removes spaces at its start).
             Item::Text { text: Some(t), .. } if t.is_empty() => {}
@@ -176,10 +381,12 @@ impl<'a> Packer<'a> {
                             _ => false,
                         },
                     };
+                self.after_wrapping_space = self.trailing_space && breakable_text(node);
             }
             _ => {
                 self.has_content = true;
                 self.trailing_space = false;
+                self.after_wrapping_space = false;
             }
         }
         self.current.items.push(item);
@@ -214,12 +421,29 @@ impl<'a> Packer<'a> {
                 width: carried_width,
             },
         );
-        if !done.items.is_empty() {
-            self.lines.push(done);
-        }
+        self.place_line(done);
         self.has_content = false;
         self.trailing_space = false;
         self.after_break = false;
+        self.fit(0.0);
+    }
+
+    /// Places a finished line, then the floats that waited for its end.
+    fn place_line(&mut self, line: Line<'a>) {
+        if !line.items.is_empty() {
+            self.line_y += self
+                .placed
+                .add(line, self.left, self.width, self.line_y, self.indent);
+        }
+        self.height = 0.0;
+        self.waiting = false;
+        if let Some(cleared) = self
+            .break_clears
+            .take()
+            .and_then(|sides| floats::cleared(sides, self.line_y))
+        {
+            self.line_y = cleared;
+        }
     }
 
     /// Starts a new line if a `<br>` ended this one.
@@ -240,14 +464,14 @@ impl<'a> Packer<'a> {
     /// `text` without the collapsible white space it starts with when that
     /// space collapses away: at the start of a line, or after a space that
     /// ended the text before it on this line.
-    fn drop_collapsed_start(&self, node: &StyledNode, text: &str) -> Option<String> {
+    fn drop_collapsed_start<'t>(&self, node: &StyledNode, text: &'t str) -> Option<&'t str> {
         if !collapsible_text(node) || !text.starts_with(' ') {
             return None;
         }
         if self.at_line_start() {
-            Some(text.trim_start_matches(' ').to_string())
+            Some(text.trim_start_matches(' '))
         } else if self.trailing_space {
-            Some(text[1..].to_string())
+            Some(&text[1..])
         } else {
             None
         }
@@ -261,14 +485,20 @@ impl<'a> Packer<'a> {
             self.text(node, raw);
             return;
         }
+        if has_float(node) {
+            self.take_break();
+            self.float(node);
+            return;
+        }
         if is_forced_break(node) {
             self.take_break();
             self.push(Item::Break(node), 0.0);
             self.after_break = true;
+            self.break_clears = break_clears(node);
             return;
         }
-        if flows_through(node, self.width) {
-            let edges = edges(node, self.width);
+        if flows_through(node, self.base) {
+            let edges = edges(node, self.base);
             self.push(Item::Open(node, edges), left_edges(&edges));
             for child in &node.children {
                 self.piece(child);
@@ -280,34 +510,131 @@ impl<'a> Packer<'a> {
         self.atom(node);
     }
 
+    /// A float among the content: beside the current line when it fits in
+    /// the room left there (or nothing is on the line yet), else below it —
+    /// and so do the floats after one that waits (CSS 2.1 §9.5.1 rules 5
+    /// and 6).
+    fn float(&mut self, node: &'a StyledNode) {
+        let float = FloatBox::lay_out(node, self.line_y, self.placed.content_x, self.base);
+        let room = float.room();
+        let beside = !self.waiting
+            && (!self.has_content
+                || (room.width <= self.room() + self.trailing_space_width() + FIT_EPSILON
+                    && room.top_at(self.line_y) <= self.line_y));
+        if !beside {
+            let (laid, room) = float.unplaced();
+            self.push(Item::LowerFloat(laid, room), 0.0);
+            self.waiting = true;
+            return;
+        }
+        let laid = float.place(self.line_y);
+        self.push(Item::Float(laid), 0.0);
+        self.fit(0.0);
+    }
+
+    /// The width of the white space the current line ends with (it hangs:
+    /// a float may take its place).
+    fn trailing_space_width(&self) -> f32 {
+        if !self.trailing_space {
+            return 0.0;
+        }
+        let mut hanging = 0.0;
+        for item in self.current.items.iter().rev() {
+            let (node, text, width) = match item {
+                Item::Text { node, text, width } => (node, text, width),
+                Item::Close(_) | Item::Float(_) | Item::LowerFloat(..) => continue,
+                _ => break,
+            };
+            let text = match (text, &node.node_type) {
+                (Some(text), _) => text.clone(),
+                (None, NodeType::Text(raw)) => collapsed_text(node, raw),
+                (None, _) => break,
+            };
+            let kept = text.trim_end_matches(' ');
+            if !kept.is_empty() {
+                hanging += (width - measure_inline_text(node, kept)).max(0.0);
+                break;
+            }
+            hanging += width;
+        }
+        hanging
+    }
+
     fn atom(&mut self, node: &'a StyledNode) {
-        let w = super::inline::inline_total_size(node, self.width).width;
-        if super::inline::splits_across_lines(node, w, self.width) {
+        let size = super::inline::inline_total_size(node, self.base);
+        let w = size.width;
+        if super::inline::splits_across_lines(node, w, self.base) {
             if self.has_content || !self.current.items.is_empty() {
                 self.break_line();
             }
+            let laid = self
+                .beside_floats()
+                .then(|| self.lay_out_own_line(node))
+                .flatten();
             self.push(
                 Item::Atom {
                     node,
                     wrap_at: self.width,
                     own_line: true,
+                    laid,
                 },
                 self.width,
             );
             self.break_line();
             return;
         }
-        if self.has_content && self.current.width + w > self.width {
+        // Beside floats its height decides which of them it meets. The
+        // measured one is a guess (one line of content, no floats of its
+        // own): it is laid out here, and moved to its place on the line.
+        let laid =
+            (super::inline::is_inline_block(node) && floats::any_below(self.line_y)).then(|| {
+                let (x, y) = (self.left, self.line_y);
+                (layout_inline_or_inline_block(node, x, y, self.base), x, y)
+            });
+        let height = laid
+            .as_ref()
+            .map_or(size.height, |(laid, ..)| outer_rect(laid).height);
+        if self.may_break() && !self.has_room(w, height) {
             self.break_line();
+        }
+        self.fit(height);
+        while !self.no_wrap && self.current.width + w > self.width + FIT_EPSILON && self.move_down()
+        {
         }
         self.push(
             Item::Atom {
                 node,
-                wrap_at: self.width,
+                wrap_at: self.base,
                 own_line: false,
+                laid,
             },
             w,
         );
+    }
+
+    /// Lays out an inline that takes lines of its own, on the first line from
+    /// here with room for its widest piece beside the floats down to its
+    /// whole height.
+    fn lay_out_own_line(&mut self, node: &StyledNode) -> Option<(LayoutBox, f32, f32)> {
+        let needs = widest_piece(node, self.base).min(self.base);
+        self.fit(0.0);
+        if self.room() + FIT_EPSILON < needs {
+            self.move_down_for(needs);
+        }
+        let lay_out = |left: f32, line_y: f32, width: f32| {
+            let laid = layout_grid_item(node, left, line_y, width);
+            (laid, left, line_y)
+        };
+        let at = (self.left, self.line_y, self.width);
+        let laid = lay_out(at.0, at.1, at.2);
+        self.fit(outer_rect(&laid.0).height);
+        if self.room() + FIT_EPSILON < needs {
+            self.move_down_for(needs);
+        }
+        if self.width == at.2 {
+            return Some(laid);
+        }
+        floats::retrying(|| lay_out(self.left, self.line_y, self.width)).or(Some(laid))
     }
 
     fn text(&mut self, node: &'a StyledNode, raw: &str) {
@@ -321,33 +648,53 @@ impl<'a> Packer<'a> {
             self.break_line();
         }
         if !breakable_text(node) {
+            if let Some(text) = rows_of(node, &full) {
+                return self.text_with_newlines(node, &text);
+            }
             return self.unbreakable_text(node, full);
         }
-        let mut text = full;
+        let line_height = super::inline::inline_line_height_px(node);
+        let mut text: &str = &full;
         let mut whole = true;
         loop {
-            if let Some(trimmed) = self.drop_collapsed_start(node, &text) {
+            let before = self.line_so_far();
+            self.fit(line_height);
+            if let Some(trimmed) = self.drop_collapsed_start(node, text) {
                 text = trimmed;
                 whole = false;
             }
             if text.is_empty() {
-                return self.push_text(node, (!whole).then_some(text), 0.0);
+                self.after_wrapping_space |= self.trailing_space;
+                return self.push_text(node, (!whole).then(String::new), 0.0);
             }
-            let w = measure_inline_text(node, &text);
             let room = self.room();
-            if w <= room + FIT_EPSILON {
-                return self.push_text(node, (!whole).then_some(text), w);
+            if let Some(w) = width_within(node, text, room + FIT_EPSILON) {
+                return self.push_text(node, (!whole).then(|| text.to_string()), w);
+            }
+            if self.has_content && collapsible_text(node) && text.trim_matches(' ').is_empty() {
+                // Only a space, past the line's end: it hangs there (CSS
+                // Text 3 §4.1.2) and makes no line of its own.
+                let w = measure_inline_text(node, text);
+                return self.push_text(node, (!whole).then(|| text.to_string()), w);
             }
             if !self.has_content && room >= self.width - FIT_EPSILON {
-                return self.wrap_from_line_start(node, text, whole);
+                if !self.beside_floats() {
+                    return self.wrap_from_line_start(node, text.to_string(), whole);
+                }
+                let Some(rest) = self.wrap_beside_floats(node, text, whole) else {
+                    return;
+                };
+                text = rest;
+                whole = false;
+                continue;
             }
             // Mid-line: the words that fit the room left, then the rest
             // on fresh lines.
-            let (head, rest) = first_line(node, &text, room);
+            let (head, rest) = first_line(node, text, room, self.base);
             let head_w = measure_inline_text(node, head);
             match (head, rest) {
                 (head, rest) if !head.is_empty() && head_w <= room + FIT_EPSILON => {
-                    let rest = rest.trim_start().to_string();
+                    let rest = rest.trim_start_matches(is_document_white_space);
                     self.push_text(node, Some(head.to_string()), head_w);
                     if rest.is_empty() {
                         return;
@@ -358,10 +705,11 @@ impl<'a> Packer<'a> {
                 }
                 _ if self.has_content => {
                     // Not even its first word fits: it starts the next line.
-                    self.break_line();
+                    self.break_line_before(before);
                 }
+                _ if self.move_down_for(head_w) => {}
                 // A start-of-paragraph line shortened by `text-indent`.
-                _ => return self.wrap_from_line_start(node, text, whole),
+                _ => return self.wrap_from_line_start(node, text.to_string(), whole),
             }
         }
     }
@@ -381,11 +729,120 @@ impl<'a> Packer<'a> {
             }
             let last = range.end == text.len();
             let part = &text[range];
-            let part = if last { part } else { part.trim_end() };
-            let part = if row > 0 { part.trim_start() } else { part };
+            let part = if last {
+                part
+            } else {
+                part.trim_end_matches(is_document_white_space)
+            };
+            let part = if row > 0 {
+                part.trim_start_matches(is_document_white_space)
+            } else {
+                part
+            };
             let w = measure_inline_text(node, part);
             self.push_text(node, Some(part.to_string()), w);
         }
+    }
+
+    /// `text`, too wide for one row, from an empty line with floats beside
+    /// it or further down: each row at its own line's width. A word wider
+    /// than the room moves the line down past floats; it breaks inside only
+    /// where none narrows the line. Gives back what is left after (or of)
+    /// such a word: it goes on from the current line.
+    fn wrap_beside_floats<'t>(
+        &mut self,
+        node: &'a StyledNode,
+        text: &'t str,
+        whole: bool,
+    ) -> Option<&'t str> {
+        let line_height = super::inline::inline_line_height_px(node);
+        let mut rest = text;
+        'room: loop {
+            self.fit(line_height);
+            if !self.beside_floats() {
+                let whole = whole && rest.len() == text.len();
+                self.wrap_from_line_start(node, rest.to_string(), whole);
+                return None;
+            }
+            let (left, width, room) = (self.left, self.width, self.room());
+            // Rows of the text's next part: the lines further down may have
+            // other widths, so not all of it. Its last row is only a row
+            // when the text ends there.
+            let (starts, end) = next_rows(node, rest, room, self.base);
+            let ends_here = end == rest.len();
+            for (row, range) in rows(&starts, end).enumerate() {
+                let last = range.end == end;
+                let from_here = &rest[range.start..];
+                let from_here = if row > 0 {
+                    from_here.trim_start_matches(is_document_white_space)
+                } else {
+                    from_here
+                };
+                let cut_short = last && !ends_here;
+                if cut_short && row > 0 {
+                    rest = from_here;
+                    continue 'room;
+                }
+                let part = rest[range.clone()].trim_end_matches(is_document_white_space);
+                let part = if row > 0 {
+                    part.trim_start_matches(is_document_white_space)
+                } else {
+                    part
+                };
+                let w = width_within(node, part, self.base).unwrap_or(f32::INFINITY);
+                if w > room + FIT_EPSILON {
+                    if self.move_down_for(w) {
+                        rest = from_here;
+                        continue 'room;
+                    }
+                    let used = self.break_word(node, part, !cut_short);
+                    return Some(&from_here[used..]);
+                }
+                if last {
+                    // The line goes on: the space it ends with counts.
+                    let part = &rest[range];
+                    let part = if row > 0 {
+                        part.trim_start_matches(is_document_white_space)
+                    } else {
+                        part
+                    };
+                    let w = measure_inline_text(node, part);
+                    self.push_text(node, Some(part.to_string()), w);
+                    return None;
+                }
+                self.push_text(node, Some(part.to_string()), w);
+                self.break_line();
+                self.fit(line_height);
+                if (self.left, self.width) != (left, width) {
+                    rest = rest[range.end..].trim_start_matches(is_document_white_space);
+                    continue 'room;
+                }
+            }
+            return None;
+        }
+    }
+
+    /// Breaks `word`, wider than an empty line with no float beside it, into
+    /// rows as wide as the line and leaves the last one open for what
+    /// follows — or starts none for it when the word goes on after `word`
+    /// (not `ends`). Stops where a row would have a float beside it. How
+    /// much of `word` is on lines.
+    fn break_word(&mut self, node: &'a StyledNode, word: &str, ends: bool) -> usize {
+        let line_height = super::inline::inline_line_height_px(node);
+        let starts = wrap_starts(node, word, self.room(), false);
+        for (row, range) in rows(&starts, word.len()).enumerate() {
+            if row > 0 {
+                self.break_line();
+                self.fit(line_height);
+                if self.narrowed || (!ends && range.end == word.len()) {
+                    return range.start;
+                }
+            }
+            let part = &word[range];
+            let w = measure_inline_text(node, part);
+            self.push_text(node, Some(part.to_string()), w);
+        }
+        word.len()
     }
 
     /// `nowrap` / `pre*` text, or text without the font system: one box
@@ -394,10 +851,27 @@ impl<'a> Packer<'a> {
     fn unbreakable_text(&mut self, node: &'a StyledNode, full: String) {
         let mut text = full;
         let mut whole = true;
-        let mut w = super::inline::inline_total_size(node, self.width).width;
-        if self.has_content && self.current.width + w > self.width {
-            self.break_line();
+        let before = self.line_so_far();
+        self.fit(super::inline::inline_line_height_px(node));
+        let mut w = super::inline::inline_total_size(node, self.base).width;
+        if self.may_break() && self.current.width + w > self.width + FIT_EPSILON {
+            self.break_line_before(before);
+            self.fit(super::inline::inline_line_height_px(node));
         }
+        // Text that keeps its newlines but wraps: beside floats every row has
+        // its own line.
+        if !self.has_content && self.beside_floats() && wraps_with_newlines(node) {
+            let text = rows_of(node, &text).unwrap_or(text);
+            return self.text_with_newlines(node, &text);
+        }
+        // It breaks nowhere: beside floats it needs all its width.
+        while self.narrowed
+            && !self.no_wrap
+            && self.current.width + measure_inline_text(node, text.trim_matches(' '))
+                > self.width + FIT_EPSILON
+            && self.move_down()
+        {}
+        w = w.min(self.width);
         // A trimmed run becomes one row of text (`Item::Text`), so only
         // text that stays on one row anyway is trimmed everywhere: `nowrap`.
         // Text here only for want of the font system (unit tests) wraps
@@ -407,9 +881,9 @@ impl<'a> Packer<'a> {
             node.value("white-space"),
             Some(crate::css::Value::Keyword(kw)) if kw == "nowrap"
         );
-        let wrapped_line_start = !self.lines.is_empty() && !self.has_content;
+        let wrapped_line_start = !self.placed.is_empty() && !self.has_content;
         if (one_row || wrapped_line_start)
-            && let Some(trimmed) = self.drop_collapsed_start(node, &text)
+            && let Some(trimmed) = self.drop_collapsed_start(node, &text).map(str::to_string)
         {
             text = trimmed;
             whole = false;
@@ -417,18 +891,20 @@ impl<'a> Packer<'a> {
         }
         // A text run starting the first line wraps at the room the indent
         // leaves it (its later rows too — one box, an approximation).
-        let first = self.lines.is_empty() && self.current.items.is_empty();
+        let first = self.placed.is_empty() && self.current.items.is_empty();
         let wrap_at = if first && self.indent != 0.0 {
             (self.width - self.indent).max(0.0)
         } else {
             self.width
         };
-        if whole {
+        // A space alone has to be text of the line to hang at its end.
+        if whole && !(one_row && text.trim_matches(' ').is_empty()) {
             self.push(
                 Item::Atom {
                     node,
                     wrap_at,
                     own_line: false,
+                    laid: None,
                 },
                 w,
             );
@@ -437,16 +913,137 @@ impl<'a> Packer<'a> {
         }
     }
 
+    /// `pre*` text among other content, or beside floats: a newline ends the
+    /// line, and what follows the text goes on after its last row. Rows with
+    /// nothing before them, nothing after them and no float beside them are
+    /// one box, as text alone in its container is.
+    fn text_with_newlines(&mut self, node: &'a StyledNode, text: &str) {
+        let line_height = super::inline::inline_line_height_px(node);
+        // The newline a text ends with starts no line for what isn't there.
+        // Nothing goes on after the only text's last row either.
+        let (text, ended) = match text.strip_suffix('\n') {
+            Some(text) => (text, true),
+            None => (text, self.only_text),
+        };
+        let mut rest = text;
+        loop {
+            self.fit(line_height);
+            if !self.has_content && !self.beside_floats() {
+                let last_row = (!ended).then(|| rest.rfind('\n'));
+                match last_row {
+                    None => {
+                        self.rest_in_one_box(node, rest);
+                        self.after_break = true;
+                        return;
+                    }
+                    Some(Some(end)) => {
+                        self.rest_in_one_box(node, &rest[..end]);
+                        self.break_line();
+                        rest = &rest[end + 1..];
+                        continue;
+                    }
+                    Some(None) => {}
+                }
+            }
+            let (row, more) = match rest.split_once('\n') {
+                Some((row, more)) => (row, Some(more)),
+                None => (rest, None),
+            };
+            self.row(node, row);
+            match more {
+                Some(more) => {
+                    self.break_line();
+                    rest = more;
+                }
+                None => {
+                    self.after_break = ended;
+                    return;
+                }
+            }
+        }
+    }
+
+    /// One row of [`Self::text_with_newlines`], on the current line: under
+    /// `pre` it breaks nowhere, else at its words. The line stays open.
+    fn row(&mut self, node: &'a StyledNode, row: &str) {
+        if row.is_empty() {
+            // Nothing to paint, but a line one line-height tall.
+            return self.rest_in_one_box(node, "");
+        }
+        let line_height = super::inline::inline_line_height_px(node);
+        if text_never_wraps(node) {
+            let before = self.line_so_far();
+            let w = measure_inline_text(node, row);
+            self.fit(line_height);
+            if self.may_break() && self.room() + FIT_EPSILON < w {
+                self.break_line_before(before);
+                self.fit(line_height);
+            }
+            if !self.no_wrap && self.room() + FIT_EPSILON < w {
+                self.move_down_for(w);
+            }
+            return self.push_text(node, Some(row.to_string()), w);
+        }
+        let mut row = row;
+        while !row.is_empty() {
+            let before = self.line_so_far();
+            self.fit(line_height);
+            let room = self.room();
+            if let Some(w) = width_within(node, row, room + FIT_EPSILON) {
+                return self.push_text(node, Some(row.to_string()), w);
+            }
+            if !self.has_content {
+                match self.wrap_beside_floats(node, row, false) {
+                    // After a word that was broken: the rest on new lines.
+                    Some(rest) => row = rest,
+                    None => return,
+                }
+                if self.has_content {
+                    self.break_line();
+                }
+                continue;
+            }
+            let (head, rest) = first_line(node, row, room, self.base);
+            let head_w = measure_inline_text(node, head);
+            if !head.is_empty() && head_w <= room + FIT_EPSILON {
+                self.push_text(node, Some(head.to_string()), head_w);
+                self.break_line();
+                row = rest;
+            } else {
+                self.break_line_before(before);
+            }
+        }
+    }
+
+    /// `text`, a part of `node`'s, as one box from an empty line.
+    fn rest_in_one_box(&mut self, node: &'a StyledNode, text: &str) {
+        let mut part = node.clone();
+        part.node_type = NodeType::Text(text.to_string());
+        let (x, y) = (self.left, self.line_y);
+        let laid = layout_inline_or_inline_block(&part, x, y, self.room().max(0.0));
+        let outer = outer_rect(&laid);
+        self.fit(outer.height);
+        self.push(
+            Item::Atom {
+                node,
+                wrap_at: self.width,
+                own_line: false,
+                laid: Some((laid, x, y)),
+            },
+            outer.width,
+        );
+    }
+
     fn push_text(&mut self, node: &'a StyledNode, text: Option<String>, width: f32) {
         self.push(Item::Text { node, text, width }, width);
     }
 
-    fn finish(mut self) -> Vec<Line<'a>> {
+    /// The boxes of all the lines, and where the last one ends.
+    fn finish(mut self) -> (Vec<LayoutBox>, f32) {
         trim_line_end(&mut self.current);
-        if !self.current.items.is_empty() {
-            self.lines.push(std::mem::take(&mut self.current));
-        }
-        self.lines
+        let last = std::mem::take(&mut self.current);
+        self.place_line(last);
+        (self.placed.boxes, self.line_y)
     }
 }
 
@@ -457,7 +1054,10 @@ impl<'a> Packer<'a> {
 fn trim_line_end(line: &mut Line<'_>) {
     for item in line.items.iter_mut().rev() {
         let Item::Text { node, text, width } = item else {
-            if matches!(item, Item::Close(_) | Item::Break(_)) {
+            if matches!(
+                item,
+                Item::Close(_) | Item::Break(_) | Item::Float(_) | Item::LowerFloat(..)
+            ) {
                 continue;
             }
             return;
@@ -491,6 +1091,13 @@ fn trim_line_end(line: &mut Line<'_>) {
     }
 }
 
+/// The end of the character `at` bytes into `text`, or of `text`.
+fn char_end(text: &str, at: usize) -> usize {
+    (at..text.len())
+        .find(|&i| text.is_char_boundary(i))
+        .unwrap_or(text.len())
+}
+
 /// Byte ranges of the rows `starts` begins (see `render::wrap_line_starts`).
 fn rows(starts: &[usize], len: usize) -> impl Iterator<Item = std::ops::Range<usize>> + '_ {
     starts
@@ -512,34 +1119,102 @@ fn wrap_starts(node: &StyledNode, text: &str, width: f32, words_only: bool) -> V
     .unwrap_or_else(|| vec![0])
 }
 
+/// The rows the start of `text` has in `room` (words only) and where that
+/// start ends: the end of `text`, or a few rows further on — the last of
+/// them cut short. One row alone is a word wider than `base`.
+fn next_rows(node: &StyledNode, text: &str, room: f32, base: f32) -> (Vec<usize>, usize) {
+    let mut end = char_end(text, a_few_rows(node, room));
+    loop {
+        let part = &text[..end];
+        let starts = wrap_starts(node, part, room.max(0.0), true);
+        if starts.len() > 1 || end == text.len() || width_within(node, part, base).is_none() {
+            return (starts, end);
+        }
+        end = char_end(text, end * 2);
+    }
+}
+
+/// About how many bytes of text eight rows of `width` hold.
+fn a_few_rows(node: &StyledNode, width: f32) -> usize {
+    let per_row = width.max(0.0) / super::inline::inline_font_size(node).max(1.0) * 2.0;
+    (per_row * 8.0) as usize + 32
+}
+
+/// `text`'s width when it is at most `limit`. A long text is measured only
+/// as far as it takes to know.
+fn width_within(node: &StyledNode, text: &str, limit: f32) -> Option<f32> {
+    let mut end = char_end(text, a_few_rows(node, limit));
+    while end < text.len() {
+        if measure_inline_text(node, &text[..end]) > limit {
+            return None;
+        }
+        end = char_end(text, end * 2);
+    }
+    Some(measure_inline_text(node, text)).filter(|&width| width <= limit)
+}
+
 /// The words of `text` that fit `room` (white space at the break trimmed —
 /// it hangs) and the rest; all of it when the shaper keeps it on one row
 /// (its trailing space hanging past `room`). The caller checks the first
-/// part's width: a first word wider than `room` comes back too.
-fn first_line<'t>(node: &StyledNode, text: &'t str, room: f32) -> (&'t str, &'t str) {
-    let starts = wrap_starts(node, text, room.max(0.0), true);
+/// part's width: a first word wider than `room` comes back too (as much of
+/// it as is wider than `base`).
+fn first_line<'t>(node: &StyledNode, text: &'t str, room: f32, base: f32) -> (&'t str, &'t str) {
+    let (starts, end) = next_rows(node, text, room, base);
     let end = starts
         .get(1)
         .and_then(|&end| (end..=text.len()).find(|&i| text.is_char_boundary(i)))
-        .unwrap_or(text.len());
-    (text[..end].trim_end(), &text[end..])
+        .unwrap_or(end);
+    (
+        text[..end].trim_end_matches(is_document_white_space),
+        &text[end..],
+    )
 }
 
-/// Inline content with continuation: the in-flow children of an inline
-/// formatting context packed into lines at `(content_x, content_y)` across
-/// `content_width`. Returns the boxes in document order (fragments of a
-/// node spanning lines in line order) and the lines' total height. Out-of-
-/// flow and floating children are the caller's.
+/// The floats a `<br>` clears: its `clear` value, or HTML's `clear`
+/// attribute (`all` = both sides).
+fn break_clears(node: &StyledNode) -> Option<(bool, bool)> {
+    if node.value("clear").is_some() {
+        return floats::clears(node);
+    }
+    let NodeType::Element(element) = &node.node_type else {
+        return None;
+    };
+    match element
+        .attributes
+        .get("clear")?
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "all" | "both" => Some((true, true)),
+        "left" => Some((true, false)),
+        "right" => Some((false, true)),
+        _ => None,
+    }
+}
+
+/// Inline content with continuation: the in-flow and floating children of
+/// an inline formatting context packed into lines from `(content_x,
+/// content_y)` down, `content_width` wide less the floats beside them.
+/// Returns the boxes in document order (fragments of a node spanning lines
+/// in line order) and the lines' total height. Out-of-flow children are the
+/// caller's.
 pub(super) fn layout_lines(
     children: &[StyledNode],
     content_x: f32,
     content_y: f32,
     content_width: f32,
-    align: super::inline::InlineAlign,
+    line_style: super::inline::LineStyle,
     indent: f32,
 ) -> (Vec<LayoutBox>, f32) {
     let mut packer = Packer {
-        lines: Vec::new(),
+        placed: PlacedLines {
+            boxes: Vec::new(),
+            count: 0,
+            open: Vec::new(),
+            content_x,
+            base: content_width,
+            align: line_style.align,
+        },
         current: Line {
             items: Vec::new(),
             width: indent,
@@ -547,59 +1222,103 @@ pub(super) fn layout_lines(
         has_content: false,
         trailing_space: false,
         after_break: false,
+        break_clears: None,
+        base: content_width,
+        line_y: content_y,
+        left: content_x,
         width: content_width,
+        narrowed: false,
+        height: 0.0,
+        waiting: false,
         indent,
+        no_wrap: line_style.no_wrap,
+        after_wrapping_space: false,
+        only_text: pieces(children, 2) < 2,
     };
+    packer.fit(0.0);
     for child in children {
-        if is_out_of_flow(child) || has_float(child) {
-            continue;
+        if !is_out_of_flow(child) {
+            packer.piece(child);
         }
-        packer.piece(child);
     }
-    let lines = packer.finish();
+    let (boxes, end) = packer.finish();
+    (boxes, end - content_y)
+}
 
-    let mut boxes = Vec::new();
-    let mut line_y = content_y;
-    // Elements still open at a line's end continue on the next.
-    let mut open: Vec<(&StyledNode, Edges)> = Vec::new();
-    for (index, line) in lines.iter().enumerate() {
-        let offset = match align {
+/// The lines placed so far.
+struct PlacedLines<'a> {
+    boxes: Vec<LayoutBox>,
+    count: usize,
+    /// Elements still open at a line's end continue on the next.
+    open: Vec<(&'a StyledNode, Edges)>,
+    content_x: f32,
+    base: f32,
+    align: super::inline::InlineAlign,
+}
+
+impl<'a> PlacedLines<'a> {
+    fn is_empty(&self) -> bool {
+        self.count == 0
+    }
+
+    /// Places `line` at `line_y` in the `width` from `left`, and the floats
+    /// that waited for its end below it; its height.
+    fn add(&mut self, line: Line<'a>, left: f32, width: f32, line_y: f32, indent: f32) -> f32 {
+        let offset = match self.align {
             super::inline::InlineAlign::Left => 0.0,
-            super::inline::InlineAlign::Center => ((content_width - line.width) / 2.0).max(0.0),
-            super::inline::InlineAlign::Right => (content_width - line.width).max(0.0),
+            super::inline::InlineAlign::Center => ((width - line.width) / 2.0).max(0.0),
+            super::inline::InlineAlign::Right => (width - line.width).max(0.0),
         };
-        let x = content_x + offset + if index == 0 { indent } else { 0.0 };
+        let x = left + offset + if self.count == 0 { indent } else { 0.0 };
+        self.count += 1;
         let mut placer = Placer {
             x,
             line_y,
-            base: content_width,
+            base: self.base,
             frames: Vec::new(),
             top: Vec::new(),
         };
-        for &(node, edges) in &open {
+        let mut lower: Vec<(Vec<usize>, FloatRoom)> = Vec::new();
+        for &(node, edges) in &self.open {
             placer.open(node, edges, false);
         }
-        for item in &line.items {
+        for item in line.items {
             match item {
-                &Item::Open(node, edges) => {
+                Item::Open(node, edges) => {
                     placer.open(node, edges, true);
-                    open.push((node, edges));
+                    self.open.push((node, edges));
                 }
                 Item::Close(node) => {
                     placer.close(true);
-                    debug_assert!(open.last().is_some_and(|(n, _)| std::ptr::eq(*n, *node)));
-                    open.pop();
+                    debug_assert!(
+                        self.open
+                            .last()
+                            .is_some_and(|(n, _)| std::ptr::eq(*n, node))
+                    );
+                    self.open.pop();
+                }
+                Item::Float(laid) => placer.add(laid, None),
+                Item::LowerFloat(laid, room) => {
+                    lower.push((placer.next_path(), room));
+                    placer.add(laid, None);
                 }
                 Item::Atom {
                     node,
                     wrap_at,
                     own_line,
+                    laid,
                 } => {
                     let y = placer.y();
-                    let child = if *own_line {
-                        layout_grid_item(node, placer.x, y, content_width)
-                    } else {
-                        layout_inline_or_inline_block(node, placer.x, y, *wrap_at)
+                    let child = match laid {
+                        Some((mut laid, from_x, from_y)) => {
+                            let (dx, dy) = (placer.x - from_x, y - from_y);
+                            if dx != 0.0 || dy != 0.0 {
+                                super::shift_layout_subtree(&mut laid, dx, dy);
+                            }
+                            laid
+                        }
+                        None if own_line => layout_grid_item(node, placer.x, y, wrap_at),
+                        None => layout_inline_or_inline_block(node, placer.x, y, wrap_at),
                     };
                     placer.x += outer_rect(&child).width;
                     placer.add(child, vertical_align_shift_dy(node));
@@ -611,8 +1330,8 @@ pub(super) fn layout_lines(
                 Item::Text { node, text, width } => {
                     let y = placer.y();
                     let child = match text {
-                        None => layout_inline_or_inline_block(node, placer.x, y, content_width),
-                        Some(text) => text_fragment(node, text, placer.x, y, *width),
+                        None => layout_inline_or_inline_block(node, placer.x, y, self.base),
+                        Some(text) => text_fragment(node, &text, placer.x, y, width),
                     };
                     placer.x += outer_rect(&child).width;
                     placer.add(child, None);
@@ -625,17 +1344,36 @@ pub(super) fn layout_lines(
         let line_height = placer
             .top
             .iter()
-            .map(|(child, _)| outer_rect(child).height)
+            .map(|(child, _)| height_on_line(child))
             .fold(0.0, f32::max);
+        let before = self.boxes.len();
         for (mut child, shift) in placer.top {
             if let Some(dy) = shift {
                 super::shift_layout_subtree(&mut child, 0.0, dy);
             }
-            boxes.push(child);
+            self.boxes.push(child);
         }
-        line_y += line_height;
+        for (path, room) in lower {
+            let (dx, dy) = room.take(line_y + line_height);
+            let mut path = path.into_iter();
+            let mut at = path.next().and_then(|i| self.boxes.get_mut(before + i));
+            for i in path {
+                at = at.and_then(|b| b.children.get_mut(i));
+            }
+            if let Some(float) = at {
+                super::shift_layout_subtree(float, dx, dy);
+            }
+        }
+        line_height
     }
-    (boxes, line_y - content_y)
+}
+
+/// What a box on a line adds to its height: a float beside it nothing.
+fn height_on_line(layout_box: &LayoutBox) -> f32 {
+    if super::box_styled_node(layout_box).is_some_and(has_float) {
+        return 0.0;
+    }
+    outer_rect(layout_box).height
 }
 
 /// A text node's box for one line: its styled node cloned with that
@@ -729,7 +1467,7 @@ impl<'a> Placer<'a> {
         let mut children = Vec::with_capacity(frame.children.len());
         let mut height = intrinsic_height(frame.node);
         for (child, _) in &frame.children {
-            height = height.max(outer_rect(child).height);
+            height = height.max(height_on_line(child));
         }
         for (mut child, shift) in frame.children {
             if let Some(dy) = shift {
@@ -754,6 +1492,14 @@ impl<'a> Placer<'a> {
         };
         apply_relative_offset(&mut element, frame.node, self.base);
         self.add(element, None);
+    }
+
+    /// Where the next box added will be once its frames are closed: its
+    /// index among the line's top-level boxes, then in each element.
+    fn next_path(&self) -> Vec<usize> {
+        std::iter::once(self.top.len())
+            .chain(self.frames.iter().map(|frame| frame.children.len()))
+            .collect()
     }
 
     fn add(&mut self, child: LayoutBox, shift: Option<f32>) {

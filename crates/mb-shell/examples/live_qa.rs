@@ -309,7 +309,9 @@ fn print_box_chain(root: &mb_render::layout::LayoutBox, id: mb_page::dom::NodeId
 
 fn synthetic(path: &str) -> BrowserState {
     let html = std::fs::read_to_string(path).expect("read html");
-    let browser = BrowserState::new(
+    // First: the page's scripts run in `new`, and may draw text on a canvas.
+    install_fonts(&[]);
+    BrowserState::new(
         "about:blank".into(),
         html,
         String::new(),
@@ -318,9 +320,7 @@ fn synthetic(path: &str) -> BrowserState {
         HashMap::new(),
         None,
         "",
-    );
-    install_fonts(&browser.font_data);
-    browser
+    )
 }
 
 fn mode_text(path: &str) {

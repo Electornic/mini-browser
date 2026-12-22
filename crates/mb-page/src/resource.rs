@@ -173,16 +173,19 @@ pub fn image_urls_to_load(
 /// Fetch and decode `urls` in parallel; failures drop, order is kept.
 pub fn fetch_images(urls: &[Url]) -> Vec<LoadedImage> {
     // Same parallel pattern as stylesheets: failures drop, order is preserved.
-    parallel_fetch(urls, |url| {
-        let bytes = net::load_image(url).ok()?;
-        decode_image(url.clone(), &bytes).ok()
-    })
+    parallel_fetch(urls, load_image)
 }
 
 /// The favicon at `url` (see [`load_favicon`]).
 pub fn fetch_favicon(url: &Url) -> Option<LoadedImage> {
-    let bytes = net::load_image(url).ok()?;
-    decode_image(url.clone(), &bytes).ok()
+    load_image(url)
+}
+
+/// Fetch and decode the image at `url`.
+pub(crate) fn load_image(url: &Url) -> Option<LoadedImage> {
+    let (bytes, access) = net::load_image(url).ok()?;
+    let image = decode_image(url.clone(), &bytes).ok()?;
+    Some(LoadedImage { access, ..image })
 }
 
 // Parses every stylesheet body looking for `background-image: url(...)`

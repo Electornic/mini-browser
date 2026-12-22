@@ -69,7 +69,7 @@ fn scan_counts_each_served_script_once_and_skips_other_kinds() {
     // Missing = named and none/stub, in table order; present APIs never.
     assert_eq!(
         refs.missing_names(),
-        vec!["MediaSource", "canPlayType", "webgl", "canvas2d"]
+        vec!["MediaSource", "canPlayType", "webgl"]
     );
     assert!(
         refs.render()

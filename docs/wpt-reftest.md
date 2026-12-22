@@ -1,6 +1,6 @@
 # WPT reftest 러너 — 화면이 맞게 그려졌나를 숫자로
 
-> 상태: **0단계(엔진 수리)·1단계(러너)·출발선 완료(2026-12-19, 라벨 `wpt-base`)**. 기대 결과의 현재 라벨은 **`wpt-br`**(59.3% — 아래 "`<br>` 줄바꿈"). 근거는 메인 세션의 조사(2026-12-19, "화면 완성도 테스트 방안")와 그 시험 러너 — 테스트는 새로 쓰지 않고 [WPT](https://github.com/web-platform-tests/wpt) reftest 를 가져다 쓰고, 우리는 돌리는 작은 러너만 만든다(Servo·Ladybird·Blitz 와 같은 길).
+> 상태: **0단계(엔진 수리)·1단계(러너)·출발선 완료(2026-12-19, 라벨 `wpt-base`)**. 기대 결과의 현재 라벨은 **`wpt-table-cells`**(64.2% — 아래 "표 칸도 블록 흐름"). 근거는 메인 세션의 조사(2026-12-19, "화면 완성도 테스트 방안")와 그 시험 러너 — 테스트는 새로 쓰지 않고 [WPT](https://github.com/web-platform-tests/wpt) reftest 를 가져다 쓰고, 우리는 돌리는 작은 러너만 만든다(Servo·Ladybird·Blitz 와 같은 길).
 
 ## 왜
 
@@ -248,7 +248,7 @@ float 실패를 원인별로 묶다가 나왔다: **`<br>` 이 줄을 바꾸지 
 
 - `line_flow` 의 줄 담기에서 `<br>` 은 자기 줄을 끝낸다. 줄높이만큼 키가 있어 `<br><br>` 의 빈 줄도 자리를 차지한다. 다음 줄은 다음 내용이 올 때 열린다 — 마지막 `<br>` 뒤, `<b>a<br></b>` 의 닫힘 뒤, 접혀 사라지는 공백 뒤엔 빈 줄이 안 생긴다.
 - 크기 측정(shrink-to-fit·max-content 탐색·원자 인라인)은 `<br>` 으로 나뉜 줄 중 가장 넓은 것을 폭으로, 줄 높이의 합을 높이로 쓴다.
-- `display: none`·`display: block`·float·absolute 인 `<br>` 은 줄을 바꾸는 `<br>` 이 아니다. `clear` 붙은 `<br>` 은 아직 float 를 안 지나간다.
+- `display: none`·`display: block`·float·absolute 인 `<br>` 은 줄을 바꾸는 `<br>` 이 아니다.
 
 | 폴더 | 테스트 | PASS | 통과율 | `wpt-value-parser` |
 |---|---:|---:|---:|---:|
@@ -258,9 +258,109 @@ float 실패를 원인별로 묶다가 나왔다: **`<br>` 이 줄을 바꾸지 
 | `css/CSS2/normal-flow` | 753 | 561 | 74.5% | 73.6% |
 | 합계 | 2,033 | **1,205** | 59.3% | 59.0% |
 
-새로 통과 7(`inline-replaced-width-001`·`006`·`width-percentage-001` 등), 새로 깨짐 1: `float-no-content-beside-001` — float 옆에 자리가 없는 글이 아래로 내려가야 하는데 테스트와 정답이 같은 잘못된 그림이라 맞던 것(정답의 `<br>` 이 이제 줄을 바꾼다). float 고침에서 푼다.
+새로 통과 7(`inline-replaced-width-001`·`006`·`width-percentage-001` 등), 새로 깨짐 1: `float-no-content-beside-001` — float 옆에 자리가 없는 글이 아래로 내려가야 하는데 테스트와 정답이 같은 잘못된 그림이라 맞던 것(정답의 `<br>` 이 이제 줄을 바꾼다). 아래 `wpt-floats` 에서 풀었다.
 
 **실사이트 영향**: 크다. `<br>` 이 있는 곳마다 줄이 나뉘고 상자가 그만큼 높아진다(Chrome 쪽으로) — 코퍼스 비교에서 페이지 높이·요소 자리가 많이 움직일 것이다.
+
+## float 를 서식 맥락 전체가 본다 — `wpt-floats` (2026-12-22, 클라우드 리눅스)
+
+`css/CSS2/floats` 가 23% 에 머문 원인은 하나였다: **float 를 자기 부모 블록만 알았다.** 부모가 float 를 품을 만큼 커지고, 옆의 줄과 상자는 폭이 그대로라 float 위나 아래로 겹쳤다. 이제 float 는 블록 서식 맥락(BFC — 루트·float·absolute·`overflow` 가 `visible`/`clip` 아님·`flow-root`·표 칸·플렉스/그리드 항목)의 것이고 그 안의 모든 배치가 본다(`layout/floats.rs`):
+
+1. **줄이 float 를 비켜 간다** — 줄마다 그 높이에서 float 사이에 남은 자리만큼만 담는다. 첫 단어도 안 들어가면 float 아래로 내려간다. 줄 가운데의 float 는 그 줄에 자리가 있으면 옆에, 없으면 줄 아래에 놓인다(인라인 요소 안의 float 도).
+2. **자기 맥락을 만드는 상자·대체 요소도 비켜 간다** — `auto` 폭은 남은 자리를 채우고, 안 들어가거나 남은 자리가 아예 없으면(폭 100% float) 아래로(`block::layout_beside_floats`). 바깥 여백은 float 밑으로 들어갈 수 있다.
+3. **float 가 부모를 벗어난다** — 맥락을 안 만드는 블록은 float 를 품지 않는다(CSS 2.1 §10.6.7). 그 float 는 다음 블록의 줄과 `clear` 에 닿는다. taffy 엔 float 가 없으니 float 가 새는 자식을 둔 블록도 옛 블록 경로로 간다(`floats::escape`).
+4. **`clear`** 는 맥락의 모든 앞 float 를 보고, 위 테두리를 float 바닥에 맞춘다(자기 위 여백을 삼킴). float 자신의 `clear`, `<br clear>` 도.
+5. **빈 상자를 통과하는 여백 겹침**(§8.3.1) — float 만 든 블록이 이제 높이 0 이라 위·아래 여백이 하나로 겹쳐야 한다(`block::through_margin`).
+6. **그리는 순서** — float 가 있는 맥락은 CSS 2.1 부록 E 의 세 단계(블록 배경 → float → 인라인)로 그린다. 뒤 블록의 배경이 float 를 덮지 않는다. float 가 없는 맥락은 예전 트리 순서 그대로다. 히트 테스트도 같은 순서를 쓴다.
+
+| 폴더 | 테스트 | PASS | FAIL | BLANK | TIMEOUT | 통과율 | `wpt-br` |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `css/css-flexbox` | 1,028 | 527 | 480 | 16 | 5 | 51.3% | 50.9% |
+| `css/CSS2/box-display` | 120 | 91 | 29 | 0 | 0 | 75.8% | 75.8% |
+| `css/CSS2/floats` | 132 | 87 | 45 | 0 | 0 | 65.9% | 22.7% |
+| `css/CSS2/normal-flow` | 753 | 569 | 184 | 0 | 0 | 75.6% | 74.5% |
+| 합계 | 2,033 | **1,274** | 738 | 16 | 5 | **62.7%** | 59.3% |
+
+캔버스(#69·#72)가 들어간 main 과 합치고 `nowrap` 상자를 고치면(아래) **1,290**(63.5%, flexbox 542). 새로 통과 69, 새로 깨짐 0. 남은 float 45 중 16개는 표 칸(`<td>`)이 자식을 블록 흐름이 아니라 한 줄씩 쌓는 것이 원인이다(`floats-wrap-bfc-00*` — 테스트가 표 안에 있다). 아래 `wpt-table-cells`.
+
+**레이아웃 캐시**: 흐름 자식의 기록(`reuse::Record`)에 그 자식이 물어본 가장 높은 자리와 남긴 float 가 붙는다. 앞의 float 가 닿지 않을 때만 지난 상자를 가져오고, 남긴 float 를 맥락에 되돌려 놓는다. float 가 구역을 넘나드는 페이지의 무작위 80 프레임이 전체 배치와 같은지 테스트로 지킨다.
+
+**맥북에서 다시 잰 뒤**(clien·kowiki): 줄어드는 상자의 폭을 셀 때 float 는 `display` 와 상관없이 블록으로 잰다 — `<span>` float 의 `min-width` 를 안 세서, 그만큼 좁아진 상자 안에서 `nowrap` 글이 둘째 줄로 밀렸다. 접혀 사라지는 공백만 든 블록(`<div>\n</div>`)은 줄을 안 만든다(높이 0, main 은 한 줄 높이). 줄을 안 바꾸는 상자(`white-space: nowrap`·`pre` 를 **상자 자신이** 가짐)는 조각이 넘쳐도 줄을 안 나누고 float 아래로도 안 내려간다 — clien 긴 제목이 말머리 float 아래로, 뒤 공백이 또 한 줄로 밀렸다. Chrome 도 줄을 바꾸는 상자에서만 아래쪽 넓은 자리를 찾는다. flexbox `*-shrink` 10개가 새로 통과.
+
+**absolute 상자의 폭**: float 안에 absolute 상자만 있으면 그 float 의 폭은 0 이다. 1패스는 absolute 상자를 부모 폭에 맞춰서 글이 글자마다 쪼개졌다 — 2패스가 포함 블록의 폭으로 다시 배치한다(`absolute::widen_squeezed`).
+
+**안 하는 것**: 옆에 안 들어가 내려간 상자가 float 와의 여백 겹침을 끊는 것(`new-fc-separates-from-float-2`·`-3`), 높이가 다른 자리를 찾는 다시 배치는 두 겹까지만(`MAX_NESTED_RETRIES`), `shape-outside`, 세로 쓰기·rtl.
+
+**기본 폴더 밖**(2026-12-22, 레이아웃에 닿는 폴더 14,133개를 main 과 비교): 새로 통과 112(글 안의 줄바꿈이 줄을 끝내게 한 뒤 `css-text` 등에서 7), 새로 깨짐 11. 처음에는 더 깨졌고 그것으로 찾은 것 — `contain: layout`/`paint`·`container-type`·다단(`columns`)도 서식 맥락을 만든다, `clear` 로 내려간 빈 상자와 겹친 여백은 부모 안에 남는다, `line-height: 0` 인 줄도 위아래 여백을 가른다. 남은 11개는 우리가 안 하는 기능이라 main 에서 우연히 맞던 것 8개(다단 나누기 `multicol-fill-balance-036`·`widows-orphans-021`, `margin-trim` `multicol-spanner-003`, 가로 `sticky` `position-sticky-margins-003`·`left-002`·`-003`·`right-002`·`-003`), 둘 다 흰 그림이라 BLANK 가 된 것 1개(`max-content-with-float-scrollable-descendant` — 높이 0 이 맞다), 혼자 돌리면 통과하는 오락가락 2개(`fieldset-element-001`·`text-overflow-ellipsis-textarea-with-caret`)다.
+
+**실사이트 영향**: 이번 묶음 중 가장 크다. 정보 상자·그림을 float 로 둔 본문(위키류), 옛 2단 배치(본문 `overflow: hidden` + float 사이드바), clearfix 없이 float 만 든 목록에서 줄바꿈·상자 폭·페이지 높이가 달라진다(Chrome 쪽으로). clearfix 없이 float 가 새는 페이지는 부모 높이가 줄어 뒤 내용이 올라온다 — Chrome 도 그렇다.
+
+## 표 칸도 블록 흐름 — `wpt-table-cells` (2026-12-22, 클라우드 리눅스)
+
+`floats-wrap-bfc-00*` 를 보다 찾았다: **표 칸이 자식을 하나씩 따로 쌓았다.** `<td>글 <b>굵게</b> 글</td>` 이 세 줄이었고 칸 안의 float 는 세로로 쌓였다. 칸은 자기 서식 맥락이 있는 블록 상자(CSS 2.1 §17.5.3)라, 이제 열이 정한 폭에서 inline-block 과 같은 내용 배치(인라인 줄·블록 흐름·플렉스·float)를 쓴다(`table::layout_table_cell` → `inline::layout_flex_item_at_width`). `position: relative` 인 칸도 이제 옮겨진다.
+
+칸 안의 글이 이제 `text-align` 을 따르므로 `<th>` 의 기본 가운데 정렬도 브라우저처럼 고쳤다: 표에서 물려받은 정렬이 있으면 그것을 쓴다(`table { text-align: left }` 인 위키 정보 상자). 기본 폴더 밖 14,133개는 main 보다 새로 통과 138, 새로 깨짐 9(위 `wpt-floats` 절에서 오락가락을 뺀 것).
+
+같이 고친 것: **꽉 찬 줄 뒤의 공백 하나가 빈 줄을 만들었다**(`<b 폭 100%></b> </div>`). 줄 끝의 접히는 공백은 매달린다(CSS Text 3 §4.1.2) — 새 줄을 열지 않는다.
+
+| 폴더 | 테스트 | PASS | FAIL | BLANK | TIMEOUT | 통과율 | `wpt-floats` |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `css/css-flexbox` | 1,028 | 528 | 479 | 16 | 5 | 51.4% | 51.3% |
+| `css/CSS2/box-display` | 120 | 95 | 25 | 0 | 0 | 79.2% | 75.8% |
+| `css/CSS2/floats` | 132 | 97 | 35 | 0 | 0 | 73.5% | 65.9% |
+| `css/CSS2/normal-flow` | 753 | 569 | 184 | 0 | 0 | 75.6% | 75.6% |
+| 합계 | 2,033 | **1,289** | 723 | 16 | 5 | **63.4%** | 62.7% |
+
+캔버스가 들어간 main 과 합치고 `nowrap` 상자를 고치면 **1,305**(64.2%). 새로 통과 15, 새로 깨짐 0. 표 자체(칸 병합의 세로 쪽·`<caption>`·`auto` 폭 표의 줄여 맞춤·칸의 `vertical-align`)는 그대로다.
+
+**실사이트 영향**: 글과 링크가 섞인 칸이 있는 표(위키 정보 상자·navbox, 옛 표 배치 페이지)가 줄 수만큼 낮아진다(Chrome 쪽으로).
+
+## testharness 테스트 — `canvas-shapes` (2026-12-22, 클라우드 리눅스)
+
+캔버스 테스트(`html/canvas/element`)는 대부분 reftest 가 아니라 스크립트가 픽셀을 읽어 스스로 판정하는 testharness 테스트다. 러너를 하나 더 둔다: `crates/mb-agent/examples/wpt_testharness.rs`(서버는 reftest 러너와 같은 것 — `wpt_support/server.rs`).
+
+```sh
+scripts/wpt-canvas.sh fetch              # 같은 체크아웃에 캔버스 폴더를 더함
+scripts/wpt-canvas.sh run <라벨> [폴더…]
+scripts/wpt-canvas.sh update <라벨>      # → scripts/wpt-canvas-expectations.tsv
+```
+
+- `testharnessreport.js` 자리에 결과를 콘솔로 찍는 것을 넣고 그 줄을 읽는다. 파일 하나는 그 안의 테스트가 **전부** 맞아야 통과.
+- 1,142개, 클라우드에서 약 2분. `run` 의 종료 코드·`+`/`-` 표시는 reftest 러너와 같다.
+
+| 폴더 | 테스트 | 통과 | main `bf24551` |
+|---|---:|---:|---:|
+| `(맨 위)` | 5 | 3 | 3 |
+| `canvas-context` | 11 | 11 | 7 |
+| `canvas-host` | 52 | 50 | 33 |
+| `color-type` | 27 | 0 | 0 |
+| `compositing` | 98 | 56 | 26 |
+| `conformance-requirements` | 4 | 3 | 3 |
+| `drawing-images-to-the-canvas` | 38 | 6 | 0 |
+| `drawing-rectangles-to-the-canvas` | 32 | 30 | 10 |
+| `fill-and-stroke-styles` | 268 | 198 | 9 |
+| `filters` | 12 | 1 | 1 |
+| `global-linear-hdr-headroom` | 5 | 0 | 0 |
+| `layers` | 20 | 4 | 4 |
+| `line-styles` | 33 | 33 | 9 |
+| `path-objects` | 213 | 210 | 3 |
+| `pixel-manipulation` | 72 | 39 | 26 |
+| `reset` | 29 | 29 | 28 |
+| `shadows` | 59 | 25 | 7 |
+| `text` | 110 | 25 | 18 |
+| `the-canvas-state` | 23 | 23 | 18 |
+| `transformations` | 22 | 22 | 0 |
+| `video` | 1 | 1 | 1 |
+| `wide-gamut-canvas` | 8 | 0 | 0 |
+| 합계 | 1,142 | **769** (67.3%) | 206 (18.0%) |
+
+캔버스가 도형·경로를 그리면서 reftest 도 6개가 새로 통과했다(`canvas-contain-size`·`percentage-heights-014`·`020`·`024`·`relayout-intrinsic-block-size`·`canvas-paint-order`), 새로 깨짐 0 — 1,205 → **1,211**.
+
+그림·픽셀 다음(`canvas-images`): **843**(73.8%), 새로 깨짐 0. `drawing-images-to-the-canvas` 38개 중 많은 수가 `fetch().blob()` + `createImageBitmap` 으로 그림을 받는데 둘 다 엔진에 없어 그리기까지 못 간다 — 둘을 `<img>` 로 바꿔 끼운 시험 실행에선 `compositing` 98/98, `drawing-images` 31/38 이었다(남은 것은 `OffscreenCanvas`·`DOMException`).
+
+글자·그림자 다음(`canvas-text`): **907**(79.4%). `shadows` 59/59. `text` 는 51/110 — 남은 것은 시험 글꼴(`CanvasTest`·Ahem)을 이름으로 골라야 하는 것(엔진은 DOM 에서도 글꼴 이름을 안 봄)과 `shapeText` 시안. reftest 는 새로 깨짐 0. 캔버스에서 새로 깨짐 1: `2d.text.measure.fontBoundingBox.ahem` — 폭·높이를 0.8em 으로 지어내던 때 Ahem 의 0.8em 과 우연히 맞던 것.
+
+남은 실패가 몰린 곳: 이름 있는 글꼴, `layers`·`filters`·넓은 색역(안 함), 엔진에 `DOMException` 이 없어 못 맞추는 `assert_throws_dom`, `color-mix()`·상대 색(CSS 색 파서).
 
 ## 못 한 것·알아 둘 것
 

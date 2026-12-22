@@ -32,6 +32,28 @@
         var requestHeaders = [];
         var responseHeaders = [];
         var listeners = Object.create(null);
+        // `withCredentials` (10차 루리웹): jQuery decides it can send to
+        // another domain by `"withCredentials" in xhr`, else its ajax
+        // fails "No Transport". The flag is kept and checked as XHR says
+        // (settable only before `send()`), but it changes nothing on the
+        // wire: the engine sends no cookies or HTTP auth with any request
+        // (docs/compat-survey10.md).
+        var credentials = false;
+        Object.defineProperty(self, 'withCredentials', {
+            get: function () { return credentials; },
+            set: function (v) {
+                if ((self.readyState !== UNSENT && self.readyState !== OPENED) || sending) {
+                    var err = new Error(
+                        "InvalidStateError: Failed to set 'withCredentials' on 'XMLHttpRequest': "
+                        + 'the value may only be set if the object\'s state is UNSENT or OPENED.'
+                    );
+                    err.name = 'InvalidStateError';
+                    throw err;
+                }
+                credentials = !!v;
+            },
+            configurable: true, enumerable: true,
+        });
 
         function fireEvent(type) {
             var event = { type: type, target: self, currentTarget: self };

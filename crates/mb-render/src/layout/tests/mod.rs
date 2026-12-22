@@ -8,6 +8,7 @@ mod block_inline;
 mod box_tree;
 mod contents;
 mod flex;
+mod floats;
 mod grid;
 mod images;
 mod layout_values;
