@@ -295,15 +295,31 @@ pub(super) fn layout_grid_children<'a>(
     // resolved without free space (as for an auto-height grid) — so space
     // that a `minmax()` row only took from a definite height never turns
     // into a content contribution of its own.
+    // In a definite-height grid that is what the final resolution keeps
+    // before it hands out free space: a fixed size, or a `minmax()` /
+    // `fr` row's floor — a natural height above a fixed floor is thrown
+    // away there, so it must not count as space the item already has.
     let base_rows = |natural: &[f32]| {
-        resolve_tracks(
-            &row_axis.tracks,
-            &row_axis.calcs,
-            n_rows,
-            natural,
-            None,
-            container_explicit_height,
-        )
+        if row_available.is_none() {
+            return resolve_tracks(
+                &row_axis.tracks,
+                &row_axis.calcs,
+                n_rows,
+                natural,
+                None,
+                container_explicit_height,
+            );
+        }
+        (0..n_rows)
+            .map(|i| {
+                let track = row_axis.tracks.get(i).copied().unwrap_or(TrackSize::Auto);
+                let natural = natural.get(i).copied().unwrap_or(0.0);
+                match plan(track, natural, container_explicit_height, &row_axis.calcs) {
+                    Plan::Fixed(size) => size,
+                    Plan::Capped { floor, .. } | Plan::Flex { floor, .. } => floor,
+                }
+            })
+            .collect::<Vec<f32>>()
     };
     let mut base_heights = base_rows(&natural_row_heights);
     // Spanning items, fewest rows first, one span count at a time (§12.5
