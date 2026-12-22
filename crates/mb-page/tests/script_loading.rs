@@ -2065,3 +2065,101 @@ fn script_load_events_do_not_reach_a_window_capture_listener() {
     );
     assert_eq!(run(&mut browser, "fired"), "1");
 }
+
+// ---- 10th survey A6: document.write ----------------------------------------
+
+#[test]
+fn document_write_puts_a_script_right_after_the_writer_and_runs_it_next() {
+    // A loader writes a `<script src>` (ad tags, map SDKs): it lands right
+    // after the writing script and runs before the document's next one,
+    // which can use what it defined. Writes in one script join, so a tag
+    // split across two calls still parses as one element.
+    let mut browser = page_with_scripts(
+        "<html><head><script>var log = [];\
+         document.write('<script src=\"sdk.js\"></scr' + 'ipt>');\
+         document.write('<p id=\"w\">wr', 'itten');\
+         document.writeln('</p>');\
+         log.push('writer');</script>\
+         <script>log.push('next:' + typeof sdk);</script></head><body></body></html>",
+        &[(
+            "sdk.js",
+            "var sdk = {}; log.push('sdk:' + document.currentScript.getAttribute('src'));",
+        )],
+    );
+    assert_eq!(log_of(&mut browser), "\"writer sdk:sdk.js next:object\"");
+    assert_eq!(
+        run(
+            &mut browser,
+            "var w = document.getElementById('w');\
+             w.textContent + ' ' + w.previousElementSibling.getAttribute('src') + ' '\
+             + w.previousElementSibling.previousElementSibling.textContent.slice(0, 12)"
+        ),
+        "\"written sdk.js var log = []\""
+    );
+}
+
+#[test]
+fn a_written_script_can_write_too() {
+    // An inline written script runs where it was written, as
+    // `currentScript`, and its own writes go after it.
+    let mut browser = page_with_scripts(
+        "<html><body><script>var log = [];\
+         document.write('<script>log.push(document.currentScript.id || \"inner\");\
+         document.write(\"<b id=deep>d</b>\");</scr' + 'ipt>');</script>\
+         <script>log.push('deep:' + !!document.getElementById('deep'));</script>\
+         </body></html>",
+        &[],
+    );
+    assert_eq!(log_of(&mut browser), "\"inner deep:true\"");
+}
+
+#[test]
+fn a_document_written_external_script_is_fetched_when_written() {
+    // Not one of the document's own `src`s, so not fetched with them: the
+    // host fetches it once it is written, before the next script runs.
+    let (port, seen) = serve(&[("/late.js", "200 OK", JS, "var late = 'here';")]);
+    let mut browser = served_page(
+        port,
+        "<html><head><script>var log = [];\
+         document.write('<script src=\"/late.js\"></scr' + 'ipt>');</script>\
+         <script>log.push(typeof late === 'string' ? late : 'missing');</script>\
+         </head><body></body></html>",
+    );
+    assert_eq!(log_of(&mut browser), "\"here\"");
+    assert_eq!(
+        seen.lock()
+            .unwrap()
+            .iter()
+            .filter(|p| *p == "/late.js")
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn document_write_outside_the_parse_is_ignored_with_one_warning() {
+    // After parsing (a listener, a timer, an async script) there is no
+    // insertion point; Chrome ignores async scripts' writes and would wipe
+    // the page after load — the engine keeps the page and warns once.
+    let mut browser = page_with_scripts(
+        "<html><body><p id=\"keep\">kept</p>\
+         <script src=\"a.js\" async></script>\
+         <script>window.addEventListener('load', function () { document.write('<p>gone</p>'); });\
+         document.close();\
+         var opened = document.open() === document;</script></body></html>",
+        &[("a.js", "document.write('<p>async</p>');")],
+    );
+    assert_eq!(
+        run(
+            &mut browser,
+            "document.querySelectorAll('p').length + ' '\
+             + document.getElementById('keep').textContent + ' ' + opened"
+        ),
+        "\"1 kept true\""
+    );
+    let warnings: Vec<String> = console_lines(&browser, "warn")
+        .into_iter()
+        .filter(|line| line.starts_with("document.write()"))
+        .collect();
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+}

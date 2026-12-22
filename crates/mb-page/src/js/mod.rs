@@ -96,6 +96,7 @@ mod cssom;
 mod custom_elements;
 mod dialogs;
 mod document;
+mod document_write;
 mod dom_api;
 mod dom_globals;
 mod element;
@@ -287,6 +288,9 @@ pub struct JsRuntime {
     /// Slot assignments at the last `slotchange` check, with the document
     /// revision they were taken at (compat round 6 4b — `exec.rs`).
     slot_snapshot: RefCell<(u64, std::collections::HashMap<NodeId, Vec<NodeId>>)>,
+    /// `document.write` text of the parser-run script running now (10th
+    /// survey A6 — `document_write.rs`).
+    document_write: document_write::SharedDocumentWrite,
 }
 
 /// One module script to run (compat round 5 3d).
@@ -403,6 +407,7 @@ impl JsRuntime {
         let dialog_buffer: dialogs::DialogBuffer = Rc::new(RefCell::new(Vec::new()));
         let sources: console::ScriptSources = Rc::new(RefCell::new(HashMap::new()));
         let current_script: Rc<Cell<Option<u32>>> = Rc::new(Cell::new(None));
+        let document_write = document_write::SharedDocumentWrite::default();
         let focused: Rc<Cell<Option<NodeId>>> = Rc::new(Cell::new(None));
         let viewport: platform::SharedViewport =
             Rc::new(Cell::new(crate::css::media::MediaContext::default()));
@@ -467,6 +472,13 @@ impl JsRuntime {
             event::register_events(&ctx).expect("events should register");
             dom_api::register_dom_api(&ctx, dom.clone(), current_script.clone(), node_quota)
                 .expect("dom api should register");
+            document_write::register_document_write(
+                &ctx,
+                document_write.clone(),
+                current_script.clone(),
+                console_buffer.clone(),
+            )
+            .expect("document.write should register");
             traversal::register_traversal(&ctx).expect("traversal should register");
             // After the DOM bootstrap and `document` (it captures the node
             // factory and the document), and the console's error reporter.
@@ -620,7 +632,19 @@ impl JsRuntime {
             mutations,
             microtasks_left: Cell::new(false),
             slot_snapshot: RefCell::new((u64::MAX, std::collections::HashMap::new())),
+            document_write,
         }
+    }
+
+    /// Keep `document.write` text from the parser-run classic `script`
+    /// that is about to run (10th survey A6).
+    pub fn open_document_write(&self, script: NodeId) {
+        self.document_write.borrow_mut().open(script.raw());
+    }
+
+    /// Stop keeping writes; what the script wrote, if anything.
+    pub fn close_document_write(&self) -> Option<String> {
+        self.document_write.borrow_mut().close()
     }
 
     /// The element with page focus, for `document.activeElement` (compat
@@ -756,6 +780,11 @@ impl JsRuntime {
     /// logs its own line.
     pub fn report_console_error(&self, text: String) {
         console::push(&self.console, "error", text);
+    }
+
+    /// A browser-made `console.warn` line (no stderr echo, as above).
+    pub(crate) fn report_console_warning(&self, text: String) {
+        console::push(&self.console, "warn", text);
     }
 
     /// A script's uncaught exception: the console's "Uncaught in script:"

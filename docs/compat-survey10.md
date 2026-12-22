@@ -206,3 +206,16 @@ WPT 퍼센트(CSS 레이아웃)와는 겹치지 않는다. 이 조사가 찾은 
 
 `survey10-dom-prototypes`: 모든 모듈·감싸기(스크립트 삽입·custom element 반응·`*AttributeNS`) 뒤에 마지막으로, 트리 메서드(`appendChild`·`removeChild`·`insertBefore`·`replaceChild`·`cloneNode`)를 `Node.prototype` 으로, 속성·선택자·기하·스크롤·`id`/`className`/`classList`/`children`/`innerHTML` 등을 `Element.prototype` 으로 **옮긴다**(같은 함수·접근자를 한 칸 위로 — 요소가 찾는 멤버는 전과 같다). `webkitMatchesSelector` 는 `matches` 와 같은 것. HTML 전용(`style`·`dataset`·`offset*`·`click`/`focus`·`on*`·폼 반영)과 노드 종류마다 값이 다른 `nodeType`·`nodeName`·`nodeValue`·`textContent`·`parentElement` 는 그대로 둔다. 이제 페이지 폴리필이 `Node.prototype`·`Element.prototype` 을 고치면 요소에 실제로 닿는다 — 그래서 코퍼스에 넓게 영향을 줄 수 있어 **머지 전에 맥북으로 잰다**. 테스트 2066 → 2067, WPT(클라우드 1,199) 그대로.
 
+
+### `document.write` 고침 (2026-12-22 — A6, 밤 측정 전에 해 둘 일)
+
+ruliweb(광고 태그)·kakaomap(`sdk.js` 로더)은 `document.write` 가 없어 그 자리에서 멈췄다. 엔진은 문서를 다 파싱한 뒤 스크립트를 돌리므로 써 넣을 파서가 없다. 그래서 페이지가 실제로 기대하는 좁은 몫만 맞춘다(`crates/mb-page/src/js/document_write.rs`):
+
+- 파서가 돌리는 클래식 스크립트(막는 것)가 맨 위에서 도는 동안 쓴 글을 모은다(한 스크립트 안의 여러 번 쓰기는 이어 붙임 — 태그를 둘로 나눠 써도 한 요소).
+- 그 스크립트가 끝나면 글을 조각으로 파싱해 **바로 뒤에** 넣고, 그 안의 스크립트를 문서의 다음 스크립트보다 **먼저** 차례로 돌린다. 문서가 미리 받지 않은 외부 스크립트는 그 자리에서 받는다(Chrome 파서도 기다린다). 써 넣은 스크립트도 다시 쓸 수 있다. 라벨은 `{page}#written-{k}-{n}`.
+- 그 밖의 쓰기(리스너·타이머·`async`/`defer`/삽입 스크립트·파싱 뒤)는 무시하고 콘솔 경고 한 줄. Chrome 도 `async` 스크립트의 쓰기는 무시하고, 로드 뒤 쓰기는 문서를 통째로 갈아엎는다 — 페이지를 지키는 쪽을 골랐다.
+- `document.open()` 은 문서를 돌려주고 아무것도 안 바꾼다. `document.close()` 는 아무것도 안 한다.
+- 한도: 한 스크립트 4 MiB, 쓰는 스크립트 1,000개(넘으면 콘솔 한 줄).
+- 못 맞춤: 써 넣은 `<img>`·`<link rel=stylesheet>` 는 미리 받지 않는다. 써 넣은 노드는 `MutationObserver` 기록을 남기지 않는다. `<head>` 안에서 쓴 본문 요소도 스크립트 바로 뒤(`<head>` 안)에 놓인다.
+
+전에는 `document.write` 를 부르는 스크립트가 TypeError 로 그 자리에서 멈췄으니, 이제 그 뒤까지 돈다 — 밤 측정에서 ruliweb·kakaomap 이 어디까지 가는지 본다. 테스트 +4(`tests/script_loading.rs`).

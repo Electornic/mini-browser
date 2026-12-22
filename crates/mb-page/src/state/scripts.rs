@@ -58,8 +58,36 @@ impl BrowserState {
         let (async_scripts, deferred): (Vec<ScriptSource>, Vec<ScriptSource>) = after_parse
             .into_iter()
             .partition(|s| s.timing == ScriptTiming::Async);
-        for script in blocking {
+        let mut async_scripts = async_scripts;
+        let mut deferred = deferred;
+        // `document.write` (10th survey A6): what a parser-blocking classic
+        // script wrote goes in right after it, and its scripts run next.
+        let mut queue: std::collections::VecDeque<ScriptSource> = blocking.into();
+        let mut written = 0usize;
+        while let Some(script) = queue.pop_front() {
+            let node = script.node;
+            let classic = script.kind == ScriptKind::Classic;
+            if classic {
+                self.js.open_document_write(node);
+            }
             self.run_document_script(script);
+            if !classic {
+                continue;
+            }
+            let Some(html) = self.js.close_document_write() else {
+                continue;
+            };
+            let mut now = Vec::new();
+            for script in self.insert_written(node, &html, &page_url, &mut written) {
+                match script.timing {
+                    ScriptTiming::Blocking => now.push(script),
+                    ScriptTiming::Async => async_scripts.push(script),
+                    ScriptTiming::Defer => deferred.push(script),
+                }
+            }
+            for script in now.into_iter().rev() {
+                queue.push_front(script);
+            }
         }
         // The document's stylesheet links (3c): their sheets were active
         // from the start; `load` / `error` fire as parsing ends.
@@ -88,6 +116,108 @@ impl BrowserState {
             return;
         }
         self.finish_load();
+    }
+
+    /// Put what `script` wrote (`document.write` — 10th survey A6) right
+    /// after it and return the scripts in it, in tree order. A written
+    /// external script the document didn't already fetch is fetched here
+    /// (the parser would wait for it); inline and `data:` ones are
+    /// labelled `{page}#written-{k}-{n}` (the k-th writing script's n-th). Nothing goes in for a script that is
+    /// no longer in the tree, or past the node cap (D11), or after
+    /// `MAX_WRITES` writing scripts.
+    fn insert_written(
+        &mut self,
+        script: NodeId,
+        html: &str,
+        page_url: &str,
+        written: &mut usize,
+    ) -> Vec<ScriptSource> {
+        const MAX_WRITES: usize = 1_000;
+        if *written >= MAX_WRITES {
+            if *written == MAX_WRITES {
+                let line = format!(
+                    "document.write(): more than {MAX_WRITES} scripts wrote into this document; the rest is dropped"
+                );
+                eprintln!("[console.warn] {line}");
+                self.js.report_console_warning(line);
+            }
+            *written += 1;
+            return Vec::new();
+        }
+        *written += 1;
+        let roots = {
+            let mut document = self.parsed_document.borrow_mut();
+            let Some(parent) = document.get(script).and_then(|n| n.parent) else {
+                return Vec::new();
+            };
+            let depth = document.depth(parent);
+            let Ok(nodes) = crate::html::parse_fragment_at(html, &mut document, depth + 1) else {
+                return Vec::new();
+            };
+            if document.node_room() == 0 {
+                for node in nodes {
+                    document.tombstone_subtree(node);
+                }
+                return Vec::new();
+            }
+            let next = document.get(parent).and_then(|p| {
+                let at = p.children.iter().position(|c| *c == script)?;
+                p.children.get(at + 1).copied()
+            });
+            let mut roots = Vec::new();
+            for node in nodes {
+                let placed = match next {
+                    Some(reference) => document.insert_before(parent, node, reference),
+                    None => document.append_child(parent, node),
+                };
+                match placed {
+                    Ok(()) => roots.push(node),
+                    Err(_) => document.tombstone_subtree(node),
+                }
+            }
+            roots
+        };
+        self.cached_view = None;
+        if let Some(base) = self.current_url.clone() {
+            let requests = {
+                let document = self.parsed_document.borrow();
+                crate::resource::script_requests_under(&document, &roots, &base)
+            };
+            let missing: Vec<_> = requests
+                .into_iter()
+                .filter(|(src, _, _)| !self.external_scripts.contains_key(src))
+                .collect();
+            for (src, body) in crate::resource::fetch_scripts(&missing) {
+                self.external_scripts.insert(src, body);
+            }
+        }
+        let mut sources = Vec::new();
+        {
+            let document = self.parsed_document.borrow();
+            let mut inline_counter = 0usize;
+            for &root in &roots {
+                collect_script_sources(
+                    &document,
+                    root,
+                    &self.external_scripts,
+                    page_url,
+                    &mut inline_counter,
+                    &mut sources,
+                );
+            }
+        }
+        // Their own labels: the document's `#inline-n` / `#data-n` /
+        // `#module-n` count only the parsed ones.
+        let page = crate::js::error_location::display_url(page_url);
+        let local = format!("{page}#");
+        for (n, source) in sources
+            .iter_mut()
+            .filter(|s| s.url.starts_with(&local))
+            .enumerate()
+        {
+            source.url = format!("{page}#written-{}-{n}", *written - 1);
+        }
+        sources
     }
 
     /// Readiness `complete` and the window's `load` — at the end of
