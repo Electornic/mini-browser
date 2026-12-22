@@ -57,8 +57,10 @@ pub(super) fn layout_grid_children<'a>(
     //   3: lay every item out across its spanned columns — stretched to the
     //      span unless it has its own width (grid items stretch); a measured
     //      item that already fits is reused instead of laid out again.
-    //   4: rows — natural heights per row, `grid-template-rows`, row gaps;
-    //      shift items down and grow them to cover their rows.
+    //   4: rows — natural heights per row (a row-spanning item adds only
+    //      what its rows lack, never to an `fr` row of a definite-height
+    //      grid), `grid-template-rows`, row gaps; shift items down and grow
+    //      them to cover their rows.
     //
     // Out-of-flow children skip the grid entirely — they sit at the container
     // origin and the absolute reposition pass at the tree root moves them to
@@ -241,20 +243,36 @@ pub(super) fn layout_grid_children<'a>(
         boxes[box_idx] = Some(item);
     }
 
-    // Pass 4: natural row heights = max(item outer height) per row, with
-    // spanned items contributing to row_start only.
+    // Pass 4: natural row heights = max(item outer height) per row. An
+    // item in one row sets that row's natural height; an item spanning
+    // rows only adds what the spanned rows still lack (css-grid-1 §12.5
+    // step 3–4, simplified): to the content-sized rows it crosses, split
+    // evenly — or, when it crosses `fr` rows, to those alone, by weight
+    // (in an auto-height grid that is the "find the size of an fr" of
+    // §12.7.1). In a grid of definite height a plain `fr` row keeps its 0
+    // floor and takes the free space, so such an item adds nothing there;
+    // only a content-sized minimum (`minmax(min-content, 1fr)`) grows.
+    // Before this, a spanning item put
+    // its whole height into its first row, so a sidebar spanning a title
+    // row and an `fr` content row stretched the title row (enwiki's
+    // Appearance panel, docs/compat-survey10.md s10-7).
     let n_rows = cell_assignments
         .iter()
         .map(|&(area, _, _)| area.row_end)
         .max()
         .unwrap_or(0);
+    let item_height = |box_idx: usize| {
+        boxes[box_idx]
+            .as_ref()
+            .map_or(0.0, |b: &LayoutBox| outer_rect(b).height)
+    };
     let mut natural_row_heights = vec![0.0_f32; n_rows];
     for &(area, box_idx, _) in &cell_assignments {
-        let h = boxes[box_idx]
-            .as_ref()
-            .map_or(0.0, |b| outer_rect(b).height);
-        if h > natural_row_heights[area.row_start] {
-            natural_row_heights[area.row_start] = h;
+        if area.row_end - area.row_start <= 1 {
+            let h = item_height(box_idx);
+            if h > natural_row_heights[area.row_start] {
+                natural_row_heights[area.row_start] = h;
+            }
         }
     }
 
@@ -262,15 +280,174 @@ pub(super) fn layout_grid_children<'a>(
     // step 1p) — `None` when auto.
     let container_explicit_height = containing_block_height();
     let row_gaps = row_gap * n_rows.saturating_sub(1) as f32;
-    let row_heights = resolve_tracks(
-        &row_axis.tracks,
-        &row_axis.calcs,
-        n_rows,
-        &natural_row_heights,
-        container_explicit_height.map(|h| (h - row_gaps).max(0.0)),
-        container_explicit_height,
-    );
+    let row_available = container_explicit_height.map(|h| (h - row_gaps).max(0.0));
+    let resolve_rows = |natural: &[f32]| {
+        resolve_tracks(
+            &row_axis.tracks,
+            &row_axis.calcs,
+            n_rows,
+            natural,
+            row_available,
+            container_explicit_height,
+        )
+    };
+    // What spanning items lack is measured against the rows' base sizes —
+    // resolved without free space (as for an auto-height grid) — so space
+    // that a `minmax()` row only took from a definite height never turns
+    // into a content contribution of its own.
+    // In a definite-height grid that is what the final resolution keeps
+    // before it hands out free space: a fixed size, or a `minmax()` /
+    // `fr` row's floor — a natural height above a fixed floor is thrown
+    // away there, so it must not count as space the item already has.
+    let base_rows = |natural: &[f32]| {
+        if row_available.is_none() {
+            return resolve_tracks(
+                &row_axis.tracks,
+                &row_axis.calcs,
+                n_rows,
+                natural,
+                None,
+                container_explicit_height,
+            );
+        }
+        (0..n_rows)
+            .map(|i| {
+                let track = row_axis.tracks.get(i).copied().unwrap_or(TrackSize::Auto);
+                let natural = natural.get(i).copied().unwrap_or(0.0);
+                match plan(track, natural, container_explicit_height, &row_axis.calcs) {
+                    Plan::Fixed(size) => size,
+                    Plan::Capped { floor, .. } | Plan::Flex { floor, .. } => floor,
+                }
+            })
+            .collect::<Vec<f32>>()
+    };
+    let mut base_heights = base_rows(&natural_row_heights);
+    // Spanning items, fewest rows first, one span count at a time (§12.5
+    // step 3): within a group each row takes the largest increase any item
+    // planned for it, so the order of the items doesn't matter, and the
+    // rows are resolved once a round, not once an item. A row that a cap
+    // (`fit-content(20px)`, `minmax(auto, 20px)`) keeps below its planned
+    // size is marked full, and the next round hands what it rejected to
+    // the item's other rows.
+    let mut spanning: Vec<(GridArea, usize)> = cell_assignments
+        .iter()
+        .filter(|&&(area, _, _)| area.row_end - area.row_start > 1)
+        .map(|&(area, box_idx, _)| (area, box_idx))
+        .collect();
+    spanning.sort_by_key(|&(area, _)| area.row_end - area.row_start);
     let no_collapse = vec![false; n_rows];
+    let track = |i: usize| row_axis.tracks.get(i).copied().unwrap_or(TrackSize::Auto);
+    let mut full = vec![false; n_rows];
+    let mut start = 0;
+    while start < spanning.len() {
+        let span = spanning[start].0.row_end - spanning[start].0.row_start;
+        let end = start
+            + spanning[start..]
+                .iter()
+                .take_while(|(area, _)| area.row_end - area.row_start == span)
+                .count();
+        let group = &spanning[start..end];
+        start = end;
+        // Each round either satisfies every item or fills a row, so a few
+        // rounds do; the cap only bounds a pathological template.
+        for _round in 0..span.min(8) + 1 {
+            let mut planned = base_heights.clone();
+            let mut grew = false;
+            for &(area, box_idx) in group {
+                let have = span_size(
+                    &base_heights,
+                    row_gap,
+                    &no_collapse,
+                    area.row_start,
+                    area.row_end,
+                );
+                let lack = item_height(box_idx) - have;
+                if lack <= 0.01 {
+                    continue;
+                }
+                let rows = area.row_start..area.row_end;
+                let flex: Vec<(usize, f32)> = rows
+                    .clone()
+                    .filter_map(|i| flex_weight(&track(i)).map(|w| (i, w)))
+                    .collect();
+                if !flex.is_empty() {
+                    // Only the `fr` rows grow (§12.5 step 4). In a
+                    // definite-height grid only a row whose minimum is
+                    // content-sized (`minmax(min-content, 1fr)`) keeps what
+                    // it gets — a plain `fr` or a fixed minimum has a fixed
+                    // floor and takes free space — so the lack goes to those
+                    // rows alone, or nowhere.
+                    let flex: Vec<(usize, f32)> = if row_available.is_some() {
+                        flex.into_iter()
+                            .filter(|&(i, _)| content_sized_minimum(&track(i)))
+                            .collect()
+                    } else {
+                        flex
+                    };
+                    if flex.is_empty() {
+                        continue;
+                    }
+                    // By weight; equally when the weights add up to 0
+                    // (`0fr 0fr`, css-grid-1 §11.5).
+                    let weights: f32 = flex.iter().map(|&(_, w)| w).sum();
+                    for &(i, w) in &flex {
+                        let part = if weights > 0.0 {
+                            w / weights
+                        } else {
+                            1.0 / flex.len() as f32
+                        };
+                        planned[i] = planned[i].max(base_heights[i] + lack * part);
+                    }
+                } else {
+                    let grow: Vec<usize> = rows
+                        .filter(|&i| {
+                            !full[i]
+                                && row_follows_content(
+                                    &track(i),
+                                    container_explicit_height,
+                                    &row_axis.calcs,
+                                )
+                        })
+                        .collect();
+                    if grow.is_empty() {
+                        continue;
+                    }
+                    let share = lack / grow.len() as f32;
+                    for &i in &grow {
+                        planned[i] = planned[i].max(base_heights[i] + share);
+                    }
+                }
+                grew = true;
+            }
+            if !grew {
+                break;
+            }
+            // Only the planned increases become contributions — every one,
+            // however small (a 9px item over 1,000 rows plans 0.009 each);
+            // the tolerance is on what an item still lacks, above.
+            for i in 0..n_rows {
+                if planned[i] > base_heights[i] {
+                    natural_row_heights[i] = natural_row_heights[i].max(planned[i]);
+                }
+            }
+            let resolved = base_rows(&natural_row_heights);
+            let mut filled = false;
+            for i in 0..n_rows {
+                if planned[i] > base_heights[i]
+                    && resolved[i] < planned[i] - planned[i].abs() * 1e-5
+                    && !full[i]
+                {
+                    full[i] = true;
+                    filled = true;
+                }
+            }
+            base_heights = resolved;
+            if !filled {
+                break;
+            }
+        }
+    }
+    let row_heights = resolve_rows(&natural_row_heights);
     let row_offsets = track_offsets(&row_heights, row_gap, &no_collapse);
     for &(area, box_idx, child) in &cell_assignments {
         let Some(item) = boxes[box_idx].as_mut() else {
@@ -807,6 +984,46 @@ fn sizes_to_content(track: &TrackSize) -> bool {
         TrackSize::FitContent(_) => true,
         TrackSize::Length(_, _) | TrackSize::Fraction(_) | TrackSize::Calc(_) => false,
     }
+}
+
+/// A flexible track's `fr` weight (`1fr`, `minmax(<min>, 2fr)`), `None`
+/// for any other track.
+fn flex_weight(track: &TrackSize) -> Option<f32> {
+    match track {
+        TrackSize::Fraction(w) | TrackSize::MinMax(_, TrackBreadth::Fraction(w)) => Some(*w),
+        _ => None,
+    }
+}
+
+/// Whether a row's base size (resolved without free space) follows its
+/// natural height, so a spanning item can grow it: a content-sized track,
+/// any `minmax()` (its natural size clamped between its bounds; the `fr`
+/// ones are handled apart), or a percentage one in a grid of indefinite
+/// height (`base` `None`), which behaves as `auto`.
+fn row_follows_content(track: &TrackSize, base: Option<f32>, calcs: &[Calc]) -> bool {
+    if sizes_to_content(track) || matches!(track, TrackSize::MinMax(..)) {
+        return true;
+    }
+    if base.is_some() {
+        return false;
+    }
+    match track {
+        TrackSize::Length(_, Unit::Percent) => true,
+        TrackSize::Calc(i) => calcs
+            .get(usize::from(*i))
+            .is_some_and(|calc| calc.has_percent()),
+        _ => false,
+    }
+}
+
+/// Whether a track's minimum is its content (`minmax(min-content, …)`,
+/// `minmax(max-content, …)`): such a floor keeps a spanning item's
+/// contribution in a definite-height grid. (`auto` minimums are 0 here.)
+fn content_sized_minimum(track: &TrackSize) -> bool {
+    matches!(
+        track,
+        TrackSize::MinMax(TrackBreadth::MinContent | TrackBreadth::MaxContent, _)
+    )
 }
 
 /// How one track takes space.

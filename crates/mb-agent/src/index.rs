@@ -156,10 +156,14 @@ impl<'a> DomIndex<'a> {
     /// A generated box (compat round 5 4a) isn't one of its host's boxes
     /// (`getBoundingClientRect` leaves it out too): skipped, with its
     /// children. The host's name still reads its text (`generated`).
-    fn collect_rects(&mut self, layout_box: &LayoutBox, scroll: Scrolled<'_>) {
+    /// Gives back the union of the outermost floats with area in the box's
+    /// tree, itself included: the rect of an element whose own box has none
+    /// (see [`stand_ins`]).
+    fn collect_rects(&mut self, layout_box: &LayoutBox, scroll: Scrolled<'_>) -> Option<Rect> {
         if styled_node(layout_box).is_some_and(|n| n.is_generated()) {
-            return;
+            return None;
         }
+        let mut own = None;
         let styled = match &layout_box.box_type {
             BoxType::BlockNode(node)
             | BoxType::FlexNode(node)
@@ -184,6 +188,7 @@ impl<'a> DomIndex<'a> {
                     + d.border.bottom,
             };
             let rect = moved(rect, shift_of(scroll, node.node_id));
+            own = Some((node, rect));
             self.rects
                 .entry(node.node_id)
                 .and_modify(|existing| *existing = union(*existing, rect))
@@ -229,9 +234,30 @@ impl<'a> DomIndex<'a> {
                 seen.1 |= !node.inert();
             }
         }
+        let mut floats: Option<Rect> = None;
         for child in &layout_box.children {
-            self.collect_rects(child, scroll);
+            if let Some(rect) = self.collect_rects(child, scroll) {
+                floats = Some(floats.map_or(rect, |f| union(f, rect)));
+            }
         }
+        let Some((node, rect)) = own else {
+            return floats;
+        };
+        if has_area(rect) {
+            return if mb_page::layout::is_floated(node) {
+                Some(rect)
+            } else {
+                floats
+            };
+        }
+        if let (Some(floats), Some(known)) = (floats, self.rects.get_mut(&node.node_id)) {
+            *known = if has_area(*known) {
+                union(*known, floats)
+            } else {
+                floats
+            };
+        }
+        floats
     }
 
     pub(crate) fn element(&self, id: NodeId) -> Option<&'a ElementData> {
@@ -388,9 +414,38 @@ fn is_unrendered_text_container(tag: &str) -> bool {
 
 /// Border-box rect of `id` in the current layout (document coordinates),
 /// without building a whole index. Used right before acting on an element.
-/// A `display: contents` element (no box) answers with its lifted boxes.
+/// A `display: contents` element (no box) answers with its lifted boxes,
+/// one whose box has no area with its [`stand_ins`].
 pub(crate) fn find_rect(layout_box: &LayoutBox, id: NodeId) -> Option<Rect> {
-    find_own_rect(layout_box, id).or_else(|| contents_rect(layout_box, id))
+    match find_own_rect(layout_box, id) {
+        Some(own) if has_area(own) => Some(own),
+        own => contents_rect(layout_box, id).or(own),
+    }
+}
+
+fn has_area(rect: Rect) -> bool {
+    rect.width > 0.0 && rect.height > 0.0
+}
+
+/// The boxes a person sees and presses for an element whose own box has no
+/// area: the floats in it. A link with only a floated picture has an empty
+/// box (CSS 2.1 §10.6.3 — only a formatting context holds its floats).
+fn stand_ins(layout_box: &LayoutBox) -> impl Iterator<Item = &LayoutBox> {
+    let mut stack: Vec<&LayoutBox> = layout_box.children.iter().rev().collect();
+    std::iter::from_fn(move || {
+        while let Some(b) = stack.pop() {
+            if stands_in(b) {
+                return Some(b);
+            }
+            stack.extend(b.children.iter().rev());
+        }
+        None
+    })
+}
+
+fn stands_in(b: &LayoutBox) -> bool {
+    styled_node(b).is_some_and(|n| !n.is_generated() && mb_page::layout::is_floated(n))
+        && has_area(border_box(b))
 }
 
 fn find_own_rect(layout_box: &LayoutBox, id: NodeId) -> Option<Rect> {
@@ -430,7 +485,8 @@ fn find_own_rect(layout_box: &LayoutBox, id: NodeId) -> Option<Rect> {
 }
 
 /// A `display: contents` element's rect (3a): the union of the boxes with
-/// area lifted out of it. One walk.
+/// area lifted out of it — or, for an element whose own box has none, of
+/// its [`stand_ins`]. One walk.
 fn contents_rect(layout_box: &LayoutBox, id: NodeId) -> Option<Rect> {
     let mut out: Option<Rect> = None;
     let mut stack = vec![layout_box];
@@ -443,6 +499,9 @@ fn contents_rect(layout_box: &LayoutBox, id: NodeId) -> Option<Rect> {
             if rect.width > 0.0 || rect.height > 0.0 {
                 out = Some(out.map_or(rect, |o| union(o, rect)));
             }
+        }
+        if styled_node(b).is_some_and(|n| n.node_id == id) && !has_area(border_box(b)) {
+            out = stand_ins(b).map(border_box).chain(out).reduce(union);
         }
         stack.extend(b.children.iter());
     }
@@ -485,6 +544,8 @@ pub(crate) fn find_visible_rect(
     scroll: Scrolled<'_>,
 ) -> Option<Result<Rect, ()>> {
     let mut found = false;
+    // None of its boxes has area (see `stand_ins`).
+    let mut empty = true;
     let mut fragments = 0;
     let mut visible: Option<Rect> = None;
     let mut first_line: Option<Rect> = None;
@@ -502,6 +563,7 @@ pub(crate) fn find_visible_rect(
         {
             found = true;
             fragments += 1;
+            empty &= !has_area(border_box(b));
             let page = moved(page_rect(border_box(b), matrix), shift_of(scroll, id));
             if let Some(part) = visible_part(clips, scroll, id, page) {
                 if first_line.is_none() && part.width > 0.0 && part.height > 0.0 {
@@ -519,10 +581,13 @@ pub(crate) fn find_visible_rect(
         // out across lines) is pressed on its first visible line, as
         // WebDriver presses the first client rect: the union's centre can
         // sit on other text between the lines.
-        if fragments > 1 {
+        if fragments > 1 && !empty {
             return Some(first_line.or(visible).ok_or(()));
         }
-        return Some(visible.ok_or(()));
+        if !empty {
+            return Some(visible.ok_or(()));
+        }
+        return contents_click_rect(layout_box, id, clips, scroll).or(Some(visible.ok_or(())));
     }
     contents_click_rect(layout_box, id, clips, scroll)
 }
@@ -530,13 +595,13 @@ pub(crate) fn find_visible_rect(
 /// The box of `id` the way [`find_visible_rect`] sees it but before any
 /// clip (compat round 5 P2 — what a scroll plan moves): its boxes under
 /// their transforms, unioned, with the node that owns them (`id` itself;
-/// for a `display: contents` element its first lifted box with area). `None`
-/// without a box.
+/// for a `display: contents` element its first lifted box with area, for one
+/// whose box has none its first stand-in). `None` without a box.
 pub(crate) fn find_page_rect(layout_box: &LayoutBox, id: NodeId) -> Option<(NodeId, Rect)> {
     let mut found: Option<Rect> = None;
     let mut first_lifted: Option<(NodeId, Rect)> = None;
-    let mut stack = vec![(layout_box, Affine::IDENTITY)];
-    while let Some((b, inherited)) = stack.pop() {
+    let mut stack = vec![(layout_box, Affine::IDENTITY, false)];
+    while let Some((b, inherited, mut inside)) = stack.pop() {
         if styled_node(b).is_some_and(|n| n.is_generated()) {
             continue;
         }
@@ -545,7 +610,10 @@ pub(crate) fn find_page_rect(layout_box: &LayoutBox, id: NodeId) -> Option<(Node
             if node.node_id == id {
                 let page = page_rect(border_box(b), matrix);
                 found = Some(found.map_or(page, |f| union(f, page)));
-            } else if first_lifted.is_none() && node.contents_ancestors.contains(&id) {
+                inside = !has_area(border_box(b));
+            } else if first_lifted.is_none()
+                && (node.contents_ancestors.contains(&id) || (inside && stands_in(b)))
+            {
                 let border = border_box(b);
                 if border.width > 0.0 && border.height > 0.0 {
                     first_lifted = Some((node.node_id, page_rect(border, matrix)));
@@ -553,15 +621,19 @@ pub(crate) fn find_page_rect(layout_box: &LayoutBox, id: NodeId) -> Option<(Node
             }
         }
         for child in b.children.iter().rev() {
-            stack.push((child, matrix));
+            stack.push((child, matrix, inside));
         }
     }
-    found.map(|rect| (id, rect)).or(first_lifted)
+    match found {
+        Some(rect) if has_area(rect) => Some((id, rect)),
+        _ => first_lifted.or(found.map(|rect| (id, rect))),
+    }
 }
 
 /// Where a `display: contents` element is clicked (3a): its **first**
 /// lifted box with area, not the union (whose centre can fall between the
-/// children). The first such box that shows through its clip; `Err` when
+/// children) — and one whose own box has no area its first stand-in. The
+/// first such box that shows through its clip; `Err` when
 /// every one is clipped away, `None` when none has area.
 fn contents_click_rect(
     layout_box: &LayoutBox,
@@ -570,11 +642,11 @@ fn contents_click_rect(
     scroll: Scrolled<'_>,
 ) -> Option<Result<Rect, ()>> {
     let mut found = false;
-    let mut stack = vec![(layout_box, Affine::IDENTITY)];
-    while let Some((b, inherited)) = stack.pop() {
+    let mut stack = vec![(layout_box, Affine::IDENTITY, false)];
+    while let Some((b, inherited, inside)) = stack.pop() {
         let matrix = inherited.compose(render::transform_for(b));
         if let Some(node) = styled_node(b)
-            && node.contents_ancestors.contains(&id)
+            && (node.contents_ancestors.contains(&id) || (inside && stands_in(b)))
         {
             let border = border_box(b);
             if border.width > 0.0 && border.height > 0.0 {
@@ -585,8 +657,9 @@ fn contents_click_rect(
                 }
             }
         }
+        let inside = inside || styled_node(b).is_some_and(|n| n.node_id == id);
         for child in b.children.iter().rev() {
-            stack.push((child, matrix));
+            stack.push((child, matrix, inside));
         }
     }
     found.then_some(Err(()))

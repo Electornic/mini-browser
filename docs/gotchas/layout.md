@@ -26,6 +26,17 @@
 - `<img>` 의 원래 크기는 **레이아웃 패스 동안만** 보인다(`layout::with_natural_image_sizes` — 뷰 빌더가 감쌈, WPT `wpt-images`). 그 밖에서 부른 레이아웃(단위 테스트·`compat_probe` 의 직접 호출)은 예전처럼 속성 → 200×150 이다. `aspect_ratio()` 는 CSS 값이 없으면 `<img>` 의 원래 비율(받은 그림, 아니면 `width`/`height` 속성)을 돌려준다 — 그래서 비율 있는 그림은 `is_native_block` 이 거짓(경계 잎)이고 5a 의 비율 길(`ratio_content_width/height`)로 크기가 정해진다. 그림 열쇠는 paint 와 같은 규칙으로 만든다(`src` 원문 그대로 또는 페이지 URL 로 푼 것) — 둘을 따로 바꾸지 말 것. 인라인 `<img>` 는 블록과 다른 길(`inline::inline_content_size`)에서 크기가 정해진다 — 거기서도 `clamp_width` 뒤 잘린 폭으로 높이를 얻는다(rustlang 의 512px SVG + `max-width: 8rem`).
 - `width: max-content`/`fit-content` 는 옛 경로에선 `block::content_keyword_width`, taffy 경로에선 상자를 그대로 두고 같은 측정으로 잰 폭을 넘긴다(`taffy_bridge::apply_content_keyword_width` — max-content 는 그 폭, fit-content 는 `auto` + 그 폭의 `max-width`, WPT `wpt-colwrap`). 경계 잎으로 보내면 안쪽 전체가 옛 경로로 가서 거꾸로 방향·`space-around` 같은 taffy 만 하는 것을 잃는다. 대체 요소·그리드·표는 빼고(예전 크기). `min-content` 는 아직 `auto`. 감싸는 세로 플렉스의 max-content 폭은 `flex::column_wrap_natural_width`(정해진 높이·px `max-height` 에서 줄을 나눠 줄 폭을 더함) — 옛 플렉스는 `column-reverse` 를 세로 축으로 놓지만 순서는 뒤집지 않고(`row-reverse` 는 정방향 행), `order` 를 안 본다. taffy 트리를 만들 때(`build_taffy_node`)도 자식마다 부모의 정해진 높이를 포함 블록 높이로 깐다 — 만들 때 읽는 측정이 퍼센트 높이를 뷰포트에 대해 풀지 않게.
 
+### float 는 블록 서식 맥락의 것 (WPT `wpt-floats`, 2026-12-22)
+- float 의 자리는 부모가 아니라 맥락(`layout/floats.rs`, 패스 범위 thread-local)이 안다. **BFC 를 만드는 상자의 내용을 배치하는 새 경로는 `floats::with_context` 로 감싸고**, 돌려받은 float 바닥까지 자기 `auto` 높이를 늘린다 — 안 감싸면 안쪽 float 가 바깥 줄을 좁힌다. 지금 감싸는 곳: `layout_block_box`(흐름 밖이거나 `in_parent_flow_context` 가 거짓 — `overflow`·`flow-root` 말고 `contain: layout`/`paint`·`container-type`·다단도), `layout_inline_block_node_as`, taffy 경계 잎(`measure_boundary`).
+- 맥락을 안 만드는 블록은 float 를 품지 않는다(높이 0 일 수 있다). 그 float 가 뒤 형제에 닿으므로 부모도 taffy 고유 블록이 될 수 없다(`floats::escape` — `is_native_block` 이 봄).
+- 내용 폭을 재는 코드(`inline_total_size`)와 배치하는 코드(`float_width`)는 float 를 **같은 폭**으로 봐야 한다 — float 는 `<span>` 이어도 블록이라 `min-width`·`max-width` 가 먹는다. 덜 세면 꼭 맞게 줄어든 상자 안에서 `nowrap` 글이 float 아래로 떨어진다(clien 목록 제목). 폭 비교엔 `FIT_EPSILON` 을 쓴다(더하는 순서가 달라 끝자리가 어긋난다).
+- 줄을 나눠도 되는지는 **상자 자신의** `white-space` 가 정한다(`inline::LineStyle::no_wrap`) — 조각의 값으로 짐작하지 말 것(`nowrap` 조각 둘을 담은 보통 상자는 나눌 수 있다).
+- `pre*` 글 안의 줄바꿈은 `<br>` 처럼 **줄을 끝낸다**(`line_flow::text_with_newlines`). 여러 줄 글을 상자 하나로 두면 뒤따르는 것이 그 **오른쪽**에 놓인다 — 색 입힌 코드 블록이 한 줄로 이어졌다(docsrs·github). 글 하나만 든 `pre` 만 상자 하나다. 폭을 재는 쪽(`inline::MeasuredLines`)도 같은 규칙이어야 한다.
+- 좌표는 배치 좌표다. 배치가 끝난 상자를 나중에 옮기는 코드(relative·absolute 2패스)는 맥락을 안 고친다 — float 를 품은 흐름 상자를 배치 도중에 옮기지 말 것.
+- 맥락에 무엇을 묻든 `ask` 를 지나 "물어본 가장 높은 자리"가 남는다. 레이아웃 캐시(`reuse.rs`)가 그것으로 앞의 float 가 이 상자에 말이 있었는지 판단한다 — `CONTEXT` 를 직접 읽는 새 질문을 만들지 말 것.
+- float 만 든 `<a>`·`<li>` 는 **자기 상자가 비어 있다**(크기 0). "보이나·어디를 누르나"를 묻는 쪽은 그 안의 float 를 대신 본다(`mb-agent` `index::stand_ins`, 링크 표는 `view/links.rs`) — 상자 크기 0 을 "안 보임"으로 읽는 새 코드를 만들지 말 것. JS `getBoundingClientRect` 는 0 그대로다(Chrome 도).
+- float 가 든 맥락은 블록 → float → 인라인 순으로 그린다(`display_list::walk_content`). 트리 순서를 가정하는 새 걷기는 `paint_order` 를 쓸 것.
+
 ### 공백은 두 군데서 접힌다 (WPT `wpt-whitespace`, 2026-12-19)
 - 노드 하나 안의 연속 공백은 `collapsed_text` 가 한 칸으로, 노드를 넘는 일(줄 첫머리·줄 끝의 공백 지우기, `One <span> Two` 의 두 칸 접기)은 `line_flow::Packer` 가 한다(`drop_collapsed_start`·`trailing_space`·`trim_line_end`). 새 인라인 경로가 글을 직접 재면 이 둘을 다 거쳤는지 본다 — 크기 탐색(`in_intrinsic_probe`) 경로는 아직 노드별로만 접는다(줄 첫머리 공백이 max-content 폭에 한 칸 남을 수 있다).
 - 접히는 공백은 공백·탭·줄바꿈·CR·FF(`layout::is_document_white_space`)뿐이다. `char::is_whitespace` 는 `&nbsp;`(U+00A0)도 참이라 쓰면 안 된다.
@@ -43,4 +54,9 @@
 - 카운터(`counter()`/`counters()`)는 빈 글, 따옴표는 `“ ” ‘ ’` 근사.
 
 ### float 폭과 줄바꿈 (호환성 3차 3d)
-- 블록 흐름의 `width:auto` float 는 shrink-to-fit(`block.rs::float_width` → `inline_block_shrink_to_fit_width`)으로 폭을 정한 뒤 `layout_node_sized` 로 **블록 의미 그대로** 배치한다 — out-of-flow 처럼 `layout_inline_block_node` 로 놓지 말 것(자식을 단순히 쌓아 float 안의 float·`clear` 를 잃는다). 이 줄의 앞선 float 옆에 안 들어가면 그 아래 줄로. 측정은 자식의 `%` 폭을 가용 폭의 %로 읽는다(Chrome 은 크기 탐색에서 auto) — kakaocorp Slick 캐러셀이 세로로 쌓이는 원인, 후속.
+- 블록 흐름의 `width:auto` float 는 shrink-to-fit(`block.rs::float_width` → `inline_block_shrink_to_fit_width`)으로 폭을 정한 뒤 `layout_node_sized` 로 **블록 의미 그대로** 배치한다 — out-of-flow 처럼 `layout_inline_block_node` 로 놓지 말 것(자식을 단순히 쌓아 float 안의 float·`clear` 를 잃는다). 놓는 자리는 `block::FloatBox::place` 하나다(아래 절). 측정은 자식의 `%` 폭을 가용 폭의 %로 읽는다(Chrome 은 크기 탐색에서 auto) — kakaocorp Slick 캐러셀이 세로로 쌓이는 원인, 후속.
+
+### `<canvas>` 는 그림처럼 놓인다 (2026-12-22)
+
+- 원래 크기가 `width`/`height` 속성(기본 300×150, 음수·글자는 기본값)인 대체 요소다. 속성은 CSS 크기로 옮기지 않는다 — `style="width:200px"` 만 있으면 높이는 비율에서 나온다. 레이아웃 전의 `getComputedStyle` 도 이 크기를 준다.
+- 안의 내용(옛 브라우저용 대체 글)은 스타일 트리에서 빠진다. DOM 에는 그대로 있다.

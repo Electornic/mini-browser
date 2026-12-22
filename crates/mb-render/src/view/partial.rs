@@ -105,7 +105,8 @@ pub fn update_document_view(
     };
     let prepared = layout::prepare_owned(styled);
     let mut old = old;
-    let plan = match plan(&old.layout_root, &prepared) {
+    // `plan` asks how a box is laid out of the new tree only.
+    let plan = match layout::asking_about_one_tree(|| plan(&old.layout_root, &prepared)) {
         Ok(plan) => plan,
         Err(reason) => {
             let view = lay_out_whole(

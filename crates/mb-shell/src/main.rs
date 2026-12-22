@@ -8,6 +8,9 @@ use mb_page::profile;
 use mb_page::state::{install_fonts, load_initial_state};
 
 fn main() {
+    // The start URL's scripts run while it loads, and what they draw on a
+    // canvas stays: the system's fonts have to be there by then.
+    install_fonts(&[]);
     let mut browser = load_initial_state();
     install_fonts(&browser.font_data);
     let mut last_font_count = browser.font_data.len();

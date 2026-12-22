@@ -146,6 +146,7 @@ fn view_with_image(html_source: &str, css_source: &str) -> DocumentView {
         width: 2,
         height: 2,
         pixels: std::sync::Arc::new(vec![0x0000_00ff; 4]),
+        access: Default::default(),
     };
     let images = HashMap::from([("http://t/a.png".to_string(), image)]);
     build_document_view(
@@ -1372,6 +1373,7 @@ fn painting_a_picture_shares_its_pixels() {
         width: 2,
         height: 2,
         pixels: std::sync::Arc::clone(&pixels),
+        access: Default::default(),
     };
     let images = HashMap::from([("http://t/a.png".to_string(), image)]);
     let view = build_document_view(
@@ -2138,6 +2140,58 @@ fn random_frames_with_the_layout_cache_stay_the_whole_builds() {
 }
 
 #[test]
+fn random_frames_with_floats_between_the_sections_stay_the_whole_builds() {
+    // Floats that leave their section: the boxes after it stand beside them
+    // or not, by what the steps before them do to their heights. The cache
+    // may take a box only where no float has a say, and has to put the
+    // floats it left back.
+    let heads = ["", "tall", "wide", "hide", "mt", "big", "clr", "up"];
+    let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+    let mut next = || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state
+    };
+    let page = |heads: &[&str]| {
+        let inner = [
+            "<div class=\"flt\">f</div>",
+            "<p>text <b class=\"ib\"></b> <b class=\"ib\"></b> beside it</p>",
+            "<div class=\"own\"><p>a box of its own</p></div>",
+            "<ul><li class=\"flt\">1</li><li class=\"flt\">2</li></ul>",
+            "<p>more</p><div class=\"flr\">r</div>",
+            "<p class=\"clr\">below</p>",
+            "<p>plain</p><p>text</p>",
+            "<div><div class=\"flr\">deep</div></div><p>x <span><i class=\"flt\">in</i></span> y</p>",
+        ];
+        let mut body = String::from("<html><body><i class=\"fix\">top</i>");
+        for (i, html) in inner.iter().chain(inner.iter()).enumerate() {
+            let head = heads[i];
+            body.push_str(&format!(
+                "<section id=\"s{i}\"><h2 class=\"{head}\">h</h2>{html}</section>"
+            ));
+        }
+        body.push_str("</body></html>");
+        body
+    };
+    let css = format!(
+        "{REUSE_CSS} section {{ padding: 0 }} .flt, .flr {{ width: 60px; height: 70px }} \
+         .flr {{ float: right }} .own {{ overflow: hidden }} .up {{ margin-top: -40px }} \
+         .ib {{ display: inline-block; width: 90px; height: 12px }}"
+    );
+    let mut head = vec![""; 16];
+    let mut pages = vec![page(&head)];
+    for _ in 0..80 {
+        let at = (next() % 16) as usize;
+        head[at] = heads[(next() % heads.len() as u64) as usize];
+        pages.push(page(&head));
+    }
+    let steps = reused_steps(&pages, &css);
+    let taken: u64 = steps.iter().map(|(_, t)| t).sum();
+    assert!(taken > 80, "{steps:?}");
+}
+
+#[test]
 fn the_layout_cache_turned_off_keeps_no_records() {
     layout::reuse::force(Some(false));
     let view = page_view(&sections(&[]), REUSE_CSS);
@@ -2211,4 +2265,74 @@ fn boxes_moved_exactly_frame_after_frame_are_taken_every_frame() {
     let pages: Vec<String> = (0..12).map(page).collect();
     let steps = reused_steps(&pages, REUSE_CSS);
     assert!(steps.iter().all(|(_, taken)| *taken >= 2), "{steps:?}");
+}
+
+#[test]
+fn a_floated_picture_in_a_link_is_a_link_target() {
+    // The link's own box is empty: it doesn't grow to hold the float.
+    let document = html::parse(
+        r#"<html><body><div><a href="/x"><span class="pic"></span></a></div></body></html>"#,
+    )
+    .unwrap();
+    let sheet = crate::css::parse(".pic { float: left; width: 60px; height: 40px; }").unwrap();
+    let styled = style::style_tree(&document, document.roots()[0], &[sheet]);
+    let layout_root = layout::layout_tree(&styled, 400.0);
+    let links = collect_link_targets(&layout_root, None, false, render::Affine::IDENTITY);
+    let picture = links
+        .iter()
+        .find(|link| link.rect.width == 60.0 && link.rect.height == 40.0)
+        .expect("the float is a target");
+    assert_eq!(picture.href, "/x");
+    assert!(!picture.underline);
+}
+
+#[test]
+fn an_absolute_box_laid_out_for_its_containing_block_follows_it() {
+    // `#abs` is wider than its parent's 60px: sized for the float around it,
+    // which the page then changes. The cache took the parent, and the box
+    // as wide as it was (Claude review on PR #66).
+    let page = |width: u32| {
+        format!(
+            "<html><body><div style=\"float:left;position:relative\">\
+             <div style=\"width:{width}px;height:10px\"></div><div style=\"width:60px\"><div>\
+             <div id=abs style=\"position:absolute;left:0\"><b class=w></b><b class=w></b></div>\
+             </div></div></div></body></html>"
+        )
+    };
+    let css = "body{margin:0} .w{display:inline-block;width:150px;height:20px}";
+    let sheet = css::parse(css).unwrap();
+    fn abs(b: &layout::LayoutBox) -> Option<layout::Rect> {
+        let hit = b.styled_node().is_some_and(|n| {
+            matches!(&n.node_type, NodeType::Element(e)
+                if e.attributes.get("id").is_some_and(|v| v == "abs"))
+        });
+        if hit {
+            return Some(b.dimensions.content);
+        }
+        b.children.iter().find_map(abs)
+    }
+    for (from, to) in [(400, 200), (200, 400), (400, 180)] {
+        layout::reuse::force(Some(true));
+        let old = page_view(&page(from), css);
+        let document = html::parse(&page(to)).unwrap();
+        let Updated { view, .. } = update_document_view(
+            old,
+            StyleKeep::No,
+            &document,
+            std::slice::from_ref(&sheet),
+            400,
+            300,
+            None,
+            &HashMap::new(),
+            style::InteractionState::default(),
+        )
+        .unwrap();
+        layout::reuse::force(None);
+        let whole = page_view(&page(to), css);
+        assert_eq!(
+            abs(&view.layout_root),
+            abs(&whole.layout_root),
+            "{from} to {to}"
+        );
+    }
 }

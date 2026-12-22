@@ -14,6 +14,7 @@ mod box_tree;
 pub use box_tree::StyledRoot;
 pub mod clip;
 mod flex;
+mod floats;
 mod grid;
 mod images;
 pub use images::with_natural_image_sizes;
@@ -46,7 +47,7 @@ pub use clip::{
 pub use inline::inline_line_height_px as line_height_px;
 pub(crate) use inline::{inline_line_height_px, text_line_count, text_never_wraps};
 
-pub(crate) use properties::font_family_name;
+pub(crate) use properties::{family_keyword, font_family_name};
 
 // Layout uses a single rectangular box model for both block and simple inline flow.
 // Every node becomes a box with a content rect plus margin/padding/border around it.
@@ -173,6 +174,12 @@ pub fn lays_out_natively(node: &StyledNode) -> bool {
     taffy_bridge::is_native_block(node)
 }
 
+/// Runs `ask` with what [`lays_out_natively`] finds out about a subtree
+/// kept for its ancestors — over one tree: the answers go by node.
+pub fn asking_about_one_tree<R>(ask: impl FnOnce() -> R) -> R {
+    floats::with_escape_memo(ask)
+}
+
 fn layout_prepared(
     root: &StyledNode,
     viewport_width: f32,
@@ -182,8 +189,10 @@ fn layout_prepared(
     inline::with_inline_size_memo(|| {
         block::with_margin_memo(|| {
             flex::with_column_wrap_memo(|| {
-                with_containing_block_height(viewport_height, || {
-                    layout_tree_pass(root, viewport_width, viewport_height, legacy)
+                floats::with_escape_memo(|| {
+                    with_containing_block_height(viewport_height, || {
+                        layout_tree_pass(root, viewport_width, viewport_height, legacy)
+                    })
                 })
             })
         })
@@ -475,6 +484,19 @@ pub(crate) fn is_flex_or_grid_container(node: &StyledNode) -> bool {
     is_flex_container(node) || is_grid_container(node)
 }
 
+/// A float (an absolute box's `float` computes to `none`).
+pub fn is_floated(node: &StyledNode) -> bool {
+    has_float(node) && !is_out_of_flow(node)
+}
+
+pub(crate) fn is_inline_level(node: &StyledNode) -> bool {
+    inline::is_inline_node(node)
+}
+
+pub(crate) fn is_atomic_inline(node: &StyledNode) -> bool {
+    inline::is_inline_block(node)
+}
+
 pub(super) fn intrinsic_width(node: &StyledNode) -> Option<f32> {
     match &node.node_type {
         // Images need a visible box even when no author CSS width is provided.
@@ -496,6 +518,18 @@ pub(super) fn intrinsic_width(node: &StyledNode) -> Option<f32> {
                 .or_else(|| images::natural_size(node).map(|(width, _)| width))
                 .unwrap_or(200.0);
             Some(transfer_height_limits(node, width))
+        }
+        // A `<canvas>` is its bitmap's size (its attributes, else 300×150),
+        // moved by its height and height limits through the ratio as a
+        // picture is.
+        NodeType::Element(element) if element.tag_name == "canvas" => {
+            if length_like(node, "height").is_some_and(|height| !height.has_percent())
+                && let Some(width) = ratio_content_width(node, 0.0)
+            {
+                return Some(width);
+            }
+            let (width, _) = crate::canvas2d::canvas_size(element);
+            Some(transfer_height_limits(node, width as f32))
         }
         NodeType::Element(element) if element.tag_name == "svg" => {
             Some(properties::svg_intrinsic_size(node, element).0)
@@ -545,6 +579,9 @@ pub(super) fn intrinsic_height(node: &StyledNode) -> f32 {
             attribute_length(element, "height")
                 .or_else(|| images::natural_size(node).map(|(_, height)| height))
                 .unwrap_or(150.0)
+        }
+        NodeType::Element(element) if element.tag_name == "canvas" => {
+            crate::canvas2d::canvas_size(element).1 as f32
         }
         NodeType::Element(element) if element.tag_name == "svg" => {
             properties::svg_intrinsic_size(node, element).1

@@ -58,6 +58,7 @@ fn half_image(url: &str, width: usize, height: usize) -> HashMap<String, resourc
         width,
         height,
         pixels: std::sync::Arc::new(pixels),
+        access: Default::default(),
     };
     HashMap::from([(url.to_string(), image)])
 }

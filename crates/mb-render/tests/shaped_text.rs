@@ -10,9 +10,14 @@ use mb_render::layout;
 use mb_render::render::{self, DisplayCommand, TextCommand};
 use mb_style::{css, style};
 
+/// Two glyphs a whole em wide, red on the left and half-clear blue on the
+/// right: U+FBEE5 as a picture (`sbix`), U+FBEE6 as layers (`COLR`). Written
+/// with fontTools for this test.
+const COLOUR_FONT: &[u8] = include_bytes!("fixtures/colour-font.ttf");
+
 fn fonts() {
     static ONCE: std::sync::Once = std::sync::Once::new();
-    ONCE.call_once(|| mb_render::font_system::install_fonts(&[]));
+    ONCE.call_once(|| mb_render::font_system::install_fonts(&[COLOUR_FONT.to_vec()]));
 }
 
 fn display_list(html_source: &str, css_source: &str, width: f32) -> Vec<DisplayCommand> {
@@ -119,6 +124,25 @@ fn single_row_text_keeps_its_half_leading() {
     );
     let t = text(&commands, "Hi");
     assert!((t.y - 10.0).abs() < 0.01, "y {}", t.y);
+}
+
+#[test]
+fn a_colour_glyph_keeps_its_colours() {
+    for glyph in ['\u{fbee5}', '\u{fbee6}'] {
+        let commands = display_list(
+            &format!("<html><body><p>{glyph}</p></body></html>"),
+            "body, p { margin: 0; } p { font-size: 20px; line-height: 40px; }",
+            100.0,
+        );
+        let pixels = render::rasterize(&commands, 100, 40);
+        let near = |x: usize, rgb: [u32; 3]| {
+            let pixel = pixels[20 * 100 + x];
+            (0..3).all(|i| ((pixel >> (16 - 8 * i)) & 0xff).abs_diff(rgb[i]) <= 2)
+        };
+        assert!(near(5, [255, 0, 0]), "{glyph:?}: {:06x}", pixels[2005]);
+        assert!(near(15, [127, 127, 255]), "{glyph:?}: {:06x}", pixels[2015]);
+        assert!(near(25, [255; 3]));
+    }
 }
 
 /// live-qa 6 "글자 크기 0": `font-size: 0` text painted at 8 px. It paints
