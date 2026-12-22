@@ -14,6 +14,7 @@ mod box_tree;
 pub use box_tree::StyledRoot;
 pub mod clip;
 mod flex;
+mod floats;
 mod grid;
 mod images;
 pub use images::with_natural_image_sizes;
@@ -173,6 +174,12 @@ pub fn lays_out_natively(node: &StyledNode) -> bool {
     taffy_bridge::is_native_block(node)
 }
 
+/// Runs `ask` with what [`lays_out_natively`] finds out about a subtree
+/// kept for its ancestors — over one tree: the answers go by node.
+pub fn asking_about_one_tree<R>(ask: impl FnOnce() -> R) -> R {
+    floats::with_escape_memo(ask)
+}
+
 fn layout_prepared(
     root: &StyledNode,
     viewport_width: f32,
@@ -182,8 +189,10 @@ fn layout_prepared(
     inline::with_inline_size_memo(|| {
         block::with_margin_memo(|| {
             flex::with_column_wrap_memo(|| {
-                with_containing_block_height(viewport_height, || {
-                    layout_tree_pass(root, viewport_width, viewport_height, legacy)
+                floats::with_escape_memo(|| {
+                    with_containing_block_height(viewport_height, || {
+                        layout_tree_pass(root, viewport_width, viewport_height, legacy)
+                    })
                 })
             })
         })
@@ -478,6 +487,19 @@ pub(crate) fn is_flex_or_grid_container(node: &StyledNode) -> bool {
 /// An `<iframe>` with no size: 300×150 and no ratio (CSS 2.1 §10.3.2 /
 /// §10.6.2). Its document has no say in it.
 const FRAME_SIZE: (f32, f32) = (300.0, 150.0);
+
+/// A float (an absolute box's `float` computes to `none`).
+pub fn is_floated(node: &StyledNode) -> bool {
+    has_float(node) && !is_out_of_flow(node)
+}
+
+pub(crate) fn is_inline_level(node: &StyledNode) -> bool {
+    inline::is_inline_node(node)
+}
+
+pub(crate) fn is_atomic_inline(node: &StyledNode) -> bool {
+    inline::is_inline_block(node)
+}
 
 pub(super) fn intrinsic_width(node: &StyledNode) -> Option<f32> {
     match &node.node_type {

@@ -124,6 +124,36 @@ fn th_cascades_bold_weight_and_centered_text() {
 }
 
 #[test]
+fn th_takes_an_alignment_set_on_the_table_over_its_centring() {
+    // `table { text-align: left }` (wiki info boxes) aligns header cells
+    // too; the page's own `<center>` stops at the table.
+    for (table, th, expected) in [
+        ("", "", "center"),
+        ("text-align: start", "", "center"),
+        ("text-align: left", "", "left"),
+        ("text-align: right", "", "right"),
+        ("text-align: left", "text-align: center", "center"),
+        ("", "text-align: inherit", "start"),
+    ] {
+        let (document, root) = parse_html(&format!(
+            r#"<center><table style="{table}"><tr><th style="{th}">Hdr</th></tr></table></center>"#
+        ));
+        let styled = style::style_tree(&document, root, &[]);
+        fn find(node: &style::StyledNode) -> Option<&style::StyledNode> {
+            if matches!(&node.node_type, crate::dom::NodeType::Element(e) if e.tag_name == "th") {
+                return Some(node);
+            }
+            node.children.iter().find_map(find)
+        }
+        assert_eq!(
+            find(&styled).expect("a th").value("text-align"),
+            Some(&Value::Keyword(expected.into())),
+            "table {table:?}, th {th:?}"
+        );
+    }
+}
+
+#[test]
 fn sup_cascades_smaller_font_and_super_alignment() {
     // Phase 6.D: <sup> picks up `font-size: smaller` (0.83×) and
     // `vertical-align: super` from the UA stylesheet so footnote

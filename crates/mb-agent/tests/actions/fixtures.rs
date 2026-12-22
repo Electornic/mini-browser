@@ -176,6 +176,7 @@ fn route(
         ),
         ("GET", "/wide") => ("200 OK", String::new(), WIDE_PAGE.into()),
         ("GET", "/contents") => ("200 OK", String::new(), CONTENTS_PAGE.into()),
+        ("GET", "/floated") => ("200 OK", String::new(), FLOATED_PAGE.into()),
         ("GET", "/shadow") => ("200 OK", String::new(), SHADOW_PAGE.into()),
         ("GET", "/labels") => ("200 OK", String::new(), LABELS_PAGE.into()),
         ("GET", "/dropdown") => ("200 OK", String::new(), DROPDOWN_PAGE.into()),
@@ -710,4 +711,16 @@ const SHADOW_PAGE: &str = r#"<html><body>
 <div inert><x-in><template shadowrootmode="open"><button>Inert inner</button></template></x-in></div>
 <x-filter><template shadowrootmode="open"><label for="input">Filter</label><input id="input"></template></x-filter>
 <label for="input">Outer</label><input id="input">
+</body></html>"#;
+
+/// Elements whose own box is empty: all they hold floats.
+const FLOATED_PAGE: &str = r#"<!doctype html><html><head><style>
+body { margin: 0; }
+.pic { float: left; width: 60px; height: 40px; background: teal; }
+.row { overflow: hidden; }
+</style></head><body>
+<div class="row"><a href="/welcome" aria-label="Floated card"><span class="pic"></span></a></div>
+<div class="row"><b id="go" role="button" onclick="document.getElementById('out').textContent = 'go pressed'"><span class="pic">Go</span></b></div>
+<div class="row"><a href="/nowhere">Empty<i></i></a><a href="/none" aria-label="No box at all"></a></div>
+<p id="out">waiting</p>
 </body></html>"#;

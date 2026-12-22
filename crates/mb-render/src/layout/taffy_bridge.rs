@@ -44,9 +44,8 @@ use crate::style::StyledNode;
 
 use super::block::{MarginSet, first_child_top_margin, last_child_bottom_margin, layout_block_box};
 use super::inline::{
-    BlockChild, InlineAlign, group_block_children, inline_align_for,
-    inline_block_shrink_to_fit_width, layout_inline_run, uses_inline_flow,
-    width_of_lines_ended_inside,
+    BlockChild, LineStyle, group_block_children, inline_block_shrink_to_fit_width,
+    layout_inline_run, line_style_for, uses_inline_flow, width_of_lines_ended_inside,
 };
 use super::table::is_table_container;
 use super::{
@@ -624,7 +623,7 @@ enum BoundaryContent {
     /// box whose children `walk` splices into the parent (flattened).
     InlineRun {
         children: Vec<StyledNode>,
-        align: InlineAlign,
+        line_style: LineStyle,
         /// The container's `text-indent` when this run holds its first
         /// line (compat round 7 3b).
         indent: Option<crate::css::Value>,
@@ -766,7 +765,7 @@ impl NodeBoundary {
             },
             BoundaryContent::InlineRun {
                 children,
-                align,
+                line_style,
                 indent,
             } => {
                 let indent = indent
@@ -774,7 +773,7 @@ impl NodeBoundary {
                     .and_then(super::properties::length_like_of)
                     .map_or(0.0, |length| length.resolve(parent_width));
                 let (boxes, height) =
-                    layout_inline_run(children, 0.0, 0.0, parent_width, *align, indent);
+                    layout_inline_run(children, 0.0, 0.0, parent_width, *line_style, indent);
                 LayoutBox {
                     box_type: BoxType::AnonymousBlock,
                     dimensions: Dimensions {
@@ -961,13 +960,17 @@ fn measure_boundary(
         AvailableSpace::MinContent => 0.0,
     };
     let probe = !matches!(avail.width, AvailableSpace::Definite(_));
-    let mut lb = with_intrinsic_probe(probe, || {
-        // A border-box width taffy already decided (a flex item it grew or
-        // shrank) wins over the leaf's own `width` (compat round 6 3d).
-        let known = known.width.filter(|_| !probe);
-        with_containing_block_height(containing.height, || {
-            super::reuse::with_under(boundary.under, || {
-                boundary.layout_known(parent_width, known, containing_width)
+    // The leaf's own formatting context, whatever its box is: no float
+    // reaches it from outside or leaves it (`floats_escape`).
+    let (mut lb, _) = super::floats::with_context(|| {
+        with_intrinsic_probe(probe, || {
+            // A border-box width taffy already decided (a flex item it grew or
+            // shrank) wins over the leaf's own `width` (compat round 6 3d).
+            let known = known.width.filter(|_| !probe);
+            with_containing_block_height(containing.height, || {
+                super::reuse::with_under(boundary.under, || {
+                    boundary.layout_known(parent_width, known, containing_width)
+                })
             })
         })
     });
@@ -984,13 +987,23 @@ fn measure_boundary(
         // what the legacy layout gave.
         // The lines' span, not their right edge: `text-align: center` /
         // `right` puts them in the middle / at the end of the proxy width.
-        let (left, right) = lb
+        // The probe puts floats over the lines. At its widest the content has
+        // them side by side; at its narrowest each has a line of its own.
+        let widest = matches!(avail.width, AvailableSpace::MaxContent);
+        let (floats, lines): (Vec<_>, Vec<_>) = lb
             .children
             .iter()
+            .partition(|child| widest && super::box_styled_node(child).is_some_and(has_float));
+        let (left, right) = lines
+            .into_iter()
             .map(outer_rect)
             .fold((f32::INFINITY, f32::NEG_INFINITY), |(l, r), outer| {
                 (l.min(outer.x), r.max(outer.x + outer.width))
             });
+        let floats: f32 = floats
+            .into_iter()
+            .map(|child| outer_rect(child).width.max(0.0))
+            .sum();
         let ended_inside = matches!(avail.width, AvailableSpace::MaxContent)
             .then(|| {
                 let children = match &boundary.content {
@@ -1003,7 +1016,7 @@ fn measure_boundary(
                 })
             })
             .flatten();
-        lb.dimensions.content.width = ended_inside.unwrap_or((right - left).max(0.0));
+        lb.dimensions.content.width = ended_inside.unwrap_or((right - left).max(0.0) + floats);
     } else if matches!(avail.width, AvailableSpace::MaxContent)
         && lb.dimensions.content.width >= MAX_CONTENT_PROXY / 2.0
         && let BoundaryContent::Node(node) = &boundary.content
@@ -1156,7 +1169,7 @@ fn build_taffy_node(
                             NodeBoundary::new(
                                 BoundaryContent::InlineRun {
                                     children: node.children[range].to_vec(),
-                                    align: inline_align_for(node),
+                                    line_style: line_style_for(node),
                                     indent: (index == 0)
                                         .then(|| node.value("text-indent").cloned())
                                         .flatten(),
@@ -1300,10 +1313,22 @@ pub(super) fn is_native_block(node: &StyledNode) -> bool {
     // a perfectly ordinary block flow on our behalf.
     // A child with a calc box property (step 5a, below) is placed by its
     // parent's algorithm — the legacy one, so the parent goes too.
-    !node
-        .children
-        .iter()
-        .any(|c| has_float(c) || has_clear(c) || is_out_of_flow(c) || has_calc_box_property(c))
+    // So is a block child whose floats reach the boxes after it (WPT
+    // `wpt-floats`); a flex or grid item keeps its own.
+    let block_flow = !matches!(display_value(node), Display::Flex | Display::Grid);
+    !node.children.iter().any(|c| {
+        has_float(c)
+            || has_clear(c)
+            || is_out_of_flow(c)
+            || has_calc_box_property(c)
+            || (block_flow && (super::floats::escape(c) || has_flat_lines(c)))
+    })
+}
+
+/// Lines of no height (`line-height: 0`): taffy sees an empty box and lets
+/// margins through it, but line boxes keep them apart (CSS 2.1 §8.3.1).
+fn has_flat_lines(node: &StyledNode) -> bool {
+    super::inline::inline_line_height_px(node) <= 0.0 && uses_inline_flow(node)
 }
 
 /// Step 5a, option (b) of the 5s spike (docs/compat-round3.md): taffy's

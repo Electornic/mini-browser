@@ -2068,6 +2068,28 @@ fn display_contents_button_click_point_is_its_first_child_box() {
 }
 
 #[test]
+fn an_element_that_holds_only_floats_is_seen_and_pressed_on_them() {
+    // Its own box is empty (a block or an inline doesn't grow to hold
+    // floats), but a person sees the float and presses it.
+    let server = Server::start();
+    let mut b = browser(ApproveMode::Deny);
+    let page = b.navigate(&server.url("/floated")).unwrap();
+    assert!(
+        !names(&page).iter().any(|n| n.contains("No box at all")),
+        "{}",
+        page.to_text()
+    );
+    let after = b.click(find(&page, Role::Button, "Go")).unwrap();
+    assert!(
+        after.to_text().contains("go pressed"),
+        "{}",
+        after.to_text()
+    );
+    let after = b.click(find(&after, Role::Link, "Floated card")).unwrap();
+    assert_eq!(path_of(&after), "/welcome", "{}", after.to_text());
+}
+
+#[test]
 fn before_content_enters_the_accessible_name() {
     // Compat round 4 5c-1 (accname 1.2 §2F): `::before`/`::after` text is
     // part of the name — a string, `attr()`, the cascade's winner — unless
