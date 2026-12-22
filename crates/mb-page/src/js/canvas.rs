@@ -24,7 +24,7 @@ use rquickjs::{
     ArrayBuffer, Class, Ctx, Function, JsLifetime, Object, Result,
     class::Trace,
     convert::List,
-    prelude::{Func, Rest},
+    prelude::{Func, Opt, Rest},
 };
 
 use super::JsRuntime;
@@ -35,12 +35,14 @@ use super::platform::SharedViewport;
 use crate::canvas2d::path::{Arc, CanvasPath, Matrix};
 use crate::canvas2d::picture::{Pattern, Source};
 use crate::canvas2d::style::{Gradient, GradientShape, Paint, parse_color, serialize_color};
+use crate::canvas2d::text::{Font, Spacing};
 use crate::canvas2d::{self, CanvasStore, CompositeOp, PaintSlot};
 use crate::css::Color;
 use crate::dom::{Document, NodeId};
 use crate::net;
 use crate::render::DisplayCommand;
 use crate::state::policy;
+use crate::style::font_size_px;
 use mb_dom::resource::encode_jpeg;
 
 pub(crate) type SharedCanvases = Rc<RefCell<CanvasStore>>;
@@ -244,6 +246,9 @@ pub(super) fn register_canvas(
                     1 => state.line.miter_limit = value,
                     2 => state.line.dash_offset = value,
                     4 => state.smooth = value != 0.0,
+                    5 => state.shadow.blur = value,
+                    6 => state.shadow.offset.0 = value,
+                    7 => state.shadow.offset.1 = value,
                     _ => state.alpha = value as f32,
                 }
             }
@@ -258,6 +263,9 @@ pub(super) fn register_canvas(
                 match which {
                     0 => state.line.set_cap(&value),
                     1 => state.line.set_join(&value),
+                    3 => state.text.set_align(&value),
+                    4 => state.text.set_baseline(&value),
+                    5 => state.text.set_direction(&value),
                     _ => {
                         if let Some(op) = CompositeOp::parse(&value) {
                             state.op = op;
@@ -280,6 +288,8 @@ pub(super) fn register_canvas(
     // (HTML), black outside the document.
     let document = dom.clone();
     let view = viewport.clone();
+    let font_styles = styles.clone();
+    let direction_styles = styles.clone();
     let color_of = Rc::new(move |id: u32, text: &str| -> Option<Color> {
         if !text.trim().eq_ignore_ascii_case("currentcolor") {
             return parse_color(text);
@@ -289,12 +299,16 @@ pub(super) fn register_canvas(
             .color(&document.borrow(), view.get(), NodeId::from_raw(id));
         Some(own.unwrap_or(Color::BLACK))
     });
-    // A colour as it reads back, or nothing when it isn't one.
+    // Each says the colour as it reads back, or nothing when it isn't one.
+    let store = canvases.clone();
     let resolve = color_of.clone();
     api.set(
-        "color",
+        "shadowColor",
         Func::from(move |id: u32, text: String| -> Option<String> {
-            resolve(id, &text).map(serialize_color)
+            let color = resolve(id, &text)?;
+            let mut store = store.borrow_mut();
+            store.get_mut(NodeId::from_raw(id))?.state.shadow.color = color;
+            Some(serialize_color(color))
         }),
     )?;
     let store = canvases.clone();
@@ -337,6 +351,79 @@ pub(super) fn register_canvas(
                 true
             },
         ),
+    )?;
+
+    // ---- text ----------------------------------------------------------------
+    let store = canvases.clone();
+    let document = dom.clone();
+    let view = viewport.clone();
+    api.set(
+        "font",
+        Func::from(move |id: u32, text: String| -> Option<String> {
+            let node = NodeId::from_raw(id);
+            let media = view.get();
+            let (font, shown) = Font::parse(&text, |size| {
+                let mut styles = font_styles.borrow_mut();
+                // Outside the document: of the default font.
+                let (own, root) = styles
+                    .font_sizes(&document.borrow(), media, node)
+                    .unwrap_or((10.0, 16.0));
+                font_size_px(size, own, root, &media)
+            })?;
+            store.borrow_mut().get_mut(node)?.state.text.font = Rc::new(font);
+            Some(shown)
+        }),
+    )?;
+    let store = canvases.clone();
+    api.set(
+        "spacing",
+        Func::from(move |id: u32, word: bool, px: f64, em: f64| {
+            if let Some(canvas) = store.borrow_mut().get_mut(NodeId::from_raw(id)) {
+                let text = &mut canvas.state.text;
+                let spacing = Spacing {
+                    px: px as f32,
+                    em: em as f32,
+                };
+                if word {
+                    text.word_spacing = spacing;
+                } else {
+                    text.letter_spacing = spacing;
+                }
+            }
+        }),
+    )?;
+    // Right to left by `direction: inherit`, for a canvas that has it.
+    let document = dom.clone();
+    let view = viewport.clone();
+    let inherited_rtl = Rc::new(move |store: &CanvasStore, node: NodeId| -> bool {
+        store
+            .get(node)
+            .is_some_and(|canvas| canvas.state.text.inherits_direction())
+            && direction_styles
+                .borrow_mut()
+                .is_rtl(&document.borrow(), view.get(), node)
+    });
+    let store = canvases.clone();
+    let inherited = inherited_rtl.clone();
+    api.set(
+        "measure",
+        Func::from(move |id: u32, text: String| -> Vec<f64> {
+            let node = NodeId::from_raw(id);
+            let mut store = store.borrow_mut();
+            let rtl = inherited(&store, node);
+            let Some(m) = store.measure_text(node, &text, rtl) else {
+                return vec![0.0; 12];
+            };
+            let mut out = vec![m.width];
+            out.extend(
+                m.ink
+                    .into_iter()
+                    .chain(m.font)
+                    .chain(m.em)
+                    .chain(m.baselines),
+            );
+            out
+        }),
     )?;
 
     // ---- transform ----------------------------------------------------------
@@ -438,6 +525,18 @@ pub(super) fn register_canvas(
                         1 => canvas.stroke(path),
                         _ => canvas.clip(path, even_odd),
                     });
+                });
+            },
+        ),
+    )?;
+    let on = surfaces.clone();
+    api.set(
+        "text",
+        Func::from(
+            move |id: u32, which: u32, text: String, x: f64, y: f64, max: Opt<f64>| {
+                on.ready(id, |store, node| {
+                    let rtl = inherited_rtl(store, node);
+                    store.draw_text(node, slot(which), &text, (x, y), max.0, rtl);
                 });
             },
         ),

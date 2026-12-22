@@ -1,6 +1,8 @@
 use super::path::Arc as EllipseArc;
 use super::picture::Source;
+use super::shadow::Shadow;
 use super::style::{Gradient, GradientShape, parse_color, serialize_color};
+use super::text::{Font, Spacing};
 use super::*;
 use std::cell::RefCell;
 
@@ -410,6 +412,190 @@ fn svg_path_strings_draw_up_to_their_first_error() {
     assert!(CanvasPath::from_svg("nonsense").is_empty());
 }
 
+fn shadow(color: Color, blur: f64, offset: (f64, f64)) -> Shadow {
+    Shadow {
+        color,
+        blur,
+        offset,
+    }
+}
+
+#[test]
+fn a_shadow_falls_under_its_shape_and_from_outside_the_canvas() {
+    let mut store = store(40, 20);
+    let canvas = store.surface(node()).unwrap();
+    canvas.set_paint(PaintSlot::Fill, Paint::Color(RED));
+    let half = Color { a: 128, ..BLUE };
+    // The transform moves the shape, not the offset.
+    canvas.state.matrix = Matrix([2.0, 0.0, 0.0, 2.0, 0.0, 0.0]);
+    canvas.state.shadow = shadow(half, 0.0, (4.0, 0.0));
+    canvas.fill_rect(1.0, 1.0, 5.0, 5.0);
+    assert_eq!(pixel(canvas, 11, 5), [255, 0, 0, 255]);
+    assert_eq!(pixel(canvas, 15, 5), [0, 0, 255, 128]);
+    assert_eq!(pixel(canvas, 16, 5), [0; 4]);
+
+    // As faint as the shape is.
+    canvas.state.shadow = shadow(BLUE, 0.0, (1000.0, 0.0));
+    canvas.state.alpha = 0.5;
+    canvas.fill_rect(-490.0, 1.0, 5.0, 5.0);
+    assert_eq!(pixel(canvas, 25, 5), [0, 0, 255, 128]);
+}
+
+#[test]
+fn a_shape_off_the_canvas_casts_the_shadow_it_would_on_it() {
+    // Each drawn `far` to the left, its shadow moved back.
+    let shot = |far: f64, draw: &dyn Fn(&mut CanvasStore)| {
+        let mut store = store(100, 60);
+        let canvas = store.surface(node()).unwrap();
+        canvas.state.matrix = Matrix([1.0, 0.0, 0.0, 1.0, -far, 0.0]);
+        canvas.state.shadow = shadow(BLUE, 0.0, (far, 0.0));
+        draw(&mut store);
+        store.get(node()).unwrap().read_pixels(0, 0, 100, 60)
+    };
+    let tile = picture(50, 50, |_, _| 0xff_00_00);
+    for repeat in [(false, false), (true, false), (false, true), (true, true)] {
+        let pixels = shot(200.0, &|store| {
+            let pattern = store.pattern(&tile, repeat).unwrap();
+            let canvas = store.surface(node()).unwrap();
+            canvas.set_paint(PaintSlot::Fill, Paint::Pattern(Rc::new(pattern)));
+            canvas.fill_rect(-200.0, -60.0, 400.0, 120.0);
+        });
+        let at = |x: usize, y: usize| pixels[(y * 100 + x) * 4 + 3];
+        let seen = [at(25, 25), at(75, 25), at(25, 55)].map(|a| a == 255);
+        assert_eq!(seen, [true, repeat.0, repeat.1], "{repeat:?}");
+    }
+
+    let ring = |store: &mut CanvasStore| {
+        let canvas = store.surface(node()).unwrap();
+        canvas.state.line.width = 4.0;
+        let mut path = CanvasPath::default();
+        let radii = [(20.0, 20.0); 4];
+        let m = canvas.state.matrix;
+        path.round_rect(&m, (10.0, 10.0), (80.0, 40.0), radii);
+        canvas.stroke(&path);
+    };
+    let (near, far) = (shot(1000.0, &ring), shot(99_999.0, &ring));
+    let off = near.iter().zip(&far).filter(|(a, b)| a.abs_diff(**b) > 64);
+    assert_eq!(off.count(), 0);
+}
+
+#[test]
+fn a_blurred_shadow_spreads_evenly_and_loses_nothing() {
+    // The last is worked out on fewer pixels than it is drawn on.
+    for blur in [2.0, 6.0, 12.0, 40.0] {
+        let mut store = store(200, 200);
+        let canvas = store.surface(node()).unwrap();
+        canvas.state.shadow = shadow(BLUE, blur, (300.0, 0.0));
+        canvas.fill_rect(-220.0, 80.0, 40.0, 40.0);
+        let alpha = |x, y| i32::from(pixel(canvas, x, y)[3]);
+        let mut sum = 0;
+        for y in 0..200 {
+            for x in 0..200 {
+                sum += alpha(x, y);
+                let mirrored = alpha(199 - x, y).abs_diff(alpha(x, y));
+                assert!(mirrored <= 3, "blur {blur}: {mirrored} at {x},{y}");
+                assert!(alpha(x, y).abs_diff(alpha(y, x)) <= 3);
+            }
+        }
+        let whole = 40 * 40 * 255;
+        assert!((sum - whole).abs() < whole / 50, "blur {blur}: {sum}");
+        // Half way down at the shape's edge, if the blur is narrower than it.
+        let edge = alpha(80, 100) + alpha(79, 100);
+        assert!(blur > 20.0 || (edge - 255).abs() < 16, "{edge}");
+    }
+}
+
+#[test]
+fn a_font_reads_back_in_pixels() {
+    let em = |value: &crate::css::Value| match value {
+        crate::css::Value::Length(v, crate::css::Unit::Em) => v * 20.0,
+        _ => 24.0,
+    };
+    let cases = [
+        ("12px Arial, SANS-SERIF", "12px Arial, sans-serif"),
+        ("bold 1.5em 'Open Sans'", "bold 30px \"Open Sans\""),
+        ("small-caps italic 400 12px/2 A", "italic small-caps 12px A"),
+        ("300 9pt 맑은고딕", "300 12px 맑은고딕"),
+        ("larger serif", "24px serif"),
+    ];
+    for (text, shown) in cases {
+        let font = Font::parse(text, em).map(|(_, shown)| shown);
+        assert_eq!(font.as_deref(), Some(shown), "{text}");
+    }
+    let wrong = [
+        "",
+        "12px",
+        "inherit",
+        "12px inherit",
+        "12px a; color: red",
+        "12px a !important",
+        "var(--f)",
+        "-1px a",
+    ];
+    for text in wrong {
+        assert_eq!(Font::parse(text, em), None, "{text}");
+    }
+}
+
+// With no fonts installed a letter is 6×7 cells, a cell a pixel at 8px.
+#[test]
+fn text_is_measured_and_placed_as_its_attributes_say() {
+    let mut store = store(100, 40);
+    let set = |store: &mut CanvasStore, font: &str| {
+        let font = Font::parse(font, |_| 0.0).unwrap().0;
+        store.surface(node()).unwrap().state.text.font = Rc::new(font);
+    };
+    set(&mut store, "8px a");
+    let m = store.measure_text(node(), "HI H", false).unwrap();
+    assert_eq!(m.width, 22.0);
+    assert_eq!((m.font, m.em), ([7.0, 1.0], [7.0, 1.0]));
+    assert_eq!((m.ink[2], m.ink[3]), (7.0, 0.0));
+    set(&mut store, "16px a");
+    let plain = store.measure_text(node(), "HI H", false).unwrap();
+    assert_eq!(plain.width, 44.0);
+
+    let text = |store: &mut CanvasStore| {
+        let canvas = store.surface(node()).unwrap();
+        canvas.state.text.letter_spacing = Spacing { px: 1.0, em: 0.0 };
+        canvas.state.text.word_spacing = Spacing { px: 0.0, em: 0.5 };
+        canvas.state.text.set_align("end");
+        canvas.state.text.set_baseline("top");
+    };
+    text(&mut store);
+    let m = store.measure_text(node(), "HI\tH", false).unwrap();
+    assert_eq!(m.width, 44.0 + 4.0 + 8.0);
+    // It ends at the point it is drawn at, and its top is on it.
+    assert_eq!(m.ink[0], m.width);
+    assert_eq!((m.ink[2], m.baselines[1]), (0.0, -14.0));
+    // Right to left it starts there: the mirror of `end`.
+    let m = store.measure_text(node(), "HI H", true).unwrap();
+    assert_eq!(m.ink[0], 0.0);
+
+    store.draw_text(node(), PaintSlot::Fill, "HH", (60.0, 10.0), None, false);
+    let canvas = store.surface(node()).unwrap();
+    let drawn: Vec<(i64, i64)> = (0..4000)
+        .map(|i| (i % 100, i / 100))
+        .filter(|&(x, y)| pixel(canvas, x, y)[3] > 0)
+        .collect();
+    let bounds = |of: fn(&(i64, i64)) -> i64| {
+        let all = drawn.iter().map(of);
+        (all.clone().min().unwrap(), all.max().unwrap())
+    };
+    assert_eq!(bounds(|p| p.1), (10, 23));
+    assert_eq!(bounds(|p| p.0).0, 60 - 26);
+
+    // Squeezed into half its width; nowhere at all into none.
+    canvas.clear_rect(0.0, 0.0, 100.0, 40.0);
+    for (room, left) in [(Some(13.0), Some(47)), (Some(0.0), None)] {
+        let at = (60.0, 10.0);
+        store.draw_text(node(), PaintSlot::Fill, "HH", at, room, false);
+        let canvas = store.surface(node()).unwrap();
+        let found = (0..100).find(|&x| (0..40).any(|y| pixel(canvas, x, y)[3] > 0));
+        assert_eq!(found, left);
+        canvas.clear_rect(0.0, 0.0, 100.0, 40.0);
+    }
+}
+
 /// Whatever numbers a page passes, a call ends without a panic.
 #[test]
 fn any_numbers_are_drawn_without_a_panic() {
@@ -509,6 +695,13 @@ fn any_numbers_are_drawn_without_a_panic() {
                 }
                 9 => canvas.fill_rect(n(), n(), n(), n()),
                 10 => canvas.stroke_rect(n(), n(), n(), n()),
+                11 if n() > 0.0 => {
+                    canvas.state.shadow = Shadow {
+                        color: BLUE,
+                        blur: n().abs(),
+                        offset: (n(), n()),
+                    };
+                }
                 _ => canvas.state.op = CompositeOp::parse(ops[pick % ops.len()]).unwrap(),
             }
         }
@@ -535,5 +728,16 @@ fn any_numbers_are_drawn_without_a_panic() {
         let canvas = store.surface(node()).unwrap();
         canvas.set_paint(PaintSlot::Fill, Paint::Pattern(Rc::new(pattern)));
         canvas.fill(&path, true);
+        let text = &mut canvas.state.text;
+        text.set_align(["start", "center", "right"][whole(n()).unsigned_abs() as usize % 3]);
+        text.letter_spacing = Spacing {
+            px: n() as f32,
+            em: n() as f32,
+        };
+        store.measure_text(node(), "a b", true);
+        for slot in [PaintSlot::Fill, PaintSlot::Stroke] {
+            let (at, room) = ((n(), n()), Some(n()));
+            store.draw_text(node(), slot, "a b", at, room, false);
+        }
     }
 }

@@ -124,9 +124,9 @@ pub fn measure_text_width(text: &str, font_size: f32) -> f32 {
 /// cosmic-text `Attrs` the shaper consults. Only the generic
 /// `monospace` family keyword is acted on today; weight is plumbed as
 /// a numeric value so 700+ picks the bold face from the matched
-/// family. Kept private because the only sensible callers are the
-/// measure / shape paths that already exist in this file.
-fn attrs_for_run(family_keyword: Option<&str>, font_weight: u16) -> Attrs<'static> {
+/// family. The callers are the measure / shape paths in this file and the
+/// canvas's (`canvas2d::text`), which must agree.
+pub(crate) fn attrs_for_run(family_keyword: Option<&str>, font_weight: u16) -> Attrs<'static> {
     let mut attrs = Attrs::new();
     if let Some("monospace") = family_keyword {
         attrs = attrs.family(Family::Monospace);
@@ -627,7 +627,7 @@ fn blit_swash_mask(
 /// They are RGBA. A picture's (`sbix`, `CBDT`) are as its PNG has them; one
 /// drawn from layers (`COLR`) comes with the alpha multiplied in, which is
 /// undone here.
-fn color_glyph_pixels(image: &cosmic_text::SwashImage) -> impl Iterator<Item = Color> {
+pub(crate) fn color_glyph_pixels(image: &cosmic_text::SwashImage) -> impl Iterator<Item = Color> {
     // cosmic-text doesn't export the type of `source` to match on.
     let layers = format!("{:?}", image.source).starts_with("ColorOutline");
     image
@@ -687,7 +687,7 @@ pub(crate) fn skips_missing_glyph(glyph_id: u16, ch: char) -> bool {
     glyph_id == 0 && is_private_use(ch)
 }
 
-fn is_private_use(ch: char) -> bool {
+pub(crate) fn is_private_use(ch: char) -> bool {
     matches!(ch as u32, 0xE000..=0xF8FF | 0xF0000..=0xFFFFD | 0x100000..=0x10FFFD)
 }
 
@@ -760,7 +760,7 @@ fn draw_bitmap_char(
     }
 }
 
-fn glyph_pattern(ch: char) -> [&'static str; 7] {
+pub(crate) fn glyph_pattern(ch: char) -> [&'static str; 7] {
     match ch.to_ascii_lowercase() {
         '0' => [
             " ### ", "#   #", "#  ##", "# # #", "##  #", "#   #", " ### ",

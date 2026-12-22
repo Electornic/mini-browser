@@ -1393,7 +1393,7 @@ fn lottie_like_fill_style_on_2d_context_does_not_throw() {
         run(&mut b, "result"),
         "\"true|#000000,#000000,10px sans-serif,1,1,source-over,butt,start,alphabetic,\
          rgba(0, 0, 0, 0),true|#ff0000,20px serif|#123456,10px sans-serif,3,1,butt,round|true|\
-         2,3,4,2,3,4|48|2x3|24|2466|RangeError|24|#000000,true||data:image/png;base64,\""
+         2,3,4,2,3,4|72|2x3|24|2466|RangeError|24|#000000,true||data:image/png;base64,\""
     );
     assert!(console_errors(&b).is_empty());
 }
