@@ -452,11 +452,14 @@ fn shape(text: &str, style: &TextStyle, rtl: bool) -> Option<Line> {
             glyph.cache_key_flags,
         );
         let at = Matrix([up, 0.0, 0.0, -up, place.0 * up, place.1 * up]);
-        let commands = glyphs.get_outline_commands_uncached(&mut fonts, key);
-        match commands.filter(|commands| !commands.is_empty()) {
-            Some(commands) => add_commands(&mut outline, &commands, &at),
-            None if first.is_some_and(char::is_whitespace) => {}
-            None => pictures.extend(emoji(&mut glyphs, &mut fonts, key, &at)),
+        // Pictures first, as the page's text has them: such a font may have
+        // an outline too, of nothing (Apple Color Emoji: two points a glyph).
+        if has_pictures(&mut fonts, glyph)
+            && let Some(picture) = emoji(&mut glyphs, &mut fonts, key, &at)
+        {
+            pictures.push(picture);
+        } else if let Some(commands) = glyphs.get_outline_commands_uncached(&mut fonts, key) {
+            add_commands(&mut outline, &commands, &at);
         }
     }
     let boxes = pictures
@@ -475,6 +478,17 @@ fn shape(text: &str, style: &TextStyle, rtl: bool) -> Option<Line> {
             em: full,
         },
     })
+}
+
+/// Whether a glyph's font has colour glyphs, in one of the tables `emoji`
+/// reads. Asked first: making a picture of every letter to find out is slow.
+fn has_pictures(fonts: &mut FontSystem, glyph: &cosmic_text::LayoutGlyph) -> bool {
+    fonts
+        .get_font(glyph.font_id, glyph.font_weight)
+        .is_some_and(|font| {
+            let has = |tag: &[u8; 4]| font.as_swash().table(u32::from_be_bytes(*tag)).is_some();
+            [b"sbix", b"CBDT", b"COLR"].into_iter().any(has)
+        })
 }
 
 /// A glyph's font, per em.

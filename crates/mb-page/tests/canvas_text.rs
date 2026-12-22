@@ -5,11 +5,18 @@ use std::collections::HashMap;
 
 use mb_page::state::{BrowserState, install_fonts};
 
+/// One glyph, [`PICTURE`]: a red square a whole em wide, as a picture (`sbix`)
+/// over an outline of two points — how Apple Color Emoji is made. Written with
+/// fontTools for this test.
+const PICTURE_FONT: &[u8] = include_bytes!("fixtures/picture-font.ttf");
+const PICTURE: &str = "\u{fbee5}";
+
 /// What `script` returns on a page with these: `fresh()`, a 120×100 context
 /// at 40px; `inked(x)`, how many pixels have ink; `strongest(x)` alpha;
 /// `differ(x, y)`, how many pixels do by more than a quarter.
 fn run(script: &str) -> String {
-    install_fonts(&[]);
+    // The same for every test: they run side by side.
+    install_fonts(&[PICTURE_FONT.to_vec()]);
     let mut browser = BrowserState::new(
         "https://example.test/page".into(),
         "<body></body>".into(),
@@ -51,6 +58,17 @@ fn direction_orders_the_text_whichever_way_it_is_aligned() {
     let width = run("var x = fresh(); x.direction = 'rtl';\
          return '' + x.measureText('abc!').width");
     assert_eq!(shown, format!("0,0,0,true,{width}"));
+}
+
+#[test]
+fn a_picture_over_an_empty_outline_is_drawn() {
+    // 40px wide from x = 5, sitting on the baseline.
+    let shown = run(&format!(
+        "var x = fresh(); x.fillText('{PICTURE}', 5, 60);\
+         function at(px, py) {{ return data(x).slice((py * 120 + px) * 4).slice(0, 4).join(' '); }}\
+         return [x.measureText('{PICTURE}').width, at(7, 58), at(43, 22), at(47, 58), at(25, 63)].join()"
+    ));
+    assert_eq!(shown, "40,255 0 0 255,255 0 0 255,0 0 0 0,0 0 0 0");
 }
 
 #[test]
