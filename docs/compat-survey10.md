@@ -37,7 +37,7 @@
 | `canPlayType` | 껍데기 | 늘 `""` — "이 형식 못 틂" |
 | `requestVideoFrameCallback`, `RTCPeerConnection` | 없음 | |
 | WebGL (`getContext("webgl")` 등) | 없음 | `getContext` 가 `null` |
-| 2D 캔버스 | 일부 | 도형·경로·그라데이션·클립·그림·패턴·픽셀 읽기와 쓰기(2026-12-22). 글자·그림자는 아직 |
+| 2D 캔버스 | 일부 | 도형·경로·그라데이션·클립·그림·패턴·픽셀 읽기와 쓰기·글자·그림자(2026-12-22). `filter`·`OffscreenCanvas`·`createImageBitmap` 은 없음 |
 | `OffscreenCanvas`, `createImageBitmap` | 없음 | |
 | `Worker`/`SharedWorker`, `serviceWorker` | 없음 | |
 | `WebAssembly` | 없음 | QuickJS 에 없음 |
@@ -234,6 +234,17 @@ ruliweb(광고 태그)·kakaomap(`sdk.js` 로더)은 `document.write` 가 없어
 
 테스트 +3(`tests/script_loading.rs`, Codex 1–3차 포함).
 
+### `s10-7` 결과 (2026-12-22, 맥북, main e56ea05)
+
+회귀 없음(테스트 2,085, WPT 맥 1,204). youtube·youtube-watch·ruliweb 의 uncaught 가 모두 0. #71 로 막혀 있던 페이지 스크립트가 끝까지 돌면서 동결 코퍼스 세 곳의 화면이 달라졌다.
+
+- **kowiki·enwiki — 우리 배치 버그.** Vector 2022 의 "Appearance"(보기) 패널 라디오 8개(글 크기·폭·색)를 이제 페이지 스크립트가 만든다. Chrome 1280px 에서는 이 패널이 본문 오른쪽 칸(`.vector-column-end`)에 붙는데, 엔진에서는 본문 위로 들어가 enwiki 본문이 약 370px, kowiki 문서가 286px 밀렸다. 엔진에 `grid-template-areas`·`grid-area` 배치는 있으니(`layout/grid.rs`) 원인은 그 칸의 트랙 크기나 영역 배치 쪽으로 보인다(맥에서 `.mw-body`·`.vector-column-end` 의 상자와 계산된 grid 값을 한 번 봐야 확정). 크기 M.
+- **kakaocorp — 실제와 가까워짐.** 첫 화면이 흰 화면에서 `div.box_video`(1280×704, 배경 rgb(16,16,16))로 바뀌었다. 실제 사이트도 첫 화면이 어두운 바탕 위 동영상이다. 엔진은 동영상을 재생하지 않으니 어두운 상자로 남는다(10차 범위 밖). `poster` 가 있으면 그것을 그리는지는 아직 안 봤다.
+- **youtube 의 다음 막힘 — 녹화 몫.** 동적 스크립트가 1/5 → 4/10 까지 가지만 본문은 회색 자리표시. 다음에 부르는 `ytmainappweb…base_module_set` 스크립트 2개(youtube-watch 1개)가 캐시에 없다. 코드가 아니라 `record --supplement youtube youtube-watch`(실방문)가 필요하다.
+- **ruliweb 의 다음 막힘 — 엔진 몫.** `ajax failure :No Transport` 는 jQuery 가 다른 도메인 요청을 못 보낸다고 보는 메시지다. jQuery 는 `"withCredentials" in new XMLHttpRequest()` 로 CORS 를 지원하는지 보는데 엔진의 XHR 에 `withCredentials` 가 없다(`xhr_boot.js`). 크기 S. 캐시에 없는 스크립트 8개(새로 `search_hot_rank.js`)는 녹화 몫.
+
+`survey10-xhr-credentials`(사용자 "추천대로 해줘"): XHR 에 `withCredentials` 를 넣는다. 값은 XHR 처럼 `send()` 전에만 바꿀 수 있고(그 뒤면 `InvalidStateError`), 기본은 `false`. 하지만 엔진은 어떤 요청에도 쿠키나 HTTP 인증을 싣지 않으므로(서버 쿠키를 저장하지도 않는다) 값이 바뀌어도 보내는 요청은 같다 — 로그인이 필요한 다른 도메인 요청은 여전히 로그인 안 된 답을 받는다. 엔진은 CORS 도 따지지 않으니(전부터) 응답은 그대로 페이지에 간다. 이제 jQuery 의 `$.support.cors` 가 `true` 가 되어 다른 도메인 `$.ajax` 가 실제로 나간다. 위키 패널은 float 재측정 때 맥에서 상자와 grid 값을 본 뒤 정한다(요청 `macbook/위키-패널-확인-요청.md`). 테스트 +1(`tests/js_api.rs`).
+
 ### 위키 Appearance 패널 — grid 줄 높이 고침 (2026-12-22 — 사용자 "PR 만들어줘")
 
 맥북 확인(main 93c7dd6): enwiki 의 `.mw-body` 는 template areas grid(엔진 자체 grid 레이아웃)이고, 오른쪽 칸(`.vector-column-end`, 패널이 든 곳)이 제목·도구·본문 줄에 걸친다. 패널은 오른쪽 칸 안에 제대로 있었지만 제목 줄이 495px 로 늘어 본문이 그만큼 내려갔다. 원인: 줄 높이 계산(4단계)이 여러 줄에 걸친 아이템의 높이를 시작 줄에 다 넣었다.
@@ -245,7 +256,7 @@ ruliweb(광고 태그)·kakaomap(`sdk.js` 로더)은 `document.write` 가 없어
 - 걸친 줄 수가 같은 아이템끼리는 한 번에 계산한다: 줄마다 그 아이템들이 계획한 높이 중 큰 것을 쓰므로 순서와 상관없고, 줄은 아이템마다가 아니라 한 차례에 한 번 푼다. 상한이 있는 줄(`fit-content(20px)` 등)이 다 못 받은 높이는 다음 차례에 그 아이템의 다른 줄로 간다. 높이가 정해지지 않은 grid 의 `%` 줄은 `auto` 처럼 내용 크기 줄로 친다(Codex 1차). 모자란 높이는 빈자리를 나누기 전의 줄 크기로 재고(높이가 정해진 grid 에서는 고정 크기나 `minmax()`·`fr` 줄의 바닥 — 고정 바닥 위의 내용 높이는 마지막 계산에서 버려지므로 세지 않음, Codex 5차), 계획한 늘림만 내용 기여가 된다(정해진 높이에서 `minmax()` 줄이 빈자리로 받은 몫은 기여가 아님). 비중 합이 0 인 `fr` 줄(`0fr 0fr`)에는 똑같이 나눈다(Codex 2차).
 - 열 쪽(1·2단계)은 여전히 걸친 아이템을 시작 열에만 센다 — 이번 증상과 무관해서 그대로 둠.
 
-테스트 +9(Codex 1·2차 포함).
+테스트 +14(Codex 1–6차 포함).
 
 맥북 확인(2026-12-22, `s10-7-table3`):
 

@@ -1,5 +1,6 @@
 //! Fills, strokes and compositing: canvas calls as `tiny-skia` ones.
 
+use std::borrow::Cow;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -9,8 +10,8 @@ use tiny_skia::{
 };
 
 use super::clip::ClipMask;
-use super::path::{CanvasPath, stroke_outline};
-use super::picture::Ink;
+use super::path::{Area, CanvasPath, stroke_outline};
+use super::picture::{Ink, Piece, Placed};
 use super::{Canvas2d, LineStyle, PaintSlot};
 
 /// `globalCompositeOperation`.
@@ -51,6 +52,11 @@ impl CompositeOp {
         }))
     }
 
+    /// `copy`: the shape is all that is left.
+    pub(super) fn replaces_all(self) -> bool {
+        self.0 == BlendMode::Source
+    }
+
     /// Whether it changes pixels the shape doesn't cover (they are source
     /// too, a clear one): the whole clip region is composited then.
     fn reaches_past_shape(self) -> bool {
@@ -74,27 +80,50 @@ impl CompositeOp {
 }
 
 /// Where a drawing call lands: the pixels, how they combine, and the clip.
-struct Target<'a> {
-    pixmap: &'a mut Pixmap,
-    blend: BlendMode,
-    clip: Option<&'a Mask>,
+pub(super) struct Target<'a> {
+    pub(super) pixmap: &'a mut Pixmap,
+    pub(super) blend: BlendMode,
+    pub(super) clip: Option<&'a Mask>,
 }
 
-impl Target<'_> {
-    /// `path` in canvas pixels.
-    fn fill(&mut self, path: &Path, rule: FillRule, ink: &Ink<'_>) {
-        let within = ink.within.as_ref().and_then(|within| {
-            let mut mask = match self.clip {
-                Some(clip) => clip.clone(),
-                None => {
-                    let mut mask = Mask::new(self.pixmap.width(), self.pixmap.height())?;
-                    mask.fill_path(within, FillRule::Winding, true, Transform::identity());
-                    return Some(mask);
-                }
-            };
-            mask.intersect_path(within, FillRule::Winding, true, Transform::identity());
-            Some(mask)
-        });
+impl<'a> Target<'a> {
+    /// Drawn over `pixmap`, all of it.
+    pub(super) fn plain(pixmap: &'a mut Pixmap) -> Self {
+        Self {
+            pixmap,
+            blend: BlendMode::SourceOver,
+            clip: None,
+        }
+    }
+
+    /// `path` in the pixmap's pixels.
+    pub(super) fn fill(&mut self, path: &Path, rule: FillRule, ink: &Ink<'_>) {
+        let (width, height) = (self.pixmap.width(), self.pixmap.height());
+        let within = match &ink.within {
+            None => None,
+            Some(band) => {
+                let mask = band.outline(width, height).and_then(|band| {
+                    let (rule, whole) = (FillRule::Winding, Transform::identity());
+                    Some(match self.clip {
+                        Some(clip) => {
+                            let mut mask = clip.clone();
+                            mask.intersect_path(&band, rule, true, whole);
+                            mask
+                        }
+                        None => {
+                            let mut mask = Mask::new(width, height)?;
+                            mask.fill_path(&band, rule, true, whole);
+                            mask
+                        }
+                    })
+                });
+                // None of it is in sight.
+                let Some(mask) = mask else {
+                    return;
+                };
+                Some(mask)
+            }
+        };
         let paint = tiny_skia::Paint {
             shader: ink.shader.clone(),
             blend_mode: self.blend,
@@ -147,8 +176,9 @@ impl Canvas2d {
     }
 
     /// Run one drawing call through the state's compositing and clip.
-    fn composite(&mut self, draw: impl Fn(&mut Target<'_>)) {
-        self.composite_plain(draw);
+    /// `parts`: how many times it draws — together they are one shape.
+    pub(super) fn composite(&mut self, parts: usize, draw: impl Fn(&mut Target<'_>)) {
+        self.composite_plain(parts, draw);
         // An opaque canvas has no alpha to lose: black shows instead, which
         // is what the premultiplied colour is over it.
         if self.opaque
@@ -161,7 +191,7 @@ impl Canvas2d {
         }
     }
 
-    fn composite_plain(&mut self, draw: impl Fn(&mut Target<'_>)) {
+    fn composite_plain(&mut self, parts: usize, draw: impl Fn(&mut Target<'_>)) {
         let op = self.state.op;
         let clip = self.state.clip.clone();
         let Ok(clip) = clip_mask(clip.as_deref()) else {
@@ -170,7 +200,10 @@ impl Canvas2d {
         let Some(pixmap) = self.pixmap_mut() else {
             return;
         };
-        if !op.reaches_past_shape() {
+        // Where parts overlap, only `source-over` comes to the same drawn
+        // one by one.
+        let direct = parts <= 1 || op.0 == BlendMode::SourceOver;
+        if direct && !op.reaches_past_shape() {
             draw(&mut Target {
                 pixmap,
                 blend: op.0,
@@ -181,11 +214,7 @@ impl Canvas2d {
         let Some(mut layer) = Pixmap::new(pixmap.width(), pixmap.height()) else {
             return;
         };
-        draw(&mut Target {
-            pixmap: &mut layer,
-            blend: BlendMode::SourceOver,
-            clip: None,
-        });
+        draw(&mut Target::plain(&mut layer));
         pixmap.draw_pixmap(
             0,
             0,
@@ -210,18 +239,30 @@ impl Canvas2d {
         if self.state.matrix.inverse().is_none() {
             return;
         }
-        let outline = self.outline(path);
-        self.paint_outline(outline.as_ref(), fill_rule(even_odd), PaintSlot::Fill, 1.0);
+        self.paint_path(path, fill_rule(even_odd), PaintSlot::Fill, 1.0, &[]);
     }
 
-    /// Fill `outline` (canvas pixels) with one of the paints, `coverage` on
-    /// top of its alpha.
-    fn paint_outline(
+    /// A line of text: its letters and its colour glyphs, as one shape (it
+    /// is composited, and casts its shadow, once).
+    pub(super) fn paint_text(&mut self, letters: &CanvasPath, slot: PaintSlot, glyphs: &[Placed]) {
+        if self.state.matrix.inverse().is_none() {
+            return;
+        }
+        match slot {
+            PaintSlot::Fill => self.paint_path(letters, FillRule::Winding, slot, 1.0, glyphs),
+            PaintSlot::Stroke => self.stroke_with(letters, glyphs),
+        }
+    }
+
+    /// Fill `path` (canvas pixels) with one of the paints, `coverage` on top
+    /// of its alpha; `glyphs` go with it.
+    fn paint_path(
         &mut self,
-        outline: Option<&Path>,
+        path: &CanvasPath,
         rule: FillRule,
         slot: PaintSlot,
         coverage: f32,
+        glyphs: &[Placed],
     ) {
         let paint = match slot {
             PaintSlot::Fill => &self.state.fill,
@@ -233,20 +274,29 @@ impl Canvas2d {
             self.state.alpha * coverage,
             self.state.smooth,
             &self.state.matrix,
-            self.size(),
         );
-        self.fill_outline(outline, rule, ink.as_ref());
+        let letters = Piece {
+            path: Cow::Borrowed(path),
+            rule,
+            ink,
+        };
+        let alpha = self.state.alpha * paint.strength();
+        let pieces: Vec<_> = std::iter::once(letters)
+            .chain(glyphs.iter().map(|glyph| self.piece(glyph, alpha)))
+            .collect();
+        self.fill_with(&pieces);
     }
 
-    pub(super) fn fill_outline(
-        &mut self,
-        outline: Option<&Path>,
-        rule: FillRule,
-        ink: Option<&Ink<'_>>,
-    ) {
-        self.composite(|target| {
-            if let (Some(outline), Some(ink)) = (outline, ink) {
-                target.fill(outline, rule, ink);
+    /// Fill `pieces` as one shape, its shadow first.
+    pub(super) fn fill_with(&mut self, pieces: &[Piece<'_>]) {
+        self.cast_shadow(pieces);
+        let outlines: Vec<_> = pieces
+            .iter()
+            .filter_map(|piece| Some((self.outline(&piece.path)?, piece.rule, piece.ink.as_ref()?)))
+            .collect();
+        self.composite(outlines.len(), |target| {
+            for (outline, rule, ink) in &outlines {
+                target.fill(outline, *rule, ink);
             }
         });
     }
@@ -254,6 +304,10 @@ impl Canvas2d {
     /// `path` (canvas pixels) stroked with the stroke style. The pen is
     /// round in user space: a scaled context draws a scaled line.
     pub fn stroke(&mut self, path: &CanvasPath) {
+        self.stroke_with(path, &[]);
+    }
+
+    fn stroke_with(&mut self, path: &CanvasPath, glyphs: &[Placed]) {
         // A line under a pixel wide is drawn a pixel wide and that much
         // fainter: its own edges would fall between the samples.
         let scale = tiny_skia::PathStroker::compute_resolution_scale(&self.state.matrix.to_skia());
@@ -266,12 +320,12 @@ impl Canvas2d {
         let Some(outline) = self.stroke_path(path, &line) else {
             return;
         };
-        let outline = outline.and_then(|outline| self.outline(&outline));
-        self.paint_outline(
-            outline.as_ref(),
+        self.paint_path(
+            &outline.unwrap_or_default(),
             FillRule::Winding,
             PaintSlot::Stroke,
             coverage,
+            glyphs,
         );
     }
 
@@ -281,8 +335,14 @@ impl Canvas2d {
     fn stroke_path(&self, path: &CanvasPath, line: &LineStyle) -> Option<Option<CanvasPath>> {
         let m = self.state.matrix;
         let inverse = m.inverse()?;
-        let size = (self.width, self.height);
-        Some(stroke_outline(path, line, &m, &inverse, size))
+        let canvas = Area {
+            low: (0.0, 0.0),
+            high: (f64::from(self.width), f64::from(self.height)),
+        };
+        let seen: Vec<_> = std::iter::once(canvas)
+            .chain(self.state.shadow.source(&canvas))
+            .collect();
+        Some(stroke_outline(path, line, &m, &inverse, &seen))
     }
 
     /// `isPointInStroke`: `p` in canvas pixels.

@@ -9,7 +9,8 @@
 //!   checks arguments and calls it.
 //! - [`path`]: path building in canvas space, hit testing. [`style`]:
 //!   colours and gradients. [`paint`]: fills, strokes and compositing
-//!   through `tiny-skia`.
+//!   through `tiny-skia`. [`shadow`]: their shadows. [`text`]: shaping,
+//!   measuring and drawing text.
 //!
 //! The bitmap reaches the screen as a frame input, outside the view cache:
 //! the display list only holds a [`crate::render::CanvasCommand`] with the
@@ -36,15 +37,19 @@ mod clip;
 mod paint;
 pub mod path;
 pub mod picture;
+pub mod shadow;
 pub mod style;
 #[cfg(test)]
 mod tests;
+pub mod text;
 
 use clip::ClipMask;
 pub use paint::CompositeOp;
 use path::{CanvasPath, Matrix};
 use picture::{Pattern, PatternPixels, Rect4, Source, StagedPictures, place};
+use shadow::Shadow;
 use style::Paint;
+use text::{Lines, TextStyle};
 
 /// The longest side a canvas can draw on. Past a limit the canvas keeps its
 /// size and context but has no bitmap — what Chrome does past its own.
@@ -177,6 +182,8 @@ pub struct DrawState {
     pub op: CompositeOp,
     /// `imageSmoothingEnabled`.
     pub smooth: bool,
+    pub shadow: Shadow,
+    pub text: TextStyle,
     /// What `clip()` left: coverage per canvas pixel. `None` = everything.
     clip: Option<Rc<ClipMask>>,
 }
@@ -191,6 +198,8 @@ impl Default for DrawState {
             alpha: 1.0,
             op: CompositeOp::default(),
             smooth: true,
+            shadow: Shadow::default(),
+            text: TextStyle::default(),
             clip: None,
         }
     }
@@ -299,6 +308,7 @@ pub struct CanvasStore {
     uses: u64,
     pictures: StagedPictures,
     patterns: Rc<RefCell<PatternPixels>>,
+    lines: Lines,
 }
 
 impl CanvasStore {

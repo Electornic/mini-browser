@@ -449,6 +449,67 @@ fn another_origins_picture_draws_but_its_pixels_stay_unread() {
 }
 
 #[test]
+fn text_and_its_shadow_are_on_the_screen() {
+    let mut browser = page(
+        "<body style='margin:0'><canvas id='c' width='100' height='40'></canvas><script>\
+         var x = document.getElementById('c').getContext('2d');\
+         x.font = '16px sans-serif'; x.fillStyle = '#f00';\
+         x.shadowColor = '#0f0'; x.shadowOffsetX = 50;\
+         x.fillText('H', 10, 20);</script>",
+    );
+    let commands = frame(&mut browser);
+    // The first column of the H, and of its shadow.
+    assert_eq!(pixel(&commands, 11, 10), RED);
+    assert_eq!(pixel(&commands, 61, 10), LIME);
+    assert_eq!(pixel(&commands, 11, 30), WHITE);
+}
+
+#[test]
+fn a_font_follows_the_element_and_text_its_direction() {
+    let mut browser = page(
+        "<html><body><div dir='rtl' style='font-size:20px'>\
+         <canvas id='c' width='100' height='40'></canvas></div>\
+         <script>var x = document.getElementById('c').getContext('2d');\
+         var out = document.createElement('canvas').getContext('2d');</script></body></html>",
+    );
+    assert_eq!(
+        run(
+            &mut browser,
+            "x.font = '2em Arial'; out.font = '200% Arial'; x.font + ' ' + out.font"
+        ),
+        r#""40px Arial 20px Arial""#
+    );
+    // `start` is the right end here, so the text goes left of the point.
+    let left = |browser: &mut BrowserState, direction: &str| {
+        let source = format!(
+            "x.direction = '{direction}'; var m = x.measureText('ab');\
+             (m.actualBoundingBoxLeft > m.width / 2) + ''"
+        );
+        run(browser, &source)
+    };
+    assert_eq!(left(&mut browser, "inherit"), r#""true""#);
+    assert_eq!(left(&mut browser, "ltr"), r#""false""#);
+    // save() keeps the font on both sides.
+    assert_eq!(
+        run(
+            &mut browser,
+            "x.save(); var w = x.measureText('ab').width; x.font = '8px Arial'; \
+             var small = x.measureText('ab').width; x.restore(); \
+             [small < w, x.measureText('ab').width === w, x.font].join()"
+        ),
+        r#""true,true,40px Arial""#
+    );
+    // Half an emoji, as cutting a string leaves.
+    assert_eq!(
+        run(
+            &mut browser,
+            "x.fillText('\\ud83d', 0, 0); x.measureText('a\\ud83d').width > 0 ? 'ok' : ''"
+        ),
+        r#""ok""#
+    );
+}
+
+#[test]
 fn reading_pixels_from_out_of_range_throws_and_the_page_goes_on() {
     let mut browser = page(
         "<canvas id='c'></canvas><script>\
@@ -495,6 +556,47 @@ fn a_tainted_canvas_cannot_be_exported_through_a_lookalike() {
         run(&mut b, "String(out)"),
         r#""clean,SecurityError,clean,SecurityError""#
     );
+}
+
+#[test]
+fn text_direction_is_the_computed_one() {
+    // Whether `text`, at its start, runs left from the point.
+    let rtl = |css: &str, around: &str, canvas: &str| {
+        let mut browser = page(&format!(
+            "<html><head><style>{css}</style></head><body><div {around}>\
+             <p><canvas id='c' {canvas}>\u{5d0}</canvas></p></div><script>\
+             var x = document.getElementById('c').getContext('2d');</script></body></html>"
+        ));
+        let source = "var m = x.measureText('ab'); (m.actualBoundingBoxLeft > m.width / 2) + ''";
+        run(&mut browser, source) == r#""true""#
+    };
+    assert!(rtl("canvas { direction: rtl }", "", ""));
+    assert!(rtl("div { direction: rtl }", "", ""));
+    assert!(rtl("", "style='direction: RTL'", ""));
+    assert!(rtl("", "dir='RTL'", ""));
+    assert!(rtl("", "", "dir='auto'"));
+    assert!(rtl(
+        "p { direction: ltr } canvas { direction: rtl }",
+        "",
+        ""
+    ));
+    // The style is over the attribute, and the nearest over the rest.
+    assert!(!rtl("div { direction: ltr }", "dir='rtl'", ""));
+    assert!(!rtl("div { direction: rtl }", "", "dir='ltr'"));
+    assert!(!rtl("@media print { div { direction: rtl } }", "", ""));
+    assert!(!rtl("", "style='flex-direction: row'", ""));
+
+    // A sheet that comes later counts too.
+    let mut browser = page(
+        "<html><body><canvas id='c'></canvas><script>\
+         var x = document.getElementById('c').getContext('2d');\
+         function left() { var m = x.measureText('ab');\
+           return m.actualBoundingBoxLeft > m.width / 2; }</script></body></html>",
+    );
+    let source = "var out = [left()], s = document.createElement('style');\
+         s.textContent = 'body { direction: rtl }'; document.body.appendChild(s);\
+         out.push(left()); s.remove(); out.push(left()); out.join()";
+    assert_eq!(run(&mut browser, source), r#""false,true,false""#);
 }
 
 #[test]
