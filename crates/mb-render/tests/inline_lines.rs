@@ -417,6 +417,79 @@ fn a_paragraph_fills_the_lines_beside_a_float_and_goes_on_below_it() {
     assert_eq!(all.len(), 82);
 }
 
+/// A float 100px wide and high beside the lines from 60px down.
+const LOWER_FLOAT: &str = "<div style=\"float:right;width:0;height:60px\"></div>\
+     <div style=\"float:right;clear:right;width:100px;height:100px\"></div>";
+
+/// A word no line holds breaks into rows; the text after it still goes
+/// round the floats further down.
+#[test]
+fn text_after_a_word_wider_than_any_line_still_avoids_floats() {
+    for first in ["word", &"W".repeat(40), &"W".repeat(4000)] {
+        let layout = lay_out(
+            &format!(
+                "<div>{LOWER_FLOAT}<p>{first}{}</p></div>",
+                " word".repeat(60)
+            ),
+            "div { width: 200px; }",
+        );
+        let lines = texts(&layout);
+        let mut words = 0;
+        for (text, rect) in &lines {
+            words += text.matches("word").count();
+            if rect.y + LINE > 60.5 && rect.y < 160.0 {
+                assert!(right(*rect) <= 100.5, "{text:?} {rect:?}");
+            }
+        }
+        assert_eq!(words, 60 + usize::from(first == "word"));
+        let letters: usize = lines.iter().map(|(t, _)| t.matches('W').count()).sum();
+        assert_eq!(letters, first.matches('W').count());
+        for pair in lines.windows(2) {
+            assert!(pair[0].1.y <= pair[1].1.y, "{pair:?}");
+        }
+    }
+}
+
+/// Text that keeps its newlines takes a line per row beside floats, and is
+/// one box again below them.
+#[test]
+fn pre_wrapped_text_wraps_beside_a_float() {
+    let words = "word ".repeat(20);
+    for white_space in ["pre-wrap", "pre-line"] {
+        let layout = lay_out(
+            &format!(
+                "<div id=f></div><p id=p>{words}\n\n  end{}</p>",
+                "\nrow".repeat(9)
+            ),
+            &format!(
+                "#f {{ float: left; width: 100px; height: 100px; }} \
+                 p {{ width: 400px; white-space: {white_space}; }}"
+            ),
+        );
+        let lines = texts(&layout);
+        assert_eq!((lines[0].1.x, lines[0].1.y), (100.0, 0.0), "{white_space}");
+        assert!(right(lines[0].1) <= 400.5);
+        // The words, an empty row, the others: one below the other.
+        let rows = lines.iter().filter(|(t, _)| t.contains("word")).count();
+        let end = lines.iter().find(|(t, _)| t.contains("end")).expect("end");
+        assert!(
+            close(end.1.y, (rows as f32 + 1.0) * LINE),
+            "{white_space} {lines:?}"
+        );
+        assert_eq!(end.0.starts_with(' '), white_space != "pre-line");
+        assert!(
+            lines
+                .iter()
+                .all(|(_, r)| r.x == if r.y < 100.0 { 100.0 } else { 0.0 })
+        );
+        let height = rects(&layout, "p")[0].height;
+        assert!(
+            close(height, (rows as f32 + 11.0) * LINE),
+            "{white_space} {height}"
+        );
+    }
+}
+
 #[test]
 fn a_word_wider_than_the_room_beside_a_float_goes_below_it() {
     let layout = lay_out(

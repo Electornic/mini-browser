@@ -482,7 +482,7 @@ pub(super) fn retrying<R>(layout: impl FnOnce() -> R) -> Option<R> {
 // out. When the block starts no context its floats reach the boxes after
 // it, so its parent can't be taffy's either — up to the context's own box.
 
-type EscapeMemo = std::collections::HashMap<super::BoxKey, bool>;
+type EscapeMemo = std::collections::HashMap<super::BoxKey, (bool, bool)>;
 
 std::thread_local! {
     static ESCAPES: RefCell<Option<EscapeMemo>> = const { RefCell::new(None) };
@@ -506,22 +506,37 @@ pub(super) fn with_escape_memo<R>(pass: impl FnOnce() -> R) -> R {
 /// Whether a float inside `node`, an in-flow child of a block, belongs to a
 /// formatting context outside it.
 pub(super) fn escape(node: &StyledNode) -> bool {
+    escaping_sides(node) != (false, false)
+}
+
+/// [`escape`] by the side the floats are on: (left, right).
+pub(super) fn escaping_sides(node: &StyledNode) -> (bool, bool) {
     if node.children.is_empty()
         || !(super::block::in_parent_flow_context(node)
             || super::inline::is_splittable_inline(node))
     {
-        return false;
+        return (false, false);
     }
     let key = super::BoxKey::of(node);
     let known = ESCAPES.with(|memo| memo.borrow().as_ref().and_then(|m| m.get(&key).copied()));
     if let Some(known) = known {
         return known;
     }
-    let escapes = node.children.iter().any(|child| {
-        !super::is_display_none(child)
-            && !super::is_out_of_flow(child)
-            && (super::has_float(child) || escape(child))
-    });
+    let mut escapes = (false, false);
+    for child in &node.children {
+        if super::is_display_none(child) || super::is_out_of_flow(child) {
+            continue;
+        }
+        let (left, right) = if super::has_float(child) {
+            (super::is_float_left(child), super::is_float_right(child))
+        } else {
+            escaping_sides(child)
+        };
+        escapes = (escapes.0 || left, escapes.1 || right);
+        if escapes == (true, true) {
+            break;
+        }
+    }
     ESCAPES.with(|memo| {
         if let Some(memo) = memo.borrow_mut().as_mut() {
             memo.insert(key, escapes);

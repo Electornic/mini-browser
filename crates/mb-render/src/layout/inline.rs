@@ -946,6 +946,9 @@ fn natural_children_width(node: &StyledNode, available_width: f32) -> f32 {
         lines.add(&node.children, available_width);
         return lines.width();
     }
+    // The floats since the last block child: a block beside them that
+    // starts a formatting context doesn't share their room.
+    let mut floats_width = 0.0;
     for group in group_block_children(&node.children) {
         match group {
             BlockChild::InlineRun(range) => {
@@ -957,12 +960,17 @@ fn natural_children_width(node: &StyledNode, available_width: f32) -> f32 {
                     continue;
                 }
                 if has_float(child) {
-                    lines.line += inline_total_size(child, available_width).width;
+                    let width = inline_total_size(child, available_width).width;
+                    floats_width += width;
+                    lines.line += width;
                 } else {
                     lines.end_line();
-                    lines.widest = lines
-                        .widest
-                        .max(block_flow_outer_width(child, available_width));
+                    let beside = !super::block::in_parent_flow_context(child)
+                        && super::floats::clears(child).is_none();
+                    let width = block_flow_outer_width(child, available_width)
+                        + if beside { floats_width } else { 0.0 };
+                    lines.widest = lines.widest.max(width);
+                    floats_width = 0.0;
                 }
             }
         }

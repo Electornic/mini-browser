@@ -962,13 +962,23 @@ fn measure_boundary(
         // what the legacy layout gave.
         // The lines' span, not their right edge: `text-align: center` /
         // `right` puts them in the middle / at the end of the proxy width.
-        let (left, right) = lb
+        // The probe puts floats over the lines. At its widest the content has
+        // them side by side; at its narrowest each has a line of its own.
+        let widest = matches!(avail.width, AvailableSpace::MaxContent);
+        let (floats, lines): (Vec<_>, Vec<_>) = lb
             .children
             .iter()
+            .partition(|child| widest && super::box_styled_node(child).is_some_and(has_float));
+        let (left, right) = lines
+            .into_iter()
             .map(outer_rect)
             .fold((f32::INFINITY, f32::NEG_INFINITY), |(l, r), outer| {
                 (l.min(outer.x), r.max(outer.x + outer.width))
             });
+        let floats: f32 = floats
+            .into_iter()
+            .map(|child| outer_rect(child).width.max(0.0))
+            .sum();
         let ended_inside = matches!(avail.width, AvailableSpace::MaxContent)
             .then(|| {
                 let children = match &boundary.content {
@@ -980,7 +990,7 @@ fn measure_boundary(
                 })
             })
             .flatten();
-        lb.dimensions.content.width = ended_inside.unwrap_or((right - left).max(0.0));
+        lb.dimensions.content.width = ended_inside.unwrap_or((right - left).max(0.0) + floats);
     } else if matches!(avail.width, AvailableSpace::MaxContent)
         && lb.dimensions.content.width >= MAX_CONTENT_PROXY / 2.0
         && let BoundaryContent::Node(node) = &boundary.content

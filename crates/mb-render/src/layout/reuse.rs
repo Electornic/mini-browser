@@ -545,6 +545,20 @@ pub(super) fn record(
     });
 }
 
+/// The box laid out for `node` this frame was changed afterwards by
+/// something its record doesn't hold: the next frame doesn't take it.
+pub(super) fn spoil(node: &StyledNode) {
+    RECORDS.with(|r| {
+        if let Some(record) = r
+            .borrow_mut()
+            .as_mut()
+            .and_then(|made| made.get_mut(&BoxKey::of(node)))
+        {
+            record.ambiguous = true;
+        }
+    });
+}
+
 fn note_record(made: &mut HashMap<BoxKey, Record>, key: BoxKey, record: Record) {
     made.entry(key)
         .and_modify(|old| {

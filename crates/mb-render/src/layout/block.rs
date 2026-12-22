@@ -427,6 +427,7 @@ pub(super) fn layout_block_flow(
     let mut children: Vec<LayoutBox> = Vec::with_capacity(node.children.len());
     let align = inline_align_for(node);
     let mut first_in_flow = true;
+    let mut floats_before = FloatSides::default();
     for group in group_block_children(&node.children) {
         let child = match group {
             BlockChild::Single(i) => &node.children[i],
@@ -481,6 +482,7 @@ pub(super) fn layout_block_flow(
             continue;
         }
         if has_float(child) {
+            floats_before.add(child);
             children.push(layout_float(
                 child,
                 child_cursor_y,
@@ -492,7 +494,16 @@ pub(super) fn layout_block_flow(
         // A box with nothing in it lets margins through: the ones around it
         // and its own are one (CSS 2.1 §8.3.1).
         let through = through_margin(child, content_width);
-        let absorbed = absorb_first && first_in_flow;
+        // The container didn't take the margin of a child that clears a
+        // float before it (`first_child_top_margin`): it goes where the
+        // float ends, whatever its margin — or, when that float is over
+        // already, its margin below the content edge.
+        let absorbed = absorb_first
+            && first_in_flow
+            && (!floats_before.cleared_by(child)
+                || floats::clears(child)
+                    .is_some_and(|sides| floats::cleared(sides, content_y).is_some()));
+        floats_before.add(child);
         first_in_flow = absorbed && through.is_some();
         let flow_before = (child_cursor_y - prev_margin_bottom, prev_bottom_set);
 
@@ -721,6 +732,12 @@ impl FloatRoom {
     }
 }
 
+/// How often [`layout_beside_floats`] lays a box out to know its height at
+/// the width it has beside the floats, and at all: a staircase of floats
+/// gives it another width at every step.
+const EXACT_LAYOUTS: u32 = 3;
+const MAX_LAYOUTS: u32 = 6;
+
 /// An in-flow box that starts a formatting context of its own (or is
 /// replaced), its top border edge at `border_top` or below, next to floats:
 /// its border box goes beside them where it fits, else below (CSS 2.1
@@ -742,6 +759,13 @@ fn layout_beside_floats(
         is_auto(child, "margin-left"),
         is_auto(child, "margin-right"),
     );
+    // `fit-content` fits the room beside the floats too.
+    let shrinks = specified.is_some()
+        && matches!(child.value("width"), Some(Value::Keyword(keyword))
+            if matches!(keyword.as_str(), "fit-content" | "-moz-fit-content"));
+    // A table is as wide as its cells need at least: known once it is laid
+    // out in less.
+    let mut table_needs = 0.0f32;
     let side = |auto: bool, value: f32| if auto { 0.0 } else { value };
     let (margin_left, margin_right) =
         (side(left_auto, margin.left), side(right_auto, margin.right));
@@ -770,22 +794,33 @@ fn layout_beside_floats(
         height + padding.top + padding.bottom + border.top + border.bottom
     });
     let mut height = set_height;
+    let mut layouts = 0;
     // The last try: the box, the cursor after it, its corner and width.
     let mut tried: Option<(LayoutBox, f32, (f32, f32), f32)> = None;
     loop {
         let band = floats::band(y, height, left, right);
         let (from, to) = (band.left, band.right);
         let alone = band.left <= left && band.right >= right;
-        let width = specified
-            .unwrap_or_else(|| clamp_width(child, (to - from - edges).max(0.0), content_width));
+        let room = (to - from - edges).max(0.0);
+        let width = match specified {
+            Some(width) if shrinks => width.min(clamp_width(child, room, content_width)),
+            Some(width) => width,
+            None => clamp_width(child, room, content_width),
+        };
         let next = floats::next_edge(y);
         // An `auto` width takes what room there is, however little — but
         // none at all is no room (a `width: 100%` float, never cleared,
         // before an `overflow: hidden` box).
-        let no_room = specified.is_none() && to - from <= floats::FIT_EPSILON;
-        let too_wide = width + edges > (to - from).max(0.0) + floats::FIT_EPSILON;
+        let no_room = (specified.is_none() || shrinks) && to - from <= floats::FIT_EPSILON;
+        let too_wide = width.max(table_needs) + edges > (to - from).max(0.0) + floats::FIT_EPSILON;
         if !alone && next.is_some() && (no_room || too_wide) {
-            (y, height) = (next.unwrap_or(y), set_height);
+            // With more room further down it may be shorter: found out by
+            // laying it out again, but only a few times — past them it
+            // goes where it fits at the height it had.
+            y = next.unwrap_or(y);
+            if layouts < EXACT_LAYOUTS {
+                height = set_height;
+            }
             continue;
         }
         // `auto` side margins share what the floats leave.
@@ -797,6 +832,7 @@ fn layout_beside_floats(
                 _ => 0.0,
             };
         let mut settled = false;
+        layouts += 1;
         let (laid, cursor) = match tried.take() {
             None => lay_out(x, y, width),
             Some((mut laid, cursor, at, tried_width)) => {
@@ -815,12 +851,36 @@ fn layout_beside_floats(
         let d = &laid.dimensions;
         let tall =
             d.content.height + d.padding.top + d.padding.bottom + d.border.top + d.border.bottom;
+        if is_table_container(child) && !settled && !alone && next.is_some() {
+            let cells_end = laid
+                .children
+                .iter()
+                .map(|cell| {
+                    let cell = outer_rect(cell);
+                    cell.x + cell.width
+                })
+                .fold(d.content.x, f32::max);
+            // Cells that fill just the width given would take less too.
+            if cells_end - d.content.x > width + floats::FIT_EPSILON {
+                table_needs = table_needs.max(cells_end - d.content.x);
+            }
+            if table_needs + edges > (to - from).max(0.0) + floats::FIT_EPSILON {
+                tried = Some((laid, cursor, (x, y), width));
+                continue;
+            }
+        }
         // Laid out for room this tall already, or no float is in the way
         // lower down.
         if settled || tall <= height || floats::band(y, tall, left, right) == band {
             return (laid, cursor);
         }
-        height = tall;
+        // Taller with every try: a place beside no float it could still
+        // grow into.
+        height = if layouts < MAX_LAYOUTS {
+            tall
+        } else {
+            f32::INFINITY
+        };
         tried = Some((laid, cursor, (x, y), width));
     }
 }
@@ -981,6 +1041,37 @@ fn is_multicol_container(node: &StyledNode) -> bool {
     set("column-count") || set("column-width") || set("columns")
 }
 
+/// The sides that floats earlier in a container are on, for whether `clear`
+/// on a later child may move it (approximated: floats from outside the
+/// container aren't known before the layout).
+#[derive(Debug, Clone, Copy, Default)]
+struct FloatSides {
+    left: bool,
+    right: bool,
+}
+
+impl FloatSides {
+    /// `child` is before what comes next: a float, or a box with floats
+    /// that leave it.
+    fn add(&mut self, child: &StyledNode) {
+        if is_display_none(child) || is_out_of_flow(child) {
+            return;
+        }
+        let (left, right) = if has_float(child) {
+            (is_float_left(child), is_float_right(child))
+        } else {
+            floats::escaping_sides(child)
+        };
+        self.left |= left;
+        self.right |= right;
+    }
+
+    fn cleared_by(self, child: &StyledNode) -> bool {
+        floats::clears(child)
+            .is_some_and(|(left, right)| (left && self.left) || (right && self.right))
+    }
+}
+
 /// The top margin a box in a block flow lays itself out with: its own,
 /// joined with its first in-flow child's when they collapse.
 /// `containing_width` resolves percentages — the child's against it too
@@ -1034,7 +1125,7 @@ fn first_child_top_margin_uncached(
     if !collapses_top_with_children(node, containing_width) {
         return None;
     }
-    let mut float_before = false;
+    let mut floats_before = FloatSides::default();
     // The children are sized against `node`'s height, as when they are laid
     // out (a percentage height, a ratio width).
     let cb_height = children_containing_height(node, content_width, containing_width);
@@ -1049,19 +1140,19 @@ fn first_child_top_margin_uncached(
             continue;
         }
         if is_float_left(child) || is_float_right(child) {
-            float_before = true;
+            floats_before.add(child);
             continue;
         }
         if !matches!(child.node_type, crate::dom::NodeType::Element(_)) {
             return through;
         }
-        if float_before && floats::clears(child).is_some() {
+        if floats_before.cleared_by(child) {
             return through;
         }
         let empty =
             with_containing_block_height(cb_height, || through_margin(child, content_width));
         if let Some(margins) = empty {
-            float_before |= floats::escape(child);
+            floats_before.add(child);
             through = Some(through.unwrap_or_default().join(margins));
             continue;
         }
@@ -1195,10 +1286,15 @@ fn last_child_bottom_margin_uncached(
                 )
             })
             .is_some()
-            && groups[..index].iter().any(|group| {
-                matches!(group, BlockChild::Single(i) if has_float(&node.children[*i])
-                    || floats::escape(&node.children[*i]))
-            })
+            && {
+                let mut floats_before = FloatSides::default();
+                for group in &groups[..index] {
+                    if let BlockChild::Single(i) = group {
+                        floats_before.add(&node.children[*i]);
+                    }
+                }
+                floats_before.cleared_by(child)
+            }
         {
             return None;
         }
