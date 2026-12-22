@@ -683,7 +683,7 @@
             forEach: function (callback, thisArg) {
                 var tokens = classTokens(nodeId);
                 for (var i = 0; i < tokens.length; i++) {
-                    reflectApply(callback, thisArg, [tokens[i], i, list]);
+                    reflectApply(callback, thisArg, [tokens[i], i, this]);
                 }
             },
             add: function () {

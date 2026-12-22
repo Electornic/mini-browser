@@ -422,8 +422,10 @@
                             // A read (`forEach`, `item`, an iterator…) — its
                             // callback's own writes report themselves
                             // (Codex #71).
+                            // Called on the wrapper, so `forEach` hands its
+                            // callback this list, not the bare one.
                             var read = d.value;
-                            wrapped[key] = function () { return apply(read, list, arguments); };
+                            wrapped[key] = function () { return apply(read, wrapped, arguments); };
                         }
                     })(keys[k]);
                 }

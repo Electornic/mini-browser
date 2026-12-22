@@ -2328,13 +2328,15 @@ fn an_observed_custom_elements_class_list_keeps_its_iterator_and_live_value() {
          log.push([...cl].join(), cl.length);\
          cl.add('c'); log.push(cl.length);\
          cl.value = 'z'; log.push(el.className);\
-         cl.forEach(function (t) { if (t === 'z') cl.add('y'); }); log.push(el.className);</script></body></html>",
+         cl.forEach(function (t) { if (t === 'z') cl.add('y'); }); log.push(el.className);\
+         el.classList.forEach(function (t, i, list) { if (i === 0) list.add('x'); }); log.push(el.className);</script></body></html>",
         &[],
     );
     // One callback per change: the `add` inside `forEach` reports
-    // itself, and `forEach` (a read) adds no second one (Codex #71).
+    // itself, `forEach` (a read) adds no second one, and the list it hands
+    // its callback reports too (Codex #71).
     assert_eq!(
         log_of(&mut browser),
-        "\"a,b 2 acc:a b c 3 acc:z z acc:z y z y\""
+        "\"a,b 2 acc:a b c 3 acc:z z acc:z y z y acc:z y x z y x\""
     );
 }
