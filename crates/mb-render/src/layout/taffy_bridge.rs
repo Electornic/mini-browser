@@ -1260,8 +1260,14 @@ pub(super) fn is_native_block(node: &StyledNode) -> bool {
             || has_clear(c)
             || is_out_of_flow(c)
             || has_calc_box_property(c)
-            || (block_flow && super::floats::escape(c))
+            || (block_flow && (super::floats::escape(c) || has_flat_lines(c)))
     })
+}
+
+/// Lines of no height (`line-height: 0`): taffy sees an empty box and lets
+/// margins through it, but line boxes keep them apart (CSS 2.1 §8.3.1).
+fn has_flat_lines(node: &StyledNode) -> bool {
+    super::inline::inline_line_height_px(node) <= 0.0 && uses_inline_flow(node)
 }
 
 /// Step 5a, option (b) of the 5s spike (docs/compat-round3.md): taffy's
