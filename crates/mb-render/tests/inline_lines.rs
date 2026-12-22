@@ -371,6 +371,24 @@ fn no_break_spaces_keep_their_width() {
     assert!(close(two.width - one.width, nbsp), "{one:?} {two:?}");
 }
 
+/// A row's ends lose their spaces, not their no-break spaces, wherever the
+/// text wraps: beside a float, below it, after other content.
+#[test]
+fn a_wrapped_row_keeps_its_no_break_spaces() {
+    let words = "\u{a0}word\u{a0} ".repeat(60);
+    let layout = lay_out(
+        &format!("<div id=f></div><p>{words}<b>bold</b> {words}</p>"),
+        "#f { float: left; width: 300px; height: 30px; } p { width: 500px; }",
+    );
+    let lines = texts(&layout);
+    assert!(lines.len() > 8, "{lines:?}");
+    let kept: usize = lines
+        .iter()
+        .map(|(text, _)| text.matches('\u{a0}').count())
+        .sum();
+    assert_eq!(kept, 240, "{lines:?}");
+}
+
 #[test]
 fn a_paragraph_fills_the_lines_beside_a_float_and_goes_on_below_it() {
     let words = "word ".repeat(80);
