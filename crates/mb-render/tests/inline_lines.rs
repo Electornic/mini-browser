@@ -684,9 +684,19 @@ fn a_newline_in_preserved_text_ends_the_line() {
 #[test]
 fn wrapping_text_with_newlines_goes_on_after_its_last_row() {
     let body = "<b>ab</b> one two three four \n  five <i>z</i>";
+    // Room for `ab one two` and half the next word, whatever the font.
+    let one_line = lay_out(&format!("<p style=\"white-space: pre\">{body}</p>"), "");
+    let start = right(texts(&one_line)[0].1);
+    let word = |text: &str| {
+        let layout = lay_out(&format!("<p><span id=\"w\">{text}</span></p>"), "");
+        rects(&layout, "w")[0].width
+    };
+    let width = start + word("x one two three") - word("x") - word("three") / 2.0;
     for (white_space, indented) in [("pre-wrap", true), ("pre-line", false)] {
         let layout = lay_out(
-            &format!("<p id=\"p\" style=\"width: 120px; white-space: {white_space}\">{body}</p>"),
+            &format!(
+                "<p id=\"p\" style=\"width: {width}px; white-space: {white_space}\">{body}</p>"
+            ),
             "",
         );
         let p = rects(&layout, "p")[0];
