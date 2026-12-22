@@ -504,12 +504,12 @@ impl BrowserState {
         // The runtime shares the document handle so JS-side mutations land
         // in the same arena BrowserState reads for layout.
         let cookies = js::SharedCookieJar::default();
-        let mut js = if embedding.is_some() {
+        let js = if embedding.is_some() {
             js::JsRuntime::without_page_api(parsed_document.clone(), &js_options)
         } else {
             js::JsRuntime::with_session(parsed_document.clone(), &js_options, cookies.clone())
         };
-        js.set_viewport(script_viewport.0, script_viewport.1);
+        js.start_viewport(script_viewport.0, script_viewport.1);
         js.set_page_css(&stylesheet);
         // Bind the URL the script-bound globals (`location.href` etc.)
         // observe. Pages with no resolved URL yet (the about:blank
@@ -664,7 +664,7 @@ impl BrowserState {
             self.cookies.clone(),
         );
         self.js
-            .set_viewport(self.script_viewport.0, self.script_viewport.1);
+            .start_viewport(self.script_viewport.0, self.script_viewport.1);
         self.js.set_page_css(&self.base_stylesheet);
         // Mirror the live current_url into the new runtime so the
         // `location` global reflects the page the script is running

@@ -625,7 +625,7 @@ pub(super) fn is_replaced(node: &StyledNode) -> bool {
             || element.tag_name.eq_ignore_ascii_case("iframe"))
 }
 
-fn is_frame(node: &StyledNode) -> bool {
+pub(super) fn is_frame(node: &StyledNode) -> bool {
     matches!(&node.node_type, NodeType::Element(element) if element.tag_name == "iframe")
 }
 

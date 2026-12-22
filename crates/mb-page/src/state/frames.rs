@@ -39,11 +39,13 @@ use super::{
 use crate::{
     async_runtime,
     chrome::CHROME_HEIGHT,
+    css::media::MediaContext,
     dom::NodeId,
     input::WindowInput,
     navigation::{self, LoadOptions, LoadOutcome, LoadedDocument, NavigationRequest},
     net::Url,
     render::{self, Affine, DisplayCommand, FrameSlot},
+    resource,
     view::DocumentView,
 };
 
@@ -126,6 +128,8 @@ struct Frame {
     /// are per document). `pending_serial`: the one on its way.
     serial: u32,
     pending_serial: u32,
+    /// The viewport its document was asked for (which picked its images).
+    loaded_for: (f32, f32),
     status: FrameStatus,
     pending: Option<mpsc::Receiver<(Loaded, Vec<PolicyEvent>)>>,
     /// The page shows its box now (not hidden, not clipped away).
@@ -204,10 +208,13 @@ impl Frames {
         self.budget.loads.set(0);
     }
 
-    /// A frame's document is on its way (here or in a frame's page).
+    /// A frame's document, or a picture in one, is on its way (here or in
+    /// a frame's page).
     pub(super) fn loading(&self) -> bool {
         self.by_node.values().any(|frame| {
-            frame.pending.is_some() || frame.page.as_ref().is_some_and(|p| p.frames.loading())
+            let page = frame.page.as_ref();
+            frame.pending.is_some()
+                || page.is_some_and(|p| p.js.has_image_downloads() || p.frames.loading())
         })
     }
 }
@@ -350,7 +357,7 @@ impl BrowserState {
                 page.let_go();
             }
         }
-        self.receive_frames(&slots);
+        self.receive_frames();
         self.blur_other_frames();
         for slot in &slots {
             let input = self
@@ -362,6 +369,7 @@ impl BrowserState {
                 && let Some(page) = &mut frame.page
             {
                 page.input_from_agent = self.input_from_agent;
+                page.frame_patience = self.frame_patience;
                 (page.frame_index, page.frame_caret_clock) = clocks;
                 frame.commands = page.run_as_frame(slot, input.as_ref());
                 asked = std::mem::take(&mut page.frame_navigations);
@@ -427,6 +435,7 @@ impl BrowserState {
             slot: *slot,
             serial: 0,
             pending_serial: 0,
+            loaded_for: page_area(slot),
             status: FrameStatus::Empty,
             pending: None,
             shown: true,
@@ -464,7 +473,7 @@ impl BrowserState {
         frame.pending = Some(spawn_load(
             source,
             ancestors,
-            frame_load_options(slot),
+            frame_load_options(frame.loaded_for),
             self.navigation_wake.clone(),
         ));
         frame
@@ -495,7 +504,7 @@ impl BrowserState {
 
     /// Take in the loads that arrived — in the agent's frames, waiting for
     /// them. A person's frame never waits: it paints on a window's thread.
-    fn receive_frames(&mut self, slots: &[FrameSlot]) {
+    fn receive_frames(&mut self) {
         let budget = Rc::clone(&self.frames.budget);
         let waits = self.input_from_agent;
         let waiting: Vec<NodeId> = self
@@ -549,7 +558,7 @@ impl BrowserState {
             };
             match document {
                 Ok(document) => {
-                    let size = slots.iter().find(|slot| slot.node == node);
+                    let size = frame.loaded_for;
                     // (A link in a `srcdoc` frame leads to a real URL.)
                     let srcdoc = matches!(frame.asked, Asked::Srcdoc(_)) && frame.page.is_none();
                     let name = self.frame_name(node);
@@ -573,7 +582,7 @@ impl BrowserState {
     fn frame_page_from(
         &self,
         loaded: LoadedDocument,
-        slot: Option<&FrameSlot>,
+        size: (f32, f32),
         (srcdoc, name): (bool, String),
     ) -> BrowserState {
         let embedding = Embedding {
@@ -600,15 +609,57 @@ impl BrowserState {
                 link_sheets: loaded.link_sheets,
             },
             self.js_options.clone(),
-            slot.map_or(self.script_viewport, |slot| (slot.width, slot.height)),
+            size,
             Some((embedding, frames)),
         );
         page.address_bar_focused = false;
         page.progressive_load = self.progressive_load;
-        page.frame_patience = self.frame_patience;
         page.cookies = self.cookies.clone();
         page.navigation_wake = self.navigation_wake.clone();
+        page.settle_loaded_images();
         page
+    }
+
+    /// The load tried every picture this frame's document shows at the size
+    /// it was asked for: the ones that didn't come are broken, not to be
+    /// asked for again. Others (a `srcset` pick for another size) come as
+    /// they do for a page, but never hold up a drain — `run_as_frame`
+    /// says how long to wait.
+    fn settle_loaded_images(&mut self) {
+        self.js.set_wait_for_downloads(false);
+        let hook = self.navigation_wake.as_ref().map(NavigationWake::hook);
+        self.js.set_image_wake(hook);
+        let Some(base) = &self.current_url else {
+            return;
+        };
+        let (width, height) = self.script_viewport;
+        let viewport = MediaContext::new(width, height);
+        let document = self.parsed_document.borrow();
+        let tried: Vec<String> = resource::image_urls_to_load(&document, &[], base, &viewport)
+            .iter()
+            .map(Url::to_string)
+            .collect();
+        self.js.expect_images(tried.iter().cloned());
+        self.js.external_images_arrived(&tried, &[]);
+    }
+
+    /// Pictures the document wants at its size now (a `srcset` has another
+    /// for another width) and the ones that came. The agent waits for them
+    /// within the page's patience, a person's frame never.
+    fn update_frame_images(&mut self, (width, height): (f32, f32)) {
+        self.js.set_viewport(width, height);
+        if self.js.has_image_downloads() {
+            let budget = Rc::clone(&self.frames.budget);
+            let patience = if self.input_from_agent {
+                self.frame_patience.saturating_sub(budget.waited.get())
+            } else {
+                Duration::ZERO
+            };
+            let started = Instant::now();
+            self.js.wait_for_images(patience);
+            budget.waited.set(budget.waited.get() + started.elapsed());
+        }
+        self.absorb_script_images();
     }
 
     /// This frame's page after one frame with `input` (`None`: nothing is
@@ -619,9 +670,10 @@ impl BrowserState {
         slot: &FrameSlot,
         input: Option<&WindowInput>,
     ) -> Vec<DisplayCommand> {
-        let width = slot.width.round().max(1.0) as usize;
-        let window_height = slot.height.round().max(1.0) as usize + CHROME_HEIGHT as usize;
+        let area = page_area(slot);
+        let (width, window_height) = (area.0 as usize, (area.1 + CHROME_HEIGHT) as usize);
         self.script_viewport = (slot.width, slot.height);
+        self.update_frame_images(area);
         let (view, href) = if let Some(input) = input {
             self.wake();
             self.run_frame(width, window_height, input)
@@ -651,7 +703,7 @@ impl BrowserState {
             return None;
         }
         let height = page.cached_view.as_ref()?.view.document_height;
-        Some((height - page.script_viewport.1).max(0.0))
+        Some((height - whole_pixels(page.script_viewport.1)).max(0.0))
     }
 
     /// Scroll frame `node`'s document to `y` (clamped). Whether it moved.
@@ -675,10 +727,20 @@ impl BrowserState {
     }
 }
 
-fn frame_load_options(slot: &FrameSlot) -> LoadOptions {
+/// The page area a frame's page is laid out, scrolled and given pictures
+/// for: whole pixels, like a window's.
+fn page_area(slot: &FrameSlot) -> (f32, f32) {
+    (whole_pixels(slot.width), whole_pixels(slot.height))
+}
+
+fn whole_pixels(side: f32) -> f32 {
+    side.round().max(1.0)
+}
+
+fn frame_load_options((width, height): (f32, f32)) -> LoadOptions {
     LoadOptions {
         defer_images: false,
-        viewport: crate::css::media::MediaContext::new(slot.width, slot.height),
+        viewport: MediaContext::new(width, height),
         skip_scripts: true,
     }
 }
@@ -779,6 +841,12 @@ fn load_request(
 /// parser gives one root per top-level element and only the last would show
 /// (docs/gotchas/dom.md "테스트 HTML 과 루트").
 fn as_document(html: String) -> String {
+    // A byte order mark is no part of the document (HTML "BOM sniff"); kept,
+    // it would be text before the doctype.
+    let html = match html.strip_prefix('\u{feff}') {
+        Some(rest) => rest.to_string(),
+        None => html,
+    };
     let start = html.trim_start();
     let doctype = start
         .get(..9)

@@ -237,7 +237,8 @@ impl BrowserState {
             return false;
         };
         frame.ticket = Some(ticket);
-        let options = frame_load_options(&frame.slot);
+        frame.loaded_for = page_area(&frame.slot);
+        let options = frame_load_options(frame.loaded_for);
         frame.pending_serial = serial;
         frame.pending = Some(spawn_load(
             Source::Request(request, Box::new(guard)),

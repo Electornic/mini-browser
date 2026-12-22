@@ -308,3 +308,61 @@ fn an_iframe_takes_css_sizes_and_limits() {
     // A replaced box: the insets don't stretch it (CSS 2.1 §10.3.8).
     assert_eq!(size("abs"), (300.0, 150.0));
 }
+
+/// A flex item without a size of its own: the line stretches it and
+/// `flex: 1` grows it, on both layout paths; one with a size keeps it.
+#[test]
+fn a_flex_line_stretches_an_iframe_without_a_size() {
+    let css = ".row { display: flex; width: 600px; height: 400px } \
+         .col { display: flex; flex-direction: column; width: 600px; height: 400px } \
+         .side { width: 200px } .bar { height: 50px } iframe { border: 0 } \
+         .grow { flex: 1 } .start { align-self: flex-start } .sized { height: 90px }";
+    for legacy in ["", LEGACY] {
+        let layout = page(
+            &format!(
+                r#"<div class="row">{legacy}<p class="side">side</p><iframe class="grow r"></iframe></div>
+                   <div class="col">{legacy}<div class="bar">bar</div><iframe class="grow c"></iframe></div>
+                   <div class="row">{legacy}<iframe class="start"></iframe><iframe class="sized" width="120"></iframe></div>"#
+            ),
+            css,
+            (800.0, 600.0),
+        );
+        let size = |class: &str| {
+            let rect = content(&layout, class);
+            (rect.width, rect.height)
+        };
+        assert_eq!(size("r"), (400.0, 400.0), "row, legacy {legacy:?}");
+        assert_eq!(size("c"), (600.0, 350.0), "column, legacy {legacy:?}");
+        assert_eq!(size("start"), (300.0, 150.0), "legacy {legacy:?}");
+        assert_eq!(size("sized"), (120.0, 90.0), "legacy {legacy:?}");
+    }
+}
+
+/// A percentage of a height nobody set is `auto`: the frame's own 150px.
+#[test]
+fn an_iframe_percent_height_without_a_base_is_its_own_height() {
+    for (display, legacy) in [
+        ("block", ""),
+        ("block", LEGACY),
+        ("inline", ""),
+        ("inline", LEGACY),
+    ] {
+        let layout = page(
+            &format!(
+                r#"<div>{legacy}<iframe class="auto"></iframe></div>
+                   <div class="tall">{legacy}<iframe class="half"></iframe></div>"#
+            ),
+            &format!(
+                "iframe {{ display: {display}; border: 0; width: 100% }} .auto {{ height: 100% }} \
+                 .tall {{ height: 400px }} .half {{ height: 50% }}"
+            ),
+            (800.0, 600.0),
+        );
+        let height = |class: &str| content(&layout, class).height;
+        assert_eq!(
+            (height("auto"), height("half")),
+            (150.0, 200.0),
+            "{display} {legacy:?}"
+        );
+    }
+}

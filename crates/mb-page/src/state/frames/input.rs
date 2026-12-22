@@ -180,18 +180,19 @@ impl BrowserState {
         if std::mem::replace(&mut self.awake, true) {
             return;
         }
-        let mut js = js::JsRuntime::with_session(
+        let js = js::JsRuntime::with_session(
             self.parsed_document.clone(),
             &self.js_options,
             self.cookies.clone(),
         );
-        js.set_viewport(self.script_viewport.0, self.script_viewport.1);
+        js.start_viewport(self.script_viewport.0, self.script_viewport.1);
         js.set_page_css(&self.stylesheet);
         if let Some(url) = &self.current_url {
             js.set_location_url(url.to_string());
         }
         js.install_link_sheets(&self.link_sheets);
-        js.seed_images(&self.images);
+        js.set_wait_for_downloads(false);
+        js.adopt_images(&self.js);
         self.js = js;
     }
 

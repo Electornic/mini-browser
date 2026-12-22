@@ -47,6 +47,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
 use rquickjs::{Ctx, Result, convert::List, prelude::Func};
 
@@ -400,6 +401,27 @@ impl ImageLoads {
         true
     }
 
+    /// [`Self::poll`], waiting up to `patience` in all.
+    pub(crate) fn poll_within(&mut self, patience: Duration) {
+        let started = Instant::now();
+        let mut done = Vec::new();
+        self.fetches.retain(|fetch| {
+            let left = patience.saturating_sub(started.elapsed());
+            match fetch.receiver.recv_timeout(left) {
+                Ok(result) => {
+                    done.push((fetch.key.clone(), result));
+                    false
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => true,
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    done.push((fetch.key.clone(), Fetched::Failed));
+                    false
+                }
+            }
+        });
+        self.take_in(done);
+    }
+
     /// Take finished downloads: every one, waiting (`wait`), or the ones
     /// that are in. Their elements' events queue.
     pub(crate) fn poll(&mut self, wait: bool) {
@@ -426,6 +448,10 @@ impl ImageLoads {
                     }
                 });
         }
+        self.take_in(done);
+    }
+
+    fn take_in(&mut self, done: Vec<(String, Fetched)>) {
         if done.is_empty() {
             return;
         }
