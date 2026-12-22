@@ -1,6 +1,6 @@
 # WPT reftest 러너 — 화면이 맞게 그려졌나를 숫자로
 
-> 상태: **0단계(엔진 수리)·1단계(러너)·출발선 완료(2026-12-19, 라벨 `wpt-base`)**. 기대 결과의 현재 라벨은 **`wpt-value-parser`**(59.0% — 아래 "값 파서 세 가지"). 근거는 메인 세션의 조사(2026-12-19, "화면 완성도 테스트 방안")와 그 시험 러너 — 테스트는 새로 쓰지 않고 [WPT](https://github.com/web-platform-tests/wpt) reftest 를 가져다 쓰고, 우리는 돌리는 작은 러너만 만든다(Servo·Ladybird·Blitz 와 같은 길).
+> 상태: **0단계(엔진 수리)·1단계(러너)·출발선 완료(2026-12-19, 라벨 `wpt-base`)**. 기대 결과의 현재 라벨은 **`wpt-br`**(59.3% — 아래 "`<br>` 줄바꿈"). 근거는 메인 세션의 조사(2026-12-19, "화면 완성도 테스트 방안")와 그 시험 러너 — 테스트는 새로 쓰지 않고 [WPT](https://github.com/web-platform-tests/wpt) reftest 를 가져다 쓰고, 우리는 돌리는 작은 러너만 만든다(Servo·Ladybird·Blitz 와 같은 길).
 
 ## 왜
 
@@ -241,6 +241,26 @@ HTML 은 `<body>`·`<frameset>` 의 `onload`·`onerror`·`onresize`·`onscroll`�
 - `max-width-106`: `max-width` 가 걸린 `overflow: scroll` float 가 absolute 형제 아래로 내려가 그려짐.
 
 **실사이트 영향**: 절대 단위는 인쇄용 CSS 말고는 드물다. `font` 줄임은 실사이트가 쓴다(4차 조사 6곳 12선언 — google·docsrs 등) — 그 선언이 이제 적용돼 글자 크기·줄높이·글꼴이 바뀐다(Chrome 쪽으로). 음수 크기·안쪽 여백은 예전엔 레이아웃까지 갔다 — 이제 앞 선언이 남는다. 코퍼스 회귀 확인(MacBook)에서 차이가 날 수 있다.
+
+## `<br>` 줄바꿈 — `wpt-br` (2026-12-22, 클라우드 리눅스)
+
+float 실패를 원인별로 묶다가 나왔다: **`<br>` 이 줄을 바꾸지 않았다.** 폭 0·높이 0 인 인라인 조각으로 지나가 `one<br>two` 가 `onetwo` 로 그려졌다. 이제:
+
+- `line_flow` 의 줄 담기에서 `<br>` 은 자기 줄을 끝낸다. 줄높이만큼 키가 있어 `<br><br>` 의 빈 줄도 자리를 차지한다. 다음 줄은 다음 내용이 올 때 열린다 — 마지막 `<br>` 뒤, `<b>a<br></b>` 의 닫힘 뒤, 접혀 사라지는 공백 뒤엔 빈 줄이 안 생긴다.
+- 크기 측정(shrink-to-fit·max-content 탐색·원자 인라인)은 `<br>` 으로 나뉜 줄 중 가장 넓은 것을 폭으로, 줄 높이의 합을 높이로 쓴다.
+- `display: none`·`display: block`·float·absolute 인 `<br>` 은 줄을 바꾸는 `<br>` 이 아니다. `clear` 붙은 `<br>` 은 아직 float 를 안 지나간다.
+
+| 폴더 | 테스트 | PASS | 통과율 | `wpt-value-parser` |
+|---|---:|---:|---:|---:|
+| `css/css-flexbox` | 1,028 | 523 | 50.9% | 50.9% |
+| `css/CSS2/box-display` | 120 | 91 | 75.8% | 75.8% |
+| `css/CSS2/floats` | 132 | 30 | 22.7% | 23.5% |
+| `css/CSS2/normal-flow` | 753 | 561 | 74.5% | 73.6% |
+| 합계 | 2,033 | **1,205** | 59.3% | 59.0% |
+
+새로 통과 7(`inline-replaced-width-001`·`006`·`width-percentage-001` 등), 새로 깨짐 1: `float-no-content-beside-001` — float 옆에 자리가 없는 글이 아래로 내려가야 하는데 테스트와 정답이 같은 잘못된 그림이라 맞던 것(정답의 `<br>` 이 이제 줄을 바꾼다). float 고침에서 푼다.
+
+**실사이트 영향**: 크다. `<br>` 이 있는 곳마다 줄이 나뉘고 상자가 그만큼 높아진다(Chrome 쪽으로) — 코퍼스 비교에서 페이지 높이·요소 자리가 많이 움직일 것이다.
 
 ## 못 한 것·알아 둘 것
 

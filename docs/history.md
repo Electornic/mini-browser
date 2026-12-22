@@ -6,6 +6,7 @@
 
 원래 자리: `AGENTS.md` "Build / Test / Lint Commands" 의 기준선 줄(2026-12-06 까지). 앞으로 테스트 수가 바뀌면 `AGENTS.md` 의 한 줄을 고치고 여기에 한 줄을 덧붙인다(최신이 위).
 
+- 2026-12-22 **`<br>` 가 줄을 바꿈**(`layout-br-line-break`, WPT `wpt-br`) — 2073: +5 — `mb-render` `layout/tests/block_inline.rs` +5(`a_br_ends_its_line_and_an_empty_line_keeps_its_height`, `a_br_breaks_the_line_from_inside_an_inline_element`, `shrink_to_fit_width_is_the_widest_line_a_br_leaves`, `a_hidden_br_breaks_nothing`, `a_br_inside_an_inline_element_ends_the_line_around_it_when_measured`).
 - 2026-12-22 **10차 custom element 생성 스택을 정의마다 둠(youtube dom-if)**(`survey10-ce-construct`) — 2068: +1 — `mb-page` `tests/js_api.rs` +1(`an_upgrading_constructor_can_make_other_custom_elements`).
 - 2026-12-22 **10차 유튜브 프로토타입 고침: DOM 멤버를 `Node`·`Element.prototype` 으로 옮김**(`survey10-dom-prototypes`) — 2067: +1 — `mb-page` `tests/js_api.rs` +1(`dom_members_live_on_node_and_element_prototypes`).
 - 2026-12-22 **10차 트위치 고침: 요소의 `load` 는 document 에서 멈춤**(`survey10-load-path`) — 2066: +2 — `mb-page` `tests/js_api.rs` +1(`element_load_events_stop_at_document_and_never_reach_window`), `tests/script_loading.rs` +1(`script_load_events_do_not_reach_a_window_capture_listener`).

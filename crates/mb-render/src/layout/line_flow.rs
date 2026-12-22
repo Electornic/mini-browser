@@ -29,8 +29,8 @@
 use crate::{dom::NodeType, style::StyledNode};
 
 use super::inline::{
-    is_inline_node, is_splittable_inline, layout_grid_item, layout_inline_or_inline_block,
-    measure_inline_text, vertical_align_shift_dy,
+    is_forced_break, is_inline_node, is_splittable_inline, layout_forced_break, layout_grid_item,
+    layout_inline_or_inline_block, measure_inline_text, vertical_align_shift_dy,
 };
 use super::{
     BoxType, Dimensions, EdgeSizes, LayoutBox, Rect, apply_relative_offset, collapsed_text,
@@ -65,6 +65,9 @@ enum Item<'a> {
         text: Option<String>,
         width: f32,
     },
+    /// A `<br>`: takes no width, holds its line one line-height tall, and
+    /// ends it ([`Packer::after_break`]).
+    Break(&'a StyledNode),
     /// The start / end of an element the line boxes flow through.
     Open(&'a StyledNode, Edges),
     Close(&'a StyledNode),
@@ -140,6 +143,10 @@ struct Packer<'a> {
     /// collapsible space starting the next text collapses into it (CSS
     /// Text 3 §4.1.1 — collapsing runs across inline element boundaries).
     trailing_space: bool,
+    /// The current line holds a `<br>`: whatever comes next starts a new
+    /// line — except an element's edges and white space that collapses away
+    /// (`<b>a<br></b> <i> </i>` makes no second line).
+    after_break: bool,
     width: f32,
     indent: f32,
 }
@@ -155,7 +162,7 @@ impl<'a> Packer<'a> {
             // still collapses with one after it (§4.1.1), and a line that
             // holds only element edges so far still starts at the next
             // text (§4.1.2 ignores inline box boundaries).
-            Item::Open(..) | Item::Close(..) => {}
+            Item::Open(..) | Item::Close(..) | Item::Break(_) => {}
             // Text that collapsed to nothing is not content: the line
             // still starts after it (§4.1.2 removes spaces at its start).
             Item::Text { text: Some(t), .. } if t.is_empty() => {}
@@ -180,16 +187,23 @@ impl<'a> Packer<'a> {
     }
 
     /// Ends the current line. Element starts at its end move to the next
-    /// line with what follows them (no break between `<a>` and its text).
+    /// line with what follows them (no break between `<a>` and its text) —
+    /// after a `<br>` with the white space that collapsed away in them.
     fn break_line(&mut self) {
         let mut carried = Vec::new();
         let mut carried_width = 0.0;
-        while let Some(&Item::Open(node, edges)) = self.current.items.last() {
-            self.current.items.pop();
-            let w = left_edges(&edges);
+        while let Some(last) = self.current.items.pop() {
+            let w = match &last {
+                Item::Open(_, edges) => left_edges(edges),
+                Item::Text { text: Some(t), .. } if self.after_break && t.is_empty() => 0.0,
+                _ => {
+                    self.current.items.push(last);
+                    break;
+                }
+            };
             self.current.width -= w;
             carried_width += w;
-            carried.push(Item::Open(node, edges));
+            carried.push(last);
         }
         carried.reverse();
         trim_line_end(&mut self.current);
@@ -205,6 +219,14 @@ impl<'a> Packer<'a> {
         }
         self.has_content = false;
         self.trailing_space = false;
+        self.after_break = false;
+    }
+
+    /// Starts a new line if a `<br>` ended this one.
+    fn take_break(&mut self) {
+        if self.after_break {
+            self.break_line();
+        }
     }
 
     /// The current line has nothing on it yet — the first line too (CSS
@@ -235,6 +257,16 @@ impl<'a> Packer<'a> {
         if is_display_none(node) {
             return;
         }
+        if let NodeType::Text(raw) = &node.node_type {
+            self.text(node, raw);
+            return;
+        }
+        if is_forced_break(node) {
+            self.take_break();
+            self.push(Item::Break(node), 0.0);
+            self.after_break = true;
+            return;
+        }
         if flows_through(node, self.width) {
             let edges = edges(node, self.width);
             self.push(Item::Open(node, edges), left_edges(&edges));
@@ -244,10 +276,7 @@ impl<'a> Packer<'a> {
             self.push(Item::Close(node), right_edges(&edges));
             return;
         }
-        if let NodeType::Text(raw) = &node.node_type {
-            self.text(node, raw);
-            return;
-        }
+        self.take_break();
         self.atom(node);
     }
 
@@ -283,6 +312,14 @@ impl<'a> Packer<'a> {
 
     fn text(&mut self, node: &'a StyledNode, raw: &str) {
         let full = collapsed_text(node, raw);
+        if self.after_break {
+            if collapsible_text(node) && full.trim_start_matches(' ').is_empty() {
+                // It would start the new line, so it collapses away: no
+                // line for it.
+                return self.push_text(node, Some(String::new()), 0.0);
+            }
+            self.break_line();
+        }
         if !breakable_text(node) {
             return self.unbreakable_text(node, full);
         }
@@ -420,7 +457,7 @@ impl<'a> Packer<'a> {
 fn trim_line_end(line: &mut Line<'_>) {
     for item in line.items.iter_mut().rev() {
         let Item::Text { node, text, width } = item else {
-            if matches!(item, Item::Close(_)) {
+            if matches!(item, Item::Close(_) | Item::Break(_)) {
                 continue;
             }
             return;
@@ -509,6 +546,7 @@ pub(super) fn layout_lines(
         },
         has_content: false,
         trailing_space: false,
+        after_break: false,
         width: content_width,
         indent,
     };
@@ -565,6 +603,10 @@ pub(super) fn layout_lines(
                     };
                     placer.x += outer_rect(&child).width;
                     placer.add(child, vertical_align_shift_dy(node));
+                }
+                Item::Break(node) => {
+                    let y = placer.y();
+                    placer.add(layout_forced_break(node, placer.x, y), None);
                 }
                 Item::Text { node, text, width } => {
                     let y = placer.y();
