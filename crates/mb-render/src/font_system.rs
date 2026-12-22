@@ -38,19 +38,28 @@ pub fn hold<T>(slot: &Mutex<T>) -> MutexGuard<'_, T> {
 /// `text` for cosmic-text: paragraph separators inside it become characters
 /// that don't end a paragraph. cosmic-text asserts that all paragraphs of a
 /// line run the same way, so `abc`, U+2029 and Hebrew in one text node
-/// panicked. The stand-ins are as long in UTF-8: glyphs keep their offsets
-/// into `text`. (It splits lines at CR and LF itself.)
+/// panicked. Without a right-to-left letter they all run the same way and
+/// `text` stays as it is. The stand-ins are as long in UTF-8 (glyphs keep
+/// their offsets into `text`) and a line still breaks at them. (It splits
+/// lines at CR and LF itself.)
 pub fn one_paragraph(text: &str) -> Cow<'_, str> {
     let stand_in = |c| match c {
-        '\u{1c}'..='\u{1e}' => Some('\u{1f}'),
-        '\u{85}' => Some('\u{84}'),
+        '\u{1c}'..='\u{1e}' => Some(' '),
+        '\u{85}' => Some('\u{ad}'),
         '\u{2029}' => Some('\u{2028}'),
         _ => None,
     };
-    if !text.chars().any(|c| stand_in(c).is_some()) {
+    if !text.chars().any(|c| stand_in(c).is_some()) || !text.chars().any(right_to_left) {
         return Cow::Borrowed(text);
     }
     text.chars().map(|c| stand_in(c).unwrap_or(c)).collect()
+}
+
+/// Whether `c` can make a paragraph run right to left: the blocks of the
+/// right-to-left scripts and U+200F.
+pub(crate) fn right_to_left(c: char) -> bool {
+    matches!(c, '\u{590}'..='\u{8ff}' | '\u{200f}' | '\u{fb1d}'..='\u{fdff}'
+        | '\u{fe70}'..='\u{feff}' | '\u{10800}'..='\u{10fff}' | '\u{1e800}'..='\u{1efff}')
 }
 
 /// The installed font set, as one number (0 before the first install):
