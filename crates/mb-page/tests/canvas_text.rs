@@ -1,0 +1,84 @@
+//! Canvas text with the system's fonts. They are process-wide, so these live
+//! apart from `canvas.rs`, whose tests measure the bitmap font.
+
+use std::collections::HashMap;
+
+use mb_page::state::{BrowserState, install_fonts};
+
+/// What `script` returns on a page with these: `fresh()`, a 120×100 context
+/// at 40px; `inked(x)`, how many pixels have ink; `strongest(x)` alpha;
+/// `differ(x, y)`, how many pixels do by more than a quarter.
+fn run(script: &str) -> String {
+    install_fonts(&[]);
+    let mut browser = BrowserState::new(
+        "https://example.test/page".into(),
+        "<body></body>".into(),
+        String::new(),
+        HashMap::new(),
+        Vec::new(),
+        HashMap::new(),
+        None,
+        "",
+    );
+    let source = format!(
+        "(function () {{\
+         function fresh() {{ var c = document.createElement('canvas');\
+           c.width = 120; c.height = 100; var x = c.getContext('2d');\
+           x.font = '40px sans-serif'; return x; }}\
+         function data(x) {{ return x.getImageData(0, 0, 120, 100).data; }}\
+         function alphas(x) {{ return data(x).filter(function (v, i) {{ return i % 4 == 3; }}); }}\
+         function inked(x) {{ return alphas(x).filter(Boolean).length; }}\
+         function strongest(x) {{ return Math.max.apply(null, alphas(x)); }}\
+         function differ(x, y) {{ var b = data(y); return data(x).filter(function (v, i) {{\
+           return Math.abs(v - b[i]) > 64; }}).length; }}\
+         {script} }})()"
+    );
+    let shown = browser.js.execute(&source);
+    let shown = shown.unwrap_or_else(|error| panic!("{script}: {error}"));
+    shown.trim_matches('"').to_string()
+}
+
+#[test]
+fn direction_orders_the_text_whichever_way_it_is_aligned() {
+    let shown = run("function line(direction, text, align) { var x = fresh();\
+           x.font = '20px sans-serif'; x.direction = direction;\
+           x.textAlign = align || 'left'; x.fillText(text, 60, 40); return x; }\
+         return [differ(line('rtl', 'abc!'), line('ltr', '!abc')),\
+           differ(line('rtl', 'abc!', 'center'), line('ltr', '!abc', 'center')),\
+           differ(line('ltr', '\\u05d0\\u05d1!'), line('ltr', '\\u200e\\u05d0\\u05d1!')),\
+           differ(line('rtl', 'abc!'), line('ltr', 'abc!')) > 0,\
+           fresh().measureText('abc!').width].join()");
+    let width = run("var x = fresh(); x.direction = 'rtl';\
+         return '' + x.measureText('abc!').width");
+    assert_eq!(shown, format!("0,0,0,true,{width}"));
+}
+
+#[test]
+fn a_line_with_emoji_is_composited_as_one_shape() {
+    // Fonts without colour glyphs: nothing to see here.
+    let coloured = run(
+        "var x = fresh(); x.fillText('🥺', 60, 60); var d = data(x);\
+         return '' + d.some(function (v, i) { return i % 4 == 0 && d[i + 3] == 255 &&\
+           Math.abs(v - d[i + 2]) > 60; })",
+    );
+    if coloured != "true" {
+        return;
+    }
+    let shown = run("function over(op, text) { var x = fresh();\
+           if (op.indexOf('in') > 0) { x.fillStyle = 'red'; x.fillRect(0, 0, 120, 100); }\
+           x.globalCompositeOperation = op; x.fillText(text, 5, 60); return x; }\
+         var plain = over('source-over', 'A🥺'), n = inked(plain);\
+         return [inked(over('copy', 'A🥺')) == n, inked(over('source-in', 'A🥺')) == n,\
+           inked(over('destination-in', 'A🥺')) == n, differ(over('copy', 'A🥺'), plain),\
+           Array.from(data(over('destination-in', '🥺'))).some(function (v, i) {\
+             return i % 4 == 1 && v > 0; })].join()");
+    assert_eq!(shown, "true,true,true,0,false");
+
+    // As see-through as the fill is.
+    let shown = run(
+        "return ['rgba(0, 0, 0, 0.2)', 'transparent', '#000'].map(function (fill) {\
+           var x = fresh(); x.fillStyle = fill; x.fillText('🥺', 5, 60);\
+           return strongest(x); }).join()",
+    );
+    assert_eq!(shown, "51,0,255");
+}

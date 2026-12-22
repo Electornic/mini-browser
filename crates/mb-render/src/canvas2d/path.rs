@@ -394,7 +394,7 @@ impl CanvasPath {
     /// leaves the winding of each pixel inside as it was. Only for filling
     /// (a stroke's outline is filled).
     pub(super) fn fitted(&self, width: u32, height: u32) -> Cow<'_, Self> {
-        let fit = Fit {
+        let fit = Area {
             low: (-MARGIN, -MARGIN),
             high: (f64::from(width) + MARGIN, f64::from(height) + MARGIN),
         };
@@ -442,14 +442,11 @@ impl CanvasPath {
         Cow::Owned(out)
     }
 
-    /// The path as lines, fine enough where a pen of radius `pen` reaches the
-    /// canvas and coarse elsewhere.
-    fn flattened(&self, width: u32, height: u32, pen: f64) -> Self {
+    /// The path as lines, fine enough where a pen of radius `pen` reaches one
+    /// of `seen` and coarse elsewhere.
+    fn flattened(&self, seen: &[Area], pen: f64) -> Self {
         let reach = pen.min(FAR) * 1.5 + MARGIN;
-        let near = Fit {
-            low: (-reach, -reach),
-            high: (f64::from(width) + reach, f64::from(height) + reach),
-        };
+        let near: Vec<Area> = seen.iter().map(|area| area.grown(reach)).collect();
         // A pen this wide has the whole canvas inside its edge or outside
         // it, so its curves need not be as exact.
         let tolerance = (reach / 10_000.0).max(0.1);
@@ -460,10 +457,10 @@ impl CanvasPath {
                 Segment::Move(p) => start = p,
                 Segment::Line(_) => {}
                 Segment::Quad(c, p) => {
-                    near.flatten(&mut out, raised(last, c, p), tolerance, 0);
+                    flatten(&near, &mut out, raised(last, c, p), tolerance, 0);
                 }
                 Segment::Cubic(a, b, p) => {
-                    near.flatten(&mut out, [last, a, b, p], tolerance, 0);
+                    flatten(&near, &mut out, [last, a, b, p], tolerance, 0);
                 }
                 Segment::Close => last = start,
             }
@@ -655,16 +652,26 @@ impl CanvasPath {
     }
 }
 
-/// The area a path is folded into (see [`CanvasPath::fitted`]).
-struct Fit {
-    low: Point,
-    high: Point,
+/// An upright rectangle: what a path is folded into
+/// ([`CanvasPath::fitted`]) or seen in.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Area {
+    pub(super) low: Point,
+    pub(super) high: Point,
 }
 
 /// Halvings of one curve at most: past this a piece is a line.
 const MAX_SPLITS: u32 = 24;
 
-impl Fit {
+impl Area {
+    /// `by` further out on every side.
+    pub(super) fn grown(&self, by: f64) -> Self {
+        Self {
+            low: (self.low.0 - by, self.low.1 - by),
+            high: (self.high.0 + by, self.high.1 + by),
+        }
+    }
+
     fn has(&self, p: Point) -> bool {
         p.0 >= self.low.0 && p.0 <= self.high.0 && p.1 >= self.low.1 && p.1 <= self.high.1
     }
@@ -722,23 +729,33 @@ impl Fit {
             || p.iter().all(|p| p.1 <= self.low.1)
             || p.iter().all(|p| p.1 >= self.high.1)
     }
+}
 
-    /// The curve as lines within `tolerance` of it, where it is near.
-    fn flatten(&self, out: &mut CanvasPath, p: [Point; 4], tolerance: f64, depth: u32) {
-        let bend = |a: Point, b: Point, c: Point| {
-            (a.0 - 2.0 * b.0 + c.0)
-                .abs()
-                .max((a.1 - 2.0 * b.1 + c.1).abs())
-        };
-        let flat = bend(p[0], p[1], p[2]).max(bend(p[1], p[2], p[3])) <= tolerance;
-        if flat || self.past(&p) || depth == MAX_SPLITS {
-            out.segments.push(Segment::Line(p[3]));
-            return;
-        }
-        let [head, tail] = halves(p);
-        self.flatten(out, head, tolerance, depth + 1);
-        self.flatten(out, tail, tolerance, depth + 1);
+/// A curve as lines within `tolerance` of it, where it is in one of `near`.
+fn flatten(near: &[Area], out: &mut CanvasPath, p: [Point; 4], tolerance: f64, depth: u32) {
+    let bend = |a: Point, b: Point, c: Point| {
+        (a.0 - 2.0 * b.0 + c.0)
+            .abs()
+            .max((a.1 - 2.0 * b.1 + c.1).abs())
+    };
+    let flat = bend(p[0], p[1], p[2]).max(bend(p[1], p[2], p[3])) <= tolerance;
+    if flat || near.iter().all(|area| area.past(&p)) || depth == MAX_SPLITS {
+        out.segments.push(Segment::Line(p[3]));
+        return;
     }
+    let [head, tail] = halves(p);
+    flatten(near, out, head, tolerance, depth + 1);
+    flatten(near, out, tail, tolerance, depth + 1);
+}
+
+/// The bounds (left, top, right, bottom) around both.
+pub(super) fn joined(a: [f64; 4], b: [f64; 4]) -> [f64; 4] {
+    [
+        a[0].min(b[0]),
+        a[1].min(b[1]),
+        a[2].max(b[2]),
+        a[3].max(b[3]),
+    ]
 }
 
 /// A cubic cut in the middle.
@@ -763,13 +780,13 @@ const STROKER_REACH: f64 = 20_000.0;
 
 /// `path` (canvas pixels) stroked, as an outline to fill — in canvas pixels.
 /// `m` is the context's transform and `inverse` undoes it: the pen is a
-/// circle in user space.
+/// circle in user space. `seen`: the parts of the plane it shows in.
 pub(super) fn stroke_outline(
     path: &CanvasPath,
     line: &LineStyle,
     m: &Matrix,
     inverse: &Matrix,
-    (width, height): (u32, u32),
+    seen: &[Area],
 ) -> Option<CanvasPath> {
     let mut path = path.pruned();
     let mut user = CanvasPath::default();
@@ -777,7 +794,7 @@ pub(super) fn stroke_outline(
     let scale = PathStroker::compute_resolution_scale(&m.to_skia());
     let pen = line.width / 2.0 * f64::from(scale);
     if pen.max(user.extent() * f64::from(scale)) > STROKER_REACH {
-        path = path.flattened(width, height, pen);
+        path = path.flattened(seen, pen);
         user = CanvasPath::default();
         user.add(&path, inverse);
     }

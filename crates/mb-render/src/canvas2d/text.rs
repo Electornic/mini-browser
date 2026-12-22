@@ -14,8 +14,8 @@ use cosmic_text::{Buffer, CacheKey, FontSystem, Metrics, Shaping, SwashCache, Sw
 
 use super::CanvasStore;
 use super::PaintSlot;
-use super::path::{CanvasPath, Matrix};
-use super::picture::{Rect4, Source};
+use super::path::{CanvasPath, Matrix, joined};
+use super::picture::{Rect4, Source, place};
 use crate::css::{self, Unit, Value};
 use crate::dom::NodeId;
 use crate::font_system::{fonts_key, shared_font_system, shared_swash_cache};
@@ -229,15 +229,14 @@ impl TextStyle {
         };
     }
 
-    /// Whether the text's start needs the element's own direction.
+    /// Whether the text runs in the element's own direction.
     pub fn inherits_direction(&self) -> bool {
-        self.rtl.is_none() && matches!(self.align, Align::Start | Align::End)
+        self.rtl.is_none()
     }
 
     /// Where a line `width` wide starts, from the point it is drawn at.
-    /// `rtl`: the element's direction.
     fn start(&self, width: f64, rtl: bool) -> f64 {
-        match (self.align, self.rtl.unwrap_or(rtl)) {
+        match (self.align, rtl) {
             (Align::Left, _) | (Align::Start, false) | (Align::End, true) => 0.0,
             (Align::Right, _) | (Align::Start, true) | (Align::End, false) => -width,
             (Align::Center, _) => -width / 2.0,
@@ -308,6 +307,7 @@ struct LineKey {
     weight: u16,
     /// Size, letter and word spacing.
     numbers: [u32; 3],
+    rtl: bool,
 }
 
 /// Lines shaped by earlier calls: a chart draws the same labels each frame.
@@ -323,7 +323,7 @@ const MAX_LINES: usize = 1_024;
 const MAX_LINE_BYTES: usize = 16 * 1_024;
 
 impl Lines {
-    fn get(&mut self, text: &str, style: &TextStyle) -> Rc<Line> {
+    fn get(&mut self, text: &str, style: &TextStyle, rtl: bool) -> Rc<Line> {
         // Text on a canvas is one line: every kind of space is one.
         let text = text.replace(['\t', '\n', '\x0c', '\r'], " ");
         let fonts = fonts_key();
@@ -343,11 +343,13 @@ impl Lines {
                 style.word_spacing.of(&style.font),
             ]
             .map(f32::to_bits),
+            rtl,
         };
         if let Some(line) = self.lines.get(&key) {
             return line.clone();
         }
-        let line = Rc::new(shape(&key.text, style).unwrap_or_else(|| bitmap(&key.text, style)));
+        let line =
+            Rc::new(shape(&key.text, style, rtl).unwrap_or_else(|| bitmap(&key.text, style)));
         if key.text.len() <= MAX_LINE_BYTES / 16 {
             self.bytes += key.text.len();
             self.lines.insert(key, line.clone());
@@ -356,8 +358,24 @@ impl Lines {
     }
 }
 
+/// The mark that makes a line's base direction `rtl`, whatever its first
+/// letter says (cosmic-text goes by that); "" when it does already.
+fn direction_mark(text: &str, rtl: bool) -> &'static str {
+    // The blocks of right-to-left scripts, and the controls that turn a line.
+    let turns = |c| {
+        matches!(c, '\u{590}'..='\u{8ff}' | '\u{200f}' | '\u{202a}'..='\u{202e}'
+            | '\u{2066}'..='\u{2069}' | '\u{fb1d}'..='\u{fdff}' | '\u{fe70}'..='\u{feff}'
+            | '\u{10800}'..='\u{10fff}' | '\u{1e800}'..='\u{1efff}')
+    };
+    match rtl {
+        true => "\u{200f}",
+        false if text.chars().any(turns) => "\u{200e}",
+        false => "",
+    }
+}
+
 /// Shape and outline `text`; `None` with no fonts installed.
-fn shape(text: &str, style: &TextStyle) -> Option<Line> {
+fn shape(text: &str, style: &TextStyle, rtl: bool) -> Option<Line> {
     let mut fonts = shared_font_system()?.lock().ok()?;
     let mut glyphs = shared_swash_cache()?.lock().ok()?;
     let size = style.font.size.min(MAX_SHAPED_SIZE);
@@ -390,7 +408,10 @@ fn shape(text: &str, style: &TextStyle) -> Option<Line> {
     };
     let letter = f64::from(style.letter_spacing.of(&style.font));
     let word = f64::from(style.word_spacing.of(&style.font));
+    let mark = direction_mark(text, rtl);
+    let text = &format!("{mark}{text}");
     let mut laid = run(&mut fonts, text);
+    laid.retain(|glyph| glyph.start >= mark.len());
     laid.sort_by(|a, b| a.x.total_cmp(&b.x));
     let face = run(&mut fonts, "x")
         .first()
@@ -441,14 +462,7 @@ fn shape(text: &str, style: &TextStyle) -> Option<Line> {
     let boxes = pictures
         .iter()
         .map(|(_, [x, y, w, h])| [*x, *y, x + w, y + h]);
-    let ink = outline.bounds().into_iter().chain(boxes).reduce(|a, b| {
-        [
-            a[0].min(b[0]),
-            a[1].min(b[1]),
-            a[2].max(b[2]),
-            a[3].max(b[3]),
-        ]
-    });
+    let ink = outline.bounds().into_iter().chain(boxes).reduce(joined);
     let full = f64::from(style.font.size);
     Some(Line {
         outline,
@@ -579,9 +593,10 @@ impl CanvasStore {
         let Some(style) = self.get(node).map(|canvas| canvas.state.text.clone()) else {
             return;
         };
-        let line = self.lines.get(text, &style);
+        let rtl = style.rtl.unwrap_or(rtl);
+        let line = self.lines.get(text, &style, rtl);
         let squeeze = max_width.map_or(1.0, |max| (max / line.width).min(1.0));
-        let place = Matrix([
+        let onto = Matrix([
             squeeze,
             0.0,
             0.0,
@@ -589,27 +604,35 @@ impl CanvasStore {
             at.0 + style.start(line.width * squeeze, rtl),
             at.1 + style.drop(&line.face),
         ]);
+        let Some((m, smooth)) = self
+            .get(node)
+            .map(|canvas| (canvas.state.matrix, canvas.state.smooth))
+        else {
+            return;
+        };
+        let glyphs: Vec<_> = line
+            .pictures
+            .iter()
+            .filter_map(|(picture, [x, y, w, h])| {
+                let (left, top) = onto.apply((*x, *y));
+                let whole = [0.0, 0.0, picture.size().0, picture.size().1];
+                let to = [left, top, w * squeeze, *h];
+                place(&mut self.pictures, picture, whole, to, &m, smooth)
+            })
+            .collect();
         let Some(canvas) = self.surface(node) else {
             return;
         };
-        let m = canvas.state.matrix;
         let mut path = CanvasPath::default();
-        path.add(&line.outline, &m.then(place));
-        match slot {
-            PaintSlot::Fill => canvas.fill(&path, false),
-            PaintSlot::Stroke => canvas.stroke(&path),
-        }
-        for (picture, [x, y, w, h]) in &line.pictures {
-            let (left, top) = place.apply((*x, *y));
-            let whole = [0.0, 0.0, picture.size().0, picture.size().1];
-            self.draw_image(node, picture, whole, [left, top, w * squeeze, *h]);
-        }
+        path.add(&line.outline, &m.then(onto));
+        canvas.paint_text(&path, slot, &glyphs);
     }
 
     /// `measureText`.
     pub fn measure_text(&mut self, node: NodeId, text: &str, rtl: bool) -> Option<TextMeasure> {
         let style = self.get(node)?.state.text.clone();
-        let line = self.lines.get(text, &style);
+        let rtl = style.rtl.unwrap_or(rtl);
+        let line = self.lines.get(text, &style, rtl);
         let start = style.start(line.width, rtl);
         let drop = style.drop(&line.face);
         let [left, top, right, bottom] = line.ink.unwrap_or_default();

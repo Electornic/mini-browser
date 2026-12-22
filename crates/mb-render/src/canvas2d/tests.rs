@@ -412,7 +412,6 @@ fn svg_path_strings_draw_up_to_their_first_error() {
     assert!(CanvasPath::from_svg("nonsense").is_empty());
 }
 
-/// Whatever numbers a page passes, a call ends without a panic.
 fn shadow(color: Color, blur: f64, offset: (f64, f64)) -> Shadow {
     Shadow {
         color,
@@ -440,6 +439,44 @@ fn a_shadow_falls_under_its_shape_and_from_outside_the_canvas() {
     canvas.state.alpha = 0.5;
     canvas.fill_rect(-490.0, 1.0, 5.0, 5.0);
     assert_eq!(pixel(canvas, 25, 5), [0, 0, 255, 128]);
+}
+
+#[test]
+fn a_shape_off_the_canvas_casts_the_shadow_it_would_on_it() {
+    // Each drawn `far` to the left, its shadow moved back.
+    let shot = |far: f64, draw: &dyn Fn(&mut CanvasStore)| {
+        let mut store = store(100, 60);
+        let canvas = store.surface(node()).unwrap();
+        canvas.state.matrix = Matrix([1.0, 0.0, 0.0, 1.0, -far, 0.0]);
+        canvas.state.shadow = shadow(BLUE, 0.0, (far, 0.0));
+        draw(&mut store);
+        store.get(node()).unwrap().read_pixels(0, 0, 100, 60)
+    };
+    let tile = picture(50, 50, |_, _| 0xff_00_00);
+    for repeat in [(false, false), (true, false), (false, true), (true, true)] {
+        let pixels = shot(200.0, &|store| {
+            let pattern = store.pattern(&tile, repeat).unwrap();
+            let canvas = store.surface(node()).unwrap();
+            canvas.set_paint(PaintSlot::Fill, Paint::Pattern(Rc::new(pattern)));
+            canvas.fill_rect(-200.0, -60.0, 400.0, 120.0);
+        });
+        let at = |x: usize, y: usize| pixels[(y * 100 + x) * 4 + 3];
+        let seen = [at(25, 25), at(75, 25), at(25, 55)].map(|a| a == 255);
+        assert_eq!(seen, [true, repeat.0, repeat.1], "{repeat:?}");
+    }
+
+    let ring = |store: &mut CanvasStore| {
+        let canvas = store.surface(node()).unwrap();
+        canvas.state.line.width = 4.0;
+        let mut path = CanvasPath::default();
+        let radii = [(20.0, 20.0); 4];
+        let m = canvas.state.matrix;
+        path.round_rect(&m, (10.0, 10.0), (80.0, 40.0), radii);
+        canvas.stroke(&path);
+    };
+    let (near, far) = (shot(1000.0, &ring), shot(99_999.0, &ring));
+    let off = near.iter().zip(&far).filter(|(a, b)| a.abs_diff(**b) > 64);
+    assert_eq!(off.count(), 0);
 }
 
 #[test]
@@ -559,6 +596,7 @@ fn text_is_measured_and_placed_as_its_attributes_say() {
     }
 }
 
+/// Whatever numbers a page passes, a call ends without a panic.
 #[test]
 fn any_numbers_are_drawn_without_a_panic() {
     // xorshift: the same run every time.

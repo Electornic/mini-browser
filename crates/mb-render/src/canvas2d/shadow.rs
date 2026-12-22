@@ -1,11 +1,11 @@
 //! Shadows: a shape's coverage, moved, blurred and tinted, under the shape.
 
-use tiny_skia::{FillRule, FilterQuality, Pixmap, PixmapPaint, Transform};
+use tiny_skia::{FilterQuality, Pixmap, PixmapPaint, Transform};
 
 use super::Canvas2d;
 use super::paint::Target;
-use super::path::{CanvasPath, Matrix};
-use super::picture::Ink;
+use super::path::{Area, CanvasPath, Matrix, joined};
+use super::picture::Piece;
 use crate::css::Color;
 
 /// `shadowColor`, `shadowBlur`, `shadowOffsetX` / `Y`. The offset and blur are
@@ -42,17 +42,37 @@ impl Shadow {
     fn sigma(&self) -> f64 {
         (self.blur / 2.0).min(MAX_SIGMA)
     }
+
+    /// The part of the plane whose shapes darken `canvas`; `None` when
+    /// nothing casts one.
+    pub(super) fn source(&self, canvas: &Area) -> Option<Area> {
+        let (x, y) = self.offset;
+        self.shows().then(|| {
+            let Area { low, high } = canvas.grown(self.sigma() * 3.0);
+            Area {
+                low: (low.0 - x, low.1 - y),
+                high: (high.0 - x, high.1 - y),
+            }
+        })
+    }
 }
 
 impl Canvas2d {
-    /// Draw the shadow of `path` (canvas pixels) filled with `ink`.
-    pub(super) fn cast_shadow(&mut self, path: &CanvasPath, rule: FillRule, ink: &Ink<'_>) {
+    /// Draw the shadow `pieces` cast together.
+    pub(super) fn cast_shadow(&mut self, pieces: &[Piece<'_>]) {
         let shadow = self.state.shadow;
         // Under `copy` the shape replaces it.
         if !shadow.shows() || self.state.op.replaces_all() {
             return;
         }
-        let Some(bounds) = path.bounds() else {
+        let inked = || {
+            let inks = pieces.iter().map(|piece| (piece, piece.ink.as_ref()));
+            inks.filter_map(|(piece, ink)| Some((piece, ink?)))
+        };
+        let Some(bounds) = inked()
+            .filter_map(|(piece, _)| piece.path.bounds())
+            .reduce(joined)
+        else {
             return;
         };
         // A wide blur is worked out on fewer pixels: 4 or more to a sigma is
@@ -88,21 +108,13 @@ impl Canvas2d {
             (shadow.offset.0 - left) * small,
             (shadow.offset.1 - top) * small,
         ]);
-        let mut moved = CanvasPath::default();
-        moved.add(path, &onto);
-        let Some(outline) = moved.fitted(width, height).to_skia() else {
-            return;
-        };
-        let mut shader = ink.shader.clone();
-        shader.transform(onto.to_skia());
-        let within = match &ink.within {
-            None => None,
-            Some(within) => match within.clone().transform(onto.to_skia()) {
-                None => return,
-                within => within,
-            },
-        };
-        Target::plain(&mut layer).fill(&outline, rule, &Ink { shader, within });
+        for (piece, ink) in inked() {
+            let mut moved = CanvasPath::default();
+            moved.add(&piece.path, &onto);
+            if let Some(outline) = moved.fitted(width, height).to_skia() {
+                Target::plain(&mut layer).fill(&outline, piece.rule, &ink.through(&onto));
+            }
+        }
         soften(&mut layer, sigma * small, shadow.color);
         let paint = |blend_mode| PixmapPaint {
             opacity: 1.0,

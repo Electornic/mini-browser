@@ -1,5 +1,6 @@
 //! Fills, strokes and compositing: canvas calls as `tiny-skia` ones.
 
+use std::borrow::Cow;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -9,8 +10,8 @@ use tiny_skia::{
 };
 
 use super::clip::ClipMask;
-use super::path::{CanvasPath, stroke_outline};
-use super::picture::Ink;
+use super::path::{Area, CanvasPath, stroke_outline};
+use super::picture::{Ink, Piece, Placed};
 use super::{Canvas2d, LineStyle, PaintSlot};
 
 /// `globalCompositeOperation`.
@@ -97,18 +98,32 @@ impl<'a> Target<'a> {
 
     /// `path` in the pixmap's pixels.
     pub(super) fn fill(&mut self, path: &Path, rule: FillRule, ink: &Ink<'_>) {
-        let within = ink.within.as_ref().and_then(|within| {
-            let mut mask = match self.clip {
-                Some(clip) => clip.clone(),
-                None => {
-                    let mut mask = Mask::new(self.pixmap.width(), self.pixmap.height())?;
-                    mask.fill_path(within, FillRule::Winding, true, Transform::identity());
-                    return Some(mask);
-                }
-            };
-            mask.intersect_path(within, FillRule::Winding, true, Transform::identity());
-            Some(mask)
-        });
+        let (width, height) = (self.pixmap.width(), self.pixmap.height());
+        let within = match &ink.within {
+            None => None,
+            Some(band) => {
+                let mask = band.outline(width, height).and_then(|band| {
+                    let (rule, whole) = (FillRule::Winding, Transform::identity());
+                    Some(match self.clip {
+                        Some(clip) => {
+                            let mut mask = clip.clone();
+                            mask.intersect_path(&band, rule, true, whole);
+                            mask
+                        }
+                        None => {
+                            let mut mask = Mask::new(width, height)?;
+                            mask.fill_path(&band, rule, true, whole);
+                            mask
+                        }
+                    })
+                });
+                // None of it is in sight.
+                let Some(mask) = mask else {
+                    return;
+                };
+                Some(mask)
+            }
+        };
         let paint = tiny_skia::Paint {
             shader: ink.shader.clone(),
             blend_mode: self.blend,
@@ -220,12 +235,31 @@ impl Canvas2d {
         if self.state.matrix.inverse().is_none() {
             return;
         }
-        self.paint_path(path, fill_rule(even_odd), PaintSlot::Fill, 1.0);
+        self.paint_path(path, fill_rule(even_odd), PaintSlot::Fill, 1.0, &[]);
+    }
+
+    /// A line of text: its letters and its colour glyphs, as one shape (it
+    /// is composited, and casts its shadow, once).
+    pub(super) fn paint_text(&mut self, letters: &CanvasPath, slot: PaintSlot, glyphs: &[Placed]) {
+        if self.state.matrix.inverse().is_none() {
+            return;
+        }
+        match slot {
+            PaintSlot::Fill => self.paint_path(letters, FillRule::Winding, slot, 1.0, glyphs),
+            PaintSlot::Stroke => self.stroke_with(letters, glyphs),
+        }
     }
 
     /// Fill `path` (canvas pixels) with one of the paints, `coverage` on top
-    /// of its alpha.
-    fn paint_path(&mut self, path: &CanvasPath, rule: FillRule, slot: PaintSlot, coverage: f32) {
+    /// of its alpha; `glyphs` go with it.
+    fn paint_path(
+        &mut self,
+        path: &CanvasPath,
+        rule: FillRule,
+        slot: PaintSlot,
+        coverage: f32,
+        glyphs: &[Placed],
+    ) {
         let paint = match slot {
             PaintSlot::Fill => &self.state.fill,
             PaintSlot::Stroke => &self.state.stroke,
@@ -236,20 +270,29 @@ impl Canvas2d {
             self.state.alpha * coverage,
             self.state.smooth,
             &self.state.matrix,
-            self.size(),
         );
-        self.fill_with(path, rule, ink.as_ref());
+        let letters = Piece {
+            path: Cow::Borrowed(path),
+            rule,
+            ink,
+        };
+        let alpha = self.state.alpha * paint.strength();
+        let pieces: Vec<_> = std::iter::once(letters)
+            .chain(glyphs.iter().map(|glyph| self.piece(glyph, alpha)))
+            .collect();
+        self.fill_with(&pieces);
     }
 
-    /// Fill `path` (canvas pixels), its shadow first.
-    pub(super) fn fill_with(&mut self, path: &CanvasPath, rule: FillRule, ink: Option<&Ink<'_>>) {
-        if let Some(ink) = ink {
-            self.cast_shadow(path, rule, ink);
-        }
-        let outline = self.outline(path);
+    /// Fill `pieces` as one shape, its shadow first.
+    pub(super) fn fill_with(&mut self, pieces: &[Piece<'_>]) {
+        self.cast_shadow(pieces);
+        let outlines: Vec<_> = pieces
+            .iter()
+            .filter_map(|piece| Some((self.outline(&piece.path)?, piece.rule, piece.ink.as_ref()?)))
+            .collect();
         self.composite(|target| {
-            if let (Some(outline), Some(ink)) = (&outline, ink) {
-                target.fill(outline, rule, ink);
+            for (outline, rule, ink) in &outlines {
+                target.fill(outline, *rule, ink);
             }
         });
     }
@@ -257,6 +300,10 @@ impl Canvas2d {
     /// `path` (canvas pixels) stroked with the stroke style. The pen is
     /// round in user space: a scaled context draws a scaled line.
     pub fn stroke(&mut self, path: &CanvasPath) {
+        self.stroke_with(path, &[]);
+    }
+
+    fn stroke_with(&mut self, path: &CanvasPath, glyphs: &[Placed]) {
         // A line under a pixel wide is drawn a pixel wide and that much
         // fainter: its own edges would fall between the samples.
         let scale = tiny_skia::PathStroker::compute_resolution_scale(&self.state.matrix.to_skia());
@@ -274,6 +321,7 @@ impl Canvas2d {
             FillRule::Winding,
             PaintSlot::Stroke,
             coverage,
+            glyphs,
         );
     }
 
@@ -283,8 +331,14 @@ impl Canvas2d {
     fn stroke_path(&self, path: &CanvasPath, line: &LineStyle) -> Option<Option<CanvasPath>> {
         let m = self.state.matrix;
         let inverse = m.inverse()?;
-        let size = (self.width, self.height);
-        Some(stroke_outline(path, line, &m, &inverse, size))
+        let canvas = Area {
+            low: (0.0, 0.0),
+            high: (f64::from(self.width), f64::from(self.height)),
+        };
+        let seen: Vec<_> = std::iter::once(canvas)
+            .chain(self.state.shadow.source(&canvas))
+            .collect();
+        Some(stroke_outline(path, line, &m, &inverse, &seen))
     }
 
     /// `isPointInStroke`: `p` in canvas pixels.
