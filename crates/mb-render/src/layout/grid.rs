@@ -422,17 +422,19 @@ pub(super) fn layout_grid_children<'a>(
             if !grew {
                 break;
             }
-            // Only the planned increases become contributions.
+            // Only the planned increases become contributions — every one,
+            // however small (a 9px item over 1,000 rows plans 0.009 each);
+            // the tolerance is on what an item still lacks, above.
             for i in 0..n_rows {
-                if planned[i] > base_heights[i] + 0.01 {
+                if planned[i] > base_heights[i] {
                     natural_row_heights[i] = natural_row_heights[i].max(planned[i]);
                 }
             }
             let resolved = base_rows(&natural_row_heights);
             let mut filled = false;
             for i in 0..n_rows {
-                if planned[i] > base_heights[i] + 0.01
-                    && resolved[i] + 0.01 < planned[i]
+                if planned[i] > base_heights[i]
+                    && resolved[i] < planned[i] - planned[i].abs() * 1e-5
                     && !full[i]
                 {
                     full[i] = true;

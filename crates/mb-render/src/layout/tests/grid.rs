@@ -820,3 +820,18 @@ fn grid_row_span_in_a_fixed_height_grid_ignores_heights_a_fixed_floor_drops() {
     let layout = layout_tree(&styled, 800.0);
     assert_eq!(layout.children[1].dimensions.content.y, 120.0);
 }
+
+#[test]
+fn grid_row_span_over_many_rows_keeps_its_small_shares() {
+    // Codex #78 6th: a 9px item over 1,000 implicit rows plans 0.009px a
+    // row; those shares still add up to the item's 9px.
+    let styled = styled_root(
+        r#"<div id="g"><div class="span"></div></div>"#,
+        r#"
+                #g { display: grid; grid-template-columns: [a] 100px; width: 100px; }
+                .span { grid-row: span 1000; height: 9px; }
+            "#,
+    );
+    let layout = layout_tree(&styled, 800.0);
+    assert!((layout.dimensions.content.height - 9.0).abs() < 0.01);
+}
