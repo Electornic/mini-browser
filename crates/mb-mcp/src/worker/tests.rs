@@ -1277,7 +1277,17 @@ fn a_page_that_panics_the_rebuilt_browser_too_leaves_a_working_one() {
     // The start site is no way out either: it isn't opened.
     worker.options.start_url = Some(format!("{}/", base.replace("127.0.0.1", "localhost")));
     let site = worker.browser().state().site_left();
-    assert!(!worker.rebuild(site, |_| panic!("the same page again")));
+    // The window isn't `--viewport` wide any more: the page is tried at the
+    // size the next frame has.
+    worker.browser().set_viewport(400, 300);
+    let mut tried_at = None;
+    let opened = worker.rebuild(site, |browser| {
+        tried_at = Some(browser.viewport());
+        panic!("the same page again")
+    });
+    assert!(!opened);
+    assert_eq!(tried_at, Some((400, 300)));
+    assert_eq!(worker.browser().viewport(), (400, 300));
     assert!(worker.browser().state().current_url.is_none());
     let Reply::Error(report) = worker.process(&Request::Navigate {
         url: format!("{}/x", base.replace("127.0.0.1", "localhost")),
