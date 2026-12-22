@@ -623,59 +623,57 @@ fn blit_swash_mask(
     }
 }
 
+/// The pixels of a swash colour glyph (`SwashContent::Color`), row by row.
+/// They are RGBA. A picture's (`sbix`, `CBDT`) are as its PNG has them; one
+/// drawn from layers (`COLR`) comes with the alpha multiplied in, which is
+/// undone here.
+fn color_glyph_pixels(image: &cosmic_text::SwashImage) -> impl Iterator<Item = Color> {
+    // cosmic-text doesn't export the type of `source` to match on.
+    let layers = format!("{:?}", image.source).starts_with("ColorOutline");
+    image
+        .data
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(move |&[r, g, b, a]| {
+            let plain = |c: u8| match a {
+                1..=254 if layers => (u32::from(c) * 255 / u32::from(a)).min(255) as u8,
+                _ => c,
+            };
+            Color {
+                r: plain(r),
+                g: plain(g),
+                b: plain(b),
+                a,
+            }
+        })
+}
+
 // Paint a swash color glyph (e.g. emoji from CBDT/sbix/COLR-CPAL tables).
-// Pixels arrive as 32-bit BGRA with **premultiplied alpha**, so the source-over
-// equation is `out = src + bg * (255 - a) / 255` — no further multiplication
-// of the source channels is needed. The TextCommand's `color` is intentionally
-// ignored: a colored glyph carries its own pixel colors, and tinting it would
-// drain the chroma that makes the emoji recognisable.
+// The TextCommand's `color` is intentionally ignored: a colored glyph carries
+// its own pixel colors, and tinting it would drain the chroma that makes the
+// emoji recognisable.
 fn blit_swash_color(
     pixmap: &mut Pixmap,
     image: &cosmic_text::SwashImage,
     physical: &PhysicalGlyph,
     scissor: Scissor,
 ) {
-    let img_w = image.placement.width as usize;
-    let img_h = image.placement.height as usize;
+    let img_w = image.placement.width as i32;
+    if img_w == 0 {
+        return;
+    }
     let dx0 = physical.x + image.placement.left;
     let dy0 = physical.y - image.placement.top;
 
     let stride = pixmap.width() as usize;
     let data = pixmap.data_mut();
-    for row in 0..img_h {
-        for col in 0..img_w {
-            let i = (row * img_w + col) * 4;
-            let b = image.data[i] as u32;
-            let g = image.data[i + 1] as u32;
-            let r = image.data[i + 2] as u32;
-            let a = image.data[i + 3] as u32;
-            if a == 0 {
-                continue;
-            }
-            let px = dx0 + col as i32;
-            let py = dy0 + row as i32;
-            if px < scissor.x0 || py < scissor.y0 || px >= scissor.x1 || py >= scissor.y1 {
-                continue;
-            }
-            let off = (py as usize * stride + px as usize) * 4;
-            if a == 255 {
-                data[off] = r as u8;
-                data[off + 1] = g as u8;
-                data[off + 2] = b as u8;
-                data[off + 3] = 255;
-            } else {
-                let inv = 255 - a;
-                let bg_r = data[off] as u32;
-                let bg_g = data[off + 1] as u32;
-                let bg_b = data[off + 2] as u32;
-                let out_r = (r + bg_r * inv / 255).min(255);
-                let out_g = (g + bg_g * inv / 255).min(255);
-                let out_b = (b + bg_b * inv / 255).min(255);
-                data[off] = out_r as u8;
-                data[off + 1] = out_g as u8;
-                data[off + 2] = out_b as u8;
-                data[off + 3] = 255;
-            }
+    for (i, pixel) in (0..).zip(color_glyph_pixels(image)) {
+        let px = dx0 + i % img_w;
+        let py = dy0 + i / img_w;
+        let shown = px >= scissor.x0 && py >= scissor.y0 && px < scissor.x1 && py < scissor.y1;
+        if pixel.a > 0 && shown {
+            blend_pixel_bytes(data, (py as usize * stride + px as usize) * 4, pixel);
         }
     }
 }
