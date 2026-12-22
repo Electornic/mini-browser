@@ -1054,11 +1054,15 @@ impl Worker {
     // A new browser that comes from `site`, on the page `reopen` opens — or
     // on a blank page when that one panics the engine again. Never on
     // `--start-url`: one more page that may panic, and one more site to come
-    // from. Returns whether a page is open.
+    // from. At the window's size now, so that a page that panics the engine
+    // at that size does it here and not in the window's next frame. Returns
+    // whether a page is open.
     fn rebuild(&mut self, site: Option<Url>, reopen: impl FnOnce(&mut AgentBrowser)) -> bool {
         let agent = self.options.agent.clone();
+        let (width, height) = self.browser.viewport();
         let blank = || {
             let mut browser = AgentBrowser::new(agent.clone());
+            browser.set_viewport(width, height);
             if let Some(site) = &site {
                 browser.state_mut().continue_from(site.clone());
             }
