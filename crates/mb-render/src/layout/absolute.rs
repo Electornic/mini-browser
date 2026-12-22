@@ -8,9 +8,12 @@
 // are the entry shim in mod.rs and this module itself.
 
 use super::{
-    BoxType, LayoutBox, Rect, block::layout_node, box_is_absolute, box_is_fixed, box_is_positioned,
-    box_styled_node, clamp_height, definite_height, establishes_fixed_containing_block,
-    has_percent, inline::is_replaced, length_like, length_value, outer_rect, shift_layout_subtree,
+    BoxType, LayoutBox, Rect,
+    block::{float_width, layout_node, layout_out_of_flow_in_block},
+    box_is_absolute, box_is_fixed, box_is_positioned, box_styled_node, clamp_height,
+    content_width_value, definite_height, establishes_fixed_containing_block, has_percent,
+    inline::is_replaced,
+    is_table_container, length_like, length_value, outer_rect, shift_layout_subtree,
     with_containing_block_height,
 };
 use crate::{
@@ -26,10 +29,25 @@ pub(super) struct ContainingBlock {
     pub(super) height: f32,
 }
 
+/// How many boxes [`widen_squeezed`] lays out again inside one another.
+const MAX_NESTED_WIDENINGS: u32 = 4;
+
 pub(super) fn reposition_absolutes(
     layout_box: &mut LayoutBox,
     cb: ContainingBlock,
     fixed_cb: ContainingBlock,
+) {
+    reposition(layout_box, cb, fixed_cb, cb.width, 0);
+}
+
+/// `parent_width` is the content width of the box's parent, `widened` how
+/// many boxes around it [`widen_squeezed`] laid out again.
+fn reposition(
+    layout_box: &mut LayoutBox,
+    cb: ContainingBlock,
+    fixed_cb: ContainingBlock,
+    parent_width: f32,
+    mut widened: u32,
 ) {
     let resolution_cb = if box_is_fixed(layout_box) {
         Some(fixed_cb)
@@ -41,6 +59,9 @@ pub(super) fn reposition_absolutes(
     // The box's own height first (compat round 5 4c): its descendants'
     // containing block is its padding box.
     if let Some(target_cb) = resolution_cb {
+        if widened < MAX_NESTED_WIDENINGS && widen_squeezed(layout_box, target_cb, parent_width) {
+            widened += 1;
+        }
         resolve_percent_height(layout_box, target_cb);
         resolve_inset_height(layout_box, target_cb);
     }
@@ -63,8 +84,9 @@ pub(super) fn reposition_absolutes(
             fixed_cb
         };
 
+    let width = layout_box.dimensions.content.width;
     for child in &mut layout_box.children {
-        reposition_absolutes(child, child_cb, child_fixed_cb);
+        reposition(child, child_cb, child_fixed_cb, width, widened);
     }
 
     if let Some(target_cb) = resolution_cb {
@@ -73,6 +95,56 @@ pub(super) fn reposition_absolutes(
             shift_layout_subtree(layout_box, delta_x, delta_y);
         }
     }
+}
+
+/// Pass 1 fits an absolutely positioned box of `auto` width into its in-flow
+/// parent, but the room it has is its containing block's (CSS 2.1 §10.3.7).
+/// A parent narrower than that squeezed it — one that only holds a float
+/// with nothing in flow has no width at all, and the text broke after every
+/// letter. Such a box is laid out again at the width it wants there; so is
+/// one with a `%` width of no width at all (`%` of a parent that has some
+/// stays as pass 1 resolved it).
+fn widen_squeezed(layout_box: &mut LayoutBox, cb: ContainingBlock, parent_width: f32) -> bool {
+    let Some(node) = box_styled_node(layout_box) else {
+        return false;
+    };
+    let outer = outer_rect(layout_box);
+    if cb.width <= parent_width + 0.5
+        || outer.width + 0.5 < parent_width
+        || matches!(node.node_type, NodeType::Text(_))
+        || is_replaced(node)
+        || is_table_container(node)
+    {
+        return false;
+    }
+    let left = length_value(node, "left", cb.width);
+    let right = length_value(node, "right", cb.width);
+    let percent = parent_width <= 0.5 && has_percent(node, "width");
+    if left.is_some() && right.is_some() && !percent {
+        return false;
+    }
+    let taken = left.or(right).unwrap_or(outer.x - cb.x);
+    let available = if percent {
+        cb.width
+    } else {
+        cb.width - taken.max(0.0)
+    };
+    if !available.is_finite() || available <= parent_width + 0.5 {
+        return false;
+    }
+    let wanted = if percent {
+        content_width_value(node, "width", available)
+    } else {
+        float_width(node, available)
+    };
+    if wanted.is_none_or(|width| width <= layout_box.dimensions.content.width + 0.5) {
+        return false;
+    }
+    let relaid = with_containing_block_height(Some(cb.height), || {
+        layout_out_of_flow_in_block(node, outer.x, outer.y, available)
+    });
+    *layout_box = relaid;
+    true
 }
 
 /// An absolutely positioned box's `height` / `min-height` / `max-height`
