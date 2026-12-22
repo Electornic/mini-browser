@@ -206,6 +206,9 @@ WPT 퍼센트(CSS 레이아웃)와는 겹치지 않는다. 이 조사가 찾은 
 
 `survey10-dom-prototypes`: 모든 모듈·감싸기(스크립트 삽입·custom element 반응·`*AttributeNS`) 뒤에 마지막으로, 트리 메서드(`appendChild`·`removeChild`·`insertBefore`·`replaceChild`·`cloneNode`)를 `Node.prototype` 으로, 속성·선택자·기하·스크롤·`id`/`className`/`classList`/`children`/`innerHTML` 등을 `Element.prototype` 으로 **옮긴다**(같은 함수·접근자를 한 칸 위로 — 요소가 찾는 멤버는 전과 같다). `webkitMatchesSelector` 는 `matches` 와 같은 것. HTML 전용(`style`·`dataset`·`offset*`·`click`/`focus`·`on*`·폼 반영)과 노드 종류마다 값이 다른 `nodeType`·`nodeName`·`nodeValue`·`textContent`·`parentElement` 는 그대로 둔다. 이제 페이지 폴리필이 `Node.prototype`·`Element.prototype` 을 고치면 요소에 실제로 닿는다 — 그래서 코퍼스에 넓게 영향을 줄 수 있어 **머지 전에 맥북으로 잰다**. 테스트 2066 → 2067, WPT(클라우드 1,199) 그대로.
 
+### dom-if "already constructed" 고침 (2026-12-22 — 사용자 "쭉해놓고 밤에 한번에 테스트")
+
+`survey10-ce-construct`: 엔진은 custom element 업그레이드의 "construction stack" 을 모든 정의가 하나로 썼다. 업그레이드 중인 생성자가 `super()` 뒤에 **다른 종류의** custom element 를 만들면(`document.createElement('x-b')`·`new B()`) 맨 위가 이미 "already constructed" 라 던졌다(youtube Polymer `dom-if` ×2, s10-5). HTML 처럼 정의마다 스택을 둔다(`def.construction`). 같은 정의 안에서 `super()` 를 두 번 부르는 것은 여전히 던진다. 테스트 2067 → 2068. youtube 에서 사라지는지는 밤 측정(`s10-6`)에서 본다.
 
 ### `document.write` 고침 (2026-12-22 — A6, 밤 측정 전에 해 둘 일)
 
