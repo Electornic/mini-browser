@@ -229,6 +229,31 @@ fn paragraph_separators_between_directions_do_not_panic() {
     }
 }
 
+/// Only text that could panic is changed: elsewhere a line still breaks at
+/// a separator, and U+2029 still ends an override before it.
+#[test]
+fn separators_keep_their_line_breaks() {
+    fonts();
+    for second in ["line", "שלום"] {
+        for separator in ['\u{1c}', '\u{1d}', '\u{1e}', '\u{85}', '\u{2029}'] {
+            let text = format!("aaaa{separator}{second}");
+            let starts = render::wrap_line_starts(&text, 16.0, 50.0, None, 400, false).unwrap();
+            // Beside the separator, whichever line that one is on.
+            let beside = 4..=4 + separator.len_utf8();
+            assert!(
+                starts.len() == 2 && beside.contains(&starts[1]),
+                "{text:?} {starts:?}"
+            );
+        }
+    }
+    let one_paragraph = mb_render::font_system::one_paragraph;
+    assert_eq!(
+        one_paragraph("\u{202e}abc\u{2029}def"),
+        "\u{202e}abc\u{2029}def"
+    );
+    assert_eq!(one_paragraph("abc\u{2029}שלום"), "abc\u{2028}שלום");
+}
+
 /// The shared font system outlives the browser that panicked while it held
 /// the lock: text must still shape with the real fonts afterwards.
 #[test]

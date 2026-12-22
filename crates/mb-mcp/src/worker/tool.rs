@@ -13,8 +13,11 @@ pub(crate) enum ToolError {
     NotDone((String, String)),
     /// The person declined to fill in the field handed to them.
     HandoffDeclined,
-    /// The engine panicked; the browser was rebuilt.
-    Crashed,
+    /// The engine panicked; the browser was rebuilt, on the same page if
+    /// that one opened again.
+    Crashed {
+        reopened: bool,
+    },
     /// Another call is waiting for the person (approval / password).
     Busy(Waiting),
     /// This call waited a while; the question is still on screen.
@@ -32,7 +35,7 @@ impl ToolError {
             ToolError::TakenOver(_) => "taken_over",
             ToolError::NotDone(_) => "approval_denied",
             ToolError::HandoffDeclined => "handoff_declined",
-            ToolError::Crashed => "engine_crashed",
+            ToolError::Crashed { .. } => "engine_crashed",
             ToolError::Busy(Waiting::Approval { .. }) => "approval_pending",
             ToolError::Busy(Waiting::Handoff { .. } | Waiting::TakenOver { .. }) => {
                 "handoff_pending"
@@ -56,8 +59,11 @@ impl ToolError {
             ToolError::HandoffDeclined => {
                 "The person watching declined to fill in that field.".into()
             }
-            ToolError::Crashed => {
+            ToolError::Crashed { reopened: true } => {
                 "The browser engine crashed and was restarted on the same URL.".into()
+            }
+            ToolError::Crashed { reopened: false } => {
+                "The browser engine crashed and was restarted without a page.".into()
             }
             ToolError::Paused => {
                 "The person watching paused the agent from the browser window; nothing was done."
@@ -99,7 +105,12 @@ impl ToolError {
                 "Do not retry or look for a workaround; report this to the user."
             }
             ToolError::HandoffDeclined => "Ask the user how they want to proceed.",
-            ToolError::Crashed => "Call `observe` to see the reloaded page; form input was lost.",
+            ToolError::Crashed { reopened: true } => {
+                "Call `observe` to see the reloaded page; form input was lost."
+            }
+            ToolError::Crashed { reopened: false } => {
+                "No page is open now. The page you asked for may crash the engine again: navigate to a different one, or tell the user."
+            }
             ToolError::Busy(_) => {
                 "Repeat the call that is waiting (same tool, same arguments) to keep waiting for the answer, or tell the user what they need to do in the window."
             }

@@ -6,6 +6,8 @@
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
 use std::time::Duration;
@@ -14,11 +16,21 @@ use serde_json::{Value, json};
 
 const TIMEOUT: Duration = Duration::from_secs(20);
 
+// Text that panics cosmic-text 0.19 while a line of it wraps (not the
+// paragraphs of `/two-ways`): the engine crash the tests need.
+fn crashing_page() -> String {
+    let turns = "\u{202b}\u{202a}".repeat(63);
+    let words = "aaaa bbbb cccc ".repeat(40);
+    format!("<html><body><p>{turns}{words}</p></body></html>")
+}
+
 fn fixture_server() -> String {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
+    let flips = Arc::new(AtomicUsize::new(0));
     thread::spawn(move || {
         for stream in listener.incoming().flatten() {
+            let flips = flips.clone();
             thread::spawn(move || {
                 let mut stream = stream;
                 let mut reader = BufReader::new(stream.try_clone().unwrap());
@@ -31,7 +43,11 @@ fn fixture_server() -> String {
                         break;
                     }
                 }
+                let crashing = crashing_page();
                 let body = match path.as_str() {
+                    "/crash" => &crashing,
+                    // Harmless the first time only.
+                    "/flip" if flips.fetch_add(1, Ordering::SeqCst) > 0 => &crashing,
                     "/" => {
                         "<html><head><title>Home</title></head><body><h1>Hello agent</h1><a href=\"/next\">Next page</a></body></html>"
                     }
@@ -68,8 +84,13 @@ struct Client {
 
 impl Client {
     fn start() -> Self {
+        Self::start_with(&[])
+    }
+
+    fn start_with(args: &[&str]) -> Self {
         let mut child = Command::new(env!("CARGO_BIN_EXE_mb-mcp"))
             .args(["--viewport", "800x600"])
+            .args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -334,6 +355,25 @@ fn a_page_with_text_running_both_ways_does_not_crash_the_engine() {
     let result = client.call("navigate", json!({ "url": format!("{base}/two-ways") }));
     assert_ne!(result["isError"], json!(true), "{result}");
     assert!(texts(&result)[1].contains("Next page"), "{result}");
+    assert!(client.close().success());
+}
+
+#[test]
+fn a_page_that_always_crashes_the_engine_is_left_for_a_blank_one() {
+    let base = fixture_server();
+    let start = format!("{base}/flip");
+    let mut client = Client::start_with(&["--start-url", &start]);
+    for url in [start, format!("{base}/crash")] {
+        let crashed = client.call("navigate", json!({ "url": url }));
+        let report = error_of(&crashed);
+        assert_eq!(report["error"], "engine_crashed", "{report}");
+        let said = report["message"].as_str().unwrap();
+        assert!(said.contains("without a page"), "{said}");
+        let seen = client.call("observe", json!({}));
+        assert!(texts(&seen)[0].contains("(none)"), "{seen}");
+        let next = client.call("navigate", json!({ "url": format!("{base}/next") }));
+        assert_ne!(next["isError"], json!(true), "{next}");
+    }
     assert!(client.close().success());
 }
 

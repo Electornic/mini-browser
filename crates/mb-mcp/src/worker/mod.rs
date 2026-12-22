@@ -1038,7 +1038,7 @@ impl Worker {
                     .map(|u| u.to_string());
                 let site = self.browser.state().site_left();
                 eprintln!("[mb-mcp] engine panicked handling {request:?}; rebuilding");
-                self.rebuild(site, |browser| {
+                let reopened = self.rebuild(site, |browser| {
                     if let Some(url) = last_url {
                         let _ = browser.navigate(&url);
                     }
@@ -1046,26 +1046,30 @@ impl Worker {
                 self.parked = None;
                 // The new browser remembers no refusals: nothing to forget.
                 self.refusal = None;
-                Err(ToolError::Crashed)
+                Err(ToolError::Crashed { reopened })
             }
         }
     }
 
     // A new browser that comes from `site`, on the page `reopen` opens — or
-    // on the start page when that page panics the engine again.
-    fn rebuild(&mut self, site: Option<Url>, reopen: impl FnOnce(&mut AgentBrowser)) {
-        let fresh = |options: &Options| {
-            let mut browser = new_browser(options);
+    // on a blank page when that one panics the engine again. Never on
+    // `--start-url`: one more page that may panic, and one more site to come
+    // from. Returns whether a page is open.
+    fn rebuild(&mut self, site: Option<Url>, reopen: impl FnOnce(&mut AgentBrowser)) -> bool {
+        let agent = self.options.agent.clone();
+        let blank = || {
+            let mut browser = AgentBrowser::new(agent.clone());
             if let Some(site) = &site {
                 browser.state_mut().continue_from(site.clone());
             }
             browser
         };
-        self.browser = fresh(&self.options);
+        self.browser = blank();
         if catch_unwind(AssertUnwindSafe(|| reopen(&mut self.browser))).is_err() {
             eprintln!("[mb-mcp] the page panicked the engine again; starting on a blank page");
-            self.browser = fresh(&self.options);
+            self.browser = blank();
         }
+        self.browser.state().current_url.is_some()
     }
 
     // Turn a result into the reply: error reports with repeat counting,
