@@ -50,7 +50,7 @@ pub(crate) mod text;
 use tiny_skia::{Color as TsColor, Pixmap};
 
 use gradient::fill_gradient;
-use image::draw_image;
+use image::{draw_canvas, draw_image};
 use shadow::fill_box_shadow;
 use shapes::{fill_rounded_border, fill_rounded_rect, fill_solid_rect};
 use text::draw_text;
@@ -281,6 +281,15 @@ fn rasterize_command(
                 svg::draw_svg(pixmap, svg, transform)
             }
         }
+        DisplayCommand::Canvas(canvas) => {
+            if clipped {
+                crop(pixmap, canvas.rect, transform, scissor, |sub, offset| {
+                    draw_canvas(sub, canvas, offset)
+                });
+            } else {
+                draw_canvas(pixmap, canvas, transform)
+            }
+        }
         DisplayCommand::Gradient(gradient) => {
             if clipped {
                 crop(pixmap, gradient.rect, transform, scissor, |sub, offset| {
@@ -374,6 +383,7 @@ fn command_bounds(command: &DisplayCommand, transform: Affine) -> Option<Rect> {
         DisplayCommand::RoundedBorder(border) => border.rect,
         DisplayCommand::Gradient(gradient) => gradient.rect,
         DisplayCommand::Svg(svg) => svg.rect,
+        DisplayCommand::Canvas(canvas) => canvas.rect,
         DisplayCommand::Image(image) => Rect {
             x: image.x,
             y: image.y,

@@ -53,3 +53,8 @@
 
 ### float 폭과 줄바꿈 (호환성 3차 3d)
 - 블록 흐름의 `width:auto` float 는 shrink-to-fit(`block.rs::float_width` → `inline_block_shrink_to_fit_width`)으로 폭을 정한 뒤 `layout_node_sized` 로 **블록 의미 그대로** 배치한다 — out-of-flow 처럼 `layout_inline_block_node` 로 놓지 말 것(자식을 단순히 쌓아 float 안의 float·`clear` 를 잃는다). 놓는 자리는 `block::FloatBox::place` 하나다(아래 절). 측정은 자식의 `%` 폭을 가용 폭의 %로 읽는다(Chrome 은 크기 탐색에서 auto) — kakaocorp Slick 캐러셀이 세로로 쌓이는 원인, 후속.
+
+### `<canvas>` 는 그림처럼 놓인다 (2026-12-22)
+
+- 원래 크기가 `width`/`height` 속성(기본 300×150, 음수·글자는 기본값)인 대체 요소다. 속성은 CSS 크기로 옮기지 않는다 — `style="width:200px"` 만 있으면 높이는 비율에서 나온다. 레이아웃 전의 `getComputedStyle` 도 이 크기를 준다.
+- 안의 내용(옛 브라우저용 대체 글)은 스타일 트리에서 빠진다. DOM 에는 그대로 있다.
