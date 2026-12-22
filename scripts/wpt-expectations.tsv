@@ -1,4 +1,4 @@
-# WPT reftest expectations — scripts/wpt-reftest.sh update wpt-iframe (WPT 74846a081d792ea143b2ec6861b4f4e2abed79ca).
+# WPT reftest expectations — scripts/wpt-reftest.sh update iframe-8 (WPT 74846a081d792ea143b2ec6861b4f4e2abed79ca).
 # path<TAB>status. Regenerate with update, never by hand (docs/wpt-reftest.md).
 css/css-flexbox/abspos/abspos-autopos-htb-ltr.html	PASS
 css/css-flexbox/abspos/abspos-autopos-htb-rtl.html	PASS
@@ -425,7 +425,7 @@ css/css-flexbox/flexbox-baseline-multi-line-horiz-004.html	FAIL
 css/css-flexbox/flexbox-baseline-multi-line-vert-001.html	FAIL
 css/css-flexbox/flexbox-baseline-multi-line-vert-002.html	FAIL
 css/css-flexbox/flexbox-baseline-nested-001.html	PASS
-css/css-flexbox/flexbox-baseline-single-item-001a.html	FAIL
+css/css-flexbox/flexbox-baseline-single-item-001a.html	PASS
 css/css-flexbox/flexbox-baseline-single-item-001b.html	FAIL
 css/css-flexbox/flexbox-basic-block-horiz-001.xhtml	FAIL
 css/css-flexbox/flexbox-basic-block-horiz-001v.xhtml	FAIL
