@@ -38,6 +38,18 @@ pub struct LoadedImage {
     /// display command that draws the picture instead of copying it, and a
     /// view that holds them can be freed on another thread.
     pub pixels: std::sync::Arc<Vec<u32>>,
+    pub access: ImageAccess,
+}
+
+/// Which pages may read an image's pixels back (a `<canvas>` it is drawn
+/// on): what its response said.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ImageAccess {
+    /// Where the response came from when redirects led away from the
+    /// image's own URL.
+    pub redirected_to: Option<Url>,
+    /// `Access-Control-Allow-Origin`.
+    pub allow_origin: Option<String>,
 }
 
 impl LoadedImage {
@@ -95,7 +107,17 @@ pub fn decode_image(url: Url, bytes: &[u8]) -> Result<LoadedImage, ResourceError
         height: height as usize,
         natural: None,
         pixels: std::sync::Arc::new(pixels),
+        access: ImageAccess::default(),
     })
+}
+
+/// RGB bytes as a JPEG file, `quality` 1–100 (`canvas.toDataURL`).
+pub fn encode_jpeg(rgb: &[u8], width: u32, height: u32, quality: u8) -> Option<Vec<u8>> {
+    let mut out = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, quality)
+        .encode(rgb, width, height, image::ExtendedColorType::Rgb8)
+        .ok()?;
+    Some(out)
 }
 
 /// [`decode_image`] without a URL — for an image that has none of its own
@@ -266,6 +288,7 @@ fn decode_svg(url: Url, bytes: &[u8]) -> Result<LoadedImage, ResourceError> {
         height: height as usize,
         natural: Some(natural),
         pixels: std::sync::Arc::new(pixels),
+        access: ImageAccess::default(),
     })
 }
 

@@ -743,3 +743,27 @@ fn a_pages_pictures_are_asked_for_once() {
         Some(1)
     );
 }
+
+/// Each document has its own NodeIds: the page's drawing must not land on a
+/// frame's `<canvas>` that happens to have the same one.
+#[test]
+fn a_pages_canvas_doesnt_show_in_its_frames() {
+    let mut b = browser(ApproveMode::Auto);
+    let shell = "<!doctype html><html><head></head><body><canvas width=20 height=20></canvas>";
+    let page = format!(
+        "{shell}<iframe srcdoc='{shell}</body></html>'></iframe><script>\
+         document.querySelector('canvas').getContext('2d').fillRect(0, 0, 9, 9);</script></body></html>"
+    );
+    b.state_mut().current_url = mb_page::net::Url::parse("http://a.test/").ok();
+    b.state_mut()
+        .install_document(page, String::new(), Default::default());
+    b.observe(&full());
+    let commands = b.human_frame(&mb_page::input::WindowInput::default());
+    let mut drawn = Vec::new();
+    walk_commands(&commands, &mut |c| {
+        if let DisplayCommand::Canvas(canvas) = c {
+            drawn.push(canvas.bitmap.is_some());
+        }
+    });
+    assert_eq!(drawn, [true, false]);
+}

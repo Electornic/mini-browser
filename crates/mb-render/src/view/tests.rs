@@ -146,6 +146,7 @@ fn view_with_image(html_source: &str, css_source: &str) -> DocumentView {
         width: 2,
         height: 2,
         pixels: std::sync::Arc::new(vec![0x0000_00ff; 4]),
+        access: Default::default(),
     };
     let images = HashMap::from([("http://t/a.png".to_string(), image)]);
     build_document_view(
@@ -1372,6 +1373,7 @@ fn painting_a_picture_shares_its_pixels() {
         width: 2,
         height: 2,
         pixels: std::sync::Arc::clone(&pixels),
+        access: Default::default(),
     };
     let images = HashMap::from([("http://t/a.png".to_string(), image)]);
     let view = build_document_view(

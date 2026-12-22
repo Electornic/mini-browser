@@ -46,7 +46,7 @@ pub use clip::{
 pub use inline::inline_line_height_px as line_height_px;
 pub(crate) use inline::{inline_line_height_px, text_line_count, text_never_wraps};
 
-pub(crate) use properties::font_family_name;
+pub(crate) use properties::{family_keyword, font_family_name};
 
 // Layout uses a single rectangular box model for both block and simple inline flow.
 // Every node becomes a box with a content rect plus margin/padding/border around it.
@@ -501,6 +501,18 @@ pub(super) fn intrinsic_width(node: &StyledNode) -> Option<f32> {
                 .unwrap_or(200.0);
             Some(transfer_height_limits(node, width))
         }
+        // A `<canvas>` is its bitmap's size (its attributes, else 300×150),
+        // moved by its height and height limits through the ratio as a
+        // picture is.
+        NodeType::Element(element) if element.tag_name == "canvas" => {
+            if length_like(node, "height").is_some_and(|height| !height.has_percent())
+                && let Some(width) = ratio_content_width(node, 0.0)
+            {
+                return Some(width);
+            }
+            let (width, _) = crate::canvas2d::canvas_size(element);
+            Some(transfer_height_limits(node, width as f32))
+        }
         NodeType::Element(element) if element.tag_name == "svg" => {
             Some(properties::svg_intrinsic_size(node, element).0)
         }
@@ -550,6 +562,9 @@ pub(super) fn intrinsic_height(node: &StyledNode) -> f32 {
             attribute_length(element, "height")
                 .or_else(|| images::natural_size(node).map(|(_, height)| height))
                 .unwrap_or(150.0)
+        }
+        NodeType::Element(element) if element.tag_name == "canvas" => {
+            crate::canvas2d::canvas_size(element).1 as f32
         }
         NodeType::Element(element) if element.tag_name == "svg" => {
             properties::svg_intrinsic_size(node, element).1

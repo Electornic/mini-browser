@@ -51,6 +51,7 @@ use selectors::context::{
     SelectorCaches,
 };
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn register_element_hooks(
     ctx: &Ctx<'_>,
     dom: Rc<RefCell<Document>>,
@@ -59,6 +60,7 @@ pub(super) fn register_element_hooks(
     scroll: super::scroll::SharedScroll,
     quota: NodeQuota,
     mutations: SharedObservers,
+    canvases: super::canvas::SharedCanvases,
 ) -> Result<()> {
     let globals = ctx.globals();
 
@@ -449,6 +451,7 @@ pub(super) fn register_element_hooks(
         let dom_g = dom.clone();
         let toggles = details_toggles.clone();
         let mo = recorded.then(|| mutations.clone());
+        let canvas_store = canvases.clone();
         globals.set(
             set_name,
             Func::from(
@@ -473,10 +476,18 @@ pub(super) fn register_element_hooks(
                     // attribute" runs for an equal value too); only an
                     // unchanged view is kept (compat round 8 1a).
                     touch_if_changed(&mut document, nid, &name, old.as_deref(), &value);
+                    let resized = canvas_store
+                        .borrow_mut()
+                        .attribute_written(&document, nid, &name);
                     if let Some(mo) = &mo {
                         mo.borrow_mut().queue_attribute(&document, nid, &name, old);
                         drop(document);
                         mutation::schedule(&ctx, mo);
+                    } else {
+                        drop(document);
+                    }
+                    if resized {
+                        super::canvas::reset_context(&ctx, id);
                     }
                     Ok(())
                 },
@@ -490,6 +501,7 @@ pub(super) fn register_element_hooks(
         let dom_g = dom.clone();
         let toggles = details_toggles.clone();
         let mo = recorded.then(|| mutations.clone());
+        let canvas_store = canvases.clone();
         globals.set(
             remove_name,
             Func::from(move |ctx: Ctx<'_>, id: u32, name: String| -> Result<()> {
@@ -512,10 +524,18 @@ pub(super) fn register_element_hooks(
                 if old.is_some() {
                     // Logged with the value it had (compat round 8 1b).
                     document.touch_attribute(nid, &name, old.as_deref());
+                    let resized = canvas_store
+                        .borrow_mut()
+                        .attribute_written(&document, nid, &name);
                     if let Some(mo) = &mo {
                         mo.borrow_mut().queue_attribute(&document, nid, &name, old);
                         drop(document);
                         mutation::schedule(&ctx, mo);
+                    } else {
+                        drop(document);
+                    }
+                    if resized {
+                        super::canvas::reset_context(&ctx, id);
                     }
                 }
                 Ok(())

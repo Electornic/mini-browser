@@ -712,6 +712,8 @@ fn main() {
 
     // mb-shell's start URL (round 7 0a: the navigation's install), or the
     // pre-0a start path for comparing with round 5.5.
+    // First, for what the page's scripts draw on a canvas while it loads.
+    install_fonts(&[]);
     let load = Instant::now();
     let delayed_before = mb_page::net::survey_stats().delayed;
     let browser = if std::env::var_os("MB_REPLAY_SHELL_LOAD").is_some() {

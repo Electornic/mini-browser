@@ -16,6 +16,7 @@ use ureq::{
 // `Url` and `NetworkError` themselves now live in `mb-dom::url` so the engine
 // can reference them without depending on this fetcher; we re-export here so
 // existing `crate::net::Url` paths keep resolving.
+use mb_dom::resource::ImageAccess;
 pub use mb_dom::url::{NetworkError, Url};
 
 mod cache;
@@ -241,8 +242,12 @@ pub fn is_javascript_mime(content_type: &str) -> bool {
     )
 }
 
-pub fn load_image(url: &Url) -> Result<Vec<u8>, NetworkError> {
-    let response = fetch_as(RequestKind::Image, url, "GET", &[], &[])?.response;
+/// An image's bytes and what its response says about reading them.
+pub fn load_image(url: &Url) -> Result<(Vec<u8>, ImageAccess), NetworkError> {
+    let FetchResult {
+        final_url,
+        response,
+    } = fetch_as(RequestKind::Image, url, "GET", &[], &[])?;
 
     if response.status_code != 200 {
         return Err(NetworkError::HttpStatus(
@@ -259,7 +264,13 @@ pub fn load_image(url: &Url) -> Result<Vec<u8>, NetworkError> {
         ));
     }
 
-    Ok(response.body)
+    let access = ImageAccess {
+        redirected_to: (final_url != *url).then_some(final_url),
+        allow_origin: response
+            .header("access-control-allow-origin")
+            .map(|v| v.trim().to_string()),
+    };
+    Ok((response.body, access))
 }
 
 pub fn fetch(url: &Url) -> Result<FetchResult, NetworkError> {
@@ -1107,7 +1118,7 @@ mod tests {
         });
 
         let url = Url::parse(&format!("http://127.0.0.1:{port}/pixel.png")).unwrap();
-        let bytes = load_image(&url).unwrap();
+        let (bytes, _) = load_image(&url).unwrap();
 
         server.join().unwrap();
         assert!(!bytes.is_empty());
