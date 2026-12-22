@@ -191,6 +191,8 @@ impl Budget {
 pub(super) struct Frames {
     by_node: BTreeMap<NodeId, Frame>,
     budget: Rc<Budget>,
+    /// One changed after it was painted: another frame is due.
+    pub(super) repaint: bool,
 }
 
 impl Frames {
@@ -198,6 +200,7 @@ impl Frames {
     /// own page keeps the one it shares with the page around it).
     pub(super) fn reset(&mut self, embedded: bool) {
         self.by_node.clear();
+        self.repaint = false;
         if !embedded {
             self.budget = Rc::default();
         }
@@ -318,6 +321,7 @@ impl BrowserState {
     /// whose element is gone, hand on `input` (`frame_aim` says whose it
     /// is) and lay out what shows.
     pub(super) fn update_frames(&mut self, view: &DocumentView, input: &WindowInput) {
+        self.frames.repaint = false;
         let slots: Vec<FrameSlot> = render::frame_slots(&view.commands)
             .into_iter()
             .filter(|(_, (width, height))| *width > MIN_SIDE && *height > MIN_SIDE)
@@ -593,6 +597,7 @@ impl BrowserState {
         let frames = Frames {
             by_node: BTreeMap::new(),
             budget: Rc::clone(&self.frames.budget),
+            repaint: false,
         };
         let mut page = BrowserState::first_page(
             HistoryEntry {

@@ -573,6 +573,7 @@ impl BrowserState {
         if self.js.has_animation_frame_callbacks()
             || self.js.has_microtasks_left()
             || self.js.has_pending_resize_observations()
+            || self.frames.repaint
         {
             sooner(Duration::ZERO);
         }

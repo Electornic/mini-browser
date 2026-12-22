@@ -238,7 +238,7 @@ impl BrowserState {
     /// the fragment) is a same-document navigation: browsers don't reload,
     /// they add a history entry and fire `hashchange` — what hash routers
     /// are built on.
-    fn is_same_document_fragment(&self, target: &net::Url) -> bool {
+    pub(super) fn is_same_document_fragment(&self, target: &net::Url) -> bool {
         let Some(current) = &self.current_url else {
             return false;
         };
@@ -247,7 +247,7 @@ impl BrowserState {
         target.contains('#') && without_fragment(&target) == without_fragment(&current)
     }
 
-    fn navigate_to_fragment(&mut self, target: net::Url) {
+    pub(super) fn navigate_to_fragment(&mut self, target: net::Url) {
         let href = target.to_string();
         self.address_input = href.clone();
         self.address_bar_selected = false;

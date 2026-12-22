@@ -58,8 +58,11 @@ impl BrowserState {
         if target.is_empty() || named("_self") {
             return Destination::Here;
         }
-        if let Some(node) = self.frame_named(target) {
-            return Destination::Path(vec![node]);
+        // (A frame can't take a `_word`: those are the keywords'.)
+        if !target.starts_with('_')
+            && let Some(path) = self.frame_named(target)
+        {
+            return Destination::Path(path);
         }
         let Some(embedding) = &self.embedding else {
             // The page has no other windows: every target is itself.
@@ -100,11 +103,18 @@ impl BrowserState {
             .unwrap_or_default()
     }
 
-    /// The first shown frame of this document with `name` (now — a script may
-    /// have named it since it loaded).
-    fn frame_named(&self, name: &str) -> Option<NodeId> {
-        let mut nodes = self.shown_frames().into_iter().map(|(node, _)| node);
-        nodes.find(|&node| self.frame_name(node) == name)
+    /// The way to the first shown frame called `name` in this document or a
+    /// frame of it, in tree order (now — a script may have named it since it
+    /// loaded).
+    fn frame_named(&self, name: &str) -> Option<Vec<NodeId>> {
+        self.shown_frames().into_iter().find_map(|(node, frame)| {
+            if self.frame_name(node) == name {
+                return Some(vec![node]);
+            }
+            let mut path = frame.page.as_ref()?.frame_named(name)?;
+            path.insert(0, node);
+            Some(path)
+        })
     }
 
     /// Take what frame `node`'s document asked for: resolved as far as this
@@ -166,6 +176,9 @@ impl BrowserState {
         let Some(frame) = self.frame_address(path) else {
             return;
         };
+        if kind == GatedKind::Navigate && self.frame_to_fragment(&frame, &url) {
+            return;
+        }
         if self.gate(kind, &url, &request, error_title, Some(frame.clone())) {
             self.load_in_frame(&frame, request);
         }
@@ -196,27 +209,43 @@ impl BrowserState {
         frame: &FrameAddress,
         request: NavigationRequest,
     ) -> bool {
-        if frame.generation != self.document_generation {
-            return false;
-        }
         let guard = self.hop_guard();
-        let Some((&(node, serial), around)) = frame.steps.split_last() else {
+        match self.holder_of(frame) {
+            Some((holder, node)) => holder.navigate_frame(node, request, guard),
+            None => false,
+        }
+    }
+
+    /// `url` is `frame`'s own document at a `#fragment`: go there. Nothing
+    /// loads, what was typed and the ids stay, as with a link inside it.
+    fn frame_to_fragment(&mut self, frame: &FrameAddress, url: &Url) -> bool {
+        let page = self.holder_of(frame).and_then(|(holder, node)| {
+            let frame = holder.frames.by_node.get_mut(&node)?;
+            frame.page.as_mut()
+        });
+        let Some(page) = page.filter(|page| page.is_same_document_fragment(url)) else {
             return false;
         };
+        page.navigate_to_fragment(url.clone());
+        // (It was painted before this: `:target` may look different now.)
+        self.frames.repaint = true;
+        true
+    }
+
+    /// The document that holds `frame`'s `<iframe>`, and the element — while
+    /// it shows the document it did, with no other on its way.
+    fn holder_of(&mut self, frame: &FrameAddress) -> Option<(&mut Self, NodeId)> {
+        if frame.generation != self.document_generation {
+            return None;
+        }
+        let (&(node, serial), around) = frame.steps.split_last()?;
         let mut owner = self;
         for (step, serial) in around {
             let next = owner.frames.by_node.get_mut(step);
-            match next
-                .filter(|f| f.serial == *serial)
-                .map(|f| f.page.as_mut())
-            {
-                Some(Some(page)) => owner = page,
-                _ => return false,
-            }
+            owner = next.filter(|f| f.serial == *serial)?.page.as_mut()?;
         }
-        let known = owner.frames.by_node.get(&node);
-        known.is_some_and(|f| f.serial == serial && f.pending.is_none())
-            && owner.navigate_frame(node, request, guard)
+        let known = owner.frames.by_node.get(&node)?;
+        (known.serial == serial && known.pending.is_none()).then_some((owner, node))
     }
 
     fn navigate_frame(

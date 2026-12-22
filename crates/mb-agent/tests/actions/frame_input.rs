@@ -79,6 +79,22 @@ pub(super) fn route(
              f.addEventListener('focus', function () { f.style.display = 'none'; });</script>\
              </body></html>",
         ),
+        // A named frame inside a frame without a name, and one beside it.
+        "tree" => html(
+            "<!doctype html><html><head><title>Outer</title></head><body>\
+             <a href='/in-frame/said?by=page' target=content>from the page</a>\
+             <a href='/in-frame/said?by=keyword' target=_top>to the top</a>\
+             <iframe width=500 height=200 srcdoc=\"<iframe name=content width=300 height=80 \
+              src=/in-frame/menu></iframe>\"></iframe>\
+             <iframe name=_top width=400 height=80 \
+              srcdoc=\"<a href='/in-frame/said?by=sibling' target=content>from beside</a>\"></iframe>\
+             </body></html>",
+        ),
+        "contents" => html(
+            "<!doctype html><html><body style='margin:0'>\
+             <a href='/in-frame/form#low' target=body>jump</a><br>\
+             <iframe name=body width=600 height=300 src=/in-frame/form></iframe></body></html>",
+        ),
         "padded" => html(
             "<!doctype html><html><body style='margin:0'>\
              <iframe style='border:0;padding-top:60px' width=600 height=200 src=/in-frame/form></iframe>\
@@ -263,6 +279,78 @@ fn a_target_names_the_document() {
     assert!(texts(&seen)[0].contains("said by=page"), "{seen:?}");
     assert!(texts(&seen)[1].contains("said by=menu"));
     assert_eq!(seen.title.as_deref(), Some("Outer"));
+}
+
+#[test]
+fn a_target_finds_a_frame_inside_another() {
+    let (server, mut b) = open(ApproveMode::Deny, "/in-frame/tree");
+    for (link, by) in [
+        ("from the page", "said by=page"),
+        ("from beside", "said by=sibling"),
+    ] {
+        let link = id(&mut b, link);
+        let after = b.click(link).unwrap();
+        assert_eq!(after.url.as_deref(), Some(&*server.url("/in-frame/tree")));
+        let seen = full(&mut b);
+        assert!(texts(&seen).iter().any(|t| t.contains(by)), "{seen:?}");
+    }
+    // `_top` is the page, whatever a frame calls itself.
+    let top = id(&mut b, "to the top");
+    let after = b.click(top).unwrap();
+    assert_eq!(
+        after.url.as_deref(),
+        Some(&*server.url("/in-frame/said?by=keyword"))
+    );
+}
+
+#[test]
+fn a_link_to_a_place_in_a_frame_loads_nothing() {
+    for touched in [false, true] {
+        let (server, mut b) = open(ApproveMode::Deny, "/in-frame/contents");
+        let field = id(&mut b, "By");
+        if touched {
+            b.type_text(field, "kept", false, false).unwrap();
+        }
+        let jump = id(&mut b, "jump");
+        let after = b.click(jump).unwrap();
+        let url = server.url("/in-frame/form#low");
+        assert_eq!(after.frames[0].url.as_deref(), Some(&*url));
+        // The same document: its ids and what was typed stay.
+        let seen = full(&mut b);
+        let same = seen.all_elements().find(|e| e.id == field).expect("same");
+        let kept = format!("{:?}", same.value).contains("kept");
+        assert_eq!(kept, touched);
+        let loads = server.paths();
+        let loads = loads.iter().filter(|p| p.contains("/in-frame/form"));
+        assert_eq!(loads.count(), 1);
+    }
+}
+
+/// The frame is painted before the page hears what its link asked for.
+#[test]
+fn a_frame_sent_to_a_place_is_painted_again() {
+    let (_server, mut b) = open(ApproveMode::Deny, "/in-frame/contents");
+    let at = |pressed: bool, held: bool| WindowInput {
+        mouse_position: Some((10.0, CHROME_HEIGHT + 8.0)),
+        left_mouse_pressed: pressed,
+        left_mouse_held: held,
+        ..WindowInput::default()
+    };
+    b.human_frame(&at(false, false));
+    b.human_frame(&at(true, true));
+    b.human_frame(&at(false, false));
+    let url = b.state_mut().frames().next().unwrap().page.unwrap();
+    let url = url.current_url.as_ref().unwrap().to_string();
+    assert!(url.ends_with("#low"), "{url}");
+    assert_eq!(
+        b.state_mut().next_frame_delay(0),
+        Some(std::time::Duration::ZERO)
+    );
+    b.human_frame(&at(false, false));
+    assert_ne!(
+        b.state_mut().next_frame_delay(0),
+        Some(std::time::Duration::ZERO)
+    );
 }
 
 #[test]
