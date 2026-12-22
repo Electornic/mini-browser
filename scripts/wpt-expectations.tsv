@@ -1238,8 +1238,8 @@ css/CSS2/floats/floats-wrap-bfc-with-margin-001.html	FAIL
 css/CSS2/floats/floats-wrap-bfc-with-margin-001a.tentative.html	FAIL
 css/CSS2/floats/floats-wrap-bfc-with-margin-002.tentative.html	FAIL
 css/CSS2/floats/floats-wrap-bfc-with-margin-003.tentative.html	FAIL
-css/CSS2/floats/floats-wrap-bfc-with-margin-004.html	FAIL
-css/CSS2/floats/floats-wrap-bfc-with-margin-005.html	FAIL
+css/CSS2/floats/floats-wrap-bfc-with-margin-004.html	PASS
+css/CSS2/floats/floats-wrap-bfc-with-margin-005.html	PASS
 css/CSS2/floats/floats-wrap-bfc-with-margin-006.tentative.html	PASS
 css/CSS2/floats/floats-wrap-bfc-with-margin-007.tentative.html	PASS
 css/CSS2/floats/floats-wrap-bfc-with-margin-008.tentative.html	FAIL

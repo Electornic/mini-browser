@@ -775,7 +775,12 @@ fn layout_beside_floats(
         let width = specified
             .unwrap_or_else(|| clamp_width(child, (to - from - edges).max(0.0), content_width));
         let next = floats::next_edge(y);
-        if !alone && next.is_some() && width + edges > (to - from).max(0.0) + floats::FIT_EPSILON {
+        // An `auto` width takes what room there is, however little — but
+        // none at all is no room (a `width: 100%` float, never cleared,
+        // before an `overflow: hidden` box).
+        let no_room = specified.is_none() && to - from <= floats::FIT_EPSILON;
+        let too_wide = width + edges > (to - from).max(0.0) + floats::FIT_EPSILON;
+        if !alone && next.is_some() && (no_room || too_wide) {
             (y, height) = (next.unwrap_or(y), set_height);
             continue;
         }
