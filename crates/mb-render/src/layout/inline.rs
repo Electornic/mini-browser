@@ -697,9 +697,9 @@ thread_local! {
     static INLINE_SIZE_MEMO: std::cell::RefCell<Option<InlineSizeMemo>> =
         const { std::cell::RefCell::new(None) };
 
-    /// [`ends_a_line_inside`]'s answers of the same pass (empty outside
+    /// [`line_ends_inside`]'s answers of the same pass (empty outside
     /// one).
-    static ENDS_A_LINE_MEMO: std::cell::RefCell<std::collections::HashMap<super::BoxKey, bool>> =
+    static LINE_ENDS_MEMO: std::cell::RefCell<std::collections::HashMap<super::BoxKey, LineEnds>> =
         std::cell::RefCell::new(std::collections::HashMap::new());
 }
 
@@ -721,18 +721,18 @@ thread_local! {
 pub(super) fn with_inline_size_memo<R>(pass: impl FnOnce() -> R) -> R {
     struct Restore(
         Option<InlineSizeMemo>,
-        std::collections::HashMap<super::BoxKey, bool>,
+        std::collections::HashMap<super::BoxKey, LineEnds>,
     );
     impl Drop for Restore {
         fn drop(&mut self) {
             let outer = self.0.take();
             INLINE_SIZE_MEMO.with(|memo| *memo.borrow_mut() = outer);
             let ends = std::mem::take(&mut self.1);
-            ENDS_A_LINE_MEMO.with(|memo| *memo.borrow_mut() = ends);
+            LINE_ENDS_MEMO.with(|memo| *memo.borrow_mut() = ends);
         }
     }
     let outer = INLINE_SIZE_MEMO.with(|memo| memo.borrow_mut().replace(InlineSizeMemo::new()));
-    let ends = ENDS_A_LINE_MEMO.with(|memo| std::mem::take(&mut *memo.borrow_mut()));
+    let ends = LINE_ENDS_MEMO.with(|memo| std::mem::take(&mut *memo.borrow_mut()));
     let _restore = Restore(outer, ends);
     pass()
 }
@@ -978,7 +978,7 @@ fn natural_children_width(node: &StyledNode, available_width: f32) -> f32 {
             .map(item_width)
             .sum::<f32>();
     }
-    let mut lines = MeasuredLines::default();
+    let mut lines = MeasuredLines::with_newlines();
     if uses_inline_flow(node) {
         lines.add(&node.children, available_width);
         return lines.width();
@@ -1015,9 +1015,10 @@ fn natural_children_width(node: &StyledNode, available_width: f32) -> f32 {
     lines.width()
 }
 
-/// The lines inline content takes when only `<br>` ends one, as they are
-/// measured: a `<br>` inside a plain inline element ends the line the
-/// element is on (`a<b>b<br>c</b>d` is `ab` and `cd`).
+/// The lines inline content takes when only `<br>` ends one — or a newline
+/// its text keeps — as they are measured: a `<br>` inside a plain inline
+/// element ends the line the element is on (`a<b>b<br>c</b>d` is `ab` and
+/// `cd`).
 #[derive(Default)]
 struct MeasuredLines {
     /// The widest line that ended, and all their heights.
@@ -1027,12 +1028,37 @@ struct MeasuredLines {
     /// The line still open.
     line: f32,
     line_height: f32,
+    /// The newlines in `pre*` text end lines too. Not where the content is
+    /// laid out as one box (`layout_inline_sequence_no_wrap`): a text with
+    /// several rows is one box there, and the next thing is beside it.
+    newlines: bool,
 }
 
 impl MeasuredLines {
+    fn with_newlines() -> Self {
+        Self {
+            newlines: true,
+            ..Self::default()
+        }
+    }
+
     fn add(&mut self, children: &[StyledNode], parent_width: f32) {
         for child in children.iter().filter(|child| takes_inline_space(child)) {
-            if ends_a_line_inside(child) {
+            if self.newlines
+                && let NodeType::Text(raw) = &child.node_type
+                && let Some(rows) = super::line_flow::rows_of(child, raw)
+            {
+                for (index, row) in rows.split('\n').enumerate() {
+                    if index > 0 {
+                        self.end_line();
+                    }
+                    self.line += measure_inline_text(child, row);
+                    self.line_height = self.line_height.max(inline_line_height_px(child));
+                }
+                continue;
+            }
+            let ends = line_ends_inside(child);
+            if ends.breaks || (self.newlines && ends.newlines) {
                 let edges = ["margin", "border", "padding"]
                     .map(|name| edge_sizes(child, name, parent_width));
                 self.line += edges.iter().map(|edge| edge.left).sum::<f32>();
@@ -1067,36 +1093,54 @@ impl MeasuredLines {
     }
 }
 
-/// A plain inline element with a `<br>` in it, at any depth of plain
-/// inline elements.
+/// What ends a line inside an element.
+#[derive(Clone, Copy, Default)]
+struct LineEnds {
+    breaks: bool,
+    newlines: bool,
+}
+
+/// Whether a plain inline element has a `<br>` in it, or a newline its text
+/// keeps, at any depth of plain inline elements.
 ///
 /// Each measured ancestor asks again: remembered for the pass, or a chain
 /// of nested elements would be walked once per level.
-fn ends_a_line_inside(node: &StyledNode) -> bool {
+fn line_ends_inside(node: &StyledNode) -> LineEnds {
     if node.children.is_empty() || !is_splittable_inline(node) || !takes_inline_space(node) {
-        return false;
+        return LineEnds::default();
     }
     let key = super::BoxKey::of(node);
-    let known = ENDS_A_LINE_MEMO.with(|memo| memo.borrow().get(&key).copied());
+    let known = LINE_ENDS_MEMO.with(|memo| memo.borrow().get(&key).copied());
     if let Some(known) = known {
         return known;
     }
-    let ends = node
-        .children
-        .iter()
-        .any(|child| is_forced_break(child) || ends_a_line_inside(child));
+    let mut ends = LineEnds::default();
+    for child in &node.children {
+        let inside = line_ends_inside(child);
+        ends.breaks |= inside.breaks || is_forced_break(child);
+        ends.newlines |= inside.newlines || keeps_a_newline(child);
+    }
     if INLINE_SIZE_MEMO.with(|memo| memo.borrow().is_some()) {
-        ENDS_A_LINE_MEMO.with(|memo| memo.borrow_mut().insert(key, ends));
+        LINE_ENDS_MEMO.with(|memo| memo.borrow_mut().insert(key, ends));
     }
     ends
 }
 
+fn keeps_a_newline(node: &StyledNode) -> bool {
+    matches!(&node.node_type, NodeType::Text(raw) if super::line_flow::rows_of(node, raw).is_some())
+}
+
 /// The max-content width of inline content whose lines end inside inline
 /// elements: laid out with each of those as one box, the lines don't show
-/// it. `None` when no `<br>` is that deep.
+/// it — nor does a text with several rows beside something else. `None`
+/// when no `<br>` is that deep and no text keeps a newline.
 pub(super) fn width_of_lines_ended_inside(children: &[StyledNode], width: f32) -> Option<f32> {
-    children.iter().any(ends_a_line_inside).then(|| {
-        let mut lines = MeasuredLines::default();
+    let ended = |child: &StyledNode| {
+        let ends = line_ends_inside(child);
+        ends.breaks || ends.newlines || keeps_a_newline(child)
+    };
+    children.iter().any(ended).then(|| {
+        let mut lines = MeasuredLines::with_newlines();
         lines.add(children, width);
         lines.width().max(0.0)
     })

@@ -26,10 +26,14 @@
 // `wpt-floats`). A float among the content goes beside the current line
 // when it fits there, else below it.
 //
+// A newline that `pre*` text keeps ends its line as a `<br>` does
+// (`text_with_newlines`); the text gets a box per line only where something
+// shares one of its lines, else the rows are one box.
+//
 // Not here: intrinsic-size probes (min-/max-content stay what they were —
 // F1b/5f, 3d), text without the shared font system (unit tests: no line
-// breaking at all, as before), `white-space` other than `normal`, and
-// vertical alignment other than top-aligned line boxes (as before).
+// breaking at all, as before), wrapping `pre-wrap` / `pre-line` text with
+// no newline, and vertical alignment other than top-aligned line boxes (as before).
 
 use crate::{dom::NodeType, style::StyledNode};
 
@@ -37,7 +41,7 @@ use super::block::{FloatBox, FloatRoom};
 use super::floats::{self, FIT_EPSILON};
 use super::inline::{
     is_forced_break, is_inline_node, is_splittable_inline, layout_forced_break, layout_grid_item,
-    layout_inline_or_inline_block, measure_inline_text, vertical_align_shift_dy,
+    layout_inline_or_inline_block, measure_inline_text, text_never_wraps, vertical_align_shift_dy,
 };
 use super::{
     BoxType, Dimensions, EdgeSizes, LayoutBox, Rect, apply_relative_offset, collapsed_text,
@@ -135,6 +139,60 @@ fn wraps_with_newlines(node: &StyledNode) -> bool {
         && crate::font_system::shared_font_system().is_some()
 }
 
+/// `text` (a part of `node`'s, with preserved white space) when it holds a
+/// newline that ends a line: `pre*`, with the font system that shapes it
+/// installed. Under `pre-line` without the spaces around its newlines, which
+/// collapse away.
+pub(super) fn rows_of(node: &StyledNode, text: &str) -> Option<String> {
+    let Some(crate::css::Value::Keyword(kw)) = node.value("white-space") else {
+        return None;
+    };
+    if !matches!(kw.as_str(), "pre" | "pre-wrap" | "pre-line")
+        || !text.contains('\n')
+        || crate::font_system::shared_font_system().is_none()
+    {
+        return None;
+    }
+    if kw != "pre-line" {
+        return Some(text.to_string());
+    }
+    let is_space = |c: char| c == ' ' || c == '\t';
+    let last = text.split('\n').count() - 1;
+    let rows = text.split('\n').enumerate().map(|(index, row)| {
+        let row = if index > 0 {
+            row.trim_start_matches(is_space)
+        } else {
+            row
+        };
+        if index < last {
+            row.trim_end_matches(is_space)
+        } else {
+            row
+        }
+    });
+    Some(rows.collect::<Vec<_>>().join("\n"))
+}
+
+/// How many things `nodes` put on lines — texts and boxes, floats too —
+/// counted up to `most`.
+fn pieces(nodes: &[StyledNode], most: usize) -> usize {
+    let mut found = 0;
+    for node in nodes {
+        if found >= most {
+            break;
+        }
+        if is_display_none(node) || is_out_of_flow(node) {
+            continue;
+        }
+        found += if is_splittable_inline(node) && !has_float(node) {
+            pieces(&node.children, most - found)
+        } else {
+            1
+        };
+    }
+    found
+}
+
 /// The widest part of `node` that no line break can split: a word, an
 /// inline-block, an image.
 fn widest_piece(node: &StyledNode, base: f32) -> f32 {
@@ -216,6 +274,9 @@ struct Packer<'a> {
     /// The current line ends with white space of an element whose text does
     /// wrap: a line may end there all the same.
     after_wrapping_space: bool,
+    /// The container holds one text and nothing else on its lines: under
+    /// `pre*` that is one box, however many rows it has.
+    only_text: bool,
 }
 
 impl<'a> Packer<'a> {
@@ -587,6 +648,13 @@ impl<'a> Packer<'a> {
             self.break_line();
         }
         if !breakable_text(node) {
+            // One text alone is one box as it is, unless its last newline
+            // would count as a row.
+            if (!self.only_text || full.ends_with('\n'))
+                && let Some(text) = rows_of(node, &full)
+            {
+                return self.text_with_newlines(node, &text);
+            }
             return self.unbreakable_text(node, full);
         }
         let line_height = super::inline::inline_line_height_px(node);
@@ -791,7 +859,8 @@ impl<'a> Packer<'a> {
         // Text that keeps its newlines but wraps: beside floats every row has
         // its own line.
         if !self.has_content && self.beside_floats() && wraps_with_newlines(node) {
-            return self.rows_with_newlines(node, &text);
+            let text = rows_of(node, &text).unwrap_or(text);
+            return self.text_with_newlines(node, &text);
         }
         // It breaks nowhere: beside floats it needs all its width.
         while self.narrowed
@@ -842,44 +911,103 @@ impl<'a> Packer<'a> {
         }
     }
 
-    /// `pre-wrap` / `pre-line` text from an empty line with floats beside it
-    /// or further down: a line for every row, until no float is left — the
-    /// rest is one box, as such text is without floats.
-    fn rows_with_newlines(&mut self, node: &'a StyledNode, text: &str) {
+    /// `pre*` text among other content, or beside floats: a newline ends the
+    /// line, and what follows the text goes on after its last row. Rows with
+    /// nothing before them, nothing after them and no float beside them are
+    /// one box, as text alone in its container is.
+    fn text_with_newlines(&mut self, node: &'a StyledNode, text: &str) {
         let line_height = super::inline::inline_line_height_px(node);
-        let collapses = matches!(node.value("white-space"), Some(crate::css::Value::Keyword(kw)) if kw == "pre-line");
-        // The newline a text ends with starts no line.
-        let text = text.strip_suffix('\n').unwrap_or(text);
-        let mut from = 0;
-        for (index, line) in text.split('\n').enumerate() {
-            if index > 0 {
-                self.break_line();
-            }
+        // The newline a text ends with starts no line for what isn't there.
+        let (text, ended) = match text.strip_suffix('\n') {
+            Some(text) => (text, true),
+            None => (text, false),
+        };
+        let mut rest = text;
+        loop {
             self.fit(line_height);
-            if !self.beside_floats() {
-                return self.rest_in_one_box(node, &text[from..]);
+            if !self.has_content && !self.beside_floats() {
+                let last_row = (!ended).then(|| rest.rfind('\n'));
+                match last_row {
+                    None => {
+                        self.rest_in_one_box(node, rest);
+                        self.after_break = true;
+                        return;
+                    }
+                    Some(Some(end)) => {
+                        self.rest_in_one_box(node, &rest[..end]);
+                        self.break_line();
+                        rest = &rest[end + 1..];
+                        continue;
+                    }
+                    Some(None) => {}
+                }
             }
-            from += line.len() + 1;
-            // `pre-line`: the spaces around a newline collapse away.
-            let mut line = if collapses {
-                line.trim_matches(' ')
-            } else {
-                line
+            let (row, more) = match rest.split_once('\n') {
+                Some((row, more)) => (row, Some(more)),
+                None => (rest, None),
             };
-            while !line.is_empty() || !self.has_content {
-                if let Some(w) = width_within(node, line, self.room() + FIT_EPSILON) {
-                    self.push_text(node, Some(line.to_string()), w);
-                    break;
+            self.row(node, row);
+            match more {
+                Some(more) => {
+                    self.break_line();
+                    rest = more;
+                }
+                None => {
+                    self.after_break = ended;
+                    return;
+                }
+            }
+        }
+    }
+
+    /// One row of [`Self::text_with_newlines`], on the current line: under
+    /// `pre` it breaks nowhere, else at its words. The line stays open.
+    fn row(&mut self, node: &'a StyledNode, row: &str) {
+        if row.is_empty() {
+            // Nothing to paint, but a line one line-height tall.
+            return self.rest_in_one_box(node, "");
+        }
+        let line_height = super::inline::inline_line_height_px(node);
+        if text_never_wraps(node) {
+            let before = self.line_so_far();
+            let w = measure_inline_text(node, row);
+            self.fit(line_height);
+            if self.may_break() && self.room() + FIT_EPSILON < w {
+                self.break_line_before(before);
+                self.fit(line_height);
+            }
+            if !self.no_wrap && self.room() + FIT_EPSILON < w {
+                self.move_down_for(w);
+            }
+            return self.push_text(node, Some(row.to_string()), w);
+        }
+        let mut row = row;
+        while !row.is_empty() {
+            let before = self.line_so_far();
+            self.fit(line_height);
+            let room = self.room();
+            if let Some(w) = width_within(node, row, room + FIT_EPSILON) {
+                return self.push_text(node, Some(row.to_string()), w);
+            }
+            if !self.has_content {
+                match self.wrap_beside_floats(node, row, false) {
+                    // After a word that was broken: the rest on new lines.
+                    Some(rest) => row = rest,
+                    None => return,
                 }
                 if self.has_content {
-                    // After a word that was broken: the rest on new lines.
                     self.break_line();
-                    self.fit(line_height);
                 }
-                match self.wrap_beside_floats(node, line, false) {
-                    Some(rest) => line = rest,
-                    None => break,
-                }
+                continue;
+            }
+            let (head, rest) = first_line(node, row, room, self.base);
+            let head_w = measure_inline_text(node, head);
+            if !head.is_empty() && head_w <= room + FIT_EPSILON {
+                self.push_text(node, Some(head.to_string()), head_w);
+                self.break_line();
+                row = rest;
+            } else {
+                self.break_line_before(before);
             }
         }
     }
@@ -1102,6 +1230,7 @@ pub(super) fn layout_lines(
         indent,
         no_wrap: line_style.no_wrap,
         after_wrapping_space: false,
+        only_text: pieces(children, 2) < 2,
     };
     packer.fit(0.0);
     for child in children {
