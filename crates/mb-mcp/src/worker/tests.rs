@@ -1247,3 +1247,25 @@ fn the_window_keeps_what_the_agent_last_received() {
         format!("click {link} · {}", report.code)
     );
 }
+
+#[test]
+fn a_browser_rebuilt_after_a_panic_still_knows_the_site_it_left() {
+    // A panic on an error page (no URL to go back to) must not open the
+    // gate to another site.
+    let base = serve_page();
+    let (mut worker, _, _) = worker_on(&base, mb_agent::ApproveMode::Deny);
+    let crashed = worker.execute_guarded(&Request::Back, |browser| -> Result<(), ToolError> {
+        let state = browser.state_mut();
+        state.continue_from(state.site_left().unwrap());
+        state.current_url = None;
+        panic!("on an error page")
+    });
+    assert!(matches!(crashed, Err(ToolError::Crashed)));
+    let other = base.replace("127.0.0.1", "localhost");
+    let Reply::Error(report) = worker.process(&Request::Navigate {
+        url: format!("{other}/x"),
+    }) else {
+        panic!("another site opened without approval")
+    };
+    assert_eq!(report.code, "approval_denied");
+}

@@ -311,6 +311,8 @@ G0 구현 ([mb-agent/src/index.rs](../crates/mb-agent/src/index.rs), [role.rs](.
 | 같은 origin 안 GET 이동·GET 폼 | 통과 |
 | 비밀번호 필드 입력 | 게이트가 아니라 [자격증명 규칙](#자격증명-규칙) 으로 처리 |
 
+- **URL 없는 문서는 "떠나온 사이트" 를 지우지 않는다**(2026-12-22). 오류 페이지(404·불러오기 실패)와 시작 페이지는 origin 이 없지만, 에이전트는 그 앞 사이트에서 읽은 것을 여전히 들고 있다. 그래서 다른 origin 인지는 **마지막으로 보던 사이트** 기준으로 본다(`BrowserState::site_left` — 게이트와 리다이렉트 hop 이 같이 씀). 전에는 404 를 한 번 거치면 어디로든 묻지 않고 나갔고, 사람이 거절한 곳도 열렸다. 아직 아무 사이트도 보지 않았으면 첫 이동은 자유다. 엔진 패닉 뒤 새로 만든 브라우저도 이어받는다(`continue_from`).
+
 - **승인 처리** (`--approve`):
   - `ask` (G4, **`--window` 필수**): 게이트가 `PolicyDecision::Held` 를 내고 이동 요청(`NavigationRequest` — POST body 포함)을 `BrowserState` 에 **보관**한다 (`held_navigation`). 이동은 시작하지 않는다. `AgentBrowser` 는 행동 직전 스냅샷을 들고 `approval_pending` 상태가 되고, mb-mcp `Worker` 는 그 tool 호출의 **응답 채널을 보관(park)** 한 채 창 패널에 승인 카드를 띄운다 — 에이전트 쪽에선 tool 호출이 그냥 오래 걸리는 것으로 보인다. 카드 답:
     - **Approve** → `BrowserState::resolve_held(true)` 가 보관한 요청을 **에이전트 출처로** 시작(리다이렉트 hop 도 계속 게이트) → settle → 원래 행동의 결과 관찰로 응답.

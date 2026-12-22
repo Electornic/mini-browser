@@ -1035,8 +1035,12 @@ impl Worker {
                     .current_url
                     .as_ref()
                     .map(|u| u.to_string());
+                let site = self.browser.state().site_left();
                 eprintln!("[mb-mcp] engine panicked handling {request:?}; rebuilding");
                 self.browser = new_browser(&self.options);
+                if let Some(site) = site {
+                    self.browser.state_mut().continue_from(site);
+                }
                 if let Some(url) = last_url {
                     let _ = self.browser.navigate(&url);
                 }

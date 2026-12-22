@@ -16,6 +16,7 @@ use mb_page::dom::NodeId;
 mod fixtures;
 mod frame_input;
 mod frames;
+mod gate_after_error;
 use fixtures::*;
 
 fn demo_file(name: &str) -> (&'static str, String, String) {
