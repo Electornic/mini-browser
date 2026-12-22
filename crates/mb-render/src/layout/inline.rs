@@ -698,7 +698,7 @@ type InlineSizeMemo = std::collections::HashMap<
         Option<crate::style::PseudoPart>,
         u32,
         u32,
-        bool,
+        (bool, bool),
         SizeKind,
     ),
     Rect,
@@ -805,7 +805,7 @@ fn memoized_size(
         node.pseudo,
         parent_width.to_bits(),
         cb_height,
-        in_intrinsic_probe(),
+        (in_intrinsic_probe(), super::in_whole_words()),
         kind,
     );
     let hit =
@@ -1472,48 +1472,63 @@ fn layout_inline_block_node_as(
     // last frame (compat round 9 2단계 C1, as in `layout_block_box` — Codex
     // review on PR #45).
     let clamps = super::line_clamp::line_clamp(node).is_some();
+    let shrunk_in = (matches!(mode, ItemWidth::ShrinkToFit)
+        && content_width_value(node, "width", available_width).is_none())
+    .then(|| {
+        let edges = [margin, padding, border].map(|edge| edge.left + edge.right);
+        available_width - edges.iter().sum::<f32>()
+    });
+    let whole = super::whole_words_in(node, content_width, available_width, shrunk_in);
     // It starts a formatting context: it grows to hold its floats.
     let ((mut children, content_height), floats_bottom) = floats::with_context(|| {
-        with_containing_block_height(cb_height, || {
-            super::reuse::under_clamp(clamps, || {
-                super::reuse::below(node, || {
-                    if is_flex_container(node) {
-                        layout_flex_children(
-                            node,
-                            &node.children,
-                            content_x,
-                            content_y,
-                            content_width,
-                        )
-                    } else if is_grid_container(node) {
-                        layout_grid_children(
-                            node,
-                            &node.children,
-                            content_x,
-                            content_y,
-                            content_width,
-                        )
-                    } else if uses_inline_flow(node) {
-                        let line_style = line_style_for(node);
-                        let indent = text_indent(node, content_width);
-                        layout_inline_children(
-                            &node.children,
-                            content_x,
-                            content_y,
-                            content_width,
-                            line_style,
-                            indent,
-                        )
-                    } else {
-                        // The same block flow a block runs (compat round 7 3c, live-qa
-                        // G1a): inline runs grouped into line boxes, inter-element
-                        // whitespace dropped, floats placed, sibling margins collapsed.
-                        // Each child used to be laid out on its own — a whitespace text
-                        // node between two blocks became a line of its own (enwiki's
-                        // header was 256px tall for Chrome's ~80), and floats were
-                        // stacked as blocks.
-                        layout_block_flow_children(node, content_x, content_y, content_width, false)
-                    }
+        super::with_whole_words(whole, || {
+            with_containing_block_height(cb_height, || {
+                super::reuse::under_clamp(clamps, || {
+                    super::reuse::below(node, || {
+                        if is_flex_container(node) {
+                            layout_flex_children(
+                                node,
+                                &node.children,
+                                content_x,
+                                content_y,
+                                content_width,
+                            )
+                        } else if is_grid_container(node) {
+                            layout_grid_children(
+                                node,
+                                &node.children,
+                                content_x,
+                                content_y,
+                                content_width,
+                            )
+                        } else if uses_inline_flow(node) {
+                            let line_style = line_style_for(node);
+                            let indent = text_indent(node, content_width);
+                            layout_inline_children(
+                                &node.children,
+                                content_x,
+                                content_y,
+                                content_width,
+                                line_style,
+                                indent,
+                            )
+                        } else {
+                            // The same block flow a block runs (compat round 7 3c, live-qa
+                            // G1a): inline runs grouped into line boxes, inter-element
+                            // whitespace dropped, floats placed, sibling margins collapsed.
+                            // Each child used to be laid out on its own — a whitespace text
+                            // node between two blocks became a line of its own (enwiki's
+                            // header was 256px tall for Chrome's ~80), and floats were
+                            // stacked as blocks.
+                            layout_block_flow_children(
+                                node,
+                                content_x,
+                                content_y,
+                                content_width,
+                                false,
+                            )
+                        }
+                    })
                 })
             })
         })

@@ -1327,10 +1327,10 @@ fn texts_side_by_side_in_a_flex_box_keep_the_spaces_between_them() {
 #[test]
 fn percentage_edges_of_a_flex_item_take_no_room_from_its_text() {
     let ((text, _), _) = shrunk_and_wide("position: absolute", "About us");
-    for edges in [
-        "padding: 0 1%",
-        "margin: 0 1%",
-        "padding: 0 1%; margin: 0 2%",
+    for (edges, left) in [
+        ("padding: 0 1%", 0.0),
+        ("margin: 0 1%", 8.0),
+        ("padding: 0 1%; margin: 0 2%", 16.0),
     ] {
         for content in [" About us ", "About us", "<a> About us </a>"] {
             for container in ["flex", "grid; grid-template-columns: auto auto 1fr"] {
@@ -1344,9 +1344,43 @@ fn percentage_edges_of_a_flex_item_take_no_room_from_its_text() {
                 let what = format!("{container} {edges} {content}: {t:?}");
                 assert!(close(t.width, text.width), "{what}");
                 assert_eq!(t.height, LINE, "{what}");
+                assert!(
+                    container != "flex" || (t.x - left).abs() < 2.0,
+                    "beside its margin: {what}"
+                );
                 assert_eq!(rects(&layout, "o")[0].height, LINE, "{what}");
             }
         }
+    }
+    // An item that fills its container starts at its margin, one with a
+    // width from its content keeps that.
+    for (html, x, width) in [
+        (
+            "<div style=\"display: flex; flex-direction: column\"><p id=t style=\"margin: 0 10%\">Hi</p></div>",
+            80.0,
+            640.0,
+        ),
+        (
+            "<div style=\"display: flex\"><p id=t style=\"margin: 0 0 0 20%; flex: 1\">Hi</p></div>",
+            160.0,
+            640.0,
+        ),
+        (
+            "<div style=\"display: grid\"><p id=t style=\"margin: 0 10%\">Hi</p></div>",
+            80.0,
+            640.0,
+        ),
+    ] {
+        let t = rects(&lay_out(html, ""), "t")[0];
+        assert!(close(t.x, x) && close(t.width, width), "{html}: {t:?}");
+    }
+    for html in [
+        "<div style=\"display: flex; flex-direction: column\"><p id=t style=\"padding: 0 5%; width: fit-content\">Tag</p></div>",
+        "<div style=\"display: grid\"><p id=t style=\"padding: 0 5%; width: max-content\">Tag</p></div>",
+    ] {
+        let ((tag, _), _) = shrunk_and_wide("position: absolute", "Tag");
+        let t = rects(&lay_out(html, ""), "t")[0];
+        assert!(t.width < tag.width * 1.2, "{html}: {t:?}");
     }
     // In a box that shrinks to it a percentage is of the width it finds
     // (CSS Sizing 3 §5.2.1): a word sticks out rather than break inside.
@@ -1362,19 +1396,59 @@ fn percentage_edges_of_a_flex_item_take_no_room_from_its_text() {
     }
 }
 
-/// A word that is no near fit still breaks inside, to stay in its column.
+/// A flex or grid item doesn't shrink below its longest word (css-flexbox
+/// §4.5), unless its words may break or what overflows it is clipped.
 #[test]
-fn only_a_word_much_wider_than_its_line_breaks_inside() {
+fn a_flex_item_does_not_shrink_below_its_longest_word() {
+    let rest = "<i id=i>some more text that is much longer than the box it is in</i>";
+    for display in ["flex", "grid; grid-template-columns: auto auto"] {
+        for (label, word) in [
+            (" Label: ", "Label:"),
+            ("<b> Label: </b>", "<b>Label:</b>"),
+            (
+                "<b><a class=p>Label:</a> it</b>",
+                "<a class=p><b>Label:</b></a>",
+            ),
+        ] {
+            let css = ".p { padding: 0 3px; }";
+            let ((word, _), _) = shrunk_and_wide("position: absolute", word);
+            let html =
+                format!("<div style=\"display: {display}; width: 300px\">{label}{rest}</div>");
+            let layout = lay_out(&html, css);
+            let second = rects(&layout, "i")[0].x;
+            assert!(second + 0.01 >= word.width, "{display} {label}: {second}");
+        }
+    }
+    let widths = |style: &str| {
+        let html = format!(
+            "<div style=\"display: flex; width: 60px\"><p id=t style=\"margin: 0; {style}\">Internationalization</p></div>"
+        );
+        rects(&lay_out(&html, ""), "t")[0].width
+    };
+    assert!(widths("") > 100.0);
+    for style in ["overflow: hidden", "min-width: 0", "word-break: break-all"] {
+        assert!(close(widths(style), 60.0), "{style}: {}", widths(style));
+    }
+}
+
+/// A word wider than its column breaks inside; in a box as wide as its
+/// content it doesn't.
+#[test]
+fn a_word_breaks_only_in_a_width_that_is_not_its_own() {
     let word = "Internationalization";
     let ((whole, _), _) = shrunk_and_wide("position: absolute", word);
-    let rows = |share: f32| {
+    for share in [0.7, 0.9] {
         let width = whole.width * share;
-        let html = format!("<div id=t style=\"width: {width}px\">{word} is long</div>");
-        texts_of(&lay_out(&html, ""), "t")
-    };
-    assert_eq!(rows(0.9)[0].0, word);
-    assert_eq!(rows(0.9).len(), 2);
-    assert_ne!(rows(0.7)[0].0, word);
+        for html in [
+            format!("<div id=t style=\"width: {width}px\">{word} is long</div>"),
+            format!("<table style=\"width: {width}px\"><tr><td id=t>{word}</table>"),
+            format!(
+                "<div style=\"width: {width}px\"><p style=\"float: left\" id=t>{word}</p></div>"
+            ),
+        ] {
+            assert_ne!(texts_of(&lay_out(&html, ""), "t")[0].0, word, "{html}");
+        }
+    }
 }
 
 #[test]

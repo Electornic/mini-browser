@@ -1,4 +1,4 @@
-# WPT reftest expectations — scripts/wpt-reftest.sh update shrink-8 (WPT 74846a081d792ea143b2ec6861b4f4e2abed79ca).
+# WPT reftest expectations — scripts/wpt-reftest.sh update shrink-12 (WPT 74846a081d792ea143b2ec6861b4f4e2abed79ca).
 # path<TAB>status. Regenerate with update, never by hand (docs/wpt-reftest.md).
 css/css-flexbox/abspos/abspos-autopos-htb-ltr.html	PASS
 css/css-flexbox/abspos/abspos-autopos-htb-rtl.html	PASS
@@ -297,7 +297,7 @@ css/css-flexbox/flex-item-and-percentage-abspos.html	PASS
 css/css-flexbox/flex-item-aspect-ratio-svg-use-symbol-001.html	PASS
 css/css-flexbox/flex-item-aspect-ratio-svg-use-symbol-002.html	FAIL
 css/css-flexbox/flex-item-contains-size-layout-001.html	PASS
-css/css-flexbox/flex-item-content-is-min-width-max-content.html	BLANK
+css/css-flexbox/flex-item-content-is-min-width-max-content.html	FAIL
 css/css-flexbox/flex-item-max-height-min-content.html	FAIL
 css/css-flexbox/flex-item-max-width-min-content-002.html	FAIL
 css/css-flexbox/flex-item-max-width-min-content.html	FAIL
@@ -630,8 +630,8 @@ css/css-flexbox/flexbox_align-self-flexstart.html	PASS
 css/css-flexbox/flexbox_align-self-stretch.html	PASS
 css/css-flexbox/flexbox_block.html	BLANK
 css/css-flexbox/flexbox_box-clear.html	PASS
-css/css-flexbox/flexbox_columns-flexitems-2.html	FAIL
-css/css-flexbox/flexbox_columns-flexitems.html	FAIL
+css/css-flexbox/flexbox_columns-flexitems-2.html	PASS
+css/css-flexbox/flexbox_columns-flexitems.html	PASS
 css/css-flexbox/flexbox_direction-column-reverse.html	FAIL
 css/css-flexbox/flexbox_direction-column.html	PASS
 css/css-flexbox/flexbox_direction-row-reverse.html	FAIL
@@ -639,8 +639,8 @@ css/css-flexbox/flexbox_display.html	PASS
 css/css-flexbox/flexbox_fbfc.html	PASS
 css/css-flexbox/flexbox_fbfc2.html	PASS
 css/css-flexbox/flexbox_first-line.html	PASS
-css/css-flexbox/flexbox_flex-0-0-0-unitless.html	FAIL
-css/css-flexbox/flexbox_flex-0-0-0.html	FAIL
+css/css-flexbox/flexbox_flex-0-0-0-unitless.html	PASS
+css/css-flexbox/flexbox_flex-0-0-0.html	PASS
 css/css-flexbox/flexbox_flex-0-0-1-unitless-basis.html	PASS
 css/css-flexbox/flexbox_flex-0-0-N-shrink.html	PASS
 css/css-flexbox/flexbox_flex-0-0-N-unitless-basis.html	PASS
@@ -649,9 +649,9 @@ css/css-flexbox/flexbox_flex-0-0-Npercent-shrink.html	PASS
 css/css-flexbox/flexbox_flex-0-0-Npercent.html	PASS
 css/css-flexbox/flexbox_flex-0-0-auto-shrink.html	PASS
 css/css-flexbox/flexbox_flex-0-0-auto.html	PASS
-css/css-flexbox/flexbox_flex-0-0.html	FAIL
-css/css-flexbox/flexbox_flex-0-1-0-unitless.html	FAIL
-css/css-flexbox/flexbox_flex-0-1-0.html	FAIL
+css/css-flexbox/flexbox_flex-0-0.html	PASS
+css/css-flexbox/flexbox_flex-0-1-0-unitless.html	PASS
+css/css-flexbox/flexbox_flex-0-1-0.html	PASS
 css/css-flexbox/flexbox_flex-0-1-1-unitless-basis.html	PASS
 css/css-flexbox/flexbox_flex-0-1-N-shrink.html	PASS
 css/css-flexbox/flexbox_flex-0-1-N-unitless-basis.html	PASS
@@ -660,16 +660,16 @@ css/css-flexbox/flexbox_flex-0-1-Npercent-shrink.html	PASS
 css/css-flexbox/flexbox_flex-0-1-Npercent.html	PASS
 css/css-flexbox/flexbox_flex-0-1-auto-shrink.html	PASS
 css/css-flexbox/flexbox_flex-0-1-auto.html	PASS
-css/css-flexbox/flexbox_flex-0-1.html	FAIL
-css/css-flexbox/flexbox_flex-0-N-0-unitless.html	FAIL
-css/css-flexbox/flexbox_flex-0-N-0.html	FAIL
+css/css-flexbox/flexbox_flex-0-1.html	PASS
+css/css-flexbox/flexbox_flex-0-N-0-unitless.html	PASS
+css/css-flexbox/flexbox_flex-0-N-0.html	PASS
 css/css-flexbox/flexbox_flex-0-N-N-shrink.html	PASS
 css/css-flexbox/flexbox_flex-0-N-N.html	PASS
 css/css-flexbox/flexbox_flex-0-N-Npercent-shrink.html	PASS
 css/css-flexbox/flexbox_flex-0-N-Npercent.html	PASS
 css/css-flexbox/flexbox_flex-0-N-auto-shrink.html	PASS
 css/css-flexbox/flexbox_flex-0-N-auto.html	PASS
-css/css-flexbox/flexbox_flex-0-N.html	FAIL
+css/css-flexbox/flexbox_flex-0-N.html	PASS
 css/css-flexbox/flexbox_flex-0-auto.html	PASS
 css/css-flexbox/flexbox_flex-1-0-0-unitless.html	PASS
 css/css-flexbox/flexbox_flex-1-0-0.html	PASS

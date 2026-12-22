@@ -97,6 +97,70 @@ pub(crate) fn with_intrinsic_probe<R>(probe: bool, layout: impl FnOnce() -> R) -
     layout()
 }
 
+thread_local! {
+    static WHOLE_WORDS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether the words on the lines laid out now stay whole. CSS breaks none
+/// (`overflow-wrap: normal`); here a word wider than its line does break, so
+/// that a long one stays in its column. But a box as wide as its content
+/// has room for its words: one only misses it for what the measure leaves
+/// out — a percentage of the width it helps to find — and sticks out.
+pub(crate) fn in_whole_words() -> bool {
+    WHOLE_WORDS.with(std::cell::Cell::get)
+}
+
+/// Runs `layout` with [`in_whole_words`] as given; the previous state comes
+/// back afterwards, also on a panic.
+pub(crate) fn with_whole_words<R>(whole: bool, layout: impl FnOnce() -> R) -> R {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            WHOLE_WORDS.with(|cell| cell.set(self.0));
+        }
+    }
+    let _restore = Restore(WHOLE_WORDS.with(|cell| cell.replace(whole)));
+    layout()
+}
+
+/// [`in_whole_words`] for what is in `node`, `content_width` wide.
+/// `shrunk_in`: that width comes from its content, and what there was for
+/// it. A box with a width of its own knows nothing of its words, one in the
+/// flow is as wide as the box around it, or a share of it.
+pub(crate) fn whole_words_in(
+    node: &StyledNode,
+    content_width: f32,
+    parent_width: f32,
+    shrunk_in: Option<f32>,
+) -> bool {
+    if super::table::is_table_cell(node)
+        || super::intrinsic_width(node).is_some()
+        || shrunk_in.is_none()
+            && !has_percent(node, "width")
+            && content_width_value(node, "width", parent_width).is_some()
+    {
+        return false;
+    }
+    // As wide as it may be: it had too little room for its content.
+    let wider = content_width + 1.0;
+    let limited = clamp_width(node, wider, parent_width) < wider;
+    match shrunk_in {
+        Some(room) => !limited && content_width + 0.01 < room,
+        None => (!limited || has_percent(node, "max-width")) && in_whole_words(),
+    }
+}
+
+/// Whether the author lets `node`'s words break where they don't fit.
+pub(crate) fn words_may_break(node: &StyledNode) -> bool {
+    let is = |name: &str, values: [&str; 2]| match node.value(name) {
+        Some(Value::Keyword(keyword)) => values.contains(&keyword.as_str()),
+        _ => false,
+    };
+    is("overflow-wrap", ["break-word", "anywhere"])
+        || is("word-wrap", ["break-word", "anywhere"])
+        || is("word-break", ["break-all", "break-word"])
+}
+
 pub(crate) fn length_value(node: &StyledNode, name: &str, base: f32) -> Option<f32> {
     // `base` is the containing-block dimension a Percent length resolves against. For
     // properties that should never see a percent (font-size after style resolution, etc.)

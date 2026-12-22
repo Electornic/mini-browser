@@ -129,66 +129,74 @@ pub(super) fn layout_block_box(
     let ratio_height = ratio_content_height(node, content_width, parent_width);
     let cb_height = children_containing_height(node, content_width, parent_width);
     let clamps = super::line_clamp::line_clamp(node).is_some();
+    let floats = used_width.is_some() && has_float(node);
+    let shrunk_in = (floats || super::has_content_keyword_width(node)).then(|| {
+        let edges = [raw_margin, padding, border].map(|edge| edge.left + edge.right);
+        parent_width - edges.iter().sum::<f32>()
+    });
+    let whole = super::whole_words_in(node, content_width, parent_width, shrunk_in);
     let lay_out_content = || {
-        with_containing_block_height(cb_height, || {
-            super::reuse::under_clamp(clamps, || {
-                super::reuse::below(node, || {
-                    if is_flex_container(node) {
-                        layout_flex_children(
-                            node,
-                            &node.children,
-                            content_x,
-                            content_y,
-                            content_width,
-                        )
-                    } else if is_grid_container(node) {
-                        layout_grid_children(
-                            node,
-                            &node.children,
-                            content_x,
-                            content_y,
-                            content_width,
-                        )
-                    } else if is_table_container(node) {
-                        layout_table_children(
-                            node,
-                            &node.children,
-                            content_x,
-                            content_y,
-                            content_width,
-                        )
-                    } else if uses_inline_flow(node) {
-                        let line_style = line_style_for(node);
-                        let indent = text_indent(node, content_width);
-                        layout_inline_children(
-                            &node.children,
-                            content_x,
-                            content_y,
-                            content_width,
-                            line_style,
-                            indent,
-                        )
-                    } else {
-                        let flow = layout_block_flow(
-                            node,
-                            content_x,
-                            content_y,
-                            content_width,
-                            first_child_top.is_some(),
-                        );
-                        // The last child's bottom margin went into this box's own
-                        // (`last_child_bottom`): the content ends at its border edge.
-                        let in_flow_height = if last_child_bottom.is_some() {
-                            // Both come from page coordinates: nothing but
-                            // margins must stay nothing, not a rounding
-                            // error that paints a row.
-                            let height = flow.in_flow_height - flow.trailing_margin;
-                            if height.abs() < 0.01 { 0.0 } else { height }
+        super::with_whole_words(whole, || {
+            with_containing_block_height(cb_height, || {
+                super::reuse::under_clamp(clamps, || {
+                    super::reuse::below(node, || {
+                        if is_flex_container(node) {
+                            layout_flex_children(
+                                node,
+                                &node.children,
+                                content_x,
+                                content_y,
+                                content_width,
+                            )
+                        } else if is_grid_container(node) {
+                            layout_grid_children(
+                                node,
+                                &node.children,
+                                content_x,
+                                content_y,
+                                content_width,
+                            )
+                        } else if is_table_container(node) {
+                            layout_table_children(
+                                node,
+                                &node.children,
+                                content_x,
+                                content_y,
+                                content_width,
+                            )
+                        } else if uses_inline_flow(node) {
+                            let line_style = line_style_for(node);
+                            let indent = text_indent(node, content_width);
+                            layout_inline_children(
+                                &node.children,
+                                content_x,
+                                content_y,
+                                content_width,
+                                line_style,
+                                indent,
+                            )
                         } else {
-                            flow.in_flow_height
-                        };
-                        (flow.children, in_flow_height)
-                    }
+                            let flow = layout_block_flow(
+                                node,
+                                content_x,
+                                content_y,
+                                content_width,
+                                first_child_top.is_some(),
+                            );
+                            // The last child's bottom margin went into this box's own
+                            // (`last_child_bottom`): the content ends at its border edge.
+                            let in_flow_height = if last_child_bottom.is_some() {
+                                // Both come from page coordinates: nothing but
+                                // margins must stay nothing, not a rounding
+                                // error that paints a row.
+                                let height = flow.in_flow_height - flow.trailing_margin;
+                                if height.abs() < 0.01 { 0.0 } else { height }
+                            } else {
+                                flow.in_flow_height
+                            };
+                            (flow.children, in_flow_height)
+                        }
+                    })
                 })
             })
         })

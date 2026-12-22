@@ -604,8 +604,10 @@ struct NodeBoundary {
     /// grid item, not the root): its top margin may collapse with its first
     /// in-flow child's, as the legacy layout does it (`layout_block_box`).
     in_flow: bool,
-    /// It is a grid's item.
-    in_grid: std::cell::Cell<bool>,
+    /// It is a flex container's item.
+    flex_item: std::cell::Cell<bool>,
+    /// Its max-content width, once taffy asked for it.
+    max_content: std::cell::Cell<Option<f32>>,
     /// That child's collapsed top margin at the last layout — reported to
     /// taffy as the leaf's top margin set, which taffy joins with the
     /// leaf's own margin when it places it.
@@ -652,7 +654,8 @@ impl NodeBoundary {
             cached: RefCell::new(None),
             containing_width: std::cell::Cell::new(None),
             in_flow,
-            in_grid: std::cell::Cell::new(false),
+            flex_item: std::cell::Cell::new(false),
+            max_content: std::cell::Cell::new(None),
             child_top: std::cell::Cell::new(None),
             child_bottom: std::cell::Cell::new(None),
         }
@@ -671,7 +674,8 @@ impl NodeBoundary {
         {
             return containing;
         }
-        border_box + self.horizontal_margins(containing.unwrap_or(border_box))
+        let base = containing.or(self.containing_width.get());
+        border_box + self.horizontal_margins(base.unwrap_or(border_box))
     }
 
     /// The boundary's own left + right margin as the legacy layout will
@@ -702,13 +706,13 @@ impl NodeBoundary {
         containing: Option<f32>,
     ) -> LayoutBox {
         if let (Some(known), BoundaryContent::Node(node)) = (known, &self.content)
-            && self.has_percent_edges()
+            && self.has_percent_margins()
         {
             let edges = ["padding", "border"].map(|name| edge_sizes(node, name, known));
             let edges = edges.iter().map(|e| e.left + e.right).sum::<f32>();
             let content = Some((known - edges).max(0.0));
-            let laid = layout_block_box(node, 0.0, &mut 0.0, known, content, false);
-            self.note_child_margins(node, known, &laid);
+            let laid = layout_block_box(node, 0.0, &mut 0.0, parent_width, content, self.in_flow);
+            self.note_child_margins(node, parent_width, &laid);
             return laid;
         }
         let laid = self.layout(parent_width);
@@ -737,56 +741,83 @@ impl NodeBoundary {
         laid
     }
 
-    /// A flex or grid item of no width of its own with a percentage margin or
-    /// padding. Taffy asks its max-content width without a containing block
-    /// to take them of, so they are of the width taffy gives it — here and
-    /// in the measure (`with_percent_edges`): the text keeps its room.
-    /// (Chrome takes them of the container.)
-    fn has_percent_edges(&self) -> bool {
+    /// A box as wide as it is laid out in, with a percentage margin beside it.
+    /// Taffy took that of the containing block, the legacy layout would of
+    /// the box and its margins: a box that doesn't fill its container came
+    /// out wider than taffy placed it, or narrower than its text.
+    fn has_percent_margins(&self) -> bool {
         let BoundaryContent::Node(node) = &self.content else {
             return false;
         };
-        !self.in_flow
-            && taffy_declared_width(node, Some(0.0)).is_none()
-            && [
-                "margin-left",
-                "margin-right",
-                "padding-left",
-                "padding-right",
-            ]
-            .iter()
-            .any(|name| has_percent(node, name))
+        (node.value("width").is_none() || super::is_auto(node, "width"))
+            && intrinsic_width(node).is_none()
+            && ["margin-left", "margin-right"]
+                .iter()
+                .any(|name| has_percent(node, name))
     }
 
-    /// `width`, measured without its percentage edges, with those — small
-    /// ones: a large share would blow up the track or the flex base it is
-    /// measured for (`percent_padding_does_not_inflate_intrinsic_track_sizes`).
+    /// The leaf's max-content `width`, measured with its percentage margins
+    /// and padding as 0, with room for them. Taffy asks for it without a
+    /// containing block to take them of, but lays the leaf out against one,
+    /// and then they come out of its width: here they get their share of it,
+    /// when that is small — a large one would blow up the track or the flex
+    /// base (`percent_padding_does_not_inflate_intrinsic_track_sizes`).
     fn with_percent_edges(&self, width: f32) -> f32 {
         let BoundaryContent::Node(node) = &self.content else {
             return width;
         };
-        if !self.has_percent_edges() {
+        if taffy_declared_width(node, Some(0.0)).is_some() {
             return width;
         }
-        let widen = |width: f32, names: [&str; 2]| {
-            let share: f32 = names
+        let share = |names: [&str; 2]| {
+            names
                 .iter()
                 .filter_map(|name| length_like(node, name))
                 .map(|edge| (edge.resolve(1.0) - edge.resolve(0.0)).max(0.0))
-                .sum();
-            if share <= 0.25 {
-                width / (1.0 - share)
-            } else {
-                width
-            }
+                .sum::<f32>()
         };
-        let width = widen(width, ["padding-left", "padding-right"]);
-        // A grid takes an item's margins from the track it made for it.
-        if self.in_grid.get() {
-            widen(width, ["margin-left", "margin-right"])
-        } else {
-            width
+        let padding = share(["padding-left", "padding-right"]);
+        let margin = share(["margin-left", "margin-right"]);
+        if padding + margin > 0.25 {
+            return width;
         }
+        // A flex item has its margins beside it; any other box takes them
+        // from the room its container made for it.
+        let beside = self.flex_item.get();
+        let margin = if beside { 0.0 } else { margin };
+        width / (1.0 - padding) / (1.0 - margin)
+    }
+
+    /// Whether the leaf's words stay whole (`super::in_whole_words`) in
+    /// `width`: it has the room it asked for.
+    fn keeps_words(&self, width: AvailableSpace) -> bool {
+        let max = self.max_content.get();
+        matches!(width, AvailableSpace::Definite(width) if max.is_some_and(|max| width + 0.01 >= max))
+    }
+
+    /// The border-box width the leaf's longest word needs: a flex or grid
+    /// item doesn't shrink below it (css-flexbox §4.5), unless what
+    /// overflows it is clipped. (The probe breaks words.)
+    fn min_width(&self) -> f32 {
+        let width = match &self.content {
+            BoundaryContent::Node(node) if probe_sizes_to_lines(&self.content) => {
+                let overflow = overflow_value(node);
+                if overflow.x != Overflow::Visible || overflow.y != Overflow::Visible {
+                    return 0.0;
+                }
+                let edges = ["padding", "border"].map(|name| edge_sizes(node, name, 0.0));
+                let edges = edges.iter().map(|e| e.left + e.right).sum::<f32>();
+                super::line_flow::longest_word_in(node) + edges
+            }
+            BoundaryContent::Node(node) if matches!(node.node_type, NodeType::Text(_)) => {
+                super::line_flow::longest_word_in(node)
+            }
+            BoundaryContent::InlineRun { children, .. } => {
+                super::line_flow::longest_word(children, 0.0, 0.0)
+            }
+            _ => 0.0,
+        };
+        self.with_percent_edges(width)
     }
 
     /// Records the first and last in-flow children's collapsed margins of
@@ -1031,14 +1062,17 @@ fn measure_boundary(
             // A border-box width taffy already decided (a flex item it grew or
             // shrank) wins over the leaf's own `width` (compat round 6 3d).
             let known = match avail.width {
-                AvailableSpace::Definite(width) if boundary.has_percent_edges() => {
+                AvailableSpace::Definite(width) if boundary.has_percent_margins() => {
                     Some(known.width.unwrap_or(width))
                 }
                 _ => known.width.filter(|_| !probe),
             };
+            let whole = boundary.keeps_words(avail.width);
             with_containing_block_height(containing.height, || {
                 super::reuse::with_under(boundary.under, || {
-                    boundary.layout_known(parent_width, known, containing_width)
+                    super::with_whole_words(whole, || {
+                        boundary.layout_known(parent_width, known, containing_width)
+                    })
                 })
             })
         })
@@ -1110,6 +1144,10 @@ fn measure_boundary(
     let mut width = (outer.width - margin_w).max(0.0);
     if matches!(avail.width, AvailableSpace::MaxContent) {
         width = boundary.with_percent_edges(width);
+        boundary.max_content.set(Some(width));
+    }
+    if matches!(avail.width, AvailableSpace::MinContent) {
+        width = width.max(boundary.min_width());
     }
     Size {
         width,
@@ -1199,10 +1237,10 @@ fn build_taffy_node(
                     let id = with_containing_block_height(children_height, || {
                         super::reuse::below(node, || build_taffy_node(tree, child, block_flow))
                     })?;
-                    if display_value(node) == Display::Grid
+                    if display_value(node) == Display::Flex
                         && let Some(boundary) = tree.get_node_context(id)
                     {
-                        boundary.in_grid.set(true);
+                        boundary.flex_item.set(true);
                     }
                     // A `fit-content` row flex item: its `max-width` cap
                     // (`apply_content_keyword_width`) would stop
@@ -1557,7 +1595,6 @@ fn boundary_box(
     parent_border_origin: (f32, f32),
 ) -> LayoutBox {
     let layout = tree.layout(id).expect("layout was just computed");
-    let abs_outer_x = parent_border_origin.0 + layout.location.x - layout.margin.left;
     let ctx = tree
         .get_node_context(id)
         .expect("boundary leaves carry a NodeBoundary context");
@@ -1575,6 +1612,16 @@ fn boundary_box(
             ctx.layout_known(ctx.legacy_width(final_width, None), Some(final_width), None)
         }),
     };
+    // A box as wide as taffy has it goes where taffy put its border box: the
+    // margin the legacy layout gave it may be of another width (a percentage
+    // or `auto`). Any other sits in the room taffy made with taffy's margin.
+    let same_width = (border_box_width(&cached) - final_width).abs() < 0.01;
+    let margin_left = if same_width || ctx.has_percent_margins() {
+        cached.dimensions.margin.left
+    } else {
+        layout.margin.left
+    };
+    let abs_outer_x = parent_border_origin.0 + layout.location.x - margin_left;
     // Vertically by the cached box's own top margin: with a first child's
     // margin collapsed into it (`layout_block_box`) that is larger than the
     // CSS margin taffy reports.

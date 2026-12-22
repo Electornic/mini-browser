@@ -423,10 +423,23 @@ fn flex_line(
         FlexDirection::Row => has_width_limits(child),
         FlexDirection::Column => has_height_limits(child),
     });
+    // A row item is no narrower than its longest word, either (§4.5).
+    let floors: Vec<f32> = line
+        .iter()
+        .map(|&(_, child)| {
+            let narrow = free < 0.0 || flex_basis_content_main(child, Some(available)).is_some();
+            if direction == FlexDirection::Row && narrow && !in_intrinsic_probe() {
+                super::line_flow::automatic_min_width(child, content_width)
+            } else {
+                0.0
+            }
+        })
+        .collect();
+    let limited = limited || floors.iter().any(|&floor| floor > 0.0);
     if limited {
         // Step 5m: an item's min-/max- main size takes part in flexing.
         // Unlimited lines keep the single distribution below unchanged.
-        resolve_limited_flex(boxes, line, direction, available, content_width);
+        resolve_limited_flex(boxes, line, &floors, direction, available, content_width);
     } else if free > 0.0 {
         let total_grow: f32 = line.iter().map(|&(_, child)| flex_grow(child)).sum();
         if total_grow > 0.0 {
@@ -486,7 +499,7 @@ type ColumnWrapMemoKey = (
     Option<crate::style::PseudoPart>,
     u32,
     u32,
-    bool,
+    (bool, bool),
     MeasureKind,
 );
 
@@ -531,7 +544,7 @@ fn column_wrap_memoized(
         node.pseudo,
         available_width.to_bits(),
         cb_height,
-        in_intrinsic_probe(),
+        (in_intrinsic_probe(), super::in_whole_words()),
         kind,
     );
     let hit =
@@ -867,12 +880,14 @@ fn align_self(node: &StyledNode, container: AlignItems) -> AlignItems {
 fn resolve_limited_flex(
     boxes: &mut [LayoutBox],
     in_flow: &[(usize, &StyledNode)],
+    floors: &[f32],
     direction: FlexDirection,
     container_main: f32,
     content_width: f32,
 ) {
-    let clamp = |child: &StyledNode, size: f32| match direction {
-        FlexDirection::Row => clamp_width(child, size, content_width),
+    // `floors`: the items' automatic minimum widths.
+    let clamp = |k: usize, child: &StyledNode, size: f32| match direction {
+        FlexDirection::Row => clamp_width(child, size.max(floors[k]), content_width),
         FlexDirection::Column => clamp_height(child, size),
     };
     let content_main = |b: &LayoutBox| match direction {
@@ -889,7 +904,8 @@ fn resolve_limited_flex(
     let hypothetical: f32 = in_flow
         .iter()
         .zip(&items)
-        .map(|(&(_, child), &(base, edges))| clamp(child, base) + edges)
+        .enumerate()
+        .map(|(k, (&(_, child), &(base, edges)))| clamp(k, child, base) + edges)
         .sum();
     let growing = container_main > hypothetical;
     let factor = |child: &StyledNode| {
@@ -902,8 +918,8 @@ fn resolve_limited_flex(
     // Inflexible items sit at their hypothetical size from the start.
     let mut target: Vec<f32> = Vec::with_capacity(items.len());
     let mut frozen: Vec<bool> = Vec::with_capacity(items.len());
-    for (&(_, child), &(base, _)) in in_flow.iter().zip(&items) {
-        let hypothetical = clamp(child, base);
+    for (k, (&(_, child), &(base, _))) in in_flow.iter().zip(&items).enumerate() {
+        let hypothetical = clamp(k, child, base);
         let inflexible = factor(child) <= 0.0
             || (growing && base > hypothetical)
             || (!growing && base < hypothetical);
@@ -942,7 +958,7 @@ fn resolve_limited_flex(
                 0.0
             };
             let unclamped = (items[k].0 + share).max(0.0);
-            target[k] = clamp(child, unclamped);
+            target[k] = clamp(k, child, unclamped);
             clamped[k] = target[k] - unclamped;
             violation += clamped[k];
         }

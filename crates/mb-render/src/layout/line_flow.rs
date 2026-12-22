@@ -729,12 +729,9 @@ impl<'a> Packer<'a> {
 
     /// `text` from an empty line: cosmic-text's own rows at the line width
     /// (`WordOrGlyph` — a word wider than the line breaks inside, as paint
-    /// broke it before), the last row left open for what follows.
+    /// broke it before — but see `in_whole_words`), the last row left open for what follows.
     fn wrap_from_line_start(&mut self, node: &'a StyledNode, text: String, whole: bool) {
-        let mut starts = wrap_starts(node, &text, self.room(), false);
-        if starts.iter().skip(1).any(|&at| splits_a_word(&text, at)) {
-            starts = self.without_near_splits(node, &text, starts);
-        }
+        let starts = wrap_starts(node, &text, self.room(), stay_whole(node));
         if starts.len() <= 1 {
             let w = measure_inline_text(node, &text);
             return self.push_text(node, (!whole).then_some(text), w);
@@ -758,26 +755,6 @@ impl<'a> Packer<'a> {
             let w = measure_inline_text(node, part);
             self.push_text(node, Some(part.to_string()), w);
         }
-    }
-
-    /// `starts`, but a word only a little wider than the line sticks out
-    /// instead of breaking inside. No word breaks in CSS (`overflow-wrap:
-    /// normal`); here one does, so that a long one stays in its column. A
-    /// box shrunk to its content is as wide as its longest word at least,
-    /// and can still come out a little short: a percentage counts for
-    /// nothing in the measure, and is taken from the width it finds.
-    fn without_near_splits(&self, node: &StyledNode, text: &str, starts: Vec<usize>) -> Vec<usize> {
-        let room = self.room();
-        let words = wrap_starts(node, text, room, true);
-        let mut kept = Vec::new();
-        for row in rows(&words, text.len()) {
-            kept.push(row.start);
-            let word = text[row.clone()].trim_end_matches(is_document_white_space);
-            if measure_inline_text(node, word) > room * NEAR_FIT {
-                kept.extend(starts.iter().filter(|&&at| at > row.start && at < row.end));
-            }
-        }
-        kept
     }
 
     /// `text`, too wide for one row, from an empty line with floats beside
@@ -865,7 +842,7 @@ impl<'a> Packer<'a> {
     /// much of `word` is on lines.
     fn break_word(&mut self, node: &'a StyledNode, word: &str, ends: bool) -> usize {
         let line_height = super::inline::inline_line_height_px(node);
-        let starts = wrap_starts(node, word, self.room(), false);
+        let starts = wrap_starts(node, word, self.room(), stay_whole(node));
         for (row, range) in rows(&starts, word.len()).enumerate() {
             if row > 0 {
                 self.break_line();
@@ -1167,22 +1144,104 @@ fn char_end(text: &str, at: usize) -> usize {
         .unwrap_or(text.len())
 }
 
-/// How much wider than its line a word is that still doesn't break inside.
-const NEAR_FIT: f32 = 1.25;
-
-/// Whether a row that starts `at` bytes into `text` starts inside a word of
-/// an alphabet (a syllable of Korean or Chinese may start one).
-fn splits_a_word(text: &str, at: usize) -> bool {
-    let letter = |c: Option<char>| c.is_some_and(|c| c.is_ascii_alphanumeric());
-    letter(text[..at].chars().next_back()) && letter(text[at..].chars().next())
-}
-
 /// Byte ranges of the rows `starts` begins (see `render::wrap_line_starts`).
 fn rows(starts: &[usize], len: usize) -> impl Iterator<Item = std::ops::Range<usize>> + '_ {
     starts
         .iter()
         .enumerate()
         .map(move |(i, &start)| start..starts.get(i + 1).copied().unwrap_or(len))
+}
+
+/// The content width a flex item doesn't shrink below by itself (its
+/// automatic minimum size, css-flexbox §4.5): its longest word. 0 when it
+/// says how narrow it may be, or clips what overflows it.
+pub(super) fn automatic_min_width(node: &StyledNode, containing_width: f32) -> f32 {
+    let is = |name: &str, values: [&str; 2]| match node.value(name) {
+        None => true,
+        Some(crate::css::Value::Keyword(keyword)) => values.contains(&keyword.as_str()),
+        Some(_) => false,
+    };
+    if !is("min-width", ["auto", "auto"])
+        || !is("overflow", ["visible", "clip"])
+        || !is("overflow-x", ["visible", "clip"])
+        || !is("overflow-y", ["visible", "clip"])
+    {
+        return 0.0;
+    }
+    let width = content_width_value(node, "width", containing_width).unwrap_or(f32::INFINITY);
+    longest_word_in(node).min(width)
+}
+
+/// The content width the longest word in `node` needs, a text or a box of
+/// lines or blocks. (Of anything else, a table or a flex box, nothing is
+/// asked.)
+pub(super) fn longest_word_in(node: &StyledNode) -> f32 {
+    let is_block = match node.value("display") {
+        Some(crate::css::Value::Keyword(keyword)) => matches!(
+            keyword.as_str(),
+            "block" | "inline" | "inline-block" | "list-item" | "flow-root"
+        ),
+        _ => true,
+    };
+    if matches!(node.node_type, NodeType::Text(_)) {
+        return longest_word(std::slice::from_ref(node), 0.0, 0.0);
+    }
+    if !is_block || super::inline::is_replaced(node) {
+        return 0.0;
+    }
+    if super::inline::uses_inline_flow(node) {
+        return longest_word(&node.children, 0.0, 0.0);
+    }
+    let blocks = node.children.iter().filter(|child| {
+        !is_display_none(child)
+            && !is_out_of_flow(child)
+            && matches!(child.node_type, NodeType::Element(_))
+            && !is_inline_node(child)
+            && content_width_value(child, "width", 0.0).is_none()
+    });
+    let width = |child: &StyledNode| {
+        let edges = ["margin", "border", "padding"].map(|name| edge_sizes(child, name, 0.0));
+        longest_word_in(child) + edges.iter().map(|e| e.left + e.right).sum::<f32>()
+    };
+    blocks.map(width).fold(0.0, f32::max)
+}
+
+/// The longest word on the lines `children` make: what a flex or grid item
+/// has room for at least. `before` and `after` are the
+/// edges of the inline elements around them. Words that may break and texts
+/// that don't wrap count for nothing.
+pub(super) fn longest_word(children: &[StyledNode], before: f32, after: f32) -> f32 {
+    let last = children.len().saturating_sub(1);
+    let mut longest = 0.0_f32;
+    for (index, child) in children.iter().enumerate() {
+        let before = if index == 0 { before } else { 0.0 };
+        let after = if index == last { after } else { 0.0 };
+        if let NodeType::Text(raw) = &child.node_type {
+            if super::words_may_break(child) || !breakable_text(child) {
+                continue;
+            }
+            let text = collapsed_text(child, raw);
+            let text = text.trim_matches(is_document_white_space);
+            let starts = wrap_starts(child, text, 0.0, true);
+            for row in rows(&starts, text.len()) {
+                let word = text[row.clone()].trim_matches(is_document_white_space);
+                let edges = if row.start == 0 { before } else { 0.0 }
+                    + if row.end == text.len() { after } else { 0.0 };
+                longest = longest.max(measure_inline_text(child, word) + edges);
+            }
+        } else if flows_through(child, 0.0) {
+            let edges = ["margin", "border", "padding"].map(|name| edge_sizes(child, name, 0.0));
+            let left = edges.iter().map(|edge| edge.left).sum::<f32>();
+            let right = edges.iter().map(|edge| edge.right).sum::<f32>();
+            longest = longest.max(longest_word(&child.children, before + left, after + right));
+        }
+    }
+    longest
+}
+
+/// Whether a word of `node`'s wider than its line sticks out of it.
+fn stay_whole(node: &StyledNode) -> bool {
+    super::in_whole_words() && !super::words_may_break(node)
 }
 
 fn wrap_starts(node: &StyledNode, text: &str, width: f32, words_only: bool) -> Vec<usize> {
