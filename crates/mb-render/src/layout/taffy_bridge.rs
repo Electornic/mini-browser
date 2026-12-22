@@ -820,14 +820,16 @@ impl NodeBoundary {
     }
 
     /// The px `width` of a row's item. Taffy adds it itself where it counts,
-    /// and asks how much narrower the item may get (css-flexbox §4.5). (With
-    /// an `aspect-ratio` that also depends on its height: left alone.)
+    /// and asks how much narrower the item may get (css-flexbox §4.5). `None`
+    /// where nothing here knows that: with an `aspect-ratio`, or a picture or
+    /// a table in it, it keeps its width.
     fn own_width(&self) -> Option<f32> {
         match &self.content {
             BoundaryContent::Node(node)
                 if self.row_item.get()
                     && !super::inline::is_replaced(node)
-                    && aspect_ratio(node).is_none() =>
+                    && aspect_ratio(node).is_none()
+                    && super::min_content::content_min_is_known(node) =>
             {
                 taffy_declared_width(node, None)
             }

@@ -424,20 +424,31 @@ fn flex_line(
         FlexDirection::Column => has_height_limits(child),
     });
     // A row item is no narrower than its longest word, either (§4.5).
-    let floors: Vec<f32> = line
+    let floors_of = |full: bool| -> Vec<f32> {
+        line.iter()
+            .map(|&(_, child)| {
+                let narrow = full || flex_basis_content_main(child, Some(available)).is_some();
+                if direction == FlexDirection::Row && narrow && !in_intrinsic_probe() {
+                    super::min_content::automatic_min_width(child, content_width)
+                } else {
+                    0.0
+                }
+            })
+            .collect()
+    };
+    // (An item was measured no wider than the line: with no room left over
+    // it may want more.)
+    let full = free < 0.0 || free < 0.01 && super::in_whole_words();
+    let mut floors = floors_of(full);
+    // What some of them need may leave too little for the others.
+    let widened: f32 = line
         .iter()
-        .map(|&(_, child)| {
-            // (An item was measured no wider than the line: with no room
-            // left over it may want more.)
-            let full = free < 0.0 || free < 0.01 && super::in_whole_words();
-            let narrow = full || flex_basis_content_main(child, Some(available)).is_some();
-            if direction == FlexDirection::Row && narrow && !in_intrinsic_probe() {
-                super::min_content::automatic_min_width(child, content_width)
-            } else {
-                0.0
-            }
-        })
-        .collect();
+        .zip(&floors)
+        .map(|(&(i, _), floor)| (floor - boxes[i].dimensions.content.width).max(0.0))
+        .sum();
+    if !full && widened > free {
+        floors = floors_of(true);
+    }
     let limited = limited || floors.iter().any(|&floor| floor > 0.0);
     if limited {
         // Step 5m: an item's min-/max- main size takes part in flexing.
@@ -759,7 +770,7 @@ pub(super) fn row_flex_gap(node: &StyledNode, base: f32) -> f32 {
 /// percentage is of `base` (the content box in that axis), 0 against an
 /// indefinite one — and inside an intrinsic-size probe, where the base is
 /// a proxy (cyclic, F1b/5f).
-fn gap_px(node: &StyledNode, name: &str, base: Option<f32>) -> f32 {
+pub(super) fn gap_px(node: &StyledNode, name: &str, base: Option<f32>) -> f32 {
     let Some(length) = length_like(node, name) else {
         return 0.0;
     };

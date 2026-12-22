@@ -13,7 +13,8 @@ use super::inline::{
 };
 use super::{
     Rect, clamp_width, collapsed_text, content_width_value, edge_sizes, has_float, has_percent,
-    is_display_none, is_document_white_space, is_layout_whitespace_text, is_out_of_flow,
+    intrinsic_width, is_display_none, is_document_white_space, is_layout_whitespace_text,
+    is_out_of_flow,
 };
 use crate::css::Value;
 use crate::dom::NodeType;
@@ -37,7 +38,12 @@ pub(super) fn automatic_min_width(node: &StyledNode, containing_width: f32) -> f
     }
     let declared = content_width_value(node, "width", containing_width);
     let width = if is_replaced(node) {
-        declared.unwrap_or(0.0)
+        // (A percentage of a height isn't known here, and the picture's
+        // width goes with it.)
+        let tall = ["height", "min-height", "max-height"];
+        let known = !tall.iter().any(|name| has_percent(node, name));
+        let natural = || intrinsic_width(node).filter(|_| known);
+        declared.or_else(natural).unwrap_or(0.0)
     } else {
         content_min(node).min(declared.unwrap_or(f32::INFINITY))
     };
@@ -51,6 +57,39 @@ pub(super) fn content_min(node: &StyledNode) -> f32 {
         ..Rect::default()
     })
     .width
+}
+
+/// Whether [`content_min`] of `node` is all of it: nothing in there counted
+/// for less than it needs (see the top of this file).
+pub(super) fn content_min_is_known(node: &StyledNode) -> bool {
+    let known = memoized_size(node, 0.0, SizeKind::MinContentKnown, || Rect {
+        width: f32::from(u8::from(compute_is_known(node))),
+        ..Rect::default()
+    });
+    known.width > 0.0
+}
+
+fn compute_is_known(node: &StyledNode) -> bool {
+    let is_select = matches!(&node.node_type, NodeType::Element(element) if element.tag_name.eq_ignore_ascii_case("select"));
+    let is_table = !node.children.is_empty()
+        && matches!(node.value("display"), Some(Value::Keyword(keyword)) if matches!(keyword.as_str(), "table" | "inline-table"));
+    let is_grid = super::grid::is_grid_container(node) && !super::grid::is_one_column_grid(node);
+    !is_select
+        && !is_table
+        && !is_grid
+        && node.children.iter().all(|child| {
+            let has_width = |child| content_width_value(child, "width", 0.0).is_some();
+            matches!(child.node_type, NodeType::Text(_))
+                || is_display_none(child)
+                || is_out_of_flow(child)
+                || match is_replaced(child) {
+                    true => has_width(child) || has_percent(child, "max-width"),
+                    false => {
+                        has_width(child) && !has_percent(child, "width")
+                            || content_min_is_known(child)
+                    }
+                }
+        })
 }
 
 fn compute_content_min(node: &StyledNode) -> f32 {

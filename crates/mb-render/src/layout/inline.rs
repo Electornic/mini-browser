@@ -712,6 +712,8 @@ pub(super) enum SizeKind {
     Inline,
     BlockFlow,
     MinContent,
+    /// Whether that is all of it: 1 or 0.
+    MinContentKnown,
 }
 
 thread_local! {
@@ -770,14 +772,14 @@ pub(super) fn inline_total_size(node: &StyledNode, parent_width: f32) -> Rect {
 /// as a block flow too: a wrapper of two stacked 60px blocks wants 60, not
 /// the 120 the inline measure sums (Codex review on PR #7). Only a plain
 /// block or block-level flex box (a flex container measures along its own
-/// axis — a column is its widest item) — a table or grid box keeps the
-/// inline measure it had.
+/// axis — a column is its widest item, a grid has its columns) — a table
+/// keeps the inline measure it had.
 fn block_flow_outer_width(node: &StyledNode, parent_width: f32) -> f32 {
     let plain_block = match node.value("display") {
         Some(Value::Keyword(keyword)) => {
             matches!(
                 keyword.as_str(),
-                "block" | "flow-root" | "list-item" | "flex"
+                "block" | "flow-root" | "list-item" | "flex" | "grid"
             )
         }
         None => !is_inline_node(node),
@@ -1698,6 +1700,11 @@ fn content_size(node: &StyledNode, parent_width: f32, in_lines: bool) -> (f32, f
             };
             lines.add(&node.children, parent_width);
             let (width, height) = (lines.width(), lines.above + lines.line_height);
+            let height = if in_lines {
+                stacked_height(node, parent_width).unwrap_or(height)
+            } else {
+                height
+            };
             let width = width + row_flex_measure_gaps(node, parent_width);
             // A size, so never negative: children with negative side
             // margins can sum below 0, and nested wrappers then multiply it
@@ -1709,6 +1716,66 @@ fn content_size(node: &StyledNode, parent_width: f32, in_lines: bool) -> (f32, f
         declared_width.unwrap_or(width),
         declared_height.unwrap_or(height),
     )
+}
+
+/// The content height of a box whose children lie one below another: the
+/// blocks in it — each inline run between them is one — or the items of a
+/// column. `None` where they share lines.
+fn stacked_height(node: &StyledNode, width: f32) -> Option<f32> {
+    let is_column = is_column_flex(node) || is_one_column_grid(node);
+    if is_column {
+        let gap = super::flex::gap_px(node, "row-gap", None);
+        let items = node
+            .children
+            .iter()
+            .filter(|child| takes_inline_space(child) && !super::is_layout_whitespace_text(child));
+        let (height, count) = items.fold((0.0, 0_u16), |(sum, count), item| {
+            (sum + inline_total_size(item, width).height, count + 1)
+        });
+        return Some(height + gap * f32::from(count.saturating_sub(1)));
+    }
+    let is_block = !is_inline_node(node) || is_inline_block(node) || has_float(node);
+    if !is_block
+        || is_flex_container(node)
+        || is_grid_container(node)
+        || super::table::is_table_container(node)
+        || uses_inline_flow(node)
+    {
+        return None;
+    }
+    // Floats go beside what follows them, and the box is around them too.
+    let (mut y, mut floats_end, mut margin_above) = (0.0_f32, 0.0_f32, 0.0_f32);
+    for group in group_block_children(&node.children) {
+        let height = match group {
+            BlockChild::InlineRun(range) => {
+                let mut lines = MeasuredLines {
+                    in_lines: true,
+                    ..MeasuredLines::default()
+                };
+                lines.add(&node.children[range], width);
+                margin_above = 0.0;
+                lines.above + lines.line_height
+            }
+            BlockChild::Single(i) => {
+                let child = &node.children[i];
+                if !takes_inline_space(child) {
+                    continue;
+                }
+                let height = inline_total_size(child, width).height;
+                if has_float(child) {
+                    floats_end = floats_end.max(y + height);
+                    continue;
+                }
+                // The margins between two blocks are one.
+                let margin = edge_sizes(child, "margin", width);
+                let shared = margin.top.min(margin_above).max(0.0);
+                margin_above = margin.bottom;
+                height - shared
+            }
+        };
+        y += height;
+    }
+    Some(y.max(floats_end))
 }
 
 /// Whether a child adds to its inline parent's measured size: not

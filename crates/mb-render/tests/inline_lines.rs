@@ -1468,6 +1468,49 @@ fn a_flex_item_does_not_shrink_below_its_longest_word() {
         );
         assert_eq!(u.height, LINE, "{outer}: {u:?}");
     }
+    // Nor is one whose content nothing here can say the least width of.
+    for (item, width) in [
+        ("<div style=\"width: 240px\"><img></div>", 240.0),
+        (
+            "<div style=\"width: 240px\"><canvas width=240 height=10></canvas></div>",
+            240.0,
+        ),
+        (
+            "<table style=\"width: 240px\"><tr><td>Name</td><td>Documentation</td></tr></table>",
+            240.0,
+        ),
+        (
+            "<div style=\"width: 240px\"><i style=\"display: block; width: 90px\">a</i></div>",
+            90.0,
+        ),
+    ] {
+        let html = format!(
+            "<div style=\"display: flex; width: 300px\">{item}<div id=u>{long}</div></div>"
+        );
+        let layout = lay_out(&html, "table { border-spacing: 0; } td { padding: 0; }");
+        let u = rects(&layout, "u")[0];
+        assert!(
+            u.x + 0.01 >= width && (width > 90.0 || u.x < 240.0),
+            "{item}: {u:?}"
+        );
+    }
+    // The room one takes for its longest word, none of the others gives.
+    for outer in ["", "float: left; "] {
+        for (other, least) in [
+            ("<span id=t>Contact</span>", 60.0),
+            ("<img id=t style=\"width: 80px; height: 20px\">", 80.0),
+            ("<canvas id=t width=80 height=20></canvas>", 80.0),
+        ] {
+            let html = format!(
+                "<div style=\"{outer}width: 200px\"><div style=\"display: flex\"><a style=\"flex: 1\">Internationalization</a>{other}</div></div>"
+            );
+            let t = rects(&lay_out(&html, ""), "t")[0];
+            assert!(
+                t.width >= least && t.height < 21.0,
+                "{outer} {other}: {t:?}"
+            );
+        }
+    }
     // What is out of the flow asks for no room.
     let menu = "<a id=t style=\"position: relative\">Cart<span style=\"position: absolute\">Internationalization</span></a>";
     for outer in ["width: 300px", "float: left; width: 300px"] {
@@ -1513,6 +1556,27 @@ fn a_word_breaks_only_in_a_width_that_is_not_its_own() {
 /// count, and a block's negative margins come off once at any depth.
 #[test]
 fn gaps_and_negative_margins_of_a_shrunk_box_count_once() {
+    // A grid in a shrunk box is as wide as it is placed.
+    for outer in [
+        "position: absolute; display: flex",
+        "float: left; display: flex",
+        "display: inline-flex; gap: 16px",
+    ] {
+        for columns in [
+            "auto auto",
+            "repeat(2, 1fr)",
+            "repeat(3, 1fr)",
+            "50px auto auto",
+        ] {
+            for (before, after) in [("", ""), ("<div style=\"display: flex\">", "</div>")] {
+                let html = format!(
+                    "<div id=t style=\"{outer}\">{before}<h4 id=h style=\"margin: 0\">Total price</h4><div style=\"display: grid; grid-template-columns: {columns}; gap: 8px 16px\"><span>Docs</span><span>Announcements</span></div>{after}</div>"
+                );
+                let h = rects(&lay_out(&html, ""), "h")[0];
+                assert_eq!(h.height, LINE, "{html}");
+            }
+        }
+    }
     for style in ["position: absolute; display: grid", "display: inline-grid"] {
         for columns in ["auto 1fr", "auto auto", "40px auto", "auto auto auto"] {
             let html = format!(
@@ -1596,6 +1660,31 @@ fn a_block_in_an_inline_box_is_as_tall_as_its_lines() {
             assert_eq!(rects(&layout, "t")[0].height, LINE, "{outer} {inner}");
         }
     }
+}
+
+#[test]
+fn blocks_in_an_inline_box_lie_one_below_another() {
+    let css = ".a { position: absolute; } b, i { display: block; } p { margin: 10px 0; }";
+    for style in ["float: left", "display: inline-block"] {
+        for (inner, height) in [
+            ("<b>Title</b><i>Some text</i>", 2.0 * LINE),
+            ("Title <i>Some text</i> More", 3.0 * LINE),
+            ("<p>Title</p><p>Some text</p>", 2.0 * LINE + 30.0),
+            (
+                "<b style=\"float: left; height: 50px\">x</b><i>Some text</i>",
+                50.0,
+            ),
+        ] {
+            let html = format!(
+                "<div id=t style=\"overflow: hidden\"><a><span style=\"{style}\">{inner}</span><i class=a>N</i></a></div>"
+            );
+            let t = rects(&lay_out(&html, css), "t")[0];
+            assert!(close(t.height, height), "{style} {inner}: {t:?}");
+        }
+    }
+    let html = "<div id=t style=\"overflow: hidden\"><a><span style=\"display: inline-flex; flex-direction: column; gap: 5px\"><b>Title</b><b>Some text</b></span><i class=a>N</i></a></div>";
+    let t = rects(&lay_out(html, css), "t")[0];
+    assert!(close(t.height, 2.0 * LINE + 5.0), "{t:?}");
 }
 
 #[test]
