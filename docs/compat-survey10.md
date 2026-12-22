@@ -160,7 +160,7 @@ WPT 퍼센트(CSS 레이아웃)와는 겹치지 않는다. 이 조사가 찾은 
 
 - **`MB_JS_PRELUDE=FILE`** — 엔진 전역을 다 깐 뒤, 페이지 스크립트 전에 FILE 의 JS 를 한 번 돌린다. [`scripts/survey-missing-names.js`](../scripts/survey-missing-names.js) 는 `document`·`navigator`·`performance`·`location`·`screen` 에서 페이지가 읽거나 `'x' in …` 로 확인한 이름 중 엔진에 없는 것을 stderr 에 `[mb-missing] document.visibilityState` 처럼 한 번씩 적는다(엔진이 서두 동안만 주는 stderr 전용 통로로 — 콘솔에는 안 들어가서 `console.txt`·에러 수는 서두 없을 때와 같다). 값은 전과 같다(없으면 `undefined`). 전역 객체는 보지 않는다 — QuickJS 에서는 전역 쪽에 Proxy 를 끼우면 모르는 이름이 ReferenceError 대신 `undefined` 가 되어 페이지가 달라진다. 빠진 전역은 콘솔의 `is not defined` 와 `apis10.txt` 로 본다.
 - **`MB_JS_WATCHDOG_MS=N`** — JS 가 쉬지 않고(QuickJS 중단 확인 사이 20 ms 넘는 틈 없이) N ms 를 넘게 돌면 stderr 에 `[mb-watchdog] JS has run N ms without a break (script: …)` 를 한 번 적는다(그 콜백을 건 스크립트, 쿼리 뺀 URL). 끊지는 않는다 — 벽시계에 따라 페이지·관찰이 달라지면 안 되기 때문(AGENTS.md 결정성 규칙, `[mb-budget]` 과 같은 예외: stderr 만). 그래서 루프에 빠진 페이지는 여전히 프로브 시간 제한까지 돈다. 실제 브라우징의 시간 제한은 따로 정할 일. 줄 끝에 그때의 중단 확인 번호(`check N`)도 적는다.
-- **`MB_JS_STOP_AT_CHECK=N`** (2026-12-22, twitch 다음 진단) — QuickJS 중단 확인의 N번째(런타임 전체에서 1부터)에서 그때 돌던 JS 를 한 번 멈춘다: 잡을 수 없는 `InternalError: interrupted` 가 콘솔의 "Uncaught" 줄로 그 위치(스크립트·줄·칸, `MB_JS_STACK=1` 이면 스택)를 알려 주고, stderr 에 `[mb-watchdog] stopping JS at check N (script: …)` 한 줄. 타이머·rAF·마이크로태스크 콜백 안에서 멈춰도 엔진의 호출 자리가 같은 줄을 낸다(Codex 1차). 엔진이 결과를 버리는 호출 자리(이벤트·작업 정리기, 옵저버, 훅 — `fetch`/XHR 응답 정리 포함)에서 멈춘 것도 다음 작업 비우기에서 같은 줄로 낸다(s10-4: twitch 의 멈춤이 여기서 조용히 사라졌다). 다른 예외는 전처럼 그대로 둔다. 그 뒤 JS 는 그대로 돈다. 이건 페이지를 **바꾼다** — 하지만 QuickJS 는 호출·뒤로 뛰기 수로 확인하므로 N번째 확인은 같은 입력에서 늘 같은 자리다(벽시계가 정하지 않음 — 결정성 규칙 안). 조사가 워치독 줄의 번호를 보고 따로 켠다. 쓰는 법: 워치독으로 한 번 돌려 `check N` 을 얻고, `MB_JS_STOP_AT_CHECK=N MB_JS_STACK=1` 로 다시 돌린다.
+- **`MB_JS_STOP_AT_CHECK=N`** (2026-12-22, twitch 다음 진단) — QuickJS 중단 확인의 N번째(런타임 전체에서 1부터)에서 그때 돌던 JS 를 한 번 멈춘다: 잡을 수 없는 `InternalError: interrupted` 가 콘솔의 "Uncaught" 줄로 그 위치(스크립트·줄·칸, `MB_JS_STACK=1` 이면 스택)를 알려 주고, stderr 에 `[mb-watchdog] stopping JS at check N (script: …)` 한 줄. 타이머·rAF·마이크로태스크 콜백 안에서 멈춰도 엔진의 호출 자리가 같은 줄을 낸다(Codex 1차). 그 감싸기는 쓰는 메서드(`add`·`remove`·`toggle`·`replace`)와 `value` 세터만 변화를 알리고, `forEach` 같은 읽기는 그대로 넘긴다(콜백 안의 쓰기가 스스로 알림 — Codex 2차). `forEach` 가 콜백에 주는 목록도 감싼 쪽이다(Codex 3차). 엔진이 결과를 버리는 호출 자리(이벤트·작업 정리기, 옵저버, 훅 — `fetch`/XHR 응답 정리 포함)에서 멈춘 것도 다음 작업 비우기에서 같은 줄로 낸다(s10-4: twitch 의 멈춤이 여기서 조용히 사라졌다). 다른 예외는 전처럼 그대로 둔다. 그 뒤 JS 는 그대로 돈다. 이건 페이지를 **바꾼다** — 하지만 QuickJS 는 호출·뒤로 뛰기 수로 확인하므로 N번째 확인은 같은 입력에서 늘 같은 자리다(벽시계가 정하지 않음 — 결정성 규칙 안). 조사가 워치독 줄의 번호를 보고 따로 켠다. 쓰는 법: 워치독으로 한 번 돌려 `check N` 을 얻고, `MB_JS_STOP_AT_CHECK=N MB_JS_STACK=1` 로 다시 돌린다.
 
 ### `s10-3` 결과 (2026-12-22, 맥북, main 7854477)
 
@@ -222,3 +222,14 @@ ruliweb(광고 태그)·kakaomap(`sdk.js` 로더)은 `document.write` 가 없어
 - 못 맞춤: 써 넣은 `<img>`·`<link rel=stylesheet>` 는 미리 받지 않는다. `<head>` 안에서 쓴 본문 요소도 스크립트 바로 뒤(`<head>` 안)에 놓인다. 글이 다른 곳의 열린 태그를 닫지는 못한다(조각 하나로 파싱).
 
 전에는 `document.write` 를 부르는 스크립트가 TypeError 로 그 자리에서 멈췄으니, 이제 그 뒤까지 돈다 — 밤 측정에서 ruliweb·kakaomap 이 어디까지 가는지 본다. 테스트 +9(`tests/script_loading.rs`, Codex 1–5차 포함). 문서 맨 위 스크립트(`<html>` 없는 조각 문서)가 쓴 글은 맨 위 차례에 들어간다.
+
+### `s10-6` 와 classList·URL 반영 고침 (2026-12-22 — 사용자 "둘 다 고쳐줘")
+
+`s10-6`(맥북, main bf24551): 회귀 없음. 유튜브 uncaught 13 → 1, 검색칸이 새로 생김(본문은 아직 회색). 남은 하나는 `for (let e of T.classList)` — 엔진의 `classList` 는 메서드 다섯 개뿐인 보통 객체라 반복할 수 없었다. 루리웹·카카오맵은 `document.write` 에서 더 안 막힌다. 루리웹의 다음 자리는 `new URL(t.src)` — 엔진은 `script.src` 를 속성 날 값 그대로 돌려줬다(`/x.js` → `new URL` 이 TypeError). 카카오맵은 `document.write` 가 이제 부르는 `v3.js` 가 캐시에 없다(녹화 몫).
+
+`survey10-classlist-src`:
+
+- `classList` 에 DOMTokenList 의 읽는 쪽: `length`·`item(i)`·`value`(읽기·쓰기)·`toString`·`values`/`keys`/`entries`·`forEach`·`[Symbol.iterator]`(중복 뺀 토큰의 그때 사본). 숫자 첨자(`classList[0]`)는 아직 없다(Proxy 가 필요 — 따로). `class` 를 지켜보는 custom element 의 감싼 `classList` 도 반복자와 살아 있는 `length`·`value` 를 그대로 가지고, `value` 쓰기는 `attributeChangedCallback` 에 닿는다(Codex 1차). 그 감싸기는 쓰는 메서드(`add`·`remove`·`toggle`·`replace`)와 `value` 세터만 변화를 알리고, `forEach` 같은 읽기는 그대로 넘긴다(콜백 안의 쓰기가 스스로 알림 — Codex 2차). `forEach` 가 콜백에 주는 목록도 감싼 쪽이다(Codex 3차).
+- URL 로 반영하는 속성: `src`(`script`·`img`·`iframe`·`frame`·`embed`·`audio`·`video`·`source`·`track`·`input`), `<base href>`, `<form action>`(없으면 문서 주소). 게터만 문서 URL 에 대어 푼 값으로 바꾸고(풀리지 않으면 날 값), 세터는 그대로(스크립트 삽입 감싸기가 거는 자리). `<a>`·`<area>`·`<link>` 의 `href` 는 원래 풀었다. `<base>` 는 엔진 어디서도 쓰지 않으니 기준은 문서 URL.
+
+테스트 +3(`tests/script_loading.rs`, Codex 1–3차 포함).
