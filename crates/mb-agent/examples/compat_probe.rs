@@ -69,11 +69,12 @@ mod shadow_probe;
 #[path = "compat_support/overlap.rs"]
 mod overlap;
 // 10th survey: APIs the page's scripts name, media/frame elements.
+#[path = "compat_support/platform_refs.rs"]
+mod platform_refs;
+// The names the page's text asks for (docs/font-family.md).
 #[allow(dead_code)] // shared with tests/compat_fonts.rs
 #[path = "compat_support/fonts.rs"]
 mod fonts;
-#[path = "compat_support/platform_refs.rs"]
-mod platform_refs;
 use css_report::*;
 use layout_anomalies::*;
 use reachability::*;
@@ -252,11 +253,14 @@ fn main() {
                     fonts::text_by_list(&styled),
                 )
             });
-    write(
-        &out,
-        "fonts.txt",
-        &font_report(state, &inline_css, &font_lists),
-    );
+    // Not of the engine's own error page.
+    if load_error.is_none() {
+        write(
+            &out,
+            "fonts.txt",
+            &font_report(state, &inline_css, &font_lists),
+        );
+    }
     let mut css_report = css_drops(
         &state.stylesheet,
         &inline_css,
