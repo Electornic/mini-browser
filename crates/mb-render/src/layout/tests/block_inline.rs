@@ -677,3 +677,79 @@ fn inline_block_taller_sibling_sets_line_height() {
     // Wrap row should clear the tallest box on the previous line (50px), not 20px.
     assert_eq!(fourth.dimensions.content.y, 50.0);
 }
+
+// ---- `<br>` (WPT `wpt-br`) ----------------------------------------------
+
+/// The text boxes in document order: (text, x, y).
+fn text_places(layout: &LayoutBox) -> Vec<(String, f32, f32)> {
+    let mut out = Vec::new();
+    let mut stack = vec![layout];
+    while let Some(b) = stack.pop() {
+        if let Some(node) = box_styled_node(b)
+            && let crate::dom::NodeType::Text(text) = &node.node_type
+            && !text.trim().is_empty()
+        {
+            let content = b.dimensions.content;
+            out.push((text.trim().to_string(), content.x, content.y));
+        }
+        stack.extend(b.children.iter().rev());
+    }
+    out
+}
+
+#[test]
+fn a_br_ends_its_line_and_an_empty_line_keeps_its_height() {
+    both(
+        r#"<div class="d">one<br>two<br><br>three<br></div><div class="after"></div>"#,
+        ".d { line-height: 20px; } .after { height: 1px; }",
+        800.0,
+        |layout, label| {
+            let places = text_places(layout);
+            let at = |i: usize| (places[i].0.as_str(), places[i].1, places[i].2);
+            assert_eq!(at(0), ("one", 0.0, 0.0), "{label}");
+            assert_eq!(at(1), ("two", 0.0, 20.0), "{label}");
+            assert_eq!(at(2), ("three", 0.0, 60.0), "{label}: a blank line between");
+            // The last `<br>` ends a line and starts none.
+            assert_eq!(content(layout, "after").y, 80.0, "{label}");
+        },
+    );
+}
+
+#[test]
+fn a_br_breaks_the_line_from_inside_an_inline_element() {
+    both(
+        "<div class=\"d\">a<b>b<br></b>\n</div><div class=\"e\"><b>c<br>d</b>e</div>",
+        ".d, .e { line-height: 20px; }",
+        800.0,
+        |layout, label| {
+            // White space after the `<br>` collapses away: no line for it.
+            assert_eq!(height_of(layout, "d"), 20.0, "{label}");
+            assert_eq!(height_of(layout, "e"), 40.0, "{label}");
+            let places = text_places(layout);
+            let d = places.iter().find(|p| p.0 == "d").unwrap();
+            let e = places.iter().find(|p| p.0 == "e").unwrap();
+            assert_eq!((d.1, d.2), (0.0, 40.0), "{label}");
+            assert!(e.1 > 0.0 && e.2 == 40.0, "{label}: goes on after `d`");
+        },
+    );
+}
+
+#[test]
+fn shrink_to_fit_width_is_the_widest_line_a_br_leaves() {
+    // 12px a character at 16px without fonts.
+    let layout = legacy(
+        r#"<div class="f">abcd<br>ab</div><div class="s"><span class="i">ab<br>abc</span></div>"#,
+        ".f { float: left; } .s { float: left; clear: left; } .i { position: relative; }",
+    );
+    assert_eq!(content(&layout, "f").width, 48.0);
+    assert_eq!(content(&layout, "s").width, 36.0);
+}
+
+#[test]
+fn a_hidden_br_breaks_nothing() {
+    let layout = legacy(
+        r#"<div class="d">one<br>two</div>"#,
+        "br { display: none; } .d { line-height: 20px; }",
+    );
+    assert_eq!(height_of(&layout, "d"), 20.0);
+}
