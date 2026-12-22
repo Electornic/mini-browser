@@ -1165,7 +1165,11 @@ fn layout_inline_block_node_as(
     // first; else if every child is inline, run inline flow; otherwise stack
     // block children top-to-bottom inside our content box.
     let own_height = definite_height(node);
-    let ratio_height = ratio_content_height(node, content_width, available_width);
+    // A table cell's row sizes it: `aspect-ratio` is for boxes other than
+    // internal table boxes (CSS Sizing 4 §5.1 — Codex review on PR #67).
+    let ratio_height = (!super::table::is_table_cell(node))
+        .then(|| ratio_content_height(node, content_width, available_width))
+        .flatten();
     let cb_height = own_height.or(ratio_height.map(|h| clamp_height(node, h)));
     // Under a blocking change or a clamp, nothing below comes from the
     // last frame (compat round 9 2단계 C1, as in `layout_block_box` — Codex

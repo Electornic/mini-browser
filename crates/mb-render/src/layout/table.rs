@@ -52,7 +52,7 @@ fn is_table_row(node: &StyledNode) -> bool {
     matches!(node.value("display"), Some(Value::Keyword(kw)) if kw == "table-row")
 }
 
-fn is_table_cell(node: &StyledNode) -> bool {
+pub(super) fn is_table_cell(node: &StyledNode) -> bool {
     matches!(node.value("display"), Some(Value::Keyword(kw)) if kw == "table-cell")
 }
 
@@ -846,5 +846,15 @@ mod tests {
         );
         assert_eq!(height, 40.0);
         assert_eq!(corners, [(0.0, 0.0), (50.0, 0.0)]);
+    }
+
+    #[test]
+    fn a_cell_takes_no_height_from_an_aspect_ratio() {
+        let (height, _) = cell_children(
+            r#"<table><tr><td><div class="own"></div></td></tr></table>"#,
+            "table { display: table; width: 200px; border-spacing: 0 } tr { display: table-row } \
+             td { display: table-cell; aspect-ratio: 1 } .own { height: 20px }",
+        );
+        assert_eq!(height, 20.0);
     }
 }
