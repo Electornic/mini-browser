@@ -301,8 +301,10 @@ pub fn wrap_line_starts(
     for run in buffer.layout_runs() {
         // A line starts at its first glyph in text order (an RTL run's
         // glyphs are stored visually); the spaces at a break belong to
-        // the line before (they hang).
-        let Some(start) = run.glyphs.iter().map(|g| g.start).min() else {
+        // the line before (they hang). (`one_paragraph` may put a glyph
+        // inside a character.)
+        let glyphs = run.glyphs.iter().map(|g| g.start);
+        let Some(start) = glyphs.filter(|s| text.is_char_boundary(*s)).min() else {
             continue;
         };
         if start > *starts.last().unwrap_or(&0) && start < text.len() {

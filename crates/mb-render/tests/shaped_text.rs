@@ -229,29 +229,48 @@ fn paragraph_separators_between_directions_do_not_panic() {
     }
 }
 
-/// Only text that could panic is changed: elsewhere a line still breaks at
-/// a separator, and U+2029 still ends an override before it.
+/// A line still breaks at a separator, changed for cosmic-text or not.
 #[test]
 fn separators_keep_their_line_breaks() {
     fonts();
-    for second in ["line", "שלום"] {
+    let words = ["aaaa", "line", "שלוםש", "עולםע"];
+    for (first, second) in words.iter().flat_map(|a| words.map(|b| (a, b))) {
         for separator in ['\u{1c}', '\u{1d}', '\u{1e}', '\u{85}', '\u{2029}'] {
-            let text = format!("aaaa{separator}{second}");
-            let starts = render::wrap_line_starts(&text, 16.0, 50.0, None, 400, false).unwrap();
+            let text = format!("{first}{separator}{second}");
+            let starts = render::wrap_line_starts(&text, 16.0, 50.0, None, 400, true).unwrap();
             // Beside the separator, whichever line that one is on.
-            let beside = 4..=4 + separator.len_utf8();
+            let beside = first.len()..=first.len() + separator.len_utf8();
             assert!(
                 starts.len() == 2 && beside.contains(&starts[1]),
                 "{text:?} {starts:?}"
             );
         }
     }
+}
+
+/// Only a line that would panic is changed: elsewhere U+2029 still keeps a
+/// number after the Hebrew before it, and ends an override.
+#[test]
+fn only_paragraphs_that_run_both_ways_become_one() {
     let one_paragraph = mb_render::font_system::one_paragraph;
-    assert_eq!(
-        one_paragraph("\u{202e}abc\u{2029}def"),
-        "\u{202e}abc\u{2029}def"
-    );
-    assert_eq!(one_paragraph("abc\u{2029}שלום"), "abc\u{2028}שלום");
+    for text in [
+        "ab ש\u{2029}12. MMM",
+        "ש iii\u{2029}12 ש",
+        "\u{202e}abcM\u{2029}defi ש",
+        "שלום\u{85}עולם\u{85}",
+        "abc\u{1e}\nשלום",
+        "😀 한글 ש\u{2029}「글」",
+    ] {
+        assert_eq!(one_paragraph(text), text);
+    }
+    for (text, one) in [
+        ("abc\u{2029}שלום", "abc\u{2028}שלום"),
+        ("ש\u{85}\u{1c}ש", "ש   ש"),
+        ("12\u{1d}ש\nab ש\u{2029}c", "12 ש\nab ש\u{2029}c"),
+        ("\u{2067}a\u{2069}\u{2029}ש", "\u{2067}a\u{2069}\u{2028}ש"),
+    ] {
+        assert_eq!(one_paragraph(text), one);
+    }
 }
 
 /// The shared font system outlives the browser that panicked while it held

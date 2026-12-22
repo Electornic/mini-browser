@@ -35,24 +35,77 @@ pub fn hold<T>(slot: &Mutex<T>) -> MutexGuard<'_, T> {
     slot.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// `text` for cosmic-text: paragraph separators inside it become characters
-/// that don't end a paragraph. cosmic-text asserts that all paragraphs of a
-/// line run the same way, so `abc`, U+2029 and Hebrew in one text node
-/// panicked. Without a right-to-left letter they all run the same way and
-/// `text` stays as it is. The stand-ins are as long in UTF-8 (glyphs keep
-/// their offsets into `text`) and a line still breaks at them. (It splits
-/// lines at CR and LF itself.)
+/// `text` for cosmic-text, which asserts that all paragraphs of a line run
+/// the same way: `abc`, U+2029 and Hebrew in one text node panicked. In
+/// such a line the separators become characters that don't end a paragraph
+/// but let the line break; every other line stays as it is. The stand-ins
+/// are as long in UTF-8: glyphs keep their offsets into `text`, except that
+/// one may start inside a U+0085 (two spaces).
 pub fn one_paragraph(text: &str) -> Cow<'_, str> {
-    let stand_in = |c| match c {
-        '\u{1c}'..='\u{1e}' => Some(' '),
-        '\u{85}' => Some('\u{ad}'),
-        '\u{2029}' => Some('\u{2028}'),
-        _ => None,
-    };
-    if !text.chars().any(|c| stand_in(c).is_some()) || !text.chars().any(right_to_left) {
+    let ends = |c| matches!(c, '\u{1c}'..='\u{1e}' | '\u{85}' | '\u{2029}');
+    if !text.contains(ends) || !text.contains(right_to_left) {
         return Cow::Borrowed(text);
     }
-    text.chars().map(|c| stand_in(c).unwrap_or(c)).collect()
+    let mut out = String::with_capacity(text.len());
+    // cosmic-text splits lines at CR and LF itself.
+    for line in text.split_inclusive(['\n', '\r']) {
+        let mut ways = line
+            .trim_end_matches(['\n', '\r'])
+            .split_terminator(ends)
+            .map(runs_right_to_left);
+        let first = ways.next();
+        if ways.all(|way| way.is_some() && Some(way) == first) {
+            out.push_str(line);
+            continue;
+        }
+        for c in line.chars() {
+            match c {
+                '\u{1c}'..='\u{1e}' => out.push(' '),
+                '\u{85}' => out.push_str("  "),
+                '\u{2029}' => out.push('\u{2028}'),
+                _ => out.push(c),
+            }
+        }
+    }
+    Cow::Owned(out)
+}
+
+/// Which way a paragraph runs: its first letter's (UAX #9 P2, P3), or left
+/// to right without one. `None` when a character this doesn't know comes
+/// first: not every one is listed, but a listed one is right.
+fn runs_right_to_left(paragraph: &str) -> Option<bool> {
+    for c in paragraph.chars() {
+        match c {
+            '\u{5d0}'..='\u{5ea}' | '\u{620}'..='\u{64a}' | '\u{671}'..='\u{6d3}' | '\u{200f}' => {
+                return Some(true);
+            }
+            'A'..='Z'
+            | 'a'..='z'
+            | '\u{c0}'..='\u{d6}'
+            | '\u{d8}'..='\u{f6}'
+            | '\u{f8}'..='\u{2b8}'
+            | '\u{388}'..='\u{3f5}'
+            | '\u{400}'..='\u{481}'
+            | '\u{200e}'
+            | '\u{3041}'..='\u{3096}'
+            | '\u{30a1}'..='\u{30fa}'
+            | '\u{3400}'..='\u{4dbf}'
+            | '\u{4e00}'..='\u{9fff}'
+            | '\u{ac00}'..='\u{d7a3}' => return Some(false),
+            // Digits, spaces, punctuation, embeddings, pictures.
+            '\0'..='\u{a9}'
+            | '\u{ab}'..='\u{b4}'
+            | '\u{b6}'..='\u{b9}'
+            | '\u{bb}'..='\u{bf}'
+            | '\u{2010}'..='\u{2027}'
+            | '\u{202a}'..='\u{202e}'
+            | '\u{3001}'..='\u{3004}'
+            | '\u{3008}'..='\u{3011}'
+            | '\u{1f300}'..='\u{1f64f}' => {}
+            _ => return None,
+        }
+    }
+    Some(false)
 }
 
 /// Whether `c` can make a paragraph run right to left: the blocks of the
