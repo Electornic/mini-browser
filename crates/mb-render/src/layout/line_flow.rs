@@ -144,8 +144,8 @@ struct Packer<'a> {
     /// Text 3 §4.1.1 — collapsing runs across inline element boundaries).
     trailing_space: bool,
     /// The current line holds a `<br>`: whatever comes next starts a new
-    /// line — except an element's end and white space that collapses away
-    /// (`<b>a<br></b> ` makes no second line).
+    /// line — except an element's edges and white space that collapses away
+    /// (`<b>a<br></b> <i> </i>` makes no second line).
     after_break: bool,
     width: f32,
     indent: f32,
@@ -187,16 +187,23 @@ impl<'a> Packer<'a> {
     }
 
     /// Ends the current line. Element starts at its end move to the next
-    /// line with what follows them (no break between `<a>` and its text).
+    /// line with what follows them (no break between `<a>` and its text) —
+    /// after a `<br>` with the white space that collapsed away in them.
     fn break_line(&mut self) {
         let mut carried = Vec::new();
         let mut carried_width = 0.0;
-        while let Some(&Item::Open(node, edges)) = self.current.items.last() {
-            self.current.items.pop();
-            let w = left_edges(&edges);
+        while let Some(last) = self.current.items.pop() {
+            let w = match &last {
+                Item::Open(_, edges) => left_edges(edges),
+                Item::Text { text: Some(t), .. } if self.after_break && t.is_empty() => 0.0,
+                _ => {
+                    self.current.items.push(last);
+                    break;
+                }
+            };
             self.current.width -= w;
             carried_width += w;
-            carried.push(Item::Open(node, edges));
+            carried.push(last);
         }
         carried.reverse();
         trim_line_end(&mut self.current);
@@ -254,8 +261,8 @@ impl<'a> Packer<'a> {
             self.text(node, raw);
             return;
         }
-        self.take_break();
         if is_forced_break(node) {
+            self.take_break();
             self.push(Item::Break(node), 0.0);
             self.after_break = true;
             return;
@@ -269,6 +276,7 @@ impl<'a> Packer<'a> {
             self.push(Item::Close(node), right_edges(&edges));
             return;
         }
+        self.take_break();
         self.atom(node);
     }
 

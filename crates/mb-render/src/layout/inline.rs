@@ -1224,6 +1224,7 @@ fn inline_content_size(node: &StyledNode, parent_width: f32) -> (f32, f32) {
             // One line, or one per `<br>`: the widest and all their heights.
             let (mut widest, mut above) = (0.0_f32, 0.0_f32);
             let (mut line, mut line_height) = (0.0_f32, 0.0_f32);
+            let mut broken = false;
             for child in node.children.iter().filter(|c| takes_inline_space(c)) {
                 let size = inline_total_size(child, parent_width);
                 line += size.width;
@@ -1231,12 +1232,13 @@ fn inline_content_size(node: &StyledNode, parent_width: f32) -> (f32, f32) {
                 if is_forced_break(child) {
                     widest = widest.max(line);
                     above += line_height;
+                    broken = true;
                     (line, line_height) = (0.0, 0.0);
                 }
             }
             // (No `max` against a line that has nothing: negative margins
             // can make the only line's sum negative.)
-            let width = if above > 0.0 { widest.max(line) } else { line };
+            let width = if broken { widest.max(line) } else { line };
             let height = above + line_height;
             let width = width + row_flex_measure_gaps(node, parent_width);
             // A size, so never negative: children with negative side

@@ -718,12 +718,15 @@ fn a_br_ends_its_line_and_an_empty_line_keeps_its_height() {
 #[test]
 fn a_br_breaks_the_line_from_inside_an_inline_element() {
     both(
-        "<div class=\"d\">a<b>b<br></b>\n</div><div class=\"e\"><b>c<br>d</b>e</div>",
-        ".d, .e { line-height: 20px; }",
+        "<div class=\"d\">a<b>b<br></b>\n</div><div class=\"e\"><b>c<br>d</b>e</div>\
+         <div class=\"w\">a<br><i> </i> <u><i> </i></u></div>",
+        ".d, .e, .w { line-height: 20px; }",
         800.0,
         |layout, label| {
-            // White space after the `<br>` collapses away: no line for it.
+            // White space after the `<br>` collapses away: no line for it,
+            // in an element of its own either.
             assert_eq!(height_of(layout, "d"), 20.0, "{label}");
+            assert_eq!(height_of(layout, "w"), 20.0, "{label}");
             assert_eq!(height_of(layout, "e"), 40.0, "{label}");
             let places = text_places(layout);
             let d = places.iter().find(|p| p.0 == "d").unwrap();
@@ -738,8 +741,15 @@ fn a_br_breaks_the_line_from_inside_an_inline_element() {
 fn shrink_to_fit_width_is_the_widest_line_a_br_leaves() {
     // 12px a character at 16px without fonts.
     let layout = legacy(
-        r#"<div class="f">abcd<br>ab</div><div class="s"><span class="i">ab<br>abc</span></div>"#,
-        ".f { float: left; } .s { float: left; clear: left; } .i { position: relative; }",
+        r#"<div class="f">abcd<br>ab</div><div class="s"><span class="i">ab<br>abc</span></div>
+           <div class="z"><span>abcd<br></span></div>"#,
+        ".f { float: left; } .s { float: left; clear: left; } .i { position: relative; } \
+         .z { float: left; clear: left; line-height: 0; }",
+    );
+    assert_eq!(
+        content(&layout, "z").width,
+        48.0,
+        "a line of no height counts"
     );
     assert_eq!(content(&layout, "f").width, 48.0);
     assert_eq!(content(&layout, "s").width, 36.0);
