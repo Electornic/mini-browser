@@ -428,20 +428,23 @@ pub(crate) fn has_height_limits(node: &StyledNode) -> bool {
 pub(crate) fn font_family_name(node: &StyledNode) -> Option<String> {
     match node.value("font-family") {
         Some(Value::Keyword(keyword)) => Some(keyword.to_ascii_lowercase()),
-        Some(Value::FontFamilies(families)) => {
-            let lower: Vec<String> = families.iter().map(|f| f.to_ascii_lowercase()).collect();
-            let monospace = lower.iter().any(|f| {
-                f.contains("mono")
-                    || f.contains("courier")
-                    || matches!(f.as_str(), "menlo" | "consolas" | "monaco")
-            });
-            if monospace {
-                Some("monospace".into())
-            } else {
-                lower.into_iter().next()
-            }
-        }
+        Some(Value::FontFamilies(families)) => family_keyword(families),
         _ => None,
+    }
+}
+
+/// [`font_family_name`] of a list.
+pub(crate) fn family_keyword(families: &[String]) -> Option<String> {
+    let lower: Vec<String> = families.iter().map(|f| f.to_ascii_lowercase()).collect();
+    let monospace = lower.iter().any(|f| {
+        f.contains("mono")
+            || f.contains("courier")
+            || matches!(f.as_str(), "menlo" | "consolas" | "monaco")
+    });
+    if monospace {
+        Some("monospace".into())
+    } else {
+        lower.into_iter().next()
     }
 }
 

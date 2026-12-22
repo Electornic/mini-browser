@@ -86,6 +86,23 @@ impl ComputedStyles {
         }
     }
 
+    /// The `font-size` of `id` and of its document's root element, px.
+    /// `None` outside the document.
+    pub(super) fn font_sizes(
+        &mut self,
+        document: &Document,
+        viewport: css::media::MediaContext,
+        id: NodeId,
+    ) -> Option<(f32, f32)> {
+        let mut size = |id| match self.values(document, viewport, id)?.get("font-size") {
+            Some(&Value::Length(px, css::Unit::Px)) => Some(px),
+            _ => None,
+        };
+        let own = size(id)?;
+        let root = document.roots().last().copied().and_then(size);
+        Some((own, root.unwrap_or(16.0)))
+    }
+
     fn values<'a>(
         &'a mut self,
         document: &Document,

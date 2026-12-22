@@ -501,7 +501,6 @@ impl Canvas2d {
         let mut area = CanvasPath::default();
         let [x, y, w, h] = placed.area;
         area.rect(&m, (x, y), (w, h));
-        let outline = area.fitted(self.width, self.height).to_skia();
         let shader = tiny_skia::Pattern::new(
             placed.staged.as_ref(),
             SpreadMode::Pad,
@@ -509,8 +508,8 @@ impl Canvas2d {
             self.state.alpha,
             m.then(placed.matrix).to_skia(),
         );
-        self.fill_outline(
-            outline.as_ref(),
+        self.fill_with(
+            &area,
             tiny_skia::FillRule::Winding,
             Some(&Ink {
                 shader,

@@ -1382,6 +1382,13 @@ fn track_list_has_wild_numbers(list: &TrackList) -> bool {
     })
 }
 
+/// `font-size: value` in px, for a font set outside the cascade (a canvas's):
+/// `parent` and `root` are the sizes `em` and `rem` are of.
+pub fn font_size_px(value: &Value, parent: f32, root: f32, media: &MediaContext) -> f32 {
+    let viewport = Viewport::new(media, HashSet::new());
+    resolve_font_size(Some(value), parent, root, &viewport)
+}
+
 fn resolve_font_size(
     raw: Option<&Value>,
     parent_font_size: f32,

@@ -492,6 +492,25 @@ impl CanvasPath {
         })
     }
 
+    /// Left, top, right, bottom of the path's points (a curve's control
+    /// points too, so no smaller than what it covers). `None` when empty.
+    pub(super) fn bounds(&self) -> Option<[f64; 4]> {
+        let mut found: Option<[f64; 4]> = None;
+        let mut take = |(x, y): Point| {
+            let [left, top, right, bottom] = found.unwrap_or([x, y, x, y]);
+            found = Some([left.min(x), top.min(y), right.max(x), bottom.max(y)]);
+        };
+        for segment in &self.segments {
+            match *segment {
+                Segment::Move(p) | Segment::Line(p) => take(p),
+                Segment::Quad(c, p) => [c, p].into_iter().for_each(&mut take),
+                Segment::Cubic(a, b, p) => [a, b, p].into_iter().for_each(&mut take),
+                Segment::Close => {}
+            }
+        }
+        found
+    }
+
     /// The length of the path's lines (a curve's as its control polygon).
     fn length(&self) -> f64 {
         let (mut start, mut last, mut sum) = ((0.0, 0.0), (0.0, 0.0), 0.0);

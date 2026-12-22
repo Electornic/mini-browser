@@ -15,7 +15,7 @@ use crate::{
 mod damage;
 mod display_list;
 mod mask;
-mod raster;
+pub(crate) mod raster;
 mod scene;
 
 pub use damage::{
