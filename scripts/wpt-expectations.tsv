@@ -1,4 +1,4 @@
-# WPT reftest expectations — scripts/wpt-reftest.sh update shrink-1 (WPT 74846a081d792ea143b2ec6861b4f4e2abed79ca).
+# WPT reftest expectations — scripts/wpt-reftest.sh update shrink-6 (WPT 74846a081d792ea143b2ec6861b4f4e2abed79ca).
 # path<TAB>status. Regenerate with update, never by hand (docs/wpt-reftest.md).
 css/css-flexbox/abspos/abspos-autopos-htb-ltr.html	PASS
 css/css-flexbox/abspos/abspos-autopos-htb-rtl.html	PASS
@@ -1177,7 +1177,7 @@ css/CSS2/floats/float-in-inline-anonymous-block-with-overflow-hidden.html	PASS
 css/CSS2/floats/float-in-nested-multicol-001.html	PASS
 css/CSS2/floats/float-no-content-beside-001.html	PASS
 css/CSS2/floats/float-nowrap-1.html	PASS
-css/CSS2/floats/float-nowrap-2.html	FAIL
+css/CSS2/floats/float-nowrap-2.html	PASS
 css/CSS2/floats/float-nowrap-3.html	FAIL
 css/CSS2/floats/float-nowrap-4.html	PASS
 css/CSS2/floats/float-nowrap-5.html	PASS

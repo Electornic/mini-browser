@@ -872,7 +872,7 @@ fn painted_rows(layout: &LayoutBox, id: &str) -> u32 {
     fn rows(b: &LayoutBox) -> u32 {
         let own = match &b.box_type {
             BoxType::BlockNode(node) => match &node.node_type {
-                mb_dom::dom::NodeType::Text(raw) => {
+                mb_dom::dom::NodeType::Text(raw) if !raw.trim().is_empty() => {
                     let wraps = !matches!(node.value("white-space"),
                         Some(css::Value::Keyword(keyword)) if keyword == "nowrap");
                     let width = wraps.then_some(b.dimensions.content.width);
@@ -955,31 +955,122 @@ fn a_box_shrunk_to_its_content_has_room_for_all_of_it() {
     }
 }
 
-/// The first line's indent is part of its width, whichever way it goes.
+/// An indent takes room on the first line. A negative one gives none back
+/// (Chrome's box is narrower by it): the boxes on the line and the lines
+/// below it have the container's width.
 #[test]
 fn a_box_shrunk_to_its_content_counts_its_text_indent() {
     let ((bare, _), _) = shrunk_and_wide("position: absolute", "menu one");
-    for indent in [5.0, -10.0, -999.0] {
+    for indent in [5.0_f32, -10.0, -999.0] {
         for text in [
             "menu one",
             " menu one ",
             "<u>menu</u> one",
             "<sup>menu one</sup>",
+            "<u class=i>menu one</u>",
+            "<a><b class=a></b>menu one</a>",
         ] {
             let style = format!("position: absolute; text-indent: {indent}px");
+            // An inline-block takes its own first line's indent too.
+            let own = if text.contains("class=i") {
+                indent.max(0.0)
+            } else {
+                0.0
+            };
             let ((shrunk, rows), (_, wide_rows)) = shrunk_and_wide(&style, text);
-            let width = (bare.width + indent).max(0.0);
+            let width = bare.width + indent.max(0.0) + own;
             assert!(close(shrunk.width, width), "{style} {text:?}: {shrunk:?}");
             assert_eq!(shrunk.height, LINE, "{style} {text:?}");
             assert_eq!(rows, wide_rows, "{style} {text:?}");
         }
     }
+    let width = |html: &str| {
+        let css = ".a { position: absolute; } .f { float: left; } img { height: 10px; }";
+        rects(&lay_out(html, css), "t")[0].width
+    };
+    let button = width("<button id=t>OK go</button>");
+    assert_eq!(
+        width("<p style=\"text-indent: -20px\"><button id=t>OK go</button> x</p>"),
+        button
+    );
     // What isn't text has the container for its room, not the longer line.
     let layout = lay_out(
         "<div style=\"text-indent: -999px\"><img id=t style=\"width: 50%\"></div>",
         "",
     );
     assert_eq!(rects(&layout, "t")[0].width, 400.0);
+    assert_eq!(
+        width(
+            "<p style=\"text-indent: -999px\"><a><b class=a>z</b>\
+             <img id=t style=\"width: 100%\"></a></p>"
+        ),
+        800.0
+    );
+}
+
+/// The room of a box with negative margins has them once, and one in it asks
+/// for no less than its content.
+#[test]
+fn negative_margins_leave_a_box_as_wide_as_its_room() {
+    let of = |html: &str| {
+        let layout = lay_out(
+            html,
+            ".f { float: left; } .i { display: inline-block; } .a { position: absolute; } \
+             p { width: 300px; margin: 0; } sup { font-size: 16px; }",
+        );
+        (rects(&layout, "t")[0], painted_rows(&layout, "t"))
+    };
+    let long = "The quick brown fox jumps over the lazy dog and runs away from here";
+    for style in ["float: left", "width: fit-content"] {
+        let html = format!(
+            "<p><b id=t style=\"display: block; {style}; margin-right: -50px\">{long}</b></p>"
+        );
+        assert_eq!(of(&html).0.width, 350.0, "{style}");
+    }
+    for html in [
+        // Two boxes shrunk one around the other.
+        "<div class=f><div class=f id=t> <sup style=\"margin-right: -4px\">menu</sup> </div></div>",
+        "<div class=f style=\"text-indent: -9px\"><div class=f id=t> <a><i class=a></i>menu one</a> </div></div>",
+        "<div class=f id=t> <a style=\"margin-left: -4px\"><span class=i>Menu</span></a> </div>",
+        "<div class=f id=t> <a style=\"margin-right: -4px\">Read more<i></i></a> </div>",
+        "<div class=f id=t> <a>Read more</a><b style=\"margin-left: -4px\"></b> </div>",
+    ] {
+        let (rect, rows) = of(html);
+        assert_eq!((rect.height, rows), (LINE, 1), "{html}: {rect:?}");
+    }
+    let (rect, _) = of(
+        "<div class=f id=t> <a style=\"margin-right: -4px\">Cart <span class=f>3</span></a> </div>",
+    );
+    assert_eq!(rect.height, LINE, "{rect:?}");
+}
+
+/// What follows a text that never wraps, or a float in an inline laid out as
+/// one box, starts where it ends.
+#[test]
+fn what_follows_never_covers_what_is_before_it() {
+    let css = ".f { float: left; } .a { position: absolute; } .n { white-space: nowrap; } p { margin: 0; }";
+    for (html, ends) in [
+        (
+            "<p class=\"n f\" style=\"text-indent: -2em\"><u id=s>foo bar baz </u><b id=t>x</b></p>",
+            0.0,
+        ),
+        (
+            "<p class=\"n f\"><u id=s>foo bar baz </u><b id=t style=\"margin-left: -20px\">x</b></p>",
+            -20.0,
+        ),
+        (
+            "<p class=n style=\"width: 40px\"><u id=s>foo bar baz </u><b id=t>x</b></p>",
+            0.0,
+        ),
+        (
+            "<p><a><i class=a></i><span class=f id=s> foo bar </span></a><u id=t>text</u></p>",
+            0.0,
+        ),
+    ] {
+        let layout = lay_out(html, css);
+        let (s, t) = (rects(&layout, "s")[0], rects(&layout, "t")[0]);
+        assert!(close(right(s) + ends, t.x), "{html}: {s:?} {t:?}");
+    }
 }
 
 /// The measure and the line boxes agree on any mix: nothing goes to a line
@@ -1005,15 +1096,7 @@ fn random_content_takes_no_line_more_in_a_box_shrunk_to_it() {
                 kind => {
                     let class = ["", "n", "p", "f", "r", "i", "h", "m", "x"][kind - 6];
                     let tag = if random.below(8) == 0 { "sup" } else { "u" };
-                    let mut inside = content(random, depth + 1);
-                    if class == "m" {
-                        // Text on both sides wider than its negative margins.
-                        inside = format!("ab c{inside}메");
-                    }
-                    if tag == "sup" {
-                        // One box: what is in it has the container's width.
-                        inside = inside.replace("class=\"m\"", "");
-                    }
+                    let inside = content(random, depth + 1);
                     out += &format!("<{tag} class=\"{class}\">{inside}</{tag}>");
                 }
             }
@@ -1022,20 +1105,13 @@ fn random_content_takes_no_line_more_in_a_box_shrunk_to_it() {
     }
     let mut random = Random(88_172_645_463_325_252);
     for index in 0..800 {
-        let mut content = content(&mut random, 0);
+        let content = content(&mut random, 0);
         let style = [
             "position: absolute",
             "float: left",
             "text-indent: 7px; float: left",
             "text-indent: -5px; float: left",
         ][index % 4];
-        if index % 4 == 3 {
-            // A box among the text has the container for its room, which a
-            // negative indent makes narrower than the line: it may wrap.
-            for class in ["f", "r", "i", "x"] {
-                content = content.replace(&format!("class=\"{class}\""), "");
-            }
-        }
         let ((shrunk, rows), (wide, wide_rows)) = shrunk_and_wide(style, &content);
         if shrunk.width > wide.width {
             continue; // Neither has room for a line of it.

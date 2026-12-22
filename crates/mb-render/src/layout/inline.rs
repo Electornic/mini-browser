@@ -431,7 +431,12 @@ fn layout_inline_sequence_no_wrap(
             boxes.push(abs_box);
             continue;
         }
-        let child_box = layout_inline_or_inline_block(child, cursor_x, y, containing_width);
+        // A float is a block whatever its `display`, as it is measured.
+        let child_box = if has_float(child) && !is_replaced(child) {
+            layout_inline_block_node(child, cursor_x, y, containing_width)
+        } else {
+            layout_inline_or_inline_block(child, cursor_x, y, containing_width)
+        };
         let outer = outer_rect(&child_box);
         cursor_x += outer.width;
         line_height = line_height.max(outer.height);
@@ -945,10 +950,7 @@ pub(super) fn inline_block_shrink_to_fit_width(node: &StyledNode, available_widt
             with_intrinsic_probe(true, || natural_children_width(node, available_width))
         }
     };
-    // Negative side margins leave it more room (CSS 2.1 §10.3.9).
-    let margin = edge_sizes(node, "margin", available_width);
-    let room = available_width - margin.left.min(0.0) - margin.right.min(0.0);
-    natural.min(room).max(0.0)
+    natural.min(available_width).max(0.0)
 }
 
 /// A text right in a flex or grid container, without the white space it
@@ -1055,7 +1057,7 @@ fn natural_children_width(node: &StyledNode, available_width: f32) -> f32 {
         match group {
             BlockChild::InlineRun(range) => {
                 if std::mem::take(&mut first_in_flow) {
-                    lines.line += indent;
+                    lines.line += indent.max(0.0);
                 }
                 lines.add(&node.children[range], available_width);
             }
@@ -1097,6 +1099,11 @@ struct MeasuredLines<'a> {
     /// The line still open.
     line: f32,
     line_height: f32,
+    /// As far as something on it reached, where a negative margin then drew
+    /// back what follows. The box holds that too: Chrome's is narrower by
+    /// the margin and lets it stick out, which a line here can't, and a box
+    /// in it would have less room than its content.
+    reached: f32,
     /// The floats beside it.
     floats: f32,
     /// Something is on it.
@@ -1116,10 +1123,13 @@ struct MeasuredLines<'a> {
 }
 
 impl<'a> MeasuredLines<'a> {
+    /// A negative `indent` counts for nothing: what is on the first line may
+    /// start outside, but the lines below it and the boxes on it have the
+    /// container's width.
     fn flowing(indent: f32) -> Self {
         Self {
             flows: true,
-            line: indent,
+            line: indent.max(0.0),
             ..Self::default()
         }
     }
@@ -1142,9 +1152,9 @@ impl<'a> MeasuredLines<'a> {
             if goes_on_inside {
                 let edges = ["margin", "border", "padding"]
                     .map(|name| edge_sizes(child, name, parent_width));
-                self.line += edges.iter().map(|edge| edge.left).sum::<f32>();
+                self.advance(edges.iter().map(|edge| edge.left).sum::<f32>());
                 self.add(&child.children, parent_width);
-                self.line += edges.iter().map(|edge| edge.right).sum::<f32>();
+                self.advance(edges.iter().map(|edge| edge.right).sum::<f32>());
                 continue;
             }
             let size = if self.in_lines
@@ -1161,13 +1171,30 @@ impl<'a> MeasuredLines<'a> {
                 self.floats += size.width.max(0.0);
                 continue;
             }
-            self.line += size.width;
             if is_forced_break(child) {
+                self.line += size.width;
                 self.end_line();
-            } else {
-                self.put_content();
+                continue;
             }
+            let margin = edge_sizes(child, "margin", parent_width);
+            let (before, after) = (margin.left.min(0.0), margin.right.min(0.0));
+            let width = size.width - before - after;
+            self.advance(before);
+            if self.line < 0.0 {
+                self.reached = self.reached.max(width);
+            }
+            self.line += width;
+            self.put_content();
+            self.advance(after);
         }
+    }
+
+    /// Moves the end of the line on, or back.
+    fn advance(&mut self, by: f32) {
+        if by < 0.0 && self.flows {
+            self.reached = self.reached.max(self.line - self.hanging_space());
+        }
+        self.line += by;
     }
 
     /// Something that isn't collapsible text is on the line: the spaces
@@ -1216,13 +1243,17 @@ impl<'a> MeasuredLines<'a> {
         self.above += self.line_height;
         self.ended = true;
         (self.line, self.line_height, self.floats) = (0.0, 0.0, 0.0);
+        self.reached = 0.0;
         (self.has_content, self.trailing_space) = (false, None);
     }
 
     /// The open line's width with the floats beside it, which a line of
-    /// less than nothing (a negative `text-indent`) takes no room from.
+    /// less than nothing takes no room from.
     fn open_line(&self) -> f32 {
-        let line = self.line - self.hanging_space();
+        let mut line = self.line - self.hanging_space();
+        if self.flows {
+            line = line.max(self.reached);
+        }
         if self.floats > 0.0 {
             line.max(0.0) + self.floats
         } else {
