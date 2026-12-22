@@ -74,6 +74,9 @@ impl BrowserState {
             &self.frame_scroll(),
             &document_view.scrolls,
         );
+        // So are canvas bitmaps: drawing on one isn't a document change.
+        self.js.fill_canvas_bitmaps(&mut commands);
+        // (Last: a frame's canvases are its own document's.)
         commands = self.with_frames(commands);
         let links = view::scrolled_links(
             &document_view.links,

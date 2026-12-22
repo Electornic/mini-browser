@@ -1323,8 +1323,7 @@ fn console_lines(browser: &BrowserState) -> Vec<String> {
 fn canvas_other_contexts_are_null_and_fingerprint_code_continues() {
     // daum's app bundle fingerprints with a 2D context at top level; with
     // no `getContext` at all it threw and the whole app never rendered.
-    // The 2D context draws nothing, so the fingerprint is `toDataURL`'s
-    // fixed "data:,"; other context ids are null (no WebGL — D10).
+    // Other context ids are null (no WebGL).
     let mut b = page(
         "<html><body><canvas id=k width=20></canvas><script>\
            var c = document.createElement('canvas');\
@@ -1335,14 +1334,14 @@ fn canvas_other_contexts_are_null_and_fingerprint_code_continues() {
            var sizes = [c.width, c.height, k.width, k.height];\
            c.width = 64; k.setAttribute('height', 'junk');\
            sizes.push(c.getAttribute('width'), k.height);\
-           var result = [ctx === null, gl === null, fp, sizes.join(','), c.toDataURL(),\
+           var result = [ctx === null, gl === null, fp.slice(0, 22), sizes.join(','), c.toDataURL().slice(0, 22),\
                          c instanceof HTMLCanvasElement].join('|');\
            document.body.appendChild(document.createElement('p')).id = 'after';\
          </script></body></html>",
     );
     assert_eq!(
         run(&mut b, "result"),
-        "\"false|true|data:,|300,150,20,150,64,150|data:,|true\""
+        "\"false|true|data:image/png;base64,|300,150,20,150,64,150|data:image/png;base64,|true\""
     );
     // The script ran past the canvas code.
     element_by_id(&b, "after");
@@ -1353,8 +1352,7 @@ fn canvas_other_contexts_are_null_and_fingerprint_code_continues() {
 fn lottie_like_fill_style_on_2d_context_does_not_throw() {
     // daum (stage 2, layer 2): lottie-player writes `fillStyle` on the 2D
     // context without a null check, so a null `getContext('2d')` threw
-    // "cannot set property 'fillStyle' of null". The user's D10 change
-    // (2026-12-05): a context that keeps state and draws nothing.
+    // "cannot set property 'fillStyle' of null".
     let mut b = page(
         "<html><body><canvas id=k></canvas><script>\
            var c = document.getElementById('k');\
@@ -1388,14 +1386,14 @@ fn lottie_like_fill_style_on_2d_context_does_not_throw() {
            var result = [same, defaults, inner, restored, gradientKept,\
                          dash, width, img.width + 'x' + img.height,\
                          img.data.length, sum, big, blank.data.length, afterResize,\
-                         c.getContext('webgl'), c.toDataURL()].join('|');\
+                         c.getContext('webgl'), c.toDataURL().slice(0, 22)].join('|');\
          </script></body></html>",
     );
     assert_eq!(
         run(&mut b, "result"),
         "\"true|#000000,#000000,10px sans-serif,1,1,source-over,butt,start,alphabetic,\
-         rgba(0, 0, 0, 0),true|red,20px serif|#123456,10px sans-serif,3,1,butt,round|true|\
-         2,3,4,2,3,4|48|2x3|24|0|RangeError|24|#000000,true||data:,\""
+         rgba(0, 0, 0, 0),true|#ff0000,20px serif|#123456,10px sans-serif,3,1,butt,round|true|\
+         2,3,4,2,3,4|72|2x3|24|2466|RangeError|24|#000000,true||data:image/png;base64,\""
     );
     assert!(console_errors(&b).is_empty());
 }
@@ -3438,7 +3436,7 @@ fn drawing_and_xpath_names_exist_without_new_powers() {
               XPathResult.ORDERED_NODE_SNAPSHOT_TYPE, XPathResult.FIRST_ORDERED_NODE_TYPE,\
               typeof document.evaluate, errs.join(), r instanceof Path2D].join()"
         ),
-        "\"false,function,function,,,7,9,undefined,TypeError,TypeError,true\""
+        "\"true,function,function,,,7,9,undefined,TypeError,TypeError,true\""
     );
 }
 
@@ -3616,4 +3614,46 @@ fn an_upgrading_constructor_can_make_other_custom_elements() {
         "\"inner inner outer x-inner true true\""
     );
     assert!(console_errors(&browser).is_empty());
+}
+
+#[test]
+fn xhr_with_credentials_lets_jquery_reach_another_site() {
+    // ruliweb's jQuery ajax failed "No Transport": jQuery sends to another
+    // domain only when `"withCredentials" in xhr`. The flag is kept and
+    // checked as XHR says (settable before `send()` only), and it sends no
+    // cookie: the engine sends none with any request.
+    let (port, server) = record_requests(1);
+    let mut b = page_with_scripts(
+        &format!(
+            "<html><body><script src=\"jquery.js\"></script><script>\
+               var x = new XMLHttpRequest(), log = ['withCredentials' in x, x.withCredentials];\
+               x.withCredentials = 1; log.push(x.withCredentials);\
+               log.push($.support.cors);\
+               var result = 'pending';\
+               $.ajax({{ url: 'http://127.0.0.1:{port}/data', xhrFields: {{ withCredentials: true }},\
+                 success: function (d) {{ result = d; }},\
+                 error: function (j, s, e) {{ result = 'err:' + s + ':' + e; }} }});\
+               var y = new XMLHttpRequest(); y.open('GET', 'http://127.0.0.1:{port}/never'); \
+               y.abort();\
+             </script></body></html>"
+        ),
+        &[("jquery.js", JQUERY_3_7_1)],
+    );
+    let requests = server.join().unwrap();
+    b.js.drain_pending_jobs();
+    assert_eq!(
+        run(&mut b, "log.join() + '|' + result"),
+        "\"true,false,true,true|ok\""
+    );
+    let (head, _) = split_request(&requests[0]);
+    assert!(header(&head, "cookie").is_none(), "{head:?}");
+    // Once sent, the flag no longer changes (XHR: InvalidStateError).
+    assert_eq!(
+        run(
+            &mut b,
+            "var z = new XMLHttpRequest(); z.open('GET', 'http://127.0.0.1:1/'); z.send();\
+             var e1; try { z.withCredentials = true; } catch (e) { e1 = e.name; } e1 + ',' + z.withCredentials"
+        ),
+        "\"InvalidStateError,false\""
+    );
 }

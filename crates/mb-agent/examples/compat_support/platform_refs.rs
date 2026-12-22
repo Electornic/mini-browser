@@ -33,7 +33,7 @@ pub enum Engine {
     /// Not defined at all.
     None,
     /// Defined, does nothing a page can use (`WebSocket` never opens,
-    /// `canPlayType` always `""`, a 2D context draws nothing).
+    /// `canPlayType` always `""`).
     Stub,
     /// Defined with a narrower behaviour (`Intl` is en-US only).
     Partial,
@@ -84,7 +84,7 @@ pub const APIS: &[(&str, &[&str], Engine)] = &[
     (
         "canvas2d",
         &["getContext(\"2d\"", "getContext('2d'"],
-        Engine::Stub,
+        Engine::Partial,
     ),
     ("OffscreenCanvas", &["OffscreenCanvas"], Engine::None),
     ("createImageBitmap", &["createImageBitmap"], Engine::None),

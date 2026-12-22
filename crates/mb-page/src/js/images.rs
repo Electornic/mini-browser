@@ -53,11 +53,13 @@ use rquickjs::{Ctx, Result, convert::List, prelude::Func};
 
 use super::console::{self, ConsoleBuffer};
 use super::platform::SharedViewport;
+use crate::canvas2d::picture::Source;
 use crate::css::media::MediaContext;
 use crate::dom::{AttrMap, Document, NodeId};
 use crate::image_source::{self, is_data_url};
 use crate::net;
 use crate::resource::LoadedImage;
+use crate::state::policy;
 
 /// Image fetches one document's scripts may start (compat round 5 공통
 /// 규칙 — a page that sets `src` forever stops here; the rest get `error`).
@@ -138,9 +140,20 @@ struct Fetch {
     receiver: mpsc::Receiver<Fetched>,
 }
 
+/// An `<img>` as a source of pixels.
+pub(super) enum Drawable {
+    /// Still loading, or nothing to load: a call draws nothing.
+    NotYet,
+    Broken,
+    Ready(Source),
+}
+
 /// One document's image requests (lives in its `JsRuntime`).
 pub(crate) struct ImageLoads {
     known: HashMap<String, Outcome>,
+    /// The fetched pictures by key, for `drawImage` (the pixels are shared
+    /// with the host's map).
+    pictures: HashMap<String, LoadedImage>,
     /// Being fetched by the host (a progressive load's deferred images).
     external: HashSet<String>,
     fetches: VecDeque<Fetch>,
@@ -176,6 +189,7 @@ impl ImageLoads {
     pub(crate) fn new(console: ConsoleBuffer) -> Self {
         Self {
             known: HashMap::new(),
+            pictures: HashMap::new(),
             external: HashSet::new(),
             fetches: VecDeque::new(),
             nodes: HashMap::new(),
@@ -211,6 +225,7 @@ impl ImageLoads {
             let (width, height) = image.natural_size();
             self.known
                 .insert(key.clone(), Outcome::Loaded { width, height });
+            self.pictures.insert(key.clone(), image.clone());
         }
     }
 
@@ -235,6 +250,7 @@ impl ImageLoads {
             let outcome = match by_key.get(key) {
                 Some(image) => {
                     let (width, height) = image.natural_size();
+                    self.pictures.insert(key.clone(), (*image).clone());
                     Outcome::Loaded { width, height }
                 }
                 None => Outcome::Broken,
@@ -459,6 +475,7 @@ impl ImageLoads {
             let outcome = match result {
                 Fetched::Image(image) => {
                     let (width, height) = image.natural_size();
+                    self.pictures.insert(key.clone(), (*image).clone());
                     self.arrived.push((key.clone(), *image));
                     Outcome::Loaded { width, height }
                 }
@@ -520,6 +537,50 @@ impl ImageLoads {
 
     pub(crate) fn take_arrived(&mut self) -> Vec<(String, LoadedImage)> {
         std::mem::take(&mut self.arrived)
+    }
+
+    /// What `drawImage` draws of `<img>` `raw`, whose request is up to date
+    /// ([`Self::update`]). `page` is the document's origin, `cors` whether
+    /// the element asked for a readable picture (`crossorigin`).
+    pub(super) fn drawable(&self, raw: u32, page: Option<&str>, cors: bool) -> Drawable {
+        let Some(node) = self.nodes.get(&raw) else {
+            return Drawable::NotYet;
+        };
+        let Request::Url(key) = &node.request else {
+            return Drawable::NotYet;
+        };
+        match node.state {
+            State::Unavailable | State::Pending => return Drawable::NotYet,
+            State::Done(Outcome::Broken) => return Drawable::Broken,
+            State::Done(Outcome::Loaded { .. }) => {}
+        }
+        let density = f64::from(node.density);
+        let source = |pixels, raster, (width, height): (f32, f32), clean| {
+            let size = (f64::from(width) / density, f64::from(height) / density);
+            Source::picture(pixels, raster, size, clean)
+        };
+        let source = if let Some(image) = self.pictures.get(key) {
+            let from = image.access.redirected_to.as_ref().unwrap_or(&image.url);
+            let same = page.is_some_and(|page| policy::origin_of(from) == page);
+            let shared = cors
+                && image
+                    .access
+                    .allow_origin
+                    .as_deref()
+                    .is_some_and(|allowed| allowed == "*" || Some(allowed) == page);
+            source(
+                image.pixels.clone(),
+                (image.width, image.height),
+                image.natural_size(),
+                same || shared,
+            )
+        } else {
+            image_source::data_image(key).and_then(|image| {
+                let raster = (image.width, image.height);
+                source(image.pixels.clone(), raster, image.natural_size(), true)
+            })
+        };
+        source.map_or(Drawable::NotYet, Drawable::Ready)
     }
 
     /// `[state, naturalWidth, naturalHeight, currentSrc, generation]` for
@@ -592,10 +653,7 @@ fn fetch(key: &str) -> Fetched {
     let Ok(url) = net::Url::parse(key) else {
         return Fetched::Failed;
     };
-    match net::load_image(&url)
-        .ok()
-        .and_then(|bytes| crate::resource::decode_image(url, &bytes).ok())
-    {
+    match crate::resource::load_image(&url) {
         Some(image) => Fetched::Image(Box::new(image)),
         None => Fetched::Failed,
     }

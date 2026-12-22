@@ -1,6 +1,6 @@
 # WPT reftest 러너 — 화면이 맞게 그려졌나를 숫자로
 
-> 상태: **0단계(엔진 수리)·1단계(러너)·출발선 완료(2026-12-19, 라벨 `wpt-base`)**. 기대 결과의 현재 라벨은 **`wpt-iframe`**(59.8% — 아래 "iframe 의 크기"). 근거는 메인 세션의 조사(2026-12-19, "화면 완성도 테스트 방안")와 그 시험 러너 — 테스트는 새로 쓰지 않고 [WPT](https://github.com/web-platform-tests/wpt) reftest 를 가져다 쓰고, 우리는 돌리는 작은 러너만 만든다(Servo·Ladybird·Blitz 와 같은 길).
+> 상태: **0단계(엔진 수리)·1단계(러너)·출발선 완료(2026-12-19, 라벨 `wpt-base`)**. 기대 결과의 현재 라벨은 **`iframe-9`**(60.1% — 아래 "iframe 의 크기"). 근거는 메인 세션의 조사(2026-12-19, "화면 완성도 테스트 방안")와 그 시험 러너 — 테스트는 새로 쓰지 않고 [WPT](https://github.com/web-platform-tests/wpt) reftest 를 가져다 쓰고, 우리는 돌리는 작은 러너만 만든다(Servo·Ladybird·Blitz 와 같은 길).
 
 ## 왜
 
@@ -262,6 +262,53 @@ float 실패를 원인별로 묶다가 나왔다: **`<br>` 이 줄을 바꾸지 
 
 **실사이트 영향**: 크다. `<br>` 이 있는 곳마다 줄이 나뉘고 상자가 그만큼 높아진다(Chrome 쪽으로) — 코퍼스 비교에서 페이지 높이·요소 자리가 많이 움직일 것이다.
 
+## testharness 테스트 — `canvas-shapes` (2026-12-22, 클라우드 리눅스)
+
+캔버스 테스트(`html/canvas/element`)는 대부분 reftest 가 아니라 스크립트가 픽셀을 읽어 스스로 판정하는 testharness 테스트다. 러너를 하나 더 둔다: `crates/mb-agent/examples/wpt_testharness.rs`(서버는 reftest 러너와 같은 것 — `wpt_support/server.rs`).
+
+```sh
+scripts/wpt-canvas.sh fetch              # 같은 체크아웃에 캔버스 폴더를 더함
+scripts/wpt-canvas.sh run <라벨> [폴더…]
+scripts/wpt-canvas.sh update <라벨>      # → scripts/wpt-canvas-expectations.tsv
+```
+
+- `testharnessreport.js` 자리에 결과를 콘솔로 찍는 것을 넣고 그 줄을 읽는다. 파일 하나는 그 안의 테스트가 **전부** 맞아야 통과.
+- 1,142개, 클라우드에서 약 2분. `run` 의 종료 코드·`+`/`-` 표시는 reftest 러너와 같다.
+
+| 폴더 | 테스트 | 통과 | main `bf24551` |
+|---|---:|---:|---:|
+| `(맨 위)` | 5 | 3 | 3 |
+| `canvas-context` | 11 | 11 | 7 |
+| `canvas-host` | 52 | 50 | 33 |
+| `color-type` | 27 | 0 | 0 |
+| `compositing` | 98 | 56 | 26 |
+| `conformance-requirements` | 4 | 3 | 3 |
+| `drawing-images-to-the-canvas` | 38 | 6 | 0 |
+| `drawing-rectangles-to-the-canvas` | 32 | 30 | 10 |
+| `fill-and-stroke-styles` | 268 | 198 | 9 |
+| `filters` | 12 | 1 | 1 |
+| `global-linear-hdr-headroom` | 5 | 0 | 0 |
+| `layers` | 20 | 4 | 4 |
+| `line-styles` | 33 | 33 | 9 |
+| `path-objects` | 213 | 210 | 3 |
+| `pixel-manipulation` | 72 | 39 | 26 |
+| `reset` | 29 | 29 | 28 |
+| `shadows` | 59 | 25 | 7 |
+| `text` | 110 | 25 | 18 |
+| `the-canvas-state` | 23 | 23 | 18 |
+| `transformations` | 22 | 22 | 0 |
+| `video` | 1 | 1 | 1 |
+| `wide-gamut-canvas` | 8 | 0 | 0 |
+| 합계 | 1,142 | **769** (67.3%) | 206 (18.0%) |
+
+캔버스가 도형·경로를 그리면서 reftest 도 6개가 새로 통과했다(`canvas-contain-size`·`percentage-heights-014`·`020`·`024`·`relayout-intrinsic-block-size`·`canvas-paint-order`), 새로 깨짐 0 — 1,205 → **1,211**.
+
+그림·픽셀 다음(`canvas-images`): **843**(73.8%), 새로 깨짐 0. `drawing-images-to-the-canvas` 38개 중 많은 수가 `fetch().blob()` + `createImageBitmap` 으로 그림을 받는데 둘 다 엔진에 없어 그리기까지 못 간다 — 둘을 `<img>` 로 바꿔 끼운 시험 실행에선 `compositing` 98/98, `drawing-images` 31/38 이었다(남은 것은 `OffscreenCanvas`·`DOMException`).
+
+글자·그림자 다음(`canvas-text`): **907**(79.4%). `shadows` 59/59. `text` 는 51/110 — 남은 것은 시험 글꼴(`CanvasTest`·Ahem)을 이름으로 골라야 하는 것(엔진은 DOM 에서도 글꼴 이름을 안 봄)과 `shapeText` 시안. reftest 는 새로 깨짐 0. 캔버스에서 새로 깨짐 1: `2d.text.measure.fontBoundingBox.ahem` — 폭·높이를 0.8em 으로 지어내던 때 Ahem 의 0.8em 과 우연히 맞던 것.
+
+남은 실패가 몰린 곳: 이름 있는 글꼴, `layers`·`filters`·넓은 색역(안 함), 엔진에 `DOMException` 이 없어 못 맞추는 `assert_throws_dom`, `color-mix()`·상대 색(CSS 색 파서).
+
 ## iframe 의 크기 — `wpt-iframe` (2026-12-22, 클라우드 리눅스)
 
 크기 없는 `<iframe>` 이 0×0 이었다. 이제 300×150, 비율 없는 대체 요소로 잰다(인라인·블록·플렉스·absolute 모두 `<img>` 와 같은 길). 문서를 불러오는 일은 [iframe.md](iframe.md).
@@ -275,6 +322,8 @@ float 실패를 원인별로 묶다가 나왔다: **`<br>` 이 줄을 바꾸지 
 | 합계 | 2,033 | **1,216** | 59.8% | 59.3% |
 
 새로 통과 11(`flexbox-basic-iframe-*` 2, `*-replaced-height-004`·`005`·`007` 9), 새로 깨짐 0.
+
+캔버스가 들어온 main(1,211)에 합친 뒤(`iframe-9`): **1,222**, 새로 깨짐 0.
 
 ## 못 한 것·알아 둘 것
 

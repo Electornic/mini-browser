@@ -15,7 +15,7 @@ use crate::{
 mod damage;
 mod display_list;
 mod mask;
-mod raster;
+pub(crate) mod raster;
 mod scene;
 
 pub use damage::{
@@ -168,6 +168,8 @@ pub enum DisplayCommand {
     /// An inline `<svg>` (compat round 7 3e), rasterized at draw time at
     /// the device size of its rect (cached — `raster::svg`).
     Svg(SvgCommand),
+    /// A `<canvas>`'s bitmap, stretched to its content box.
+    Canvas(CanvasCommand),
     /// Linear or radial gradient fill. Stops are pre-resolved to absolute
     /// positions in 0..1 along the gradient axis so the rasterizer doesn't
     /// have to redo the auto-position math.
@@ -578,6 +580,34 @@ pub struct SvgCommand {
     pub flip_y: bool,
 }
 
+/// A `<canvas>` drawn into `rect` (its content box).
+#[derive(Debug, Clone)]
+pub struct CanvasCommand {
+    pub node: crate::dom::NodeId,
+    pub rect: Rect,
+    /// The box's opacity (ancestors' included).
+    pub opacity: f32,
+    /// What it shows — put in when a frame is assembled
+    /// (`canvas2d::fill_bitmaps`); `None` in the cached list, and for a
+    /// canvas nothing was drawn on (transparent).
+    pub bitmap: Option<std::sync::Arc<crate::canvas2d::CanvasBitmap>>,
+}
+
+/// Equal when they show the same bitmap: one is never written while a frame
+/// holds it (`canvas` module comment), so the pixels needn't be compared.
+impl PartialEq for CanvasCommand {
+    fn eq(&self, other: &Self) -> bool {
+        self.node == other.node
+            && self.rect == other.rect
+            && self.opacity == other.opacity
+            && match (&self.bitmap, &other.bitmap) {
+                (Some(a), Some(b)) => std::sync::Arc::ptr_eq(a, b),
+                (None, None) => true,
+                _ => false,
+            }
+    }
+}
+
 /// Multiply every coordinate, size and font size in a display list by
 /// `factor`. Used to paint a list laid out in CSS px onto a HiDPI surface
 /// (device pixel ratio > 1): text is re-shaped at the larger size instead of
@@ -639,6 +669,10 @@ pub fn scale_display_list(commands: &[DisplayCommand], factor: f32) -> Vec<Displ
             DisplayCommand::Svg(svg) => DisplayCommand::Svg(SvgCommand {
                 rect: rect(&svg.rect),
                 ..svg.clone()
+            }),
+            DisplayCommand::Canvas(canvas) => DisplayCommand::Canvas(CanvasCommand {
+                rect: rect(&canvas.rect),
+                ..canvas.clone()
             }),
             DisplayCommand::Gradient(gradient) => DisplayCommand::Gradient(GradientCommand {
                 rect: rect(&gradient.rect),
