@@ -29,6 +29,16 @@ pub(in crate::state) enum Destination {
     Path(Vec<NodeId>),
 }
 
+/// A frame of a page, as it was when something was asked for it — an
+/// approval may come much later.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct FrameAddress {
+    /// The page's `document_generation`.
+    generation: u64,
+    /// The `<iframe>`s down to it, each with the serial it showed.
+    steps: Vec<(NodeId, u32)>,
+}
+
 /// A navigation on its way up to the page.
 #[derive(Debug, Clone)]
 pub(in crate::state) struct FrameNavigation {
@@ -90,13 +100,12 @@ impl BrowserState {
             .unwrap_or_default()
     }
 
-    /// The shown frame of this document with `name`.
+    /// The shown frame of this document with `name` (now — a script may
+    /// have named it since it loaded).
     fn frame_named(&self, name: &str) -> Option<NodeId> {
-        self.frames
-            .by_node
-            .iter()
-            .find(|(_, frame)| frame.shown && frame.name == name)
-            .map(|(&node, _)| node)
+        let shown = self.frames.by_node.iter().filter(|(_, f)| f.shown);
+        let mut nodes = shown.map(|(&node, _)| node);
+        nodes.find(|&node| self.frame_name(node) == name)
     }
 
     /// Take what frame `node`'s document asked for: resolved as far as this
@@ -155,45 +164,77 @@ impl BrowserState {
             self.navigate_page(kind, url, request, error_title);
             return;
         }
-        if !self.gate(kind, &url, &request, error_title) {
-            if let Some(held) = self.held_navigation.as_mut() {
-                held.frame = path;
-            }
+        let Some(frame) = self.frame_address(path) else {
             return;
+        };
+        if self.gate(kind, &url, &request, error_title, Some(frame.clone())) {
+            self.load_in_frame(&frame, request);
         }
-        self.load_in_frame(&path, request);
     }
 
-    /// Load `request` into the frame at `path` (already allowed).
-    pub(in crate::state) fn load_in_frame(&mut self, path: &[NodeId], request: NavigationRequest) {
+    /// The frame at `path` as it is now.
+    fn frame_address(&self, path: Vec<NodeId>) -> Option<FrameAddress> {
+        let mut at = self;
+        let mut steps = Vec::with_capacity(path.len());
+        for (depth, node) in path.iter().enumerate() {
+            let frame = at.frames.by_node.get(node)?;
+            steps.push((*node, frame.serial));
+            if depth + 1 < path.len() {
+                at = frame.page.as_deref()?;
+            }
+        }
+        Some(FrameAddress {
+            generation: self.document_generation,
+            steps,
+        })
+    }
+
+    /// Load `request` into `frame` (already allowed). False when it can't:
+    /// the frame is gone, shows another document by now, or is loading one.
+    pub(in crate::state) fn load_in_frame(
+        &mut self,
+        frame: &FrameAddress,
+        request: NavigationRequest,
+    ) -> bool {
+        if frame.generation != self.document_generation {
+            return false;
+        }
         let guard = self.hop_guard();
-        let Some((&node, around)) = path.split_last() else {
-            return;
+        let Some((&(node, serial), around)) = frame.steps.split_last() else {
+            return false;
         };
         let mut owner = self;
-        for step in around {
+        for (step, serial) in around {
             let next = owner.frames.by_node.get_mut(step);
-            match next.and_then(|frame| frame.page.as_mut()) {
-                Some(page) => owner = page,
-                None => return,
+            match next
+                .filter(|f| f.serial == *serial)
+                .map(|f| f.page.as_mut())
+            {
+                Some(Some(page)) => owner = page,
+                _ => return false,
             }
         }
-        owner.navigate_frame(node, request, guard);
+        let known = owner.frames.by_node.get(&node);
+        known.is_some_and(|f| f.serial == serial && f.pending.is_none())
+            && owner.navigate_frame(node, request, guard)
     }
 
-    fn navigate_frame(&mut self, node: NodeId, request: NavigationRequest, guard: HopGuard) {
+    fn navigate_frame(
+        &mut self,
+        node: NodeId,
+        request: NavigationRequest,
+        guard: HopGuard,
+    ) -> bool {
         let ancestors: Vec<Url> = self.frame_ancestors().into_iter().map(|a| a.url).collect();
-        let Some(serial) = self.frames.budget.next_serial() else {
-            return;
-        };
         let wake = self.navigation_wake.clone();
         let Some(frame) = self.frames.by_node.get_mut(&node) else {
-            return;
+            return false;
         };
-        if frame.pending.is_some() {
-            // First click owns, as for the page.
-            return;
-        }
+        let Some(serial) = self.frames.budget.next_serial() else {
+            frame.page = None;
+            frame.status = FrameStatus::Refused(FrameRefusal::Limit);
+            return false;
+        };
         let options = frame_load_options(&frame.slot);
         frame.pending_serial = serial;
         frame.pending = Some(spawn_load(
@@ -202,5 +243,6 @@ impl BrowserState {
             options,
             wake,
         ));
+        true
     }
 }

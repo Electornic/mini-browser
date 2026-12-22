@@ -1093,6 +1093,8 @@ impl AgentBrowser {
         let TurnKind::Password(field) = kind else {
             return observation;
         };
+        // (Sent from a frame, the page stays and the frame's document goes.)
+        let new_document = new_document || self.scope(field).is_none();
         // Done doesn't prove anything was typed: say so when the field the
         // person was handed didn't change (and they didn't submit).
         let filled = observation
@@ -1120,7 +1122,7 @@ impl AgentBrowser {
         self.target_rect(id, false)?;
         self.scroll_into_view(id);
         let rect = self.target_rect(id, false)?;
-        let point = self.click_point(id, rect);
+        let point = self.click_point(id, rect)?;
         let press = WindowInput {
             mouse_position: Some(point),
             left_mouse_pressed: true,
@@ -1175,7 +1177,7 @@ impl AgentBrowser {
         self.last_target = Some((self.state.document_generation(), id));
         self.scroll_into_view(id);
         let rect = self.agent_target_rect(id)?;
-        let point = self.click_point(id, rect);
+        let point = self.click_point(id, rect)?;
         self.refuse_if_intercepted(id, point)?;
         Ok(point)
     }
@@ -1209,7 +1211,9 @@ impl AgentBrowser {
             let Ok(rect) = self.reach_rect(label, true) else {
                 continue;
             };
-            let point = self.click_point(label, rect);
+            let Ok(point) = self.click_point(label, rect) else {
+                continue;
+            };
             if self.refuse_if_intercepted(label, point).is_ok() {
                 self.last_target = Some((self.state.document_generation(), id));
                 return Some(point);
@@ -1578,47 +1582,66 @@ impl AgentBrowser {
         let Some(view) = scope.current_view() else {
             return;
         };
-        let Some(scrolled) = reach::click_scroll(
-            &view.layout_root,
-            &view.scrolls,
-            &view.clips,
-            &scope.frame_scroll(),
-            node,
-            scope.scroll_offset,
-            viewport,
-            view.document_height,
-        ) else {
-            return;
+        let (steps, page) = if let Some((serial, rect)) = inside {
+            // The containers around the frame, to where the rect is in it …
+            let Some(shown) = self.rect_in_document(serial, frame, rect) else {
+                return;
+            };
+            let (dx, dy) = scope.frame_scroll().box_shift(&view.scrolls, node);
+            let plan = view::scroll_plan_from(
+                &view.scrolls,
+                &view.clips,
+                &scope.frame_scroll(),
+                node,
+                Rect {
+                    x: shown.x + dx,
+                    y: shown.y + dy,
+                    ..shown
+                },
+                view::ScrollAlign::CentreIfNeeded,
+            );
+            (plan.steps, None)
+        } else {
+            let scrolled = reach::click_scroll(
+                &view.layout_root,
+                &view.scrolls,
+                &view.clips,
+                &scope.frame_scroll(),
+                node,
+                scope.scroll_offset,
+                viewport,
+                view.document_height,
+            );
+            let Some(scrolled) = scrolled else {
+                return;
+            };
+            (scrolled.steps, Some(scrolled.page))
         };
-        let mut moves: Vec<ScrollMove> = scrolled
-            .steps
-            .iter()
-            .map(|&(container, y)| ScrollMove {
+        let mut moves: Vec<ScrollMove> = steps
+            .into_iter()
+            .map(|(container, y)| ScrollMove {
                 frame,
                 target: ScrollMoveTarget::Box(container),
                 y,
             })
             .collect();
-        let page = match inside {
-            None => scrolled.page,
-            Some((serial, rect)) => {
-                // Containers around the frame first, to see where it is.
+        let page = match (page, inside) {
+            (Some(page), _) => Some(page),
+            // … then this document, to where that put it.
+            (None, Some((serial, rect))) => {
                 self.send_scroll(std::mem::take(&mut moves));
-                let Some((scope, _)) = self.scope(id) else {
-                    return;
-                };
-                match self.rect_in_document(serial, frame, rect) {
-                    Some(rect) => reach::scroll_for_click(
-                        rect,
-                        scope.scroll_offset,
-                        viewport,
-                        view.document_height,
-                    ),
-                    None => return,
-                }
+                let scroll = self.scope(id).map(|(scope, _)| scope.scroll_offset);
+                self.rect_in_document(serial, frame, rect)
+                    .zip(scroll)
+                    .map(|(rect, scroll)| {
+                        reach::scroll_for_click(rect, scroll, viewport, view.document_height)
+                    })
             }
+            (None, None) => None,
         };
-        if self.scope(id).is_some_and(|(s, _)| s.scroll_offset != page) {
+        if let Some(page) = page
+            && self.scope(id).is_some_and(|(s, _)| s.scroll_offset != page)
+        {
             moves.push(ScrollMove {
                 frame,
                 target: ScrollMoveTarget::Viewport,
@@ -1660,11 +1683,18 @@ impl AgentBrowser {
     // middle of the box's part inside the viewport on both axes (step 1c).
     // The agent never gets here without a horizontal overlap (refused in
     // `target_rect`); the person path falls back to the box centre.
-    // `rect` is in `id`'s document.
-    fn click_point(&self, id: NodeId, rect: Rect) -> (f32, f32) {
+    // `rect` is in `id`'s document; refused when the frames around it show
+    // none of it (one that doesn't scroll, a box that clips it).
+    fn click_point(&self, id: NodeId, rect: Rect) -> Result<(f32, f32), AgentError> {
         let (serial, _) = split_id(id);
-        let rect = self.rect_on_page(serial, rect).unwrap_or(rect);
-        reach::press_point(rect, self.state.scroll_offset, self.reach_viewport(0))
+        let Some(rect) = self.rect_on_page(serial, rect) else {
+            return Err(self.not_interactable(id, Why::Clipped(ClipHint::Other)));
+        };
+        Ok(reach::press_point(
+            rect,
+            self.state.scroll_offset,
+            self.reach_viewport(0),
+        ))
     }
 
     /// The viewport of the document with `serial` (0 = the page).

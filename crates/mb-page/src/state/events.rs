@@ -29,12 +29,14 @@ impl BrowserState {
         viewport_height: usize,
     ) {
         // Chrome buttons get first chance at a click so they do not fall through to page links.
-        if input.focus_address_bar {
+        // (A frame's document has no chrome — no address bar to type into.)
+        let has_chrome = !self.is_embedded();
+        if input.focus_address_bar && has_chrome {
             self.address_bar_focused = true;
             self.address_bar_selected = true;
         }
 
-        if input.left_mouse_pressed {
+        if input.left_mouse_pressed && has_chrome {
             if let Some(action) = self.hovered_chrome_action(input, viewport_width) {
                 match action {
                     ChromeAction::Back => self.go_back(),

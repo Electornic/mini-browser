@@ -104,6 +104,12 @@ impl BrowserState {
         self.pointer.press.is_some()
     }
 
+    /// Forget a press without a release or a click (a frame's document the
+    /// page no longer shows — `frames/input.rs`).
+    pub(super) fn drop_press(&mut self) {
+        self.pointer.press = None;
+    }
+
     /// Hold the hover still while a person's wheel scrolls the page (round
     /// 5.5 Q3). A wheel step moves the content under a still pointer, and
     /// a new element under it is a new `:hover` — a full restyle and

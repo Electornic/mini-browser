@@ -81,26 +81,54 @@ impl BrowserState {
         Some((x, y + CHROME_HEIGHT))
     }
 
-    /// The loaded frame that has this page's focus.
+    /// The loaded frame of `<iframe>` `node`, if the page shows it.
+    fn shown_frame(&self, node: NodeId) -> Option<&BrowserState> {
+        let frame = self.frames.by_node.get(&node).filter(|f| f.shown)?;
+        frame.page.as_deref()
+    }
+
+    /// Whether input can go to frame `node`: loaded, and shown.
+    pub(in crate::state) fn takes_input(&self, node: NodeId) -> bool {
+        self.shown_frame(node).is_some()
+    }
+
+    /// The frame that has this page's focus.
     pub(in crate::state) fn focused_frame(&self) -> Option<NodeId> {
-        self.focused_element()
-            .filter(|&id| self.frame_page(id).is_some())
+        self.focused_element().filter(|&id| self.takes_input(id))
     }
 
     /// The frame this frame's pointer belongs to: where a press began, else
-    /// what `hit` is.
-    pub(in crate::state) fn aimed_frame(&self, hit: Option<NodeId>) -> Option<NodeId> {
-        let pressed = self.frames.by_node.iter().find(|(_, frame)| {
-            let page = frame.page.as_deref();
-            page.is_some_and(BrowserState::holds_press)
+    /// what `hit` is — inside its viewport, not on its border or padding.
+    pub(in crate::state) fn aimed_frame(
+        &self,
+        hit: Option<NodeId>,
+        point: Option<(f32, f32)>,
+    ) -> Option<NodeId> {
+        let pressed = self.frames.by_node.keys().find(|&&node| {
+            self.shown_frame(node)
+                .is_some_and(BrowserState::holds_press)
         });
-        if let Some((&node, _)) = pressed {
+        if let Some(&node) = pressed {
             return Some(node);
         }
         if self.pointer_pressed() {
             return None;
         }
-        hit.filter(|&id| self.frame_page(id).is_some())
+        let node = hit.filter(|&id| self.takes_input(id))?;
+        let (x, y) = self.point_in_frame(node, point?)?;
+        let (width, height) = self.shown_frame(node)?.script_viewport;
+        let y = y - CHROME_HEIGHT;
+        (x >= 0.0 && x < width && y >= 0.0 && y < height).then_some(node)
+    }
+
+    /// The page stopped showing this frame: a press in it is over.
+    pub(super) fn let_go(&mut self) {
+        self.drop_press();
+        for frame in self.frames.by_node.values_mut() {
+            if let Some(page) = frame.page.as_mut() {
+                page.let_go();
+            }
+        }
     }
 
     /// A press began in this page or a frame of it and isn't over.

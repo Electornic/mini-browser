@@ -263,6 +263,7 @@ impl FrameObservation {
                     self.viewport.1.round() as i64,
                 );
             }
+            FrameStatus::Empty => "empty".to_string(),
             FrameStatus::Loading => "still loading".to_string(),
             FrameStatus::Failed => "failed to load".to_string(),
             FrameStatus::Refused(FrameRefusal::OtherOrigin(origin)) => {

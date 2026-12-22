@@ -344,8 +344,8 @@ struct HeldNavigation {
     action: policy::GatedAction,
     request: crate::navigation::NavigationRequest,
     error_title: &'static str,
-    /// The `<iframe>`s down to the frame it is for (empty: the page).
-    frame: Vec<NodeId>,
+    /// The frame it is for (`None`: the page).
+    frame: Option<frames::FrameAddress>,
 }
 
 // What a navigation worker sends back: the load outcome plus the policy
@@ -884,7 +884,10 @@ impl BrowserState {
         self.frame_aim.pointer = if hold_hover {
             self.frame_aim.pointer
         } else {
-            self.aimed_frame(hover_hit.as_ref().and_then(|hit| hit.node_id))
+            self.aimed_frame(
+                hover_hit.as_ref().and_then(|hit| hit.node_id),
+                input.mouse_position,
+            )
         };
         self.js.set_person_input(!input.from_agent);
         if !hold_hover {
@@ -971,7 +974,7 @@ impl BrowserState {
                     let frame = document
                         .element_data(id)
                         .is_some_and(|e| e.tag_name == "iframe");
-                    rendered.contains(&id) && (!frame || self.frame_page(id).is_some())
+                    rendered.contains(&id) && (!frame || self.takes_input(id))
                 })
                 .collect();
             (candidates, self.focused_element())
@@ -1034,6 +1037,7 @@ impl BrowserState {
         target: &net::Url,
         request: &crate::navigation::NavigationRequest,
         error_title: &'static str,
+        frame: Option<frames::FrameAddress>,
     ) -> bool {
         let method = request.method.as_str();
         let action = policy::GatedAction {
@@ -1075,7 +1079,7 @@ impl BrowserState {
                     action: action.clone(),
                     request: request.clone(),
                     error_title,
-                    frame: Vec::new(),
+                    frame,
                 });
             }
             self.policy_events
@@ -1109,18 +1113,25 @@ impl BrowserState {
             }
             let previous = self.input_from_agent;
             self.input_from_agent = true;
-            if held.frame.is_empty() {
+            let started = if let Some(frame) = &held.frame {
+                self.renew_frame_patience();
+                self.load_in_frame(frame, held.request)
+            } else {
                 self.address_input = held.request.url.clone();
                 self.address_bar_selected = false;
                 self.address_bar_focused = false;
                 self.spawn_navigation(held.request, held.error_title);
-            } else {
-                self.load_in_frame(&held.frame, held.request);
-            }
+                true
+            };
             self.input_from_agent = previous;
             self.policy_events.push(policy::PolicyEvent {
                 action: held.action,
-                decision: policy::PolicyDecision::Approved,
+                decision: if started {
+                    policy::PolicyDecision::Approved
+                } else {
+                    // Its frame is gone or shows something else by now.
+                    policy::PolicyDecision::Denied { remembered: false }
+                },
             });
         } else {
             self.agent_policy.record_denial(&held.action);

@@ -1,7 +1,7 @@
 // Clicks, typing and navigation inside `<iframe>`s (docs/iframe.md, stage 2).
 
 use super::*;
-use mb_agent::id_text;
+use mb_agent::{WaitCondition, id_text};
 use mb_page::chrome::CHROME_HEIGHT;
 use mb_page::input::WindowInput;
 use mb_page::state::FrameStatus;
@@ -70,6 +70,53 @@ pub(super) fn route(
         "inner" => html(
             "<!doctype html><html><body style='margin:0'><div style='height:400px'></div>\
              <a href='/in-frame/said?by=inner'>innermost</a></body></html>",
+        ),
+        // Hidden as soon as it gets focus, mid-press.
+        "vanishing" => html(
+            "<!doctype html><html><body><button onclick=\"this.textContent='clicked'\">other</button>\
+             <iframe id=f width=400 height=100 src=/in-frame/menu></iframe>\
+             <div style='height:3000px'></div><script>var f = document.getElementById('f');\
+             f.addEventListener('focus', function () { f.style.display = 'none'; });</script>\
+             </body></html>",
+        ),
+        "padded" => html(
+            "<!doctype html><html><body style='margin:0'>\
+             <iframe style='border:0;padding-top:60px' width=600 height=200 src=/in-frame/form></iframe>\
+             </body></html>",
+        ),
+        "many" => {
+            let frames = "<iframe width=100 height=60 src=/in-frame/menu></iframe>".repeat(24);
+            html(&format!(
+                "<!doctype html><html><body>{frames}</body></html>"
+            ))
+        }
+        "two-forms" => html(
+            "<!doctype html><html><body><iframe name=menu src=/in-frame/menu></iframe>\
+             <form id=y action='/in-frame/said?y' method=post></form>\
+             <form id=x action='/in-frame/said?x' target=menu method=post><button>only x</button></form>\
+             <button onclick=\"document.getElementById('y').submit();\
+             document.getElementById('x').submit()\">both</button></body></html>",
+        ),
+        "leaving" => html(
+            "<!doctype html><html><body><iframe id=f width=400 height=100 src=/in-frame/form></iframe>\
+             <script>setTimeout(function () { document.getElementById('f').remove(); }, 4000);</script>\
+             </body></html>",
+        ),
+        "boxed" => html(
+            "<!doctype html><html><body style='margin:0'><div style='height:300px;overflow:auto'>\
+             <iframe style='display:block;border:0' width=500 height=2000 src=/in-frame/form></iframe>\
+             </div><button style='display:block;width:700px;height:200px'>big</button>\
+             <iframe scrolling=no width=400 height=100 src=/in-frame/inner></iframe></body></html>",
+        ),
+        "odd" => html(
+            "<!doctype html><html><body><a href='/in-frame/said?by=page' target=blank>fill it</a>\
+             <iframe name=blank width=400 height=100></iframe>\
+             <iframe width=400 height=100 srcdoc=\"<a href='/in-frame/said?by=srcdoc'>leave</a>\"></iframe>\
+             <iframe width=400 height=100 src=/in-frame/login></iframe></body></html>",
+        ),
+        "login" => html(
+            "<!doctype html><html><body><form action=/in-frame/said method=post>\
+             <input type=password name=pw aria-label=Password><button>In</button></form></body></html>",
         ),
         _ => ("404 Not Found", String::new(), String::new()),
     }
@@ -327,4 +374,146 @@ fn a_person_clicks_and_types_in_a_frame() {
     assert!(ime.allowed);
     assert!(cursor.x > at.rect.x && cursor.x < at.rect.x + at.rect.width);
     assert!(cursor.y >= at.rect.y + CHROME_HEIGHT - 1.0);
+}
+
+/// A person's mouse and keys at `point` (page area).
+fn person(b: &mut AgentBrowser, point: (f32, f32), input: WindowInput) {
+    b.human_frame(&WindowInput {
+        mouse_position: Some((point.0, point.1 + CHROME_HEIGHT)),
+        ..input
+    });
+}
+
+fn person_clicks(b: &mut AgentBrowser, point: (f32, f32)) {
+    person(b, point, WindowInput::default());
+    let press = WindowInput {
+        left_mouse_pressed: true,
+        left_mouse_held: true,
+        ..Default::default()
+    };
+    person(b, point, press);
+    person(b, point, WindowInput::default());
+}
+
+#[test]
+fn a_frame_that_hides_lets_go_of_the_pointer_and_the_keys() {
+    let (_server, mut b) = open(ApproveMode::Deny, "/in-frame/vanishing");
+    let inner = id(&mut b, "for the body");
+    let _ = b.click(inner);
+    assert!(full(&mut b).frames.is_empty());
+    let other = id(&mut b, "other");
+    b.click(other).unwrap();
+    id(&mut b, "clicked");
+    let down = b.press("PageDown").unwrap();
+    assert!(down.scroll_y > 0.0);
+}
+
+#[test]
+fn a_frame_has_no_address_bar_to_reach() {
+    let (server, mut b) = open(ApproveMode::Deny, "/in-frame/padded");
+    let other = server.base.replace("127.0.0.1", "localhost");
+    // Where the frame's own window would have its buttons and address bar.
+    for x in [20.0, 60.0, 110.0, 250.0] {
+        person_clicks(&mut b, (x, 34.0));
+        let typed = WindowInput {
+            typed: format!("{other}/in-frame/said?by=bar"),
+            enter_pressed: true,
+            ..Default::default()
+        };
+        person(&mut b, (x, 34.0), typed);
+        b.settle();
+    }
+    assert_eq!(server.paths().len(), 2, "{:?}", server.paths());
+    assert!(id_text(id(&mut b, "self")).starts_with("f1e"));
+}
+
+#[test]
+fn a_page_past_the_limit_keeps_its_frames_working() {
+    let (_server, mut b) = open(ApproveMode::Deny, "/in-frame/many");
+    for _ in 0..700 {
+        person(&mut b, (790.0, 590.0), WindowInput::default());
+    }
+    let link = id(&mut b, "for the body");
+    let after = b.click(link).unwrap();
+    // (No frame is called "body" here: the page.)
+    assert!(after.url.unwrap().ends_with("said?by=menu"));
+}
+
+#[test]
+fn an_approval_is_for_the_document_it_was_asked_for() {
+    // A refusal right after doesn't redirect what is held.
+    let (server, mut b) = open(ApproveMode::Ask, "/in-frame/two-forms");
+    let only = id(&mut b, "only x");
+    b.click(only).unwrap_err();
+    let _ = b.resolve_approval(false);
+    let both = id(&mut b, "both");
+    b.click(both).unwrap_err();
+    let after = b.resolve_approval(true).unwrap();
+    assert_eq!(after.url.as_deref(), Some(&*server.url("/in-frame/said?y")));
+    // Its frame went away meanwhile: not sent, and not reported as done.
+    let (server, mut b) = open(ApproveMode::Ask, "/in-frame/leaving");
+    let post = id(&mut b, "Post it");
+    b.click(post).unwrap_err();
+    let _ = b.wait_for(
+        WaitCondition::Text("never".into()),
+        std::time::Duration::from_secs(5),
+    );
+    let gone = b.resolve_approval(true).unwrap_err();
+    assert!(matches!(gone, AgentError::ApprovalDenied { .. }), "{gone}");
+    assert!(!server.paths().iter().any(|p| p.starts_with("POST")));
+}
+
+#[test]
+fn a_scroll_box_around_a_tall_frame_scrolls_to_the_element() {
+    let (_server, mut b) = open(ApproveMode::Deny, "/in-frame/boxed");
+    // Below the fold of a frame that can't scroll: nobody can reach it.
+    let hidden = id(&mut b, "innermost");
+    let refused = b.click(hidden).unwrap_err();
+    let AgentError::NotInteractable { reason, .. } = &refused else {
+        panic!("{refused}");
+    };
+    assert!(
+        matches!(reason, mb_agent::NotInteractableReason::Clipped(_)),
+        "{refused}"
+    );
+    let low = id(&mut b, "far down");
+    b.click(low).unwrap();
+    assert!(texts(&full(&mut b))[0].contains("said by=low"));
+}
+
+#[test]
+fn empty_srcdoc_and_login_frames() {
+    let (server, mut b) = open(ApproveMode::Deny, "/in-frame/odd");
+    assert_eq!(full(&mut b).frames.len(), 2, "an empty frame isn't listed");
+    let fill = id(&mut b, "fill it");
+    b.click(fill).unwrap();
+    let leave = id(&mut b, "leave");
+    b.click(leave).unwrap();
+    let seen = full(&mut b);
+    assert_eq!(texts(&seen)[..2], ["said by=page", "said by=srcdoc"]);
+    let trusted = seen.to_blocks().0;
+    assert!(
+        trusted.contains(&server.url("/in-frame/said?by=srcdoc")),
+        "{trusted}"
+    );
+    assert!(!trusted.contains("about:srcdoc"));
+    // A person signs in inside the last one.
+    let password = id(&mut b, "Password");
+    let boxes = b.element_boxes();
+    let at = boxes.iter().find(|e| e.id == password).unwrap().rect;
+    let point = (at.x + 5.0, at.y + 5.0);
+    b.begin_handoff(password);
+    person_clicks(&mut b, point);
+    let typed = WindowInput {
+        typed: "secret".into(),
+        enter_pressed: true,
+        ..Default::default()
+    };
+    person(&mut b, point, typed);
+    let done = b.finish_handoff();
+    assert!(
+        done.notes.iter().any(|n| n.contains("submitted the form")),
+        "{:?}",
+        done.notes
+    );
 }

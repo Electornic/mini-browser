@@ -52,7 +52,7 @@ mod input;
 mod navigate;
 
 pub(super) use input::Aim;
-pub(super) use navigate::{Destination, FrameNavigation};
+pub(super) use navigate::{Destination, FrameAddress, FrameNavigation};
 
 /// A box no wider or taller than this shows nothing to read.
 const MIN_SIDE: f32 = 2.0;
@@ -78,6 +78,8 @@ pub(super) const MAX_WAIT: Duration = Duration::from_secs(10);
 enum Asked {
     Src(String),
     Srcdoc(String),
+    /// No `src`: an empty frame, there to be a link's `target`.
+    Nothing,
 }
 
 /// Where a frame's document comes from.
@@ -105,6 +107,8 @@ pub enum FrameRefusal {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FrameStatus {
+    /// Nothing to load yet (no `src`, `about:blank`, `javascript:` …).
+    Empty,
     Loading,
     Loaded,
     /// The network or the server failed; nothing is shown.
@@ -116,8 +120,6 @@ pub enum FrameStatus {
 #[derive(Debug)]
 struct Frame {
     asked: Asked,
-    /// Its `name`, for `target`.
-    name: String,
     /// Its box as of the last frame that showed it.
     slot: FrameSlot,
     /// Names the document in `page` (1, 2, … over the page's life: NodeIds
@@ -225,12 +227,16 @@ impl BrowserState {
     /// The frames the page shows (as of the last frame), in `NodeId` order.
     pub fn frames(&self) -> impl Iterator<Item = FrameView<'_>> {
         let shown = self.frames.by_node.iter().filter(|(_, frame)| frame.shown);
+        let shown = shown.filter(|(_, frame)| frame.status != FrameStatus::Empty);
         shown.map(|(&node, frame)| FrameView {
             node,
             serial: frame.serial,
             status: &frame.status,
             page: frame.page.as_deref(),
-            srcdoc: matches!(frame.asked, Asked::Srcdoc(_)),
+            srcdoc: match &frame.page {
+                Some(page) => page.embedding.as_ref().is_some_and(|e| e.srcdoc),
+                None => matches!(frame.asked, Asked::Srcdoc(_)),
+            },
         })
     }
 
@@ -275,7 +281,7 @@ impl BrowserState {
         for slot in &slots {
             let asked = self.frame_asks(slot.node);
             if let Some(frame) = self.frames.by_node.get_mut(&slot.node)
-                && Some(&frame.asked) == asked.as_ref()
+                && frame.asked == asked
                 // (One refused for the limit gets its turn when others go.)
                 && frame.status != FrameStatus::Refused(FrameRefusal::Limit)
             {
@@ -284,8 +290,14 @@ impl BrowserState {
                 continue;
             }
             self.frames.by_node.remove(&slot.node);
-            if let Some(frame) = asked.and_then(|asked| self.start_frame(asked, slot)) {
-                self.frames.by_node.insert(slot.node, frame);
+            let frame = self.start_frame(asked, slot);
+            self.frames.by_node.insert(slot.node, frame);
+        }
+        for frame in self.frames.by_node.values_mut() {
+            if !frame.shown
+                && let Some(page) = frame.page.as_mut()
+            {
+                page.let_go();
             }
         }
         self.receive_frames(&slots);
@@ -325,21 +337,26 @@ impl BrowserState {
         })
     }
 
-    /// What `<iframe>` `node` asks for now. `None`: nothing.
-    fn frame_asks(&self, node: NodeId) -> Option<Asked> {
+    /// What `<iframe>` `node` asks for now.
+    fn frame_asks(&self, node: NodeId) -> Asked {
         let document = self.parsed_document.borrow();
-        let attributes = &document.element_data(node)?.attributes;
-        if let Some(markup) = attributes.get("srcdoc") {
-            return Some(Asked::Srcdoc(markup.clone()));
+        let Some(element) = document.element_data(node) else {
+            return Asked::Nothing;
+        };
+        if let Some(markup) = element.attributes.get("srcdoc") {
+            return Asked::Srcdoc(markup.clone());
         }
-        let src = attributes.get("src")?.trim();
-        (!src.is_empty()).then(|| Asked::Src(src.to_string()))
+        match element.attributes.get("src").map(|src| src.trim()) {
+            Some(src) if !src.is_empty() => Asked::Src(src.to_string()),
+            _ => Asked::Nothing,
+        }
     }
 
     /// `None`: nothing to load — `about:blank`, or a scheme frames don't
     /// take (`javascript:`, `data:`, `blob:`).
     fn frame_source(&self, asked: &Asked) -> Option<Source> {
         let src = match asked {
+            Asked::Nothing => return None,
             Asked::Srcdoc(markup) => return Some(Source::Srcdoc(markup.clone())),
             Asked::Src(src) => src,
         };
@@ -353,21 +370,22 @@ impl BrowserState {
         .map(Source::Url)
     }
 
-    fn start_frame(&mut self, asked: Asked, slot: &FrameSlot) -> Option<Frame> {
-        let source = self.frame_source(&asked)?;
-        let serial = self.frames.budget.next_serial();
+    fn start_frame(&mut self, asked: Asked, slot: &FrameSlot) -> Frame {
+        let source = self.frame_source(&asked);
         let mut frame = Frame {
             asked,
-            name: self.frame_name(slot.node),
             slot: *slot,
-            serial: serial.unwrap_or_default(),
-            pending_serial: serial.unwrap_or_default(),
-            status: FrameStatus::Loading,
+            serial: 0,
+            pending_serial: 0,
+            status: FrameStatus::Empty,
             pending: None,
             shown: true,
             page: None,
             commands: Vec::new(),
             _ticket: None,
+        };
+        let Some(source) = source else {
+            return frame;
         };
         let around = self.frame_ancestors();
         let ancestors: Vec<Url> = around.iter().map(|a| a.url.clone()).collect();
@@ -375,26 +393,31 @@ impl BrowserState {
             if !ancestors.first().is_some_and(|page| same_origin(page, url)) {
                 let origin = origin_of(url);
                 frame.status = FrameStatus::Refused(FrameRefusal::OtherOrigin(origin));
-                return Some(frame);
+                return frame;
             }
             // Once is allowed, as in Chrome. (A `srcdoc` document's URL is
             // borrowed: it is not that page again.)
             let same = |a: &&Ancestor| !a.srcdoc && same_document(&a.url, url);
             if around.iter().filter(same).count() > 1 {
                 frame.status = FrameStatus::Refused(FrameRefusal::Limit);
-                return Some(frame);
+                return frame;
             }
         }
         let budget = &self.frames.budget;
         let depth = self.embedding.as_ref().map_or(0, |e| e.ancestors.len());
-        if serial.is_none()
-            || depth >= MAX_DEPTH
+        if depth >= MAX_DEPTH
             || Rc::strong_count(&budget.live) > MAX_LIVE
             || budget.loads.get() >= MAX_LOADS
         {
             frame.status = FrameStatus::Refused(FrameRefusal::Limit);
-            return Some(frame);
+            return frame;
         }
+        let Some(serial) = budget.next_serial() else {
+            frame.status = FrameStatus::Refused(FrameRefusal::Limit);
+            return frame;
+        };
+        (frame.serial, frame.pending_serial) = (serial, serial);
+        frame.status = FrameStatus::Loading;
         budget.loads.set(budget.loads.get() + 1);
         frame._ticket = Some(Rc::clone(&budget.live));
 
@@ -404,7 +427,7 @@ impl BrowserState {
             frame_load_options(slot),
             self.navigation_wake.clone(),
         ));
-        Some(frame)
+        frame
     }
 
     fn frame_name(&self, node: NodeId) -> String {
@@ -479,7 +502,7 @@ impl BrowserState {
                     let size = slots.iter().find(|slot| slot.node == node);
                     // (A link in a `srcdoc` frame leads to a real URL.)
                     let srcdoc = matches!(frame.asked, Asked::Srcdoc(_)) && frame.page.is_none();
-                    let name = frame.name.clone();
+                    let name = self.frame_name(node);
                     let page = self.frame_page_from(document, size, (srcdoc, name));
                     if let Some(frame) = self.frames.by_node.get_mut(&node) {
                         frame.serial = frame.pending_serial;

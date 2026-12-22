@@ -30,6 +30,10 @@ pub(super) enum Landing {
 
 impl BrowserState {
     pub(super) fn navigate(&mut self) {
+        if self.is_embedded() {
+            // No address bar: a frame goes places through the page's gate.
+            return;
+        }
         let target = self.address_input.trim().to_string();
         if target.is_empty() {
             self.show_error_page("enter url", "enter url then press enter");
@@ -46,7 +50,7 @@ impl BrowserState {
         // into the usual error page; there's nothing to gate.
         let request = NavigationRequest::get(target.clone());
         if let Ok(url) = net::Url::parse(&target)
-            && !self.gate(GatedKind::Navigate, &url, &request, "load failed")
+            && !self.gate(GatedKind::Navigate, &url, &request, "load failed", None)
         {
             return;
         }
@@ -209,7 +213,9 @@ impl BrowserState {
         request: NavigationRequest,
         error_title: &'static str,
     ) {
-        if self.pending_navigation.is_some() || !self.gate(kind, &resolved, &request, error_title) {
+        if self.pending_navigation.is_some()
+            || !self.gate(kind, &resolved, &request, error_title, None)
+        {
             return;
         }
 
