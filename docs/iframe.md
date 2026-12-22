@@ -19,7 +19,7 @@
 
 그리기:
 
-1. 레이아웃이 `<iframe>` 상자의 크기를 정한다(크기가 없으면 300×150, 비율 없음 — `<img>` 처럼 대체 요소로 잰다, `layout/mod.rs` `FRAME_SIZE`). 태그 사이의 글은 그리지 않는다.
+1. 레이아웃이 `<iframe>` 상자의 크기를 정한다(크기가 없으면 300×150, 비율 없음 — `<img>` 처럼 대체 요소로 잰다, `layout/mod.rs` `FRAME_SIZE`). 300×150 은 내용의 크기일 뿐이다: 높이 없는 부모 안의 `height: 100%` 는 150px 이 되고, 크기를 안 적은 flex 아이템은 줄에 맞춰 늘어난다(`BoundaryContent::Natural`). 태그 사이의 글은 그리지 않는다.
 2. 페인트가 그 자리에 `DisplayCommand::Frame(FrameSlot)` 을 낸다. 페이지의 뷰 캐시에는 이 자리표만 있다.
 3. 프레임을 조립할 때 `render::expand_frames` 가 자리표를 `ClipGroup(상자) › 프레임의 명령` 으로 바꾼다. 프레임이 늦게 오거나 굴러도 페이지는 다시 스타일·레이아웃·페인트하지 않는다.
 
@@ -56,13 +56,14 @@ title: "Someone's blog"
 # frame e12 content (untrusted, origin=https://blog.example)
 title: "My post"
 links (no ids — use navigate):
-  "Next post" → /post?no=2
+  "Next post" → https://blog.example/post?no=2
 controls: 1 (can't be used inside a frame yet)
 text:
   "Hello from the frame"
 ```
 
 - 프레임의 글은 페이지의 글과 **섞지 않는다**. 블록마다 누구의 말인지(`origin=`) 적는다. trusted 줄에는 브라우저가 계산한 것만: URL(공백·제어문자 인코딩), 스크롤, 크기, 안 보여 준 까닭. 페이지가 `# frame …` 줄을 위조할 수 없는 것은 다른 줄과 같다(페이지 문자열은 늘 따옴표 한 줄).
+- 프레임의 링크는 id 가 없으니 `navigate` 에 그대로 넣을 수 있게 **온 URL** 로 적는다(페이지의 링크는 경로만).
 - 프레임 속 프레임은 `e12/e5`. `scroll` 에 쓸 수 있는 id 는 페이지 자신의 `<iframe>`(첫 번째)뿐이다.
 - 안 보여 준 프레임은 가로세로 50px 이상만, 다섯까지 적는다.
 - `text:` 예산(2,000자)은 페이지와 나눠 쓴다. 페이지가 다 써도 프레임마다 500자는 준다.
@@ -71,6 +72,8 @@ text:
 ## 언제 기다리나
 
 에이전트(와 테스트·probe)는 프레임이 처음 보이는 그 프레임 안에서 문서를 기다린다 — 페이지의 그림·스크립트와 같은 규칙이다. 안 그러면 관찰이 작업 스레드의 빠르기에 달린다(결정성). 기다림은 **페이지 하나에 모두 합쳐 10초**다(프레임 여럿·속 프레임·바뀐 `src` 를 합침, `BrowserState::frame_patience`). 다 쓰면 `still loading` 으로 적고 도착하는 대로 받는다. **사람의 프레임은 절대 기다리지 않는다** — 관전 창(`mb-mcp --window`)은 창 스레드에서 그린다.
+
+프레임의 그림은 문서와 함께 한 번 받는다. 프레임 크기가 바뀌어 `srcset` 이 다른 그림을 고르면 그것만 더 받고, 에이전트는 위의 10초 안에서 기다리며 사람은 기다리지 않는다(`update_frame_images`).
 
 `src` 는 속성이 바뀔 때 한 번만 푼다. `pushState` 로 페이지 주소가 바뀌어도 프레임은 그대로다. 불러온 뒤 가려진 프레임(탭 전환)은 문서는 두고 관찰에서 뺀다.
 

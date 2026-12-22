@@ -133,6 +133,46 @@ pub(super) fn route(path: &str, other_origin: &str) -> (&'static str, String, St
             "<html><body><iframe width=400 height=300 srcdoc=\"<p>in</p>\
              <iframe src='/frames/srcdoc-self'></iframe>\"></iframe></body></html>",
         ),
+        "pictures" => html(
+            "<html><body style='margin:0'><p>page</p>\
+             <iframe id=f style='border:0;width:300px;height:300px;display:none' src=/frames/picture-post>\
+             </iframe></body></html>",
+        ),
+        // Whole URLs: a runtime that doesn't know its page yet can still
+        // ask for those.
+        "picture-post" => html(&format!(
+            "<!doctype html><html><body style='margin:0'>\
+             <img srcset='{other_origin}/frames/slow.svg?s 300w, {other_origin}/frames/slow.svg?b 1200w'>\
+             <img src='{other_origin}/frames/slow.svg?one'><img src='{other_origin}/frames/gone.png'>\
+             </body></html>"
+        )),
+        "slow.svg" => {
+            std::thread::sleep(std::time::Duration::from_millis(800));
+            (
+                "200 OK",
+                "Content-Type: image/svg+xml\r\n".into(),
+                "<svg xmlns='http://www.w3.org/2000/svg' width='20' height='20'>\
+                 <rect width='20' height='20' fill='red'/></svg>"
+                    .into(),
+            )
+        }
+        "fraction" => html(
+            "<html><body style='margin:0;height:3000px'><iframe style='display:block;border:0;\
+             width:300px;height:150.6px' srcdoc=\"<!doctype html><style>html,body{margin:0;\
+             height:100%}</style>x\"></iframe></body></html>",
+        ),
+        "bom" => html("<html><body><iframe src=/frames/bom-post></iframe></body></html>"),
+        "bom-post" => html(
+            "\u{feff}<!doctype html><html><head><title>Marked</title>\
+             <style>head ~ body p { margin-left: 77px }</style></head>\
+             <body style='margin:0'><p>marked words</p></body></html>",
+        ),
+        "srcdoc-property" => html(
+            "<html><body><script>var f = document.createElement('iframe');\
+             document.title = JSON.stringify([f.srcdoc, 'srcdoc' in HTMLIFrameElement.prototype]);\
+             f.srcdoc = '<p>set by a script</p>'; document.body.appendChild(f);\
+             document.title += f.getAttribute('srcdoc') === f.srcdoc;</script></body></html>",
+        ),
         "hang" => {
             std::thread::sleep(std::time::Duration::from_secs(6));
             with("")
@@ -203,7 +243,10 @@ fn a_blog_whose_body_is_a_frame_can_be_read_and_scrolled() {
     assert!(!frame.text.iter().any(|t| t == "Paragraph 50 of the post"));
     assert_eq!(
         frame.links,
-        vec![("Next post".into(), "/frames/other-post".into())]
+        vec![(
+            "Next post".into(),
+            format!("{}/frames/other-post", server.base)
+        )]
     );
     assert_eq!(frame.controls, 1);
 
@@ -403,7 +446,7 @@ fn srcdoc_is_the_pages_own_words() {
     assert_eq!(frame.text[..2], ["first words", "second words"]);
     assert_eq!(
         frame.links,
-        vec![("inner link".into(), "/frames/plain".into())]
+        vec![("inner link".into(), server.url("/frames/plain"))]
     );
     assert_eq!(frame.origin.as_deref(), Some(server.base.as_str()));
     // No size given: 300×150.
@@ -535,4 +578,144 @@ fn slow_frames_hold_the_agent_up_once_and_a_person_never() {
     b.observe(&full());
     let took = started.elapsed();
     assert!(took < std::time::Duration::from_secs(1), "{took:?}");
+}
+
+/// How many of `slow.svg` are painted (not the box of a missing picture).
+fn pictures(commands: &[DisplayCommand]) -> usize {
+    let mut count = 0;
+    walk_commands(commands, &mut |c| {
+        if let DisplayCommand::Image(image) = c {
+            let middle = image.pixels.get(image.pixels.len() / 2);
+            count += usize::from(middle.is_some_and(|p| p & 0x00ff_ffff == 0x00ff_0000));
+        }
+    });
+    count
+}
+
+fn requests(server: &Server, path: &str) -> usize {
+    let path = format!("GET /frames/{path}");
+    server.paths().iter().filter(|p| **p == path).count()
+}
+
+const PICTURES: [&str; 4] = ["slow.svg?s", "slow.svg?b", "slow.svg?one", "gone.png"];
+
+#[test]
+fn a_frames_pictures_are_asked_for_once_and_never_hold_a_person_up() {
+    let server = Server::start();
+    let mut b = browser(ApproveMode::Auto);
+    b.navigate(&server.url("/frames/pictures")).unwrap();
+    let mut frames_until = |script: &str, wanted: usize| {
+        b.state_mut().js.execute(script).unwrap();
+        let started = std::time::Instant::now();
+        loop {
+            let frame = std::time::Instant::now();
+            let commands = b.human_frame(&mb_page::input::WindowInput::default());
+            let took = frame.elapsed();
+            assert!(took.as_millis() < 500, "a person waited {took:?}");
+            // (Pictures land one by one: until none is on its way.)
+            if pictures(&commands) == wanted && started.elapsed().as_secs() >= 2 {
+                break;
+            }
+            assert!(started.elapsed().as_secs() < 20, "{}", pictures(&commands));
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    };
+    frames_until("document.getElementById('f').style.display = 'block'", 2);
+    assert_eq!(PICTURES.map(|p| requests(&server, p)), [1, 0, 1, 1]);
+    // Another width, another `srcset` pick: only that one is new.
+    frames_until("document.getElementById('f').style.width = '780px'", 2);
+    assert_eq!(PICTURES.map(|p| requests(&server, p)), [1, 1, 1, 1]);
+}
+
+#[test]
+fn the_agent_waits_for_a_resized_frames_pictures_within_its_patience() {
+    let server = Server::start();
+    let mut b = browser(ApproveMode::Auto);
+    b.navigate(&server.url("/frames/pictures")).unwrap();
+    let frame_after = |b: &mut AgentBrowser, script: &str| {
+        b.state_mut().js.execute(script).unwrap();
+        let height = 600 + mb_page::chrome::CHROME_HEIGHT as usize;
+        let input = mb_page::input::WindowInput {
+            from_agent: true,
+            ..Default::default()
+        };
+        let started = std::time::Instant::now();
+        let commands = b.state_mut().display_list(800, height, &input);
+        (pictures(&commands), started.elapsed())
+    };
+    let show = "document.getElementById('f').style.display = 'block'";
+    let widen = "document.getElementById('f').style.width = '780px'";
+    assert_eq!(frame_after(&mut b, show).0, 2);
+    assert_eq!(frame_after(&mut b, widen).0, 2, "the wide pick is there");
+    assert_eq!(PICTURES.map(|p| requests(&server, p)), [1, 1, 1, 1]);
+
+    // Nothing left of the patience: on without it.
+    b.navigate(&server.url("/frames/pictures")).unwrap();
+    assert_eq!(frame_after(&mut b, show).0, 2);
+    b.state_mut().frame_patience = std::time::Duration::ZERO;
+    let (_, took) = frame_after(&mut b, widen);
+    assert!(took.as_millis() < 500, "{took:?}");
+}
+
+#[test]
+fn a_frame_with_nothing_to_scroll_leaves_the_wheel_to_the_page() {
+    // 150.6px: laid out (and `height: 100%` of it) as 151.
+    let server = Server::start();
+    let mut b = browser(ApproveMode::Auto);
+    let page = b.navigate(&server.url("/frames/fraction")).unwrap();
+    let id = page.frames[0].path[0];
+    assert_eq!(b.state_mut().frame_scroll_range(id), Some(0.0));
+    b.human_frame(&mb_page::input::WindowInput {
+        mouse_position: Some((100.0, 100.0)),
+        scroll_y: -10.0,
+        ..Default::default()
+    });
+    assert!(b.state_mut().scroll_offset > 0.0);
+}
+
+#[test]
+fn a_byte_order_mark_is_no_part_of_a_frames_document() {
+    let server = Server::start();
+    let mut b = browser(ApproveMode::Auto);
+    let page = b.navigate(&server.url("/frames/bom")).unwrap();
+    assert_eq!(page.frames[0].title.as_deref(), Some("Marked"));
+    let texts = painted(&mut b);
+    let x = |text: &str| texts.iter().find(|(t, ..)| t == text).map(|(_, x, _)| *x);
+    assert!(x("marked words").unwrap() >= 77.0, "{texts:?}");
+    let marks = texts.iter().filter(|(t, ..)| t.contains('\u{feff}'));
+    assert_eq!(marks.count(), 0, "{texts:?}");
+}
+
+#[test]
+fn a_script_fills_a_frame_through_its_srcdoc_property() {
+    let server = Server::start();
+    let mut b = browser(ApproveMode::Auto);
+    let page = b.navigate(&server.url("/frames/srcdoc-property")).unwrap();
+    assert_eq!(page.title.as_deref(), Some("[\"\",true]true"));
+    assert_eq!(page.frames[0].text, ["set by a script"]);
+}
+
+#[test]
+fn a_frames_link_can_be_navigated_to_as_it_is_shown() {
+    let server = Server::start();
+    let mut b = browser(ApproveMode::Auto);
+    let page = b.navigate(&server.url("/frames/srcdoc")).unwrap();
+    let href = page.frames[0].links[0].1.clone();
+    assert!(page.to_text().contains(&format!("\"inner link\" → {href}")));
+    let page = b.navigate(&href).unwrap();
+    assert_eq!(page.text, ["framed words"]);
+}
+
+/// The same rule for a page of its own, in a window that isn't the default
+/// size: its runtime used to look for pictures before it knew the ones the
+/// load brought.
+#[test]
+fn a_pages_pictures_are_asked_for_once() {
+    let server = Server::start();
+    let mut b = browser(ApproveMode::Auto);
+    b.navigate(&server.url("/frames/picture-post")).unwrap();
+    assert_eq!(
+        PICTURES[..3].iter().map(|p| requests(&server, p)).max(),
+        Some(1)
+    );
 }

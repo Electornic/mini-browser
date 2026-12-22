@@ -219,6 +219,12 @@ fn fill(
     for element in inside.elements {
         match element.href {
             Some(href) if element.role == Role::Link => {
+                // Whole: `navigate` is the only way to follow it, and takes
+                // no path. (The page's own links have ids.)
+                let href = match &seen.origin {
+                    Some(origin) if href.starts_with('/') => format!("{origin}{href}"),
+                    _ => href,
+                };
                 if seen.links.len() < MAX_LINKS {
                     seen.links.push((element.name, href));
                 } else {

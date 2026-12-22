@@ -729,6 +729,15 @@ impl JsRuntime {
             .set_page_css(css_text.to_string());
     }
 
+    /// The page area a new document starts with ([`Self::set_viewport`]
+    /// before anything of the page ran: nobody to tell). Runs no tasks — an
+    /// `<img>` would be asked for before the runtime knows the page's URL
+    /// and the images the load brought, and fetched a second time.
+    pub fn start_viewport(&self, width: f32, height: f32) {
+        self.viewport
+            .set(crate::css::media::MediaContext::new(width, height));
+    }
+
     /// The page area (CSS px, the same width and page height `@media`
     /// evaluates against) for `matchMedia`, `screen` and
     /// IntersectionObserver. A change re-checks the watched media query
@@ -919,6 +928,12 @@ impl JsRuntime {
     /// frames (`images.rs`).
     pub fn set_image_wake(&self, wake: Option<std::sync::Arc<dyn Fn() + Send + Sync>>) {
         self.images.borrow_mut().set_wake(wake);
+    }
+
+    /// Wait up to `patience` for the image downloads that are out and take
+    /// the ones that came ([`Self::take_arrived_images`]).
+    pub(crate) fn wait_for_images(&self, patience: std::time::Duration) {
+        self.images.borrow_mut().poll_within(patience);
     }
 
     /// Image downloads a page's scripts started are still out.
