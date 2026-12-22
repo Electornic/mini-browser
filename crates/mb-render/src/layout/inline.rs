@@ -1059,7 +1059,7 @@ fn natural_children_width(node: &StyledNode, available_width: f32) -> f32 {
                 if has_float(child) {
                     let width = inline_total_size(child, available_width).width.max(0.0);
                     floats_width += width;
-                    lines.line += width;
+                    lines.floats += width;
                 } else {
                     lines.end_line();
                     first_in_flow = false;
@@ -1089,6 +1089,8 @@ struct MeasuredLines<'a> {
     /// The line still open.
     line: f32,
     line_height: f32,
+    /// The floats beside it.
+    floats: f32,
     /// Something is on it.
     has_content: bool,
     /// The text it ends with and its width, when that ends with a
@@ -1137,9 +1139,8 @@ impl<'a> MeasuredLines<'a> {
             let size = inline_total_size(child, parent_width);
             self.line_height = self.line_height.max(size.height);
             if has_float(child) {
-                // Beside the line. Its negative margins take no room from
-                // the text.
-                self.line += size.width.max(0.0);
+                // Its negative margins take no room from the text.
+                self.floats += size.width.max(0.0);
                 continue;
             }
             self.line += size.width;
@@ -1196,14 +1197,25 @@ impl<'a> MeasuredLines<'a> {
         self.widest = self.widest.max(self.open_line());
         self.above += self.line_height;
         self.ended = true;
-        (self.line, self.line_height) = (0.0, 0.0);
+        (self.line, self.line_height, self.floats) = (0.0, 0.0, 0.0);
         (self.has_content, self.trailing_space) = (false, None);
     }
 
-    /// The open line's width, without the space it ends with.
+    /// The open line's width with the floats beside it, which a line of
+    /// less than nothing (a negative `text-indent`) takes no room from.
     fn open_line(&self) -> f32 {
+        let line = self.line - self.hanging_space();
+        if self.floats > 0.0 {
+            line.max(0.0) + self.floats
+        } else {
+            line
+        }
+    }
+
+    /// The width of the space the open line ends with.
+    fn hanging_space(&self) -> f32 {
         let Some((node, text, width)) = &self.trailing_space else {
-            return self.line;
+            return 0.0;
         };
         let kept = text.trim_end_matches(' ');
         let kept = if kept.is_empty() {
@@ -1211,7 +1223,7 @@ impl<'a> MeasuredLines<'a> {
         } else {
             measure_inline_text(node, kept)
         };
-        self.line - (width - kept).max(0.0)
+        (width - kept).max(0.0)
     }
 
     /// The widest line. (The only one as it is: negative margins can make
@@ -1485,7 +1497,12 @@ fn inline_content_size(node: &StyledNode, parent_width: f32) -> (f32, f32) {
     if let Some(size) = super::properties::svg_fill_size(node, parent_width) {
         return size;
     }
+    // A percentage is no size of a plain inline (as in `flows_through`).
+    let sized = |name: &str| {
+        !(super::has_percent(node, name) && is_splittable_inline(node) && !node.children.is_empty())
+    };
     let declared_width = content_width_value(node, "width", parent_width)
+        .filter(|_| sized("width"))
         .or_else(|| ratio_content_width(node, parent_width).filter(|_| is_replaced(node)))
         .or_else(|| intrinsic_width(node))
         // `min-width`/`max-width` apply to an inline picture too (CSS 2.1
@@ -1507,10 +1524,12 @@ fn inline_content_size(node: &StyledNode, parent_width: f32) -> (f32, f32) {
     }
     // An inline replaced element takes `aspect-ratio` (step 5a); a
     // non-replaced inline box doesn't.
-    let declared_height = definite_height(node).or_else(|| {
-        let width = declared_width.filter(|_| is_replaced(node))?;
-        ratio_content_height(node, width, parent_width).map(|height| clamp_height(node, height))
-    });
+    let declared_height = definite_height(node)
+        .filter(|_| sized("height"))
+        .or_else(|| {
+            let width = declared_width.filter(|_| is_replaced(node))?;
+            ratio_content_height(node, width, parent_width).map(|height| clamp_height(node, height))
+        });
     if let (Some(width), Some(height)) = (declared_width, declared_height) {
         return (width, height);
     }

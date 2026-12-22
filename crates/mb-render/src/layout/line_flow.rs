@@ -45,8 +45,8 @@ use super::inline::{
 };
 use super::{
     BoxType, Dimensions, EdgeSizes, LayoutBox, Rect, apply_relative_offset, collapsed_text,
-    content_width_value, definite_height, edge_sizes, has_float, intrinsic_height, is_display_none,
-    is_document_white_space, is_out_of_flow, outer_rect,
+    content_width_value, definite_height, edge_sizes, has_float, has_percent, intrinsic_height,
+    is_display_none, is_document_white_space, is_out_of_flow, outer_rect,
 };
 
 /// One line's content in document order.
@@ -95,12 +95,14 @@ enum Item<'a> {
 /// one box: a plain inline element with no size of its own, no
 /// super/subscript shift (applied to a whole box), no transform, and only
 /// inline-level or floating children (an out-of-flow child keeps the old
-/// one-box path, where its static position is defined).
+/// one-box path, where its static position is defined). A percentage is no
+/// size here (CSS 2.1 §10.2: none applies): it is one or not depending on
+/// when it is asked, and the measure has to answer as the line boxes do.
 pub(super) fn flows_through(node: &StyledNode, base: f32) -> bool {
     is_splittable_inline(node)
         && !node.children.is_empty()
-        && content_width_value(node, "width", base).is_none()
-        && definite_height(node).is_none()
+        && (has_percent(node, "width") || content_width_value(node, "width", base).is_none())
+        && (has_percent(node, "height") || definite_height(node).is_none())
         && vertical_align_shift_dy(node).is_none()
         && !matches!(node.value("transform"), Some(crate::css::Value::TransformList(ops)) if !ops.is_empty())
         && node.children.iter().all(|child| {
@@ -561,9 +563,17 @@ impl<'a> Packer<'a> {
     }
 
     fn atom(&mut self, node: &'a StyledNode) {
-        let size = super::inline::inline_total_size(node, self.base);
+        // An inline of text has the line for its room, which a negative
+        // `text-indent` makes longer than the container; a picture or an
+        // inline-block has the container.
+        let line = if is_splittable_inline(node) {
+            self.base.max(self.room())
+        } else {
+            self.base
+        };
+        let size = super::inline::inline_total_size(node, line);
         let w = size.width;
-        if super::inline::splits_across_lines(node, w, self.base) {
+        if super::inline::splits_across_lines(node, w, line) {
             if self.has_content || !self.current.items.is_empty() {
                 self.break_line();
             }
@@ -604,7 +614,7 @@ impl<'a> Packer<'a> {
         self.push(
             Item::Atom {
                 node,
-                wrap_at: self.base,
+                wrap_at: line,
                 own_line: false,
                 laid,
             },
@@ -1358,7 +1368,12 @@ impl<'a> PlacedLines<'a> {
                 Item::Text { node, text, width } => {
                     let y = placer.y();
                     let child = match text {
-                        None => layout_inline_or_inline_block(node, placer.x, y, self.base),
+                        // It fits its line, which a negative `text-indent`
+                        // makes longer than the container.
+                        None => {
+                            let wrap_at = self.base.max(width + FIT_EPSILON);
+                            layout_inline_or_inline_block(node, placer.x, y, wrap_at)
+                        }
                         Some(text) => text_fragment(node, &text, placer.x, y, width),
                     };
                     placer.x += outer_rect(&child).width;

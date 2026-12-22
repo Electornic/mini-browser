@@ -864,19 +864,44 @@ fn an_inline_around_a_shrunk_box_is_one_line_tall() {
     assert_eq!(rects(&layout, "t")[0].height, LINE);
 }
 
-/// How tall `content` is in a box of `style` shrunk to it, and in one with
-/// all the room it wants.
-fn heights_shrunk_and_wide(style: &str, content: &str) -> (Rect, Rect) {
+/// How many rows the texts under the element with `id` are painted on: a box
+/// narrower than its text has more of them than layout has lines.
+fn painted_rows(layout: &LayoutBox, id: &str) -> u32 {
+    fn rows(b: &LayoutBox) -> u32 {
+        let own = match &b.box_type {
+            BoxType::BlockNode(node) => match &node.node_type {
+                mb_dom::dom::NodeType::Text(raw) => {
+                    let wraps = !matches!(node.value("white-space"),
+                        Some(css::Value::Keyword(keyword)) if keyword == "nowrap");
+                    let width = wraps.then_some(b.dimensions.content.width);
+                    let text = layout::collapsed_text(node, raw);
+                    render::measure_text_wrap_with_family(&text, 16.0, width, None, 400).1
+                }
+                _ => 0,
+            },
+            _ => 0,
+        };
+        own + b.children.iter().map(rows).sum::<u32>()
+    }
+    let mut found = Vec::new();
+    boxes(layout, id, &mut found);
+    found.into_iter().map(rows).sum()
+}
+
+/// `content` in a box of `style` shrunk to it, and in one with all the room
+/// it wants: the box, and the rows its texts are painted on.
+fn shrunk_and_wide(style: &str, content: &str) -> ((Rect, u32), (Rect, u32)) {
     let layout = lay_out(
         &format!(
             "<div id=t style=\"{style}\">{content}</div>\
              <div id=w style=\"display: flow-root; width: 700px; clear: both\">{content}</div>"
         ),
         ".n { white-space: nowrap; } .f { float: left; } .r { float: right; } \
-         .i { display: inline-block; } .a { position: absolute; } .p { padding: 0 3px; } \
-         img { width: 30px; height: 10px; }",
+         .i { display: inline-block; } \
+         .a { position: absolute; } .p { padding: 0 3px; } .h { width: 50%; } sup { font-size: 16px; } img { width: 30px; height: 10px; }",
     );
-    (rects(&layout, "t")[0], rects(&layout, "w")[0])
+    let of = |id| (rects(&layout, id)[0], painted_rows(&layout, id));
+    (of("t"), of("w"))
 }
 
 #[test]
@@ -893,6 +918,9 @@ fn a_box_shrunk_to_its_content_has_room_for_all_of_it() {
         "notice <a><u class=r>more</u></a>",
         // Its negative margins take none from the text.
         "<u class=f style=\"width: 50px; margin-right: -100px\">a</u>hello world",
+        // A percentage is no size of an inline.
+        "<u class=h> foo bar </u>",
+        "x <u style=\"height: 100%\"> foo bar </u>",
         // The width sums to another last bit than the line does.
         "<sup>메뉴</sup>메뉴 ",
     ] {
@@ -901,20 +929,45 @@ fn a_box_shrunk_to_its_content_has_room_for_all_of_it() {
             "float: left",
             "white-space: nowrap; float: left",
         ] {
-            let (shrunk, wide) = heights_shrunk_and_wide(style, content);
+            let ((shrunk, rows), (wide, wide_rows)) = shrunk_and_wide(style, content);
             assert_eq!(shrunk.height, wide.height, "{style} {content}: {shrunk:?}");
+            assert_eq!(rows, wide_rows, "{style} {content}: {shrunk:?}");
             let flex = lay_out(
                 &format!("<div style=\"display: flex\"><div id=t>{content}</div></div>"),
                 ".n { white-space: nowrap; } .f { float: left; } .r { float: right; } \
-                 .a { position: absolute; }",
+                 .a { position: absolute; } .h { width: 50%; } sup { font-size: 16px; }",
             );
             assert_eq!(rects(&flex, "t")[0].height, wide.height, "{content}");
+            assert_eq!(painted_rows(&flex, "t"), wide_rows, "{content}");
         }
     }
-    let (shrunk, wide) = heights_shrunk_and_wide("position: absolute; text-indent: 5px", " 메뉴 ");
-    assert_eq!(shrunk.height, wide.height, "{shrunk:?}");
-    let (bare, _) = heights_shrunk_and_wide("position: absolute", "메뉴");
-    assert!(close(shrunk.width, bare.width + 5.0), "{shrunk:?}");
+}
+
+/// The first line's indent is part of its width, whichever way it goes.
+#[test]
+fn a_box_shrunk_to_its_content_counts_its_text_indent() {
+    let ((bare, _), _) = shrunk_and_wide("position: absolute", "menu one");
+    for indent in [5.0, -10.0, -999.0] {
+        for text in [
+            "menu one",
+            " menu one ",
+            "<u>menu</u> one",
+            "<sup>menu one</sup>",
+        ] {
+            let style = format!("position: absolute; text-indent: {indent}px");
+            let ((shrunk, rows), (_, wide_rows)) = shrunk_and_wide(&style, text);
+            let width = (bare.width + indent).max(0.0);
+            assert!(close(shrunk.width, width), "{style} {text:?}: {shrunk:?}");
+            assert_eq!(shrunk.height, LINE, "{style} {text:?}");
+            assert_eq!(rows, wide_rows, "{style} {text:?}");
+        }
+    }
+    // What isn't text has the container for its room, not the longer line.
+    let layout = lay_out(
+        "<div style=\"text-indent: -999px\"><img id=t style=\"width: 50%\"></div>",
+        "",
+    );
+    assert_eq!(rects(&layout, "t")[0].width, 400.0);
 }
 
 /// The measure and the line boxes agree on any mix: nothing goes to a line
@@ -933,12 +986,12 @@ fn random_content_takes_no_line_more_in_a_box_shrunk_to_it() {
     fn content(random: &mut Random, depth: usize) -> String {
         let mut out = String::new();
         for _ in 0..1 + random.below(4) {
-            match random.below(if depth > 2 { 6 } else { 12 }) {
+            match random.below(if depth > 2 { 6 } else { 13 }) {
                 0..=2 => out += " ",
                 3 | 4 => out += ["foo", "ab c", "메뉴", " x "][random.below(4)],
                 5 => out += "<img>",
                 kind => {
-                    let class = ["", "n", "p", "f", "r", "i"][kind - 6];
+                    let class = ["", "n", "p", "f", "r", "i", "h"][kind - 6];
                     let tag = if random.below(8) == 0 { "sup" } else { "u" };
                     let inside = content(random, depth + 1);
                     out += &format!("<{tag} class=\"{class}\">{inside}</{tag}>");
@@ -948,17 +1001,25 @@ fn random_content_takes_no_line_more_in_a_box_shrunk_to_it() {
         out
     }
     let mut random = Random(88_172_645_463_325_252);
-    for index in 0..600 {
-        let content = content(&mut random, 0);
+    for index in 0..800 {
+        let mut content = content(&mut random, 0);
         let style = [
             "position: absolute",
             "float: left",
             "text-indent: 7px; float: left",
-        ][index % 3];
-        let (shrunk, wide) = heights_shrunk_and_wide(style, &content);
+            "text-indent: -5px; float: left",
+        ][index % 4];
+        if index % 4 == 3 {
+            // A box among the text has the container for its room, which a
+            // negative indent makes narrower than the line: it may wrap.
+            for class in ["f", "r", "i"] {
+                content = content.replace(&format!("class=\"{class}\""), "");
+            }
+        }
+        let ((shrunk, rows), (wide, wide_rows)) = shrunk_and_wide(style, &content);
         assert!(
-            shrunk.height <= wide.height + 0.5,
-            "{style} {content}: {shrunk:?} for {wide:?}"
+            shrunk.height <= wide.height + 0.5 && rows <= wide_rows,
+            "{style} {content}: {shrunk:?} on {rows} rows for {wide:?} on {wide_rows}"
         );
     }
 }
