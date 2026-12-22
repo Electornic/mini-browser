@@ -196,6 +196,18 @@ impl<'a> Packer<'a> {
         (band.left > left || band.right < right).then_some(band)
     }
 
+    /// Ends the current line without what made it taller since `before`
+    /// (its height and room then): that goes to the next one.
+    fn break_line_before(&mut self, before: (f32, f32, f32, bool)) {
+        (self.height, self.left, self.width, self.narrowed) = before;
+        self.break_line();
+    }
+
+    /// The current line's height and room, for [`Self::break_line_before`].
+    fn line_so_far(&self) -> (f32, f32, f32, bool) {
+        (self.height, self.left, self.width, self.narrowed)
+    }
+
     /// Measures the current line's room again: it has to be `height` tall
     /// at least, or the floats changed.
     fn fit(&mut self, height: f32) {
@@ -482,6 +494,7 @@ impl<'a> Packer<'a> {
         let mut text = full;
         let mut whole = true;
         loop {
+            let before = self.line_so_far();
             self.fit(line_height);
             if let Some(trimmed) = self.drop_collapsed_start(node, &text) {
                 text = trimmed;
@@ -518,7 +531,7 @@ impl<'a> Packer<'a> {
                 }
                 _ if self.has_content => {
                     // Not even its first word fits: it starts the next line.
-                    self.break_line();
+                    self.break_line_before(before);
                 }
                 _ if self.move_down_for(head_w) => {}
                 // A start-of-paragraph line shortened by `text-indent`.
@@ -603,10 +616,14 @@ impl<'a> Packer<'a> {
                     let whole = whole && from_here.len() == text.len();
                     return self.wrap_from_line_start(node, from_here.to_string(), whole);
                 }
-                self.push_text(node, Some(part.to_string()), w);
                 if last {
-                    return;
+                    // The line goes on: the space it ends with counts.
+                    let part = &rest[range];
+                    let part = if row > 0 { part.trim_start() } else { part };
+                    let w = measure_inline_text(node, part);
+                    return self.push_text(node, Some(part.to_string()), w);
                 }
+                self.push_text(node, Some(part.to_string()), w);
                 self.break_line();
                 self.fit(line_height);
                 if (self.left, self.width) != (left, width) {
@@ -624,10 +641,11 @@ impl<'a> Packer<'a> {
     fn unbreakable_text(&mut self, node: &'a StyledNode, full: String) {
         let mut text = full;
         let mut whole = true;
+        let before = self.line_so_far();
         self.fit(super::inline::inline_line_height_px(node));
         let mut w = super::inline::inline_total_size(node, self.base).width;
         if self.has_content && self.current.width + w > self.width {
-            self.break_line();
+            self.break_line_before(before);
             self.fit(super::inline::inline_line_height_px(node));
         }
         // It breaks nowhere: beside floats it needs all its width.

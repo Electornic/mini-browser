@@ -408,3 +408,33 @@ fn a_word_wider_than_the_room_beside_a_float_goes_below_it() {
     let lines = texts(&layout);
     assert_eq!((lines[0].1.x, lines[0].1.y), (0.0, 30.0), "{lines:?}");
 }
+
+#[test]
+fn the_last_row_beside_a_float_keeps_its_space_for_what_follows() {
+    let layout = lay_out(
+        "<div id=f></div><p id=p>aaaaaaaaaa bbbbbbbbbb cc <b id=b>dd</b></p>",
+        "#f { float: left; width: 100px; height: 200px; } p { width: 220px; } \
+         b { font-weight: normal; }",
+    );
+    let lines = texts(&layout);
+    let last = lines.iter().rfind(|(t, _)| t.contains("cc")).unwrap();
+    let bold = rects(&layout, "b")[0];
+    assert_eq!(last.1.y, bold.y, "{lines:?}");
+    assert!(last.0.ends_with(' '), "{lines:?}");
+    assert_eq!(right(last.1), bold.x, "{lines:?}");
+}
+
+#[test]
+fn taller_text_that_goes_to_the_next_line_does_not_move_the_line_it_left() {
+    // The lower float starts at 25: the first line ends above it, the
+    // taller text would reach it.
+    let layout = lay_out(
+        "<div id=r></div><div id=l></div><p id=p>ab<span id=t>Donaudampfschiffahrt</span></p>",
+        "#r { float: right; width: 50px; height: 25px; } \
+         #l { float: left; clear: right; width: 60px; height: 40px; } \
+         #p { width: 200px; } #t { line-height: 60px; } body { width: 200px; }",
+    );
+    let lines = texts(&layout);
+    assert_eq!((lines[0].1.x, lines[0].1.y), (0.0, 0.0), "{lines:?}");
+    assert!(lines[1].1.y >= LINE, "{lines:?}");
+}
