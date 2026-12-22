@@ -633,7 +633,7 @@ impl BrowserState {
     fn settle_loaded_images(&mut self) {
         self.js.set_wait_for_downloads(false);
         let hook = self.navigation_wake.as_ref().map(NavigationWake::hook);
-        self.js.set_image_wake(hook);
+        self.js.set_wake(hook);
         let Some(base) = &self.current_url else {
             return;
         };

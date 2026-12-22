@@ -66,6 +66,7 @@ use rquickjs::{Ctx, Result, prelude::Func};
 
 use super::console::{self, ConsoleBuffer, ScriptSources};
 use super::links::{self, LinkTask, SharedLinkSheets};
+use super::wake::WakeSlot;
 use crate::dom::{Document, NodeId, NodeType};
 use crate::net;
 
@@ -109,11 +110,13 @@ impl ScriptBody {
         url: net::Url,
         tag: &'static str,
         load: fn(&net::Url) -> std::result::Result<String, net::NetworkError>,
+        wake: WakeSlot,
     ) -> Self {
         let shown = super::error_location::display_url(&url.to_string());
         let (sender, receiver) = mpsc::channel();
         crate::async_runtime::handle().spawn_blocking(move || {
             let _ = sender.send(load(&url));
+            wake.ring();
         });
         ScriptBody::Fetching {
             receiver,
@@ -252,6 +255,7 @@ pub(super) struct Env {
     pub(super) dynamic: SharedDynamicScripts,
     pub(super) links: SharedLinkSheets,
     pub(super) modules: super::modules::SharedModuleHost,
+    pub(super) wake: WakeSlot,
 }
 
 /// Prepare a connected, not-yet-started script made by a page script (HTML
@@ -320,9 +324,12 @@ fn prepare(ctx: &Ctx<'_>, env: &Env, id: NodeId) -> i32 {
             Some(src) => {
                 let url = super::util::resolve_against_document(&document_url, src.trim());
                 let body = match net::Url::parse(&url) {
-                    Ok(parsed) if !src.trim().is_empty() => {
-                        ScriptBody::fetch(parsed, "[module]", net::load_module_script)
-                    }
+                    Ok(parsed) if !src.trim().is_empty() => ScriptBody::fetch(
+                        parsed,
+                        "[module]",
+                        net::load_module_script,
+                        env.wake.clone(),
+                    ),
                     _ => ScriptBody::Ready(None),
                 };
                 ScriptTask {
@@ -352,7 +359,7 @@ fn prepare(ctx: &Ctx<'_>, env: &Env, id: NodeId) -> i32 {
     let (label, body) = match crate::state::data_script_body(&src) {
         Some(body) => (next_dynamic_label(env), ScriptBody::Ready(body)),
         None => {
-            let body = fetch_script(&document_url, &src);
+            let body = fetch_script(&document_url, &src, env.wake.clone());
             (src, body)
         }
     };
@@ -409,14 +416,14 @@ fn next_dynamic_label(env: &Env) -> String {
 /// never gets here, `prepare` reads it);
 /// a failed or non-200 fetch is `None` when the task waits for it. The
 /// same cache as every other subresource.
-fn fetch_script(document_url: &str, src: &str) -> ScriptBody {
+fn fetch_script(document_url: &str, src: &str, wake: WakeSlot) -> ScriptBody {
     let src = src.trim();
     if src.is_empty() {
         return ScriptBody::Ready(None);
     }
     let url = super::util::resolve_against_document(document_url, src);
     match net::Url::parse(&url) {
-        Ok(url) => ScriptBody::fetch(url, "[script]", net::load_script),
+        Ok(url) => ScriptBody::fetch(url, "[script]", net::load_script, wake),
         Err(_) => ScriptBody::Ready(None),
     }
 }

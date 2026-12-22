@@ -688,7 +688,7 @@ impl BrowserState {
         // their way.
         self.js.seed_images(&self.images);
         self.js
-            .set_image_wake(self.navigation_wake.as_ref().map(NavigationWake::hook));
+            .set_wake(self.navigation_wake.as_ref().map(NavigationWake::hook));
         self.js
             .expect_images(std::mem::take(&mut self.expected_images));
         self.refresh_link_stylesheet();

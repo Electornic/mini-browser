@@ -125,6 +125,7 @@ mod timers;
 mod traversal;
 mod url_api;
 mod util;
+mod wake;
 mod web_data;
 mod window;
 mod xhr;
@@ -272,6 +273,8 @@ pub struct JsRuntime {
     dynamic_scripts: insertion::SharedDynamicScripts,
     // `fetch()` / async XHR requests in flight (round 7 4c).
     requests: requests::SharedRequests,
+    /// The window's hook, rung when a download comes in (`wake.rs`).
+    wake: wake::WakeSlot,
     /// Sheets kept per `<link>` (round 5 3c — `links.rs`).
     link_sheets: links::SharedLinkSheets,
     /// The document's `<canvas>` bitmaps (`canvas.rs`).
@@ -444,9 +447,11 @@ impl JsRuntime {
         let dynamic_scripts: insertion::SharedDynamicScripts =
             Rc::new(RefCell::new(insertion::DynamicScripts::default()));
         let requests = requests::SharedRequests::default();
+        let wake = wake::WakeSlot::default();
         let link_sheets = links::SharedLinkSheets::default();
         let image_loads: images::SharedImageLoads = Rc::new(RefCell::new(images::ImageLoads::new(
             console_buffer.clone(),
+            wake.clone(),
         )));
         computed.borrow_mut().set_link_sheets(link_sheets.clone());
         let module_host = modules::SharedModuleHost::default();
@@ -525,7 +530,7 @@ impl JsRuntime {
             console::register_console_timers(&ctx).expect("console timers should register");
             performance::register_performance(&ctx).expect("performance should register");
             fetch::register_fetch(&ctx).expect("fetch should register");
-            requests::register_requests(&ctx, location_url.clone(), requests.clone())
+            requests::register_requests(&ctx, location_url.clone(), requests.clone(), wake.clone())
                 .expect("request hooks should register");
             xhr::register_xhr(&ctx, location_url.clone()).expect("xhr should register");
             dialogs::register_dialogs(&ctx, dialog_buffer.clone())
@@ -617,6 +622,7 @@ impl JsRuntime {
                     dynamic: dynamic_scripts.clone(),
                     links: link_sheets.clone(),
                     modules: module_host.clone(),
+                    wake: wake.clone(),
                 },
             )
             .expect("script insertion wrapper should register");
@@ -666,6 +672,7 @@ impl JsRuntime {
             scroll: scroll_model,
             dynamic_scripts,
             requests,
+            wake,
             link_sheets,
             canvases,
             images: image_loads,
@@ -906,6 +913,14 @@ impl JsRuntime {
         self.wait_for_downloads.set(wait);
     }
 
+    /// What the page's scripts asked for is still out: `fetch` / XHR,
+    /// inserted scripts, images.
+    pub fn has_downloads(&self) -> bool {
+        self.requests.borrow().has_inflight()
+            || self.dynamic_scripts.borrow().has_tasks()
+            || self.has_image_downloads()
+    }
+
     /// Dynamic scripts queued to run (fetched or still downloading).
     pub fn has_dynamic_script_tasks(&self) -> bool {
         self.dynamic_scripts.borrow().has_tasks()
@@ -948,10 +963,10 @@ impl JsRuntime {
         self.images.borrow_mut().external_arrived(attempted, loaded);
     }
 
-    /// The window's wake hook for image downloads that finish between
-    /// frames (`images.rs`).
-    pub fn set_image_wake(&self, wake: Option<std::sync::Arc<dyn Fn() + Send + Sync>>) {
-        self.images.borrow_mut().set_wake(wake);
+    /// The window's hook for downloads the page's scripts started that
+    /// finish between frames.
+    pub fn set_wake(&self, wake: Option<std::sync::Arc<dyn Fn() + Send + Sync>>) {
+        self.wake.set(wake);
     }
 
     /// Wait up to `patience` for the image downloads that are out and take

@@ -1054,8 +1054,12 @@ impl Worker {
     // A new browser that comes from `site`, on the page `reopen` opens — or
     // on the start page when that page panics the engine again.
     fn rebuild(&mut self, site: Option<Url>, reopen: impl FnOnce(&mut AgentBrowser)) {
+        let wake = self.browser.state().navigation_wake();
         let fresh = |options: &Options| {
             let mut browser = new_browser(options);
+            if let Some(wake) = &wake {
+                browser.state_mut().set_navigation_wake(wake.clone());
+            }
             if let Some(site) = &site {
                 browser.state_mut().continue_from(site.clone());
             }
