@@ -2229,3 +2229,20 @@ fn written_nodes_reach_observers_and_callback_scripts_run_once() {
     );
     assert_eq!(log_of(&mut browser), "\"init mo:w:SCRIPT next\"");
 }
+
+#[test]
+fn a_written_scripts_load_sees_what_it_wrote() {
+    // Codex #64: an SDK written by a loader writes its own markup; its
+    // `onload` initializer finds that markup, and runs before the scripts
+    // the SDK wrote.
+    let mut browser = page_with_scripts(
+        "<html><body><script>var log = [];\
+         document.write('<script src=\"sdk.js\" onload=\"log.push(&quot;load:&quot; + !!document.getElementById(&quot;widget&quot;))\"></scr' + 'ipt>');</script>\
+         <script>log.push('next');</script></body></html>",
+        &[(
+            "sdk.js",
+            "document.write('<div id=\"widget\"></div><script>log.push(\"inner\")</scr' + 'ipt>');",
+        )],
+    );
+    assert_eq!(log_of(&mut browser), "\"load:true inner next\"");
+}

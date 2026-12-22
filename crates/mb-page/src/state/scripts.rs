@@ -71,33 +71,46 @@ impl BrowserState {
         while let Some(script) = queue.pop_front() {
             let node = script.node;
             let classic = script.kind == ScriptKind::Classic;
-            if classic && events.get(&node) != Some(&false) {
+            let event = events.get(&node).copied();
+            if event == Some(false) {
+                self.js.settle_script(node, false);
+                continue;
+            }
+            if classic {
                 self.js.open_document_write(node);
             }
-            self.run_parsed_script(script, &events);
-            if !classic {
-                continue;
-            }
-            let Some(html) = self.js.close_document_write() else {
-                continue;
+            self.run_document_script(script);
+            let html = if classic {
+                self.js.close_document_write()
+            } else {
+                None
             };
             let mut now = Vec::new();
-            for script in self.insert_written(node, &html, &page_url, &mut written, &mut events) {
-                match script.timing {
-                    ScriptTiming::Blocking => now.push(script),
-                    ScriptTiming::Async => async_scripts.push(script),
-                    ScriptTiming::Defer => deferred.push(script),
+            if let Some(html) = html {
+                for script in self.insert_written(node, &html, &page_url, &mut written, &mut events)
+                {
+                    match script.timing {
+                        ScriptTiming::Blocking => now.push(script),
+                        ScriptTiming::Async => async_scripts.push(script),
+                        ScriptTiming::Defer => deferred.push(script),
+                    }
                 }
+                // Written `async` / `defer` ones take their place in
+                // document order among the parsed ones (Codex #64).
+                let order = tree_positions(&self.parsed_document.borrow());
+                let at = |s: &ScriptSource| order.get(&s.node).copied().unwrap_or(usize::MAX);
+                async_scripts.sort_by_key(at);
+                deferred.sort_by_key(at);
+            }
+            // A written external one's `load` once what it wrote is in the
+            // tree (the parser took the writes in as they came), before the
+            // scripts it wrote run (Codex #64).
+            if event == Some(true) {
+                self.js.settle_script(node, true);
             }
             for script in now.into_iter().rev() {
                 queue.push_front(script);
             }
-            // Written `async` / `defer` ones take their place in document
-            // order among the parsed ones (Codex #64).
-            let order = tree_positions(&self.parsed_document.borrow());
-            let at = |s: &ScriptSource| order.get(&s.node).copied().unwrap_or(usize::MAX);
-            async_scripts.sort_by_key(at);
-            deferred.sort_by_key(at);
         }
         // The document's stylesheet links (3c): their sheets were active
         // from the start; `load` / `error` fire as parsing ends.
