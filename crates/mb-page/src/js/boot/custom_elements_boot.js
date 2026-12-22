@@ -42,7 +42,11 @@
     var waiting = create(null);          // name → [resolve, …]
     var records = new MapCtor();         // nodeId → { def, state, connected }
     var anyDefined = false;
-    var constructing = [];               // wrappers being upgraded (stack)
+    // Wrappers being upgraded: one stack per definition (HTML "definition's
+    // construction stack", `def.construction`) — a constructor that makes
+    // another kind of custom element (`document.createElement('dom-if')`,
+    // `new Other()`) after its `super()` gets a new element, not "already
+    // constructed" (10차 — youtube's Polymer `dom-if`, s10-5).
     var ALREADY_CONSTRUCTED = {};
 
     var RESERVED = ['annotation-xml', 'color-profile', 'font-face', 'font-face-src',
@@ -80,7 +84,8 @@
         var el = makeElement(id);
         rec = { def: def, state: 'undefined', connected: false };
         apply(mapSet, records, [id, rec]);
-        apply(push, constructing, [el]);
+        var stack = def.construction;
+        apply(push, stack, [el]);
         var result;
         try {
             result = construct(def.ctor, []);
@@ -89,7 +94,7 @@
             reportError(def.name + ' constructor', err);
             return;
         } finally {
-            constructing.length -= 1;
+            stack.length -= 1;
         }
         if (result !== el) {
             rec.state = 'failed';
@@ -125,13 +130,14 @@
         var nt = new.target;
         var def = nt === undefined ? undefined : apply(mapGet, byCtor, [nt]);
         if (def === undefined) throw new TypeErrorCtor('Illegal constructor');
-        if (constructing.length) {
-            var top = constructing[constructing.length - 1];
+        var stack = def.construction;
+        if (stack.length) {
+            var top = stack[stack.length - 1];
             if (top === ALREADY_CONSTRUCTED) {
                 throw domError('TypeError', 'the custom element is already constructed');
             }
             setPrototypeOf(top, nt.prototype);
-            constructing[constructing.length - 1] = ALREADY_CONSTRUCTED;
+            stack[stack.length - 1] = ALREADY_CONSTRUCTED;
             return top;
         }
         var id = createElementHook(def.name);
@@ -509,7 +515,7 @@
                 }
             }
             var extendsName = options && options['extends'] != null ? StringCtor(options['extends']) : null;
-            def = { name: name, ctor: ctor, callbacks: callbacks, observed: observed, extendsName: extendsName, src: survey.src() };
+            def = { name: name, ctor: ctor, callbacks: callbacks, observed: observed, extendsName: extendsName, src: survey.src(), construction: [] };
         } finally {
             defining = false;
         }

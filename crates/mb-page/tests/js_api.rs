@@ -3592,3 +3592,28 @@ fn dom_members_live_on_node_and_element_prototypes() {
         "\"function true true b 0 true false function function function function true a k x #text\""
     );
 }
+
+#[test]
+fn an_upgrading_constructor_can_make_other_custom_elements() {
+    // youtube's Polymer `dom-if` (s10-5): a constructor that, after its
+    // `super()`, makes another kind of custom element got "the custom
+    // element is already constructed" — the engine kept one construction
+    // stack for every definition. HTML keeps one per definition.
+    let mut browser = page(
+        "<html><body><script>var out = [];\
+         customElements.define('x-inner', class extends HTMLElement {\
+           constructor() { super(); out.push('inner'); } });\
+         customElements.define('x-outer', class extends HTMLElement {\
+           constructor() { super();\
+             var a = document.createElement('x-inner'); var b = new (customElements.get('x-inner'))();\
+             out.push('outer', a.localName, b instanceof HTMLElement); } });\
+         </script><x-outer id=\"o\"></x-outer><script>\
+         out.push(document.getElementById('o') instanceof customElements.get('x-outer'));\
+         </script></body></html>",
+    );
+    assert_eq!(
+        run(&mut browser, "out.join(' ')"),
+        "\"inner inner outer x-inner true true\""
+    );
+    assert!(console_errors(&browser).is_empty());
+}
