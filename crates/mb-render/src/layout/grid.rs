@@ -356,9 +356,21 @@ pub(super) fn layout_grid_children<'a>(
                     .collect();
                 if !flex.is_empty() {
                     // Only the `fr` rows grow (§12.5 step 4). In a
-                    // definite-height grid that only reaches a row whose
-                    // minimum is content-sized (`minmax(min-content, 1fr)`):
-                    // a plain `fr` keeps its 0 floor and takes free space.
+                    // definite-height grid only a row whose minimum is
+                    // content-sized (`minmax(min-content, 1fr)`) keeps what
+                    // it gets — a plain `fr` or a fixed minimum has a fixed
+                    // floor and takes free space — so the lack goes to those
+                    // rows alone, or nowhere.
+                    let flex: Vec<(usize, f32)> = if row_available.is_some() {
+                        flex.into_iter()
+                            .filter(|&(i, _)| content_sized_minimum(&track(i)))
+                            .collect()
+                    } else {
+                        flex
+                    };
+                    if flex.is_empty() {
+                        continue;
+                    }
                     // By weight; equally when the weights add up to 0
                     // (`0fr 0fr`, css-grid-1 §11.5).
                     let weights: f32 = flex.iter().map(|&(_, w)| w).sum();
@@ -984,6 +996,16 @@ fn row_follows_content(track: &TrackSize, base: Option<f32>, calcs: &[Calc]) -> 
             .is_some_and(|calc| calc.has_percent()),
         _ => false,
     }
+}
+
+/// Whether a track's minimum is its content (`minmax(min-content, …)`,
+/// `minmax(max-content, …)`): such a floor keeps a spanning item's
+/// contribution in a definite-height grid. (`auto` minimums are 0 here.)
+fn content_sized_minimum(track: &TrackSize) -> bool {
+    matches!(
+        track,
+        TrackSize::MinMax(TrackBreadth::MinContent | TrackBreadth::MaxContent, _)
+    )
 }
 
 /// How one track takes space.

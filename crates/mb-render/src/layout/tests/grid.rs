@@ -774,3 +774,26 @@ fn grid_row_span_raises_a_content_sized_fr_minimum_in_a_fixed_height_grid() {
     let layout = layout_tree(&styled, 800.0);
     assert_eq!(layout.children[1].dimensions.content.y, 60.0);
 }
+
+#[test]
+fn grid_row_span_in_a_fixed_height_grid_gives_its_lack_to_content_minimums_only() {
+    // Codex #78 4th: of `minmax(min-content, 1fr) minmax(0px, 1fr)` in a
+    // 100px grid only the first row keeps a content floor, so it takes all
+    // 120px of the spanning item and the second row starts at 120.
+    let styled = styled_root(
+        r#"<div id="g"><div class="span"></div><div class="b"></div></div>"#,
+        r#"
+                #g {
+                    display: grid;
+                    grid-template-columns: [a] 100px 100px;
+                    grid-template-rows: minmax(min-content, 1fr) minmax(0px, 1fr);
+                    height: 100px;
+                    width: 200px;
+                }
+                .span { grid-row: 1 / span 2; height: 120px; }
+                .b { grid-column: 2; grid-row: 2; }
+            "#,
+    );
+    let layout = layout_tree(&styled, 800.0);
+    assert_eq!(layout.children[1].dimensions.content.y, 120.0);
+}
