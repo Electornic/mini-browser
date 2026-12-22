@@ -19,22 +19,29 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use base64::{Engine, prelude::BASE64_STANDARD};
 use rquickjs::{
     ArrayBuffer, Class, Ctx, Function, JsLifetime, Object, Result,
     class::Trace,
+    convert::List,
     prelude::{Func, Rest},
 };
 
 use super::JsRuntime;
 use super::computed_style::SharedComputedStyles;
 use super::console::{self, ConsoleBuffer};
+use super::images::{Drawable, SharedImageLoads};
 use super::platform::SharedViewport;
 use crate::canvas2d::path::{Arc, CanvasPath, Matrix};
+use crate::canvas2d::picture::{Pattern, Source};
 use crate::canvas2d::style::{Gradient, GradientShape, Paint, parse_color, serialize_color};
 use crate::canvas2d::{self, CanvasStore, CompositeOp, PaintSlot};
 use crate::css::Color;
 use crate::dom::{Document, NodeId};
+use crate::net;
 use crate::render::DisplayCommand;
+use crate::state::policy;
+use mb_dom::resource::encode_jpeg;
 
 pub(crate) type SharedCanvases = Rc<RefCell<CanvasStore>>;
 
@@ -52,6 +59,14 @@ pub struct PathHandle {
 pub struct GradientHandle {
     #[qjs(skip_trace)]
     gradient: Rc<RefCell<Gradient>>,
+}
+
+/// A `CanvasPattern`.
+#[derive(Trace, JsLifetime)]
+#[rquickjs::class]
+pub struct PatternHandle {
+    #[qjs(skip_trace)]
+    pattern: Rc<Pattern>,
 }
 
 fn new_path<'js>(ctx: Ctx<'js>, svg: Option<String>) -> Result<Class<'js, PathHandle>> {
@@ -158,6 +173,7 @@ pub(super) fn reset_context(ctx: &Ctx<'_>, id: u32) {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn register_canvas(
     ctx: &Ctx<'_>,
     dom: Rc<RefCell<Document>>,
@@ -165,6 +181,8 @@ pub(super) fn register_canvas(
     styles: SharedComputedStyles,
     viewport: SharedViewport,
     console: ConsoleBuffer,
+    images: SharedImageLoads,
+    location_url: Rc<RefCell<String>>,
 ) -> Result<()> {
     let api = Object::new(ctx.clone())?;
 
@@ -225,6 +243,7 @@ pub(super) fn register_canvas(
                     0 => state.line.width = value,
                     1 => state.line.miter_limit = value,
                     2 => state.line.dash_offset = value,
+                    4 => state.smooth = value != 0.0,
                     _ => state.alpha = value as f32,
                 }
             }
@@ -260,14 +279,14 @@ pub(super) fn register_canvas(
     // `currentcolor` is the element's own `color` when the style is set
     // (HTML), black outside the document.
     let document = dom.clone();
+    let view = viewport.clone();
     let color_of = Rc::new(move |id: u32, text: &str| -> Option<Color> {
         if !text.trim().eq_ignore_ascii_case("currentcolor") {
             return parse_color(text);
         }
-        let own =
-            styles
-                .borrow_mut()
-                .color(&document.borrow(), viewport.get(), NodeId::from_raw(id));
+        let own = styles
+            .borrow_mut()
+            .color(&document.borrow(), view.get(), NodeId::from_raw(id));
         Some(own.unwrap_or(Color::BLACK))
     });
     // A colour as it reads back, or nothing when it isn't one.
@@ -451,18 +470,183 @@ pub(super) fn register_canvas(
         ),
     )?;
 
+    // ---- pictures ------------------------------------------------------------
+    let sources = Sources {
+        document: dom.clone(),
+        store: canvases.clone(),
+        images,
+        viewport,
+        location_url,
+    };
+    let of = sources.clone();
+    api.set(
+        "source",
+        Func::from(move |id: u32| -> List<(u32, f64, f64)> {
+            List(match of.get(id) {
+                Found::NotASource => (0, 0.0, 0.0),
+                Found::NotYet => (1, 0.0, 0.0),
+                Found::Broken => (2, 0.0, 0.0),
+                Found::Empty => (3, 0.0, 0.0),
+                Found::Ready(source) => (4, source.size().0, source.size().1),
+            })
+        }),
+    )?;
+    let of = sources.clone();
+    let on = surfaces.clone();
+    api.set(
+        "image",
+        Func::from(move |id: u32, source: u32, v: Rest<f64>| {
+            let Ok([sx, sy, sw, sh, dx, dy, dw, dh]) = <[f64; 8]>::try_from(v.0) else {
+                return;
+            };
+            if let Found::Ready(source) = of.get(source) {
+                on.ready(id, |store, node| {
+                    store.draw_image(node, &source, [sx, sy, sw, sh], [dx, dy, dw, dh]);
+                });
+            }
+        }),
+    )?;
+    let of = sources;
+    let refusals = surfaces.clone();
+    api.set(
+        "pattern",
+        Func::from(makes_pattern(move |ctx, source, across, down| {
+            let Found::Ready(source) = of.get(source) else {
+                return Ok(None);
+            };
+            let pattern = refusals.pattern(&source, (across, down));
+            pattern
+                .map(|pattern| {
+                    Class::instance(
+                        ctx,
+                        PatternHandle {
+                            pattern: Rc::new(pattern),
+                        },
+                    )
+                })
+                .transpose()
+        })),
+    )?;
+    api.set(
+        "patternMatrix",
+        Func::from(|pattern: Class<'_, PatternHandle>, v: Rest<f64>| {
+            if let Some(matrix) = matrix_of(&v) {
+                pattern.borrow().pattern.matrix.set(matrix);
+            }
+        }),
+    )?;
+    let store = canvases.clone();
+    api.set(
+        "paintPattern",
+        Func::from(
+            move |id: u32, which: u32, pattern: Class<'_, PatternHandle>| {
+                if let Some(canvas) = store.borrow_mut().get_mut(NodeId::from_raw(id)) {
+                    let pattern = pattern.borrow().pattern.clone();
+                    canvas.set_paint(slot(which), Paint::Pattern(pattern));
+                }
+            },
+        ),
+    )?;
+
     // ---- pixels ------------------------------------------------------------------
     let store = canvases.clone();
     api.set(
         "read",
         Func::from(returns_buffer(move |ctx, id, x, y, width, height| {
             let store = store.borrow();
-            let canvas = store.get(NodeId::from_raw(id));
+            let canvas = store
+                .get(NodeId::from_raw(id))
+                .filter(|canvas| canvas.is_clean());
             let pixels = canvas.map_or_else(
                 || vec![0; width as usize * height as usize * 4],
                 |canvas| canvas.read_pixels(x as i64, y as i64, width as usize, height as usize),
             );
             ArrayBuffer::new(ctx, pixels)
+        })),
+    )?;
+
+    let store = canvases.clone();
+    api.set(
+        "clean",
+        Func::from(move |id: u32| -> bool {
+            store
+                .borrow()
+                .get(NodeId::from_raw(id))
+                .is_none_or(canvas2d::Canvas2d::is_clean)
+        }),
+    )?;
+    // `data`'s bytes from `from`, `width` pixels a row; `v`: the column and
+    // row they go to, then the dirty rectangle.
+    let on = surfaces;
+    api.set(
+        "put",
+        Func::from(
+            move |id: u32,
+                  data: ArrayBuffer<'_>,
+                  from: usize,
+                  length: usize,
+                  width: usize,
+                  v: Rest<f64>| {
+                // SAFETY: no script runs while the slice is alive —
+                // `put_pixels` only copies out of it.
+                let bytes = unsafe { data.as_bytes() };
+                let Some(bytes) = bytes.and_then(|b| b.get(from..from + length)) else {
+                    return;
+                };
+                let Ok([x, y, dirty @ ..]) = <[f64; 6]>::try_from(v.0) else {
+                    return;
+                };
+                on.draw(id, |canvas| {
+                    let at = (x as i32, y as i32);
+                    canvas.put_pixels(bytes, width, at, dirty.map(|v| v as i32));
+                });
+            },
+        ),
+    )?;
+    let store = canvases.clone();
+    let document = dom.clone();
+    let encoded = Rc::new(move |id: u32, jpeg: bool, quality: f64| {
+        let node = NodeId::from_raw(id);
+        let store = store.borrow();
+        // One with no context yet is as clear as one never drawn on.
+        let blank;
+        let canvas = match store.get(node) {
+            Some(canvas) => canvas,
+            None => {
+                let (width, height) = canvas2d::canvas_size(document.borrow().element_data(node)?);
+                blank = canvas2d::Canvas2d::new(width, height);
+                &blank
+            }
+        };
+        // The script side has thrown; no other way in gets the pixels.
+        if !canvas.is_clean() {
+            return None;
+        }
+        if jpeg {
+            let (width, height) = canvas.size();
+            let quality = (quality * 100.0).round().clamp(1.0, 100.0) as u8;
+            encode_jpeg(&canvas.to_rgb()?, width, height, quality)
+        } else {
+            canvas.to_png()
+        }
+    });
+    let encode = encoded.clone();
+    api.set(
+        "dataUrl",
+        Func::from(move |id: u32, jpeg: bool, quality: f64| -> String {
+            let Some(file) = encode(id, jpeg, quality) else {
+                return "data:,".into();
+            };
+            let mime = if jpeg { "image/jpeg" } else { "image/png" };
+            format!("data:{mime};base64,{}", BASE64_STANDARD.encode(file))
+        }),
+    )?;
+    api.set(
+        "file",
+        Func::from(returns_file(move |ctx, id, jpeg, quality| {
+            encoded(id, jpeg, quality)
+                .map(|file| ArrayBuffer::new(ctx, file))
+                .transpose()
         })),
     )?;
 
@@ -479,6 +663,79 @@ where
     f
 }
 
+fn returns_file<F>(f: F) -> F
+where
+    F: for<'js> Fn(Ctx<'js>, u32, bool, f64) -> Result<Option<ArrayBuffer<'js>>>,
+{
+    f
+}
+
+fn makes_pattern<F>(f: F) -> F
+where
+    F: for<'js> Fn(Ctx<'js>, u32, bool, bool) -> Result<Option<Class<'js, PatternHandle>>>,
+{
+    f
+}
+
+/// Where `drawImage` and `createPattern` find their pixels.
+#[derive(Clone)]
+struct Sources {
+    document: Rc<RefCell<Document>>,
+    store: SharedCanvases,
+    images: SharedImageLoads,
+    viewport: SharedViewport,
+    location_url: Rc<RefCell<String>>,
+}
+
+/// An element asked for its pixels.
+enum Found {
+    /// Not an element that has any.
+    NotASource,
+    /// Nothing to draw yet (a picture still loading, a `<video>`).
+    NotYet,
+    Broken,
+    /// A canvas with no pixels.
+    Empty,
+    Ready(Source),
+}
+
+impl Sources {
+    fn get(&self, id: u32) -> Found {
+        let node = NodeId::from_raw(id);
+        let document = self.document.borrow();
+        let Some(element) = document.element_data(node) else {
+            return Found::NotASource;
+        };
+        match element.tag_name.as_str() {
+            "img" => {
+                let page = net::Url::parse(&self.location_url.borrow()).ok();
+                let mut images = self.images.borrow_mut();
+                images.update(&document, page.as_ref(), &self.viewport.get(), id);
+                let origin = page.as_ref().map(policy::origin_of);
+                let cors = element.attributes.contains_key("crossorigin");
+                match images.drawable(id, origin.as_deref(), cors) {
+                    Drawable::NotYet => Found::NotYet,
+                    Drawable::Broken => Found::Broken,
+                    Drawable::Ready(source) => Found::Ready(source),
+                }
+            }
+            "canvas" => {
+                let (width, height) = canvas2d::canvas_size(element);
+                if width == 0 || height == 0 {
+                    return Found::Empty;
+                }
+                self.store
+                    .borrow_mut()
+                    .source(node)
+                    .or_else(|| Source::clear(width, height))
+                    .map_or(Found::NotYet, Found::Ready)
+            }
+            "video" | "image" => Found::NotYet,
+            _ => Found::NotASource,
+        }
+    }
+}
+
 /// What a drawing call needs.
 #[derive(Clone)]
 struct Surfaces {
@@ -491,12 +748,36 @@ impl Surfaces {
     /// Run a drawing call on canvas `id` if it can be drawn on, and say once
     /// per document when a limit refused one.
     fn draw(&self, id: u32, call: impl FnOnce(&mut canvas2d::Canvas2d)) {
+        self.ready(id, |store, node| {
+            if let Some(canvas) = store.surface(node) {
+                call(canvas);
+            }
+        });
+    }
+
+    /// [`Self::draw`] for a call that needs the store too.
+    fn ready(&self, id: u32, call: impl FnOnce(&mut CanvasStore, NodeId)) {
         let node = NodeId::from_raw(id);
         let mut store = self.store.borrow_mut();
         store.make_room(&self.document.borrow(), node);
-        if let Some(canvas) = store.surface(node) {
-            call(canvas);
-        } else if store.take_first_refusal() {
+        if store.surface(node).is_some() {
+            call(&mut store, node);
+        } else {
+            self.tell(&mut store);
+        }
+    }
+
+    /// `createPattern`; `None` paints nothing.
+    fn pattern(&self, source: &Source, repeat: (bool, bool)) -> Option<Pattern> {
+        let mut store = self.store.borrow_mut();
+        let pattern = store.pattern(source, repeat);
+        self.tell(&mut store);
+        pattern
+    }
+
+    /// The warning, the first time a limit refused something.
+    fn tell(&self, store: &mut CanvasStore) {
+        if store.take_first_refusal() {
             let text = format!(
                 "canvas is too large to draw on (at most {} pixels a side, {} in all and {} per page)",
                 canvas2d::MAX_CANVAS_SIDE,

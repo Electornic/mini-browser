@@ -303,7 +303,9 @@ scripts/wpt-canvas.sh update <라벨>      # → scripts/wpt-canvas-expectations
 
 캔버스가 도형·경로를 그리면서 reftest 도 6개가 새로 통과했다(`canvas-contain-size`·`percentage-heights-014`·`020`·`024`·`relayout-intrinsic-block-size`·`canvas-paint-order`), 새로 깨짐 0 — 1,205 → **1,211**.
 
-남은 실패가 몰린 곳: 글자·그림자·그림·픽셀 쓰기(다음 PR 들), `layers`·`filters`·넓은 색역(안 함), 엔진에 `DOMException` 이 없어 못 맞추는 `assert_throws_dom`, `color-mix()`·상대 색(CSS 색 파서).
+그림·픽셀 다음(`canvas-images`): **843**(73.8%), 새로 깨짐 0. `drawing-images-to-the-canvas` 38개 중 많은 수가 `fetch().blob()` + `createImageBitmap` 으로 그림을 받는데 둘 다 엔진에 없어 그리기까지 못 간다 — 둘을 `<img>` 로 바꿔 끼운 시험 실행에선 `compositing` 98/98, `drawing-images` 31/38 이었다(남은 것은 `OffscreenCanvas`·`DOMException`).
+
+남은 실패가 몰린 곳: 글자·그림자(다음 PR), `layers`·`filters`·넓은 색역(안 함), 엔진에 `DOMException` 이 없어 못 맞추는 `assert_throws_dom`, `color-mix()`·상대 색(CSS 색 파서).
 
 ## 못 한 것·알아 둘 것
 

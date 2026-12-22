@@ -44,7 +44,7 @@ const REPORT: &str = r#"add_completion_callback(function (tests, status) {
 });"#;
 /// Settles (each up to the settle timeout of virtual time) spent waiting
 /// for the harness to report.
-const WAIT_SETTLES: usize = 10;
+const WAIT_SETTLES: usize = 100;
 
 struct TestResult {
     status: &'static str,

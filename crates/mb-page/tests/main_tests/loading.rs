@@ -523,6 +523,7 @@ fn favicon_paints_in_tab_strip_and_indents_title() {
         width: 1,
         height: 1,
         pixels: std::sync::Arc::new(vec![0xC0FFEE]),
+        access: Default::default(),
     });
     let commands = browser.display_list(800, 600, &input::WindowInput::default());
 

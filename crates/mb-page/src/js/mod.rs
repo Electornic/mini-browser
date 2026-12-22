@@ -527,6 +527,8 @@ impl JsRuntime {
                 computed.clone(),
                 viewport.clone(),
                 console_buffer.clone(),
+                image_loads.clone(),
+                location_url.clone(),
             )
             .expect("canvas should register");
             // After events (it keeps `__mb_fire_resource_event`, which the

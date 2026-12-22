@@ -1,4 +1,5 @@
 use super::path::Arc as EllipseArc;
+use super::picture::Source;
 use super::style::{Gradient, GradientShape, parse_color, serialize_color};
 use super::*;
 use std::cell::RefCell;
@@ -168,6 +169,107 @@ fn nested_clips_past_the_budget_let_nothing_through() {
     assert_eq!(canvas.clip_pixels.get(), 0);
     canvas.fill_rect(0.0, 0.0, 1.0, 1.0);
     assert_eq!(pixel(canvas, 0, 0), [0, 0, 0, 255]);
+}
+
+/// `width` × `height` opaque pixels, each `color(x, y)`.
+fn picture(width: usize, height: usize, color: impl Fn(usize, usize) -> u32) -> Source {
+    let pixels = (0..width * height).map(|i| color(i % width, i / width));
+    let size = (width as f64, height as f64);
+    Source::picture(Arc::new(pixels.collect()), (width, height), size, true).unwrap()
+}
+
+#[test]
+fn a_cut_picture_takes_no_colour_from_its_neighbours() {
+    // A sprite sheet: 4px red, 4px blue.
+    let sheet = picture(8, 4, |x, _| if x < 4 { 0xff0000 } else { 0x0000ff });
+    let mut store = store(64, 64);
+    store.draw_image(node(), &sheet, [0.0, 0.0, 4.0, 4.0], [0.0, 0.0, 64.0, 64.0]);
+    let canvas = store.get(node()).unwrap();
+    assert_eq!(pixel(canvas, 63, 32), [255, 0, 0, 255]);
+    assert_eq!(pixel(canvas, 0, 0), [255, 0, 0, 255]);
+}
+
+#[test]
+fn a_picture_drawn_small_is_averaged() {
+    // One white column in eight: sampling would find it or miss it.
+    let stripes = picture(256, 256, |x, _| if x % 8 == 0 { 0xffffff } else { 0 });
+    let mut store = store(16, 16);
+    let whole = [0.0, 0.0, 256.0, 256.0];
+    store.draw_image(node(), &stripes, whole, [0.0, 0.0, 16.0, 16.0]);
+    let [r, ..] = pixel(store.get(node()).unwrap(), 8, 8);
+    assert!((30..=34).contains(&r), "{r}");
+}
+
+#[test]
+fn a_source_rectangle_past_the_picture_draws_the_part_it_has() {
+    let red = picture(10, 10, |_, _| 0xff0000);
+    let mut store = store(40, 40);
+    store.draw_image(
+        node(),
+        &red,
+        [-10.0, 0.0, 20.0, 10.0],
+        [0.0, 0.0, 40.0, 20.0],
+    );
+    let canvas = store.get(node()).unwrap();
+    assert_eq!(pixel(canvas, 19, 5), [0; 4]);
+    assert_eq!(pixel(canvas, 20, 5), [255, 0, 0, 255]);
+    assert_eq!(pixel(canvas, 39, 19), [255, 0, 0, 255]);
+    assert_eq!(pixel(canvas, 30, 21), [0; 4]);
+}
+
+#[test]
+fn patterns_repeat_along_the_axes_they_name() {
+    let red = picture(4, 4, |_, _| 0xff0000);
+    for (repeat, across, down) in [
+        ((true, true), true, true),
+        ((true, false), true, false),
+        ((false, true), false, true),
+        ((false, false), false, false),
+    ] {
+        let mut store = store(20, 20);
+        let pattern = Rc::new(store.pattern(&red, repeat).unwrap());
+        let canvas = store.surface(node()).unwrap();
+        canvas.set_paint(PaintSlot::Fill, Paint::Pattern(pattern.clone()));
+        canvas.state.matrix = Matrix([1.0, 0.0, 0.0, 1.0, 2.0, 2.0]);
+        canvas.fill_rect(-2.0, -2.0, 20.0, 20.0);
+        let red_at = |canvas: &Canvas2d, x, y| pixel(canvas, x, y) == [255, 0, 0, 255];
+        assert!(red_at(canvas, 3, 3), "{repeat:?}");
+        assert_eq!(red_at(canvas, 15, 3), across, "{repeat:?}");
+        assert_eq!(red_at(canvas, 3, 15), down, "{repeat:?}");
+        assert_eq!(red_at(canvas, 15, 15), across && down, "{repeat:?}");
+        // `setTransform` moves it under the shape.
+        canvas.clear_rect(-2.0, -2.0, 20.0, 20.0);
+        pattern.matrix.set(Matrix([1.0, 0.0, 0.0, 1.0, 10.0, 10.0]));
+        canvas.fill_rect(-2.0, -2.0, 20.0, 20.0);
+        assert!(red_at(canvas, 13, 13), "{repeat:?}");
+        assert_eq!(red_at(canvas, 3, 3), across && down, "{repeat:?}");
+    }
+}
+
+#[test]
+fn patterns_hold_so_many_pixels_and_let_them_go() {
+    let side = (MAX_PATTERN_PIXELS / 4).isqrt() as u32;
+    let mut store = store(side, side);
+    let take = |store: &mut CanvasStore| {
+        // A new bitmap each time: the pattern still has the last one.
+        store.surface(node()).unwrap().fill_rect(0.0, 0.0, 1.0, 1.0);
+        let source = store.source(node()).unwrap();
+        store.pattern(&source, (true, true))
+    };
+    let mut kept: Vec<Pattern> = (0..4).map(|_| take(&mut store).unwrap()).collect();
+    assert!(!store.take_first_refusal());
+    assert!(take(&mut store).is_none());
+    assert!(store.take_first_refusal());
+    // One more of a bitmap that is held costs nothing.
+    let source = store.source(node()).unwrap();
+    kept.pop();
+    let first = store.pattern(&source, (true, true)).unwrap();
+    let again = store.pattern(&source, (false, true)).unwrap();
+    drop(first);
+    assert!(take(&mut store).is_none());
+    drop(again);
+    drop(source);
+    assert!(take(&mut store).is_some());
 }
 
 #[test]
@@ -417,5 +519,21 @@ fn any_numbers_are_drawn_without_a_panic() {
         canvas.clear_rect(n(), n(), n(), n());
         path.contains((n(), n()), false);
         canvas.stroke_contains(&path, (n(), n()));
+
+        let whole = |n: f64| n as i32;
+        let dirty = [(); 4].map(|()| whole(n()));
+        canvas.put_pixels(&[127; 9 * 4 * 4], 9, (whole(n()), whole(n())), dirty);
+        let smooth = n() > 0.0;
+        canvas.state.smooth = smooth;
+        let (from, to) = ([(); 4].map(|()| n()), [(); 4].map(|()| n()));
+        let sprites = picture(23, 17, |x, y| (x * y) as u32);
+        store.draw_image(node(), &sprites, from, to);
+        let itself = store.source(node()).unwrap();
+        store.draw_image(node(), &itself, from, to);
+        let pattern = store.pattern(&itself, (n() > 0.0, n() > 0.0)).unwrap();
+        pattern.matrix.set(Matrix([(); 6].map(|()| n())));
+        let canvas = store.surface(node()).unwrap();
+        canvas.set_paint(PaintSlot::Fill, Paint::Pattern(Rc::new(pattern)));
+        canvas.fill(&path, true);
     }
 }

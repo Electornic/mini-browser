@@ -10,6 +10,7 @@ use tiny_skia::{
 
 use super::clip::ClipMask;
 use super::path::{CanvasPath, stroke_outline};
+use super::picture::Ink;
 use super::{Canvas2d, LineStyle, PaintSlot};
 
 /// `globalCompositeOperation`.
@@ -80,16 +81,33 @@ struct Target<'a> {
 }
 
 impl Target<'_> {
-    /// `path` in canvas pixels, `shader` too.
-    fn fill(&mut self, path: &Path, rule: FillRule, shader: &Shader<'_>) {
+    /// `path` in canvas pixels.
+    fn fill(&mut self, path: &Path, rule: FillRule, ink: &Ink<'_>) {
+        let within = ink.within.as_ref().and_then(|within| {
+            let mut mask = match self.clip {
+                Some(clip) => clip.clone(),
+                None => {
+                    let mut mask = Mask::new(self.pixmap.width(), self.pixmap.height())?;
+                    mask.fill_path(within, FillRule::Winding, true, Transform::identity());
+                    return Some(mask);
+                }
+            };
+            mask.intersect_path(within, FillRule::Winding, true, Transform::identity());
+            Some(mask)
+        });
         let paint = tiny_skia::Paint {
-            shader: shader.clone(),
+            shader: ink.shader.clone(),
             blend_mode: self.blend,
             anti_alias: true,
             ..Default::default()
         };
-        self.pixmap
-            .fill_path(path, &paint, rule, Transform::identity(), self.clip);
+        self.pixmap.fill_path(
+            path,
+            &paint,
+            rule,
+            Transform::identity(),
+            within.as_ref().or(self.clip),
+        );
     }
 }
 
@@ -122,7 +140,7 @@ impl LineStyle {
 impl Canvas2d {
     /// The bitmap to write to — its own copy when a frame still shows the
     /// last one. The caller went through `CanvasStore::surface`.
-    fn pixmap_mut(&mut self) -> Option<&mut Pixmap> {
+    pub(super) fn pixmap_mut(&mut self) -> Option<&mut Pixmap> {
         self.bitmap
             .as_mut()
             .map(|bitmap| &mut Arc::make_mut(bitmap).pixmap)
@@ -187,27 +205,48 @@ impl Canvas2d {
         path.fitted(self.width, self.height).to_skia()
     }
 
-    /// A paint's shader in canvas pixels, `coverage` on top of its alpha.
-    fn shader(&self, slot: PaintSlot, coverage: f32) -> Option<Shader<'static>> {
-        let paint = match slot {
-            PaintSlot::Fill => &self.state.fill,
-            PaintSlot::Stroke => &self.state.stroke,
-        };
-        let mut shader = paint.shader(self.state.alpha * coverage)?;
-        shader.transform(self.state.matrix.to_skia());
-        Some(shader)
-    }
-
     /// `path` (canvas pixels) filled with the fill style.
     pub fn fill(&mut self, path: &CanvasPath, even_odd: bool) {
         if self.state.matrix.inverse().is_none() {
             return;
         }
         let outline = self.outline(path);
-        let shader = self.shader(PaintSlot::Fill, 1.0);
+        self.paint_outline(outline.as_ref(), fill_rule(even_odd), PaintSlot::Fill, 1.0);
+    }
+
+    /// Fill `outline` (canvas pixels) with one of the paints, `coverage` on
+    /// top of its alpha.
+    fn paint_outline(
+        &mut self,
+        outline: Option<&Path>,
+        rule: FillRule,
+        slot: PaintSlot,
+        coverage: f32,
+    ) {
+        let paint = match slot {
+            PaintSlot::Fill => &self.state.fill,
+            PaintSlot::Stroke => &self.state.stroke,
+        }
+        .clone();
+        self.clean &= paint.clean();
+        let ink = paint.ink(
+            self.state.alpha * coverage,
+            self.state.smooth,
+            &self.state.matrix,
+            self.size(),
+        );
+        self.fill_outline(outline, rule, ink.as_ref());
+    }
+
+    pub(super) fn fill_outline(
+        &mut self,
+        outline: Option<&Path>,
+        rule: FillRule,
+        ink: Option<&Ink<'_>>,
+    ) {
         self.composite(|target| {
-            if let (Some(outline), Some(shader)) = (&outline, &shader) {
-                target.fill(outline, fill_rule(even_odd), shader);
+            if let (Some(outline), Some(ink)) = (outline, ink) {
+                target.fill(outline, rule, ink);
             }
         });
     }
@@ -228,12 +267,12 @@ impl Canvas2d {
             return;
         };
         let outline = outline.and_then(|outline| self.outline(&outline));
-        let shader = self.shader(PaintSlot::Stroke, coverage);
-        self.composite(|target| {
-            if let (Some(outline), Some(shader)) = (&outline, &shader) {
-                target.fill(outline, FillRule::Winding, shader);
-            }
-        });
+        self.paint_outline(
+            outline.as_ref(),
+            FillRule::Winding,
+            PaintSlot::Stroke,
+            coverage,
+        );
     }
 
     /// The outline `stroke` fills, in canvas pixels. Outer `None`: the
@@ -299,7 +338,10 @@ impl Canvas2d {
         .fill(
             &path,
             FillRule::Winding,
-            &Shader::SolidColor(tiny_skia::Color::BLACK),
+            &Ink {
+                shader: Shader::SolidColor(tiny_skia::Color::BLACK),
+                within: None,
+            },
         );
     }
 
