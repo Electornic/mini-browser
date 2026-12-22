@@ -60,7 +60,7 @@ pub(super) fn collect_link_targets_into(
                 width: content.width,
                 height: content.height,
             },
-            underline: own_href.is_none() && !no_underline,
+            underline: own_href.is_none() && !no_underline && is_text(layout_box),
             clip: box_key(layout_box).and_then(|key| clips.clip_of(key)),
             node: box_key(layout_box),
         });
@@ -114,14 +114,13 @@ fn should_collect_link_target(layout_box: &layout::LayoutBox, own_href: Option<&
         return true;
     }
 
-    matches!(
-        &layout_box.box_type,
-        layout::BoxType::BlockNode(styled_node)
-            | layout::BoxType::FlexNode(styled_node)
-            | layout::BoxType::GridNode(styled_node)
-            | layout::BoxType::TableNode(styled_node)
-            if matches!(styled_node.node_type, NodeType::Text(_))
-    )
+    // A float in a link can reach out of the link's box, or be all there
+    // is of it (a floated picture: the link's own box is empty).
+    is_text(layout_box) || layout::box_styled_node(layout_box).is_some_and(layout::is_floated)
+}
+
+fn is_text(layout_box: &layout::LayoutBox) -> bool {
+    layout::box_styled_node(layout_box).is_some_and(|n| matches!(n.node_type, NodeType::Text(_)))
 }
 
 fn href_for_layout_box(layout_box: &layout::LayoutBox) -> Option<&str> {

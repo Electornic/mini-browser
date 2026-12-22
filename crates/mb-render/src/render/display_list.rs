@@ -242,10 +242,7 @@ fn walk_layer<'a>(
     // 1. Paint this box's own bg/border/text.
     visit(layout_box, effective_alpha, effective_transform);
     if !context {
-        let items = lays_out_items(layout_box);
-        for child in &layout_box.children {
-            walk_non_positioned(child, items, effective_alpha, effective_transform, visit);
-        }
+        walk_content(layout_box, effective_alpha, effective_transform, visit);
         return;
     }
 
@@ -277,11 +274,9 @@ fn walk_layer<'a>(
         layer.walk(visit);
     }
 
-    // 3. Non-positioned descendants in tree order. Positioned subtrees are
-    //    skipped here because they already belong to a z-layer.
-    for child in &layout_box.children {
-        walk_non_positioned(child, items, effective_alpha, effective_transform, visit);
-    }
+    // 3. Non-positioned descendants. Positioned subtrees are skipped here
+    //    because they already belong to a z-layer.
+    walk_content(layout_box, effective_alpha, effective_transform, visit);
 
     // 4 & 5. Zero/auto layers in tree order, then positive-z (sorted asc).
     for layer in zero_and_up {
@@ -311,26 +306,142 @@ impl<'a> Layer<'a> {
     }
 }
 
-/// `item`: the box is a flex or grid item (its parent [`lays_out_items`]).
-fn walk_non_positioned<'a>(
+/// The non-positioned content of a box that paints as one piece (a layer, a
+/// float, an inline-block, a flex or grid item). In tree order, unless a
+/// float is among it: then, as CSS 2.1 appendix E has it, the blocks'
+/// backgrounds and borders first, the floats over them, the inline content
+/// on top — a block after a float runs behind it (WPT `wpt-floats`).
+fn walk_content<'a>(
     layout_box: &'a LayoutBox,
-    item: bool,
+    alpha: f32,
+    transform: Affine,
+    visit: &mut dyn FnMut(&'a LayoutBox, f32, Affine),
+) {
+    if !lays_out_items(layout_box) && holds_float(layout_box) {
+        for phase in [Phase::Blocks, Phase::Floats, Phase::Inline] {
+            walk_phase(layout_box, phase, false, alpha, transform, visit);
+        }
+        return;
+    }
+    walk_in_tree_order(layout_box, alpha, transform, visit);
+}
+
+/// [`walk_content`] of a box with no float among its content.
+fn walk_in_tree_order<'a>(
+    layout_box: &'a LayoutBox,
+    alpha: f32,
+    transform: Affine,
+    visit: &mut dyn FnMut(&'a LayoutBox, f32, Affine),
+) {
+    let items = lays_out_items(layout_box);
+    for child in &layout_box.children {
+        // Stop at any positioned box — its painting belongs to its enclosing
+        // stacking context, where z-order is decided.
+        if is_layer(child, items) {
+            continue;
+        }
+        if items || paints_as_one(child) {
+            walk_as_one(child, alpha, transform, visit);
+            continue;
+        }
+        let alpha = alpha * opacity_of(child);
+        let transform = transform.compose(transform_for(child));
+        visit(child, alpha, transform);
+        walk_in_tree_order(child, alpha, transform, visit);
+    }
+}
+
+/// A non-positioned box that paints as one piece, and its content.
+fn walk_as_one<'a>(
+    layout_box: &'a LayoutBox,
     inherited_alpha: f32,
     inherited_transform: Affine,
     visit: &mut dyn FnMut(&'a LayoutBox, f32, Affine),
 ) {
-    // Stop at any positioned box — its painting belongs to its enclosing
-    // stacking context, where z-order is decided.
-    if is_layer(layout_box, item) {
-        return;
-    }
-    let effective_alpha = inherited_alpha * opacity_of(layout_box);
-    let effective_transform = inherited_transform.compose(transform_for(layout_box));
-    visit(layout_box, effective_alpha, effective_transform);
+    let alpha = inherited_alpha * opacity_of(layout_box);
+    let transform = inherited_transform.compose(transform_for(layout_box));
+    visit(layout_box, alpha, transform);
+    walk_content(layout_box, alpha, transform, visit);
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    /// Block-level boxes' own paint.
+    Blocks,
+    /// Floats, each as one piece.
+    Floats,
+    /// Inline-level boxes and text, inline-blocks as one piece.
+    Inline,
+}
+
+/// The boxes of `phase` under `layout_box`, in tree order. `in_line`: it is
+/// an inline box — whatever is in it paints with the inline content.
+fn walk_phase<'a>(
+    layout_box: &'a LayoutBox,
+    phase: Phase,
+    in_line: bool,
+    alpha: f32,
+    transform: Affine,
+    visit: &mut dyn FnMut(&'a LayoutBox, f32, Affine),
+) {
     let items = lays_out_items(layout_box);
     for child in &layout_box.children {
-        walk_non_positioned(child, items, effective_alpha, effective_transform, visit);
+        if is_layer(child, items) {
+            continue;
+        }
+        let float = !items && is_float(child);
+        if float || items || paints_as_one(child) {
+            let its_phase = if float { Phase::Floats } else { Phase::Inline };
+            if phase == its_phase {
+                walk_as_one(child, alpha, transform, visit);
+            }
+            continue;
+        }
+        let alpha = alpha * opacity_of(child);
+        let transform = transform.compose(transform_for(child));
+        let in_line = in_line || is_inline_level(child);
+        let its_phase = if in_line {
+            Phase::Inline
+        } else {
+            Phase::Blocks
+        };
+        if phase == its_phase {
+            visit(child, alpha, transform);
+        }
+        walk_phase(child, phase, in_line, alpha, transform, visit);
     }
+}
+
+/// Whether a float is among the content `layout_box` paints
+/// ([`walk_content`]).
+fn holds_float(layout_box: &LayoutBox) -> bool {
+    layout_box.children.iter().any(|child| {
+        !is_layer(child, false)
+            && (is_float(child)
+                || (!paints_as_one(child) && !lays_out_items(child) && holds_float(child)))
+    })
+}
+
+fn is_float(layout_box: &LayoutBox) -> bool {
+    layout_box
+        .styled_node()
+        .is_some_and(crate::layout::is_floated)
+}
+
+fn is_inline_level(layout_box: &LayoutBox) -> bool {
+    layout_box
+        .styled_node()
+        .is_some_and(crate::layout::is_inline_level)
+}
+
+/// A non-positioned box whose content paints with it, not with its
+/// surroundings': a float, an inline-block (CSS 2.1 appendix E), and one
+/// whose `opacity` or `transform` makes it a stacking context.
+fn paints_as_one(layout_box: &LayoutBox) -> bool {
+    layout_box.styled_node().is_some_and(|node| {
+        crate::layout::is_floated(node) || crate::layout::is_atomic_inline(node)
+    }) || opacity_of(layout_box) < 1.0
+        || transform_for(layout_box) != Affine::IDENTITY
 }
 
 fn paint_self(
