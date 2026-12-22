@@ -143,10 +143,7 @@ pub fn system_face_names() -> Vec<String> {
 }
 
 fn with_system_faces(names: impl Fn(&FaceInfo) -> Vec<String>) -> Vec<String> {
-    let Some(Ok(fs)) = shared_font_system().map(Mutex::lock) else {
-        return Vec::new();
-    };
-    system_names(fs.db(), names)
+    shared_font_system().map_or_else(Vec::new, |slot| system_names(hold(slot).db(), names))
 }
 
 /// `names` of the faces read from files: a page's fonts are installed as

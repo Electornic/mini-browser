@@ -55,13 +55,17 @@ fn faces_say_what_the_engine_asks_for() {
             row("Scripted", None, "ttf"),
         ]
     );
-    let commented = "/* @font-face{font-family:Off;src:url(o.ttf)} */
-        @font-face{font-family:On;src:url('a/*b.ttf')} /* unclosed";
+    let commented = r#"q::before{content:"\""} /* @font-face{font-family:Off;src:url(o.ttf)} */
+        [accept="image/*"]{color:red}
+        @font-face{src:url('a/*font-family:b.ttf');font-family:On} /* unclosed"#;
     let rows: Vec<_> = faces(commented, Sheet::Linked)
         .into_iter()
         .map(|f| (f.family, f.fetched))
         .collect();
-    assert_eq!(rows, [("On".to_string(), Some("a/*b.ttf".to_string()))]);
+    assert_eq!(
+        rows,
+        [("On".to_string(), Some("a/*font-family:b.ttf".to_string()))]
+    );
 }
 
 #[test]

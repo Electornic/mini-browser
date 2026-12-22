@@ -76,9 +76,9 @@ pub fn faces(css: &str, sheet: Sheet) -> Vec<Face> {
     font_face_blocks(&without_comments(css))
         .into_iter()
         .filter_map(|block| {
-            let used = sources(last_src(block));
+            let used = descriptor(block, "src").map(sources).unwrap_or_default();
             Some(Face {
-                family: family_descriptor(block)?,
+                family: family(block)?,
                 sheet,
                 fetched: (sheet == Sheet::Linked)
                     .then(|| font_face_url(block))
@@ -106,56 +106,74 @@ pub fn faces(css: &str, sheet: Sheet) -> Vec<Face> {
 
 fn without_comments(css: &str) -> String {
     let mut out = String::with_capacity(css.len());
-    let mut quote = None;
+    let mut quotes = Quotes::default();
     let mut rest = css;
     while let Some(c) = rest.chars().next() {
-        if quote.is_none() && rest.starts_with("/*") {
+        if !quotes.inside() && rest.starts_with("/*") {
             rest = rest[2..].split_once("*/").map_or("", |(_, after)| after);
             continue;
         }
-        match quote {
-            Some(open) if c == open => quote = None,
-            None if c == '"' || c == '\'' => quote = Some(c),
-            _ => {}
-        }
+        quotes.pass(c);
         out.push(c);
         rest = &rest[c.len_utf8()..];
     }
     out
 }
 
-/// The `src` that counts: a rule's last one (old sheets put one for IE
-/// before it).
-fn last_src(block: &str) -> &str {
-    let (mut quote, mut depth, mut start, mut last) = (None, 0usize, 0, "");
-    for (i, c) in block.char_indices().chain([(block.len(), ';')]) {
-        match (quote, c) {
-            (Some(open), _) if c == open => quote = None,
-            (Some(_), _) => {}
-            (None, '"' | '\'') => quote = Some(c),
-            (None, '(') => depth += 1,
-            (None, ')') => depth = depth.saturating_sub(1),
-            (None, ';') if depth == 0 => {
-                let descriptor = &block[start..i];
-                if descriptor
-                    .split_once(':')
-                    .is_some_and(|(name, _)| name.trim().eq_ignore_ascii_case("src"))
-                {
-                    last = descriptor;
-                }
-                start = i + 1;
-            }
+/// Whether a scan of CSS is inside a string.
+#[derive(Default)]
+struct Quotes {
+    open: Option<char>,
+    escaped: bool,
+}
+
+impl Quotes {
+    fn inside(&self) -> bool {
+        self.open.is_some()
+    }
+
+    fn pass(&mut self, c: char) {
+        if std::mem::take(&mut self.escaped) {
+            return;
+        }
+        match (self.open, c) {
+            (_, '\\') => self.escaped = true,
+            (Some(open), _) if c == open => self.open = None,
+            (None, '"' | '\'') => self.open = Some(c),
             _ => {}
         }
+    }
+}
+
+/// The value of a rule's last `name` descriptor, the one that counts (old
+/// sheets put a `src` for IE before the real one).
+fn descriptor<'b>(block: &'b str, name: &str) -> Option<&'b str> {
+    let mut quotes = Quotes::default();
+    let (mut depth, mut start, mut last) = (0usize, 0, None);
+    for (i, c) in block.char_indices().chain([(block.len(), ';')]) {
+        let end = i == block.len();
+        if !quotes.inside() || end {
+            match c {
+                '(' => depth += 1,
+                ')' => depth = depth.saturating_sub(1),
+                ';' if depth == 0 || end => {
+                    if let Some((found, value)) = block[start..i].split_once(':')
+                        && found.trim().eq_ignore_ascii_case(name)
+                    {
+                        last = Some(value);
+                    }
+                    start = i + 1;
+                }
+                _ => {}
+            }
+        }
+        quotes.pass(c);
     }
     last
 }
 
-fn family_descriptor(block: &str) -> Option<String> {
-    let lower = block.to_ascii_lowercase();
-    let at = lower.find("font-family")? + "font-family".len();
-    let value = block[at..].trim_start().strip_prefix(':')?;
-    let value = value.split([';', '}']).next()?.trim();
+fn family(block: &str) -> Option<String> {
+    let value = descriptor(block, "font-family")?.trim();
     let name = value.trim_matches(['"', '\'']).trim();
     (!name.is_empty()).then(|| name.to_string())
 }
