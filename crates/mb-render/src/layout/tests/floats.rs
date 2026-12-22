@@ -190,3 +190,22 @@ fn floats_paint_over_later_blocks_and_under_inline_content() {
         .collect();
     assert_eq!(order, ["later", "f", "i"]);
 }
+
+#[test]
+fn a_float_below_its_line_stays_in_its_inline_box() {
+    // It waits for the line's end, and still moves with its ancestor.
+    let layout = legacy(
+        r#"<div class="own"><b class="i"></b><span class="up"><div class="wide"></div></span
+           ><b class="i"></b></div>"#,
+        &format!(
+            "{CSS} .own {{ width: 200px; }} .i {{ width: 80px; }} \
+             .up {{ position: relative; left: 30px; }} \
+             .wide {{ float: left; width: 150px; height: 20px; }}"
+        ),
+    );
+    let (x, y) = corner(&layout, "wide");
+    assert_eq!(x, 30.0);
+    assert!(y > 0.0, "below the line");
+    let up = by_class(&layout, "up");
+    assert_eq!(up.children.len(), 1, "in its span");
+}

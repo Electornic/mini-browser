@@ -560,6 +560,21 @@
         var ids = subtreeHook(root._nodeId);
         for (var i = 0; i < ids.length; i++) tryUpgrade(ids[i], false);
     };
+    // `document.write` (10th survey A6): the host put these subtrees in
+    // without a tree method — upgrade and connect what is in them, as the
+    // wrappers above do after an insertion.
+    defineProperty(globalThis, '__mb_ce_settle_inserted', {
+        value: function (rootIds) {
+            if (!anyDefined) return;
+            var ids = [];
+            for (var i = 0; i < rootIds.length; i++) {
+                var under = subtreeHook(rootIds[i]);
+                for (var j = 0; j < under.length; j++) apply(push, ids, [under[j]]);
+            }
+            settle(ids);
+        },
+        writable: false, configurable: false, enumerable: false,
+    });
     globalThis.CustomElementRegistry = CustomElementRegistry;
     defineProperty(globalThis, 'customElements', { value: registry, configurable: true, enumerable: true, writable: false });
 })();

@@ -56,9 +56,9 @@ impl Area {
 
 struct Context {
     areas: Vec<Area>,
-    /// `lowest[i]`: the lowest bottom of `areas[..=i]` — a walk from the
-    /// last float back stops where nothing earlier reaches down to it.
+    /// `lowest[i]`: the lowest bottom of `areas[..=i]`.
     lowest: Vec<f32>,
+    ends: Ends,
     /// The top of the last float: a later one is never above it (§9.5.1
     /// rule 5).
     top: f32,
@@ -72,6 +72,7 @@ impl Context {
         Self {
             areas: Vec::new(),
             lowest: Vec::new(),
+            ends: Ends::default(),
             top: f32::NEG_INFINITY,
             asked: f32::INFINITY,
         }
@@ -81,18 +82,76 @@ impl Context {
         let before = self.lowest.last().copied().unwrap_or(f32::NEG_INFINITY);
         self.areas.push(area);
         self.lowest.push(before.max(area.bottom));
+        self.ends.push(area.bottom);
         self.top = self.top.max(area.top);
     }
 
-    /// The floats that end below `y`.
+    /// The floats that end below `y`, the last one first.
     fn below(&self, y: f32) -> impl Iterator<Item = &Area> {
-        self.areas
-            .iter()
-            .zip(&self.lowest)
-            .rev()
-            .take_while(move |(_, lowest)| **lowest > y)
-            .map(|(area, _)| area)
-            .filter(move |area| area.bottom > y)
+        let mut end = self.areas.len();
+        std::iter::from_fn(move || {
+            end = self.ends.last_below(end, y)?;
+            self.areas.get(end)
+        })
+    }
+}
+
+/// The floats' bottoms, to find those that end below a height without
+/// passing over the ones that don't: beside one tall float a page can stack
+/// thousands that have all ended. `levels[0]` holds the bottoms, each level
+/// above it the lower one of every two.
+#[derive(Default)]
+struct Ends {
+    levels: Vec<Vec<f32>>,
+}
+
+impl Ends {
+    fn push(&mut self, bottom: f32) {
+        let at = self.levels.first().map_or(0, Vec::len);
+        let mut level = 0;
+        loop {
+            if level == self.levels.len() {
+                // The level below just grew past one: its first two.
+                let first = level
+                    .checked_sub(1)
+                    .map_or(bottom, |below| self.levels[below][0].max(bottom));
+                self.levels.push(vec![first]);
+                return;
+            }
+            let ends = &mut self.levels[level];
+            match ends.get_mut(at >> level) {
+                Some(end) => *end = end.max(bottom),
+                None => ends.push(bottom),
+            }
+            if ends.len() == 1 {
+                return;
+            }
+            level += 1;
+        }
+    }
+
+    /// The last of the first `end` floats that ends below `y`.
+    fn last_below(&self, mut end: usize, y: f32) -> Option<usize> {
+        let mut level = 0;
+        while end > 0 {
+            if end % 2 == 1 {
+                let mut at = end - 1;
+                if self.levels[level][at] > y {
+                    while level > 0 {
+                        level -= 1;
+                        at *= 2;
+                        if self.levels[level].get(at + 1).is_some_and(|&end| end > y) {
+                            at += 1;
+                        }
+                    }
+                    return Some(at);
+                }
+                end -= 1;
+            }
+            end /= 2;
+            level += 1;
+        }
+        None
     }
 }
 
@@ -410,4 +469,31 @@ pub(super) fn escape(node: &StyledNode) -> bool {
         }
     });
     escapes
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Ends;
+
+    #[test]
+    fn ends_finds_every_float_that_ends_below() {
+        // A tall one first, then ones of every height.
+        let bottoms: Vec<f32> = std::iter::once(500.0)
+            .chain((0..70u32).map(|i| (i * 37 % 101) as f32))
+            .collect();
+        let mut ends = Ends::default();
+        for (count, bottom) in bottoms.iter().enumerate() {
+            ends.push(*bottom);
+            for y in [-1.0, 0.0, 33.0, 80.0, 100.0, 499.0, 500.0] {
+                let mut end = count + 1;
+                let found: Vec<usize> = std::iter::from_fn(|| {
+                    end = ends.last_below(end, y)?;
+                    Some(end)
+                })
+                .collect();
+                let every: Vec<usize> = (0..=count).rev().filter(|&i| bottoms[i] > y).collect();
+                assert_eq!(found, every, "{} floats, below {y}", count + 1);
+            }
+        }
+    }
 }
