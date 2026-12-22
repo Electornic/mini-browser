@@ -222,3 +222,34 @@ fn a_box_with_a_context_of_its_own_goes_below_a_float_that_leaves_no_room() {
     assert_eq!(corner(&layout, "a"), (0.0, 40.0));
     assert_eq!(content(&layout, "a").width, 300.0);
 }
+
+#[test]
+fn an_absolute_box_in_an_empty_float_is_as_wide_as_its_containing_block_lets_it() {
+    // The float holds nothing in flow, so it has no width: that is not the
+    // room its absolute child has.
+    for wrap in ["div", "span"] {
+        let layout = legacy(
+            &format!(
+                r#"<div class="page"><{wrap}><div class="none"><div class="abs"><b class="i"></b
+                   ><b class="i"></b></div></div></{wrap}></div>"#
+            ),
+            &format!(
+                "{CSS} .page {{ position: relative; width: 300px; }} .none {{ float: left; }} \
+                 .abs {{ position: absolute; right: 0; }}"
+            ),
+        );
+        assert_eq!(content(&layout, "none").width, 0.0, "{wrap}");
+        let abs = content(&layout, "abs");
+        assert_eq!(
+            (abs.x, abs.width, abs.height),
+            (140.0, 160.0, 20.0),
+            "{wrap}"
+        );
+    }
+    let layout = legacy(
+        r#"<div class="page"><div class="none"><div class="abs"></div></div></div>"#,
+        ".page { position: relative; width: 300px; } .none { float: left; } \
+         .abs { position: absolute; left: 0; width: 50%; height: 10px; }",
+    );
+    assert_eq!(content(&layout, "abs").width, 150.0);
+}

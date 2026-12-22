@@ -1152,7 +1152,7 @@ fn last_child_bottom_margin_uncached(
 /// Before step 3d an auto-width float stretched to the whole container,
 /// so floated `dt`/`dd` pairs marched off to the right one container-width
 /// apart.
-fn float_width(node: &StyledNode, containing_width: f32) -> Option<f32> {
+pub(super) fn float_width(node: &StyledNode, containing_width: f32) -> Option<f32> {
     if content_width_value(node, "width", containing_width).is_some()
         || intrinsic_width(node).is_some()
     {

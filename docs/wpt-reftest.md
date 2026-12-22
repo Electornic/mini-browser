@@ -285,6 +285,8 @@ float 실패를 원인별로 묶다가 나왔다: **`<br>` 이 줄을 바꾸지 
 
 **레이아웃 캐시**: 흐름 자식의 기록(`reuse::Record`)에 그 자식이 물어본 가장 높은 자리와 남긴 float 가 붙는다. 앞의 float 가 닿지 않을 때만 지난 상자를 가져오고, 남긴 float 를 맥락에 되돌려 놓는다. float 가 구역을 넘나드는 페이지의 무작위 80 프레임이 전체 배치와 같은지 테스트로 지킨다.
 
+**absolute 상자의 폭**: float 안에 absolute 상자만 있으면 그 float 의 폭은 0 이다. 1패스는 absolute 상자를 부모 폭에 맞춰서 글이 글자마다 쪼개졌다 — 2패스가 포함 블록의 폭으로 다시 배치한다(`absolute::widen_squeezed`).
+
 **안 하는 것**: 옆에 안 들어가 내려간 상자가 float 와의 여백 겹침을 끊는 것(`new-fc-separates-from-float-2`·`-3`), 높이가 다른 자리를 찾는 다시 배치는 두 겹까지만(`MAX_NESTED_RETRIES`), `shape-outside`, 세로 쓰기·rtl.
 
 **실사이트 영향**: 이번 묶음 중 가장 크다. 정보 상자·그림을 float 로 둔 본문(위키류), 옛 2단 배치(본문 `overflow: hidden` + float 사이드바), clearfix 없이 float 만 든 목록에서 줄바꿈·상자 폭·페이지 높이가 달라진다(Chrome 쪽으로). clearfix 없이 float 가 새는 페이지는 부모 높이가 줄어 뒤 내용이 올라온다 — Chrome 도 그렇다.
