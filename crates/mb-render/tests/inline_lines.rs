@@ -585,3 +585,38 @@ fn a_box_as_wide_as_its_float_and_its_text_keeps_them_on_one_line() {
         assert_eq!(n.y, 0.0, "{size}: {n:?}");
     }
 }
+
+#[test]
+fn a_container_that_does_not_wrap_keeps_everything_on_its_line() {
+    // A title cut by its box: the label floats, the text runs out beside it
+    // — not below it, nor does the white space after it make a line.
+    let layout = lay_out(
+        "<div id=row><a id=a>\n <span id=f>ab</span>\n <span id=t>A title much too long for its box</span>\n </a></div>",
+        "#row { display: flex; } \
+         #a { display: inline-block; float: left; white-space: nowrap; overflow: hidden; \
+              max-width: 150px; line-height: 20px; } \
+         #f { display: flex; float: left; min-width: 40px; margin-right: 5px; }",
+    );
+    let (a, t) = (rects(&layout, "a")[0], rects(&layout, "t")[0]);
+    assert_eq!((a.width, a.height), (150.0, 20.0), "{a:?}");
+    assert_eq!((t.x, t.y), (45.0, 0.0), "{t:?}");
+    // Boxes and spans too; a line still ends at a space that wraps.
+    let css = "#d { width: 100px; white-space: nowrap; line-height: 20px; } \
+               b { display: inline-block; width: 60px; } #n { white-space: normal; }";
+    for (space, y) in [(" ", 0.0), ("<span id=n> </span>", 20.0)] {
+        let layout = lay_out(
+            &format!(
+                "<div id=d><b id=a>a</b>{space}<b id=b>b</b>{space}<span id=c>cccccc</span></div>"
+            ),
+            css,
+        );
+        assert_eq!(rects(&layout, "b")[0].y, y, "{space:?}");
+        assert_eq!(rects(&layout, "c")[0].y, 2.0 * y, "{space:?}");
+    }
+    // Whether the container wraps is its own say, not its pieces'.
+    let layout = lay_out(
+        "<div id=d style='white-space: normal'><i>aaaaaa</i><i id=c>bbbbbb</i></div>",
+        "#d { width: 60px; line-height: 20px; } i { white-space: nowrap; }",
+    );
+    assert_eq!(rects(&layout, "c")[0].y, 20.0);
+}

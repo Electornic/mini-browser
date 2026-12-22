@@ -25,7 +25,7 @@ pub(super) fn layout_inline_children(
     content_x: f32,
     content_y: f32,
     content_width: f32,
-    align: InlineAlign,
+    line_style: LineStyle,
     indent: f32,
 ) -> (Vec<LayoutBox>, f32) {
     // First pass: pack children into lines using their measured widths so we can know
@@ -44,7 +44,7 @@ pub(super) fn layout_inline_children(
             content_x,
             content_y,
             content_width,
-            align,
+            line_style,
             indent,
         );
         place_out_of_flow(children, content_x, content_y, content_width, &mut boxes);
@@ -121,7 +121,7 @@ pub(super) fn layout_inline_children(
 
     for (line_idx, line_children) in lines.iter().enumerate() {
         let line_width = line_widths[line_idx];
-        let line_offset = match align {
+        let line_offset = match line_style.align {
             InlineAlign::Left => 0.0,
             InlineAlign::Center => ((content_width - line_width) / 2.0).max(0.0),
             InlineAlign::Right => (content_width - line_width).max(0.0),
@@ -301,11 +301,28 @@ pub(super) enum InlineAlign {
     Right,
 }
 
-pub(super) fn inline_align_for(node: &StyledNode) -> InlineAlign {
+fn inline_align_for(node: &StyledNode) -> InlineAlign {
     match node.value("text-align") {
         Some(Value::Keyword(keyword)) if keyword == "center" => InlineAlign::Center,
         Some(Value::Keyword(keyword)) if keyword == "right" => InlineAlign::Right,
         _ => InlineAlign::Left,
+    }
+}
+
+/// What a container says about its lines.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct LineStyle {
+    pub(super) align: InlineAlign,
+    /// `white-space: nowrap` / `pre` on the container itself: between its
+    /// pieces a line breaks only at a space that wraps.
+    pub(super) no_wrap: bool,
+}
+
+pub(super) fn line_style_for(node: &StyledNode) -> LineStyle {
+    LineStyle {
+        align: inline_align_for(node),
+        no_wrap: matches!(node.value("white-space"), Some(Value::Keyword(keyword))
+            if keyword == "nowrap" || keyword == "pre"),
     }
 }
 
@@ -545,10 +562,10 @@ pub(super) fn layout_inline_run(
     x: f32,
     y: f32,
     width: f32,
-    align: InlineAlign,
+    line_style: LineStyle,
     indent: f32,
 ) -> (Vec<LayoutBox>, f32) {
-    layout_inline_children(run, x, y, width, align, indent)
+    layout_inline_children(run, x, y, width, line_style, indent)
 }
 
 pub(super) fn is_inline_node(node: &StyledNode) -> bool {
@@ -1225,14 +1242,14 @@ fn layout_inline_block_node_as(
                             content_width,
                         )
                     } else if uses_inline_flow(node) {
-                        let align = inline_align_for(node);
+                        let line_style = line_style_for(node);
                         let indent = text_indent(node, content_width);
                         layout_inline_children(
                             &node.children,
                             content_x,
                             content_y,
                             content_width,
-                            align,
+                            line_style,
                             indent,
                         )
                     } else {

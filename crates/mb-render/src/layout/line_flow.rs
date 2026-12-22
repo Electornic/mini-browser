@@ -209,6 +209,13 @@ struct Packer<'a> {
     /// below it, before the next.
     waiting: bool,
     indent: f32,
+    /// The container's lines don't wrap: what doesn't fit runs out of its
+    /// line, floats beside it or not (Chrome looks for a wider place further
+    /// down only where lines wrap).
+    no_wrap: bool,
+    /// The current line ends with white space of an element whose text does
+    /// wrap: a line may end there all the same.
+    after_wrapping_space: bool,
 }
 
 impl<'a> Packer<'a> {
@@ -242,6 +249,11 @@ impl<'a> Packer<'a> {
     /// The current line's height and room, for [`Self::break_line_before`].
     fn line_so_far(&self) -> (f32, f32, f32, bool) {
         (self.height, self.left, self.width, self.narrowed)
+    }
+
+    /// Whether the next piece may start a new line.
+    fn may_break(&self) -> bool {
+        self.has_content && (!self.no_wrap || self.after_wrapping_space)
     }
 
     /// Measures the current line's room again: it has to be `height` tall
@@ -308,10 +320,12 @@ impl<'a> Packer<'a> {
                             _ => false,
                         },
                     };
+                self.after_wrapping_space = self.trailing_space && breakable_text(node);
             }
             _ => {
                 self.has_content = true;
                 self.trailing_space = false;
+                self.after_wrapping_space = false;
             }
         }
         self.current.items.push(item);
@@ -519,11 +533,13 @@ impl<'a> Packer<'a> {
         let height = laid
             .as_ref()
             .map_or(size.height, |(laid, ..)| outer_rect(laid).height);
-        if self.has_content && !self.has_room(w, height) {
+        if self.may_break() && !self.has_room(w, height) {
             self.break_line();
         }
         self.fit(height);
-        while self.current.width + w > self.width + FIT_EPSILON && self.move_down() {}
+        while !self.no_wrap && self.current.width + w > self.width + FIT_EPSILON && self.move_down()
+        {
+        }
         self.push(
             Item::Atom {
                 node,
@@ -584,6 +600,7 @@ impl<'a> Packer<'a> {
                 whole = false;
             }
             if text.is_empty() {
+                self.after_wrapping_space |= self.trailing_space;
                 return self.push_text(node, (!whole).then(String::new), 0.0);
             }
             let room = self.room();
@@ -773,7 +790,7 @@ impl<'a> Packer<'a> {
         let before = self.line_so_far();
         self.fit(super::inline::inline_line_height_px(node));
         let mut w = super::inline::inline_total_size(node, self.base).width;
-        if self.has_content && self.current.width + w > self.width + FIT_EPSILON {
+        if self.may_break() && self.current.width + w > self.width + FIT_EPSILON {
             self.break_line_before(before);
             self.fit(super::inline::inline_line_height_px(node));
         }
@@ -784,6 +801,7 @@ impl<'a> Packer<'a> {
         }
         // It breaks nowhere: beside floats it needs all its width.
         while self.narrowed
+            && !self.no_wrap
             && self.current.width + measure_inline_text(node, text.trim_matches(' '))
                 > self.width + FIT_EPSILON
             && self.move_down()
@@ -814,7 +832,8 @@ impl<'a> Packer<'a> {
         } else {
             self.width
         };
-        if whole {
+        // A space alone has to be text of the line to hang at its end.
+        if whole && !(one_row && text.trim_matches(' ').is_empty()) {
             self.push(
                 Item::Atom {
                     node,
@@ -1059,7 +1078,7 @@ pub(super) fn layout_lines(
     content_x: f32,
     content_y: f32,
     content_width: f32,
-    align: super::inline::InlineAlign,
+    line_style: super::inline::LineStyle,
     indent: f32,
 ) -> (Vec<LayoutBox>, f32) {
     let mut packer = Packer {
@@ -1069,7 +1088,7 @@ pub(super) fn layout_lines(
             open: Vec::new(),
             content_x,
             base: content_width,
-            align,
+            align: line_style.align,
         },
         current: Line {
             items: Vec::new(),
@@ -1087,6 +1106,8 @@ pub(super) fn layout_lines(
         height: 0.0,
         waiting: false,
         indent,
+        no_wrap: line_style.no_wrap,
+        after_wrapping_space: false,
     };
     packer.fit(0.0);
     for child in children {

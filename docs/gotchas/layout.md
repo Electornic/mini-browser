@@ -30,6 +30,7 @@
 - float 의 자리는 부모가 아니라 맥락(`layout/floats.rs`, 패스 범위 thread-local)이 안다. **BFC 를 만드는 상자의 내용을 배치하는 새 경로는 `floats::with_context` 로 감싸고**, 돌려받은 float 바닥까지 자기 `auto` 높이를 늘린다 — 안 감싸면 안쪽 float 가 바깥 줄을 좁힌다. 지금 감싸는 곳: `layout_block_box`(흐름 밖이거나 `in_parent_flow_context` 가 거짓 — `overflow`·`flow-root` 말고 `contain: layout`/`paint`·`container-type`·다단도), `layout_inline_block_node_as`, taffy 경계 잎(`measure_boundary`).
 - 맥락을 안 만드는 블록은 float 를 품지 않는다(높이 0 일 수 있다). 그 float 가 뒤 형제에 닿으므로 부모도 taffy 고유 블록이 될 수 없다(`floats::escape` — `is_native_block` 이 봄).
 - 내용 폭을 재는 코드(`inline_total_size`)와 배치하는 코드(`float_width`)는 float 를 **같은 폭**으로 봐야 한다 — float 는 `<span>` 이어도 블록이라 `min-width`·`max-width` 가 먹는다. 덜 세면 꼭 맞게 줄어든 상자 안에서 `nowrap` 글이 float 아래로 떨어진다(clien 목록 제목). 폭 비교엔 `FIT_EPSILON` 을 쓴다(더하는 순서가 달라 끝자리가 어긋난다).
+- 줄을 나눠도 되는지는 **상자 자신의** `white-space` 가 정한다(`inline::LineStyle::no_wrap`) — 조각의 값으로 짐작하지 말 것(`nowrap` 조각 둘을 담은 보통 상자는 나눌 수 있다).
 - 좌표는 배치 좌표다. 배치가 끝난 상자를 나중에 옮기는 코드(relative·absolute 2패스)는 맥락을 안 고친다 — float 를 품은 흐름 상자를 배치 도중에 옮기지 말 것.
 - 맥락에 무엇을 묻든 `ask` 를 지나 "물어본 가장 높은 자리"가 남는다. 레이아웃 캐시(`reuse.rs`)가 그것으로 앞의 float 가 이 상자에 말이 있었는지 판단한다 — `CONTEXT` 를 직접 읽는 새 질문을 만들지 말 것.
 - float 만 든 `<a>`·`<li>` 는 **자기 상자가 비어 있다**(크기 0). "보이나·어디를 누르나"를 묻는 쪽은 그 안의 float 를 대신 본다(`mb-agent` `index::stand_ins`, 링크 표는 `view/links.rs`) — 상자 크기 0 을 "안 보임"으로 읽는 새 코드를 만들지 말 것. JS `getBoundingClientRect` 는 0 그대로다(Chrome 도).

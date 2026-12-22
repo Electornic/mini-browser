@@ -7,8 +7,8 @@ use super::flex::{is_flex_container, layout_flex_children};
 use super::floats;
 use super::grid::{is_grid_container, layout_grid_children};
 use super::inline::{
-    BlockChild, group_block_children, inline_align_for, inline_block_shrink_to_fit_width,
-    layout_inline_children, layout_inline_run, uses_inline_flow,
+    BlockChild, group_block_children, inline_block_shrink_to_fit_width, layout_inline_children,
+    layout_inline_run, line_style_for, uses_inline_flow,
 };
 use super::table::{is_table_container, layout_table_children};
 use super::{
@@ -158,14 +158,14 @@ pub(super) fn layout_block_box(
                             content_width,
                         )
                     } else if uses_inline_flow(node) {
-                        let align = inline_align_for(node);
+                        let line_style = line_style_for(node);
                         let indent = text_indent(node, content_width);
                         layout_inline_children(
                             &node.children,
                             content_x,
                             content_y,
                             content_width,
-                            align,
+                            line_style,
                             indent,
                         )
                     } else {
@@ -425,7 +425,7 @@ pub(super) fn layout_block_flow(
     // descendants of both signs joins the next top margin part by part.
     let mut prev_bottom_set = MarginSet::default();
     let mut children: Vec<LayoutBox> = Vec::with_capacity(node.children.len());
-    let align = inline_align_for(node);
+    let line_style = line_style_for(node);
     let mut first_in_flow = true;
     let mut floats_before = FloatSides::default();
     for group in group_block_children(&node.children) {
@@ -447,7 +447,7 @@ pub(super) fn layout_block_flow(
                     content_x,
                     child_cursor_y,
                     content_width,
-                    align,
+                    line_style,
                     indent,
                 );
                 children.extend(boxes);
