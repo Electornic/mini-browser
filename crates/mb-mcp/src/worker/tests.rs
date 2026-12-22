@@ -1247,3 +1247,98 @@ fn the_window_keeps_what_the_agent_last_received() {
         format!("click {link} · {}", report.code)
     );
 }
+
+#[test]
+fn a_browser_rebuilt_after_a_panic_still_knows_the_site_it_left() {
+    // A panic on an error page (no URL to go back to) must not open the
+    // gate to another site.
+    let base = serve_page();
+    let (mut worker, _, _) = worker_on(&base, mb_agent::ApproveMode::Deny);
+    let crashed = worker.execute_guarded(&Request::Back, |browser| -> Result<(), ToolError> {
+        let state = browser.state_mut();
+        state.continue_from(state.site_left().unwrap());
+        state.current_url = None;
+        panic!("on an error page")
+    });
+    assert!(matches!(crashed, Err(ToolError::Crashed { .. })));
+    let other = base.replace("127.0.0.1", "localhost");
+    let Reply::Error(report) = worker.process(&Request::Navigate {
+        url: format!("{other}/x"),
+    }) else {
+        panic!("another site opened without approval")
+    };
+    assert_eq!(report.code, "approval_denied");
+}
+
+#[test]
+fn a_page_that_panics_the_rebuilt_browser_too_leaves_a_working_one() {
+    let base = serve_page();
+    let (mut worker, _, _) = worker_on(&base, mb_agent::ApproveMode::Deny);
+    // The start site is no way out either: it isn't opened.
+    worker.options.start_url = Some(format!("{}/", base.replace("127.0.0.1", "localhost")));
+    let site = worker.browser().state().site_left();
+    // The window isn't `--viewport` wide any more: the page is tried at the
+    // size the next frame has.
+    worker.browser().set_viewport(400, 300);
+    let mut tried_at = None;
+    let opened = worker.rebuild(site, |browser| {
+        tried_at = Some(browser.viewport());
+        panic!("the same page again")
+    });
+    assert!(!opened);
+    assert_eq!(tried_at, Some((400, 300)));
+    assert_eq!(worker.browser().viewport(), (400, 300));
+    assert!(worker.browser().state().current_url.is_none());
+    let Reply::Error(report) = worker.process(&Request::Navigate {
+        url: format!("{}/x", base.replace("127.0.0.1", "localhost")),
+    }) else {
+        panic!("another site opened without approval")
+    };
+    assert_eq!(report.code, "approval_denied");
+    let again = worker.process(&Request::Navigate {
+        url: format!("{base}/"),
+    });
+    assert!(matches!(again, Reply::Observation { .. }), "{again:?}");
+}
+
+#[test]
+fn a_rebuilt_browser_still_wakes_its_window() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let base = serve_page();
+    let (mut worker, _, _) = worker_on(&base, mb_agent::ApproveMode::Deny);
+    let wakes = std::sync::Arc::new(AtomicUsize::new(0));
+    let counter = wakes.clone();
+    let hook = std::sync::Arc::new(move || {
+        counter.fetch_add(1, Ordering::SeqCst);
+    });
+    worker.browser().state_mut().set_navigation_wake(hook);
+    worker.rebuild(None, |_| {});
+    worker.process(&Request::Navigate {
+        url: format!("{base}/"),
+    });
+    assert!(wakes.load(Ordering::SeqCst) > 0);
+}
+
+#[test]
+fn a_rebuilt_browser_goes_back_to_its_page_not_to_the_start_url() {
+    let (home, site) = (serve_page(), serve_page());
+    let (template, _, _) = worker_on(&home, mb_agent::ApproveMode::Auto);
+    let mut options = template.options().clone();
+    options.start_url = Some(format!("{home}/"));
+    let mut worker = Worker::new(options);
+    let page = format!("{site}/");
+    worker.process(&Request::Navigate { url: page.clone() });
+    worker.set_approve_mode(mb_agent::ApproveMode::Deny);
+    let crashed = worker.execute_guarded(&Request::Forward, |_| -> Result<(), ToolError> {
+        panic!("engine")
+    });
+    assert!(matches!(crashed, Err(ToolError::Crashed { .. })));
+    let shown = worker.browser().state().current_url.clone();
+    assert_eq!(shown.map(|url| url.to_string()), Some(page));
+    let Reply::Error(report) = worker.process(&Request::Navigate {
+        url: format!("{home}/x?read=there"),
+    }) else {
+        panic!("the start site opened without approval")
+    };
+    assert_eq!(report.code, "approval_denied");
+}

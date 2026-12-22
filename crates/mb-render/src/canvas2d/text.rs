@@ -18,7 +18,9 @@ use super::path::{CanvasPath, Matrix, joined};
 use super::picture::{Rect4, Source, place};
 use crate::css::{self, Unit, Value};
 use crate::dom::NodeId;
-use crate::font_system::{fonts_key, shared_font_system, shared_swash_cache};
+use crate::font_system::{
+    fonts_key, hold, one_paragraph, right_to_left, shared_font_system, shared_swash_cache,
+};
 use crate::render::raster::text as raster;
 
 /// `ctx.font`, as far as shaping reads it.
@@ -384,11 +386,8 @@ impl Lines {
 /// letter says (cosmic-text goes by that); "" when it does already.
 fn direction_mark(text: &str, rtl: bool) -> &'static str {
     // The blocks of right-to-left scripts, and the controls that turn a line.
-    let turns = |c| {
-        matches!(c, '\u{590}'..='\u{8ff}' | '\u{200f}' | '\u{202a}'..='\u{202e}'
-            | '\u{2066}'..='\u{2069}' | '\u{fb1d}'..='\u{fdff}' | '\u{fe70}'..='\u{feff}'
-            | '\u{10800}'..='\u{10fff}' | '\u{1e800}'..='\u{1efff}')
-    };
+    let turns =
+        |c| right_to_left(c) || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
     match rtl {
         true => "\u{200f}",
         false if text.chars().any(turns) => "\u{200e}",
@@ -398,8 +397,8 @@ fn direction_mark(text: &str, rtl: bool) -> &'static str {
 
 /// Shape and outline `text`; `None` with no fonts installed.
 fn shape(text: &str, style: &TextStyle, rtl: bool, colors: &mut ColorGlyphs) -> Option<Line> {
-    let mut fonts = shared_font_system()?.lock().ok()?;
-    let mut glyphs = shared_swash_cache()?.lock().ok()?;
+    let mut fonts = hold(shared_font_system()?);
+    let mut glyphs = hold(shared_swash_cache()?);
     let size = style.font.size.min(MAX_SHAPED_SIZE);
     let up = f64::from(style.font.size / size.max(f32::MIN_POSITIVE));
     if raster::painted_font_size(size) == 0.0 {
@@ -420,7 +419,7 @@ fn shape(text: &str, style: &TextStyle, rtl: bool, colors: &mut ColorGlyphs) -> 
         let mut buffer = buffer.borrow_with(fonts);
         buffer.set_size(None, None);
         let attrs = raster::attrs_for_run(style.font.family.as_deref(), style.font.weight);
-        buffer.set_text(text, &attrs, Shaping::Advanced, None);
+        buffer.set_text(&one_paragraph(text), &attrs, Shaping::Advanced, None);
         buffer.shape_until_scroll(true);
         let glyphs: Vec<cosmic_text::LayoutGlyph> = buffer
             .layout_runs()

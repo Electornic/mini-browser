@@ -33,7 +33,7 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use super::{
-    BrowserState, HistoryEntry, NavigationWake,
+    BrowserState, HistoryEntry, WakeSlot,
     policy::{HopGuard, PolicyDecision, PolicyEvent, origin_of},
 };
 use crate::{
@@ -632,8 +632,7 @@ impl BrowserState {
     /// says how long to wait.
     fn settle_loaded_images(&mut self) {
         self.js.set_wait_for_downloads(false);
-        let hook = self.navigation_wake.as_ref().map(NavigationWake::hook);
-        self.js.set_image_wake(hook);
+        self.js.set_wake(self.navigation_wake.forward());
         let Some(base) = &self.current_url else {
             return;
         };
@@ -754,14 +753,12 @@ fn spawn_load(
     source: Source,
     ancestors: Vec<Url>,
     options: LoadOptions,
-    wake: Option<NavigationWake>,
+    wake: WakeSlot,
 ) -> mpsc::Receiver<(Loaded, Vec<PolicyEvent>)> {
     let (sender, receiver) = mpsc::channel();
     async_runtime::handle().spawn_blocking(move || {
         let _ = sender.send(load_frame(source, &ancestors, options));
-        if let Some(hook) = wake {
-            hook.call();
-        }
+        wake.ring();
     });
     receiver
 }

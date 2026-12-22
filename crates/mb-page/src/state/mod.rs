@@ -48,38 +48,7 @@ pub(crate) use scripts::{
     is_module_script_type,
 };
 
-/// Cross-thread wake-up the navigation worker pokes after the
-/// blocking `load_remote_document` returns. The shell installs a real
-/// `EventLoopProxy::send_event` here on the first frame; tests leave
-/// it `None` and rely on the synchronous `poll_pending_navigation`
-/// drain inside `display_list`.
-///
-/// Wrapping the `Arc<dyn Fn>` in a newtype keeps the `Debug` derive on
-/// `BrowserState` working — the trait object alone wouldn't implement
-/// Debug.
-#[derive(Clone)]
-pub struct NavigationWake(Arc<dyn Fn() + Send + Sync>);
-
-impl NavigationWake {
-    pub fn from_arc(hook: Arc<dyn Fn() + Send + Sync>) -> Self {
-        Self(hook)
-    }
-
-    pub(crate) fn call(&self) {
-        (self.0)();
-    }
-
-    pub(crate) fn hook(&self) -> Arc<dyn Fn() + Send + Sync> {
-        self.0.clone()
-    }
-}
-
-impl std::fmt::Debug for NavigationWake {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("NavigationWake(<fn>)")
-    }
-}
-
+use crate::js::wake::WakeSlot;
 use crate::{
     chrome::{CHROME_HEIGHT, ChromeAction, ChromeExtras, ChromeState, chrome_commands},
     css, dom,
@@ -153,6 +122,9 @@ pub struct BrowserState {
     pub images: HashMap<String, resource::LoadedImage>,
     pub font_data: Vec<Vec<u8>>,
     pub current_url: Option<net::Url>,
+    /// The site shown last before a document without a URL of its own (an
+    /// error page, the start page) — see `site_left`.
+    last_site: Option<net::Url>,
     /// Favicon for the current document, if `<link rel="icon">` was
     /// present and the fetch + decode succeeded. The chrome paints it
     /// in the tab strip when present and shifts the title right to
@@ -276,8 +248,9 @@ pub struct BrowserState {
     // `EventLoopProxy::send_event` so the next frame fires
     // immediately instead of waiting on `wants_continuous_redraw`'s
     // poll. Left `None` in tests / headless runs — the synchronous
-    // `try_recv` inside `poll_pending_navigation` covers those.
-    navigation_wake: Option<NavigationWake>,
+    // `try_recv` inside `poll_pending_navigation` covers those. One slot
+    // for the page and its frames, read when a worker finishes.
+    navigation_wake: WakeSlot,
 
     /// What the gate does with risky actions the agent's input causes.
     pub agent_policy: policy::AgentPolicy,
@@ -539,6 +512,7 @@ impl BrowserState {
             images,
             font_data,
             current_url,
+            last_site: None,
             status_text,
             status_color,
             chrome_extras: ChromeExtras::default(),
@@ -567,7 +541,7 @@ impl BrowserState {
             view_report: view_report::ViewReport::default(),
             view_diff: false,
             incremental_stats: view_report::IncrementalStats::default(),
-            navigation_wake: None,
+            navigation_wake: WakeSlot::default(),
             // Favicon arrives via `land_load` (navigation, refresh and
             // the shell's start URL); the constructor only receives the
             // document strings + resources, not the favicon. Tests
@@ -597,6 +571,7 @@ impl BrowserState {
         // The first page seen on construction also runs its scripts so the
         // initial document follows the same lifecycle as later navigations
         // (which all funnel through `install_document`).
+        state.js.set_wake(state.navigation_wake.forward());
         state.apply_default_language();
         state.run_scripts();
         state.absorb_script_images();
@@ -683,8 +658,7 @@ impl BrowserState {
         // (`js/images.rs`); a progressive load's deferred ones are on
         // their way.
         self.js.seed_images(&self.images);
-        self.js
-            .set_image_wake(self.navigation_wake.as_ref().map(NavigationWake::hook));
+        self.js.set_wake(self.navigation_wake.forward());
         self.js
             .expect_images(std::mem::take(&mut self.expected_images));
         self.refresh_link_stylesheet();
@@ -1032,6 +1006,24 @@ impl BrowserState {
         self.focused_node_id()
     }
 
+    /// The page an agent's navigation leaves, for the policy gate. An error
+    /// page (a 404, a failed load) and the start page have no URL, but the
+    /// agent still carries what it read on the site before them: that site
+    /// stays the one being left until another loads.
+    pub fn site_left(&self) -> Option<net::Url> {
+        self.current_url
+            .as_ref()
+            .or(self.last_site.as_ref())
+            .cloned()
+    }
+
+    /// Take over from a browser whose `site_left` was `site` (rebuilt after
+    /// a panic): should that page not load again, the gate still knows
+    /// which site the agent comes from.
+    pub fn continue_from(&mut self, site: net::Url) {
+        self.last_site = Some(site);
+    }
+
     /// Ask the policy gate whether a navigation may start. Records what it
     /// decided (for risky or blocked actions) and returns false to stop it.
     pub(super) fn gate(
@@ -1048,10 +1040,11 @@ impl BrowserState {
             method: method.to_string(),
             target: target.clone(),
         };
+        let leaving = self.site_left();
         let decision = policy::decide(
             &mut self.agent_policy,
             self.input_from_agent,
-            self.current_url.as_ref(),
+            leaving.as_ref(),
             &action,
         );
         let allowed = matches!(

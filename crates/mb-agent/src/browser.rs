@@ -353,6 +353,11 @@ impl AgentBrowser {
     // Observation window support (G3)
     // -----------------------------------------------------------------
 
+    /// The page's size now, in CSS px ([`Self::set_viewport`]).
+    pub fn viewport(&self) -> (usize, usize) {
+        (self.config.viewport_width, self.config.viewport_height)
+    }
+
     /// Follow the window: the page area the agent lays out against is the
     /// one the human sees.
     pub fn set_viewport(&mut self, width: usize, height: usize) {

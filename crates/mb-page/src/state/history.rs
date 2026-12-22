@@ -36,7 +36,9 @@ impl BrowserState {
         // `location` accessors observe the restored page's URL on the
         // very first script execution rather than the stale previous
         // page (or empty buffer on the bootstrap path).
-        self.current_url = entry.current_url;
+        if let Some(left) = std::mem::replace(&mut self.current_url, entry.current_url) {
+            self.last_site = Some(left);
+        }
         self.content_language = entry.content_language;
         // The images too: the new document's `<img>` requests settle
         // against them while its scripts run (`js/images.rs`).

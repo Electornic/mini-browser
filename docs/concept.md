@@ -161,7 +161,7 @@
 | `navigation_blocked` | `--allow-origin` 목록 밖 이동 |
 | `unsupported_key` | `press` 지원 목록 밖 |
 | `browser_closed` | 사람이 관전 창을 닫음 |
-| `engine_crashed` | 엔진 패닉 → 새 BrowserState 로 복구됨 ([종료·오류 처리](#종료오류-처리)) |
+| `engine_crashed` | 엔진 패닉 → 새 BrowserState 로 복구됨. 그 페이지가 다시 패닉하면 빈 페이지이고, 문구가 그렇게 말한다 ([종료·오류 처리](#종료오류-처리)) |
 
 ## 관찰 (Observation)
 
@@ -310,6 +310,8 @@ G0 구현 ([mb-agent/src/index.rs](../crates/mb-agent/src/index.rs), [role.rs](.
 | 다른 origin 으로 이동 | 승인 필요 (`--allow-origin` 지정 시 목록 밖은 즉시 `navigation_blocked` — 창에선 실행 중 [허용 사이트](#허용-사이트-allowed-sites)로 편집) |
 | 같은 origin 안 GET 이동·GET 폼 | 통과 |
 | 비밀번호 필드 입력 | 게이트가 아니라 [자격증명 규칙](#자격증명-규칙) 으로 처리 |
+
+- **URL 없는 문서는 "떠나온 사이트" 를 지우지 않는다**(2026-12-22). 오류 페이지(404·불러오기 실패)와 시작 페이지는 origin 이 없지만, 에이전트는 그 앞 사이트에서 읽은 것을 여전히 들고 있다. 그래서 다른 origin 인지는 **마지막으로 보던 사이트** 기준으로 본다(`BrowserState::site_left` — 게이트와 리다이렉트 hop 이 같이 씀). 전에는 404 를 한 번 거치면 어디로든 묻지 않고 나갔고, 사람이 거절한 곳도 열렸다. 아직 아무 사이트도 보지 않았으면 첫 이동은 자유다. 엔진 패닉 뒤 새로 만든 브라우저도 이어받는다(`continue_from` — `--start-url` 은 다시 열지 않는다. 열면 시작 사이트가 떠나온 사이트를 가린다).
 
 - **승인 처리** (`--approve`):
   - `ask` (G4, **`--window` 필수**): 게이트가 `PolicyDecision::Held` 를 내고 이동 요청(`NavigationRequest` — POST body 포함)을 `BrowserState` 에 **보관**한다 (`held_navigation`). 이동은 시작하지 않는다. `AgentBrowser` 는 행동 직전 스냅샷을 들고 `approval_pending` 상태가 되고, mb-mcp `Worker` 는 그 tool 호출의 **응답 채널을 보관(park)** 한 채 창 패널에 승인 카드를 띄운다 — 에이전트 쪽에선 tool 호출이 그냥 오래 걸리는 것으로 보인다. 카드 답:
@@ -1091,7 +1093,7 @@ stdio, headless                          stdio, --window (macOS: winit 은 메�
 - **stdin EOF / 클라이언트 종료** → 진행 중 명령 취소, 로그 flush, 창 닫고 종료.
 - **사람이 창을 닫음 (`--window`)** → 브라우저 종료로 간주. 이후 tool 호출은 `browser_closed`, 클라이언트 연결이 끊기면 프로세스 종료.
 - **settle 타임아웃** → 5초 후 그 시점 상태로 응답, `settled: false`.
-- **엔진 패닉** → 명령 실행을 `catch_unwind` 로 감싼다. 패닉이 잡히면 **그 `BrowserState` 는 버리고**(불변식이 깨졌을 수 있음) 새로 만든 뒤 마지막 URL 을 다시 로드하고, 해당 명령은 `engine_crashed` 로 응답한다. 패닉이 QuickJS(C) 콜백 경계를 넘으면 unwind 할 수 없어 프로세스가 abort 될 수 있다 — 그 경우 클라이언트는 연결 끊김을 보고, Claude Code 가 서버를 다시 띄운다. (현재 workspace 는 `panic = "unwind"` 기본값. `panic = "abort"` 로 바꾸지 말 것.)
+- **엔진 패닉** → 명령 실행을 `catch_unwind` 로 감싼다. 패닉이 잡히면 **그 `BrowserState` 는 버리고**(불변식이 깨졌을 수 있음) 새로 만든 뒤 마지막 URL 을 다시 로드하고, 해당 명령은 `engine_crashed` 로 응답한다. 패닉이 QuickJS(C) 콜백 경계를 넘으면 unwind 할 수 없어 프로세스가 abort 될 수 있다 — 그 경우 클라이언트는 연결 끊김을 보고, Claude Code 가 서버를 다시 띄운다. (현재 workspace 는 `panic = "unwind"` 기본값. `panic = "abort"` 로 바꾸지 말 것.) 다시 여는 것도 `catch_unwind` 안이다 — 그 페이지가 엔진을 또 패닉시키면 빈 브라우저로 남는다(`Worker::rebuild`). 크기는 `--viewport` 가 아니라 지금 창의 크기다 — 그 크기에서만 나는 패닉이 다음 프레임(안 잡음)으로 넘어가지 않게.
 
 ### stdout 규칙 (중요)
 

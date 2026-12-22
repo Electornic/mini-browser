@@ -72,9 +72,7 @@ impl BrowserState {
                 (images, favicon.join().ok().flatten())
             });
             let _ = sender.send(DeferredResources { images, favicon });
-            if let Some(hook) = wake {
-                hook.call();
-            }
+            wake.ring();
         });
         self.pending_images = Some(PendingImages {
             generation: self.document_generation(),
