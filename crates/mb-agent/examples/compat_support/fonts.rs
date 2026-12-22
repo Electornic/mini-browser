@@ -18,45 +18,76 @@ use mb_page::{
     style::StyledNode,
 };
 
+/// Where a rule was declared.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Sheet {
+    /// A `<link>` sheet the document came with — the only rules whose files
+    /// the engine asks for.
+    Linked,
+    /// A `<link>` sheet a script added.
+    Script,
+    /// A `<style>` element.
+    Inline,
+}
+
 /// One `@font-face` rule.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Face {
     pub family: String,
-    /// In a `<style>` element: the engine fetches only what linked sheets
-    /// declare.
-    pub inline: bool,
+    pub sheet: Sheet,
     /// The file the engine asks for, when it asks for one.
     pub fetched: Option<String>,
     /// Kinds of its sources, in order (`woff2`, `ttf?query`, `data`,
     /// `local`…).
     pub sources: Vec<String>,
+    /// The names of the `local()` sources before its first file: Chrome
+    /// takes a font of the machine that has one of them, and loads nothing.
+    pub local: Vec<String>,
     /// The engine asks for the file somewhere else than Chrome does: it
     /// resolves the URL against the document, CSS against the sheet.
     pub wrong_address: bool,
 }
 
 impl Face {
-    /// Fills in [`Face::wrong_address`] for a rule of the sheet at `sheet`.
-    pub fn note_address(&mut self, sheet: &str, document: Option<&Url>) {
-        let (Some(file), Ok(sheet), Some(document)) = (&self.fetched, Url::parse(sheet), document)
-        else {
+    /// Fills in [`Face::wrong_address`] for a rule of the sheet at `sheet`:
+    /// the address CSS means isn't among `asked`, the font files the engine
+    /// did ask for.
+    pub fn note_address(&mut self, sheet: &str, asked: &[String]) {
+        let (Some(file), Ok(sheet)) = (&self.fetched, Url::parse(sheet)) else {
             return;
         };
-        let resolved = |base: &Url| base.resolve(file).ok().map(|url| url.to_string());
-        self.wrong_address = resolved(&sheet) != resolved(document);
+        if let Ok(meant) = sheet.resolve(file) {
+            self.wrong_address = !asked.contains(&meant.to_string());
+        }
     }
 }
 
 /// The `@font-face` rules of `css`, as the engine's own scan finds them.
-pub fn faces(css: &str, inline: bool) -> Vec<Face> {
+pub fn faces(css: &str, sheet: Sheet) -> Vec<Face> {
     font_face_blocks(css)
         .into_iter()
         .filter_map(|block| {
+            let sources = sources(block);
             Some(Face {
                 family: family_descriptor(block)?,
-                inline,
-                fetched: (!inline).then(|| font_face_url(block)).flatten(),
-                sources: source_kinds(block),
+                sheet,
+                fetched: (sheet == Sheet::Linked)
+                    .then(|| font_face_url(block))
+                    .flatten(),
+                local: sources
+                    .iter()
+                    .map_while(|source| match source {
+                        Source::Local(name) => Some(name.clone()),
+                        Source::File(_) => None,
+                    })
+                    .collect(),
+                sources: sources
+                    .into_iter()
+                    .map(|source| match source {
+                        Source::Local(_) => "local".into(),
+                        Source::File(kind) => kind,
+                    })
+                    .collect(),
                 wrong_address: false,
             })
         })
@@ -72,9 +103,16 @@ fn family_descriptor(block: &str) -> Option<String> {
     (!name.is_empty()).then(|| name.to_string())
 }
 
-fn source_kinds(block: &str) -> Vec<String> {
+enum Source {
+    Local(String),
+    /// Its kind.
+    File(String),
+}
+
+/// The sources of a rule, in order, lower-cased.
+fn sources(block: &str) -> Vec<Source> {
     let lower = block.to_ascii_lowercase();
-    let mut kinds = Vec::new();
+    let mut sources = Vec::new();
     let mut rest = lower.as_str();
     loop {
         let (url, local) = (rest.find("url("), rest.find("local("));
@@ -82,7 +120,7 @@ fn source_kinds(block: &str) -> Vec<String> {
             (Some(u), Some(l)) if l < u => (l, true),
             (Some(u), _) => (u, false),
             (None, Some(l)) => (l, true),
-            (None, None) => return kinds,
+            (None, None) => return sources,
         };
         let body = &rest[at..];
         let open = body.find('(').map_or(0, |i| i + 1);
@@ -92,10 +130,11 @@ fn source_kinds(block: &str) -> Vec<String> {
             _ => body.split_once(')'),
         }
         .unwrap_or((body, ""));
-        kinds.push(if is_local {
-            "local".into()
+        let inner = inner.trim();
+        sources.push(if is_local {
+            Source::Local(inner.to_string())
         } else {
-            url_kind(inner.trim())
+            Source::File(url_kind(inner))
         });
         rest = after;
     }
@@ -122,6 +161,8 @@ fn url_kind(url: &str) -> String {
 /// the names nobody has.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Leads {
+    /// A declared web font whose `local()` name the machine has.
+    PageLocal,
     /// A web font the engine has, under this very name.
     Page,
     /// A declared web font whose file is asked for, but no loaded file goes
@@ -139,7 +180,8 @@ pub enum Leads {
     Nothing,
 }
 
-const LEADS: [(Leads, &str); 7] = [
+const LEADS: [(Leads, &str); 8] = [
+    (Leads::PageLocal, "page-local"),
     (Leads::Page, "page"),
     (Leads::PageOtherName, "page-other-name"),
     (Leads::PageWrongAddress, "page-wrong-address"),
@@ -173,8 +215,10 @@ pub struct Known {
     pub faces: Vec<Face>,
     /// Families inside the page's loaded font files.
     pub page: Vec<String>,
-    /// Every installed family.
-    pub installed: Vec<String>,
+    /// Families of the machine's fonts.
+    pub system: Vec<String>,
+    /// PostScript names of the machine's faces.
+    pub system_faces: Vec<String>,
 }
 
 impl Known {
@@ -188,7 +232,12 @@ impl Known {
                 .filter(|face| same_name(&face.family, name))
                 .collect();
             let leads = if !declared.is_empty() {
-                if declared.iter().all(|face| face.fetched.is_none()) {
+                if declared
+                    .iter()
+                    .any(|face| face.local.iter().any(|name| self.has_local(name)))
+                {
+                    Leads::PageLocal
+                } else if declared.iter().all(|face| face.fetched.is_none()) {
                     Leads::PageNotFetched
                 } else if has(&self.page, name) {
                     Leads::Page
@@ -199,7 +248,7 @@ impl Known {
                 }
             } else if GENERICS.iter().any(|g| same_name(g, name)) {
                 Leads::Generic
-            } else if has(&self.installed, name) {
+            } else if has(&self.system, name) {
                 Leads::System
             } else {
                 continue;
@@ -207,6 +256,19 @@ impl Known {
             return (leads, name);
         }
         (Leads::Nothing, "")
+    }
+
+    /// Whether `local(name)` finds a face of the machine. CSS matches the
+    /// full name or the PostScript name; the font database keeps only the
+    /// second, so both are compared without spaces and hyphens (`Fira Sans
+    /// Medium`, `FiraSans-Medium`), and a family stands for its regular face.
+    fn has_local(&self, name: &str) -> bool {
+        let bare = |name: &str| name.to_lowercase().replace([' ', '-'], "");
+        let name = bare(name);
+        self.system_faces
+            .iter()
+            .chain(&self.system)
+            .any(|known| bare(known) == name)
     }
 }
 
@@ -258,7 +320,11 @@ pub fn render(known: &Known, lists: &BTreeMap<Vec<String>, usize>) -> String {
         let _ = writeln!(
             out,
             "{}\t{}\t{}\t{}",
-            if face.inline { "style" } else { "link" },
+            match face.sheet {
+                Sheet::Linked => "link",
+                Sheet::Script => "script-link",
+                Sheet::Inline => "style",
+            },
             face.family,
             face.fetched.as_deref().unwrap_or("-"),
             face.sources.join(","),

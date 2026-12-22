@@ -5,7 +5,7 @@
 #[path = "../examples/compat_support/fonts.rs"]
 mod fonts;
 
-use fonts::{Known, Leads, faces, render, text_by_list};
+use fonts::{Known, Leads, Sheet, faces, render, text_by_list};
 use mb_page::{css, html, net::Url, style};
 
 const LINKED: &str = r#"
@@ -22,12 +22,15 @@ fn list(names: &[&str]) -> Vec<String> {
 }
 
 fn known() -> Known {
-    let mut all = faces(LINKED, false);
-    all.extend(faces("@font-face{font-family:Inline;src:url(i.ttf)}", true));
+    let mut all = faces(LINKED, Sheet::Linked);
+    let other = |name: &str| format!("@font-face{{font-family:{name};src:url(i.ttf)}}");
+    all.extend(faces(&other("Inline"), Sheet::Inline));
+    all.extend(faces(&other("Scripted"), Sheet::Script));
     Known {
         faces: all,
         page: list(&["Body Face", "icomoon"]),
-        installed: list(&["Arial", "Body Face", "icomoon"]),
+        system: list(&["Arial"]),
+        system_faces: list(&["ArialMT", "FiraSans-Medium"]),
     }
 }
 
@@ -49,6 +52,7 @@ fn faces_say_what_the_engine_asks_for() {
             row("Modern", None, "local,woff2"),
             row("Versioned", None, "ttf?query"),
             row("Inline", None, "ttf"),
+            row("Scripted", None, "ttf"),
         ]
     );
 }
@@ -61,12 +65,38 @@ fn a_list_leads_to_its_first_name_somebody_has() {
         (&["Icons"], Leads::PageOtherName, "Icons"),
         (&["Modern", "Arial"], Leads::PageNotFetched, "Modern"),
         (&["Inline"], Leads::PageNotFetched, "Inline"),
+        (&["Scripted"], Leads::PageNotFetched, "Scripted"),
+        // A page's own file by its inner name is no font of the machine.
+        (&["icomoon"], Leads::Nothing, ""),
         (&["Nobody", "ARIAL", "serif"], Leads::System, "ARIAL"),
         (&["Nobody", "sans-serif"], Leads::Generic, "sans-serif"),
         (&["Nobody"], Leads::Nothing, ""),
         (&[], Leads::Nothing, ""),
     ] {
         assert_eq!(known.leads(&list(names)), (leads, name), "{names:?}");
+    }
+}
+
+#[test]
+fn a_rule_whose_local_font_the_machine_has_needs_no_file() {
+    let mut known = known();
+    let mut leads = |src: &str| {
+        let css = format!("@font-face{{font-family:Fira;src:{src}}}");
+        known.faces = faces(&css, Sheet::Linked);
+        known.leads(&list(&["Fira"])).0
+    };
+    for src in [
+        "local('Fira Sans Medium'), url(f.woff2)",
+        "local(No Such), local(FiraSans-Medium), url(f.ttf)",
+        "local(\"Arial\"), url(f.woff2)",
+    ] {
+        assert_eq!(leads(src), Leads::PageLocal, "{src}");
+    }
+    for src in [
+        "local(Fira Sans), url(f.woff2)",
+        "url(f.woff2), local(FiraSans-Medium)",
+    ] {
+        assert_eq!(leads(src), Leads::PageNotFetched, "{src}");
     }
 }
 
@@ -93,7 +123,7 @@ fn text_is_counted_under_the_list_it_inherits() {
     let text = render(&known(), &lists);
     assert!(
         text.starts_with(
-            "fonts\tchars=11\tpage=0\tpage-other-name=5\tpage-wrong-address=0\tpage-not-fetched=0\tsystem=6\tgeneric=0\tnothing=0\n"
+            "fonts\tchars=11\tpage-local=0\tpage=0\tpage-other-name=5\tpage-wrong-address=0\tpage-not-fetched=0\tsystem=6\tgeneric=0\tnothing=0\n"
         ),
         "{text}"
     );
@@ -101,10 +131,13 @@ fn text_is_counted_under_the_list_it_inherits() {
 
 #[test]
 fn a_relative_file_of_a_sheet_in_another_folder_is_asked_for_at_the_wrong_address() {
+    // The engine resolves against the document.
     let document = Url::parse("https://a.test/post/1").unwrap();
     let wrong = |css: &str, sheet: &str| {
-        let mut face = faces(css, false).remove(0);
-        face.note_address(sheet, Some(&document));
+        let mut face = faces(css, Sheet::Linked).remove(0);
+        let file = face.fetched.clone().unwrap();
+        let asked = document.resolve(&file).unwrap().to_string();
+        face.note_address(sheet, &[asked]);
         face.wrong_address
     };
     let relative = "@font-face{font-family:F;src:url(../fonts/f.ttf)}";

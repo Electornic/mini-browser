@@ -7,7 +7,10 @@
 use std::hash::{Hash, Hasher};
 use std::sync::{Mutex, OnceLock};
 
-use cosmic_text::{FontSystem, SwashCache};
+use cosmic_text::{
+    FontSystem, SwashCache,
+    fontdb::{Database, FaceInfo, Source},
+};
 
 static SHARED_FONT_SYSTEM: OnceLock<Mutex<FontSystem>> = OnceLock::new();
 static SHARED_SWASH_CACHE: OnceLock<Mutex<SwashCache>> = OnceLock::new();
@@ -37,29 +40,51 @@ pub fn fonts_key() -> u64 {
         .unwrap_or(0)
 }
 
-/// Every family name the installed fonts go by (a face can have several).
-/// Empty before the first install. Read by the compat probe only.
-pub fn installed_families() -> Vec<String> {
+/// Every family name the machine's own fonts go by (a face can have
+/// several) — not the page's fonts, which are installed beside them. Empty
+/// before the first install. Read by the compat probe only.
+pub fn system_families() -> Vec<String> {
+    with_system_faces(|face| face.families.iter().map(|(name, _)| name.clone()).collect())
+}
+
+/// The PostScript names of the machine's own faces (`local()` finds a face
+/// by this or by its full name). Read by the compat probe only.
+pub fn system_face_names() -> Vec<String> {
+    with_system_faces(|face| vec![face.post_script_name.clone()])
+}
+
+fn with_system_faces(names: impl Fn(&FaceInfo) -> Vec<String>) -> Vec<String> {
     let Some(Ok(fs)) = shared_font_system().map(Mutex::lock) else {
         return Vec::new();
     };
-    families(fs.db())
+    system_names(fs.db(), names)
+}
+
+/// `names` of the faces read from files: a page's fonts are installed as
+/// bytes. The two macOS fallbacks are too, but the system scan has the same
+/// files.
+fn system_names(db: &Database, names: impl Fn(&FaceInfo) -> Vec<String>) -> Vec<String> {
+    sorted(
+        db.faces()
+            .filter(|face| !matches!(face.source, Source::Binary(_)))
+            .flat_map(names),
+    )
 }
 
 /// The family names written inside one font file; empty when it isn't a
 /// font fontdb reads. Read by the compat probe only — a page asks for a
 /// font by its `@font-face` name, which need not be one of these.
 pub fn font_file_families(data: &[u8]) -> Vec<String> {
-    let mut db = cosmic_text::fontdb::Database::new();
+    let mut db = Database::new();
     db.load_font_data(data.to_vec());
-    families(&db)
+    sorted(
+        db.faces()
+            .flat_map(|face| face.families.iter().map(|(name, _)| name.clone())),
+    )
 }
 
-fn families(db: &cosmic_text::fontdb::Database) -> Vec<String> {
-    let mut names: Vec<String> = db
-        .faces()
-        .flat_map(|face| face.families.iter().map(|(name, _)| name.clone()))
-        .collect();
+fn sorted(names: impl Iterator<Item = String>) -> Vec<String> {
+    let mut names: Vec<String> = names.collect();
     names.sort();
     names.dedup();
     names
@@ -192,8 +217,7 @@ fn install_shared_font_system(font_data: &[Vec<u8>], macos_fallbacks: &[Vec<u8>]
 /// the 916 faces): a font a person installs elsewhere could be replaced
 /// or truncated while mapped, which a mapping must never see. Returns the
 /// number of faces now shared.
-fn share_system_font_files(db: &mut cosmic_text::fontdb::Database) -> usize {
-    use cosmic_text::fontdb::Source;
+fn share_system_font_files(db: &mut Database) -> usize {
     let ids: Vec<_> = db
         .faces()
         .filter(|face| matches!(&face.source, Source::File(path) if path.starts_with("/System/")))
@@ -215,7 +239,6 @@ fn share_system_font_files(db: &mut cosmic_text::fontdb::Database) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cosmic_text::fontdb::{Database, Source};
 
     #[test]
     fn a_font_file_names_its_families_and_other_bytes_name_none() {
@@ -229,7 +252,15 @@ mod tests {
         }) else {
             return;
         };
-        assert!(font_file_families(&std::fs::read(path).unwrap()).contains(&name));
+        let data = std::fs::read(path).unwrap();
+        assert!(font_file_families(&data).contains(&name));
+
+        // The same file as a page's font is no font of the machine.
+        let families = |face: &FaceInfo| vec![face.families[0].0.clone()];
+        assert!(system_names(&db, families).contains(&name));
+        let mut page_only = Database::new();
+        page_only.load_font_data(data);
+        assert!(system_names(&page_only, families).is_empty());
     }
 
     #[test]

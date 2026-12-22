@@ -74,7 +74,11 @@ pub(crate) type ComposeKey = (u64, Vec<(u32, Option<String>)>);
 
 impl LinkSheets {
     pub(crate) fn sheet(&self, node: NodeId) -> Option<&LinkSheet> {
-        self.sheets.get(&node.raw())
+        self.by_node(node.raw())
+    }
+
+    pub(crate) fn by_node(&self, node: u32) -> Option<&LinkSheet> {
+        self.sheets.get(&node)
     }
 
     pub(crate) fn activate(&mut self, node: NodeId, url: String, css: String) {

@@ -1152,19 +1152,37 @@ fn font_report(
     inline_css: &str,
     lists: &BTreeMap<Vec<String>, usize>,
 ) -> String {
-    let mut sheets: Vec<_> = state.link_sheets.iter().collect();
-    sheets.sort();
-    let mut faces: Vec<_> = sheets
+    // What the engine asked for, from the cache: `current_url` may have
+    // moved since (`history.replaceState`).
+    let asked: Option<Vec<String>> = std::env::var_os("MB_NET_CACHE").map(|_| {
+        let stats = net::survey_stats();
+        let served = stats.served.iter().map(|r| (r.kind, &r.url));
+        let missed = stats.misses.iter().map(|r| (r.kind, &r.url));
+        served
+            .chain(missed)
+            .filter(|(kind, _)| *kind == net::RequestKind::Font)
+            .map(|(_, url)| url.to_string())
+            .collect()
+    });
+    let mut faces: Vec<_> = state
+        .active_link_sheets()
         .iter()
-        .flat_map(|(sheet, css)| {
-            let mut faces = fonts::faces(css, false);
+        .flat_map(|(url, css)| {
+            let sheet = if state.link_sheets.contains_key(url) {
+                fonts::Sheet::Linked
+            } else {
+                fonts::Sheet::Script
+            };
+            let mut faces = fonts::faces(css, sheet);
             for face in &mut faces {
-                face.note_address(sheet, state.current_url.as_ref());
+                if let Some(asked) = &asked {
+                    face.note_address(url, asked);
+                }
             }
             faces
         })
         .collect();
-    faces.extend(fonts::faces(inline_css, true));
+    faces.extend(fonts::faces(inline_css, fonts::Sheet::Inline));
     let known = fonts::Known {
         faces,
         page: state
@@ -1172,7 +1190,8 @@ fn font_report(
             .iter()
             .flat_map(|file| mb_page::state::font_file_families(file))
             .collect(),
-        installed: mb_page::state::installed_families(),
+        system: mb_page::state::system_families(),
+        system_faces: mb_page::state::system_face_names(),
     };
     fonts::render(&known, lists)
 }
