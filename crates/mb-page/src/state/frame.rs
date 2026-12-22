@@ -24,6 +24,45 @@ impl BrowserState {
             .filter(|host| !host.is_empty())
             .unwrap_or("New tab");
         let translate_y = CHROME_HEIGHT - self.scroll_offset;
+        let commands = self.page_commands(document_view, hovered_href);
+        let is_https = self
+            .current_url
+            .as_ref()
+            .is_some_and(|url| url.scheme.eq_ignore_ascii_case("https"));
+        let overlay = chrome_commands(ChromeState {
+            viewport_width,
+            address_input: &self.address_input,
+            status_text: &self.status_text,
+            status_color: self.status_color,
+            address_bar_focused: self.address_bar_focused,
+            address_bar_selected: self.address_bar_selected,
+            show_caret: self.show_caret(),
+            can_go_back: self.can_go_back(),
+            can_go_forward: self.can_go_forward(),
+            hovered_action,
+            tab_title,
+            is_https,
+            tab_favicon: self.favicon.as_ref(),
+            extras: self.chrome_extras,
+        });
+        render::FrameScene {
+            page: commands,
+            page_y: translate_y,
+            page_top: CHROME_HEIGHT,
+            chrome_len: overlay.len(),
+            overlay,
+        }
+    }
+
+    /// The page part of a frame, in page coordinates: what the view
+    /// painted, scrolled, with its frames' documents laid in, then link
+    /// decorations and the focused field's caret. (Also a frame's own page
+    /// — `frames.rs`.)
+    pub(super) fn page_commands(
+        &self,
+        document_view: &DocumentView,
+        hovered_href: Option<&str>,
+    ) -> Vec<render::DisplayCommand> {
         // `document_view` is shared behind `Rc` (the view cache hands out
         // refcount clones, so deep-cloning the whole struct would defeat the
         // cache). Only the page commands need an owned Vec because `translate`
@@ -75,33 +114,7 @@ impl BrowserState {
             -caret_dx,
             -caret_dy,
         ));
-        let is_https = self
-            .current_url
-            .as_ref()
-            .is_some_and(|url| url.scheme.eq_ignore_ascii_case("https"));
-        let overlay = chrome_commands(ChromeState {
-            viewport_width,
-            address_input: &self.address_input,
-            status_text: &self.status_text,
-            status_color: self.status_color,
-            address_bar_focused: self.address_bar_focused,
-            address_bar_selected: self.address_bar_selected,
-            show_caret: self.show_caret(),
-            can_go_back: self.can_go_back(),
-            can_go_forward: self.can_go_forward(),
-            hovered_action,
-            tab_title,
-            is_https,
-            tab_favicon: self.favicon.as_ref(),
-            extras: self.chrome_extras,
-        });
-        render::FrameScene {
-            page: commands,
-            page_y: translate_y,
-            page_top: CHROME_HEIGHT,
-            chrome_len: overlay.len(),
-            overlay,
-        }
+        commands
     }
 
     // Cache-aware wrapper around `view::build_document_view`. The

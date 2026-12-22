@@ -39,7 +39,7 @@ use crate::{
     navigation::{self, LoadOptions, LoadOutcome, LoadedDocument, NavigationRequest},
     net::Url,
     render::{self, DisplayCommand, FrameSlot},
-    view::{self, DocumentView},
+    view::DocumentView,
 };
 
 mod embedding;
@@ -468,8 +468,7 @@ impl BrowserState {
 
         self.clamp_scroll(window_height, view.document_height);
         self.update_frames(&view);
-        let commands = view::apply_scroll(&view.commands, &self.frame_scroll(), &view.scrolls);
-        render::translate(self.with_frames(commands), 0.0, -self.scroll_offset)
+        render::translate(self.page_commands(&view, None), 0.0, -self.scroll_offset)
     }
 
     /// How far down frame `node`'s document can scroll; `None` when it is
