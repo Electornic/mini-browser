@@ -73,6 +73,43 @@
     hyperlink(globalThis.HTMLAnchorElement.prototype);
     hyperlink(globalThis.HTMLAreaElement.prototype);
 
+    // ---- URL-reflecting attributes (10차 루리웹 고침) ---------------------
+    // HTML reflects `src` (script, img, iframe, …), `<base href>` and
+    // `<form action>` as URLs: the getter answers the attribute resolved
+    // against the document URL (the attribute itself when it doesn't
+    // parse), so `new URL(script.src)` works. ruliweb's loader does that.
+    // Only the getter changes — the setter stays the plain reflection
+    // the script insertion wrapper hooks later. `<a>`/`<area>`/`<link>`
+    // already resolve on their own prototypes.
+    var tagNameOf = globalThis.__mb_elem_tag_name;
+    var htmlProto = globalThis.HTMLElement.prototype;
+    var getOwnDescriptor = Object.getOwnPropertyDescriptor;
+    var URL_SRC = { SCRIPT: 1, IMG: 1, IFRAME: 1, FRAME: 1, EMBED: 1, AUDIO: 1,
+                    VIDEO: 1, SOURCE: 1, TRACK: 1, INPUT: 1 };
+    function resolved(raw) {
+        var parts = linkParts(StringCtor(raw));
+        return parts ? parts[0] : StringCtor(raw);
+    }
+    function urlReflection(name, tags, missing) {
+        var d = getOwnDescriptor(htmlProto, name);
+        if (!d || typeof d.get !== 'function') return;
+        var plainGet = d.get;
+        defineProperty(htmlProto, name, {
+            get: function () {
+                if (tags[tagNameOf(this._nodeId)] !== 1) return apply(plainGet, this, []);
+                var raw = getAttr(this._nodeId, name);
+                if (raw == null) return missing ? missing(this) : '';
+                return resolved(raw);
+            },
+            set: d.set,
+            configurable: true, enumerable: d.enumerable,
+        });
+    }
+    urlReflection('src', URL_SRC, null);
+    urlReflection('href', { BASE: 1 }, null);
+    // A form with no `action` submits to the document itself.
+    urlReflection('action', { FORM: 1 }, function () { return resolved(''); });
+
     // ---- 2D context: state only, no drawing ------------------------------
     // D10 changed by the user 2026-12-05 ("넣기"): daum's lottie-player
     // writes `fillStyle` on the context without a null check. The context

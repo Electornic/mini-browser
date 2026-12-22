@@ -2259,3 +2259,55 @@ fn a_top_level_script_of_a_snippet_document_writes_too() {
     );
     assert_eq!(log_of(&mut browser), "\"ok SCRIPT,B,SCRIPT\"");
 }
+
+// ---- 10th survey: URL reflection, classList iteration ----------------------
+
+#[test]
+fn src_href_and_action_reflect_resolved_urls() {
+    // ruliweb's loader does `new URL(script.src)`: HTML reflects these
+    // attributes as URLs resolved against the document, for parsed and
+    // made elements alike; a missing `src` is "", a form with no
+    // `action` submits to the document.
+    let (port, _) = serve(&[]);
+    let mut browser = served_page(
+        port,
+        "<html><head><script id=\"ps\" src=\"/s.js\"></script></head><body>\
+         <img id=\"i\" src=\"img/a.png\"><form id=\"f\"></form><form id=\"g\" action=\"go?x=1\"></form>\
+         <script>var log = [new URL(document.getElementById('ps').src).pathname];\
+         var s = document.createElement('script'); s.src = 'lib.js';\
+         var fr = document.createElement('iframe'); fr.setAttribute('src', '/frame.html');\
+         var b = document.createElement('base'); b.href = '/root/';\
+         var p = location.origin;\
+         log.push(s.src === p + '/lib.js', document.getElementById('i').src === p + '/img/a.png',\
+           fr.src === p + '/frame.html', b.href === p + '/root/',\
+           document.getElementById('f').action === p + '/page.html',\
+           document.getElementById('g').action === p + '/go?x=1',\
+           document.createElement('script').src === '', s.getAttribute('src'));</script>\
+         </body></html>",
+    );
+    assert_eq!(
+        log_of(&mut browser),
+        "\"/s.js true true true true true true true lib.js\""
+    );
+}
+
+#[test]
+fn class_list_iterates_like_a_dom_token_list() {
+    // youtube does `for (let e of T.classList)`: DOMTokenList is iterable
+    // and has `length`, `item`, `value`, `forEach`, `entries`.
+    let mut browser = page_with_scripts(
+        "<html><body><div id=\"d\" class=\" a  b a\tc \"></div><script>\
+         var cl = document.getElementById('d').classList, seen = [];\
+         for (var c of cl) seen.push(c);\
+         var each = []; cl.forEach(function (t, i) { each.push(i + t); });\
+         var log = [seen.join(), [...cl].length, cl.length, cl.item(1), cl.item(9),\
+           Array.from(cl.entries()).join('|'), each.join(), String(cl).trim()];\
+         cl.value = 'x y'; log.push(document.getElementById('d').className);\
+         </script></body></html>",
+        &[],
+    );
+    assert_eq!(
+        log_of(&mut browser),
+        "\"a,b,c 3 3 b  0,a|1,b|2,c 0a,1b,2c a  b a\\tc x y\""
+    );
+}

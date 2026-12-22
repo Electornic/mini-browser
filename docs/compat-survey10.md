@@ -222,3 +222,14 @@ ruliweb(광고 태그)·kakaomap(`sdk.js` 로더)은 `document.write` 가 없어
 - 못 맞춤: 써 넣은 `<img>`·`<link rel=stylesheet>` 는 미리 받지 않는다. `<head>` 안에서 쓴 본문 요소도 스크립트 바로 뒤(`<head>` 안)에 놓인다. 글이 다른 곳의 열린 태그를 닫지는 못한다(조각 하나로 파싱).
 
 전에는 `document.write` 를 부르는 스크립트가 TypeError 로 그 자리에서 멈췄으니, 이제 그 뒤까지 돈다 — 밤 측정에서 ruliweb·kakaomap 이 어디까지 가는지 본다. 테스트 +9(`tests/script_loading.rs`, Codex 1–5차 포함). 문서 맨 위 스크립트(`<html>` 없는 조각 문서)가 쓴 글은 맨 위 차례에 들어간다.
+
+### `s10-6` 와 classList·URL 반영 고침 (2026-12-22 — 사용자 "둘 다 고쳐줘")
+
+`s10-6`(맥북, main bf24551): 회귀 없음. 유튜브 uncaught 13 → 1, 검색칸이 새로 생김(본문은 아직 회색). 남은 하나는 `for (let e of T.classList)` — 엔진의 `classList` 는 메서드 다섯 개뿐인 보통 객체라 반복할 수 없었다. 루리웹·카카오맵은 `document.write` 에서 더 안 막힌다. 루리웹의 다음 자리는 `new URL(t.src)` — 엔진은 `script.src` 를 속성 날 값 그대로 돌려줬다(`/x.js` → `new URL` 이 TypeError). 카카오맵은 `document.write` 가 이제 부르는 `v3.js` 가 캐시에 없다(녹화 몫).
+
+`survey10-classlist-src`:
+
+- `classList` 에 DOMTokenList 의 읽는 쪽: `length`·`item(i)`·`value`(읽기·쓰기)·`toString`·`values`/`keys`/`entries`·`forEach`·`[Symbol.iterator]`(중복 뺀 토큰의 그때 사본). 숫자 첨자(`classList[0]`)는 아직 없다(Proxy 가 필요 — 따로).
+- URL 로 반영하는 속성: `src`(`script`·`img`·`iframe`·`frame`·`embed`·`audio`·`video`·`source`·`track`·`input`), `<base href>`, `<form action>`(없으면 문서 주소). 게터만 문서 URL 에 대어 푼 값으로 바꾸고(풀리지 않으면 날 값), 세터는 그대로(스크립트 삽입 감싸기가 거는 자리). `<a>`·`<area>`·`<link>` 의 `href` 는 원래 풀었다. `<base>` 는 엔진 어디서도 쓰지 않으니 기준은 문서 URL.
+
+테스트 +2(`tests/script_loading.rs`).

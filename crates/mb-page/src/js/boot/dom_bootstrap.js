@@ -618,8 +618,74 @@
         return null;
     }
 
+    // The `class` attribute's tokens, duplicates dropped (DOMTokenList's
+    // ordered set). Plain loops and string indexing only, like `replace`
+    // below (a page may have replaced `Array.prototype` methods).
+    var iteratorSymbol = Symbol.iterator;
+    var reflectApply = Reflect.apply;
+    function classTokens(nodeId) {
+        var raw = globalThis.__mb_elem_get_attribute(nodeId, 'class');
+        var out = [], n = 0, cur = '';
+        if (raw == null) return out;
+        raw = '' + raw;
+        for (var i = 0; i <= raw.length; i++) {
+            var c = i === raw.length ? ' ' : raw[i];
+            if (c === ' ' || c === '\t' || c === '\n' || c === '\f' || c === '\r') {
+                if (cur !== '') {
+                    var seen = false;
+                    for (var k = 0; k < n; k++) if (out[k] === cur) { seen = true; break; }
+                    if (!seen) out[n++] = cur;
+                    cur = '';
+                }
+            } else {
+                cur += c;
+            }
+        }
+        return out;
+    }
+    // An iterator over a snapshot of the tokens: `kind` 0 = values,
+    // 1 = keys, 2 = entries (10차 유튜브 — `for (const c of el.classList)`).
+    function tokenIterator(nodeId, kind) {
+        var list = classTokens(nodeId), at = 0;
+        var it = {
+            next: function () {
+                if (at >= list.length) return { value: undefined, done: true };
+                var i = at++;
+                var value = kind === 0 ? list[i] : kind === 1 ? i : [i, list[i]];
+                return { value: value, done: false };
+            },
+        };
+        it[iteratorSymbol] = function () { return this; };
+        return it;
+    }
+
     function makeClassList(nodeId) {
-        return {
+        var list = {
+            // DOMTokenList's read side (10차 유튜브 고침): `length`,
+            // `item`, `value`, iteration and `forEach`.
+            get length() { return classTokens(nodeId).length; },
+            item: function (index) {
+                var tokens = classTokens(nodeId);
+                var i = +index;
+                return i >= 0 && i < tokens.length && (i | 0) === i ? tokens[i] : null;
+            },
+            get value() {
+                var raw = globalThis.__mb_elem_get_attribute(nodeId, 'class');
+                return raw == null ? '' : '' + raw;
+            },
+            set value(v) {
+                globalThis.__mb_elem_set_attribute(nodeId, 'class', '' + v);
+            },
+            toString: function () { return this.value; },
+            values: function () { return tokenIterator(nodeId, 0); },
+            keys: function () { return tokenIterator(nodeId, 1); },
+            entries: function () { return tokenIterator(nodeId, 2); },
+            forEach: function (callback, thisArg) {
+                var tokens = classTokens(nodeId);
+                for (var i = 0; i < tokens.length; i++) {
+                    reflectApply(callback, thisArg, [tokens[i], i, list]);
+                }
+            },
             add: function () {
                 globalThis.__mb_elem_class_list_add(nodeId, Array.from(arguments).map(String));
             },
@@ -685,6 +751,8 @@
                 return true;
             },
         };
+        list[iteratorSymbol] = function () { return tokenIterator(nodeId, 0); };
+        return list;
     }
 
     // CSSStyleDeclaration shim. The element's inline `style` attribute is
