@@ -1302,6 +1302,24 @@ fn a_page_that_panics_the_rebuilt_browser_too_leaves_a_working_one() {
 }
 
 #[test]
+fn a_rebuilt_browser_still_wakes_its_window() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let base = serve_page();
+    let (mut worker, _, _) = worker_on(&base, mb_agent::ApproveMode::Deny);
+    let wakes = std::sync::Arc::new(AtomicUsize::new(0));
+    let counter = wakes.clone();
+    let hook = std::sync::Arc::new(move || {
+        counter.fetch_add(1, Ordering::SeqCst);
+    });
+    worker.browser().state_mut().set_navigation_wake(hook);
+    worker.rebuild(None, |_| {});
+    worker.process(&Request::Navigate {
+        url: format!("{base}/"),
+    });
+    assert!(wakes.load(Ordering::SeqCst) > 0);
+}
+
+#[test]
 fn a_rebuilt_browser_goes_back_to_its_page_not_to_the_start_url() {
     let (home, site) = (serve_page(), serve_page());
     let (template, _, _) = worker_on(&home, mb_agent::ApproveMode::Auto);

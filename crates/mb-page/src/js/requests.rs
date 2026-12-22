@@ -35,6 +35,7 @@ use rquickjs::{
     prelude::{Func, Opt},
 };
 
+use super::wake::WakeSlot;
 use crate::net;
 
 /// What `__mb_net_settle` gets: `(ok, status, statusText, finalUrl, body,
@@ -126,6 +127,7 @@ pub(super) fn register_requests(
     ctx: &Ctx<'_>,
     location_url: Rc<RefCell<String>>,
     requests: SharedRequests,
+    wake: WakeSlot,
 ) -> Result<()> {
     ctx.globals().set(
         "__mb_net_start",
@@ -151,6 +153,7 @@ pub(super) fn register_requests(
                 let headers = pair_up(&headers_flat);
                 let body = super::util::body_bytes(&body, binary.0.unwrap_or(false));
                 let (sender, receiver) = mpsc::channel();
+                let wake = wake.clone();
                 crate::async_runtime::handle().spawn_blocking(move || {
                     let _ = sender.send(net::fetch_as(
                         request_kind,
@@ -159,6 +162,7 @@ pub(super) fn register_requests(
                         &headers,
                         &body,
                     ));
+                    wake.ring();
                 });
                 let mut requests = requests.borrow_mut();
                 requests.next_id += 1;

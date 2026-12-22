@@ -304,9 +304,7 @@ impl BrowserState {
             // poll `pending_navigation.is_some()` via
             // `wants_continuous_redraw` and stay at 60 fps until the
             // worker landed — which it used to do.
-            if let Some(hook) = wake {
-                hook.call();
-            }
+            wake.ring();
         });
         self.pending_navigation = Some(PendingNavigation {
             kind: PendingKind::Navigate { error_title },
@@ -369,9 +367,7 @@ impl BrowserState {
             ));
             // Wake the main thread so the next frame fires immediately;
             // same rationale as `spawn_navigation`.
-            if let Some(hook) = wake {
-                hook.call();
-            }
+            wake.ring();
         });
         self.pending_navigation = Some(PendingNavigation {
             kind: PendingKind::Refresh,

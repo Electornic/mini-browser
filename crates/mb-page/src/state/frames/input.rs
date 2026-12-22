@@ -192,6 +192,7 @@ impl BrowserState {
         }
         js.install_link_sheets(&self.link_sheets);
         js.set_wait_for_downloads(false);
+        js.set_wake(self.navigation_wake.forward());
         js.adopt_images(&self.js);
         self.js = js;
     }

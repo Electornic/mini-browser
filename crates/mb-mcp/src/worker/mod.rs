@@ -1058,11 +1058,15 @@ impl Worker {
     // at that size does it here and not in the window's next frame. Returns
     // whether a page is open.
     fn rebuild(&mut self, site: Option<Url>, reopen: impl FnOnce(&mut AgentBrowser)) -> bool {
+        let wake = self.browser.state().navigation_wake();
         let agent = self.options.agent.clone();
         let (width, height) = self.browser.viewport();
         let blank = || {
             let mut browser = AgentBrowser::new(agent.clone());
             browser.set_viewport(width, height);
+            if let Some(wake) = &wake {
+                browser.state_mut().set_navigation_wake(wake.clone());
+            }
             if let Some(site) = &site {
                 browser.state_mut().continue_from(site.clone());
             }

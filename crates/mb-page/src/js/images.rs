@@ -53,6 +53,7 @@ use rquickjs::{Ctx, Result, convert::List, prelude::Func};
 
 use super::console::{self, ConsoleBuffer};
 use super::platform::SharedViewport;
+use super::wake::WakeSlot;
 use crate::canvas2d::picture::Source;
 use crate::css::media::MediaContext;
 use crate::dom::{AttrMap, Document, NodeId};
@@ -175,18 +176,14 @@ pub(crate) struct ImageLoads {
     started: usize,
     cap_reported: bool,
     console: ConsoleBuffer,
-    /// Called from a worker when its download is in (the window's wake —
-    /// a shell frame then delivers it; `BrowserState::set_navigation_wake`).
-    wake: Option<Wake>,
+    /// Rung by a worker when its download is in.
+    wake: WakeSlot,
 }
-
-/// The host's cross-thread "draw a frame" hook.
-pub(crate) type Wake = std::sync::Arc<dyn Fn() + Send + Sync>;
 
 pub(crate) type SharedImageLoads = Rc<RefCell<ImageLoads>>;
 
 impl ImageLoads {
-    pub(crate) fn new(console: ConsoleBuffer) -> Self {
+    pub(crate) fn new(console: ConsoleBuffer, wake: WakeSlot) -> Self {
         Self {
             known: HashMap::new(),
             pictures: HashMap::new(),
@@ -203,12 +200,8 @@ impl ImageLoads {
             started: 0,
             cap_reported: false,
             console,
-            wake: None,
+            wake,
         }
-    }
-
-    pub(crate) fn set_wake(&mut self, wake: Option<Wake>) {
-        self.wake = wake;
     }
 
     /// Downloads in flight.
@@ -406,9 +399,7 @@ impl ImageLoads {
         let wake = self.wake.clone();
         crate::async_runtime::handle().spawn_blocking(move || {
             let _ = sender.send(fetch(&target));
-            if let Some(wake) = wake {
-                wake();
-            }
+            wake.ring();
         });
         self.fetches.push_back(Fetch {
             key: key.to_string(),
