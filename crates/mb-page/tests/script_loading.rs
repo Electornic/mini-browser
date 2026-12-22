@@ -1767,6 +1767,11 @@ fn serve_gated(
 /// A window's browser (progressive load on) navigated to `path`.
 fn window_navigated(port: u16, path: &str) -> BrowserState {
     let mut browser = page_with_scripts("<html><body></body></html>", &[]);
+    navigate_window(&mut browser, port, path);
+    browser
+}
+
+fn navigate_window(browser: &mut BrowserState, port: u16, path: &str) {
     browser.set_progressive_load(true);
     let url = format!("http://127.0.0.1:{port}{path}");
     let loaded = mb_page::navigation::load_remote_document(&url).expect("test page loads");
@@ -1783,7 +1788,6 @@ fn window_navigated(port: u16, path: &str) -> BrowserState {
         status_color: mb_page::palette::Tone::Muted,
         content_language: loaded.content_language,
     });
-    browser
 }
 
 /// Frames until `done` (at most ~5 s).
@@ -2338,5 +2342,174 @@ fn an_observed_custom_elements_class_list_keeps_its_iterator_and_live_value() {
     assert_eq!(
         log_of(&mut browser),
         "\"a,b 2 acc:a b c 3 acc:z z acc:z y z y acc:z y x z y x\""
+    );
+}
+
+/// A window's page whose script asked for `/late` (type, body), driven like
+/// the window drives it: with no input, a frame comes only when
+/// `next_frame_delay` or the wake hook asks for one. `hook_late`: the window
+/// sets its hook after the request went out (the start page).
+fn a_late_answer_wakes_the_window(script: &str, late: (&str, &str), hook_late: bool) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let page = format!(
+        "<html><body><script>var log = []; function done(t) {{ log.push('got:' + t); }}\
+         {script}</script></body></html>"
+    );
+    let (port, seen, release) = serve_gated(
+        &[("/late", late.0, late.1), ("/page.html", HTML, &page)],
+        "/late",
+    );
+    let wakes = Arc::new(AtomicUsize::new(0));
+    let counter = wakes.clone();
+    let hook = Arc::new(move || {
+        counter.fetch_add(1, Ordering::SeqCst);
+    });
+    let mut browser = page_with_scripts("<html><body></body></html>", &[]);
+    if !hook_late {
+        browser.set_navigation_wake(hook.clone());
+    }
+    navigate_window(&mut browser, port, "/page.html");
+    frames_until(&mut browser, |_| fetches(&seen, "/late") == 1);
+    if hook_late {
+        // Without a hook the window looks again soon.
+        browser.address_bar_focused = false;
+        assert!(browser.next_frame_delay(0).is_some(), "{script}");
+        browser.set_navigation_wake(hook);
+    }
+    // The caret in the address bar would wake the window by itself.
+    browser.address_bar_focused = false;
+    for _ in 0..5 {
+        frame(&mut browser);
+    }
+    assert_eq!(browser.next_frame_delay(0), None, "asleep: {script}");
+    assert_eq!(wakes.load(Ordering::SeqCst), 0, "{script}");
+    release.send(()).unwrap();
+    for _ in 0..1000 {
+        if wakes.load(Ordering::SeqCst) > 0 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!(wakes.load(Ordering::SeqCst), 1, "{script}");
+    frame(&mut browser);
+    assert_eq!(log_of(&mut browser), "\"got:late\"", "{script}");
+}
+
+#[test]
+fn what_a_script_asked_for_wakes_the_window_when_it_comes() {
+    let svg = "<svg xmlns='http://www.w3.org/2000/svg' width='9' height='9'></svg>";
+    for hook_late in [false, true] {
+        for (script, late) in [
+            (
+                "fetch('/late').then(function (r) { return r.text(); }).then(done);",
+                ("text/plain", "late"),
+            ),
+            (
+                "var x = new XMLHttpRequest(); x.onload = function () { done(x.responseText); };\
+                 x.open('GET', '/late'); x.send();",
+                ("text/plain", "late"),
+            ),
+            (
+                "var s = document.createElement('script'); s.src = '/late';\
+                 document.body.appendChild(s);",
+                (JS, "done('late');"),
+            ),
+            (
+                "var i = new Image(); i.onload = function () { done('late'); }; i.src = '/late';",
+                ("image/svg+xml", svg),
+            ),
+        ] {
+            a_late_answer_wakes_the_window(script, late, hook_late);
+        }
+    }
+}
+
+/// Drive frames until `/late` was asked for, then set the hook as `mb-shell
+/// URL` does (after its start page loaded) and let the answer come: the
+/// sleeping window has to be woken. `widths`: the window's before and after
+/// the hook is set.
+fn a_start_page_is_woken(what: &str, routes: &[(&str, &str, &str)], widths: [usize; 2]) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let (port, seen, release) = serve_gated(routes, "/late");
+    let url = format!("http://127.0.0.1:{port}/page.html");
+    let mut browser = mb_page::state::initial_state_with(Some(url), true);
+    browser.address_bar_focused = false;
+    let input = mb_page::input::WindowInput::default();
+    let paint = |browser: &mut BrowserState, width: usize| {
+        for _ in 0..20 {
+            let _ = browser.display_list(width, 600, &input);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    };
+    paint(&mut browser, widths[0]);
+    let wakes = Arc::new(AtomicUsize::new(0));
+    let counter = wakes.clone();
+    browser.set_navigation_wake(Arc::new(move || {
+        counter.fetch_add(1, Ordering::SeqCst);
+    }));
+    for _ in 0..50 {
+        paint(&mut browser, widths[1]);
+        if fetches(&seen, "/late") == 1 {
+            break;
+        }
+    }
+    paint(&mut browser, widths[1]);
+    assert_eq!(fetches(&seen, "/late"), 1, "{what}");
+    assert_eq!(browser.next_frame_delay(0), None, "asleep: {what}");
+    let before = wakes.load(Ordering::SeqCst);
+    release.send(()).unwrap();
+    for _ in 0..1000 {
+        if wakes.load(Ordering::SeqCst) > before {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    panic!("the window sleeps on: {what}");
+}
+
+#[test]
+fn what_the_start_page_asked_for_wakes_a_window_that_came_later() {
+    let svg = "<svg xmlns='http://www.w3.org/2000/svg' width='9' height='9'></svg>";
+    let picture = ("/late", "image/svg+xml", svg);
+    let html = |body| ("/page.html", HTML, body);
+    a_start_page_is_woken(
+        "a document's picture",
+        &[picture, html("<html><body><img src='/late'></body></html>")],
+        [500, 500],
+    );
+    a_start_page_is_woken(
+        "a script's navigation",
+        &[
+            ("/late", HTML, "<html><body>next</body></html>"),
+            html(
+                "<html><body><a id=a href='/late'>go</a>\
+                 <script>document.getElementById('a').click();</script></body></html>",
+            ),
+        ],
+        [500, 500],
+    );
+    // Its frame was there before the hook; a wider window wants another
+    // picture in it.
+    a_start_page_is_woken(
+        "a frame's picture",
+        &[
+            picture,
+            ("/small", "image/svg+xml", svg),
+            html("<html><body><iframe src='/in.html' style='width:50%'></iframe></body></html>"),
+            (
+                "/in.html",
+                HTML,
+                "<html><body><img srcset='/small 300w, /late 900w' sizes='100vw'></body></html>",
+            ),
+        ],
+        [500, 1600],
+    );
+    a_start_page_is_woken(
+        "a frame's document",
+        &[
+            ("/late", HTML, "<html><body>in</body></html>"),
+            html("<html><body><iframe src='/late'></iframe></body></html>"),
+        ],
+        [500, 500],
     );
 }

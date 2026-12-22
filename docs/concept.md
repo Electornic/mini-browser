@@ -161,7 +161,7 @@
 | `navigation_blocked` | `--allow-origin` 목록 밖 이동 |
 | `unsupported_key` | `press` 지원 목록 밖 |
 | `browser_closed` | 사람이 관전 창을 닫음 |
-| `engine_crashed` | 엔진 패닉 → 새 BrowserState 로 복구됨 ([종료·오류 처리](#종료오류-처리)) |
+| `engine_crashed` | 엔진 패닉 → 새 BrowserState 로 복구됨. 그 페이지가 다시 패닉하면 빈 페이지이고, 문구가 그렇게 말한다 ([종료·오류 처리](#종료오류-처리)) |
 
 ## 관찰 (Observation)
 
@@ -1093,7 +1093,7 @@ stdio, headless                          stdio, --window (macOS: winit 은 메�
 - **stdin EOF / 클라이언트 종료** → 진행 중 명령 취소, 로그 flush, 창 닫고 종료.
 - **사람이 창을 닫음 (`--window`)** → 브라우저 종료로 간주. 이후 tool 호출은 `browser_closed`, 클라이언트 연결이 끊기면 프로세스 종료.
 - **settle 타임아웃** → 5초 후 그 시점 상태로 응답, `settled: false`.
-- **엔진 패닉** → 명령 실행을 `catch_unwind` 로 감싼다. 패닉이 잡히면 **그 `BrowserState` 는 버리고**(불변식이 깨졌을 수 있음) 새로 만든 뒤 마지막 URL 을 다시 로드하고, 해당 명령은 `engine_crashed` 로 응답한다. 패닉이 QuickJS(C) 콜백 경계를 넘으면 unwind 할 수 없어 프로세스가 abort 될 수 있다 — 그 경우 클라이언트는 연결 끊김을 보고, Claude Code 가 서버를 다시 띄운다. (현재 workspace 는 `panic = "unwind"` 기본값. `panic = "abort"` 로 바꾸지 말 것.)
+- **엔진 패닉** → 명령 실행을 `catch_unwind` 로 감싼다. 패닉이 잡히면 **그 `BrowserState` 는 버리고**(불변식이 깨졌을 수 있음) 새로 만든 뒤 마지막 URL 을 다시 로드하고, 해당 명령은 `engine_crashed` 로 응답한다. 패닉이 QuickJS(C) 콜백 경계를 넘으면 unwind 할 수 없어 프로세스가 abort 될 수 있다 — 그 경우 클라이언트는 연결 끊김을 보고, Claude Code 가 서버를 다시 띄운다. (현재 workspace 는 `panic = "unwind"` 기본값. `panic = "abort"` 로 바꾸지 말 것.) 다시 여는 것도 `catch_unwind` 안이다 — 그 페이지가 엔진을 또 패닉시키면 빈 브라우저로 남는다(`Worker::rebuild`). 크기는 `--viewport` 가 아니라 지금 창의 크기다 — 그 크기에서만 나는 패닉이 다음 프레임(안 잡음)으로 넘어가지 않게.
 
 ### stdout 규칙 (중요)
 

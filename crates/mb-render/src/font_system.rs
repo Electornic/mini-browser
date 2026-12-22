@@ -4,8 +4,9 @@
 // reloads on navigation propagate. The SwashCache lives as long as the
 // FontSystem because its keys reference font ids inside that database.
 
+use std::borrow::Cow;
 use std::hash::{Hash, Hasher};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 
 use cosmic_text::{
     FontSystem, SwashCache,
@@ -29,6 +30,94 @@ pub fn shared_swash_cache() -> Option<&'static Mutex<SwashCache>> {
     SHARED_SWASH_CACHE.get()
 }
 
+/// Hold a shared slot, also after a panic while it was held. The slots
+/// outlive the browser that panicked: a rebuilt one would otherwise paint
+/// every page in the 7x7 test font until the process ends. What a shaping
+/// run leaves behind is scratch space the next run clears, and caches.
+pub fn hold<T>(slot: &Mutex<T>) -> MutexGuard<'_, T> {
+    slot.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// `text` for cosmic-text, which asserts that all paragraphs of a line run
+/// the same way: `abc`, U+2029 and Hebrew in one text node panicked. In
+/// such a line the separators become characters that don't end a paragraph
+/// but let the line break; every other line stays as it is. The stand-ins
+/// are as long in UTF-8: glyphs keep their offsets into `text`, except that
+/// one may start inside a U+0085 (two spaces).
+pub fn one_paragraph(text: &str) -> Cow<'_, str> {
+    let ends = |c| matches!(c, '\u{1c}'..='\u{1e}' | '\u{85}' | '\u{2029}');
+    if !text.contains(ends) || !text.contains(right_to_left) {
+        return Cow::Borrowed(text);
+    }
+    let mut out = String::with_capacity(text.len());
+    // cosmic-text splits lines at CR and LF itself.
+    for line in text.split_inclusive(['\n', '\r']) {
+        let mut ways = line
+            .trim_end_matches(['\n', '\r'])
+            .split_terminator(ends)
+            .map(runs_right_to_left);
+        let first = ways.next();
+        if ways.all(|way| way.is_some() && Some(way) == first) {
+            out.push_str(line);
+            continue;
+        }
+        for c in line.chars() {
+            match c {
+                '\u{1c}'..='\u{1e}' => out.push(' '),
+                '\u{85}' => out.push_str("  "),
+                '\u{2029}' => out.push('\u{2028}'),
+                _ => out.push(c),
+            }
+        }
+    }
+    Cow::Owned(out)
+}
+
+/// Which way a paragraph runs: its first letter's (UAX #9 P2, P3), or left
+/// to right without one. `None` when a character this doesn't know comes
+/// first: not every one is listed, but a listed one is right.
+fn runs_right_to_left(paragraph: &str) -> Option<bool> {
+    for c in paragraph.chars() {
+        match c {
+            '\u{5d0}'..='\u{5ea}' | '\u{620}'..='\u{64a}' | '\u{671}'..='\u{6d3}' | '\u{200f}' => {
+                return Some(true);
+            }
+            'A'..='Z'
+            | 'a'..='z'
+            | '\u{c0}'..='\u{d6}'
+            | '\u{d8}'..='\u{f6}'
+            | '\u{f8}'..='\u{2b8}'
+            | '\u{388}'..='\u{3f5}'
+            | '\u{400}'..='\u{481}'
+            | '\u{200e}'
+            | '\u{3041}'..='\u{3096}'
+            | '\u{30a1}'..='\u{30fa}'
+            | '\u{3400}'..='\u{4dbf}'
+            | '\u{4e00}'..='\u{9fff}'
+            | '\u{ac00}'..='\u{d7a3}' => return Some(false),
+            // Digits, spaces, punctuation, embeddings, pictures.
+            '\0'..='\u{a9}'
+            | '\u{ab}'..='\u{b4}'
+            | '\u{b6}'..='\u{b9}'
+            | '\u{bb}'..='\u{bf}'
+            | '\u{2010}'..='\u{2027}'
+            | '\u{202a}'..='\u{202e}'
+            | '\u{3001}'..='\u{3004}'
+            | '\u{3008}'..='\u{3011}'
+            | '\u{1f300}'..='\u{1f64f}' => {}
+            _ => return None,
+        }
+    }
+    Some(false)
+}
+
+/// Whether `c` can make a paragraph run right to left: the blocks of the
+/// right-to-left scripts and U+200F.
+pub(crate) fn right_to_left(c: char) -> bool {
+    matches!(c, '\u{590}'..='\u{8ff}' | '\u{200f}' | '\u{fb1d}'..='\u{fdff}'
+        | '\u{fe70}'..='\u{feff}' | '\u{10800}'..='\u{10fff}' | '\u{1e800}'..='\u{1efff}')
+}
+
 /// The installed font set, as one number (0 before the first install):
 /// text laid out with one set measures differently with another, so a
 /// layout cache keyed by the style tree also keys on this (compat round 9
@@ -36,7 +125,7 @@ pub fn shared_swash_cache() -> Option<&'static Mutex<SwashCache>> {
 pub fn fonts_key() -> u64 {
     LAST_FONT_HASH
         .get()
-        .and_then(|slot| slot.lock().ok().and_then(|guard| *guard))
+        .and_then(|slot| *hold(slot))
         .unwrap_or(0)
 }
 
@@ -152,10 +241,7 @@ fn install_shared_font_system(font_data: &[Vec<u8>], macos_fallbacks: &[Vec<u8>]
     // swap — a multi-hundred-ms first-paint cost on text-heavy pages.
     let new_hash = compute_font_hash(font_data, macos_fallbacks);
     let last_hash_slot = LAST_FONT_HASH.get_or_init(|| Mutex::new(None));
-    if let Ok(guard) = last_hash_slot.lock()
-        && *guard == Some(new_hash)
-        && SHARED_FONT_SYSTEM.get().is_some()
-    {
+    if *hold(last_hash_slot) == Some(new_hash) && SHARED_FONT_SYSTEM.get().is_some() {
         // Identical content + FontSystem already initialised →
         // nothing to do. Skip the FontSystem rebuild and leave
         // the swash glyph cache untouched.
@@ -170,14 +256,10 @@ fn install_shared_font_system(font_data: &[Vec<u8>], macos_fallbacks: &[Vec<u8>]
     for bytes in macos_fallbacks {
         fs.db_mut().load_font_data(bytes.clone());
     }
-    if let Ok(mut guard) = last_hash_slot.lock() {
-        *guard = Some(new_hash);
-    }
+    *hold(last_hash_slot) = Some(new_hash);
     match SHARED_FONT_SYSTEM.get() {
         Some(slot) => {
-            if let Ok(mut guard) = slot.lock() {
-                *guard = fs;
-            }
+            *hold(slot) = fs;
         }
         None => {
             let _ = SHARED_FONT_SYSTEM.set(Mutex::new(fs));
@@ -189,9 +271,7 @@ fn install_shared_font_system(font_data: &[Vec<u8>], macos_fallbacks: &[Vec<u8>]
     // place — SwashCache exposes no `clear` API.
     match SHARED_SWASH_CACHE.get() {
         Some(slot) => {
-            if let Ok(mut guard) = slot.lock() {
-                *guard = SwashCache::new();
-            }
+            *hold(slot) = SwashCache::new();
         }
         None => {
             let _ = SHARED_SWASH_CACHE.set(Mutex::new(SwashCache::new()));
