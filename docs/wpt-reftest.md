@@ -291,7 +291,7 @@ float 실패를 원인별로 묶다가 나왔다: **`<br>` 이 줄을 바꾸지 
 
 **안 하는 것**: 옆에 안 들어가 내려간 상자가 float 와의 여백 겹침을 끊는 것(`new-fc-separates-from-float-2`·`-3`), 높이가 다른 자리를 찾는 다시 배치는 두 겹까지만(`MAX_NESTED_RETRIES`), `shape-outside`, 세로 쓰기·rtl.
 
-**기본 폴더 밖**(2026-12-22, 레이아웃에 닿는 폴더 14,133개를 main 과 비교): 새로 통과 105, 새로 깨짐 10. 처음에는 더 깨졌고 그것으로 찾은 것 — `contain: layout`/`paint`·`container-type`·다단(`columns`)도 서식 맥락을 만든다, `clear` 로 내려간 빈 상자와 겹친 여백은 부모 안에 남는다, `line-height: 0` 인 줄도 위아래 여백을 가른다. 남은 10개는 우리가 안 하는 기능이라 main 에서 우연히 맞던 것 8개(다단 나누기 `multicol-fill-balance-036`·`widows-orphans-021`, `margin-trim` `multicol-spanner-003`, 가로 `sticky` `position-sticky-margins-003`·`left-002`·`-003`·`right-002`·`-003`), 둘 다 흰 그림이라 BLANK 가 된 것 1개(`max-content-with-float-scrollable-descendant` — 높이 0 이 맞다), 혼자 돌리면 통과하는 오락가락 1개(`fieldset-element-002`)다.
+**기본 폴더 밖**(2026-12-22, 레이아웃에 닿는 폴더 14,133개를 main 과 비교): 새로 통과 112(글 안의 줄바꿈이 줄을 끝내게 한 뒤 `css-text` 등에서 7), 새로 깨짐 11. 처음에는 더 깨졌고 그것으로 찾은 것 — `contain: layout`/`paint`·`container-type`·다단(`columns`)도 서식 맥락을 만든다, `clear` 로 내려간 빈 상자와 겹친 여백은 부모 안에 남는다, `line-height: 0` 인 줄도 위아래 여백을 가른다. 남은 11개는 우리가 안 하는 기능이라 main 에서 우연히 맞던 것 8개(다단 나누기 `multicol-fill-balance-036`·`widows-orphans-021`, `margin-trim` `multicol-spanner-003`, 가로 `sticky` `position-sticky-margins-003`·`left-002`·`-003`·`right-002`·`-003`), 둘 다 흰 그림이라 BLANK 가 된 것 1개(`max-content-with-float-scrollable-descendant` — 높이 0 이 맞다), 혼자 돌리면 통과하는 오락가락 2개(`fieldset-element-001`·`text-overflow-ellipsis-textarea-with-caret`)다.
 
 **실사이트 영향**: 이번 묶음 중 가장 크다. 정보 상자·그림을 float 로 둔 본문(위키류), 옛 2단 배치(본문 `overflow: hidden` + float 사이드바), clearfix 없이 float 만 든 목록에서 줄바꿈·상자 폭·페이지 높이가 달라진다(Chrome 쪽으로). clearfix 없이 float 가 새는 페이지는 부모 높이가 줄어 뒤 내용이 올라온다 — Chrome 도 그렇다.
 
