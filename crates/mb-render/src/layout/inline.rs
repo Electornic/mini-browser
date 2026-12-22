@@ -712,9 +712,9 @@ thread_local! {
     static INLINE_SIZE_MEMO: std::cell::RefCell<Option<InlineSizeMemo>> =
         const { std::cell::RefCell::new(None) };
 
-    /// [`line_ends_inside`]'s answers of the same pass (empty outside
+    /// [`breaks_inside`]'s answers of the same pass (empty outside
     /// one).
-    static LINE_ENDS_MEMO: std::cell::RefCell<std::collections::HashMap<super::BoxKey, LineEnds>> =
+    static BREAKS_MEMO: std::cell::RefCell<std::collections::HashMap<super::BoxKey, bool>> =
         std::cell::RefCell::new(std::collections::HashMap::new());
 }
 
@@ -736,18 +736,18 @@ thread_local! {
 pub(super) fn with_inline_size_memo<R>(pass: impl FnOnce() -> R) -> R {
     struct Restore(
         Option<InlineSizeMemo>,
-        std::collections::HashMap<super::BoxKey, LineEnds>,
+        std::collections::HashMap<super::BoxKey, bool>,
     );
     impl Drop for Restore {
         fn drop(&mut self) {
             let outer = self.0.take();
             INLINE_SIZE_MEMO.with(|memo| *memo.borrow_mut() = outer);
             let ends = std::mem::take(&mut self.1);
-            LINE_ENDS_MEMO.with(|memo| *memo.borrow_mut() = ends);
+            BREAKS_MEMO.with(|memo| *memo.borrow_mut() = ends);
         }
     }
     let outer = INLINE_SIZE_MEMO.with(|memo| memo.borrow_mut().replace(InlineSizeMemo::new()));
-    let ends = LINE_ENDS_MEMO.with(|memo| std::mem::take(&mut *memo.borrow_mut()));
+    let ends = BREAKS_MEMO.with(|memo| std::mem::take(&mut *memo.borrow_mut()));
     let _restore = Restore(outer, ends);
     pass()
 }
@@ -1031,17 +1031,24 @@ fn natural_children_width(node: &StyledNode, available_width: f32) -> f32 {
             .map(item_width)
             .sum::<f32>();
     }
-    let mut lines = MeasuredLines::flowing();
+    // A percentage of the width it helps to find is 0.
+    let indent = text_indent(node, 0.0);
     if uses_inline_flow(node) {
+        let mut lines = MeasuredLines::flowing(indent);
         lines.add(&node.children, available_width);
         return lines.width();
     }
     // The floats since the last block child: a block beside them that
     // starts a formatting context doesn't share their room.
     let mut floats_width = 0.0;
+    let mut lines = MeasuredLines::flowing(0.0);
+    let mut first_in_flow = true;
     for group in group_block_children(&node.children) {
         match group {
             BlockChild::InlineRun(range) => {
+                if std::mem::take(&mut first_in_flow) {
+                    lines.line += indent;
+                }
                 lines.add(&node.children[range], available_width);
             }
             BlockChild::Single(i) => {
@@ -1050,11 +1057,12 @@ fn natural_children_width(node: &StyledNode, available_width: f32) -> f32 {
                     continue;
                 }
                 if has_float(child) {
-                    let width = inline_total_size(child, available_width).width;
+                    let width = inline_total_size(child, available_width).width.max(0.0);
                     floats_width += width;
                     lines.line += width;
                 } else {
                     lines.end_line();
+                    first_in_flow = false;
                     let beside = !super::block::in_parent_flow_context(child)
                         && super::floats::clears(child).is_none();
                     let width = block_flow_outer_width(child, available_width)
@@ -1073,7 +1081,7 @@ fn natural_children_width(node: &StyledNode, available_width: f32) -> f32 {
 /// element ends the line the element is on (`a<b>b<br>c</b>d` is `ab` and
 /// `cd`).
 #[derive(Default)]
-struct MeasuredLines {
+struct MeasuredLines<'a> {
     /// The widest line that ended, and all their heights.
     widest: f32,
     above: f32,
@@ -1083,8 +1091,9 @@ struct MeasuredLines {
     line_height: f32,
     /// Something is on it.
     has_content: bool,
-    /// It ends with a collapsible space, this wide.
-    trailing_space: Option<f32>,
+    /// The text it ends with and its width, when that ends with a
+    /// collapsible space.
+    trailing_space: Option<(&'a StyledNode, String, f32)>,
     /// Measured as line boxes lay it out (`line_flow`): the white space at a
     /// line's start and end collapses away, and the newlines in `pre*` text
     /// end lines too. Not where the content is laid out as one box
@@ -1093,15 +1102,16 @@ struct MeasuredLines {
     flows: bool,
 }
 
-impl MeasuredLines {
-    fn flowing() -> Self {
+impl<'a> MeasuredLines<'a> {
+    fn flowing(indent: f32) -> Self {
         Self {
             flows: true,
+            line: indent,
             ..Self::default()
         }
     }
 
-    fn add(&mut self, children: &[StyledNode], parent_width: f32) {
+    fn add(&mut self, children: &'a [StyledNode], parent_width: f32) {
         for child in children.iter().filter(|child| takes_inline_space(child)) {
             if self.flows
                 && let NodeType::Text(raw) = &child.node_type
@@ -1109,13 +1119,14 @@ impl MeasuredLines {
                 self.text(child, raw);
                 continue;
             }
-            // A float is a box of its own beside the line, whatever is in it.
-            let ends = line_ends_inside(child);
-            if !has_float(child)
-                && (ends.breaks
-                    || self.flows
-                        && (ends.newlines || super::line_flow::flows_through(child, parent_width)))
-            {
+            // Line boxes go on inside the elements they flow through; any
+            // other is one box on them, whatever ends a line in it.
+            let goes_on_inside = if self.flows {
+                !has_float(child) && super::line_flow::flows_through(child, parent_width)
+            } else {
+                breaks_inside(child)
+            };
+            if goes_on_inside {
                 let edges = ["margin", "border", "padding"]
                     .map(|name| edge_sizes(child, name, parent_width));
                 self.line += edges.iter().map(|edge| edge.left).sum::<f32>();
@@ -1124,36 +1135,46 @@ impl MeasuredLines {
                 continue;
             }
             let size = inline_total_size(child, parent_width);
-            self.line += size.width;
             self.line_height = self.line_height.max(size.height);
+            if has_float(child) {
+                // Beside the line. Its negative margins take no room from
+                // the text.
+                self.line += size.width.max(0.0);
+                continue;
+            }
+            self.line += size.width;
             if is_forced_break(child) {
                 self.end_line();
-            } else if !has_float(child) {
-                self.has_content = true;
-                self.trailing_space = None;
+            } else {
+                self.put_content();
             }
         }
     }
 
+    /// Something that isn't collapsible text is on the line: the spaces
+    /// around it stay.
+    fn put_content(&mut self) {
+        self.has_content = true;
+        self.trailing_space = None;
+    }
+
     /// A text on the lines: what is left of it once its spaces collapsed
     /// with what is there (as `line_flow`'s `drop_collapsed_start`).
-    fn text(&mut self, node: &StyledNode, raw: &str) {
+    fn text(&mut self, node: &'a StyledNode, raw: &str) {
         if let Some(rows) = super::line_flow::rows_of(node, raw) {
             for (index, row) in rows.split('\n').enumerate() {
                 if index > 0 {
                     self.end_line();
                 }
                 self.line += measure_inline_text(node, row);
-                self.has_content = true;
-                self.trailing_space = None;
+                self.put_content();
             }
             return;
         }
         let text = collapsed_text(node, raw);
         if !super::line_flow::collapsible_text(node) {
             self.line += measure_inline_text(node, &text);
-            self.has_content = true;
-            self.trailing_space = None;
+            self.put_content();
             return;
         }
         let text = if !self.has_content || self.trailing_space.is_some() {
@@ -1165,17 +1186,10 @@ impl MeasuredLines {
             return;
         }
         let width = measure_inline_text(node, text);
-        let kept = text.trim_end_matches(' ');
-        self.trailing_space = (kept.len() < text.len()).then(|| {
-            let kept = if kept.is_empty() {
-                0.0
-            } else {
-                measure_inline_text(node, kept)
-            };
-            (width - kept).max(0.0)
-        });
         self.line += width;
-        self.has_content = true;
+        self.put_content();
+        // Measured without it only where the line ends there.
+        self.trailing_space = text.ends_with(' ').then(|| (node, text.to_string(), width));
     }
 
     fn end_line(&mut self) {
@@ -1188,7 +1202,16 @@ impl MeasuredLines {
 
     /// The open line's width, without the space it ends with.
     fn open_line(&self) -> f32 {
-        self.line - self.trailing_space.unwrap_or(0.0)
+        let Some((node, text, width)) = &self.trailing_space else {
+            return self.line;
+        };
+        let kept = text.trim_end_matches(' ');
+        let kept = if kept.is_empty() {
+            0.0
+        } else {
+            measure_inline_text(node, kept)
+        };
+        self.line - (width - kept).max(0.0)
     }
 
     /// The widest line. (The only one as it is: negative margins can make
@@ -1202,48 +1225,39 @@ impl MeasuredLines {
     }
 }
 
-/// What ends a line inside an element.
-#[derive(Clone, Copy, Default)]
-struct LineEnds {
-    breaks: bool,
-    newlines: bool,
-}
-
-/// Whether a plain inline element has a `<br>` in it, or a newline its text
-/// keeps, at any depth of plain inline elements.
+/// Whether a plain inline element has a `<br>` in it, at any depth of plain
+/// inline elements.
 ///
 /// Each measured ancestor asks again: remembered for the pass, or a chain
 /// of nested elements would be walked once per level.
-fn line_ends_inside(node: &StyledNode) -> LineEnds {
-    if node.children.is_empty() || !is_splittable_inline(node) || !takes_inline_space(node) {
-        return LineEnds::default();
+fn breaks_inside(node: &StyledNode) -> bool {
+    if node.children.is_empty()
+        || !is_splittable_inline(node)
+        || !takes_inline_space(node)
+        || has_float(node)
+    {
+        return false;
     }
     let key = super::BoxKey::of(node);
-    let known = LINE_ENDS_MEMO.with(|memo| memo.borrow().get(&key).copied());
+    let known = BREAKS_MEMO.with(|memo| memo.borrow().get(&key).copied());
     if let Some(known) = known {
         return known;
     }
-    let mut ends = LineEnds::default();
-    for child in &node.children {
-        let inside = line_ends_inside(child);
-        ends.breaks |= inside.breaks || is_forced_break(child);
-        ends.newlines |= inside.newlines || keeps_a_newline(child);
-    }
+    let breaks = node
+        .children
+        .iter()
+        .any(|child| is_forced_break(child) || breaks_inside(child));
     if INLINE_SIZE_MEMO.with(|memo| memo.borrow().is_some()) {
-        LINE_ENDS_MEMO.with(|memo| memo.borrow_mut().insert(key, ends));
+        BREAKS_MEMO.with(|memo| memo.borrow_mut().insert(key, breaks));
     }
-    ends
-}
-
-fn keeps_a_newline(node: &StyledNode) -> bool {
-    matches!(&node.node_type, NodeType::Text(raw) if super::line_flow::rows_of(node, raw).is_some())
+    breaks
 }
 
 /// The max-content width of inline content: its widest line, as line boxes
-/// lay it out.
-pub(super) fn max_content_width_of_lines(children: &[StyledNode]) -> f32 {
+/// lay it out, the first one `indent` in.
+pub(super) fn max_content_width_of_lines(children: &[StyledNode], indent: f32) -> f32 {
     with_intrinsic_probe(true, || {
-        let mut lines = MeasuredLines::flowing();
+        let mut lines = MeasuredLines::flowing(indent);
         lines.add(children, super::MAX_CONTENT_WIDTH);
         lines.width().max(0.0)
     })

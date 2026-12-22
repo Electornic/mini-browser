@@ -542,7 +542,7 @@ impl<'a> Packer<'a> {
         for item in self.current.items.iter().rev() {
             let (node, text, width) = match item {
                 Item::Text { node, text, width } => (node, text, width),
-                Item::Close(_) | Item::Float(_) | Item::LowerFloat(..) => continue,
+                Item::Open(..) | Item::Close(_) | Item::Float(_) | Item::LowerFloat(..) => continue,
                 _ => break,
             };
             let text = match (text, &node.node_type) {
@@ -671,9 +671,14 @@ impl<'a> Packer<'a> {
             if let Some(w) = width_within(node, text, room + FIT_EPSILON) {
                 return self.push_text(node, (!whole).then(|| text.to_string()), w);
             }
-            if self.has_content && collapsible_text(node) && text.trim_matches(' ').is_empty() {
-                // Only a space, past the line's end: it hangs there (CSS
-                // Text 3 §4.1.2) and makes no line of its own.
+            let kept = text.trim_end_matches(' ');
+            if kept.len() < text.len()
+                && (kept.is_empty() || width_within(node, kept, room + FIT_EPSILON).is_some())
+            {
+                // Only the space it ends with is past the line's end: it
+                // hangs there (CSS Text 3 §4.1.2). Asked here, not of the
+                // shaper: in a box shrunk to its content the rest fits to
+                // the last bit of a float.
                 let w = measure_inline_text(node, text);
                 return self.push_text(node, (!whole).then(|| text.to_string()), w);
             }
@@ -845,6 +850,18 @@ impl<'a> Packer<'a> {
         word.len()
     }
 
+    /// Whether `text`, too wide for the current line, fits it all the same:
+    /// a space it starts with may collapse away, and one it ends with hangs.
+    fn fits_without_its_spaces(&self, node: &StyledNode, text: &str) -> bool {
+        if !collapsible_text(node) || !(text.starts_with(' ') || text.ends_with(' ')) {
+            return false;
+        }
+        let kept = self.drop_collapsed_start(node, text).unwrap_or(text);
+        let kept = kept.trim_end_matches(' ');
+        kept.is_empty()
+            || self.current.width + measure_inline_text(node, kept) <= self.width + FIT_EPSILON
+    }
+
     /// `nowrap` / `pre*` text, or text without the font system: one box
     /// that wraps inside itself, as before 3g — except that a wrapped line
     /// still drops its leading white space.
@@ -854,14 +871,10 @@ impl<'a> Packer<'a> {
         let before = self.line_so_far();
         self.fit(super::inline::inline_line_height_px(node));
         let mut w = super::inline::inline_total_size(node, self.base).width;
-        // The space it starts with may collapse away, the one it ends with
-        // hangs: it fits without them.
-        let mut needs = w;
-        if collapsible_text(node) && (text.starts_with(' ') || text.ends_with(' ')) {
-            let kept = self.drop_collapsed_start(node, &text).unwrap_or(&text);
-            needs = needs.min(measure_inline_text(node, kept.trim_end_matches(' ')));
-        }
-        if self.may_break() && self.current.width + needs > self.width + FIT_EPSILON {
+        if self.may_break()
+            && self.current.width + w > self.width + FIT_EPSILON
+            && !self.fits_without_its_spaces(node, &text)
+        {
             self.break_line_before(before);
             self.fit(super::inline::inline_line_height_px(node));
         }
@@ -1063,7 +1076,11 @@ fn trim_line_end(line: &mut Line<'_>) {
         let Item::Text { node, text, width } = item else {
             if matches!(
                 item,
-                Item::Close(_) | Item::Break(_) | Item::Float(_) | Item::LowerFloat(..)
+                Item::Open(..)
+                    | Item::Close(_)
+                    | Item::Break(_)
+                    | Item::Float(_)
+                    | Item::LowerFloat(..)
             ) {
                 continue;
             }
@@ -1077,6 +1094,10 @@ fn trim_line_end(line: &mut Line<'_>) {
             (None, NodeType::Text(raw)) => collapsed_text(node, raw),
             (None, _) => return,
         };
+        if current.is_empty() {
+            // It collapsed to nothing: the line ends with what is before it.
+            continue;
+        }
         let trimmed = current.trim_end_matches(' ');
         if trimmed.len() == current.len() {
             return;

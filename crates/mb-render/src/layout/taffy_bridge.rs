@@ -42,7 +42,9 @@ use crate::css::{GridLine, TrackBreadth, TrackSize, Unit, Value};
 use crate::dom::NodeType;
 use crate::style::StyledNode;
 
-use super::block::{MarginSet, first_child_top_margin, last_child_bottom_margin, layout_block_box};
+use super::block::{
+    MarginSet, first_child_top_margin, last_child_bottom_margin, layout_block_box, text_indent,
+};
 use super::inline::{
     BlockChild, LineStyle, group_block_children, inline_block_shrink_to_fit_width,
     layout_inline_run, line_style_for, max_content_width_of_lines, text_item, uses_inline_flow,
@@ -768,10 +770,7 @@ impl NodeBoundary {
                 line_style,
                 indent,
             } => {
-                let indent = indent
-                    .as_ref()
-                    .and_then(super::properties::length_like_of)
-                    .map_or(0.0, |length| length.resolve(parent_width));
+                let indent = indent_px(indent, parent_width);
                 let (boxes, height) =
                     layout_inline_run(children, 0.0, 0.0, parent_width, *line_style, indent);
                 LayoutBox {
@@ -989,11 +988,15 @@ fn measure_boundary(
             // Not from the boxes: the probe's keep the white space that
             // collapses away at a line's ends, and show no line that ends
             // inside an inline element.
-            max_content_width_of_lines(match &boundary.content {
-                BoundaryContent::Node(node) => &node.children,
-                BoundaryContent::InlineRun { children, .. } => children,
-                BoundaryContent::Natural(_) => &[],
-            })
+            match &boundary.content {
+                BoundaryContent::Node(node) => {
+                    max_content_width_of_lines(&node.children, text_indent(node, 0.0))
+                }
+                BoundaryContent::InlineRun {
+                    children, indent, ..
+                } => max_content_width_of_lines(children, indent_px(indent, 0.0)),
+                BoundaryContent::Natural(size) => size.width,
+            }
         } else {
             // The lines' span, not their right edge: `text-align: center` /
             // `right` puts them in the middle / at the end of the proxy
@@ -1036,6 +1039,14 @@ fn measure_boundary(
         width: (outer.width - margin_w).max(0.0),
         height: (outer.height - margin_h).max(0.0),
     }
+}
+
+/// An inline run's `text-indent` in a container `width` wide.
+fn indent_px(indent: &Option<Value>, width: f32) -> f32 {
+    indent
+        .as_ref()
+        .and_then(super::properties::length_like_of)
+        .map_or(0.0, |length| length.resolve(width))
 }
 
 /// The width a boundary leaf is laid out at for taffy's max-content probe:

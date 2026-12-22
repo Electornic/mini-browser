@@ -863,3 +863,102 @@ fn an_inline_around_a_shrunk_box_is_one_line_tall() {
     );
     assert_eq!(rects(&layout, "t")[0].height, LINE);
 }
+
+/// How tall `content` is in a box of `style` shrunk to it, and in one with
+/// all the room it wants.
+fn heights_shrunk_and_wide(style: &str, content: &str) -> (Rect, Rect) {
+    let layout = lay_out(
+        &format!(
+            "<div id=t style=\"{style}\">{content}</div>\
+             <div id=w style=\"display: flow-root; width: 700px; clear: both\">{content}</div>"
+        ),
+        ".n { white-space: nowrap; } .f { float: left; } .r { float: right; } \
+         .i { display: inline-block; } .a { position: absolute; } .p { padding: 0 3px; } \
+         img { width: 30px; height: 10px; }",
+    );
+    (rects(&layout, "t")[0], rects(&layout, "w")[0])
+}
+
+#[test]
+fn a_box_shrunk_to_its_content_has_room_for_all_of_it() {
+    for content in [
+        // A second space that collapses away after `nowrap` text.
+        "<a class=n><b>N</b> <u>menu </u> </a>",
+        // An inline laid out as one box keeps its spaces, a `<br>` in it
+        // or not; what follows is beside it.
+        "<u> foo bar <br> subtitle here <u class=a>z</u></u>",
+        "x <sup> y <br> z </sup>tail",
+        // A float takes the place of a space before it, in the same element
+        // or not.
+        "notice <a><u class=r>more</u></a>",
+        // Its negative margins take none from the text.
+        "<u class=f style=\"width: 50px; margin-right: -100px\">a</u>hello world",
+        // The width sums to another last bit than the line does.
+        "<sup>메뉴</sup>메뉴 ",
+    ] {
+        for style in [
+            "position: absolute",
+            "float: left",
+            "white-space: nowrap; float: left",
+        ] {
+            let (shrunk, wide) = heights_shrunk_and_wide(style, content);
+            assert_eq!(shrunk.height, wide.height, "{style} {content}: {shrunk:?}");
+            let flex = lay_out(
+                &format!("<div style=\"display: flex\"><div id=t>{content}</div></div>"),
+                ".n { white-space: nowrap; } .f { float: left; } .r { float: right; } \
+                 .a { position: absolute; }",
+            );
+            assert_eq!(rects(&flex, "t")[0].height, wide.height, "{content}");
+        }
+    }
+    let (shrunk, wide) = heights_shrunk_and_wide("position: absolute; text-indent: 5px", " 메뉴 ");
+    assert_eq!(shrunk.height, wide.height, "{shrunk:?}");
+    let (bare, _) = heights_shrunk_and_wide("position: absolute", "메뉴");
+    assert!(close(shrunk.width, bare.width + 5.0), "{shrunk:?}");
+}
+
+/// The measure and the line boxes agree on any mix: nothing goes to a line
+/// more than it would with room to spare.
+#[test]
+fn random_content_takes_no_line_more_in_a_box_shrunk_to_it() {
+    struct Random(u64);
+    impl Random {
+        fn below(&mut self, n: usize) -> usize {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            (self.0 % n as u64) as usize
+        }
+    }
+    fn content(random: &mut Random, depth: usize) -> String {
+        let mut out = String::new();
+        for _ in 0..1 + random.below(4) {
+            match random.below(if depth > 2 { 6 } else { 12 }) {
+                0..=2 => out += " ",
+                3 | 4 => out += ["foo", "ab c", "메뉴", " x "][random.below(4)],
+                5 => out += "<img>",
+                kind => {
+                    let class = ["", "n", "p", "f", "r", "i"][kind - 6];
+                    let tag = if random.below(8) == 0 { "sup" } else { "u" };
+                    let inside = content(random, depth + 1);
+                    out += &format!("<{tag} class=\"{class}\">{inside}</{tag}>");
+                }
+            }
+        }
+        out
+    }
+    let mut random = Random(88_172_645_463_325_252);
+    for index in 0..600 {
+        let content = content(&mut random, 0);
+        let style = [
+            "position: absolute",
+            "float: left",
+            "text-indent: 7px; float: left",
+        ][index % 3];
+        let (shrunk, wide) = heights_shrunk_and_wide(style, &content);
+        assert!(
+            shrunk.height <= wide.height + 0.5,
+            "{style} {content}: {shrunk:?} for {wide:?}"
+        );
+    }
+}
