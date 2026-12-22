@@ -87,6 +87,7 @@ pub enum BoxPosition {
 }
 
 mod activation;
+pub(crate) mod canvas;
 mod computed_style;
 mod console;
 mod cookie;
@@ -273,6 +274,8 @@ pub struct JsRuntime {
     requests: requests::SharedRequests,
     /// Sheets kept per `<link>` (round 5 3c — `links.rs`).
     link_sheets: links::SharedLinkSheets,
+    /// The document's `<canvas>` bitmaps (`canvas.rs`).
+    canvases: canvas::SharedCanvases,
     /// `<img>` requests and their `load` / `error` (`images.rs`).
     images: images::SharedImageLoads,
     /// ES module state: import map, caps, entry bodies (round 5 3d —
@@ -439,6 +442,7 @@ impl JsRuntime {
             },
         );
 
+        let canvases = canvas::SharedCanvases::default();
         let node_quota = element::NodeQuota::new(console_buffer.clone());
         let mutations: mutation::SharedObservers = Rc::new(RefCell::new(
             mutation::MutationObservers::new(console_buffer.clone()),
@@ -462,6 +466,7 @@ impl JsRuntime {
                 scroll_model.clone(),
                 node_quota.clone(),
                 mutations.clone(),
+                canvases.clone(),
             )
             .expect("element hooks should register");
             element::run_dom_bootstrap(&ctx).expect("dom bootstrap should run");
@@ -514,6 +519,16 @@ impl JsRuntime {
             html_api::register_html_api(&ctx, location_url.clone())
                 .expect("element interfaces should register");
             css_api::register_css_api(&ctx).expect("CSS should register");
+            // After `DOMMatrix` (`getTransform` makes one).
+            canvas::register_canvas(
+                &ctx,
+                dom.clone(),
+                canvases.clone(),
+                computed.clone(),
+                viewport.clone(),
+                console_buffer.clone(),
+            )
+            .expect("canvas should register");
             // After events (it keeps `__mb_fire_resource_event`, which the
             // insertion wrapper takes away) and the element prototypes.
             images::register_images(
@@ -627,6 +642,7 @@ impl JsRuntime {
             dynamic_scripts,
             requests,
             link_sheets,
+            canvases,
             images: image_loads,
             modules: module_host,
             mutations,

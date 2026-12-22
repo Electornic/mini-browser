@@ -5,12 +5,7 @@
 //   parses URLs with an `<a>` and reads `a.pathname.charAt(0)`. `href` is
 //   resolved against the document URL — the same base link navigation
 //   uses (`<base>` isn't honoured anywhere in the engine).
-// - `<canvas>`: `getContext('2d')` is a context that keeps its state and
-//   draws nothing (D10 as changed by the user 2026-12-05 — daum's
-//   lottie-player sets `fillStyle` without a null check); every other
-//   context id is `null`. `toDataURL` is `"data:,"` (an approximation: the
-//   spec gives that only for a 0×0 canvas), `width`/`height` reflect with
-//   300×150.
+// - `<canvas>` lives in `canvas.rs`.
 // - `Audio` / `<audio>`: no sound, so `play()` rejects with
 //   `NotAllowedError`, the shape an autoplay-blocked browser gives
 //   (korea-kr builds `new Audio()` up front).

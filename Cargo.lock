@@ -1526,6 +1526,7 @@ dependencies = [
  "cosmic-text",
  "mb-dom",
  "mb-style",
+ "svgtypes",
  "taffy",
  "tiny-skia 0.12.0",
 ]

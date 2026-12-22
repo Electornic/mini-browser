@@ -11,7 +11,7 @@ use tiny_skia::{
     FilterQuality, Paint, Pattern, Pixmap, Rect as TsRect, SpreadMode, Transform as TsTransform,
 };
 
-use super::super::{Affine, ImageCommand};
+use super::super::{Affine, CanvasCommand, ImageCommand};
 use super::shapes::affine_to_ts;
 
 pub(super) fn draw_image(pixmap: &mut Pixmap, image: &ImageCommand, transform: Affine) {
@@ -128,6 +128,37 @@ pub(super) fn draw_image(pixmap: &mut Pixmap, image: &ImageCommand, transform: A
 
     let Some(dest) = TsRect::from_xywh(image.x, image.y, image.width, image.height) else {
         return;
+    };
+    pixmap.fill_rect(dest, &paint, affine_to_ts(transform), None);
+}
+
+/// A `<canvas>`'s bitmap stretched to its box: pixel for pixel at its own
+/// size, smoothed when scaled (`image-rendering: auto`).
+pub(super) fn draw_canvas(pixmap: &mut Pixmap, canvas: &CanvasCommand, transform: Affine) {
+    let Some(bitmap) = &canvas.bitmap else {
+        return;
+    };
+    let rect = canvas.rect;
+    let Some(dest) = TsRect::from_xywh(rect.x, rect.y, rect.width, rect.height) else {
+        return;
+    };
+    let scale_x = rect.width / bitmap.width() as f32;
+    let scale_y = rect.height / bitmap.height() as f32;
+    let same_size = scale_x == 1.0 && scale_y == 1.0 && transform.a == 1.0 && transform.d == 1.0;
+    let paint = Paint {
+        anti_alias: false,
+        shader: Pattern::new(
+            bitmap.pixmap.as_ref(),
+            SpreadMode::Pad,
+            if same_size && transform.is_axis_aligned() {
+                FilterQuality::Nearest
+            } else {
+                FilterQuality::Bilinear
+            },
+            canvas.opacity.min(1.0),
+            TsTransform::from_scale(scale_x, scale_y).post_translate(rect.x, rect.y),
+        ),
+        ..Default::default()
     };
     pixmap.fill_rect(dest, &paint, affine_to_ts(transform), None);
 }

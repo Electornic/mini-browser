@@ -1323,8 +1323,7 @@ fn console_lines(browser: &BrowserState) -> Vec<String> {
 fn canvas_other_contexts_are_null_and_fingerprint_code_continues() {
     // daum's app bundle fingerprints with a 2D context at top level; with
     // no `getContext` at all it threw and the whole app never rendered.
-    // The 2D context draws nothing, so the fingerprint is `toDataURL`'s
-    // fixed "data:,"; other context ids are null (no WebGL — D10).
+    // Other context ids are null (no WebGL).
     let mut b = page(
         "<html><body><canvas id=k width=20></canvas><script>\
            var c = document.createElement('canvas');\
@@ -1353,8 +1352,7 @@ fn canvas_other_contexts_are_null_and_fingerprint_code_continues() {
 fn lottie_like_fill_style_on_2d_context_does_not_throw() {
     // daum (stage 2, layer 2): lottie-player writes `fillStyle` on the 2D
     // context without a null check, so a null `getContext('2d')` threw
-    // "cannot set property 'fillStyle' of null". The user's D10 change
-    // (2026-12-05): a context that keeps state and draws nothing.
+    // "cannot set property 'fillStyle' of null".
     let mut b = page(
         "<html><body><canvas id=k></canvas><script>\
            var c = document.getElementById('k');\
@@ -1394,8 +1392,8 @@ fn lottie_like_fill_style_on_2d_context_does_not_throw() {
     assert_eq!(
         run(&mut b, "result"),
         "\"true|#000000,#000000,10px sans-serif,1,1,source-over,butt,start,alphabetic,\
-         rgba(0, 0, 0, 0),true|red,20px serif|#123456,10px sans-serif,3,1,butt,round|true|\
-         2,3,4,2,3,4|48|2x3|24|0|RangeError|24|#000000,true||data:,\""
+         rgba(0, 0, 0, 0),true|#ff0000,20px serif|#123456,10px sans-serif,3,1,butt,round|true|\
+         2,3,4,2,3,4|48|2x3|24|2466|RangeError|24|#000000,true||data:,\""
     );
     assert!(console_errors(&b).is_empty());
 }
@@ -3438,7 +3436,7 @@ fn drawing_and_xpath_names_exist_without_new_powers() {
               XPathResult.ORDERED_NODE_SNAPSHOT_TYPE, XPathResult.FIRST_ORDERED_NODE_TYPE,\
               typeof document.evaluate, errs.join(), r instanceof Path2D].join()"
         ),
-        "\"false,function,function,,,7,9,undefined,TypeError,TypeError,true\""
+        "\"true,function,function,,,7,9,undefined,TypeError,TypeError,true\""
     );
 }
 

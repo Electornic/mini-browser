@@ -982,7 +982,18 @@ impl Walk<'_, '_> {
     ) -> StyledNode {
         let svg = matches!(self.document.get(node).map(|n| &n.node_type),
             Some(NodeType::Element(element)) if element.tag_name == "svg");
-        if all || svg || self.plan.subtrees.contains(&node) || self.aborted.get().is_some() {
+        // A `<canvas>` something reaches: its children aren't in the tree
+        // (`close_node`), so a partial walk has nothing to start from.
+        let canvas =
+            (parent_moved || self.plan.nodes.contains(&node) || self.plan.above.contains(&node))
+                && matches!(self.document.get(node).map(|n| &n.node_type),
+                Some(NodeType::Element(element)) if element.tag_name == "canvas");
+        if all
+            || svg
+            || canvas
+            || self.plan.subtrees.contains(&node)
+            || self.aborted.get().is_some()
+        {
             self.restyled.set(self.restyled.get() + 1);
             let started = (cfg!(test) || mb_dom::profile::enabled()).then(std::time::Instant::now);
             let styled = style_tree_inner(

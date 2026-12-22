@@ -51,7 +51,6 @@ pub(super) fn presentational_hints(element: &ElementData) -> PropertyMap {
             | "hr"
             | "iframe"
             | "video"
-            | "canvas"
             | "embed"
             | "object"
     ) {
