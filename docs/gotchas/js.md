@@ -90,3 +90,4 @@
 ### rquickjs 기본 eval 은 strict
 - `EvalOptions::default()` 는 `strict: true` 다. 페이지 스크립트는 `js::classic_script_options()`(sloppy)로 평가할 것 — 안 그러면 암묵 전역(`RLQ = window.RLQ || []`)이 터진다.
 - 이벤트 경로(`event_boot.js` `pathOf`)는 노드 → document → window 인데, **`load` 는 document 에서 멈춘다**(DOM "get the parent" — 10차 트위치 고침). window 의 capture `load` 리스너가 스크립트·그림 load 마다 불리면 다시 다는 코드(web-vitals)가 리스너를 두 배씩 불렸다. 새 엔진 이벤트도 `pathOf` 에 타입을 넘길 것.
+- DOM 멤버는 `dom_bootstrap.js` 등이 `HTMLElement.prototype`(요소 래퍼 프로토타입)에 깔지만, **마지막 `prototype_layout_boot.js` 가 트리 메서드를 `Node.prototype`, 속성·선택자 등을 `Element.prototype` 으로 옮긴다**(10차 — Shady DOM 이 거기서 원래 메서드를 꺼내고 고친다). 새 멤버를 `HTMLElement.prototype` 에 깔면 그 파일의 목록에 넣을지 볼 것. 부트 중 `elemProto.x` 를 붙잡는 것은 괜찮고, 부트 뒤 `HTMLElement.prototype` 의 자기 속성을 찾는 코드는 이제 못 찾는다.

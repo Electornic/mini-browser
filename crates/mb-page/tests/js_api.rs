@@ -3564,3 +3564,31 @@ fn element_load_events_stop_at_document_and_never_reach_window() {
         "\"doc-capture win-ping doc-capture calls:0\""
     );
 }
+
+#[test]
+fn dom_members_live_on_node_and_element_prototypes() {
+    // youtube's Shady DOM (s10-5): it saves `Element.prototype.matches`
+    // (or `webkitMatchesSelector`) and `Node.prototype.removeChild`, then
+    // patches `Node.prototype` and calls the saved originals with `.call`.
+    // Elements see the patch, and every member is still the same one.
+    let mut browser = page(
+        "<html><body><div id=\"a\" class=\"k\"><span id=\"b\"></span></div><script>var out = [];\
+         var a = document.getElementById('a'), b = document.getElementById('b');\
+         var na = Element.prototype.matches || Element.prototype.webkitMatchesSelector;\
+         out.push(typeof na, na.call(a, '.k'), Element.prototype.webkitMatchesSelector === Element.prototype.matches);\
+         var m = Node.prototype.removeChild, seen = [];\
+         Node.prototype.removeChild = function (c) { seen.push(c.id); return m.call(this, c); };\
+         a.removeChild(b);\
+         out.push(seen.join(), a.children.length, b.parentNode === null);\
+         out.push(Object.prototype.hasOwnProperty.call(HTMLElement.prototype, 'removeChild'),\
+                  typeof Node.prototype.insertBefore, typeof Node.prototype.appendChild,\
+                  typeof Element.prototype.querySelector, typeof Element.prototype.setAttribute,\
+                  a.querySelector('span') === null, a.getAttribute('id'), a.className);\
+         var t = document.createTextNode('x'); a.appendChild(t); out.push(a.textContent, t.nodeName);\
+         </script></body></html>",
+    );
+    assert_eq!(
+        run(&mut browser, "out.join(' ')"),
+        "\"function true true b 0 true false function function function function true a k x #text\""
+    );
+}

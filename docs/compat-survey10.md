@@ -200,3 +200,9 @@ WPT 퍼센트(CSS 레이아웃)와는 겹치지 않는다. 이 조사가 찾은 
 
 `survey10-load-path`: DOM "get the parent" 대로 **`load` 이벤트는 document 에서 멈춘다**(window 의 capture 리스너도 못 받음 — Chrome 과 같음). 엔진이 쏘는 요소 `load`·페이지의 `el.dispatchEvent(new Event('load'))`·`document.dispatchEvent(new Event('load'))` 모두. window 자신의 `load` 는 그대로 window 에 쏜다. 테스트 2064 → 2066, WPT(클라우드 1,199) 그대로.
 
+### `s10-5` 와 유튜브 프로토타입 고침 (2026-12-22 — 사용자 "유튜브 고쳐줘")
+
+`s10-5`(맥북, main 435bcd6): 회귀 없음. 트위치는 이제 시간 안에 끝난다(`ok*`, 요소 15 — 예전 루프 때문에 녹화하지 못한 조각 83개가 캐시에 없어 사이트의 "추천을 찾을 수 없음" 화면). 유튜브는 uncaught 27 → 13 이지만 화면은 그대로. 남은 것: `Element.prototype.matches`·`Node.prototype.removeChild` 등이 `undefined` — 엔진은 DOM 멤버를 요소 래퍼 프로토타입(`HTMLElement.prototype`)에만 두었고, Shady DOM 은 원래 메서드를 `Element`·`Node.prototype` 에서 꺼내 `.call` 하고 `Node.prototype` 을 고친다(`na.call` ×10·`m.call`). 그리고 Polymer `dom-if` 의 "custom element is already constructed" ×2(원인 미확인 — 같은 폴리필 길일 수 있다).
+
+`survey10-dom-prototypes`: 모든 모듈·감싸기(스크립트 삽입·custom element 반응·`*AttributeNS`) 뒤에 마지막으로, 트리 메서드(`appendChild`·`removeChild`·`insertBefore`·`replaceChild`·`cloneNode`)를 `Node.prototype` 으로, 속성·선택자·기하·스크롤·`id`/`className`/`classList`/`children`/`innerHTML` 등을 `Element.prototype` 으로 **옮긴다**(같은 함수·접근자를 한 칸 위로 — 요소가 찾는 멤버는 전과 같다). `webkitMatchesSelector` 는 `matches` 와 같은 것. HTML 전용(`style`·`dataset`·`offset*`·`click`/`focus`·`on*`·폼 반영)과 노드 종류마다 값이 다른 `nodeType`·`nodeName`·`nodeValue`·`textContent`·`parentElement` 는 그대로 둔다. 이제 페이지 폴리필이 `Node.prototype`·`Element.prototype` 을 고치면 요소에 실제로 닿는다 — 그래서 코퍼스에 넓게 영향을 줄 수 있어 **머지 전에 맥북으로 잰다**. 테스트 2066 → 2067, WPT(클라우드 1,199) 그대로.
+
