@@ -40,15 +40,26 @@ pub(super) fn reposition_absolutes(
     reposition(layout_box, cb, fixed_cb, cb.width, 0);
 }
 
+/// The containing blocks that boxes in a subtree were laid out again for
+/// ([`widen_squeezed`]).
+#[derive(Debug, Clone, Copy, Default)]
+struct WidenedFor {
+    absolute: bool,
+    fixed: bool,
+}
+
 /// `parent_width` is the content width of the box's parent, `widened` how
-/// many boxes around it [`widen_squeezed`] laid out again.
+/// many boxes around it [`widen_squeezed`] laid out again. A box between a
+/// widened one and its containing block holds more than its own inputs
+/// made: the layout cache doesn't take it (`reuse::spoil`).
 fn reposition(
     layout_box: &mut LayoutBox,
     cb: ContainingBlock,
     fixed_cb: ContainingBlock,
     parent_width: f32,
     mut widened: u32,
-) {
+) -> WidenedFor {
+    let mut widened_for = WidenedFor::default();
     let resolution_cb = if box_is_fixed(layout_box) {
         Some(fixed_cb)
     } else if box_is_absolute(layout_box) {
@@ -61,6 +72,11 @@ fn reposition(
     if let Some(target_cb) = resolution_cb {
         if widened < MAX_NESTED_WIDENINGS && widen_squeezed(layout_box, target_cb, parent_width) {
             widened += 1;
+            if box_is_fixed(layout_box) {
+                widened_for.fixed = true;
+            } else {
+                widened_for.absolute = true;
+            }
         }
         resolve_percent_height(layout_box, target_cb);
         resolve_inset_height(layout_box, target_cb);
@@ -85,8 +101,22 @@ fn reposition(
         };
 
     let width = layout_box.dimensions.content.width;
+    let mut inside = WidenedFor::default();
     for child in &mut layout_box.children {
-        reposition(child, child_cb, child_fixed_cb, width, widened);
+        let child = reposition(child, child_cb, child_fixed_cb, width, widened);
+        inside.absolute |= child.absolute;
+        inside.fixed |= child.fixed;
+    }
+    if box_is_positioned(layout_box) {
+        inside.absolute = false;
+    }
+    if box_styled_node(layout_box).is_some_and(establishes_fixed_containing_block) {
+        inside.fixed = false;
+    }
+    if (inside.absolute || inside.fixed)
+        && let Some(node) = box_styled_node(layout_box)
+    {
+        super::reuse::spoil(node);
     }
 
     if let Some(target_cb) = resolution_cb {
@@ -94,6 +124,10 @@ fn reposition(
         if delta_x != 0.0 || delta_y != 0.0 {
             shift_layout_subtree(layout_box, delta_x, delta_y);
         }
+    }
+    WidenedFor {
+        absolute: inside.absolute || widened_for.absolute,
+        fixed: inside.fixed || widened_for.fixed,
     }
 }
 

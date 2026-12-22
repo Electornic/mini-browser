@@ -339,3 +339,124 @@ fn lines_of_no_height_keep_the_margins_around_them_apart() {
     );
     assert_eq!(corner(&layout, "b").1 - corner(&layout, "a").1, 20.0);
 }
+
+#[test]
+fn a_box_beside_a_staircase_of_floats_is_laid_out_a_few_times() {
+    // Every step gives it another width: laid out at each, two of these in
+    // one another took 15 seconds (Claude review on PR #66).
+    let steps = 120;
+    let mut html = String::from(r#"<div class="page">"#);
+    for own in ["a", "b"] {
+        for step in 0..steps {
+            html.push_str(&format!(r#"<div class="step w{}"></div>"#, step % 2));
+        }
+        html.push_str(&format!(
+            r#"<div class="full"></div><div class="own {own}">"#
+        ));
+    }
+    html.push_str(&r#"<p class="row"></p>"#.repeat(steps));
+    html.push_str("</div></div></div>");
+    let layout = legacy(
+        &html,
+        ".page { width: 300px; } .step { float: right; clear: right; height: 1px; } \
+         .w0 { width: 1px; } .w1 { width: 2px; } .full { float: left; width: 100%; height: 1px; } \
+         .own { overflow: hidden; } .row { display: block; height: 3px; margin: 0; }",
+    );
+    // The full-width float ends the staircase: the box goes below it.
+    let below = steps as f32 + 1.0;
+    assert_eq!(corner(&layout, "a"), (0.0, below));
+    assert_eq!(corner(&layout, "b"), (0.0, 2.0 * below));
+    assert_eq!(content(&layout, "b").height, 3.0 * steps as f32);
+}
+
+#[test]
+fn content_is_as_wide_as_its_floats_and_what_is_beside_them() {
+    let css = ".f { float: left; width: 50px; height: 50px; } \
+               .i { display: inline-block; width: 80px; height: 20px; } \
+               .own { overflow: hidden; width: 200px; height: 50px; } \
+               .cleared { clear: left; overflow: hidden; width: 200px; height: 50px; } \
+               .flex { display: flex; width: 400px; }";
+    // A flex item's lines.
+    let html = r#"<div class="flex"><div class="a"><div class="f"></div><b class="i"></b><b class="i b"></b></div></div>"#;
+    both(html, css, 800.0, |layout, label| {
+        assert_eq!(content(layout, "a").width, 210.0, "{label}");
+        assert_eq!(corner(layout, "b"), (130.0, 0.0), "{label}");
+    });
+    // A shrink-to-fit box's blocks: beside the float, or below it.
+    for (class, width, at) in [("own", 250.0, (50.0, 0.0)), ("cleared", 200.0, (0.0, 50.0))] {
+        for outer in ["float: left", "display: inline-block", "position: absolute"] {
+            let layout = legacy(
+                &format!(
+                    r#"<div class="a" style="{outer}"><div class="f"></div><div class="{class} b"></div></div>"#
+                ),
+                css,
+            );
+            assert_eq!(content(&layout, "a").width, width, "{class} {outer}");
+            assert_eq!(corner(&layout, "b"), at, "{class} {outer}");
+        }
+    }
+}
+
+#[test]
+fn an_inline_wider_than_its_line_goes_where_its_pieces_fit() {
+    let layout = |float: u32| {
+        legacy(
+            &format!(
+                r#"<div class="page"><div style="float: left; width: {float}px; height: 50px"></div><span><i class="abs"></i><b class="i a"></b><b class="i b"></b><b class="i"></b><b class="i d"></b></span></div>"#
+            ),
+            ".page { width: 300px; } .abs { position: absolute; } \
+             .i { display: inline-block; width: 80px; height: 20px; }",
+        )
+    };
+    let below = layout(300);
+    assert_eq!(corner(&below, "a"), (0.0, 50.0));
+    assert_eq!(corner(&below, "b"), (80.0, 50.0));
+    assert_eq!(corner(&below, "d"), (0.0, 70.0));
+    // Room for one of them: one under the other beside the float.
+    let beside = layout(200);
+    assert_eq!(corner(&beside, "a"), (200.0, 0.0));
+    assert_eq!(corner(&beside, "b"), (200.0, 20.0));
+}
+
+#[test]
+fn a_cleared_box_keeps_its_margin_after_an_empty_one() {
+    let css = "section { display: block; } .f { width: 50px; height: 50px; } \
+               .c { clear: left; margin-top: 20px; height: 10px; }";
+    for (side, at) in [("right", 20.0), ("left", 50.0)] {
+        for first in ["", "<div></div>"] {
+            let layout = legacy(
+                &format!(
+                    r#"<section>{first}<div class="f" style="float: {side}"></div><div class="c"></div></section>"#
+                ),
+                css,
+            );
+            assert_eq!(corner(&layout, "c").1, at, "{side} {first:?}");
+        }
+    }
+}
+
+#[test]
+fn fit_content_and_tables_take_the_room_beside_a_float() {
+    let css = ".page { width: 400px; } .f { float: left; width: 100px; height: 100px; } \
+               .wide { float: left; width: 350px; height: 100px; } \
+               .i { display: inline-block; width: 90px; height: 20px; } \
+               .own { overflow: hidden; width: fit-content; }";
+    let layout = legacy(
+        &format!(
+            r#"<div class="page"><div class="f"></div><div class="own a">{}</div></div>"#,
+            r#"<b class="i"></b>"#.repeat(5)
+        ),
+        css,
+    );
+    assert_eq!(corner(&layout, "a"), (100.0, 0.0));
+    assert_eq!(content(&layout, "a").width, 300.0);
+    // A table whose cells need more than there is goes below, not over
+    // the float; one that can't be as wide as they need anywhere stays.
+    for (max_width, at) in [("none", (0.0, 100.0)), ("40px", (0.0, 100.0))] {
+        let layout = legacy(
+            r#"<div class="page"><div class="wide"></div><table class="a"><tr><td><b class="i"></b></td></tr></table></div>"#,
+            &format!("{css} table {{ max-width: {max_width}; }}"),
+        );
+        assert_eq!(corner(&layout, "a"), at, "{max_width}");
+    }
+}

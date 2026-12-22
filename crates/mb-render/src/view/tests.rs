@@ -2283,3 +2283,54 @@ fn a_floated_picture_in_a_link_is_a_link_target() {
     assert_eq!(picture.href, "/x");
     assert!(!picture.underline);
 }
+
+#[test]
+fn an_absolute_box_laid_out_for_its_containing_block_follows_it() {
+    // `#abs` is wider than its parent's 60px: sized for the float around it,
+    // which the page then changes. The cache took the parent, and the box
+    // as wide as it was (Claude review on PR #66).
+    let page = |width: u32| {
+        format!(
+            "<html><body><div style=\"float:left;position:relative\">\
+             <div style=\"width:{width}px;height:10px\"></div><div style=\"width:60px\"><div>\
+             <div id=abs style=\"position:absolute;left:0\"><b class=w></b><b class=w></b></div>\
+             </div></div></div></body></html>"
+        )
+    };
+    let css = "body{margin:0} .w{display:inline-block;width:150px;height:20px}";
+    let sheet = css::parse(css).unwrap();
+    fn abs(b: &layout::LayoutBox) -> Option<layout::Rect> {
+        let hit = b.styled_node().is_some_and(|n| {
+            matches!(&n.node_type, NodeType::Element(e)
+                if e.attributes.get("id").is_some_and(|v| v == "abs"))
+        });
+        if hit {
+            return Some(b.dimensions.content);
+        }
+        b.children.iter().find_map(abs)
+    }
+    for (from, to) in [(400, 200), (200, 400), (400, 180)] {
+        layout::reuse::force(Some(true));
+        let old = page_view(&page(from), css);
+        let document = html::parse(&page(to)).unwrap();
+        let Updated { view, .. } = update_document_view(
+            old,
+            StyleKeep::No,
+            &document,
+            std::slice::from_ref(&sheet),
+            400,
+            300,
+            None,
+            &HashMap::new(),
+            style::InteractionState::default(),
+        )
+        .unwrap();
+        layout::reuse::force(None);
+        let whole = page_view(&page(to), css);
+        assert_eq!(
+            abs(&view.layout_root),
+            abs(&whole.layout_root),
+            "{from} to {to}"
+        );
+    }
+}

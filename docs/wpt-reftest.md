@@ -289,7 +289,7 @@ float 실패를 원인별로 묶다가 나왔다: **`<br>` 이 줄을 바꾸지 
 
 **안 하는 것**: 옆에 안 들어가 내려간 상자가 float 와의 여백 겹침을 끊는 것(`new-fc-separates-from-float-2`·`-3`), 높이가 다른 자리를 찾는 다시 배치는 두 겹까지만(`MAX_NESTED_RETRIES`), `shape-outside`, 세로 쓰기·rtl.
 
-**기본 폴더 밖**(2026-12-22, 레이아웃에 닿는 폴더 14,133개를 main 과 비교): 새로 통과 87, 새로 깨짐 8. 처음에는 더 깨졌고 그것으로 찾은 것 — `contain: layout`/`paint`·`container-type`·다단(`columns`)도 서식 맥락을 만든다, `clear` 로 내려간 빈 상자와 겹친 여백은 부모 안에 남는다, `line-height: 0` 인 줄도 위아래 여백을 가른다. 남은 8개는 우리가 안 하는 기능이라 main 에서 우연히 맞던 것 4개(다단 나누기 `multicol-fill-balance-036`·`widows-orphans-021`, `margin-trim` `multicol-spanner-003`, `contain: inline-size` `contain-inline-size-bfc-floats-002`), Ahem 글꼴을 이름으로 못 고르는 것 1개(`pre-float-001`), 둘 다 흰 그림이라 BLANK 가 된 것 1개(`max-content-with-float-scrollable-descendant` — 높이 0 이 맞다), 혼자 돌리면 통과하는 오락가락 2개다.
+**기본 폴더 밖**(2026-12-22, 레이아웃에 닿는 폴더 14,133개를 main 과 비교): 새로 통과 88, 새로 깨짐 6. 처음에는 더 깨졌고 그것으로 찾은 것 — `contain: layout`/`paint`·`container-type`·다단(`columns`)도 서식 맥락을 만든다, `clear` 로 내려간 빈 상자와 겹친 여백은 부모 안에 남는다, `line-height: 0` 인 줄도 위아래 여백을 가른다. 남은 6개는 우리가 안 하는 기능이라 main 에서 우연히 맞던 것 3개(다단 나누기 `multicol-fill-balance-036`·`widows-orphans-021`, `margin-trim` `multicol-spanner-003`), Ahem 글꼴을 이름으로 못 고르는 것 1개(`pre-float-001`), 둘 다 흰 그림이라 BLANK 가 된 것 1개(`max-content-with-float-scrollable-descendant` — 높이 0 이 맞다), 혼자 돌리면 통과하는 오락가락 1개(`fieldset-element-001`)다.
 
 **실사이트 영향**: 이번 묶음 중 가장 크다. 정보 상자·그림을 float 로 둔 본문(위키류), 옛 2단 배치(본문 `overflow: hidden` + float 사이드바), clearfix 없이 float 만 든 목록에서 줄바꿈·상자 폭·페이지 높이가 달라진다(Chrome 쪽으로). clearfix 없이 float 가 새는 페이지는 부모 높이가 줄어 뒤 내용이 올라온다 — Chrome 도 그렇다.
 
@@ -297,7 +297,7 @@ float 실패를 원인별로 묶다가 나왔다: **`<br>` 이 줄을 바꾸지 
 
 `floats-wrap-bfc-00*` 를 보다 찾았다: **표 칸이 자식을 하나씩 따로 쌓았다.** `<td>글 <b>굵게</b> 글</td>` 이 세 줄이었고 칸 안의 float 는 세로로 쌓였다. 칸은 자기 서식 맥락이 있는 블록 상자(CSS 2.1 §17.5.3)라, 이제 열이 정한 폭에서 inline-block 과 같은 내용 배치(인라인 줄·블록 흐름·플렉스·float)를 쓴다(`table::layout_table_cell` → `inline::layout_flex_item_at_width`). `position: relative` 인 칸도 이제 옮겨진다.
 
-칸 안의 글이 이제 `text-align` 을 따르므로 `<th>` 의 기본 가운데 정렬도 브라우저처럼 고쳤다: 표에서 물려받은 정렬이 있으면 그것을 쓴다(`table { text-align: left }` 인 위키 정보 상자). 기본 폴더 밖 14,133개는 main 보다 새로 통과 112, 새로 깨짐 7(위 `wpt-floats` 절의 8개 가운데 하나는 돌릴 때마다 바뀜).
+칸 안의 글이 이제 `text-align` 을 따르므로 `<th>` 의 기본 가운데 정렬도 브라우저처럼 고쳤다: 표에서 물려받은 정렬이 있으면 그것을 쓴다(`table { text-align: left }` 인 위키 정보 상자). 기본 폴더 밖 14,133개는 main 보다 새로 통과 113, 새로 깨짐 6(위 `wpt-floats` 절의 6개).
 
 같이 고친 것: **꽉 찬 줄 뒤의 공백 하나가 빈 줄을 만들었다**(`<b 폭 100%></b> </div>`). 줄 끝의 접히는 공백은 매달린다(CSS Text 3 §4.1.2) — 새 줄을 열지 않는다.
 

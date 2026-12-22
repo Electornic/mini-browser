@@ -174,6 +174,12 @@ pub fn lays_out_natively(node: &StyledNode) -> bool {
     taffy_bridge::is_native_block(node)
 }
 
+/// Runs `ask` with what [`lays_out_natively`] finds out about a subtree
+/// kept for its ancestors — over one tree: the answers go by node.
+pub fn asking_about_one_tree<R>(ask: impl FnOnce() -> R) -> R {
+    floats::with_escape_memo(ask)
+}
+
 fn layout_prepared(
     root: &StyledNode,
     viewport_width: f32,
