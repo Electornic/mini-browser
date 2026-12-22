@@ -934,7 +934,7 @@ css/css-flexbox/percentage-heights-005.html	PASS
 css/css-flexbox/percentage-heights-006.html	FAIL
 css/css-flexbox/percentage-heights-007.html	FAIL
 css/css-flexbox/percentage-heights-008.html	PASS
-css/css-flexbox/percentage-heights-009.html	FAIL
+css/css-flexbox/percentage-heights-009.html	PASS
 css/css-flexbox/percentage-heights-010.html	PASS
 css/css-flexbox/percentage-heights-014.html	FAIL
 css/css-flexbox/percentage-heights-015.html	FAIL
@@ -1150,7 +1150,7 @@ css/CSS2/box-display/three-block-in-inlines-cascading-margins.html	PASS
 css/CSS2/box-display/two-block-in-inlines-with-text-between.html	PASS
 css/CSS2/floats/adjoining-floats-dynamic.html	PASS
 css/CSS2/floats/block-in-inline-become-float.html	FAIL
-css/CSS2/floats/float-after-block-with-collapsed-margin-inside-inline.html	FAIL
+css/CSS2/floats/float-after-block-with-collapsed-margin-inside-inline.html	PASS
 css/CSS2/floats/float-after-float-with-negative-margin-avoids-earlier-float.html	PASS
 css/CSS2/floats/float-after-wrapped-out-of-flow-box.html	PASS
 css/CSS2/floats/float-avoider-next-to-float-with-empty-margin-box.html	PASS
@@ -1487,7 +1487,7 @@ css/CSS2/normal-flow/height-applies-to-012.xht	PASS
 css/CSS2/normal-flow/height-applies-to-013.xht	FAIL
 css/CSS2/normal-flow/height-applies-to-014.xht	FAIL
 css/CSS2/normal-flow/height-applies-to-015.xht	FAIL
-css/CSS2/normal-flow/height-applies-to-016.xht	FAIL
+css/CSS2/normal-flow/height-applies-to-016.xht	PASS
 css/CSS2/normal-flow/height-inherit-001.xht	PASS
 css/CSS2/normal-flow/height-percentage-001.xht	PASS
 css/CSS2/normal-flow/height-percentage-002.xht	PASS
@@ -2028,7 +2028,7 @@ css/CSS2/normal-flow/width-applies-to-012.xht	PASS
 css/CSS2/normal-flow/width-applies-to-013.xht	PASS
 css/CSS2/normal-flow/width-applies-to-014.xht	FAIL
 css/CSS2/normal-flow/width-applies-to-015.xht	FAIL
-css/CSS2/normal-flow/width-applies-to-016.xht	FAIL
+css/CSS2/normal-flow/width-applies-to-016.xht	PASS
 css/CSS2/normal-flow/width-inherit-001.xht	PASS
 css/CSS2/normal-flow/width-non-replaced-inline-001.xht	PASS
 css/CSS2/normal-flow/width-percentage-001.xht	PASS

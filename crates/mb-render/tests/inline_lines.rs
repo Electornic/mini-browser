@@ -536,3 +536,42 @@ fn taller_text_that_goes_to_the_next_line_does_not_move_the_line_it_left() {
     assert_eq!((lines[0].1.x, lines[0].1.y), (0.0, 0.0), "{lines:?}");
     assert!(lines[1].1.y >= LINE, "{lines:?}");
 }
+
+#[test]
+fn a_box_as_wide_as_its_float_and_its_text_keeps_them_on_one_line() {
+    // Measured: a floated `<span>` as wide as its `min-width`, and widths
+    // summed one way to size the box and another to fill its line.
+    for size in 10..30 {
+        let layout = lay_out(
+            "<div id=row><a id=a><span id=f>ab</span> <span id=t>Title of a post</span><b id=n>12</b></a></div>",
+            &format!(
+                "#row {{ display: flex; margin-left: 90.3px; }} \
+                 #a {{ display: inline-block; float: left; white-space: nowrap; overflow: hidden; \
+                       font-size: {}px; line-height: 20px; }} \
+                 #f {{ float: left; min-width: 60px; margin-right: 5px; }} \
+                 #n {{ display: inline-block; }}",
+                f64::from(size) * 1.083
+            ),
+        );
+        let (a, f, t, n) = (
+            rects(&layout, "a")[0],
+            rects(&layout, "f")[0],
+            rects(&layout, "t")[0],
+            rects(&layout, "n")[0],
+        );
+        assert_eq!(a.height, 20.0, "{size}: {a:?}");
+        assert!(f.width >= 60.0, "{size}: {f:?}");
+        assert!(t.x >= right(f) + 4.9 && t.y == a.y, "{size}: {t:?}");
+        assert!(right(n) <= right(a) + 0.1 && n.y == a.y, "{size}: {n:?}");
+        let layout = lay_out(
+            "<div id=row><a id=a>&nbsp;<span id=t>Title of a post</span><b id=n>12</b></a></div>",
+            &format!(
+                "#a {{ display: inline-block; font-size: {}px; line-height: 20px; }} \
+                 #t {{ float: left; }} #n {{ display: inline-block; }}",
+                f64::from(size) * 1.083
+            ),
+        );
+        let n = rects(&layout, "n")[0];
+        assert_eq!(n.y, 0.0, "{size}: {n:?}");
+    }
+}
