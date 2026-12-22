@@ -668,6 +668,11 @@ thread_local! {
     /// (DOM node, available width bits). `None` outside a pass.
     static INLINE_SIZE_MEMO: std::cell::RefCell<Option<InlineSizeMemo>> =
         const { std::cell::RefCell::new(None) };
+
+    /// [`ends_a_line_inside`]'s answers of the same pass (empty outside
+    /// one).
+    static ENDS_A_LINE_MEMO: std::cell::RefCell<std::collections::HashMap<super::BoxKey, bool>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
 }
 
 /// Run one layout pass with inline sizes memoised (compat round 3 R1).
@@ -686,15 +691,21 @@ thread_local! {
 /// restored afterwards, also on a panic. Lookup only — the map's order
 /// never leaks (determinism).
 pub(super) fn with_inline_size_memo<R>(pass: impl FnOnce() -> R) -> R {
-    struct Restore(Option<InlineSizeMemo>);
+    struct Restore(
+        Option<InlineSizeMemo>,
+        std::collections::HashMap<super::BoxKey, bool>,
+    );
     impl Drop for Restore {
         fn drop(&mut self) {
             let outer = self.0.take();
             INLINE_SIZE_MEMO.with(|memo| *memo.borrow_mut() = outer);
+            let ends = std::mem::take(&mut self.1);
+            ENDS_A_LINE_MEMO.with(|memo| *memo.borrow_mut() = ends);
         }
     }
     let outer = INLINE_SIZE_MEMO.with(|memo| memo.borrow_mut().replace(InlineSizeMemo::new()));
-    let _restore = Restore(outer);
+    let ends = ENDS_A_LINE_MEMO.with(|memo| std::mem::take(&mut *memo.borrow_mut()));
+    let _restore = Restore(outer, ends);
     pass()
 }
 
@@ -1020,13 +1031,26 @@ impl MeasuredLines {
 
 /// A plain inline element with a `<br>` in it, at any depth of plain
 /// inline elements.
+///
+/// Each measured ancestor asks again: remembered for the pass, or a chain
+/// of nested elements would be walked once per level.
 fn ends_a_line_inside(node: &StyledNode) -> bool {
-    is_splittable_inline(node)
-        && takes_inline_space(node)
-        && node
-            .children
-            .iter()
-            .any(|child| is_forced_break(child) || ends_a_line_inside(child))
+    if node.children.is_empty() || !is_splittable_inline(node) || !takes_inline_space(node) {
+        return false;
+    }
+    let key = super::BoxKey::of(node);
+    let known = ENDS_A_LINE_MEMO.with(|memo| memo.borrow().get(&key).copied());
+    if let Some(known) = known {
+        return known;
+    }
+    let ends = node
+        .children
+        .iter()
+        .any(|child| is_forced_break(child) || ends_a_line_inside(child));
+    if INLINE_SIZE_MEMO.with(|memo| memo.borrow().is_some()) {
+        ENDS_A_LINE_MEMO.with(|memo| memo.borrow_mut().insert(key, ends));
+    }
+    ends
 }
 
 /// The max-content width of inline content whose lines end inside inline
