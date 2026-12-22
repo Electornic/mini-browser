@@ -214,3 +214,89 @@ fn nowrap_text_is_one_row() {
     };
     assert_eq!(tree.dimensions.content.height, 20.0);
 }
+
+/// cosmic-text asserts that the paragraphs of one line all run the same
+/// way: a paragraph separator between Latin and Hebrew in one text node
+/// panicked the engine (measuring, wrapping and painting alike).
+#[test]
+fn paragraph_separators_between_directions_do_not_panic() {
+    for separator in ['\u{1c}', '\u{1d}', '\u{1e}', '\u{85}', '\u{2029}'] {
+        for (first, second) in [("abc", "שלום"), ("שלום", "abc")] {
+            let source = format!("<html><body><p>{first}{separator}{second} end</p></body></html>");
+            let commands = display_list(&source, "p { width: 60px; }", 200.0);
+            assert!(!ink_rows(&commands, 200, 200).is_empty());
+        }
+    }
+}
+
+/// A line still breaks at a separator, changed for cosmic-text or not.
+#[test]
+fn separators_keep_their_line_breaks() {
+    fonts();
+    let words = ["aaaa", "line", "שלוםש", "עולםע"];
+    for (first, second) in words.iter().flat_map(|a| words.map(|b| (a, b))) {
+        for separator in ['\u{1c}', '\u{1d}', '\u{1e}', '\u{85}', '\u{2029}'] {
+            let text = format!("{first}{separator}{second}");
+            let starts = render::wrap_line_starts(&text, 16.0, 50.0, None, 400, true).unwrap();
+            // Beside the separator, whichever line that one is on.
+            let beside = first.len()..=first.len() + separator.len_utf8();
+            assert!(
+                starts.len() == 2 && beside.contains(&starts[1]),
+                "{text:?} {starts:?}"
+            );
+        }
+    }
+}
+
+/// Only a line that would panic is changed: elsewhere U+2029 still keeps a
+/// number after the Hebrew before it, and ends an override.
+#[test]
+fn only_paragraphs_that_run_both_ways_become_one() {
+    let one_paragraph = mb_render::font_system::one_paragraph;
+    for text in [
+        "ab ש\u{2029}12. MMM",
+        "ש iii\u{2029}12 ש",
+        "\u{202e}abcM\u{2029}defi ש",
+        "שלום\u{85}עולם\u{85}",
+        "abc\u{1e}\nשלום",
+        "😀 한글 ש\u{2029}「글」",
+    ] {
+        assert_eq!(one_paragraph(text), text);
+    }
+    for (text, one) in [
+        ("abc\u{2029}שלום", "abc\u{2028}שלום"),
+        ("ש\u{85}\u{1c}ש", "ש   ש"),
+        ("12\u{1d}ש\nab ש\u{2029}c", "12 ש\nab ש\u{2029}c"),
+        ("\u{2067}a\u{2069}\u{2029}ש", "\u{2067}a\u{2069}\u{2028}ש"),
+    ] {
+        assert_eq!(one_paragraph(text), one);
+    }
+}
+
+/// The shared font system outlives the browser that panicked while it held
+/// the lock: text must still shape with the real fonts afterwards.
+#[test]
+fn text_still_shapes_after_a_panic_while_the_fonts_were_held() {
+    fonts();
+    let width = |text: &str| render::measure_text_width(text, 16.0);
+    let before = width("poisoned mmmm");
+    let fonts = mb_render::font_system::shared_font_system().unwrap();
+    let glyphs = mb_render::font_system::shared_swash_cache().unwrap();
+    let hit = std::panic::catch_unwind(|| {
+        let _fonts = mb_render::font_system::hold(fonts);
+        let _glyphs = mb_render::font_system::hold(glyphs);
+        panic!("while shaping");
+    });
+    assert!(hit.is_err() && fonts.is_poisoned());
+    render::clear_measure_cache();
+    assert_eq!(width("poisoned mmmm"), before);
+    let commands = display_list(
+        "<html><body><p>한글</p></body></html>",
+        "body { margin: 0; } p { margin: 0; font-size: 20px; }",
+        200.0,
+    );
+    // Real glyphs, not the 7x7 test font's: antialiased edges.
+    let pixels = render::rasterize(&commands, 200, 60);
+    let shades: std::collections::HashSet<u32> = pixels.into_iter().collect();
+    assert!(shades.len() > 2, "{} shades", shades.len());
+}

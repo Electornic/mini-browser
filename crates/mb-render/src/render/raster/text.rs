@@ -20,6 +20,7 @@ use cosmic_text::{
 use tiny_skia::Pixmap;
 
 use crate::css::Color;
+use crate::font_system::{hold, one_paragraph};
 use crate::layout::Rect;
 
 use super::super::{Affine, TextCommand};
@@ -211,7 +212,7 @@ fn measure_with_cosmic(
     }
 
     let slot = crate::font_system::shared_font_system()?;
-    let mut fs = slot.lock().ok()?;
+    let mut fs = hold(slot);
 
     // Line height does not affect line_w, but cosmic-text requires a nonzero value.
     let metrics = Metrics::new(size, size * 1.2);
@@ -224,7 +225,7 @@ fn measure_with_cosmic(
     // the longest visual line fits inside `w`.
     buffer.set_size(wrap_width, None);
     let attrs = attrs_for_run(family_keyword, font_weight);
-    buffer.set_text(text, &attrs, Shaping::Advanced, None);
+    buffer.set_text(&one_paragraph(text), &attrs, Shaping::Advanced, None);
     buffer.shape_until_scroll(true);
 
     let mut width = 0.0_f32;
@@ -286,7 +287,7 @@ pub fn wrap_line_starts(
         return Some(hit.clone());
     }
     let slot = crate::font_system::shared_font_system()?;
-    let mut fs = slot.lock().ok()?;
+    let mut fs = hold(slot);
     let mut buffer = Buffer::new(&mut fs, Metrics::new(size, size * 1.2));
     let mut buffer = buffer.borrow_with(&mut fs);
     buffer.set_size(Some(width.max(0.0)), None);
@@ -294,14 +295,16 @@ pub fn wrap_line_starts(
         buffer.set_wrap(cosmic_text::Wrap::Word);
     }
     let attrs = attrs_for_run(family_keyword, font_weight);
-    buffer.set_text(text, &attrs, Shaping::Advanced, None);
+    buffer.set_text(&one_paragraph(text), &attrs, Shaping::Advanced, None);
     buffer.shape_until_scroll(true);
     let mut starts = vec![0];
     for run in buffer.layout_runs() {
         // A line starts at its first glyph in text order (an RTL run's
         // glyphs are stored visually); the spaces at a break belong to
-        // the line before (they hang).
-        let Some(start) = run.glyphs.iter().map(|g| g.start).min() else {
+        // the line before (they hang). (`one_paragraph` may put a glyph
+        // inside a character.)
+        let glyphs = run.glyphs.iter().map(|g| g.start);
+        let Some(start) = glyphs.filter(|s| text.is_char_boundary(*s)).min() else {
             continue;
         };
         if start > *starts.last().unwrap_or(&0) && start < text.len() {
@@ -454,14 +457,14 @@ fn draw_text_through(pixmap: &mut Pixmap, text: &TextCommand, transform: Affine,
 // FontSystem and SwashCache live in shared `Mutex` slots — we acquire each
 // lock for the smallest possible scope. Returning `None` signals the caller
 // to fall back to the bitmap path (e.g. the shared slots have not been
-// initialised yet, or the lock is poisoned). Empty placements (whitespace,
+// initialised yet). Empty placements (whitespace,
 // non-printing glyphs) are dropped here so the paint loop only iterates real
 // pixel-bearing glyphs.
 fn shape_and_images(text: &TextCommand) -> Option<Vec<(PhysicalGlyph, cosmic_text::SwashImage)>> {
     let fs_slot = crate::font_system::shared_font_system()?;
     let swash_slot = crate::font_system::shared_swash_cache()?;
-    let mut fs = fs_slot.lock().ok()?;
-    let mut swash = swash_slot.lock().ok()?;
+    let mut fs = hold(fs_slot);
+    let mut swash = hold(swash_slot);
 
     let physicals = shape_to_physicals(&mut fs, text);
     let mut out = Vec::with_capacity(physicals.len());
@@ -561,7 +564,8 @@ fn shape_run(
     // single-line input values).
     bw.set_size(text.wrap_width, None);
     let attrs = attrs_for_run(text.font_family.as_deref(), text.font_weight);
-    bw.set_text(&text.text, &attrs, Shaping::Advanced, None);
+    let shaped = one_paragraph(&text.text);
+    bw.set_text(&shaped, &attrs, Shaping::Advanced, None);
     bw.shape_until_scroll(true);
 
     let mut out = Vec::new();

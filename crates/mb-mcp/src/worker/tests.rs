@@ -1260,7 +1260,7 @@ fn a_browser_rebuilt_after_a_panic_still_knows_the_site_it_left() {
         state.current_url = None;
         panic!("on an error page")
     });
-    assert!(matches!(crashed, Err(ToolError::Crashed)));
+    assert!(matches!(crashed, Err(ToolError::Crashed { .. })));
     let other = base.replace("127.0.0.1", "localhost");
     let Reply::Error(report) = worker.process(&Request::Navigate {
         url: format!("{other}/x"),
@@ -1268,6 +1268,37 @@ fn a_browser_rebuilt_after_a_panic_still_knows_the_site_it_left() {
         panic!("another site opened without approval")
     };
     assert_eq!(report.code, "approval_denied");
+}
+
+#[test]
+fn a_page_that_panics_the_rebuilt_browser_too_leaves_a_working_one() {
+    let base = serve_page();
+    let (mut worker, _, _) = worker_on(&base, mb_agent::ApproveMode::Deny);
+    // The start site is no way out either: it isn't opened.
+    worker.options.start_url = Some(format!("{}/", base.replace("127.0.0.1", "localhost")));
+    let site = worker.browser().state().site_left();
+    // The window isn't `--viewport` wide any more: the page is tried at the
+    // size the next frame has.
+    worker.browser().set_viewport(400, 300);
+    let mut tried_at = None;
+    let opened = worker.rebuild(site, |browser| {
+        tried_at = Some(browser.viewport());
+        panic!("the same page again")
+    });
+    assert!(!opened);
+    assert_eq!(tried_at, Some((400, 300)));
+    assert_eq!(worker.browser().viewport(), (400, 300));
+    assert!(worker.browser().state().current_url.is_none());
+    let Reply::Error(report) = worker.process(&Request::Navigate {
+        url: format!("{}/x", base.replace("127.0.0.1", "localhost")),
+    }) else {
+        panic!("another site opened without approval")
+    };
+    assert_eq!(report.code, "approval_denied");
+    let again = worker.process(&Request::Navigate {
+        url: format!("{base}/"),
+    });
+    assert!(matches!(again, Reply::Observation { .. }), "{again:?}");
 }
 
 #[test]
@@ -1283,7 +1314,7 @@ fn a_rebuilt_browser_goes_back_to_its_page_not_to_the_start_url() {
     let crashed = worker.execute_guarded(&Request::Forward, |_| -> Result<(), ToolError> {
         panic!("engine")
     });
-    assert!(matches!(crashed, Err(ToolError::Crashed)));
+    assert!(matches!(crashed, Err(ToolError::Crashed { .. })));
     let shown = worker.browser().state().current_url.clone();
     assert_eq!(shown.map(|url| url.to_string()), Some(page));
     let Reply::Error(report) = worker.process(&Request::Navigate {
