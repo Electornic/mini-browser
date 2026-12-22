@@ -184,6 +184,14 @@ pub fn measure_text_wrap_with_family(
     (width, 1)
 }
 
+/// The width the shaper breaks rows at for a box `width` wide. A box shrunk
+/// to its text is as wide as it to the last bit of a float, and sums on the
+/// way to it (a flex line's) can lose that bit: the text still fits. The
+/// same everywhere, so layout counts the rows that paint draws.
+fn wrap_limit(width: f32) -> f32 {
+    width + 0.01
+}
+
 fn measure_with_cosmic(
     text: &str,
     font_size: f32,
@@ -222,7 +230,7 @@ fn measure_with_cosmic(
     // `wrap_width = None` shapes the whole string as one unwrapped line; a
     // `Some(w)` constraint asks cosmic-text to find break opportunities so
     // the longest visual line fits inside `w`.
-    buffer.set_size(wrap_width, None);
+    buffer.set_size(wrap_width.map(wrap_limit), None);
     let attrs = attrs_for_run(family_keyword, font_weight);
     buffer.set_text(text, &attrs, Shaping::Advanced, None);
     buffer.shape_until_scroll(true);
@@ -289,7 +297,7 @@ pub fn wrap_line_starts(
     let mut fs = slot.lock().ok()?;
     let mut buffer = Buffer::new(&mut fs, Metrics::new(size, size * 1.2));
     let mut buffer = buffer.borrow_with(&mut fs);
-    buffer.set_size(Some(width.max(0.0)), None);
+    buffer.set_size(Some(wrap_limit(width.max(0.0))), None);
     if words_only {
         buffer.set_wrap(cosmic_text::Wrap::Word);
     }
@@ -559,7 +567,7 @@ fn shape_run(
     // glyphs land on the same lines layout reserved space for. `None` means
     // the caller wants the whole string as one unwrapped line (chrome,
     // single-line input values).
-    bw.set_size(text.wrap_width, None);
+    bw.set_size(text.wrap_width.map(wrap_limit), None);
     let attrs = attrs_for_run(text.font_family.as_deref(), text.font_weight);
     bw.set_text(&text.text, &attrs, Shaping::Advanced, None);
     bw.shape_until_scroll(true);

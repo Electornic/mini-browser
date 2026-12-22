@@ -834,10 +834,15 @@ fn compute_inline_total_size(node: &StyledNode, parent_width: f32) -> Rect {
     if is_inline_block(node) || has_float(node) {
         return inline_block_outer_size(node, parent_width);
     }
+    outer_size(node, parent_width, inline_content_size(node, parent_width))
+}
+
+/// `content` with the margins, borders and padding of `node` around it.
+fn outer_size(node: &StyledNode, parent_width: f32, content: (f32, f32)) -> Rect {
     let margin = edge_sizes(node, "margin", parent_width);
     let padding = edge_sizes(node, "padding", parent_width);
     let border = edge_sizes(node, "border", parent_width);
-    let (content_width, content_height) = inline_content_size(node, parent_width);
+    let (content_width, content_height) = content;
     let width = margin.left
         + border.left
         + padding.left
@@ -874,7 +879,7 @@ fn inline_block_outer_size(node: &StyledNode, available_width: f32) -> Rect {
     let border = edge_sizes(node, "border", available_width);
     let content_width = inline_block_resolved_width(node, available_width);
     let content_height = definite_height(node).unwrap_or_else(|| {
-        let content = inline_content_size(node, content_width).1;
+        let content = content_size(node, content_width, true).1;
         match ratio_content_height(node, content_width, available_width) {
             Some(ratio) => ratio_used_height(node, ratio, content),
             None => clamp_height(node, content),
@@ -940,7 +945,10 @@ pub(super) fn inline_block_shrink_to_fit_width(node: &StyledNode, available_widt
             with_intrinsic_probe(true, || natural_children_width(node, available_width))
         }
     };
-    natural.min(available_width).max(0.0)
+    // Negative side margins leave it more room (CSS 2.1 §10.3.9).
+    let margin = edge_sizes(node, "margin", available_width);
+    let room = available_width - margin.left.min(0.0) - margin.right.min(0.0);
+    natural.min(room).max(0.0)
 }
 
 /// A text right in a flex or grid container, without the white space it
@@ -1102,6 +1110,9 @@ struct MeasuredLines<'a> {
     /// (`layout_inline_sequence_no_wrap`): each thing keeps its spaces
     /// there, and a text with several rows is one box.
     flows: bool,
+    /// Of what has line boxes, but measured for how tall it is: see
+    /// `content_size`.
+    in_lines: bool,
 }
 
 impl<'a> MeasuredLines<'a> {
@@ -1136,7 +1147,14 @@ impl<'a> MeasuredLines<'a> {
                 self.line += edges.iter().map(|edge| edge.right).sum::<f32>();
                 continue;
             }
-            let size = inline_total_size(child, parent_width);
+            let size = if self.in_lines
+                && (matches!(child.node_type, NodeType::Text(_))
+                    || !has_float(child) && super::line_flow::flows_through(child, parent_width))
+            {
+                outer_size(child, parent_width, content_size(child, parent_width, true))
+            } else {
+                inline_total_size(child, parent_width)
+            };
             self.line_height = self.line_height.max(size.height);
             if has_float(child) {
                 // Its negative margins take no room from the text.
@@ -1494,12 +1512,23 @@ fn layout_inline_block_node_as(
 /// no-fonts test path). Percent heights should reference the parent's
 /// height, but only `parent_width` is on hand — toy pages haven't needed it.
 fn inline_content_size(node: &StyledNode, parent_width: f32) -> (f32, f32) {
+    content_size(node, parent_width, false)
+}
+
+/// `in_lines`: `node` has line boxes, or is on some — the space a text
+/// starts with collapses away at a line's start. In an inline laid out as one
+/// box it stays (`layout_inline_sequence_no_wrap`).
+fn content_size(node: &StyledNode, parent_width: f32, in_lines: bool) -> (f32, f32) {
     if let Some(size) = super::properties::svg_fill_size(node, parent_width) {
         return size;
     }
-    // A percentage is no size of a plain inline (as in `flows_through`).
+    // A percentage is no size of a plain inline (as in `flows_through`), nor
+    // is any of one with lines of its own: none applies (CSS 2.1 §10.2), and
+    // a line longer than it would be left without room.
     let sized = |name: &str| {
-        !(super::has_percent(node, name) && is_splittable_inline(node) && !node.children.is_empty())
+        !(is_splittable_inline(node)
+            && !node.children.is_empty()
+            && (super::has_percent(node, name) || breaks_inside(node)))
     };
     let declared_width = content_width_value(node, "width", parent_width)
         .filter(|_| sized("width"))
@@ -1545,9 +1574,15 @@ fn inline_content_size(node: &StyledNode, parent_width: f32) -> (f32, f32) {
             let height = match declared_height {
                 Some(height) => height,
                 None => {
-                    // The spaces at its ends hang or collapse away: a box
-                    // as wide as the rest of it still has it on one line.
-                    let text = without_edge_spaces(node, &text);
+                    // The space it ends with hangs: a box as wide as the
+                    // rest of it still has it on one line.
+                    let text = if in_lines {
+                        without_edge_spaces(node, &text)
+                    } else if super::line_flow::collapsible_text(node) {
+                        text.trim_end_matches(' ')
+                    } else {
+                        &text
+                    };
                     let lines = inline_text_line_count(node, text, parent_width);
                     inline_line_height_px(node) * lines.max(1) as f32
                 }
@@ -1556,7 +1591,10 @@ fn inline_content_size(node: &StyledNode, parent_width: f32) -> (f32, f32) {
         }
         NodeType::Element(element) if element.tag_name == "img" => (200.0, intrinsic_height(node)),
         NodeType::Element(_) => {
-            let mut lines = MeasuredLines::default();
+            let mut lines = MeasuredLines {
+                in_lines,
+                ..MeasuredLines::default()
+            };
             lines.add(&node.children, parent_width);
             let (width, height) = (lines.width(), lines.above + lines.line_height);
             let width = width + row_flex_measure_gaps(node, parent_width);

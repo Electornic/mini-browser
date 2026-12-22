@@ -30,7 +30,9 @@ fn lay_out(body: &str, css_source: &str) -> LayoutBox {
 }
 
 fn element_id(b: &LayoutBox) -> Option<&str> {
-    let BoxType::BlockNode(node) = &b.box_type else {
+    let (BoxType::BlockNode(node) | BoxType::FlexNode(node) | BoxType::GridNode(node)) =
+        &b.box_type
+    else {
         return None;
     };
     match &node.node_type {
@@ -898,7 +900,9 @@ fn shrunk_and_wide(style: &str, content: &str) -> ((Rect, u32), (Rect, u32)) {
         ),
         ".n { white-space: nowrap; } .f { float: left; } .r { float: right; } \
          .i { display: inline-block; } \
-         .a { position: absolute; } .p { padding: 0 3px; } .h { width: 50%; } sup { font-size: 16px; } img { width: 30px; height: 10px; }",
+         .a { position: absolute; } .p { padding: 0 3px; } .h { width: 50%; } \
+         .m { margin: 0 -4px 0 -3px; } \
+         .x { display: inline-flex; gap: 5.3px; text-indent: 0; } sup { font-size: 16px; } img { width: 30px; height: 10px; }",
     );
     let of = |id| (rects(&layout, id)[0], painted_rows(&layout, id));
     (of("t"), of("w"))
@@ -921,6 +925,14 @@ fn a_box_shrunk_to_its_content_has_room_for_all_of_it() {
         // A percentage is no size of an inline.
         "<u class=h> foo bar </u>",
         "x <u style=\"height: 100%\"> foo bar </u>",
+        // Nor is a length of one with lines of its own.
+        "<u style=\"width: 30px\">one<br>much longer line</u>",
+        // Negative margins make the box narrower, not what is in it.
+        " <u class=i style=\"margin-right: -4px\">Read more</u> ",
+        " <u class=i style=\"margin-left: -4px\">Read more</u> ",
+        " <sup style=\"margin-left: -4px\">Read more</sup> ",
+        "x <u style=\"margin-right: -4px\">Read <b>more</b> </u> ",
+        "x <u style=\"margin-right: -4px\"><u class=i>more</u></u> ",
         // The width sums to another last bit than the line does.
         "<sup>메뉴</sup>메뉴 ",
     ] {
@@ -935,7 +947,7 @@ fn a_box_shrunk_to_its_content_has_room_for_all_of_it() {
             let flex = lay_out(
                 &format!("<div style=\"display: flex\"><div id=t>{content}</div></div>"),
                 ".n { white-space: nowrap; } .f { float: left; } .r { float: right; } \
-                 .a { position: absolute; } .h { width: 50%; } sup { font-size: 16px; }",
+                 .i { display: inline-block; } .a { position: absolute; } .h { width: 50%; } sup { font-size: 16px; }",
             );
             assert_eq!(rects(&flex, "t")[0].height, wide.height, "{content}");
             assert_eq!(painted_rows(&flex, "t"), wide_rows, "{content}");
@@ -986,14 +998,22 @@ fn random_content_takes_no_line_more_in_a_box_shrunk_to_it() {
     fn content(random: &mut Random, depth: usize) -> String {
         let mut out = String::new();
         for _ in 0..1 + random.below(4) {
-            match random.below(if depth > 2 { 6 } else { 13 }) {
+            match random.below(if depth > 2 { 6 } else { 15 }) {
                 0..=2 => out += " ",
                 3 | 4 => out += ["foo", "ab c", "메뉴", " x "][random.below(4)],
                 5 => out += "<img>",
                 kind => {
-                    let class = ["", "n", "p", "f", "r", "i", "h"][kind - 6];
+                    let class = ["", "n", "p", "f", "r", "i", "h", "m", "x"][kind - 6];
                     let tag = if random.below(8) == 0 { "sup" } else { "u" };
-                    let inside = content(random, depth + 1);
+                    let mut inside = content(random, depth + 1);
+                    if class == "m" {
+                        // Text on both sides wider than its negative margins.
+                        inside = format!("ab c{inside}메");
+                    }
+                    if tag == "sup" {
+                        // One box: what is in it has the container's width.
+                        inside = inside.replace("class=\"m\"", "");
+                    }
                     out += &format!("<{tag} class=\"{class}\">{inside}</{tag}>");
                 }
             }
@@ -1012,14 +1032,147 @@ fn random_content_takes_no_line_more_in_a_box_shrunk_to_it() {
         if index % 4 == 3 {
             // A box among the text has the container for its room, which a
             // negative indent makes narrower than the line: it may wrap.
-            for class in ["f", "r", "i"] {
+            for class in ["f", "r", "i", "x"] {
                 content = content.replace(&format!("class=\"{class}\""), "");
             }
         }
         let ((shrunk, rows), (wide, wide_rows)) = shrunk_and_wide(style, &content);
+        if shrunk.width > wide.width {
+            continue; // Neither has room for a line of it.
+        }
         assert!(
             shrunk.height <= wide.height + 0.5 && rows <= wide_rows,
             "{style} {content}: {shrunk:?} on {rows} rows for {wide:?} on {wide_rows}"
+        );
+    }
+}
+
+/// A flex or grid container whose items are all inline is still no line of
+/// text: its gaps count, the white space between its items doesn't.
+#[test]
+fn a_flex_box_in_a_flex_box_is_as_wide_as_its_items_and_gaps() {
+    let width = |outer: &str, style: &str, content: &str| {
+        let layout = lay_out(
+            &format!(
+                "<div style=\"display: {outer}\"><div id=t style=\"{style}\">{content}</div><b>z</b></div>"
+            ),
+            "img { width: 24px; height: 10px; }",
+        );
+        let row = rects(&layout, "t")[0];
+        assert_eq!(
+            painted_rows(&layout, "t"),
+            content.matches("</u>").count() as u32
+        );
+        (row.width, row.height)
+    };
+    let (home, _) = width("flex", "display: flex", "<u>Home</u>");
+    let (about, _) = width("flex", "display: flex", "<u>About</u>");
+    for outer in [
+        "flex",
+        "inline-flex",
+        "grid; grid-template-columns: auto 1fr",
+    ] {
+        for between in ["", "\n  "] {
+            let two = format!("<u>Home</u>{between}<u>About</u>");
+            for (style, content, wants) in [
+                ("display: flex; gap: 8px", two.clone(), home + 8.0 + about),
+                (
+                    "display: inline-flex; gap: 8px",
+                    two.clone(),
+                    home + 8.0 + about,
+                ),
+                ("display: flex", two.clone(), home + about),
+                (
+                    "display: flex; flex-direction: column",
+                    two.clone(),
+                    about.max(home),
+                ),
+                (
+                    "display: flex; gap: 8px",
+                    format!("<img>{between}<u>About</u>"),
+                    24.0 + 8.0 + about,
+                ),
+                (
+                    "display: flex",
+                    format!("<u style=\"min-width: 100px\">Home</u>{between}<u>About</u>"),
+                    100.0 + about,
+                ),
+            ] {
+                let (width, height) = width(outer, style, &content);
+                assert!(
+                    close(width, wants),
+                    "{outer} {style} {content}: {width}, not {wants}"
+                );
+                let lines = if style.contains("column") { 2.0 } else { 1.0 };
+                assert_eq!(height, lines * LINE, "{outer} {style} {content}");
+            }
+        }
+    }
+}
+
+/// Widths that sum to a little less than the text's leave it on its line,
+/// in what layout counts and what paint draws.
+#[test]
+fn a_text_in_a_flex_box_stays_on_one_line_at_any_size() {
+    for size in 0..40 {
+        for gap in 0..8 {
+            let style = format!(
+                "display: inline-flex; gap: {}px; font-size: {}px",
+                4.0 + gap as f32 * 0.7,
+                12.0 + size as f32 * 0.35,
+            );
+            for content in [
+                "<i></i> Menu ",
+                "<i></i> 고객센터 <u>더 보기</u>",
+                "<i></i><sup> Menu</sup>",
+            ] {
+                let layout = lay_out(
+                    &format!("<a id=t style=\"{style}\">{content}</a>"),
+                    "i { display: inline-block; width: 16px; height: 16px; } sup { font-size: 1em; }",
+                );
+                let mut texts = Vec::new();
+                boxes(&layout, "t", &mut texts);
+                assert_rows(texts[0], &format!("{style} {content}"));
+            }
+        }
+    }
+}
+
+/// Every text in `b` is painted on one row.
+fn assert_rows(b: &LayoutBox, what: &str) {
+    if let BoxType::BlockNode(node) = &b.box_type
+        && let mb_dom::dom::NodeType::Text(raw) = &node.node_type
+    {
+        let Some(css::Value::Length(size, _)) = node.value("font-size") else {
+            panic!("{what}: no font size");
+        };
+        let text = layout::collapsed_text(node, raw);
+        let width = Some(b.dimensions.content.width);
+        let rows = render::measure_text_wrap_with_family(&text, *size, width, None, 400).1;
+        assert_eq!(rows, 1, "{what}: {text:?} in {width:?}");
+    }
+    for child in &b.children {
+        assert_rows(child, what);
+    }
+}
+
+/// An inline laid out as one box keeps the space it starts with, so its
+/// lines are counted with it.
+#[test]
+fn an_inline_in_one_box_is_as_tall_as_the_rows_painted() {
+    for width in (100..300).step_by(3) {
+        let layout = lay_out(
+            &format!(
+                "<div id=t style=\"width: {width}px\"><a><b style=\"position: absolute\"></b> The \
+                 quick brown fox jumps over the lazy dog and runs away from here to there</a></div>"
+            ),
+            "",
+        );
+        let rows = painted_rows(&layout, "t");
+        let height = rects(&layout, "t")[0].height;
+        assert!(
+            close(height, rows as f32 * LINE),
+            "{width}: {height} for {rows} rows"
         );
     }
 }

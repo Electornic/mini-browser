@@ -251,6 +251,10 @@ struct Packer<'a> {
     /// line — except an element's edges and white space that collapses away
     /// (`<b>a<br></b> <i> </i>` makes no second line).
     after_break: bool,
+    /// What the elements that end right after the current piece add to the
+    /// line: with negative margins, the piece may stick out by as much and
+    /// the line still fits.
+    closing: f32,
     /// The floats that `<br>` clears (`<br clear="all">`).
     break_clears: Option<(bool, bool)>,
     /// The container's content width: what percentages resolve against,
@@ -286,12 +290,17 @@ impl<'a> Packer<'a> {
         self.width - self.current.width
     }
 
+    /// The room for a piece that isn't split: see `closing`.
+    fn room_for_whole(&self) -> f32 {
+        self.room() - self.closing.min(0.0)
+    }
+
     /// Whether `width` more fits on the current line once it is `height`
     /// tall.
     fn has_room(&self, width: f32, height: f32) -> bool {
         let band = self.band(height);
         let line = band.map_or(self.base, |band| band.width());
-        self.current.width + width <= line + FIT_EPSILON
+        self.current.width + width + self.closing.min(0.0) <= line + FIT_EPSILON
     }
 
     /// The room between the floats for the current line at `height` or its
@@ -502,9 +511,21 @@ impl<'a> Packer<'a> {
         if flows_through(node, self.base) {
             let edges = edges(node, self.base);
             self.push(Item::Open(node, edges), left_edges(&edges));
-            for child in &node.children {
+            let outer = self.closing;
+            let last = node.children.iter().rposition(|child| {
+                !super::is_layout_whitespace_text(child)
+                    && !is_display_none(child)
+                    && !has_float(child)
+            });
+            for (index, child) in node.children.iter().enumerate() {
+                self.closing = if last.is_some_and(|last| index >= last) {
+                    right_edges(&edges) + outer
+                } else {
+                    0.0
+                };
                 self.piece(child);
             }
+            self.closing = outer;
             self.push(Item::Close(node), right_edges(&edges));
             return;
         }
@@ -567,7 +588,9 @@ impl<'a> Packer<'a> {
         // `text-indent` makes longer than the container; a picture or an
         // inline-block has the container.
         let line = if is_splittable_inline(node) {
-            self.base.max(self.room())
+            // Negative side margins give it more.
+            let margin = edge_sizes(node, "margin", self.base);
+            self.base.max(self.room_for_whole()) - margin.left.min(0.0) - margin.right.min(0.0)
         } else {
             self.base
         };
@@ -608,9 +631,7 @@ impl<'a> Packer<'a> {
             self.break_line();
         }
         self.fit(height);
-        while !self.no_wrap && self.current.width + w > self.width + FIT_EPSILON && self.move_down()
-        {
-        }
+        while !self.no_wrap && w > self.room_for_whole() + FIT_EPSILON && self.move_down() {}
         self.push(
             Item::Atom {
                 node,
@@ -678,12 +699,13 @@ impl<'a> Packer<'a> {
                 return self.push_text(node, (!whole).then(String::new), 0.0);
             }
             let room = self.room();
-            if let Some(w) = width_within(node, text, room + FIT_EPSILON) {
+            let whole_room = self.room_for_whole() + FIT_EPSILON;
+            if let Some(w) = width_within(node, text, whole_room) {
                 return self.push_text(node, (!whole).then(|| text.to_string()), w);
             }
             let kept = text.trim_end_matches(' ');
             if kept.len() < text.len()
-                && (kept.is_empty() || width_within(node, kept, room + FIT_EPSILON).is_some())
+                && (kept.is_empty() || width_within(node, kept, whole_room).is_some())
             {
                 // Only the space it ends with is past the line's end: it
                 // hangs there (CSS Text 3 §4.1.2). Asked here, not of the
@@ -868,8 +890,7 @@ impl<'a> Packer<'a> {
         }
         let kept = self.drop_collapsed_start(node, text).unwrap_or(text);
         let kept = kept.trim_end_matches(' ');
-        kept.is_empty()
-            || self.current.width + measure_inline_text(node, kept) <= self.width + FIT_EPSILON
+        kept.is_empty() || measure_inline_text(node, kept) <= self.room_for_whole() + FIT_EPSILON
     }
 
     /// `nowrap` / `pre*` text, or text without the font system: one box
@@ -882,7 +903,7 @@ impl<'a> Packer<'a> {
         self.fit(super::inline::inline_line_height_px(node));
         let mut w = super::inline::inline_total_size(node, self.base).width;
         if self.may_break()
-            && self.current.width + w > self.width + FIT_EPSILON
+            && w > self.room_for_whole() + FIT_EPSILON
             && !self.fits_without_its_spaces(node, &text)
         {
             self.break_line_before(before);
@@ -897,8 +918,8 @@ impl<'a> Packer<'a> {
         // It breaks nowhere: beside floats it needs all its width.
         while self.narrowed
             && !self.no_wrap
-            && self.current.width + measure_inline_text(node, text.trim_matches(' '))
-                > self.width + FIT_EPSILON
+            && measure_inline_text(node, text.trim_matches(' '))
+                > self.room_for_whole() + FIT_EPSILON
             && self.move_down()
         {}
         w = w.min(self.width);
@@ -1260,6 +1281,7 @@ pub(super) fn layout_lines(
         has_content: false,
         trailing_space: false,
         after_break: false,
+        closing: 0.0,
         break_clears: None,
         base: content_width,
         line_y: content_y,

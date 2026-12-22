@@ -984,23 +984,10 @@ fn measure_boundary(
         // `flex-shrink: 0` the item stayed 1e6 px wide (compat round 3
         // fuzzer). Other boundary shapes (tables, floats …) still report
         // what the legacy layout gave.
-        lb.dimensions.content.width = if matches!(avail.width, AvailableSpace::MaxContent) {
-            // Not from the boxes: the probe's keep the white space that
-            // collapses away at a line's ends, and show no line that ends
-            // inside an inline element.
-            match &boundary.content {
-                BoundaryContent::Node(node) => {
-                    max_content_width_of_lines(&node.children, text_indent(node, 0.0))
-                }
-                BoundaryContent::InlineRun {
-                    children, indent, ..
-                } => max_content_width_of_lines(children, indent_px(indent, 0.0)),
-                BoundaryContent::Natural(size) => size.width,
-            }
-        } else {
-            // The lines' span, not their right edge: `text-align: center` /
-            // `right` puts them in the middle / at the end of the proxy
-            // width. Each float has a line of its own.
+        // The lines' span, not their right edge: `text-align: center` /
+        // `right` puts them in the middle / at the end of the proxy width.
+        // Each float has a line of its own.
+        let span = || {
             let (left, right) = lb
                 .children
                 .iter()
@@ -1010,6 +997,25 @@ fn measure_boundary(
                 });
             (right - left).max(0.0)
         };
+        let max_content = matches!(avail.width, AvailableSpace::MaxContent);
+        // A line's max-content isn't the span: the probe's boxes keep the
+        // white space that collapses away at its ends, and show no line that
+        // ends inside an inline element. A flex or grid container has items,
+        // no lines: its gaps count and the white space between them doesn't.
+        let width = match &boundary.content {
+            BoundaryContent::Node(node) if max_content => match display_value(node) {
+                Display::Flex => shrink_to_fit_probe(node),
+                Display::Grid => Some(span())
+                    .filter(|&width| width < MAX_CONTENT_PROXY / 2.0)
+                    .unwrap_or_else(|| shrink_to_fit_probe(node)),
+                _ => max_content_width_of_lines(&node.children, text_indent(node, 0.0)),
+            },
+            BoundaryContent::InlineRun {
+                children, indent, ..
+            } if max_content => max_content_width_of_lines(children, indent_px(indent, 0.0)),
+            _ => span(),
+        };
+        lb.dimensions.content.width = width;
     } else if matches!(avail.width, AvailableSpace::MaxContent)
         && lb.dimensions.content.width >= MAX_CONTENT_PROXY / 2.0
         && let BoundaryContent::Node(node) = &boundary.content
@@ -1020,9 +1026,7 @@ fn measure_boundary(
         // 1e6px wide, nested ones summed past 1e7 (layout fuzzer seed 26412,
         // step 5f). Its shrink-to-fit content width instead (the measure
         // floats use, 3d); a real size below half the proxy is kept.
-        lb.dimensions.content.width = with_intrinsic_probe(true, || {
-            inline_block_shrink_to_fit_width(node, MAX_CONTENT_PROXY)
-        });
+        lb.dimensions.content.width = shrink_to_fit_probe(node);
     }
     let outer = outer_rect(&lb);
     let margin_w = lb.dimensions.margin.left + lb.dimensions.margin.right;
@@ -1052,6 +1056,13 @@ fn indent_px(indent: &Option<Value>, width: f32) -> f32 {
 /// The width a boundary leaf is laid out at for taffy's max-content probe:
 /// big but finite (0 stands in for min-content).
 const MAX_CONTENT_PROXY: f32 = 1.0e6;
+
+/// `node`'s max-content width as the legacy layouts measure it.
+fn shrink_to_fit_probe(node: &StyledNode) -> f32 {
+    with_intrinsic_probe(true, || {
+        inline_block_shrink_to_fit_width(node, MAX_CONTENT_PROXY)
+    })
+}
 
 /// Whether an intrinsic-size probe of this boundary should measure its laid
 /// out lines instead of trusting the proxy width (see `measure_boundary`).
