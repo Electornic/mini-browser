@@ -892,8 +892,6 @@ pub(super) fn inline_block_shrink_to_fit_width(node: &StyledNode, available_widt
 /// second row. A column flex container, or a grid with one column (no
 /// tracks): its widest item.
 fn natural_children_width(node: &StyledNode, available_width: f32) -> f32 {
-    let width = |child: &StyledNode| inline_total_size(child, available_width).width;
-    let in_flow = |child: &&StyledNode| takes_inline_space(child);
     // A flex or grid container's items: white space between them is no
     // item (the layouts drop it — Codex review on PR #7).
     let is_item =
@@ -939,26 +937,15 @@ fn natural_children_width(node: &StyledNode, available_width: f32) -> f32 {
             .map(item_width)
             .sum::<f32>();
     }
-    let mut widest = 0.0_f32;
-    let mut line = 0.0_f32;
-    // Children on one line, up to each `<br>`.
-    let add_run = |run: &[StyledNode], line: &mut f32, widest: &mut f32| {
-        for child in run.iter().filter(in_flow) {
-            *line += width(child);
-            if is_forced_break(child) {
-                *widest = widest.max(*line);
-                *line = 0.0;
-            }
-        }
-    };
+    let mut lines = MeasuredLines::default();
     if uses_inline_flow(node) {
-        add_run(&node.children, &mut line, &mut widest);
-        return widest.max(line);
+        lines.add(&node.children, available_width);
+        return lines.width();
     }
     for group in group_block_children(&node.children) {
         match group {
             BlockChild::InlineRun(range) => {
-                add_run(&node.children[range], &mut line, &mut widest);
+                lines.add(&node.children[range], available_width);
             }
             BlockChild::Single(i) => {
                 let child = &node.children[i];
@@ -966,17 +953,91 @@ fn natural_children_width(node: &StyledNode, available_width: f32) -> f32 {
                     continue;
                 }
                 if has_float(child) {
-                    line += width(child);
+                    lines.line += inline_total_size(child, available_width).width;
                 } else {
-                    widest = widest
-                        .max(line)
+                    lines.end_line();
+                    lines.widest = lines
+                        .widest
                         .max(block_flow_outer_width(child, available_width));
-                    line = 0.0;
                 }
             }
         }
     }
-    widest.max(line)
+    lines.width()
+}
+
+/// The lines inline content takes when only `<br>` ends one, as they are
+/// measured: a `<br>` inside a plain inline element ends the line the
+/// element is on (`a<b>b<br>c</b>d` is `ab` and `cd`).
+#[derive(Default)]
+struct MeasuredLines {
+    /// The widest line that ended, and all their heights.
+    widest: f32,
+    above: f32,
+    ended: bool,
+    /// The line still open.
+    line: f32,
+    line_height: f32,
+}
+
+impl MeasuredLines {
+    fn add(&mut self, children: &[StyledNode], parent_width: f32) {
+        for child in children.iter().filter(|child| takes_inline_space(child)) {
+            if ends_a_line_inside(child) {
+                let edges = ["margin", "border", "padding"]
+                    .map(|name| edge_sizes(child, name, parent_width));
+                self.line += edges.iter().map(|edge| edge.left).sum::<f32>();
+                self.add(&child.children, parent_width);
+                self.line += edges.iter().map(|edge| edge.right).sum::<f32>();
+                continue;
+            }
+            let size = inline_total_size(child, parent_width);
+            self.line += size.width;
+            self.line_height = self.line_height.max(size.height);
+            if is_forced_break(child) {
+                self.end_line();
+            }
+        }
+    }
+
+    fn end_line(&mut self) {
+        self.widest = self.widest.max(self.line);
+        self.above += self.line_height;
+        self.ended = true;
+        (self.line, self.line_height) = (0.0, 0.0);
+    }
+
+    /// The widest line. (The only one as it is: negative margins can make
+    /// it negative.)
+    fn width(&self) -> f32 {
+        if self.ended {
+            self.widest.max(self.line)
+        } else {
+            self.line
+        }
+    }
+}
+
+/// A plain inline element with a `<br>` in it, at any depth of plain
+/// inline elements.
+fn ends_a_line_inside(node: &StyledNode) -> bool {
+    is_splittable_inline(node)
+        && takes_inline_space(node)
+        && node
+            .children
+            .iter()
+            .any(|child| is_forced_break(child) || ends_a_line_inside(child))
+}
+
+/// The max-content width of inline content whose lines end inside inline
+/// elements: laid out with each of those as one box, the lines don't show
+/// it. `None` when no `<br>` is that deep.
+pub(super) fn width_of_lines_ended_inside(children: &[StyledNode], width: f32) -> Option<f32> {
+    children.iter().any(ends_a_line_inside).then(|| {
+        let mut lines = MeasuredLines::default();
+        lines.add(children, width);
+        lines.width().max(0.0)
+    })
 }
 
 pub(super) fn layout_inline_block_node(
@@ -1221,25 +1282,9 @@ fn inline_content_size(node: &StyledNode, parent_width: f32) -> (f32, f32) {
         }
         NodeType::Element(element) if element.tag_name == "img" => (200.0, intrinsic_height(node)),
         NodeType::Element(_) => {
-            // One line, or one per `<br>`: the widest and all their heights.
-            let (mut widest, mut above) = (0.0_f32, 0.0_f32);
-            let (mut line, mut line_height) = (0.0_f32, 0.0_f32);
-            let mut broken = false;
-            for child in node.children.iter().filter(|c| takes_inline_space(c)) {
-                let size = inline_total_size(child, parent_width);
-                line += size.width;
-                line_height = line_height.max(size.height);
-                if is_forced_break(child) {
-                    widest = widest.max(line);
-                    above += line_height;
-                    broken = true;
-                    (line, line_height) = (0.0, 0.0);
-                }
-            }
-            // (No `max` against a line that has nothing: negative margins
-            // can make the only line's sum negative.)
-            let width = if broken { widest.max(line) } else { line };
-            let height = above + line_height;
+            let mut lines = MeasuredLines::default();
+            lines.add(&node.children, parent_width);
+            let (width, height) = (lines.width(), lines.above + lines.line_height);
             let width = width + row_flex_measure_gaps(node, parent_width);
             // A size, so never negative: children with negative side
             // margins can sum below 0, and nested wrappers then multiply it

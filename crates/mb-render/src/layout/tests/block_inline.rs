@@ -763,3 +763,17 @@ fn a_hidden_br_breaks_nothing() {
     );
     assert_eq!(height_of(&layout, "d"), 20.0);
 }
+
+#[test]
+fn a_br_inside_an_inline_element_ends_the_line_around_it_when_measured() {
+    // `ab` and `cd`, 12px a character — a float and a flex item.
+    both(
+        r#"<div class="f">a<b>b<br>c</b>d</div><div class="row"><div class="x">a<b><i>b<br></i>c</b>d</div></div>"#,
+        ".f { float: left; } .row { display: flex; clear: left; }",
+        800.0,
+        |layout, label| {
+            assert_eq!(content(layout, "f").width, 24.0, "{label}");
+            assert_eq!(content(layout, "x").width, 24.0, "{label}");
+        },
+    );
+}
