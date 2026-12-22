@@ -385,6 +385,7 @@
         });
     }
     var classListDesc = getOwnDesc(elemProto, 'classList');
+    var CLASS_LIST_WRITES = { add: 1, remove: 1, toggle: 1, replace: 1 };
     if (classListDesc && classListDesc.get) {
         var getList = classListDesc.get;
         defineProperty(elemProto, 'classList', {
@@ -413,8 +414,16 @@
                                 set: d.set ? report(d.set) : undefined,
                                 configurable: true, enumerable: d.enumerable,
                             });
+                        } else if (typeof d.value !== 'function') {
+                            wrapped[key] = d.value;
+                        } else if (CLASS_LIST_WRITES[key] === 1) {
+                            wrapped[key] = report(d.value);
                         } else {
-                            wrapped[key] = typeof d.value !== 'function' ? d.value : report(d.value);
+                            // A read (`forEach`, `item`, an iterator…) — its
+                            // callback's own writes report themselves
+                            // (Codex #71).
+                            var read = d.value;
+                            wrapped[key] = function () { return apply(read, list, arguments); };
                         }
                     })(keys[k]);
                 }
