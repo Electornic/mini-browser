@@ -1269,3 +1269,27 @@ fn a_browser_rebuilt_after_a_panic_still_knows_the_site_it_left() {
     };
     assert_eq!(report.code, "approval_denied");
 }
+
+#[test]
+fn a_rebuilt_browser_goes_back_to_its_page_not_to_the_start_url() {
+    let (home, site) = (serve_page(), serve_page());
+    let (template, _, _) = worker_on(&home, mb_agent::ApproveMode::Auto);
+    let mut options = template.options().clone();
+    options.start_url = Some(format!("{home}/"));
+    let mut worker = Worker::new(options);
+    let page = format!("{site}/");
+    worker.process(&Request::Navigate { url: page.clone() });
+    worker.set_approve_mode(mb_agent::ApproveMode::Deny);
+    let crashed = worker.execute_guarded(&Request::Forward, |_| -> Result<(), ToolError> {
+        panic!("engine")
+    });
+    assert!(matches!(crashed, Err(ToolError::Crashed)));
+    let shown = worker.browser().state().current_url.clone();
+    assert_eq!(shown.map(|url| url.to_string()), Some(page));
+    let Reply::Error(report) = worker.process(&Request::Navigate {
+        url: format!("{home}/x?read=there"),
+    }) else {
+        panic!("the start site opened without approval")
+    };
+    assert_eq!(report.code, "approval_denied");
+}
