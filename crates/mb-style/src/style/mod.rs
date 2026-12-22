@@ -953,6 +953,11 @@ fn close_node(
     node
 }
 
+/// The UA `text-align` of a `<th>`, `center` unless
+/// the parent has an alignment other than the initial one, which it
+/// inherits (HTML rendering §15.3.8). Never leaves [`computed_values`].
+const TH_ALIGN: &str = "-internal-th-center";
+
 /// Computed values from one node's cascaded values (`cascaded` — custom
 /// properties included): `var()`, CSS-wide keywords, inheritance,
 /// `currentcolor`, border-style widths, overflow axes, then font, em/rem/
@@ -1008,6 +1013,16 @@ fn computed_values(
         {
             specified_values.insert(property.to_string(), value.clone());
         }
+    }
+
+    if matches!(specified_values.get("text-align"), Some(Value::Keyword(k)) if k == TH_ALIGN) {
+        let inherited = parent_values
+            .and_then(|values| values.get("text-align"))
+            .filter(|value| !matches!(value, Value::Keyword(k) if k == "start"));
+        let value = inherited
+            .cloned()
+            .unwrap_or_else(|| Value::Keyword("center".into()));
+        specified_values.insert("text-align".into(), value);
     }
 
     // `currentcolor` (follow-up F2) is the element's `color`; on `color`

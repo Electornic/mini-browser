@@ -431,9 +431,9 @@ fn table_blocks_text_align_inheritance_from_center_ancestor() {
     // `text-align: center`. CSS technically inherits text-align,
     // but real browsers stop the inheritance at the table boundary
     // — otherwise every cell's content would be centred. The UA
-    // default `table { text-align: left }` is what blocks the
+    // default `table { text-align: start }` is what blocks the
     // inheritance: it puts an explicit value on the table so the
-    // cells beneath it inherit "left" instead of the ancestor's
+    // cells beneath it inherit "start" instead of the ancestor's
     // "center".
     let (document, root) = parse_html(r#"<center><table><tr><td>cell</td></tr></table></center>"#);
     let stylesheet = parse_css(r#""#);
@@ -445,12 +445,12 @@ fn table_blocks_text_align_inheritance_from_center_ancestor() {
 
     assert_eq!(
         table.value("text-align"),
-        Some(&Value::Keyword("left".into())),
+        Some(&Value::Keyword("start".into())),
         "table itself must reset text-align"
     );
     assert_eq!(
         td.value("text-align"),
-        Some(&Value::Keyword("left".into())),
+        Some(&Value::Keyword("start".into())),
         "cell must inherit the table's reset, not the <center> ancestor"
     );
 }

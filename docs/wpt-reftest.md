@@ -297,6 +297,8 @@ float 실패를 원인별로 묶다가 나왔다: **`<br>` 이 줄을 바꾸지 
 
 `floats-wrap-bfc-00*` 를 보다 찾았다: **표 칸이 자식을 하나씩 따로 쌓았다.** `<td>글 <b>굵게</b> 글</td>` 이 세 줄이었고 칸 안의 float 는 세로로 쌓였다. 칸은 자기 서식 맥락이 있는 블록 상자(CSS 2.1 §17.5.3)라, 이제 열이 정한 폭에서 inline-block 과 같은 내용 배치(인라인 줄·블록 흐름·플렉스·float)를 쓴다(`table::layout_table_cell` → `inline::layout_flex_item_at_width`). `position: relative` 인 칸도 이제 옮겨진다.
 
+칸 안의 글이 이제 `text-align` 을 따르므로 `<th>` 의 기본 가운데 정렬도 브라우저처럼 고쳤다: 표에서 물려받은 정렬이 있으면 그것을 쓴다(`table { text-align: left }` 인 위키 정보 상자). 기본 폴더 밖 14,133개는 main 보다 새로 통과 112, 새로 깨짐 7(위 `wpt-floats` 절의 8개 가운데 하나는 돌릴 때마다 바뀜).
+
 같이 고친 것: **꽉 찬 줄 뒤의 공백 하나가 빈 줄을 만들었다**(`<b 폭 100%></b> </div>`). 줄 끝의 접히는 공백은 매달린다(CSS Text 3 §4.1.2) — 새 줄을 열지 않는다.
 
 | 폴더 | 테스트 | PASS | FAIL | BLANK | TIMEOUT | 통과율 | `wpt-floats` |
