@@ -1167,7 +1167,7 @@ fn first_child_top_margin_uncached(
 /// after it. No border, padding, height, line box or `clear`; floats and
 /// absolute boxes don't count, children that are empty themselves give
 /// their margins. `None` for any other box.
-fn through_margin(node: &StyledNode, containing_width: f32) -> Option<MarginSet> {
+pub(super) fn through_margin(node: &StyledNode, containing_width: f32) -> Option<MarginSet> {
     let content_width = flow_content_width(node, containing_width);
     memoized(node, containing_width, content_width, Side::Through, || {
         if floats::clears(node).is_some() {

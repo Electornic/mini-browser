@@ -38,10 +38,17 @@
 //    `-webkit-line-clamp` that doesn't apply is dropped from the copy, so
 //    layout reads that property alone (`layout::line_clamp`).
 //
+// 6. The text right in a flex or grid container (WPT `wpt-shrink`): a run of
+//    text nodes is one anonymous item (css-flexbox §4), so the white space
+//    at the run's ends collapses away. A text node is an item of its own
+//    here: the run's outer spaces go, and one space between two nodes
+//    (React writes `3<!-- --> items`) stays, at the end of the first. A node
+//    of white space alone makes no box, so its space goes there too.
+//
 // The tree is fixed up in place when layout owns it (the per-frame view —
-// compat round 6 3a; before, any of the five meant a deep copy of the whole
+// compat round 6 3a; before, any of them meant a deep copy of the whole
 // tree, most of round 5's enwiki regression), and copied only when a caller
-// lends it and one of the five occurs — so every layout path (block / inline runs / flex / grid /
+// lends it and one of them occurs — so every layout path (block / inline runs / flex / grid /
 // table legacy, and the taffy bridge's `native_child_slots`,
 // `build_taffy_node`, `walk`) sees the same child list and none of them can
 // iterate an unflattened one. `flatten_children` is the one function
@@ -57,8 +64,13 @@ use std::borrow::Cow;
 
 use crate::{css::Value, dom::NodeType, style::StyledNode};
 
+use super::flex::is_flex_container;
+use super::grid::is_grid_container;
 use super::inline::{is_inline_node, is_splittable_inline};
-use super::{has_float, is_display_none, is_layout_whitespace_text, is_out_of_flow};
+use super::line_flow::collapsible_text;
+use super::{
+    has_float, is_display_none, is_document_white_space, is_layout_whitespace_text, is_out_of_flow,
+};
 
 /// `display: contents` as specified (before the unusual-element and root
 /// exceptions).
@@ -147,6 +159,7 @@ fn prepare_root(root: &mut StyledNode) {
     let contents = declares_contents(root);
     flatten_children(root);
     map_webkit_box(root);
+    trim_item_texts(root);
     if contents {
         root.specified_values
             .insert("display".into(), Value::Keyword("block".into()));
@@ -166,6 +179,7 @@ fn needs_fixups(root: &StyledNode) -> bool {
             || is_webkit_box(node)
             || node.specified_values.contains_key(LINE_CLAMP)
             || (is_splittable_inline(node) && node.children.iter().any(is_block_level))
+            || !trimmed_item_texts(node).is_empty()
         {
             return true;
         }
@@ -285,7 +299,63 @@ pub(super) fn flatten_children(node: &mut StyledNode) {
 fn prepare_box(node: &mut StyledNode) {
     flatten_children(node);
     map_webkit_box(node);
+    trim_item_texts(node);
     blockify_if_holding_a_block(node);
+}
+
+/// 6 on a node whose children and `display` are already fixed up.
+fn trim_item_texts(node: &mut StyledNode) {
+    for (index, text) in trimmed_item_texts(node) {
+        node.children[index].node_type = NodeType::Text(text);
+    }
+}
+
+/// The texts right in the flex or grid container `node` that lose or gain a
+/// space, and what they become.
+fn trimmed_item_texts(node: &StyledNode) -> Vec<(usize, String)> {
+    let mut changed = Vec::new();
+    if !is_flex_container(node) && !is_grid_container(node) {
+        return changed;
+    }
+    // The last text of the run so far, and whether a space follows it.
+    let mut before: Option<(usize, &str)> = None;
+    let mut space = false;
+    let mut finish = |text: Option<(usize, &str)>, space: bool| {
+        if let Some((index, kept)) = text
+            && let NodeType::Text(raw) = &node.children[index].node_type
+        {
+            let text = if space {
+                format!("{kept} ")
+            } else {
+                kept.to_string()
+            };
+            if text != *raw {
+                changed.push((index, text));
+            }
+        }
+    };
+    for (index, child) in node.children.iter().enumerate() {
+        let NodeType::Text(raw) = &child.node_type else {
+            // What makes no box doesn't end a run.
+            if !is_display_none(child) {
+                finish(before.take(), false);
+                space = false;
+            }
+            continue;
+        };
+        if !collapsible_text(child) {
+            continue;
+        }
+        let kept = raw.trim_matches(is_document_white_space);
+        space |= raw.starts_with(is_document_white_space);
+        if kept.is_empty() {
+            continue;
+        }
+        finish(before.replace((index, kept)), space);
+        space = raw.ends_with(is_document_white_space);
+    }
+    finish(before, false);
+    changed
 }
 
 /// The legacy line-clamp property (CSS Overflow 4 appendix): a number of
@@ -398,7 +468,8 @@ fn webkit_box_item(item: &mut StyledNode) {
 }
 
 /// The round 5 copy-based preparation, kept verbatim as the reference the
-/// in-place one must equal (compat round 6 3a — behaviour change 0).
+/// in-place one must equal (compat round 6 3a — behaviour change 0). 6 came
+/// later: both use the one function.
 #[cfg(test)]
 pub(super) mod reference {
     use std::borrow::Cow;
@@ -426,6 +497,7 @@ pub(super) mod reference {
         }
         copy.children = flattened_children(root);
         map_webkit_box(&mut copy, root);
+        super::trim_item_texts(&mut copy);
         blockify_if_holding_a_block(&mut copy);
         Cow::Owned(copy)
     }
@@ -442,6 +514,7 @@ pub(super) mod reference {
                 || is_webkit_box(node)
                 || node.specified_values.contains_key(LINE_CLAMP)
                 || (is_splittable_inline(node) && node.children.iter().any(is_block_level))
+                || !super::trimmed_item_texts(node).is_empty()
             {
                 return true;
             }
@@ -513,6 +586,7 @@ pub(super) mod reference {
             let mut copy = shallow_copy(child);
             copy.children = flattened_children(child);
             map_webkit_box(&mut copy, child);
+            super::trim_item_texts(&mut copy);
             blockify_if_holding_a_block(&mut copy);
             out.push(copy);
         }

@@ -728,7 +728,15 @@ pub(super) fn row_flex_measure_gaps(node: &StyledNode, base: f32) -> f32 {
         .iter()
         .filter(|c| !is_display_none(c) && !is_layout_whitespace_text(c) && !is_out_of_flow(c))
         .count();
-    gap_px(node, "column-gap", Some(base)) * items.saturating_sub(1) as f32
+    row_flex_gap(node, base) * items.saturating_sub(1) as f32
+}
+
+/// The gap between the items of a row (0 in a column).
+pub(super) fn row_flex_gap(node: &StyledNode, base: f32) -> f32 {
+    if flex_direction(node) != FlexDirection::Row {
+        return 0.0;
+    }
+    gap_px(node, "column-gap", Some(base))
 }
 
 /// A gap property in px (5a′): `normal` and anything unset are 0; a

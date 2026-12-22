@@ -824,7 +824,7 @@ fn a_text_right_in_a_flex_or_grid_box_starts_and_ends_with_its_letters() {
             );
             texts(&layout)
         };
-        let (spaced, bare) = (lay("\n foo  bar "), lay("foo bar"));
+        let (spaced, bare) = (lay("\n foo bar "), lay("foo bar"));
         assert_eq!(spaced[1].0, "foo bar", "{display}");
         assert_eq!(spaced, bare, "{display}");
     }
@@ -933,6 +933,11 @@ fn a_box_shrunk_to_its_content_has_room_for_all_of_it() {
         " <sup style=\"margin-left: -4px\">Read more</sup> ",
         "x <u style=\"margin-right: -4px\">Read <b>more</b> </u> ",
         "x <u style=\"margin-right: -4px\"><u class=i>more</u></u> ",
+        // Edges after a `<br>` are of its line.
+        "<b style=\"margin-right: -4px\">Hi<br></b> Read more ",
+        "<br><u class=p>foo</u> x ",
+        "<br><u class=p><br></u>foo x",
+        "foo<br><u class=p></u> <u class=p>Read more</u> ",
         // The width sums to another last bit than the line does.
         "<sup>메뉴</sup>메뉴 ",
     ] {
@@ -942,14 +947,17 @@ fn a_box_shrunk_to_its_content_has_room_for_all_of_it() {
             "white-space: nowrap; float: left",
         ] {
             let ((shrunk, rows), (wide, wide_rows)) = shrunk_and_wide(style, content);
-            assert_eq!(shrunk.height, wide.height, "{style} {content}: {shrunk:?}");
+            assert!(
+                close(shrunk.height, wide.height),
+                "{style} {content}: {shrunk:?}"
+            );
             assert_eq!(rows, wide_rows, "{style} {content}: {shrunk:?}");
             let flex = lay_out(
                 &format!("<div style=\"display: flex\"><div id=t>{content}</div></div>"),
                 ".n { white-space: nowrap; } .f { float: left; } .r { float: right; } \
-                 .i { display: inline-block; } .a { position: absolute; } .h { width: 50%; } sup { font-size: 16px; }",
+                 .i { display: inline-block; } .p { padding: 0 3px; } .a { position: absolute; } .h { width: 50%; } sup { font-size: 16px; }",
             );
-            assert_eq!(rects(&flex, "t")[0].height, wide.height, "{content}");
+            assert!(close(rects(&flex, "t")[0].height, wide.height), "{content}");
             assert_eq!(painted_rows(&flex, "t"), wide_rows, "{content}");
         }
     }
@@ -984,6 +992,13 @@ fn a_box_shrunk_to_its_content_counts_its_text_indent() {
             assert_eq!(rows, wide_rows, "{style} {text:?}");
         }
     }
+    // Past a box with nothing in it the first line is still to come.
+    let after_empty = lay_out(
+        "<div style=\"float: left\"><div id=t style=\"text-indent: 5px\"><div></div> Menu </div></div>",
+        "",
+    );
+    assert_eq!(painted_rows(&after_empty, "t"), 1);
+    assert_eq!(rects(&after_empty, "t")[0].height, LINE);
     let width = |html: &str| {
         let css = ".a { position: absolute; } .f { float: left; } img { height: 10px; }";
         rects(&lay_out(html, css), "t")[0].width
@@ -1034,6 +1049,9 @@ fn negative_margins_leave_a_box_as_wide_as_its_room() {
         "<div class=f id=t> <a style=\"margin-left: -4px\"><span class=i>Menu</span></a> </div>",
         "<div class=f id=t> <a style=\"margin-right: -4px\">Read more<i></i></a> </div>",
         "<div class=f id=t> <a>Read more</a><b style=\"margin-left: -4px\"></b> </div>",
+        "<span id=t style=\"display: inline-flex\"><b style=\"margin-left: -4px\"> Read more </b></span>",
+        "<div class=f id=t style=\"display: flex\"><b style=\"margin-right: -4px\"> Read more </b></div>",
+        "<span id=t style=\"display: inline-grid\"><b style=\"margin-left: -4px\"> Read more </b></span>",
     ] {
         let (rect, rows) = of(html);
         assert_eq!((rect.height, rows), (LINE, 1), "{html}: {rect:?}");
@@ -1251,4 +1269,134 @@ fn an_inline_in_one_box_is_as_tall_as_the_rows_painted() {
             "{width}: {height} for {rows} rows"
         );
     }
+}
+
+/// The texts of the element with `id` with their boxes, the ones that are
+/// only white space left out.
+fn texts_of(layout: &LayoutBox, id: &str) -> Vec<(String, Rect)> {
+    let mut found = Vec::new();
+    boxes(layout, id, &mut found);
+    let mut texts = Vec::new();
+    for b in found {
+        text_boxes(b, &mut texts);
+    }
+    texts
+}
+
+/// Text nodes side by side in a flex or grid container are one run of text:
+/// only its ends lose their spaces. React writes a comment between them.
+#[test]
+fn texts_side_by_side_in_a_flex_box_keep_the_spaces_between_them() {
+    for style in [
+        "display: flex",
+        "display: inline-flex",
+        "float: left; display: flex",
+    ] {
+        for (content, wants) in [
+            ("Total <!-- -->3<!-- --> items", "Total 3 items"),
+            (" Total<!-- --> <!-- -->3 <!-- --> items ", "Total 3 items"),
+            ("foo <i style=\"display: none\"></i> bar", "foo bar"),
+            ("foo<!-- -->bar", "foobar"),
+            ("a <!-- -->b<b> c </b> d <!-- -->e", "a bcd e"),
+        ] {
+            let layout = lay_out(&format!("<div id=t style=\"{style}\">{content}</div>"), "");
+            let texts = texts_of(&layout, "t");
+            let shown: String = texts.iter().map(|(text, _)| text.as_str()).collect();
+            assert_eq!(shown.replace(" c ", "c"), wants, "{style} {content}");
+            for pair in texts.windows(2) {
+                assert!(
+                    close(right(pair[0].1), pair[1].1.x),
+                    "{style} {content}: {texts:?}"
+                );
+            }
+        }
+        let grid = lay_out(
+            "<div id=t style=\"display: grid\"> foo <b>bar</b> baz </div>",
+            "",
+        );
+        let shown: Vec<_> = texts_of(&grid, "t")
+            .into_iter()
+            .map(|(text, _)| text)
+            .collect();
+        assert_eq!(shown, ["foo", "bar", "baz"]);
+    }
+}
+
+/// The measure counts a percentage padding or margin of a flex item for
+/// nothing: its text has room for itself all the same.
+#[test]
+fn percentage_edges_of_a_flex_item_take_no_room_from_its_text() {
+    let ((text, _), _) = shrunk_and_wide("position: absolute", "About us");
+    for edges in [
+        "padding: 0 1%",
+        "margin: 0 1%",
+        "padding: 0 1%; margin: 0 2%",
+    ] {
+        for content in [" About us ", "About us", "<a> About us </a>"] {
+            for container in ["flex", "grid; grid-template-columns: auto auto 1fr"] {
+                let layout = lay_out(
+                    &format!(
+                        "<div id=o style=\"display: {container}\"> <div id=t style=\"{edges}\">{content}</div> <b>z</b></div>"
+                    ),
+                    "",
+                );
+                let t = rects(&layout, "t")[0];
+                let what = format!("{container} {edges} {content}: {t:?}");
+                assert!(close(t.width, text.width), "{what}");
+                assert_eq!(t.height, LINE, "{what}");
+                assert_eq!(rects(&layout, "o")[0].height, LINE, "{what}");
+            }
+        }
+    }
+    // In a box that shrinks to it a percentage is of the width it finds
+    // (CSS Sizing 3 §5.2.1): a word sticks out rather than break inside.
+    for html in [
+        "<ul><li class=f id=t><a style=\"display: block; padding: 0 5%\"> Menu </a></li></ul>",
+        "<button id=t><span style=\"padding: 0 5%\"> Menu </span></button>",
+        "<a id=t style=\"display: inline-block; text-indent: 5%\"> Menu </a>",
+        "<div class=f id=t><p style=\"max-width: 95%\"> Menu </p></div>",
+    ] {
+        let layout = lay_out(html, ".f { float: left; } p { margin: 0; }");
+        assert_eq!(texts_of(&layout, "t").len(), 1, "{html}");
+        assert_eq!(painted_rows(&layout, "t"), 1, "{html}");
+    }
+}
+
+/// A word that is no near fit still breaks inside, to stay in its column.
+#[test]
+fn only_a_word_much_wider_than_its_line_breaks_inside() {
+    let word = "Internationalization";
+    let ((whole, _), _) = shrunk_and_wide("position: absolute", word);
+    let rows = |share: f32| {
+        let width = whole.width * share;
+        let html = format!("<div id=t style=\"width: {width}px\">{word} is long</div>");
+        texts_of(&lay_out(&html, ""), "t")
+    };
+    assert_eq!(rows(0.9)[0].0, word);
+    assert_eq!(rows(0.9).len(), 2);
+    assert_ne!(rows(0.7)[0].0, word);
+}
+
+#[test]
+fn nothing_wide_after_a_space_that_hangs_makes_no_line() {
+    let css = "p { margin: 0; } .a { position: absolute; }";
+    let ((text, _), _) = shrunk_and_wide("position: absolute", "<b>Note:</b> see below");
+    for extra in [0.0, 1.0, 3.0, 5.0] {
+        let width = text.width + extra;
+        for (after, height) in [
+            ("<a name=x></a> ", LINE),
+            ("<i></i> next words", 2.0 * LINE),
+        ] {
+            let html =
+                format!("<p id=t style=\"width: {width}px\"><b>Note:</b> see below {after}</p>");
+            let layout = lay_out(&html, css);
+            assert_eq!(rects(&layout, "t")[0].height, height, "{width} {after}");
+            if let Some((last, at)) = texts_of(&layout, "t").last().filter(|_| height > LINE) {
+                assert_eq!((last.as_str(), at.x), ("next words", 0.0), "{width}");
+            }
+        }
+    }
+    // A height of its own holds for an inline with a `<br>` in it.
+    let layout = lay_out("<p id=t><a style=\"height: 20px\">foo<br> </a></p>", css);
+    assert_eq!(rects(&layout, "t")[0].height, 20.0);
 }

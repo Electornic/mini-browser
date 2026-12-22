@@ -596,7 +596,13 @@ impl<'a> Packer<'a> {
         let height = laid
             .as_ref()
             .map_or(size.height, |(laid, ..)| outer_rect(laid).height);
-        if self.may_break() && !self.has_room(w, height) {
+        // What takes no width stays on a line that only a space overflows.
+        let hanging = if w <= 0.0 {
+            self.trailing_space_width()
+        } else {
+            0.0
+        };
+        if self.may_break() && !self.has_room(w - hanging, height) {
             self.break_line();
         }
         self.fit(height);
@@ -725,7 +731,10 @@ impl<'a> Packer<'a> {
     /// (`WordOrGlyph` — a word wider than the line breaks inside, as paint
     /// broke it before), the last row left open for what follows.
     fn wrap_from_line_start(&mut self, node: &'a StyledNode, text: String, whole: bool) {
-        let starts = wrap_starts(node, &text, self.room(), false);
+        let mut starts = wrap_starts(node, &text, self.room(), false);
+        if starts.iter().skip(1).any(|&at| splits_a_word(&text, at)) {
+            starts = self.without_near_splits(node, &text, starts);
+        }
         if starts.len() <= 1 {
             let w = measure_inline_text(node, &text);
             return self.push_text(node, (!whole).then_some(text), w);
@@ -749,6 +758,26 @@ impl<'a> Packer<'a> {
             let w = measure_inline_text(node, part);
             self.push_text(node, Some(part.to_string()), w);
         }
+    }
+
+    /// `starts`, but a word only a little wider than the line sticks out
+    /// instead of breaking inside. No word breaks in CSS (`overflow-wrap:
+    /// normal`); here one does, so that a long one stays in its column. A
+    /// box shrunk to its content is as wide as its longest word at least,
+    /// and can still come out a little short: a percentage counts for
+    /// nothing in the measure, and is taken from the width it finds.
+    fn without_near_splits(&self, node: &StyledNode, text: &str, starts: Vec<usize>) -> Vec<usize> {
+        let room = self.room();
+        let words = wrap_starts(node, text, room, true);
+        let mut kept = Vec::new();
+        for row in rows(&words, text.len()) {
+            kept.push(row.start);
+            let word = text[row.clone()].trim_end_matches(is_document_white_space);
+            if measure_inline_text(node, word) > room * NEAR_FIT {
+                kept.extend(starts.iter().filter(|&&at| at > row.start && at < row.end));
+            }
+        }
+        kept
     }
 
     /// `text`, too wide for one row, from an empty line with floats beside
@@ -1136,6 +1165,16 @@ fn char_end(text: &str, at: usize) -> usize {
     (at..text.len())
         .find(|&i| text.is_char_boundary(i))
         .unwrap_or(text.len())
+}
+
+/// How much wider than its line a word is that still doesn't break inside.
+const NEAR_FIT: f32 = 1.25;
+
+/// Whether a row that starts `at` bytes into `text` starts inside a word of
+/// an alphabet (a syllable of Korean or Chinese may start one).
+fn splits_a_word(text: &str, at: usize) -> bool {
+    let letter = |c: Option<char>| c.is_some_and(|c| c.is_ascii_alphanumeric());
+    letter(text[..at].chars().next_back()) && letter(text[at..].chars().next())
 }
 
 /// Byte ranges of the rows `starts` begins (see `render::wrap_line_starts`).

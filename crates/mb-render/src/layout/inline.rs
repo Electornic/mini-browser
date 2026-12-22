@@ -9,7 +9,9 @@ use crate::{
 };
 
 use super::block::{layout_block_flow_children, layout_float, text_indent};
-use super::flex::{is_column_flex, is_flex_container, layout_flex_children, row_flex_measure_gaps};
+use super::flex::{
+    is_column_flex, is_flex_container, layout_flex_children, row_flex_gap, row_flex_measure_gaps,
+};
 use super::floats;
 use super::grid::{is_grid_container, is_one_column_grid, layout_grid_children};
 use super::{
@@ -936,11 +938,7 @@ pub(super) fn inline_block_shrink_to_fit_width(node: &StyledNode, available_widt
         // single space, so width must be measured against the collapsed
         // form, not the raw source. Same form display_list emits, so the
         // glyph row aligns with the inline box.
-        // A text measured on its own is a flex or grid item.
-        NodeType::Text(text) => {
-            let text = collapsed_text(node, text);
-            measure_inline_text(node, without_edge_spaces(node, &text))
-        }
+        NodeType::Text(text) => measure_inline_text(node, &collapsed_text(node, text)),
         // Compat round 7 3d (live-qa 5, google "Google 정보" on two lines):
         // the natural width is an intrinsic size, so a percentage width
         // below is cyclic and behaves as `auto` (CSS Sizing 3 §5.2.1) — it
@@ -951,22 +949,6 @@ pub(super) fn inline_block_shrink_to_fit_width(node: &StyledNode, available_widt
         }
     };
     natural.min(available_width).max(0.0)
-}
-
-/// A text right in a flex or grid container, without the white space it
-/// starts and ends with: it is an item of its own, so those are the ends of
-/// its lines and collapse away. `None`: it has none.
-pub(super) fn text_item(node: &StyledNode) -> Option<StyledNode> {
-    let NodeType::Text(raw) = &node.node_type else {
-        return None;
-    };
-    let text = collapsed_text(node, raw);
-    let kept = without_edge_spaces(node, &text);
-    (kept.len() < text.len()).then(|| {
-        let mut item = node.clone();
-        item.node_type = NodeType::Text(kept.to_string());
-        item
-    })
 }
 
 /// `node`'s collapsed `text` without the spaces that collapse away when it
@@ -1003,6 +985,22 @@ fn natural_children_width(node: &StyledNode, available_width: f32) -> f32 {
         }
         block_flow_outer_width(child, available_width)
     };
+    // How far items side by side reach, `gap` apart. As on a line
+    // (`MeasuredLines::reached`), what a negative margin draws back counts,
+    // and each has room for itself.
+    fn reach<'a>(items: impl IntoIterator<Item = (f32, &'a StyledNode)>, gap: f32) -> f32 {
+        let (mut end, mut reached, mut first) = (0.0_f32, 0.0_f32, true);
+        for (outer, item) in items {
+            let margin = edge_sizes(item, "margin", 0.0);
+            let (before, after) = (margin.left.min(0.0), margin.right.min(0.0));
+            let width = outer - before - after;
+            end += before + width + if first { 0.0 } else { gap };
+            reached = reached.max(end).max(width);
+            end += after;
+            first = false;
+        }
+        end.max(reached)
+    }
     // Flex items are blockified: each measures as a shrink-to-fit box
     // (its block children stacked, inter-element white space dropped).
     if let Some(width) = super::flex::column_wrap_natural_width(node, available_width, |child| {
@@ -1015,31 +1013,21 @@ fn natural_children_width(node: &StyledNode, available_width: f32) -> f32 {
             .children
             .iter()
             .filter(is_item)
-            .map(item_width)
+            .map(|child| reach([(item_width(child), child)], 0.0))
             .fold(0.0, f32::max);
     }
     if is_flex_container(node) {
-        return node
-            .children
-            .iter()
-            .filter(is_item)
-            .map(|child| {
-                super::flex::row_item_max_content_contribution(
-                    child,
-                    item_width(child),
-                    available_width,
-                )
-            })
-            .sum::<f32>()
-            + row_flex_measure_gaps(node, available_width);
+        let items = node.children.iter().filter(is_item).map(|child| {
+            let width = item_width(child);
+            let width =
+                super::flex::row_item_max_content_contribution(child, width, available_width);
+            (width, child)
+        });
+        return reach(items, row_flex_gap(node, available_width));
     }
     if is_grid_container(node) {
-        return node
-            .children
-            .iter()
-            .filter(is_item)
-            .map(item_width)
-            .sum::<f32>();
+        let items = node.children.iter().filter(is_item);
+        return reach(items.map(|child| (item_width(child), child)), 0.0);
     }
     // A percentage of the width it helps to find is 0.
     let indent = text_indent(node, 0.0);
@@ -1072,7 +1060,9 @@ fn natural_children_width(node: &StyledNode, available_width: f32) -> f32 {
                     lines.floats += width;
                 } else {
                     lines.end_line();
-                    first_in_flow = false;
+                    first_in_flow = first_in_flow
+                        && indent > 0.0
+                        && super::block::through_margin(child, available_width).is_some();
                     let beside = !super::block::in_parent_flow_context(child)
                         && super::floats::clears(child).is_none();
                     let width = block_flow_outer_width(child, available_width)
@@ -1095,7 +1085,7 @@ struct MeasuredLines<'a> {
     /// The widest line that ended, and all their heights.
     widest: f32,
     above: f32,
-    ended: bool,
+    ended: usize,
     /// The line still open.
     line: f32,
     line_height: f32,
@@ -1117,6 +1107,11 @@ struct MeasuredLines<'a> {
     /// (`layout_inline_sequence_no_wrap`): each thing keeps its spaces
     /// there, and a text with several rows is one box.
     flows: bool,
+    /// A `<br>` is on the line: whatever comes next starts a new one, except
+    /// an element's edges and white space (as `line_flow`'s `after_break`).
+    after_break: bool,
+    /// The left edges of the elements opened since.
+    opened: f32,
     /// Of what has line boxes, but measured for how tall it is: see
     /// `content_size`.
     in_lines: bool,
@@ -1152,9 +1147,23 @@ impl<'a> MeasuredLines<'a> {
             if goes_on_inside {
                 let edges = ["margin", "border", "padding"]
                     .map(|name| edge_sizes(child, name, parent_width));
-                self.advance(edges.iter().map(|edge| edge.left).sum::<f32>());
+                let (left, right) = edges.iter().fold((0.0, 0.0), |(left, right), edge| {
+                    (left + edge.left, right + edge.right)
+                });
+                // An element opened after a `<br>` goes on the next line with
+                // what is in it — or stays, with nothing.
+                let (waits, ended) = (self.after_break, self.ended);
+                if waits {
+                    self.opened += left;
+                } else {
+                    self.advance(left);
+                }
                 self.add(&child.children, parent_width);
-                self.advance(edges.iter().map(|edge| edge.right).sum::<f32>());
+                if waits && self.after_break && ended == self.ended {
+                    self.opened -= left;
+                    self.advance(left);
+                }
+                self.advance(right);
                 continue;
             }
             let size = if self.in_lines
@@ -1165,6 +1174,7 @@ impl<'a> MeasuredLines<'a> {
             } else {
                 inline_total_size(child, parent_width)
             };
+            self.take_break();
             self.line_height = self.line_height.max(size.height);
             if has_float(child) {
                 // Its negative margins take no room from the text.
@@ -1173,7 +1183,10 @@ impl<'a> MeasuredLines<'a> {
             }
             if is_forced_break(child) {
                 self.line += size.width;
-                self.end_line();
+                self.after_break = true;
+                if !self.flows {
+                    self.take_break();
+                }
                 continue;
             }
             let margin = edge_sizes(child, "margin", parent_width);
@@ -1197,6 +1210,15 @@ impl<'a> MeasuredLines<'a> {
         self.line += by;
     }
 
+    /// Starts the new line a `<br>` asked for.
+    fn take_break(&mut self) {
+        if self.after_break {
+            self.end_line();
+            let opened = std::mem::take(&mut self.opened);
+            self.advance(opened);
+        }
+    }
+
     /// Something that isn't collapsible text is on the line: the spaces
     /// around it stay.
     fn put_content(&mut self) {
@@ -1207,6 +1229,13 @@ impl<'a> MeasuredLines<'a> {
     /// A text on the lines: what is left of it once its spaces collapsed
     /// with what is there (as `line_flow`'s `drop_collapsed_start`).
     fn text(&mut self, node: &'a StyledNode, raw: &str) {
+        if self.after_break
+            && super::line_flow::collapsible_text(node)
+            && collapsed_text(node, raw).trim_start_matches(' ').is_empty()
+        {
+            return;
+        }
+        self.take_break();
         if let Some(rows) = super::line_flow::rows_of(node, raw) {
             for (index, row) in rows.split('\n').enumerate() {
                 if index > 0 {
@@ -1241,9 +1270,10 @@ impl<'a> MeasuredLines<'a> {
     fn end_line(&mut self) {
         self.widest = self.widest.max(self.open_line());
         self.above += self.line_height;
-        self.ended = true;
+        self.ended += 1;
         (self.line, self.line_height, self.floats) = (0.0, 0.0, 0.0);
         self.reached = 0.0;
+        self.after_break = false;
         (self.has_content, self.trailing_space) = (false, None);
     }
 
@@ -1278,7 +1308,7 @@ impl<'a> MeasuredLines<'a> {
     /// The widest line. (The only one as it is: negative margins can make
     /// it negative.)
     fn width(&self) -> f32 {
-        if self.ended {
+        if self.ended > 0 {
             self.widest.max(self.open_line())
         } else {
             self.open_line()
@@ -1400,8 +1430,6 @@ fn layout_inline_block_node_as(
     available_width: f32,
     mode: ItemWidth,
 ) -> LayoutBox {
-    let text = text_item(node);
-    let node = text.as_ref().unwrap_or(node);
     // Inline-block ignores `margin: auto` (auto only collapses for in-flow
     // blocks), so we just take the raw declared margins here.
     let margin = edge_sizes(node, "margin", available_width);
@@ -1554,12 +1582,12 @@ fn content_size(node: &StyledNode, parent_width: f32, in_lines: bool) -> (f32, f
         return size;
     }
     // A percentage is no size of a plain inline (as in `flows_through`), nor
-    // is any of one with lines of its own: none applies (CSS 2.1 §10.2), and
-    // a line longer than it would be left without room.
+    // is any width of one with lines of its own: none applies (CSS 2.1
+    // §10.2), and a line longer than it would be left without room.
     let sized = |name: &str| {
         !(is_splittable_inline(node)
             && !node.children.is_empty()
-            && (super::has_percent(node, name) || breaks_inside(node)))
+            && (super::has_percent(node, name) || name == "width" && breaks_inside(node)))
     };
     let declared_width = content_width_value(node, "width", parent_width)
         .filter(|_| sized("width"))
