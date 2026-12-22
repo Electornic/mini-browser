@@ -2246,3 +2246,16 @@ fn a_written_scripts_load_sees_what_it_wrote() {
     );
     assert_eq!(log_of(&mut browser), "\"load:true inner next\"");
 }
+
+#[test]
+fn a_top_level_script_of_a_snippet_document_writes_too() {
+    // Codex #64: without `<html>` the scripts are top-level nodes; what
+    // one writes goes right after it, at the top level.
+    let mut browser = page_with_scripts(
+        "<script>var log = []; document.write('<b id=\"w\">ok</b>');</script>\
+         <script>log.push(document.getElementById('w').textContent + ' '\
+           + Array.from(document.querySelectorAll('script, b')).map(function (e) { return e.tagName; }).join());</script>",
+        &[],
+    );
+    assert_eq!(log_of(&mut browser), "\"ok SCRIPT,B,SCRIPT\"");
+}

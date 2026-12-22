@@ -676,6 +676,20 @@ impl Document {
         self.reshape();
     }
 
+    /// Make the detached `child` a top-level node right after the
+    /// top-level `after` (at the end when `after` isn't one) — what a
+    /// top-level script of a snippet document writes (`document.write`).
+    #[track_caller]
+    pub fn insert_root_after(&mut self, after: NodeId, child: NodeId) {
+        let at = self
+            .roots
+            .iter()
+            .position(|r| *r == after)
+            .map_or(self.roots.len(), |i| i + 1);
+        self.roots.insert(at, child);
+        self.reshape();
+    }
+
     /// Wire `child` into `parent`'s children list and set the back-pointer.
     /// `child` must be detached (callers moving a node `detach` it first).
     /// Refused — nothing changes — when `child` is `parent` or one of its

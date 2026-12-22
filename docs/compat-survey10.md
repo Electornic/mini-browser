@@ -221,4 +221,4 @@ ruliweb(광고 태그)·kakaomap(`sdk.js` 로더)은 `document.write` 가 없어
 - 한도: 한 스크립트 4 MiB, 쓰는 스크립트 1,000개(넘으면 콘솔 한 줄).
 - 못 맞춤: 써 넣은 `<img>`·`<link rel=stylesheet>` 는 미리 받지 않는다. `<head>` 안에서 쓴 본문 요소도 스크립트 바로 뒤(`<head>` 안)에 놓인다. 글이 다른 곳의 열린 태그를 닫지는 못한다(조각 하나로 파싱).
 
-전에는 `document.write` 를 부르는 스크립트가 TypeError 로 그 자리에서 멈췄으니, 이제 그 뒤까지 돈다 — 밤 측정에서 ruliweb·kakaomap 이 어디까지 가는지 본다. 테스트 +8(`tests/script_loading.rs`, Codex 1–4차 포함).
+전에는 `document.write` 를 부르는 스크립트가 TypeError 로 그 자리에서 멈췄으니, 이제 그 뒤까지 돈다 — 밤 측정에서 ruliweb·kakaomap 이 어디까지 가는지 본다. 테스트 +9(`tests/script_loading.rs`, Codex 1–5차 포함). 문서 맨 위 스크립트(`<html>` 없는 조각 문서)가 쓴 글은 맨 위 차례에 들어간다.

@@ -171,14 +171,18 @@ impl BrowserState {
         *written += 1;
         let (parent, next, roots) = {
             let mut document = self.parsed_document.borrow_mut();
-            let Some(parent) = document.get(script).and_then(|n| n.parent) else {
+            // A top-level script (a snippet document without `<html>`)
+            // writes into the top level (Codex #64); one that left the
+            // tree writes nowhere.
+            let parent = document.get(script).and_then(|n| n.parent);
+            if parent.is_none() && !document.roots().contains(&script) {
                 return Vec::new();
-            };
-            let depth = document.depth(parent);
+            }
+            let depth = parent.map_or(0, |p| document.depth(p));
             // Parsed in the parent's context, so a `<tr>` written inside a
             // `<tbody>` stays a row (Codex #64).
-            let context = document
-                .element_data(parent)
+            let context = parent
+                .and_then(|p| document.element_data(p))
                 .map(|e| e.tag_name.to_ascii_lowercase())
                 .filter(|tag| tag != "html")
                 .unwrap_or_else(|| "body".to_string());
@@ -193,15 +197,24 @@ impl BrowserState {
                 }
                 return Vec::new();
             }
-            let next = document.get(parent).and_then(|p| {
+            let next = parent.and_then(|parent| {
+                let p = document.get(parent)?;
                 let at = p.children.iter().position(|c| *c == script)?;
                 p.children.get(at + 1).copied()
             });
             let mut roots = Vec::new();
+            let mut after = script;
             for node in nodes {
-                let placed = match next {
-                    Some(reference) => document.insert_before(parent, node, reference),
-                    None => document.append_child(parent, node),
+                let placed = match (parent, next) {
+                    (Some(parent), Some(reference)) => {
+                        document.insert_before(parent, node, reference)
+                    }
+                    (Some(parent), None) => document.append_child(parent, node),
+                    (None, _) => {
+                        document.insert_root_after(after, node);
+                        after = node;
+                        Ok(())
+                    }
                 };
                 match placed {
                     Ok(()) => roots.push(node),
@@ -213,8 +226,10 @@ impl BrowserState {
         self.cached_view = None;
         // Observers hear of the written nodes like of a script's own
         // insertion (Codex #64).
-        self.js
-            .note_inserted_children(parent, &roots, Some(script), next);
+        if let Some(parent) = parent {
+            self.js
+                .note_inserted_children(parent, &roots, Some(script), next);
+        }
         if let Some(base) = self.current_url.clone() {
             let requests = {
                 let document = self.parsed_document.borrow();
