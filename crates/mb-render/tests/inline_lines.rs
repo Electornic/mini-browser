@@ -767,3 +767,99 @@ fn preserved_rows_beside_a_float_start_at_its_edge() {
     assert_eq!((starts[0], starts[2]), (("ab", 80.0), ("e", 80.0)));
     assert_eq!(starts[4], ("gg\nhh", 0.0));
 }
+
+/// The spaces at the ends of a line collapse away before a box is shrunk to
+/// its content (CSS Text 3 §4.1.2), whatever shrinks it.
+#[test]
+fn a_box_shrunk_to_its_content_leaves_out_the_spaces_at_its_lines_ends() {
+    let contents = [
+        (" foo bar ", "foo bar"),
+        ("\n <u>foo</u> <b> bar </b>\n ", "<u>foo</u> <b>bar</b>"),
+        ("foo <b> bar </b> baz", "foo <b>bar </b>baz"),
+        (" foo <br> longer <br> ", "foo<br>longer<br>"),
+        (" <s> foo bar </s> ", "<s>foo bar</s>"),
+        (" <i> foo </i> <i> bar </i> ", "<i>foo</i> <i>bar</i>"),
+        (" <img> ", "<img>"),
+    ];
+    let boxes = [
+        "<div id=t style=\"position: absolute\">@</div>",
+        "<div id=t style=\"float: left\">@</div>",
+        "<p>a<span id=t style=\"display: inline-block\">@</span></p>",
+        "<p>a<span id=t style=\"display: inline-block; white-space: nowrap\">@</span></p>",
+        "<div id=t style=\"width: fit-content\">@</div>",
+        "<div style=\"display: flex\"><div id=t>@</div></div>",
+        "<div style=\"display: flex\"><span id=t>@</span></div>",
+        "<p>a<span style=\"display: inline-flex\"><span id=t>@</span></span></p>",
+        "<div style=\"display: grid; grid-template-columns: auto 1fr\"><div id=t>@</div><p>x</p></div>",
+        "<table><tr><td id=t>@</td><td>x</td></tr></table>",
+    ];
+    let css = "s { white-space: nowrap; } i { display: inline-block; } \
+               img { width: 50px; height: 20px; }";
+    for around in boxes {
+        for (spaced, bare) in contents {
+            let [spaced_box, bare_box] = [spaced, bare].map(|content| {
+                let layout = lay_out(&around.replace('@', content), css);
+                rects(&layout, "t")[0]
+            });
+            assert!(
+                close(spaced_box.width, bare_box.width) && spaced_box.height == bare_box.height,
+                "{around} {spaced:?}: {spaced_box:?} for {bare_box:?}"
+            );
+        }
+    }
+}
+
+/// A flex or grid container's text is an item, with a line to itself.
+#[test]
+fn a_text_right_in_a_flex_or_grid_box_starts_and_ends_with_its_letters() {
+    for display in ["flex", "inline-flex", "grid", "inline-grid"] {
+        let lay = |text: &str| {
+            let layout = lay_out(
+                &format!("<p>a</p><div><div id=t>{text}<b>x</b></div></div>"),
+                &format!(
+                    "#t {{ display: {display}; grid-template-columns: auto auto; justify-content: start; }}"
+                ),
+            );
+            texts(&layout)
+        };
+        let (spaced, bare) = (lay("\n foo  bar "), lay("foo bar"));
+        assert_eq!(spaced[1].0, "foo bar", "{display}");
+        assert_eq!(spaced, bare, "{display}");
+    }
+    // Preserved spaces stay.
+    let layout = lay_out("<pre id=t> foo </pre>", "#t { display: flex; }");
+    assert_eq!(texts(&layout)[0].0, " foo ");
+}
+
+#[test]
+fn text_that_does_not_wrap_fits_its_line_without_the_space_it_ends_with() {
+    let width = |text: &str| {
+        let layout = lay_out(&format!("<s id=t>{text}</s>"), "s { white-space: nowrap; }");
+        rects(&layout, "t")[0].width
+    };
+    let layout = lay_out(
+        "<div id=d><s>foo </s><s id=t>bar </s></div>",
+        &format!(
+            "s {{ white-space: nowrap; }} #d {{ width: {}px; text-align: right; }}",
+            width("foo&nbsp;") + width("bar") + 0.1
+        ),
+    );
+    let (d, t) = (rects(&layout, "d")[0], rects(&layout, "t")[0]);
+    assert_eq!(d.height, LINE, "{d:?}");
+    // …which hangs: the line ends with its last letter.
+    assert!(
+        right(t) <= right(d) + 0.01 && right(t) > right(d) - 0.2,
+        "{t:?} in {d:?}"
+    );
+}
+
+/// The height an element around such a box is measured at counted its text
+/// at the box's width with the spaces: two rows.
+#[test]
+fn an_inline_around_a_shrunk_box_is_one_line_tall() {
+    let layout = lay_out(
+        "<p><sup id=t><span style=\"display: inline-block\"> foo bar </span></sup></p>",
+        "sup { font-size: 16px; }",
+    );
+    assert_eq!(rects(&layout, "t")[0].height, LINE);
+}

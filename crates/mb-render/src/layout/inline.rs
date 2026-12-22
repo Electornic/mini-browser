@@ -926,7 +926,11 @@ pub(super) fn inline_block_shrink_to_fit_width(node: &StyledNode, available_widt
         // single space, so width must be measured against the collapsed
         // form, not the raw source. Same form display_list emits, so the
         // glyph row aligns with the inline box.
-        NodeType::Text(text) => measure_inline_text(node, &collapsed_text(node, text)),
+        // A text measured on its own is a flex or grid item.
+        NodeType::Text(text) => {
+            let text = collapsed_text(node, text);
+            measure_inline_text(node, without_edge_spaces(node, &text))
+        }
         // Compat round 7 3d (live-qa 5, google "Google 정보" on two lines):
         // the natural width is an intrinsic size, so a percentage width
         // below is cyclic and behaves as `auto` (CSS Sizing 3 §5.2.1) — it
@@ -937,6 +941,32 @@ pub(super) fn inline_block_shrink_to_fit_width(node: &StyledNode, available_widt
         }
     };
     natural.min(available_width).max(0.0)
+}
+
+/// A text right in a flex or grid container, without the white space it
+/// starts and ends with: it is an item of its own, so those are the ends of
+/// its lines and collapse away. `None`: it has none.
+pub(super) fn text_item(node: &StyledNode) -> Option<StyledNode> {
+    let NodeType::Text(raw) = &node.node_type else {
+        return None;
+    };
+    let text = collapsed_text(node, raw);
+    let kept = without_edge_spaces(node, &text);
+    (kept.len() < text.len()).then(|| {
+        let mut item = node.clone();
+        item.node_type = NodeType::Text(kept.to_string());
+        item
+    })
+}
+
+/// `node`'s collapsed `text` without the spaces that collapse away when it
+/// has a line to itself.
+fn without_edge_spaces<'t>(node: &StyledNode, text: &'t str) -> &'t str {
+    if super::line_flow::collapsible_text(node) {
+        text.trim_matches(' ')
+    } else {
+        text
+    }
 }
 
 /// The width `node`'s children want side by side where they share a line.
@@ -954,7 +984,15 @@ fn natural_children_width(node: &StyledNode, available_width: f32) -> f32 {
         |child: &&StyledNode| takes_inline_space(child) && !super::is_layout_whitespace_text(child);
     // …and each item is blockified: a block item measures as a block flow
     // (its stacked block children one per line — Codex review on PR #7).
-    let item_width = |child: &StyledNode| block_flow_outer_width(child, available_width);
+    let item_width = |child: &StyledNode| {
+        if matches!(child.node_type, NodeType::Text(_)) || is_splittable_inline(child) {
+            return memoized_size(child, available_width, SizeKind::BlockFlow, || {
+                inline_block_outer_size(child, available_width)
+            })
+            .width;
+        }
+        block_flow_outer_width(child, available_width)
+    };
     // Flex items are blockified: each measures as a shrink-to-fit box
     // (its block children stacked, inter-element white space dropped).
     if let Some(width) = super::flex::column_wrap_natural_width(node, available_width, |child| {
@@ -993,7 +1031,7 @@ fn natural_children_width(node: &StyledNode, available_width: f32) -> f32 {
             .map(item_width)
             .sum::<f32>();
     }
-    let mut lines = MeasuredLines::with_newlines();
+    let mut lines = MeasuredLines::flowing();
     if uses_inline_flow(node) {
         lines.add(&node.children, available_width);
         return lines.width();
@@ -1043,37 +1081,41 @@ struct MeasuredLines {
     /// The line still open.
     line: f32,
     line_height: f32,
-    /// The newlines in `pre*` text end lines too. Not where the content is
-    /// laid out as one box (`layout_inline_sequence_no_wrap`): a text with
-    /// several rows is one box there, and the next thing is beside it.
-    newlines: bool,
+    /// Something is on it.
+    has_content: bool,
+    /// It ends with a collapsible space, this wide.
+    trailing_space: Option<f32>,
+    /// Measured as line boxes lay it out (`line_flow`): the white space at a
+    /// line's start and end collapses away, and the newlines in `pre*` text
+    /// end lines too. Not where the content is laid out as one box
+    /// (`layout_inline_sequence_no_wrap`): each thing keeps its spaces
+    /// there, and a text with several rows is one box.
+    flows: bool,
 }
 
 impl MeasuredLines {
-    fn with_newlines() -> Self {
+    fn flowing() -> Self {
         Self {
-            newlines: true,
+            flows: true,
             ..Self::default()
         }
     }
 
     fn add(&mut self, children: &[StyledNode], parent_width: f32) {
         for child in children.iter().filter(|child| takes_inline_space(child)) {
-            if self.newlines
+            if self.flows
                 && let NodeType::Text(raw) = &child.node_type
-                && let Some(rows) = super::line_flow::rows_of(child, raw)
             {
-                for (index, row) in rows.split('\n').enumerate() {
-                    if index > 0 {
-                        self.end_line();
-                    }
-                    self.line += measure_inline_text(child, row);
-                    self.line_height = self.line_height.max(inline_line_height_px(child));
-                }
+                self.text(child, raw);
                 continue;
             }
+            // A float is a box of its own beside the line, whatever is in it.
             let ends = line_ends_inside(child);
-            if ends.breaks || (self.newlines && ends.newlines) {
+            if !has_float(child)
+                && (ends.breaks
+                    || self.flows
+                        && (ends.newlines || super::line_flow::flows_through(child, parent_width)))
+            {
                 let edges = ["margin", "border", "padding"]
                     .map(|name| edge_sizes(child, name, parent_width));
                 self.line += edges.iter().map(|edge| edge.left).sum::<f32>();
@@ -1086,24 +1128,76 @@ impl MeasuredLines {
             self.line_height = self.line_height.max(size.height);
             if is_forced_break(child) {
                 self.end_line();
+            } else if !has_float(child) {
+                self.has_content = true;
+                self.trailing_space = None;
             }
         }
     }
 
+    /// A text on the lines: what is left of it once its spaces collapsed
+    /// with what is there (as `line_flow`'s `drop_collapsed_start`).
+    fn text(&mut self, node: &StyledNode, raw: &str) {
+        if let Some(rows) = super::line_flow::rows_of(node, raw) {
+            for (index, row) in rows.split('\n').enumerate() {
+                if index > 0 {
+                    self.end_line();
+                }
+                self.line += measure_inline_text(node, row);
+                self.has_content = true;
+                self.trailing_space = None;
+            }
+            return;
+        }
+        let text = collapsed_text(node, raw);
+        if !super::line_flow::collapsible_text(node) {
+            self.line += measure_inline_text(node, &text);
+            self.has_content = true;
+            self.trailing_space = None;
+            return;
+        }
+        let text = if !self.has_content || self.trailing_space.is_some() {
+            text.trim_start_matches(' ')
+        } else {
+            &text
+        };
+        if text.is_empty() {
+            return;
+        }
+        let width = measure_inline_text(node, text);
+        let kept = text.trim_end_matches(' ');
+        self.trailing_space = (kept.len() < text.len()).then(|| {
+            let kept = if kept.is_empty() {
+                0.0
+            } else {
+                measure_inline_text(node, kept)
+            };
+            (width - kept).max(0.0)
+        });
+        self.line += width;
+        self.has_content = true;
+    }
+
     fn end_line(&mut self) {
-        self.widest = self.widest.max(self.line);
+        self.widest = self.widest.max(self.open_line());
         self.above += self.line_height;
         self.ended = true;
         (self.line, self.line_height) = (0.0, 0.0);
+        (self.has_content, self.trailing_space) = (false, None);
+    }
+
+    /// The open line's width, without the space it ends with.
+    fn open_line(&self) -> f32 {
+        self.line - self.trailing_space.unwrap_or(0.0)
     }
 
     /// The widest line. (The only one as it is: negative margins can make
     /// it negative.)
     fn width(&self) -> f32 {
         if self.ended {
-            self.widest.max(self.line)
+            self.widest.max(self.open_line())
         } else {
-            self.line
+            self.open_line()
         }
     }
 }
@@ -1145,18 +1239,12 @@ fn keeps_a_newline(node: &StyledNode) -> bool {
     matches!(&node.node_type, NodeType::Text(raw) if super::line_flow::rows_of(node, raw).is_some())
 }
 
-/// The max-content width of inline content whose lines end inside inline
-/// elements: laid out with each of those as one box, the lines don't show
-/// it — nor does a text with several rows beside something else. `None`
-/// when no `<br>` is that deep and no text keeps a newline.
-pub(super) fn width_of_lines_ended_inside(children: &[StyledNode], width: f32) -> Option<f32> {
-    let ended = |child: &StyledNode| {
-        let ends = line_ends_inside(child);
-        ends.breaks || ends.newlines || keeps_a_newline(child)
-    };
-    children.iter().any(ended).then(|| {
-        let mut lines = MeasuredLines::with_newlines();
-        lines.add(children, width);
+/// The max-content width of inline content: its widest line, as line boxes
+/// lay it out.
+pub(super) fn max_content_width_of_lines(children: &[StyledNode]) -> f32 {
+    with_intrinsic_probe(true, || {
+        let mut lines = MeasuredLines::flowing();
+        lines.add(children, super::MAX_CONTENT_WIDTH);
         lines.width().max(0.0)
     })
 }
@@ -1237,6 +1325,8 @@ fn layout_inline_block_node_as(
     available_width: f32,
     mode: ItemWidth,
 ) -> LayoutBox {
+    let text = text_item(node);
+    let node = text.as_ref().unwrap_or(node);
     // Inline-block ignores `margin: auto` (auto only collapses for in-flow
     // blocks), so we just take the raw declared margins here.
     let margin = edge_sizes(node, "margin", available_width);
@@ -1422,7 +1512,10 @@ fn inline_content_size(node: &StyledNode, parent_width: f32) -> (f32, f32) {
             let height = match declared_height {
                 Some(height) => height,
                 None => {
-                    let lines = inline_text_line_count(node, &text, parent_width);
+                    // The spaces at its ends hang or collapse away: a box
+                    // as wide as the rest of it still has it on one line.
+                    let text = without_edge_spaces(node, &text);
+                    let lines = inline_text_line_count(node, text, parent_width);
                     inline_line_height_px(node) * lines.max(1) as f32
                 }
             };

@@ -45,7 +45,7 @@ use crate::style::StyledNode;
 use super::block::{MarginSet, first_child_top_margin, last_child_bottom_margin, layout_block_box};
 use super::inline::{
     BlockChild, LineStyle, group_block_children, inline_block_shrink_to_fit_width,
-    layout_inline_run, line_style_for, uses_inline_flow, width_of_lines_ended_inside,
+    layout_inline_run, line_style_for, max_content_width_of_lines, text_item, uses_inline_flow,
 };
 use super::table::is_table_container;
 use super::{
@@ -985,38 +985,28 @@ fn measure_boundary(
         // `flex-shrink: 0` the item stayed 1e6 px wide (compat round 3
         // fuzzer). Other boundary shapes (tables, floats …) still report
         // what the legacy layout gave.
-        // The lines' span, not their right edge: `text-align: center` /
-        // `right` puts them in the middle / at the end of the proxy width.
-        // The probe puts floats over the lines. At its widest the content has
-        // them side by side; at its narrowest each has a line of its own.
-        let widest = matches!(avail.width, AvailableSpace::MaxContent);
-        let (floats, lines): (Vec<_>, Vec<_>) = lb
-            .children
-            .iter()
-            .partition(|child| widest && super::box_styled_node(child).is_some_and(has_float));
-        let (left, right) = lines
-            .into_iter()
-            .map(outer_rect)
-            .fold((f32::INFINITY, f32::NEG_INFINITY), |(l, r), outer| {
-                (l.min(outer.x), r.max(outer.x + outer.width))
-            });
-        let floats: f32 = floats
-            .into_iter()
-            .map(|child| outer_rect(child).width.max(0.0))
-            .sum();
-        let ended_inside = matches!(avail.width, AvailableSpace::MaxContent)
-            .then(|| {
-                let children = match &boundary.content {
-                    BoundaryContent::Node(node) => &node.children,
-                    BoundaryContent::InlineRun { children, .. } => children,
-                    BoundaryContent::Natural(_) => return None,
-                };
-                with_intrinsic_probe(true, || {
-                    width_of_lines_ended_inside(children, MAX_CONTENT_PROXY)
-                })
+        lb.dimensions.content.width = if matches!(avail.width, AvailableSpace::MaxContent) {
+            // Not from the boxes: the probe's keep the white space that
+            // collapses away at a line's ends, and show no line that ends
+            // inside an inline element.
+            max_content_width_of_lines(match &boundary.content {
+                BoundaryContent::Node(node) => &node.children,
+                BoundaryContent::InlineRun { children, .. } => children,
+                BoundaryContent::Natural(_) => &[],
             })
-            .flatten();
-        lb.dimensions.content.width = ended_inside.unwrap_or((right - left).max(0.0) + floats);
+        } else {
+            // The lines' span, not their right edge: `text-align: center` /
+            // `right` puts them in the middle / at the end of the proxy
+            // width. Each float has a line of its own.
+            let (left, right) = lb
+                .children
+                .iter()
+                .map(outer_rect)
+                .fold((f32::INFINITY, f32::NEG_INFINITY), |(l, r), outer| {
+                    (l.min(outer.x), r.max(outer.x + outer.width))
+                });
+            (right - left).max(0.0)
+        };
     } else if matches!(avail.width, AvailableSpace::MaxContent)
         && lb.dimensions.content.width >= MAX_CONTENT_PROXY / 2.0
         && let BoundaryContent::Node(node) = &boundary.content
@@ -1112,6 +1102,8 @@ fn build_taffy_node(
             let id = match slot {
                 BlockChild::Single(i) => {
                     let child = &node.children[i];
+                    let text = if block_flow { None } else { text_item(child) };
+                    let child = text.as_ref().unwrap_or(child);
                     let id = with_containing_block_height(children_height, || {
                         super::reuse::below(node, || build_taffy_node(tree, child, block_flow))
                     })?;

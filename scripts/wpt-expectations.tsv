@@ -1,4 +1,4 @@
-# WPT reftest expectations — scripts/wpt-reftest.sh update iframe-10 (WPT 74846a081d792ea143b2ec6861b4f4e2abed79ca).
+# WPT reftest expectations — scripts/wpt-reftest.sh update shrink-1 (WPT 74846a081d792ea143b2ec6861b4f4e2abed79ca).
 # path<TAB>status. Regenerate with update, never by hand (docs/wpt-reftest.md).
 css/css-flexbox/abspos/abspos-autopos-htb-ltr.html	PASS
 css/css-flexbox/abspos/abspos-autopos-htb-rtl.html	PASS
@@ -159,7 +159,7 @@ css/css-flexbox/column-flex-child-center-with-indefinite-height.html	FAIL
 css/css-flexbox/column-flex-child-with-max-width.html	PASS
 css/css-flexbox/content-height-with-scrollbars.html	FAIL
 css/css-flexbox/cross-axis-scrollbar.html	FAIL
-css/css-flexbox/css-box-justify-content.html	FAIL
+css/css-flexbox/css-box-justify-content.html	PASS
 css/css-flexbox/css-flexbox-height-animation-stretch.html	PASS
 css/css-flexbox/css-flexbox-img-expand-evenly.html	FAIL
 css/css-flexbox/css-flexbox-row-reverse-wrap-reverse.html	FAIL
@@ -410,11 +410,11 @@ css/css-flexbox/flexbox-align-self-vert-rtl-003.xhtml	FAIL
 css/css-flexbox/flexbox-align-self-vert-rtl-004.xhtml	FAIL
 css/css-flexbox/flexbox-align-self-vert-rtl-005.xhtml	FAIL
 css/css-flexbox/flexbox-anonymous-items-001.html	FAIL
-css/css-flexbox/flexbox-baseline-align-self-baseline-horiz-001.html	FAIL
+css/css-flexbox/flexbox-baseline-align-self-baseline-horiz-001.html	PASS
 css/css-flexbox/flexbox-baseline-align-self-baseline-vert-001.html	FAIL
 css/css-flexbox/flexbox-baseline-empty-001a.html	PASS
 css/css-flexbox/flexbox-baseline-empty-001b.html	PASS
-css/css-flexbox/flexbox-baseline-multi-item-horiz-001a.html	FAIL
+css/css-flexbox/flexbox-baseline-multi-item-horiz-001a.html	PASS
 css/css-flexbox/flexbox-baseline-multi-item-horiz-001b.html	FAIL
 css/css-flexbox/flexbox-baseline-multi-item-vert-001a.html	FAIL
 css/css-flexbox/flexbox-baseline-multi-item-vert-001b.html	FAIL
@@ -848,13 +848,13 @@ css/css-flexbox/gap-012.html	PASS
 css/css-flexbox/gap-013.html	PASS
 css/css-flexbox/gap-014.html	PASS
 css/css-flexbox/gap-015.html	FAIL
-css/css-flexbox/gap-016.html	FAIL
+css/css-flexbox/gap-016.html	PASS
 css/css-flexbox/gap-019.html	PASS
 css/css-flexbox/gap-020.html	PASS
 css/css-flexbox/gap-021.html	PASS
 css/css-flexbox/gap-collapse.html	FAIL
 css/css-flexbox/gap-percentage-wrap.html	FAIL
-css/css-flexbox/grandchild-span-height.html	FAIL
+css/css-flexbox/grandchild-span-height.html	PASS
 css/css-flexbox/grid-flex-item-001.html	FAIL
 css/css-flexbox/grid-flex-item-002.html	FAIL
 css/css-flexbox/grid-flex-item-003.html	PASS
@@ -1259,7 +1259,7 @@ css/CSS2/floats/floats-wrap-top-below-inline-003l.xht	PASS
 css/CSS2/floats/floats-wrap-top-below-inline-003r.xht	PASS
 css/CSS2/floats/floats-zero-height-wrap-001.xht	PASS
 css/CSS2/floats/floats-zero-height-wrap-002.xht	FAIL
-css/CSS2/floats/intrinsic-size-float-and-line.html	FAIL
+css/CSS2/floats/intrinsic-size-float-and-line.html	PASS
 css/CSS2/floats/negative-block-margin-pushing-float-out-of-block-formatting-context.html	PASS
 css/CSS2/floats/negative-margin-float-positioning.html	PASS
 css/CSS2/floats/new-fc-beside-adjoining-float-2.html	PASS
@@ -1578,7 +1578,7 @@ css/CSS2/normal-flow/inlines-016.xht	FAIL
 css/CSS2/normal-flow/inlines-017.xht	FAIL
 css/CSS2/normal-flow/inlines-020.xht	FAIL
 css/CSS2/normal-flow/intrinsic-size-with-anonymous-block.html	FAIL
-css/CSS2/normal-flow/intrinsic-size-with-negative-margins.html	FAIL
+css/CSS2/normal-flow/intrinsic-size-with-negative-margins.html	PASS
 css/CSS2/normal-flow/margin-collapse-after-float-001.html	PASS
 css/CSS2/normal-flow/margin-collapse-min-height-001.html	PASS
 css/CSS2/normal-flow/margin-collapse-min-height-002.html	PASS
@@ -1669,7 +1669,7 @@ css/CSS2/normal-flow/max-height-applies-to-013.xht	PASS
 css/CSS2/normal-flow/max-height-applies-to-014.xht	PASS
 css/CSS2/normal-flow/max-height-applies-to-015.xht	FAIL
 css/CSS2/normal-flow/max-height-applies-to-016.xht	PASS
-css/CSS2/normal-flow/max-height-applies-to-017.html	FAIL
+css/CSS2/normal-flow/max-height-applies-to-017.html	PASS
 css/CSS2/normal-flow/max-height-applies-to-018.html	PASS
 css/CSS2/normal-flow/max-height-percentage-001.xht	PASS
 css/CSS2/normal-flow/max-height-percentage-002.xht	PASS

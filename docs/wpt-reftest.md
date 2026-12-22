@@ -1,6 +1,6 @@
 # WPT reftest 러너 — 화면이 맞게 그려졌나를 숫자로
 
-> 상태: **0단계(엔진 수리)·1단계(러너)·출발선 완료(2026-12-19, 라벨 `wpt-base`)**. 기대 결과의 현재 라벨은 **`iframe-10`**(64.7% — 아래 "iframe 의 크기"). 근거는 메인 세션의 조사(2026-12-19, "화면 완성도 테스트 방안")와 그 시험 러너 — 테스트는 새로 쓰지 않고 [WPT](https://github.com/web-platform-tests/wpt) reftest 를 가져다 쓰고, 우리는 돌리는 작은 러너만 만든다(Servo·Ladybird·Blitz 와 같은 길).
+> 상태: **0단계(엔진 수리)·1단계(러너)·출발선 완료(2026-12-19, 라벨 `wpt-base`)**. 기대 결과의 현재 라벨은 **`shrink-1`**(65.1% — 아래 "줄 앞뒤 공백을 뺀 폭"). 근거는 메인 세션의 조사(2026-12-19, "화면 완성도 테스트 방안")와 그 시험 러너 — 테스트는 새로 쓰지 않고 [WPT](https://github.com/web-platform-tests/wpt) reftest 를 가져다 쓰고, 우리는 돌리는 작은 러너만 만든다(Servo·Ladybird·Blitz 와 같은 길).
 
 ## 왜
 
@@ -377,6 +377,18 @@ scripts/wpt-canvas.sh update <라벨>      # → scripts/wpt-canvas-expectations
 새로 통과 11(`flexbox-basic-iframe-*` 2, `*-replaced-height-004`·`005`·`007` 9), 새로 깨짐 0.
 
 캔버스가 들어온 main(1,211)에 합친 뒤(`iframe-9`): **1,222**, 새로 깨짐 0. float·표 칸이 들어온 main(1,305)에 합친 뒤(`iframe-10`): **1,316**, 새로 깨짐 0.
+
+## 줄 앞뒤 공백을 뺀 폭 — `wpt-shrink` (2026-12-22, 클라우드 리눅스)
+
+내용에 맞춰 줄어드는 상자(float·absolute·inline-block·`fit-content`·플렉스와 그리드 아이템·표 칸)가 **그리면 사라질 공백까지 폭에 셌다**. `<div style="position:absolute"> <img> </div>` 는 그림보다 한 칸(16px 글꼴에서 약 10px) 넓었고, `foo <b> bar</b>` 의 겹친 공백도 두 번 셌다. 줄을 놓는 쪽(`line_flow::Packer`)은 이미 지우고 있었으니, 재는 쪽(`inline::MeasuredLines`)이 같은 규칙을 따르게 했다. taffy 의 max-content 탐색도 놓인 상자들의 폭 대신 이것을 쓴다. 플렉스·그리드 바로 안의 글(`<a style="display:flex"> 글 </a>`)은 앞 공백만큼 밀려 그려지기도 했다.
+
+상자가 딱 맞게 줄어서 생기는 일 둘을 같이 고쳤다: `nowrap` 글은 끝의 공백까지 들어갈 자리가 없으면 줄을 바꿨고(공백은 매달린다, CSS Text 3 §4.1.2), 그런 상자를 품은 인라인의 높이는 글을 공백째로 재서 두 줄로 봤다.
+
+1,316 → **1,324**(65.1%). 새로 통과 8, 새로 깨짐 0. 기본 폴더 밖 `css/css-sizing` 618개(iframe 이 들어오기 전 main 과 견줌)는 새로 통과 7(`canvas-intrinsic-dynamic`·`whitespace-and-break` 등), 새로 깨짐 0.
+
+**실사이트 영향**: 소스에 줄바꿈이 있는 버튼·메뉴·탭·표 칸이 한두 칸씩 좁아진다(Chrome 쪽으로). 폭이 모자라 다음 줄로 넘어가던 메뉴가 한 줄에 들어가기도 한다.
+
+남은 것: min-content 탐색, 플렉스 바로 안의 글의 높이(한 줄로만 잰다).
 
 ## 못 한 것·알아 둘 것
 

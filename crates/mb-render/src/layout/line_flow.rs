@@ -96,7 +96,7 @@ enum Item<'a> {
 /// super/subscript shift (applied to a whole box), no transform, and only
 /// inline-level or floating children (an out-of-flow child keeps the old
 /// one-box path, where its static position is defined).
-fn flows_through(node: &StyledNode, base: f32) -> bool {
+pub(super) fn flows_through(node: &StyledNode, base: f32) -> bool {
     is_splittable_inline(node)
         && !node.children.is_empty()
         && content_width_value(node, "width", base).is_none()
@@ -854,7 +854,14 @@ impl<'a> Packer<'a> {
         let before = self.line_so_far();
         self.fit(super::inline::inline_line_height_px(node));
         let mut w = super::inline::inline_total_size(node, self.base).width;
-        if self.may_break() && self.current.width + w > self.width + FIT_EPSILON {
+        // The space it starts with may collapse away, the one it ends with
+        // hangs: it fits without them.
+        let mut needs = w;
+        if collapsible_text(node) && (text.starts_with(' ') || text.ends_with(' ')) {
+            let kept = self.drop_collapsed_start(node, &text).unwrap_or(&text);
+            needs = needs.min(measure_inline_text(node, kept.trim_end_matches(' ')));
+        }
+        if self.may_break() && self.current.width + needs > self.width + FIT_EPSILON {
             self.break_line_before(before);
             self.fit(super::inline::inline_line_height_px(node));
         }
@@ -897,8 +904,8 @@ impl<'a> Packer<'a> {
         } else {
             self.width
         };
-        // A space alone has to be text of the line to hang at its end.
-        if whole && !(one_row && text.trim_matches(' ').is_empty()) {
+        // A space it ends with has to be text of the line to hang there.
+        if whole && !(one_row && text.ends_with(' ')) {
             self.push(
                 Item::Atom {
                     node,
