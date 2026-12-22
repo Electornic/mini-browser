@@ -64,9 +64,10 @@ Rules:
 8. Observations show what is on screen. For long pages, use `scroll` or
    `observe` with scope \"full\" and `cursor` to page through elements.
    A `frame e12: …` line is a document embedded in the page, with its own
-   scroll: read more of it with `scroll` and that id. Its links have no
-   ids — `navigate` to their URL; nothing else in it can be used yet, but
-   you can `navigate` to the frame's own URL.
+   scroll: read more of it with `scroll` and that id. What is in it has
+   ids like `f3e12` — use them like any other. The frame's own scripts
+   don't run: if something in it does nothing, `navigate` to the frame's
+   URL to open it as a page.
 9. `not_interactable` means a person in the window couldn't use that
    element right now either (hidden, inert, covered by something else,
    clipped where no scrolling shows it, or off the side of the page);

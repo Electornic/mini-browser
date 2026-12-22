@@ -263,7 +263,7 @@ pub(super) fn is_focusable(document: &dom::Document, id: NodeId) -> bool {
             Some(_) => true,
             None => match elem.tag_name.as_str() {
                 "a" => attr("href").is_some(),
-                "button" | "select" | "textarea" => true,
+                "button" | "select" | "textarea" | "iframe" => true,
                 // A details' summary (compat round 5 1a — Enter / Space
                 // toggle it).
                 "summary" => node.parent.is_some_and(|parent| {

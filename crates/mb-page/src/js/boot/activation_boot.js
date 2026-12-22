@@ -97,7 +97,7 @@
         if (!ok) return;
         if (kind === LINK) {
             var href = hrefOf(target);
-            if (href != null) queue(LINK, 0, String(href), -1);
+            if (href != null) queue(LINK, target, String(href), -1);
         } else if (kind === SUBMIT) {
             queue(SUBMIT, extra, '', target);
         } else if (kind === POPOVER) {

@@ -1,5 +1,5 @@
-// `<iframe>` documents, stage 1 (docs/iframe.md): loaded, painted, scrolled
-// and read; no scripts, no clicks inside.
+// `<iframe>` documents (docs/iframe.md): loaded, painted, scrolled and read.
+// Clicks and typing inside: `frame_input.rs`.
 
 use super::*;
 use mb_agent::{Scope, WaitCondition};
@@ -205,6 +205,15 @@ fn full() -> ObserveOptions {
     }
 }
 
+/// A frame's elements: name, and where a link goes.
+fn names(frame: &mb_agent::FrameObservation) -> Vec<String> {
+    let line = |e: &mb_agent::ElementObservation| match &e.href {
+        Some(href) => format!("{} → {href}", e.name),
+        None => e.name.clone(),
+    };
+    frame.elements.iter().map(line).collect()
+}
+
 /// The texts painted at window size 800×600, with where.
 fn painted(b: &mut AgentBrowser) -> Vec<(String, f32, f32)> {
     let commands = b.state_mut().display_list(
@@ -241,17 +250,10 @@ fn a_blog_whose_body_is_a_frame_can_be_read_and_scrolled() {
     // On screen (± the usual slack), not the whole post.
     assert!(frame.text.iter().any(|t| t == "Paragraph 5 of the post"));
     assert!(!frame.text.iter().any(|t| t == "Paragraph 50 of the post"));
-    assert_eq!(
-        frame.links,
-        vec![(
-            "Next post".into(),
-            format!("{}/frames/other-post", server.base)
-        )]
-    );
-    assert_eq!(frame.controls, 1);
+    assert_eq!(names(frame), ["Next post → /frames/other-post", "Like"]);
 
     // Its own trusted line and its own untrusted block.
-    let id = frame.path[0];
+    let id = frame.id;
     let (trusted, untrusted) = page.to_blocks();
     let line = format!(
         "frame e{}: {}/frames/post?no=1&u=http://x.test/   scroll_y: 0",
@@ -444,10 +446,7 @@ fn srcdoc_is_the_pages_own_words() {
     let page = b.navigate(&server.url("/frames/srcdoc")).unwrap();
     let frame = &page.frames[0];
     assert_eq!(frame.text[..2], ["first words", "second words"]);
-    assert_eq!(
-        frame.links,
-        vec![("inner link".into(), server.url("/frames/plain"))]
-    );
+    assert_eq!(names(frame), ["inner link → /frames/plain"]);
     assert_eq!(frame.origin.as_deref(), Some(server.base.as_str()));
     // No size given: 300×150.
     assert_eq!(frame.viewport, (300.0, 150.0));
@@ -477,8 +476,8 @@ fn a_frame_in_a_frame_is_read_after_it() {
     assert_eq!(page.frames.len(), 2);
     assert_eq!(page.frames[0].text, ["level one"]);
     assert_eq!(page.frames[1].text, ["framed words"]);
-    assert_eq!(page.frames[1].path.len(), 2);
-    assert_eq!(page.frames[1].path[0], page.frames[0].path[0]);
+    let id = mb_agent::id_text(page.frames[1].id);
+    assert!(id.starts_with("f1e"), "an element of the first frame: {id}");
     let texts: Vec<String> = painted(&mut b).into_iter().map(|(t, ..)| t).collect();
     assert!(texts.iter().any(|t| t == "framed words"), "{texts:?}");
 }
@@ -663,7 +662,7 @@ fn a_frame_with_nothing_to_scroll_leaves_the_wheel_to_the_page() {
     let server = Server::start();
     let mut b = browser(ApproveMode::Auto);
     let page = b.navigate(&server.url("/frames/fraction")).unwrap();
-    let id = page.frames[0].path[0];
+    let id = page.frames[0].id;
     assert_eq!(b.state_mut().frame_scroll_range(id), Some(0.0));
     b.human_frame(&mb_page::input::WindowInput {
         mouse_position: Some((100.0, 100.0)),
@@ -695,15 +694,40 @@ fn a_script_fills_a_frame_through_its_srcdoc_property() {
     assert_eq!(page.frames[0].text, ["set by a script"]);
 }
 
+/// The first input inside a frame gives its document a new runtime.
 #[test]
-fn a_frames_link_can_be_navigated_to_as_it_is_shown() {
+fn a_touched_frame_keeps_its_pictures() {
     let server = Server::start();
     let mut b = browser(ApproveMode::Auto);
-    let page = b.navigate(&server.url("/frames/srcdoc")).unwrap();
-    let href = page.frames[0].links[0].1.clone();
-    assert!(page.to_text().contains(&format!("\"inner link\" → {href}")));
-    let page = b.navigate(&href).unwrap();
-    assert_eq!(page.text, ["framed words"]);
+    b.navigate(&server.url("/frames/pictures")).unwrap();
+    let mut run = |script: &str, wait: u64| {
+        b.state_mut().js.execute(script).unwrap();
+        let started = std::time::Instant::now();
+        let mut painted = 0;
+        while started.elapsed().as_millis() < u128::from(wait) {
+            let frame = std::time::Instant::now();
+            // (The page's `<p>` is above the frame.)
+            painted = pictures(&b.human_frame(&mb_page::input::WindowInput {
+                mouse_position: Some((150.0, 300.0)),
+                ..Default::default()
+            }));
+            let took = frame.elapsed();
+            assert!(took.as_millis() < 500, "a person waited {took:?}");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        painted
+    };
+    // Loaded and touched; then a new width while the pointer is in it.
+    assert_eq!(
+        run("document.getElementById('f').style.display = 'block'", 2500),
+        2
+    );
+    assert_eq!(PICTURES.map(|p| requests(&server, p)), [1, 0, 1, 1]);
+    assert_eq!(
+        run("document.getElementById('f').style.width = '780px'", 1500),
+        2
+    );
+    assert_eq!(PICTURES.map(|p| requests(&server, p)), [1, 1, 1, 1]);
 }
 
 /// The same rule for a page of its own, in a window that isn't the default

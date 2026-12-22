@@ -49,7 +49,8 @@
 - `install_fonts()` 가 SwashCache 도 같이 재생성 — 글리프 캐시 키가 FontSystem 의 font id 에 의존하므로.
 
 ### iframe 은 또 하나의 `BrowserState` (2026-12-22)
-- `<iframe>` 의 문서는 페이지의 DOM 에 붙지 않는다. `BrowserState::frames`(`state/frames.rs`)가 iframe NodeId 마다 따로 든 `BrowserState` 다 — **프레임 안의 NodeId 는 페이지의 NodeId 와 겹친다**. 프레임에서 얻은 id 를 페이지의 `Document`·히트·관찰에 쓰지 말 것(관찰이 프레임 안 요소에 id 를 안 주는 까닭).
+- `<iframe>` 의 문서는 페이지의 DOM 에 붙지 않는다. `BrowserState::frames`(`state/frames.rs`)가 iframe NodeId 마다 따로 든 `BrowserState` 다 — **프레임 안의 NodeId 는 페이지의 NodeId 와 겹친다**. 에이전트가 쓰는 id(`f3e12`)는 문서 번호를 합친 것이라 `Document` 에 그대로 쓰면 안 된다 — `AgentBrowser::scope(id)` 로 문서와 노드를 얻는다.
 - 페이지의 표시 목록(뷰 캐시)에는 `DisplayCommand::Frame(FrameSlot)` 만 있다. 내용은 프레임을 조립할 때 `render::expand_frames` 가 끼우므로, 뷰 캐시만 읽는 코드는 프레임의 글을 못 본다. 새 `DisplayCommand` 걷기는 `Frame` 을 만날 수 있다.
-- 프레임의 `BrowserState` 는 페이지 API 가 없는 JS 런타임(`JsRuntime::without_page_api`)을 든다 — `document` 가 없으니 `js.execute` 로 프레임을 묻지 말 것.
+- 프레임의 `BrowserState` 는 입력이 처음 닿기 전까지(`wake`) 페이지 API 가 없는 JS 런타임(`JsRuntime::without_page_api`)을 든다 — `document` 가 없으니 `js.execute` 로 프레임을 묻지 말 것.
+- 프레임은 스스로 이동하지 않는다. `FrameNavigation` 을 페이지까지 올리고 페이지가 게이트를 지나 불러온다 — 새 이동 길을 더하면 이 줄에 태울 것(`agent_policy` 는 페이지에만 있다).
 - 프레임 문서는 요청을 보내기 전에 출처를 보고(hop 마다), 머리말(`embedding.rs`)을 본다. 새로 불러오는 길을 더하면 둘 다 지나야 한다.

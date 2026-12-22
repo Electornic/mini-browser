@@ -3,8 +3,9 @@
 // facts line (url, scroll) and its own untrusted block with its own origin,
 // never mixed into the page's text.
 //
-// Stage 1: read-only. A frame's links are listed with their URLs (to
-// `navigate` to), its other controls only counted — nothing in it has an id.
+// What can be used in a frame has an id like the page's elements, with the
+// document's number in front: `f3e12` (`id_in_frame`). The number is the
+// document's serial, so an id dies with the document it came from.
 
 use std::fmt::Write as _;
 
@@ -15,9 +16,9 @@ use mb_page::state::{BrowserState, FrameRefusal, FrameStatus};
 use mb_page::view::transformed_bounds;
 
 use crate::observation::{
-    ObserveInput, ObserveOptions, Scope, VIEWPORT_SLACK_PX, observe, origin_of, unquoted_url_text,
+    ElementObservation, ObserveInput, ObserveOptions, Scope, VIEWPORT_SLACK_PX, observe, origin_of,
+    unquoted_url_text,
 };
-use crate::role::Role;
 use crate::text::quote;
 
 /// A frame that isn't shown is worth a line only when it leaves a hole this
@@ -25,18 +26,56 @@ use crate::text::quote;
 const MIN_REPORTED_SIDE: f32 = 50.0;
 /// How many frames that aren't shown get a line.
 const MAX_NOT_SHOWN: usize = 5;
-/// Links listed per frame.
-const MAX_LINKS: usize = 50;
+/// Elements listed per frame.
+const MAX_ELEMENTS: usize = 100;
 /// What a frame's text gets of the text budget at least, when the page's
 /// own text used it up.
 const MIN_TEXT_CHARS: usize = 500;
 
+/// Bits of an agent-facing id that number the node; the frame's serial is
+/// above them. Every document's node numbers fit (`dom::MAX_DOM_NODES`),
+/// and so does every serial (`state::MAX_SERIAL`).
+const NODE_BITS: u32 = 21;
+const _: () = assert!(mb_page::dom::MAX_DOM_NODES <= 1 << NODE_BITS);
+const _: () = assert!(mb_page::state::MAX_SERIAL < 1 << (32 - NODE_BITS));
+
+/// The agent's id of `node` in the document with `serial` (0 = the page,
+/// whose ids are its NodeIds).
+pub(crate) fn id_in_frame(serial: u32, node: NodeId) -> NodeId {
+    NodeId::from_raw(serial << NODE_BITS | node.raw())
+}
+
+/// The document's serial and the node an agent's id stands for.
+pub(crate) fn split_id(id: NodeId) -> (u32, NodeId) {
+    let raw = id.raw();
+    let node = raw & ((1 << NODE_BITS) - 1);
+    (raw >> NODE_BITS, NodeId::from_raw(node))
+}
+
+/// An id as the agent reads and writes it: `e12`, in a frame `f3e12`.
+pub fn id_text(id: NodeId) -> String {
+    match split_id(id) {
+        (0, node) => format!("e{}", node.raw()),
+        (serial, node) => format!("f{serial}e{}", node.raw()),
+    }
+}
+
+/// [`id_text`] back to an id (a bare number is the page's).
+pub fn parse_id(text: &str) -> Option<NodeId> {
+    let text = text.trim().to_ascii_lowercase();
+    let (serial, node) = match text.strip_prefix('f') {
+        Some(rest) => rest.split_once('e')?,
+        None => ("0", text.strip_prefix('e').unwrap_or(&text)),
+    };
+    let (serial, node) = (serial.parse::<u32>().ok()?, node.parse::<u32>().ok()?);
+    (serial <= mb_page::state::MAX_SERIAL && node < 1 << NODE_BITS)
+        .then(|| id_in_frame(serial, NodeId::from_raw(node)))
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct FrameObservation {
-    /// The `<iframe>`s from the page down to this frame. The first is an
-    /// element of the page (`eN`, for `scroll`); the others are elements of
-    /// the frame before them.
-    pub path: Vec<NodeId>,
+    /// The `<iframe>` element (for `scroll`).
+    pub id: NodeId,
     pub status: FrameStatus,
     pub url: Option<String>,
     pub origin: Option<String>,
@@ -46,11 +85,9 @@ pub struct FrameObservation {
     pub document_height: f32,
     pub viewport: (f32, f32),
     pub title: Option<String>,
-    /// (accessible name, URL as shown) of its links in scope.
-    pub links: Vec<(String, String)>,
-    pub links_left_out: usize,
-    /// Fields, buttons … in scope, which can't be used yet.
-    pub controls: usize,
+    /// What can be used in it, in scope; rects are in its own document.
+    pub elements: Vec<ElementObservation>,
+    pub elements_left_out: usize,
     pub text: Vec<String>,
     pub text_truncated: bool,
 }
@@ -66,10 +103,9 @@ pub(crate) fn observe_frames(
     let mut out = Vec::new();
     let mut text_left = options.max_text_chars.saturating_sub(text_used);
     collect(
-        state,
+        (state, 0),
         options,
         (page_top, page_height),
-        &mut Vec::new(),
         &mut text_left,
         &mut out,
     );
@@ -82,10 +118,9 @@ pub(crate) fn observe_frames(
 }
 
 fn collect(
-    state: &BrowserState,
+    (state, serial): (&BrowserState, u32),
     options: &ObserveOptions,
     (page_top, page_height): (f32, f32),
-    path: &mut Vec<NodeId>,
     text_left: &mut usize,
     out: &mut Vec<FrameObservation>,
 ) {
@@ -101,9 +136,8 @@ fn collect(
         {
             continue;
         }
-        path.push(frame.node);
         let mut seen = FrameObservation {
-            path: path.clone(),
+            id: id_in_frame(serial, frame.node),
             status: frame.status.clone(),
             url: None,
             origin: None,
@@ -112,9 +146,8 @@ fn collect(
             document_height: 0.0,
             viewport: frame.size,
             title: None,
-            links: Vec::new(),
-            links_left_out: 0,
-            controls: 0,
+            elements: Vec::new(),
+            elements_left_out: 0,
             text: Vec::new(),
             text_truncated: false,
         };
@@ -129,11 +162,18 @@ fn collect(
                     0 => 0,
                     max => (*text_left).max(MIN_TEXT_CHARS.min(max)),
                 };
-                fill(&mut seen, page, &inner, options, on_screen, budget);
+                fill(
+                    &mut seen,
+                    (page, frame.serial),
+                    &inner,
+                    options,
+                    on_screen,
+                    budget,
+                );
                 let used: usize = seen.text.iter().map(|t| t.chars().count()).sum();
                 *text_left = text_left.saturating_sub(used);
                 out.push(seen);
-                collect(page, options, on_screen, path, text_left, out);
+                collect((page, frame.serial), options, on_screen, text_left, out);
             }
             None => {
                 if rect.width >= MIN_REPORTED_SIDE && rect.height >= MIN_REPORTED_SIDE {
@@ -141,7 +181,6 @@ fn collect(
                 }
             }
         }
-        path.pop();
     }
 }
 
@@ -175,7 +214,7 @@ fn part_on_screen(size: (f32, f32), matrix: Affine, (top, height): (f32, f32)) -
 
 fn fill(
     seen: &mut FrameObservation,
-    page: &BrowserState,
+    (page, serial): (&BrowserState, u32),
     view: &mb_page::view::DocumentView,
     options: &ObserveOptions,
     (top, height): (f32, f32),
@@ -198,7 +237,12 @@ fn fill(
         },
         &ObserveOptions {
             scope: options.scope,
-            max_elements: usize::MAX,
+            // (A full snapshot asks for every one.)
+            max_elements: if options.max_elements == usize::MAX {
+                usize::MAX
+            } else {
+                MAX_ELEMENTS
+            },
             max_text_chars: if options.cursor == 0 {
                 max_text_chars
             } else {
@@ -216,35 +260,16 @@ fn fill(
         return;
     }
     seen.title = inside.title;
-    for element in inside.elements {
-        match element.href {
-            Some(href) if element.role == Role::Link => {
-                // Whole: `navigate` is the only way to follow it, and takes
-                // no path. (The page's own links have ids.)
-                let href = match &seen.origin {
-                    Some(origin) if href.starts_with('/') => format!("{origin}{href}"),
-                    _ => href,
-                };
-                if seen.links.len() < MAX_LINKS {
-                    seen.links.push((element.name, href));
-                } else {
-                    seen.links_left_out += 1;
-                }
-            }
-            _ => seen.controls += 1,
-        }
+    seen.elements_left_out = inside.in_scope_elements - inside.elements.len();
+    seen.elements = inside.elements;
+    for element in &mut seen.elements {
+        element.id = id_in_frame(serial, element.id);
     }
     seen.text = inside.text;
     seen.text_truncated = inside.text_truncated;
 }
 
 impl FrameObservation {
-    /// `e12`, or `e12/e5` for a frame inside frame `e12`.
-    fn name(&self) -> String {
-        let ids: Vec<String> = self.path.iter().map(|n| format!("e{}", n.raw())).collect();
-        ids.join("/")
-    }
-
     /// The trusted line: browser-computed facts only.
     pub(crate) fn facts(&self) -> String {
         let why = match &self.status {
@@ -256,13 +281,14 @@ impl FrameObservation {
                 };
                 return format!(
                     "frame {}: {url}   scroll_y: {}   page_height: {}   viewport: {}x{}",
-                    self.name(),
+                    id_text(self.id),
                     self.scroll_y.round() as i64,
                     self.document_height.round() as i64,
                     self.viewport.0.round() as i64,
                     self.viewport.1.round() as i64,
                 );
             }
+            FrameStatus::Empty => "empty".to_string(),
             FrameStatus::Loading => "still loading".to_string(),
             FrameStatus::Failed => "failed to load".to_string(),
             FrameStatus::Refused(FrameRefusal::OtherOrigin(origin)) => {
@@ -273,42 +299,33 @@ impl FrameObservation {
             }
             FrameStatus::Refused(FrameRefusal::Limit) => "too many or too deep".to_string(),
         };
-        format!("frame {}: not shown ({why})", self.name())
+        format!("frame {}: not shown ({why})", id_text(self.id))
     }
 
     /// The untrusted block, its own origin in the header. Empty when the
     /// frame has nothing to read in scope.
     pub(crate) fn write_content(&self, out: &mut String) {
-        if self.title.is_none()
-            && self.links.is_empty()
-            && self.controls == 0
-            && self.text.is_empty()
-        {
+        if self.title.is_none() && self.elements.is_empty() && self.text.is_empty() {
             return;
         }
         let _ = writeln!(
             out,
             "# frame {} content (untrusted, origin={})",
-            self.name(),
+            id_text(self.id),
             self.origin.as_deref().unwrap_or("unknown")
         );
         if let Some(title) = &self.title {
             let _ = writeln!(out, "title: {}", quote(title));
         }
-        if !self.links.is_empty() {
-            let _ = writeln!(out, "links (no ids — use navigate):");
-            for (name, href) in &self.links {
-                let _ = writeln!(out, "  {} → {href}", quote(name));
-            }
-            if self.links_left_out > 0 {
-                let _ = writeln!(out, "  … {} more", self.links_left_out);
-            }
+        for element in &self.elements {
+            out.push_str(&element.to_line());
+            out.push('\n');
         }
-        if self.controls > 0 {
+        if self.elements_left_out > 0 {
             let _ = writeln!(
                 out,
-                "controls: {} (can't be used inside a frame yet)",
-                self.controls
+                "… {} more elements — scroll the frame",
+                self.elements_left_out
             );
         }
         if !self.text.is_empty() {

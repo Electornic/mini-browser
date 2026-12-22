@@ -99,6 +99,17 @@ fn common_ancestor(document: &dom::Document, a: NodeId, b: NodeId) -> Option<Nod
 }
 
 impl BrowserState {
+    /// A press that began in this document isn't over.
+    pub(super) fn pointer_pressed(&self) -> bool {
+        self.pointer.press.is_some()
+    }
+
+    /// Forget a press without a release or a click (a frame's document the
+    /// page no longer shows — `frames/input.rs`).
+    pub(super) fn drop_press(&mut self) {
+        self.pointer.press = None;
+    }
+
     /// Hold the hover still while a person's wheel scrolls the page (round
     /// 5.5 Q3). A wheel step moves the content under a still pointer, and
     /// a new element under it is a new `:hover` — a full restyle and
@@ -245,8 +256,10 @@ impl BrowserState {
         }
 
         // 3. Moves.
+        // (Over a frame they are its document's.)
         if let (Some(new), Some(p)) = (target, point)
             && self.pointer.position != Some(p)
+            && self.frame_aim.pointer.is_none()
         {
             self.fire_pair(new, "move", p, buttons, None, suppressed);
         }

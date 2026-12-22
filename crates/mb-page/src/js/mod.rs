@@ -926,6 +926,12 @@ impl JsRuntime {
         self.images.borrow_mut().seed(images);
     }
 
+    /// Go on with the `<img>` requests of `before`, a runtime on the same
+    /// document: what it knows stays known, what is on its way still comes.
+    pub(crate) fn adopt_images(&self, before: &Self) {
+        self.images.swap(&before.images);
+    }
+
     /// Image URLs the host fetches itself after the first paint (a
     /// progressive load — `state/deferred.rs`); [`Self::external_images_arrived`]
     /// settles them.

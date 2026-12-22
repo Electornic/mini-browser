@@ -1,0 +1,280 @@
+// Navigation from and into frames (docs/iframe.md, stage 2).
+//
+// A link or form in a frame (or a page's link whose `target` names a frame)
+// asks for a `FrameNavigation`. It travels up to the page, finding on the
+// way which document it is for (`target`), and only the page runs it —
+// through the one policy gate, with the session's one memory of refusals.
+//
+// - `_self` / none: the frame. `_parent`: the document around it. `_top`,
+//   `_blank` and names nobody has: the page. Another frame's name: that
+//   frame.
+// - A frame shows only the page's own origin, so a link to another site
+//   opens in the page (with the gate's question for the agent), where back
+//   returns from it. A browser would load it into the frame.
+// - A frame's navigation adds nothing to the page's history.
+
+use super::*;
+use crate::state::policy::{GatedKind, HopGuard};
+
+/// Which document a navigation is for, as seen from the one it began in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(in crate::state) enum Destination {
+    Here,
+    Parent,
+    Page,
+    /// A `target` name this document knows nothing of.
+    Named(String),
+    /// Found: the `<iframe>`s down to it from the document that holds this
+    /// (empty: that document itself).
+    Path(Vec<NodeId>),
+}
+
+/// A frame of a page, as it was when something was asked for it — an
+/// approval may come much later.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct FrameAddress {
+    /// The page's `document_generation`.
+    generation: u64,
+    /// The `<iframe>`s down to it, each with the serial it showed.
+    steps: Vec<(NodeId, u32)>,
+}
+
+/// A navigation on its way up to the page.
+#[derive(Debug, Clone)]
+pub(in crate::state) struct FrameNavigation {
+    pub(in crate::state) to: Destination,
+    pub(in crate::state) kind: GatedKind,
+    pub(in crate::state) url: Url,
+    pub(in crate::state) request: NavigationRequest,
+    pub(in crate::state) error_title: &'static str,
+    pub(in crate::state) from_agent: bool,
+}
+
+impl BrowserState {
+    /// The document `target` (a link's or form's, or `<base>`'s) names.
+    pub(in crate::state) fn destination(&self, target: &str) -> Destination {
+        let target = target.trim();
+        let named = |name: &str| target.eq_ignore_ascii_case(name);
+        if target.is_empty() || named("_self") {
+            return Destination::Here;
+        }
+        // (A frame can't take a `_word`: those are the keywords'.)
+        if !target.starts_with('_')
+            && let Some(path) = self.frame_named(target)
+        {
+            return Destination::Path(path);
+        }
+        let Some(embedding) = &self.embedding else {
+            // The page has no other windows: every target is itself.
+            return Destination::Here;
+        };
+        if named("_parent") {
+            Destination::Parent
+        } else if target.starts_with('_') {
+            Destination::Page
+        } else if embedding.name == target {
+            Destination::Here
+        } else {
+            Destination::Named(target.to_string())
+        }
+    }
+
+    /// The `target` of link or form `id`, else the first `<base target>`'s.
+    /// `submitter`: its `formtarget` wins.
+    pub(in crate::state) fn target_of(&self, id: NodeId, submitter: Option<NodeId>) -> String {
+        let document = self.parsed_document.borrow();
+        let read = |node: NodeId, name: &str| {
+            let element = document.element_data(node)?;
+            element.attributes.get(name).cloned()
+        };
+        submitter
+            .and_then(|s| read(s, "formtarget"))
+            .or_else(|| read(id, "target"))
+            .or_else(|| {
+                let head = document.head()?;
+                let children = document.get(head)?.children.iter();
+                children.copied().find_map(|child| {
+                    let element = document.element_data(child)?;
+                    (element.tag_name == "base")
+                        .then(|| element.attributes.get("target").cloned())
+                        .flatten()
+                })
+            })
+            .unwrap_or_default()
+    }
+
+    /// The way to the first shown frame called `name` in this document or a
+    /// frame of it, in tree order (now — a script may have named it since it
+    /// loaded).
+    fn frame_named(&self, name: &str) -> Option<Vec<NodeId>> {
+        self.shown_frames().into_iter().find_map(|(node, frame)| {
+            if self.frame_name(node) == name {
+                return Some(vec![node]);
+            }
+            let mut path = frame.page.as_ref()?.frame_named(name)?;
+            path.insert(0, node);
+            Some(path)
+        })
+    }
+
+    /// Take what frame `node`'s document asked for: resolved as far as this
+    /// document can.
+    pub(super) fn hear_from_frame(&mut self, node: NodeId, asked: Vec<FrameNavigation>) {
+        for mut navigation in asked {
+            navigation.to = match navigation.to {
+                Destination::Here => Destination::Path(vec![node]),
+                Destination::Parent => Destination::Path(Vec::new()),
+                Destination::Path(mut path) => {
+                    path.insert(0, node);
+                    Destination::Path(path)
+                }
+                Destination::Named(name) => match self.destination(&name) {
+                    Destination::Here => Destination::Path(Vec::new()),
+                    found => found,
+                },
+                Destination::Page => Destination::Page,
+            };
+            self.frame_navigations.push(navigation);
+        }
+    }
+
+    /// Run what this page's frames asked for (the page only — a frame's
+    /// document hands it on, `update_frames`).
+    pub(in crate::state) fn run_frame_navigations(&mut self) {
+        if self.is_embedded() {
+            return;
+        }
+        for navigation in std::mem::take(&mut self.frame_navigations) {
+            let previous = self.input_from_agent;
+            self.input_from_agent = navigation.from_agent;
+            self.run_frame_navigation(navigation);
+            self.input_from_agent = previous;
+        }
+    }
+
+    fn run_frame_navigation(&mut self, navigation: FrameNavigation) {
+        let FrameNavigation {
+            to,
+            kind,
+            url,
+            request,
+            error_title,
+            ..
+        } = navigation;
+        let own = self
+            .current_url
+            .as_ref()
+            .is_some_and(|page| same_origin(page, &url));
+        let path = match to {
+            Destination::Path(path) if own => path,
+            _ => Vec::new(),
+        };
+        if path.is_empty() {
+            self.navigate_page(kind, url, request, error_title);
+            return;
+        }
+        let Some(frame) = self.frame_address(path) else {
+            return;
+        };
+        if kind == GatedKind::Navigate && self.frame_to_fragment(&frame, &url) {
+            return;
+        }
+        if self.gate(kind, &url, &request, error_title, Some(frame.clone())) {
+            self.load_in_frame(&frame, request);
+        }
+    }
+
+    /// The frame at `path` as it is now.
+    fn frame_address(&self, path: Vec<NodeId>) -> Option<FrameAddress> {
+        let mut at = self;
+        let mut steps = Vec::with_capacity(path.len());
+        for (depth, node) in path.iter().enumerate() {
+            let frame = at.frames.by_node.get(node)?;
+            steps.push((*node, frame.serial));
+            if depth + 1 < path.len() {
+                at = frame.page.as_deref()?;
+            }
+        }
+        Some(FrameAddress {
+            generation: self.document_generation,
+            steps,
+        })
+    }
+
+    /// Load `request` into `frame` (already allowed). False when it can't:
+    /// the frame is gone, shows another document by now, is loading one, or
+    /// a limit is reached (it stays as it is).
+    pub(in crate::state) fn load_in_frame(
+        &mut self,
+        frame: &FrameAddress,
+        request: NavigationRequest,
+    ) -> bool {
+        let guard = self.hop_guard();
+        match self.holder_of(frame) {
+            Some((holder, node)) => holder.navigate_frame(node, request, guard),
+            None => false,
+        }
+    }
+
+    /// `url` is `frame`'s own document at a `#fragment`: go there. Nothing
+    /// loads, what was typed and the ids stay, as with a link inside it.
+    fn frame_to_fragment(&mut self, frame: &FrameAddress, url: &Url) -> bool {
+        let page = self.holder_of(frame).and_then(|(holder, node)| {
+            let frame = holder.frames.by_node.get_mut(&node)?;
+            frame.page.as_mut()
+        });
+        let Some(page) = page.filter(|page| page.is_same_document_fragment(url)) else {
+            return false;
+        };
+        page.navigate_to_fragment(url.clone());
+        // (It was painted before this: `:target` may look different now.)
+        self.frames.repaint = true;
+        true
+    }
+
+    /// The document that holds `frame`'s `<iframe>`, and the element — while
+    /// it shows the document it did, with no other on its way.
+    fn holder_of(&mut self, frame: &FrameAddress) -> Option<(&mut Self, NodeId)> {
+        if frame.generation != self.document_generation {
+            return None;
+        }
+        let (&(node, serial), around) = frame.steps.split_last()?;
+        let mut owner = self;
+        for (step, serial) in around {
+            let next = owner.frames.by_node.get_mut(step);
+            owner = next.filter(|f| f.serial == *serial)?.page.as_mut()?;
+        }
+        let known = owner.frames.by_node.get(&node)?;
+        (known.serial == serial && known.pending.is_none()).then_some((owner, node))
+    }
+
+    fn navigate_frame(
+        &mut self,
+        node: NodeId,
+        request: NavigationRequest,
+        guard: HopGuard,
+    ) -> bool {
+        let ancestors: Vec<Url> = self.frame_ancestors().into_iter().map(|a| a.url).collect();
+        let wake = self.navigation_wake.clone();
+        let depth = self.frame_depth();
+        let Some(frame) = self.frames.by_node.get_mut(&node) else {
+            return false;
+        };
+        let admitted = self.frames.budget.admit(depth, frame.ticket.as_ref());
+        let Some((serial, ticket)) = admitted else {
+            eprintln!("[frame] too many frames or loads: a navigation was dropped");
+            return false;
+        };
+        frame.ticket = Some(ticket);
+        frame.loaded_for = page_area(&frame.slot);
+        let options = frame_load_options(frame.loaded_for);
+        frame.pending_serial = serial;
+        frame.pending = Some(spawn_load(
+            Source::Request(request, Box::new(guard)),
+            ancestors,
+            options,
+            wake,
+        ));
+        true
+    }
+}

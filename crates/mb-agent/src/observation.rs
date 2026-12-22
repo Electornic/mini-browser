@@ -8,7 +8,7 @@ use mb_page::js::{ConsoleMessage, DialogRecord};
 use mb_page::layout::{LayoutBox, Rect};
 use mb_page::net::Url;
 
-use crate::frames::FrameObservation;
+use crate::frames::{FrameObservation, id_text};
 use crate::index::DomIndex;
 use crate::role::{Role, accessible_name, classify, input_type};
 use crate::text::{collapse_whitespace, push_text_piece_after, quote, truncate_chars};
@@ -202,8 +202,7 @@ impl Changes {
     pub fn between(before: &Observation, after: &Observation, new_document: bool) -> Self {
         use std::collections::BTreeMap;
         let state = |o: &Observation| -> BTreeMap<NodeId, (Option<ElementValue>, Option<bool>)> {
-            o.elements
-                .iter()
+            o.all_elements()
                 .map(|e| (e.id, (e.value.clone(), e.checked)))
                 .collect()
         };
@@ -225,8 +224,7 @@ impl Changes {
             return changes;
         }
         changes.added_ids = after
-            .elements
-            .iter()
+            .all_elements()
             .map(|e| e.id)
             .filter(|id| !a.contains_key(id))
             .collect();
@@ -812,6 +810,12 @@ fn walk_text(
 // ---------------------------------------------------------------------------
 
 impl Observation {
+    /// The page's elements, then its frames'.
+    pub fn all_elements(&self) -> impl Iterator<Item = &ElementObservation> {
+        let frames = self.frames.iter().flat_map(|frame| &frame.elements);
+        self.elements.iter().chain(frames)
+    }
+
     /// The page's text and its frames'.
     fn all_text(&self) -> Vec<String> {
         let frames = self.frames.iter().flat_map(|frame| &frame.text);
@@ -975,7 +979,7 @@ impl Changes {
                 .added_ids
                 .iter()
                 .take(SHOWN)
-                .map(|id| format!("e{}", id.raw()))
+                .map(|&id| id_text(id))
                 .collect();
             if self.added_ids.len() > SHOWN {
                 ids.push("…".into());
@@ -984,11 +988,7 @@ impl Changes {
         }
         out.push_str(&format!(" / -{} elements", self.elements_removed));
         if !self.values_changed.is_empty() {
-            let ids: Vec<String> = self
-                .values_changed
-                .iter()
-                .map(|c| format!("e{}", c.id.raw()))
-                .collect();
+            let ids: Vec<String> = self.values_changed.iter().map(|c| id_text(c.id)).collect();
             out.push_str(&format!(" · values: {}", ids.join(" ")));
         }
         if !self.text_added.is_empty() || !self.text_removed.is_empty() {
@@ -1020,8 +1020,8 @@ impl Changes {
             if change.checked_before != change.checked_after {
                 let _ = writeln!(
                     out,
-                    "  e{} checked {} → {}",
-                    change.id.raw(),
+                    "  {} checked {} → {}",
+                    id_text(change.id),
                     change.checked_before.unwrap_or(false),
                     change.checked_after.unwrap_or(false)
                 );
@@ -1029,8 +1029,8 @@ impl Changes {
             if change.value_before != change.value_after {
                 let _ = writeln!(
                     out,
-                    "  e{} value {} → {}",
-                    change.id.raw(),
+                    "  {} value {} → {}",
+                    id_text(change.id),
                     show(&change.value_before),
                     show(&change.value_after)
                 );
@@ -1046,10 +1046,10 @@ impl Changes {
 }
 
 impl ElementObservation {
-    fn to_line(&self) -> String {
+    pub(crate) fn to_line(&self) -> String {
         let mut line = format!(
-            "[e{}] {:<9} name={}",
-            self.id.raw(),
+            "[{}] {:<9} name={}",
+            id_text(self.id),
             self.role.as_str(),
             quote(&self.name)
         );

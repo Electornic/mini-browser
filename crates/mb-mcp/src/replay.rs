@@ -398,7 +398,7 @@ fn replay_step(
         .as_ref()
         .is_some_and(|u| mb_agent::is_local_dev_host(&u.host));
     let field = request_id(&request);
-    let password_field = snapshot.elements.iter().any(|e| {
+    let password_field = snapshot.all_elements().any(|e| {
         Some(e.id) == field && matches!(e.value, Some(mb_agent::ElementValue::Hidden { .. }))
     });
     let secret = |target: &Option<Target>| -> Result<String, Stop> {
@@ -558,11 +558,11 @@ fn request_id(request: &Request) -> Option<NodeId> {
         Request::WaitFor { id: Some(id), .. } | Request::Scroll { id: Some(id), .. } => id,
         _ => return None,
     };
-    id.strip_prefix('e')?.parse().ok().map(NodeId::from_raw)
+    mb_agent::parse_id(id)
 }
 
 fn set_id(request: &mut Request, id: NodeId) {
-    let new = format!("e{}", id.raw());
+    let new = mb_agent::id_text(id);
     match request {
         Request::Click { id } | Request::Hover { id } | Request::Type { id, .. } => *id = new,
         Request::WaitFor { id: Some(id), .. } | Request::Scroll { id: Some(id), .. } => *id = new,
@@ -814,6 +814,78 @@ mod tests {
             "{log}"
         );
         assert_eq!(replay(&options(&path)).unwrap(), 2);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// Codex (#70): the same for what stands in a frame.
+    #[test]
+    fn typing_in_a_frame_is_logged_and_replayed() {
+        let framed = |note: &str| {
+            format!(
+                "<html><body><input aria-label=Word><iframe srcdoc=\"<p>{note}</p>\
+                 <input aria-label=Word><input type=password aria-label=Pin>\"></iframe></body></html>"
+            )
+        };
+        let page = Arc::new(Mutex::new(framed("inner words")));
+        let base = server(page.clone());
+        let path = log_path("frame");
+        let mut worker = headless_with_log(&path);
+        let seen = worker.process(&Request::Navigate {
+            url: format!("{base}/"),
+        });
+        let Reply::Observation { page: text, .. } = &seen else {
+            panic!("{seen:?}")
+        };
+        let ids: Vec<String> = text
+            .lines()
+            .filter(|l| l.contains("name=\"Word\""))
+            .map(|l| l[1..l.find(']').unwrap()].to_string())
+            .collect();
+        assert!(ids[1].starts_with('f'), "{ids:?}");
+        for (id, text, error) in [
+            (ids[1].clone(), "typed inside", false),
+            (id_in(&seen, "name=\"Pin\""), "secret-probe", true),
+        ] {
+            let reply = worker.process(&Request::Type {
+                id,
+                text: text.into(),
+                clear: false,
+                submit: false,
+            });
+            assert_eq!(matches!(reply, Reply::Error(_)), error, "{reply:?}");
+        }
+        drop(worker);
+        let log = std::fs::read_to_string(&path).unwrap();
+        assert!(log.contains("typed inside"), "{log}");
+        assert!(log.contains(r#""target":{"name":"Word","nth":1,"#), "{log}");
+        assert!(!log.contains("secret-probe"), "{log}");
+        assert_eq!(replay(&options(&path)).unwrap(), 3);
+
+        // Aimed at the frame's password field, a secret may be typed; at
+        // its plain field never.
+        let aim = |field: &str| {
+            let doctored = log.replace("typed inside", REDACTED).replacen(
+                r#""name":"Word","nth":1"#,
+                &format!(r#""name":"{field}","nth":{}"#, usize::from(field == "Word")),
+                1,
+            );
+            std::fs::write(&path, doctored).unwrap();
+            let mut options = options(&path);
+            options.secrets.push((field.into(), "hunter2".into()));
+            replay(&options).unwrap_err().message
+        };
+        assert!(aim("Word").contains("won't type a --secret here"));
+        assert!(!aim("Pin").contains("won't type a --secret here"));
+
+        // What the frame says is part of the page.
+        std::fs::write(&path, &log).unwrap();
+        *page.lock().unwrap() = framed("other words");
+        let stop = replay(&options(&path)).unwrap_err();
+        assert!(
+            stop.message.contains("- text inner words"),
+            "{}",
+            stop.message
+        );
         let _ = std::fs::remove_file(&path);
     }
 
