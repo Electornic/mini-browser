@@ -647,6 +647,32 @@ impl JsRuntime {
         self.document_write.borrow_mut().close()
     }
 
+    /// The `childList` record for children the host inserted itself
+    /// (`document.write` — 10th survey A6): observers hear of them at the
+    /// next microtask checkpoint, as for a script's own insertion.
+    pub fn note_inserted_children(
+        &mut self,
+        parent: NodeId,
+        added: &[NodeId],
+        previous: Option<NodeId>,
+        next: Option<NodeId>,
+    ) {
+        {
+            let document = self.dom.borrow();
+            self.mutations.borrow_mut().queue_child_list(
+                &document,
+                parent,
+                added,
+                &[],
+                previous,
+                next,
+            );
+        }
+        let observers = self.mutations.clone();
+        self.context
+            .with(|ctx| mutation::schedule(&ctx, &observers));
+    }
+
     /// Custom element upgrades and `connectedCallback`s for subtrees the
     /// host inserted itself (`document.write` — 10th survey A6).
     pub fn settle_inserted_custom_elements(&mut self, roots: &[NodeId]) {

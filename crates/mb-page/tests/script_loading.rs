@@ -2204,3 +2204,28 @@ fn written_external_scripts_fire_load_and_error() {
     );
     assert_eq!(log_of(&mut browser), "\"ok load error next\"");
 }
+
+#[test]
+fn written_nodes_reach_observers_and_callback_scripts_run_once() {
+    // Codex #64: a `MutationObserver` hears of the written nodes (one
+    // childList record after the writing script), and a script that a
+    // written custom element's `connectedCallback` inserts runs once.
+    let mut browser = page_with_scripts(
+        "<html><body><script>var log = [];\
+         new MutationObserver(function (records) {\
+           records.forEach(function (r) {\
+             if (r.target === document.body) log.push('mo:' + r.addedNodes[0].id + ':' + r.previousSibling.tagName);\
+           });\
+         }).observe(document.body, { childList: true, subtree: true });\
+         customElements.define('x-init', class extends HTMLElement {\
+           connectedCallback() {\
+             var s = document.createElement('script');\
+             s.textContent = 'log.push(\"init\")';\
+             this.appendChild(s);\
+           } });\
+         document.write('<div id=\"w\"></div><x-init></x-init>');</script>\
+         <script>log.push('next');</script></body></html>",
+        &[],
+    );
+    assert_eq!(log_of(&mut browser), "\"init mo:w:SCRIPT next\"");
+}

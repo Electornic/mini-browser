@@ -156,7 +156,7 @@ impl BrowserState {
             return Vec::new();
         }
         *written += 1;
-        let roots = {
+        let (parent, next, roots) = {
             let mut document = self.parsed_document.borrow_mut();
             let Some(parent) = document.get(script).and_then(|n| n.parent) else {
                 return Vec::new();
@@ -195,22 +195,13 @@ impl BrowserState {
                     Err(_) => document.tombstone_subtree(node),
                 }
             }
-            roots
+            (parent, next, roots)
         };
         self.cached_view = None;
-        // What the parser does for each element it makes: `on*` attributes
-        // become listeners, defined custom elements upgrade and connect
-        // (Codex #64).
-        let handlers = {
-            let document = self.parsed_document.borrow();
-            let mut out = Vec::new();
-            for &root in &roots {
-                collect_inline_handlers(&document, root, &mut out);
-            }
-            out
-        };
-        self.js.install_inline_handlers(&handlers);
-        self.js.settle_inserted_custom_elements(&roots);
+        // Observers hear of the written nodes like of a script's own
+        // insertion (Codex #64).
+        self.js
+            .note_inserted_children(parent, &roots, Some(script), next);
         if let Some(base) = self.current_url.clone() {
             let requests = {
                 let document = self.parsed_document.borrow();
@@ -257,6 +248,20 @@ impl BrowserState {
             let order = tree_positions(&document);
             sources.sort_by_key(|s| order.get(&s.node).copied().unwrap_or(usize::MAX));
         }
+        // What the parser does for each element it makes: `on*` attributes
+        // become listeners, defined custom elements upgrade and connect
+        // (Codex #64) — after the scripts above were taken, so one a
+        // `connectedCallback` inserts (and runs) isn't queued again.
+        let handlers = {
+            let document = self.parsed_document.borrow();
+            let mut out = Vec::new();
+            for &root in &roots {
+                collect_inline_handlers(&document, root, &mut out);
+            }
+            out
+        };
+        self.js.install_inline_handlers(&handlers);
+        self.js.settle_inserted_custom_elements(&roots);
         // Their own labels: the document's `#inline-n` / `#data-n` /
         // `#module-n` count only the parsed ones.
         let page = crate::js::error_location::display_url(page_url);
