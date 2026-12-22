@@ -267,12 +267,13 @@ Cmd+클릭과 가운데 버튼은 뒤에 연다(`WindowInput` 에 칸이 없어 
 이미 있는 일시정지(`Worker::held`, `concept.md` "일시정지")와 같은 길을 쓴다.
 
 - 이미 돌던 호출은 끝까지 돈다. 창과 엔진이 한 스레드라 탭 바꾸기는 호출 사이에만 일어난다. 오래 걸리는 `wait_for` 는 그 자리에서 끝낸다.
+- **사람 탭이 앞에 있는 동안에는 에이전트 탭을 settle 하지도, 관찰을 찍지도 않는다.** 카드에 매달린 호출도 같다. 그사이 카드나 단계가 끝나면(팝업이 스스로 닫힘, 뒤 탭의 문서가 바뀜, 허용 사이트가 바뀜) 끝난 것으로만 적고, 호출의 답은 사람이 에이전트 탭으로 돌아올 때까지 미룬다. 45초가 지나면 `person_away` 다. 안 그러면 안 보이는 곳에서 일하게 되고, 느린 요청 하나가 사람이 쓰던 창을 멈춘다.
 - 새 호출은 `observe`·`screenshot` 까지 모두 보관한다. 45초가 지나면 `person_away` 로 먼저 답하고, 같은 호출이 다시 오면 다시 붙는다. **"같은 호출"은 요청과 "에이전트가 마지막으로 관찰을 받은 탭"이 둘 다 같은 것이다**(카드에 다시 붙는 것과 `unclaimed` 도). 요청만 보면 t3 에서 누른 Enter 가 t1 의 카드에 붙는다. "기다림 코드"라 반복해도 혼내지 않는다. 문구에는 사람이 다른 탭에 있다는 것만 적고 어느 탭인지는 적지 않는다.
 - **호출은 에이전트가 마지막으로 관찰을 받은 탭에서만 돈다.** 실행하려는 순간 지금 쓰는 탭이 그 탭이 아니면(사람이 다른 에이전트 탭으로 돌아왔거나, 호출 사이에 탭을 바꿨거나 닫았으면) 실행하지 않고 지금 탭의 새 관찰과 함께 `tab_switched` 로 답한다. `press`·`back` 처럼 id 가 없는 호출이 엉뚱한 폼을 보내지 않는다. `observe`·`screenshot`·`tabs` 는 그대로 돈다.
 - 사람이 에이전트 탭으로 돌아오면 붙어 있던 호출을 돌리고(위의 규칙대로. 붙어 있는 동안 그 탭의 문서가 바뀌었으면 돌리지 않고 새 관찰과 까닭으로 답한다), `note: the person was in another tab; this call ran after they came back` 한 줄을 붙인다. 이미 `person_away` 로 답한 호출은 돌리지 않는다.
 - 승인·넘겨받기·비밀번호 카드는 **그 탭 위에만** 뜨고 답도 거기서만 받는다. 다른 탭에 있는 동안에는 탭 줄에서 그 탭의 표시가 주황으로 바뀐다. 화면을 빼앗지 않는다.
 - 사람이 에이전트 탭을 닫으면 그 탭에서 기다리던 호출과 카드는 `tab_closed` 로 끝나고 아무것도 보내지 않는다. 거절로 기억하지는 않는다. 그다음 "지금 쓰는 탭"은 [닫은 다음에 나오는 탭](#닫은-다음에-나오는-탭)의 규칙대로다.
-- **스크립트가 닫은 탭**(`window.close()`, 대역의 `close()`)은 실패가 아니다. 로그인 팝업은 끝나면 스스로 닫히므로 사람이 Done 을 누를 틈이 없다. 카드와 보관된 이동은 버리고(보내지 않는다), **사람이 쥐고 있던 단계도 그 순간 끝내** `handoff_pending` 을 푼다. 매달린 호출에는 다음에 쓰는 탭을 settle 한 새 관찰과 한 줄을 준다. 사람이 쥔 단계였으면 `the tab closed itself while the person was doing this step; check here whether it worked`, 승인 카드였으면 보내지 않았다는 말이다. 됐다고도 안 됐다고도 단정하지 않는다. `wait_for` 도 같은 식으로 끝낸다.
+- **스크립트가 닫은 탭**(`window.close()`, 대역의 `close()`)은 실패가 아니다. 로그인 팝업은 끝나면 스스로 닫히므로 사람이 Done 을 누를 틈이 없다. 카드와 보관된 이동은 버리고(보내지 않는다), **사람이 쥐고 있던 단계도 그 순간 끝내** `handoff_pending` 을 푼다. 매달린 호출에는 다음에 쓰는 탭을 settle 한 새 관찰과 한 줄을 준다. 사람이 쥔 단계였으면 `the tab closed itself while the person was doing this step; check here whether it worked`, 승인 카드였으면 보내지 않았다는 말이다. 됐다고도 안 됐다고도 단정하지 않는다. `wait_for` 도 같은 식으로 끝낸다. 그때 매달린 호출이 없으면(45초 답을 받고 다시 부르기 전) 이 한 줄을 탭 밖에 남겨 다음 호출의 답에 붙인다. 탭마다 있는 `unclaimed` 는 닫힌 탭과 같이 없어지기 때문이다.
 
 **에이전트 탭이 하나도 없을 때**(사람이 다 닫았을 때)는 따로 다룬다.
 
@@ -311,7 +312,7 @@ note: your click opened this page in a new tab (t3); t1 is still open
 
 | 탭마다 하나 | 하나만 두고 탭 번호를 같이 적음 | 하나 |
 |---|---|---|
-| 내준 id 와 그 문서 번호, `last_reported`, `last_target`, `pointer`·`person_pointer`, `last_settled`, `pending_approval`(요청 번호와, 매달린 호출이 있으면 그것), `person_turn`, `parked`, `unclaimed` | "마지막으로 관찰을 받은 탭", `held`, `page_wait`, `refusal`, `record_baseline` | 설정, 시계, 일시정지, 되풀이 세기, 세션 로그, (글꼴 1단계 뒤에는 없어질) `installed_fonts` |
+| 내준 id 와 그 문서 번호, `last_reported`, `last_target`, `pointer`·`person_pointer`, `last_settled`, `pending_approval`(요청 번호와, 매달린 호출이 있으면 그것), `person_turn`, `parked`, `unclaimed` | "마지막으로 관찰을 받은 탭", `held`, `page_wait`, `refusal`, `record_baseline`, 닫힌 탭이 남긴 한 줄 | 설정, 시계, 일시정지, 되풀이 세기, 세션 로그, (글꼴 1단계 뒤에는 없어질) `installed_fonts` |
 
 - 승인·거절·Done 은 **적힌 탭의** `BrowserState` 에 적용한다. `person_turn` 의 "새 문서인가"도 그 탭의 번호로 본다. 앞 탭에 적용하면 아무것도 안 보내 놓고 "사람이 승인했다"고 적거나, 탭만 바뀐 것을 "사람이 폼을 제출했다"고 적게 된다.
 - `resolve_held` 가 `false`(보관한 것이 없음)를 돌려주면 지금처럼 버리지 않고 오류로 답한다.
