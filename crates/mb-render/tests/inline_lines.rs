@@ -620,3 +620,128 @@ fn a_container_that_does_not_wrap_keeps_everything_on_its_line() {
     );
     assert_eq!(rects(&layout, "c")[0].y, 20.0);
 }
+
+/// Where every text under `b` is, painted or not: (text, x, line from the top).
+fn rows_from(layout: &LayoutBox, top: f32) -> Vec<(String, f32, i32)> {
+    texts(layout)
+        .into_iter()
+        .map(|(text, r)| (text, r.x, ((r.y - top) / LINE).round() as i32))
+        .collect()
+}
+
+/// A syntax-highlighted `<pre>`: each newline the text keeps ends the line,
+/// however much room is left, and the next thing starts at the left edge.
+/// Until now a text with a newline in it was one box, and what followed was
+/// placed to its right (docs.rs's 34-line listing was 8 lines high).
+#[test]
+fn a_newline_in_preserved_text_ends_the_line() {
+    let css = "pre { margin: 0; padding: 0; font-size: 16px; white-space: pre; }";
+    let layout = lay_out(
+        "<pre id=\"p\"><code><span>use</span> std::io;\n\n<span>fn</span> main() {\n    \
+         <span>let</span> x = <span>1</span>;\n    a();\n    b();\n}\n</code></pre>",
+        css,
+    );
+    let pre = rects(&layout, "p")[0];
+    assert!(close(pre.height, LINE * 7.0), "{pre:?}");
+    let rows = rows_from(&layout, pre.y);
+    let lines: Vec<(&str, i32)> = rows.iter().map(|(t, _, l)| (t.as_str(), *l)).collect();
+    assert_eq!(
+        lines,
+        [
+            ("use", 0),
+            (" std::io;", 0),
+            ("fn", 2),
+            (" main() {", 2),
+            ("let", 3),
+            (" x = ", 3),
+            ("1", 3),
+            (";", 3),
+            // Rows with nothing beside them stay one box.
+            ("    a();\n    b();\n}", 4),
+        ]
+    );
+    assert!(close(rows[2].1, pre.x), "{rows:?}");
+    // The indentation after a newline is kept.
+    let four_spaces = 4.0 * (rows[5].1 - rows[4].1) / 3.0;
+    assert!(close(rows[4].1, pre.x + four_spaces), "{rows:?}");
+
+    // The same lines when the newline is inside a span, or is all there is
+    // between two; text alone stays one box.
+    let height = |body: &str| {
+        let layout = lay_out(&format!("<pre id=\"p\">{body}</pre>"), css);
+        let lines = (rects(&layout, "p")[0].height / LINE).round() as i32;
+        (lines, texts(&layout).len())
+    };
+    assert_eq!(height("<i>/* a\n  b */</i> c\n<i>d\n</i>"), (3, 4));
+    assert_eq!(height("<i>a</i>\n<i>b</i>\n\n<i>c</i>"), (4, 3));
+    assert_eq!(height("<i>a</i><br><i>b</i>\n<br>c"), (4, 3));
+    assert_eq!(height("a\nb\nc\n"), (3, 1));
+    assert_eq!(height("<code>a\nb\nc\n</code>"), (3, 1));
+}
+
+/// `pre-wrap` and `pre-line` keep newlines and wrap besides; `pre-line`
+/// drops the spaces around them.
+#[test]
+fn wrapping_text_with_newlines_goes_on_after_its_last_row() {
+    let body = "<b>ab</b> one two three four \n  five <i>z</i>";
+    for (white_space, indented) in [("pre-wrap", true), ("pre-line", false)] {
+        let layout = lay_out(
+            &format!("<p id=\"p\" style=\"width: 120px; white-space: {white_space}\">{body}</p>"),
+            "",
+        );
+        let p = rects(&layout, "p")[0];
+        assert!(close(p.height, LINE * 3.0), "{white_space}: {p:?}");
+        let rows = rows_from(&layout, p.y);
+        let lines: Vec<(&str, i32)> = rows.iter().map(|(t, _, l)| (t.trim(), *l)).collect();
+        assert_eq!(
+            lines,
+            [
+                ("ab", 0),
+                ("one two", 0),
+                ("three four", 1),
+                ("five", 2),
+                ("z", 2)
+            ],
+            "{white_space}"
+        );
+        assert_eq!(rows[3].0.starts_with(' '), indented, "{white_space}");
+        assert!(rows[4].1 > rows[3].1, "{white_space}: {rows:?}");
+    }
+}
+
+/// The width such content asks for is its widest line's, not all of it on
+/// one line.
+#[test]
+fn content_with_newlines_is_as_wide_as_its_widest_line() {
+    let css = "pre { margin: 0; padding: 0; font-size: 16px; white-space: pre; }";
+    let width = |style: &str, body: &str| {
+        let layout = lay_out(
+            &format!(
+                "<div style=\"display: flex\"><pre id=\"p\" style=\"{style}\">{body}</pre></div>"
+            ),
+            css,
+        );
+        rects(&layout, "p")[0].width
+    };
+    let widest = width("", "ab cd");
+    for style in ["", "display: inline-block", "position: absolute"] {
+        let w = width(style, "<code><b>ab</b> cd\n<b>e</b> f\n</code>");
+        assert!(close(w, widest), "{style:?}: {w} for {widest}");
+    }
+}
+
+/// Beside a float each row is a line of its own.
+#[test]
+fn preserved_rows_beside_a_float_start_at_its_edge() {
+    let layout = lay_out(
+        "<pre id=\"p\"><i style=\"float: left; width: 80px; height: 30px\"></i>\
+         <b>ab</b> cd\n<b>e</b> f\ngg\nhh\n</pre>",
+        "pre { margin: 0; padding: 0; font-size: 16px; white-space: pre; width: 200px; }",
+    );
+    let p = rects(&layout, "p")[0];
+    assert!(close(p.height, LINE * 4.0), "{p:?}");
+    let rows = rows_from(&layout, p.y);
+    let starts: Vec<(&str, f32)> = rows.iter().map(|(t, x, _)| (t.as_str(), x - p.x)).collect();
+    assert_eq!((starts[0], starts[2]), (("ab", 80.0), ("e", 80.0)));
+    assert_eq!(starts[4], ("gg\nhh", 0.0));
+}

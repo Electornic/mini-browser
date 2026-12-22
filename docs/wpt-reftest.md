@@ -358,7 +358,9 @@ scripts/wpt-canvas.sh update <라벨>      # → scripts/wpt-canvas-expectations
 
 그림·픽셀 다음(`canvas-images`): **843**(73.8%), 새로 깨짐 0. `drawing-images-to-the-canvas` 38개 중 많은 수가 `fetch().blob()` + `createImageBitmap` 으로 그림을 받는데 둘 다 엔진에 없어 그리기까지 못 간다 — 둘을 `<img>` 로 바꿔 끼운 시험 실행에선 `compositing` 98/98, `drawing-images` 31/38 이었다(남은 것은 `OffscreenCanvas`·`DOMException`).
 
-남은 실패가 몰린 곳: 글자·그림자(다음 PR), `layers`·`filters`·넓은 색역(안 함), 엔진에 `DOMException` 이 없어 못 맞추는 `assert_throws_dom`, `color-mix()`·상대 색(CSS 색 파서).
+글자·그림자 다음(`canvas-text`): **907**(79.4%). `shadows` 59/59. `text` 는 51/110 — 남은 것은 시험 글꼴(`CanvasTest`·Ahem)을 이름으로 골라야 하는 것(엔진은 DOM 에서도 글꼴 이름을 안 봄)과 `shapeText` 시안. reftest 는 새로 깨짐 0. 캔버스에서 새로 깨짐 1: `2d.text.measure.fontBoundingBox.ahem` — 폭·높이를 0.8em 으로 지어내던 때 Ahem 의 0.8em 과 우연히 맞던 것.
+
+남은 실패가 몰린 곳: 이름 있는 글꼴, `layers`·`filters`·넓은 색역(안 함), 엔진에 `DOMException` 이 없어 못 맞추는 `assert_throws_dom`, `color-mix()`·상대 색(CSS 색 파서).
 
 ## 못 한 것·알아 둘 것
 

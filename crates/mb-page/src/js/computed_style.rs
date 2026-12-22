@@ -48,6 +48,8 @@ pub(super) struct ComputedStyles {
     list: super::sheet_list::SheetList,
     sheets: Vec<css::Stylesheet>,
     cache: Option<Cached>,
+    /// Whether some sheet declares `direction`, as of a document revision.
+    directed: Option<(u64, bool)>,
 }
 
 struct Cached {
@@ -65,12 +67,14 @@ impl ComputedStyles {
         self.page_css = text;
         self.list.clear();
         self.cache = None;
+        self.directed = None;
     }
 
     pub(super) fn set_link_sheets(&mut self, links: super::links::SharedLinkSheets) {
         self.links = links;
         self.list.clear();
         self.cache = None;
+        self.directed = None;
     }
 
     /// `id`'s computed `color`; `None` outside the styled document.
@@ -83,6 +87,84 @@ impl ComputedStyles {
         match self.values(document, viewport, id)?.get("color") {
             Some(Value::Color(color)) => Some(*color),
             _ => Some(css::Color::BLACK),
+        }
+    }
+
+    /// The `font-size` of `id` and of its document's root element, px.
+    /// `None` outside the document.
+    pub(super) fn font_sizes(
+        &mut self,
+        document: &Document,
+        viewport: css::media::MediaContext,
+        id: NodeId,
+    ) -> Option<(f32, f32)> {
+        let mut size = |id| match self.values(document, viewport, id)?.get("font-size") {
+            Some(&Value::Length(px, css::Unit::Px)) => Some(px),
+            _ => None,
+        };
+        let own = size(id)?;
+        let root = document.roots().last().copied().and_then(size);
+        Some((own, root.unwrap_or(16.0)))
+    }
+
+    /// Whether text in `id` runs right to left: what the nearest element with
+    /// a `direction` or a `dir` says. The style pass doesn't inherit
+    /// `direction`, and is only run for it on a page that uses it.
+    pub(super) fn is_rtl(
+        &mut self,
+        document: &Document,
+        viewport: css::media::MediaContext,
+        id: NodeId,
+    ) -> bool {
+        let in_sheets = self.sheets_set_direction(document);
+        let mut at = Some(id);
+        while let Some(id) = at {
+            let attribute = |name: &str| document.element_data(id)?.attributes.get(name);
+            let styled = in_sheets || attribute("style").is_some_and(|s| s.contains("direction"));
+            let value = styled
+                .then(|| self.values(document, viewport, id)?.get("direction"))
+                .flatten();
+            let direction = match value {
+                Some(Value::Keyword(keyword)) => Some(keyword.to_ascii_lowercase()),
+                _ => attribute("dir").map(|dir| dir.trim().to_ascii_lowercase()),
+            };
+            match direction.as_deref() {
+                Some("rtl") => return true,
+                Some("ltr") => return false,
+                Some("auto") => return crate::dom_select::direction(document, id),
+                _ => at = document.flat_parent(id),
+            }
+        }
+        false
+    }
+
+    fn sheets_set_direction(&mut self, document: &Document) -> bool {
+        let revision = document.revision();
+        if self.directed.is_none_or(|(at, _)| at != revision) {
+            self.refresh_sheets(document);
+            let directed = match self.directed {
+                Some((_, directed)) => directed,
+                None => {
+                    let rules = self.sheets.iter().flat_map(|sheet| &sheet.rules);
+                    rules
+                        .flat_map(|rule| &rule.declarations)
+                        .any(|declaration| declaration.name == "direction")
+                }
+            };
+            self.directed = Some((revision, directed));
+        }
+        self.directed.is_some_and(|(_, directed)| directed)
+    }
+
+    fn refresh_sheets(&mut self, document: &Document) {
+        let changed = self.list.refresh(
+            &mut self.sheets,
+            &self.page_css,
+            document,
+            &self.links.borrow(),
+        );
+        if changed {
+            self.directed = None;
         }
     }
 
@@ -117,12 +199,7 @@ impl ComputedStyles {
     ) -> Option<Cached> {
         // The view styles the last root (`view::build_document_view`).
         let root = *document.roots().last()?;
-        self.list.refresh(
-            &mut self.sheets,
-            &self.page_css,
-            document,
-            &self.links.borrow(),
-        );
+        self.refresh_sheets(document);
         let styled = style::style_tree_with_state(
             document,
             root,

@@ -9,7 +9,7 @@
     // call is saved.
     var open = native.open, resetNative = native.reset, save = native.save,
         restore = native.restore, setNumber = native.number, setKeyword = native.keyword,
-        setDash = native.dash, parseColor = native.color, paintColor = native.paintColor,
+        setDash = native.dash, paintColor = native.paintColor,
         paintGradient = native.paintGradient, makeGradient = native.gradient,
         gradientStop = native.gradientStop, setMatrix = native.setMatrix,
         transformBy = native.transform, readMatrix = native.matrix, makePath = native.newPath,
@@ -19,7 +19,8 @@
         sourceOf = native.source, drawImageNative = native.image, makePattern = native.pattern,
         patternMatrix = native.patternMatrix, paintPattern = native.paintPattern,
         isClean = native.clean, putPixels = native.put, dataUrl = native.dataUrl,
-        encodeFile = native.file;
+        encodeFile = native.file, setFont = native.font, setSpacing = native.spacing,
+        drawText = native.text, measureNative = native.measure, setShadowColor = native.shadowColor;
 
     var apply = Reflect.apply;
     var defineProperty = Object.defineProperty;
@@ -44,7 +45,8 @@
     var mathAbs = Math.abs;
     var mathTrunc = Math.trunc;
     var execRe = RegExp.prototype.exec;
-    var charCodeAt = String.prototype.charCodeAt;
+    var toWellFormed = String.prototype.toWellFormed;
+    var toLower = String.prototype.toLowerCase;
     var arraySlice = Array.prototype.slice;
     var arrayIndexOf = Array.prototype.indexOf;
     var arrayPush = Array.prototype.push;
@@ -53,7 +55,6 @@
     var getAttr = g.__mb_elem_get_attribute;
     var setAttr = g.__mb_elem_set_attribute;
 
-    var fontSizeRe = /(?:^|\s)([0-9]*\.?[0-9]+)(px|pt)(?:\s|\/|$)/;
     // Width × height of one ImageData (64 MiB of bytes — a canvas's own
     // limit, `canvas::MAX_CANVAS_PIXELS`); past it the call throws like
     // Chrome's out-of-memory path (robustness rule).
@@ -61,10 +62,11 @@
     var MAX_LONG = 2147483647;
 
     var FILL = 0, STROKE = 1, CLIP = 2, CLEAR = 2;
-    var WIDTH = 0, MITER = 1, DASH_OFFSET = 2, ALPHA = 3, SMOOTH = 4;
+    var WIDTH = 0, MITER = 1, DASH_OFFSET = 2, ALPHA = 3, SMOOTH = 4,
+        SHADOW_BLUR = 5, SHADOW_X = 6, SHADOW_Y = 7;
     // What `sourceOf` says of an element.
     var NOT_A_SOURCE = 0, NOT_YET = 1, BROKEN = 2, EMPTY = 3;
-    var CAP = 0, JOIN = 1, COMPOSITE = 2;
+    var CAP = 0, JOIN = 1, COMPOSITE = 2, ALIGN = 3, BASELINE = 4, DIRECTION = 5;
     var PATH_CLOSE = 0, PATH_MOVE = 1, PATH_LINE = 2, PATH_QUAD = 3, PATH_CUBIC = 4,
         PATH_ARC_TO = 5, PATH_RECT = 6, PATH_ELLIPSE = 7, PATH_ROUND_RECT = 8;
 
@@ -111,7 +113,7 @@
             textAlign: 'start', textBaseline: 'alphabetic', direction: 'inherit',
             imageSmoothingEnabled: true, imageSmoothingQuality: 'low', filter: 'none',
             letterSpacing: '0px', wordSpacing: '0px', fontKerning: 'auto',
-            fontStretch: 'normal', fontVariantCaps: 'normal', textRendering: 'auto',
+            fontStretch: 'normal', fontVariantCaps: 'normal', textRendering: 'auto', lang: 'inherit',
         };
     }
     function copyState(s) {
@@ -217,24 +219,54 @@
     function nonNegative(n) { return n >= 0; }
     styleProp('fillStyle', FILL);
     styleProp('strokeStyle', STROKE);
-    ['font', 'filter', 'letterSpacing', 'wordSpacing', 'fontKerning',
-     'fontStretch', 'fontVariantCaps', 'textRendering'].forEach(stringProp);
+    ['filter', 'lang'].forEach(stringProp);
+    accessor(ctxProto, 'font', function () { return stateOf(this).cur.font; }, function (v) {
+        var st = stateOf(this);
+        v = wellFormed(v);
+        // Its own value again: sizes read back in px, so nothing changes.
+        if (v === st.cur.font) return;
+        var font = setFont(st.id, v);
+        if (font != null) st.cur.font = font;
+    });
+    // Kept in the unit it was written in; em-like ones follow the font.
+    var LENGTH = /^[\t\n\f\r ]*([+-]?(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:e[+-]?[0-9]+)?)([a-z]+)[\t\n\f\r ]*$/i;
+    var PX = { __proto__: null, px: 1, pt: 4 / 3, pc: 16, 'in': 96, cm: 96 / 2.54, mm: 96 / 25.4, q: 96 / 101.6, rem: 16 };
+    var EM = { __proto__: null, em: 1, ex: 0.5, ch: 0.5, ic: 1 };
+    function spacingProp(name, word) {
+        accessor(ctxProto, name, function () { return stateOf(this).cur[name]; }, function (v) {
+            var st = stateOf(this), m = apply(execRe, LENGTH, [StringCtor(v)]);
+            if (!m) return;
+            var n = NumberCtor(m[1]), unit = apply(toLower, m[2], []);
+            if (!isFiniteFn(n) || (PX[unit] === undefined && EM[unit] === undefined)) return;
+            st.cur[name] = n + unit;
+            setSpacing(st.id, word, n * (PX[unit] || 0), n * (EM[unit] || 0));
+        });
+    }
+    spacingProp('letterSpacing', false);
+    spacingProp('wordSpacing', true);
+    // These read back but don't change the letters.
+    enumProp('fontKerning', ['auto', 'normal', 'none']);
+    enumProp('fontStretch', ['ultra-condensed', 'extra-condensed', 'condensed', 'semi-condensed',
+        'normal', 'semi-expanded', 'expanded', 'extra-expanded', 'ultra-expanded']);
+    enumProp('fontVariantCaps', ['normal', 'small-caps', 'all-small-caps', 'petite-caps',
+        'all-petite-caps', 'unicase', 'titling-caps']);
+    enumProp('textRendering', ['auto', 'optimizeSpeed', 'optimizeLegibility', 'geometricPrecision']);
     accessor(ctxProto, 'shadowColor', function () { return stateOf(this).cur.shadowColor; }, function (v) {
-        var st = stateOf(this), color = parseColor(st.id, StringCtor(v));
+        var st = stateOf(this), color = setShadowColor(st.id, StringCtor(v));
         if (color != null) st.cur.shadowColor = color;
     });
     numberProp('lineWidth', positive, WIDTH);
     numberProp('miterLimit', positive, MITER);
     numberProp('lineDashOffset', any, DASH_OFFSET);
-    numberProp('shadowBlur', nonNegative);
-    numberProp('shadowOffsetX', any);
-    numberProp('shadowOffsetY', any);
+    numberProp('shadowBlur', nonNegative, SHADOW_BLUR);
+    numberProp('shadowOffsetX', any, SHADOW_X);
+    numberProp('shadowOffsetY', any, SHADOW_Y);
     numberProp('globalAlpha', function (n) { return n >= 0 && n <= 1; }, ALPHA);
     enumProp('lineCap', ['butt', 'round', 'square'], CAP);
     enumProp('lineJoin', ['round', 'bevel', 'miter'], JOIN);
-    enumProp('textAlign', ['start', 'end', 'left', 'right', 'center']);
-    enumProp('textBaseline', ['top', 'hanging', 'middle', 'alphabetic', 'ideographic', 'bottom']);
-    enumProp('direction', ['ltr', 'rtl', 'inherit']);
+    enumProp('textAlign', ['start', 'end', 'left', 'right', 'center'], ALIGN);
+    enumProp('textBaseline', ['top', 'hanging', 'middle', 'alphabetic', 'ideographic', 'bottom'], BASELINE);
+    enumProp('direction', ['ltr', 'rtl', 'inherit'], DIRECTION);
     enumProp('imageSmoothingQuality', ['low', 'medium', 'high']);
     enumProp('globalCompositeOperation', ['source-over', 'source-in', 'source-out',
         'source-atop', 'destination-over', 'destination-in', 'destination-out',
@@ -507,10 +539,26 @@
         var x = +(own ? a : b), y = +(own ? b : c);
         return isFiniteFn(x) && isFiniteFn(y) && hit(st.id, true, path, x, y, false);
     });
-    // Not drawn yet: text.
-    ['fillText', 'strokeText', 'drawFocusIfNeeded'].forEach(function (name) {
-        method(ctxProto, name, function () { stateOf(this); });
-    });
+    // The focus ring isn't drawn.
+    method(ctxProto, 'drawFocusIfNeeded', function drawFocusIfNeeded() { stateOf(this); });
+
+    // Half a surrogate pair (text cut inside an emoji) can't cross over.
+    function wellFormed(v) { return apply(toWellFormed, StringCtor(v), []); }
+    function textMethod(name, slot) {
+        method(ctxProto, name, function (text, x, y, maxWidth) {
+            var st = stateOf(this);
+            if (arguments.length < 3) need(arguments, 3, name);
+            text = wellFormed(text); x = +x; y = +y;
+            if (!isFiniteFn(x) || !isFiniteFn(y)) return;
+            if (maxWidth === undefined) drawText(st.id, slot, text, x, y);
+            else {
+                maxWidth = +maxWidth;
+                if (isFiniteFn(maxWidth)) drawText(st.id, slot, text, x, y, maxWidth);
+            }
+        });
+    }
+    textMethod('fillText', FILL);
+    textMethod('strokeText', STROKE);
 
     function gradientMethod(name, count, kind) {
         method(ctxProto, name, function () {
@@ -583,28 +631,15 @@
         return pattern;
     });
 
-    // ---- text metrics, as before (nothing measured) ----
-    function fontSize(font) {
-        var m = apply(execRe, fontSizeRe, [font]);
-        if (!m) return 10;
-        var n = NumberCtor(m[1]);
-        return m[2] === 'pt' ? n * 4 / 3 : n;
-    }
+    var METRICS = ['width', 'actualBoundingBoxLeft', 'actualBoundingBoxRight',
+        'actualBoundingBoxAscent', 'actualBoundingBoxDescent', 'fontBoundingBoxAscent',
+        'fontBoundingBoxDescent', 'emHeightAscent', 'emHeightDescent', 'hangingBaseline',
+        'alphabeticBaseline', 'ideographicBaseline'];
     method(ctxProto, 'measureText', function measureText(text) {
-        var st = stateOf(this), s = StringCtor(text), points = 0;
-        for (var i = 0; i < s.length; i++) {
-            var c = apply(charCodeAt, s, [i]);
-            if (c < 0xDC00 || c > 0xDFFF) points++;
-        }
-        var size = fontSize(st.cur.font), width = points * size * 3 / 5;
-        var m = objectCreate(TextMetrics.prototype);
-        m.width = width;
-        m.actualBoundingBoxLeft = 0;
-        m.actualBoundingBoxRight = width;
-        m.actualBoundingBoxAscent = size * 4 / 5;
-        m.actualBoundingBoxDescent = size / 5;
-        m.fontBoundingBoxAscent = size * 4 / 5;
-        m.fontBoundingBoxDescent = size / 5;
+        var st = stateOf(this);
+        need(arguments, 1, 'measureText');
+        var v = measureNative(st.id, wellFormed(text)), m = objectCreate(TextMetrics.prototype);
+        for (var i = 0; i < 12; i++) m[METRICS[i]] = v[i];
         return m;
     });
 
@@ -774,9 +809,8 @@
     });
     // PNG unless JPEG is asked for by name (HTML: a type that isn't supported
     // is PNG). JPEG's quality is 0.92 when not given, as Chrome's.
-    var lower = StringCtor.prototype.toLowerCase;
     function isJpeg(type) {
-        return type !== undefined && apply(lower, StringCtor(type), []) === 'image/jpeg';
+        return type !== undefined && apply(toLower, StringCtor(type), []) === 'image/jpeg';
     }
     function qualityOf(v) { return typeof v === 'number' && v >= 0 && v <= 1 ? v : 0.92; }
     method(canvasProto, 'toDataURL', function toDataURL(type, quality) {

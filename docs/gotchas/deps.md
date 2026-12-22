@@ -35,3 +35,6 @@
 ### image 의 그림 형식 = `mb-dom` 기능 목록 (WebP, 2026-12-19)
 
 `decode_image` 가 읽는 래스터 형식은 `crates/mb-dom/Cargo.toml` 의 `image` 기능(`bmp`·`gif`·`jpeg`·`png`·`webp`)이 전부다 — 형식을 더하면 `net::RequestKind::default_accept` 의 그림 `Accept` 도 같이 본다(그림 CDN 이 그 목록으로 형식을 고른다; 못 읽는 AVIF 는 그래서 뺐다). WebP 디코더(`image-webp`)는 출력 말고도 그림 크기만 한 작업 버퍼를 잡는데(애니메이션 첫 프레임은 픽셀당 8바이트) `image` 의 512 MB 예산이 그걸 세지 않는다 — `decode_raster` 가 `WEBP_SCRATCH_BYTES_PER_PIXEL` 로 미리 떼어 둔다. 애니메이션 WebP·GIF 는 첫 프레임만 그린다.
+
+### swash 색 글리프의 픽셀 (2026-12-22)
+- `SwashContent::Color` 의 바이트는 **RGBA** 다(BGRA 로 읽어 페이지의 🍎 가 파랗게 나왔다). 알파는 두 가지: 그림 글리프(`sbix`·`CBDT`)는 PNG 그대로라 곱하지 않은 값, 층으로 그린 글리프(`COLR`)는 곱한 값. `raster::text::color_glyph_pixels` 가 둘 다 곱하지 않은 `Color` 로 준다.

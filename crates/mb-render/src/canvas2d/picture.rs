@@ -1,11 +1,12 @@
 //! `drawImage`, `createPattern` and `putImageData`: pixels from elsewhere.
 
+use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use tiny_skia::{FilterQuality, Path, Pixmap, PixmapRef, Shader, SpreadMode};
+use tiny_skia::{FillRule, FilterQuality, Path, Pixmap, PixmapRef, Shader, SpreadMode};
 
 use super::path::{CanvasPath, Matrix};
 use super::{Canvas2d, CanvasBitmap, MAX_PATTERN_PIXELS};
@@ -403,10 +404,65 @@ impl Drop for Pattern {
 }
 
 /// What a fill draws with: a shader in canvas pixels, and the only part of
-/// the canvas it reaches (a pattern that doesn't repeat).
+/// the plane it reaches (a pattern that doesn't repeat both ways).
 pub(super) struct Ink<'a> {
     pub(super) shader: Shader<'a>,
-    pub(super) within: Option<Path>,
+    pub(super) within: Option<Band>,
+}
+
+impl<'a> Ink<'a> {
+    /// The same ink on pixels `onto` takes the canvas's to.
+    pub(super) fn through(&self, onto: &Matrix) -> Self {
+        let mut shader = self.shader.clone();
+        shader.transform(onto.to_skia());
+        let within = self.within.map(|band| Band {
+            matrix: onto.then(band.matrix),
+            ..band
+        });
+        Ink { shader, within }
+    }
+}
+
+/// A path in canvas pixels and what fills it (`None`: nothing, which still
+/// clears under `copy` and the like).
+pub(super) struct Piece<'a> {
+    pub(super) path: Cow<'a, CanvasPath>,
+    pub(super) rule: FillRule,
+    pub(super) ink: Option<Ink<'a>>,
+}
+
+/// Where a pattern is: one tile, or a row or column of them without end.
+/// Kept as that — how much of it is in sight depends on the pixels it is
+/// drawn on (a shadow's are not the canvas's).
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Band {
+    /// Pattern units → pixels.
+    matrix: Matrix,
+    size: (f64, f64),
+    repeat: (bool, bool),
+}
+
+impl Band {
+    /// Its part of `width` × `height` pixels.
+    pub(super) fn outline(&self, width: u32, height: u32) -> Option<Path> {
+        let inverse = self.matrix.inverse()?;
+        // Along an axis it repeats on, as far as the pixels reach.
+        let (w, h) = (f64::from(width), f64::from(height));
+        let corners = [(0.0, 0.0), (w, 0.0), (0.0, h), (w, h)].map(|p| inverse.apply(p));
+        let reach = |along: fn(&(f64, f64)) -> f64, repeats: bool, size: f64| {
+            if !repeats {
+                return (0.0, size);
+            }
+            let ends = corners.iter().map(along);
+            let low = ends.clone().fold(f64::INFINITY, f64::min);
+            (low, ends.fold(f64::NEG_INFINITY, f64::max) - low)
+        };
+        let (x, w) = reach(|p| p.0, self.repeat.0, self.size.0);
+        let (y, h) = reach(|p| p.1, self.repeat.1, self.size.1);
+        let mut band = CanvasPath::default();
+        band.rect(&self.matrix, (x, y), (w, h));
+        band.fitted(width, height).to_skia()
+    }
 }
 
 impl Pattern {
@@ -440,38 +496,14 @@ impl Pattern {
     }
 
     /// `None` paints nothing.
-    pub(super) fn ink(
-        &self,
-        alpha: f32,
-        smooth: bool,
-        m: &Matrix,
-        (width, height): (u32, u32),
-    ) -> Option<Ink<'_>> {
+    pub(super) fn ink(&self, alpha: f32, smooth: bool, m: &Matrix) -> Option<Ink<'_>> {
         let m = m.then(self.matrix.get());
-        let inverse = m.inverse()?;
-        let within = (self.repeat != (true, true)).then(|| {
-            // Along an axis it repeats on, as far as the canvas reaches.
-            let (w, h) = (f64::from(width), f64::from(height));
-            let corners = [(0.0, 0.0), (w, 0.0), (0.0, h), (w, h)].map(|p| inverse.apply(p));
-            let reach = |along: fn(&(f64, f64)) -> f64, repeats: bool, size: f64| {
-                if !repeats {
-                    return (0.0, size);
-                }
-                let ends = corners.iter().map(along);
-                let low = ends.clone().fold(f64::INFINITY, f64::min);
-                (low, ends.fold(f64::NEG_INFINITY, f64::max) - low)
-            };
-            let (x, w) = reach(|p| p.0, self.repeat.0, self.size.0);
-            let (y, h) = reach(|p| p.1, self.repeat.1, self.size.1);
-            let mut band = CanvasPath::default();
-            band.rect(&m, (x, y), (w, h));
-            band.fitted(width, height).to_skia()
+        m.inverse()?;
+        let within = (self.repeat != (true, true)).then_some(Band {
+            matrix: m,
+            size: self.size,
+            repeat: self.repeat,
         });
-        let within = match within {
-            None => None,
-            Some(None) => return None,
-            Some(band) => band,
-        };
         let matrix = m.then(Matrix([self.unit.0, 0.0, 0.0, self.unit.1, 0.0, 0.0]));
         let spread = if self.repeat == (false, false) {
             SpreadMode::Pad
@@ -493,30 +525,35 @@ impl Pattern {
 
 impl Canvas2d {
     pub(super) fn draw_placed(&mut self, placed: &Placed) {
-        let m = self.state.matrix;
-        if m.inverse().is_none() {
+        if self.state.matrix.inverse().is_none() {
             return;
         }
         self.clean &= placed.clean;
+        let piece = self.piece(placed, self.state.alpha);
+        self.fill_with(&[piece]);
+    }
+
+    /// `placed` as a rectangle filled with the picture.
+    pub(super) fn piece<'a>(&self, placed: &'a Placed, alpha: f32) -> Piece<'a> {
+        let m = self.state.matrix;
         let mut area = CanvasPath::default();
         let [x, y, w, h] = placed.area;
         area.rect(&m, (x, y), (w, h));
-        let outline = area.fitted(self.width, self.height).to_skia();
         let shader = tiny_skia::Pattern::new(
             placed.staged.as_ref(),
             SpreadMode::Pad,
             quality(self.state.smooth),
-            self.state.alpha,
+            alpha,
             m.then(placed.matrix).to_skia(),
         );
-        self.fill_outline(
-            outline.as_ref(),
-            tiny_skia::FillRule::Winding,
-            Some(&Ink {
+        Piece {
+            path: Cow::Owned(area),
+            rule: FillRule::Winding,
+            ink: Some(Ink {
                 shader,
                 within: None,
             }),
-        );
+        }
     }
 
     /// `putImageData`: RGBA bytes, not premultiplied, `width` a row, with
