@@ -13,8 +13,8 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 
 use crate::{
-    css::media::MediaContext, dom::NodeType, image_source, resource::LoadedImage,
-    style::StyledNode, url::Url,
+    canvas2d::canvas_size, css::media::MediaContext, dom::NodeType, image_source,
+    resource::LoadedImage, style::StyledNode, url::Url,
 };
 
 struct NaturalSizes {
@@ -64,7 +64,8 @@ pub fn with_natural_image_sizes<R>(
     f()
 }
 
-/// The natural (width, height) of an `<img>` whose picture has loaded: the
+/// The natural (width, height) of a replaced box: a `<canvas>`'s bitmap size
+/// ([`canvas_size`]), or that of an `<img>` whose picture has loaded: the
 /// chosen source's (`srcset` or `src`) over its density — a `2x` picture
 /// lays out at half its pixel size. A `data:` picture is decoded here
 /// (paint reuses it — `image_source::data_image`).
@@ -72,6 +73,10 @@ pub(super) fn natural_size(node: &StyledNode) -> Option<(f32, f32)> {
     let NodeType::Element(element) = &node.node_type else {
         return None;
     };
+    if element.tag_name == "canvas" {
+        let (width, height) = canvas_size(element);
+        return (width > 0 && height > 0).then_some((width as f32, height as f32));
+    }
     if element.tag_name != "img" {
         return None;
     }

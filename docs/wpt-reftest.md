@@ -1,6 +1,6 @@
 # WPT reftest 러너 — 화면이 맞게 그려졌나를 숫자로
 
-> 상태: **0단계(엔진 수리)·1단계(러너)·출발선 완료(2026-12-19, 라벨 `wpt-base`)**. 기대 결과의 현재 라벨은 **`wpt-table-cells`**(63.2% — 아래 "표 칸도 블록 흐름"). 근거는 메인 세션의 조사(2026-12-19, "화면 완성도 테스트 방안")와 그 시험 러너 — 테스트는 새로 쓰지 않고 [WPT](https://github.com/web-platform-tests/wpt) reftest 를 가져다 쓰고, 우리는 돌리는 작은 러너만 만든다(Servo·Ladybird·Blitz 와 같은 길).
+> 상태: **0단계(엔진 수리)·1단계(러너)·출발선 완료(2026-12-19, 라벨 `wpt-base`)**. 기대 결과의 현재 라벨은 **`wpt-table-cells`**(63.7% — 아래 "표 칸도 블록 흐름"). 근거는 메인 세션의 조사(2026-12-19, "화면 완성도 테스트 방안")와 그 시험 러너 — 테스트는 새로 쓰지 않고 [WPT](https://github.com/web-platform-tests/wpt) reftest 를 가져다 쓰고, 우리는 돌리는 작은 러너만 만든다(Servo·Ladybird·Blitz 와 같은 길).
 
 ## 왜
 
@@ -281,7 +281,7 @@ float 실패를 원인별로 묶다가 나왔다: **`<br>` 이 줄을 바꾸지 
 | `css/CSS2/normal-flow` | 753 | 569 | 184 | 0 | 0 | 75.6% | 74.5% |
 | 합계 | 2,033 | **1,274** | 738 | 16 | 5 | **62.7%** | 59.3% |
 
-새로 통과 69, 새로 깨짐 0. 남은 float 45 중 16개는 표 칸(`<td>`)이 자식을 블록 흐름이 아니라 한 줄씩 쌓는 것이 원인이다(`floats-wrap-bfc-00*` — 테스트가 표 안에 있다). 아래 `wpt-table-cells`.
+캔버스(#69·#72)가 들어간 main 과 합치면 1,280(63.0%). 새로 통과 69, 새로 깨짐 0. 남은 float 45 중 16개는 표 칸(`<td>`)이 자식을 블록 흐름이 아니라 한 줄씩 쌓는 것이 원인이다(`floats-wrap-bfc-00*` — 테스트가 표 안에 있다). 아래 `wpt-table-cells`.
 
 **레이아웃 캐시**: 흐름 자식의 기록(`reuse::Record`)에 그 자식이 물어본 가장 높은 자리와 남긴 float 가 붙는다. 앞의 float 가 닿지 않을 때만 지난 상자를 가져오고, 남긴 float 를 맥락에 되돌려 놓는다. float 가 구역을 넘나드는 페이지의 무작위 80 프레임이 전체 배치와 같은지 테스트로 지킨다.
 
@@ -311,9 +311,54 @@ float 실패를 원인별로 묶다가 나왔다: **`<br>` 이 줄을 바꾸지 
 | `css/CSS2/normal-flow` | 753 | 569 | 184 | 0 | 0 | 75.6% | 75.6% |
 | 합계 | 2,033 | **1,289** | 723 | 16 | 5 | **63.4%** | 62.7% |
 
-새로 통과 15, 새로 깨짐 0. 표 자체(칸 병합의 세로 쪽·`<caption>`·`auto` 폭 표의 줄여 맞춤·칸의 `vertical-align`)는 그대로다.
+캔버스가 들어간 main 과 합치면 1,295(63.7%). 새로 통과 15, 새로 깨짐 0. 표 자체(칸 병합의 세로 쪽·`<caption>`·`auto` 폭 표의 줄여 맞춤·칸의 `vertical-align`)는 그대로다.
 
 **실사이트 영향**: 글과 링크가 섞인 칸이 있는 표(위키 정보 상자·navbox, 옛 표 배치 페이지)가 줄 수만큼 낮아진다(Chrome 쪽으로).
+
+## testharness 테스트 — `canvas-shapes` (2026-12-22, 클라우드 리눅스)
+
+캔버스 테스트(`html/canvas/element`)는 대부분 reftest 가 아니라 스크립트가 픽셀을 읽어 스스로 판정하는 testharness 테스트다. 러너를 하나 더 둔다: `crates/mb-agent/examples/wpt_testharness.rs`(서버는 reftest 러너와 같은 것 — `wpt_support/server.rs`).
+
+```sh
+scripts/wpt-canvas.sh fetch              # 같은 체크아웃에 캔버스 폴더를 더함
+scripts/wpt-canvas.sh run <라벨> [폴더…]
+scripts/wpt-canvas.sh update <라벨>      # → scripts/wpt-canvas-expectations.tsv
+```
+
+- `testharnessreport.js` 자리에 결과를 콘솔로 찍는 것을 넣고 그 줄을 읽는다. 파일 하나는 그 안의 테스트가 **전부** 맞아야 통과.
+- 1,142개, 클라우드에서 약 2분. `run` 의 종료 코드·`+`/`-` 표시는 reftest 러너와 같다.
+
+| 폴더 | 테스트 | 통과 | main `bf24551` |
+|---|---:|---:|---:|
+| `(맨 위)` | 5 | 3 | 3 |
+| `canvas-context` | 11 | 11 | 7 |
+| `canvas-host` | 52 | 50 | 33 |
+| `color-type` | 27 | 0 | 0 |
+| `compositing` | 98 | 56 | 26 |
+| `conformance-requirements` | 4 | 3 | 3 |
+| `drawing-images-to-the-canvas` | 38 | 6 | 0 |
+| `drawing-rectangles-to-the-canvas` | 32 | 30 | 10 |
+| `fill-and-stroke-styles` | 268 | 198 | 9 |
+| `filters` | 12 | 1 | 1 |
+| `global-linear-hdr-headroom` | 5 | 0 | 0 |
+| `layers` | 20 | 4 | 4 |
+| `line-styles` | 33 | 33 | 9 |
+| `path-objects` | 213 | 210 | 3 |
+| `pixel-manipulation` | 72 | 39 | 26 |
+| `reset` | 29 | 29 | 28 |
+| `shadows` | 59 | 25 | 7 |
+| `text` | 110 | 25 | 18 |
+| `the-canvas-state` | 23 | 23 | 18 |
+| `transformations` | 22 | 22 | 0 |
+| `video` | 1 | 1 | 1 |
+| `wide-gamut-canvas` | 8 | 0 | 0 |
+| 합계 | 1,142 | **769** (67.3%) | 206 (18.0%) |
+
+캔버스가 도형·경로를 그리면서 reftest 도 6개가 새로 통과했다(`canvas-contain-size`·`percentage-heights-014`·`020`·`024`·`relayout-intrinsic-block-size`·`canvas-paint-order`), 새로 깨짐 0 — 1,205 → **1,211**.
+
+그림·픽셀 다음(`canvas-images`): **843**(73.8%), 새로 깨짐 0. `drawing-images-to-the-canvas` 38개 중 많은 수가 `fetch().blob()` + `createImageBitmap` 으로 그림을 받는데 둘 다 엔진에 없어 그리기까지 못 간다 — 둘을 `<img>` 로 바꿔 끼운 시험 실행에선 `compositing` 98/98, `drawing-images` 31/38 이었다(남은 것은 `OffscreenCanvas`·`DOMException`).
+
+남은 실패가 몰린 곳: 글자·그림자(다음 PR), `layers`·`filters`·넓은 색역(안 함), 엔진에 `DOMException` 이 없어 못 맞추는 `assert_throws_dom`, `color-mix()`·상대 색(CSS 색 파서).
 
 ## 못 한 것·알아 둘 것
 

@@ -73,6 +73,19 @@ impl ComputedStyles {
         self.cache = None;
     }
 
+    /// `id`'s computed `color`; `None` outside the styled document.
+    pub(super) fn color(
+        &mut self,
+        document: &Document,
+        viewport: css::media::MediaContext,
+        id: NodeId,
+    ) -> Option<css::Color> {
+        match self.values(document, viewport, id)?.get("color") {
+            Some(Value::Color(color)) => Some(*color),
+            _ => Some(css::Color::BLACK),
+        }
+    }
+
     fn values<'a>(
         &'a mut self,
         document: &Document,
@@ -226,10 +239,10 @@ fn default_display(tag: &str) -> &'static str {
     match tag {
         "button" | "input" | "select" | "textarea" | "meter" | "progress" => "inline-block",
         "li" => "list-item",
-        "a" | "abbr" | "b" | "bdi" | "bdo" | "big" | "br" | "cite" | "code" | "del" | "dfn"
-        | "em" | "font" | "i" | "img" | "ins" | "kbd" | "label" | "mark" | "nobr" | "q" | "s"
-        | "samp" | "small" | "span" | "strong" | "sub" | "sup" | "svg" | "time" | "tt" | "u"
-        | "var" | "wbr" => "inline",
+        "a" | "abbr" | "b" | "bdi" | "bdo" | "big" | "br" | "canvas" | "cite" | "code" | "del"
+        | "dfn" | "em" | "font" | "i" | "img" | "ins" | "kbd" | "label" | "mark" | "nobr" | "q"
+        | "s" | "samp" | "small" | "span" | "strong" | "sub" | "sup" | "svg" | "time" | "tt"
+        | "u" | "var" | "wbr" => "inline",
         _ => "block",
     }
 }
@@ -361,6 +374,15 @@ fn property(
         return default_display(&tag).into();
     }
     if name == "width" || name == "height" {
+        // A canvas not laid out yet (a chart library sizing one it just
+        // made) is its bitmap's size, as Chrome's layout-on-read says.
+        if let Some(element) = document.element_data(id)
+            && element.tag_name == "canvas"
+            && !matches!(values.get("display"), Some(Value::Keyword(k)) if k == "none")
+        {
+            let (width, height) = crate::canvas2d::canvas_size(element);
+            return px(if name == "width" { width } else { height } as f32);
+        }
         return "auto".into();
     }
     initial(&name).map(str::to_string).unwrap_or_default()

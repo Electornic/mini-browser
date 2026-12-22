@@ -891,8 +891,12 @@ fn close_node(
     // sizes the `<svg>` box from its attributes. Its descendants are still
     // styled (page CSS reaches `path`, `g` …), then serialized into the
     // node's markup instead of its children (compat round 7 3e).
-    let replaced = matches!(&node_data.node_type,
+    let is_svg = matches!(&node_data.node_type,
         NodeType::Element(element) if element.tag_name == "svg");
+    // So is a `<canvas>`: its children are fallback content for a browser
+    // that can't draw, never boxes here.
+    let is_canvas = matches!(&node_data.node_type,
+        NodeType::Element(element) if element.tag_name == "canvas");
     if pseudo.is_some() {
         // `::after` reads the viewport for this node too.
         cascade.viewport.resume_node(node_id);
@@ -940,7 +944,7 @@ fn close_node(
         pseudo: None,
         svg: None,
     };
-    if replaced {
+    if is_svg {
         node.svg = svg::serialize(
             &node,
             parent_values,
@@ -948,6 +952,8 @@ fn close_node(
             &mut cascade.svg_ids.borrow_mut(),
         )
         .map(std::sync::Arc::new);
+    }
+    if is_svg || is_canvas {
         node.children = Vec::new();
     }
     node

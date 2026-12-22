@@ -1507,6 +1507,7 @@ dependencies = [
 name = "mb-page"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "getrandom 0.4.3",
  "image",
  "mb-dom",
@@ -1526,6 +1527,7 @@ dependencies = [
  "cosmic-text",
  "mb-dom",
  "mb-style",
+ "svgtypes",
  "taffy",
  "tiny-skia 0.12.0",
 ]

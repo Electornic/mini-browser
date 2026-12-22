@@ -168,6 +168,10 @@ pub fn translate(mut commands: Vec<DisplayCommand>, dx: f32, dy: f32) -> Vec<Dis
                 svg.rect.x += dx;
                 svg.rect.y += dy;
             }
+            DisplayCommand::Canvas(canvas) => {
+                canvas.rect.x += dx;
+                canvas.rect.y += dy;
+            }
             DisplayCommand::Gradient(gradient) => {
                 gradient.rect.x += dx;
                 gradient.rect.y += dy;
@@ -469,6 +473,9 @@ fn paint_self(
     }
     commands.extend(border_commands(layout_box, alpha));
     if let Some(command) = img_command(layout_box, alpha, ctx.paint) {
+        commands.push(command);
+    }
+    if let Some(command) = canvas_command(layout_box, alpha) {
         commands.push(command);
     }
     if let Some(command) = svg_command(layout_box, alpha) {
@@ -830,7 +837,9 @@ fn bake_axis_aligned(commands: &mut [DisplayCommand], transform: Affine) {
             }
             // A mirrored picture (`scaleX(-1)`) can't be baked: a negative
             // width draws nothing. The rasterizer maps it instead.
-            DisplayCommand::Image(_) if transform.a < 0.0 || transform.d < 0.0 => {
+            DisplayCommand::Image(_) | DisplayCommand::Canvas(_)
+                if transform.a < 0.0 || transform.d < 0.0 =>
+            {
                 let image = command.clone();
                 *command = DisplayCommand::TransformGroup(transform, vec![image]);
             }
@@ -853,6 +862,7 @@ fn bake_axis_aligned(commands: &mut [DisplayCommand], transform: Affine) {
                 svg.flip_x ^= transform.a < 0.0;
                 svg.flip_y ^= transform.d < 0.0;
             }
+            DisplayCommand::Canvas(canvas) => transform_rect_in_place(&mut canvas.rect, transform),
             DisplayCommand::Gradient(gradient) => {
                 transform_rect_in_place(&mut gradient.rect, transform)
             }
@@ -1065,6 +1075,25 @@ fn svg_command(layout_box: &LayoutBox, alpha: f32) -> Option<DisplayCommand> {
         opacity: alpha.clamp(0.0, 1.0),
         flip_x: false,
         flip_y: false,
+    }))
+}
+
+/// A `<canvas>`'s bitmap, in its content box. Emitted for every canvas with
+/// a box: what it shows is only known when a frame is assembled.
+fn canvas_command(layout_box: &LayoutBox, alpha: f32) -> Option<DisplayCommand> {
+    let node = layout_box.styled_node()?;
+    let NodeType::Element(element) = &node.node_type else {
+        return None;
+    };
+    let rect = layout_box.dimensions.content;
+    if element.tag_name != "canvas" || !(rect.width > 0.0 && rect.height > 0.0 && alpha > 0.0) {
+        return None;
+    }
+    Some(DisplayCommand::Canvas(crate::render::CanvasCommand {
+        node: node.node_id,
+        rect,
+        opacity: alpha.clamp(0.0, 1.0),
+        bitmap: None,
     }))
 }
 

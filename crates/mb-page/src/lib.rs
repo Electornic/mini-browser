@@ -9,7 +9,7 @@
 // chrome layout. Inside this crate they double as the short
 // `crate::css::Color` / `crate::layout::Rect` paths.
 pub use mb_dom::{dom, html, profile};
-pub use mb_render::{chrome, image_source, input, layout, palette, render, view};
+pub use mb_render::{canvas2d, chrome, image_source, input, layout, palette, render, view};
 pub use mb_style::{css, dom_select, style};
 
 pub mod async_runtime;
