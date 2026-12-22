@@ -708,9 +708,10 @@ type InlineSizeMemo = std::collections::HashMap<
 /// block-level box's width measured as a block flow (its block children
 /// one per line).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-enum SizeKind {
+pub(super) enum SizeKind {
     Inline,
     BlockFlow,
+    MinContent,
 }
 
 thread_local! {
@@ -791,7 +792,7 @@ fn block_flow_outer_width(node: &StyledNode, parent_width: f32) -> f32 {
     .width
 }
 
-fn memoized_size(
+pub(super) fn memoized_size(
     node: &StyledNode,
     parent_width: f32,
     kind: SizeKind,
@@ -1027,7 +1028,15 @@ fn natural_children_width(node: &StyledNode, available_width: f32) -> f32 {
     }
     if is_grid_container(node) {
         let items = node.children.iter().filter(is_item);
-        return reach(items.map(|child| (item_width(child), child)), 0.0);
+        // The items side by side, those of the first row in columns as wide
+        // as they say.
+        let columns = super::grid::px_columns(node);
+        let gaps = super::grid::column_gaps_width(node, columns.len());
+        let items = items.enumerate().map(|(index, child)| {
+            let column = columns.get(index).copied().flatten().unwrap_or(0.0);
+            (item_width(child).max(column), child)
+        });
+        return reach(items, 0.0) + gaps;
     }
     // A percentage of the width it helps to find is 0.
     let indent = text_indent(node, 0.0);
@@ -1065,7 +1074,11 @@ fn natural_children_width(node: &StyledNode, available_width: f32) -> f32 {
                         && super::block::through_margin(child, available_width).is_some();
                     let beside = !super::block::in_parent_flow_context(child)
                         && super::floats::clears(child).is_none();
-                    let width = block_flow_outer_width(child, available_width)
+                    // What negative margins take off its outer width is room
+                    // for its content.
+                    let margin = edge_sizes(child, "margin", 0.0);
+                    let room = available_width - margin.left.min(0.0) - margin.right.min(0.0);
+                    let width = block_flow_outer_width(child, room)
                         + if beside { floats_width } else { 0.0 };
                     lines.widest = lines.widest.max(width);
                     floats_width = 0.0;
@@ -1452,6 +1465,13 @@ fn layout_inline_block_node_as(
     let content_width = match mode {
         ItemWidth::Exact(width) => width.max(0.0),
         _ => stretched.unwrap_or_else(|| inline_block_resolved_width(node, available_width)),
+    };
+    // A text that is an item itself wraps at its box, not on lines.
+    let is_text = matches!(node.node_type, NodeType::Text(_));
+    let content_width = if is_text && super::in_whole_words() {
+        content_width.max(super::min_content::content_min(node))
+    } else {
+        content_width
     };
 
     let content_x = x + margin.left + border.left + padding.left;

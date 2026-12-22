@@ -652,6 +652,22 @@ pub(super) fn is_one_column_grid(container: &StyledNode) -> bool {
     is_grid_container(container) && effective_column_tracks(container, 0.0, 0.0).tracks.len() <= 1
 }
 
+/// The px widths of a grid's columns (`None`: another size).
+pub(super) fn px_columns(container: &StyledNode) -> Vec<Option<f32>> {
+    let tracks = effective_column_tracks(container, 0.0, 0.0).tracks;
+    let px = |track: &TrackSize| match track {
+        TrackSize::Length(px, Unit::Px) => Some(*px),
+        _ => None,
+    };
+    tracks.iter().map(px).collect()
+}
+
+/// The gaps between `columns` columns of a grid, empty ones included.
+pub(super) fn column_gaps_width(container: &StyledNode, columns: usize) -> f32 {
+    let gaps = columns.saturating_sub(1);
+    gap_value(container, "column-gap", 0.0) * gaps as f32
+}
+
 /// `grid-template-columns`, widened to the column count
 /// `grid-template-areas` implies. Areas may name more columns than the track
 /// list declares (or the track list may use a value we can't parse — Vector

@@ -51,10 +51,10 @@ use super::inline::{
 };
 use super::table::is_table_container;
 use super::{
-    BoxType, Dimensions, EdgeSizes, LayoutBox, Rect, aspect_ratio, container_box_type, edge_sizes,
-    has_float, has_percent, intrinsic_height, intrinsic_width, is_display_none,
-    is_layout_whitespace_text, is_out_of_flow, length_like, length_value, outer_rect,
-    shift_layout_subtree, with_containing_block_height, with_intrinsic_probe,
+    BoxType, Dimensions, EdgeSizes, LayoutBox, Rect, aspect_ratio, container_box_type,
+    content_width_value, edge_sizes, has_float, has_percent, intrinsic_height, intrinsic_width,
+    is_display_none, is_layout_whitespace_text, is_out_of_flow, length_like, length_value,
+    outer_rect, shift_layout_subtree, with_containing_block_height, with_intrinsic_probe,
 };
 
 use std::cell::RefCell;
@@ -606,6 +606,9 @@ struct NodeBoundary {
     in_flow: bool,
     /// It is a flex container's item.
     flex_item: std::cell::Cell<bool>,
+    /// It is in a box with a content keyword for its width, which was measured
+    /// as the tree was built (`super::in_whole_words` then).
+    shrunk: bool,
     /// Its max-content width, once taffy asked for it.
     max_content: std::cell::Cell<Option<f32>>,
     /// That child's collapsed top margin at the last layout — reported to
@@ -654,6 +657,7 @@ impl NodeBoundary {
             cached: RefCell::new(None),
             containing_width: std::cell::Cell::new(None),
             in_flow,
+            shrunk: super::in_whole_words(),
             flex_item: std::cell::Cell::new(false),
             max_content: std::cell::Cell::new(None),
             child_top: std::cell::Cell::new(None),
@@ -791,8 +795,25 @@ impl NodeBoundary {
     /// Whether the leaf's words stay whole (`super::in_whole_words`) in
     /// `width`: it has the room it asked for.
     fn keeps_words(&self, width: AvailableSpace) -> bool {
-        let max = self.max_content.get();
+        let max = self
+            .max_content
+            .get()
+            .or_else(|| self.shrunk.then(|| self.own_max_content()));
         matches!(width, AvailableSpace::Definite(width) if max.is_some_and(|max| width + 0.01 >= max))
+    }
+
+    /// The leaf's max-content width where taffy asked for none: the box
+    /// around it was measured here.
+    fn own_max_content(&self) -> f32 {
+        let BoundaryContent::Node(node) = &self.content else {
+            let BoundaryContent::InlineRun { children, .. } = &self.content else {
+                return f32::INFINITY;
+            };
+            return max_content_width_of_lines(children, 0.0);
+        };
+        let edges = ["padding", "border"].map(|name| edge_sizes(node, name, 0.0));
+        let edges = edges.iter().map(|e| e.left + e.right).sum::<f32>();
+        shrink_to_fit_probe(node) + edges
     }
 
     /// The border-box width the leaf's longest word needs: a flex or grid
@@ -800,22 +821,20 @@ impl NodeBoundary {
     /// overflows it is clipped. (The probe breaks words.)
     fn min_width(&self) -> f32 {
         let width = match &self.content {
-            BoundaryContent::Node(node) if probe_sizes_to_lines(&self.content) => {
+            BoundaryContent::Node(node) => {
                 let overflow = overflow_value(node);
-                if overflow.x != Overflow::Visible || overflow.y != Overflow::Visible {
+                let clips = overflow.x != Overflow::Visible || overflow.y != Overflow::Visible;
+                if clips || super::inline::is_replaced(node) {
                     return 0.0;
                 }
                 let edges = ["padding", "border"].map(|name| edge_sizes(node, name, 0.0));
                 let edges = edges.iter().map(|e| e.left + e.right).sum::<f32>();
-                super::line_flow::longest_word_in(node) + edges
-            }
-            BoundaryContent::Node(node) if matches!(node.node_type, NodeType::Text(_)) => {
-                super::line_flow::longest_word_in(node)
+                super::min_content::content_min(node) + edges
             }
             BoundaryContent::InlineRun { children, .. } => {
-                super::line_flow::longest_word(children, 0.0, 0.0)
+                super::min_content::lines_min(children, 0.0, 0.0)
             }
-            _ => 0.0,
+            BoundaryContent::Natural(_) => 0.0,
         };
         self.with_percent_edges(width)
     }
@@ -1229,13 +1248,19 @@ fn build_taffy_node(
         // against this node's definite height, as layout does — not the
         // viewport's (Codex review on PR #7).
         let children_height = super::definite_height(node);
+        let shrunk = super::has_content_keyword_width(node)
+            || super::in_whole_words() && content_width_value(node, "width", 0.0).is_none();
         let mut children = Vec::new();
         for (index, slot) in native_child_slots(node).into_iter().enumerate() {
             let id = match slot {
                 BlockChild::Single(i) => {
                     let child = &node.children[i];
                     let id = with_containing_block_height(children_height, || {
-                        super::reuse::below(node, || build_taffy_node(tree, child, block_flow))
+                        super::reuse::below(node, || {
+                            super::with_whole_words(shrunk, || {
+                                build_taffy_node(tree, child, block_flow)
+                            })
+                        })
                     })?;
                     if display_value(node) == Display::Flex
                         && let Some(boundary) = tree.get_node_context(id)
@@ -1251,6 +1276,28 @@ fn build_taffy_node(
                         && let Ok(mut style) = tree.style(id).cloned()
                     {
                         style.max_size.width = lpa_or_auto(child.value("max-width"));
+                        tree.set_style(id, style).ok()?;
+                    }
+                    // A picture doesn't shrink below its own `width` by
+                    // itself (css-flexbox §4.5). Taffy sees a box with
+                    // nothing in it.
+                    let says =
+                        |name: &str| !matches!(child.value(name), None | Some(Value::Keyword(_)));
+                    if is_row_flex(node)
+                        && super::inline::is_replaced(child)
+                        && matches!(child.value("width"), Some(Value::Length(_, Unit::Px)))
+                        && !says("min-width")
+                        && !says("max-width")
+                        && let Some(Value::Length(width, _)) = child.value("width")
+                        && let Ok(mut style) = tree.style(id).cloned()
+                    {
+                        // In the same box as the width it gave taffy.
+                        let extra = if is_native_block(child) {
+                            0.0
+                        } else {
+                            replaced_box_sizing_extra(child)
+                        };
+                        style.min_size.width = LengthPercentageAuto::length(width + extra);
                         tree.set_style(id, style).ok()?;
                     }
                     // An `<iframe>` flex item with no size of its own is
@@ -1293,16 +1340,18 @@ fn build_taffy_node(
                             ..Style::DEFAULT
                         },
                         super::reuse::below(node, || {
-                            NodeBoundary::new(
-                                BoundaryContent::InlineRun {
-                                    children: node.children[range].to_vec(),
-                                    line_style: line_style_for(node),
-                                    indent: (index == 0)
-                                        .then(|| node.value("text-indent").cloned())
-                                        .flatten(),
-                                },
-                                false,
-                            )
+                            super::with_whole_words(shrunk, || {
+                                NodeBoundary::new(
+                                    BoundaryContent::InlineRun {
+                                        children: node.children[range].to_vec(),
+                                        line_style: line_style_for(node),
+                                        indent: (index == 0)
+                                            .then(|| node.value("text-indent").cloned())
+                                            .flatten(),
+                                    },
+                                    false,
+                                )
+                            })
                         }),
                     )
                     .ok()?,

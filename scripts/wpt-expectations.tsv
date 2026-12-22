@@ -1,4 +1,4 @@
-# WPT reftest expectations — scripts/wpt-reftest.sh update shrink-12 (WPT 74846a081d792ea143b2ec6861b4f4e2abed79ca).
+# WPT reftest expectations — scripts/wpt-reftest.sh update shrink-14 (WPT 74846a081d792ea143b2ec6861b4f4e2abed79ca).
 # path<TAB>status. Regenerate with update, never by hand (docs/wpt-reftest.md).
 css/css-flexbox/abspos/abspos-autopos-htb-ltr.html	PASS
 css/css-flexbox/abspos/abspos-autopos-htb-rtl.html	PASS
@@ -235,7 +235,7 @@ css/css-flexbox/flex-aspect-ratio-img-row-012.html	PASS
 css/css-flexbox/flex-aspect-ratio-img-row-014.html	PASS
 css/css-flexbox/flex-aspect-ratio-img-row-015.html	FAIL
 css/css-flexbox/flex-aspect-ratio-img-row-016.html	FAIL
-css/css-flexbox/flex-aspect-ratio-img-row-017.html	FAIL
+css/css-flexbox/flex-aspect-ratio-img-row-017.html	PASS
 css/css-flexbox/flex-aspect-ratio-img-vert-lr.html	PASS
 css/css-flexbox/flex-aspect-ratio-intrinsic-padding-001.html	FAIL
 css/css-flexbox/flex-aspect-ratio-percentage-height-stale-width.html	BLANK
@@ -348,11 +348,11 @@ css/css-flexbox/flex-minimum-height-flex-items-028.html	PASS
 css/css-flexbox/flex-minimum-height-flex-items-029.html	FAIL
 css/css-flexbox/flex-minimum-height-flex-items-030.html	PASS
 css/css-flexbox/flex-minimum-width-flex-items-001.xht	FAIL
-css/css-flexbox/flex-minimum-width-flex-items-002.xht	FAIL
+css/css-flexbox/flex-minimum-width-flex-items-002.xht	PASS
 css/css-flexbox/flex-minimum-width-flex-items-003.xht	FAIL
 css/css-flexbox/flex-minimum-width-flex-items-004.xht	FAIL
-css/css-flexbox/flex-minimum-width-flex-items-005.xht	FAIL
-css/css-flexbox/flex-minimum-width-flex-items-006.xht	FAIL
+css/css-flexbox/flex-minimum-width-flex-items-005.xht	PASS
+css/css-flexbox/flex-minimum-width-flex-items-006.xht	PASS
 css/css-flexbox/flex-minimum-width-flex-items-007.xht	FAIL
 css/css-flexbox/flex-minimum-width-flex-items-008.xht	FAIL
 css/css-flexbox/flex-minimum-width-flex-items-009.html	FAIL
@@ -533,7 +533,7 @@ css/css-flexbox/flexbox-min-height-auto-001.html	FAIL
 css/css-flexbox/flexbox-min-height-auto-002a.html	FAIL
 css/css-flexbox/flexbox-min-height-auto-002b.html	FAIL
 css/css-flexbox/flexbox-min-height-auto-002c.html	FAIL
-css/css-flexbox/flexbox-min-width-auto-001.html	FAIL
+css/css-flexbox/flexbox-min-width-auto-001.html	PASS
 css/css-flexbox/flexbox-min-width-auto-002a.html	FAIL
 css/css-flexbox/flexbox-min-width-auto-002b.html	FAIL
 css/css-flexbox/flexbox-min-width-auto-002c.html	FAIL

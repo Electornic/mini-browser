@@ -145,7 +145,8 @@ pub(crate) fn whole_words_in(
     let wider = content_width + 1.0;
     let limited = clamp_width(node, wider, parent_width) < wider;
     match shrunk_in {
-        Some(room) => !limited && content_width + 0.01 < room,
+        // In the room a box around it was shrunk to, it may have all there is.
+        Some(room) => !limited && (content_width + 0.01 < room || in_whole_words()),
         None => (!limited || has_percent(node, "max-width")) && in_whole_words(),
     }
 }

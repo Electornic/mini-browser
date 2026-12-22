@@ -1,0 +1,204 @@
+//! How narrow a flex or grid item may get: the min-content width of what is
+//! in it (CSS Sizing 3 §5.1), its longest word most of the time. The
+//! intrinsic-size probe lays an item out at no width at all, where its words
+//! break — it says how tall that is, not how wide.
+//!
+//! What isn't known counts for nothing, so an answer may be too small (a
+//! grid's columns, a table's) but not too large.
+
+use super::inline::{
+    BlockChild, SizeKind, group_block_children, is_inline_node, is_replaced, is_splittable_inline,
+    max_content_width_of_lines, measure_inline_text, memoized_size, text_never_wraps,
+    uses_inline_flow,
+};
+use super::{
+    Rect, clamp_width, collapsed_text, content_width_value, edge_sizes, has_float, has_percent,
+    is_display_none, is_document_white_space, is_layout_whitespace_text, is_out_of_flow,
+};
+use crate::css::Value;
+use crate::dom::NodeType;
+use crate::style::StyledNode;
+
+/// The content width a flex item doesn't shrink below by itself (its
+/// automatic minimum size, css-flexbox §4.5). 0 when it says how narrow it
+/// may be, or clips what overflows it.
+pub(super) fn automatic_min_width(node: &StyledNode, containing_width: f32) -> f32 {
+    let is = |name: &str, values: [&str; 2]| match node.value(name) {
+        None => true,
+        Some(Value::Keyword(keyword)) => values.contains(&keyword.as_str()),
+        Some(_) => false,
+    };
+    if !is("min-width", ["auto", "auto"])
+        || !["overflow", "overflow-x", "overflow-y"]
+            .iter()
+            .all(|name| is(name, ["visible", "clip"]))
+    {
+        return 0.0;
+    }
+    let declared = content_width_value(node, "width", containing_width);
+    let width = if is_replaced(node) {
+        declared.unwrap_or(0.0)
+    } else {
+        content_min(node).min(declared.unwrap_or(f32::INFINITY))
+    };
+    clamp_width(node, width, containing_width)
+}
+
+/// The min-content width of what is in `node`, whatever width it has.
+pub(super) fn content_min(node: &StyledNode) -> f32 {
+    memoized_size(node, 0.0, SizeKind::MinContent, || Rect {
+        width: compute_content_min(node),
+        ..Rect::default()
+    })
+    .width
+}
+
+fn compute_content_min(node: &StyledNode) -> f32 {
+    if matches!(node.node_type, NodeType::Text(_)) {
+        return lines_min(std::slice::from_ref(node), 0.0, 0.0);
+    }
+    if super::flex::is_flex_container(node) {
+        let items = node
+            .children
+            .iter()
+            .filter(|child| {
+                !is_display_none(child)
+                    && !is_out_of_flow(child)
+                    && !is_layout_whitespace_text(child)
+            })
+            .map(outer_min);
+        if super::flex::is_column_flex(node) || super::flex::wraps(node) {
+            return items.fold(0.0, f32::max);
+        }
+        let (width, count) = items.fold((0.0, 0_u16), |(sum, n), item| (sum + item, n + 1));
+        let gaps = super::flex::row_flex_gap(node, 0.0) * f32::from(count.saturating_sub(1));
+        return width + gaps;
+    }
+    if !super::grid::is_grid_container(node) && uses_inline_flow(node) {
+        // Only a `<br>` ends a line that doesn't wrap.
+        if text_never_wraps(node) {
+            return max_content_width_of_lines(&node.children, 0.0);
+        }
+        return lines_min(&node.children, 0.0, 0.0);
+    }
+    group_block_children(&node.children)
+        .into_iter()
+        .map(|group| match group {
+            BlockChild::InlineRun(range) => lines_min(&node.children[range], 0.0, 0.0),
+            BlockChild::Single(i) => outer_min(&node.children[i]),
+        })
+        .fold(0.0, f32::max)
+}
+
+/// `node`'s min-content width around its margins, as one box.
+fn outer_min(node: &StyledNode) -> f32 {
+    if is_display_none(node) || is_out_of_flow(node) || is_layout_whitespace_text(node) {
+        return 0.0;
+    }
+    let percent = |name: &str| has_percent(node, name);
+    // One that a percentage makes narrower can be as narrow as nothing
+    // (CSS Sizing 3 §5.2.2).
+    if is_replaced(node) && (percent("width") || percent("max-width")) {
+        return 0.0;
+    }
+    let declared = content_width_value(node, "width", 0.0).filter(|_| !percent("width"));
+    let content = match declared {
+        Some(width) => width,
+        None if is_replaced(node) => 0.0,
+        None => content_min(node),
+    };
+    let content = if percent("min-width") || percent("max-width") {
+        content
+    } else {
+        clamp_width(node, content, 0.0)
+    };
+    let (left, right) = edges(node);
+    (left + content + right).max(0.0)
+}
+
+/// The px margins, borders and padding on `node`'s sides.
+fn edges(node: &StyledNode) -> (f32, f32) {
+    ["margin", "border", "padding"]
+        .map(|name| edge_sizes(node, name, 0.0))
+        .iter()
+        .fold((0.0, 0.0), |(left, right), edge| {
+            (left + edge.left, right + edge.right)
+        })
+}
+
+/// The longest unbreakable thing on the lines `children` make. `before` and
+/// `after` are the edges of the inline elements around them.
+pub(super) fn lines_min(children: &[StyledNode], before: f32, after: f32) -> f32 {
+    let last = children.len().saturating_sub(1);
+    let mut longest = 0.0_f32;
+    for (index, child) in children.iter().enumerate() {
+        if is_display_none(child) || is_out_of_flow(child) {
+            continue;
+        }
+        let before = if index == 0 { before } else { 0.0 };
+        let after = if index == last { after } else { 0.0 };
+        let width = if let NodeType::Text(raw) = &child.node_type {
+            text_min(child, raw, before, after)
+        } else if has_float(child) {
+            outer_min(child)
+        } else if super::line_flow::flows_through(child, 0.0) {
+            if text_never_wraps(child) {
+                before + max_content_width_of_lines(std::slice::from_ref(child), 0.0) + after
+            } else {
+                let (left, right) = edges(child);
+                lines_min(&child.children, before + left, after + right)
+            }
+        } else if is_splittable_inline(child) && is_inline_node(child) {
+            // Laid out as one box, which keeps the spaces of its texts.
+            let spaces = child.children.iter().map(|text| match &text.node_type {
+                NodeType::Text(raw) => {
+                    let text_width = |t: &str| measure_inline_text(text, t);
+                    let collapsed = collapsed_text(text, raw);
+                    text_width(&collapsed) - text_width(collapsed.trim_matches(' '))
+                }
+                _ => 0.0,
+            });
+            let spaces = spaces.sum::<f32>();
+            before + outer_min(child) + spaces + after
+        } else {
+            before + outer_min(child) + after
+        };
+        longest = longest.max(width);
+    }
+    longest
+}
+
+/// The longest word of a text — all of it when it doesn't wrap, nothing when
+/// its words may break anywhere. (`overflow-wrap: break-word` breaks them
+/// too, but not for this: CSS Text 3 §5.5.)
+fn text_min(node: &StyledNode, raw: &str, before: f32, after: f32) -> f32 {
+    let is = |name: &str, values: &[&str]| matches!(node.value(name), Some(Value::Keyword(keyword)) if values.contains(&keyword.as_str()));
+    if is("overflow-wrap", &["anywhere"])
+        || is("word-wrap", &["anywhere"])
+        || is("word-break", &["break-all", "break-word"])
+        // Without fonts (unit tests) nothing knows a word.
+        || crate::font_system::shared_font_system().is_none()
+    {
+        return 0.0;
+    }
+    let text = collapsed_text(node, raw);
+    let mut longest = 0.0_f32;
+    for line in text.split('\n') {
+        let line = line.trim_matches(is_document_white_space);
+        if line.is_empty() {
+            continue;
+        }
+        let starts = if text_never_wraps(node) {
+            vec![0]
+        } else {
+            super::line_flow::wrap_starts(node, line, 0.0, true)
+        };
+        for row in super::line_flow::rows(&starts, line.len()) {
+            let word = line[row.clone()].trim_matches(is_document_white_space);
+            let edges = if row.start == 0 { before } else { 0.0 }
+                + if row.end == line.len() { after } else { 0.0 };
+            longest = longest.max(measure_inline_text(node, word) + edges);
+        }
+    }
+    longest
+}

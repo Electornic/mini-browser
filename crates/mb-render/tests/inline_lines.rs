@@ -1389,6 +1389,10 @@ fn percentage_edges_of_a_flex_item_take_no_room_from_its_text() {
         "<button id=t><span style=\"padding: 0 5%\"> Menu </span></button>",
         "<a id=t style=\"display: inline-block; text-indent: 5%\"> Menu </a>",
         "<div class=f id=t><p style=\"max-width: 95%\"> Menu </p></div>",
+        "<ul><li class=f id=t><a class=f style=\"padding: 0 5%\"> Menu </a></li></ul>",
+        "<div id=t style=\"width: fit-content\"> <p style=\"padding: 0 2%\"> Contact </p> </div>",
+        "<div class=f id=t> <div style=\"display: flex; padding: 0 5%\"> Contact </div> </div>",
+        "<div class=f id=t> <div style=\"display: grid; padding: 0 5%\"> Contact </div> </div>",
     ] {
         let layout = lay_out(html, ".f { float: left; } p { margin: 0; }");
         assert_eq!(texts_of(&layout, "t").len(), 1, "{html}");
@@ -1419,6 +1423,45 @@ fn a_flex_item_does_not_shrink_below_its_longest_word() {
             assert!(second + 0.01 >= word.width, "{display} {label}: {second}");
         }
     }
+    // Whatever its words are in: another flex box, a float, a box of its own,
+    // an inline laid out as one, a text that doesn't wrap.
+    let long = "<p>A rather long product title that wraps on and on</p>";
+    for item in [
+        "<a id=t style=\"display: inline-flex; padding: 4px 8px\"> Buy </a>",
+        "<div><a id=t style=\"float: left; padding: 4px 8px\"> Buy </a></div>",
+        "<div> <a id=t style=\"display: inline-block; padding: 4px 8px\"> Buy </a> </div>",
+        "<div id=t><div style=\"display: flex; gap: 6px\"><b>Buy</b><b>it</b></div></div>",
+        "<span id=t> <a style=\"position: relative\"> <i class=a></i> Buy </a> </span>",
+        "<b id=t style=\"white-space: nowrap\"> Buy it now </b>",
+        "<b id=t style=\"overflow-wrap: break-word\"> Label: </b>",
+        "<img id=t style=\"width: 48px; height: 10px\">",
+    ] {
+        for outer in ["width: 300px", "float: left; width: 180px"] {
+            let css = "p { margin: 0; } .a { position: absolute; }";
+            let lay = |items: String| {
+                let html = format!(
+                    "<div style=\"{outer}\"><div style=\"display: flex; align-items: flex-start\">{items}</div></div>"
+                );
+                rects(&lay_out(&html, css), "t")[0]
+            };
+            let (alone, squeezed) = (lay(item.to_string()), lay(format!("{item} {long}")));
+            let what = format!("{outer} {item}: {alone:?} {squeezed:?}");
+            assert!(squeezed.width + 0.01 >= alone.width, "{what}");
+            assert!(
+                close(squeezed.height, alone.height) || item.starts_with("<img"),
+                "{what}"
+            );
+        }
+    }
+    // What is out of the flow asks for no room.
+    let menu = "<a id=t style=\"position: relative\">Cart<span style=\"position: absolute\">Internationalization</span></a>";
+    for outer in ["width: 300px", "float: left; width: 300px"] {
+        let html = format!(
+            "<div style=\"{outer}\"><div style=\"display: flex\">{menu} {long}</div></div>"
+        );
+        let t = rects(&lay_out(&html, "p { margin: 0; }"), "t")[0];
+        assert!(t.width < 60.0, "{outer}: {t:?}");
+    }
     let widths = |style: &str| {
         let html = format!(
             "<div style=\"display: flex; width: 60px\"><p id=t style=\"margin: 0; {style}\">Internationalization</p></div>"
@@ -1448,6 +1491,39 @@ fn a_word_breaks_only_in_a_width_that_is_not_its_own() {
         ] {
             assert_ne!(texts_of(&lay_out(&html, ""), "t")[0].0, word, "{html}");
         }
+    }
+}
+
+/// A grid is measured with its items side by side: the gaps between them
+/// count, and a block's negative margins come off once at any depth.
+#[test]
+fn gaps_and_negative_margins_of_a_shrunk_box_count_once() {
+    for style in ["position: absolute; display: grid", "display: inline-grid"] {
+        for columns in ["auto 1fr", "auto auto", "40px auto", "auto auto auto"] {
+            let html = format!(
+                "<div id=t style=\"{style}; grid-template-columns: {columns}; gap: 8px\"> <img style=\"width: 16px; height: 16px\"> <a id=a> Settings </a> </div>"
+            );
+            let layout = lay_out(&html, "");
+            let (t, a) = (rects(&layout, "t")[0], rects(&layout, "a")[0]);
+            assert_eq!(t.height, LINE, "{style} {columns}: {t:?}");
+            assert!(
+                right(a) <= right(t) + 0.01,
+                "{style} {columns}: {t:?} {a:?}"
+            );
+        }
+    }
+    let block = "<div style=\"margin: 0 -5px\"> Menu About us </div>";
+    let once = lay_out(
+        &format!("<div id=t style=\"float: left\">{block}</div>"),
+        "",
+    );
+    for inner in ["display: inline-block", "float: left", "display: block"] {
+        let html = format!(
+            "<div style=\"float: left\"> <div id=t style=\"{inner}\"> {block} </div> </div>"
+        );
+        let (one, two) = (rects(&once, "t")[0], rects(&lay_out(&html, ""), "t")[0]);
+        assert!(close(one.width, two.width), "{inner}: {one:?} {two:?}");
+        assert_eq!(two.height, LINE, "{inner}");
     }
 }
 

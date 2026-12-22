@@ -427,9 +427,12 @@ fn flex_line(
     let floors: Vec<f32> = line
         .iter()
         .map(|&(_, child)| {
-            let narrow = free < 0.0 || flex_basis_content_main(child, Some(available)).is_some();
+            // (An item was measured no wider than the line: with no room
+            // left over it may want more.)
+            let full = free < 0.0 || free < 0.01 && super::in_whole_words();
+            let narrow = full || flex_basis_content_main(child, Some(available)).is_some();
             if direction == FlexDirection::Row && narrow && !in_intrinsic_probe() {
-                super::line_flow::automatic_min_width(child, content_width)
+                super::min_content::automatic_min_width(child, content_width)
             } else {
                 0.0
             }
@@ -786,6 +789,11 @@ enum FlexWrap {
 }
 
 /// `flex-wrap: nowrap` — the container is one flex line.
+/// Whether its items may take several lines.
+pub(super) fn wraps(node: &StyledNode) -> bool {
+    !wrap_is_single_line(node)
+}
+
 fn wrap_is_single_line(node: &StyledNode) -> bool {
     flex_wrap(node) == FlexWrap::NoWrap
 }

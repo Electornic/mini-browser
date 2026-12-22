@@ -21,6 +21,7 @@ pub use images::with_natural_image_sizes;
 mod inline;
 mod line_clamp;
 mod line_flow;
+mod min_content;
 mod properties;
 pub mod reuse;
 mod table;
