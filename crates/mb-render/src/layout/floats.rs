@@ -21,6 +21,9 @@
 // offsets and later moves don't touch what the floats exclude).
 
 use std::cell::RefCell;
+use std::cmp::Ordering;
+use std::collections::BTreeSet;
+use std::ops::Bound;
 
 use crate::css::Value;
 use crate::style::StyledNode;
@@ -58,13 +61,15 @@ struct Context {
     areas: Vec<Area>,
     /// `lowest[i]`: the lowest bottom of `areas[..=i]`.
     lowest: Vec<f32>,
-    ends: Ends,
+    /// The lowest bottom of the left floats, and of the right ones.
+    lowest_of: (f32, f32),
     /// The top of the last float: a later one is never above it (§9.5.1
     /// rule 5).
     top: f32,
     /// The highest place anything asked about since the last
     /// [`enter_child`]: floats that end above it had no say.
     asked: f32,
+    rooms: Rooms,
 }
 
 impl Context {
@@ -72,9 +77,10 @@ impl Context {
         Self {
             areas: Vec::new(),
             lowest: Vec::new(),
-            ends: Ends::default(),
+            lowest_of: (f32::NEG_INFINITY, f32::NEG_INFINITY),
             top: f32::NEG_INFINITY,
             asked: f32::INFINITY,
+            rooms: Rooms::default(),
         }
     }
 
@@ -82,76 +88,149 @@ impl Context {
         let before = self.lowest.last().copied().unwrap_or(f32::NEG_INFINITY);
         self.areas.push(area);
         self.lowest.push(before.max(area.bottom));
-        self.ends.push(area.bottom);
+        let side = if area.floats_right {
+            &mut self.lowest_of.1
+        } else {
+            &mut self.lowest_of.0
+        };
+        *side = side.max(area.bottom);
         self.top = self.top.max(area.top);
-    }
-
-    /// The floats that end below `y`, the last one first.
-    fn below(&self, y: f32) -> impl Iterator<Item = &Area> {
-        let mut end = self.areas.len();
-        std::iter::from_fn(move || {
-            end = self.ends.last_below(end, y)?;
-            self.areas.get(end)
-        })
+        // One that takes no room narrows nothing, wherever it is.
+        if area.top < area.bottom && area.left < area.right {
+            self.rooms.push(area);
+        }
     }
 }
 
-/// The floats' bottoms, to find those that end below a height without
-/// passing over the ones that don't: beside one tall float a page can stack
-/// thousands that have all ended. `levels[0]` holds the bottoms, each level
-/// above it the lower one of every two.
+/// The floats that take room, kept so that a question about one height
+/// doesn't pass over every float of the context (a page can stack thousands
+/// beside a tall one, or set thousands side by side).
 #[derive(Default)]
-struct Ends {
-    levels: Vec<Vec<f32>>,
+struct Rooms {
+    /// A tree: `levels[0]` holds one [`Span`] a float, each level above it
+    /// the span of every two of the lower one, up to a single one.
+    levels: Vec<Vec<Span>>,
+    /// Where they end.
+    edges: BTreeSet<Edge>,
 }
 
-impl Ends {
-    fn push(&mut self, bottom: f32) {
+/// What a run of floats takes at most.
+#[derive(Debug, Clone, Copy)]
+struct Span {
+    top: f32,
+    bottom: f32,
+    /// How far right its left floats reach, and how far left its right ones.
+    left_to: f32,
+    right_from: f32,
+}
+
+impl Span {
+    fn of(area: Area) -> Self {
+        let (left_to, right_from) = if area.floats_right {
+            (f32::NEG_INFINITY, area.left)
+        } else {
+            (area.right, f32::INFINITY)
+        };
+        Self {
+            top: area.top,
+            bottom: area.bottom,
+            left_to,
+            right_from,
+        }
+    }
+
+    fn with(self, other: Self) -> Self {
+        Self {
+            top: self.top.min(other.top),
+            bottom: self.bottom.max(other.bottom),
+            left_to: self.left_to.max(other.left_to),
+            right_from: self.right_from.min(other.right_from),
+        }
+    }
+}
+
+/// A float's bottom, ordered.
+#[derive(Debug, Clone, Copy)]
+struct Edge(f32);
+
+impl Ord for Edge {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.0.total_cmp(&other.0)
+    }
+}
+
+impl PartialOrd for Edge {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl PartialEq for Edge {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other) == Ordering::Equal
+    }
+}
+
+impl Eq for Edge {}
+
+impl Rooms {
+    fn push(&mut self, area: Area) {
+        self.edges.insert(Edge(area.bottom));
+        let span = Span::of(area);
         let at = self.levels.first().map_or(0, Vec::len);
         let mut level = 0;
         loop {
             if level == self.levels.len() {
-                // The level below just grew past one: its first two.
+                // The level below just grew past one: this one spans both.
                 let first = level
                     .checked_sub(1)
-                    .map_or(bottom, |below| self.levels[below][0].max(bottom));
+                    .map_or(span, |below| self.levels[below][0].with(span));
                 self.levels.push(vec![first]);
                 return;
             }
-            let ends = &mut self.levels[level];
-            match ends.get_mut(at >> level) {
-                Some(end) => *end = end.max(bottom),
-                None => ends.push(bottom),
+            let spans = &mut self.levels[level];
+            match spans.get_mut(at >> level) {
+                Some(run) => *run = run.with(span),
+                None => spans.push(span),
             }
-            if ends.len() == 1 {
+            if spans.len() == 1 {
                 return;
             }
             level += 1;
         }
     }
 
-    /// The last of the first `end` floats that ends below `y`.
-    fn last_below(&self, mut end: usize, y: f32) -> Option<usize> {
-        let mut level = 0;
-        while end > 0 {
-            if end % 2 == 1 {
-                let mut at = end - 1;
-                if self.levels[level][at] > y {
-                    while level > 0 {
-                        level -= 1;
-                        at *= 2;
-                        if self.levels[level].get(at + 1).is_some_and(|&end| end > y) {
-                            at += 1;
-                        }
-                    }
-                    return Some(at);
-                }
-                end -= 1;
-            }
-            end /= 2;
-            level += 1;
+    /// Narrows `room` by the floats beside `y` to `y + height`.
+    fn narrow(&self, y: f32, height: f32, room: &mut Band) {
+        if let Some(root) = self.levels.len().checked_sub(1) {
+            self.narrow_by(root, 0, y, height, room);
         }
-        None
+    }
+
+    /// … by those under one span: only where one can still take more.
+    fn narrow_by(&self, level: usize, at: usize, y: f32, height: f32, room: &mut Band) {
+        let Some(span) = self.levels[level].get(at) else {
+            return;
+        };
+        let beside = span.bottom > y && (span.top <= y || span.top < y + height);
+        if !beside || (span.left_to <= room.left && span.right_from >= room.right) {
+            return;
+        }
+        if level == 0 {
+            room.left = room.left.max(span.left_to);
+            room.right = room.right.min(span.right_from);
+            return;
+        }
+        // The last floats first: they are the ones furthest in.
+        self.narrow_by(level - 1, at * 2 + 1, y, height, room);
+        self.narrow_by(level - 1, at * 2, y, height, room);
+    }
+
+    fn next_edge(&self, y: f32) -> Option<f32> {
+        self.edges
+            .range((Bound::Excluded(Edge(y)), Bound::Unbounded))
+            .map(|edge| edge.0)
+            .find(|&edge| edge > y)
     }
 }
 
@@ -203,37 +282,19 @@ impl Band {
 /// container's content edges). A float that takes no room narrows nothing.
 pub(super) fn band(y: f32, height: f32, left: f32, right: f32) -> Band {
     let mut room = Band { left, right };
-    ask(y, |context| {
-        for area in context.below(y) {
-            let beside = area.top <= y || area.top < y + height;
-            if !beside || area.top >= area.bottom || area.left >= area.right {
-                continue;
-            }
-            if area.floats_right {
-                room.right = room.right.min(area.left);
-            } else {
-                room.left = room.left.max(area.right);
-            }
-        }
-    });
+    ask(y, |context| context.rooms.narrow(y, height, &mut room));
     room
 }
 
 /// The next place below `y` where a float ends — where there may be more
 /// room.
 pub(super) fn next_edge(y: f32) -> Option<f32> {
-    ask(y, |context| {
-        context
-            .below(y)
-            .map(|area| area.bottom)
-            .min_by(f32::total_cmp)
-    })
-    .flatten()
+    ask(y, |context| context.rooms.next_edge(y)).flatten()
 }
 
-/// Whether any float ends below `y`.
+/// Whether any float takes room below `y`.
 pub(super) fn any_below(y: f32) -> bool {
-    ask(y, |context| context.below(y).next().is_some()).unwrap_or(false)
+    next_edge(y).is_some()
 }
 
 /// Which floats `clear` moves a box below: (left, right).
@@ -252,14 +313,12 @@ pub(super) fn clears(node: &StyledNode) -> Option<(bool, bool)> {
 /// Where a box at `y` that clears `sides` moves down to, when a float on
 /// one of them ends below `y`.
 pub(super) fn cleared(sides: (bool, bool), y: f32) -> Option<f32> {
-    ask(y, |context| {
-        context
-            .below(y)
-            .filter(|area| if area.floats_right { sides.1 } else { sides.0 })
-            .map(|area| area.bottom)
-            .max_by(f32::total_cmp)
-    })
-    .flatten()
+    let lowest = ask(y, |context| {
+        let (left, right) = context.lowest_of;
+        let of = |cleared: bool, lowest: f32| if cleared { lowest } else { f32::NEG_INFINITY };
+        of(sides.0, left).max(of(sides.1, right))
+    })?;
+    (lowest > y).then_some(lowest)
 }
 
 /// The highest a float whose flow position is `y` may go: not above an
@@ -473,26 +532,58 @@ pub(super) fn escape(node: &StyledNode) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::Ends;
+    use super::{Area, Band, Context};
 
+    /// Every question, against a look at every float.
     #[test]
-    fn ends_finds_every_float_that_ends_below() {
-        // A tall one first, then ones of every height.
-        let bottoms: Vec<f32> = std::iter::once(500.0)
-            .chain((0..70u32).map(|i| (i * 37 % 101) as f32))
-            .collect();
-        let mut ends = Ends::default();
-        for (count, bottom) in bottoms.iter().enumerate() {
-            ends.push(*bottom);
-            for y in [-1.0, 0.0, 33.0, 80.0, 100.0, 499.0, 500.0] {
-                let mut end = count + 1;
-                let found: Vec<usize> = std::iter::from_fn(|| {
-                    end = ends.last_below(end, y)?;
-                    Some(end)
-                })
-                .collect();
-                let every: Vec<usize> = (0..=count).rev().filter(|&i| bottoms[i] > y).collect();
-                assert_eq!(found, every, "{} floats, below {y}", count + 1);
+    fn rooms_answer_as_a_look_at_every_float_would() {
+        let mut context = Context::new();
+        let mut seed = 7u32;
+        let mut next = |below: u32| {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            ((seed >> 16) % below) as f32
+        };
+        let mut top = 0.0;
+        for count in 0..200 {
+            top += next(3) * next(4);
+            let (left, right) = (next(200), next(200));
+            context.push(Area {
+                left,
+                // Some take no width, some no height, one is very tall.
+                right: left + next(5) * 10.0,
+                top,
+                bottom: top + if count == 0 { 900.0 } else { next(6) * 15.0 },
+                floats_right: right > 100.0,
+            });
+            for (y, height) in [(top - 40.0, 0.0), (top, 0.0), (top, 25.0), (-5.0, 5.0)] {
+                let mut room = Band {
+                    left: 0.0,
+                    right: 300.0,
+                };
+                context.rooms.narrow(y, height, &mut room);
+                let mut every = Band {
+                    left: 0.0,
+                    right: 300.0,
+                };
+                let mut edge: Option<f32> = None;
+                let taking = |a: &&Area| a.left < a.right && a.top < a.bottom && a.bottom > y;
+                for area in context.areas.iter().filter(taking) {
+                    edge = Some(edge.map_or(area.bottom, |edge| edge.min(area.bottom)));
+                    if area.top > y && area.top >= y + height {
+                        continue;
+                    }
+                    if area.floats_right {
+                        every.right = every.right.min(area.left);
+                    } else {
+                        every.left = every.left.max(area.right);
+                    }
+                }
+                assert_eq!(room, every, "{count} floats, at {y}, {height} tall");
+                assert_eq!(
+                    context.rooms.next_edge(y),
+                    edge,
+                    "{count} floats, below {y}"
+                );
             }
         }
     }
