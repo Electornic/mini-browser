@@ -44,9 +44,8 @@ use crate::style::StyledNode;
 
 use super::block::{MarginSet, first_child_top_margin, last_child_bottom_margin, layout_block_box};
 use super::inline::{
-    BlockChild, InlineAlign, group_block_children, inline_align_for,
-    inline_block_shrink_to_fit_width, layout_inline_run, uses_inline_flow,
-    width_of_lines_ended_inside,
+    BlockChild, LineStyle, group_block_children, inline_block_shrink_to_fit_width,
+    layout_inline_run, line_style_for, uses_inline_flow, width_of_lines_ended_inside,
 };
 use super::table::is_table_container;
 use super::{
@@ -624,7 +623,7 @@ enum BoundaryContent {
     /// box whose children `walk` splices into the parent (flattened).
     InlineRun {
         children: Vec<StyledNode>,
-        align: InlineAlign,
+        line_style: LineStyle,
         /// The container's `text-indent` when this run holds its first
         /// line (compat round 7 3b).
         indent: Option<crate::css::Value>,
@@ -746,7 +745,7 @@ impl NodeBoundary {
             }
             BoundaryContent::InlineRun {
                 children,
-                align,
+                line_style,
                 indent,
             } => {
                 let indent = indent
@@ -754,7 +753,7 @@ impl NodeBoundary {
                     .and_then(super::properties::length_like_of)
                     .map_or(0.0, |length| length.resolve(parent_width));
                 let (boxes, height) =
-                    layout_inline_run(children, 0.0, 0.0, parent_width, *align, indent);
+                    layout_inline_run(children, 0.0, 0.0, parent_width, *line_style, indent);
                 LayoutBox {
                     box_type: BoxType::AnonymousBlock,
                     dimensions: Dimensions {
@@ -1118,7 +1117,7 @@ fn build_taffy_node(
                             NodeBoundary::new(
                                 BoundaryContent::InlineRun {
                                     children: node.children[range].to_vec(),
-                                    align: inline_align_for(node),
+                                    line_style: line_style_for(node),
                                     indent: (index == 0)
                                         .then(|| node.value("text-indent").cloned())
                                         .flatten(),
