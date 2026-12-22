@@ -2311,3 +2311,24 @@ fn class_list_iterates_like_a_dom_token_list() {
         "\"a,b,c 3 3 b  0,a|1,b|2,c 0a,1b,2c a  b a\\tc x y\""
     );
 }
+
+#[test]
+fn an_observed_custom_elements_class_list_keeps_its_iterator_and_live_value() {
+    // Codex #71: a custom element observing `class` gets a wrapped
+    // classList — it still iterates, `length` is live, and writing `value`
+    // changes the attribute and reaches `attributeChangedCallback`.
+    let mut browser = page_with_scripts(
+        "<html><body><script>var log = [];\
+         customElements.define('x-c', class extends HTMLElement {\
+           static get observedAttributes() { return ['class']; }\
+           attributeChangedCallback(n, o, v) { log.push('acc:' + v); } });\
+         var el = document.createElement('x-c'); document.body.appendChild(el);\
+         el.className = 'a b'; log.length = 0;\
+         var cl = el.classList;\
+         log.push([...cl].join(), cl.length);\
+         cl.add('c'); log.push(cl.length);\
+         cl.value = 'z'; log.push(el.className);</script></body></html>",
+        &[],
+    );
+    assert_eq!(log_of(&mut browser), "\"a,b 2 acc:a b c 3 acc:z z\"");
+}

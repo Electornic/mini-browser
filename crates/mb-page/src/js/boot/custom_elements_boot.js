@@ -3,6 +3,7 @@
     var apply = Reflect.apply;
     var construct = Reflect.construct;
     var setPrototypeOf = Object.setPrototypeOf;
+    var ownKeys = Reflect.ownKeys;
     var getOwnDesc = Object.getOwnPropertyDescriptor;
     var defineProperty = Object.defineProperty;
     var create = Object.create;
@@ -391,17 +392,31 @@
                 var list = apply(getList, this, []);
                 var rec = anyDefined ? observedOf(this) : null;
                 if (!rec) return list;
-                var el = this, wrapped = {};
-                for (var k in list) {
+                // Every own member, the iterator and the live accessors
+                // (`length`, `value`) included; methods and the `value`
+                // setter report observed changes (Codex #71).
+                var el = this, wrapped = {}, keys = ownKeys(list);
+                for (var k = 0; k < keys.length; k++) {
                     (function (key) {
-                        var fn = list[key];
-                        wrapped[key] = typeof fn !== 'function' ? fn : function () {
-                            var before = snapshot(rec, el._nodeId);
-                            var r = apply(fn, list, arguments);
-                            diff(rec, el, before);
-                            return r;
+                        var d = getOwnDesc(list, key);
+                        var report = function (fn) {
+                            return function () {
+                                var before = snapshot(rec, el._nodeId);
+                                var r = apply(fn, list, arguments);
+                                diff(rec, el, before);
+                                return r;
+                            };
                         };
-                    })(k);
+                        if (d.get || d.set) {
+                            defineProperty(wrapped, key, {
+                                get: d.get ? function () { return apply(d.get, list, []); } : undefined,
+                                set: d.set ? report(d.set) : undefined,
+                                configurable: true, enumerable: d.enumerable,
+                            });
+                        } else {
+                            wrapped[key] = typeof d.value !== 'function' ? d.value : report(d.value);
+                        }
+                    })(keys[k]);
                 }
                 return wrapped;
             },

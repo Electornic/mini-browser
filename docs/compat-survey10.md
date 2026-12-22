@@ -229,7 +229,7 @@ ruliweb(광고 태그)·kakaomap(`sdk.js` 로더)은 `document.write` 가 없어
 
 `survey10-classlist-src`:
 
-- `classList` 에 DOMTokenList 의 읽는 쪽: `length`·`item(i)`·`value`(읽기·쓰기)·`toString`·`values`/`keys`/`entries`·`forEach`·`[Symbol.iterator]`(중복 뺀 토큰의 그때 사본). 숫자 첨자(`classList[0]`)는 아직 없다(Proxy 가 필요 — 따로).
+- `classList` 에 DOMTokenList 의 읽는 쪽: `length`·`item(i)`·`value`(읽기·쓰기)·`toString`·`values`/`keys`/`entries`·`forEach`·`[Symbol.iterator]`(중복 뺀 토큰의 그때 사본). 숫자 첨자(`classList[0]`)는 아직 없다(Proxy 가 필요 — 따로). `class` 를 지켜보는 custom element 의 감싼 `classList` 도 반복자와 살아 있는 `length`·`value` 를 그대로 가지고, `value` 쓰기는 `attributeChangedCallback` 에 닿는다(Codex 1차).
 - URL 로 반영하는 속성: `src`(`script`·`img`·`iframe`·`frame`·`embed`·`audio`·`video`·`source`·`track`·`input`), `<base href>`, `<form action>`(없으면 문서 주소). 게터만 문서 URL 에 대어 푼 값으로 바꾸고(풀리지 않으면 날 값), 세터는 그대로(스크립트 삽입 감싸기가 거는 자리). `<a>`·`<area>`·`<link>` 의 `href` 는 원래 풀었다. `<base>` 는 엔진 어디서도 쓰지 않으니 기준은 문서 URL.
 
-테스트 +2(`tests/script_loading.rs`).
+테스트 +3(`tests/script_loading.rs`, Codex 1차 포함).
