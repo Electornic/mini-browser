@@ -489,6 +489,23 @@ fn links_into_frames_keep_to_the_limits() {
     assert!(server.paths().len() - 1 > 64);
 }
 
+/// Codex (#68): words on a control in a frame count, as on the page's.
+#[test]
+fn waiting_for_text_sees_a_frames_controls() {
+    let (_server, mut b) = open(ApproveMode::Deny, "/in-frame/page");
+    let mut there = |words: &str| {
+        let wait = std::time::Duration::from_secs(1);
+        b.wait_for(WaitCondition::Text(words.into()), wait).is_ok()
+    };
+    assert!(there("Post it") && there("far down"));
+    assert!(!there("typed so far"));
+    let by = id(&mut b, "By");
+    b.type_text(by, "typed so far", true, false).unwrap();
+    let wait = std::time::Duration::from_secs(1);
+    b.wait_for(WaitCondition::Text("typed so far".into()), wait)
+        .unwrap();
+}
+
 /// Codex (#70): a hidden frame keeps its document; nothing in it shows.
 #[test]
 fn waiting_for_an_element_waits_for_its_frame_to_show() {
