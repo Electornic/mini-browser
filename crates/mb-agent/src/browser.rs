@@ -20,6 +20,7 @@ use mb_page::view;
 
 use crate::error::AgentError;
 use crate::error::{ClipHint, Interceptor, NotInteractableReason as Why, PageLink};
+use crate::frames::observe_frames;
 use crate::index::find_rect;
 use crate::observation::{
     self, Changes, Observation, ObserveInput, ObserveOptions, Scope, observe,
@@ -293,6 +294,9 @@ impl AgentBrowser {
         }
         self.issued
             .extend(observation.elements.iter().map(|e| e.id));
+        // The page's own `<iframe>`s: what `scroll` takes to scroll one.
+        self.issued
+            .extend(observation.frames.iter().map(|f| f.path[0]));
         observation.console = self.state.js.take_console_messages();
         observation.dialogs = self.state.js.take_dialogs();
         observation
@@ -310,7 +314,7 @@ impl AgentBrowser {
         let document = self.state.parsed_document.borrow();
         // Pins (fixed / sticky) move with the page scroll (compat round 5 4b).
         let frame_scroll = self.state.frame_scroll();
-        observe(
+        let mut observation = observe(
             &ObserveInput {
                 document: &document,
                 layout_root: &view.layout_root,
@@ -324,7 +328,15 @@ impl AgentBrowser {
                 scroll: Some((&view.scrolls, &frame_scroll)),
             },
             options,
-        )
+        );
+        drop(document);
+        observation.frames = observe_frames(
+            &self.state,
+            options,
+            (self.state.scroll_offset, self.config.viewport_height as f32),
+            observation.text.iter().map(|t| t.chars().count()).sum(),
+        );
+        observation
     }
 
     /// The whole document as an observation, without issuing ids or
@@ -586,7 +598,22 @@ impl AgentBrowser {
                         .is_some_and(|b| b.user_scrollable)
                 })
             });
+            // A frame scrolls its own document.
+            let frame = target.filter(|&id| {
+                browser
+                    .state
+                    .frame_scroll_range(id)
+                    .is_some_and(|range| range > 0.0)
+            });
             let step = match container {
+                _ if let Some(id) = frame => ScrollMove {
+                    target: ScrollMoveTarget::Box(id),
+                    y: browser
+                        .state
+                        .frame_page(id)
+                        .map_or(0.0, |p| p.scroll_offset)
+                        + dy,
+                },
                 Some(container) => ScrollMove {
                     target: ScrollMoveTarget::Box(container),
                     y: browser.state.element_scroll().offset(container).1 + dy,
@@ -759,6 +786,9 @@ impl AgentBrowser {
         match condition {
             WaitCondition::Text(needle) => {
                 snapshot.text.iter().any(|t| t.contains(needle.as_str()))
+                    || snapshot.frames.iter().any(|f| {
+                        f.text.iter().chain(&f.title).any(|t| t.contains(needle.as_str()))
+                    })
                     || snapshot.title.as_deref().is_some_and(|t| t.contains(needle.as_str()))
                     || snapshot.elements.iter().any(|e| {
                         e.name.contains(needle.as_str())

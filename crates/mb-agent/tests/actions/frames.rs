@@ -1,0 +1,379 @@
+// `<iframe>` documents, stage 1 (docs/iframe.md): loaded, painted, scrolled
+// and read; no scripts, no clicks inside.
+
+use super::*;
+use mb_agent::{Scope, WaitCondition};
+use mb_page::render::{DisplayCommand, walk_commands};
+use mb_page::state::{FrameRefusal, FrameStatus};
+
+/// `/frames/…` pages. The blog is Naver Blog's shape: a page that is one
+/// full-size frame, the post inside it.
+pub(super) fn route(path: &str, other_origin: &str) -> (&'static str, String, String) {
+    let html = |body: &str| ("200 OK", String::new(), body.to_string());
+    let with = |headers: &str| ("200 OK", headers.to_string(), "<p>framed words</p>".into());
+    match path.trim_start_matches("/frames/") {
+        "blog" => html(
+            "<html><head><title>Blog</title><style>html,body{height:100%;margin:0}\
+             #mainFrame{width:100%;height:100%;border:0}</style></head>\
+             <body><iframe id=mainFrame name=mainFrame scrolling=auto src='/frames/post?no=1&u=http://x.test/'>\
+             your browser has no frames</iframe></body></html>",
+        ),
+        "post" => {
+            let paragraphs: String = (1..=60)
+                .map(|n| format!("<p class=line>Paragraph {n} of the post</p>"))
+                .collect();
+            html(&format!(
+                "<!doctype html><html><head><title>My post</title><base target=_top>\
+                 <link rel=stylesheet href=/frames/post.css>\
+                 <script src=/frames/never.js></script></head><body><h1>Hello from the frame</h1>\
+                 <a href=/frames/other-post>Next post</a><button>Like</button>\
+                 <img src=/frames/dot.png>{paragraphs}<p>The end</p>\
+                 <script>document.body.innerHTML = 'SCRIPT RAN'; parent.document.title = 'OWNED';</script>\
+                 </body></html>"
+            ))
+        }
+        "post.css" => (
+            "200 OK",
+            "Content-Type: text/css\r\n".into(),
+            "body{margin:0;background:#00ff00} .line{height:40px;margin:0}".into(),
+        ),
+        "many" => {
+            let srcs = [
+                "/frames/plain".to_string(),
+                format!("{other_origin}/frames/plain?elsewhere"),
+                "/frames/bounce".into(),
+                "/frames/deny".into(),
+                "/frames/csp-none".into(),
+                "/frames/csp-self".into(),
+                "/frames/missing".into(),
+                "about:blank".into(),
+                "javascript:document.write('js')".into(),
+                "data:text/html,<p>data words</p>".into(),
+            ];
+            let frames: String = srcs
+                .iter()
+                .map(|src| format!("<iframe width=200 height=60 src=\"{src}\"></iframe><br>"))
+                .collect();
+            html(&format!(
+                "<html><body><p>Page words</p>{frames}</body></html>"
+            ))
+        }
+        "unpainted" => html(
+            "<html><body><p>Page</p>\
+             <iframe width=1 height=1 src=/frames/plain?pixel></iframe>\
+             <iframe style='display:none' src=/frames/plain?none></iframe>\
+             <iframe style='visibility:hidden' src=/frames/plain?hidden></iframe>\
+             <iframe style='opacity:0' src=/frames/plain?clear></iframe></body></html>",
+        ),
+        "srcdoc" => html(
+            "<html><body><iframe srcdoc=\"<p>first words</p><p>second words</p>\
+             <a href='/frames/plain'>inner link</a>\" src=/frames/plain?not-this></iframe></body></html>",
+        ),
+        "russian-doll" => html(
+            "<html><body><p>doll</p><iframe width=400 height=300 src=/frames/russian-doll></iframe></body></html>",
+        ),
+        "nested" => html(
+            "<html><body><iframe width=500 height=400 src=/frames/nested-2></iframe></body></html>",
+        ),
+        "nested-2" => html(
+            "<html><body><p>level one</p><iframe width=300 height=200 src=/frames/plain></iframe></body></html>",
+        ),
+        "dynamic" => html(
+            "<html><body><p>host</p><script>\
+             var f = document.createElement('iframe'); f.src = '/frames/plain'; f.id = 'f';\
+             document.body.appendChild(f);\
+             setTimeout(function () { f.src = '/frames/nested-2'; }, 2000);\
+             setTimeout(function () { f.remove(); }, 4000);</script></body></html>",
+        ),
+        "plain" => with(""),
+        "deny" => with("X-Frame-Options: DENY\r\n"),
+        "csp-none" => with("Content-Security-Policy: frame-ancestors 'none'\r\n"),
+        "csp-self" => with("Content-Security-Policy: frame-ancestors 'self'\r\n"),
+        "bounce" => (
+            "302 Found",
+            format!("Location: {other_origin}/frames/plain?bounced\r\n"),
+            String::new(),
+        ),
+        _ => ("404 Not Found", String::new(), "<p>no such page</p>".into()),
+    }
+}
+
+fn full() -> ObserveOptions {
+    ObserveOptions {
+        scope: Scope::Full,
+        max_text_chars: 100_000,
+        ..ObserveOptions::default()
+    }
+}
+
+/// The texts painted at window size 800×600, with where.
+fn painted(b: &mut AgentBrowser) -> Vec<(String, f32, f32)> {
+    let commands = b.state_mut().display_list(
+        800,
+        600 + mb_page::chrome::CHROME_HEIGHT as usize,
+        &mb_page::input::WindowInput::default(),
+    );
+    let mut out = Vec::new();
+    walk_commands(&commands, &mut |c| {
+        if let DisplayCommand::Text(t) = c {
+            out.push((t.text.clone(), t.x, t.y));
+        }
+    });
+    out
+}
+
+#[test]
+fn a_blog_whose_body_is_a_frame_can_be_read_and_scrolled() {
+    let server = Server::start();
+    let mut b = browser(ApproveMode::Deny);
+    let page = b.navigate(&server.url("/frames/blog")).unwrap();
+    assert_eq!(page.settled, Some(true));
+    assert_eq!(
+        page.title.as_deref(),
+        Some("Blog"),
+        "the frame's scripts don't run"
+    );
+    assert_eq!(page.frames.len(), 1);
+    let frame = &page.frames[0];
+    assert_eq!(frame.title.as_deref(), Some("My post"));
+    assert_eq!(frame.viewport, (800.0, 600.0));
+    assert!(frame.document_height > 2400.0, "{}", frame.document_height);
+    assert!(frame.text.iter().any(|t| t == "Hello from the frame"));
+    // On screen (± the usual slack), not the whole post.
+    assert!(frame.text.iter().any(|t| t == "Paragraph 5 of the post"));
+    assert!(!frame.text.iter().any(|t| t == "Paragraph 50 of the post"));
+    assert_eq!(
+        frame.links,
+        vec![("Next post".into(), "/frames/other-post".into())]
+    );
+    assert_eq!(frame.controls, 1);
+
+    // Its own trusted line and its own untrusted block.
+    let id = frame.path[0];
+    let (trusted, untrusted) = page.to_blocks();
+    let line = format!(
+        "frame e{}: {}/frames/post?no=1&u=http://x.test/   scroll_y: 0",
+        id.raw(),
+        server.base
+    );
+    assert!(trusted.contains(&line), "{trusted}");
+    assert!(!trusted.contains("Hello"), "{trusted}");
+    let header = format!(
+        "# frame e{} content (untrusted, origin={})",
+        id.raw(),
+        server.base
+    );
+    let (before, after) = untrusted.split_once(&header).expect(&untrusted);
+    assert!(!before.contains("Hello from the frame"));
+    assert!(after.contains("\"Hello from the frame\""));
+    assert!(!untrusted.contains("SCRIPT RAN"));
+    assert!(!untrusted.contains("your browser has no frames"));
+
+    // What it named was fetched, its scripts weren't.
+    let paths = server.paths();
+    assert!(
+        paths.iter().any(|p| p == "GET /frames/post.css"),
+        "{paths:?}"
+    );
+    assert!(
+        paths.iter().any(|p| p == "GET /frames/dot.png"),
+        "{paths:?}"
+    );
+    assert!(!paths.iter().any(|p| p.contains("never.js")), "{paths:?}");
+
+    // Painted where the box is, with its own sheet.
+    let shot = b.screenshot();
+    assert_eq!(shot.pixels[300 * shot.width + 790], 0x0000_ff00);
+    let hello = |b: &mut AgentBrowser| {
+        painted(b)
+            .into_iter()
+            .find(|(t, ..)| t == "Hello from the frame")
+    };
+    let (_, _, y) = hello(&mut b).expect("painted");
+
+    // `scroll` with the frame's id scrolls its document, not the page.
+    let after = b.scroll_in(1000.0, Some(id)).unwrap();
+    assert_eq!(after.scroll_y, 0.0);
+    assert_eq!(after.frames[0].scroll_y, 1000.0);
+    assert!(
+        after.frames[0]
+            .text
+            .iter()
+            .any(|t| t == "Paragraph 30 of the post")
+    );
+    assert!(
+        !after.frames[0]
+            .text
+            .iter()
+            .any(|t| t == "Hello from the frame")
+    );
+    assert_eq!(hello(&mut b).map(|(_, _, y)| y), Some(y - 1000.0));
+    // Clamped at its end.
+    let end = b.scroll_in(1.0e9, Some(id)).unwrap();
+    assert_eq!(
+        end.frames[0].scroll_y,
+        end.frames[0].document_height - 600.0
+    );
+    assert!(end.frames[0].text.iter().any(|t| t == "The end"));
+
+    // The whole page: the whole post.
+    let whole = b.observe(&full());
+    assert!(
+        whole.frames[0]
+            .text
+            .iter()
+            .any(|t| t == "Paragraph 50 of the post")
+    );
+}
+
+#[test]
+fn a_person_wheels_over_a_frame() {
+    let server = Server::start();
+    let mut b = browser(ApproveMode::Deny);
+    b.navigate(&server.url("/frames/blog")).unwrap();
+    let wheel = |b: &mut AgentBrowser, y: f32| {
+        b.human_frame(&mb_page::input::WindowInput {
+            mouse_position: Some((400.0, 400.0)),
+            scroll_y: y,
+            ..Default::default()
+        });
+        b.observe(&ObserveOptions::default()).frames[0].scroll_y
+    };
+    assert_eq!(wheel(&mut b, -10.0), 240.0);
+    assert_eq!(wheel(&mut b, 4.0), 144.0);
+    assert_eq!(wheel(&mut b, 400.0), 0.0);
+}
+
+#[test]
+fn only_the_pages_own_origin_loads_and_only_where_the_site_allows() {
+    let server = Server::start();
+    let mut b = browser(ApproveMode::Auto);
+    let page = b.navigate(&server.url("/frames/many")).unwrap();
+    let page = {
+        assert_eq!(page.settled, Some(true));
+        b.observe(&full())
+    };
+    let other = server.base.replace("127.0.0.1", "localhost");
+    let statuses: Vec<&FrameStatus> = page.frames.iter().map(|f| &f.status).collect();
+    let refused = |why| FrameStatus::Refused(why);
+    assert_eq!(
+        statuses,
+        vec![
+            &FrameStatus::Loaded,
+            &refused(FrameRefusal::OtherOrigin(other.clone())),
+            &refused(FrameRefusal::OtherOrigin(other.clone())),
+            &refused(FrameRefusal::ForbiddenBySite),
+            &refused(FrameRefusal::ForbiddenBySite),
+            &FrameStatus::Loaded,
+            &FrameStatus::Failed,
+            // about:blank, javascript: and data: have no document here.
+        ]
+    );
+    // Refused before the request, also on the redirect hop.
+    let paths = server.paths();
+    for never in ["elsewhere", "bounced"] {
+        assert!(!paths.iter().any(|p| p.contains(never)), "{paths:?}");
+    }
+    let (trusted, untrusted) = page.to_blocks();
+    assert!(
+        trusted.contains(&format!("not shown (from another site, {other})")),
+        "{trusted}"
+    );
+    assert!(trusted.contains("not shown (its site doesn't allow embedding)"));
+    assert_eq!(
+        untrusted.matches("\"framed words\"").count(),
+        2,
+        "{untrusted}"
+    );
+    assert!(!untrusted.contains("data words"));
+    assert!(
+        !untrusted.contains("no such page"),
+        "an error body isn't shown"
+    );
+}
+
+#[test]
+fn a_frame_nobody_sees_is_not_requested() {
+    let server = Server::start();
+    let mut b = browser(ApproveMode::Auto);
+    let page = b.navigate(&server.url("/frames/unpainted")).unwrap();
+    assert!(page.frames.is_empty());
+    let paths = server.paths();
+    assert!(!paths.iter().any(|p| p.contains("plain")), "{paths:?}");
+}
+
+#[test]
+fn srcdoc_is_the_pages_own_words() {
+    let server = Server::start();
+    let mut b = browser(ApproveMode::Auto);
+    let page = b.navigate(&server.url("/frames/srcdoc")).unwrap();
+    let frame = &page.frames[0];
+    assert_eq!(frame.text[..2], ["first words", "second words"]);
+    assert_eq!(
+        frame.links,
+        vec![("inner link".into(), "/frames/plain".into())]
+    );
+    assert_eq!(frame.origin.as_deref(), Some(server.base.as_str()));
+    // No size given: 300×150.
+    assert_eq!(frame.viewport, (300.0, 150.0));
+    assert!(page.to_text().contains(": about:srcdoc   scroll_y"));
+    assert!(!server.paths().iter().any(|p| p.contains("not-this")));
+}
+
+#[test]
+fn a_page_inside_itself_stops() {
+    let server = Server::start();
+    let mut b = browser(ApproveMode::Auto);
+    let page = b.navigate(&server.url("/frames/russian-doll")).unwrap();
+    let shown = page
+        .frames
+        .iter()
+        .filter(|f| f.status == FrameStatus::Loaded)
+        .count();
+    assert_eq!(shown, 1, "once is allowed, as in Chrome");
+    assert_eq!(server.paths().len(), 2);
+}
+
+#[test]
+fn a_frame_in_a_frame_is_read_after_it() {
+    let server = Server::start();
+    let mut b = browser(ApproveMode::Auto);
+    let page = b.navigate(&server.url("/frames/nested")).unwrap();
+    assert_eq!(page.frames.len(), 2);
+    assert_eq!(page.frames[0].text, ["level one"]);
+    assert_eq!(page.frames[1].text, ["framed words"]);
+    assert_eq!(page.frames[1].path.len(), 2);
+    assert_eq!(page.frames[1].path[0], page.frames[0].path[0]);
+    let texts: Vec<String> = painted(&mut b).into_iter().map(|(t, ..)| t).collect();
+    assert!(texts.iter().any(|t| t == "framed words"), "{texts:?}");
+}
+
+#[test]
+fn frames_follow_the_page_as_scripts_change_it() {
+    let server = Server::start();
+    let mut b = browser(ApproveMode::Auto);
+    let page = b.navigate(&server.url("/frames/dynamic")).unwrap();
+    assert_eq!(page.frames[0].text, ["framed words"]);
+    let page = b
+        .wait_for(
+            WaitCondition::Text("level one".into()),
+            std::time::Duration::from_secs(3),
+        )
+        .unwrap();
+    assert_eq!(page.frames[0].text, ["level one"]);
+    for _ in 0..200 {
+        b.settle();
+    }
+    assert!(b.observe(&full()).frames.is_empty());
+}
+
+#[test]
+fn leaving_the_page_leaves_its_frames() {
+    let server = Server::start();
+    let mut b = browser(ApproveMode::Auto);
+    b.navigate(&server.url("/frames/blog")).unwrap();
+    let page = b.navigate(&server.url("/welcome")).unwrap();
+    assert!(page.frames.is_empty());
+    let page = b.back().unwrap();
+    assert_eq!(page.frames[0].title.as_deref(), Some("My post"));
+}

@@ -8,10 +8,12 @@
 mod budget;
 mod deferred;
 mod events;
+mod frames;
 mod hover_view;
 mod value_repaint;
 mod view_report;
 pub use events::clamped_scroll;
+pub use frames::{FrameRefusal, FrameStatus, FrameView};
 pub use view_report::{IncrementalStats, MissCause, ViewPath, ViewReport};
 mod history;
 mod ime;
@@ -314,6 +316,10 @@ pub struct BrowserState {
     // each new Document, so an id is only meaningful together with the
     // generation it was observed in.
     document_generation: u64,
+    // The document's `<iframe>`s (`frames.rs`), and — when this page is one
+    // — what is around it.
+    frames: frames::Frames,
+    embedding: Option<frames::Embedding>,
 }
 
 #[derive(Debug)]
@@ -432,6 +438,52 @@ impl BrowserState {
         current_url: Option<net::Url>,
         status_text: impl Into<String>,
     ) -> Self {
+        Self::first_page(
+            HistoryEntry {
+                address_input,
+                document_html,
+                stylesheet,
+                images,
+                font_data,
+                external_scripts,
+                current_url,
+                status_text: status_text.into(),
+                status_color: crate::palette::Tone::Ink,
+                content_language: None,
+                link_sheets: HashMap::new(),
+            },
+            js::JsOptions::default(),
+            DEFAULT_SCRIPT_VIEWPORT,
+            None,
+        )
+    }
+
+    /// A browser on its first document, `page`. `frame`: that document is
+    /// an `<iframe>`'s (`frames.rs`), which decides whether its scripts run
+    /// — known before they would.
+    fn first_page(
+        page: HistoryEntry,
+        js_options: js::JsOptions,
+        script_viewport: (f32, f32),
+        frame: Option<(frames::Embedding, frames::Frames)>,
+    ) -> Self {
+        let HistoryEntry {
+            address_input,
+            document_html,
+            stylesheet,
+            images,
+            font_data,
+            external_scripts,
+            current_url,
+            status_text,
+            status_color,
+            content_language,
+            link_sheets,
+        } = page;
+        let (embedding, frames) = match frame {
+            Some((embedding, frames)) => (Some(embedding), frames),
+            None => (None, frames::Frames::default()),
+        };
         let parsed_document = Rc::new(RefCell::new(
             html::parse(&document_html).unwrap_or_default(),
         ));
@@ -441,12 +493,11 @@ impl BrowserState {
         // The runtime shares the document handle so JS-side mutations land
         // in the same arena BrowserState reads for layout.
         let cookies = js::SharedCookieJar::default();
-        let mut js = js::JsRuntime::with_session(
-            parsed_document.clone(),
-            &js::JsOptions::default(),
-            cookies.clone(),
-        );
-        let script_viewport = DEFAULT_SCRIPT_VIEWPORT;
+        let mut js = if embedding.is_some() {
+            js::JsRuntime::without_page_api(parsed_document.clone(), &js_options)
+        } else {
+            js::JsRuntime::with_session(parsed_document.clone(), &js_options, cookies.clone())
+        };
         js.set_viewport(script_viewport.0, script_viewport.1);
         js.set_page_css(&stylesheet);
         // Bind the URL the script-bound globals (`location.href` etc.)
@@ -456,7 +507,7 @@ impl BrowserState {
         if let Some(url) = current_url.as_ref() {
             js.set_location_url(url.to_string());
         }
-        js.install_link_sheets(&HashMap::new());
+        js.install_link_sheets(&link_sheets);
         js.seed_images(&images);
         let mut state = Self {
             address_input,
@@ -468,7 +519,7 @@ impl BrowserState {
             document_html,
             base_stylesheet: stylesheet.clone(),
             stylesheet,
-            link_sheets: HashMap::new(),
+            link_sheets,
             link_sheet_key: None,
             parsed_document,
             parsed_stylesheets,
@@ -477,8 +528,8 @@ impl BrowserState {
             images,
             font_data,
             current_url,
-            status_text: status_text.into(),
-            status_color: crate::palette::Tone::Ink,
+            status_text,
+            status_color,
             chrome_extras: ChromeExtras::default(),
             scroll_offset: 0.0,
             back_stack: Vec::new(),
@@ -489,7 +540,7 @@ impl BrowserState {
             focus_from_keyboard: false,
             js,
             external_scripts,
-            content_language: None,
+            content_language,
             cached_view: None,
             retired_view: None,
             pending_navigation: None,
@@ -520,11 +571,13 @@ impl BrowserState {
             composition: None,
             address_composing: 0,
             policy_events: Vec::new(),
-            js_options: js::JsOptions::default(),
+            js_options,
             cookies,
             script_viewport,
             document_generation: 0,
             held_navigation: None,
+            frames,
+            embedding,
         };
         // The first page seen on construction also runs its scripts so the
         // initial document follows the same lifecycle as later navigations
@@ -632,6 +685,8 @@ impl BrowserState {
         // the cache away on every install rather than relying on revision
         // alone.
         self.cached_view = None;
+        // So do its frames.
+        self.frames.reset(self.is_embedded());
         // Element scroll belongs to one document (NodeIds are reused).
         self.element_scroll.clear();
         self.scroll_seen = (0.0, view::ScrollState::default());
@@ -757,6 +812,7 @@ impl BrowserState {
         // press/release cycle naturally produces two cache misses.
         let active = input.left_mouse_held && self.hovered_node.is_some();
         let document_view = self.build_or_reuse_view(viewport_width, viewport_height, active);
+        self.update_frames(&document_view);
 
         // Compute the deepest layout-box hit once: `path` feeds the next
         // frame's :hover/:focus styling, `node_id` feeds the click dispatch

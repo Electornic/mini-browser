@@ -475,6 +475,10 @@ pub(crate) fn is_flex_or_grid_container(node: &StyledNode) -> bool {
     is_flex_container(node) || is_grid_container(node)
 }
 
+/// An `<iframe>` with no size: 300×150 and no ratio (CSS 2.1 §10.3.2 /
+/// §10.6.2). Its document has no say in it.
+const FRAME_SIZE: (f32, f32) = (300.0, 150.0);
+
 pub(super) fn intrinsic_width(node: &StyledNode) -> Option<f32> {
     match &node.node_type {
         // Images need a visible box even when no author CSS width is provided.
@@ -500,6 +504,7 @@ pub(super) fn intrinsic_width(node: &StyledNode) -> Option<f32> {
         NodeType::Element(element) if element.tag_name == "svg" => {
             Some(properties::svg_intrinsic_size(node, element).0)
         }
+        NodeType::Element(element) if element.tag_name == "iframe" => Some(FRAME_SIZE.0),
         // A button-type `<input>` is as wide as its label (compat round 7
         // 1b — it had the 200px text-field width and painted no label).
         NodeType::Element(element) if element.tag_name == "input" => {
@@ -549,6 +554,7 @@ pub(super) fn intrinsic_height(node: &StyledNode) -> f32 {
         NodeType::Element(element) if element.tag_name == "svg" => {
             properties::svg_intrinsic_size(node, element).1
         }
+        NodeType::Element(element) if element.tag_name == "iframe" => FRAME_SIZE.1,
         // <input> is an atomic widget with no children, so its content height
         // has to come from somewhere — use the font-size so a single-line
         // text field is exactly tall enough for one glyph row. Authoring

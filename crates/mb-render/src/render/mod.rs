@@ -23,8 +23,8 @@ pub use damage::{
 };
 pub use display_list::{
     PaintContext, build_display_list, build_display_list_with_clips,
-    build_display_list_with_hidden, button_input_label, field_display_value, field_text_origin,
-    is_visibility_hidden, paint_order, transform_for, translate,
+    build_display_list_with_hidden, button_input_label, expand_frames, field_display_value,
+    field_text_origin, is_visibility_hidden, paint_order, transform_for, translate,
 };
 pub use raster::{
     clear_measure_cache, measure_text_width, measure_text_wrap, measure_text_wrap_with_family,
@@ -207,6 +207,40 @@ pub enum DisplayCommand {
     /// the clip around the pin (if any). A consumer that ignores scroll
     /// state reads it as unmoved — like a `ScrollGroup` at offset 0.
     PinGroup(crate::dom::NodeId, Vec<DisplayCommand>),
+    /// Where an `<iframe>`'s document goes (docs/iframe.md). The box only
+    /// says where: the frame's own commands are laid in at frame time
+    /// ([`expand_frames`]), outside the view cache — so a frame that loads
+    /// or scrolls never restyles, relays out or repaints the page around it.
+    /// A consumer that never expands it paints nothing there.
+    Frame(FrameSlot),
+}
+
+/// An `<iframe>` box's content area, to be filled with its document.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FrameSlot {
+    /// The `<iframe>` element.
+    pub node: crate::dom::NodeId,
+    /// The frame's viewport, CSS px (the content box — before `matrix`).
+    pub width: f32,
+    pub height: f32,
+    /// The frame viewport's coordinates → the ones this command is in.
+    pub matrix: Affine,
+}
+
+impl FrameSlot {
+    /// The content area in the command's own coordinates (a rotated one's
+    /// bounding box).
+    pub fn rect(&self) -> Rect {
+        crate::view::transformed_bounds(
+            Rect {
+                x: 0.0,
+                y: 0.0,
+                width: self.width,
+                height: self.height,
+            },
+            self.matrix,
+        )
+    }
 }
 
 /// Visit every command of `commands` in paint order, descending into
@@ -549,6 +583,10 @@ pub fn scale_display_list(commands: &[DisplayCommand], factor: f32) -> Vec<Displ
             DisplayCommand::PinGroup(pin, inner) => {
                 DisplayCommand::PinGroup(*pin, scale_display_list(inner, factor))
             }
+            DisplayCommand::Frame(slot) => DisplayCommand::Frame(FrameSlot {
+                matrix: Affine::scale(factor, factor).compose(slot.matrix),
+                ..*slot
+            }),
         })
         .collect()
 }
@@ -559,3 +597,7 @@ mod tests;
 /// Overflow clipping in paint and raster (compat round 3 step 3a).
 #[cfg(test)]
 mod clip_tests;
+
+/// `<iframe>` boxes in paint (docs/iframe.md).
+#[cfg(test)]
+mod frame_tests;

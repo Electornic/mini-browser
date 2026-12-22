@@ -256,3 +256,52 @@ fn full_span_percent_grid_saturates_finite() {
         "saturated at the cap: {widest}"
     );
 }
+
+// ---- iframes (docs/iframe.md): 300×150, no ratio, sized like a picture ----
+
+#[test]
+fn an_iframe_without_a_size_is_300_by_150_whatever_it_holds() {
+    let layout = page(
+        r#"<div>text <iframe class="a">fallback words</iframe></div>
+           <iframe class="b"></iframe><iframe class="c" width="200"></iframe>"#,
+        ".b { display: block; height: auto; } .c { display: block; }",
+        (800.0, 600.0),
+    );
+    let size = |class: &str| {
+        let r = content(&layout, class);
+        (r.width, r.height)
+    };
+    assert_eq!(size("a"), (300.0, 150.0), "inline");
+    assert_eq!(size("b"), (300.0, 150.0), "block, height: auto");
+    // No ratio: one side given leaves the other alone.
+    assert_eq!(size("c"), (200.0, 150.0), "width attribute");
+}
+
+#[test]
+fn an_iframe_takes_css_sizes_and_limits() {
+    let layout = page(
+        r#"<div class="h"><iframe class="full"></iframe></div>
+           <iframe class="max"></iframe>
+           <div class="row"><iframe class="grow"></iframe></div>
+           <div class="rel"><iframe class="abs"></iframe></div>"#,
+        ".h { height: 400px; } .full { width: 100%; height: 100%; }
+         .max { max-width: 120px; max-height: 60px; }
+         .row { display: flex; height: 200px; width: 500px; } .grow { flex: 1; }
+         .rel { position: relative; width: 600px; height: 300px; }
+         .abs { position: absolute; top: 0; left: 0; right: 0; bottom: 0; }",
+        (800.0, 600.0),
+    );
+    let size = |class: &str| {
+        let r = content(&layout, class);
+        (r.width, r.height)
+    };
+    assert_eq!(size("full").1, 400.0, "100% of a definite height");
+    assert_eq!(size("max"), (120.0, 60.0));
+    assert_eq!(
+        size("grow"),
+        (500.0, 200.0),
+        "flex grows it and stretches it"
+    );
+    // A replaced box: the insets don't stretch it (CSS 2.1 §10.3.8).
+    assert_eq!(size("abs"), (300.0, 150.0));
+}

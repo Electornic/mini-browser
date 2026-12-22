@@ -250,7 +250,7 @@ pub(super) fn is_splittable_inline(node: &StyledNode) -> bool {
         && is_inline_node(node)
         && !matches!(
             element.tag_name.as_str(),
-            "img" | "input" | "select" | "textarea" | "button" | "svg" | "br" | "wbr"
+            "img" | "iframe" | "input" | "select" | "textarea" | "button" | "svg" | "br" | "wbr"
         )
 }
 
@@ -591,6 +591,7 @@ pub(super) fn is_inline_node(node: &StyledNode) -> bool {
                 | "em"
                 | "font"
                 | "i"
+                | "iframe"
                 | "img"
                 | "ins"
                 | "kbd"
@@ -615,11 +616,17 @@ pub(super) fn is_inline_node(node: &StyledNode) -> bool {
     }
 }
 
-/// The replaced elements the layout sizes on its own (`img`, inline `svg`).
+/// The replaced elements the layout sizes on its own (`img`, inline `svg`,
+/// `iframe`).
 pub(super) fn is_replaced(node: &StyledNode) -> bool {
     matches!(&node.node_type, NodeType::Element(element)
         if element.tag_name.eq_ignore_ascii_case("img")
-            || element.tag_name.eq_ignore_ascii_case("svg"))
+            || element.tag_name.eq_ignore_ascii_case("svg")
+            || element.tag_name.eq_ignore_ascii_case("iframe"))
+}
+
+fn is_frame(node: &StyledNode) -> bool {
+    matches!(&node.node_type, NodeType::Element(element) if element.tag_name == "iframe")
 }
 
 fn is_image(node: &StyledNode) -> bool {
@@ -1271,12 +1278,16 @@ fn inline_content_size(node: &StyledNode, parent_width: f32) -> (f32, f32) {
         // follows the limited width: rust-lang.org's icons are 512px SVGs
         // under `max-width: 8rem`.
         .map(|width| {
-            if is_image(node) {
+            if is_image(node) || is_frame(node) {
                 clamp_width(node, width, parent_width)
             } else {
                 width
             }
         });
+    if let Some(width) = declared_width.filter(|_| is_frame(node)) {
+        let height = definite_height(node).unwrap_or_else(|| intrinsic_height(node));
+        return (width, clamp_height(node, height));
+    }
     // An inline replaced element takes `aspect-ratio` (step 5a); a
     // non-replaced inline box doesn't.
     let declared_height = definite_height(node).or_else(|| {

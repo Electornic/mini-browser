@@ -707,6 +707,10 @@ fn command_bottom(command: &render::DisplayCommand) -> f32 {
         render::DisplayCommand::Svg(svg) => svg.rect.y + svg.rect.height,
         render::DisplayCommand::Gradient(gradient) => gradient.rect.y + gradient.rect.height,
         render::DisplayCommand::BoxShadow(shadow) => shadow.rect.y + shadow.rect.height,
+        render::DisplayCommand::Frame(slot) => {
+            let rect = slot.rect();
+            rect.y + rect.height
+        }
         render::DisplayCommand::ClipGroup(clip, inner) => inner
             .iter()
             .map(command_bottom)
@@ -754,6 +758,7 @@ fn projected_command_bottom(command: &render::DisplayCommand, transform: render:
         render::DisplayCommand::Gradient(gradient) => gradient.rect,
         render::DisplayCommand::Svg(svg) => svg.rect,
         render::DisplayCommand::BoxShadow(shadow) => shadow.rect,
+        render::DisplayCommand::Frame(slot) => slot.rect(),
         // Inner groups should never appear in practice; treat as 0.
         render::DisplayCommand::TransformGroup(_, _)
         | render::DisplayCommand::ClipGroup(_, _)

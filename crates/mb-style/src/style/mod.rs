@@ -834,6 +834,14 @@ fn style_children(
     open: &Opened<'_>,
     child: &mut dyn FnMut(NodeId, &PropertyMap, &Rc<CustomScope>) -> StyledNode,
 ) -> Vec<StyledNode> {
+    // What stands between `<iframe>` and `</iframe>` is for browsers without
+    // frames: its text never renders (HTML §4.8.5).
+    if document
+        .element_data(node_id)
+        .is_some_and(|e| e.tag_name == "iframe")
+    {
+        return Vec::new();
+    }
     let flat_children = document.flat_children(node_id);
     let too_deep = {
         let depth = cascade.flat_depth.get() + 1;

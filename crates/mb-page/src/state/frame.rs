@@ -35,6 +35,7 @@ impl BrowserState {
             &self.frame_scroll(),
             &document_view.scrolls,
         );
+        commands = self.with_frames(commands);
         let links = view::scrolled_links(
             &document_view.links,
             &document_view.scrolls,
@@ -565,7 +566,8 @@ impl BrowserState {
         // Deferred images (4b) wake the window through the navigation
         // hook; without one, look again soon.
         // So do images a page's scripts asked for (`js/images.rs`).
-        if (self.pending_images.is_some() || self.js.has_image_downloads())
+        // So do frames' documents (`frames.rs`).
+        if (self.pending_images.is_some() || self.js.has_image_downloads() || self.frames.loading())
             && self.navigation_wake.is_none()
         {
             sooner(Duration::from_millis(16));
