@@ -2,6 +2,7 @@
 // paint commands the shell can rasterise. mb-page drives it through
 // `view::build_document_view` per frame.
 //
+//   canvas   = the bitmap a page draws on through `getContext('2d')`
 //   layout   = box-tree builder (taffy-backed; legacy block/inline/flex/grid
 //              algorithms still cover boundary cases)
 //   render   = display-list paint commands + tiny-skia / cosmic-text rasteriser
@@ -24,6 +25,7 @@ pub(crate) use mb_dom::html;
 pub(crate) use mb_dom::{dom, resource, url};
 pub(crate) use mb_style::{css, style};
 
+pub mod canvas2d;
 pub mod chrome;
 pub mod font_system;
 pub mod image_source;
