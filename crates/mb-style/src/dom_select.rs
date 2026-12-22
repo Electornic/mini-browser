@@ -514,7 +514,7 @@ fn dir_attr(elem: &ElementData) -> Option<String> {
 /// (an `<input>`/`<textarea>`'s value; otherwise descendant text, skipping
 /// `<bdi>`, `<script>`, `<style>`, `<textarea>` and elements with their own
 /// valid `dir`), ltr when none; anything else inherits; the root is ltr.
-fn direction(doc: &Document, id: NodeId) -> bool {
+pub fn direction(doc: &Document, id: NodeId) -> bool {
     let mut cur = Some(id);
     while let Some(at) = cur {
         let Some(elem) = doc.element_data(at) else {

@@ -25,17 +25,11 @@ pub enum Paint {
 impl Paint {
     /// What it draws with under the context's transform `m`, `alpha`
     /// (`globalAlpha`) applied. `None` paints nothing.
-    pub(super) fn ink(
-        &self,
-        alpha: f32,
-        smooth: bool,
-        m: &Matrix,
-        size: (u32, u32),
-    ) -> Option<Ink<'_>> {
+    pub(super) fn ink(&self, alpha: f32, smooth: bool, m: &Matrix) -> Option<Ink<'_>> {
         let mut shader = match self {
             Paint::Color(color) => Shader::SolidColor(to_skia(*color)),
             Paint::Gradient(gradient) => gradient.borrow().shader()?,
-            Paint::Pattern(pattern) => return pattern.ink(alpha, smooth, m, size),
+            Paint::Pattern(pattern) => return pattern.ink(alpha, smooth, m),
         };
         if alpha < 1.0 {
             shader.apply_opacity(alpha);
@@ -45,6 +39,14 @@ impl Paint {
             shader,
             within: None,
         })
+    }
+
+    /// How strongly it paints a colour glyph, whose colours are its own.
+    pub(super) fn strength(&self) -> f32 {
+        match self {
+            Paint::Color(color) => f32::from(color.a) / 255.0,
+            _ => 1.0,
+        }
     }
 
     /// Whether filling with it leaves the canvas readable.
