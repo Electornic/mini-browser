@@ -216,6 +216,7 @@ Rust 1.100.1 핀 (`rust-toolchain.toml` — 5.5차 5b, 2026-12-06; 앞은 1.94.1
 - [퍼센트 높이는 확정 포함 블록 높이 기준](docs/gotchas/layout.md#퍼센트-높이는-확정-포함-블록-높이-기준-호환성-3차-1p) — 레이아웃 코드에서 `height`/`min-height`/`max-height` 를 `length_value(node, "height", <폭>)` 로 읽지 말 것 — `definite_height(node)`/`height_value`/`clamp_height`(`layout/properties.rs`)를 쓴다.
 - [상자 트리는 레이아웃 입구에서 한 번 손질한다 — `display: contents`·블록을 품은 인라인](docs/gotchas/layout.md#상자-트리는-레이아웃-입구에서-한-번-손질한다--display-contents블록을-품은-인라인-호환성-4차-3a3b)
 - [인라인 런은 펼쳐진다](docs/gotchas/layout.md#인라인-런은-펼쳐진다) — 블록 흐름 부모의 연속된 인라인 수준 자식(텍스트·`span`·`label`·`input`·`button`…)은 `inline::group_block_children` 가 런으로 묶어 줄 상자로 배치한다.
+- [float 는 블록 서식 맥락의 것](docs/gotchas/layout.md#float-는-블록-서식-맥락의-것-wpt-wpt-floats-2026-12-22) — BFC 를 만드는 상자의 내용은 `floats::with_context` 안에서 배치하고 float 바닥까지 `auto` 높이를 늘린다. 맥락을 안 만드는 블록은 float 를 품지 않는다.
 - [공백은 두 군데서 접힌다](docs/gotchas/layout.md#공백은-두-군데서-접힌다-wpt-wpt-whitespace-2026-12-19) — 노드 안은 `collapsed_text`, 노드를 넘는 줄 첫머리·끝·경계 접기는 `line_flow::Packer`. 접히는 공백에 `char::is_whitespace`(`&nbsp;` 포함) 금지 — `layout::is_document_white_space`.
 - [생성 콘텐츠 = 이름 + 레이아웃 사본의 상자](docs/gotchas/layout.md#생성-콘텐츠--이름--레이아웃-사본의-상자-호환성-4차-5c-1--5차-4a)
 - [float 폭과 줄바꿈](docs/gotchas/layout.md#float-폭과-줄바꿈-호환성-3차-3d)
