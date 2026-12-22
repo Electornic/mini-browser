@@ -33,7 +33,7 @@
 
 use crate::{dom::NodeType, style::StyledNode};
 
-use super::block::FloatBox;
+use super::block::{FloatBox, FloatRoom};
 use super::floats::{self, FIT_EPSILON};
 use super::inline::{
     is_forced_break, is_inline_node, is_splittable_inline, layout_forced_break, layout_grid_item,
@@ -75,6 +75,10 @@ enum Item<'a> {
     /// A float placed beside this line. No part of it: it takes no width
     /// and adds no height.
     Float(LayoutBox),
+    /// A float that goes below this line. It stays where the content has
+    /// it (its inline ancestors move and hold it), and gets its place once
+    /// the line has its height.
+    LowerFloat(LayoutBox, FloatRoom),
     /// The start / end of an element the line boxes flow through.
     Open(&'a StyledNode, Edges),
     Close(&'a StyledNode),
@@ -169,9 +173,9 @@ struct Packer<'a> {
     narrowed: bool,
     /// The height the current line is known to need.
     height: f32,
-    /// Floats that didn't fit beside the current line: they go below it,
-    /// before the next.
-    waiting: Vec<FloatBox>,
+    /// The current line holds floats that didn't fit beside it: they go
+    /// below it, before the next.
+    waiting: bool,
     indent: f32,
 }
 
@@ -245,7 +249,7 @@ impl<'a> Packer<'a> {
 
     /// Whether a line from here down can be narrower than the container.
     fn beside_floats(&self) -> bool {
-        !self.waiting.is_empty() || floats::any_below(self.line_y)
+        self.waiting || floats::any_below(self.line_y)
     }
 
     fn push(&mut self, item: Item<'a>, width: f32) {
@@ -254,7 +258,11 @@ impl<'a> Packer<'a> {
             // still collapses with one after it (§4.1.1), and a line that
             // holds only element edges so far still starts at the next
             // text (§4.1.2 ignores inline box boundaries).
-            Item::Open(..) | Item::Close(..) | Item::Break(_) | Item::Float(_) => {}
+            Item::Open(..)
+            | Item::Close(..)
+            | Item::Break(_)
+            | Item::Float(_)
+            | Item::LowerFloat(..) => {}
             // Text that collapsed to nothing is not content: the line
             // still starts after it (§4.1.2 removes spaces at its start).
             Item::Text { text: Some(t), .. } if t.is_empty() => {}
@@ -321,9 +329,7 @@ impl<'a> Packer<'a> {
                 .add(line, self.left, self.width, self.line_y, self.indent);
         }
         self.height = 0.0;
-        for float in std::mem::take(&mut self.waiting) {
-            self.placed.boxes.push(float.place(self.line_y));
-        }
+        self.waiting = false;
         if let Some(cleared) = self
             .break_clears
             .take()
@@ -403,12 +409,15 @@ impl<'a> Packer<'a> {
     /// and 6).
     fn float(&mut self, node: &'a StyledNode) {
         let float = FloatBox::lay_out(node, self.line_y, self.placed.content_x, self.base);
-        let beside = self.waiting.is_empty()
+        let room = float.room();
+        let beside = !self.waiting
             && (!self.has_content
-                || (float.width <= self.room() + self.trailing_space_width() + FIT_EPSILON
-                    && float.top_at(self.line_y) <= self.line_y));
+                || (room.width <= self.room() + self.trailing_space_width() + FIT_EPSILON
+                    && room.top_at(self.line_y) <= self.line_y));
         if !beside {
-            self.waiting.push(float);
+            let (laid, room) = float.unplaced();
+            self.push(Item::LowerFloat(laid, room), 0.0);
+            self.waiting = true;
             return;
         }
         let laid = float.place(self.line_y);
@@ -426,7 +435,7 @@ impl<'a> Packer<'a> {
         for item in self.current.items.iter().rev() {
             let (node, text, width) = match item {
                 Item::Text { node, text, width } => (node, text, width),
-                Item::Close(_) | Item::Float(_) => continue,
+                Item::Close(_) | Item::Float(_) | Item::LowerFloat(..) => continue,
                 _ => break,
             };
             let text = match (text, &node.node_type) {
@@ -714,7 +723,10 @@ impl<'a> Packer<'a> {
 fn trim_line_end(line: &mut Line<'_>) {
     for item in line.items.iter_mut().rev() {
         let Item::Text { node, text, width } = item else {
-            if matches!(item, Item::Close(_) | Item::Break(_) | Item::Float(_)) {
+            if matches!(
+                item,
+                Item::Close(_) | Item::Break(_) | Item::Float(_) | Item::LowerFloat(..)
+            ) {
                 continue;
             }
             return;
@@ -848,7 +860,7 @@ pub(super) fn layout_lines(
         width: content_width,
         narrowed: false,
         height: 0.0,
-        waiting: Vec::new(),
+        waiting: false,
         indent,
     };
     packer.fit(0.0);
@@ -877,7 +889,8 @@ impl<'a> PlacedLines<'a> {
         self.count == 0
     }
 
-    /// Places `line` at `line_y` in the `width` from `left`; its height.
+    /// Places `line` at `line_y` in the `width` from `left`, and the floats
+    /// that waited for its end below it; its height.
     fn add(&mut self, line: Line<'a>, left: f32, width: f32, line_y: f32, indent: f32) -> f32 {
         let offset = match self.align {
             super::inline::InlineAlign::Left => 0.0,
@@ -893,6 +906,7 @@ impl<'a> PlacedLines<'a> {
             frames: Vec::new(),
             top: Vec::new(),
         };
+        let mut lower: Vec<(Vec<usize>, FloatRoom)> = Vec::new();
         for &(node, edges) in &self.open {
             placer.open(node, edges, false);
         }
@@ -912,6 +926,10 @@ impl<'a> PlacedLines<'a> {
                     self.open.pop();
                 }
                 Item::Float(laid) => placer.add(laid, None),
+                Item::LowerFloat(laid, room) => {
+                    lower.push((placer.next_path(), room));
+                    placer.add(laid, None);
+                }
                 Item::Atom {
                     node,
                     wrap_at,
@@ -949,11 +967,23 @@ impl<'a> PlacedLines<'a> {
             .iter()
             .map(|(child, _)| height_on_line(child))
             .fold(0.0, f32::max);
+        let before = self.boxes.len();
         for (mut child, shift) in placer.top {
             if let Some(dy) = shift {
                 super::shift_layout_subtree(&mut child, 0.0, dy);
             }
             self.boxes.push(child);
+        }
+        for (path, room) in lower {
+            let (dx, dy) = room.take(line_y + line_height);
+            let mut path = path.into_iter();
+            let mut at = path.next().and_then(|i| self.boxes.get_mut(before + i));
+            for i in path {
+                at = at.and_then(|b| b.children.get_mut(i));
+            }
+            if let Some(float) = at {
+                super::shift_layout_subtree(float, dx, dy);
+            }
         }
         line_height
     }
@@ -1083,6 +1113,14 @@ impl<'a> Placer<'a> {
         };
         apply_relative_offset(&mut element, frame.node, self.base);
         self.add(element, None);
+    }
+
+    /// Where the next box added will be once its frames are closed: its
+    /// index among the line's top-level boxes, then in each element.
+    fn next_path(&self) -> Vec<usize> {
+        std::iter::once(self.top.len())
+            .chain(self.frames.iter().map(|frame| frame.children.len()))
+            .collect()
     }
 
     fn add(&mut self, child: LayoutBox, shift: Option<f32>) {

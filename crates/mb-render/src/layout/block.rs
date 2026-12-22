@@ -616,6 +616,12 @@ pub(super) fn layout_float(
 /// A float laid out, not placed yet: its size decides where it goes.
 pub(super) struct FloatBox {
     laid: LayoutBox,
+    room: FloatRoom,
+}
+
+/// What a float laid out but not placed yet asks of the place it goes to.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct FloatRoom {
     /// Where it was laid out (its margin box's corner).
     at: (f32, f32),
     /// Its margin box's size (a relative offset doesn't count).
@@ -654,32 +660,50 @@ impl FloatBox {
             content_width,
             float_width(child, content_width),
         );
-        Self {
+        let room = FloatRoom {
             at: (x, y),
             width: outer_rect(&laid).width,
             height: bottom - y,
-            laid,
             floats_right,
             left,
             right,
             clears: floats::clears(child),
-        }
+        };
+        Self { laid, room }
     }
 
     /// Places it at `cursor_y` or below and records it in the context.
     pub(super) fn place(self, cursor_y: f32) -> LayoutBox {
+        let (dx, dy) = self.room.take(cursor_y);
+        let mut laid = self.laid;
+        if dx != 0.0 || dy != 0.0 {
+            shift_layout_subtree(&mut laid, dx, dy);
+        }
+        laid
+    }
+
+    pub(super) fn room(&self) -> FloatRoom {
+        self.room
+    }
+
+    /// The box where it was laid out, for a caller that moves it itself
+    /// once [`FloatRoom::take`] says where to.
+    pub(super) fn unplaced(self) -> (LayoutBox, FloatRoom) {
+        (self.laid, self.room)
+    }
+}
+
+impl FloatRoom {
+    /// Takes the place at `cursor_y` or below in the context; how far the
+    /// box moves to it from where it was laid out.
+    pub(super) fn take(self, cursor_y: f32) -> (f32, f32) {
         let mut y = floats::float_top(cursor_y);
         if let Some(cleared) = self.clears.and_then(|sides| floats::cleared(sides, y)) {
             y = cleared;
         }
         let (x, y) = floats::find_place(self.floats_right, self.width, y, self.left, self.right);
         floats::add(self.floats_right, x, y, self.width, self.height);
-        let (dx, dy) = (x - self.at.0, y - self.at.1);
-        let mut laid = self.laid;
-        if dx != 0.0 || dy != 0.0 {
-            shift_layout_subtree(&mut laid, dx, dy);
-        }
-        laid
+        (x - self.at.0, y - self.at.1)
     }
 
     /// Where it would go at `cursor_y`: its top.
