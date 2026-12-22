@@ -275,21 +275,23 @@ float 실패를 원인별로 묶다가 나왔다: **`<br>` 이 줄을 바꾸지 
 
 | 폴더 | 테스트 | PASS | FAIL | BLANK | TIMEOUT | 통과율 | `wpt-br` |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| `css/css-flexbox` | 1,028 | 526 | 481 | 16 | 5 | 51.2% | 50.9% |
+| `css/css-flexbox` | 1,028 | 527 | 480 | 16 | 5 | 51.3% | 50.9% |
 | `css/CSS2/box-display` | 120 | 91 | 29 | 0 | 0 | 75.8% | 75.8% |
-| `css/CSS2/floats` | 132 | 86 | 46 | 0 | 0 | 65.2% | 22.7% |
-| `css/CSS2/normal-flow` | 753 | 567 | 186 | 0 | 0 | 75.3% | 74.5% |
-| 합계 | 2,033 | **1,270** | 742 | 16 | 5 | **62.5%** | 59.3% |
+| `css/CSS2/floats` | 132 | 87 | 45 | 0 | 0 | 65.9% | 22.7% |
+| `css/CSS2/normal-flow` | 753 | 569 | 184 | 0 | 0 | 75.6% | 74.5% |
+| 합계 | 2,033 | **1,274** | 738 | 16 | 5 | **62.7%** | 59.3% |
 
-새로 통과 65, 새로 깨짐 0. 남은 float 46 중 16개는 표 칸(`<td>`)이 자식을 블록 흐름이 아니라 한 줄씩 쌓는 것이 원인이다(`floats-wrap-bfc-00*` — 테스트가 표 안에 있다). 아래 `wpt-table-cells`.
+새로 통과 69, 새로 깨짐 0. 남은 float 45 중 16개는 표 칸(`<td>`)이 자식을 블록 흐름이 아니라 한 줄씩 쌓는 것이 원인이다(`floats-wrap-bfc-00*` — 테스트가 표 안에 있다). 아래 `wpt-table-cells`.
 
 **레이아웃 캐시**: 흐름 자식의 기록(`reuse::Record`)에 그 자식이 물어본 가장 높은 자리와 남긴 float 가 붙는다. 앞의 float 가 닿지 않을 때만 지난 상자를 가져오고, 남긴 float 를 맥락에 되돌려 놓는다. float 가 구역을 넘나드는 페이지의 무작위 80 프레임이 전체 배치와 같은지 테스트로 지킨다.
+
+**맥북에서 다시 잰 뒤**(clien·kowiki): 줄어드는 상자의 폭을 셀 때 float 는 `display` 와 상관없이 블록으로 잰다 — `<span>` float 의 `min-width` 를 안 세서, 그만큼 좁아진 상자 안에서 `nowrap` 글이 둘째 줄로 밀렸다. 접혀 사라지는 공백만 든 블록(`<div>\n</div>`)은 줄을 안 만든다(높이 0, main 은 한 줄 높이).
 
 **absolute 상자의 폭**: float 안에 absolute 상자만 있으면 그 float 의 폭은 0 이다. 1패스는 absolute 상자를 부모 폭에 맞춰서 글이 글자마다 쪼개졌다 — 2패스가 포함 블록의 폭으로 다시 배치한다(`absolute::widen_squeezed`).
 
 **안 하는 것**: 옆에 안 들어가 내려간 상자가 float 와의 여백 겹침을 끊는 것(`new-fc-separates-from-float-2`·`-3`), 높이가 다른 자리를 찾는 다시 배치는 두 겹까지만(`MAX_NESTED_RETRIES`), `shape-outside`, 세로 쓰기·rtl.
 
-**기본 폴더 밖**(2026-12-22, 레이아웃에 닿는 폴더 14,133개를 main 과 비교): 새로 통과 88, 새로 깨짐 6. 처음에는 더 깨졌고 그것으로 찾은 것 — `contain: layout`/`paint`·`container-type`·다단(`columns`)도 서식 맥락을 만든다, `clear` 로 내려간 빈 상자와 겹친 여백은 부모 안에 남는다, `line-height: 0` 인 줄도 위아래 여백을 가른다. 남은 6개는 우리가 안 하는 기능이라 main 에서 우연히 맞던 것 3개(다단 나누기 `multicol-fill-balance-036`·`widows-orphans-021`, `margin-trim` `multicol-spanner-003`), Ahem 글꼴을 이름으로 못 고르는 것 1개(`pre-float-001`), 둘 다 흰 그림이라 BLANK 가 된 것 1개(`max-content-with-float-scrollable-descendant` — 높이 0 이 맞다), 혼자 돌리면 통과하는 오락가락 1개(`fieldset-element-001`)다.
+**기본 폴더 밖**(2026-12-22, 레이아웃에 닿는 폴더 14,133개를 main 과 비교): 새로 통과 103, 새로 깨짐 7. 처음에는 더 깨졌고 그것으로 찾은 것 — `contain: layout`/`paint`·`container-type`·다단(`columns`)도 서식 맥락을 만든다, `clear` 로 내려간 빈 상자와 겹친 여백은 부모 안에 남는다, `line-height: 0` 인 줄도 위아래 여백을 가른다. 남은 7개는 우리가 안 하는 기능이라 main 에서 우연히 맞던 것 4개(다단 나누기 `multicol-fill-balance-036`·`widows-orphans-021`, `margin-trim` `multicol-spanner-003`, 오른쪽 `sticky` `position-sticky-margins-003`), Ahem 글꼴을 이름으로 못 고르는 것 1개(`pre-float-001`), 둘 다 흰 그림이라 BLANK 가 된 것 1개(`max-content-with-float-scrollable-descendant` — 높이 0 이 맞다), 혼자 돌리면 통과하는 오락가락 1개(`text-overflow-string-in-textarea-focused`)다.
 
 **실사이트 영향**: 이번 묶음 중 가장 크다. 정보 상자·그림을 float 로 둔 본문(위키류), 옛 2단 배치(본문 `overflow: hidden` + float 사이드바), clearfix 없이 float 만 든 목록에서 줄바꿈·상자 폭·페이지 높이가 달라진다(Chrome 쪽으로). clearfix 없이 float 가 새는 페이지는 부모 높이가 줄어 뒤 내용이 올라온다 — Chrome 도 그렇다.
 
@@ -297,17 +299,17 @@ float 실패를 원인별로 묶다가 나왔다: **`<br>` 이 줄을 바꾸지 
 
 `floats-wrap-bfc-00*` 를 보다 찾았다: **표 칸이 자식을 하나씩 따로 쌓았다.** `<td>글 <b>굵게</b> 글</td>` 이 세 줄이었고 칸 안의 float 는 세로로 쌓였다. 칸은 자기 서식 맥락이 있는 블록 상자(CSS 2.1 §17.5.3)라, 이제 열이 정한 폭에서 inline-block 과 같은 내용 배치(인라인 줄·블록 흐름·플렉스·float)를 쓴다(`table::layout_table_cell` → `inline::layout_flex_item_at_width`). `position: relative` 인 칸도 이제 옮겨진다.
 
-칸 안의 글이 이제 `text-align` 을 따르므로 `<th>` 의 기본 가운데 정렬도 브라우저처럼 고쳤다: 표에서 물려받은 정렬이 있으면 그것을 쓴다(`table { text-align: left }` 인 위키 정보 상자). 기본 폴더 밖 14,133개는 main 보다 새로 통과 113, 새로 깨짐 6(위 `wpt-floats` 절의 6개).
+칸 안의 글이 이제 `text-align` 을 따르므로 `<th>` 의 기본 가운데 정렬도 브라우저처럼 고쳤다: 표에서 물려받은 정렬이 있으면 그것을 쓴다(`table { text-align: left }` 인 위키 정보 상자). 기본 폴더 밖 14,133개는 main 보다 새로 통과 129, 새로 깨짐 8(위 `wpt-floats` 절의 7개, 오락가락 하나 더).
 
 같이 고친 것: **꽉 찬 줄 뒤의 공백 하나가 빈 줄을 만들었다**(`<b 폭 100%></b> </div>`). 줄 끝의 접히는 공백은 매달린다(CSS Text 3 §4.1.2) — 새 줄을 열지 않는다.
 
 | 폴더 | 테스트 | PASS | FAIL | BLANK | TIMEOUT | 통과율 | `wpt-floats` |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| `css/css-flexbox` | 1,028 | 527 | 480 | 16 | 5 | 51.3% | 51.2% |
+| `css/css-flexbox` | 1,028 | 528 | 479 | 16 | 5 | 51.4% | 51.3% |
 | `css/CSS2/box-display` | 120 | 95 | 25 | 0 | 0 | 79.2% | 75.8% |
-| `css/CSS2/floats` | 132 | 96 | 36 | 0 | 0 | 72.7% | 65.2% |
-| `css/CSS2/normal-flow` | 753 | 567 | 186 | 0 | 0 | 75.3% | 75.3% |
-| 합계 | 2,033 | **1,285** | 727 | 16 | 5 | **63.2%** | 62.5% |
+| `css/CSS2/floats` | 132 | 97 | 35 | 0 | 0 | 73.5% | 65.9% |
+| `css/CSS2/normal-flow` | 753 | 569 | 184 | 0 | 0 | 75.6% | 75.6% |
+| 합계 | 2,033 | **1,289** | 723 | 16 | 5 | **63.4%** | 62.7% |
 
 새로 통과 15, 새로 깨짐 0. 표 자체(칸 병합의 세로 쪽·`<caption>`·`auto` 폭 표의 줄여 맞춤·칸의 `vertical-align`)는 그대로다.
 

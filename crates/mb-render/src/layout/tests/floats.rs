@@ -460,3 +460,27 @@ fn fit_content_and_tables_take_the_room_beside_a_float() {
         assert_eq!(corner(&layout, "a"), at, "{max_width}");
     }
 }
+
+#[test]
+fn white_space_alone_makes_no_line() {
+    // As tall as with no white space, whichever path lays it out: a parent
+    // of no height held a child 19px tall.
+    let css = "ul, .pre { margin: 0; } .pre { white-space: pre; }";
+    for float in [
+        "",
+        r#"<div style="float: left; width: 9px; height: 9px"></div>"#,
+    ] {
+        let layout = legacy(
+            &format!(
+                "{float}<div class=\"o\">\n<div class=\"k\">\n<!-- - -->\t</div>\n</div>\
+                 <div class=\"m\"><div class=\"h\"></div><ul class=\"u\">\n\n</ul></div>\
+                 <div class=\"pre\"> </div>"
+            ),
+            css,
+        );
+        for class in ["o", "k", "m", "u"] {
+            assert_eq!(height_of(&layout, class), 0.0, "{class} {float:?}");
+        }
+        assert!(height_of(&layout, "pre") > 0.0, "{float:?}");
+    }
+}

@@ -119,7 +119,7 @@ fn breakable_text(node: &StyledNode) -> bool {
 /// Leading white space a wrapped line drops: `normal` / `nowrap` text,
 /// one row tall. Not under `pre*` — preserved spaces stay, and a `pre-line`
 /// box keeps the rows its newlines give it.
-fn collapsible_text(node: &StyledNode) -> bool {
+pub(super) fn collapsible_text(node: &StyledNode) -> bool {
     match node.value("white-space") {
         None => true,
         Some(crate::css::Value::Keyword(kw)) => kw == "normal" || kw == "nowrap",
@@ -221,7 +221,7 @@ impl<'a> Packer<'a> {
     fn has_room(&self, width: f32, height: f32) -> bool {
         let band = self.band(height);
         let line = band.map_or(self.base, |band| band.width());
-        self.current.width + width <= line
+        self.current.width + width <= line + FIT_EPSILON
     }
 
     /// The room between the floats for the current line at `height` or its
@@ -773,7 +773,7 @@ impl<'a> Packer<'a> {
         let before = self.line_so_far();
         self.fit(super::inline::inline_line_height_px(node));
         let mut w = super::inline::inline_total_size(node, self.base).width;
-        if self.has_content && self.current.width + w > self.width {
+        if self.has_content && self.current.width + w > self.width + FIT_EPSILON {
             self.break_line_before(before);
             self.fit(super::inline::inline_line_height_px(node));
         }

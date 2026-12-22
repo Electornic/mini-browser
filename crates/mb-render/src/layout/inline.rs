@@ -437,6 +437,19 @@ pub(super) fn uses_inline_flow(node: &StyledNode) -> bool {
     {
         return false;
     }
+    // White space that collapses away makes no line either (CSS 2.1
+    // §9.2.2.1): `<div>\n</div>` is as empty as `<div></div>`. A list item
+    // keeps its marker's line.
+    if !node.children.is_empty()
+        && !matches!(node.value("display"), Some(Value::Keyword(keyword)) if keyword == "list-item")
+        && node.children.iter().all(|child| {
+            is_display_none(child)
+                || (super::is_layout_whitespace_text(child)
+                    && super::line_flow::collapsible_text(child))
+        })
+    {
+        return false;
+    }
     // Inline flow only kicks in when all visible **in-flow** children are
     // inline-ish. `display: none` siblings are invisible to flow detection —
     // a hidden <script> alongside inline text should not flip the parent
@@ -779,7 +792,9 @@ fn compute_inline_total_size(node: &StyledNode, parent_width: f32) -> Rect {
     if is_forced_break(node) {
         return layout_forced_break(node, 0.0, 0.0).dimensions.content;
     }
-    if is_inline_block(node) {
+    // A float is laid out as a block, its width shrunk to fit whatever its
+    // `display` (`float_width`): `min-width` holds for a floated `<span>`.
+    if is_inline_block(node) || has_float(node) {
         return inline_block_outer_size(node, parent_width);
     }
     let margin = edge_sizes(node, "margin", parent_width);
