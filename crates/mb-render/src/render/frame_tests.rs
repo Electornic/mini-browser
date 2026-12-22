@@ -2,7 +2,9 @@
 
 use crate::{css, html, layout, layout::Rect, render, style};
 
-use super::{Affine, Color, DisplayCommand, FrameSlot, expand_frames, rasterize, walk_commands};
+use super::{
+    Affine, Color, DisplayCommand, FrameSlot, expand_frames, frame_slots, rasterize, walk_commands,
+};
 
 const RED: Color = Color {
     r: 255,
@@ -18,7 +20,9 @@ fn display_list(body: &str, css_source: &str) -> Vec<DisplayCommand> {
     let styled = style::style_tree(&document, root, &[stylesheet]);
     let layout = layout::layout_tree_with_viewport(&styled, 400.0, Some(300.0));
     let images = std::collections::HashMap::new();
-    render::build_display_list(&layout, &render::PaintContext::empty(&images))
+    let (clips, scrolls) = layout::compute_clips_and_scrolls(&layout);
+    let ctx = render::PaintContext::empty(&images);
+    render::build_display_list_with_hidden(&layout, &ctx, &clips, &scrolls).0
 }
 
 fn slots(commands: &[DisplayCommand]) -> Vec<FrameSlot> {
@@ -163,4 +167,35 @@ fn a_frame_without_a_document_paints_nothing() {
     );
     let slot = slots(&commands)[0];
     assert_eq!(slot.matrix, Affine::IDENTITY);
+}
+
+#[test]
+fn how_much_of_a_frame_can_show() {
+    let shows = |body: &str, css: &str| {
+        let slots = frame_slots(&display_list(body, css));
+        assert!(slots.len() <= 1);
+        slots.first().map(|(_, size)| *size)
+    };
+    let css = "iframe { display: block; width: 200px; height: 100px }";
+    let boxed = "<div><iframe></iframe></div>";
+    let with = |extra: &str| shows(boxed, &format!("{css} {extra}"));
+    assert_eq!(with(""), Some((200.0, 100.0)));
+    assert_eq!(
+        with("div { width: 1px; height: 1px; overflow: hidden }"),
+        Some((1.0, 1.0))
+    );
+    assert_eq!(
+        with("iframe { transform: scale(0.5) }"),
+        Some((100.0, 50.0))
+    );
+    assert_eq!(
+        with("iframe { position: absolute; left: -500px }"),
+        Some((0.0, 100.0))
+    );
+    // Below the fold of a scroll box: it can be scrolled to, so its port's
+    // size counts, not where it is now.
+    assert_eq!(
+        with("div { width: 150px; height: 80px; overflow: auto } iframe { margin-top: 400px }"),
+        Some((150.0, 80.0))
+    );
 }

@@ -319,6 +319,9 @@ pub struct BrowserState {
     // The document's `<iframe>`s (`frames.rs`), and — when this page is one
     // — what is around it.
     frames: frames::Frames,
+    /// How long an agent's frames wait for a page's `<iframe>` documents,
+    /// all of them together (`frames.rs`).
+    pub frame_patience: std::time::Duration,
     embedding: Option<frames::Embedding>,
 }
 
@@ -577,6 +580,7 @@ impl BrowserState {
             document_generation: 0,
             held_navigation: None,
             frames,
+            frame_patience: frames::MAX_WAIT,
             embedding,
         };
         // The first page seen on construction also runs its scripts so the

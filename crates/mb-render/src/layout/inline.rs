@@ -1285,7 +1285,9 @@ fn inline_content_size(node: &StyledNode, parent_width: f32) -> (f32, f32) {
             }
         });
     if let Some(width) = declared_width.filter(|_| is_frame(node)) {
-        let height = definite_height(node).unwrap_or_else(|| intrinsic_height(node));
+        let height = definite_height(node)
+            .or_else(|| ratio_content_height(node, width, parent_width))
+            .unwrap_or_else(|| intrinsic_height(node));
         return (width, clamp_height(node, height));
     }
     // An inline replaced element takes `aspect-ratio` (step 5a); a

@@ -282,9 +282,11 @@ fn an_iframe_takes_css_sizes_and_limits() {
     let layout = page(
         r#"<div class="h"><iframe class="full"></iframe></div>
            <iframe class="max"></iframe>
+           <div><iframe class="ratio"></iframe></div>
            <div class="row"><iframe class="grow"></iframe></div>
            <div class="rel"><iframe class="abs"></iframe></div>"#,
         ".h { height: 400px; } .full { width: 100%; height: 100%; }
+         .ratio { width: 100%; max-width: 640px; aspect-ratio: 16/9; }
          .max { max-width: 120px; max-height: 60px; }
          .row { display: flex; height: 200px; width: 500px; } .grow { flex: 1; }
          .rel { position: relative; width: 600px; height: 300px; }
@@ -297,6 +299,7 @@ fn an_iframe_takes_css_sizes_and_limits() {
     };
     assert_eq!(size("full").1, 400.0, "100% of a definite height");
     assert_eq!(size("max"), (120.0, 60.0));
+    assert_eq!(size("ratio"), (640.0, 360.0), "a responsive embed");
     assert_eq!(
         size("grow"),
         (500.0, 200.0),

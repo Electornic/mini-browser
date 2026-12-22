@@ -260,6 +260,97 @@ pub fn walk_commands<'a>(commands: &'a [DisplayCommand], f: &mut impl FnMut(&'a 
     }
 }
 
+/// Every [`DisplayCommand::Frame`] of a page's (unscrolled) `commands` in
+/// paint order, with how much of it (width, height) can show on the page:
+/// after its transforms and the clips around it. What a scroll container or
+/// a pin holds moves at frame time, so of the clips outside one only their
+/// size counts. Zero for what lies wholly above or left of the page, where
+/// nothing scrolls to.
+pub fn frame_slots(commands: &[DisplayCommand]) -> Vec<(FrameSlot, (f32, f32))> {
+    let mut out = Vec::new();
+    collect_frame_slots(commands, Reach::default(), &mut out);
+    out
+}
+
+/// What the groups around a command leave of it.
+#[derive(Clone, Copy)]
+struct Reach {
+    /// The clip in the page's coordinates, while it doesn't move.
+    clip: Option<Rect>,
+    /// The smallest port around it.
+    most: (f32, f32),
+    /// Inside a `TransformGroup`: its matrix.
+    matrix: Affine,
+    /// Inside a scroll container or a pin.
+    moves: bool,
+}
+
+impl Default for Reach {
+    fn default() -> Self {
+        Self {
+            clip: None,
+            most: (f32::INFINITY, f32::INFINITY),
+            matrix: Affine::IDENTITY,
+            moves: false,
+        }
+    }
+}
+
+fn collect_frame_slots(
+    commands: &[DisplayCommand],
+    reach: Reach,
+    out: &mut Vec<(FrameSlot, (f32, f32))>,
+) {
+    let overlap = |a: Rect, b: Rect| {
+        let (x, y) = (a.x.max(b.x), a.y.max(b.y));
+        Rect {
+            x,
+            y,
+            width: ((a.x + a.width).min(b.x + b.width) - x).max(0.0),
+            height: ((a.y + a.height).min(b.y + b.height) - y).max(0.0),
+        }
+    };
+    for command in commands {
+        match command {
+            DisplayCommand::Frame(slot) => {
+                let mut rect = crate::view::transformed_bounds(slot.rect(), reach.matrix);
+                if !reach.moves && (rect.x + rect.width <= 0.0 || rect.y + rect.height <= 0.0) {
+                    rect.width = 0.0;
+                }
+                if let Some(clip) = reach.clip {
+                    rect = overlap(rect, clip);
+                }
+                out.push((
+                    *slot,
+                    (rect.width.min(reach.most.0), rect.height.min(reach.most.1)),
+                ));
+            }
+            DisplayCommand::ClipGroup(clip, inner) => {
+                let clip = reach.clip.map_or(*clip, |outer| overlap(outer, *clip));
+                let clip = Some(clip);
+                collect_frame_slots(inner, Reach { clip, ..reach }, out);
+            }
+            DisplayCommand::ScrollGroup(_, inner) | DisplayCommand::PinGroup(_, inner) => {
+                let most = reach.clip.map_or(reach.most, |clip| {
+                    (reach.most.0.min(clip.width), reach.most.1.min(clip.height))
+                });
+                let reach = Reach {
+                    clip: None,
+                    most,
+                    moves: true,
+                    ..reach
+                };
+                collect_frame_slots(inner, reach, out);
+            }
+            DisplayCommand::TransformGroup(matrix, inner) => {
+                let matrix = reach.matrix.compose(*matrix);
+                collect_frame_slots(inner, Reach { matrix, ..reach }, out);
+            }
+            _ => {}
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ShadowCommand {
     pub rect: Rect,

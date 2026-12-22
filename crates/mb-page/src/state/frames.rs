@@ -23,7 +23,7 @@
 // When: the agent's browser (and tests, the probe) waits for the frames in
 // the frame that first shows them, like the images and scripts of a page —
 // what an observation holds must not depend on how fast a worker was. A
-// window (`progressive_load`) paints meanwhile.
+// person's frame (any window) paints meanwhile.
 
 use std::cell::Cell;
 use std::collections::BTreeMap;
@@ -54,8 +54,18 @@ const MAX_LIVE: usize = 20;
 /// frame new URLs stops here.
 const MAX_LOADS: usize = 64;
 /// How long the agent's browser waits for frames before it goes on without
-/// them (they still come in when they arrive).
-const MAX_WAIT: Duration = Duration::from_secs(10);
+/// them (they still come in when they arrive): all the waits of one page,
+/// frames inside frames and reloads included.
+pub(super) const MAX_WAIT: Duration = Duration::from_secs(10);
+
+/// What an `<iframe>`'s attributes ask for, as written. Resolved once, when
+/// they first say it (HTML "process the iframe attributes"): a later
+/// `pushState` moves the page's URL, not the frame's.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Asked {
+    Src(String),
+    Srcdoc(String),
+}
 
 /// Where a frame's document comes from.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -89,11 +99,11 @@ pub enum FrameStatus {
 /// One `<iframe>` with a document to load.
 #[derive(Debug)]
 struct Frame {
-    source: Source,
+    asked: Asked,
     status: FrameStatus,
     pending: Option<mpsc::Receiver<Loaded>>,
-    /// The agent's browser already waited `MAX_WAIT` for it once.
-    overdue: bool,
+    /// The page shows its box now (not hidden, not clipped away).
+    shown: bool,
     page: Option<Box<BrowserState>>,
     /// This frame's content as of the last frame painted, in its viewport's
     /// coordinates.
@@ -113,6 +123,8 @@ enum Loaded {
 struct Budget {
     live: Rc<()>,
     loads: Cell<usize>,
+    /// How long frames were waited for so far (up to `BrowserState::frame_patience`).
+    waited: Cell<Duration>,
 }
 
 /// The frames of one page.
@@ -143,8 +155,16 @@ impl Frames {
 /// What a frame's page knows of the pages around it.
 #[derive(Debug, Clone)]
 pub(super) struct Embedding {
-    /// The documents' URLs, the nearest first.
-    ancestors: Vec<Url>,
+    /// The documents around it, the nearest first.
+    ancestors: Vec<Ancestor>,
+    /// This page came from `srcdoc`: its URL is the one around it.
+    srcdoc: bool,
+}
+
+#[derive(Debug, Clone)]
+struct Ancestor {
+    url: Url,
+    srcdoc: bool,
 }
 
 /// A frame as the agent layer reads it.
@@ -159,13 +179,14 @@ pub struct FrameView<'a> {
 }
 
 impl BrowserState {
-    /// The page's frames that have a document to show, in `NodeId` order.
+    /// The frames the page shows (as of the last frame), in `NodeId` order.
     pub fn frames(&self) -> impl Iterator<Item = FrameView<'_>> {
-        self.frames.by_node.iter().map(|(&node, frame)| FrameView {
+        let shown = self.frames.by_node.iter().filter(|(_, frame)| frame.shown);
+        shown.map(|(&node, frame)| FrameView {
             node,
             status: &frame.status,
             page: frame.page.as_deref(),
-            srcdoc: matches!(frame.source, Source::Srcdoc(_)),
+            srcdoc: matches!(frame.asked, Asked::Srcdoc(_)),
         })
     }
 
@@ -189,15 +210,11 @@ impl BrowserState {
     /// ones it newly shows, take in the ones that arrived, drop the ones
     /// whose element is gone, and lay out what shows.
     pub(super) fn update_frames(&mut self, view: &DocumentView) {
-        let mut slots: Vec<FrameSlot> = Vec::new();
-        render::walk_commands(&view.commands, &mut |command| {
-            if let DisplayCommand::Frame(slot) = command
-                && slot.width > MIN_SIDE
-                && slot.height > MIN_SIDE
-            {
-                slots.push(*slot);
-            }
-        });
+        let slots: Vec<FrameSlot> = render::frame_slots(&view.commands)
+            .into_iter()
+            .filter(|(_, (width, height))| *width > MIN_SIDE && *height > MIN_SIDE)
+            .map(|(slot, _)| slot)
+            .collect();
         if slots.is_empty() && self.frames.by_node.is_empty() {
             return;
         }
@@ -207,15 +224,21 @@ impl BrowserState {
                 .by_node
                 .retain(|&node, _| document.is_connected(node));
         }
+        for frame in self.frames.by_node.values_mut() {
+            frame.shown = false;
+        }
         for slot in &slots {
-            let source = self.frame_source(slot.node);
-            let known = self.frames.by_node.get(&slot.node).map(|f| &f.source);
-            if known == source.as_ref() {
+            let asked = self.frame_asks(slot.node);
+            if let Some(frame) = self.frames.by_node.get_mut(&slot.node)
+                && Some(&frame.asked) == asked.as_ref()
+                // (One refused for the limit gets its turn when others go.)
+                && frame.status != FrameStatus::Refused(FrameRefusal::Limit)
+            {
+                frame.shown = true;
                 continue;
             }
             self.frames.by_node.remove(&slot.node);
-            if let Some(source) = source {
-                let frame = self.start_frame(source, slot);
+            if let Some(frame) = asked.and_then(|asked| self.start_frame(asked, slot)) {
                 self.frames.by_node.insert(slot.node, frame);
             }
         }
@@ -224,6 +247,7 @@ impl BrowserState {
             if let Some(frame) = self.frames.by_node.get_mut(&slot.node)
                 && let Some(page) = &mut frame.page
             {
+                page.input_from_agent = self.input_from_agent;
                 frame.commands = page.paint_as_frame(slot);
             }
         }
@@ -238,19 +262,24 @@ impl BrowserState {
         })
     }
 
-    /// What `<iframe>` `node` asks for now. `None`: nothing to load — no
-    /// `src`, `about:blank`, or a scheme frames don't take (`javascript:`,
-    /// `data:`, `blob:`).
-    fn frame_source(&self, node: NodeId) -> Option<Source> {
+    /// What `<iframe>` `node` asks for now. `None`: nothing.
+    fn frame_asks(&self, node: NodeId) -> Option<Asked> {
         let document = self.parsed_document.borrow();
         let attributes = &document.element_data(node)?.attributes;
         if let Some(markup) = attributes.get("srcdoc") {
-            return Some(Source::Srcdoc(markup.clone()));
+            return Some(Asked::Srcdoc(markup.clone()));
         }
         let src = attributes.get("src")?.trim();
-        if src.is_empty() {
-            return None;
-        }
+        (!src.is_empty()).then(|| Asked::Src(src.to_string()))
+    }
+
+    /// `None`: nothing to load — `about:blank`, or a scheme frames don't
+    /// take (`javascript:`, `data:`, `blob:`).
+    fn frame_source(&self, asked: &Asked) -> Option<Source> {
+        let src = match asked {
+            Asked::Srcdoc(markup) => return Some(Source::Srcdoc(markup.clone())),
+            Asked::Src(src) => src,
+        };
         // (`resolve_href` takes any `://` for an absolute URL — a query may
         // hold one.)
         match &self.current_url {
@@ -261,26 +290,31 @@ impl BrowserState {
         .map(Source::Url)
     }
 
-    fn start_frame(&mut self, source: Source, slot: &FrameSlot) -> Frame {
-        let refused = |source, why| Frame {
-            source,
-            status: FrameStatus::Refused(why),
+    fn start_frame(&mut self, asked: Asked, slot: &FrameSlot) -> Option<Frame> {
+        let source = self.frame_source(&asked)?;
+        let mut frame = Frame {
+            asked,
+            status: FrameStatus::Loading,
             pending: None,
-            overdue: false,
+            shown: true,
             page: None,
             commands: Vec::new(),
             _ticket: None,
         };
-        let ancestors = self.frame_ancestors();
+        let around = self.frame_ancestors();
+        let ancestors: Vec<Url> = around.iter().map(|a| a.url.clone()).collect();
         if let Source::Url(url) = &source {
             if !ancestors.first().is_some_and(|page| same_origin(page, url)) {
                 let origin = origin_of(url);
-                return refused(source, FrameRefusal::OtherOrigin(origin));
+                frame.status = FrameStatus::Refused(FrameRefusal::OtherOrigin(origin));
+                return Some(frame);
             }
-            let around = ancestors.iter().filter(|a| same_document(a, url)).count();
-            // Once is allowed, as in Chrome.
-            if around > 1 {
-                return refused(source, FrameRefusal::Limit);
+            // Once is allowed, as in Chrome. (A `srcdoc` document's URL is
+            // borrowed: it is not that page again.)
+            let same = |a: &&Ancestor| !a.srcdoc && same_document(&a.url, url);
+            if around.iter().filter(same).count() > 1 {
+                frame.status = FrameStatus::Refused(FrameRefusal::Limit);
+                return Some(frame);
             }
         }
         let budget = &self.frames.budget;
@@ -289,10 +323,11 @@ impl BrowserState {
             || Rc::strong_count(&budget.live) > MAX_LIVE
             || budget.loads.get() >= MAX_LOADS
         {
-            return refused(source, FrameRefusal::Limit);
+            frame.status = FrameStatus::Refused(FrameRefusal::Limit);
+            return Some(frame);
         }
         budget.loads.set(budget.loads.get() + 1);
-        let ticket = Rc::clone(&budget.live);
+        frame._ticket = Some(Rc::clone(&budget.live));
 
         let options = LoadOptions {
             defer_images: false,
@@ -301,33 +336,31 @@ impl BrowserState {
         };
         let (sender, receiver) = mpsc::channel();
         let wake = self.navigation_wake.clone();
-        let job = source.clone();
         async_runtime::handle().spawn_blocking(move || {
-            let _ = sender.send(load_frame(job, &ancestors, options));
+            let _ = sender.send(load_frame(source, &ancestors, options));
             if let Some(hook) = wake {
                 hook.call();
             }
         });
-        Frame {
-            source,
-            status: FrameStatus::Loading,
-            pending: Some(receiver),
-            overdue: false,
-            page: None,
-            commands: Vec::new(),
-            _ticket: Some(ticket),
-        }
+        frame.pending = Some(receiver);
+        Some(frame)
     }
 
-    /// The URLs of the documents a frame of this page sits in.
-    fn frame_ancestors(&self) -> Vec<Url> {
+    /// The documents a frame of this page sits in.
+    fn frame_ancestors(&self) -> Vec<Ancestor> {
+        let own = self.current_url.clone().map(|url| Ancestor {
+            url,
+            srcdoc: self.embedding.as_ref().is_some_and(|e| e.srcdoc),
+        });
         let around = self.embedding.iter().flat_map(|e| e.ancestors.iter());
-        self.current_url.iter().chain(around).cloned().collect()
+        own.into_iter().chain(around.cloned()).collect()
     }
 
-    /// Take in the loads that arrived.
+    /// Take in the loads that arrived — in the agent's frames, waiting for
+    /// them. A person's frame never waits: it paints on a window's thread.
     fn receive_frames(&mut self, slots: &[FrameSlot]) {
-        let deadline = (!self.progressive_load).then(|| Instant::now() + MAX_WAIT);
+        let budget = Rc::clone(&self.frames.budget);
+        let waits = self.input_from_agent;
         let waiting: Vec<NodeId> = self
             .frames
             .by_node
@@ -342,21 +375,18 @@ impl BrowserState {
             let Some(receiver) = &frame.pending else {
                 continue;
             };
-            let received = match deadline {
-                Some(deadline) if !frame.overdue => {
-                    receiver.recv_timeout(deadline.saturating_duration_since(Instant::now()))
-                }
-                _ => receiver.try_recv().map_err(|error| match error {
-                    mpsc::TryRecvError::Empty => mpsc::RecvTimeoutError::Timeout,
-                    mpsc::TryRecvError::Disconnected => mpsc::RecvTimeoutError::Disconnected,
-                }),
+            let patience = if waits && frame.shown {
+                self.frame_patience.saturating_sub(budget.waited.get())
+            } else {
+                Duration::ZERO
             };
+            let started = Instant::now();
+            // (With no patience left, what is already there still counts.)
+            let received = receiver.recv_timeout(patience);
+            budget.waited.set(budget.waited.get() + started.elapsed());
             let loaded = match received {
                 Ok(loaded) => loaded,
-                Err(mpsc::RecvTimeoutError::Timeout) => {
-                    frame.overdue = true;
-                    continue;
-                }
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
                     Loaded::Document(Box::new(Err("frame worker disconnected".into())))
                 }
@@ -373,7 +403,8 @@ impl BrowserState {
             match document {
                 Ok(document) => {
                     let size = slots.iter().find(|slot| slot.node == node);
-                    let page = self.frame_page_from(document, size);
+                    let srcdoc = matches!(frame.asked, Asked::Srcdoc(_));
+                    let page = self.frame_page_from(document, size, srcdoc);
                     if let Some(frame) = self.frames.by_node.get_mut(&node) {
                         frame.page = Some(Box::new(page));
                         frame.status = FrameStatus::Loaded;
@@ -388,9 +419,15 @@ impl BrowserState {
         }
     }
 
-    fn frame_page_from(&self, loaded: LoadedDocument, slot: Option<&FrameSlot>) -> BrowserState {
+    fn frame_page_from(
+        &self,
+        loaded: LoadedDocument,
+        slot: Option<&FrameSlot>,
+        srcdoc: bool,
+    ) -> BrowserState {
         let embedding = Embedding {
             ancestors: self.frame_ancestors(),
+            srcdoc,
         };
         let frames = Frames {
             by_node: BTreeMap::new(),
@@ -416,6 +453,7 @@ impl BrowserState {
         );
         page.address_bar_focused = false;
         page.progressive_load = self.progressive_load;
+        page.frame_patience = self.frame_patience;
         page.navigation_wake = self.navigation_wake.clone();
         page
     }

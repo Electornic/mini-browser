@@ -63,7 +63,12 @@ pub(super) fn route(path: &str, other_origin: &str) -> (&'static str, String, St
              <iframe width=1 height=1 src=/frames/plain?pixel></iframe>\
              <iframe style='display:none' src=/frames/plain?none></iframe>\
              <iframe style='visibility:hidden' src=/frames/plain?hidden></iframe>\
-             <iframe style='opacity:0' src=/frames/plain?clear></iframe></body></html>",
+             <iframe style='opacity:0' src=/frames/plain?clear></iframe>\
+             <div style='width:1px;height:1px;overflow:hidden'>\
+             <iframe width=300 height=100 src=/frames/plain?clipped></iframe></div>\
+             <iframe style='transform:scale(0)' src=/frames/plain?scaled></iframe>\
+             <iframe style='position:absolute;left:-9999px' src=/frames/plain?left></iframe>\
+             </body></html>",
         ),
         "srcdoc" => html(
             "<html><body><iframe srcdoc=\"<p>first words</p><p>second words</p>\
@@ -84,6 +89,30 @@ pub(super) fn route(path: &str, other_origin: &str) -> (&'static str, String, St
              document.body.appendChild(f);\
              setTimeout(function () { f.src = '/frames/nested-2'; }, 2000);\
              setTimeout(function () { f.remove(); }, 4000);</script></body></html>",
+        ),
+        "push" => html(
+            "<html><body><iframe src=plain></iframe><script>setTimeout(function () {\
+             history.pushState({}, '', '/other/dir/x'); }, 2000);</script></body></html>",
+        ),
+        "tabs" => html(
+            "<html><body><div id=tab><iframe src=/frames/plain></iframe></div><script>\
+             setTimeout(function () { document.getElementById('tab').style.visibility = 'hidden'; },\
+             2000);</script></body></html>",
+        ),
+        "srcdoc-self" => html(
+            "<html><body><iframe width=400 height=300 srcdoc=\"<p>in</p>\
+             <iframe src='/frames/srcdoc-self'></iframe>\"></iframe></body></html>",
+        ),
+        "hang" => {
+            std::thread::sleep(std::time::Duration::from_secs(6));
+            with("")
+        }
+        "hold" => html("<html><body><iframe src=/frames/hang></iframe></body></html>"),
+        "holds" => html(
+            "<html><body><iframe src=/frames/hold?1></iframe><iframe src=/frames/hold?2></iframe>\
+             <iframe id=f src=/frames/hang?0></iframe>\
+             <div onmousedown=\"document.getElementById('f').src = '/frames/hang?1'\">press</div>\
+             </body></html>",
         ),
         "plain" => with(""),
         "deny" => with("X-Frame-Options: DENY\r\n"),
@@ -376,4 +405,71 @@ fn leaving_the_page_leaves_its_frames() {
     assert!(page.frames.is_empty());
     let page = b.back().unwrap();
     assert_eq!(page.frames[0].title.as_deref(), Some("My post"));
+}
+
+#[test]
+fn a_frames_url_is_resolved_once() {
+    let server = Server::start();
+    let mut b = browser(ApproveMode::Auto);
+    b.navigate(&server.url("/frames/push")).unwrap();
+    let _ = b.wait_for(
+        WaitCondition::Text("never".into()),
+        std::time::Duration::from_secs(4),
+    );
+    let page = b.observe(&full());
+    assert_eq!(page.url.as_deref(), Some(&*server.url("/other/dir/x")));
+    assert_eq!(page.frames[0].text, ["framed words"]);
+    assert_eq!(server.paths(), ["GET /frames/push", "GET /frames/plain"]);
+}
+
+#[test]
+fn a_frame_hidden_after_it_loaded_is_not_read() {
+    let server = Server::start();
+    let mut b = browser(ApproveMode::Auto);
+    let page = b.navigate(&server.url("/frames/tabs")).unwrap();
+    assert_eq!(page.frames[0].text, ["framed words"]);
+    let _ = b.wait_for(
+        WaitCondition::Text("never".into()),
+        std::time::Duration::from_secs(4),
+    );
+    assert!(b.observe(&full()).frames.is_empty());
+}
+
+#[test]
+fn a_srcdoc_document_is_not_the_page_again() {
+    let server = Server::start();
+    let mut b = browser(ApproveMode::Auto);
+    let page = b.navigate(&server.url("/frames/srcdoc-self")).unwrap();
+    // The page, its srcdoc, the page once more, its srcdoc.
+    assert_eq!(server.paths().len(), 2);
+    let loaded = page
+        .frames
+        .iter()
+        .filter(|f| f.status == FrameStatus::Loaded);
+    assert_eq!(loaded.count(), 3);
+}
+
+#[test]
+fn slow_frames_hold_the_agent_up_once_and_a_person_never() {
+    let server = Server::start();
+    let mut b = browser(ApproveMode::Auto);
+    b.state_mut().frame_patience = std::time::Duration::from_secs(1);
+    let started = std::time::Instant::now();
+    let page = b.navigate(&server.url("/frames/holds")).unwrap();
+    let took = started.elapsed();
+    // One second for all of them, not one each (nor again when a frame's
+    // `src` moves on).
+    assert!(took < std::time::Duration::from_secs(3), "{took:?}");
+    assert!(page.to_text().contains("not shown (still loading)"));
+    let press = page.text.iter().position(|t| t == "press");
+    assert!(press.is_some(), "the page itself is there: {:?}", page.text);
+    let started = std::time::Instant::now();
+    b.state_mut()
+        .js
+        .execute("document.getElementById('f').src = '/frames/hang?2'")
+        .unwrap();
+    b.human_frame(&mb_page::input::WindowInput::default());
+    b.observe(&full());
+    let took = started.elapsed();
+    assert!(took < std::time::Duration::from_secs(1), "{took:?}");
 }
