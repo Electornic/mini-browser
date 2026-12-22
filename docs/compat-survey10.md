@@ -233,3 +233,16 @@ ruliweb(광고 태그)·kakaomap(`sdk.js` 로더)은 `document.write` 가 없어
 - URL 로 반영하는 속성: `src`(`script`·`img`·`iframe`·`frame`·`embed`·`audio`·`video`·`source`·`track`·`input`), `<base href>`, `<form action>`(없으면 문서 주소). 게터만 문서 URL 에 대어 푼 값으로 바꾸고(풀리지 않으면 날 값), 세터는 그대로(스크립트 삽입 감싸기가 거는 자리). `<a>`·`<area>`·`<link>` 의 `href` 는 원래 풀었다. `<base>` 는 엔진 어디서도 쓰지 않으니 기준은 문서 URL.
 
 테스트 +3(`tests/script_loading.rs`, Codex 1–3차 포함).
+
+### 위키 Appearance 패널 — grid 줄 높이 고침 (2026-12-22 — 사용자 "PR 만들어줘")
+
+맥북 확인(main 93c7dd6): enwiki 의 `.mw-body` 는 template areas grid(엔진 자체 grid 레이아웃)이고, 오른쪽 칸(`.vector-column-end`, 패널이 든 곳)이 제목·도구·본문 줄에 걸친다. 패널은 오른쪽 칸 안에 제대로 있었지만 제목 줄이 495px 로 늘어 본문이 그만큼 내려갔다. 원인: 줄 높이 계산(4단계)이 여러 줄에 걸친 아이템의 높이를 시작 줄에 다 넣었다.
+
+`survey10-grid-row-span`:
+
+- 한 줄짜리 아이템이 먼저 줄 높이를 정하고, 여러 줄에 걸친 아이템은 걸친 줄들이 모자란 만큼만 더한다(걸친 줄 수가 적은 것부터).
+- 모자란 높이는 걸친 내용 크기 줄(`auto`·`min-content` 등)에 똑같이 나눈다. `fr` 줄에 걸치면, 높이가 정해지지 않은 grid 에서는 그 `fr` 줄들에 비중대로 주고, 높이가 정해진 grid 에서는 아무 줄에도 주지 않는다(`fr` 줄이 남은 자리를 가짐).
+- 열 쪽(1·2단계)은 여전히 걸친 아이템을 시작 열에만 센다 — 이번 증상과 무관해서 그대로 둠.
+
+kowiki 는 grid 가 아예 없어 원인이 다르다(캐시에 grid CSS 가 없거나 규칙이 안 맞음). 맥북 확인 요청서로 따로 본다. 테스트 +3.
+

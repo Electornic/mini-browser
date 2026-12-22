@@ -498,3 +498,95 @@ fn grid_template_areas_dot_skips_cells_for_auto_flow() {
     assert_eq!(filler.dimensions.content.x, 50.0);
     assert_eq!(filler.dimensions.content.y, 0.0);
 }
+
+#[test]
+fn grid_sidebar_spanning_an_fr_row_leaves_the_title_row_alone() {
+    // enwiki's `.mw-body` (survey 10 s10-7): a right column spans the
+    // title, toolbar and `1fr` content rows. Its height used to go into
+    // the title row, pushing the article down by the sidebar's height.
+    // In an auto-height grid the `fr` row takes what the sidebar lacks.
+    let styled = styled_root(
+        r#"<div id="g">
+                <div class="t"></div>
+                <div class="tb"></div>
+                <div class="c"></div>
+                <div class="end"></div>
+            </div>"#,
+        r#"
+                #g {
+                    display: grid;
+                    grid-template-columns: 200px 100px;
+                    grid-template-rows: min-content min-content 1fr;
+                    grid-template-areas: 'title end' 'toolbar end' 'content end';
+                    width: 300px;
+                }
+                .t { grid-area: title; height: 30px; }
+                .tb { grid-area: toolbar; height: 20px; }
+                .c { grid-area: content; height: 100px; }
+                .end { grid-area: end; height: 500px; }
+            "#,
+    );
+    let layout = layout_tree(&styled, 800.0);
+    let ys: Vec<f32> = layout.children[..3]
+        .iter()
+        .map(|b| b.dimensions.content.y)
+        .collect();
+    assert_eq!(ys, vec![0.0, 30.0, 50.0]);
+    assert_eq!(layout.children[3].dimensions.content.y, 0.0);
+    // The content row grew to 450 so the three rows cover the sidebar.
+    assert_eq!(layout.dimensions.content.height, 500.0);
+}
+
+#[test]
+fn grid_row_span_over_auto_rows_splits_what_they_lack() {
+    // Rows 20 + 20 from the single-row items; the 100px item spanning both
+    // adds the 60 they lack, 30 to each (css-grid-1 §12.5), not 80 to the
+    // first row. (The line name keeps the grid on the engine's own grid
+    // layout, as enwiki's template areas do; taffy lays out a plain one.)
+    let styled = styled_root(
+        r#"<div id="g">
+                <div class="span"></div>
+                <div class="b"></div>
+                <div class="c"></div>
+            </div>"#,
+        r#"
+                #g { display: grid; grid-template-columns: [a] 100px 100px; width: 200px; }
+                .span { grid-row: 1 / span 2; height: 100px; }
+                .b { height: 20px; }
+                .c { height: 20px; }
+            "#,
+    );
+    let layout = layout_tree(&styled, 800.0);
+    assert_eq!(layout.children[1].dimensions.content.y, 0.0);
+    assert_eq!(layout.children[2].dimensions.content.y, 50.0);
+    assert_eq!(layout.dimensions.content.height, 100.0);
+}
+
+#[test]
+fn grid_row_span_over_an_fr_row_of_a_fixed_height_grid_adds_nothing() {
+    // A definite-height grid: the `fr` row takes the free space, and an
+    // item spanning it doesn't size any row (it overflows). The line name
+    // keeps the engine's own grid layout.
+    let styled = styled_root(
+        r#"<div id="g">
+                <div class="span"></div>
+                <div class="b"></div>
+                <div class="c"></div>
+            </div>"#,
+        r#"
+                #g {
+                    display: grid;
+                    grid-template-columns: [a] 100px 100px;
+                    grid-template-rows: auto 1fr;
+                    height: 200px;
+                    width: 200px;
+                }
+                .span { grid-row: 1 / span 2; height: 400px; }
+                .b { height: 20px; }
+                .c { height: 20px; }
+            "#,
+    );
+    let layout = layout_tree(&styled, 800.0);
+    assert_eq!(layout.children[2].dimensions.content.y, 20.0);
+    assert_eq!(layout.dimensions.content.height, 200.0);
+}

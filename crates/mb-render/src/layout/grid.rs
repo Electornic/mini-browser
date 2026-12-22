@@ -57,8 +57,10 @@ pub(super) fn layout_grid_children<'a>(
     //   3: lay every item out across its spanned columns — stretched to the
     //      span unless it has its own width (grid items stretch); a measured
     //      item that already fits is reused instead of laid out again.
-    //   4: rows — natural heights per row, `grid-template-rows`, row gaps;
-    //      shift items down and grow them to cover their rows.
+    //   4: rows — natural heights per row (a row-spanning item adds only
+    //      what its rows lack, never to an `fr` row of a definite-height
+    //      grid), `grid-template-rows`, row gaps; shift items down and grow
+    //      them to cover their rows.
     //
     // Out-of-flow children skip the grid entirely — they sit at the container
     // origin and the absolute reposition pass at the tree root moves them to
@@ -241,20 +243,34 @@ pub(super) fn layout_grid_children<'a>(
         boxes[box_idx] = Some(item);
     }
 
-    // Pass 4: natural row heights = max(item outer height) per row, with
-    // spanned items contributing to row_start only.
+    // Pass 4: natural row heights = max(item outer height) per row. An
+    // item in one row sets that row's natural height; an item spanning
+    // rows only adds what the spanned rows still lack (css-grid-1 §12.5
+    // step 3–4, simplified): to the content-sized rows it crosses, split
+    // evenly — or, in an auto-height grid, to the `fr` rows it crosses (the
+    // "find the size of an fr" of §12.7.1 with an indefinite space). In a
+    // grid of definite height an item crossing an `fr` row adds nothing:
+    // the `fr` rows take the free space. Before this, a spanning item put
+    // its whole height into its first row, so a sidebar spanning a title
+    // row and an `fr` content row stretched the title row (enwiki's
+    // Appearance panel, docs/compat-survey10.md s10-7).
     let n_rows = cell_assignments
         .iter()
         .map(|&(area, _, _)| area.row_end)
         .max()
         .unwrap_or(0);
+    let item_height = |box_idx: usize| {
+        boxes[box_idx]
+            .as_ref()
+            .map_or(0.0, |b: &LayoutBox| outer_rect(b).height)
+    };
     let mut natural_row_heights = vec![0.0_f32; n_rows];
     for &(area, box_idx, _) in &cell_assignments {
-        let h = boxes[box_idx]
-            .as_ref()
-            .map_or(0.0, |b| outer_rect(b).height);
-        if h > natural_row_heights[area.row_start] {
-            natural_row_heights[area.row_start] = h;
+        if area.row_end - area.row_start <= 1 {
+            let h = item_height(box_idx);
+            if h > natural_row_heights[area.row_start] {
+                natural_row_heights[area.row_start] = h;
+            }
         }
     }
 
@@ -262,14 +278,66 @@ pub(super) fn layout_grid_children<'a>(
     // step 1p) — `None` when auto.
     let container_explicit_height = containing_block_height();
     let row_gaps = row_gap * n_rows.saturating_sub(1) as f32;
-    let row_heights = resolve_tracks(
-        &row_axis.tracks,
-        &row_axis.calcs,
-        n_rows,
-        &natural_row_heights,
-        container_explicit_height.map(|h| (h - row_gaps).max(0.0)),
-        container_explicit_height,
-    );
+    let row_available = container_explicit_height.map(|h| (h - row_gaps).max(0.0));
+    let resolve_rows = |natural: &[f32]| {
+        resolve_tracks(
+            &row_axis.tracks,
+            &row_axis.calcs,
+            n_rows,
+            natural,
+            row_available,
+            container_explicit_height,
+        )
+    };
+    let mut row_heights = resolve_rows(&natural_row_heights);
+    // Spanning items, fewest rows first (§12.5 step 3 goes by span count).
+    let mut spanning: Vec<(GridArea, usize)> = cell_assignments
+        .iter()
+        .filter(|&&(area, _, _)| area.row_end - area.row_start > 1)
+        .map(|&(area, box_idx, _)| (area, box_idx))
+        .collect();
+    spanning.sort_by_key(|&(area, _)| area.row_end - area.row_start);
+    for (area, box_idx) in spanning {
+        let rows = area.row_start..area.row_end;
+        let track = |i: usize| row_axis.tracks.get(i).copied().unwrap_or(TrackSize::Auto);
+        let flex: Vec<(usize, f32)> = rows
+            .clone()
+            .filter_map(|i| flex_weight(&track(i)).map(|w| (i, w)))
+            .collect();
+        let have = span_size(
+            &row_heights,
+            row_gap,
+            &vec![false; n_rows],
+            area.row_start,
+            area.row_end,
+        );
+        let lack = item_height(box_idx) - have;
+        if lack <= 0.0 {
+            continue;
+        }
+        if !flex.is_empty() {
+            if row_available.is_some() {
+                continue;
+            }
+            let weights: f32 = flex.iter().map(|&(_, w)| w).sum();
+            if weights <= 0.0 {
+                continue;
+            }
+            for &(i, w) in &flex {
+                natural_row_heights[i] = row_heights[i] + lack * w / weights;
+            }
+        } else {
+            let grow: Vec<usize> = rows.filter(|&i| sizes_to_content(&track(i))).collect();
+            if grow.is_empty() {
+                continue;
+            }
+            let share = lack / grow.len() as f32;
+            for &i in &grow {
+                natural_row_heights[i] = row_heights[i] + share;
+            }
+        }
+        row_heights = resolve_rows(&natural_row_heights);
+    }
     let no_collapse = vec![false; n_rows];
     let row_offsets = track_offsets(&row_heights, row_gap, &no_collapse);
     for &(area, box_idx, child) in &cell_assignments {
@@ -806,6 +874,15 @@ fn sizes_to_content(track: &TrackSize) -> bool {
         }
         TrackSize::FitContent(_) => true,
         TrackSize::Length(_, _) | TrackSize::Fraction(_) | TrackSize::Calc(_) => false,
+    }
+}
+
+/// A flexible track's `fr` weight (`1fr`, `minmax(<min>, 2fr)`), `None`
+/// for any other track.
+fn flex_weight(track: &TrackSize) -> Option<f32> {
+    match track {
+        TrackSize::Fraction(w) | TrackSize::MinMax(_, TrackBreadth::Fraction(w)) => Some(*w),
+        _ => None,
     }
 }
 
