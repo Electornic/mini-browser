@@ -559,6 +559,47 @@ fn a_tainted_canvas_cannot_be_exported_through_a_lookalike() {
 }
 
 #[test]
+fn text_direction_is_the_computed_one() {
+    // Whether `text`, at its start, runs left from the point.
+    let rtl = |css: &str, around: &str, canvas: &str| {
+        let mut browser = page(&format!(
+            "<html><head><style>{css}</style></head><body><div {around}>\
+             <p><canvas id='c' {canvas}>\u{5d0}</canvas></p></div><script>\
+             var x = document.getElementById('c').getContext('2d');</script></body></html>"
+        ));
+        let source = "var m = x.measureText('ab'); (m.actualBoundingBoxLeft > m.width / 2) + ''";
+        run(&mut browser, source) == r#""true""#
+    };
+    assert!(rtl("canvas { direction: rtl }", "", ""));
+    assert!(rtl("div { direction: rtl }", "", ""));
+    assert!(rtl("", "style='direction: RTL'", ""));
+    assert!(rtl("", "dir='RTL'", ""));
+    assert!(rtl("", "", "dir='auto'"));
+    assert!(rtl(
+        "p { direction: ltr } canvas { direction: rtl }",
+        "",
+        ""
+    ));
+    // The style is over the attribute, and the nearest over the rest.
+    assert!(!rtl("div { direction: ltr }", "dir='rtl'", ""));
+    assert!(!rtl("div { direction: rtl }", "", "dir='ltr'"));
+    assert!(!rtl("@media print { div { direction: rtl } }", "", ""));
+    assert!(!rtl("", "style='flex-direction: row'", ""));
+
+    // A sheet that comes later counts too.
+    let mut browser = page(
+        "<html><body><canvas id='c'></canvas><script>\
+         var x = document.getElementById('c').getContext('2d');\
+         function left() { var m = x.measureText('ab');\
+           return m.actualBoundingBoxLeft > m.width / 2; }</script></body></html>",
+    );
+    let source = "var out = [left()], s = document.createElement('style');\
+         s.textContent = 'body { direction: rtl }'; document.body.appendChild(s);\
+         out.push(left()); s.remove(); out.push(left()); out.join()";
+    assert_eq!(run(&mut browser, source), r#""false,true,false""#);
+}
+
+#[test]
 fn an_images_cross_origin_is_its_attribute() {
     let mut b = page("<html><body><p></p></body></html>");
     assert_eq!(

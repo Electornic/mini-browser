@@ -164,29 +164,6 @@ fn slot(which: u32) -> PaintSlot {
     }
 }
 
-/// Whether `direction: inherit` is right to left for a canvas whose text
-/// asks: the nearest `dir`.
-fn inherited_rtl(store: &CanvasStore, document: &Document, node: NodeId) -> bool {
-    if store
-        .get(node)
-        .is_none_or(|canvas| !canvas.state.text.inherits_direction())
-    {
-        return false;
-    }
-    let mut at = Some(node);
-    while let Some(id) = at {
-        let dir = document
-            .element_data(id)
-            .and_then(|element| element.attributes.get("dir"));
-        match dir.map(|dir| dir.to_ascii_lowercase()).as_deref() {
-            Some("rtl") => return true,
-            Some("ltr" | "auto") => return false,
-            _ => at = document.flat_parent(id),
-        }
-    }
-    false
-}
-
 /// The script side of a canvas whose size was written: its context starts
 /// over.
 pub(super) fn reset_context(ctx: &Ctx<'_>, id: u32) {
@@ -312,6 +289,7 @@ pub(super) fn register_canvas(
     let document = dom.clone();
     let view = viewport.clone();
     let font_styles = styles.clone();
+    let direction_styles = styles.clone();
     let color_of = Rc::new(move |id: u32, text: &str| -> Option<Color> {
         if !text.trim().eq_ignore_ascii_case("currentcolor") {
             return parse_color(text);
@@ -414,14 +392,25 @@ pub(super) fn register_canvas(
             }
         }),
     )?;
-    let store = canvases.clone();
+    // Right to left by `direction: inherit`, for a canvas that has it.
     let document = dom.clone();
+    let view = viewport.clone();
+    let inherited_rtl = Rc::new(move |store: &CanvasStore, node: NodeId| -> bool {
+        store
+            .get(node)
+            .is_some_and(|canvas| canvas.state.text.inherits_direction())
+            && direction_styles
+                .borrow_mut()
+                .is_rtl(&document.borrow(), view.get(), node)
+    });
+    let store = canvases.clone();
+    let inherited = inherited_rtl.clone();
     api.set(
         "measure",
         Func::from(move |id: u32, text: String| -> Vec<f64> {
             let node = NodeId::from_raw(id);
             let mut store = store.borrow_mut();
-            let rtl = inherited_rtl(&store, &document.borrow(), node);
+            let rtl = inherited(&store, node);
             let Some(m) = store.measure_text(node, &text, rtl) else {
                 return vec![0.0; 12];
             };
@@ -546,7 +535,7 @@ pub(super) fn register_canvas(
         Func::from(
             move |id: u32, which: u32, text: String, x: f64, y: f64, max: Opt<f64>| {
                 on.ready(id, |store, node| {
-                    let rtl = inherited_rtl(store, &on.document.borrow(), node);
+                    let rtl = inherited_rtl(store, node);
                     store.draw_text(node, slot(which), &text, (x, y), max.0, rtl);
                 });
             },

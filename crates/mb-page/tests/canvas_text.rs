@@ -72,6 +72,33 @@ fn a_picture_over_an_empty_outline_is_drawn() {
 }
 
 #[test]
+fn pictures_that_overlap_are_one_shape() {
+    // 40px squares, 20px apart: `xor` one by one leaves holes.
+    let shown = run(&format!(
+        "function two(op) {{ var x = fresh(); x.letterSpacing = '-20px';\
+           x.globalCompositeOperation = op; x.fillText('{PICTURE}{PICTURE}', 5, 60); return x; }}\
+         var plain = two('source-over');\
+         return [inked(plain), inked(two('xor')), differ(two('xor'), plain)].join()"
+    ));
+    assert_eq!(shown, "2400,2400,0");
+}
+
+#[test]
+fn a_picture_repeated_or_at_many_sizes_is_still_drawn() {
+    // The last of 400 on one line, each 256px square; then more sizes than
+    // are kept.
+    let shown = run(&format!(
+        "function ends(size, times) {{ var x = fresh(); x.font = size + 'px sans-serif';\
+           x.textAlign = 'right'; x.fillText('{PICTURE}'.repeat(times), 120, 100);\
+           return inked(x); }}\
+         var out = [ends(256, 400)];\
+         for (var size = 156; size < 256; size += 0.5) {{ out.push(ends(size, 1)); }}\
+         return out.length + ' ' + out.every(function (n) {{ return n == 12000; }})"
+    ));
+    assert_eq!(shown, "201 true");
+}
+
+#[test]
 fn a_line_with_emoji_is_composited_as_one_shape() {
     // Fonts without colour glyphs: nothing to see here.
     let coloured = run(

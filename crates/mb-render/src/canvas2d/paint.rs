@@ -176,8 +176,9 @@ impl Canvas2d {
     }
 
     /// Run one drawing call through the state's compositing and clip.
-    pub(super) fn composite(&mut self, draw: impl Fn(&mut Target<'_>)) {
-        self.composite_plain(draw);
+    /// `parts`: how many times it draws — together they are one shape.
+    pub(super) fn composite(&mut self, parts: usize, draw: impl Fn(&mut Target<'_>)) {
+        self.composite_plain(parts, draw);
         // An opaque canvas has no alpha to lose: black shows instead, which
         // is what the premultiplied colour is over it.
         if self.opaque
@@ -190,7 +191,7 @@ impl Canvas2d {
         }
     }
 
-    fn composite_plain(&mut self, draw: impl Fn(&mut Target<'_>)) {
+    fn composite_plain(&mut self, parts: usize, draw: impl Fn(&mut Target<'_>)) {
         let op = self.state.op;
         let clip = self.state.clip.clone();
         let Ok(clip) = clip_mask(clip.as_deref()) else {
@@ -199,7 +200,10 @@ impl Canvas2d {
         let Some(pixmap) = self.pixmap_mut() else {
             return;
         };
-        if !op.reaches_past_shape() {
+        // Where parts overlap, only `source-over` comes to the same drawn
+        // one by one.
+        let direct = parts <= 1 || op.0 == BlendMode::SourceOver;
+        if direct && !op.reaches_past_shape() {
             draw(&mut Target {
                 pixmap,
                 blend: op.0,
@@ -290,7 +294,7 @@ impl Canvas2d {
             .iter()
             .filter_map(|piece| Some((self.outline(&piece.path)?, piece.rule, piece.ink.as_ref()?)))
             .collect();
-        self.composite(|target| {
+        self.composite(outlines.len(), |target| {
             for (outline, rule, ink) in &outlines {
                 target.fill(outline, *rule, ink);
             }

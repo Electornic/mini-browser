@@ -133,7 +133,7 @@ impl Canvas2d {
             left as f32,
             top as f32,
         );
-        self.composite(|target| {
+        self.composite(1, |target| {
             let paint = paint(target.blend);
             target
                 .pixmap

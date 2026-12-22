@@ -627,7 +627,7 @@ fn blit_swash_mask(
 /// They are RGBA. A picture's (`sbix`, `CBDT`) are as its PNG has them; one
 /// drawn from layers (`COLR`) comes with the alpha multiplied in, which is
 /// undone here.
-fn color_glyph_pixels(image: &cosmic_text::SwashImage) -> impl Iterator<Item = Color> {
+pub(crate) fn color_glyph_pixels(image: &cosmic_text::SwashImage) -> impl Iterator<Item = Color> {
     // cosmic-text doesn't export the type of `source` to match on.
     let layers = format!("{:?}", image.source).starts_with("ColorOutline");
     image

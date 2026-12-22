@@ -317,19 +317,41 @@ pub(super) struct Lines {
     lines: HashMap<LineKey, Rc<Line>>,
     /// Bytes of text kept: an outline is some 1–2 KB a letter.
     bytes: usize,
+    glyphs: ColorGlyphs,
 }
 
 const MAX_LINES: usize = 1_024;
 const MAX_LINE_BYTES: usize = 16 * 1_024;
+
+/// A colour glyph's picture, with its left and top (y up) from the origin.
+type ColorGlyph = (Source, (f64, f64));
+
+/// The pictures of the colour glyphs in [`Lines`], one a glyph and size
+/// however often a line repeats it.
+#[derive(Debug, Default)]
+struct ColorGlyphs {
+    /// `None`: it has none, or there was no room.
+    pictures: HashMap<CacheKey, Option<ColorGlyph>>,
+    pixels: usize,
+}
+
+/// The most pixels [`ColorGlyphs`] holds (32 MB): some 100 different emoji of
+/// the largest size, thousands at a text's. A glyph past it isn't drawn. Well
+/// under what `StagedPictures` keeps, so one line's stay staged together.
+const MAX_GLYPH_PIXELS: usize = 8 * 1_024 * 1_024;
 
 impl Lines {
     fn get(&mut self, text: &str, style: &TextStyle, rtl: bool) -> Rc<Line> {
         // Text on a canvas is one line: every kind of space is one.
         let text = text.replace(['\t', '\n', '\x0c', '\r'], " ");
         let fonts = fonts_key();
-        let full = self.lines.len() >= MAX_LINES || self.bytes >= MAX_LINE_BYTES;
+        // The next line has at least half of the glyphs' room.
+        let full = self.lines.len() >= MAX_LINES
+            || self.bytes >= MAX_LINE_BYTES
+            || self.glyphs.pixels > MAX_GLYPH_PIXELS / 2;
         if fonts != self.fonts || full {
             self.lines.clear();
+            self.glyphs = ColorGlyphs::default();
             self.bytes = 0;
             self.fonts = fonts;
         }
@@ -348,8 +370,8 @@ impl Lines {
         if let Some(line) = self.lines.get(&key) {
             return line.clone();
         }
-        let line =
-            Rc::new(shape(&key.text, style, rtl).unwrap_or_else(|| bitmap(&key.text, style)));
+        let line = shape(&key.text, style, rtl, &mut self.glyphs);
+        let line = Rc::new(line.unwrap_or_else(|| bitmap(&key.text, style)));
         if key.text.len() <= MAX_LINE_BYTES / 16 {
             self.bytes += key.text.len();
             self.lines.insert(key, line.clone());
@@ -375,7 +397,7 @@ fn direction_mark(text: &str, rtl: bool) -> &'static str {
 }
 
 /// Shape and outline `text`; `None` with no fonts installed.
-fn shape(text: &str, style: &TextStyle, rtl: bool) -> Option<Line> {
+fn shape(text: &str, style: &TextStyle, rtl: bool, colors: &mut ColorGlyphs) -> Option<Line> {
     let mut fonts = shared_font_system()?.lock().ok()?;
     let mut glyphs = shared_swash_cache()?.lock().ok()?;
     let size = style.font.size.min(MAX_SHAPED_SIZE);
@@ -455,9 +477,11 @@ fn shape(text: &str, style: &TextStyle, rtl: bool) -> Option<Line> {
         // Pictures first, as the page's text has them: such a font may have
         // an outline too, of nothing (Apple Color Emoji: two points a glyph).
         if has_pictures(&mut fonts, glyph)
-            && let Some(picture) = emoji(&mut glyphs, &mut fonts, key, &at)
+            && let Some((picture, corner)) = colors.get(&mut glyphs, &mut fonts, key)
         {
-            pictures.push(picture);
+            let (x, y) = at.apply(*corner);
+            let (width, height) = picture.size();
+            pictures.push((picture.clone(), [x, y, width * up, height * up]));
         } else if let Some(commands) = glyphs.get_outline_commands_uncached(&mut fonts, key) {
             add_commands(&mut outline, &commands, &at);
         }
@@ -480,7 +504,7 @@ fn shape(text: &str, style: &TextStyle, rtl: bool) -> Option<Line> {
     })
 }
 
-/// Whether a glyph's font has colour glyphs, in one of the tables `emoji`
+/// Whether a glyph's font has colour glyphs, in one of the tables swash
 /// reads. Asked first: making a picture of every letter to find out is slow.
 fn has_pictures(fonts: &mut FontSystem, glyph: &cosmic_text::LayoutGlyph) -> bool {
     fonts
@@ -521,34 +545,40 @@ fn add_commands(path: &mut CanvasPath, commands: &[cosmic_text::Command], at: &M
     }
 }
 
-/// A colour glyph as a picture and its place (`at`: glyph space, y up →
-/// the line's).
-fn emoji(
-    glyphs: &mut SwashCache,
-    fonts: &mut FontSystem,
-    key: CacheKey,
-    at: &Matrix,
-) -> Option<(Source, Rect4)> {
-    let image = glyphs.get_image_uncached(fonts, key)?;
-    let (width, height) = (image.placement.width, image.placement.height);
-    if image.content != SwashContent::Color || width == 0 || height == 0 {
-        return None;
+impl ColorGlyphs {
+    /// A colour glyph as a picture, and its top left corner in glyph space
+    /// (y up).
+    fn get(
+        &mut self,
+        glyphs: &mut SwashCache,
+        fonts: &mut FontSystem,
+        key: CacheKey,
+    ) -> Option<&ColorGlyph> {
+        let pixels = &mut self.pixels;
+        let picture = self.pictures.entry(key).or_insert_with(|| {
+            let image = glyphs.get_image_uncached(fonts, key)?;
+            let (width, height) = (
+                image.placement.width as usize,
+                image.placement.height as usize,
+            );
+            let room = MAX_GLYPH_PIXELS - *pixels;
+            if image.content != SwashContent::Color || width * height > room {
+                return None;
+            }
+            let packed = raster::color_glyph_pixels(&image)
+                .map(|p| crate::resource::pack_pixel(p.r, p.g, p.b, p.a));
+            let source = Source::picture(
+                Arc::new(packed.collect()),
+                (width, height),
+                (width as f64, height as f64),
+                true,
+            )?;
+            *pixels += width * height;
+            let corner = (image.placement.left, image.placement.top);
+            Some((source, (f64::from(corner.0), f64::from(corner.1))))
+        });
+        picture.as_ref()
     }
-    let pixels = image.data.as_chunks::<4>().0.iter();
-    let pixels = pixels.map(|&[r, g, b, a]| crate::resource::pack_pixel(r, g, b, a));
-    let size = (f64::from(width), f64::from(height));
-    let source = Source::picture(
-        Arc::new(pixels.collect()),
-        (width as usize, height as usize),
-        size,
-        true,
-    )?;
-    let up = at.0[0];
-    let (x, y) = at.apply((
-        f64::from(image.placement.left),
-        f64::from(image.placement.top),
-    ));
-    Some((source, [x, y, size.0 * up, size.1 * up]))
 }
 
 /// The test font, as `raster::text` draws it: a square per pixel, the top of
