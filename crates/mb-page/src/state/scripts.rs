@@ -88,6 +88,12 @@ impl BrowserState {
             for script in now.into_iter().rev() {
                 queue.push_front(script);
             }
+            // Written `async` / `defer` ones take their place in document
+            // order among the parsed ones (Codex #64).
+            let order = tree_positions(&self.parsed_document.borrow());
+            let at = |s: &ScriptSource| order.get(&s.node).copied().unwrap_or(usize::MAX);
+            async_scripts.sort_by_key(at);
+            deferred.sort_by_key(at);
         }
         // The document's stylesheet links (3c): their sheets were active
         // from the start; `load` / `error` fire as parsing ends.
@@ -151,7 +157,16 @@ impl BrowserState {
                 return Vec::new();
             };
             let depth = document.depth(parent);
-            let Ok(nodes) = crate::html::parse_fragment_at(html, &mut document, depth + 1) else {
+            // Parsed in the parent's context, so a `<tr>` written inside a
+            // `<tbody>` stays a row (Codex #64).
+            let context = document
+                .element_data(parent)
+                .map(|e| e.tag_name.to_ascii_lowercase())
+                .filter(|tag| tag != "html")
+                .unwrap_or_else(|| "body".to_string());
+            let Ok(nodes) =
+                crate::html::parse_fragment_in(html, &mut document, depth + 1, &context)
+            else {
                 return Vec::new();
             };
             if document.node_room() == 0 {
@@ -178,6 +193,19 @@ impl BrowserState {
             roots
         };
         self.cached_view = None;
+        // What the parser does for each element it makes: `on*` attributes
+        // become listeners, defined custom elements upgrade and connect
+        // (Codex #64).
+        let handlers = {
+            let document = self.parsed_document.borrow();
+            let mut out = Vec::new();
+            for &root in &roots {
+                collect_inline_handlers(&document, root, &mut out);
+            }
+            out
+        };
+        self.js.install_inline_handlers(&handlers);
+        self.js.settle_inserted_custom_elements(&roots);
         if let Some(base) = self.current_url.clone() {
             let requests = {
                 let document = self.parsed_document.borrow();
@@ -534,6 +562,21 @@ pub(super) fn collect_script_sources(
     for child in &node.children {
         collect_script_sources(document, *child, externals, page_url, inline_counter, out);
     }
+}
+
+/// Each node's place in tree order (`document.write` keeps the `async` /
+/// `defer` lists in document order with it — 10th survey A6).
+fn tree_positions(document: &dom::Document) -> HashMap<NodeId, usize> {
+    let mut order = HashMap::new();
+    let mut stack: Vec<NodeId> = document.roots().iter().rev().copied().collect();
+    while let Some(id) = stack.pop() {
+        let next = order.len();
+        order.insert(id, next);
+        if let Some(node) = document.get(id) {
+            stack.extend(node.children.iter().rev().copied());
+        }
+    }
+    order
 }
 
 /// Whether `label` is a parser-inserted `data:` script's `{page}#data-{n}`.

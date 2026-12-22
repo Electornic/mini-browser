@@ -2163,3 +2163,29 @@ fn document_write_outside_the_parse_is_ignored_with_one_warning() {
         .collect();
     assert_eq!(warnings.len(), 1, "{warnings:?}");
 }
+
+#[test]
+fn written_markup_parses_in_place_with_handlers_custom_elements_and_defer_order() {
+    // What the parser does for each element it makes (Codex #64): a row
+    // written inside a `<tbody>` stays a row, `onclick` becomes a listener,
+    // a defined custom element upgrades and connects, and a written
+    // `defer` script runs before the document's later one.
+    let mut browser = page_with_scripts(
+        "<html><head><script>var log = [];\
+         customElements.define('x-w', class extends HTMLElement {\
+           connectedCallback() { log.push('x-w connected'); } });\
+         document.write('<script src=\"d1.js\" defer></scr' + 'ipt>');</script>\
+         <script src=\"d2.js\" defer></script></head>\
+         <body><table><tbody><script>document.write('<tr id=\"r\"><td>c</td></tr>');</script>\
+         </tbody></table>\
+         <script>document.write('<button id=\"b\" onclick=\"log.push(&quot;clicked&quot;)\">b</button><x-w></x-w>');</script>\
+         <script>document.getElementById('b').click();\
+         log.push(document.getElementById('r').parentNode.tagName + ' ' + document.getElementById('r').children.length);</script>\
+         </body></html>",
+        &[("d1.js", "log.push('d1');"), ("d2.js", "log.push('d2');")],
+    );
+    assert_eq!(
+        log_of(&mut browser),
+        "\"x-w connected clicked TBODY 1 d1 d2\""
+    );
+}

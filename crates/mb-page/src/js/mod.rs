@@ -647,6 +647,24 @@ impl JsRuntime {
         self.document_write.borrow_mut().close()
     }
 
+    /// Custom element upgrades and `connectedCallback`s for subtrees the
+    /// host inserted itself (`document.write` — 10th survey A6).
+    pub fn settle_inserted_custom_elements(&mut self, roots: &[NodeId]) {
+        if roots.is_empty() {
+            return;
+        }
+        let ids: Vec<u32> = roots.iter().map(|id| id.raw()).collect();
+        self.context.with(|ctx| {
+            if let Ok(settle) = ctx
+                .globals()
+                .get::<_, rquickjs::Function<'_>>("__mb_ce_settle_inserted")
+            {
+                let _ = survey_hooks::keep_stop(&ctx, settle.call::<_, ()>((ids,)));
+            }
+        });
+        self.drain_pending_jobs();
+    }
+
     /// The element with page focus, for `document.activeElement` (compat
     /// round 7 2e). `BrowserState` calls this as focus moves — before the
     /// `focus` event, after `blur` — and once a frame.
