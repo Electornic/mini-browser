@@ -411,10 +411,17 @@ fn a_word_wider_than_the_room_beside_a_float_goes_below_it() {
 
 #[test]
 fn the_last_row_beside_a_float_keeps_its_space_for_what_follows() {
+    fonts();
+    // Room for the last row whatever the font, and not for the first two
+    // words on one.
+    let room = render::measure_text_width("bbbbbbbbbb cc dd", 16.0) + 4.0;
     let layout = lay_out(
         "<div id=f></div><p id=p>aaaaaaaaaa bbbbbbbbbb cc <b id=b>dd</b></p>",
-        "#f { float: left; width: 100px; height: 200px; } p { width: 220px; } \
-         b { font-weight: normal; }",
+        &format!(
+            "#f {{ float: left; width: 100px; height: 200px; }} \
+             p {{ width: {}px; }} b {{ font-weight: normal; }}",
+            100.0 + room
+        ),
     );
     let lines = texts(&layout);
     let last = lines.iter().rfind(|(t, _)| t.contains("cc")).unwrap();

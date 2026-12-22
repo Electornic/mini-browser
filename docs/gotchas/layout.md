@@ -31,6 +31,7 @@
 - 맥락을 안 만드는 블록은 float 를 품지 않는다(높이 0 일 수 있다). 그 float 가 뒤 형제에 닿으므로 부모도 taffy 고유 블록이 될 수 없다(`floats::escape` — `is_native_block` 이 봄).
 - 좌표는 배치 좌표다. 배치가 끝난 상자를 나중에 옮기는 코드(relative·absolute 2패스)는 맥락을 안 고친다 — float 를 품은 흐름 상자를 배치 도중에 옮기지 말 것.
 - 맥락에 무엇을 묻든 `ask` 를 지나 "물어본 가장 높은 자리"가 남는다. 레이아웃 캐시(`reuse.rs`)가 그것으로 앞의 float 가 이 상자에 말이 있었는지 판단한다 — `CONTEXT` 를 직접 읽는 새 질문을 만들지 말 것.
+- float 만 든 `<a>`·`<li>` 는 **자기 상자가 비어 있다**(크기 0). "보이나·어디를 누르나"를 묻는 쪽은 그 안의 float 를 대신 본다(`mb-agent` `index::stand_ins`, 링크 표는 `view/links.rs`) — 상자 크기 0 을 "안 보임"으로 읽는 새 코드를 만들지 말 것. JS `getBoundingClientRect` 는 0 그대로다(Chrome 도).
 - float 가 든 맥락은 블록 → float → 인라인 순으로 그린다(`display_list::walk_content`). 트리 순서를 가정하는 새 걷기는 `paint_order` 를 쓸 것.
 
 ### 공백은 두 군데서 접힌다 (WPT `wpt-whitespace`, 2026-12-19)

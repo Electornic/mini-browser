@@ -479,7 +479,7 @@ pub(crate) fn is_flex_or_grid_container(node: &StyledNode) -> bool {
 }
 
 /// A float (an absolute box's `float` computes to `none`).
-pub(crate) fn is_floated(node: &StyledNode) -> bool {
+pub fn is_floated(node: &StyledNode) -> bool {
     has_float(node) && !is_out_of_flow(node)
 }
 

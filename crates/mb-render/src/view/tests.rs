@@ -2264,3 +2264,22 @@ fn boxes_moved_exactly_frame_after_frame_are_taken_every_frame() {
     let steps = reused_steps(&pages, REUSE_CSS);
     assert!(steps.iter().all(|(_, taken)| *taken >= 2), "{steps:?}");
 }
+
+#[test]
+fn a_floated_picture_in_a_link_is_a_link_target() {
+    // The link's own box is empty: it doesn't grow to hold the float.
+    let document = html::parse(
+        r#"<html><body><div><a href="/x"><span class="pic"></span></a></div></body></html>"#,
+    )
+    .unwrap();
+    let sheet = crate::css::parse(".pic { float: left; width: 60px; height: 40px; }").unwrap();
+    let styled = style::style_tree(&document, document.roots()[0], &[sheet]);
+    let layout_root = layout::layout_tree(&styled, 400.0);
+    let links = collect_link_targets(&layout_root, None, false, render::Affine::IDENTITY);
+    let picture = links
+        .iter()
+        .find(|link| link.rect.width == 60.0 && link.rect.height == 40.0)
+        .expect("the float is a target");
+    assert_eq!(picture.href, "/x");
+    assert!(!picture.underline);
+}

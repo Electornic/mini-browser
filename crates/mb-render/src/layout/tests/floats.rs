@@ -209,3 +209,16 @@ fn a_float_below_its_line_stays_in_its_inline_box() {
     let up = by_class(&layout, "up");
     assert_eq!(up.children.len(), 1, "in its span");
 }
+
+#[test]
+fn a_box_with_a_context_of_its_own_goes_below_a_float_that_leaves_no_room() {
+    // A full-width float nothing clears: an `auto` width beside it would
+    // be none at all, and hide what the box holds.
+    let layout = legacy(
+        r#"<div class="page"><div class="head"></div><div class="own a h30"></div></div>"#,
+        ".page { width: 300px; } .head { float: left; width: 100%; height: 40px; } \
+         .own { overflow: hidden; } .h30 { height: 30px; }",
+    );
+    assert_eq!(corner(&layout, "a"), (0.0, 40.0));
+    assert_eq!(content(&layout, "a").width, 300.0);
+}
