@@ -238,7 +238,14 @@ pub(super) fn layout_grid_children<'a>(
                 }
                 item
             }
-            None => layout_grid_item(child, target_outer_x, content_y, span_width),
+            None => {
+                // Of several columns each has what the tracks leave it, not
+                // what its words need.
+                let whole = n_cols < 2 && super::in_whole_words();
+                super::with_whole_words(whole, || {
+                    layout_grid_item(child, target_outer_x, content_y, span_width)
+                })
+            }
         };
         boxes[box_idx] = Some(item);
     }
@@ -652,20 +659,71 @@ pub(super) fn is_one_column_grid(container: &StyledNode) -> bool {
     is_grid_container(container) && effective_column_tracks(container, 0.0, 0.0).tracks.len() <= 1
 }
 
-/// The px widths of a grid's columns (`None`: another size).
-pub(super) fn px_columns(container: &StyledNode) -> Vec<Option<f32>> {
-    let tracks = effective_column_tracks(container, 0.0, 0.0).tracks;
-    let px = |track: &TrackSize| match track {
-        TrackSize::Length(px, Unit::Px) => Some(*px),
-        _ => None,
-    };
-    tracks.iter().map(px).collect()
-}
+/// The columns of a grid, as its max-content width needs them.
+pub(super) struct Columns(Vec<TrackSize>);
 
-/// The gaps between `columns` columns of a grid, empty ones included.
-pub(super) fn column_gaps_width(container: &StyledNode, columns: usize) -> f32 {
-    let gaps = columns.saturating_sub(1);
-    gap_value(container, "column-gap", 0.0) * gaps as f32
+impl Columns {
+    pub(super) fn of(container: &StyledNode) -> Self {
+        Self(effective_column_tracks(container, 0.0, 0.0).tracks)
+    }
+
+    /// The px width of the column at `index`, 0 for one of another size.
+    pub(super) fn px(&self, index: usize) -> f32 {
+        match self.0.get(index) {
+            Some(TrackSize::Length(px, Unit::Px)) => *px,
+            _ => 0.0,
+        }
+    }
+
+    /// The gaps between them, beside empty ones too.
+    pub(super) fn gaps(&self, container: &StyledNode) -> f32 {
+        let gaps = self.0.len().saturating_sub(1);
+        gap_value(container, "column-gap", 0.0) * gaps as f32
+    }
+
+    /// The width that gives each of `items` its own, one after another in the
+    /// columns: an `fr` is as wide as the largest share an item in its column
+    /// asks for (css-grid-1 §12.7.1). 0 when an item says where it goes, or
+    /// no column is flexible.
+    pub(super) fn width_for(&self, items: &[(f32, &StyledNode)]) -> f32 {
+        let placed = |name: &str, item: &StyledNode| match item.value(name) {
+            None => false,
+            Some(Value::Keyword(keyword)) => keyword != "auto",
+            Some(_) => true,
+        };
+        let weight = |track: &TrackSize| match track {
+            TrackSize::Fraction(weight) | TrackSize::MinMax(_, TrackBreadth::Fraction(weight)) => {
+                Some(*weight)
+            }
+            _ => None,
+        };
+        if !self.0.iter().any(|track| weight(track).is_some())
+            || items.iter().any(|(_, item)| {
+                ["grid-column", "grid-row", "grid-area"]
+                    .iter()
+                    .any(|name| placed(name, item))
+            })
+        {
+            return 0.0;
+        }
+        let (mut fixed, mut share, mut weights) = (0.0, 0.0_f32, 0.0);
+        for (index, track) in self.0.iter().enumerate() {
+            let widest = items
+                .iter()
+                .skip(index)
+                .step_by(self.0.len())
+                .fold(self.px(index), |widest, (width, _)| widest.max(*width));
+            match weight(track) {
+                Some(weight) => {
+                    // (A flex factor below 1 counts as 1 here.)
+                    share = share.max(widest / weight.max(1.0));
+                    weights += weight;
+                }
+                None => fixed += widest,
+            }
+        }
+        fixed + share * weights
+    }
 }
 
 /// `grid-template-columns`, widened to the column count

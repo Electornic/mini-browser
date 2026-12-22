@@ -1,6 +1,6 @@
 # WPT reftest 러너 — 화면이 맞게 그려졌나를 숫자로
 
-> 상태: **0단계(엔진 수리)·1단계(러너)·출발선 완료(2026-12-19, 라벨 `wpt-base`)**. 기대 결과의 현재 라벨은 **`shrink-14`**(66.0% — 아래 "줄 앞뒤 공백을 뺀 폭"). 근거는 메인 세션의 조사(2026-12-19, "화면 완성도 테스트 방안")와 그 시험 러너 — 테스트는 새로 쓰지 않고 [WPT](https://github.com/web-platform-tests/wpt) reftest 를 가져다 쓰고, 우리는 돌리는 작은 러너만 만든다(Servo·Ladybird·Blitz 와 같은 길).
+> 상태: **0단계(엔진 수리)·1단계(러너)·출발선 완료(2026-12-19, 라벨 `wpt-base`)**. 기대 결과의 현재 라벨은 **`shrink-16`**(66.2% — 아래 "줄 앞뒤 공백을 뺀 폭"). 근거는 메인 세션의 조사(2026-12-19, "화면 완성도 테스트 방안")와 그 시험 러너 — 테스트는 새로 쓰지 않고 [WPT](https://github.com/web-platform-tests/wpt) reftest 를 가져다 쓰고, 우리는 돌리는 작은 러너만 만든다(Servo·Ladybird·Blitz 와 같은 길).
 
 ## 왜
 
@@ -384,7 +384,7 @@ scripts/wpt-canvas.sh update <라벨>      # → scripts/wpt-canvas-expectations
 
 상자가 딱 맞게 줄어서 생기는 일 둘을 같이 고쳤다: `nowrap` 글은 끝의 공백까지 들어갈 자리가 없으면 줄을 바꿨고(공백은 매달린다, CSS Text 3 §4.1.2), 그런 상자를 품은 인라인의 높이는 글을 공백째로 재서 두 줄로 봤다.
 
-1,316 → **1,342**(66.0%). 새로 통과 26(가장 긴 낱말을 아이템의 최소 폭으로 두어 `flexbox_flex-0-*` 9개 포함), 새로 깨짐 0. 기본 폴더 밖 `css/css-sizing` 618개(iframe 이 들어오기 전 main 과 견줌)는 새로 통과 8(`canvas-intrinsic-dynamic`·`whitespace-and-break` 등), 새로 깨짐 0.
+1,316 → **1,345**(66.2%). 새로 통과 29(가장 긴 낱말을 아이템의 최소 폭으로 두어 `flexbox_flex-0-*` 9개 포함), 새로 깨짐 0. 기본 폴더 밖 `css/css-sizing` 618개(iframe 이 들어오기 전 main 과 견줌)는 새로 통과 8(`canvas-intrinsic-dynamic`·`whitespace-and-break` 등), 새로 깨짐 0.
 
 **실사이트 영향**: 소스에 줄바꿈이 있는 버튼·메뉴·탭·표 칸이 한두 칸씩 좁아진다(Chrome 쪽으로). 폭이 모자라 다음 줄로 넘어가던 메뉴가 한 줄에 들어가기도 한다.
 

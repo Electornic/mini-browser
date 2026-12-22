@@ -842,7 +842,13 @@ fn compute_inline_total_size(node: &StyledNode, parent_width: f32) -> Rect {
     if is_inline_block(node) || has_float(node) {
         return inline_block_outer_size(node, parent_width);
     }
-    outer_size(node, parent_width, inline_content_size(node, parent_width))
+    // A block has line boxes of its own (as an inline-block has).
+    let in_lines = matches!(node.node_type, NodeType::Element(_)) && !is_inline_node(node);
+    outer_size(
+        node,
+        parent_width,
+        content_size(node, parent_width, in_lines),
+    )
 }
 
 /// `content` with the margins, borders and padding of `node` around it.
@@ -1029,14 +1035,15 @@ fn natural_children_width(node: &StyledNode, available_width: f32) -> f32 {
     if is_grid_container(node) {
         let items = node.children.iter().filter(is_item);
         // The items side by side, those of the first row in columns as wide
-        // as they say.
-        let columns = super::grid::px_columns(node);
-        let gaps = super::grid::column_gaps_width(node, columns.len());
-        let items = items.enumerate().map(|(index, child)| {
-            let column = columns.get(index).copied().flatten().unwrap_or(0.0);
-            (item_width(child).max(column), child)
-        });
-        return reach(items, 0.0) + gaps;
+        // as they say; `fr` columns share what the widest of them needs.
+        let columns = super::grid::Columns::of(node);
+        let widths: Vec<_> = items.map(|child| (item_width(child), child)).collect();
+        let shares = columns.width_for(&widths);
+        let items = widths
+            .into_iter()
+            .enumerate()
+            .map(|(index, (width, child))| (width.max(columns.px(index)), child));
+        return reach(items, 0.0).max(shares) + columns.gaps(node);
     }
     // A percentage of the width it helps to find is 0.
     let indent = text_indent(node, 0.0);

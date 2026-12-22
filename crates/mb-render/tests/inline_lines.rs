@@ -1390,6 +1390,8 @@ fn percentage_edges_of_a_flex_item_take_no_room_from_its_text() {
         "<a id=t style=\"display: inline-block; text-indent: 5%\"> Menu </a>",
         "<div class=f id=t><p style=\"max-width: 95%\"> Menu </p></div>",
         "<ul><li class=f id=t><a class=f style=\"padding: 0 5%\"> Menu </a></li></ul>",
+        "<div id=t style=\"position: absolute\"> <a style=\"padding: 0 5%\"> Menu </a> </div>",
+        "<div id=t style=\"position: absolute\"> <p style=\"padding: 0 5%\"> Menu </p> </div>",
         "<div id=t style=\"width: fit-content\"> <p style=\"padding: 0 2%\"> Contact </p> </div>",
         "<div class=f id=t> <div style=\"display: flex; padding: 0 5%\"> Contact </div> </div>",
         "<div class=f id=t> <div style=\"display: grid; padding: 0 5%\"> Contact </div> </div>",
@@ -1453,6 +1455,19 @@ fn a_flex_item_does_not_shrink_below_its_longest_word() {
             );
         }
     }
+    // Its own `width` is no reason to stay wider than that.
+    for outer in ["width: 300px", "float: left; width: 300px"] {
+        let html = format!(
+            "<div style=\"{outer}\"><div style=\"display: flex\"> <div id=t style=\"width: 200px\"> Label </div> <div id=u style=\"flex: 1\"> Internationalization </div> </div></div>"
+        );
+        let layout = lay_out(&html, "");
+        let (t, u) = (rects(&layout, "t")[0], rects(&layout, "u")[0]);
+        assert!(
+            t.width < 200.0 && close(right(u), 300.0),
+            "{outer}: {t:?} {u:?}"
+        );
+        assert_eq!(u.height, LINE, "{outer}: {u:?}");
+    }
     // What is out of the flow asks for no room.
     let menu = "<a id=t style=\"position: relative\">Cart<span style=\"position: absolute\">Internationalization</span></a>";
     for outer in ["width: 300px", "float: left; width: 300px"] {
@@ -1512,6 +1527,37 @@ fn gaps_and_negative_margins_of_a_shrunk_box_count_once() {
             );
         }
     }
+    // `fr` columns are as wide as the widest of them asks for, and a word
+    // wider than its column all the same doesn't cover the next one.
+    for style in [
+        "float: left; display: grid",
+        "display: inline-grid",
+        "position: absolute; display: grid",
+    ] {
+        for columns in ["1fr 1fr", "repeat(2, minmax(0, 1fr))", "2fr 1fr"] {
+            for limit in ["", "; width: 120px"] {
+                let html = format!(
+                    "<div style=\"{style}; grid-template-columns: {columns}{limit}\"> <a id=a> Documentation </a> <a id=b> Blog </a> </div>"
+                );
+                let texts = texts(&lay_out(&html, ""));
+                let blog = texts
+                    .iter()
+                    .find(|(text, _)| text.contains("Blog"))
+                    .unwrap()
+                    .1;
+                let first = texts.iter().filter(|(text, _)| !text.contains("Blog"));
+                for (text, at) in first.clone() {
+                    let covers = right(*at) > blog.x + 0.01 && limit.is_empty();
+                    assert!(!covers, "{style} {columns} {limit}: {text} {at:?} {blog:?}");
+                }
+                assert_eq!(
+                    first.count() == 1,
+                    limit.is_empty(),
+                    "{style} {columns} {limit}"
+                );
+            }
+        }
+    }
     let block = "<div style=\"margin: 0 -5px\"> Menu About us </div>";
     let once = lay_out(
         &format!("<div id=t style=\"float: left\">{block}</div>"),
@@ -1524,6 +1570,31 @@ fn gaps_and_negative_margins_of_a_shrunk_box_count_once() {
         let (one, two) = (rects(&once, "t")[0], rects(&lay_out(&html, ""), "t")[0]);
         assert!(close(one.width, two.width), "{inner}: {one:?} {two:?}");
         assert_eq!(two.height, LINE, "{inner}");
+    }
+}
+
+/// A block in an inline laid out as one box has line boxes of its own.
+#[test]
+fn a_block_in_an_inline_box_is_as_tall_as_its_lines() {
+    for outer in [
+        "<a><i class=a>x</i>",
+        "<a style=\"transform: translateX(0)\">",
+    ] {
+        for inner in [
+            "display: inline-block",
+            "float: left",
+            "display: inline-flex",
+            "display: inline-grid",
+        ] {
+            let html = format!(
+                "<div id=t style=\"overflow: hidden\">{outer}<span style=\"{inner}\"><h3> Title text </h3></span></a></div>"
+            );
+            let layout = lay_out(
+                &html,
+                ".a { position: absolute; } h3 { margin: 0; font-size: 16px; }",
+            );
+            assert_eq!(rects(&layout, "t")[0].height, LINE, "{outer} {inner}");
+        }
     }
 }
 

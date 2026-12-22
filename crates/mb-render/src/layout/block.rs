@@ -129,8 +129,8 @@ pub(super) fn layout_block_box(
     let ratio_height = ratio_content_height(node, content_width, parent_width);
     let cb_height = children_containing_height(node, content_width, parent_width);
     let clamps = super::line_clamp::line_clamp(node).is_some();
-    let floats = used_width.is_some() && has_float(node);
-    let shrunk_in = (floats || super::has_content_keyword_width(node)).then(|| {
+    let shrunk = used_width.is_some() && (has_float(node) || super::is_out_of_flow(node));
+    let shrunk_in = (shrunk || super::has_content_keyword_width(node)).then(|| {
         let edges = [raw_margin, padding, border].map(|edge| edge.left + edge.right);
         parent_width - edges.iter().sum::<f32>()
     });

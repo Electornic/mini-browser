@@ -606,6 +606,8 @@ struct NodeBoundary {
     in_flow: bool,
     /// It is a flex container's item.
     flex_item: std::cell::Cell<bool>,
+    /// Of a row.
+    row_item: std::cell::Cell<bool>,
     /// It is in a box with a content keyword for its width, which was measured
     /// as the tree was built (`super::in_whole_words` then).
     shrunk: bool,
@@ -659,6 +661,7 @@ impl NodeBoundary {
             in_flow,
             shrunk: super::in_whole_words(),
             flex_item: std::cell::Cell::new(false),
+            row_item: std::cell::Cell::new(false),
             max_content: std::cell::Cell::new(None),
             child_top: std::cell::Cell::new(None),
             child_bottom: std::cell::Cell::new(None),
@@ -814,6 +817,22 @@ impl NodeBoundary {
         let edges = ["padding", "border"].map(|name| edge_sizes(node, name, 0.0));
         let edges = edges.iter().map(|e| e.left + e.right).sum::<f32>();
         shrink_to_fit_probe(node) + edges
+    }
+
+    /// The px `width` of a row's item. Taffy adds it itself where it counts,
+    /// and asks how much narrower the item may get (css-flexbox §4.5). (With
+    /// an `aspect-ratio` that also depends on its height: left alone.)
+    fn own_width(&self) -> Option<f32> {
+        match &self.content {
+            BoundaryContent::Node(node)
+                if self.row_item.get()
+                    && !super::inline::is_replaced(node)
+                    && aspect_ratio(node).is_none() =>
+            {
+                taffy_declared_width(node, None)
+            }
+            _ => None,
+        }
     }
 
     /// The border-box width the leaf's longest word needs: a flex or grid
@@ -1166,7 +1185,10 @@ fn measure_boundary(
         boundary.max_content.set(Some(width));
     }
     if matches!(avail.width, AvailableSpace::MinContent) {
-        width = width.max(boundary.min_width());
+        width = match boundary.own_width() {
+            Some(own) => boundary.min_width().min(own),
+            None => width.max(boundary.min_width()),
+        };
     }
     Size {
         width,
@@ -1266,6 +1288,7 @@ fn build_taffy_node(
                         && let Some(boundary) = tree.get_node_context(id)
                     {
                         boundary.flex_item.set(true);
+                        boundary.row_item.set(is_row_flex(node));
                     }
                     // A `fit-content` row flex item: its `max-width` cap
                     // (`apply_content_keyword_width`) would stop

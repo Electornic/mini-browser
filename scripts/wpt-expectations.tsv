@@ -1,4 +1,4 @@
-# WPT reftest expectations — scripts/wpt-reftest.sh update shrink-14 (WPT 74846a081d792ea143b2ec6861b4f4e2abed79ca).
+# WPT reftest expectations — scripts/wpt-reftest.sh update shrink-16 (WPT 74846a081d792ea143b2ec6861b4f4e2abed79ca).
 # path<TAB>status. Regenerate with update, never by hand (docs/wpt-reftest.md).
 css/css-flexbox/abspos/abspos-autopos-htb-ltr.html	PASS
 css/css-flexbox/abspos/abspos-autopos-htb-rtl.html	PASS
@@ -270,10 +270,10 @@ css/css-flexbox/flex-direction-row-reverse.html	FAIL
 css/css-flexbox/flex-direction-row-vertical.html	FAIL
 css/css-flexbox/flex-direction-with-element-insert.html	PASS
 css/css-flexbox/flex-direction.html	PASS
-css/css-flexbox/flex-flow-001.html	FAIL
+css/css-flexbox/flex-flow-001.html	PASS
 css/css-flexbox/flex-flow-002.html	PASS
 css/css-flexbox/flex-flow-003.html	PASS
-css/css-flexbox/flex-flow-004.html	FAIL
+css/css-flexbox/flex-flow-004.html	PASS
 css/css-flexbox/flex-flow-005.html	PASS
 css/css-flexbox/flex-flow-006.html	PASS
 css/css-flexbox/flex-flow-007.html	FAIL
@@ -1012,7 +1012,7 @@ css/css-flexbox/table-as-item-specified-height-002.html	FAIL
 css/css-flexbox/table-as-item-specified-height-003.html	FAIL
 css/css-flexbox/table-as-item-specified-height.html	FAIL
 css/css-flexbox/table-as-item-specified-width-vertical.html	FAIL
-css/css-flexbox/table-as-item-specified-width.html	FAIL
+css/css-flexbox/table-as-item-specified-width.html	PASS
 css/css-flexbox/table-as-item-stretch-cross-size-2.html	FAIL
 css/css-flexbox/table-as-item-stretch-cross-size-3.html	FAIL
 css/css-flexbox/table-as-item-stretch-cross-size-4.html	FAIL
