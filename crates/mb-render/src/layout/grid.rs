@@ -289,7 +289,21 @@ pub(super) fn layout_grid_children<'a>(
             container_explicit_height,
         )
     };
-    let mut row_heights = resolve_rows(&natural_row_heights);
+    // What spanning items lack is measured against the rows' base sizes —
+    // resolved without free space (as for an auto-height grid) — so space
+    // that a `minmax()` row only took from a definite height never turns
+    // into a content contribution of its own.
+    let base_rows = |natural: &[f32]| {
+        resolve_tracks(
+            &row_axis.tracks,
+            &row_axis.calcs,
+            n_rows,
+            natural,
+            None,
+            container_explicit_height,
+        )
+    };
+    let mut base_heights = base_rows(&natural_row_heights);
     // Spanning items, fewest rows first, one span count at a time (§12.5
     // step 3): within a group each row takes the largest increase any item
     // planned for it, so the order of the items doesn't matter, and the
@@ -319,11 +333,11 @@ pub(super) fn layout_grid_children<'a>(
         // Each round either satisfies every item or fills a row, so a few
         // rounds do; the cap only bounds a pathological template.
         for _round in 0..span.min(8) + 1 {
-            let mut planned = row_heights.clone();
+            let mut planned = base_heights.clone();
             let mut grew = false;
             for &(area, box_idx) in group {
                 let have = span_size(
-                    &row_heights,
+                    &base_heights,
                     row_gap,
                     &no_collapse,
                     area.row_start,
@@ -341,12 +355,19 @@ pub(super) fn layout_grid_children<'a>(
                 if !flex.is_empty() {
                     // A definite-height grid's `fr` rows take the free
                     // space; an item crossing one sizes no row.
-                    let weights: f32 = flex.iter().map(|&(_, w)| w).sum();
-                    if row_available.is_some() || weights <= 0.0 {
+                    if row_available.is_some() {
                         continue;
                     }
+                    // By weight; equally when the weights add up to 0
+                    // (`0fr 0fr`, css-grid-1 §11.5).
+                    let weights: f32 = flex.iter().map(|&(_, w)| w).sum();
                     for &(i, w) in &flex {
-                        planned[i] = planned[i].max(row_heights[i] + lack * w / weights);
+                        let part = if weights > 0.0 {
+                            w / weights
+                        } else {
+                            1.0 / flex.len() as f32
+                        };
+                        planned[i] = planned[i].max(base_heights[i] + lack * part);
                     }
                 } else {
                     let grow: Vec<usize> = rows
@@ -364,7 +385,7 @@ pub(super) fn layout_grid_children<'a>(
                     }
                     let share = lack / grow.len() as f32;
                     for &i in &grow {
-                        planned[i] = planned[i].max(row_heights[i] + share);
+                        planned[i] = planned[i].max(base_heights[i] + share);
                     }
                 }
                 grew = true;
@@ -372,24 +393,30 @@ pub(super) fn layout_grid_children<'a>(
             if !grew {
                 break;
             }
-            for (natural, &size) in natural_row_heights.iter_mut().zip(&planned) {
-                *natural = natural.max(size);
+            // Only the planned increases become contributions.
+            for i in 0..n_rows {
+                if planned[i] > base_heights[i] + 0.01 {
+                    natural_row_heights[i] = natural_row_heights[i].max(planned[i]);
+                }
             }
-            let resolved = resolve_rows(&natural_row_heights);
+            let resolved = base_rows(&natural_row_heights);
             let mut filled = false;
             for i in 0..n_rows {
-                if planned[i] > row_heights[i] + 0.01 && resolved[i] + 0.01 < planned[i] && !full[i]
+                if planned[i] > base_heights[i] + 0.01
+                    && resolved[i] + 0.01 < planned[i]
+                    && !full[i]
                 {
                     full[i] = true;
                     filled = true;
                 }
             }
-            row_heights = resolved;
+            base_heights = resolved;
             if !filled {
                 break;
             }
         }
     }
+    let row_heights = resolve_rows(&natural_row_heights);
     let row_offsets = track_offsets(&row_heights, row_gap, &no_collapse);
     for &(area, box_idx, child) in &cell_assignments {
         let Some(item) = boxes[box_idx].as_mut() else {

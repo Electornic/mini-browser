@@ -682,3 +682,50 @@ fn many_row_spanning_items_stack_their_rows() {
     let layout = layout_tree(&styled, 800.0);
     assert_eq!(layout.dimensions.content.height, 20_000.0);
 }
+
+#[test]
+fn grid_row_span_measures_against_rows_without_their_free_space() {
+    // Codex #78 2nd: in a 200px grid the `minmax(min-content, 200px)` row
+    // takes the free space, but that space is no content of its own: rows
+    // 50, 50 for the spanning item, and the capped row gets the 100 left.
+    let styled = styled_root(
+        r#"<div id="g"><div class="span"></div><div class="e"></div><div class="f"></div></div>"#,
+        r#"
+                #g {
+                    display: grid;
+                    grid-template-columns: [a] 100px;
+                    grid-template-rows: auto auto minmax(min-content, 200px);
+                    height: 200px;
+                    width: 100px;
+                }
+                .span { grid-row: 1 / span 2; height: 100px; }
+                .e { grid-row: 3; }
+                .f { grid-row: 2; height: 0px; }
+            "#,
+    );
+    let layout = layout_tree(&styled, 800.0);
+    assert_eq!(layout.children[1].dimensions.content.y, 100.0);
+    assert_eq!(layout.children[1].dimensions.content.height, 100.0);
+}
+
+#[test]
+fn grid_row_span_over_zero_fr_rows_splits_equally() {
+    // Codex #78 2nd: `0fr 0fr` rows still take a spanning item's height,
+    // split equally (css-grid-1 §11.5), in an auto-height grid.
+    let styled = styled_root(
+        r#"<div id="g"><div class="span"></div><div class="b"></div></div>"#,
+        r#"
+                #g {
+                    display: grid;
+                    grid-template-columns: [a] 100px 100px;
+                    grid-template-rows: 0fr 0fr;
+                    width: 200px;
+                }
+                .span { grid-row: 1 / span 2; height: 100px; }
+                .b { grid-column: 2; grid-row: 2; }
+            "#,
+    );
+    let layout = layout_tree(&styled, 800.0);
+    assert_eq!(layout.dimensions.content.height, 100.0);
+    assert_eq!(layout.children[1].dimensions.content.y, 50.0);
+}
