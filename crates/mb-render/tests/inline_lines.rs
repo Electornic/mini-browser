@@ -370,3 +370,41 @@ fn no_break_spaces_keep_their_width() {
     assert!(nbsp > 0.0);
     assert!(close(two.width - one.width, nbsp), "{one:?} {two:?}");
 }
+
+#[test]
+fn a_paragraph_fills_the_lines_beside_a_float_and_goes_on_below_it() {
+    let words = "word ".repeat(80);
+    let layout = lay_out(
+        &format!("<div id=f></div><p id=p>{words}<a href=x id=a>the end</a></p>"),
+        "#f { float: left; width: 300px; height: 30px; } p { width: 500px; }",
+    );
+    let lines = texts(&layout);
+    assert!(lines.len() > 4, "{lines:?}");
+    for (index, (text, rect)) in lines.iter().enumerate() {
+        // Two lines start above 30px.
+        let beside = rect.y < 30.0;
+        assert_eq!(beside, index < 2, "{lines:?}");
+        assert!(rect.x >= if beside { 300.0 } else { 0.0 }, "{lines:?}");
+        assert!(right(*rect) <= 500.5, "{text}: {rect:?}");
+    }
+    assert_eq!(lines[1].1.y, LINE);
+    // The first line below it starts at the left edge and is a full one.
+    assert_eq!((lines[2].1.x, lines[2].1.y), (0.0, 2.0 * LINE));
+    assert!(lines[2].1.width > 400.0, "{lines:?}");
+    // Nothing is lost on the way.
+    let all: Vec<String> = lines
+        .iter()
+        .flat_map(|(t, _)| t.split_whitespace().map(str::to_string).collect::<Vec<_>>())
+        .collect();
+    assert_eq!(all.len(), 82);
+}
+
+#[test]
+fn a_word_wider_than_the_room_beside_a_float_goes_below_it() {
+    let layout = lay_out(
+        "<div id=f></div><p id=p>Donaudampfschiffahrt is long</p>",
+        "#f { float: left; width: 100px; height: 30px; } p { width: 200px; }",
+    );
+    let lines = texts(&layout);
+    assert_eq!((lines[0].1.x, lines[0].1.y), (0.0, 30.0), "{lines:?}");
+}

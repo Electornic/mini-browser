@@ -935,13 +935,17 @@ fn measure_boundary(
         AvailableSpace::MinContent => 0.0,
     };
     let probe = !matches!(avail.width, AvailableSpace::Definite(_));
-    let mut lb = with_intrinsic_probe(probe, || {
-        // A border-box width taffy already decided (a flex item it grew or
-        // shrank) wins over the leaf's own `width` (compat round 6 3d).
-        let known = known.width.filter(|_| !probe);
-        with_containing_block_height(containing.height, || {
-            super::reuse::with_under(boundary.under, || {
-                boundary.layout_known(parent_width, known, containing_width)
+    // The leaf's own formatting context, whatever its box is: no float
+    // reaches it from outside or leaves it (`floats_escape`).
+    let (mut lb, _) = super::floats::with_context(|| {
+        with_intrinsic_probe(probe, || {
+            // A border-box width taffy already decided (a flex item it grew or
+            // shrank) wins over the leaf's own `width` (compat round 6 3d).
+            let known = known.width.filter(|_| !probe);
+            with_containing_block_height(containing.height, || {
+                super::reuse::with_under(boundary.under, || {
+                    boundary.layout_known(parent_width, known, containing_width)
+                })
             })
         })
     });
@@ -1248,10 +1252,16 @@ pub(super) fn is_native_block(node: &StyledNode) -> bool {
     // a perfectly ordinary block flow on our behalf.
     // A child with a calc box property (step 5a, below) is placed by its
     // parent's algorithm — the legacy one, so the parent goes too.
-    !node
-        .children
-        .iter()
-        .any(|c| has_float(c) || has_clear(c) || is_out_of_flow(c) || has_calc_box_property(c))
+    // So is a block child whose floats reach the boxes after it (WPT
+    // `wpt-floats`); a flex or grid item keeps its own.
+    let block_flow = !matches!(display_value(node), Display::Flex | Display::Grid);
+    !node.children.iter().any(|c| {
+        has_float(c)
+            || has_clear(c)
+            || is_out_of_flow(c)
+            || has_calc_box_property(c)
+            || (block_flow && super::floats::escape(c))
+    })
 }
 
 /// Step 5a, option (b) of the 5s spike (docs/compat-round3.md): taffy's

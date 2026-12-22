@@ -4,6 +4,7 @@
 use crate::{css::Value, style::StyledNode};
 
 use super::flex::{is_flex_container, layout_flex_children};
+use super::floats;
 use super::grid::{is_grid_container, layout_grid_children};
 use super::inline::{
     BlockChild, group_block_children, inline_align_for, inline_block_shrink_to_fit_width,
@@ -12,7 +13,7 @@ use super::inline::{
 use super::table::{is_table_container, layout_table_children};
 use super::{
     Dimensions, EdgeSizes, LayoutBox, Rect, apply_relative_offset, child_height, clamp_height,
-    clamp_width, container_box_type, content_width_value, definite_height, edge_sizes,
+    clamp_width, container_box_type, content_width_value, definite_height, edge_sizes, has_float,
     intrinsic_height, intrinsic_width, is_auto, is_display_none, is_float_left, is_float_right,
     is_layout_whitespace_text, is_out_of_flow, length_like, length_value, outer_rect,
     ratio_content_height, ratio_content_width, ratio_used_height, shift_layout_subtree,
@@ -128,46 +129,76 @@ pub(super) fn layout_block_box(
     let ratio_height = ratio_content_height(node, content_width, parent_width);
     let cb_height = children_containing_height(node, content_width, parent_width);
     let clamps = super::line_clamp::line_clamp(node).is_some();
-    let (mut children, mut auto_content_height) = with_containing_block_height(cb_height, || {
-        super::reuse::under_clamp(clamps, || {
-            super::reuse::below(node, || {
-                if is_flex_container(node) {
-                    layout_flex_children(node, &node.children, content_x, content_y, content_width)
-                } else if is_grid_container(node) {
-                    layout_grid_children(node, &node.children, content_x, content_y, content_width)
-                } else if is_table_container(node) {
-                    layout_table_children(node, &node.children, content_x, content_y, content_width)
-                } else if uses_inline_flow(node) {
-                    let align = inline_align_for(node);
-                    let indent = text_indent(node, content_width);
-                    layout_inline_children(
-                        &node.children,
-                        content_x,
-                        content_y,
-                        content_width,
-                        align,
-                        indent,
-                    )
-                } else {
-                    let flow = layout_block_flow(
-                        node,
-                        content_x,
-                        content_y,
-                        content_width,
-                        first_child_top.is_some(),
-                    );
-                    // The last child's bottom margin went into this box's own
-                    // (`last_child_bottom`): the content ends at its border edge.
-                    let in_flow_height = if last_child_bottom.is_some() {
-                        flow.in_flow_height - flow.trailing_margin
+    let lay_out_content = || {
+        with_containing_block_height(cb_height, || {
+            super::reuse::under_clamp(clamps, || {
+                super::reuse::below(node, || {
+                    if is_flex_container(node) {
+                        layout_flex_children(
+                            node,
+                            &node.children,
+                            content_x,
+                            content_y,
+                            content_width,
+                        )
+                    } else if is_grid_container(node) {
+                        layout_grid_children(
+                            node,
+                            &node.children,
+                            content_x,
+                            content_y,
+                            content_width,
+                        )
+                    } else if is_table_container(node) {
+                        layout_table_children(
+                            node,
+                            &node.children,
+                            content_x,
+                            content_y,
+                            content_width,
+                        )
+                    } else if uses_inline_flow(node) {
+                        let align = inline_align_for(node);
+                        let indent = text_indent(node, content_width);
+                        layout_inline_children(
+                            &node.children,
+                            content_x,
+                            content_y,
+                            content_width,
+                            align,
+                            indent,
+                        )
                     } else {
-                        flow.in_flow_height
-                    };
-                    (flow.children, in_flow_height.max(flow.float_height))
-                }
+                        let flow = layout_block_flow(
+                            node,
+                            content_x,
+                            content_y,
+                            content_width,
+                            first_child_top.is_some(),
+                        );
+                        // The last child's bottom margin went into this box's own
+                        // (`last_child_bottom`): the content ends at its border edge.
+                        let in_flow_height = if last_child_bottom.is_some() {
+                            flow.in_flow_height - flow.trailing_margin
+                        } else {
+                            flow.in_flow_height
+                        };
+                        (flow.children, in_flow_height)
+                    }
+                })
             })
         })
-    });
+    };
+    // A box that starts a formatting context keeps its floats to itself
+    // and grows to hold them (CSS 2.1 §10.6.7); any other leaves them to
+    // the context around it and doesn't.
+    let (mut children, mut auto_content_height) = if in_flow && in_parent_flow_context(node) {
+        lay_out_content()
+    } else {
+        let ((children, height), floats_bottom) = floats::with_context(lay_out_content);
+        let floats_height = floats_bottom.map_or(0.0, |bottom| bottom - content_y);
+        (children, height.max(floats_height))
+    };
 
     // `-webkit-line-clamp` (compat round 5 4c): the auto height stops at
     // the clamped line, an ellipsis ends it.
@@ -228,14 +259,8 @@ fn used_content_width(
     border: EdgeSizes,
 ) -> (f32, f32, f32) {
     // CSS auto-margin centering only applies when a width is specified.
-    // `aspect-ratio` with a definite height and an auto width (step 5a)
-    // comes before a replaced element's default width.
     let specified_width = used_width
-        .or_else(|| content_width_value(node, "width", parent_width))
-        .or_else(|| content_keyword_width(node, parent_width, raw_margin, padding, border))
-        .or_else(|| ratio_content_width(node, parent_width))
-        .or_else(|| super::properties::svg_fill_size(node, parent_width).map(|(w, _)| w))
-        .or_else(|| intrinsic_width(node));
+        .or_else(|| specified_content_width(node, parent_width, raw_margin, padding, border));
     let left_auto = used_width.is_none() && is_auto(node, "margin-left");
     let right_auto = used_width.is_none() && is_auto(node, "margin-right");
     // min-/max-width (CSS 2.1 §10.4, step 5m): clamp the tentative width —
@@ -277,6 +302,24 @@ fn used_content_width(
         let width = (parent_width - horizontal_non_content).max(0.0);
         (width, ml, mr)
     }
+}
+
+/// The content width a block box has of its own, before min/max-width:
+/// `None` for one that fills the room its container gives it.
+/// `aspect-ratio` with a definite height and an auto width (step 5a) comes
+/// before a replaced element's default width.
+fn specified_content_width(
+    node: &StyledNode,
+    parent_width: f32,
+    raw_margin: EdgeSizes,
+    padding: EdgeSizes,
+    border: EdgeSizes,
+) -> Option<f32> {
+    content_width_value(node, "width", parent_width)
+        .or_else(|| content_keyword_width(node, parent_width, raw_margin, padding, border))
+        .or_else(|| ratio_content_width(node, parent_width))
+        .or_else(|| super::properties::svg_fill_size(node, parent_width).map(|(w, _)| w))
+        .or_else(|| intrinsic_width(node))
 }
 
 /// The containing block height `node`'s children see (what their
@@ -333,10 +376,10 @@ fn content_keyword_width(
 /// in-flow child's margin-bottom against the next child's margin-top.
 /// Out-of-flow children skip both the cursor advance and the collapse
 /// chain — they neither push siblings down nor break adjacency between the
-/// in-flow neighbours that surround them. Floats are also out of flow but
-/// they DO take horizontal space at the current cursor and let `clear`
-/// push later siblings past them. Returns the boxes and the content
-/// height (the in-flow cursor or the lowest float, whichever is lower).
+/// in-flow neighbours that surround them. Floats are also out of flow:
+/// they go to the formatting context (`floats`), which the lines and boxes
+/// beside them and `clear` read. Returns the boxes and the in-flow content
+/// height (the box that starts the context adds its floats').
 /// A block's and (since compat round 7 3c) an inline-block's block flow.
 /// `absorb_first`: the container took its first in-flow child's top margin
 /// into its own ([`first_child_top_margin`]), so that child's top border
@@ -349,7 +392,7 @@ pub(super) fn layout_block_flow_children(
     absorb_first: bool,
 ) -> (Vec<LayoutBox>, f32) {
     let flow = layout_block_flow(node, content_x, content_y, content_width, absorb_first);
-    (flow.children, flow.in_flow_height.max(flow.float_height))
+    (flow.children, flow.in_flow_height)
 }
 
 /// What [`layout_block_flow`] laid out.
@@ -358,16 +401,13 @@ pub(super) struct BlockFlow {
     /// From the content top to the in-flow cursor — past the last in-flow
     /// child's bottom margin.
     pub(super) in_flow_height: f32,
-    /// From the content top to the lowest float bottom (0 if none).
-    pub(super) float_height: f32,
     /// The last in-flow child's bottom margin, when nothing in flow (an
     /// inline run, clearance) came after it; else 0.
     pub(super) trailing_margin: f32,
 }
 
-/// [`layout_block_flow_children`] with the in-flow and float heights apart
-/// and the trailing margin, for a box whose bottom margin collapses with its
-/// last child's.
+/// [`layout_block_flow_children`] with the trailing margin, for a box whose
+/// bottom margin collapses with its last child's.
 pub(super) fn layout_block_flow(
     node: &StyledNode,
     content_x: f32,
@@ -380,7 +420,6 @@ pub(super) fn layout_block_flow(
     // The same margin as a set — a bottom margin with collapsed
     // descendants of both signs joins the next top margin part by part.
     let mut prev_bottom_set = MarginSet::default();
-    let mut floats = Floats::new(content_x, content_y, content_width);
     let mut children: Vec<LayoutBox> = Vec::with_capacity(node.children.len());
     let align = inline_align_for(node);
     let mut first_in_flow = true;
@@ -437,19 +476,21 @@ pub(super) fn layout_block_flow(
             ));
             continue;
         }
-        if is_float_left(child) || is_float_right(child) {
-            children.push(floats.place(child, child_cursor_y));
+        if has_float(child) {
+            children.push(layout_float(
+                child,
+                child_cursor_y,
+                content_x,
+                content_width,
+            ));
             continue;
         }
+        // A box with nothing in it lets margins through: the ones around it
+        // and its own are one (CSS 2.1 §8.3.1).
+        let through = through_margin(child, content_width);
         let absorbed = absorb_first && first_in_flow;
-        first_in_flow = false;
-
-        // `clear` jumps the cursor past prior floats on the named side(s).
-        if let Some(cleared) = floats.clear(child, child_cursor_y) {
-            child_cursor_y = cleared;
-            prev_margin_bottom = 0.0;
-            prev_bottom_set = MarginSet::default();
-        }
+        first_in_flow = absorbed && through.is_some();
+        let flow_before = (child_cursor_y - prev_margin_bottom, prev_bottom_set);
 
         // The child's top margin as it will lay itself out: its own, with
         // its first child's collapsed in (`layout_block_box`, in flow).
@@ -466,6 +507,38 @@ pub(super) fn layout_block_flow(
             let combined = prev_bottom_set.join(next_margin_top).value();
             child_cursor_y += combined - (prev_margin_bottom + next_margin_top.value());
         }
+        // `clear` (CSS 2.1 §9.5.2): when the child's top border edge would
+        // sit beside an earlier float of the named side(s) — of any box in
+        // the formatting context — it goes to that float's bottom instead,
+        // whatever its margin.
+        let border_top = child_cursor_y + next_margin_top.value();
+        if let Some(cleared) =
+            floats::clears(child).and_then(|sides| floats::cleared(sides, border_top))
+        {
+            child_cursor_y = cleared - next_margin_top.value();
+        }
+        let border_top = child_cursor_y + next_margin_top.value();
+        // A box with a formatting context of its own (or a replaced one)
+        // doesn't overlap floats (§9.5).
+        if !in_parent_flow_context(child) && floats::any_below(border_top) {
+            let start = child_cursor_y;
+            let (laid_out, cursor) =
+                layout_beside_floats(child, border_top, content_x, content_width);
+            child_cursor_y = cursor;
+            super::reuse::record(
+                child,
+                content_x,
+                start,
+                cursor,
+                content_width,
+                &laid_out,
+                None,
+            );
+            prev_margin_bottom = laid_out.dimensions.margin.bottom;
+            prev_bottom_set = MarginSet::of(prev_margin_bottom);
+            children.push(laid_out);
+            continue;
+        }
         // The box the last frame made, when it holds no change and meets
         // the same inputs (compat round 9 2단계 C1 — `reuse.rs`).
         let laid_out =
@@ -473,6 +546,7 @@ pub(super) fn layout_block_flow(
                 Some(taken) => taken,
                 None => {
                     let start = child_cursor_y;
+                    let before = floats::enter_child();
                     let laid = layout_block_box(
                         child,
                         content_x,
@@ -488,23 +562,34 @@ pub(super) fn layout_block_flow(
                         child_cursor_y,
                         content_width,
                         &laid,
+                        floats::leave_child(before),
                     );
                     laid
                 }
             };
-        prev_margin_bottom = laid_out.dimensions.margin.bottom;
-        prev_bottom_set = bottom_margin_set(child, content_width);
         children.push(laid_out);
+        match through {
+            Some(_) if absorbed => {
+                child_cursor_y = content_y;
+                prev_margin_bottom = 0.0;
+                prev_bottom_set = MarginSet::default();
+            }
+            Some(margins) => {
+                prev_bottom_set = flow_before.1.join(margins);
+                prev_margin_bottom = prev_bottom_set.value();
+                child_cursor_y = flow_before.0 + prev_margin_bottom;
+            }
+            None => {
+                let last = &children[children.len() - 1];
+                prev_margin_bottom = last.dimensions.margin.bottom;
+                prev_bottom_set = bottom_margin_set(child, content_width);
+            }
+        }
     }
-    // Parent height needs to cover both the in-flow cursor and the
-    // tallest float — without this, floats would spill below the parent's
-    // background.
     let in_flow_height = child_height(node, content_y, child_cursor_y);
-    let float_height = (floats.bottom() - content_y).max(0.0);
     BlockFlow {
         children,
         in_flow_height,
-        float_height,
         trailing_margin: prev_margin_bottom,
     }
 }
@@ -516,135 +601,194 @@ pub(super) fn text_indent(node: &StyledNode, content_width: f32) -> f32 {
     length_value(node, "text-indent", content_width).unwrap_or(0.0)
 }
 
-/// The floats of one block container's flow, placed as they come: left
-/// floats from the left edge rightwards, right floats from the right edge
-/// leftwards, a float that doesn't fit beside the ones on its row starting
-/// a new row below them (step 3d).
-pub(super) struct Floats {
+/// Lays out a float whose flow position is `cursor_y` in a container
+/// `content_width` wide, places it in the formatting context and records it
+/// there.
+pub(super) fn layout_float(
+    child: &StyledNode,
+    cursor_y: f32,
     content_x: f32,
     content_width: f32,
-    next_left_x: f32,
-    next_right_edge: f32,
-    bottom_left: f32,
-    bottom_right: f32,
-    /// The top of the last float placed. CSS 2.1 §9.5.1 rule 5: a float's
-    /// top is never above an earlier float's. Before compat round 7 3b a
-    /// float that dropped to a new row didn't move this, so the next one
-    /// went back to the first row and over the float before it (live-qa
-    /// N2 — daum's 2×2 card boards put the fourth card on the second).
-    top: f32,
+) -> LayoutBox {
+    FloatBox::lay_out(child, cursor_y, content_x, content_width).place(cursor_y)
 }
 
-impl Floats {
-    pub(super) fn new(content_x: f32, content_y: f32, content_width: f32) -> Self {
-        Self {
-            content_x,
-            content_width,
-            next_left_x: content_x,
-            next_right_edge: content_x + content_width,
-            bottom_left: content_y,
-            bottom_right: content_y,
-            top: content_y,
-        }
-    }
+/// A float laid out, not placed yet: its size decides where it goes.
+pub(super) struct FloatBox {
+    laid: LayoutBox,
+    /// Where it was laid out (its margin box's corner).
+    at: (f32, f32),
+    /// Its margin box's size (a relative offset doesn't count).
+    pub(super) width: f32,
+    height: f32,
+    floats_right: bool,
+    /// Its container's content edges.
+    left: f32,
+    right: f32,
+    /// The sides whose floats it clears.
+    clears: Option<(bool, bool)>,
+}
 
-    /// The lowest float bottom so far.
-    pub(super) fn bottom(&self) -> f32 {
-        self.bottom_left.max(self.bottom_right)
-    }
-
-    /// Lays out a left or right float whose flow position is `cursor_y`.
-    pub(super) fn place(&mut self, child: &StyledNode, cursor_y: f32) -> LayoutBox {
-        let y = cursor_y.max(self.top);
-        // Floats the flow has already passed no longer narrow this row.
-        if y >= self.bottom_left {
-            self.next_left_x = self.content_x;
-        }
-        if y >= self.bottom_right {
-            self.next_right_edge = self.content_x + self.content_width;
-        }
-        let right_edge = self.content_x + self.content_width;
-        let width = float_width(child, self.content_width);
-        if is_float_right(child) {
-            // Right floats need their outer width before placement, so we
-            // lay out at the left edge first to measure, then shift the
-            // whole subtree to (right_edge - outer_width).
-            let mut bottom = y;
-            let mut float_box = layout_node_sized(
-                child,
-                self.content_x,
-                &mut bottom,
-                self.content_width,
-                width,
-            );
-            let outer_width = outer_rect(&float_box).width;
-            let mut top = y;
-            if self.next_right_edge < right_edge
-                && self.next_right_edge - outer_width < self.next_left_x - 0.01
-            {
-                // No room beside the floats on this row: a new row below.
-                top = self.bottom_right.max(y);
-                self.next_right_edge = right_edge;
-                if top >= self.bottom_left {
-                    self.next_left_x = self.content_x;
-                }
-            }
-            let dx = (self.next_right_edge - outer_width) - self.content_x;
-            let dy = top - y;
-            if dx != 0.0 || dy != 0.0 {
-                shift_layout_subtree(&mut float_box, dx, dy);
-            }
-            self.next_right_edge -= outer_width;
-            self.bottom_right = self.bottom_right.max(bottom + dy);
-            self.top = top;
-            float_box
+impl FloatBox {
+    pub(super) fn lay_out(
+        child: &StyledNode,
+        cursor_y: f32,
+        content_x: f32,
+        content_width: f32,
+    ) -> Self {
+        let (left, right) = (content_x, content_x + content_width);
+        let floats_right = is_float_right(child);
+        // Where it goes unless it has to drop: laid out there, a left
+        // float needs no move.
+        let y = floats::float_top(cursor_y);
+        let x = if floats_right {
+            left
         } else {
-            // Placed at the next free x of the left column; its outer top
-            // sits at the flow position — siblings flow past it.
-            let mut bottom = y;
-            let mut float_box = layout_node_sized(
-                child,
-                self.next_left_x,
-                &mut bottom,
-                self.content_width,
-                width,
-            );
-            let outer = outer_rect(&float_box);
-            let mut top = y;
-            if self.next_left_x > self.content_x
-                && self.next_left_x + outer.width > self.next_right_edge + 0.01
-            {
-                // No room beside the floats on this row: a new row below
-                // them, at the left edge.
-                top = self.bottom_left.max(y);
-                shift_layout_subtree(&mut float_box, self.content_x - self.next_left_x, top - y);
-                self.next_left_x = self.content_x;
-                if top >= self.bottom_right {
-                    self.next_right_edge = right_edge;
-                }
-            }
-            self.next_left_x += outer.width;
-            self.bottom_left = self.bottom_left.max(bottom + (top - y));
-            self.top = top;
-            float_box
+            floats::band(y, 0.0, left, right).left
+        };
+        let mut bottom = y;
+        let laid = layout_node_sized(
+            child,
+            x,
+            &mut bottom,
+            content_width,
+            float_width(child, content_width),
+        );
+        Self {
+            at: (x, y),
+            width: outer_rect(&laid).width,
+            height: bottom - y,
+            laid,
+            floats_right,
+            left,
+            right,
+            clears: floats::clears(child),
         }
     }
 
-    /// `clear` on an in-flow block at `cursor_y`: the cursor it jumps to
-    /// past the floats on the named side(s), if that is lower; the float
-    /// columns on that side start over there.
-    pub(super) fn clear(&mut self, child: &StyledNode, cursor_y: f32) -> Option<f32> {
-        let cleared = clear_target_y(child, self.bottom_left, self.bottom_right);
-        if cleared <= cursor_y {
-            return None;
+    /// Places it at `cursor_y` or below and records it in the context.
+    pub(super) fn place(self, cursor_y: f32) -> LayoutBox {
+        let mut y = floats::float_top(cursor_y);
+        if let Some(cleared) = self.clears.and_then(|sides| floats::cleared(sides, y)) {
+            y = cleared;
         }
-        if cleared >= self.bottom_left {
-            self.next_left_x = self.content_x;
+        let (x, y) = floats::find_place(self.floats_right, self.width, y, self.left, self.right);
+        floats::add(self.floats_right, x, y, self.width, self.height);
+        let (dx, dy) = (x - self.at.0, y - self.at.1);
+        let mut laid = self.laid;
+        if dx != 0.0 || dy != 0.0 {
+            shift_layout_subtree(&mut laid, dx, dy);
         }
-        if cleared >= self.bottom_right {
-            self.next_right_edge = self.content_x + self.content_width;
+        laid
+    }
+
+    /// Where it would go at `cursor_y`: its top.
+    pub(super) fn top_at(&self, cursor_y: f32) -> f32 {
+        let y = floats::float_top(cursor_y);
+        let y = self
+            .clears
+            .and_then(|sides| floats::cleared(sides, y))
+            .unwrap_or(y);
+        floats::find_place(self.floats_right, self.width, y, self.left, self.right).1
+    }
+}
+
+/// An in-flow box that starts a formatting context of its own (or is
+/// replaced), its top border edge at `border_top` or below, next to floats:
+/// its border box goes beside them where it fits, else below (CSS 2.1
+/// §9.5). An `auto` width fills the room beside them; its margins may run
+/// under the floats. Gives back the box and the flow cursor after it.
+fn layout_beside_floats(
+    child: &StyledNode,
+    border_top: f32,
+    content_x: f32,
+    content_width: f32,
+) -> (LayoutBox, f32) {
+    let margin = edge_sizes(child, "margin", content_width);
+    let padding = edge_sizes(child, "padding", content_width);
+    let border = edge_sizes(child, "border", content_width);
+    let edges = padding.left + padding.right + border.left + border.right;
+    let specified = specified_content_width(child, content_width, margin, padding, border)
+        .map(|width| clamp_width(child, width, content_width));
+    let (left_auto, right_auto) = (
+        is_auto(child, "margin-left"),
+        is_auto(child, "margin-right"),
+    );
+    let side = |auto: bool, value: f32| if auto { 0.0 } else { value };
+    let (margin_left, margin_right) =
+        (side(left_auto, margin.left), side(right_auto, margin.right));
+    // Where its border box may go with no float around: its margins count
+    // from the container's edges, not the floats'.
+    let (left, right) = (
+        content_x + margin_left,
+        content_x + content_width - margin_right,
+    );
+    let lay_out = |x: f32, y: f32, width: f32| {
+        let mut cursor = y - margin.top;
+        let laid = layout_block_box(
+            child,
+            x - margin.left,
+            &mut cursor,
+            content_width,
+            Some(width),
+            true,
+        );
+        (laid, cursor)
+    };
+    let mut y = border_top;
+    // How far down the room has to reach: its height — set, or once it is
+    // laid out.
+    let set_height = definite_height(child).map_or(0.0, |height| {
+        height + padding.top + padding.bottom + border.top + border.bottom
+    });
+    let mut height = set_height;
+    // The last try: the box, the cursor after it, its corner and width.
+    let mut tried: Option<(LayoutBox, f32, (f32, f32), f32)> = None;
+    loop {
+        let band = floats::band(y, height, left, right);
+        let (from, to) = (band.left, band.right);
+        let alone = band.left <= left && band.right >= right;
+        let width = specified
+            .unwrap_or_else(|| clamp_width(child, (to - from - edges).max(0.0), content_width));
+        let next = floats::next_edge(y);
+        if !alone && next.is_some() && width + edges > (to - from).max(0.0) + floats::FIT_EPSILON {
+            (y, height) = (next.unwrap_or(y), set_height);
+            continue;
         }
-        Some(cleared)
+        // `auto` side margins share what the floats leave.
+        let slack = (to - from - width - edges).max(0.0);
+        let x = from
+            + match (specified.is_some() || slack > 0.0, left_auto, right_auto) {
+                (true, true, true) => slack / 2.0,
+                (true, true, false) => slack,
+                _ => 0.0,
+            };
+        let mut settled = false;
+        let (laid, cursor) = match tried.take() {
+            None => lay_out(x, y, width),
+            Some((mut laid, cursor, at, tried_width)) => {
+                let again = (tried_width != width)
+                    .then(|| floats::retrying(|| lay_out(x, y, width)))
+                    .flatten();
+                again.unwrap_or_else(|| {
+                    // The same box somewhere else (or the last one made,
+                    // when re-layouts nest too deep).
+                    settled = tried_width != width;
+                    shift_layout_subtree(&mut laid, x - at.0, y - at.1);
+                    (laid, cursor + (y - at.1))
+                })
+            }
+        };
+        let d = &laid.dimensions;
+        let tall =
+            d.content.height + d.padding.top + d.padding.bottom + d.border.top + d.border.bottom;
+        // Laid out for room this tall already, or no float is in the way
+        // lower down.
+        if settled || tall <= height || floats::band(y, tall, left, right) == band {
+            return (laid, cursor);
+        }
+        height = tall;
+        tried = Some((laid, cursor, (x, y), width));
     }
 }
 
@@ -704,26 +848,50 @@ pub(super) fn collapses_top_with_children(node: &StyledNode, containing_width: f
 /// only below an `auto` height with no `min-height` (nor `aspect-ratio`)
 /// that could hold the bottom edge away.
 pub(super) fn collapses_bottom_with_children(node: &StyledNode, containing_width: f32) -> bool {
+    length_like(node, "height").is_none() && collapses_through_bottom(node, containing_width)
+}
+
+/// [`collapses_bottom_with_children`] whatever `height` is.
+fn collapses_through_bottom(node: &StyledNode, containing_width: f32) -> bool {
     // A percentage resolves against the containing block's height (`auto`
     // — so 0 — when that is indefinite), never the width.
     let min_height_zero = length_like(node, "min-height").is_none()
         || super::properties::height_value(node, "min-height").is_none_or(|min| min <= 0.0);
     in_parent_flow_context(node)
-        && length_like(node, "height").is_none()
         && min_height_zero
         && super::aspect_ratio(node).is_none()
         && edge_sizes(node, "border", containing_width).bottom == 0.0
         && edge_sizes(node, "padding", containing_width).bottom == 0.0
 }
 
-/// A block container (`block` / `list-item`) that starts no block
-/// formatting context of its own — its children's margins can reach its
-/// own. The caller knows the box is in a block flow.
-fn in_parent_flow_context(node: &StyledNode) -> bool {
+/// Whether `node` starts no block formatting context of its own but takes
+/// part in its parent's: a block container (`block` / `list-item`) whose
+/// children's margins can reach its own and whose floats and its
+/// neighbours' affect each other. The caller knows the box is in a block
+/// flow.
+pub(super) fn in_parent_flow_context(node: &StyledNode) -> bool {
     let crate::dom::NodeType::Element(element) = &node.node_type else {
         return false;
     };
-    if element.tag_name.eq_ignore_ascii_case("html") {
+    // The root; replaced elements and form controls; `<fieldset>`; `<hr>`
+    // (`overflow: hidden` in the UA sheet).
+    if matches!(
+        element.tag_name.as_str(),
+        "html"
+            | "img"
+            | "svg"
+            | "video"
+            | "canvas"
+            | "iframe"
+            | "embed"
+            | "object"
+            | "input"
+            | "select"
+            | "textarea"
+            | "button"
+            | "fieldset"
+            | "hr"
+    ) {
         return false;
     }
     // No `display` value: the tag decides (block unless phrasing content —
@@ -806,10 +974,15 @@ fn first_child_top_margin_uncached(
         return None;
     }
     let mut float_before = false;
+    // The children are sized against `node`'s height, as when they are laid
+    // out (a percentage height, a ratio width).
+    let cb_height = children_containing_height(node, content_width, containing_width);
+    // The margins of empty children before the first one that isn't.
+    let mut through: Option<MarginSet> = None;
     for group in group_block_children(&node.children) {
         let child = match group {
             BlockChild::Single(i) => &node.children[i],
-            BlockChild::InlineRun(_) => return None,
+            BlockChild::InlineRun(_) => return through,
         };
         if is_display_none(child) || is_layout_whitespace_text(child) || is_out_of_flow(child) {
             continue;
@@ -819,23 +992,61 @@ fn first_child_top_margin_uncached(
             continue;
         }
         if !matches!(child.node_type, crate::dom::NodeType::Element(_)) {
-            return None;
+            return through;
         }
-        if float_before
-            && child
-                .value("clear")
-                .is_some_and(|clear| !matches!(clear, Value::Keyword(k) if k == "none"))
+        if float_before && floats::clears(child).is_some() {
+            return through;
+        }
+        let empty =
+            with_containing_block_height(cb_height, || through_margin(child, content_width));
+        if let Some(margins) = empty {
+            float_before |= floats::escape(child);
+            through = Some(through.unwrap_or_default().join(margins));
+            continue;
+        }
+        let top = with_containing_block_height(cb_height, || top_margin_set(child, content_width));
+        return Some(through.unwrap_or_default().join(top));
+    }
+    through
+}
+
+/// The margins of a box that holds nothing between its top and bottom ones
+/// (CSS 2.1 §8.3.1): they collapse through it, with whatever is before and
+/// after it. No border, padding, height, line box or `clear`; floats and
+/// absolute boxes don't count, children that are empty themselves give
+/// their margins. `None` for any other box.
+fn through_margin(node: &StyledNode, containing_width: f32) -> Option<MarginSet> {
+    let content_width = flow_content_width(node, containing_width);
+    memoized(node, containing_width, content_width, Side::Through, || {
+        let zero_height = length_like(node, "height").is_none()
+            || super::properties::height_value(node, "height").is_some_and(|height| height <= 0.0);
+        if !zero_height
+            || floats::clears(node).is_some()
+            || !collapses_top_with_children(node, containing_width)
+            || !collapses_through_bottom(node, containing_width)
         {
             return None;
         }
-        // The child is sized against `node`'s height, as when it is laid
-        // out (its percentage height, its ratio width).
-        let cb_height = children_containing_height(node, content_width, containing_width);
-        return Some(with_containing_block_height(cb_height, || {
-            top_margin_set(child, content_width)
-        }));
-    }
-    None
+        let margin = edge_sizes(node, "margin", containing_width);
+        let mut margins = MarginSet::of(margin.top).join(MarginSet::of(margin.bottom));
+        for group in group_block_children(&node.children) {
+            let BlockChild::Single(i) = group else {
+                return None;
+            };
+            let child = &node.children[i];
+            if is_display_none(child)
+                || is_layout_whitespace_text(child)
+                || is_out_of_flow(child)
+                || has_float(child)
+            {
+                continue;
+            }
+            margins = margins.join(with_containing_block_height(None, || {
+                through_margin(child, content_width)
+            })?);
+        }
+        Some(margins)
+    })
 }
 
 /// The bottom margin a box in a block flow lays itself out with: its own,
@@ -873,10 +1084,12 @@ fn last_child_bottom_margin_uncached(
     if !collapses_bottom_with_children(node, containing_width) {
         return None;
     }
+    // The margins of empty children after the last one that isn't.
+    let mut through: Option<MarginSet> = None;
     for group in group_block_children(&node.children).into_iter().rev() {
         let child = match group {
             BlockChild::Single(i) => &node.children[i],
-            BlockChild::InlineRun(_) => return None,
+            BlockChild::InlineRun(_) => return through,
         };
         if is_display_none(child)
             || is_layout_whitespace_text(child)
@@ -887,16 +1100,20 @@ fn last_child_bottom_margin_uncached(
             continue;
         }
         if !matches!(child.node_type, crate::dom::NodeType::Element(_)) {
-            return None;
+            return through;
         }
         // The child's own children sit in a block with an `auto` height
         // (`node`'s, since its bottom collapses): their percentage
         // `min-height` is 0.
-        return Some(with_containing_block_height(None, || {
-            bottom_margin_set(child, content_width)
-        }));
+        let empty = with_containing_block_height(None, || through_margin(child, content_width));
+        if let Some(margins) = empty {
+            through = Some(through.unwrap_or_default().join(margins));
+            continue;
+        }
+        let bottom = with_containing_block_height(None, || bottom_margin_set(child, content_width));
+        return Some(through.unwrap_or_default().join(bottom));
     }
-    None
+    through
 }
 
 /// The used content width of a float with `width: auto` — shrink-to-fit
@@ -930,19 +1147,6 @@ fn float_width(node: &StyledNode, containing_width: f32) -> Option<f32> {
     ))
 }
 
-fn clear_target_y(node: &StyledNode, float_bottom_left: f32, float_bottom_right: f32) -> f32 {
-    // CSS `clear` makes the box's outer top jump down past preceding floats
-    // on the named side(s). Returning -∞ means the cursor is left untouched.
-    match node.value("clear") {
-        Some(Value::Keyword(keyword)) if keyword == "left" => float_bottom_left,
-        Some(Value::Keyword(keyword)) if keyword == "right" => float_bottom_right,
-        Some(Value::Keyword(keyword)) if keyword == "both" => {
-            float_bottom_left.max(float_bottom_right)
-        }
-        _ => f32::NEG_INFINITY,
-    }
-}
-
 // ---- Margin-collapse memo ----------------------------------------------
 //
 // `first_child_top_margin` / `last_child_bottom_margin` walk a chain of
@@ -957,6 +1161,8 @@ fn clear_target_y(node: &StyledNode, float_bottom_left: f32, float_bottom_right:
 enum Side {
     Top,
     Bottom,
+    /// Both, through a box with nothing in it.
+    Through,
 }
 
 type MarginMemoKey = (

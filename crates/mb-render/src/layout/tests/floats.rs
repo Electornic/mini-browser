@@ -1,0 +1,192 @@
+// The floats of a block formatting context (WPT `wpt-floats`, `floats.rs`).
+
+use super::*;
+
+const CSS: &str = ".f { float: left; width: 100px; height: 50px; } \
+     .r { float: right; width: 100px; height: 50px; } \
+     .i { display: inline-block; width: 80px; height: 20px; } \
+     .own { overflow: hidden; } .h30 { height: 30px; }";
+
+/// The corner of a box's border box.
+fn corner(layout: &LayoutBox, class: &str) -> (f32, f32) {
+    let d = &by_class(layout, class).dimensions;
+    (
+        d.content.x - d.padding.left - d.border.left,
+        d.content.y - d.padding.top - d.border.top,
+    )
+}
+
+#[test]
+fn lines_run_beside_the_floats_of_an_earlier_block() {
+    // The float leaves its own block: the next one's lines start after it
+    // and take the whole width once they are below it.
+    both(
+        r#"<div class="page"><div class="holder"><div class="f"></div></div>
+           <div class="text"><b class="i a"></b><b class="i b"></b><b class="i c"></b
+           ><b class="i d"></b></div></div>"#,
+        &format!("{CSS} .page {{ width: 200px; }}"),
+        800.0,
+        |layout, label| {
+            assert_eq!(height_of(layout, "holder"), 0.0, "{label}: holds no float");
+            assert_eq!(corner(layout, "text"), (0.0, 0.0), "{label}: runs behind");
+            assert_eq!(corner(layout, "a"), (100.0, 0.0), "{label}");
+            assert_eq!(corner(layout, "b"), (100.0, 20.0), "{label}");
+            // From 40 to 60 the float still takes some of the line.
+            assert_eq!(corner(layout, "c"), (100.0, 40.0), "{label}");
+            assert_eq!(corner(layout, "d"), (0.0, 60.0), "{label}");
+        },
+    );
+}
+
+#[test]
+fn only_a_box_with_a_context_of_its_own_grows_to_hold_its_floats() {
+    let layout = legacy(
+        r#"<div class="plain"><div class="f"></div></div>
+           <div class="own o"><div><div class="r"></div></div></div>
+           <div class="fix"><div class="f"></div></div>"#,
+        &format!(
+            "{CSS} .plain {{ margin-bottom: 60px; }} \
+             .fix::after {{ content: ''; display: table; clear: both; }}"
+        ),
+    );
+    assert_eq!(height_of(&layout, "plain"), 0.0);
+    assert_eq!(height_of(&layout, "o"), 50.0);
+    assert_eq!(height_of(&layout, "fix"), 50.0, "the clearfix");
+}
+
+#[test]
+fn a_box_with_a_context_of_its_own_sits_beside_a_float_or_below_it() {
+    let layout = legacy(
+        r#"<div class="page"><div class="f"></div><div class="own a h30"></div>
+           <div class="own b h30"></div></div>"#,
+        &format!(
+            "{CSS} .page {{ width: 300px; }} .a {{ margin-left: 20px; }} .b {{ width: 250px; }}"
+        ),
+    );
+    // `auto` fills the room; its margin runs under the float.
+    assert_eq!(corner(&layout, "a"), (100.0, 0.0));
+    assert_eq!(content(&layout, "a").width, 200.0);
+    // 250 doesn't fit beside it.
+    assert_eq!(corner(&layout, "b"), (0.0, 50.0));
+}
+
+#[test]
+fn a_box_taller_than_the_room_beside_it_gets_the_room_further_down() {
+    // The right float starts at 20 (it clears the first): a box 30 tall at
+    // the top reaches down to it.
+    let layout = legacy(
+        r#"<div class="page"><div class="r one"></div><div class="r two"></div>
+           <div class="own a h30"></div></div>"#,
+        &format!(
+            "{CSS} .page {{ width: 300px; }} .one {{ width: 50px; height: 20px; }} \
+             .two {{ clear: right; }}"
+        ),
+    );
+    assert_eq!(corner(&layout, "a"), (0.0, 0.0));
+    assert_eq!(content(&layout, "a").width, 200.0);
+}
+
+#[test]
+fn clear_reaches_the_floats_of_earlier_blocks_and_swallows_the_margin() {
+    both(
+        r#"<div><div class="f"></div></div><div class="h30"></div>
+           <div class="c"></div><div class="d"></div>"#,
+        &format!(
+            "{CSS} .c {{ clear: left; margin-top: 10px; height: 5px; }} \
+             .d {{ clear: both; margin-top: 10px; }}"
+        ),
+        800.0,
+        |layout, label| {
+            assert_eq!(corner(layout, "c").1, 50.0, "{label}: 40 without the clear");
+            assert_eq!(corner(layout, "d").1, 65.0, "{label}: nothing to clear");
+        },
+    );
+}
+
+#[test]
+fn a_float_among_inline_content_goes_beside_its_line_or_below_it() {
+    let page = |second: &str| {
+        legacy(
+            &format!(
+                r#"<div class="page"><b class="i a"></b><span><b class="{second} x"></b></span
+                ><b class="i b"></b></div>"#
+            ),
+            &format!(
+                "{CSS} .page {{ width: 200px; }} .big {{ float: left; width: 150px; height: 10px; }}"
+            ),
+        )
+    };
+    // It fits: the line moves over.
+    let fits = page("f");
+    assert_eq!(corner(&fits, "x"), (0.0, 0.0));
+    assert_eq!(corner(&fits, "a"), (100.0, 0.0));
+    assert_eq!(corner(&fits, "b"), (100.0, 20.0));
+    // It doesn't: it waits for the line to end.
+    let waits = page("big");
+    assert_eq!(corner(&waits, "a"), (0.0, 0.0));
+    assert_eq!(corner(&waits, "b"), (80.0, 0.0));
+    assert_eq!(corner(&waits, "x"), (0.0, 20.0));
+}
+
+#[test]
+fn a_br_with_clear_starts_the_next_line_below_the_floats() {
+    let layout = legacy(
+        r#"<div class="own"><div class="f"></div><b class="i a"></b><br clear="all"
+           ><b class="i b"></b></div>"#,
+        CSS,
+    );
+    assert_eq!(corner(&layout, "a"), (100.0, 0.0));
+    assert_eq!(corner(&layout, "b"), (0.0, 50.0));
+}
+
+#[test]
+fn negative_margins_let_a_float_go_over_the_one_before_it() {
+    // The "holy grail" columns: a full-width float, then one pulled back
+    // over its left edge.
+    let layout = legacy(
+        r#"<div class="page"><div class="main"></div><div class="side"></div></div>"#,
+        ".page { width: 300px; } .main { float: left; width: 300px; height: 40px; } \
+         .side { float: left; width: 100px; height: 20px; margin-left: -300px; }",
+    );
+    assert_eq!(corner(&layout, "side"), (0.0, 0.0));
+}
+
+#[test]
+fn margins_collapse_through_a_box_with_nothing_in_it() {
+    let css = format!("{CSS} .m {{ margin: 20px 0; }} .t {{ margin-top: 15px; height: 5px; }}");
+    let layout = legacy(
+        r#"<div class="h30"></div><div class="m"><div class="f x"></div></div><div class="t"></div>"#,
+        &css,
+    );
+    assert_eq!(corner(&layout, "x").1, 50.0);
+    assert_eq!(corner(&layout, "t").1, 50.0, "20, 20 and 15 are one margin");
+    // …and with its parent's, as the first child and as the last.
+    let layout = legacy(
+        r#"<div class="h30"></div><div class="p"><div class="m"></div><div class="t"></div
+           ><div class="m"></div></div><div class="h30 e"></div>"#,
+        &css,
+    );
+    assert_eq!(corner(&layout, "p").1, 50.0);
+    assert_eq!(corner(&layout, "t").1, 50.0);
+    assert_eq!(height_of(&layout, "p"), 5.0);
+    assert_eq!(corner(&layout, "e").1, 75.0);
+}
+
+#[test]
+fn floats_paint_over_later_blocks_and_under_inline_content() {
+    let layout = legacy(
+        r#"<div class="f"></div><div class="later"><b class="i"></b></div>"#,
+        &format!("{CSS} .f {{ margin-right: -100px; }}"),
+    );
+    let order: Vec<&str> = crate::render::paint_order(&layout)
+        .into_iter()
+        .filter_map(|(b, _)| {
+            let node = box_styled_node(b)?;
+            let crate::dom::NodeType::Element(e) = &node.node_type else {
+                return None;
+            };
+            e.attributes.get("class").map(String::as_str)
+        })
+        .collect();
+    assert_eq!(order, ["later", "f", "i"]);
+}

@@ -1,6 +1,6 @@
 === on load (whole page) ===
 # browser (trusted)
-url: http://localhost:8000/compat5   settled: true   scroll_y: 0   page_height: 2069   viewport: 800x600
+url: http://localhost:8000/compat5   settled: true   scroll_y: 0   page_height: 2045   viewport: 800x600
 elements: 9 shown / 9 in page / 9 total   next_cursor: -
 
 # page content (untrusted, origin=http://localhost:8000)
@@ -24,7 +24,7 @@ text:
 
 === after scrolling 400px ===
 # browser (trusted)
-url: http://localhost:8000/compat5   settled: true   scroll_y: 400   page_height: 2069   viewport: 800x600
+url: http://localhost:8000/compat5   settled: true   scroll_y: 400   page_height: 2045   viewport: 800x600
 changed: url same (http://localhost:8000/compat5) · +0 / -0 elements
 elements: 4 shown / 4 in viewport / 9 total   next_cursor: -
 

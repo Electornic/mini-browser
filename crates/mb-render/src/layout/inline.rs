@@ -8,8 +8,9 @@ use crate::{
     style::StyledNode,
 };
 
-use super::block::{Floats, layout_block_flow_children, text_indent};
+use super::block::{layout_block_flow_children, layout_float, text_indent};
 use super::flex::{is_column_flex, is_flex_container, layout_flex_children, row_flex_measure_gaps};
+use super::floats;
 use super::grid::{is_grid_container, is_one_column_grid, layout_grid_children};
 use super::{
     BoxType, Dimensions, LayoutBox, Rect, apply_relative_offset, clamp_height, clamp_width,
@@ -38,7 +39,7 @@ pub(super) fn layout_inline_children(
     // current line (`line_flow`). Intrinsic-size probes keep the one-box
     // packing below — min-/max-content stay what they were.
     if !in_intrinsic_probe() {
-        let (mut boxes, lines_height) = super::line_flow::layout_lines(
+        let (mut boxes, height) = super::line_flow::layout_lines(
             children,
             content_x,
             content_y,
@@ -46,9 +47,8 @@ pub(super) fn layout_inline_children(
             align,
             indent,
         );
-        let height =
-            place_out_of_flow_and_floats(children, content_x, content_y, content_width, &mut boxes);
-        return (boxes, lines_height.max(height));
+        place_out_of_flow(children, content_x, content_y, content_width, &mut boxes);
+        return (boxes, height);
     }
     let mut lines: Vec<Vec<usize>> = Vec::new();
     let mut line_widths: Vec<f32> = Vec::new();
@@ -71,13 +71,8 @@ pub(super) fn layout_inline_children(
         if is_out_of_flow(child) {
             continue;
         }
-        // Floats are out of flow for line packing too. They sit at the named
-        // edge of the container at the current cursor and surrounding inline
-        // content runs around them (Tufte-sidenote pattern). The MVP places
-        // the float at the parent's content_y without shrinking the line
-        // width — overlap on the right side of long lines is left for a
-        // follow-up sub-phase; the immediate goal is just to stop floats
-        // from being inline-packed at the line's text-width offset.
+        // So are floats, for the lines: placed after them (the lines don't
+        // shorten — this pass only measures).
         if has_float(child) {
             continue;
         }
@@ -168,22 +163,26 @@ pub(super) fn layout_inline_children(
         line_y += line_height;
     }
 
-    let floats_height =
-        place_out_of_flow_and_floats(children, content_x, content_y, content_width, &mut boxes);
-    let height = (max_bottom - content_y).max(floats_height);
-    (boxes, height)
+    place_out_of_flow(children, content_x, content_y, content_width, &mut boxes);
+    for child in children
+        .iter()
+        // Absolute/fixed floats were placed above (CSS 2.1 §9.7: their
+        // `float` computes to `none`) — not a second time here.
+        .filter(|child| has_float(child) && !is_out_of_flow(child) && !is_display_none(child))
+    {
+        boxes.push(layout_float(child, content_y, content_x, content_width));
+    }
+    (boxes, max_bottom - content_y)
 }
 
-/// After the lines: absolute children at the content origin and floats
-/// beside each other at the top of the run. Returns the height the floats
-/// need below `content_y`.
-fn place_out_of_flow_and_floats(
+/// After the lines: absolute children at the content origin.
+fn place_out_of_flow(
     children: &[StyledNode],
     content_x: f32,
     content_y: f32,
     content_width: f32,
     boxes: &mut Vec<LayoutBox>,
-) -> f32 {
+) {
     // Lay out absolute children at the parent's content origin (their static
     // position approximation). Pass 2 will replace this with the offsets
     // resolved against their containing block.
@@ -194,27 +193,6 @@ fn place_out_of_flow_and_floats(
         let abs_box = layout_out_of_flow(child, content_x, content_y, content_width);
         boxes.push(abs_box);
     }
-
-    // Float children (compat round 7 3b): beside each other at the top of
-    // the run, like the block path's floats — `Floats` shrinks each to fit
-    // and starts a new row when one doesn't fit. Until 3b every float here
-    // was laid out at the content origin at the full width, so a list of
-    // floated links with whitespace between them (enwiki's footer) piled
-    // up on one point. Lines still don't shorten around them.
-    let mut floats = Floats::new(content_x, content_y, content_width);
-    for child in children
-        .iter()
-        // Absolute/fixed floats were placed above (CSS 2.1 §9.7: their
-        // `float` computes to `none`) — not a second time here.
-        .filter(|child| has_float(child) && !is_out_of_flow(child) && !is_display_none(child))
-    {
-        boxes.push(floats.place(child, content_y));
-    }
-    // The container grows to enclose its tallest float too — otherwise
-    // `<p>text<aside style="float: right; height: 200px">…</aside></p>`
-    // would close at the inline run's bottom and the float would spill
-    // below the paragraph background.
-    floats.bottom() - content_y
 }
 
 /// Compat round 4 3c-2 (shape S3): an inline element wider than a whole
@@ -493,8 +471,10 @@ pub(super) enum BlockChild {
 /// siblings renders as nothing); whitespace *inside* a run stays so words
 /// keep their separating spaces. `display: none` children never start a run
 /// and are dropped; inside a run they are kept (inline layout skips them).
-/// Floats and absolute/fixed children are not inline-level: they end a run
-/// and stay `Single` so the block algorithm places them.
+/// Absolute/fixed children are not inline-level: they end a run and stay
+/// `Single` so the block algorithm places them. So do floats before and
+/// between blocks; one after inline content on the same line stays in the
+/// run, which places it beside that line (CSS 2.1 §9.5).
 pub(super) fn group_block_children(children: &[StyledNode]) -> Vec<BlockChild> {
     let is_run_member =
         |child: &StyledNode| is_inline_node(child) && !has_float(child) && !is_out_of_flow(child);
@@ -512,12 +492,25 @@ pub(super) fn group_block_children(children: &[StyledNode]) -> Vec<BlockChild> {
             continue;
         }
         let start = i;
-        while i < children.len() && (is_run_member(&children[i]) || is_display_none(&children[i])) {
+        let in_run = |child: &StyledNode| {
+            is_run_member(child)
+                || is_display_none(child)
+                || (has_float(child) && !is_out_of_flow(child))
+        };
+        while i < children.len() && in_run(&children[i]) {
             i += 1;
         }
         let skippable = |c: &StyledNode| super::is_layout_whitespace_text(c) || is_display_none(c);
         let mut run = start..i;
-        while run.start < run.end && skippable(&children[run.start]) {
+        while run.start < run.end {
+            let first = &children[run.start];
+            if is_display_none(first) || !has_float(first) {
+                if !skippable(first) {
+                    break;
+                }
+            } else {
+                groups.push(BlockChild::Single(run.start));
+            }
             run.start += 1;
         }
         while run.end > run.start && skippable(&children[run.end - 1]) {
@@ -1178,37 +1171,54 @@ fn layout_inline_block_node_as(
     // last frame (compat round 9 2단계 C1, as in `layout_block_box` — Codex
     // review on PR #45).
     let clamps = super::line_clamp::line_clamp(node).is_some();
-    let (mut children, mut auto_content_height) = with_containing_block_height(cb_height, || {
-        super::reuse::under_clamp(clamps, || {
-            super::reuse::below(node, || {
-                if is_flex_container(node) {
-                    layout_flex_children(node, &node.children, content_x, content_y, content_width)
-                } else if is_grid_container(node) {
-                    layout_grid_children(node, &node.children, content_x, content_y, content_width)
-                } else if uses_inline_flow(node) {
-                    let align = inline_align_for(node);
-                    let indent = text_indent(node, content_width);
-                    layout_inline_children(
-                        &node.children,
-                        content_x,
-                        content_y,
-                        content_width,
-                        align,
-                        indent,
-                    )
-                } else {
-                    // The same block flow a block runs (compat round 7 3c, live-qa
-                    // G1a): inline runs grouped into line boxes, inter-element
-                    // whitespace dropped, floats placed, sibling margins collapsed.
-                    // Each child used to be laid out on its own — a whitespace text
-                    // node between two blocks became a line of its own (enwiki's
-                    // header was 256px tall for Chrome's ~80), and floats were
-                    // stacked as blocks.
-                    layout_block_flow_children(node, content_x, content_y, content_width, false)
-                }
+    // It starts a formatting context: it grows to hold its floats.
+    let ((mut children, content_height), floats_bottom) = floats::with_context(|| {
+        with_containing_block_height(cb_height, || {
+            super::reuse::under_clamp(clamps, || {
+                super::reuse::below(node, || {
+                    if is_flex_container(node) {
+                        layout_flex_children(
+                            node,
+                            &node.children,
+                            content_x,
+                            content_y,
+                            content_width,
+                        )
+                    } else if is_grid_container(node) {
+                        layout_grid_children(
+                            node,
+                            &node.children,
+                            content_x,
+                            content_y,
+                            content_width,
+                        )
+                    } else if uses_inline_flow(node) {
+                        let align = inline_align_for(node);
+                        let indent = text_indent(node, content_width);
+                        layout_inline_children(
+                            &node.children,
+                            content_x,
+                            content_y,
+                            content_width,
+                            align,
+                            indent,
+                        )
+                    } else {
+                        // The same block flow a block runs (compat round 7 3c, live-qa
+                        // G1a): inline runs grouped into line boxes, inter-element
+                        // whitespace dropped, floats placed, sibling margins collapsed.
+                        // Each child used to be laid out on its own — a whitespace text
+                        // node between two blocks became a line of its own (enwiki's
+                        // header was 256px tall for Chrome's ~80), and floats were
+                        // stacked as blocks.
+                        layout_block_flow_children(node, content_x, content_y, content_width, false)
+                    }
+                })
             })
         })
     });
+    let mut auto_content_height =
+        content_height.max(floats_bottom.map_or(0.0, |bottom| bottom - content_y));
 
     // `-webkit-line-clamp` (compat round 5 4c): the auto height stops at
     // the clamped line, an ellipsis ends it.

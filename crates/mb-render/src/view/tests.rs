@@ -2138,6 +2138,58 @@ fn random_frames_with_the_layout_cache_stay_the_whole_builds() {
 }
 
 #[test]
+fn random_frames_with_floats_between_the_sections_stay_the_whole_builds() {
+    // Floats that leave their section: the boxes after it stand beside them
+    // or not, by what the steps before them do to their heights. The cache
+    // may take a box only where no float has a say, and has to put the
+    // floats it left back.
+    let heads = ["", "tall", "wide", "hide", "mt", "big", "clr", "up"];
+    let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+    let mut next = || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state
+    };
+    let page = |heads: &[&str]| {
+        let inner = [
+            "<div class=\"flt\">f</div>",
+            "<p>text <b class=\"ib\"></b> <b class=\"ib\"></b> beside it</p>",
+            "<div class=\"own\"><p>a box of its own</p></div>",
+            "<ul><li class=\"flt\">1</li><li class=\"flt\">2</li></ul>",
+            "<p>more</p><div class=\"flr\">r</div>",
+            "<p class=\"clr\">below</p>",
+            "<p>plain</p><p>text</p>",
+            "<div><div class=\"flr\">deep</div></div><p>x <span><i class=\"flt\">in</i></span> y</p>",
+        ];
+        let mut body = String::from("<html><body><i class=\"fix\">top</i>");
+        for (i, html) in inner.iter().chain(inner.iter()).enumerate() {
+            let head = heads[i];
+            body.push_str(&format!(
+                "<section id=\"s{i}\"><h2 class=\"{head}\">h</h2>{html}</section>"
+            ));
+        }
+        body.push_str("</body></html>");
+        body
+    };
+    let css = format!(
+        "{REUSE_CSS} section {{ padding: 0 }} .flt, .flr {{ width: 60px; height: 70px }} \
+         .flr {{ float: right }} .own {{ overflow: hidden }} .up {{ margin-top: -40px }} \
+         .ib {{ display: inline-block; width: 90px; height: 12px }}"
+    );
+    let mut head = vec![""; 16];
+    let mut pages = vec![page(&head)];
+    for _ in 0..80 {
+        let at = (next() % 16) as usize;
+        head[at] = heads[(next() % heads.len() as u64) as usize];
+        pages.push(page(&head));
+    }
+    let steps = reused_steps(&pages, &css);
+    let taken: u64 = steps.iter().map(|(_, t)| t).sum();
+    assert!(taken > 80, "{steps:?}");
+}
+
+#[test]
 fn the_layout_cache_turned_off_keeps_no_records() {
     layout::reuse::force(Some(false));
     let view = page_view(&sections(&[]), REUSE_CSS);
