@@ -671,6 +671,12 @@ impl<'a> Packer<'a> {
             if let Some(w) = width_within(node, text, room + FIT_EPSILON) {
                 return self.push_text(node, (!whole).then(|| text.to_string()), w);
             }
+            if self.has_content && collapsible_text(node) && text.trim_matches(' ').is_empty() {
+                // Only a space, past the line's end: it hangs there (CSS
+                // Text 3 §4.1.2) and makes no line of its own.
+                let w = measure_inline_text(node, text);
+                return self.push_text(node, (!whole).then(|| text.to_string()), w);
+            }
             if !self.has_content && room >= self.width - FIT_EPSILON {
                 if !self.beside_floats() {
                     return self.wrap_from_line_start(node, text.to_string(), whole);
