@@ -19,7 +19,7 @@
 // - Only the page's own origin, and `srcdoc` (the page's own words).
 // - Never against `X-Frame-Options` / CSP `frame-ancestors` (`embedding`).
 // - Never deeper than `MAX_DEPTH`, more than `MAX_LIVE` at once or
-//   `MAX_LOADS` per page, or a URL already twice around it.
+//   `MAX_LOADS` between two presses, or a URL already twice around it.
 //
 // When: the agent's browser (and tests, the probe) waits for the frames in
 // the frame that first shows them, like the images and scripts of a page —
@@ -43,7 +43,7 @@ use crate::{
     input::WindowInput,
     navigation::{self, LoadOptions, LoadOutcome, LoadedDocument, NavigationRequest},
     net::Url,
-    render::{self, DisplayCommand, FrameSlot},
+    render::{self, Affine, DisplayCommand, FrameSlot},
     view::DocumentView,
 };
 
@@ -60,8 +60,8 @@ const MIN_SIDE: f32 = 2.0;
 const MAX_DEPTH: usize = 3;
 /// Frames a page (with all frames inside it) has at once.
 const MAX_LIVE: usize = 20;
-/// Frame loads a page starts in its life — a script that keeps giving a
-/// frame new URLs stops here.
+/// Frame loads a page starts without anyone pressing anything — a script
+/// that keeps giving a frame new URLs stops here.
 const MAX_LOADS: usize = 64;
 /// Documents one page's frames show in its life. The agent layer packs a
 /// document's serial into its element ids (`mb_agent::frames`).
@@ -135,7 +135,7 @@ struct Frame {
     /// coordinates.
     commands: Vec<DisplayCommand>,
     /// Counted in [`Budget::live`] while this is held.
-    _ticket: Option<Rc<()>>,
+    ticket: Option<Rc<()>>,
 }
 
 #[derive(Debug)]
@@ -159,6 +159,20 @@ struct Budget {
 }
 
 impl Budget {
+    /// One more load, by a frame `depth` documents down that holds `ticket`
+    /// if it already counts as live: its serial, and the ticket to keep.
+    /// `None`: a limit is reached.
+    fn admit(&self, depth: usize, ticket: Option<&Rc<()>>) -> Option<(u32, Rc<()>)> {
+        // (The budget holds one of the count itself.)
+        let room = ticket.is_some() || Rc::strong_count(&self.live) <= MAX_LIVE;
+        if depth >= MAX_DEPTH || !room || self.loads.get() >= MAX_LOADS {
+            return None;
+        }
+        let serial = self.next_serial()?;
+        self.loads.set(self.loads.get() + 1);
+        Some((serial, Rc::clone(&self.live)))
+    }
+
     fn next_serial(&self) -> Option<u32> {
         let next = self.serial.get() + 1;
         (next <= MAX_SERIAL).then(|| {
@@ -183,6 +197,11 @@ impl Frames {
         if !embedded {
             self.budget = Rc::default();
         }
+    }
+
+    /// Somebody pressed a button or key: what loads now may be theirs.
+    pub(super) fn renew_loads(&self) {
+        self.budget.loads.set(0);
     }
 
     /// A frame's document is on its way (here or in a frame's page).
@@ -221,6 +240,8 @@ pub struct FrameView<'a> {
     pub page: Option<&'a BrowserState>,
     /// From `srcdoc`: its URL is the embedding page's.
     pub srcdoc: bool,
+    /// Its viewport (width, height), CSS px.
+    pub size: (f32, f32),
 }
 
 impl BrowserState {
@@ -237,7 +258,17 @@ impl BrowserState {
                 Some(page) => page.embedding.as_ref().is_some_and(|e| e.srcdoc),
                 None => matches!(frame.asked, Asked::Srcdoc(_)),
             },
+            size: (frame.slot.width, frame.slot.height),
         })
+    }
+
+    /// Where frame `node`'s viewport is now: its coordinates → this
+    /// document's (unscrolled) ones. `None` when it isn't shown.
+    pub fn frame_matrix(&self, node: NodeId) -> Option<Affine> {
+        let frame = self.frames.by_node.get(&node).filter(|f| f.shown)?;
+        let view = &self.cached_view.as_ref()?.view;
+        let (dx, dy) = self.frame_scroll().box_shift(&view.scrolls, node);
+        Some(Affine::translate(-dx, -dy).compose(frame.slot.matrix))
     }
 
     /// The loaded page of the frame of `<iframe>` `node`.
@@ -382,7 +413,7 @@ impl BrowserState {
             shown: true,
             page: None,
             commands: Vec::new(),
-            _ticket: None,
+            ticket: None,
         };
         let Some(source) = source else {
             return frame;
@@ -403,23 +434,13 @@ impl BrowserState {
                 return frame;
             }
         }
-        let budget = &self.frames.budget;
-        let depth = self.embedding.as_ref().map_or(0, |e| e.ancestors.len());
-        if depth >= MAX_DEPTH
-            || Rc::strong_count(&budget.live) > MAX_LIVE
-            || budget.loads.get() >= MAX_LOADS
-        {
-            frame.status = FrameStatus::Refused(FrameRefusal::Limit);
-            return frame;
-        }
-        let Some(serial) = budget.next_serial() else {
+        let Some((serial, ticket)) = self.frames.budget.admit(self.frame_depth(), None) else {
             frame.status = FrameStatus::Refused(FrameRefusal::Limit);
             return frame;
         };
         (frame.serial, frame.pending_serial) = (serial, serial);
         frame.status = FrameStatus::Loading;
-        budget.loads.set(budget.loads.get() + 1);
-        frame._ticket = Some(Rc::clone(&budget.live));
+        frame.ticket = Some(ticket);
 
         frame.pending = Some(spawn_load(
             source,
@@ -428,6 +449,11 @@ impl BrowserState {
             self.navigation_wake.clone(),
         ));
         frame
+    }
+
+    /// How many documents are around this one.
+    fn frame_depth(&self) -> usize {
+        self.embedding.as_ref().map_or(0, |e| e.ancestors.len())
     }
 
     fn frame_name(&self, node: NodeId) -> String {
@@ -488,11 +514,16 @@ impl BrowserState {
             };
             frame.pending = None;
             let document = match loaded {
-                Loaded::Stopped => continue,
+                Loaded::Stopped => {
+                    if frame.page.is_none() {
+                        frame.ticket = None;
+                    }
+                    continue;
+                }
                 Loaded::Refused(why) => {
                     frame.page = None;
                     frame.status = FrameStatus::Refused(why);
-                    frame._ticket = None;
+                    frame.ticket = None;
                     continue;
                 }
                 Loaded::Document(document) => *document,
@@ -514,7 +545,7 @@ impl BrowserState {
                     eprintln!("[frame] {error}");
                     frame.page = None;
                     frame.status = FrameStatus::Failed;
-                    frame._ticket = None;
+                    frame.ticket = None;
                 }
             }
         }

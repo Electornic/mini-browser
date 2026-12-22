@@ -114,6 +114,36 @@ pub(super) fn route(
              <iframe width=400 height=100 srcdoc=\"<a href='/in-frame/said?by=srcdoc'>leave</a>\"></iframe>\
              <iframe width=400 height=100 src=/in-frame/login></iframe></body></html>",
         ),
+        // Links into 24 frames that hold nothing, pressed by the page.
+        "flood" => {
+            let frames: String = (0..24)
+                .map(|n| {
+                    format!(
+                        "<a href='/in-frame/said?{n}' target=t{n}>{n}</a>\
+                         <iframe name=t{n} width=100 height=60></iframe>"
+                    )
+                })
+                .collect();
+            html(&format!(
+                "<!doctype html><html><body>{frames}<script>setTimeout(function () {{\
+                 document.querySelectorAll('a').forEach(function (a) {{ a.click(); }});\
+                 }}, 1000);</script></body></html>"
+            ))
+        }
+        // A page that never stops sending its frame somewhere.
+        "restless" => html(
+            "<!doctype html><html><body><a href='/in-frame/said?go' target=t>go</a>\
+             <iframe name=t width=400 height=100></iframe><script>setInterval(function () {\
+             document.querySelector('a').click(); }, 20);</script></body></html>",
+        ),
+        "blinking" => html(
+            "<!doctype html><html><body><p id=p>first</p>\
+             <iframe id=f width=400 height=100 src=/in-frame/menu></iframe><script>\
+             function show(how, word) { document.getElementById('f').style.display = how;\
+             document.getElementById('p').textContent = word; }\
+             setTimeout(function () { show('none', 'gone'); }, 5000);\
+             setTimeout(function () { show('block', 'returned'); }, 8000);</script></body></html>",
+        ),
         "login" => html(
             "<!doctype html><html><body><form action=/in-frame/said method=post>\
              <input type=password name=pw aria-label=Password><button>In</button></form></body></html>",
@@ -437,6 +467,42 @@ fn a_page_past_the_limit_keeps_its_frames_working() {
     let after = b.click(link).unwrap();
     // (No frame is called "body" here: the page.)
     assert!(after.url.unwrap().ends_with("said?by=menu"));
+}
+
+/// Codex (#70): a link into a frame counts like the frame's own `src`.
+#[test]
+fn links_into_frames_keep_to_the_limits() {
+    let never = || WaitCondition::Text("never".into());
+    let second = std::time::Duration::from_secs(1);
+    let (server, mut b) = open(ApproveMode::Deny, "/in-frame/flood");
+    let _ = b.wait_for(never(), second * 3);
+    let loads = server.paths().len() - 1;
+    assert_eq!(loads, 20, "20 frames at once");
+
+    let (server, mut b) = open(ApproveMode::Deny, "/in-frame/restless");
+    let _ = b.wait_for(never(), second * 6);
+    assert_eq!(server.paths().len() - 1, 64);
+    // Its document stays, and whoever presses the link gets it loaded.
+    assert_eq!(texts(&full(&mut b)), ["said go"]);
+    let go = id(&mut b, "go");
+    b.click(go).unwrap();
+    assert!(server.paths().len() - 1 > 64);
+}
+
+/// Codex (#70): a hidden frame keeps its document; nothing in it shows.
+#[test]
+fn waiting_for_an_element_waits_for_its_frame_to_show() {
+    let (_server, mut b) = open(ApproveMode::Deny, "/in-frame/blinking");
+    let link = id(&mut b, "for the body");
+    let wait = std::time::Duration::from_secs(10);
+    b.wait_for(WaitCondition::Text("gone".into()), wait)
+        .unwrap();
+    let seen = b.wait_for(WaitCondition::Element(link), wait).unwrap();
+    assert!(
+        seen.text.iter().any(|t| t == "returned"),
+        "{}",
+        seen.to_text()
+    );
 }
 
 #[test]

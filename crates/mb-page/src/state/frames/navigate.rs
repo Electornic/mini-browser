@@ -190,7 +190,8 @@ impl BrowserState {
     }
 
     /// Load `request` into `frame` (already allowed). False when it can't:
-    /// the frame is gone, shows another document by now, or is loading one.
+    /// the frame is gone, shows another document by now, is loading one, or
+    /// a limit is reached (it stays as it is).
     pub(in crate::state) fn load_in_frame(
         &mut self,
         frame: &FrameAddress,
@@ -227,14 +228,16 @@ impl BrowserState {
     ) -> bool {
         let ancestors: Vec<Url> = self.frame_ancestors().into_iter().map(|a| a.url).collect();
         let wake = self.navigation_wake.clone();
+        let depth = self.frame_depth();
         let Some(frame) = self.frames.by_node.get_mut(&node) else {
             return false;
         };
-        let Some(serial) = self.frames.budget.next_serial() else {
-            frame.page = None;
-            frame.status = FrameStatus::Refused(FrameRefusal::Limit);
+        let admitted = self.frames.budget.admit(depth, frame.ticket.as_ref());
+        let Some((serial, ticket)) = admitted else {
+            eprintln!("[frame] too many frames or loads: a navigation was dropped");
             return false;
         };
+        frame.ticket = Some(ticket);
         let options = frame_load_options(&frame.slot);
         frame.pending_serial = serial;
         frame.pending = Some(spawn_load(

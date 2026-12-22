@@ -169,6 +169,23 @@ fn a_frame_without_a_document_paints_nothing() {
     assert_eq!(slot.matrix, Affine::IDENTITY);
 }
 
+/// Where a slot says the frame is counts the groups around it.
+#[test]
+fn a_slots_matrix_goes_all_the_way_to_the_page() {
+    let commands = display_list(
+        "<iframe></iframe>",
+        "iframe { position: absolute; left: 0; top: 0; width: 100px; height: 40px;
+                  transform: translate(200px, 50px) rotate(90deg) }",
+    );
+    let (slot, _) = frame_slots(&commands)[0];
+    // Turned about its centre (50, 20), then moved.
+    let (x, y) = slot.matrix.apply_point(100.0, 40.0);
+    assert!(
+        (x - 230.0).abs() < 0.1 && (y - 120.0).abs() < 0.1,
+        "{x} {y}"
+    );
+}
+
 #[test]
 fn how_much_of_a_frame_can_show() {
     let shows = |body: &str, css: &str| {

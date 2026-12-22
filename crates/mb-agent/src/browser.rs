@@ -817,7 +817,11 @@ impl AgentBrowser {
                 if !self.is_issued(*id) {
                     return false;
                 }
-                self.is_there(*id)
+                // (A hidden frame keeps its document, laid out as it was.)
+                let serial = split_id(*id).0;
+                let shown = serial == 0 || self.state.shows_frame(serial);
+                shown
+                    && self.is_there(*id)
                     && self
                         .scope(*id)
                         .and_then(|(scope, node)| {

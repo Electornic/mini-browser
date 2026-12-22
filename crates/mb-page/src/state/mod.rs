@@ -815,6 +815,9 @@ impl BrowserState {
         // one whose paint we're about to discard.
         self.poll_pending_navigation();
         self.poll_deferred_loads();
+        if input.left_mouse_pressed || input.enter_pressed {
+            self.frames.renew_loads();
+        }
         self.js.set_person_input(!input.from_agent);
         self.apply_input(input, viewport_width, viewport_height);
         self.js.set_person_input(false);

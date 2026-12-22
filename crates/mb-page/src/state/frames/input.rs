@@ -18,7 +18,6 @@ use crate::{
     input::{ScrollMove, WindowInput},
     js,
     layout::Rect,
-    render::Affine,
     state::FocusCause,
     view,
 };
@@ -49,6 +48,16 @@ impl BrowserState {
         })
     }
 
+    /// Whether the page shows the frame with `serial`, and every frame
+    /// around it.
+    pub fn shows_frame(&self, serial: u32) -> bool {
+        let mut shown = self.frames.by_node.values().filter(|frame| frame.shown);
+        shown.any(|frame| {
+            let page = frame.page.as_deref();
+            page.is_some_and(|page| frame.serial == serial || page.shows_frame(serial))
+        })
+    }
+
     /// The `<iframe>` of the frame with `serial`, and the serial of the
     /// document that holds it (0 = this one, the page).
     pub fn frame_owner(&self, serial: u32) -> Option<(u32, NodeId)> {
@@ -61,15 +70,6 @@ impl BrowserState {
             let owner = if owner == 0 { frame.serial } else { owner };
             Some((owner, node))
         })
-    }
-
-    /// Where frame `node`'s viewport is now: its coordinates → this
-    /// document's (unscrolled) ones. `None` when it isn't shown.
-    pub fn frame_matrix(&self, node: NodeId) -> Option<Affine> {
-        let frame = self.frames.by_node.get(&node).filter(|f| f.shown)?;
-        let view = &self.cached_view.as_ref()?.view;
-        let (dx, dy) = self.frame_scroll().box_shift(&view.scrolls, node);
-        Some(Affine::translate(-dx, -dy).compose(frame.slot.matrix))
     }
 
     /// A point of this window (chrome included) in frame `node`'s window.

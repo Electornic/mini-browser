@@ -10,9 +10,11 @@
 use std::fmt::Write as _;
 
 use mb_page::dom::NodeId;
+use mb_page::layout::Rect;
+use mb_page::render::Affine;
 use mb_page::state::{BrowserState, FrameRefusal, FrameStatus};
+use mb_page::view::transformed_bounds;
 
-use crate::index::find_rect;
 use crate::observation::{
     ElementObservation, ObserveInput, ObserveOptions, Scope, VIEWPORT_SLACK_PX, observe, origin_of,
     unquoted_url_text,
@@ -122,18 +124,15 @@ fn collect(
     text_left: &mut usize,
     out: &mut Vec<FrameObservation>,
 ) {
-    let Some(view) = state.current_view() else {
-        return;
-    };
-    let scroll = state.frame_scroll();
     for frame in state.frames() {
-        let Some(rect) = find_rect(&view.layout_root, frame.node) else {
+        let Some(matrix) = state.frame_matrix(frame.node) else {
             continue;
         };
-        let top = rect.y - scroll.box_shift(&view.scrolls, frame.node).1;
+        // Where it paints: transforms and scrolls applied.
+        let rect = transformed_bounds(sized(frame.size), matrix);
         if options.scope == Scope::Viewport
-            && (top + rect.height < page_top - VIEWPORT_SLACK_PX
-                || top > page_top + page_height + VIEWPORT_SLACK_PX)
+            && (rect.y + rect.height < page_top - VIEWPORT_SLACK_PX
+                || rect.y > page_top + page_height + VIEWPORT_SLACK_PX)
         {
             continue;
         }
@@ -145,7 +144,7 @@ fn collect(
             srcdoc: frame.srcdoc,
             scroll_y: 0.0,
             document_height: 0.0,
-            viewport: (rect.width, rect.height),
+            viewport: frame.size,
             title: None,
             elements: Vec::new(),
             elements_left_out: 0,
@@ -157,9 +156,7 @@ fn collect(
             .and_then(|page| Some((page, page.current_view()?)))
         {
             Some((page, inner)) => {
-                // The part of the frame that is on screen, in its document.
-                let above = (page_top - top).clamp(0.0, rect.height);
-                let shown = (page_top + page_height - top).clamp(above, rect.height) - above;
+                let (above, shown) = part_on_screen(frame.size, matrix, (page_top, page_height));
                 let on_screen = (page.scroll_offset + above, shown);
                 let budget = match options.max_text_chars {
                     0 => 0,
@@ -185,6 +182,34 @@ fn collect(
             }
         }
     }
+}
+
+fn sized((width, height): (f32, f32)) -> Rect {
+    Rect {
+        x: 0.0,
+        y: 0.0,
+        width,
+        height,
+    }
+}
+
+/// The rows (from, how many) of a frame's viewport that are on screen:
+/// `matrix` puts it on the page, whose rows `top`.. (`height`) show.
+fn part_on_screen(size: (f32, f32), matrix: Affine, (top, height): (f32, f32)) -> (f32, f32) {
+    // (`max().min()`: a transform can overflow to NaN, on which `clamp` panics.)
+    let within = |v: f32, low: f32, high: f32| v.max(low).min(high);
+    let on_page = transformed_bounds(sized(size), matrix);
+    let from = within(top, on_page.y, on_page.y + on_page.height);
+    let to = within(top + height, from, on_page.y + on_page.height);
+    let shown = Rect {
+        y: from,
+        height: to - from,
+        ..on_page
+    };
+    let inside = transformed_bounds(shown, matrix.inverse());
+    let above = within(inside.y, 0.0, size.1);
+    let below = within(inside.y + inside.height, above, size.1);
+    (above, below - above)
 }
 
 fn fill(
