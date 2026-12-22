@@ -20,7 +20,7 @@ use mb_page::view;
 
 use crate::error::AgentError;
 use crate::error::{ClipHint, Interceptor, NotInteractableReason as Why, PageLink};
-use crate::frames::observe_frames;
+use crate::frames::{id_in_frame, id_text, observe_frames, split_id};
 use crate::index::find_rect;
 use crate::observation::{
     self, Changes, Observation, ObserveInput, ObserveOptions, Scope, observe,
@@ -292,11 +292,9 @@ impl AgentBrowser {
             self.issued.clear();
             self.issued_generation = generation;
         }
-        self.issued
-            .extend(observation.elements.iter().map(|e| e.id));
-        // The page's own `<iframe>`s: what `scroll` takes to scroll one.
-        self.issued
-            .extend(observation.frames.iter().map(|f| f.path[0]));
+        self.issued.extend(observation.all_elements().map(|e| e.id));
+        // The `<iframe>`s: what `scroll` takes to scroll one.
+        self.issued.extend(observation.frames.iter().map(|f| f.id));
         observation.console = self.state.js.take_console_messages();
         observation.dialogs = self.state.js.take_dialogs();
         observation
@@ -391,14 +389,23 @@ impl AgentBrowser {
     /// Every interactive element on the page with its rect, for drawing
     /// id badges. Read-only: unlike `observe` it issues no ids and drains
     /// no console/dialog records.
+    /// Those in frames are where the page shows them (left out when it
+    /// doesn't).
     pub fn element_boxes(&mut self) -> Vec<crate::ElementObservation> {
-        self.observe_raw(&ObserveOptions {
+        let seen = self.observe_raw(&ObserveOptions {
             scope: Scope::Full,
             max_elements: usize::MAX,
             max_text_chars: 0,
             cursor: 0,
-        })
-        .elements
+        });
+        let mut boxes = seen.elements;
+        for mut element in seen.frames.into_iter().flat_map(|frame| frame.elements) {
+            if let Some(rect) = self.rect_on_page(split_id(element.id).0, element.rect) {
+                element.rect = rect;
+                boxes.push(element);
+            }
+        }
+        boxes
     }
 
     /// Point the window's target outline at `id` (e.g. the password field a
@@ -476,8 +483,11 @@ impl AgentBrowser {
     ) -> Result<Observation, AgentError> {
         self.agent_target_rect(id)?;
         let (is_text_field, is_password) = {
-            let document = self.state.parsed_document.borrow();
-            let element = document.element_data(id);
+            let Some((scope, node)) = self.scope(id) else {
+                return Err(self.not_interactable(id, Why::NotRendered));
+            };
+            let document = scope.parsed_document.borrow();
+            let element = document.element_data(node);
             let input_type = element
                 .and_then(|e| e.attributes.get("type"))
                 .map(|t| t.trim().to_ascii_lowercase())
@@ -498,15 +508,17 @@ impl AgentBrowser {
         self.act(|browser| {
             browser.click_raw(id)?;
             browser.settle();
-            if browser.state.focused_element() != Some(id) {
+            let Some((scope, node)) = browser
+                .scope(id)
+                .filter(|(scope, node)| scope.focused_element() == Some(*node))
+            else {
                 return Err(browser.not_interactable(id, Why::NoFocus));
-            }
+            };
             if clear {
-                let length = browser
-                    .state
+                let length = scope
                     .parsed_document
                     .borrow()
-                    .element_data(id)
+                    .element_data(node)
                     .and_then(|e| e.attributes.get("value"))
                     .map(|v| v.chars().count())
                     .unwrap_or(0);
@@ -581,7 +593,7 @@ impl AgentBrowser {
                     by_person: self.changed_by_person(),
                 });
             }
-            if self.state.parsed_document.borrow().get(id).is_none() {
+            if !self.is_there(id) {
                 return Err(AgentError::StaleElement {
                     id,
                     page_changed: false,
@@ -590,39 +602,13 @@ impl AgentBrowser {
             }
         }
         self.act(|browser| {
-            let container = target.and_then(|id| {
-                let view = browser.state.current_view()?;
-                view.scrolls.chain(id).into_iter().find(|&c| {
-                    view.scrolls
-                        .scroll_box(c)
-                        .is_some_and(|b| b.user_scrollable)
-                })
-            });
-            // A frame scrolls its own document.
-            let frame = target.filter(|&id| {
-                browser
-                    .state
-                    .frame_scroll_range(id)
-                    .is_some_and(|range| range > 0.0)
-            });
-            let step = match container {
-                _ if let Some(id) = frame => ScrollMove {
-                    target: ScrollMoveTarget::Box(id),
-                    y: browser
-                        .state
-                        .frame_page(id)
-                        .map_or(0.0, |p| p.scroll_offset)
-                        + dy,
-                },
-                Some(container) => ScrollMove {
-                    target: ScrollMoveTarget::Box(container),
-                    y: browser.state.element_scroll().offset(container).1 + dy,
-                },
-                None => ScrollMove {
+            let step = target
+                .and_then(|id| browser.scroll_step(id, dy))
+                .unwrap_or(ScrollMove {
+                    frame: 0,
                     target: ScrollMoveTarget::Viewport,
                     y: browser.state.scroll_offset + dy,
-                },
-            };
+                });
             let generation = browser.state.document_generation();
             browser.frame(WindowInput {
                 scroll_moves: vec![step],
@@ -631,6 +617,37 @@ impl AgentBrowser {
             });
             Ok(())
         })
+    }
+
+    /// The move that scrolls what holds `id` by `dy`: the frame `id` is (its
+    /// own document), the nearest container a person's wheel would scroll,
+    /// or the frame's document around it. `None`: the page.
+    fn scroll_step(&self, id: NodeId, dy: f32) -> Option<ScrollMove> {
+        let (serial, node) = split_id(id);
+        let (scope, _) = self.scope(id)?;
+        let can_scroll = scope.frame_scroll_range(node).is_some_and(|r| r > 0.0);
+        if can_scroll && let Some(frame) = scope.frames().find(|f| f.node == node) {
+            return Some(ScrollMove {
+                frame: frame.serial,
+                target: ScrollMoveTarget::Viewport,
+                y: frame.page?.scroll_offset + dy,
+            });
+        }
+        let view = scope.current_view()?;
+        let container = view.scrolls.chain(node).into_iter().find(|&c| {
+            view.scrolls
+                .scroll_box(c)
+                .is_some_and(|b| b.user_scrollable)
+        });
+        if let Some(container) = container {
+            return Some(ScrollMove {
+                frame: serial,
+                target: ScrollMoveTarget::Box(container),
+                y: scope.element_scroll().offset(container).1 + dy,
+            });
+        }
+        let (owner, frame) = self.state.frame_owner(serial)?;
+        self.scroll_step(id_in_frame(owner, frame), dy)
     }
 
     pub fn back(&mut self) -> Result<Observation, AgentError> {
@@ -790,7 +807,7 @@ impl AgentBrowser {
                         f.text.iter().chain(&f.title).any(|t| t.contains(needle.as_str()))
                     })
                     || snapshot.title.as_deref().is_some_and(|t| t.contains(needle.as_str()))
-                    || snapshot.elements.iter().any(|e| {
+                    || snapshot.all_elements().any(|e| {
                         e.name.contains(needle.as_str())
                             || matches!(&e.value, Some(crate::ElementValue::Text(v)) if v.contains(needle.as_str()))
                     })
@@ -800,10 +817,16 @@ impl AgentBrowser {
                 if !self.is_issued(*id) {
                     return false;
                 }
-                let view = self.state.current_view();
-                self.state.parsed_document.borrow().get(*id).is_some()
-                    && view
-                        .and_then(|v| find_rect(&v.layout_root, *id))
+                // (A hidden frame keeps its document, laid out as it was.)
+                let serial = split_id(*id).0;
+                let shown = serial == 0 || self.state.shows_frame(serial);
+                shown
+                    && self.is_there(*id)
+                    && self
+                        .scope(*id)
+                        .and_then(|(scope, node)| {
+                            find_rect(&scope.current_view()?.layout_root, node)
+                        })
                         .is_some_and(|r| r.width > 0.0 && r.height > 0.0)
             }
         }
@@ -855,6 +878,7 @@ impl AgentBrowser {
         let before = self.full_snapshot();
         let generation_before = self.state.document_generation();
         self.state.take_policy_events();
+        self.state.renew_frame_patience();
         action(self)?;
         self.settle();
         let events = self.state.take_policy_events();
@@ -1073,6 +1097,8 @@ impl AgentBrowser {
         let TurnKind::Password(field) = kind else {
             return observation;
         };
+        // (Sent from a frame, the page stays and the frame's document goes.)
+        let new_document = new_document || self.scope(field).is_none();
         // Done doesn't prove anything was typed: say so when the field the
         // person was handed didn't change (and they didn't submit).
         let filled = observation
@@ -1082,11 +1108,11 @@ impl AgentBrowser {
         observation.notes.push(if new_document {
             "the person filled in the field and submitted the form themselves".into()
         } else if filled {
-            format!("the person typed into field e{} and pressed Done", field.raw())
+            format!("the person typed into field {} and pressed Done", id_text(field))
         } else {
             format!(
-                "the person pressed Done but field e{} did not change — the password was probably not entered",
-                field.raw()
+                "the person pressed Done but field {} did not change — the password was probably not entered",
+                id_text(field)
             )
         });
         observation
@@ -1100,7 +1126,7 @@ impl AgentBrowser {
         self.target_rect(id, false)?;
         self.scroll_into_view(id);
         let rect = self.target_rect(id, false)?;
-        let point = self.click_point(rect);
+        let point = self.click_point(id, rect)?;
         let press = WindowInput {
             mouse_position: Some(point),
             left_mouse_pressed: true,
@@ -1155,7 +1181,7 @@ impl AgentBrowser {
         self.last_target = Some((self.state.document_generation(), id));
         self.scroll_into_view(id);
         let rect = self.agent_target_rect(id)?;
-        let point = self.click_point(rect);
+        let point = self.click_point(id, rect)?;
         self.refuse_if_intercepted(id, point)?;
         Ok(point)
     }
@@ -1172,14 +1198,7 @@ impl AgentBrowser {
         if matches!(reason, Why::Inert | Why::NoFocus) {
             return Vec::new();
         }
-        let labels = match self.state.current_view() {
-            Some(view) => {
-                let document = self.state.parsed_document.borrow();
-                observation::labels_of_checkable(&document, &view.layout_root, id)
-            }
-            None => return Vec::new(),
-        };
-        labels
+        self.labels_of(id)
             .into_iter()
             .filter(|&label| self.reach_rect(label, true).is_ok())
             .collect()
@@ -1196,7 +1215,9 @@ impl AgentBrowser {
             let Ok(rect) = self.reach_rect(label, true) else {
                 continue;
             };
-            let point = self.click_point(rect);
+            let Ok(point) = self.click_point(label, rect) else {
+                continue;
+            };
             if self.refuse_if_intercepted(label, point).is_ok() {
                 self.last_target = Some((self.state.document_generation(), id));
                 return Some(point);
@@ -1208,6 +1229,71 @@ impl AgentBrowser {
     // -----------------------------------------------------------------
     // Helpers
     // -----------------------------------------------------------------
+
+    /// The document `id` is in — the page or a frame's — and its node there.
+    fn scope(&self, id: NodeId) -> Option<(&BrowserState, NodeId)> {
+        match split_id(id) {
+            (0, node) => Some((&self.state, node)),
+            (serial, node) => Some((self.state.frame_by_serial(serial)?, node)),
+        }
+    }
+
+    /// `id`'s node still exists.
+    fn is_there(&self, id: NodeId) -> bool {
+        self.scope(id)
+            .is_some_and(|(scope, node)| scope.parsed_document.borrow().get(node).is_some())
+    }
+
+    /// The labels of checkbox or radio `id`.
+    fn labels_of(&self, id: NodeId) -> Vec<NodeId> {
+        let serial = split_id(id).0;
+        let Some((scope, node)) = self.scope(id) else {
+            return Vec::new();
+        };
+        let Some(view) = scope.current_view() else {
+            return Vec::new();
+        };
+        let document = scope.parsed_document.borrow();
+        observation::labels_of_checkable(&document, &view.layout_root, node)
+            .into_iter()
+            .map(|label| id_in_frame(serial, label))
+            .collect()
+    }
+
+    /// `rect` of the document with `serial`, where the page shows it: cut to
+    /// each frame around it. `None`: nothing of it shows.
+    fn rect_on_page(&self, serial: u32, rect: Rect) -> Option<Rect> {
+        if serial == 0 {
+            return Some(rect);
+        }
+        let scope = self.state.frame_by_serial(serial)?;
+        let (owner, node) = self.state.frame_owner(serial)?;
+        let around = self.scope(id_in_frame(owner, node))?.0;
+        let (width, height) = scope.viewport();
+        let inside = overlap(
+            Rect {
+                y: rect.y - scope.scroll_offset,
+                ..rect
+            },
+            Rect {
+                x: 0.0,
+                y: 0.0,
+                width,
+                height,
+            },
+        )?;
+        let shown = view::transformed_bounds(inside, around.frame_matrix(node)?);
+        let view = around.current_view()?;
+        let port = reach::visible_rect_in(
+            &view.layout_root,
+            node,
+            &view.clips,
+            &view.scrolls,
+            &around.frame_scroll(),
+        )?
+        .ok()?;
+        self.rect_on_page(owner, overlap(shown, port)?)
+    }
 
     // Was `id` listed in an observation of the document currently shown?
     fn is_issued(&self, id: NodeId) -> bool {
@@ -1230,7 +1316,7 @@ impl AgentBrowser {
                 by_person: self.changed_by_person(),
             });
         }
-        if self.state.parsed_document.borrow().get(id).is_none() {
+        if !self.is_there(id) {
             return Err(AgentError::StaleElement {
                 id,
                 page_changed: false,
@@ -1247,7 +1333,16 @@ impl AgentBrowser {
         if self.state.current_view().is_none() {
             self.frame(WindowInput::default());
         }
-        let view = self.state.current_view().expect("view after a frame");
+        let (serial, node) = split_id(id);
+        if serial != 0 {
+            // First the frame itself.
+            let (owner, frame) = self.state.frame_owner(serial).ok_or(Why::NotRendered)?;
+            self.reach_rect(id_in_frame(owner, frame), agent)?;
+        }
+        let viewport = self.reach_viewport(serial);
+        let (scope, id) = self.scope(id).ok_or(Why::NotRendered)?;
+        debug_assert_eq!(id, node);
+        let view = scope.current_view().ok_or(Why::NotRendered)?;
         // The layout box decides "rendered" and "zero size"; the click
         // target is what of it shows: page coordinates (transforms
         // applied) cut to its overflow clip — the hit test's own terms, so
@@ -1277,16 +1372,16 @@ impl AgentBrowser {
                 id,
                 &view.clips,
                 &view.scrolls,
-                &self.state.frame_scroll(),
+                &scope.frame_scroll(),
             ) {
                 Some(Err(())) => match reach::click_scroll(
                     &view.layout_root,
                     &view.scrolls,
                     &view.clips,
-                    &self.state.frame_scroll(),
+                    &scope.frame_scroll(),
                     id,
-                    self.state.scroll_offset,
-                    self.reach_viewport(),
+                    scope.scroll_offset,
+                    viewport,
                     view.document_height,
                 ) {
                     Some(scrolled) => Some(Ok(scrolled.visible)),
@@ -1299,14 +1394,12 @@ impl AgentBrowser {
             (Some(why), _) => Err(why),
             // Step 1c: nothing of it inside the viewport's width — the
             // engine can't scroll sideways, a person can't see it.
-            (None, Some(Ok(rect))) => {
-                match reach::outside_viewport_x(rect, self.reach_viewport()) {
-                    Some(right) if agent => Err(Why::OutsideViewportX { right }),
-                    _ => Ok(rect),
-                }
-            }
+            (None, Some(Ok(rect))) => match reach::outside_viewport_x(rect, viewport) {
+                Some(right) if agent => Err(Why::OutsideViewportX { right }),
+                _ => Ok(rect),
+            },
             (None, Some(Err(()))) => {
-                let document = self.state.parsed_document.borrow();
+                let document = scope.parsed_document.borrow();
                 Err(Why::Clipped(reach::clip_hint(
                     &document,
                     &view.layout_root,
@@ -1323,12 +1416,10 @@ impl AgentBrowser {
     /// side in a scrolling box (scrolled vertically only), also the
     /// target's link URL (page content) to `navigate` to.
     fn not_interactable(&self, id: NodeId, reason: Why) -> AgentError {
-        let label = self.state.current_view().and_then(|view| {
-            let document = self.state.parsed_document.borrow();
-            observation::labels_of_checkable(&document, &view.layout_root, id)
-                .into_iter()
-                .find(|&label| self.is_issued(label))
-        });
+        let label = self
+            .labels_of(id)
+            .into_iter()
+            .find(|&label| self.is_issued(label));
         let offers_link = matches!(
             reason,
             Why::Intercepted(_)
@@ -1339,9 +1430,10 @@ impl AgentBrowser {
             .then(|| self.link_url_of(id))
             .flatten()
             .map(|url| {
+                let page = self.scope(id).and_then(|(s, _)| s.current_url.as_ref());
                 Box::new(PageLink {
                     url,
-                    origin: self.state.current_url.as_ref().map(observation::origin_of),
+                    origin: page.map(observation::origin_of),
                 })
             });
         AgentError::NotInteractable {
@@ -1355,10 +1447,42 @@ impl AgentBrowser {
     /// Refuse a click at window `point` whose hit isn't `id` (or inside it,
     /// or its label): something else is on top there and would take it —
     /// WebDriver's "element click intercepted" (step 1b, N3).
+    ///
+    /// In a frame: first each `<iframe>` down to it must take the click,
+    /// then the element in its document.
     fn refuse_if_intercepted(&self, id: NodeId, point: (f32, f32)) -> Result<(), AgentError> {
-        let Some(view) = self.state.current_view() else {
-            return Ok(());
-        };
+        let mut targets = vec![split_id(id)];
+        while let Some(owner) = targets.last().and_then(|&(s, _)| self.state.frame_owner(s)) {
+            targets.push(owner);
+        }
+        let mut point = point;
+        for &(serial, target) in targets.iter().rev() {
+            let Some((scope, _)) = self.scope(id_in_frame(serial, target)) else {
+                return Ok(());
+            };
+            if let Some(by) = self.interceptor(scope, serial, target, point) {
+                return Err(self.not_interactable(id, Why::Intercepted(Box::new(by))));
+            }
+            if (serial, target) != targets[0] {
+                match scope.point_in_frame(target, point) {
+                    Some(inside) => point = inside,
+                    None => return Ok(()),
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// What takes a click at `point` of document `scope`'s window, when it
+    /// isn't `target`.
+    fn interceptor(
+        &self,
+        scope: &BrowserState,
+        serial: u32,
+        target: NodeId,
+        point: (f32, f32),
+    ) -> Option<Interceptor> {
+        let view = scope.current_view()?;
         let input = WindowInput {
             mouse_position: Some(point),
             ..WindowInput::default()
@@ -1368,40 +1492,39 @@ impl AgentBrowser {
             &view.layout_root,
             &view.clips,
             &view.scrolls,
-            &self.state.frame_scroll(),
-            self.state.scroll_offset,
+            &scope.frame_scroll(),
+            scope.scroll_offset,
         )
         .and_then(|hit| hit.node_id);
-        let document = self.state.parsed_document.borrow();
-        if hit.is_some_and(|hit| reach::hit_reaches(&document, hit, id)) {
-            return Ok(());
+        let document = scope.parsed_document.borrow();
+        if hit.is_some_and(|hit| reach::hit_reaches(&document, hit, target)) {
+            return None;
         }
         let (acting, tag) = match hit {
             Some(hit) => {
-                let listeners = self.state.js.nodes_with_listener("click");
+                let listeners = scope.js.nodes_with_listener("click");
                 observation::acting_element_at(&document, &view.layout_root, &listeners, hit)
             }
             None => (None, String::new()),
         };
-        drop(document);
-        let by = Interceptor {
+        Some(Interceptor {
             id: acting
                 .as_ref()
-                .map(|(node, _, _)| *node)
+                .map(|(node, _, _)| id_in_frame(serial, *node))
                 .filter(|&node| self.is_issued(node)),
             role: acting.as_ref().map(|(_, role, _)| *role),
             name: acting.map(|(_, _, name)| name).unwrap_or_default(),
             tag,
-            origin: self.state.current_url.as_ref().map(observation::origin_of),
-        };
-        Err(self.not_interactable(id, Why::Intercepted(Box::new(by))))
+            origin: scope.current_url.as_ref().map(observation::origin_of),
+        })
     }
 
     /// The URL the link at or around `id` would load — its nearest
     /// `<a href>`/`<area href>`, resolved against the page — when that is an
     /// http(s) URL `navigate` accepts (no `javascript:`, `mailto:`, …).
     fn link_url_of(&self, id: NodeId) -> Option<String> {
-        let document = self.state.parsed_document.borrow();
+        let (scope, id) = self.scope(id)?;
+        let document = scope.parsed_document.borrow();
         // Up the flat tree (4a): slotted text inside a shadow `<a>`.
         let href = std::iter::successors(Some(id), |&n| document.flat_parent(n)).find_map(|n| {
             let element = document.element_data(n)?;
@@ -1410,7 +1533,7 @@ impl AgentBrowser {
                 .flatten()
                 .cloned()
         })?;
-        let resolved = match &self.state.current_url {
+        let resolved = match &scope.current_url {
             Some(base) => base.resolve(href.trim()).ok()?,
             None => Url::parse(href.trim()).ok()?,
         }
@@ -1424,36 +1547,115 @@ impl AgentBrowser {
     // one frame of exact scroll moves (`reach::click_scroll` — what the
     // probe's ②s measures). Not a wheel: the pointer stays and no inner
     // box catches it. Vertical only.
+    //
+    // In a frame: its own document first, then the one around it — by where
+    // that puts the element, not the whole (maybe very tall) frame.
     fn scroll_into_view(&mut self, id: NodeId) {
-        let Some(view) = self.state.current_view() else {
+        let (serial, _) = split_id(id);
+        self.scroll_document(id, None);
+        let mut inner = serial;
+        while let Some((owner, frame)) = self.state.frame_owner(inner) {
+            let rect = self
+                .scope(id)
+                .and_then(|(scope, node)| {
+                    let view = scope.current_view()?;
+                    reach::visible_rect_in(
+                        &view.layout_root,
+                        node,
+                        &view.clips,
+                        &view.scrolls,
+                        &scope.frame_scroll(),
+                    )?
+                    .ok()
+                })
+                .map(|rect| (serial, rect));
+            self.scroll_document(id_in_frame(owner, frame), rect);
+            inner = owner;
+        }
+    }
+
+    /// Scroll the document `id` is in to `id`. `inside`: `id` is an
+    /// `<iframe>`, and what has to come into view is this rect of the
+    /// document with that serial, somewhere in it.
+    fn scroll_document(&mut self, id: NodeId, inside: Option<(u32, Rect)>) {
+        let (frame, _) = split_id(id);
+        let viewport = self.reach_viewport(frame);
+        let Some((scope, node)) = self.scope(id) else {
             return;
         };
-        let Some(scrolled) = reach::click_scroll(
-            &view.layout_root,
-            &view.scrolls,
-            &view.clips,
-            &self.state.frame_scroll(),
-            id,
-            self.state.scroll_offset,
-            self.reach_viewport(),
-            view.document_height,
-        ) else {
+        let Some(view) = scope.current_view() else {
             return;
         };
-        let mut moves: Vec<ScrollMove> = scrolled
-            .steps
-            .iter()
-            .map(|&(container, y)| ScrollMove {
+        let (steps, page) = if let Some((serial, rect)) = inside {
+            // The containers around the frame, to where the rect is in it …
+            let Some(shown) = self.rect_in_document(serial, frame, rect) else {
+                return;
+            };
+            let (dx, dy) = scope.frame_scroll().box_shift(&view.scrolls, node);
+            let plan = view::scroll_plan_from(
+                &view.scrolls,
+                &view.clips,
+                &scope.frame_scroll(),
+                node,
+                Rect {
+                    x: shown.x + dx,
+                    y: shown.y + dy,
+                    ..shown
+                },
+                view::ScrollAlign::CentreIfNeeded,
+            );
+            (plan.steps, None)
+        } else {
+            let scrolled = reach::click_scroll(
+                &view.layout_root,
+                &view.scrolls,
+                &view.clips,
+                &scope.frame_scroll(),
+                node,
+                scope.scroll_offset,
+                viewport,
+                view.document_height,
+            );
+            let Some(scrolled) = scrolled else {
+                return;
+            };
+            (scrolled.steps, Some(scrolled.page))
+        };
+        let mut moves: Vec<ScrollMove> = steps
+            .into_iter()
+            .map(|(container, y)| ScrollMove {
+                frame,
                 target: ScrollMoveTarget::Box(container),
                 y,
             })
             .collect();
-        if scrolled.page != self.state.scroll_offset {
+        let page = match (page, inside) {
+            (Some(page), _) => Some(page),
+            // … then this document, to where that put it.
+            (None, Some((serial, rect))) => {
+                self.send_scroll(std::mem::take(&mut moves));
+                let scroll = self.scope(id).map(|(scope, _)| scope.scroll_offset);
+                self.rect_in_document(serial, frame, rect)
+                    .zip(scroll)
+                    .map(|(rect, scroll)| {
+                        reach::scroll_for_click(rect, scroll, viewport, view.document_height)
+                    })
+            }
+            (None, None) => None,
+        };
+        if let Some(page) = page
+            && self.scope(id).is_some_and(|(s, _)| s.scroll_offset != page)
+        {
             moves.push(ScrollMove {
+                frame,
                 target: ScrollMoveTarget::Viewport,
-                y: scrolled.page,
+                y: page,
             });
         }
+        self.send_scroll(moves);
+    }
+
+    fn send_scroll(&mut self, moves: Vec<ScrollMove>) {
         if moves.is_empty() {
             return;
         }
@@ -1465,19 +1667,50 @@ impl AgentBrowser {
         });
     }
 
+    /// `rect` of the document with `serial` in the coordinates of the
+    /// document with `around`, a frame or the page it is in.
+    fn rect_in_document(&self, serial: u32, around: u32, rect: Rect) -> Option<Rect> {
+        if serial == around {
+            return Some(rect);
+        }
+        let scope = self.state.frame_by_serial(serial)?;
+        let (owner, node) = self.state.frame_owner(serial)?;
+        let matrix = self.scope(id_in_frame(owner, node))?.0.frame_matrix(node)?;
+        let inside = Rect {
+            y: rect.y - scope.scroll_offset,
+            ..rect
+        };
+        self.rect_in_document(owner, around, view::transformed_bounds(inside, matrix))
+    }
+
     // Window coordinates of the press: WebDriver's in-view centre — the
     // middle of the box's part inside the viewport on both axes (step 1c).
     // The agent never gets here without a horizontal overlap (refused in
     // `target_rect`); the person path falls back to the box centre.
-    fn click_point(&self, rect: Rect) -> (f32, f32) {
-        reach::press_point(rect, self.state.scroll_offset, self.reach_viewport())
+    // `rect` is in `id`'s document; refused when the frames around it show
+    // none of it (one that doesn't scroll, a box that clips it).
+    fn click_point(&self, id: NodeId, rect: Rect) -> Result<(f32, f32), AgentError> {
+        let (serial, _) = split_id(id);
+        let Some(rect) = self.rect_on_page(serial, rect) else {
+            return Err(self.not_interactable(id, Why::Clipped(ClipHint::Other)));
+        };
+        Ok(reach::press_point(
+            rect,
+            self.state.scroll_offset,
+            self.reach_viewport(0),
+        ))
     }
 
-    fn reach_viewport(&self) -> reach::Viewport {
-        reach::Viewport {
-            width: self.config.viewport_width as f32,
-            height: self.config.viewport_height as f32,
-        }
+    /// The viewport of the document with `serial` (0 = the page).
+    fn reach_viewport(&self, serial: u32) -> reach::Viewport {
+        let (width, height) = match self.state.frame_by_serial(serial) {
+            Some(frame) if serial != 0 => frame.viewport(),
+            _ => (
+                self.config.viewport_width as f32,
+                self.config.viewport_height as f32,
+            ),
+        };
+        reach::Viewport { width, height }
     }
 
     fn may_type_password(&self) -> bool {
@@ -1582,6 +1815,18 @@ impl AgentBrowser {
 
 /// Hosts where an agent may type test credentials (docs/concept.md
 /// "자격증명 규칙"): loopback and the reserved `.localhost` / `.test` names.
+fn overlap(a: Rect, b: Rect) -> Option<Rect> {
+    let (x, y) = (a.x.max(b.x), a.y.max(b.y));
+    let width = (a.x + a.width).min(b.x + b.width) - x;
+    let height = (a.y + a.height).min(b.y + b.height) - y;
+    (width > 0.0 && height > 0.0).then_some(Rect {
+        x,
+        y,
+        width,
+        height,
+    })
+}
+
 pub fn is_local_dev_host(host: &str) -> bool {
     let host = host.trim_start_matches('[').trim_end_matches(']');
     host == "localhost"

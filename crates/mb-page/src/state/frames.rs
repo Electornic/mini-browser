@@ -1,5 +1,6 @@
-// `<iframe>` documents (docs/iframe.md, stage 1): loaded, laid out, painted,
-// scrolled and read — their scripts don't run and they take no clicks yet.
+// `<iframe>` documents (docs/iframe.md): loaded, laid out, painted, scrolled,
+// read — and clicked and typed into (`input`, `navigate`). Their scripts
+// don't run.
 //
 // A frame is a page of its own: another `BrowserState`, with its own
 // `Document`, sheets, images, layout and scroll, kept beside the page under
@@ -18,25 +19,29 @@
 // - Only the page's own origin, and `srcdoc` (the page's own words).
 // - Never against `X-Frame-Options` / CSP `frame-ancestors` (`embedding`).
 // - Never deeper than `MAX_DEPTH`, more than `MAX_LIVE` at once or
-//   `MAX_LOADS` per page, or a URL already twice around it.
+//   `MAX_LOADS` between two presses, or a URL already twice around it.
 //
 // When: the agent's browser (and tests, the probe) waits for the frames in
 // the frame that first shows them, like the images and scripts of a page —
 // what an observation holds must not depend on how fast a worker was. A
 // person's frame (any window) paints meanwhile.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use super::{BrowserState, HistoryEntry, NavigationWake, policy::origin_of};
+use super::{
+    BrowserState, HistoryEntry, NavigationWake,
+    policy::{HopGuard, PolicyDecision, PolicyEvent, origin_of},
+};
 use crate::{
     async_runtime,
     chrome::CHROME_HEIGHT,
     css::media::MediaContext,
     dom::NodeId,
+    input::WindowInput,
     navigation::{self, LoadOptions, LoadOutcome, LoadedDocument, NavigationRequest},
     net::Url,
     render::{self, Affine, DisplayCommand, FrameSlot},
@@ -45,6 +50,11 @@ use crate::{
 };
 
 mod embedding;
+mod input;
+mod navigate;
+
+pub(super) use input::Aim;
+pub(super) use navigate::{Destination, FrameAddress, FrameNavigation};
 
 /// A box no wider or taller than this shows nothing to read.
 const MIN_SIDE: f32 = 2.0;
@@ -52,12 +62,15 @@ const MIN_SIDE: f32 = 2.0;
 const MAX_DEPTH: usize = 3;
 /// Frames a page (with all frames inside it) has at once.
 const MAX_LIVE: usize = 20;
-/// Frame loads a page starts in its life — a script that keeps giving a
-/// frame new URLs stops here.
+/// Frame loads a page starts without anyone pressing anything — a script
+/// that keeps giving a frame new URLs stops here.
 const MAX_LOADS: usize = 64;
+/// Documents one page's frames show in its life. The agent layer packs a
+/// document's serial into its element ids (`mb_agent::frames`).
+pub const MAX_SERIAL: u32 = 2_000;
 /// How long the agent's browser waits for frames before it goes on without
-/// them (they still come in when they arrive): all the waits of one page,
-/// frames inside frames and reloads included.
+/// them (they still come in when they arrive): all the waits of one action
+/// (`renew_frame_patience`), frames inside frames and reloads included.
 pub(super) const MAX_WAIT: Duration = Duration::from_secs(10);
 
 /// What an `<iframe>`'s attributes ask for, as written. Resolved once, when
@@ -67,14 +80,19 @@ pub(super) const MAX_WAIT: Duration = Duration::from_secs(10);
 enum Asked {
     Src(String),
     Srcdoc(String),
+    /// No `src`: an empty frame, there to be a link's `target`.
+    Nothing,
 }
 
 /// Where a frame's document comes from.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 enum Source {
     Url(Url),
     /// `srcdoc`'s markup: the embedding page's own content and origin.
     Srcdoc(String),
+    /// A link or form navigated the frame; its redirect hops are judged
+    /// like a page navigation's too.
+    Request(NavigationRequest, Box<HopGuard>),
 }
 
 /// Why a frame's document isn't shown.
@@ -91,6 +109,8 @@ pub enum FrameRefusal {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FrameStatus {
+    /// Nothing to load yet (no `src`, `about:blank`, `javascript:` …).
+    Empty,
     Loading,
     Loaded,
     /// The network or the server failed; nothing is shown.
@@ -104,10 +124,14 @@ struct Frame {
     asked: Asked,
     /// Its box as of the last frame that showed it.
     slot: FrameSlot,
+    /// Names the document in `page` (1, 2, … over the page's life: NodeIds
+    /// are per document). `pending_serial`: the one on its way.
+    serial: u32,
+    pending_serial: u32,
     /// The viewport its document was asked for (which picked its images).
     loaded_for: (f32, f32),
     status: FrameStatus,
-    pending: Option<mpsc::Receiver<Loaded>>,
+    pending: Option<mpsc::Receiver<(Loaded, Vec<PolicyEvent>)>>,
     /// The page shows its box now (not hidden, not clipped away).
     shown: bool,
     page: Option<Box<BrowserState>>,
@@ -115,13 +139,15 @@ struct Frame {
     /// coordinates.
     commands: Vec<DisplayCommand>,
     /// Counted in [`Budget::live`] while this is held.
-    _ticket: Option<Rc<()>>,
+    ticket: Option<Rc<()>>,
 }
 
 #[derive(Debug)]
 enum Loaded {
     Document(Box<Result<LoadedDocument, String>>),
     Refused(FrameRefusal),
+    /// The policy gate refused a hop: the frame stays as it was.
+    Stopped,
 }
 
 /// What a page and all the frames in it may still load.
@@ -131,6 +157,33 @@ struct Budget {
     loads: Cell<usize>,
     /// How long frames were waited for so far (up to `BrowserState::frame_patience`).
     waited: Cell<Duration>,
+    serial: Cell<u32>,
+    /// What the gate decided on redirect hops, for the page to take.
+    hop_events: RefCell<Vec<PolicyEvent>>,
+}
+
+impl Budget {
+    /// One more load, by a frame `depth` documents down that holds `ticket`
+    /// if it already counts as live: its serial, and the ticket to keep.
+    /// `None`: a limit is reached.
+    fn admit(&self, depth: usize, ticket: Option<&Rc<()>>) -> Option<(u32, Rc<()>)> {
+        // (The budget holds one of the count itself.)
+        let room = ticket.is_some() || Rc::strong_count(&self.live) <= MAX_LIVE;
+        if depth >= MAX_DEPTH || !room || self.loads.get() >= MAX_LOADS {
+            return None;
+        }
+        let serial = self.next_serial()?;
+        self.loads.set(self.loads.get() + 1);
+        Some((serial, Rc::clone(&self.live)))
+    }
+
+    fn next_serial(&self) -> Option<u32> {
+        let next = self.serial.get() + 1;
+        (next <= MAX_SERIAL).then(|| {
+            self.serial.set(next);
+            next
+        })
+    }
 }
 
 /// The frames of one page.
@@ -138,6 +191,8 @@ struct Budget {
 pub(super) struct Frames {
     by_node: BTreeMap<NodeId, Frame>,
     budget: Rc<Budget>,
+    /// One changed after it was painted: another frame is due.
+    pub(super) repaint: bool,
 }
 
 impl Frames {
@@ -145,9 +200,15 @@ impl Frames {
     /// own page keeps the one it shares with the page around it).
     pub(super) fn reset(&mut self, embedded: bool) {
         self.by_node.clear();
+        self.repaint = false;
         if !embedded {
             self.budget = Rc::default();
         }
+    }
+
+    /// Somebody pressed a button or key: what loads now may be theirs.
+    pub(super) fn renew_loads(&self) {
+        self.budget.loads.set(0);
     }
 
     /// A frame's document, or a picture in one, is on its way (here or in
@@ -168,6 +229,8 @@ pub(super) struct Embedding {
     ancestors: Vec<Ancestor>,
     /// This page came from `srcdoc`: its URL is the one around it.
     srcdoc: bool,
+    /// The `<iframe>`'s `name`.
+    name: String,
 }
 
 #[derive(Debug, Clone)]
@@ -178,8 +241,10 @@ struct Ancestor {
 
 /// A frame as the agent layer reads it.
 pub struct FrameView<'a> {
-    /// The `<iframe>` element, in the page's document.
+    /// The `<iframe>` element, in the document `frames` was asked of.
     pub node: NodeId,
+    /// Names the frame's document (`BrowserState::frame_by_serial`).
+    pub serial: u32,
     pub status: &'a FrameStatus,
     /// The frame's document, once loaded.
     pub page: Option<&'a BrowserState>,
@@ -193,11 +258,16 @@ impl BrowserState {
     /// The frames the page shows (as of the last frame), in document order.
     pub fn frames(&self) -> impl Iterator<Item = FrameView<'_>> {
         let shown = self.shown_frames().into_iter();
+        let shown = shown.filter(|(_, frame)| frame.status != FrameStatus::Empty);
         shown.map(|(node, frame)| FrameView {
             node,
+            serial: frame.serial,
             status: &frame.status,
             page: frame.page.as_deref(),
-            srcdoc: matches!(frame.asked, Asked::Srcdoc(_)),
+            srcdoc: match &frame.page {
+                Some(page) => page.embedding.as_ref().is_some_and(|e| e.srcdoc),
+                None => matches!(frame.asked, Asked::Srcdoc(_)),
+            },
             size: (frame.slot.width, frame.slot.height),
         })
     }
@@ -248,8 +318,10 @@ impl BrowserState {
 
     /// Bring the page's frames in line with `view`: start the loads of the
     /// ones it newly shows, take in the ones that arrived, drop the ones
-    /// whose element is gone, and lay out what shows.
-    pub(super) fn update_frames(&mut self, view: &DocumentView) {
+    /// whose element is gone, hand on `input` (`frame_aim` says whose it
+    /// is) and lay out what shows.
+    pub(super) fn update_frames(&mut self, view: &DocumentView, input: &WindowInput) {
+        self.frames.repaint = false;
         let slots: Vec<FrameSlot> = render::frame_slots(&view.commands)
             .into_iter()
             .filter(|(_, (width, height))| *width > MIN_SIDE && *height > MIN_SIDE)
@@ -270,7 +342,7 @@ impl BrowserState {
         for slot in &slots {
             let asked = self.frame_asks(slot.node);
             if let Some(frame) = self.frames.by_node.get_mut(&slot.node)
-                && Some(&frame.asked) == asked.as_ref()
+                && frame.asked == asked
                 // (One refused for the limit gets its turn when others go.)
                 && frame.status != FrameStatus::Refused(FrameRefusal::Limit)
             {
@@ -279,18 +351,41 @@ impl BrowserState {
                 continue;
             }
             self.frames.by_node.remove(&slot.node);
-            if let Some(frame) = asked.and_then(|asked| self.start_frame(asked, slot)) {
-                self.frames.by_node.insert(slot.node, frame);
+            let frame = self.start_frame(asked, slot);
+            self.frames.by_node.insert(slot.node, frame);
+        }
+        for frame in self.frames.by_node.values_mut() {
+            if !frame.shown
+                && let Some(page) = frame.page.as_mut()
+            {
+                page.let_go();
             }
         }
         self.receive_frames();
+        self.blur_other_frames();
         for slot in &slots {
+            let input = self
+                .frame_wants_input(slot.node)
+                .then(|| self.frame_input(slot.node, input));
+            let clocks = (self.frame_index, self.frame_caret_clock);
+            let mut asked = Vec::new();
             if let Some(frame) = self.frames.by_node.get_mut(&slot.node)
                 && let Some(page) = &mut frame.page
             {
                 page.input_from_agent = self.input_from_agent;
                 page.frame_patience = self.frame_patience;
-                frame.commands = page.paint_as_frame(slot);
+                (page.frame_index, page.frame_caret_clock) = clocks;
+                frame.commands = page.run_as_frame(slot, input.as_ref());
+                asked = std::mem::take(&mut page.frame_navigations);
+            }
+            self.hear_from_frame(slot.node, asked);
+        }
+        if !self.is_embedded() {
+            for event in self.frames.budget.hop_events.take() {
+                if matches!(event.decision, PolicyDecision::Denied { .. }) {
+                    self.agent_policy.record_rule_refusal(&event.action);
+                }
+                self.policy_events.push(event);
             }
         }
     }
@@ -304,21 +399,26 @@ impl BrowserState {
         })
     }
 
-    /// What `<iframe>` `node` asks for now. `None`: nothing.
-    fn frame_asks(&self, node: NodeId) -> Option<Asked> {
+    /// What `<iframe>` `node` asks for now.
+    fn frame_asks(&self, node: NodeId) -> Asked {
         let document = self.parsed_document.borrow();
-        let attributes = &document.element_data(node)?.attributes;
-        if let Some(markup) = attributes.get("srcdoc") {
-            return Some(Asked::Srcdoc(markup.clone()));
+        let Some(element) = document.element_data(node) else {
+            return Asked::Nothing;
+        };
+        if let Some(markup) = element.attributes.get("srcdoc") {
+            return Asked::Srcdoc(markup.clone());
         }
-        let src = attributes.get("src")?.trim();
-        (!src.is_empty()).then(|| Asked::Src(src.to_string()))
+        match element.attributes.get("src").map(|src| src.trim()) {
+            Some(src) if !src.is_empty() => Asked::Src(src.to_string()),
+            _ => Asked::Nothing,
+        }
     }
 
     /// `None`: nothing to load — `about:blank`, or a scheme frames don't
     /// take (`javascript:`, `data:`, `blob:`).
     fn frame_source(&self, asked: &Asked) -> Option<Source> {
         let src = match asked {
+            Asked::Nothing => return None,
             Asked::Srcdoc(markup) => return Some(Source::Srcdoc(markup.clone())),
             Asked::Src(src) => src,
         };
@@ -332,18 +432,23 @@ impl BrowserState {
         .map(Source::Url)
     }
 
-    fn start_frame(&mut self, asked: Asked, slot: &FrameSlot) -> Option<Frame> {
-        let source = self.frame_source(&asked)?;
+    fn start_frame(&mut self, asked: Asked, slot: &FrameSlot) -> Frame {
+        let source = self.frame_source(&asked);
         let mut frame = Frame {
             asked,
             slot: *slot,
+            serial: 0,
+            pending_serial: 0,
             loaded_for: page_area(slot),
-            status: FrameStatus::Loading,
+            status: FrameStatus::Empty,
             pending: None,
             shown: true,
             page: None,
             commands: Vec::new(),
-            _ticket: None,
+            ticket: None,
+        };
+        let Some(source) = source else {
+            return frame;
         };
         let around = self.frame_ancestors();
         let ancestors: Vec<Url> = around.iter().map(|a| a.url.clone()).collect();
@@ -351,43 +456,44 @@ impl BrowserState {
             if !ancestors.first().is_some_and(|page| same_origin(page, url)) {
                 let origin = origin_of(url);
                 frame.status = FrameStatus::Refused(FrameRefusal::OtherOrigin(origin));
-                return Some(frame);
+                return frame;
             }
             // Once is allowed, as in Chrome. (A `srcdoc` document's URL is
             // borrowed: it is not that page again.)
             let same = |a: &&Ancestor| !a.srcdoc && same_document(&a.url, url);
             if around.iter().filter(same).count() > 1 {
                 frame.status = FrameStatus::Refused(FrameRefusal::Limit);
-                return Some(frame);
+                return frame;
             }
         }
-        let budget = &self.frames.budget;
-        let depth = self.embedding.as_ref().map_or(0, |e| e.ancestors.len());
-        if depth >= MAX_DEPTH
-            || Rc::strong_count(&budget.live) > MAX_LIVE
-            || budget.loads.get() >= MAX_LOADS
-        {
+        let Some((serial, ticket)) = self.frames.budget.admit(self.frame_depth(), None) else {
             frame.status = FrameStatus::Refused(FrameRefusal::Limit);
-            return Some(frame);
-        }
-        budget.loads.set(budget.loads.get() + 1);
-        frame._ticket = Some(Rc::clone(&budget.live));
-
-        let options = LoadOptions {
-            defer_images: false,
-            viewport: MediaContext::new(frame.loaded_for.0, frame.loaded_for.1),
-            skip_scripts: true,
+            return frame;
         };
-        let (sender, receiver) = mpsc::channel();
-        let wake = self.navigation_wake.clone();
-        async_runtime::handle().spawn_blocking(move || {
-            let _ = sender.send(load_frame(source, &ancestors, options));
-            if let Some(hook) = wake {
-                hook.call();
-            }
-        });
-        frame.pending = Some(receiver);
-        Some(frame)
+        (frame.serial, frame.pending_serial) = (serial, serial);
+        frame.status = FrameStatus::Loading;
+        frame.ticket = Some(ticket);
+
+        frame.pending = Some(spawn_load(
+            source,
+            ancestors,
+            frame_load_options(frame.loaded_for),
+            self.navigation_wake.clone(),
+        ));
+        frame
+    }
+
+    /// How many documents are around this one.
+    fn frame_depth(&self) -> usize {
+        self.embedding.as_ref().map_or(0, |e| e.ancestors.len())
+    }
+
+    fn frame_name(&self, node: NodeId) -> String {
+        let document = self.parsed_document.borrow();
+        let name = document
+            .element_data(node)
+            .and_then(|e| e.attributes.get("name"));
+        name.cloned().unwrap_or_default()
     }
 
     /// The documents a frame of this page sits in.
@@ -429,7 +535,10 @@ impl BrowserState {
             let received = receiver.recv_timeout(patience);
             budget.waited.set(budget.waited.get() + started.elapsed());
             let loaded = match received {
-                Ok(loaded) => loaded,
+                Ok((loaded, events)) => {
+                    budget.hop_events.borrow_mut().extend(events);
+                    loaded
+                }
                 Err(mpsc::RecvTimeoutError::Timeout) => continue,
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
                     Loaded::Document(Box::new(Err("frame worker disconnected".into())))
@@ -437,9 +546,16 @@ impl BrowserState {
             };
             frame.pending = None;
             let document = match loaded {
+                Loaded::Stopped => {
+                    if frame.page.is_none() {
+                        frame.ticket = None;
+                    }
+                    continue;
+                }
                 Loaded::Refused(why) => {
+                    frame.page = None;
                     frame.status = FrameStatus::Refused(why);
-                    frame._ticket = None;
+                    frame.ticket = None;
                     continue;
                 }
                 Loaded::Document(document) => *document,
@@ -447,17 +563,21 @@ impl BrowserState {
             match document {
                 Ok(document) => {
                     let size = frame.loaded_for;
-                    let srcdoc = matches!(frame.asked, Asked::Srcdoc(_));
-                    let page = self.frame_page_from(document, size, srcdoc);
+                    // (A link in a `srcdoc` frame leads to a real URL.)
+                    let srcdoc = matches!(frame.asked, Asked::Srcdoc(_)) && frame.page.is_none();
+                    let name = self.frame_name(node);
+                    let page = self.frame_page_from(document, size, (srcdoc, name));
                     if let Some(frame) = self.frames.by_node.get_mut(&node) {
+                        frame.serial = frame.pending_serial;
                         frame.page = Some(Box::new(page));
                         frame.status = FrameStatus::Loaded;
                     }
                 }
                 Err(error) => {
                     eprintln!("[frame] {error}");
+                    frame.page = None;
                     frame.status = FrameStatus::Failed;
-                    frame._ticket = None;
+                    frame.ticket = None;
                 }
             }
         }
@@ -467,15 +587,17 @@ impl BrowserState {
         &self,
         loaded: LoadedDocument,
         size: (f32, f32),
-        srcdoc: bool,
+        (srcdoc, name): (bool, String),
     ) -> BrowserState {
         let embedding = Embedding {
             ancestors: self.frame_ancestors(),
             srcdoc,
+            name,
         };
         let frames = Frames {
             by_node: BTreeMap::new(),
             budget: Rc::clone(&self.frames.budget),
+            repaint: false,
         };
         let mut page = BrowserState::first_page(
             HistoryEntry {
@@ -497,6 +619,7 @@ impl BrowserState {
         );
         page.address_bar_focused = false;
         page.progressive_load = self.progressive_load;
+        page.cookies = self.cookies.clone();
         page.navigation_wake = self.navigation_wake.clone();
         page.settle_loaded_images();
         page
@@ -505,7 +628,7 @@ impl BrowserState {
     /// The load tried every picture this frame's document shows at the size
     /// it was asked for: the ones that didn't come are broken, not to be
     /// asked for again. Others (a `srcset` pick for another size) come as
-    /// they do for a page, but never hold up a drain — `paint_as_frame`
+    /// they do for a page, but never hold up a drain — `run_as_frame`
     /// says how long to wait.
     fn settle_loaded_images(&mut self) {
         self.js.set_wait_for_downloads(false);
@@ -544,18 +667,29 @@ impl BrowserState {
         self.absorb_script_images();
     }
 
-    /// This frame's page laid out for its box: its commands in the
-    /// viewport's coordinates, scrolled, its own frames laid in.
-    fn paint_as_frame(&mut self, slot: &FrameSlot) -> Vec<DisplayCommand> {
+    /// This frame's page after one frame with `input` (`None`: nothing is
+    /// aimed at it), laid out for its box: its commands in the viewport's
+    /// coordinates, scrolled, its own frames laid in.
+    fn run_as_frame(
+        &mut self,
+        slot: &FrameSlot,
+        input: Option<&WindowInput>,
+    ) -> Vec<DisplayCommand> {
         let area = page_area(slot);
         let (width, window_height) = (area.0 as usize, (area.1 + CHROME_HEIGHT) as usize);
         self.script_viewport = (slot.width, slot.height);
         self.update_frame_images(area);
-        let view = self.build_or_reuse_view(width, window_height, false);
-
-        self.clamp_scroll(window_height, view.document_height);
-        self.update_frames(&view);
-        render::translate(self.page_commands(&view, None), 0.0, -self.scroll_offset)
+        let (view, href) = if let Some(input) = input {
+            self.wake();
+            self.run_frame(width, window_height, input)
+        } else {
+            let view = self.build_or_reuse_view(width, window_height, false);
+            self.clamp_scroll(window_height, view.document_height);
+            self.update_frames(&view, &WindowInput::default());
+            (view, None)
+        };
+        let commands = self.page_commands(&view, href.as_deref());
+        render::translate(commands, 0.0, -self.scroll_offset)
     }
 
     /// How far down frame `node`'s document can scroll; `None` when it is
@@ -608,48 +742,93 @@ fn whole_pixels(side: f32) -> f32 {
     side.round().max(1.0)
 }
 
-/// Worker side: the document of one frame.
-fn load_frame(source: Source, ancestors: &[Url], options: LoadOptions) -> Loaded {
-    match source {
-        Source::Srcdoc(markup) => {
-            let Some(base) = ancestors.first() else {
-                return Loaded::Document(Box::new(Err("srcdoc in a page without a URL".into())));
-            };
-            Loaded::Document(Box::new(navigation::document_from_html(
-                as_document(markup),
-                base.clone(),
-                None,
-                options,
-            )))
-        }
-        Source::Url(url) => load_frame_url(&url, ancestors, options),
+fn frame_load_options((width, height): (f32, f32)) -> LoadOptions {
+    LoadOptions {
+        defer_images: false,
+        viewport: MediaContext::new(width, height),
+        skip_scripts: true,
     }
 }
 
-fn load_frame_url(url: &Url, ancestors: &[Url], options: LoadOptions) -> Loaded {
+fn spawn_load(
+    source: Source,
+    ancestors: Vec<Url>,
+    options: LoadOptions,
+    wake: Option<NavigationWake>,
+) -> mpsc::Receiver<(Loaded, Vec<PolicyEvent>)> {
+    let (sender, receiver) = mpsc::channel();
+    async_runtime::handle().spawn_blocking(move || {
+        let _ = sender.send(load_frame(source, &ancestors, options));
+        if let Some(hook) = wake {
+            hook.call();
+        }
+    });
+    receiver
+}
+
+/// Worker side: the document of one frame, and what the policy gate decided
+/// on the way.
+fn load_frame(
+    source: Source,
+    ancestors: &[Url],
+    options: LoadOptions,
+) -> (Loaded, Vec<PolicyEvent>) {
+    match source {
+        Source::Srcdoc(markup) => {
+            let loaded = match ancestors.first() {
+                Some(base) => {
+                    navigation::document_from_html(as_document(markup), base.clone(), None, options)
+                }
+                None => Err("srcdoc in a page without a URL".into()),
+            };
+            (Loaded::Document(Box::new(loaded)), Vec::new())
+        }
+        Source::Url(url) => {
+            let request = NavigationRequest::get(url.to_string());
+            (load_request(&request, ancestors, options, None), Vec::new())
+        }
+        Source::Request(request, mut guard) => {
+            let loaded = load_request(&request, ancestors, options, Some(&mut guard));
+            (loaded, guard.events)
+        }
+    }
+}
+
+fn load_request(
+    request: &NavigationRequest,
+    ancestors: &[Url],
+    options: LoadOptions,
+    mut guard: Option<&mut HopGuard>,
+) -> Loaded {
     let refusal = Cell::new(None);
+    let refuse = |why| {
+        refusal.set(Some(why));
+        false
+    };
     let outcome = navigation::load_checking_response(
-        &NavigationRequest::get(url.to_string()),
+        request,
         options,
         &mut |hop| {
             let Ok(target) = Url::parse(&hop.url) else {
                 // The loader reports it.
                 return true;
             };
-            let allowed = ancestors
+            if !ancestors
                 .first()
-                .is_some_and(|page| same_origin(page, &target));
-            if !allowed {
-                refusal.set(Some(FrameRefusal::OtherOrigin(origin_of(&target))));
+                .is_some_and(|page| same_origin(page, &target))
+            {
+                return refuse(Loaded::Refused(FrameRefusal::OtherOrigin(origin_of(
+                    &target,
+                ))));
             }
-            allowed
+            match guard.as_mut() {
+                Some(guard) => guard.allow(&hop.method, target) || refuse(Loaded::Stopped),
+                None => true,
+            }
         },
         &mut |fetched| {
-            let allowed = embedding::allows(&fetched.response, &fetched.final_url, ancestors);
-            if !allowed {
-                refusal.set(Some(FrameRefusal::ForbiddenBySite));
-            }
-            allowed
+            embedding::allows(&fetched.response, &fetched.final_url, ancestors)
+                || refuse(Loaded::Refused(FrameRefusal::ForbiddenBySite))
         },
     );
     match outcome {
@@ -657,9 +836,9 @@ fn load_frame_url(url: &Url, ancestors: &[Url], options: LoadOptions) -> Loaded 
             loaded.document_html = as_document(loaded.document_html);
             loaded
         }))),
-        LoadOutcome::Refused => {
-            Loaded::Refused(refusal.take().unwrap_or(FrameRefusal::ForbiddenBySite))
-        }
+        LoadOutcome::Refused => refusal
+            .take()
+            .unwrap_or(Loaded::Refused(FrameRefusal::ForbiddenBySite)),
     }
 }
 

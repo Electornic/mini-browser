@@ -760,7 +760,7 @@ fn compose(
             page_wait: worker.page_wait().map(|(condition, left)| {
                 let what = match condition {
                     mb_agent::WaitCondition::Text(text) => format!("\"{text}\""),
-                    mb_agent::WaitCondition::Element(id) => format!("e{}", id.raw()),
+                    mb_agent::WaitCondition::Element(id) => mb_agent::id_text(*id),
                 };
                 (what, left, worker.page_wait_total().unwrap_or(left))
             }),

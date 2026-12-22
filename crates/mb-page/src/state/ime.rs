@@ -66,6 +66,9 @@ impl BrowserState {
                 cursor: Some(rect),
             };
         }
+        if let Some(frame) = self.focused_frame() {
+            return self.frame_ime_request(frame);
+        }
         let Some(id) = self.focused_node_id() else {
             return ImeRequest {
                 allowed: false,

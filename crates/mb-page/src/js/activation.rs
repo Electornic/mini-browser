@@ -50,8 +50,9 @@ use crate::dom::{Document, NodeId, NodeType};
 /// What an activation asks the browser to do after the script returns.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ActivationAction {
-    /// Follow a link (`href` as written).
-    Navigate(String),
+    /// Follow a link: its `href` as written, and the link (its `target`
+    /// says where).
+    Navigate { href: String, link: Option<NodeId> },
     /// Submit this `<form>`. `submitter`: the button that submitted it
     /// (its name / value join the data, its `formaction` / `formmethod`
     /// win). `event`: fire `submit` first — false for `form.submit()`
@@ -225,7 +226,10 @@ pub(super) fn register_activation(
                 return;
             }
             let action = match kind {
-                LINK => ActivationAction::Navigate(href),
+                LINK => ActivationAction::Navigate {
+                    href,
+                    link: Some(NodeId::from_raw(form)),
+                },
                 FOCUS => ActivationAction::Focus(NodeId::from_raw(form)),
                 BLUR => ActivationAction::Blur(NodeId::from_raw(form)),
                 _ => ActivationAction::Submit {
