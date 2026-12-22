@@ -153,6 +153,9 @@ pub struct BrowserState {
     pub images: HashMap<String, resource::LoadedImage>,
     pub font_data: Vec<Vec<u8>>,
     pub current_url: Option<net::Url>,
+    /// The site shown last before a document without a URL of its own (an
+    /// error page, the start page) — see `site_left`.
+    last_site: Option<net::Url>,
     /// Favicon for the current document, if `<link rel="icon">` was
     /// present and the fetch + decode succeeded. The chrome paints it
     /// in the tab strip when present and shifts the title right to
@@ -539,6 +542,7 @@ impl BrowserState {
             images,
             font_data,
             current_url,
+            last_site: None,
             status_text,
             status_color,
             chrome_extras: ChromeExtras::default(),
@@ -1032,6 +1036,24 @@ impl BrowserState {
         self.focused_node_id()
     }
 
+    /// The page an agent's navigation leaves, for the policy gate. An error
+    /// page (a 404, a failed load) and the start page have no URL, but the
+    /// agent still carries what it read on the site before them: that site
+    /// stays the one being left until another loads.
+    pub fn site_left(&self) -> Option<net::Url> {
+        self.current_url
+            .as_ref()
+            .or(self.last_site.as_ref())
+            .cloned()
+    }
+
+    /// Take over from a browser whose `site_left` was `site` (rebuilt after
+    /// a panic): should that page not load again, the gate still knows
+    /// which site the agent comes from.
+    pub fn continue_from(&mut self, site: net::Url) {
+        self.last_site = Some(site);
+    }
+
     /// Ask the policy gate whether a navigation may start. Records what it
     /// decided (for risky or blocked actions) and returns false to stop it.
     pub(super) fn gate(
@@ -1048,10 +1070,11 @@ impl BrowserState {
             method: method.to_string(),
             target: target.clone(),
         };
+        let leaving = self.site_left();
         let decision = policy::decide(
             &mut self.agent_policy,
             self.input_from_agent,
-            self.current_url.as_ref(),
+            leaving.as_ref(),
             &action,
         );
         let allowed = matches!(
