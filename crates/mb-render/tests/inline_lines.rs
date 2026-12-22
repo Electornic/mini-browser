@@ -709,6 +709,18 @@ fn wrapping_text_with_newlines_goes_on_after_its_last_row() {
     }
 }
 
+/// So does a `pre-line` text alone in its box — still one box.
+#[test]
+fn the_only_text_of_a_pre_line_box_drops_the_spaces_around_its_newlines() {
+    let layout = lay_out(
+        "<p style=\"white-space: pre-line\">one \n  two\n three\n</p>",
+        "",
+    );
+    let rows = rows_from(&layout, 0.0);
+    assert_eq!(rows, [("one\ntwo\nthree".to_string(), 0.0, 0)]);
+    assert!(close(texts(&layout)[0].1.height, LINE * 3.0), "{rows:?}");
+}
+
 /// The width such content asks for is its widest line's, not all of it on
 /// one line.
 #[test]

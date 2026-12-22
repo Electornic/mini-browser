@@ -648,11 +648,7 @@ impl<'a> Packer<'a> {
             self.break_line();
         }
         if !breakable_text(node) {
-            // One text alone is one box as it is, unless its last newline
-            // would count as a row.
-            if (!self.only_text || full.ends_with('\n'))
-                && let Some(text) = rows_of(node, &full)
-            {
+            if let Some(text) = rows_of(node, &full) {
                 return self.text_with_newlines(node, &text);
             }
             return self.unbreakable_text(node, full);
@@ -924,9 +920,10 @@ impl<'a> Packer<'a> {
     fn text_with_newlines(&mut self, node: &'a StyledNode, text: &str) {
         let line_height = super::inline::inline_line_height_px(node);
         // The newline a text ends with starts no line for what isn't there.
+        // Nothing goes on after the only text's last row either.
         let (text, ended) = match text.strip_suffix('\n') {
             Some(text) => (text, true),
-            None => (text, false),
+            None => (text, self.only_text),
         };
         let mut rest = text;
         loop {
@@ -1023,7 +1020,7 @@ impl<'a> Packer<'a> {
         let mut part = node.clone();
         part.node_type = NodeType::Text(text.to_string());
         let (x, y) = (self.left, self.line_y);
-        let laid = layout_inline_or_inline_block(&part, x, y, self.width);
+        let laid = layout_inline_or_inline_block(&part, x, y, self.room().max(0.0));
         let outer = outer_rect(&laid);
         self.fit(outer.height);
         self.push(
