@@ -146,6 +146,10 @@ fn a_relative_file_of_a_sheet_in_another_folder_is_asked_for_at_the_wrong_addres
     assert!(wrong(relative, "https://cdn.test/css/site.css"));
     assert!(!wrong(relative, "https://a.test/css/site.css"));
     assert!(!wrong(absolute, "https://a.test/static/css/site.css"));
+    // An absolute address can't be the wrong one, asked for or not.
+    let mut face = faces(absolute, Sheet::Linked).remove(0);
+    face.note_address("https://a.test/static/css/site.css", &[]);
+    assert!(!face.wrong_address);
 
     let mut known = known();
     known.faces[1].wrong_address = true;

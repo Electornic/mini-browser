@@ -51,11 +51,16 @@ pub struct Face {
 impl Face {
     /// Fills in [`Face::wrong_address`] for a rule of the sheet at `sheet`:
     /// the address CSS means isn't among `asked`, the font files the engine
-    /// did ask for.
+    /// did ask for. An absolute address means the same from anywhere. Read
+    /// it from an offline replay: a connection that fails while recording
+    /// leaves no trace in the cache, so its file looks never asked for.
     pub fn note_address(&mut self, sheet: &str, asked: &[String]) {
         let (Some(file), Ok(sheet)) = (&self.fetched, Url::parse(sheet)) else {
             return;
         };
+        if file.contains("://") {
+            return;
+        }
         if let Ok(meant) = sheet.resolve(file) {
             self.wrong_address = !asked.contains(&meant.to_string());
         }
