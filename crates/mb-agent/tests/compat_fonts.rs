@@ -121,7 +121,9 @@ fn a_rule_whose_local_font_the_machine_has_needs_no_file() {
 #[test]
 fn text_is_counted_under_the_list_it_inherits() {
     let document = html::parse(
-        "<html><body><p>one 둘は三</p><p class=i>abc<b>de</b></p><p class=h>gone</p><p class=g></p></body></html>",
+        "<html><body><p>one 둘は三</p><p class=i>abc<b>de</b></p><p class=h>gone</p><p class=g></p>\
+         <details><summary>s</summary>shut</details><details open><summary>t</summary>u</details>\
+         </body></html>",
     )
     .unwrap();
     let sheet = css::parse(
@@ -139,14 +141,14 @@ fn text_is_counted_under_the_list_it_inherits() {
     );
     let lists = text_by_list(&styled);
     let chars = |all, cjk| Some(Chars { all, cjk });
-    assert_eq!(lists.get(&list(&["Arial"])).copied(), chars(7, 3));
+    assert_eq!(lists.get(&list(&["Arial"])).copied(), chars(10, 3));
     assert_eq!(lists.get(&list(&["Icons", "serif"])).copied(), chars(5, 0));
     assert_eq!(lists.get(&list(&["Icons"])).copied(), chars(2, 0));
     assert_eq!(lists.len(), 3);
     let text = render(&known(), &lists);
     assert!(
         text.starts_with(
-            "fonts\tchars=14\tpage-local=0\tpage=0\tpage-other-name=7\tpage-wrong-address=0\tpage-not-fetched=0\tsystem=7\tgeneric=0\tnothing=0\n\
+            "fonts\tchars=17\tpage-local=0\tpage=0\tpage-other-name=7\tpage-wrong-address=0\tpage-not-fetched=0\tsystem=10\tgeneric=0\tnothing=0\n\
              cjk\tchars=3\tpage-local=0\tpage=0\tpage-other-name=0\tpage-wrong-address=0\tpage-not-fetched=0\tsystem=3\tgeneric=0\tnothing=0\n"
         ),
         "{text}"

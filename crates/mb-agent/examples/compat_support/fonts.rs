@@ -407,13 +407,27 @@ pub fn text_by_list(root: &StyledNode) -> BTreeMap<Vec<String>, Chars> {
                 lists.entry(list_of(node)).or_default().add(chars);
             }
         }
-        stack.extend(node.children.iter());
+        match closed_summary(node) {
+            Some(summary) => stack.push(summary),
+            None => stack.extend(node.children.iter()),
+        }
         // Layout puts these among the children; here they stand apart.
         if let Some(generated) = &node.generated {
             stack.extend(generated.before_box.iter().chain(&generated.after_box));
         }
     }
     lists
+}
+
+/// The one child of a closed `<details>` that has a box: its first
+/// `<summary>`, as layout has it.
+fn closed_summary(node: &StyledNode) -> Option<&StyledNode> {
+    let element = |node: &StyledNode, tag: &str| matches!(&node.node_type, NodeType::Element(e) if e.tag_name == tag);
+    let open = matches!(&node.node_type, NodeType::Element(e) if e.attributes.contains_key("open"));
+    if open || !element(node, "details") {
+        return None;
+    }
+    node.children.iter().find(|child| element(child, "summary"))
 }
 
 fn list_of(node: &StyledNode) -> Vec<String> {
