@@ -1334,14 +1334,14 @@ fn canvas_other_contexts_are_null_and_fingerprint_code_continues() {
            var sizes = [c.width, c.height, k.width, k.height];\
            c.width = 64; k.setAttribute('height', 'junk');\
            sizes.push(c.getAttribute('width'), k.height);\
-           var result = [ctx === null, gl === null, fp, sizes.join(','), c.toDataURL(),\
+           var result = [ctx === null, gl === null, fp.slice(0, 22), sizes.join(','), c.toDataURL().slice(0, 22),\
                          c instanceof HTMLCanvasElement].join('|');\
            document.body.appendChild(document.createElement('p')).id = 'after';\
          </script></body></html>",
     );
     assert_eq!(
         run(&mut b, "result"),
-        "\"false|true|data:,|300,150,20,150,64,150|data:,|true\""
+        "\"false|true|data:image/png;base64,|300,150,20,150,64,150|data:image/png;base64,|true\""
     );
     // The script ran past the canvas code.
     element_by_id(&b, "after");
@@ -1386,14 +1386,14 @@ fn lottie_like_fill_style_on_2d_context_does_not_throw() {
            var result = [same, defaults, inner, restored, gradientKept,\
                          dash, width, img.width + 'x' + img.height,\
                          img.data.length, sum, big, blank.data.length, afterResize,\
-                         c.getContext('webgl'), c.toDataURL()].join('|');\
+                         c.getContext('webgl'), c.toDataURL().slice(0, 22)].join('|');\
          </script></body></html>",
     );
     assert_eq!(
         run(&mut b, "result"),
         "\"true|#000000,#000000,10px sans-serif,1,1,source-over,butt,start,alphabetic,\
          rgba(0, 0, 0, 0),true|#ff0000,20px serif|#123456,10px sans-serif,3,1,butt,round|true|\
-         2,3,4,2,3,4|48|2x3|24|2466|RangeError|24|#000000,true||data:,\""
+         2,3,4,2,3,4|48|2x3|24|2466|RangeError|24|#000000,true||data:image/png;base64,\""
     );
     assert!(console_errors(&b).is_empty());
 }

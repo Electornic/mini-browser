@@ -8,6 +8,8 @@ use tiny_skia::{
     Transform,
 };
 
+use super::path::Matrix;
+use super::picture::{Ink, Pattern};
 use crate::css::{self, Color, Value};
 
 /// What a fill or stroke paints with.
@@ -17,20 +19,37 @@ pub enum Paint {
     /// Shared with the page's `CanvasGradient`: a stop added after the
     /// style was set counts.
     Gradient(Rc<RefCell<Gradient>>),
+    Pattern(Rc<Pattern>),
 }
 
 impl Paint {
-    /// The shader in user space, `alpha` (`globalAlpha`) applied. `None`
-    /// paints nothing.
-    pub(super) fn shader(&self, alpha: f32) -> Option<Shader<'static>> {
+    /// What it draws with under the context's transform `m`, `alpha`
+    /// (`globalAlpha`) applied. `None` paints nothing.
+    pub(super) fn ink(
+        &self,
+        alpha: f32,
+        smooth: bool,
+        m: &Matrix,
+        size: (u32, u32),
+    ) -> Option<Ink<'_>> {
         let mut shader = match self {
             Paint::Color(color) => Shader::SolidColor(to_skia(*color)),
             Paint::Gradient(gradient) => gradient.borrow().shader()?,
+            Paint::Pattern(pattern) => return pattern.ink(alpha, smooth, m, size),
         };
         if alpha < 1.0 {
             shader.apply_opacity(alpha);
         }
-        Some(shader)
+        shader.transform(m.to_skia());
+        Some(Ink {
+            shader,
+            within: None,
+        })
+    }
+
+    /// Whether filling with it leaves the canvas readable.
+    pub(super) fn clean(&self) -> bool {
+        !matches!(self, Paint::Pattern(pattern) if !pattern.clean)
     }
 }
 

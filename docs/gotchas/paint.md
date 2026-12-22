@@ -40,7 +40,7 @@
 - 캔버스에 그리는 것은 문서 변경이 아니다. 표시 목록엔 자리만 든 `DisplayCommand::Canvas { node, rect, opacity, bitmap: None }` 가 캐시되고, 프레임마다 `canvas2d::fill_bitmaps` 가 지금 비트맵(`Arc<CanvasBitmap>`)을 넣는다(스크롤과 같은 자리 — `BrowserState::assemble_display_commands`). **그리기에서 문서 revision 을 올리지 말 것** — 애니메이션 한 장마다 스타일·레이아웃이 다시 돈다.
 - 비트맵은 쓸 때 복사(`Arc::make_mut`)라, 이미 보인 프레임이 든 그림은 안 바뀐다. 두 명령의 비교는 `Arc::ptr_eq` — 그렸으면 다른 것이고, 다시 칠하는 곳은 그 캔버스 네모뿐이다.
 - 한계: 한 변 16,384px, 캔버스 하나 16,777,216px, 문서 전체 50,331,648px(4바이트씩이라 최대 약 200MB). 넘는 캔버스는 자리만 있고 안 그려지며 콘솔 경고가 문서에 한 번 난다. 떼어 낸 노드가 문서 끝까지 살아 있어서(js.md) 페이지가 만들고 잊은 임시 캔버스도 한도를 먹는다 — 문서 한도에 닿으면 문서 밖 캔버스 중 가장 오래 안 쓴 것부터 비운다(`CanvasStore::make_room`). 클립 마스크는 `save()` 마다 남을 수 있어 따로 문서 합 134,217,728px(1바이트씩); 넘으면 그 클립은 아무것도 통과시키지 않는다.
-- 페이지가 부르는 숫자를 그대로 `tiny-skia` 에 넘기지 말 것: 좌표가 수만 px 을 넘으면 디버그 빌드에서 래스터라이저 단언이 터지고, 큰 곡선의 테두리는 화면 밖까지 잘게 쪼개 메모리를 다 쓴다. 채우기는 캔버스 테두리로 접고(`CanvasPath::fitted`), 큰 테두리는 먼저 직선으로 편다(`flattened`). NaN 은 `Matrix::apply` 에서 없앤다. 무작위 테스트 `any_numbers_are_drawn_without_a_panic`(`MB_FUZZ_CASES` 로 늘림)이 지킨다.
+- 페이지가 부르는 숫자를 그대로 `tiny-skia` 에 넘기지 말 것: 좌표가 수만 px 을 넘으면 디버그 빌드에서 래스터라이저 단언이 터지고, 큰 곡선의 테두리는 화면 밖까지 잘게 쪼개 메모리를 다 쓴다. 채우기는 캔버스 테두리로 접고(`CanvasPath::fitted`), 큰 테두리는 먼저 직선으로 편다(`flattened`). NaN 은 `Matrix::apply` 에서 없앤다. `drawImage` 로 반보다 작게 그리는 그림은 먼저 반씩 줄인다(bilinear 는 픽셀을 건너뜀). 그림을 premultiplied 로 바꾼 사본은 `StagedPictures` 가 1,678만 px 까지 들고 있다(스프라이트 시트를 한 프레임에 여러 번 그림). 무작위 테스트 `any_numbers_are_drawn_without_a_panic`(`MB_FUZZ_CASES` 로 늘림)이 지킨다.
 
 ### Font System
 - `font_system::shared_font_system()` 가 `None` 이면 unit test 환경 — `font_size * 0.75` fallback 으로 토이 측정.

@@ -15,7 +15,11 @@
         transformBy = native.transform, readMatrix = native.matrix, makePath = native.newPath,
         copyPath = native.copyPath, appendPath = native.addPath, pathStep = native.pathStep,
         beginPath = native.begin, step = native.step, drawRect = native.rect,
-        draw = native.draw, hit = native.hit, readPixels = native.read;
+        draw = native.draw, hit = native.hit, readPixels = native.read,
+        sourceOf = native.source, drawImageNative = native.image, makePattern = native.pattern,
+        patternMatrix = native.patternMatrix, paintPattern = native.paintPattern,
+        isClean = native.clean, putPixels = native.put, dataUrl = native.dataUrl,
+        encodeFile = native.file;
 
     var apply = Reflect.apply;
     var defineProperty = Object.defineProperty;
@@ -56,7 +60,9 @@
     var MAX_IMAGE_PIXELS = 16777216;
 
     var FILL = 0, STROKE = 1, CLIP = 2, CLEAR = 2;
-    var WIDTH = 0, MITER = 1, DASH_OFFSET = 2, ALPHA = 3;
+    var WIDTH = 0, MITER = 1, DASH_OFFSET = 2, ALPHA = 3, SMOOTH = 4;
+    // What `sourceOf` says of an element.
+    var NOT_A_SOURCE = 0, NOT_YET = 1, BROKEN = 2, EMPTY = 3;
     var CAP = 0, JOIN = 1, COMPOSITE = 2;
     var PATH_CLOSE = 0, PATH_MOVE = 1, PATH_LINE = 2, PATH_QUAD = 3, PATH_CUBIC = 4,
         PATH_ARC_TO = 5, PATH_RECT = 6, PATH_ELLIPSE = 7, PATH_ROUND_RECT = 8;
@@ -65,7 +71,9 @@
     var byNode = new MapCtor();         // node id → context
     var states = new WeakMapCtor();     // context → { canvas, id, cur, stack, … }
     var gradients = new WeakMapCtor();  // CanvasGradient → handle
+    var patterns = new WeakMapCtor();   // CanvasPattern → handle (none: paints nothing)
     var paths = new WeakMapCtor();      // Path2D → handle
+    var images = new WeakMapCtor();     // ImageData → { width, height, data }
 
     function domError(name, message) {
         var err = new ErrorCtor(name + ': ' + message);
@@ -141,9 +149,12 @@
         if (!gradientStop(handle, o, color)) throw domError('SyntaxError', failed('addColorStop', 'CanvasGradient') + "The value provided ('" + color + "') could not be parsed as a color.");
     });
     function CanvasPattern() { throw new TypeErrorCtor('Illegal constructor'); }
-    method(CanvasPattern.prototype, 'setTransform', function setTransform() {});
+    method(CanvasPattern.prototype, 'setTransform', function setTransform(transform) {
+        if (!(this instanceof CanvasPattern)) throw new TypeErrorCtor('Illegal invocation');
+        var handle = apply(wmGet, patterns, [this]), m = matrixInit(transform);
+        if (handle && finite(m, 6)) patternMatrix(handle, m[0], m[1], m[2], m[3], m[4], m[5]);
+    });
     function TextMetrics() { throw new TypeErrorCtor('Illegal constructor'); }
-    function ImageData() { throw new TypeErrorCtor('Illegal constructor'); }
 
     accessor(ctxProto, 'canvas', function () { return stateOf(this).canvas; }, undefined);
     method(ctxProto, 'getContextAttributes', function getContextAttributes() {
@@ -165,9 +176,9 @@
                     return;
                 }
                 if (v instanceof CanvasPattern) {
-                    // Patterns aren't drawn yet: nothing, rather than the
-                    // last colour.
-                    paintColor(st.id, slot, 'transparent');
+                    var pattern = apply(wmGet, patterns, [v]);
+                    if (pattern) paintPattern(st.id, slot, pattern);
+                    else paintColor(st.id, slot, 'transparent');
                     st.cur[name] = v;
                     return;
                 }
@@ -231,7 +242,11 @@
         'difference', 'exclusion', 'hue', 'saturation', 'color', 'luminosity', 'clear'], COMPOSITE);
     accessor(ctxProto, 'imageSmoothingEnabled', function () {
         return stateOf(this).cur.imageSmoothingEnabled;
-    }, function (v) { stateOf(this).cur.imageSmoothingEnabled = !!v; });
+    }, function (v) {
+        var st = stateOf(this);
+        st.cur.imageSmoothingEnabled = !!v;
+        setNumber(st.id, SMOOTH, v ? 1 : 0);
+    });
 
     method(ctxProto, 'save', function () {
         var st = stateOf(this);
@@ -491,8 +506,8 @@
         var x = +(own ? a : b), y = +(own ? b : c);
         return isFiniteFn(x) && isFiniteFn(y) && hit(st.id, true, path, x, y, false);
     });
-    // Not drawn yet: text and pictures.
-    ['fillText', 'strokeText', 'drawImage', 'putImageData', 'drawFocusIfNeeded'].forEach(function (name) {
+    // Not drawn yet: text.
+    ['fillText', 'strokeText', 'drawFocusIfNeeded'].forEach(function (name) {
         method(ctxProto, name, function () { stateOf(this); });
     });
 
@@ -516,9 +531,53 @@
     gradientMethod('createLinearGradient', 4, 0);
     gradientMethod('createRadialGradient', 6, 1);
     gradientMethod('createConicGradient', 3, 2);
-    method(ctxProto, 'createPattern', function createPattern() {
+    // ---- pictures ---------------------------------------------------------------
+    // [status, width, height] of an `<img>` or `<canvas>`.
+    function imageSource(source, name) {
+        var id = source !== null && typeof source === 'object' ? source._nodeId : undefined;
+        var found = typeof id === 'number' ? sourceOf(id) : [NOT_A_SOURCE];
+        if (found[0] === NOT_A_SOURCE) {
+            throw new TypeErrorCtor(failed(name) + "The provided value is not of type '(CSSImageValue or HTMLCanvasElement or HTMLImageElement or HTMLVideoElement or ImageBitmap or OffscreenCanvas or SVGImageElement or VideoFrame)'.");
+        }
+        if (found[0] === BROKEN) {
+            throw domError('InvalidStateError', failed(name) + "The HTMLImageElement provided is in the 'broken' state.");
+        }
+        if (found[0] === EMPTY) {
+            throw domError('InvalidStateError', failed(name) + 'The image argument is a canvas element with a width or height of 0.');
+        }
+        return found;
+    }
+    // (image, dx, dy), (image, dx, dy, dw, dh),
+    // (image, sx, sy, sw, sh, dx, dy, dw, dh).
+    method(ctxProto, 'drawImage', function drawImage(image) {
+        var st = stateOf(this), count = arguments.length;
+        need(arguments, 3, 'drawImage');
+        if (count !== 3 && count !== 5 && count !== 9) {
+            if (count > 9) count = 9;
+            else throw new TypeErrorCtor(failed('drawImage') + 'Valid arities are: [3, 5, 9], but ' + count + ' arguments provided.');
+        }
+        var v = [];
+        for (var i = 1; i < count; i++) v[i - 1] = +arguments[i];
+        var source = imageSource(image, 'drawImage');
+        if (source[0] === NOT_YET || !finite(v, count - 1)) return;
+        if (count === 3) v = [0, 0, source[1], source[2], v[0], v[1], source[1], source[2]];
+        else if (count === 5) v = [0, 0, source[1], source[2], v[0], v[1], v[2], v[3]];
+        drawImageNative(st.id, image._nodeId, v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7]);
+    });
+    method(ctxProto, 'createPattern', function createPattern(image, repetition) {
         stateOf(this);
-        return objectCreate(CanvasPattern.prototype);
+        need(arguments, 2, 'createPattern');
+        var how = repetition === null ? '' : StringCtor(repetition);
+        var source = imageSource(image, 'createPattern');
+        if (how === '') how = 'repeat';
+        if (how !== 'repeat' && how !== 'repeat-x' && how !== 'repeat-y' && how !== 'no-repeat') {
+            throw domError('SyntaxError', failed('createPattern') + "The provided type ('" + how + "') is not one of 'repeat', 'no-repeat', 'repeat-x', or 'repeat-y'.");
+        }
+        if (source[0] === NOT_YET) return null;
+        var pattern = objectCreate(CanvasPattern.prototype);
+        var handle = makePattern(image._nodeId, how === 'repeat' || how === 'repeat-x', how === 'repeat' || how === 'repeat-y');
+        if (handle) apply(wmSet, patterns, [pattern, handle]);
+        return pattern;
     });
 
     // ---- text metrics, as before (nothing measured) ----
@@ -546,15 +605,67 @@
         return m;
     });
 
-    // `data`: the pixels, or none for clear ones.
-    function imageData(w, h, data) {
-        var d = objectCreate(ImageData.prototype);
-        d.width = w;
-        d.height = h;
-        d.data = data ? new Uint8ClampedArrayCtor(data) : new Uint8ClampedArrayCtor(w * h * 4);
-        d.colorSpace = 'srgb';
+    // `data` stays an own property: pages index it in their pixel loops.
+    function fillImageData(d, w, h, data) {
+        apply(wmSet, images, [d, { width: w, height: h, data: data }]);
+        defineProperty(d, 'width', { value: w, enumerable: true });
+        defineProperty(d, 'height', { value: h, enumerable: true });
+        defineProperty(d, 'data', { value: data, enumerable: true });
+        defineProperty(d, 'colorSpace', { value: 'srgb', enumerable: true });
         return d;
     }
+    // `data`: the pixels, or none for clear ones.
+    function imageData(w, h, data) {
+        return fillImageData(objectCreate(ImageData.prototype), w, h,
+            data ? new Uint8ClampedArrayCtor(data) : new Uint8ClampedArrayCtor(w * h * 4));
+    }
+    function checkPixels(w, h) {
+        if (w * h > MAX_IMAGE_PIXELS) throw new RangeErrorCtor('Out of memory at ImageData creation');
+    }
+    var CONSTRUCT = "Failed to construct 'ImageData': ";
+    // (width, height), (data, width), (data, width, height).
+    function ImageData(a, b, c) {
+        if (new.target === undefined) {
+            throw new TypeErrorCtor(CONSTRUCT + "Please use the 'new' operator.");
+        }
+        if (arguments.length < 2) {
+            throw new TypeErrorCtor(CONSTRUCT + '2 arguments required, but only ' + arguments.length + ' present.');
+        }
+        function size(v, which) {
+            v = NumberCtor(v) >>> 0;
+            if (v === 0) throw domError('IndexSizeError', CONSTRUCT + 'The source ' + which + ' is zero or not a number.');
+            return v;
+        }
+        if (a === null || typeof a !== 'object') {
+            var w = size(a, 'width'), h = size(b, 'height');
+            checkPixels(w, h);
+            fillImageData(this, w, h, new Uint8ClampedArrayCtor(w * h * 4));
+            return;
+        }
+        if (!isClamped(a)) {
+            throw new TypeErrorCtor(CONSTRUCT + "parameter 1 is not of type 'Uint8ClampedArray'.");
+        }
+        var length = a.length;
+        if (length === 0 || length % 4) {
+            throw domError('InvalidStateError', CONSTRUCT + 'The input data length is not a multiple of 4.');
+        }
+        var width = size(b, 'width');
+        if (length / 4 % width) {
+            throw domError('IndexSizeError', CONSTRUCT + 'The input data length is not a multiple of (4 * width).');
+        }
+        var height = length / 4 / width;
+        if (c !== undefined && NumberCtor(c) >>> 0 !== height) {
+            throw domError('IndexSizeError', CONSTRUCT + 'The input data length is not equal to (4 * width * height).');
+        }
+        fillImageData(this, width, height, a);
+    }
+    function typedGetter(name) {
+        return Object.getOwnPropertyDescriptor(Object.getPrototypeOf(Uint8Array.prototype), name).get;
+    }
+    var typedTag = typedGetter(Symbol.toStringTag), typedBuffer = typedGetter('buffer'),
+        typedOffset = typedGetter('byteOffset'), typedLength = typedGetter('byteLength');
+    function isClamped(v) { return apply(typedTag, v, []) === 'Uint8ClampedArray'; }
+
     // A width or height argument (IDL `long`), as a size.
     function side(v, which, name) {
         v = NumberCtor(v);
@@ -563,8 +674,8 @@
         if (v === 0) throw domError('IndexSizeError', failed(name) + 'The source ' + which + ' is 0.');
         return v;
     }
-    function checkPixels(w, h) {
-        if (w * h > MAX_IMAGE_PIXELS) throw new RangeErrorCtor('Out of memory at ImageData creation');
+    function readable(canvas, what) {
+        if (!isClean(canvas._nodeId)) throw domError('SecurityError', what);
     }
     method(ctxProto, 'getImageData', function getImageData(sx, sy, sw, sh) {
         var st = stateOf(this);
@@ -572,19 +683,42 @@
         var x = +sx, y = +sy;
         if (!isFiniteFn(x) || !isFiniteFn(y)) throw new TypeErrorCtor(failed('getImageData') + 'The provided double value is non-finite.');
         var w = side(sw, 'width', 'getImageData'), h = side(sh, 'height', 'getImageData');
+        readable(st.canvas, failed('getImageData') + 'The canvas has been tainted by cross-origin data.');
         checkPixels(w, h);
         // A negative size reaches back from (sx, sy).
         x = mathTrunc(x) - (+sw < 0 ? w : 0);
         y = mathTrunc(y) - (+sh < 0 ? h : 0);
         return imageData(w, h, readPixels(st.id, x, y, w, h));
     });
+    method(ctxProto, 'putImageData', function putImageData(image, dx, dy, dirtyX, dirtyY, dirtyWidth, dirtyHeight) {
+        var st = stateOf(this);
+        need(arguments, 3, 'putImageData');
+        var d = image !== null && typeof image === 'object' ? apply(wmGet, images, [image]) : undefined;
+        if (!d) throw new TypeErrorCtor(failed('putImageData') + "parameter 1 is not of type 'ImageData'.");
+        var v = [dx, dy, 0, 0, d.width, d.height];
+        if (arguments.length > 3) {
+            need(arguments, 7, 'putImageData');
+            v = [dx, dy, dirtyX, dirtyY, dirtyWidth, dirtyHeight];
+        }
+        for (var i = 0; i < 6; i++) {
+            v[i] = NumberCtor(v[i]);
+            if (!isFiniteFn(v[i])) throw new TypeErrorCtor(failed('putImageData') + 'The provided double value is non-finite.');
+            v[i] = v[i] | 0;
+        }
+        var length = apply(typedLength, d.data, []);
+        if (length !== d.width * d.height * 4) {
+            throw domError('InvalidStateError', failed('putImageData') + 'The source data has been detached.');
+        }
+        putPixels(st.id, apply(typedBuffer, d.data, []), apply(typedOffset, d.data, []), length, d.width,
+            v[0], v[1], v[2], v[3], v[4], v[5]);
+    });
     method(ctxProto, 'createImageData', function createImageData(a, b) {
         stateOf(this);
         need(arguments, 1, 'createImageData');
-        var like = a !== null && typeof a === 'object';
+        var like = a !== null && typeof a === 'object' ? apply(wmGet, images, [a]) : undefined;
         if (!like) need(arguments, 2, 'createImageData');
-        var w = side(like ? a.width : a, 'width', 'createImageData');
-        var h = side(like ? a.height : b, 'height', 'createImageData');
+        var w = like ? like.width : side(a, 'width', 'createImageData');
+        var h = like ? like.height : side(b, 'height', 'createImageData');
         checkPixels(w, h);
         return imageData(w, h);
     });
@@ -597,6 +731,9 @@
     });
     defineProperty(g, 'CanvasRenderingContext2D', { value: CanvasRenderingContext2D, writable: true, configurable: true });
     defineProperty(g, 'CanvasGradient', { value: CanvasGradient, writable: true, configurable: true });
+    defineProperty(g, 'CanvasPattern', { value: CanvasPattern, writable: true, configurable: true });
+    defineProperty(g, 'ImageData', { value: ImageData, writable: true, configurable: true });
+    defineProperty(g, 'TextMetrics', { value: TextMetrics, writable: true, configurable: true });
     defineProperty(g, 'Path2D', { value: Path2D, writable: true, configurable: true });
     // `WebGLRenderingContext` / `WebGL2RenderingContext` (kakaomap reads the
     // name unguarded): the interfaces exist and `getContext('webgl')` is
@@ -629,7 +766,32 @@
         }
         return ctx;
     });
-    method(canvasProto, 'toDataURL', function toDataURL() { return 'data:,'; });
+    // PNG unless JPEG is asked for by name (HTML: a type that isn't supported
+    // is PNG). JPEG's quality is 0.92 when not given, as Chrome's.
+    var lower = StringCtor.prototype.toLowerCase;
+    function isJpeg(type) {
+        return type !== undefined && apply(lower, StringCtor(type), []) === 'image/jpeg';
+    }
+    function qualityOf(v) { return typeof v === 'number' && v >= 0 && v <= 1 ? v : 0.92; }
+    method(canvasProto, 'toDataURL', function toDataURL(type, quality) {
+        var jpeg = isJpeg(type);
+        readable(this, "Failed to execute 'toDataURL' on 'HTMLCanvasElement': Tainted canvases may not be exported.");
+        return dataUrl(this._nodeId, jpeg, qualityOf(quality));
+    });
+    var BlobCtor = g.Blob;
+    var later = g.setTimeout;
+    method(canvasProto, 'toBlob', function toBlob(callback, type, quality) {
+        need(arguments, 1, 'toBlob', 'HTMLCanvasElement');
+        if (typeof callback !== 'function') {
+            throw new TypeErrorCtor("Failed to execute 'toBlob' on 'HTMLCanvasElement': parameter 1 is not of type 'Function'.");
+        }
+        var jpeg = isJpeg(type);
+        readable(this, "Failed to execute 'toBlob' on 'HTMLCanvasElement': Tainted canvases may not be exported.");
+        // The pixels as they are now; the callback in a task.
+        var bytes = encodeFile(this._nodeId, jpeg, qualityOf(quality));
+        var blob = bytes ? new BlobCtor([bytes], { type: jpeg ? 'image/jpeg' : 'image/png' }) : null;
+        later(function () { callback(blob); }, 0);
+    });
     // HTML "rules for parsing non-negative integers", the reflected
     // `unsigned long` with a default (`canvas::canvas_size` reads the same).
     var LEADING_INT = /^[\t\n\f\r ]*\+?([0-9]+)/;

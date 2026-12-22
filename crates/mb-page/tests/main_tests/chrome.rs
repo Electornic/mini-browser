@@ -120,6 +120,7 @@ fn collects_image_commands_from_layout_tree() {
             width: 1,
             height: 1,
             pixels: std::sync::Arc::new(vec![0xFF0000]),
+            access: Default::default(),
         },
     );
 
