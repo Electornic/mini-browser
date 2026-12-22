@@ -89,6 +89,17 @@ pub(super) fn route(path: &str, other_origin: &str) -> (&'static str, String, St
                  style='border:0;transform:{transform}' src=/frames/post></iframe></body></html>"
             ))
         }
+        // Made last to first; the middle one stands in a shadow tree.
+        "reordered" => html(
+            "<html><body><div id=host></div><script>\
+             function add(n) { var f = document.createElement('iframe');\
+             f.setAttribute('srcdoc', '<p>frame ' + n + '</p>'); return f; }\
+             var third = add(3), second = add(2), first = add(1);\
+             var host = document.getElementById('host');\
+             host.attachShadow({ mode: 'open' }).appendChild(second);\
+             document.body.appendChild(third); document.body.insertBefore(first, host);\
+             </script></body></html>",
+        ),
         "srcdoc" => html(
             "<html><body><iframe srcdoc=\"<p>first words</p><p>second words</p>\
              <a href='/frames/plain'>inner link</a>\" src=/frames/plain?not-this></iframe></body></html>",
@@ -371,6 +382,16 @@ fn a_transformed_frame_is_read_where_it_paints() {
     assert!((45..=54).contains(&small), "{small}");
     let big = lines("/frames/big");
     assert!((6..=13).contains(&big), "{big}");
+}
+
+/// Codex (#68): in the page's order, not the order they were made in.
+#[test]
+fn frames_are_read_in_document_order() {
+    let server = Server::start();
+    let mut b = browser(ApproveMode::Auto);
+    let page = b.navigate(&server.url("/frames/reordered")).unwrap();
+    let said: Vec<_> = page.frames.iter().map(|f| f.text.join(" ")).collect();
+    assert_eq!(said, ["frame 1", "frame 2", "frame 3"]);
 }
 
 #[test]

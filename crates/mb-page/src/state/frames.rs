@@ -183,16 +183,35 @@ pub struct FrameView<'a> {
 }
 
 impl BrowserState {
-    /// The frames the page shows (as of the last frame), in `NodeId` order.
+    /// The frames the page shows (as of the last frame), in document order.
     pub fn frames(&self) -> impl Iterator<Item = FrameView<'_>> {
-        let shown = self.frames.by_node.iter().filter(|(_, frame)| frame.shown);
-        shown.map(|(&node, frame)| FrameView {
+        let shown = self.shown_frames().into_iter();
+        shown.map(|(node, frame)| FrameView {
             node,
             status: &frame.status,
             page: frame.page.as_deref(),
             srcdoc: matches!(frame.asked, Asked::Srcdoc(_)),
             size: (frame.slot.width, frame.slot.height),
         })
+    }
+
+    /// (`by_node` is in the order the elements were made; a script may put
+    /// a newer one first. The flat tree: what renders, as it renders.)
+    fn shown_frames(&self) -> Vec<(NodeId, &Frame)> {
+        let shown = |node: &NodeId| self.frames.by_node.get(node).filter(|frame| frame.shown);
+        let count = self.frames.by_node.values().filter(|f| f.shown).count();
+        let mut out = Vec::with_capacity(count);
+        let document = self.parsed_document.borrow();
+        let mut stack: Vec<NodeId> = document.roots().iter().rev().copied().collect();
+        while out.len() < count
+            && let Some(node) = stack.pop()
+        {
+            if let Some(frame) = shown(&node) {
+                out.push((node, frame));
+            }
+            stack.extend(document.flat_children(node).iter().rev());
+        }
+        out
     }
 
     /// Where frame `node`'s viewport is now: its coordinates → this
