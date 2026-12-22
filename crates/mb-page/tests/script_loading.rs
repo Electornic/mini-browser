@@ -2065,3 +2065,197 @@ fn script_load_events_do_not_reach_a_window_capture_listener() {
     );
     assert_eq!(run(&mut browser, "fired"), "1");
 }
+
+// ---- 10th survey A6: document.write ----------------------------------------
+
+#[test]
+fn document_write_puts_a_script_right_after_the_writer_and_runs_it_next() {
+    // A loader writes a `<script src>` (ad tags, map SDKs): it lands right
+    // after the writing script and runs before the document's next one,
+    // which can use what it defined. Writes in one script join, so a tag
+    // split across two calls still parses as one element.
+    let mut browser = page_with_scripts(
+        "<html><head><script>var log = [];\
+         document.write('<script src=\"sdk.js\"></scr' + 'ipt>');\
+         document.write('<p id=\"w\">wr', 'itten');\
+         document.writeln('</p>');\
+         log.push('writer');</script>\
+         <script>log.push('next:' + typeof sdk);</script></head><body></body></html>",
+        &[(
+            "sdk.js",
+            "var sdk = {}; log.push('sdk:' + document.currentScript.getAttribute('src'));",
+        )],
+    );
+    assert_eq!(log_of(&mut browser), "\"writer sdk:sdk.js next:object\"");
+    assert_eq!(
+        run(
+            &mut browser,
+            "var w = document.getElementById('w');\
+             w.textContent + ' ' + w.previousElementSibling.getAttribute('src') + ' '\
+             + w.previousElementSibling.previousElementSibling.textContent.slice(0, 12)"
+        ),
+        "\"written sdk.js var log = []\""
+    );
+}
+
+#[test]
+fn a_written_script_can_write_too() {
+    // An inline written script runs where it was written, as
+    // `currentScript`, and its own writes go after it.
+    let mut browser = page_with_scripts(
+        "<html><body><script>var log = [];\
+         document.write('<script>log.push(document.currentScript.id || \"inner\");\
+         document.write(\"<b id=deep>d</b>\");</scr' + 'ipt>');</script>\
+         <script>log.push('deep:' + !!document.getElementById('deep'));</script>\
+         </body></html>",
+        &[],
+    );
+    assert_eq!(log_of(&mut browser), "\"inner deep:true\"");
+}
+
+#[test]
+fn a_document_written_external_script_is_fetched_when_written() {
+    // Not one of the document's own `src`s, so not fetched with them: the
+    // host fetches it once it is written, before the next script runs.
+    let (port, seen) = serve(&[("/late.js", "200 OK", JS, "var late = 'here';")]);
+    let mut browser = served_page(
+        port,
+        "<html><head><script>var log = [];\
+         document.write('<script src=\"/late.js\"></scr' + 'ipt>');</script>\
+         <script>log.push(typeof late === 'string' ? late : 'missing');</script>\
+         </head><body></body></html>",
+    );
+    assert_eq!(log_of(&mut browser), "\"here\"");
+    assert_eq!(
+        seen.lock()
+            .unwrap()
+            .iter()
+            .filter(|p| *p == "/late.js")
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn document_write_outside_the_parse_is_ignored_with_one_warning() {
+    // After parsing (a listener, a timer, an async script) there is no
+    // insertion point; Chrome ignores async scripts' writes and would wipe
+    // the page after load — the engine keeps the page and warns once.
+    let mut browser = page_with_scripts(
+        "<html><body><p id=\"keep\">kept</p>\
+         <script src=\"a.js\" async></script>\
+         <script>window.addEventListener('load', function () { document.write('<p>gone</p>'); });\
+         document.close();\
+         var opened = document.open() === document;</script></body></html>",
+        &[("a.js", "document.write('<p>async</p>');")],
+    );
+    assert_eq!(
+        run(
+            &mut browser,
+            "document.querySelectorAll('p').length + ' '\
+             + document.getElementById('keep').textContent + ' ' + opened"
+        ),
+        "\"1 kept true\""
+    );
+    let warnings: Vec<String> = console_lines(&browser, "warn")
+        .into_iter()
+        .filter(|line| line.starts_with("document.write()"))
+        .collect();
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+}
+
+#[test]
+fn written_markup_parses_in_place_with_handlers_custom_elements_and_defer_order() {
+    // What the parser does for each element it makes (Codex #64): a row
+    // written inside a `<tbody>` stays a row, `onclick` becomes a listener,
+    // a defined custom element upgrades and connects, and a written
+    // `defer` script runs before the document's later one.
+    let mut browser = page_with_scripts(
+        "<html><head><script>var log = [];\
+         customElements.define('x-w', class extends HTMLElement {\
+           connectedCallback() { log.push('x-w connected'); } });\
+         document.write('<script src=\"d1.js\" defer></scr' + 'ipt>');</script>\
+         <script src=\"d2.js\" defer></script></head>\
+         <body><table><tbody><script>document.write('<tr id=\"r\"><td>c</td></tr>');</script>\
+         </tbody></table>\
+         <script>document.write('<button id=\"b\" onclick=\"log.push(&quot;clicked&quot;)\">b</button><x-w></x-w>');</script>\
+         <script>document.getElementById('b').click();\
+         log.push(document.getElementById('r').parentNode.tagName + ' ' + document.getElementById('r').children.length);</script>\
+         </body></html>",
+        &[("d1.js", "log.push('d1');"), ("d2.js", "log.push('d2');")],
+    );
+    assert_eq!(
+        log_of(&mut browser),
+        "\"x-w connected clicked TBODY 1 d1 d2\""
+    );
+}
+
+#[test]
+fn written_external_scripts_fire_load_and_error() {
+    // Loaders that start from `onload` or recover in `onerror` (Codex #64):
+    // a written external script gets `load` after it ran, one whose body
+    // didn't come gets `error` where it would have run.
+    let mut browser = page_with_scripts(
+        "<html><head><script>var log = [];\
+         document.write('<script src=\"ok.js\" onload=\"log.push(&quot;load&quot;)\"></scr' + 'ipt>'\
+           + '<script src=\"gone.js\" onerror=\"log.push(&quot;error&quot;)\"></scr' + 'ipt>');</script>\
+         <script>log.push('next');</script></head><body></body></html>",
+        &[("ok.js", "log.push('ok');")],
+    );
+    assert_eq!(log_of(&mut browser), "\"ok load error next\"");
+}
+
+#[test]
+fn written_nodes_reach_observers_and_callback_scripts_run_once() {
+    // Codex #64: a `MutationObserver` hears of the written nodes (one
+    // childList record after the writing script), and a script that a
+    // written custom element's `connectedCallback` inserts runs once.
+    let mut browser = page_with_scripts(
+        "<html><body><script>var log = [];\
+         new MutationObserver(function (records) {\
+           records.forEach(function (r) {\
+             if (r.target === document.body) log.push('mo:' + r.addedNodes[0].id + ':' + r.previousSibling.tagName);\
+           });\
+         }).observe(document.body, { childList: true, subtree: true });\
+         customElements.define('x-init', class extends HTMLElement {\
+           connectedCallback() {\
+             var s = document.createElement('script');\
+             s.textContent = 'log.push(\"init\")';\
+             this.appendChild(s);\
+           } });\
+         document.write('<div id=\"w\"></div><x-init></x-init>');</script>\
+         <script>log.push('next');</script></body></html>",
+        &[],
+    );
+    assert_eq!(log_of(&mut browser), "\"init mo:w:SCRIPT next\"");
+}
+
+#[test]
+fn a_written_scripts_load_sees_what_it_wrote() {
+    // Codex #64: an SDK written by a loader writes its own markup; its
+    // `onload` initializer finds that markup, and runs before the scripts
+    // the SDK wrote.
+    let mut browser = page_with_scripts(
+        "<html><body><script>var log = [];\
+         document.write('<script src=\"sdk.js\" onload=\"log.push(&quot;load:&quot; + !!document.getElementById(&quot;widget&quot;))\"></scr' + 'ipt>');</script>\
+         <script>log.push('next');</script></body></html>",
+        &[(
+            "sdk.js",
+            "document.write('<div id=\"widget\"></div><script>log.push(\"inner\")</scr' + 'ipt>');",
+        )],
+    );
+    assert_eq!(log_of(&mut browser), "\"load:true inner next\"");
+}
+
+#[test]
+fn a_top_level_script_of_a_snippet_document_writes_too() {
+    // Codex #64: without `<html>` the scripts are top-level nodes; what
+    // one writes goes right after it, at the top level.
+    let mut browser = page_with_scripts(
+        "<script>var log = []; document.write('<b id=\"w\">ok</b>');</script>\
+         <script>log.push(document.getElementById('w').textContent + ' '\
+           + Array.from(document.querySelectorAll('script, b')).map(function (e) { return e.tagName; }).join());</script>",
+        &[],
+    );
+    assert_eq!(log_of(&mut browser), "\"ok SCRIPT,B,SCRIPT\"");
+}

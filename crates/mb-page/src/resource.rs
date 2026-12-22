@@ -88,6 +88,20 @@ pub fn script_requests(document: &Document, base_url: &Url) -> Vec<(String, Url,
     pairs
 }
 
+/// [`script_requests`] for the subtrees of `roots` only — what
+/// `document.write` put in (10th survey A6).
+pub fn script_requests_under(
+    document: &Document,
+    roots: &[NodeId],
+    base_url: &Url,
+) -> Vec<(String, Url, bool)> {
+    let mut pairs = Vec::new();
+    for &root in roots {
+        collect_script_src_pairs(document, root, base_url, &mut pairs);
+    }
+    pairs
+}
+
 /// Fetch [`script_requests`] in parallel; the map is keyed by raw `src`.
 pub fn fetch_scripts(pairs: &[(String, Url, bool)]) -> HashMap<String, String> {
     if pairs.is_empty() {
