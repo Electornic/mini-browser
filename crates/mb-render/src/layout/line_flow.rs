@@ -534,7 +534,7 @@ impl<'a> Packer<'a> {
             let head_w = measure_inline_text(node, head);
             match (head, rest) {
                 (head, rest) if !head.is_empty() && head_w <= room + FIT_EPSILON => {
-                    let rest = rest.trim_start().to_string();
+                    let rest = rest.trim_start_matches(is_document_white_space).to_string();
                     self.push_text(node, Some(head.to_string()), head_w);
                     if rest.is_empty() {
                         return;
@@ -569,8 +569,16 @@ impl<'a> Packer<'a> {
             }
             let last = range.end == text.len();
             let part = &text[range];
-            let part = if last { part } else { part.trim_end() };
-            let part = if row > 0 { part.trim_start() } else { part };
+            let part = if last {
+                part
+            } else {
+                part.trim_end_matches(is_document_white_space)
+            };
+            let part = if row > 0 {
+                part.trim_start_matches(is_document_white_space)
+            } else {
+                part
+            };
             let w = measure_inline_text(node, part);
             self.push_text(node, Some(part.to_string()), w);
         }
@@ -611,7 +619,7 @@ impl<'a> Packer<'a> {
                 let last = range.end == end;
                 let from_here = &rest[range.start..];
                 let from_here = if row > 0 {
-                    from_here.trim_start()
+                    from_here.trim_start_matches(is_document_white_space)
                 } else {
                     from_here
                 };
@@ -619,8 +627,12 @@ impl<'a> Packer<'a> {
                     rest = from_here;
                     continue 'room;
                 }
-                let part = rest[range.clone()].trim_end();
-                let part = if row > 0 { part.trim_start() } else { part };
+                let part = rest[range.clone()].trim_end_matches(is_document_white_space);
+                let part = if row > 0 {
+                    part.trim_start_matches(is_document_white_space)
+                } else {
+                    part
+                };
                 let w = measure_inline_text(node, part);
                 if w > room + FIT_EPSILON {
                     if self.move_down_for(w) {
@@ -633,7 +645,11 @@ impl<'a> Packer<'a> {
                 if last {
                     // The line goes on: the space it ends with counts.
                     let part = &rest[range];
-                    let part = if row > 0 { part.trim_start() } else { part };
+                    let part = if row > 0 {
+                        part.trim_start_matches(is_document_white_space)
+                    } else {
+                        part
+                    };
                     let w = measure_inline_text(node, part);
                     return self.push_text(node, Some(part.to_string()), w);
                 }
@@ -641,7 +657,7 @@ impl<'a> Packer<'a> {
                 self.break_line();
                 self.fit(line_height);
                 if (self.left, self.width) != (left, width) {
-                    rest = rest[range.end..].trim_start();
+                    rest = rest[range.end..].trim_start_matches(is_document_white_space);
                     continue 'room;
                 }
             }
@@ -803,7 +819,10 @@ fn first_line<'t>(node: &StyledNode, text: &'t str, room: f32) -> (&'t str, &'t 
         .get(1)
         .and_then(|&end| (end..=text.len()).find(|&i| text.is_char_boundary(i)))
         .unwrap_or(text.len());
-    (text[..end].trim_end(), &text[end..])
+    (
+        text[..end].trim_end_matches(is_document_white_space),
+        &text[end..],
+    )
 }
 
 /// The floats a `<br>` clears: its `clear` value, or HTML's `clear`
