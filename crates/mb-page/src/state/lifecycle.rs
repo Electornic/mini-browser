@@ -429,7 +429,7 @@ impl BrowserState {
         HopGuard {
             policy: self.agent_policy.clone(),
             from_agent: self.input_from_agent,
-            origin_page: self.current_url.clone(),
+            origin_page: self.site_left(),
             events: Vec::new(),
         }
     }

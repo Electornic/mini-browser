@@ -90,6 +90,13 @@ pub(super) fn route(
               srcdoc=\"<a href='/in-frame/said?by=sibling' target=content>from beside</a>\"></iframe>\
              </body></html>",
         ),
+        // A link that breaks the frame, beside one that leaves the site.
+        "breaking" => html(&format!(
+            "<!doctype html><html><body><a href='/in-frame/nowhere' target=body>break it</a>\
+             <iframe name=body width=600 height=300 src=/in-frame/form></iframe>\
+             <iframe name=menu width=600 height=100 srcdoc=\"\
+             <a href='{other_origin}/in-frame/said?by=beside'>leave</a>\"></iframe></body></html>"
+        )),
         "contents" => html(
             "<!doctype html><html><body style='margin:0'>\
              <a href='/in-frame/form#low' target=body>jump</a><br>\
@@ -406,6 +413,30 @@ fn another_site_never_loads_into_the_frame() {
     let other = server.base.replace("127.0.0.1", "localhost");
     let there = format!("{other}/in-frame/said?by=elsewhere");
     assert_eq!(after.url.as_deref(), Some(&*there));
+}
+
+#[test]
+fn an_error_in_a_frame_or_before_the_page_opens_no_other_site() {
+    // The frame shows an error: the page around it is still on its site.
+    let (server, mut b) = open(ApproveMode::Deny, "/in-frame/breaking");
+    let link = id(&mut b, "break it");
+    b.click(link).unwrap();
+    assert!(matches!(
+        full(&mut b).frames[0].status,
+        FrameStatus::Failed | FrameStatus::Refused(_)
+    ));
+    let link = id(&mut b, "leave");
+    assert_eq!(b.click(link).unwrap_err().code(), "approval_denied");
+    // The page shows one: back on it, a frame's link still leaves the site.
+    b.navigate(&server.url("/in-frame/nowhere")).unwrap();
+    let other = server.base.replace("127.0.0.1", "localhost");
+    let away = b.navigate(&format!("{other}/in-frame/said?by=url"));
+    assert_eq!(away.unwrap_err().code(), "approval_denied");
+    b.back().unwrap();
+    let link = id(&mut b, "leave");
+    assert_eq!(b.click(link).unwrap_err().code(), "approval_denied");
+    let out = |p: &String| p.contains("by=beside") || p.contains("by=url");
+    assert!(!server.paths().iter().any(out));
 }
 
 #[test]
