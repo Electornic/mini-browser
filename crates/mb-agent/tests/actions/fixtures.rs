@@ -123,6 +123,7 @@ fn route(
             String::new(),
             "<html><head><title>Welcome</title></head><body><h1>Account created</h1><a href=\"/signup\">Back</a></body></html>".into(),
         ),
+        ("GET", route) if route.starts_with("/frames/") => frames::route(route, other_origin),
         ("GET", "/timers") => ("200 OK", String::new(), TIMERS_PAGE.into()),
         ("GET", "/adder") => (
             "200 OK",

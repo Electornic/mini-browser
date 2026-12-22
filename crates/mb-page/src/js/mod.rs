@@ -360,7 +360,13 @@ impl std::fmt::Display for ScriptError {
 
 impl JsRuntime {
     pub fn new(dom: Rc<RefCell<Document>>) -> Self {
-        Self::build(dom, ClockSource::System, None, SharedCookieJar::default())
+        Self::build(
+            dom,
+            ClockSource::System,
+            None,
+            SharedCookieJar::default(),
+            true,
+        )
     }
 
     pub fn with_options(dom: Rc<RefCell<Document>>, options: &JsOptions) -> Self {
@@ -378,7 +384,20 @@ impl JsRuntime {
             Some(clock) => clock.source(),
             None => ClockSource::System,
         };
-        Self::build(dom, clock, options.random_seed, cookies)
+        Self::build(dom, clock, options.random_seed, cookies, true)
+    }
+
+    /// The runtime of a document whose scripts never run (an `<iframe>`'s —
+    /// `state/frames.rs`): what the page pipeline reads from it (link
+    /// sheets, the sheet list, images) works, but the page API — some 40
+    /// boot scripts, most of what a runtime costs — is never installed:
+    /// there is no `document` to reach.
+    pub(crate) fn without_page_api(dom: Rc<RefCell<Document>>, options: &JsOptions) -> Self {
+        let clock = match &options.fixed_clock {
+            Some(clock) => clock.source(),
+            None => ClockSource::System,
+        };
+        Self::build(dom, clock, None, SharedCookieJar::default(), false)
     }
 
     /// Build a runtime against a synthetic `FixedClock`. Drives every
@@ -389,7 +408,7 @@ impl JsRuntime {
     /// clock; the fixed clock is for tests and headless diagnostic
     /// runs that need deterministic time.
     pub fn new_with_fixed_clock(dom: Rc<RefCell<Document>>, clock: FixedClock) -> Self {
-        Self::build(dom, clock.source(), None, SharedCookieJar::default())
+        Self::build(dom, clock.source(), None, SharedCookieJar::default(), true)
     }
 
     fn build(
@@ -397,6 +416,7 @@ impl JsRuntime {
         clock: ClockSource,
         random_seed: Option<u32>,
         cookies: SharedCookieJar,
+        page_api: bool,
     ) -> Self {
         let runtime = Runtime::new().expect("rquickjs Runtime should construct");
         let survey_hooks_config = survey_hooks::SurveyHooks::from_env();
@@ -448,6 +468,9 @@ impl JsRuntime {
             mutation::MutationObservers::new(console_buffer.clone()),
         ));
         context.with(|ctx| {
+            if !page_api {
+                return;
+            }
             ctx.eval::<(), _>(DISPLAY_HELPER)
                 .expect("display helper should compile");
             console::register_console(&ctx, console_buffer.clone(), sources.clone())
@@ -724,6 +747,15 @@ impl JsRuntime {
             .set_page_css(css_text.to_string());
     }
 
+    /// The page area a new document starts with ([`Self::set_viewport`]
+    /// before anything of the page ran: nobody to tell). Runs no tasks — an
+    /// `<img>` would be asked for before the runtime knows the page's URL
+    /// and the images the load brought, and fetched a second time.
+    pub fn start_viewport(&self, width: f32, height: f32) {
+        self.viewport
+            .set(crate::css::media::MediaContext::new(width, height));
+    }
+
     /// The page area (CSS px, the same width and page height `@media`
     /// evaluates against) for `matchMedia`, `screen` and
     /// IntersectionObserver. A change re-checks the watched media query
@@ -914,6 +946,12 @@ impl JsRuntime {
     /// frames (`images.rs`).
     pub fn set_image_wake(&self, wake: Option<std::sync::Arc<dyn Fn() + Send + Sync>>) {
         self.images.borrow_mut().set_wake(wake);
+    }
+
+    /// Wait up to `patience` for the image downloads that are out and take
+    /// the ones that came ([`Self::take_arrived_images`]).
+    pub(crate) fn wait_for_images(&self, patience: std::time::Duration) {
+        self.images.borrow_mut().poll_within(patience);
     }
 
     /// Image downloads a page's scripts started are still out.

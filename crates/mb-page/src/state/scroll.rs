@@ -75,6 +75,12 @@ impl BrowserState {
         let Some(hit) = hit else {
             return false;
         };
+        // Over a frame: its document, until it is at its end.
+        if let Some(y) = self.frame_page(hit).map(|page| page.scroll_offset)
+            && self.scroll_frame_to(hit, y + delta)
+        {
+            return true;
+        }
         for id in view.scrolls.chain(hit) {
             let Some(scroll_box) = view.scrolls.scroll_box(id) else {
                 continue;
@@ -111,6 +117,9 @@ impl BrowserState {
             }
             match step.target {
                 ScrollMoveTarget::Viewport => self.scroll_offset = step.y,
+                ScrollMoveTarget::Box(id) if self.frame_page(id).is_some() => {
+                    self.scroll_frame_to(id, step.y);
+                }
                 ScrollMoveTarget::Box(id) => {
                     if let Some(view) = &view {
                         let x = self.element_scroll.offset(id).0;
