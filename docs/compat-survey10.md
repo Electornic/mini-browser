@@ -233,3 +233,14 @@ ruliweb(광고 태그)·kakaomap(`sdk.js` 로더)은 `document.write` 가 없어
 - URL 로 반영하는 속성: `src`(`script`·`img`·`iframe`·`frame`·`embed`·`audio`·`video`·`source`·`track`·`input`), `<base href>`, `<form action>`(없으면 문서 주소). 게터만 문서 URL 에 대어 푼 값으로 바꾸고(풀리지 않으면 날 값), 세터는 그대로(스크립트 삽입 감싸기가 거는 자리). `<a>`·`<area>`·`<link>` 의 `href` 는 원래 풀었다. `<base>` 는 엔진 어디서도 쓰지 않으니 기준은 문서 URL.
 
 테스트 +3(`tests/script_loading.rs`, Codex 1–3차 포함).
+
+### `s10-7` 결과 (2026-12-22, 맥북, main e56ea05)
+
+회귀 없음(테스트 2,085, WPT 맥 1,204). youtube·youtube-watch·ruliweb 의 uncaught 가 모두 0. #71 로 막혀 있던 페이지 스크립트가 끝까지 돌면서 동결 코퍼스 세 곳의 화면이 달라졌다.
+
+- **kowiki·enwiki — 우리 배치 버그.** Vector 2022 의 "Appearance"(보기) 패널 라디오 8개(글 크기·폭·색)를 이제 페이지 스크립트가 만든다. Chrome 1280px 에서는 이 패널이 본문 오른쪽 칸(`.vector-column-end`)에 붙는데, 엔진에서는 본문 위로 들어가 enwiki 본문이 약 370px, kowiki 문서가 286px 밀렸다. 엔진에 `grid-template-areas`·`grid-area` 배치는 있으니(`layout/grid.rs`) 원인은 그 칸의 트랙 크기나 영역 배치 쪽으로 보인다(맥에서 `.mw-body`·`.vector-column-end` 의 상자와 계산된 grid 값을 한 번 봐야 확정). 크기 M.
+- **kakaocorp — 실제와 가까워짐.** 첫 화면이 흰 화면에서 `div.box_video`(1280×704, 배경 rgb(16,16,16))로 바뀌었다. 실제 사이트도 첫 화면이 어두운 바탕 위 동영상이다. 엔진은 동영상을 재생하지 않으니 어두운 상자로 남는다(10차 범위 밖). `poster` 가 있으면 그것을 그리는지는 아직 안 봤다.
+- **youtube 의 다음 막힘 — 녹화 몫.** 동적 스크립트가 1/5 → 4/10 까지 가지만 본문은 회색 자리표시. 다음에 부르는 `ytmainappweb…base_module_set` 스크립트 2개(youtube-watch 1개)가 캐시에 없다. 코드가 아니라 `record --supplement youtube youtube-watch`(실방문)가 필요하다.
+- **ruliweb 의 다음 막힘 — 엔진 몫.** `ajax failure :No Transport` 는 jQuery 가 다른 도메인 요청을 못 보낸다고 보는 메시지다. jQuery 는 `"withCredentials" in new XMLHttpRequest()` 로 CORS 를 지원하는지 보는데 엔진의 XHR 에 `withCredentials` 가 없다(`xhr_boot.js`). 크기 S. 캐시에 없는 스크립트 8개(새로 `search_hot_rank.js`)는 녹화 몫.
+
+`survey10-xhr-credentials`(사용자 "추천대로 해줘"): XHR 에 `withCredentials` 를 넣는다. 값은 XHR 처럼 `send()` 전에만 바꿀 수 있고(그 뒤면 `InvalidStateError`), 기본은 `false`. 하지만 엔진은 어떤 요청에도 쿠키나 HTTP 인증을 싣지 않으므로(서버 쿠키를 저장하지도 않는다) 값이 바뀌어도 보내는 요청은 같다 — 로그인이 필요한 다른 도메인 요청은 여전히 로그인 안 된 답을 받는다. 엔진은 CORS 도 따지지 않으니(전부터) 응답은 그대로 페이지에 간다. 이제 jQuery 의 `$.support.cors` 가 `true` 가 되어 다른 도메인 `$.ajax` 가 실제로 나간다. 위키 패널은 float 재측정 때 맥에서 상자와 grid 값을 본 뒤 정한다(요청 `macbook/위키-패널-확인-요청.md`). 테스트 +1(`tests/js_api.rs`).

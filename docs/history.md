@@ -6,7 +6,8 @@
 
 원래 자리: `AGENTS.md` "Build / Test / Lint Commands" 의 기준선 줄(2026-12-06 까지). 앞으로 테스트 수가 바뀌면 `AGENTS.md` 의 한 줄을 고치고 여기에 한 줄을 덧붙인다(최신이 위).
 
-- 2026-12-22 **캔버스 2D 가 글자·그림자를 그림**(`canvas-2d-text`) — 2136: +13 — `mb-render` `canvas2d/tests.rs` +5·`mb-page` `tests/canvas.rs` +3·`tests/canvas_text.rs` +5(리뷰 1차·Codex 1차 포함; 시스템 글꼴을 설치하는 테스트라 바이너리가 따로다). 고친 기대값 하나: `js_api.rs` 의 `measureText` 폭 48 → 72(코드 포인트 × 0.6em 대신 테스트 글꼴의 진짜 폭). 캔버스 WPT 843 → 907/1,142, reftest 는 그대로.
+- 2026-12-22 **캔버스 2D 가 글자·그림자를 그림**(`canvas-2d-text`) — 2137: +13 — `mb-render` `canvas2d/tests.rs` +5·`mb-page` `tests/canvas.rs` +3·`tests/canvas_text.rs` +5(리뷰 1차·Codex 1차 포함; 시스템 글꼴을 설치하는 테스트라 바이너리가 따로다). 고친 기대값 하나: `js_api.rs` 의 `measureText` 폭 48 → 72(코드 포인트 × 0.6em 대신 테스트 글꼴의 진짜 폭). 캔버스 WPT 843 → 907/1,142, reftest 는 그대로.
+- 2026-12-22 **10차 XHR `withCredentials`**(`survey10-xhr-credentials`) — 2124: +1 — `mb-page` `tests/js_api.rs` +1(`xhr_with_credentials_lets_jquery_reach_another_site`).
 - 2026-12-22 **페이지 글자의 색 이모지가 제 색으로 나옴**(`emoji-colours`) — 2123: +1 — `mb-render` `tests/shaped_text.rs` `a_colour_glyph_keeps_its_colours`(작은 시험용 글꼴 `tests/fixtures/colour-font.ttf`: `sbix` 하나, `COLR` 하나). 🍎 가 파랗게 나오던 것(맥북 s10-7 에서 확인).
 - 2026-12-22 **캔버스 2D 가 그림을 그리고 픽셀을 읽고 씀**(`canvas-2d-images`) — 2122: +12 — `mb-render` `canvas2d/tests.rs` +5·`mb-page` `tests/canvas.rs` +7(Codex 1차 포함). 고친 기대값 둘: `js_api.rs` 의 캔버스 테스트에서 `toDataURL()` 이 `"data:,"` 대신 PNG. 캔버스 WPT 769 → 843/1,142.
 - 2026-12-22 **캔버스 2D 가 도형·경로를 그림**(`canvas-2d-shapes`) — 2110: +25 — `mb-render` `canvas2d/tests.rs` +14·`mb-page` `tests/canvas.rs` +11(Codex 1차 포함). 고친 기대값 셋(그리지 않던 때의 값): `js_api.rs` `lottie_like_fill_style_on_2d_context_does_not_throw`(`fillStyle` 이 `#ff0000` 로 읽힘, `getImageData` 합 0 → 2466)·`drawing_and_xpath_names_exist_without_new_powers`(`isPointInPath` 가 참), `compat_platform_refs.rs`(`canvas2d` 가 "없음" 목록에서 빠짐). WPT 1,205 → 1,211, 캔버스 WPT 769/1,142(새 러너 `scripts/wpt-canvas.sh`).
