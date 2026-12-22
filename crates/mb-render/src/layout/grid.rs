@@ -290,55 +290,106 @@ pub(super) fn layout_grid_children<'a>(
         )
     };
     let mut row_heights = resolve_rows(&natural_row_heights);
-    // Spanning items, fewest rows first (§12.5 step 3 goes by span count).
+    // Spanning items, fewest rows first, one span count at a time (§12.5
+    // step 3): within a group each row takes the largest increase any item
+    // planned for it, so the order of the items doesn't matter, and the
+    // rows are resolved once a round, not once an item. A row that a cap
+    // (`fit-content(20px)`, `minmax(auto, 20px)`) keeps below its planned
+    // size is marked full, and the next round hands what it rejected to
+    // the item's other rows.
     let mut spanning: Vec<(GridArea, usize)> = cell_assignments
         .iter()
         .filter(|&&(area, _, _)| area.row_end - area.row_start > 1)
         .map(|&(area, box_idx, _)| (area, box_idx))
         .collect();
     spanning.sort_by_key(|&(area, _)| area.row_end - area.row_start);
-    for (area, box_idx) in spanning {
-        let rows = area.row_start..area.row_end;
-        let track = |i: usize| row_axis.tracks.get(i).copied().unwrap_or(TrackSize::Auto);
-        let flex: Vec<(usize, f32)> = rows
-            .clone()
-            .filter_map(|i| flex_weight(&track(i)).map(|w| (i, w)))
-            .collect();
-        let have = span_size(
-            &row_heights,
-            row_gap,
-            &vec![false; n_rows],
-            area.row_start,
-            area.row_end,
-        );
-        let lack = item_height(box_idx) - have;
-        if lack <= 0.0 {
-            continue;
-        }
-        if !flex.is_empty() {
-            if row_available.is_some() {
-                continue;
-            }
-            let weights: f32 = flex.iter().map(|&(_, w)| w).sum();
-            if weights <= 0.0 {
-                continue;
-            }
-            for &(i, w) in &flex {
-                natural_row_heights[i] = row_heights[i] + lack * w / weights;
-            }
-        } else {
-            let grow: Vec<usize> = rows.filter(|&i| sizes_to_content(&track(i))).collect();
-            if grow.is_empty() {
-                continue;
-            }
-            let share = lack / grow.len() as f32;
-            for &i in &grow {
-                natural_row_heights[i] = row_heights[i] + share;
-            }
-        }
-        row_heights = resolve_rows(&natural_row_heights);
-    }
     let no_collapse = vec![false; n_rows];
+    let track = |i: usize| row_axis.tracks.get(i).copied().unwrap_or(TrackSize::Auto);
+    let mut full = vec![false; n_rows];
+    let mut start = 0;
+    while start < spanning.len() {
+        let span = spanning[start].0.row_end - spanning[start].0.row_start;
+        let end = start
+            + spanning[start..]
+                .iter()
+                .take_while(|(area, _)| area.row_end - area.row_start == span)
+                .count();
+        let group = &spanning[start..end];
+        start = end;
+        // Each round either satisfies every item or fills a row, so a few
+        // rounds do; the cap only bounds a pathological template.
+        for _round in 0..span.min(8) + 1 {
+            let mut planned = row_heights.clone();
+            let mut grew = false;
+            for &(area, box_idx) in group {
+                let have = span_size(
+                    &row_heights,
+                    row_gap,
+                    &no_collapse,
+                    area.row_start,
+                    area.row_end,
+                );
+                let lack = item_height(box_idx) - have;
+                if lack <= 0.01 {
+                    continue;
+                }
+                let rows = area.row_start..area.row_end;
+                let flex: Vec<(usize, f32)> = rows
+                    .clone()
+                    .filter_map(|i| flex_weight(&track(i)).map(|w| (i, w)))
+                    .collect();
+                if !flex.is_empty() {
+                    // A definite-height grid's `fr` rows take the free
+                    // space; an item crossing one sizes no row.
+                    let weights: f32 = flex.iter().map(|&(_, w)| w).sum();
+                    if row_available.is_some() || weights <= 0.0 {
+                        continue;
+                    }
+                    for &(i, w) in &flex {
+                        planned[i] = planned[i].max(row_heights[i] + lack * w / weights);
+                    }
+                } else {
+                    let grow: Vec<usize> = rows
+                        .filter(|&i| {
+                            !full[i]
+                                && row_follows_content(
+                                    &track(i),
+                                    container_explicit_height,
+                                    &row_axis.calcs,
+                                )
+                        })
+                        .collect();
+                    if grow.is_empty() {
+                        continue;
+                    }
+                    let share = lack / grow.len() as f32;
+                    for &i in &grow {
+                        planned[i] = planned[i].max(row_heights[i] + share);
+                    }
+                }
+                grew = true;
+            }
+            if !grew {
+                break;
+            }
+            for (natural, &size) in natural_row_heights.iter_mut().zip(&planned) {
+                *natural = natural.max(size);
+            }
+            let resolved = resolve_rows(&natural_row_heights);
+            let mut filled = false;
+            for i in 0..n_rows {
+                if planned[i] > row_heights[i] + 0.01 && resolved[i] + 0.01 < planned[i] && !full[i]
+                {
+                    full[i] = true;
+                    filled = true;
+                }
+            }
+            row_heights = resolved;
+            if !filled {
+                break;
+            }
+        }
+    }
     let row_offsets = track_offsets(&row_heights, row_gap, &no_collapse);
     for &(area, box_idx, child) in &cell_assignments {
         let Some(item) = boxes[box_idx].as_mut() else {
@@ -883,6 +934,33 @@ fn flex_weight(track: &TrackSize) -> Option<f32> {
     match track {
         TrackSize::Fraction(w) | TrackSize::MinMax(_, TrackBreadth::Fraction(w)) => Some(*w),
         _ => None,
+    }
+}
+
+/// Whether a row's resolved size follows its natural height, so a
+/// spanning item can grow it: a content-sized track, or a percentage one
+/// in a grid of indefinite height (`base` `None`), which behaves as `auto`.
+fn row_follows_content(track: &TrackSize, base: Option<f32>, calcs: &[Calc]) -> bool {
+    if sizes_to_content(track) {
+        return true;
+    }
+    if base.is_some() {
+        return false;
+    }
+    let percent = |breadth: &TrackBreadth| match breadth {
+        TrackBreadth::Length(_, Unit::Percent) => true,
+        TrackBreadth::Calc(i) => calcs
+            .get(usize::from(*i))
+            .is_some_and(|calc| calc.has_percent()),
+        _ => false,
+    };
+    match track {
+        TrackSize::Length(_, Unit::Percent) => true,
+        TrackSize::Calc(i) => calcs
+            .get(usize::from(*i))
+            .is_some_and(|calc| calc.has_percent()),
+        TrackSize::MinMax(_, max) => percent(max),
+        _ => false,
     }
 }
 

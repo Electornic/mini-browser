@@ -590,3 +590,95 @@ fn grid_row_span_over_an_fr_row_of_a_fixed_height_grid_adds_nothing() {
     assert_eq!(layout.children[2].dimensions.content.y, 20.0);
     assert_eq!(layout.dimensions.content.height, 200.0);
 }
+
+#[test]
+fn grid_row_span_over_percent_rows_of_an_auto_height_grid_sizes_them() {
+    // Codex #78: `50% 50%` rows of an auto-height grid behave as `auto`,
+    // so the spanning item still gives them height (50 each), not 0.
+    let styled = styled_root(
+        r#"<div id="g"><div class="span"></div><div class="b"></div></div>"#,
+        r#"
+                #g {
+                    display: grid;
+                    grid-template-columns: [a] 100px 100px;
+                    grid-template-rows: 50% 50%;
+                    width: 200px;
+                }
+                .span { grid-row: 1 / span 2; height: 100px; }
+                .b { grid-column: 2; grid-row: 2; }
+            "#,
+    );
+    let layout = layout_tree(&styled, 800.0);
+    assert_eq!(layout.dimensions.content.height, 100.0);
+    assert_eq!(layout.children[1].dimensions.content.y, 50.0);
+}
+
+#[test]
+fn grid_row_span_moves_height_a_capped_row_rejects_to_the_other_rows() {
+    // Codex #78: `fit-content(20px)` keeps its row at 20, so the first
+    // row takes the other 80 of the 100px spanning item.
+    let styled = styled_root(
+        r#"<div id="g"><div class="span"></div><div class="b"></div></div>"#,
+        r#"
+                #g {
+                    display: grid;
+                    grid-template-columns: [a] 100px 100px;
+                    grid-template-rows: auto fit-content(20px);
+                    width: 200px;
+                }
+                .span { grid-row: 1 / span 2; height: 100px; }
+                .b { grid-column: 2; grid-row: 2; }
+            "#,
+    );
+    let layout = layout_tree(&styled, 800.0);
+    assert_eq!(layout.children[1].dimensions.content.y, 80.0);
+    assert_eq!(layout.dimensions.content.height, 100.0);
+}
+
+#[test]
+fn grid_row_spans_of_the_same_count_do_not_depend_on_source_order() {
+    // Codex #78: a 100px item over rows 1–2 and a 200px item over rows
+    // 2–3 plan 50/50 and 100/100; each row takes the larger plan, in
+    // either order: rows 50, 100, 100.
+    for order in [["a", "b"], ["b", "a"]] {
+        let html = format!(
+            r#"<div id="g"><div class="{}"></div><div class="{}"></div></div>"#,
+            order[0], order[1]
+        );
+        let styled = styled_root(
+            &html,
+            r#"
+                    #g { display: grid; grid-template-columns: [x] 100px 100px; width: 200px; }
+                    .a { grid-column: 1; grid-row: 1 / span 2; height: 100px; }
+                    .b { grid-column: 2; grid-row: 2 / span 2; height: 200px; }
+                "#,
+        );
+        let layout = layout_tree(&styled, 800.0);
+        let b = layout
+            .children
+            .iter()
+            .find(|c| c.dimensions.content.x == 100.0)
+            .unwrap();
+        assert_eq!(b.dimensions.content.y, 50.0, "order {order:?}");
+        assert_eq!(layout.dimensions.content.height, 250.0, "order {order:?}");
+    }
+}
+
+#[test]
+fn many_row_spanning_items_stack_their_rows() {
+    // Codex #78: 2,000 items spanning two implicit rows each (the rows are
+    // now resolved once a round, not once an item, which was quadratic).
+    let html = format!(
+        r#"<div id="g">{}</div>"#,
+        r#"<div class="s"></div>"#.repeat(2000)
+    );
+    let styled = styled_root(
+        &html,
+        r#"
+                #g { display: grid; grid-template-columns: [a] 100px; width: 100px; }
+                .s { grid-row: span 2; height: 10px; }
+            "#,
+    );
+    let layout = layout_tree(&styled, 800.0);
+    assert_eq!(layout.dimensions.content.height, 20_000.0);
+}
