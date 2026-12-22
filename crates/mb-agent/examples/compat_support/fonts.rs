@@ -38,10 +38,13 @@ pub struct Face {
     /// The file the engine asks for, when it asks for one.
     pub fetched: Option<String>,
     /// Kinds of its sources, in order (`woff2`, `ttf?query`, `data`,
-    /// `local`…).
+    /// `local`…), of every `src` it has.
     pub sources: Vec<String>,
-    /// The names of the `local()` sources before its first file: Chrome
-    /// takes a font of the machine that has one of them, and loads nothing.
+    /// Its last `src`, the one that counts, has a file.
+    pub file: bool,
+    /// The names of the `local()` sources before the first file of that
+    /// `src`: Chrome takes a font of the machine that has one of them, and
+    /// loads nothing.
     pub local: Vec<String>,
     /// The engine asks for the file somewhere else than Chrome does: it
     /// resolves the URL against the document, CSS against the sheet.
@@ -67,26 +70,28 @@ impl Face {
     }
 }
 
-/// The `@font-face` rules of `css`, as the engine's own scan finds them.
+/// The `@font-face` rules of `css`, as the engine's own scan finds them, but
+/// without the ones in comments (which the engine reads too).
 pub fn faces(css: &str, sheet: Sheet) -> Vec<Face> {
-    font_face_blocks(css)
+    font_face_blocks(&without_comments(css))
         .into_iter()
         .filter_map(|block| {
-            let sources = sources(block);
+            let used = sources(last_src(block));
             Some(Face {
                 family: family_descriptor(block)?,
                 sheet,
                 fetched: (sheet == Sheet::Linked)
                     .then(|| font_face_url(block))
                     .flatten(),
-                local: sources
-                    .iter()
+                file: used.iter().any(|source| matches!(source, Source::File(_))),
+                local: used
+                    .into_iter()
                     .map_while(|source| match source {
-                        Source::Local(name) => Some(name.clone()),
+                        Source::Local(name) => Some(name),
                         Source::File(_) => None,
                     })
                     .collect(),
-                sources: sources
+                sources: sources(block)
                     .into_iter()
                     .map(|source| match source {
                         Source::Local(_) => "local".into(),
@@ -97,6 +102,53 @@ pub fn faces(css: &str, sheet: Sheet) -> Vec<Face> {
             })
         })
         .collect()
+}
+
+fn without_comments(css: &str) -> String {
+    let mut out = String::with_capacity(css.len());
+    let mut quote = None;
+    let mut rest = css;
+    while let Some(c) = rest.chars().next() {
+        if quote.is_none() && rest.starts_with("/*") {
+            rest = rest[2..].split_once("*/").map_or("", |(_, after)| after);
+            continue;
+        }
+        match quote {
+            Some(open) if c == open => quote = None,
+            None if c == '"' || c == '\'' => quote = Some(c),
+            _ => {}
+        }
+        out.push(c);
+        rest = &rest[c.len_utf8()..];
+    }
+    out
+}
+
+/// The `src` that counts: a rule's last one (old sheets put one for IE
+/// before it).
+fn last_src(block: &str) -> &str {
+    let (mut quote, mut depth, mut start, mut last) = (None, 0usize, 0, "");
+    for (i, c) in block.char_indices().chain([(block.len(), ';')]) {
+        match (quote, c) {
+            (Some(open), _) if c == open => quote = None,
+            (Some(_), _) => {}
+            (None, '"' | '\'') => quote = Some(c),
+            (None, '(') => depth += 1,
+            (None, ')') => depth = depth.saturating_sub(1),
+            (None, ';') if depth == 0 => {
+                let descriptor = &block[start..i];
+                if descriptor
+                    .split_once(':')
+                    .is_some_and(|(name, _)| name.trim().eq_ignore_ascii_case("src"))
+                {
+                    last = descriptor;
+                }
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    last
 }
 
 fn family_descriptor(block: &str) -> Option<String> {
@@ -237,7 +289,7 @@ impl Known {
                 .filter(|face| same_name(&face.family, name))
                 // Nothing to load and nothing on the machine: as if the
                 // rule weren't there.
-                .filter(|face| face.sources.iter().any(|s| s != "local") || self.is_local(face))
+                .filter(|face| face.file || self.is_local(face))
                 .collect();
             let leads = if !declared.is_empty() {
                 if declared.iter().any(|face| self.is_local(face)) {

@@ -55,6 +55,13 @@ fn faces_say_what_the_engine_asks_for() {
             row("Scripted", None, "ttf"),
         ]
     );
+    let commented = "/* @font-face{font-family:Off;src:url(o.ttf)} */
+        @font-face{font-family:On;src:url('a/*b.ttf')} /* unclosed";
+    let rows: Vec<_> = faces(commented, Sheet::Linked)
+        .into_iter()
+        .map(|f| (f.family, f.fetched))
+        .collect();
+    assert_eq!(rows, [("On".to_string(), Some("a/*b.ttf".to_string()))]);
 }
 
 #[test]
@@ -89,18 +96,22 @@ fn a_rule_whose_local_font_the_machine_has_needs_no_file() {
         "local('Fira Sans Medium'), url(f.woff2)",
         "local(No Such), local(FiraSans-Medium), url(f.ttf)",
         "local(\"Arial\"), url(f.woff2)",
+        // The last `src` counts.
+        "url(f.eot); src: local(FiraSans-Medium), url(data:x;base64,aa)",
     ] {
         assert_eq!(leads(src), Leads::PageLocal, "{src}");
     }
     for src in [
         "local(Fira Sans), url(f.woff2)",
         "url(f.woff2), local(FiraSans-Medium)",
+        "local(FiraSans-Medium); font-weight: 500; SRC : url(f.woff2)",
     ] {
         assert_eq!(leads(src), Leads::PageNotFetched, "{src}");
     }
     // Only `local()`: without that font the list goes on.
     assert_eq!(leads("local(Fira Sans)"), Leads::Nothing);
     assert_eq!(leads("local(FiraSans-Medium)"), Leads::PageLocal);
+    assert_eq!(leads("url(f.eot); src: local(Fira Sans)"), Leads::Nothing);
 }
 
 #[test]
