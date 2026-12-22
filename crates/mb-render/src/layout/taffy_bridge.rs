@@ -628,6 +628,10 @@ enum BoundaryContent {
         /// line (compat round 7 3b).
         indent: Option<crate::css::Value>,
     },
+    /// A native leaf (an `<iframe>`) that is this big (content box) where
+    /// neither CSS nor its container says: a percentage of nothing, or a
+    /// flex item its line doesn't stretch.
+    Natural(Size<f32>),
 }
 
 impl NodeBoundary {
@@ -635,6 +639,7 @@ impl NodeBoundary {
         let reuse_leaf = match &content {
             BoundaryContent::Node(node) => super::reuse::leaf([node]),
             BoundaryContent::InlineRun { children, .. } => super::reuse::leaf(children),
+            BoundaryContent::Natural(_) => None,
         };
         Self {
             reuse_leaf,
@@ -673,7 +678,7 @@ impl NodeBoundary {
                 length_value(node, "margin-left", percent_base).unwrap_or(0.0)
                     + length_value(node, "margin-right", percent_base).unwrap_or(0.0)
             }
-            BoundaryContent::InlineRun { .. } => 0.0,
+            BoundaryContent::InlineRun { .. } | BoundaryContent::Natural(_) => 0.0,
         }
     }
 
@@ -743,6 +748,21 @@ impl NodeBoundary {
                 self.note_child_margins(node, parent_width, &laid);
                 laid
             }
+            // Measured from its size alone (`measure_boundary`), and read back
+            // from taffy like any native box: it has nothing to lay out.
+            BoundaryContent::Natural(size) => LayoutBox {
+                box_type: BoxType::AnonymousBlock,
+                dimensions: Dimensions {
+                    content: Rect {
+                        x: 0.0,
+                        y: 0.0,
+                        width: size.width,
+                        height: size.height,
+                    },
+                    ..Dimensions::default()
+                },
+                children: Vec::new(),
+            },
             BoundaryContent::InlineRun {
                 children,
                 line_style,
@@ -911,6 +931,12 @@ fn measure_boundary(
     let Some(boundary) = ctx else {
         return Size::ZERO;
     };
+    if let BoundaryContent::Natural(size) = &boundary.content {
+        return Size {
+            width: known.width.unwrap_or(size.width),
+            height: known.height.unwrap_or(size.height),
+        };
+    }
     let _measure_start = std::time::Instant::now();
     let parent_width = match avail.width {
         // taffy gives a leaf the space for its BORDER box — the leaf's own
@@ -983,6 +1009,7 @@ fn measure_boundary(
                 let children = match &boundary.content {
                     BoundaryContent::Node(node) => &node.children,
                     BoundaryContent::InlineRun { children, .. } => children,
+                    BoundaryContent::Natural(_) => return None,
                 };
                 with_intrinsic_probe(true, || {
                     width_of_lines_ended_inside(children, MAX_CONTENT_PROXY)
@@ -1030,6 +1057,7 @@ const MAX_CONTENT_PROXY: f32 = 1.0e6;
 fn probe_sizes_to_lines(content: &BoundaryContent) -> bool {
     match content {
         BoundaryContent::InlineRun { .. } => true,
+        BoundaryContent::Natural(_) => false,
         BoundaryContent::Node(node) => {
             // A `%` width is `auto` in the probe (5f), so lines decide.
             uses_inline_flow(node)
@@ -1066,6 +1094,14 @@ fn build_taffy_node(
     if is_native_block(node) {
         let block_flow = !matches!(display_value(node), Display::Flex | Display::Grid);
         let style = to_taffy_style(node);
+        if super::inline::is_frame(node) {
+            let natural = Size {
+                width: intrinsic_width(node).unwrap_or(0.0),
+                height: intrinsic_height(node),
+            };
+            let leaf = NodeBoundary::new(BoundaryContent::Natural(natural), in_flow);
+            return tree.new_leaf_with_context(style, leaf).ok();
+        }
         // Build-time reads under this node (a keyword-width child's
         // measure, an image's ratio width) resolve percentage heights
         // against this node's definite height, as layout does — not the
@@ -1088,6 +1124,22 @@ fn build_taffy_node(
                         && let Ok(mut style) = tree.style(id).cloned()
                     {
                         style.max_size.width = lpa_or_auto(child.value("max-width"));
+                        tree.set_style(id, style).ok()?;
+                    }
+                    // An `<iframe>` flex item with no size of its own is
+                    // stretched and grown like a box; its 300×150 is only
+                    // its content size (`BoundaryContent::Natural`). (A
+                    // grid item keeps it: `normal` doesn't stretch a
+                    // replaced element.)
+                    if super::inline::is_frame(child)
+                        && is_native_block(child)
+                        && super::flex::is_flex_container(node)
+                        && let Ok(mut style) = tree.style(id).cloned()
+                    {
+                        style.size = Size {
+                            width: dimension(child.value("width")),
+                            height: dimension(child.value("height")),
+                        };
                         tree.set_style(id, style).ok()?;
                     }
                     // A block `<svg>` with only a ratio fills the block's

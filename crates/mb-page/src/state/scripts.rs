@@ -8,6 +8,11 @@ impl BrowserState {
     // (network failure, missing entry) are silently dropped — same degradation
     // pattern as broken stylesheets / images.
     pub(super) fn run_scripts(&mut self) {
+        // A frame's document runs none (docs/iframe.md, stage 1).
+        if self.is_embedded() {
+            self.indicate_fragment();
+            return;
+        }
         self.load_event_pending = false;
         self.js.set_wait_for_downloads(!self.progressive_load);
         profile::time_block("js::run_scripts", || self.run_scripts_inner());

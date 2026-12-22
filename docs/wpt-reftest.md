@@ -1,6 +1,6 @@
 # WPT reftest 러너 — 화면이 맞게 그려졌나를 숫자로
 
-> 상태: **0단계(엔진 수리)·1단계(러너)·출발선 완료(2026-12-19, 라벨 `wpt-base`)**. 기대 결과의 현재 라벨은 **`wpt-table-cells`**(64.2% — 아래 "표 칸도 블록 흐름"). 근거는 메인 세션의 조사(2026-12-19, "화면 완성도 테스트 방안")와 그 시험 러너 — 테스트는 새로 쓰지 않고 [WPT](https://github.com/web-platform-tests/wpt) reftest 를 가져다 쓰고, 우리는 돌리는 작은 러너만 만든다(Servo·Ladybird·Blitz 와 같은 길).
+> 상태: **0단계(엔진 수리)·1단계(러너)·출발선 완료(2026-12-19, 라벨 `wpt-base`)**. 기대 결과의 현재 라벨은 **`iframe-10`**(64.7% — 아래 "iframe 의 크기"). 근거는 메인 세션의 조사(2026-12-19, "화면 완성도 테스트 방안")와 그 시험 러너 — 테스트는 새로 쓰지 않고 [WPT](https://github.com/web-platform-tests/wpt) reftest 를 가져다 쓰고, 우리는 돌리는 작은 러너만 만든다(Servo·Ladybird·Blitz 와 같은 길).
 
 ## 왜
 
@@ -361,6 +361,22 @@ scripts/wpt-canvas.sh update <라벨>      # → scripts/wpt-canvas-expectations
 글자·그림자 다음(`canvas-text`): **907**(79.4%). `shadows` 59/59. `text` 는 51/110 — 남은 것은 시험 글꼴(`CanvasTest`·Ahem)을 이름으로 골라야 하는 것(엔진은 DOM 에서도 글꼴 이름을 안 봄)과 `shapeText` 시안. reftest 는 새로 깨짐 0. 캔버스에서 새로 깨짐 1: `2d.text.measure.fontBoundingBox.ahem` — 폭·높이를 0.8em 으로 지어내던 때 Ahem 의 0.8em 과 우연히 맞던 것.
 
 남은 실패가 몰린 곳: 이름 있는 글꼴, `layers`·`filters`·넓은 색역(안 함), 엔진에 `DOMException` 이 없어 못 맞추는 `assert_throws_dom`, `color-mix()`·상대 색(CSS 색 파서).
+
+## iframe 의 크기 — `wpt-iframe` (2026-12-22, 클라우드 리눅스)
+
+크기 없는 `<iframe>` 이 0×0 이었다. 이제 300×150, 비율 없는 대체 요소로 잰다(인라인·블록·플렉스·absolute 모두 `<img>` 와 같은 길). 문서를 불러오는 일은 [iframe.md](iframe.md).
+
+| 폴더 | 테스트 | PASS | 통과율 | `wpt-br` |
+|---|---:|---:|---:|---:|
+| `css/css-flexbox` | 1,028 | 525 | 51.1% | 50.9% |
+| `css/CSS2/box-display` | 120 | 91 | 75.8% | 75.8% |
+| `css/CSS2/floats` | 132 | 30 | 22.7% | 22.7% |
+| `css/CSS2/normal-flow` | 753 | 570 | 75.7% | 74.5% |
+| 합계 | 2,033 | **1,216** | 59.8% | 59.3% |
+
+새로 통과 11(`flexbox-basic-iframe-*` 2, `*-replaced-height-004`·`005`·`007` 9), 새로 깨짐 0.
+
+캔버스가 들어온 main(1,211)에 합친 뒤(`iframe-9`): **1,222**, 새로 깨짐 0. float·표 칸이 들어온 main(1,305)에 합친 뒤(`iframe-10`): **1,316**, 새로 깨짐 0.
 
 ## 못 한 것·알아 둘 것
 

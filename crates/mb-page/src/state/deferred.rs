@@ -51,6 +51,7 @@ impl BrowserState {
                 self.script_viewport.0,
                 self.script_viewport.1,
             ),
+            skip_scripts: false,
         }
     }
 

@@ -24,6 +24,7 @@
     delete globalThis.__mb_ce_connected;
     var createElementHook = globalThis.__mb_doc_create_element;
     var getAttr = globalThis.__mb_elem_get_attribute;
+    var setAttr = globalThis.__mb_elem_set_attribute;
     var tagName = globalThis.__mb_elem_tag_name;
     var makeElement = globalThis.__mb_make_element;
     var reportError = globalThis.__mb_report_error;
@@ -492,6 +493,19 @@
                 apply(weakSet, frameWindows, [this, w]);
             }
             return w;
+        },
+        configurable: true, enumerable: true,
+    });
+
+    // `iframe.srcdoc` reflects its attribute: `f.srcdoc = '<p>…'` is how
+    // editors and ad tags fill a frame.
+    defineProperty(globalThis.HTMLIFrameElement.prototype, 'srcdoc', {
+        get: function () {
+            var v = typeof this._nodeId === 'number' ? getAttr(this._nodeId, 'srcdoc') : null;
+            return v == null ? '' : v;
+        },
+        set: function (v) {
+            if (typeof this._nodeId === 'number') setAttr(this._nodeId, 'srcdoc', '' + v);
         },
         configurable: true, enumerable: true,
     });

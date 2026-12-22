@@ -23,8 +23,8 @@ pub use damage::{
 };
 pub use display_list::{
     PaintContext, build_display_list, build_display_list_with_clips,
-    build_display_list_with_hidden, button_input_label, field_display_value, field_text_origin,
-    is_visibility_hidden, paint_order, transform_for, translate,
+    build_display_list_with_hidden, button_input_label, expand_frames, field_display_value,
+    field_text_origin, is_visibility_hidden, paint_order, transform_for, translate,
 };
 pub use raster::{
     clear_measure_cache, measure_text_width, measure_text_wrap, measure_text_wrap_with_family,
@@ -209,6 +209,40 @@ pub enum DisplayCommand {
     /// the clip around the pin (if any). A consumer that ignores scroll
     /// state reads it as unmoved — like a `ScrollGroup` at offset 0.
     PinGroup(crate::dom::NodeId, Vec<DisplayCommand>),
+    /// Where an `<iframe>`'s document goes (docs/iframe.md). The box only
+    /// says where: the frame's own commands are laid in at frame time
+    /// ([`expand_frames`]), outside the view cache — so a frame that loads
+    /// or scrolls never restyles, relays out or repaints the page around it.
+    /// A consumer that never expands it paints nothing there.
+    Frame(FrameSlot),
+}
+
+/// An `<iframe>` box's content area, to be filled with its document.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FrameSlot {
+    /// The `<iframe>` element.
+    pub node: crate::dom::NodeId,
+    /// The frame's viewport, CSS px (the content box — before `matrix`).
+    pub width: f32,
+    pub height: f32,
+    /// The frame viewport's coordinates → the ones this command is in.
+    pub matrix: Affine,
+}
+
+impl FrameSlot {
+    /// The content area in the command's own coordinates (a rotated one's
+    /// bounding box).
+    pub fn rect(&self) -> Rect {
+        crate::view::transformed_bounds(
+            Rect {
+                x: 0.0,
+                y: 0.0,
+                width: self.width,
+                height: self.height,
+            },
+            self.matrix,
+        )
+    }
 }
 
 /// Visit every command of `commands` in paint order, descending into
@@ -224,6 +258,102 @@ pub fn walk_commands<'a>(commands: &'a [DisplayCommand], f: &mut impl FnMut(&'a 
         | DisplayCommand::PinGroup(_, inner) = command
         {
             walk_commands(inner, f);
+        }
+    }
+}
+
+/// Every [`DisplayCommand::Frame`] of a page's (unscrolled) `commands` in
+/// paint order — its matrix with the groups' around it, so to the page's
+/// coordinates — and how much of it (width, height) can show on the page:
+/// after its transforms and the clips around it. What a scroll container or
+/// a pin holds moves at frame time, so of the clips outside one only their
+/// size counts. Zero for what lies wholly above or left of the page, where
+/// nothing scrolls to.
+pub fn frame_slots(commands: &[DisplayCommand]) -> Vec<(FrameSlot, (f32, f32))> {
+    let mut out = Vec::new();
+    collect_frame_slots(commands, Reach::default(), &mut out);
+    out
+}
+
+/// What the groups around a command leave of it.
+#[derive(Clone, Copy)]
+struct Reach {
+    /// The clip in the page's coordinates, while it doesn't move.
+    clip: Option<Rect>,
+    /// The smallest port around it.
+    most: (f32, f32),
+    /// Inside a `TransformGroup`: its matrix.
+    matrix: Affine,
+    /// Inside a scroll container or a pin.
+    moves: bool,
+}
+
+impl Default for Reach {
+    fn default() -> Self {
+        Self {
+            clip: None,
+            most: (f32::INFINITY, f32::INFINITY),
+            matrix: Affine::IDENTITY,
+            moves: false,
+        }
+    }
+}
+
+fn collect_frame_slots(
+    commands: &[DisplayCommand],
+    reach: Reach,
+    out: &mut Vec<(FrameSlot, (f32, f32))>,
+) {
+    let overlap = |a: Rect, b: Rect| {
+        let (x, y) = (a.x.max(b.x), a.y.max(b.y));
+        Rect {
+            x,
+            y,
+            width: ((a.x + a.width).min(b.x + b.width) - x).max(0.0),
+            height: ((a.y + a.height).min(b.y + b.height) - y).max(0.0),
+        }
+    };
+    for command in commands {
+        match command {
+            DisplayCommand::Frame(slot) => {
+                let slot = FrameSlot {
+                    matrix: reach.matrix.compose(slot.matrix),
+                    ..*slot
+                };
+                let mut rect = slot.rect();
+                if !reach.moves && (rect.x + rect.width <= 0.0 || rect.y + rect.height <= 0.0) {
+                    rect.width = 0.0;
+                }
+                if let Some(clip) = reach.clip {
+                    rect = overlap(rect, clip);
+                }
+                out.push((
+                    slot,
+                    (rect.width.min(reach.most.0), rect.height.min(reach.most.1)),
+                ));
+            }
+            DisplayCommand::ClipGroup(clip, inner) => {
+                let clip = reach.clip.map_or(*clip, |outer| overlap(outer, *clip));
+                let clip = Some(clip);
+                collect_frame_slots(inner, Reach { clip, ..reach }, out);
+            }
+            DisplayCommand::ScrollGroup(_, inner) | DisplayCommand::PinGroup(_, inner) => {
+                let most = reach.clip.map_or(reach.most, |clip| {
+                    (reach.most.0.min(clip.width), reach.most.1.min(clip.height))
+                });
+                let reach = Reach {
+                    clip: None,
+                    most,
+                    moves: true,
+                    ..reach
+                };
+                collect_frame_slots(inner, reach, out);
+            }
+            DisplayCommand::TransformGroup(matrix, inner) => {
+                let matrix = reach.matrix.compose(*matrix);
+                collect_frame_slots(inner, Reach { matrix, ..reach }, out);
+            }
+            _ => {}
         }
     }
 }
@@ -583,6 +713,10 @@ pub fn scale_display_list(commands: &[DisplayCommand], factor: f32) -> Vec<Displ
             DisplayCommand::PinGroup(pin, inner) => {
                 DisplayCommand::PinGroup(*pin, scale_display_list(inner, factor))
             }
+            DisplayCommand::Frame(slot) => DisplayCommand::Frame(FrameSlot {
+                matrix: Affine::scale(factor, factor).compose(slot.matrix),
+                ..*slot
+            }),
         })
         .collect()
 }
@@ -593,3 +727,7 @@ mod tests;
 /// Overflow clipping in paint and raster (compat round 3 step 3a).
 #[cfg(test)]
 mod clip_tests;
+
+/// `<iframe>` boxes in paint (docs/iframe.md).
+#[cfg(test)]
+mod frame_tests;

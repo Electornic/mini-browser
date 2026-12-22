@@ -47,6 +47,9 @@ pub struct LoadOptions {
     /// The viewport the page will be shown in: an `<img srcset>` with `w`
     /// candidates is fetched for it (the default is the agent's 1280×800).
     pub viewport: crate::css::media::MediaContext,
+    /// Leave the document's scripts and favicon unfetched: a frame's
+    /// document that won't run them (`state/frames.rs`).
+    pub skip_scripts: bool,
 }
 
 /// Subresources a load left for after the first paint.
@@ -138,6 +141,19 @@ pub fn load_remote_document_guarded_with(
     options: LoadOptions,
     allow_hop: &mut dyn FnMut(&NavigationRequest) -> bool,
 ) -> LoadOutcome {
+    load_checking_response(request, options, allow_hop, &mut |_| true)
+}
+
+/// [`load_remote_document_guarded_with`], also asking `allow_response`
+/// about the final response's headers before anything of its body is read
+/// or any subresource fetched (a frame: `X-Frame-Options`,
+/// `frame-ancestors`). Refusing either way is [`LoadOutcome::Refused`].
+pub(crate) fn load_checking_response(
+    request: &NavigationRequest,
+    options: LoadOptions,
+    allow_hop: &mut dyn FnMut(&NavigationRequest) -> bool,
+    allow_response: &mut dyn FnMut(&net::FetchResult) -> bool,
+) -> LoadOutcome {
     let mut current = request.clone();
     for _ in 0..=MAX_REDIRECTS {
         let url = match net::Url::parse(&current.url) {
@@ -157,6 +173,9 @@ pub fn load_remote_document_guarded_with(
         };
         let status = fetch_result.response.status_code;
         if !matches!(status, 301 | 302 | 303 | 307 | 308) {
+            if !allow_response(&fetch_result) {
+                return LoadOutcome::Refused;
+            }
             let mut fetch_result = fetch_result;
             fetch_result.final_url = keep_fragment(fetch_result.final_url, &url);
             return LoadOutcome::Loaded(Box::new(document_from_response(fetch_result, options)));
@@ -251,6 +270,19 @@ fn document_from_response(
     let html = String::from_utf8(response.body)
         .map_err(|_| describe_network_error(&net::NetworkError::InvalidBodyEncoding))?;
     let html = if xhtml { xhtml_as_html(&html) } else { html };
+    let loaded = document_from_html(html, final_url, content_language, options);
+    total.end();
+    loaded
+}
+
+/// An HTML document and everything it names: `html` came from `final_url`
+/// (or, for an `<iframe srcdoc>`, resolves its URLs against it).
+pub(crate) fn document_from_html(
+    html: String,
+    final_url: net::Url,
+    content_language: Option<String>,
+    options: LoadOptions,
+) -> Result<LoadedDocument, String> {
     let document = profile::time_block("navigation::parse_html", || html::parse(&html))
         .map_err(|error| format!("html parse error {}", error.position))?;
     // Subresources below never fail the navigation — only the document
@@ -261,8 +293,13 @@ fn document_from_response(
     // document names (sheets, scripts, the favicon), then what the sheets
     // name (fonts, `background-image`s) with the `<img>`s. With
     // `defer_images` the images and the favicon are left to the window.
-    let favicon_url = resource::favicon_url(&document, &final_url);
-    let script_requests = resource::script_requests(&document, &final_url);
+    let favicon_url =
+        resource::favicon_url(&document, &final_url).filter(|_| !options.skip_scripts);
+    let script_requests = if options.skip_scripts {
+        Vec::new()
+    } else {
+        resource::script_requests(&document, &final_url)
+    };
     let sheet_requests = resource::link_sheet_requests(&document, &final_url);
     let (link_sheets, external_scripts, favicon) = std::thread::scope(|scope| {
         let scripts = scope.spawn(|| {
@@ -326,7 +363,6 @@ fn document_from_response(
     } else {
         Deferred::default()
     };
-    total.end();
     Ok(LoadedDocument {
         document_html: html,
         stylesheet: String::new(),
