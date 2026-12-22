@@ -179,7 +179,11 @@ pub(super) fn layout_block_box(
                         // The last child's bottom margin went into this box's own
                         // (`last_child_bottom`): the content ends at its border edge.
                         let in_flow_height = if last_child_bottom.is_some() {
-                            flow.in_flow_height - flow.trailing_margin
+                            // Both come from page coordinates: nothing but
+                            // margins must stay nothing, not a rounding
+                            // error that paints a row.
+                            let height = flow.in_flow_height - flow.trailing_margin;
+                            if height.abs() < 0.01 { 0.0 } else { height }
                         } else {
                             flow.in_flow_height
                         };
@@ -947,6 +951,34 @@ pub(super) fn in_parent_flow_context(node: &StyledNode) -> bool {
         && visible("overflow-x")
         && visible("overflow-y")
         && super::line_clamp::line_clamp(node).is_none()
+        && !is_contained(node)
+        && !is_multicol_container(node)
+}
+
+/// Whether containment gives `node` a formatting context of its own:
+/// `contain` with layout or paint (Containment 2 §3.3·§3.4), a size
+/// container (Conditional 5 §2.1).
+fn is_contained(node: &StyledNode) -> bool {
+    let has_word = |name: &str, words: &[&str]| {
+        matches!(node.value(name), Some(Value::Keyword(value)) if value
+            .split_ascii_whitespace()
+            .any(|word| words.iter().any(|w| word.eq_ignore_ascii_case(w))))
+    };
+    has_word("contain", &["layout", "paint", "content", "strict"])
+        || has_word("container-type", &["size", "inline-size"])
+}
+
+/// A multi-column container starts a formatting context (Multicol 1 §2),
+/// though its content is laid out in one column here.
+fn is_multicol_container(node: &StyledNode) -> bool {
+    let set = |name: &str| match node.value(name) {
+        None => false,
+        Some(Value::Keyword(value)) => value
+            .split_ascii_whitespace()
+            .any(|word| word.starts_with(|first: char| first.is_ascii_digit() || first == '.')),
+        Some(_) => true,
+    };
+    set("column-count") || set("column-width") || set("columns")
 }
 
 /// The top margin a box in a block flow lays itself out with: its own,
@@ -1047,35 +1079,46 @@ fn first_child_top_margin_uncached(
 fn through_margin(node: &StyledNode, containing_width: f32) -> Option<MarginSet> {
     let content_width = flow_content_width(node, containing_width);
     memoized(node, containing_width, content_width, Side::Through, || {
-        let zero_height = length_like(node, "height").is_none()
-            || super::properties::height_value(node, "height").is_some_and(|height| height <= 0.0);
-        if !zero_height
-            || floats::clears(node).is_some()
-            || !collapses_top_with_children(node, containing_width)
-            || !collapses_through_bottom(node, containing_width)
-        {
+        if floats::clears(node).is_some() {
             return None;
         }
-        let margin = edge_sizes(node, "margin", containing_width);
-        let mut margins = MarginSet::of(margin.top).join(MarginSet::of(margin.bottom));
-        for group in group_block_children(&node.children) {
-            let BlockChild::Single(i) = group else {
-                return None;
-            };
-            let child = &node.children[i];
-            if is_display_none(child)
-                || is_layout_whitespace_text(child)
-                || is_out_of_flow(child)
-                || has_float(child)
-            {
-                continue;
-            }
-            margins = margins.join(with_containing_block_height(None, || {
-                through_margin(child, content_width)
-            })?);
-        }
-        Some(margins)
+        holds_nothing(node, containing_width, content_width)
     })
+}
+
+/// [`through_margin`] whether or not `node` has `clear`.
+fn holds_nothing(
+    node: &StyledNode,
+    containing_width: f32,
+    content_width: f32,
+) -> Option<MarginSet> {
+    let zero_height = length_like(node, "height").is_none()
+        || super::properties::height_value(node, "height").is_some_and(|height| height <= 0.0);
+    if !zero_height
+        || !collapses_top_with_children(node, containing_width)
+        || !collapses_through_bottom(node, containing_width)
+    {
+        return None;
+    }
+    let margin = edge_sizes(node, "margin", containing_width);
+    let mut margins = MarginSet::of(margin.top).join(MarginSet::of(margin.bottom));
+    for group in group_block_children(&node.children) {
+        let BlockChild::Single(i) = group else {
+            return None;
+        };
+        let child = &node.children[i];
+        if is_display_none(child)
+            || is_layout_whitespace_text(child)
+            || is_out_of_flow(child)
+            || has_float(child)
+        {
+            continue;
+        }
+        margins = margins.join(with_containing_block_height(None, || {
+            through_margin(child, content_width)
+        })?);
+    }
+    Some(margins)
 }
 
 /// The bottom margin a box in a block flow lays itself out with: its own,
@@ -1115,9 +1158,10 @@ fn last_child_bottom_margin_uncached(
     }
     // The margins of empty children after the last one that isn't.
     let mut through: Option<MarginSet> = None;
-    for group in group_block_children(&node.children).into_iter().rev() {
+    let groups = group_block_children(&node.children);
+    for (index, group) in groups.iter().enumerate().rev() {
         let child = match group {
-            BlockChild::Single(i) => &node.children[i],
+            BlockChild::Single(i) => &node.children[*i],
             BlockChild::InlineRun(_) => return through,
         };
         if is_display_none(child)
@@ -1138,6 +1182,25 @@ fn last_child_bottom_margin_uncached(
         if let Some(margins) = empty {
             through = Some(through.unwrap_or_default().join(margins));
             continue;
+        }
+        // An empty box moved down by `clear` joins its margins with those
+        // after it, but the lot stays inside `node` (§8.3.1). Whether the
+        // floats before it move it is approximated as for the top margin.
+        if floats::clears(child).is_some()
+            && with_containing_block_height(None, || {
+                holds_nothing(
+                    child,
+                    content_width,
+                    flow_content_width(child, content_width),
+                )
+            })
+            .is_some()
+            && groups[..index].iter().any(|group| {
+                matches!(group, BlockChild::Single(i) if has_float(&node.children[*i])
+                    || floats::escape(&node.children[*i]))
+            })
+        {
+            return None;
         }
         let bottom = with_containing_block_height(None, || bottom_margin_set(child, content_width));
         return Some(through.unwrap_or_default().join(bottom));

@@ -281,3 +281,61 @@ fn an_inline_block_clears_the_floats_its_whole_height_meets() {
         assert_eq!(corner(&layout, "b"), corner(&layout, "a"));
     }
 }
+
+#[test]
+fn containment_and_columns_start_a_formatting_context() {
+    // The cleared box is in a context of its own: the float outside is
+    // none of its, and its own float stays inside.
+    for style in [
+        "contain: layout",
+        "contain: paint",
+        "container-type: inline-size",
+        "columns: 2",
+        "column-count: 1",
+        "column-width: 100px",
+    ] {
+        let layout = legacy(
+            r#"<div class="page"><div class="l"></div><div class="own a"><div class="cleared b"></div
+               ><div class="l"></div></div></div>"#,
+            &format!(
+                ".page {{ width: 300px; }} .l {{ float: left; width: 10px; height: 50px; }} \
+                 .own {{ {style}; }} .cleared {{ clear: left; height: 20px; }}"
+            ),
+        );
+        assert_eq!(corner(&layout, "a"), (10.0, 0.0), "{style}");
+        assert_eq!(corner(&layout, "b"), (10.0, 0.0), "{style}");
+        assert_eq!(content(&layout, "a").height, 70.0, "{style}");
+    }
+    let layout = legacy(
+        r#"<div class="page"><div class="l"></div><div class="a"></div></div>"#,
+        ".page { width: 300px; } .l { float: left; width: 10px; height: 50px; } \
+         .a { contain: size; columns: auto; height: 20px; }",
+    );
+    assert_eq!(corner(&layout, "a"), (0.0, 0.0));
+}
+
+#[test]
+fn a_margin_after_an_empty_cleared_box_stays_in_its_parent() {
+    let css = ".page { width: 300px; } .l { float: left; width: 10px; height: 1px; } \
+               .clear { clear: left; } .next { margin-top: 99px; }";
+    let layout = legacy(
+        r#"<div class="page a"><div class="l"></div><div class="clear"></div><div class="next"></div></div>"#,
+        css,
+    );
+    assert_eq!(content(&layout, "a").height, 100.0);
+    // Nothing to clear: the margins go through.
+    let layout = legacy(
+        r#"<div class="page a"><div class="clear"></div><div class="next"></div></div>"#,
+        css,
+    );
+    assert_eq!(content(&layout, "a").height, 0.0);
+}
+
+#[test]
+fn lines_of_no_height_keep_the_margins_around_them_apart() {
+    let layout = legacy(
+        r#"<div class="page"><p class="a">text</p><p class="b">text</p></div>"#,
+        ".page { width: 300px; } p { display: block; margin: 20px 0; line-height: 0; }",
+    );
+    assert_eq!(corner(&layout, "b").1 - corner(&layout, "a").1, 20.0);
+}
