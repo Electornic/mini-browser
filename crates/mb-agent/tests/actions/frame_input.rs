@@ -95,6 +95,16 @@ pub(super) fn route(
              <a href='/in-frame/form#low' target=body>jump</a><br>\
              <iframe name=body width=600 height=300 src=/in-frame/form></iframe></body></html>",
         ),
+        // Floated frames in a box that holds nothing else, over a link whose
+        // only content floats too.
+        "floated" => html(
+            "<!doctype html><html><body style='margin:0'><div>\
+             <iframe style='float:left;border:0' width=100 height=100></iframe>\
+             <iframe style='float:left;border:0' width=300 height=100 srcdoc=\"\
+             <body style='margin:0'><a href='/in-frame/said?by=float'>\
+             <span style='float:left;width:200px;height:40px'>floated</span></a>\"></iframe></div>\
+             <p>beside</p></body></html>",
+        ),
         "padded" => html(
             "<!doctype html><html><body style='margin:0'>\
              <iframe style='border:0;padding-top:60px' width=600 height=200 src=/in-frame/form></iframe>\
@@ -279,6 +289,23 @@ fn a_target_names_the_document() {
     assert!(texts(&seen)[0].contains("said by=page"), "{seen:?}");
     assert!(texts(&seen)[1].contains("said by=menu"));
     assert_eq!(seen.title.as_deref(), Some("Outer"));
+}
+
+#[test]
+fn a_floated_link_in_a_floated_frame_is_pressed_where_it_shows() {
+    let (server, mut b) = open(ApproveMode::Deny, "/in-frame/floated");
+    let link = id(&mut b, "floated");
+    let after = b.click(link).unwrap();
+    assert_eq!(
+        after.url.as_deref(),
+        Some(&*server.url("/in-frame/floated"))
+    );
+    assert_eq!(texts(&full(&mut b)), ["said by=float"]);
+
+    b.navigate(&server.url("/in-frame/floated")).unwrap();
+    person_clicks(&mut b, (200.0, 20.0));
+    b.settle();
+    assert_eq!(texts(&full(&mut b)), ["said by=float"]);
 }
 
 #[test]

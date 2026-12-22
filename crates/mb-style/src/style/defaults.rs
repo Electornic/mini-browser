@@ -186,7 +186,7 @@ pub(super) fn default_values(document: &Document, node_id: NodeId) -> PropertyMa
             // cell's content. Without this reset, HN inside `<center>`
             // ends up with all cell text centred — visually wrong even
             // though the cell columns themselves align correctly.
-            values.insert("text-align".into(), Value::Keyword("left".into()));
+            values.insert("text-align".into(), Value::Keyword("start".into()));
         }
         "thead" | "tbody" | "tfoot" => {
             values.insert("display".into(), Value::Keyword("table-row-group".into()));
@@ -207,8 +207,10 @@ pub(super) fn default_values(document: &Document, node_id: NodeId) -> PropertyMa
             // but UA stylesheets add bold weight + centered text so a header
             // row stands out without author CSS. Author rules still win.
             values.insert("display".into(), Value::Keyword("table-cell".into()));
+            // The centring gives way to an alignment inherited from the table
+            // (`table { text-align: left }`): see `TH_ALIGN`.
             values.insert("font-weight".into(), Value::Keyword("bold".into()));
-            values.insert("text-align".into(), Value::Keyword("center".into()));
+            values.insert("text-align".into(), Value::Keyword(super::TH_ALIGN.into()));
         }
         // Real browsers give `<pre>` `white-space: pre`, a monospace font,
         // and a small vertical margin. Without these UA defaults a code

@@ -216,3 +216,27 @@ fn how_much_of_a_frame_can_show() {
         Some((150.0, 80.0))
     );
 }
+
+#[test]
+fn a_frame_beside_a_float_paints_once_and_where_a_picture_would_be() {
+    const CSS: &str = ".f { float: left; width: 100px; height: 50px; } \
+         iframe { border: 0; width: 60px; height: 30px; }";
+    for (style, corner) in [
+        ("", (100.0, 0.0)),
+        ("display: block", (100.0, 0.0)),
+        ("float: left", (100.0, 0.0)),
+        ("float: right", (340.0, 0.0)),
+        // No room beside the float.
+        ("display: block; width: 100%", (0.0, 50.0)),
+        ("display: block; clear: both", (0.0, 50.0)),
+    ] {
+        for (before, after) in [("", ""), ("<div>", "</div>")] {
+            let body =
+                format!(r#"{before}<div class="f"></div>{after}<iframe style="{style}"></iframe>"#);
+            let slots = slots(&display_list(&body, CSS));
+            assert_eq!(slots.len(), 1, "{body}");
+            let rect = slots[0].rect();
+            assert_eq!((rect.x, rect.y), corner, "{body}");
+        }
+    }
+}
