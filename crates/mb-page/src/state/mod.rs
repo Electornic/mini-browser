@@ -1151,7 +1151,9 @@ const CARET_BLINK_MS: u64 = 500;
 
 // Font system now lives in `mb-render::font_system`; re-export the public
 // helpers so `state::install_fonts` etc. remain valid call sites.
-pub use mb_render::font_system::{install_fonts, shared_font_system, shared_swash_cache};
+pub use mb_render::font_system::{
+    font_file_families, install_fonts, installed_families, shared_font_system, shared_swash_cache,
+};
 
 #[cfg(test)]
 mod tests;

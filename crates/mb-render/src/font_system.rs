@@ -37,6 +37,34 @@ pub fn fonts_key() -> u64 {
         .unwrap_or(0)
 }
 
+/// Every family name the installed fonts go by (a face can have several).
+/// Empty before the first install. Read by the compat probe only.
+pub fn installed_families() -> Vec<String> {
+    let Some(Ok(fs)) = shared_font_system().map(Mutex::lock) else {
+        return Vec::new();
+    };
+    families(fs.db())
+}
+
+/// The family names written inside one font file; empty when it isn't a
+/// font fontdb reads. Read by the compat probe only — a page asks for a
+/// font by its `@font-face` name, which need not be one of these.
+pub fn font_file_families(data: &[u8]) -> Vec<String> {
+    let mut db = cosmic_text::fontdb::Database::new();
+    db.load_font_data(data.to_vec());
+    families(&db)
+}
+
+fn families(db: &cosmic_text::fontdb::Database) -> Vec<String> {
+    let mut names: Vec<String> = db
+        .faces()
+        .flat_map(|face| face.families.iter().map(|(name, _)| name.clone()))
+        .collect();
+    names.sort();
+    names.dedup();
+    names
+}
+
 // Loads `font_data` (web fonts the page declared) plus the macOS system
 // fallbacks (one proportional, one monospace) into the shared cosmic-text
 // `FontSystem` and rebuilds its swash glyph cache. `main` calls this at
@@ -188,6 +216,21 @@ fn share_system_font_files(db: &mut cosmic_text::fontdb::Database) -> usize {
 mod tests {
     use super::*;
     use cosmic_text::fontdb::{Database, Source};
+
+    #[test]
+    fn a_font_file_names_its_families_and_other_bytes_name_none() {
+        assert!(font_file_families(b"not a font").is_empty());
+        let mut db = Database::new();
+        db.load_system_fonts();
+        // No font on the host: nothing more to check.
+        let Some((path, name)) = db.faces().find_map(|face| match &face.source {
+            Source::File(path) => Some((path.clone(), face.families[0].0.clone())),
+            _ => None,
+        }) else {
+            return;
+        };
+        assert!(font_file_families(&std::fs::read(path).unwrap()).contains(&name));
+    }
 
     #[test]
     fn system_font_files_are_mapped_once_and_others_left_alone() {

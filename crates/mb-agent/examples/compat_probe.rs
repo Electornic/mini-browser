@@ -26,6 +26,8 @@
 //   overlap.txt      round 7 0c: pairs of painted text boxes that overlap,
 //                    by kind (size0 / dup / stack / other), every pair
 //                    listed
+//   fonts.txt        docs/font-family.md: the page's @font-face rules, and
+//                    how much text each kind of `font-family` name covers
 //
 // The optional third argument is the site's expected controls from
 // scripts/compat-sites.tsv; each `role:substring` must match some element
@@ -67,6 +69,9 @@ mod shadow_probe;
 #[path = "compat_support/overlap.rs"]
 mod overlap;
 // 10th survey: APIs the page's scripts name, media/frame elements.
+#[allow(dead_code)] // shared with tests/compat_fonts.rs
+#[path = "compat_support/fonts.rs"]
+mod fonts;
 #[path = "compat_support/platform_refs.rs"]
 mod platform_refs;
 use css_report::*;
@@ -230,16 +235,28 @@ fn main() {
     });
     // Step 3 P (3a): rendered elements whose computed `display` is
     // `contents` (outside `display: none` subtrees).
-    let display_contents = document.roots().last().map_or(0, |&root| {
-        let styled = style::style_tree_with_state(
-            &document,
-            root,
-            &state.parsed_stylesheets,
-            style::InteractionState::default(),
-            &css::media::MediaContext::new(media_ctx.0, media_ctx.1),
-        );
-        count_display_contents(&styled)
-    });
+    let (display_contents, font_lists) =
+        document
+            .roots()
+            .last()
+            .map_or_else(Default::default, |&root| {
+                let styled = style::style_tree_with_state(
+                    &document,
+                    root,
+                    &state.parsed_stylesheets,
+                    style::InteractionState::default(),
+                    &css::media::MediaContext::new(media_ctx.0, media_ctx.1),
+                );
+                (
+                    count_display_contents(&styled),
+                    fonts::text_by_list(&styled),
+                )
+            });
+    write(
+        &out,
+        "fonts.txt",
+        &font_report(state, &inline_css, &font_lists),
+    );
     let mut css_report = css_drops(
         &state.stylesheet,
         &inline_css,
@@ -1126,6 +1143,38 @@ fn closed_details(document: &Document, whole: &Observation) -> ClosedDetails {
         }
     }
     out
+}
+
+/// `fonts.txt` (docs/font-family.md): the names the page's text asks for
+/// against its `@font-face` rules and the installed fonts.
+fn font_report(
+    state: &mb_page::state::BrowserState,
+    inline_css: &str,
+    lists: &BTreeMap<Vec<String>, usize>,
+) -> String {
+    let mut sheets: Vec<_> = state.link_sheets.iter().collect();
+    sheets.sort();
+    let mut faces: Vec<_> = sheets
+        .iter()
+        .flat_map(|(sheet, css)| {
+            let mut faces = fonts::faces(css, false);
+            for face in &mut faces {
+                face.note_address(sheet, state.current_url.as_ref());
+            }
+            faces
+        })
+        .collect();
+    faces.extend(fonts::faces(inline_css, true));
+    let known = fonts::Known {
+        faces,
+        page: state
+            .font_data
+            .iter()
+            .flat_map(|file| mb_page::state::font_file_families(file))
+            .collect(),
+        installed: mb_page::state::installed_families(),
+    };
+    fonts::render(&known, lists)
 }
 
 /// Step 3 P: styled elements with `display: contents`, not counting

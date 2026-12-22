@@ -38,3 +38,4 @@
 ### Font System
 - `font_system::shared_font_system()` 가 `None` 이면 unit test 환경 — `font_size * 0.75` fallback 으로 토이 측정.
 - `install_fonts()` 가 SwashCache 도 같이 재생성 — 글리프 캐시 키가 FontSystem 의 font id 에 의존하므로.
+- **페이지 글꼴은 그 페이지의 첫 배치보다 한 프레임 늦게 설치된다**(`sync_fonts` 는 프레임을 시작할 때, 문서는 프레임 안에서 내려앉음). 뷰 캐시 열쇠에 글꼴이 없어 첫 배치가 그대로 남는다. 지금은 웹 글꼴이 대체 글자에만 쓰여 거의 안 보인다 — 글꼴 이름을 켜기 전에 고칠 것([font-family.md](../font-family.md)).
