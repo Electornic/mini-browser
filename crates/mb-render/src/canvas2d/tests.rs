@@ -181,6 +181,24 @@ fn an_opaque_canvas_is_black_where_nothing_is_drawn() {
     canvas.clear_rect(0.0, 0.0, 2.0, 4.0);
     assert_eq!(pixel(canvas, 0, 0), [0, 0, 0, 255]);
     assert_eq!(pixel(canvas, 3, 0), [255, 0, 0, 255]);
+    // Nor does compositing that takes alpha away leave it clear.
+    for op in ["destination-out", "xor", "source-in", "clear", "copy"] {
+        canvas.state.op = CompositeOp::parse(op).unwrap();
+        canvas.state.alpha = 0.5;
+        canvas.fill_rect(0.0, 0.0, 4.0, 2.0);
+        assert_eq!(pixel(canvas, 0, 0)[3], 255, "{op}");
+        assert_eq!(pixel(canvas, 3, 3)[3], 255, "{op}");
+    }
+}
+
+#[test]
+fn pixels_are_read_from_as_far_off_as_a_page_can_ask() {
+    let mut store = store(4, 4);
+    let canvas = store.surface(node()).unwrap();
+    canvas.fill_rect(0.0, 0.0, 4.0, 4.0);
+    for far in [i64::MIN, i64::MIN + 1, i64::MAX] {
+        assert_eq!(pixel(canvas, far, far), [0; 4]);
+    }
 }
 
 #[test]

@@ -54,6 +54,7 @@
     // limit, `canvas::MAX_CANVAS_PIXELS`); past it the call throws like
     // Chrome's out-of-memory path (robustness rule).
     var MAX_IMAGE_PIXELS = 16777216;
+    var MAX_LONG = 2147483647;
 
     var FILL = 0, STROKE = 1, CLIP = 2, CLEAR = 2;
     var WIDTH = 0, MITER = 1, DASH_OFFSET = 2, ALPHA = 3;
@@ -573,9 +574,12 @@
         if (!isFiniteFn(x) || !isFiniteFn(y)) throw new TypeErrorCtor(failed('getImageData') + 'The provided double value is non-finite.');
         var w = side(sw, 'width', 'getImageData'), h = side(sh, 'height', 'getImageData');
         checkPixels(w, h);
+        x = mathTrunc(x);
+        y = mathTrunc(y);
+        if (mathAbs(x) > MAX_LONG || mathAbs(y) > MAX_LONG) throw new TypeErrorCtor(failed('getImageData') + "Value is outside the 'long' value range.");
         // A negative size reaches back from (sx, sy).
-        x = mathTrunc(x) - (+sw < 0 ? w : 0);
-        y = mathTrunc(y) - (+sh < 0 ? h : 0);
+        x = x - (+sw < 0 ? w : 0);
+        y = y - (+sh < 0 ? h : 0);
         return imageData(w, h, readPixels(st.id, x, y, w, h));
     });
     method(ctxProto, 'createImageData', function createImageData(a, b) {
@@ -633,7 +637,6 @@
     // HTML "rules for parsing non-negative integers", the reflected
     // `unsigned long` with a default (`canvas::canvas_size` reads the same).
     var LEADING_INT = /^[\t\n\f\r ]*\+?([0-9]+)/;
-    var MAX_LONG = 2147483647;
     function dimension(name, fallback) {
         accessor(canvasProto, name, function () {
             var raw = getAttr(this._nodeId, name);

@@ -252,3 +252,20 @@ fn a_new_document_starts_with_no_bitmaps() {
     assert!(canvases(&commands)[0].bitmap.is_none());
     assert_eq!(pixel(&commands, 10, 10), WHITE);
 }
+
+#[test]
+fn reading_pixels_from_out_of_range_throws_and_the_page_goes_on() {
+    let mut browser = page(
+        "<canvas id='c'></canvas><script>\
+         var x = document.getElementById('c').getContext('2d'); x.fillRect(0, 0, 9, 9);\
+         function read(at) { try { return x.getImageData(at, 0, -1, 1).data[3]; }\
+                             catch (e) { return e.name; } }</script>",
+    );
+    assert_eq!(
+        run(
+            &mut browser,
+            "[read(-1e20), read(3e9), read(-2147483647), read(4)].join()"
+        ),
+        r#""TypeError,TypeError,0,255""#
+    );
+}
