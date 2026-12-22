@@ -235,12 +235,12 @@ impl Known {
                 .faces
                 .iter()
                 .filter(|face| same_name(&face.family, name))
+                // Nothing to load and nothing on the machine: as if the
+                // rule weren't there.
+                .filter(|face| face.sources.iter().any(|s| s != "local") || self.is_local(face))
                 .collect();
             let leads = if !declared.is_empty() {
-                if declared
-                    .iter()
-                    .any(|face| face.local.iter().any(|name| self.has_local(name)))
-                {
+                if declared.iter().any(|face| self.is_local(face)) {
                     Leads::PageLocal
                 } else if declared.iter().all(|face| face.fetched.is_none()) {
                     Leads::PageNotFetched
@@ -263,6 +263,10 @@ impl Known {
         (Leads::Nothing, "")
     }
 
+    fn is_local(&self, face: &Face) -> bool {
+        face.local.iter().any(|name| self.has_local(name))
+    }
+
     /// Whether `local(name)` finds a face of the machine. CSS matches the
     /// full name or the PostScript name; the font database keeps only the
     /// second, so both are compared without spaces and hyphens (`Fira Sans
@@ -281,22 +285,63 @@ fn same_name(a: &str, b: &str) -> bool {
     a.to_lowercase() == b.to_lowercase()
 }
 
-/// How many characters (white space left out) each `font-family` list
-/// covers, in the elements that have a box.
-pub fn text_by_list(root: &StyledNode) -> BTreeMap<Vec<String>, usize> {
-    let mut lists = BTreeMap::new();
+/// Characters, white space left out.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Chars {
+    pub all: usize,
+    /// Those that are Hangul, kana or Han. A Latin font has none of them, so
+    /// Chrome paints them in a later name of the list, or in a fallback.
+    pub cjk: usize,
+}
+
+impl Chars {
+    fn of(text: &str) -> Self {
+        let mut chars = Self::default();
+        for c in text.chars().filter(|c| !c.is_whitespace()) {
+            chars.all += 1;
+            chars.cjk += usize::from(is_cjk(c));
+        }
+        chars
+    }
+
+    fn add(&mut self, other: Self) {
+        self.all += other.all;
+        self.cjk += other.cjk;
+    }
+}
+
+fn is_cjk(c: char) -> bool {
+    matches!(c,
+        '\u{1100}'..='\u{11ff}' // Hangul Jamo
+        | '\u{2e80}'..='\u{9fff}' // radicals, CJK marks, kana, Han
+        | '\u{a960}'..='\u{a97f}' // Hangul Jamo Extended-A
+        | '\u{ac00}'..='\u{d7ff}' // Hangul
+        | '\u{f900}'..='\u{faff}' // Han compatibility
+        | '\u{ff00}'..='\u{ffef}' // full and half width
+        | '\u{20000}'..='\u{3ffff}' // Han extensions
+    )
+}
+
+/// How much text each `font-family` list covers, `::before` and `::after`
+/// with it, in the elements that have a box.
+pub fn text_by_list(root: &StyledNode) -> BTreeMap<Vec<String>, Chars> {
+    let mut lists: BTreeMap<_, Chars> = BTreeMap::new();
     let mut stack = vec![root];
     while let Some(node) = stack.pop() {
         if matches!(node.value("display"), Some(Value::Keyword(k)) if k == "none") {
             continue;
         }
         if let NodeType::Text(text) = &node.node_type {
-            let chars = text.chars().filter(|c| !c.is_whitespace()).count();
-            if chars > 0 {
-                *lists.entry(list_of(node)).or_insert(0) += chars;
+            let chars = Chars::of(text);
+            if chars.all > 0 {
+                lists.entry(list_of(node)).or_default().add(chars);
             }
         }
         stack.extend(node.children.iter());
+        // Layout puts these among the children; here they stand apart.
+        if let Some(generated) = &node.generated {
+            stack.extend(generated.before_box.iter().chain(&generated.after_box));
+        }
     }
     lists
 }
@@ -309,18 +354,27 @@ fn list_of(node: &StyledNode) -> Vec<String> {
     }
 }
 
-/// `fonts.txt`: a line to add up over sites, then the rules, the loaded
-/// files' names and the lists by how much text they cover.
-pub fn render(known: &Known, lists: &BTreeMap<Vec<String>, usize>) -> String {
-    let mut by_lead: BTreeMap<Leads, usize> = BTreeMap::new();
+/// `fonts.txt`: two lines to add up over sites (all characters, then the
+/// CJK ones among them), then the rules, the loaded files' names and the
+/// lists by how much text they cover.
+pub fn render(known: &Known, lists: &BTreeMap<Vec<String>, Chars>) -> String {
+    let mut total = Chars::default();
+    let mut by_lead: BTreeMap<Leads, Chars> = BTreeMap::new();
     for (list, chars) in lists {
-        *by_lead.entry(known.leads(list).0).or_insert(0) += chars;
+        total.add(*chars);
+        by_lead.entry(known.leads(list).0).or_default().add(*chars);
     }
-    let mut out = format!("fonts\tchars={}", lists.values().sum::<usize>());
-    for (lead, label) in LEADS {
-        let _ = write!(out, "\t{label}={}", by_lead.get(&lead).unwrap_or(&0));
-    }
-    out.push_str("\n\n=== @font-face (where, name, file asked for, sources) ===\n");
+    let mut out = String::new();
+    let mut line = |name: &str, count: fn(&Chars) -> usize| {
+        let _ = write!(out, "{name}\tchars={}", count(&total));
+        for (lead, label) in LEADS {
+            let _ = write!(out, "\t{label}={}", by_lead.get(&lead).map_or(0, count));
+        }
+        out.push('\n');
+    };
+    line("fonts", |chars| chars.all);
+    line("cjk", |chars| chars.cjk);
+    out.push_str("\n=== @font-face (where, name, file asked for, sources) ===\n");
     for face in &known.faces {
         let _ = writeln!(
             out,
@@ -339,7 +393,7 @@ pub fn render(known: &Known, lists: &BTreeMap<Vec<String>, usize>) -> String {
     for name in &known.page {
         let _ = writeln!(out, "{name}");
     }
-    out.push_str("\n=== font-family lists (chars, leads to, name, list) ===\n");
+    out.push_str("\n=== font-family lists (chars, cjk, leads to, name, list) ===\n");
     let mut rows: Vec<_> = lists.iter().collect();
     rows.sort_by(|a, b| b.1.cmp(a.1).then(a.0.cmp(b.0)));
     for (list, chars) in rows {
@@ -348,7 +402,13 @@ pub fn render(known: &Known, lists: &BTreeMap<Vec<String>, usize>) -> String {
             .iter()
             .find(|(l, _)| *l == lead)
             .map_or("", |(_, label)| label);
-        let _ = writeln!(out, "{chars}\t{label}\t{name}\t{}", list.join(", "));
+        let _ = writeln!(
+            out,
+            "{}\t{}\t{label}\t{name}\t{}",
+            chars.all,
+            chars.cjk,
+            list.join(", ")
+        );
     }
     out
 }

@@ -1150,7 +1150,7 @@ fn closed_details(document: &Document, whole: &Observation) -> ClosedDetails {
 fn font_report(
     state: &mb_page::state::BrowserState,
     inline_css: &str,
-    lists: &BTreeMap<Vec<String>, usize>,
+    lists: &BTreeMap<Vec<String>, fonts::Chars>,
 ) -> String {
     // What the engine asked for, from the cache: `current_url` may have
     // moved since (`history.replaceState`).

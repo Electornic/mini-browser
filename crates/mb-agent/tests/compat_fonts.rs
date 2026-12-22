@@ -5,7 +5,7 @@
 #[path = "../examples/compat_support/fonts.rs"]
 mod fonts;
 
-use fonts::{Known, Leads, Sheet, faces, render, text_by_list};
+use fonts::{Chars, Known, Leads, Sheet, faces, render, text_by_list};
 use mb_page::{css, html, net::Url, style};
 
 const LINKED: &str = r#"
@@ -98,16 +98,22 @@ fn a_rule_whose_local_font_the_machine_has_needs_no_file() {
     ] {
         assert_eq!(leads(src), Leads::PageNotFetched, "{src}");
     }
+    // Only `local()`: without that font the list goes on.
+    assert_eq!(leads("local(Fira Sans)"), Leads::Nothing);
+    assert_eq!(leads("local(FiraSans-Medium)"), Leads::PageLocal);
 }
 
 #[test]
 fn text_is_counted_under_the_list_it_inherits() {
     let document = html::parse(
-        "<html><body><p>one two</p><p class=i>abc<b>de</b></p><p class=h>gone</p></body></html>",
+        "<html><body><p>one 둘は三</p><p class=i>abc<b>de</b></p><p class=h>gone</p><p class=g></p></body></html>",
     )
     .unwrap();
-    let sheet =
-        css::parse("body{font-family:Arial} .i{font-family:Icons,serif} .h{display:none}").unwrap();
+    let sheet = css::parse(
+        "body{font-family:Arial} .i{font-family:Icons,serif} .h{display:none}
+         .g::before{content:'xy';font-family:Icons} .g::after{content:'z'}",
+    )
+    .unwrap();
     let root = *document.roots().last().unwrap();
     let styled = style::style_tree_with_state(
         &document,
@@ -117,13 +123,16 @@ fn text_is_counted_under_the_list_it_inherits() {
         &css::media::MediaContext::new(800.0, 600.0),
     );
     let lists = text_by_list(&styled);
-    assert_eq!(lists.get(&list(&["Arial"])), Some(&6));
-    assert_eq!(lists.get(&list(&["Icons", "serif"])), Some(&5));
-    assert_eq!(lists.len(), 2);
+    let chars = |all, cjk| Some(Chars { all, cjk });
+    assert_eq!(lists.get(&list(&["Arial"])).copied(), chars(7, 3));
+    assert_eq!(lists.get(&list(&["Icons", "serif"])).copied(), chars(5, 0));
+    assert_eq!(lists.get(&list(&["Icons"])).copied(), chars(2, 0));
+    assert_eq!(lists.len(), 3);
     let text = render(&known(), &lists);
     assert!(
         text.starts_with(
-            "fonts\tchars=11\tpage-local=0\tpage=0\tpage-other-name=5\tpage-wrong-address=0\tpage-not-fetched=0\tsystem=6\tgeneric=0\tnothing=0\n"
+            "fonts\tchars=14\tpage-local=0\tpage=0\tpage-other-name=7\tpage-wrong-address=0\tpage-not-fetched=0\tsystem=7\tgeneric=0\tnothing=0\n\
+             cjk\tchars=3\tpage-local=0\tpage=0\tpage-other-name=0\tpage-wrong-address=0\tpage-not-fetched=0\tsystem=3\tgeneric=0\tnothing=0\n"
         ),
         "{text}"
     );
