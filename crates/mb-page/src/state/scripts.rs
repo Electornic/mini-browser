@@ -64,13 +64,17 @@ impl BrowserState {
         // script wrote goes in right after it, and its scripts run next.
         let mut queue: std::collections::VecDeque<ScriptSource> = blocking.into();
         let mut written = 0usize;
+        // Written external classics: `load` after they ran (`true`) or
+        // `error` in their place when the fetch failed (`false`) — Codex
+        // #64 (the parsed ones get neither yet).
+        let mut events: HashMap<NodeId, bool> = HashMap::new();
         while let Some(script) = queue.pop_front() {
             let node = script.node;
             let classic = script.kind == ScriptKind::Classic;
-            if classic {
+            if classic && events.get(&node) != Some(&false) {
                 self.js.open_document_write(node);
             }
-            self.run_document_script(script);
+            self.run_parsed_script(script, &events);
             if !classic {
                 continue;
             }
@@ -78,7 +82,7 @@ impl BrowserState {
                 continue;
             };
             let mut now = Vec::new();
-            for script in self.insert_written(node, &html, &page_url, &mut written) {
+            for script in self.insert_written(node, &html, &page_url, &mut written, &mut events) {
                 match script.timing {
                     ScriptTiming::Blocking => now.push(script),
                     ScriptTiming::Async => async_scripts.push(script),
@@ -104,7 +108,7 @@ impl BrowserState {
         self.indicate_fragment();
         self.set_ready_state("interactive");
         for script in async_scripts.into_iter().chain(deferred) {
-            self.run_document_script(script);
+            self.run_parsed_script(script, &events);
         }
         // `DOMContentLoaded` fires on document (and bubbles to window),
         // `load` on window.
@@ -137,6 +141,7 @@ impl BrowserState {
         html: &str,
         page_url: &str,
         written: &mut usize,
+        events: &mut HashMap<NodeId, bool>,
     ) -> Vec<ScriptSource> {
         const MAX_WRITES: usize = 1_000;
         if *written >= MAX_WRITES {
@@ -233,6 +238,24 @@ impl BrowserState {
                     &mut sources,
                 );
             }
+            // An external classic whose body didn't come: a stand-in that
+            // fires `error` where it would have run.
+            for (node, src, timing) in written_externals(&document, &roots) {
+                let arrived = self.external_scripts.contains_key(&src);
+                events.insert(node, arrived);
+                if !arrived {
+                    sources.push(ScriptSource {
+                        source: String::new(),
+                        url: src,
+                        node,
+                        kind: ScriptKind::Classic,
+                        nomodule: false,
+                        timing,
+                    });
+                }
+            }
+            let order = tree_positions(&document);
+            sources.sort_by_key(|s| order.get(&s.node).copied().unwrap_or(usize::MAX));
         }
         // Their own labels: the document's `#inline-n` / `#data-n` /
         // `#module-n` count only the parsed ones.
@@ -246,6 +269,20 @@ impl BrowserState {
             source.url = format!("{page}#written-{}-{n}", *written - 1);
         }
         sources
+    }
+
+    /// A document script, with the `load` / `error` a written external
+    /// one gets (`events` — `document.write`).
+    fn run_parsed_script(&mut self, script: ScriptSource, events: &HashMap<NodeId, bool>) {
+        let node = script.node;
+        match events.get(&node) {
+            Some(false) => self.js.settle_script(node, false),
+            Some(true) => {
+                self.run_document_script(script);
+                self.js.settle_script(node, true);
+            }
+            None => self.run_document_script(script),
+        }
     }
 
     /// Readiness `complete` and the window's `load` — at the end of
@@ -562,6 +599,36 @@ pub(super) fn collect_script_sources(
     for child in &node.children {
         collect_script_sources(document, *child, externals, page_url, inline_counter, out);
     }
+}
+
+/// The external classic scripts (not `data:`, not `nomodule`) under
+/// `roots`, tree order: element, raw `src`, timing.
+fn written_externals(
+    document: &dom::Document,
+    roots: &[NodeId],
+) -> Vec<(NodeId, String, ScriptTiming)> {
+    let mut out = Vec::new();
+    let mut stack: Vec<NodeId> = roots.iter().rev().copied().collect();
+    while let Some(id) = stack.pop() {
+        let Some(node) = document.get(id) else {
+            continue;
+        };
+        if let NodeType::Element(elem) = &node.node_type {
+            if elem.tag_name.eq_ignore_ascii_case("script") {
+                let type_attr = elem.attributes.get("type").map(String::as_str);
+                if let Some(src) = elem.attributes.get("src")
+                    && is_classic_script_type(type_attr)
+                    && !elem.attributes.contains_key("nomodule")
+                    && data_script_body(src).is_none()
+                {
+                    out.push((id, src.clone(), ScriptTiming::of_classic(elem)));
+                }
+                continue;
+            }
+            stack.extend(node.children.iter().rev().copied());
+        }
+    }
+    out
 }
 
 /// Each node's place in tree order (`document.write` keeps the `async` /

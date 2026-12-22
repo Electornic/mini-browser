@@ -2189,3 +2189,18 @@ fn written_markup_parses_in_place_with_handlers_custom_elements_and_defer_order(
         "\"x-w connected clicked TBODY 1 d1 d2\""
     );
 }
+
+#[test]
+fn written_external_scripts_fire_load_and_error() {
+    // Loaders that start from `onload` or recover in `onerror` (Codex #64):
+    // a written external script gets `load` after it ran, one whose body
+    // didn't come gets `error` where it would have run.
+    let mut browser = page_with_scripts(
+        "<html><head><script>var log = [];\
+         document.write('<script src=\"ok.js\" onload=\"log.push(&quot;load&quot;)\"></scr' + 'ipt>'\
+           + '<script src=\"gone.js\" onerror=\"log.push(&quot;error&quot;)\"></scr' + 'ipt>');</script>\
+         <script>log.push('next');</script></head><body></body></html>",
+        &[("ok.js", "log.push('ok');")],
+    );
+    assert_eq!(log_of(&mut browser), "\"ok load error next\"");
+}
