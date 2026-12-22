@@ -1,4 +1,4 @@
-# WPT reftest expectations — scripts/wpt-reftest.sh update wpt-floats (WPT 74846a081d792ea143b2ec6861b4f4e2abed79ca).
+# WPT reftest expectations — scripts/wpt-reftest.sh update wpt-table-cells (WPT 74846a081d792ea143b2ec6861b4f4e2abed79ca).
 # path<TAB>status. Regenerate with update, never by hand (docs/wpt-reftest.md).
 css/css-flexbox/abspos/abspos-autopos-htb-ltr.html	PASS
 css/css-flexbox/abspos/abspos-autopos-htb-rtl.html	PASS
@@ -667,7 +667,7 @@ css/css-flexbox/flexbox_flex-0-N-N-shrink.html	PASS
 css/css-flexbox/flexbox_flex-0-N-N.html	PASS
 css/css-flexbox/flexbox_flex-0-N-Npercent-shrink.html	PASS
 css/css-flexbox/flexbox_flex-0-N-Npercent.html	PASS
-css/css-flexbox/flexbox_flex-0-N-auto-shrink.html	FAIL
+css/css-flexbox/flexbox_flex-0-N-auto-shrink.html	PASS
 css/css-flexbox/flexbox_flex-0-N-auto.html	PASS
 css/css-flexbox/flexbox_flex-0-N.html	FAIL
 css/css-flexbox/flexbox_flex-0-auto.html	PASS
@@ -1082,7 +1082,7 @@ css/CSS2/box-display/containing-block-026.xht	PASS
 css/CSS2/box-display/containing-block-027.xht	PASS
 css/CSS2/box-display/containing-block-028.xht	FAIL
 css/CSS2/box-display/containing-block-029.xht	FAIL
-css/CSS2/box-display/containing-block-030.xht	FAIL
+css/CSS2/box-display/containing-block-030.xht	PASS
 css/CSS2/box-display/delete-block-in-inlines-beginning-001.xht	PASS
 css/CSS2/box-display/delete-block-in-inlines-end-001.xht	PASS
 css/CSS2/box-display/delete-block-in-inlines-middle-001.xht	PASS
@@ -1096,15 +1096,15 @@ css/CSS2/box-display/descendant-display-override-001.xht	PASS
 css/CSS2/box-display/display-001.xht	PASS
 css/CSS2/box-display/display-002.xht	PASS
 css/CSS2/box-display/display-005.xht	PASS
-css/CSS2/box-display/display-006.xht	FAIL
+css/CSS2/box-display/display-006.xht	PASS
 css/CSS2/box-display/display-007.xht	FAIL
 css/CSS2/box-display/display-008.xht	FAIL
 css/CSS2/box-display/display-009.xht	FAIL
 css/CSS2/box-display/display-010.xht	FAIL
-css/CSS2/box-display/display-011.xht	FAIL
+css/CSS2/box-display/display-011.xht	PASS
 css/CSS2/box-display/display-012.xht	FAIL
 css/CSS2/box-display/display-013.xht	FAIL
-css/CSS2/box-display/display-014.xht	FAIL
+css/CSS2/box-display/display-014.xht	PASS
 css/CSS2/box-display/display-015.xht	FAIL
 css/CSS2/box-display/display-016.xht	PASS
 css/CSS2/box-display/display-017.xht	PASS
@@ -1216,22 +1216,22 @@ css/CSS2/floats/floats-rule3-outside-right-001.xht	PASS
 css/CSS2/floats/floats-rule3-outside-right-002.xht	FAIL
 css/CSS2/floats/floats-rule7-outside-left-001.xht	FAIL
 css/CSS2/floats/floats-rule7-outside-right-001.xht	FAIL
-css/CSS2/floats/floats-wrap-bfc-001-left-overflow.xht	FAIL
+css/CSS2/floats/floats-wrap-bfc-001-left-overflow.xht	PASS
 css/CSS2/floats/floats-wrap-bfc-001-left-table.xht	FAIL
-css/CSS2/floats/floats-wrap-bfc-001-right-overflow.xht	FAIL
+css/CSS2/floats/floats-wrap-bfc-001-right-overflow.xht	PASS
 css/CSS2/floats/floats-wrap-bfc-001-right-table.xht	FAIL
-css/CSS2/floats/floats-wrap-bfc-002-left-overflow.xht	FAIL
-css/CSS2/floats/floats-wrap-bfc-002-left-table.xht	FAIL
-css/CSS2/floats/floats-wrap-bfc-002-right-overflow.xht	FAIL
-css/CSS2/floats/floats-wrap-bfc-002-right-table.xht	FAIL
-css/CSS2/floats/floats-wrap-bfc-003-left-overflow.xht	FAIL
+css/CSS2/floats/floats-wrap-bfc-002-left-overflow.xht	PASS
+css/CSS2/floats/floats-wrap-bfc-002-left-table.xht	PASS
+css/CSS2/floats/floats-wrap-bfc-002-right-overflow.xht	PASS
+css/CSS2/floats/floats-wrap-bfc-002-right-table.xht	PASS
+css/CSS2/floats/floats-wrap-bfc-003-left-overflow.xht	PASS
 css/CSS2/floats/floats-wrap-bfc-003-left-table.xht	FAIL
-css/CSS2/floats/floats-wrap-bfc-003-right-overflow.xht	FAIL
+css/CSS2/floats/floats-wrap-bfc-003-right-overflow.xht	PASS
 css/CSS2/floats/floats-wrap-bfc-003-right-table.xht	FAIL
 css/CSS2/floats/floats-wrap-bfc-004.xht	FAIL
-css/CSS2/floats/floats-wrap-bfc-005.xht	FAIL
+css/CSS2/floats/floats-wrap-bfc-005.xht	PASS
 css/CSS2/floats/floats-wrap-bfc-006.xht	FAIL
-css/CSS2/floats/floats-wrap-bfc-007.xht	FAIL
+css/CSS2/floats/floats-wrap-bfc-007.xht	PASS
 css/CSS2/floats/floats-wrap-bfc-008.html	PASS
 css/CSS2/floats/floats-wrap-bfc-outside-001.xht	PASS
 css/CSS2/floats/floats-wrap-bfc-with-margin-001.html	FAIL

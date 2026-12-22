@@ -438,3 +438,13 @@ fn taller_text_that_goes_to_the_next_line_does_not_move_the_line_it_left() {
     assert_eq!((lines[0].1.x, lines[0].1.y), (0.0, 0.0), "{lines:?}");
     assert!(lines[1].1.y >= LINE, "{lines:?}");
 }
+
+#[test]
+fn a_space_past_a_full_line_hangs_and_makes_no_line() {
+    let layout = lay_out(
+        "<div id=d><b id=a></b> <b id=b></b> </div>",
+        "#d { width: 200px; } b { display: inline-block; width: 200px; height: 20px; }",
+    );
+    assert_eq!(rects(&layout, "b")[0].y, 20.0);
+    assert_eq!(rects(&layout, "d")[0].height, 40.0);
+}

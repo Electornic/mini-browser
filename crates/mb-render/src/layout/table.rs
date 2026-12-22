@@ -19,16 +19,13 @@
 
 use crate::{css::Value, dom::NodeType, style::StyledNode};
 
-use super::block::layout_node;
 use super::inline::{
-    BlockChild, group_block_children, layout_inline_block_node, measure_inline_text,
-    text_never_wraps,
+    BlockChild, group_block_children, layout_flex_item_at_width, layout_inline_block_node,
+    measure_inline_text, text_never_wraps,
 };
 use super::{
-    Dimensions, LayoutBox, Rect, clamp_height, collapsed_text, container_box_type,
-    content_width_value, definite_height, edge_sizes, intrinsic_height, intrinsic_width,
-    is_display_none, is_layout_whitespace_text, is_out_of_flow, length_like, length_value,
-    outer_rect, with_containing_block_height, with_intrinsic_probe,
+    LayoutBox, collapsed_text, content_width_value, edge_sizes, intrinsic_width, is_display_none,
+    is_out_of_flow, length_like, length_value, outer_rect, with_intrinsic_probe,
 };
 
 // Per-table call counters/accumulators. thread_local because layout is
@@ -473,63 +470,17 @@ fn layout_table_cell(cell: &StyledNode, x: f32, y: f32, cell_outer_width: f32) -
     // on the cell's `width` was a hint that fed column sizing in Pass C,
     // not a binding constraint here. Margins / borders / padding stay as
     // declared, and whatever space remains becomes the content width.
-    // Standard block dispatch handles whatever the cell holds (inline
-    // text, stacked block children, even a nested table).
     let margin = edge_sizes(cell, "margin", cell_outer_width);
     let padding = edge_sizes(cell, "padding", cell_outer_width);
     let border = edge_sizes(cell, "border", cell_outer_width);
     let horizontal_non_content =
         margin.left + margin.right + border.left + border.right + padding.left + padding.right;
     let content_width = (cell_outer_width - horizontal_non_content).max(0.0);
-    let content_x = x + margin.left + border.left + padding.left;
-    let content_y = y + margin.top + border.top + padding.top;
-
-    // Honour display:none on the cell's children before recursing — block
-    // flow does the same filter, so cells stay in step with the rest of
-    // the layout pipeline.
-    let own_height = definite_height(cell);
-    let (children, auto_content_height) = with_containing_block_height(own_height, || {
-        let mut child_cursor_y = content_y;
-        let mut children: Vec<LayoutBox> = Vec::new();
-        for child in &cell.children {
-            if is_display_none(child) {
-                continue;
-            }
-            // Inter-element whitespace text (preserved by the parser to keep
-            // inline runs spaced) would otherwise lay out as a font-size-tall
-            // full-width row inside the cell — a phantom block strip stacked
-            // above / below the real cell content. Block flow drops the same
-            // pattern for the same reason.
-            if is_layout_whitespace_text(child) {
-                continue;
-            }
-            children.push(layout_node(
-                child,
-                content_x,
-                &mut child_cursor_y,
-                content_width,
-            ));
-        }
-        (children, (child_cursor_y - content_y).max(0.0))
-    });
-    let content_height = own_height
-        .unwrap_or_else(|| clamp_height(cell, auto_content_height.max(intrinsic_height(cell))));
-
-    let result = LayoutBox {
-        box_type: container_box_type(cell),
-        dimensions: Dimensions {
-            content: Rect {
-                x: content_x,
-                y: content_y,
-                width: content_width,
-                height: content_height,
-            },
-            padding,
-            border,
-            margin,
-        },
-        children,
-    };
+    // A cell is a block container with a formatting context of its own
+    // (CSS 2.1 §17.5.3), as an inline-block is: the same content layout at
+    // the column's width. Its children used to be laid out one by one, a
+    // text node beside a `<b>` on a line of its own and floats stacked.
+    let result = layout_flex_item_at_width(cell, x, y, cell_outer_width, content_width);
     LAYOUT_CELL_NANOS.with(|n| n.set(n.get() + _t.elapsed().as_nanos() as u64));
     result
 }
@@ -854,5 +805,46 @@ mod tests {
             // Column max-content (across visible rows only) is 40, not 500.
             assert_eq!(cell.dimensions.content.width, 40.0);
         }
+    }
+
+    fn cell_children(html_source: &str, css_source: &str) -> (f32, Vec<(f32, f32)>) {
+        let layout = layout_tree(&styled_root(html_source, css_source), 400.0);
+        fn cell(b: &crate::layout::LayoutBox) -> Option<&crate::layout::LayoutBox> {
+            if crate::layout::box_styled_node(b).is_some_and(super::is_table_cell) {
+                return Some(b);
+            }
+            b.children.iter().find_map(cell)
+        }
+        let cell = cell(&layout).expect("a cell");
+        let corners = cell
+            .children
+            .iter()
+            .map(|b| (b.dimensions.content.x, b.dimensions.content.y))
+            .collect();
+        (cell.dimensions.content.height, corners)
+    }
+
+    #[test]
+    fn a_cells_inline_content_shares_its_lines() {
+        // Text and a `<b>` were laid out one by one, each on its own line.
+        let (height, corners) = cell_children(
+            "<table><tr><td>ab<b>cd</b>ef</td></tr></table>",
+            "table { display: table; width: 200px; border-spacing: 0 } tr { display: table-row } \
+             td { display: table-cell; line-height: 20px }",
+        );
+        assert_eq!(height, 20.0);
+        assert_eq!(corners, [(0.0, 0.0), (24.0, 0.0), (48.0, 0.0)]);
+    }
+
+    #[test]
+    fn a_cell_holds_its_floats_and_its_blocks_run_beside_them() {
+        let (height, corners) = cell_children(
+            r#"<table><tr><td><i class="f"></i><div class="own"></div></td></tr></table>"#,
+            "table { display: table; width: 200px; border-spacing: 0 } tr { display: table-row } \
+             td { display: table-cell } .f { float: left; width: 50px; height: 40px } \
+             .own { overflow: hidden; height: 10px }",
+        );
+        assert_eq!(height, 40.0);
+        assert_eq!(corners, [(0.0, 0.0), (50.0, 0.0)]);
     }
 }

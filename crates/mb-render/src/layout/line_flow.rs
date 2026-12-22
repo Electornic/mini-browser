@@ -508,6 +508,11 @@ impl<'a> Packer<'a> {
             if w <= room + FIT_EPSILON {
                 return self.push_text(node, (!whole).then_some(text), w);
             }
+            if self.has_content && collapsible_text(node) && text.trim_matches(' ').is_empty() {
+                // Only a space, past the line's end: it hangs there (CSS
+                // Text 3 §4.1.2) and makes no line of its own.
+                return self.push_text(node, (!whole).then_some(text), w);
+            }
             if !self.has_content && room >= self.width - FIT_EPSILON {
                 if !self.beside_floats() {
                     return self.wrap_from_line_start(node, text, whole);
