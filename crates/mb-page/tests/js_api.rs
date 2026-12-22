@@ -3617,3 +3617,45 @@ fn an_upgrading_constructor_can_make_other_custom_elements() {
     );
     assert!(console_errors(&browser).is_empty());
 }
+
+#[test]
+fn xhr_with_credentials_lets_jquery_reach_another_site() {
+    // ruliweb's jQuery ajax failed "No Transport": jQuery sends to another
+    // domain only when `"withCredentials" in xhr`. The flag is kept and
+    // checked as XHR says (settable before `send()` only), and it sends no
+    // cookie: the engine sends none with any request.
+    let (port, server) = record_requests(1);
+    let mut b = page_with_scripts(
+        &format!(
+            "<html><body><script src=\"jquery.js\"></script><script>\
+               var x = new XMLHttpRequest(), log = ['withCredentials' in x, x.withCredentials];\
+               x.withCredentials = 1; log.push(x.withCredentials);\
+               log.push($.support.cors);\
+               var result = 'pending';\
+               $.ajax({{ url: 'http://127.0.0.1:{port}/data', xhrFields: {{ withCredentials: true }},\
+                 success: function (d) {{ result = d; }},\
+                 error: function (j, s, e) {{ result = 'err:' + s + ':' + e; }} }});\
+               var y = new XMLHttpRequest(); y.open('GET', 'http://127.0.0.1:{port}/never'); \
+               y.abort();\
+             </script></body></html>"
+        ),
+        &[("jquery.js", JQUERY_3_7_1)],
+    );
+    let requests = server.join().unwrap();
+    b.js.drain_pending_jobs();
+    assert_eq!(
+        run(&mut b, "log.join() + '|' + result"),
+        "\"true,false,true,true|ok\""
+    );
+    let (head, _) = split_request(&requests[0]);
+    assert!(header(&head, "cookie").is_none(), "{head:?}");
+    // Once sent, the flag no longer changes (XHR: InvalidStateError).
+    assert_eq!(
+        run(
+            &mut b,
+            "var z = new XMLHttpRequest(); z.open('GET', 'http://127.0.0.1:1/'); z.send();\
+             var e1; try { z.withCredentials = true; } catch (e) { e1 = e.name; } e1 + ',' + z.withCredentials"
+        ),
+        "\"InvalidStateError,false\""
+    );
+}
