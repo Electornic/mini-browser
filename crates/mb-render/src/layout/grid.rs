@@ -247,10 +247,12 @@ pub(super) fn layout_grid_children<'a>(
     // item in one row sets that row's natural height; an item spanning
     // rows only adds what the spanned rows still lack (css-grid-1 §12.5
     // step 3–4, simplified): to the content-sized rows it crosses, split
-    // evenly — or, in an auto-height grid, to the `fr` rows it crosses (the
-    // "find the size of an fr" of §12.7.1 with an indefinite space). In a
-    // grid of definite height an item crossing an `fr` row adds nothing:
-    // the `fr` rows take the free space. Before this, a spanning item put
+    // evenly — or, when it crosses `fr` rows, to those alone, by weight
+    // (in an auto-height grid that is the "find the size of an fr" of
+    // §12.7.1). In a grid of definite height a plain `fr` row keeps its 0
+    // floor and takes the free space, so such an item adds nothing there;
+    // only a content-sized minimum (`minmax(min-content, 1fr)`) grows.
+    // Before this, a spanning item put
     // its whole height into its first row, so a sidebar spanning a title
     // row and an `fr` content row stretched the title row (enwiki's
     // Appearance panel, docs/compat-survey10.md s10-7).
@@ -353,11 +355,10 @@ pub(super) fn layout_grid_children<'a>(
                     .filter_map(|i| flex_weight(&track(i)).map(|w| (i, w)))
                     .collect();
                 if !flex.is_empty() {
-                    // A definite-height grid's `fr` rows take the free
-                    // space; an item crossing one sizes no row.
-                    if row_available.is_some() {
-                        continue;
-                    }
+                    // Only the `fr` rows grow (§12.5 step 4). In a
+                    // definite-height grid that only reaches a row whose
+                    // minimum is content-sized (`minmax(min-content, 1fr)`):
+                    // a plain `fr` keeps its 0 floor and takes free space.
                     // By weight; equally when the weights add up to 0
                     // (`0fr 0fr`, css-grid-1 §11.5).
                     let weights: f32 = flex.iter().map(|&(_, w)| w).sum();
@@ -964,29 +965,23 @@ fn flex_weight(track: &TrackSize) -> Option<f32> {
     }
 }
 
-/// Whether a row's resolved size follows its natural height, so a
-/// spanning item can grow it: a content-sized track, or a percentage one
-/// in a grid of indefinite height (`base` `None`), which behaves as `auto`.
+/// Whether a row's base size (resolved without free space) follows its
+/// natural height, so a spanning item can grow it: a content-sized track,
+/// any `minmax()` (its natural size clamped between its bounds; the `fr`
+/// ones are handled apart), or a percentage one in a grid of indefinite
+/// height (`base` `None`), which behaves as `auto`.
 fn row_follows_content(track: &TrackSize, base: Option<f32>, calcs: &[Calc]) -> bool {
-    if sizes_to_content(track) {
+    if sizes_to_content(track) || matches!(track, TrackSize::MinMax(..)) {
         return true;
     }
     if base.is_some() {
         return false;
     }
-    let percent = |breadth: &TrackBreadth| match breadth {
-        TrackBreadth::Length(_, Unit::Percent) => true,
-        TrackBreadth::Calc(i) => calcs
-            .get(usize::from(*i))
-            .is_some_and(|calc| calc.has_percent()),
-        _ => false,
-    };
     match track {
         TrackSize::Length(_, Unit::Percent) => true,
         TrackSize::Calc(i) => calcs
             .get(usize::from(*i))
             .is_some_and(|calc| calc.has_percent()),
-        TrackSize::MinMax(_, max) => percent(max),
         _ => false,
     }
 }

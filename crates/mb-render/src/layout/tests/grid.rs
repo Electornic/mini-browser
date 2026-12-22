@@ -729,3 +729,48 @@ fn grid_row_span_over_zero_fr_rows_splits_equally() {
     assert_eq!(layout.dimensions.content.height, 100.0);
     assert_eq!(layout.children[1].dimensions.content.y, 50.0);
 }
+
+#[test]
+fn grid_row_span_grows_capped_minmax_rows() {
+    // Codex #78 3rd: `minmax(auto, 200px)` rows follow their content up to
+    // the cap, so a 100px item spanning two of them gives each 50.
+    let styled = styled_root(
+        r#"<div id="g"><div class="span"></div><div class="b"></div></div>"#,
+        r#"
+                #g {
+                    display: grid;
+                    grid-template-columns: [a] 100px 100px;
+                    grid-template-rows: minmax(auto, 200px) minmax(auto, 200px);
+                    width: 200px;
+                }
+                .span { grid-row: 1 / span 2; height: 100px; }
+                .b { grid-column: 2; grid-row: 2; }
+            "#,
+    );
+    let layout = layout_tree(&styled, 800.0);
+    assert_eq!(layout.dimensions.content.height, 100.0);
+    assert_eq!(layout.children[1].dimensions.content.y, 50.0);
+}
+
+#[test]
+fn grid_row_span_raises_a_content_sized_fr_minimum_in_a_fixed_height_grid() {
+    // §12.5 step 4: an item crossing `minmax(min-content, 1fr)` rows of a
+    // 100px grid raises their minimum (60 + 60 for a 120px item), so the
+    // rows overflow the grid rather than squeeze the item.
+    let styled = styled_root(
+        r#"<div id="g"><div class="span"></div><div class="b"></div></div>"#,
+        r#"
+                #g {
+                    display: grid;
+                    grid-template-columns: [a] 100px 100px;
+                    grid-template-rows: minmax(min-content, 1fr) minmax(min-content, 1fr);
+                    height: 100px;
+                    width: 200px;
+                }
+                .span { grid-row: 1 / span 2; height: 120px; }
+                .b { grid-column: 2; grid-row: 2; }
+            "#,
+    );
+    let layout = layout_tree(&styled, 800.0);
+    assert_eq!(layout.children[1].dimensions.content.y, 60.0);
+}
