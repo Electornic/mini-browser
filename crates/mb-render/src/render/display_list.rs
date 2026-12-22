@@ -198,10 +198,74 @@ pub fn translate(mut commands: Vec<DisplayCommand>, dx: f32, dy: f32) -> Vec<Dis
             DisplayCommand::ScrollGroup(_, inner) | DisplayCommand::PinGroup(_, inner) => {
                 *inner = translate(std::mem::take(inner), dx, dy);
             }
+            DisplayCommand::Frame(slot) => {
+                slot.matrix = Affine::translate(dx, dy).compose(slot.matrix);
+            }
         }
     }
 
     commands
+}
+
+/// Every [`DisplayCommand::Frame`] in `commands` replaced by the commands
+/// `content` gives for its `<iframe>` — in the frame viewport's coordinates,
+/// with the frame's own scroll applied — clipped to the box. `None` (not
+/// loaded, refused) paints nothing — and neither does a rotated frame: a
+/// rotated clip can't be a scissor (the rasterizer draws unclipped), and a
+/// frame must never paint outside its box.
+pub fn expand_frames(
+    commands: Vec<DisplayCommand>,
+    content: &dyn Fn(crate::dom::NodeId) -> Option<Vec<DisplayCommand>>,
+) -> Vec<DisplayCommand> {
+    expand_frames_under(commands, true, content)
+}
+
+fn expand_frames_under(
+    commands: Vec<DisplayCommand>,
+    clippable: bool,
+    content: &dyn Fn(crate::dom::NodeId) -> Option<Vec<DisplayCommand>>,
+) -> Vec<DisplayCommand> {
+    let inside = |inner: Vec<DisplayCommand>| expand_frames_under(inner, clippable, content);
+    commands
+        .into_iter()
+        .filter_map(|command| {
+            Some(match command {
+                DisplayCommand::Frame(slot) => {
+                    if !clippable || !slot.matrix.is_axis_aligned() {
+                        return None;
+                    }
+                    let inner = content(slot.node).filter(|inner| !inner.is_empty())?;
+                    DisplayCommand::ClipGroup(slot.rect(), place_frame(inner, slot.matrix))
+                }
+                DisplayCommand::ClipGroup(clip, inner) => {
+                    DisplayCommand::ClipGroup(clip, inside(inner))
+                }
+                DisplayCommand::TransformGroup(matrix, inner) => {
+                    let clippable = clippable && matrix.is_axis_aligned();
+                    DisplayCommand::TransformGroup(
+                        matrix,
+                        expand_frames_under(inner, clippable, content),
+                    )
+                }
+                DisplayCommand::ScrollGroup(node, inner) => {
+                    DisplayCommand::ScrollGroup(node, inside(inner))
+                }
+                DisplayCommand::PinGroup(node, inner) => {
+                    DisplayCommand::PinGroup(node, inside(inner))
+                }
+                other => other,
+            })
+        })
+        .collect()
+}
+
+/// A frame's commands moved to where its box is. Moved only (nearly every
+/// frame): baked in. Scaled or rotated: one group the rasterizer maps.
+fn place_frame(commands: Vec<DisplayCommand>, matrix: Affine) -> Vec<DisplayCommand> {
+    if (matrix.a, matrix.b, matrix.c, matrix.d) == (1.0, 0.0, 0.0, 1.0) {
+        return translate(commands, matrix.e, matrix.f);
+    }
+    vec![DisplayCommand::TransformGroup(matrix, commands)]
 }
 
 /// The stacking walk: `visit(box, alpha, transform)` once per box, in
@@ -479,6 +543,9 @@ fn paint_self(
         commands.push(command);
     }
     if let Some(command) = svg_command(layout_box, alpha) {
+        commands.push(command);
+    }
+    if let Some(command) = frame_command(layout_box, alpha) {
         commands.push(command);
     }
     if let Some(command) = text_shadow_command(layout_box, alpha) {
@@ -890,6 +957,7 @@ fn bake_axis_aligned(commands: &mut [DisplayCommand], transform: Affine) {
             DisplayCommand::ClipGroup(_, _)
             | DisplayCommand::ScrollGroup(_, _)
             | DisplayCommand::PinGroup(_, _) => {}
+            DisplayCommand::Frame(slot) => slot.matrix = transform.compose(slot.matrix),
         }
     }
 }
@@ -1075,6 +1143,30 @@ fn svg_command(layout_box: &LayoutBox, alpha: f32) -> Option<DisplayCommand> {
         opacity: alpha.clamp(0.0, 1.0),
         flip_x: false,
         flip_y: false,
+    }))
+}
+
+/// An `<iframe>`'s place for its document: its content box. A see-through
+/// one (`opacity: 0` — a click-jacking cover, a not-yet-shown embed) gets
+/// none, so its document is not even asked for. A half-transparent one
+/// paints at full strength (approximation).
+fn frame_command(layout_box: &LayoutBox, alpha: f32) -> Option<DisplayCommand> {
+    let node = layout_box.styled_node()?;
+    if node.pseudo.is_some()
+        || !matches!(&node.node_type, NodeType::Element(e) if e.tag_name == "iframe")
+    {
+        return None;
+    }
+    let content = layout_box.dimensions.content;
+    let sized = |v: f32| v.is_finite() && v > 0.0;
+    if !(sized(content.width) && sized(content.height) && alpha > 0.0) {
+        return None;
+    }
+    Some(DisplayCommand::Frame(super::FrameSlot {
+        node: node.node_id,
+        width: content.width,
+        height: content.height,
+        matrix: Affine::translate(content.x, content.y),
     }))
 }
 

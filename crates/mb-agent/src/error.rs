@@ -7,6 +7,7 @@ use std::fmt;
 use mb_page::dom::NodeId;
 
 use crate::Observation;
+use crate::frames::id_text;
 use crate::role::Role;
 use crate::text::{quote, truncate_chars};
 
@@ -170,13 +171,13 @@ impl AgentError {
             } => {
                 let mut message = if *page_changed {
                     format!(
-                        "Element e{} isn't on the current page: it wasn't listed in any observation since the last navigation (ids from a previous page don't carry over).",
-                        id.raw()
+                        "Element {} isn't on the current page: it wasn't listed in any observation since the last navigation (ids from a previous page don't carry over).",
+                        id_text(*id)
                     )
                 } else {
                     format!(
-                        "Element e{} no longer exists (it was removed from the page).",
-                        id.raw()
+                        "Element {} no longer exists (it was removed from the page).",
+                        id_text(*id)
                     )
                 };
                 if *by_person {
@@ -188,16 +189,16 @@ impl AgentError {
             }
             AgentError::NotInteractable { id, reason, .. } => {
                 format!(
-                    "Element e{} can't be acted on: {}.",
-                    id.raw(),
+                    "Element {} can't be acted on: {}.",
+                    id_text(*id),
                     reason.describe()
                 )
             }
             AgentError::NotATextField { id } => {
-                format!("Element e{} is not a text field.", id.raw())
+                format!("Element {} is not a text field.", id_text(*id))
             }
             AgentError::HandoffRequired { id, reason } => {
-                format!("Element e{} needs a human: {reason}.", id.raw())
+                format!("Element {} needs a human: {reason}.", id_text(*id))
             }
             AgentError::ApprovalDenied {
                 action, remembered, ..
@@ -242,8 +243,8 @@ impl AgentError {
             );
             if let Some(label) = label.filter(|_| label_tried) {
                 hint.push_str(&format!(
-                    " The browser also tried its label e{}, which can't be pressed right now either.",
-                    label.raw()
+                    " The browser also tried its label {}, which can't be pressed right now either.",
+                    id_text(label)
                 ));
             }
             return hint;
@@ -307,7 +308,7 @@ impl AgentError {
         if let Some(by) = by {
             let what = match (by.role, by.id) {
                 (Some(role), Some(id)) => {
-                    format!("[e{}] {role} name={}", id.raw(), quote(&by.name))
+                    format!("[{}] {role} name={}", id_text(id), quote(&by.name))
                 }
                 (Some(role), None) => format!("{role} name={}", quote(&by.name)),
                 (None, _) => format!("<{}> (not an element you can act on)", tag_text(&by.tag)),
@@ -347,7 +348,7 @@ impl NotInteractableReason {
             Self::NoFocus => "clicking it did not give it focus".into(),
             Self::Intercepted(by) => {
                 let what = match (by.role, by.id) {
-                    (Some(role), Some(id)) => format!("a {role} e{}", id.raw()),
+                    (Some(role), Some(id)) => format!("a {role} {}", id_text(id)),
                     (Some(role), None) => format!("a {role} not in your observations"),
                     (None, _) => "an element you can't act on".into(),
                 };
@@ -387,9 +388,9 @@ impl NotInteractableReason {
             Self::Intercepted(by) => {
                 let mut hint = match by.id {
                     Some(id) => format!(
-                        "Something is on top of it, as for a person in the window. If e{} is a dialog, banner or menu, deal with it first (close, accept or dismiss it), then `observe` again; don't click e{} itself unless that is what you want.",
-                        id.raw(),
-                        id.raw()
+                        "Something is on top of it, as for a person in the window. If {} is a dialog, banner or menu, deal with it first (close, accept or dismiss it), then `observe` again; don't click {} itself unless that is what you want.",
+                        id_text(id),
+                        id_text(id)
                     ),
                     None => "Something is on top of it, as for a person in the window: close or dismiss what covers it first (a dialog, banner or menu), then `observe` again.".into(),
                 };

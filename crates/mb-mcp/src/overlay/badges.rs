@@ -461,7 +461,7 @@ pub fn page_overlay(
         .filter(|(_, r)| visible(r))
         .enumerate()
         .filter(|(n, (e, _))| *n < MAX_BADGES || Some(e.id) == target)
-        .map(|(_, (e, r))| (format!("e{}", e.id.raw()), r, Some(e.id) == target))
+        .map(|(_, (e, r))| (mb_agent::id_text(e.id), r, Some(e.id) == target))
         .collect();
     let wanted: Vec<BadgeRequest> = shown
         .iter()

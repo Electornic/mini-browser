@@ -45,7 +45,7 @@
 | `WebSocket` | 껍데기 | 만들 수는 있고 열리지 않음 |
 | `EventSource`, `MessageChannel`, `BroadcastChannel` | 없음 | |
 | `crypto.subtle`, `navigator.userAgentData`, `requestIdleCallback` | 없음 | |
-| iframe 문서 (`contentWindow`·`contentDocument`) | 없음 | iframe 은 빈 대체 상자 |
+| iframe 문서 (`contentWindow`·`contentDocument`) | 없음 | iframe 은 빈 대체 상자 → 2026-12-22 같은 출처는 불러와 그린다([iframe.md](iframe.md)) |
 | `customElements`, `attachShadow` | 있음 | 4차 2c·6차 |
 | `IntersectionObserver`, `ResizeObserver` | 있음 | 최소 |
 | 스트림 `getReader` | 일부 | |
@@ -138,7 +138,7 @@ A 를 고쳐도 youtube 가 다 그려진다는 보장은 없다. 첫 에러 뒤
 1. **A 묶음(A1–A5)** — PR 하나나 둘, 1–2일. *(2026-12-21 사용자 "머지하고 1번부터" → 1단계 PR: A1–A5 일곱 이름. `document.evaluate`(실제 XPath)와 A6 은 빼 둠.)* 고친 뒤 `s10-1` 로 다시 재서 youtube·chzzk·twitch·googlemaps·kakaomap 이 어디까지 가는지 본다. 사용자가 말한 "유튜브가 아예 안 됨" 에 가장 싸게 다가가는 길.
 2. **C 진단** — instagram·threads 가 왜 비는지(어떤 스크립트가 무엇을 기다리다 멈추나). S.
 3. **A6 `document.write`** — 로드 뒤 쓰기부터. M.
-4. **B iframe 문서** — 네이버 블로그를 살리는 길. 설계 문서부터(L). 그 전에 모바일 블로그(`m.blog.naver.com`, iframe 없음)가 되는지 한 번 재 보면 범위를 줄일 수 있다.
+4. **B iframe 문서** — 네이버 블로그를 살리는 길. 설계 문서부터(L). 그 전에 모바일 블로그(`m.blog.naver.com`, iframe 없음)가 되는지 한 번 재 보면 범위를 줄일 수 있다. → **1단계(읽기) 2026-12-22**: [iframe.md](iframe.md).
 5. **D 2D 캔버스 그리기** — 지도 타일·플레이어 UI. L.
 6. **E·F** — 지금은 하지 않는 쪽을 권한다. 대신 `<video>` 자리에 "재생 안 됨" 자리표시와 제목·링크를 두는 정도가 에이전트에는 충분하다.
 

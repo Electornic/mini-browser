@@ -24,6 +24,45 @@ impl BrowserState {
             .filter(|host| !host.is_empty())
             .unwrap_or("New tab");
         let translate_y = CHROME_HEIGHT - self.scroll_offset;
+        let commands = self.page_commands(document_view, hovered_href);
+        let is_https = self
+            .current_url
+            .as_ref()
+            .is_some_and(|url| url.scheme.eq_ignore_ascii_case("https"));
+        let overlay = chrome_commands(ChromeState {
+            viewport_width,
+            address_input: &self.address_input,
+            status_text: &self.status_text,
+            status_color: self.status_color,
+            address_bar_focused: self.address_bar_focused,
+            address_bar_selected: self.address_bar_selected,
+            show_caret: self.show_caret(),
+            can_go_back: self.can_go_back(),
+            can_go_forward: self.can_go_forward(),
+            hovered_action,
+            tab_title,
+            is_https,
+            tab_favicon: self.favicon.as_ref(),
+            extras: self.chrome_extras,
+        });
+        render::FrameScene {
+            page: commands,
+            page_y: translate_y,
+            page_top: CHROME_HEIGHT,
+            chrome_len: overlay.len(),
+            overlay,
+        }
+    }
+
+    /// The page part of a frame, in page coordinates: what the view
+    /// painted, scrolled, with its frames' documents laid in, then link
+    /// decorations and the focused field's caret. (Also a frame's own page
+    /// — `frames.rs`.)
+    pub(super) fn page_commands(
+        &self,
+        document_view: &DocumentView,
+        hovered_href: Option<&str>,
+    ) -> Vec<render::DisplayCommand> {
         // `document_view` is shared behind `Rc` (the view cache hands out
         // refcount clones, so deep-cloning the whole struct would defeat the
         // cache). Only the page commands need an owned Vec because `translate`
@@ -37,6 +76,8 @@ impl BrowserState {
         );
         // So are canvas bitmaps: drawing on one isn't a document change.
         self.js.fill_canvas_bitmaps(&mut commands);
+        // (Last: a frame's canvases are its own document's.)
+        commands = self.with_frames(commands);
         let links = view::scrolled_links(
             &document_view.links,
             &document_view.scrolls,
@@ -76,33 +117,7 @@ impl BrowserState {
             -caret_dx,
             -caret_dy,
         ));
-        let is_https = self
-            .current_url
-            .as_ref()
-            .is_some_and(|url| url.scheme.eq_ignore_ascii_case("https"));
-        let overlay = chrome_commands(ChromeState {
-            viewport_width,
-            address_input: &self.address_input,
-            status_text: &self.status_text,
-            status_color: self.status_color,
-            address_bar_focused: self.address_bar_focused,
-            address_bar_selected: self.address_bar_selected,
-            show_caret: self.show_caret(),
-            can_go_back: self.can_go_back(),
-            can_go_forward: self.can_go_forward(),
-            hovered_action,
-            tab_title,
-            is_https,
-            tab_favicon: self.favicon.as_ref(),
-            extras: self.chrome_extras,
-        });
-        render::FrameScene {
-            page: commands,
-            page_y: translate_y,
-            page_top: CHROME_HEIGHT,
-            chrome_len: overlay.len(),
-            overlay,
-        }
+        commands
     }
 
     // Cache-aware wrapper around `view::build_document_view`. The
@@ -558,6 +573,7 @@ impl BrowserState {
         if self.js.has_animation_frame_callbacks()
             || self.js.has_microtasks_left()
             || self.js.has_pending_resize_observations()
+            || self.frames.repaint
         {
             sooner(Duration::ZERO);
         }
@@ -567,7 +583,8 @@ impl BrowserState {
         // Deferred images (4b) wake the window through the navigation
         // hook; without one, look again soon.
         // So do images a page's scripts asked for (`js/images.rs`).
-        if (self.pending_images.is_some() || self.js.has_image_downloads())
+        // So do frames' documents (`frames.rs`).
+        if (self.pending_images.is_some() || self.js.has_image_downloads() || self.frames.loading())
             && self.navigation_wake.is_none()
         {
             sooner(Duration::from_millis(16));
@@ -592,6 +609,9 @@ impl BrowserState {
         let Some(id) = self.focused_node_id() else {
             return false;
         };
+        if let Some(page) = self.frame_page(id) {
+            return page.caret_blinking();
+        }
         self.cached_view.as_ref().is_some_and(|cached| {
             view::field_caret_rect(&cached.view.layout_root, &cached.view.transforms, id).is_some()
         })

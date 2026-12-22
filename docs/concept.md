@@ -71,7 +71,7 @@
 - 사람이 일상적으로 쓰는 범용 브라우저 (북마크·확장·동기화·계정)
 - 에이전트가 실제 자격증명·결제정보를 다루는 기능 — 그런 단계는 항상 사람에게 넘긴다
 - 봇 탐지·CAPTCHA 우회
-- 탭 여러 개, iframe, Shadow DOM, 파일 업로드·다운로드 (→ [범위: 단일 페이지](#범위-단일-페이지))
+- 탭 여러 개, 다른 출처의 iframe(같은 출처는 된다 — [iframe.md](iframe.md)), Shadow DOM, 파일 업로드·다운로드 (→ [범위: 단일 페이지](#범위-단일-페이지))
 - 완전한 웹 호환 — 호환성은 "에이전트 데모가 깨지는 순서"대로 메운다
 
 ## 사용 장면
@@ -345,7 +345,8 @@ G0 구현 ([mb-agent/src/index.rs](../crates/mb-agent/src/index.rs), [role.rs](.
 | `window.open` | shim: `null` 반환 + 관찰의 `dialogs` 에 기록 |
 | `alert` / `confirm` / `prompt` | shim (G1): 블로킹 없이 즉시 반환 — `alert` → undefined, `confirm` → **false** (안전한 쪽), `prompt` → null. 호출 내용은 관찰의 `dialogs` 에 기록 (untrusted) |
 | 다운로드 (HTML 이 아닌 응답) | 이동 에러로 처리 (기존 `unexpected content type` 경로) |
-| 파일 업로드 · iframe · Shadow DOM | 지원 안 함 |
+| 같은 출처 iframe | 그리고 읽고 클릭·입력한다. 프레임 안 스크립트는 아직 안 돈다 ([iframe.md](iframe.md)) |
+| 파일 업로드 · 다른 출처 iframe · Shadow DOM | 지원 안 함 |
 
 ## ⋮ 메뉴 (사람의 조종석)
 

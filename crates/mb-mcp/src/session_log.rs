@@ -288,10 +288,9 @@ fn open_private(path: &Path, new: bool) -> std::io::Result<File> {
 /// The element `id` points at right now (no ids issued).
 pub fn target_of(browser: &mut AgentBrowser, id: NodeId) -> Option<Target> {
     let snapshot = browser.full_snapshot();
-    let element = snapshot.elements.iter().find(|e| e.id == id)?;
+    let element = snapshot.all_elements().find(|e| e.id == id)?;
     let nth = snapshot
-        .elements
-        .iter()
+        .all_elements()
         .take_while(|e| e.id != id)
         .filter(|e| e.role == element.role && e.name == element.name)
         .count();
@@ -306,8 +305,7 @@ pub fn target_of(browser: &mut AgentBrowser, id: NodeId) -> Option<Target> {
 /// Replay: the element in `snapshot` that `target` describes.
 pub fn find_target(snapshot: &Observation, target: &Target) -> Option<NodeId> {
     snapshot
-        .elements
-        .iter()
+        .all_elements()
         .filter(|e| e.role.as_str() == target.role && e.name == target.name)
         .nth(target.nth)
         .map(|e| e.id)
@@ -348,13 +346,14 @@ pub fn result_record(browser: &mut AgentBrowser, reply: &Reply) -> Value {
     // Visible text too: a regression can be only in the words ("1 of 3
     // done"). Text that changes by itself (clocks) can be skipped at
     // replay with --ignore-text.
-    record.insert("text".into(), json!(snapshot.text));
+    let frames = snapshot.frames.iter().flat_map(|frame| &frame.text);
+    let text: Vec<&String> = snapshot.text.iter().chain(frames).collect();
+    record.insert("text".into(), json!(text));
     record.insert(
         "elements".into(),
         json!(
             snapshot
-                .elements
-                .iter()
+                .all_elements()
                 .map(element_line)
                 .collect::<Vec<_>>()
         ),

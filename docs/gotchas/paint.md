@@ -47,4 +47,11 @@
 ### Font System
 - `font_system::shared_font_system()` 가 `None` 이면 unit test 환경 — `font_size * 0.75` fallback 으로 토이 측정.
 - `install_fonts()` 가 SwashCache 도 같이 재생성 — 글리프 캐시 키가 FontSystem 의 font id 에 의존하므로.
-- **페이지 글꼴은 그 페이지의 첫 배치보다 한 프레임 늦게 설치된다**(`sync_fonts` 는 프레임을 시작할 때, 문서는 프레임 안에서 내려앉음). 뷰 캐시 열쇠에 글꼴이 없어 첫 배치가 그대로 남는다. 지금은 웹 글꼴이 대체 글자에만 쓰여 거의 안 보인다 — 글꼴 이름을 켜기 전에 고칠 것([font-family.md](../font-family.md)).
+- **페이지 글꼴은 그 페이지의 첫 배치보다 한 프레임 늦게 설치된다**(`sync_fonts` 는 프레임을 시작할 때, 문서는 프레임 안에서 내려앉음). 뷰 캐시 열쇠에 글꼴이 없어 첫 배치가 그대로 남는다. 지금은 웹 글꼴이 대체 글자와, 파일의 안쪽 이름이 cosmic-text 의 기본 이름("Open Sans"·"Noto Sans Mono")인 경우에만 쓰여 잘 안 보인다 — 뒤의 경우는 그 페이지 글자가 전부 바뀐다. 글꼴 이름을 켜기 전에 고칠 것([font-family.md](../font-family.md)).
+
+### iframe 은 또 하나의 `BrowserState` (2026-12-22)
+- `<iframe>` 의 문서는 페이지의 DOM 에 붙지 않는다. `BrowserState::frames`(`state/frames.rs`)가 iframe NodeId 마다 따로 든 `BrowserState` 다 — **프레임 안의 NodeId 는 페이지의 NodeId 와 겹친다**. 에이전트가 쓰는 id(`f3e12`)는 문서 번호를 합친 것이라 `Document` 에 그대로 쓰면 안 된다 — `AgentBrowser::scope(id)` 로 문서와 노드를 얻는다.
+- 페이지의 표시 목록(뷰 캐시)에는 `DisplayCommand::Frame(FrameSlot)` 만 있다. 내용은 프레임을 조립할 때 `render::expand_frames` 가 끼우므로, 뷰 캐시만 읽는 코드는 프레임의 글을 못 본다. 새 `DisplayCommand` 걷기는 `Frame` 을 만날 수 있다.
+- 프레임의 `BrowserState` 는 입력이 처음 닿기 전까지(`wake`) 페이지 API 가 없는 JS 런타임(`JsRuntime::without_page_api`)을 든다 — `document` 가 없으니 `js.execute` 로 프레임을 묻지 말 것.
+- 프레임은 스스로 이동하지 않는다. `FrameNavigation` 을 페이지까지 올리고 페이지가 게이트를 지나 불러온다 — 새 이동 길을 더하면 이 줄에 태울 것(`agent_policy` 는 페이지에만 있다).
+- 프레임 문서는 요청을 보내기 전에 출처를 보고(hop 마다), 머리말(`embedding.rs`)을 본다. 새로 불러오는 길을 더하면 둘 다 지나야 한다.

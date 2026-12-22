@@ -59,6 +59,9 @@ pub enum ImeEvent {
 /// One step of a [`WindowInput::scroll_moves`] plan.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ScrollMove {
+    /// The document: 0 = the page, else the serial of the `<iframe>`
+    /// document `target` is in (`BrowserState::frame_by_serial`).
+    pub frame: u32,
     pub target: ScrollMoveTarget,
     /// The new `scrollTop` (page: the page's scroll offset).
     pub y: f32,
@@ -66,7 +69,7 @@ pub struct ScrollMove {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScrollMoveTarget {
-    /// The page (viewport).
+    /// The document itself (the page's or the frame's viewport).
     Viewport,
     /// A scroll container.
     Box(crate::dom::NodeId),

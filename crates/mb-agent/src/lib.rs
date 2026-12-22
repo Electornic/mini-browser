@@ -17,6 +17,7 @@
 
 mod browser;
 mod error;
+mod frames;
 mod index;
 mod observation;
 pub mod reach;
@@ -28,6 +29,7 @@ pub use browser::{
     is_local_dev_host,
 };
 pub use error::{AgentError, ClipHint, Interceptor, NotInteractableReason, PageLink};
+pub use frames::{FrameObservation, id_text, parse_id};
 pub use mb_page::state::policy::ApproveMode;
 pub use observation::{
     Changes, ElementObservation, ElementValue, Flag, Observation, ObserveInput, ObserveOptions,

@@ -8,12 +8,13 @@ use mb_page::js::{ConsoleMessage, DialogRecord};
 use mb_page::layout::{LayoutBox, Rect};
 use mb_page::net::Url;
 
+use crate::frames::{FrameObservation, id_text};
 use crate::index::DomIndex;
 use crate::role::{Role, accessible_name, classify, input_type};
 use crate::text::{collapse_whitespace, push_text_piece_after, quote, truncate_chars};
 
 /// How far outside the viewport (each direction) still counts as "in view".
-const VIEWPORT_SLACK_PX: f32 = 200.0;
+pub(crate) const VIEWPORT_SLACK_PX: f32 = 200.0;
 
 /// Everything `observe` reads. Coordinates are document-absolute CSS px;
 /// `scroll_y` and the viewport size describe the page area only (the
@@ -140,6 +141,8 @@ pub struct Observation {
     /// Visible non-control text, one entry per block. Empty on later pages.
     pub text: Vec<String>,
     pub text_truncated: bool,
+    /// The page's `<iframe>`s in scope, frames inside them after them.
+    pub frames: Vec<FrameObservation>,
     /// What the last action changed. Only on observations returned by an
     /// action, never on a plain `observe`.
     pub changed: Option<Changes>,
@@ -199,8 +202,7 @@ impl Changes {
     pub fn between(before: &Observation, after: &Observation, new_document: bool) -> Self {
         use std::collections::BTreeMap;
         let state = |o: &Observation| -> BTreeMap<NodeId, (Option<ElementValue>, Option<bool>)> {
-            o.elements
-                .iter()
+            o.all_elements()
                 .map(|e| (e.id, (e.value.clone(), e.checked)))
                 .collect()
         };
@@ -222,8 +224,7 @@ impl Changes {
             return changes;
         }
         changes.added_ids = after
-            .elements
-            .iter()
+            .all_elements()
             .map(|e| e.id)
             .filter(|id| !a.contains_key(id))
             .collect();
@@ -242,7 +243,7 @@ impl Changes {
                 })
             })
             .collect();
-        let (added, removed) = multiset_diff(&before.text, &after.text);
+        let (added, removed) = multiset_diff(&before.all_text(), &after.all_text());
         changes.text_added = added.into_iter().take(MAX_TEXT_CHANGES).collect();
         changes.text_removed = removed.into_iter().take(MAX_TEXT_CHANGES).collect();
         changes
@@ -346,6 +347,8 @@ pub fn observe(input: &ObserveInput<'_>, options: &ObserveOptions) -> Observatio
         next_cursor,
         text,
         text_truncated,
+        // Filled in by the browser: frames aren't in the document.
+        frames: Vec::new(),
         changed: None,
         console: Vec::new(),
         dialogs: Vec::new(),
@@ -575,7 +578,7 @@ fn display_target(page_url: Option<&Url>, raw: &str) -> (String, bool) {
 /// tabs/newlines and percent-encodes the rest, but don't rely on that alone:
 /// any whitespace or control character that survives is percent-encoded so
 /// the URL can't end its line or split into fake tokens.
-fn unquoted_url_text(url: &str) -> String {
+pub(crate) fn unquoted_url_text(url: &str) -> String {
     let mut out = String::with_capacity(url.len());
     for ch in url.chars() {
         if ch.is_whitespace() || ch.is_control() {
@@ -807,6 +810,18 @@ fn walk_text(
 // ---------------------------------------------------------------------------
 
 impl Observation {
+    /// The page's elements, then its frames'.
+    pub fn all_elements(&self) -> impl Iterator<Item = &ElementObservation> {
+        let frames = self.frames.iter().flat_map(|frame| &frame.elements);
+        self.elements.iter().chain(frames)
+    }
+
+    /// The page's text and its frames'.
+    fn all_text(&self) -> Vec<String> {
+        let frames = self.frames.iter().flat_map(|frame| &frame.text);
+        self.text.iter().chain(frames).cloned().collect()
+    }
+
     /// The text handed to the agent. Browser-computed facts first, then
     /// everything the page authored under an explicit untrusted header.
     pub fn to_text(&self) -> String {
@@ -860,6 +875,9 @@ impl Observation {
             self.total_elements,
             next,
         );
+        for frame in &self.frames {
+            let _ = writeln!(out, "{}", frame.facts());
+        }
 
         let browser = std::mem::take(&mut out);
         let _ = writeln!(
@@ -932,6 +950,9 @@ impl Observation {
                 );
             }
         }
+        for frame in &self.frames {
+            frame.write_content(&mut out);
+        }
         (browser, out)
     }
 }
@@ -958,7 +979,7 @@ impl Changes {
                 .added_ids
                 .iter()
                 .take(SHOWN)
-                .map(|id| format!("e{}", id.raw()))
+                .map(|&id| id_text(id))
                 .collect();
             if self.added_ids.len() > SHOWN {
                 ids.push("…".into());
@@ -967,11 +988,7 @@ impl Changes {
         }
         out.push_str(&format!(" / -{} elements", self.elements_removed));
         if !self.values_changed.is_empty() {
-            let ids: Vec<String> = self
-                .values_changed
-                .iter()
-                .map(|c| format!("e{}", c.id.raw()))
-                .collect();
+            let ids: Vec<String> = self.values_changed.iter().map(|c| id_text(c.id)).collect();
             out.push_str(&format!(" · values: {}", ids.join(" ")));
         }
         if !self.text_added.is_empty() || !self.text_removed.is_empty() {
@@ -1003,8 +1020,8 @@ impl Changes {
             if change.checked_before != change.checked_after {
                 let _ = writeln!(
                     out,
-                    "  e{} checked {} → {}",
-                    change.id.raw(),
+                    "  {} checked {} → {}",
+                    id_text(change.id),
                     change.checked_before.unwrap_or(false),
                     change.checked_after.unwrap_or(false)
                 );
@@ -1012,8 +1029,8 @@ impl Changes {
             if change.value_before != change.value_after {
                 let _ = writeln!(
                     out,
-                    "  e{} value {} → {}",
-                    change.id.raw(),
+                    "  {} value {} → {}",
+                    id_text(change.id),
                     show(&change.value_before),
                     show(&change.value_after)
                 );
@@ -1029,10 +1046,10 @@ impl Changes {
 }
 
 impl ElementObservation {
-    fn to_line(&self) -> String {
+    pub(crate) fn to_line(&self) -> String {
         let mut line = format!(
-            "[e{}] {:<9} name={}",
-            self.id.raw(),
+            "[{}] {:<9} name={}",
+            id_text(self.id),
             self.role.as_str(),
             quote(&self.name)
         );

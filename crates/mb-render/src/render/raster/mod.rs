@@ -318,6 +318,8 @@ fn rasterize_command(
                 rasterize_command(pixmap, cmd, transform, scissor);
             }
         }
+        // Not expanded (`render::expand_frames`): an empty box.
+        DisplayCommand::Frame(_) => {}
         DisplayCommand::ClipGroup(clip, inner) => {
             // The paint walk emits clips in page space, outside any
             // `TransformGroup`; a rotated clip can't be a scissor — draw
@@ -415,6 +417,7 @@ fn command_bounds(command: &DisplayCommand, transform: Affine) -> Option<Rect> {
                 .flatten();
         }
         DisplayCommand::ClipGroup(clip, _) => *clip,
+        DisplayCommand::Frame(slot) => slot.rect(),
         // Unknown without its content's bounds: the scissored path.
         DisplayCommand::ScrollGroup(_, _) | DisplayCommand::PinGroup(_, _) => return None,
     };
