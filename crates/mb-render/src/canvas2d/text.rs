@@ -18,7 +18,7 @@ use super::path::{CanvasPath, Matrix, joined};
 use super::picture::{Rect4, Source, place};
 use crate::css::{self, Unit, Value};
 use crate::dom::NodeId;
-use crate::font_system::{fonts_key, shared_font_system, shared_swash_cache};
+use crate::font_system::{fonts_key, hold, one_paragraph, shared_font_system, shared_swash_cache};
 use crate::render::raster::text as raster;
 
 /// `ctx.font`, as far as shaping reads it.
@@ -398,8 +398,8 @@ fn direction_mark(text: &str, rtl: bool) -> &'static str {
 
 /// Shape and outline `text`; `None` with no fonts installed.
 fn shape(text: &str, style: &TextStyle, rtl: bool, colors: &mut ColorGlyphs) -> Option<Line> {
-    let mut fonts = shared_font_system()?.lock().ok()?;
-    let mut glyphs = shared_swash_cache()?.lock().ok()?;
+    let mut fonts = hold(shared_font_system()?);
+    let mut glyphs = hold(shared_swash_cache()?);
     let size = style.font.size.min(MAX_SHAPED_SIZE);
     let up = f64::from(style.font.size / size.max(f32::MIN_POSITIVE));
     if raster::painted_font_size(size) == 0.0 {
@@ -420,7 +420,7 @@ fn shape(text: &str, style: &TextStyle, rtl: bool, colors: &mut ColorGlyphs) -> 
         let mut buffer = buffer.borrow_with(fonts);
         buffer.set_size(None, None);
         let attrs = raster::attrs_for_run(style.font.family.as_deref(), style.font.weight);
-        buffer.set_text(text, &attrs, Shaping::Advanced, None);
+        buffer.set_text(&one_paragraph(text), &attrs, Shaping::Advanced, None);
         buffer.shape_until_scroll(true);
         let glyphs: Vec<cosmic_text::LayoutGlyph> = buffer
             .layout_runs()

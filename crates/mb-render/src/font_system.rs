@@ -4,8 +4,9 @@
 // reloads on navigation propagate. The SwashCache lives as long as the
 // FontSystem because its keys reference font ids inside that database.
 
+use std::borrow::Cow;
 use std::hash::{Hash, Hasher};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 
 use cosmic_text::{FontSystem, SwashCache};
 
@@ -26,6 +27,32 @@ pub fn shared_swash_cache() -> Option<&'static Mutex<SwashCache>> {
     SHARED_SWASH_CACHE.get()
 }
 
+/// Hold a shared slot, also after a panic while it was held. The slots
+/// outlive the browser that panicked: a rebuilt one would otherwise paint
+/// every page in the 7x7 test font until the process ends. What a shaping
+/// run leaves behind is scratch space the next run clears, and caches.
+pub fn hold<T>(slot: &Mutex<T>) -> MutexGuard<'_, T> {
+    slot.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// `text` for cosmic-text: paragraph separators inside it become characters
+/// that don't end a paragraph. cosmic-text asserts that all paragraphs of a
+/// line run the same way, so `abc`, U+2029 and Hebrew in one text node
+/// panicked. The stand-ins are as long in UTF-8: glyphs keep their offsets
+/// into `text`. (It splits lines at CR and LF itself.)
+pub fn one_paragraph(text: &str) -> Cow<'_, str> {
+    let stand_in = |c| match c {
+        '\u{1c}'..='\u{1e}' => Some('\u{1f}'),
+        '\u{85}' => Some('\u{84}'),
+        '\u{2029}' => Some('\u{2028}'),
+        _ => None,
+    };
+    if !text.chars().any(|c| stand_in(c).is_some()) {
+        return Cow::Borrowed(text);
+    }
+    text.chars().map(|c| stand_in(c).unwrap_or(c)).collect()
+}
+
 /// The installed font set, as one number (0 before the first install):
 /// text laid out with one set measures differently with another, so a
 /// layout cache keyed by the style tree also keys on this (compat round 9
@@ -33,7 +60,7 @@ pub fn shared_swash_cache() -> Option<&'static Mutex<SwashCache>> {
 pub fn fonts_key() -> u64 {
     LAST_FONT_HASH
         .get()
-        .and_then(|slot| slot.lock().ok().and_then(|guard| *guard))
+        .and_then(|slot| *hold(slot))
         .unwrap_or(0)
 }
 
@@ -99,10 +126,7 @@ fn install_shared_font_system(font_data: &[Vec<u8>], macos_fallbacks: &[Vec<u8>]
     // swap — a multi-hundred-ms first-paint cost on text-heavy pages.
     let new_hash = compute_font_hash(font_data, macos_fallbacks);
     let last_hash_slot = LAST_FONT_HASH.get_or_init(|| Mutex::new(None));
-    if let Ok(guard) = last_hash_slot.lock()
-        && *guard == Some(new_hash)
-        && SHARED_FONT_SYSTEM.get().is_some()
-    {
+    if *hold(last_hash_slot) == Some(new_hash) && SHARED_FONT_SYSTEM.get().is_some() {
         // Identical content + FontSystem already initialised →
         // nothing to do. Skip the FontSystem rebuild and leave
         // the swash glyph cache untouched.
@@ -117,14 +141,10 @@ fn install_shared_font_system(font_data: &[Vec<u8>], macos_fallbacks: &[Vec<u8>]
     for bytes in macos_fallbacks {
         fs.db_mut().load_font_data(bytes.clone());
     }
-    if let Ok(mut guard) = last_hash_slot.lock() {
-        *guard = Some(new_hash);
-    }
+    *hold(last_hash_slot) = Some(new_hash);
     match SHARED_FONT_SYSTEM.get() {
         Some(slot) => {
-            if let Ok(mut guard) = slot.lock() {
-                *guard = fs;
-            }
+            *hold(slot) = fs;
         }
         None => {
             let _ = SHARED_FONT_SYSTEM.set(Mutex::new(fs));
@@ -136,9 +156,7 @@ fn install_shared_font_system(font_data: &[Vec<u8>], macos_fallbacks: &[Vec<u8>]
     // place — SwashCache exposes no `clear` API.
     match SHARED_SWASH_CACHE.get() {
         Some(slot) => {
-            if let Ok(mut guard) = slot.lock() {
-                *guard = SwashCache::new();
-            }
+            *hold(slot) = SwashCache::new();
         }
         None => {
             let _ = SHARED_SWASH_CACHE.set(Mutex::new(SwashCache::new()));

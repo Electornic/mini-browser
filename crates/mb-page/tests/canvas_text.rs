@@ -127,3 +127,18 @@ fn a_line_with_emoji_is_composited_as_one_shape() {
     );
     assert_eq!(shown, "51,0,255");
 }
+
+/// A paragraph separator ends no paragraph here (a canvas line is one):
+/// cosmic-text would panic where the two sides run opposite ways.
+#[test]
+fn text_that_runs_both_ways_around_a_separator_is_drawn() {
+    let shown = run(
+        "return ['\\u2029', '\\u0085', '\\u001c'].map(function (between) {\
+           return ['ltr', 'rtl'].map(function (direction) {\
+             var x = fresh(); x.font = '20px sans-serif'; x.direction = direction;\
+             x.fillText('ab' + between + '\\u05d0\\u05d1', 60, 40);\
+             return inked(x) > 0 && x.measureText('\\u05d0' + between + 'ab').width > 0;\
+           }).join('+'); }).join()",
+    );
+    assert_eq!(shown, "true+true,true+true,true+true");
+}

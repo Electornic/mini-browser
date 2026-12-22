@@ -23,6 +23,10 @@
 - `min_size`/`max_size` 는 `Size<LengthPercentageAuto>` (`size` 는 여전히 `Dimension`).
 - `compute_layout_with_measure` 콜백이 `(LayoutInput, NodeId, ctx, &Style) -> LayoutOutput` — leaf 는 `taffy::compute_leaf_layout(inputs, style, |_, _| 0.0, measure)` 로 감싼다.
 
+### cosmic-text 0.19
+- **한 줄 안의 문단은 방향이 모두 같아야 한다** — 아니면 `ShapeLine::build` 의 `assert_eq!` 가 패닉한다(릴리스에서도). 문단을 나누는 글자(U+2029·U+0085·U+001C–1E)를 사이에 두고 라틴 글과 히브리 글이 한 글 노드에 있으면 난다. 글을 넘기는 곳은 모두 `font_system::one_paragraph` 를 지날 것 — UTF-8 길이가 같은 글자로 바꾸므로 글리프의 바이트 위치는 그대로다. 줄바꿈(CR·LF)은 cosmic-text 가 알아서 나눈다.
+- **공유 글꼴은 `font_system::hold` 로 잡을 것** — `lock().ok()?` 는 쥔 채 패닉한 뒤로 늘 `None` 이라, 브라우저를 새로 만들어도 프로세스가 끝날 때까지 모든 글자가 7×7 시험 글꼴로 그려졌다(한글은 `?`).
+
 ### tiny-skia
 - `Paint::default()` 의 `anti_alias = true` (docs 와 다름). 픽셀 핀 테스트가 partial coverage 로 깨지므로 `paint.anti_alias = false` 명시 필요.
 - `gradient_transform` 은 `local → canvas` 방향.

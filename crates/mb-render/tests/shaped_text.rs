@@ -214,3 +214,45 @@ fn nowrap_text_is_one_row() {
     };
     assert_eq!(tree.dimensions.content.height, 20.0);
 }
+
+/// cosmic-text asserts that the paragraphs of one line all run the same
+/// way: a paragraph separator between Latin and Hebrew in one text node
+/// panicked the engine (measuring, wrapping and painting alike).
+#[test]
+fn paragraph_separators_between_directions_do_not_panic() {
+    for separator in ['\u{1c}', '\u{1d}', '\u{1e}', '\u{85}', '\u{2029}'] {
+        for (first, second) in [("abc", "שלום"), ("שלום", "abc")] {
+            let source = format!("<html><body><p>{first}{separator}{second} end</p></body></html>");
+            let commands = display_list(&source, "p { width: 60px; }", 200.0);
+            assert!(!ink_rows(&commands, 200, 200).is_empty());
+        }
+    }
+}
+
+/// The shared font system outlives the browser that panicked while it held
+/// the lock: text must still shape with the real fonts afterwards.
+#[test]
+fn text_still_shapes_after_a_panic_while_the_fonts_were_held() {
+    fonts();
+    let width = |text: &str| render::measure_text_width(text, 16.0);
+    let before = width("poisoned mmmm");
+    let fonts = mb_render::font_system::shared_font_system().unwrap();
+    let glyphs = mb_render::font_system::shared_swash_cache().unwrap();
+    let hit = std::panic::catch_unwind(|| {
+        let _fonts = mb_render::font_system::hold(fonts);
+        let _glyphs = mb_render::font_system::hold(glyphs);
+        panic!("while shaping");
+    });
+    assert!(hit.is_err() && fonts.is_poisoned());
+    render::clear_measure_cache();
+    assert_eq!(width("poisoned mmmm"), before);
+    let commands = display_list(
+        "<html><body><p>한글</p></body></html>",
+        "body { margin: 0; } p { margin: 0; font-size: 20px; }",
+        200.0,
+    );
+    // Real glyphs, not the 7x7 test font's: antialiased edges.
+    let pixels = render::rasterize(&commands, 200, 60);
+    let shades: std::collections::HashSet<u32> = pixels.into_iter().collect();
+    assert!(shades.len() > 2, "{} shades", shades.len());
+}

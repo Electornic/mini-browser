@@ -1269,3 +1269,21 @@ fn a_browser_rebuilt_after_a_panic_still_knows_the_site_it_left() {
     };
     assert_eq!(report.code, "approval_denied");
 }
+
+#[test]
+fn a_page_that_panics_the_rebuilt_browser_too_leaves_a_working_one() {
+    let base = serve_page();
+    let (mut worker, _, _) = worker_on(&base, mb_agent::ApproveMode::Deny);
+    let site = worker.browser().state().site_left();
+    worker.rebuild(site, |_| panic!("the same page again"));
+    let Reply::Error(report) = worker.process(&Request::Navigate {
+        url: format!("{}/x", base.replace("127.0.0.1", "localhost")),
+    }) else {
+        panic!("another site opened without approval")
+    };
+    assert_eq!(report.code, "approval_denied");
+    let again = worker.process(&Request::Navigate {
+        url: format!("{base}/"),
+    });
+    assert!(matches!(again, Reply::Observation { .. }), "{again:?}");
+}
