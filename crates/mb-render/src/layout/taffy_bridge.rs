@@ -46,6 +46,7 @@ use super::block::{MarginSet, first_child_top_margin, last_child_bottom_margin, 
 use super::inline::{
     BlockChild, InlineAlign, group_block_children, inline_align_for,
     inline_block_shrink_to_fit_width, layout_inline_run, uses_inline_flow,
+    width_of_lines_ended_inside,
 };
 use super::table::is_table_container;
 use super::{
@@ -964,7 +965,18 @@ fn measure_boundary(
             .fold((f32::INFINITY, f32::NEG_INFINITY), |(l, r), outer| {
                 (l.min(outer.x), r.max(outer.x + outer.width))
             });
-        lb.dimensions.content.width = (right - left).max(0.0);
+        let ended_inside = matches!(avail.width, AvailableSpace::MaxContent)
+            .then(|| {
+                let children = match &boundary.content {
+                    BoundaryContent::Node(node) => &node.children,
+                    BoundaryContent::InlineRun { children, .. } => children,
+                };
+                with_intrinsic_probe(true, || {
+                    width_of_lines_ended_inside(children, MAX_CONTENT_PROXY)
+                })
+            })
+            .flatten();
+        lb.dimensions.content.width = ended_inside.unwrap_or((right - left).max(0.0));
     } else if matches!(avail.width, AvailableSpace::MaxContent)
         && lb.dimensions.content.width >= MAX_CONTENT_PROXY / 2.0
         && let BoundaryContent::Node(node) = &boundary.content

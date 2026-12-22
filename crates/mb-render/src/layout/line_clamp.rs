@@ -168,6 +168,10 @@ fn collect(
                 });
             }
         }
+        NodeType::Element(_) if super::inline::is_forced_break(node) => spans.push(Span {
+            top: content.y,
+            bottom: content.y + content.height,
+        }),
         NodeType::Element(_) => {
             let display = match node.value("display") {
                 Some(Value::Keyword(k)) => k.to_ascii_lowercase(),
