@@ -61,6 +61,9 @@ enum Item<'a> {
         node: &'a StyledNode,
         wrap_at: f32,
         own_line: bool,
+        /// Laid out already, at this corner: its height was needed to
+        /// find a line beside the floats.
+        laid: Option<(LayoutBox, f32, f32)>,
     },
     /// Part of a text node: `text` is the line's part of its collapsed
     /// text (`None` = all of it, unchanged — laid out exactly as before).
@@ -465,22 +468,35 @@ impl<'a> Packer<'a> {
                     node,
                     wrap_at: self.width,
                     own_line: true,
+                    laid: None,
                 },
                 self.width,
             );
             self.break_line();
             return;
         }
-        if self.has_content && !self.has_room(w, size.height) {
+        // Beside floats its height decides which of them it meets. The
+        // measured one is a guess (one line of content, no floats of its
+        // own): it is laid out here, and moved to its place on the line.
+        let laid =
+            (super::inline::is_inline_block(node) && floats::any_below(self.line_y)).then(|| {
+                let (x, y) = (self.left, self.line_y);
+                (layout_inline_or_inline_block(node, x, y, self.base), x, y)
+            });
+        let height = laid
+            .as_ref()
+            .map_or(size.height, |(laid, ..)| outer_rect(laid).height);
+        if self.has_content && !self.has_room(w, height) {
             self.break_line();
         }
-        self.fit(size.height);
+        self.fit(height);
         while self.current.width + w > self.width + FIT_EPSILON && self.move_down() {}
         self.push(
             Item::Atom {
                 node,
                 wrap_at: self.base,
                 own_line: false,
+                laid,
             },
             w,
         );
@@ -716,6 +732,7 @@ impl<'a> Packer<'a> {
                     node,
                     wrap_at,
                     own_line: false,
+                    laid: None,
                 },
                 w,
             );
@@ -958,12 +975,19 @@ impl<'a> PlacedLines<'a> {
                     node,
                     wrap_at,
                     own_line,
+                    laid,
                 } => {
                     let y = placer.y();
-                    let child = if own_line {
-                        layout_grid_item(node, placer.x, y, wrap_at)
-                    } else {
-                        layout_inline_or_inline_block(node, placer.x, y, wrap_at)
+                    let child = match laid {
+                        Some((mut laid, from_x, from_y)) => {
+                            let (dx, dy) = (placer.x - from_x, y - from_y);
+                            if dx != 0.0 || dy != 0.0 {
+                                super::shift_layout_subtree(&mut laid, dx, dy);
+                            }
+                            laid
+                        }
+                        None if own_line => layout_grid_item(node, placer.x, y, wrap_at),
+                        None => layout_inline_or_inline_block(node, placer.x, y, wrap_at),
                     };
                     placer.x += outer_rect(&child).width;
                     placer.add(child, vertical_align_shift_dy(node));

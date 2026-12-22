@@ -253,3 +253,31 @@ fn an_absolute_box_in_an_empty_float_is_as_wide_as_its_containing_block_lets_it(
     );
     assert_eq!(content(&layout, "abs").width, 150.0);
 }
+
+#[test]
+fn an_inline_block_clears_the_floats_its_whole_height_meets() {
+    // Its height is its content's as laid out — two floats under each other.
+    // It meets the lower float, so it goes beside it.
+    let css = "html, body { display: block; } .page { width: 300px; } \
+               .r { float: right; width: 50px; height: 50px; } \
+               .l { float: left; clear: right; width: 100px; height: 100px; } \
+               .atom { display: inline-block; width: 80px; } .lead { display: inline-block; width: 40px; } \
+               .in { float: left; clear: left; width: 80px; height: 40px; }";
+    for before in ["", r#"<b class="lead"></b>"#] {
+        let layout = legacy(
+            &format!(
+                r#"<div class="page"><div class="r"></div><div class="l"></div>{before}<div
+                   class="atom a"><div class="in b"></div><div class="in"></div></div></div>"#
+            ),
+            css,
+        );
+        let atom = content(&layout, "a");
+        assert_eq!(atom.height, 80.0);
+        assert_eq!(
+            corner(&layout, "a").0,
+            if before.is_empty() { 100.0 } else { 140.0 }
+        );
+        // Its content went along.
+        assert_eq!(corner(&layout, "b"), corner(&layout, "a"));
+    }
+}
