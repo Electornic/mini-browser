@@ -171,11 +171,7 @@ impl From<AgentError> for ToolError {
 }
 
 pub(super) fn parse_id(raw: &str) -> Result<NodeId, ToolError> {
-    let digits = raw.trim().strip_prefix(['e', 'E']).unwrap_or(raw.trim());
-    digits
-        .parse::<u32>()
-        .map(NodeId::from_raw)
-        .map_err(|_| ToolError::InvalidId(raw.to_string()))
+    mb_agent::parse_id(raw).ok_or_else(|| ToolError::InvalidId(raw.to_string()))
 }
 
 // A browser-written note at the end of the trusted block (never page text).

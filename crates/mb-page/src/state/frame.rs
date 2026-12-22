@@ -605,6 +605,9 @@ impl BrowserState {
         let Some(id) = self.focused_node_id() else {
             return false;
         };
+        if let Some(page) = self.frame_page(id) {
+            return page.caret_blinking();
+        }
         self.cached_view.as_ref().is_some_and(|cached| {
             view::field_caret_rect(&cached.view.layout_root, &cached.view.transforms, id).is_some()
         })

@@ -558,11 +558,11 @@ fn request_id(request: &Request) -> Option<NodeId> {
         Request::WaitFor { id: Some(id), .. } | Request::Scroll { id: Some(id), .. } => id,
         _ => return None,
     };
-    id.strip_prefix('e')?.parse().ok().map(NodeId::from_raw)
+    mb_agent::parse_id(id)
 }
 
 fn set_id(request: &mut Request, id: NodeId) {
-    let new = format!("e{}", id.raw());
+    let new = mb_agent::id_text(id);
     match request {
         Request::Click { id } | Request::Hover { id } | Request::Type { id, .. } => *id = new,
         Request::WaitFor { id: Some(id), .. } | Request::Scroll { id: Some(id), .. } => *id = new,

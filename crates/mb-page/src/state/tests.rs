@@ -766,7 +766,7 @@ fn next_frame_blinks_a_focused_page_text_field() {
     state.address_bar_focused = false;
     state.display_list(400, 300, &input::WindowInput::default());
     assert_eq!(state.next_frame_delay(0), None);
-    state.focus_next(); // Tab onto the field
+    state.focus_next(true); // Tab onto the field
     assert!(state.focused_element().is_some());
     state.display_list(400, 300, &input::WindowInput::default());
     assert_eq!(

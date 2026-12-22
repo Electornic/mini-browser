@@ -72,6 +72,7 @@ impl BrowserState {
         if !self.address_bar_focused {
             self.address_composing = 0;
         }
+        let mut keys_for = None;
         if self.address_bar_focused {
             if crate::input::edit_line_ime(
                 &mut self.address_input,
@@ -83,6 +84,9 @@ impl BrowserState {
                 self.navigate();
                 self.address_bar_focused = false;
             }
+        } else if let Some(frame) = self.focused_frame() {
+            // The frame's document types (`frames/input.rs`).
+            keys_for = Some(frame);
         } else if let Some(focused_id) = self.focused_element() {
             // Address bar didn't claim the keystrokes — fire JS keyboard
             // events on the focused page element, then (if not prevented
@@ -98,20 +102,14 @@ impl BrowserState {
             // Tab leaves the address bar for the page, then walks it.
             self.address_bar_focused = false;
             self.address_bar_selected = false;
-            let prevented = match self.focused_element() {
-                Some(id) => self.js.dispatch_keyboard_event(id, "keydown", "Tab"),
-                None => false,
-            };
-            if !prevented {
-                self.focus_next();
-            }
+            self.tab(true);
         }
 
         if input.escape_pressed {
             if self.address_bar_focused {
                 self.address_bar_focused = false;
                 self.address_bar_selected = false;
-            } else {
+            } else if keys_for.is_none() {
                 let prevented = match self.focused_element() {
                     Some(id) => self.js.dispatch_keyboard_event(id, "keydown", "Escape"),
                     None => false,
@@ -121,6 +119,8 @@ impl BrowserState {
                 }
             }
         }
+
+        self.frame_aim.keys = keys_for;
 
         if input.back_pressed {
             self.go_back();
@@ -139,17 +139,17 @@ impl BrowserState {
         }
         // The agent's exact moves (never a wheel).
         self.apply_scroll_moves(input);
-        if input.move_up {
-            self.scroll_offset -= 24.0;
-        }
-        if input.move_down {
-            self.scroll_offset += 24.0;
-        }
-        if input.page_up_pressed {
-            self.scroll_offset -= page_step(viewport_height);
-        }
-        if input.page_down_pressed {
-            self.scroll_offset += page_step(viewport_height);
+        let page = page_step(viewport_height);
+        for (pressed, step) in [
+            (input.move_up, -24.0),
+            (input.move_down, 24.0),
+            (input.page_up_pressed, -page),
+            (input.page_down_pressed, page),
+        ] {
+            // The focused frame's document first, while it can move.
+            if pressed && !self.key_scrolls_frame(step) {
+                self.scroll_offset += step;
+            }
         }
     }
 

@@ -14,6 +14,7 @@ use crate::{
     net,
 };
 
+use super::frames::{Destination, FrameNavigation};
 use super::policy::{GatedKind, HopGuard, PolicyDecision};
 use super::{
     BrowserState, HistoryEntry, PendingKind, PendingNavigation, build_form_submit_url,
@@ -76,6 +77,7 @@ impl BrowserState {
         // Read form attributes + data under a short borrow so the
         // navigation path below (which may rebuild the JS runtime)
         // doesn't overlap with our read.
+        let target = self.target_of(form_id, submitter);
         let (action, method, data) = {
             let document = self.parsed_document.borrow();
             let Some(elem) = document.element_data(form_id) else {
@@ -124,58 +126,94 @@ impl BrowserState {
         };
 
         if method == "post" {
-            self.submit_post(&target_action, encode_form_body(&data));
+            self.submit_post(&target_action, encode_form_body(&data), &target);
             return;
         }
         let submit_url = build_form_submit_url(&target_action, &data);
-        self.navigate_to_href(&submit_url);
+        self.navigate_in(&submit_url, &target);
     }
 
-    fn submit_post(&mut self, action: &str, body: String) {
-        if self.pending_navigation.is_some() {
+    fn submit_post(&mut self, action: &str, body: String, target: &str) {
+        let Some(url) = self.resolve_or_report(action, "form failed") else {
             return;
-        }
-        let resolved = match self.resolve_href(action) {
-            Ok(url) => url,
-            Err(error) => {
-                eprintln!("{error}");
-                self.show_error_page("form failed", &error);
-                return;
-            }
         };
-        let request = NavigationRequest::form_post(resolved.to_string(), body);
-        if !self.gate(GatedKind::Submit, &resolved, &request, "form failed") {
-            return;
-        }
-        self.address_input = resolved.to_string();
-        self.address_bar_selected = false;
-        self.address_bar_focused = false;
-        self.spawn_navigation(request, "form failed");
+        let request = NavigationRequest::form_post(url.to_string(), body);
+        let to = self.destination(target);
+        self.start_navigation(to, GatedKind::Submit, url, request, "form failed");
     }
 
-    pub(super) fn navigate_to_href(&mut self, href: &str) {
+    /// Follow `href` into the document `target` names (`frames/navigate.rs`).
+    pub(super) fn navigate_in(&mut self, href: &str, target: &str) {
+        let Some(url) = self.resolve_or_report(href, "link failed") else {
+            return;
+        };
+        let request = NavigationRequest::get(url.to_string());
+        let to = self.destination(target);
+        self.start_navigation(to, GatedKind::Navigate, url, request, "link failed");
+    }
+
+    fn resolve_or_report(&mut self, href: &str, error_title: &str) -> Option<net::Url> {
         if self.pending_navigation.is_some() {
             // First-click-owns: a click on a link while a previous
             // navigation is still loading is dropped silently. The
             // address bar stays where the in-flight load put it.
-            return;
+            return None;
         }
-
-        let resolved = match self.resolve_href(href) {
-            Ok(url) => url,
+        match self.resolve_href(href) {
+            Ok(url) => Some(url),
             Err(error) => {
                 eprintln!("{error}");
-                self.show_error_page("link failed", &error);
-                return;
+                // (A frame stays as it is.)
+                if !self.is_embedded() {
+                    self.show_error_page(error_title, &error);
+                }
+                None
             }
-        };
+        }
+    }
 
-        let request = NavigationRequest::get(resolved.to_string());
-        if !self.gate(GatedKind::Navigate, &resolved, &request, "link failed") {
+    fn start_navigation(
+        &mut self,
+        to: Destination,
+        kind: GatedKind,
+        url: net::Url,
+        request: NavigationRequest,
+        error_title: &'static str,
+    ) {
+        if to == Destination::Here && !self.is_embedded() {
+            self.navigate_page(kind, url, request, error_title);
+            return;
+        }
+        if to == Destination::Here
+            && kind == GatedKind::Navigate
+            && self.is_same_document_fragment(&url)
+        {
+            self.navigate_to_fragment(url);
+            return;
+        }
+        self.frame_navigations.push(FrameNavigation {
+            to,
+            kind,
+            url,
+            request,
+            error_title,
+            from_agent: self.input_from_agent,
+        });
+    }
+
+    /// The page itself goes to `request`, past the policy gate.
+    pub(super) fn navigate_page(
+        &mut self,
+        kind: GatedKind,
+        resolved: net::Url,
+        request: NavigationRequest,
+        error_title: &'static str,
+    ) {
+        if self.pending_navigation.is_some() || !self.gate(kind, &resolved, &request, error_title) {
             return;
         }
 
-        if self.is_same_document_fragment(&resolved) {
+        if kind == GatedKind::Navigate && self.is_same_document_fragment(&resolved) {
             self.navigate_to_fragment(resolved);
             return;
         }
@@ -187,7 +225,7 @@ impl BrowserState {
         self.address_input = resolved.to_string();
         self.address_bar_selected = false;
         self.address_bar_focused = false;
-        self.spawn_navigation(request, "link failed");
+        self.spawn_navigation(request, error_title);
     }
 
     /// A link to `#fragment` of the document already shown (same URL up to
@@ -381,7 +419,7 @@ impl BrowserState {
     }
 
     // Snapshot of the gate for a navigation worker (see `HopGuard`).
-    fn hop_guard(&self) -> HopGuard {
+    pub(super) fn hop_guard(&self) -> HopGuard {
         HopGuard {
             policy: self.agent_policy.clone(),
             from_agent: self.input_from_agent,

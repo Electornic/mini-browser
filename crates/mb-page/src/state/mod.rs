@@ -13,7 +13,7 @@ mod hover_view;
 mod value_repaint;
 mod view_report;
 pub use events::clamped_scroll;
-pub use frames::{FrameRefusal, FrameStatus, FrameView};
+pub use frames::{FrameRefusal, FrameStatus, FrameView, MAX_SERIAL};
 pub use view_report::{IncrementalStats, MissCause, ViewPath, ViewReport};
 mod history;
 mod ime;
@@ -323,6 +323,12 @@ pub struct BrowserState {
     /// all of them together (`frames.rs`).
     pub frame_patience: std::time::Duration,
     embedding: Option<frames::Embedding>,
+    // Which frame this frame's pointer and keys are for.
+    frame_aim: frames::Aim,
+    // Navigations frames asked for, on their way to the page's gate.
+    frame_navigations: Vec<frames::FrameNavigation>,
+    // A frame's document: input reached it, so it has the page API.
+    awake: bool,
 }
 
 #[derive(Debug)]
@@ -338,6 +344,8 @@ struct HeldNavigation {
     action: policy::GatedAction,
     request: crate::navigation::NavigationRequest,
     error_title: &'static str,
+    /// The `<iframe>`s down to the frame it is for (empty: the page).
+    frame: Vec<NodeId>,
 }
 
 // What a navigation worker sends back: the load outcome plus the policy
@@ -582,6 +590,9 @@ impl BrowserState {
             frames,
             frame_patience: frames::MAX_WAIT,
             embedding,
+            frame_aim: frames::Aim::default(),
+            frame_navigations: Vec::new(),
+            awake: false,
         };
         // The first page seen on construction also runs its scripts so the
         // initial document follows the same lifecycle as later navigations
@@ -775,6 +786,28 @@ impl BrowserState {
         self.frame_index = self.frame_index.wrapping_add(1);
         self.frame_caret_clock = self.caret_clock.take();
         self.input_from_agent = input.from_agent;
+        let (document_view, hovered_href) = self.run_frame(viewport_width, viewport_height, input);
+        let hovered_action = self.hovered_chrome_action(input, viewport_width);
+        profile::time_block("frame::assemble_display_commands", || {
+            self.assemble_display_commands(
+                viewport_width,
+                &document_view,
+                hovered_href.as_deref(),
+                hovered_action,
+            )
+        })
+    }
+
+    /// One frame of this document — input, scripts, style and layout, the
+    /// hit test and what a click starts — for the page and, in its own
+    /// coordinates, for a frame's document (`frames.rs`). The view it left
+    /// and the link under the pointer.
+    fn run_frame(
+        &mut self,
+        viewport_width: usize,
+        viewport_height: usize,
+        input: &input::WindowInput,
+    ) -> (Rc<DocumentView>, Option<String>) {
         // Drain any completed async load before input dispatch. Refresh today,
         // navigate / navigate_to_href once 5.8b lands. Doing it before
         // `apply_input` matters: a click that lands the same frame the load
@@ -816,7 +849,6 @@ impl BrowserState {
         // press/release cycle naturally produces two cache misses.
         let active = input.left_mouse_held && self.hovered_node.is_some();
         let document_view = self.build_or_reuse_view(viewport_width, viewport_height, active);
-        self.update_frames(&document_view);
 
         // Compute the deepest layout-box hit once: `path` feeds the next
         // frame's :hover/:focus styling, `node_id` feeds the click dispatch
@@ -846,11 +878,29 @@ impl BrowserState {
         // one activation path (1a). Same hit as `:hover`, so a cover takes
         // the click as in Chrome and a hidden / `pointer-events: none` /
         // inert element is never hit.
+        //
+        // Over a frame the press is its document's (`frames/input.rs`):
+        // here the pointer only rests on the `<iframe>`, which takes focus.
+        self.frame_aim.pointer = if hold_hover {
+            self.frame_aim.pointer
+        } else {
+            self.aimed_frame(hover_hit.as_ref().and_then(|hit| hit.node_id))
+        };
         self.js.set_person_input(!input.from_agent);
         if !hold_hover {
             let hit_path = hover_hit.as_ref().map(|hit| hit.path.clone());
+            let in_frame = self.frame_aim.pointer.map(|frame| {
+                if input.left_mouse_pressed {
+                    self.set_focus(Some(frame), FocusCause::Pointer);
+                }
+                input::WindowInput {
+                    left_mouse_pressed: false,
+                    left_mouse_held: false,
+                    ..input.clone()
+                }
+            });
             self.dispatch_pointer(
-                input,
+                in_frame.as_ref().unwrap_or(input),
                 pointer::page_point(input),
                 hover_hit.as_ref().and_then(|hit| hit.node_id),
                 hit_path,
@@ -881,8 +931,10 @@ impl BrowserState {
         }
 
         self.js.set_person_input(false);
+        self.update_frames(&document_view, input);
         // The frame's one drain (after input, timers and rAF).
         self.drain_activation_queue();
+        self.run_frame_navigations();
         let links = view::scrolled_links(
             &document_view.links,
             &document_view.scrolls,
@@ -892,27 +944,20 @@ impl BrowserState {
         let hovered_href = self
             .hovered_link(input, &links)
             .map(|link| link.href.to_string());
-        let hovered_action = self.hovered_chrome_action(input, viewport_width);
-        profile::time_block("frame::assemble_display_commands", || {
-            self.assemble_display_commands(
-                viewport_width,
-                &document_view,
-                hovered_href.as_deref(),
-                hovered_action,
-            )
-        })
+        (document_view, hovered_href)
     }
 
     // Tab: next focusable element after the focused one, in document order,
-    // wrapping around. Only rendered elements are candidates.
-    pub(super) fn focus_next(&mut self) {
+    // wrapping around when `wrap` (else false at the end). Only rendered
+    // elements are candidates, and of `<iframe>`s the loaded ones.
+    pub(super) fn focus_next(&mut self, wrap: bool) -> bool {
         let rendered = match self.cached_view.as_ref() {
             Some(cached) => {
                 let mut ids = std::collections::BTreeSet::new();
                 collect_box_node_ids(&cached.view.layout_root, &mut ids);
                 ids
             }
-            None => return,
+            None => return false,
         };
         let (candidates, current) = {
             let document = self.parsed_document.borrow();
@@ -922,18 +967,25 @@ impl BrowserState {
             }
             let candidates: Vec<NodeId> = order
                 .into_iter()
-                .filter(|id| rendered.contains(id))
+                .filter(|&id| {
+                    let frame = document
+                        .element_data(id)
+                        .is_some_and(|e| e.tag_name == "iframe");
+                    rendered.contains(&id) && (!frame || self.frame_page(id).is_some())
+                })
                 .collect();
             (candidates, self.focused_element())
         };
-        if candidates.is_empty() {
-            return;
-        }
         let next = match current.and_then(|c| candidates.iter().position(|&id| id == c)) {
-            Some(i) => candidates[(i + 1) % candidates.len()],
-            None => candidates[0],
+            Some(i) if wrap => candidates.get((i + 1) % candidates.len()),
+            Some(i) => candidates.get(i + 1),
+            None => candidates.first(),
+        };
+        let Some(&next) = next else {
+            return false;
         };
         self.set_focus(Some(next), FocusCause::Keyboard);
+        true
     }
 
     /// The page area scripts see before the first frame (`matchMedia`,
@@ -1023,6 +1075,7 @@ impl BrowserState {
                     action: action.clone(),
                     request: request.clone(),
                     error_title,
+                    frame: Vec::new(),
                 });
             }
             self.policy_events
@@ -1056,10 +1109,14 @@ impl BrowserState {
             }
             let previous = self.input_from_agent;
             self.input_from_agent = true;
-            self.address_input = held.request.url.clone();
-            self.address_bar_selected = false;
-            self.address_bar_focused = false;
-            self.spawn_navigation(held.request, held.error_title);
+            if held.frame.is_empty() {
+                self.address_input = held.request.url.clone();
+                self.address_bar_selected = false;
+                self.address_bar_focused = false;
+                self.spawn_navigation(held.request, held.error_title);
+            } else {
+                self.load_in_frame(&held.frame, held.request);
+            }
             self.input_from_agent = previous;
             self.policy_events.push(policy::PolicyEvent {
                 action: held.action,
@@ -1112,7 +1169,10 @@ impl BrowserState {
                 let previous = self.input_from_agent;
                 self.input_from_agent = !item.from_person;
                 match item.action {
-                    js::ActivationAction::Navigate(href) => self.navigate_to_href(&href),
+                    js::ActivationAction::Navigate { href, link } => {
+                        let target = link.map(|link| self.target_of(link, None));
+                        self.navigate_in(&href, &target.unwrap_or_default());
+                    }
                     js::ActivationAction::Submit {
                         form,
                         submitter,

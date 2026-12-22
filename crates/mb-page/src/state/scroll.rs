@@ -76,9 +76,7 @@ impl BrowserState {
             return false;
         };
         // Over a frame: its document, until it is at its end.
-        if let Some(y) = self.frame_page(hit).map(|page| page.scroll_offset)
-            && self.scroll_frame_to(hit, y + delta)
-        {
+        if self.frame_page(hit).is_some() && self.wheel_frame(hit, input, delta) {
             return true;
         }
         for id in view.scrolls.chain(hit) {
@@ -110,21 +108,26 @@ impl BrowserState {
         {
             return;
         }
-        let view = self.cached_view.as_ref().map(|c| c.view.clone());
         for step in &input.scroll_moves {
             if !step.y.is_finite() {
                 continue;
             }
-            match step.target {
-                ScrollMoveTarget::Viewport => self.scroll_offset = step.y,
-                ScrollMoveTarget::Box(id) if self.frame_page(id).is_some() => {
-                    self.scroll_frame_to(id, step.y);
-                }
-                ScrollMoveTarget::Box(id) => {
-                    if let Some(view) = &view {
-                        let x = self.element_scroll.offset(id).0;
-                        self.element_scroll.set(&view.scrolls, id, (x, step.y));
-                    }
+            if step.frame == 0 {
+                self.apply_scroll_move(step);
+            } else {
+                self.scroll_in_frame(step);
+            }
+        }
+    }
+
+    /// One move in this document.
+    pub(super) fn apply_scroll_move(&mut self, step: &input::ScrollMove) {
+        match step.target {
+            ScrollMoveTarget::Viewport => self.scroll_offset = step.y,
+            ScrollMoveTarget::Box(id) => {
+                if let Some(view) = self.cached_view.as_ref().map(|c| c.view.clone()) {
+                    let x = self.element_scroll.offset(id).0;
+                    self.element_scroll.set(&view.scrolls, id, (x, step.y));
                 }
             }
         }

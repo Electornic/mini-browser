@@ -86,6 +86,7 @@ fn scroll_does_not_rebuild_style_or_layout() {
         600,
         &input::WindowInput {
             scroll_moves: vec![input::ScrollMove {
+                frame: 0,
                 target: input::ScrollMoveTarget::Box(outer),
                 y: 150.0,
             }],
@@ -187,14 +188,17 @@ fn scroll_plan_is_applied_in_one_frame() {
     let (outer, inner) = (scr_node(&b, "outer"), scr_node(&b, "inner"));
     let moves = vec![
         input::ScrollMove {
+            frame: 0,
             target: input::ScrollMoveTarget::Box(inner),
             y: 100.0,
         },
         input::ScrollMove {
+            frame: 0,
             target: input::ScrollMoveTarget::Box(outer),
             y: 50.0,
         },
         input::ScrollMove {
+            frame: 0,
             target: input::ScrollMoveTarget::Viewport,
             y: 40.0,
         },

@@ -584,7 +584,7 @@ impl Worker {
                 self.browser.highlight(*id);
                 self.browser.begin_handoff(*id);
                 Some(Waiting::Handoff {
-                    id: format!("e{}", id.raw()),
+                    id: mb_agent::id_text(*id),
                 })
             }
             _ => None,

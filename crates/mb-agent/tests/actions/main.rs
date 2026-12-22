@@ -14,6 +14,7 @@ use mb_agent::{
 use mb_page::dom::NodeId;
 
 mod fixtures;
+mod frame_input;
 mod frames;
 use fixtures::*;
 
