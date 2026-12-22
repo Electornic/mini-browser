@@ -100,11 +100,10 @@ impl BrowserState {
             .unwrap_or_default()
     }
 
-    /// The shown frame of this document with `name` (now — a script may
+    /// The first shown frame of this document with `name` (now — a script may
     /// have named it since it loaded).
     fn frame_named(&self, name: &str) -> Option<NodeId> {
-        let shown = self.frames.by_node.iter().filter(|(_, f)| f.shown);
-        let mut nodes = shown.map(|(&node, _)| node);
+        let mut nodes = self.shown_frames().into_iter().map(|(node, _)| node);
         nodes.find(|&node| self.frame_name(node) == name)
     }
 
