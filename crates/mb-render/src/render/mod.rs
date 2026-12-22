@@ -261,7 +261,8 @@ pub fn walk_commands<'a>(commands: &'a [DisplayCommand], f: &mut impl FnMut(&'a 
 }
 
 /// Every [`DisplayCommand::Frame`] of a page's (unscrolled) `commands` in
-/// paint order, with how much of it (width, height) can show on the page:
+/// paint order — its matrix with the groups' around it, so to the page's
+/// coordinates — and how much of it (width, height) can show on the page:
 /// after its transforms and the clips around it. What a scroll container or
 /// a pin holds moves at frame time, so of the clips outside one only their
 /// size counts. Zero for what lies wholly above or left of the page, where
@@ -313,7 +314,11 @@ fn collect_frame_slots(
     for command in commands {
         match command {
             DisplayCommand::Frame(slot) => {
-                let mut rect = crate::view::transformed_bounds(slot.rect(), reach.matrix);
+                let slot = FrameSlot {
+                    matrix: reach.matrix.compose(slot.matrix),
+                    ..*slot
+                };
+                let mut rect = slot.rect();
                 if !reach.moves && (rect.x + rect.width <= 0.0 || rect.y + rect.height <= 0.0) {
                     rect.width = 0.0;
                 }
@@ -321,7 +326,7 @@ fn collect_frame_slots(
                     rect = overlap(rect, clip);
                 }
                 out.push((
-                    *slot,
+                    slot,
                     (rect.width.min(reach.most.0), rect.height.min(reach.most.1)),
                 ));
             }

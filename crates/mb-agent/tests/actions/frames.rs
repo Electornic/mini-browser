@@ -70,6 +70,25 @@ pub(super) fn route(path: &str, other_origin: &str) -> (&'static str, String, St
              <iframe style='position:absolute;left:-9999px' src=/frames/plain?left></iframe>\
              </body></html>",
         ),
+        "moved" => html(
+            "<html><body style='margin:0;height:4000px'>\
+             <iframe style='position:absolute;top:3000px;transform:translateY(-3000px)' \
+             src=/frames/plain?up></iframe>\
+             <iframe style='position:absolute;top:0;transform:translateY(3000px)' \
+             src=/frames/plain?down></iframe></body></html>",
+        ),
+        "small" | "big" => {
+            // Scaled about its centre, then put back at the top.
+            let transform = if path.ends_with("small") {
+                "translateY(-750px) scale(0.25)"
+            } else {
+                "translateY(1000px) scale(2)"
+            };
+            html(&format!(
+                "<html><body style='margin:0'><iframe width=300 height=2000 \
+                 style='border:0;transform:{transform}' src=/frames/post></iframe></body></html>"
+            ))
+        }
         "srcdoc" => html(
             "<html><body><iframe srcdoc=\"<p>first words</p><p>second words</p>\
              <a href='/frames/plain'>inner link</a>\" src=/frames/plain?not-this></iframe></body></html>",
@@ -329,6 +348,29 @@ fn a_frame_nobody_sees_is_not_requested() {
     assert!(page.frames.is_empty());
     let paths = server.paths();
     assert!(!paths.iter().any(|p| p.contains("plain")), "{paths:?}");
+}
+
+/// Codex (#68): what is on screen is decided where the frame paints, and
+/// how much of it in its own pixels.
+#[test]
+fn a_transformed_frame_is_read_where_it_paints() {
+    let server = Server::start();
+    let mut b = browser(ApproveMode::Auto);
+    let page = b.navigate(&server.url("/frames/moved")).unwrap();
+    let urls: Vec<_> = page.frames.iter().filter_map(|f| f.url.clone()).collect();
+    assert_eq!(urls, [server.url("/frames/plain?up")]);
+
+    // 600 px of page show 2000 rows of the first and 300 (and the usual
+    // 200 more) of the second; a line is 40 px, after the heading.
+    let mut lines = |path: &str| {
+        let page = b.navigate(&server.url(path)).unwrap();
+        let text = &page.frames[0].text;
+        text.iter().filter(|t| t.starts_with("Paragraph")).count()
+    };
+    let small = lines("/frames/small");
+    assert!((45..=54).contains(&small), "{small}");
+    let big = lines("/frames/big");
+    assert!((6..=13).contains(&big), "{big}");
 }
 
 #[test]

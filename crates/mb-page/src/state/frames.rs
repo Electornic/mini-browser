@@ -38,7 +38,7 @@ use crate::{
     dom::NodeId,
     navigation::{self, LoadOptions, LoadOutcome, LoadedDocument, NavigationRequest},
     net::Url,
-    render::{self, DisplayCommand, FrameSlot},
+    render::{self, Affine, DisplayCommand, FrameSlot},
     view::DocumentView,
 };
 
@@ -100,6 +100,8 @@ pub enum FrameStatus {
 #[derive(Debug)]
 struct Frame {
     asked: Asked,
+    /// Its box as of the last frame that showed it.
+    slot: FrameSlot,
     status: FrameStatus,
     pending: Option<mpsc::Receiver<Loaded>>,
     /// The page shows its box now (not hidden, not clipped away).
@@ -176,6 +178,8 @@ pub struct FrameView<'a> {
     pub page: Option<&'a BrowserState>,
     /// From `srcdoc`: its URL is the embedding page's.
     pub srcdoc: bool,
+    /// Its viewport (width, height), CSS px.
+    pub size: (f32, f32),
 }
 
 impl BrowserState {
@@ -187,7 +191,17 @@ impl BrowserState {
             status: &frame.status,
             page: frame.page.as_deref(),
             srcdoc: matches!(frame.asked, Asked::Srcdoc(_)),
+            size: (frame.slot.width, frame.slot.height),
         })
+    }
+
+    /// Where frame `node`'s viewport is now: its coordinates → this
+    /// document's (unscrolled) ones. `None` when it isn't shown.
+    pub fn frame_matrix(&self, node: NodeId) -> Option<Affine> {
+        let frame = self.frames.by_node.get(&node).filter(|f| f.shown)?;
+        let view = &self.cached_view.as_ref()?.view;
+        let (dx, dy) = self.frame_scroll().box_shift(&view.scrolls, node);
+        Some(Affine::translate(-dx, -dy).compose(frame.slot.matrix))
     }
 
     /// The loaded page of the frame of `<iframe>` `node`.
@@ -235,6 +249,7 @@ impl BrowserState {
                 && frame.status != FrameStatus::Refused(FrameRefusal::Limit)
             {
                 frame.shown = true;
+                frame.slot = *slot;
                 continue;
             }
             self.frames.by_node.remove(&slot.node);
@@ -294,6 +309,7 @@ impl BrowserState {
         let source = self.frame_source(&asked)?;
         let mut frame = Frame {
             asked,
+            slot: *slot,
             status: FrameStatus::Loading,
             pending: None,
             shown: true,
