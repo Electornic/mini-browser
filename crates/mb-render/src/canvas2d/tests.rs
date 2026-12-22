@@ -250,7 +250,7 @@ fn patterns_repeat_along_the_axes_they_name() {
 fn patterns_hold_so_many_pixels_and_let_them_go() {
     let side = (MAX_PATTERN_PIXELS / 4).isqrt() as u32;
     let mut store = store(side, side);
-    let mut take = |store: &mut CanvasStore| {
+    let take = |store: &mut CanvasStore| {
         // A new bitmap each time: the pattern still has the last one.
         store.surface(node()).unwrap().fill_rect(0.0, 0.0, 1.0, 1.0);
         let source = store.source(node()).unwrap();
