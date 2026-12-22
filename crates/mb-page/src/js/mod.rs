@@ -572,6 +572,8 @@ impl JsRuntime {
             // installed (custom element reactions, 2c).
             custom_elements::register_custom_elements(&ctx, dom.clone())
                 .expect("customElements should register");
+            dom_globals::register_prototype_layout(&ctx)
+                .expect("DOM prototype layout should register");
             // 10th survey diagnostics (survey only): after every engine
             // global, before any page script.
             if let Some(prelude) = &survey_hooks_config.prelude {

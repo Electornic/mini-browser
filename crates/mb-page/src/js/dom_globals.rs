@@ -37,3 +37,12 @@ pub(super) fn register_dom_globals(ctx: &Ctx<'_>) -> Result<()> {
 }
 
 const DOM_GLOBALS_BOOT: &str = include_str!("boot/dom_globals_boot.js");
+const PROTOTYPE_LAYOUT_BOOT: &str = include_str!("boot/prototype_layout_boot.js");
+
+/// Last of all the modules (10차 유튜브 고침): move the DOM members the
+/// engine put on the element wrapper prototype up to `Element.prototype`
+/// / `Node.prototype`, where polyfills look for them
+/// (`boot/prototype_layout_boot.js`).
+pub(super) fn register_prototype_layout(ctx: &Ctx<'_>) -> Result<()> {
+    ctx.eval::<(), _>(PROTOTYPE_LAYOUT_BOOT)
+}
