@@ -585,7 +585,7 @@ impl BrowserState {
         // So do downloads a page's scripts started (`js/wake.rs`).
         // So do frames' documents (`frames.rs`).
         if (self.pending_images.is_some() || self.js.has_downloads() || self.frames.loading())
-            && self.navigation_wake.is_none()
+            && !self.navigation_wake.is_set()
         {
             sooner(Duration::from_millis(16));
         }
@@ -629,7 +629,7 @@ impl BrowserState {
     /// The hook `set_navigation_wake` installed (for a browser that takes
     /// this one's place in its window).
     pub fn navigation_wake(&self) -> Option<Arc<dyn Fn() + Send + Sync>> {
-        self.navigation_wake.as_ref().map(NavigationWake::hook)
+        self.navigation_wake.get()
     }
 
     /// Install the cross-thread wake hook that the navigation worker
@@ -638,10 +638,10 @@ impl BrowserState {
     /// (and any embedder that drives `display_list` synchronously)
     /// leave it `None` and the change is invisible — the `try_recv`
     /// inside `poll_pending_navigation` still drains a finished load
-    /// whenever the next frame happens to run.
+    /// whenever the next frame happens to run. What the start page has
+    /// already asked for, its frames included, rings it too.
     pub fn set_navigation_wake(&mut self, hook: Arc<dyn Fn() + Send + Sync>) {
-        self.js.set_wake(Some(hook.clone()));
-        self.navigation_wake = Some(NavigationWake::from_arc(hook));
+        self.navigation_wake.set(hook);
     }
 }
 

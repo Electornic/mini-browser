@@ -125,7 +125,7 @@ mod timers;
 mod traversal;
 mod url_api;
 mod util;
-mod wake;
+pub(crate) mod wake;
 mod web_data;
 mod window;
 mod xhr;
@@ -965,7 +965,7 @@ impl JsRuntime {
 
     /// The window's hook for downloads the page's scripts started that
     /// finish between frames.
-    pub fn set_wake(&self, wake: Option<std::sync::Arc<dyn Fn() + Send + Sync>>) {
+    pub(crate) fn set_wake(&self, wake: wake::Wake) {
         self.wake.set(wake);
     }
 
