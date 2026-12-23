@@ -453,11 +453,18 @@ fn text_min(node: &StyledNode, raw: &str, before: f32, after: f32) -> f32 {
     }
     let text = collapsed_text(node, raw);
     let mut longest = 0.0_f32;
+    let keeps_spaces = text_never_wraps(node) && !super::line_flow::collapsible_text(node);
     for line in text.split('\n') {
-        let line = line.trim_matches(is_document_white_space);
-        if line.is_empty() {
+        let words = line.trim_matches(is_document_white_space);
+        if words.is_empty() {
             continue;
         }
+        if keeps_spaces {
+            // `pre`: the line as written, its indentation with it.
+            longest = longest.max(before + measure_inline_text(node, line) + after);
+            continue;
+        }
+        let line = words;
         let mut from = 0;
         while from < line.len() {
             let part = if text_never_wraps(node) {

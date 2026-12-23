@@ -1656,6 +1656,20 @@ fn a_flex_item_does_not_shrink_below_its_longest_word() {
             );
         }
     }
+    // A `pre` text is one unbreakable line, its indentation part of it.
+    for display in ["flex", "grid; grid-template-columns: auto 1fr"] {
+        let html = format!(
+            "<div style=\"display: {display}; width: 300px; white-space: pre\">        return config.releaseDate;<b id=u style=\"flex: 1\"> // set in the settings page</b></div>"
+        );
+        for layout in both_ways(&html, "") {
+            let end = right(texts(&layout)[0].1);
+            let next = rects(&layout, "u")[0].x;
+            assert!(
+                next + 0.01 >= end && next > 200.0,
+                "{display}: {end} {next}"
+            );
+        }
+    }
     // Its own `width` is no reason to stay wider than that.
     for outer in ["width: 300px", "float: left; width: 300px"] {
         let html = format!(
