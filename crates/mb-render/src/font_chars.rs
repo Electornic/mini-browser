@@ -78,8 +78,11 @@ impl Chars {
         // An old icon font has its characters at U+F000 up, and is asked for
         // them from 0 up as well.
         let old = map.is_symbol();
+        // No more than there are characters: one that goes over them again and
+        // again would never end.
         let mut chars: Vec<u32> = map
             .mappings()
+            .take(char::MAX as usize + 1)
             .filter(|(_, glyph)| glyph.to_u32() != 0)
             .flat_map(|(ch, _)| {
                 let low = (old && (0xf000..=0xf0ff).contains(&ch)).then(|| ch - 0xf000);
@@ -129,6 +132,37 @@ mod tests {
             let _ = Chars::read(&picture[..end], 0);
         }
         assert!(Chars::read(b"", 0).is_none());
+    }
+
+    #[test]
+    fn a_map_that_starts_over_ends() {
+        let picture = include_bytes!("../../mb-page/tests/fixtures/picture-font.ttf");
+        let at = |tag: &[u8]| {
+            let entry = (12..).step_by(16);
+            let mut entries = entry.map(|at| (at, &picture[at..at + 4]));
+            entries.find(|(_, name)| *name == tag).unwrap().0
+        };
+        // Its groups: all characters, one, all of them again.
+        let pairs = 2000_u32;
+        let mut map = vec![0, 0, 0, 1, 0, 3, 0, 10, 0, 0, 0, 12, 0, 12, 0, 0];
+        map.extend((16 + pairs * 24).to_be_bytes());
+        map.extend([0, pairs * 2].map(u32::to_be_bytes).concat());
+        for _ in 0..pairs {
+            map.extend([0, 0xffff, 0, 5, 5, 0].map(u32::to_be_bytes).concat());
+        }
+        let mut file = picture.to_vec();
+        let (start, length) = (file.len() as u32, map.len() as u32);
+        let entry = at(b"cmap");
+        file[entry + 8..entry + 16]
+            .copy_from_slice(&[start, length].map(u32::to_be_bytes).concat());
+        let entry = at(b"maxp");
+        let glyphs =
+            u32::from_be_bytes(file[entry + 8..entry + 12].try_into().unwrap()) as usize + 4;
+        file[glyphs..glyphs + 2].copy_from_slice(&[0xff; 2]);
+        file.extend(map);
+        let started = std::time::Instant::now();
+        assert!(Chars::read(&file, 0).unwrap().has('a'));
+        assert!(started.elapsed().as_secs() < 5);
     }
 
     #[test]

@@ -464,6 +464,13 @@ pub fn describe_resource_error(error: &resource::ResourceError) -> String {
     }
 }
 
+/// Whether `html` is one [`error_document`] made.
+pub(crate) fn is_error_document(html: &str) -> bool {
+    html.trim_start().starts_with(ERROR_ROOT)
+}
+
+const ERROR_ROOT: &str = r#"<div id="app" class="error">"#;
+
 pub fn error_document(title: &str, message: &str, target: &str) -> (String, String) {
     // Error pages are rendered with the same browser pipeline as normal documents.
     let escaped_title = escape_html(title);
@@ -478,7 +485,7 @@ pub fn error_document(title: &str, message: &str, target: &str) -> (String, Stri
 
     let html = format!(
         r#"
-        <div id="app" class="error">
+        {ERROR_ROOT}
             <h1>{escaped_title}</h1>
             <p>{escaped_message}</p>
             {detail}

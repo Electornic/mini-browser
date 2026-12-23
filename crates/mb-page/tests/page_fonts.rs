@@ -924,6 +924,41 @@ fn text_in_two_fonts_has_the_lines_of_text_in_one() {
 }
 
 #[test]
+fn a_long_text_in_many_fonts_stays_in_its_box() {
+    let _turn = turn();
+    let css = "\
+        @font-face{font-family:A;src:url(a.ttf)}\
+        @font-face{font-family:B;src:url(b.ttf)}\
+        #s{width:600px}";
+    let (site, ..) = serve(vec![
+        ("/", text_page(css, "A, B", &"ab b ".repeat(3000))),
+        ("/a.ttf", file_of('a', 1)),
+        ("/b.ttf", file_of('b', 2)),
+    ]);
+    let mut browser = visit(&format!("{site}/"), false, true);
+    let texts = browser.display_list(800, 600, &WindowInput::default());
+    let widths = texts.iter().filter_map(|command| match command {
+        DisplayCommand::Text(text) => {
+            let family = text.font_family.as_deref();
+            let line = text.text.trim_end();
+            Some(
+                mb_render::render::measure_text_wrap_with_family(
+                    line,
+                    text.font_size,
+                    None,
+                    family,
+                    400,
+                )
+                .0,
+            )
+        }
+        _ => None,
+    });
+    let widest = widths.fold(0.0, f32::max);
+    assert!(widest > 500.0 && widest <= 600.5, "{widest}");
+}
+
+#[test]
 fn a_word_in_two_fonts_still_runs_right_to_left() {
     let _turn = turn();
     let css = "\

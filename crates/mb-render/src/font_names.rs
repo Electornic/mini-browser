@@ -171,6 +171,9 @@ pub(crate) struct Runs {
     /// Where each starts; never empty.
     starts: Vec<(usize, Font)>,
     wanted: Vec<Arc<str>>,
+    /// Where a line had more of them than [`MAX_LINE_RUNS`]: from here to its
+    /// end it is in one font.
+    pub(crate) cut: Option<usize>,
 }
 
 impl Runs {
@@ -220,7 +223,7 @@ impl Runs {
 
 /// The most font changes in one line. For each word cosmic-text goes through
 /// all of its line's; the rest of such a line is in the last font, and in what
-/// cosmic-text finds.
+/// cosmic-text finds ([`Runs::cut`]).
 const MAX_LINE_RUNS: usize = 4096;
 
 /// The fonts of `text`: `list` ([`family_list`]) at `weight`, each character in
@@ -233,14 +236,18 @@ pub(crate) fn runs(fonts: &FontSystem, list: Option<&str>, weight: u16, text: &s
         return Runs {
             starts: vec![(0, first.clone())],
             wanted: Vec::new(),
+            cut: None,
         };
     }
     let mut starts: Vec<(usize, &Font)> = Vec::new();
     let mut wanted = Vec::new();
     let mut line_start = 0;
+    let mut cut = None;
     // The end of a word that is in one font, and of what was looked at for one.
     let (mut word_end, mut looked) = (0, 0);
     let has_right_to_left = text.contains(right_to_left);
+    // Which way the letter before runs, or the first one.
+    let mut to_the_left = None;
     for (at, ch) in text.char_indices() {
         if ch == '\n' || ch == '\r' {
             line_start = starts.len();
@@ -249,14 +256,20 @@ pub(crate) fn runs(fonts: &FontSystem, list: Option<&str>, weight: u16, text: &s
             continue;
         }
         if starts.len() - line_start >= MAX_LINE_RUNS {
+            cut = cut.or(Some(at));
             continue;
         }
         let mut word = "";
         if has_right_to_left && at >= looked {
             word = right_to_left_word(&text[at..]);
             looked = at + word.len();
-            if !word.contains(right_to_left) {
-                word = "";
+            // Signs go with the letters before them.
+            if ch.is_alphabetic() && word.is_empty() {
+                to_the_left = Some(false);
+            } else if !word.is_empty() {
+                to_the_left = direction(word).or(to_the_left);
+                to_the_left = to_the_left.or_else(|| direction(&text[at..]));
+                word = if to_the_left == Some(true) { word } else { "" };
             }
         }
         let font = if !word.is_empty() {
@@ -281,7 +294,14 @@ pub(crate) fn runs(fonts: &FontSystem, list: Option<&str>, weight: u16, text: &s
     Runs {
         starts: starts.collect(),
         wanted: wanted.into_iter().cloned().collect(),
+        cut,
     }
+}
+
+/// Whether the first letter of `text` runs right to left; `None` without one.
+fn direction(text: &str) -> Option<bool> {
+    let letter = |ch: &char| right_to_left(*ch) || ch.is_alphabetic();
+    text.chars().find(letter).map(right_to_left)
 }
 
 /// What `text` begins with of a word that runs right to left, with the signs
@@ -293,28 +313,29 @@ fn right_to_left_word(text: &str) -> &str {
     &text[..text.find(ends).unwrap_or(text.len())]
 }
 
-/// One font for all of a word that runs right to left: cosmic-text puts the
-/// parts of a word that are in different fonts from left to right. The first
-/// that has everything, or that of its first letter; what that one lacks,
-/// cosmic-text finds elsewhere and leaves in its place.
+/// One font for all of a word in text that runs right to left: cosmic-text
+/// puts the parts of a word that are in different fonts from left to right. It
+/// is the one of the first letter; the signs it lacks cosmic-text finds
+/// elsewhere and leaves in their place. Of signs alone, the first that has
+/// them all, or that of the first.
 fn word_font<'a>(
     word: &str,
     choices: &'a [Choice],
     wanted: &mut Vec<&'a Arc<str>>,
 ) -> Option<&'a Font> {
-    let chars = || word.chars().filter(|ch| !joins(*ch));
-    let mut letters = None;
-    for ch in chars() {
-        let font = font_for(ch, None, choices, wanted);
-        if right_to_left(ch) {
-            letters = letters.or(font);
-        }
+    let mut chars = word.chars().filter(|ch| !joins(*ch));
+    if let Some(letter) = chars.clone().find(|ch| right_to_left(*ch)) {
+        return font_for(letter, None, choices, wanted);
     }
     let whole = choices.iter().find(|choice| match &choice.font {
-        ChoiceFont::There(_, has) => chars().all(|ch| choice.is_for(ch) && has.makes(ch)),
+        ChoiceFont::There(_, has) => {
+            let mut chars = chars.clone();
+            chars.all(|ch| choice.is_for(ch) && has.makes(ch))
+        }
         _ => false,
     });
-    whole.and_then(Choice::font).or(letters)
+    let first = font_for(chars.next()?, None, choices, wanted);
+    whole.and_then(Choice::font).or(first)
 }
 
 /// The first of `choices` that has `ch`, or the syllable it begins. The first
@@ -816,9 +837,13 @@ mod tests {
             names.page.insert(name.into(), vec![face]);
         }
         let choices = find(&fonts, &mut names, "a\nb\nc", 400);
-        for (word, name) in [("של-ום", "b"), ("שלום.", "c"), ("(שלום", "b")] {
+        for (word, name) in [("של-ום", "b"), ("(שלום).", "b"), ("-.", "a"), ("(-", "a")] {
             let font = word_font(word, &choices, &mut Vec::new()).unwrap();
             assert_eq!(font.family, FamilyOwned::Name(name.into()), "{word}");
+        }
+        for (text, direction_of) in [("1, ש a", Some(true)), ("(a ש", Some(false)), ("1!", None)]
+        {
+            assert_eq!(direction(text), direction_of);
         }
     }
 

@@ -256,15 +256,18 @@ impl Canvas {
             && self.height == height
             && self.scale == scale
             && self.pixels.len() == width * height;
-        let plan = match &self.last {
+        // Out of here while it is painted: should that panic, the pixels are
+        // not a known frame.
+        let last = self.last.take();
+        let plan = match &last {
             Some(last) if same_surface => plan_repaint(last, scene, width, height, scale),
             _ => Repaint::Full,
         };
         match plan {
             Repaint::Nothing => {
-                if self.last.as_ref() != Some(scene) {
-                    self.last = Some(scene.clone());
-                }
+                self.last = last
+                    .filter(|last| last == scene)
+                    .or_else(|| Some(scene.clone()));
                 return;
             }
             Repaint::Full => {

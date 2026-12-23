@@ -289,34 +289,53 @@ pub fn wrap_line_starts(
     let slot = crate::font_system::shared_font_system()?;
     let mut fs = hold(slot);
     key.fonts = fonts_key();
-    let mut buffer = Buffer::new(&mut fs, Metrics::new(size, size * GLYPH_ROW));
     let text = &*one_paragraph(text);
-    let runs = font_names::runs(&fs, family, font_weight, text);
-    let mut buffer = buffer.borrow_with(&mut fs);
-    buffer.set_size(Some(width.max(0.0)), None);
-    if words_only {
-        buffer.set_wrap(cosmic_text::Wrap::Word);
-    }
-    runs.set_text(&mut buffer, text);
-    buffer.shape_until_scroll(true);
     let mut starts = vec![0];
-    for run in buffer.layout_runs() {
-        // A line starts at its first glyph in text order (an RTL run's
-        // glyphs are stored visually); the spaces at a break belong to
-        // the line before (they hang). (`one_paragraph` may put a glyph
-        // inside a character.)
-        let glyphs = run.glyphs.iter().map(|g| g.start);
-        let Some(start) = glyphs.filter(|s| text.is_char_boundary(*s)).min() else {
-            continue;
+    let mut keep = true;
+    loop {
+        // From the last line that is known to end where it should.
+        let from = starts.pop().unwrap_or(0);
+        let runs = font_names::runs(&fs, family, font_weight, &text[from..]);
+        keep &= !runs.want();
+        // Past the cut the text is not in the fonts its lines will be in.
+        let end = runs.cut.map_or(text.len(), |cut| from + cut);
+        let known = starts.len();
+        starts.push(from);
+        let part = |end: usize, starts: &mut Vec<usize>, fs: &mut FontSystem| {
+            let mut buffer = Buffer::new(fs, Metrics::new(size, size * GLYPH_ROW));
+            let mut buffer = buffer.borrow_with(fs);
+            buffer.set_size(Some(width.max(0.0)), None);
+            if words_only {
+                buffer.set_wrap(cosmic_text::Wrap::Word);
+            }
+            runs.set_text(&mut buffer, &text[from..end]);
+            buffer.shape_until_scroll(true);
+            for run in buffer.layout_runs() {
+                // A line starts at its first glyph in text order (an RTL run's
+                // glyphs are stored visually); the spaces at a break belong to
+                // the line before (they hang). (`one_paragraph` may put a glyph
+                // inside a character.)
+                let glyphs = run.glyphs.iter().map(|g| from + g.start);
+                let Some(start) = glyphs.filter(|s| text.is_char_boundary(*s)).min() else {
+                    continue;
+                };
+                if start > *starts.last().unwrap_or(&0) && start < text.len() {
+                    starts.push(start);
+                }
+            }
         };
-        if start > *starts.last().unwrap_or(&0) && start < text.len() {
-            starts.push(start);
+        part(end, &mut starts, &mut fs);
+        if end == text.len() {
+            break;
+        }
+        if starts.len() - known < 2 {
+            // One line of all that. It isn't one anybody reads.
+            part(text.len(), &mut starts, &mut fs);
+            break;
         }
     }
     drop(fs);
-    if !runs.want()
-        && let Ok(mut map) = wrap_cache().lock()
-    {
+    if keep && let Ok(mut map) = wrap_cache().lock() {
         if map.len() >= MEASURE_CACHE_MAX {
             map.clear();
         }
