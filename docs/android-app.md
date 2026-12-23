@@ -132,7 +132,6 @@ loop {
     if 입력 명령만 왔고 now < last_frame + floor { 남은 시간만큼 더 모은 뒤 진행 }
     while let Ok(cmd) = rx.try_recv() { pending 에 쌓기 }  // 한 프레임에 몰아서
     browser.set_caret_clock(clock_ms())
-    if 글꼴 수 바뀜 { install_fonts… }
     let input = pending.drain_into_window_input()          // 7절
     let scene = browser.display_scene(w_css, h_css, &input)  // 표면이 없어도 부름: rAF·타이머·마이크로태스크가 여기서 돈다
     last_frame = now

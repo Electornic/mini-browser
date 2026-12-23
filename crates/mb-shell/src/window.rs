@@ -25,6 +25,7 @@ use winit::window::{Window, WindowId};
 // `WindowInput` lives in `mb-render::input` so the engine and runtime can
 // speak the shape without depending on winit. Local code paints / reads it
 // through that name.
+use mb_render::font_system::fonts_key;
 use mb_render::input::{ImeEvent, WindowInput};
 use mb_render::layout::Rect;
 use mb_render::render::{
@@ -166,6 +167,9 @@ pub struct Canvas {
     width: usize,
     height: usize,
     scale: f32,
+    /// The fonts the pixels were drawn with: the same text in others is
+    /// the same scene.
+    fonts: u64,
     /// `None` = the pixels are not a known frame: repaint everything.
     last: Option<FrameScene>,
     /// Pixels changed since the window was last presented.
@@ -226,7 +230,9 @@ impl Canvas {
 
     pub fn paint_scene(&mut self, scene: &FrameScene, width: usize, height: usize, scale: f32) {
         self.report = PaintReport::default();
-        let same_surface = self.width == width
+        let fonts = fonts_key();
+        let same_surface = self.fonts == fonts
+            && self.width == width
             && self.height == height
             && self.scale == scale
             && self.pixels.len() == width * height;
@@ -262,6 +268,7 @@ impl Canvas {
         self.width = width;
         self.height = height;
         self.scale = scale;
+        self.fonts = fonts;
         self.last = Some(scene.clone());
         self.dirty = true;
     }
@@ -1101,6 +1108,16 @@ mod tests {
         canvas.paint(&page(true), 64, 48, 1.0);
         assert!(!canvas.dirty);
         assert!(canvas.pixels.iter().all(|&p| p == 0x123456));
+    }
+
+    #[test]
+    fn the_same_scene_in_other_fonts_is_repainted() {
+        let mut canvas = Canvas::default();
+        canvas.paint(&page(true), 64, 48, 1.0);
+        canvas.pixels.fill(0x123456);
+        canvas.fonts = canvas.fonts.wrapping_add(1);
+        canvas.paint(&page(true), 64, 48, 1.0);
+        assert_eq!(canvas.pixels, rasterize(&page(true), 64, 48));
     }
 
     #[test]

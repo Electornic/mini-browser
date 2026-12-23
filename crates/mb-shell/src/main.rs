@@ -1,19 +1,14 @@
-// Binary entry: parse `argv[1]` (if any) as the initial URL, install the
-// shared font system, and hand the per-frame closure to `window::run`. All
-// real work lives in `mb_page::state::BrowserState::display_list`.
+// Binary entry: parse `argv[1]` (if any) as the initial URL, load it, and
+// hand the per-frame closure to `window::run`. All real work lives in
+// `mb_page::state::BrowserState::display_list`.
 
 use mb_shell::window;
 
 use mb_page::profile;
-use mb_page::state::{install_fonts, load_initial_state};
+use mb_page::state::load_initial_state;
 
 fn main() {
-    // The start URL's scripts run while it loads, and what they draw on a
-    // canvas stays: the system's fonts have to be there by then.
-    install_fonts(&[]);
     let mut browser = load_initial_state();
-    install_fonts(&browser.font_data);
-    let mut last_font_count = browser.font_data.len();
     // Registering the wake hook on the first frame (not before
     // `window::run`) keeps the EventLoopProxy creation inside the
     // shell — `BrowserState` only sees an `Arc<dyn Fn()>` and stays
@@ -38,16 +33,6 @@ fn main() {
             browser.set_navigation_wake(wake.as_arc());
             wake_registered = true;
         }
-        // Rebuild font cache when navigation loads new fonts. Done before
-        // display_list so chrome's caret-width measurement sees the fresh fonts.
-        // `install_fonts` rebuilds the shared swash glyph cache atomically
-        // with the FontSystem swap, so callers don't need a separate
-        // invalidation step.
-        if browser.font_data.len() != last_font_count {
-            install_fonts(&browser.font_data);
-            last_font_count = browser.font_data.len();
-        }
-
         let frame_span = profile::Span::start("frame::total");
         // The caret blinks by the window's clock: frames come only when
         // something is due (see the return value), not 60 times a second.
