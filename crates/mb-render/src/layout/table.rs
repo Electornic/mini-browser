@@ -207,13 +207,25 @@ pub(super) fn layout_table_children(
         let must_shrink = total_natural > available_for_cells;
         let want_grow = table_has_explicit_width && total_natural < available_for_cells;
         if must_shrink {
-            // No column gets narrower than its longest word while there is
-            // room for them all; without it their words break.
-            let mut mins = column_min_widths(&row_cells, column_count, &col_widths, word_width);
-            if mins.iter().sum::<f32>() > available_for_cells {
-                mins = column_min_widths(&row_cells, column_count, &col_widths, unbreakable_width);
-            }
+            let mins = column_min_widths(&row_cells, column_count, &col_widths, unbreakable_width);
+            let mut words = column_min_widths(&row_cells, column_count, &col_widths, word_width);
             shrink_columns(&mut col_widths, &mins, available_for_cells);
+            // Then no column stays narrower than its longest word, while
+            // there is room for them all. Without it their words break — but
+            // where a flex box keeps its own whole, breaking the others' would
+            // leave them a letter wide, and the table overflows.
+            let alone = words.clone();
+            widen_for_spans(&mut words, &row_cells, border_spacing);
+            let fits = keep_floors(&mut col_widths, &words) || keep_floors(&mut col_widths, &alone);
+            let has_flex = || {
+                with_intrinsic_probe(true, || {
+                    let mut cells = row_cells.iter().flatten();
+                    cells.any(|cell| flex_min_width(cell) > 0.0)
+                })
+            };
+            if !fits && has_flex() {
+                col_widths = alone;
+            }
         } else if want_grow {
             let scale = available_for_cells / total_natural;
             for w in col_widths.iter_mut() {
@@ -407,6 +419,44 @@ fn shrink_columns(widths: &mut [f32], mins: &[f32], available: f32) {
     let share = (available - total_min) / (total_max - total_min);
     for (width, min) in widths.iter_mut().zip(mins) {
         *width = min + (*width - min) * share;
+    }
+}
+
+/// Widens the columns narrower than their `floors` to them, with what the
+/// others have above theirs — those that aren't too narrow keep their
+/// proportions. `false`, and nothing changes, where that isn't enough.
+fn keep_floors(widths: &mut [f32], floors: &[f32]) -> bool {
+    let columns = || widths.iter().zip(floors);
+    let missing: f32 = columns().map(|(w, floor)| (floor - w).max(0.0)).sum();
+    let spare: f32 = columns().map(|(w, floor)| (w - floor).max(0.0)).sum();
+    if missing > spare {
+        return false;
+    }
+    if missing > 0.0 {
+        for (width, floor) in widths.iter_mut().zip(floors) {
+            *width = floor + (*width - floor).max(0.0) * (1.0 - missing / spare);
+        }
+    }
+    true
+}
+
+/// Adds to the `floors` of the columns a cell spans what its longest word
+/// needs above them, split evenly (as Pass C does for the widest text).
+fn widen_for_spans(floors: &mut [f32], row_cells: &[Vec<&StyledNode>], spacing: f32) {
+    let count = floors.len();
+    for cells in row_cells {
+        let mut start = 0usize;
+        for cell in cells {
+            let span = cell_colspan(cell).min(count.saturating_sub(start));
+            if span > 1 {
+                let columns = &mut floors[start..start + span];
+                let room = columns.iter().sum::<f32>() + (span - 1) as f32 * spacing;
+                let needed = with_intrinsic_probe(true, || word_width(cell));
+                let extra = (needed - room).max(0.0) / span as f32;
+                columns.iter_mut().for_each(|floor| *floor += extra);
+            }
+            start += span.max(1);
+        }
     }
 }
 

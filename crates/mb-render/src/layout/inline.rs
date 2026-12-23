@@ -442,7 +442,7 @@ fn layout_inline_sequence_no_wrap(
         }
         // A float is a block whatever its `display`, and a block has lines
         // of its own, as they are measured.
-        let child_box = if (has_float(child) || is_plain_block(child)) && !is_replaced(child) {
+        let child_box = if (has_float(child) || is_block_in_line(child)) && !is_replaced(child) {
             layout_inline_block_node(child, cursor_x, y, containing_width)
         } else {
             layout_inline_or_inline_block(child, cursor_x, y, containing_width)
@@ -792,6 +792,12 @@ fn block_flow_outer_width(node: &StyledNode, parent_width: f32) -> f32 {
     .width
 }
 
+/// Whether an inline laid out as one box has `node` in it as a block. (An
+/// `<a>` with `display: flex` is laid out as an inline there.)
+fn is_block_in_line(node: &StyledNode) -> bool {
+    is_plain_block(node) && !is_inline_node(node)
+}
+
 /// Whether `node` is a block-level box, but for a table or a part of one.
 fn is_plain_block(node: &StyledNode) -> bool {
     match node.value("display") {
@@ -853,7 +859,7 @@ fn compute_inline_total_size(node: &StyledNode, parent_width: f32) -> Rect {
     }
     // A float is laid out as a block, its width shrunk to fit whatever its
     // `display` (`float_width`): `min-width` holds for a floated `<span>`.
-    if is_inline_block(node) || has_float(node) || is_plain_block(node) {
+    if is_inline_block(node) || has_float(node) || is_block_in_line(node) {
         return inline_block_outer_size(node, parent_width);
     }
     // A block has line boxes of its own (as an inline-block has).

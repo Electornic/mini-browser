@@ -120,17 +120,21 @@ fn compute_content_min(node: &StyledNode) -> f32 {
         let gaps = super::flex::row_flex_gap(node, 0.0) * f32::from(count.saturating_sub(1));
         return width + gaps;
     }
+    // The first word is that far in.
+    let mut indent = super::block::text_indent(node, 0.0).max(0.0);
     if !super::grid::is_grid_container(node) && uses_inline_flow(node) {
         // Only a `<br>` ends a line that doesn't wrap.
         if text_never_wraps(node) {
-            return max_content_width_of_lines(&node.children, 0.0);
+            return max_content_width_of_lines(&node.children, indent);
         }
-        return lines_min(&node.children, 0.0, 0.0);
+        return lines_min(&node.children, indent, 0.0);
     }
     group_block_children(&node.children)
         .into_iter()
         .map(|group| match group {
-            BlockChild::InlineRun(range) => lines_min(&node.children[range], 0.0, 0.0),
+            BlockChild::InlineRun(range) => {
+                lines_min(&node.children[range], std::mem::take(&mut indent), 0.0)
+            }
             BlockChild::Single(i) => outer_min(&node.children[i]),
         })
         .fold(0.0, f32::max)

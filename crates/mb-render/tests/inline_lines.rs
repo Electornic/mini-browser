@@ -1717,6 +1717,76 @@ fn a_block_in_an_inline_box_wraps_as_it_is_measured() {
 }
 
 #[test]
+fn a_link_that_is_a_flex_box_is_as_wide_as_it_is_placed() {
+    let menus = [
+        "display: flex",
+        "display: flow-root",
+        "position: absolute",
+        "display: inline-block",
+    ];
+    for menu in menus {
+        for item in ["", "float: left", "display: inline-block"] {
+            for link in [
+                "display: flex",
+                "display: grid",
+                "display: flex; flex-direction: column",
+            ] {
+                let entry = |id: &str, text: &str| {
+                    format!(
+                        "<li style=\"{item}\"><a style=\"{link}\"><img id={id} style=\"width: 24px; height: 10px\"><span> {text} </span></a></li>"
+                    )
+                };
+                let html = format!(
+                    "<ul style=\"margin: 0; padding: 0; {menu}\">{}{}</ul>",
+                    entry("a", "About us"),
+                    entry("b", "Contact us")
+                );
+                let layout = lay_out(&html, "");
+                let (about, second) = (texts(&layout)[0].1, rects(&layout, "b")[0]);
+                assert_eq!(about.height, LINE, "{html}");
+                assert!(
+                    right(about) <= second.x + 0.01 || second.y + 0.01 >= about.height,
+                    "{html}: {about:?} {second:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn columns_keep_their_shares_where_the_words_fit() {
+    let css = "table { border-spacing: 0; width: 100%; } td { padding: 0; }";
+    let columns = |width: u32, cells: &str| {
+        let html = format!("<div style=\"width: {width}px\"><table><tr>{cells}</tr></table></div>");
+        let layout = lay_out(&html, css);
+        ["a", "b", "c"].map(|id| rects(&layout, id).first().map_or(0.0, |r| r.x))
+    };
+    let [_, b, _] = columns(
+        800,
+        "<td style=\"width: 25%\"><p id=a>Compatibility</p></td><td style=\"width: 75%\"><p id=b>Works with everything that is out there</p></td>",
+    );
+    assert!(close(b, 200.0), "{b}");
+    let [_, b, c] = columns(
+        800,
+        "<td style=\"width: 20%\"><p id=a>Compatibility</p></td><td style=\"width: 60%\"><p id=b>Documentation</p></td><td style=\"width: 20%\"><p id=c>a b</p></td>",
+    );
+    assert!(close(b, 160.0) && close(c, 640.0), "{b} {c}");
+    // Only the one its word doesn't fit in is wider than its share.
+    let [_, b, _] = columns(
+        300,
+        "<td style=\"width: 25%\"><p id=a>Compatibility</p></td><td style=\"width: 75%\"><p id=b>Works with it</p></td>",
+    );
+    assert!(b > 75.0 && b < 120.0, "{b}");
+    // A cell over two columns has its word on one line, too.
+    let html = "<div style=\"width: 280px\"><table><tr><td>Documentation and setup guide</td><td colspan=2>Contact us</td></tr></table></div>";
+    let rows = texts(&lay_out(html, css));
+    assert!(
+        rows.iter().any(|(text, _)| text.trim() == "Contact"),
+        "{rows:?}"
+    );
+}
+
+#[test]
 fn a_table_has_room_for_what_does_not_break_in_its_cells() {
     // The columns of a table in a shrunk box, and the spacing around them.
     for style in ["float: left", "position: absolute", "display: flex"] {
@@ -1756,6 +1826,17 @@ fn a_table_has_room_for_what_does_not_break_in_its_cells() {
             );
         }
     }
+    // With a flex box in one and no room for them all, neither's words break.
+    let html = "<table style=\"width: 200px\"><tr><td><div style=\"display: flex; gap: 8px\"><img style=\"width: 32px; height: 32px\"><span>Documentation</span></div></td><td>some longer text</td></tr></table>";
+    let rows: Vec<_> = texts(&lay_out(html, ""))
+        .into_iter()
+        .map(|t| t.0.trim().to_string())
+        .collect();
+    assert_eq!(rows, ["Documentation", "some", "longer", "text"]);
+    // The first word of a cell is its `text-indent` in.
+    let html = "<table style=\"width: 120px; text-indent: 10px\"><tr><td>Menu</td><td>some more text here and there</td></tr></table>";
+    let rows = texts(&lay_out(html, ""));
+    assert_eq!(rows[0].0, "Menu", "{rows:?}");
     // A flex box in a cell: its items don't get narrower than their words.
     for cell in ["", "width: 80px"] {
         for display in ["flex", "inline-flex"] {
