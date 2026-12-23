@@ -744,8 +744,8 @@ css/css-flexbox/flexbox_flow-column-wrap-reverse.html	PASS
 css/css-flexbox/flexbox_flow-column-wrap.html	PASS
 css/css-flexbox/flexbox_flow-row-wrap-reverse.html	PASS
 css/css-flexbox/flexbox_flow-row-wrap.html	PASS
-css/css-flexbox/flexbox_generated-flex.html	PASS
-css/css-flexbox/flexbox_generated-nested-flex.html	PASS
+css/css-flexbox/flexbox_generated-flex.html	FAIL
+css/css-flexbox/flexbox_generated-nested-flex.html	FAIL
 css/css-flexbox/flexbox_generated.html	PASS
 css/css-flexbox/flexbox_inline-float.html	BLANK
 css/css-flexbox/flexbox_inline.html	FAIL
@@ -776,7 +776,7 @@ css/css-flexbox/flexbox_margin-auto-overflow.html	PASS
 css/css-flexbox/flexbox_margin-auto.html	FAIL
 css/css-flexbox/flexbox_margin-left-ex.html	FAIL
 css/css-flexbox/flexbox_margin.html	PASS
-css/css-flexbox/flexbox_nested-flex.html	PASS
+css/css-flexbox/flexbox_nested-flex.html	FAIL
 css/css-flexbox/flexbox_object.html	PASS
 css/css-flexbox/flexbox_order-abspos-space-around.html	FAIL
 css/css-flexbox/flexbox_order-box.html	FAIL

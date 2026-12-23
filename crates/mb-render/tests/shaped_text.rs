@@ -149,27 +149,37 @@ fn glyphs_are_centred_in_their_line_field_and_button() {
 }
 
 /// The bare text of a flex or grid container is an item as tall as its
-/// lines. The container may give its box another height; the lines stay at
-/// its top.
+/// lines, and they stay at its top when the container shrinks it.
 #[test]
 fn bare_text_in_a_flex_or_grid_container_is_as_tall_as_its_lines() {
     let css = "body { margin: 0; font-size: 20px; line-height: 40px; }\
         div { width: 30px; } p { margin: 0; }";
     let glyph = '\u{fbee6}';
+    let rows = [glyph; 3].map(String::from).join(" ");
     for display in ["flex", "flex; flex-direction: column", "grid"] {
-        for (style, words, next) in [
-            ("", 1, 40),
-            ("", 3, 120),
-            ("height: 60px", 1, 60),
-            ("height: 12px", 1, 12),
+        for (style, text, next) in [
+            ("", glyph.to_string(), 40.0),
+            ("", rows.clone(), 120.0),
+            ("height: 12px", glyph.to_string(), 12.0),
+            ("white-space: pre-wrap", format!("{glyph}\n{glyph}\n"), 80.0),
         ] {
-            let words = vec![glyph.to_string(); words].join(" ");
-            let page = format!("<div style='display: {display}; {style}'>{words}</div><p>end");
+            let page = format!("<div style='display: {display}; {style}'>{text}</div><p>end");
             let commands = display_list(&format!("<html><body>{page}</body></html>"), css, 100.0);
             let tops: Vec<f32> = texts(&commands).iter().map(|t| t.y).collect();
-            assert_eq!(tops, [8.0, next as f32 + 8.0], "{page}");
+            assert_eq!(tops, [8.0, next + 8.0], "{page}");
         }
     }
+    // Baselines meet at the first line, not at the last one.
+    let commands = display_list(
+        &format!(
+            "<html><body><div style='display: flex; align-items: baseline; width: 50px'>\
+             {rows}<b style='display: block'>x</b></div></body></html>"
+        ),
+        css,
+        100.0,
+    );
+    let tops: Vec<f32> = texts(&commands).iter().map(|t| t.y).collect();
+    assert_eq!(tops, [8.0, 8.0]);
 }
 
 #[test]

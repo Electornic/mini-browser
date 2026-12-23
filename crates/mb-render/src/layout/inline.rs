@@ -1458,7 +1458,12 @@ fn takes_inline_space(child: &StyledNode) -> bool {
 /// box too, as tall as its lines.
 pub(super) fn natural_height(node: &StyledNode, content_width: f32, contents: f32) -> f32 {
     match &node.node_type {
-        NodeType::Text(text) => text_height(node, &collapsed_text(node, text), content_width),
+        NodeType::Text(text) => {
+            let text = collapsed_text(node, text);
+            // The newline a text ends with starts no line, as in a block.
+            let text = text.strip_suffix('\n').unwrap_or(&text);
+            text_height(node, text, content_width)
+        }
         _ => clamp_height(node, contents.max(intrinsic_height(node))),
     }
 }
@@ -1477,7 +1482,7 @@ pub(super) fn inline_text_line_count(node: &StyledNode, text: &str, wrap_width: 
 /// Rows of `text` (already collapsed) at `node`'s font, broken at
 /// `wrap_width` when it is `Some` — and at preserved newlines either way.
 /// Layout reserves this many line boxes; paint lays the rows out the same.
-fn text_line_count(node: &StyledNode, text: &str, wrap_width: Option<f32>) -> u32 {
+pub(crate) fn text_line_count(node: &StyledNode, text: &str, wrap_width: Option<f32>) -> u32 {
     if crate::font_system::shared_font_system().is_none() {
         return 1;
     }

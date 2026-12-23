@@ -45,7 +45,7 @@ pub use clip::{
     StickyBox, compute_clips, compute_clips_and_scrolls,
 };
 pub use inline::inline_line_height_px as line_height_px;
-pub(crate) use inline::{inline_line_height_px, text_never_wraps};
+pub(crate) use inline::{inline_line_height_px, text_line_count, text_never_wraps};
 
 pub(crate) use properties::{family_keyword, font_family_name};
 
