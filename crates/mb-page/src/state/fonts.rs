@@ -38,6 +38,10 @@ pub(super) struct FontLoads {
 }
 
 impl FontLoads {
+    pub(super) fn loading(&self) -> bool {
+        !self.pending.is_empty()
+    }
+
     /// Those of a document that is landing with `files`.
     pub(super) fn after(files: &mut FontFiles) -> Self {
         Self {

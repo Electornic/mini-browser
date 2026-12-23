@@ -541,6 +541,9 @@ fn a_window_goes_on_drawing_while_an_added_font_is_on_its_way() {
          s.textContent = '@font-face{font-family:A;src:url(a.ttf?slow)}'",
     );
     assert_eq!(widths(&mut browser), before);
+    // Without a window to wake it looks again soon.
+    let delay = browser.next_frame_delay(0).unwrap();
+    assert!(delay.as_millis() <= 16);
     release.send(()).unwrap();
     until_wide(&mut browser);
 }
@@ -771,4 +774,45 @@ fn a_style_sheet_a_script_adds_lays_out_only_what_it_changes() {
     assert_eq!(after(add), partial);
     let media = "s.sheet.insertRule('@media (min-width:1px){.r4{color:red}}', 0)";
     assert_eq!(after(media), partial);
+}
+
+#[test]
+fn bold_text_in_a_local_font_is_in_the_bold_one_of_the_machine() {
+    let _turn = turn();
+    install_fonts(&[]);
+    // A family with a regular and a bold font that differ in width.
+    let families: Vec<String> = {
+        let fonts = hold(shared_font_system().unwrap());
+        let faces = || fonts.db().faces();
+        let has = |family: &str, weight| {
+            faces().any(|face| face.families[0].0 == family && face.weight.0 == weight)
+        };
+        let names = faces().map(|face| face.families[0].0.clone());
+        let names = names.filter(|name| !name.starts_with('.') && has(name, 400) && has(name, 700));
+        names.filter(|name| name.contains("Sans")).collect()
+    };
+    let width = |family: &str, weight: u16, rule: &str| {
+        let page = PAGE
+            .replace("font-size:40px", &format!("font:{weight} 40px {family}"))
+            .replace('\u{fbee5}', "Handgloves")
+            .replace("<body", &format!("<html><head>{rule}</head><body"));
+        let (site, _, _) = serve(vec![("/", page.into_bytes())]);
+        let mut browser = visit(&format!("{site}/"), false, true);
+        widths(&mut browser)
+    };
+    let Some(family) = families.iter().find(|family| {
+        let family = format!("&quot;{family}&quot;");
+        width(&family, 400, "") != width(&family, 700, "")
+    }) else {
+        return;
+    };
+    let rule = format!("<style>@font-face{{font-family:A;src:local('{family}')}}</style>");
+    let named = format!("&quot;{family}&quot;");
+    for weight in [400, 700, 900] {
+        assert_eq!(
+            width("A", weight, &rule),
+            width(&named, weight, ""),
+            "{weight}"
+        );
+    }
 }

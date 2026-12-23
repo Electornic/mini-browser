@@ -130,6 +130,8 @@ struct Descriptors {
     weight: Option<(u16, u16)>,
     style: FontFaceStyle,
     sources: Vec<FontSource>,
+    /// Whether the engine can use one of them.
+    usable: bool,
 }
 
 impl<'i> cssparser::DeclarationParser<'i> for Descriptors {
@@ -152,9 +154,9 @@ impl<'i> cssparser::DeclarationParser<'i> for Descriptors {
                 // (CSS Fonts 4 §4.3.1). Without another one it is kept, to
                 // tell what the page wanted.
                 let sources = sources(input)?;
-                let usable = |list: &[FontSource]| list.iter().any(FontSource::is_usable);
-                if usable(&sources) || !usable(&self.sources) {
-                    self.sources = sources;
+                let usable = sources.iter().any(FontSource::is_usable);
+                if usable || !self.usable {
+                    (self.sources, self.usable) = (sources, usable);
                 }
             }
             _ => while input.next().is_ok() {},

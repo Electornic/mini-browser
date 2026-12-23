@@ -392,6 +392,16 @@ pub fn local_font(name: &str) -> Option<MachineFont> {
         .flatten()
 }
 
+/// The family that a `local()` font of a page has on the machine, in lower
+/// case.
+pub(crate) fn machine_family(font: &PageFont) -> Option<String> {
+    let FontFile::Machine(MachineFont(id)) = font.file else {
+        return None;
+    };
+    let (family, _) = machine_fonts().fonts.face(id)?.families.first()?;
+    Some(family.to_lowercase())
+}
+
 /// The `k`th font of a page for its database; `None` when fontdb can't read
 /// it. It goes by the weight and style of its `@font-face` rule, and by its
 /// [`label`]: `font_names` leads there from the rule's name.

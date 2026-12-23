@@ -603,8 +603,11 @@ impl BrowserState {
         // Deferred images (4b) wake the window through the navigation
         // hook; without one, look again soon.
         // So do downloads a page's scripts started (`js/wake.rs`).
-        // So do frames' documents (`frames.rs`).
-        if (self.pending_images.is_some() || self.js.has_downloads() || self.frames.loading())
+        // So do frames' documents (`frames.rs`) and added fonts (`fonts.rs`).
+        if (self.pending_images.is_some()
+            || self.js.has_downloads()
+            || self.frames.loading()
+            || self.font_loads.loading())
             && !self.session.wake().is_set()
         {
             sooner(Duration::from_millis(16));

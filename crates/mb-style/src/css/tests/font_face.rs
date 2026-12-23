@@ -120,6 +120,13 @@ fn a_font_face_rule_lists_where_its_font_may_be() {
     ] {
         assert_eq!(sources(src), listed, "{src}");
     }
+    // Each list is looked through once.
+    let many = "src: url(b.woff);".repeat(30_000);
+    let list = "url(a.woff),".repeat(30_000);
+    let started = std::time::Instant::now();
+    let kept = sources(&format!("src: {list} url(a.ttf); {many}"));
+    assert!(kept.ends_with("a.woff | a.ttf"));
+    assert!(started.elapsed().as_secs() < 10);
 }
 
 #[test]
