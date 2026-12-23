@@ -838,7 +838,7 @@ impl Worker {
                         return;
                     }
                     Ok(Answered::Done(result)) => {
-                        result.map(observation_reply).map_err(ToolError::from)
+                        (*result).map(observation_reply).map_err(ToolError::from)
                     }
                     Err(crashed) => Err(crashed),
                 };

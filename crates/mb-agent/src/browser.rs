@@ -170,10 +170,16 @@ struct Wait {
 #[derive(Debug)]
 pub enum Answered {
     /// The call's result (or its next question: `approval_pending`).
-    Done(Result<Observation, AgentError>),
+    Done(Box<Result<Observation, AgentError>>),
     /// A `wait_for`, and what it waits for isn't there yet: it goes on.
     /// `poll_wait` it, or `end_wait_early`.
     Waits(Box<PendingWait>),
+}
+
+impl Answered {
+    fn done(result: Result<Observation, AgentError>) -> Self {
+        Answered::Done(Box::new(result))
+    }
 }
 
 /// "POST http://…/signup" / "Navigation to http://…" — browser-computed.
@@ -1241,7 +1247,7 @@ impl AgentBrowser {
     fn answer_in(&mut self, approve: bool, within: Duration, headless: bool) -> Answered {
         let mut call = match self.take_question() {
             Ok(call) => call,
-            Err(error) => return Answered::Done(Err(error)),
+            Err(error) => return Answered::done(Err(error)),
         };
         // What a wait waits for may have come under its card, and may go
         // away with the page now: the wait has succeeded all the same.
@@ -1273,7 +1279,7 @@ impl AgentBrowser {
                 None => (began.elapsed() >= within).then_some(None),
             });
             return match result.flatten() {
-                Some(result) => Answered::Done(result),
+                Some(result) => Answered::done(result),
                 None => Answered::Waits(Box::new(wait)),
             };
         }
@@ -1285,7 +1291,7 @@ impl AgentBrowser {
             let mut observation = self.finish_wait(&wait);
             let note = "the person refused what the page tried to send meanwhile";
             observation.notes.push(note.into());
-            return Answered::Done(Ok(observation));
+            return Answered::done(Ok(observation));
         }
         events.extend(self.state.take_policy_events());
         if refused(&events) {
@@ -1294,9 +1300,9 @@ impl AgentBrowser {
             // third site).
             self.drop_question();
         } else if self.state.held_action().is_some() {
-            return Answered::Done(Err(self.ask(call)));
+            return Answered::done(Err(self.ask(call)));
         }
-        Answered::Done(self.finish_action(&call, events))
+        Answered::done(self.finish_action(&call, events))
     }
 
     /// Replay only, before a wait's question is approved: the window ended
@@ -1330,7 +1336,7 @@ impl AgentBrowser {
     /// `answer` without a window: a `wait_for` goes on in here.
     pub fn resolve_approval(&mut self, approve: bool) -> Result<Observation, AgentError> {
         match self.answer_in(approve, Duration::MAX, true) {
-            Answered::Done(result) => result,
+            Answered::Done(result) => *result,
             Answered::Waits(wait) => self.wait_on(*wait),
         }
     }
