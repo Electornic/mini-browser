@@ -11,6 +11,7 @@
 //     test surface, so pixel-pinned assertions don't depend on host
 //     fonts
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
@@ -228,10 +229,7 @@ fn measure_with_cosmic(
     // `wrap_width = None` shapes the whole string as one unwrapped line; a
     // `Some(w)` constraint asks cosmic-text to find break opportunities so
     // the longest visual line fits inside `w`.
-    buffer.set_size(wrap_width.map(wrap_limit), None);
-    let attrs = font.attrs();
-    buffer.set_text(&one_paragraph(text), &attrs, Shaping::Advanced, None);
-    buffer.shape_until_scroll(true);
+    shape_rows(&mut buffer, text, &font.attrs(), wrap_width);
 
     let mut width = 0.0_f32;
     let mut lines: u32 = 0;
@@ -266,6 +264,10 @@ fn measure_with_cosmic(
 /// otherwise the default `WordOrGlyph`, the wrap paint used for a whole
 /// box. `None` without the shared font system, or for a single-paragraph
 /// assumption breach (a preserved newline — callers pass collapsed text).
+///
+/// A line ends after a hyphen before a digit too, where it is no minus sign
+/// (`2026-12-23`, `010-1234-5678`): browsers break there, UAX #14, which
+/// cosmic-text goes by, doesn't.
 pub fn wrap_line_starts(
     text: &str,
     font_size: f32,
@@ -298,20 +300,29 @@ pub fn wrap_line_starts(
     let mut buffer = Buffer::new(&mut fs, Metrics::new(size, size * GLYPH_ROW));
     let font = font_names::find(&fs, family, font_weight);
     let mut buffer = buffer.borrow_with(&mut fs);
-    buffer.set_size(Some(wrap_limit(width.max(0.0))), None);
     if words_only {
         buffer.set_wrap(cosmic_text::Wrap::Word);
     }
     let attrs = font.attrs();
-    buffer.set_text(&one_paragraph(text), &attrs, Shaping::Advanced, None);
-    buffer.shape_until_scroll(true);
+    let hyphens = shape_rows(&mut buffer, text, &attrs, Some(width.max(0.0)));
+    // Where a place in the text shaped is in `text`.
+    let in_text = |at: usize| {
+        let mut added = 0;
+        for &hyphen in &hyphens {
+            if at <= hyphen + added {
+                break;
+            }
+            added += ZERO_WIDTH_SPACE.len_utf8();
+        }
+        at - added.min(at)
+    };
     let mut starts = vec![0];
     for run in buffer.layout_runs() {
         // A line starts at its first glyph in text order (an RTL run's
         // glyphs are stored visually); the spaces at a break belong to
         // the line before (they hang). (`one_paragraph` may put a glyph
         // inside a character.)
-        let glyphs = run.glyphs.iter().map(|g| g.start);
+        let glyphs = run.glyphs.iter().map(|g| in_text(g.start));
         let Some(start) = glyphs.filter(|s| text.is_char_boundary(*s)).min() else {
             continue;
         };
@@ -327,6 +338,65 @@ pub fn wrap_line_starts(
         map.insert(key, starts.clone());
     }
     Some(starts)
+}
+
+/// Shapes `text` into rows `wrap_width` wide (one for each of its paragraphs
+/// without it). Gives back the hyphens rows may end after beside where the
+/// shaper breaks them: it saw a zero-width space after each.
+fn shape_rows(
+    buffer: &mut cosmic_text::BorrowedWithFontSystem<'_, Buffer>,
+    text: &str,
+    attrs: &cosmic_text::Attrs<'_>,
+    wrap_width: Option<f32>,
+) -> Vec<usize> {
+    let limit = wrap_width.map(wrap_limit);
+    let mut hyphens = match limit {
+        Some(_) => breaks_after_hyphens(text),
+        None => Vec::new(),
+    };
+    if !hyphens.is_empty() {
+        // Shaped in parts the text can be a little wider than in one: where
+        // it fits as it is, it stays so.
+        buffer.set_size(None, None);
+        buffer.set_text(&one_paragraph(text), attrs, Shaping::Advanced, None);
+        buffer.shape_until_scroll(true);
+        if buffer.layout_runs().all(|run| Some(run.line_w) <= limit) {
+            hyphens.clear();
+        }
+    }
+    buffer.set_size(limit, None);
+    let shaped = one_paragraph(text);
+    buffer.set_text(
+        &with_breaks(&shaped, &hyphens),
+        attrs,
+        Shaping::Advanced,
+        None,
+    );
+    buffer.shape_until_scroll(true);
+    hyphens
+}
+
+/// `text` with a zero-width space at each of `places`.
+fn with_breaks<'t>(text: &'t str, places: &[usize]) -> Cow<'t, str> {
+    if places.is_empty() {
+        return Cow::Borrowed(text);
+    }
+    let mut out = text.to_string();
+    for &at in places.iter().rev() {
+        out.insert(at, ZERO_WIDTH_SPACE);
+    }
+    Cow::Owned(out)
+}
+
+const ZERO_WIDTH_SPACE: char = '\u{200b}';
+
+/// Where `text` goes on with a digit after a hyphen that a letter or digit is
+/// before.
+fn breaks_after_hyphens(text: &str) -> Vec<usize> {
+    let of = text.as_bytes().windows(3).enumerate();
+    of.filter(|(_, w)| w[0].is_ascii_alphanumeric() && w[1] == b'-' && w[2].is_ascii_digit())
+        .map(|(at, _)| at + 2)
+        .collect()
 }
 
 #[derive(Hash, PartialEq, Eq, Clone)]
@@ -573,17 +643,17 @@ fn shape_run(
     // glyphs land on the same lines layout reserved space for. `None` means
     // the caller wants the whole string as one unwrapped line (chrome,
     // single-line input values).
-    bw.set_size(text.wrap_width.map(wrap_limit), None);
-    let attrs = font.attrs();
-    let shaped = one_paragraph(&text.text);
-    bw.set_text(&shaped, &attrs, Shaping::Advanced, None);
-    bw.shape_until_scroll(true);
+    let hyphens = shape_rows(&mut bw, &text.text, &font.attrs(), text.wrap_width);
+    let shaped = with_breaks(&text.text, &hyphens);
 
     let mut out = Vec::new();
     for (row, run) in bw.layout_runs().enumerate() {
         for glyph in run.glyphs.iter() {
-            let first = text.text.get(glyph.start..).and_then(|t| t.chars().next());
-            if first.is_some_and(|ch| skips_missing_glyph(glyph.glyph_id, ch)) {
+            let first = shaped.get(glyph.start..).and_then(|t| t.chars().next());
+            if first.is_some_and(|ch| {
+                skips_missing_glyph(glyph.glyph_id, ch)
+                    || ch == ZERO_WIDTH_SPACE && !hyphens.is_empty()
+            }) {
                 continue;
             }
             out.push((row, run.line_y, glyph.clone()));

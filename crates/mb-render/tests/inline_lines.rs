@@ -3330,3 +3330,48 @@ fn a_row_s_items_keep_their_padding_and_share_from_their_content() {
     let text = all[1].1.width - all[0].1.width;
     assert!(close(b.width - a.width, text), "{a:?} {b:?} {text}");
 }
+
+#[test]
+fn a_date_or_phone_number_breaks_after_its_hyphens() {
+    let rows = |html: &str, css: &str| {
+        both_ways(html, css).map(|layout| {
+            let all = texts(&layout).into_iter().map(|(text, _)| text);
+            all.filter(|text| text != "z").collect::<Vec<_>>()
+        })
+    };
+    let four = "<div>2026-12-23</div>".repeat(4);
+    let html = format!("<div style=\"width: 240px; display: flex\">{four}</div>");
+    for layout in both_ways(&html, "div div { width: 25% }") {
+        let all = texts(&layout);
+        let ends = |at: usize| (at / 2) as f32 * 60.0 + 60.0;
+        for (at, (text, rect)) in all.iter().filter(|(text, _)| text != "z").enumerate() {
+            assert_eq!(text, ["2026-", "12-23"][at % 2]);
+            assert!(right(*rect) <= ends(at), "{all:?}");
+        }
+    }
+    let phone = "<b style=\"display: block; width: 90px\">02-1234-5678</b>";
+    for rows in rows(phone, "") {
+        assert_eq!(rows, ["02-1234-", "5678"]);
+    }
+    // A minus sign stays with its number.
+    let minus = "<p style=\"width: 1px\">at -5 (-10%) x--7</p>";
+    for rows in rows(minus, "") {
+        assert_eq!(rows, ["at", "-5", "(-10%)", "x--7"]);
+    }
+    // No row ends in a box as wide as the text.
+    for text in ["2026-12-23", "Tel. 010-1111-7777", "A-1 A-4 A-7"] {
+        let html = format!("<div style=\"display: flex\"><b id=b>{text}</b><i>x</i></div>");
+        for rows in rows(&html, "") {
+            assert_eq!(rows, [text, "x"]);
+        }
+    }
+    // Text that keeps its newlines is painted in the rows it was given.
+    let html = "<pre id=b style=\"width: 90px; white-space: pre-wrap\">02-1234-5678</pre>";
+    for layout in both_ways(html, "") {
+        assert!(close(rects(&layout, "b")[0].height, 2.0 * LINE));
+    }
+    let measure = mb_render::render::measure_text_wrap;
+    let (row, rows) = measure("02-1234-5678", 16.0, Some(90.0));
+    assert_eq!(rows, 2);
+    assert!(close(row, measure("02-1234-", 16.0, None).0), "{row}");
+}
