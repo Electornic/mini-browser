@@ -48,7 +48,7 @@ impl BrowserState {
             // Another load is already in flight — drop the new request
             // (first-click-owns), same rationale as `reload_current`.
             if let Ok(url) = url {
-                self.drop_second(GatedKind::Navigate, url, &request);
+                self.drop_lost(GatedKind::Navigate, url, &request);
             }
             return;
         }
@@ -149,7 +149,7 @@ impl BrowserState {
         };
         let request = NavigationRequest::form_post(url.to_string(), body);
         if self.pending_navigation.is_some() {
-            self.drop_second(GatedKind::Submit, url, &request);
+            self.drop_lost(GatedKind::Submit, url, &request);
             return;
         }
         let to = self.destination(target);
@@ -166,7 +166,7 @@ impl BrowserState {
             // First-click-owns: a click on a link while a previous
             // navigation is still loading is dropped. The address bar
             // stays where the in-flight load put it.
-            self.drop_second(GatedKind::Navigate, url, &request);
+            self.drop_lost(GatedKind::Navigate, url, &request);
             return;
         }
         let to = self.destination(target);
@@ -214,6 +214,7 @@ impl BrowserState {
             error_title,
             from_agent: self.input_from_agent,
             order: self.order,
+            document: self.document_generation,
         });
     }
 
@@ -226,7 +227,7 @@ impl BrowserState {
         error_title: &'static str,
     ) {
         if self.pending_navigation.is_some() {
-            self.drop_second(kind, resolved, &request);
+            self.drop_lost(kind, resolved, &request);
             return;
         }
         if !self.gate(kind, &resolved, &request, error_title, None) {

@@ -1260,9 +1260,9 @@ impl BrowserState {
         }
     }
 
-    // The page is on its way elsewhere, and a second navigation it starts
-    // goes nowhere: told where it would have been a question.
-    fn drop_second(
+    // A navigation that goes nowhere — the page is on its way elsewhere, or
+    // what it is of or for is gone: told where it would have been a question.
+    fn drop_lost(
         &mut self,
         kind: policy::GatedKind,
         target: net::Url,

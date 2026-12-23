@@ -57,6 +57,8 @@ pub(in crate::state) struct FrameNavigation {
     pub(in crate::state) from_agent: bool,
     /// `BrowserState::order` of the document it comes from.
     pub(in crate::state) order: u64,
+    /// The `document_generation` of the document that has it.
+    pub(in crate::state) document: u64,
 }
 
 impl BrowserState {
@@ -143,6 +145,7 @@ impl BrowserState {
                 },
                 Destination::Page => Destination::Page,
             };
+            navigation.document = self.document_generation;
             self.frame_navigations.push(navigation);
         }
     }
@@ -170,29 +173,34 @@ impl BrowserState {
             url,
             request,
             error_title,
+            document,
             ..
         } = navigation;
+        // What it is for: the frame as it is now, or the page. (Something
+        // else in the same turn may have put another document in the page,
+        // or taken the frame out of it.)
+        let aside = match &to {
+            Destination::Path(path) if !path.is_empty() => self.frame_address(path.clone()),
+            _ => None,
+        };
+        let is_for_a_frame = matches!(&to, Destination::Path(path) if !path.is_empty());
+        if document != self.document_generation || (is_for_a_frame && aside.is_none()) {
+            self.drop_lost(kind, url, &request);
+            return;
+        }
         let own = self
             .current_url
             .as_ref()
             .is_some_and(|page| same_origin(page, &url));
-        let for_a_frame = match &to {
-            Destination::Path(path) if !path.is_empty() => self.frame_address(path.clone()),
-            _ => None,
-        };
-        let path = match to {
-            Destination::Path(path) if own => path,
-            _ => Vec::new(),
-        };
-        if path.is_empty() {
-            // (A frame takes no other site: the page goes there itself.)
-            self.for_a_frame = for_a_frame;
-            self.navigate_page(kind, url, request, error_title);
-            self.for_a_frame = None;
-            return;
-        }
-        let Some(frame) = self.frame_address(path) else {
-            return;
+        let frame = match aside {
+            Some(frame) if own => frame,
+            aside => {
+                // (A frame takes no other site: the page goes there itself.)
+                self.for_a_frame = aside;
+                self.navigate_page(kind, url, request, error_title);
+                self.for_a_frame = None;
+                return;
+            }
         };
         if kind == GatedKind::Navigate && self.frame_to_fragment(&frame, &url) {
             return;

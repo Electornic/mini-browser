@@ -328,7 +328,8 @@ fn replay(log: std::path::PathBuf) -> Result<(), crate::replay::Stop> {
         preview_steps: 0,
         preview_scale: 1.0,
     });
-    let _ = std::fs::remove_dir_all(log.parent().unwrap());
+    let _ = std::fs::remove_file(&log);
+    let _ = std::fs::remove_dir(log.parent().unwrap());
     replayed.map(|_| ())
 }
 
@@ -1539,6 +1540,26 @@ fn a_call_while_a_page_is_on_its_way_is_told() {
         assert!(
             said.contains(&format!("dialog: not sent \"{dropped}")),
             "{dropped}: {said}"
+        );
+    }
+}
+
+#[test]
+fn a_link_out_of_the_browser_leaves_no_question() {
+    // (These links show an error page here, in the turn of the submission.)
+    for link in ["tel:0212345678", "intent://x", "mailto:a@b.c"] {
+        let site = site(format!(
+            "<html><body>{SEND}<iframe name=w src='/in'></iframe>\
+             <form id=s method=post action='/log' target=w></form>\
+             <a href='{link}' onclick=\"send('s')\">Call</a></body></html>"
+        ));
+        let mut worker = open(&site, None, false);
+        let mut reply = click(&mut worker, "\"Call\"");
+        assert_eq!(card(&mut worker, &site), "", "{link}");
+        let said = text(reply.try_recv().unwrap());
+        assert!(
+            said.contains("dialog: not sent") && said.contains("/log"),
+            "{link}: {said}"
         );
     }
 }
