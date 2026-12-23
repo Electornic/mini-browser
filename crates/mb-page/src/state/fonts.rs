@@ -6,22 +6,21 @@
 // The fonts of the document as it came are loaded with it (`crate::fonts`).
 // The ones a script adds, in a `<style>`, a `<link>` or by `insertRule`, are
 // asked for by the frame whose layout reads the rule, and the page is laid
-// out again in the frame that has them. The probe, the agent and tests wait for them
-// there; a window goes on drawing.
+// out again in the frame that has them. The probe, the agent and tests wait
+// for them there, up to `FONT_WAIT`; a window goes on drawing.
 
+use std::collections::HashMap;
 use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
 use mb_render::font_system::{font_set_key, install_font_set};
 
 use super::BrowserState;
 use super::CHROME_HEIGHT;
 use crate::css::media::MediaContext;
-use crate::fonts::{self, Fetched, FontRule};
+use crate::fonts::{self, FONT_WAIT, Fetched, FontRule, MAX_FONTS};
+use crate::js::wake::WakeSlot;
 use crate::net::Url;
-
-/// Font files that scripts may make one document ask for (a page that makes
-/// up addresses forever stops here).
-const MAX_ADDED_FONTS: usize = 500;
 
 /// The `@font-face` rules of a document now, and the files on their way.
 #[derive(Debug, Default)]
@@ -30,8 +29,12 @@ pub(super) struct FontLoads {
     rules: Option<Vec<FontRule>>,
     /// What `rules` were read under. `None`: the sheets changed since.
     media: Option<MediaContext>,
-    pending: Vec<(String, mpsc::Receiver<Fetched>)>,
+    pending: HashMap<String, mpsc::Receiver<Fetched>>,
+    /// How many were asked for: a page that makes up addresses forever stops
+    /// at `MAX_FONTS`.
     started: usize,
+    /// How long frames stood still for them.
+    waited: Duration,
 }
 
 impl FontLoads {
@@ -42,7 +45,7 @@ impl FontLoads {
     /// The files that are in; every one of them, waiting, with `wait`.
     fn arrived(&mut self, wait: bool) -> Vec<(String, Fetched)> {
         let mut arrived = Vec::new();
-        self.pending.retain(|(url, receiver)| {
+        self.pending.retain(|url, receiver| {
             let file = if wait {
                 receiver.recv().unwrap_or(None)
             } else {
@@ -55,6 +58,25 @@ impl FontLoads {
             false
         });
         arrived
+    }
+
+    /// Ask for a file, once. `false`: no more of them.
+    fn ask(&mut self, url: &str, wake: &WakeSlot) -> bool {
+        if self.pending.contains_key(url) {
+            return true;
+        }
+        if self.started >= MAX_FONTS {
+            return false;
+        }
+        self.started += 1;
+        let (sender, receiver) = mpsc::channel();
+        let (asked, wake) = (url.to_string(), wake.clone());
+        crate::async_runtime::handle().spawn_blocking(move || {
+            let _ = sender.send(fonts::fetch(&asked));
+            wake.ring();
+        });
+        self.pending.insert(url.to_string(), receiver);
+        true
     }
 }
 
@@ -116,22 +138,24 @@ impl BrowserState {
     /// that are missing. Whether the fonts changed.
     fn choose_fonts(&mut self, mut stale: bool) -> bool {
         let before = self.font_set;
-        let wait = !self.progressive_load;
         loop {
-            let arrived = self.font_loads.arrived(wait);
+            let loads = &mut self.font_loads;
+            let wait = !self.progressive_load && loads.waited < FONT_WAIT;
+            let since = Instant::now();
+            let arrived = loads.arrived(wait);
+            loads.waited += since.elapsed();
             if arrived.is_empty() && !stale {
                 break;
             }
-            self.font_files.by_address.extend(arrived);
-            let rules = self.font_loads.rules.as_deref().unwrap_or_default();
-            let no_rules = rules.is_empty();
-            let (fonts, missing) = fonts::choose(rules, &self.font_files, true);
             stale = false;
-            for url in missing {
-                stale |= !self.ask_for_font(url);
-            }
+            self.font_files.by_address.extend(arrived);
+            // Taken out: asking adds to the loads.
+            let rules = loads.rules.take().unwrap_or_default();
+            let wake = self.session.wake();
+            let fonts = fonts::choose(&rules, &self.font_files, true, |url| loads.ask(url, wake));
             // Fonts that were handed in without a rule (tests) stay.
-            let handed_in = no_rules && self.font_files.by_address.is_empty();
+            let handed_in = rules.is_empty() && self.font_files.by_address.is_empty();
+            loads.rules = Some(rules);
             if fonts != self.font_data && !handed_in {
                 self.font_data = fonts;
                 self.font_set = None;
@@ -150,27 +174,5 @@ impl BrowserState {
             rules.extend(fonts::rules_of(sheet, base, media));
         }
         rules
-    }
-
-    /// `false`: not asked for any more, it counts as missing.
-    fn ask_for_font(&mut self, url: String) -> bool {
-        let loads = &mut self.font_loads;
-        if loads.pending.iter().any(|(asked, _)| *asked == url) {
-            return true;
-        }
-        if loads.started >= MAX_ADDED_FONTS {
-            self.font_files.by_address.insert(url, None);
-            return false;
-        }
-        loads.started += 1;
-        let (sender, receiver) = mpsc::channel();
-        let wake = self.session.wake().clone();
-        let asked = url.clone();
-        crate::async_runtime::handle().spawn_blocking(move || {
-            let _ = sender.send(fonts::fetch(&asked));
-            wake.ring();
-        });
-        loads.pending.push((url, receiver));
-        true
     }
 }

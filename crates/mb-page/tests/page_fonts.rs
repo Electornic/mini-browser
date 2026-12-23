@@ -374,6 +374,10 @@ fn serve(files: Vec<(&str, Vec<u8>)>) -> (String, Asked, std::sync::mpsc::Sender
             if path.ends_with("slow") {
                 let _ = released.recv();
             }
+            if path.ends_with("late.ttf") {
+                // Past `FONT_WAIT`.
+                std::thread::sleep(std::time::Duration::from_millis(3100));
+            }
             let kind = match path.rsplit('.').next() {
                 Some("css") => "text/css",
                 _ if path.contains('.') => "font/ttf",
@@ -536,11 +540,68 @@ fn a_window_goes_on_drawing_while_an_added_font_is_on_its_way() {
     );
     assert_eq!(widths(&mut browser), before);
     release.send(()).unwrap();
+    until_wide(&mut browser);
+}
+
+/// Frames until a font two ems wide is in.
+fn until_wide(browser: &mut BrowserState) {
     let started = std::time::Instant::now();
-    while !widths(&mut browser).ends_with(",80") {
+    while !widths(browser).ends_with(",80") {
         assert!(started.elapsed().as_secs() < 10);
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
+}
+
+#[test]
+fn a_page_waits_only_so_long_for_its_fonts() {
+    let _turn = turn();
+    let rule = "@font-face{font-family:A;src:url(late.ttf),url(gone.ttf),url(a.ttf)}";
+    let (site, asked, _) = serve(vec![
+        ("/", page_in("A", &format!("<style>{rule}</style>"))),
+        ("/later", page_in("A", "")),
+        ("/a.ttf", file(2)),
+    ]);
+    // It lands after the first source, and has the font later.
+    let mut browser = visit(&format!("{site}/"), true, true);
+    assert_eq!(hold_sorted(&asked), "/ /late.ttf");
+    assert!(!widths(&mut browser).ends_with(",80"));
+    until_wide(&mut browser);
+    assert_eq!(hold_sorted(&asked), "/a.ttf /gone.ttf");
+    // So does the frame of a browser that waits.
+    let mut browser = visit(&format!("{site}/later"), false, true);
+    let add = format!(
+        "var s = document.createElement('style'); document.head.appendChild(s);\
+         s.textContent = '{rule}'"
+    );
+    read(&mut browser, &add);
+    let started = std::time::Instant::now();
+    until_wide(&mut browser);
+    assert!(started.elapsed().as_secs() >= 3);
+    assert_eq!(hold_sorted(&asked), "/a.ttf /gone.ttf /late.ttf /later");
+}
+
+#[test]
+fn a_rule_tries_only_so_many_sources() {
+    let _turn = turn();
+    let many: String = (0..100_000).map(|k| format!("url(data:,{k}),")).collect();
+    let rule = |family| format!("@font-face{{font-family:{family};src:{many}url(never.ttf)}}");
+    let head = format!(
+        "<style>{}@font-face{{font-family:A;src:url(a.ttf)}}</style>",
+        rule("B")
+    );
+    let (site, asked, _) = serve(vec![("/", page_in("A", &head)), ("/a.ttf", file(2))]);
+    let mut browser = visit(&format!("{site}/"), false, true);
+    assert_eq!(widths(&mut browser), "80,80");
+    let started = std::time::Instant::now();
+    let add = format!(
+        "var s = document.createElement('style'); document.head.appendChild(s);\
+         s.textContent = '{}'",
+        rule("C")
+    );
+    read(&mut browser, &add);
+    assert_eq!(widths(&mut browser), "80,80");
+    assert!(started.elapsed().as_secs() < 5);
+    assert_eq!(hold_sorted(&asked), "/ /a.ttf");
 }
 
 #[test]

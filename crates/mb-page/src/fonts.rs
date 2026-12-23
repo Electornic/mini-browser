@@ -5,6 +5,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use mb_render::font_system::{FontFile, PageFont, local_font, reads_font};
 
@@ -13,6 +14,19 @@ use crate::dom::{Document, NodeId, NodeType};
 use crate::js::{cssom::style_text, links::is_stylesheet_rel};
 use crate::net::{self, Url};
 use crate::resource::{LinkSheet, parallel_fetch};
+
+/// Font files one document may ask for as it came, and as many again for the
+/// rules its scripts add. A rule whose file is past it goes on to its next
+/// source.
+pub(crate) const MAX_FONTS: usize = 500;
+
+/// Sources of one rule that are tried. Each may wait for the one before.
+const MAX_SOURCES: usize = 32;
+
+/// Once a document has waited this long for fonts, it waits for no further
+/// source: they are asked for in the background, and the text is drawn
+/// without them until they come. As long as Chrome keeps text back for one.
+pub(crate) const FONT_WAIT: Duration = Duration::from_secs(3);
 
 /// A font file; `None` when it didn't come or is no font the engine reads.
 pub type Fetched = Option<Arc<Vec<u8>>>;
@@ -60,6 +74,7 @@ pub(crate) fn rules_of<'a>(
                     is_readable(source).then(|| absolute(url.trim(), base).map(Source::File))?
                 }
             })
+            .take(MAX_SOURCES)
             .collect(),
     })
 }
@@ -114,16 +129,17 @@ pub fn is_readable(source: &FontSource) -> bool {
     }
 }
 
-/// The font of each rule, as far as `files` has it, and the addresses to ask
-/// for next: a rule tries its sources in order and goes on past one that
-/// isn't there. `machine`: look for `local()` names among the machine's fonts.
+/// The font of each rule, as far as `files` has it: a rule tries its sources
+/// in order and goes on past one that isn't there. `machine`: look for
+/// `local()` names among the machine's fonts. `ask` is given each address that
+/// `files` doesn't have, and says whether it is on its way.
 pub(crate) fn choose(
     rules: &[FontRule],
     files: &FontFiles,
     machine: bool,
-) -> (Vec<PageFont>, Vec<String>) {
-    let (mut fonts, mut missing) = (Vec::new(), Vec::new());
-    let mut asked = HashSet::new();
+    mut ask: impl FnMut(&str) -> bool,
+) -> Vec<PageFont> {
+    let mut fonts = Vec::new();
     for FontRule { face, sources } in rules {
         for source in sources {
             let file = match source {
@@ -132,12 +148,8 @@ pub(crate) fn choose(
                     .flatten(),
                 Source::File(url) => match files.by_address.get(url) {
                     Some(file) => file.clone().map(FontFile::Bytes),
-                    None => {
-                        if asked.insert(url) {
-                            missing.push(url.clone());
-                        }
-                        break;
-                    }
+                    None if ask(url) => break,
+                    None => None,
                 },
             };
             if let Some(file) = file {
@@ -147,7 +159,7 @@ pub(crate) fn choose(
             }
         }
     }
-    (fonts, missing)
+    fonts
 }
 
 /// The font file at `url`.
@@ -178,11 +190,17 @@ pub(crate) fn load_page_fonts(
         document: Some(base.clone()),
         ..FontFiles::default()
     };
+    let started = Instant::now();
     loop {
-        let (fonts, missing) = choose(&rules, &files, machine);
-        if missing.is_empty() {
+        let mut missing = HashSet::new();
+        let left = MAX_FONTS - files.by_address.len();
+        let fonts = choose(&rules, &files, machine, |url| {
+            missing.contains(url) || missing.len() < left && missing.insert(url.to_string())
+        });
+        if missing.is_empty() || started.elapsed() >= FONT_WAIT {
             return (fonts, files);
         }
+        let missing: Vec<String> = missing.into_iter().collect();
         let fetched = parallel_fetch(&missing, |url| Some((url.clone(), fetch(url))));
         let files = &mut files.by_address;
         files.extend(missing.into_iter().map(|url| (url, None)));
