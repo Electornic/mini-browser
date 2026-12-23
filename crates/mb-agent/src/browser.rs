@@ -31,6 +31,7 @@ use crate::reach;
 
 /// Virtual-clock step per frame (≈60 fps).
 const FRAME_MS: u64 = 16;
+const NOT_SENT: &str = "not sent";
 /// Consecutive quiet frames that count as "settled".
 const QUIET_FRAMES: usize = 2;
 /// A timer due within this many ms still counts as pending work; a timer
@@ -97,6 +98,8 @@ pub struct AgentBrowser {
     approval_went_out: bool,
     // (document generation, url) of the last observation handed out.
     last_reported: Option<(u64, Option<String>)>,
+    // What the `--start-url` page did not send, for the next result.
+    unsent_at_start: Vec<DialogRecord>,
     // A step handed to the person (window mode): a password field, or an
     // action they chose to do themselves. Holds the page when they got it.
     person_turn: Option<PersonTurn>,
@@ -293,6 +296,7 @@ impl AgentBrowser {
             pending_approval: None,
             approval_went_out: false,
             last_reported: None,
+            unsent_at_start: Vec::new(),
             person_turn: None,
             pointer: None,
             person_pointer: None,
@@ -368,10 +372,11 @@ impl AgentBrowser {
         // The `<iframe>`s: what `scroll` takes to scroll one.
         self.issued.extend(observation.frames.iter().map(|f| f.id));
         observation.console = self.state.js.take_console_messages();
-        observation.dialogs = self.state.js.take_dialogs();
+        observation.dialogs = std::mem::take(&mut self.unsent_at_start);
+        observation.dialogs.extend(self.state.js.take_dialogs());
         let unasked = self.state.take_unasked().into_iter();
         observation.dialogs.extend(unasked.map(|what| DialogRecord {
-            kind: "not sent".into(),
+            kind: NOT_SENT.into(),
             message: format!("{what} — the person could not be asked about it (one question at a time, and only while a call of yours runs)"),
         }));
         observation
@@ -1229,6 +1234,11 @@ impl AgentBrowser {
         let opened = self.navigate(url);
         self.drop_question();
         self.forget_reported();
+        // (Nobody sees this result: what wasn't sent is told in the next.)
+        if let Ok(seen) = &opened {
+            let unsent = seen.dialogs.iter().filter(|d| d.kind == NOT_SENT);
+            self.unsent_at_start = unsent.cloned().collect();
+        }
         match opened {
             Ok(_) | Err(AgentError::ApprovalPending { .. }) => Ok(()),
             Err(error) => Err(error),

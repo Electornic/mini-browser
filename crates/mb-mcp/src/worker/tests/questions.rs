@@ -1938,3 +1938,43 @@ fn with_nothing_to_ask_the_first_one_goes() {
     }
     assert!(out.is_empty(), "\n{out}");
 }
+
+#[test]
+fn a_form_that_goes_nowhere_is_not_told_as_a_link_that_failed() {
+    // The search box of a page that works by its handler.
+    for method in ["post", "get"] {
+        for action in ["javascript:void(0)", "javascript:;", "JavaScript:void(1)"] {
+            let site = site(format!(
+                "<html><body><p id=p>None</p><form method={method} action='{action}' \
+                 onsubmit=\"document.getElementById('p').textContent = 'Found'\">\
+                 <input name=q value=a><button>Go</button></form></body></html>"
+            ));
+            let mut worker = open(&site, None, false);
+            let mut reply = click(&mut worker, "\"Go\"");
+            let heard = text(reply.try_recv().unwrap());
+            assert!(heard.contains("Found"), "{method} {action}: {heard}");
+            assert!(!heard.contains("failed"), "{method} {action}: {heard}");
+            assert_eq!(
+                worker.browser().state().status_text,
+                "loaded",
+                "{method} {action}"
+            );
+        }
+    }
+}
+
+#[test]
+fn what_a_start_page_that_leaves_did_not_send_is_told() {
+    let site = site(format!(
+        "<html><body>{SEND}<form id=g method=post action='/save'></form><a id=a href='/in'></a>\
+         <script>send('g'); setTimeout(function () {{\
+         document.getElementById('a').click(); }}, 50);</script></body></html>"
+    ));
+    let mut worker = open(&site, None, true);
+    let seen = page(&mut worker);
+    assert!(
+        seen.contains("Arrived") && seen.contains("dialog: not sent \"POST"),
+        "{seen}"
+    );
+    assert!(!page(&mut worker).contains("not sent"));
+}

@@ -34,13 +34,15 @@ fn does_nothing(code: &str) -> bool {
     let code = code
         .replace("%20", " ")
         .replace("%28", "(")
-        .replace("%29", ")");
+        .replace("%29", ")")
+        .replace("%3B", ";");
     code.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$'))
         .all(|word| {
-            matches!(
-                word,
-                "" | "void" | "0" | "null" | "undefined" | "true" | "false" | "return"
-            )
+            word.chars().all(|c| c.is_ascii_digit())
+                || matches!(
+                    word,
+                    "void" | "null" | "undefined" | "true" | "false" | "return"
+                )
         })
 }
 
@@ -155,7 +157,13 @@ impl BrowserState {
             self.submit_post(&target_action, encode_form_body(&data), &target);
             return;
         }
-        let submit_url = build_form_submit_url(&target_action, &data);
+        // (`javascript:` takes no query.)
+        let scheme = target_action.trim_start().get(..11);
+        let submit_url = if scheme.is_some_and(|s| s.eq_ignore_ascii_case("javascript:")) {
+            target_action
+        } else {
+            build_form_submit_url(&target_action, &data)
+        };
         self.navigate_in(&submit_url, &target);
     }
 
