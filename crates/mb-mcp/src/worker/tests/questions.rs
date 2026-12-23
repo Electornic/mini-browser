@@ -1698,3 +1698,68 @@ fn a_beacon_into_a_hidden_frame_leaves_a_submit_into_another() {
         }
     }
 }
+
+#[test]
+fn a_beacon_sent_before_the_submit_does_not_take_its_question() {
+    // (v is shown, u and w are not)
+    for (method, to, into) in [
+        ("post", "/log", "v"),
+        ("get", "OTHER/log", "v"),
+        ("get", "OTHER/log", "u"),
+    ] {
+        let site = site(format!(
+            "<html><body>{SEND}<iframe name=v src='/in'></iframe>\
+             <iframe name=u style='display:none'></iframe>\
+             <iframe name=w style='display:none'></iframe>\
+             <form id=f method=post action='/login' target={into}><button>Go</button></form>\
+             <form id=s method={method} action='{to}' target=w></form>\
+             <script>var f = document.getElementById('f');\
+             f.addEventListener('submit', function (e) {{\
+             e.preventDefault(); send('s'); f.submit(); }});</script></body></html>"
+        ));
+        let mut worker = open(&site, None, false);
+        let _reply = click(&mut worker, "\"Go\"");
+        assert_eq!(
+            card(&mut worker, &site),
+            "POST /login",
+            "{method} {to} {into}"
+        );
+        worker.answer(Answer::Approve);
+        assert_eq!(
+            site.posts(),
+            ["POST 127.0.0.1 /login"],
+            "{method} {to} {into}"
+        );
+    }
+}
+
+#[test]
+fn a_link_for_a_new_tab_does_not_take_the_question() {
+    let press = "document.getElementById('a').click()";
+    for then in [
+        press.to_string(),
+        format!("setTimeout(function () {{ {press} }}, 20)"),
+        // (its frame is gone by the time the link goes)
+        format!("{press}; document.getElementById('w').remove()"),
+    ] {
+        let target = if then.contains("remove") {
+            "w"
+        } else {
+            "_blank"
+        };
+        let site = site(format!(
+            "<html><body><iframe id=w name=w style='display:none'></iframe>\
+             <a id=a href='/ad' target={target}>x</a>\
+             <form id=f method=post action='/login'><button>Go</button></form>\
+             <script>var f = document.getElementById('f');\
+             f.addEventListener('submit', function (e) {{\
+             e.preventDefault(); f.submit(); {then}; }});</script></body></html>"
+        ));
+        let mut worker = open(&site, None, false);
+        let _reply = click(&mut worker, "\"Go\"");
+        let shown = card(&mut worker, &site);
+        worker.answer(Answer::Approve);
+        assert_eq!(shown, "POST /login", "{then}");
+        assert_eq!(site.posts(), ["POST 127.0.0.1 /login"], "{then}");
+    }
+}

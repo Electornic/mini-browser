@@ -1135,7 +1135,7 @@ impl BrowserState {
         // what is for its frames; one that goes into another frame without
         // a question leaves both (`frame`: really into it).
         let stays = kind == policy::GatedKind::Navigate
-            && aside.is_none()
+            && frame.is_none()
             && self.is_same_document_fragment(target);
         // (While the page or the frame is on its way elsewhere, nothing goes
         // into the frame.)

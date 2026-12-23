@@ -52,7 +52,7 @@
 | `mb-mcp/src/overlay/narrow.rs:17` | 좁은 창의 에이전트 바가 탭 하나 폭을 빼고 자리를 잡는다 | 좁은 창에서는 앞 탭과 탭 수만 보인다. 안 보이는 탭에 사람이 답할 것이 있으면 탭 수가 주황이 되고, 누르면 그 탭으로 간다 |
 | `mb-shell/src/window.rs:935`·`951` | Escape 는 창을 닫고, Ctrl+Tab 도 그냥 Tab(포커스 이동)이다 | Escape 한 번에 탭이 다 날아간다. 단축키도 새로 필요하다 |
 | `js/boot/dialogs_boot.js:9` | `window.open` 은 적기만 하고 `null` | 새 탭을 연다 |
-| `state/frames/navigate.rs:55` `destination` | `target` 을 읽지만 페이지에는 다른 창이 없어 `_blank` 와 모르는 이름이 모두 "여기서 연다" | 새 탭이 갈 곳으로 하나 더 필요하다 |
+| `state/frames/navigate.rs:55` `destination` | `target` 을 읽지만 페이지에는 다른 창이 없어 `_blank` 와 모르는 이름이 모두 `Elsewhere`(페이지가 대신 간다) | 새 탭이 갈 곳으로 하나 더 필요하다 |
 | `js/boot/document_boot.js:61`·`62` | `visibilityState` 는 늘 `visible`, `hidden` 은 늘 `false` | 뒤 탭은 `hidden` 이어야 하고 `visibilitychange` 가 나야 한다 |
 | `mb-agent/src/browser.rs:81`–`107` | `AgentBrowser` 가 `BrowserState` 하나와 그 페이지의 기록(내준 id·마지막 대상·기다리는 승인·포인터)을 쥔다 | 탭마다 둘 것과 하나만 둘 것을 가른다. [8절](#기록은-어디에-붙나) |
 | `mb-mcp/src/worker/mod.rs:1060` | 엔진이 패닉하면 브라우저를 통째로 새로 만들어 마지막 주소를 연다(떠나온 사이트는 `continue_from` 으로 잇는다) | 탭이 다 사라진다. 그 탭만 새로 만든다 |
@@ -167,7 +167,7 @@ JS 런타임 하나를 세우는 데는 약 40ms·3MB 가 든다(iframe 을 만�
 
 ## 7. 새 탭 링크와 `window.open`
 
-**링크와 폼**: `target`·`formtarget`·`<base target>` 을 읽는 길은 iframe(#70)이 만들었다(`state/frames/navigate.rs` `Destination`). 거기서 페이지의 `_blank` 와 모르는 이름은 "여기서 연다"인데, 이것을 "새 탭"으로 바꾼다. 프레임 안 링크의 `_blank` 와 어디에도 없는 이름도 지금은 페이지를 옮기지만 새 탭이 된다. 프레임이 연 탭의 연 탭·주인·출처는 그 프레임이 든 탭의 것이다.
+**링크와 폼**: `target`·`formtarget`·`<base target>` 을 읽는 길은 iframe(#70)이 만들었다(`state/frames/navigate.rs` `Destination`). 거기서 페이지의 `_blank` 와 모르는 이름은 `Elsewhere`(페이지가 대신 간다)인데, 이것을 "새 탭"으로 바꾼다. 프레임 안 링크의 `_blank` 와 어디에도 없는 이름도 지금은 페이지를 옮기지만 새 탭이 된다. 프레임이 연 탭의 연 탭·주인·출처는 그 프레임이 든 탭의 것이다.
 
 **이름**: 같은 이름으로 또 열면 그 이름의 탭을 다시 쓴다. 이름은 **서로 이어진 탭 묶음 안에서만** 찾는다(스크립트의 `window.open` 이나 이름 붙은 `target` 으로 이어진 것. HTML 규격의 browsing context group). 그 안에서도 **부른 문서와 출처가 같거나, 부른 탭에서 거슬러 열린 탭**만 찾는다(규격의 familiar with). 팝업이 이름으로 자기를 연 탭을 옮기는 길을 막는다. 없으면 새로 연다. 사람 탭 전체에서 찾으면 상관없는 사이트가 남의 결제 탭을 가짜로 바꿀 수 있다.
 
