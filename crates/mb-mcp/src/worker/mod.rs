@@ -23,7 +23,7 @@ use crate::session_log::{SessionLog, StepRecord, Target, resolved_by, result_rec
 mod tool;
 pub use tool::encode_rgb_png;
 pub(crate) use tool::{ToolError, error_reply, execute, observation_reply};
-use tool::{add_note, parse_id, wait_condition};
+use tool::{add_note, parse_id, tell_approval, wait_condition};
 
 // Debug is hand-written below: `Type.text` may be a (test) password, and
 // requests end up in logs and in the repeat-tracker key.
@@ -201,6 +201,12 @@ const TIMELINE_LEN: usize = 50;
 /// password.
 const PARK_REPLY_AFTER: Duration = Duration::from_secs(45);
 
+/// How long a follow-up card is up before its buttons take a press: a double
+/// click on Approve, or a press made before the new card was painted, must not
+/// answer a question the person hasn't read — which one comes, and when, is
+/// the page's choice.
+const FOLLOW_UP_REST: Duration = Duration::from_secs(1);
+
 /// The browser plus everything that survives across requests: repeat
 /// tracking, the timeline, and how to rebuild after a panic. Both the
 /// headless loop (`run`) and the observation window drive it.
@@ -212,7 +218,7 @@ pub struct Worker {
     parked: Option<Parked>,
     // Window mode: a `wait_for` the frames are checking (it must not block
     // the window), and jobs that arrived meanwhile, in order.
-    page_wait: Option<(Job, PendingWait, StepContext)>,
+    page_wait: Option<PageWait>,
     deferred: VecDeque<Job>,
     // The person answered while no call was attached: the reply waits for
     // the agent's next identical call.
@@ -264,12 +270,22 @@ struct Held {
     since: std::time::Instant,
 }
 
-/// Trusted note on a result that waited for the person to resume.
 /// The outcome of an approval card answered by an allowed-sites edit.
 pub const SITE_REMOVED: &str = "outside the allowed sites now";
 
+/// The person approved, but it could not go out any more.
+pub const NOT_SENT: &str = "approved, not sent";
+
+/// Trusted note on a result that waited for the person to resume.
 const RESUMED_NOTE: &str =
     "the person paused you from the window; this call ran after they resumed";
+
+/// A `wait_for` the window's frames are checking.
+struct PageWait {
+    job: Job,
+    wait: PendingWait,
+    context: StepContext,
+}
 
 /// What a session-log line needs from before the action ran.
 #[derive(Debug, Clone, Default)]
@@ -281,6 +297,8 @@ struct StepContext {
     approve: ApproveMode,
     /// The allowed sites the action started under.
     allow_origins: Vec<String>,
+    /// A `wait_for`: what its cards asked about (`policy::loggable`).
+    asked: Vec<String>,
 }
 
 /// (document generation, URL): which page the browser is on.
@@ -556,7 +574,9 @@ impl Worker {
                     .map_err(ToolError::from)
             });
             match begun {
-                Ok(wait) => self.page_wait = Some((job, wait, context)),
+                Ok(wait) => {
+                    self.page_wait = Some(PageWait { job, wait, context });
+                }
                 Err(error) => {
                     let reply = self.conclude(&job.request, Err(error), None);
                     self.log_step(&job.request, &context, None, &reply);
@@ -577,6 +597,7 @@ impl Worker {
             Err(ToolError::Agent(AgentError::ApprovalPending { action })) => {
                 Some(Waiting::Approval {
                     action: action.clone(),
+                    follow_up: false,
                 })
             }
             Err(ToolError::Agent(AgentError::HandoffRequired { id, .. }))
@@ -592,14 +613,7 @@ impl Worker {
         };
         match waiting {
             Some(waiting) => {
-                self.parked = Some(Parked {
-                    request: job.request,
-                    reply: Some(job.reply),
-                    waiting,
-                    since: std::time::Instant::now(),
-                    context,
-                    taken: None,
-                });
+                self.parked = Some(Parked::new(job, waiting, context));
             }
             None => {
                 let mut reply = self.conclude(&job.request, result, None);
@@ -621,7 +635,9 @@ impl Worker {
             return;
         }
         self.paused = true;
-        if let Some((job, _, _)) = self.page_wait.take() {
+        if let Some(page_wait) = self.page_wait.take() {
+            self.browser.end_wait();
+            let job = page_wait.job;
             let reply = self.conclude(&job.request, Err(ToolError::Paused), None);
             let _ = job.reply.send(reply);
         }
@@ -715,27 +731,60 @@ impl Worker {
         self.parked.as_ref().map(|p| &p.waiting)
     }
 
-    /// The person's answer to the parked request; sends its reply.
+    /// Whether the question is about what the agent's action did, not what
+    /// the page did by itself: while the agent waited, or after an approval.
+    pub fn asked_by_press(&self) -> bool {
+        self.parked.as_ref().is_some_and(|parked| {
+            !matches!(parked.request, Request::WaitFor { .. }) && parked.approved == 0
+        })
+    }
+
+    /// The window paints the question card now. Whether its buttons take
+    /// presses yet: a follow-up card's don't for its first second.
+    pub fn paint_card(&mut self) -> bool {
+        self.parked.as_mut().is_none_or(|parked| {
+            parked.painted.get_or_insert_with(std::time::Instant::now);
+            parked.takes_presses()
+        })
+    }
+
+    /// The person's answer to the parked request; sends its reply. An
+    /// approved action may bring one more question (`follow_up`): the call
+    /// stays parked for that one.
     pub fn answer(&mut self, answer: Answer) {
-        let Some(mut parked) = self.parked.take() else {
+        let Some(mut parked) = self.parked.take_if(|parked| parked.takes_presses()) else {
             return;
         };
         let (result, outcome) = match (&parked.waiting, answer) {
-            (Waiting::Approval { .. }, Answer::Approve) => (
-                self.execute_guarded(&parked.request, |b| {
+            (Waiting::Approval { .. }, Answer::Approve) => {
+                let result = self.execute_guarded(&parked.request, |b| {
                     b.resolve_approval(true)
-                        .map(|mut observation| {
-                            // Instant or after minutes, it was the person.
-                            observation
-                                .notes
-                                .push("the person approved this action in the window".into());
-                            observation_reply(observation)
-                        })
+                        .map(observation_reply)
                         .map_err(ToolError::from)
-                }),
-                "approved",
-            ),
-            (Waiting::Approval { action }, Answer::Deny) => {
+                });
+                parked.sent |= self.browser.approval_went_out();
+                if let Err(ToolError::Agent(AgentError::ApprovalPending { action })) = &result {
+                    if matches!(parked.request, Request::WaitFor { .. }) {
+                        parked.context.asked.extend(self.held_loggable());
+                    }
+                    parked.waiting = Waiting::Approval {
+                        action: action.clone(),
+                        follow_up: true,
+                    };
+                    parked.approved += 1;
+                    parked.painted = None;
+                    // (`since` stays: the call is as old as it was.)
+                    parked.asked = std::time::Instant::now();
+                    self.parked = Some(parked);
+                    return;
+                }
+                let crashed = matches!(result, Err(ToolError::Crashed { .. }));
+                match crashed || self.browser.approval_went_out() {
+                    true => (result, "approved"),
+                    false => (result, NOT_SENT),
+                }
+            }
+            (Waiting::Approval { action, .. }, Answer::Deny) => {
                 let shown = action.clone();
                 let gated = self.browser.state().held_action().cloned();
                 let result = self.execute_guarded(&parked.request, |b| {
@@ -752,7 +801,7 @@ impl Worker {
                 }
                 (result, "refused")
             }
-            (Waiting::Approval { action }, Answer::TakeOver) => {
+            (Waiting::Approval { action, .. }, Answer::TakeOver) => {
                 // Not answered yet: the call stays parked (same 45 s
                 // `still_waiting` and re-attach) while the person has the
                 // step, and gets its result when they hand back.
@@ -761,7 +810,10 @@ impl Worker {
                     .execute_guarded(&parked.request, |b| b.take_over().map_err(ToolError::from))
                 {
                     Ok(gated) => {
-                        parked.waiting = Waiting::TakenOver { action };
+                        parked.waiting = Waiting::TakenOver {
+                            action,
+                            follow_up: parked.approved > 0,
+                        };
                         parked.taken = Some(gated);
                         self.parked = Some(parked);
                         return;
@@ -781,7 +833,7 @@ impl Worker {
                 }
                 (result, "handed back by the person")
             }
-            (Waiting::TakenOver { action }, Answer::WontDo) => {
+            (Waiting::TakenOver { action, .. }, Answer::WontDo) => {
                 let shown = action.clone();
                 let result = self.execute_guarded(&parked.request, |b| {
                     Err(ToolError::NotDone(b.finish_take_over(false).to_blocks()))
@@ -822,8 +874,16 @@ impl Worker {
         result: Result<Reply, ToolError>,
         outcome: &'static str,
     ) {
-        let reply = self.conclude(&parked.request, result, Some(outcome));
-        self.log_step(&parked.request, &parked.context, Some(outcome), &reply);
+        let mut reply = self.conclude(&parked.request, result, Some(outcome));
+        if parked.sent || matches!(outcome, "approved" | NOT_SENT) {
+            tell_approval(&mut reply, parked.sent, outcome == "approved");
+        }
+        self.log_step(
+            &parked.request,
+            &parked.context,
+            Some((outcome, parked.approved)),
+            &reply,
+        );
         match parked.reply {
             Some(sender) if !sender.is_closed() => {
                 self.deliver(&parked.request, sender, reply);
@@ -848,28 +908,52 @@ impl Worker {
     }
 
     /// Window mode, once per frame (after the person's input was applied):
-    /// finish the pending `wait_for` if its condition holds or time is up.
+    /// finish the pending `wait_for` if its condition holds or time is up,
+    /// or park it when the page did something that needs their answer.
     pub fn tick(&mut self) {
         self.release_long_parks();
-        let Some((job, wait, context)) = self.page_wait.take() else {
+        let Some(mut page_wait) = self.page_wait.take() else {
             return;
         };
-        let result = match self.execute_guarded(&job.request, |b| Ok(b.poll_wait(&wait))) {
+        let polled =
+            self.execute_guarded(&page_wait.job.request, |b| Ok(b.poll_wait(&page_wait.wait)));
+        let result = match polled {
             Ok(None) => {
-                self.page_wait = Some((job, wait, context));
+                self.page_wait = Some(page_wait);
+                return;
+            }
+            Ok(Some(Err(AgentError::ApprovalPending { action }))) => {
+                let waiting = Waiting::Approval {
+                    action,
+                    follow_up: false,
+                };
+                page_wait.context.asked.extend(self.held_loggable());
+                let mut parked = Parked::new(page_wait.job, waiting, page_wait.context);
+                parked.since = page_wait.wait.started();
+                self.parked = Some(parked);
+                // What queued behind the wait is told about the card.
+                self.run_deferred();
                 return;
             }
             Ok(Some(result)) => result.map(observation_reply).map_err(ToolError::from),
             Err(error) => Err(error),
         };
+        let PageWait { job, context, .. } = page_wait;
         let reply = self.conclude(&job.request, result, None);
         self.log_step(&job.request, &context, None, &reply);
         self.deliver(&job.request, job.reply, reply);
         self.run_deferred();
     }
 
-    /// When the attached parked call is due its `still_waiting` reply (the
-    /// window schedules a frame for then).
+    // What the page holds, as the log may show it.
+    fn held_loggable(&self) -> Option<String> {
+        let held = self.browser.state().held_action();
+        held.map(mb_page::state::policy::loggable)
+    }
+
+    /// When the window needs a frame though nobody touches it: the attached
+    /// parked call is due its `still_waiting` reply, or a follow-up card's
+    /// buttons start to take presses.
     pub fn park_deadline(&self) -> Option<std::time::Instant> {
         let parked = self
             .parked
@@ -881,28 +965,34 @@ impl Worker {
             .as_ref()
             .filter(|h| h.reply.is_some())
             .map(|h| h.since);
+        let ready = self
+            .parked
+            .as_ref()
+            .filter(|p| p.is_follow_up() && !p.takes_presses())
+            .and_then(Parked::ready_at);
         parked
             .into_iter()
             .chain(held)
-            .min()
             .map(|since| since + self.park_reply_after)
+            .chain(ready)
+            .min()
     }
 
     /// The agent's pending `wait_for`, for the panel: what and time left.
     pub fn page_wait(&self) -> Option<(&WaitCondition, Duration)> {
         self.page_wait
             .as_ref()
-            .map(|(_, wait, _)| (wait.condition(), wait.remaining()))
+            .map(|w| (w.wait.condition(), w.wait.remaining()))
     }
 
     /// The pending `wait_for`'s whole timeout (the panel's progress bar).
     pub fn page_wait_total(&self) -> Option<Duration> {
-        self.page_wait.as_ref().map(|(_, wait, _)| wait.timeout())
+        self.page_wait.as_ref().map(|w| w.wait.timeout())
     }
 
     /// When the question card went up (the card's "Waiting m:ss").
     pub fn waiting_since(&self) -> Option<std::time::Instant> {
-        self.parked.as_ref().map(|p| p.since)
+        self.parked.as_ref().map(|p| p.since.max(p.asked))
     }
 
     // Before an action: what the session log needs to know about it.
@@ -932,6 +1022,7 @@ impl Worker {
             person_moved,
             approve: self.options.agent.approve,
             allow_origins: self.options.agent.allow_origins.clone(),
+            ..StepContext::default()
         }
     }
 
@@ -940,7 +1031,8 @@ impl Worker {
         &mut self,
         request: &Request,
         context: &StepContext,
-        outcome: Option<&str>,
+        // How the person's card ended, and how many they approved before it.
+        outcome: Option<(&str, u32)>,
         reply: &Reply,
     ) {
         // Not recording, or the step began before this recording started
@@ -955,9 +1047,11 @@ impl Worker {
                 StepRecord {
                     target: context.target.as_ref(),
                     person_moved: context.person_moved,
-                    resolved_by: outcome.and_then(resolved_by),
+                    resolved_by: outcome.and_then(|(how, _)| resolved_by(how)),
+                    approved_before: outcome.map_or(0, |(_, before)| before),
                     approve: context.approve,
                     allow_origins: &context.allow_origins,
+                    asked: &context.asked,
                 },
                 result,
             );
@@ -985,38 +1079,52 @@ impl Worker {
         {
             let _ = sender.send(error_reply(&ToolError::Paused, 1));
         }
+        self.deferred.retain(|job| !job.reply.is_closed());
         if self
             .page_wait
-            .as_ref()
-            .is_some_and(|(job, _, _)| job.reply.is_closed())
+            .take_if(|w| w.job.reply.is_closed())
+            .is_some()
         {
-            self.page_wait = None;
+            self.browser.end_wait();
+            self.run_deferred();
         }
-        self.deferred.retain(|job| !job.reply.is_closed());
     }
 
-    // Jobs that queued behind a wait, until one of them waits again.
+    // Jobs that queued behind a wait, until one of them waits again. (Under a
+    // question card each is told `approval_pending`, like any call then.)
     fn run_deferred(&mut self) {
         while self.page_wait.is_none()
-            && self.parked.is_none()
             && let Some(job) = self.deferred.pop_front()
         {
+            // (It came before the result that waits for the agent's next
+            // call: not a sign that the agent moved on.)
+            let kept = self
+                .unclaimed
+                .take_if(|(request, _)| *request != job.request);
             self.submit(job);
+            self.unclaimed = self.unclaimed.take().or(kept);
         }
     }
 
     /// The window closed: everything still waiting gets `browser_closed`.
     pub fn close(&mut self) {
-        let parked = self.parked.take().and_then(|p| p.reply);
-        let held = self.held.take().and_then(|h| h.reply);
-        let waiting = self.page_wait.take().map(|(job, _, _)| job.reply);
-        for reply in parked
+        let parked = self.parked.take().map(|p| (p.reply, p.sent));
+        let held = self.held.take().map(|h| (h.reply, false));
+        let waiting = self.page_wait.take().map(|w| (Some(w.job.reply), false));
+        let deferred = self.deferred.drain(..).map(|job| (Some(job.reply), false));
+        for (sender, sent) in parked
             .into_iter()
             .chain(held)
             .chain(waiting)
-            .chain(self.deferred.drain(..).map(|job| job.reply))
+            .chain(deferred)
         {
-            let _ = reply.send(browser_closed());
+            let mut reply = browser_closed();
+            if sent {
+                tell_approval(&mut reply, sent, false);
+            }
+            if let Some(sender) = sender {
+                let _ = sender.send(reply);
+            }
         }
     }
 
@@ -1077,6 +1185,8 @@ impl Worker {
             eprintln!("[mb-mcp] the page panicked the engine again; starting on a blank page");
             self.browser = blank();
         }
+        // What the page asked on opening has no call to answer to.
+        self.browser.drop_question();
         self.browser.state().current_url.is_some()
     }
 
@@ -1122,12 +1232,14 @@ impl Worker {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Waiting {
     /// Ask mode: approve this risky action ("POST http://…/signup").
-    Approval { action: String },
+    /// `follow_up`: the person already approved an earlier one of the same
+    /// call, and the page it brought asks for this one.
+    Approval { action: String, follow_up: bool },
     /// A password field the person has to fill in themselves.
     Handoff { id: String },
     /// The person chose "I'll do it myself" on the approval card for this
     /// action and has the step ("Your turn") until they hand back.
-    TakenOver { action: String },
+    TakenOver { action: String, follow_up: bool },
 }
 
 /// The person's answer from the window.
@@ -1149,10 +1261,59 @@ struct Parked {
     // None while no call is attached (it returned `still_waiting`).
     reply: Option<oneshot::Sender<Reply>>,
     waiting: Waiting,
+    // When the call came (or came back): what `still_waiting` counts from.
     since: std::time::Instant,
+    // When this card went up, for its "Waiting m:ss".
+    asked: std::time::Instant,
     context: StepContext,
     // Taken over: the refused action, forgotten again on hand-back.
     taken: Option<GatedAction>,
+    // The cards of this call the person approved before this one.
+    approved: u32,
+    // Something they approved in this call was sent.
+    sent: bool,
+    // When the window first painted this card (`card_ready`).
+    painted: Option<std::time::Instant>,
+}
+
+impl Parked {
+    fn new(job: Job, waiting: Waiting, context: StepContext) -> Self {
+        Self {
+            request: job.request,
+            reply: Some(job.reply),
+            waiting,
+            since: std::time::Instant::now(),
+            asked: std::time::Instant::now(),
+            context,
+            taken: None,
+            approved: 0,
+            sent: false,
+            painted: None,
+        }
+    }
+
+    // From when on a follow-up card takes presses: it comes up right where
+    // the person just pressed Approve. `None`: not painted yet.
+    fn ready_at(&self) -> Option<std::time::Instant> {
+        self.painted.map(|at| at + FOLLOW_UP_REST)
+    }
+
+    fn is_follow_up(&self) -> bool {
+        matches!(
+            self.waiting,
+            Waiting::Approval {
+                follow_up: true,
+                ..
+            }
+        )
+    }
+
+    fn takes_presses(&self) -> bool {
+        !self.is_follow_up()
+            || self
+                .ready_at()
+                .is_some_and(|at| at <= std::time::Instant::now())
+    }
 }
 
 #[cfg(test)]
@@ -1234,13 +1395,10 @@ pub fn run(options: Options, jobs: Receiver<Job>) {
 fn new_browser(options: &Options) -> AgentBrowser {
     let mut browser = AgentBrowser::new(options.agent.clone());
     if let Some(url) = &options.start_url
-        && let Err(error) = browser.navigate(url)
+        && let Err(error) = browser.open_start_page(url)
     {
         eprintln!("[mb-mcp] --start-url {url}: {error}");
     }
-    // No agent saw the start page: the first result must not call the
-    // person's moves since then "changes since your last result".
-    browser.forget_reported();
     browser
 }
 

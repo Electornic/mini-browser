@@ -431,6 +431,7 @@ fn panel_lists_recent_actions_with_outcomes() {
             allow_origins: &[],
             timeline: &timeline,
             waiting: None,
+            card_ready: true,
             waited: Duration::ZERO,
             page_wait: None,
             attach: None,

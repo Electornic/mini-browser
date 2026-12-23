@@ -104,14 +104,12 @@ fn click_on_link_with_prevent_default_skips_navigation() {
     // handler on the click bubble calls e.preventDefault(), and
     // BrowserState's display_list must skip the link follow-through.
     // Without the suppress path, navigate_to_link tries to resolve
-    // "/next" against the (None) current_url, fails, and shows an
-    // error page; document_html would change. With preventDefault
-    // honoured, the original document survives the click intact.
+    // "/next" against the (None) current_url, fails, and says so in the
+    // status. With preventDefault honoured, nothing is said.
     let mut browser = browser_with_html_and_css(
         r#"<script>document.getElementById('outer').addEventListener('click', function(e) { e.preventDefault(); });</script><div id="outer"><a id="lnk" href="/next">go</a></div>"#,
         r#"#outer { width: 200px; height: 100px; }"#,
     );
-    let original_html = browser.document_html.clone();
     let _ = browser.display_list(
         800,
         600,
@@ -121,7 +119,7 @@ fn click_on_link_with_prevent_default_skips_navigation() {
             ..input::WindowInput::default()
         },
     );
-    assert_eq!(browser.document_html, original_html);
+    assert_ne!(browser.status_text, "link failed");
 }
 
 #[test]

@@ -140,6 +140,12 @@ pub enum AgentError {
         waited_ms: u64,
         observation: Box<Observation>,
     },
+    /// Ask mode: while `wait_for` waited, the page asked for something and
+    /// the person approved it. That ended the wait, and what it waited for
+    /// isn't there.
+    WaitInterrupted {
+        observation: Box<Observation>,
+    },
     InvalidUrl {
         url: String,
     },
@@ -156,6 +162,7 @@ impl AgentError {
             AgentError::NavigationBlocked { .. } => "navigation_blocked",
             AgentError::UnsupportedKey { .. } => "unsupported_key",
             AgentError::WaitTimeout { .. } => "wait_timeout",
+            AgentError::WaitInterrupted { .. } => "wait_interrupted",
             AgentError::ApprovalPending { .. } => "approval_pending",
             AgentError::NothingPending => "nothing_pending",
             AgentError::InvalidUrl { .. } => "invalid_url",
@@ -215,6 +222,9 @@ impl AgentError {
             AgentError::UnsupportedKey { key } => format!("Key {key:?} is not supported."),
             AgentError::WaitTimeout { waited_ms, .. } => {
                 format!("The condition did not become true within {waited_ms} ms.")
+            }
+            AgentError::WaitInterrupted { .. } => {
+                "While you waited, the page asked to send something, and the person approved it. That ended the wait; what you waited for isn't there yet.".into()
             }
             AgentError::ApprovalPending { action } => {
                 format!("{action} is waiting for the person watching to approve it.")
@@ -276,6 +286,9 @@ impl AgentError {
             AgentError::WaitTimeout { .. } => {
                 "Check the observation: the page may show an error, or the text may differ."
             }
+            AgentError::WaitInterrupted { .. } => {
+                "Read the observation: the page may have changed. Call `wait_for` again if you still need it."
+            }
             AgentError::ApprovalPending { .. } => {
                 "Wait for the person's answer; don't start other actions meanwhile."
             }
@@ -326,7 +339,8 @@ impl AgentError {
         match self {
             AgentError::ApprovalDenied { observation, .. }
             | AgentError::NavigationBlocked { observation, .. }
-            | AgentError::WaitTimeout { observation, .. } => Some(observation),
+            | AgentError::WaitTimeout { observation, .. }
+            | AgentError::WaitInterrupted { observation } => Some(observation),
             _ => None,
         }
     }

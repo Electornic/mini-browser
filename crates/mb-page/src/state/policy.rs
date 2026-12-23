@@ -133,6 +133,13 @@ pub fn origin_of(url: &Url) -> String {
     }
 }
 
+/// An action as a log or a page may show it: origin and path only — a GET
+/// form puts field values (maybe a password) in the query string.
+pub fn loggable(action: &GatedAction) -> String {
+    let path = action.target.path.split(['?', '#']).next().unwrap_or("");
+    format!("{} {}{path}", action.method, origin_of(&action.target))
+}
+
 // Remember by what was attempted, not by which element tried it: submits
 // by method + exact target, navigations by target origin.
 fn denial_key(action: &GatedAction) -> String {

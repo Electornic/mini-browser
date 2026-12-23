@@ -322,6 +322,7 @@ fn narrow_info<'a>(timeline: &'a [TimelineEntry], waiting: Option<&'a Waiting>) 
         allow_origins: &[],
         timeline,
         waiting,
+        card_ready: true,
         waited: Duration::ZERO,
         page_wait: None,
         attach: None,
@@ -365,6 +366,7 @@ fn the_bar_says_who_needs_what_and_toggles_the_sheet() {
     );
     let waiting = Waiting::Approval {
         action: "POST http://127.0.0.1:8765/signup".into(),
+        follow_up: false,
     };
     let asking = agent_bar(
         &narrow_info(&timeline, Some(&waiting)),
@@ -391,6 +393,7 @@ fn the_sheet_rises_from_the_bottom_with_the_question_first() {
         .collect();
     let waiting = Waiting::Approval {
         action: "POST http://127.0.0.1:8765/signup".into(),
+        follow_up: false,
     };
     let info = narrow_info(&timeline, Some(&waiting));
     let (width, height) = (400.0, 816.0);

@@ -290,8 +290,7 @@ fn start_browser(header: &Value, options: &ReplayOptions) -> Result<AgentBrowser
     config.system_fonts = options.window || options.preview.is_some();
     let mut browser = AgentBrowser::new(config);
     if let Some(url) = header["start_url"].as_str() {
-        let _ = browser.navigate(url);
-        browser.forget_reported();
+        let _ = browser.open_start_page(url);
     }
     Ok(browser)
 }
@@ -460,10 +459,44 @@ fn replay_step(
         );
     }
 
-    let reply = match worker::execute(browser, &request) {
+    // The page's clock runs only during calls here: what it sent by itself
+    // between two calls, and the window dropped, may come during a wait.
+    // Only what the recorded wait asked about is a question.
+    browser.set_asks_only(match (&request, resolved_by) {
+        (Request::WaitFor { .. }, None) => Some(Vec::new()),
+        (Request::WaitFor { .. }, Some(_)) if step["asked"].is_array() => {
+            Some(origins(&step["asked"]))
+        }
+        _ => None,
+    });
+    let mut executed = worker::execute(browser, &request);
+    // Cards the person approved one after another in this call.
+    for _ in 0..step["approved_before"].as_u64().unwrap_or(0) {
+        if !matches!(
+            executed,
+            Err(ToolError::Agent(AgentError::ApprovalPending { .. }))
+        ) {
+            break;
+        }
+        executed = browser
+            .resolve_approval(true)
+            .map(worker::observation_reply)
+            .map_err(ToolError::from);
+    }
+    let reply = match executed {
         Ok(reply) => reply,
         Err(ToolError::Agent(AgentError::ApprovalPending { action })) => match resolved_by {
             Some("person_approved") => outcome(browser.resolve_approval(true)),
+            // It couldn't go out any more: the page was leaving, or its frame
+            // gone. How far it was isn't in the log, and here it might be sent.
+            Some("person_approved_not_sent") => {
+                return Err(stop(
+                    NEEDS_PERSON,
+                    format!(
+                        "✗ {label}: the person approved this when it could no longer be sent (the page had moved on under the card) — when that was isn't in the log, so it can't be replayed"
+                    ),
+                ));
+            }
             Some("person_denied") => outcome(browser.resolve_approval(false)),
             // The person took the site off the allowed sites while the
             // card was up (the next step carries the new list).
@@ -513,7 +546,21 @@ fn replay_step(
         Err(error) => worker::error_reply(&error, 1),
     };
 
-    compare(browser, step, &reply, &label, ignore_text)
+    let compared = compare(browser, step, &reply, &label, ignore_text);
+    // Under the card of a `wait_for` the page went on, and that is what the
+    // call waited for: the same result is the same, another one says nothing.
+    if matches!(request, Request::WaitFor { .. }) && resolved_by.is_some() {
+        return compared.map_err(|differs| {
+            stop(
+                NEEDS_PERSON,
+                format!(
+                    "{}\n(may be no regression: the page went on while the person decided, and for how long isn't in the log)",
+                    differs.message.replace(" (regression point)", "")
+                ),
+            )
+        });
+    }
+    compared
 }
 
 fn compare(

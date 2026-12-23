@@ -277,7 +277,9 @@ pub fn run(options: Options, jobs: Receiver<Job>, wake_slot: WakeSlot) {
                 );
             }
             // A pending `wait_for` is checked after every frame, so keep
-            // frames coming until it ends (the window never blocks on it).
+            // frames coming until it ends (the window never blocks on it) —
+            // and one more, for the card it may have ended in.
+            let was_waiting = worker.page_wait().is_some();
             worker.tick();
             // Nobody may touch the window while a call is parked: make sure
             // a frame runs when it is due its `still_waiting` reply.
@@ -316,7 +318,7 @@ pub fn run(options: Options, jobs: Receiver<Job>, wake_slot: WakeSlot) {
                 .state()
                 .next_frame_delay(frame.clock_ms)
                 .into();
-            next.min(worker.page_wait().is_some().into())
+            next.min((was_waiting || worker.page_wait().is_some()).into())
         },
     );
     if let Err(error) = result {
@@ -732,11 +734,14 @@ fn compose(
     }
     // What the outlined target is waiting on (board 3).
     let note = match worker.waiting() {
-        Some(worker::Waiting::Approval { .. }) => Some("The agent wants to press this"),
+        // (While it only waits, the page did it by itself.)
+        Some(worker::Waiting::Approval { .. }) => worker
+            .asked_by_press()
+            .then_some("The agent wants to press this"),
         Some(worker::Waiting::Handoff { .. }) => Some("Type the password here"),
-        Some(worker::Waiting::TakenOver { .. }) => {
-            Some("Your turn — the agent was going to press this")
-        }
+        Some(worker::Waiting::TakenOver { .. }) => worker
+            .asked_by_press()
+            .then_some("Your turn — the agent was going to press this"),
         None => None,
     };
     let page = overlay::page_area(page_width, window_height);
@@ -747,6 +752,7 @@ fn compose(
     let mut buttons = Vec::new();
     let mut owned = Vec::new();
     {
+        let card_ready = worker.paint_card();
         let agent = &worker.options().agent;
         let info = overlay::PanelInfo {
             approve: agent.approve,
@@ -754,6 +760,7 @@ fn compose(
             allow_origins: &agent.allow_origins,
             timeline: worker.timeline(),
             waiting: worker.waiting(),
+            card_ready,
             waited: worker
                 .waiting_since()
                 .map_or(Duration::ZERO, |since| since.elapsed()),
