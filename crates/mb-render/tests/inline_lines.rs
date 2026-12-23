@@ -3456,4 +3456,15 @@ fn a_text_beside_an_item_is_as_tall_as_its_rows() {
     for layout in both_ways(html, "") {
         assert!(close(texts(&layout)[0].1.height, LINE));
     }
+    // A kept newline ends its row; it is no row of its own.
+    for (text, rows) in [("Hello\n", 1.0), ("One\nTwo\n", 2.0), ("One\n\nTwo", 3.0)] {
+        let html = format!(
+            "<div style=\"display: flex; white-space: pre-wrap\">{text}</div><p style=\"margin: 0\">After</p>"
+        );
+        for layout in both_ways(&html, "") {
+            let mut all = texts(&layout).into_iter();
+            let after = all.find(|(text, _)| text == "After").unwrap().1.y;
+            assert!(close(after, rows * LINE), "{text:?}: {after}");
+        }
+    }
 }
