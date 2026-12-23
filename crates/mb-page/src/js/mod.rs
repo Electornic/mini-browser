@@ -264,6 +264,10 @@ pub struct JsRuntime {
     // event is being dispatched (not while timers drain afterwards).
     person_input: bool,
     person_scope: Rc<Cell<bool>>,
+    // On while what is dispatched is a press itself (`QueuedAction::pressed`),
+    // whoever's.
+    press_input: bool,
+    press_scope: Rc<Cell<bool>>,
     // `<details>` whose `open` changed, waiting for their `toggle`.
     details_toggles: activation::DetailsToggles,
     // What scripts see of scrolling and what they wrote (round 5 1c).
@@ -441,6 +445,7 @@ impl JsRuntime {
         let computed = computed_style::SharedComputedStyles::default();
         let action_queue: activation::ActionQueue = Rc::new(RefCell::new(Vec::new()));
         let person_scope: Rc<Cell<bool>> = Rc::new(Cell::new(false));
+        let press_scope: Rc<Cell<bool>> = Rc::new(Cell::new(false));
         let details_toggles: activation::DetailsToggles = Rc::new(RefCell::new(Vec::new()));
         let scroll_model: scroll::SharedScroll =
             Rc::new(RefCell::new(scroll::ScrollModel::default()));
@@ -606,6 +611,7 @@ impl JsRuntime {
                 dom.clone(),
                 action_queue.clone(),
                 person_scope.clone(),
+                press_scope.clone(),
             )
             .expect("activation should register");
             // The always-on script insertion wrapper (round 5 P1; 3b runs
@@ -667,7 +673,9 @@ impl JsRuntime {
             computed,
             action_queue,
             person_input: false,
+            press_input: false,
             person_scope,
+            press_scope,
             details_toggles,
             scroll: scroll_model,
             dynamic_scripts,

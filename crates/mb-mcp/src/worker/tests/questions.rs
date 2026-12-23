@@ -141,11 +141,15 @@ fn page(worker: &mut Worker) -> String {
 }
 
 fn click(worker: &mut Worker, name: &str) -> oneshot::Receiver<Reply> {
+    let id = id_of(worker, name);
+    submit(worker, Request::Click { id })
+}
+
+fn id_of(worker: &mut Worker, name: &str) -> String {
     let page = page(worker);
     let line = page.lines().find(|l| l.contains(name));
     let line = line.unwrap_or_else(|| panic!("no {name:?} in {page}"));
-    let id = line[1..line.find(']').unwrap()].to_string();
-    submit(worker, Request::Click { id })
+    line[1..line.find(']').unwrap()].to_string()
 }
 
 /// Window frames, with nobody at the mouse, for `ms` or until `done`.
@@ -1094,10 +1098,8 @@ fn an_approval_that_could_not_go_out_is_not_said_to_have_run() {
 }
 
 fn type_and_go(worker: &mut Worker, value: &str) -> oneshot::Receiver<Reply> {
-    let shown = page(worker);
-    let line = shown.lines().find(|l| l.contains("textbox")).unwrap();
     let request = Request::Type {
-        id: line[1..line.find(']').unwrap()].to_string(),
+        id: id_of(worker, "textbox"),
         text: value.into(),
         clear: false,
         submit: false,
@@ -1107,36 +1109,106 @@ fn type_and_go(worker: &mut Worker, value: &str) -> oneshot::Receiver<Reply> {
     click(worker, "\"Go\"")
 }
 
+/// `Go` submits `form`; `on` the field, the page saves to `save` in a frame.
+fn autosaving(form: &str, on: &str, save: &str) -> String {
+    format!(
+        "<html><body>{SEND}<iframe name=w src='/in'></iframe><iframe name=v src='/in'></iframe>\
+         <form id=f method=post {form}><input id=n name=n><button>Go</button></form>\
+         <form id=s method=post action='{save}' target=w></form>\
+         <script>document.getElementById('n').addEventListener('{on}', function () {{ send('s'); }});\
+         </script></body></html>"
+    )
+}
+
 #[test]
 fn the_agents_own_submit_comes_before_an_autosave() {
-    // `change` fires as the click leaves the field: the autosave (into a
-    // hidden frame) comes before the button's own submit.
-    let site = site(format!(
-        "<html><body>{SEND}<iframe name=w src='/in'></iframe>\
-         <form id=f method=post action='/login'><input id=n name=n><button>Go</button></form>\
-         <form id=s method=post action='/autosave' target=w></form>\
-         <script>document.getElementById('n').addEventListener('change', function () {{ send('s'); }});\
-         </script></body></html>"
-    ));
-    for refused in [false, true] {
+    // `change` fires as the click leaves the field, `input` before Enter:
+    // the page's own comes first. Wherever either goes.
+    for (form, on, save, asked) in [
+        ("action='/login'", "change", "/autosave", "POST /login"),
+        ("action='#'", "change", "/autosave", "POST /#"),
+        ("action='/login'", "change", "OTHER/autosave", "POST /login"),
+        (
+            "action='/login' target=v",
+            "change",
+            "/autosave",
+            "POST /login",
+        ),
+        ("action='/login'", "input", "/autosave", "POST /login"),
+        // (Its own handler submits it.)
+        (
+            "action='/login' onsubmit='event.preventDefault(); this.submit()'",
+            "change",
+            "/autosave",
+            "POST /login",
+        ),
+    ] {
+        let site = site(autosaving(form, on, save));
         let mut worker = open(&site, None, false);
-        let mut reply = type_and_go(&mut worker, "kim");
-        assert_eq!(card(&mut worker, &site), "POST /login");
-        if refused {
-            // No card for it the next time — nor for the autosave: the
-            // submit is what became of the click.
-            worker.answer(Answer::Deny);
-            assert!(text(reply.try_recv().unwrap()).starts_with("approval_denied"));
-            let said = text(type_and_go(&mut worker, "lee").try_recv().unwrap());
-            assert!(said.starts_with("approval_denied"), "{said}");
-            assert_eq!(site.posts().len(), 1);
-            continue;
-        }
+        let mut reply = if on == "input" {
+            let request = Request::Type {
+                id: id_of(&mut worker, "textbox"),
+                text: "kim".into(),
+                clear: false,
+                submit: true,
+            };
+            submit(&mut worker, request)
+        } else {
+            type_and_go(&mut worker, "kim")
+        };
+        assert_eq!(card(&mut worker, &site), asked, "{form} {on} {save}");
         worker.answer(Answer::Approve);
         let said = text(reply.try_recv().unwrap());
         assert!(said.starts_with("ok"), "{said}");
-        assert_eq!(site.posts(), ["POST 127.0.0.1 /login"]);
+        assert_eq!(site.posts().len(), 1, "{form} {on} {save}");
         assert!(said.contains("/autosave"), "{said}");
+    }
+}
+
+#[test]
+fn a_refused_press_is_the_result_whatever_the_page_sends_besides() {
+    // Before it (as the field changes), or after it.
+    for on in ["change", "later"] {
+        let mut home = autosaving("action='/login'", on, "/autosave");
+        if on == "later" {
+            home = home.replace(
+                "</body>",
+                "<script>document.getElementById('f').addEventListener('submit', function () {\
+                 setTimeout(function () { send('s'); }, 0); });</script></body>",
+            );
+        }
+        let site = site(home);
+        let mut worker = open(&site, None, false);
+        let mut reply = type_and_go(&mut worker, "kim");
+        assert_eq!(card(&mut worker, &site), "POST /login");
+        worker.answer(Answer::Deny);
+        assert!(text(reply.try_recv().unwrap()).starts_with("approval_denied"));
+        let mut reply = type_and_go(&mut worker, "lee");
+        assert_eq!(card(&mut worker, &site), "", "{on}");
+        let said = text(reply.try_recv().unwrap());
+        assert!(said.starts_with("approval_denied"), "{on}: {said}");
+        assert_eq!(site.posts(), Vec::<String>::new());
+    }
+}
+
+#[test]
+fn a_page_going_nowhere_does_not_take_the_agents_question() {
+    // The agent's submit goes into a frame; the page's own way on was
+    // refused before, or is outside the allowed sites.
+    for blocked in [false, true] {
+        let site = site(format!(
+            "<html><body>{SEND}<iframe name=w></iframe><form id=f action='/save' method=post target=w>\
+             <button>Save</button></form><form id=g action='OTHER/later' method=post></form>\
+             <script>document.getElementById('f').addEventListener('submit', function () {{\
+             setTimeout(function () {{ send('g'); }}, 20); }});</script></body></html>"
+        ));
+        let mut worker = open(&site, None, false);
+        match blocked {
+            true => worker.set_allow_origins(vec![site.base.clone()]),
+            false => refuse_later(&mut worker, &site),
+        }
+        let _reply = click(&mut worker, "Save");
+        assert_eq!(card(&mut worker, &site), "POST /save", "blocked {blocked}");
     }
 }
 
@@ -1178,17 +1250,17 @@ fn a_page_that_sends_itself_on_as_it_opens_tells_the_person() {
     ));
     let (template, _, _) = worker_logging(&serve_page(), mb_agent::ApproveMode::Ask, None);
     let mut worker = Worker::new(template.options().clone());
-    worker.browser().human_frame(&WindowInput {
-        focus_address_bar: true,
-        typed: format!("{}/", site.base),
-        enter_pressed: true,
-        ..WindowInput::default()
-    });
-    while worker.browser().state().current_url.is_none() {
-        frames(&mut worker, 20, |_| false);
+    // (The second time, too, with the agent not told in between.)
+    for time in 0..2 {
+        worker.browser().human_frame(&WindowInput {
+            focus_address_bar: true,
+            typed: format!("{}/", site.base),
+            enter_pressed: true,
+            ..WindowInput::default()
+        });
+        frames(&mut worker, 600, |_| false);
+        let status = worker.browser().state().status_text.clone();
+        assert!(status.starts_with("not sent: POST"), "{time}: {status}");
     }
-    frames(&mut worker, 300, |_| false);
-    let status = worker.browser().state().status_text.clone();
-    assert!(status.starts_with("not sent: POST"), "{status}");
     assert!(page(&mut worker).contains("Signing in"));
 }
