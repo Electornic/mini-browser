@@ -382,7 +382,7 @@ scripts/wpt-canvas.sh update <라벨>      # → scripts/wpt-canvas-expectations
 
 모든 글자가 0.1em(줄 높이가 1보다 작으면 더) 낮던 것을 고쳤다([font-family.md](font-family.md) 2단계). 시험과 정답의 글자가 같이 올라가서 이것만으로는 숫자가 거의 안 오른다. 글꼴 이름을 켜는 4단계에서 드러난다(−19 가 +28 이 되는 데 드는 두 고침 중 하나).
 
-**1,321**, 새로 통과 5: `anonymous-block`, `anonymous-flex-item-001`–`003`, `flexbox-baseline-single-item-001b`. 새로 깨짐 0. 늘어난 다섯은 flex 상자에 태그 없이 바로 든 글자를 보통 글자와 견주는 것이다. 바로 든 글자는 옛 자리 그대로이고(아래) 보통 글자가 그 자리로 올라왔다.
+**1,321**, 새로 통과 5: `anonymous-block`, `anonymous-flex-item-001`–`003`, `flexbox-baseline-single-item-001b`. 새로 깨짐 0. 늘어난 다섯은 flex 상자에 태그 없이 바로 든 글자를 보통 글자와 견주는 것이다. 바로 든 글자는 상자 맨 위에서 옛 자리 그대로이고(아래) 보통 글자가 그 자리로 올라왔다.
 
 남은 것: 바로 든 글자의 상자는 줄이 아니라 글자 크기 하나 높이다. 한 줄 높이로 잡으면 다섯쯤 더 통과하지만 #86 리뷰에서 배치가 어긋나는 경우가 이어져 따로 한다([gotchas/layout.md](gotchas/layout.md)).
 

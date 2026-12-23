@@ -149,26 +149,40 @@ fn glyphs_are_centred_in_their_line_field_and_button() {
 }
 
 /// The bare text of a flex or grid container is a box one font size tall,
-/// not a line: its glyphs start at the box's top, not above it. In a
-/// stretched box they are in the middle.
+/// not a line. Its glyphs are in line with the other items', but not above
+/// the container or over the item before it.
 #[test]
-fn bare_text_in_a_flex_or_grid_container_stays_in_its_box() {
-    let css = "body { margin: 0; font-size: 20px; }";
+fn bare_text_lines_up_with_the_items_beside_it() {
+    let css = "body { margin: 0; font-size: 20px; } p { margin: 0; }";
     let glyph = "\u{fbee6}";
+    let tops = |style: &str, items: &str| -> Vec<f32> {
+        let page = format!("<div style='display: {style}'>{items}</div>");
+        let commands = display_list(&format!("<html><body>{page}</body></html>"), css, 100.0);
+        texts(&commands).iter().map(|t| t.y).collect()
+    };
+    let beside = format!("{glyph}<p>{glyph}</p>");
     for (style, y) in [
-        ("display: flex", 0.0),
-        ("display: grid; line-height: 40px", 0.0),
-        ("display: flex; flex-direction: column; height: 12px", 0.0),
-        ("display: flex; height: 48px", 12.0),
+        ("flex; align-items: center", 0.0),
+        ("flex; align-items: center; height: 60px", 18.0),
+        ("flex; align-items: center; line-height: 40px", 8.0),
+        ("flex; align-items: flex-end", 0.0),
         (
-            "display: grid; grid-template-rows: 48px; align-items: center",
-            12.0,
+            "grid; align-items: center; grid-template-columns: 1fr 1fr",
+            0.0,
         ),
     ] {
-        let page = format!("<div style='{style}'>{glyph}</div>");
-        let commands = display_list(&format!("<html><body>{page}</body></html>"), css, 100.0);
-        assert_eq!(text(&commands, glyph).y, y, "{page}");
+        assert_eq!(tops(style, &beside), [y, y], "{style}");
     }
+    for (style, y) in [
+        ("flex", 0.0),
+        ("grid; line-height: 40px", 0.0),
+        ("flex; flex-direction: column; height: 12px", 0.0),
+        ("flex; height: 48px", 12.0),
+    ] {
+        assert_eq!(tops(style, glyph), [y], "{style}");
+    }
+    let above = format!("<p>{glyph}</p>{glyph}");
+    assert_eq!(tops("flex; flex-direction: column", &above), [0.0, 24.0]);
 }
 
 #[test]

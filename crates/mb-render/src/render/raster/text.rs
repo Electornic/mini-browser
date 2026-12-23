@@ -30,7 +30,7 @@ use super::shapes::fill_solid_rect;
 
 /// The height of a shaped glyph row, in font sizes. cosmic-text centres the
 /// glyphs in it, and `TextCommand::y` is its top.
-const GLYPH_ROW: f32 = 1.2;
+pub(crate) const GLYPH_ROW: f32 = 1.2;
 
 /// From the top of a line box `height` tall down to the glyph row centred in
 /// it (CSS half-leading). Negative when the line is shorter than the row:

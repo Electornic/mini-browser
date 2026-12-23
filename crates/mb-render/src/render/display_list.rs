@@ -16,7 +16,8 @@ use crate::{
 
 use super::{
     Affine, CornerRadii, DisplayCommand, GradientCommand, ImageCommand, ResolvedStop,
-    RoundedBorderCommand, ShadowCommand, TextCommand, raster::half_leading,
+    RoundedBorderCommand, ShadowCommand, TextCommand,
+    raster::{GLYPH_ROW, half_leading},
 };
 
 /// Side data the paint walk needs to resolve `background-image: url(...)`
@@ -79,6 +80,7 @@ pub fn build_display_list_with_hidden(
         paint,
         clips,
         scrolls,
+        bare_text: bare_text_rooms(layout_root),
     };
     let mut commands = Vec::new();
     let mut hidden = Vec::new();
@@ -134,6 +136,54 @@ struct Painter<'a> {
     paint: &'a PaintContext<'a>,
     clips: &'a ClipTable,
     scrolls: &'a ScrollTable,
+    bare_text: HashMap<*const LayoutBox, Room>,
+}
+
+/// From where to where (page y) a row of text may reach.
+type Room = (f32, f32);
+
+/// The room of each bare text of a flex or grid container that is not a line
+/// tall. Its box is one font size tall (`intrinsic_height`), or as low as
+/// the container shrank it, and its place says where the line goes: up to
+/// the container's edge, or to an item above or below it.
+fn bare_text_rooms(layout_root: &LayoutBox) -> HashMap<*const LayoutBox, Room> {
+    let mut rooms = HashMap::new();
+    let mut stack = vec![layout_root];
+    while let Some(container) = stack.pop() {
+        stack.extend(&container.children);
+        if !lays_out_items(container) {
+            continue;
+        }
+        let content = container.dimensions.content;
+        for text in &container.children {
+            let Some(node) = text.styled_node() else {
+                continue;
+            };
+            let Rect { y, height, .. } = text.dimensions.content;
+            if !matches!(node.node_type, NodeType::Text(_))
+                || height > crate::layout::inline_line_height_px(node) - 0.01
+            {
+                continue;
+            }
+            let mut room = (content.y, content.y + content.height);
+            for item in &container.children {
+                if item
+                    .styled_node()
+                    .is_some_and(crate::layout::is_out_of_flow)
+                {
+                    continue;
+                }
+                let outer = crate::layout::outer_rect(item);
+                if outer.y + outer.height <= y + 0.01 {
+                    room.0 = room.0.max(outer.y + outer.height);
+                } else if outer.y >= y + height - 0.01 {
+                    room.1 = room.1.min(outer.y);
+                }
+            }
+            rooms.insert(std::ptr::from_ref(text), room);
+        }
+    }
+    rooms
 }
 
 // Chrome UI and scrolling both reuse this helper to move already-built commands around.
@@ -548,10 +598,11 @@ fn paint_self(
     if let Some(command) = frame_command(layout_box, alpha) {
         commands.push(command);
     }
-    if let Some(command) = text_shadow_command(layout_box, alpha) {
+    let room = ctx.bare_text.get(&std::ptr::from_ref(layout_box)).copied();
+    if let Some(command) = text_shadow_command(layout_box, alpha, room) {
         commands.push(command);
     }
-    if let Some(command) = text_command(layout_box, alpha) {
+    if let Some(command) = text_command(layout_box, alpha, room) {
         commands.push(command);
     }
     // <input> / <textarea> draw their `value` attribute as text inside
@@ -1467,7 +1518,11 @@ fn corner_radius(node: &crate::style::StyledNode, name: &str) -> f32 {
     }
 }
 
-fn text_shadow_command(layout_box: &LayoutBox, alpha: f32) -> Option<DisplayCommand> {
+fn text_shadow_command(
+    layout_box: &LayoutBox,
+    alpha: f32,
+    room: Option<Room>,
+) -> Option<DisplayCommand> {
     // Only the actual text-bearing layout box paints a shadow — Element
     // boxes never carry text on their own, so they short-circuit here.
     let node = layout_box.styled_node()?;
@@ -1480,7 +1535,7 @@ fn text_shadow_command(layout_box: &LayoutBox, alpha: f32) -> Option<DisplayComm
         _ => return None,
     };
 
-    let lines = text_lines(layout_box, node, &text);
+    let lines = text_lines(layout_box, node, &text, room);
 
     // The shadow is just a second Text command at the offset position with
     // the shadow color. blur_radius is parsed but ignored for now — proper
@@ -1512,9 +1567,15 @@ struct TextLines {
 /// Compat round 7 3a. A wrapped text box is one command for all its rows,
 /// `line-height` apart from the box's top. A single row sits in the middle
 /// of its box: the box is its line, or an item of a flex or grid container,
-/// stretched. No wrapping where `white-space` forbids it: the width and row
+/// stretched — or, with a `room`, lower than its line, which then stays
+/// inside that room. No wrapping where `white-space` forbids it: the width and row
 /// count layout measured unwrapped are what paint draws.
-fn text_lines(layout_box: &LayoutBox, node: &crate::style::StyledNode, text: &str) -> TextLines {
+fn text_lines(
+    layout_box: &LayoutBox,
+    node: &crate::style::StyledNode,
+    text: &str,
+    room: Option<Room>,
+) -> TextLines {
     let font_size = font_size(node);
     let content = layout_box.dimensions.content;
     let line_height = crate::layout::inline_line_height_px(node);
@@ -1526,11 +1587,9 @@ fn text_lines(layout_box: &LayoutBox, node: &crate::style::StyledNode, text: &st
         content.height
     };
     let mut leading = half_leading(row_box, font_size);
-    // The bare text of a flex or grid container is a box one font size tall
-    // (`intrinsic_height`), not a line, or as low as the container shrank
-    // it. Its glyphs start at the top.
-    if content.height < line_height - 0.01 {
-        leading = leading.max(0.0);
+    if let Some((top, bottom)) = room {
+        let row = font_size * GLYPH_ROW;
+        leading = (content.y + leading).min(bottom - row).max(top) - content.y;
     }
     TextLines {
         font_size,
@@ -1540,7 +1599,7 @@ fn text_lines(layout_box: &LayoutBox, node: &crate::style::StyledNode, text: &st
     }
 }
 
-fn text_command(layout_box: &LayoutBox, alpha: f32) -> Option<DisplayCommand> {
+fn text_command(layout_box: &LayoutBox, alpha: f32, room: Option<Room>) -> Option<DisplayCommand> {
     let node = layout_box.styled_node()?;
     let text = match &node.node_type {
         // CSS whitespace processing: collapse multi-space / newline runs
@@ -1559,7 +1618,7 @@ fn text_command(layout_box: &LayoutBox, alpha: f32) -> Option<DisplayCommand> {
     // reserved `content.height` for the wrapped paragraph (Phase 4.4c); the
     // same wrap budget at paint time puts the glyphs on the lines layout
     // planned for (`text_lines`).
-    let lines = text_lines(layout_box, node, &text);
+    let lines = text_lines(layout_box, node, &text, room);
 
     Some(DisplayCommand::Text(TextCommand {
         text,
