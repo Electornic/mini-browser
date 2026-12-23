@@ -283,8 +283,9 @@ fn compute_content_min(node: &StyledNode) -> f32 {
     if super::grid::is_grid_container(node) {
         let items = super::grid::items_in_columns(node);
         let columns = super::grid::Columns::of(node);
-        return columns.min_width_for(&items, outer_min, |item| automatic_outer_min(item, 0.0))
-            + columns.gaps(node);
+        let gap = super::flex::gap_px(node, "column-gap", None);
+        let automatic = |item: &StyledNode| automatic_outer_min(item, 0.0);
+        return columns.min_width_for(&items, gap, outer_min, automatic) + columns.gaps(gap);
     }
     // The first word is that far in.
     let mut indent = super::block::text_indent(node, 0.0).max(0.0);

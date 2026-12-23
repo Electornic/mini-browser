@@ -3166,6 +3166,14 @@ fn a_shrunk_grid_has_all_its_columns_and_gaps() {
             assert!((g.width - width).abs() < 0.1, "{columns}: {g:?} {width}");
         }
     }
+    // One over both columns takes nothing from the second where it fits.
+    let html = "<div style=\"width: 800px; display: flex; justify-content: center\"><div id=g style=\"display: grid; grid-template-columns: auto auto; gap: 8px\"><b style=\"grid-column: span 2\">Internationalization</b><a>Two words here</a><a>Leave it here</a></div></div>";
+    for layout in both_ways(html, "") {
+        let (g, all) = (rects(&layout, "g")[0], texts(&layout));
+        let width = all[1].1.width + 8.0 + all[2].1.width;
+        assert!((g.width - width).abs() < 0.1, "{g:?} {width}");
+        assert!(all.iter().all(|(_, r)| r.height <= LINE + 0.01), "{all:?}");
+    }
     // On a float too the items of one row are side by side.
     let html = "<div id=g style=\"float: right; display: grid; grid-auto-flow: column; gap: 8px\"><a>Sign in</a><a>Sign up</a></div>";
     let layout = lay_out(html, "");

@@ -103,20 +103,39 @@ pub(super) fn layout_grid_children<'a>(
     // per requested track.
     let mut natural_max_per_col = vec![0.0_f32; n_cols];
     if !column_tracks.is_empty() {
+        let mut spanning = Vec::new();
         for &(area, box_idx, child) in &cell_assignments {
-            if !column_tracks
-                .get(area.col_start)
-                .is_some_and(sizes_to_content)
-            {
+            let over = area.col_start..area.col_end.min(n_cols);
+            if !column_tracks[over.clone()].iter().any(sizes_to_content) {
                 continue;
             }
             let measured = measure_inline_block_node(child, content_x, content_y, content_width);
             let w = outer_rect(&measured).width;
-            if w > natural_max_per_col[area.col_start] {
+            if over.len() > 1 {
+                spanning.push((over, w));
+            } else if w > natural_max_per_col[area.col_start] {
                 natural_max_per_col[area.col_start] = w;
             }
             boxes[box_idx] = Some(measured);
         }
+        let calcs = &column_axis.calcs;
+        let size = |column: usize, natural: f32| match column_tracks[column] {
+            TrackSize::Length(..) | TrackSize::Calc(_) => {
+                definite_track_size(&column_tracks[column], calcs, Some(content_width))
+            }
+            _ => natural,
+        };
+        let gives = |column: usize| match column_tracks[column] {
+            TrackSize::Fraction(_) | TrackSize::MinMax(_, TrackBreadth::Fraction(_)) => None,
+            ref track => Some(sizes_to_content(track)),
+        };
+        room_for_spanning(
+            &mut natural_max_per_col,
+            &mut spanning,
+            column_gap,
+            size,
+            gives,
+        );
     }
 
     // Pass 2. With no declaration a bare `display: grid` is one full-width
@@ -794,6 +813,38 @@ pub(super) fn is_one_column_grid(container: &StyledNode) -> bool {
     is_grid_container(container) && effective_column_tracks(container, 0.0, 0.0).tracks.len() <= 1
 }
 
+/// Makes room in the columns, `natural` wide by the items in one of them, for
+/// those over several (css-grid §12.5): what one lacks beside the gaps in it is
+/// shared by its columns that are as wide as their content. `size` is the width
+/// of a column with that content, and `grows` whether it is one of those
+/// (`None` for an `fr` one: it takes what is left, so nothing lacks).
+fn room_for_spanning(
+    natural: &mut [f32],
+    spanning: &mut [(std::ops::Range<usize>, f32)],
+    gap: f32,
+    size: impl Fn(usize, f32) -> f32,
+    grows: impl Fn(usize) -> Option<bool>,
+) {
+    spanning.sort_by_key(|(over, _)| over.len());
+    for (over, width) in spanning.iter() {
+        let Some(growing) = over.clone().map(&grows).collect::<Option<Vec<_>>>() else {
+            continue;
+        };
+        let count = growing.iter().filter(|grows| **grows).count();
+        let inside: f32 = over
+            .clone()
+            .map(|column| size(column, natural[column]))
+            .sum();
+        let lack = width - inside - gap * over.len().saturating_sub(1) as f32;
+        if count == 0 || lack <= 0.0 {
+            continue;
+        }
+        for (column, _) in over.clone().zip(growing).filter(|(_, grows)| *grows) {
+            natural[column] += lack / count as f32;
+        }
+    }
+}
+
 /// The columns of a grid, as its max-content width needs them.
 pub(super) struct Columns(Vec<TrackSize>);
 
@@ -808,6 +859,7 @@ impl Columns {
     pub(super) fn min_width_for(
         &self,
         items: &[(std::ops::Range<usize>, &StyledNode)],
+        gap: f32,
         needs: impl Fn(&StyledNode) -> f32,
         automatic: impl Fn(&StyledNode) -> f32,
     ) -> f32 {
@@ -832,22 +884,26 @@ impl Columns {
                 _ => of(index, &needs),
             })
             .collect();
-        // An item over several of them needs its room too.
+        // An item over several of them needs its room too, the gaps in it
+        // included. (It sticks out of px columns.)
         let over = |range: &std::ops::Range<usize>| {
             let inside = range.start.min(columns.len())..range.end.min(columns.len());
-            columns.iter().sum::<f32>() - columns[inside].iter().sum::<f32>()
+            columns.iter().sum::<f32>()
+                - columns[inside].iter().sum::<f32>()
+                - gap * range.len().saturating_sub(1) as f32
         };
+        let is_px =
+            |index: usize| matches!(self.0.get(index), Some(TrackSize::Length(_, Unit::Px)));
         items
             .iter()
-            .filter(|(range, _)| range.len() > 1)
+            .filter(|(range, _)| range.len() > 1 && !range.clone().all(is_px))
             .map(|(range, item)| over(range) + automatic(item))
             .fold(columns.iter().sum(), f32::max)
     }
 
     /// The gaps between them, beside empty ones too.
-    pub(super) fn gaps(&self, container: &StyledNode) -> f32 {
-        let gaps = self.0.len().saturating_sub(1);
-        gap_value(container, "column-gap", 0.0) * gaps as f32
+    pub(super) fn gaps(&self, gap: f32) -> f32 {
+        gap * self.0.len().saturating_sub(1) as f32
     }
 
     /// The width that gives each of `items` its own (`f32`) in its columns:
@@ -880,14 +936,25 @@ impl Columns {
                 weights += weight;
             }
         }
+        let mut spanning: Vec<_> = items
+            .iter()
+            .filter(|(range, _)| range.len() > 1)
+            .cloned()
+            .collect();
+        let grows = |index: usize| match self.0.get(index) {
+            Some(track) if weight(track).is_some() => None,
+            Some(TrackSize::Length(_, Unit::Px)) => Some(false),
+            _ => Some(true),
+        };
+        room_for_spanning(&mut widths, &mut spanning, gap, |_, width| width, grows);
         let fixed = |index: usize| self.0.get(index).and_then(weight).is_none();
         let sum: f32 = (0..count).filter(|i| fixed(*i)).map(|i| widths[i]).sum();
         let gaps = |columns: usize| gap * columns.saturating_sub(1) as f32;
         let whole = sum + share * weights + gaps(count);
-        // One over several of them needs its room too.
-        items
+        // One over `fr` columns needs its room too.
+        spanning
             .iter()
-            .filter(|(range, _)| range.len() > 1)
+            .filter(|(range, _)| range.clone().any(|index| !fixed(index)))
             .map(|(range, width)| {
                 let of = |i: usize| match self.0.get(i).and_then(weight) {
                     Some(weight) => share * weight,
