@@ -198,22 +198,20 @@ impl BrowserState {
         if self.is_embedded() {
             return;
         }
-        // (What takes the page away for want of a tab or a frame goes last.
-        // Only what needs no question: of the others the later one counts.
-        // With nothing to ask it would have gone at once: it goes first.)
+        // (What takes the page away for want of a tab or a frame goes last,
+        // the other site a frame doesn't show after what is for a tab. Only
+        // what needs no question: of the others the later one counts.)
         let mut asked = std::mem::take(&mut self.frame_navigations);
         let page = self.current_url.as_ref();
-        let goes = |navigation: &FrameNavigation| {
-            navigation.request.method == "GET"
-                && page.is_some_and(|page| same_origin(page, &navigation.url))
-        };
-        let asks = self.held_navigation.is_some()
-            || (self.can_ask && asked.iter().any(|n| n.from_agent && !goes(n)));
-        asked.sort_by_key(|navigation| match navigation.to {
-            Destination::NewTab | Destination::Hidden if !asks => 0,
-            Destination::NewTab if goes(navigation) => 2,
-            Destination::Hidden if goes(navigation) => 3,
-            _ => 1,
+        asked.sort_by_key(|navigation| {
+            let own = page.is_some_and(|page| same_origin(page, &navigation.url));
+            let goes = !navigation.from_agent || (own && navigation.request.method == "GET");
+            match &navigation.to {
+                Destination::NewTab if goes => 1,
+                Destination::Hidden if goes => 2,
+                Destination::Path(path) if goes && !own && !path.is_empty() => 3,
+                _ => 0,
+            }
         });
         for navigation in asked {
             let previous = self.input_from_agent;

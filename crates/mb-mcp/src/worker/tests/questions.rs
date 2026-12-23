@@ -2104,3 +2104,53 @@ fn a_search_the_person_sends_is_not_lost_to_the_pages_beacon() {
     }
     assert!(out.is_empty(), "\n{out}");
 }
+
+#[test]
+fn a_search_the_person_sends_while_something_is_asked_is_not_lost() {
+    // The same page as above, while a card is up and while a wait runs.
+    let mut out = String::new();
+    for (when, target, also) in [
+        ("card", "_self", ""),
+        ("card", "_blank", ""),
+        ("card", "u", ""),
+        ("wait", "_blank", ""),
+        ("wait", "_blank", "send('b');"),
+    ] {
+        let site = site(format!(
+            "<html><body>{SEND}<form id=f action='/next' target={target} \
+             onsubmit=\"event.preventDefault(); {also} send('f')\">\
+             <button onclick=\"send('s')\">Go</button></form>\
+             <form method=post action='/signup'><button>Sign up</button></form>\
+             <iframe name=u style='display:none'></iframe><iframe name=w src='/in'></iframe>\
+             <form id=s action='OTHER/log' target=w></form>\
+             <form id=b method=post action='/save' target=w></form></body></html>"
+        ));
+        let mut worker = open(&site, None, false);
+        let _reply = match when {
+            "card" => click(&mut worker, "Sign up"),
+            _ => wait(&mut worker, "Never", 5_000),
+        };
+        let boxes = worker.browser().element_boxes();
+        let go = boxes.into_iter().find(|e| e.name == "Go").unwrap();
+        let at = Some((
+            go.rect.x + 5.0,
+            go.rect.y + 5.0 + mb_page::chrome::CHROME_HEIGHT,
+        ));
+        for pressed in [false, true, false] {
+            worker.browser().human_frame(&WindowInput {
+                mouse_position: at,
+                left_mouse_pressed: pressed,
+                left_mouse_held: pressed,
+                ..WindowInput::default()
+            });
+            worker.tick();
+        }
+        frames(&mut worker, 400, |_| false);
+        let seen: Vec<_> = site.seen.lock().unwrap().iter().skip(2).cloned().collect();
+        if seen != ["GET 127.0.0.1 /next"] {
+            let status = worker.browser().state().status_text.clone();
+            out += &format!("{when} f[{target}] {also}: {seen:?} status={status:?}\n");
+        }
+    }
+    assert!(out.is_empty(), "\n{out}");
+}
