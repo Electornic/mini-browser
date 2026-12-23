@@ -114,6 +114,18 @@ impl JsRuntime {
         links::compose(key, &self.link_sheets.borrow())
     }
 
+    /// Every active link sheet's URL and text, tree order — with the ones
+    /// the page's scripts linked (`links.rs`). For the compat probe.
+    pub fn active_link_sheets(&self) -> Vec<(String, String)> {
+        let sheets = self.link_sheets.borrow();
+        links::compose_key(&self.dom.borrow(), &sheets)
+            .1
+            .iter()
+            .filter_map(|(node, _)| sheets.by_node(*node))
+            .map(|sheet| (sheet.url.clone(), sheet.css.clone()))
+            .collect()
+    }
+
     /// The rules a `<style>`'s sheet holds while CSSOM edits stand
     /// (`insertRule` / `deleteRule` — compat round 7 2f), joined; `None`
     /// when its sheet is its text. The compat probe counts these as the

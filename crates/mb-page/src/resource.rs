@@ -460,7 +460,16 @@ pub fn load_fonts(css_sources: &[String], base_url: &Url) -> Vec<Vec<u8>> {
 }
 
 fn extract_font_urls(css: &str) -> Vec<String> {
-    let mut urls = Vec::new();
+    font_face_blocks(css)
+        .into_iter()
+        .filter_map(font_face_url)
+        .collect()
+}
+
+/// The body of every `@font-face { … }` in `css`, in order — what
+/// [`load_fonts`] reads (the compat probe reads the same blocks).
+pub fn font_face_blocks(css: &str) -> Vec<&str> {
+    let mut blocks = Vec::new();
     let lower = css.to_ascii_lowercase();
     let mut search_pos = 0;
 
@@ -496,18 +505,16 @@ fn extract_font_urls(css: &str) -> Vec<String> {
         let Some(block_end) = block_end else {
             break;
         };
-        let block = &css[brace_start..block_end];
-        if let Some(url) = extract_url_value(block) {
-            urls.push(url);
-        }
-
+        blocks.push(&css[brace_start..block_end]);
         search_pos = block_end + 1;
     }
 
-    urls
+    blocks
 }
 
-fn extract_url_value(block: &str) -> Option<String> {
+/// The one file of a `@font-face` body that [`load_fonts`] fetches; `None`
+/// when no `url()` ends in `.ttf` / `.otf`.
+pub fn font_face_url(block: &str) -> Option<String> {
     // Collect all url() values from the block, then pick the best format the font system loads.
     let mut urls = Vec::new();
     let lower = block.to_ascii_lowercase();
