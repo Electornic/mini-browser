@@ -1,4 +1,5 @@
 use super::*;
+use mb_render::font_system::fonts_key;
 
 impl BrowserState {
     // Painter's-algorithm assembly of the final command list:
@@ -141,6 +142,9 @@ impl BrowserState {
     //     focus move (or just its cause — `:focus-visible`) flips one of
     //     them and forces a rebuild on that frame only. Checked / disabled
     //     state is attributes, so a toggle bumps `revision` instead.
+    //   - The installed fonts are one set for the process, so another
+    //     browser's page can replace them between two frames: `sync_fonts`
+    //     puts this page's back, and a view measured with others goes.
     //   - `current_url`, `images`, and `font_data` change exclusively at
     //     install time, so `cached_view = None` in `install_document` covers
     //     them implicitly without a per-field comparison.
@@ -159,6 +163,12 @@ impl BrowserState {
         viewport_height: usize,
         active: bool,
     ) -> Rc<DocumentView> {
+        self.sync_fonts();
+        let fonts = fonts_key();
+        // Not even a part of it: a partial layout keeps the old widths.
+        if self.cached_view.as_ref().is_some_and(|c| c.fonts != fonts) {
+            self.cached_view = None;
+        }
         let revision = self.parsed_document.borrow().revision();
         // `document.activeElement` (round 7 2e): `set_focus` pushes each
         // move; this catches focus set any other way (tests write
@@ -418,6 +428,7 @@ impl BrowserState {
                     media_results,
                     vh_height: vh_height_for(&shared),
                     page_height,
+                    fonts,
                     hover: self.hovered_node,
                     focus: focused,
                     focus_from_keyboard: self.focus_from_keyboard,

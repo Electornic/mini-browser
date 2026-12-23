@@ -64,7 +64,7 @@
 use std::time::{Duration, Instant};
 
 use mb_page::input::{ImeEvent, WindowInput};
-use mb_page::state::{BrowserState, initial_state_with, install_fonts};
+use mb_page::state::{BrowserState, StartOptions, install_fonts, start_state};
 use mb_shell::window::Canvas;
 
 /// The window in CSS px — `MB_REPLAY_WINDOW=WxH`, else mb-shell's 800×600.
@@ -159,7 +159,6 @@ struct Replay {
     canvas: Canvas,
     scale: f32,
     start: Instant,
-    font_count: usize,
     mouse: Option<(f32, f32)>,
     left_held: bool,
     samples: Vec<Sample>,
@@ -237,10 +236,6 @@ impl Replay {
         input.left_mouse_held = self.left_held;
         self.mouse = input.mouse_position;
         eprintln!("[replay] frame {} {phase}", self.samples.len());
-        if self.browser.font_data.len() != self.font_count {
-            install_fonts(&self.browser.font_data);
-            self.font_count = self.browser.font_data.len();
-        }
         let started = Instant::now();
         let clock = self.clock_ms();
         self.browser.set_caret_clock(clock);
@@ -712,8 +707,6 @@ fn main() {
 
     // mb-shell's start URL (round 7 0a: the navigation's install), or the
     // pre-0a start path for comparing with round 5.5.
-    // First, for what the page's scripts draw on a canvas while it loads.
-    install_fonts(&[]);
     let load = Instant::now();
     let delayed_before = mb_page::net::survey_stats().delayed;
     let browser = if std::env::var_os("MB_REPLAY_SHELL_LOAD").is_some() {
@@ -721,12 +714,15 @@ fn main() {
     } else {
         // As mb-shell loads it: images after the first paint (round 7
         // 4b); MB_REPLAY_ALL_IMAGES=1 waits for them as before.
-        initial_state_with(
+        start_state(
             Some(url.clone()),
-            std::env::var_os("MB_REPLAY_ALL_IMAGES").is_none(),
+            StartOptions {
+                progressive: std::env::var_os("MB_REPLAY_ALL_IMAGES").is_none(),
+                system_fonts: true,
+                recent: None,
+            },
         )
     };
-    install_fonts(&browser.font_data);
     let load_ms = ms(load.elapsed());
     let delayed = mb_page::net::survey_stats().delayed - delayed_before;
     println!(
@@ -737,13 +733,11 @@ fn main() {
             String::new()
         }
     );
-    let font_count = browser.font_data.len();
     let mut replay = Replay {
         browser,
         canvas: Canvas::default(),
         scale,
         start: Instant::now(),
-        font_count,
         mouse: None,
         left_held: false,
         samples: Vec::new(),
@@ -818,6 +812,8 @@ fn main() {
 /// `link_sheets` — what round 5.5's numbers measured.
 fn pre_0a_start(url: &str) -> BrowserState {
     let loaded = mb_page::navigation::load_remote_document(url).expect("load");
+    // `new` runs the page's scripts.
+    install_fonts(&loaded.font_data);
     let mut browser = BrowserState::new(
         url.to_string(),
         loaded.document_html,
@@ -829,6 +825,7 @@ fn pre_0a_start(url: &str) -> BrowserState {
         "loaded",
     );
     browser.favicon = loaded.favicon;
+    browser.set_system_fonts(true);
     browser
 }
 
