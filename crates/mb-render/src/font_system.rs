@@ -5,15 +5,18 @@
 // that database. It is kept for when the page is back (`STORED`).
 
 use std::borrow::Cow;
+use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use cosmic_text::{
     FontSystem, SwashCache,
-    fontdb::{Database, FaceInfo, Language, Source, Style, Weight},
+    fontdb::{Database, FaceInfo, ID, Language, Source, Style, Weight},
 };
 use mb_style::css::{FontFace, FontFaceStyle};
+
+use crate::font_names;
 
 static SHARED_FONT_SYSTEM: OnceLock<Mutex<FontSystem>> = OnceLock::new();
 static SHARED_SWASH_CACHE: OnceLock<Mutex<SwashCache>> = OnceLock::new();
@@ -233,7 +236,8 @@ pub fn install_font_set(page_fonts: &[PageFont], key: u64) {
     if fonts_key() == key {
         return;
     }
-    let fonts = font_system(page_fonts);
+    let (fonts, own) = font_system(page_fonts);
+    let own = || own.iter().map(|(k, id)| (&page_fonts[*k], *id, label(*k)));
     let glyphs = match stored.iter().position(|(of, _)| *of == key) {
         Some(at) => stored.remove(at).1,
         None => SwashCache::new(),
@@ -241,6 +245,7 @@ pub fn install_font_set(page_fonts: &[PageFont], key: u64) {
     let (Some(fonts_slot), Some(glyphs_slot)) =
         (SHARED_FONT_SYSTEM.get(), SHARED_SWASH_CACHE.get())
     else {
+        font_names::install(own());
         let _ = SHARED_FONT_SYSTEM.set(Mutex::new(fonts));
         let _ = SHARED_SWASH_CACHE.set(Mutex::new(glyphs));
         INSTALLED_FONTS.store(key, Ordering::Release);
@@ -250,6 +255,7 @@ pub fn install_font_set(page_fonts: &[PageFont], key: u64) {
     let mut fonts_slot = hold(fonts_slot);
     let mut glyphs_slot = hold(glyphs_slot);
     *fonts_slot = fonts;
+    font_names::install(own());
     let glyphs = std::mem::replace(&mut *glyphs_slot, glyphs);
     let key = INSTALLED_FONTS.swap(key, Ordering::AcqRel);
     drop((fonts_slot, glyphs_slot));
@@ -268,16 +274,34 @@ fn glyph_bytes(glyphs: &SwashCache) -> usize {
         + outlines.map(|path| size_of_val(&**path)).sum::<usize>()
 }
 
-/// The machine's fonts and a page's.
-fn font_system(page_fonts: &[PageFont]) -> FontSystem {
-    let (locale, machine) = machine_fonts();
+/// The machine's fonts and a page's, and which of the page's went in, with
+/// their ids.
+fn font_system(page_fonts: &[PageFont]) -> (FontSystem, Vec<(usize, ID)>) {
+    let Machine {
+        locale,
+        fonts: machine,
+        ..
+    } = machine_fonts();
     let mut fonts = FontSystem::new_with_locale_and_db(locale.clone(), machine.clone());
+    let mut own = Vec::new();
     for (k, font) in page_fonts.iter().enumerate() {
         if let Some(face) = page_face(font, k) {
-            fonts.db_mut().push_face_info(face);
+            own.push((k, fonts.db_mut().push_face_info(face)));
         }
     }
-    fonts
+    (fonts, own)
+}
+
+#[cfg(test)]
+pub(crate) fn machine_font_system() -> FontSystem {
+    font_system(&[]).0
+}
+
+struct Machine {
+    locale: String,
+    fonts: Database,
+    /// By family name in lower case: the name as it is written, its faces.
+    names: HashMap<String, (String, Vec<ID>)>,
 }
 
 /// The machine's fonts are read once: a page's database is a copy of this
@@ -287,8 +311,8 @@ fn font_system(page_fonts: &[PageFont]) -> FontSystem {
 /// needs a face with the monospace OS/2 bit (Menlo; `<pre>` / `<code>`),
 /// and AppleSDGothicNeo covers the proportional chain. Elsewhere they are
 /// missing and skipped.
-fn machine_fonts() -> &'static (String, Database) {
-    static MACHINE: OnceLock<(String, Database)> = OnceLock::new();
+fn machine_fonts() -> &'static Machine {
+    static MACHINE: OnceLock<Machine> = OnceLock::new();
     MACHINE.get_or_init(|| {
         let (locale, mut db) = FontSystem::new().into_locale_and_db();
         share_system_font_files(&mut db);
@@ -300,23 +324,44 @@ fn machine_fonts() -> &'static (String, Database) {
                 db.load_font_data(bytes);
             }
         }
-        (locale, db)
+        let mut names: HashMap<String, (String, Vec<ID>)> = HashMap::new();
+        for face in db.faces() {
+            for (name, _) in &face.families {
+                let (_, faces) = names
+                    .entry(name.to_lowercase())
+                    .or_insert_with(|| (name.clone(), Vec::new()));
+                faces.push(face.id);
+            }
+        }
+        Machine {
+            locale,
+            fonts: db,
+            names,
+        }
     })
 }
 
+pub(crate) fn machine_names() -> &'static HashMap<String, (String, Vec<ID>)> {
+    &machine_fonts().names
+}
+
+/// What the `k`th font of a page is called in its database: a name no CSS and
+/// no fallback list asks for. The names inside the file aren't the page's for
+/// it, and one with "Open Sans" inside would become the default font.
+fn label(k: usize) -> String {
+    format!("@{k}")
+}
+
 /// The `k`th font of a page for its database; `None` when fontdb can't read
-/// it. It goes by the weight and style of its `@font-face` rule, and by a name
-/// no CSS and no fallback list asks for: the family inside the file isn't the
-/// page's name for it, and a file with "Open Sans" inside would become the
-/// default font of the whole page. Names are looked up in step 4
-/// (docs/font-family.md).
+/// it. It goes by the weight and style of its `@font-face` rule, and by its
+/// [`label`]: `font_names` leads there from the rule's name.
 fn page_face(font: &PageFont, k: usize) -> Option<FaceInfo> {
     let mut file = Database::new();
     file.load_font_source(Source::Binary(font.data.clone()));
     let mut face = file.faces().next()?.clone();
-    face.families = vec![(format!("@{k}"), Language::English_UnitedStates)];
+    face.families = vec![(label(k), Language::English_UnitedStates)];
     // cosmic-text tries one with "Emoji" in this name before all others.
-    face.post_script_name = format!("@{k}");
+    face.post_script_name = label(k);
     // Text of another weight finds a variable font by its `wght` axis.
     let (lightest, heaviest) = font.face.weight;
     face.weight = Weight(Weight::NORMAL.0.clamp(lightest, heaviest));

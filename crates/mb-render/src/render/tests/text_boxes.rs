@@ -144,9 +144,8 @@ fn code_inline_emits_text_with_monospace_family_keyword() {
     // default `font-family: monospace`, which inherits down to the
     // text leaf. The text-leaf LayoutBox is what emits the
     // TextCommand, so the `font_family` field is what proves the
-    // cascade reached the rasteriser — without it, raster's
-    // `attrs_for_run` falls back to sans-serif and the glyph row
-    // shapes with the wrong font even when Menlo is loaded.
+    // cascade reached the rasteriser — without it the glyph row
+    // shapes in the default sans-serif.
     let commands = display_list(r#"<code>x</code>"#, "");
     let text = text_commands(&commands)
         .into_iter()
@@ -316,7 +315,7 @@ fn border_side_color_paints() {
 }
 
 #[test]
-fn font_family_list_with_monospace_reaches_the_text_command() {
+fn the_font_family_list_reaches_the_text_command() {
     let commands = display_list(
         r#"<p>x</p>"#,
         "p { font-family: Menlo, Consolas, monospace; }",
@@ -325,15 +324,9 @@ fn font_family_list_with_monospace_reaches_the_text_command() {
         .into_iter()
         .find(|text| text.text == "x")
         .expect("text");
-    assert_eq!(text.font_family.as_deref(), Some("monospace"));
-    let commands = display_list(
-        r#"<p>x</p>"#,
-        r#"p { font-family: "Helvetica Neue", Arial; }"#,
-    );
-    assert!(
-        text_commands(&commands)
-            .iter()
-            .any(|t| t.text == "x" && t.font_family.as_deref() != Some("monospace"))
+    assert_eq!(
+        text.font_family.as_deref(),
+        Some("menlo\nconsolas\nmonospace")
     );
 }
 

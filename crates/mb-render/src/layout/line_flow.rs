@@ -1107,7 +1107,7 @@ fn rows(starts: &[usize], len: usize) -> impl Iterator<Item = std::ops::Range<us
 }
 
 fn wrap_starts(node: &StyledNode, text: &str, width: f32, words_only: bool) -> Vec<usize> {
-    let family = super::properties::font_family_name(node);
+    let family = super::properties::font_families(node);
     crate::render::wrap_line_starts(
         text,
         super::inline::inline_font_size(node),
