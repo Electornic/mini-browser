@@ -6,6 +6,7 @@
 
 원래 자리: `AGENTS.md` "Build / Test / Lint Commands" 의 기준선 줄(2026-12-06 까지). 앞으로 테스트 수가 바뀌면 `AGENTS.md` 의 한 줄을 고치고 여기에 한 줄을 덧붙인다(최신이 위).
 
+- 2026-12-23 **탭이 나눠 쓰는 것을 `Session` 하나로**(`tabs-1-session`, [tabs.md](tabs.md) 1단계) — 2303: +3 — `mb-page` `tests/tabs.rs` 새 파일(`no_two_documents_of_a_session_have_the_same_number`·`tabs_share_cookies_and_browsers_do_not`·`one_hook_wakes_the_window_for_every_tab`). 화면 동작 그대로.
 - 2026-12-23 **페이지마다 제 글꼴 묶음**(`font-fix-3-page-fonts`, [font-family.md](font-family.md) 3단계) — 2300: +5 — `mb-page` `tests/page_fonts.rs` +3(`a_page_that_is_back_has_its_painted_glyphs`·`a_page_font_is_for_the_weight_its_rule_says`·`the_name_inside_a_page_font_calls_nothing`), `mb-style` `css/tests/font_face.rs` 새 파일 +2(`a_font_face_rule_says_which_text_it_is_for`·`a_font_face_rule_needs_one_name`).
 - 2026-12-23 **글자를 줄 가운데에 — 0.1em 위로**(`font-fix-2-baseline`, [font-family.md](font-family.md) 2단계) — 2295: +2 — `mb-render` `tests/shaped_text.rs` `glyphs_are_centred_in_their_line_field_and_button`·`bare_text_lines_up_with_the_items_beside_it`(리뷰 1~8차).
 - 2026-12-23 **정책 게이트: 사람 것은 누름과 키뿐**(`fix-pointer`, [concept.md](concept.md) "정책 게이트", [tabs.md](tabs.md) 0e) — 2293: +2 — `mb-agent` `tests/actions/person_scope.rs` 새 파일(`a_pointer_that_passes_or_rests_sends_nothing_for_the_person`·`what_the_persons_press_or_key_causes_goes_out`).

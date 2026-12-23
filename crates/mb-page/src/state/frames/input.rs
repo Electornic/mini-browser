@@ -183,7 +183,7 @@ impl BrowserState {
         let js = js::JsRuntime::with_session(
             self.parsed_document.clone(),
             &self.js_options,
-            self.cookies.clone(),
+            self.session.cookies(),
         );
         js.start_viewport(self.script_viewport.0, self.script_viewport.1);
         js.set_page_css(&self.stylesheet);
@@ -192,7 +192,7 @@ impl BrowserState {
         }
         js.install_link_sheets(&self.link_sheets);
         js.set_wait_for_downloads(false);
-        js.set_wake(self.navigation_wake.forward());
+        js.set_wake(self.session.wake().forward());
         js.adopt_images(&self.js);
         self.js = js;
     }
