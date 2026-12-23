@@ -1509,25 +1509,32 @@ struct TextLines {
     line_height: f32,
 }
 
-/// A text box is one command for all its rows. They are `line-height` apart
-/// from the box's top (compat round 7 3a), also when a flex container shrank
-/// the box of its bare text. A single row stays in the middle of a stretched
-/// one: `align-items` that the legacy flex and grid paths don't know
-/// (`baseline`, a grid's `center`) stretch it too, and the top would be
-/// further from those. No wrapping where `white-space` forbids it: the
-/// width and row count layout measured unwrapped are what paint draws.
+/// Compat round 7 3a. A wrapped text box is one command for all its rows,
+/// `line-height` apart from the box's top. A single row sits in the middle
+/// of its box: the box is its line, or an item of a flex or grid container,
+/// stretched. No wrapping where `white-space` forbids it: the width and row
+/// count layout measured unwrapped are what paint draws.
 fn text_lines(layout_box: &LayoutBox, node: &crate::style::StyledNode, text: &str) -> TextLines {
     let font_size = font_size(node);
     let content = layout_box.dimensions.content;
     let line_height = crate::layout::inline_line_height_px(node);
     let wrap_width = (!crate::layout::text_never_wraps(node)).then_some(content.width);
-    let row_box = match crate::layout::text_line_count(node, text, wrap_width) {
-        1 => content.height.max(line_height),
-        _ => line_height,
+    let rows = crate::layout::text_line_count(node, text, wrap_width);
+    let row_box = if rows > 1 && content.height > line_height * 1.5 {
+        line_height
+    } else {
+        content.height
     };
+    let mut leading = half_leading(row_box, font_size);
+    // The bare text of a flex or grid container is a box one font size tall
+    // (`intrinsic_height`), not a line, or as low as the container shrank
+    // it. Its glyphs start at the top.
+    if content.height < line_height - 0.01 {
+        leading = leading.max(0.0);
+    }
     TextLines {
         font_size,
-        leading: half_leading(row_box, font_size),
+        leading,
         wrap_width,
         line_height,
     }

@@ -1,6 +1,6 @@
 # WPT reftest 러너 — 화면이 맞게 그려졌나를 숫자로
 
-> 상태: **0단계(엔진 수리)·1단계(러너)·출발선 완료(2026-12-19, 라벨 `wpt-base`)**. 기대 결과의 현재 라벨은 **`font-baseline`**(65.2% — 아래 "글자 0.1em"). 근거는 메인 세션의 조사(2026-12-19, "화면 완성도 테스트 방안")와 그 시험 러너 — 테스트는 새로 쓰지 않고 [WPT](https://github.com/web-platform-tests/wpt) reftest 를 가져다 쓰고, 우리는 돌리는 작은 러너만 만든다(Servo·Ladybird·Blitz 와 같은 길).
+> 상태: **0단계(엔진 수리)·1단계(러너)·출발선 완료(2026-12-19, 라벨 `wpt-base`)**. 기대 결과의 현재 라벨은 **`font-baseline`**(65.0% — 아래 "글자 0.1em"). 근거는 메인 세션의 조사(2026-12-19, "화면 완성도 테스트 방안")와 그 시험 러너 — 테스트는 새로 쓰지 않고 [WPT](https://github.com/web-platform-tests/wpt) reftest 를 가져다 쓰고, 우리는 돌리는 작은 러너만 만든다(Servo·Ladybird·Blitz 와 같은 길).
 
 ## 왜
 
@@ -380,11 +380,11 @@ scripts/wpt-canvas.sh update <라벨>      # → scripts/wpt-canvas-expectations
 
 ## 글자 0.1em — `font-baseline` (2026-12-23, 클라우드 리눅스)
 
-모든 글자가 0.1em(줄 높이가 1보다 작으면 더) 낮던 것을 고쳤다([font-family.md](font-family.md) 2단계). 시험과 정답의 글자가 같이 올라가서 이것만으로는 숫자가 안 오른다. 글꼴 이름을 켜는 4단계에서 드러난다(−19 가 +28 이 되는 데 드는 두 고침 중 하나).
+모든 글자가 0.1em(줄 높이가 1보다 작으면 더) 낮던 것을 고쳤다([font-family.md](font-family.md) 2단계). 시험과 정답의 글자가 같이 올라가서 이것만으로는 숫자가 거의 안 오른다. 글꼴 이름을 켜는 4단계에서 드러난다(−19 가 +28 이 되는 데 드는 두 고침 중 하나).
 
-같이 고친 것: flex·grid 상자에 태그 없이 바로 든 글자는 상자 높이가 글자 크기 하나였다. 이제 한 줄 높이다. 그래서 줄보다 낮은 상자(배지)에서는 글자 상자가 넘치므로, 옛 flex 경로의 `center` 가 위아래로 고르게 넘치게 두었다(전에는 0 에서 잘랐다). **1,326**, 새로 통과 10: `anonymous-block`, `anonymous-flex-item-001`–`006`, `flexbox-baseline-single-item-001b`, `flexbox-overflow-horiz-002`, `flexbox_quirks_body`. 새로 깨짐 0.
+**1,321**, 새로 통과 5: `anonymous-block`, `anonymous-flex-item-001`–`003`, `flexbox-baseline-single-item-001b`. 새로 깨짐 0. 늘어난 다섯은 flex 상자에 태그 없이 바로 든 글자를 보통 글자와 견주는 것이다. 바로 든 글자는 옛 자리 그대로이고(아래) 보통 글자가 그 자리로 올라왔다.
 
-남은 것: 늘어난 상자의 한 줄은 여전히 상자 가운데에 그린다(맨 위가 맞다). 맨 위로 옮기면 `flexbox_generated-flex`·`-nested-flex`·`flexbox_nested-flex` 셋이 더 통과하지만, 옛 flex·grid 경로가 못 알아듣는 정렬(grid 의 `align-items`, flex 의 `baseline`·`end`, `place-items`)도 모두 늘어난 상자가 되어 단추 옆 이름표 같은 글자가 맨 위에 붙는다. 정렬을 먼저 알아듣게 한 뒤에 옮긴다.
+남은 것: 바로 든 글자의 상자는 줄이 아니라 글자 크기 하나 높이다. 한 줄 높이로 잡으면 다섯쯤 더 통과하지만 #86 리뷰에서 배치가 어긋나는 경우가 이어져 따로 한다([gotchas/layout.md](gotchas/layout.md)).
 
 ## 못 한 것·알아 둘 것
 

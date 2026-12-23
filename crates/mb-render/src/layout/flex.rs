@@ -1,7 +1,7 @@
 // CSS Flexbox layout — grow/shrink, justify-content, align-items/-self,
 // gaps and row wrapping (lines, align-content — compat round 4 5a′).
 
-use crate::{css::Value, dom::NodeType, style::StyledNode};
+use crate::{css::Value, style::StyledNode};
 
 use super::inline::{
     layout_flex_item_at_width, layout_grid_item, layout_inline_block_node, layout_out_of_flow,
@@ -328,11 +328,6 @@ pub(super) fn layout_flex_children(
     };
     let reverse = wrap == FlexWrap::WrapReverse;
 
-    // The middle for an item (or a column's items) taller than the room it
-    // has sticks out on both sides, as CSS says: a badge lower than its line.
-    // One that is wider stays at the start, where it can be read.
-    let middle = |room: f32, vertical: bool| if vertical { room } else { room.max(0.0) } / 2.0;
-    let is_row = direction == FlexDirection::Row;
     let mut main_end = 0.0_f32;
     for (k, line) in lines.iter().enumerate() {
         // After grow/shrink, `used` is the actually-occupied main size;
@@ -341,14 +336,14 @@ pub(super) fn layout_flex_children(
             .iter()
             .map(|&(i, _)| main_axis_outer(&boxes[i], direction))
             .sum();
-        let leftover_main = container_main_size - used - gaps(line.len());
+        let leftover_main = (container_main_size - used - gaps(line.len())).max(0.0);
         let item_count = line.len();
         let (start_offset, between) = match justify {
             JustifyContent::FlexStart => (0.0, 0.0),
-            JustifyContent::Center => (middle(leftover_main, !is_row), 0.0),
-            JustifyContent::FlexEnd => (leftover_main.max(0.0), 0.0),
+            JustifyContent::Center => (leftover_main / 2.0, 0.0),
+            JustifyContent::FlexEnd => (leftover_main, 0.0),
             JustifyContent::SpaceBetween if item_count > 1 => {
-                (0.0, leftover_main.max(0.0) / (item_count - 1) as f32)
+                (0.0, leftover_main / (item_count - 1) as f32)
             }
             // Single-item space-between collapses to flex-start (no gap to distribute).
             JustifyContent::SpaceBetween => (0.0, 0.0),
@@ -371,11 +366,11 @@ pub(super) fn layout_flex_children(
             let cross_size = cross_axis_outer(&boxes[i], direction);
             let from_start = match align {
                 AlignItems::FlexStart | AlignItems::Stretch => 0.0,
-                AlignItems::Center => middle(line_size - cross_size, is_row),
+                AlignItems::Center => ((line_size - cross_size) / 2.0).max(0.0),
                 AlignItems::FlexEnd => (line_size - cross_size).max(0.0),
             };
             // `wrap-reverse` also swaps cross-start and cross-end in a line.
-            let cross_offset = if reverse && align != AlignItems::Center {
+            let cross_offset = if reverse {
                 (line_size - cross_size - from_start).max(0.0)
             } else {
                 from_start
@@ -445,13 +440,11 @@ fn flex_line(
     } else if free < 0.0 {
         let total_shrink_weight: f32 = line
             .iter()
-            .map(|&(i, child)| {
-                flex_shrink(child, direction) * main_axis_outer(&boxes[i], direction)
-            })
+            .map(|&(i, child)| flex_shrink(child) * main_axis_outer(&boxes[i], direction))
             .sum();
         if total_shrink_weight > 0.0 {
             for &(i, child) in line {
-                let weight = flex_shrink(child, direction) * main_axis_outer(&boxes[i], direction);
+                let weight = flex_shrink(child) * main_axis_outer(&boxes[i], direction);
                 if weight > 0.0 {
                     // free is negative; delta is the (negative) size delta to
                     // apply to this item, so larger weights shrink more.
@@ -708,7 +701,7 @@ pub(super) fn row_item_max_content_contribution(
     measured: f32,
     available_width: f32,
 ) -> f32 {
-    if flex_shrink(child, FlexDirection::Row) > 0.0 {
+    if flex_shrink(child) > 0.0 {
         return measured;
     }
     let Some(basis) = length_like(child, "flex-basis").filter(|basis| !basis.has_percent()) else {
@@ -895,7 +888,7 @@ fn resolve_limited_flex(
         if growing {
             flex_grow(child)
         } else {
-            flex_shrink(child, direction)
+            flex_shrink(child)
         }
     };
     // Inflexible items sit at their hypothetical size from the start.
@@ -924,7 +917,7 @@ fn resolve_limited_flex(
             if growing {
                 flex_grow(child)
             } else {
-                flex_shrink(child, direction) * (items[k].0 + items[k].1)
+                flex_shrink(child) * (items[k].0 + items[k].1)
             }
         };
         let total_weight: f32 = (0..items.len())
@@ -1014,12 +1007,7 @@ fn flex_grow(node: &StyledNode) -> f32 {
     }
 }
 
-fn flex_shrink(node: &StyledNode, direction: FlexDirection) -> f32 {
-    // Bare text in a column is no lower than its line (its automatic
-    // minimum size).
-    if direction == FlexDirection::Column && matches!(node.node_type, NodeType::Text(_)) {
-        return 0.0;
-    }
+fn flex_shrink(node: &StyledNode) -> f32 {
     // CSS default is 1 — items shrink to fit by default.
     match node.value("flex-shrink") {
         Some(Value::Number(value)) if *value >= 0.0 => *value,
