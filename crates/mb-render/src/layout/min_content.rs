@@ -4,7 +4,7 @@
 //! break — it says how tall that is, not how wide.
 //!
 //! What isn't known counts for nothing, so an answer may be too small (a
-//! grid's columns, a table's) but not too large.
+//! grid's columns) but not too large.
 
 use super::inline::{
     BlockChild, SizeKind, group_block_children, is_forced_break, is_inline_block, is_inline_node,
@@ -47,6 +47,13 @@ pub(super) fn automatic_min_width(node: &StyledNode, containing_width: f32) -> f
         content_min(node).min(declared.unwrap_or(f32::INFINITY))
     };
     clamp_width(node, width, containing_width)
+}
+
+/// [`automatic_min_width`] with what is around it: a grid item's part in the
+/// least width of its column.
+pub(super) fn automatic_outer_min(node: &StyledNode, containing_width: f32) -> f32 {
+    let (left, right) = edges(node);
+    (left + automatic_min_width(node, containing_width) + right).max(0.0)
 }
 
 /// A picture's width where nothing says one. (`None` with a percentage of a
@@ -106,6 +113,9 @@ fn compute_is_known(node: &StyledNode) -> bool {
 fn compute_content_min(node: &StyledNode) -> f32 {
     if matches!(node.node_type, NodeType::Text(_)) {
         return lines_min(std::slice::from_ref(node), 0.0, 0.0);
+    }
+    if super::table::is_table_container(node) {
+        return super::table::table_min_width(node);
     }
     if super::flex::is_flex_container(node) {
         let items = node
@@ -177,6 +187,8 @@ fn outer_min_of(node: &StyledNode, content_min: impl Fn(&StyledNode) -> f32) -> 
     }
     let declared = content_width_value(node, "width", 0.0).filter(|_| !percent("width"));
     let content = match declared {
+        // A table grows past its own width.
+        Some(width) if super::table::is_table_container(node) => width.max(content_min(node)),
         Some(width) => width,
         None if is_replaced(node) => natural_width(node).unwrap_or(0.0),
         None => content_min(node),

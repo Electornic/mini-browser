@@ -438,7 +438,7 @@ fn flex_line(
     };
     // (An item was measured no wider than the line: with no room left over
     // it may want more.)
-    let full = free < 0.0 || free < 0.01 && super::in_whole_words();
+    let full = free < 0.01;
     let mut floors = floors_of(full);
     // What some of them need may leave too little for the others.
     let widened: f32 = line
@@ -513,7 +513,7 @@ type ColumnWrapMemoKey = (
     Option<crate::style::PseudoPart>,
     u32,
     u32,
-    (bool, bool),
+    bool,
     MeasureKind,
 );
 
@@ -558,7 +558,7 @@ fn column_wrap_memoized(
         node.pseudo,
         available_width.to_bits(),
         cb_height,
-        (in_intrinsic_probe(), super::in_whole_words()),
+        in_intrinsic_probe(),
         kind,
     );
     let hit =

@@ -728,8 +728,9 @@ impl<'a> Packer<'a> {
     }
 
     /// `text` from an empty line: cosmic-text's own rows at the line width
-    /// (`WordOrGlyph` — a word wider than the line breaks inside, as paint
-    /// broke it before — but see `in_whole_words`), the last row left open for what follows.
+    /// (a word wider than the line sticks out of it, or breaks inside where
+    /// its author lets it — `stay_whole`), the last row left open for what
+    /// follows.
     fn wrap_from_line_start(&mut self, node: &'a StyledNode, text: String, whole: bool) {
         let starts = wrap_starts(node, &text, self.room(), stay_whole(node));
         if starts.len() <= 1 {
@@ -1157,7 +1158,7 @@ pub(super) fn rows(
 
 /// Whether a word of `node`'s wider than its line sticks out of it.
 pub(super) fn stay_whole(node: &StyledNode) -> bool {
-    super::in_whole_words() && !super::words_may_break(node)
+    !super::words_may_break(node)
 }
 
 pub(super) fn wrap_starts(

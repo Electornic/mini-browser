@@ -315,6 +315,10 @@ pub(super) fn default_values(document: &Document, node_id: NodeId) -> PropertyMa
         "input" | "textarea" => {
             values.insert("display".into(), Value::Keyword("inline-block".into()));
             values.insert("width".into(), Value::Length(200.0, crate::css::Unit::Px));
+            // What is typed stays in its box.
+            if element.tag_name == "textarea" {
+                values.insert("overflow-wrap".into(), Value::Keyword("break-word".into()));
+            }
             values.insert(
                 "background-color".into(),
                 Value::Color(crate::css::Color {

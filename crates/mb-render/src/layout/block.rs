@@ -10,7 +10,7 @@ use super::inline::{
     BlockChild, group_block_children, inline_block_shrink_to_fit_width, layout_inline_children,
     layout_inline_run, line_style_for, shrink_to_fit_width, uses_inline_flow,
 };
-use super::table::{is_table_container, layout_table_children};
+use super::table::{grown_table_shift, is_table_container, layout_table_children};
 use super::{
     Dimensions, EdgeSizes, LayoutBox, Rect, apply_relative_offset, child_height, clamp_height,
     clamp_width, container_box_type, content_width_value, definite_height, edge_sizes, has_float,
@@ -129,74 +129,66 @@ pub(super) fn layout_block_box(
     let ratio_height = ratio_content_height(node, content_width, parent_width);
     let cb_height = children_containing_height(node, content_width, parent_width);
     let clamps = super::line_clamp::line_clamp(node).is_some();
-    let shrunk = used_width.is_some() && (has_float(node) || super::is_out_of_flow(node));
-    let shrunk_in = (shrunk || super::has_content_keyword_width(node)).then(|| {
-        let edges = [raw_margin, padding, border].map(|edge| edge.left + edge.right);
-        parent_width - edges.iter().sum::<f32>()
-    });
-    let whole = super::whole_words_in(node, content_width, parent_width, shrunk_in);
     let lay_out_content = || {
-        super::with_whole_words(whole, || {
-            with_containing_block_height(cb_height, || {
-                super::reuse::under_clamp(clamps, || {
-                    super::reuse::below(node, || {
-                        if is_flex_container(node) {
-                            layout_flex_children(
-                                node,
-                                &node.children,
-                                content_x,
-                                content_y,
-                                content_width,
-                            )
-                        } else if is_grid_container(node) {
-                            layout_grid_children(
-                                node,
-                                &node.children,
-                                content_x,
-                                content_y,
-                                content_width,
-                            )
-                        } else if is_table_container(node) {
-                            layout_table_children(
-                                node,
-                                &node.children,
-                                content_x,
-                                content_y,
-                                content_width,
-                            )
-                        } else if uses_inline_flow(node) {
-                            let line_style = line_style_for(node);
-                            let indent = text_indent(node, content_width);
-                            layout_inline_children(
-                                &node.children,
-                                content_x,
-                                content_y,
-                                content_width,
-                                line_style,
-                                indent,
-                            )
+        with_containing_block_height(cb_height, || {
+            super::reuse::under_clamp(clamps, || {
+                super::reuse::below(node, || {
+                    if is_flex_container(node) {
+                        layout_flex_children(
+                            node,
+                            &node.children,
+                            content_x,
+                            content_y,
+                            content_width,
+                        )
+                    } else if is_grid_container(node) {
+                        layout_grid_children(
+                            node,
+                            &node.children,
+                            content_x,
+                            content_y,
+                            content_width,
+                        )
+                    } else if is_table_container(node) {
+                        layout_table_children(
+                            node,
+                            &node.children,
+                            content_x,
+                            content_y,
+                            content_width,
+                        )
+                    } else if uses_inline_flow(node) {
+                        let line_style = line_style_for(node);
+                        let indent = text_indent(node, content_width);
+                        layout_inline_children(
+                            &node.children,
+                            content_x,
+                            content_y,
+                            content_width,
+                            line_style,
+                            indent,
+                        )
+                    } else {
+                        let flow = layout_block_flow(
+                            node,
+                            content_x,
+                            content_y,
+                            content_width,
+                            first_child_top.is_some(),
+                        );
+                        // The last child's bottom margin went into this box's own
+                        // (`last_child_bottom`): the content ends at its border edge.
+                        let in_flow_height = if last_child_bottom.is_some() {
+                            // Both come from page coordinates: nothing but
+                            // margins must stay nothing, not a rounding
+                            // error that paints a row.
+                            let height = flow.in_flow_height - flow.trailing_margin;
+                            if height.abs() < 0.01 { 0.0 } else { height }
                         } else {
-                            let flow = layout_block_flow(
-                                node,
-                                content_x,
-                                content_y,
-                                content_width,
-                                first_child_top.is_some(),
-                            );
-                            // The last child's bottom margin went into this box's own
-                            // (`last_child_bottom`): the content ends at its border edge.
-                            let in_flow_height = if last_child_bottom.is_some() {
-                                // Both come from page coordinates: nothing but
-                                // margins must stay nothing, not a rounding
-                                // error that paints a row.
-                                let height = flow.in_flow_height - flow.trailing_margin;
-                                if height.abs() < 0.01 { 0.0 } else { height }
-                            } else {
-                                flow.in_flow_height
-                            };
-                            (flow.children, in_flow_height)
-                        }
-                    })
+                            flow.in_flow_height
+                        };
+                        (flow.children, in_flow_height)
+                    }
                 })
             })
         })
@@ -210,6 +202,24 @@ pub(super) fn layout_block_box(
         let ((children, height), floats_bottom) = floats::with_context(lay_out_content);
         let floats_height = floats_bottom.map_or(0.0, |bottom| bottom - content_y);
         (children, height.max(floats_height))
+    };
+
+    // A table is no narrower than its columns (CSS 2.1 §17.5.2.2).
+    let own_width = content_width;
+    let content_width = if is_table_container(node) {
+        let spacing = length_value(node, "border-spacing", content_width).unwrap_or(0.0);
+        let right = |cell: &LayoutBox| {
+            let outer = outer_rect(cell);
+            outer.x + outer.width + spacing - content_x
+        };
+        let needed = children.iter().map(right).fold(0.0, f32::max);
+        if needed > content_width + 0.01 {
+            needed
+        } else {
+            content_width
+        }
+    } else {
+        content_width
     };
 
     // `-webkit-line-clamp` (compat round 5 4c): the auto height stops at
@@ -254,6 +264,10 @@ pub(super) fn layout_block_box(
         dimensions,
         children,
     };
+    if content_width > own_width && used_width.is_none() {
+        let shift = grown_table_shift(node, margin.left, content_width - own_width);
+        shift_layout_subtree(&mut layout_box, -shift, 0.0);
+    }
     apply_relative_offset(&mut layout_box, node, parent_width);
     layout_box
 }

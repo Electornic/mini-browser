@@ -266,8 +266,6 @@ pub struct Record {
     parent_width: f32,
     /// The containing-block height its children resolved against.
     cb_height: Option<f32>,
-    /// `super::in_whole_words` around it.
-    whole_words: bool,
     /// The container's content x and the flow cursor before and after.
     parent_x: f32,
     start: f32,
@@ -432,10 +430,7 @@ pub(super) fn take(
         let mut s = s.borrow_mut();
         let source = s.as_mut()?;
         let record = source.records.0.get(&key)?.clone();
-        if record.ambiguous
-            || record.parent_width != parent_width
-            || record.cb_height != cb_height
-            || record.whole_words != super::in_whole_words()
+        if record.ambiguous || record.parent_width != parent_width || record.cb_height != cb_height
         {
             return None;
         }
@@ -537,7 +532,6 @@ pub(super) fn record(
                 Record {
                     parent_width,
                     cb_height: super::containing_block_height(),
-                    whole_words: super::in_whole_words(),
                     parent_x,
                     start,
                     end,

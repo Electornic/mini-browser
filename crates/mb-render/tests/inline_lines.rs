@@ -1543,7 +1543,7 @@ fn percentage_edges_of_a_flex_item_take_no_room_from_its_text() {
                 );
                 let t = rects(&layout, "t")[0];
                 let what = format!("{container} {edges} {content}: {t:?}");
-                assert!(close(t.width, text.width), "{what}");
+                assert!((t.width - text.width).abs() < 0.02, "{what}");
                 assert_eq!(t.height, LINE, "{what}");
                 assert!(
                     container != "flex" || (t.x - left).abs() < 2.0,
@@ -1823,24 +1823,155 @@ fn a_flex_item_does_not_shrink_below_its_longest_word() {
     }
 }
 
-/// A word wider than its column breaks inside; in a box as wide as its
-/// content it doesn't.
+/// A word wider than its line sticks out of it (`overflow-wrap: normal`)
+/// but where its author lets it break — however the box got its width.
 #[test]
-fn a_word_breaks_only_in_a_width_that_is_not_its_own() {
+fn a_word_breaks_only_where_its_author_lets_it() {
     let word = "Internationalization";
-    let ((whole, _), _) = shrunk_and_wide("position: absolute", word);
-    for share in [0.7, 0.9] {
-        let width = whole.width * share;
-        for html in [
-            format!("<div id=t style=\"width: {width}px\">{word} is long</div>"),
-            format!("<table style=\"width: {width}px\"><tr><td id=t>{word}</table>"),
-            format!(
-                "<div style=\"width: {width}px\"><p style=\"float: left\" id=t>{word}</p></div>"
-            ),
-        ] {
-            assert_ne!(texts_of(&lay_out(&html, ""), "t")[0].0, word, "{html}");
+    let lines = |html: &str| {
+        let lines = texts(&lay_out(html, "p { margin: 0; }"));
+        lines
+            .iter()
+            .filter(|(text, _)| word.contains(&**text))
+            .count()
+    };
+    let long = "<p>We build tools that help teams ship better software every single day, and the quick brown fox jumps over the lazy dog of the big river city and runs away.</p>";
+    for html in [
+        format!("<div style=\"width: 90px\"> {word} </div>"),
+        format!("<div style=\"width: 90px\">x{word}<p style=\"float: left\"> {word} </p></div>"),
+        format!(
+            "<div style=\"width: 90px\"><div style=\"display: flex\"> <a>{word}</a> <b>#</b> </div></div>"
+        ),
+        format!(
+            "<ul style=\"display: flex\"> <li> <div style=\"padding: 0 2%\"> <a style=\"display: block\"> {word} </a> </div> </li> <li> Help </li> </ul>"
+        ),
+        format!(
+            "<div style=\"width: fit-content\"><div style=\"margin: 0 2%\"> {word} </div></div>"
+        ),
+        format!(
+            "<div style=\"display: flex\"> <img width=32 height=32> <div> <p>Kim</p> <div style=\"display: inline-block; max-width: 75%; padding: 8px 12px\"> {word} </div> </div> </div>"
+        ),
+        format!(
+            "<div style=\"display: flex\"> <div style=\"overflow: hidden\"> {word} </div> {long} </div>"
+        ),
+    ] {
+        for before in ["", "<i style=\"position: absolute; top: 500px\">#</i>"] {
+            let html = format!("{before}{html}");
+            assert_eq!(lines(&html), 1, "{html}");
         }
     }
+    for style in [
+        "overflow-wrap: break-word",
+        "overflow-wrap: anywhere",
+        "word-wrap: break-word",
+        "word-break: break-all",
+        "word-break: break-word",
+    ] {
+        let html = format!("<div style=\"width: 90px; {style}\"> {word} </div>");
+        assert!(lines(&html) > 1, "{html}");
+    }
+    let field = format!("<textarea style=\"width: 90px\">{word}</textarea>");
+    assert!(lines(&field) > 1, "what is typed stays in its box");
+}
+
+/// Columns hold the longest words that are in them, so none covers the next
+/// one: a table grows past its room or its own width, unless that sizes them.
+#[test]
+fn columns_hold_their_longest_words() {
+    let row = "<tr><td id=a>Internationalization</td><td id=b>Documentation</td></tr>";
+    let grid = "<a>Internationalization</a><a>Documentation</a>";
+    let absolute = "<i style=\"position: absolute; top: 500px\">z</i>";
+    for before in ["", absolute] {
+        for (html, held) in [
+            (format!("<table>{row}</table>"), true),
+            (format!("<table style=\"width: 100px\">{row}</table>"), true),
+            (
+                format!("<table style=\"table-layout: fixed; width: 100%\">{row}</table>"),
+                false,
+            ),
+            (
+                format!(
+                    "<div style=\"display: grid; grid-template-columns: 1fr 1fr\">{grid}</div>"
+                ),
+                true,
+            ),
+            (
+                format!(
+                    "<div style=\"display: grid; grid-template-columns: repeat(2, minmax(0, 1fr))\">{grid}</div>"
+                ),
+                false,
+            ),
+        ] {
+            let html = format!("{before}<div style=\"width: 200px\">{html}</div>");
+            let texts = texts(&lay_out(&html, ""));
+            let at = |word: &str| texts.iter().find(|(text, _)| text == word).unwrap().1;
+            let (first, second) = (at("Internationalization"), at("Documentation"));
+            assert_eq!(right(first) <= second.x + 0.02, held, "{html}");
+        }
+        // A cell holds the words of a table in it.
+        let html = format!(
+            "{before}<table style=\"width: 100px\"><tr><td><table>{row}</table></td><td>Menu</td></tr></table>"
+        );
+        let texts = texts(&lay_out(&html, ""));
+        let at = |word: &str| texts.iter().find(|(text, _)| text == word).unwrap().1;
+        assert!(right(at("Documentation")) < at("Menu").x, "{html}");
+        // It keeps the place its `auto` margins give it.
+        for (margin, left) in [("0 auto", 0.5), ("0 0 0 auto", 1.0), ("0 0 0 20px", 0.0)] {
+            let html =
+                format!("{before}<table style=\"width: 100px; margin: {margin}\">{row}</table>");
+            let layout = lay_out(&html, "");
+            let (first, last) = (rects(&layout, "a")[0], rects(&layout, "b")[0]);
+            // With the 2px around its cells.
+            let (x, width) = (first.x - 2.0, right(last) - first.x + 4.0);
+            assert!(width > 250.0, "{html}: {width}");
+            let want = if left > 0.0 {
+                (800.0 - width) * left
+            } else {
+                20.0
+            };
+            assert!((x - want).abs() < 0.02, "{html}: {x} {width}");
+        }
+    }
+}
+
+/// `auto` columns with room for all hold each text on a line, at any size of
+/// it: sums of widths that are no round numbers don't stop them short.
+#[test]
+fn auto_columns_with_room_keep_their_texts_on_a_line() {
+    let words = [
+        "Settings", "quick", "brown", "Price", "lazy", "this", "Menu",
+    ];
+    let mut wrapped = Vec::new();
+    for size in [12.8, 13.6, 14.4, 15.2, 17.6] {
+        for i in 0..40 {
+            let text = |from: usize, count: usize| {
+                (0..count)
+                    .map(|k| words[(from * 3 + k * (i % 5 + 1)) % words.len()])
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            };
+            let (a, b) = (text(i, 1 + i % 4), text(i + 1, 1 + i / 4 % 4));
+            for (style, before, after) in [
+                ("", "", ""),
+                ("", "<div style=\"display: flex\">", "</div>"),
+                ("padding: 0 .3em", "", ""),
+            ] {
+                let html = format!(
+                    "{before}<div style=\"display: grid; grid-template-columns: auto auto; gap: .5em; justify-content: start; font-size: {size}px\"> <div id=a style=\"{style}\"> {a} </div> <div id=b> {b} </div> </div>{after}"
+                );
+                let layout = lay_out(&html, "");
+                if texts_of(&layout, "a").len() + texts_of(&layout, "b").len() > 2 {
+                    wrapped.push(html);
+                }
+            }
+        }
+    }
+    assert!(
+        wrapped.is_empty(),
+        "{}: {:?}",
+        wrapped.len(),
+        &wrapped[..3.min(wrapped.len())]
+    );
 }
 
 /// A grid is measured with its items side by side: the gaps between them
@@ -1882,8 +2013,7 @@ fn gaps_and_negative_margins_of_a_shrunk_box_count_once() {
             );
         }
     }
-    // `fr` columns are as wide as the widest of them asks for, and a word
-    // wider than its column all the same doesn't cover the next one.
+    // `fr` columns are as wide as the widest of them asks for.
     for style in [
         "float: left; display: grid",
         "display: inline-grid",
@@ -1905,11 +2035,7 @@ fn gaps_and_negative_margins_of_a_shrunk_box_count_once() {
                     let covers = right(*at) > blog.x + 0.01 && limit.is_empty();
                     assert!(!covers, "{style} {columns} {limit}: {text} {at:?} {blog:?}");
                 }
-                assert_eq!(
-                    first.count() == 1,
-                    limit.is_empty(),
-                    "{style} {columns} {limit}"
-                );
+                assert_eq!(first.count(), 1, "{style} {columns} {limit}");
             }
         }
     }

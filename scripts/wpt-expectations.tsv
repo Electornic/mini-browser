@@ -1,4 +1,4 @@
-# WPT reftest expectations — scripts/wpt-reftest.sh update shrink-28 (WPT 74846a081d792ea143b2ec6861b4f4e2abed79ca).
+# WPT reftest expectations — scripts/wpt-reftest.sh update shrink-30 (WPT 74846a081d792ea143b2ec6861b4f4e2abed79ca).
 # path<TAB>status. Regenerate with update, never by hand (docs/wpt-reftest.md).
 css/css-flexbox/abspos/abspos-autopos-htb-ltr.html	PASS
 css/css-flexbox/abspos/abspos-autopos-htb-rtl.html	PASS
@@ -1020,7 +1020,7 @@ css/css-flexbox/table-as-item-stretch-cross-size-5.html	FAIL
 css/css-flexbox/table-as-item-stretch-cross-size.html	FAIL
 css/css-flexbox/table-as-item-wide-content.html	FAIL
 css/css-flexbox/table-flex-item-borders-001.html	PASS
-css/css-flexbox/table-flex-item-min-width-001.html	FAIL
+css/css-flexbox/table-flex-item-min-width-001.html	PASS
 css/css-flexbox/table-item-flex-percentage-min-width.html	FAIL
 css/css-flexbox/table-item-flex-percentage-width.html	FAIL
 css/css-flexbox/table-with-float-paint.html	FAIL
@@ -1188,7 +1188,7 @@ css/CSS2/floats/float-nowrap-9.html	FAIL
 css/CSS2/floats/float-nowrap-hyphen-rewind-1.html	PASS
 css/CSS2/floats/float-paint-relayout.html	PASS
 css/CSS2/floats/float-root.html	FAIL
-css/CSS2/floats/float-table-align-left-quirk.html	FAIL
+css/CSS2/floats/float-table-align-left-quirk.html	PASS
 css/CSS2/floats/float-under-flatten-under-preserve-3d.html	PASS
 css/CSS2/floats/float-wider-than-containing-block-next-to-float-taking-no-room.html	PASS
 css/CSS2/floats/float-wider-than-line-inside-inline-with-block.html	FAIL
@@ -1746,7 +1746,7 @@ css/CSS2/normal-flow/max-width-102.xht	PASS
 css/CSS2/normal-flow/max-width-103.xht	PASS
 css/CSS2/normal-flow/max-width-104.xht	PASS
 css/CSS2/normal-flow/max-width-105.xht	PASS
-css/CSS2/normal-flow/max-width-106.xht	FAIL
+css/CSS2/normal-flow/max-width-106.xht	PASS
 css/CSS2/normal-flow/max-width-107.xht	FAIL
 css/CSS2/normal-flow/max-width-110.xht	PASS
 css/CSS2/normal-flow/max-width-applies-to-001.xht	FAIL
@@ -1938,7 +1938,7 @@ css/CSS2/normal-flow/negative-margin-shrinking-container-size-001.html	PASS
 css/CSS2/normal-flow/negative-margin-shrinking-container-size-002.html	PASS
 css/CSS2/normal-flow/overflow-scroll-paint-order.html	FAIL
 css/CSS2/normal-flow/replaced-intrinsic-001.xht	FAIL
-css/CSS2/normal-flow/replaced-intrinsic-002.xht	FAIL
+css/CSS2/normal-flow/replaced-intrinsic-002.xht	PASS
 css/CSS2/normal-flow/replaced-intrinsic-003.xht	FAIL
 css/CSS2/normal-flow/replaced-intrinsic-004.xht	FAIL
 css/CSS2/normal-flow/replaced-intrinsic-005.xht	FAIL

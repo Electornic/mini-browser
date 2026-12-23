@@ -51,10 +51,10 @@ use super::inline::{
 };
 use super::table::is_table_container;
 use super::{
-    BoxType, Dimensions, EdgeSizes, LayoutBox, Rect, aspect_ratio, container_box_type,
-    content_width_value, edge_sizes, has_float, has_percent, intrinsic_height, intrinsic_width,
-    is_display_none, is_layout_whitespace_text, is_out_of_flow, length_like, length_value,
-    outer_rect, shift_layout_subtree, with_containing_block_height, with_intrinsic_probe,
+    BoxType, Dimensions, EdgeSizes, LayoutBox, Rect, aspect_ratio, container_box_type, edge_sizes,
+    has_float, has_percent, intrinsic_height, intrinsic_width, is_display_none,
+    is_layout_whitespace_text, is_out_of_flow, length_like, length_value, outer_rect,
+    shift_layout_subtree, with_containing_block_height, with_intrinsic_probe,
 };
 
 use std::cell::RefCell;
@@ -608,11 +608,8 @@ struct NodeBoundary {
     flex_item: std::cell::Cell<bool>,
     /// Of a row.
     row_item: std::cell::Cell<bool>,
-    /// It is in a box with a content keyword for its width, which was measured
-    /// as the tree was built (`super::in_whole_words` then).
-    shrunk: bool,
-    /// Its max-content width, once taffy asked for it.
-    max_content: std::cell::Cell<Option<f32>>,
+    /// It is somewhere in a grid container's item.
+    in_grid: bool,
     /// That child's collapsed top margin at the last layout — reported to
     /// taffy as the leaf's top margin set, which taffy joins with the
     /// leaf's own margin when it places it.
@@ -659,10 +656,9 @@ impl NodeBoundary {
             cached: RefCell::new(None),
             containing_width: std::cell::Cell::new(None),
             in_flow,
-            shrunk: super::in_whole_words(),
             flex_item: std::cell::Cell::new(false),
             row_item: std::cell::Cell::new(false),
-            max_content: std::cell::Cell::new(None),
+            in_grid: IN_GRID.get(),
             child_top: std::cell::Cell::new(None),
             child_bottom: std::cell::Cell::new(None),
         }
@@ -813,26 +809,7 @@ impl NodeBoundary {
         width / (1.0 - padding) / (1.0 - margin)
     }
 
-    /// Whether the leaf's words stay whole (`super::in_whole_words`) in
-    /// `width`: it has the room it asked for.
-    fn keeps_words(&self, width: AvailableSpace) -> bool {
-        let max = self
-            .max_content
-            .get()
-            .or_else(|| self.shrunk.then(|| self.own_max_content()));
-        // One narrower for a percentage of its own has it when its container
-        // does: that one was shrunk to it, with the percentage left out.
-        let share = matches!(&self.content, BoundaryContent::Node(node)
-            if has_percent(node, "width") || has_percent(node, "max-width"));
-        let container = (share && !self.flex_item.get())
-            .then(|| self.containing_width.get())
-            .flatten();
-        matches!(width, AvailableSpace::Definite(width)
-            if max.is_some_and(|max| container.unwrap_or(width).max(width) + 0.01 >= max))
-    }
-
-    /// The leaf's max-content width where taffy asked for none: the box
-    /// around it was measured here.
+    /// The leaf's max-content width, measured here.
     fn own_max_content(&self) -> f32 {
         let BoundaryContent::Node(node) = &self.content else {
             let BoundaryContent::InlineRun { children, .. } = &self.content else {
@@ -872,14 +849,11 @@ impl NodeBoundary {
     }
 
     /// The border-box width the leaf's longest word needs: a flex or grid
-    /// item doesn't shrink below it (css-flexbox §4.5), unless what
-    /// overflows it is clipped. (The probe breaks words.)
+    /// item that clips nothing doesn't shrink below it (css-flexbox §4.5).
     fn min_width(&self) -> f32 {
         let width = match &self.content {
             BoundaryContent::Node(node) => {
-                let overflow = overflow_value(node);
-                let clips = overflow.x != Overflow::Visible || overflow.y != Overflow::Visible;
-                if clips || super::inline::is_replaced(node) {
+                if super::inline::is_replaced(node) {
                     return 0.0;
                 }
                 let edges = ["padding", "border"].map(|name| edge_sizes(node, name, 0.0));
@@ -1141,12 +1115,9 @@ fn measure_boundary(
                 }
                 _ => known.width.filter(|_| !probe),
             };
-            let whole = boundary.keeps_words(avail.width);
             with_containing_block_height(containing.height, || {
                 super::reuse::with_under(boundary.under, || {
-                    super::with_whole_words(whole, || {
-                        boundary.layout_known(parent_width, known, containing_width)
-                    })
+                    boundary.layout_known(parent_width, known, containing_width)
                 })
             })
         })
@@ -1231,7 +1202,6 @@ fn measure_boundary(
     let mut width = border_box;
     if matches!(avail.width, AvailableSpace::MaxContent) {
         width = boundary.with_percent_edges(width);
-        boundary.max_content.set(Some(width));
     }
     if matches!(avail.width, AvailableSpace::MinContent) {
         width = match boundary.own_width() {
@@ -1240,6 +1210,12 @@ fn measure_boundary(
             Some(own) => boundary.min_width().min(own),
             None => width.max(boundary.min_width()),
         };
+    }
+    if probe && boundary.in_grid {
+        // Up to a 64th of a pixel: taffy grows a grid's columns from their
+        // least width to their largest by the difference, and stops before
+        // the last one when a sum of the two came out a rounding short.
+        width = (width * 64.0).ceil() / 64.0;
     }
     Size {
         width,
@@ -1298,6 +1274,20 @@ fn native_child_slots(node: &StyledNode) -> Vec<BlockChild> {
     }
 }
 
+thread_local! {
+    /// Whether [`build_taffy_node`] is in a grid container.
+    static IN_GRID: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Puts [`IN_GRID`] back, also where the tree is given up.
+struct RestoreInGrid(bool);
+
+impl Drop for RestoreInGrid {
+    fn drop(&mut self) {
+        IN_GRID.set(self.0);
+    }
+}
+
 /// `in_flow`: `node` is a child of a native block container (a block-flow
 /// box, not a flex or grid item or the root).
 fn build_taffy_node(
@@ -1321,25 +1311,31 @@ fn build_taffy_node(
         // against this node's definite height, as layout does — not the
         // viewport's (Codex review on PR #7).
         let children_height = super::definite_height(node);
-        let shrunk = super::has_content_keyword_width(node)
-            || super::in_whole_words() && content_width_value(node, "width", 0.0).is_none();
+        let in_grid = IN_GRID.get();
+        IN_GRID.set(in_grid || display_value(node) == Display::Grid);
+        let _restore = RestoreInGrid(in_grid);
         let mut children = Vec::new();
         for (index, slot) in native_child_slots(node).into_iter().enumerate() {
             let id = match slot {
                 BlockChild::Single(i) => {
                     let child = &node.children[i];
                     let id = with_containing_block_height(children_height, || {
-                        super::reuse::below(node, || {
-                            super::with_whole_words(shrunk, || {
-                                build_taffy_node(tree, child, block_flow)
-                            })
-                        })
+                        super::reuse::below(node, || build_taffy_node(tree, child, block_flow))
                     })?;
                     if display_value(node) == Display::Flex
                         && let Some(boundary) = tree.get_node_context(id)
                     {
                         boundary.flex_item.set(true);
                         boundary.row_item.set(is_row_flex(node));
+                    }
+                    // One that clips what is in it shrinks below its longest
+                    // word (css-flexbox §4.5, css-grid §6.6).
+                    if !block_flow
+                        && !is_native_block(child)
+                        && let Ok(mut style) = tree.style(id).cloned()
+                    {
+                        style.overflow = overflow_value(child);
+                        tree.set_style(id, style).ok()?;
                     }
                     // A `fit-content` row flex item: its `max-width` cap
                     // (`apply_content_keyword_width`) would stop
@@ -1414,18 +1410,16 @@ fn build_taffy_node(
                             ..Style::DEFAULT
                         },
                         super::reuse::below(node, || {
-                            super::with_whole_words(shrunk, || {
-                                NodeBoundary::new(
-                                    BoundaryContent::InlineRun {
-                                        children: node.children[range].to_vec(),
-                                        line_style: line_style_for(node),
-                                        indent: (index == 0)
-                                            .then(|| node.value("text-indent").cloned())
-                                            .flatten(),
-                                    },
-                                    false,
-                                )
-                            })
+                            NodeBoundary::new(
+                                BoundaryContent::InlineRun {
+                                    children: node.children[range].to_vec(),
+                                    line_style: line_style_for(node),
+                                    indent: (index == 0)
+                                        .then(|| node.value("text-indent").cloned())
+                                        .flatten(),
+                                },
+                                false,
+                            )
                         }),
                     )
                     .ok()?,
@@ -1732,20 +1726,21 @@ fn boundary_box(
     let mut cached = match cached {
         Some(lb) if (border_box_width(&lb) - final_width).abs() < 0.01 => lb,
         _ => super::reuse::with_under(ctx.under, || {
-            let whole = ctx.keeps_words(AvailableSpace::Definite(final_width));
-            super::with_whole_words(whole, || {
-                ctx.layout_known(ctx.legacy_width(final_width, None), Some(final_width), None)
-            })
+            ctx.layout_known(ctx.legacy_width(final_width, None), Some(final_width), None)
         }),
     };
     // A box as wide as taffy has it goes where taffy put its border box: the
     // margin the legacy layout gave it may be of another width (a percentage
     // or `auto`). Any other sits in the room taffy made with taffy's margin.
     let same_width = (border_box_width(&cached) - final_width).abs() < 0.01;
-    let margin_left = if same_width || ctx.has_percent_margins() {
-        cached.dimensions.margin.left
-    } else {
-        layout.margin.left
+    let margin_left = match &ctx.content {
+        BoundaryContent::Node(node) if !same_width && super::table::is_table_container(node) => {
+            let over = border_box_width(&cached) - final_width;
+            cached.dimensions.margin.left
+                + super::table::grown_table_shift(node, layout.margin.left, over)
+        }
+        _ if same_width || ctx.has_percent_margins() => cached.dimensions.margin.left,
+        _ => layout.margin.left,
     };
     let abs_outer_x = parent_border_origin.0 + layout.location.x - margin_left;
     // Vertically by the cached box's own top margin: with a first child's

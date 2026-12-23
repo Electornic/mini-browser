@@ -706,7 +706,7 @@ type InlineSizeMemo = std::collections::HashMap<
         Option<crate::style::PseudoPart>,
         u32,
         u32,
-        (bool, bool),
+        bool,
         SizeKind,
     ),
     Rect,
@@ -826,7 +826,7 @@ pub(super) fn memoized_size(
         node.pseudo,
         parent_width.to_bits(),
         cb_height,
-        (in_intrinsic_probe(), super::in_whole_words()),
+        in_intrinsic_probe(),
         kind,
     );
     let hit =
@@ -1515,8 +1515,8 @@ fn layout_inline_block_node_as(
     };
     // A text that is an item itself wraps at its box, not on lines.
     let is_text = matches!(node.node_type, NodeType::Text(_));
-    let content_width = if is_text && super::in_whole_words() {
-        content_width.max(super::min_content::content_min(node))
+    let content_width = if is_text {
+        width_of_its_words(node, content_width)
     } else {
         content_width
     };
@@ -1539,73 +1539,48 @@ fn layout_inline_block_node_as(
     // last frame (compat round 9 2단계 C1, as in `layout_block_box` — Codex
     // review on PR #45).
     let clamps = super::line_clamp::line_clamp(node).is_some();
-    let shrunk_in = if content_width_value(node, "width", available_width).is_some() {
-        None
-    } else {
-        match mode {
-            ItemWidth::ShrinkToFit => {
-                let edges = [margin, padding, border].map(|edge| edge.left + edge.right);
-                Some(available_width - edges.iter().sum::<f32>())
-            }
-            // A flex item that got all it asked for.
-            ItemWidth::Exact(width) => {
-                let wanted = inline_block_shrink_to_fit_width(node, available_width);
-                (wanted < available_width && width + 0.01 >= wanted).then_some(f32::INFINITY)
-            }
-            ItemWidth::Stretch => None,
-        }
-    };
-    let whole = super::whole_words_in(node, content_width, available_width, shrunk_in);
     // It starts a formatting context: it grows to hold its floats.
     let ((mut children, content_height), floats_bottom) = floats::with_context(|| {
-        super::with_whole_words(whole, || {
-            with_containing_block_height(cb_height, || {
-                super::reuse::under_clamp(clamps, || {
-                    super::reuse::below(node, || {
-                        if is_flex_container(node) {
-                            layout_flex_children(
-                                node,
-                                &node.children,
-                                content_x,
-                                content_y,
-                                content_width,
-                            )
-                        } else if is_grid_container(node) {
-                            layout_grid_children(
-                                node,
-                                &node.children,
-                                content_x,
-                                content_y,
-                                content_width,
-                            )
-                        } else if uses_inline_flow(node) {
-                            let line_style = line_style_for(node);
-                            let indent = text_indent(node, content_width);
-                            layout_inline_children(
-                                &node.children,
-                                content_x,
-                                content_y,
-                                content_width,
-                                line_style,
-                                indent,
-                            )
-                        } else {
-                            // The same block flow a block runs (compat round 7 3c, live-qa
-                            // G1a): inline runs grouped into line boxes, inter-element
-                            // whitespace dropped, floats placed, sibling margins collapsed.
-                            // Each child used to be laid out on its own — a whitespace text
-                            // node between two blocks became a line of its own (enwiki's
-                            // header was 256px tall for Chrome's ~80), and floats were
-                            // stacked as blocks.
-                            layout_block_flow_children(
-                                node,
-                                content_x,
-                                content_y,
-                                content_width,
-                                false,
-                            )
-                        }
-                    })
+        with_containing_block_height(cb_height, || {
+            super::reuse::under_clamp(clamps, || {
+                super::reuse::below(node, || {
+                    if is_flex_container(node) {
+                        layout_flex_children(
+                            node,
+                            &node.children,
+                            content_x,
+                            content_y,
+                            content_width,
+                        )
+                    } else if is_grid_container(node) {
+                        layout_grid_children(
+                            node,
+                            &node.children,
+                            content_x,
+                            content_y,
+                            content_width,
+                        )
+                    } else if uses_inline_flow(node) {
+                        let line_style = line_style_for(node);
+                        let indent = text_indent(node, content_width);
+                        layout_inline_children(
+                            &node.children,
+                            content_x,
+                            content_y,
+                            content_width,
+                            line_style,
+                            indent,
+                        )
+                    } else {
+                        // The same block flow a block runs (compat round 7 3c, live-qa
+                        // G1a): inline runs grouped into line boxes, inter-element
+                        // whitespace dropped, floats placed, sibling margins collapsed.
+                        // Each child used to be laid out on its own — a whitespace text
+                        // node between two blocks became a line of its own (enwiki's
+                        // header was 256px tall for Chrome's ~80), and floats were
+                        // stacked as blocks.
+                        layout_block_flow_children(node, content_x, content_y, content_width, false)
+                    }
                 })
             })
         })
@@ -1846,9 +1821,20 @@ fn words_stay_whole(node: &StyledNode) -> bool {
         && !text_never_wraps(node)
 }
 
+/// Whether `room` is enough for the longest word of a text, whatever its
+/// letters: none is much wider than its font is tall.
+fn holds_any_word(node: &StyledNode, room: f32) -> bool {
+    let NodeType::Text(text) = &node.node_type else {
+        return false;
+    };
+    let words = text.split(super::is_document_white_space);
+    let longest = words.map(|word| word.chars().count()).max().unwrap_or(0);
+    longest as f32 * inline_font_size(node) * 3.0 <= room
+}
+
 /// The width a text wraps in as one box with `room` for it.
 fn width_of_its_words(node: &StyledNode, room: f32) -> f32 {
-    if words_stay_whole(node) {
+    if words_stay_whole(node) && !holds_any_word(node, room) {
         room.max(super::min_content::content_min(node))
     } else {
         room

@@ -24,8 +24,8 @@ use super::inline::{
     measure_inline_text, text_never_wraps,
 };
 use super::{
-    LayoutBox, collapsed_text, content_width_value, edge_sizes, intrinsic_width, is_display_none,
-    is_out_of_flow, length_like, length_value, outer_rect, with_intrinsic_probe,
+    LayoutBox, collapsed_text, content_width_value, edge_sizes, intrinsic_width, is_auto,
+    is_display_none, is_out_of_flow, length_like, length_value, outer_rect, with_intrinsic_probe,
 };
 
 // Per-table call counters/accumulators. thread_local because layout is
@@ -211,19 +211,14 @@ pub(super) fn layout_table_children(
             let words = column_min_widths(&row_cells, column_count, &col_widths, word_width);
             let wanted = col_widths.clone();
             shrink_columns(&mut col_widths, &mins, available_for_cells);
-            // Then no column stays narrower than its longest word, while
-            // there is room for them all. Without it their words break — but
-            // where a flex box keeps its own whole, breaking the others' would
-            // leave them a letter wide, and the table overflows.
-            let has_flex = || {
-                with_intrinsic_probe(true, || {
-                    let mut cells = row_cells.iter().flatten();
-                    cells.any(|cell| flex_min_width(cell) > 0.0)
-                })
-            };
+            // Then no column stays narrower than its longest word: without
+            // room for them all the table grows — but not one whose own width
+            // sizes its columns, whatever is in them.
+            let fixed = table_has_explicit_width
+                && matches!(container.value("table-layout"), Some(Value::Keyword(kw)) if kw == "fixed");
             if keep_floors(&mut col_widths, &words) {
                 widen_for_spans(&mut col_widths, &words, &wanted, &row_cells, border_spacing);
-            } else if has_flex() {
+            } else if !fixed {
                 col_widths = words;
             }
         } else if want_grow {
@@ -399,6 +394,17 @@ fn column_min_widths(
         *min = min.min(*max);
     }
     mins
+}
+
+/// How far left a table that grew by `over` starts of where its own width
+/// had it, `margin_left` from its container: `auto` margins share the room.
+pub(super) fn grown_table_shift(node: &StyledNode, margin_left: f32, over: f32) -> f32 {
+    let share = match (is_auto(node, "margin-left"), is_auto(node, "margin-right")) {
+        (true, true) => 0.5,
+        (true, false) => 1.0,
+        (false, _) => 0.0,
+    };
+    (over * share).min(margin_left).max(0.0)
 }
 
 /// Compat round 7 3a: a table narrower than its columns' max-content
@@ -593,6 +599,38 @@ pub(super) fn column_gaps(node: &StyledNode) -> f32 {
         return 0.0;
     }
     (columns as f32 + 1.0) * spacing
+}
+
+/// The narrowest a table's content gets: its columns at their longest words
+/// and the gaps around them.
+pub(super) fn table_min_width(node: &StyledNode) -> f32 {
+    let rows = collect_rows(&node.children);
+    let row_cells: Vec<Vec<&StyledNode>> = rows
+        .iter()
+        .map(|row| collect_cells(&row.children))
+        .collect();
+    let spans = |cells: &Vec<&StyledNode>| cells.iter().map(|cell| cell_colspan(cell)).sum();
+    let count: usize = row_cells.iter().map(spans).max().unwrap_or(0);
+    if count == 0 {
+        return 0.0;
+    }
+    let unlimited = vec![f32::INFINITY; count];
+    let mut columns = column_min_widths(&row_cells, count, &unlimited, word_width);
+    let spacing = length_value(node, "border-spacing", 0.0).unwrap_or(0.0);
+    for cells in &row_cells {
+        let mut start = 0;
+        for cell in cells {
+            let end = start + cell_colspan(cell);
+            if end > start + 1 {
+                let gaps = (end - start - 1) as f32 * spacing;
+                let has = columns[start..end].iter().sum::<f32>() + gaps;
+                let lacks = with_intrinsic_probe(true, || word_width(cell)) - has;
+                columns[end - 1] += lacks.max(0.0);
+            }
+            start = end;
+        }
+    }
+    columns.iter().sum::<f32>() + (count as f32 + 1.0) * spacing
 }
 
 fn measure_cell_max_width(cell: &StyledNode) -> f32 {

@@ -181,15 +181,26 @@ pub(super) fn layout_grid_children<'a>(
                     .any(|(area, _, _)| (area.col_start..area.col_end).contains(&c))
         })
         .collect();
+    // A plain `fr` column (`minmax(auto, 1fr)`) is no narrower than what is
+    // in it alone needs.
+    let least = |column: usize| {
+        cell_assignments
+            .iter()
+            .filter(|(area, _, _)| (area.col_start, area.col_end) == (column, column + 1))
+            .map(|&(_, _, child)| super::min_content::automatic_outer_min(child, content_width))
+            .fold(0.0, f32::max)
+    };
     let column_template: Vec<TrackSize> = column_tracks
         .iter()
         .zip(&collapsed)
-        .map(|(track, &gone)| {
-            if gone {
-                TrackSize::Length(0.0, Unit::Px)
-            } else {
-                *track
-            }
+        .enumerate()
+        .map(|(column, (track, &gone))| match *track {
+            _ if gone => TrackSize::Length(0.0, Unit::Px),
+            TrackSize::Fraction(weight) => TrackSize::MinMax(
+                TrackBreadth::Length(least(column), Unit::Px),
+                TrackBreadth::Fraction(weight),
+            ),
+            track => track,
         })
         .collect();
     let columns = if column_tracks.is_empty() {
@@ -238,14 +249,7 @@ pub(super) fn layout_grid_children<'a>(
                 }
                 item
             }
-            None => {
-                // Of several columns each has what the tracks leave it, not
-                // what its words need.
-                let whole = n_cols < 2 && super::in_whole_words();
-                super::with_whole_words(whole, || {
-                    layout_grid_item(child, target_outer_x, content_y, span_width)
-                })
-            }
+            None => layout_grid_item(child, target_outer_x, content_y, span_width),
         };
         boxes[box_idx] = Some(item);
     }
@@ -1164,7 +1168,7 @@ fn plan(track: TrackSize, natural: f32, base: Option<f32>, calcs: &[Calc]) -> Pl
     };
     let (min, max) = match track {
         TrackSize::MinMax(min, max) => (min, max),
-        // A plain `fr` keeps the toy's 0 floor (spec: `minmax(auto, 1fr)`).
+        // A plain `fr` row keeps the toy's 0 floor (spec: `minmax(auto, 1fr)`).
         TrackSize::Fraction(w) => (
             TrackBreadth::Length(0.0, Unit::Px),
             TrackBreadth::Fraction(w),

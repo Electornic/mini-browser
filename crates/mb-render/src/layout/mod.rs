@@ -34,11 +34,10 @@ use grid::is_grid_container;
 pub(super) use properties::{
     apply_relative_offset, aspect_ratio, attribute_length, clamp_height, clamp_width,
     containing_block_height, content_width_value, definite_height, edge_sizes, has_float,
-    has_height_limits, has_percent, has_width_limits, in_intrinsic_probe, in_whole_words, is_auto,
-    is_display_none, is_float_left, is_float_right, is_layout_whitespace_text, is_out_of_flow,
-    length_like, length_value, ratio_content_height, ratio_content_width, ratio_used_height,
-    shift_layout_subtree, whole_words_in, with_containing_block_height, with_intrinsic_probe,
-    with_whole_words, words_may_break,
+    has_height_limits, has_percent, has_width_limits, in_intrinsic_probe, is_auto, is_display_none,
+    is_float_left, is_float_right, is_layout_whitespace_text, is_out_of_flow, length_like,
+    length_value, ratio_content_height, ratio_content_width, ratio_used_height,
+    shift_layout_subtree, with_containing_block_height, with_intrinsic_probe, words_may_break,
 };
 use table::is_table_container;
 
