@@ -614,6 +614,53 @@ pub fn run_with<F>(
 where
     F: FnMut(&mut Frame<'_>, &WindowInput, &WakeHandle) -> NextFrame,
 {
+    let tabs = false;
+    open_window(
+        title,
+        initial_width,
+        initial_height,
+        escape_quits,
+        tabs,
+        build_scene,
+    )
+}
+
+/// `run_with` for a window with tabs: Escape is the page's, the tab
+/// shortcuts come as `WindowInput::tab_key`, and input that arrives while a
+/// slow frame is drawn keeps its order (`PendingInput::split_frame`) — also
+/// a click that began and ended in it. The other windows let such a click
+/// go, as they always did: in mb-mcp's an answer card can come up in that
+/// frame, right where the person clicked the page.
+pub fn run_tabs<F>(
+    title: &str,
+    initial_width: usize,
+    initial_height: usize,
+    build_scene: F,
+) -> Result<()>
+where
+    F: FnMut(&mut Frame<'_>, &WindowInput, &WakeHandle) -> NextFrame,
+{
+    open_window(
+        title,
+        initial_width,
+        initial_height,
+        false,
+        true,
+        build_scene,
+    )
+}
+
+fn open_window<F>(
+    title: &str,
+    initial_width: usize,
+    initial_height: usize,
+    escape_quits: bool,
+    tabs: bool,
+    build_scene: F,
+) -> Result<()>
+where
+    F: FnMut(&mut Frame<'_>, &WindowInput, &WakeHandle) -> NextFrame,
+{
     let event_loop = EventLoop::new().context("create event loop")?;
     // `Wait` lets winit block on the next real event when no animation
     // is pending. The shell explicitly schedules redraws via
@@ -633,6 +680,7 @@ where
         wake,
     );
     app.escape_quits = escape_quits;
+    app.pending.ordered = tabs;
     event_loop.run_app(&mut app).context("run event loop")?;
     if let Some(err) = app.error.take() {
         return Err(err);
@@ -701,6 +749,8 @@ struct PendingInput {
     /// The composing text itself.
     preedit: String,
     tab_key: Option<TabKey>,
+    /// The window has tabs (`run_tabs`): input keeps its order.
+    ordered: bool,
     /// The button as the last frame's input had it.
     last_left_down: bool,
     /// Input that came before all this and has a frame of its own
@@ -713,17 +763,24 @@ impl PendingInput {
     /// one: it may be for another tab, or undo it (a release its press).
     /// That input gets a frame of its own, before it.
     fn split_frame(&mut self, scale: f32) {
-        if self.has_input() {
+        if self.ordered && self.has_input() {
             let input = self.drain_for_frame(scale);
             self.earlier.push_back(input);
         }
     }
 
-    /// The pointer is somewhere else (physical pixels). A press or release
-    /// no frame has seen yet stays where it was.
-    fn move_pointer(&mut self, to: Option<(f32, f32)>, scale: f32) {
-        if self.left_held != self.last_left_down && to != self.mouse_position {
+    /// The pointer goes elsewhere or the wheel turns: a press or release no
+    /// frame has seen yet stays where it was, and before it.
+    fn settle_button(&mut self, scale: f32) {
+        if self.left_held != self.last_left_down {
             self.split_frame(scale);
+        }
+    }
+
+    /// The pointer is at `to` (physical pixels).
+    fn move_pointer(&mut self, to: Option<(f32, f32)>, scale: f32) {
+        if to != self.mouse_position {
+            self.settle_button(scale);
         }
         self.mouse_position = to;
     }
@@ -967,6 +1024,7 @@ where
                     // 20 px per "line" roughly matches what minifb returned.
                     MouseScrollDelta::PixelDelta(p) => (p.y as f32) / 20.0,
                 };
+                self.pending.settle_button(self.scale());
                 self.pending.scroll_y += dy;
                 self.request_redraw();
             }
@@ -1039,7 +1097,9 @@ where
         let alt = mods.alt_key();
         let repeat = event.repeat;
 
-        if let Some(key) = tab_key(&event.logical_key, event.physical_key, mods) {
+        if self.pending.ordered
+            && let Some(key) = tab_key(&event.logical_key, event.physical_key, mods)
+        {
             // Held down: Ctrl+Tab walks on, one tab a frame, and no
             // further once it is let go. Anything else is one press.
             let walks = matches!(key, TabKey::Next | TabKey::Previous);
@@ -1288,7 +1348,10 @@ mod tests {
 
     #[test]
     fn input_that_came_in_one_slow_frame_keeps_its_order() {
-        let mut pending = PendingInput::default();
+        let mut pending = PendingInput {
+            ordered: true,
+            ..PendingInput::default()
+        };
         let at = |x: f32| Some((x, 2.0));
         // Typed, pressed at 1, let go at 2, a new tab, typed there, the
         // pointer now at 9.
@@ -1328,6 +1391,20 @@ mod tests {
         pending.move_pointer(at(3.0), 2.0);
         pending.move_pointer(at(4.0), 2.0);
         assert!(!pending.has_input() && pending.earlier.is_empty());
+    }
+
+    #[test]
+    fn a_window_without_tabs_lets_a_click_within_one_frame_go() {
+        // What the person clicked may be under an answer card by now.
+        let mut pending = PendingInput::default();
+        pending.move_pointer(Some((1.0, 2.0)), 1.0);
+        for held in [true, false] {
+            pending.split_frame(1.0);
+            pending.left_held = held;
+            pending.move_pointer(Some((3.0, 2.0)), 1.0);
+        }
+        assert!(pending.earlier.is_empty());
+        assert!(!pending.next_input(1.0).left_mouse_pressed);
     }
 
     #[test]

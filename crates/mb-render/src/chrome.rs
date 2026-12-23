@@ -532,20 +532,39 @@ pub(crate) fn favicon_command(favicon: &LoadedImage, x: f32, y: f32) -> render::
     })
 }
 
-// Cut `text` with an ellipsis so it fits `max_width` at `size`.
+// Cut `text` with an ellipsis so it fits `max_width` at `size`. Every
+// length tried is shaped anew, so few are, and short ones: a tab's title is
+// often several times longer than its tab, and a page can change it at any
+// time.
 pub(crate) fn clip_to_width(text: &str, max_width: f32, size: f32) -> String {
-    if render::measure_text_width(text, size) <= max_width {
+    let fits = |text: &str| render::measure_text_width(text, size) <= max_width;
+    let ends: Vec<usize> = text.char_indices().map(|(at, _)| at).collect();
+    let cut = |chars: usize| format!("{}…", &text[..ends[chars]]);
+    // Characters as wide as the text is high, and as narrow as they get.
+    let wide = (max_width / size).max(0.0) as usize;
+    let most = wide * 5 + 5;
+    if ends.len() <= most && fits(text) {
         return text.to_string();
     }
-    let mut chars: Vec<char> = text.chars().collect();
-    while !chars.is_empty() {
-        chars.pop();
-        let candidate: String = chars.iter().collect::<String>() + "…";
-        if render::measure_text_width(&candidate, size) <= max_width {
-            return candidate;
+    // `low` characters fit, `high` don't.
+    let (mut low, mut high) = (0, ends.len().min(most));
+    let mut guess = Some(wide);
+    while low + 1 < high {
+        let middle = (low + high) / 2;
+        let chars = guess.take().unwrap_or(middle).clamp(low + 1, high - 1);
+        if fits(&cut(chars)) {
+            low = chars;
+        } else {
+            high = chars;
         }
     }
-    String::new()
+    if low > 0 {
+        cut(low)
+    } else if fits("…") {
+        "…".to_string()
+    } else {
+        String::new()
+    }
 }
 
 fn lock_icon_commands(address_box: layout::Rect, color: css::Color) -> Vec<render::DisplayCommand> {
@@ -961,6 +980,31 @@ mod tests {
         assert!(tab >= MIN_TAB_WIDTH);
         // Nothing below the strip moves: the toolbar keeps its rows.
         assert_eq!(CHROME_HEIGHT, TAB_STRIP_HEIGHT + TOOLBAR_HEIGHT);
+    }
+
+    #[test]
+    fn a_text_is_cut_at_the_last_character_that_fits() {
+        let one_by_one = |text: &str, width: f32| {
+            let fits = |text: &str| render::measure_text_width(text, 13.0) <= width;
+            if fits(text) {
+                return text.to_string();
+            }
+            let mut chars: Vec<char> = text.chars().collect();
+            while chars.pop().is_some() {
+                let cut = chars.iter().collect::<String>() + "…";
+                if fits(&cut) {
+                    return cut;
+                }
+            }
+            String::new()
+        };
+        let long = "아주 긴 제목 a b ".repeat(30);
+        for text in ["", "a", "ab", "한글 제목", "a title of some length", &long] {
+            for width in [-3.0, 0.0, 5.0, 12.0, 13.0, 40.0, 97.0, 200.0, 1000.0] {
+                let clipped = clip_to_width(text, width, 13.0);
+                assert_eq!(clipped, one_by_one(text, width), "{text} in {width}");
+            }
+        }
     }
 
     #[test]
