@@ -33,7 +33,7 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use super::{
-    BrowserState, HistoryEntry, WakeSlot,
+    BrowserState, HistoryEntry,
     policy::{HopGuard, PolicyDecision, PolicyEvent, origin_of},
 };
 use crate::{
@@ -42,6 +42,7 @@ use crate::{
     css::media::MediaContext,
     dom::NodeId,
     input::WindowInput,
+    js::wake::WakeSlot,
     navigation::{self, LoadOptions, LoadOutcome, LoadedDocument, NavigationRequest},
     net::Url,
     render::{self, Affine, DisplayCommand, FrameSlot},
@@ -479,7 +480,7 @@ impl BrowserState {
             source,
             ancestors,
             frame_load_options(frame.loaded_for),
-            self.navigation_wake.clone(),
+            self.session.wake().clone(),
         ));
         frame
     }
@@ -614,14 +615,13 @@ impl BrowserState {
                 content_language: loaded.content_language,
                 link_sheets: loaded.link_sheets,
             },
+            self.session.clone(),
             self.js_options.clone(),
             size,
             Some((embedding, frames)),
         );
         page.address_bar_focused = false;
         page.progressive_load = self.progressive_load;
-        page.cookies = self.cookies.clone();
-        page.navigation_wake = self.navigation_wake.clone();
         page.settle_loaded_images();
         page
     }
@@ -633,7 +633,7 @@ impl BrowserState {
     /// says how long to wait.
     fn settle_loaded_images(&mut self) {
         self.js.set_wait_for_downloads(false);
-        self.js.set_wake(self.navigation_wake.forward());
+        self.js.set_wake(self.session.wake().forward());
         let Some(base) = &self.current_url else {
             return;
         };

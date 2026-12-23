@@ -278,7 +278,7 @@ impl BrowserState {
         guard: HopGuard,
     ) -> bool {
         let ancestors: Vec<Url> = self.frame_ancestors().into_iter().map(|a| a.url).collect();
-        let wake = self.navigation_wake.clone();
+        let wake = self.session.wake().clone();
         let depth = self.frame_depth();
         let Some(frame) = self.frames.by_node.get_mut(&node) else {
             return false;

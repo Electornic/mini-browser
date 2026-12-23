@@ -22,8 +22,12 @@ mod lifecycle;
 mod pointer;
 pub mod policy;
 mod scroll;
+mod session;
+mod tabs;
 
 pub use ime::ImeRequest;
+pub use session::Session;
+pub use tabs::Tabs;
 
 use std::{cell::RefCell, collections::HashMap, env, rc::Rc, sync::Arc, sync::mpsc};
 
@@ -51,7 +55,6 @@ pub(crate) use scripts::{
     is_module_script_type,
 };
 
-use crate::js::wake::WakeSlot;
 use crate::{
     chrome::{CHROME_HEIGHT, ChromeAction, ChromeExtras, ChromeState, chrome_commands},
     css, dom,
@@ -64,6 +67,9 @@ use crate::{
 
 #[derive(Debug)]
 pub struct BrowserState {
+    /// What this page has in common with the browser's other tabs.
+    session: Session,
+
     // Address bar and focus state for the tiny browser chrome.
     pub address_input: String,
     pub address_bar_focused: bool,
@@ -249,15 +255,6 @@ pub struct BrowserState {
     /// Fast-path frames and their sameness checks (`view_report`).
     incremental_stats: view_report::IncrementalStats,
 
-    // Optional hook the navigation worker calls after sending its
-    // result through `mpsc`. The shell wires this up to an
-    // `EventLoopProxy::send_event` so the next frame fires
-    // immediately instead of waiting on `wants_continuous_redraw`'s
-    // poll. Left `None` in tests / headless runs — the synchronous
-    // `try_recv` inside `poll_pending_navigation` covers those. One slot
-    // for the page and its frames, read when a worker finishes.
-    navigation_wake: WakeSlot,
-
     /// What the gate does with risky actions the agent's input causes.
     pub agent_policy: policy::AgentPolicy,
     // Provenance of the frame currently being processed — copied from
@@ -282,9 +279,6 @@ pub struct BrowserState {
     policy_events: Vec<policy::PolicyEvent>,
     // Applied to every JsRuntime this state builds (each install).
     js_options: js::JsOptions,
-    // `document.cookie` for the whole session (compat round 4 D8 b): one
-    // jar handed to every page's runtime, never mixed with HTTP cookies.
-    cookies: js::SharedCookieJar,
     // The page area (width, page height in CSS px) scripts see through
     // `matchMedia` / `screen`: set by the embedder before a page's scripts
     // run (`set_viewport`), then tracked from every frame.
@@ -313,9 +307,10 @@ pub struct BrowserState {
     // Dropped because no question could be put, since the agent layer last
     // asked (`take_unasked`): method and address, each once.
     unasked: Vec<String>,
-    // Bumped on every `install_document`. NodeIds restart from zero in
-    // each new Document, so an id is only meaningful together with the
-    // generation it was observed in.
+    // The document's number (`Session::number_document`): a new one on
+    // every `install_document`. NodeIds restart from zero in each new
+    // Document, so an id is only meaningful together with the generation it
+    // was observed in.
     document_generation: u64,
     // The document's `<iframe>`s (`frames.rs`), and — when this page is one
     // — what is around it.
@@ -478,17 +473,20 @@ impl BrowserState {
                 content_language: None,
                 link_sheets: HashMap::new(),
             },
+            Session::default(),
             js::JsOptions::default(),
             DEFAULT_SCRIPT_VIEWPORT,
             None,
         )
     }
 
-    /// A browser on its first document, `page`. `frame`: that document is
-    /// an `<iframe>`'s (`frames.rs`), which decides whether its scripts run
-    /// — known before they would.
+    /// A tab of `session` (or a frame of one of its pages) on its first
+    /// document, `page`. `frame`: that document is an `<iframe>`'s
+    /// (`frames.rs`), which decides whether its scripts run — known before
+    /// they would.
     fn first_page(
         page: HistoryEntry,
+        session: Session,
         js_options: js::JsOptions,
         script_viewport: (f32, f32),
         frame: Option<(frames::Embedding, frames::Frames)>,
@@ -518,11 +516,10 @@ impl BrowserState {
         let parsed_stylesheets = Vec::new();
         // The runtime shares the document handle so JS-side mutations land
         // in the same arena BrowserState reads for layout.
-        let cookies = js::SharedCookieJar::default();
         let js = if embedding.is_some() {
             js::JsRuntime::without_page_api(parsed_document.clone(), &js_options)
         } else {
-            js::JsRuntime::with_session(parsed_document.clone(), &js_options, cookies.clone())
+            js::JsRuntime::with_session(parsed_document.clone(), &js_options, session.cookies())
         };
         js.start_viewport(script_viewport.0, script_viewport.1);
         js.set_page_css(&stylesheet);
@@ -536,6 +533,8 @@ impl BrowserState {
         js.install_link_sheets(&link_sheets);
         js.seed_images(&images);
         let mut state = Self {
+            document_generation: session.number_document(),
+            session,
             address_input,
             address_bar_focused: true,
             address_bar_selected: false,
@@ -585,7 +584,6 @@ impl BrowserState {
             view_report: view_report::ViewReport::default(),
             view_diff: false,
             incremental_stats: view_report::IncrementalStats::default(),
-            navigation_wake: WakeSlot::default(),
             // Favicon arrives via `land_load` (navigation, refresh and
             // the shell's start URL); the constructor only receives the
             // document strings + resources, not the favicon. Tests
@@ -601,9 +599,7 @@ impl BrowserState {
             address_composing: 0,
             policy_events: Vec::new(),
             js_options,
-            cookies,
             script_viewport,
-            document_generation: 0,
             held_navigation: None,
             for_a_frame: None,
             order: 0,
@@ -622,7 +618,7 @@ impl BrowserState {
         // The first page seen on construction also runs its scripts so the
         // initial document follows the same lifecycle as later navigations
         // (which all funnel through `install_document`).
-        state.js.set_wake(state.navigation_wake.forward());
+        state.js.set_wake(state.session.wake().forward());
         state.apply_default_language();
         state.run_scripts();
         state.absorb_script_images();
@@ -667,7 +663,7 @@ impl BrowserState {
         // tree without re-fetching the Rc.
         *self.parsed_document.borrow_mut() = html::parse(&document_html).unwrap_or_default();
         self.apply_default_language();
-        self.document_generation += 1;
+        self.document_generation = self.session.number_document();
         // The sheet list is rebuilt on the first build of the new document
         // (forced by clearing the revision memo below).
         self.parsed_stylesheets = Vec::new();
@@ -687,7 +683,7 @@ impl BrowserState {
         self.js = js::JsRuntime::with_session(
             self.parsed_document.clone(),
             &self.js_options,
-            self.cookies.clone(),
+            self.session.cookies(),
         );
         self.queued.clear();
         self.js
@@ -710,7 +706,7 @@ impl BrowserState {
         // (`js/images.rs`); a progressive load's deferred ones are on
         // their way.
         self.js.seed_images(&self.images);
-        self.js.set_wake(self.navigation_wake.forward());
+        self.js.set_wake(self.session.wake().forward());
         self.js
             .expect_images(std::mem::take(&mut self.expected_images));
         self.refresh_link_stylesheet();
@@ -1058,8 +1054,14 @@ impl BrowserState {
         self.cached_view.as_ref().map(|cached| cached.view.clone())
     }
 
-    /// Increments every time a new document is installed (navigation,
-    /// back/forward, refresh). See the field comment.
+    /// The session this page is a tab of.
+    pub fn session(&self) -> &Session {
+        &self.session
+    }
+
+    /// A new number every time a new document is installed (navigation,
+    /// back/forward, refresh), never the same as another tab's. See the
+    /// field comment.
     pub fn document_generation(&self) -> u64 {
         self.document_generation
     }
