@@ -3210,6 +3210,40 @@ fn a_column_holds_what_does_not_get_narrower() {
     }
 }
 
+/// The least width of a box that wraps is that of its widest item, within the
+/// limits of the item (css-flexbox §9.9.1), whatever has room beside it.
+#[test]
+fn a_column_needs_the_widest_item_of_what_wraps_in_it() {
+    let links = [
+        "Overview",
+        "Order history",
+        "Payment methods",
+        "Notifications",
+    ]
+    .map(|link| format!("<li><a>{link}</a></li>"))
+    .concat();
+    let list = |more: &str| {
+        format!(
+            "<ul style=\"display: flex; flex-flow: column wrap; margin: 0; padding: 0; {more}\">{links}</ul>"
+        )
+    };
+    let label = "<div style=\"display: flex; flex-wrap: wrap\"><div style=\"max-width: 120px; white-space: nowrap; overflow: hidden\">Free shipping worldwide and then some more words</div><b>Edit</b></div>";
+    let button = "<div style=\"display: flex; flex-direction: column\"><p>Lamp</p><button style=\"width: 100%; white-space: nowrap\">Add to the shopping cart now</button></div>";
+    for content in [&list(""), &list("height: 60px"), label, button] {
+        for around in [
+            "display: flex",
+            "display: grid; grid-template-columns: 1fr 1fr",
+        ] {
+            let html = format!(
+                "<div style=\"width: 340px; {around}\"><div id=a style=\"flex: 1\">{content}</div><p style=\"flex: 1\">Some words</p></div>"
+            );
+            for layout in both_ways(&html, "") {
+                assert!(close(rects(&layout, "a")[0].width, 170.0), "{html}");
+            }
+        }
+    }
+}
+
 /// A field in a row that wraps needs its own width, not the one it has here
 /// by default.
 #[test]

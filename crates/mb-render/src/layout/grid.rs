@@ -842,23 +842,16 @@ pub(super) fn items_in_columns(
         .collect()
 }
 
-/// Whether an item of a grid that taffy lays out makes its column as wide as
-/// it needs at least: that is up to an `auto` minimum, not one of px or
+/// The items of a grid that taffy lays out which make their column as wide as
+/// they need at least: those in one with an `auto` minimum, not one of px or
 /// `minmax(0, 1fr)` (css-grid §6.6).
-pub(super) fn keeps_its_least_width(container: &StyledNode, item: &StyledNode) -> bool {
-    if !is_grid_container(container) {
-        return false;
-    }
+pub(super) fn items_in_auto_columns(
+    container: &StyledNode,
+) -> std::collections::HashSet<*const StyledNode> {
     let columns = Columns::of(container);
-    let items = items_in_taffy_columns(container).unwrap_or_else(|| items_in_columns(container));
-    let mut items = items.into_iter();
-    let Some((range, _)) = items.find(|(_, other)| std::ptr::eq(*other, item)) else {
-        return false;
-    };
-    let track = |index: usize| columns.0.get(index);
     let is_auto = |index: usize| {
         matches!(
-            track(index),
+            columns.0.get(index),
             None | Some(
                 TrackSize::Auto
                     | TrackSize::Fraction(_)
@@ -870,8 +863,18 @@ pub(super) fn keeps_its_least_width(container: &StyledNode, item: &StyledNode) -
             )
         )
     };
-    let flexes = |index: usize| track(index).is_some_and(|track| flex_weight(track).is_some());
-    range.clone().any(is_auto) && (range.len() == 1 || !range.clone().any(flexes))
+    let flexes = |index: usize| {
+        let track = columns.0.get(index);
+        track.is_some_and(|track| flex_weight(track).is_some())
+    };
+    items_in_taffy_columns(container)
+        .unwrap_or_else(|| items_in_columns(container))
+        .into_iter()
+        .filter(|(range, _)| {
+            range.clone().any(is_auto) && (range.len() == 1 || !range.clone().any(flexes))
+        })
+        .map(|(_, item)| std::ptr::from_ref(item))
+        .collect()
 }
 
 /// The in-flow items of a grid that taffy lays out, each with its columns,
