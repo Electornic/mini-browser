@@ -67,7 +67,9 @@ fn site(home: String) -> Site {
             let path = words.next().unwrap_or("").to_string();
             let body = match path.as_str() {
                 "/" => home.replace("OTHER", &other),
-                "/auto" => sending_itself(0).replace("OTHER", &other),
+                on if on == "/auto" || on.starts_with("/slow-on") => {
+                    sending_itself(0).replace("OTHER", &other)
+                }
                 // `Done` after a while, and on to another site: later, or
                 // before that.
                 "/late" | "/again" => {
@@ -893,6 +895,38 @@ fn a_wait_met_under_its_card_is_ok_whatever_becomes_of_the_question() {
 }
 
 #[test]
+fn an_approval_that_does_not_get_through_ends_a_wait_with_another_question() {
+    // The page is on its way elsewhere when the person approves (nothing goes
+    // out), or what they approved is redirected to another site; and there
+    // is one more thing the page wants to send.
+    let going = "<form id=n action='/slow-on'></form><script>setTimeout(function () { send('n'); }, 600);\
+                 </script>";
+    let sending = "<form id=n method=post action='/x'></form><script>setTimeout(function () {\
+                   setInterval(function () { send('n'); }, 45); }, 500);</script>";
+    for (target, then, posts) in [("/signup", going, 0), ("/away", sending, 1)] {
+        let site = site(format!(
+            "<html><body>{SEND}<p>Working</p><form id=f method=post action='{target}'></form>\
+             <script>setTimeout(function () {{ send('f'); }}, 300);</script>{then}</body></html>"
+        ));
+        let mut worker = open(&site, None, false);
+        let mut reply = wait(&mut worker, "Never", 20_000);
+        frames(&mut worker, 10_000, |w| w.waiting().is_some());
+        if posts == 0 {
+            while !worker.browser().state().has_pending_navigation() {
+                frames(&mut worker, 5, |_| false);
+            }
+        }
+        worker.answer(Answer::Approve);
+        assert_eq!(site.posts().len(), posts, "{target}");
+        assert!(worker.waiting().is_none());
+        let said = text(reply.try_recv().unwrap());
+        assert!(said.starts_with("wait_interrupted"), "{target}: {said}");
+        assert!(said.contains(" did not go through"), "{target}: {said}");
+        assert!(!said.contains("it ran"), "{target}: {said}");
+    }
+}
+
+#[test]
 fn a_wait_for_an_element_ends_with_its_page() {
     // The page the approval brings numbers its own elements from the start.
     let site = site(format!(
@@ -944,23 +978,26 @@ fn a_wait_met_right_after_its_question_replays() {
 
 #[test]
 fn a_wait_met_by_a_slow_page_under_its_card_replays() {
-    // The page went on to it by itself. (Its load takes real time, which the
-    // replay's clock doesn't know of.)
-    let path = log_file("slow-under");
-    let site = site(format!(
-        "<html><body>{SEND}<p>Working</p><form id=f method=post action='OTHER/later'></form>\
+    // The page went on to it by itself: it is there when the person answers,
+    // or still on its way. (Its load takes real time, which the replay's
+    // clock doesn't know of.)
+    for after in [700, 2_000] {
+        let path = log_file(&format!("slow-under-{after}"));
+        let site = site(format!(
+            "<html><body>{SEND}<p>Working</p><form id=f method=post action='OTHER/later'></form>\
          <form id=n action='/slow'></form><script>setTimeout(function () {{ send('f'); }}, 300);\
          setTimeout(function () {{ send('n'); }}, 600);</script></body></html>"
-    ));
-    let mut worker = open(&site, Some(path.clone()), false);
-    let mut reply = wait(&mut worker, "Arrived", 5_000);
-    frames(&mut worker, 10_000, |w| w.waiting().is_some());
-    frames(&mut worker, 2_000, |_| false);
-    worker.answer(Answer::Deny);
-    let said = text(reply.try_recv().unwrap());
-    assert!(said.starts_with("ok"), "{said}");
-    drop(worker);
-    replays(path);
+        ));
+        let mut worker = open(&site, Some(path.clone()), false);
+        let mut reply = wait(&mut worker, "Arrived", 5_000);
+        frames(&mut worker, 10_000, |w| w.waiting().is_some());
+        frames(&mut worker, after, |_| false);
+        worker.answer(Answer::Deny);
+        let said = text(reply.try_recv().unwrap());
+        assert!(said.starts_with("ok"), "{said}");
+        drop(worker);
+        replays(path);
+    }
 }
 
 #[test]
