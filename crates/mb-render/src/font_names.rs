@@ -4,16 +4,16 @@
 // any font of that weight. So the choice is made here, as CSS makes it, and
 // cosmic-text gets a name and a weight that are there.
 
-use std::cmp::Reverse;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, LazyLock, Mutex};
 
 use cosmic_text::{
     Attrs, AttrsList, BorrowedWithFontSystem, Buffer, Fallback, FamilyOwned, FontSystem,
-    LayoutGlyph, PlatformFallback, Shaping,
+    LayoutGlyph, PlatformFallback, ShapeGlyph, ShapeLine, ShapeWord, Shaping,
     fontdb::{FaceInfo, ID, Stretch, Style, Weight},
 };
 use mb_style::css::{FontFaceStyle, properties::GENERIC_FAMILIES};
+use swash::text::{Codepoint, JoiningType};
 
 use crate::font_chars::{Chars, in_ranges, machine_chars};
 use crate::font_system::{FontFile, PageFont, family_with_bold, hold, machine_names};
@@ -228,7 +228,10 @@ const MAX_LINE_RUNS: usize = 4096;
 /// The fonts of `text`: `list` ([`family_list`]) at `weight`, each character in
 /// the first font of the list that has it.
 pub(crate) fn runs(fonts: &FontSystem, list: Option<&str>, weight: u16, text: &str) -> Runs {
-    let choices = choices(fonts, list, weight);
+    in_choices(&choices(fonts, list, weight), text)
+}
+
+fn in_choices(choices: &[Choice], text: &str) -> Runs {
     let first = choices.iter().find_map(Choice::font);
     let first = first.expect("the last one is there");
     if choices.len() == 1 {
@@ -242,11 +245,14 @@ pub(crate) fn runs(fonts: &FontSystem, list: Option<&str>, weight: u16, text: &s
     let mut wanted = Vec::new();
     let mut line_start = 0;
     let mut cut = None;
+    let mut last = JoiningType::U;
     for (at, ch) in text.char_indices() {
         if ch == '\n' || ch == '\r' {
             line_start = starts.len();
         }
-        if joins(ch) && !starts.is_empty() {
+        // Letters in two fonts would not be joined. What the font of the first
+        // one hasn't cosmic-text finds, and joins it.
+        if (joined(ch, &mut last) || joins(ch)) && !starts.is_empty() {
             continue;
         }
         if starts.len() - line_start >= MAX_LINE_RUNS {
@@ -258,7 +264,7 @@ pub(crate) fn runs(fonts: &FontSystem, list: Option<&str>, weight: u16, text: &s
         } else {
             // Tab stops are so many spaces apart.
             let ch = if ch == '\t' { ' ' } else { ch };
-            font_for(ch, syllable(&text[at..]), &choices, &mut wanted)
+            font_for(ch, syllable(&text[at..]), choices, &mut wanted)
         };
         let font = font.unwrap_or(first);
         if starts.last().is_none_or(|(_, last)| *last != font) {
@@ -325,63 +331,82 @@ fn syllable(text: &str) -> Option<char> {
     char::from_u32(0xac00 + (lead * 21 + vowel) * 28 + tail)
 }
 
-/// Put the glyphs of a line that run right to left in their places. The parts
-/// of a word that are in different fonts cosmic-text puts from left to right.
-pub(crate) fn order_right_to_left(line: &mut [LayoutGlyph]) {
-    if line.iter().any(|glyph| glyph.level.is_rtl()) {
-        in_visual_order(
-            line,
-            |glyph| (glyph.start, glyph.x, glyph.w, glyph.level.number()),
-            |glyph, by| glyph.x += by,
-        );
+/// Lay out `buffer` and look at its rows: the glyphs, the width, the baseline.
+/// cosmic-text puts the parts of a word that are in different fonts from left
+/// to right, in a word that runs right to left too. There they are put in
+/// order before it looks where the rows end.
+pub(crate) fn rows(
+    buffer: &mut BorrowedWithFontSystem<'_, Buffer>,
+    mut row: impl FnMut(&[LayoutGlyph], f32, f32),
+) {
+    buffer.shape_until_scroll(true);
+    let mut moved = Vec::new();
+    for (at, line) in buffer.lines.iter().enumerate() {
+        if let Some(shape) = line.shape_opt().and_then(in_order) {
+            let (width, _) = buffer.size();
+            let (size, wrap) = (buffer.metrics().font_size, buffer.wrap());
+            let rows = shape.layout(size, width, wrap, None, None, buffer.hinting());
+            moved.push((at, rows));
+        }
+    }
+    if moved.is_empty() {
+        for run in buffer.layout_runs() {
+            row(run.glyphs, run.line_w, run.line_y);
+        }
+        return;
+    }
+    let mut moved = moved.into_iter().peekable();
+    let height = buffer.metrics().line_height;
+    let mut top = 0.0;
+    for (at, line) in buffer.lines.iter().enumerate() {
+        let own = moved.next_if(|(line, _)| *line == at).map(|(_, rows)| rows);
+        let rows = own.as_ref().or(line.layout_opt());
+        for line in rows.into_iter().flatten() {
+            // As `layout_runs` has it.
+            let spare = height - line.max_ascent - line.max_descent;
+            row(&line.glyphs, line.w, top + spare / 2.0 + line.max_ascent);
+            top += height;
+        }
     }
 }
 
-/// `read`: where a glyph's character starts in the text, its left end, its
-/// width, and its level: an odd one runs right to left (UAX #9).
-fn in_visual_order<T>(
-    line: &mut [T],
-    read: impl Fn(&T) -> (usize, f32, f32, u8),
-    shift: impl Fn(&mut T, f32),
-) {
-    struct Cluster {
-        start: usize,
-        left: f32,
-        right: f32,
-        level: u8,
+/// `line` with the glyphs of its words that run right to left in their order;
+/// `None` when they are.
+fn in_order(line: &ShapeLine) -> Option<ShapeLine> {
+    // The words of a line that runs right to left have theirs from the right.
+    let rtl = line.rtl;
+    let follows = |a: &ShapeGlyph, b: &ShapeGlyph| match rtl {
+        true => a.start.cmp(&b.start),
+        false => b.start.cmp(&a.start),
+    };
+    let ordered = |word: &ShapeWord| word.glyphs.is_sorted_by(|a, b| follows(a, b).is_le());
+    let mut spans = line.spans.iter().filter(|span| span.level.is_rtl());
+    if spans.all(|span| span.words.iter().all(ordered)) {
+        return None;
     }
-    // The glyphs of one character stay as they are to each other.
-    let mut clusters: BTreeMap<usize, Cluster> = BTreeMap::new();
-    for glyph in line.iter() {
-        let (start, x, w, level) = read(glyph);
-        let cluster = clusters.entry(start).or_insert(Cluster {
-            start,
-            left: x,
-            right: x + w,
-            level,
-        });
-        cluster.left = cluster.left.min(x);
-        cluster.right = cluster.right.max(x + w);
-    }
-    let mut clusters: Vec<Cluster> = clusters.into_values().collect();
-    clusters.sort_by(|a, b| a.left.total_cmp(&b.left));
-    let mut moves = HashMap::new();
-    for part in clusters.chunk_by_mut(|a, b| a.level == b.level) {
-        if part[0].level % 2 == 0 || part.is_sorted_by(|a, b| a.start > b.start) {
-            continue;
-        }
-        let mut left = part[0].left;
-        part.sort_by_key(|cluster| Reverse(cluster.start));
-        for cluster in part {
-            moves.insert(cluster.start, left - cluster.left);
-            left += cluster.right - cluster.left;
+    let mut line = line.clone();
+    for span in line.spans.iter_mut().filter(|span| span.level.is_rtl()) {
+        for word in &mut span.words {
+            // (The glyphs of one character stay as they are to each other.)
+            word.glyphs.sort_by(follows);
         }
     }
-    for glyph in line {
-        if let Some(by) = moves.get(&read(glyph).0) {
-            shift(glyph, *by);
-        }
-    }
+    Some(line)
+}
+
+/// Whether `ch` is written joined to the letter before it, as in Arabic.
+/// `last`: how that one joins; `ch` takes its place.
+fn joined(ch: char, last: &mut JoiningType) -> bool {
+    use JoiningType::{D, L, T, U};
+    // (`D` joins to both sides.)
+    let kind = match ch.joining_type() {
+        T => return matches!(last, D | L),
+        // It joins such letters; in an emoji it has nothing to join.
+        D if ch == '\u{200d}' && *last == U => return false,
+        kind => kind,
+    };
+    let before = std::mem::replace(last, kind);
+    matches!(before, D | L) && !matches!(kind, U | L)
 }
 
 /// Characters that are drawn with the one before them, or not at all: they
@@ -801,29 +826,97 @@ mod tests {
     }
 
     #[test]
-    fn a_word_in_two_fonts_runs_right_to_left() {
-        let glyph = |start: usize, x: f32, w: f32| (start, x, w, 1);
-        let moved = |mut boxes: Vec<(usize, f32, f32, u8)>| {
-            in_visual_order(&mut boxes, |b| *b, |b, by| b.1 += by);
-            boxes.iter().map(|b| b.1).collect::<Vec<_>>()
+    fn letters_that_are_written_joined_are_known() {
+        let joins = |text: &str| {
+            let mut last = JoiningType::U;
+            let mut found = text.chars().filter(|ch| joined(*ch, &mut last));
+            found.by_ref().map(u32::from).collect::<Vec<_>>()
         };
-        // `אב` in one font and `!` in the next: that one belongs to the left.
-        let word = vec![glyph(2, 0.0, 5.0), glyph(0, 5.0, 7.0), glyph(4, 12.0, 3.0)];
-        assert_eq!(moved(word), [3.0, 8.0, 0.0]);
-        // A mark stays on its letter.
-        let marked = vec![glyph(0, 0.0, 0.0), glyph(0, 0.0, 5.0), glyph(4, 5.0, 3.0)];
-        assert_eq!(moved(marked), [3.0, 3.0, 0.0]);
-        // Listed from the right, with a number in the middle.
-        let line = vec![
-            glyph(0, 9.0, 1.0),
-            (2, 7.0, 1.0, 2),
-            (3, 8.0, 1.0, 2),
-            glyph(4, 0.0, 2.0),
-            glyph(6, 2.0, 5.0),
-        ];
-        assert_eq!(moved(line), [9.0, 7.0, 8.0, 5.0, 0.0]);
-        let right = vec![glyph(2, 0.0, 5.0), glyph(0, 5.0, 7.0)];
-        assert_eq!(moved(right), [0.0, 5.0]);
+        // `بدب`: the second letter has nothing on its left side.
+        assert_eq!(joins("\u{628}\u{62f}\u{628}"), [0x62f]);
+        assert_eq!(joins("\u{628}\u{64e}\u{628}"), [0x64e, 0x628]);
+        assert_eq!(joins("\u{62f}\u{200d}\u{628}"), [0x628]);
+        assert_eq!(joins("\u{628}\u{200c}\u{628} \u{628}."), []);
+        assert_eq!(joins("ab\u{301}\u{200d}\u{628}\u{5d0}한"), []);
+
+        // They stay in the font of the first one.
+        let font = |name: &str| Font {
+            family: FamilyOwned::Name(name.into()),
+            weight: 400,
+        };
+        let has = |letters: &[u32]| Arc::new(Chars::of_these(letters));
+        let choices = [
+            ChoiceFont::There(font("a"), has(&[0x5e9, 0x628, 0x62f])),
+            ChoiceFont::There(font("b"), has(&[0x5d0, 0x633])),
+            ChoiceFont::Last(font("last"), None),
+        ]
+        .map(|font| Choice {
+            font,
+            range: Range::default(),
+        });
+        let starts = |text: &str| {
+            let runs = in_choices(&choices, text).starts;
+            runs.iter().map(|(start, _)| *start).collect::<Vec<_>>()
+        };
+        assert_eq!(starts("\u{628}\u{633}\u{628}"), [0]);
+        assert_eq!(starts("\u{633}\u{628} \u{628}"), [0, 4, 5]);
+        assert_eq!(starts("\u{62f}\u{633}"), [0, 2]);
+        assert_eq!(starts("\u{5e9}\u{5d0}\u{5e9}"), [0, 2, 4]);
+    }
+
+    #[test]
+    fn a_word_in_two_fonts_runs_right_to_left() {
+        let mut fonts = crate::font_system::machine_font_system();
+        let two = [FamilyOwned::SansSerif, FamilyOwned::Monospace].map(|family| Font {
+            family,
+            weight: 400,
+        });
+        // The rows of `text` in `width`, its characters in turns in the two
+        // fonts: which characters from left to right, and how wide.
+        let mut laid = |text: &str, width: Option<f32>| {
+            let starts = text.char_indices().zip(two.iter().cycle());
+            let runs = Runs {
+                starts: starts.map(|((at, _), font)| (at, font.clone())).collect(),
+                wanted: Vec::new(),
+                cut: None,
+            };
+            let mut buffer = Buffer::new(&mut fonts, cosmic_text::Metrics::new(20.0, 24.0));
+            let mut buffer = buffer.borrow_with(&mut fonts);
+            buffer.set_size(width, None);
+            runs.set_text(&mut buffer, text);
+            let mut found = Vec::new();
+            rows(&mut buffer, |glyphs, width, baseline| {
+                let mut glyphs: Vec<_> = glyphs.iter().filter(|glyph| glyph.w > 0.0).collect();
+                glyphs.sort_by(|a, b| a.x.total_cmp(&b.x));
+                let starts: Vec<usize> = glyphs.iter().map(|glyph| glyph.start).collect();
+                found.push((starts, width, baseline));
+            });
+            found
+        };
+        let order = |rows: &[(Vec<usize>, f32, f32)]| {
+            rows.iter().map(|row| row.0.clone()).collect::<Vec<_>>()
+        };
+        let word = "\u{5e9}\u{5dc}\u{5d5}\u{5dd}";
+        assert_eq!(order(&laid(word, None)), [[6, 4, 2, 0]]);
+        // In a line that runs left to right, with a mark that has no width,
+        // and next to a space that no line ends at.
+        assert_eq!(order(&laid(&format!("a{word}"), None)), [[0, 7, 5, 3, 1]]);
+        let marked = laid("\u{5e9}\u{5dc}.\u{200e}", None);
+        assert_eq!(order(&marked), [[4, 2, 0]]);
+        let spaced = laid("\u{5e9}\u{a0}\u{5dc}", None);
+        assert_eq!(order(&spaced), [[4, 2, 0]]);
+        // A word that is too wide ends its rows where they are full.
+        let narrow = laid(&word.repeat(3), Some(40.0));
+        assert!(narrow.len() > 2);
+        let mut next = 0;
+        for (k, (row, width, baseline)) in narrow.iter().enumerate() {
+            assert!(*width <= 40.0, "{width}");
+            assert_eq!(row.last(), Some(&next));
+            assert!(row.is_sorted_by(|a, b| a > b));
+            next = row[0] + 2;
+            assert_eq!(baseline - narrow[0].2, 24.0 * k as f32);
+        }
+        assert_eq!(next, word.len() * 3);
     }
 
     #[test]

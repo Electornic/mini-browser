@@ -416,15 +416,8 @@ fn shape(text: &str, style: &TextStyle, rtl: bool, colors: &mut ColorGlyphs) -> 
         let mut buffer = buffer.borrow_with(fonts);
         buffer.set_size(None, None);
         runs.set_text(&mut buffer, text);
-        buffer.shape_until_scroll(true);
-        let glyphs: Vec<cosmic_text::LayoutGlyph> = buffer
-            .layout_runs()
-            .flat_map(|run| {
-                let mut glyphs = run.glyphs.to_vec();
-                font_names::order_right_to_left(&mut glyphs);
-                glyphs
-            })
-            .collect();
+        let mut glyphs = Vec::new();
+        font_names::rows(&mut buffer, |row, _, _| glyphs.extend_from_slice(row));
         glyphs
     };
     let letter = f64::from(style.letter_spacing.of(&style.font));

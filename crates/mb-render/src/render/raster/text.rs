@@ -223,16 +223,13 @@ fn measure_with_cosmic(
     // the longest visual line fits inside `w`.
     buffer.set_size(wrap_width, None);
     runs.set_text(&mut buffer, text);
-    buffer.shape_until_scroll(true);
 
     let mut width = 0.0_f32;
     let mut lines: u32 = 0;
-    for run in buffer.layout_runs() {
-        if run.line_w > width {
-            width = run.line_w;
-        }
+    font_names::rows(&mut buffer, |_, row_width, _| {
+        width = width.max(row_width);
         lines += 1;
-    }
+    });
     let result = (width, lines.max(1));
     // Drop the FontSystem lock before touching the cache to avoid pinning
     // two locks (FontSystem + cache) at the same time; nobody else should
@@ -309,20 +306,19 @@ pub fn wrap_line_starts(
                 buffer.set_wrap(cosmic_text::Wrap::Word);
             }
             runs.set_text(&mut buffer, &text[from..end]);
-            buffer.shape_until_scroll(true);
-            for run in buffer.layout_runs() {
+            font_names::rows(&mut buffer, |glyphs, _, _| {
                 // A line starts at its first glyph in text order (an RTL run's
                 // glyphs are stored visually); the spaces at a break belong to
                 // the line before (they hang). (`one_paragraph` may put a glyph
                 // inside a character.)
-                let glyphs = run.glyphs.iter().map(|g| from + g.start);
+                let glyphs = glyphs.iter().map(|g| from + g.start);
                 let Some(start) = glyphs.filter(|s| text.is_char_boundary(*s)).min() else {
-                    continue;
+                    return;
                 };
                 if start > *starts.last().unwrap_or(&0) && start < text.len() {
                     starts.push(start);
                 }
-            }
+            });
         };
         part(end, &mut starts, &mut fs);
         if end == text.len() {
@@ -592,20 +588,19 @@ fn shape_run(
     // single-line input values).
     bw.set_size(text.wrap_width, None);
     runs.set_text(&mut bw, &shaped);
-    bw.shape_until_scroll(true);
 
     let mut out = Vec::new();
-    for (row, run) in bw.layout_runs().enumerate() {
-        let mut glyphs = run.glyphs.to_vec();
-        font_names::order_right_to_left(&mut glyphs);
+    let mut row = 0;
+    font_names::rows(&mut bw, |glyphs, _, baseline| {
         for glyph in glyphs {
             let first = text.text.get(glyph.start..).and_then(|t| t.chars().next());
             if first.is_some_and(|ch| skips_missing_glyph(glyph.glyph_id, ch)) {
                 continue;
             }
-            out.push((row, run.line_y, glyph));
+            out.push((row, baseline, glyph.clone()));
         }
-    }
+        row += 1;
+    });
     (out, !runs.want())
 }
 

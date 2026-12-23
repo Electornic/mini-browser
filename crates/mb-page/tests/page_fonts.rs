@@ -995,6 +995,30 @@ fn a_word_in_two_fonts_still_runs_right_to_left() {
         let ink: Vec<usize> = (0..12).filter(|em| inked(em * 40 + 20)).collect();
         assert_eq!(ink, places, "{text}");
     }
+    // A word that is too wide goes on in the next row where it is full.
+    let css = &format!("{css} body{{width:320px}}");
+    let word = "&#x5e9;&#x5d0;".repeat(3);
+    let (site, ..) = serve(vec![
+        ("/a.ttf", file_of('.', 1)),
+        ("/b.ttf", file_of('\u{5e9}', 3)),
+        ("/c.ttf", file_of('\u{5d0}', 5)),
+        ("/", text_page(css, "A, B", &word)),
+    ]);
+    let mut browser = visit(&site, false, true);
+    let list = browser.display_list(800, 600, &WindowInput::default());
+    let picture = rasterize(&list, 800, 600);
+    let mut rows: Vec<Vec<usize>> = Vec::new();
+    for y in 0..200 {
+        let pixel = |x: usize| picture[(CHROME_HEIGHT as usize + y) * 800 + x];
+        let ink: Vec<usize> = (0..12)
+            .filter(|em| pixel(em * 40 + 20) != pixel(700))
+            .collect();
+        if rows.last() != Some(&ink) {
+            rows.push(ink);
+        }
+    }
+    rows.retain(|row| !row.is_empty());
+    assert_eq!(rows, [[0, 5]; 3]);
 }
 
 #[test]
