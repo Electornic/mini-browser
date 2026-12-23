@@ -87,14 +87,19 @@ impl Chars {
             })
             .collect();
         chars.sort_unstable();
+        Some(Self::of_these(&chars))
+    }
+
+    /// `chars`: in order.
+    pub(crate) fn of_these(chars: &[u32]) -> Self {
         let mut ranges: Vec<(u32, u32)> = Vec::new();
-        for ch in chars {
+        for &ch in chars {
             match ranges.last_mut() {
                 Some((_, last)) if ch <= *last + 1 => *last = ch,
                 _ => ranges.push((ch, ch)),
             }
         }
-        Some(Chars(ranges))
+        Chars(ranges)
     }
 }
 
@@ -131,7 +136,7 @@ mod tests {
         let of = |text: &str| {
             let mut chars: Vec<u32> = text.chars().map(u32::from).collect();
             chars.sort_unstable();
-            Chars(chars.into_iter().map(|ch| (ch, ch)).collect())
+            Chars::of_these(&chars)
         };
         let marks = "e\u{301}\u{302}";
         for (font, ch, makes) in [

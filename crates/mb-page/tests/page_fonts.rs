@@ -924,6 +924,52 @@ fn text_in_two_fonts_has_the_lines_of_text_in_one() {
 }
 
 #[test]
+fn a_word_in_two_fonts_still_runs_right_to_left() {
+    let _turn = turn();
+    let css = "\
+        @font-face{font-family:A;src:url(a.ttf)}\
+        @font-face{font-family:B;src:url(b.ttf)}\
+        #s{direction:rtl}";
+    let (site, ..) = serve(vec![
+        ("/", text_page(css, "A, B", "&#x5e9;.")),
+        ("/a.ttf", file_of('.', 3)),
+        ("/b.ttf", file_of('\u{5e9}', 3)),
+    ]);
+    let mut browser = visit(&format!("{site}/"), false, true);
+    let list = browser.display_list(800, 600, &WindowInput::default());
+    let picture = rasterize(&list, 800, 600);
+    // The letter's picture, one em wide, goes after the full stop.
+    let pixel = |x: usize, y: usize| picture[(CHROME_HEIGHT as usize + y) * 800 + x];
+    let ink: Vec<usize> = (0..240)
+        .filter(|x| (4..44).any(|y| pixel(*x, y) != pixel(700, y)))
+        .collect();
+    assert!(!ink.is_empty() && *ink.last().unwrap() < 100, "{ink:?}");
+}
+
+#[test]
+fn a_tab_is_as_wide_after_any_font() {
+    let _turn = turn();
+    let css = "@font-face{font-family:K;src:url(k.ttf)} #s{white-space:pre}";
+    let (site, ..) = serve(vec![
+        ("/mono", text_page(css, "monospace, K", "x\t<b id=c>x</b>")),
+        (
+            "/k",
+            text_page(css, "monospace, K", "&#xd55c;\t<b id=c>x</b>"),
+        ),
+        ("/k.ttf", file_of('한', 1)),
+    ]);
+    let at = |path: &str| {
+        let mut browser = visit(&format!("{site}{path}"), false, true);
+        frame(&mut browser);
+        read(
+            &mut browser,
+            "'' + document.getElementById('c').getBoundingClientRect().x",
+        )
+    };
+    assert_eq!(at("/k"), at("/mono"));
+}
+
+#[test]
 fn a_syllable_in_letters_is_in_the_font_that_has_it_whole() {
     let _turn = turn();
     let css = "@font-face{font-family:A;src:url(a.ttf);unicode-range:U+AC00-D7A3}";

@@ -15,7 +15,9 @@ use cosmic_text::{
 use mb_style::css::{FontFaceStyle, properties::GENERIC_FAMILIES};
 
 use crate::font_chars::{Chars, in_ranges, machine_chars};
-use crate::font_system::{FontFile, PageFont, family_with_bold, hold, machine_names};
+use crate::font_system::{
+    FontFile, PageFont, family_with_bold, hold, machine_names, right_to_left,
+};
 use crate::render::raster::text::is_private_use;
 
 /// A `font-family` list as text carries it (`TextCommand::font_family`): the
@@ -67,18 +69,32 @@ struct Choice {
 
 #[derive(Debug, Clone)]
 enum ChoiceFont {
-    /// With what the file has. `None`: this one takes what no other had, and
-    /// cosmic-text looks further for the characters it lacks.
-    There(Font, Option<Arc<Chars>>),
+    /// With what the file has.
+    There(Font, Arc<Chars>),
+    /// This one takes what no other had, and cosmic-text looks further for the
+    /// characters it lacks. What it has is for icons ([`font_for`]).
+    Last(Font, Option<Arc<Chars>>),
     /// [`FontFile::Unasked`].
     Unasked(Arc<str>),
 }
 
 impl Choice {
+    /// `chars`: `None` for a file whose characters can't be read. It is asked
+    /// for any.
     fn new(font: Font, chars: Option<Arc<Chars>>) -> Self {
-        Choice {
-            font: ChoiceFont::There(font, chars),
-            range: Range::default(),
+        let font = match chars {
+            Some(chars) => ChoiceFont::There(font, chars),
+            None => ChoiceFont::Last(font, None),
+        };
+        let range = Range::default();
+        Choice { font, range }
+    }
+
+    /// `None`: nobody has asked for it.
+    fn font(&self) -> Option<&Font> {
+        match &self.font {
+            ChoiceFont::There(font, _) | ChoiceFont::Last(font, _) => Some(font),
+            ChoiceFont::Unasked(_) => None,
         }
     }
 
@@ -202,42 +218,103 @@ impl Runs {
     }
 }
 
+/// The most font changes in one line. For each word cosmic-text goes through
+/// all of its line's; the rest of such a line is in the last font, and in what
+/// cosmic-text finds.
+const MAX_LINE_RUNS: usize = 4096;
+
 /// The fonts of `text`: `list` ([`family_list`]) at `weight`, each character in
 /// the first font of the list that has it.
 pub(crate) fn runs(fonts: &FontSystem, list: Option<&str>, weight: u16, text: &str) -> Runs {
     let choices = choices(fonts, list, weight);
-    let mut there = choices.iter().filter_map(|choice| match &choice.font {
-        ChoiceFont::There(font, _) => Some(font),
-        ChoiceFont::Unasked(_) => None,
-    });
-    let first = there.next().expect("the last one is there");
+    let first = choices.iter().find_map(Choice::font);
+    let first = first.expect("the last one is there");
     if choices.len() == 1 {
         return Runs {
             starts: vec![(0, first.clone())],
             wanted: Vec::new(),
         };
     }
-    let mut starts: Vec<(usize, Font)> = Vec::new();
+    let mut starts: Vec<(usize, &Font)> = Vec::new();
     let mut wanted = Vec::new();
+    let mut line_start = 0;
+    // The end of a word that is in one font, and of what was looked at for one.
+    let (mut word_end, mut looked) = (0, 0);
+    let has_right_to_left = text.contains(right_to_left);
     for (at, ch) in text.char_indices() {
-        if joins(ch) && !starts.is_empty() {
+        if ch == '\n' || ch == '\r' {
+            line_start = starts.len();
+        }
+        if at < word_end || joins(ch) && !starts.is_empty() {
             continue;
         }
-        let font = if joins(ch) {
-            first
+        if starts.len() - line_start >= MAX_LINE_RUNS {
+            continue;
+        }
+        let mut word = "";
+        if has_right_to_left && at >= looked {
+            word = right_to_left_word(&text[at..]);
+            looked = at + word.len();
+            if !word.contains(right_to_left) {
+                word = "";
+            }
+        }
+        let font = if !word.is_empty() {
+            word_end = at + word.len();
+            word_font(word, &choices, &mut wanted)
+        } else if joins(ch) {
+            None
         } else {
-            let whole = syllable(&text[at..]);
-            font_for(ch, whole, &choices, &mut wanted).unwrap_or(first)
+            // Tab stops are so many spaces apart.
+            let ch = if ch == '\t' { ' ' } else { ch };
+            font_for(ch, syllable(&text[at..]), &choices, &mut wanted)
         };
-        if starts.last().is_none_or(|(_, last)| last != font) {
-            starts.push((at, font.clone()));
+        let font = font.unwrap_or(first);
+        if starts.last().is_none_or(|(_, last)| *last != font) {
+            starts.push((at, font));
         }
     }
     if starts.is_empty() {
-        starts.push((0, first.clone()));
+        starts.push((0, first));
     }
-    let wanted = wanted.into_iter().cloned().collect();
-    Runs { starts, wanted }
+    let starts = starts.into_iter().map(|(at, font)| (at, font.clone()));
+    Runs {
+        starts: starts.collect(),
+        wanted: wanted.into_iter().cloned().collect(),
+    }
+}
+
+/// What `text` begins with of a word that runs right to left, with the signs
+/// that touch it (`(שלום).`). Or only signs.
+fn right_to_left_word(text: &str) -> &str {
+    let ends = |ch: char| {
+        ch.is_whitespace() || ch.is_control() || ch.is_alphanumeric() && !right_to_left(ch)
+    };
+    &text[..text.find(ends).unwrap_or(text.len())]
+}
+
+/// One font for all of a word that runs right to left: cosmic-text puts the
+/// parts of a word that are in different fonts from left to right. The first
+/// that has everything, or that of its first letter; what that one lacks,
+/// cosmic-text finds elsewhere and leaves in its place.
+fn word_font<'a>(
+    word: &str,
+    choices: &'a [Choice],
+    wanted: &mut Vec<&'a Arc<str>>,
+) -> Option<&'a Font> {
+    let chars = || word.chars().filter(|ch| !joins(*ch));
+    let mut letters = None;
+    for ch in chars() {
+        let font = font_for(ch, None, choices, wanted);
+        if right_to_left(ch) {
+            letters = letters.or(font);
+        }
+    }
+    let whole = choices.iter().find(|choice| match &choice.font {
+        ChoiceFont::There(_, has) => chars().all(|ch| choice.is_for(ch) && has.makes(ch)),
+        _ => false,
+    });
+    whole.and_then(Choice::font).or(letters)
 }
 
 /// The first of `choices` that has `ch`, or the syllable it begins. The first
@@ -257,11 +334,14 @@ fn font_for<'a>(
         .filter(|choice| either(&|ch| choice.is_for(ch)))
     {
         match &choice.font {
-            ChoiceFont::There(font, Some(chars)) if either(&|ch| chars.makes(ch)) => {
+            ChoiceFont::There(font, chars) if either(&|ch| chars.makes(ch)) => {
                 return Some(font);
             }
-            ChoiceFont::There(_, Some(_)) => {}
-            ChoiceFont::There(font, None) => return (!is_private_use(ch)).then_some(font),
+            ChoiceFont::There(..) => {}
+            ChoiceFont::Last(font, chars) => {
+                let has = chars.as_ref().is_some_and(|chars| chars.has(ch));
+                return (has || !is_private_use(ch)).then_some(font);
+            }
             ChoiceFont::Unasked(url) => {
                 if !waits && !wanted.contains(&url) {
                     wanted.push(url);
@@ -290,7 +370,7 @@ fn syllable(text: &str) -> Option<char> {
 /// don't look for a font of their own.
 fn joins(ch: char) -> bool {
     matches!(ch as u32,
-        0..=0x1f | 0x7f..=0x9f | 0xad | 0x300..=0x36f | 0x1160..=0x11ff | 0x1ab0..=0x1aff
+        0..=0x8 | 0xa..=0x1f | 0x7f..=0x9f | 0xad | 0x300..=0x36f | 0x1160..=0x11ff | 0x1ab0..=0x1aff
         | 0x1dc0..=0x1dff | 0x200b..=0x200f | 0x2028..=0x202e | 0x2060..=0x206f
         | 0x20d0..=0x20ff | 0xfe00..=0xfe0f | 0xfe20..=0xfe2f | 0xfeff
         | 0x1f3fb..=0x1f3ff | 0xe0000..=0xe0fff)
@@ -354,7 +434,7 @@ fn find(fonts: &FontSystem, names: &mut Names, list: &str, weight: u16) -> Vec<C
         // The names after it are for what it lacks, and the first one takes
         // what none has.
         let first = last.is_none();
-        last.get_or_insert_with(|| generic.0.clone());
+        last.get_or_insert_with(|| generic.clone());
         if generic.1.is_some() && (!first || list_left.peek().is_some()) {
             choices.push(machine_choice(fonts, generic));
         }
@@ -366,14 +446,20 @@ fn find(fonts: &FontSystem, names: &mut Names, list: &str, weight: u16) -> Vec<C
                 || name.contains("courier")
                 || matches!(name, "menlo" | "consolas" | "monaco")
         };
-        let font = if list.split('\n').any(mono) {
+        if list.split('\n').any(mono) {
             monospace()
         } else {
             default()
-        };
-        font.0
+        }
     });
-    choices.push(Choice::new(last, None));
+    let (last, face) = last;
+    // Alone, it is asked for anything (`runs`).
+    let face = face.filter(|_| !choices.is_empty());
+    let chars = face.and_then(|id| machine_chars(fonts.db(), id));
+    choices.push(Choice {
+        font: ChoiceFont::Last(last, chars),
+        range: Range::default(),
+    });
     choices
 }
 
@@ -441,7 +527,7 @@ fn page_choice(
         && let Some(family) = bold
     {
         let bold = machine_choice(fonts, machine_font(fonts, family, weight));
-        if matches!(&bold.font, ChoiceFont::There(font, _) if font.weight >= BOLD) {
+        if bold.font().is_some_and(|font| font.weight >= BOLD) {
             return bold;
         }
     }
@@ -574,10 +660,7 @@ mod tests {
     use super::*;
 
     fn font(choice: &Choice) -> Font {
-        match &choice.font {
-            ChoiceFont::There(font, _) => font.clone(),
-            ChoiceFont::Unasked(url) => panic!("{url}"),
-        }
+        choice.font().unwrap().clone()
     }
 
     fn first(fonts: &FontSystem, list: &str, weight: u16) -> Font {
@@ -599,6 +682,15 @@ mod tests {
         for list in ["monospace\nsans-serif", "monospace\nsans-serif\nx"] {
             assert_eq!(choices(&fonts, Some(list), 400).len(), 3, "{list}");
         }
+        // An icon is in the last one, when that has it.
+        let icon = '\u{f6c5}';
+        let choices = choices(&fonts, Some("no such font\nmonospace\nserif"), 400);
+        let found = font_for(icon, None, &choices, &mut Vec::new());
+        let there = choices.iter().any(|choice| match &choice.font {
+            ChoiceFont::There(_, chars) | ChoiceFont::Last(_, Some(chars)) => chars.has(icon),
+            _ => false,
+        });
+        assert_eq!(found.is_some(), there);
         // Chrome knows no such generic name.
         assert_eq!(family("ui-serif\nemoji\nmonospace"), monospace);
         // None is here, but one says what it would look like.
@@ -688,6 +780,46 @@ mod tests {
         assert_eq!(before, after);
         let one = font(&find(&fonts, &mut names, "one", 600)[0]);
         assert_eq!(one.family, FamilyOwned::Name("@4".into()));
+    }
+
+    #[test]
+    fn a_word_that_runs_right_to_left_is_in_one_font() {
+        for (text, word) in [
+            ("(שלום). a", "(שלום)."),
+            ("של-ום a", "של-ום"),
+            ("שלום1", "שלום"),
+            (". שלום", "."),
+            ("a", ""),
+        ] {
+            assert_eq!(right_to_left_word(text), word);
+        }
+        let mut fonts = crate::font_system::machine_font_system();
+        let chars = |text: &str| {
+            let mut chars: Vec<u32> = text.chars().map(u32::from).collect();
+            chars.sort_unstable();
+            Chars::of_these(&chars)
+        };
+        let mut names = Names::default();
+        for (name, has) in [("a", ".-(a"), ("b", "שלום-"), ("c", "שלום-.")] {
+            let id = page_face(&mut fonts, name, Vec::new());
+            names.chars.insert(id, Some(Arc::new(chars(has))));
+            let face = PageFace {
+                file: PageFile::There {
+                    id,
+                    label: name.into(),
+                    bold: None,
+                },
+                weight: (400, 400),
+                upright: true,
+                range: Range::default(),
+            };
+            names.page.insert(name.into(), vec![face]);
+        }
+        let choices = find(&fonts, &mut names, "a\nb\nc", 400);
+        for (word, name) in [("של-ום", "b"), ("שלום.", "c"), ("(שלום", "b")] {
+            let font = word_font(word, &choices, &mut Vec::new()).unwrap();
+            assert_eq!(font.family, FamilyOwned::Name(name.into()), "{word}");
+        }
     }
 
     #[test]
