@@ -1199,7 +1199,10 @@ fn measure_boundary(
             BoundaryContent::Node(node) if max_content => match display_value(node) {
                 Display::Flex => shrink_to_fit_probe(node, containing.height),
                 // Items that fill their column are as wide as the proxy.
-                Display::Grid if span() < MAX_CONTENT_PROXY / 2.0 => span(),
+                Display::Grid if span() < MAX_CONTENT_PROXY / 2.0 => {
+                    // With the gaps beside columns with nothing in them.
+                    span().max(shrink_to_fit_probe(node, containing.height))
+                }
                 Display::Grid => shrink_to_fit_probe(node, containing.height),
                 _ => lines(&node.children, text_indent(node, 0.0)),
             },
@@ -1540,25 +1543,6 @@ fn boundary_taffy_style(node: &StyledNode) -> Style {
         width: lpa_or_auto(node.value("min-width")),
         height: LengthPercentageAuto::auto(),
     };
-    if super::table::is_table_container(node) && length_like(node, "width").is_some() {
-        // It grows past its own width where its columns need more: what
-        // follows it has to know.
-        let edges = ["padding", "border"].map(|name| edge_sizes(node, name, 0.0));
-        let edges = edges.iter().map(|e| e.left + e.right).sum::<f32>();
-        let px = |name: &str| match length_like(node, name) {
-            Some(length) if !length.has_percent() => length.resolve(0.0),
-            _ => 0.0,
-        };
-        let own = px("min-width");
-        let mut columns = super::min_content::content_min(node) + edges;
-        if !super::min_content::lines_min_is_known(&node.children) {
-            // Nor does it shrink where they may need more.
-            columns = columns.max(px("width"));
-        }
-        if columns > own {
-            style.min_size.width = LengthPercentageAuto::length(columns);
-        }
-    }
     style.max_size = Size {
         width: lpa_or_auto(node.value("max-width")),
         height: LengthPercentageAuto::auto(),
@@ -1587,6 +1571,28 @@ fn boundary_taffy_style(node: &StyledNode) -> Style {
         }
         if let Some(max) = px("max-width") {
             style.max_size.width = LengthPercentageAuto::length(max);
+        }
+    }
+    if super::table::is_table_container(node)
+        && length_like(node, "width").is_some()
+        && !has_percent(node, "min-width")
+    {
+        // It grows past its own width where its columns need more: what
+        // follows it has to know.
+        let edges = ["padding", "border"].map(|name| edge_sizes(node, name, 0.0));
+        let edges = edges.iter().map(|e| e.left + e.right).sum::<f32>();
+        let px = |name: &str| match length_like(node, name) {
+            Some(length) if !length.has_percent() => length.resolve(0.0),
+            _ => 0.0,
+        };
+        let own = px("min-width") + extra;
+        let mut columns = super::min_content::content_min(node) + edges;
+        if !super::min_content::lines_min_is_known(&node.children) {
+            // Nor does it shrink where they may need more.
+            columns = columns.max(px("width"));
+        }
+        if columns > own {
+            style.min_size.width = LengthPercentageAuto::length(columns);
         }
     }
     // Item-level properties a flex / grid parent reads. They were missing,

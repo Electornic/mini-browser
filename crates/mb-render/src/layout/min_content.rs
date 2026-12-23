@@ -16,7 +16,7 @@ use super::{
     intrinsic_width, is_display_none, is_document_white_space, is_layout_whitespace_text,
     is_out_of_flow,
 };
-use crate::css::Value;
+use crate::css::{Unit, Value};
 use crate::dom::{ElementData, NodeType};
 use crate::style::StyledNode;
 
@@ -44,7 +44,10 @@ pub(super) fn automatic_min_width_of(
         Some(Value::Keyword(keyword)) => values.contains(&keyword.as_str()),
         Some(_) => false,
     };
-    if !is("min-width", ["auto", "auto"])
+    // (The words that are no lengths aren't supported: they are at least as
+    // wide as `auto`.)
+    let says_length = !matches!(node.value("min-width"), None | Some(Value::Keyword(_)));
+    if says_length
         || !["overflow", "overflow-x", "overflow-y"]
             .iter()
             .all(|name| is(name, ["visible", "clip"]))
@@ -181,6 +184,22 @@ fn own_field_width(node: &StyledNode, element: &ElementData) -> f32 {
     if has_percent(node, "width") {
         return 0.0;
     }
+    let own = field_width(element);
+    content_width_value(node, "width", 0.0).map_or(own, |width| width.min(own))
+}
+
+/// The width of a field that says none.
+pub(super) fn auto_field_width(node: &StyledNode) -> Option<f32> {
+    let NodeType::Element(element) = &node.node_type else {
+        return None;
+    };
+    let is = |name: &str| element.tag_name.eq_ignore_ascii_case(name);
+    let is_field = is("textarea") || is("input") && intrinsic_width(node).is_none();
+    is_field.then(|| field_width(element))
+}
+
+/// How wide an `<input>` or `<textarea>` is by itself, about as in Chrome.
+fn field_width(element: &ElementData) -> f32 {
     let attribute = |name: &str| element.attributes.get(name).map(|value| value.trim());
     let characters = |name: &str| {
         let count = attribute(name).and_then(|count| count.parse::<u16>().ok());
@@ -188,9 +207,9 @@ fn own_field_width(node: &StyledNode, element: &ElementData) -> f32 {
         FIELD_MIN.min(f32::from(count) * FIELD_MIN / 20.0)
     };
     let kind = attribute("type").unwrap_or("").to_ascii_lowercase();
-    // About as wide as Chrome's.
-    let least = match kind.as_str() {
+    match kind.as_str() {
         _ if element.tag_name.eq_ignore_ascii_case("textarea") => characters("cols"),
+        "checkbox" | "radio" => 13.0,
         "date" | "month" | "week" => 110.0,
         "time" => 80.0,
         "color" => 44.0,
@@ -198,8 +217,22 @@ fn own_field_width(node: &StyledNode, element: &ElementData) -> f32 {
         "image" => 0.0,
         "number" | "file" | "datetime-local" => FIELD_MIN,
         _ => characters("size"),
-    };
-    content_width_value(node, "width", 0.0).map_or(least, |width| width.min(least))
+    }
+}
+
+/// [`outer_min_of`] of an item of a row: a field as wide as they are here by
+/// default (`style::defaults`) gets narrower in it, to its own width.
+fn row_item_min(item: &StyledNode) -> f32 {
+    let width = outer_min_of(item, content_min);
+    let by_default = matches!(item.value("width"), Some(Value::Length(200.0, Unit::Px)));
+    if !by_default || gives_way(item) || super::flex::flex_shrink(item) <= 0.0 {
+        return width;
+    }
+    let content = content_width_value(item, "width", 0.0).map(|width| limited(item, width));
+    match (auto_field_width(item), content) {
+        (Some(own), Some(content)) => width - (content - limited(item, own)).max(0.0),
+        _ => width,
+    }
 }
 
 fn compute_content_min(node: &StyledNode) -> f32 {
@@ -221,11 +254,13 @@ fn compute_content_min(node: &StyledNode) -> f32 {
                     && !is_out_of_flow(child)
                     && !is_layout_whitespace_text(child)
             })
-            .map(|item| outer_min_of(item, content_min));
+            .collect::<Vec<_>>();
         if super::flex::is_column_flex(node) || super::flex::wraps(node) {
-            return items.fold(0.0, f32::max);
+            let widths = items.iter().map(|item| outer_min_of(item, content_min));
+            return widths.fold(0.0, f32::max);
         }
-        let (width, count) = items.fold((0.0, 0_u16), |(sum, n), item| (sum + item, n + 1));
+        let widths = items.iter().map(|item| row_item_min(item));
+        let (width, count) = widths.fold((0.0, 0_u16), |(sum, n), item| (sum + item, n + 1));
         let gaps = super::flex::row_flex_gap(node, 0.0) * f32::from(count.saturating_sub(1));
         return (width + gaps).max(0.0);
     }

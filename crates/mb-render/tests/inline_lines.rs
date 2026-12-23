@@ -3056,3 +3056,103 @@ fn a_select_clips_an_option_wider_than_it() {
     });
     assert!(clips.iter().any(|clip| *clip <= edge), "{clips:?}");
 }
+
+/// What a row can make narrower is so in the box around the row, too.
+#[test]
+fn a_box_is_no_wider_for_the_fields_in_its_row() {
+    let css = "* { box-sizing: border-box; } p { margin: 0; }";
+    let six = "<input size=1 maxlength=1>".repeat(6);
+    let code = format!(
+        "<div style=\"display: flex; justify-content: center\"><form id=f style=\"padding: 24px\"><div style=\"display: flex; gap: 8px\">{six}</div><button>Verify</button></form></div>"
+    );
+    let dates = "<div style=\"display: flex; justify-content: center\"><form id=f style=\"padding: 24px\"><div style=\"display: flex; gap: 8px\"><input type=date><input type=date></div></form></div>";
+    let phone = "<div style=\"display: flex\"><label style=\"width: 70px\">Phone</label><div id=f style=\"flex: 1; display: flex\"><input type=tel size=4><input type=tel size=4><input type=tel size=4></div></div>";
+    let cart = "<div style=\"display: grid; grid-template-columns: 80px 1fr auto\"><i>x</i><div style=\"display: flex\"><button>-</button><input size=2><button>+</button></div><b id=f>$129.00</b></div>";
+    for html in [&code, dates, phone, cart] {
+        let html = format!("<div style=\"width: 360px\">{html}</div>");
+        for layout in both_ways(&html, css) {
+            let f = rects(&layout, "f")[0];
+            assert!(f.x >= 0.0 && right(f) <= 360.01, "{html}: {f:?}");
+        }
+    }
+}
+
+#[test]
+fn a_field_of_automatic_width_has_its_own() {
+    let css = "* { box-sizing: border-box; } p { margin: 0; } input { width: auto; }";
+    // A checkbox is no text field.
+    let html = "<div style=\"width: 360px; display: flex; gap: 8px\"><input type=checkbox id=a><p id=b>I agree to the terms of service and the privacy policy</p></div>";
+    for layout in both_ways(html, css) {
+        assert!(close(rects(&layout, "a")[0].width, 13.0));
+        assert!(rects(&layout, "b")[0].x < 30.0);
+    }
+    // A text field has it in the width of the row, and is not over the rest.
+    let html = "<div style=\"width: 360px; display: flex; justify-content: flex-end\"><form style=\"display: flex; gap: 8px\"><input id=a type=text><button id=b>Search</button></form></div>";
+    for layout in both_ways(html, css) {
+        let (a, b) = (rects(&layout, "a")[0], rects(&layout, "b")[0]);
+        assert!(close(a.width, 150.0) && right(a) <= b.x, "{a:?} {b:?}");
+        assert!(right(b) <= 360.01, "{b:?}");
+    }
+}
+
+#[test]
+fn a_basis_is_of_the_border_box_where_the_width_is() {
+    let css = "* { box-sizing: border-box; } .b { display: flex; gap: 8px; } .b > * { flex: 0 0 100px; padding: 8px 12px; border: 1px solid; }";
+    let html = "<div style=\"width: 390px; display: flex; justify-content: flex-end\"><div class=b id=b><button id=a>Cancel</button><button id=c>Save</button></div></div>";
+    for layout in both_ways(html, css) {
+        let [a, b, c] = ["a", "b", "c"].map(|id| rects(&layout, id)[0]);
+        assert!(close(b.width, 208.0), "{b:?}");
+        assert!(close(a.width, 74.0) && close(c.width, 74.0), "{a:?} {c:?}");
+        assert!(right(c) + 13.0 <= 390.01, "{c:?}");
+    }
+}
+
+#[test]
+fn a_min_width_of_words_keeps_the_longest_word() {
+    let html = "<nav style=\"width: 390px\"><a>Overview</a><a>Specifications</a><a>Customer reviews</a><a>Questions</a><a>Related items</a></nav>";
+    for min in ["max-content", "min-content", "fit-content"] {
+        let css = format!("nav {{ display: flex; }} a {{ min-width: {min}; padding: 10px 16px; }}");
+        for layout in both_ways(html, &css) {
+            for pair in texts(&layout).windows(2) {
+                let (first, next) = (pair[0].1, pair[1].1);
+                assert!(
+                    first.y < next.y || right(first) <= next.x,
+                    "{min}: {pair:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_shrunk_grid_has_all_its_columns_and_gaps() {
+    // Each item has a column of its own.
+    let html = "<div style=\"width: 800px\"><div style=\"width: fit-content\"><nav style=\"display: grid; grid-auto-flow: column; gap: 6px\"><div>Sign in</div><div>Two words here</div><div>Three</div></nav></div></div>";
+    for (text, r) in texts(&lay_out(html, "")) {
+        assert!(r.height <= LINE + 0.01, "{text}: {r:?}");
+    }
+    // The last column is empty, the gap before it is there.
+    let html = "<div style=\"width: 360px; display: flex; justify-content: space-between\"><b>L</b><div id=g style=\"display: grid; grid-template-columns: auto auto; gap: 6px\"><a>Sign in to it</a></div></div>";
+    for layout in both_ways(html, "") {
+        let (g, text) = (rects(&layout, "g")[0], texts(&layout)[1].1);
+        assert!(close(g.width, text.width + 6.0), "{g:?} {text:?}");
+        assert!(text.height <= LINE + 0.01, "{text:?}");
+    }
+}
+
+#[test]
+fn a_table_in_a_row_keeps_its_least_width() {
+    let row = "<tr><td>Name of thing</td><td>Status</td><td>Internationalization</td></tr>";
+    let half = format!(
+        "<div style=\"width: 1000px; display: flex; gap: 10px\"><table style=\"width: 400px; min-width: 50%\">{row}</table><div id=n style=\"flex: 1\">Side</div></div>"
+    );
+    assert!(close(rects(&lay_out(&half, ""), "n")[0].x, 510.0));
+    let bordered = format!(
+        "<div style=\"width: 320px; display: flex; gap: 10px\"><div>Side</div><table style=\"width: 300px; min-width: 60px; border: 1px solid\">{row}</table><div id=n>After</div></div>"
+    );
+    let layout = lay_out(&bordered, "");
+    let word = texts(&layout)
+        .into_iter()
+        .find(|(text, _)| text.contains("Internat"));
+    assert!(right(word.unwrap().1) <= rects(&layout, "n")[0].x);
+}

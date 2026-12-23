@@ -789,9 +789,13 @@ pub(super) fn items_in_columns(
 }
 
 /// A grid with no column tracks (no template, no areas): one implicit
-/// column, its items stacked.
+/// column, its items stacked. (With `grid-auto-flow: column` each item has
+/// one of its own.)
 pub(super) fn is_one_column_grid(container: &StyledNode) -> bool {
-    is_grid_container(container) && effective_column_tracks(container, 0.0, 0.0).tracks.len() <= 1
+    let by_column = matches!(container.value("grid-auto-flow"), Some(Value::Keyword(flow)) if flow.contains("column"));
+    is_grid_container(container)
+        && !by_column
+        && effective_column_tracks(container, 0.0, 0.0).tracks.len() <= 1
 }
 
 /// The columns of a grid, as its max-content width needs them.

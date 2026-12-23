@@ -978,6 +978,7 @@ pub(super) fn inline_block_shrink_to_fit_width(node: &StyledNode, available_widt
     // round 3 fuzzer — `-1e7px` ten levels down). Chrome's intrinsic sizes
     // are clamped the same way.
     let natural = match &node.node_type {
+        _ if let Some(width) = super::min_content::auto_field_width(node) => width,
         // Comments never reach the styled tree (style_tree_inner skips them).
         NodeType::Comment(_) | NodeType::DocumentFragment => 0.0,
         // CSS-collapsed character count: runs of whitespace render as a
@@ -1686,6 +1687,7 @@ fn content_size(node: &StyledNode, parent_width: f32, in_lines: bool) -> (f32, f
         .filter(|_| sized("width"))
         .or_else(|| ratio_content_width(node, parent_width).filter(|_| is_replaced(node)))
         .or_else(|| intrinsic_width(node))
+        .or_else(|| super::min_content::auto_field_width(node))
         // `min-width`/`max-width` apply to an inline picture too (CSS 2.1
         // §10.4; they don't to a non-replaced inline box). Its height then
         // follows the limited width: rust-lang.org's icons are 512px SVGs

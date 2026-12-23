@@ -174,7 +174,16 @@ pub(super) fn layout_flex_children(
             force_item_content_main(&mut boxes[i], content_width, direction);
             from_height[i] = Some(content_width);
         }
-        if let Some(basis) = flex_basis_content_main(child, main_size) {
+        if let Some(mut basis) = flex_basis_content_main(child, main_size) {
+            if super::properties::is_border_box(child) {
+                let [border, padding] = [boxes[i].dimensions.border, boxes[i].dimensions.padding];
+                basis -= match direction {
+                    FlexDirection::Row => border.left + border.right + padding.left + padding.right,
+                    FlexDirection::Column => {
+                        border.top + border.bottom + padding.top + padding.bottom
+                    }
+                };
+            }
             force_item_content_main(&mut boxes[i], basis, direction);
         }
     }
@@ -1070,7 +1079,7 @@ fn flex_grow(node: &StyledNode) -> f32 {
     }
 }
 
-fn flex_shrink(node: &StyledNode) -> f32 {
+pub(super) fn flex_shrink(node: &StyledNode) -> f32 {
     // CSS default is 1 — items shrink to fit by default.
     match node.value("flex-shrink") {
         Some(Value::Number(value)) if *value >= 0.0 => *value,
