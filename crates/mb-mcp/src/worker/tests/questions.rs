@@ -74,6 +74,12 @@ fn site(home: String) -> Site {
                     let page = sending_itself(1_500).replace("OTHER", &other);
                     page.replace("<p>Thanks</p>", done)
                 }
+                // Tries again what was refused before, then is done.
+                "/again" => sending_itself(300).replace("OTHER", &other).replace(
+                    "<p>Thanks</p>",
+                    "<p id=p>Working</p><script>setTimeout(function () {\
+                     document.getElementById('p').textContent = 'Done'; }, 900);</script>",
+                ),
                 _ => "<html><body><p>Arrived</p></body></html>".into(),
             };
             log.lock().unwrap().push(format!("{method} {host} {path}"));
@@ -805,6 +811,14 @@ fn a_wait_cut_short_after_an_approval_is_told_and_replays() {
             _ => {}
         }
         worker.answer(Answer::Approve);
+        // (A call that came meanwhile doesn't lose the result.)
+        let queued = (how == "left").then(|| {
+            let observe = Request::Observe {
+                full: true,
+                cursor: 0,
+            };
+            submit(&mut worker, observe)
+        });
         match how {
             "left" => reply = None,
             "paused" => worker.pause(),
@@ -816,9 +830,53 @@ fn a_wait_cut_short_after_an_approval_is_told_and_replays() {
         assert!(said.starts_with("wait_timeout"), "{how}: {said}");
         assert!(said.contains("the person approved this action"), "{said}");
         assert_eq!(site.posts().len(), 1);
+        assert!(queued.is_none_or(|mut q| q.try_recv().is_ok()));
         drop(worker);
         replays(path);
     }
+}
+
+#[test]
+fn a_step_after_a_wait_cut_short_replays() {
+    let path = log_file("after-cut");
+    let site = site(sending_to_late());
+    let mut worker = open(&site, Some(path.clone()), false);
+    let mut reply = wait(&mut worker, "Never", 20_000);
+    frames(&mut worker, 10_000, |w| w.waiting().is_some());
+    // Long enough for `Done`, not for what the page sends after it.
+    worker.park_reply_after = Duration::from_millis(1_400);
+    worker.answer(Answer::Approve);
+    frames(&mut worker, 10_000, |w| w.page_wait().is_none());
+    let said = text(reply.try_recv().unwrap());
+    assert!(
+        said.starts_with("wait_timeout") && said.contains("Done"),
+        "{said}"
+    );
+    assert!(page(&mut worker).contains("Done"));
+    drop(worker);
+    replays(path);
+}
+
+#[test]
+fn an_approved_wait_minds_only_the_approved_page_change() {
+    // The page it landed on tries what was refused before: nothing to the
+    // wait, as without an approval.
+    let site = site(sending_itself(300).replace("OTHER/later", "/again"));
+    let mut worker = open(&site, None, false);
+    let other = site.base.replace("127.0.0.1", "localhost");
+    let refused = mb_page::state::policy::GatedAction {
+        kind: mb_page::state::policy::GatedKind::Submit,
+        method: "POST".into(),
+        target: mb_page::net::Url::parse(&format!("{other}/later")).unwrap(),
+    };
+    let state = worker.browser().state_mut();
+    state.agent_policy.record_denial(&refused);
+    let mut reply = wait(&mut worker, "Done", 20_000);
+    frames(&mut worker, 10_000, |w| w.waiting().is_some());
+    worker.answer(Answer::Approve);
+    frames(&mut worker, 10_000, |w| w.page_wait().is_none());
+    let said = text(reply.try_recv().unwrap());
+    assert!(said.starts_with("ok"), "{said}");
 }
 
 #[test]

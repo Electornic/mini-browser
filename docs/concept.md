@@ -780,7 +780,7 @@ G5 를 셋으로 나눈다: **G5a** 세션 로그 + `mb-mcp replay`(결정적 �
  "resolved_by":"person_approved",                                    // 사람이 끼어든 단계만
  "approved_before":1,                                                // 같은 호출에서 앞서 승인한 카드가 있을 때만: 그 수
  "asked":["POST http://localhost:8765/pay"],                         // `wait_for` 의 카드가 물은 것(출처와 경로만)
- "cut_short":true,                                                   // 승인 뒤 이어서 기다리다 일찍 끝남(떠남·일시정지·45초)
+ "cut_short":4000,                                                   // 승인 뒤 이만큼(ms) 기다리다 일찍 끝남(떠남·일시정지·45초)
  "person_moved":false,                                               // 이 단계 전에 사람이 창에서 페이지를 바꿈
  "result":{"ok":true,"url":"http://127.0.0.1:8765/welcome","title":"Welcome",
            "elements":["link \"Back\"","textbox \"Email\" = \"dev＠example.test\"","textbox \"Password\" = <6 chars>"]}}
@@ -806,7 +806,7 @@ LLM 없이 로그의 단계를 그대로 다시 실행하고, 각 단계 후 결
 - **환경**: headless, 가상 시계, 헤더의 viewport·seed·allow_origins. 페이지는 기록 때와 같은 서버(URL)를 다시 연다 — 재생은 *브라우저·페이지가 그대로인지* 를 보는 도구라서 서버를 흉내 내지 않는다.
 - **요소 찾기**: 단계마다 먼저 전체 관찰(ID 발급)을 하고, 기록된 `id` 가 지금 같은 role·이름이면 그대로, 아니면 `target` 의 role·이름·`nth` 로 찾은 요소의 id 로 바꿔 실행. 못 찾으면 그 단계가 회귀 지점 ("target `button "Sign up"` not found").
 - **사람이 끼어든 단계**:
-  - 승인: `resolved_by` 대로 재현 (`person_approved` → 승인, `person_denied`/`person_took_over` → 거절). `approved_before` 가 있으면 그만큼 먼저 승인한다. `wait_for` 는 기록에서 물은 것(`asked`)만 묻고 나머지는 버리며 재생한다(`set_asks_only`). 창에서는 호출 사이에 버려진 것이, 호출 중에만 시계가 가는 재생에서는 그 `wait_for` 안에서 터지기 때문이다. 다른 행동 안에서 터지면 전처럼 "now needs approval" 로 멈춘다(그 행동이 새로 물은 것과 못 가린다). 창이 일찍 끝낸 `wait_for`(`cut_short`)는 승인만 재생하고 페이지는 견주지 않는다. 시작 페이지가 열리면서 물은 것은 창에서처럼 버린다(`open_start_page`). 재생기는 ask 모드로 돌며 보류된 행동을 기록대로 판정한다.
+  - 승인: `resolved_by` 대로 재현 (`person_approved` → 승인, `person_denied`/`person_took_over` → 거절). `approved_before` 가 있으면 그만큼 먼저 승인한다. `wait_for` 는 기록에서 물은 것(`asked`)만 묻고 나머지는 버리며 재생한다(`set_asks_only`). 창에서는 호출 사이에 버려진 것이, 호출 중에만 시계가 가는 재생에서는 그 `wait_for` 안에서 터지기 때문이다. 다른 행동 안에서 터지면 전처럼 "now needs approval" 로 멈춘다(그 행동이 새로 물은 것과 못 가린다). 창이 일찍 끝낸 `wait_for`(`cut_short`)는 승인하고 그 시간만큼 페이지를 돌리되, 끝난 프레임이 같을 수 없어 그 단계의 페이지는 견주지 않는다. 시작 페이지가 열리면서 물은 것은 창에서처럼 버린다(`open_start_page`). 재생기는 ask 모드로 돌며 보류된 행동을 기록대로 판정한다.
   - 비밀번호 칸 입력(`<redacted>`)은 **실제로 입력됐던 단계만** `--secret` 을 요구한다: 에이전트가 직접 친 경우(기록이 성공) 또는 사람이 채운 경우(`person_filled`). 기록이 `handoff_required` 로 끝난 단계는 그대로 실행해 다시 `handoff_required` 가 나오는지만 본다.
   - 비밀번호 넘겨받기: 값은 로그에 없으므로 `--secret "Password=…"`(접근 이름=값) 로 받는다. 재생기가 **사람 경로**(`from_agent=false` 합성 입력)로 그 칸을 눌러 입력한다 — 에이전트 경로로 비밀번호를 치는 우회가 아니라 "기록 속 사람" 을 재현하는 것. 없으면 그 단계에서 멈추고 무엇을 넘겨야 하는지 알려 준다 (exit 3).
   - `person_moved: true` 인 단계: 사람이 창에서 한 일은 기록에 없어 재현할 수 없다 → 그 단계에서 멈추고 보고 (exit 3).

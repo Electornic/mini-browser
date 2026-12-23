@@ -169,7 +169,14 @@ fn cut(text: &str, max: usize) -> String {
 /// with the person's recent visits. The window records every page it lands
 /// on in the same list ([`RecentStore::default_location`]).
 pub fn load_initial_state() -> BrowserState {
-    start_state(env::args().nth(1), true, RecentStore::default_location())
+    start_state(
+        env::args().nth(1),
+        StartOptions {
+            progressive: true,
+            system_fonts: true,
+            recent: RecentStore::default_location(),
+        },
+    )
 }
 
 /// The first page for a start URL (or the new-tab page for `None`). The
@@ -184,16 +191,33 @@ pub fn initial_state(start_url: Option<String>) -> BrowserState {
 /// start URL lands before its images, which arrive on later frames, and so
 /// does every navigation after it ([`BrowserState::set_progressive_load`]).
 pub fn initial_state_with(start_url: Option<String>, progressive: bool) -> BrowserState {
-    start_state(start_url, progressive, None)
+    start_state(
+        start_url,
+        StartOptions {
+            progressive,
+            ..StartOptions::default()
+        },
+    )
 }
 
-/// [`initial_state_with`] that also records visits in `recent` (and lists
-/// them on the start page). Only a person's window passes one.
-pub fn start_state(
-    start_url: Option<String>,
-    progressive: bool,
-    recent: Option<RecentStore>,
-) -> BrowserState {
+/// How [`start_state`] opens the first page.
+#[derive(Default)]
+pub struct StartOptions {
+    /// See [`initial_state_with`].
+    pub progressive: bool,
+    /// See [`BrowserState::set_system_fonts`].
+    pub system_fonts: bool,
+    /// Records visits here (and lists them on the start page). Only a
+    /// person's window passes one.
+    pub recent: Option<RecentStore>,
+}
+
+pub fn start_state(start_url: Option<String>, options: StartOptions) -> BrowserState {
+    let StartOptions {
+        progressive,
+        system_fonts,
+        recent,
+    } = options;
     let Some(raw_url) = start_url else {
         let listed = recent.as_ref().map(RecentStore::load).unwrap_or_default();
         let (html, css) = start_page(&listed);
@@ -210,6 +234,9 @@ pub fn start_state(
             "",
         );
         state.set_recent_store(recent);
+        state.set_system_fonts(system_fonts);
+        // Now, not in the window's first frame.
+        state.sync_fonts();
         return state;
     };
     let mut state = BrowserState::new(
@@ -223,6 +250,7 @@ pub fn start_state(
         "",
     );
     state.set_progressive_load(progressive);
+    state.set_system_fonts(system_fonts);
     state.set_recent_store(recent);
     let result = match crate::navigation::load_remote_document_guarded_with(
         &crate::navigation::NavigationRequest::get(raw_url.as_str()),

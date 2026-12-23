@@ -327,8 +327,8 @@ struct StepContext {
     /// A `wait_for`: what its cards asked about (`policy::loggable`).
     asked: Vec<String>,
     /// A `wait_for` that ended before its time (the agent was away, the
-    /// person paused it, 45 s were over).
-    cut_short: bool,
+    /// person paused it, 45 s were over): ms after the last approval.
+    cut_short: Option<u64>,
 }
 
 /// (document generation, URL): which page the browser is on.
@@ -1048,7 +1048,7 @@ impl Worker {
     // nobody who leaves or pauses it.
     fn cut_wait_short(&mut self, mut page_wait: PageWait) {
         let over = self.browser.give_up_wait(&page_wait.wait);
-        page_wait.context.cut_short = true;
+        page_wait.context.cut_short = Some(page_wait.wait.elapsed().as_millis() as u64);
         self.finish_wait(page_wait, Err(over.into()));
     }
 
@@ -1208,7 +1208,13 @@ impl Worker {
         while self.page_wait.is_none()
             && let Some(job) = self.deferred.pop_front()
         {
+            // (It came before the result that waits for the agent's next
+            // call: not a sign that the agent moved on.)
+            let kept = self
+                .unclaimed
+                .take_if(|(request, _)| *request != job.request);
             self.submit(job);
+            self.unclaimed = self.unclaimed.take().or(kept);
         }
     }
 

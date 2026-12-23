@@ -7,6 +7,7 @@
 // clock: the result is deterministic for a given page.
 
 use std::process::ExitCode;
+use std::time::Duration;
 
 use mb_agent::{
     AgentBrowser, AgentConfig, AgentError, Answered, ApproveMode, ClockMode, ObserveOptions, Scope,
@@ -486,11 +487,12 @@ fn replay_step(
     let reply = match executed {
         Ok(reply) => reply,
         Err(ToolError::Agent(AgentError::ApprovalPending { action })) => match resolved_by {
-            // The window ended the wait right then or a little later, for a
-            // reason that isn't the page's: only what was approved is run.
-            Some("person_approved") if step["cut_short"] == true => {
+            // The window ended the wait after `cut_short` ms, for a reason
+            // that isn't the page's: which frame that was isn't compared.
+            Some("person_approved") if step["cut_short"].is_u64() => {
+                let time = Duration::from_millis(step["cut_short"].as_u64().unwrap_or(0));
                 let ended = match browser.answer(true) {
-                    Answered::Waits(wait) => Err(browser.give_up_wait(&wait)),
+                    Answered::Waits(wait) => Err(browser.wait_out(&wait, time)),
                     Answered::Done(result) => result,
                 };
                 let code = ended.as_ref().err().map(AgentError::code);

@@ -90,8 +90,9 @@ pub struct StepRecord<'a> {
     pub allow_origins: &'a [String],
     /// A `wait_for`: what its cards asked about.
     pub asked: &'a [String],
-    /// A `wait_for` that was ended before its time.
-    pub cut_short: bool,
+    /// A `wait_for` that was ended before its time: how long it had gone on
+    /// after the last approval (ms).
+    pub cut_short: Option<u64>,
 }
 
 /// `auto` / `deny` / `ask`, as in the header and `--approve`.
@@ -213,8 +214,8 @@ impl SessionLog {
         if !asked.is_empty() {
             line.insert("asked".into(), json!(asked));
         }
-        if cut_short {
-            line.insert("cut_short".into(), json!(true));
+        if let Some(ms) = cut_short {
+            line.insert("cut_short".into(), json!(ms));
         }
         if person_moved {
             line.insert("person_moved".into(), json!(true));

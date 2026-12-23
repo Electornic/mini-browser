@@ -14,10 +14,10 @@ use mb_page::js::{DialogRecord, FixedClock, JsOptions};
 use mb_page::layout::Rect;
 use mb_page::net::Url;
 use mb_page::render::rasterize;
+use mb_page::state::BrowserState;
 use mb_page::state::policy::{
     AgentPolicy, ApproveMode, GatedAction, GatedKind, PolicyDecision, PolicyEvent,
 };
-use mb_page::state::{BrowserState, install_fonts};
 use mb_page::view;
 
 use crate::error::AgentError;
@@ -89,8 +89,6 @@ pub struct AgentBrowser {
     // an id is only accepted if this page's observations listed it.
     issued_generation: u64,
     issued: BTreeSet<NodeId>,
-    // Page font count last installed (system_fonts only); `None` = never.
-    installed_fonts: Option<usize>,
     // Element the last click/type aimed at, with the document it was on —
     // for the observation window's highlight.
     last_target: Option<(u64, NodeId)>,
@@ -201,15 +199,20 @@ pub struct PendingWait {
     wait: Wait,
     // The page when it began, or went on after an answer: another one now
     // is the person's doing (the agent waits).
+    // `None`: what the person approved is still on its way there
+    // (`follow_approved`).
     page: Option<PageKey>,
-    // It goes on after an approval (`follow_approved`).
-    approved: bool,
     started: Instant,
 }
 
 impl PendingWait {
     pub fn condition(&self) -> &WaitCondition {
         &self.wait.condition
+    }
+
+    /// How long it is waiting, since it began or went on.
+    pub fn elapsed(&self) -> Duration {
+        self.started.elapsed()
     }
 
     /// Time left before `wait_timeout`.
@@ -266,6 +269,7 @@ impl AgentBrowser {
             "",
         );
         state.agent_policy = AgentPolicy::new(config.approve, config.allow_origins.clone());
+        state.set_system_fonts(config.system_fonts);
         // Scripts of the first page already see the agent's page area.
         state.set_viewport(config.viewport_width, config.viewport_height);
         let clock = (config.clock == ClockMode::Virtual).then(|| FixedClock::from_millis(0));
@@ -280,7 +284,6 @@ impl AgentBrowser {
             last_settled: None,
             issued_generation: 0,
             issued: BTreeSet::new(),
-            installed_fonts: None,
             last_target: None,
             pending_approval: None,
             approval_went_out: false,
@@ -445,7 +448,6 @@ impl AgentBrowser {
     /// agent's pointer, so the page doesn't see the pointer jump between
     /// the two every frame.
     pub fn human_frame(&mut self, input: &WindowInput) -> Vec<mb_page::render::DisplayCommand> {
-        self.sync_fonts();
         let mut input = input.clone();
         input.from_agent = false;
         let moved = input.mouse_position != self.person_pointer || input.left_mouse_pressed;
@@ -799,14 +801,19 @@ impl AgentBrowser {
             }
             // Let time pass even when the page is "quiet": the thing we're
             // waiting for may sit behind a timer beyond settle's horizon.
-            for _ in 0..8 {
-                if let Some(clock) = &self.clock {
-                    clock.advance(FRAME_MS);
-                } else {
-                    std::thread::sleep(Duration::from_millis(FRAME_MS));
-                }
-                self.frame(WindowInput::default());
+            self.pass_time();
+        }
+    }
+
+    // A few frames, however quiet the page is.
+    fn pass_time(&mut self) {
+        for _ in 0..8 {
+            if let Some(clock) = &self.clock {
+                clock.advance(FRAME_MS);
+            } else {
+                std::thread::sleep(Duration::from_millis(FRAME_MS));
             }
+            self.frame(WindowInput::default());
         }
     }
 
@@ -860,7 +867,6 @@ impl AgentBrowser {
                 waited: Duration::ZERO,
             },
             page: Some(self.page_key()),
-            approved: false,
             started,
         })
     }
@@ -894,19 +900,31 @@ impl AgentBrowser {
         self.wait_timeout(wait, wait.started.elapsed())
     }
 
-    // What the person approved may still be on its way when the wait goes
-    // on: where it lands is not the person moving, and when it is refused
-    // there (a redirect to a third site) that is the call's result, as in
-    // `answer`.
+    /// Replay only: a wait that somebody ended after `time`, without a card
+    /// or what it waited for. The page runs that long; then `wait_timeout`.
+    pub fn wait_out(&mut self, wait: &PendingWait, time: Duration) -> AgentError {
+        self.state.can_ask = false;
+        let until = self.state.js.clock_now_ms() + time.as_millis() as u64;
+        loop {
+            self.settle();
+            if self.state.js.clock_now_ms() >= until {
+                return self.give_up_wait(wait);
+            }
+            self.pass_time();
+        }
+    }
+
+    // What the person approved was still on its way when the wait went on.
+    // Where it lands is not the person moving, and when it is refused there
+    // (a redirect to a third site) that is the call's result, as in `answer`.
     fn follow_approved(&mut self, wait: &mut PendingWait) -> Option<AgentError> {
-        if !wait.approved {
+        if wait.page.is_some() {
             return None;
         }
-        if wait.page.is_none() {
-            wait.page = self.settled_page();
-        }
+        wait.page = self.settled_page();
         let events = self.state.take_policy_events();
-        if !refused(&events) {
+        // (Before that frame they are about something else the page did.)
+        if wait.page.is_none() || !refused(&events) {
             return None;
         }
         self.end_wait();
@@ -969,7 +987,6 @@ impl AgentBrowser {
 
     /// Render the page area as it looks now.
     pub fn screenshot(&mut self) -> Screenshot {
-        self.sync_fonts();
         let width = self.config.viewport_width;
         let chrome = CHROME_HEIGHT as usize;
         let window_height = self.config.viewport_height + chrome;
@@ -1208,7 +1225,6 @@ impl AgentBrowser {
                 wait,
                 // (`None` while it is still on its way.)
                 page: self.settled_page(),
-                approved: true,
                 started: Instant::now(),
             };
             if self.condition_holds(wait.condition()) {
@@ -1969,20 +1985,7 @@ impl AgentBrowser {
                 .is_some_and(|url| is_local_dev_host(&url.host))
     }
 
-    // Same rule as the shell: (re)install when the page's font set changes.
-    fn sync_fonts(&mut self) {
-        if !self.config.system_fonts {
-            return;
-        }
-        let count = self.state.font_data.len();
-        if self.installed_fonts != Some(count) {
-            install_fonts(&self.state.font_data);
-            self.installed_fonts = Some(count);
-        }
-    }
-
     fn frame(&mut self, mut input: WindowInput) {
-        self.sync_fonts();
         input.from_agent = true;
         // The agent's pointer stays where it last went (1b): a frame that
         // moves it updates it, every other frame carries it.
