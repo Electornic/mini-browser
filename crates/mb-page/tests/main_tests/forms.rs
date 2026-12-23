@@ -69,10 +69,8 @@ fn submit_event_target_is_the_form_not_the_input() {
 #[test]
 fn enter_in_input_outside_form_does_not_attempt_navigation() {
     // No enclosing form → Enter is just keydown/keyup, no submit
-    // is dispatched, no navigation attempted. The document HTML
-    // stays exactly as parsed at construction time.
+    // is dispatched, no navigation attempted.
     let mut browser = browser_with_html(r#"<input id="q" value="hi"/>"#);
-    let original_html = browser.document_html.clone();
     browser.address_bar_focused = false;
     browser.focused_node = browser.node_at_dom_path(&[]);
 
@@ -85,8 +83,9 @@ fn enter_in_input_outside_form_does_not_attempt_navigation() {
         600,
     );
 
-    // No form means no navigation: the document stayed the same.
-    assert_eq!(browser.document_html, original_html);
+    // (A submission leaves in the frame's activation drain.)
+    let _ = browser.display_list(800, 600, &input::WindowInput::default());
+    assert!(!browser.status_text.ends_with("failed"));
 }
 
 #[test]
@@ -94,15 +93,13 @@ fn submit_prevent_default_blocks_form_navigation() {
     // The "JS suppresses a default browser action" path, applied
     // to form submit: the handler calls preventDefault and the
     // browser must not navigate. Without this, a relative action
-    // + no current_url would replace the document with an error
-    // page, mutating `document_html`.
+    // + no current_url would fail and say so in the status.
     let mut browser = browser_with_html(concat!(
         "<script>",
         "document.getElementById('f').addEventListener('submit', function(e) { e.preventDefault(); });",
         "</script>",
         r#"<form id="f" action="/search"><input id="q" name="q" value="hi"/></form>"#,
     ));
-    let original_html = browser.document_html.clone();
     browser.address_bar_focused = false;
     browser.focused_node = browser.node_at_dom_path(&[0]);
 
@@ -115,7 +112,9 @@ fn submit_prevent_default_blocks_form_navigation() {
         600,
     );
 
-    assert_eq!(browser.document_html, original_html);
+    // (A submission leaves in the frame's activation drain.)
+    let _ = browser.display_list(800, 600, &input::WindowInput::default());
+    assert!(!browser.status_text.ends_with("failed"));
 }
 
 #[test]

@@ -139,6 +139,8 @@ pub struct PanelInfo<'a> {
     pub timeline: &'a [TimelineEntry],
     /// A request waiting for the person (approval / password handoff).
     pub waiting: Option<&'a Waiting>,
+    /// Its card's buttons take presses (a follow-up card's rest at first).
+    pub card_ready: bool,
     /// How long that request has waited (the card's "Waiting m:ss").
     pub waited: Duration,
     /// The agent's pending `wait_for`: what, time left, whole timeout.

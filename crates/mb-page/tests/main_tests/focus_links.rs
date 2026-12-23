@@ -218,8 +218,8 @@ fn hidden_and_inert_controls_are_skipped_by_tab() {
 #[test]
 fn hidden_link_does_not_navigate() {
     // A click over a `visibility: hidden` (or inert) link lands on what
-    // is under it — nothing follows the link. Navigating here would
-    // resolve "/next" against no URL and show an error page.
+    // is under it — nothing follows the link. Following it here would
+    // resolve "/next" against no URL and say so.
     for (css, navigates) in [
         ("", true),
         ("#lnk { visibility: hidden }", false),
@@ -232,17 +232,15 @@ fn hidden_link_does_not_navigate() {
             r#"<div id="outer"><a id="lnk" href="/next">go</a></div>"#,
             &format!("#outer {{ width: 200px; height: 100px; }} {css}"),
         );
-        let original_html = browser.document_html.clone();
         click_at(&mut browser, 5.0, 5.0);
-        assert_eq!(browser.document_html != original_html, navigates, "{css:?}");
+        assert_eq!(browser.status_text == "link failed", navigates, "{css:?}");
     }
     let mut browser = browser_with_html_and_css(
         r#"<div id="outer" inert><a id="lnk" href="/next">go</a></div>"#,
         "#outer { width: 200px; height: 100px; }",
     );
-    let original_html = browser.document_html.clone();
     click_at(&mut browser, 5.0, 5.0);
-    assert_eq!(browser.document_html, original_html, "inert");
+    assert_ne!(browser.status_text, "link failed", "inert");
 }
 
 /// Click at page (`x`, `y`) on a page at `http://t/p` and return the

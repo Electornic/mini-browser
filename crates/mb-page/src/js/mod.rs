@@ -179,6 +179,7 @@ pub struct InlineHandler {
     pub on_window: bool,
 }
 
+pub(crate) use activation::MAX_QUEUED;
 pub use activation::{ActivationAction, QueuedAction};
 pub use scroll::{ScrollBoxModel, ScrollWrite};
 

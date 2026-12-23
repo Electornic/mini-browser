@@ -15,7 +15,7 @@ use crate::{
 };
 
 use super::frames::{Destination, FrameNavigation};
-use super::policy::{GatedKind, HopGuard, PolicyDecision};
+use super::policy::{ApproveMode, GatedKind, HopGuard, PolicyDecision};
 use super::{
     BrowserState, HistoryEntry, PendingKind, PendingNavigation, build_form_submit_url,
     collect_form_data, encode_form_body,
@@ -26,6 +26,24 @@ use super::{
 pub(super) enum Landing {
     Push,
     Replace,
+}
+
+// The code of a `javascript:` link that is there only to go nowhere: `void(0)`,
+// `;`, `{}`, `return false` …
+fn does_nothing(code: &str) -> bool {
+    let code = code
+        .replace("%20", " ")
+        .replace("%28", "(")
+        .replace("%29", ")")
+        .replace("%3B", ";");
+    code.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$'))
+        .all(|word| {
+            word.chars().all(|c| c.is_ascii_digit())
+                || matches!(
+                    word,
+                    "void" | "null" | "undefined" | "true" | "false" | "return"
+                )
+        })
 }
 
 impl BrowserState {
@@ -40,16 +58,22 @@ impl BrowserState {
             return;
         }
 
-        if self.pending_navigation.is_some() {
-            // Another load is already in flight — drop the new request
-            // (first-click-owns), same rationale as `reload_current`.
-            return;
-        }
-
         // Unparseable input falls through to the loader, which turns it
         // into the usual error page; there's nothing to gate.
         let request = NavigationRequest::get(target.clone());
-        if let Ok(url) = net::Url::parse(&target)
+        let url = net::Url::parse(&target);
+        if self.pending_navigation.is_some() {
+            // Another load is already in flight — drop the new request
+            // (first-click-owns), same rationale as `reload_current`.
+            if let Ok(url) = url {
+                self.drop_lost(GatedKind::Navigate, url, &request);
+            }
+            return;
+        }
+
+        // (After whatever the page is up to.)
+        self.order = u64::MAX;
+        if let Ok(url) = url
             && !self.gate(GatedKind::Navigate, &url, &request, "load failed", None)
         {
             return;
@@ -133,7 +157,13 @@ impl BrowserState {
             self.submit_post(&target_action, encode_form_body(&data), &target);
             return;
         }
-        let submit_url = build_form_submit_url(&target_action, &data);
+        // (`javascript:` takes no query.)
+        let scheme = target_action.trim_start().get(..11);
+        let submit_url = if scheme.is_some_and(|s| s.eq_ignore_ascii_case("javascript:")) {
+            target_action
+        } else {
+            build_form_submit_url(&target_action, &data)
+        };
         self.navigate_in(&submit_url, &target);
     }
 
@@ -142,6 +172,10 @@ impl BrowserState {
             return;
         };
         let request = NavigationRequest::form_post(url.to_string(), body);
+        if self.pending_navigation.is_some() {
+            self.drop_lost(GatedKind::Submit, url, &request);
+            return;
+        }
         let to = self.destination(target);
         self.start_navigation(to, GatedKind::Submit, url, request, "form failed");
     }
@@ -152,34 +186,73 @@ impl BrowserState {
             return;
         };
         let request = NavigationRequest::get(url.to_string());
+        if self.pending_navigation.is_some() {
+            // First-click-owns: a click on a link while a previous
+            // navigation is still loading is dropped. The address bar
+            // stays where the in-flight load put it.
+            self.drop_lost(GatedKind::Navigate, url, &request);
+            return;
+        }
         let to = self.destination(target);
         self.start_navigation(to, GatedKind::Navigate, url, request, "link failed");
     }
 
-    fn resolve_or_report(&mut self, href: &str, error_title: &str) -> Option<net::Url> {
-        if self.pending_navigation.is_some() {
-            // First-click-owns: a click on a link while a previous
-            // navigation is still loading is dropped silently. The
-            // address bar stays where the in-flight load put it.
-            return None;
-        }
+    fn resolve_or_report(&mut self, href: &str, error_title: &'static str) -> Option<net::Url> {
         match self.resolve_href(href) {
             Ok(url) => Some(url),
             Err(error) => {
                 eprintln!("{error}");
-                // (A frame stays as it is.)
-                if !self.is_embedded() {
-                    // About the page the link is on; what is typed in the
-                    // bar stays there.
-                    let page = self.current_url.as_ref().map(|url| url.to_string());
-                    let bar = self.address_input.clone();
-                    self.address_input = page.unwrap_or_else(|| bar.clone());
-                    self.show_error_page(error_title, &error);
-                    self.address_input = bar;
-                }
+                // As in a browser the page stays, and with it whatever else
+                // it is up to.
+                self.tell_unopened(error_title, href);
                 None
             }
         }
+    }
+
+    // `href` doesn't open here: `tel:`, an app's scheme, a wrong address.
+    fn tell_unopened(&mut self, error_title: &'static str, href: &str) {
+        // (Only the scheme is told: the rest may hold what was typed.)
+        let (scheme, rest) = match href.split_once(':') {
+            Some((scheme, rest)) => (Some(scheme.trim().to_ascii_lowercase()), rest),
+            None => (None, href),
+        };
+        let what = match scheme.as_deref() {
+            // `javascript:void(0)`: a button, whose handler did its work.
+            Some("javascript") if does_nothing(rest) => return,
+            Some(scheme)
+                if scheme.len() < 40
+                    && !matches!(scheme, "http" | "https")
+                    && !scheme.contains(['/', '?', '#']) =>
+            {
+                format!("`{scheme}:` addresses don't open here")
+            }
+            _ => "not a valid address".into(),
+        };
+        self.hear_unopened(vec![(error_title, what)]);
+    }
+
+    /// Links that didn't open, of this document or a frame of it: the page
+    /// tells the agent and the person.
+    pub(super) fn hear_unopened(&mut self, links: Vec<(&'static str, String)>) {
+        if self.is_embedded() {
+            self.unopened.extend(links);
+            return;
+        }
+        for (error_title, what) in links {
+            self.js
+                .report_console_error(format!("{error_title}: {what}"));
+            // (`loading…` and what wasn't sent matter more.)
+            if self.pending_navigation.is_none() && !self.status_text.starts_with(super::NOT_SENT) {
+                self.set_status(error_title, crate::palette::Tone::Stop);
+            }
+        }
+    }
+
+    /// Whether what the agent (or a script: `from_agent`) starts now can
+    /// become a question. If not, nothing has to wait for one.
+    pub(super) fn may_ask(&self, from_agent: bool) -> bool {
+        self.can_ask && from_agent && self.agent_policy.approve == ApproveMode::Ask
     }
 
     fn start_navigation(
@@ -190,7 +263,15 @@ impl BrowserState {
         request: NavigationRequest,
         error_title: &'static str,
     ) {
-        if to == Destination::Here && !self.is_embedded() {
+        // (With nothing to ask, the first one goes: no need to tell apart
+        // what isn't for the page.)
+        let asks = self.may_ask(self.input_from_agent);
+        let here = match to {
+            Destination::Here => true,
+            Destination::Hidden | Destination::NewTab => !asks,
+            _ => false,
+        };
+        if here && !self.is_embedded() {
             self.navigate_page(kind, url, request, error_title);
             return;
         }
@@ -208,6 +289,8 @@ impl BrowserState {
             request,
             error_title,
             from_agent: self.input_from_agent,
+            order: self.order,
+            document: self.document_generation,
         });
     }
 
@@ -219,9 +302,11 @@ impl BrowserState {
         request: NavigationRequest,
         error_title: &'static str,
     ) {
-        if self.pending_navigation.is_some()
-            || !self.gate(kind, &resolved, &request, error_title, None)
-        {
+        if self.pending_navigation.is_some() {
+            self.drop_lost(kind, resolved, &request);
+            return;
+        }
+        if !self.gate(kind, &resolved, &request, error_title, None) {
             return;
         }
 
@@ -303,7 +388,7 @@ impl BrowserState {
         let wake = self.session.wake().clone();
         let guard = self.hop_guard();
         let options = self.load_options();
-        let address = request.url.clone();
+        let going = request.clone();
         async_runtime::handle().spawn_blocking(move || {
             let _ = sender.send(run_guarded_load(&request, options, guard));
             // Poke the shell's `EventLoopProxy` so the next frame fires
@@ -315,7 +400,7 @@ impl BrowserState {
         });
         self.pending_navigation = Some(PendingNavigation {
             kind: PendingKind::Navigate { error_title },
-            address,
+            request: going,
             bar: self.address_input.clone(),
             receiver,
         });
@@ -361,7 +446,8 @@ impl BrowserState {
         };
 
         let (sender, receiver) = mpsc::channel();
-        let target = url.to_string();
+        let request = NavigationRequest::get(url.to_string());
+        let going = request.clone();
         let wake = self.session.wake().clone();
         let guard = self.hop_guard();
         let options = self.load_options();
@@ -369,18 +455,14 @@ impl BrowserState {
             // The worker thread owns the blocking `load_remote_document` call.
             // Send may fail if the BrowserState was dropped while the load
             // was in flight (e.g. window close mid-fetch); ignore that case.
-            let _ = sender.send(run_guarded_load(
-                &NavigationRequest::get(target),
-                options,
-                guard,
-            ));
+            let _ = sender.send(run_guarded_load(&request, options, guard));
             // Wake the main thread so the next frame fires immediately;
             // same rationale as `spawn_navigation`.
             wake.ring();
         });
         self.pending_navigation = Some(PendingNavigation {
             kind: PendingKind::Refresh,
-            address: url.to_string(),
+            request: going,
             bar: self.address_input.clone(),
             receiver,
         });
@@ -397,7 +479,7 @@ impl BrowserState {
         let Some(pending) = self.pending_navigation.as_ref() else {
             return;
         };
-        let address = pending.address.clone();
+        let address = pending.request.url.clone();
         // What a person typed since: a load that fails leaves it in the bar.
         // (A script changes the bar to the page's own address.)
         let own = self.current_url.as_ref().map(|url| url.to_string());
