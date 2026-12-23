@@ -802,7 +802,15 @@ impl Worker {
         };
         let (result, outcome) = match (&parked.waiting, answer) {
             (Waiting::Approval { .. }, Answer::Approve) => {
-                let answered = self.execute_guarded(&parked.request, |b| Ok(b.answer(true)));
+                // (With nobody waiting there is no hurry.)
+                let within = match &parked.reply {
+                    Some(reply) if !reply.is_closed() => {
+                        self.park_reply_after.saturating_sub(parked.since.elapsed())
+                    }
+                    _ => Duration::MAX,
+                };
+                let answered =
+                    self.execute_guarded(&parked.request, |b| Ok(b.answer(true, within)));
                 parked.sent |= self.browser.approval_went_out();
                 let result = match answered {
                     // The wait goes on, for the window to keep drawing —

@@ -10,7 +10,7 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use mb_agent::{
-    AgentBrowser, AgentConfig, AgentError, Answered, ApproveMode, ClockMode, ObserveOptions, Scope,
+    AgentBrowser, AgentConfig, AgentError, ApproveMode, ClockMode, ObserveOptions, Scope,
 };
 use mb_page::dom::NodeId;
 use serde_json::Value;
@@ -491,10 +491,7 @@ fn replay_step(
             // that isn't the page's: which frame that was isn't compared.
             Some("person_approved") if step["cut_short"].is_u64() => {
                 let time = Duration::from_millis(step["cut_short"].as_u64().unwrap_or(0));
-                let ended = match browser.answer(true) {
-                    Answered::Waits(wait) => Err(browser.wait_out(&wait, time)),
-                    Answered::Done(result) => result,
-                };
+                let ended = browser.approve_for(time);
                 let code = ended.as_ref().err().map(AgentError::code);
                 if code == recorded_error || ended.is_ok() {
                     return Ok(format!(

@@ -1132,8 +1132,11 @@ impl BrowserState {
             if allowed {
                 self.forget_unasked(&action);
             }
-            self.policy_events
-                .push(policy::PolicyEvent { action, decision });
+            self.policy_events.push(policy::PolicyEvent {
+                action,
+                decision,
+                hop: false,
+            });
         } else {
             self.forget_unasked(&action);
         }
@@ -1194,6 +1197,7 @@ impl BrowserState {
                 self.policy_events.push(policy::PolicyEvent {
                     action: held.action,
                     decision: policy::PolicyDecision::Blocked,
+                    hop: false,
                 });
                 return true;
             }
@@ -1203,6 +1207,7 @@ impl BrowserState {
                 self.policy_events.push(policy::PolicyEvent {
                     action: held.action,
                     decision: policy::PolicyDecision::Denied { remembered: false },
+                    hop: false,
                 });
                 return true;
             }
@@ -1228,12 +1233,14 @@ impl BrowserState {
                     // Its frame is gone or shows something else by now.
                     policy::PolicyDecision::Denied { remembered: false }
                 },
+                hop: false,
             });
         } else {
             self.agent_policy.record_denial(&held.action);
             self.policy_events.push(policy::PolicyEvent {
                 action: held.action,
                 decision: policy::PolicyDecision::Denied { remembered: false },
+                hop: false,
             });
         }
         true
@@ -1250,6 +1257,7 @@ impl BrowserState {
         self.policy_events.push(policy::PolicyEvent {
             action: held.action,
             decision: policy::PolicyDecision::Blocked,
+            hop: false,
         });
         true
     }

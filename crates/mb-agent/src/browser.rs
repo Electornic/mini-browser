@@ -202,9 +202,15 @@ pub struct PendingWait {
     // `None`: what the person approved is still on its way there
     // (`follow_approved`).
     page: Option<PageKey>,
-    // The document the approval was given on.
-    approved_on: u64,
+    // It goes on after an approval, and what was approved may still be
+    // refused on its way.
+    approved: bool,
+    follows: bool,
+    // From when its time counts: on the wall clock in a window, on the
+    // page's (which may be virtual) without one.
     started: Instant,
+    started_clock: u64,
+    headless: bool,
 }
 
 impl PendingWait {
@@ -212,14 +218,17 @@ impl PendingWait {
         &self.wait.condition
     }
 
-    /// How long it is waiting, since it began or went on.
+    /// How long it has waited, since it began or what was approved landed.
     pub fn elapsed(&self) -> Duration {
-        self.started.elapsed()
+        match self.page {
+            Some(_) => self.started.elapsed(),
+            None => Duration::ZERO,
+        }
     }
 
     /// Time left before `wait_timeout`.
     pub fn remaining(&self) -> Duration {
-        self.wait.left.saturating_sub(self.started.elapsed())
+        self.wait.left.saturating_sub(self.elapsed())
     }
 
     /// The whole `wait_timeout`, for a progress bar (display only).
@@ -772,51 +781,39 @@ impl AgentBrowser {
         self.state.asks_only = only;
     }
 
-    // `wait_for` without a window: runs the page until it is over.
+    // `wait_for` without a window: runs the page until it is over. As a rule
+    // it looks once the page is quiet. After an approval it looks at every
+    // frame, as the window does.
     fn wait_on(&mut self, mut wait: PendingWait) -> Result<Observation, AgentError> {
         self.state.can_ask = true;
-        let start_clock = self.state.js.clock_now_ms();
+        wait.headless = true;
         loop {
-            // (The time the card is up doesn't count: up to the question.)
-            self.settle_until(|state| state.held_action().is_some());
-            let elapsed = match self.clock {
-                Some(_) => {
-                    Duration::from_millis(self.state.js.clock_now_ms().saturating_sub(start_clock))
-                }
-                None => wait.started.elapsed(),
-            };
-            if let Some(refused) = self.follow_approved(&mut wait) {
-                return Err(refused);
+            // (Up to the question: the time the card is up doesn't count.)
+            let result = self.settle_with(|browser| {
+                let look = wait.approved || browser.state.held_action().is_some();
+                look.then(|| browser.poll_wait(&mut wait)).flatten()
+            });
+            if let Some(result) = result.or_else(|| self.poll_wait(&mut wait)) {
+                return result;
             }
-            if self.condition_holds(wait.condition()) {
-                self.end_wait();
-                // The returned observation issues whatever ids are on the
-                // page now, through the normal path.
-                return Ok(self.finish_wait(&wait));
-            }
-            if self.state.held_action().is_some() {
-                return Err(self.ask_for_wait(wait, elapsed));
-            }
-            if elapsed >= wait.wait.left
-                || wait.started.elapsed() > wait.wait.left + self.config.settle_timeout
-            {
-                return Err(self.wait_timeout(&wait, elapsed));
+            if wait.started.elapsed() > wait.wait.left + self.config.settle_timeout {
+                return Err(self.give_up_wait(&wait));
             }
             // Let time pass even when the page is "quiet": the thing we're
             // waiting for may sit behind a timer beyond settle's horizon.
-            self.pass_time();
-        }
-    }
-
-    // A few frames, however quiet the page is.
-    fn pass_time(&mut self) {
-        for _ in 0..8 {
-            if let Some(clock) = &self.clock {
-                clock.advance(FRAME_MS);
-            } else {
-                std::thread::sleep(Duration::from_millis(FRAME_MS));
+            for _ in 0..8 {
+                if let Some(clock) = &self.clock {
+                    clock.advance(FRAME_MS);
+                } else {
+                    std::thread::sleep(Duration::from_millis(FRAME_MS));
+                }
+                self.frame(WindowInput::default());
+                if wait.approved
+                    && let Some(result) = self.poll_wait(&mut wait)
+                {
+                    return result;
+                }
             }
-            self.frame(WindowInput::default());
         }
     }
 
@@ -853,7 +850,6 @@ impl AgentBrowser {
             });
         }
         self.refuse_while_asking()?;
-        let started = Instant::now();
         let call = Asking {
             moved: self.changed_by_person(),
             before: self.full_snapshot(),
@@ -862,17 +858,26 @@ impl AgentBrowser {
         };
         // (Turned off once the wait is over.)
         self.state.can_ask = true;
-        Ok(PendingWait {
+        let wait = Wait {
+            condition,
+            left: timeout,
+            waited: Duration::ZERO,
+        };
+        let page = Some(self.page_key());
+        Ok(self.pending_wait(call, wait, page))
+    }
+
+    fn pending_wait(&self, call: Asking, wait: Wait, page: Option<PageKey>) -> PendingWait {
+        PendingWait {
             call,
-            wait: Wait {
-                condition,
-                left: timeout,
-                waited: Duration::ZERO,
-            },
-            page: Some(self.page_key()),
-            approved_on: 0,
-            started,
-        })
+            wait,
+            page,
+            approved: false,
+            follows: false,
+            started: Instant::now(),
+            started_clock: self.state.js.clock_now_ms(),
+            headless: false,
+        }
     }
 
     /// `None` while still waiting; the result once the condition holds or
@@ -881,69 +886,74 @@ impl AgentBrowser {
     /// Any page change during the wait was the person's (the agent is
     /// waiting), so the result notes it.
     pub fn poll_wait(&mut self, wait: &mut PendingWait) -> Option<Result<Observation, AgentError>> {
-        let elapsed = wait.started.elapsed();
         if let Some(refused) = self.follow_approved(wait) {
             return Some(Err(refused));
         }
-        // (Before a question: what it waits for may go away with the page.)
-        if self.condition_holds(wait.condition()) {
+        // (Before a question: what it waits for may go away with the page.
+        // Not on a page the approved navigation is about to leave.)
+        let landed = wait.page.is_some();
+        if landed && self.condition_holds(wait.condition()) {
             self.end_wait();
+            // The returned observation issues whatever ids are on the page
+            // now, through the normal path.
             return Some(Ok(self.finish_wait(wait)));
         }
-        if self.state.held_action().is_some() {
-            return Some(Err(self.ask_for_wait(wait.clone(), elapsed)));
+        if landed && self.state.held_action().is_some() {
+            return Some(Err(self.ask_for_wait(wait.clone())));
         }
-        if elapsed < wait.wait.left {
-            return None;
-        }
-        Some(Err(self.wait_timeout(wait, elapsed)))
+        (self.waited(wait) >= wait.wait.left).then(|| Err(self.give_up_wait(wait)))
     }
 
-    /// End a wait before its time is up: `wait_timeout`, with the page as it
-    /// is.
+    /// `wait_timeout`, with the page as it is (its time is up, or it ends
+    /// earlier).
     pub fn give_up_wait(&mut self, wait: &PendingWait) -> AgentError {
-        self.wait_timeout(wait, wait.started.elapsed())
-    }
-
-    /// Replay only: a wait that somebody ended after `time`, without a card
-    /// or what it waited for. The page runs that long; then `wait_timeout`.
-    pub fn wait_out(&mut self, wait: &PendingWait, time: Duration) -> AgentError {
-        self.state.can_ask = false;
-        let until = self.state.js.clock_now_ms() + time.as_millis() as u64;
-        loop {
-            self.settle();
-            if self.state.js.clock_now_ms() >= until {
-                return self.give_up_wait(wait);
-            }
-            self.pass_time();
+        let waited = wait.wait.waited + self.waited(wait);
+        self.end_wait();
+        AgentError::WaitTimeout {
+            waited_ms: waited.as_millis() as u64,
+            observation: Box::new(self.finish_wait(wait)),
         }
     }
 
-    // What the person approved was still on its way when the wait went on.
-    // Where it lands is not the person moving, and when it is refused there
-    // (a redirect to a third site) that is the call's result, as in `answer`.
+    // The time that counts. What the person approved first gets as long to
+    // arrive as a call settles.
+    fn waited(&self, wait: &PendingWait) -> Duration {
+        match self.clock {
+            _ if wait.page.is_none() => {
+                let settle = self.config.settle_timeout;
+                wait.started.elapsed().saturating_sub(settle)
+            }
+            Some(_) if wait.headless => {
+                let now = self.state.js.clock_now_ms();
+                Duration::from_millis(now.saturating_sub(wait.started_clock))
+            }
+            _ => wait.started.elapsed(),
+        }
+    }
+
+    // What the person approved during the wait: the time counts from where
+    // it lands, which isn't the person moving. When a redirect on its way is
+    // refused, that is the call's result, as for an action; what else a page
+    // sends and the gate refuses means nothing to a wait.
     fn follow_approved(&mut self, wait: &mut PendingWait) -> Option<AgentError> {
-        if wait.page.is_some() {
+        if !wait.follows {
             return None;
         }
-        wait.page = self.settled_page();
-        let events = self.state.take_policy_events();
-        // (Before it is over, and on the page it brought, they are about
-        // something else a page did.)
-        let landed = self.state.document_generation() != wait.approved_on;
-        if wait.page.is_none() || landed || !refused(&events) {
+        let mut events = self.state.take_policy_events();
+        events.retain(|event| event.hop);
+        if wait.page.is_none() {
+            wait.page = self.settled_page();
+            if wait.page.is_some() {
+                wait.follows = false;
+                wait.started = Instant::now();
+                wait.started_clock = self.state.js.clock_now_ms();
+            }
+        }
+        if !refused(&events) {
             return None;
         }
         self.end_wait();
         self.finish_action(&wait.call, events).err()
-    }
-
-    fn wait_timeout(&mut self, wait: &PendingWait, elapsed: Duration) -> AgentError {
-        self.end_wait();
-        AgentError::WaitTimeout {
-            waited_ms: (wait.wait.waited + elapsed).as_millis() as u64,
-            observation: Box::new(self.finish_wait(wait)),
-        }
     }
 
     /// The wait `begin_wait` started is over, or its call is gone: nobody
@@ -1078,8 +1088,9 @@ impl AgentBrowser {
         AgentError::ApprovalPending { action }
     }
 
-    // The same for a wait, `elapsed` into it.
-    fn ask_for_wait(&mut self, pending: PendingWait, elapsed: Duration) -> AgentError {
+    // The same for a wait.
+    fn ask_for_wait(&mut self, pending: PendingWait) -> AgentError {
+        let elapsed = self.waited(&pending);
         self.state.can_ask = false;
         let moved = self.left(pending.page.as_ref());
         let PendingWait {
@@ -1204,56 +1215,73 @@ impl AgentBrowser {
     /// waits on, for that answer. A `wait_for` goes on until what it waits
     /// for is there. Refused: `approval_denied` (and the refusal is
     /// remembered).
-    pub fn answer(&mut self, approve: bool) -> Answered {
+    ///
+    /// `within`: the call can't take longer. An approved wait is handed back
+    /// by then.
+    pub fn answer(&mut self, approve: bool, within: Duration) -> Answered {
+        self.answer_in(approve, within, false)
+    }
+
+    fn answer_in(&mut self, approve: bool, within: Duration, headless: bool) -> Answered {
         let mut call = match self.take_question() {
             Ok(call) => call,
             Err(error) => return Answered::Done(Err(error)),
         };
-        let approved_on = self.state.document_generation();
         self.state.take_policy_events();
         self.state.resolve_held(approve);
         // (A refusal ends the call: it asks nothing more.)
         self.state.can_ask = approve;
-        self.settle();
-        self.state.can_ask = false;
-        let events = self.state.take_policy_events();
+        let mut events = self.state.take_policy_events();
         self.approval_went_out = events
             .iter()
             .any(|e| e.decision == PolicyDecision::Approved);
-        // For a wait only what became of the approved navigation counts, as in
-        // `follow_approved`.
-        let on_its_way = self.state.has_pending_navigation();
-        let elsewhere = call.wait.is_some()
-            && self.approval_went_out
-            && (on_its_way || self.state.document_generation() != approved_on);
-        if refused(&events) && !elsewhere {
+        if self.approval_went_out
+            && let Some(wait) = call.wait.take()
+        {
+            let page = self.settled_page();
+            let mut wait = self.pending_wait(call, wait, page);
+            wait.approved = true;
+            wait.follows = true;
+            wait.headless = headless;
+            // As long as a call settles, right here: the page it brings may
+            // be over in a few frames.
+            let began = Instant::now();
+            let result = self.settle_with(|browser| match browser.poll_wait(&mut wait) {
+                Some(result) => Some(Some(result)),
+                None => (began.elapsed() >= within).then_some(None),
+            });
+            return match result.flatten() {
+                Some(result) => Answered::Done(result),
+                None => Answered::Waits(wait),
+            };
+        }
+        self.settle();
+        self.state.can_ask = false;
+        events.extend(self.state.take_policy_events());
+        if refused(&events) {
             // The call's result, whatever the page asked next: what the
             // person approved may not have got through (a redirect to a
             // third site).
             self.drop_question();
         } else if self.state.held_action().is_some() {
             return Answered::Done(Err(self.ask(call)));
-        } else if let Some(wait) = call.wait.take() {
-            let wait = PendingWait {
-                call,
-                wait,
-                // (`None` while it is still on its way.)
-                page: self.settled_page(),
-                approved_on,
-                started: Instant::now(),
-            };
-            if self.condition_holds(wait.condition()) {
-                return Answered::Done(Ok(self.finish_wait(&wait)));
-            }
-            self.state.can_ask = true;
-            return Answered::Waits(wait);
         }
         Answered::Done(self.finish_action(&call, events))
     }
 
+    /// Replay only: approve a wait's question; the window ended that wait
+    /// `time` after what was approved had landed.
+    pub fn approve_for(&mut self, time: Duration) -> Result<Observation, AgentError> {
+        let wait = self.pending_approval.as_mut();
+        if let Some(wait) = wait.and_then(|pending| pending.call.wait.as_mut()) {
+            wait.left = time;
+        }
+        self.resolve_approval(true)
+    }
+
     /// `answer` without a window: a `wait_for` goes on in here.
     pub fn resolve_approval(&mut self, approve: bool) -> Result<Observation, AgentError> {
-        match self.answer(approve) {
+        match self.answer_in(approve, Duration::MAX, true) {
             Answered::Done(result) => result,
             Answered::Waits(wait) => self.wait_on(wait),
         }
@@ -2027,11 +2055,12 @@ impl AgentBrowser {
     /// clock (`settle_timeout`) may cut short. Counting them made any page
     /// slower than ~1.5 s look blank (compat round 3 corpus).
     pub fn settle(&mut self) -> bool {
-        self.settle_until(|_| false)
+        self.settle_with(|_| None::<()>);
+        self.last_settled == Some(true)
     }
 
-    // `settle`, or until `stop` (then `false`).
-    fn settle_until(&mut self, stop: impl Fn(&BrowserState) -> bool) -> bool {
+    // `settle`, unless `each` has something to say after a frame.
+    fn settle_with<T>(&mut self, mut each: impl FnMut(&mut Self) -> Option<T>) -> Option<T> {
         let started = Instant::now();
         let mut quiet = 0;
         let mut frames = 0;
@@ -2042,8 +2071,10 @@ impl AgentBrowser {
                 clock.advance(FRAME_MS);
             }
             self.frame(WindowInput::default());
-            if stop(&self.state) {
-                break;
+            let said = each(self);
+            if said.is_some() {
+                self.last_settled = Some(false);
+                return said;
             }
 
             let navigating = self.state.has_pending_navigation();
@@ -2066,7 +2097,7 @@ impl AgentBrowser {
                 quiet += 1;
                 if quiet >= QUIET_FRAMES {
                     self.last_settled = Some(true);
-                    return true;
+                    return None;
                 }
             } else {
                 quiet = 0;
@@ -2082,7 +2113,7 @@ impl AgentBrowser {
             }
         }
         self.last_settled = Some(false);
-        false
+        None
     }
 }
 

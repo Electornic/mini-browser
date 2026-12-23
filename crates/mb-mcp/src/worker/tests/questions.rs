@@ -68,12 +68,26 @@ fn site(home: String) -> Site {
             let body = match path.as_str() {
                 "/" => home.replace("OTHER", &other),
                 "/auto" => sending_itself(0).replace("OTHER", &other),
-                "/late" => {
+                "/late" | "/busy-late" => {
                     let done = "<p id=p>Working</p><script>setTimeout(function () {\
                         document.getElementById('p').textContent = 'Done'; }, 500);</script>";
                     let page = sending_itself(1_500).replace("OTHER", &other);
-                    page.replace("<p>Thanks</p>", done)
+                    let page = page.replace("<p>Thanks</p>", done);
+                    // (Never quiet.)
+                    let spin = "<i id=s>0</i><script>setInterval(function () {\
+                        var s = document.getElementById('s');\
+                        s.style.color = s.style.color == 'red' ? 'blue' : 'red'; }, 40);</script>";
+                    match path.as_str() {
+                        "/late" => page,
+                        _ => page.replace("<button>", &format!("{spin}<button>")),
+                    }
                 }
+                // What a wait wants, for a moment.
+                "/shown" => sending_itself(0).replace("OTHER", &other),
+                "/forward" => "<html><body><p>Thanks</p><form id=g action='/end'></form><script>\
+                    setTimeout(function () { document.getElementById('g').submit(); }, 40);\
+                    </script></body></html>"
+                    .into(),
                 // Tries again what was refused before, then is done.
                 "/again" | "/again-at-once" => {
                     let done = "<p id=p>Working</p><script>setTimeout(function () {\
@@ -840,7 +854,7 @@ fn a_wait_cut_short_after_an_approval_is_told_and_replays() {
 #[test]
 fn a_step_after_a_wait_cut_short_replays() {
     let path = log_file("after-cut");
-    let site = site(sending_to_late());
+    let site = site(sending_to_late().replace("/late", "/busy-late"));
     let mut worker = open(&site, Some(path.clone()), false);
     let mut reply = wait(&mut worker, "Never", 20_000);
     frames(&mut worker, 10_000, |w| w.waiting().is_some());
@@ -870,14 +884,7 @@ fn an_approved_wait_minds_only_the_approved_page_change() {
     ] {
         let site = site(sending_itself(300).replace("OTHER/later", path));
         let mut worker = open_settling(&site, None, false, settle);
-        let other = site.base.replace("127.0.0.1", "localhost");
-        let refused = mb_page::state::policy::GatedAction {
-            kind: mb_page::state::policy::GatedKind::Submit,
-            method: "POST".into(),
-            target: mb_page::net::Url::parse(&format!("{other}/later")).unwrap(),
-        };
-        let state = worker.browser().state_mut();
-        state.agent_policy.record_denial(&refused);
+        refuse_later(&mut worker, &site);
         let mut reply = wait(&mut worker, "Done", 20_000);
         frames(&mut worker, 10_000, |w| w.waiting().is_some());
         worker.answer(Answer::Approve);
@@ -976,6 +983,59 @@ fn a_wait_is_over_when_its_text_comes_with_a_question() {
     assert!(said.contains("not sent"), "{said}");
     drop(worker);
     replays(path);
+}
+
+#[test]
+fn an_approved_wait_sees_what_a_page_shows_for_a_moment() {
+    for path in ["/shown", "/forward"] {
+        let log = log_file(&path[1..]);
+        let page = sending_itself(300).replace("OTHER/later", path);
+        let site = site(page.replace("Thanks", "Working"));
+        let mut worker = open(&site, Some(log.clone()), false);
+        let mut reply = wait(&mut worker, "Thanks", 5_000);
+        frames(&mut worker, 10_000, |w| w.waiting().is_some());
+        worker.answer(Answer::Approve);
+        frames(&mut worker, 10_000, |w| w.page_wait().is_none());
+        assert_eq!(card(&mut worker, &site), "");
+        let said = text(reply.try_recv().unwrap());
+        assert!(said.starts_with("ok"), "{said}");
+        drop(worker);
+        replays(log);
+    }
+}
+
+/// Refuse `POST OTHER/later`, as if on a card earlier in the session.
+fn refuse_later(worker: &mut Worker, site: &Site) {
+    let other = site.base.replace("127.0.0.1", "localhost");
+    let refused = mb_page::state::policy::GatedAction {
+        kind: mb_page::state::policy::GatedKind::Submit,
+        method: "POST".into(),
+        target: mb_page::net::Url::parse(&format!("{other}/later")).unwrap(),
+    };
+    let state = worker.browser().state_mut();
+    state.agent_policy.record_denial(&refused);
+}
+
+#[test]
+fn an_approved_wait_into_a_frame_minds_only_that() {
+    let site = site(format!(
+        "<html><body>{SEND}<p id=p>Working</p><iframe name=w src='/in'></iframe>\
+             <form id=f method=post action='/signup' target=w></form>\
+             <form id=evil method=post action='OTHER/later'></form><script>\
+             setTimeout(function () {{ send('f'); }}, 300);\
+             setInterval(function () {{ send('evil'); }}, 600);\
+             setTimeout(function () {{ document.getElementById('p').textContent = 'Done'; }}, 4000);\
+             </script></body></html>"
+    ));
+    let mut worker = open(&site, None, false);
+    refuse_later(&mut worker, &site);
+    let mut reply = wait(&mut worker, "Done", 20_000);
+    frames(&mut worker, 10_000, |w| w.waiting().is_some());
+    frames(&mut worker, 400, |_| false);
+    worker.answer(Answer::Approve);
+    frames(&mut worker, 10_000, |w| w.page_wait().is_none());
+    let said = text(reply.try_recv().unwrap());
+    assert!(said.starts_with("ok"), "{said}");
 }
 
 #[test]

@@ -109,6 +109,8 @@ pub enum PolicyDecision {
 pub struct PolicyEvent {
     pub action: GatedAction,
     pub decision: PolicyDecision,
+    /// About a redirect on the way, not about what a page started.
+    pub hop: bool,
 }
 
 /// A site the person (or `--allow-origin`) names, as the `scheme://host[:port]`
@@ -212,7 +214,11 @@ impl HopGuard {
         }
         let allowed = matches!(decision, PolicyDecision::Allowed | PolicyDecision::Approved);
         if decision != PolicyDecision::Allowed {
-            self.events.push(PolicyEvent { action, decision });
+            self.events.push(PolicyEvent {
+                action,
+                decision,
+                hop: true,
+            });
         }
         allowed
     }
