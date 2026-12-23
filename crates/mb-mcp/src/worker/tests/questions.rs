@@ -1978,3 +1978,78 @@ fn what_a_start_page_that_leaves_did_not_send_is_told() {
     );
     assert!(!page(&mut worker).contains("not sent"));
 }
+
+#[test]
+fn what_a_start_page_did_not_send_is_told_once_and_not_after_it_was_sent() {
+    // The page `--start-url` opens saves something and goes on to `/next`,
+    // which has a form for the same address. (`again`: it sends that one by
+    // itself later, too. Else the person presses its button.)
+    let mut out = String::new();
+    for again in [false, true] {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let posts = Arc::new(Mutex::new(0));
+        let count = posts.clone();
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                let mut request = [0; 4096];
+                let read = stream.read(&mut request).unwrap_or(0);
+                let request = String::from_utf8_lossy(&request[..read]).to_string();
+                let send = "document.getElementById('g').submit();";
+                let body = if request.starts_with("POST") {
+                    *count.lock().unwrap() += 1;
+                    "<p>Saved</p>".to_string()
+                } else if request.starts_with("GET /next") {
+                    let own = if again {
+                        "setTimeout(function () { document.getElementById('g').submit(); }, 1500);"
+                    } else {
+                        ""
+                    };
+                    format!(
+                        "<form id=g method=post action='/save'><button>Save</button></form><script>{own}</script>"
+                    )
+                } else {
+                    format!(
+                        "<form id=g method=post action='/save'></form><a id=a href='/next'></a><script>{send} \
+                             setTimeout(function () {{ document.getElementById('a').click(); }}, 50);</script>"
+                    )
+                };
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n<html><body>{body}</body></html>",
+                    body.len() + 26
+                );
+            }
+        });
+        let site = Site {
+            base,
+            seen: Arc::default(),
+        };
+        let mut worker = open(&site, None, true);
+        if !again {
+            let boxes = worker.browser().element_boxes();
+            let save = boxes
+                .into_iter()
+                .find(|e| e.rect.height > 10.0)
+                .unwrap()
+                .rect;
+            let at = (save.x + 5.0, save.y + 5.0 + mb_page::chrome::CHROME_HEIGHT);
+            for pressed in [false, true, false] {
+                worker.browser().human_frame(&WindowInput {
+                    mouse_position: Some(at),
+                    left_mouse_pressed: pressed,
+                    left_mouse_held: pressed,
+                    ..WindowInput::default()
+                });
+            }
+        }
+        frames(&mut worker, 1_800, |_| false);
+        assert_eq!(*posts.lock().unwrap(), usize::from(!again));
+        let seen = page(&mut worker);
+        let told = seen.matches("dialog: not sent \"POST").count();
+        if told != usize::from(again) {
+            out += &format!("again={again}: told {told} times\n{seen}\n");
+        }
+    }
+    assert!(out.is_empty(), "\n{out}");
+}
