@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use cosmic_text::{Buffer, CacheKey, FontSystem, Metrics, Shaping, SwashCache, SwashContent};
+use cosmic_text::{Buffer, CacheKey, FontSystem, Metrics, SwashCache, SwashContent};
 
 use super::CanvasStore;
 use super::PaintSlot;
@@ -405,12 +405,17 @@ fn shape(text: &str, style: &TextStyle, rtl: bool, colors: &mut ColorGlyphs) -> 
             },
         });
     }
-    let font = font_names::find(&fonts, style.font.family.as_deref(), style.font.weight);
-    let run = |fonts: &mut FontSystem, text: &str| {
+    let run = |fonts: &mut FontSystem, text: &str, want: bool| {
+        let text = &*one_paragraph(text);
+        let family = style.font.family.as_deref();
+        let runs = font_names::runs(fonts, family, style.font.weight, text);
+        if want {
+            runs.want();
+        }
         let mut buffer = Buffer::new(fonts, Metrics::new(size, size * 1.2));
         let mut buffer = buffer.borrow_with(fonts);
         buffer.set_size(None, None);
-        buffer.set_text(&one_paragraph(text), &font.attrs(), Shaping::Advanced, None);
+        runs.set_text(&mut buffer, text);
         buffer.shape_until_scroll(true);
         let glyphs: Vec<cosmic_text::LayoutGlyph> = buffer
             .layout_runs()
@@ -422,10 +427,10 @@ fn shape(text: &str, style: &TextStyle, rtl: bool, colors: &mut ColorGlyphs) -> 
     let word = f64::from(style.word_spacing.of(&style.font));
     let mark = direction_mark(text, rtl);
     let text = &format!("{mark}{text}");
-    let mut laid = run(&mut fonts, text);
+    let mut laid = run(&mut fonts, text, true);
     laid.retain(|glyph| glyph.start >= mark.len());
     laid.sort_by(|a, b| a.x.total_cmp(&b.x));
-    let face = run(&mut fonts, "x")
+    let face = run(&mut fonts, "x", false)
         .first()
         .and_then(|glyph| face_of(&mut fonts, glyph))
         .unwrap_or(Face {

@@ -27,6 +27,7 @@ pub(crate) use mb_style::{css, style};
 
 pub mod canvas2d;
 pub mod chrome;
+mod font_chars;
 mod font_names;
 pub mod font_system;
 pub mod image_source;

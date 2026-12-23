@@ -407,8 +407,33 @@ fn hold_sorted(asked: &Asked) -> String {
 fn file(ems: u16) -> Vec<u8> {
     match font(ems).file {
         FontFile::Bytes(data) => data.to_vec(),
-        FontFile::Machine(_) => unreachable!(),
+        FontFile::Machine(_) | FontFile::Unasked(_) => unreachable!(),
     }
+}
+
+/// [`file`], but the character is `ch`.
+fn file_of(ch: char, ems: u16) -> Vec<u8> {
+    let mut data = file(ems);
+    let old = 0xfbee5_u32.to_be_bytes().repeat(2);
+    let at = data.windows(8).position(|bytes| bytes == old).unwrap();
+    data[at..at + 8].copy_from_slice(&u32::from(ch).to_be_bytes().repeat(2));
+    data
+}
+
+/// A page with `css` and an inline `<p id=s>` of `text` at 40px in `family`.
+fn text_page(css: &str, family: &str, text: &str) -> Vec<u8> {
+    format!(
+        "<html><head><style>{css} #s {{ font: 40px {family}; display: inline-block }}</style>\
+         </head><body style='margin:0'><p id=s>{text}</p></body></html>"
+    )
+    .into_bytes()
+}
+
+/// How many ems wide `#s` is in the next frame.
+fn ems(browser: &mut BrowserState) -> f32 {
+    frame(browser);
+    let width = "'' + document.getElementById('s').getBoundingClientRect().width";
+    read(browser, width).parse::<f32>().unwrap() / 40.0
 }
 
 fn visit(url: &str, progressive: bool, system_fonts: bool) -> BrowserState {
@@ -826,4 +851,135 @@ fn bold_text_in_a_local_font_is_in_the_bold_one_of_the_machine() {
             "{weight}"
         );
     }
+}
+
+#[test]
+fn a_character_is_in_the_first_font_that_has_it() {
+    let _turn = turn();
+    let css = "@font-face{font-family:A;src:url(a.ttf)} @font-face{font-family:B;src:url(b.ttf)}";
+    let (site, ..) = serve(vec![
+        ("/", text_page(css, "A, B, monospace", "abab")),
+        ("/turned", text_page(css, "B, A", "abab")),
+        ("/more", text_page(css, "A, B, monospace", "axb")),
+        ("/x", text_page(css, "monospace", "x")),
+        ("/a.ttf", file_of('a', 2)),
+        ("/b.ttf", file_of('b', 3)),
+    ]);
+    let width = |path: &str| ems(&mut visit(&format!("{site}{path}"), false, true));
+    assert_eq!(width("/"), 10.0);
+    assert_eq!(width("/turned"), 10.0);
+    // One that neither has is in the font it is in alone.
+    let x = width("/x");
+    assert!(x > 0.0 && x < 1.0, "{x}");
+    assert!((width("/more") - (5.0 + x)).abs() < 0.05);
+}
+
+const IN_PARTS: &str = "\
+    @font-face{font-family:A;src:url(a.ttf);unicode-range:U+61}\
+    @font-face{font-family:A;src:url(b.ttf);unicode-range:U+62, U+7000-7fff}\
+    @font-face{font-family:A;src:url(c.ttf);unicode-range:U+63}";
+
+fn parts(page: Vec<u8>) -> Vec<(&'static str, Vec<u8>)> {
+    vec![
+        ("/", page),
+        ("/a.ttf", file_of('a', 2)),
+        ("/b.ttf", file_of('b', 3)),
+        ("/c.ttf", file_of('c', 4)),
+    ]
+}
+
+#[test]
+fn only_the_parts_of_a_font_that_text_needs_are_asked_for() {
+    let _turn = turn();
+    let (site, asked, _) = serve(parts(text_page(IN_PARTS, "A", "ab")));
+    let mut browser = visit(&format!("{site}/"), false, true);
+    assert_eq!(hold_sorted(&asked), "/");
+    assert_eq!(ems(&mut browser), 5.0);
+    assert_eq!(hold_sorted(&asked), "/a.ttf /b.ttf");
+    let add = "document.getElementById('s').textContent = 'abc'";
+    read(&mut browser, add);
+    assert_eq!(ems(&mut browser), 9.0);
+    assert_eq!(hold_sorted(&asked), "/c.ttf");
+    frame(&mut browser);
+    assert_eq!(hold_sorted(&asked), "");
+
+    // Again, when its text has been measured without the parts before.
+    let mut again = visit(&format!("{site}/"), false, true);
+    assert_eq!(ems(&mut again), 5.0);
+    assert_eq!(hold_sorted(&asked), "/ /a.ttf /b.ttf");
+}
+
+#[test]
+fn a_font_is_only_for_the_characters_its_rule_names() {
+    let _turn = turn();
+    // Each file has more than its rule says, or less.
+    let css = "\
+        @font-face{font-family:A;src:url(first.ttf);unicode-range:U+61}\
+        @font-face{font-family:A;src:url(empty.ttf);unicode-range:U+61}\
+        @font-face{font-family:A;src:url(gone.ttf);unicode-range:U+61}\
+        @font-face{font-family:A;src:url(b.ttf);unicode-range:U+63}\
+        @font-face{font-family:A;src:url(bold.ttf);unicode-range:U+61;font-weight:700}";
+    let (site, asked, _) = serve(vec![
+        ("/", text_page(css, "A, monospace", "a")),
+        ("/b", text_page(css, "A, monospace", "b")),
+        ("/first.ttf", file_of('a', 2)),
+        ("/empty.ttf", file_of('z', 3)),
+        ("/b.ttf", file_of('b', 4)),
+        ("/bold.ttf", file_of('a', 5)),
+    ]);
+    // The last rule counts, then the ones before it.
+    let mut browser = visit(&format!("{site}/"), false, true);
+    assert_eq!(ems(&mut browser), 2.0);
+    assert_eq!(hold_sorted(&asked), "/ /empty.ttf /first.ttf /gone.ttf");
+    let mut browser = visit(&format!("{site}/b"), false, true);
+    assert!(ems(&mut browser) < 1.0);
+    assert_eq!(hold_sorted(&asked), "/b");
+}
+
+#[test]
+fn text_that_is_no_element_s_asks_for_its_parts_too() {
+    let _turn = turn();
+    let page = format!(
+        "<html><head><style>{IN_PARTS} i::before {{ font: 40px A; content: 'a' }} input {{ font: 40px A }}\
+         </style></head><body><i></i><input value=b><script>\
+         var x = document.createElement('canvas').getContext('2d'); x.font = '40px A';\
+         x.measureText('c')</script>"
+    );
+    let (site, asked, _) = serve(parts(page.into_bytes()));
+    let mut browser = visit(&format!("{site}/"), false, true);
+    let list = browser.display_list(800, 600, &WindowInput::default());
+    assert_eq!(hold_sorted(&asked), "/ /a.ttf /c.ttf");
+    // What a field holds is measured when it is painted. The window is told
+    // to look again.
+    rasterize(&list, 800, 600);
+    assert!(browser.next_frame_delay(0).unwrap().as_millis() <= 16);
+    frame(&mut browser);
+    assert_eq!(hold_sorted(&asked), "/b.ttf");
+    let width = "'' + x.measureText('c').width";
+    assert_eq!(read(&mut browser, width), "160");
+}
+
+#[test]
+fn a_window_goes_on_drawing_while_a_part_is_on_its_way() {
+    let _turn = turn();
+    let css = "@font-face{font-family:A;src:url(a.ttf?slow);unicode-range:U+61}";
+    let (site, asked, release) = serve(vec![
+        ("/", text_page(css, "A", "a")),
+        ("/a.ttf?slow", file_of('a', 2)),
+    ]);
+    let mut browser = visit(&format!("{site}/"), true, true);
+    let started = std::time::Instant::now();
+    let mut asked_for = String::new();
+    while !asked_for.contains("slow") {
+        assert!(started.elapsed().as_secs() < 10);
+        assert!(ems(&mut browser) < 2.0);
+        asked_for += &hold_sorted(&asked);
+    }
+    assert!(browser.next_frame_delay(0).unwrap().as_millis() <= 16);
+    release.send(()).unwrap();
+    while ems(&mut browser) != 2.0 {
+        assert!(started.elapsed().as_secs() < 10);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!(hold_sorted(&asked), "");
 }

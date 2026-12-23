@@ -31,6 +31,7 @@
 │   - palette          디자인 토큰 (역할 색·중립색·글자 폭 헬퍼, LIGHT/DARK 두 벌 + 스레드별 테마) — 크롬과 mb-mcp 오버레이가 공유
 │   - view             DocumentView 빌더 + hit-testing (per-frame entry) + `scroll_plan`/`scroll_plan_from`(5차 P2·1c — 스크롤 상자 굴리기 계획, probe 와 클릭이 공유) + `ScrollState`·`apply_scroll`(5차 1c — 요소 스크롤 오프셋, 캐시 밖 프레임 입력; 4b — 페이지 스크롤·뷰포트도 담아 `fixed`/`sticky` 핀을 옮김)
 │   - font_system      shared FontSystem + SwashCache OnceLock 슬롯
+│   - font_names       `font-family` 목록 → 글자마다 쓸 글꼴 (`font_chars` = 파일에 있는 글자)
 │   - input            WindowInput 데이터 + edit_line(주소창·대화상자 공용 한 줄 편집) (winit driver 는 mb-shell)
 │   - pub(crate) use mb_dom::{dom, resource, url} + mb_style::{css, style} 로 짧은 경로 보존
 │

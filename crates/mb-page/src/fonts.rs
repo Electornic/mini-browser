@@ -100,15 +100,19 @@ fn absolute(url: &str, base: Option<&Url>) -> Option<String> {
 /// The font of each rule, as far as `files` has it: a rule tries its sources
 /// in order and goes on past one that isn't there. `machine`: look for
 /// `local()` names among the machine's fonts. `ask` is given each address that
-/// `files` doesn't have, and says whether it is on its way.
+/// `files` doesn't have, and says whether it is on its way. For a rule with a
+/// `unicode-range` that is only when text has a character of it, which is when
+/// its address is one of the `wanted`.
 pub(crate) fn choose(
     rules: &[FontRule],
     files: &FontFiles,
     machine: bool,
+    wanted: &HashSet<Arc<str>>,
     mut ask: impl FnMut(&str) -> bool,
 ) -> Vec<PageFont> {
     let mut fonts = Vec::new();
     for FontRule { face, sources } in rules {
+        let in_parts = !face.range.is_empty();
         for source in sources {
             let file = match source {
                 Source::Local(name) => machine
@@ -116,6 +120,14 @@ pub(crate) fn choose(
                     .flatten(),
                 Source::File(url) => match files.by_address.get(url) {
                     Some(file) => file.clone().map(FontFile::Bytes),
+                    // It stays in the set while it is on its way: when it
+                    // comes is soon enough to lay the page out again.
+                    None if in_parts
+                        && !css::is_data_url(url)
+                        && (!wanted.contains(url.as_str()) || ask(url)) =>
+                    {
+                        Some(FontFile::Unasked(url.as_str().into()))
+                    }
                     None if ask(url) => break,
                     None => None,
                 },
@@ -163,7 +175,9 @@ pub(crate) fn load_page_fonts(
     loop {
         let mut missing = HashSet::new();
         let left = MAX_FONTS - files.by_address.len();
-        let fonts = choose(&rules, &files, machine, |url| {
+        // Which characters the text has is for its layout to say.
+        let wanted = HashSet::new();
+        let fonts = choose(&rules, &files, machine, &wanted, |url| {
             missing.contains(url) || missing.len() < left && missing.insert(url.to_string())
         });
         files.waited = started.elapsed();

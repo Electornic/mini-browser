@@ -607,7 +607,7 @@ impl BrowserState {
         if (self.pending_images.is_some()
             || self.js.has_downloads()
             || self.frames.loading()
-            || self.font_loads.loading())
+            || self.waits_for_fonts())
             && !self.session.wake().is_set()
         {
             sooner(Duration::from_millis(16));

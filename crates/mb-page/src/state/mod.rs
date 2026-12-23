@@ -641,7 +641,7 @@ impl BrowserState {
         self.parsed_stylesheets = Vec::new();
         self.sheet_list.clear();
         self.inline_style_revision = None;
-        self.font_loads = fonts::FontLoads::after(&mut self.font_files);
+        self.font_loads = self.font_loads.next(&mut self.font_files);
         if self.font_files.document.is_none() {
             self.font_files.document = self.current_url.clone();
         }
@@ -852,8 +852,12 @@ impl BrowserState {
         // press/release cycle naturally produces two cache misses.
         let active = input.left_mouse_held && self.hovered_node.is_some();
         let mut document_view = self.build_or_reuse_view(viewport_width, viewport_height, active);
-        // The build is what finds new `@font-face` rules.
-        if self.load_added_fonts(viewport_width, viewport_height) {
+        // The build is what finds new `@font-face` rules, and the characters
+        // that need one. A font without a glyph for one leads to the next.
+        for _ in 0..fonts::MAX_FONT_ROUNDS {
+            if !self.load_added_fonts(viewport_width, viewport_height) {
+                break;
+            }
             document_view = self.build_or_reuse_view(viewport_width, viewport_height, active);
         }
         let document = self.document_generation();
