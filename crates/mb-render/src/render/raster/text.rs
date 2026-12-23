@@ -267,7 +267,8 @@ fn measure_with_cosmic(
 ///
 /// A line ends after a hyphen before a digit too, where it is no minus sign
 /// (`2026-12-23`, `010-1234-5678`): browsers break there, UAX #14, which
-/// cosmic-text goes by, doesn't.
+/// cosmic-text goes by, doesn't. So does one at a syllable of a text without
+/// spaces between words (`starts_a_syllable`).
 pub fn wrap_line_starts(
     text: &str,
     font_size: f32,
@@ -304,12 +305,12 @@ pub fn wrap_line_starts(
         buffer.set_wrap(cosmic_text::Wrap::Word);
     }
     let attrs = font.attrs();
-    let hyphens = shape_rows(&mut buffer, text, &attrs, Some(width.max(0.0)));
+    let breaks = shape_rows(&mut buffer, text, &attrs, Some(width.max(0.0)));
     // Where a place in the text shaped is in `text`.
     let in_text = |at: usize| {
         let mut added = 0;
-        for &hyphen in &hyphens {
-            if at <= hyphen + added {
+        for &place in &breaks {
+            if at <= place + added {
                 break;
             }
             added += ZERO_WIDTH_SPACE.len_utf8();
@@ -341,8 +342,8 @@ pub fn wrap_line_starts(
 }
 
 /// Shapes `text` into rows `wrap_width` wide (one for each of its paragraphs
-/// without it). Gives back the hyphens rows may end after beside where the
-/// shaper breaks them: it saw a zero-width space after each.
+/// without it). Gives back the places a row may end at beside where
+/// the shaper ends one ([`breaks_of_ours`]): it saw a zero-width space at each.
 fn shape_rows(
     buffer: &mut cosmic_text::BorrowedWithFontSystem<'_, Buffer>,
     text: &str,
@@ -350,30 +351,30 @@ fn shape_rows(
     wrap_width: Option<f32>,
 ) -> Vec<usize> {
     let limit = wrap_width.map(wrap_limit);
-    let mut hyphens = match limit {
-        Some(_) => breaks_after_hyphens(text),
+    let mut breaks = match limit {
+        Some(_) => breaks_of_ours(text),
         None => Vec::new(),
     };
-    if !hyphens.is_empty() {
+    if !breaks.is_empty() {
         // Shaped in parts the text can be a little wider than in one: where
         // it fits as it is, it stays so.
         buffer.set_size(None, None);
         buffer.set_text(&one_paragraph(text), attrs, Shaping::Advanced, None);
         buffer.shape_until_scroll(true);
         if buffer.layout_runs().all(|run| Some(run.line_w) <= limit) {
-            hyphens.clear();
+            breaks.clear();
         }
     }
     buffer.set_size(limit, None);
     let shaped = one_paragraph(text);
     buffer.set_text(
-        &with_breaks(&shaped, &hyphens),
+        &with_breaks(&shaped, &breaks),
         attrs,
         Shaping::Advanced,
         None,
     );
     buffer.shape_until_scroll(true);
-    hyphens
+    breaks
 }
 
 /// `text` with a zero-width space at each of `places`.
@@ -390,13 +391,56 @@ fn with_breaks<'t>(text: &'t str, places: &[usize]) -> Cow<'t, str> {
 
 const ZERO_WIDTH_SPACE: char = '\u{200b}';
 
-/// Where `text` goes on with a digit after a hyphen that a letter or digit is
-/// before.
-fn breaks_after_hyphens(text: &str) -> Vec<usize> {
+/// Where a row of `text` may end beside where the shaper ends one, in order.
+fn breaks_of_ours(text: &str) -> Vec<usize> {
     let of = text.as_bytes().windows(3).enumerate();
-    of.filter(|(_, w)| w[0].is_ascii_alphanumeric() && w[1] == b'-' && w[2].is_ascii_digit())
+    let mut places: Vec<usize> = of
+        .filter(|(_, w)| w[0].is_ascii_alphanumeric() && w[1] == b'-' && w[2].is_ascii_digit())
+        // (After a hyphen that a letter or digit is before.)
         .map(|(at, _)| at + 2)
-        .collect()
+        .collect();
+    if !text.is_ascii() {
+        let mut before = None;
+        let mut chars = text.char_indices().peekable();
+        while let Some((at, c)) = chars.next() {
+            let next = chars.peek().map(|(_, next)| *next);
+            if before.is_some_and(|before| starts_a_syllable(before, c, next)) {
+                places.push(at);
+            }
+            before = Some(c);
+        }
+        places.sort_unstable();
+    }
+    places
+}
+
+/// Whether a syllable starts at `c` in the middle of a Thai, Lao, Khmer or
+/// Burmese text. They have no spaces between words, and the shaper no
+/// dictionary to find them (UAX #14, class SA): it takes a whole clause for
+/// a word. A row may end at any syllable, about: never inside a cluster.
+fn starts_a_syllable(before: char, c: char, next: Option<char>) -> bool {
+    let (before, c) = (u32::from(before), u32::from(c));
+    let next = next.map_or(0, u32::from);
+    match c {
+        // Lao is laid out as Thai is. A vowel written first holds on to its
+        // consonant, one that isn't said to what is before it.
+        0x0E01..=0x0EFF => {
+            let place = |c: u32| c & 0x7F;
+            matches!(place(c), 0x01..=0x2E | 0x40..=0x44 | 0x5C..=0x5F)
+                && before & !0x7F == c & !0x7F
+                && !matches!(place(before), 0x40..=0x44)
+                && !(next & !0x7F == c & !0x7F && place(next) == 0x4C)
+        }
+        // A consonant under another (coeng).
+        0x1780..=0x17B3 => matches!(before, 0x1780..=0x17FF) && before != 0x17D2,
+        // One under another (virama) or at the end of a syllable (asat).
+        0x1000..=0x102A | 0x103F | 0x1050..=0x1055 => {
+            matches!(before, 0x1000..=0x109F)
+                && before != 0x1039
+                && !matches!(next, 0x1039 | 0x103A)
+        }
+        _ => false,
+    }
 }
 
 #[derive(Hash, PartialEq, Eq, Clone)]
@@ -643,8 +687,8 @@ fn shape_run(
     // glyphs land on the same lines layout reserved space for. `None` means
     // the caller wants the whole string as one unwrapped line (chrome,
     // single-line input values).
-    let hyphens = shape_rows(&mut bw, &text.text, &font.attrs(), text.wrap_width);
-    let shaped = with_breaks(&text.text, &hyphens);
+    let breaks = shape_rows(&mut bw, &text.text, &font.attrs(), text.wrap_width);
+    let shaped = with_breaks(&text.text, &breaks);
 
     let mut out = Vec::new();
     for (row, run) in bw.layout_runs().enumerate() {
@@ -652,7 +696,7 @@ fn shape_run(
             let first = shaped.get(glyph.start..).and_then(|t| t.chars().next());
             if first.is_some_and(|ch| {
                 skips_missing_glyph(glyph.glyph_id, ch)
-                    || ch == ZERO_WIDTH_SPACE && !hyphens.is_empty()
+                    || ch == ZERO_WIDTH_SPACE && !breaks.is_empty()
             }) {
                 continue;
             }

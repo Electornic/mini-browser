@@ -3244,6 +3244,36 @@ fn a_column_needs_the_widest_item_of_what_wraps_in_it() {
     }
 }
 
+/// Thai, Lao, Khmer and Burmese have no spaces between words: a row ends at
+/// any syllable of theirs, never before a mark or a letter under another.
+#[test]
+fn text_without_spaces_between_words_wraps_at_its_syllables() {
+    for text in [
+        "มนุษย์ทั้งหลายเกิดมามีอิสระและเสมอภาคกันในเกียรติศักดิ์",
+        "ມະນຸດທຸກຄົນເກີດມາມີກຽດສັກສີ",
+        "មនុស្សទាំងអស់កើតមកមានសេរីភាពនិងភាពស្មើៗគ្នា",
+        "လူတိုင်းသည်တူညီလွတ်လပ်သောဂုဏ်သိက္ခာဖြင့်",
+    ] {
+        let html = format!(
+            "<div style=\"width: 320px; display: grid; grid-template-columns: 1fr 1fr\"><div id=a>{text}</div><div id=b>Second</div></div>"
+        );
+        for layout in both_ways(&html, "") {
+            assert!(close(rects(&layout, "a")[0].width, 160.0), "{text}");
+            let rows = texts(&layout);
+            let rows: Vec<_> = rows.iter().filter(|(_, r)| r.x < 160.0).collect();
+            assert!(rows.len() > 1, "{text}");
+            for (row, rect) in rows {
+                assert!(right(*rect) <= 160.01, "{row}");
+                let first = row.chars().next().unwrap();
+                assert!(
+                    !matches!(first, '\u{e30}'..='\u{e3a}' | '\u{e45}'..='\u{e4e}' | '\u{eb0}'..='\u{ebc}' | '\u{ec8}'..='\u{ecd}' | '\u{17b4}'..='\u{17d3}' | '\u{102b}'..='\u{103e}'),
+                    "{row}"
+                );
+            }
+        }
+    }
+}
+
 /// A field in a row that wraps needs its own width, not the one it has here
 /// by default.
 #[test]
