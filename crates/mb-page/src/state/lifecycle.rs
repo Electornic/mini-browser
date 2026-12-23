@@ -310,6 +310,7 @@ impl BrowserState {
         self.pending_navigation = Some(PendingNavigation {
             kind: PendingKind::Navigate { error_title },
             address,
+            bar: self.address_input.clone(),
             receiver,
         });
         self.set_status("loading…", crate::palette::Tone::Muted);
@@ -374,6 +375,7 @@ impl BrowserState {
         self.pending_navigation = Some(PendingNavigation {
             kind: PendingKind::Refresh,
             address: url.to_string(),
+            bar: self.address_input.clone(),
             receiver,
         });
         self.set_status("loading…", crate::palette::Tone::Muted);
@@ -390,6 +392,11 @@ impl BrowserState {
             return;
         };
         let address = pending.address.clone();
+        // What a person typed since: a load that fails leaves it in the bar.
+        // (A script changes the bar to the page's own address.)
+        let own = self.current_url.as_ref().map(|url| url.to_string());
+        let typed = Some(self.address_input.clone())
+            .filter(|bar| *bar != pending.bar && Some(bar) != own.as_ref());
         let result = match pending.receiver.try_recv() {
             Ok(result) => result,
             Err(mpsc::TryRecvError::Empty) => return,
@@ -397,6 +404,7 @@ impl BrowserState {
                 self.pending_navigation = None;
                 let error = Err("worker disconnected".into());
                 self.land_load(error, "refresh failed", &address, Landing::Replace);
+                self.address_input = typed.unwrap_or(address);
                 return;
             }
         };
@@ -419,11 +427,15 @@ impl BrowserState {
                 return;
             }
         };
+        let failed = result.is_err();
         match kind {
             PendingKind::Refresh => self.commit_refresh(result, &address),
             PendingKind::Navigate { error_title } => {
                 self.commit_navigate(result, error_title, &address)
             }
+        }
+        if let Some(typed) = typed.filter(|_| failed) {
+            self.address_input = typed;
         }
     }
 
@@ -496,16 +508,11 @@ impl BrowserState {
                 (self.error_entry(error_title, &error, address), None)
             }
         };
-        // What a person is typing is not lost to a load that failed.
-        let typed = (!loaded_ok && self.address_bar_focused).then(|| self.address_input.clone());
         // The deferred images are the new document's (`js/images.rs`).
         self.expected_images = deferred.images.iter().map(|u| u.to_string()).collect();
         match landing {
             Landing::Push => self.commit_navigation(entry),
             Landing::Replace => self.restore_entry(entry),
-        }
-        if let Some(typed) = typed {
-            self.address_input = typed;
         }
         // Favicon is owned by `BrowserState` rather than `HistoryEntry`
         // for now — back/forward does not restore the icon. Set after the

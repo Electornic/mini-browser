@@ -36,8 +36,8 @@ impl BrowserState {
 
     pub(super) fn restore_entry(&mut self, entry: HistoryEntry) {
         self.address_input = entry.address_input;
-        self.failed_address =
-            is_error_document(&entry.document_html).then(|| self.address_input.clone());
+        let failed = entry.current_url.is_none() && is_error_document(&entry.document_html);
+        self.failed_address = failed.then(|| self.address_input.clone());
         // Set the URL before install_document so the new JsRuntime's
         // `location` accessors observe the restored page's URL on the
         // very first script execution rather than the stale previous

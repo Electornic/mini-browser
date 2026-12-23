@@ -241,6 +241,24 @@ fn an_error_page_is_named_by_what_failed_also_when_it_is_back() {
 
 #[test]
 fn a_failed_load_is_named_by_what_was_asked_for_not_by_what_is_typed() {
+    let nothing = WindowInput::default();
+    let enter = WindowInput {
+        enter_pressed: true,
+        ..WindowInput::default()
+    };
+    let click = WindowInput {
+        mouse_position: Some((300.0, 400.0)),
+        left_mouse_pressed: true,
+        left_mouse_held: true,
+        ..WindowInput::default()
+    };
+    // Whatever takes the keys out of the address bar.
+    for then in [nothing, enter, click] {
+        type_while_a_load_fails(then);
+    }
+}
+
+fn type_while_a_load_fails(then: WindowInput) {
     // Answers nothing, and hangs up when told to.
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}/", listener.local_addr().unwrap());
@@ -253,6 +271,7 @@ fn a_failed_load_is_named_by_what_was_asked_for_not_by_what_is_typed() {
     };
     shell.input(typing(""), &mut |_| {});
     shell.input(typing("http://other.test/"), &mut |_| {});
+    shell.input(then, &mut |_| {});
     drop(listener);
     let failed = (0..400).any(|_| {
         std::thread::sleep(Duration::from_millis(5));
