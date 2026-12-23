@@ -965,8 +965,12 @@ fn a_word_in_two_fonts_still_runs_right_to_left() {
         @font-face{font-family:A;src:url(a.ttf)}\
         @font-face{font-family:B;src:url(b.ttf)}\
         #s{direction:rtl}";
-    let (site, ..) = serve(vec![
+    let parts = "\
+        @font-face{font-family:A;src:url(a.ttf);unicode-range:U+5D0}\
+        @font-face{font-family:A;src:url(b.ttf);unicode-range:U+5E9}";
+    let (site, asked, _) = serve(vec![
         ("/", text_page(css, "A, B", "&#x5e9;.")),
+        ("/parts", text_page(parts, "A", "&#x5d0;&#x5e9;")),
         ("/a.ttf", file_of('.', 3)),
         ("/b.ttf", file_of('\u{5e9}', 3)),
     ]);
@@ -979,6 +983,10 @@ fn a_word_in_two_fonts_still_runs_right_to_left() {
         .filter(|x| (4..44).any(|y| pixel(*x, y) != pixel(700, y)))
         .collect();
     assert!(!ink.is_empty() && *ink.last().unwrap() < 100, "{ink:?}");
+    // All of its letters ask for their parts, not only the first.
+    hold_sorted(&asked);
+    frame(&mut visit(&format!("{site}/parts"), false, true));
+    assert_eq!(hold_sorted(&asked), "/a.ttf /b.ttf /parts");
 }
 
 #[test]
