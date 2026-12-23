@@ -1,6 +1,6 @@
 # WPT reftest 러너 — 화면이 맞게 그려졌나를 숫자로
 
-> 상태: **0단계(엔진 수리)·1단계(러너)·출발선 완료(2026-12-19, 라벨 `wpt-base`)**. 기대 결과의 현재 라벨은 **`shrink-27`**(66.6% — 아래 "줄 앞뒤 공백을 뺀 폭"). 근거는 메인 세션의 조사(2026-12-19, "화면 완성도 테스트 방안")와 그 시험 러너 — 테스트는 새로 쓰지 않고 [WPT](https://github.com/web-platform-tests/wpt) reftest 를 가져다 쓰고, 우리는 돌리는 작은 러너만 만든다(Servo·Ladybird·Blitz 와 같은 길).
+> 상태: **0단계(엔진 수리)·1단계(러너)·출발선 완료(2026-12-19, 라벨 `wpt-base`)**. 기대 결과의 현재 라벨은 **`shrink-28`**(67.0% — 아래 "줄 앞뒤 공백을 뺀 폭"). 근거는 메인 세션의 조사(2026-12-19, "화면 완성도 테스트 방안")와 그 시험 러너 — 테스트는 새로 쓰지 않고 [WPT](https://github.com/web-platform-tests/wpt) reftest 를 가져다 쓰고, 우리는 돌리는 작은 러너만 만든다(Servo·Ladybird·Blitz 와 같은 길).
 
 ## 왜
 
@@ -378,13 +378,21 @@ scripts/wpt-canvas.sh update <라벨>      # → scripts/wpt-canvas-expectations
 
 캔버스가 들어온 main(1,211)에 합친 뒤(`iframe-9`): **1,222**, 새로 깨짐 0. float·표 칸이 들어온 main(1,305)에 합친 뒤(`iframe-10`): **1,316**, 새로 깨짐 0.
 
+## 글자 0.1em — `font-baseline` (2026-12-23, 클라우드 리눅스)
+
+모든 글자가 0.1em(줄 높이가 1보다 작으면 더) 낮던 것을 고쳤다([font-family.md](font-family.md) 2단계). 시험과 정답의 글자가 같이 올라가서 이것만으로는 숫자가 거의 안 오른다. 글꼴 이름을 켜는 4단계에서 드러난다(−19 가 +28 이 되는 데 드는 두 고침 중 하나).
+
+**1,325**, 새로 통과 9: `anonymous-block`, `anonymous-flex-item-001`–`006`, `flexbox-baseline-single-item-001b`, `flexbox_quirks_body`. 새로 깨짐 0. 모두 flex 상자에 태그 없이 바로 든 글자를 보통 글자와 견주는 것이다. 바로 든 글자의 상자가 글자 크기 하나에서 글자 줄 높이가 되어 둘이 같은 자리에 온다.
+
+남은 것: 바로 든 글자의 상자는 줄 높이 전체가 아니라 글자 줄(글자 크기의 1.2배) 높이다. 줄 높이로 잡으면 한두 개 더 통과하지만 #86 리뷰에서 배치가 어긋나는 경우가 이어져 따로 한다([gotchas/layout.md](gotchas/layout.md)).
+
 ## 줄 앞뒤 공백을 뺀 폭 — `wpt-shrink` (2026-12-22, 클라우드 리눅스)
 
 내용에 맞춰 줄어드는 상자(float·absolute·inline-block·`fit-content`·플렉스와 그리드 아이템·표 칸)가 **그리면 사라질 공백까지 폭에 셌다**. `<div style="position:absolute"> <img> </div>` 는 그림보다 한 칸(16px 글꼴에서 약 10px) 넓었고, `foo <b> bar</b>` 의 겹친 공백도 두 번 셌다. 줄을 놓는 쪽(`line_flow::Packer`)은 이미 지우고 있었으니, 재는 쪽(`inline::MeasuredLines`)이 같은 규칙을 따르게 했다. taffy 의 max-content 탐색도 놓인 상자들의 폭 대신 이것을 쓴다. 플렉스·그리드 바로 안의 글(`<a style="display:flex"> 글 </a>`)은 앞 공백만큼 밀려 그려지기도 했다.
 
 상자가 딱 맞게 줄어서 생기는 일 둘을 같이 고쳤다: `nowrap` 글은 끝의 공백까지 들어갈 자리가 없으면 줄을 바꿨고(공백은 매달린다, CSS Text 3 §4.1.2), 그런 상자를 품은 인라인의 높이는 글을 공백째로 재서 두 줄로 봤다.
 
-1,316 → **1,353**(66.6%). 새로 통과 37(가장 긴 낱말을 아이템의 최소 폭으로 두어 `flexbox_flex-0-*` 9개 포함), 새로 깨짐 0. 기본 폴더 밖 `css/css-sizing` 618개(iframe 이 들어오기 전 main 과 견줌)는 새로 통과 8(`canvas-intrinsic-dynamic`·`whitespace-and-break` 등), 새로 깨짐 0.
+1,325 → **1,362**(67.0%). 새로 통과 39(가장 긴 낱말을 아이템의 최소 폭으로 두어 `flexbox_flex-0-*` 9개 포함). 새로 깨짐 2: `anonymous-flex-item-001`·`-003` 은 `spanRemove.remove()` 처럼 `id` 를 전역 이름으로 부르는데 그 기능이 없어 스크립트가 멈추고, 남은 빈 `<span>` 이 두 글을 가른다. 그때 공백은 안 그려지는 것이 맞고, 전에는 공백을 세는 버그 덕에 우연히 통과했다. `getElementById` 로 바꾸면 통과한다. 기본 폴더 밖 `css/css-sizing` 618개(iframe 이 들어오기 전 main 과 견줌)는 새로 통과 10(`canvas-intrinsic-dynamic`·`whitespace-and-break` 등), 새로 깨짐 0.
 
 **실사이트 영향**: 소스에 줄바꿈이 있는 버튼·메뉴·탭·표 칸이 한두 칸씩 좁아진다(Chrome 쪽으로). 폭이 모자라 다음 줄로 넘어가던 메뉴가 한 줄에 들어가기도 한다.
 

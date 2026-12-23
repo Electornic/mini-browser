@@ -68,8 +68,8 @@ fn nested_positioned_descendants_belong_to_their_own_stacking_context() {
 
 #[test]
 fn text_glyph_is_offset_by_half_leading_inside_line_box() {
-    // 40px line-height with 20px font-size leaves (40-20)/2 = 10px of
-    // half-leading above the glyph. The text command y should land at
+    // 40px line-height with a 20px font (a 24px glyph row) leaves
+    // (40-24)/2 = 8px of half-leading above the row. The text command y should land at
     // line_box_top + half_leading, which centers the glyph in the line.
     let commands = display_list(
         r#"<p>X</p>"#,
@@ -89,8 +89,8 @@ fn text_glyph_is_offset_by_half_leading_inside_line_box() {
         .expect("paragraph emits a Text command");
 
     // p has no margin/padding, so its content origin is (0, 0). The line
-    // box top is at content_y = 0; glyph sits 10px below that.
-    assert_eq!(text.y, 10.0);
+    // box top is at content_y = 0; glyph row starts 8px below that.
+    assert_eq!(text.y, 8.0);
     // font-size in the command stays 20 — line-height does not scale
     // glyph rendering, only the surrounding box.
     assert_eq!(text.font_size, 20.0);

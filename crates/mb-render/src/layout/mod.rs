@@ -579,8 +579,11 @@ pub(super) fn intrinsic_height(node: &StyledNode) -> f32 {
     match &node.node_type {
         // Comments never reach the styled tree (style_tree_inner skips them).
         NodeType::Comment(_) | NodeType::DocumentFragment => 0.0,
-        // font-size is always Px after the style pass, so the percent base is irrelevant.
-        NodeType::Text(_) => length_value(node, "font-size", 0.0).unwrap_or(16.0),
+        // Bare text in a flex or grid container: its glyph row, or its line
+        // when that is lower. Not the whole line, let alone all of them: what
+        // stands in the way is in docs/gotchas/layout.md.
+        NodeType::Text(_) => crate::render::raster::glyph_row(inline::inline_font_size(node))
+            .min(inline_line_height_px(node)),
         // Images also get a default height so the renderer has an area to paint into.
         NodeType::Element(element) if element.tag_name == "img" => {
             attribute_length(element, "height")

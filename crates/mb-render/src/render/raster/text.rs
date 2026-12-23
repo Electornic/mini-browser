@@ -28,6 +28,27 @@ use super::Scissor;
 use super::blend::{blend_pixel_bytes, paint_through};
 use super::shapes::fill_solid_rect;
 
+/// The height of a shaped glyph row, in font sizes. cosmic-text centres the
+/// glyphs in it, and `TextCommand::y` is its top.
+const GLYPH_ROW: f32 = 1.2;
+
+/// How tall the glyph row of text this size is.
+pub(crate) fn glyph_row(font_size: f32) -> f32 {
+    font_size * GLYPH_ROW
+}
+
+/// From the top of a line box `height` tall down to the glyph row centred in
+/// it (CSS half-leading). Negative when the line is shorter than the row:
+/// the glyphs stick out evenly above and below.
+pub(crate) fn half_leading(height: f32, font_size: f32) -> f32 {
+    (height - glyph_row(font_size)) / 2.0
+}
+
+/// From the top of a glyph row to the box one font size tall in its middle.
+pub(crate) fn em_box_inset(font_size: f32) -> f32 {
+    font_size * (GLYPH_ROW - 1.0) / 2.0
+}
+
 // ----- measure cache -----------------------------------------------------
 //
 // cosmic-text's `Buffer::set_text` + `shape_until_scroll` is the dominant
@@ -223,7 +244,7 @@ fn measure_with_cosmic(
     let mut fs = hold(slot);
 
     // Line height does not affect line_w, but cosmic-text requires a nonzero value.
-    let metrics = Metrics::new(size, size * 1.2);
+    let metrics = Metrics::new(size, size * GLYPH_ROW);
     let mut buffer = Buffer::new(&mut fs, metrics);
     // `borrow_with` ties the buffer to the font system so subsequent calls
     // can be written without re-passing the font system on every line.
@@ -296,7 +317,7 @@ pub fn wrap_line_starts(
     }
     let slot = crate::font_system::shared_font_system()?;
     let mut fs = hold(slot);
-    let mut buffer = Buffer::new(&mut fs, Metrics::new(size, size * 1.2));
+    let mut buffer = Buffer::new(&mut fs, Metrics::new(size, size * GLYPH_ROW));
     let mut buffer = buffer.borrow_with(&mut fs);
     buffer.set_size(Some(wrap_limit(width.max(0.0))), None);
     if words_only {
@@ -543,7 +564,7 @@ fn shape_to_physicals(fs: &mut FontSystem, text: &TextCommand) -> Vec<PhysicalGl
     let row_shift = text
         .line_height
         .filter(|h| h.is_finite())
-        .map_or(0.0, |h| h - size * 1.2);
+        .map_or(0.0, |h| h - size * GLYPH_ROW);
     run.iter()
         .map(|(row, line_y, glyph)| {
             // `line_y` is the baseline of the glyph's line in buffer-local
@@ -563,7 +584,7 @@ fn shape_run(
     text: &TextCommand,
 ) -> Vec<(usize, f32, cosmic_text::LayoutGlyph)> {
     let size = painted_font_size(text.font_size);
-    let metrics = Metrics::new(size, size * 1.2);
+    let metrics = Metrics::new(size, size * GLYPH_ROW);
     let mut buffer = Buffer::new(fs, metrics);
     let mut bw = buffer.borrow_with(fs);
     // `wrap_width` mirrors the layout-time wrap decision so the rendered
@@ -705,6 +726,8 @@ pub(crate) fn is_private_use(ch: char) -> bool {
 
 fn draw_text_bitmap(pixmap: &mut Pixmap, text: &TextCommand, scissor: Scissor) {
     let mut cursor_x = text.x;
+    // The bitmap glyphs are drawn down from the top of the em box.
+    let y = text.y + em_box_inset(text.font_size);
 
     for ch in text.text.chars() {
         // The bitmap font has no private-use glyphs (see
@@ -714,15 +737,7 @@ fn draw_text_bitmap(pixmap: &mut Pixmap, text: &TextCommand, scissor: Scissor) {
             cursor_x += 6.0 * scale;
             continue;
         }
-        draw_bitmap_char(
-            pixmap,
-            ch,
-            cursor_x,
-            text.y,
-            text.color,
-            text.font_size,
-            scissor,
-        );
+        draw_bitmap_char(pixmap, ch, cursor_x, y, text.color, text.font_size, scissor);
         let scale = (text.font_size / 8.0).max(1.0).round();
         cursor_x += if ch == ' ' { 4.0 * scale } else { 6.0 * scale };
     }
