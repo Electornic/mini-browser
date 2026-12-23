@@ -17,6 +17,7 @@ mod fixtures;
 mod frame_input;
 mod frames;
 mod gate_after_error;
+mod person_scope;
 use fixtures::*;
 
 fn demo_file(name: &str) -> (&'static str, String, String) {

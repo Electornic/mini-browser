@@ -302,6 +302,7 @@ G0 구현 ([mb-agent/src/index.rs](../crates/mb-agent/src/index.rs), [role.rs](.
 - **위치**: `BrowserState` 의 이동 진입점 세 곳 — `navigate` (주소창), `navigate_to_href` (링크 클릭), `try_submit_form` (폼 제출). 지금은 `location.href =` setter·`window.open` 이 없어서 이 세 곳이 전부다. **앞으로 JS 이동 경로를 추가할 때도 반드시 같은 `policy::check` 를 통과**시킨다 (AGENTS.md 규칙으로 승격).
 - **리다이렉트 hop 도 같은 게이트**: 네비게이션 fetch 는 ureq 의 자동 리다이렉트를 끄고(`net::fetch_without_redirects`) 3xx 를 한 hop 씩 따라가며(`navigation::load_remote_document_guarded`), 매 hop 을 워커 스레드의 `HopGuard`(정책 사본)로 판정한다. cross-origin 여부는 **이동을 시작한 페이지** 기준. 303 → GET, 301/302 의 POST → GET, 307/308 은 method·body 유지(= Submit 으로 판정). 거절된 hop 은 **요청 자체를 하지 않고** 페이지·히스토리도 그대로 둔다 (에러 페이지 없음). 워커의 판정은 메인 스레드에서 `policy_events` 와 거절 기억에 합쳐진다. — 이전엔 첫 URL 만 판정해서, 같은 origin 링크/POST 가 302/307 로 다른 origin 에 튀면 allow-list·승인을 통째로 우회했고 307 이면 POST body 까지 넘어갔다 (G1 직후 자동 보안 리뷰로 발견).
 - **판정 대상**: 입력 출처가 Agent 인 행동만. 사람이 창에서 직접 한 행동은 게이트를 통과한다. 출처는 합성 `WindowInput` 에 붙은 태그가 이벤트 디스패치 → 이동 진입점까지 전파된다 (같은 프레임의 클릭이 일으킨 이동이면 Agent 출처). 에이전트 클릭이 일으킨 페이지 JS 가 이동을 시키는 경우도 그 프레임 안이면 Agent 출처로 본다.
+  - **"사람이 한 행동" 은 누름과 키뿐이다**(2026-12-23). 사람의 누름·놓음·키가 바로 일으킨 이벤트(`click`·`input`·`change`·`focus`·`blur`·한글 조합) 안에서 시작된 이동만 사람 것이다. 사람 프레임이라도 포인터가 지나가거나(`pointermove`), 들어오고 나가거나(`over`·`enter`·`out`·`leave`), 스크롤이 일으킨 것은 타이머가 일으킨 것과 똑같이 게이트에 묻는다. 멈춘 포인터 밑에 페이지가 요소를 놓기만 해도 `pointerenter` 가 나고, 사람의 마우스가 없으면 사람 프레임은 에이전트가 마지막에 누른 자리를 싣기 때문이다. 전에는 그 안의 `form.submit()` 이 `deny`·허용 사이트·거절 기억을 모두 비켜 갔다.
 - **위험 행동**:
 
 | 행동 | 판정 |

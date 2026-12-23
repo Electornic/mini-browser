@@ -35,10 +35,11 @@ impl JsRuntime {
         prevented
     }
 
-    /// Mark this frame's input as a person's (`true`) or not. Only events
-    /// dispatched for that input count as the person's for the activation
-    /// queue (compat round 5 1a(b)); the host turns it off before timers,
-    /// rAF and the queue's own drain.
+    /// Mark what is dispatched from here on as caused by a person's press,
+    /// release or key (`true`) or not. Only those events count as the
+    /// person's for the activation queue (compat round 5 1a(b)); the host
+    /// turns it off before anything else runs scripts: a pointer that moves
+    /// or rests (`state/pointer.rs`), timers, rAF, the queue's own drain.
     pub fn set_person_input(&mut self, person: bool) {
         self.person_input = person;
     }
@@ -77,8 +78,8 @@ impl JsRuntime {
     }
 
     /// Fire one pointer or mouse event at `target` (compat round 5 1b);
-    /// returns whether it was NOT canceled. Inside the input scope: a
-    /// person's pointer events count as the person's input.
+    /// returns whether it was NOT canceled. Inside the input scope — on for
+    /// a person's press and release only (`state/pointer.rs`).
     pub fn pointer_event(
         &mut self,
         target: NodeId,
