@@ -1481,6 +1481,12 @@ fn what_comes_after_a_page_that_leaves_is_told() {
              <button onclick=\"document.getElementById('a').click()\">Go</button></form>",
             "/login",
         ),
+        // The same to the address the link goes to is something else, too.
+        (
+            "<a id=a href='/orders'>x</a><form method=post action='/orders'>\
+             <button onclick=\"document.getElementById('a').click()\">Go</button></form>",
+            "/orders",
+        ),
         // A log into a frame, right after the link went.
         (
             "<iframe name=w src='/in'></iframe><form id=s method=post action='/log' target=w></form>\
@@ -1497,6 +1503,41 @@ fn what_comes_after_a_page_that_leaves_is_told() {
         let said = text(reply.try_recv().unwrap());
         assert!(
             said.contains("dialog: not sent") && said.contains(dropped),
+            "{dropped}: {said}"
+        );
+    }
+}
+
+#[test]
+fn a_call_while_a_page_is_on_its_way_is_told() {
+    let site = site(
+        "<html><body><a href='/slow'>Go</a>\
+         <form method=post action='/slow'><button>Buy</button></form></body></html>"
+            .into(),
+    );
+    let other = site.base.replace("127.0.0.1", "localhost");
+    for elsewhere in [false, true] {
+        let (template, _, _) = worker_logging(&serve_page(), mb_agent::ApproveMode::Ask, None);
+        let mut options = template.options().clone();
+        options.agent.clock = mb_agent::ClockMode::System;
+        options.agent.settle_timeout = Duration::from_millis(600);
+        let mut worker = Worker::new(options);
+        let url = format!("{}/", site.base);
+        worker.process(&Request::Navigate { url });
+        let (go, buy) = (id_of(&mut worker, "\"Go\""), id_of(&mut worker, "\"Buy\""));
+        submit(&mut worker, Request::Click { id: go })
+            .try_recv()
+            .unwrap();
+        let (second, dropped) = if elsewhere {
+            let url = format!("{other}/else");
+            (Request::Navigate { url: url.clone() }, format!("GET {url}"))
+        } else {
+            let dropped = format!("POST {}/slow", site.base);
+            (Request::Click { id: buy }, dropped)
+        };
+        let said = text(submit(&mut worker, second).try_recv().unwrap());
+        assert!(
+            said.contains(&format!("dialog: not sent \"{dropped}")),
             "{dropped}: {said}"
         );
     }

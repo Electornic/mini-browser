@@ -335,6 +335,7 @@ pub struct BrowserState {
 #[derive(Debug)]
 struct PendingNavigation {
     kind: PendingKind,
+    request: crate::navigation::NavigationRequest,
     receiver: mpsc::Receiver<WorkerResult>,
 }
 
@@ -1259,20 +1260,24 @@ impl BrowserState {
 
     // The page is on its way elsewhere, and a second navigation it starts
     // goes nowhere: told where it would have been a question.
-    fn drop_second(&mut self, kind: policy::GatedKind, target: net::Url) {
+    fn drop_second(
+        &mut self,
+        kind: policy::GatedKind,
+        target: net::Url,
+        request: &crate::navigation::NavigationRequest,
+    ) {
         // (Not what is on its way itself, once more.)
-        if self.agent_policy.approve != policy::ApproveMode::Ask
-            || target.to_string() == self.address_input
-        {
+        let same = self.pending_navigation.as_ref().is_some_and(|pending| {
+            let going = &pending.request;
+            (&going.method, &going.body) == (&request.method, &request.body)
+                && net::Url::parse(&going.url).is_ok_and(|url| url == target)
+        });
+        if same || self.agent_policy.approve != policy::ApproveMode::Ask {
             return;
         }
-        let method = match kind {
-            policy::GatedKind::Submit => "POST",
-            policy::GatedKind::Navigate => "GET",
-        };
         let action = policy::GatedAction {
             kind,
-            method: method.into(),
+            method: request.method.clone(),
             target,
         };
         let leaving = self.site_left();

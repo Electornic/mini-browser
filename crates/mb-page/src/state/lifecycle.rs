@@ -40,18 +40,22 @@ impl BrowserState {
             return;
         }
 
-        if self.pending_navigation.is_some() {
-            // Another load is already in flight — drop the new request
-            // (first-click-owns), same rationale as `reload_current`.
-            return;
-        }
-
         // Unparseable input falls through to the loader, which turns it
         // into the usual error page; there's nothing to gate.
         let request = NavigationRequest::get(target.clone());
+        let url = net::Url::parse(&target);
+        if self.pending_navigation.is_some() {
+            // Another load is already in flight — drop the new request
+            // (first-click-owns), same rationale as `reload_current`.
+            if let Ok(url) = url {
+                self.drop_second(GatedKind::Navigate, url, &request);
+            }
+            return;
+        }
+
         // (After whatever the page is up to.)
         self.order = u64::MAX;
-        if let Ok(url) = net::Url::parse(&target)
+        if let Ok(url) = url
             && !self.gate(GatedKind::Navigate, &url, &request, "load failed", None)
         {
             return;
@@ -140,45 +144,42 @@ impl BrowserState {
     }
 
     fn submit_post(&mut self, action: &str, body: String, target: &str) {
-        let Some(url) = self.resolve_or_report(GatedKind::Submit, action, "form failed") else {
+        let Some(url) = self.resolve_or_report(action, "form failed") else {
             return;
         };
         let request = NavigationRequest::form_post(url.to_string(), body);
+        if self.pending_navigation.is_some() {
+            self.drop_second(GatedKind::Submit, url, &request);
+            return;
+        }
         let to = self.destination(target);
         self.start_navigation(to, GatedKind::Submit, url, request, "form failed");
     }
 
     /// Follow `href` into the document `target` names (`frames/navigate.rs`).
     pub(super) fn navigate_in(&mut self, href: &str, target: &str) {
-        let Some(url) = self.resolve_or_report(GatedKind::Navigate, href, "link failed") else {
+        let Some(url) = self.resolve_or_report(href, "link failed") else {
             return;
         };
         let request = NavigationRequest::get(url.to_string());
-        let to = self.destination(target);
-        self.start_navigation(to, GatedKind::Navigate, url, request, "link failed");
-    }
-
-    fn resolve_or_report(
-        &mut self,
-        kind: GatedKind,
-        href: &str,
-        error_title: &str,
-    ) -> Option<net::Url> {
         if self.pending_navigation.is_some() {
             // First-click-owns: a click on a link while a previous
             // navigation is still loading is dropped. The address bar
             // stays where the in-flight load put it.
-            if let Ok(url) = self.resolve_href(href) {
-                self.drop_second(kind, url);
-            }
-            return None;
+            self.drop_second(GatedKind::Navigate, url, &request);
+            return;
         }
+        let to = self.destination(target);
+        self.start_navigation(to, GatedKind::Navigate, url, request, "link failed");
+    }
+
+    fn resolve_or_report(&mut self, href: &str, error_title: &str) -> Option<net::Url> {
         match self.resolve_href(href) {
             Ok(url) => Some(url),
             Err(error) => {
                 eprintln!("{error}");
-                // (A frame stays as it is.)
-                if !self.is_embedded() {
+                // (A frame stays as it is, and so does a page that leaves.)
+                if !self.is_embedded() && self.pending_navigation.is_none() {
                     self.show_error_page(error_title, &error);
                 }
                 None
@@ -225,7 +226,7 @@ impl BrowserState {
         error_title: &'static str,
     ) {
         if self.pending_navigation.is_some() {
-            self.drop_second(kind, resolved);
+            self.drop_second(kind, resolved, &request);
             return;
         }
         if !self.gate(kind, &resolved, &request, error_title, None) {
@@ -310,6 +311,7 @@ impl BrowserState {
         let wake = self.navigation_wake.clone();
         let guard = self.hop_guard();
         let options = self.load_options();
+        let going = request.clone();
         async_runtime::handle().spawn_blocking(move || {
             let _ = sender.send(run_guarded_load(&request, options, guard));
             // Poke the shell's `EventLoopProxy` so the next frame fires
@@ -321,6 +323,7 @@ impl BrowserState {
         });
         self.pending_navigation = Some(PendingNavigation {
             kind: PendingKind::Navigate { error_title },
+            request: going,
             receiver,
         });
         self.set_status("loading…", crate::palette::Tone::Muted);
@@ -365,7 +368,8 @@ impl BrowserState {
         };
 
         let (sender, receiver) = mpsc::channel();
-        let target = url.to_string();
+        let request = NavigationRequest::get(url.to_string());
+        let going = request.clone();
         let wake = self.navigation_wake.clone();
         let guard = self.hop_guard();
         let options = self.load_options();
@@ -373,17 +377,14 @@ impl BrowserState {
             // The worker thread owns the blocking `load_remote_document` call.
             // Send may fail if the BrowserState was dropped while the load
             // was in flight (e.g. window close mid-fetch); ignore that case.
-            let _ = sender.send(run_guarded_load(
-                &NavigationRequest::get(target),
-                options,
-                guard,
-            ));
+            let _ = sender.send(run_guarded_load(&request, options, guard));
             // Wake the main thread so the next frame fires immediately;
             // same rationale as `spawn_navigation`.
             wake.ring();
         });
         self.pending_navigation = Some(PendingNavigation {
             kind: PendingKind::Refresh,
+            request: going,
             receiver,
         });
         self.set_status("loading…", crate::palette::Tone::Muted);
