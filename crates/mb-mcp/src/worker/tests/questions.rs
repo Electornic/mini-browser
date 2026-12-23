@@ -1092,3 +1092,63 @@ fn an_approval_that_could_not_go_out_is_not_said_to_have_run() {
     let posts = site.posts();
     assert!(posts.iter().all(|p| !p.ends_with("/signup")), "{posts:?}");
 }
+
+#[test]
+fn the_agents_own_submit_comes_before_an_autosave() {
+    // `change` fires as the click leaves the field: the autosave (into a
+    // hidden frame) comes before the button's own submit.
+    let site = site(format!(
+        "<html><body>{SEND}<iframe name=w src='/in'></iframe>\
+         <form id=f method=post action='/login'><input id=n name=n><button>Go</button></form>\
+         <form id=s method=post action='/autosave' target=w></form>\
+         <script>document.getElementById('n').addEventListener('change', function () {{ send('s'); }});\
+         </script></body></html>"
+    ));
+    let mut worker = open(&site, None, false);
+    let shown = page(&mut worker);
+    let line = shown.lines().find(|l| l.contains("textbox")).unwrap();
+    let request = Request::Type {
+        id: line[1..line.find(']').unwrap()].to_string(),
+        text: "kim".into(),
+        clear: false,
+        submit: false,
+    };
+    let typed = submit(&mut worker, request).try_recv().unwrap();
+    assert!(text(typed).starts_with("ok"));
+    let mut reply = click(&mut worker, "\"Go\"");
+    assert_eq!(card(&mut worker, &site), "POST /login");
+    worker.answer(Answer::Approve);
+    let said = text(reply.try_recv().unwrap());
+    assert!(said.starts_with("ok"), "{said}");
+    assert_eq!(site.posts(), ["POST 127.0.0.1 /login"]);
+    assert!(said.contains("/autosave"), "{said}");
+}
+
+#[test]
+fn the_status_does_not_say_not_sent_after_it_was() {
+    // (Into a frame: the page stays, and so does its status line.)
+    for person in [false, true] {
+        let site = site(format!(
+            "<html><body>{SEND}<iframe name=w src='/in'></iframe>\
+             <form id=f method=post action='/save' target=w><button>Save</button></form>\
+             <script>setTimeout(function () {{ send('f'); }}, 300);</script></body></html>"
+        ));
+        let mut worker = open(&site, None, false);
+        let status = |worker: &mut Worker| worker.browser().state().status_text.clone();
+        while !status(&mut worker).contains("not sent") {
+            frames(&mut worker, 20, |_| false);
+        }
+        let shown = page(&mut worker);
+        let line = shown.lines().find(|l| l.contains("Save")).unwrap();
+        let id = line[1..line.find(']').unwrap()].to_string();
+        if person {
+            person_click(&mut worker, &id);
+        } else {
+            let _reply = submit(&mut worker, Request::Click { id });
+            worker.answer(Answer::Approve);
+        }
+        frames(&mut worker, 2_000, |_| !site.posts().is_empty());
+        assert_eq!(site.posts(), ["POST 127.0.0.1 /save"]);
+        assert!(!status(&mut worker).contains("not sent"), "person {person}");
+    }
+}

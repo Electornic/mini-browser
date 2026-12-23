@@ -339,6 +339,11 @@ struct HeldNavigation {
     frame: Option<frames::FrameAddress>,
 }
 
+// The status line about something nobody could be asked about.
+fn not_sent(what: &str) -> String {
+    format!("not sent: {what}")
+}
+
 // What a navigation worker sends back: the load outcome plus the policy
 // decisions it made on redirect hops.
 #[derive(Debug)]
@@ -1084,19 +1089,25 @@ impl BrowserState {
             &action,
         );
         if decision == policy::PolicyDecision::Held {
-            if let Some(held) = &self.held_navigation {
-                // (The same once more — a button that calls `submit()` and
-                // lets its default action run too — is that question.)
-                if held.action != action || held.request != *request || held.frame != frame {
-                    self.drop_unasked(&action);
-                }
-                return false;
-            }
             let asks = match &self.asks_only {
                 Some(only) => only.contains(&policy::loggable(&action)),
                 None => true,
             };
-            if !self.can_ask || !asks {
+            let asks = asks && self.can_ask;
+            if let Some(held) = &self.held_navigation {
+                // (The same once more — a button that calls `submit()` and
+                // lets its default action run too — is that question.)
+                if held.action == action && held.request == *request && held.frame == frame {
+                    return false;
+                }
+                // As long as the call runs no card shows the first one: the
+                // page's own way on comes before what it sends into a frame
+                // (an autosave, as the agent's click leaves the field).
+                if asks && held.frame.is_some() && frame.is_none() {
+                    self.drop_held();
+                }
+            }
+            if !asks || self.held_navigation.is_some() {
                 self.drop_unasked(&action);
                 return false;
             }
@@ -1149,15 +1160,16 @@ impl BrowserState {
             return;
         }
         eprintln!("[policy] agent action dropped (nobody could be asked): {what}");
-        self.set_status(format!("not sent: {what}"), crate::palette::Tone::Stop);
+        self.set_status(not_sent(&what), crate::palette::Tone::Stop);
         self.unasked.push(what);
     }
 
     // `action` goes out now, whatever became of an earlier try.
     fn forget_unasked(&mut self, action: &policy::GatedAction) {
-        if !self.unasked.is_empty() {
-            let sent = policy::loggable(action);
-            self.unasked.retain(|what| *what != sent);
+        let sent = policy::loggable(action);
+        self.unasked.retain(|what| *what != sent);
+        if self.status_text == not_sent(&sent) {
+            self.status_text.clear();
         }
     }
 

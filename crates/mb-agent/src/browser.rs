@@ -362,7 +362,7 @@ impl AgentBrowser {
         let unasked = self.state.take_unasked().into_iter();
         observation.dialogs.extend(unasked.map(|what| DialogRecord {
             kind: "not sent".into(),
-            message: format!("{what} — the page tried this while nobody could be asked about it"),
+            message: format!("{what} — the person could not be asked about it (one question at a time, and only while a call of yours runs)"),
         }));
         observation
     }
