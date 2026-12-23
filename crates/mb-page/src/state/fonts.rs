@@ -63,12 +63,9 @@ impl FontLoads {
     }
 
     /// The same, in the place of another document of the same browser. What
-    /// that one's text needed is of no use, but for the files that didn't come:
-    /// after a reload the window has the same text already, in the fonts
-    /// without them, and doesn't paint it again to find out.
+    /// that one's text needed is of no use.
     pub(super) fn next(&self, files: &mut FontFiles) -> Self {
-        let on_their_way = self.pending.keys().map(|url| Arc::from(url.as_str()));
-        *hold(&self.needed) = on_their_way.collect();
+        hold(&self.needed).clear();
         Self {
             needed: self.needed.clone(),
             ..Self::after(files)

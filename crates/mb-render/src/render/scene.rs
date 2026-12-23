@@ -11,6 +11,10 @@ use super::{DisplayCommand, translate};
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct FrameScene {
+    /// The number of the page's document. One that looks like the last has
+    /// to be painted all the same: that is when some of its text says which
+    /// fonts it needs.
+    pub document: u64,
     /// The page's commands (scroll containers and pinned boxes already
     /// moved by the frame's scroll state), drawn `page_y` lower.
     pub page: Vec<DisplayCommand>,
