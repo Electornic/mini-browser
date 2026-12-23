@@ -88,6 +88,10 @@ pub struct StepRecord<'a> {
     pub approve: ApproveMode,
     /// The allowed sites the action started under.
     pub allow_origins: &'a [String],
+    /// A `wait_for`: what its cards asked about.
+    pub asked: &'a [String],
+    /// A `wait_for` that was ended before its time.
+    pub cut_short: bool,
 }
 
 /// `auto` / `deny` / `ask`, as in the header and `--approve`.
@@ -178,6 +182,8 @@ impl SessionLog {
             approved_before,
             approve,
             allow_origins,
+            asked,
+            cut_short,
         } = context;
         let (tool, args) = request_json(request, target);
         let mut line = Map::new();
@@ -203,6 +209,12 @@ impl SessionLog {
             if approved_before > 0 {
                 line.insert("approved_before".into(), json!(approved_before));
             }
+        }
+        if !asked.is_empty() {
+            line.insert("asked".into(), json!(asked));
+        }
+        if cut_short {
+            line.insert("cut_short".into(), json!(true));
         }
         if person_moved {
             line.insert("person_moved".into(), json!(true));

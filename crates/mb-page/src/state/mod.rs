@@ -291,6 +291,9 @@ pub struct BrowserState {
     /// turns it off while no call of the agent's is running: nobody would
     /// get the answer, and the navigation would stay held with no card.
     pub can_ask: bool,
+    /// Replay: only these become questions (`policy::loggable`), the rest is
+    /// dropped as if nobody could be asked. `None`: any.
+    pub asks_only: Option<Vec<String>>,
     // Dropped because no question could be put, since the agent layer last
     // asked (`take_unasked`): method and address, each once.
     unasked: Vec<String>,
@@ -571,6 +574,7 @@ impl BrowserState {
             document_generation: 0,
             held_navigation: None,
             can_ask: true,
+            asks_only: None,
             unasked: Vec::new(),
             frames,
             frame_patience: frames::MAX_WAIT,
@@ -1067,7 +1071,11 @@ impl BrowserState {
                 }
                 return false;
             }
-            if !self.can_ask {
+            let asks = match &self.asks_only {
+                Some(only) => only.contains(&policy::loggable(&action)),
+                None => true,
+            };
+            if !self.can_ask || !asks {
                 self.drop_unasked(&action);
                 return false;
             }

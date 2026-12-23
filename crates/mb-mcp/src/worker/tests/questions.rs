@@ -77,6 +77,9 @@ fn site(home: String) -> Site {
                 _ => "<html><body><p>Arrived</p></body></html>".into(),
             };
             log.lock().unwrap().push(format!("{method} {host} {path}"));
+            if path == "/slow" {
+                std::thread::sleep(Duration::from_millis(1_200));
+            }
             if path == "/away" {
                 std::thread::sleep(Duration::from_millis(800));
                 let _ = write!(
@@ -107,9 +110,19 @@ impl Site {
 
 /// Ask mode on `site`'s page, with timers on the window's clock.
 fn open(site: &Site, log: Option<std::path::PathBuf>, start: bool) -> Worker {
+    open_settling(site, log, start, None)
+}
+
+fn open_settling(
+    site: &Site,
+    log: Option<std::path::PathBuf>,
+    start: bool,
+    settle: Option<Duration>,
+) -> Worker {
     let (template, _, _) = worker_logging(&serve_page(), mb_agent::ApproveMode::Ask, None);
     let mut options = template.options().clone();
     options.agent.clock = mb_agent::ClockMode::System;
+    options.agent.settle_timeout = settle.unwrap_or(options.agent.settle_timeout);
     options.log = log;
     let url = format!("{}/", site.base);
     if start {
@@ -753,8 +766,96 @@ fn what_the_person_or_the_mode_sent_is_not_called_unsent() {
 }
 
 #[test]
+fn an_approved_wait_follows_a_slow_page() {
+    // Longer on its way than a call settles.
+    for (path, wanted, code) in [
+        ("/slow", "Arrived", "ok"),
+        ("/away", "Never", "approval_denied"),
+    ] {
+        let site = site(sending_itself(300).replace("OTHER/later", path));
+        let mut worker = open_settling(&site, None, false, Some(Duration::from_millis(300)));
+        let mut reply = wait(&mut worker, wanted, 20_000);
+        frames(&mut worker, 10_000, |w| w.waiting().is_some());
+        worker.answer(Answer::Approve);
+        assert!(worker.page_wait().is_some());
+        frames(&mut worker, 10_000, |w| w.page_wait().is_none());
+        let said = text(reply.try_recv().unwrap());
+        assert!(said.starts_with(code), "{said}");
+        assert!(!said.contains("the person used the window"), "{said}");
+        assert!(!said.contains("the person changed the page"), "{said}");
+    }
+}
+
+#[test]
+fn a_wait_cut_short_after_an_approval_is_told_and_replays() {
+    for how in ["left", "away", "paused", "45 s"] {
+        let path = log_file(how);
+        let site = site(sending_to_late());
+        let mut worker = open(&site, Some(path.clone()), false);
+        let mut reply = Some(wait(&mut worker, "Done", 20_000));
+        frames(&mut worker, 10_000, |w| w.waiting().is_some());
+        match how {
+            "away" => {
+                worker.park_reply_after = Duration::from_millis(100);
+                frames(&mut worker, 200, |_| false);
+                let said = text(reply.take().unwrap().try_recv().unwrap());
+                assert!(said.starts_with("still_waiting"), "{said}");
+            }
+            "45 s" => worker.park_reply_after = Duration::from_millis(600),
+            _ => {}
+        }
+        worker.answer(Answer::Approve);
+        match how {
+            "left" => reply = None,
+            "paused" => worker.pause(),
+            _ => {}
+        }
+        frames(&mut worker, 10_000, |w| w.page_wait().is_none());
+        let mut reply = reply.unwrap_or_else(|| wait(&mut worker, "Done", 20_000));
+        let said = text(reply.try_recv().unwrap());
+        assert!(said.starts_with("wait_timeout"), "{how}: {said}");
+        assert!(said.contains("the person approved this action"), "{said}");
+        assert_eq!(site.posts().len(), 1);
+        drop(worker);
+        replays(path);
+    }
+}
+
+#[test]
+fn a_replayed_wait_asks_only_what_the_recorded_one_did() {
+    let path = log_file("asked");
+    let site = site(format!(
+        "<html><body>{SEND}<form id=g method=post action='OTHER/one'></form>\
+         <form id=h method=post action='OTHER/two?pw=1'></form><script>\
+         setTimeout(function () {{ send('g'); }}, 300);\
+         setTimeout(function () {{ send('h'); }}, 1500);</script></body></html>"
+    ));
+    let mut worker = open(&site, Some(path.clone()), false);
+    frames(&mut worker, 700, |_| false);
+    let mut reply = wait(&mut worker, "Arrived", 20_000);
+    frames(&mut worker, 10_000, |w| w.waiting().is_some());
+    assert_eq!(card(&mut worker, &site), "POST OTHER/two?pw=1");
+    worker.answer(Answer::Approve);
+    assert!(text(reply.try_recv().unwrap()).starts_with("ok"));
+    drop(worker);
+    let log = std::fs::read_to_string(&path).unwrap();
+    assert!(
+        log.contains("/two\"]") && !log.contains("/two?pw=1\"]"),
+        "{log}"
+    );
+    replays(path);
+    // What never went out in the recording doesn't go out in the replay.
+    let one = |r: &String| r.ends_with("/one");
+    assert!(!site.posts().iter().any(one), "{:?}", site.posts());
+}
+
+#[test]
 fn a_person_who_moves_under_a_waits_card_is_told_of() {
-    for answers in [&[Answer::Deny][..], &[Answer::TakeOver, Answer::HandBack]] {
+    for answers in [
+        &[Answer::Deny][..],
+        &[Answer::TakeOver, Answer::HandBack],
+        &[],
+    ] {
         let site = site(sending_itself(300));
         let mut worker = open(&site, None, false);
         let mut reply = wait(&mut worker, "Never", 20_000);
@@ -770,6 +871,9 @@ fn a_person_who_moves_under_a_waits_card_is_told_of() {
         frames(&mut worker, 200, |_| false);
         for &answer in answers {
             worker.answer(answer);
+        }
+        if answers.is_empty() {
+            worker.set_allow_origins(vec![site.base.clone()]);
         }
         let said = text(reply.try_recv().unwrap());
         assert!(said.contains("the person used the window"), "{said}");

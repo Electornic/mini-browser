@@ -9,7 +9,7 @@
 use std::process::ExitCode;
 
 use mb_agent::{
-    AgentBrowser, AgentConfig, AgentError, ApproveMode, ClockMode, ObserveOptions, Scope,
+    AgentBrowser, AgentConfig, AgentError, Answered, ApproveMode, ClockMode, ObserveOptions, Scope,
 };
 use mb_page::dom::NodeId;
 use serde_json::Value;
@@ -459,9 +459,16 @@ fn replay_step(
         );
     }
 
-    // Recorded without a card: what the page sent by itself was dropped, or
-    // came before the wait (here the page's clock runs only during calls).
-    browser.set_wait_asks(resolved_by.is_some());
+    // The page's clock runs only during calls here: what it sent by itself
+    // between two calls, and the window dropped, may come during a wait.
+    // Only what the recorded wait asked about is a question.
+    browser.set_asks_only(match (&request, resolved_by) {
+        (Request::WaitFor { .. }, None) => Some(Vec::new()),
+        (Request::WaitFor { .. }, Some(_)) if step["asked"].is_array() => {
+            Some(origins(&step["asked"]))
+        }
+        _ => None,
+    });
     let mut executed = worker::execute(browser, &request);
     // Cards the person approved one after another in this call.
     for _ in 0..step["approved_before"].as_u64().unwrap_or(0) {
@@ -479,6 +486,21 @@ fn replay_step(
     let reply = match executed {
         Ok(reply) => reply,
         Err(ToolError::Agent(AgentError::ApprovalPending { action })) => match resolved_by {
+            // The window ended the wait right then or a little later, for a
+            // reason that isn't the page's: only what was approved is run.
+            Some("person_approved") if step["cut_short"] == true => {
+                let ended = match browser.answer(true) {
+                    Answered::Waits(wait) => Err(browser.give_up_wait(&wait)),
+                    Answered::Done(result) => result,
+                };
+                let code = ended.as_ref().err().map(AgentError::code);
+                if code == recorded_error || ended.is_ok() {
+                    return Ok(format!(
+                        "✓ {label} (ended early in the window: the page wasn't compared)"
+                    ));
+                }
+                outcome(ended)
+            }
             Some("person_approved") => outcome(browser.resolve_approval(true)),
             Some("person_denied") => outcome(browser.resolve_approval(false)),
             // The person took the site off the allowed sites while the
