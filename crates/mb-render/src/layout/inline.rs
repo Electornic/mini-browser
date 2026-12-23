@@ -946,8 +946,20 @@ fn inline_block_resolved_width(node: &StyledNode, available_width: f32) -> f32 {
     let width = content_width_value(node, "width", available_width)
         .or_else(|| ratio_content_width(node, available_width))
         .or_else(|| intrinsic_width(node))
-        .unwrap_or_else(|| inline_block_shrink_to_fit_width(node, available_width));
+        .unwrap_or_else(|| shrink_to_fit_width(node, available_width));
     clamp_width(node, width, available_width)
+}
+
+/// [`inline_block_shrink_to_fit_width`], but an absolutely positioned box is
+/// no narrower than its longest word (CSS 2.1 §10.3.7): what is left of its
+/// container beside it is often next to nothing (a badge, a drop-down).
+pub(super) fn shrink_to_fit_width(node: &StyledNode, available_width: f32) -> f32 {
+    let width = inline_block_shrink_to_fit_width(node, available_width);
+    if is_out_of_flow(node) {
+        width.max(super::min_content::content_min(node))
+    } else {
+        width
+    }
 }
 
 pub(super) fn inline_block_shrink_to_fit_width(node: &StyledNode, available_width: f32) -> f32 {
@@ -1527,12 +1539,22 @@ fn layout_inline_block_node_as(
     // last frame (compat round 9 2단계 C1, as in `layout_block_box` — Codex
     // review on PR #45).
     let clamps = super::line_clamp::line_clamp(node).is_some();
-    let shrunk_in = (matches!(mode, ItemWidth::ShrinkToFit)
-        && content_width_value(node, "width", available_width).is_none())
-    .then(|| {
-        let edges = [margin, padding, border].map(|edge| edge.left + edge.right);
-        available_width - edges.iter().sum::<f32>()
-    });
+    let shrunk_in = if content_width_value(node, "width", available_width).is_some() {
+        None
+    } else {
+        match mode {
+            ItemWidth::ShrinkToFit => {
+                let edges = [margin, padding, border].map(|edge| edge.left + edge.right);
+                Some(available_width - edges.iter().sum::<f32>())
+            }
+            // A flex item that got all it asked for.
+            ItemWidth::Exact(width) => {
+                let wanted = inline_block_shrink_to_fit_width(node, available_width);
+                (wanted < available_width && width + 0.01 >= wanted).then_some(f32::INFINITY)
+            }
+            ItemWidth::Stretch => None,
+        }
+    };
     let whole = super::whole_words_in(node, content_width, available_width, shrunk_in);
     // It starts a formatting context: it grows to hold its floats.
     let ((mut children, content_height), floats_bottom) = floats::with_context(|| {

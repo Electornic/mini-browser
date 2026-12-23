@@ -1161,6 +1161,7 @@ fn measure_boundary(
             let (left, right) = lb
                 .children
                 .iter()
+                .filter(|child| !is_out_of_flow_box(child))
                 .map(outer_rect)
                 .fold((f32::INFINITY, f32::NEG_INFINITY), |(l, r), outer| {
                     (l.min(outer.x), r.max(outer.x + outer.width))
@@ -1207,7 +1208,9 @@ fn measure_boundary(
         lb.dimensions.content.width = shrink_to_fit_probe(node);
     }
     let outer = outer_rect(&lb);
-    let margin_w = lb.dimensions.margin.left + lb.dimensions.margin.right;
+    // Not `outer` less its margins: an `auto` one takes what is left of the
+    // probe's 1e6, and that much rounds the width off.
+    let border_box = border_box_width(&lb).max(0.0);
     let margin_h = lb.dimensions.margin.top + lb.dimensions.margin.bottom;
     *boundary.cached.borrow_mut() = Some(lb);
     let spent = _measure_start.elapsed().as_nanos() as u64;
@@ -1217,7 +1220,7 @@ fn measure_boundary(
     // Return the BORDER-box size; taffy applies the leaf's own margin (set in
     // `boundary_taffy_style`) on top so block-flow margin collapse with native
     // siblings still works.
-    let mut width = (outer.width - margin_w).max(0.0);
+    let mut width = border_box;
     if matches!(avail.width, AvailableSpace::MaxContent) {
         width = boundary.with_percent_edges(width);
         boundary.max_content.set(Some(width));
@@ -1793,6 +1796,11 @@ fn taffy_declared_width(node: &StyledNode, base: Option<f32>) -> Option<f32> {
     }
     // In the same box as `boundary_taffy_style` gives taffy.
     Some(width + replaced_box_sizing_extra(node))
+}
+
+/// An absolute box: it asks for no room where it is.
+fn is_out_of_flow_box(lb: &LayoutBox) -> bool {
+    super::box_styled_node(lb).is_some_and(super::is_out_of_flow)
 }
 
 fn border_box_width(lb: &LayoutBox) -> f32 {

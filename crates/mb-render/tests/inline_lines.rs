@@ -951,6 +951,66 @@ fn an_item_adds_its_limited_width_to_its_row() {
     }
 }
 
+/// An `auto` margin beside a `max-width` took what was left of the 1e6 the box
+/// was measured in, and rounded its width to less than its text.
+#[test]
+fn an_auto_margin_leaves_a_limited_box_as_wide_as_its_text() {
+    for (index, text) in [
+        "12:30 PM",
+        "Save changes",
+        "Sign up now",
+        "Contact us now",
+        "About us",
+        "Log in",
+        "New post by Kim",
+        "3 of 12 results",
+        "Order number 1234",
+        "Terms of use",
+        "See all",
+        "More about this",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        for item in [
+            "max-width: 300px; margin-left: auto",
+            "max-width: 600px; margin: 0 auto",
+            "display: flex; max-width: 1200px; margin: 0 auto",
+            "width: fit-content; margin: 0 auto",
+        ] {
+            // Each at another width of what is beside it.
+            let html = format!(
+                "<div style=\"display: flex; width: 1280px\"><b style=\"width: {index}px\"></b> <div id=t style=\"{item}\"> {text} </div></div>"
+            );
+            assert_eq!(painted_rows(&lay_out(&html, ""), "t"), 1, "{html}");
+        }
+    }
+}
+
+/// An absolute box is no narrower than its longest word, however little its
+/// container leaves it (CSS 2.1 §10.3.7).
+#[test]
+fn an_absolute_box_holds_its_longest_word() {
+    let css = "ul { margin: 0; padding: 0; } .r { position: relative; } .a { position: absolute; top: 100%; }";
+    for html in [
+        "<div style=\"display: flex\"><p class=r style=\"padding: 8px\"><img width=20 height=20><b id=t class=a style=\"right: -4px; padding: 2px 6px\"> 99+ </b></p></div>",
+        "<div><p class=r style=\"display: inline-block\"><img width=20 height=20><b id=t class=a style=\"right: 0\"> New </b></p></div>",
+        "<ul style=\"display: flex\"><li class=r style=\"padding: 0 16px\"><a>Products</a><p id=t class=a style=\"left: 0; padding: 8px 16px\"> Analytics </p></li></ul>",
+        "<ul style=\"display: flex\"><li class=r><a>Shop</a><p id=t class=a style=\"left: 0\"> Shoes </p></li></ul>",
+        "<ul><li class=r style=\"float: left\"><a>Shop</a><p id=t class=a style=\"left: 0\"> Shoes </p></li></ul>",
+    ] {
+        for before in ["", "<i style=\"position: absolute\">z</i>"] {
+            let layout = lay_out(&format!("{before}{html}"), css);
+            let (t, text) = (rects(&layout, "t")[0], texts_of(&layout, "t"));
+            assert_eq!(painted_rows(&layout, "t"), 1, "{html}: {text:?}");
+            assert!(text[0].1.width <= t.width + 0.01, "{html}: {t:?} {text:?}");
+        }
+    }
+    // Unless it says how wide it may be.
+    let html = "<p class=r>a<b id=t class=a style=\"max-width: 40px\">Internationalization</b></p>";
+    assert_eq!(rects(&lay_out(html, css), "t")[0].width, 40.0);
+}
+
 /// A grid whose items fill it is as wide as what is in them, not as the room
 /// it was measured in: the column beside it keeps its lines.
 #[test]

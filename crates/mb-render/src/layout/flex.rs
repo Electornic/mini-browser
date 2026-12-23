@@ -799,12 +799,12 @@ enum FlexWrap {
     WrapReverse,
 }
 
-/// `flex-wrap: nowrap` — the container is one flex line.
-/// Whether its items may take several lines.
+/// Whether a flex container's items may take several lines.
 pub(super) fn wraps(node: &StyledNode) -> bool {
     !wrap_is_single_line(node)
 }
 
+/// `flex-wrap: nowrap` — the container is one flex line.
 fn wrap_is_single_line(node: &StyledNode) -> bool {
     flex_wrap(node) == FlexWrap::NoWrap
 }

@@ -8,7 +8,7 @@ use super::floats;
 use super::grid::{is_grid_container, layout_grid_children};
 use super::inline::{
     BlockChild, group_block_children, inline_block_shrink_to_fit_width, layout_inline_children,
-    layout_inline_run, line_style_for, uses_inline_flow,
+    layout_inline_run, line_style_for, shrink_to_fit_width, uses_inline_flow,
 };
 use super::table::{is_table_container, layout_table_children};
 use super::{
@@ -1338,7 +1338,7 @@ pub(super) fn float_width(node: &StyledNode, containing_width: f32) -> Option<f3
         .max(0.0);
     Some(clamp_width(
         node,
-        inline_block_shrink_to_fit_width(node, available),
+        shrink_to_fit_width(node, available),
         containing_width,
     ))
 }
