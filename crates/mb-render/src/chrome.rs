@@ -3,7 +3,7 @@
 // needs `ChromeState` + `chrome_commands` + the per-button rects, with no
 // awareness of pixel-level layout.
 
-use crate::{css, layout, palette, render, resource::LoadedImage};
+use crate::{css, layout, palette, render, resource::LoadedImage, tab_strip};
 
 // These constants define the browser chrome at the top of the window
 // (design board "2 · Browser chrome"). Everything below `CHROME_HEIGHT` is
@@ -135,6 +135,9 @@ pub struct ChromeState<'a> {
     /// `None` keeps the title at its unshifted origin so plain pages
     /// do not paint a 16-px gap of nothing.
     pub tab_favicon: Option<&'a LoadedImage>,
+    /// The window's tabs. `None`: one tab, drawn from `tab_title`,
+    /// `tab_favicon` and `extras` (which a strip with tabs doesn't read).
+    pub strip: Option<&'a tab_strip::TabStrip>,
     pub extras: ChromeExtras,
 }
 
@@ -146,7 +149,7 @@ pub enum ChromeAction {
     Menu,
 }
 
-fn label(
+pub(crate) fn label(
     text: impl Into<String>,
     x: f32,
     y: f32,
@@ -225,7 +228,6 @@ pub fn chrome_commands(chrome: ChromeState<'_>) -> Vec<render::DisplayCommand> {
         palette::ink()
     };
     let address_box = address_bar_rect_with(width, chrome.extras.accessory_width);
-    let tab_width = tab_width(width, chrome.extras.strip_reserved);
     // Editing turns the field white with a darker edge; at rest it is a
     // panel-grey well (board 2). Blue is the agent's color, not focus.
     let (border_color, field_color) = if chrome.address_bar_focused {
@@ -272,72 +274,13 @@ pub fn chrome_commands(chrome: ChromeState<'_>) -> Vec<render::DisplayCommand> {
                 height: 1.0,
             },
         ),
-        // Active tab paints in the toolbar's white so the two surfaces merge
-        // along the bottom edge while the rounded top corners show on the
-        // darker strip.
-        render::DisplayCommand::RoundedRect(
-            palette::page(),
-            layout::Rect {
-                x: TAB_X,
-                y: TAB_Y,
-                width: tab_width,
-                height: TAB_HEIGHT,
-            },
-            render::CornerRadii {
-                tl: TAB_RADIUS,
-                tr: TAB_RADIUS,
-                br: 0.0,
-                bl: 0.0,
-            },
-        ),
     ];
-    let mut title_x = if chrome.tab_favicon.is_some() {
-        TAB_TITLE_X_WITH_FAVICON
-    } else {
-        TAB_TITLE_X
-    };
-    if let Some(marker) = chrome.extras.tab_marker {
-        commands.push(render::DisplayCommand::RoundedRect(
-            marker,
-            layout::Rect {
-                x: title_x,
-                y: TAB_Y + (TAB_HEIGHT - TAB_MARKER_SIZE) / 2.0,
-                width: TAB_MARKER_SIZE,
-                height: TAB_MARKER_SIZE,
-            },
-            render::CornerRadii::uniform(TAB_MARKER_SIZE / 2.0),
-        ));
-        title_x += TAB_MARKER_SIZE + 8.0;
-    }
-    commands.push(label(
-        clip_to_width(
-            chrome.tab_title,
-            TAB_X + tab_width - 12.0 - title_x,
-            TAB_TITLE_FONT_SIZE,
-        ),
-        title_x,
-        TAB_TITLE_Y,
-        TAB_TITLE_FONT_SIZE,
-        palette::ink(),
-        false,
-        palette::WEIGHT_REGULAR,
-    ));
-    // Status ("loaded", "loading…", errors) at the right end of the strip,
-    // clear of the tab.
-    if !chrome.status_text.is_empty() && chrome.extras.strip_reserved <= 0.0 {
-        let status_width = render::measure_text_width(chrome.status_text, STATUS_FONT_SIZE);
-        let status_x = width - 16.0 - status_width;
-        if status_x > TAB_X + TAB_WIDTH + 12.0 {
-            commands.push(label(
-                chrome.status_text,
-                status_x,
-                palette::centered_text_y(TAB_Y, TAB_HEIGHT, STATUS_FONT_SIZE),
-                STATUS_FONT_SIZE,
-                chrome.status_color.color(),
-                false,
-                palette::WEIGHT_REGULAR,
-            ));
+    match chrome.strip {
+        Some(strip) => {
+            commands.extend(tab_strip::commands(strip, width));
+            commands.extend(strip_status(&chrome, strip));
         }
+        None => commands.extend(single_tab_commands(&chrome)),
     }
     commands.extend(framed_rect(
         address_box,
@@ -465,44 +408,163 @@ pub fn chrome_commands(chrome: ChromeState<'_>) -> Vec<render::DisplayCommand> {
         commands.extend(lock_icon_commands(address_box, palette::muted()));
     }
 
-    if let Some(favicon) = chrome.tab_favicon {
-        commands.push(render::DisplayCommand::Image(render::ImageCommand {
-            x: TAB_FAVICON_X,
-            y: TAB_FAVICON_Y,
-            width: TAB_FAVICON_SIZE,
-            height: TAB_FAVICON_SIZE,
-            source_width: favicon.width,
-            source_height: favicon.height,
-            // One Vec copy at chrome construction so the raster pass
-            // owns its data; subsequent display-list clones (cache
-            // hits) only bump the Rc refcount.
-            pixels: favicon.pixels.clone(),
-            source_x: 0.0,
-            source_y: 0.0,
-            tile: None,
-            tint: None,
-            repeat: false,
-            opacity: 1.0,
-        }));
-    }
-
     commands
 }
 
-// Cut `text` with an ellipsis so it fits `max_width` at `size`.
-fn clip_to_width(text: &str, max_width: f32, size: f32) -> String {
-    if render::measure_text_width(text, size) <= max_width {
-        return text.to_string();
+/// The strip of a browser with one tab and nothing in it to click: the tab,
+/// and the status text at the right end, clear of it.
+fn single_tab_commands(chrome: &ChromeState<'_>) -> Vec<render::DisplayCommand> {
+    let width = chrome.viewport_width as f32;
+    let tab_width = tab_width(width, chrome.extras.strip_reserved);
+    let mut commands = vec![
+        // Active tab paints in the toolbar's white so the two surfaces merge
+        // along the bottom edge while the rounded top corners show on the
+        // darker strip.
+        render::DisplayCommand::RoundedRect(
+            palette::page(),
+            layout::Rect {
+                x: TAB_X,
+                y: TAB_Y,
+                width: tab_width,
+                height: TAB_HEIGHT,
+            },
+            render::CornerRadii {
+                tl: TAB_RADIUS,
+                tr: TAB_RADIUS,
+                br: 0.0,
+                bl: 0.0,
+            },
+        ),
+    ];
+    let mut title_x = if chrome.tab_favicon.is_some() {
+        TAB_TITLE_X_WITH_FAVICON
+    } else {
+        TAB_TITLE_X
+    };
+    if let Some(marker) = chrome.extras.tab_marker {
+        commands.push(render::DisplayCommand::RoundedRect(
+            marker,
+            layout::Rect {
+                x: title_x,
+                y: TAB_Y + (TAB_HEIGHT - TAB_MARKER_SIZE) / 2.0,
+                width: TAB_MARKER_SIZE,
+                height: TAB_MARKER_SIZE,
+            },
+            render::CornerRadii::uniform(TAB_MARKER_SIZE / 2.0),
+        ));
+        title_x += TAB_MARKER_SIZE + 8.0;
     }
-    let mut chars: Vec<char> = text.chars().collect();
-    while !chars.is_empty() {
-        chars.pop();
-        let candidate: String = chars.iter().collect::<String>() + "…";
-        if render::measure_text_width(&candidate, size) <= max_width {
-            return candidate;
+    commands.push(label(
+        clip_to_width(
+            chrome.tab_title,
+            TAB_X + tab_width - 12.0 - title_x,
+            TAB_TITLE_FONT_SIZE,
+        ),
+        title_x,
+        TAB_TITLE_Y,
+        TAB_TITLE_FONT_SIZE,
+        palette::ink(),
+        false,
+        palette::WEIGHT_REGULAR,
+    ));
+    // Status ("loaded", "loading…", errors) at the right end of the strip,
+    // clear of the tab.
+    if !chrome.status_text.is_empty() && chrome.extras.strip_reserved <= 0.0 {
+        let status_width = render::measure_text_width(chrome.status_text, STATUS_FONT_SIZE);
+        let status_x = width - 16.0 - status_width;
+        if status_x > TAB_X + TAB_WIDTH + 12.0 {
+            commands.push(label(
+                chrome.status_text,
+                status_x,
+                palette::centered_text_y(TAB_Y, TAB_HEIGHT, STATUS_FONT_SIZE),
+                STATUS_FONT_SIZE,
+                chrome.status_color.color(),
+                false,
+                palette::WEIGHT_REGULAR,
+            ));
         }
     }
-    String::new()
+    if let Some(favicon) = chrome.tab_favicon {
+        commands.push(favicon_command(favicon, TAB_FAVICON_X, TAB_FAVICON_Y));
+    }
+    commands
+}
+
+/// The status text beside a window's tabs, cut to the room they leave.
+fn strip_status(
+    chrome: &ChromeState<'_>,
+    strip: &tab_strip::TabStrip,
+) -> Option<render::DisplayCommand> {
+    let right = chrome.viewport_width as f32 - 16.0;
+    let left = tab_strip::status_left(chrome.viewport_width as f32, strip.tabs.len());
+    let text = clip_to_width(chrome.status_text, right - left, STATUS_FONT_SIZE);
+    let width = render::measure_text_width(&text, STATUS_FONT_SIZE);
+    (!text.is_empty()).then(|| {
+        label(
+            text,
+            right - width,
+            palette::centered_text_y(TAB_Y, TAB_HEIGHT, STATUS_FONT_SIZE),
+            STATUS_FONT_SIZE,
+            chrome.status_color.color(),
+            false,
+            palette::WEIGHT_REGULAR,
+        )
+    })
+}
+
+/// A tab's icon at (`x`, `y`).
+pub(crate) fn favicon_command(favicon: &LoadedImage, x: f32, y: f32) -> render::DisplayCommand {
+    render::DisplayCommand::Image(render::ImageCommand {
+        x,
+        y,
+        width: TAB_FAVICON_SIZE,
+        height: TAB_FAVICON_SIZE,
+        source_width: favicon.width,
+        source_height: favicon.height,
+        // Shares the pixels (`Arc`).
+        pixels: favicon.pixels.clone(),
+        source_x: 0.0,
+        source_y: 0.0,
+        tile: None,
+        tint: None,
+        repeat: false,
+        opacity: 1.0,
+    })
+}
+
+// Cut `text` with an ellipsis so it fits `max_width` at `size`. Every
+// length tried is shaped anew, so few are, and short ones: a tab's title is
+// often several times longer than its tab, and a page can change it at any
+// time.
+pub(crate) fn clip_to_width(text: &str, max_width: f32, size: f32) -> String {
+    let fits = |text: &str| render::measure_text_width(text, size) <= max_width;
+    let ends: Vec<usize> = text.char_indices().map(|(at, _)| at).collect();
+    let cut = |chars: usize| format!("{}…", &text[..ends[chars]]);
+    // Characters as wide as the text is high, and as narrow as they get.
+    let wide = (max_width / size).max(0.0) as usize;
+    let most = wide * 5 + 5;
+    if ends.len() <= most && fits(text) {
+        return text.to_string();
+    }
+    // `low` characters fit, `high` don't.
+    let (mut low, mut high) = (0, ends.len().min(most));
+    let mut guess = Some(wide);
+    while low + 1 < high {
+        let middle = (low + high) / 2;
+        let chars = guess.take().unwrap_or(middle).clamp(low + 1, high - 1);
+        if fits(&cut(chars)) {
+            low = chars;
+        } else {
+            high = chars;
+        }
+    }
+    if low > 0 {
+        cut(low)
+    } else if fits("…") {
+        "…".to_string()
+    } else {
+        String::new()
+    }
 }
 
 fn lock_icon_commands(address_box: layout::Rect, color: css::Color) -> Vec<render::DisplayCommand> {
@@ -878,6 +940,7 @@ mod tests {
             tab_title: "Todo",
             is_https: false,
             tab_favicon: None,
+            strip: None,
             extras: ChromeExtras::default(),
         };
         let fills = |commands: &[render::DisplayCommand]| -> Vec<css::Color> {
@@ -917,6 +980,31 @@ mod tests {
         assert!(tab >= MIN_TAB_WIDTH);
         // Nothing below the strip moves: the toolbar keeps its rows.
         assert_eq!(CHROME_HEIGHT, TAB_STRIP_HEIGHT + TOOLBAR_HEIGHT);
+    }
+
+    #[test]
+    fn a_text_is_cut_at_the_last_character_that_fits() {
+        let one_by_one = |text: &str, width: f32| {
+            let fits = |text: &str| render::measure_text_width(text, 13.0) <= width;
+            if fits(text) {
+                return text.to_string();
+            }
+            let mut chars: Vec<char> = text.chars().collect();
+            while chars.pop().is_some() {
+                let cut = chars.iter().collect::<String>() + "…";
+                if fits(&cut) {
+                    return cut;
+                }
+            }
+            String::new()
+        };
+        let long = "아주 긴 제목 a b ".repeat(30);
+        for text in ["", "a", "ab", "한글 제목", "a title of some length", &long] {
+            for width in [-3.0, 0.0, 5.0, 12.0, 13.0, 40.0, 97.0, 200.0, 1000.0] {
+                let clipped = clip_to_width(text, width, 13.0);
+                assert_eq!(clipped, one_by_one(text, width), "{text} in {width}");
+            }
+        }
     }
 
     #[test]
