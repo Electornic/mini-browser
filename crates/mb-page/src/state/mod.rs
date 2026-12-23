@@ -264,11 +264,6 @@ pub struct BrowserState {
     // `WindowInput::from_agent` at the top of `display_list`, read by the
     // navigation entry points through `gate`.
     input_from_agent: bool,
-    // Whose the navigation being started is, how many of them there were,
-    // and the most of the refused ones since `take_policy_events`.
-    press: Pressed,
-    presses: u32,
-    refused_press: PressKind,
     // The pointer between frames: what it is over, where, the open press
     // (compat round 5 1b — `pointer.rs`).
     pointer: pointer::PointerState,
@@ -342,21 +337,6 @@ struct HeldNavigation {
     error_title: &'static str,
     /// The frame it is for (`None`: the page).
     frame: Option<frames::FrameAddress>,
-    press: Pressed,
-}
-
-/// What an input was for comes before what the page does besides: the
-/// default action of a click or Enter (or a page opened by its address),
-/// then what the handlers of the press itself sent (`QueuedAction::pressed`),
-/// then the page's own. The later of two alike.
-type Pressed = (PressKind, u32);
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
-enum PressKind {
-    #[default]
-    Page,
-    Handler,
-    Default,
 }
 
 // The status line about something nobody could be asked about.
@@ -596,9 +576,6 @@ impl BrowserState {
             favicon: None,
             agent_policy: policy::AgentPolicy::default(),
             input_from_agent: false,
-            press: Pressed::default(),
-            presses: 0,
-            refused_press: PressKind::Page,
             pointer: pointer::PointerState::default(),
             element_scroll: view::ScrollState::default(),
             scroll_seen: (0.0, view::ScrollState::default()),
@@ -1115,48 +1092,27 @@ impl BrowserState {
             Some(only) => only.contains(&policy::loggable(&action)),
             None => true,
         };
-        if let Some(held) = &mut self.held_navigation
-            && decision == policy::PolicyDecision::Held
-            && held.action == action
-            && held.request == *request
-            && held.frame == frame
-        {
-            // (The same once more — a button that calls `submit()` and lets
-            // its default action run too — is that question.)
-            held.press = held.press.max(self.press);
-            return false;
-        }
-        // As long as the call runs no card shows what is held, and what the
-        // agent pressed is what the call is about: it takes the place of
-        // what the page sent besides (an autosave, as the click leaves the
-        // field), and refused, it is the call's result.
-        let hash = kind == policy::GatedKind::Navigate && self.is_same_document_fragment(target);
-        let refused = matches!(
-            decision,
-            policy::PolicyDecision::Denied { .. } | policy::PolicyDecision::Blocked
-        );
-        if self.can_ask && self.press.0 > PressKind::Page && self.input_from_agent && !hash {
-            let takes_over = |held: &HeldNavigation| match decision {
-                policy::PolicyDecision::Held => asks && held.press < self.press,
-                // (What goes into a frame without a question leaves both.)
-                policy::PolicyDecision::Allowed => frame.is_none() && held.press < self.press,
-                _ => held.press.0 < self.press.0,
-            };
-            if self.held_navigation.as_ref().is_some_and(takes_over) {
-                self.drop_held();
+        if decision == policy::PolicyDecision::Held {
+            if let Some(held) = &self.held_navigation {
+                // (The same once more — a button that calls `submit()` and
+                // lets its default action run too — is that question.)
+                if held.action == action && held.request == *request && held.frame == frame {
+                    return false;
+                }
+                // As long as the call runs no card shows what is held, and as
+                // in any browser a page that starts for somewhere else goes
+                // there (an autosave, then the submit the agent pressed). What
+                // it sends into a frame doesn't keep it from going.
+                if self.can_ask && asks && (held.frame.is_some() || frame.is_none()) {
+                    self.drop_held();
+                }
             }
-            if refused {
-                self.refused_press = self.refused_press.max(self.press.0);
+            // (While the page is on its way elsewhere, its frames go nowhere.)
+            let leaving = frame.is_some() && self.pending_navigation.is_some();
+            if !self.can_ask || !asks || leaving || self.held_navigation.is_some() {
+                self.drop_unasked(&action);
+                return false;
             }
-        }
-        if decision == policy::PolicyDecision::Held
-            && (!self.can_ask
-                || !asks
-                || self.press.0 < self.refused_press
-                || self.held_navigation.is_some())
-        {
-            self.drop_unasked(&action);
-            return false;
         }
         let allowed = matches!(
             decision,
@@ -1184,7 +1140,6 @@ impl BrowserState {
                     request: request.clone(),
                     error_title,
                     frame,
-                    press: self.press,
                 });
             }
             if allowed {
@@ -1315,7 +1270,6 @@ impl BrowserState {
 
     /// Gate decisions (approved / denied / blocked) since the last call.
     pub fn take_policy_events(&mut self) -> Vec<policy::PolicyEvent> {
-        self.refused_press = PressKind::Page;
         std::mem::take(&mut self.policy_events)
     }
 
@@ -1336,14 +1290,6 @@ impl BrowserState {
             for item in queued {
                 let previous = self.input_from_agent;
                 self.input_from_agent = !item.from_person;
-                if item.pressed {
-                    let kind = match item.action {
-                        js::ActivationAction::Submit { event: false, .. } => PressKind::Handler,
-                        _ => PressKind::Default,
-                    };
-                    self.presses = self.presses.wrapping_add(1);
-                    self.press = (kind, self.presses);
-                }
                 match item.action {
                     js::ActivationAction::Navigate { href, link } => {
                         let target = link.map(|link| self.target_of(link, None));
@@ -1358,7 +1304,6 @@ impl BrowserState {
                     js::ActivationAction::Blur(id) => self.blur_from_script(id),
                 }
                 self.input_from_agent = previous;
-                self.press = Pressed::default();
             }
         }
     }

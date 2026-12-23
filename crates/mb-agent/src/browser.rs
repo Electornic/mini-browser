@@ -166,6 +166,14 @@ fn finish_asking(
     }
 }
 
+// Refused, or outside the allowed sites.
+fn kept_back(event: &PolicyEvent) -> bool {
+    matches!(
+        event.decision,
+        PolicyDecision::Denied { .. } | PolicyDecision::Blocked
+    )
+}
+
 /// (document generation, URL): which page it is.
 type PageKey = (u64, Option<String>);
 
@@ -179,6 +187,8 @@ struct Asking {
     moved: bool,
     // A `wait_for`: what it waits for.
     wait: Option<WaitCondition>,
+    // An action: another navigation of it was refused with no question.
+    refused: bool,
 }
 
 /// "POST http://…/signup" / "Navigation to http://…" — browser-computed.
@@ -846,6 +856,7 @@ impl AgentBrowser {
                 before: self.full_snapshot(),
                 generation_before: self.state.document_generation(),
                 wait: Some(condition.clone()),
+                refused: false,
             },
             condition,
             started: Instant::now(),
@@ -974,11 +985,12 @@ impl AgentBrowser {
         action: impl FnOnce(&mut Self) -> Result<(), AgentError>,
     ) -> Result<Observation, AgentError> {
         self.refuse_while_asking()?;
-        let call = Asking {
+        let mut call = Asking {
             moved: self.changed_by_person(),
             before: self.full_snapshot(),
             generation_before: self.state.document_generation(),
             wait: None,
+            refused: false,
         };
         self.state.take_policy_events();
         self.state.renew_frame_patience();
@@ -992,10 +1004,11 @@ impl AgentBrowser {
         }
         // Ask mode: the gate parked a navigation. Remember where we were so
         // the answer can be reported as this action's result.
+        let events = self.state.take_policy_events();
         if self.state.held_action().is_some() {
+            call.refused = events.iter().any(kept_back);
             return Err(self.ask(call));
         }
-        let events = self.state.take_policy_events();
         self.finish_action(&call, events)
     }
 
@@ -1162,12 +1175,7 @@ impl AgentBrowser {
         self.settle();
         self.state.can_ask = false;
         events.extend(self.state.take_policy_events());
-        let kept_back = events.iter().any(|e| {
-            matches!(
-                e.decision,
-                PolicyDecision::Denied { .. } | PolicyDecision::Blocked
-            )
-        });
+        let kept_back = events.iter().any(kept_back);
         // (Now: the report gives out the ids of the page as it is.)
         let there = met || self.holds(&call);
         if there || kept_back {
@@ -1190,7 +1198,14 @@ impl AgentBrowser {
         } else if call.wait.is_some() {
             notes.push("the person refused what the page tried to send meanwhile".into());
         }
-        let result = self.finish_action(&call, events);
+        let mut result = self.finish_action(&call, events);
+        if let Ok(observation) = &mut result
+            && call.refused
+        {
+            // (What was approved may not be what the agent was after.)
+            let note = "besides what the person approved, a navigation of this action was refused (refused before, or outside the allowed sites)";
+            observation.notes.push(note.into());
+        }
         finish_asking(&call, there, result, notes)
     }
 

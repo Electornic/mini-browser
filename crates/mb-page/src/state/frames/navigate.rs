@@ -14,7 +14,6 @@
 // - A frame's navigation adds nothing to the page's history.
 
 use super::*;
-use crate::state::Pressed;
 use crate::state::policy::{GatedKind, HopGuard};
 
 /// Which document a navigation is for, as seen from the one it began in.
@@ -49,7 +48,6 @@ pub(in crate::state) struct FrameNavigation {
     pub(in crate::state) request: NavigationRequest,
     pub(in crate::state) error_title: &'static str,
     pub(in crate::state) from_agent: bool,
-    pub(in crate::state) press: Pressed,
 }
 
 impl BrowserState {
@@ -149,9 +147,7 @@ impl BrowserState {
         for navigation in std::mem::take(&mut self.frame_navigations) {
             let previous = self.input_from_agent;
             self.input_from_agent = navigation.from_agent;
-            self.press = navigation.press;
             self.run_frame_navigation(navigation);
-            self.press = Pressed::default();
             self.input_from_agent = previous;
         }
     }

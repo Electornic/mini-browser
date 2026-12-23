@@ -77,9 +77,6 @@ pub enum ActivationAction {
 pub struct QueuedAction {
     pub action: ActivationAction,
     pub from_person: bool,
-    /// What the input itself is for — a click's default action and handlers,
-    /// Enter's — not what the page does besides (`input`, `change`, a timer).
-    pub pressed: bool,
 }
 
 pub(super) type ActionQueue = Rc<RefCell<Vec<QueuedAction>>>;
@@ -109,7 +106,6 @@ pub(super) fn register_activation(
     dom: Rc<RefCell<Document>>,
     queue: ActionQueue,
     person: Rc<Cell<bool>>,
-    press: Rc<Cell<bool>>,
 ) -> Result<()> {
     let globals = ctx.globals();
 
@@ -245,7 +241,6 @@ pub(super) fn register_activation(
             queue.push(QueuedAction {
                 action,
                 from_person: person.get(),
-                pressed: press.get(),
             });
         }),
     )?;

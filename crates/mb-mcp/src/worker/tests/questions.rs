@@ -201,23 +201,38 @@ fn text(reply: Reply) -> String {
 
 #[test]
 fn an_answer_is_about_what_the_card_shows() {
-    // At once (the call still settles), and with the card already up.
-    for after in [0, 200] {
-        let site = site(swapping(after));
-        let mut worker = open(&site, None, false);
-        let mut reply = click(&mut worker, "Sign up");
-        assert_eq!(card(&mut worker, &site), "POST /signup");
-        frames(&mut worker, 400, |_| false);
-        assert_eq!(card(&mut worker, &site), "POST /signup");
-        worker.answer(Answer::Approve);
-        assert_eq!(site.posts(), ["POST 127.0.0.1 /signup"], "after {after}");
-        // The agent hears of the other one: address only, no form values.
-        let said = text(reply.try_recv().unwrap());
-        assert!(said.starts_with("ok"), "{said}");
-        let line = said.lines().find(|l| l.starts_with("dialog: not sent"));
-        let line = line.unwrap_or_else(|| panic!("{said}"));
-        assert!(line.contains("/steal") && !line.contains("pw="), "{line}");
-    }
+    let site = site(swapping(200));
+    let mut worker = open(&site, None, false);
+    let mut reply = click(&mut worker, "Sign up");
+    assert_eq!(card(&mut worker, &site), "POST /signup");
+    frames(&mut worker, 400, |_| false);
+    assert_eq!(card(&mut worker, &site), "POST /signup");
+    worker.answer(Answer::Approve);
+    assert_eq!(site.posts(), ["POST 127.0.0.1 /signup"]);
+    // The agent hears of the other one: address only, no form values.
+    let said = text(reply.try_recv().unwrap());
+    assert!(said.starts_with("ok"), "{said}");
+    let line = said.lines().find(|l| l.starts_with("dialog: not sent"));
+    let line = line.unwrap_or_else(|| panic!("{said}"));
+    assert!(line.contains("/steal") && !line.contains("pw="), "{line}");
+}
+
+#[test]
+fn before_there_is_a_card_the_last_one_counts() {
+    // The page goes on to another site at once: there it goes, as in any
+    // browser, and that is what the card asks about.
+    let site = site(swapping(0));
+    let mut worker = open(&site, None, false);
+    let mut reply = click(&mut worker, "Sign up");
+    assert_eq!(card(&mut worker, &site), "POST OTHER/steal?pw=1");
+    worker.answer(Answer::Deny);
+    let said = text(reply.try_recv().unwrap());
+    assert!(said.starts_with("approval_denied"), "{said}");
+    assert!(
+        said.contains("dialog: not sent") && said.contains("/signup"),
+        "{said}"
+    );
+    assert_eq!(site.posts(), Vec::<String>::new());
 }
 
 #[test]
@@ -1121,29 +1136,59 @@ fn autosaving(form: &str, on: &str, save: &str) -> String {
 }
 
 #[test]
-fn the_agents_own_submit_comes_before_an_autosave() {
+fn a_submit_comes_after_an_autosave_and_is_asked_about() {
     // `change` fires as the click leaves the field, `input` before Enter:
-    // the page's own comes first. Wherever either goes.
+    // the autosave comes first, wherever it goes.
+    let own = |then: &str| {
+        format!("action='/login'><script>var f = document.getElementById('f');{then}</script")
+    };
+    let keyup = "document.addEventListener('keyup', function (e) { if (e.key == 'Enter') f.submit(); });\
+                 f.addEventListener('submit', function (e) { e.preventDefault(); });";
+    let awaits = "f.addEventListener('submit', async function (e) { e.preventDefault();\
+                  await Promise.resolve(); f.submit(); });";
     for (form, on, save, asked) in [
-        ("action='/login'", "change", "/autosave", "POST /login"),
-        ("action='#'", "change", "/autosave", "POST /#"),
-        ("action='/login'", "change", "OTHER/autosave", "POST /login"),
         (
-            "action='/login' target=v",
+            "action='/login'".to_string(),
             "change",
             "/autosave",
             "POST /login",
         ),
-        ("action='/login'", "input", "/autosave", "POST /login"),
-        // (Its own handler submits it.)
+        ("action='#'".into(), "change", "/autosave", "POST /#"),
         (
-            "action='/login' onsubmit='event.preventDefault(); this.submit()'",
+            "action='/login'".into(),
             "change",
+            "OTHER/autosave",
+            "POST /login",
+        ),
+        (
+            "action='/login' target=v".into(),
+            "change",
+            "/autosave",
+            "POST /login",
+        ),
+        (
+            "action='/login'".into(),
+            "input",
+            "/autosave",
+            "POST /login",
+        ),
+        // Sent by its own handlers.
+        (own(keyup), "input", "/autosave", "POST /login"),
+        (own(awaits), "change", "/autosave", "POST /login"),
+        (own(awaits), "change", "OTHER/autosave", "POST /login"),
+        // It saves as it goes: that doesn't keep it from going.
+        (
+            "action='/login'".into(),
+            "submit",
             "/autosave",
             "POST /login",
         ),
     ] {
-        let site = site(autosaving(form, on, save));
+        let home = autosaving(&form, on, save);
+        let site = site(home.replace(
+            "getElementById('n').addEventListener('submit'",
+            "getElementById('f').addEventListener('submit'",
+        ));
         let mut worker = open(&site, None, false);
         let mut reply = if on == "input" {
             let request = Request::Type {
@@ -1166,29 +1211,38 @@ fn the_agents_own_submit_comes_before_an_autosave() {
 }
 
 #[test]
-fn a_refused_press_is_the_result_whatever_the_page_sends_besides() {
-    // Before it (as the field changes), or after it.
-    for on in ["change", "later"] {
-        let mut home = autosaving("action='/login'", on, "/autosave");
-        if on == "later" {
-            home = home.replace(
-                "</body>",
-                "<script>document.getElementById('f').addEventListener('submit', function () {\
-                 setTimeout(function () { send('s'); }, 0); });</script></body>",
-            );
-        }
-        let site = site(home);
-        let mut worker = open(&site, None, false);
-        let mut reply = type_and_go(&mut worker, "kim");
-        assert_eq!(card(&mut worker, &site), "POST /login");
-        worker.answer(Answer::Deny);
-        assert!(text(reply.try_recv().unwrap()).starts_with("approval_denied"));
-        let mut reply = type_and_go(&mut worker, "lee");
-        assert_eq!(card(&mut worker, &site), "", "{on}");
-        let said = text(reply.try_recv().unwrap());
-        assert!(said.starts_with("approval_denied"), "{on}: {said}");
-        assert_eq!(site.posts(), Vec::<String>::new());
-    }
+fn an_approval_of_something_else_does_not_hide_a_refusal() {
+    // The submit was refused before; its autosave is a question.
+    let site = site(autosaving("action='/login'", "change", "/autosave"));
+    let mut worker = open(&site, None, false);
+    let mut reply = type_and_go(&mut worker, "kim");
+    worker.answer(Answer::Deny);
+    assert!(text(reply.try_recv().unwrap()).starts_with("approval_denied"));
+    let mut reply = type_and_go(&mut worker, "lee");
+    assert_eq!(card(&mut worker, &site), "POST /autosave");
+    worker.answer(Answer::Approve);
+    let said = text(reply.try_recv().unwrap());
+    assert!(
+        said.contains("a navigation of this action was refused"),
+        "{said}"
+    );
+    assert_eq!(site.posts(), ["POST 127.0.0.1 /autosave"]);
+}
+
+#[test]
+fn a_frame_of_a_page_that_leaves_asks_nothing() {
+    // A link that counts its clicks in a hidden frame.
+    let site = site(format!(
+        "<html><body>{SEND}<iframe name=w src='/in'></iframe>\
+         <form id=t method=post action='/track' target=w></form>\
+         <a href='/next' onclick=\"send('t')\">Next</a></body></html>"
+    ));
+    let mut worker = open(&site, None, false);
+    let mut reply = click(&mut worker, "Next");
+    assert_eq!(card(&mut worker, &site), "");
+    let said = text(reply.try_recv().unwrap());
+    assert!(said.starts_with("ok") && said.contains("/next"), "{said}");
+    assert!(said.contains("/track"), "{said}");
 }
 
 #[test]

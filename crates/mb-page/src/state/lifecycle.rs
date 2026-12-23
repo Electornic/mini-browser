@@ -20,7 +20,6 @@ use super::{
     BrowserState, HistoryEntry, PendingKind, PendingNavigation, build_form_submit_url,
     collect_form_data, encode_form_body,
 };
-use super::{PressKind, Pressed};
 
 /// Where [`BrowserState::land_load`] puts the page: a new history entry
 /// (navigation) or in place of the current one (refresh, the first page).
@@ -50,14 +49,10 @@ impl BrowserState {
         // Unparseable input falls through to the loader, which turns it
         // into the usual error page; there's nothing to gate.
         let request = NavigationRequest::get(target.clone());
-        if let Ok(url) = net::Url::parse(&target) {
-            // (Whatever else the page may be up to.)
-            self.press = (PressKind::Default, u32::MAX);
-            let goes = self.gate(GatedKind::Navigate, &url, &request, "load failed", None);
-            self.press = Pressed::default();
-            if !goes {
-                return;
-            }
+        if let Ok(url) = net::Url::parse(&target)
+            && !self.gate(GatedKind::Navigate, &url, &request, "load failed", None)
+        {
+            return;
         }
 
         self.spawn_navigation(request, "load failed");
@@ -79,14 +74,8 @@ impl BrowserState {
         submitter: Option<NodeId>,
         event: bool,
     ) {
-        if event {
-            // (What its handlers send in its place is the press's, too.)
-            self.js.set_press_input(self.press.0 > PressKind::Page);
-            let canceled = self.js.dispatch_event(form_id, "submit");
-            self.js.set_press_input(false);
-            if canceled {
-                return;
-            }
+        if event && self.js.dispatch_event(form_id, "submit") {
+            return;
         }
 
         // Read form attributes + data under a short borrow so the
@@ -213,7 +202,6 @@ impl BrowserState {
             request,
             error_title,
             from_agent: self.input_from_agent,
-            press: self.press,
         });
     }
 

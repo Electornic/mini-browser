@@ -44,21 +44,13 @@ impl JsRuntime {
         self.person_input = person;
     }
 
-    /// The same for what a press leads to (`QueuedAction::pressed`): the
-    /// `submit` event of the form it submits.
-    pub fn set_press_input(&mut self, press: bool) {
-        self.press_input = press;
-    }
-
     /// Run `f` (one call into JS for the frame's input) with the person
     /// scope on when the input is a person's — off again before any
-    /// timer or microtask drain. `press`: it is a press itself.
-    fn in_input_scope<R>(&self, press: bool, f: impl FnOnce() -> R) -> R {
+    /// timer or microtask drain.
+    fn in_input_scope<R>(&self, f: impl FnOnce() -> R) -> R {
         self.person_scope.set(self.person_input);
-        self.press_scope.set(press || self.press_input);
         let result = f();
         self.person_scope.set(false);
-        self.press_scope.set(false);
         result
     }
 
@@ -72,7 +64,7 @@ impl JsRuntime {
             Some((x, y)) => (true, x, y),
             None => (false, 0.0, 0.0),
         };
-        self.in_input_scope(true, || {
+        self.in_input_scope(|| {
             self.context.with(|ctx| {
                 if let Ok(activate) = ctx.globals().get::<_, Function<'_>>("__mb_activate") {
                     let _ = crate::js::survey_hooks::keep_stop(
@@ -96,8 +88,7 @@ impl JsRuntime {
     ) -> bool {
         let event_type = event_type.to_string();
         let related = init.related.map_or(-1, |id| i64::from(id.raw()));
-        let press = event_type.ends_with("down") || event_type.ends_with("up");
-        let not_canceled = self.in_input_scope(press, || {
+        let not_canceled = self.in_input_scope(|| {
             self.context.with(|ctx| {
                 let Ok(fire) = ctx.globals().get::<_, Function<'_>>("__mb_pointer_event") else {
                     return true;
@@ -129,7 +120,7 @@ impl JsRuntime {
     /// with `data`. A person's input — inside the input scope.
     pub fn ime_event(&mut self, target: NodeId, event_type: &str, data: &str, composing: bool) {
         let (event_type, data) = (event_type.to_string(), data.to_string());
-        self.in_input_scope(false, || {
+        self.in_input_scope(|| {
             self.context.with(|ctx| {
                 if let Ok(fire) = ctx.globals().get::<_, Function<'_>>("__mb_ime_event") {
                     let _ = crate::js::survey_hooks::keep_stop(
@@ -145,7 +136,7 @@ impl JsRuntime {
     /// Enter's implicit submission from `field` (a text field, checkbox or
     /// radio) — the form's default button is clicked (compat round 5 1a).
     pub fn implicit_submit(&mut self, field: NodeId) {
-        self.in_input_scope(true, || {
+        self.in_input_scope(|| {
             self.context.with(|ctx| {
                 if let Ok(submit) = ctx.globals().get::<_, Function<'_>>("__mb_implicit_submit") {
                     let _ = crate::js::survey_hooks::keep_stop(
@@ -259,8 +250,7 @@ impl JsRuntime {
         let event_type_str = event_type.to_string();
         let key_str: Option<String> = key.map(|s| s.to_string());
         let is_keyboard = key.is_some();
-        let enter = event_type == "keydown" && key == Some("Enter");
-        let prevented: bool = self.in_input_scope(enter, || {
+        let prevented: bool = self.in_input_scope(|| {
             self.context.with(|ctx| {
                 let dispatcher: Function<'_> = match ctx.globals().get("__mb_dispatch_chain") {
                     Ok(f) => f,
