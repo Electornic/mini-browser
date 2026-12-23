@@ -329,6 +329,8 @@ struct StepContext {
     /// A `wait_for` that ended before its time (the agent was away, the
     /// person paused it, 45 s were over): ms after the last approval.
     cut_short: Option<u64>,
+    /// A `wait_for`: what it waited for came while its card was up.
+    met: bool,
 }
 
 /// (document generation, URL): which page the browser is on.
@@ -812,6 +814,7 @@ impl Worker {
                 let answered =
                     self.execute_guarded(&parked.request, |b| Ok(b.answer(true, within)));
                 parked.sent |= self.browser.approval_went_out();
+                parked.context.met = self.browser.wait_was_met();
                 let result = match answered {
                     // The wait goes on, for the window to keep drawing —
                     // unless its call is away, or the agent is paused.
@@ -819,7 +822,7 @@ impl Worker {
                         let page_wait = PageWait {
                             request: parked.request,
                             reply: parked.reply,
-                            wait,
+                            wait: *wait,
                             context: parked.context,
                             since: parked.since,
                             approved: parked.approved + 1,
@@ -864,6 +867,7 @@ impl Worker {
                         .map(observation_reply)
                         .map_err(ToolError::from)
                 });
+                parked.context.met = self.browser.wait_was_met();
                 if let Some(gated) = gated {
                     self.refusal = Some(Refusal {
                         action: shown,
@@ -1055,9 +1059,10 @@ impl Worker {
     // `wait_timeout` before the time is up. The log says so: a replay has
     // nobody who leaves or pauses it.
     fn cut_wait_short(&mut self, mut page_wait: PageWait) {
-        let over = self.browser.give_up_wait(&page_wait.wait);
+        let over = self.browser.end_wait_early(&page_wait.wait);
         page_wait.context.cut_short = Some(page_wait.wait.elapsed().as_millis() as u64);
-        self.finish_wait(page_wait, Err(over.into()));
+        let result = over.map(observation_reply).map_err(ToolError::from);
+        self.finish_wait(page_wait, result);
     }
 
     // What the page holds, as the log may show it.
@@ -1172,6 +1177,7 @@ impl Worker {
                     allow_origins: &context.allow_origins,
                     asked: &context.asked,
                     cut_short: context.cut_short,
+                    met: context.met,
                 },
                 result,
             );

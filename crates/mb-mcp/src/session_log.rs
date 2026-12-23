@@ -93,6 +93,8 @@ pub struct StepRecord<'a> {
     /// A `wait_for` that was ended before its time: how long it had gone on
     /// after the last approval (ms).
     pub cut_short: Option<u64>,
+    /// A `wait_for`: what it waited for came while its card was up.
+    pub met: bool,
 }
 
 /// `auto` / `deny` / `ask`, as in the header and `--approve`.
@@ -185,6 +187,7 @@ impl SessionLog {
             allow_origins,
             asked,
             cut_short,
+            met,
         } = context;
         let (tool, args) = request_json(request, target);
         let mut line = Map::new();
@@ -216,6 +219,9 @@ impl SessionLog {
         }
         if let Some(ms) = cut_short {
             line.insert("cut_short".into(), json!(ms));
+        }
+        if met {
+            line.insert("met".into(), json!(true));
         }
         if person_moved {
             line.insert("person_moved".into(), json!(true));

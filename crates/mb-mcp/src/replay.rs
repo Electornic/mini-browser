@@ -484,14 +484,20 @@ fn replay_step(
             .map(worker::observation_reply)
             .map_err(ToolError::from);
     }
+    // (No person takes time over a card here.)
+    if step["met"] == true {
+        browser.run_until_met(Duration::from_secs(60));
+    }
+    if let Some(ms) = step["cut_short"].as_u64() {
+        browser.set_wait_time(Duration::from_millis(ms));
+    }
     let reply = match executed {
         Ok(reply) => reply,
         Err(ToolError::Agent(AgentError::ApprovalPending { action })) => match resolved_by {
             // The window ended the wait after `cut_short` ms, for a reason
             // that isn't the page's: which frame that was isn't compared.
             Some("person_approved") if step["cut_short"].is_u64() => {
-                let time = Duration::from_millis(step["cut_short"].as_u64().unwrap_or(0));
-                let ended = browser.approve_for(time);
+                let ended = browser.resolve_approval(true);
                 let code = ended.as_ref().err().map(AgentError::code);
                 if code == recorded_error || ended.is_ok() {
                     return Ok(format!(

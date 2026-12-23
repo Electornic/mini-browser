@@ -426,6 +426,7 @@ impl BrowserState {
             policy: self.agent_policy.clone(),
             from_agent: self.input_from_agent,
             origin_page: self.site_left(),
+            approved: self.starting_approved,
             events: Vec::new(),
         }
     }

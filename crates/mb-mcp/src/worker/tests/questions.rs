@@ -101,7 +101,7 @@ fn site(home: String) -> Site {
             if path == "/slow" {
                 std::thread::sleep(Duration::from_millis(1_200));
             }
-            if path == "/away" {
+            if path == "/away" || path.starts_with("/go") {
                 std::thread::sleep(Duration::from_millis(800));
                 let _ = write!(
                     stream,
@@ -1021,7 +1021,9 @@ fn an_approved_wait_into_a_frame_minds_only_that() {
     let site = site(format!(
         "<html><body>{SEND}<p id=p>Working</p><iframe name=w src='/in'></iframe>\
              <form id=f method=post action='/signup' target=w></form>\
-             <form id=evil method=post action='OTHER/later'></form><script>\
+             <form id=evil method=post action='OTHER/later'></form>\
+             <form id=n action='/go'></form><script>\
+             setTimeout(function () {{ send('n'); }}, 2000);\
              setTimeout(function () {{ send('f'); }}, 300);\
              setInterval(function () {{ send('evil'); }}, 600);\
              setTimeout(function () {{ document.getElementById('p').textContent = 'Done'; }}, 4000);\
@@ -1055,4 +1057,33 @@ fn an_approved_wait_on_a_busy_page_replays() {
     assert!(said.starts_with("ok"), "{said}");
     drop(worker);
     replays(path);
+}
+
+#[test]
+fn a_wait_whose_text_comes_under_its_card_is_ok() {
+    for answer in [Answer::Approve, Answer::Deny] {
+        let path = log_file(&format!("under-{answer:?}"));
+        let site = site(format!(
+            "<html><body>{SEND}<p id=p>Working</p><form id=g method=post action='/x'></form>\
+             <script>setTimeout(function () {{ send('g'); }}, 300);\
+             setTimeout(function () {{ document.getElementById('p').textContent = 'Done'; }}, 800);\
+             </script></body></html>"
+        ));
+        let mut worker = open(&site, Some(path.clone()), false);
+        let mut reply = wait(&mut worker, "Done", 5_000);
+        frames(&mut worker, 10_000, |w| w.waiting().is_some());
+        frames(&mut worker, 800, |_| false);
+        worker.answer(answer);
+        frames(&mut worker, 10_000, |w| w.page_wait().is_none());
+        assert_eq!(site.posts().len(), (answer == Answer::Approve) as usize);
+        let said = text(reply.try_recv().unwrap());
+        assert!(said.starts_with("ok"), "{said}");
+        let how = match answer {
+            Answer::Approve => "the person approved this action",
+            _ => "the person refused what the page tried to send",
+        };
+        assert!(said.contains(how), "{said}");
+        drop(worker);
+        replays(path);
+    }
 }
