@@ -267,6 +267,25 @@ fn bold_text_stays_in_a_page_font_that_has_no_bold() {
 }
 
 #[test]
+fn text_a_light_page_font_has_not_is_in_the_default_font() {
+    let _turn = turn();
+    let mut browser = browser(true);
+    let mut light = named("One", 1);
+    light.face.weight = (300, 300);
+    browser.commit_navigation(page(vec![light]));
+    frame(&mut browser);
+    let mut width = |family: &str| {
+        let script = format!(
+            "document.getElementById('s').style.fontFamily = '{family}';\
+             document.getElementById('s').textContent = '2026 \u{fbee5}'"
+        );
+        read(&mut browser, &script);
+        widths(&mut browser)
+    };
+    assert_eq!(width("One"), width("sans-serif"));
+}
+
+#[test]
 fn a_button_and_the_caret_are_measured_in_the_font_they_are_in() {
     let _turn = turn();
     let mut browser = browser(true);
@@ -319,7 +338,9 @@ fn the_name_inside_a_page_font_calls_nothing() {
         .faces()
         .filter(|face| face.families[0].0.starts_with('@'))
         .collect();
-    assert_eq!(own.len(), 1);
-    assert_eq!(own[0].families.len(), 1);
-    assert_eq!(own[0].post_script_name, "@0");
+    assert!(!own.is_empty());
+    for face in own {
+        assert_eq!(face.families.len(), 1);
+        assert_eq!(face.post_script_name, "@0");
+    }
 }

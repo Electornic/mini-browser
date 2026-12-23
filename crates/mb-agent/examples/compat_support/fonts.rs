@@ -272,13 +272,7 @@ const GENERICS: &[&str] = &[
     "cursive",
     "fantasy",
     "system-ui",
-    "ui-serif",
-    "ui-sans-serif",
-    "ui-monospace",
-    "ui-rounded",
     "math",
-    "emoji",
-    "fangsong",
     "-apple-system",
     "blinkmacsystemfont",
 ];

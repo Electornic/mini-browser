@@ -16,7 +16,7 @@ use cosmic_text::{
 };
 use mb_style::css::{FontFace, FontFaceStyle};
 
-use crate::font_names;
+use crate::font_names::{self, PAGE_WEIGHTS, weight_axis};
 
 static SHARED_FONT_SYSTEM: OnceLock<Mutex<FontSystem>> = OnceLock::new();
 static SHARED_SWASH_CACHE: OnceLock<Mutex<SwashCache>> = OnceLock::new();
@@ -283,10 +283,22 @@ fn font_system(page_fonts: &[PageFont]) -> (FontSystem, Vec<(usize, ID)>) {
         ..
     } = machine_fonts();
     let mut fonts = FontSystem::new_with_locale_and_db(locale.clone(), machine.clone());
-    let mut own = Vec::new();
-    for (k, font) in page_fonts.iter().enumerate() {
-        if let Some(face) = page_face(font, k) {
-            own.push((k, fonts.db_mut().push_face_info(face)));
+    let faces = page_fonts.iter().enumerate();
+    let faces: Vec<_> = faces
+        .filter_map(|(k, font)| Some((k, page_face(font, k)?)))
+        .collect();
+    let db = fonts.db_mut();
+    let own = faces.iter().map(|(k, face)| (*k, face.clone()));
+    let own = own.map(|(k, face)| (k, db.push_face_info(face))).collect();
+    // After all of them: at its own weight a font comes first.
+    for (k, face) in faces {
+        if weight_axis(&page_fonts[k].data, face.index).is_none() {
+            for weight in PAGE_WEIGHTS.map(Weight) {
+                if weight != face.weight {
+                    let face = face.clone();
+                    db.push_face_info(FaceInfo { weight, ..face });
+                }
+            }
         }
     }
     (fonts, own)

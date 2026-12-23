@@ -11,7 +11,7 @@ use cosmic_text::{
     Attrs, Fallback, FamilyOwned, FontSystem, PlatformFallback,
     fontdb::{FaceInfo, ID, Stretch, Style, Weight},
 };
-use mb_style::css::FontFaceStyle;
+use mb_style::css::{FontFaceStyle, properties::GENERIC_FAMILIES};
 
 use crate::font_system::{PageFont, hold, machine_names};
 
@@ -116,10 +116,9 @@ fn first_there(fonts: &FontSystem, names: &Names, list: &str, weight: u16) -> Fo
     };
     for name in list.split('\n').filter(|name| !name.is_empty()) {
         match name {
-            "monospace" | "ui-monospace" => return monospace(),
-            "serif" | "ui-serif" => return machine(SERIF).unwrap_or_else(default),
-            "sans-serif" | "system-ui" | "ui-sans-serif" | "ui-rounded" | "cursive" | "fantasy"
-            | "math" | "emoji" | "fangsong" => return default(),
+            "monospace" => return monospace(),
+            "serif" => return machine(SERIF).unwrap_or_else(default),
+            _ if GENERIC_FAMILIES.contains(&name) => return default(),
             _ => {}
         }
         // A page's own name comes before the machine's.
@@ -159,6 +158,12 @@ const MONOSPACE: &[&str] = &[
     "freemono",
 ];
 
+/// The weights a page's font of one weight is in the database at besides its
+/// own (`font_system`). cosmic-text looks for the characters it lacks at the
+/// weight it was asked for, and few fonts have a 300 or a 900: digits came out
+/// of the emoji font.
+pub(crate) const PAGE_WEIGHTS: [u16; 2] = [400, 700];
+
 /// The page's face for `weight`. Of two rules that are as good the later one
 /// counts.
 fn page_font(fonts: &FontSystem, faces: &[PageFace], weight: u16) -> Font {
@@ -168,14 +173,23 @@ fn page_font(fonts: &FontSystem, faces: &[PageFace], weight: u16) -> Font {
         .rev()
         .min_by_key(|face| (!face.upright, distance(weight, face.weight)))
         .expect("a name has a face");
-    let (lightest, heaviest) = best.weight;
-    let weight = weight.clamp(lightest, heaviest);
+    let weight = match fonts.db().with_face_data(best.id, weight_axis).flatten() {
+        Some((lightest, heaviest)) => weight
+            .clamp(best.weight.0, best.weight.1)
+            .clamp(lightest, heaviest),
+        // It looks the same at each.
+        None => {
+            let others = default_font(fonts, weight).weight;
+            let own = fonts.db().face(best.id).map(|face| face.weight.0);
+            let there = PAGE_WEIGHTS.into_iter().chain(own);
+            there
+                .min_by_key(|own| distance(others, (*own, *own)))
+                .unwrap_or(weight)
+        }
+    };
     Font {
         family: FamilyOwned::Name(best.label.as_str().into()),
-        weight: match weights(fonts, best.id) {
-            Some((lightest, heaviest)) => weight.clamp(lightest, heaviest),
-            None => weight,
-        },
+        weight,
     }
 }
 
@@ -226,13 +240,12 @@ fn nearest_weight(fonts: &FontSystem, ids: &[ID], weight: u16) -> u16 {
 fn weights(fonts: &FontSystem, id: ID) -> Option<(u16, u16)> {
     let own = fonts.db().face(id)?.weight.0;
     let axis = fonts.db().with_face_data(id, weight_axis).flatten();
-    let axis = axis.map(|(min, max)| (min.ceil() as u16, max.floor() as u16));
-    Some(axis.filter(|(min, max)| min <= max).unwrap_or((own, own)))
+    Some(axis.unwrap_or((own, own)))
 }
 
 /// The ends of the `wght` axis of the `index`th font in `file` (OpenType
 /// `fvar`).
-fn weight_axis(file: &[u8], index: u32) -> Option<(f32, f32)> {
+pub(crate) fn weight_axis(file: &[u8], index: u32) -> Option<(u16, u16)> {
     let u32_at = |at: usize| Some(u32::from_be_bytes(*file.get(at..)?.first_chunk()?));
     let u16_at = |at: usize| Some(u16::from_be_bytes(*file.get(at..)?.first_chunk()?) as usize);
     let font = match file.get(..4)? {
@@ -248,7 +261,11 @@ fn weight_axis(file: &[u8], index: u32) -> Option<(f32, f32)> {
         .map(|axis| fvar + axes + size * axis)
         .find(|&at| file.get(at..at + 4) == Some(b"wght"))?;
     let fixed = |at: usize| Some(u32_at(at)? as i32 as f32 / 65536.0);
-    Some((fixed(axis + 4)?, fixed(axis + 12)?))
+    let ends = (
+        fixed(axis + 4)?.ceil() as u16,
+        fixed(axis + 12)?.floor() as u16,
+    );
+    (ends.0 <= ends.1).then_some(ends)
 }
 
 /// How far `weight` is from a face that is for the weights `lightest` to
@@ -290,6 +307,8 @@ mod tests {
         assert_ne!(monospace, default);
         assert_eq!(family("no such font\nmonospace"), monospace);
         assert_eq!(family("sans-serif\nmonospace"), default);
+        // Chrome knows no such generic name.
+        assert_eq!(family("ui-serif\nemoji\nmonospace"), monospace);
         // None is here, but one says what it would look like.
         assert_eq!(family("no such font\nno such mono"), monospace);
         for (name, (exact, _)) in machine_names() {
@@ -316,7 +335,7 @@ mod tests {
     #[test]
     fn a_variable_font_says_which_weights_it_can_be() {
         let file = variable_file();
-        assert_eq!(weight_axis(&file, 0), Some((300.0, 800.0)));
+        assert_eq!(weight_axis(&file, 0), Some((300, 800)));
         for end in 0..file.len() - 8 {
             assert_eq!(weight_axis(&file[..end], 0), None);
         }
@@ -351,7 +370,8 @@ mod tests {
         for (weight, variable_weight) in [(100, 300), (350, 350), (900, 800)] {
             let found = page_font(&fonts, &variable, weight).weight;
             assert_eq!(found, variable_weight);
-            assert_eq!(page_font(&fonts, &of_one, weight).weight, 400);
+            let found = page_font(&fonts, &of_one, weight).weight;
+            assert!(PAGE_WEIGHTS.contains(&found));
         }
         let ids = [variable[0].id];
         assert_eq!(nearest_weight(&fonts, &ids, 900), 800);
