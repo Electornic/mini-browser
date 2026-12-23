@@ -852,28 +852,50 @@ impl BrowserState {
         self.frame_index = self.frame_index.wrapping_add(1);
         self.frame_caret_clock = self.caret_clock.take();
         self.input_from_agent = input.from_agent;
-        let (document_view, hovered_href) = self.run_frame(viewport_width, viewport_height, input);
+        let document_view = self.run_frame(viewport_width, viewport_height, input);
+        self.scene(viewport_width, &document_view, input)
+    }
+
+    /// What `document_view` looks like in the window.
+    fn scene(
+        &self,
+        viewport_width: usize,
+        document_view: &DocumentView,
+        input: &input::WindowInput,
+    ) -> render::FrameScene {
+        let hovered_href = self.hovered_href(document_view, input);
         let hovered_action = self.hovered_chrome_action(input, viewport_width);
         profile::time_block("frame::assemble_display_commands", || {
             self.assemble_display_commands(
                 viewport_width,
-                &document_view,
+                document_view,
                 hovered_href.as_deref(),
                 hovered_action,
             )
         })
     }
 
+    /// The link under the pointer.
+    fn hovered_href(&self, view: &DocumentView, input: &input::WindowInput) -> Option<String> {
+        let links = view::scrolled_links(
+            &view.links,
+            &view.scrolls,
+            &view.clips,
+            &self.frame_scroll(),
+        );
+        self.hovered_link(input, &links)
+            .map(|link| link.href.to_string())
+    }
+
     /// One frame of this document — input, scripts, style and layout, the
     /// hit test and what a click starts — for the page and, in its own
-    /// coordinates, for a frame's document (`frames.rs`). The view it left
-    /// and the link under the pointer.
+    /// coordinates, for a frame's document (`frames.rs`). The view it left.
     fn run_frame(
         &mut self,
         viewport_width: usize,
         viewport_height: usize,
         input: &input::WindowInput,
-    ) -> (Rc<DocumentView>, Option<String>) {
+    ) -> Rc<DocumentView> {
         // Before any script of this frame can measure.
         self.sync_fonts();
         // Drain any completed async load before input dispatch. Refresh today,
@@ -1019,16 +1041,7 @@ impl BrowserState {
         // The frame's one drain (after input, timers and rAF).
         self.drain_activation_queue();
         self.run_frame_navigations();
-        let links = view::scrolled_links(
-            &document_view.links,
-            &document_view.scrolls,
-            &document_view.clips,
-            &self.frame_scroll(),
-        );
-        let hovered_href = self
-            .hovered_link(input, &links)
-            .map(|link| link.href.to_string());
-        (document_view, hovered_href)
+        document_view
     }
 
     // Tab: next focusable element after the focused one, in document order,

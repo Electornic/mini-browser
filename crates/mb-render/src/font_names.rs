@@ -308,13 +308,11 @@ fn in_choices(choices: &[Choice], text: &str) -> Runs {
             .then(|| first_joined(&text[at..]))
             .flatten();
         let is_joined = joined(ch, &mut last);
-        let stays = if leads.is_some() {
+        let within = !begins_cluster(text, at, ch);
+        if leads.is_some() {
             last = JoiningType::D;
-            !begins_cluster(text, at)
-        } else {
-            joins(ch)
-        };
-        if stays && !starts.is_empty() {
+        }
+        if (joins(ch) && (leads.is_none() || within)) && !starts.is_empty() {
             continue;
         }
         if starts.len() - line_start >= MAX_LINE_RUNS {
@@ -333,7 +331,7 @@ fn in_choices(choices: &[Choice], text: &str) -> Runs {
         // Letters in two fonts would not be joined. What the font of the first
         // one hasn't cosmic-text finds, and joins it: in a font that was asked
         // for here, if it is in no other.
-        if is_joined && !starts.is_empty() {
+        if (is_joined || within) && !starts.is_empty() {
             continue;
         }
         let font = font.unwrap_or(first);
@@ -501,10 +499,14 @@ fn first_joined(text: &str) -> Option<char> {
     (!matches!(next.joining_type(), JoiningType::U | JoiningType::L)).then_some(next)
 }
 
-/// Whether the [`ZWJ`] at `at` is not one with the character before it. They
-/// can't be in two fonts, and the letter after it stays with both.
-fn begins_cluster(text: &str, at: usize) -> bool {
-    use ClusterBreak::{CN, CR, LF};
+/// Whether `ch`, at `at`, is not a mark or a joiner of the character before it.
+/// Those can't be in two fonts: what cosmic-text puts in one is what a reader
+/// takes for one character. (A letter that a [`ZWJ`] joins to it stays too.)
+fn begins_cluster(text: &str, at: usize, ch: char) -> bool {
+    use ClusterBreak::{CN, CR, EX, LF, SM};
+    if !matches!(ch.cluster_break(), EX | SM | ClusterBreak::ZWJ) {
+        return true;
+    }
     let before = text[..at].chars().next_back();
     // (After a space there is a new word.)
     before.is_none_or(|ch| ch == ' ' || matches!(ch.cluster_break(), CN | CR | LF))
@@ -983,6 +985,9 @@ mod tests {
         assert_eq!(starts("\u{200d}\u{633}"), [0]);
         assert_eq!(starts("\u{5e9}\u{200f}\u{200d}\u{633}"), [0, 5]);
         assert_eq!(starts("\u{5e9}\u{200d}\u{633}"), [0]);
+        // A mark that is in another font is not in the way.
+        assert_eq!(starts("\u{62f}\u{64e}\u{200d}\u{628}"), [0]);
+        assert_eq!(starts("\u{62f}\u{64e}\u{5d0}"), [0, 4]);
         let many = "\u{200d}\u{628} \u{200d}\u{633} ".repeat(MAX_LINE_RUNS);
         assert_eq!(starts(&many).len(), MAX_LINE_RUNS);
         assert_eq!(starts("\u{5e9}\u{200d}\u{5d0}"), [0, 5]);

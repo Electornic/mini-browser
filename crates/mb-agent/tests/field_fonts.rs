@@ -1,6 +1,7 @@
 // The font system is one for the process, so this is the only test in it.
 
 use mb_agent::{AgentBrowser, AgentConfig, ApproveMode, ObserveOptions};
+use mb_page::input::WindowInput;
 use std::io::{Read, Write};
 use std::sync::{Arc, Mutex};
 
@@ -22,13 +23,17 @@ fn a_screenshot_has_the_fonts_of_its_fields() {
             <body><input value='&#xfbee5;'><script>let n = 0;\
             requestAnimationFrame(function f() {\
               document.title = ++n; requestAnimationFrame(f); })</script></body></html>";
+        let other = "<html><head><style>\
+            @font-face{font-family:A;src:url(b.ttf);unicode-range:U+FBEE5}</style></head>\
+            <body></body></html>";
         for mut stream in server.incoming().flatten() {
             let mut request = [0; 2048];
             let n = stream.read(&mut request).unwrap_or(0);
             let head = String::from_utf8_lossy(&request[..n]).to_string();
             let path = head.split_whitespace().nth(1).unwrap_or("/").to_string();
             let (kind, body) = match path.as_str() {
-                "/a.ttf" => ("font/ttf", FONT),
+                "/a.ttf" | "/b.ttf" => ("font/ttf", FONT),
+                "/b" => ("text/html", other.as_bytes()),
                 _ => ("text/html", page.as_bytes()),
             };
             seen.lock().unwrap().push(path);
@@ -59,4 +64,21 @@ fn a_screenshot_has_the_fonts_of_its_fields() {
     assert!(first.pixels == browser.screenshot().pixels);
     // It takes no frame of the page more than any other.
     assert_eq!(between - before, frames(&mut browser) - between);
+
+    // The text of a frame is laid out after the page's fonts are looked at.
+    // One frame of the page starts its load, the screenshot's takes it in.
+    browser.navigate(&format!("{url}b")).unwrap();
+    let add = "document.body.innerHTML = '<iframe srcdoc=\"<body style=&quot;margin:0;font:40px A\\
+        &quot;><span>&#xfbee5;&#xfbee5;</span>x<p>&#xfbee5;</p>\"></iframe>'";
+    browser.state_mut().js.execute(add).unwrap();
+    let page = |browser: &mut AgentBrowser| {
+        let input = WindowInput::default();
+        browser.state_mut().display_list(400, 296, &input);
+    };
+    page(&mut browser);
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    asked.lock().unwrap().clear();
+    let first = browser.screenshot();
+    assert_eq!(*asked.lock().unwrap(), ["/b.ttf"]);
+    assert!(first.pixels == browser.screenshot().pixels);
 }

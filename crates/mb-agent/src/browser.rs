@@ -978,18 +978,16 @@ impl AgentBrowser {
         // not depend on their appearance setting (the page keeps its own
         // colors anyway; this pins the chrome the crop removes and anything
         // themed that might reach the page area).
-        let commands = mb_page::palette::with_theme(mb_page::palette::Theme::Light, || {
-            self.state.display_list(
-                width,
-                window_height,
-                &WindowInput {
-                    from_agent: true,
-                    // The pointer stays (1b) — a screenshot frame must not
-                    // read as the mouse leaving the page.
-                    mouse_position: self.pointer,
-                    ..WindowInput::default()
-                },
-            )
+        let light = mb_page::palette::Theme::Light;
+        let input = WindowInput {
+            from_agent: true,
+            // The pointer stays (1b) — a screenshot frame must not
+            // read as the mouse leaving the page.
+            mouse_position: self.pointer,
+            ..WindowInput::default()
+        };
+        let commands = mb_page::palette::with_theme(light, || {
+            self.state.display_list(width, window_height, &input)
         });
         let mut full = rasterize(&commands, width, window_height);
         // A field's text is first measured when it is painted: only then is it
@@ -997,9 +995,13 @@ impl AgentBrowser {
         // 6a). The page runs no other frame for that: how many it ran must not
         // depend on fonts.
         for _ in 0..MAX_FONT_ROUNDS {
-            if !self.state.load_painted_fonts(width, window_height) {
+            let again = mb_page::palette::with_theme(light, || {
+                let state = &mut self.state;
+                state.display_list_with_new_fonts(width, window_height, &input)
+            });
+            let Some(commands) = again else {
                 break;
-            }
+            };
             full = rasterize(&commands, width, window_height);
         }
         Screenshot {

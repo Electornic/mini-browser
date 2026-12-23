@@ -409,6 +409,16 @@ impl BrowserState {
         }
     }
 
+    /// Lay out the documents of the frames that show again, when their fonts
+    /// have changed since [`Self::update_frames`].
+    pub(super) fn lay_out_frames(&mut self) {
+        for frame in self.frames.by_node.values_mut().filter(|f| f.shown) {
+            if let Some(page) = &mut frame.page {
+                frame.commands = page.run_as_frame(&frame.slot, None);
+            }
+        }
+    }
+
     /// The page's commands with each frame's laid into its box.
     pub(super) fn with_frames(&self, commands: Vec<DisplayCommand>) -> Vec<DisplayCommand> {
         render::expand_frames(commands, &|node| {
@@ -700,7 +710,9 @@ impl BrowserState {
         self.update_frame_images(area);
         let (view, href) = if let Some(input) = input {
             self.wake();
-            self.run_frame(width, window_height, input)
+            let view = self.run_frame(width, window_height, input);
+            let href = self.hovered_href(&view, input);
+            (view, href)
         } else {
             let view = self.build_or_reuse_view(width, window_height, false);
             self.clamp_scroll(window_height, view.document_height);

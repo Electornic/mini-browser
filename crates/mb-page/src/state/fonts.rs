@@ -20,8 +20,10 @@ use super::BrowserState;
 use super::CHROME_HEIGHT;
 use crate::css::media::MediaContext;
 use crate::fonts::{self, FONT_WAIT, Fetched, FontFiles, FontRule, MAX_FONTS};
+use crate::input::WindowInput;
 use crate::js::wake::WakeSlot;
 use crate::net::Url;
+use crate::render::DisplayCommand;
 
 /// How often one frame is laid out again for fonts. More can wait for the
 /// next one.
@@ -169,11 +171,22 @@ impl BrowserState {
         stale && self.choose_fonts(true)
     }
 
-    /// Bring in the fonts that the text of the last frame turned out to need
-    /// when it was painted. `true`: they changed, and the same display list
-    /// looks different now.
-    pub fn load_painted_fonts(&mut self, viewport_width: usize, viewport_height: usize) -> bool {
-        self.needs_fonts() && self.load_added_fonts(viewport_width, viewport_height)
+    /// The last frame's display list, with the fonts that some of its text
+    /// turned out to need after it was laid out (a field's when it is painted,
+    /// an `<iframe>`'s). `None` when there are none. Runs nothing of the page.
+    pub fn display_list_with_new_fonts(
+        &mut self,
+        viewport_width: usize,
+        viewport_height: usize,
+        input: &WindowInput,
+    ) -> Option<Vec<DisplayCommand>> {
+        if !(self.needs_fonts() && self.load_added_fonts(viewport_width, viewport_height)) {
+            return None;
+        }
+        let view = self.build_or_reuse_view(viewport_width, viewport_height, false);
+        self.lay_out_frames();
+        let scene = self.scene(viewport_width, &view, input);
+        Some(scene.into_commands())
     }
 
     /// Whether the next frame has fonts to ask for: some text is measured
