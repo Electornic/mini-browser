@@ -543,7 +543,7 @@ css/css-flexbox/flexbox-min-width-auto-005.html	FAIL
 css/css-flexbox/flexbox-min-width-auto-006.html	FAIL
 css/css-flexbox/flexbox-order-only-flexitems.html	PASS
 css/css-flexbox/flexbox-overflow-horiz-001.html	PASS
-css/css-flexbox/flexbox-overflow-horiz-002.html	FAIL
+css/css-flexbox/flexbox-overflow-horiz-002.html	PASS
 css/css-flexbox/flexbox-overflow-horiz-003.html	PASS
 css/css-flexbox/flexbox-overflow-horiz-004.html	PASS
 css/css-flexbox/flexbox-overflow-horiz-005.html	PASS

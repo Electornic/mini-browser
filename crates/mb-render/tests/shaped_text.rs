@@ -167,6 +167,17 @@ fn bare_text_in_a_flex_or_grid_container_is_a_line_tall() {
             assert_eq!(tops, [top, next], "{page}");
         }
     }
+    // In a badge lower than its line the row is in the middle, too.
+    for style in [
+        "align-items: center",
+        "flex-direction: column; justify-content: center",
+    ] {
+        let page = format!(
+            "<div style='display: flex; {style}; height: 16px; line-height: 40px; margin-top: 30px'>{glyph}</div>"
+        );
+        let commands = display_list(&format!("<html><body>{page}</body></html>"), css, 100.0);
+        assert_eq!(text(&commands, glyph).y, 30.0 + 8.0 - 12.0, "{page}");
+    }
     // The legacy paths stretch the item for an alignment they don't know (a
     // grid's `center`): its row is in the middle of the box.
     for display in ["flex", "grid; grid-template-rows: 60px"] {
