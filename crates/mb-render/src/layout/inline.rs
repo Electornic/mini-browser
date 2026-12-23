@@ -707,6 +707,7 @@ type InlineSizeMemo = std::collections::HashMap<
         u32,
         u32,
         bool,
+        bool,
         SizeKind,
     ),
     Rect,
@@ -827,6 +828,7 @@ pub(super) fn memoized_size(
         parent_width.to_bits(),
         cb_height,
         in_intrinsic_probe(),
+        super::taffy_bridge::measures_for_taffy(),
         kind,
     );
     let hit =
@@ -1075,11 +1077,12 @@ fn children_width_in_its_height(node: &StyledNode, available_width: f32) -> f32 
         end.max(reached)
     }
     let columns = is_grid_container(node).then(|| super::grid::Columns::of(node));
-    let implicit = columns
+    let by_taffy = columns
         .as_ref()
-        .and_then(|_| super::grid::items_in_implicit_columns(node));
+        .filter(|_| super::taffy_bridge::places(node))
+        .and_then(|_| super::grid::items_in_taffy_columns(node));
     if is_column_flex(node)
-        || implicit.is_none() && columns.as_ref().is_some_and(super::grid::Columns::is_empty)
+        || by_taffy.is_none() && columns.as_ref().is_some_and(super::grid::Columns::is_empty)
     {
         return node
             .children
@@ -1098,7 +1101,7 @@ fn children_width_in_its_height(node: &StyledNode, available_width: f32) -> f32 
         return reach(items, row_flex_gap(node, available_width));
     }
     if let Some(columns) = columns {
-        let widths: Vec<_> = implicit
+        let widths: Vec<_> = by_taffy
             .unwrap_or_else(|| super::grid::items_in_columns(node))
             .into_iter()
             .map(|(range, child)| {
@@ -1636,7 +1639,10 @@ fn layout_inline_block_node_as(
     let content_height = match (own_height, ratio_height) {
         (Some(height), _) => height,
         (None, Some(ratio)) => ratio_used_height(node, ratio, auto_content_height),
-        (None, None) => clamp_height(node, auto_content_height.max(intrinsic_height(node))),
+        (None, None) => {
+            let own = intrinsic_height_at(node, content_width);
+            clamp_height(node, auto_content_height.max(own))
+        }
     };
 
     let mut layout_box = LayoutBox {
@@ -1876,6 +1882,26 @@ fn width_of_its_words(node: &StyledNode, room: f32) -> f32 {
         room.max(super::min_content::content_min(node))
     } else {
         room
+    }
+}
+
+/// [`intrinsic_height`] of `node` with `width` for its content: a text that is
+/// a flex or grid item itself and has several rows there is as tall as they
+/// are. (One row is a glyph row: see docs/gotchas/layout.md.)
+pub(super) fn intrinsic_height_at(node: &StyledNode, width: f32) -> f32 {
+    let one = intrinsic_height(node);
+    let NodeType::Text(raw) = &node.node_type else {
+        return one;
+    };
+    let text = collapsed_text(node, raw);
+    let text = without_edge_spaces(node, &text);
+    // (The width it was given can lack the last bits of its own.)
+    if !text.contains('\n') && measure_inline_text(node, text) <= width + 0.1 {
+        return one;
+    }
+    match inline_text_line_count(node, text, width) {
+        0 | 1 => one,
+        rows => inline_line_height_px(node) * rows as f32,
     }
 }
 

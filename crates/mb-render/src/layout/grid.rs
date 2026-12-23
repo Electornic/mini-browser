@@ -824,33 +824,30 @@ pub(super) fn items_in_columns(
         .collect()
 }
 
-/// The in-flow items of a grid that says of one column at most but gets more
-/// where taffy lays it out, each with its columns: `grid-auto-flow: column`
-/// starts a new one after its last row, `grid-column: 2` makes a second.
-/// (The legacy layout stacks them.)
-pub(super) fn items_in_implicit_columns(
+/// The in-flow items of a grid that taffy lays out, each with its columns,
+/// where the legacy layout has them in others: `grid-auto-flow: column` starts
+/// a new one after its last row, `grid-column: 2` makes a second in a grid
+/// that says of one at most. `None` where they are the same.
+pub(super) fn items_in_taffy_columns(
     container: &StyledNode,
 ) -> Option<Vec<(std::ops::Range<usize>, &StyledNode)>> {
     let mut columns = effective_column_tracks(container, 0.0, 0.0);
-    if columns.tracks.len() > 1 {
-        return None;
-    }
     let rows = expand_axis(container.value("grid-template-rows"), None, 0.0);
     let items = || {
         container.children.iter().filter(|child| {
             !is_display_none(child) && !is_out_of_flow(child) && !is_layout_whitespace_text(child)
         })
     };
-    if columns.tracks.is_empty() && says_column_flow(container) {
+    let by_flow = items().all(is_placed_by_flow);
+    if says_column_flow(container) && (by_flow || columns.tracks.is_empty()) {
         // (One that says where it goes counts as a column of its own.)
-        let per_column = if items().all(is_placed_by_flow) {
-            rows.tracks.len().max(1)
-        } else {
-            1
-        };
+        let per_column = if by_flow { rows.tracks.len().max(1) } else { 1 };
         let items = items().enumerate();
         let items = items.map(|(at, item)| (at / per_column..at / per_column + 1, item));
         return Some(items.collect());
+    }
+    if columns.tracks.len() > 1 {
+        return None;
     }
     let last = |item: &StyledNode| match item.value("grid-column") {
         Some(Value::GridPlacement(placement)) => {

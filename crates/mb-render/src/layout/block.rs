@@ -14,7 +14,7 @@ use super::table::{grown_table_shift, is_table_container, layout_table_children}
 use super::{
     Dimensions, EdgeSizes, LayoutBox, Rect, apply_relative_offset, child_height, clamp_height,
     clamp_width, container_box_type, content_width_value, definite_height, edge_sizes, has_float,
-    intrinsic_height, intrinsic_width, is_auto, is_display_none, is_float_left, is_float_right,
+    intrinsic_width, is_auto, is_display_none, is_float_left, is_float_right,
     is_layout_whitespace_text, is_out_of_flow, length_like, length_value, outer_rect,
     ratio_content_height, ratio_content_width, ratio_used_height, shift_layout_subtree,
     with_containing_block_height,
@@ -239,7 +239,10 @@ pub(super) fn layout_block_box(
         (None, Some(ratio)) => ratio_used_height(node, ratio, auto_content_height),
         (None, None) => match super::properties::svg_fill_size(node, content_width) {
             Some((width, height)) if width > 0.0 => clamp_height(node, height),
-            _ => clamp_height(node, auto_content_height.max(intrinsic_height(node))),
+            _ => {
+                let own = super::inline::intrinsic_height_at(node, content_width);
+                clamp_height(node, auto_content_height.max(own))
+            }
         },
     };
 

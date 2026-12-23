@@ -259,7 +259,10 @@ fn apply_content_keyword_width(node: &StyledNode, style: &mut Style) {
     let Some(Value::Keyword(keyword)) = node.value("width") else {
         return;
     };
-    let mut width = super::inline::inline_block_shrink_to_fit_width(node, super::MAX_CONTENT_WIDTH);
+    let mut width = {
+        let _restore = RestoreForTaffy(FOR_TAFFY.replace(true));
+        super::inline::inline_block_shrink_to_fit_width(node, super::MAX_CONTENT_WIDTH)
+    };
     if IN_GRID.get() || holds_a_grid(node) {
         // Room for what its items' own answers are rounded up by, each to a
         // 64th of a pixel (`measure_boundary`).
@@ -292,6 +295,31 @@ fn apply_content_keyword_width(node: &StyledNode, style: &mut Style) {
             style.max_size.width = LengthPercentageAuto::length(cap);
         }
     }
+}
+
+thread_local! {
+    /// Whether a width is measured for a box taffy lays out.
+    static FOR_TAFFY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Puts [`FOR_TAFFY`] back, also after a panic.
+struct RestoreForTaffy(bool);
+
+impl Drop for RestoreForTaffy {
+    fn drop(&mut self) {
+        FOR_TAFFY.set(self.0);
+    }
+}
+
+pub(super) fn measures_for_taffy() -> bool {
+    FOR_TAFFY.get()
+}
+
+/// Whether the box measured now is one of taffy's and `node`, in it, too.
+/// (Not if something between them is the legacy layout's: that isn't known
+/// here.)
+pub(super) fn places(node: &StyledNode) -> bool {
+    FOR_TAFFY.get() && is_native_block(node)
 }
 
 /// Whether `node` is a grid container or has one in it.

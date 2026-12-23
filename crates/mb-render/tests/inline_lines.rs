@@ -3307,6 +3307,11 @@ fn a_grid_column_has_room_for_what_its_items_say() {
             4,
         ),
         ("grid-template-columns: auto", placed, 2),
+        (
+            "grid-auto-flow: column; grid-template-rows: auto auto; grid-template-columns: auto auto",
+            items,
+            2,
+        ),
         ("", placed, 2),
         ("", items, 1),
     ] {
@@ -3325,6 +3330,21 @@ fn a_grid_column_has_room_for_what_its_items_say() {
             (right(rects(&layout, "w")[0]) - end).abs() < 0.6,
             "{style}: {all:?}"
         );
+    }
+    // (The legacy layout stacks these: as wide as the widest.)
+    let links = "<a>Products</a><a>Documentation</a><a>Pricing</a>";
+    for style in [
+        "grid-template-rows: auto auto",
+        "grid-auto-columns: max-content",
+    ] {
+        let html = format!(
+            "<div style=\"display: flex\"><p style=\"flex: 1\">Text</p><div id=g style=\"display: grid; grid-auto-flow: column; {style}\">{links}</div></div>"
+        );
+        for layout in both_ways(&html, "") {
+            let widest = texts(&layout)[2].1.width;
+            let g = rects(&layout, "g")[0];
+            assert!((g.width - widest).abs() < 0.3, "{style}: {g:?} {widest}");
+        }
     }
     // One over some of the `fr` columns fits them, whatever the others hold.
     let html = "<div style=\"width: 760px; display: flex\"><div id=g style=\"display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px\"><a style=\"grid-column: span 2\">Getting started with the platform</a><a>Docs</a></div></div>";
@@ -3408,4 +3428,32 @@ fn a_date_or_phone_number_breaks_after_its_hyphens() {
     let (row, rows) = measure("02-1234-5678", 16.0, Some(90.0));
     assert_eq!(rows, 2);
     assert!(close(row, measure("02-1234-", 16.0, None).0), "{row}");
+}
+
+#[test]
+fn a_text_beside_an_item_is_as_tall_as_its_rows() {
+    let row = |label: &str, value: &str| {
+        format!(
+            "<div style=\"display: flex; justify-content: space-between\">{label}<span>{value}</span></div>"
+        )
+    };
+    let html = format!(
+        "<div style=\"width: 260px\">{}{}{}</div>",
+        row("Estimated shipping and handling fee", "$1,234.00"),
+        row("Total before tax and import charges", "$12,345.00"),
+        row("Tax", "$0")
+    );
+    for layout in both_ways(&html, "") {
+        let y = |word: &str| {
+            let mut all = texts(&layout).into_iter();
+            all.find(|(text, _)| text.starts_with(word)).unwrap().1.y
+        };
+        assert!(close(y("Total") - y("Estimated"), 2.0 * LINE));
+        assert!(close(y("Tax") - y("Total"), 2.0 * LINE));
+    }
+    // One row is a glyph row, whatever the line's height.
+    let html = "<div style=\"line-height: 2; display: flex\">Tax<i></i></div>";
+    for layout in both_ways(html, "") {
+        assert!(close(texts(&layout)[0].1.height, LINE));
+    }
 }
