@@ -1058,11 +1058,19 @@ impl BrowserState {
             leaving.as_ref(),
             &action,
         );
-        if decision == policy::PolicyDecision::Held
-            && (self.held_navigation.is_some() || !self.can_ask)
-        {
-            self.drop_unasked(&action);
-            return false;
+        if decision == policy::PolicyDecision::Held {
+            if let Some(held) = &self.held_navigation {
+                // (The same once more — a button that calls `submit()` and
+                // lets its default action run too — is that question.)
+                if held.action != action || held.request != *request || held.frame != frame {
+                    self.drop_unasked(&action);
+                }
+                return false;
+            }
+            if !self.can_ask {
+                self.drop_unasked(&action);
+                return false;
+            }
         }
         let allowed = matches!(
             decision,
@@ -1156,6 +1164,9 @@ impl BrowserState {
                 });
                 return true;
             }
+            // It goes out now, whatever became of an earlier try.
+            let sent = policy::loggable(&held.action);
+            self.unasked.retain(|what| *what != sent);
             let previous = self.input_from_agent;
             self.input_from_agent = true;
             let started = if let Some(frame) = &held.frame {

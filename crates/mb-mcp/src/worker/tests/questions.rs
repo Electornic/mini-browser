@@ -380,3 +380,118 @@ fn what_was_approved_but_refused_on_the_way_is_the_result() {
     assert!(said.contains("dialog: not sent"), "{said}");
     assert_eq!(site.posts(), ["POST 127.0.0.1 /away"]);
 }
+
+fn wait(worker: &mut Worker, text: &str, timeout_ms: u64) -> oneshot::Receiver<Reply> {
+    submit(
+        worker,
+        Request::WaitFor {
+            text: Some(text.into()),
+            id: None,
+            timeout_ms,
+        },
+    )
+}
+
+#[test]
+fn calls_queued_behind_a_wait_hear_of_its_card() {
+    let site = site(sending_itself(300));
+    let mut worker = open(&site, None, false);
+    let _wait = wait(&mut worker, "Never", 20_000);
+    let mut queued: Vec<_> = (0..2)
+        .map(|_| {
+            let url = format!("{}/x", site.base.replace("127.0.0.1", "127.0.0.2"));
+            submit(&mut worker, Request::Navigate { url })
+        })
+        .collect();
+    frames(&mut worker, 10_000, |w| w.waiting().is_some());
+    for reply in &mut queued {
+        let said = text(reply.try_recv().unwrap());
+        assert!(said.starts_with("approval_pending"), "{said}");
+    }
+    // Nor does one bring the next card right under the pressed Approve.
+    worker.answer(Answer::Approve);
+    assert_eq!(card(&mut worker, &site), "");
+}
+
+#[test]
+fn a_new_card_does_not_restart_the_calls_clock() {
+    // After an approval…
+    let site = site(sign_up_and_on());
+    let mut worker = open(&site, None, false);
+    worker.park_reply_after = Duration::from_millis(1_500);
+    let mut reply = click(&mut worker, "Sign up");
+    frames(&mut worker, 1_000, |_| false);
+    worker.answer(Answer::Approve);
+    assert_eq!(card(&mut worker, &site), "POST OTHER/later");
+    frames(&mut worker, 1_000, |_| false);
+    let said = text(reply.try_recv().unwrap());
+    assert!(said.starts_with("still_waiting"), "{said}");
+    // …and for a wait the page turned into a question.
+    let site = self::site(sending_itself(1_000));
+    let mut worker = open(&site, None, false);
+    worker.park_reply_after = Duration::from_millis(1_500);
+    let mut reply = wait(&mut worker, "Never", 20_000);
+    frames(&mut worker, 2_000, |_| false);
+    let said = text(reply.try_recv().unwrap());
+    assert!(said.starts_with("still_waiting"), "{said}");
+}
+
+#[test]
+fn what_went_out_is_not_called_unsent() {
+    // One click, the same form twice: `submit()` and the default action.
+    let site = site(format!(
+        "<html><body>{SEND}<form id=f method=post action='/signup'>\
+         <button onclick=\"send('f')\">Sign up</button></form></body></html>"
+    ));
+    let mut worker = open(&site, None, false);
+    let mut reply = click(&mut worker, "Sign up");
+    assert_eq!(card(&mut worker, &site), "POST /signup");
+    let status = worker.browser().state().status_text.clone();
+    assert!(!status.contains("not sent"), "{status}");
+    worker.answer(Answer::Approve);
+    assert_eq!(site.posts(), ["POST 127.0.0.1 /signup"]);
+    let said = text(reply.try_recv().unwrap());
+    assert!(
+        said.starts_with("ok") && !said.contains("not sent"),
+        "{said}"
+    );
+    // Dropped while nobody was there, then asked about and approved.
+    let site = self::site(format!(
+        "<html><body>{SEND}<form id=f method=post action='/later'><button>Later</button></form>\
+         <script>setTimeout(function () {{ send('f'); }}, 300);</script></body></html>"
+    ));
+    let mut worker = open(&site, None, false);
+    let line = page(&mut worker);
+    let line = line.lines().find(|l| l.contains("Later")).unwrap();
+    let id = line[1..line.find(']').unwrap()].to_string();
+    frames(&mut worker, 500, |_| false);
+    let mut reply = submit(&mut worker, Request::Click { id });
+    worker.answer(Answer::Approve);
+    let said = text(reply.try_recv().unwrap());
+    assert!(
+        said.starts_with("ok") && !said.contains("not sent"),
+        "{said}"
+    );
+}
+
+#[test]
+fn a_follow_up_in_the_same_document_is_not_the_agents_press() {
+    // The approved form lands in a frame: the pressed button is still there.
+    let site = site(format!(
+        "<html><body>{SEND}<iframe name=w src='/in'></iframe>\
+         <form id=f method=post action='/signup' target=w><button>Sign up</button></form>\
+         <form id=evil method=post action='OTHER/later'></form>\
+         <script>document.getElementById('f').addEventListener('submit', function () {{\
+         for (var i = 0; i < 40; i++) setTimeout(function () {{ send('evil'); }}, 500 + 45 * i);\
+         }});</script></body></html>"
+    ));
+    let mut worker = open(&site, None, false);
+    let _reply = click(&mut worker, "Sign up");
+    assert_eq!(card(&mut worker, &site), "POST /signup");
+    assert!(worker.asked_by_press());
+    frames(&mut worker, 500, |_| false);
+    worker.answer(Answer::Approve);
+    assert_eq!(card(&mut worker, &site), "POST OTHER/later");
+    assert!(worker.browser().last_target().is_some());
+    assert!(!worker.asked_by_press());
+}

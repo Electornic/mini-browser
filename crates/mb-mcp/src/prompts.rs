@@ -31,9 +31,9 @@ Rules:
 4. Submitting a POST form or leaving the current origin goes through an
    approval policy. It may be refused (`approval_denied`), or — when a
    person is watching — the tool call takes longer while they decide. If
-   it returns `still_waiting`, nothing was done yet and the question is
-   still on screen: call the same tool with the same arguments again to
-   keep waiting (tell the user what they need to answer if it takes long).
+   it returns `still_waiting`, the question is still on screen: call the
+   same tool with the same arguments again to keep waiting (it won't run
+   twice; tell the user what they need to answer if it takes long).
    If your client timed out instead, do the same. `paused` means the person
    paused you from the window: nothing was done; call the same tool with
    the same arguments again to wait until they resume (it runs then), or

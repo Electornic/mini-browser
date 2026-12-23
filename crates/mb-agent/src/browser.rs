@@ -169,6 +169,11 @@ impl PendingWait {
         &self.condition
     }
 
+    /// When the agent's call began.
+    pub fn started(&self) -> Instant {
+        self.started
+    }
+
     /// Time left before `wait_timeout`.
     pub fn remaining(&self) -> Duration {
         self.timeout.saturating_sub(self.started.elapsed())

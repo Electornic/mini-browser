@@ -717,11 +717,11 @@ impl Worker {
     }
 
     /// Whether the question is about what the agent's action did, not what
-    /// the page did by itself while the agent waited.
+    /// the page did by itself: while the agent waited, or after an approval.
     pub fn asked_by_press(&self) -> bool {
-        self.parked
-            .as_ref()
-            .is_some_and(|parked| !matches!(parked.request, Request::WaitFor { .. }))
+        self.parked.as_ref().is_some_and(|parked| {
+            !matches!(parked.request, Request::WaitFor { .. }) && !parked.is_follow_up()
+        })
     }
 
     /// The window paints the question card now. Whether its buttons take
@@ -764,7 +764,8 @@ impl Worker {
                     };
                     parked.approved += 1;
                     parked.painted = None;
-                    parked.since = std::time::Instant::now();
+                    // (`since` stays: the call is as old as it was.)
+                    parked.asked = std::time::Instant::now();
                     self.parked = Some(parked);
                     return;
                 }
@@ -905,7 +906,11 @@ impl Worker {
                     action,
                     follow_up: false,
                 };
-                self.parked = Some(Parked::new(job, waiting, context));
+                let mut parked = Parked::new(job, waiting, context);
+                parked.since = wait.started();
+                self.parked = Some(parked);
+                // What queued behind the wait is told about the card.
+                self.run_deferred();
                 return;
             }
             Ok(Some(result)) => result.map(observation_reply).map_err(ToolError::from),
@@ -958,7 +963,7 @@ impl Worker {
 
     /// When the question card went up (the card's "Waiting m:ss").
     pub fn waiting_since(&self) -> Option<std::time::Instant> {
-        self.parked.as_ref().map(|p| p.since)
+        self.parked.as_ref().map(|p| p.since.max(p.asked))
     }
 
     // Before an action: what the session log needs to know about it.
@@ -1054,10 +1059,10 @@ impl Worker {
         self.deferred.retain(|job| !job.reply.is_closed());
     }
 
-    // Jobs that queued behind a wait, until one of them waits again.
+    // Jobs that queued behind a wait, until one of them waits again. (Under a
+    // question card each is told `approval_pending`, like any call then.)
     fn run_deferred(&mut self) {
         while self.page_wait.is_none()
-            && self.parked.is_none()
             && let Some(job) = self.deferred.pop_front()
         {
             self.submit(job);
@@ -1212,7 +1217,10 @@ struct Parked {
     // None while no call is attached (it returned `still_waiting`).
     reply: Option<oneshot::Sender<Reply>>,
     waiting: Waiting,
+    // When the call came (or came back): what `still_waiting` counts from.
     since: std::time::Instant,
+    // When this card went up, for its "Waiting m:ss".
+    asked: std::time::Instant,
     context: StepContext,
     // Taken over: the refused action, forgotten again on hand-back.
     taken: Option<GatedAction>,
@@ -1229,6 +1237,7 @@ impl Parked {
             reply: Some(job.reply),
             waiting,
             since: std::time::Instant::now(),
+            asked: std::time::Instant::now(),
             context,
             taken: None,
             approved: 0,
