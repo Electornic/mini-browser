@@ -1192,7 +1192,7 @@ fn font_report(
         page: state
             .font_data
             .iter()
-            .flat_map(|file| mb_page::state::font_file_families(file))
+            .flat_map(|font| mb_page::state::font_file_families(&font.data))
             .collect(),
         system: mb_page::state::system_families(),
         system_faces: mb_page::state::system_face_names(),

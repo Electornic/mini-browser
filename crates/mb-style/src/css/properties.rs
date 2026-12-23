@@ -74,6 +74,17 @@ impl ValueKind {
 /// Valid for every property.
 pub const CSS_WIDE_KEYWORDS: &[&str] = &["inherit", "initial", "unset", "revert", "revert-layer"];
 
+/// The generic families, as Chrome knows them.
+pub const GENERIC_FAMILIES: [&str; 7] = [
+    "serif",
+    "sans-serif",
+    "monospace",
+    "cursive",
+    "fantasy",
+    "system-ui",
+    "math",
+];
+
 const AUTO: &[&str] = &["auto"];
 const NONE: &[&str] = &["none"];
 const NORMAL: &[&str] = &["normal"];

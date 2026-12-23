@@ -13,6 +13,8 @@ mod declaration;
 use declaration::parse_declaration_block;
 pub use declaration::{MAX_VAR_NESTING, parse_property_value};
 mod error;
+mod font_face;
+pub use font_face::{FontFace, FontFaceStyle, parse_font_face};
 mod gradient;
 mod grid;
 pub mod hover_reach;

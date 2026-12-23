@@ -7,8 +7,11 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use mb_page::chrome::CHROME_HEIGHT;
 use mb_page::input::WindowInput;
 use mb_page::palette::Tone;
-use mb_page::render::DisplayCommand;
-use mb_page::state::{BrowserState, HistoryEntry, install_fonts};
+use mb_page::render::{DisplayCommand, rasterize};
+use mb_page::state::{
+    BrowserState, HistoryEntry, PageFont, install_fonts, shared_font_system, shared_swash_cache,
+};
+use mb_render::font_system::hold;
 
 /// One glyph, U+FBEE5, a whole em wide (also in `canvas_text.rs`).
 const FONT: &[u8] = include_bytes!("fixtures/picture-font.ttf");
@@ -28,7 +31,7 @@ fn turn() -> MutexGuard<'static, ()> {
 }
 
 /// [`FONT`] with its glyphs `ems` wide.
-fn font(ems: u16) -> Vec<u8> {
+fn font(ems: u16) -> PageFont {
     let u16_at = |at: usize| u16::from_be_bytes([FONT[at], FONT[at + 1]]);
     let table = |tag: &[u8]| {
         (0..u16_at(4) as usize)
@@ -43,10 +46,10 @@ fn font(ems: u16) -> Vec<u8> {
         let at = table(b"hmtx") + 4 * i;
         data[at..at + 2].copy_from_slice(&(em * ems).to_be_bytes());
     }
-    data
+    PageFont::from_file(data)
 }
 
-fn page(font_data: Vec<Vec<u8>>) -> HistoryEntry {
+fn page(font_data: Vec<PageFont>) -> HistoryEntry {
     HistoryEntry {
         address_input: String::new(),
         document_html: PAGE.into(),
@@ -168,4 +171,72 @@ fn a_link_that_goes_nowhere_shows_its_error_page_in_the_same_frame() {
     };
     assert_eq!(shown(true), (true, true));
     assert_eq!(shown(false), (false, false));
+}
+
+#[test]
+fn a_page_that_is_back_has_its_painted_glyphs() {
+    // Tabs take turns: painting every glyph again took the page's next frame.
+    let _turn = turn();
+    let glyphs = || hold(shared_swash_cache().unwrap()).image_cache.len();
+    let paint = |browser: &mut BrowserState| {
+        let commands = browser.display_list(800, 600, &WindowInput::default());
+        rasterize(&commands, 800, 600);
+    };
+    let (mut one, mut other) = (browser(true), browser(true));
+    one.commit_navigation(page(vec![font(4)]));
+    paint(&mut one);
+    let painted = glyphs();
+    assert!(painted > 0);
+    other.commit_navigation(page(vec![font(5)]));
+    frame(&mut other);
+    assert_eq!(glyphs(), 0);
+    frame(&mut one);
+    assert_eq!(glyphs(), painted);
+    // Not for good: the ones used longest ago go.
+    for ems in 6..16 {
+        other.commit_navigation(page(vec![font(ems)]));
+    }
+    frame(&mut one);
+    assert_eq!(glyphs(), 0);
+    // And not at any size.
+    read(
+        &mut one,
+        "document.getElementById('s').style.fontSize = '1200px'",
+    );
+    paint(&mut one);
+    assert!(glyphs() > 0);
+    frame(&mut other);
+    frame(&mut one);
+    assert_eq!(glyphs(), 0);
+}
+
+#[test]
+fn a_page_font_is_for_the_weight_its_rule_says() {
+    let _turn = turn();
+    let mut bold = font(2);
+    bold.face.weight = (700, 700);
+    let mut browser = browser(true);
+    browser.commit_navigation(page(vec![font(1), bold]));
+    assert_eq!(widths(&mut browser), "40,40");
+    read(&mut browser, "document.body.style.fontWeight = 'bold'");
+    assert_eq!(widths(&mut browser), "40,80");
+}
+
+#[test]
+fn the_name_inside_a_page_font_calls_nothing() {
+    // `monospace` is looked up as "Noto Sans Mono", other text as "Open
+    // Sans": a page's file with that name inside took all of its text.
+    let _turn = turn();
+    let mut browser = browser(true);
+    browser.commit_navigation(page(vec![font(1)]));
+    frame(&mut browser);
+    let fonts = hold(shared_font_system().unwrap());
+    let own: Vec<_> = fonts
+        .db()
+        .faces()
+        .filter(|face| face.families[0].0.starts_with('@'))
+        .collect();
+    assert_eq!(own.len(), 1);
+    assert_eq!(own[0].families.len(), 1);
+    assert_eq!(own[0].post_script_name, "@0");
 }
