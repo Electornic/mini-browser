@@ -10,6 +10,7 @@ use std::hash::{Hash, Hasher};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
+use cosmic_text::skrifa::{FontRef, Tag, raw::TableProvider};
 use cosmic_text::{
     FontSystem, SwashCache,
     fontdb::{Database, FaceInfo, ID, Language, Source, Stretch, Style, Weight},
@@ -281,9 +282,8 @@ fn font_system(page_fonts: &[PageFont]) -> (FontSystem, Vec<(usize, ID)>) {
     } = machine_fonts();
     let mut fonts = FontSystem::new_with_locale_and_db(locale.clone(), machine.clone());
     let faces = page_fonts.iter().enumerate();
-    let mut read = HashMap::new();
     let faces: Vec<_> = faces
-        .filter_map(|(k, font)| Some((k, page_face(font, k, &mut read)?)))
+        .filter_map(|(k, font)| Some((k, page_face(font, k)?)))
         .collect();
     let db = fonts.db_mut();
     let own = faces.iter().map(|(k, face)| (*k, face.clone()));
@@ -363,67 +363,30 @@ fn label(k: usize) -> String {
     format!("@{k}")
 }
 
-/// The most that the lists of names in a font file may come to with the family
-/// names in them, in bytes.
-const MAX_NAMES: usize = 1024 * 1024;
-
-/// What the lists of names in a font file come to. `fontdb` keeps every family
-/// name, and a file can say of thousands that they are the same 64 KB. `None`
-/// past [`MAX_NAMES`], and for what is no font.
-fn names_size(data: &[u8]) -> Option<usize> {
-    let u16_at = |at: usize| Some(usize::from(u16::from_be_bytes(bytes_at(data, at)?)));
-    let u32_at = |at: usize| Some(u32::from_be_bytes(bytes_at(data, at)?) as usize);
-    let fonts = if data.starts_with(b"ttcf") {
-        // `fontdb` makes room for as many as the file says there are before it
-        // looks: up to 32 GB. The big CJK ones have 45.
-        let count = u32_at(8).filter(|count| *count < 256)?;
-        (0..count).filter_map(|k| u32_at(12 + 4 * k)).collect()
-    } else {
-        vec![0]
-    };
-    let mut size = 0;
-    for font in fonts {
-        let tables = (0..u16_at(font + 4).unwrap_or(0)).map(|k| font + 12 + 16 * k);
-        for table in tables.filter(|at| bytes_at(data, *at) == Some(*b"name")) {
-            let Some(names) = u32_at(table + 8) else {
-                continue;
-            };
-            for k in 0..u16_at(names + 2).unwrap_or(0) {
-                let name = names + 6 + 12 * k;
-                size += 12;
-                // The family's, and its other name for a big family.
-                if let Some(1 | 16) = u16_at(name + 6) {
-                    size += u16_at(name + 8).unwrap_or(0);
-                }
-                if size > MAX_NAMES {
-                    return None;
-                }
-            }
-        }
-    }
-    Some(size)
-}
-
-fn bytes_at<const N: usize>(data: &[u8], at: usize) -> Option<[u8; N]> {
-    data.get(at..at + N)?.try_into().ok()
-}
-
 /// Whether [`install_font_set`] can use the font file `data`.
 pub fn reads_font(data: &Arc<Vec<u8>>) -> bool {
     font_in(data).is_some()
 }
 
-/// The first font in a file, without the names in it.
+/// The first font in a file, for a database. `fontdb` would read all of them
+/// and every name in them: too much of a file that lies about how many there
+/// are, and nothing of one that a site has taken the names out of.
 fn font_in(data: &Arc<Vec<u8>>) -> Option<FaceInfo> {
-    names_size(data)?;
-    let mut file = Database::new();
-    file.load_font_source(Source::Binary(data.clone()));
-    let face = file.faces().next()?;
+    let font = FontRef::from_index(data, 0).ok()?;
+    let _drawable = (font.head().ok()?, font.maxp().ok()?, font.hhea().ok()?);
+    font.cmap().ok()?;
+    let post = font.table_data(Tag::new(b"post"));
+    let is_fixed_pitch = post.and_then(|post| post.read_at::<u32>(12).ok());
     Some(FaceInfo {
+        id: ID::dummy(),
+        source: Source::Binary(data.clone()),
+        index: 0,
         families: Vec::new(),
         post_script_name: String::new(),
-        source: face.source.clone(),
-        ..*face
+        style: Style::Normal,
+        weight: Weight::NORMAL,
+        stretch: Stretch::Normal,
+        monospaced: is_fixed_pitch.is_some_and(|fixed| fixed != 0),
     })
 }
 
@@ -472,21 +435,12 @@ pub(crate) fn family_with_bold(font: &PageFont) -> Option<String> {
     Some(family.to_lowercase())
 }
 
-/// The `k`th font of a page for its database; `None` when fontdb can't read
+/// The `k`th font of a page for its database; `None` when it can't be read
 /// it. It goes by the weight and style of its `@font-face` rule, and by its
-/// [`label`]: `font_names` leads there from the rule's name. `read`: what is in
-/// the files of the ones before it, by where they are: many rules may have the
-/// same file.
-fn page_face(
-    font: &PageFont,
-    k: usize,
-    read: &mut HashMap<*const Vec<u8>, Option<FaceInfo>>,
-) -> Option<FaceInfo> {
+/// [`label`]: `font_names` leads there from the rule's name.
+fn page_face(font: &PageFont, k: usize) -> Option<FaceInfo> {
     let mut face = match &font.file {
-        FontFile::Bytes(data) => {
-            let face = read.entry(Arc::as_ptr(data));
-            face.or_insert_with(|| font_in(data)).clone()?
-        }
+        FontFile::Bytes(data) => font_in(data)?,
         FontFile::Machine(MachineFont(id)) => machine_fonts().fonts.face(*id)?.clone(),
         FontFile::Unasked(_) => return None,
     };
@@ -540,41 +494,28 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_file_with_countless_fonts_is_no_font() {
-        for count in [u32::MAX, 1 << 26, 256, 1] {
-            let file = [&b"ttcf\0\x01\0\0"[..], &count.to_be_bytes()].concat();
-            assert!(!reads_font(&Arc::new(file)));
-        }
-    }
-
-    #[test]
-    fn a_font_with_endless_names_is_no_font() {
-        // A font of one table, with `count` names that are all the same bytes.
-        let named = |count: u16, length: u16| {
-            let mut names = [0, count, 6 + 12 * count].map(u16::to_be_bytes).concat();
-            for _ in 0..count {
-                names.extend([3, 1, 0x409, 1, length, 0].map(u16::to_be_bytes).concat());
-            }
-            names.extend([0; 40_000]);
-            let mut font = b"\0\x01\0\0\0\x01\0\0\0\0\0\0name\0\0\0\0\0\0\0\x1c".to_vec();
-            font.extend((names.len() as u32).to_be_bytes());
-            font.extend(names);
-            font
-        };
-        assert_eq!(names_size(&named(5, 1000)), Some(5 * 1012));
-        assert_eq!(names_size(&named(5000, 40_000)), None);
-        // The same font many times in one file.
-        let many = |count: u32| {
-            let font = 12 + 4 * count;
-            let mut file = [&b"ttcf\0\x01\0\0"[..], &count.to_be_bytes()].concat();
-            file.extend(font.to_be_bytes().repeat(count as usize));
-            file.extend(named(5, 1000));
-            let at = font as usize + 12 + 8;
-            file[at..at + 4].copy_from_slice(&(font + 28).to_be_bytes());
+    fn a_page_font_needs_no_names_and_countless_fonts_are_none() {
+        let font = include_bytes!("../../mb-page/tests/fixtures/picture-font.ttf");
+        let reads = |file: Vec<u8>| reads_font(&Arc::new(file));
+        assert!(reads(font.to_vec()));
+        // The same with another table in the place of one.
+        let without = |tag: &[u8]| {
+            let mut file = font.to_vec();
+            let at = (12..)
+                .step_by(16)
+                .find(|at| &file[*at..at + 4] == tag)
+                .unwrap();
+            file[at + 3] += 1;
             file
         };
-        assert_eq!(names_size(&many(200)), Some(200 * 5 * 1012));
-        assert_eq!(names_size(&many(250)), None);
+        assert!(reads(without(b"name")));
+        assert!(!reads(without(b"cmap")) && !reads(without(b"head")));
+        assert!(!reads(b"<html>".to_vec()) && !reads(Vec::new()));
+        for count in [u32::MAX, 1 << 26, 256, 1] {
+            assert!(!reads(
+                [&b"ttcf\0\x01\0\0"[..], &count.to_be_bytes()].concat()
+            ));
+        }
     }
 
     #[test]

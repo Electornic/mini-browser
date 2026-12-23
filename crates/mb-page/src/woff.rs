@@ -3,10 +3,15 @@
 // not the sizes it gives, and not that unpacking it ends well.
 
 use std::collections::HashSet;
+use std::error::Error;
 use std::panic::catch_unwind;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use brotli_decompressor::{
+    Allocator, BrotliDecompressStream, BrotliResult, BrotliState, SliceWrapper, SliceWrapperMut,
+};
+use flate2::{Decompress, FlushDecompress, Status};
 use mb_render::font_system::hold;
 
 /// The most that a font may unpack to. The big CJK ones have 20 to 30 MB.
@@ -39,16 +44,9 @@ impl Default for Room {
 /// broken one, for one that unpacks to more than [`MAX_FONT`] or than there is
 /// `room` for, and for a `woff2` with several fonts in it.
 pub(crate) fn unpacked(file: Vec<u8>, room: &Room) -> Option<Vec<u8>> {
-    let unpack: fn(&[u8]) -> _;
-    let tables = match file.get(..4) {
-        Some(b"wOFF") => {
-            unpack = wuff::decompress_woff1;
-            woff_tables(&file)?
-        }
-        Some(b"wOF2") => {
-            unpack = wuff::decompress_woff2;
-            woff2_tables(&file)?
-        }
+    let (tables, is_woff2) = match file.get(..4) {
+        Some(b"wOFF") => (woff_tables(&file)?, false),
+        Some(b"wOF2") => (woff2_tables(&file)?, true),
         _ => return Some(file),
     };
     // `wuff` makes room for what a table says it has before it looks at it,
@@ -69,10 +67,109 @@ pub(crate) fn unpacked(file: Vec<u8>, room: &Room) -> Option<Vec<u8>> {
     }
     left.bytes = left.bytes.checked_sub(size)?;
     let started = Instant::now();
+    let until = started + left.time;
+    let unpack = || {
+        if is_woff2 {
+            wuff::decompress_woff2_with_custom_brotli(&file, &mut |packed, size| {
+                unpack_brotli(packed, size, until)
+            })
+        } else {
+            wuff::decompress_woff1_with_custom_z(&file, &mut |packed, size| {
+                unpack_zlib(packed, size, until)
+            })
+        }
+    };
     // No broken file is known to panic it. One that does is a broken file.
-    let font = catch_unwind(|| unpack(&file).ok()).ok().flatten();
+    let font = catch_unwind(|| unpack().ok()).ok().flatten();
     left.time = left.time.saturating_sub(started.elapsed());
     font
+}
+
+/// How much is unpacked before looking at the clock. Files are made that take
+/// two seconds for a megabyte.
+const STEP: usize = 64 * 1024;
+
+type Unpacked = Result<Vec<u8>, Box<dyn Error>>;
+
+/// `packed`, which makes `size` bytes. Not the large windows that aren't in
+/// the standard: they hold up to 1 GB of what was made, whatever the size.
+fn unpack_brotli(packed: &[u8], size: usize, until: Instant) -> Unpacked {
+    let mut state = BrotliState::new_strict(Heap, Heap, Heap);
+    let mut made = vec![0; size];
+    let (mut at, mut total) = (0, 0);
+    for step in packed.chunks(STEP) {
+        let result = BrotliDecompressStream(
+            &mut step.len(),
+            &mut 0,
+            step,
+            &mut (size - at),
+            &mut at,
+            &mut made,
+            &mut total,
+            &mut state,
+        );
+        match result {
+            BrotliResult::NeedsMoreInput if Instant::now() < until => {}
+            BrotliResult::ResultSuccess if at == size => return Ok(made),
+            _ => break,
+        }
+    }
+    Err("no brotli of that size, or too slow".into())
+}
+
+/// The same for the tables of a `woff`.
+fn unpack_zlib(packed: &[u8], size: usize, until: Instant) -> Unpacked {
+    let mut state = Decompress::new(true);
+    // One more, or the end of the file wouldn't be read when it is full.
+    let mut made = vec![0; size + 1];
+    while Instant::now() < until {
+        let (read, at) = (state.total_in() as usize, state.total_out() as usize);
+        let step = &packed[read..packed.len().min(read + STEP)];
+        let status = state.decompress(step, &mut made[at..], FlushDecompress::None)?;
+        let moved = (read, at) != (state.total_in() as usize, state.total_out() as usize);
+        match status {
+            Status::StreamEnd if state.total_out() as usize == size => {
+                made.truncate(size);
+                return Ok(made);
+            }
+            Status::Ok if moved => {}
+            _ => break,
+        }
+    }
+    Err("no zlib of that size, or too slow".into())
+}
+
+/// Where the brotli decoder keeps what it needs.
+struct Heap;
+
+struct Cells<T>(Vec<T>);
+
+impl<T> Default for Cells<T> {
+    fn default() -> Self {
+        Cells(Vec::new())
+    }
+}
+
+impl<T> SliceWrapper<T> for Cells<T> {
+    fn slice(&self) -> &[T] {
+        &self.0
+    }
+}
+
+impl<T> SliceWrapperMut<T> for Cells<T> {
+    fn slice_mut(&mut self) -> &mut [T] {
+        &mut self.0
+    }
+}
+
+impl<T: Clone + Default> Allocator<T> for Heap {
+    type AllocatedMemory = Cells<T>;
+
+    fn alloc_cell(&mut self, len: usize) -> Cells<T> {
+        Cells(vec![T::default(); len])
+    }
+
+    fn free_cell(&mut self, _: Cells<T>) {}
 }
 
 struct Table {
@@ -87,13 +184,10 @@ fn bytes<const N: usize>(file: &[u8], at: usize) -> Option<[u8; N]> {
 
 fn woff_tables(file: &[u8]) -> Option<Vec<Table>> {
     let count = usize::from(u16::from_be_bytes(bytes(file, 12)?));
-    let mut left = file.len();
     let table = |k| {
         let at = 44 + 20 * k;
         let size = |at| Some(u32::from_be_bytes(bytes(file, at)?));
         let (packed, size) = (size(at + 8)?, size(at + 12)?);
-        // Each has its own part of the file.
-        left = left.checked_sub(packed as usize)?;
         // A table that doesn't get smaller is in the file as it is.
         (packed <= size).then_some(Table {
             tag: bytes(file, at)?,
@@ -131,16 +225,7 @@ fn woff2_tables(file: &[u8]) -> Option<Vec<Table>> {
             size: size.max(packed),
         })
     };
-    let tables: Vec<Table> = (0..count).map(table).collect::<Option<_>>()?;
-    // Brotli can also go on for long and make nothing.
-    let size: u64 = tables.iter().map(|table| u64::from(table.size)).sum();
-    if u64::from(u32::from_be_bytes(bytes(file, 20)?)) > size + size / 8 + 1024 {
-        return None;
-    }
-    // What follows is brotli. `wuff` also takes one of its kinds that isn't in
-    // the standard, which holds up to 1 GB of what it made while it unpacks.
-    let [window] = bytes(file, at)?;
-    (window & 127 != 0x11).then_some(tables)
+    (0..count).map(table).collect()
 }
 
 /// The tables that a `woff2` calls by number, from 0 on.
@@ -269,7 +354,6 @@ mod tests {
         assert!(tables(1, &|_| [1, 44, 20, 0, 0]).is_none());
         assert!(tables(2, &|k| [k, 44, 20, 20, 0]).is_some());
         assert!(tables(2, &|_| [1, 44, 20, 20, 0]).is_none());
-        assert!(tables(9, &|k| [k, 44, 30, 30, 0]).is_none());
         assert!(tables(20_000, &|k| [k, 0, 400_000, 400_000, 0]).is_none());
         // None of them made room for what they said.
         assert!(started.elapsed().as_secs() < 5);
@@ -293,10 +377,43 @@ mod tests {
         assert!(hold(&small.0).time < second);
         assert!(super::unpacked(WOFF2.to_vec(), &small.clone()).is_none());
         assert!(super::unpacked(FONT.to_vec(), &small).is_some());
-        // Whatever it takes, one is unpacked, and no more.
-        let short = room(10 * size, Duration::from_nanos(1));
-        assert!(super::unpacked(WOFF2.to_vec(), &short).is_some());
-        assert!(super::unpacked(WOFF2.to_vec(), &short).is_none());
+    }
+
+    #[test]
+    fn unpacking_stops_when_its_time_is_over() {
+        // More than one step, packed as it is.
+        let data = vec![7; 5 * 65_536];
+        let blocks = data.chunks(65_536);
+        let brotli = blocks.clone().enumerate().flat_map(|(k, block)| {
+            let head = (0xffff_u32 << 3 | 1 << 19) << u32::from(k == 0);
+            [&head.to_le_bytes()[..3], block].concat()
+        });
+        let brotli: Vec<u8> = brotli.chain([3]).collect();
+        let zlib = blocks.flat_map(|block| {
+            let (one, two) = block.split_at(32_768);
+            let stored = |part| [&[0, 0, 0x80, 0xff, 0x7f][..], part].concat();
+            [stored(one), stored(two)].concat()
+        });
+        let sum = data.iter().fold((1, 0), |(a, b), byte| {
+            let a = (a + u32::from(*byte)) % 65_521;
+            (a, (b + a) % 65_521)
+        });
+        let sum = (sum.1 << 16 | sum.0).to_be_bytes();
+        let zlib = [0x78, 1]
+            .into_iter()
+            .chain(zlib)
+            .chain([1, 0, 0, 0xff, 0xff]);
+        let zlib: Vec<u8> = zlib.chain(sum).collect();
+        let (now, later) = (Instant::now(), Instant::now() + Duration::from_secs(60));
+        type Unpack = fn(&[u8], usize, Instant) -> Unpacked;
+        for (unpack, packed) in [(unpack_brotli as Unpack, &brotli), (unpack_zlib, &zlib)] {
+            assert_eq!(unpack(packed, data.len(), later).unwrap(), data);
+            assert!(unpack(packed, data.len(), now).is_err());
+            for size in [0, data.len() - 1, data.len() + 1] {
+                assert!(unpack(packed, size, later).is_err());
+            }
+            assert!(unpack(&packed[..packed.len() - 5], data.len(), later).is_err());
+        }
     }
 
     /// Files that `wuff` unpacks, but only with more than they are worth.
@@ -320,30 +437,29 @@ mod tests {
             file.extend(&WOFF2[24..48]);
             file.extend([&list, brotli].concat());
             file.resize(length, 0);
-            assert!(wuff::decompress_woff2(&file).is_ok());
-            unpacked(file)
+            file
         };
-        assert!(file(11, &[0, 1, 0, 0], &[list], brotli).is_some());
+        let alone = |file: &[u8]| {
+            let later = Instant::now() + Duration::from_secs(60);
+            wuff::decompress_woff2_with_custom_brotli(file, &mut |packed, size| {
+                unpack_brotli(packed, size, later)
+            })
+            .is_ok()
+        };
+        assert!(unpacked(file(11, &[0, 1, 0, 0], &[list], brotli)).is_some());
         // Several fonts, each of which can bring its own of the tables that
         // `wuff` makes longer. Here it is one, without glyphs.
         let fonts = [0, 1, 0, 0, 1, 9, 0, 1, 0, 0, 0, 1, 3, 4, 5, 7, 8, 9, 10];
-        assert!(file(11, b"ttcf", &[list, &fonts], brotli).is_none());
+        let several = file(11, b"ttcf", &[list, &fonts], brotli);
+        assert!(alone(&several) && unpacked(several).is_none());
         // A table twice, once by its number.
-        assert!(file(13, &[0, 1, 0, 0], &[list, &[8, 0, 63], b"cvt \0"], brotli).is_none());
-        // The other brotli, with the least that it can hold: 16 MB.
+        let twice = file(13, &[0, 1, 0, 0], &[list, &[8, 0, 63], b"cvt \0"], brotli);
+        assert!(alone(&twice) && unpacked(twice).is_none());
+        // The brotli with large windows.
         let size = (739 - 4 - 1) as u64;
         let head = (0x11 | 24 << 8 | size << 17 | 1 << 33).to_le_bytes();
         let other = [&head[..5], &brotli[3..]].concat();
-        assert!(file(11, &[0, 1, 0, 0], &[list], &other).is_none());
-        // Bytes that brotli skips before the tables: a few, and more than all
-        // of them.
-        for (skipped, few) in [(300_u32, true), (2000, false)] {
-            let skip = (0b110 << 1 | 2 << 5 | (skipped - 1) << 7).to_le_bytes();
-            let head = ((size as u32) << 3 | 1 << 19).to_le_bytes();
-            let bytes = vec![0; skipped as usize];
-            let long = [&skip[..3], &bytes, &head[..3], &brotli[3..]].concat();
-            assert_eq!(file(11, &[0, 1, 0, 0], &[list], &long).is_some(), few);
-        }
+        assert!(unpacked(file(11, &[0, 1, 0, 0], &[list], &other)).is_none());
     }
 
     #[test]

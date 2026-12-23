@@ -20,7 +20,11 @@ tokio = { workspace = true, features = ["rt", "rt-multi-thread"] }
 ureq = "~3.5"
 url.workspace = true
 # `woff` and `woff2` fonts (docs/font-family.md step 6b).
-wuff = "0.2.10"
+wuff = { version = "0.2.10", default-features = false }
+# What `wuff` would use by itself, driven here so that it can be stopped.
+# `flate2` is in the tree via `png`.
+brotli-decompressor = { version = "6.2", default-features = false }
+flate2 = "1.1"
 
 [dev-dependencies]
 image = { workspace = true, features = ["png"] }
