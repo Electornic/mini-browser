@@ -719,7 +719,7 @@ fn main() {
             StartOptions {
                 progressive: std::env::var_os("MB_REPLAY_ALL_IMAGES").is_none(),
                 system_fonts: true,
-                recent: None,
+                ..StartOptions::default()
             },
         )
     };

@@ -63,7 +63,7 @@ impl BrowserState {
         }
         let urls = deferred.images.iter().map(|u| u.to_string()).collect();
         let (sender, receiver) = mpsc::channel();
-        let wake = self.navigation_wake.clone();
+        let wake = self.session.wake().clone();
         async_runtime::handle().spawn_blocking(move || {
             let (images, favicon) = std::thread::scope(|scope| {
                 let favicon =

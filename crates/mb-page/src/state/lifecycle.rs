@@ -294,7 +294,7 @@ impl BrowserState {
         // `pending_navigation` and `poll_pending_navigation` drains it
         // on a later frame.
         let (sender, receiver) = mpsc::channel();
-        let wake = self.navigation_wake.clone();
+        let wake = self.session.wake().clone();
         let guard = self.hop_guard();
         let options = self.load_options();
         async_runtime::handle().spawn_blocking(move || {
@@ -353,7 +353,7 @@ impl BrowserState {
 
         let (sender, receiver) = mpsc::channel();
         let target = url.to_string();
-        let wake = self.navigation_wake.clone();
+        let wake = self.session.wake().clone();
         let guard = self.hop_guard();
         let options = self.load_options();
         async_runtime::handle().spawn_blocking(move || {
