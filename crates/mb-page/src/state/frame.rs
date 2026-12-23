@@ -527,6 +527,13 @@ impl BrowserState {
         self.js.rewrite_link_sheets(f);
     }
 
+    /// Every active `<link>` sheet's URL and text, tree order. Unlike
+    /// `link_sheets` this has the ones the page's scripts linked. For the
+    /// compat probe.
+    pub fn active_link_sheets(&self) -> Vec<(String, String)> {
+        self.js.active_link_sheets()
+    }
+
     /// Reports whether the browser has *time-driven* visual changes
     /// that need a follow-up frame even with no input: the caret blink
     /// (the address bar owns focus and isn't in select-all mode) or any
