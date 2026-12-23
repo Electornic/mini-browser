@@ -348,7 +348,7 @@ fn layout_inline_node(node: &StyledNode, x: f32, y: f32, parent_width: f32) -> L
     // Nested inline children are positioned relative to their inline parent's content box,
     // honoring text-align so labels inside an inline element (e.g. <a class="tile">) can
     // be centered instead of always sticking to the left edge.
-    let children = if matches!(&node.node_type, NodeType::Element(element) if element.tag_name != "img")
+    let (children, lines_height) = if matches!(&node.node_type, NodeType::Element(element) if element.tag_name != "img")
     {
         let align = inline_align_for(node);
         layout_inline_sequence_no_wrap(
@@ -360,7 +360,13 @@ fn layout_inline_node(node: &StyledNode, x: f32, y: f32, parent_width: f32) -> L
             align,
         )
     } else {
-        Vec::new()
+        (Vec::new(), 0.0)
+    };
+    // What is laid out may be taller than it was measured (a line in a block
+    // wraps): what follows goes below it.
+    let content_height = match definite_height(node) {
+        Some(_) => content_height,
+        None => content_height.max(lines_height),
     };
 
     let mut layout_box = LayoutBox {
@@ -396,7 +402,7 @@ fn layout_inline_sequence_no_wrap(
     content_width: f32,
     containing_width: f32,
     align: InlineAlign,
-) -> Vec<LayoutBox> {
+) -> (Vec<LayoutBox>, f32) {
     // Sum widths first so we know how much horizontal slack the line has
     // before placing boxes. Absolute children sit out of flow so they don't
     // contribute to the line, and `display: none` children don't exist as
@@ -418,6 +424,7 @@ fn layout_inline_sequence_no_wrap(
     };
 
     let mut cursor_x = content_x + line_offset(children);
+    let top = y;
     let mut y = y;
     let mut line_height = 0.0_f32;
     let mut boxes = Vec::new();
@@ -433,8 +440,9 @@ fn layout_inline_sequence_no_wrap(
             boxes.push(abs_box);
             continue;
         }
-        // A float is a block whatever its `display`, as it is measured.
-        let child_box = if has_float(child) && !is_replaced(child) {
+        // A float is a block whatever its `display`, and a block has lines
+        // of its own, as they are measured.
+        let child_box = if (has_float(child) || is_plain_block(child)) && !is_replaced(child) {
             layout_inline_block_node(child, cursor_x, y, containing_width)
         } else {
             layout_inline_or_inline_block(child, cursor_x, y, containing_width)
@@ -450,7 +458,7 @@ fn layout_inline_sequence_no_wrap(
         }
     }
 
-    boxes
+    (boxes, y + line_height - top)
 }
 
 pub(super) fn uses_inline_flow(node: &StyledNode) -> bool {
@@ -775,7 +783,18 @@ pub(super) fn inline_total_size(node: &StyledNode, parent_width: f32) -> Rect {
 /// axis — a column is its widest item, a grid has its columns) — a table
 /// keeps the inline measure it had.
 fn block_flow_outer_width(node: &StyledNode, parent_width: f32) -> f32 {
-    let plain_block = match node.value("display") {
+    if !is_plain_block(node) || is_replaced(node) {
+        return inline_total_size(node, parent_width).width;
+    }
+    memoized_size(node, parent_width, SizeKind::BlockFlow, || {
+        inline_block_outer_size(node, parent_width)
+    })
+    .width
+}
+
+/// Whether `node` is a block-level box, but for a table or a part of one.
+fn is_plain_block(node: &StyledNode) -> bool {
+    match node.value("display") {
         Some(Value::Keyword(keyword)) => {
             matches!(
                 keyword.as_str(),
@@ -784,14 +803,7 @@ fn block_flow_outer_width(node: &StyledNode, parent_width: f32) -> f32 {
         }
         None => !is_inline_node(node),
         _ => false,
-    };
-    if !plain_block || is_replaced(node) {
-        return inline_total_size(node, parent_width).width;
     }
-    memoized_size(node, parent_width, SizeKind::BlockFlow, || {
-        inline_block_outer_size(node, parent_width)
-    })
-    .width
 }
 
 pub(super) fn memoized_size(
@@ -841,7 +853,7 @@ fn compute_inline_total_size(node: &StyledNode, parent_width: f32) -> Rect {
     }
     // A float is laid out as a block, its width shrunk to fit whatever its
     // `display` (`float_width`): `min-width` holds for a floated `<span>`.
-    if is_inline_block(node) || has_float(node) {
+    if is_inline_block(node) || has_float(node) || is_plain_block(node) {
         return inline_block_outer_size(node, parent_width);
     }
     // A block has line boxes of its own (as an inline-block has).
@@ -1095,7 +1107,7 @@ fn natural_children_width(node: &StyledNode, available_width: f32) -> f32 {
             }
         }
     }
-    lines.width()
+    lines.width() + super::table::column_gaps(node)
 }
 
 /// The lines inline content takes when only `<br>` ends one — or a newline
@@ -1705,7 +1717,8 @@ fn content_size(node: &StyledNode, parent_width: f32, in_lines: bool) -> (f32, f
             } else {
                 height
             };
-            let width = width + row_flex_measure_gaps(node, parent_width);
+            let width =
+                width + row_flex_measure_gaps(node, parent_width) + super::table::column_gaps(node);
             // A size, so never negative: children with negative side
             // margins can sum below 0, and nested wrappers then multiply it
             // (see `inline_block_shrink_to_fit_width`).

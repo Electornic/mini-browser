@@ -151,7 +151,7 @@ pub(super) fn layout_table_children(
                 let span = cell_colspan(cell).min(column_count.saturating_sub(col_idx));
                 // span == 1 implies col_idx < column_count, so the index holds.
                 if span == 1 {
-                    let measured = measure_cell_max_width(cell);
+                    let measured = measure_cell_max_width(cell).max(flex_min_width(cell));
                     if measured > col_widths[col_idx] {
                         col_widths[col_idx] = measured;
                     }
@@ -207,7 +207,12 @@ pub(super) fn layout_table_children(
         let must_shrink = total_natural > available_for_cells;
         let want_grow = table_has_explicit_width && total_natural < available_for_cells;
         if must_shrink {
-            let mins = column_min_widths(&row_cells, column_count, &col_widths);
+            // No column gets narrower than its longest word while there is
+            // room for them all; without it their words break.
+            let mut mins = column_min_widths(&row_cells, column_count, &col_widths, word_width);
+            if mins.iter().sum::<f32>() > available_for_cells {
+                mins = column_min_widths(&row_cells, column_count, &col_widths, unbreakable_width);
+            }
             shrink_columns(&mut col_widths, &mins, available_for_cells);
         } else if want_grow {
             let scale = available_for_cells / total_natural;
@@ -344,13 +349,25 @@ fn cell_colspan(cell: &StyledNode) -> usize {
 
 const MAX_COLSPAN: usize = 1000;
 
-/// Each column's floor when the table must shrink: the widest
-/// single-column cell's [`min_content_width`], never above the column's
-/// max-content width.
+/// The width of the cell around its longest word.
+fn word_width(cell: &StyledNode) -> f32 {
+    let edges = ["margin", "border", "padding"].map(|name| edge_sizes(cell, name, 0.0));
+    let edges = edges.iter().map(|edge| edge.left + edge.right).sum::<f32>();
+    (super::min_content::content_min(cell) + edges).max(unbreakable_width(cell))
+}
+
+/// The width of the cell around what in it doesn't break.
+fn unbreakable_width(cell: &StyledNode) -> f32 {
+    min_content_width(cell).max(flex_min_width(cell))
+}
+
+/// Each column's floor when the table must shrink: the widest single-column
+/// cell's, as `width_of` measures it, never above the column's `max_widths`.
 fn column_min_widths(
     row_cells: &[Vec<&StyledNode>],
     column_count: usize,
     max_widths: &[f32],
+    width_of: impl Fn(&StyledNode) -> f32,
 ) -> Vec<f32> {
     let mut mins = vec![0.0_f32; column_count];
     with_intrinsic_probe(true, || {
@@ -360,7 +377,7 @@ fn column_min_widths(
                 let span = cell_colspan(cell).min(column_count.saturating_sub(col_idx));
                 // span == 1 implies col_idx < column_count, so the index holds.
                 if span == 1 {
-                    mins[col_idx] = mins[col_idx].max(min_content_width(cell));
+                    mins[col_idx] = mins[col_idx].max(width_of(cell));
                 }
                 col_idx += span.max(1);
             }
@@ -396,8 +413,8 @@ fn shrink_columns(widths: &mut [f32], mins: &[f32], available: f32) {
 /// The narrowest `node` can be laid out without its content overflowing,
 /// counting only what can't break: `white-space: nowrap` / `pre` text (a
 /// whole line of it), replaced elements and form controls, boxes with a
-/// fixed width. Wrappable text counts as 0 — Chrome's floor is its
-/// longest word; this one is lower. Called inside an intrinsic probe, so
+/// fixed width. Wrappable text counts as 0 — its longest word is
+/// [`word_width`]'s. Called inside an intrinsic probe, so
 /// `%` widths and edges are 0.
 fn min_content_width(node: &StyledNode) -> f32 {
     if is_display_none(node) || is_out_of_flow(node) {
@@ -444,6 +461,52 @@ fn min_content_width(node: &StyledNode) -> f32 {
         }
         NodeType::Comment(_) | NodeType::DocumentFragment => 0.0,
     }
+}
+
+/// What the flex boxes in `node` need: their items don't get narrower than
+/// their longest words (`min_content`), so a column that did would leave
+/// them over the next one. 0 without one. Not `node`'s own `width`: a cell
+/// is no narrower than its content.
+fn flex_min_width(node: &StyledNode) -> f32 {
+    if is_display_none(node) || is_out_of_flow(node) || node.children.is_empty() {
+        return 0.0;
+    }
+    let content = if super::flex::is_flex_container(node) {
+        super::min_content::content_min(node)
+    } else {
+        let has_width = |node| content_width_value(node, "width", 0.0).is_some();
+        let children = node.children.iter().filter(|child| !has_width(child));
+        children.map(flex_min_width).fold(0.0, f32::max)
+    };
+    if content <= 0.0 {
+        return 0.0;
+    }
+    let edges = ["margin", "border", "padding"].map(|name| edge_sizes(node, name, 0.0));
+    let edges = edges.iter().map(|edge| edge.left + edge.right).sum::<f32>();
+    (content + edges).max(0.0)
+}
+
+/// The `border-spacing` around and between the columns of a table, which its
+/// width has room for; 0 of anything else.
+pub(super) fn column_gaps(node: &StyledNode) -> f32 {
+    if !is_table_container(node) {
+        return 0.0;
+    }
+    let spacing = length_value(node, "border-spacing", 0.0).unwrap_or(0.0);
+    let columns = collect_rows(&node.children)
+        .iter()
+        .map(|row| {
+            collect_cells(&row.children)
+                .into_iter()
+                .map(cell_colspan)
+                .sum::<usize>()
+        })
+        .max()
+        .unwrap_or(0);
+    if columns == 0 {
+        return 0.0;
+    }
+    (columns as f32 + 1.0) * spacing
 }
 
 fn measure_cell_max_width(cell: &StyledNode) -> f32 {

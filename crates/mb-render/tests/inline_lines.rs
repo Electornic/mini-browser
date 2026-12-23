@@ -1470,7 +1470,7 @@ fn a_flex_item_does_not_shrink_below_its_longest_word() {
     }
     // Nor is one whose content nothing here can say the least width of.
     for (item, width) in [
-        ("<div style=\"width: 240px\"><img></div>", 240.0),
+        ("<div style=\"width: 240px\"><img></div>", 200.0),
         (
             "<div style=\"width: 240px\"><canvas width=240 height=10></canvas></div>",
             240.0,
@@ -1490,9 +1490,18 @@ fn a_flex_item_does_not_shrink_below_its_longest_word() {
         let layout = lay_out(&html, "table { border-spacing: 0; } td { padding: 0; }");
         let u = rects(&layout, "u")[0];
         assert!(
-            u.x + 0.01 >= width && (width > 90.0 || u.x < 240.0),
+            u.x + 0.01 >= width && (width > 200.0 || u.x < 240.0),
             "{item}: {u:?}"
         );
+    }
+    // A picture in it, with no width of its own, is as wide in there.
+    for style in ["display: flex", "display: inline-flex", ""] {
+        let html = format!(
+            "<div style=\"display: flex; width: 600px\"><a id=t style=\"{style}\"><img id=i style=\"height: 40px\"> JUN</a><div id=u>{long}{long}{long}</div></div>"
+        );
+        let layout = lay_out(&html, "p { margin: 0; }");
+        let (i, u) = (rects(&layout, "i")[0], rects(&layout, "u")[0]);
+        assert!(right(i) <= u.x + 0.01, "{style}: {i:?} {u:?}");
     }
     // The room one takes for its longest word, none of the others gives.
     for outer in ["", "float: left; "] {
@@ -1685,6 +1694,80 @@ fn blocks_in_an_inline_box_lie_one_below_another() {
     let html = "<div id=t style=\"overflow: hidden\"><a><span style=\"display: inline-flex; flex-direction: column; gap: 5px\"><b>Title</b><b>Some text</b></span><i class=a>N</i></a></div>";
     let t = rects(&lay_out(html, css), "t")[0];
     assert!(close(t.height, 2.0 * LINE + 5.0), "{t:?}");
+}
+
+#[test]
+fn a_block_in_an_inline_box_wraps_as_it_is_measured() {
+    let text = " The quick brown fox jumps over the lazy dog and runs away from here to there ";
+    for link in ["display: flex", "display: grid"] {
+        for block in ["div", "p", "h4 style=\"margin: 0\""] {
+            for width in (100..=300).step_by(4) {
+                let html = format!(
+                    "<div style=\"width: {width}px\"><div><a id=a style=\"{link}\"><{block}>{text}</{block}></a></div><div id=n>next</div></div>"
+                );
+                let layout = lay_out(&html, "");
+                let next = rects(&layout, "n")[0].y;
+                let rows = texts(&layout);
+                let last = rows.iter().filter(|(text, _)| text != "next");
+                let end = last.map(|(_, r)| r.y + r.height).fold(0.0, f32::max);
+                assert!(close(next, end), "{link} {block} {width}: {next} {end}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_table_has_room_for_what_does_not_break_in_its_cells() {
+    // The columns of a table in a shrunk box, and the spacing around them.
+    for style in ["float: left", "position: absolute", "display: flex"] {
+        for cells in [
+            "<td><a style=\"display: inline-block\"> Menu </a></td>",
+            "<td>1</td><td><a style=\"display: inline-block\"> Total price </a></td>",
+            "<td><a style=\"float: left\">it is</a></td><td><a style=\"float: left\">Total price</a></td>",
+        ] {
+            let html = format!("<div style=\"{style}\"><table><tr>{cells}</tr></table></div>");
+            let layout = lay_out(&html, "table { border-spacing: 2px; }");
+            for (text, r) in texts(&layout) {
+                assert_eq!(r.height, LINE, "{html}: {text}");
+            }
+        }
+    }
+    // A column keeps its longest word where there is room for the others'.
+    for (first, second) in [
+        ("1", "some longer text that will need to wrap in most boxes"),
+        (
+            "some longer text that will need to wrap in most boxes",
+            " Menu ",
+        ),
+        (
+            "<a style=\"display: inline-block\"> Menu </a>",
+            "Documentation and on",
+        ),
+    ] {
+        let html = format!(
+            "<table style=\"width: 200px\"><tr><td>{first}</td><td>{second}</td></tr></table>"
+        );
+        let layout = lay_out(&html, "");
+        for (text, r) in texts(&layout) {
+            assert!(!["M", "Me", "Men"].contains(&text.trim()), "{html}");
+            assert!(
+                text.trim() != "1" || r.x + r.width < texts(&layout)[1].1.x,
+                "{html}"
+            );
+        }
+    }
+    // A flex box in a cell: its items don't get narrower than their words.
+    for cell in ["", "width: 80px"] {
+        for display in ["flex", "inline-flex"] {
+            let html = format!(
+                "<table style=\"width: 300px\"><tr><td style=\"{cell}\"><div style=\"display: {display}; gap: 8px\"><img style=\"width: 32px; height: 32px\"><span id=s>Documentation</span></div></td><td><b id=n>Contact us now, or at any time that suits you best and so on</b></td></tr></table>"
+            );
+            let layout = lay_out(&html, "");
+            let (s, n) = (rects(&layout, "s")[0], rects(&layout, "n")[0]);
+            assert!(right(s) <= n.x + 0.01, "{cell} {display}: {s:?} {n:?}");
+            assert_eq!(texts(&layout)[0].1.height, LINE);
+        }
+    }
 }
 
 #[test]

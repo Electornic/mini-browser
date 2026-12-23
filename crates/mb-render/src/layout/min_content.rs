@@ -38,16 +38,19 @@ pub(super) fn automatic_min_width(node: &StyledNode, containing_width: f32) -> f
     }
     let declared = content_width_value(node, "width", containing_width);
     let width = if is_replaced(node) {
-        // (A percentage of a height isn't known here, and the picture's
-        // width goes with it.)
-        let tall = ["height", "min-height", "max-height"];
-        let known = !tall.iter().any(|name| has_percent(node, name));
-        let natural = || intrinsic_width(node).filter(|_| known);
-        declared.or_else(natural).unwrap_or(0.0)
+        declared.or_else(|| natural_width(node)).unwrap_or(0.0)
     } else {
         content_min(node).min(declared.unwrap_or(f32::INFINITY))
     };
     clamp_width(node, width, containing_width)
+}
+
+/// A picture's width where nothing says one. (`None` with a percentage of a
+/// height, which isn't known here: the width goes with it.)
+fn natural_width(node: &StyledNode) -> Option<f32> {
+    let tall = ["height", "min-height", "max-height"];
+    let known = !tall.iter().any(|name| has_percent(node, name));
+    intrinsic_width(node).filter(|_| known)
 }
 
 /// The min-content width of what is in `node`, whatever width it has.
@@ -83,7 +86,11 @@ fn compute_is_known(node: &StyledNode) -> bool {
                 || is_display_none(child)
                 || is_out_of_flow(child)
                 || match is_replaced(child) {
-                    true => has_width(child) || has_percent(child, "max-width"),
+                    true => {
+                        has_width(child)
+                            || has_percent(child, "max-width")
+                            || natural_width(child).is_some()
+                    }
                     false => {
                         has_width(child) && !has_percent(child, "width")
                             || content_min_is_known(child)
@@ -143,7 +150,7 @@ fn outer_min(node: &StyledNode) -> f32 {
     let declared = content_width_value(node, "width", 0.0).filter(|_| !percent("width"));
     let content = match declared {
         Some(width) => width,
-        None if is_replaced(node) => 0.0,
+        None if is_replaced(node) => natural_width(node).unwrap_or(0.0),
         None => content_min(node),
     };
     let content = if percent("min-width") || percent("max-width") {
