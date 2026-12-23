@@ -158,8 +158,8 @@ const MONOSPACE: &[&str] = &[
     "freemono",
 ];
 
-/// The weights a page's font of one weight is in the database at besides its
-/// own (`font_system`). cosmic-text looks for the characters it lacks at the
+/// The weights a page's font of one weight (not a variable one) is in the
+/// database at besides its own (`font_system`). cosmic-text looks for the characters it lacks at the
 /// weight it was asked for, and few fonts have a 300 or a 900: digits came out
 /// of the emoji font.
 pub(crate) const PAGE_WEIGHTS: [u16; 2] = [400, 700];
