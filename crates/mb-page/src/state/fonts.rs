@@ -5,8 +5,8 @@
 //
 // The fonts of the document as it came are loaded with it (`crate::fonts`).
 // The ones a script adds, in a `<style>`, a `<link>` or by `insertRule`, are
-// asked for by the frame that finds the rule, and the page is laid out again
-// in the frame that has them. The probe, the agent and tests wait for them
+// asked for by the frame whose layout reads the rule, and the page is laid
+// out again in the frame that has them. The probe, the agent and tests wait for them
 // there; a window goes on drawing.
 
 use std::sync::mpsc;
@@ -26,7 +26,8 @@ const MAX_ADDED_FONTS: usize = 500;
 /// The `@font-face` rules of a document now, and the files on their way.
 #[derive(Debug, Default)]
 pub(super) struct FontLoads {
-    rules: Vec<FontRule>,
+    /// `None` before the document's first layout.
+    rules: Option<Vec<FontRule>>,
     /// What `rules` were read under. `None`: the sheets changed since.
     media: Option<MediaContext>,
     pending: Vec<(String, mpsc::Receiver<Fetched>)>,
@@ -77,44 +78,67 @@ impl BrowserState {
         install_font_set(&self.font_data, key);
     }
 
-    /// Bring the page's fonts in line with its `@font-face` rules, before the
-    /// frame lays it out.
-    pub(super) fn load_added_fonts(&mut self, viewport_width: usize, viewport_height: usize) {
+    /// The fonts asked for that came since the last frame, before this one is
+    /// laid out.
+    pub(super) fn poll_added_fonts(&mut self) {
+        if !self.font_loads.pending.is_empty() {
+            self.choose_fonts(false);
+        }
+    }
+
+    /// Bring the page's fonts in line with the `@font-face` rules of the
+    /// sheets the frame was just laid out with. `true`: they changed, and it
+    /// has to be laid out again.
+    pub(super) fn load_added_fonts(
+        &mut self,
+        viewport_width: usize,
+        viewport_height: usize,
+    ) -> bool {
         // A frame's document is drawn with the page's fonts.
         if !self.system_fonts || self.is_embedded() {
-            return;
+            return false;
         }
-        let revision = self.parsed_document.borrow().revision();
-        self.refresh_stylesheets(revision);
         let page_height = (viewport_height as f32 - CHROME_HEIGHT).max(0.0) as usize;
         let media = MediaContext::new(viewport_width as f32, page_height as f32);
-        let mut changed = false;
-        if self.font_loads.media != Some(media) {
-            self.font_loads.media = Some(media);
-            let rules = self.font_rules(&media);
-            if rules != self.font_loads.rules {
-                self.font_loads.rules = rules;
-                changed = true;
-            }
+        if self.font_loads.media == Some(media) {
+            return false;
         }
+        self.font_loads.media = Some(media);
+        let rules = Some(self.font_rules(&media));
+        if rules == self.font_loads.rules {
+            return false;
+        }
+        self.font_loads.rules = rules;
+        self.choose_fonts(true)
+    }
+
+    /// Put in the fonts of the rules as the files come, and ask for the files
+    /// that are missing. Whether the fonts changed.
+    fn choose_fonts(&mut self, mut stale: bool) -> bool {
+        let before = self.font_set;
         let wait = !self.progressive_load;
         loop {
             let arrived = self.font_loads.arrived(wait);
-            if arrived.is_empty() && !changed {
-                return;
+            if arrived.is_empty() && !stale {
+                break;
             }
-            changed = false;
-            self.font_files.extend(arrived);
-            let (fonts, missing) = fonts::choose(&self.font_loads.rules, &self.font_files, true);
+            self.font_files.by_address.extend(arrived);
+            let rules = self.font_loads.rules.as_deref().unwrap_or_default();
+            let no_rules = rules.is_empty();
+            let (fonts, missing) = fonts::choose(rules, &self.font_files, true);
+            stale = false;
             for url in missing {
-                changed |= !self.ask_for_font(url);
+                stale |= !self.ask_for_font(url);
             }
-            if fonts != self.font_data {
+            // Fonts that were handed in without a rule (tests) stay.
+            let handed_in = no_rules && self.font_files.by_address.is_empty();
+            if fonts != self.font_data && !handed_in {
                 self.font_data = fonts;
                 self.font_set = None;
                 self.sync_fonts();
             }
         }
+        self.font_set != before
     }
 
     fn font_rules(&self, media: &MediaContext) -> Vec<FontRule> {
@@ -122,7 +146,7 @@ impl BrowserState {
         let mut rules = Vec::new();
         for (sheet, address) in self.parsed_stylesheets.iter().zip(addresses) {
             let address = address.and_then(|url| Url::parse(&url).ok());
-            let base = address.as_ref().or(self.current_url.as_ref());
+            let base = address.as_ref().or(self.font_files.document.as_ref());
             rules.extend(fonts::rules_of(sheet, base, media));
         }
         rules
@@ -135,7 +159,7 @@ impl BrowserState {
             return true;
         }
         if loads.started >= MAX_ADDED_FONTS {
-            self.font_files.insert(url, None);
+            self.font_files.by_address.insert(url, None);
             return false;
         }
         loads.started += 1;

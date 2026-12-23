@@ -17,8 +17,16 @@ use crate::resource::{LinkSheet, parallel_fetch};
 /// A font file; `None` when it didn't come or is no font the engine reads.
 pub type Fetched = Option<Arc<Vec<u8>>>;
 
-/// Font files by the address they were asked for at.
-pub type FontFiles = HashMap<String, Fetched>;
+/// The font files a document asked for.
+#[derive(Debug, Clone, Default)]
+pub struct FontFiles {
+    /// By the address they were asked for at.
+    pub by_address: HashMap<String, Fetched>,
+    /// The address the document came from, which its `<style>`s' addresses
+    /// are relative to, also after `history.pushState`. `None` until the
+    /// document is in.
+    pub(crate) document: Option<Url>,
+}
 
 /// An `@font-face` rule and the sources of it the engine can use, in order.
 #[derive(Debug, Clone, PartialEq)]
@@ -122,7 +130,7 @@ pub(crate) fn choose(
                 Source::Local(name) => machine
                     .then(|| local_font(name).map(FontFile::Machine))
                     .flatten(),
-                Source::File(url) => match files.get(url) {
+                Source::File(url) => match files.by_address.get(url) {
                     Some(file) => file.clone().map(FontFile::Bytes),
                     None => {
                         if asked.insert(url) {
@@ -166,13 +174,17 @@ pub(crate) fn load_page_fonts(
     machine: bool,
 ) -> (Vec<PageFont>, FontFiles) {
     let rules = document_rules(document, links, base, media);
-    let mut files = FontFiles::new();
+    let mut files = FontFiles {
+        document: Some(base.clone()),
+        ..FontFiles::default()
+    };
     loop {
         let (fonts, missing) = choose(&rules, &files, machine);
         if missing.is_empty() {
             return (fonts, files);
         }
         let fetched = parallel_fetch(&missing, |url| Some((url.clone(), fetch(url))));
+        let files = &mut files.by_address;
         files.extend(missing.into_iter().map(|url| (url, None)));
         files.extend(fetched);
     }

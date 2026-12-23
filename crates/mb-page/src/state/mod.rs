@@ -436,7 +436,7 @@ impl BrowserState {
                 stylesheet,
                 images,
                 font_data,
-                font_files: HashMap::new(),
+                font_files: crate::fonts::FontFiles::default(),
                 external_scripts,
                 current_url,
                 status_text: status_text.into(),
@@ -504,6 +504,10 @@ impl BrowserState {
         }
         js.install_link_sheets(&link_sheets);
         js.seed_images(&images);
+        let mut font_files = font_files;
+        if font_files.document.is_none() {
+            font_files.document = current_url.clone();
+        }
         let mut state = Self {
             document_generation: session.number_document(),
             session,
@@ -637,6 +641,9 @@ impl BrowserState {
         self.sheet_list.clear();
         self.inline_style_revision = None;
         self.font_loads = fonts::FontLoads::default();
+        if self.font_files.document.is_none() {
+            self.font_files.document = self.current_url.clone();
+        }
         self.document_html = document_html;
         self.base_stylesheet = stylesheet.clone();
         self.stylesheet = stylesheet;
@@ -836,14 +843,18 @@ impl BrowserState {
         self.sync_scroll_from_js();
         self.sync_url_from_js();
         self.absorb_script_images();
-        self.load_added_fonts(viewport_width, viewport_height);
+        self.poll_added_fonts();
 
         // `:active` matches only while the left button is held over an
         // already-hovered element — capturing it as a bool here means a
         // mouse-still page hits the view cache every frame, while a
         // press/release cycle naturally produces two cache misses.
         let active = input.left_mouse_held && self.hovered_node.is_some();
-        let document_view = self.build_or_reuse_view(viewport_width, viewport_height, active);
+        let mut document_view = self.build_or_reuse_view(viewport_width, viewport_height, active);
+        // The build is what finds new `@font-face` rules.
+        if self.load_added_fonts(viewport_width, viewport_height) {
+            document_view = self.build_or_reuse_view(viewport_width, viewport_height, active);
+        }
         let document = self.document_generation();
 
         // Compute the deepest layout-box hit once: `path` feeds the next

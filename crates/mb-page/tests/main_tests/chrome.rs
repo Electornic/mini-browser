@@ -251,7 +251,7 @@ fn history_navigation_restores_previous_entries() {
         stylesheet: String::new(),
         images: HashMap::new(),
         font_data: Vec::new(),
-        font_files: HashMap::new(),
+        font_files: mb_page::fonts::FontFiles::default(),
         external_scripts: HashMap::new(),
         link_sheets: HashMap::new(),
         current_url: None,

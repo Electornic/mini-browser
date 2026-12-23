@@ -57,7 +57,7 @@ fn page(font_data: Vec<PageFont>) -> HistoryEntry {
         stylesheet: String::new(),
         images: HashMap::new(),
         font_data,
-        font_files: HashMap::new(),
+        font_files: mb_page::fonts::FontFiles::default(),
         external_scripts: HashMap::new(),
         current_url: None,
         status_text: String::new(),
@@ -587,8 +587,94 @@ fn a_frame_asks_for_no_fonts() {
         ("/a.ttf", file(2)),
     ]);
     let mut browser = visit(&format!("{site}/"), false, true);
-    for _ in 0..3 {
-        frame(&mut browser);
+    // Its document lands with its fonts, had it asked for them.
+    let started = std::time::Instant::now();
+    loop {
+        let commands = browser.display_list(800, 600, &WindowInput::default());
+        let mut landed = false;
+        mb_page::render::walk_commands(&commands, &mut |command| {
+            landed |= matches!(command, DisplayCommand::Text(t) if t.text == "\u{fbee5}");
+        });
+        if landed {
+            break;
+        }
+        assert!(started.elapsed().as_secs() < 10);
+        std::thread::sleep(std::time::Duration::from_millis(5));
     }
     assert_eq!(hold_sorted(&asked), "/ /in");
+}
+
+#[test]
+fn a_font_stays_where_its_document_was() {
+    let _turn = turn();
+    let style = "<style>@font-face{font-family:A;src:url(a.ttf)}</style>";
+    let moved = PAGE.replace(
+        "var x",
+        "history.replaceState(null, '', '/app/items/5'); var x",
+    );
+    let moved = moved
+        .replace("font-size:40px", "font:40px A")
+        .replace("<body", &format!("<html><head>{style}</head><body"));
+    let (site, asked, _) = serve(vec![
+        ("/post/a", page_in("A", style)),
+        ("/post/moved", moved.into_bytes()),
+        ("/post/a.ttf", file(2)),
+    ]);
+    let mut browser = visit(&format!("{site}/post/a"), false, true);
+    assert_eq!(widths(&mut browser), "80,80");
+    read(&mut browser, "history.pushState(null, '', '/app/items/5')");
+    frame(&mut browser);
+    let add = "var s = document.createElement('style'); document.body.appendChild(s);\
+         s.textContent = 'q{}'";
+    read(&mut browser, add);
+    assert_eq!(widths(&mut browser), "80,80");
+    assert_eq!(hold_sorted(&asked), "/post/a /post/a.ttf");
+
+    let mut browser = visit(&format!("{site}/post/moved"), false, true);
+    assert!(widths(&mut browser).ends_with(",80"));
+    assert_eq!(hold_sorted(&asked), "/post/a.ttf /post/moved");
+}
+
+#[test]
+fn a_font_goes_with_its_rule() {
+    let _turn = turn();
+    let style = "<style id=st>@font-face{font-family:A;src:url(a.ttf)}</style>";
+    let gone = String::from_utf8(page_in("A", style)).unwrap().replace(
+        "</script>",
+        "document.getElementById('st').remove()</script>",
+    );
+    let (site, _, _) = serve(vec![
+        ("/", page_in("A", "")),
+        ("/gone", gone.into_bytes()),
+        ("/a.ttf", file(2)),
+    ]);
+    let mut browser = visit(&format!("{site}/"), false, true);
+    let without = widths(&mut browser);
+    let mut browser = visit(&format!("{site}/gone"), false, true);
+    frame(&mut browser);
+    let now = "'' + document.getElementById('s').offsetWidth";
+    assert!(without.ends_with(&format!(",{}", read(&mut browser, now))));
+}
+
+#[test]
+fn a_style_sheet_a_script_adds_lays_out_only_what_it_changes() {
+    let _turn = turn();
+    let mut rows = String::from("<html><body>");
+    for k in 0..200 {
+        rows += &format!("<p class=r{k}>row</p>");
+    }
+    let (site, _, _) = serve(vec![("/", rows.into_bytes())]);
+    let mut browser = visit(&format!("{site}/"), true, true);
+    frame(&mut browser);
+    let mut after = |script: &str| {
+        read(&mut browser, script);
+        frame(&mut browser);
+        browser.last_view_report().path
+    };
+    let partial = Some(mb_page::state::ViewPath::Partial);
+    let add = "var s = document.createElement('style'); document.head.appendChild(s);\
+         s.textContent = '.r3{color:red}'";
+    assert_eq!(after(add), partial);
+    let media = "s.sheet.insertRule('@media (min-width:1px){.r4{color:red}}', 0)";
+    assert_eq!(after(media), partial);
 }

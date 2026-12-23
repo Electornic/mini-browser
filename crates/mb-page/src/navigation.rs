@@ -263,7 +263,7 @@ fn document_from_response(
             stylesheet,
             images: HashMap::new(),
             font_data: Vec::new(),
-            font_files: HashMap::new(),
+            font_files: fonts::FontFiles::default(),
             external_scripts: HashMap::new(),
             final_url,
             favicon: None,

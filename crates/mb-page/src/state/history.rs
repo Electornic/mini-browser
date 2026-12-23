@@ -125,7 +125,7 @@ impl BrowserState {
             stylesheet,
             images: HashMap::new(),
             font_data: Vec::new(),
-            font_files: HashMap::new(),
+            font_files: crate::fonts::FontFiles::default(),
             external_scripts: HashMap::new(),
             current_url: None,
             status_text: title.into(),
