@@ -1131,9 +1131,9 @@ impl BrowserState {
         }
         // As long as the call runs no card shows what is held, and as in any
         // browser the later one goes: an autosave, then the submit or the
-        // link the agent pressed. The page itself going leaves nothing of
-        // what is for its frames; one that goes into another frame without
-        // a question leaves both (`frame`: really into it).
+        // link the agent pressed. But not what is only sent into a frame on
+        // the side (`FrameAddress::rank`). One that really goes into another
+        // frame without a question leaves both.
         let stays = kind == policy::GatedKind::Navigate
             && frame.is_none()
             && self.is_same_document_fragment(target);
@@ -1150,13 +1150,19 @@ impl BrowserState {
             && (allowed || (decision == policy::PolicyDecision::Held && asks))
         {
             let later = self.order >= held.order;
-            let goes = match (&held.aside, &aside) {
-                (Some(_), None) => Some(true),
-                (None, Some(_)) => (!allowed || frame.is_none()).then_some(false),
-                (Some(held), Some(aside)) if allowed && !aside.holds(held) => {
-                    frame.is_none().then_some(false)
-                }
-                _ => Some(later),
+            let of = |aside: &Option<_>| frames::FrameAddress::rank(aside.as_ref());
+            let (rank, held_rank) = (of(&aside), of(&held.aside));
+            let same_frame = match (&held.aside, &frame) {
+                (Some(held), Some(frame)) => frame.holds(held),
+                _ => false,
+            };
+            let goes = if rank != held_rank && !(allowed && frame.is_some()) {
+                Some(rank > held_rank)
+            } else if allowed && rank == 0 && !same_frame {
+                // (For want of its frame the page would go.)
+                frame.is_none().then_some(false)
+            } else {
+                Some(later)
             };
             match goes {
                 Some(true) => self.drop_held(),

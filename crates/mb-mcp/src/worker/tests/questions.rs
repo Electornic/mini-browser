@@ -1763,3 +1763,55 @@ fn a_link_for_a_new_tab_does_not_take_the_question() {
         assert_eq!(site.posts(), ["POST 127.0.0.1 /login"], "{then}");
     }
 }
+
+#[test]
+fn a_new_tab_link_goes_whatever_it_counts() {
+    // The agent presses a link for a new tab. It counts its clicks into a
+    // frame first, or a field it leaves saves itself.
+    for shown in ["", "style='display:none'"] {
+        for go in [
+            "<a href='/next' target=_blank onclick=\"send('s')\">Next</a>",
+            "<form action='/next' target=_blank onsubmit=\"send('s')\"><button>Next</button></form>",
+        ] {
+            let site = site(format!(
+                "<html><body>{SEND}<iframe name=w src='/in' {shown}></iframe>\
+                 <form id=s method=post action='/log' target=w></form>{go}</body></html>"
+            ));
+            let mut worker = open(&site, None, false);
+            let _reply = click(&mut worker, "\"Next\"");
+            let asked = worker.waiting().cloned();
+            let seen = site.seen.lock().unwrap().clone();
+            assert!(asked.is_none(), "{shown} {go}: {asked:?}");
+            assert!(
+                seen.iter().any(|r| r.contains("/next")),
+                "{shown} {go}: {seen:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_later_beacon_does_not_take_a_new_tabs_question() {
+    let later = "setTimeout(function () { send('s'); }, 0)";
+    for shown in ["", "style='display:none'"] {
+        for go in [
+            format!("<a href='OTHER/next' target=_blank onclick=\"{later}\">Next</a>"),
+            format!(
+                "<form method=post action='/next' target=_blank onsubmit=\"{later}\"><button>Next</button></form>"
+            ),
+        ] {
+            let site = site(format!(
+                "<html><body>{SEND}<iframe name=w src='/in' {shown}></iframe>\
+                 <form id=s method=post action='/log' target=w></form>{go}</body></html>"
+            ));
+            let mut worker = open(&site, None, false);
+            let _reply = click(&mut worker, "\"Next\"");
+            let Some(Waiting::Approval { action, .. }) = worker.waiting().cloned() else {
+                panic!("no card")
+            };
+            worker.answer(Answer::Approve);
+            let seen = site.seen.lock().unwrap().clone();
+            assert!(action.ends_with("/next"), "{shown} {go}: {action} {seen:?}");
+        }
+    }
+}

@@ -6,7 +6,7 @@
 // through the one policy gate, with the session's one memory of refusals.
 //
 // - `_self` / none: the frame. `_parent`: the document around it. `_top`,
-//   `_blank` and names nobody has: the page (`Destination::Elsewhere`). Another frame's name: that
+//   `_blank` and names nobody has: the page (`Destination::NewTab`). Another frame's name: that
 //   frame.
 // - A frame shows only the page's own origin, so a link to another site
 //   opens in the page (with the gate's question for the agent), where back
@@ -27,11 +27,12 @@ pub(in crate::state) enum Destination {
     /// Found: the `<iframe>`s down to it from the document that holds this
     /// (empty: that document itself).
     Path(Vec<NodeId>),
-    /// Not the page's own window, in a browser: an `<iframe>` that isn't
-    /// shown (nothing is loaded in it), `_blank`, a name nobody has. The
-    /// page goes there itself, but not in place of what is for the page or
-    /// a frame.
-    Elsewhere,
+    /// An `<iframe>` of the page that isn't shown: nothing is loaded in it,
+    /// the page goes there itself.
+    Hidden,
+    /// `_blank` or a name nobody has. The page has no other windows: it goes
+    /// there itself.
+    NewTab,
 }
 
 /// A frame of a page, as it was when something was asked for it — an
@@ -41,11 +42,23 @@ pub(crate) struct FrameAddress {
     /// The page's `document_generation`.
     generation: u64,
     /// The `<iframe>`s down to it, each with the serial it showed. None:
-    /// `Destination::Elsewhere`.
+    /// `Destination::Hidden` or, with `new_tab`, `NewTab`.
     steps: Vec<(NodeId, u32)>,
+    new_tab: bool,
 }
 
 impl FrameAddress {
+    /// Of two navigations of one call the higher is what the call was about:
+    /// the page itself going, then a new tab, then what is sent into a frame
+    /// on the side.
+    pub(in crate::state) fn rank(aside: Option<&Self>) -> u8 {
+        match aside {
+            None => 2,
+            Some(aside) if aside.new_tab => 1,
+            Some(_) => 0,
+        }
+    }
+
     /// `other` is this frame, or in it.
     pub(in crate::state) fn holds(&self, other: &Self) -> bool {
         self.generation == other.generation
@@ -87,8 +100,10 @@ impl BrowserState {
             // The page has no other windows: it goes there itself.
             return if named("_top") || named("_parent") {
                 Destination::Here
+            } else if !target.starts_with('_') && self.has_iframe_named(target) {
+                Destination::Hidden
             } else {
-                Destination::Elsewhere
+                Destination::NewTab
             };
         };
         if named("_parent") {
@@ -140,6 +155,21 @@ impl BrowserState {
         })
     }
 
+    /// Whether this document has an `<iframe>` called `name`, shown or not.
+    fn has_iframe_named(&self, name: &str) -> bool {
+        let document = self.parsed_document.borrow();
+        let mut stack: Vec<NodeId> = document.roots().to_vec();
+        while let Some(node) = stack.pop() {
+            if document.element_data(node).is_some_and(|e| {
+                e.tag_name == "iframe" && e.attributes.get("name").is_some_and(|n| n == name)
+            }) {
+                return true;
+            }
+            stack.extend(document.flat_children(node).iter());
+        }
+        false
+    }
+
     /// Take what frame `node`'s document asked for: resolved as far as this
     /// document can.
     pub(super) fn hear_from_frame(&mut self, node: NodeId, asked: Vec<FrameNavigation>) {
@@ -155,7 +185,7 @@ impl BrowserState {
                     Destination::Here => Destination::Path(Vec::new()),
                     found => found,
                 },
-                stays @ (Destination::Page | Destination::Elsewhere) => stays,
+                stays => stays,
             };
             navigation.document = self.document_generation;
             self.frame_navigations.push(navigation);
@@ -168,12 +198,12 @@ impl BrowserState {
         if self.is_embedded() {
             return;
         }
-        // (What takes the page away for want of another window goes last.
-        // Only what needs no question: of the others the later one counts.)
+        // (What takes the page away for want of a frame goes last. Only what
+        // needs no question: of the others the later one counts.)
         let mut asked = std::mem::take(&mut self.frame_navigations);
         let page = self.current_url.as_ref();
         asked.sort_by_key(|navigation| {
-            navigation.to == Destination::Elsewhere
+            navigation.to == Destination::Hidden
                 && navigation.request.method == "GET"
                 && page.is_some_and(|page| same_origin(page, &navigation.url))
         });
@@ -202,13 +232,13 @@ impl BrowserState {
         // or taken the frame out of it.)
         let aside = match &to {
             Destination::Path(path) if !path.is_empty() => self.frame_address(path.clone()),
-            Destination::Elsewhere => Some(FrameAddress {
+            Destination::Hidden | Destination::NewTab => Some(FrameAddress {
                 generation: self.document_generation,
                 steps: Vec::new(),
+                new_tab: to == Destination::NewTab,
             }),
             _ => None,
         };
-        let elsewhere = to == Destination::Elsewhere;
         let is_for_a_frame = matches!(&to, Destination::Path(path) if !path.is_empty());
         if document != self.document_generation || (is_for_a_frame && aside.is_none()) {
             self.drop_lost(kind, url, &request);
@@ -219,7 +249,7 @@ impl BrowserState {
             .as_ref()
             .is_some_and(|page| same_origin(page, &url));
         let frame = match aside {
-            Some(frame) if own && !elsewhere => frame,
+            Some(frame) if own && is_for_a_frame => frame,
             aside => {
                 // (A frame takes no other site: the page goes there itself.)
                 self.for_a_frame = aside;
@@ -250,6 +280,7 @@ impl BrowserState {
         Some(FrameAddress {
             generation: self.document_generation,
             steps,
+            new_tab: false,
         })
     }
 
@@ -286,8 +317,8 @@ impl BrowserState {
 
     /// Whether something can go into `frame` now (`holder_of`).
     pub(in crate::state) fn takes_navigations(&mut self, frame: &FrameAddress) -> bool {
-        let elsewhere = frame.steps.is_empty();
-        (elsewhere && frame.generation == self.document_generation)
+        let no_frame = frame.steps.is_empty();
+        (no_frame && frame.generation == self.document_generation)
             || self.holder_of(frame).is_some()
     }
 
