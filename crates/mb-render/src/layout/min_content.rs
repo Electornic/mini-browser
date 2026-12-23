@@ -37,7 +37,11 @@ pub(super) fn automatic_min_width(node: &StyledNode, containing_width: f32) -> f
         return 0.0;
     }
     let declared = content_width_value(node, "width", containing_width);
-    let width = if is_replaced(node) {
+    let width = if is_replaced(node) && has_percent(node, "width") {
+        // The percentage doesn't make it keep more than its own width.
+        let natural = natural_width(node).unwrap_or(0.0);
+        natural.min(declared.unwrap_or(0.0))
+    } else if is_replaced(node) {
         declared.or_else(|| natural_width(node)).unwrap_or(0.0)
     } else {
         content_min(node).min(declared.unwrap_or(f32::INFINITY))

@@ -855,6 +855,21 @@ fn text_that_does_not_wrap_fits_its_line_without_the_space_it_ends_with() {
     );
 }
 
+/// A grid whose items fill it is as wide as what is in them, not as the room
+/// it was measured in: the column beside it keeps its lines.
+#[test]
+fn a_grid_of_inlines_leaves_the_column_beside_it_its_room() {
+    for columns in ["none", "auto 1fr", "1fr 1fr", "1fr"] {
+        let layout = lay_out(
+            "<div style=\"display: flex\"><div id=t style=\"display: flex; flex-direction: column\"><b>Order number 1234</b><i>Shipped on Monday</i></div><div id=u><i>1</i><i>Paid</i></div></div>",
+            &format!("#u {{ display: grid; grid-template-columns: {columns}; }}"),
+        );
+        let (t, u) = (rects(&layout, "t")[0], rects(&layout, "u")[0]);
+        assert_eq!(t.height, 2.0 * LINE, "{columns}: {t:?}");
+        assert!(u.width > 20.0 && u.width < 100.0, "{columns}: {u:?}");
+    }
+}
+
 /// The height an element around such a box is measured at counted its text
 /// at the box's width with the spaces: two rows.
 #[test]
@@ -1493,6 +1508,41 @@ fn a_flex_item_does_not_shrink_below_its_longest_word() {
             u.x + 0.01 >= width && (width > 200.0 || u.x < 240.0),
             "{item}: {u:?}"
         );
+    }
+    // A percentage doesn't make a picture keep more than its own width: it
+    // leaves the text beside it its room.
+    for outer in ["", "float: left; "] {
+        for (img, narrowest, widest) in [
+            (
+                "<img id=t width=100 height=40 style=\"width: 100%\">",
+                100.0,
+                320.0,
+            ),
+            (
+                "<svg id=t width=100 height=40 style=\"width: 100%\"></svg>",
+                100.0,
+                320.0,
+            ),
+            (
+                "<img id=t width=900 height=40 style=\"width: 100%\">",
+                400.0,
+                400.0,
+            ),
+            (
+                "<img id=t width=900 height=40 style=\"width: 30%\">",
+                120.0,
+                120.0,
+            ),
+        ] {
+            let html = format!(
+                "<div style=\"{outer}display: flex; width: 400px\">{img}<div id=u>{long}</div></div>"
+            );
+            let layout = lay_out(&html, "");
+            let (t, u) = (rects(&layout, "t")[0], rects(&layout, "u")[0]);
+            let between = t.width + 0.01 >= narrowest && t.width <= widest + 0.01;
+            assert!(between, "{html}: {t:?}");
+            assert!(widest == 400.0 || close(right(u), 400.0), "{html}: {u:?}");
+        }
     }
     // A picture in it, with no width of its own, is as wide in there.
     for style in ["display: flex", "display: inline-flex", ""] {

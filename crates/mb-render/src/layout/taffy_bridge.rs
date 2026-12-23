@@ -1149,7 +1149,9 @@ fn measure_boundary(
         let width = match &boundary.content {
             BoundaryContent::Node(node) if max_content => match display_value(node) {
                 Display::Flex => shrink_to_fit_probe(node),
-                Display::Grid => span(),
+                // Items that fill their column are as wide as the proxy.
+                Display::Grid if span() < MAX_CONTENT_PROXY / 2.0 => span(),
+                Display::Grid => shrink_to_fit_probe(node),
                 _ => max_content_width_of_lines(&node.children, text_indent(node, 0.0)),
             },
             BoundaryContent::InlineRun {
