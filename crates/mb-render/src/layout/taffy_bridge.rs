@@ -646,6 +646,8 @@ struct NodeBoundary {
     flex_item: std::cell::Cell<bool>,
     /// Of a row.
     row_item: std::cell::Cell<bool>,
+    /// Of one that is as wide as its content says, up to the room it has.
+    in_fitted_row: std::cell::Cell<bool>,
     /// It is somewhere in a grid container's item.
     in_grid: bool,
     /// That child's collapsed top margin at the last layout — reported to
@@ -696,6 +698,7 @@ impl NodeBoundary {
             in_flow,
             flex_item: std::cell::Cell::new(false),
             row_item: std::cell::Cell::new(false),
+            in_fitted_row: std::cell::Cell::new(false),
             in_grid: IN_GRID.get(),
             child_top: std::cell::Cell::new(None),
             child_bottom: std::cell::Cell::new(None),
@@ -1233,11 +1236,18 @@ fn measure_boundary(
             } if max_content => lines(children, indent_px(indent, 0.0)),
             _ => span(),
         };
-        // Taffy adds what an item answers here to its container's width
-        // before it clamps the item. (A row's item shares the free room from
-        // this width, whatever its `min-width`: css-flexbox §9.2.)
+        // Taffy adds what an item answers here to a container's width before
+        // it clamps the item, where that is as wide as its content or the
+        // item doesn't shrink. The others share the room of their row from
+        // this width, whatever their limits: css-flexbox §9.2. (Not from a
+        // `min-width` in any row.)
+        let shares = |node| {
+            boundary.row_item.get()
+                && !boundary.in_fitted_row.get()
+                && super::flex::flex_shrink(node) > 0.0
+        };
         let width = match &boundary.content {
-            BoundaryContent::Node(node) if max_content => {
+            BoundaryContent::Node(node) if max_content && !shares(node) => {
                 let within = with_intrinsic_probe(true, || super::clamp_width(node, width, 0.0));
                 if boundary.flex_item.get() {
                     within.min(width)
@@ -1358,21 +1368,35 @@ fn native_child_slots(node: &StyledNode) -> Vec<BlockChild> {
 thread_local! {
     /// Whether [`build_taffy_node`] is in a grid container.
     static IN_GRID: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-thread_local! {
+    /// Whether the node that [`build_taffy_node`] is at is as wide as its
+    /// content, up to the room there is ([`fits_its_content`]).
+    static IS_FITTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// How many rows that wrap within a `max-width` [`build_taffy_node`] has
     /// seen.
     static LIMITED_WRAPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// Puts [`IN_GRID`] back, also where the tree is given up.
-struct RestoreInGrid(bool);
+/// Puts [`IN_GRID`] and [`IS_FITTED`] back, also where the tree is given up.
+struct RestoreInGrid(bool, bool);
 
 impl Drop for RestoreInGrid {
     fn drop(&mut self) {
         IN_GRID.set(self.0);
+        IS_FITTED.set(self.1);
     }
+}
+
+/// Whether taffy makes `child` as wide as its content, not as its container:
+/// an item of a column or a grid that isn't stretched.
+fn fits_its_content(container: &StyledNode, child: &StyledNode) -> bool {
+    let is_column = super::flex::is_column_flex(container);
+    let stretches = |align: Option<AlignItems>| align.is_none_or(|it| it == AlignItems::STRETCH);
+    let aligned = || !stretches(align_self_value(child).or_else(|| align_items_value(container)));
+    let is_auto = |name: &str| keyword(child.value(name)) == Some("auto");
+    super::has_content_keyword_width(child)
+        || is_column && aligned()
+        || (is_column || display_value(container) == Display::Grid)
+            && (is_auto("margin-left") || is_auto("margin-right"))
 }
 
 /// `in_flow`: `node` is a child of a native block container (a block-flow
@@ -1400,7 +1424,8 @@ fn build_taffy_node(
         let children_height = super::definite_height(node);
         let in_grid = IN_GRID.get();
         IN_GRID.set(in_grid || display_value(node) == Display::Grid);
-        let _restore = RestoreInGrid(in_grid);
+        let is_fitted = IS_FITTED.get();
+        let _restore = RestoreInGrid(in_grid, is_fitted);
         if is_row_flex(node)
             && super::flex::wraps(node)
             && matches!(node.value("max-width"), Some(Value::Length(_, Unit::Px)))
@@ -1413,6 +1438,8 @@ fn build_taffy_node(
                 BlockChild::Single(i) => {
                     let child = &node.children[i];
                     let wraps = LIMITED_WRAPS.get();
+                    let is_column = display_value(node) != Display::Grid && !is_row_flex(node);
+                    IS_FITTED.set(is_fitted && is_column || fits_its_content(node, child));
                     let id = with_containing_block_height(children_height, || {
                         super::reuse::below(node, || build_taffy_node(tree, child, block_flow))
                     })?;
@@ -1421,12 +1448,13 @@ fn build_taffy_node(
                     {
                         boundary.flex_item.set(true);
                         boundary.row_item.set(is_row_flex(node));
+                        boundary.in_fitted_row.set(is_fitted);
                     }
                     // Taffy fills the lines of a row that wraps up to its
                     // `max-width`, also where it looks for the least width:
                     // a menu wanted all of its items side by side.
-                    if (is_row_flex(node) || display_value(node) == Display::Grid)
-                        && LIMITED_WRAPS.get() > wraps
+                    if LIMITED_WRAPS.get() > wraps
+                        && (is_row_flex(node) || super::grid::keeps_its_least_width(node, child))
                         && let Some(width) = super::min_content::automatic_border_min(child)
                         && let Ok(mut style) = tree.style(id).cloned()
                     {

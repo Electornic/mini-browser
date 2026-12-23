@@ -3096,6 +3096,80 @@ fn a_wrapping_row_with_a_limit_needs_one_item() {
     }
 }
 
+/// A column that says how wide it is stays so with such a row in it
+/// (css-flexbox §4.5, css-grid §6.6).
+#[test]
+fn a_column_of_its_own_width_holds_a_wrapping_row_with_a_limit() {
+    let cards = "<div style=\"display: flex; flex-wrap: wrap; max-width: 1200px\"><div style=\"flex: 1 1 140px; max-width: 260px\"><div style=\"white-space: nowrap; overflow: hidden\">A rather long product name number one, and then some more of it</div></div></div>";
+    for (row, item, width) in [
+        (
+            "display: flex; flex-wrap: wrap",
+            "flex: 0 0 50%; max-width: 50%",
+            200.0,
+        ),
+        ("display: flex", "width: 50%", 200.0),
+        (
+            "display: grid; grid-template-columns: repeat(2, minmax(0, 1fr))",
+            "",
+            200.0,
+        ),
+        ("display: grid; grid-template-columns: 120px 1fr", "", 120.0),
+    ] {
+        let html = format!(
+            "<div style=\"width: 400px; {row}\"><div id=a style=\"{item}\"><p>Text</p>{cards}</div><div id=b style=\"{item}\">Other</div></div>"
+        );
+        for layout in both_ways(&html, "") {
+            let (a, b) = (rects(&layout, "a")[0], rects(&layout, "b")[0]);
+            assert!(close(a.width, width) && close(b.x, a.x + width), "{html}");
+        }
+    }
+}
+
+/// An item shares the room of its row from the width of its content, not from
+/// its `max-width` (css-flexbox §9.2), and takes no more than that where the
+/// row is as wide as its content.
+#[test]
+fn a_picture_with_a_limit_keeps_its_width_beside_long_text() {
+    let picture = "<div id=a style=\"max-width: 140px\"><canvas width=2000 height=100 style=\"width: 100%\"></canvas></div>";
+    let text = "The quick brown fox jumps over the lazy dog near the river. ".repeat(3);
+    let html = format!(
+        "<div style=\"width: 400px; display: flex; gap: 12px\">{picture}<p id=b>{text}</p></div><i>end</i>"
+    );
+    let layout = lay_out(&html, "");
+    assert!(close(rects(&layout, "a")[0].width, 140.0));
+    let row = format!("<div id=r style=\"display: flex\">{picture}<p id=b>Name</p></div>");
+    for around in [
+        "display: flex; flex-direction: column; align-items: center",
+        "display: flex; justify-content: center",
+    ] {
+        let stiff = row.replace("max-width", "flex-shrink: 0; max-width");
+        for html in [row.clone(), stiff, format!("<div>{row}</div>")] {
+            let html = format!("<div style=\"width: 400px; {around}\">{html}</div>");
+            for layout in both_ways(&html, "") {
+                let (a, b) = (rects(&layout, "a")[0], rects(&layout, "b")[0]);
+                let row = rects(&layout, "r")[0];
+                assert!(close(a.width, 140.0), "{html}");
+                assert!(close(row.width, 140.0 + b.width), "{html}");
+            }
+        }
+    }
+}
+
+/// A field in a row that wraps needs its own width, not the one it has here
+/// by default.
+#[test]
+fn a_wrapping_row_needs_a_field_at_its_own_width() {
+    let form = "<form style=\"display: flex; flex-wrap: wrap\"><input style=\"flex: 1; min-width: 60px\"><button>Go</button></form>";
+    let html = format!(
+        "<div style=\"width: 340px; display: grid; grid-template-columns: 1fr 1fr\"><div id=a>{form}</div><div id=b>{form}</div></div>"
+    );
+    for layout in both_ways(&html, "") {
+        for id in ["a", "b"] {
+            assert!(close(rects(&layout, id)[0].width, 170.0));
+        }
+    }
+}
+
 /// What a row needs of an item that says how wide it is, or gets, is that
 /// (css-flexbox §9.9.1), however long its text.
 #[test]

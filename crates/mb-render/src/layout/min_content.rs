@@ -116,6 +116,15 @@ pub(super) fn automatic_border_min(item: &StyledNode) -> Option<f32> {
     if !is_visible || !matches!(item.value("min-width"), None | Some(Value::Keyword(_))) {
         return None;
     }
+    // Its percentages are of a width that isn't known here, and hold it
+    // narrower than that (css-flexbox §4.5). All of it is no limit.
+    let part_of_it = |name: &str| {
+        has_percent(item, name)
+            && !matches!(item.value(name), Some(Value::Length(part, Unit::Percent)) if *part >= 100.0)
+    };
+    if part_of_it("width") || part_of_it("max-width") {
+        return None;
+    }
     let content = if has_percent(item, "width") {
         limited(item, content_min(item))
     } else {
@@ -358,8 +367,19 @@ fn row_item_min(item: &StyledNode) -> f32 {
         }
         return width;
     }
+    field_at_its_own(item, width)
+}
+
+/// [`outer_min_of`] an item of a row that wraps: it can be alone on a line.
+fn wrapped_item_min(item: &StyledNode) -> f32 {
+    field_at_its_own(item, outer_min_of(item, content_min))
+}
+
+/// `width` of an item of a row, less what a field is wider here by default
+/// (`style::defaults`) than by itself.
+fn field_at_its_own(item: &StyledNode, width: f32) -> f32 {
     let by_default = matches!(item.value("width"), Some(Value::Length(200.0, Unit::Px)));
-    if !by_default || super::flex::flex_shrink(item) <= 0.0 {
+    if !by_default || gives_way(item) || super::flex::flex_shrink(item) <= 0.0 {
         return width;
     }
     let content = content_width_value(item, "width", 0.0).map(|width| limited(item, width));
@@ -389,8 +409,12 @@ fn compute_content_min(node: &StyledNode) -> f32 {
                     && !is_layout_whitespace_text(child)
             })
             .collect::<Vec<_>>();
-        if super::flex::is_column_flex(node) || super::flex::wraps(node) {
+        if super::flex::is_column_flex(node) {
             let widths = items.iter().map(|item| outer_min_of(item, content_min));
+            return widths.fold(0.0, f32::max);
+        }
+        if super::flex::wraps(node) {
+            let widths = items.iter().map(|item| wrapped_item_min(item));
             return widths.fold(0.0, f32::max);
         }
         let widths = items.iter().map(|item| row_item_min(item));
