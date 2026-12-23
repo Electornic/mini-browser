@@ -1,0 +1,171 @@
+//! Whose fonts a page is measured with. The font system is one for the
+//! process, so these take turns and share it with no other test.
+
+use std::collections::HashMap;
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
+use mb_page::chrome::CHROME_HEIGHT;
+use mb_page::input::WindowInput;
+use mb_page::palette::Tone;
+use mb_page::render::DisplayCommand;
+use mb_page::state::{BrowserState, HistoryEntry, install_fonts};
+
+/// One glyph, U+FBEE5, a whole em wide (also in `canvas_text.rs`).
+const FONT: &[u8] = include_bytes!("fixtures/picture-font.ttf");
+
+/// A page of one such character at 40px, and what its script measures it
+/// at while the page loads.
+const PAGE: &str = "<body style='margin:0'><span id=s \
+    style='font-size:40px'>\u{fbee5}</span><script>\
+    var x = document.createElement('canvas').getContext('2d');\
+    x.font = '40px sans-serif';\
+    var early = x.measureText('\u{fbee5}').width;\
+    </script></body>";
+
+fn turn() -> MutexGuard<'static, ()> {
+    static TURN: Mutex<()> = Mutex::new(());
+    TURN.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// [`FONT`] with its glyphs `ems` wide.
+fn font(ems: u16) -> Vec<u8> {
+    let u16_at = |at: usize| u16::from_be_bytes([FONT[at], FONT[at + 1]]);
+    let table = |tag: &[u8]| {
+        (0..u16_at(4) as usize)
+            .map(|i| 12 + 16 * i)
+            .find(|at| &FONT[*at..at + 4] == tag)
+            .map(|at| ((u16_at(at + 8) as usize) << 16) + u16_at(at + 10) as usize)
+            .unwrap()
+    };
+    let em = u16_at(table(b"head") + 18);
+    let mut data = FONT.to_vec();
+    for i in 0..u16_at(table(b"hhea") + 34) as usize {
+        let at = table(b"hmtx") + 4 * i;
+        data[at..at + 2].copy_from_slice(&(em * ems).to_be_bytes());
+    }
+    data
+}
+
+fn page(font_data: Vec<Vec<u8>>) -> HistoryEntry {
+    HistoryEntry {
+        address_input: String::new(),
+        document_html: PAGE.into(),
+        stylesheet: String::new(),
+        images: HashMap::new(),
+        font_data,
+        external_scripts: HashMap::new(),
+        current_url: None,
+        status_text: String::new(),
+        status_color: Tone::Ink,
+        content_language: None,
+        link_sheets: HashMap::new(),
+    }
+}
+
+fn browser(system_fonts: bool) -> BrowserState {
+    let mut browser = BrowserState::new(
+        String::new(),
+        String::new(),
+        String::new(),
+        HashMap::new(),
+        Vec::new(),
+        HashMap::new(),
+        None,
+        "",
+    );
+    browser.set_system_fonts(system_fonts);
+    browser
+}
+
+fn frame(browser: &mut BrowserState) {
+    browser.display_list(800, 600, &WindowInput::default());
+}
+
+fn read(browser: &mut BrowserState, script: &str) -> String {
+    let shown = browser.js.execute(script).unwrap();
+    shown.trim_matches('"').to_string()
+}
+
+/// How wide the page's script saw the character, and how wide it is in the
+/// next frame.
+fn widths(browser: &mut BrowserState) -> String {
+    frame(browser);
+    read(
+        browser,
+        "early + ',' + document.getElementById('s').offsetWidth",
+    )
+}
+
+#[test]
+fn a_page_is_measured_with_its_own_fonts_from_its_first_script_on() {
+    let _turn = turn();
+    let mut browser = browser(true);
+    browser.commit_navigation(page(vec![font(1)]));
+    assert_eq!(widths(&mut browser), "40,40");
+    // As many fonts, but others.
+    browser.commit_navigation(page(vec![font(2)]));
+    assert_eq!(widths(&mut browser), "80,80");
+    browser.go_back();
+    assert_eq!(widths(&mut browser), "40,40");
+    browser.go_forward();
+    assert_eq!(widths(&mut browser), "80,80");
+}
+
+#[test]
+fn a_view_measured_with_other_fonts_is_not_reused() {
+    let _turn = turn();
+    let (mut one, mut other) = (browser(true), browser(true));
+    one.commit_navigation(page(vec![font(1)]));
+    assert_eq!(widths(&mut one), "40,40");
+    other.commit_navigation(page(vec![font(3)]));
+    assert_eq!(widths(&mut other), "120,120");
+    // Nothing changed on the first page, but its fonts have to come back.
+    assert_eq!(widths(&mut one), "40,40");
+    assert_eq!(
+        read(&mut one, "'' + x.measureText('\u{fbee5}').width"),
+        "40"
+    );
+
+    // Its scripts come before its layout in a frame.
+    read(
+        &mut one,
+        "requestAnimationFrame(function () { early = x.measureText('\u{fbee5}').width; })",
+    );
+    other.commit_navigation(page(vec![font(2)]));
+    assert_eq!(widths(&mut one), "40,40");
+
+    // One that installs none is measured with whatever is there.
+    let mut without = browser(false);
+    without.commit_navigation(page(vec![font(2)]));
+    assert_eq!(widths(&mut without), "40,40");
+    install_fonts(&[font(2)]);
+    assert_eq!(widths(&mut without), "40,80");
+}
+
+#[test]
+fn a_link_that_goes_nowhere_shows_its_error_page_in_the_same_frame() {
+    // The error page's fonts are in by the end of that frame: the page the
+    // link was on can't be painted with them.
+    let _turn = turn();
+    let mut browser = browser(true);
+    let mut entry = page(vec![font(1)]);
+    entry.document_html = "<body style='margin:0'><a href='nowhere://' \
+        style='font-size:40px'>\u{fbee5}</a></body>"
+        .into();
+    entry.current_url = mb_page::net::Url::parse("http://127.0.0.1:9/").ok();
+    browser.commit_navigation(entry);
+    let mut shown = |pressed| {
+        let input = WindowInput {
+            mouse_position: Some((20.0, CHROME_HEIGHT + 20.0)),
+            left_mouse_pressed: pressed,
+            left_mouse_held: pressed,
+            ..WindowInput::default()
+        };
+        let commands = browser.display_list(800, 600, &input);
+        let glyph =
+            |c: &DisplayCommand| matches!(c, DisplayCommand::Text(t) if t.text == "\u{fbee5}");
+        (commands.iter().any(glyph), browser.current_url.is_some())
+    };
+    assert_eq!(shown(true), (true, true));
+    assert_eq!(shown(false), (false, false));
+}

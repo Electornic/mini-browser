@@ -8,6 +8,7 @@
 mod budget;
 mod deferred;
 mod events;
+mod fonts;
 mod frames;
 mod hover_view;
 mod value_repaint;
@@ -41,7 +42,9 @@ use forms::url_encode;
 use forms::{build_form_submit_url, encode_form_body, node_id_for_dom_path};
 pub(crate) use forms::{collect_form_data, selected_option_value};
 mod boot;
-pub use boot::{initial_state, initial_state_with, load_initial_state, start_page, start_state};
+pub use boot::{
+    StartOptions, initial_state, initial_state_with, load_initial_state, start_page, start_state,
+};
 pub use editing::{is_text_field, page_step};
 pub(crate) use scripts::{
     data_script_body, has_script_text, is_classic_script_type, is_import_map_type,
@@ -121,6 +124,9 @@ pub struct BrowserState {
     inline_style_revision: Option<u64>,
     pub images: HashMap<String, resource::LoadedImage>,
     pub font_data: Vec<Vec<u8>>,
+    // `fonts.rs`: whether `font_data` is installed, and its key once made.
+    system_fonts: bool,
+    font_set: Option<u64>,
     pub current_url: Option<net::Url>,
     /// The site shown last before a document without a URL of its own (an
     /// error page, the start page) — see `site_left`.
@@ -366,6 +372,8 @@ struct CachedView {
     // layout read it (`DocumentView::reads_viewport_height`: a percentage
     // height on the root, step 1p).
     page_height: usize,
+    // The fonts its text was measured with (`font_system::fonts_key`).
+    fonts: u64,
     hover: Option<NodeId>,
     focus: Option<NodeId>,
     focus_from_keyboard: bool,
@@ -511,6 +519,8 @@ impl BrowserState {
             inline_style_revision: None,
             images,
             font_data,
+            system_fonts: false,
+            font_set: None,
             current_url,
             last_site: None,
             status_text,
@@ -782,6 +792,8 @@ impl BrowserState {
         viewport_height: usize,
         input: &input::WindowInput,
     ) -> (Rc<DocumentView>, Option<String>) {
+        // Before any script of this frame can measure.
+        self.sync_fonts();
         // Drain any completed async load before input dispatch. Refresh today,
         // navigate / navigate_to_href once 5.8b lands. Doing it before
         // `apply_input` matters: a click that lands the same frame the load
@@ -826,6 +838,7 @@ impl BrowserState {
         // press/release cycle naturally produces two cache misses.
         let active = input.left_mouse_held && self.hovered_node.is_some();
         let document_view = self.build_or_reuse_view(viewport_width, viewport_height, active);
+        let document = self.document_generation();
 
         // Compute the deepest layout-box hit once: `path` feeds the next
         // frame's :hover/:focus styling, `node_id` feeds the click dispatch
@@ -915,6 +928,13 @@ impl BrowserState {
         // The frame's one drain (after input, timers and rAF).
         self.drain_activation_queue();
         self.run_frame_navigations();
+        // A link that goes nowhere put an error page in this one's place,
+        // and with it its fonts: the view above can't be painted any more.
+        if self.document_generation() != document {
+            let view = self.build_or_reuse_view(viewport_width, viewport_height, false);
+            self.push_scroll_to_js(&view, viewport_width, viewport_height);
+            return (view, None);
+        }
         let links = view::scrolled_links(
             &document_view.links,
             &document_view.scrolls,

@@ -6,6 +6,7 @@
 
 use std::borrow::Cow;
 use std::hash::{Hash, Hasher};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 
 use cosmic_text::{
@@ -15,12 +16,9 @@ use cosmic_text::{
 
 static SHARED_FONT_SYSTEM: OnceLock<Mutex<FontSystem>> = OnceLock::new();
 static SHARED_SWASH_CACHE: OnceLock<Mutex<SwashCache>> = OnceLock::new();
-// Hash of the most-recently-installed font set (page fonts + macOS
-// fallbacks, in order). Lets us skip the FontSystem rebuild when a
-// navigation hands us a byte-identical set — keeping the swash glyph
-// cache warm across reloads and back/forward moves between same-font
-// pages.
-static LAST_FONT_HASH: OnceLock<Mutex<Option<u64>>> = OnceLock::new();
+/// The page fonts in [`SHARED_FONT_SYSTEM`], as [`font_set_key`] numbers
+/// them; 0 before the first install.
+static INSTALLED_FONTS: AtomicU64 = AtomicU64::new(0);
 
 pub fn shared_font_system() -> Option<&'static Mutex<FontSystem>> {
     SHARED_FONT_SYSTEM.get()
@@ -123,10 +121,7 @@ pub(crate) fn right_to_left(c: char) -> bool {
 /// layout cache keyed by the style tree also keys on this (compat round 9
 /// 2단계 C1 — a web icon font that came in between two frames).
 pub fn fonts_key() -> u64 {
-    LAST_FONT_HASH
-        .get()
-        .and_then(|slot| *hold(slot))
-        .unwrap_or(0)
+    INSTALLED_FONTS.load(Ordering::Acquire)
 }
 
 /// Every family name the machine's own fonts go by (a face can have
@@ -176,110 +171,71 @@ fn sorted(names: impl Iterator<Item = String>) -> Vec<String> {
     names
 }
 
-// Loads `font_data` (web fonts the page declared) plus the macOS system
-// fallbacks (one proportional, one monospace) into the shared cosmic-text
-// `FontSystem` and rebuilds its swash glyph cache. `main` calls this at
-// startup and again whenever navigation brings in new fonts; downstream
-// measure / paint paths read the shared slots directly so no font handle
-// has to be threaded through.
-//
-// Two fallbacks are installed because cosmic-text's `Family::Monospace`
-// query only finds something useful if the FontSystem's database actually
-// contains a font with the monospace OS/2 bit. AppleSDGothicNeo covers
-// the proportional sans-serif chain; Menlo is the historically stable
-// macOS monospace face (kept around long after SF Mono shipped) and
-// satisfies the monospace query that `<pre>` / `<code>` runs go through.
-// Missing files are silently skipped — useful for non-macOS hosts and CI
-// (the toy fallback path inside `measure_text_wrap` still produces a
-// reasonable estimate).
-// Stable content hash over the ordered (page fonts then fallbacks)
-// byte slices. `DefaultHasher` is fine here: it's not cryptographic
-// but its collision probability is wildly below the practical "two
-// font sets that happen to hash the same" threshold, and any rare
-// false positive would just mean reusing the swash cache against an
-// equally-sized but different font set — bad-looking glyphs, not
-// memory safety.
-fn compute_font_hash(font_data: &[Vec<u8>], macos_fallbacks: &[Vec<u8>]) -> u64 {
+/// A page's fonts as one number, never 0: the same bytes in the same order
+/// have the same key. It reads every byte (10 MB take ~6 ms), so a page
+/// makes it once, when its document lands, and frames compare keys.
+pub fn font_set_key(font_data: &[Vec<u8>]) -> u64 {
+    // Not cryptographic: two sets that happen to share a key would draw
+    // one page with the other's glyphs, nothing worse.
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    // Hash lengths first so a `[a, ab]` set doesn't collide with
-    // `[aab, ]` (concatenation ambiguity).
-    font_data.len().hash(&mut hasher);
-    for data in font_data {
-        data.len().hash(&mut hasher);
-        data.hash(&mut hasher);
-    }
-    macos_fallbacks.len().hash(&mut hasher);
-    for data in macos_fallbacks {
-        data.len().hash(&mut hasher);
-        data.hash(&mut hasher);
-    }
-    hasher.finish()
+    font_data.hash(&mut hasher);
+    hasher.finish().max(1)
 }
 
+/// [`install_font_set`] for fonts without a key yet.
 pub fn install_fonts(font_data: &[Vec<u8>]) {
-    let macos_fallbacks: Vec<Vec<u8>> = [
-        "/System/Library/Fonts/AppleSDGothicNeo.ttc",
-        "/System/Library/Fonts/Menlo.ttc",
-    ]
-    .iter()
-    .filter_map(|path| std::fs::read(path).ok())
-    .collect();
-    install_shared_font_system(font_data, &macos_fallbacks);
+    install_font_set(font_data, font_set_key(font_data));
 }
 
-fn install_shared_font_system(font_data: &[Vec<u8>], macos_fallbacks: &[Vec<u8>]) {
-    // Hash the page-fonts-plus-fallbacks byte set so a navigation
-    // whose fonts are content-identical to the previous install
-    // (reload, back/forward to a same-font page, intra-site nav
-    // sharing the same `<link rel="stylesheet">` chain) can keep the
-    // existing FontSystem + SwashCache. The SwashCache contains
-    // already-rasterised glyph images; throwing it away forces every
-    // visible glyph through swash again on the first frame after the
-    // swap — a multi-hundred-ms first-paint cost on text-heavy pages.
-    let new_hash = compute_font_hash(font_data, macos_fallbacks);
-    let last_hash_slot = LAST_FONT_HASH.get_or_init(|| Mutex::new(None));
-    if *hold(last_hash_slot) == Some(new_hash) && SHARED_FONT_SYSTEM.get().is_some() {
-        // Identical content + FontSystem already initialised →
-        // nothing to do. Skip the FontSystem rebuild and leave
-        // the swash glyph cache untouched.
+/// Puts a page's fonts (`key`: their [`font_set_key`]) beside the
+/// machine's in the shared `FontSystem`, which measuring and painting read
+/// directly. The set that is already in is left alone, and with it the
+/// glyph cache: rasterising every visible glyph again costs a text-heavy
+/// page's first frame hundreds of milliseconds. That check is one compare.
+///
+/// Two macOS files go in as well: cosmic-text's `Family::Monospace` query
+/// needs a face with the monospace OS/2 bit (Menlo; `<pre>` / `<code>`),
+/// and AppleSDGothicNeo covers the proportional chain. Elsewhere they are
+/// missing and skipped.
+pub fn install_font_set(font_data: &[Vec<u8>], key: u64) {
+    // One install at a time, or the key could name another thread's fonts.
+    static INSTALLING: Mutex<()> = Mutex::new(());
+    if fonts_key() == key {
         return;
     }
-
+    let _installing = hold(&INSTALLING);
+    if fonts_key() == key {
+        return;
+    }
     let mut fs = FontSystem::new();
     share_system_font_files(fs.db_mut());
     for data in font_data {
         fs.db_mut().load_font_data(data.clone());
     }
-    for bytes in macos_fallbacks {
-        fs.db_mut().load_font_data(bytes.clone());
-    }
-    *hold(last_hash_slot) = Some(new_hash);
-    match SHARED_FONT_SYSTEM.get() {
-        Some(slot) => {
-            *hold(slot) = fs;
-        }
-        None => {
-            let _ = SHARED_FONT_SYSTEM.set(Mutex::new(fs));
+    for path in [
+        "/System/Library/Fonts/AppleSDGothicNeo.ttc",
+        "/System/Library/Fonts/Menlo.ttc",
+    ] {
+        if let Ok(bytes) = std::fs::read(path) {
+            fs.db_mut().load_font_data(bytes);
         }
     }
-    // Glyph image cache keys reference font ids inside the new FontSystem, so
-    // any reload that swaps the FontSystem must drop the cached images that
-    // pointed at the previous one. Re-create the cache rather than mutating in
-    // place — SwashCache exposes no `clear` API.
-    match SHARED_SWASH_CACHE.get() {
-        Some(slot) => {
-            *hold(slot) = SwashCache::new();
-        }
-        None => {
-            let _ = SHARED_SWASH_CACHE.set(Mutex::new(SwashCache::new()));
-        }
-    }
-    // The text-measure cache stores `(width, line_count)` results indexed
-    // by (text, params). Those values were produced against the previous
-    // FontSystem; after a swap they're stale because the underlying font
-    // ids no longer match. Clear here so the cache repopulates from the
-    // new fonts on the next measure call.
+    replace(&SHARED_FONT_SYSTEM, fs);
+    // Its keys name fonts by their ids in the old FontSystem. `SwashCache`
+    // has no way to clear it.
+    replace(&SHARED_SWASH_CACHE, SwashCache::new());
+    // Widths measured with the old fonts.
     crate::render::clear_measure_cache();
+    INSTALLED_FONTS.store(key, Ordering::Release);
+}
+
+fn replace<T>(slot: &OnceLock<Mutex<T>>, value: T) {
+    match slot.get() {
+        Some(slot) => *hold(slot) = value,
+        None => {
+            let _ = slot.set(Mutex::new(value));
+        }
+    }
 }
 
 /// Map every font file under `/System/` once, for the life of the

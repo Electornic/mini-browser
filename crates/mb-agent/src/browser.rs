@@ -14,8 +14,8 @@ use mb_page::js::{FixedClock, JsOptions};
 use mb_page::layout::Rect;
 use mb_page::net::Url;
 use mb_page::render::rasterize;
+use mb_page::state::BrowserState;
 use mb_page::state::policy::{AgentPolicy, ApproveMode, GatedAction, GatedKind, PolicyDecision};
-use mb_page::state::{BrowserState, install_fonts};
 use mb_page::view;
 
 use crate::error::AgentError;
@@ -87,8 +87,6 @@ pub struct AgentBrowser {
     // an id is only accepted if this page's observations listed it.
     issued_generation: u64,
     issued: BTreeSet<NodeId>,
-    // Page font count last installed (system_fonts only); `None` = never.
-    installed_fonts: Option<usize>,
     // Element the last click/type aimed at, with the document it was on —
     // for the observation window's highlight.
     last_target: Option<(u64, NodeId)>,
@@ -216,6 +214,7 @@ impl AgentBrowser {
             "",
         );
         state.agent_policy = AgentPolicy::new(config.approve, config.allow_origins.clone());
+        state.set_system_fonts(config.system_fonts);
         // Scripts of the first page already see the agent's page area.
         state.set_viewport(config.viewport_width, config.viewport_height);
         let clock = (config.clock == ClockMode::Virtual).then(|| FixedClock::from_millis(0));
@@ -230,7 +229,6 @@ impl AgentBrowser {
             last_settled: None,
             issued_generation: 0,
             issued: BTreeSet::new(),
-            installed_fonts: None,
             last_target: None,
             pending_approval: None,
             last_reported: None,
@@ -376,7 +374,6 @@ impl AgentBrowser {
     /// agent's pointer, so the page doesn't see the pointer jump between
     /// the two every frame.
     pub fn human_frame(&mut self, input: &WindowInput) -> Vec<mb_page::render::DisplayCommand> {
-        self.sync_fonts();
         let mut input = input.clone();
         input.from_agent = false;
         let moved = input.mouse_position != self.person_pointer || input.left_mouse_pressed;
@@ -839,7 +836,6 @@ impl AgentBrowser {
 
     /// Render the page area as it looks now.
     pub fn screenshot(&mut self) -> Screenshot {
-        self.sync_fonts();
         let width = self.config.viewport_width;
         let chrome = CHROME_HEIGHT as usize;
         let window_height = self.config.viewport_height + chrome;
@@ -1727,20 +1723,7 @@ impl AgentBrowser {
                 .is_some_and(|url| is_local_dev_host(&url.host))
     }
 
-    // Same rule as the shell: (re)install when the page's font set changes.
-    fn sync_fonts(&mut self) {
-        if !self.config.system_fonts {
-            return;
-        }
-        let count = self.state.font_data.len();
-        if self.installed_fonts != Some(count) {
-            install_fonts(&self.state.font_data);
-            self.installed_fonts = Some(count);
-        }
-    }
-
     fn frame(&mut self, mut input: WindowInput) {
-        self.sync_fonts();
         input.from_agent = true;
         // The agent's pointer stays where it last went (1b): a frame that
         // moves it updates it, every other frame carries it.
