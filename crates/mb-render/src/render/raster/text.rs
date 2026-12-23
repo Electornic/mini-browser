@@ -20,7 +20,7 @@ use cosmic_text::{
 use tiny_skia::Pixmap;
 
 use crate::css::Color;
-use crate::font_system::{hold, one_paragraph};
+use crate::font_system::{fonts_key, hold, one_paragraph};
 use crate::layout::Rect;
 
 use super::super::{Affine, TextCommand};
@@ -59,12 +59,12 @@ pub(crate) fn em_box_inset(font_size: f32) -> f32 {
 // return value skips the entire shape path on a hit — no FontSystem lock
 // either, since the cache lives in its own mutex.
 //
-// `install_fonts` swaps the FontSystem, which invalidates font ids that
-// downstream shape results would reference; we clear the cache there too
-// via `clear_measure_cache` so a font reload doesn't serve stale widths.
+// A key names the fonts it was measured with (`font_system::fonts_key`):
+// `install_fonts` swaps the FontSystem, and with it what a font id means.
 
 #[derive(Hash, PartialEq, Eq, Clone)]
 struct MeasureKey {
+    fonts: u64,
     text: String,
     font_size_bits: u32,
     // `Option::Some(0)` would mean "wrap at 0 px", which differs from
@@ -87,11 +87,7 @@ fn measure_cache() -> &'static Mutex<HashMap<MeasureKey, (f32, u32)>> {
     MEASURE_CACHE.get_or_init(|| Mutex::new(HashMap::with_capacity(1024)))
 }
 
-/// Drop every cached `(text, params) → (width, lines)` entry. Called by
-/// `install_fonts` after it rebuilds the shared `FontSystem` — font ids
-/// inside shape results don't survive that swap, and reusing a width
-/// computed against the old database can subtly mis-place glyphs at the
-/// next paint.
+/// Drop every cached measurement and shaped run.
 pub fn clear_measure_cache() {
     if let Some(slot) = MEASURE_CACHE.get()
         && let Ok(mut map) = slot.lock()
@@ -227,7 +223,8 @@ fn measure_with_cosmic(
     // even on a cache hit — but a short string copy is orders of
     // magnitude cheaper than the cosmic-text shape we save on hit, so
     // the trade is firmly in our favour.
-    let key = MeasureKey {
+    let mut key = MeasureKey {
+        fonts: fonts_key(),
         text: text.to_string(),
         font_size_bits: size.to_bits(),
         wrap_width_bits: wrap_width.map(f32::to_bits),
@@ -242,6 +239,8 @@ fn measure_with_cosmic(
 
     let slot = crate::font_system::shared_font_system()?;
     let mut fs = hold(slot);
+    // Another page's may have come in while this waited.
+    key.fonts = fonts_key();
 
     // Line height does not affect line_w, but cosmic-text requires a nonzero value.
     let metrics = Metrics::new(size, size * GLYPH_ROW);
@@ -302,7 +301,8 @@ pub fn wrap_line_starts(
     if size == 0.0 || !width.is_finite() || text.contains('\n') {
         return None;
     }
-    let key = WrapKey {
+    let mut key = WrapKey {
+        fonts: fonts_key(),
         text: text.to_string(),
         font_size_bits: size.to_bits(),
         width_bits: width.to_bits(),
@@ -317,6 +317,7 @@ pub fn wrap_line_starts(
     }
     let slot = crate::font_system::shared_font_system()?;
     let mut fs = hold(slot);
+    key.fonts = fonts_key();
     let mut buffer = Buffer::new(&mut fs, Metrics::new(size, size * GLYPH_ROW));
     let mut buffer = buffer.borrow_with(&mut fs);
     buffer.set_size(Some(wrap_limit(width.max(0.0))), None);
@@ -352,6 +353,7 @@ pub fn wrap_line_starts(
 
 #[derive(Hash, PartialEq, Eq, Clone)]
 struct WrapKey {
+    fonts: u64,
     text: String,
     font_size_bits: u32,
     width_bits: u32,
@@ -514,11 +516,11 @@ fn shape_and_images(text: &TextCommand) -> Option<Vec<(PhysicalGlyph, cosmic_tex
 // scroll's uncovered band of enwiki (≈300 commands, most of them lines and
 // paragraphs reaching into the band) cost ≈8 ms, nearly all of it
 // cosmic-text shaping the same runs again. The laid-out glyphs depend only
-// on the run (`MeasureKey` — text, size, wrap width, family, weight), not
+// on the run (`MeasureKey` — fonts, text, size, wrap width, family, weight), not
 // on where it is drawn: the position is applied per draw
 // (`LayoutGlyph::physical`, which also picks the subpixel bin), and the CSS
 // line height moves rows after shaping. Bounded like the measure cache
-// (cleared when full), and cleared with it when the fonts change.
+// (cleared when full).
 
 /// A shaped run: each kept glyph with its row and the row's baseline in
 /// buffer coordinates.
@@ -534,6 +536,7 @@ fn shape_cache() -> &'static Mutex<HashMap<MeasureKey, ShapedRun>> {
 
 fn shape_to_physicals(fs: &mut FontSystem, text: &TextCommand) -> Vec<PhysicalGlyph> {
     let key = MeasureKey {
+        fonts: fonts_key(),
         text: text.text.clone(),
         font_size_bits: painted_font_size(text.font_size).to_bits(),
         wrap_width_bits: text.wrap_width.map(f32::to_bits),

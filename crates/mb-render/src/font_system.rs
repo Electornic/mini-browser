@@ -1,24 +1,56 @@
 // Shaped-text engine + glyph image cache shared across the layout / chrome /
 // display-list lanes. The `OnceLock` slots initialise lazily on the first
-// `install_fonts` call; later calls swap the inner FontSystem so font
-// reloads on navigation propagate. The SwashCache lives as long as the
-// FontSystem because its keys reference font ids inside that database.
+// `install_fonts` call; later calls put in a FontSystem with another page's
+// fonts. A SwashCache goes with the fonts: its keys reference font ids inside
+// that database. It is kept for when the page is back (`STORED`).
 
 use std::borrow::Cow;
 use std::hash::{Hash, Hasher};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use cosmic_text::{
     FontSystem, SwashCache,
-    fontdb::{Database, FaceInfo, Source},
+    fontdb::{Database, FaceInfo, Language, Source, Style, Weight},
 };
+use mb_style::css::{FontFace, FontFaceStyle};
 
 static SHARED_FONT_SYSTEM: OnceLock<Mutex<FontSystem>> = OnceLock::new();
 static SHARED_SWASH_CACHE: OnceLock<Mutex<SwashCache>> = OnceLock::new();
 /// The page fonts in [`SHARED_FONT_SYSTEM`], as [`font_set_key`] numbers
 /// them; 0 before the first install.
 static INSTALLED_FONTS: AtomicU64 = AtomicU64::new(0);
+/// The painted glyphs of the page fonts that were installed before, by their
+/// key, the ones used last at the end. Painting every visible glyph again
+/// costs a text-heavy page's first frame hundreds of milliseconds; the
+/// FontSystem itself is built again, in well under one (its font ids come out
+/// the same). Kept, it would hold a parsed copy of every font it looked at.
+static STORED: Mutex<Vec<(u64, SwashCache)>> = Mutex::new(Vec::new());
+/// How many of them to keep, and the most bytes of glyphs in each: past it
+/// they are painted again. A page has some 1 MB.
+const MAX_STORED: usize = 8;
+const MAX_STORED_GLYPHS: usize = 4 * 1024 * 1024;
+
+/// A font file of a page, and which text its `@font-face` rule says it is for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PageFont {
+    pub face: FontFace,
+    pub data: Arc<Vec<u8>>,
+}
+
+impl PageFont {
+    /// A font file without a rule: regular upright text. For tests.
+    pub fn from_file(data: impl Into<Vec<u8>>) -> Self {
+        PageFont {
+            face: FontFace {
+                family: String::new(),
+                weight: (400, 400),
+                style: FontFaceStyle::Normal,
+            },
+            data: Arc::new(data.into()),
+        }
+    }
+}
 
 pub fn shared_font_system() -> Option<&'static Mutex<FontSystem>> {
     SHARED_FONT_SYSTEM.get()
@@ -171,71 +203,129 @@ fn sorted(names: impl Iterator<Item = String>) -> Vec<String> {
     names
 }
 
-/// A page's fonts as one number, never 0: the same bytes in the same order
-/// have the same key. It reads every byte (10 MB take ~6 ms), so a page
-/// makes it once, when its document lands, and frames compare keys.
-pub fn font_set_key(font_data: &[Vec<u8>]) -> u64 {
+/// A page's fonts as one number, never 0: the same rules and files in the
+/// same order have the same key. It reads every byte (10 MB take ~6 ms), so a
+/// page makes it once, when its document lands, and frames compare keys.
+pub fn font_set_key(fonts: &[PageFont]) -> u64 {
     // Not cryptographic: two sets that happen to share a key would draw
     // one page with the other's glyphs, nothing worse.
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    font_data.hash(&mut hasher);
+    for PageFont { face, data } in fonts {
+        (&face.family, face.weight, face.style, data).hash(&mut hasher);
+    }
     hasher.finish().max(1)
 }
 
 /// [`install_font_set`] for fonts without a key yet.
-pub fn install_fonts(font_data: &[Vec<u8>]) {
-    install_font_set(font_data, font_set_key(font_data));
+pub fn install_fonts(fonts: &[PageFont]) {
+    install_font_set(fonts, font_set_key(fonts));
 }
 
-/// Puts a page's fonts (`key`: their [`font_set_key`]) beside the
-/// machine's in the shared `FontSystem`, which measuring and painting read
-/// directly. The set that is already in is left alone, and with it the
-/// glyph cache: rasterising every visible glyph again costs a text-heavy
-/// page's first frame hundreds of milliseconds. That check is one compare.
+/// Puts a page's fonts (`key`: their [`font_set_key`]) beside the machine's
+/// in the shared `FontSystem`, which measuring and painting read directly.
+/// The set that is already in is left alone: that check is one compare.
+pub fn install_font_set(page_fonts: &[PageFont], key: u64) {
+    if fonts_key() == key {
+        return;
+    }
+    // One install at a time, or the key could name another thread's fonts.
+    let mut stored = hold(&STORED);
+    if fonts_key() == key {
+        return;
+    }
+    let fonts = font_system(page_fonts);
+    let glyphs = match stored.iter().position(|(of, _)| *of == key) {
+        Some(at) => stored.remove(at).1,
+        None => SwashCache::new(),
+    };
+    let (Some(fonts_slot), Some(glyphs_slot)) =
+        (SHARED_FONT_SYSTEM.get(), SHARED_SWASH_CACHE.get())
+    else {
+        let _ = SHARED_FONT_SYSTEM.set(Mutex::new(fonts));
+        let _ = SHARED_SWASH_CACHE.set(Mutex::new(glyphs));
+        INSTALLED_FONTS.store(key, Ordering::Release);
+        return;
+    };
+    // Whoever holds the fonts reads the key that goes with them.
+    let mut fonts_slot = hold(fonts_slot);
+    let mut glyphs_slot = hold(glyphs_slot);
+    *fonts_slot = fonts;
+    let glyphs = std::mem::replace(&mut *glyphs_slot, glyphs);
+    let key = INSTALLED_FONTS.swap(key, Ordering::AcqRel);
+    drop((fonts_slot, glyphs_slot));
+    if glyph_bytes(&glyphs) <= MAX_STORED_GLYPHS {
+        if stored.len() >= MAX_STORED {
+            stored.remove(0);
+        }
+        stored.push((key, glyphs));
+    }
+}
+
+fn glyph_bytes(glyphs: &SwashCache) -> usize {
+    let images = glyphs.image_cache.values().flatten();
+    let outlines = glyphs.outline_command_cache.values().flatten();
+    images.map(|image| image.data.len()).sum::<usize>()
+        + outlines.map(|path| size_of_val(&**path)).sum::<usize>()
+}
+
+/// The machine's fonts and a page's.
+fn font_system(page_fonts: &[PageFont]) -> FontSystem {
+    let (locale, machine) = machine_fonts();
+    let mut fonts = FontSystem::new_with_locale_and_db(locale.clone(), machine.clone());
+    for (k, font) in page_fonts.iter().enumerate() {
+        if let Some(face) = page_face(font, k) {
+            fonts.db_mut().push_face_info(face);
+        }
+    }
+    fonts
+}
+
+/// The machine's fonts are read once: a page's database is a copy of this
+/// list (the files are shared) with the page's own added.
 ///
 /// Two macOS files go in as well: cosmic-text's `Family::Monospace` query
 /// needs a face with the monospace OS/2 bit (Menlo; `<pre>` / `<code>`),
 /// and AppleSDGothicNeo covers the proportional chain. Elsewhere they are
 /// missing and skipped.
-pub fn install_font_set(font_data: &[Vec<u8>], key: u64) {
-    // One install at a time, or the key could name another thread's fonts.
-    static INSTALLING: Mutex<()> = Mutex::new(());
-    if fonts_key() == key {
-        return;
-    }
-    let _installing = hold(&INSTALLING);
-    if fonts_key() == key {
-        return;
-    }
-    let mut fs = FontSystem::new();
-    share_system_font_files(fs.db_mut());
-    for data in font_data {
-        fs.db_mut().load_font_data(data.clone());
-    }
-    for path in [
-        "/System/Library/Fonts/AppleSDGothicNeo.ttc",
-        "/System/Library/Fonts/Menlo.ttc",
-    ] {
-        if let Ok(bytes) = std::fs::read(path) {
-            fs.db_mut().load_font_data(bytes);
+fn machine_fonts() -> &'static (String, Database) {
+    static MACHINE: OnceLock<(String, Database)> = OnceLock::new();
+    MACHINE.get_or_init(|| {
+        let (locale, mut db) = FontSystem::new().into_locale_and_db();
+        share_system_font_files(&mut db);
+        for path in [
+            "/System/Library/Fonts/AppleSDGothicNeo.ttc",
+            "/System/Library/Fonts/Menlo.ttc",
+        ] {
+            if let Ok(bytes) = std::fs::read(path) {
+                db.load_font_data(bytes);
+            }
         }
-    }
-    replace(&SHARED_FONT_SYSTEM, fs);
-    // Its keys name fonts by their ids in the old FontSystem. `SwashCache`
-    // has no way to clear it.
-    replace(&SHARED_SWASH_CACHE, SwashCache::new());
-    // Widths measured with the old fonts.
-    crate::render::clear_measure_cache();
-    INSTALLED_FONTS.store(key, Ordering::Release);
+        (locale, db)
+    })
 }
 
-fn replace<T>(slot: &OnceLock<Mutex<T>>, value: T) {
-    match slot.get() {
-        Some(slot) => *hold(slot) = value,
-        None => {
-            let _ = slot.set(Mutex::new(value));
-        }
-    }
+/// The `k`th font of a page for its database; `None` when fontdb can't read
+/// it. It goes by the weight and style of its `@font-face` rule, and by a name
+/// no CSS and no fallback list asks for: the family inside the file isn't the
+/// page's name for it, and a file with "Open Sans" inside would become the
+/// default font of the whole page. Names are looked up in step 4
+/// (docs/font-family.md).
+fn page_face(font: &PageFont, k: usize) -> Option<FaceInfo> {
+    let mut file = Database::new();
+    file.load_font_source(Source::Binary(font.data.clone()));
+    let mut face = file.faces().next()?.clone();
+    face.families = vec![(format!("@{k}"), Language::English_UnitedStates)];
+    // cosmic-text tries one with "Emoji" in this name before all others.
+    face.post_script_name = format!("@{k}");
+    // Text of another weight finds a variable font by its `wght` axis.
+    let (lightest, heaviest) = font.face.weight;
+    face.weight = Weight(Weight::NORMAL.0.clamp(lightest, heaviest));
+    face.style = match font.face.style {
+        FontFaceStyle::Normal => Style::Normal,
+        FontFaceStyle::Italic => Style::Italic,
+        FontFaceStyle::Oblique => Style::Oblique,
+    };
+    Some(face)
 }
 
 /// Map every font file under `/System/` once, for the life of the

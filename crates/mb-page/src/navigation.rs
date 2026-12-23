@@ -5,6 +5,8 @@
 
 use std::collections::HashMap;
 
+use mb_render::font_system::PageFont;
+
 use crate::{html, net, profile, resource};
 
 // Bundle of everything `load_remote_document` produces. `external_scripts`
@@ -23,7 +25,7 @@ pub struct LoadedDocument {
     /// kept per link, composed from the live tree after install).
     pub link_sheets: HashMap<String, String>,
     pub images: HashMap<String, resource::LoadedImage>,
-    pub font_data: Vec<Vec<u8>>,
+    pub font_data: Vec<PageFont>,
     pub external_scripts: HashMap<String, String>,
     pub final_url: net::Url,
     pub favicon: Option<resource::LoadedImage>,

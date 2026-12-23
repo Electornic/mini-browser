@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 
-use mb_page::state::{BrowserState, install_fonts};
+use mb_page::state::{BrowserState, PageFont, install_fonts};
 
 /// One glyph, [`PICTURE`]: a red square a whole em wide, as a picture (`sbix`)
 /// over an outline of two points — how Apple Color Emoji is made. Written with
@@ -16,7 +16,7 @@ const PICTURE: &str = "\u{fbee5}";
 /// `differ(x, y)`, how many pixels do by more than a quarter.
 fn run(script: &str) -> String {
     // The same for every test: they run side by side.
-    install_fonts(&[PICTURE_FONT.to_vec()]);
+    install_fonts(&[PageFont::from_file(PICTURE_FONT)]);
     let mut browser = BrowserState::new(
         "https://example.test/page".into(),
         "<body></body>".into(),
