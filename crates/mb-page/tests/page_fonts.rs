@@ -7,8 +7,10 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use mb_page::chrome::CHROME_HEIGHT;
 use mb_page::input::WindowInput;
 use mb_page::palette::Tone;
-use mb_page::render::DisplayCommand;
-use mb_page::state::{BrowserState, HistoryEntry, PageFont, install_fonts, shared_font_system};
+use mb_page::render::{DisplayCommand, rasterize};
+use mb_page::state::{
+    BrowserState, HistoryEntry, PageFont, install_fonts, shared_font_system, shared_swash_cache,
+};
 use mb_render::font_system::hold;
 
 /// One glyph, U+FBEE5, a whole em wide (also in `canvas_text.rs`).
@@ -172,31 +174,40 @@ fn a_link_that_goes_nowhere_shows_its_error_page_in_the_same_frame() {
 }
 
 #[test]
-fn the_fonts_of_a_page_come_back_as_they_were() {
-    // Tabs take turns every frame: going back to one builds nothing again.
+fn a_page_that_is_back_has_its_painted_glyphs() {
+    // Tabs take turns: painting every glyph again took the page's next frame.
     let _turn = turn();
-    let faces = || hold(shared_font_system().unwrap()).db().len();
+    let glyphs = || hold(shared_swash_cache().unwrap()).image_cache.len();
+    let paint = |browser: &mut BrowserState| {
+        let commands = browser.display_list(800, 600, &WindowInput::default());
+        rasterize(&commands, 800, 600);
+    };
     let (mut one, mut other) = (browser(true), browser(true));
     one.commit_navigation(page(vec![font(4)]));
+    paint(&mut one);
+    let painted = glyphs();
+    assert!(painted > 0);
     other.commit_navigation(page(vec![font(5)]));
-    frame(&mut one);
-    let all = faces();
-    // A mark on the first page's.
-    {
-        let mut fonts = hold(shared_font_system().unwrap());
-        let face = fonts.db().faces().next().unwrap().clone();
-        fonts.db_mut().push_face_info(face);
-    }
     frame(&mut other);
-    assert_eq!(faces(), all);
+    assert_eq!(glyphs(), 0);
     frame(&mut one);
-    assert_eq!(faces(), all + 1);
+    assert_eq!(glyphs(), painted);
     // Not for good: the ones used longest ago go.
     for ems in 6..16 {
         other.commit_navigation(page(vec![font(ems)]));
     }
-    assert_eq!(widths(&mut one), "160,160");
-    assert_eq!(faces(), all);
+    frame(&mut one);
+    assert_eq!(glyphs(), 0);
+    // And not at any size.
+    read(
+        &mut one,
+        "document.getElementById('s').style.fontSize = '1200px'",
+    );
+    paint(&mut one);
+    assert!(glyphs() > 0);
+    frame(&mut other);
+    frame(&mut one);
+    assert_eq!(glyphs(), 0);
 }
 
 #[test]

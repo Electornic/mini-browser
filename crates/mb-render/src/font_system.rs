@@ -1,9 +1,8 @@
 // Shaped-text engine + glyph image cache shared across the layout / chrome /
 // display-list lanes. The `OnceLock` slots initialise lazily on the first
-// `install_fonts` call; later calls swap in the FontSystem of another page's
-// fonts, and keep the one that was there for when that page is back
-// (`STORED`). A SwashCache goes with its FontSystem: its keys reference font
-// ids inside that database.
+// `install_fonts` call; later calls put in a FontSystem with another page's
+// fonts. A SwashCache goes with the fonts: its keys reference font ids inside
+// that database. It is kept for when the page is back (`STORED`).
 
 use std::borrow::Cow;
 use std::hash::{Hash, Hasher};
@@ -21,19 +20,16 @@ static SHARED_SWASH_CACHE: OnceLock<Mutex<SwashCache>> = OnceLock::new();
 /// The page fonts in [`SHARED_FONT_SYSTEM`], as [`font_set_key`] numbers
 /// them; 0 before the first install.
 static INSTALLED_FONTS: AtomicU64 = AtomicU64::new(0);
-/// The sets that were installed before, the one used last at the end: pages
-/// that take turns (tabs, going back) don't build theirs again. One set's
-/// glyphs and widths never serve another, so tabs can't mix.
-static STORED: Mutex<Vec<FontSet>> = Mutex::new(Vec::new());
-/// How many of them to keep. The fonts themselves are shared with the pages
-/// and the other sets; what a set has of its own is mostly painted glyphs.
+/// The painted glyphs of the page fonts that were installed before, by their
+/// key, the ones used last at the end. Painting every visible glyph again
+/// costs a text-heavy page's first frame hundreds of milliseconds; the
+/// FontSystem itself is built again, in well under one (its font ids come out
+/// the same). Kept, it would hold a parsed copy of every font it looked at.
+static STORED: Mutex<Vec<(u64, SwashCache)>> = Mutex::new(Vec::new());
+/// How many of them to keep, and the most bytes of glyphs in each: past it
+/// they are painted again. A page has some 1 MB.
 const MAX_STORED: usize = 8;
-
-struct FontSet {
-    key: u64,
-    fonts: FontSystem,
-    glyphs: SwashCache,
-}
+const MAX_STORED_GLYPHS: usize = 4 * 1024 * 1024;
 
 /// A font file of a page, and which text its `@font-face` rule says it is for.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -227,8 +223,7 @@ pub fn install_fonts(fonts: &[PageFont]) {
 
 /// Puts a page's fonts (`key`: their [`font_set_key`]) beside the machine's
 /// in the shared `FontSystem`, which measuring and painting read directly.
-/// The set that is already in is left alone: that check is one compare. One
-/// of the last few comes back as it was, glyphs and all.
+/// The set that is already in is left alone: that check is one compare.
 pub fn install_font_set(page_fonts: &[PageFont], key: u64) {
     if fonts_key() == key {
         return;
@@ -238,17 +233,10 @@ pub fn install_font_set(page_fonts: &[PageFont], key: u64) {
     if fonts_key() == key {
         return;
     }
-    let FontSet {
-        mut fonts,
-        mut glyphs,
-        ..
-    } = match stored.iter().position(|set| set.key == key) {
-        Some(at) => stored.remove(at),
-        None => FontSet {
-            key,
-            fonts: font_system(page_fonts),
-            glyphs: SwashCache::new(),
-        },
+    let fonts = font_system(page_fonts);
+    let glyphs = match stored.iter().position(|(of, _)| *of == key) {
+        Some(at) => stored.remove(at).1,
+        None => SwashCache::new(),
     };
     let (Some(fonts_slot), Some(glyphs_slot)) =
         (SHARED_FONT_SYSTEM.get(), SHARED_SWASH_CACHE.get())
@@ -261,14 +249,23 @@ pub fn install_font_set(page_fonts: &[PageFont], key: u64) {
     // Whoever holds the fonts reads the key that goes with them.
     let mut fonts_slot = hold(fonts_slot);
     let mut glyphs_slot = hold(glyphs_slot);
-    std::mem::swap(&mut *fonts_slot, &mut fonts);
-    std::mem::swap(&mut *glyphs_slot, &mut glyphs);
+    *fonts_slot = fonts;
+    let glyphs = std::mem::replace(&mut *glyphs_slot, glyphs);
     let key = INSTALLED_FONTS.swap(key, Ordering::AcqRel);
     drop((fonts_slot, glyphs_slot));
-    if stored.len() >= MAX_STORED {
-        stored.remove(0);
+    if glyph_bytes(&glyphs) <= MAX_STORED_GLYPHS {
+        if stored.len() >= MAX_STORED {
+            stored.remove(0);
+        }
+        stored.push((key, glyphs));
     }
-    stored.push(FontSet { key, fonts, glyphs });
+}
+
+fn glyph_bytes(glyphs: &SwashCache) -> usize {
+    let images = glyphs.image_cache.values().flatten();
+    let outlines = glyphs.outline_command_cache.values().flatten();
+    images.map(|image| image.data.len()).sum::<usize>()
+        + outlines.map(|path| size_of_val(&**path)).sum::<usize>()
 }
 
 /// The machine's fonts and a page's.
@@ -283,8 +280,8 @@ fn font_system(page_fonts: &[PageFont]) -> FontSystem {
     fonts
 }
 
-/// The machine's fonts are read once: a page's set is a copy of this list
-/// (the files are shared) with the page's own added.
+/// The machine's fonts are read once: a page's database is a copy of this
+/// list (the files are shared) with the page's own added.
 ///
 /// Two macOS files go in as well: cosmic-text's `Family::Monospace` query
 /// needs a face with the monospace OS/2 bit (Menlo; `<pre>` / `<code>`),
