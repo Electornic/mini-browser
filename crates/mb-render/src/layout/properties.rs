@@ -133,8 +133,13 @@ pub(crate) fn whole_words_in(
     parent_width: f32,
     shrunk_in: Option<f32>,
 ) -> bool {
-    if super::table::is_table_cell(node)
-        || super::intrinsic_width(node).is_some()
+    if super::table::is_table_cell(node) {
+        // Its column made it this wide, for its content or for another's.
+        let wanted =
+            super::inline::inline_block_shrink_to_fit_width(node, super::MAX_CONTENT_WIDTH);
+        return content_width + 0.01 >= wanted;
+    }
+    if super::intrinsic_width(node).is_some()
         || shrunk_in.is_none()
             && !has_percent(node, "width")
             && content_width_value(node, "width", parent_width).is_some()

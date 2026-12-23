@@ -820,7 +820,15 @@ impl NodeBoundary {
             .max_content
             .get()
             .or_else(|| self.shrunk.then(|| self.own_max_content()));
-        matches!(width, AvailableSpace::Definite(width) if max.is_some_and(|max| width + 0.01 >= max))
+        // One narrower for a percentage of its own has it when its container
+        // does: that one was shrunk to it, with the percentage left out.
+        let share = matches!(&self.content, BoundaryContent::Node(node)
+            if has_percent(node, "width") || has_percent(node, "max-width"));
+        let container = (share && !self.flex_item.get())
+            .then(|| self.containing_width.get())
+            .flatten();
+        matches!(width, AvailableSpace::Definite(width)
+            if max.is_some_and(|max| container.unwrap_or(width).max(width) + 0.01 >= max))
     }
 
     /// The leaf's max-content width where taffy asked for none: the box

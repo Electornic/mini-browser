@@ -987,6 +987,36 @@ fn an_auto_margin_leaves_a_limited_box_as_wide_as_its_text() {
     }
 }
 
+/// A box shrunk to its content leaves a percentage in it out: what is narrower
+/// for it, or moved in, has its word stick out by that much.
+#[test]
+fn a_percentage_in_a_shrunk_box_breaks_no_word() {
+    for word in ["Settings", "99+", "Documentation", "Menu"] {
+        for style in [
+            "width: 90%",
+            "width: 80%",
+            "max-width: 95%",
+            "max-width: 80%",
+            "padding: 0 2%",
+            "margin: 0 1%",
+        ] {
+            let item = format!("<p id=t style=\"margin: 0; {style}\"> {word} </p>");
+            for html in [
+                format!("<div style=\"display: flex\"> <div> {item} </div> <b>x</b> </div>"),
+                format!(
+                    "<div style=\"display: grid; grid-template-columns: auto auto 1fr\"> <div> {item} </div> <b>x</b> </div>"
+                ),
+                format!("<table><tr><td> {item} </td><td> x </td></tr></table>"),
+            ] {
+                for before in ["", "<i style=\"position: absolute\">z</i>"] {
+                    let html = format!("{before}{html}");
+                    assert_eq!(painted_rows(&lay_out(&html, ""), "t"), 1, "{html}");
+                }
+            }
+        }
+    }
+}
+
 /// An absolute box is no narrower than its longest word, however little its
 /// container leaves it (CSS 2.1 §10.3.7).
 #[test]
