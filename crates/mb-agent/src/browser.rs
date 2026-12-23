@@ -885,8 +885,14 @@ impl AgentBrowser {
         waited: Duration,
         give_up: bool,
     ) -> Option<Result<Observation, AgentError>> {
-        // (Before a question: what it waits for may go away with the page.)
-        let done = self.condition_holds(&wait.condition);
+        // (Before a question: what it waits for may go away with the page.
+        // What a script changed after the last layout, with the question, is
+        // in the next frame's.)
+        let mut done = self.condition_holds(&wait.condition);
+        if !done && self.has_question() {
+            self.frame(WindowInput::default());
+            done = self.condition_holds(&wait.condition);
+        }
         if !done && self.has_question() {
             self.state.can_ask = false;
             return Some(Err(self.ask_for_wait(wait.call.clone())));

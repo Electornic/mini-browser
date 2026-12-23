@@ -249,6 +249,12 @@ impl BrowserState {
         }
     }
 
+    /// Whether what the agent (or a script: `from_agent`) starts now can
+    /// become a question. If not, nothing has to wait for one.
+    pub(super) fn may_ask(&self, from_agent: bool) -> bool {
+        self.can_ask && from_agent && self.agent_policy.approve == ApproveMode::Ask
+    }
+
     fn start_navigation(
         &mut self,
         to: Destination,
@@ -259,7 +265,7 @@ impl BrowserState {
     ) {
         // (With nothing to ask, the first one goes: no need to tell apart
         // what isn't for the page.)
-        let asks = self.input_from_agent && self.agent_policy.approve == ApproveMode::Ask;
+        let asks = self.may_ask(self.input_from_agent);
         let here = match to {
             Destination::Here => true,
             Destination::Hidden | Destination::NewTab => !asks,

@@ -205,7 +205,8 @@ impl BrowserState {
         let page = self.current_url.as_ref();
         asked.sort_by_key(|navigation| {
             let own = page.is_some_and(|page| same_origin(page, &navigation.url));
-            let goes = !navigation.from_agent || (own && navigation.request.method == "GET");
+            let goes =
+                !self.may_ask(navigation.from_agent) || (own && navigation.request.method == "GET");
             match &navigation.to {
                 Destination::NewTab if goes => 1,
                 Destination::Hidden if goes => 2,

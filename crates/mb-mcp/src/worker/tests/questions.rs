@@ -2154,3 +2154,93 @@ fn a_search_the_person_sends_while_something_is_asked_is_not_lost() {
     }
     assert!(out.is_empty(), "\n{out}");
 }
+
+#[test]
+fn a_wait_sees_text_that_came_after_the_layout() {
+    // The callback runs after the frame's layout: the text is in the next.
+    let site = site(format!(
+        "<html><body>{SEND}<div id=box style='width:50px;height:50px'></div><p id=p>Working</p>\
+         <form id=g method=post action='/x'></form>\
+         <script>var n = 0; new ResizeObserver(function () {{ if (n++ == 0) return;\
+         document.getElementById('p').textContent = 'Done'; send('g'); }})\
+         .observe(document.getElementById('box'));\
+         setTimeout(function () {{ document.getElementById('box').style.height = '90px'; }}, 600);\
+         </script></body></html>"
+    ));
+    let mut worker = open(&site, None, false);
+    let mut reply = wait(&mut worker, "Done", 5_000);
+    frames(&mut worker, 10_000, |w| w.page_wait().is_none());
+    assert_eq!(card(&mut worker, &site), "");
+    let said = text(reply.try_recv().unwrap());
+    assert!(said.starts_with("ok") && said.contains("Done"), "{said}");
+}
+
+#[test]
+fn with_nobody_to_ask_the_first_one_goes_whoever_sent_it() {
+    let press = |id: &str| format!("document.getElementById('{id}').click();");
+    let mut out = String::new();
+    for (when, mode, action, target, then) in [
+        (
+            "",
+            mb_agent::ApproveMode::Ask,
+            "/next",
+            "_blank",
+            press("a"),
+        ),
+        ("", mb_agent::ApproveMode::Ask, "/next", "u", press("a")),
+        ("", mb_agent::ApproveMode::Ask, "/next", "u", press("b")),
+        (
+            "card",
+            mb_agent::ApproveMode::Ask,
+            "/next",
+            "_blank",
+            press("a"),
+        ),
+        (
+            "",
+            mb_agent::ApproveMode::Auto,
+            "OTHER/next",
+            "w",
+            press("o"),
+        ),
+    ] {
+        // (In Auto the form's own submission, the person's, is the first.)
+        let checks = match mode {
+            mb_agent::ApproveMode::Ask => "event.preventDefault(); this.submit();",
+            _ => "",
+        };
+        let site = site(format!(
+            "<html><body><form id=f action='{action}' target={target} \
+             onsubmit=\"{checks} {then}\"><button>Go</button></form>\
+             <form method=post action='/signup'><button>Sign up</button></form>\
+             <a id=a href='/tips'></a><a id=b href='/tips' target=_blank></a><a id=o href='OTHER/tips' target=w></a>\
+             <iframe name=u style='display:none'></iframe><iframe name=w src='/in'></iframe></body></html>"
+        ));
+        let (template, _, _) = worker_logging(&serve_page(), mode, None);
+        let mut worker = Worker::new(template.options().clone());
+        worker.process(&Request::Navigate {
+            url: format!("{}/", site.base),
+        });
+        let _reply = (when == "card").then(|| click(&mut worker, "Sign up"));
+        let boxes = worker.browser().element_boxes();
+        let go = boxes.into_iter().find(|e| e.name == "Go").unwrap();
+        let at = Some((
+            go.rect.x + 5.0,
+            go.rect.y + 5.0 + mb_page::chrome::CHROME_HEIGHT,
+        ));
+        for pressed in [false, true, false] {
+            worker.browser().human_frame(&WindowInput {
+                mouse_position: at,
+                left_mouse_pressed: pressed,
+                left_mouse_held: pressed,
+                ..WindowInput::default()
+            });
+        }
+        frames(&mut worker, 400, |_| false);
+        let seen: Vec<_> = site.seen.lock().unwrap().iter().skip(2).cloned().collect();
+        if seen.len() != 1 || !seen[0].ends_with(" /next") {
+            out += &format!("{when} {mode:?} f[{action} {target}] {then}: {seen:?}\n");
+        }
+    }
+    assert!(out.is_empty(), "\n{out}");
+}
