@@ -1091,7 +1091,8 @@ fn natural_children_width(node: &StyledNode, available_width: f32) -> f32 {
                     continue;
                 }
                 if has_float(child) {
-                    let width = inline_total_size(child, available_width).width.max(0.0);
+                    let room = room_with_margins(child, available_width);
+                    let width = inline_total_size(child, room).width.max(0.0);
                     floats_width += width;
                     lines.floats += width;
                 } else {
@@ -1101,10 +1102,7 @@ fn natural_children_width(node: &StyledNode, available_width: f32) -> f32 {
                         && super::block::through_margin(child, available_width).is_some();
                     let beside = !super::block::in_parent_flow_context(child)
                         && super::floats::clears(child).is_none();
-                    // What negative margins take off its outer width is room
-                    // for its content.
-                    let margin = edge_sizes(child, "margin", 0.0);
-                    let room = available_width - margin.left.min(0.0) - margin.right.min(0.0);
+                    let room = room_with_margins(child, available_width);
                     let width = block_flow_outer_width(child, room)
                         + if beside { floats_width } else { 0.0 };
                     lines.widest = lines.widest.max(width);
@@ -1114,6 +1112,16 @@ fn natural_children_width(node: &StyledNode, available_width: f32) -> f32 {
         }
     }
     lines.width() + super::table::column_gaps(node)
+}
+
+/// The room `node` has in `width`: what its negative margins take off its
+/// outer width is room for its content.
+fn room_with_margins(node: &StyledNode, width: f32) -> f32 {
+    if matches!(node.node_type, NodeType::Text(_)) {
+        return width;
+    }
+    let margin = edge_sizes(node, "margin", 0.0);
+    width - margin.left.min(0.0) - margin.right.min(0.0)
 }
 
 /// The lines inline content takes when only `<br>` ends one — or a newline
@@ -1212,7 +1220,7 @@ impl<'a> MeasuredLines<'a> {
             {
                 outer_size(child, parent_width, content_size(child, parent_width, true))
             } else {
-                inline_total_size(child, parent_width)
+                inline_total_size(child, room_with_margins(child, parent_width))
             };
             self.take_break();
             self.line_height = self.line_height.max(size.height);
@@ -1808,6 +1816,9 @@ fn takes_inline_space(child: &StyledNode) -> bool {
 }
 
 pub(super) fn inline_text_line_count(node: &StyledNode, text: &str, wrap_width: f32) -> u32 {
+    if super::line_flow::stay_whole(node) && super::line_flow::collapsible_text(node) {
+        return super::line_flow::wrap_starts(node, text, wrap_width.max(0.0), true).len() as u32;
+    }
     let wrap = (!text_never_wraps(node)).then_some(wrap_width);
     text_line_count(node, text, wrap)
 }

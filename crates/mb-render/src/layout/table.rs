@@ -208,23 +208,23 @@ pub(super) fn layout_table_children(
         let want_grow = table_has_explicit_width && total_natural < available_for_cells;
         if must_shrink {
             let mins = column_min_widths(&row_cells, column_count, &col_widths, unbreakable_width);
-            let mut words = column_min_widths(&row_cells, column_count, &col_widths, word_width);
+            let words = column_min_widths(&row_cells, column_count, &col_widths, word_width);
+            let wanted = col_widths.clone();
             shrink_columns(&mut col_widths, &mins, available_for_cells);
             // Then no column stays narrower than its longest word, while
             // there is room for them all. Without it their words break — but
             // where a flex box keeps its own whole, breaking the others' would
             // leave them a letter wide, and the table overflows.
-            let alone = words.clone();
-            widen_for_spans(&mut words, &row_cells, border_spacing);
-            let fits = keep_floors(&mut col_widths, &words) || keep_floors(&mut col_widths, &alone);
             let has_flex = || {
                 with_intrinsic_probe(true, || {
                     let mut cells = row_cells.iter().flatten();
                     cells.any(|cell| flex_min_width(cell) > 0.0)
                 })
             };
-            if !fits && has_flex() {
-                col_widths = alone;
+            if keep_floors(&mut col_widths, &words) {
+                widen_for_spans(&mut col_widths, &words, &wanted, &row_cells, border_spacing);
+            } else if has_flex() {
+                col_widths = words;
             }
         } else if want_grow {
             let scale = available_for_cells / total_natural;
@@ -440,22 +440,46 @@ fn keep_floors(widths: &mut [f32], floors: &[f32]) -> bool {
     true
 }
 
-/// Adds to the `floors` of the columns a cell spans what its longest word
-/// needs above them, split evenly (as Pass C does for the widest text).
-fn widen_for_spans(floors: &mut [f32], row_cells: &[Vec<&StyledNode>], spacing: f32) {
-    let count = floors.len();
+/// Widens the columns that a cell spans where they are narrower together
+/// than its longest word, with what the others have above their `floors`:
+/// first those that are narrower than `wanted`, by how much.
+fn widen_for_spans(
+    widths: &mut [f32],
+    floors: &[f32],
+    wanted: &[f32],
+    row_cells: &[Vec<&StyledNode>],
+    spacing: f32,
+) {
+    let mut floors = floors.to_vec();
     for cells in row_cells {
         let mut start = 0usize;
         for cell in cells {
-            let span = cell_colspan(cell).min(count.saturating_sub(start));
-            if span > 1 {
-                let columns = &mut floors[start..start + span];
-                let room = columns.iter().sum::<f32>() + (span - 1) as f32 * spacing;
-                let needed = with_intrinsic_probe(true, || word_width(cell));
-                let extra = (needed - room).max(0.0) / span as f32;
-                columns.iter_mut().for_each(|floor| *floor += extra);
-            }
+            let span = cell_colspan(cell).min(widths.len().saturating_sub(start));
+            let columns = start..start + span;
             start += span.max(1);
+            if span < 2 || span == widths.len() {
+                continue;
+            }
+            let room = widths[columns.clone()].iter().sum::<f32>() + (span - 1) as f32 * spacing;
+            let missing = with_intrinsic_probe(true, || word_width(cell)) - room;
+            if missing <= 0.0 {
+                continue;
+            }
+            let more = |i: usize| (wanted[i] - widths[i]).max(0.0);
+            let all_more: f32 = columns.clone().map(more).sum();
+            let first = missing.min(all_more);
+            let mut widened = floors.clone();
+            for i in columns {
+                let share = if all_more > 0.0 {
+                    first * more(i) / all_more
+                } else {
+                    0.0
+                };
+                widened[i] = widths[i] + share + (missing - first) / span as f32;
+            }
+            if keep_floors(widths, &widened) {
+                floors = widened;
+            }
         }
     }
 }

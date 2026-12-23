@@ -1156,7 +1156,7 @@ pub(super) fn rows(
 }
 
 /// Whether a word of `node`'s wider than its line sticks out of it.
-fn stay_whole(node: &StyledNode) -> bool {
+pub(super) fn stay_whole(node: &StyledNode) -> bool {
     super::in_whole_words() && !super::words_may_break(node)
 }
 

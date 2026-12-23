@@ -7,9 +7,9 @@
 //! grid's columns, a table's) but not too large.
 
 use super::inline::{
-    BlockChild, SizeKind, group_block_children, is_inline_node, is_replaced, is_splittable_inline,
-    max_content_width_of_lines, measure_inline_text, memoized_size, text_never_wraps,
-    uses_inline_flow,
+    BlockChild, SizeKind, group_block_children, is_forced_break, is_inline_node, is_replaced,
+    is_splittable_inline, max_content_width_of_lines, measure_inline_text, memoized_size,
+    text_never_wraps, uses_inline_flow,
 };
 use super::{
     Rect, clamp_width, collapsed_text, content_width_value, edge_sizes, has_float, has_percent,
@@ -104,15 +104,26 @@ fn compute_content_min(node: &StyledNode) -> f32 {
         return lines_min(std::slice::from_ref(node), 0.0, 0.0);
     }
     if super::flex::is_flex_container(node) {
+        // The texts next to each other are one item, with the `<br>`s between
+        // them (css-flexbox §4).
+        let is_text = |child: &StyledNode| {
+            matches!(child.node_type, NodeType::Text(_)) || is_forced_break(child)
+        };
         let items = node
             .children
-            .iter()
-            .filter(|child| {
-                !is_display_none(child)
-                    && !is_out_of_flow(child)
-                    && !is_layout_whitespace_text(child)
+            .chunk_by(|a, b| is_text(a) && is_text(b))
+            .filter(|item| {
+                item.iter().any(|child| {
+                    !is_display_none(child)
+                        && !is_out_of_flow(child)
+                        && !is_layout_whitespace_text(child)
+                        && !is_forced_break(child)
+                })
             })
-            .map(outer_min);
+            .map(|item| match item {
+                [child] => outer_min(child),
+                texts => lines_min(texts, 0.0, 0.0),
+            });
         if super::flex::is_column_flex(node) || super::flex::wraps(node) {
             return items.fold(0.0, f32::max);
         }
@@ -179,14 +190,20 @@ fn edges(node: &StyledNode) -> (f32, f32) {
 /// The longest unbreakable thing on the lines `children` make. `before` and
 /// `after` are the edges of the inline elements around them.
 pub(super) fn lines_min(children: &[StyledNode], before: f32, after: f32) -> f32 {
-    let last = children.len().saturating_sub(1);
+    // White space at the ends collapses away: the edges are next to what is
+    // left.
+    let on_a_line = |child: &StyledNode| {
+        !is_display_none(child) && !is_out_of_flow(child) && !is_layout_whitespace_text(child)
+    };
+    let first = children.iter().position(on_a_line);
+    let last = children.iter().rposition(on_a_line);
     let mut longest = 0.0_f32;
     for (index, child) in children.iter().enumerate() {
-        if is_display_none(child) || is_out_of_flow(child) {
+        if !on_a_line(child) {
             continue;
         }
-        let before = if index == 0 { before } else { 0.0 };
-        let after = if index == last { after } else { 0.0 };
+        let before = if Some(index) == first { before } else { 0.0 };
+        let after = if Some(index) == last { after } else { 0.0 };
         let width = if let NodeType::Text(raw) = &child.node_type {
             text_min(child, raw, before, after)
         } else if has_float(child) {

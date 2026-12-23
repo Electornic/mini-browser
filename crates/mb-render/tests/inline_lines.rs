@@ -1520,6 +1520,32 @@ fn a_flex_item_does_not_shrink_below_its_longest_word() {
             );
         }
     }
+    // Lines a `<br>` ends are one item of a flex box, and white space beside
+    // an element's edges is nothing between them and its first word.
+    for (item, alone) in [
+        (
+            "<a style=\"display: flex\">Total<br>Settings</a>",
+            "Settings",
+        ),
+        (
+            "<a style=\"display: flex\"> Total <br> Settings </a>",
+            "Settings",
+        ),
+        (
+            "<a style=\"padding: 4px 20px\"> <span>Documentation</span> </a>",
+            "<a style=\"padding: 4px 20px\">Documentation</a>",
+        ),
+    ] {
+        let width = |item: &str, rest: &str| {
+            let html = format!(
+                "<div style=\"display: flex; width: 300px\"><div id=t>{item}</div>{rest}</div>"
+            );
+            let css = "p { margin: 0; } .a { position: absolute; }";
+            rects(&lay_out(&html, css), "t")[0].width
+        };
+        let (alone, squeezed) = (width(alone, ""), width(item, long));
+        assert!(close(alone, squeezed), "{item}: {alone} {squeezed}");
+    }
     // What is out of the flow asks for no room.
     let menu = "<a id=t style=\"position: relative\">Cart<span style=\"position: absolute\">Internationalization</span></a>";
     for outer in ["width: 300px", "float: left; width: 300px"] {
@@ -1754,6 +1780,24 @@ fn a_link_that_is_a_flex_box_is_as_wide_as_it_is_placed() {
 }
 
 #[test]
+fn a_box_two_boxes_in_is_measured_once() {
+    // A negative margin is room for the content at each level.
+    for margin in ["margin-left: -1px", "margin-right: -8px"] {
+        for link in ["float: left", "display: inline-block"] {
+            for list in ["", "display: flex"] {
+                let html = format!(
+                    "<div style=\"float: left\"><ul style=\"margin: 0; padding: 0; {list}\"><li style=\"float: left\"><a id=a style=\"{link}; {margin}\"> Next page </a></li></ul></div>"
+                );
+                assert_eq!(rects(&lay_out(&html, ""), "a")[0].height, LINE, "{html}");
+            }
+        }
+    }
+    // A word that stays whole is one row, in a box narrower than it too.
+    let html = "<ul style=\"margin: 0; padding: 0; float: left\"><li style=\"position: relative; float: left\"><a>Menu</a><ul style=\"position: absolute; margin: 0; padding: 0\"><li id=t><a style=\"display: flex\"> <div>Internationalization</div> </a></li></ul></li></ul>";
+    assert_eq!(rects(&lay_out(html, ""), "t")[0].height, LINE);
+}
+
+#[test]
 fn columns_keep_their_shares_where_the_words_fit() {
     let css = "table { border-spacing: 0; width: 100%; } td { padding: 0; }";
     let columns = |width: u32, cells: &str| {
@@ -1777,6 +1821,28 @@ fn columns_keep_their_shares_where_the_words_fit() {
         "<td style=\"width: 25%\"><p id=a>Compatibility</p></td><td style=\"width: 75%\"><p id=b>Works with it</p></td>",
     );
     assert!(b > 75.0 && b < 120.0, "{b}");
+    // A wide cell over all of them asks for nothing they don't have, and one
+    // over two of them for no more than is missing.
+    let long = "The quick brown fox jumps over the lazy dog and runs away from here";
+    for wide in [
+        "<b style=\"white-space: nowrap\">42 points by someone 3 hours ago</b>",
+        "<img style=\"width: 280px; height: 10px\">",
+    ] {
+        let [_, b, _] = columns(
+            300,
+            &format!(
+                "<td><p id=a>1.</p></td><td><p id=b>{long}</p></td></tr><tr><td colspan=2>{wide}</td>"
+            ),
+        );
+        assert!(b > 15.0 && b < 16.0, "{wide}: {b}");
+    }
+    let [_, b, c] = columns(
+        300,
+        &format!(
+            "<td><p id=a>1.</p></td><td><p id=b>Blog</p></td><td><p id=c>{long}</p></td></tr><tr><td colspan=2>Documentation</td><td>x</td>"
+        ),
+    );
+    assert!(b > 15.0 && c > 123.0 && c < 124.0, "{b} {c}");
     // A cell over two columns has its word on one line, too.
     let html = "<div style=\"width: 280px\"><table><tr><td>Documentation and setup guide</td><td colspan=2>Contact us</td></tr></table></div>";
     let rows = texts(&lay_out(html, css));
