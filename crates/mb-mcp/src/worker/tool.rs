@@ -213,30 +213,23 @@ fn earlier(follow_up: bool) -> &'static str {
 }
 
 /// The final result of a call in which the person approved something says so:
-/// an error would read as if nothing was done. `sent`: it went out (else it
-/// didn't get that far — or, after a crash, nobody knows).
-pub(super) fn tell_approval(reply: &mut Reply, sent: bool) {
-    let code = match reply {
-        Reply::Error(report) => report.code.as_str(),
-        _ => "",
-    };
-    let more = match (code, sent) {
-        // Instant or after minutes, it was the person.
-        ("" | "wait_interrupted", _) => {
-            add_note(reply, "the person approved this action in the window");
-            return;
+/// an error would read as if nothing was done. `sent`: something went out;
+/// `just_now`: the last answer was an approval (after a crash nobody knows
+/// how far that one got).
+pub(super) fn tell_approval(reply: &mut Reply, sent: bool, just_now: bool) {
+    if let Reply::Error(report) = reply
+        && report.code != "wait_interrupted"
+    {
+        if sent {
+            report.message.push_str(" Earlier in this call the person approved an action, and it ran: this is about what came after it.");
         }
-        (_, true) => {
-            " Earlier in this call the person approved an action, and it ran: this is about what came after it."
+        if just_now && report.code == "engine_crashed" {
+            report.message.push_str(" The person had just approved an action, and it may already have gone out: check before you do it again.");
         }
-        ("engine_crashed", false) => {
-            " The person had just approved an action, and it may already have gone out: check before you do it again."
-        }
-        _ => return,
-    };
-    if let Reply::Error(report) = reply {
-        report.message.push_str(more);
+        return;
     }
+    // Instant or after minutes, it was the person.
+    add_note(reply, "the person approved this action in the window");
 }
 
 pub(super) fn add_note(reply: &mut Reply, note: &'static str) {

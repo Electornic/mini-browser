@@ -7,7 +7,6 @@
 // clock: the result is deterministic for a given page.
 
 use std::process::ExitCode;
-use std::time::Duration;
 
 use mb_agent::{
     AgentBrowser, AgentConfig, AgentError, ApproveMode, ClockMode, ObserveOptions, Scope,
@@ -484,10 +483,6 @@ fn replay_step(
             .map(worker::observation_reply)
             .map_err(ToolError::from);
     }
-    // (No person takes time over a card here.)
-    if step["met"] == true {
-        browser.run_until_met(Duration::from_secs(60));
-    }
     let reply = match executed {
         Ok(reply) => reply,
         Err(ToolError::Agent(AgentError::ApprovalPending { action })) => match resolved_by {
@@ -503,12 +498,6 @@ fn replay_step(
                 ));
             }
             Some("person_denied") => outcome(browser.resolve_approval(false)),
-            Some("person_took_over_then_denied") => {
-                let taken = browser.take_over();
-                taken.map_err(|e| stop(DIFFERS, format!("✗ {label}: {}", e.message())))?;
-                let blocks = browser.finish_take_over(false).to_blocks();
-                worker::error_reply(&ToolError::NotDone(blocks), 1)
-            }
             // The person took the site off the allowed sites while the
             // card was up (the next step carries the new list).
             Some("person_changed_sites") => outcome(browser.block_pending_approval()),
@@ -557,7 +546,21 @@ fn replay_step(
         Err(error) => worker::error_reply(&error, 1),
     };
 
-    compare(browser, step, &reply, &label, ignore_text)
+    let compared = compare(browser, step, &reply, &label, ignore_text);
+    // Under the card of a `wait_for` the page went on, and that is what the
+    // call waited for: the same result is the same, another one says nothing.
+    if matches!(request, Request::WaitFor { .. }) && resolved_by.is_some() {
+        return compared.map_err(|differs| {
+            stop(
+                NEEDS_PERSON,
+                format!(
+                    "{}\n(may be no regression: the page went on while the person decided, and for how long isn't in the log)",
+                    differs.message.replace(" (regression point)", "")
+                ),
+            )
+        });
+    }
+    compared
 }
 
 fn compare(

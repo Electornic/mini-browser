@@ -91,8 +91,6 @@ pub struct StepRecord<'a> {
     pub allow_origins: &'a [String],
     /// A `wait_for`: what its cards asked about.
     pub asked: &'a [String],
-    /// A `wait_for`: what it waited for came while its card was up.
-    pub met: bool,
 }
 
 /// `auto` / `deny` / `ask`, as in the header and `--approve`.
@@ -184,7 +182,6 @@ impl SessionLog {
             approve,
             allow_origins,
             asked,
-            met,
         } = context;
         let (tool, args) = request_json(request, target);
         let mut line = Map::new();
@@ -213,9 +210,6 @@ impl SessionLog {
         }
         if !asked.is_empty() {
             line.insert("asked".into(), json!(asked));
-        }
-        if met {
-            line.insert("met".into(), json!(true));
         }
         if person_moved {
             line.insert("person_moved".into(), json!(true));

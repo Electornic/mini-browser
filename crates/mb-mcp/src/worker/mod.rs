@@ -299,8 +299,6 @@ struct StepContext {
     allow_origins: Vec<String>,
     /// A `wait_for`: what its cards asked about (`policy::loggable`).
     asked: Vec<String>,
-    /// A `wait_for`: what it waited for came while its card was up.
-    met: bool,
 }
 
 /// (document generation, URL): which page the browser is on.
@@ -717,7 +715,7 @@ impl Worker {
         if !blocked || !matches!(self.waiting(), Some(Waiting::Approval { .. })) {
             return;
         }
-        let Some(mut parked) = self.parked.take() else {
+        let Some(parked) = self.parked.take() else {
             return;
         };
         let result = self.execute_guarded(&parked.request, |b| {
@@ -725,7 +723,6 @@ impl Worker {
                 .map(observation_reply)
                 .map_err(ToolError::from)
         });
-        parked.context.met = self.browser.wait_was_met();
         self.finish_parked(parked, result, SITE_REMOVED);
     }
 
@@ -766,7 +763,6 @@ impl Worker {
                         .map_err(ToolError::from)
                 });
                 parked.sent |= self.browser.approval_went_out();
-                parked.context.met = self.browser.wait_was_met();
                 if let Err(ToolError::Agent(AgentError::ApprovalPending { action })) = &result {
                     if matches!(parked.request, Request::WaitFor { .. }) {
                         parked.context.asked.extend(self.held_loggable());
@@ -796,7 +792,6 @@ impl Worker {
                         .map(observation_reply)
                         .map_err(ToolError::from)
                 });
-                parked.context.met = self.browser.wait_was_met();
                 if let Some(gated) = gated {
                     self.refusal = Some(Refusal {
                         action: shown,
@@ -815,7 +810,6 @@ impl Worker {
                     .execute_guarded(&parked.request, |b| b.take_over().map_err(ToolError::from))
                 {
                     Ok(gated) => {
-                        parked.context.met = self.browser.wait_was_met();
                         parked.waiting = Waiting::TakenOver {
                             action,
                             follow_up: parked.approved > 0,
@@ -882,7 +876,7 @@ impl Worker {
     ) {
         let mut reply = self.conclude(&parked.request, result, Some(outcome));
         if parked.sent || matches!(outcome, "approved" | NOT_SENT) {
-            tell_approval(&mut reply, parked.sent);
+            tell_approval(&mut reply, parked.sent, outcome == "approved");
         }
         self.log_step(
             &parked.request,
@@ -1047,26 +1041,17 @@ impl Worker {
             return;
         }
         let result = result_record(&mut self.browser, reply);
-        let resolved_by = outcome.and_then(|(how, _)| resolved_by(how));
-        // (Not as for an action, whose refusal is the same either way.)
-        let resolved_by = match (request, outcome) {
-            (Request::WaitFor { .. }, Some(("taken over, not done", _))) => {
-                Some("person_took_over_then_denied")
-            }
-            _ => resolved_by,
-        };
         if let Some(log) = &mut self.log {
             log.step(
                 request,
                 StepRecord {
                     target: context.target.as_ref(),
                     person_moved: context.person_moved,
-                    resolved_by,
+                    resolved_by: outcome.and_then(|(how, _)| resolved_by(how)),
                     approved_before: outcome.map_or(0, |(_, before)| before),
                     approve: context.approve,
                     allow_origins: &context.allow_origins,
                     asked: &context.asked,
-                    met: context.met,
                 },
                 result,
             );
@@ -1135,7 +1120,7 @@ impl Worker {
         {
             let mut reply = browser_closed();
             if sent {
-                tell_approval(&mut reply, sent);
+                tell_approval(&mut reply, sent, false);
             }
             if let Some(sender) = sender {
                 let _ = sender.send(reply);

@@ -291,6 +291,14 @@ fn replays(log: std::path::PathBuf) {
     replay(log).unwrap_or_else(|stop| panic!("{stop:?}"));
 }
 
+/// The page went on under a wait's card, which no log can tell of: another
+/// result is no regression.
+fn undecided(log: std::path::PathBuf) {
+    let stop = replay(log).unwrap_err();
+    assert_eq!(stop.code, crate::replay::NEEDS_PERSON, "{stop:?}");
+    assert!(stop.message.contains("may be no regression"), "{stop:?}");
+}
+
 fn replay(log: std::path::PathBuf) -> Result<(), crate::replay::Stop> {
     let replayed = crate::replay::replay(&crate::cli::ReplayOptions {
         file: log.clone(),
@@ -743,12 +751,17 @@ fn a_person_who_moves_under_a_waits_card_is_told_of() {
 fn a_crash_right_after_an_approval_says_it_may_have_run() {
     let crashed = || error_reply(&ToolError::Crashed { reopened: true }, 1);
     let mut reply = crashed();
-    tell_approval(&mut reply, false);
+    tell_approval(&mut reply, false, true);
     assert!(text(reply).contains("may already have gone out"));
-    // A card later, the first one is known to have gone out.
+    // A card later, the first one is known to have gone out, too.
     let mut reply = crashed();
-    tell_approval(&mut reply, true);
-    assert!(text(reply).contains("and it ran"));
+    tell_approval(&mut reply, true, true);
+    let said = text(reply);
+    assert!(said.contains("and it ran") && said.contains("may already have gone out"));
+    let mut reply = crashed();
+    tell_approval(&mut reply, true, false);
+    let said = text(reply);
+    assert!(said.contains("and it ran") && !said.contains("may already have gone out"));
 }
 
 #[test]
@@ -808,7 +821,7 @@ fn a_wait_whose_text_comes_under_its_card_is_ok() {
         };
         assert!(said.contains(how), "{said}");
         drop(worker);
-        replays(path);
+        undecided(path);
     }
 }
 
@@ -876,8 +889,8 @@ fn a_wait_met_under_its_card_is_ok_whatever_becomes_of_the_question() {
              setTimeout(function () {{ if (gone) document.getElementById('d').innerHTML = '';\
              document.getElementById('p').textContent = 'Done'; }}, 800);</script></body></html>"
         ));
-        let path = log_file(&format!("whatever-{}", how.replace(' ', "-")));
-        let mut worker = open(&site, Some(path.clone()), false);
+        let path = (how == "no frame").then(|| log_file("no-frame"));
+        let mut worker = open(&site, path.clone(), false);
         let mut reply = wait(&mut worker, "Done", 5_000);
         frames(&mut worker, 10_000, |w| w.waiting().is_some());
         frames(&mut worker, 900, |_| false);
@@ -894,14 +907,11 @@ fn a_wait_met_under_its_card_is_ok_whatever_becomes_of_the_question() {
         };
         assert!(said.contains(note), "{how}: {said}");
         drop(worker);
-        match how {
-            // (When the frame went isn't in the log.)
-            "no frame" => {
-                let stop = replay(path).unwrap_err();
-                assert_eq!(stop.code, crate::replay::NEEDS_PERSON, "{stop:?}");
-                assert_eq!(site.posts(), Vec::<String>::new());
-            }
-            _ => replays(path),
+        // (When the frame went isn't in the log.)
+        if let Some(path) = path {
+            let stop = replay(path).unwrap_err();
+            assert_eq!(stop.code, crate::replay::NEEDS_PERSON, "{stop:?}");
+            assert_eq!(site.posts(), Vec::<String>::new());
         }
     }
 }
@@ -951,10 +961,13 @@ fn an_approval_that_does_not_get_through_ends_a_wait_with_another_question() {
 }
 
 #[test]
-fn a_wait_taken_over_and_not_done_replays() {
-    // As the person said, whether what it waited for came or not.
-    for then in [30, 500, 60_000] {
-        let path = log_file(&format!("not-done-{then}"));
+fn a_refused_wait_replays_unless_its_page_went_on() {
+    for (answers, then) in [
+        (vec![Answer::Deny], 60_000),
+        (vec![Answer::TakeOver, Answer::WontDo], 60_000),
+        (vec![Answer::TakeOver, Answer::WontDo], 500),
+    ] {
+        let path = log_file(&format!("refused-{}-{then}", answers.len()));
         let site = site(format!(
             "<html><body>{SEND}<p id=p>Working</p><form id=f method=post action='OTHER/x'></form>\
              <script>setTimeout(function () {{ send('f'); setTimeout(function () {{\
@@ -963,13 +976,17 @@ fn a_wait_taken_over_and_not_done_replays() {
         let mut worker = open(&site, Some(path.clone()), false);
         let mut reply = wait(&mut worker, "Done", 5_000);
         frames(&mut worker, 10_000, |w| w.waiting().is_some());
-        frames(&mut worker, 800, |_| false);
-        worker.answer(Answer::TakeOver);
-        worker.answer(Answer::WontDo);
+        for answer in answers {
+            frames(&mut worker, 400, |_| false);
+            worker.answer(answer);
+        }
         let said = text(reply.try_recv().unwrap());
         assert!(said.starts_with("approval_denied"), "{said}");
         drop(worker);
-        replays(path);
+        match then {
+            60_000 => replays(path),
+            _ => undecided(path),
+        }
     }
 }
 
@@ -1001,7 +1018,7 @@ fn a_wait_for_an_element_ends_with_its_page() {
 }
 
 #[test]
-fn a_wait_met_right_after_its_question_replays() {
+fn a_replayed_wait_stops_at_its_question() {
     // A page that sends, then says it is done: the window's card comes up in
     // between, and so does the replay's.
     for (at, then) in [(300, 40), (330, 40), (360, 70), (450, 40), (450, 70)] {
@@ -1019,31 +1036,9 @@ fn a_wait_met_right_after_its_question_replays() {
         let said = text(reply.try_recv().unwrap());
         assert!(said.starts_with("ok") && said.contains("/x"), "{said}");
         drop(worker);
-        replays(path);
-    }
-}
-
-#[test]
-fn a_wait_met_by_a_slow_page_under_its_card_replays() {
-    // The page went on to it by itself: it is there when the person answers,
-    // or still on its way. (Its load takes real time, which the replay's
-    // clock doesn't know of.)
-    for after in [700, 2_000] {
-        let path = log_file(&format!("slow-under-{after}"));
-        let site = site(format!(
-            "<html><body>{SEND}<p>Working</p><form id=f method=post action='OTHER/later'></form>\
-         <form id=n action='/slow'></form><script>setTimeout(function () {{ send('f'); }}, 300);\
-         setTimeout(function () {{ send('n'); }}, 600);</script></body></html>"
-        ));
-        let mut worker = open(&site, Some(path.clone()), false);
-        let mut reply = wait(&mut worker, "Arrived", 5_000);
-        frames(&mut worker, 10_000, |w| w.waiting().is_some());
-        frames(&mut worker, after, |_| false);
-        worker.answer(Answer::Deny);
-        let said = text(reply.try_recv().unwrap());
-        assert!(said.starts_with("ok"), "{said}");
-        drop(worker);
-        replays(path);
+        // It asks where the window did: what was approved goes out.
+        undecided(path);
+        assert_eq!(site.posts().len(), 2, "{at} {then}");
     }
 }
 

@@ -95,7 +95,6 @@ pub struct AgentBrowser {
     // Ask mode: an action waiting for the person watching.
     pending_approval: Option<PendingApproval>,
     approval_went_out: bool,
-    wait_was_met: bool,
     // (document generation, url) of the last observation handed out.
     last_reported: Option<(u64, Option<String>)>,
     // A step handed to the person (window mode): a password field, or an
@@ -283,7 +282,6 @@ impl AgentBrowser {
             last_target: None,
             pending_approval: None,
             approval_went_out: false,
-            wait_was_met: false,
             last_reported: None,
             person_turn: None,
             pointer: None,
@@ -1116,7 +1114,7 @@ impl AgentBrowser {
     /// nothing is remembered as a refusal (the list decides from now on).
     pub fn block_pending_approval(&mut self) -> Result<Observation, AgentError> {
         let call = self.take_question()?;
-        let there = self.met(&call);
+        let there = self.holds(&call);
         self.state.take_policy_events();
         self.state.block_held();
         let events = self.state.take_policy_events();
@@ -1149,8 +1147,9 @@ impl AgentBrowser {
     /// what it waits for is there, `wait_interrupted` when it isn't yet.
     pub fn resolve_approval(&mut self, approve: bool) -> Result<Observation, AgentError> {
         let call = self.take_question()?;
-        let met = self.met(&call);
-        let generation = self.state.document_generation();
+        // (What a wait waits for may have come under the card, and may go away
+        // with the page now.)
+        let met = self.holds(&call);
         self.state.take_policy_events();
         self.state.resolve_held(approve);
         // (A refusal ends the call: it asks nothing more.)
@@ -1189,11 +1188,6 @@ impl AgentBrowser {
         } else if call.wait.is_some() {
             notes.push("the person refused what the page tried to send meanwhile".into());
         }
-        // It came by itself, while the answer was carried out.
-        let stayed = kept_back && self.state.document_generation() == generation;
-        if !approve || stayed {
-            self.wait_was_met = there;
-        }
         let result = self.finish_action(&call, events);
         finish_asking(&call, there, result, notes)
     }
@@ -1203,32 +1197,6 @@ impl AgentBrowser {
         call.wait
             .as_ref()
             .is_some_and(|condition| self.condition_holds(condition))
-    }
-
-    // The same when its question is answered: it may have come under the
-    // card, and may go away with the page now.
-    fn met(&mut self, call: &Asking) -> bool {
-        self.wait_was_met = self.holds(call);
-        self.wait_was_met
-    }
-
-    /// Replay only: a wait's question is up, and what it waited for came
-    /// before the person answered. Let the page run until it is there.
-    pub fn run_until_met(&mut self, limit: Duration) {
-        let wait = self.pending_approval.as_ref();
-        let Some(condition) = wait.and_then(|pending| pending.call.wait.clone()) else {
-            return;
-        };
-        let until = self.state.js.clock_now_ms() + limit.as_millis() as u64;
-        while self.state.js.clock_now_ms() < until && !self.condition_holds(&condition) {
-            self.pass_frame();
-        }
-    }
-
-    /// Whether what a wait waits for was there when its question was last
-    /// answered (or taken over), or came just then, but not by what was approved.
-    pub fn wait_was_met(&self) -> bool {
-        self.wait_was_met
     }
 
     /// Open the page the browser starts on (`--start-url`, a replay's), on
@@ -1307,7 +1275,6 @@ impl AgentBrowser {
     /// from here on. Returns the action, for the refusal memory.
     pub fn take_over(&mut self) -> Result<GatedAction, AgentError> {
         let call = self.take_question()?;
-        self.met(&call);
         let action = self.state.held_action().cloned();
         self.state.take_policy_events();
         self.state.resolve_held(false);
