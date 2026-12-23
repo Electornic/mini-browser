@@ -293,6 +293,10 @@ pub struct BrowserState {
     // holds is what the person's card shows, so nothing replaces it once
     // the card is up (`can_ask` is off): a second one is dropped (`unasked`).
     held_navigation: Option<HeldNavigation>,
+    // The navigation of the page being started was meant for a frame.
+    for_a_frame: bool,
+    // What the page queued and is still to run (`drain_activation_queue`).
+    requeued: Vec<js::QueuedAction>,
     /// Ask mode: whether a question can be put right now. The agent layer
     /// turns it off while no call of the agent's is running: nobody would
     /// get the answer, and the navigation would stay held with no card.
@@ -337,6 +341,8 @@ struct HeldNavigation {
     error_title: &'static str,
     /// The frame it is for (`None`: the page).
     frame: Option<frames::FrameAddress>,
+    /// `BrowserState::for_a_frame`, or it is for one.
+    aside: bool,
 }
 
 // The status line about something nobody could be asked about.
@@ -588,6 +594,8 @@ impl BrowserState {
             script_viewport,
             document_generation: 0,
             held_navigation: None,
+            for_a_frame: false,
+            requeued: Vec::new(),
             can_ask: true,
             asks_only: None,
             unasked: Vec::new(),
@@ -1092,32 +1100,48 @@ impl BrowserState {
             Some(only) => only.contains(&policy::loggable(&action)),
             None => true,
         };
+        let allowed = matches!(
+            decision,
+            policy::PolicyDecision::Allowed | policy::PolicyDecision::Approved
+        );
+        let aside = frame.is_some() || self.for_a_frame;
+        if decision == policy::PolicyDecision::Held
+            && let Some(held) = &self.held_navigation
+            && held.action == action
+            && held.request == *request
+            && held.frame == frame
+        {
+            // (The same once more — a button that calls `submit()` and lets
+            // its default action run too — is that question.)
+            return false;
+        }
+        // As long as the call runs no card shows what is held, and as in any
+        // browser a page that starts for somewhere else goes there (an
+        // autosave, then the submit or the link the agent pressed). What it
+        // sends into a frame doesn't keep it from going.
+        let goes = match decision {
+            policy::PolicyDecision::Held => asks,
+            _ => allowed && !aside,
+        };
+        let stays = kind == policy::GatedKind::Navigate && self.is_same_document_fragment(target);
+        if self.can_ask
+            && goes
+            && !stays
+            && self
+                .held_navigation
+                .as_ref()
+                .is_some_and(|held| held.aside || !aside)
+        {
+            self.drop_held();
+        }
         if decision == policy::PolicyDecision::Held {
-            if let Some(held) = &self.held_navigation {
-                // (The same once more — a button that calls `submit()` and
-                // lets its default action run too — is that question.)
-                if held.action == action && held.request == *request && held.frame == frame {
-                    return false;
-                }
-                // As long as the call runs no card shows what is held, and as
-                // in any browser a page that starts for somewhere else goes
-                // there (an autosave, then the submit the agent pressed). What
-                // it sends into a frame doesn't keep it from going.
-                if self.can_ask && asks && (held.frame.is_some() || frame.is_none()) {
-                    self.drop_held();
-                }
-            }
             // (While the page is on its way elsewhere, its frames go nowhere.)
-            let leaving = frame.is_some() && self.pending_navigation.is_some();
+            let leaving = aside && self.pending_navigation.is_some();
             if !self.can_ask || !asks || leaving || self.held_navigation.is_some() {
                 self.drop_unasked(&action);
                 return false;
             }
         }
-        let allowed = matches!(
-            decision,
-            policy::PolicyDecision::Allowed | policy::PolicyDecision::Approved
-        );
         if decision != policy::PolicyDecision::Allowed {
             if !allowed {
                 let what = match decision {
@@ -1134,12 +1158,20 @@ impl BrowserState {
                 );
             }
             if decision == policy::PolicyDecision::Held {
+                if !aside {
+                    // (What its `submit` handlers queued for the page came
+                    // before it. Once it's on its way that goes nowhere.)
+                    let queued = self.js.take_queued_actions().into_iter();
+                    let kept: Vec<_> = queued.filter(|q| !self.sends_the_page(&q.action)).collect();
+                    self.requeued.extend(kept);
+                }
                 // Ask mode: park the exact request until a person answers.
                 self.held_navigation = Some(HeldNavigation {
                     action: action.clone(),
                     request: request.clone(),
                     error_title,
                     frame,
+                    aside,
                 });
             }
             if allowed {
@@ -1151,6 +1183,19 @@ impl BrowserState {
             self.forget_unasked(&action);
         }
         allowed
+    }
+
+    // Whether `action` goes somewhere with the page itself, not a frame.
+    fn sends_the_page(&self, action: &js::ActivationAction) -> bool {
+        let target = match *action {
+            js::ActivationAction::Navigate { link, .. } => link.map(|link| (link, None)),
+            js::ActivationAction::Submit {
+                form, submitter, ..
+            } => Some((form, submitter)),
+            js::ActivationAction::Focus(_) | js::ActivationAction::Blur(_) => return false,
+        };
+        let target = target.map(|(from, submitter)| self.target_of(from, submitter));
+        self.destination(&target.unwrap_or_default()) == frames::Destination::Here
     }
 
     // Ask mode, and no question can be put for `action`: it isn't sent. The
@@ -1283,7 +1328,8 @@ impl BrowserState {
     /// rounds.
     pub(super) fn drain_activation_queue(&mut self) {
         for _ in 0..8 {
-            let queued = self.js.take_queued_actions();
+            let mut queued = std::mem::take(&mut self.requeued);
+            queued.extend(self.js.take_queued_actions());
             if queued.is_empty() {
                 return;
             }

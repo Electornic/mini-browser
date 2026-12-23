@@ -165,12 +165,16 @@ impl BrowserState {
             .current_url
             .as_ref()
             .is_some_and(|page| same_origin(page, &url));
+        let for_a_frame = matches!(&to, Destination::Path(path) if !path.is_empty());
         let path = match to {
             Destination::Path(path) if own => path,
             _ => Vec::new(),
         };
         if path.is_empty() {
+            // (A frame takes no other site: the page goes there itself.)
+            self.for_a_frame = for_a_frame;
             self.navigate_page(kind, url, request, error_title);
+            self.for_a_frame = false;
             return;
         }
         let Some(frame) = self.frame_address(path) else {

@@ -219,9 +219,9 @@ fn an_answer_is_about_what_the_card_shows() {
 
 #[test]
 fn before_there_is_a_card_the_last_one_counts() {
-    // The page goes on to another site at once: there it goes, as in any
+    // The page goes on to another site right after: there it goes, as in any
     // browser, and that is what the card asks about.
-    let site = site(swapping(0));
+    let site = site(swapping(20));
     let mut worker = open(&site, None, false);
     let mut reply = click(&mut worker, "Sign up");
     assert_eq!(card(&mut worker, &site), "POST OTHER/steal?pw=1");
@@ -1146,6 +1146,9 @@ fn a_submit_comes_after_an_autosave_and_is_asked_about() {
                  f.addEventListener('submit', function (e) { e.preventDefault(); });";
     let awaits = "f.addEventListener('submit', async function (e) { e.preventDefault();\
                   await Promise.resolve(); f.submit(); });";
+    let link = "f.addEventListener('submit', function () { var a = document.createElement('a');\
+                a.href = '/thanks'; document.body.appendChild(a); a.click(); });";
+    let other_link = &link.replace("/thanks", "OTHER/promo");
     for (form, on, save, asked) in [
         (
             "action='/login'".to_string(),
@@ -1176,7 +1179,16 @@ fn a_submit_comes_after_an_autosave_and_is_asked_about() {
         (own(keyup), "input", "/autosave", "POST /login"),
         (own(awaits), "change", "/autosave", "POST /login"),
         (own(awaits), "change", "OTHER/autosave", "POST /login"),
+        // Its handler starts for somewhere else first.
+        (own(link), "change", "/autosave", "POST /login"),
+        (own(other_link), "change", "/autosave", "POST /login"),
         // It saves as it goes: that doesn't keep it from going.
+        (
+            "action='/login'".into(),
+            "submit",
+            "OTHER/autosave",
+            "POST /login",
+        ),
         (
             "action='/login'".into(),
             "submit",
@@ -1230,19 +1242,37 @@ fn an_approval_of_something_else_does_not_hide_a_refusal() {
 }
 
 #[test]
-fn a_frame_of_a_page_that_leaves_asks_nothing() {
-    // A link that counts its clicks in a hidden frame.
-    let site = site(format!(
-        "<html><body>{SEND}<iframe name=w src='/in'></iframe>\
-         <form id=t method=post action='/track' target=w></form>\
-         <a href='/next' onclick=\"send('t')\">Next</a></body></html>"
-    ));
-    let mut worker = open(&site, None, false);
-    let mut reply = click(&mut worker, "Next");
-    assert_eq!(card(&mut worker, &site), "");
-    let said = text(reply.try_recv().unwrap());
-    assert!(said.starts_with("ok") && said.contains("/next"), "{said}");
-    assert!(said.contains("/track"), "{said}");
+fn a_page_that_leaves_asks_nothing() {
+    // What it sent on its way — an autosave, a link that counts its clicks —
+    // before the link or the search form goes, or after.
+    let next = "<a href='/next'>Next</a>";
+    let count = "<a href='/next' onclick=\"send('s')\">Next</a>";
+    let search = "<form action='/next'><button>Next</button></form>";
+    for (go, on, save, into) in [
+        (next, "change", "/autosave", "target=w"),
+        (next, "change", "OTHER/autosave", "target=w"),
+        (search, "change", "/autosave", "target=w"),
+        (count, "never", "/autosave", "target=w"),
+        (count, "never", "/autosave", ""),
+    ] {
+        let home = autosaving("action='/login'", on, save);
+        let home = home.replace("target=w></form>", &format!("{into}></form>{go}"));
+        let site = site(home);
+        let mut worker = open(&site, None, false);
+        let request = Request::Type {
+            id: id_of(&mut worker, "textbox"),
+            text: "kim".into(),
+            clear: false,
+            submit: false,
+        };
+        submit(&mut worker, request).try_recv().unwrap();
+        let mut reply = click(&mut worker, "\"Next\"");
+        assert_eq!(card(&mut worker, &site), "", "{go} {on} {save} {into}");
+        let said = text(reply.try_recv().unwrap());
+        assert!(said.starts_with("ok") && said.contains("/next"), "{said}");
+        assert!(said.contains("/autosave"), "{said}");
+        assert_eq!(site.posts(), Vec::<String>::new());
+    }
 }
 
 #[test]
