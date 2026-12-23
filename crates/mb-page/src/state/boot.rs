@@ -175,6 +175,7 @@ pub fn load_initial_state() -> BrowserState {
             progressive: true,
             system_fonts: true,
             recent: RecentStore::default_location(),
+            ..StartOptions::default()
         },
     )
 }
@@ -210,6 +211,31 @@ pub struct StartOptions {
     /// Records visits here (and lists them on the start page). Only a
     /// person's window passes one.
     pub recent: Option<RecentStore>,
+    /// The session it is a tab of (default: a new one).
+    pub session: Session,
+}
+
+/// The first page of a new tab: `raw_url` in the address bar over `html`.
+fn first_page(session: Session, raw_url: String, html: String, css: String) -> BrowserState {
+    BrowserState::first_page(
+        HistoryEntry {
+            address_input: raw_url,
+            document_html: html,
+            stylesheet: css,
+            images: HashMap::new(),
+            font_data: Vec::new(),
+            external_scripts: HashMap::new(),
+            current_url: None,
+            status_text: String::new(),
+            status_color: crate::palette::Tone::Ink,
+            content_language: None,
+            link_sheets: HashMap::new(),
+        },
+        session,
+        js::JsOptions::default(),
+        DEFAULT_SCRIPT_VIEWPORT,
+        None,
+    )
 }
 
 pub fn start_state(start_url: Option<String>, options: StartOptions) -> BrowserState {
@@ -217,38 +243,21 @@ pub fn start_state(start_url: Option<String>, options: StartOptions) -> BrowserS
         progressive,
         system_fonts,
         recent,
+        session,
     } = options;
     let Some(raw_url) = start_url else {
         let listed = recent.as_ref().map(RecentStore::load).unwrap_or_default();
         let (html, css) = start_page(&listed);
-        let mut state = BrowserState::new(
-            // The start page leaves the address bar empty so its placeholder
-            // shows rather than a URL the person appears to have typed.
-            String::new(),
-            html,
-            css,
-            HashMap::new(),
-            Vec::new(),
-            HashMap::new(),
-            None,
-            "",
-        );
+        // The start page leaves the address bar empty so its placeholder
+        // shows rather than a URL the person appears to have typed.
+        let mut state = first_page(session, String::new(), html, css);
         state.set_recent_store(recent);
         state.set_system_fonts(system_fonts);
         // Now, not in the window's first frame.
         state.sync_fonts();
         return state;
     };
-    let mut state = BrowserState::new(
-        raw_url.clone(),
-        String::new(),
-        String::new(),
-        HashMap::new(),
-        Vec::new(),
-        HashMap::new(),
-        None,
-        "",
-    );
+    let mut state = first_page(session, raw_url.clone(), String::new(), String::new());
     state.set_progressive_load(progressive);
     state.set_system_fonts(system_fonts);
     state.set_recent_store(recent);

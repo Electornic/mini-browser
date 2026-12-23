@@ -550,7 +550,7 @@ impl BrowserState {
     /// live JS-side timer or `requestAnimationFrame` callback
     /// (`js.has_pending_work()`). Hover, click, scroll and keyboard
     /// changes are event-driven — the shell redraws on those anyway.
-    /// In-flight navigations ride the `navigation_wake` hook instead.
+    /// In-flight navigations ride the wake hook instead (`Session`).
     ///
     /// A window should pace itself with `next_frame_delay`, which says
     /// *when*: spinning on this re-renders the page every frame while
@@ -602,7 +602,7 @@ impl BrowserState {
         // So do downloads a page's scripts started (`js/wake.rs`).
         // So do frames' documents (`frames.rs`).
         if (self.pending_images.is_some() || self.js.has_downloads() || self.frames.loading())
-            && !self.navigation_wake.is_set()
+            && !self.session.wake().is_set()
         {
             sooner(Duration::from_millis(16));
         }
@@ -646,19 +646,12 @@ impl BrowserState {
     /// The hook `set_navigation_wake` installed (for a browser that takes
     /// this one's place in its window).
     pub fn navigation_wake(&self) -> Option<Arc<dyn Fn() + Send + Sync>> {
-        self.navigation_wake.get()
+        self.session.wake().get()
     }
 
-    /// Install the cross-thread wake hook that the navigation worker
-    /// invokes after `load_remote_document` completes. The shell binds
-    /// this to its winit `EventLoopProxy` on the first frame; tests
-    /// (and any embedder that drives `display_list` synchronously)
-    /// leave it `None` and the change is invisible — the `try_recv`
-    /// inside `poll_pending_navigation` still drains a finished load
-    /// whenever the next frame happens to run. What the start page has
-    /// already asked for, its frames included, rings it too.
+    /// [`Session::set_wake`], for a browser of one page.
     pub fn set_navigation_wake(&mut self, hook: Arc<dyn Fn() + Send + Sync>) {
-        self.navigation_wake.set(hook);
+        self.session.set_wake(hook);
     }
 }
 

@@ -1,17 +1,17 @@
 // Binary entry: parse `argv[1]` (if any) as the initial URL, load it, and
-// hand the per-frame closure to `window::run`. All real work lives in
-// `mb_page::state::BrowserState::display_list`.
+// hand the per-frame closure to `window::run`, which runs the tab in front.
+// All real work lives in `mb_page::state::BrowserState::display_list`.
 
 use mb_shell::window;
 
 use mb_page::profile;
-use mb_page::state::load_initial_state;
+use mb_page::state::{Tabs, load_initial_state};
 
 fn main() {
-    let mut browser = load_initial_state();
+    let mut tabs = Tabs::new(load_initial_state());
     // Registering the wake hook on the first frame (not before
     // `window::run`) keeps the EventLoopProxy creation inside the
-    // shell — `BrowserState` only sees an `Arc<dyn Fn()>` and stays
+    // shell — the tabs only see an `Arc<dyn Fn()>` and stay
     // free of winit dependencies.
     let mut wake_registered = false;
     // Frees the views rebuilds let go of, off the frame's thread (compat
@@ -30,9 +30,10 @@ fn main() {
 
     if let Err(error) = window::run("mini-browser", 800, 600, |frame, input, wake| {
         if !wake_registered {
-            browser.set_navigation_wake(wake.as_arc());
+            tabs.session().set_wake(wake.as_arc());
             wake_registered = true;
         }
+        let browser = tabs.front_mut();
         let frame_span = profile::Span::start("frame::total");
         // The caret blinks by the window's clock: frames come only when
         // something is due (see the return value), not 60 times a second.
