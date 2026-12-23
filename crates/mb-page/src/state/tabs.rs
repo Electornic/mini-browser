@@ -276,11 +276,17 @@ impl Tabs {
     /// The front page is about to go behind.
     fn leave_front(&mut self, input: &mut WindowInput) {
         let page = &mut self.tabs[self.front].page;
-        if page.is_composing() && matches!(input.ime.first(), Some(ImeEvent::Commit(_))) {
+        if page.is_composing() {
             // The input method finishing what was composed in the page that
             // leaves, which keeps that text (`leave_front`): not typing for
-            // the page that comes.
-            input.ime.remove(0);
+            // the page that comes. (winit sends an empty preedit before
+            // every commit.)
+            let empty =
+                |event: &&ImeEvent| matches!(event, ImeEvent::Preedit(t, _) if t.is_empty());
+            let emptied = input.ime.iter().take_while(empty).count();
+            if matches!(input.ime.get(emptied), Some(ImeEvent::Commit(_))) {
+                input.ime.drain(..=emptied);
+            }
         }
         page.leave_front();
     }

@@ -386,6 +386,8 @@ fn the_strip_is_clicked_and_the_page_hears_nothing() {
     assert!(!shell.press(new).switched);
     assert!(shell.release(new).switched);
     shell.show(&listening("two"));
+    // Both with the keys in their field.
+    shell.click(FIELD);
     // A tab comes on the press.
     assert!(shell.press(shell.at_tab(0)).switched);
     assert_eq!(shell.tabs.front_index(), 0);
@@ -394,10 +396,17 @@ fn the_strip_is_clicked_and_the_page_hears_nothing() {
     shell.hold(BODY);
     shell.release(BODY);
     assert_eq!(shell.run("heard.join()"), "\"\"");
+    // And the focus of the tab that came is as it was.
+    shell.press(shell.at_tab(1));
+    shell.release(BODY);
+    shell.typed("x");
+    assert_eq!(shell.run("document.getElementById('i').value"), "\"x\"");
+    shell.click(shell.at_tab(0));
     // The next press is the page's.
     shell.click(BODY);
     let heard = "\"d:pointerdown,d:pointerup,d:click\"";
-    assert_eq!(shell.run("heard.join()"), heard);
+    let presses = "heard.filter((e) => /down|up|click/.test(e)).join()";
+    assert_eq!(shell.run(presses), heard);
     // `×` acts on the release, and only there.
     let close = shell.at_close(1);
     shell.press(close);
@@ -405,8 +414,7 @@ fn the_strip_is_clicked_and_the_page_hears_nothing() {
     assert_eq!(shell.tabs.count(), 2);
     shell.click(close);
     assert_eq!(shell.titles(), ["one"]);
-    let presses = "heard.filter((e) => /down|click/.test(e)).length";
-    assert_eq!(shell.run(presses), "2");
+    assert_eq!(shell.run(presses), heard);
     let close = shell.at_close(0);
     assert!(!shell.press(close).close_window);
     assert!(shell.release(close).close_window);
@@ -457,8 +465,15 @@ fn a_composition_ends_in_the_tab_it_was_typed_in() {
         ..WindowInput::default()
     };
     shell.input(ime(&[ImeEvent::Preedit("한".into(), None)]));
-    // The input method finishes the syllable as the tab changes.
-    let mut late = ime(&[ImeEvent::Commit("한".into())]);
+    // The input method finishes the syllable as the tab changes — an empty
+    // preedit comes before a commit, as winit sends them.
+    let done = |text: &str| {
+        [
+            ImeEvent::Preedit(String::new(), None),
+            ImeEvent::Commit(text.into()),
+        ]
+    };
+    let mut late = ime(&done("한"));
     late.tab_key = Some(TabKey::Nth(2));
     shell.input(late);
     assert_eq!(shell.run("document.getElementById('i').value"), "\"\"");
@@ -474,10 +489,12 @@ fn a_composition_ends_in_the_tab_it_was_typed_in() {
     // In the address bar too.
     shell.key(TabKey::New);
     shell.input(ime(&[ImeEvent::Preedit("주".into(), None)]));
-    let mut late = ime(&[ImeEvent::Commit("주".into())]);
+    let mut late = ime(&done("주"));
+    late.ime.push(ImeEvent::Preedit("ㄱ".into(), None));
     late.tab_key = Some(TabKey::New);
     shell.input(late);
-    assert_eq!(shell.tabs.front().address_input, "");
+    // Only what was composed after the change.
+    assert_eq!(shell.tabs.front().address_input, "ㄱ");
     shell.key(TabKey::Previous);
     shell.input(ime(&[ImeEvent::Commit("소".into())]));
     assert_eq!(shell.tabs.front().address_input, "주소");
@@ -508,7 +525,10 @@ fn a_composition_in_a_frame_ends_too() {
     };
     shell.input(preedit("한"));
     shell.input(WindowInput {
-        ime: vec![ImeEvent::Commit("한".into())],
+        ime: vec![
+            ImeEvent::Preedit(String::new(), None),
+            ImeEvent::Commit("한".into()),
+        ],
         tab_key: Some(TabKey::New),
         ..WindowInput::default()
     });

@@ -7,8 +7,9 @@
 // PageUp, ...) and level state (mouse held, modifiers) onto `PendingInput`.
 // On `RedrawRequested` we drain it into a `WindowInput` for that frame, which
 // rebuilds `left_mouse_pressed` (the up→down edge) from the stored level.
-// A tab shortcut and a press start a new frame's input (`split_frame`): what
-// came before them was for the tab in front then.
+// A tab shortcut, a press and a release start a new frame's input
+// (`split_frame`): what came before the first two was for the tab in front
+// then, and a click within one slow frame is still a press and a release.
 
 use std::collections::VecDeque;
 use std::num::NonZeroU32;
@@ -650,10 +651,6 @@ where
     window: Option<Rc<Window>>,
     surface: Option<Surface<Rc<Window>, Rc<Window>>>,
     pending: PendingInput,
-    /// Input that came before what is in `pending` and has to be its own
-    /// frame's (`split_frame`).
-    earlier: VecDeque<WindowInput>,
-    last_left_down: bool,
     /// What the last frame asked for, and when it started.
     next_frame: NextFrame,
     frame_started: Instant,
@@ -704,17 +701,37 @@ struct PendingInput {
     /// The composing text itself.
     preedit: String,
     tab_key: Option<TabKey>,
+    /// The button as the last frame's input had it.
+    last_left_down: bool,
+    /// Input that came before all this and has a frame of its own
+    /// (`split_frame`).
+    earlier: VecDeque<WindowInput>,
 }
 
 impl PendingInput {
+    /// What comes next is not to share a frame with the input waiting for
+    /// one: it may be for another tab, or undo it (a release its press).
+    /// That input gets a frame of its own, before it.
+    fn split_frame(&mut self, scale: f32) {
+        if self.has_input() {
+            let input = self.drain_for_frame(scale);
+            self.earlier.push_back(input);
+        }
+    }
+
+    /// The next frame's input.
+    fn next_input(&mut self, scale: f32) -> WindowInput {
+        let earlier = self.earlier.pop_front();
+        earlier.unwrap_or_else(|| self.drain_for_frame(scale))
+    }
+
     /// Something a frame must see is waiting: a key, a wheel step, or the
-    /// button in another place than the last frame had it
-    /// (`last_left_down`).
-    fn has_input(&self, last_left_down: bool) -> bool {
+    /// button in another place than the last frame had it.
+    fn has_input(&self) -> bool {
         !self.typed.is_empty()
             || !self.ime.is_empty()
             || self.tab_key.is_some()
-            || self.left_held != last_left_down
+            || self.left_held != self.last_left_down
             || self.scroll_y != 0.0
             || self.enter_pressed
             || self.backspace_pressed
@@ -730,7 +747,8 @@ impl PendingInput {
     }
 
     // Pointer positions arrive in physical pixels; the page works in CSS px.
-    fn drain_for_frame(&mut self, last_left_down: bool, scale: f32) -> WindowInput {
+    fn drain_for_frame(&mut self, scale: f32) -> WindowInput {
+        let last_left_down = std::mem::replace(&mut self.last_left_down, self.left_held);
         WindowInput {
             typed: std::mem::take(&mut self.typed),
             enter_pressed: std::mem::take(&mut self.enter_pressed),
@@ -773,8 +791,6 @@ where
             window: None,
             surface: None,
             pending: PendingInput::default(),
-            earlier: VecDeque::new(),
-            last_left_down: false,
             // The first frame is unconditionally requested from `resumed`,
             // and that frame's closure reports back what to do next.
             next_frame: NextFrame::Idle,
@@ -791,18 +807,9 @@ where
         }
     }
 
-    /// What comes next may be for another tab than the input waiting for a
-    /// frame: that input gets a frame of its own, before it.
     fn split_frame(&mut self) {
-        if !self.pending.has_input(self.last_left_down) {
-            return;
-        }
         let scale = self.window.as_ref().map_or(1.0, |w| w.scale_factor());
-        let input = self
-            .pending
-            .drain_for_frame(self.last_left_down, scale as f32);
-        self.last_left_down = input.left_mouse_held;
-        self.earlier.push_back(input);
+        self.pending.split_frame(scale as f32);
     }
 
     fn fail(&mut self, event_loop: &ActiveEventLoop, err: anyhow::Error) {
@@ -895,8 +902,11 @@ where
                 match ime {
                     Ime::Enabled => {}
                     Ime::Preedit(text, cursor) => {
-                        self.stale_commit = None;
                         self.pending.composing = !text.is_empty();
+                        // (An empty one comes before every commit.)
+                        if self.pending.composing {
+                            self.stale_commit = None;
+                        }
                         self.pending.preedit.clone_from(&text);
                         self.pending.ime.push(ImeEvent::Preedit(text, cursor));
                     }
@@ -926,10 +936,9 @@ where
                 button: MouseButton::Left,
                 ..
             } => {
-                if state == ElementState::Pressed {
-                    // It may be a tab that is pressed.
-                    self.split_frame();
-                }
+                // A press may be on a tab, after keys for the page; a
+                // release, after a press no frame has seen yet.
+                self.split_frame();
                 self.pending.left_held = state == ElementState::Pressed;
                 self.request_redraw();
             }
@@ -1016,7 +1025,7 @@ where
             // Held down: Ctrl+Tab walks on, one tab a frame, and no
             // further once it is let go. Anything else is one press.
             let walks = matches!(key, TabKey::Next | TabKey::Previous);
-            let waiting = self.pending.tab_key.is_some() || !self.earlier.is_empty();
+            let waiting = self.pending.tab_key.is_some() || !self.pending.earlier.is_empty();
             if !repeat || (walks && !waiting) {
                 self.split_frame();
                 self.pending.tab_key = Some(key);
@@ -1096,14 +1105,7 @@ where
             .theme()
             .map(|theme| theme == winit::window::Theme::Dark);
         mb_render::palette::set_theme(mb_render::palette::Theme::from_system(system_dark));
-        let input = match self.earlier.pop_front() {
-            Some(input) => input,
-            None => {
-                let input = self.pending.drain_for_frame(self.last_left_down, scale);
-                self.last_left_down = input.left_mouse_held;
-                input
-            }
-        };
+        let input = self.pending.next_input(scale);
 
         let mut frame = Frame {
             width: ((size.width as f32) / scale).floor().max(1.0) as usize,
@@ -1167,7 +1169,7 @@ where
         for work in after_present {
             work();
         }
-        if !self.earlier.is_empty() {
+        if !self.pending.earlier.is_empty() {
             self.request_redraw();
         }
         Ok(())
@@ -1267,28 +1269,42 @@ mod tests {
     }
 
     #[test]
-    fn a_frame_of_its_own_is_for_input_a_page_would_miss() {
-        let mut pending = PendingInput {
-            mouse_position: Some((1.0, 2.0)),
-            ..PendingInput::default()
-        };
-        assert!(!pending.has_input(false));
+    fn input_that_came_in_one_slow_frame_keeps_its_order() {
+        let mut pending = PendingInput::default();
+        let at = |x: f32| Some((x, 2.0));
+        // Typed, clicked at 1, a new tab, typed there, the pointer now at 9.
         pending.typed.push('a');
-        pending.left_held = true;
-        assert!(pending.has_input(false));
-        let first = pending.drain_for_frame(false, 1.0);
-        assert_eq!(
-            (first.typed.as_str(), first.left_mouse_pressed),
-            ("a", true)
-        );
-        // The button is down for the next frame, not pressed again.
-        assert!(!pending.has_input(first.left_mouse_held));
+        pending.mouse_position = at(2.0);
+        for held in [true, false] {
+            pending.split_frame(2.0);
+            pending.left_held = held;
+        }
+        pending.split_frame(2.0);
         pending.tab_key = Some(TabKey::New);
-        assert!(pending.has_input(true));
-        let next = pending.drain_for_frame(true, 1.0);
-        assert_eq!(next.tab_key, Some(TabKey::New));
-        assert!(!next.left_mouse_pressed && next.left_mouse_held);
-        assert_eq!(pending.tab_key, None);
+        pending.typed.push('b');
+        pending.mouse_position = at(18.0);
+        let mut seen = Vec::new();
+        loop {
+            let input = pending.next_input(2.0);
+            let button = (input.left_mouse_pressed, input.left_mouse_held);
+            let x = input.mouse_position.unwrap().0;
+            seen.push((input.typed, button, input.tab_key, x));
+            if pending.earlier.is_empty() && !pending.has_input() {
+                break;
+            }
+        }
+        let up = (false, false);
+        let expected = [
+            ("a", up, None, 1.0),
+            ("", (true, true), None, 1.0),
+            ("", up, None, 1.0),
+            ("b", up, Some(TabKey::New), 9.0),
+        ];
+        let expected = expected.map(|(text, button, key, x)| (text.to_string(), button, key, x));
+        assert_eq!(seen, expected);
+        // Moving the pointer needs no frame of its own.
+        pending.mouse_position = at(3.0);
+        assert!(!pending.has_input());
     }
 
     #[test]
