@@ -16,7 +16,8 @@ use crate::{
 
 use super::{
     Affine, CornerRadii, DisplayCommand, GradientCommand, ImageCommand, ResolvedStop,
-    RoundedBorderCommand, ShadowCommand, TextCommand, raster::half_leading,
+    RoundedBorderCommand, ShadowCommand, TextCommand,
+    raster::{glyph_row, half_leading},
 };
 
 /// Side data the paint walk needs to resolve `background-image: url(...)`
@@ -79,7 +80,6 @@ pub fn build_display_list_with_hidden(
         paint,
         clips,
         scrolls,
-        bare_text: bare_text_leadings(layout_root),
     };
     let mut commands = Vec::new();
     let mut hidden = Vec::new();
@@ -135,90 +135,6 @@ struct Painter<'a> {
     paint: &'a PaintContext<'a>,
     clips: &'a ClipTable,
     scrolls: &'a ScrollTable,
-    bare_text: HashMap<*const LayoutBox, f32>,
-}
-
-/// The bare texts of flex and grid containers that are not a line tall, each
-/// with where its first glyph row starts, from the top of its box
-/// ([`TextLines::leading`]). Such a box is one font size tall
-/// (`intrinsic_height`), or as low as the container shrank it, and is
-/// aligned as if that were the item: the line it stands for has the same
-/// middle under `center`, the same bottom under `end`, else the same top.
-fn bare_text_leadings(layout_root: &LayoutBox) -> HashMap<*const LayoutBox, f32> {
-    let mut leadings = HashMap::new();
-    let mut stack = vec![layout_root];
-    while let Some(container) = stack.pop() {
-        stack.extend(&container.children);
-        let Some(node) = container
-            .styled_node()
-            .filter(|node| crate::layout::is_flex_or_grid_container(node))
-        else {
-            continue;
-        };
-        let is_text = |item: &LayoutBox| {
-            item.styled_node()
-                .is_some_and(|node| matches!(node.node_type, NodeType::Text(_)))
-        };
-        if !container.children.iter().any(is_text) {
-            continue;
-        }
-        let items: Vec<&LayoutBox> = container
-            .children
-            .iter()
-            .filter(|item| {
-                !item
-                    .styled_node()
-                    .is_some_and(crate::layout::is_out_of_flow)
-            })
-            .collect();
-        for (k, text) in items.iter().enumerate().filter(|(_, item)| is_text(item)) {
-            let Some(text_node) = text.styled_node() else {
-                continue;
-            };
-            let height = text.dimensions.content.height;
-            let line_height = crate::layout::inline_line_height_px(text_node);
-            if height > line_height - 0.01 {
-                continue;
-            }
-            // The room it is aligned in: with a neighbour on its line, the
-            // line's; else the container's, when that has one line. A
-            // container no taller than the text took its height from it.
-            let beside = |other: Option<&&LayoutBox>| {
-                other.is_some_and(|other| {
-                    let (a, b) = (text.dimensions.content, crate::layout::outer_rect(other));
-                    a.y < b.y + b.height - 0.01 && b.y < a.y + a.height - 0.01
-                })
-            };
-            let column = crate::layout::is_column_flex(node);
-            let aligned = if items.len() == 1 || (!column && crate::layout::is_one_line_flex(node))
-            {
-                (container.dimensions.content.height - height).abs() > 0.01
-            } else {
-                !column
-                    && (beside(k.checked_sub(1).and_then(|k| items.get(k)))
-                        || beside(items.get(k + 1)))
-            };
-            let align = node.value(if column {
-                "justify-content"
-            } else {
-                "align-items"
-            });
-            let align = match align {
-                Some(Value::Keyword(keyword)) if aligned => keyword.as_str(),
-                _ => "start",
-            };
-            let font_size = font_size(text_node);
-            let leading = match align {
-                "center" => half_leading(height, font_size),
-                "flex-end" | "end" | "baseline" => {
-                    height - line_height + half_leading(line_height, font_size)
-                }
-                _ => 0.0,
-            };
-            leadings.insert(std::ptr::from_ref(*text), leading);
-        }
-    }
-    leadings
 }
 
 // Chrome UI and scrolling both reuse this helper to move already-built commands around.
@@ -633,11 +549,10 @@ fn paint_self(
     if let Some(command) = frame_command(layout_box, alpha) {
         commands.push(command);
     }
-    let bare = ctx.bare_text.get(&std::ptr::from_ref(layout_box)).copied();
-    if let Some(command) = text_shadow_command(layout_box, alpha, bare) {
+    if let Some(command) = text_shadow_command(layout_box, alpha) {
         commands.push(command);
     }
-    if let Some(command) = text_command(layout_box, alpha, bare) {
+    if let Some(command) = text_command(layout_box, alpha) {
         commands.push(command);
     }
     // <input> / <textarea> draw their `value` attribute as text inside
@@ -1553,11 +1468,7 @@ fn corner_radius(node: &crate::style::StyledNode, name: &str) -> f32 {
     }
 }
 
-fn text_shadow_command(
-    layout_box: &LayoutBox,
-    alpha: f32,
-    bare: Option<f32>,
-) -> Option<DisplayCommand> {
+fn text_shadow_command(layout_box: &LayoutBox, alpha: f32) -> Option<DisplayCommand> {
     // Only the actual text-bearing layout box paints a shadow — Element
     // boxes never carry text on their own, so they short-circuit here.
     let node = layout_box.styled_node()?;
@@ -1570,7 +1481,7 @@ fn text_shadow_command(
         _ => return None,
     };
 
-    let lines = text_lines(layout_box, node, &text, bare);
+    let lines = text_lines(layout_box, node, &text);
 
     // The shadow is just a second Text command at the offset position with
     // the shadow color. blur_radius is parsed but ignored for now — proper
@@ -1601,16 +1512,11 @@ struct TextLines {
 
 /// Compat round 7 3a. A wrapped text box is one command for all its rows,
 /// `line-height` apart from the box's top. A single row sits in the middle
-/// of its box: the box is its line, or an item of a flex or grid container,
-/// stretched. `bare` is the leading of an item that isn't a line tall
-/// ([`bare_text_leadings`]). No wrapping where `white-space` forbids it: the
-/// width and row count layout measured unwrapped are what paint draws.
-fn text_lines(
-    layout_box: &LayoutBox,
-    node: &crate::style::StyledNode,
-    text: &str,
-    bare: Option<f32>,
-) -> TextLines {
+/// of its box: its line, or a flex or grid item that holds bare text. Such an
+/// item is a glyph row tall (`intrinsic_height`) unless stretched, or shrunk:
+/// then the row stays at its top. No wrapping where `white-space` forbids it:
+/// the width and row count layout measured unwrapped are what paint draws.
+fn text_lines(layout_box: &LayoutBox, node: &crate::style::StyledNode, text: &str) -> TextLines {
     let font_size = font_size(node);
     let content = layout_box.dimensions.content;
     let line_height = crate::layout::inline_line_height_px(node);
@@ -1619,18 +1525,17 @@ fn text_lines(
     let row_box = if rows > 1 && content.height > line_height * 1.5 {
         line_height
     } else {
-        content.height
+        content.height.max(glyph_row(font_size).min(line_height))
     };
-    let leading = bare.unwrap_or_else(|| half_leading(row_box, font_size));
     TextLines {
         font_size,
-        leading,
+        leading: half_leading(row_box, font_size),
         wrap_width,
         line_height,
     }
 }
 
-fn text_command(layout_box: &LayoutBox, alpha: f32, bare: Option<f32>) -> Option<DisplayCommand> {
+fn text_command(layout_box: &LayoutBox, alpha: f32) -> Option<DisplayCommand> {
     let node = layout_box.styled_node()?;
     let text = match &node.node_type {
         // CSS whitespace processing: collapse multi-space / newline runs
@@ -1649,7 +1554,7 @@ fn text_command(layout_box: &LayoutBox, alpha: f32, bare: Option<f32>) -> Option
     // reserved `content.height` for the wrapped paragraph (Phase 4.4c); the
     // same wrap budget at paint time puts the glyphs on the lines layout
     // planned for (`text_lines`).
-    let lines = text_lines(layout_box, node, &text, bare);
+    let lines = text_lines(layout_box, node, &text);
 
     Some(DisplayCommand::Text(TextCommand {
         text,

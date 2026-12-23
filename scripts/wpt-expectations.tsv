@@ -82,9 +82,9 @@ css/css-flexbox/anonymous-block.html	PASS
 css/css-flexbox/anonymous-flex-item-001.html	PASS
 css/css-flexbox/anonymous-flex-item-002.html	PASS
 css/css-flexbox/anonymous-flex-item-003.html	PASS
-css/css-flexbox/anonymous-flex-item-004.html	FAIL
-css/css-flexbox/anonymous-flex-item-005.html	FAIL
-css/css-flexbox/anonymous-flex-item-006.html	FAIL
+css/css-flexbox/anonymous-flex-item-004.html	PASS
+css/css-flexbox/anonymous-flex-item-005.html	PASS
+css/css-flexbox/anonymous-flex-item-006.html	PASS
 css/css-flexbox/anonymous-flex-item-restyle.html	TIMEOUT
 css/css-flexbox/aspect-ratio-intrinsic-size-001.html	FAIL
 css/css-flexbox/aspect-ratio-intrinsic-size-002.html	FAIL
@@ -782,7 +782,7 @@ css/css-flexbox/flexbox_order-abspos-space-around.html	FAIL
 css/css-flexbox/flexbox_order-box.html	FAIL
 css/css-flexbox/flexbox_order-noninteger-invalid.html	BLANK
 css/css-flexbox/flexbox_order.html	FAIL
-css/css-flexbox/flexbox_quirks_body.html	FAIL
+css/css-flexbox/flexbox_quirks_body.html	PASS
 css/css-flexbox/flexbox_rowspan-overflow-automatic.html	BLANK
 css/css-flexbox/flexbox_rowspan-overflow.html	BLANK
 css/css-flexbox/flexbox_rowspan.html	BLANK

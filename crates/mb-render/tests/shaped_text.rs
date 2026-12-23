@@ -148,9 +148,8 @@ fn glyphs_are_centred_in_their_line_field_and_button() {
     }
 }
 
-/// The bare text of a flex or grid container is a box one font size tall,
-/// not a line. Its glyphs are still in line with the item beside it, and
-/// below the one above it.
+/// Bare text in a flex or grid container is an item as tall as its glyph
+/// row: level with the text beside it, also a level up (reviews 1-8 of #86).
 #[test]
 fn bare_text_lines_up_with_the_items_beside_it() {
     let css = "body { margin: 0; font-size: 20px; } p { margin: 0; }";
@@ -161,25 +160,30 @@ fn bare_text_lines_up_with_the_items_beside_it() {
         texts(&commands).iter().map(|t| t.y).collect()
     };
     let beside = format!("{glyph}<p>{glyph}</p>");
-    for (style, y) in [
-        ("flex", 0.0),
-        ("flex; align-items: center", 0.0),
-        ("flex; align-items: center; height: 60px", 18.0),
-        ("flex; align-items: center; line-height: 40px", 8.0),
-        ("flex; align-items: flex-end", 0.0),
-        ("flex; align-items: flex-end; line-height: 40px", 8.0),
+    let nested = format!(
+        "<div style='display: flex; align-items: center; padding: 4px'>{glyph}</div><p>{glyph}</p>"
+    );
+    for (style, items, y) in [
+        ("flex", &beside, 0.0),
+        ("flex; align-items: center", &beside, 0.0),
+        ("flex; align-items: center; height: 60px", &beside, 18.0),
+        ("flex; align-items: center; height: 60px", &nested, 18.0),
+        ("flex; align-items: center; line-height: 40px", &beside, 8.0),
+        ("flex; align-items: center; height: 16px", &beside, -4.0),
+        ("flex; align-items: flex-end; height: 60px", &beside, 36.0),
         (
             "grid; align-items: center; grid-template-columns: 1fr 1fr",
+            &beside,
             0.0,
         ),
     ] {
-        assert_eq!(tops(style, &beside), [y, y], "{style}");
+        assert_eq!(tops(style, items), [y, y], "{style}");
     }
     for (style, y) in [
         ("flex", 0.0),
-        ("flex; align-items: center", 0.0),
         ("flex; height: 48px", 12.0),
         ("flex; align-items: center; height: 48px", 12.0),
+        ("flex; align-items: flex-end; min-height: 48px", 0.0),
         ("grid; line-height: 40px", 0.0),
         ("flex; flex-direction: column; height: 12px", 0.0),
         (

@@ -54,7 +54,7 @@ use image::{draw_canvas, draw_image};
 use shadow::fill_box_shadow;
 use shapes::{fill_rounded_border, fill_rounded_rect, fill_solid_rect};
 use text::draw_text;
-pub(crate) use text::{em_box_inset, half_leading};
+pub(crate) use text::{em_box_inset, glyph_row, half_leading};
 
 pub use text::{
     clear_measure_cache, measure_text_width, measure_text_wrap, measure_text_wrap_with_family,

@@ -32,11 +32,16 @@ use super::shapes::fill_solid_rect;
 /// glyphs in it, and `TextCommand::y` is its top.
 const GLYPH_ROW: f32 = 1.2;
 
+/// How tall the glyph row of text this size is.
+pub(crate) fn glyph_row(font_size: f32) -> f32 {
+    font_size * GLYPH_ROW
+}
+
 /// From the top of a line box `height` tall down to the glyph row centred in
 /// it (CSS half-leading). Negative when the line is shorter than the row:
 /// the glyphs stick out evenly above and below.
 pub(crate) fn half_leading(height: f32, font_size: f32) -> f32 {
-    (height - font_size * GLYPH_ROW) / 2.0
+    (height - glyph_row(font_size)) / 2.0
 }
 
 /// From the top of a glyph row to the box one font size tall in its middle.
