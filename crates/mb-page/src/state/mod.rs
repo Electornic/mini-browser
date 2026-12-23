@@ -301,8 +301,30 @@ pub struct BrowserState {
     // `matchMedia` / `screen`: set by the embedder before a page's scripts
     // run (`set_viewport`), then tracked from every frame.
     script_viewport: (f32, f32),
-    // Ask mode: the agent navigation waiting for a person's answer.
+    // Ask mode: the agent navigation waiting for a person's answer. What it
+    // holds is what the person's card shows, so nothing replaces it once
+    // the card is up (`can_ask` is off): a second one is dropped (`unasked`).
     held_navigation: Option<HeldNavigation>,
+    // The frame the navigation of the page being started was meant for.
+    for_a_frame: Option<frames::FrameAddress>,
+    // Which of the navigations of this page comes later: a higher number.
+    // What the `submit` handlers of a form start comes before the form's
+    // own submission, though it runs after (`drain_activation_queue`).
+    order: u64,
+    // The highest given out so far.
+    orders: u64,
+    // Queued, with their order, and not run yet: too many in one frame.
+    queued: Vec<(Option<u64>, js::QueuedAction)>,
+    /// Ask mode: whether a question can be put right now. The agent layer
+    /// turns it off while no call of the agent's is running: nobody would
+    /// get the answer, and the navigation would stay held with no card.
+    pub can_ask: bool,
+    /// Replay: only these become questions (`policy::loggable`), the rest is
+    /// dropped as if nobody could be asked. `None`: any.
+    pub asks_only: Option<Vec<String>>,
+    // Dropped because no question could be put, since the agent layer last
+    // asked (`take_unasked`): method and address, each once.
+    unasked: Vec<String>,
     // The document's number (`Session::number_document`): a new one on
     // every `install_document`. NodeIds restart from zero in each new
     // Document, so an id is only meaningful together with the generation it
@@ -319,6 +341,9 @@ pub struct BrowserState {
     frame_aim: frames::Aim,
     // Navigations frames asked for, on their way to the page's gate.
     frame_navigations: Vec<frames::FrameNavigation>,
+    // Links of a frame's document that didn't open, for the page to tell of
+    // (`hear_unopened`).
+    unopened: Vec<(&'static str, String)>,
     // A frame's document: input reached it, so it has the page API.
     awake: bool,
 }
@@ -327,7 +352,7 @@ pub struct BrowserState {
 struct PendingNavigation {
     kind: PendingKind,
     /// What was asked for.
-    address: String,
+    request: crate::navigation::NavigationRequest,
     /// What was in the address bar then.
     bar: String,
     receiver: mpsc::Receiver<WorkerResult>,
@@ -342,7 +367,19 @@ struct HeldNavigation {
     error_title: &'static str,
     /// The frame it is for (`None`: the page).
     frame: Option<frames::FrameAddress>,
+    /// The same, or `BrowserState::for_a_frame`.
+    aside: Option<frames::FrameAddress>,
+    /// `BrowserState::order` when it was held.
+    order: u64,
+    /// The page's `document_generation`.
+    document: u64,
 }
+
+// The status line about something nobody could be asked about.
+fn not_sent(what: &str) -> String {
+    format!("{NOT_SENT}{what}")
+}
+const NOT_SENT: &str = "not sent: ";
 
 // What a navigation worker sends back: the load outcome plus the policy
 // decisions it made on redirect hops.
@@ -603,11 +640,19 @@ impl BrowserState {
             js_options,
             script_viewport,
             held_navigation: None,
+            for_a_frame: None,
+            order: 0,
+            orders: 0,
+            queued: Vec::new(),
+            can_ask: true,
+            asks_only: None,
+            unasked: Vec::new(),
             frames,
             frame_patience: frames::MAX_WAIT,
             embedding,
             frame_aim: frames::Aim::default(),
             frame_navigations: Vec::new(),
+            unopened: Vec::new(),
             awake: false,
         };
         // The first page seen on construction also runs its scripts so the
@@ -684,6 +729,7 @@ impl BrowserState {
             &self.js_options,
             self.session.cookies(),
         );
+        self.queued.clear();
         self.js
             .start_viewport(self.script_viewport.0, self.script_viewport.1);
         self.js.set_page_css(&self.base_stylesheet);
@@ -883,7 +929,6 @@ impl BrowserState {
             }
             document_view = self.build_or_reuse_view(viewport_width, viewport_height, active);
         }
-        let document = self.document_generation();
 
         // Compute the deepest layout-box hit once: `path` feeds the next
         // frame's :hover/:focus styling, `node_id` feeds the click dispatch
@@ -974,13 +1019,6 @@ impl BrowserState {
         // The frame's one drain (after input, timers and rAF).
         self.drain_activation_queue();
         self.run_frame_navigations();
-        // A link that goes nowhere put an error page in this one's place,
-        // and with it its fonts: the view above can't be painted any more.
-        if self.document_generation() != document {
-            let view = self.build_or_reuse_view(viewport_width, viewport_height, false);
-            self.push_scroll_to_js(&view, viewport_width, viewport_height);
-            return (view, None);
-        }
         let links = view::scrolled_links(
             &document_view.links,
             &document_view.scrolls,
@@ -1119,15 +1157,82 @@ impl BrowserState {
             leaving.as_ref(),
             &action,
         );
+        let asks = match &self.asks_only {
+            Some(only) => only.contains(&policy::loggable(&action)),
+            None => true,
+        };
         let allowed = matches!(
             decision,
             policy::PolicyDecision::Allowed | policy::PolicyDecision::Approved
         );
+        let aside = frame.clone().or_else(|| self.for_a_frame.clone());
+        if decision == policy::PolicyDecision::Held
+            && let Some(held) = &mut self.held_navigation
+            && held.action == action
+            && held.request == *request
+            && held.frame == frame
+        {
+            // (The same once more — a button that calls `submit()` and lets
+            // its default action run too — is that question.)
+            held.order = held.order.max(self.order);
+            return false;
+        }
+        // As long as the call runs no card shows what is held, and as in any
+        // browser the later one goes: an autosave, then the submit or the
+        // link the agent pressed. But not what is only sent into a frame on
+        // the side (`FrameAddress::rank`). One that really goes into another
+        // frame without a question leaves both.
+        let stays = kind == policy::GatedKind::Navigate
+            && frame.is_none()
+            && self.is_same_document_fragment(target);
+        // (While the page or the frame is on its way elsewhere, nothing goes
+        // into the frame.)
+        let nowhere = decision == policy::PolicyDecision::Held
+            && aside.as_ref().is_some_and(|aside| {
+                self.pending_navigation.is_some() || !self.takes_navigations(aside)
+            });
+        let asks = asks && self.can_ask && !nowhere;
+        if let Some(held) = &self.held_navigation
+            && self.can_ask
+            && !stays
+            && (allowed || (decision == policy::PolicyDecision::Held && asks))
+        {
+            let later = self.order >= held.order;
+            let of = |aside: &Option<_>| frames::FrameAddress::rank(aside.as_ref());
+            let (rank, held_rank) = (of(&aside), of(&held.aside));
+            let same_frame = match (&held.aside, &frame) {
+                (Some(held), Some(frame)) => frame.holds(held),
+                _ => false,
+            };
+            let goes = if rank != held_rank && !(allowed && frame.is_some()) {
+                Some(rank > held_rank)
+            } else if allowed && rank == 0 && !same_frame {
+                // (For want of its frame the page would go.)
+                frame.is_none().then_some(false)
+            } else if rank == 1
+                && held.action.kind == policy::GatedKind::Submit
+                && kind == policy::GatedKind::Navigate
+            {
+                // (Two new tabs don't replace each other: the form counts.)
+                Some(false)
+            } else {
+                Some(later)
+            };
+            match goes {
+                Some(true) => self.drop_held(),
+                Some(false) => {
+                    self.drop_unasked(&action);
+                    return false;
+                }
+                None => {}
+            }
+        }
+        if decision == policy::PolicyDecision::Held && (!asks || self.held_navigation.is_some()) {
+            self.drop_unasked(&action);
+            return false;
+        }
         if decision != policy::PolicyDecision::Allowed {
             if !allowed {
-                // Origin + path only: a GET form puts field values (maybe a
-                // password) in the query string.
-                let path = target.path.split(['?', '#']).next().unwrap_or("");
                 let what = match decision {
                     policy::PolicyDecision::Denied { remembered: true } => {
                         "refused (refused before)"
@@ -1137,8 +1242,8 @@ impl BrowserState {
                     _ => "held for the person's answer",
                 };
                 eprintln!(
-                    "[policy] agent action {what}: {method} {}{path}",
-                    policy::origin_of(target)
+                    "[policy] agent action {what}: {}",
+                    policy::loggable(&action)
                 );
             }
             if decision == policy::PolicyDecision::Held {
@@ -1148,12 +1253,99 @@ impl BrowserState {
                     request: request.clone(),
                     error_title,
                     frame,
+                    aside,
+                    order: self.order,
+                    document: self.document_generation,
                 });
+            }
+            if allowed {
+                self.forget_unasked(&action);
             }
             self.policy_events
                 .push(policy::PolicyEvent { action, decision });
+        } else {
+            self.forget_unasked(&action);
         }
         allowed
+    }
+
+    // Ask mode, and no question can be put for `action`: it isn't sent. The
+    // person and the agent are both told, once however often a page tries.
+    fn drop_unasked(&mut self, action: &policy::GatedAction) {
+        const MAX: usize = 20;
+        let what = policy::loggable(action);
+        self.set_status(not_sent(&what), crate::palette::Tone::Stop);
+        if self.unasked.len() >= MAX || self.unasked.contains(&what) {
+            return;
+        }
+        eprintln!("[policy] agent action dropped (nobody could be asked): {what}");
+        self.unasked.push(what);
+    }
+
+    // `action` goes out now, whatever became of an earlier try.
+    fn forget_unasked(&mut self, action: &policy::GatedAction) {
+        let sent = policy::loggable(action);
+        self.unasked.retain(|what| *what != sent);
+        if self.status_text == not_sent(&sent) {
+            self.status_text.clear();
+        }
+    }
+
+    /// What the gate dropped because no question could be put for it, since
+    /// the last call. Nobody refused these, so none is remembered.
+    pub fn take_unasked(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.unasked)
+    }
+
+    /// The question for the held action goes away without an answer (its
+    /// call ended some other way): dropped, not refused.
+    pub fn drop_held(&mut self) {
+        if let Some(held) = self.held_navigation.take() {
+            self.drop_unasked(&held.action);
+        }
+    }
+
+    /// The same when it can't go out any more: the page it is of left, or
+    /// its frame did. For before its card is put up.
+    pub fn drop_stale_held(&mut self) {
+        let Some(held) = &self.held_navigation else {
+            return;
+        };
+        let (document, aside) = (held.document, held.aside.clone());
+        let gone = document != self.document_generation || self.pending_navigation.is_some();
+        if gone || aside.is_some_and(|frame| !self.takes_navigations(&frame)) {
+            self.drop_held();
+        }
+    }
+
+    // A navigation that goes nowhere — the page is on its way elsewhere, or
+    // what it is of or for is gone: told where it would have been a question.
+    fn drop_lost(
+        &mut self,
+        kind: policy::GatedKind,
+        target: net::Url,
+        request: &crate::navigation::NavigationRequest,
+    ) {
+        // (Not what is on its way itself, once more.)
+        let same = self.pending_navigation.as_ref().is_some_and(|pending| {
+            let going = &pending.request;
+            (&going.method, &going.body) == (&request.method, &request.body)
+                && net::Url::parse(&going.url).is_ok_and(|url| url == target)
+        });
+        if same || self.agent_policy.approve != policy::ApproveMode::Ask {
+            return;
+        }
+        let action = policy::GatedAction {
+            kind,
+            method: request.method.clone(),
+            target,
+        };
+        let leaving = self.site_left();
+        let agent = self.input_from_agent;
+        let decision = policy::decide(&mut self.agent_policy, agent, leaving.as_ref(), &action);
+        if decision == policy::PolicyDecision::Held {
+            self.drop_unasked(&action);
+        }
     }
 
     /// The agent action waiting for a person's answer (Ask mode), if any.
@@ -1170,6 +1362,14 @@ impl BrowserState {
             return false;
         };
         if approve {
+            if !self.agent_policy.allows(&held.action.target) {
+                // (The list comes before any answer, now too.)
+                self.policy_events.push(policy::PolicyEvent {
+                    action: held.action,
+                    decision: policy::PolicyDecision::Blocked,
+                });
+                return true;
+            }
             if self.pending_navigation.is_some() {
                 // Something else is already loading; refuse rather than
                 // silently dropping the person's approval.
@@ -1179,6 +1379,7 @@ impl BrowserState {
                 });
                 return true;
             }
+            self.forget_unasked(&held.action);
             let previous = self.input_from_agent;
             self.input_from_agent = true;
             let started = if let Some(frame) = &held.frame {
@@ -1242,11 +1443,19 @@ impl BrowserState {
     /// queue more, so a few rounds.
     pub(super) fn drain_activation_queue(&mut self) {
         for _ in 0..8 {
-            let queued = self.js.take_queued_actions();
-            if queued.is_empty() {
+            let new = self.js.take_queued_actions().into_iter();
+            self.queued.extend(new.map(|item| (None, item)));
+            if self.queued.is_empty() {
                 return;
             }
-            for item in queued {
+            for (order, item) in std::mem::take(&mut self.queued) {
+                // (Room for what its handlers start, and theirs.)
+                self.order = order.unwrap_or_else(|| {
+                    self.orders += 16;
+                    self.orders
+                });
+                let submits = matches!(item.action, js::ActivationAction::Submit { .. });
+                let next = self.order.saturating_sub(submits.into());
                 let previous = self.input_from_agent;
                 self.input_from_agent = !item.from_person && self.owner == TabOwner::Agent;
                 match item.action {
@@ -1263,6 +1472,10 @@ impl BrowserState {
                     js::ActivationAction::Blur(id) => self.blur_from_script(id),
                 }
                 self.input_from_agent = previous;
+                let started = self.js.take_queued_actions().into_iter();
+                self.queued.extend(started.map(|item| (Some(next), item)));
+                // (As many as script can queue at once.)
+                self.queued.truncate(js::MAX_QUEUED);
             }
         }
     }

@@ -63,6 +63,7 @@ impl Target {
 pub fn resolved_by(outcome: &str) -> Option<&'static str> {
     Some(match outcome {
         "approved" => "person_approved",
+        crate::worker::NOT_SENT => "person_approved_not_sent",
         "refused" => "person_denied",
         "person took over" => "person_took_over",
         "handed back by the person" => "person_handed_back",
@@ -81,10 +82,15 @@ pub struct StepRecord<'a> {
     pub target: Option<&'a Target>,
     pub person_moved: bool,
     pub resolved_by: Option<&'a str>,
+    /// The cards the person approved in this call before the one
+    /// `resolved_by` tells about.
+    pub approved_before: u32,
     /// The approval mode the action started under.
     pub approve: ApproveMode,
     /// The allowed sites the action started under.
     pub allow_origins: &'a [String],
+    /// A `wait_for`: what its cards asked about.
+    pub asked: &'a [String],
 }
 
 /// `auto` / `deny` / `ask`, as in the header and `--approve`.
@@ -172,8 +178,10 @@ impl SessionLog {
             target,
             person_moved,
             resolved_by,
+            approved_before,
             approve,
             allow_origins,
+            asked,
         } = context;
         let (tool, args) = request_json(request, target);
         let mut line = Map::new();
@@ -196,6 +204,12 @@ impl SessionLog {
         }
         if let Some(by) = resolved_by {
             line.insert("resolved_by".into(), json!(by));
+            if approved_before > 0 {
+                line.insert("approved_before".into(), json!(approved_before));
+            }
+        }
+        if !asked.is_empty() {
+            line.insert("asked".into(), json!(asked));
         }
         if person_moved {
             line.insert("person_moved".into(), json!(true));

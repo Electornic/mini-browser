@@ -148,22 +148,20 @@ fn a_view_measured_with_other_fonts_is_not_reused() {
 }
 
 #[test]
-fn a_link_that_goes_nowhere_shows_its_error_page_in_the_same_frame() {
-    // The error page's fonts are in by the end of that frame: the page the
-    // link was on can't be painted with them.
+fn an_error_page_shows_in_the_frame_that_asks_for_it() {
+    // (Enter in an empty address bar.) The error page's fonts are in by the
+    // end of that frame: the page before it can't be painted with them.
     let _turn = turn();
     let mut browser = browser(true);
     let mut entry = page(vec![font(1)]);
-    entry.document_html = "<body style='margin:0'><a href='nowhere://' \
-        style='font-size:40px'>\u{fbee5}</a></body>"
-        .into();
+    entry.document_html = "<body style='margin:0;font-size:40px'>\u{fbee5}</body>".into();
     entry.current_url = mb_page::net::Url::parse("http://127.0.0.1:9/").ok();
     browser.commit_navigation(entry);
-    let mut shown = |pressed| {
+    let mut shown = |enter| {
+        browser.address_input.clear();
+        browser.address_bar_focused = enter;
         let input = WindowInput {
-            mouse_position: Some((20.0, CHROME_HEIGHT + 20.0)),
-            left_mouse_pressed: pressed,
-            left_mouse_held: pressed,
+            enter_pressed: enter,
             ..WindowInput::default()
         };
         let commands = browser.display_list(800, 600, &input);
@@ -171,8 +169,8 @@ fn a_link_that_goes_nowhere_shows_its_error_page_in_the_same_frame() {
             |c: &DisplayCommand| matches!(c, DisplayCommand::Text(t) if t.text == "\u{fbee5}");
         (commands.iter().any(glyph), browser.current_url.is_some())
     };
-    assert_eq!(shown(true), (true, true));
-    assert_eq!(shown(false), (false, false));
+    assert_eq!(shown(false), (true, true));
+    assert_eq!(shown(true), (false, false));
 }
 
 #[test]

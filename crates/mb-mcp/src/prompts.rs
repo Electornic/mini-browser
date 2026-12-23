@@ -31,9 +31,9 @@ Rules:
 4. Submitting a POST form or leaving the current origin goes through an
    approval policy. It may be refused (`approval_denied`), or — when a
    person is watching — the tool call takes longer while they decide. If
-   it returns `still_waiting`, nothing was done yet and the question is
-   still on screen: call the same tool with the same arguments again to
-   keep waiting (tell the user what they need to answer if it takes long).
+   it returns `still_waiting`, the question is still on screen: call the
+   same tool with the same arguments again to keep waiting (it won't run
+   twice; tell the user what they need to answer if it takes long).
    If your client timed out instead, do the same. `paused` means the person
    paused you from the window: nothing was done; call the same tool with
    the same arguments again to wait until they resume (it runs then), or
@@ -142,7 +142,7 @@ pub const WAIT_FOR: &str = "\
 Wait until some text appears on the page, or an element is rendered, then return the observation.
 Use it for content that appears after a delay (loading spinners, toasts), or after an observation with `settled: false`.
 - Give `text` (substring of page text or of an element name/value) or `id` (e.g. \"e30\"), not both.
-- `timeout_ms` defaults to 5000 (max 45000). On timeout returns `wait_timeout` with the current observation.";
+- `timeout_ms` defaults to 5000 (max 45000). On timeout returns `wait_timeout` with the current observation. `wait_interrupted`: the person had to approve something the page did meanwhile; call it again if you still need it.";
 
 /// FNV-1a 64 over every text above, for session logs: two runs with the
 /// same fingerprint gave the model the same words (G5c compares them).

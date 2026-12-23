@@ -869,7 +869,7 @@ fn taking_over_parks_until_the_person_hands_back() {
     let (mut worker, _, link) = worker_on(&base, mb_agent::ApproveMode::Ask);
     worker.park_reply_after = Duration::ZERO;
     let mut first = take_over_link(&mut worker, &link);
-    let Some(Waiting::TakenOver { action }) = worker.waiting() else {
+    let Some(Waiting::TakenOver { action, .. }) = worker.waiting() else {
         panic!("expected the Your turn card")
     };
     assert!(action.starts_with("Navigation to"), "{action}");
@@ -1342,3 +1342,5 @@ fn a_rebuilt_browser_goes_back_to_its_page_not_to_the_start_url() {
     };
     assert_eq!(report.code, "approval_denied");
 }
+
+mod questions;

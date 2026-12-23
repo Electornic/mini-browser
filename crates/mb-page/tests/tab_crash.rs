@@ -311,8 +311,9 @@ fn a_link_that_goes_nowhere_is_not_named_by_what_is_typed() {
         };
         shell.input(button, &mut |_| {});
     }
-    assert!(says(shell.tabs.front(), "link failed"));
-    assert!(says(shell.tabs.front(), &url));
+    // (The page stays, as in a browser, and says so.)
+    assert_eq!(shell.tabs.front().status_text, "link failed");
+    assert!(says(shell.tabs.front(), "intent"));
     assert_eq!(shell.labels(), ["127.0.0.1"]);
     assert_eq!(shell.tabs.front().address_input, "http://other.test/");
 }

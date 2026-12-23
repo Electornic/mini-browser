@@ -149,11 +149,12 @@
 | `invalid_id` | `e21` 형식이 아닌 id (mb-mcp 에서 파싱 단계) |
 | `invalid_arguments` | 인자 조합 오류 (`wait_for` 에 text·id 둘 다/둘 다 없음, `scope` 오타, `dy` 무한대) |
 | `wait_timeout` | `wait_for` 시간 초과 — 그 시점 관찰을 함께 반환 |
+| `wait_interrupted` | `wait_for` 중에 페이지가 한 것을 사람이 승인해서 기다림이 끝났고, 기다리던 것은 아직 없음 — 그 시점 관찰을 함께 반환. 아직 필요하면 다시 부른다 |
 | `not_interactable` | 노드는 있지만 사람이 지금 누를 수 없음 — 아무것도 누르지 않음. 사유: 그려지지 않음·크기 0, `visibility: hidden`(닫힌 메뉴 등), `inert`, 클립으로 가려짐(캐러셀·스크롤 상자·sr-only), 뷰포트 가로 밖(엔진에 가로 스크롤 없음), **다른 요소가 그 점을 덮음**(가로챈 클릭 — WebDriver 의 "element click intercepted"). 사유마다 다음 행동 힌트가 다르다. 덮은 요소의 이름·링크 URL 은 페이지 문자열이라 **별도 untrusted content item** 으로만 ([누를 수 있는지](#누를-수-있는지-호환성-4차-1단계), 2026-11-28~29 호환성 4차 1단계) |
 | `handoff_required` | 비밀번호 필드 입력 등 사람이 해야 하는 단계 (headless) |
 | `approval_pending` | 승인 카드가 떠 있는 동안 들어온 다른 호출 (window + `ask`). message 가 무슨 카드인지 말함 |
 | `handoff_pending` | 사람이 비밀번호를 입력 중(넘겨받기 카드)이거나 넘겨받은 단계를 직접 하는 중("Your turn" 카드)인 동안 들어온 다른 호출 |
-| `still_waiting` | park 된 호출이 45초 동안 답을 못 받음 — 카드는 그대로, 아무것도 실행 안 됨. **같은 tool·같은 인자로 다시 부르면 이어서 기다린다** |
+| `still_waiting` | park 된 호출이 45초 동안 답을 못 받음 — 카드는 그대로, 묻고 있는 것은 실행 안 됨(이어서 뜬 카드면 앞서 승인한 것은 이미 실행됐고, 답이 그렇게 말한다). **같은 tool·같은 인자로 다시 부르면 이어서 기다린다** |
 | `paused` | 사람이 창의 ⋮ 메뉴로 에이전트를 일시정지함 — 아무것도 실행 안 됨. 호출은 최대 45초 기다렸다가(`still_waiting` 과 같은 시간) 이 코드로 답하고, **같은 tool·같은 인자로 다시 부르면 재개될 때까지 이어서 기다린다**. 재개되면 붙어 있던 호출이 그때의 페이지에서 실행된다 ([⋮ 메뉴](#-메뉴-사람의-조종석)) |
 | `taken_over` | 승인 카드에서 사람이 "I'll do it myself" 를 고르고, 그 단계를 창에서 직접 한 뒤 **넘겨줌**(2026-11-22 D4). 지금 페이지 관찰 + 넘겨받은 순간부터의 `changed:` + trusted note 를 함께 반환 — 단계는 끝났으니 반복하지 말고 그 관찰에서 이어 갈 것 ([넘겨주기](#넘겨주기와-거절-영수증-보드-9)) |
 | `handoff_declined` | 넘겨받기 카드에서 사람이 Cancel |
@@ -212,7 +213,7 @@ changes:
 - `changed:` (trusted) 는 브라우저가 계산한 것만: URL, 요소 증감, 값이 바뀐 **id**, 텍스트 블록 증감 **개수**.
 - `changes:` (untrusted 블록 끝) 는 페이지 문자열이 들어가는 상세: 값 이전 → 이후, checked 변화, 나타나고 사라진 텍스트 블록(각 5개까지).
 - **새 문서**로 끝난 행동(이동·뒤로·앞으로·새로고침)은 `changed: … new document: element ids were re-issued and page scripts restarted (earlier in-memory page state is gone) · N elements` 로 표시하고 `changes:` 는 생략 — 두 문서의 id 는 비교할 수 없다. (G2 실연결 테스트 피드백: 뒤로 가기 후 같은 번호 id 가 다시 나와 헷갈리고, 메모리 상태가 사라진 이유가 안 보였음.)
-- 그 밖에 `settled:`, 페이지 블록 끝의 `dialog:` / `console:` 줄.
+- 그 밖에 `settled:`, 페이지 블록 끝의 `dialog:` / `console:` 줄. `dialog: not sent "POST …"` 는 페이지가 시작했지만 물어볼 수 없어 [보내지 않은 이동](#정책-게이트)이다.
 
 - **ID**: `e` + `NodeId`. 노드가 살아 있는 동안 관찰이 바뀌어도 같은 ID (재번호 없음). 삭제되면 `stale_element`.
 - **trusted / untrusted 분리**: `# browser` 블록은 브라우저가 계산한 사실. `# page content` 블록 안의 모든 문자열(이름·값·텍스트·제목)은 페이지 출처. role(`textbox`/`button`…)과 `⚠` 플래그는 브라우저가 계산하지만 페이지 블록 안에서 해당 요소 옆에 붙인다. MCP 응답에서도 두 블록을 별도 content item 으로 나눈다.
@@ -318,10 +319,16 @@ G0 구현 ([mb-agent/src/index.rs](../crates/mb-agent/src/index.rs), [role.rs](.
   - `ask` (G4, **`--window` 필수**): 게이트가 `PolicyDecision::Held` 를 내고 이동 요청(`NavigationRequest` — POST body 포함)을 `BrowserState` 에 **보관**한다 (`held_navigation`). 이동은 시작하지 않는다. `AgentBrowser` 는 행동 직전 스냅샷을 들고 `approval_pending` 상태가 되고, mb-mcp `Worker` 는 그 tool 호출의 **응답 채널을 보관(park)** 한 채 창 패널에 승인 카드를 띄운다 — 에이전트 쪽에선 tool 호출이 그냥 오래 걸리는 것으로 보인다. 카드 답:
     - **Approve** → `BrowserState::resolve_held(true)` 가 보관한 요청을 **에이전트 출처로** 시작(리다이렉트 hop 도 계속 게이트) → settle → 원래 행동의 결과 관찰로 응답.
     - **Deny** → 거절 기억에 넣고 `approval_denied`.
+    - **보관과 카드는 늘 짝이다**(2026-12-23). 카드가 떠 있으면 보관은 그 하나뿐이고, 카드의 글은 보관한 이동에서 만든다. 그래서 답은 늘 카드에 보인 것에 대한 답이다.
+      - 카드가 떠 있는 동안 페이지가 다른 위험한 이동을 시작하면 **덮지 않고 버린다**. 전에는 나중 것이 보관을 덮어서, 카드는 `POST /signup` 인데 승인하면 다른 요청이 나가고 거절하면 다른 것이 거절 기억에 들어갔다. 카드가 뜨기 전, 같은 호출 안에서 둘이 나면 **나중 것을 묻는다**. 브라우저에서도 나중에 시작한 이동이 앞의 것을 대신하고, 자동 저장 다음에 나오는 제출이 이렇게 물음이 된다. 물을 것 없이 바로 가는 링크나 검색 폼도 마찬가지로 앞의 물음을 거둔다(떠난 페이지의 카드를 띄우지 않는다). 단, 순서보다 급이 먼저다(`FrameAddress::rank`): 페이지가 가는 것 > 새 탭(`_blank`, 없는 이름. 갈 창이 없어 페이지가 대신 간다) > 프레임으로 보내는 것(보내면서 하는 집계. 숨은 프레임은 문서를 안 싣고 페이지가 대신 간다). 그래서 제출이 뒤따르는 광고 창에 밀리지 않고, 누른 새 탭 링크가 집계나 프레임으로 가는 자동 저장에 밀리지 않는다. 거꾸로 페이지로 가는 자동 저장 뒤에 누른 새 탭 링크는 자동 저장에 밀리고, 프레임으로 가는 제출은 뒤따르는 새 탭 링크에 밀리고, 숨은 프레임으로 가는 링크나 검색 폼은 보내면서 하는 집계(물음거리)에 밀린다(누가 누른 것인지 안 가르므로). 새 탭 둘은 서로를 대신하지 않으므로 제출이 링크에 안 밀린다. 또 `submit` 처리기가 부른 이동은 그 제출보다 앞의 것이다(`BrowserState::order`. 처리기가 한 다른 일은 그대로 돈다). 프레임 안에서도 같은 규칙이고, 물을 것 없이 다른 프레임으로 가는 것은 둘 다 둔다. 누가 누른 것인지는 가리지 않는다. 처리기, `await` 뒤, `el.click()` 까지 따라가며 가르는 규칙은 빈틈이 끝없이 나와서 뺐다(리뷰 19·20차). 같은 행동의 다른 이동이 묻지도 않고 거절됐으면 승인한 결과에 `note:` 로 알린다. 물을 것 없이 이미 나간 이동은 뒤의 것이 바꾸지 못한다. 페이지가 가는 중이면 그 뒤의 물음거리는(에이전트의 `navigate` 도) 묻지 않고 버린다. 가는 중인 바로 그 요청을 한 번 더 내는 것만 알리지 않는다. 없어졌거나 다른 문서를 싣는 중인 프레임으로 보내는 것도 묻지 않고, 앞의 물음을 거두지도 않는다. 보관한 뒤에 그 문서나 프레임이 떠났으면 카드를 띄우기 직전에 버린다(`drop_stale_held`). 못 여는 링크(`tel:`, 앱 주소, 틀린 주소)는 프레임 안의 것도 브라우저처럼 페이지를 그대로 두고, 관찰의 `console:` 줄과 상태 문구로만 알린다(페이지가 가는 중이거나 `not sent: …` 가 떠 있으면 문구는 안 덮는다). `javascript:void(0)` 처럼 아무 일도 안 하는 것은 처리기를 단 단추라 말없이 두고, 할 일이 적힌 것은 여기서 안 돌므로 알린다(코드는 안 적는다). 전에는 페이지를 오류 페이지로 바꿔서, 같은 누름에서 나온 제출이 물음도 없이 사라졌다. 묻지 않은 것은 어느 쪽이든 안 보냈다고 알린다.
+      - **물을 수 있는 호출이 없을 때도 버린다**(`BrowserState::can_ask`): 호출과 호출 사이의 창 프레임, 화면 찍기, 거절한 뒤, 사람이 넘겨받은 동안, `--start-url` 을 여는 동안. (시작 페이지에서 안 보낸 것은 그 결과를 아무도 못 보므로 다음 결과에 붙인다.) 전에는 카드 없이 보관만 남고 결과는 성공으로 나갔다. 카드가 홀로 뜨는 것은 [탭](tabs.md#승인-카드는-탭에-붙는다)에서 만든다.
+      - 버린 이동은 거절이 아니라서 **기억하지 않는다**. 사람에게는 상태 문구 `not sent: …` 로, 에이전트에게는 다음 관찰의 `dialog: not sent "…"` 줄로 알린다. 쿼리에 폼 값이 실릴 수 있어 출처와 경로만 적고, 페이지가 되풀이해도 관찰 하나에 한 번이다. 카드에 떠 있는 바로 그 요청을 페이지가 한 번 더 보내는 것(`onclick` 의 `form.submit()` 과 기본 동작)은 같은 물음이라 알리지 않고, 나중에 나간 주소(승인했거나 사람이 직접 보냄)는 이 줄에서 뺀다.
+      - **승인한 이동이 내려앉은 페이지가 또 위험한 이동을 하면**(자동 제출) 카드가 이어서 뜨고 **같은 호출이 계속 기다린다**(`Waiting::Approval { follow_up: true }`). 새 카드는 방금 누른 Approve 자리에 뜨므로, 그려진 뒤 1초 동안 단추가 흐리고 아무 답도 안 받는다(`FOLLOW_UP_REST`). 두 번 누르기가 못 본 물음의 답이 되지 않게 하려는 것이다. 45초 `still_waiting` 은 새 카드가 떠도 다시 재지 않는다. 호출은 처음부터 기다리고 있었기 때문이다(`Parked.since`). 승인한 것이 나간 뒤 그 호출이 오류로 끝나면(이어서 뜬 카드를 거절함, 넘겨받음, 내려앉은 페이지의 요청이 전에 거절한 것임, 리다이렉트가 막힘) message 가 "앞서 승인한 행동은 실행됐다"고 덧붙인다. 승인한 것을 돌리다 엔진이 패닉하면 "이미 나갔을 수 있다"고 적는다. 에이전트가 통째로 안 된 줄 알고 다시 하지 않게 하려는 것이다.
+      - **`wait_for` 가 도는 동안** 페이지가 한 것은 그 `wait_for` 의 물음이 된다. 단, 기다리던 것이 그때 이미 있으면 성공으로 끝나고 물음은 버린다(호출이 끝났으니 물을 데가 없다). **답하면 `wait_for` 도 끝난다.** 결과는 기다리던 것이 있느냐로 정한다. 답하는 순간에 있었거나(카드가 떠 있는 동안 떴다) 승인한 이동이 내려앉은 뒤에 있으면 성공이고, 없으면 승인은 `wait_interrupted`, 거절은 `approval_denied` 다. 그 사이 막힌 이동은(승인한 것의 리다이렉트든 내려앉은 페이지가 스스로 한 것이든) 결과를 바꾸지 않고 정해진 문장의 `note: a navigation did not go through meanwhile …` 한 줄로만 알린다(어디로였는지는 페이지가 고른 말이라 안 적는다). 행동에서처럼, 막힌 것이 있으면 물음이 하나 더 있어도 거기서 끝낸다. 넘겨받은 것은 기다리던 것이 떴어도 사람이 한 말 그대로 끝난다("Done" 은 `taken_over`, "I won't do it" 은 `approval_denied`). 넘겨받은 동안 사람이 페이지를 바꿨을 수 있어서, 에이전트가 관찰을 보고 정한다. 승인 뒤 남은 시간을 이어서 기다리지는 않는다. 그러면 시간을 무엇부터 세는지, 도중에 떠나거나 멈추면 무엇을 알리는지, 재생이 언제 끝내는지를 모두 정해야 하는데, 에이전트가 `wait_for` 를 한 번 더 부르면 되는 일이다. 떴다가 답하기 전에 사라진 글이나, 승인한 페이지가 내려앉자마자 또 다른 데로 가면서 잠깐 보인 글은 모른다(`wait_interrupted`). 그 `wait_for` 뒤에 줄 서 있던 호출은 카드가 뜨는 순간 `approval_pending` 을 받는다.
     - **I'll do it myself** → 보관한 요청을 버리고(에이전트 출처로는 절대 실행 안 됨) 카드가 **"Your turn"** 으로 바뀐다. 에이전트의 호출은 **계속 park** 된 채 사람이 창에서 직접 한다(사람 입력은 게이트 밖). 사람이 **I'm done — hand back to the agent** 를 누르면 그 호출이 `taken_over`(지금 관찰 + 넘겨받은 뒤의 `changed:` + note)로, **I won't do it** 이면 `approval_denied` 로 답한다. 자세한 규칙은 [넘겨주기와 거절 영수증](#넘겨주기와-거절-영수증-보드-9). (2026-11-22 전에는 누르는 즉시 `taken_over` 로 끝났다.)
     - 기다리는 동안 들어온 다른 tool 호출은 줄 세우지 않고 `approval_pending`(넘겨받기면 `handoff_pending`) 으로 즉시 거절 — message 에 무슨 카드인지, hint 에 "기다리던 호출을 다시 하라".
     - **긴 대기 (G3b 실연결 후)**: park 는 45초(`PARK_REPLY_AFTER`)가 지나면 `still_waiting` 으로 먼저 답하고 카드는 그대로 둔다. 에이전트가 **같은 요청**(같은 tool·인자)을 다시 보내면 그 카드에 다시 붙는다(`Parked.reply` 교체). 클라이언트가 먼저 끊어도(응답 채널 닫힘) 마찬가지로 떼어 두기만 한다. 아무도 붙어 있지 않을 때 사람이 답하면 결과를 `unclaimed` 에 두고 **다음 같은 요청**에 돌려준다 — 다른 요청이 오면 버린다(에이전트가 넘어간 것, 페이지 변화는 다음 관찰에 보임). 창은 마감 시각에 깨우기 스레드를 걸어 아무도 창을 안 만져도 45초 답이 나가게 한다.
-    - 기다림 관련 코드(`approval_pending`·`handoff_pending`·`still_waiting`·`wait_timeout`)는 반복해도 "Stop repeating" 힌트로 바꾸지 않는다 — 다시 부르는 게 맞는 행동이므로.
+    - 기다림 관련 코드(`approval_pending`·`handoff_pending`·`still_waiting`·`wait_timeout`·`wait_interrupted`)는 반복해도 "Stop repeating" 힌트로 바꾸지 않는다 — 다시 부르는 게 맞는 행동이므로.
     - 리다이렉트 hop 은 로더 스레드에서 판정돼 물어볼 수 없으므로 `ask` 모드에서도 다른 origin hop 은 **거절** (`approval_denied`). 사람이 직접 따라가면 된다.
     - headless 에서 `ask` 는 CLI 가 거부한다. MCP elicitation(클라이언트 쪽 사람에게 질의)은 미구현 — 아래 열린 결정 4.
     - MCP 클라이언트의 tool 호출 타임아웃이 사람의 결정보다 짧으면 클라이언트 쪽이 먼저 포기한다 — 실측: Claude Code 의 HTTP 연결은 60초, stdio 는 G4 테스트에서 15분도 기다림. 그래서 위의 45초 `still_waiting` + 재부착.
@@ -344,7 +351,7 @@ G0 구현 ([mb-agent/src/index.rs](../crates/mb-agent/src/index.rs), [role.rs](.
 | 상황 | 처리 |
 |---|---|
 | 탭 여러 개 | 에이전트에게는 없음. 페이지는 항상 1개(사람 창 `mb-shell` 에만 있다 — [tabs.md](tabs.md)) |
-| `target=_blank` 링크 | 같은 페이지에서 이동 (지금도 `target` 은 무시됨). 관찰에 `opens_new_tab` 표시는 하지 않음 |
+| `target=_blank` 링크 | 같은 페이지에서 이동. 단 같은 호출에서 페이지가 가는 물음은 못 민다([정책 게이트](#정책-게이트)). 관찰에 `opens_new_tab` 표시는 하지 않음 |
 | `window.open` | shim: `null` 반환 + 관찰의 `dialogs` 에 기록 |
 | `alert` / `confirm` / `prompt` | shim (G1): 블로킹 없이 즉시 반환 — `alert` → undefined, `confirm` → **false** (안전한 쪽), `prompt` → null. 호출 내용은 관찰의 `dialogs` 에 기록 (untrusted) |
 | 다운로드 (HTML 이 아닌 응답) | 이동 에러로 처리 (기존 `unexpected content type` 경로) |
@@ -466,6 +473,7 @@ G0 구현 ([mb-agent/src/index.rs](../crates/mb-agent/src/index.rs), [role.rs](.
   - 왜 성공(관찰)이 아니라 에러 코드인가: 에이전트가 부른 "click e29" 는 **실행되지 않았다**. 사람이 다른 방식으로(다른 값으로, 다른 버튼으로) 했을 수 있다. 성공으로 돌려주면 에이전트가 "내 클릭이 먹혔다" 로 읽는다. 코드로 먼저 알리고, 관찰은 "지금 페이지에서 이어 가라" 의 근거.
   - message: "The person watching did this step themselves in the browser window and handed control back. The observation below is the page now; `changed:` says what changed while they had it." hint: "Don't repeat the action: the person already did it. Read the observation and continue from the page as it is now."
 - **I won't do it** (`Answer::WontDo`) — 시안엔 없는 취소 경로. 사람이 넘겨받고 보니 안 하는 게 맞다고 판단한 경우. `finish_take_over(false)` 관찰 + note `the person took this step over, then chose not to do it` 를 **`approval_denied`** 로(`ToolError::NotDone`). 거절이므로 거절 기억에 남고 **거절 영수증**을 남긴다. 사람이 중간에 뭔가 바꿨다면 `changed:` 에 보인다.
+- **`changed:` 의 기준**: 넘겨받은 때. 단, 그 호출에서 이미 문서가 바뀌었으면(승인 뒤 이어서 뜬 카드, `wait_for` 중에 사람이 옮긴 페이지) 호출이 시작한 때다. 에이전트가 아는 문서가 그것이라 id 가 바뀌었다고 알려야 하기 때문이다.
 - **거절인가?** (원래 G4 결정 "Do it myself 는 거절 기억에 포함", 2026-11-14 을 고침):
   - 사람이 쥐고 있는 동안은 거절 기억에 있다 — 하지만 그 사이 에이전트 호출은 어차피 `handoff_pending` 이라 실질적 의미는 없다.
   - **넘겨주면 잊는다**(`forget_denial`). 넘겨주기 = "내가 했다" 지 "하지 마" 가 아니다. 거절 키는 (POST, 정확한 대상 URL) / (이동, 대상 origin) 이라, 남겨 두면 같은 폼으로 **두 번째 항목을 추가**하는 정당한 행동이 세션 끝까지 묻지도 않고 `approval_denied` 가 된다(그리고 사람이 풀 방법이 없다 — 영수증도 없으니). 잊으면 다음 시도는 Ask 모드에서 **다시 카드로** 물으므로 사람이 계속 결정권을 가진다.
@@ -772,6 +780,8 @@ G5 를 셋으로 나눈다: **G5a** 세션 로그 + `mb-mcp replay`(결정적 �
 {"type":"step","n":3,"tool":"click","args":{"id":"e21"},
  "target":{"role":"button","name":"Sign up","nth":0},                 // id 인자가 있으면: 행동 직전 그 요소
  "resolved_by":"person_approved",                                    // 사람이 끼어든 단계만
+ "approved_before":1,                                                // 같은 호출에서 앞서 승인한 카드가 있을 때만: 그 수
+ "asked":["POST http://localhost:8765/pay"],                         // `wait_for` 의 카드가 물은 것(출처와 경로만)
  "person_moved":false,                                               // 이 단계 전에 사람이 창에서 페이지를 바꿈
  "result":{"ok":true,"url":"http://127.0.0.1:8765/welcome","title":"Welcome",
            "elements":["link \"Back\"","textbox \"Email\" = \"dev＠example.test\"","textbox \"Password\" = <6 chars>"]}}
@@ -797,7 +807,7 @@ LLM 없이 로그의 단계를 그대로 다시 실행하고, 각 단계 후 결
 - **환경**: headless, 가상 시계, 헤더의 viewport·seed·allow_origins. 페이지는 기록 때와 같은 서버(URL)를 다시 연다 — 재생은 *브라우저·페이지가 그대로인지* 를 보는 도구라서 서버를 흉내 내지 않는다.
 - **요소 찾기**: 단계마다 먼저 전체 관찰(ID 발급)을 하고, 기록된 `id` 가 지금 같은 role·이름이면 그대로, 아니면 `target` 의 role·이름·`nth` 로 찾은 요소의 id 로 바꿔 실행. 못 찾으면 그 단계가 회귀 지점 ("target `button "Sign up"` not found").
 - **사람이 끼어든 단계**:
-  - 승인: `resolved_by` 대로 재현 (`person_approved` → 승인, `person_denied`/`person_took_over` → 거절). 재생기는 ask 모드로 돌며 보류된 행동을 기록대로 판정한다.
+  - 승인: `resolved_by` 대로 재현 (`person_approved` → 승인, `person_denied`/`person_took_over` → 거절). 승인했지만 그때는 이미 나갈 수 없던 것(페이지가 다른 데로 가는 중이거나 프레임이 사라짐, `person_approved_not_sent`)은 멈춘다(`NEEDS_PERSON`). 얼마나 늦었는지가 기록에 없어서, 재생이 승인하면 창에서 안 나간 요청이 나갈 수 있기 때문이다. `approved_before` 가 있으면 그만큼 먼저 승인한다. `wait_for` 는 기록에서 물은 것(`asked`)만 묻고 나머지는 버리며 재생한다(`set_asks_only`). 창에서는 호출 사이에 버려진 것이, 호출 중에만 시계가 가는 재생에서는 그 `wait_for` 안에서 터지기 때문이다. 다른 행동 안에서 터지면 전처럼 "now needs approval" 로 멈춘다(그 행동이 새로 물은 것과 못 가린다). 사람이 답한 `wait_for` 는 그대로 해 보되, 결과가 다르면 회귀(exit 1)가 아니라 `NEEDS_PERSON` 으로 멈춘다. 카드가 떠 있는 동안 페이지는 계속 갔고 그것이 바로 `wait_for` 가 기다리는 것인데, 얼마나 갔는지는 기록에 없기 때문이다(시간을 적어도 페이지가 실리는 진짜 시간은 재생의 시계와 맞지 않는다). 시작 페이지가 열리면서 물은 것은 창에서처럼 버린다(`open_start_page`). 재생기는 ask 모드로 돌며 보류된 행동을 기록대로 판정한다.
   - 비밀번호 칸 입력(`<redacted>`)은 **실제로 입력됐던 단계만** `--secret` 을 요구한다: 에이전트가 직접 친 경우(기록이 성공) 또는 사람이 채운 경우(`person_filled`). 기록이 `handoff_required` 로 끝난 단계는 그대로 실행해 다시 `handoff_required` 가 나오는지만 본다.
   - 비밀번호 넘겨받기: 값은 로그에 없으므로 `--secret "Password=…"`(접근 이름=값) 로 받는다. 재생기가 **사람 경로**(`from_agent=false` 합성 입력)로 그 칸을 눌러 입력한다 — 에이전트 경로로 비밀번호를 치는 우회가 아니라 "기록 속 사람" 을 재현하는 것. 없으면 그 단계에서 멈추고 무엇을 넘겨야 하는지 알려 준다 (exit 3).
   - `person_moved: true` 인 단계: 사람이 창에서 한 일은 기록에 없어 재현할 수 없다 → 그 단계에서 멈추고 보고 (exit 3).

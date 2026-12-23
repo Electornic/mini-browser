@@ -86,7 +86,7 @@ pub(super) type DetailsToggles = Rc<RefCell<Vec<(u32, bool)>>>;
 
 /// Most queued actions kept per drain — a page clicking links in a loop
 /// can't grow the queue without end (Robustness 2).
-const MAX_QUEUED: usize = 64;
+pub(crate) const MAX_QUEUED: usize = 64;
 
 const LINK: u32 = 1;
 const SUBMIT: u32 = 2;
