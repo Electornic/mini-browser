@@ -78,6 +78,7 @@ fn site(home: String) -> Site {
                     let page = sending_itself(if path == "/late" { 5_000 } else { 0 });
                     page.replace("OTHER", &other).replace("<p>Thanks</p>", done)
                 }
+                "/links" => "<html><body><a href='tel:0212345678'>Call</a></body></html>".into(),
                 "/other" => "<html><body><p>Working</p><button>Other</button></body></html>".into(),
                 _ => "<html><body><p>Arrived</p></body></html>".into(),
             };
@@ -1584,13 +1585,56 @@ fn a_link_that_cannot_open_changes_nothing() {
             assert!(said.starts_with("ok"), "{link} {home}: {said}");
             assert_eq!(site.posts().len(), 1, "{link} {home}");
         }
-        // On its own: the page is still there, and the agent hears of it.
-        let site = site(format!("<html><body>{link}</body></html>"));
-        let mut worker = open(&site, None, false);
-        let said = text(click(&mut worker, "\"x\"").try_recv().unwrap());
-        assert!(
-            said.contains("link failed: `") && said.contains("\"x\""),
-            "{link}: {said}"
+    }
+}
+
+#[test]
+fn a_link_that_cannot_open_is_told() {
+    // (the page, what is pressed, what the agent hears, the status)
+    for (home, press, said, status) in [
+        (
+            "<a href='kakaotalk://open'>Go</a>",
+            "Go",
+            "link failed: `kakaotalk:` addresses don't open here",
+            "link failed",
+        ),
+        (
+            "<a href='https://exa mple.com/'>Go</a>",
+            "Go",
+            "link failed: not a valid address",
+            "link failed",
+        ),
+        (
+            "<iframe src='/links'></iframe>",
+            "Call",
+            "link failed: `tel:` addresses don't open here",
+            "link failed",
+        ),
+        // A button in all but name: its handler did the work.
+        ("<a href='javascript:void(0)'>Go</a>", "Go", "", "loaded"),
+        (
+            "<form id=f action='/slow'></form><a href='tel:1' onclick=\"send('f')\">Go</a>",
+            "Go",
+            "link failed: `tel:`",
+            "loading…",
+        ),
+    ] {
+        let site = site(format!("<html><body>{SEND}{home}</body></html>"));
+        let (template, _, _) = worker_logging(&serve_page(), mb_agent::ApproveMode::Ask, None);
+        let mut options = template.options().clone();
+        options.agent.clock = mb_agent::ClockMode::System;
+        options.agent.settle_timeout = Duration::from_millis(600);
+        let mut worker = Worker::new(options);
+        let url = format!("{}/", site.base);
+        worker.process(&Request::Navigate { url });
+        let mut reply = click(&mut worker, &format!("{press:?}"));
+        let heard = text(reply.try_recv().unwrap());
+        assert!(heard.contains(said), "{home}: {heard}");
+        assert_eq!(
+            heard.contains("failed"),
+            !said.is_empty(),
+            "{home}: {heard}"
         );
+        assert_eq!(worker.browser().state().status_text, status, "{home}");
     }
 }

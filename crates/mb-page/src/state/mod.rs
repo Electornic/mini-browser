@@ -323,6 +323,9 @@ pub struct BrowserState {
     frame_aim: frames::Aim,
     // Navigations frames asked for, on their way to the page's gate.
     frame_navigations: Vec<frames::FrameNavigation>,
+    // Links of a frame's document that didn't open, for the page to tell of
+    // (`hear_unopened`).
+    unopened: Vec<(&'static str, String)>,
     // A frame's document: input reached it, so it has the page API.
     awake: bool,
 }
@@ -353,8 +356,9 @@ struct HeldNavigation {
 
 // The status line about something nobody could be asked about.
 fn not_sent(what: &str) -> String {
-    format!("not sent: {what}")
+    format!("{NOT_SENT}{what}")
 }
+const NOT_SENT: &str = "not sent: ";
 
 // What a navigation worker sends back: the load outcome plus the policy
 // decisions it made on redirect hops.
@@ -613,6 +617,7 @@ impl BrowserState {
             embedding,
             frame_aim: frames::Aim::default(),
             frame_navigations: Vec::new(),
+            unopened: Vec::new(),
             awake: false,
         };
         // The first page seen on construction also runs its scripts so the

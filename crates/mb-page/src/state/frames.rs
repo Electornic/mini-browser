@@ -369,7 +369,7 @@ impl BrowserState {
                 .frame_wants_input(slot.node)
                 .then(|| self.frame_input(slot.node, input));
             let clocks = (self.frame_index, self.frame_caret_clock);
-            let mut asked = Vec::new();
+            let (mut asked, mut unopened) = (Vec::new(), Vec::new());
             if let Some(frame) = self.frames.by_node.get_mut(&slot.node)
                 && let Some(page) = &mut frame.page
             {
@@ -379,8 +379,10 @@ impl BrowserState {
                 (page.frame_index, page.frame_caret_clock) = clocks;
                 frame.commands = page.run_as_frame(slot, input.as_ref());
                 asked = std::mem::take(&mut page.frame_navigations);
+                unopened = std::mem::take(&mut page.unopened);
             }
             self.hear_from_frame(slot.node, asked);
+            self.hear_unopened(unopened);
         }
         if !self.is_embedded() {
             for event in self.frames.budget.hop_events.take() {

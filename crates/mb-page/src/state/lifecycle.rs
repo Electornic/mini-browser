@@ -173,25 +173,51 @@ impl BrowserState {
         self.start_navigation(to, GatedKind::Navigate, url, request, "link failed");
     }
 
-    fn resolve_or_report(&mut self, href: &str, error_title: &str) -> Option<net::Url> {
+    fn resolve_or_report(&mut self, href: &str, error_title: &'static str) -> Option<net::Url> {
         match self.resolve_href(href) {
             Ok(url) => Some(url),
             Err(error) => {
                 eprintln!("{error}");
-                // `javascript:`, `tel:`, an app's scheme …: as in a browser
-                // the page stays, and with it whatever else it is up to.
-                // (Only the scheme is told: the rest may hold what was typed.)
-                let scheme = href.split_once(':').map(|(scheme, _)| scheme.trim());
-                let what = match scheme {
-                    Some(scheme) if scheme.len() < 40 && !scheme.contains(['/', '?', '#']) => {
-                        format!("`{scheme}:` addresses don't open here")
-                    }
-                    _ => "not an address that opens here".into(),
-                };
-                self.js
-                    .report_console_error(format!("{error_title}: {what}"));
-                self.set_status(error_title, crate::palette::Tone::Stop);
+                // As in a browser the page stays, and with it whatever else
+                // it is up to.
+                self.tell_unopened(error_title, href);
                 None
+            }
+        }
+    }
+
+    // `href` doesn't open here: `tel:`, an app's scheme, a wrong address.
+    fn tell_unopened(&mut self, error_title: &'static str, href: &str) {
+        // (Only the scheme is told: the rest may hold what was typed.)
+        let scheme = href.split_once(':').map(|(scheme, _)| scheme.trim());
+        let what = match scheme.map(str::to_ascii_lowercase).as_deref() {
+            // `javascript:void(0)`: a button, whose handler did its work.
+            Some("javascript") => return,
+            Some(scheme)
+                if scheme.len() < 40
+                    && !matches!(scheme, "http" | "https")
+                    && !scheme.contains(['/', '?', '#']) =>
+            {
+                format!("`{scheme}:` addresses don't open here")
+            }
+            _ => "not a valid address".into(),
+        };
+        self.hear_unopened(vec![(error_title, what)]);
+    }
+
+    /// Links that didn't open, of this document or a frame of it: the page
+    /// tells the agent and the person.
+    pub(super) fn hear_unopened(&mut self, links: Vec<(&'static str, String)>) {
+        if self.is_embedded() {
+            self.unopened.extend(links);
+            return;
+        }
+        for (error_title, what) in links {
+            self.js
+                .report_console_error(format!("{error_title}: {what}"));
+            // (`loading…` and what wasn't sent matter more.)
+            if self.pending_navigation.is_none() && !self.status_text.starts_with(super::NOT_SENT) {
+                self.set_status(error_title, crate::palette::Tone::Stop);
             }
         }
     }
