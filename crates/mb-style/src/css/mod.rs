@@ -14,7 +14,7 @@ use declaration::parse_declaration_block;
 pub use declaration::{MAX_VAR_NESTING, parse_property_value};
 mod error;
 mod font_face;
-pub use font_face::{FontFace, FontFaceRule, FontFaceStyle, FontSource};
+pub use font_face::{FontFace, FontFaceRule, FontFaceStyle, FontSource, is_data_url};
 mod gradient;
 mod grid;
 pub mod hover_reach;

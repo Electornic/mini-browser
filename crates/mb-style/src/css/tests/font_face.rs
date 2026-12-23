@@ -109,6 +109,13 @@ fn a_font_face_rule_lists_where_its_font_may_be() {
             "d",
         ),
         ("src: url(a.ttf); src: none", "a.ttf"),
+        // One with nothing the engine can use is as good as none.
+        (
+            "src: url(a) format('truetype'); src: url(a.woff2) format('woff2'), url(a.eot?#iefix)",
+            "a truetype",
+        ),
+        ("src: local(a); src: url(a.woff2)", "local a"),
+        ("src: url(a.eot); src: url(a.woff2)", "a.woff2"),
         ("src: url(a.ttf) ,", "a.ttf"),
     ] {
         assert_eq!(sources(src), listed, "{src}");

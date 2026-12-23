@@ -120,7 +120,7 @@
 
 `@font-face` 를 글에서 찾던 것을 CSS 파서가 읽게 했다(`css::FontFaceRule` — 이름·굵기·모양·`src` 목록·든 `@media`). 그래서 주석 안의 규칙은 안 세고, 맞지 않는 `@media`(`<link media=print>`)와 `@supports` 의 규칙은 안 받는다. 고르고 받는 일은 `mb-page` `fonts.rs` 하나다.
 
-- **무엇을 묻나**(`is_readable`): `format()` 이나 확장자가 `ttf`·`otf`·모음(`ttc`)인 것. 둘 다 말이 없으면 Chrome 처럼 묻는다. `woff2`·`woff`·`eot`·`svg` 는 안 묻는다. `src` 의 차례대로 보고, 못 받았거나 글꼴이 아니면 다음 것으로 간다.
+- **무엇을 묻나**(`FontSource::is_readable`): `format()` 이나 확장자가 `ttf`·`otf`·모음(`ttc`)인 것. 둘 다 말이 없으면 Chrome 처럼 묻는다. `woff2`·`woff`·`eot`·`svg` 는 안 묻는다. `src` 의 차례대로 보고, 못 받았거나 글꼴이 아니면 다음 것으로 간다. `src` 가 여럿이면 쓸 수 있는 것이 든 마지막 목록이다: `src:url(a.ttf); src:url(a.woff2)` 는 `ttf` 를 받는다.
 - **`local()`**: 기계에 있으면 파일을 안 묻고 그것을 쓴다(`font_system::local_font`). CSS 는 글꼴의 전체 이름이나 PostScript 이름으로 찾는데 글꼴 DB 에는 뒤의 것만 있다. 빈칸과 `-` 를 빼고 견주고, 묶음 이름은 그 보통 글꼴로 친다. `Arial Bold`(PostScript 이름은 `Arial-BoldMT`)처럼 다르면 못 찾고 파일을 묻는다. 기계 글꼴을 안 쓰는 브라우저(`system_fonts` 꺼짐)는 `local()` 을 없는 것으로 친다.
 - **처음부터 있던 규칙**: 이동할 때 `<style>` 과 `<link>` 를 문서 차례로 읽어 받는다. 첫 스크립트가 이미 그 글꼴로 잰다. `<style>` 의 상대 주소는 문서를 받은 주소로 풀고, `pushState` 로 주소가 바뀌어도 그대로다(`FontFiles::document`).
 - **스크립트가 더한 규칙**: 배치가 시트 목록을 새로 읽으면 그 프레임이 새 파일만 묻는다(`state/fonts.rs` `load_added_fonts`). 배치보다 먼저 시트를 읽으면 안 된다: 부분 배치가 옛 시트의 `@media` 결과와 견줘서 모두 전체 배치가 된다(#91 리뷰). 에이전트·시험·probe 는 그 프레임에서 기다리고, 창은 그대로 그리다가 글꼴이 오면 깨어나 다시 배치한다. `@media` 가 켜지고 꺼지는 것도 같은 길이다. 한 번 물은 주소는 못 받은 것까지 문서와 함께 기억해서(`font_files`) 뒤로 가도 다시 안 묻는다.

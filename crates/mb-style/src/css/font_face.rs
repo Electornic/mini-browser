@@ -40,6 +40,47 @@ pub enum FontSource {
     Url { url: String, format: Option<String> },
 }
 
+impl FontSource {
+    /// Whether the engine would ask for its file: a TrueType or OpenType one
+    /// by its `format()` or its extension. One that says neither is asked for
+    /// too, as in Chrome. Nothing here unpacks a `woff` or a `woff2` (step 6).
+    pub fn is_readable(&self) -> bool {
+        let FontSource::Url { url, format } = self else {
+            return false;
+        };
+        let url = url.trim();
+        let kind = if is_data_url(url) {
+            // `data:font/ttf;base64,…`
+            url[5..].split([';', ',']).next().unwrap_or("")
+        } else {
+            let path = url.split(['?', '#']).next().unwrap_or(url);
+            let file = path.rsplit('/').next().unwrap_or(path);
+            file.rsplit_once('.').map_or("", |(_, extension)| extension)
+        };
+        let kind = kind.to_ascii_lowercase();
+        if ["ttf", "otf", "ttc", "otc"].contains(&kind.as_str()) {
+            return true;
+        }
+        match format.as_deref() {
+            // `truetype-variations` is an old way to say it.
+            Some(format) => ["truetype", "opentype", "collection"]
+                .contains(&format.trim_end_matches("-variations")),
+            None => !["woff", "eot", "fontobject", "svg"]
+                .iter()
+                .any(|other| kind.contains(other)),
+        }
+    }
+
+    fn is_usable(&self) -> bool {
+        matches!(self, FontSource::Local(_)) || self.is_readable()
+    }
+}
+
+pub fn is_data_url(url: &str) -> bool {
+    url.get(..5)
+        .is_some_and(|s| s.eq_ignore_ascii_case("data:"))
+}
+
 /// An `@font-face` rule with a name.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FontFaceRule {
@@ -106,7 +147,16 @@ impl<'i> cssparser::DeclarationParser<'i> for Descriptors {
             "font-family" => self.family = Some(input.parse_entirely(family)?),
             "font-weight" => self.weight = Some(input.parse_entirely(weight)?),
             "font-style" => self.style = input.parse_entirely(style)?,
-            "src" => self.sources = sources(input)?,
+            "src" => {
+                // To a browser that can use none of a list, it is no `src`
+                // (CSS Fonts 4 §4.3.1). Without another one it is kept, to
+                // tell what the page wanted.
+                let sources = sources(input)?;
+                let usable = |list: &[FontSource]| list.iter().any(FontSource::is_usable);
+                if usable(&sources) || !usable(&self.sources) {
+                    self.sources = sources;
+                }
+            }
             _ => while input.next().is_ok() {},
         }
         Ok(())

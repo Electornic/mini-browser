@@ -11,7 +11,6 @@ use std::{collections::BTreeMap, fmt::Write as _};
 use mb_page::{
     css::{self, FontSource, Value},
     dom::NodeType,
-    fonts::is_readable,
     style::StyledNode,
 };
 
@@ -50,7 +49,7 @@ pub fn faces(css: &str, sheet: Sheet) -> Vec<Face> {
         family: rule.face.family.clone(),
         sheet,
         asked: rule.sources.iter().find_map(|source| match source {
-            FontSource::Url { url, .. } if is_readable(source) => Some(url.clone()),
+            FontSource::Url { url, .. } if source.is_readable() => Some(url.clone()),
             _ => None,
         }),
         sources: rule.sources.iter().map(kind).collect(),

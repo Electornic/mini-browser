@@ -75,9 +75,9 @@ pub(crate) fn rules_of<'a>(
             .iter()
             .filter_map(|source| match source {
                 FontSource::Local(name) => Some(Source::Local(name.clone())),
-                FontSource::Url { url, .. } => {
-                    is_readable(source).then(|| absolute(url.trim(), base).map(Source::File))?
-                }
+                FontSource::Url { url, .. } => source
+                    .is_readable()
+                    .then(|| absolute(url.trim(), base).map(Source::File))?,
             })
             .take(MAX_SOURCES)
             .collect(),
@@ -85,7 +85,7 @@ pub(crate) fn rules_of<'a>(
 }
 
 fn absolute(url: &str, base: Option<&Url>) -> Option<String> {
-    if is_data(url) {
+    if css::is_data_url(url) {
         return Some(url.to_string());
     }
     // `font.ttf#name` is the same file.
@@ -95,43 +95,6 @@ fn absolute(url: &str, base: Option<&Url>) -> Option<String> {
         None => Url::parse(url),
     };
     Some(url.ok()?.to_string())
-}
-
-fn is_data(url: &str) -> bool {
-    url.get(..5)
-        .is_some_and(|s| s.eq_ignore_ascii_case("data:"))
-}
-
-/// Whether the engine would ask for the file of `source`: a TrueType or
-/// OpenType one by its `format()` or its extension. One that says neither is
-/// asked for too, as in Chrome. Nothing here unpacks a `woff` or a `woff2`
-/// (step 6).
-pub fn is_readable(source: &FontSource) -> bool {
-    let FontSource::Url { url, format } = source else {
-        return false;
-    };
-    let url = url.trim();
-    let kind = if is_data(url) {
-        // `data:font/ttf;base64,…`
-        url[5..].split([';', ',']).next().unwrap_or("")
-    } else {
-        let path = url.split(['?', '#']).next().unwrap_or(url);
-        let file = path.rsplit('/').next().unwrap_or(path);
-        file.rsplit_once('.').map_or("", |(_, extension)| extension)
-    };
-    let kind = kind.to_ascii_lowercase();
-    if ["ttf", "otf", "ttc", "otc"].contains(&kind.as_str()) {
-        return true;
-    }
-    match format.as_deref() {
-        // `truetype-variations` is an old way to say it.
-        Some(format) => {
-            ["truetype", "opentype", "collection"].contains(&format.trim_end_matches("-variations"))
-        }
-        None => !["woff", "eot", "fontobject", "svg"]
-            .iter()
-            .any(|other| kind.contains(other)),
-    }
 }
 
 /// The font of each rule, as far as `files` has it: a rule tries its sources
@@ -169,7 +132,7 @@ pub(crate) fn choose(
 
 /// The font file at `url`.
 pub(crate) fn fetch(url: &str) -> Fetched {
-    let data = if is_data(url) {
+    let data = if css::is_data_url(url) {
         mb_dom::resource::data_url_bytes(url)?
     } else {
         let url = Url::parse(url).ok()?;
