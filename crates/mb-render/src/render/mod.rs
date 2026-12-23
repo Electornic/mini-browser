@@ -498,6 +498,8 @@ impl CornerRadii {
 pub struct TextCommand {
     pub text: String,
     pub x: f32,
+    // Top of the first glyph row, which is 1.2 font sizes tall whatever the
+    // CSS line height; the glyphs are centred in it (`raster::half_leading`).
     pub y: f32,
     pub color: Color,
     pub font_size: f32,

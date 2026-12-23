@@ -46,6 +46,7 @@
 
 ### Font System
 - `font_system::shared_font_system()` 가 `None` 이면 unit test 환경 — `font_size * 0.75` fallback 으로 토이 측정.
+- **`TextCommand::y` 는 글자 상자가 아니라 글자 줄의 위다.** 글자 줄은 CSS 줄 높이와 상관없이 글자 크기의 1.2배고 cosmic-text 가 글자를 그 가운데에 놓는다. 한 줄을 가운데에 놓을 때는 `half_leading(높이, 글자 크기)` 을 쓴다 — 줄이 글자보다 낮으면 음수이고, 0 에서 자르면 글자가 내려온다. 글자 크기만 한 네모(캐럿)를 같은 줄에 놓을 때는 `em_box_inset` 을 더한다.
 - `install_fonts()` 가 SwashCache 도 같이 재생성 — 글리프 캐시 키가 FontSystem 의 font id 에 의존하므로.
 - **글꼴은 프로세스에 한 벌이다.** `BrowserState::sync_fonts`(`state/fonts.rs`)가 제 페이지의 글꼴을 넣는다: 문서가 내려앉을 때 스크립트보다 먼저, 그리고 프레임을 시작할 때마다(다른 `BrowserState` 가 바꿔 놓았을 수 있다). 프레임이 뷰를 지은 뒤에 문서가 바뀌면(갈 수 없는 링크의 오류 페이지) 글꼴도 바뀐 것이므로 `run_frame` 이 새 문서의 뷰를 다시 짓는다. `set_system_fonts` 를 켠 브라우저만 — 기본은 꺼짐이고, 결정성 시험과 `mb-mcp` 재생이 글꼴 없는 배치에 기댄다. 매 프레임 묻는 것은 열쇠(`font_set_key`) 비교 하나다. `font_data` 를 문서 중간에 바꾸면 `font_set` 도 비울 것. 뷰 캐시와 창의 픽셀(`Canvas`)은 저마다 `fonts_key` 를 들고 있어 글꼴이 바뀌면 버린다. `BrowserState::new` 는 켜기 전에 문서의 스크립트를 돌리므로, 글꼴이 필요한 문서를 거기 바로 넘기려면 먼저 `install_fonts` 를 부른다.
 - 웹 글꼴은 아직 이름으로는 안 쓰인다. 기본 글꼴에 없는 글자나 굵기일 때와 파일의 안쪽 이름이 cosmic-text 의 기본·대체 이름("Open Sans"·"Noto Sans Mono" 등)일 때만 쓰인다 — 뒤의 경우는 그 페이지 글자가 전부 바뀐다([font-family.md](../font-family.md)).

@@ -155,11 +155,11 @@ fn caret_row_matches_the_value_row() {
         .find(|t| t.text == "abc")
         .expect("the value paints");
     let caret = b.ime_request().cursor.expect("a caret rect");
+    // `text.y` is the top of a glyph row 1.2 font sizes tall.
+    let (caret, row) = (caret.y + caret.height / 2.0, text.y + 12.0);
     assert!(
-        (caret.y - text.y).abs() <= 2.0,
-        "caret y {} vs text y {}",
-        caret.y,
-        text.y
+        (caret - row).abs() < 0.01,
+        "caret middle {caret} vs row middle {row}"
     );
 }
 
@@ -277,9 +277,9 @@ fn button_inputs_center_their_labels() {
         label.x
     );
     // The display list is in window coordinates: the page starts below
-    // the chrome strip.
+    // the chrome strip. A 20px label is a glyph row 24px tall.
     assert!(
-        (label.y - CHROME_HEIGHT - (sy + (sh - 20.0) / 2.0)).abs() < 1.0,
+        (label.y - CHROME_HEIGHT - (sy + (sh - 24.0) / 2.0)).abs() < 1.0,
         "vertically centred: {} in {sy}+{sh}",
         label.y - CHROME_HEIGHT
     );
