@@ -23,6 +23,15 @@
 //    the pressed and released elements. No click when the release is off
 //    the page (over the chrome, or no pointer).
 //
+// Whose events they are (the policy gate's person scope, `js/dispatch.rs`)
+// goes by the cause, not the frame: a person's press and release, and the
+// focus and click they bring, are the person's. Steps 1–3 are nobody's
+// act, in a person's frame too — a page makes a boundary event by putting
+// an element under a pointer that rests (and the watch window's pointer is
+// the agent's last one while the person's mouse is still), and passing
+// over a page isn't an answer to it. What they start is asked about like
+// anything a script starts.
+//
 // Only the page area: the chrome's buttons act on the press, in
 // `apply_input`, as before. The pointer state belongs to one document —
 // `document_generation` changes drop it (NodeIds are per document).
@@ -266,6 +275,9 @@ impl BrowserState {
         self.pointer.target = target;
         self.pointer.position = point;
 
+        // From here on the person's own act, in a person's frame.
+        self.js.set_person_input(!input.from_agent);
+
         // 4. Press.
         if input.left_mouse_pressed {
             match (target, point) {
@@ -314,6 +326,7 @@ impl BrowserState {
                 }
             }
         }
+        self.js.set_person_input(false);
     }
 
     /// Still in this document's tree.

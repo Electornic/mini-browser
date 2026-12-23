@@ -866,12 +866,14 @@ impl BrowserState {
                 input.mouse_position,
             )
         };
-        self.js.set_person_input(!input.from_agent);
         if !hold_hover {
             let hit_path = hover_hit.as_ref().map(|hit| hit.path.clone());
             let in_frame = self.frame_aim.pointer.map(|frame| {
                 if input.left_mouse_pressed {
+                    // (The press moves the page's focus: the person's.)
+                    self.js.set_person_input(!input.from_agent);
                     self.set_focus(Some(frame), FocusCause::Pointer);
+                    self.js.set_person_input(false);
                 }
                 input::WindowInput {
                     left_mouse_pressed: false,
@@ -910,7 +912,6 @@ impl BrowserState {
             self.hovered_node = hovered;
         }
 
-        self.js.set_person_input(false);
         self.update_frames(&document_view, input);
         // The frame's one drain (after input, timers and rAF).
         self.drain_activation_queue();
@@ -1162,10 +1163,11 @@ impl BrowserState {
     /// Run the navigations and submissions activation queued (compat
     /// round 5 1a(b)) — once per frame and at the end of
     /// `install_document`. Each goes through the policy gate as the
-    /// person's only when it was queued while a person's input event was
-    /// being dispatched; anything a timer, rAF, a top-level script or the
-    /// agent caused is the agent's (`from_agent`). A submit handler can
-    /// queue more, so a few rounds.
+    /// person's only when it was queued while an event a person's press,
+    /// release or key caused was being dispatched; anything a timer, rAF, a
+    /// top-level script, a passing pointer or the agent caused is the
+    /// agent's (`from_agent`). A submit handler can queue more, so a few
+    /// rounds.
     pub(super) fn drain_activation_queue(&mut self) {
         for _ in 0..8 {
             let queued = self.js.take_queued_actions();
