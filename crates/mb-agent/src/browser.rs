@@ -1152,14 +1152,16 @@ impl AgentBrowser {
         let met = self.holds(&call);
         self.state.take_policy_events();
         self.state.resolve_held(approve);
+        let mut events = self.state.take_policy_events();
+        // (Before the page runs on: in Auto what it sends is approved, too.)
+        self.approval_went_out = events
+            .iter()
+            .any(|e| e.decision == PolicyDecision::Approved);
         // (A refusal ends the call: it asks nothing more.)
         self.state.can_ask = approve;
         self.settle();
         self.state.can_ask = false;
-        let mut events = self.state.take_policy_events();
-        self.approval_went_out = events
-            .iter()
-            .any(|e| e.decision == PolicyDecision::Approved);
+        events.extend(self.state.take_policy_events());
         let kept_back = events.iter().any(|e| {
             matches!(
                 e.decision,

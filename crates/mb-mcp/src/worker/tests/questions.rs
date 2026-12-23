@@ -1064,3 +1064,31 @@ fn a_call_that_came_before_does_not_lose_an_answer() {
     let said = text(reply.try_recv().unwrap());
     assert!(said.starts_with("wait_interrupted"), "{said}");
 }
+
+#[test]
+fn an_approval_that_could_not_go_out_is_not_said_to_have_run() {
+    // While the card is up the person switches to Auto, and the page starts
+    // for a slow page of its own site that sends itself on.
+    let site = site(format!(
+        "<html><body>{SEND}<form id=f method=post action='/signup'><button>Sign up</button></form>\
+         <form id=n action='/slow-on'></form><script>\
+         document.getElementById('f').addEventListener('submit', function () {{\
+         setTimeout(function () {{ send('n'); }}, 400); }});</script></body></html>"
+    ));
+    let path = log_file("auto-not-sent");
+    let mut worker = open(&site, Some(path.clone()), false);
+    let mut reply = click(&mut worker, "Sign up");
+    assert_eq!(card(&mut worker, &site), "POST /signup");
+    worker.set_approve_mode(mb_agent::ApproveMode::Auto);
+    while !worker.browser().state().has_pending_navigation() {
+        frames(&mut worker, 5, |_| false);
+    }
+    worker.answer(Answer::Approve);
+    let said = text(reply.try_recv().unwrap());
+    assert!(!said.contains("and it ran"), "{said}");
+    drop(worker);
+    let stop = replay(path).unwrap_err();
+    assert_eq!(stop.code, crate::replay::NEEDS_PERSON, "{stop:?}");
+    let posts = site.posts();
+    assert!(posts.iter().all(|p| !p.ends_with("/signup")), "{posts:?}");
+}
