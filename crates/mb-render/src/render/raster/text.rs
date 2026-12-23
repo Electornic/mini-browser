@@ -596,12 +596,14 @@ fn shape_run(
 
     let mut out = Vec::new();
     for (row, run) in bw.layout_runs().enumerate() {
-        for glyph in run.glyphs.iter() {
+        let mut glyphs = run.glyphs.to_vec();
+        font_names::order_right_to_left(&mut glyphs);
+        for glyph in glyphs {
             let first = text.text.get(glyph.start..).and_then(|t| t.chars().next());
             if first.is_some_and(|ch| skips_missing_glyph(glyph.glyph_id, ch)) {
                 continue;
             }
-            out.push((row, run.line_y, glyph.clone()));
+            out.push((row, run.line_y, glyph));
         }
     }
     (out, !runs.want())

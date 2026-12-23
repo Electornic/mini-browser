@@ -419,7 +419,11 @@ fn shape(text: &str, style: &TextStyle, rtl: bool, colors: &mut ColorGlyphs) -> 
         buffer.shape_until_scroll(true);
         let glyphs: Vec<cosmic_text::LayoutGlyph> = buffer
             .layout_runs()
-            .flat_map(|run| run.glyphs.to_vec())
+            .flat_map(|run| {
+                let mut glyphs = run.glyphs.to_vec();
+                font_names::order_right_to_left(&mut glyphs);
+                glyphs
+            })
             .collect();
         glyphs
     };

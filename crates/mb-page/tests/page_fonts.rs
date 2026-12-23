@@ -963,30 +963,38 @@ fn a_word_in_two_fonts_still_runs_right_to_left() {
     let _turn = turn();
     let css = "\
         @font-face{font-family:A;src:url(a.ttf)}\
-        @font-face{font-family:B;src:url(b.ttf)}\
+        @font-face{font-family:B;src:url(b.ttf);unicode-range:U+5E9}\
+        @font-face{font-family:B;src:url(c.ttf);unicode-range:U+5D0}\
         #s{direction:rtl}";
-    let parts = "\
-        @font-face{font-family:A;src:url(a.ttf);unicode-range:U+5D0}\
-        @font-face{font-family:A;src:url(b.ttf);unicode-range:U+5E9}";
-    let (site, asked, _) = serve(vec![
-        ("/", text_page(css, "A, B", "&#x5e9;.")),
-        ("/parts", text_page(parts, "A", "&#x5d0;&#x5e9;")),
-        ("/a.ttf", file_of('.', 3)),
+    // `.` is one em wide, `ש` three and `א` five; each has a picture one em
+    // wide at its left end.
+    let texts = [
+        ("&#x5e9;.", vec![0, 1]),
+        ("&#x5e9;&#x5d0;", vec![0, 5]),
+        ("&#x5d0;&#x5e9;", vec![0, 3]),
+        (".&#x5e9;.", vec![0, 1, 4]),
+        ("&#x5d0;.&#x5e9;.", vec![0, 1, 4, 5]),
+        ("&#x5e9;.&#x200f;", vec![0, 1]),
+    ];
+    let mut files = vec![
+        ("/a.ttf", file_of('.', 1)),
         ("/b.ttf", file_of('\u{5e9}', 3)),
-    ]);
-    let mut browser = visit(&format!("{site}/"), false, true);
-    let list = browser.display_list(800, 600, &WindowInput::default());
-    let picture = rasterize(&list, 800, 600);
-    // The letter's picture, one em wide, goes after the full stop.
-    let pixel = |x: usize, y: usize| picture[(CHROME_HEIGHT as usize + y) * 800 + x];
-    let ink: Vec<usize> = (0..240)
-        .filter(|x| (4..44).any(|y| pixel(*x, y) != pixel(700, y)))
-        .collect();
-    assert!(!ink.is_empty() && *ink.last().unwrap() < 100, "{ink:?}");
-    // All of its letters ask for their parts, not only the first.
-    hold_sorted(&asked);
-    frame(&mut visit(&format!("{site}/parts"), false, true));
-    assert_eq!(hold_sorted(&asked), "/a.ttf /b.ttf /parts");
+        ("/c.ttf", file_of('\u{5d0}', 5)),
+    ];
+    let paths: Vec<_> = (0..texts.len()).map(|k| format!("/{k}")).collect();
+    for (path, (text, _)) in paths.iter().zip(&texts) {
+        files.push((path, text_page(css, "A, B", text)));
+    }
+    let (site, ..) = serve(files);
+    for (path, (text, places)) in paths.iter().zip(texts) {
+        let mut browser = visit(&format!("{site}{path}"), false, true);
+        let list = browser.display_list(800, 600, &WindowInput::default());
+        let picture = rasterize(&list, 800, 600);
+        let pixel = |x: usize, y: usize| picture[(CHROME_HEIGHT as usize + y) * 800 + x];
+        let inked = |x: usize| (4..44).any(|y| pixel(x, y) != pixel(700, y));
+        let ink: Vec<usize> = (0..12).filter(|em| inked(em * 40 + 20)).collect();
+        assert_eq!(ink, places, "{text}");
+    }
 }
 
 #[test]

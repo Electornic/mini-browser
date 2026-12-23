@@ -4,20 +4,19 @@
 // any font of that weight. So the choice is made here, as CSS makes it, and
 // cosmic-text gets a name and a weight that are there.
 
-use std::collections::{HashMap, HashSet};
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, LazyLock, Mutex};
 
 use cosmic_text::{
     Attrs, AttrsList, BorrowedWithFontSystem, Buffer, Fallback, FamilyOwned, FontSystem,
-    PlatformFallback, Shaping,
+    LayoutGlyph, PlatformFallback, Shaping,
     fontdb::{FaceInfo, ID, Stretch, Style, Weight},
 };
 use mb_style::css::{FontFaceStyle, properties::GENERIC_FAMILIES};
 
 use crate::font_chars::{Chars, in_ranges, machine_chars};
-use crate::font_system::{
-    FontFile, PageFont, family_with_bold, hold, machine_names, right_to_left,
-};
+use crate::font_system::{FontFile, PageFont, family_with_bold, hold, machine_names};
 use crate::render::raster::text::is_private_use;
 
 /// A `font-family` list as text carries it (`TextCommand::font_family`): the
@@ -243,28 +242,18 @@ pub(crate) fn runs(fonts: &FontSystem, list: Option<&str>, weight: u16, text: &s
     let mut wanted = Vec::new();
     let mut line_start = 0;
     let mut cut = None;
-    // The end of a word that is in one font.
-    let mut word_end = 0;
-    let has_right_to_left = text.contains(right_to_left);
     for (at, ch) in text.char_indices() {
         if ch == '\n' || ch == '\r' {
             line_start = starts.len();
         }
-        if at < word_end || joins(ch) && !starts.is_empty() {
+        if joins(ch) && !starts.is_empty() {
             continue;
         }
         if starts.len() - line_start >= MAX_LINE_RUNS {
             cut = cut.or(Some(at));
             continue;
         }
-        let mut word = "";
-        if has_right_to_left {
-            word = right_to_left_word(&text[at..]);
-        }
-        let font = if !word.is_empty() {
-            word_end = at + word.len();
-            word_font(word, &choices, &mut wanted)
-        } else if joins(ch) {
+        let font = if joins(ch) {
             None
         } else {
             // Tab stops are so many spaces apart.
@@ -285,51 +274,6 @@ pub(crate) fn runs(fonts: &FontSystem, list: Option<&str>, weight: u16, text: &s
         wanted: wanted.into_iter().cloned().collect(),
         cut,
     }
-}
-
-/// What `text` begins with of a word that runs right to left, with the signs
-/// that touch it (`(שלום).`). Or only signs.
-fn right_to_left_word(text: &str) -> &str {
-    // `①` and `½` are signs in this.
-    let number = |ch: char| {
-        let sign = matches!(ch, '\u{bc}'..='\u{be}' | '\u{2150}'..='\u{215f}' | '\u{2189}'
-            | '\u{2460}'..='\u{2487}' | '\u{24ea}'..='\u{24ff}' | '\u{2776}'..='\u{2793}'
-            | '\u{3251}'..='\u{325f}' | '\u{32b1}'..='\u{32bf}');
-        ch.is_numeric() && !sign
-    };
-    let ends = |ch: char| {
-        ch.is_whitespace()
-            || ch.is_control()
-            || (ch.is_alphabetic() || number(ch)) && !right_to_left(ch)
-    };
-    &text[..text.find(ends).unwrap_or(text.len())]
-}
-
-/// One font for all of a word in text that runs right to left: cosmic-text
-/// puts the parts of a word that are in different fonts from left to right.
-/// The first that has all the letters, or that of the first letter; what it
-/// lacks cosmic-text finds elsewhere and leaves in its place. Signs alone are
-/// taken as letters.
-fn word_font<'a>(
-    word: &str,
-    choices: &'a [Choice],
-    wanted: &mut Vec<&'a Arc<str>>,
-) -> Option<&'a Font> {
-    let signs = !word.contains(right_to_left);
-    let letters = || {
-        let chars = word.chars().filter(|ch| !joins(*ch));
-        chars.filter(|ch| signs || right_to_left(*ch))
-    };
-    let mut first = None;
-    for ch in letters() {
-        let font = font_for(ch, None, choices, wanted);
-        first = first.or(Some(font));
-    }
-    let all = choices.iter().find(|choice| match &choice.font {
-        ChoiceFont::There(_, has) => letters().all(|ch| choice.is_for(ch) && has.makes(ch)),
-        _ => false,
-    });
-    all.and_then(Choice::font).or(first?)
 }
 
 /// The first of `choices` that has `ch`, or the syllable it begins. The first
@@ -379,6 +323,65 @@ fn syllable(text: &str) -> Option<char> {
     let (lead, vowel) = (letter(0x1100, 19)?, letter(0x1161, 21)?);
     let tail = letter(0x11a7, 28).unwrap_or(0);
     char::from_u32(0xac00 + (lead * 21 + vowel) * 28 + tail)
+}
+
+/// Put the glyphs of a line that run right to left in their places. The parts
+/// of a word that are in different fonts cosmic-text puts from left to right.
+pub(crate) fn order_right_to_left(line: &mut [LayoutGlyph]) {
+    if line.iter().any(|glyph| glyph.level.is_rtl()) {
+        in_visual_order(
+            line,
+            |glyph| (glyph.start, glyph.x, glyph.w, glyph.level.number()),
+            |glyph, by| glyph.x += by,
+        );
+    }
+}
+
+/// `read`: where a glyph's character starts in the text, its left end, its
+/// width, and its level: an odd one runs right to left (UAX #9).
+fn in_visual_order<T>(
+    line: &mut [T],
+    read: impl Fn(&T) -> (usize, f32, f32, u8),
+    shift: impl Fn(&mut T, f32),
+) {
+    struct Cluster {
+        start: usize,
+        left: f32,
+        right: f32,
+        level: u8,
+    }
+    // The glyphs of one character stay as they are to each other.
+    let mut clusters: BTreeMap<usize, Cluster> = BTreeMap::new();
+    for glyph in line.iter() {
+        let (start, x, w, level) = read(glyph);
+        let cluster = clusters.entry(start).or_insert(Cluster {
+            start,
+            left: x,
+            right: x + w,
+            level,
+        });
+        cluster.left = cluster.left.min(x);
+        cluster.right = cluster.right.max(x + w);
+    }
+    let mut clusters: Vec<Cluster> = clusters.into_values().collect();
+    clusters.sort_by(|a, b| a.left.total_cmp(&b.left));
+    let mut moves = HashMap::new();
+    for part in clusters.chunk_by_mut(|a, b| a.level == b.level) {
+        if part[0].level % 2 == 0 || part.is_sorted_by(|a, b| a.start > b.start) {
+            continue;
+        }
+        let mut left = part[0].left;
+        part.sort_by_key(|cluster| Reverse(cluster.start));
+        for cluster in part {
+            moves.insert(cluster.start, left - cluster.left);
+            left += cluster.right - cluster.left;
+        }
+    }
+    for glyph in line {
+        if let Some(by) = moves.get(&read(glyph).0) {
+            shift(glyph, *by);
+        }
+    }
 }
 
 /// Characters that are drawn with the one before them, or not at all: they
@@ -798,56 +801,29 @@ mod tests {
     }
 
     #[test]
-    fn a_word_that_runs_right_to_left_is_in_one_font() {
-        for (text, word) in [
-            ("(שלום). a", "(שלום)."),
-            ("של-ום a", "של-ום"),
-            ("שלום1", "שלום"),
-            ("שלום①½.²", "שלום①½."),
-            (". שלום", "."),
-            ("a", ""),
-        ] {
-            assert_eq!(right_to_left_word(text), word);
-        }
-        let mut fonts = crate::font_system::machine_font_system();
-        let chars = |text: &str| {
-            let mut chars: Vec<u32> = text.chars().map(u32::from).collect();
-            chars.sort_unstable();
-            Chars::of_these(&chars)
+    fn a_word_in_two_fonts_runs_right_to_left() {
+        let glyph = |start: usize, x: f32, w: f32| (start, x, w, 1);
+        let moved = |mut boxes: Vec<(usize, f32, f32, u8)>| {
+            in_visual_order(&mut boxes, |b| *b, |b, by| b.1 += by);
+            boxes.iter().map(|b| b.1).collect::<Vec<_>>()
         };
-        let mut names = Names::default();
-        for (name, has) in [
-            ("a", ".-(a"),
-            ("b", "שלום-"),
-            ("c", "שלום-."),
-            ("d", "שלוםא"),
-        ] {
-            let id = page_face(&mut fonts, name, Vec::new());
-            names.chars.insert(id, Some(Arc::new(chars(has))));
-            let face = PageFace {
-                file: PageFile::There {
-                    id,
-                    label: name.into(),
-                    bold: None,
-                },
-                weight: (400, 400),
-                upright: true,
-                range: Range::default(),
-            };
-            names.page.insert(name.into(), vec![face]);
-        }
-        let choices = find(&fonts, &mut names, "a\nb\nc\nd", 400);
-        for (word, name) in [
-            ("של-ום", "b"),
-            ("(שלום).", "b"),
-            ("-.", "a"),
-            ("(-", "a"),
-            ("של.א", "d"),
-            ("שת", "b"),
-        ] {
-            let font = word_font(word, &choices, &mut Vec::new()).unwrap();
-            assert_eq!(font.family, FamilyOwned::Name(name.into()), "{word}");
-        }
+        // `אב` in one font and `!` in the next: that one belongs to the left.
+        let word = vec![glyph(2, 0.0, 5.0), glyph(0, 5.0, 7.0), glyph(4, 12.0, 3.0)];
+        assert_eq!(moved(word), [3.0, 8.0, 0.0]);
+        // A mark stays on its letter.
+        let marked = vec![glyph(0, 0.0, 0.0), glyph(0, 0.0, 5.0), glyph(4, 5.0, 3.0)];
+        assert_eq!(moved(marked), [3.0, 3.0, 0.0]);
+        // Listed from the right, with a number in the middle.
+        let line = vec![
+            glyph(0, 9.0, 1.0),
+            (2, 7.0, 1.0, 2),
+            (3, 8.0, 1.0, 2),
+            glyph(4, 0.0, 2.0),
+            glyph(6, 2.0, 5.0),
+        ];
+        assert_eq!(moved(line), [9.0, 7.0, 8.0, 5.0, 0.0]);
+        let right = vec![glyph(2, 0.0, 5.0), glyph(0, 5.0, 7.0)];
+        assert_eq!(moved(right), [0.0, 5.0]);
     }
 
     #[test]
