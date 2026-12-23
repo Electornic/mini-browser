@@ -3066,6 +3066,54 @@ fn a_word_wider_than_its_inline_says_is_not_over_the_next() {
     }
 }
 
+/// What a row needs of an item that says how wide it is, or gets, is that
+/// (css-flexbox §9.9.1), however long its text.
+#[test]
+fn a_row_counts_an_item_within_its_limits() {
+    let cut = "overflow: hidden; white-space: nowrap; text-overflow: ellipsis";
+    let title = "A rather long product name number one";
+    for tag in ["div", "span"] {
+        for says in [
+            format!("max-width: 100px; {cut}"),
+            format!("width: 100px; {cut}"),
+            format!("flex: 0 0 100px; {cut}"),
+            format!("flex: 0 1 100px; {cut}"),
+            "flex: none; max-width: 100px; white-space: nowrap".to_string(),
+            "flex: 0 0 200px; max-width: 100px; white-space: nowrap; min-width: 0".to_string(),
+        ] {
+            let row = format!(
+                "<div style=\"display: flex; gap: 8px\"><{tag} id=a style=\"{says}\">{title}</{tag}><{tag}>New</{tag}></div>"
+            );
+            let columns = format!(
+                "<div style=\"width: 390px; display: grid; grid-template-columns: 1fr 1fr; gap: 10px\"><div>{row}</div><div id=b>Shipped</div></div>"
+            );
+            let items = format!(
+                "<div style=\"width: 390px; display: flex; gap: 10px\"><div style=\"flex: 1\">{row}</div><div id=b style=\"flex: 1\">Shipped</div></div>"
+            );
+            for html in [columns, items] {
+                for layout in both_ways(&html, "") {
+                    assert!(close(rects(&layout, "a")[0].width, 100.0), "{html}");
+                    assert!(close(rects(&layout, "b")[0].x, 200.0), "{html}");
+                }
+            }
+        }
+    }
+    // A picture too, and a cell with such a row in it.
+    let row = "<div style=\"display: flex; gap: 8px\"><img src=x width=400 height=200 style=\"max-width: 80px; height: auto; flex-shrink: 0\"><div>Shipped</div></div>";
+    let html = format!(
+        "<div style=\"width: 390px; display: flex; gap: 10px\"><div style=\"flex: 1\">{row}</div><div id=b style=\"flex: 1\">it</div></div>"
+    );
+    for layout in both_ways(&html, "") {
+        assert!(close(rects(&layout, "b")[0].x, 200.0));
+    }
+    let html = format!(
+        "<table style=\"width: 390px\"><tr><td><div style=\"display: flex; gap: 8px\"><span style=\"width: 120px; {cut}\">{title}</span><b>12 USD</b></div></td><td id=b>Free shipping on all orders over 50 dollars</td></tr></table>"
+    );
+    for layout in both_ways(&html, "") {
+        assert!(rects(&layout, "b")[0].width > 150.0);
+    }
+}
+
 #[test]
 fn a_clamped_word_wider_than_its_box_is_cut_in_it() {
     let clamp = |lines: u32| {

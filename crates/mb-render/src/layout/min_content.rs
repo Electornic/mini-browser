@@ -103,6 +103,50 @@ pub(super) fn unshrinking_width(item: &StyledNode) -> Option<f32> {
     Some(width - margin.left - margin.right).filter(|width| *width > 0.0)
 }
 
+/// Whether an item of a row needs just its px `flex-basis`: it doesn't grow
+/// from it, its content wants more, and nothing keeps it wider or narrower.
+pub(super) fn needs_only_its_basis(item: &StyledNode) -> bool {
+    let Some(basis) = super::flex::outer_px_basis(item, 0.0) else {
+        return false;
+    };
+    let limit = content_width_value(item, "max-width", 0.0).unwrap_or(f32::INFINITY);
+    let (left, right) = edges(item);
+    super::flex::flex_grow(item) <= 0.0
+        && !has_percent(item, "max-width")
+        && automatic_min_width(item, 0.0) <= 0.0
+        && left + limit + right > basis
+        && left + content_min(item) + right > basis
+}
+
+/// The border-box `max-width` of an item of a row that doesn't shrink where
+/// it is wider than that by itself: taffy takes its size before the limit
+/// for the least it needs (css-flexbox §9.9.1 has it the other way round).
+pub(super) fn capped_width(item: &StyledNode) -> Option<f32> {
+    if super::flex::flex_shrink(item) > 0.0
+        || !matches!(item.value("max-width"), Some(Value::Length(_, Unit::Px)))
+        || ["width", "flex-basis", "min-width"]
+            .iter()
+            .any(|name| has_percent(item, name))
+        || super::table::is_table_container(item)
+    {
+        return None;
+    }
+    let content = super::flex::outer_px_basis(item, 0.0).is_none().then(|| {
+        content_width_value(item, "width", 0.0).unwrap_or_else(|| {
+            if is_replaced(item) {
+                natural_width(item).unwrap_or(0.0)
+            } else {
+                content_min(item)
+            }
+        })
+    });
+    let content = content.or_else(|| content_width_value(item, "flex-basis", 0.0))?;
+    let limit = limited(item, content);
+    let inside = ["padding", "border"].map(|name| edge_sizes(item, name, 0.0));
+    let inside: f32 = inside.iter().map(|edge| edge.left + edge.right).sum();
+    (limit < content).then_some(limit + inside)
+}
+
 /// A grid item's part in the least width of its column, with what is around
 /// it: all of its px width if it says one (css-grid §6.6), nothing where a
 /// percentage makes a picture narrower (it is of the column, not of
@@ -266,16 +310,27 @@ fn field_width(element: &ElementData) -> f32 {
 }
 
 /// [`outer_min_of`] of an item of a row: a field as wide as they are here by
-/// default (`style::defaults`) gets narrower in it, to its own width. One
-/// that doesn't shrink is as wide as its px `flex-basis` at least (css-flexbox
-/// §9.9.1; one by its content is its min-content width here, §9.2 step 3C).
+/// default (`style::defaults`) gets narrower in it, to its own width. A px
+/// `flex-basis` is the most of one that doesn't grow and the least of one
+/// that doesn't shrink (css-flexbox §9.9.1; one by its content is its
+/// min-content width here, §9.2 step 3C).
 fn row_item_min(item: &StyledNode) -> f32 {
-    let width = outer_min_of(item, content_min);
-    if super::flex::flex_shrink(item) <= 0.0 && !gives_way(item) {
-        return super::flex::row_item_max_content_contribution(item, width, 0.0);
+    let mut width = outer_min_of(item, content_min);
+    if gives_way(item) {
+        return width;
+    }
+    if let Some(basis) = super::flex::outer_px_basis(item, 0.0) {
+        if super::flex::flex_grow(item) <= 0.0 {
+            let (left, right) = edges(item);
+            width = width.min(basis.max(left + automatic_min_width(item, 0.0) + right));
+        }
+        if super::flex::flex_shrink(item) <= 0.0 {
+            width = width.max(basis);
+        }
+        return width;
     }
     let by_default = matches!(item.value("width"), Some(Value::Length(200.0, Unit::Px)));
-    if !by_default || gives_way(item) {
+    if !by_default || super::flex::flex_shrink(item) <= 0.0 {
         return width;
     }
     let content = content_width_value(item, "width", 0.0).map(|width| limited(item, width));
@@ -352,7 +407,7 @@ pub(super) fn flex_on_a_line_min(node: &StyledNode) -> Option<f32> {
     let lines = node.children.split(is_forced_break);
     Some(
         lines
-            .map(|line| line.iter().map(outer_min).sum())
+            .map(|line| line.iter().map(outer_min_on_line).sum())
             .fold(0.0, f32::max),
     )
 }
@@ -381,14 +436,8 @@ fn outer_min_of(node: &StyledNode, content_min: impl Fn(&StyledNode) -> f32) -> 
     }
     let declared = content_width_value(node, "width", 0.0).filter(|_| !has_percent(node, "width"));
     let content = match declared {
-        // A table grows past its own width, and that of a plain inline
-        // doesn't apply (CSS 2.1 §10.2).
-        Some(width)
-            if super::table::is_table_container(node)
-                || is_splittable_inline(node) && is_inline_node(node) =>
-        {
-            width.max(content_min(node))
-        }
+        // A table grows past its own width.
+        Some(width) if super::table::is_table_container(node) => width.max(content_min(node)),
         Some(width) => width,
         None if is_replaced(node) => natural_width(node).unwrap_or(0.0),
         None => content_min(node),
@@ -396,6 +445,18 @@ fn outer_min_of(node: &StyledNode, content_min: impl Fn(&StyledNode) -> f32) -> 
     let content = limited(node, content);
     let (left, right) = edges(node);
     left + content + right
+}
+
+/// [`outer_min`] of what is on a line. The width of a plain inline doesn't
+/// apply there (CSS 2.1 §10.2), which an item of a flex box or a grid isn't.
+fn outer_min_on_line(node: &StyledNode) -> f32 {
+    let width = outer_min(node);
+    let says_px = !has_percent(node, "width") && content_width_value(node, "width", 0.0).is_some();
+    if !says_px || !is_splittable_inline(node) || !is_inline_node(node) {
+        return width;
+    }
+    let (left, right) = edges(node);
+    width.max(left + limited(node, content_min(node)) + right)
 }
 
 /// Whether `node` is a picture or a form control that a percentage makes
@@ -449,7 +510,7 @@ pub(super) fn lines_min(children: &[StyledNode], before: f32, after: f32) -> f32
         let width = if let NodeType::Text(raw) = &child.node_type {
             text_min(child, raw, before, after)
         } else if has_float(child) {
-            outer_min(child)
+            outer_min_on_line(child)
         } else if let Some(content) = flex_on_a_line_min(child) {
             before + outer_min_of(child, |_| content).max(0.0) + after
         } else if super::line_flow::flows_through(child, 0.0) {
@@ -470,9 +531,9 @@ pub(super) fn lines_min(children: &[StyledNode], before: f32, after: f32) -> f32
                 _ => 0.0,
             });
             let spaces = spaces.sum::<f32>();
-            before + outer_min(child) + spaces + after
+            before + outer_min_on_line(child) + spaces + after
         } else {
-            before + outer_min(child) + after
+            before + outer_min_on_line(child) + after
         };
         longest = longest.max(width);
     }

@@ -1417,7 +1417,15 @@ fn build_taffy_node(
                         && !super::table::is_table_container(child)
                         && let Ok(mut style) = tree.style(id).cloned()
                     {
-                        style.overflow = overflow_value(child);
+                        let clips = overflow_value(child);
+                        // In a row that only makes taffy take the basis of
+                        // the item for all it needs, which is right where it
+                        // says so (and not past its `max-width`).
+                        if !is_row_flex(node) {
+                            style.overflow = clips;
+                        } else if super::min_content::needs_only_its_basis(child) {
+                            style.overflow.x = Overflow::Hidden;
+                        }
                         // Its padding, which taffy doesn't see, stays.
                         let edges = ["padding", "border"]
                             .map(|name| edge_sizes(child, name, 0.0))
@@ -1429,7 +1437,7 @@ fn build_taffy_node(
                                 min + content_box_extra(child) < edges
                             }
                             Some(Value::Length(..)) => false,
-                            _ => style.overflow.x != Overflow::Visible,
+                            _ => clips.x != Overflow::Visible || clips.y != Overflow::Visible,
                         };
                         if less {
                             style.min_size.width = LengthPercentageAuto::length(edges);
@@ -1484,18 +1492,19 @@ fn build_taffy_node(
                             .or_else(|| super::min_content::unshrinking_width(child))
                         && let Ok(mut style) = tree.style(id).cloned()
                     {
-                        let edges = if is_native_block(child)
-                            && matches!(style.box_sizing, taffy::BoxSizing::ContentBox)
-                        {
-                            ["padding", "border"]
-                                .map(|name| edge_sizes(child, name, 0.0))
-                                .iter()
-                                .map(|edge| edge.left + edge.right)
-                                .sum()
-                        } else {
-                            0.0
-                        };
-                        style.min_size.width = LengthPercentageAuto::length(width - edges);
+                        let width = width - edges_outside(child, &style);
+                        style.min_size.width = LengthPercentageAuto::length(width);
+                        tree.set_style(id, style).ok()?;
+                    }
+                    if is_row_flex(node)
+                        && let Some(width) = super::min_content::capped_width(child)
+                        && let Ok(mut style) = tree.style(id).cloned()
+                    {
+                        let width = width - edges_outside(child, &style);
+                        style.flex_basis = Dimension::length(width);
+                        if style.size.width.into_option().is_some() {
+                            style.size.width = Dimension::length(width);
+                        }
                         tree.set_style(id, style).ok()?;
                     }
                     // An `<iframe>` flex item with no size of its own is
@@ -1909,6 +1918,16 @@ fn content_box_extra(node: &StyledNode) -> f32 {
     let padding = super::edge_sizes(node, "padding", 0.0);
     let border = super::edge_sizes(node, "border", 0.0);
     padding.left + padding.right + border.left + border.right
+}
+
+/// The padding and border that the widths in taffy's `style` of `node` leave
+/// out: that of a content box taffy lays out itself.
+fn edges_outside(node: &StyledNode, style: &Style) -> f32 {
+    if !is_native_block(node) || !matches!(style.box_sizing, taffy::BoxSizing::ContentBox) {
+        return 0.0;
+    }
+    let edges = ["padding", "border"].map(|name| edge_sizes(node, name, 0.0));
+    edges.iter().map(|edge| edge.left + edge.right).sum()
 }
 
 /// Whether a percentage of its container keeps `node` narrower or wider.

@@ -766,9 +766,13 @@ pub(super) fn row_item_max_content_contribution(
     if flex_shrink(child) > 0.0 {
         return measured;
     }
-    let Some(basis) = length_like(child, "flex-basis").filter(|basis| !basis.has_percent()) else {
-        return measured;
-    };
+    outer_px_basis(child, available_width).map_or(measured, |basis| measured.max(basis))
+}
+
+/// The width around its margins that a length `flex-basis` gives an item of a
+/// row, within its limits. (A percentage is of the width it helps to find.)
+pub(super) fn outer_px_basis(child: &StyledNode, available_width: f32) -> Option<f32> {
+    let basis = length_like(child, "flex-basis").filter(|basis| !basis.has_percent())?;
     let margin = super::edge_sizes(child, "margin", available_width);
     let padding = super::edge_sizes(child, "padding", available_width);
     let border = super::edge_sizes(child, "border", available_width);
@@ -778,7 +782,7 @@ pub(super) fn row_item_max_content_contribution(
         content -= edges;
     }
     let content = super::properties::clamp_width(child, content.max(0.0), available_width);
-    measured.max(content + edges + margin.left + margin.right)
+    Some(content + edges + margin.left + margin.right)
 }
 
 pub(super) fn row_flex_measure_gaps(node: &StyledNode, base: f32) -> f32 {
@@ -1077,7 +1081,7 @@ fn has_explicit_cross_size(node: &StyledNode, direction: FlexDirection) -> bool 
     length_like(node, prop).is_some()
 }
 
-fn flex_grow(node: &StyledNode) -> f32 {
+pub(super) fn flex_grow(node: &StyledNode) -> f32 {
     // CSS default is 0 — items don't grow unless the author opts in.
     match node.value("flex-grow") {
         Some(Value::Number(value)) if *value >= 0.0 => *value,
