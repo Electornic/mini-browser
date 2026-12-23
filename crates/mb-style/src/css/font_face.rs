@@ -6,6 +6,7 @@ use cssparser::{
 };
 
 use super::parse::parse_font_family;
+use super::properties::{CSS_WIDE_KEYWORDS, GENERIC_FAMILIES};
 use super::{CssError, ParseError, Value};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
@@ -71,12 +72,28 @@ fn invalid(what: &'static str) -> CssParseError<CssError> {
     CssParseError::custom(ParseError::new(0, what))
 }
 
-/// One name, where the property takes a list.
+/// One name, where the property takes a list. A keyword is one in quotes only.
 fn family(input: &mut CssParser<'_>) -> Result<String, CssParseError<CssError>> {
+    let start = input.state();
+    let quoted = matches!(input.next(), Ok(Token::QuotedString(_)));
+    input.reset(&start);
     match parse_font_family(input).map_err(CssParseError::custom)? {
-        Value::FontFamilies(mut names) if names.len() == 1 => Ok(names.remove(0)),
+        Value::FontFamilies(mut names)
+            if names.len() == 1 && (quoted || !is_family_keyword(&names[0])) =>
+        {
+            Ok(names.remove(0))
+        }
         _ => Err(invalid("font-family: expected one name")),
     }
+}
+
+/// Whether `name` means something of its own without quotes: a generic
+/// family, or a word any property takes.
+fn is_family_keyword(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    GENERIC_FAMILIES.contains(&name.as_str())
+        || CSS_WIDE_KEYWORDS.contains(&name.as_str())
+        || name == "default"
 }
 
 /// `auto | <font-weight-absolute>{1,2}`: a range is of a variable font.

@@ -238,4 +238,5 @@ fn the_name_inside_a_page_font_calls_nothing() {
         .collect();
     assert_eq!(own.len(), 1);
     assert_eq!(own[0].families.len(), 1);
+    assert_eq!(own[0].post_script_name, "@0");
 }

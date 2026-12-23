@@ -55,6 +55,11 @@ fn a_font_face_rule_needs_one_name() {
     ] {
         assert_eq!(parse_font_face(body), None, "{body}");
     }
+    for keyword in ["monospace", "System-UI", "inherit", "default"] {
+        let body = format!("font-family: {keyword}");
+        assert_eq!(parse_font_face(&body), None, "{keyword}");
+        assert_eq!(face(&format!("font-family: '{keyword}'")).family, keyword);
+    }
     // The last right one.
     let body = "font-family: a; font-family: b; font-family: c, d";
     assert_eq!(face(body).family, "b");

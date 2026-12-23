@@ -315,6 +315,8 @@ fn page_face(font: &PageFont, k: usize) -> Option<FaceInfo> {
     file.load_font_source(Source::Binary(font.data.clone()));
     let mut face = file.faces().next()?.clone();
     face.families = vec![(format!("@{k}"), Language::English_UnitedStates)];
+    // cosmic-text tries one with "Emoji" in this name before all others.
+    face.post_script_name = format!("@{k}");
     // Text of another weight finds a variable font by its `wght` axis.
     let (lightest, heaviest) = font.face.weight;
     face.weight = Weight(Weight::NORMAL.0.clamp(lightest, heaviest));
