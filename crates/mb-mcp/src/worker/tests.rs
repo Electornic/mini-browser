@@ -1342,3 +1342,5 @@ fn a_rebuilt_browser_goes_back_to_its_page_not_to_the_start_url() {
     };
     assert_eq!(report.code, "approval_denied");
 }
+
+mod questions;

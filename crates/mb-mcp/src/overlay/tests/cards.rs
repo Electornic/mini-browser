@@ -4,6 +4,7 @@ use super::*;
 fn approval_card_offers_three_answers_with_hit_boxes() {
     let waiting = Waiting::Approval {
         action: "POST http://127.0.0.1:8765/signup".into(),
+        follow_up: false,
     };
     let (commands, buttons) = panel(
         &PanelInfo {
@@ -12,6 +13,7 @@ fn approval_card_offers_three_answers_with_hit_boxes() {
             allow_origins: &[],
             timeline: &[],
             waiting: Some(&waiting),
+            card_ready: true,
             waited: Duration::from_secs(38),
             page_wait: None,
             attach: None,
@@ -66,6 +68,7 @@ fn handoff_card_offers_done_and_cancel() {
             allow_origins: &[],
             timeline: &[],
             waiting: Some(&waiting),
+            card_ready: true,
             waited: Duration::from_secs(38),
             page_wait: None,
             attach: None,
@@ -92,6 +95,7 @@ fn panel_with(waiting: Option<&Waiting>, refusal: Option<&Refusal>) -> (Vec<Stri
             allow_origins: &[],
             timeline: &[],
             waiting,
+            card_ready: true,
             waited: Duration::from_secs(5),
             page_wait: None,
             attach: None,
@@ -159,6 +163,7 @@ fn a_refusal_leaves_a_receipt_with_forget() {
     // Under a question that is up meanwhile, both cards are answerable.
     let asking = Waiting::Approval {
         action: "POST http://127.0.0.1:8765/login".into(),
+        follow_up: false,
     };
     let (_, buttons) = panel_with(Some(&asking), Some(&denied));
     let actions: Vec<PanelAction> = buttons.iter().map(|b| b.action).collect();
@@ -180,4 +185,48 @@ fn wrap_breaks_long_actions_into_lines() {
         wrap("http://localhost:8790/about.html", 31, 3),
         ["http://localhost:8790/", "about.html"]
     );
+}
+
+#[test]
+fn a_follow_up_card_says_so_and_greys_its_buttons_while_they_rest() {
+    let waiting = Waiting::Approval {
+        action: "POST http://127.0.0.1:8765/later".into(),
+        follow_up: true,
+    };
+    let painted = |card_ready| {
+        panel(
+            &PanelInfo {
+                approve: ApproveMode::Ask,
+                paused: None,
+                allow_origins: &[],
+                timeline: &[],
+                waiting: Some(&waiting),
+                card_ready,
+                waited: Duration::ZERO,
+                page_wait: None,
+                attach: None,
+                copied: false,
+                refusal: None,
+                recording: None,
+            },
+            900.0,
+            300.0,
+            700.0,
+        )
+    };
+    let label_color = |commands: &[DisplayCommand], label: &str| {
+        commands.iter().find_map(|c| match c {
+            DisplayCommand::Text(t) if t.text == label => Some(t.color),
+            _ => None,
+        })
+    };
+    let ((resting, _), (ready, _)) = (painted(false), painted(true));
+    for label in ["Approve", "Deny", "I'll do it myself"] {
+        let (grey, live) = (label_color(&resting, label), label_color(&ready, label));
+        assert_eq!(grey, Some(p::faint()), "{label}");
+        assert!(live.is_some() && live != grey, "{label}");
+    }
+    // Not "nothing has been sent yet": the first one was.
+    let said = badge_texts(&ready).join(" ");
+    assert!(said.contains("You approved the last one."), "{said}");
 }

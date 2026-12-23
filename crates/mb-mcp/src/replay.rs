@@ -460,7 +460,21 @@ fn replay_step(
         );
     }
 
-    let reply = match worker::execute(browser, &request) {
+    let mut executed = worker::execute(browser, &request);
+    // Cards the person approved one after another in this call.
+    for _ in 0..step["approved_before"].as_u64().unwrap_or(0) {
+        if !matches!(
+            executed,
+            Err(ToolError::Agent(AgentError::ApprovalPending { .. }))
+        ) {
+            break;
+        }
+        executed = browser
+            .resolve_approval(true)
+            .map(worker::observation_reply)
+            .map_err(ToolError::from);
+    }
+    let reply = match executed {
         Ok(reply) => reply,
         Err(ToolError::Agent(AgentError::ApprovalPending { action })) => match resolved_by {
             Some("person_approved") => outcome(browser.resolve_approval(true)),

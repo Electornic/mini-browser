@@ -283,8 +283,17 @@ pub struct BrowserState {
     // `matchMedia` / `screen`: set by the embedder before a page's scripts
     // run (`set_viewport`), then tracked from every frame.
     script_viewport: (f32, f32),
-    // Ask mode: the agent navigation waiting for a person's answer.
+    // Ask mode: the agent navigation waiting for a person's answer. What it
+    // holds is what the person's card shows, so nothing replaces it: a
+    // second one while it waits is dropped (`unasked`).
     held_navigation: Option<HeldNavigation>,
+    /// Ask mode: whether a question can be put right now. The agent layer
+    /// turns it off while no call of the agent's is running: nobody would
+    /// get the answer, and the navigation would stay held with no card.
+    pub can_ask: bool,
+    // Dropped because no question could be put, since the agent layer last
+    // asked (`take_unasked`): method and address, each once.
+    unasked: Vec<String>,
     // Bumped on every `install_document`. NodeIds restart from zero in
     // each new Document, so an id is only meaningful together with the
     // generation it was observed in.
@@ -561,6 +570,8 @@ impl BrowserState {
             script_viewport,
             document_generation: 0,
             held_navigation: None,
+            can_ask: true,
+            unasked: Vec::new(),
             frames,
             frame_patience: frames::MAX_WAIT,
             embedding,
@@ -1047,15 +1058,18 @@ impl BrowserState {
             leaving.as_ref(),
             &action,
         );
+        if decision == policy::PolicyDecision::Held
+            && (self.held_navigation.is_some() || !self.can_ask)
+        {
+            self.drop_unasked(&action);
+            return false;
+        }
         let allowed = matches!(
             decision,
             policy::PolicyDecision::Allowed | policy::PolicyDecision::Approved
         );
         if decision != policy::PolicyDecision::Allowed {
             if !allowed {
-                // Origin + path only: a GET form puts field values (maybe a
-                // password) in the query string.
-                let path = target.path.split(['?', '#']).next().unwrap_or("");
                 let what = match decision {
                     policy::PolicyDecision::Denied { remembered: true } => {
                         "refused (refused before)"
@@ -1065,8 +1079,8 @@ impl BrowserState {
                     _ => "held for the person's answer",
                 };
                 eprintln!(
-                    "[policy] agent action {what}: {method} {}{path}",
-                    policy::origin_of(target)
+                    "[policy] agent action {what}: {}",
+                    policy::loggable(&action)
                 );
             }
             if decision == policy::PolicyDecision::Held {
@@ -1084,6 +1098,33 @@ impl BrowserState {
         allowed
     }
 
+    // Ask mode, and no question can be put for `action`: it isn't sent. The
+    // person and the agent are both told, once however often a page tries.
+    fn drop_unasked(&mut self, action: &policy::GatedAction) {
+        const MAX: usize = 20;
+        let what = policy::loggable(action);
+        if self.unasked.len() >= MAX || self.unasked.contains(&what) {
+            return;
+        }
+        eprintln!("[policy] agent action dropped (nobody could be asked): {what}");
+        self.set_status(format!("not sent: {what}"), crate::palette::Tone::Stop);
+        self.unasked.push(what);
+    }
+
+    /// What the gate dropped because no question could be put for it, since
+    /// the last call. Nobody refused these, so none is remembered.
+    pub fn take_unasked(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.unasked)
+    }
+
+    /// The question for the held action goes away without an answer (its
+    /// call ended some other way): dropped, not refused.
+    pub fn drop_held(&mut self) {
+        if let Some(held) = self.held_navigation.take() {
+            self.drop_unasked(&held.action);
+        }
+    }
+
     /// The agent action waiting for a person's answer (Ask mode), if any.
     pub fn held_action(&self) -> Option<&policy::GatedAction> {
         self.held_navigation.as_ref().map(|held| &held.action)
@@ -1098,6 +1139,14 @@ impl BrowserState {
             return false;
         };
         if approve {
+            if !self.agent_policy.allows(&held.action.target) {
+                // (The list comes before any answer, now too.)
+                self.policy_events.push(policy::PolicyEvent {
+                    action: held.action,
+                    decision: policy::PolicyDecision::Blocked,
+                });
+                return true;
+            }
             if self.pending_navigation.is_some() {
                 // Something else is already loading; refuse rather than
                 // silently dropping the person's approval.

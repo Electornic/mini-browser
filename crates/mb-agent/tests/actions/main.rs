@@ -1818,6 +1818,25 @@ fn ask_mode_holds_the_post_until_a_person_approves() {
 }
 
 #[test]
+fn an_approval_still_minds_the_allowed_sites() {
+    let server = Server::start();
+    let mut b = browser(ApproveMode::Ask);
+    let page = b.navigate(&server.url("/signup")).unwrap();
+    let submit = find(&page, Role::Button, "Sign up");
+    assert_eq!(b.click(submit).unwrap_err().code(), "approval_pending");
+    // One question at a time, for a wait too.
+    let wait = b.wait_for(
+        mb_agent::WaitCondition::Text("Sign up".into()),
+        std::time::Duration::from_millis(100),
+    );
+    assert_eq!(wait.unwrap_err().code(), "approval_pending");
+    b.state_mut().agent_policy.allow_origins = vec!["http://elsewhere.test".into()];
+    let blocked = b.resolve_approval(true).unwrap_err();
+    assert_eq!(blocked.code(), "navigation_blocked");
+    assert!(server.posts().is_empty());
+}
+
+#[test]
 fn ask_mode_refusal_is_reported_and_remembered() {
     let server = Server::start();
     let mut b = browser(ApproveMode::Ask);

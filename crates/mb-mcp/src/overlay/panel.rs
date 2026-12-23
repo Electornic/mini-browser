@@ -170,10 +170,13 @@ pub(super) fn minutes(d: Duration) -> String {
 
 // The card asking the person something (board 3 approval, board 4
 // password handoff). Returns its bottom.
+#[allow(clippy::too_many_arguments)]
 fn question_card(
     commands: &mut Vec<DisplayCommand>,
     buttons: &mut Vec<Button>,
     waiting: &Waiting,
+    // Its buttons take presses already (`Worker::paint_card`).
+    ready: bool,
     waited: Duration,
     x: f32,
     width: f32,
@@ -188,10 +191,10 @@ fn question_card(
         2.0,
         |c, left, inner, mut y| {
             let (lock, title) = match waiting {
-                Waiting::Approval { action } if action.starts_with("POST") => {
+                Waiting::Approval { action, .. } if action.starts_with("POST") => {
                     (false, "Submit this form?")
                 }
-                Waiting::Approval { action } if action.starts_with("Navigation to") => {
+                Waiting::Approval { action, .. } if action.starts_with("Navigation to") => {
                     (false, "Go to another site?")
                 }
                 // (A taken-over step is drawn by `turn_card`.)
@@ -211,11 +214,14 @@ fn question_card(
             ));
             y += 32.0 + 12.0;
             match waiting {
-                Waiting::Approval { action } => {
+                Waiting::Approval { action, follow_up } => {
                     let shown = action.strip_prefix("Navigation to ").unwrap_or(action);
                     mono_box(c, &mut y, shown, left, inner);
                     y += 10.0;
-                    let note = if action.starts_with("POST") {
+                    let note = if *follow_up {
+                        // (The first one did go out.)
+                        "You approved the last one. The page now asks for this one too."
+                    } else if action.starts_with("POST") {
                         "Nothing has been sent yet."
                     } else {
                         "The page hasn't changed yet."
@@ -227,6 +233,7 @@ fn question_card(
                         ("Approve", Answer::Approve, Look::Filled(p::done()), left),
                         ("Deny", Answer::Deny, Look::Danger, left + half + 8.0),
                     ];
+                    let look_now = |look| if ready { look } else { Look::Disabled };
                     for (label, answer, look, bx) in row {
                         let rect = Rect {
                             x: bx,
@@ -234,7 +241,7 @@ fn question_card(
                             width: half,
                             height: BUTTON_HEIGHT,
                         };
-                        c.extend(button(rect, label, look));
+                        c.extend(button(rect, label, look_now(look)));
                         buttons.push(Button {
                             rect,
                             action: PanelAction::Answer(answer),
@@ -247,7 +254,7 @@ fn question_card(
                         width: inner,
                         height: 40.0,
                     };
-                    c.extend(button(rect, "I'll do it myself", Look::Plain));
+                    c.extend(button(rect, "I'll do it myself", look_now(Look::Plain)));
                     buttons.push(Button {
                         rect,
                         action: PanelAction::Answer(Answer::TakeOver),
@@ -989,7 +996,16 @@ pub(super) fn panel_cards(
             y = turn_card(commands, buttons, action, left, inner, y) + 14.0;
         }
         Some(waiting) => {
-            y = question_card(commands, buttons, waiting, info.waited, left, inner, y) + 14.0;
+            y = question_card(
+                commands,
+                buttons,
+                waiting,
+                info.card_ready,
+                info.waited,
+                left,
+                inner,
+                y,
+            ) + 14.0;
         }
         None => {}
     }

@@ -683,10 +683,9 @@ fn an_approval_is_for_the_document_it_was_asked_for() {
     let (server, mut b) = open(ApproveMode::Ask, "/in-frame/leaving");
     let post = id(&mut b, "Post it");
     b.click(post).unwrap_err();
-    let _ = b.wait_for(
-        WaitCondition::Text("never".into()),
-        std::time::Duration::from_secs(5),
-    );
+    for _ in 0..200 {
+        b.settle();
+    }
     let gone = b.resolve_approval(true).unwrap_err();
     assert!(matches!(gone, AgentError::ApprovalDenied { .. }), "{gone}");
     assert!(!server.paths().iter().any(|p| p.starts_with("POST")));

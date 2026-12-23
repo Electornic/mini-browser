@@ -212,7 +212,7 @@ changes:
 - `changed:` (trusted) 는 브라우저가 계산한 것만: URL, 요소 증감, 값이 바뀐 **id**, 텍스트 블록 증감 **개수**.
 - `changes:` (untrusted 블록 끝) 는 페이지 문자열이 들어가는 상세: 값 이전 → 이후, checked 변화, 나타나고 사라진 텍스트 블록(각 5개까지).
 - **새 문서**로 끝난 행동(이동·뒤로·앞으로·새로고침)은 `changed: … new document: element ids were re-issued and page scripts restarted (earlier in-memory page state is gone) · N elements` 로 표시하고 `changes:` 는 생략 — 두 문서의 id 는 비교할 수 없다. (G2 실연결 테스트 피드백: 뒤로 가기 후 같은 번호 id 가 다시 나와 헷갈리고, 메모리 상태가 사라진 이유가 안 보였음.)
-- 그 밖에 `settled:`, 페이지 블록 끝의 `dialog:` / `console:` 줄.
+- 그 밖에 `settled:`, 페이지 블록 끝의 `dialog:` / `console:` 줄. `dialog: not sent "POST …"` 는 페이지가 시작했지만 물어볼 수 없어 [보내지 않은 이동](#정책-게이트)이다.
 
 - **ID**: `e` + `NodeId`. 노드가 살아 있는 동안 관찰이 바뀌어도 같은 ID (재번호 없음). 삭제되면 `stale_element`.
 - **trusted / untrusted 분리**: `# browser` 블록은 브라우저가 계산한 사실. `# page content` 블록 안의 모든 문자열(이름·값·텍스트·제목)은 페이지 출처. role(`textbox`/`button`…)과 `⚠` 플래그는 브라우저가 계산하지만 페이지 블록 안에서 해당 요소 옆에 붙인다. MCP 응답에서도 두 블록을 별도 content item 으로 나눈다.
@@ -317,6 +317,12 @@ G0 구현 ([mb-agent/src/index.rs](../crates/mb-agent/src/index.rs), [role.rs](.
   - `ask` (G4, **`--window` 필수**): 게이트가 `PolicyDecision::Held` 를 내고 이동 요청(`NavigationRequest` — POST body 포함)을 `BrowserState` 에 **보관**한다 (`held_navigation`). 이동은 시작하지 않는다. `AgentBrowser` 는 행동 직전 스냅샷을 들고 `approval_pending` 상태가 되고, mb-mcp `Worker` 는 그 tool 호출의 **응답 채널을 보관(park)** 한 채 창 패널에 승인 카드를 띄운다 — 에이전트 쪽에선 tool 호출이 그냥 오래 걸리는 것으로 보인다. 카드 답:
     - **Approve** → `BrowserState::resolve_held(true)` 가 보관한 요청을 **에이전트 출처로** 시작(리다이렉트 hop 도 계속 게이트) → settle → 원래 행동의 결과 관찰로 응답.
     - **Deny** → 거절 기억에 넣고 `approval_denied`.
+    - **보관과 카드는 늘 짝이다**(2026-12-23). 카드가 떠 있으면 보관은 그 하나뿐이고, 카드의 글은 보관한 이동에서 만든다. 그래서 답은 늘 카드에 보인 것에 대한 답이다.
+      - 카드가 떠 있는 동안 페이지가 다른 위험한 이동을 시작하면 **덮지 않고 버린다**. 전에는 나중 것이 보관을 덮어서, 카드는 `POST /signup` 인데 승인하면 다른 요청이 나가고 거절하면 다른 것이 거절 기억에 들어갔다.
+      - **물을 수 있는 호출이 없을 때도 버린다**(`BrowserState::can_ask`): 호출과 호출 사이의 창 프레임, 화면 찍기, 거절한 뒤, 사람이 넘겨받은 동안, `--start-url` 을 여는 동안. 전에는 카드 없이 보관만 남고 결과는 성공으로 나갔다. 카드가 홀로 뜨는 것은 [탭](tabs.md#승인-카드는-탭에-붙는다)에서 만든다.
+      - 버린 이동은 거절이 아니라서 **기억하지 않는다**. 사람에게는 상태 문구 `not sent: …` 로, 에이전트에게는 다음 관찰의 `dialog: not sent "…"` 줄로 알린다. 쿼리에 폼 값이 실릴 수 있어 출처와 경로만 적고, 페이지가 되풀이해도 관찰 하나에 한 번이다.
+      - **승인한 이동이 내려앉은 페이지가 또 위험한 이동을 하면**(자동 제출) 카드가 이어서 뜨고 **같은 호출이 계속 기다린다**(`Waiting::Approval { follow_up: true }`). 새 카드는 방금 누른 Approve 자리에 뜨므로, 그려진 뒤 1초 동안 단추가 흐리고 아무 답도 안 받는다(`FOLLOW_UP_REST`). 두 번 누르기가 못 본 물음의 답이 되지 않게 하려는 것이다.
+      - **`wait_for` 가 도는 동안** 페이지가 한 것은 그 `wait_for` 의 물음이 된다. 승인하면 이동한 뒤 기다리던 것이 있을 때만 성공이고, 없으면 `wait_timeout` 이다(다시 부르면 이어서 기다린다).
     - **I'll do it myself** → 보관한 요청을 버리고(에이전트 출처로는 절대 실행 안 됨) 카드가 **"Your turn"** 으로 바뀐다. 에이전트의 호출은 **계속 park** 된 채 사람이 창에서 직접 한다(사람 입력은 게이트 밖). 사람이 **I'm done — hand back to the agent** 를 누르면 그 호출이 `taken_over`(지금 관찰 + 넘겨받은 뒤의 `changed:` + note)로, **I won't do it** 이면 `approval_denied` 로 답한다. 자세한 규칙은 [넘겨주기와 거절 영수증](#넘겨주기와-거절-영수증-보드-9). (2026-11-22 전에는 누르는 즉시 `taken_over` 로 끝났다.)
     - 기다리는 동안 들어온 다른 tool 호출은 줄 세우지 않고 `approval_pending`(넘겨받기면 `handoff_pending`) 으로 즉시 거절 — message 에 무슨 카드인지, hint 에 "기다리던 호출을 다시 하라".
     - **긴 대기 (G3b 실연결 후)**: park 는 45초(`PARK_REPLY_AFTER`)가 지나면 `still_waiting` 으로 먼저 답하고 카드는 그대로 둔다. 에이전트가 **같은 요청**(같은 tool·인자)을 다시 보내면 그 카드에 다시 붙는다(`Parked.reply` 교체). 클라이언트가 먼저 끊어도(응답 채널 닫힘) 마찬가지로 떼어 두기만 한다. 아무도 붙어 있지 않을 때 사람이 답하면 결과를 `unclaimed` 에 두고 **다음 같은 요청**에 돌려준다 — 다른 요청이 오면 버린다(에이전트가 넘어간 것, 페이지 변화는 다음 관찰에 보임). 창은 마감 시각에 깨우기 스레드를 걸어 아무도 창을 안 만져도 45초 답이 나가게 한다.
@@ -771,6 +777,7 @@ G5 를 셋으로 나눈다: **G5a** 세션 로그 + `mb-mcp replay`(결정적 �
 {"type":"step","n":3,"tool":"click","args":{"id":"e21"},
  "target":{"role":"button","name":"Sign up","nth":0},                 // id 인자가 있으면: 행동 직전 그 요소
  "resolved_by":"person_approved",                                    // 사람이 끼어든 단계만
+ "approved_before":1,                                                // 같은 호출에서 앞서 승인한 카드가 있을 때만: 그 수
  "person_moved":false,                                               // 이 단계 전에 사람이 창에서 페이지를 바꿈
  "result":{"ok":true,"url":"http://127.0.0.1:8765/welcome","title":"Welcome",
            "elements":["link \"Back\"","textbox \"Email\" = \"dev＠example.test\"","textbox \"Password\" = <6 chars>"]}}
@@ -796,7 +803,7 @@ LLM 없이 로그의 단계를 그대로 다시 실행하고, 각 단계 후 결
 - **환경**: headless, 가상 시계, 헤더의 viewport·seed·allow_origins. 페이지는 기록 때와 같은 서버(URL)를 다시 연다 — 재생은 *브라우저·페이지가 그대로인지* 를 보는 도구라서 서버를 흉내 내지 않는다.
 - **요소 찾기**: 단계마다 먼저 전체 관찰(ID 발급)을 하고, 기록된 `id` 가 지금 같은 role·이름이면 그대로, 아니면 `target` 의 role·이름·`nth` 로 찾은 요소의 id 로 바꿔 실행. 못 찾으면 그 단계가 회귀 지점 ("target `button "Sign up"` not found").
 - **사람이 끼어든 단계**:
-  - 승인: `resolved_by` 대로 재현 (`person_approved` → 승인, `person_denied`/`person_took_over` → 거절). 재생기는 ask 모드로 돌며 보류된 행동을 기록대로 판정한다.
+  - 승인: `resolved_by` 대로 재현 (`person_approved` → 승인, `person_denied`/`person_took_over` → 거절). `approved_before` 가 있으면 그만큼 먼저 승인한다. 재생기는 ask 모드로 돌며 보류된 행동을 기록대로 판정한다.
   - 비밀번호 칸 입력(`<redacted>`)은 **실제로 입력됐던 단계만** `--secret` 을 요구한다: 에이전트가 직접 친 경우(기록이 성공) 또는 사람이 채운 경우(`person_filled`). 기록이 `handoff_required` 로 끝난 단계는 그대로 실행해 다시 `handoff_required` 가 나오는지만 본다.
   - 비밀번호 넘겨받기: 값은 로그에 없으므로 `--secret "Password=…"`(접근 이름=값) 로 받는다. 재생기가 **사람 경로**(`from_agent=false` 합성 입력)로 그 칸을 눌러 입력한다 — 에이전트 경로로 비밀번호를 치는 우회가 아니라 "기록 속 사람" 을 재현하는 것. 없으면 그 단계에서 멈추고 무엇을 넘겨야 하는지 알려 준다 (exit 3).
   - `person_moved: true` 인 단계: 사람이 창에서 한 일은 기록에 없어 재현할 수 없다 → 그 단계에서 멈추고 보고 (exit 3).

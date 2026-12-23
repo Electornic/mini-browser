@@ -81,6 +81,9 @@ pub struct StepRecord<'a> {
     pub target: Option<&'a Target>,
     pub person_moved: bool,
     pub resolved_by: Option<&'a str>,
+    /// The cards the person approved in this call before the one
+    /// `resolved_by` tells about.
+    pub approved_before: u32,
     /// The approval mode the action started under.
     pub approve: ApproveMode,
     /// The allowed sites the action started under.
@@ -172,6 +175,7 @@ impl SessionLog {
             target,
             person_moved,
             resolved_by,
+            approved_before,
             approve,
             allow_origins,
         } = context;
@@ -196,6 +200,9 @@ impl SessionLog {
         }
         if let Some(by) = resolved_by {
             line.insert("resolved_by".into(), json!(by));
+            if approved_before > 0 {
+                line.insert("approved_before".into(), json!(approved_before));
+            }
         }
         if person_moved {
             line.insert("person_moved".into(), json!(true));

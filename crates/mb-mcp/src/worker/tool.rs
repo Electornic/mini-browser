@@ -76,8 +76,13 @@ impl ToolError {
                     "The person hasn't answered yet: "
                 };
                 let what = match waiting {
-                    Waiting::Approval { action } => format!(
-                        "an approval card for \"{action}\" is shown in the browser window (Approve / Deny / Do it myself)."
+                    Waiting::Approval { action, follow_up } => format!(
+                        "{}an approval card for \"{action}\" is shown in the browser window (Approve / Deny / Do it myself).",
+                        if *follow_up {
+                            "they approved an earlier action of this call, and it ran; now "
+                        } else {
+                            ""
+                        }
                     ),
                     Waiting::Handoff { id } => format!(
                         "they are typing the password into field {id} in the browser window and press Done when finished."
@@ -113,6 +118,11 @@ impl ToolError {
             }
             ToolError::Busy(_) => {
                 "Repeat the call that is waiting (same tool, same arguments) to keep waiting for the answer, or tell the user what they need to do in the window."
+            }
+            ToolError::StillWaiting(Waiting::Approval {
+                follow_up: true, ..
+            }) => {
+                "Call the same tool with the same arguments again to keep waiting (it won't run again), or tell the user what they need to do in the window."
             }
             ToolError::StillWaiting(_) => {
                 "Call the same tool with the same arguments again to keep waiting (nothing was done yet), or tell the user what they need to do in the window."

@@ -10,11 +10,13 @@ use std::time::{Duration, Instant};
 use mb_page::chrome::CHROME_HEIGHT;
 use mb_page::dom::NodeId;
 use mb_page::input::{ScrollMove, ScrollMoveTarget, WindowInput};
-use mb_page::js::{FixedClock, JsOptions};
+use mb_page::js::{DialogRecord, FixedClock, JsOptions};
 use mb_page::layout::Rect;
 use mb_page::net::Url;
 use mb_page::render::rasterize;
-use mb_page::state::policy::{AgentPolicy, ApproveMode, GatedAction, GatedKind, PolicyDecision};
+use mb_page::state::policy::{
+    AgentPolicy, ApproveMode, GatedAction, GatedKind, PolicyDecision, PolicyEvent,
+};
 use mb_page::state::{BrowserState, install_fonts};
 use mb_page::view;
 
@@ -125,13 +127,22 @@ enum TurnKind {
 }
 
 /// An agent action held for approval, with what's needed to report its
-/// outcome later.
+/// outcome later. There is one exactly while the page holds a navigation
+/// (`BrowserState::held_action`): that one, as the card shows it.
 struct PendingApproval {
+    call: Asking,
+    action: String,
+}
+
+/// The agent call a question belongs to.
+#[derive(Debug, Clone)]
+struct Asking {
     before: Observation,
     generation_before: u64,
-    action: String,
-    // The person had changed the page before this action started.
+    // The person had changed the page before this call started.
     moved: bool,
+    // A `wait_for`: what it waits for, and since when.
+    wait: Option<(WaitCondition, Instant)>,
 }
 
 /// "POST http://…/signup" / "Navigation to http://…" — browser-computed.
@@ -147,12 +158,8 @@ fn describe_action(action: &mb_page::state::policy::GatedAction) -> String {
 /// person's input while the agent waits.
 #[derive(Debug, Clone)]
 pub struct PendingWait {
+    call: Asking,
     condition: WaitCondition,
-    // The person had changed the page before the wait began.
-    moved: bool,
-    // The page when the wait began, for the result's `changed:` line.
-    before: Observation,
-    generation_before: u64,
     started: Instant,
     timeout: Duration,
 }
@@ -239,6 +246,8 @@ impl AgentBrowser {
             person_pointer: None,
         };
         browser.settle();
+        // From here on only while a call of the agent's runs.
+        browser.state.can_ask = false;
         browser
     }
 
@@ -297,6 +306,11 @@ impl AgentBrowser {
         self.issued.extend(observation.frames.iter().map(|f| f.id));
         observation.console = self.state.js.take_console_messages();
         observation.dialogs = self.state.js.take_dialogs();
+        let unasked = self.state.take_unasked().into_iter();
+        observation.dialogs.extend(unasked.map(|what| DialogRecord {
+            kind: "not sent".into(),
+            message: format!("{what} — the page tried this while nobody could be asked about it"),
+        }));
         observation
     }
 
@@ -681,6 +695,9 @@ impl AgentBrowser {
     /// (virtual time under `ClockMode::Virtual`, wall time otherwise).
     /// Unlike settle, this lets slow timers fire: it's how an agent waits
     /// for "the toast that appears after 2 seconds".
+    ///
+    /// In Ask mode, something the page does meanwhile may need the person's
+    /// answer: `approval_pending`, as for an action.
     pub fn wait_for(
         &mut self,
         condition: WaitCondition,
@@ -698,30 +715,50 @@ impl AgentBrowser {
                 by_person: self.changed_by_person(),
             });
         }
-        let moved = self.changed_by_person();
-        let before = self.full_snapshot();
-        let generation_before = self.state.document_generation();
-        let started = Instant::now();
+        self.refuse_while_asking()?;
+        let call = Asking {
+            moved: self.changed_by_person(),
+            before: self.full_snapshot(),
+            generation_before: self.state.document_generation(),
+            wait: Some((condition, Instant::now())),
+        };
+        self.state.can_ask = true;
+        let result = self.run_wait(&call, timeout);
+        self.state.can_ask = false;
+        match result {
+            Some(result) => result,
+            None => Err(self.ask(call)),
+        }
+    }
+
+    // `None`: something the page did meanwhile needs the person's answer.
+    fn run_wait(
+        &mut self,
+        call: &Asking,
+        timeout: Duration,
+    ) -> Option<Result<Observation, AgentError>> {
+        let (condition, started) = call.wait.as_ref()?;
         let start_clock = self.state.js.clock_now_ms();
         let timeout_ms = timeout.as_millis() as u64;
         loop {
             self.settle();
-            if self.condition_holds(&condition) {
+            if self.state.held_action().is_some() {
+                return None;
+            }
+            if self.condition_holds(condition) {
                 // The returned observation issues whatever ids are on the
                 // page now, through the normal path.
-                let moved = moved || self.changed_by_person();
-                return Ok(self.finish_wait(&before, generation_before, moved));
+                return Some(Ok(self.finish_wait(call)));
             }
             let elapsed = match self.clock {
                 Some(_) => self.state.js.clock_now_ms().saturating_sub(start_clock),
                 None => started.elapsed().as_millis() as u64,
             };
             if elapsed >= timeout_ms || started.elapsed() > timeout + self.config.settle_timeout {
-                let moved = moved || self.changed_by_person();
-                return Err(AgentError::WaitTimeout {
+                return Some(Err(AgentError::WaitTimeout {
                     waited_ms: elapsed,
-                    observation: Box::new(self.finish_wait(&before, generation_before, moved)),
-                });
+                    observation: Box::new(self.finish_wait(call)),
+                }));
             }
             // Let time pass even when the page is "quiet": the thing we're
             // waiting for may sit behind a timer beyond settle's horizon.
@@ -739,16 +776,12 @@ impl AgentBrowser {
     // A `wait_for` result: the observation plus what changed while
     // waiting (the agent did nothing meanwhile, so it's the page or the
     // person).
-    fn finish_wait(
-        &mut self,
-        before: &Observation,
-        generation_before: u64,
-        moved: bool,
-    ) -> Observation {
+    fn finish_wait(&mut self, call: &Asking) -> Observation {
+        let moved = call.moved || self.changed_by_person();
         let after = self.full_snapshot();
-        let new_document = self.state.document_generation() != generation_before;
+        let new_document = self.state.document_generation() != call.generation_before;
         let mut observation = self.report(&ObserveOptions::default(), moved);
-        observation.changed = Some(Changes::between(before, &after, new_document));
+        observation.changed = Some(Changes::between(&call.before, &after, new_document));
         observation
     }
 
@@ -768,26 +801,39 @@ impl AgentBrowser {
                 by_person: self.changed_by_person(),
             });
         }
+        self.refuse_while_asking()?;
+        let started = Instant::now();
+        // (Turned off by `poll_wait` or `end_wait`.)
+        self.state.can_ask = true;
         Ok(PendingWait {
+            call: Asking {
+                moved: self.changed_by_person(),
+                before: self.full_snapshot(),
+                generation_before: self.state.document_generation(),
+                wait: Some((condition.clone(), started)),
+            },
             condition,
-            moved: self.changed_by_person(),
-            before: self.full_snapshot(),
-            generation_before: self.state.document_generation(),
-            started: Instant::now(),
+            started,
             timeout,
         })
     }
 
     /// `None` while still waiting; the result once the condition holds or
-    /// the time is up. Any page change during the wait was the person's
-    /// (the agent is waiting), so the result notes it.
+    /// the time is up — or once the page asks for something that needs the
+    /// person's answer (`approval_pending`: `resolve_approval` has the
+    /// result then). Any page change during the wait was the person's (the
+    /// agent is waiting), so the result notes it.
     pub fn poll_wait(&mut self, wait: &PendingWait) -> Option<Result<Observation, AgentError>> {
-        let moved = wait.moved || self.changed_by_person();
+        if self.state.held_action().is_some() {
+            self.state.can_ask = false;
+            return Some(Err(self.ask(wait.call.clone())));
+        }
         let done = self.condition_holds(&wait.condition);
         if !done && wait.started.elapsed() < wait.timeout {
             return None;
         }
-        let observation = self.finish_wait(&wait.before, wait.generation_before, moved);
+        self.end_wait();
+        let observation = self.finish_wait(&wait.call);
         Some(if done {
             Ok(observation)
         } else {
@@ -796,6 +842,13 @@ impl AgentBrowser {
                 observation: Box::new(observation),
             })
         })
+    }
+
+    /// The wait `begin_wait` started is over, or its call is gone: nobody
+    /// is there any more for what the page may ask.
+    pub fn end_wait(&mut self) {
+        self.state.can_ask = false;
+        self.drop_question();
     }
 
     fn condition_holds(&mut self, condition: &WaitCondition) -> bool {
@@ -874,47 +927,74 @@ impl AgentBrowser {
         &mut self,
         action: impl FnOnce(&mut Self) -> Result<(), AgentError>,
     ) -> Result<Observation, AgentError> {
-        if let Some(pending) = &self.pending_approval {
-            return Err(AgentError::ApprovalPending {
-                action: pending.action.clone(),
-            });
-        }
-        let moved = self.changed_by_person();
-        let before = self.full_snapshot();
-        let generation_before = self.state.document_generation();
+        self.refuse_while_asking()?;
+        let call = Asking {
+            moved: self.changed_by_person(),
+            before: self.full_snapshot(),
+            generation_before: self.state.document_generation(),
+            wait: None,
+        };
         self.state.take_policy_events();
         self.state.renew_frame_patience();
-        action(self)?;
-        self.settle();
-        let events = self.state.take_policy_events();
-        // Ask mode: the gate parked the navigation. Remember where we were
-        // so the answer can be reported as this action's result.
-        if let Some(held) = events.iter().find(|e| e.decision == PolicyDecision::Held) {
-            let action = describe_action(&held.action);
-            self.pending_approval = Some(PendingApproval {
-                before,
-                generation_before,
-                action: action.clone(),
-                moved,
-            });
-            return Err(AgentError::ApprovalPending { action });
+        self.state.can_ask = true;
+        let done = action(self).map(|()| self.settle());
+        self.state.can_ask = false;
+        if let Err(error) = done {
+            // (The call is over; what the page asked meanwhile has nobody.)
+            self.drop_question();
+            return Err(error);
         }
-        self.finish_action(&before, generation_before, events, moved)
+        // Ask mode: the gate parked a navigation. Remember where we were so
+        // the answer can be reported as this action's result.
+        if self.state.held_action().is_some() {
+            return Err(self.ask(call));
+        }
+        let events = self.state.take_policy_events();
+        self.finish_action(&call, events)
+    }
+
+    // One question at a time: no other call runs under it.
+    fn refuse_while_asking(&self) -> Result<(), AgentError> {
+        match &self.pending_approval {
+            Some(pending) => Err(AgentError::ApprovalPending {
+                action: pending.action.clone(),
+            }),
+            None => Ok(()),
+        }
+    }
+
+    // The page holds a navigation: `call` waits for the person's answer.
+    fn ask(&mut self, call: Asking) -> AgentError {
+        let Some(held) = self.state.held_action() else {
+            return AgentError::NothingPending;
+        };
+        let action = describe_action(held);
+        self.pending_approval = Some(PendingApproval {
+            call,
+            action: action.clone(),
+        });
+        AgentError::ApprovalPending { action }
+    }
+
+    /// Take the question back without an answer: nothing runs, and nothing
+    /// is remembered as refused. For when no call waits for the answer —
+    /// the page that opens with the window asks on nobody's behalf.
+    pub fn drop_question(&mut self) {
+        self.pending_approval = None;
+        self.state.drop_held();
     }
 
     // Observation with the `changed:` summary, or the policy verdict as an
     // error. Shared by `act` and `resolve_approval`.
     fn finish_action(
         &mut self,
-        before: &Observation,
-        generation_before: u64,
-        events: Vec<mb_page::state::policy::PolicyEvent>,
-        moved: bool,
+        call: &Asking,
+        events: Vec<PolicyEvent>,
     ) -> Result<Observation, AgentError> {
         let after = self.full_snapshot();
-        let mut observation = self.report(&ObserveOptions::default(), moved);
-        let new_document = self.state.document_generation() != generation_before;
-        observation.changed = Some(Changes::between(before, &after, new_document));
+        let mut observation = self.report(&ObserveOptions::default(), call.moved);
+        let new_document = self.state.document_generation() != call.generation_before;
+        observation.changed = Some(Changes::between(&call.before, &after, new_document));
 
         for event in events {
             let target = event.action.target.to_string();
@@ -975,12 +1055,7 @@ impl AgentBrowser {
         self.state.take_policy_events();
         self.state.block_held();
         let events = self.state.take_policy_events();
-        let result = self.finish_action(
-            &pending.before,
-            pending.generation_before,
-            events,
-            pending.moved,
-        );
+        let result = self.finish_action(&pending.call, events);
         result.map_err(|mut error| {
             if let AgentError::NavigationBlocked { observation, .. } = &mut error {
                 observation.notes.push(
@@ -999,22 +1074,49 @@ impl AgentBrowser {
     }
 
     /// The person answered. Approved: the held navigation runs now and the
-    /// result is the observation the original action would have returned.
-    /// Refused: `approval_denied` (and the refusal is remembered).
+    /// result is the observation the original action would have returned —
+    /// or `approval_pending` again when the page it brought asks for one
+    /// more (a form that submits itself on to another site): the same call
+    /// waits on, for that answer. Refused: `approval_denied` (and the
+    /// refusal is remembered).
     pub fn resolve_approval(&mut self, approve: bool) -> Result<Observation, AgentError> {
-        let Some(pending) = self.pending_approval.take() else {
+        let Some(PendingApproval { call, .. }) = self.pending_approval.take() else {
             return Err(AgentError::NothingPending);
         };
         self.state.take_policy_events();
         self.state.resolve_held(approve);
+        // (A refusal ends the call: it asks nothing more.)
+        self.state.can_ask = approve;
         self.settle();
+        self.state.can_ask = false;
         let events = self.state.take_policy_events();
-        self.finish_action(
-            &pending.before,
-            pending.generation_before,
-            events,
-            pending.moved,
-        )
+        if self.state.held_action().is_some() {
+            let refused = events.iter().any(|e| {
+                matches!(
+                    e.decision,
+                    PolicyDecision::Denied { .. } | PolicyDecision::Blocked
+                )
+            });
+            if !refused {
+                return Err(self.ask(call));
+            }
+            // What the person approved didn't get through (a redirect to a
+            // third site): that is the call's result.
+            self.drop_question();
+        }
+        let waited = call.wait.as_ref().map(|(condition, started)| {
+            let holds = self.condition_holds(condition);
+            (holds, started.elapsed().as_millis() as u64)
+        });
+        let observation = self.finish_action(&call, events)?;
+        match waited {
+            // `wait_for` succeeds only when what it waits for is there.
+            Some((false, waited_ms)) => Err(AgentError::WaitTimeout {
+                waited_ms,
+                observation: Box::new(observation),
+            }),
+            _ => Ok(observation),
+        }
     }
 
     /// Forget what the agent was last shown, so the next result doesn't
