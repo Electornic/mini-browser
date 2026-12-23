@@ -17,7 +17,11 @@ const COLOUR_FONT: &[u8] = include_bytes!("fixtures/colour-font.ttf");
 
 fn fonts() {
     static ONCE: std::sync::Once = std::sync::Once::new();
-    ONCE.call_once(|| mb_render::font_system::install_fonts(&[COLOUR_FONT.to_vec()]));
+    ONCE.call_once(|| {
+        mb_render::font_system::install_fonts(&[mb_render::font_system::PageFont::from_file(
+            COLOUR_FONT,
+        )])
+    });
 }
 
 fn display_list(html_source: &str, css_source: &str, width: f32) -> Vec<DisplayCommand> {

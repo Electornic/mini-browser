@@ -1,4 +1,8 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+
+use mb_render::font_system::PageFont;
+use mb_style::css::{FontFace, parse_font_face};
 
 use crate::{
     css::{self, media::MediaContext},
@@ -436,33 +440,57 @@ fn collect_image_urls(
     }
 }
 
-pub fn load_fonts(css_sources: &[String], base_url: &Url) -> Vec<Vec<u8>> {
+/// The page's own fonts: one per `@font-face` rule that has a file the font
+/// system reads, in the order of the rules.
+pub fn load_fonts(css_sources: &[String], base_url: &Url) -> Vec<PageFont> {
     // Resolve every @font-face URL up front, then fetch them all in parallel
     // through the shared connection pool — same-origin font files reuse the
     // already-warmed TLS session that the stylesheet fetch primed.
-    let urls: Vec<Url> = css_sources
+    let faces: Vec<(FontFace, Url)> = css_sources
         .iter()
-        .flat_map(|css| extract_font_urls(css))
-        .filter_map(|url_str| {
-            if url_str.contains("://") {
-                Url::parse(&url_str).ok()
+        .flat_map(|css| font_faces(css))
+        .filter_map(|(face, url)| {
+            let url = if url.contains("://") {
+                Url::parse(&url)
             } else {
-                base_url.resolve(&url_str).ok()
-            }
+                base_url.resolve(&url)
+            };
+            Some((face, url.ok()?))
         })
         .collect();
-    parallel_fetch(&urls, |url| {
+    // Two rules may name one file, for two weights.
+    let mut seen = HashSet::new();
+    let urls: Vec<&Url> = faces
+        .iter()
+        .map(|(_, url)| url)
+        .filter(|url| seen.insert(url.to_string()))
+        .collect();
+    let files = parallel_fetch(&urls, |url| {
         match net::fetch_as(net::RequestKind::Font, url, "GET", &[], &[]) {
-            Ok(result) if result.response.status_code == 200 => Some(result.response.body),
+            Ok(result) if result.response.status_code == 200 => {
+                Some((url.to_string(), Arc::new(result.response.body)))
+            }
             _ => None,
         }
-    })
+    });
+    let files: HashMap<String, Arc<Vec<u8>>> = files.into_iter().collect();
+    faces
+        .into_iter()
+        .filter_map(|(face, url)| {
+            let data = files.get(&url.to_string())?;
+            Some(PageFont {
+                face,
+                data: Arc::clone(data),
+            })
+        })
+        .collect()
 }
 
-fn extract_font_urls(css: &str) -> Vec<String> {
+/// Every `@font-face` rule with a name and a file to fetch.
+fn font_faces(css: &str) -> Vec<(FontFace, String)> {
     font_face_blocks(css)
         .into_iter()
-        .filter_map(font_face_url)
+        .filter_map(|block| Some((parse_font_face(block)?, font_face_url(block)?)))
         .collect()
 }
 
@@ -564,7 +592,7 @@ mod tests {
     use crate::{html, net::Url};
 
     use super::{
-        extract_font_urls, favicon_url, image_urls, load_images, load_scripts, load_stylesheets,
+        favicon_url, font_faces, image_urls, load_images, load_scripts, load_stylesheets,
         stylesheet_links,
     };
 
@@ -617,11 +645,11 @@ mod tests {
         // advanced the scan one *byte* past an ASCII delimiter; when the
         // next character was multibyte the slice landed inside it and the
         // whole navigation panicked.
-        assert!(extract_font_urls("@font-face{\u{d55c}").is_empty());
-        assert_eq!(
-            extract_font_urls("@font-face{src:url(\"a.ttf\")\u{d55c}}"),
-            vec!["a.ttf".to_string()]
-        );
+        assert!(font_faces("@font-face{\u{d55c}").is_empty());
+        let css = "@font-face{font-family:x;src:url(\"a.ttf\")\u{d55c}}";
+        assert_eq!(font_faces(css)[0].1, "a.ttf");
+        // No text can ask for a font without a name.
+        assert!(font_faces("@font-face{src:url(a.ttf)}").is_empty());
     }
 
     #[test]
