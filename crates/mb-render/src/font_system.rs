@@ -10,7 +10,9 @@ use std::hash::{Hash, Hasher};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
-use cosmic_text::skrifa::{FontRef, Tag, raw::TableProvider};
+use cosmic_text::skrifa::outline::{DrawSettings, OutlinePen};
+use cosmic_text::skrifa::prelude::{LocationRef, Size};
+use cosmic_text::skrifa::{FontRef, MetadataProvider, Tag, raw::TableProvider};
 use cosmic_text::{
     FontSystem, SwashCache,
     fontdb::{Database, FaceInfo, ID, Language, Source, Stretch, Style, Weight},
@@ -375,6 +377,9 @@ fn font_in(data: &Arc<Vec<u8>>) -> Option<FaceInfo> {
     let font = FontRef::from_index(data, 0).ok()?;
     let _drawable = (font.head().ok()?, font.maxp().ok()?, font.hhea().ok()?);
     font.cmap().ok()?;
+    if is_only_paint(&font) {
+        return None;
+    }
     let post = font.table_data(Tag::new(b"post"));
     let is_fixed_pitch = post.and_then(|post| post.read_at::<u32>(12).ok());
     Some(FaceInfo {
@@ -388,6 +393,54 @@ fn font_in(data: &Arc<Vec<u8>>) -> Option<FaceInfo> {
         stretch: Stretch::Normal,
         monospaced: is_fixed_pitch.is_some_and(|fixed| fixed != 0),
     })
+}
+
+/// Whether the characters of a font are drawn by the second kind of its `COLR`
+/// table alone, as in Google's Noto Color Emoji. swash knows the first kind,
+/// so they would be blank. Some have plain outlines too, and do without color.
+fn is_only_paint(font: &FontRef) -> bool {
+    let Some(Ok(painted)) = font.colr().ok().and_then(|colr| colr.base_glyph_list()) else {
+        return false;
+    };
+    if font.sbix().is_ok() || font.cbdt().is_ok() {
+        return false;
+    }
+    let painted = painted.base_glyph_paint_records();
+    painted.first().is_some_and(|first| {
+        let glyph = font.outline_glyphs().get(first.glyph_id().into());
+        let mut ink = Ink::default();
+        let settings = DrawSettings::unhinted(Size::unscaled(), LocationRef::default());
+        glyph.is_none_or(|glyph| glyph.draw(settings, &mut ink).is_err() || !ink.any)
+    })
+}
+
+/// Whether an outline has anything in it. A font may give a painted glyph a
+/// line with nothing beside it, which only says how big the glyph is.
+#[derive(Default)]
+struct Ink {
+    any: bool,
+    lines: usize,
+}
+
+impl OutlinePen for Ink {
+    fn move_to(&mut self, _: f32, _: f32) {
+        self.lines = 0;
+    }
+
+    fn line_to(&mut self, _: f32, _: f32) {
+        self.lines += 1;
+        self.any |= self.lines > 1;
+    }
+
+    fn quad_to(&mut self, _: f32, _: f32, _: f32, _: f32) {
+        self.any = true;
+    }
+
+    fn curve_to(&mut self, _: f32, _: f32, _: f32, _: f32, _: f32, _: f32) {
+        self.any = true;
+    }
+
+    fn close(&mut self) {}
 }
 
 /// The font that `local(name)` means: CSS goes by the full name of a font or
@@ -510,6 +563,21 @@ mod tests {
         };
         assert!(reads(without(b"name")));
         assert!(!reads(without(b"cmap")) && !reads(without(b"head")));
+        // The last table, `sbix`, as a `COLR` that paints glyph 1, whose outline
+        // is one line.
+        let mut painted = font.to_vec();
+        let list = 12 + 16 * usize::from(font[5]);
+        let at = u32::from_be_bytes(font[list - 8..list - 4].try_into().unwrap()) as usize;
+        painted[12..list].rotate_right(16);
+        painted[12..16].copy_from_slice(b"COLR");
+        painted[at..at + 49].fill(0);
+        for (byte, value) in [(1, 1), (17, 34), (37, 1), (39, 1), (43, 10), (44, 2)] {
+            painted[at + byte] = value;
+        }
+        assert!(!reads(painted.clone()));
+        // The first kind of `COLR`.
+        painted[at + 1] = 0;
+        assert!(reads(painted));
         assert!(!reads(b"<html>".to_vec()) && !reads(Vec::new()));
         for count in [u32::MAX, 1 << 26, 256, 1] {
             assert!(!reads(
