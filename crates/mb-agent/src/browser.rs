@@ -182,7 +182,7 @@ impl Answered {
     }
 }
 
-/// "POST http://…/signup" / "Navigation to http://…" — browser-computed.
+// Something in `events` was refused.
 fn refused(events: &[PolicyEvent]) -> bool {
     events.iter().any(|e| {
         matches!(
@@ -192,6 +192,7 @@ fn refused(events: &[PolicyEvent]) -> bool {
     })
 }
 
+/// "POST http://…/signup" / "Navigation to http://…" — browser-computed.
 fn describe_action(action: &mb_page::state::policy::GatedAction) -> String {
     match action.kind {
         GatedKind::Submit => format!("{} {}", action.method, action.target),
@@ -217,6 +218,7 @@ pub struct PendingWait {
     // page's (which may be virtual) without one.
     started: Instant,
     started_clock: u64,
+    seen_clock: u64,
     headless: bool,
 }
 
@@ -822,7 +824,10 @@ impl AgentBrowser {
 
     // A frame, however quiet the page is.
     fn pass_frame(&mut self) {
-        if let Some(clock) = &self.clock {
+        if self.state.has_pending_navigation() {
+            // The load runs on a worker thread in real time.
+            std::thread::sleep(Duration::from_millis(2));
+        } else if let Some(clock) = &self.clock {
             clock.advance(FRAME_MS);
         } else {
             std::thread::sleep(Duration::from_millis(FRAME_MS));
@@ -889,6 +894,7 @@ impl AgentBrowser {
             approved: false,
             started: Instant::now(),
             started_clock: self.state.js.clock_now_ms(),
+            seen_clock: self.state.js.clock_now_ms(),
             headless: false,
         }
     }
@@ -962,6 +968,13 @@ impl AgentBrowser {
         if !wait.approved {
             return None;
         }
+        // (A page on its way takes real time: a virtual clock runs on, and
+        // that doesn't count.)
+        let now = self.state.js.clock_now_ms();
+        if self.state.has_pending_navigation() {
+            wait.started_clock += now.saturating_sub(wait.seen_clock);
+        }
+        wait.seen_clock = now;
         let mut events = self.state.take_policy_events();
         events.retain(|event| event.approved_hop);
         if wait.page.is_none() {
@@ -1285,11 +1298,15 @@ impl AgentBrowser {
         }
         self.settle();
         self.state.can_ask = false;
-        if !approve && let Some(wait) = call.wait.take_if(|wait| wait.met) {
+        if let Some(wait) = call.wait.take_if(|wait| wait.met) {
+            self.drop_question();
             let page = self.settled_page();
             let wait = self.pending_wait(call, wait, page);
             let mut observation = self.finish_wait(&wait);
-            let note = "the person refused what the page tried to send meanwhile";
+            let note = match approve {
+                true => "what the person approved could not be sent any more",
+                false => "the person refused what the page tried to send meanwhile",
+            };
             observation.notes.push(note.into());
             return Answered::done(Ok(observation));
         }

@@ -82,6 +82,11 @@ fn site(home: String) -> Site {
                         _ => page.replace("<button>", &format!("{spin}<button>")),
                     }
                 }
+                // On its own way to a slow page.
+                "/mid" => "<html><body><p>Working</p><form id=g action='/slow'></form><script>\
+                    setTimeout(function () { document.getElementById('g').submit(); }, 40);\
+                    </script></body></html>"
+                    .into(),
                 // What a wait wants, for a moment.
                 "/shown" => sending_itself(0).replace("OTHER", &other),
                 "/forward" => "<html><body><p>Thanks</p><form id=g action='/end'></form><script>\
@@ -98,7 +103,7 @@ fn site(home: String) -> Site {
                 _ => "<html><body><p>Arrived</p></body></html>".into(),
             };
             log.lock().unwrap().push(format!("{method} {host} {path}"));
-            if path == "/slow" {
+            if path.starts_with("/slow") {
                 std::thread::sleep(Duration::from_millis(1_200));
             }
             if path == "/away" || path.starts_with("/go") {
@@ -1083,6 +1088,57 @@ fn a_wait_whose_text_comes_under_its_card_is_ok() {
             _ => "the person refused what the page tried to send",
         };
         assert!(said.contains(how), "{said}");
+        drop(worker);
+        replays(path);
+    }
+}
+
+#[test]
+fn a_wait_met_under_its_card_is_ok_though_the_approved_cannot_be_sent() {
+    // Its frame is gone by the time the person answers.
+    let site = site(format!(
+        "<html><body>{SEND}<p id=p>Working</p><div id=d><iframe name=w src='/in'></iframe></div>\
+         <form id=f method=post action='/signup' target=w></form><script>\
+         setTimeout(function () {{ send('f'); }}, 300);\
+         setTimeout(function () {{ document.getElementById('d').innerHTML = '';\
+         document.getElementById('p').textContent = 'Done'; }}, 800);</script></body></html>"
+    ));
+    let mut worker = open(&site, None, false);
+    let mut reply = wait(&mut worker, "Done", 5_000);
+    frames(&mut worker, 10_000, |w| w.waiting().is_some());
+    frames(&mut worker, 900, |_| false);
+    worker.answer(Answer::Approve);
+    assert!(site.posts().is_empty());
+    let said = text(reply.try_recv().unwrap());
+    assert!(said.starts_with("ok"), "{said}");
+    assert!(said.contains("could not be sent any more"), "{said}");
+}
+
+#[test]
+fn a_slow_page_takes_no_time_of_a_replayed_wait() {
+    // The page goes on to it by itself: after an approval, or under the card.
+    let own = format!(
+        "<html><body>{SEND}<p>Working</p><form id=f method=post action='OTHER/later'></form>\
+         <form id=n action='/slow'></form><script>setTimeout(function () {{ send('f'); }}, 300);\
+         setTimeout(function () {{ send('n'); }}, 600);</script></body></html>"
+    );
+    let after = sending_itself(300).replace("OTHER/later", "/mid");
+    for (name, page, answer) in [
+        ("own", own, Answer::Deny),
+        ("after", after, Answer::Approve),
+    ] {
+        let path = log_file(name);
+        let site = site(page);
+        let mut worker = open(&site, Some(path.clone()), false);
+        let mut reply = wait(&mut worker, "Arrived", 5_000);
+        frames(&mut worker, 10_000, |w| w.waiting().is_some());
+        if name == "own" {
+            frames(&mut worker, 2_000, |_| false);
+        }
+        worker.answer(answer);
+        frames(&mut worker, 10_000, |w| w.page_wait().is_none());
+        let said = text(reply.try_recv().unwrap());
+        assert!(said.starts_with("ok"), "{said}");
         drop(worker);
         replays(path);
     }
