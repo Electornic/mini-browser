@@ -13,7 +13,7 @@ use cosmic_text::{
 };
 use mb_style::css::{FontFaceStyle, properties::GENERIC_FAMILIES};
 
-use crate::font_system::{PageFont, hold, machine_family, machine_names};
+use crate::font_system::{PageFont, family_with_bold, hold, machine_names};
 
 /// A `font-family` list as text carries it (`TextCommand::font_family`): the
 /// names in order, in lower case, one a line.
@@ -57,8 +57,8 @@ struct PageFace {
     label: String,
     weight: (u16, u16),
     upright: bool,
-    /// For `local()`: the font's family on the machine, in lower case.
-    machine: Option<String>,
+    /// The machine's family that has its bold ([`family_with_bold`]).
+    bold: Option<String>,
 }
 
 /// `faces`: the page fonts that went into the FontSystem, their ids and names
@@ -71,7 +71,7 @@ pub(crate) fn install<'a>(faces: impl Iterator<Item = (&'a PageFont, ID, String)
             label,
             weight: font.face.weight,
             upright: font.face.style == FontFaceStyle::Normal,
-            machine: machine_family(font),
+            bold: family_with_bold(font),
         };
         let name = font.face.family.to_lowercase();
         page.entry(name).or_default().push(face);
@@ -169,7 +169,7 @@ pub(crate) const PAGE_WEIGHTS: [u16; 2] = [400, 700];
 
 /// From here on text is bold, and a lighter font is made bold for it (CSS
 /// Fonts 4 §2.5).
-const BOLD: u16 = 600;
+pub(crate) const BOLD: u16 = 600;
 
 /// The page's face for `weight`. Of two rules that are as good the later one
 /// counts.
@@ -184,7 +184,7 @@ fn page_font(fonts: &FontSystem, faces: &[PageFace], weight: u16) -> Font {
     // the machine may have the real one: `local("Arial")` is the regular.
     if weight >= BOLD
         && best.weight.1 < BOLD
-        && let Some(family) = &best.machine
+        && let Some(family) = &best.bold
     {
         let bold = machine_font(fonts, family, weight);
         if bold.weight >= BOLD {
@@ -377,7 +377,7 @@ mod tests {
             label: label.into(),
             weight: (100, 900),
             upright: true,
-            machine: None,
+            bold: None,
         }
     }
 

@@ -800,6 +800,17 @@ fn bold_text_in_a_local_font_is_in_the_bold_one_of_the_machine() {
         let mut browser = visit(&format!("{site}/"), false, true);
         widths(&mut browser)
     };
+    // One that is heavier than a bold stays as it is. These have the letters.
+    let latin = ["Inter", "Avenir", "Helvetica Neue"];
+    let black = hold(shared_font_system().unwrap())
+        .db()
+        .faces()
+        .find(|face| face.weight.0 > 700 && latin.contains(&face.families[0].0.as_str()))
+        .map(|face| face.post_script_name.clone());
+    if let Some(name) = black {
+        let rule = format!("<style>@font-face{{font-family:A;src:local('{name}')}}</style>");
+        assert_eq!(width("A", 700, &rule), width("A", 400, &rule), "{name}");
+    }
     let Some(family) = families.iter().find(|family| {
         let family = format!("&quot;{family}&quot;");
         width(&family, 400, "") != width(&family, 700, "")

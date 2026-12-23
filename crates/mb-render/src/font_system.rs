@@ -16,7 +16,7 @@ use cosmic_text::{
 };
 use mb_style::css::{FontFace, FontFaceStyle};
 
-use crate::font_names::{self, PAGE_WEIGHTS, weight_axis};
+use crate::font_names::{self, BOLD, PAGE_WEIGHTS, weight_axis};
 
 static SHARED_FONT_SYSTEM: OnceLock<Mutex<FontSystem>> = OnceLock::new();
 static SHARED_SWASH_CACHE: OnceLock<Mutex<SwashCache>> = OnceLock::new();
@@ -392,13 +392,17 @@ pub fn local_font(name: &str) -> Option<MachineFont> {
         .flatten()
 }
 
-/// The family that a `local()` font of a page has on the machine, in lower
-/// case.
-pub(crate) fn machine_family(font: &PageFont) -> Option<String> {
+/// The family on the machine, in lower case, that has the bold of a page's
+/// `local()` font. `None` for one that is bold itself, whatever its rule says,
+/// or in italics or condensed: `font_names` finds plain ones first.
+pub(crate) fn family_with_bold(font: &PageFont) -> Option<String> {
     let FontFile::Machine(MachineFont(id)) = font.file else {
         return None;
     };
-    let (family, _) = machine_fonts().fonts.face(id)?.families.first()?;
+    let face = machine_fonts().fonts.face(id)?;
+    let plain = face.weight < Weight(BOLD)
+        && (face.style, face.stretch) == (Style::Normal, Stretch::Normal);
+    let (family, _) = face.families.first().filter(|_| plain)?;
     Some(family.to_lowercase())
 }
 
