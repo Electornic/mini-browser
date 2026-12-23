@@ -1,9 +1,8 @@
 // Which fonts a page asks for by name, and what the engine has under those
 // names (docs/font-family.md).
 //
-// The engine paints every text in its default font, or in a monospace one
-// when the `font-family` list names one; the other names are dropped. Before
-// that changes, this says how much text of a page each kind of name covers:
+// The engine takes the first name of a `font-family` list that is there. This
+// says how much text of a page each kind of name covers:
 // a web font that is loaded, one that is loaded but goes by another name
 // inside its file, one that never loads (and why), a font of the system, a
 // generic. Survey only — nothing in the browser reads it.
@@ -273,13 +272,7 @@ const GENERICS: &[&str] = &[
     "cursive",
     "fantasy",
     "system-ui",
-    "ui-serif",
-    "ui-sans-serif",
-    "ui-monospace",
-    "ui-rounded",
     "math",
-    "emoji",
-    "fangsong",
     "-apple-system",
     "blinkmacsystemfont",
 ];

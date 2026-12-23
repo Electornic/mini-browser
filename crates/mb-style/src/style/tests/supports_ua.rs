@@ -270,6 +270,29 @@ fn input_gets_widget_user_agent_defaults() {
 }
 
 #[test]
+fn controls_are_not_in_the_font_of_the_text_around_them() {
+    let html = "<body><button>x</button><input><select></select><textarea></textarea></body>";
+    let family = |css: &str| {
+        let (document, root) = parse_html(html);
+        let styled = style::style_tree(&document, root, &[parse_css(css)]);
+        let families = styled.children.iter().map(|control| {
+            let family = control.value("font-family");
+            family.map(|family| match family {
+                Value::Keyword(name) => name.clone(),
+                Value::FontFamilies(names) => names.join(","),
+                other => panic!("{other:?}"),
+            })
+        });
+        families.map(Option::unwrap).collect::<Vec<_>>()
+    };
+    let own = ["system-ui", "system-ui", "system-ui", "monospace"];
+    assert_eq!(family("body { font-family: Georgia }"), own);
+    // What pages that want the same font write.
+    let inherit = "body { font-family: Georgia } body * { font: inherit }";
+    assert_eq!(family(inherit), ["Georgia"; 4]);
+}
+
+#[test]
 fn input_user_agent_defaults_are_overridable_by_author_styles() {
     // UA defaults run before matched declarations, so an author rule that
     // declares `border-color` or `width` on an input still wins. Same

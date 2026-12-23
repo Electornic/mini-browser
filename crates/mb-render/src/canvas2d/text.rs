@@ -18,6 +18,7 @@ use super::path::{CanvasPath, Matrix, joined};
 use super::picture::{Rect4, Source, place};
 use crate::css::{self, Unit, Value, properties::GENERIC_FAMILIES};
 use crate::dom::NodeId;
+use crate::font_names;
 use crate::font_system::{
     fonts_key, hold, one_paragraph, right_to_left, shared_font_system, shared_swash_cache,
 };
@@ -28,7 +29,7 @@ use crate::render::raster::text as raster;
 pub struct Font {
     /// px.
     size: f32,
-    /// As `layout::family_keyword` names it.
+    /// A `font_names::family_list`.
     family: Option<String>,
     weight: u16,
 }
@@ -129,7 +130,7 @@ impl Font {
         Some((
             Self {
                 size,
-                family: crate::layout::family_keyword(&families),
+                family: Some(font_names::family_list(&families)),
                 weight,
             },
             text,
@@ -404,12 +405,12 @@ fn shape(text: &str, style: &TextStyle, rtl: bool, colors: &mut ColorGlyphs) -> 
             },
         });
     }
+    let font = font_names::find(&fonts, style.font.family.as_deref(), style.font.weight);
     let run = |fonts: &mut FontSystem, text: &str| {
         let mut buffer = Buffer::new(fonts, Metrics::new(size, size * 1.2));
         let mut buffer = buffer.borrow_with(fonts);
         buffer.set_size(None, None);
-        let attrs = raster::attrs_for_run(style.font.family.as_deref(), style.font.weight);
-        buffer.set_text(&one_paragraph(text), &attrs, Shaping::Advanced, None);
+        buffer.set_text(&one_paragraph(text), &font.attrs(), Shaping::Advanced, None);
         buffer.shape_until_scroll(true);
         let glyphs: Vec<cosmic_text::LayoutGlyph> = buffer
             .layout_runs()

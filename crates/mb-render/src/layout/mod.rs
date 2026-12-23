@@ -47,7 +47,7 @@ pub use clip::{
 pub use inline::inline_line_height_px as line_height_px;
 pub(crate) use inline::{inline_line_height_px, text_line_count, text_never_wraps};
 
-pub(crate) use properties::{family_keyword, font_family_name};
+pub(crate) use properties::font_families;
 
 // Layout uses a single rectangular box model for both block and simple inline flow.
 // Every node becomes a box with a content rect plus margin/padding/border around it.
@@ -544,7 +544,10 @@ pub(super) fn intrinsic_width(node: &StyledNode) -> Option<f32> {
         NodeType::Element(element) if element.tag_name == "input" => {
             crate::render::button_input_label(element).map(|label| {
                 let size = length_value(node, "font-size", 0.0).unwrap_or(16.0);
-                crate::render::measure_text_width(&label, size)
+                let family = font_families(node);
+                let weight = inline::inline_font_weight(node);
+                let family = family.as_deref();
+                crate::render::measure_text_wrap_with_family(&label, size, None, family, weight).0
             })
         }
         _ => None,
