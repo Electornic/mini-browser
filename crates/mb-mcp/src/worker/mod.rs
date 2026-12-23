@@ -714,7 +714,7 @@ impl Worker {
         if !blocked || !matches!(self.waiting(), Some(Waiting::Approval { .. })) {
             return;
         }
-        let Some(parked) = self.parked.take() else {
+        let Some(mut parked) = self.parked.take() else {
             return;
         };
         let result = self.execute_guarded(&parked.request, |b| {
@@ -722,6 +722,7 @@ impl Worker {
                 .map(observation_reply)
                 .map_err(ToolError::from)
         });
+        parked.context.met = self.browser.wait_was_met();
         self.finish_parked(parked, result, SITE_REMOVED);
     }
 

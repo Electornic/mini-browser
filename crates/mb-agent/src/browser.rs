@@ -16,7 +16,7 @@ use mb_page::net::Url;
 use mb_page::render::rasterize;
 use mb_page::state::BrowserState;
 use mb_page::state::policy::{
-    AgentPolicy, ApproveMode, GatedAction, GatedKind, PolicyDecision, PolicyEvent,
+    AgentPolicy, ApproveMode, GatedAction, GatedKind, PolicyDecision, PolicyEvent, origin_of,
 };
 use mb_page::view;
 
@@ -139,6 +139,40 @@ struct PendingApproval {
     action: String,
     // The page the card came up on (`None`: another one was on its way).
     page: Option<PageKey>,
+}
+
+// An answered question ends a wait, too: with what it waited for (`there`),
+// or without. The agent waits again when it still wants to.
+fn finish_asking(
+    call: &Asking,
+    there: bool,
+    result: Result<Observation, AgentError>,
+    notes: Vec<String>,
+) -> Result<Observation, AgentError> {
+    if call.wait.is_none() {
+        return result;
+    }
+    let mut observation = match result {
+        Ok(observation) => Box::new(observation),
+        Err(
+            AgentError::ApprovalDenied { observation, .. }
+            | AgentError::NavigationBlocked { observation, .. },
+        ) if there => observation,
+        Err(error) => return Err(error),
+    };
+    observation.notes.extend(notes);
+    match there {
+        true => Ok(*observation),
+        false => Err(AgentError::WaitInterrupted { observation }),
+    }
+}
+
+// Refused or outside the allowed sites.
+fn kept_back(event: &PolicyEvent) -> bool {
+    matches!(
+        event.decision,
+        PolicyDecision::Denied { .. } | PolicyDecision::Blocked
+    )
 }
 
 /// (document generation, URL): which page it is.
@@ -762,6 +796,9 @@ impl AgentBrowser {
             // waiting for may sit behind a timer beyond settle's horizon.
             for _ in 0..8 {
                 self.pass_frame();
+                if self.state.held_action().is_some() {
+                    break;
+                }
             }
         }
     }
@@ -1087,7 +1124,7 @@ impl AgentBrowser {
     /// nothing is remembered as a refusal (the list decides from now on).
     pub fn block_pending_approval(&mut self) -> Result<Observation, AgentError> {
         let call = self.take_question()?;
-        let met = self.met(&call);
+        let there = self.met(&call);
         self.state.take_policy_events();
         self.state.block_held();
         let events = self.state.take_policy_events();
@@ -1101,12 +1138,8 @@ impl AgentBrowser {
             }
             error
         });
-        self.finish_asking(
-            &call,
-            met,
-            result,
-            "what the page tried to send did not go out",
-        )
+        let note = "what the page tried to send did not go out".into();
+        finish_asking(&call, there, result, vec![note])
     }
 
     /// The action waiting for a person's answer (`ApproveMode::Ask`), as
@@ -1135,30 +1168,31 @@ impl AgentBrowser {
         self.approval_went_out = events
             .iter()
             .any(|e| e.decision == PolicyDecision::Approved);
-        if call.wait.is_some() {
-            // What was refused before means nothing to a wait.
-            events.retain(|e| e.decision != PolicyDecision::Denied { remembered: true });
+        // A wait minds nothing of what the page couldn't do meanwhile, be it
+        // what the person approved (a redirect to a third site) or something
+        // else: it says so, and goes by what it waits for.
+        let mut notes: Vec<String> = Vec::new();
+        if call.wait.is_some() && approve {
+            for event in events.drain(..).filter(kept_back) {
+                let origin = origin_of(&event.action.target);
+                let note = format!("a navigation to {origin} did not go through");
+                if !notes.contains(&note) {
+                    notes.push(note);
+                }
+            }
+        } else if call.wait.is_some() {
+            notes.push("the person refused what the page tried to send meanwhile".into());
         }
-        let refused = events.iter().any(|e| {
-            matches!(
-                e.decision,
-                PolicyDecision::Denied { .. } | PolicyDecision::Blocked
-            )
-        });
-        if met || refused || self.holds(&call) {
-            // The call's result, whatever the page asked next: what the
-            // person approved may not have got through (a redirect to a
-            // third site). Or a wait is over.
+        // (Now: the report gives out the ids of the page as it is.)
+        let there = met || self.holds(&call);
+        if there || events.iter().any(kept_back) {
+            // The call's result, whatever the page asked next.
             self.drop_question();
         } else if self.state.held_action().is_some() {
             return Err(self.ask(call));
         }
         let result = self.finish_action(&call, events);
-        let failed = match approve {
-            true => "what the person approved did not get through",
-            false => "the person refused what the page tried to send meanwhile",
-        };
-        self.finish_asking(&call, met, result, failed)
+        finish_asking(&call, there, result, notes)
     }
 
     // Whether `call` is a wait, and what it waits for is there.
@@ -1173,39 +1207,6 @@ impl AgentBrowser {
     fn met(&mut self, call: &Asking) -> bool {
         self.wait_was_met = self.holds(call);
         self.wait_was_met
-    }
-
-    // An answered question ends a wait, too: with what it waited for, or
-    // without. The agent waits again when it still wants to.
-    fn finish_asking(
-        &mut self,
-        call: &Asking,
-        met: bool,
-        result: Result<Observation, AgentError>,
-        failed: &str,
-    ) -> Result<Observation, AgentError> {
-        if call.wait.is_none() {
-            return result;
-        }
-        let there = met || self.holds(call);
-        match result {
-            Ok(observation) if there => Ok(observation),
-            Ok(observation) => Err(AgentError::WaitInterrupted {
-                observation: Box::new(observation),
-            }),
-            Err(
-                AgentError::ApprovalDenied {
-                    mut observation, ..
-                }
-                | AgentError::NavigationBlocked {
-                    mut observation, ..
-                },
-            ) if there => {
-                observation.notes.push(failed.into());
-                Ok(*observation)
-            }
-            Err(error) => Err(error),
-        }
     }
 
     /// Replay only: a wait's question is up, and what it waited for came
