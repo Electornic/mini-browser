@@ -153,10 +153,9 @@ impl BrowserState {
             let rules = loads.rules.take().unwrap_or_default();
             let wake = self.session.wake();
             let fonts = fonts::choose(&rules, &self.font_files, true, |url| loads.ask(url, wake));
-            // Fonts that were handed in without a rule (tests) stay.
-            let handed_in = rules.is_empty() && self.font_files.by_address.is_empty();
             loads.rules = Some(rules);
-            if fonts != self.font_data && !handed_in {
+            self.font_files.by_rules |= !fonts.is_empty();
+            if self.font_files.by_rules && fonts != self.font_data {
                 self.font_data = fonts;
                 self.font_set = None;
                 self.sync_fonts();

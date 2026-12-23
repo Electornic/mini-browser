@@ -40,6 +40,9 @@ pub struct FontFiles {
     /// are relative to, also after `history.pushState`. `None` until the
     /// document is in.
     pub(crate) document: Option<Url>,
+    /// The document's fonts are the ones of its rules. Fonts that were handed
+    /// in with a document (tests) stay until a rule has one.
+    pub(crate) by_rules: bool,
 }
 
 /// An `@font-face` rule and the sources of it the engine can use, in order.
@@ -188,6 +191,7 @@ pub(crate) fn load_page_fonts(
     let rules = document_rules(document, links, base, media);
     let mut files = FontFiles {
         document: Some(base.clone()),
+        by_rules: true,
         ..FontFiles::default()
     };
     let started = Instant::now();

@@ -619,20 +619,36 @@ fn a_local_font_of_the_machine_needs_no_file() {
     let Some((name, family)) = mono else {
         return;
     };
-    let head = format!("<style>@font-face{{font-family:A;src:local('{name}'),url(a.ttf)}}</style>");
-    let (site, asked, _) = serve(vec![("/", page_in("A", &head)), ("/a.ttf", file(2))]);
+    let head =
+        format!("<style id=st>@font-face{{font-family:A;src:local('{name}'),url(a.ttf)}}</style>");
+    let gone = "document.getElementById('st').remove()";
+    let at_once = format!("{head}<script>{gone}</script>");
+    let (site, asked, _) = serve(vec![
+        ("/", page_in("A", &head)),
+        ("/gone", page_in("A", &at_once)),
+        ("/a.ttf", file(2)),
+    ]);
     let mut browser = visit(&format!("{site}/"), false, true);
     frame(&mut browser);
     assert_eq!(hold_sorted(&asked), "/");
-    let mut width = |family: &str| {
+    let width = |browser: &mut BrowserState, family: &str| {
         let script = format!(
             "var s = document.getElementById('s'); s.textContent = 'iiii';\
              s.style.fontFamily = '{family}'"
         );
-        read(&mut browser, &script);
-        widths(&mut browser)
+        read(browser, &script);
+        widths(browser)
     };
-    assert_eq!(width("A"), width(&family));
+    let without = width(&mut browser, "no such font");
+    assert_ne!(width(&mut browser, "A"), without);
+    assert_eq!(width(&mut browser, "A"), width(&mut browser, &family));
+    // It goes with its rule, also before the first frame.
+    read(&mut browser, gone);
+    assert_eq!(width(&mut browser, "A"), without);
+    let mut browser = visit(&format!("{site}/gone"), false, true);
+    frame(&mut browser);
+    assert_eq!(width(&mut browser, "A"), without);
+    hold_sorted(&asked);
     // Without the machine's fonts it is as if none of them were there.
     visit(&format!("{site}/"), false, false);
     assert_eq!(hold_sorted(&asked), "/ /a.ttf");
