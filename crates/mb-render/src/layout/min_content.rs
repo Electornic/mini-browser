@@ -49,9 +49,14 @@ pub(super) fn automatic_min_width(node: &StyledNode, containing_width: f32) -> f
     clamp_width(node, width, containing_width)
 }
 
-/// [`automatic_min_width`] with what is around it: a grid item's part in the
-/// least width of its column.
+/// A grid item's part in the least width of its column, with what is around
+/// it: all of its px width if it says one (css-grid §6.6), else
+/// [`automatic_min_width`].
 pub(super) fn automatic_outer_min(node: &StyledNode, containing_width: f32) -> f32 {
+    let says_px = !has_percent(node, "width") && content_width_value(node, "width", 0.0).is_some();
+    if says_px {
+        return outer_min(node);
+    }
     let (left, right) = edges(node);
     (left + automatic_min_width(node, containing_width) + right).max(0.0)
 }

@@ -1677,8 +1677,12 @@ fn a_flex_item_does_not_shrink_below_its_longest_word() {
             240.0,
         ),
         (
-            "<table style=\"width: 240px\"><tr><td>Name</td><td>Documentation</td></tr></table>",
+            "<table style=\"width: 240px\"><tr><td>Name</td><td><select><option>Documentation</select></td></tr></table>",
             240.0,
+        ),
+        (
+            "<table style=\"width: 240px\"><tr><td>Name</td><td>Documentation</td></tr></table>",
+            170.0,
         ),
         (
             "<div style=\"width: 240px\"><i style=\"display: block; width: 90px\">a</i></div>",
@@ -2061,6 +2065,113 @@ fn no_cell_runs_over_the_next() {
             format!("{before}<div style=\"width: 80px\"><button id=a>Documentation</button></div>");
         let layout = lay_out(&html, "");
         assert!(rects(&layout, "a")[0].width > 120.0, "{html}");
+    }
+}
+
+/// A table in a box shrunk to it has just the room its words need, and one
+/// that grows past its own width takes what follows it along.
+#[test]
+fn a_table_next_to_something_keeps_its_words_to_itself() {
+    let words = [
+        "Name",
+        "Settings",
+        "Price",
+        "Documentation",
+        "Quantity",
+        "2026-12-23",
+        "OK",
+        "Description of the item",
+        "In stock",
+        "Internationalization",
+        "Total amount",
+    ];
+    for i in 0..60 {
+        let cell = |k: usize| {
+            format!(
+                "<td><a>{}</a></td>",
+                words[(i * 7 + k * (i % 4 + 2)) % words.len()]
+            )
+        };
+        let row = |k: usize| format!("<tr>{}{}{}</tr>", cell(k), cell(k + 1), cell(k + 2));
+        let rows = format!("{}{}", row(0), row(3));
+        for (open, close) in [
+            (
+                "<div style=\"display: flex; width: 300px\"><div><table>",
+                "</table></div><a>Side note here</a></div>",
+            ),
+            (
+                "<table style=\"width: 300px\"><tr><td><table>",
+                "</table></td><td><a>Side note here</a></td></tr></table>",
+            ),
+            (
+                "<div style=\"display: flex\"><table style=\"width: 160px\">",
+                "</table><a>Compatibility</a></div>",
+            ),
+            (
+                "<div style=\"display: grid; grid-template-columns: auto 1fr\"><table style=\"width: 40%\">",
+                "</table><a>Compatibility</a></div>",
+            ),
+        ] {
+            for before in ["", "<i style=\"position: absolute; top: 500px\">z</i>"] {
+                let html = format!("{before}<div style=\"width: 390px\">{open}{rows}{close}</div>");
+                let texts = texts(&lay_out(&html, ""));
+                for (i, (text, at)) in texts.iter().enumerate() {
+                    for (other, next) in &texts[i + 1..] {
+                        let apart = right(*at) <= next.x + 0.05
+                            || right(*next) <= at.x + 0.05
+                            || at.y + at.height <= next.y + 0.02
+                            || next.y + next.height <= at.y + 0.02;
+                        assert!(apart, "{text} {at:?} {other} {next:?} {html}");
+                    }
+                }
+            }
+        }
+    }
+    let html = "<table style=\"width: 100px; margin: 0 auto\"><tr><td id=a>Internationalization</td><td id=b>Documentation</td></tr></table>";
+    let layout = lay_out(html, "");
+    let (a, b) = (rects(&layout, "a")[0], rects(&layout, "b")[0]);
+    assert!((a.x - (800.0 - right(b))).abs() < 0.05, "{a:?} {b:?}");
+}
+
+/// A menu as wide as its content stays on a line in a grid, whose items
+/// answer with rounded widths.
+#[test]
+fn a_menu_as_wide_as_its_items_stays_on_a_line_in_a_grid() {
+    let words = [
+        "FAQ",
+        "Sale",
+        "Log in",
+        "Sign up",
+        "About us",
+        "News",
+        "Blog",
+        "로그인",
+        "더 보기",
+    ];
+    for size in ["13px", "14.4px", "15px", "1.1rem"] {
+        for i in 0..40 {
+            let items: String = (0..5)
+                .map(|k| format!("<li>{}</li>", words[(i + k * (i % 7 + 1)) % words.len()]))
+                .collect();
+            for html in [
+                format!(
+                    "<div style=\"display: grid; grid-template-columns: 240px 1fr\"><nav>Menu</nav><main><ul style=\"display: flex; gap: 8px; width: fit-content; font-size: {size}\">{items}</ul></main></div>"
+                ),
+                format!(
+                    "<div style=\"display: grid\"><div style=\"width: max-content; font-size: {size}\"><ul style=\"display: flex\">{items}</ul></div></div>"
+                ),
+                format!(
+                    "<div style=\"width: fit-content; font-size: {size}\"><ul style=\"display: grid; grid-template-columns: repeat(5, auto)\">{items}</ul></div>"
+                ),
+            ] {
+                let texts = texts(&lay_out(
+                    &html,
+                    "ul { margin: 0; padding: 0; list-style: none; }",
+                ));
+                let count = texts.iter().filter(|(text, _)| text != "Menu").count();
+                assert_eq!(count, 5, "{html}");
+            }
+        }
     }
 }
 

@@ -260,6 +260,11 @@ fn apply_content_keyword_width(node: &StyledNode, style: &mut Style) {
         return;
     };
     let mut width = super::inline::inline_block_shrink_to_fit_width(node, super::MAX_CONTENT_WIDTH);
+    if IN_GRID.get() || holds_a_grid(node) {
+        // Room for what its items' own answers are rounded up by, each to a
+        // 64th of a pixel (`measure_boundary`).
+        width += 0.25;
+    }
     if matches!(style.box_sizing, taffy::BoxSizing::BorderBox) {
         let padding = super::edge_sizes(node, "padding", 0.0);
         let border = super::edge_sizes(node, "border", 0.0);
@@ -287,6 +292,11 @@ fn apply_content_keyword_width(node: &StyledNode, style: &mut Style) {
             style.max_size.width = LengthPercentageAuto::length(cap);
         }
     }
+}
+
+/// Whether `node` is a grid container or has one in it.
+fn holds_a_grid(node: &StyledNode) -> bool {
+    display_value(node) == Display::Grid || node.children.iter().any(holds_a_grid)
 }
 
 /// A keyword width whose taffy form needs the containing width, which the
@@ -1477,6 +1487,25 @@ fn boundary_taffy_style(node: &StyledNode) -> Style {
         width: lpa_or_auto(node.value("min-width")),
         height: LengthPercentageAuto::auto(),
     };
+    if super::table::is_table_container(node) && length_like(node, "width").is_some() {
+        // It grows past its own width where its columns need more: what
+        // follows it has to know.
+        let edges = ["padding", "border"].map(|name| edge_sizes(node, name, 0.0));
+        let edges = edges.iter().map(|e| e.left + e.right).sum::<f32>();
+        let px = |name: &str| match length_like(node, name) {
+            Some(length) if !length.has_percent() => length.resolve(0.0),
+            _ => 0.0,
+        };
+        let own = px("min-width");
+        let mut columns = super::min_content::content_min(node) + edges;
+        if !super::min_content::lines_min_is_known(&node.children) {
+            // Nor does it shrink where they may need more.
+            columns = columns.max(px("width"));
+        }
+        if columns > own {
+            style.min_size.width = LengthPercentageAuto::length(columns);
+        }
+    }
     style.max_size = Size {
         width: lpa_or_auto(node.value("max-width")),
         height: LengthPercentageAuto::auto(),
@@ -1748,14 +1777,10 @@ fn boundary_box(
     // margin the legacy layout gave it may be of another width (a percentage
     // or `auto`). Any other sits in the room taffy made with taffy's margin.
     let same_width = (border_box_width(&cached) - final_width).abs() < 0.01;
-    let margin_left = match &ctx.content {
-        BoundaryContent::Node(node) if !same_width && super::table::is_table_container(node) => {
-            let over = border_box_width(&cached) - final_width;
-            cached.dimensions.margin.left
-                + super::table::grown_table_shift(node, layout.margin.left, over)
-        }
-        _ if same_width || ctx.has_percent_margins() => cached.dimensions.margin.left,
-        _ => layout.margin.left,
+    let margin_left = if same_width || ctx.has_percent_margins() {
+        cached.dimensions.margin.left
+    } else {
+        layout.margin.left
     };
     let abs_outer_x = parent_border_origin.0 + layout.location.x - margin_left;
     // Vertically by the cached box's own top margin: with a first child's

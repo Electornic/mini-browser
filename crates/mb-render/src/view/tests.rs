@@ -1801,6 +1801,18 @@ fn a_width_that_gives_way_to_its_content_holds_no_boundary() {
         )
     };
     assert!(!partial_view(&table(""), &table("wide"), css).is_partial());
+    // A grid item with a px width makes its column that wide, whatever is in
+    // it (in a cell the legacy layout places the grid).
+    let css = "td { width: 200px } .g { display: grid; grid-template-columns: 1fr 1fr; width: 200px } \
+               .i { width: 130px } .c { overflow: hidden; height: 20px } \
+               .x { width: 10px; height: 5px } .wide { width: 120px }";
+    let grid = |class: &str| {
+        format!(
+            r#"<html><body><table><tr><td><div class="g"><div class="i"><div class="c"><div class="x {class}"></div></div></div>
+               <div>next</div></div></td></tr></table></body></html>"#
+        )
+    };
+    partial_view(&grid(""), &grid("wide"), css);
 }
 
 #[test]

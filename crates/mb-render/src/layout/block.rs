@@ -267,6 +267,7 @@ pub(super) fn layout_block_box(
     if content_width > own_width && used_width.is_none() {
         let shift = grown_table_shift(node, margin.left, content_width - own_width);
         shift_layout_subtree(&mut layout_box, -shift, 0.0);
+        layout_box.dimensions.margin.left -= shift;
     }
     apply_relative_offset(&mut layout_box, node, parent_width);
     layout_box

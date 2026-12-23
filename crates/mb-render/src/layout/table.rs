@@ -476,12 +476,14 @@ fn keep_floors(widths: &mut [f32], floors: &[f32]) -> bool {
     let columns = || widths.iter().zip(floors);
     let missing: f32 = columns().map(|(w, floor)| (floor - w).max(0.0)).sum();
     let spare: f32 = columns().map(|(w, floor)| (w - floor).max(0.0)).sum();
-    if missing > spare {
+    // (A box shrunk to the table has just that room, but for a rounding.)
+    if missing > spare + 0.01 {
         return false;
     }
     if missing > 0.0 {
+        let left = (1.0 - missing / spare.max(missing)).max(0.0);
         for (width, floor) in widths.iter_mut().zip(floors) {
-            *width = floor + (*width - floor).max(0.0) * (1.0 - missing / spare);
+            *width = floor + (*width - floor).max(0.0) * left;
         }
     }
     true
