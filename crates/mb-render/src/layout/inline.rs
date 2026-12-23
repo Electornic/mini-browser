@@ -997,6 +997,13 @@ pub(super) fn inline_block_shrink_to_fit_width(node: &StyledNode, available_widt
     natural.min(available_width).max(0.0)
 }
 
+/// The max-content width of what is in `node`.
+pub(super) fn natural_width_of_children(node: &StyledNode) -> f32 {
+    with_intrinsic_probe(true, || {
+        natural_children_width(node, super::MAX_CONTENT_WIDTH)
+    })
+}
+
 /// `node`'s collapsed `text` without the spaces that collapse away when it
 /// has a line to itself.
 fn without_edge_spaces<'t>(node: &StyledNode, text: &'t str) -> &'t str {
@@ -1686,6 +1693,10 @@ fn content_size(node: &StyledNode, parent_width: f32, in_lines: bool) -> (f32, f
         .map(|width| {
             if is_image(node) || is_frame(node) {
                 clamp_width(node, width, parent_width)
+            } else if is_splittable_inline(node) && !node.children.is_empty() {
+                // Nor does a px width: a word longer than it isn't left to
+                // run over what is next.
+                width.max(super::min_content::content_min(node))
             } else {
                 width
             }
@@ -1834,7 +1845,7 @@ fn takes_inline_space(child: &StyledNode) -> bool {
 }
 
 /// Whether the words of a text that wraps stick out of a narrower box.
-fn words_stay_whole(node: &StyledNode) -> bool {
+pub(super) fn words_stay_whole(node: &StyledNode) -> bool {
     super::line_flow::stay_whole(node)
         && super::line_flow::collapsible_text(node)
         && !text_never_wraps(node)

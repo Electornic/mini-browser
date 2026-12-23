@@ -63,6 +63,16 @@ pub(super) fn automatic_min_width_of(
     clamp_width(node, width, containing_width)
 }
 
+/// The least border-box width of a form control in a row, which taffy sees as
+/// a box with nothing in it. `None`: not a control, or it says its own.
+pub(super) fn control_min_width(node: &StyledNode) -> Option<f32> {
+    control_min(node)?;
+    let padding = edge_sizes(node, "padding", 0.0);
+    let border = edge_sizes(node, "border", 0.0);
+    let content = automatic_min_width(node, 0.0);
+    (content > 0.0).then_some(content + padding.left + padding.right + border.left + border.right)
+}
+
 /// A grid item's part in the least width of its column, with what is around
 /// it: all of its px width if it says one (css-grid §6.6), nothing where a
 /// percentage makes a picture narrower (it is of the column, not of
@@ -136,27 +146,49 @@ fn child_is_known(child: &StyledNode) -> bool {
 }
 
 fn compute_is_known(node: &StyledNode) -> bool {
-    let is_select = matches!(&node.node_type, NodeType::Element(element) if element.tag_name.eq_ignore_ascii_case("select"));
     let is_table = !node.children.is_empty()
         && matches!(node.value("display"), Some(Value::Keyword(keyword)) if matches!(keyword.as_str(), "table" | "inline-table"));
     let is_grid = super::grid::is_grid_container(node) && !super::grid::is_one_column_grid(node);
     // (A ratio makes a width of a height, which isn't known here.)
-    !is_select
-        && super::aspect_ratio(node).is_none()
+    super::aspect_ratio(node).is_none()
         && !is_table
         && !is_grid
         && lines_min_is_known(&node.children)
+}
+
+/// The width of a text field the row it is in can't go below: about Chrome's
+/// default one. (Ours starts wider, `style::defaults`.)
+const FIELD_MIN: f32 = 150.0;
+
+/// The min-content width of a form control that has no content to count: a
+/// button's label and a `<select>`'s option, which don't wrap, or the width
+/// the control has by itself.
+fn control_min(node: &StyledNode) -> Option<f32> {
+    let NodeType::Element(element) = &node.node_type else {
+        return None;
+    };
+    match element.tag_name.to_ascii_lowercase().as_str() {
+        "input" => Some(intrinsic_width(node).unwrap_or_else(|| own_field_width(node))),
+        "textarea" => Some(own_field_width(node)),
+        "select" => Some(super::inline::natural_width_of_children(node)),
+        _ => None,
+    }
+}
+
+/// (Nothing with a percentage: that makes it as narrow as it has to be.)
+fn own_field_width(node: &StyledNode) -> f32 {
+    if has_percent(node, "width") {
+        return 0.0;
+    }
+    content_width_value(node, "width", 0.0).map_or(FIELD_MIN, |width| width.min(FIELD_MIN))
 }
 
 fn compute_content_min(node: &StyledNode) -> f32 {
     if matches!(node.node_type, NodeType::Text(_)) {
         return lines_min(std::slice::from_ref(node), 0.0, 0.0);
     }
-    if let NodeType::Element(element) = &node.node_type
-        && element.tag_name.eq_ignore_ascii_case("input")
-    {
-        // A button's label, which doesn't wrap.
-        return intrinsic_width(node).unwrap_or(0.0);
+    if let Some(width) = control_min(node) {
+        return width;
     }
     if super::table::is_table_container(node) {
         return super::table::table_min_width(node);
@@ -235,8 +267,14 @@ fn outer_min_of(node: &StyledNode, content_min: impl Fn(&StyledNode) -> f32) -> 
     }
     let declared = content_width_value(node, "width", 0.0).filter(|_| !has_percent(node, "width"));
     let content = match declared {
-        // A table grows past its own width.
-        Some(width) if super::table::is_table_container(node) => width.max(content_min(node)),
+        // A table grows past its own width, and that of a plain inline
+        // doesn't apply (CSS 2.1 §10.2).
+        Some(width)
+            if super::table::is_table_container(node)
+                || is_splittable_inline(node) && is_inline_node(node) =>
+        {
+            width.max(content_min(node))
+        }
         Some(width) => width,
         None if is_replaced(node) => natural_width(node).unwrap_or(0.0),
         None => content_min(node),

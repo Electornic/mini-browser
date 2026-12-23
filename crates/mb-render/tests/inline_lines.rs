@@ -1678,7 +1678,7 @@ fn a_flex_item_does_not_shrink_below_its_longest_word() {
         ),
         (
             "<table style=\"width: 240px\"><tr><td>Name</td><td><select><option>Documentation</select></td></tr></table>",
-            240.0,
+            180.0,
         ),
         (
             "<table style=\"width: 240px\"><tr><td>Name</td><td>Documentation</td></tr></table>",
@@ -2870,4 +2870,161 @@ fn a_box_that_lost_a_child_is_not_taken() {
     rects_of(&updated.view.layout_root, &mut got);
     rects_of(&whole(after).layout_root, &mut fresh);
     assert_eq!(got, fresh);
+}
+
+/// `body` laid out by taffy and by the layout of ours.
+fn both_ways(body: &str, css: &str) -> [LayoutBox; 2] {
+    let ours = format!("{body}<i style=\"position: absolute; top: 900px\">z</i>");
+    [lay_out(body, css), lay_out(&ours, css)]
+}
+
+#[test]
+fn a_form_control_keeps_its_width_in_a_full_row() {
+    let css = ".f { display: flex; gap: 8px; } nav { width: 300px; flex-shrink: 0; }";
+    // (Where the field is a text field: 150 wide, or what it says.)
+    for (control, width) in [
+        ("<input type=checkbox id=a>", 13.0),
+        ("<input id=a>", 150.0),
+        ("<input id=a value=abc style=\"flex: 1\">", 150.0),
+        ("<input type=range id=a>", 150.0),
+        ("<textarea id=a></textarea>", 150.0),
+        ("<textarea id=a>abc</textarea>", 150.0),
+        ("<input id=a style=\"width: 80px\">", 80.0),
+        ("<input id=a style=\"max-width: 100px\">", 100.0),
+        ("<input id=a style=\"min-width: 0\">", 42.0),
+        ("<input id=a style=\"width: 100%\">", 42.0),
+        ("<input id=a style=\"overflow: hidden\">", 42.0),
+    ] {
+        let html = format!("<div class=f style=\"width: 360px\"><nav>x</nav>{control}</div>");
+        for layout in both_ways(&html, css) {
+            let a = rects(&layout, "a")[0];
+            assert!(close(a.width, width), "{control}: {a:?}");
+        }
+    }
+    // A button and a select keep their words on one line, and no control is
+    // over its label.
+    let html = "<div class=f style=\"width: 200px\"><input type=checkbox id=a><span id=s style=\"white-space: nowrap\">Free shipping only</span><input type=submit value=\"Go now\" id=b><select id=c><option>Newest first</option></select></div>";
+    for layout in both_ways(html, css) {
+        let [a, s, b, c] = ["a", "s", "b", "c"].map(|id| rects(&layout, id)[0]);
+        assert!(right(a) <= s.x && right(s) <= b.x && right(b) <= c.x);
+        for (text, r) in texts(&layout) {
+            assert!(r.height <= LINE + 0.01, "{text}: {r:?}");
+        }
+    }
+}
+
+#[test]
+fn padded_columns_that_shrink_are_beside_each_other() {
+    let css = ".f { display: flex; gap: 8px; } .p { width: 200px; padding: 0 10px; }";
+    let html = "<div class=f style=\"width: 200px\"><div class=p id=a>Go now it</div><div class=p id=b>Go now it</div></div>";
+    for layout in both_ways(html, css) {
+        let (a, b) = (rects(&layout, "a")[0], rects(&layout, "b")[0]);
+        assert!(close(a.width, 76.0) && close(b.x, 114.0), "{a:?} {b:?}");
+    }
+}
+
+#[test]
+fn columns_up_to_their_content_give_way_like_auto_ones() {
+    // The word of the other column is in it, the text of this one wraps.
+    for (columns, long, word) in [
+        ("1fr auto", "b", "a"),
+        ("1fr minmax(80px, auto)", "b", "a"),
+        ("minmax(0, max-content) 1fr", "a", "b"),
+        ("fit-content(200px) 1fr", "a", "b"),
+    ] {
+        let css = format!(".g {{ display: grid; grid-template-columns: {columns}; gap: 12px; }}");
+        let text = |id: &str| {
+            if id == long {
+                "Shipping and returns policy text"
+            } else {
+                "Internationalization"
+            }
+        };
+        let html = format!(
+            "<div class=g style=\"width: 320px\"><b id=a>{}</b><b id=b>{}</b></div>",
+            text("a"),
+            text("b")
+        );
+        for layout in both_ways(&html, &css) {
+            let (a, b) = (rects(&layout, "a")[0], rects(&layout, "b")[0]);
+            assert!(close(right(a) + 12.0, b.x), "{columns}: {a:?} {b:?}");
+            assert!(right(b) <= 320.01, "{columns}: {b:?}");
+            let of_word = texts_of(&layout, word);
+            assert_eq!(of_word.len(), 1, "{columns}");
+            assert!(of_word[0].1.width <= rects(&layout, word)[0].width + 0.02);
+        }
+    }
+    // A control in such a column is under the text before it, not outside.
+    let css = ".g { display: grid; grid-template-columns: 1fr auto; gap: 12px; }";
+    let html = "<div class=g style=\"width: 320px\"><b>Documentation</b><span>Sort by <select><option>Newest first</option></select> <button id=a>Go</button></span></div>";
+    for layout in both_ways(html, css) {
+        let a = rects(&layout, "a")[0];
+        assert!(right(a) <= 320.0, "{a:?}");
+    }
+}
+
+/// A plain inline has no width, whatever it says (CSS 2.1 §10.2).
+#[test]
+fn a_word_wider_than_its_inline_says_is_not_over_the_next() {
+    let table = "<table><tr><td><span style=\"width: 90px\">Manufacturer</span></td><td>Samsung</td></tr></table>";
+    let item = "<li><a style=\"width: 80px\">Announcements</a></li><li><a style=\"width: 80px\">Documentation</a></li>";
+    let menu = format!("<ul style=\"display: flex; padding: 0\">{item}</ul>");
+    let floats = format!("<ul class=f>{item}</ul>");
+    for html in [table, &menu, &floats] {
+        for layout in both_ways(html, ".f li { float: left; }") {
+            let (first, next) = (texts(&layout)[0].1, texts(&layout)[1].1);
+            assert_eq!(first.height, LINE, "{html}");
+            assert!(right(first) <= next.x + 0.02, "{html}: {first:?} {next:?}");
+        }
+    }
+}
+
+#[test]
+fn a_clamped_word_wider_than_its_box_is_cut_in_it() {
+    let clamp = |lines: u32| {
+        format!(
+            "p {{ margin: 0; width: 140px; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: {lines}; overflow: hidden; }}"
+        )
+    };
+    let word = "kubernetes_deployment_configuration.yaml";
+    for text in [
+        format!("See {word} for details of it"),
+        format!("See <a>{word}</a> for details of it"),
+    ] {
+        let layout = lay_out(&format!("<p id=t>{text}</p>"), &clamp(2));
+        assert_eq!(rects(&layout, "t")[0].height, 2.0 * LINE);
+        let rows = texts_of(&layout, "t");
+        let (cut, at) = rows
+            .iter()
+            .find(|(text, _)| text.contains('…'))
+            .unwrap_or_else(|| panic!("{rows:?}"));
+        assert!(cut.starts_with("kubernetes_") && at.y == LINE, "{rows:?}");
+        assert!(right(*at) <= 140.01, "{rows:?}");
+    }
+    // Words that fit are cut where they were.
+    let html = "<p id=t>We build tools that help teams ship better software every day</p>";
+    let rows = texts_of(&lay_out(html, &clamp(2)), "t");
+    assert!(
+        rows.iter()
+            .any(|(text, r)| text.ends_with('…') && right(*r) <= 140.01)
+    );
+}
+
+#[test]
+fn a_select_clips_an_option_wider_than_it() {
+    let layout = lay_out(
+        "<select id=a style=\"width: 70px\"><option>September</option></select>",
+        "",
+    );
+    assert_eq!(texts(&layout).len(), 1);
+    let images = std::collections::HashMap::new();
+    let commands = render::build_display_list(&layout, &render::PaintContext::empty(&images));
+    let edge = right(rects(&layout, "a")[0]) + 8.0;
+    let mut clips = Vec::new();
+    render::walk_commands(&commands, &mut |command| {
+        if let render::DisplayCommand::ClipGroup(clip, _) = command {
+            clips.push(right(*clip));
+        }
+    });
+    assert!(clips.iter().any(|clip| *clip <= edge), "{clips:?}");
 }

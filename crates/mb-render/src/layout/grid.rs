@@ -159,7 +159,9 @@ pub(super) fn layout_grid_children<'a>(
                     Plan::Fixed(width) => width.max(least(column)),
                     _ => natural,
                 };
-                TrackSize::Length(width, Unit::Px)
+                // From here on an `auto` column with that much in it.
+                natural_max_per_col[column] = width;
+                TrackSize::Auto
             }
             track => track,
         })
@@ -479,7 +481,8 @@ pub(super) fn layout_grid_children<'a>(
     (boxes.into_iter().flatten().collect(), auto_content_height)
 }
 
-/// Makes the `auto` columns narrower than their content, `natural` wide,
+/// Makes the `auto` columns (and `minmax()` ones that go up to their content,
+/// from their least width) narrower than their content, `natural` wide,
 /// where all the columns don't fit into `content_width` with their `gaps`:
 /// each starts at its `floor` (`None`: it stays) and they share the room that
 /// leaves evenly, up to their content.
@@ -503,8 +506,14 @@ fn auto_columns_give_way(
     }
     let mut growing: Vec<(usize, f32)> = Vec::new();
     for (column, track) in template.iter().enumerate() {
-        if matches!(track, TrackSize::Auto)
-            && let Some(floor) = floor(column)
+        let floor = match *track {
+            TrackSize::Auto => floor(column),
+            TrackSize::MinMax(min, TrackBreadth::Auto | TrackBreadth::MaxContent) => {
+                breadth_px(min, natural[column], Some(content_width), calcs)
+            }
+            _ => None,
+        };
+        if let Some(floor) = floor
             && floor < natural[column]
         {
             room += natural[column] - floor;

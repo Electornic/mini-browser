@@ -1415,9 +1415,27 @@ fn build_taffy_node(
                         let extra = if is_native_block(child) {
                             0.0
                         } else {
-                            replaced_box_sizing_extra(child)
+                            content_box_extra(child)
                         };
                         style.min_size.width = LengthPercentageAuto::length(width + extra);
+                        tree.set_style(id, style).ok()?;
+                    }
+                    if is_row_flex(node)
+                        && let Some(width) = super::min_content::control_min_width(child)
+                        && let Ok(mut style) = tree.style(id).cloned()
+                    {
+                        let edges = if is_native_block(child)
+                            && matches!(style.box_sizing, taffy::BoxSizing::ContentBox)
+                        {
+                            ["padding", "border"]
+                                .map(|name| edge_sizes(child, name, 0.0))
+                                .iter()
+                                .map(|edge| edge.left + edge.right)
+                                .sum()
+                        } else {
+                            0.0
+                        };
+                        style.min_size.width = LengthPercentageAuto::length(width - edges);
                         tree.set_style(id, style).ok()?;
                     }
                     // An `<iframe>` flex item with no size of its own is
@@ -1536,11 +1554,11 @@ fn boundary_taffy_style(node: &StyledNode) -> Style {
         height: LengthPercentageAuto::auto(),
     };
     // Taffy reads these widths as the leaf's border box (it sees no
-    // padding — that lives inside the legacy box). A content-box `<img>`
-    // (a boundary leaf since its natural ratio, 2026-12-19) adds its px
-    // padding and borders, as it did as a native node — else a flex row
-    // reserved 100 for a 120px-wide padded picture.
-    let extra = replaced_box_sizing_extra(node);
+    // padding — that lives inside the legacy box). A content-box one adds
+    // its px padding and borders — else a flex row reserved 100 for a
+    // 120px-wide padded picture, or let two padded columns that shrank lie
+    // over each other.
+    let extra = content_box_extra(node);
     if extra > 0.0 {
         let px = |name: &str| match node.value(name) {
             Some(Value::Length(v, Unit::Px)) => Some(*v + extra),
@@ -1816,17 +1834,11 @@ fn boundary_box(
     cached
 }
 
-/// The width taffy gives a boundary leaf before any flex or grid sizing:
-/// its `width` (as [`boundary_taffy_style`] forwards it) clamped by
-/// `max-width` then `min-width`. `None` = no length `width`, or a
-/// percentage with no base.
-/// The horizontal padding + borders (px parts) a content-box replaced
-/// element's taffy widths add to name its border box; 0 otherwise. See
+/// The horizontal padding + borders (px parts) a content-box leaf's taffy
+/// widths add to name its border box; 0 otherwise. See
 /// `boundary_taffy_style`.
-fn replaced_box_sizing_extra(node: &StyledNode) -> f32 {
-    if !super::inline::is_replaced(node)
-        || matches!(keyword(node.value("box-sizing")), Some("border-box"))
-    {
+fn content_box_extra(node: &StyledNode) -> f32 {
+    if matches!(keyword(node.value("box-sizing")), Some("border-box")) {
         return 0.0;
     }
     let padding = super::edge_sizes(node, "padding", 0.0);
@@ -1839,6 +1851,10 @@ fn has_percent_limits(node: &StyledNode) -> bool {
     has_percent(node, "max-width") || has_percent(node, "min-width")
 }
 
+/// The width taffy gives a boundary leaf before any flex or grid sizing:
+/// its `width` (as [`boundary_taffy_style`] forwards it) clamped by
+/// `max-width` then `min-width`. `None` = no length `width`, or a
+/// percentage with no base.
 fn taffy_declared_width(node: &StyledNode, base: Option<f32>) -> Option<f32> {
     let resolve = |name: &str| {
         let length = length_like(node, name)?;
@@ -1863,7 +1879,7 @@ fn taffy_declared_width(node: &StyledNode, base: Option<f32>) -> Option<f32> {
         width = width.max(min);
     }
     // In the same box as `boundary_taffy_style` gives taffy.
-    Some(width + replaced_box_sizing_extra(node))
+    Some(width + content_box_extra(node))
 }
 
 /// An absolute box: it asks for no room where it is.
