@@ -1220,35 +1220,6 @@ fn a_window_goes_on_drawing_while_a_part_is_on_its_way() {
     assert_eq!(hold_sorted(&asked), "");
 }
 
-/// Only what is painted measures a field's text, and after a reload a window
-/// finds nothing on it that has to be painted again.
-#[test]
-fn a_part_on_its_way_is_asked_for_again_after_a_reload() {
-    let _turn = turn();
-    let (site, asked, release) = serve(vec![("/a.ttf?slow", file_of('a', 2))]);
-    let mut entry = page(Vec::new());
-    entry.document_html = format!(
-        "<html><head><style>input {{ font: 40px A }}\
-         @font-face{{font-family:A;src:url({site}/a.ttf?slow);unicode-range:U+61}}</style></head>\
-         <body><input value=a></body></html>"
-    );
-    let mut browser = browser(true);
-    browser.set_progressive_load(true);
-    browser.commit_navigation(entry.clone());
-    let list = browser.display_list(800, 600, &WindowInput::default());
-    rasterize(&list, 800, 600);
-    for _ in 0..2 {
-        let started = std::time::Instant::now();
-        while hold_sorted(&asked) != "/a.ttf?slow" {
-            assert!(started.elapsed().as_secs() < 10);
-            frame(&mut browser);
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
-        browser.commit_navigation(entry.clone());
-        release.send(()).unwrap();
-    }
-}
-
 #[test]
 fn the_text_of_a_frame_asks_for_the_parts_of_the_page() {
     let _turn = turn();

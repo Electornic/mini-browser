@@ -52,6 +52,7 @@ impl BrowserState {
             extras: self.chrome_extras,
         });
         render::FrameScene {
+            document: self.document_generation,
             page: commands,
             page_y: translate_y,
             page_top: CHROME_HEIGHT,
