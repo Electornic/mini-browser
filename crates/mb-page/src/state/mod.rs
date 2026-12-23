@@ -130,6 +130,9 @@ pub struct BrowserState {
     inline_style_revision: Option<u64>,
     pub images: HashMap<String, resource::LoadedImage>,
     pub font_data: Vec<PageFont>,
+    /// The font files this page asked for, in use or not (`fonts.rs`).
+    pub font_files: crate::fonts::FontFiles,
+    font_loads: fonts::FontLoads,
     // `fonts.rs`: whether `font_data` is installed, and its key once made.
     system_fonts: bool,
     font_set: Option<u64>,
@@ -435,6 +438,7 @@ pub struct HistoryEntry {
     pub stylesheet: String,
     pub images: HashMap<String, resource::LoadedImage>,
     pub font_data: Vec<PageFont>,
+    pub font_files: crate::fonts::FontFiles,
     pub external_scripts: HashMap<String, String>,
     pub current_url: Option<net::Url>,
     pub status_text: String,
@@ -470,6 +474,7 @@ impl BrowserState {
                 stylesheet,
                 images,
                 font_data,
+                font_files: crate::fonts::FontFiles::default(),
                 external_scripts,
                 current_url,
                 status_text: status_text.into(),
@@ -501,6 +506,7 @@ impl BrowserState {
             stylesheet,
             images,
             font_data,
+            font_files,
             external_scripts,
             current_url,
             status_text,
@@ -536,6 +542,11 @@ impl BrowserState {
         }
         js.install_link_sheets(&link_sheets);
         js.seed_images(&images);
+        let mut font_files = font_files;
+        if font_files.document.is_none() {
+            font_files.document = current_url.clone();
+        }
+        let font_loads = fonts::FontLoads::after(&mut font_files);
         let mut state = Self {
             document_generation: session.number_document(),
             session,
@@ -556,6 +567,8 @@ impl BrowserState {
             inline_style_revision: None,
             images,
             font_data,
+            font_files,
+            font_loads,
             system_fonts: false,
             font_set: None,
             current_url,
@@ -674,6 +687,10 @@ impl BrowserState {
         self.parsed_stylesheets = Vec::new();
         self.sheet_list.clear();
         self.inline_style_revision = None;
+        self.font_loads = fonts::FontLoads::after(&mut self.font_files);
+        if self.font_files.document.is_none() {
+            self.font_files.document = self.current_url.clone();
+        }
         self.document_html = document_html;
         self.base_stylesheet = stylesheet.clone();
         self.stylesheet = stylesheet;
@@ -874,13 +891,18 @@ impl BrowserState {
         self.sync_scroll_from_js();
         self.sync_url_from_js();
         self.absorb_script_images();
+        self.poll_added_fonts();
 
         // `:active` matches only while the left button is held over an
         // already-hovered element — capturing it as a bool here means a
         // mouse-still page hits the view cache every frame, while a
         // press/release cycle naturally produces two cache misses.
         let active = input.left_mouse_held && self.hovered_node.is_some();
-        let document_view = self.build_or_reuse_view(viewport_width, viewport_height, active);
+        let mut document_view = self.build_or_reuse_view(viewport_width, viewport_height, active);
+        // The build is what finds new `@font-face` rules.
+        if self.load_added_fonts(viewport_width, viewport_height) {
+            document_view = self.build_or_reuse_view(viewport_width, viewport_height, active);
+        }
 
         // Compute the deepest layout-box hit once: `path` feeds the next
         // frame's :hover/:focus styling, `node_id` feeds the click dispatch
@@ -1517,8 +1539,7 @@ const CARET_BLINK_MS: u64 = 500;
 // Font system now lives in `mb-render::font_system`; re-export the public
 // helpers so `state::install_fonts` etc. remain valid call sites.
 pub use mb_render::font_system::{
-    PageFont, font_file_families, install_fonts, shared_font_system, shared_swash_cache,
-    system_face_names, system_families,
+    FontFile, PageFont, install_fonts, shared_font_system, shared_swash_cache, system_families,
 };
 
 #[cfg(test)]

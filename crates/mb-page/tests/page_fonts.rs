@@ -8,7 +8,8 @@ use mb_page::input::WindowInput;
 use mb_page::palette::Tone;
 use mb_page::render::{DisplayCommand, rasterize};
 use mb_page::state::{
-    BrowserState, HistoryEntry, PageFont, install_fonts, shared_font_system, shared_swash_cache,
+    BrowserState, FontFile, HistoryEntry, PageFont, StartOptions, install_fonts,
+    shared_font_system, shared_swash_cache, start_state,
 };
 use mb_render::font_system::hold;
 
@@ -55,6 +56,7 @@ fn page(font_data: Vec<PageFont>) -> HistoryEntry {
         stylesheet: String::new(),
         images: HashMap::new(),
         font_data,
+        font_files: mb_page::fonts::FontFiles::default(),
         external_scripts: HashMap::new(),
         current_url: None,
         status_text: String::new(),
@@ -339,5 +341,486 @@ fn the_name_inside_a_page_font_calls_nothing() {
     for face in own {
         assert_eq!(face.families.len(), 1);
         assert_eq!(face.post_script_name, "@0");
+    }
+}
+
+// ---- Which files a page's fonts come from ----------------------------------
+
+type Asked = std::sync::Arc<Mutex<Vec<String>>>;
+
+/// A server of pages (`text/html`), sheets (`.css`) and files, and every path
+/// it was asked for. A path that ends in `slow` waits for `release`.
+fn serve(files: Vec<(&str, Vec<u8>)>) -> (String, Asked, std::sync::mpsc::Sender<()>) {
+    use std::io::{Read, Write};
+    let files: HashMap<String, Vec<u8>> = files
+        .into_iter()
+        .map(|(path, body)| (path.into(), body))
+        .collect();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let site = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+    let asked = Asked::default();
+    let (release, released) = std::sync::mpsc::channel();
+    let seen = asked.clone();
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let mut request = [0; 4096];
+            let n = stream.read(&mut request).unwrap_or(0);
+            let head = String::from_utf8_lossy(&request[..n]).to_string();
+            let path = head.split_whitespace().nth(1).unwrap_or("/").to_string();
+            hold(&seen).push(path.clone());
+            if path.ends_with("slow") {
+                let _ = released.recv();
+            }
+            if path.ends_with("late.ttf") {
+                // Past `FONT_WAIT`.
+                std::thread::sleep(std::time::Duration::from_millis(3100));
+            }
+            let kind = match path.rsplit('.').next() {
+                Some("css") => "text/css",
+                _ if path.contains('.') => "font/ttf",
+                _ => "text/html",
+            };
+            let (status, body) = match files.get(&path) {
+                Some(body) => ("200 OK", body.clone()),
+                None => ("404 Not Found", Vec::new()),
+            };
+            let head = format!(
+                "HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\n\
+                 Connection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = stream.write_all(&[head.as_bytes(), &body].concat());
+        }
+    });
+    (site, asked, release)
+}
+
+fn hold_sorted(asked: &Asked) -> String {
+    let mut paths = std::mem::take(&mut *hold(asked));
+    paths.sort();
+    paths.join(" ")
+}
+
+fn file(ems: u16) -> Vec<u8> {
+    match font(ems).file {
+        FontFile::Bytes(data) => data.to_vec(),
+        FontFile::Machine(_) => unreachable!(),
+    }
+}
+
+fn visit(url: &str, progressive: bool, system_fonts: bool) -> BrowserState {
+    let options = StartOptions {
+        progressive,
+        system_fonts,
+        ..StartOptions::default()
+    };
+    start_state(Some(url.into()), options)
+}
+
+/// [`PAGE`] with `head` in it, its character in `family`.
+fn page_in(family: &str, head: &str) -> Vec<u8> {
+    PAGE.replace("font-size:40px", &format!("font:40px {family}"))
+        .replace("40px sans-serif", &format!("40px {family}"))
+        .replace("<body", &format!("<html><head>{head}</head><body"))
+        .into_bytes()
+}
+
+#[test]
+fn a_font_file_is_where_its_sheet_says() {
+    let _turn = turn();
+    // With a byte order mark, as some editors write it.
+    let sheet = "\u{feff}@charset 'utf-8';\
+        @font-face{font-family:A;src:url(../fonts/a.ttf?v=4.7#x)}\
+        @font-face{font-family:B;src:url(b)}\
+        @media print{@font-face{font-family:P;src:url(print.ttf)}}";
+    let inline = "<link rel=stylesheet href=/static/css/s.css><style>\
+        /* @font-face{font-family:C;src:url(comment.ttf)} */\
+        @font-face{font-family:C;src:url(c.ttf) format('truetype')}</style>";
+    let mut files = vec![
+        ("/static/css/s.css", sheet.as_bytes().to_vec()),
+        ("/static/fonts/a.ttf?v=4.7", file(2)),
+        ("/static/css/b", file(3)),
+        ("/post/c.ttf", file(4)),
+    ];
+    let pages = [("/post/a", "A"), ("/post/b", "B"), ("/post/c", "C")];
+    files.extend(pages.map(|(path, family)| (path, page_in(family, inline))));
+    let (site, asked, _) = serve(files);
+    for ((path, _), ems) in pages.into_iter().zip([2, 3, 4]) {
+        let mut browser = visit(&format!("{site}{path}"), false, true);
+        // The page's script sees it already.
+        assert_eq!(widths(&mut browser), format!("{0},{0}", 40 * ems));
+        assert_eq!(
+            hold_sorted(&asked),
+            format!("{path} /post/c.ttf /static/css/b /static/css/s.css /static/fonts/a.ttf?v=4.7")
+        );
+    }
+}
+
+#[test]
+fn a_rule_goes_on_to_its_next_source() {
+    let _turn = turn();
+    let data: String = file(5).iter().map(|byte| format!("%{byte:02x}")).collect();
+    let head = format!(
+        "<style>@font-face{{font-family:A;src:url(a.eot);src:url(a.eot?#iefix) format('embedded-opentype'),\
+         url(a.woff2) format('woff2'),url(gone.ttf),url(text.ttf),url(a.ttf),url(never.ttf)}}\
+         @font-face{{font-family:B;src:local('no such font'),url('data:font/ttf,{data}')}}</style>"
+    );
+    let (site, asked, _) = serve(vec![
+        ("/a", page_in("A", &head)),
+        ("/b", page_in("B", &head)),
+        ("/text.ttf", b"no font".to_vec()),
+        ("/a.ttf", file(2)),
+    ]);
+    let mut browser = visit(&format!("{site}/a"), false, true);
+    assert_eq!(widths(&mut browser), "80,80");
+    // The frame doesn't ask again for what it knows.
+    assert_eq!(hold_sorted(&asked), "/a /a.ttf /gone.ttf /text.ttf");
+    let mut browser = visit(&format!("{site}/b"), false, true);
+    assert_eq!(widths(&mut browser), "200,200");
+}
+
+#[test]
+fn a_font_a_script_adds_is_there_in_the_next_frame() {
+    let _turn = turn();
+    let (site, asked, _) = serve(vec![
+        ("/", page_in("A, B, C, D", "<style id=st>p{}</style>")),
+        (
+            "/css/s.css",
+            b"@font-face{font-family:B;src:url(b.ttf)}".to_vec(),
+        ),
+        ("/css/b.ttf", file(3)),
+        ("/a.ttf", file(2)),
+        ("/c.ttf", file(4)),
+        ("/d.ttf", file(5)),
+    ]);
+    let mut browser = visit(&format!("{site}/"), false, true);
+    frame(&mut browser);
+    hold_sorted(&asked);
+    let mut after = |script: &str| {
+        read(&mut browser, script);
+        let width = widths(&mut browser);
+        let width = width.split(',').nth(1).unwrap().to_string();
+        frame(&mut browser);
+        (width, hold_sorted(&asked))
+    };
+    let is = |width: &str, asked: &str| (width.to_string(), asked.to_string());
+    // `insertRule`.
+    let rule = "document.getElementById('st').sheet.insertRule('@font-face{font-family:D;src:url(d.ttf)}', 0)";
+    assert_eq!(after(rule), is("200", "/d.ttf"));
+    // A `<style>`.
+    let style = "var s = document.createElement('style'); document.body.appendChild(s);\
+         s.textContent = '@font-face{font-family:C;src:url(gone.ttf),url(c.ttf)}'";
+    assert_eq!(after(style), is("160", "/c.ttf /gone.ttf"));
+    // A `<link>`, relative to the sheet.
+    let link = "var l = document.createElement('link'); l.rel = 'stylesheet';\
+         l.href = '/css/s.css'; document.body.appendChild(l)";
+    assert_eq!(after(link), is("120", "/css/b.ttf /css/s.css"));
+    // Back and forth, nothing is asked for twice.
+    assert_eq!(after("l.media = 'print'"), is("160", ""));
+    assert_eq!(after("l.media = 'all'"), is("120", ""));
+    let wide = "s.textContent = '@media (min-width: 800px) {\
+         @font-face{font-family:A;src:url(a.ttf)}}'";
+    assert_eq!(after(wide), is("80", "/a.ttf"));
+    browser.display_list(700, 600, &WindowInput::default());
+    let now = "'' + document.getElementById('s').offsetWidth";
+    assert_eq!(read(&mut browser, now), "120");
+}
+
+#[test]
+fn a_window_goes_on_drawing_while_an_added_font_is_on_its_way() {
+    let _turn = turn();
+    let (site, _, release) = serve(vec![("/", page_in("A", "")), ("/a.ttf?slow", file(2))]);
+    let mut browser = visit(&format!("{site}/"), true, true);
+    let before = widths(&mut browser);
+    read(
+        &mut browser,
+        "var s = document.createElement('style'); document.body.appendChild(s);\
+         s.textContent = '@font-face{font-family:A;src:url(a.ttf?slow)}'",
+    );
+    assert_eq!(widths(&mut browser), before);
+    // Without a window to wake it looks again soon.
+    let delay = browser.next_frame_delay(0).unwrap();
+    assert!(delay.as_millis() <= 16);
+    release.send(()).unwrap();
+    until_wide(&mut browser);
+}
+
+/// Frames until a font two ems wide is in.
+fn until_wide(browser: &mut BrowserState) {
+    let started = std::time::Instant::now();
+    while !widths(browser).ends_with(",80") {
+        assert!(started.elapsed().as_secs() < 10);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn a_page_waits_only_so_long_for_its_fonts() {
+    let _turn = turn();
+    let rule = "@font-face{font-family:A;src:url(late.ttf),url(gone.ttf),url(a.ttf?slow)}";
+    let (site, asked, release) = serve(vec![
+        ("/", page_in("A", &format!("<style>{rule}</style>"))),
+        ("/later", page_in("A", "")),
+        ("/a.ttf?slow", file(2)),
+    ]);
+    // It lands after the first source, and has the font later.
+    let mut browser = visit(&format!("{site}/"), true, true);
+    assert_eq!(hold_sorted(&asked), "/ /late.ttf");
+    assert!(!widths(&mut browser).ends_with(",80"));
+    release.send(()).unwrap();
+    until_wide(&mut browser);
+    assert_eq!(hold_sorted(&asked), "/a.ttf?slow /gone.ttf");
+    // A browser that waits has waited enough: its first frame doesn't.
+    let mut browser = visit(&format!("{site}/"), false, true);
+    let started = std::time::Instant::now();
+    assert!(!widths(&mut browser).ends_with(",80"));
+    assert!(started.elapsed().as_secs() < 2);
+    release.send(()).unwrap();
+    until_wide(&mut browser);
+    hold_sorted(&asked);
+    // A frame of its own waits as long for a rule that a script adds.
+    release.send(()).unwrap();
+    let mut browser = visit(&format!("{site}/later"), false, true);
+    let add = format!(
+        "var s = document.createElement('style'); document.head.appendChild(s);\
+         s.textContent = '{rule}'"
+    );
+    read(&mut browser, &add);
+    let started = std::time::Instant::now();
+    until_wide(&mut browser);
+    assert!(started.elapsed().as_secs() >= 3);
+    assert_eq!(
+        hold_sorted(&asked),
+        "/a.ttf?slow /gone.ttf /late.ttf /later"
+    );
+}
+
+#[test]
+fn a_rule_tries_only_so_many_sources() {
+    let _turn = turn();
+    let many: String = (0..100_000).map(|k| format!("url(data:,{k}),")).collect();
+    let rule = |family| format!("@font-face{{font-family:{family};src:{many}url(never.ttf)}}");
+    let head = format!(
+        "<style>{}@font-face{{font-family:A;src:url(a.ttf)}}</style>",
+        rule("B")
+    );
+    let (site, asked, _) = serve(vec![("/", page_in("A", &head)), ("/a.ttf", file(2))]);
+    let mut browser = visit(&format!("{site}/"), false, true);
+    assert_eq!(widths(&mut browser), "80,80");
+    let started = std::time::Instant::now();
+    let add = format!(
+        "var s = document.createElement('style'); document.head.appendChild(s);\
+         s.textContent = '{}'",
+        rule("C")
+    );
+    read(&mut browser, &add);
+    assert_eq!(widths(&mut browser), "80,80");
+    assert!(started.elapsed().as_secs() < 5);
+    assert_eq!(hold_sorted(&asked), "/ /a.ttf");
+}
+
+#[test]
+fn a_local_font_of_the_machine_needs_no_file() {
+    let _turn = turn();
+    install_fonts(&[]);
+    let mono = hold(shared_font_system().unwrap())
+        .db()
+        .faces()
+        .find_map(|face| {
+            let name = &face.post_script_name;
+            let family = &face.families[0].0;
+            // macOS hides some, whose names start with a dot.
+            let shown = !family.starts_with('.') && face.weight.0 == 400;
+            (shown && name.contains("Mono")).then(|| (name.clone(), family.clone()))
+        });
+    let Some((name, family)) = mono else {
+        return;
+    };
+    let head =
+        format!("<style id=st>@font-face{{font-family:A;src:local('{name}'),url(a.ttf)}}</style>");
+    let gone = "document.getElementById('st').remove()";
+    let at_once = format!("{head}<script>{gone}</script>");
+    let (site, asked, _) = serve(vec![
+        ("/", page_in("A", &head)),
+        ("/gone", page_in("A", &at_once)),
+        ("/a.ttf", file(2)),
+    ]);
+    let mut browser = visit(&format!("{site}/"), false, true);
+    frame(&mut browser);
+    assert_eq!(hold_sorted(&asked), "/");
+    let width = |browser: &mut BrowserState, family: &str| {
+        let script = format!(
+            "var s = document.getElementById('s'); s.textContent = 'iiii';\
+             s.style.fontFamily = '{family}'"
+        );
+        read(browser, &script);
+        widths(browser)
+    };
+    let without = width(&mut browser, "no such font");
+    assert_ne!(width(&mut browser, "A"), without);
+    assert_eq!(width(&mut browser, "A"), width(&mut browser, &family));
+    // It goes with its rule, also before the first frame.
+    read(&mut browser, gone);
+    assert_eq!(width(&mut browser, "A"), without);
+    let mut browser = visit(&format!("{site}/gone"), false, true);
+    frame(&mut browser);
+    assert_eq!(width(&mut browser, "A"), without);
+    hold_sorted(&asked);
+    // Without the machine's fonts it is as if none of them were there.
+    visit(&format!("{site}/"), false, false);
+    assert_eq!(hold_sorted(&asked), "/ /a.ttf");
+}
+
+#[test]
+fn a_frame_asks_for_no_fonts() {
+    let _turn = turn();
+    let head = "<style>@font-face{font-family:A;src:url(a.ttf)}</style>";
+    let (site, asked, _) = serve(vec![
+        ("/", b"<body><iframe src=/in></iframe></body>".to_vec()),
+        ("/in", page_in("A", head)),
+        ("/a.ttf", file(2)),
+    ]);
+    let mut browser = visit(&format!("{site}/"), false, true);
+    // Its document lands with its fonts, had it asked for them.
+    let started = std::time::Instant::now();
+    loop {
+        let commands = browser.display_list(800, 600, &WindowInput::default());
+        let mut landed = false;
+        mb_page::render::walk_commands(&commands, &mut |command| {
+            landed |= matches!(command, DisplayCommand::Text(t) if t.text == "\u{fbee5}");
+        });
+        if landed {
+            break;
+        }
+        assert!(started.elapsed().as_secs() < 10);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!(hold_sorted(&asked), "/ /in");
+}
+
+#[test]
+fn a_font_stays_where_its_document_was() {
+    let _turn = turn();
+    let style = "<style>@font-face{font-family:A;src:url(a.ttf)}</style>";
+    let moved = PAGE.replace(
+        "var x",
+        "history.replaceState(null, '', '/app/items/5'); var x",
+    );
+    let moved = moved
+        .replace("font-size:40px", "font:40px A")
+        .replace("<body", &format!("<html><head>{style}</head><body"));
+    let (site, asked, _) = serve(vec![
+        ("/post/a", page_in("A", style)),
+        ("/post/moved", moved.into_bytes()),
+        ("/post/a.ttf", file(2)),
+    ]);
+    let mut browser = visit(&format!("{site}/post/a"), false, true);
+    assert_eq!(widths(&mut browser), "80,80");
+    read(&mut browser, "history.pushState(null, '', '/app/items/5')");
+    frame(&mut browser);
+    let add = "var s = document.createElement('style'); document.body.appendChild(s);\
+         s.textContent = 'q{}'";
+    read(&mut browser, add);
+    assert_eq!(widths(&mut browser), "80,80");
+    assert_eq!(hold_sorted(&asked), "/post/a /post/a.ttf");
+
+    let mut browser = visit(&format!("{site}/post/moved"), false, true);
+    assert!(widths(&mut browser).ends_with(",80"));
+    assert_eq!(hold_sorted(&asked), "/post/a.ttf /post/moved");
+}
+
+#[test]
+fn a_font_goes_with_its_rule() {
+    let _turn = turn();
+    let style = "<style id=st>@font-face{font-family:A;src:url(a.ttf)}</style>";
+    let gone = String::from_utf8(page_in("A", style)).unwrap().replace(
+        "</script>",
+        "document.getElementById('st').remove()</script>",
+    );
+    let (site, _, _) = serve(vec![
+        ("/", page_in("A", "")),
+        ("/gone", gone.into_bytes()),
+        ("/a.ttf", file(2)),
+    ]);
+    let mut browser = visit(&format!("{site}/"), false, true);
+    let without = widths(&mut browser);
+    let mut browser = visit(&format!("{site}/gone"), false, true);
+    frame(&mut browser);
+    let now = "'' + document.getElementById('s').offsetWidth";
+    assert!(without.ends_with(&format!(",{}", read(&mut browser, now))));
+}
+
+#[test]
+fn a_style_sheet_a_script_adds_lays_out_only_what_it_changes() {
+    let _turn = turn();
+    let mut rows = String::from("<html><body>");
+    for k in 0..200 {
+        rows += &format!("<p class=r{k}>row</p>");
+    }
+    let (site, _, _) = serve(vec![("/", rows.into_bytes())]);
+    let mut browser = visit(&format!("{site}/"), true, true);
+    frame(&mut browser);
+    let mut after = |script: &str| {
+        read(&mut browser, script);
+        frame(&mut browser);
+        browser.last_view_report().path
+    };
+    let partial = Some(mb_page::state::ViewPath::Partial);
+    let add = "var s = document.createElement('style'); document.head.appendChild(s);\
+         s.textContent = '.r3{color:red}'";
+    assert_eq!(after(add), partial);
+    let media = "s.sheet.insertRule('@media (min-width:1px){.r4{color:red}}', 0)";
+    assert_eq!(after(media), partial);
+}
+
+#[test]
+fn bold_text_in_a_local_font_is_in_the_bold_one_of_the_machine() {
+    let _turn = turn();
+    install_fonts(&[]);
+    // A family with a regular and a bold font that differ in width.
+    let families: Vec<String> = {
+        let fonts = hold(shared_font_system().unwrap());
+        let faces = || fonts.db().faces();
+        let has = |family: &str, weight| {
+            faces().any(|face| face.families[0].0 == family && face.weight.0 == weight)
+        };
+        let names = faces().map(|face| face.families[0].0.clone());
+        let names = names.filter(|name| !name.starts_with('.') && has(name, 400) && has(name, 700));
+        names.filter(|name| name.contains("Sans")).collect()
+    };
+    let width = |family: &str, weight: u16, rule: &str| {
+        let page = PAGE
+            .replace("font-size:40px", &format!("font:{weight} 40px {family}"))
+            .replace('\u{fbee5}', "Handgloves")
+            .replace("<body", &format!("<html><head>{rule}</head><body"));
+        let (site, _, _) = serve(vec![("/", page.into_bytes())]);
+        let mut browser = visit(&format!("{site}/"), false, true);
+        widths(&mut browser)
+    };
+    // One that is heavier than a bold stays as it is. These have the letters.
+    let latin = ["Inter", "Avenir", "Helvetica Neue"];
+    let black = hold(shared_font_system().unwrap())
+        .db()
+        .faces()
+        .find(|face| face.weight.0 > 700 && latin.contains(&face.families[0].0.as_str()))
+        .map(|face| face.post_script_name.clone());
+    if let Some(name) = black {
+        let rule = format!("<style>@font-face{{font-family:A;src:local('{name}')}}</style>");
+        assert_eq!(width("A", 700, &rule), width("A", 400, &rule), "{name}");
+    }
+    let Some(family) = families.iter().find(|family| {
+        let family = format!("&quot;{family}&quot;");
+        width(&family, 400, "") != width(&family, 700, "")
+    }) else {
+        return;
+    };
+    let rule = format!("<style>@font-face{{font-family:A;src:local('{family}')}}</style>");
+    let named = format!("&quot;{family}&quot;");
+    for weight in [400, 700, 900] {
+        assert_eq!(
+            width("A", weight, &rule),
+            width(&named, weight, ""),
+            "{weight}"
+        );
     }
 }

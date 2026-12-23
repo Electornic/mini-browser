@@ -1,8 +1,4 @@
-use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
-
-use mb_render::font_system::PageFont;
-use mb_style::css::{FontFace, parse_font_face};
+use std::collections::HashMap;
 
 use crate::{
     css::{self, media::MediaContext},
@@ -143,7 +139,7 @@ pub fn fetch_scripts(pairs: &[(String, Url, bool)]) -> HashMap<String, String> {
 
 pub fn load_images(
     document: &Document,
-    stylesheets: &[String],
+    stylesheets: &[css::Stylesheet],
     base_url: &Url,
 ) -> Vec<LoadedImage> {
     fetch_images(&image_urls_to_load(
@@ -161,7 +157,7 @@ pub fn load_images(
 /// candidate, as the view will.
 pub fn image_urls_to_load(
     document: &Document,
-    stylesheets: &[String],
+    stylesheets: &[css::Stylesheet],
     base_url: &Url,
     viewport: &MediaContext,
 ) -> Vec<Url> {
@@ -192,16 +188,17 @@ pub(crate) fn load_image(url: &Url) -> Option<LoadedImage> {
     Some(LoadedImage { access, ..image })
 }
 
-// Parses every stylesheet body looking for `background-image: url(...)`
-// declarations and resolves each value against `base_url`. Bad URLs and
-// unparseable stylesheets are silently skipped; the rest of the page still
+// Looks through every stylesheet for `background-image: url(...)`
+// declarations and resolves each value against `base_url`. Bad URLs are
+// silently skipped; the rest of the page still
 // loads, mirroring how broken stylesheet links are tolerated upstream.
-fn stylesheet_image_urls(document: &Document, stylesheets: &[String], base_url: &Url) -> Vec<Url> {
+fn stylesheet_image_urls(
+    document: &Document,
+    stylesheets: &[css::Stylesheet],
+    base_url: &Url,
+) -> Vec<Url> {
     let mut urls = Vec::new();
-    for css in stylesheets {
-        let Ok(parsed) = crate::css::parse(css) else {
-            continue;
-        };
+    for parsed in stylesheets {
         // A rule only pseudo-elements can match is never painted (no
         // generated content): don't fetch its images.
         for rule in parsed
@@ -247,7 +244,7 @@ fn stylesheet_image_urls(document: &Document, stylesheets: &[String], base_url: 
 // borrow whatever the caller already had on the stack. There is no thread
 // pool: one thread per URL is fine because the bottleneck is network I/O,
 // not CPU, and pages rarely reference more than a handful of resources.
-fn parallel_fetch<I, T, F>(items: &[I], fetch: F) -> Vec<T>
+pub(crate) fn parallel_fetch<I, T, F>(items: &[I], fetch: F) -> Vec<T>
 where
     I: Sync,
     T: Send,
@@ -440,147 +437,6 @@ fn collect_image_urls(
     }
 }
 
-/// The page's own fonts: one per `@font-face` rule that has a file the font
-/// system reads, in the order of the rules.
-pub fn load_fonts(css_sources: &[String], base_url: &Url) -> Vec<PageFont> {
-    // Resolve every @font-face URL up front, then fetch them all in parallel
-    // through the shared connection pool — same-origin font files reuse the
-    // already-warmed TLS session that the stylesheet fetch primed.
-    let faces: Vec<(FontFace, Url)> = css_sources
-        .iter()
-        .flat_map(|css| font_faces(css))
-        .filter_map(|(face, url)| {
-            let url = if url.contains("://") {
-                Url::parse(&url)
-            } else {
-                base_url.resolve(&url)
-            };
-            Some((face, url.ok()?))
-        })
-        .collect();
-    // Two rules may name one file, for two weights.
-    let mut seen = HashSet::new();
-    let urls: Vec<&Url> = faces
-        .iter()
-        .map(|(_, url)| url)
-        .filter(|url| seen.insert(url.to_string()))
-        .collect();
-    let files = parallel_fetch(&urls, |url| {
-        match net::fetch_as(net::RequestKind::Font, url, "GET", &[], &[]) {
-            Ok(result) if result.response.status_code == 200 => {
-                Some((url.to_string(), Arc::new(result.response.body)))
-            }
-            _ => None,
-        }
-    });
-    let files: HashMap<String, Arc<Vec<u8>>> = files.into_iter().collect();
-    faces
-        .into_iter()
-        .filter_map(|(face, url)| {
-            let data = files.get(&url.to_string())?;
-            Some(PageFont {
-                face,
-                data: Arc::clone(data),
-            })
-        })
-        .collect()
-}
-
-/// Every `@font-face` rule with a name and a file to fetch.
-fn font_faces(css: &str) -> Vec<(FontFace, String)> {
-    font_face_blocks(css)
-        .into_iter()
-        .filter_map(|block| Some((parse_font_face(block)?, font_face_url(block)?)))
-        .collect()
-}
-
-/// The body of every `@font-face { … }` in `css`, in order — what
-/// [`load_fonts`] reads (the compat probe reads the same blocks).
-pub fn font_face_blocks(css: &str) -> Vec<&str> {
-    let mut blocks = Vec::new();
-    let lower = css.to_ascii_lowercase();
-    let mut search_pos = 0;
-
-    while let Some(offset) = lower[search_pos..].find("@font-face") {
-        let abs_pos = search_pos + offset;
-        let after_keyword = abs_pos + "@font-face".len();
-
-        // Find the opening '{' of the @font-face block.
-        let brace_start = match css[after_keyword..].find('{') {
-            Some(pos) => after_keyword + pos + 1,
-            None => break,
-        };
-
-        // Find the matching '}'. An unclosed block ends the scan: there is
-        // no well-formed `@font-face` after it, and resuming one byte past
-        // the `{` could land inside a multibyte character.
-        let mut depth = 1;
-        let mut block_end = None;
-        for (i, ch) in css[brace_start..].char_indices() {
-            match ch {
-                '{' => depth += 1,
-                '}' => {
-                    depth -= 1;
-                    if depth == 0 {
-                        block_end = Some(brace_start + i);
-                        break;
-                    }
-                }
-                _ => {}
-            }
-        }
-
-        let Some(block_end) = block_end else {
-            break;
-        };
-        blocks.push(&css[brace_start..block_end]);
-        search_pos = block_end + 1;
-    }
-
-    blocks
-}
-
-/// The one file of a `@font-face` body that [`load_fonts`] fetches; `None`
-/// when no `url()` ends in `.ttf` / `.otf`.
-pub fn font_face_url(block: &str) -> Option<String> {
-    // Collect all url() values from the block, then pick the best format the font system loads.
-    let mut urls = Vec::new();
-    let lower = block.to_ascii_lowercase();
-    let mut search_pos = 0;
-
-    while let Some(url_offset) = lower[search_pos..].find("url(") {
-        let start = search_pos + url_offset + 4;
-        let rest = &block[start..];
-
-        let (url, skip) = if rest.starts_with('"') || rest.starts_with('\'') {
-            let quote = rest.as_bytes()[0] as char;
-            let inner = &rest[1..];
-            // Resume right after the closing quote (ASCII, so a char
-            // boundary) — not one byte further, which may split a char.
-            match inner.find(quote) {
-                Some(end) => (&inner[..end], start + 1 + end + 1),
-                None => break,
-            }
-        } else {
-            match rest.find(')') {
-                Some(end) => (rest[..end].trim(), start + end + 1),
-                None => break,
-            }
-        };
-
-        if !url.is_empty() {
-            urls.push(url.to_string());
-        }
-        search_pos = skip;
-    }
-
-    // Only pick TTF/OTF — what cosmic-text's fontdb backend can ingest directly.
-    urls.into_iter().find(|u| {
-        let l = u.to_ascii_lowercase();
-        l.ends_with(".ttf") || l.ends_with(".otf")
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use std::{
@@ -592,8 +448,7 @@ mod tests {
     use crate::{html, net::Url};
 
     use super::{
-        favicon_url, font_faces, image_urls, load_images, load_scripts, load_stylesheets,
-        stylesheet_links,
+        favicon_url, image_urls, load_images, load_scripts, load_stylesheets, stylesheet_links,
     };
 
     #[test]
@@ -606,10 +461,11 @@ mod tests {
                    .d:before, ::-webkit-scrollbar { background-image: url(d.png) }"
             .to_string();
         let document = html::parse("<p></p>").unwrap();
-        let urls: Vec<String> = super::stylesheet_image_urls(&document, &[css], &base)
-            .iter()
-            .map(|u| u.to_string())
-            .collect();
+        let urls: Vec<String> =
+            super::stylesheet_image_urls(&document, &[crate::css::parse(&css).unwrap()], &base)
+                .iter()
+                .map(|u| u.to_string())
+                .collect();
         assert_eq!(urls, ["https://example.com/b.png"]);
     }
 
@@ -625,10 +481,11 @@ mod tests {
             .to_string();
         let document =
             html::parse(r#"<span class="i-b"></span><span class="i-c i-d"></span>"#).unwrap();
-        let urls: Vec<String> = super::stylesheet_image_urls(&document, &[css], &base)
-            .iter()
-            .map(|u| u.to_string())
-            .collect();
+        let urls: Vec<String> =
+            super::stylesheet_image_urls(&document, &[crate::css::parse(&css).unwrap()], &base)
+                .iter()
+                .map(|u| u.to_string())
+                .collect();
         assert_eq!(
             urls,
             [
@@ -637,19 +494,6 @@ mod tests {
                 "https://example.com/c.svg"
             ]
         );
-    }
-
-    #[test]
-    fn font_face_scan_survives_multibyte_text_after_a_brace_or_quote() {
-        // An unclosed `@font-face {` (or a quoted url not followed by `)`)
-        // advanced the scan one *byte* past an ASCII delimiter; when the
-        // next character was multibyte the slice landed inside it and the
-        // whole navigation panicked.
-        assert!(font_faces("@font-face{\u{d55c}").is_empty());
-        let css = "@font-face{font-family:x;src:url(\"a.ttf\")\u{d55c}}";
-        assert_eq!(font_faces(css)[0].1, "a.ttf");
-        // No text can ask for a font without a name.
-        assert!(font_faces("@font-face{src:url(a.ttf)}").is_empty());
     }
 
     #[test]

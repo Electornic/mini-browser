@@ -1,13 +1,17 @@
-// The descriptors of an `@font-face` rule that say which text its file is for
-// (docs/font-family.md step 3).
+// The descriptors of an `@font-face` rule: which text its font is for, and
+// where the font is (docs/font-family.md steps 3 and 5).
+
+use std::rc::Rc;
 
 use cssparser::{
-    CowRcStr, ParseError as CssParseError, Parser as CssParser, ParserState, RuleBodyParser, Token,
+    CowRcStr, Delimiter, ParseError as CssParseError, Parser as CssParser, ParserState,
+    RuleBodyParser, Token,
 };
 
+use super::media::{MediaBlock, MediaContext, evaluate_blocks};
 use super::parse::parse_font_family;
 use super::properties::{CSS_WIDE_KEYWORDS, GENERIC_FAMILIES};
-use super::{CssError, ParseError, Value};
+use super::{CssError, ParseError, Stylesheet, Value};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub enum FontFaceStyle {
@@ -26,17 +30,97 @@ pub struct FontFace {
     pub style: FontFaceStyle,
 }
 
+/// One place a font may come from (`src`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FontSource {
+    /// `local()`: a font of the machine, by its full or PostScript name.
+    Local(String),
+    /// `url()` as it is written, and what its `format()` says it is, in
+    /// lower case.
+    Url { url: String, format: Option<String> },
+}
+
+impl FontSource {
+    /// Whether the engine would ask for its file: a TrueType or OpenType one
+    /// by its `format()` or its extension. One that says neither is asked for
+    /// too, as in Chrome. Nothing here unpacks a `woff` or a `woff2` (step 6).
+    pub fn is_readable(&self) -> bool {
+        let FontSource::Url { url, format } = self else {
+            return false;
+        };
+        let url = url.trim();
+        let kind = if is_data_url(url) {
+            // `data:font/ttf;base64,…`
+            url[5..].split([';', ',']).next().unwrap_or("")
+        } else {
+            let path = url.split(['?', '#']).next().unwrap_or(url);
+            let file = path.rsplit('/').next().unwrap_or(path);
+            file.rsplit_once('.').map_or("", |(_, extension)| extension)
+        };
+        let kind = kind.to_ascii_lowercase();
+        if ["ttf", "otf", "ttc", "otc"].contains(&kind.as_str()) {
+            return true;
+        }
+        match format.as_deref() {
+            // `truetype-variations` is an old way to say it.
+            Some(format) => ["truetype", "opentype", "collection"]
+                .contains(&format.trim_end_matches("-variations")),
+            None => !["woff", "eot", "fontobject", "svg"]
+                .iter()
+                .any(|other| kind.contains(other)),
+        }
+    }
+
+    fn is_usable(&self) -> bool {
+        matches!(self, FontSource::Local(_)) || self.is_readable()
+    }
+}
+
+pub fn is_data_url(url: &str) -> bool {
+    url.get(..5)
+        .is_some_and(|s| s.eq_ignore_ascii_case("data:"))
+}
+
+/// An `@font-face` rule with a name.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FontFaceRule {
+    pub face: FontFace,
+    /// In the order to try them in; empty when `src` is missing.
+    pub sources: Vec<FontSource>,
+    /// The innermost `@media` block it is in, as [`super::Rule::media`].
+    pub media: Option<Rc<MediaBlock>>,
+}
+
+impl Stylesheet {
+    /// The `@font-face` rules that count under `media`.
+    pub fn font_faces_for(&self, media: &MediaContext) -> impl Iterator<Item = &FontFaceRule> {
+        let conditional = self.font_faces.iter().any(|rule| rule.media.is_some());
+        let blocks = if conditional {
+            evaluate_blocks(&self.media, media)
+        } else {
+            Vec::new()
+        };
+        self.font_faces.iter().filter(move |rule| {
+            let block = rule.media.as_ref();
+            block.is_none_or(|block| blocks.get(block.index).copied().unwrap_or(false))
+        })
+    }
+}
+
 /// Reads the body of an `@font-face` rule. `None` without a name: no text
 /// can ask for such a font. A descriptor that doesn't parse is left out, and
 /// the one before it or the initial value stands.
-pub fn parse_font_face(body: &str) -> Option<FontFace> {
+pub(super) fn parse_font_face(input: &mut CssParser<'_>) -> Option<FontFaceRule> {
     let mut face = Descriptors::default();
-    let mut input = CssParser::new(body);
-    for _ in RuleBodyParser::new(&mut input, &mut face) {}
-    Some(FontFace {
-        family: face.family?,
-        weight: face.weight.unwrap_or((400, 400)),
-        style: face.style,
+    for _ in RuleBodyParser::new(input, &mut face) {}
+    Some(FontFaceRule {
+        face: FontFace {
+            family: face.family?,
+            weight: face.weight.unwrap_or((400, 400)),
+            style: face.style,
+        },
+        sources: face.sources,
+        media: None,
     })
 }
 
@@ -45,6 +129,9 @@ struct Descriptors {
     family: Option<String>,
     weight: Option<(u16, u16)>,
     style: FontFaceStyle,
+    sources: Vec<FontSource>,
+    /// Whether the engine can use one of them.
+    usable: bool,
 }
 
 impl<'i> cssparser::DeclarationParser<'i> for Descriptors {
@@ -62,6 +149,16 @@ impl<'i> cssparser::DeclarationParser<'i> for Descriptors {
             "font-family" => self.family = Some(input.parse_entirely(family)?),
             "font-weight" => self.weight = Some(input.parse_entirely(weight)?),
             "font-style" => self.style = input.parse_entirely(style)?,
+            "src" => {
+                // To a browser that can use none of a list, it is no `src`
+                // (CSS Fonts 4 §4.3.1). Without another one it is kept, to
+                // tell what the page wanted.
+                let sources = sources(input)?;
+                let usable = sources.iter().any(FontSource::is_usable);
+                if usable || !self.usable {
+                    (self.sources, self.usable) = (sources, usable);
+                }
+            }
             _ => while input.next().is_ok() {},
         }
         Ok(())
@@ -94,6 +191,72 @@ fn is_family_keyword(name: &str) -> bool {
     GENERIC_FAMILIES.contains(&name.as_str())
         || CSS_WIDE_KEYWORDS.contains(&name.as_str())
         || name == "default"
+}
+
+/// `src`: the entries that are right, in order. One that isn't is left out
+/// (CSS Fonts 4 §4.3.1); with none, so is the descriptor.
+fn sources(input: &mut CssParser<'_>) -> Result<Vec<FontSource>, CssParseError<CssError>> {
+    let mut sources = Vec::new();
+    loop {
+        let entry = input.parse_until_before(Delimiter::Comma, |entry| {
+            let source = entry.try_parse(source);
+            while entry.next().is_ok() {}
+            source
+        });
+        sources.extend(entry.ok());
+        if input.next().is_err() {
+            break;
+        }
+    }
+    if sources.is_empty() {
+        return Err(invalid("src: expected a source"));
+    }
+    Ok(sources)
+}
+
+/// `local(<name>) | <url> [format(<name>)]? [tech(…)]?`
+fn source(input: &mut CssParser<'_>) -> Result<FontSource, CssParseError<CssError>> {
+    if input
+        .try_parse(|i| i.expect_function_matching("local"))
+        .is_ok()
+    {
+        let name = input.parse_nested_block(|name| name.parse_entirely(local_name))?;
+        input.expect_exhausted()?;
+        return Ok(FontSource::Local(name));
+    }
+    let url = input.expect_url()?.to_string();
+    if url.trim().is_empty() {
+        return Err(invalid("src: expected an address"));
+    }
+    let mut format = None;
+    while !input.is_exhausted() {
+        let hint = input.expect_function()?.to_ascii_lowercase();
+        let word = input.parse_nested_block(|i| {
+            let word = i.expect_ident_or_string()?.to_ascii_lowercase();
+            // `format("woff2" supports variations)`, `tech(a, b)`.
+            while i.next().is_ok() {}
+            Ok::<_, CssParseError<CssError>>(word)
+        })?;
+        match hint.as_str() {
+            "format" => format = Some(word),
+            "tech" => {}
+            _ => return Err(invalid("src: expected format()")),
+        }
+    }
+    Ok(FontSource::Url { url, format })
+}
+
+/// A string, or words as they are written with one space between.
+fn local_name(input: &mut CssParser<'_>) -> Result<String, CssParseError<CssError>> {
+    if let Ok(name) = input.try_parse(|i| i.expect_string_cloned()) {
+        return Ok(name.to_string());
+    }
+    let mut name = input.expect_ident()?.to_string();
+    while !input.is_exhausted() {
+        name.push(' ');
+        name.push_str(input.expect_ident()?);
+    }
+    Ok(name)
 }
 
 /// `auto | <font-weight-absolute>{1,2}`: a range is of a variable font.
