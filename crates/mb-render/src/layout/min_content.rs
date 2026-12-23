@@ -184,8 +184,9 @@ fn own_field_width(node: &StyledNode, element: &ElementData) -> f32 {
     if has_percent(node, "width") {
         return 0.0;
     }
-    let own = field_width(element);
-    content_width_value(node, "width", 0.0).map_or(own, |width| width.min(own))
+    let own = || auto_field_width(node).unwrap_or(0.0);
+    content_width_value(node, "width", 0.0)
+        .map_or_else(own, |width| width.min(field_width(element)))
 }
 
 /// The width of a field that says none.
@@ -195,7 +196,22 @@ pub(super) fn auto_field_width(node: &StyledNode) -> Option<f32> {
     };
     let is = |name: &str| element.tag_name.eq_ignore_ascii_case(name);
     let is_field = is("textarea") || is("input") && intrinsic_width(node).is_none();
-    is_field.then(|| field_width(element))
+    let width = is_field.then(|| field_width(element))?;
+    let kind = element.attributes.get("type").map(|kind| kind.trim());
+    if kind.is_some_and(|kind| {
+        ["checkbox", "radio"]
+            .iter()
+            .any(|it| kind.eq_ignore_ascii_case(it))
+    }) {
+        // That is all of the control: it has no padding or border around it.
+        let around = ["border", "padding"].map(|name| edge_sizes(node, name, 0.0));
+        let around = around
+            .iter()
+            .map(|edge| edge.left + edge.right)
+            .sum::<f32>();
+        return Some((width - around).max(0.0));
+    }
+    Some(width)
 }
 
 /// How wide an `<input>` or `<textarea>` is by itself, about as in Chrome.

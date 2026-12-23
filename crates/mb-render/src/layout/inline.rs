@@ -1092,17 +1092,12 @@ fn children_width_in_its_height(node: &StyledNode, available_width: f32) -> f32 
         return reach(items, row_flex_gap(node, available_width));
     }
     if is_grid_container(node) {
-        let items = node.children.iter().filter(is_item);
-        // The items side by side, those of the first row in columns as wide
-        // as they say; `fr` columns share what the widest of them needs.
-        let columns = super::grid::Columns::of(node);
-        let widths: Vec<_> = items.map(|child| (item_width(child), child)).collect();
-        let shares = columns.width_for(&widths);
-        let items = widths
-            .into_iter()
-            .enumerate()
-            .map(|(index, (width, child))| (width.max(columns.px(index)), child));
-        return reach(items, 0.0).max(shares) + columns.gaps(node);
+        let items = super::grid::items_in_columns(node).into_iter();
+        let widths: Vec<_> = items
+            .map(|(range, child)| (range, reach([(item_width(child), child)], 0.0)))
+            .collect();
+        let gap = super::flex::gap_px(node, "column-gap", None);
+        return super::grid::Columns::of(node).width_for(&widths, gap);
     }
     // A percentage of the width it helps to find is 0.
     let indent = text_indent(node, 0.0);

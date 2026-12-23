@@ -789,13 +789,9 @@ pub(super) fn items_in_columns(
 }
 
 /// A grid with no column tracks (no template, no areas): one implicit
-/// column, its items stacked. (With `grid-auto-flow: column` each item has
-/// one of its own.)
+/// column, its items stacked.
 pub(super) fn is_one_column_grid(container: &StyledNode) -> bool {
-    let by_column = matches!(container.value("grid-auto-flow"), Some(Value::Keyword(flow)) if flow.contains("column"));
-    is_grid_container(container)
-        && !by_column
-        && effective_column_tracks(container, 0.0, 0.0).tracks.len() <= 1
+    is_grid_container(container) && effective_column_tracks(container, 0.0, 0.0).tracks.len() <= 1
 }
 
 /// The columns of a grid, as its max-content width needs them.
@@ -804,14 +800,6 @@ pub(super) struct Columns(Vec<TrackSize>);
 impl Columns {
     pub(super) fn of(container: &StyledNode) -> Self {
         Self(effective_column_tracks(container, 0.0, 0.0).tracks)
-    }
-
-    /// The px width of the column at `index`, 0 for one of another size.
-    pub(super) fn px(&self, index: usize) -> f32 {
-        match self.0.get(index) {
-            Some(TrackSize::Length(px, Unit::Px)) => *px,
-            _ => 0.0,
-        }
     }
 
     /// The least width of the columns together: each as wide as its items
@@ -862,49 +850,72 @@ impl Columns {
         gap_value(container, "column-gap", 0.0) * gaps as f32
     }
 
-    /// The width that gives each of `items` its own, one after another in the
-    /// columns: an `fr` is as wide as the largest share an item in its column
-    /// asks for (css-grid-1 §12.7.1). 0 when an item says where it goes, or
-    /// no column is flexible.
-    pub(super) fn width_for(&self, items: &[(f32, &StyledNode)]) -> f32 {
-        let placed = |name: &str, item: &StyledNode| match item.value(name) {
-            None => false,
-            Some(Value::Keyword(keyword)) => keyword != "auto",
-            Some(_) => true,
-        };
+    /// The width that gives each of `items` its own (`f32`) in its columns:
+    /// an `auto` column is as wide as the widest in it, a px one as it says,
+    /// an `fr` as the largest share one in it asks for (css-grid-1 §12.7.1).
+    /// `gap` is between two of them.
+    pub(super) fn width_for(&self, items: &[(std::ops::Range<usize>, f32)], gap: f32) -> f32 {
         let weight = |track: &TrackSize| match track {
             TrackSize::Fraction(weight) | TrackSize::MinMax(_, TrackBreadth::Fraction(weight)) => {
                 Some(*weight)
             }
             _ => None,
         };
-        if !self.0.iter().any(|track| weight(track).is_some())
-            || items.iter().any(|(_, item)| {
-                ["grid-column", "grid-row", "grid-area"]
-                    .iter()
-                    .any(|name| placed(name, item))
-            })
-        {
-            return 0.0;
+        let count = items.iter().map(|(range, _)| range.end);
+        let count = count.fold(self.0.len(), usize::max);
+        let mut widths = vec![0.0_f32; count];
+        for (range, width) in items.iter().filter(|(range, _)| range.len() == 1) {
+            widths[range.start] = widths[range.start].max(*width);
         }
-        let (mut fixed, mut share, mut weights) = (0.0, 0.0_f32, 0.0);
-        for (index, track) in self.0.iter().enumerate() {
-            let widest = items
-                .iter()
-                .skip(index)
-                .step_by(self.0.len())
-                .fold(self.px(index), |widest, (width, _)| widest.max(*width));
-            match weight(track) {
-                Some(weight) => {
-                    // (A flex factor below 1 counts as 1 here.)
-                    share = share.max(widest / weight.max(1.0));
-                    weights += weight;
-                }
-                None => fixed += widest,
+        let (mut share, mut weights) = (0.0_f32, 0.0);
+        for (track, width) in self.0.iter().zip(&mut widths) {
+            match track {
+                TrackSize::Length(px, Unit::Px) => *width = *px,
+                TrackSize::MinMax(TrackBreadth::Length(px, Unit::Px), _) => *width = width.max(*px),
+                _ => {}
+            }
+            if let Some(weight) = weight(track) {
+                // (A flex factor below 1 counts as 1 here.)
+                share = share.max(*width / weight.max(1.0));
+                weights += weight;
             }
         }
-        fixed + share * weights
+        let fixed = |index: usize| self.0.get(index).and_then(weight).is_none();
+        let sum: f32 = (0..count).filter(|i| fixed(*i)).map(|i| widths[i]).sum();
+        let gaps = |columns: usize| gap * columns.saturating_sub(1) as f32;
+        let whole = sum + share * weights + gaps(count);
+        // One over several of them needs its room too.
+        items
+            .iter()
+            .filter(|(range, _)| range.len() > 1)
+            .map(|(range, width)| {
+                let of = |i: usize| match self.0.get(i).and_then(weight) {
+                    Some(weight) => share * weight,
+                    None => widths[i],
+                };
+                let inside = range.clone().map(of).sum::<f32>() + gaps(range.len());
+                whole + (width - inside).max(0.0)
+            })
+            .fold(whole, f32::max)
     }
+}
+
+/// `grid-auto-flow: column` of a grid with one row: nothing says of more, and
+/// no item says where it goes.
+fn flows_by_column(container: &StyledNode) -> bool {
+    let by_column = matches!(container.value("grid-auto-flow"), Some(Value::Keyword(flow)) if flow.contains("column"));
+    let is_auto = |node: &StyledNode, name: &str| match node.value(name) {
+        None => true,
+        Some(Value::Keyword(keyword)) => keyword == "auto" || keyword == "none",
+        Some(_) => false,
+    };
+    by_column
+        && is_auto(container, "grid-template-rows")
+        && container.children.iter().all(|child| {
+            ["grid-column", "grid-row", "grid-area"]
+                .iter()
+                .all(|name| is_auto(child, name))
+        })
 }
 
 /// `grid-template-columns`, widened to the column count
@@ -925,6 +936,16 @@ fn effective_column_tracks(container: &StyledNode, available: f32, gap: f32) -> 
         Some(Value::TemplateAreas(rows)) => rows.iter().map(Vec::len).max().unwrap_or(0),
         _ => 0,
     };
+    if tracks.is_empty() && area_columns == 0 && flows_by_column(container) {
+        // Each item in the one row has a column of its own.
+        let items = container.children.iter().filter(|child| {
+            !is_display_none(child) && !is_out_of_flow(child) && !is_layout_whitespace_text(child)
+        });
+        let count = items.count().min(MAX_GRID_LINES);
+        tracks.resize(count, TrackSize::Auto);
+        axis.collapsible.resize(count, false);
+        return axis;
+    }
     let filler = if tracks.is_empty() {
         TrackSize::Fraction(1.0)
     } else {

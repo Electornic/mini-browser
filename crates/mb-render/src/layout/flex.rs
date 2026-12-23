@@ -177,10 +177,16 @@ pub(super) fn layout_flex_children(
         if let Some(mut basis) = flex_basis_content_main(child, main_size) {
             if super::properties::is_border_box(child) {
                 let [border, padding] = [boxes[i].dimensions.border, boxes[i].dimensions.padding];
-                basis -= match direction {
-                    FlexDirection::Row => border.left + border.right + padding.left + padding.right,
+                basis = match direction {
+                    FlexDirection::Row => {
+                        basis - border.left - border.right - padding.left - padding.right
+                    }
+                    // No less than its content for that: nothing else here
+                    // keeps a column's item as tall (css-flexbox §4.5).
                     FlexDirection::Column => {
-                        border.top + border.bottom + padding.top + padding.bottom
+                        let content = boxes[i].dimensions.content.height.min(basis);
+                        let edges = border.top + border.bottom + padding.top + padding.bottom;
+                        (basis - edges).max(content)
                     }
                 };
             }

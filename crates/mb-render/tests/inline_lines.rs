@@ -3083,8 +3083,14 @@ fn a_field_of_automatic_width_has_its_own() {
     // A checkbox is no text field.
     let html = "<div style=\"width: 360px; display: flex; gap: 8px\"><input type=checkbox id=a><p id=b>I agree to the terms of service and the privacy policy</p></div>";
     for layout in both_ways(html, css) {
-        assert!(close(rects(&layout, "a")[0].width, 13.0));
+        // (Its border is in the 13.)
+        assert!(close(rects(&layout, "a")[0].width, 11.0));
         assert!(rects(&layout, "b")[0].x < 30.0);
+    }
+    // The padding text fields have doesn't make it wider.
+    let html = "<label><input type=checkbox id=a style=\"padding: 12px 20px\">Remember me</label>";
+    for layout in both_ways(html, css) {
+        assert_eq!(rects(&layout, "a")[0].width, 0.0);
     }
     // A text field has it in the width of the row, and is not over the rest.
     let html = "<div style=\"width: 360px; display: flex; justify-content: flex-end\"><form style=\"display: flex; gap: 8px\"><input id=a type=text><button id=b>Search</button></form></div>";
@@ -3104,6 +3110,16 @@ fn a_basis_is_of_the_border_box_where_the_width_is() {
         assert!(close(b.width, 208.0), "{b:?}");
         assert!(close(a.width, 74.0) && close(c.width, 74.0), "{a:?} {c:?}");
         assert!(right(c) + 13.0 <= 390.01, "{c:?}");
+    }
+    // In a column it isn't shorter than its content for that.
+    let html = "<div style=\"width: 160px; display: flex; flex-direction: column\"><a id=a style=\"flex: 0 0 40px; padding: 10px 16px\">Account settings</a><a style=\"flex: 0 0 40px; padding: 10px 16px\">Billing</a></div>";
+    for layout in both_ways(html, css) {
+        let all = texts(&layout);
+        assert!(
+            all.windows(2)
+                .all(|two| two[0].1.y + LINE <= two[1].1.y + 0.01),
+            "{all:?}"
+        );
     }
 }
 
@@ -3131,6 +3147,33 @@ fn a_shrunk_grid_has_all_its_columns_and_gaps() {
     for (text, r) in texts(&lay_out(html, "")) {
         assert!(r.height <= LINE + 0.01, "{text}: {r:?}");
     }
+    // A column is as wide as the widest in it, not as a row of them all.
+    let nine = "<button>1</button>".repeat(9);
+    let list = "<span>Order no.</span><b>20261223</b><span>Status</span><b>Shipped</b>";
+    for (columns, items, gap) in [
+        ("repeat(3, 60px)", &nine[..], 8.0),
+        ("auto auto", list, 12.0),
+    ] {
+        let html = format!(
+            "<div style=\"width: 800px; display: flex; justify-content: center\"><div id=g style=\"display: grid; grid-template-columns: {columns}; gap: {gap}px\">{items}</div></div>"
+        );
+        for layout in both_ways(&html, "") {
+            let (g, all) = (rects(&layout, "g")[0], texts(&layout));
+            let width = match columns {
+                "auto auto" => all[0].1.width + gap + all[1].1.width,
+                _ => 3.0 * 60.0 + 2.0 * gap,
+            };
+            assert!((g.width - width).abs() < 0.1, "{columns}: {g:?} {width}");
+        }
+    }
+    // On a float too the items of one row are side by side.
+    let html = "<div id=g style=\"float: right; display: grid; grid-auto-flow: column; gap: 8px\"><a>Sign in</a><a>Sign up</a></div>";
+    let layout = lay_out(html, "");
+    let (g, all) = (rects(&layout, "g")[0], texts(&layout));
+    assert!(
+        all[0].1.y == all[1].1.y && close(right(all[1].1), right(g)),
+        "{all:?}"
+    );
     // The last column is empty, the gap before it is there.
     let html = "<div style=\"width: 360px; display: flex; justify-content: space-between\"><b>L</b><div id=g style=\"display: grid; grid-template-columns: auto auto; gap: 6px\"><a>Sign in to it</a></div></div>";
     for layout in both_ways(html, "") {
