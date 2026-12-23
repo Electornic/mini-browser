@@ -1801,13 +1801,22 @@ fn a_width_that_gives_way_to_its_content_holds_no_boundary() {
         )
     };
     assert!(!partial_view(&table(""), &table("wide"), css).is_partial());
-    // So does an inline.
-    let css = ".s { width: 60px; overflow: hidden }";
-    let views = |text: &str| {
-        format!(r#"<html><body><p>Views <span class="s">{text}</span> this week</p></body></html>"#)
-    };
-    partial_view(&views("99"), &views("1,234,567,890"), css);
-    partial_view(&views("12,345,678,900"), &views("99"), css);
+    // An inline is as wide as its text, whatever width it says.
+    for style in [
+        "width: 60px; overflow: hidden",
+        "width: 100%; overflow: hidden; white-space: nowrap",
+        "width: 50%; overflow: hidden",
+        "overflow: hidden",
+    ] {
+        let css = format!(".s {{ {style} }}");
+        let views = |text: &str| {
+            format!(
+                r#"<html><body><p>Views <span class="s">{text}</span> this week</p></body></html>"#
+            )
+        };
+        partial_view(&views("99"), &views("1,234,567,890"), &css);
+        partial_view(&views("12,345,678,900"), &views("99"), &css);
+    }
     // A grid item with a px width makes its column that wide, whatever is in
     // it (in a cell the legacy layout places the grid).
     let css = "td { width: 200px } .g { display: grid; grid-template-columns: 1fr 1fr; width: 200px } \

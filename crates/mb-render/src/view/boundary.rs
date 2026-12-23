@@ -199,6 +199,9 @@ fn width_from_outside(
     {
         return false;
     }
+    if is_as_wide_as_its_text(node) {
+        return false;
+    }
     if matches!(
         node.value("width"),
         Some(css::Value::Length(_, css::Unit::Px))
@@ -363,6 +366,12 @@ pub(super) fn is_boundary(
         && keeps_its_positioned_descendants(layout_box)
 }
 
+/// Whether `node` is an inline, which no `width` is for (CSS 2.1 §10.2): an
+/// `<a>` or `<span>` that doesn't say so has no `display` value.
+fn is_as_wide_as_its_text(node: &style::StyledNode) -> bool {
+    layout::is_splittable_inline(node) && !layout::is_out_of_flow(node)
+}
+
 /// Why what is in `layout_box` can change its width all the same, though
 /// `node` says how many px it is wide.
 fn px_width_miss(
@@ -377,10 +386,6 @@ fn px_width_miss(
         Some("table" | "inline-table" | "table-cell")
     ) {
         return Some("a table's or cell's px width gives way to its words");
-    }
-    // The width isn't one of an inline at all.
-    if layout::is_splittable_inline(node) && !layout::is_out_of_flow(node) {
-        return Some("an inline's px width gives way to its words");
     }
     match ancestors.last().map(|parent| &parent.box_type) {
         Some(layout::BoxType::FlexNode(flex))
@@ -417,6 +422,9 @@ fn width_miss(
         || !limit_ignores_content(node.value("max-width"))
     {
         return Some("min/max-width reads content");
+    }
+    if is_as_wide_as_its_text(node) {
+        return Some("an inline is as wide as its text");
     }
     if matches!(
         node.value("width"),
