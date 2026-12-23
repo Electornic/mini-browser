@@ -21,6 +21,7 @@ mod scene;
 pub use damage::{
     Damage, PixelRegion, cull_to, damage_between, painted_bounds, rasterize_region_into,
 };
+pub(crate) use display_list::font_weight_value;
 pub use display_list::{
     PaintContext, build_display_list, build_display_list_with_clips,
     build_display_list_with_hidden, button_input_label, expand_frames, field_display_value,
@@ -509,11 +510,9 @@ pub struct TextCommand {
     // unwrapped line — the right shape for chrome chrome / single-line
     // input values where the caller has already handled line splitting.
     pub wrap_width: Option<f32>,
-    // Cascaded `font-family` value, lowercased. Only the generic keyword
-    // "monospace" is acted on today (routes shaping through cosmic-text's
-    // `Family::Monospace`); every other value is treated as the default
-    // sans-serif, matching what the renderer would do without a family at
-    // all. `None` means the cascade had no `font-family` for this run.
+    // The cascaded `font-family` list: names in lower case, one a line
+    // (`font_names::family_list`), the first that is there counts. `None`:
+    // the default sans-serif.
     pub font_family: Option<String>,
     // Cascaded `font-weight` resolved to the CSS numeric scale (1-1000).
     // 400 is the default (`normal`), 700 maps to `bold`. Values ≥ 600 ask

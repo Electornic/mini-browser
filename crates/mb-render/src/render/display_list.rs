@@ -9,7 +9,7 @@ use crate::{
     css::{Color, ColorStop, StopPosition, TransformOp, Unit, Value, media::MediaContext},
     dom::NodeType,
     image_source,
-    layout::{ClipTable, Dimensions, LayoutBox, Rect, ScrollTable, compute_clips},
+    layout::{ClipTable, Dimensions, LayoutBox, Rect, ScrollTable, compute_clips, font_families},
     resource::LoadedImage,
     url::Url,
 };
@@ -1494,7 +1494,7 @@ fn text_shadow_command(layout_box: &LayoutBox, alpha: f32) -> Option<DisplayComm
         color: apply_alpha(shadow.color, alpha),
         font_size: lines.font_size,
         wrap_width: lines.wrap_width,
-        font_family: font_family_keyword(node),
+        font_family: font_families(node),
         font_weight: font_weight_value(node),
         line_height: Some(lines.line_height),
     }))
@@ -1563,7 +1563,7 @@ fn text_command(layout_box: &LayoutBox, alpha: f32) -> Option<DisplayCommand> {
         color: apply_alpha(text_color(node), alpha),
         font_size: lines.font_size,
         wrap_width: lines.wrap_width,
-        font_family: font_family_keyword(node),
+        font_family: font_families(node),
         font_weight: font_weight_value(node),
         line_height: Some(lines.line_height),
     }))
@@ -1759,7 +1759,7 @@ fn input_value_text_commands(layout_box: &LayoutBox, alpha: f32) -> Vec<DisplayC
     let color = apply_alpha(text_color(node), alpha);
     let content = layout_box.dimensions.content;
 
-    let family = font_family_keyword(node);
+    let family = font_families(node);
     let weight = font_weight_value(node);
 
     let (origin_x, origin_y) = field_text_origin(content, glyph_size, is_textarea);
@@ -1821,7 +1821,15 @@ fn button_label_commands(
     }
     let glyph_size = font_size(node);
     let content = layout_box.dimensions.content;
-    let width = crate::render::measure_text_width(label, glyph_size);
+    let family = font_families(node);
+    let weight = font_weight_value(node);
+    let (width, _) = crate::render::measure_text_wrap_with_family(
+        label,
+        glyph_size,
+        None,
+        family.as_deref(),
+        weight,
+    );
     vec![DisplayCommand::Text(TextCommand {
         text: label.to_string(),
         x: content.x + ((content.width - width) / 2.0).max(0.0),
@@ -1829,8 +1837,8 @@ fn button_label_commands(
         color: apply_alpha(text_color(node), alpha),
         font_size: glyph_size,
         wrap_width: None,
-        font_family: font_family_keyword(node),
-        font_weight: font_weight_value(node),
+        font_family: family,
+        font_weight: weight,
         line_height: None,
     })]
 }
@@ -2031,15 +2039,6 @@ fn font_size(node: &crate::style::StyledNode) -> f32 {
         Some(Value::Length(value, Unit::Px)) => *value,
         _ => 16.0,
     }
-}
-
-/// Read the cascaded `font-family` value as a lowercased keyword. The
-/// renderer only acts on the generic keyword "monospace" today (it
-/// routes shaping through cosmic-text's `Family::Monospace`); every
-/// other family name still ships down so a future commit can add named
-/// families without re-plumbing through the layout / paint walks.
-fn font_family_keyword(node: &crate::style::StyledNode) -> Option<String> {
-    crate::layout::font_family_name(node)
 }
 
 /// Resolve the cascaded `font-weight` to the CSS numeric scale (1-1000).

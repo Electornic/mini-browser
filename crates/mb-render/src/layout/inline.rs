@@ -1937,7 +1937,7 @@ pub(super) fn measure_inline_text(node: &StyledNode, text: &str) -> f32 {
 }
 
 fn inline_font_family(node: &StyledNode) -> Option<String> {
-    super::properties::font_family_name(node)
+    super::properties::font_families(node)
 }
 
 /// CSS `vertical-align` shift in pixels relative to the line's baseline.

@@ -1167,7 +1167,7 @@ pub(super) fn wrap_starts(
     width: f32,
     words_only: bool,
 ) -> Vec<usize> {
-    let family = super::properties::font_family_name(node);
+    let family = super::properties::font_families(node);
     crate::render::wrap_line_starts(
         text,
         super::inline::inline_font_size(node),

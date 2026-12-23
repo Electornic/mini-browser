@@ -358,7 +358,7 @@ scripts/wpt-canvas.sh update <라벨>      # → scripts/wpt-canvas-expectations
 
 그림·픽셀 다음(`canvas-images`): **843**(73.8%), 새로 깨짐 0. `drawing-images-to-the-canvas` 38개 중 많은 수가 `fetch().blob()` + `createImageBitmap` 으로 그림을 받는데 둘 다 엔진에 없어 그리기까지 못 간다 — 둘을 `<img>` 로 바꿔 끼운 시험 실행에선 `compositing` 98/98, `drawing-images` 31/38 이었다(남은 것은 `OffscreenCanvas`·`DOMException`).
 
-글자·그림자 다음(`canvas-text`): **907**(79.4%). `shadows` 59/59. `text` 는 51/110 — 남은 것은 시험 글꼴(`CanvasTest`·Ahem)을 이름으로 골라야 하는 것(엔진은 DOM 에서도 글꼴 이름을 안 봄)과 `shapeText` 시안. reftest 는 새로 깨짐 0. 캔버스에서 새로 깨짐 1: `2d.text.measure.fontBoundingBox.ahem` — 폭·높이를 0.8em 으로 지어내던 때 Ahem 의 0.8em 과 우연히 맞던 것.
+글자·그림자 다음(`canvas-text`): **907**(79.4%). `shadows` 59/59. `text` 는 51/110 — 남은 것은 시험 글꼴(`CanvasTest`·Ahem)을 이름으로 골라야 하는 것(그때 엔진은 DOM 에서도 글꼴 이름을 안 봤다)과 `shapeText` 시안. reftest 는 새로 깨짐 0. 캔버스에서 새로 깨짐 1: `2d.text.measure.fontBoundingBox.ahem` — 폭·높이를 0.8em 으로 지어내던 때 Ahem 의 0.8em 과 우연히 맞던 것.
 
 남은 실패가 몰린 곳: 이름 있는 글꼴, `layers`·`filters`·넓은 색역(안 함), 엔진에 `DOMException` 이 없어 못 맞추는 `assert_throws_dom`, `color-mix()`·상대 색(CSS 색 파서).
 
@@ -385,6 +385,14 @@ scripts/wpt-canvas.sh update <라벨>      # → scripts/wpt-canvas-expectations
 **1,325**, 새로 통과 9: `anonymous-block`, `anonymous-flex-item-001`–`006`, `flexbox-baseline-single-item-001b`, `flexbox_quirks_body`. 새로 깨짐 0. 모두 flex 상자에 태그 없이 바로 든 글자를 보통 글자와 견주는 것이다. 바로 든 글자의 상자가 글자 크기 하나에서 글자 줄 높이가 되어 둘이 같은 자리에 온다.
 
 남은 것: 바로 든 글자의 상자는 줄 높이 전체가 아니라 글자 줄(글자 크기의 1.2배) 높이다. 줄 높이로 잡으면 한두 개 더 통과하지만 #86 리뷰에서 배치가 어긋나는 경우가 이어져 따로 한다([gotchas/layout.md](gotchas/layout.md)).
+
+## 글꼴 이름 — `font-names` (2026-12-23, 클라우드 리눅스)
+
+`font-family` 의 이름대로 글꼴을 고른다([font-family.md](font-family.md) 4단계). 전에는 이름을 버려서 Ahem 을 부르는 시험이 기본 글꼴로 그려졌다.
+
+**1,354**(66.6%), 새로 통과 30: `CSS2/normal-flow` 24, `css-flexbox` 4, `CSS2/box-display` 2. 새로 깨짐 1: `max-width-105` — 네모와 클립의 반올림이 달라 빨간 줄이 1px 남는다. 글꼴과 상관없는 것이 이제 드러난 것이다([font-family.md](font-family.md) "남은 하나").
+
+캔버스 시험(`wpt-canvas.sh`)은 그대로다: `text` 51/110. 시험 글꼴이 `<style>` 안의 `@font-face` 라 아직 안 받는다(5단계). 기대 결과보다 2개 적은 것(`2d.pattern.image.zeroheight`·`zerowidth`)은 이 고침 전의 main(`4fec2f7`)에서도 같다.
 
 ## 줄 앞뒤 공백을 뺀 폭 — `wpt-shrink` (2026-12-22, 클라우드 리눅스)
 

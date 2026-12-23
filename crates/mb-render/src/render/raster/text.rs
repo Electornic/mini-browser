@@ -14,12 +14,11 @@
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
-use cosmic_text::{
-    Attrs, Buffer, Family, FontSystem, Metrics, PhysicalGlyph, Shaping, SwashContent, Weight,
-};
+use cosmic_text::{Buffer, FontSystem, Metrics, PhysicalGlyph, Shaping, SwashContent};
 use tiny_skia::Pixmap;
 
 use crate::css::Color;
+use crate::font_names;
 use crate::font_system::{fonts_key, hold, one_paragraph};
 use crate::layout::Rect;
 
@@ -138,27 +137,6 @@ pub fn measure_text_width(text: &str, font_size: f32) -> f32 {
     measure_text_wrap(text, font_size, None).0
 }
 
-/// Translate the cascaded `font-family` + `font-weight` into the
-/// cosmic-text `Attrs` the shaper consults. Only the generic
-/// `monospace` family keyword is acted on today; weight is plumbed as
-/// a numeric value so 700+ picks the bold face from the matched
-/// family. The callers are the measure / shape paths in this file and the
-/// canvas's (`canvas2d::text`), which must agree.
-pub(crate) fn attrs_for_run(family_keyword: Option<&str>, font_weight: u16) -> Attrs<'static> {
-    let mut attrs = Attrs::new();
-    if let Some("monospace") = family_keyword {
-        attrs = attrs.family(Family::Monospace);
-    }
-    // Weight defaults to 400 in the StyledNode helper; only emit a Weight
-    // override when it diverges, so the cosmic-text default font face
-    // continues to resolve through the same path it always did for
-    // non-bold runs.
-    if font_weight != 400 {
-        attrs = attrs.weight(Weight(font_weight));
-    }
-    attrs
-}
-
 // Measures `text` shaped by cosmic-text, breaking the run at `wrap_width`
 // when it is `Some` so the result reflects how a paragraph would wrap inside
 // a content box of that width. Returns `(max_line_width, line_count)` —
@@ -173,8 +151,8 @@ pub fn measure_text_wrap(text: &str, font_size: f32, wrap_width: Option<f32>) ->
 }
 
 /// Family + weight-aware variant of [`measure_text_wrap`]. The
-/// `family_keyword` is the lowercased cascaded `font-family` value (see
-/// `display_list::font_family_keyword`); `font_weight` is the resolved
+/// `family` is the `font-family` list (`font_names::family_list`);
+/// `font_weight` is the resolved
 /// CSS numeric scale (1-1000). Inline layout uses this so a `<b>` /
 /// `<th>` run measures with the same bold face the paint pass will use,
 /// instead of computing shrink-to-fit widths with the regular face and
@@ -183,15 +161,13 @@ pub fn measure_text_wrap_with_family(
     text: &str,
     font_size: f32,
     wrap_width: Option<f32>,
-    family_keyword: Option<&str>,
+    family: Option<&str>,
     font_weight: u16,
 ) -> (f32, u32) {
     if painted_font_size(font_size) == 0.0 {
         return (0.0, 1);
     }
-    if let Some(metrics) =
-        measure_with_cosmic(text, font_size, wrap_width, family_keyword, font_weight)
-    {
+    if let Some(metrics) = measure_with_cosmic(text, font_size, wrap_width, family, font_weight) {
         return metrics;
     }
     let scale = (font_size / 8.0).max(1.0).round();
@@ -214,12 +190,12 @@ fn measure_with_cosmic(
     text: &str,
     font_size: f32,
     wrap_width: Option<f32>,
-    family_keyword: Option<&str>,
+    family: Option<&str>,
     font_weight: u16,
 ) -> Option<(f32, u32)> {
     let size = painted_font_size(font_size);
     // Build the lookup key once. Constructing the key always allocates
-    // `text.to_string()` and (when set) `family_keyword.to_string()`,
+    // `text.to_string()` and (when set) `family.to_string()`,
     // even on a cache hit — but a short string copy is orders of
     // magnitude cheaper than the cosmic-text shape we save on hit, so
     // the trade is firmly in our favour.
@@ -228,7 +204,7 @@ fn measure_with_cosmic(
         text: text.to_string(),
         font_size_bits: size.to_bits(),
         wrap_width_bits: wrap_width.map(f32::to_bits),
-        family: family_keyword.map(str::to_string),
+        family: family.map(str::to_string),
         weight: font_weight,
     };
     if let Ok(map) = measure_cache().lock()
@@ -247,12 +223,13 @@ fn measure_with_cosmic(
     let mut buffer = Buffer::new(&mut fs, metrics);
     // `borrow_with` ties the buffer to the font system so subsequent calls
     // can be written without re-passing the font system on every line.
+    let font = font_names::find(&fs, family, font_weight);
     let mut buffer = buffer.borrow_with(&mut fs);
     // `wrap_width = None` shapes the whole string as one unwrapped line; a
     // `Some(w)` constraint asks cosmic-text to find break opportunities so
     // the longest visual line fits inside `w`.
     buffer.set_size(wrap_width.map(wrap_limit), None);
-    let attrs = attrs_for_run(family_keyword, font_weight);
+    let attrs = font.attrs();
     buffer.set_text(&one_paragraph(text), &attrs, Shaping::Advanced, None);
     buffer.shape_until_scroll(true);
 
@@ -293,7 +270,7 @@ pub fn wrap_line_starts(
     text: &str,
     font_size: f32,
     width: f32,
-    family_keyword: Option<&str>,
+    family: Option<&str>,
     font_weight: u16,
     words_only: bool,
 ) -> Option<Vec<usize>> {
@@ -306,7 +283,7 @@ pub fn wrap_line_starts(
         text: text.to_string(),
         font_size_bits: size.to_bits(),
         width_bits: width.to_bits(),
-        family: family_keyword.map(str::to_string),
+        family: family.map(str::to_string),
         weight: font_weight,
         words_only,
     };
@@ -319,12 +296,13 @@ pub fn wrap_line_starts(
     let mut fs = hold(slot);
     key.fonts = fonts_key();
     let mut buffer = Buffer::new(&mut fs, Metrics::new(size, size * GLYPH_ROW));
+    let font = font_names::find(&fs, family, font_weight);
     let mut buffer = buffer.borrow_with(&mut fs);
     buffer.set_size(Some(wrap_limit(width.max(0.0))), None);
     if words_only {
         buffer.set_wrap(cosmic_text::Wrap::Word);
     }
-    let attrs = attrs_for_run(family_keyword, font_weight);
+    let attrs = font.attrs();
     buffer.set_text(&one_paragraph(text), &attrs, Shaping::Advanced, None);
     buffer.shape_until_scroll(true);
     let mut starts = vec![0];
@@ -589,13 +567,14 @@ fn shape_run(
     let size = painted_font_size(text.font_size);
     let metrics = Metrics::new(size, size * GLYPH_ROW);
     let mut buffer = Buffer::new(fs, metrics);
+    let font = font_names::find(fs, text.font_family.as_deref(), text.font_weight);
     let mut bw = buffer.borrow_with(fs);
     // `wrap_width` mirrors the layout-time wrap decision so the rendered
     // glyphs land on the same lines layout reserved space for. `None` means
     // the caller wants the whole string as one unwrapped line (chrome,
     // single-line input values).
     bw.set_size(text.wrap_width.map(wrap_limit), None);
-    let attrs = attrs_for_run(text.font_family.as_deref(), text.font_weight);
+    let attrs = font.attrs();
     let shaped = one_paragraph(&text.text);
     bw.set_text(&shaped, &attrs, Shaping::Advanced, None);
     bw.shape_until_scroll(true);

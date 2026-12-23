@@ -312,7 +312,15 @@ pub(super) fn default_values(document: &Document, node_id: NodeId) -> PropertyMa
         "kbd" | "samp" | "tt" => {
             values.insert("font-family".into(), Value::Keyword("monospace".into()));
         }
+        // Controls are in a font of their own, not in the text's around them
+        // (Chrome's `font: -webkit-small-control`; a `<textarea>` is in
+        // monospace).
         "input" | "textarea" => {
+            let family = match element.tag_name.as_str() {
+                "textarea" => "monospace",
+                _ => "system-ui",
+            };
+            values.insert("font-family".into(), Value::Keyword(family.into()));
             values.insert("display".into(), Value::Keyword("inline-block".into()));
             values.insert("width".into(), Value::Length(200.0, crate::css::Unit::Px));
             // What is typed stays in its box.
@@ -414,6 +422,7 @@ pub(super) fn default_values(document: &Document, node_id: NodeId) -> PropertyMa
         // "read the terms before you <button>Continue</button>" on one line.
         // A light gray face + 1px border makes them read as controls.
         "button" | "select" => {
+            values.insert("font-family".into(), Value::Keyword("system-ui".into()));
             values.insert("display".into(), Value::Keyword("inline-block".into()));
             values.insert(
                 "background-color".into(),

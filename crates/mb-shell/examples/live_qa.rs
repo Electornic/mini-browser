@@ -459,10 +459,14 @@ fn mode_overlap(mut browser: BrowserState) {
             if clip.is_some_and(|r| r.width < 2.0 || r.height < 2.0) {
                 return;
             }
-            let width = match t.wrap_width {
-                Some(w) => w.min(mb_render::render::measure_text_width(text, t.font_size)),
-                None => mb_render::render::measure_text_width(text, t.font_size),
-            };
+            let (measured, _) = mb_render::render::measure_text_wrap_with_family(
+                text,
+                t.font_size,
+                None,
+                t.font_family.as_deref(),
+                t.font_weight,
+            );
+            let width = t.wrap_width.map_or(measured, |w| w.min(measured));
             let mut r = Rect {
                 x: t.x,
                 y: t.y,
