@@ -78,18 +78,15 @@ fn woff2_tables(file: &[u8]) -> Option<Vec<Table>> {
     let table = |_| {
         let [flags] = bytes(file, at)?;
         at += 1;
-        // The tags that have a number. Only which ones are the same counts,
-        // and of two (`glyf` and `loca`) which they are.
-        let (tag, number) = match flags & 63 {
+        let tag = match usize::from(flags & 63) {
             63 => {
                 at += 4;
-                (bytes(file, at - 4)?, 63)
+                bytes(file, at - 4)?
             }
-            number => ([0, 0, 0, number], number),
+            number => bytes(TAGS, 4 * number)?,
         };
         let size = base128(file, &mut at)?;
-        let is_glyphs = matches!(number, 10 | 11) || [b"glyf", b"loca"].contains(&&tag);
-        let packed = if (flags >> 6 == 0) == is_glyphs {
+        let packed = if (flags >> 6 == 0) == [b"glyf", b"loca"].contains(&&tag) {
             base128(file, &mut at)?
         } else {
             size
@@ -99,8 +96,18 @@ fn woff2_tables(file: &[u8]) -> Option<Vec<Table>> {
             size: size.max(packed),
         })
     };
-    (0..count).map(table).collect()
+    let tables = (0..count).map(table).collect();
+    // What follows is brotli. `wuff` also takes one of its kinds that isn't in
+    // the standard, which holds up to 1 GB of what it made while it unpacks.
+    let [window] = bytes(file, at)?;
+    if window & 127 == 0x11 { None } else { tables }
 }
+
+/// The tables that a `woff2` calls by number, from 0 on.
+const TAGS: &[u8] = b"cmapheadhheahmtxmaxpnameOS/2postcvt fpgmglyflocaprepCFF VORGEBDT\
+    EBLCgasphdmxkernLTSHPCLTVDMXvheavmtxBASEGDEFGPOSGSUBEBSCJSTFMATH\
+    CBDTCBLCCOLRCPALSVG sbixacntavarbdatblocbslncvarfdscfeatfmtxfvar\
+    gvarhstyjustlcarmortmorxopbdproptrakZapfSilfGlatGlocFeatSill";
 
 /// A number in groups of seven bits, all but the last with the eighth set.
 fn base128(file: &[u8], at: &mut usize) -> Option<u32> {
@@ -220,13 +227,46 @@ mod tests {
         assert!(tables(2, &|k| [k, 44, 20, 20, 0]).is_some());
         assert!(tables(2, &|_| [1, 44, 20, 20, 0]).is_none());
         assert!(tables(20_000, &|k| [k, 0, 400_000, 400_000, 0]).is_none());
-        // Several fonts in one file can bring as many of the tables that
-        // `wuff` makes longer.
-        let mut file = WOFF2.to_vec();
-        file[4..8].copy_from_slice(b"ttcf");
-        assert!(unpacked(file).is_none());
         // None of them made room for what they said.
         assert!(started.elapsed().as_secs() < 5);
+    }
+
+    /// Files that `wuff` unpacks, but only with more than they are worth.
+    #[test]
+    fn a_woff2_that_makes_much_of_little_is_no_font() {
+        // The list of tables ends at 118. The brotli after it is three bytes,
+        // the tables as they are, and one more.
+        let (list, brotli) = (&WOFF2[48..118], &WOFF2[118..118 + 739]);
+        let file = |tables: u8, flavor: &[u8], list: &[&[u8]], brotli: &[u8]| {
+            let list = list.concat();
+            let length = (48 + list.len() + brotli.len()).next_multiple_of(4);
+            let mut file = [
+                b"wOF2",
+                flavor,
+                &(length as u32).to_be_bytes(),
+                &[0, tables],
+            ]
+            .concat();
+            file.extend(&WOFF2[14..20]);
+            file.extend((brotli.len() as u32).to_be_bytes());
+            file.extend(&WOFF2[24..48]);
+            file.extend([&list, brotli].concat());
+            file.resize(length, 0);
+            assert!(wuff::decompress_woff2(&file).is_ok());
+            unpacked(file)
+        };
+        assert!(file(11, &[0, 1, 0, 0], &[list], brotli).is_some());
+        // Several fonts, each of which can bring its own of the tables that
+        // `wuff` makes longer. Here it is one, without glyphs.
+        let fonts = [0, 1, 0, 0, 1, 9, 0, 1, 0, 0, 0, 1, 3, 4, 5, 7, 8, 9, 10];
+        assert!(file(11, b"ttcf", &[list, &fonts], brotli).is_none());
+        // A table twice, once by its number.
+        assert!(file(13, &[0, 1, 0, 0], &[list, &[8, 0, 63], b"cvt \0"], brotli).is_none());
+        // The other brotli, with the least that it can hold: 16 MB.
+        let size = (739 - 4 - 1) as u64;
+        let head = (0x11 | 24 << 8 | size << 17 | 1 << 33).to_le_bytes();
+        let other = [&head[..5], &brotli[3..]].concat();
+        assert!(file(11, &[0, 1, 0, 0], &[list], &other).is_none());
     }
 
     #[test]

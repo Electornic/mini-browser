@@ -368,6 +368,12 @@ pub fn reads_font(data: &Arc<Vec<u8>>) -> bool {
 }
 
 fn font_in(data: &Arc<Vec<u8>>) -> Option<FaceInfo> {
+    // A file with many fonts says how many, and `fontdb` makes room for as
+    // many before it looks: up to 32 GB. The big CJK ones have 45.
+    let many = |count: &[u8]| count[..3] != [0; 3];
+    if data.starts_with(b"ttcf") && data.get(8..12).is_none_or(many) {
+        return None;
+    }
     let mut file = Database::new();
     file.load_font_source(Source::Binary(data.clone()));
     file.faces().next().cloned()
@@ -475,6 +481,14 @@ fn share_system_font_files(db: &mut Database) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_file_with_countless_fonts_is_no_font() {
+        for count in [u32::MAX, 1 << 26, 256, 1] {
+            let file = [&b"ttcf\0\x01\0\0"[..], &count.to_be_bytes()].concat();
+            assert!(!reads_font(&Arc::new(file)));
+        }
+    }
 
     #[test]
     fn a_local_name_is_a_full_or_a_postscript_name() {
