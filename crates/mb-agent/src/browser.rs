@@ -732,7 +732,7 @@ impl AgentBrowser {
         self.state.can_ask = false;
         match result {
             Some(result) => result,
-            None => Err(self.ask(call)),
+            None => Err(self.ask_for_wait(call)),
         }
     }
 
@@ -831,7 +831,7 @@ impl AgentBrowser {
     pub fn poll_wait(&mut self, wait: &PendingWait) -> Option<Result<Observation, AgentError>> {
         if self.state.held_action().is_some() {
             self.state.can_ask = false;
-            return Some(Err(self.ask(wait.call.clone())));
+            return Some(Err(self.ask_for_wait(wait.call.clone())));
         }
         let done = self.condition_holds(&wait.condition);
         if !done && wait.started.elapsed() < wait.timeout {
@@ -979,6 +979,13 @@ impl AgentBrowser {
             action: action.clone(),
         });
         AgentError::ApprovalPending { action }
+    }
+
+    // The same for a wait. Whatever changed the page until now, the agent
+    // didn't: the result says so, as when the wait ends by itself.
+    fn ask_for_wait(&mut self, mut call: Asking) -> AgentError {
+        call.moved |= self.changed_by_person();
+        self.ask(call)
     }
 
     /// Take the question back without an answer: nothing runs, and nothing

@@ -495,3 +495,57 @@ fn a_follow_up_in_the_same_document_is_not_the_agents_press() {
     assert!(worker.browser().last_target().is_some());
     assert!(!worker.asked_by_press());
 }
+
+#[test]
+fn a_no_to_a_follow_up_says_the_first_one_ran() {
+    for answers in [&[Answer::Deny][..], &[Answer::TakeOver, Answer::WontDo]] {
+        let site = site(sign_up_and_on());
+        let mut worker = open(&site, None, false);
+        let mut reply = click(&mut worker, "Sign up");
+        worker.answer(Answer::Approve);
+        worker.paint_card();
+        std::thread::sleep(FOLLOW_UP_REST);
+        for (i, &answer) in answers.iter().enumerate() {
+            if i > 0 {
+                // Meanwhile, too.
+                worker.park_reply_after = Duration::ZERO;
+                worker.tick();
+                let Reply::Error(still) = reply.try_recv().unwrap() else {
+                    panic!()
+                };
+                assert_eq!(still.code, "still_waiting");
+                assert!(still.message.contains("and it ran"), "{still:?}");
+                assert!(!still.hint.contains("nothing was done"), "{still:?}");
+                assert!(!worker.asked_by_press());
+            }
+            worker.answer(answer);
+        }
+        let last = match worker.unclaimed.take() {
+            Some((_, reply)) => reply,
+            None => reply.try_recv().unwrap(),
+        };
+        let said = text(last);
+        assert!(said.starts_with("approval_denied"), "{said}");
+        assert!(said.contains("approved an action, and it ran"), "{said}");
+        assert_eq!(site.posts(), ["POST 127.0.0.1 /auto"]);
+    }
+}
+
+#[test]
+fn a_wait_that_ends_in_a_card_still_says_the_person_moved() {
+    let site = site("<html><body><p>Home</p></body></html>".into());
+    let mut worker = open(&site, None, false);
+    let mut reply = wait(&mut worker, "Never", 20_000);
+    // The person goes to a page that sends its own form on opening.
+    worker.browser().human_frame(&WindowInput {
+        focus_address_bar: true,
+        typed: format!("{}/auto", site.base),
+        enter_pressed: true,
+        ..WindowInput::default()
+    });
+    frames(&mut worker, 10_000, |w| w.waiting().is_some());
+    assert_eq!(card(&mut worker, &site), "POST OTHER/later");
+    worker.answer(Answer::Deny);
+    let said = text(reply.try_recv().unwrap());
+    assert!(said.contains("the person used the window"), "{said}");
+}

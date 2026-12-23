@@ -114,6 +114,7 @@ fn panel_with(waiting: Option<&Waiting>, refusal: Option<&Refusal>) -> (Vec<Stri
 fn the_your_turn_card_hands_back_or_declines() {
     let waiting = Waiting::TakenOver {
         action: "POST http://127.0.0.1:8765/signup".into(),
+        follow_up: false,
     };
     let (texts, buttons) = panel_with(Some(&waiting), None);
     assert!(texts.contains(&"Your turn".to_string()), "{texts:?}");

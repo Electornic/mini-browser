@@ -23,7 +23,7 @@ use crate::session_log::{SessionLog, StepRecord, Target, resolved_by, result_rec
 mod tool;
 pub use tool::encode_rgb_png;
 pub(crate) use tool::{ToolError, error_reply, execute, observation_reply};
-use tool::{add_note, parse_id, wait_condition};
+use tool::{add_earlier_approval, add_note, parse_id, wait_condition};
 
 // Debug is hand-written below: `Type.text` may be a (test) password, and
 // requests end up in logs and in the repeat-tracker key.
@@ -720,7 +720,7 @@ impl Worker {
     /// the page did by itself: while the agent waited, or after an approval.
     pub fn asked_by_press(&self) -> bool {
         self.parked.as_ref().is_some_and(|parked| {
-            !matches!(parked.request, Request::WaitFor { .. }) && !parked.is_follow_up()
+            !matches!(parked.request, Request::WaitFor { .. }) && parked.approved == 0
         })
     }
 
@@ -797,7 +797,10 @@ impl Worker {
                     .execute_guarded(&parked.request, |b| b.take_over().map_err(ToolError::from))
                 {
                     Ok(gated) => {
-                        parked.waiting = Waiting::TakenOver { action };
+                        parked.waiting = Waiting::TakenOver {
+                            action,
+                            follow_up: parked.approved > 0,
+                        };
                         parked.taken = Some(gated);
                         self.parked = Some(parked);
                         return;
@@ -817,7 +820,7 @@ impl Worker {
                 }
                 (result, "handed back by the person")
             }
-            (Waiting::TakenOver { action }, Answer::WontDo) => {
+            (Waiting::TakenOver { action, .. }, Answer::WontDo) => {
                 let shown = action.clone();
                 let result = self.execute_guarded(&parked.request, |b| {
                     Err(ToolError::NotDone(b.finish_take_over(false).to_blocks()))
@@ -858,7 +861,10 @@ impl Worker {
         result: Result<Reply, ToolError>,
         outcome: &'static str,
     ) {
-        let reply = self.conclude(&parked.request, result, Some(outcome));
+        let mut reply = self.conclude(&parked.request, result, Some(outcome));
+        if parked.approved > 0 {
+            add_earlier_approval(&mut reply);
+        }
         self.log_step(
             &parked.request,
             &parked.context,
@@ -1195,7 +1201,7 @@ pub enum Waiting {
     Handoff { id: String },
     /// The person chose "I'll do it myself" on the approval card for this
     /// action and has the step ("Your turn") until they hand back.
-    TakenOver { action: String },
+    TakenOver { action: String, follow_up: bool },
 }
 
 /// The person's answer from the window.

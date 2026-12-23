@@ -739,9 +739,9 @@ fn compose(
             .asked_by_press()
             .then_some("The agent wants to press this"),
         Some(worker::Waiting::Handoff { .. }) => Some("Type the password here"),
-        Some(worker::Waiting::TakenOver { .. }) => {
-            Some("Your turn — the agent was going to press this")
-        }
+        Some(worker::Waiting::TakenOver { .. }) => worker
+            .asked_by_press()
+            .then_some("Your turn — the agent was going to press this"),
         None => None,
     };
     let page = overlay::page_area(page_width, window_height);

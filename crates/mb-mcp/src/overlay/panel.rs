@@ -992,7 +992,7 @@ pub(super) fn panel_cards(
         y = paused_card(commands, buttons, held.as_deref(), left, inner, y) + 14.0;
     }
     match info.waiting {
-        Some(Waiting::TakenOver { action }) => {
+        Some(Waiting::TakenOver { action, .. }) => {
             y = turn_card(commands, buttons, action, left, inner, y) + 14.0;
         }
         Some(waiting) => {

@@ -54,7 +54,7 @@ impl ToolError {
                 "The person watching did this step themselves in the browser window and handed control back. The observation below is the page now; `changed:` says what changed while they had it.".into()
             }
             ToolError::NotDone(_) => {
-                "The person watching took this step over, then decided not to do it; your action was not done and is refused for the rest of this session.".into()
+                "The person watching took this step over, then decided not to do it; it was not done and is refused for the rest of this session.".into()
             }
             ToolError::HandoffDeclined => {
                 "The person watching declined to fill in that field.".into()
@@ -78,17 +78,14 @@ impl ToolError {
                 let what = match waiting {
                     Waiting::Approval { action, follow_up } => format!(
                         "{}an approval card for \"{action}\" is shown in the browser window (Approve / Deny / Do it myself).",
-                        if *follow_up {
-                            "they approved an earlier action of this call, and it ran; now "
-                        } else {
-                            ""
-                        }
+                        earlier(*follow_up)
                     ),
                     Waiting::Handoff { id } => format!(
                         "they are typing the password into field {id} in the browser window and press Done when finished."
                     ),
-                    Waiting::TakenOver { action } => format!(
-                        "they are doing \"{action}\" themselves in the browser window and hand control back when done."
+                    Waiting::TakenOver { action, follow_up } => format!(
+                        "{}they are doing \"{action}\" themselves in the browser window and hand control back when done.",
+                        earlier(*follow_up)
                     ),
                 };
                 format!("{prefix}{what}")
@@ -119,9 +116,14 @@ impl ToolError {
             ToolError::Busy(_) => {
                 "Repeat the call that is waiting (same tool, same arguments) to keep waiting for the answer, or tell the user what they need to do in the window."
             }
-            ToolError::StillWaiting(Waiting::Approval {
-                follow_up: true, ..
-            }) => {
+            ToolError::StillWaiting(
+                Waiting::Approval {
+                    follow_up: true, ..
+                }
+                | Waiting::TakenOver {
+                    follow_up: true, ..
+                },
+            ) => {
                 "Call the same tool with the same arguments again to keep waiting (it won't run again), or tell the user what they need to do in the window."
             }
             ToolError::StillWaiting(_) => {
@@ -196,6 +198,25 @@ pub(super) fn parse_id(raw: &str) -> Result<NodeId, ToolError> {
 }
 
 // A browser-written note at the end of the trusted block (never page text).
+// A question after an approval: what came before it did run.
+fn earlier(follow_up: bool) -> &'static str {
+    if follow_up {
+        "they approved an earlier action of this call, and it ran; now "
+    } else {
+        ""
+    }
+}
+
+/// The final error of a call in which the person approved something before
+/// the question it ended with: without this it reads as if nothing was done.
+pub(super) fn add_earlier_approval(reply: &mut Reply) {
+    if let Reply::Error(report) = reply {
+        report.message.push_str(
+            " Earlier in this call the person approved an action, and it ran: this is about what the page asked for after it.",
+        );
+    }
+}
+
 pub(super) fn add_note(reply: &mut Reply, note: &'static str) {
     let browser = match reply {
         Reply::Observation { browser, .. } => browser,
