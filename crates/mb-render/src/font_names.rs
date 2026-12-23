@@ -274,52 +274,60 @@ fn choices(fonts: &FontSystem, list: Option<&str>, weight: u16) -> Arc<[Choice]>
 /// page's `@font-face` for `"monospace"`, quotes and all, is not found.
 fn find(fonts: &FontSystem, names: &mut Names, list: &str, weight: u16) -> Vec<Choice> {
     let machine = |names: &[&'static str]| {
-        let name = names
-            .iter()
-            .find(|name| machine_names().contains_key(**name));
-        name.map(|name| machine_font(fonts, name, weight).0)
+        let mut names = names.iter();
+        let name = names.find(|name| machine_names().contains_key(**name));
+        name.map(|name| machine_font(fonts, name, weight))
     };
     let default = || default_font(fonts, weight);
     // cosmic-text looks for a monospace font among the page's fonts too.
     let monospace = || {
-        machine(MONOSPACE).unwrap_or(Font {
-            family: FamilyOwned::Monospace,
-            weight,
+        machine(MONOSPACE).unwrap_or_else(|| {
+            let family = FamilyOwned::Monospace;
+            (Font { family, weight }, None)
         })
     };
     let mut choices = Vec::new();
-    let last = 'last: {
-        for name in list.split('\n').filter(|name| !name.is_empty()) {
-            match name {
-                "monospace" => break 'last monospace(),
-                "serif" => break 'last machine(SERIF).unwrap_or_else(default),
-                _ if GENERIC_FAMILIES.contains(&name) => break 'last default(),
-                _ => {}
-            }
+    let mut last = None;
+    let mut list_left = list.split('\n').filter(|name| !name.is_empty()).peekable();
+    while let Some(name) = list_left.next() {
+        let generic = match name {
+            "monospace" => monospace(),
+            "serif" => machine(SERIF).unwrap_or_else(default),
+            _ if GENERIC_FAMILIES.contains(&name) => default(),
             // A page's own name comes before the machine's.
-            if let Some(faces) = names.page.get(name) {
+            _ if names.page.contains_key(name) => {
+                let faces = &names.page[name];
                 choices.extend(page_fonts(fonts, faces, &mut names.chars, weight));
-            } else if machine_names().contains_key(name) {
-                choices.push(machine_choice(fonts, name, weight));
-            } else if cfg!(target_os = "macos")
-                && matches!(name, "-apple-system" | "blinkmacsystemfont")
-            {
-                // Two more names of `system-ui`, on a Mac only.
-                break 'last default();
+                continue;
             }
+            _ if machine_names().contains_key(name) => {
+                choices.push(machine_choice(fonts, machine_font(fonts, name, weight)));
+                continue;
+            }
+            // Two more names of `system-ui`, on a Mac only.
+            "-apple-system" | "blinkmacsystemfont" if cfg!(target_os = "macos") => default(),
+            _ => continue,
+        };
+        last.get_or_insert_with(|| generic.0.clone());
+        // The names after it are for what it lacks.
+        if list_left.peek().is_some() && generic.1.is_some() {
+            choices.push(machine_choice(fonts, generic));
         }
-        // For what none of them has. Code still lines up.
+    }
+    let last = last.unwrap_or_else(|| {
+        // None of them says. Code still lines up.
         let mono = |name: &str| {
             name.contains("mono")
                 || name.contains("courier")
                 || matches!(name, "menlo" | "consolas" | "monaco")
         };
-        if list.split('\n').any(mono) {
+        let font = if list.split('\n').any(mono) {
             monospace()
         } else {
             default()
-        }
-    };
+        };
+        font.0
+    });
     choices.push(Choice::new(last, None));
     choices
 }
@@ -387,7 +395,7 @@ fn page_choice(
         && face.weight.1 < BOLD
         && let Some(family) = bold
     {
-        let bold = machine_choice(fonts, family, weight);
+        let bold = machine_choice(fonts, machine_font(fonts, family, weight));
         if matches!(&bold.font, ChoiceFont::There(font, _) if font.weight >= BOLD) {
             return bold;
         }
@@ -405,7 +413,7 @@ fn page_weight(fonts: &FontSystem, id: ID, range: (u16, u16), weight: u16) -> u1
         return weight.clamp(range.0, range.1).clamp(lightest, heaviest);
     }
     // It looks the same at each.
-    let others = default_font(fonts, weight).weight;
+    let others = default_font(fonts, weight).0.weight;
     let own = fonts.db().face(id).map(|face| face.weight.0);
     let there = PAGE_WEIGHTS.into_iter().chain(own);
     there
@@ -422,23 +430,23 @@ fn machine_font(fonts: &FontSystem, name: &str, weight: u16) -> (Font, Option<ID
     (Font { family, weight }, face)
 }
 
-fn machine_choice(fonts: &FontSystem, name: &str, weight: u16) -> Choice {
-    let (font, face) = machine_font(fonts, name, weight);
+fn machine_choice(fonts: &FontSystem, (font, face): (Font, Option<ID>)) -> Choice {
     Choice::new(font, face.and_then(|id| machine_chars(fonts.db(), id)))
 }
 
 /// cosmic-text's default font. It has no name of its own: "Open Sans", or
 /// the first of the fallback fonts that has the character, and only at a
-/// weight they have.
-fn default_font(fonts: &FontSystem, weight: u16) -> Font {
+/// weight they have. With one of the faces it leads to.
+fn default_font(fonts: &FontSystem, weight: u16) -> (Font, Option<ID>) {
     let first = ["Open Sans"]
         .iter()
         .chain(PlatformFallback.common_fallback())
         .find_map(|name| machine_names().get(&name.to_lowercase()));
-    Font {
-        family: FamilyOwned::SansSerif,
-        weight: first.map_or(weight, |(_, ids)| nearest_weight(fonts, ids, weight).1),
-    }
+    let (face, weight) = first.map_or((None, weight), |(_, ids)| {
+        nearest_weight(fonts, ids, weight)
+    });
+    let family = FamilyOwned::SansSerif;
+    (Font { family, weight }, face)
 }
 
 fn nearest_weight(fonts: &FontSystem, ids: &[ID], weight: u16) -> (Option<ID>, u16) {

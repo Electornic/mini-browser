@@ -855,15 +855,18 @@ fn bold_text_in_a_local_font_is_in_the_bold_one_of_the_machine() {
 
 #[test]
 fn a_character_is_in_the_first_font_that_has_it() {
+    const ICON: &str = "@font-face{font-family:I;src:url(icon.ttf)}";
     let _turn = turn();
     let css = "@font-face{font-family:A;src:url(a.ttf)} @font-face{font-family:B;src:url(b.ttf)}";
     let (site, ..) = serve(vec![
         ("/", text_page(css, "A, B, monospace", "abab")),
         ("/turned", text_page(css, "B, A", "abab")),
         ("/more", text_page(css, "A, B, monospace", "axb")),
+        ("/after", text_page(ICON, "monospace, I", "\u{fbee5}b")),
         ("/x", text_page(css, "monospace", "x")),
         ("/a.ttf", file_of('a', 2)),
         ("/b.ttf", file_of('b', 3)),
+        ("/icon.ttf", file(5)),
     ]);
     let width = |path: &str| ems(&mut visit(&format!("{site}{path}"), false, true));
     assert_eq!(width("/"), 10.0);
@@ -872,6 +875,9 @@ fn a_character_is_in_the_first_font_that_has_it() {
     let x = width("/x");
     assert!(x > 0.0 && x < 1.0, "{x}");
     assert!((width("/more") - (5.0 + x)).abs() < 0.05);
+    // A generic name has not everything either.
+    let after = width("/after");
+    assert!((after - (5.0 + x)).abs() < 0.05, "{after}");
 }
 
 const IN_PARTS: &str = "\
