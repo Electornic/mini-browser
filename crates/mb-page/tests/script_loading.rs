@@ -1510,22 +1510,26 @@ fn a_window_records_visits_for_its_start_page() {
         "<html><head><title> Page\nA </title></head><body>a</body></html>",
     )]);
     let dir = std::env::temp_dir().join(format!("mb-start-visits-{}", std::process::id()));
-    let store = || Some(mb_page::recent::RecentStore::at(dir.join("recent.tsv")));
+    let store = || mb_page::recent::RecentStore::at(dir.join("recent.tsv"));
+    let options = || mb_page::state::StartOptions {
+        recent: Some(store()),
+        ..Default::default()
+    };
     let url = format!("http://127.0.0.1:{port}/a.html");
-    mb_page::state::start_state(Some(url.clone()), false, store());
+    mb_page::state::start_state(Some(url.clone()), options());
     let closed = TcpListener::bind("127.0.0.1:0")
         .unwrap()
         .local_addr()
         .unwrap()
         .port();
-    mb_page::state::start_state(Some(format!("http://127.0.0.1:{closed}/x")), false, store());
-    let entries = store().unwrap().load();
+    mb_page::state::start_state(Some(format!("http://127.0.0.1:{closed}/x")), options());
+    let entries = store().load();
     assert_eq!(entries.len(), 1);
     assert_eq!(
         (entries[0].url.as_str(), entries[0].title.as_str()),
         (url.as_str(), "Page A")
     );
-    let start = mb_page::state::start_state(None, false, store());
+    let start = mb_page::state::start_state(None, options());
     assert!(start.document_html.contains(">Page A</span>"));
     assert!(
         start
@@ -1567,12 +1571,16 @@ fn the_start_page_opens_a_recent_visit_and_wraps_when_narrow() {
         "<html><head><title>Page A</title></head><body>a</body></html>",
     )]);
     let dir = std::env::temp_dir().join(format!("mb-start-click-{}", std::process::id()));
-    let store = || Some(mb_page::recent::RecentStore::at(dir.join("recent.tsv")));
+    let store = || mb_page::recent::RecentStore::at(dir.join("recent.tsv"));
+    let options = || mb_page::state::StartOptions {
+        recent: Some(store()),
+        ..Default::default()
+    };
     let url = format!("http://127.0.0.1:{port}/a.html");
-    mb_page::state::start_state(Some(url.clone()), false, store());
+    mb_page::state::start_state(Some(url.clone()), options());
 
     // B — the next start page lists it.
-    let mut start = mb_page::state::start_state(None, false, store());
+    let mut start = mb_page::state::start_state(None, options());
     assert_eq!(
         run(&mut start, "document.querySelectorAll('.row').length"),
         "1"

@@ -43,13 +43,17 @@ impl BrowserState {
         // The images too: the new document's `<img>` requests settle
         // against them while its scripts run (`js/images.rs`).
         self.images = entry.images;
+        // And the fonts: what a script reads of the first layout, or draws
+        // on a canvas, is already in them.
+        self.font_data = entry.font_data;
+        self.font_set = None;
+        self.sync_fonts();
         self.install_document_with_links(
             entry.document_html,
             entry.stylesheet,
             entry.link_sheets,
             entry.external_scripts,
         );
-        self.font_data = entry.font_data;
         self.status_text = entry.status_text;
         self.status_color = entry.status_color;
         self.scroll_offset = 0.0;
