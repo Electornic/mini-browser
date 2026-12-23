@@ -212,6 +212,21 @@ impl Frames {
         self.budget.loads.set(0);
     }
 
+    /// The page goes behind another tab (`BrowserState::leave_front`): so
+    /// do the frames input reached.
+    pub(super) fn leave_front(&mut self) {
+        for frame in self.by_node.values_mut() {
+            if let Some(page) = frame.page.as_mut().filter(|page| page.awake) {
+                page.leave_front();
+            }
+        }
+    }
+
+    pub(super) fn composing(&self) -> bool {
+        let mut pages = self.by_node.values().filter_map(|f| f.page.as_ref());
+        pages.any(|page| page.is_composing())
+    }
+
     /// A frame's document, or a picture in one, is on its way (here or in
     /// a frame's page).
     pub(super) fn loading(&self) -> bool {
@@ -625,6 +640,7 @@ impl BrowserState {
         );
         page.address_bar_focused = false;
         page.progressive_load = self.progressive_load;
+        page.owner = self.owner;
         page.settle_loaded_images();
         page
     }

@@ -7,7 +7,11 @@
 // PageUp, ...) and level state (mouse held, modifiers) onto `PendingInput`.
 // On `RedrawRequested` we drain it into a `WindowInput` for that frame, which
 // rebuilds `left_mouse_pressed` (the up→down edge) from the stored level.
+// A tab shortcut, a press and a release start a new frame's input
+// (`split_frame`): what came before the first two was for the tab in front
+// then, and a click within one slow frame is still a press and a release.
 
+use std::collections::VecDeque;
 use std::num::NonZeroU32;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -19,18 +23,18 @@ use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalPosition, LogicalSize};
 use winit::event::{ElementState, Ime, KeyEvent, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
-use winit::keyboard::{Key, ModifiersState, NamedKey};
+use winit::keyboard::{Key, KeyCode, ModifiersState, NamedKey, PhysicalKey};
 use winit::window::{Window, WindowId};
 
 // `WindowInput` lives in `mb-render::input` so the engine and runtime can
 // speak the shape without depending on winit. Local code paints / reads it
 // through that name.
 use mb_render::font_system::fonts_key;
-use mb_render::input::{ImeEvent, WindowInput};
+use mb_render::input::{ImeEvent, TabKey, WindowInput};
 use mb_render::layout::Rect;
 use mb_render::render::{
     Damage, DisplayCommand, FrameScene, PixelRegion, cull_to, damage_between, painted_bounds,
-    rasterize_into, rasterize_region_into, scale_display_list, translate,
+    rasterize_region_into, scale_display_list, translate,
 };
 
 /// When the window wants its next frame without input — what the
@@ -101,6 +105,8 @@ pub struct Frame<'a> {
     physical_height: usize,
     canvas: &'a mut Canvas,
     ime: Option<ImeSetting>,
+    restart_ime: bool,
+    close: bool,
     after_present: Vec<Box<dyn FnOnce()>>,
 }
 
@@ -130,6 +136,20 @@ impl Frame<'_> {
     /// called = off.
     pub fn set_ime(&mut self, allowed: bool, cursor: Option<(f32, f32, f32, f32)>) {
         self.ime = Some(ImeSetting { allowed, cursor });
+    }
+
+    /// What takes the text is another thing now (another tab), whatever
+    /// `set_ime` says of it: an input method that is composing must not go
+    /// on there. It is turned off and on again, and if it still hands over
+    /// what it had composed, that is dropped — the text is already where it
+    /// was typed.
+    pub fn restart_ime(&mut self) {
+        self.restart_ime = true;
+    }
+
+    /// Close the window after this frame.
+    pub fn close_window(&mut self) {
+        self.close = true;
     }
 
     /// Paint `commands` (CSS px) into the window. Only what changed since
@@ -248,9 +268,18 @@ impl Canvas {
                 return;
             }
             Repaint::Full => {
-                let commands = scale_display_list(&scene.flatten(), scale);
                 self.pixels.resize(width * height, 0);
-                rasterize_into(&commands, width, height, &mut self.pixels);
+                // What is outside the window is left out before its text is
+                // shaped: a long page's costs hundreds of milliseconds, and
+                // the shaped runs of a few such tabs push each other out of
+                // the cache.
+                let window = PixelRegion {
+                    x0: 0,
+                    y0: 0,
+                    x1: width,
+                    y1: height,
+                };
+                paint_region(scene, scale, width, height, &mut self.pixels, window);
                 self.report.rastered = width * height;
             }
             Repaint::Regions { shift, regions } => {
@@ -594,6 +623,53 @@ pub fn run_with<F>(
 where
     F: FnMut(&mut Frame<'_>, &WindowInput, &WakeHandle) -> NextFrame,
 {
+    let tabs = false;
+    open_window(
+        title,
+        initial_width,
+        initial_height,
+        escape_quits,
+        tabs,
+        build_scene,
+    )
+}
+
+/// `run_with` for a window with tabs: Escape is the page's, the tab
+/// shortcuts come as `WindowInput::tab_key`, and input that arrives while a
+/// slow frame is drawn keeps its order (`PendingInput::split_frame`) — also
+/// a click that began and ended in it. The other windows let such a click
+/// go, as they always did: in mb-mcp's an answer card can come up in that
+/// frame, right where the person clicked the page.
+pub fn run_tabs<F>(
+    title: &str,
+    initial_width: usize,
+    initial_height: usize,
+    build_scene: F,
+) -> Result<()>
+where
+    F: FnMut(&mut Frame<'_>, &WindowInput, &WakeHandle) -> NextFrame,
+{
+    open_window(
+        title,
+        initial_width,
+        initial_height,
+        false,
+        true,
+        build_scene,
+    )
+}
+
+fn open_window<F>(
+    title: &str,
+    initial_width: usize,
+    initial_height: usize,
+    escape_quits: bool,
+    tabs: bool,
+    build_scene: F,
+) -> Result<()>
+where
+    F: FnMut(&mut Frame<'_>, &WindowInput, &WakeHandle) -> NextFrame,
+{
     let event_loop = EventLoop::new().context("create event loop")?;
     // `Wait` lets winit block on the next real event when no animation
     // is pending. The shell explicitly schedules redraws via
@@ -613,6 +689,7 @@ where
         wake,
     );
     app.escape_quits = escape_quits;
+    app.pending.ordered = tabs;
     event_loop.run_app(&mut app).context("run event loop")?;
     if let Some(err) = app.error.take() {
         return Err(err);
@@ -631,7 +708,6 @@ where
     window: Option<Rc<Window>>,
     surface: Option<Surface<Rc<Window>, Rc<Window>>>,
     pending: PendingInput,
-    last_left_down: bool,
     /// What the last frame asked for, and when it started.
     next_frame: NextFrame,
     frame_started: Instant,
@@ -644,12 +720,17 @@ where
     /// contents, so that frame presents in full.
     redraw_requested: std::cell::Cell<bool>,
     escape_quits: bool,
+    /// The last frame closed the window (`Frame::close_window`).
+    closing: bool,
     error: Option<anyhow::Error>,
     /// What the window's IME was last set to.
     ime_applied: Option<ImeSetting>,
     /// `MB_IME_TRACE=1`: every IME and key event to stderr (the GUI check
     /// of compat round 5 1e — does macOS also send a commit as key text?).
     ime_trace: bool,
+    /// What the IME was composing when it was restarted: not to be taken
+    /// if it still commits it.
+    stale_commit: Option<String>,
 }
 
 #[derive(Default)]
@@ -674,11 +755,86 @@ struct PendingInput {
     /// The IME is composing (its last preedit wasn't empty): key text is
     /// the IME's then, not typing (D8).
     composing: bool,
+    /// The composing text itself.
+    preedit: String,
+    tab_key: Option<TabKey>,
+    /// The window has tabs (`run_tabs`): input keeps its order.
+    ordered: bool,
+    /// The button as the last frame's input had it.
+    last_left_down: bool,
+    /// Input that came before all this and has a frame of its own
+    /// (`split_frame`).
+    earlier: VecDeque<WindowInput>,
 }
 
 impl PendingInput {
+    /// What comes next is not to share a frame with the input waiting for
+    /// one: it may be for another tab, or undo it (a release its press).
+    /// That input gets a frame of its own, before it.
+    fn split_frame(&mut self, scale: f32) {
+        if self.ordered && self.has_input() {
+            let input = self.drain_for_frame(scale);
+            self.earlier.push_back(input);
+        }
+    }
+
+    /// The pointer goes elsewhere or the wheel turns: a press or release no
+    /// frame has seen yet stays where it was, and before it.
+    fn settle_button(&mut self, scale: f32) {
+        if self.left_held != self.last_left_down {
+            self.split_frame(scale);
+        }
+    }
+
+    /// The pointer is at `to` (physical pixels).
+    fn move_pointer(&mut self, to: Option<(f32, f32)>, scale: f32) {
+        if to != self.mouse_position {
+            self.settle_button(scale);
+        }
+        self.mouse_position = to;
+    }
+
+    /// The next frame's input.
+    fn next_input(&mut self, scale: f32) -> WindowInput {
+        let earlier = self.earlier.pop_front();
+        earlier.unwrap_or_else(|| self.drain_for_frame(scale))
+    }
+
+    /// The last frame took only a part of what had come: another is due.
+    fn wants_frame(&self) -> bool {
+        !self.earlier.is_empty() || self.has_input()
+    }
+
+    /// The input method did something after what the last frame took.
+    fn has_later_ime(&self) -> bool {
+        let earlier = self.earlier.iter().any(|input| !input.ime.is_empty());
+        earlier || !self.ime.is_empty()
+    }
+
+    /// Something a frame must see is waiting: a key, a wheel step, or the
+    /// button in another place than the last frame had it.
+    fn has_input(&self) -> bool {
+        !self.typed.is_empty()
+            || !self.ime.is_empty()
+            || self.tab_key.is_some()
+            || self.left_held != self.last_left_down
+            || self.scroll_y != 0.0
+            || self.enter_pressed
+            || self.backspace_pressed
+            || self.focus_address_bar
+            || self.back_pressed
+            || self.forward_pressed
+            || self.move_up
+            || self.move_down
+            || self.page_up_pressed
+            || self.page_down_pressed
+            || self.tab_pressed
+            || self.escape_pressed
+    }
+
     // Pointer positions arrive in physical pixels; the page works in CSS px.
-    fn drain_for_frame(&mut self, last_left_down: bool, scale: f32) -> WindowInput {
+    fn drain_for_frame(&mut self, scale: f32) -> WindowInput {
+        let last_left_down = std::mem::replace(&mut self.last_left_down, self.left_held);
         WindowInput {
             typed: std::mem::take(&mut self.typed),
             enter_pressed: std::mem::take(&mut self.enter_pressed),
@@ -703,6 +859,7 @@ impl PendingInput {
             scroll_moves: Vec::new(),
             scroll_moves_generation: 0,
             ime: std::mem::take(&mut self.ime),
+            tab_key: self.tab_key.take(),
         }
     }
 }
@@ -720,7 +877,6 @@ where
             window: None,
             surface: None,
             pending: PendingInput::default(),
-            last_left_down: false,
             // The first frame is unconditionally requested from `resumed`,
             // and that frame's closure reports back what to do next.
             next_frame: NextFrame::Idle,
@@ -729,10 +885,26 @@ where
             canvas: Canvas::default(),
             redraw_requested: std::cell::Cell::new(false),
             escape_quits: true,
+            closing: false,
             error: None,
             ime_applied: None,
             ime_trace: std::env::var_os("MB_IME_TRACE").is_some(),
+            stale_commit: None,
         }
+    }
+
+    fn scale(&self) -> f32 {
+        self.window
+            .as_ref()
+            .map_or(1.0, |w| w.scale_factor() as f32)
+    }
+
+    fn split_frame(&mut self) {
+        self.pending.split_frame(self.scale());
+    }
+
+    fn move_pointer(&mut self, to: Option<(f32, f32)>) {
+        self.pending.move_pointer(to, self.scale());
     }
 
     fn fail(&mut self, event_loop: &ActiveEventLoop, err: anyhow::Error) {
@@ -826,11 +998,18 @@ where
                     Ime::Enabled => {}
                     Ime::Preedit(text, cursor) => {
                         self.pending.composing = !text.is_empty();
+                        // (An empty one comes before every commit.)
+                        if self.pending.composing {
+                            self.stale_commit = None;
+                        }
+                        self.pending.preedit.clone_from(&text);
                         self.pending.ime.push(ImeEvent::Preedit(text, cursor));
                     }
                     Ime::Commit(text) => {
                         self.pending.composing = false;
-                        self.pending.ime.push(ImeEvent::Commit(text));
+                        if self.stale_commit.take().as_ref() != Some(&text) {
+                            self.pending.ime.push(ImeEvent::Commit(text));
+                        }
                     }
                     Ime::Disabled => {
                         self.pending.composing = false;
@@ -840,11 +1019,11 @@ where
                 self.request_redraw();
             }
             WindowEvent::CursorMoved { position, .. } => {
-                self.pending.mouse_position = Some((position.x as f32, position.y as f32));
+                self.move_pointer(Some((position.x as f32, position.y as f32)));
                 self.request_redraw();
             }
             WindowEvent::CursorLeft { .. } => {
-                self.pending.mouse_position = None;
+                self.move_pointer(None);
                 self.request_redraw();
             }
             WindowEvent::MouseInput {
@@ -852,6 +1031,9 @@ where
                 button: MouseButton::Left,
                 ..
             } => {
+                // A press may be on a tab, after keys for the page; a
+                // release, after a press no frame has seen yet.
+                self.split_frame();
                 self.pending.left_held = state == ElementState::Pressed;
                 self.request_redraw();
             }
@@ -862,6 +1044,7 @@ where
                     // 20 px per "line" roughly matches what minifb returned.
                     MouseScrollDelta::PixelDelta(p) => (p.y as f32) / 20.0,
                 };
+                self.pending.settle_button(self.scale());
                 self.pending.scroll_y += dy;
                 self.request_redraw();
             }
@@ -880,6 +1063,9 @@ where
             WindowEvent::RedrawRequested => {
                 if let Err(err) = self.redraw() {
                     self.fail(event_loop, err);
+                }
+                if self.closing {
+                    event_loop.exit();
                 }
             }
             _ => {}
@@ -930,6 +1116,20 @@ where
         let cmd_or_ctrl = mods.super_key() || mods.control_key();
         let alt = mods.alt_key();
         let repeat = event.repeat;
+
+        if self.pending.ordered
+            && let Some(key) = tab_key(&event.logical_key, event.physical_key, mods)
+        {
+            // Held down: Ctrl+Tab walks on, one tab a frame, and no
+            // further once it is let go. Anything else is one press.
+            let walks = matches!(key, TabKey::Next | TabKey::Previous);
+            let waiting = self.pending.tab_key.is_some() || !self.pending.earlier.is_empty();
+            if !repeat || (walks && !waiting) {
+                self.split_frame();
+                self.pending.tab_key = Some(key);
+            }
+            return;
+        }
 
         match &event.logical_key {
             Key::Named(NamedKey::Escape) if !repeat && self.escape_quits => {
@@ -1003,8 +1203,7 @@ where
             .theme()
             .map(|theme| theme == winit::window::Theme::Dark);
         mb_render::palette::set_theme(mb_render::palette::Theme::from_system(system_dark));
-        let input = self.pending.drain_for_frame(self.last_left_down, scale);
-        self.last_left_down = input.left_mouse_held;
+        let input = self.pending.next_input(scale);
 
         let mut frame = Frame {
             width: ((size.width as f32) / scale).floor().max(1.0) as usize,
@@ -1016,14 +1215,24 @@ where
             physical_height: size.height as usize,
             canvas: &mut self.canvas,
             ime: None,
+            restart_ime: false,
+            close: false,
             after_present: Vec::new(),
         };
         let next_frame = (self.build_scene)(&mut frame, &input, &self.wake);
         let after_present = std::mem::take(&mut frame.after_present);
+        self.closing |= frame.close;
+        let restart_ime = frame.restart_ime;
         let ime = frame.ime.unwrap_or(ImeSetting {
             allowed: false,
             cursor: None,
         });
+        if restart_ime && self.pending.composing && !self.pending.has_later_ime() {
+            window.set_ime_allowed(false);
+            self.pending.composing = false;
+            self.stale_commit = Some(std::mem::take(&mut self.pending.preedit));
+            self.ime_applied = None;
+        }
         if self.ime_applied != Some(ime) {
             if self.ime_applied.map(|a| a.allowed) != Some(ime.allowed) {
                 window.set_ime_allowed(ime.allowed);
@@ -1058,7 +1267,53 @@ where
         for work in after_present {
             work();
         }
+        if self.pending.wants_frame() {
+            self.request_redraw();
+        }
         Ok(())
+    }
+}
+
+/// The tab shortcut a key press is, if it is one: Cmd on a Mac and Ctrl
+/// elsewhere with T, W or a digit; Ctrl+Tab everywhere.
+fn tab_key(key: &Key, physical: PhysicalKey, mods: ModifiersState) -> Option<TabKey> {
+    let (cmd, ctrl, shift) = (mods.super_key(), mods.control_key(), mods.shift_key());
+    if mods.alt_key() {
+        return None;
+    }
+    if matches!(key, Key::Named(NamedKey::Tab)) {
+        return (ctrl && !cmd).then_some(if shift {
+            TabKey::Previous
+        } else {
+            TabKey::Next
+        });
+    }
+    // (Not either of them: Ctrl+W deletes a word on a Mac.)
+    let chord = if cfg!(target_os = "macos") {
+        cmd && !ctrl
+    } else {
+        ctrl && !cmd
+    };
+    if !chord || shift {
+        return None;
+    }
+    let Key::Character(typed) = key else {
+        return None;
+    };
+    let typed = typed.chars().next().filter(char::is_ascii);
+    // The letter's key when the keyboard is in another script: with Korean
+    // on, T can come as "ㅅ".
+    let typed = typed.or(match physical {
+        PhysicalKey::Code(KeyCode::KeyT) => Some('t'),
+        PhysicalKey::Code(KeyCode::KeyW) => Some('w'),
+        _ => None,
+    })?;
+    match typed.to_ascii_lowercase() {
+        't' => Some(TabKey::New),
+        'w' => Some(TabKey::Close),
+        '9' => Some(TabKey::Last),
+        digit @ '1'..='8' => Some(TabKey::Nth(digit as usize - '0' as usize)),
+        _ => None,
     }
 }
 
@@ -1067,6 +1322,134 @@ mod tests {
     use super::*;
     use mb_render::palette;
     use mb_render::render::rasterize;
+
+    #[test]
+    fn tab_shortcuts() {
+        let code = |code| PhysicalKey::Code(code);
+        let letter = |text: &str| Key::Character(text.into());
+        let main = if cfg!(target_os = "macos") {
+            ModifiersState::SUPER
+        } else {
+            ModifiersState::CONTROL
+        };
+        let other = main ^ (ModifiersState::SUPER | ModifiersState::CONTROL);
+        let shift = ModifiersState::SHIFT;
+        let t = |text: &str, mods| tab_key(&letter(text), code(KeyCode::KeyT), mods);
+        assert_eq!(t("t", main), Some(TabKey::New));
+        // Caps lock; Korean on.
+        assert_eq!(t("T", main), Some(TabKey::New));
+        assert_eq!(t("ㅅ", main), Some(TabKey::New));
+        // Another layout's letter on that key is that letter.
+        assert_eq!(t("y", main), None);
+        for mods in [
+            ModifiersState::empty(),
+            other,
+            main | other,
+            main | shift,
+            main | ModifiersState::ALT,
+        ] {
+            assert_eq!(t("t", mods), None, "{mods:?}");
+        }
+        let w = code(KeyCode::KeyW);
+        assert_eq!(tab_key(&letter("w"), w, main), Some(TabKey::Close));
+        let digit = |text: &str| tab_key(&letter(text), code(KeyCode::Digit1), main);
+        assert_eq!(digit("1"), Some(TabKey::Nth(1)));
+        assert_eq!(digit("8"), Some(TabKey::Nth(8)));
+        assert_eq!(digit("9"), Some(TabKey::Last));
+        assert_eq!(digit("0"), None);
+        let tab = |mods| tab_key(&Key::Named(NamedKey::Tab), code(KeyCode::Tab), mods);
+        let ctrl = ModifiersState::CONTROL;
+        assert_eq!(tab(ctrl), Some(TabKey::Next));
+        assert_eq!(tab(ctrl | shift), Some(TabKey::Previous));
+        // Plain Tab walks the page.
+        assert_eq!(tab(ModifiersState::empty()), None);
+        assert_eq!(tab(shift), None);
+    }
+
+    #[test]
+    fn input_that_came_in_one_slow_frame_keeps_its_order() {
+        let mut pending = PendingInput {
+            ordered: true,
+            ..PendingInput::default()
+        };
+        let at = |x: f32| Some((x, 2.0));
+        // Typed, pressed at 1, let go at 2, a new tab, typed there, the
+        // pointer now at 9.
+        pending.typed.push('a');
+        pending.move_pointer(at(2.0), 2.0);
+        pending.split_frame(2.0);
+        pending.left_held = true;
+        pending.move_pointer(at(3.0), 2.0);
+        pending.move_pointer(at(4.0), 2.0);
+        pending.split_frame(2.0);
+        pending.left_held = false;
+        pending.move_pointer(at(6.0), 2.0);
+        pending.split_frame(2.0);
+        pending.tab_key = Some(TabKey::New);
+        pending.typed.push('b');
+        pending.move_pointer(at(18.0), 2.0);
+        let mut seen = Vec::new();
+        loop {
+            let input = pending.next_input(2.0);
+            let button = (input.left_mouse_pressed, input.left_mouse_held);
+            let x = input.mouse_position.unwrap().0;
+            seen.push((input.typed, button, input.tab_key, x));
+            if !pending.wants_frame() {
+                break;
+            }
+        }
+        let up = (false, false);
+        let expected = [
+            ("a", up, None, 1.0),
+            ("", (true, true), None, 1.0),
+            ("", up, None, 2.0),
+            ("b", up, Some(TabKey::New), 9.0),
+        ];
+        let expected = expected.map(|(text, button, key, x)| (text.to_string(), button, key, x));
+        assert_eq!(seen, expected);
+        // Moving the pointer needs no frame of its own.
+        pending.move_pointer(at(3.0), 2.0);
+        pending.move_pointer(at(4.0), 2.0);
+        assert!(!pending.has_input() && pending.earlier.is_empty());
+    }
+
+    #[test]
+    fn a_window_without_tabs_lets_a_click_within_one_frame_go() {
+        // What the person clicked may be under an answer card by now.
+        let mut pending = PendingInput::default();
+        pending.move_pointer(Some((1.0, 2.0)), 1.0);
+        for held in [true, false] {
+            pending.split_frame(1.0);
+            pending.left_held = held;
+            pending.move_pointer(Some((3.0, 2.0)), 1.0);
+        }
+        assert!(pending.earlier.is_empty());
+        assert!(!pending.next_input(1.0).left_mouse_pressed);
+    }
+
+    #[test]
+    fn another_tabs_page_is_painted_not_moved_from_this_one() {
+        // Two pages that share most of what they show, scrolled to different
+        // places: going from one to the other is no scroll of either.
+        let scene = |tone: u8, page_y: f32| FrameScene {
+            page: vec![
+                solid(220, 0.0, 0.0, 64.0, 200.0),
+                solid(90, 8.0, 20.0, 40.0, 20.0),
+                solid(tone, 8.0, 60.0, 40.0, 20.0),
+                solid(90, 8.0, 100.0, 40.0, 20.0),
+            ],
+            page_y,
+            page_top: 16.0,
+            overlay: vec![solid(220, 0.0, 0.0, 64.0, 16.0)],
+            chrome_len: 1,
+        };
+        let mut canvas = Canvas::default();
+        for (tone, page_y) in [(0, 16.0), (90, -14.0), (0, -34.0), (0, 16.0), (90, 16.0)] {
+            let shown = scene(tone, page_y);
+            canvas.paint_scene(&shown, 64, 48, 1.0);
+            assert_eq!(canvas.pixels, rasterize(&shown.flatten(), 64, 48));
+        }
+    }
 
     fn solid(tone: u8, x: f32, y: f32, width: f32, height: f32) -> DisplayCommand {
         let color = match tone {

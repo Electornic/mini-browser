@@ -1,16 +1,17 @@
 // Binary entry: parse `argv[1]` (if any) as the initial URL, load it, and
-// hand the per-frame closure to `window::run`, which runs the tab in front.
+// hand the per-frame closure to `window::run_tabs`: the input goes through
+// the tabs, and the one in front is run and drawn.
 // All real work lives in `mb_page::state::BrowserState::display_list`.
 
 use mb_shell::window;
 
 use mb_page::profile;
-use mb_page::state::{Tabs, load_initial_state};
+use mb_page::state::{Tabs, load_initial_state, new_tab};
 
 fn main() {
-    let mut tabs = Tabs::new(load_initial_state());
+    let mut tabs = Tabs::new(load_initial_state(), new_tab);
     // Registering the wake hook on the first frame (not before
-    // `window::run`) keeps the EventLoopProxy creation inside the
+    // `window::run_tabs`) keeps the EventLoopProxy creation inside the
     // shell — the tabs only see an `Arc<dyn Fn()>` and stay
     // free of winit dependencies.
     let mut wake_registered = false;
@@ -28,10 +29,38 @@ fn main() {
         })
         .ok();
 
-    if let Err(error) = window::run("mini-browser", 800, 600, |frame, input, wake| {
+    // Free a view on the freeing thread, or once the frame is shown.
+    let free = move |view: std::rc::Rc<mb_page::view::DocumentView>, frame: &mut window::Frame| {
+        match std::rc::Rc::try_unwrap(view) {
+            Ok(view) if freer.is_some() => {
+                if let Err(unsent) = retired_views.send(view) {
+                    frame.after_present(move || drop(unsent.0));
+                }
+            }
+            Ok(view) => frame.after_present(move || drop(view)),
+            Err(shared) => frame.after_present(move || drop(shared)),
+        }
+    };
+
+    let run = window::run_tabs("mini-browser", 800, 600, |frame, input, wake| {
         if !wake_registered {
             tabs.session().set_wake(wake.as_arc());
             wake_registered = true;
+        }
+        let mut input = input.clone();
+        let routed = tabs.route(&mut input, frame.width);
+        if routed.close_window {
+            frame.close_window();
+            return window::NextFrame::Idle;
+        }
+        if routed.switched && input.ime.is_empty() {
+            frame.restart_ime();
+        }
+        for mut closed in tabs.take_closed() {
+            if let Some(view) = closed.take_view() {
+                free(view, frame);
+            }
+            frame.after_present(move || drop(closed));
         }
         let browser = tabs.front_mut();
         let frame_span = profile::Span::start("frame::total");
@@ -40,7 +69,7 @@ fn main() {
         browser.set_caret_clock(frame.clock_ms);
         let built = std::time::Instant::now();
         let scene = profile::time_block("frame::display_list", || {
-            browser.display_scene(frame.width, frame.height, input)
+            browser.display_scene(frame.width, frame.height, &input)
         });
         // A wheel step's hover hold counts from here (compat round 7 4a).
         browser.set_frame_built_clock(frame.clock_ms + built.elapsed().as_millis() as u64);
@@ -50,18 +79,9 @@ fn main() {
         profile::time_block("frame::rasterize_into", || {
             frame.present_scene(&scene);
         });
-        // Free the view a rebuild let go of on the freeing thread, or once
-        // the frame is shown (compat round 8 1d, 1d′).
+        // The view a rebuild let go of (compat round 8 1d, 1d′).
         if let Some(retired) = browser.take_retired_view() {
-            match std::rc::Rc::try_unwrap(retired) {
-                Ok(view) if freer.is_some() => {
-                    if let Err(unsent) = retired_views.send(view) {
-                        frame.after_present(move || drop(unsent.0));
-                    }
-                }
-                Ok(view) => frame.after_present(move || drop(view)),
-                Err(shared) => frame.after_present(move || drop(shared)),
-            }
+            free(retired, frame);
         }
         // The input method: on in a text field / the address bar, off in
         // a password field (compat round 5 1e).
@@ -77,7 +97,8 @@ fn main() {
         // worker thread pokes the wake proxy directly when it's done,
         // so the shell sleeps at 0% CPU until then.
         browser.next_frame_delay(frame.clock_ms).into()
-    }) {
+    });
+    if let Err(error) = run {
         eprintln!("window error: {error}");
     }
 }

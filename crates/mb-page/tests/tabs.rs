@@ -1,5 +1,6 @@
-//! What the tabs of one browser share and what they don't (docs/tabs.md
-//! "구조"): `Session` and `Tabs`.
+//! What the tabs of one browser share and what they don't, and a window's
+//! tabs: opening, closing, changing them, and whose they are (docs/tabs.md
+//! "구조"·"열기·닫기·바꾸기"·"누구의 이동인가").
 
 use std::collections::{BTreeSet, HashMap};
 use std::io::{Read, Write};
@@ -8,8 +9,14 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use mb_page::input::WindowInput;
-use mb_page::state::{BrowserState, Session, StartOptions, Tabs, start_state};
+use mb_page::chrome::{CHROME_HEIGHT, address_bar_rect};
+use mb_page::input::{ImeEvent, TabKey, WindowInput};
+use mb_page::layout::Rect;
+use mb_page::render::DisplayCommand;
+use mb_page::state::{
+    BrowserState, MAX_TABS, Routed, Session, StartOptions, TabOwner, Tabs, start_state,
+};
+use mb_page::tab_strip::{close_rect, new_tab_rect, tab_rect};
 
 /// A tab of `session` on `url` (or the start page).
 fn tab(session: &Session, url: Option<&str>) -> BrowserState {
@@ -110,7 +117,7 @@ fn tabs_share_cookies_and_browsers_do_not() {
 fn one_hook_wakes_the_window_for_every_tab() {
     let (port, release) = serve("<p>a</p><script>fetch('/late');</script>");
     let session = Session::default();
-    let mut tabs = Tabs::new(tab(&session, None));
+    let mut tabs = Tabs::new(tab(&session, None), |session| tab(session, None));
     let mut behind = tab(&session, Some(&format!("http://127.0.0.1:{port}/")));
     frame(&mut behind);
     let wakes = Arc::new(AtomicUsize::new(0));
@@ -130,4 +137,559 @@ fn one_hook_wakes_the_window_for_every_tab() {
         std::thread::sleep(Duration::from_millis(5));
     }
     panic!("nobody woke the window for the tab behind");
+}
+
+/// A window of tabs, driven the way `mb-shell`'s `main` does.
+struct Shell {
+    tabs: Tabs,
+    pointer: Option<(f32, f32)>,
+}
+
+const WIDTH: usize = 900;
+const HEIGHT: usize = 600;
+
+impl Shell {
+    /// Its first tab shows `html`.
+    fn new(html: &str) -> Self {
+        Self::owned_by(TabOwner::Person, html)
+    }
+
+    fn owned_by(owner: TabOwner, html: &str) -> Self {
+        let page = move |session: &Session| {
+            start_state(
+                None,
+                StartOptions {
+                    progressive: true,
+                    session: session.clone(),
+                    owner,
+                    ..StartOptions::default()
+                },
+            )
+        };
+        let mut shell = Self {
+            tabs: Tabs::new(page(&Session::default()), page),
+            pointer: None,
+        };
+        shell.show(html);
+        shell
+    }
+
+    /// Put `html` into the tab in front.
+    fn show(&mut self, html: &str) {
+        install(self.tabs.front_mut(), html);
+        self.input(WindowInput::default());
+    }
+
+    fn input(&mut self, mut input: WindowInput) -> (Routed, Vec<DisplayCommand>) {
+        input.mouse_position = self.pointer;
+        let routed = self.tabs.route(&mut input, WIDTH);
+        (
+            routed,
+            self.tabs.front_mut().display_list(WIDTH, HEIGHT, &input),
+        )
+    }
+
+    fn key(&mut self, key: TabKey) -> Routed {
+        let tab_key = Some(key);
+        self.input(WindowInput {
+            tab_key,
+            ..WindowInput::default()
+        })
+        .0
+    }
+
+    fn typed(&mut self, text: &str) {
+        self.input(WindowInput {
+            typed: text.into(),
+            ..WindowInput::default()
+        });
+    }
+
+    fn press(&mut self, at: (f32, f32)) -> Routed {
+        self.pointer = Some(at);
+        self.input(WindowInput {
+            left_mouse_pressed: true,
+            left_mouse_held: true,
+            ..WindowInput::default()
+        })
+        .0
+    }
+
+    fn hold(&mut self, at: (f32, f32)) -> Routed {
+        self.pointer = Some(at);
+        self.input(WindowInput {
+            left_mouse_held: true,
+            ..WindowInput::default()
+        })
+        .0
+    }
+
+    fn release(&mut self, at: (f32, f32)) -> Routed {
+        self.pointer = Some(at);
+        self.input(WindowInput::default()).0
+    }
+
+    fn click(&mut self, at: (f32, f32)) -> Routed {
+        let pressed = self.press(at);
+        let released = self.release(at);
+        Routed {
+            close_window: pressed.close_window || released.close_window,
+            switched: pressed.switched || released.switched,
+        }
+    }
+
+    fn run(&mut self, script: &str) -> String {
+        self.tabs.front_mut().js.execute(script).unwrap()
+    }
+
+    fn at_tab(&self, index: usize) -> (f32, f32) {
+        let tab = tab_rect(WIDTH as f32, self.tabs.count(), index);
+        (tab.x + 20.0, tab.y + 10.0)
+    }
+
+    fn at_close(&self, index: usize) -> (f32, f32) {
+        let front = self.tabs.front_index();
+        middle(close_rect(WIDTH as f32, self.tabs.count(), front, index).unwrap())
+    }
+
+    fn at_new(&self) -> (f32, f32) {
+        middle(new_tab_rect(WIDTH as f32, self.tabs.count()))
+    }
+
+    /// The titles in the strip, as drawn.
+    fn titles(&mut self) -> Vec<String> {
+        let (_, commands) = self.input(WindowInput::default());
+        let mut titles = Vec::new();
+        for command in commands {
+            if let DisplayCommand::Text(text) = command
+                && text.font_size == 13.0
+                && text.y < 44.0
+            {
+                titles.push(text.text);
+            }
+        }
+        titles
+    }
+}
+
+fn middle(rect: Rect) -> (f32, f32) {
+    (rect.x + rect.width / 2.0, rect.y + rect.height / 2.0)
+}
+
+/// A page that writes down in `document.title` what it hears.
+fn listening(name: &str) -> String {
+    format!(
+        "<html><head><title>{name}</title></head><body style='margin:0'>\
+         <input id=i style='display:block;width:300px;height:40px'>\
+         <div id=d style='height:300px'>text</div><script>\
+         const i = document.getElementById('i'), d = document.getElementById('d');\
+         window.heard = [];\
+         for (const e of ['pointerdown', 'pointerup', 'pointerleave', 'click', 'keydown',\
+                          'compositionend', 'blur'])\
+           for (const t of [i, d]) t.addEventListener(e, () => heard.push(t.id + ':' + e));\
+         </script></body></html>"
+    )
+}
+
+const FIELD: (f32, f32) = (100.0, CHROME_HEIGHT + 20.0);
+const BODY: (f32, f32) = (100.0, CHROME_HEIGHT + 150.0);
+
+#[test]
+fn a_new_tab_is_a_start_page_with_the_keys_in_its_address_bar() {
+    let mut shell = Shell::new(&listening("one"));
+    shell.click(FIELD);
+    shell.typed("a");
+    // The shortcut and what was typed right after it in one frame.
+    let (routed, _) = shell.input(WindowInput {
+        tab_key: Some(TabKey::New),
+        typed: "b.test".into(),
+        ..WindowInput::default()
+    });
+    assert_eq!(
+        routed,
+        Routed {
+            switched: true,
+            close_window: false
+        }
+    );
+    assert_eq!((shell.tabs.count(), shell.tabs.front_index()), (2, 1));
+    assert!(shell.tabs.front().address_bar_focused);
+    assert_eq!(shell.tabs.front().address_input, "b.test");
+    assert_eq!(shell.titles(), ["one", "New tab"]);
+    // The first is as it was left, its field still with the keys.
+    shell.key(TabKey::Nth(1));
+    shell.typed("c");
+    assert_eq!(shell.run("document.getElementById('i').value"), "\"ac\"");
+    assert_eq!(shell.titles(), ["one", "New tab"]);
+}
+
+#[test]
+fn the_shortcuts_walk_the_tabs() {
+    let mut shell = Shell::new("<p>1</p>");
+    for _ in 0..3 {
+        shell.key(TabKey::New);
+    }
+    let mut at = |key| {
+        shell.key(key);
+        shell.tabs.front_index()
+    };
+    assert_eq!(at(TabKey::Next), 0);
+    assert_eq!(at(TabKey::Previous), 3);
+    assert_eq!(at(TabKey::Nth(2)), 1);
+    assert_eq!(at(TabKey::Next), 2);
+    // No eighth tab, and no zeroth.
+    assert_eq!(at(TabKey::Nth(8)), 2);
+    assert_eq!(at(TabKey::Nth(0)), 2);
+    assert_eq!(at(TabKey::Last), 3);
+}
+
+#[test]
+fn closing_shows_the_tab_it_was_opened_from_else_the_one_beside_it() {
+    let mut shell = Shell::new("<title>a</title>");
+    shell.show("<html><head><title>a</title></head><body></body></html>");
+    for name in ["b", "c", "d"] {
+        // Each from the first.
+        shell.key(TabKey::Nth(1));
+        shell.key(TabKey::New);
+        let html = format!("<html><head><title>{name}</title></head><body></body></html>");
+        shell.show(&html);
+    }
+    assert_eq!(shell.titles(), ["a", "b", "c", "d"]);
+    shell.key(TabKey::Close);
+    assert_eq!(shell.titles(), ["a", "b", "c"]);
+    assert_eq!(shell.tabs.front_index(), 0);
+    // (A tab behind: the front one stays.)
+    shell.key(TabKey::Nth(2));
+    let first = shell.at_close(0);
+    assert!(!shell.click(first).switched);
+    assert_eq!(shell.titles(), ["b", "c"]);
+    assert_eq!(shell.tabs.front_index(), 0);
+    // `a` is gone: right, then left.
+    shell.key(TabKey::New);
+    shell.key(TabKey::Nth(1));
+    shell.key(TabKey::Close);
+    assert_eq!(shell.titles(), ["c", "New tab"]);
+    assert_eq!(shell.tabs.front_index(), 0);
+    shell.key(TabKey::Last);
+    shell.key(TabKey::Close);
+    assert_eq!(shell.titles(), ["c"]);
+    assert_eq!(shell.tabs.take_closed().len(), 4);
+    // The last tab is the window's.
+    assert!(shell.key(TabKey::Close).close_window);
+    assert_eq!(shell.tabs.count(), 1);
+}
+
+#[test]
+fn the_strip_is_clicked_and_the_page_hears_nothing() {
+    let mut shell = Shell::new(&listening("one"));
+    let new = shell.at_new();
+    assert!(!shell.press(new).switched);
+    assert!(shell.release(new).switched);
+    shell.show(&listening("two"));
+    // Both with the keys in their field.
+    shell.click(FIELD);
+    // A tab comes on the press.
+    assert!(shell.press(shell.at_tab(0)).switched);
+    assert_eq!(shell.tabs.front_index(), 0);
+    // The button is still down as the pointer goes over the page, and up
+    // again there: no press began in it.
+    shell.hold(BODY);
+    shell.release(BODY);
+    assert_eq!(shell.run("heard.join()"), "\"\"");
+    // And the focus of the tab that came is as it was.
+    shell.press(shell.at_tab(1));
+    shell.release(BODY);
+    shell.typed("x");
+    assert_eq!(shell.run("document.getElementById('i').value"), "\"x\"");
+    shell.click(shell.at_tab(0));
+    // The next press is the page's.
+    shell.click(BODY);
+    let heard = "\"d:pointerdown,d:pointerup,d:click\"";
+    let presses = "heard.filter((e) => /down|up|click/.test(e)).join()";
+    assert_eq!(shell.run(presses), heard);
+    // `×` acts on the release, and only there.
+    let close = shell.at_close(1);
+    shell.press(close);
+    shell.release(BODY);
+    assert_eq!(shell.tabs.count(), 2);
+    shell.click(close);
+    assert_eq!(shell.titles(), ["one"]);
+    assert_eq!(shell.run(presses), heard);
+    let close = shell.at_close(0);
+    assert!(!shell.press(close).close_window);
+    assert!(shell.release(close).close_window);
+}
+
+#[test]
+fn a_press_on_the_front_tab_is_one_on_the_chrome() {
+    let mut shell = Shell::new(&listening("one"));
+    shell.click(middle(address_bar_rect(WIDTH as f32)));
+    assert!(shell.tabs.front().address_bar_focused);
+    assert!(!shell.click(shell.at_tab(0)).switched);
+    assert!(!shell.tabs.front().address_bar_focused);
+}
+
+#[test]
+fn a_tab_that_goes_behind_lets_go_of_the_pointer() {
+    let mut shell = Shell::new(&listening("one"));
+    shell.key(TabKey::New);
+    shell.show(&listening("two"));
+    shell.key(TabKey::Nth(1));
+    // Down on the page, and the tab changes under the button.
+    shell.press(BODY);
+    shell.key(TabKey::Nth(2));
+    shell.pointer = Some(BODY);
+    shell.input(WindowInput {
+        left_mouse_held: true,
+        ..WindowInput::default()
+    });
+    shell.release(BODY);
+    assert_eq!(shell.run("heard.join()"), "\"\"");
+    shell.pointer = None;
+    shell.key(TabKey::Nth(1));
+    // It left; it wasn't clicked.
+    let heard = "\"d:pointerdown,d:pointerleave\"";
+    assert_eq!(shell.run("heard.join()"), heard);
+}
+
+#[test]
+fn a_composition_ends_in_the_tab_it_was_typed_in() {
+    let mut shell = Shell::new(&listening("one"));
+    shell.key(TabKey::New);
+    shell.show(&listening("two"));
+    shell.click(FIELD);
+    shell.key(TabKey::Nth(1));
+    shell.click(FIELD);
+    let ime = |events: &[ImeEvent]| WindowInput {
+        ime: events.to_vec(),
+        ..WindowInput::default()
+    };
+    shell.input(ime(&[ImeEvent::Preedit("한".into(), None)]));
+    // The input method finishes the syllable as the tab changes — an empty
+    // preedit comes before a commit, as winit sends them.
+    let done = |text: &str| {
+        [
+            ImeEvent::Preedit(String::new(), None),
+            ImeEvent::Commit(text.into()),
+        ]
+    };
+    let mut late = ime(&done("한"));
+    late.tab_key = Some(TabKey::Nth(2));
+    shell.input(late);
+    assert_eq!(shell.run("document.getElementById('i').value"), "\"\"");
+    // What is composed there is its own.
+    shell.input(ime(&[
+        ImeEvent::Preedit("글".into(), None),
+        ImeEvent::Commit("글".into()),
+    ]));
+    assert_eq!(shell.run("document.getElementById('i').value"), "\"글\"");
+    shell.key(TabKey::Nth(1));
+    assert_eq!(shell.run("document.getElementById('i').value"), "\"한\"");
+    assert!(shell.run("heard.join()").contains("i:compositionend"));
+    // In the address bar too.
+    shell.key(TabKey::New);
+    shell.input(ime(&[ImeEvent::Preedit("주".into(), None)]));
+    let mut late = ime(&done("주"));
+    late.ime.push(ImeEvent::Preedit("ㄱ".into(), None));
+    late.tab_key = Some(TabKey::New);
+    shell.input(late);
+    // Only what was composed after the change.
+    assert_eq!(shell.tabs.front().address_input, "ㄱ");
+    shell.key(TabKey::Previous);
+    shell.input(ime(&[ImeEvent::Commit("소".into())]));
+    assert_eq!(shell.tabs.front().address_input, "주소");
+}
+
+#[test]
+fn a_composition_in_a_frame_ends_too() {
+    let mut shell = Shell::new("<p>start</p>");
+    // (A frame needs a page with an address around it.)
+    let at = mb_page::net::Url::parse("http://a.test/").unwrap();
+    shell.tabs.front_mut().current_url = Some(at);
+    let page = "<html><body style='margin:0'><iframe style='border:0;width:400px;height:200px' \
+                srcdoc=\"<body style='margin:0'><input style='display:block;width:300px;\
+                height:40px'>\"></iframe></body></html>";
+    shell.show(page);
+    for _ in 0..400 {
+        if shell.tabs.front().frames().any(|f| f.page.is_some()) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+        shell.input(WindowInput::default());
+    }
+    shell.input(WindowInput::default());
+    shell.click(FIELD);
+    let preedit = |text: &str| WindowInput {
+        ime: vec![ImeEvent::Preedit(text.into(), None)],
+        ..WindowInput::default()
+    };
+    shell.input(preedit("한"));
+    shell.input(WindowInput {
+        ime: vec![
+            ImeEvent::Preedit(String::new(), None),
+            ImeEvent::Commit("한".into()),
+        ],
+        tab_key: Some(TabKey::New),
+        ..WindowInput::default()
+    });
+    assert_eq!(shell.tabs.front().address_input, "");
+    shell.key(TabKey::Previous);
+    // Ended: the next one comes after it, not in its place.
+    shell.input(preedit("글"));
+    let page = shell.tabs.front();
+    let frame = page.frames().find_map(|f| f.page).unwrap();
+    let field = frame.focused_element().unwrap();
+    let document = frame.parsed_document.borrow();
+    let value = document
+        .element_data(field)
+        .unwrap()
+        .attributes
+        .get("value");
+    assert_eq!(value.map(String::as_str), Some("한글"));
+}
+
+#[test]
+fn there_is_a_most_tabs() {
+    let mut shell = Shell::new("<p>1</p>");
+    for _ in 1..MAX_TABS {
+        assert!(shell.key(TabKey::New).switched);
+    }
+    assert!(!shell.key(TabKey::New).switched);
+    assert_eq!(shell.tabs.count(), MAX_TABS);
+    assert_eq!(shell.tabs.front().status_text, "20 tabs are open");
+    shell.key(TabKey::Close);
+    assert!(shell.key(TabKey::New).switched);
+}
+
+#[test]
+fn a_tab_is_named_by_its_title_now_else_its_host() {
+    let (port, _) = serve("<p>no title</p>");
+    let mut shell = Shell::new(&listening("one"));
+    shell.run("document.title = ' two\\n  words '");
+    shell.key(TabKey::New);
+    shell.typed(&format!("http://127.0.0.1:{port}/"));
+    shell.input(WindowInput {
+        enter_pressed: true,
+        ..WindowInput::default()
+    });
+    for _ in 0..1000 {
+        if !shell.tabs.front().has_pending_navigation() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+        shell.input(WindowInput::default());
+    }
+    assert_eq!(shell.titles(), ["two words", "127.0.0.1"]);
+}
+
+#[test]
+fn a_tab_laid_out_for_another_window_size_is_laid_out_again() {
+    let page = "<html><body style='margin:0'><div id=d>x</div></body></html>";
+    let mut shell = Shell::new(page);
+    shell.key(TabKey::New);
+    let mut input = WindowInput {
+        tab_key: Some(TabKey::Nth(1)),
+        ..WindowInput::default()
+    };
+    shell.tabs.route(&mut input, 500);
+    let front = shell.tabs.front_mut();
+    front.display_list(500, HEIGHT, &input);
+    assert_eq!(
+        front
+            .js
+            .execute("document.getElementById('d').clientWidth")
+            .unwrap(),
+        "500"
+    );
+}
+
+#[test]
+fn a_slow_request_in_a_new_tab_holds_up_no_frame() {
+    // (`release` is never sent: whoever waits for `/late` waits long.)
+    let (port, _release) =
+        serve("<!DOCTYPE html><title>slow</title><script>fetch('/late');</script>");
+    let mut shell = Shell::new("<p>1</p>");
+    shell.key(TabKey::New);
+    let started = std::time::Instant::now();
+    shell.typed(&format!("http://127.0.0.1:{port}/"));
+    shell.input(WindowInput {
+        enter_pressed: true,
+        ..WindowInput::default()
+    });
+    while shell.titles()[1] != "slow" && started.elapsed() < Duration::from_secs(5) {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    shell.key(TabKey::Previous);
+    shell.key(TabKey::Next);
+    assert_eq!(shell.titles()[1], "slow");
+    assert!(started.elapsed() < Duration::from_secs(5));
+}
+
+/// Script moves of a tab to another site, `navigations` of them behind it.
+fn leaves_by_script(owner: TabOwner, page: impl Fn(u16) -> String) -> bool {
+    let (away, _) = serve("<title>away</title><p>away</p>");
+    let (home, _) = serve("<p>home</p>");
+    let mut shell = Shell::owned_by(owner, "<p>start</p>");
+    shell.typed(&format!("http://127.0.0.1:{home}/"));
+    shell.input(WindowInput {
+        enter_pressed: true,
+        ..WindowInput::default()
+    });
+    let at = |shell: &Shell, port: u16| {
+        let url = shell.tabs.front().current_url.as_ref();
+        url.is_some_and(|url| url.port == port)
+    };
+    let wait = |shell: &mut Shell, port: u16| {
+        for _ in 0..200 {
+            if at(shell, port) {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+            shell.input(WindowInput::default());
+        }
+        false
+    };
+    assert!(wait(&mut shell, home));
+    shell.show(&page(away));
+    wait(&mut shell, away)
+}
+
+#[test]
+fn a_script_may_leave_the_site_in_a_persons_tab_only() {
+    let timer = |port: u16| {
+        format!(
+            "<html><body><a id=a href='http://127.0.0.1:{port}/'>go</a>\
+             <script>setTimeout(() => document.getElementById('a').click(), 1)</script></body></html>"
+        )
+    };
+    let form = |port: u16| {
+        format!(
+            "<html><body><form id=f method=post action='http://127.0.0.1:{port}/'></form>\
+             <script>document.getElementById('f').submit()</script></body></html>"
+        )
+    };
+    assert!(leaves_by_script(TabOwner::Person, timer));
+    assert!(leaves_by_script(TabOwner::Person, form));
+    assert!(!leaves_by_script(TabOwner::Agent, timer));
+    assert!(!leaves_by_script(TabOwner::Agent, form));
+}
+
+#[test]
+fn changing_tabs_is_no_act_on_the_page_left() {
+    // An agent's page can't have the person's change of tabs send its form.
+    let (away, _) = serve("<p>away</p>");
+    let page = format!(
+        "<html><body style='margin:0'><form id=f method=post action='http://127.0.0.1:{away}/'>\
+         </form><div id=d style='height:300px'>x</div>\
+         <script>const [f, d] = ['f', 'd'].map((i) => document.getElementById(i));\
+         d.addEventListener('pointerleave', () => f.submit())</script></body></html>"
+    );
+    let mut shell = Shell::owned_by(TabOwner::Agent, "<p>start</p>");
+    shell.show(&page);
+    shell.press(BODY);
+    shell.key(TabKey::New);
+    shell.key(TabKey::Nth(1));
+    let events = shell.tabs.front_mut().take_policy_events();
+    assert_eq!(events.len(), 1, "{events:?}");
+    assert!(!shell.tabs.front().has_pending_navigation());
 }

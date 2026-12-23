@@ -71,7 +71,7 @@
 - 사람이 일상적으로 쓰는 범용 브라우저 (북마크·확장·동기화·계정)
 - 에이전트가 실제 자격증명·결제정보를 다루는 기능 — 그런 단계는 항상 사람에게 넘긴다
 - 봇 탐지·CAPTCHA 우회
-- 탭 여러 개, 다른 출처의 iframe(같은 출처는 된다 — [iframe.md](iframe.md)), Shadow DOM, 파일 업로드·다운로드 (→ [범위: 단일 페이지](#범위-단일-페이지))
+- 탭 여러 개(사람 창에는 있다 — [tabs.md](tabs.md)), 다른 출처의 iframe(같은 출처는 된다 — [iframe.md](iframe.md)), Shadow DOM, 파일 업로드·다운로드 (→ [범위: 단일 페이지](#범위-단일-페이지))
 - 완전한 웹 호환 — 호환성은 "에이전트 데모가 깨지는 순서"대로 메운다
 
 ## 사용 장면
@@ -259,7 +259,7 @@ G0 구현 ([mb-agent/src/index.rs](../crates/mb-agent/src/index.rs), [role.rs](.
 |---|---|---|
 | Enter, Space, Backspace, ArrowUp/Down, PageUp/PageDown | ✅ `WindowInput` 에 있음(Space 는 친 글자 `" "`). Enter·Space = Chrome 처럼 포커스된 링크·버튼·체크박스·`<summary>` 활성화, 텍스트 칸·체크박스·라디오의 Enter 는 폼의 기본 버튼으로 암묵 제출(textarea 는 줄바꿈) — 호환성 5차 1a ([compat-round5.md](compat-round5.md) D3) | Space 의 페이지 스크롤(Chrome)은 안 함 |
 | Tab | ✅ G1 `tab_pressed` | 렌더된 focusable(링크·컨트롤·`tabindex>=0`, disabled/hidden 제외)을 문서 순서로 순환. keydown preventDefault 존중. 양수 tabindex 순서·Shift+Tab 은 아직 |
-| Escape | ✅ G1 `escape_pressed` | 주소창 또는 페이지 포커스 해제. **셸(mb-shell)에선 Escape = 창 닫기를 유지**하므로 사람 입력으론 안 들어감 |
+| Escape | ✅ G1 `escape_pressed` | 주소창 또는 페이지 포커스 해제. 셸(mb-shell)에서도 같다 — 탭이 생기면서 Escape 로 창을 닫지 않는다([tabs.md](tabs.md) 2단계) |
 | ArrowLeft/Right, Home/End, Delete | ❌ 보류 | 입력값에 **캐럿 위치 개념이 없음**(항상 끝에 추가/삭제) → 캐럿 모델이 생기면 |
 | 수식키 조합 (Cmd/Ctrl+A 등) | ❌ | 필요해지면 |
 
@@ -350,7 +350,7 @@ G0 구현 ([mb-agent/src/index.rs](../crates/mb-agent/src/index.rs), [role.rs](.
 
 | 상황 | 처리 |
 |---|---|
-| 탭 여러 개 | 없음. 페이지는 항상 1개 |
+| 탭 여러 개 | 에이전트에게는 없음. 페이지는 항상 1개(사람 창 `mb-shell` 에만 있다 — [tabs.md](tabs.md)) |
 | `target=_blank` 링크 | 같은 페이지에서 이동. 단 같은 호출에서 페이지가 가는 물음은 못 민다([정책 게이트](#정책-게이트)). 관찰에 `opens_new_tab` 표시는 하지 않음 |
 | `window.open` | shim: `null` 반환 + 관찰의 `dialogs` 에 기록 |
 | `alert` / `confirm` / `prompt` | shim (G1): 블로킹 없이 즉시 반환 — `alert` → undefined, `confirm` → **false** (안전한 쪽), `prompt` → null. 호출 내용은 관찰의 `dialogs` 에 기록 (untrusted) |
@@ -376,7 +376,7 @@ G0 구현 ([mb-agent/src/index.rs](../crates/mb-agent/src/index.rs), [role.rs](.
   - 시안의 단축키(⌘.)·Disconnect·Zoom·About 등은 뺐다 — `mb_shell` 창이 수식키 조합을 아직 페이지 입력으로만 넘기고, 나머지는 기능이 없다.
 - **클릭 라우팅** (`window_mode::route_menu_input`, 순수 함수라 단위 테스트): ⋮ 버튼 클릭 = 열기/닫기. 열린 동안의 클릭은 **페이지·패널에 절대 안 간다**: 항목이면 실행, 메뉴 안 빈 곳이면 무시, 바깥이면 닫기. 메뉴 위에 마우스가 있으면 페이지 hover 도 끈다. ⋮ 클릭 자체도 페이지(`BrowserState`)에 넘기지 않아 `menu (todo)` 상태 문구가 안 뜬다.
 - **열림 유지**: Pause/Resume·Record/Stop 은 명령이라 누르면 닫힌다(Record 가 실패하면 열린 채 "couldn't start" 를 보여 줌). 승인 모드 세그먼트는 컨트롤이라 열린 채로 남아 바뀐 선택을 보여 준다. What the agent sees 는 메뉴를 닫고 뷰어를 연다.
-- **Escape**: 메뉴가 열려 있으면 닫기만 하고 페이지엔 안 간다. 관전 창은 이제 Escape 로 **창이 꺼지지 않는다** — `mb_shell::window::run_with(…, escape_quits: false, …)` 로 Escape 를 `WindowInput::escape_pressed` 로 받는다(`mb-shell` 단독 실행과 재생 창은 그대로 Escape = 종료). 에이전트 세션을 쥔 창이 키 하나로 닫혀 이후 호출이 전부 `browser_closed` 가 되던 함정이기도 했다. 메뉴·뷰어가 없을 때 Escape 는 사람의 키 입력으로 페이지에 간다.
+- **Escape**: 메뉴가 열려 있으면 닫기만 하고 페이지엔 안 간다. 관전 창은 이제 Escape 로 **창이 꺼지지 않는다** — `mb_shell::window::run_with(…, escape_quits: false, …)` 로 Escape 를 `WindowInput::escape_pressed` 로 받는다(재생 창만 그대로 Escape = 종료. `mb-shell` 도 탭이 생긴 뒤로는 안 닫힌다 — [tabs.md](tabs.md)). 에이전트 세션을 쥔 창이 키 하나로 닫혀 이후 호출이 전부 `browser_closed` 가 되던 함정이기도 했다. 메뉴·뷰어가 없을 때 Escape 는 사람의 키 입력으로 페이지에 간다.
 - **사람 전용**: 메뉴·패널의 조작은 `overlay::Control`(Pause / Resume / Approve(mode) / StartRecording / StopRecording) → `Worker::{pause, resume, set_approve_mode, start_recording, stop_recording}` 로만 간다. 뷰어 조작은 `overlay::WindowAction` — 창 안에서 끝나고 worker 에도 안 간다. `worker::Request` 에 대응하는 변형이 없고 MCP tool 11개 중 어느 것도 여기에 닿지 않는다 — 에이전트가 스스로 일시정지를 풀거나 승인 모드를 Allow 로 바꾸는 경로가 구조적으로 없다. 조작마다 stderr 에 한 줄(`[mb-mcp] the person paused the agent` 등).
 
 ### 일시정지
