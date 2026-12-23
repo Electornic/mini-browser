@@ -63,7 +63,11 @@ pub(super) fn automatic_min_width_of(
     } else {
         content_min(node).min(declared.unwrap_or(f32::INFINITY))
     };
-    clamp_width(node, width, containing_width)
+    if containing_width > 0.0 {
+        clamp_width(node, width, containing_width)
+    } else {
+        limited(node, width)
+    }
 }
 
 /// The least border-box width of a form control in a row, which taffy sees as
@@ -103,16 +107,41 @@ pub(super) fn unshrinking_width(item: &StyledNode) -> Option<f32> {
     Some(width - margin.left - margin.right).filter(|width| *width > 0.0)
 }
 
+/// The border-box width that a flex or grid item of taffy's doesn't shrink
+/// below by itself, as this file has it. `None` where the item says it.
+pub(super) fn automatic_border_min(item: &StyledNode) -> Option<f32> {
+    let is_visible = ["overflow", "overflow-x", "overflow-y"].iter().all(|name| {
+        !matches!(item.value(name), Some(Value::Keyword(keyword)) if !matches!(keyword.as_str(), "visible" | "clip"))
+    });
+    if !is_visible || !matches!(item.value("min-width"), None | Some(Value::Keyword(_))) {
+        return None;
+    }
+    let content = if has_percent(item, "width") {
+        limited(item, content_min(item))
+    } else {
+        automatic_min_width(item, 0.0)
+    };
+    let inside = ["padding", "border"].map(|name| edge_sizes(item, name, 0.0));
+    Some(
+        content
+            + inside
+                .iter()
+                .map(|edge| edge.left + edge.right)
+                .sum::<f32>(),
+    )
+}
+
 /// Whether an item of a row needs just its px `flex-basis`: it doesn't grow
 /// from it, its content wants more, and nothing keeps it wider or narrower.
 pub(super) fn needs_only_its_basis(item: &StyledNode) -> bool {
     let Some(basis) = super::flex::outer_px_basis(item, 0.0) else {
         return false;
     };
-    let limit = content_width_value(item, "max-width", 0.0).unwrap_or(f32::INFINITY);
+    let limit = content_width_value(item, "max-width", 0.0);
+    let limit = limit.filter(|_| !has_percent(item, "max-width"));
+    let limit = limit.unwrap_or(f32::INFINITY);
     let (left, right) = edges(item);
     super::flex::flex_grow(item) <= 0.0
-        && !has_percent(item, "max-width")
         && automatic_min_width(item, 0.0) <= 0.0
         && left + limit + right > basis
         && left + content_min(item) + right > basis
@@ -432,7 +461,14 @@ fn outer_min_of(node: &StyledNode, content_min: impl Fn(&StyledNode) -> f32) -> 
         return 0.0;
     }
     if gives_way(node) {
-        return 0.0;
+        // (Not below a px `min-width`, CSS Sizing 3 §5.2.2.)
+        let least = limited(node, 0.0);
+        let (left, right) = edges(node);
+        return if least > 0.0 {
+            left + least + right
+        } else {
+            0.0
+        };
     }
     let declared = content_width_value(node, "width", 0.0).filter(|_| !has_percent(node, "width"));
     let content = match declared {
@@ -470,14 +506,11 @@ pub(super) fn gives_way(node: &StyledNode) -> bool {
         && (has_percent(node, "width") || has_percent(node, "max-width"))
 }
 
-/// `content` within `node`'s `min-width` and `max-width`, where those are no
-/// percentages.
+/// `content` within `node`'s `min-width` and `max-width`. One that is a
+/// percentage is of the width this helps to find, and limits nothing
+/// (CSS Sizing 3 §5.2.1).
 pub(super) fn limited(node: &StyledNode, content: f32) -> f32 {
-    if has_percent(node, "min-width") || has_percent(node, "max-width") {
-        content
-    } else {
-        clamp_width(node, content, 0.0)
-    }
+    super::properties::with_intrinsic_probe(true, || clamp_width(node, content, 0.0))
 }
 
 /// The px margins, borders and padding on `node`'s sides.

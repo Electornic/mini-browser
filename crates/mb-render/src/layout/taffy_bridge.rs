@@ -1360,6 +1360,12 @@ thread_local! {
     static IN_GRID: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+thread_local! {
+    /// How many rows that wrap within a `max-width` [`build_taffy_node`] has
+    /// seen.
+    static LIMITED_WRAPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Puts [`IN_GRID`] back, also where the tree is given up.
 struct RestoreInGrid(bool);
 
@@ -1395,11 +1401,18 @@ fn build_taffy_node(
         let in_grid = IN_GRID.get();
         IN_GRID.set(in_grid || display_value(node) == Display::Grid);
         let _restore = RestoreInGrid(in_grid);
+        if is_row_flex(node)
+            && super::flex::wraps(node)
+            && matches!(node.value("max-width"), Some(Value::Length(_, Unit::Px)))
+        {
+            LIMITED_WRAPS.set(LIMITED_WRAPS.get() + 1);
+        }
         let mut children = Vec::new();
         for (index, slot) in native_child_slots(node).into_iter().enumerate() {
             let id = match slot {
                 BlockChild::Single(i) => {
                     let child = &node.children[i];
+                    let wraps = LIMITED_WRAPS.get();
                     let id = with_containing_block_height(children_height, || {
                         super::reuse::below(node, || build_taffy_node(tree, child, block_flow))
                     })?;
@@ -1408,6 +1421,38 @@ fn build_taffy_node(
                     {
                         boundary.flex_item.set(true);
                         boundary.row_item.set(is_row_flex(node));
+                    }
+                    // Taffy fills the lines of a row that wraps up to its
+                    // `max-width`, also where it looks for the least width:
+                    // a menu wanted all of its items side by side.
+                    if (is_row_flex(node) || display_value(node) == Display::Grid)
+                        && LIMITED_WRAPS.get() > wraps
+                        && let Some(width) = super::min_content::automatic_border_min(child)
+                        && let Ok(mut style) = tree.style(id).cloned()
+                    {
+                        let width = width - edges_outside(child, &style);
+                        style.min_size.width = LengthPercentageAuto::length(width);
+                        tree.set_style(id, style).ok()?;
+                    }
+                    // It takes the basis of an item that clips for all it
+                    // needs, and what is in another past its px basis.
+                    if is_row_flex(node)
+                        && is_native_block(child)
+                        && let Ok(mut style) = tree.style(id).cloned()
+                    {
+                        let clips = overflow_value(child);
+                        let clips = clips.x != Overflow::Visible || clips.y != Overflow::Visible;
+                        let by_basis = super::min_content::needs_only_its_basis(child);
+                        if clips != by_basis {
+                            let x = [Overflow::Visible, Overflow::Hidden][usize::from(by_basis)];
+                            style.overflow = Point { x, y: x };
+                            let says =
+                                !matches!(child.value("min-width"), None | Some(Value::Keyword(_)));
+                            if clips && !says {
+                                style.min_size.width = LengthPercentageAuto::length(0.0);
+                            }
+                            tree.set_style(id, style).ok()?;
+                        }
                     }
                     // One that clips what is in it shrinks below its longest
                     // word (css-flexbox §4.5, css-grid §6.6). A table never

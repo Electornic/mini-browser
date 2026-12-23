@@ -781,7 +781,7 @@ pub(super) fn outer_px_basis(child: &StyledNode, available_width: f32) -> Option
     if super::properties::is_border_box(child) {
         content -= edges;
     }
-    let content = super::properties::clamp_width(child, content.max(0.0), available_width);
+    let content = super::min_content::limited(child, content.max(0.0));
     Some(content + edges + margin.left + margin.right)
 }
 

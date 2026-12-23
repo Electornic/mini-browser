@@ -3066,6 +3066,36 @@ fn a_word_wider_than_its_inline_says_is_not_over_the_next() {
     }
 }
 
+/// A menu that wraps does so in a column too, whatever its `max-width`.
+#[test]
+fn a_wrapping_row_with_a_limit_needs_one_item() {
+    let items: String = [
+        "Overview",
+        "Photography",
+        "Specifications",
+        "Reviews",
+        "Shipping",
+    ]
+    .map(|item| format!("<li style=\"padding: 2px 8px\">{item}</li>"))
+    .concat();
+    let menu = format!(
+        "<ul id=a style=\"display: flex; flex-wrap: wrap; gap: 6px; max-width: 1200px; margin: 0 auto; padding: 0; list-style: none\">{items}</ul>"
+    );
+    for html in [
+        format!(
+            "<div style=\"width: 300px; display: grid; grid-template-columns: 1fr\">{menu}</div>"
+        ),
+        format!("<div style=\"width: 300px; display: flex\">{menu}</div>"),
+        format!(
+            "<div style=\"width: 400px; display: flex\"><div style=\"flex: 0 0 100px\">Side</div><div style=\"flex: 1\"><div>{menu}</div></div></div>"
+        ),
+    ] {
+        for layout in both_ways(&html, "") {
+            assert!(rects(&layout, "a")[0].width <= 300.01, "{html}");
+        }
+    }
+}
+
 /// What a row needs of an item that says how wide it is, or gets, is that
 /// (css-flexbox §9.9.1), however long its text.
 #[test]
@@ -3096,6 +3126,35 @@ fn a_row_counts_an_item_within_its_limits() {
                     assert!(close(rects(&layout, "b")[0].x, 200.0), "{html}");
                 }
             }
+        }
+    }
+    // Boxes in the item, not just text.
+    let row = format!(
+        "<div style=\"display: flex; gap: 8px\"><div style=\"flex: 0 1 100px; min-width: 0\"><div style=\"{cut}\">{title}</div><div>Sold out</div></div><p>New</p></div>"
+    );
+    let html = format!(
+        "<div style=\"width: 390px; display: flex; gap: 10px\"><div style=\"flex: 1\">{row}</div><div id=b style=\"flex: 1\">it</div></div>"
+    );
+    for layout in both_ways(&html, "") {
+        assert!(close(rects(&layout, "b")[0].x, 200.0));
+    }
+    // A percentage limits nothing here; the px one beside it does.
+    for item in [
+        "<button id=a style=\"min-width: 160px; max-width: 100%\">Buy</button>",
+        "<a id=a style=\"display: inline-block; min-width: 160px; max-width: 100%\">Buy</a>",
+        "<div style=\"display: flex\"><p id=a style=\"flex: 0 0 160px; max-width: 100%\">Buy</p></div>",
+    ] {
+        let html = format!(
+            "<div style=\"width: 300px; display: flex\"><div style=\"flex: 1\">{item}</div><div id=b style=\"flex: 2\">{title}</div></div>"
+        );
+        let plain = html.replace("; max-width: 100%", "");
+        for (layout, plain) in both_ways(&html, "").iter().zip(&both_ways(&plain, "")) {
+            assert!(close(rects(layout, "a")[0].width, 160.0), "{html}");
+            let (next, wants) = (rects(layout, "b")[0].x, rects(plain, "b")[0].x);
+            assert!(
+                close(next, wants) && next >= 160.0,
+                "{html}: {next} {wants}"
+            );
         }
     }
     // A picture too, and a cell with such a row in it.
