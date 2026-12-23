@@ -1106,6 +1106,12 @@ fn children_width_in_its_height(node: &StyledNode, available_width: f32) -> f32 
             .into_iter()
             .map(|(range, child)| {
                 let width = reach([(item_width(child), child)], 0.0);
+                let known = || super::min_content::lines_min_is_known(std::slice::from_ref(child));
+                let width = if columns.fits_words(&range) && known() {
+                    width.min(super::min_content::outer_min(child))
+                } else {
+                    width
+                };
                 let least = || super::min_content::automatic_outer_min(child, 0.0);
                 let width = columns.fitting(&range, width, least);
                 (range, width)

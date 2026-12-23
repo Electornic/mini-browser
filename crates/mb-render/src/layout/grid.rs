@@ -977,6 +977,12 @@ impl Columns {
         }
     }
 
+    /// Whether the column at `range` is only as wide as the longest word of
+    /// what is in it.
+    pub(super) fn fits_words(&self, range: &std::ops::Range<usize>) -> bool {
+        range.len() == 1 && self.0.get(range.start).is_some_and(fits_min_content)
+    }
+
     /// Whether the grid says of no column: one with its items stacked.
     pub(super) fn is_empty(&self) -> bool {
         self.0.is_empty()

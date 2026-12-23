@@ -1481,6 +1481,7 @@ fn build_taffy_node(
                     }
                     if is_row_flex(node)
                         && let Some(width) = super::min_content::control_min_width(child)
+                            .or_else(|| super::min_content::unshrinking_width(child))
                         && let Ok(mut style) = tree.style(id).cloned()
                     {
                         let edges = if is_native_block(child)

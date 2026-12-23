@@ -76,6 +76,33 @@ pub(super) fn control_min_width(node: &StyledNode) -> Option<f32> {
     (content > 0.0).then_some(content + padding.left + padding.right + border.left + border.right)
 }
 
+/// The border-box width that a px `flex-basis` gives an item of a row that
+/// doesn't shrink, or its automatic minimum if that is more. Taffy counts
+/// less of it where it looks for the least width of the row.
+pub(super) fn unshrinking_width(item: &StyledNode) -> Option<f32> {
+    let says_basis = matches!(item.value("flex-basis"), Some(Value::Length(_, Unit::Px)));
+    let least = matches!(
+        item.value("min-width"),
+        None | Some(Value::Keyword(_) | Value::Length(_, Unit::Px))
+    );
+    if !says_basis
+        || !least
+        || super::flex::flex_shrink(item) > 0.0
+        || has_percent(item, "max-width")
+        || is_replaced(item)
+        || super::table::is_table_container(item)
+        || control_min(item).is_some()
+        || !content_min_is_known(item)
+    {
+        return None;
+    }
+    let (left, right) = edges(item);
+    let least = left + automatic_min_width(item, 0.0) + right;
+    let width = super::flex::row_item_max_content_contribution(item, least, 0.0);
+    let margin = edge_sizes(item, "margin", 0.0);
+    Some(width - margin.left - margin.right).filter(|width| *width > 0.0)
+}
+
 /// A grid item's part in the least width of its column, with what is around
 /// it: all of its px width if it says one (css-grid §6.6), nothing where a
 /// percentage makes a picture narrower (it is of the column, not of
@@ -239,11 +266,16 @@ fn field_width(element: &ElementData) -> f32 {
 }
 
 /// [`outer_min_of`] of an item of a row: a field as wide as they are here by
-/// default (`style::defaults`) gets narrower in it, to its own width.
+/// default (`style::defaults`) gets narrower in it, to its own width. One
+/// that doesn't shrink is as wide as its px `flex-basis` at least (css-flexbox
+/// §9.9.1; one by its content is its min-content width here, §9.2 step 3C).
 fn row_item_min(item: &StyledNode) -> f32 {
     let width = outer_min_of(item, content_min);
+    if super::flex::flex_shrink(item) <= 0.0 && !gives_way(item) {
+        return super::flex::row_item_max_content_contribution(item, width, 0.0);
+    }
     let by_default = matches!(item.value("width"), Some(Value::Length(200.0, Unit::Px)));
-    if !by_default || gives_way(item) || super::flex::flex_shrink(item) <= 0.0 {
+    if !by_default || gives_way(item) {
         return width;
     }
     let content = content_width_value(item, "width", 0.0).map(|width| limited(item, width));

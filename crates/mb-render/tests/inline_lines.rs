@@ -2266,6 +2266,9 @@ fn no_cell_runs_over_the_next() {
                 "<td><div style=\"display: grid; grid-template-columns: 1fr 1fr; gap: 8px\"><a>Internationalization</a><a>Documentation</a></div></td><td><a>{fox}</a></td>"
             ),
             format!(
+                "<td><div style=\"display: flex; gap: 8px\"><div style=\"flex: 0 0 120px\">Thumb</div><div>Internationalization</div></div></td><td><a>{fox}</a></td>"
+            ),
+            format!(
                 "<td><div style=\"display: grid; grid-template-columns: max-content 1fr; gap: 8px\"><a>Order number</a><a>Shipped today</a></div></td><td><a>{fox}</a></td>"
             ),
             format!(
@@ -2294,6 +2297,25 @@ fn no_cell_runs_over_the_next() {
                 }
             }
         }
+        // The same in a row of a column of its own, and not wider for it.
+        for item in ["flex: 0 0 80px", "flex: 1 0 80px"] {
+            let html = format!(
+                "{before}<div style=\"width: 300px; display: flex; gap: 8px\"><div id=a style=\"flex: 1\"><div style=\"display: flex; gap: 8px\"><b style=\"flex: 1\">Documentation</b><b id=b style=\"{item}\">Leave it</b></div></div><div id=c style=\"flex: 1\">{fox}</div></div>"
+            );
+            let layout = lay_out(&html, "");
+            let (badge, next) = (rects(&layout, "b")[0], rects(&layout, "c")[0]);
+            assert!(
+                close(right(badge) + 8.0, next.x),
+                "{badge:?} {next:?} {html}"
+            );
+        }
+        // A `min-content` column makes a box shrunk to its grid as narrow.
+        let html = format!(
+            "{before}<div id=a style=\"float: left\"><div style=\"display: grid; grid-template-columns: auto min-content; gap: 8px\"><b>Total</b><span id=b>Including all taxes and shipping</span></div></div>"
+        );
+        let layout = lay_out(&html, "");
+        let (a, b) = (rects(&layout, "a")[0], rects(&layout, "b")[0]);
+        assert!(close(right(a), right(b)) && a.width < 140.0, "{a:?} {b:?}");
         // Columns of a grid that are no narrower than their content either.
         let html = format!(
             "{before}<div style=\"width: 390px; display: grid; grid-template-columns: fit-content(100px) 1fr; gap: 8px\"><div id=a>Internationalization of things</div><div id=b>Compatibility of this</div></div>"
