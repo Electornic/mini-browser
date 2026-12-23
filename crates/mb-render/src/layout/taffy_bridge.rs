@@ -875,13 +875,6 @@ pub(super) fn layout_via_taffy(
                         .collapse_with_margin(negative)
                 };
                 if let Some(boundary) = ctx {
-                    // Without a baseline taffy aligns a leaf by its bottom:
-                    // bare text by its first line's, not its last one's.
-                    if let BoundaryContent::Node(node) = &boundary.content
-                        && matches!(node.node_type, NodeType::Text(_))
-                    {
-                        output.baselines.first = Some(super::inline::inline_line_height_px(node));
-                    }
                     if let Some(child) = boundary.child_top.get() {
                         output.top_margin = to_taffy(child);
                     }

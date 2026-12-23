@@ -148,38 +148,33 @@ fn glyphs_are_centred_in_their_line_field_and_button() {
     }
 }
 
-/// The bare text of a flex or grid container is an item as tall as its
-/// lines, and they stay at its top when the container shrinks it.
+/// The bare text of a flex or grid container is an item one line tall, not
+/// one font size, and its line stays at its top when the container shrinks
+/// it.
 #[test]
-fn bare_text_in_a_flex_or_grid_container_is_as_tall_as_its_lines() {
-    let css = "body { margin: 0; font-size: 20px; line-height: 40px; }\
-        div { width: 30px; } p { margin: 0; }";
-    let glyph = '\u{fbee6}';
-    let rows = [glyph; 3].map(String::from).join(" ");
+fn bare_text_in_a_flex_or_grid_container_is_a_line_tall() {
+    let css = "body { margin: 0; font-size: 20px; } p { margin: 0; }";
+    let glyph = "\u{fbee6}";
     for display in ["flex", "flex; flex-direction: column", "grid"] {
-        for (style, text, next) in [
-            ("", glyph.to_string(), 40.0),
-            ("", rows.clone(), 120.0),
-            ("height: 12px", glyph.to_string(), 12.0),
-            ("white-space: pre-wrap", format!("{glyph}\n{glyph}\n"), 80.0),
+        for (style, top, next) in [
+            ("line-height: 40px", 8.0, 40.0),
+            ("line-height: 10px", -7.0, 10.0),
+            ("line-height: 40px; height: 12px", 8.0, 12.0),
         ] {
-            let page = format!("<div style='display: {display}; {style}'>{text}</div><p>end");
+            let page = format!("<div style='display: {display}; {style}'>{glyph}</div><p>end");
             let commands = display_list(&format!("<html><body>{page}</body></html>"), css, 100.0);
             let tops: Vec<f32> = texts(&commands).iter().map(|t| t.y).collect();
-            assert_eq!(tops, [8.0, next + 8.0], "{page}");
+            assert_eq!(tops, [top, next], "{page}");
         }
     }
-    // Baselines meet at the first line, not at the last one.
-    let commands = display_list(
-        &format!(
-            "<html><body><div style='display: flex; align-items: baseline; width: 50px'>\
-             {rows}<b style='display: block'>x</b></div></body></html>"
-        ),
-        css,
-        100.0,
-    );
-    let tops: Vec<f32> = texts(&commands).iter().map(|t| t.y).collect();
-    assert_eq!(tops, [8.0, 8.0]);
+    // The legacy paths stretch the item for an alignment they don't know (a
+    // grid's `center`): its row is in the middle of the box.
+    for display in ["flex", "grid; grid-template-rows: 60px"] {
+        let style = "align-items: center; height: 60px; line-height: 40px";
+        let page = format!("<div style='display: {display}; {style}'>{glyph}</div>");
+        let commands = display_list(&format!("<html><body>{page}</body></html>"), css, 100.0);
+        assert_eq!(text(&commands, glyph).y, 18.0, "{page}");
+    }
 }
 
 #[test]

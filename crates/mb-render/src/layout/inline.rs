@@ -1343,7 +1343,7 @@ fn layout_inline_block_node_as(
     let content_height = match (own_height, ratio_height) {
         (Some(height), _) => height,
         (None, Some(ratio)) => ratio_used_height(node, ratio, auto_content_height),
-        (None, None) => natural_height(node, content_width, auto_content_height),
+        (None, None) => clamp_height(node, auto_content_height.max(intrinsic_height(node))),
     };
 
     let mut layout_box = LayoutBox {
@@ -1421,7 +1421,10 @@ fn inline_content_size(node: &StyledNode, parent_width: f32) -> (f32, f32) {
             };
             let height = match declared_height {
                 Some(height) => height,
-                None => text_height(node, &text, parent_width),
+                None => {
+                    let lines = inline_text_line_count(node, &text, parent_width);
+                    inline_line_height_px(node) * lines.max(1) as f32
+                }
             };
             (width, height)
         }
@@ -1451,27 +1454,6 @@ fn inline_content_size(node: &StyledNode, parent_width: f32) -> (f32, f32) {
 /// (compat round 4 3c-1, shape S2).
 fn takes_inline_space(child: &StyledNode) -> bool {
     !is_display_none(child) && !is_out_of_flow(child)
-}
-
-/// The height of a box that has none of its own, `content_width` wide: its
-/// contents', or a picture's. The bare text of a flex or grid container is a
-/// box too, as tall as its lines.
-pub(super) fn natural_height(node: &StyledNode, content_width: f32, contents: f32) -> f32 {
-    match &node.node_type {
-        NodeType::Text(text) => {
-            let text = collapsed_text(node, text);
-            // The newline a text ends with starts no line, as in a block.
-            let text = text.strip_suffix('\n').unwrap_or(&text);
-            text_height(node, text, content_width)
-        }
-        _ => clamp_height(node, contents.max(intrinsic_height(node))),
-    }
-}
-
-/// How tall the lines of `text` (already collapsed) are together.
-fn text_height(node: &StyledNode, text: &str, wrap_width: f32) -> f32 {
-    let lines = inline_text_line_count(node, text, wrap_width);
-    inline_line_height_px(node) * lines.max(1) as f32
 }
 
 pub(super) fn inline_text_line_count(node: &StyledNode, text: &str, wrap_width: f32) -> u32 {
