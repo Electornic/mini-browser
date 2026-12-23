@@ -270,10 +270,13 @@ struct Held {
     since: std::time::Instant,
 }
 
-/// Trusted note on a result that waited for the person to resume.
 /// The outcome of an approval card answered by an allowed-sites edit.
 pub const SITE_REMOVED: &str = "outside the allowed sites now";
 
+/// The person approved, but it could not go out any more.
+pub const NOT_SENT: &str = "approved, not sent";
+
+/// Trusted note on a result that waited for the person to resume.
 const RESUMED_NOTE: &str =
     "the person paused you from the window; this call ran after they resumed";
 
@@ -779,7 +782,11 @@ impl Worker {
                     self.parked = Some(parked);
                     return;
                 }
-                (result, "approved")
+                let crashed = matches!(result, Err(ToolError::Crashed { .. }));
+                match crashed || self.browser.approval_went_out() {
+                    true => (result, "approved"),
+                    false => (result, NOT_SENT),
+                }
             }
             (Waiting::Approval { action, .. }, Answer::Deny) => {
                 let shown = action.clone();
@@ -808,6 +815,7 @@ impl Worker {
                     .execute_guarded(&parked.request, |b| b.take_over().map_err(ToolError::from))
                 {
                     Ok(gated) => {
+                        parked.context.met = self.browser.wait_was_met();
                         parked.waiting = Waiting::TakenOver {
                             action,
                             follow_up: parked.approved > 0,
@@ -873,7 +881,7 @@ impl Worker {
         outcome: &'static str,
     ) {
         let mut reply = self.conclude(&parked.request, result, Some(outcome));
-        if parked.sent || outcome == "approved" {
+        if parked.sent || matches!(outcome, "approved" | NOT_SENT) {
             tell_approval(&mut reply, parked.sent);
         }
         self.log_step(
@@ -1039,13 +1047,21 @@ impl Worker {
             return;
         }
         let result = result_record(&mut self.browser, reply);
+        let resolved_by = outcome.and_then(|(how, _)| resolved_by(how));
+        // (Not as for an action, whose refusal is the same either way.)
+        let resolved_by = match (request, outcome) {
+            (Request::WaitFor { .. }, Some(("taken over, not done", _))) => {
+                Some("person_took_over_then_denied")
+            }
+            _ => resolved_by,
+        };
         if let Some(log) = &mut self.log {
             log.step(
                 request,
                 StepRecord {
                     target: context.target.as_ref(),
                     person_moved: context.person_moved,
-                    resolved_by: outcome.and_then(|(how, _)| resolved_by(how)),
+                    resolved_by,
                     approved_before: outcome.map_or(0, |(_, before)| before),
                     approve: context.approve,
                     allow_origins: &context.allow_origins,

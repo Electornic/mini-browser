@@ -492,7 +492,23 @@ fn replay_step(
         Ok(reply) => reply,
         Err(ToolError::Agent(AgentError::ApprovalPending { action })) => match resolved_by {
             Some("person_approved") => outcome(browser.resolve_approval(true)),
+            // It couldn't go out any more: the page was leaving, or its frame
+            // gone. How far it was isn't in the log, and here it might be sent.
+            Some("person_approved_not_sent") => {
+                return Err(stop(
+                    NEEDS_PERSON,
+                    format!(
+                        "✗ {label}: the person approved this when it could no longer be sent (the page had moved on under the card) — when that was isn't in the log, so it can't be replayed"
+                    ),
+                ));
+            }
             Some("person_denied") => outcome(browser.resolve_approval(false)),
+            Some("person_took_over_then_denied") => {
+                let taken = browser.take_over();
+                taken.map_err(|e| stop(DIFFERS, format!("✗ {label}: {}", e.message())))?;
+                let blocks = browser.finish_take_over(false).to_blocks();
+                worker::error_reply(&ToolError::NotDone(blocks), 1)
+            }
             // The person took the site off the allowed sites while the
             // card was up (the next step carries the new list).
             Some("person_changed_sites") => outcome(browser.block_pending_approval()),

@@ -63,6 +63,7 @@ impl Target {
 pub fn resolved_by(outcome: &str) -> Option<&'static str> {
     Some(match outcome {
         "approved" => "person_approved",
+        crate::worker::NOT_SENT => "person_approved_not_sent",
         "refused" => "person_denied",
         "person took over" => "person_took_over",
         "handed back by the person" => "person_handed_back",

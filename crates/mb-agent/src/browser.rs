@@ -16,7 +16,7 @@ use mb_page::net::Url;
 use mb_page::render::rasterize;
 use mb_page::state::BrowserState;
 use mb_page::state::policy::{
-    AgentPolicy, ApproveMode, GatedAction, GatedKind, PolicyDecision, PolicyEvent, origin_of,
+    AgentPolicy, ApproveMode, GatedAction, GatedKind, PolicyDecision, PolicyEvent,
 };
 use mb_page::view;
 
@@ -1161,19 +1161,15 @@ impl AgentBrowser {
         self.approval_went_out = events
             .iter()
             .any(|e| e.decision == PolicyDecision::Approved);
-        let kept_back: Vec<String> = events
-            .iter()
-            .filter(|e| {
-                matches!(
-                    e.decision,
-                    PolicyDecision::Denied { .. } | PolicyDecision::Blocked
-                )
-            })
-            .map(|e| origin_of(&e.action.target))
-            .collect();
+        let kept_back = events.iter().any(|e| {
+            matches!(
+                e.decision,
+                PolicyDecision::Denied { .. } | PolicyDecision::Blocked
+            )
+        });
         // (Now: the report gives out the ids of the page as it is.)
         let there = met || self.holds(&call);
-        if there || !kept_back.is_empty() {
+        if there || kept_back {
             // The call's result, whatever the page asked next: what the
             // person approved may not have got through (a redirect to a
             // third site). Or a wait is over.
@@ -1181,23 +1177,21 @@ impl AgentBrowser {
         } else if self.state.held_action().is_some() {
             return Err(self.ask(call));
         }
-        let mut notes = Vec::new();
+        let mut notes: Vec<String> = Vec::new();
         if call.wait.is_some() && approve {
             // Whether it was what the person approved or something else of
             // the page's: a wait says so, and goes by what it waits for.
+            // (Never where to: a host's name is the page's words.)
             events.clear();
-            for origin in kept_back {
-                let note = format!("a navigation to {origin} did not go through");
-                if !notes.contains(&note) {
-                    notes.push(note);
-                }
+            if kept_back {
+                notes.push("a navigation did not go through meanwhile: what the person approved, or another of the page's".into());
             }
         } else if call.wait.is_some() {
             notes.push("the person refused what the page tried to send meanwhile".into());
         }
         // It came by itself, while the answer was carried out.
-        let stayed = !notes.is_empty() && self.state.document_generation() == generation;
-        if !approve || !self.approval_went_out || stayed {
+        let stayed = kept_back && self.state.document_generation() == generation;
+        if !approve || stayed {
             self.wait_was_met = there;
         }
         let result = self.finish_action(&call, events);
@@ -1232,7 +1226,7 @@ impl AgentBrowser {
     }
 
     /// Whether what a wait waits for was there when its question was last
-    /// answered, or came just then, but not by what was approved.
+    /// answered (or taken over), or came just then, but not by what was approved.
     pub fn wait_was_met(&self) -> bool {
         self.wait_was_met
     }
@@ -1313,6 +1307,7 @@ impl AgentBrowser {
     /// from here on. Returns the action, for the refusal memory.
     pub fn take_over(&mut self) -> Result<GatedAction, AgentError> {
         let call = self.take_question()?;
+        self.met(&call);
         let action = self.state.held_action().cloned();
         self.state.take_policy_events();
         self.state.resolve_held(false);

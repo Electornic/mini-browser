@@ -288,7 +288,11 @@ fn log_file(name: &str) -> std::path::PathBuf {
 
 /// The recording replays, step for step.
 fn replays(log: std::path::PathBuf) {
-    crate::replay::replay(&crate::cli::ReplayOptions {
+    replay(log).unwrap_or_else(|stop| panic!("{stop:?}"));
+}
+
+fn replay(log: std::path::PathBuf) -> Result<(), crate::replay::Stop> {
+    let replayed = crate::replay::replay(&crate::cli::ReplayOptions {
         file: log.clone(),
         secrets: Vec::new(),
         ignore_text: false,
@@ -296,9 +300,9 @@ fn replays(log: std::path::PathBuf) {
         preview: None,
         preview_steps: 0,
         preview_scale: 1.0,
-    })
-    .unwrap_or_else(|stop| panic!("{stop:?}"));
+    });
     let _ = std::fs::remove_dir_all(log.parent().unwrap());
+    replayed.map(|_| ())
 }
 
 #[test]
@@ -890,7 +894,15 @@ fn a_wait_met_under_its_card_is_ok_whatever_becomes_of_the_question() {
         };
         assert!(said.contains(note), "{how}: {said}");
         drop(worker);
-        replays(path);
+        match how {
+            // (When the frame went isn't in the log.)
+            "no frame" => {
+                let stop = replay(path).unwrap_err();
+                assert_eq!(stop.code, crate::replay::NEEDS_PERSON, "{stop:?}");
+                assert_eq!(site.posts(), Vec::<String>::new());
+            }
+            _ => replays(path),
+        }
     }
 }
 
@@ -908,7 +920,8 @@ fn an_approval_that_does_not_get_through_ends_a_wait_with_another_question() {
             "<html><body>{SEND}<p>Working</p><form id=f method=post action='{target}'></form>\
              <script>setTimeout(function () {{ send('f'); }}, 300);</script>{then}</body></html>"
         ));
-        let mut worker = open(&site, None, false);
+        let path = log_file(&format!("not-through-{posts}"));
+        let mut worker = open(&site, Some(path.clone()), false);
         let mut reply = wait(&mut worker, "Never", 20_000);
         frames(&mut worker, 10_000, |w| w.waiting().is_some());
         if posts == 0 {
@@ -923,6 +936,40 @@ fn an_approval_that_does_not_get_through_ends_a_wait_with_another_question() {
         assert!(said.starts_with("wait_interrupted"), "{target}: {said}");
         assert!(said.contains(" did not go through"), "{target}: {said}");
         assert!(!said.contains("it ran"), "{target}: {said}");
+        // Where to is the page's words, not the browser's.
+        let notes = said.lines().filter(|l| l.starts_with("note: "));
+        assert!(notes.clone().all(|n| !n.contains("http")), "{said}");
+        assert_eq!(notes.count(), 2, "{said}");
+        // A replay sends nothing that didn't go out.
+        drop(worker);
+        if posts == 0 {
+            let stop = replay(path).unwrap_err();
+            assert_eq!(stop.code, crate::replay::NEEDS_PERSON, "{stop:?}");
+            assert_eq!(site.posts(), Vec::<String>::new());
+        }
+    }
+}
+
+#[test]
+fn a_wait_taken_over_and_not_done_replays() {
+    // As the person said, whether what it waited for came or not.
+    for then in [30, 500, 60_000] {
+        let path = log_file(&format!("not-done-{then}"));
+        let site = site(format!(
+            "<html><body>{SEND}<p id=p>Working</p><form id=f method=post action='OTHER/x'></form>\
+             <script>setTimeout(function () {{ send('f'); setTimeout(function () {{\
+             document.getElementById('p').textContent = 'Done'; }}, {then}); }}, 300);</script></body></html>"
+        ));
+        let mut worker = open(&site, Some(path.clone()), false);
+        let mut reply = wait(&mut worker, "Done", 5_000);
+        frames(&mut worker, 10_000, |w| w.waiting().is_some());
+        frames(&mut worker, 800, |_| false);
+        worker.answer(Answer::TakeOver);
+        worker.answer(Answer::WontDo);
+        let said = text(reply.try_recv().unwrap());
+        assert!(said.starts_with("approval_denied"), "{said}");
+        drop(worker);
+        replays(path);
     }
 }
 
