@@ -140,7 +140,7 @@ impl BrowserState {
     }
 
     fn submit_post(&mut self, action: &str, body: String, target: &str) {
-        let Some(url) = self.resolve_or_report(action, "form failed") else {
+        let Some(url) = self.resolve_or_report(GatedKind::Submit, action, "form failed") else {
             return;
         };
         let request = NavigationRequest::form_post(url.to_string(), body);
@@ -150,7 +150,7 @@ impl BrowserState {
 
     /// Follow `href` into the document `target` names (`frames/navigate.rs`).
     pub(super) fn navigate_in(&mut self, href: &str, target: &str) {
-        let Some(url) = self.resolve_or_report(href, "link failed") else {
+        let Some(url) = self.resolve_or_report(GatedKind::Navigate, href, "link failed") else {
             return;
         };
         let request = NavigationRequest::get(url.to_string());
@@ -158,11 +158,19 @@ impl BrowserState {
         self.start_navigation(to, GatedKind::Navigate, url, request, "link failed");
     }
 
-    fn resolve_or_report(&mut self, href: &str, error_title: &str) -> Option<net::Url> {
+    fn resolve_or_report(
+        &mut self,
+        kind: GatedKind,
+        href: &str,
+        error_title: &str,
+    ) -> Option<net::Url> {
         if self.pending_navigation.is_some() {
             // First-click-owns: a click on a link while a previous
-            // navigation is still loading is dropped silently. The
-            // address bar stays where the in-flight load put it.
+            // navigation is still loading is dropped. The address bar
+            // stays where the in-flight load put it.
+            if let Ok(url) = self.resolve_href(href) {
+                self.drop_second(kind, url);
+            }
             return None;
         }
         match self.resolve_href(href) {
@@ -216,9 +224,11 @@ impl BrowserState {
         request: NavigationRequest,
         error_title: &'static str,
     ) {
-        if self.pending_navigation.is_some()
-            || !self.gate(kind, &resolved, &request, error_title, None)
-        {
+        if self.pending_navigation.is_some() {
+            self.drop_second(kind, resolved);
+            return;
+        }
+        if !self.gate(kind, &resolved, &request, error_title, None) {
             return;
         }
 

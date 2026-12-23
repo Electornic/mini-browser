@@ -881,7 +881,7 @@ impl AgentBrowser {
     ) -> Option<Result<Observation, AgentError>> {
         // (Before a question: what it waits for may go away with the page.)
         let done = self.condition_holds(&wait.condition);
-        if !done && self.state.held_action().is_some() {
+        if !done && self.has_question() {
             self.state.can_ask = false;
             return Some(Err(self.ask_for_wait(wait.call.clone())));
         }
@@ -1005,7 +1005,7 @@ impl AgentBrowser {
         // Ask mode: the gate parked a navigation. Remember where we were so
         // the answer can be reported as this action's result.
         let events = self.state.take_policy_events();
-        if self.state.held_action().is_some() {
+        if self.has_question() {
             call.refused = events.iter().any(kept_back);
             return Err(self.ask(call));
         }
@@ -1020,6 +1020,12 @@ impl AgentBrowser {
             }),
             None => Ok(()),
         }
+    }
+
+    // The page holds a navigation that can still go out.
+    fn has_question(&mut self) -> bool {
+        self.state.drop_stale_held();
+        self.state.held_action().is_some()
     }
 
     // The page holds a navigation: `call` waits for the person's answer.
@@ -1183,7 +1189,7 @@ impl AgentBrowser {
             // person approved may not have got through (a redirect to a
             // third site). Or a wait is over.
             self.drop_question();
-        } else if self.state.held_action().is_some() {
+        } else if self.has_question() {
             return Err(self.ask(call));
         }
         let mut notes: Vec<String> = Vec::new();

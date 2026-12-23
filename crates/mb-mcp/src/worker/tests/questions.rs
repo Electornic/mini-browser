@@ -1424,3 +1424,80 @@ fn a_submit_handler_that_presses_again_ends() {
         started.elapsed()
     );
 }
+
+#[test]
+fn what_cannot_be_asked_does_not_take_the_question() {
+    let site = site(format!(
+        "<html><body>{SEND}<iframe name=w src='/in'></iframe><iframe name=v src='/in'></iframe>\
+         <form id=f method=post action='/save' target=w><button>Save</button></form>\
+         <a id=a href='/next' target=v>x</a><form id=t method=post action='/log' target=v></form>\
+         <script>document.getElementById('f').addEventListener('submit', function () {{\
+         setTimeout(function () {{ document.getElementById('a').click(); send('t'); }}, 20); }});\
+         </script></body></html>"
+    ));
+    let mut worker = open(&site, None, false);
+    let _reply = click(&mut worker, "\"Save\"");
+    assert_eq!(card(&mut worker, &site), "POST /save");
+}
+
+#[test]
+fn a_question_that_cannot_go_out_any_more_is_not_asked() {
+    // (what Next does, whether it is a link)
+    for next in [
+        "<button onclick=\"document.getElementById('box').innerHTML = '<p>Step 2</p>'\">Next</button>",
+        "<button onclick=\"document.getElementById('w').src = '/next'\">Next</button>",
+        "<a href='intent://open'>Next</a>",
+    ] {
+        let site = site(format!(
+            "<html><body>{SEND}<div id=box><iframe id=w name=w src='/in'></iframe>\
+             <input id=n onchange=\"send('s')\">\
+             <form id=s method=post action='/autosave' target=w></form></div>{next}</body></html>"
+        ));
+        let mut worker = open(&site, None, false);
+        let request = Request::Type {
+            id: id_of(&mut worker, "textbox"),
+            text: "kim".into(),
+            clear: false,
+            submit: false,
+        };
+        submit(&mut worker, request).try_recv().unwrap();
+        let mut reply = click(&mut worker, "\"Next\"");
+        let asked = card(&mut worker, &site);
+        worker.answer(Answer::Approve);
+        let said = text(reply.try_recv().unwrap());
+        assert!(
+            asked.is_empty() && said.starts_with("ok"),
+            "{next}: card {asked:?}, then {said}"
+        );
+    }
+}
+
+#[test]
+fn what_comes_after_a_page_that_leaves_is_told() {
+    for (home, dropped) in [
+        // The button's own submit, after the link its `click` handler pressed.
+        (
+            "<a id=a href='/thanks'>x</a><form method=post action='/login'>\
+             <button onclick=\"document.getElementById('a').click()\">Go</button></form>",
+            "/login",
+        ),
+        // A log into a frame, right after the link went.
+        (
+            "<iframe name=w src='/in'></iframe><form id=s method=post action='/log' target=w></form>\
+             <a href='/slow' onclick=\"setTimeout(function () { send('s'); }, 0)\">Go</a>",
+            "/log",
+        ),
+    ] {
+        let site = site(format!("<html><body>{SEND}{home}</body></html>"));
+        let mut worker = open(&site, None, false);
+        let mut reply = click(&mut worker, "\"Go\"");
+        if card(&mut worker, &site).ends_with(dropped) {
+            continue; // Asked about: fine, too.
+        }
+        let said = text(reply.try_recv().unwrap());
+        assert!(
+            said.contains("dialog: not sent") && said.contains(dropped),
+            "{dropped}: {said}"
+        );
+    }
+}

@@ -351,6 +351,8 @@ struct HeldNavigation {
     aside: Option<frames::FrameAddress>,
     /// `BrowserState::order` when it was held.
     order: u64,
+    /// The page's `document_generation`.
+    document: u64,
 }
 
 // The status line about something nobody could be asked about.
@@ -1135,6 +1137,13 @@ impl BrowserState {
         let stays = kind == policy::GatedKind::Navigate
             && aside.is_none()
             && self.is_same_document_fragment(target);
+        // (While the page or the frame is on its way elsewhere, nothing goes
+        // into the frame.)
+        let nowhere = decision == policy::PolicyDecision::Held
+            && aside.as_ref().is_some_and(|aside| {
+                self.pending_navigation.is_some() || !self.takes_navigations(aside)
+            });
+        let asks = asks && self.can_ask && !nowhere;
         if let Some(held) = &self.held_navigation
             && self.can_ask
             && !stays
@@ -1157,16 +1166,9 @@ impl BrowserState {
                 None => {}
             }
         }
-        if decision == policy::PolicyDecision::Held {
-            // (While the page or the frame is on its way elsewhere, nothing
-            // goes into the frame.)
-            let leaving = aside.as_ref().is_some_and(|aside| {
-                self.pending_navigation.is_some() || !self.takes_navigations(aside)
-            });
-            if !self.can_ask || !asks || leaving || self.held_navigation.is_some() {
-                self.drop_unasked(&action);
-                return false;
-            }
+        if decision == policy::PolicyDecision::Held && (!asks || self.held_navigation.is_some()) {
+            self.drop_unasked(&action);
+            return false;
         }
         if decision != policy::PolicyDecision::Allowed {
             if !allowed {
@@ -1192,6 +1194,7 @@ impl BrowserState {
                     frame,
                     aside,
                     order: self.order,
+                    document: self.document_generation,
                 });
             }
             if allowed {
@@ -1238,6 +1241,45 @@ impl BrowserState {
     pub fn drop_held(&mut self) {
         if let Some(held) = self.held_navigation.take() {
             self.drop_unasked(&held.action);
+        }
+    }
+
+    /// The same when it can't go out any more: the page it is of left, or
+    /// its frame did. For before its card is put up.
+    pub fn drop_stale_held(&mut self) {
+        let Some(held) = &self.held_navigation else {
+            return;
+        };
+        let (document, aside) = (held.document, held.aside.clone());
+        let gone = document != self.document_generation || self.pending_navigation.is_some();
+        if gone || aside.is_some_and(|frame| !self.takes_navigations(&frame)) {
+            self.drop_held();
+        }
+    }
+
+    // The page is on its way elsewhere, and a second navigation it starts
+    // goes nowhere: told where it would have been a question.
+    fn drop_second(&mut self, kind: policy::GatedKind, target: net::Url) {
+        // (Not what is on its way itself, once more.)
+        if self.agent_policy.approve != policy::ApproveMode::Ask
+            || target.to_string() == self.address_input
+        {
+            return;
+        }
+        let method = match kind {
+            policy::GatedKind::Submit => "POST",
+            policy::GatedKind::Navigate => "GET",
+        };
+        let action = policy::GatedAction {
+            kind,
+            method: method.into(),
+            target,
+        };
+        let leaving = self.site_left();
+        let agent = self.input_from_agent;
+        let decision = policy::decide(&mut self.agent_policy, agent, leaving.as_ref(), &action);
+        if decision == policy::PolicyDecision::Held {
+            self.drop_unasked(&action);
         }
     }
 
