@@ -555,19 +555,21 @@ fn until_wide(browser: &mut BrowserState) {
 #[test]
 fn a_page_waits_only_so_long_for_its_fonts() {
     let _turn = turn();
-    let rule = "@font-face{font-family:A;src:url(late.ttf),url(gone.ttf),url(a.ttf)}";
-    let (site, asked, _) = serve(vec![
+    let rule = "@font-face{font-family:A;src:url(late.ttf),url(gone.ttf),url(a.ttf?slow)}";
+    let (site, asked, release) = serve(vec![
         ("/", page_in("A", &format!("<style>{rule}</style>"))),
         ("/later", page_in("A", "")),
-        ("/a.ttf", file(2)),
+        ("/a.ttf?slow", file(2)),
     ]);
     // It lands after the first source, and has the font later.
     let mut browser = visit(&format!("{site}/"), true, true);
     assert_eq!(hold_sorted(&asked), "/ /late.ttf");
     assert!(!widths(&mut browser).ends_with(",80"));
+    release.send(()).unwrap();
     until_wide(&mut browser);
-    assert_eq!(hold_sorted(&asked), "/a.ttf /gone.ttf");
+    assert_eq!(hold_sorted(&asked), "/a.ttf?slow /gone.ttf");
     // So does the frame of a browser that waits.
+    release.send(()).unwrap();
     let mut browser = visit(&format!("{site}/later"), false, true);
     let add = format!(
         "var s = document.createElement('style'); document.head.appendChild(s);\
@@ -577,7 +579,10 @@ fn a_page_waits_only_so_long_for_its_fonts() {
     let started = std::time::Instant::now();
     until_wide(&mut browser);
     assert!(started.elapsed().as_secs() >= 3);
-    assert_eq!(hold_sorted(&asked), "/a.ttf /gone.ttf /late.ttf /later");
+    assert_eq!(
+        hold_sorted(&asked),
+        "/a.ttf?slow /gone.ttf /late.ttf /later"
+    );
 }
 
 #[test]
