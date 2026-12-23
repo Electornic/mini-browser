@@ -169,13 +169,23 @@ fn cut(text: &str, max: usize) -> String {
 /// with the person's recent visits. The window records every page it lands
 /// on in the same list ([`RecentStore::default_location`]).
 pub fn load_initial_state() -> BrowserState {
+    person_tab(env::args().nth(1), Session::default())
+}
+
+/// The page of a new tab in mb-shell's window: the start page.
+pub fn new_tab(session: &Session) -> BrowserState {
+    person_tab(None, session.clone())
+}
+
+fn person_tab(start_url: Option<String>, session: Session) -> BrowserState {
     start_state(
-        env::args().nth(1),
+        start_url,
         StartOptions {
             progressive: true,
             system_fonts: true,
             recent: RecentStore::default_location(),
-            ..StartOptions::default()
+            session,
+            owner: TabOwner::Person,
         },
     )
 }
@@ -213,6 +223,7 @@ pub struct StartOptions {
     pub recent: Option<RecentStore>,
     /// The session it is a tab of (default: a new one).
     pub session: Session,
+    pub owner: TabOwner,
 }
 
 /// The first page of a new tab: `raw_url` in the address bar over `html`.
@@ -224,6 +235,7 @@ fn first_page(session: Session, raw_url: String, html: String, css: String) -> B
             stylesheet: css,
             images: HashMap::new(),
             font_data: Vec::new(),
+            font_files: crate::fonts::FontFiles::default(),
             external_scripts: HashMap::new(),
             current_url: None,
             status_text: String::new(),
@@ -244,6 +256,7 @@ pub fn start_state(start_url: Option<String>, options: StartOptions) -> BrowserS
         system_fonts,
         recent,
         session,
+        owner,
     } = options;
     let Some(raw_url) = start_url else {
         let listed = recent.as_ref().map(RecentStore::load).unwrap_or_default();
@@ -251,6 +264,9 @@ pub fn start_state(start_url: Option<String>, options: StartOptions) -> BrowserS
         // The start page leaves the address bar empty so its placeholder
         // shows rather than a URL the person appears to have typed.
         let mut state = first_page(session, String::new(), html, css);
+        state.owner = owner;
+        // For what is opened from it.
+        state.set_progressive_load(progressive);
         state.set_recent_store(recent);
         state.set_system_fonts(system_fonts);
         // Now, not in the window's first frame.
@@ -258,6 +274,7 @@ pub fn start_state(start_url: Option<String>, options: StartOptions) -> BrowserS
         return state;
     };
     let mut state = first_page(session, raw_url.clone(), String::new(), String::new());
+    state.owner = owner;
     state.set_progressive_load(progressive);
     state.set_system_fonts(system_fonts);
     state.set_recent_store(recent);

@@ -164,7 +164,13 @@ pub fn load_css(url: &Url) -> Result<String, NetworkError> {
         ));
     }
 
-    String::from_utf8(response.body).map_err(|_| NetworkError::InvalidBodyEncoding)
+    let css = String::from_utf8(response.body).map_err(|_| NetworkError::InvalidBodyEncoding)?;
+    // A byte order mark isn't part of the text. Left in, it would be the
+    // start of the first rule.
+    Ok(match css.strip_prefix('\u{feff}') {
+        Some(css) => css.to_string(),
+        None => css,
+    })
 }
 
 // Skips the strict Content-Type check that `load_css` does. Real browsers

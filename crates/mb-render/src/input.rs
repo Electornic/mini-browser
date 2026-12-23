@@ -42,6 +42,23 @@ pub struct WindowInput {
     /// D8 — a person's Korean etc.). Several can come in one frame (a
     /// Korean key: `Commit("안")` then `Preedit("ㄴ")`), so a list.
     pub ime: Vec<ImeEvent>,
+    /// A shortcut for the window's tabs. It comes before the rest of this
+    /// input, which is the then front tab's (`mb-page`'s `Tabs::route`; a
+    /// page doesn't read it).
+    pub tab_key: Option<TabKey>,
+}
+
+/// The tab shortcuts (docs/tabs.md "열기·닫기·바꾸기").
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TabKey {
+    New,
+    Close,
+    /// Cmd+1–8: the tab in that place, from 1.
+    Nth(usize),
+    /// Cmd+9: the last tab, however many there are.
+    Last,
+    Next,
+    Previous,
 }
 
 /// One input-method event (winit's `Ime`, minus `Enabled`).

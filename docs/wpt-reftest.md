@@ -394,6 +394,12 @@ scripts/wpt-canvas.sh update <라벨>      # → scripts/wpt-canvas-expectations
 
 캔버스 시험(`wpt-canvas.sh`)은 그대로다: `text` 51/110. 시험 글꼴이 `<style>` 안의 `@font-face` 라 아직 안 받는다(5단계). 기대 결과보다 2개 적은 것(`2d.pattern.image.zeroheight`·`zerowidth`)은 이 고침 전의 main(`4fec2f7`)에서도 같다.
 
+## 글꼴 파일 — `font-fetch` (2026-12-23, 클라우드 리눅스)
+
+`<style>` 안의 `@font-face` 도 받는다([font-family.md](font-family.md) 5단계). reftest 는 1,354 그대로다(시험 글꼴이 거의 다 링크된 시트에 있다).
+
+캔버스는 907 → **933**(81.7%), 모두 `text`(51 → 77/110)이고 새로 깨짐 0. 위의 2개(`2d.pattern.image.zeroheight`·`zerowidth`)는 이 기계에서 전처럼 실패해서 931 로 나온다. 기대 결과에는 PASS 로 둔다.
+
 ## 줄 앞뒤 공백을 뺀 폭 — `wpt-shrink` (2026-12-22, 클라우드 리눅스)
 
 내용에 맞춰 줄어드는 상자(float·absolute·inline-block·`fit-content`·플렉스와 그리드 아이템·표 칸)가 **그리면 사라질 공백까지 폭에 셌다**. `<div style="position:absolute"> <img> </div>` 는 그림보다 한 칸(16px 글꼴에서 약 10px) 넓었고, `foo <b> bar</b>` 의 겹친 공백도 두 번 셌다. 줄을 놓는 쪽(`line_flow::Packer`)은 이미 지우고 있었으니, 재는 쪽(`inline::MeasuredLines`)이 같은 규칙을 따르게 했다. taffy 의 max-content 탐색도 놓인 상자들의 폭 대신 이것을 쓴다. 플렉스·그리드 바로 안의 글(`<a style="display:flex"> 글 </a>`)은 앞 공백만큼 밀려 그려지기도 했다.
@@ -402,7 +408,7 @@ scripts/wpt-canvas.sh update <라벨>      # → scripts/wpt-canvas-expectations
 
 1,354 → **1,410**(69.4%). 새로 통과 58(가장 긴 낱말을 아이템의 최소 폭으로 두어 통과한 `flexbox_flex-0-*` 9개와 `flex-minimum-width-flex-items-*` 12개 포함). 새로 깨짐 2: `anonymous-flex-item-001`·`-003` 은 `spanRemove.remove()` 처럼 `id` 를 전역 이름으로 부르는데 그 기능이 없어 스크립트가 멈추고, 남은 빈 `<span>` 이 두 글을 가른다. 그때 공백은 안 그려지는 것이 맞고, 전에는 공백을 세는 버그 덕에 우연히 통과했다. `getElementById` 로 바꾸면 통과한다. 기본 폴더 밖 `css/css-sizing` 618개는 241 → 285, 새로 통과 44(`canvas-intrinsic-dynamic`·`whitespace-and-break`·`intrinsic-percent-replaced-*` 등), 새로 깨짐 0.
 
-줄보다 넓은 낱말을 쪼개던 것도 멈췄다(`overflow-wrap: normal` — `overflow-wrap`·`word-break` 로 허락한 데와 `<textarea>` 만 쪼갠다). 상자가 딱 맞아지자 "이 상자 안에서는 안 쪼갠다"를 상자 종류마다 가려야 했고, 리뷰마다 빠진 종류가 하나씩 나왔다. 대신 표의 열과 `1fr` 열이 가장 긴 낱말을 담고, 그럴 자리가 없는 표는 넓어진다. 이것으로 새로 통과한 것이 `max-width-106`·`replaced-intrinsic-002`·`table-flex-item-min-width-001`·`float-table-align-left-quirk`.
+줄보다 넓은 낱말을 쪼개던 것도 멈췄다(`overflow-wrap: normal` — `overflow-wrap`·`word-break` 로 허락한 데와 `<textarea>`·`contenteditable` 만 쪼갠다). 상자가 딱 맞아지자 "이 상자 안에서는 안 쪼갠다"를 상자 종류마다 가려야 했고, 리뷰마다 빠진 종류가 하나씩 나왔다. 대신 표의 열과 `1fr` 열이 가장 긴 낱말을 담고, 그럴 자리가 없는 표는 넓어진다. 이것으로 새로 통과한 것이 `max-width-106`·`replaced-intrinsic-002`·`table-flex-item-min-width-001`·`float-table-align-left-quirk`.
 
 **실사이트 영향**: 소스에 줄바꿈이 있는 버튼·메뉴·탭·표 칸이 한두 칸씩 좁아진다(Chrome 쪽으로). 폭이 모자라 다음 줄로 넘어가던 메뉴가 한 줄에 들어가기도 한다. 좁은 칸의 긴 영어 낱말·URL 은 쪼개지는 대신 칸 밖으로 나가고, 좁은 화면의 표는 옆으로 넘친다(둘 다 Chrome 과 같음).
 

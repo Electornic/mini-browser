@@ -468,6 +468,7 @@ impl BrowserState {
                     stylesheet: loaded.stylesheet,
                     images: loaded.images,
                     font_data: loaded.font_data,
+                    font_files: loaded.font_files,
                     external_scripts: loaded.external_scripts,
                     current_url: Some(loaded.final_url),
                     status_text: "loaded".into(),
@@ -527,7 +528,7 @@ impl BrowserState {
 }
 
 // The text of the first `<title>` in `<head>` (empty when none).
-fn document_title(document: &crate::dom::Document) -> String {
+pub(super) fn document_title(document: &crate::dom::Document) -> String {
     let Some(head) = document.head() else {
         return String::new();
     };

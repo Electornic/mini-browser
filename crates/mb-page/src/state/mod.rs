@@ -27,7 +27,7 @@ mod tabs;
 
 pub use ime::ImeRequest;
 pub use session::Session;
-pub use tabs::Tabs;
+pub use tabs::{MAX_TABS, Routed, TabOwner, Tabs};
 
 use std::{cell::RefCell, collections::HashMap, env, rc::Rc, sync::Arc, sync::mpsc};
 
@@ -47,7 +47,8 @@ use forms::{build_form_submit_url, encode_form_body, node_id_for_dom_path};
 pub(crate) use forms::{collect_form_data, selected_option_value};
 mod boot;
 pub use boot::{
-    StartOptions, initial_state, initial_state_with, load_initial_state, start_page, start_state,
+    StartOptions, initial_state, initial_state_with, load_initial_state, new_tab, start_page,
+    start_state,
 };
 pub use editing::{is_text_field, page_step};
 pub(crate) use scripts::{
@@ -60,6 +61,7 @@ use crate::{
     css, dom,
     dom::{NodeId, NodeType},
     html, input, js, layout, net, profile, render, resource, style,
+    tab_strip::TabStrip,
     view::{
         self as view, DocumentView, caret_commands_for_focused_input, link_decoration_commands,
     },
@@ -130,6 +132,9 @@ pub struct BrowserState {
     inline_style_revision: Option<u64>,
     pub images: HashMap<String, resource::LoadedImage>,
     pub font_data: Vec<PageFont>,
+    /// The font files this page asked for, in use or not (`fonts.rs`).
+    pub font_files: crate::fonts::FontFiles,
+    font_loads: fonts::FontLoads,
     // `fonts.rs`: whether `font_data` is installed, and its key once made.
     system_fonts: bool,
     font_set: Option<u64>,
@@ -151,6 +156,12 @@ pub struct BrowserState {
     /// What the embedder adds to the chrome (an agent window's pill slot,
     /// tab marker, ⋮ pressed). `mb-shell` leaves it at the default.
     pub chrome_extras: ChromeExtras,
+    /// The window's tabs, for a page in front of a window that has them
+    /// (`Tabs`): the chrome draws them instead of its one tab. This page's
+    /// own label in it is read when it is drawn.
+    pub(super) tab_strip: Option<TabStrip>,
+    /// Whose tab it is.
+    owner: TabOwner,
     pub scroll_offset: f32,
 
     // History stores whole snapshots so back/forward can restore instantly without refetching.
@@ -397,6 +408,7 @@ pub struct HistoryEntry {
     pub stylesheet: String,
     pub images: HashMap<String, resource::LoadedImage>,
     pub font_data: Vec<PageFont>,
+    pub font_files: crate::fonts::FontFiles,
     pub external_scripts: HashMap<String, String>,
     pub current_url: Option<net::Url>,
     pub status_text: String,
@@ -432,6 +444,7 @@ impl BrowserState {
                 stylesheet,
                 images,
                 font_data,
+                font_files: crate::fonts::FontFiles::default(),
                 external_scripts,
                 current_url,
                 status_text: status_text.into(),
@@ -463,6 +476,7 @@ impl BrowserState {
             stylesheet,
             images,
             font_data,
+            font_files,
             external_scripts,
             current_url,
             status_text,
@@ -498,6 +512,11 @@ impl BrowserState {
         }
         js.install_link_sheets(&link_sheets);
         js.seed_images(&images);
+        let mut font_files = font_files;
+        if font_files.document.is_none() {
+            font_files.document = current_url.clone();
+        }
+        let font_loads = fonts::FontLoads::after(&mut font_files);
         let mut state = Self {
             document_generation: session.number_document(),
             session,
@@ -518,6 +537,8 @@ impl BrowserState {
             inline_style_revision: None,
             images,
             font_data,
+            font_files,
+            font_loads,
             system_fonts: false,
             font_set: None,
             current_url,
@@ -525,6 +546,8 @@ impl BrowserState {
             status_text,
             status_color,
             chrome_extras: ChromeExtras::default(),
+            tab_strip: None,
+            owner: TabOwner::default(),
             scroll_offset: 0.0,
             back_stack: Vec::new(),
             forward_stack: Vec::new(),
@@ -628,6 +651,10 @@ impl BrowserState {
         self.parsed_stylesheets = Vec::new();
         self.sheet_list.clear();
         self.inline_style_revision = None;
+        self.font_loads = fonts::FontLoads::after(&mut self.font_files);
+        if self.font_files.document.is_none() {
+            self.font_files.document = self.current_url.clone();
+        }
         self.document_html = document_html;
         self.base_stylesheet = stylesheet.clone();
         self.stylesheet = stylesheet;
@@ -827,13 +854,18 @@ impl BrowserState {
         self.sync_scroll_from_js();
         self.sync_url_from_js();
         self.absorb_script_images();
+        self.poll_added_fonts();
 
         // `:active` matches only while the left button is held over an
         // already-hovered element — capturing it as a bool here means a
         // mouse-still page hits the view cache every frame, while a
         // press/release cycle naturally produces two cache misses.
         let active = input.left_mouse_held && self.hovered_node.is_some();
-        let document_view = self.build_or_reuse_view(viewport_width, viewport_height, active);
+        let mut document_view = self.build_or_reuse_view(viewport_width, viewport_height, active);
+        // The build is what finds new `@font-face` rules.
+        if self.load_added_fonts(viewport_width, viewport_height) {
+            document_view = self.build_or_reuse_view(viewport_width, viewport_height, active);
+        }
         let document = self.document_generation();
 
         // Compute the deepest layout-box hit once: `path` feeds the next
@@ -1188,8 +1220,9 @@ impl BrowserState {
     /// person's only when it was queued while an event a person's press,
     /// release or key caused was being dispatched; anything a timer, rAF, a
     /// top-level script, a passing pointer or the agent caused is the
-    /// agent's (`from_agent`). A submit handler can queue more, so a few
-    /// rounds.
+    /// agent's (`from_agent`). In a person's own tab ([`TabOwner`]) it is
+    /// all the person's: no agent can be behind it. A submit handler can
+    /// queue more, so a few rounds.
     pub(super) fn drain_activation_queue(&mut self) {
         for _ in 0..8 {
             let queued = self.js.take_queued_actions();
@@ -1198,7 +1231,7 @@ impl BrowserState {
             }
             for item in queued {
                 let previous = self.input_from_agent;
-                self.input_from_agent = !item.from_person;
+                self.input_from_agent = !item.from_person && self.owner == TabOwner::Agent;
                 match item.action {
                     js::ActivationAction::Navigate { href, link } => {
                         let target = link.map(|link| self.target_of(link, None));
@@ -1303,8 +1336,7 @@ const CARET_BLINK_MS: u64 = 500;
 // Font system now lives in `mb-render::font_system`; re-export the public
 // helpers so `state::install_fonts` etc. remain valid call sites.
 pub use mb_render::font_system::{
-    PageFont, font_file_families, install_fonts, shared_font_system, shared_swash_cache,
-    system_face_names, system_families,
+    FontFile, PageFont, install_fonts, shared_font_system, shared_swash_cache, system_families,
 };
 
 #[cfg(test)]

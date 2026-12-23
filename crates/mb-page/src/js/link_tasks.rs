@@ -96,6 +96,11 @@ impl JsRuntime {
         list.refresh(sheets, base, &self.dom.borrow(), &self.link_sheets.borrow())
     }
 
+    /// [`sheet_list::SheetList::addresses`] with this document's links.
+    pub(crate) fn sheet_addresses(&self, list: &sheet_list::SheetList) -> Vec<Option<String>> {
+        list.addresses(&self.link_sheets.borrow())
+    }
+
     /// Rewrite every active link sheet's text and restyle (the compat
     /// probe's `:defined` what-if — it used to replace the joined
     /// external sheet, which is no longer one sheet since 3c2).
