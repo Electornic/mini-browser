@@ -880,6 +880,68 @@ fn a_character_is_in_the_first_font_that_has_it() {
     assert!((after - (5.0 + x)).abs() < 0.05, "{after}");
 }
 
+#[test]
+fn text_in_two_fonts_has_the_lines_of_text_in_one() {
+    let _turn = turn();
+    let css = "\
+        @font-face{font-family:A;src:url(a.ttf)}\
+        @font-face{font-family:B;src:url(b.ttf)}\
+        #s{white-space:pre-wrap;width:400px}";
+    let files = [("/a.ttf", file_of('a', 1)), ("/b.ttf", file_of('b', 1))];
+    let mut files = files.to_vec();
+    let texts = [
+        "ab\n\nab",
+        "ab\n\n\n",
+        "ab&#13;&#10;ab",
+        "ab&#x2029;ab",
+        "aab aaab&#x2029;aaaaab aaaaab aab",
+        "\n\nab",
+    ];
+    let paths: Vec<_> = (0..texts.len() * 2).map(|k| format!("/{k}")).collect();
+    for (k, path) in paths.iter().enumerate() {
+        let text = texts[k / 2];
+        let text = if k % 2 == 0 {
+            text.into()
+        } else {
+            text.replace('b', "a")
+        };
+        let page = format!("{text}<b id=c>a</b>");
+        files.push((path, text_page(css, "A, B", &page)));
+    }
+    let (site, ..) = serve(files);
+    let boxes = |k: usize| {
+        let mut browser = visit(&format!("{site}/{k}"), false, true);
+        frame(&mut browser);
+        read(
+            &mut browser,
+            "var c = document.getElementById('c').getBoundingClientRect();\
+             [c.x, c.y, document.getElementById('s').offsetHeight].join()",
+        )
+    };
+    for (k, text) in texts.iter().enumerate() {
+        assert_eq!(boxes(2 * k), boxes(2 * k + 1), "{text:?}");
+    }
+}
+
+#[test]
+fn a_syllable_in_letters_is_in_the_font_that_has_it_whole() {
+    let _turn = turn();
+    let css = "@font-face{font-family:A;src:url(a.ttf);unicode-range:U+AC00-D7A3}";
+    let page = |text: &str| text_page(css, "A, monospace", &text.replace("한", "&#xd55c;"));
+    let (site, ..) = serve(vec![
+        ("/whole", page("한한")),
+        (
+            "/letters",
+            page("&#x1112;&#x1161;&#x11ab;&#x1112;&#x1161;&#x11ab;"),
+        ),
+        ("/a.ttf", file_of('한', 2)),
+    ]);
+    for path in ["/whole", "/letters"] {
+        let mut browser = visit(&format!("{site}{path}"), false, true);
+        assert_eq!(ems(&mut browser), 4.0, "{path}");
+    }
+}
+
 const IN_PARTS: &str = "\
     @font-face{font-family:A;src:url(a.ttf);unicode-range:U+61}\
     @font-face{font-family:A;src:url(b.ttf);unicode-range:U+62, U+7000-7fff}\
@@ -918,6 +980,10 @@ fn only_the_parts_of_a_font_that_text_needs_are_asked_for() {
 #[test]
 fn a_font_is_only_for_the_characters_its_rule_names() {
     let _turn = turn();
+    let two = "\
+        @font-face{font-family:A;src:url(bold.ttf);unicode-range:U+61}\
+        @font-face{font-family:B;src:url(first.ttf);unicode-range:U+61}\
+        @font-face{font-family:B;src:url(b.ttf);unicode-range:U+62}";
     // Each file has more than its rule says, or less.
     let css = "\
         @font-face{font-family:A;src:url(first.ttf);unicode-range:U+61}\
@@ -928,6 +994,7 @@ fn a_font_is_only_for_the_characters_its_rule_names() {
     let (site, asked, _) = serve(vec![
         ("/", text_page(css, "A, monospace", "a")),
         ("/b", text_page(css, "A, monospace", "b")),
+        ("/two", text_page(two, "A, B", "ab")),
         ("/first.ttf", file_of('a', 2)),
         ("/empty.ttf", file_of('z', 3)),
         ("/b.ttf", file_of('b', 4)),
@@ -940,6 +1007,10 @@ fn a_font_is_only_for_the_characters_its_rule_names() {
     let mut browser = visit(&format!("{site}/b"), false, true);
     assert!(ems(&mut browser) < 1.0);
     assert_eq!(hold_sorted(&asked), "/b");
+    // Not while the one before it may do.
+    let mut browser = visit(&format!("{site}/two"), false, true);
+    assert_eq!(ems(&mut browser), 9.0);
+    assert_eq!(hold_sorted(&asked), "/b.ttf /bold.ttf /two");
 }
 
 #[test]
@@ -953,12 +1024,14 @@ fn text_that_is_no_element_s_asks_for_its_parts_too() {
     );
     let (site, asked, _) = serve(parts(page.into_bytes()));
     let mut browser = visit(&format!("{site}/"), false, true);
+    // As in a window: what is on its way wakes it, but this isn't yet.
+    browser.set_navigation_wake(std::sync::Arc::new(|| {}));
     let list = browser.display_list(800, 600, &WindowInput::default());
     assert_eq!(hold_sorted(&asked), "/ /a.ttf /c.ttf");
     // What a field holds is measured when it is painted. The window is told
     // to look again.
     rasterize(&list, 800, 600);
-    assert!(browser.next_frame_delay(0).unwrap().as_millis() <= 16);
+    assert_eq!(browser.next_frame_delay(0).unwrap().as_millis(), 0);
     frame(&mut browser);
     assert_eq!(hold_sorted(&asked), "/b.ttf");
     let width = "'' + x.measureText('c').width";
@@ -988,4 +1061,29 @@ fn a_window_goes_on_drawing_while_a_part_is_on_its_way() {
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
     assert_eq!(hold_sorted(&asked), "");
+}
+
+#[test]
+fn the_text_of_a_frame_asks_for_the_parts_of_the_page() {
+    let _turn = turn();
+    let page = format!(
+        "<html><head><style>{IN_PARTS}</style></head><body><iframe src=/f></iframe></body></html>"
+    );
+    let mut files = parts(page.into_bytes());
+    files.push(("/f", text_page("", "A", "b")));
+    let (site, asked, _) = serve(files);
+    let mut browser = visit(&format!("{site}/"), true, true);
+    browser.set_navigation_wake(std::sync::Arc::new(|| {}));
+    let started = std::time::Instant::now();
+    let mut asked_for = String::new();
+    while !asked_for.contains("b.ttf") {
+        assert!(started.elapsed().as_secs() < 10, "{asked_for}");
+        frame(&mut browser);
+        if asked_for.contains("/f") && browser.next_frame_delay(0).is_none() {
+            // Only what is on its way.
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        asked_for += &hold_sorted(&asked);
+    }
+    assert!(!asked_for.contains("a.ttf") && !asked_for.contains("c.ttf"));
 }

@@ -599,6 +599,7 @@ impl BrowserState {
             || self.js.has_microtasks_left()
             || self.js.has_pending_resize_observations()
             || self.frames.repaint
+            || self.needs_fonts()
         {
             sooner(Duration::ZERO);
         }
@@ -612,7 +613,7 @@ impl BrowserState {
         if (self.pending_images.is_some()
             || self.js.has_downloads()
             || self.frames.loading()
-            || self.waits_for_fonts())
+            || self.font_loads.loading())
             && !self.session.wake().is_set()
         {
             sooner(Duration::from_millis(16));

@@ -5,6 +5,7 @@ use std::sync::{Arc, LazyLock, Mutex};
 
 use cosmic_text::fontdb::{Database, ID};
 use cosmic_text::skrifa::{FontRef, MetadataProvider};
+use swash::text::Codepoint;
 
 use crate::font_system::hold;
 
@@ -29,6 +30,38 @@ pub(crate) struct Chars(Vec<(u32, u32)>);
 impl Chars {
     pub(crate) fn has(&self, ch: char) -> bool {
         in_ranges(&self.0, ch)
+    }
+
+    /// Whether shaping makes `ch` of the glyphs of this font alone, as
+    /// HarfBuzz does: `ế` of a letter and its marks, a wide space of the
+    /// ordinary one.
+    pub(crate) fn makes(&self, ch: char) -> bool {
+        if self.has(ch) {
+            return true;
+        }
+        match ch {
+            '\u{a0}' | '\u{2000}'..='\u{200a}' | '\u{202f}' | '\u{205f}' | '\u{3000}' => {
+                return self.has(' ');
+            }
+            '\u{2011}' => return self.has('\u{2010}'),
+            _ => {}
+        }
+        let mut parts = ch.decompose();
+        let Some(mut start) = parts.next().filter(|start| *start != ch) else {
+            return false;
+        };
+        let mut rest: Vec<char> = parts.collect();
+        // `ế` may be `ê` and one mark.
+        while !(self.has(start) && rest.iter().all(|mark| self.has(*mark))) {
+            if rest.is_empty() {
+                return false;
+            }
+            match char::compose(start, rest.remove(0)) {
+                Some(more) if more != ch => start = more,
+                _ => return false,
+            }
+        }
+        true
     }
 
     /// Of the font `id` of `fonts`; `None` when its file can't be read.
@@ -91,6 +124,34 @@ mod tests {
             let _ = Chars::read(&picture[..end], 0);
         }
         assert!(Chars::read(b"", 0).is_none());
+    }
+
+    #[test]
+    fn a_font_makes_characters_of_others() {
+        let of = |text: &str| {
+            let mut chars: Vec<u32> = text.chars().map(u32::from).collect();
+            chars.sort_unstable();
+            Chars(chars.into_iter().map(|ch| (ch, ch)).collect())
+        };
+        let marks = "e\u{301}\u{302}";
+        for (font, ch, makes) in [
+            ("ab", 'a', true),
+            (marks, '\u{1ebf}', true),
+            ("\u{ea}\u{301}", '\u{1ebf}', true),
+            ("e\u{301}", '\u{1ebf}', false),
+            ("\u{ea}", '\u{1ebf}', false),
+            (marks, '\u{e8}', false),
+            (marks, '\u{1f600}', false),
+            // K is a K, by another number.
+            ("K", '\u{212a}', true),
+            ("\u{1112}\u{1161}", '\u{d558}', true),
+            (" ", '\u{3000}', true),
+            ("a", '\u{2009}', false),
+            ("\u{2010}", '\u{2011}', true),
+            ("-", '\u{2011}', false),
+        ] {
+            assert_eq!(of(font).makes(ch), makes, "{font:?} {ch:?}");
+        }
     }
 
     #[test]

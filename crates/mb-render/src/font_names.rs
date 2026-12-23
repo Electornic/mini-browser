@@ -8,8 +8,8 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, LazyLock, Mutex};
 
 use cosmic_text::{
-    Attrs, BorrowedWithFontSystem, Buffer, Fallback, FamilyOwned, FontSystem, PlatformFallback,
-    Shaping,
+    Attrs, AttrsList, BorrowedWithFontSystem, Buffer, Fallback, FamilyOwned, FontSystem,
+    PlatformFallback, Shaping,
     fontdb::{FaceInfo, ID, Stretch, Style, Weight},
 };
 use mb_style::css::{FontFaceStyle, properties::GENERIC_FAMILIES};
@@ -173,13 +173,32 @@ impl Runs {
     /// Give `buffer` the `text` these are of.
     pub(crate) fn set_text(&self, buffer: &mut BorrowedWithFontSystem<'_, Buffer>, text: &str) {
         let first = self.starts[0].1.attrs();
+        buffer.set_text(text, &first, Shaping::Advanced, None);
         if self.starts.len() == 1 {
-            return buffer.set_text(text, &first, Shaping::Advanced, None);
+            return;
         }
+        // (`set_rich_text` has other lines: it ends them at U+2029 too, and
+        // drops an empty last one.)
         let ends = self.starts.iter().skip(1).map(|(start, _)| *start);
-        let spans = self.starts.iter().zip(ends.chain([text.len()]));
-        let spans = spans.map(|((start, font), end)| (&text[*start..end], font.attrs()));
-        buffer.set_rich_text(spans, &first, Shaping::Advanced, None);
+        let mut fonts = self.starts.iter().zip(ends.chain([text.len()])).peekable();
+        let mut start = 0;
+        for line in &mut buffer.lines {
+            let end = start + line.text().len();
+            let mut attrs = AttrsList::new(&first);
+            while let Some(((from, font), to)) = fonts.peek() {
+                attrs.add_span(
+                    from.max(&start) - start..end.min(*to).max(start) - start,
+                    &font.attrs(),
+                );
+                // It may go on in the next line.
+                if *to > end {
+                    break;
+                }
+                fonts.next();
+            }
+            line.set_attrs_list(attrs);
+            start = end + line.ending().as_str().len();
+        }
     }
 }
 
@@ -207,7 +226,8 @@ pub(crate) fn runs(fonts: &FontSystem, list: Option<&str>, weight: u16, text: &s
         let font = if joins(ch) {
             first
         } else {
-            font_for(ch, &choices, &mut wanted).unwrap_or(first)
+            let whole = syllable(&text[at..]);
+            font_for(ch, whole, &choices, &mut wanted).unwrap_or(first)
         };
         if starts.last().is_none_or(|(_, last)| last != font) {
             starts.push((at, font.clone()));
@@ -220,27 +240,50 @@ pub(crate) fn runs(fonts: &FontSystem, list: Option<&str>, weight: u16, text: &s
     Runs { starts, wanted }
 }
 
-/// The first of `choices` that has `ch`; the fonts before it that may have it
-/// go to `wanted`. `None` for an icon that no font has: it is blank, as wide
-/// as the first font makes it.
+/// The first of `choices` that has `ch`, or the syllable it begins. The first
+/// font before it that may have it goes to `wanted`: the ones after that one
+/// are needed only if it hasn't. `None` for an icon that no font has: it is
+/// blank, as wide as the first font makes it.
 fn font_for<'a>(
     ch: char,
+    whole: Option<char>,
     choices: &'a [Choice],
     wanted: &mut Vec<&'a Arc<str>>,
 ) -> Option<&'a Font> {
-    for choice in choices.iter().filter(|choice| choice.is_for(ch)) {
+    let mut waits = false;
+    let either = |has: &dyn Fn(char) -> bool| has(ch) || whole.is_some_and(has);
+    for choice in choices
+        .iter()
+        .filter(|choice| either(&|ch| choice.is_for(ch)))
+    {
         match &choice.font {
-            ChoiceFont::There(font, Some(chars)) if chars.has(ch) => return Some(font),
+            ChoiceFont::There(font, Some(chars)) if either(&|ch| chars.makes(ch)) => {
+                return Some(font);
+            }
             ChoiceFont::There(_, Some(_)) => {}
             ChoiceFont::There(font, None) => return (!is_private_use(ch)).then_some(font),
             ChoiceFont::Unasked(url) => {
-                if !wanted.contains(&url) {
+                if !waits && !wanted.contains(&url) {
                     wanted.push(url);
                 }
+                waits = true;
             }
         }
     }
     None
+}
+
+/// The Hangul syllable that `text` begins with in letters (`한` as `ㅎㅏㄴ`,
+/// how a Mac writes file names). A font has it whole.
+fn syllable(text: &str) -> Option<char> {
+    let mut chars = text.chars().map(u32::from);
+    let mut letter = |first: u32, count: u32| {
+        let at = chars.next()?.checked_sub(first)?;
+        (at < count).then_some(at)
+    };
+    let (lead, vowel) = (letter(0x1100, 19)?, letter(0x1161, 21)?);
+    let tail = letter(0x11a7, 28).unwrap_or(0);
+    char::from_u32(0xac00 + (lead * 21 + vowel) * 28 + tail)
 }
 
 /// Characters that are drawn with the one before them, or not at all: they
@@ -308,9 +351,11 @@ fn find(fonts: &FontSystem, names: &mut Names, list: &str, weight: u16) -> Vec<C
             "-apple-system" | "blinkmacsystemfont" if cfg!(target_os = "macos") => default(),
             _ => continue,
         };
+        // The names after it are for what it lacks, and the first one takes
+        // what none has.
+        let first = last.is_none();
         last.get_or_insert_with(|| generic.0.clone());
-        // The names after it are for what it lacks.
-        if list_left.peek().is_some() && generic.1.is_some() {
+        if generic.1.is_some() && (!first || list_left.peek().is_some()) {
             choices.push(machine_choice(fonts, generic));
         }
     }
@@ -550,6 +595,10 @@ mod tests {
         assert_ne!(monospace, default);
         assert_eq!(family("no such font\nmonospace"), monospace);
         assert_eq!(family("sans-serif\nmonospace"), default);
+        // The second one is for what the first lacks, last in the list too.
+        for list in ["monospace\nsans-serif", "monospace\nsans-serif\nx"] {
+            assert_eq!(choices(&fonts, Some(list), 400).len(), 3, "{list}");
+        }
         // Chrome knows no such generic name.
         assert_eq!(family("ui-serif\nemoji\nmonospace"), monospace);
         // None is here, but one says what it would look like.

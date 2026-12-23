@@ -10,4 +10,6 @@ mb-style = { path = "../mb-style" }
 taffy = "0.15"
 # SVG path strings for `Path2D` — already in the tree via resvg (mb-dom).
 svgtypes = "0.16"
+# Which characters are made of which others — already in the tree via cosmic-text.
+swash = "0.2"
 tiny-skia = "0.12"

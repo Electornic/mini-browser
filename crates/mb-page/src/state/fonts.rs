@@ -48,6 +48,10 @@ pub(super) struct FontLoads {
 }
 
 impl FontLoads {
+    pub(super) fn loading(&self) -> bool {
+        !self.pending.is_empty()
+    }
+
     /// Those of a document that is landing with `files`.
     pub(super) fn after(files: &mut FontFiles) -> Self {
         Self {
@@ -165,11 +169,10 @@ impl BrowserState {
         stale && self.choose_fonts(true)
     }
 
-    /// Whether a later frame has fonts to put in or to ask for: some text is
-    /// measured first when it is painted, or by a script.
-    pub(super) fn waits_for_fonts(&self) -> bool {
-        let loads = &self.font_loads;
-        !loads.pending.is_empty() || !hold(&loads.needed).is_subset(&loads.wanted)
+    /// Whether the next frame has fonts to ask for: some text is measured
+    /// after this one looked, in a frame's document or when it is painted.
+    pub(super) fn needs_fonts(&self) -> bool {
+        !hold(&self.font_loads.needed).is_subset(&self.font_loads.wanted)
     }
 
     /// Put in the fonts of the rules as the files come, and ask for the files

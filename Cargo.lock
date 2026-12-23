@@ -1528,6 +1528,7 @@ dependencies = [
  "mb-dom",
  "mb-style",
  "svgtypes",
+ "swash",
  "taffy",
  "tiny-skia 0.12.0",
 ]
