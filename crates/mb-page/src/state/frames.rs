@@ -622,6 +622,7 @@ impl BrowserState {
                 stylesheet: loaded.stylesheet,
                 images: loaded.images,
                 font_data: loaded.font_data,
+                font_files: loaded.font_files,
                 external_scripts: loaded.external_scripts,
                 current_url: Some(loaded.final_url),
                 status_text: String::new(),
@@ -762,6 +763,8 @@ fn frame_load_options((width, height): (f32, f32)) -> LoadOptions {
         defer_images: false,
         viewport: MediaContext::new(width, height),
         skip_scripts: true,
+        skip_fonts: true,
+        skip_local_fonts: true,
     }
 }
 

@@ -15,6 +15,7 @@ pub use mb_render::{
 pub use mb_style::{css, dom_select, style};
 
 pub mod async_runtime;
+pub mod fonts;
 pub mod js;
 pub mod navigation;
 pub mod net;

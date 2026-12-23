@@ -150,9 +150,9 @@ impl BrowserState {
     //   - The installed fonts are one set for the process, so another
     //     browser's page can replace them between two frames: a view
     //     measured with others than are in now goes.
-    //   - `current_url`, `images`, and `font_data` change exclusively at
-    //     install time, so `cached_view = None` in `install_document` covers
-    //     them implicitly without a per-field comparison.
+    //   - `current_url` and `images` change exclusively at install time, so
+    //     `cached_view = None` in `install_document` covers them implicitly
+    //     without a per-field comparison (`font_data` goes with the fonts).
     //   - The sheet list (`parsed_stylesheets`, round 5 3c2) changes at
     //     runtime only through the DOM: a `<style>` added, removed or
     //     edited, a `<link>` connected, its sheet becoming active
@@ -512,11 +512,14 @@ impl BrowserState {
             return;
         }
         self.refresh_link_stylesheet();
-        self.js.refresh_sheet_list(
+        let changed = self.js.refresh_sheet_list(
             &mut self.sheet_list,
             &mut self.parsed_stylesheets,
             &self.base_stylesheet,
         );
+        if changed {
+            self.font_loads.sheets_changed();
+        }
         self.inline_style_revision = Some(revision);
     }
 
@@ -605,8 +608,11 @@ impl BrowserState {
         // Deferred images (4b) wake the window through the navigation
         // hook; without one, look again soon.
         // So do downloads a page's scripts started (`js/wake.rs`).
-        // So do frames' documents (`frames.rs`).
-        if (self.pending_images.is_some() || self.js.has_downloads() || self.frames.loading())
+        // So do frames' documents (`frames.rs`) and added fonts (`fonts.rs`).
+        if (self.pending_images.is_some()
+            || self.js.has_downloads()
+            || self.frames.loading()
+            || self.font_loads.loading())
             && !self.session.wake().is_set()
         {
             sooner(Duration::from_millis(16));

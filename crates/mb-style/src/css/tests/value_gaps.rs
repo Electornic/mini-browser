@@ -243,7 +243,7 @@ fn media_rule_unfolds_inner_rules_into_top_level_stylesheet() {
 
 #[test]
 fn unknown_at_rules_are_skipped_without_error() {
-    // `@charset` and `@font-face` aren't modeled; the parser must
+    // `@charset` and `@page` aren't modeled; the parser must
     // walk past them and keep returning the surrounding qualified
     // rules. Pre-Phase 6.F this was the at-rule behaviour for
     // every variant, including @media — Phase 6.F only carves out
@@ -251,7 +251,7 @@ fn unknown_at_rules_are_skipped_without_error() {
     let stylesheet = parse(
         r#"
                 @charset "utf-8";
-                @font-face { font-family: "X"; src: url("x.woff"); }
+                @page { margin: 1cm; }
                 .foo { color: red; }
             "#,
     )

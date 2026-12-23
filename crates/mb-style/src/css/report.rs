@@ -69,7 +69,7 @@ pub enum DropReason {
     /// A selector with another engine's prefix (`::-moz-selection`,
     /// `:-ms-input-placeholder`) — Chrome drops the whole rule too.
     ForeignSelector,
-    /// An at-rule whose body is skipped (`@supports`, `@font-face`, an
+    /// An at-rule whose body is skipped (`@keyframes`, `@page`, an
     /// invalid `@layer`…).
     SkippedAtRule,
     /// An at-rule with another engine's prefix (`@-moz-document`).
@@ -1002,7 +1002,7 @@ mod tests {
         // (`@charset` never reaches the at-rule parser: cssparser eats it.)
         // An invalid `@supports` prelude drops the rule (ours, as filed).
         let (_, report) = parse_with_report(
-            "@charset \"utf-8\"; @-moz-document url-prefix() { a{} } @font-face { src: url(a) }
+            "@charset \"utf-8\"; @-moz-document url-prefix() { a{} } @page { margin: 0 }
              @supports display: grid { a{} }",
         );
         let reasons: Vec<_> = report.at_rules.iter().map(|a| a.drop_reason()).collect();

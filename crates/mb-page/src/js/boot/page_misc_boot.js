@@ -51,9 +51,10 @@
     }
 
     // ---- document.fonts (FontFaceSet) ----------------------------------
-    // The engine draws with the fonts it has; web fonts are not loaded, so
-    // there is never anything pending: `ready` is settled, `status` is
-    // `loaded`, `check()` is true, `load()` finds no new faces.
+    // The fonts of the document as it came are in before its scripts run.
+    // One that a script adds comes later (`state/fonts.rs`), which nothing
+    // here tells: `ready` is settled, `status` is `loaded`, `check()` is
+    // true, `load()` finds no new faces.
     function FontFaceSet() { throw new TypeErrorCtor('Illegal constructor'); }
     var ffsProto = FontFaceSet.prototype;
     var fonts = create(ffsProto);
@@ -77,7 +78,7 @@
     install(ffsProto, 'entries', function entries() { return faces.entries(); });
     install(ffsProto, Symbol.iterator, function () { return faces.values(); });
     // An event target that never fires (`loading` / `loadingdone` /
-    // `loadingerror` need a font load, which never happens).
+    // `loadingerror` aren't told).
     install(ffsProto, 'addEventListener', function addEventListener() {});
     install(ffsProto, 'removeEventListener', function removeEventListener() {});
     install(ffsProto, 'dispatchEvent', function dispatchEvent() { return true; });

@@ -7,7 +7,7 @@ use std::collections::HashMap;
 
 use mb_render::font_system::PageFont;
 
-use crate::{html, net, profile, resource};
+use crate::{css, fonts, html, net, profile, resource};
 
 // Bundle of everything `load_remote_document` produces. `external_scripts`
 // holds external `<script src>` bodies keyed by the raw `src` attribute
@@ -26,6 +26,8 @@ pub struct LoadedDocument {
     pub link_sheets: HashMap<String, String>,
     pub images: HashMap<String, resource::LoadedImage>,
     pub font_data: Vec<PageFont>,
+    /// The font files asked for (`font_data` holds the ones in use).
+    pub font_files: fonts::FontFiles,
     pub external_scripts: HashMap<String, String>,
     pub final_url: net::Url,
     pub favicon: Option<resource::LoadedImage>,
@@ -52,6 +54,12 @@ pub struct LoadOptions {
     /// Leave the document's scripts and favicon unfetched: a frame's
     /// document that won't run them (`state/frames.rs`).
     pub skip_scripts: bool,
+    /// Leave its fonts unfetched: a frame's document is drawn with the
+    /// page's.
+    pub skip_fonts: bool,
+    /// Take no font of the machine for an `@font-face` `local()` name: a
+    /// browser that draws without the machine's fonts.
+    pub skip_local_fonts: bool,
 }
 
 /// Subresources a load left for after the first paint.
@@ -255,6 +263,7 @@ fn document_from_response(
             stylesheet,
             images: HashMap::new(),
             font_data: Vec::new(),
+            font_files: fonts::FontFiles::default(),
             external_scripts: HashMap::new(),
             final_url,
             favicon: None,
@@ -329,15 +338,19 @@ pub(crate) fn document_from_html(
             favicon.and_then(|f| f.join().ok().flatten()),
         )
     });
-    // Fonts and `background-image`s come from the sheets as the document
-    // loaded them (a dynamic link's are not fetched — 3c).
-    let stylesheets: Vec<String> = link_sheets
-        .iter()
-        .map(resource::LinkSheet::scoped)
-        .collect();
+    // `background-image`s come from the sheets as the document loaded them (a
+    // dynamic link's are not fetched — 3c), and so do the first fonts.
+    let (link_sheets, stylesheets): (Vec<_>, Vec<_>) = link_sheets
+        .into_iter()
+        .map(|sheet| {
+            let parsed = css::parse(&sheet.scoped()).unwrap_or_default();
+            (sheet, parsed)
+        })
+        .unzip();
     let image_urls =
         resource::image_urls_to_load(&document, &stylesheets, &final_url, &options.viewport);
-    let (font_data, images) = std::thread::scope(|scope| {
+    let link_sheets: Vec<_> = link_sheets.into_iter().zip(stylesheets).collect();
+    let ((font_data, font_files), images) = std::thread::scope(|scope| {
         let images = (!options.defer_images).then(|| {
             scope.spawn(|| {
                 profile::time_block("navigation::load_images", || {
@@ -346,7 +359,17 @@ pub(crate) fn document_from_html(
             })
         });
         let font_data = profile::time_block("navigation::load_fonts", || {
-            resource::load_fonts(&stylesheets, &final_url)
+            if options.skip_fonts {
+                return Default::default();
+            }
+            let machine = !options.skip_local_fonts;
+            fonts::load_page_fonts(
+                &document,
+                &link_sheets,
+                &final_url,
+                &options.viewport,
+                machine,
+            )
         });
         (
             font_data,
@@ -370,10 +393,11 @@ pub(crate) fn document_from_html(
         stylesheet: String::new(),
         link_sheets: link_sheets
             .into_iter()
-            .map(|sheet| (sheet.url.to_string(), sheet.css))
+            .map(|(sheet, _)| (sheet.url.to_string(), sheet.css))
             .collect(),
         images,
         font_data,
+        font_files,
         external_scripts,
         final_url,
         favicon,

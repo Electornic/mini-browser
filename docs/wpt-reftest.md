@@ -394,6 +394,12 @@ scripts/wpt-canvas.sh update <라벨>      # → scripts/wpt-canvas-expectations
 
 캔버스 시험(`wpt-canvas.sh`)은 그대로다: `text` 51/110. 시험 글꼴이 `<style>` 안의 `@font-face` 라 아직 안 받는다(5단계). 기대 결과보다 2개 적은 것(`2d.pattern.image.zeroheight`·`zerowidth`)은 이 고침 전의 main(`4fec2f7`)에서도 같다.
 
+## 글꼴 파일 — `font-fetch` (2026-12-23, 클라우드 리눅스)
+
+`<style>` 안의 `@font-face` 도 받는다([font-family.md](font-family.md) 5단계). reftest 는 1,354 그대로다(시험 글꼴이 거의 다 링크된 시트에 있다).
+
+캔버스는 907 → **933**(81.7%), 모두 `text`(51 → 77/110)이고 새로 깨짐 0. 위의 2개(`2d.pattern.image.zeroheight`·`zerowidth`)는 이 기계에서 전처럼 실패해서 931 로 나온다. 기대 결과에는 PASS 로 둔다.
+
 ## 못 한 것·알아 둘 것
 
 - **기기마다 숫자가 다를 수 있다.** 출발선은 클라우드 리눅스(시스템 글꼴이 MacBook 과 다름)에서 잰 것이다. 테스트와 정답을 같은 기계에서 그리니 판정 영향은 작겠지만, MacBook 에서 처음 돌리면 `~`/`+`/`-` 가 조금 나올 수 있다 — 그러면 MacBook 에서 `update` 로 다시 잡는다.
