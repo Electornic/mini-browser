@@ -1447,7 +1447,6 @@ fn a_question_that_cannot_go_out_any_more_is_not_asked() {
     for next in [
         "<button onclick=\"document.getElementById('box').innerHTML = '<p>Step 2</p>'\">Next</button>",
         "<button onclick=\"document.getElementById('w').src = '/next'\">Next</button>",
-        "<a href='intent://open'>Next</a>",
     ] {
         let site = site(format!(
             "<html><body>{SEND}<div id=box><iframe id=w name=w src='/in'></iframe>\
@@ -1545,20 +1544,52 @@ fn a_call_while_a_page_is_on_its_way_is_told() {
 }
 
 #[test]
-fn a_link_out_of_the_browser_leaves_no_question() {
-    // (These links show an error page here, in the turn of the submission.)
-    for link in ["tel:0212345678", "intent://x", "mailto:a@b.c"] {
-        let site = site(format!(
-            "<html><body>{SEND}<iframe name=w src='/in'></iframe>\
-             <form id=s method=post action='/log' target=w></form>\
-             <a href='{link}' onclick=\"send('s')\">Call</a></body></html>"
-        ));
+fn a_link_that_cannot_open_changes_nothing() {
+    let (submit, log) = (
+        "<form id=f method=post action='/login'><button>Go</button></form>",
+        "<iframe name=w src='/in'></iframe><form id=s method=post action='/log' target=w></form>",
+    );
+    for link in ["javascript:void(0)", "tel:0212345678", "kakaotalk://open"] {
+        let link = format!("<a id=a href='{link}'>x</a>");
+        for (home, asked) in [
+            // The agent's submit, whichever of the two comes first.
+            (
+                submit.replace("<form", "<form onsubmit='press()'"),
+                "/login",
+            ),
+            (
+                submit.replace("<form", "<form onsubmit='setTimeout(press, 0)'"),
+                "/login",
+            ),
+            (
+                submit.replace("<button", "<button onclick='press()'"),
+                "/login",
+            ),
+            // The agent's own link, and what counts its presses.
+            (
+                format!("{log}<button onclick=\"send('s'); press()\">Go</button>"),
+                "/log",
+            ),
+        ] {
+            let site = site(format!(
+                "<html><body>{SEND}{link}{home}<script>function press() {{\
+                 document.getElementById('a').click(); }}</script></body></html>"
+            ));
+            let mut worker = open(&site, None, false);
+            let mut reply = click(&mut worker, "\"Go\"");
+            let asked = format!("POST {asked}");
+            assert_eq!(card(&mut worker, &site), asked, "{link} {home}");
+            worker.answer(Answer::Approve);
+            let said = text(reply.try_recv().unwrap());
+            assert!(said.starts_with("ok"), "{link} {home}: {said}");
+            assert_eq!(site.posts().len(), 1, "{link} {home}");
+        }
+        // On its own: the page is still there, and the agent hears of it.
+        let site = site(format!("<html><body>{link}</body></html>"));
         let mut worker = open(&site, None, false);
-        let mut reply = click(&mut worker, "\"Call\"");
-        assert_eq!(card(&mut worker, &site), "", "{link}");
-        let said = text(reply.try_recv().unwrap());
+        let said = text(click(&mut worker, "\"x\"").try_recv().unwrap());
         assert!(
-            said.contains("dialog: not sent") && said.contains("/log"),
+            said.contains("link failed: `") && said.contains("\"x\""),
             "{link}: {said}"
         );
     }

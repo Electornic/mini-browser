@@ -178,10 +178,19 @@ impl BrowserState {
             Ok(url) => Some(url),
             Err(error) => {
                 eprintln!("{error}");
-                // (A frame stays as it is, and so does a page that leaves.)
-                if !self.is_embedded() && self.pending_navigation.is_none() {
-                    self.show_error_page(error_title, &error);
-                }
+                // `javascript:`, `tel:`, an app's scheme …: as in a browser
+                // the page stays, and with it whatever else it is up to.
+                // (Only the scheme is told: the rest may hold what was typed.)
+                let scheme = href.split_once(':').map(|(scheme, _)| scheme.trim());
+                let what = match scheme {
+                    Some(scheme) if scheme.len() < 40 && !scheme.contains(['/', '?', '#']) => {
+                        format!("`{scheme}:` addresses don't open here")
+                    }
+                    _ => "not an address that opens here".into(),
+                };
+                self.js
+                    .report_console_error(format!("{error_title}: {what}"));
+                self.set_status(error_title, crate::palette::Tone::Stop);
                 None
             }
         }

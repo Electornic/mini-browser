@@ -876,7 +876,6 @@ impl BrowserState {
         // press/release cycle naturally produces two cache misses.
         let active = input.left_mouse_held && self.hovered_node.is_some();
         let document_view = self.build_or_reuse_view(viewport_width, viewport_height, active);
-        let document = self.document_generation();
 
         // Compute the deepest layout-box hit once: `path` feeds the next
         // frame's :hover/:focus styling, `node_id` feeds the click dispatch
@@ -967,13 +966,6 @@ impl BrowserState {
         // The frame's one drain (after input, timers and rAF).
         self.drain_activation_queue();
         self.run_frame_navigations();
-        // A link that goes nowhere put an error page in this one's place,
-        // and with it its fonts: the view above can't be painted any more.
-        if self.document_generation() != document {
-            let view = self.build_or_reuse_view(viewport_width, viewport_height, false);
-            self.push_scroll_to_js(&view, viewport_width, viewport_height);
-            return (view, None);
-        }
         let links = view::scrolled_links(
             &document_view.links,
             &document_view.scrolls,
