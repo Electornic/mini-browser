@@ -49,7 +49,14 @@ pub fn faces(css: &str, sheet: Sheet) -> Vec<Face> {
         family: rule.face.family.clone(),
         sheet,
         asked: rule.sources.iter().find_map(|source| match source {
-            FontSource::Url { url, .. } if source.is_readable() => Some(url.clone()),
+            FontSource::Url { url, .. } if source.is_readable() => {
+                // Not the whole file, for one that is in the address.
+                Some(if css::is_data_url(url) {
+                    "data:".into()
+                } else {
+                    url.clone()
+                })
+            }
             _ => None,
         }),
         sources: rule.sources.iter().map(kind).collect(),

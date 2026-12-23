@@ -431,7 +431,9 @@ fn page_in(family: &str, head: &str) -> Vec<u8> {
 #[test]
 fn a_font_file_is_where_its_sheet_says() {
     let _turn = turn();
-    let sheet = "@font-face{font-family:A;src:url(../fonts/a.ttf?v=4.7#x)}\
+    // With a byte order mark, as some editors write it.
+    let sheet = "\u{feff}@charset 'utf-8';\
+        @font-face{font-family:A;src:url(../fonts/a.ttf?v=4.7#x)}\
         @font-face{font-family:B;src:url(b)}\
         @media print{@font-face{font-family:P;src:url(print.ttf)}}";
     let inline = "<link rel=stylesheet href=/static/css/s.css><style>\
