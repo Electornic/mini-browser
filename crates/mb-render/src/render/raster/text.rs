@@ -401,10 +401,11 @@ fn breaks_of_ours(text: &str) -> Vec<usize> {
         .collect();
     if !text.is_ascii() {
         let mut before = None;
-        let mut chars = text.char_indices().peekable();
-        while let Some((at, c)) = chars.next() {
-            let next = chars.peek().map(|(_, next)| *next);
-            if before.is_some_and(|before| starts_a_syllable(before, c, next)) {
+        for (at, c) in text.char_indices() {
+            let after = &text[at + c.len_utf8()..];
+            if before.is_some_and(|before| {
+                starts_a_syllable(before, c, after) || is_beside_a_wide_bracket(before, c)
+            }) {
                 places.push(at);
             }
             before = Some(c);
@@ -414,30 +415,65 @@ fn breaks_of_ours(text: &str) -> Vec<usize> {
     places
 }
 
+/// Whether `c` is an opening bracket of Chinese or Japanese text after a
+/// letter or digit (`iPhone（256GB）`): UAX #14 LB30 keeps only the narrow ones
+/// to what is before them, the shaper all.
+fn is_beside_a_wide_bracket(before: char, c: char) -> bool {
+    before.is_alphanumeric()
+        && matches!(
+            c,
+            '〈' | '《'
+                | '「'
+                | '『'
+                | '【'
+                | '〔'
+                | '〖'
+                | '〘'
+                | '〚'
+                | '〝'
+                | '（'
+                | '［'
+                | '｛'
+                | '｟'
+                | '｢'
+        )
+}
+
 /// Whether a syllable starts at `c` in the middle of a Thai, Lao, Khmer or
 /// Burmese text. They have no spaces between words, and the shaper no
 /// dictionary to find them (UAX #14, class SA): it takes a whole clause for
-/// a word. A row may end at any syllable, about: never inside a cluster.
-fn starts_a_syllable(before: char, c: char, next: Option<char>) -> bool {
+/// a word. A row may end at any syllable, about: never inside a cluster, nor
+/// before a letter that a mark in its cluster (`after`) makes the end of one.
+fn starts_a_syllable(before: char, c: char, after: &str) -> bool {
     let (before, c) = (u32::from(before), u32::from(c));
-    let next = next.map_or(0, u32::from);
+    let mut after = after.chars().map(u32::from);
     match c {
         // Lao is laid out as Thai is. A vowel written first holds on to its
         // consonant, one that isn't said to what is before it.
         0x0E01..=0x0EFF => {
             let place = |c: u32| c & 0x7F;
+            let is_same = |other: u32| other & !0x7F == c & !0x7F;
+            let mut marks = after.take_while(|c| {
+                matches!(c & 0x7F, 0x31 | 0x34..=0x3C | 0x47..=0x4E) && is_same(*c)
+            });
             matches!(place(c), 0x01..=0x2E | 0x40..=0x44 | 0x5C..=0x5F)
-                && before & !0x7F == c & !0x7F
+                && is_same(before)
                 && !matches!(place(before), 0x40..=0x44)
-                && !(next & !0x7F == c & !0x7F && place(next) == 0x4C)
+                && !marks.any(|mark| place(mark) == 0x4C)
         }
-        // A consonant under another (coeng).
-        0x1780..=0x17B3 => matches!(before, 0x1780..=0x17FF) && before != 0x17D2,
-        // One under another (virama) or at the end of a syllable (asat).
+        // A consonant under another (coeng), at the end of a syllable
+        // (bantoc) or not said (toandakhiat).
+        0x1780..=0x17B3 => {
+            matches!(before, 0x1780..=0x17FF)
+                && before != 0x17D2
+                && !matches!(after.next(), Some(0x17CB | 0x17CD))
+        }
+        // One under another (virama) or at the end of a syllable (asat, the
+        // dot below before it or not).
         0x1000..=0x102A | 0x103F | 0x1050..=0x1055 => {
             matches!(before, 0x1000..=0x109F)
                 && before != 0x1039
-                && !matches!(next, 0x1039 | 0x103A)
+                && !matches!(after.find(|mark| *mark != 0x1037), Some(0x1039 | 0x103A))
         }
         _ => false,
     }

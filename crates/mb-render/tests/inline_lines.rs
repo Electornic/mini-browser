@@ -3244,12 +3244,36 @@ fn a_column_needs_the_widest_item_of_what_wraps_in_it() {
     }
 }
 
+/// A line ends before a wide opening bracket, after a Latin letter too (UAX
+/// #14 LB30).
+#[test]
+fn a_line_ends_before_a_wide_bracket() {
+    for (text, bracket) in [
+        ("iPhone15ProMax（256GB）", '（'),
+        ("Twenty「TwentyFive」", '「'),
+    ] {
+        let narrow = text.replace(bracket, "(");
+        let html = format!("<div style=\"width: 130px\">{text}</div>");
+        for layout in both_ways(&html, "") {
+            let rows = texts(&layout);
+            assert!(
+                rows.iter().any(|(row, _)| row.starts_with(bracket)),
+                "{rows:?}"
+            );
+        }
+        let html = format!("<div style=\"width: 130px\">{narrow}</div>");
+        for layout in both_ways(&html, "") {
+            assert!(!texts(&layout).iter().any(|(row, _)| row.starts_with('(')));
+        }
+    }
+}
+
 /// Thai, Lao, Khmer and Burmese have no spaces between words: a row ends at
 /// any syllable of theirs, never before a mark or a letter under another.
 #[test]
 fn text_without_spaces_between_words_wraps_at_its_syllables() {
     for text in [
-        "มนุษย์ทั้งหลายเกิดมามีอิสระและเสมอภาคกันในเกียรติศักดิ์",
+        "มนุษย์ทั้งหลายเกิดมามีอิสระและเสมอภาคกันในเกียรติศักดิ์สิทธิ์",
         "ມະນຸດທຸກຄົນເກີດມາມີກຽດສັກສີ",
         "មនុស្សទាំងអស់កើតមកមានសេរីភាពនិងភាពស្មើៗគ្នា",
         "လူတိုင်းသည်တူညီလွတ်လပ်သောဂုဏ်သိက္ခာဖြင့်",
@@ -3265,6 +3289,11 @@ fn text_without_spaces_between_words_wraps_at_its_syllables() {
             for (row, rect) in rows {
                 assert!(right(*rect) <= 160.01, "{row}");
                 let first = row.chars().next().unwrap();
+                // Nor with a letter that ends a syllable or isn't said.
+                for end in ["ธิ์", "ក៍", "ស់", "ង့်", "ည့်", "င်း"]
+                {
+                    assert!(!row.starts_with(end), "{row}");
+                }
                 assert!(
                     !matches!(first, '\u{e30}'..='\u{e3a}' | '\u{e45}'..='\u{e4e}' | '\u{eb0}'..='\u{ebc}' | '\u{ec8}'..='\u{ecd}' | '\u{17b4}'..='\u{17d3}' | '\u{102b}'..='\u{103e}'),
                     "{row}"
