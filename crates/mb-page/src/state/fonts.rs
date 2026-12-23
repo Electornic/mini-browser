@@ -1,7 +1,7 @@
 // Whose fonts are installed. The font system is one for the process
 // (`mb_render::font_system`), so a page puts its own in before anything of
-// it is measured: when its document lands, before its scripts, and again on
-// any frame that finds another page's there.
+// it is measured: when its document lands, before its scripts, and at the
+// start of any frame that finds another page's there.
 
 use mb_render::font_system::{font_set_key, install_font_set};
 

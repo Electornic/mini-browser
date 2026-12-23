@@ -392,7 +392,7 @@ note: your click opened this page in a new tab (t3); t1 is still open
 
 | PR | 같은 자리 | 어떻게 |
 |---|---|---|
-| 글꼴 #74 와 고침 1–3단계 | `main.rs` `last_font_count`, `browser.rs` `sync_fonts`, 페이지 번호 | 글꼴 3단계의 "페이지 번호"는 탭 번호가 아니라 **문서 번호**에 묶는 편이 낫다. 한 탭에서 페이지를 옮길 때도 맞다 |
+| 글꼴 #74 와 고침 1–3단계(1단계 됨) | `state/fonts.rs` `sync_fonts`(부르는 곳: `restore_entry`·`run_frame`), `font_system.rs` `install_font_set`, 페이지 번호 | 글꼴 3단계의 "페이지 번호"는 탭 번호가 아니라 **문서 번호**에 묶는 편이 낫다. 한 탭에서 페이지를 옮길 때도 맞다 |
 
 ## 11. 위험과 아직 모르는 것
 

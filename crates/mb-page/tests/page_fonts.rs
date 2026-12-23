@@ -4,8 +4,10 @@
 use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
+use mb_page::chrome::CHROME_HEIGHT;
 use mb_page::input::WindowInput;
 use mb_page::palette::Tone;
+use mb_page::render::DisplayCommand;
 use mb_page::state::{BrowserState, HistoryEntry, install_fonts};
 
 /// One glyph, U+FBEE5, a whole em wide (also in `canvas_text.rs`).
@@ -124,10 +126,46 @@ fn a_view_measured_with_other_fonts_is_not_reused() {
         "40"
     );
 
+    // Its scripts come before its layout in a frame.
+    read(
+        &mut one,
+        "requestAnimationFrame(function () { early = x.measureText('\u{fbee5}').width; })",
+    );
+    other.commit_navigation(page(vec![font(2)]));
+    assert_eq!(widths(&mut one), "40,40");
+
     // One that installs none is measured with whatever is there.
     let mut without = browser(false);
     without.commit_navigation(page(vec![font(2)]));
     assert_eq!(widths(&mut without), "40,40");
     install_fonts(&[font(2)]);
     assert_eq!(widths(&mut without), "40,80");
+}
+
+#[test]
+fn a_link_that_goes_nowhere_shows_its_error_page_in_the_same_frame() {
+    // The error page's fonts are in by the end of that frame: the page the
+    // link was on can't be painted with them.
+    let _turn = turn();
+    let mut browser = browser(true);
+    let mut entry = page(vec![font(1)]);
+    entry.document_html = "<body style='margin:0'><a href='nowhere://' \
+        style='font-size:40px'>\u{fbee5}</a></body>"
+        .into();
+    entry.current_url = mb_page::net::Url::parse("http://127.0.0.1:9/").ok();
+    browser.commit_navigation(entry);
+    let mut shown = |pressed| {
+        let input = WindowInput {
+            mouse_position: Some((20.0, CHROME_HEIGHT + 20.0)),
+            left_mouse_pressed: pressed,
+            left_mouse_held: pressed,
+            ..WindowInput::default()
+        };
+        let commands = browser.display_list(800, 600, &input);
+        let glyph =
+            |c: &DisplayCommand| matches!(c, DisplayCommand::Text(t) if t.text == "\u{fbee5}");
+        (commands.iter().any(glyph), browser.current_url.is_some())
+    };
+    assert_eq!(shown(true), (true, true));
+    assert_eq!(shown(false), (false, false));
 }

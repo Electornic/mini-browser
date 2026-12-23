@@ -143,8 +143,8 @@ impl BrowserState {
     //     them and forces a rebuild on that frame only. Checked / disabled
     //     state is attributes, so a toggle bumps `revision` instead.
     //   - The installed fonts are one set for the process, so another
-    //     browser's page can replace them between two frames: `sync_fonts`
-    //     puts this page's back, and a view measured with others goes.
+    //     browser's page can replace them between two frames: a view
+    //     measured with others than are in now goes.
     //   - `current_url`, `images`, and `font_data` change exclusively at
     //     install time, so `cached_view = None` in `install_document` covers
     //     them implicitly without a per-field comparison.
@@ -163,7 +163,6 @@ impl BrowserState {
         viewport_height: usize,
         active: bool,
     ) -> Rc<DocumentView> {
-        self.sync_fonts();
         let fonts = fonts_key();
         // Not even a part of it: a partial layout keeps the old widths.
         if self.cached_view.as_ref().is_some_and(|c| c.fonts != fonts) {
