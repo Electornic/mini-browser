@@ -500,11 +500,24 @@ fn outer_min_of(node: &StyledNode, content_min: impl Fn(&StyledNode) -> f32) -> 
         Some(width) if super::table::is_table_container(node) => width.max(content_min(node)),
         Some(width) => width,
         None if is_replaced(node) => natural_width(node).unwrap_or(0.0),
-        None => content_min(node),
+        None => content_min(node).max(width_of_its_own(node)),
     };
     let content = limited(node, content);
     let (left, right) = edges(node);
     left + content + right
+}
+
+/// The content width of a box that is `max-content` wide, or as its ratio
+/// makes it of its px height, however narrow what is in it gets. Else 0.
+fn width_of_its_own(node: &StyledNode) -> f32 {
+    if matches!(node.value("width"), Some(Value::Keyword(keyword)) if keyword == "max-content") {
+        return super::inline::inline_block_shrink_to_fit_width(node, super::MAX_CONTENT_WIDTH);
+    }
+    match node.value("height") {
+        Some(Value::Length(_, Unit::Px)) => super::properties::ratio_content_width(node, 0.0),
+        _ => None,
+    }
+    .unwrap_or(0.0)
 }
 
 /// [`outer_min`] of what is on a line. The width of a plain inline doesn't

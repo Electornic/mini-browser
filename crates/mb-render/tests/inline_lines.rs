@@ -3155,6 +3155,61 @@ fn a_picture_with_a_limit_keeps_its_width_beside_long_text() {
     }
 }
 
+/// The row in a box with its own width is not as wide as its content, wherever
+/// that box is: its items are as wide as without what is around it.
+#[test]
+fn a_centred_box_of_its_own_width_lays_its_rows_out_as_any_other() {
+    let row = "<div style=\"width: 320px\"><div style=\"display: flex; gap: 12px\"><div id=a style=\"max-width: 140px\">Acme Corporation International Holdings</div><div id=b><div>Order received and being prepared for delivery to your address</div><div>now</div></div></div></div>";
+    let alone = rects(&lay_out(row, ""), "a")[0].width;
+    for (shell, main) in [
+        (
+            "display: flex; flex-direction: column; align-items: center",
+            "width: 100%",
+        ),
+        ("display: flex; flex-direction: column", "margin: 0 auto"),
+        ("display: grid", "margin: 0 auto"),
+    ] {
+        let html = format!("<div style=\"{shell}\"><div style=\"{main}\">{row}</div></div>");
+        let layout = lay_out(&html, "");
+        assert!(close(rects(&layout, "a")[0].width, alone), "{html}");
+    }
+}
+
+/// A column that wraps is as wide as its rows with their items within their
+/// limits (css-flexbox §9.4).
+#[test]
+fn a_wrapping_column_counts_its_rows_within_their_limits() {
+    let rows = "<div style=\"display: flex\"><div style=\"max-width: 100px; white-space: nowrap; overflow: hidden\">Acme Corporation International Holdings</div><div>3%</div></div>".repeat(3);
+    let html = format!(
+        "<div style=\"width: 400px\"><div style=\"display: flex; flex-flow: column wrap; height: 60px\">{rows}<div id=a>Last</div></div></div>"
+    );
+    let x = |html: &str| rects(&lay_out(html, ""), "a")[0].x;
+    assert!(close(x(&html), x(&html.replace("max-width", "width"))));
+}
+
+/// What is as wide as its text on one line, or as its height says, keeps its
+/// column that wide (css-flexbox §4.5).
+#[test]
+fn a_column_holds_what_does_not_get_narrower() {
+    let tags = "<div style=\"display: flex; flex-wrap: wrap; max-width: 400px\"><div>Tag</div><div>New</div></div>";
+    for wide in [
+        "<h3 id=w style=\"width: max-content\">Winter sale starts today</h3>",
+        "<div id=w style=\"height: 120px; aspect-ratio: 16/9\"></div>",
+    ] {
+        for around in [
+            "display: flex",
+            "display: grid; grid-template-columns: 1fr 1fr",
+        ] {
+            let html = format!(
+                "<div style=\"width: 300px; {around}\"><div id=a style=\"flex: 1\">{wide}{tags}</div><p id=b style=\"flex: 1\">Some words</p></div>"
+            );
+            let layout = lay_out(&html, "");
+            let (w, b) = (rects(&layout, "w")[0], rects(&layout, "b")[0]);
+            assert!(w.width > 160.0 && right(w) <= b.x + 0.01, "{html}");
+        }
+    }
+}
+
 /// A field in a row that wraps needs its own width, not the one it has here
 /// by default.
 #[test]

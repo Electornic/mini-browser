@@ -1387,16 +1387,26 @@ impl Drop for RestoreInGrid {
 }
 
 /// Whether taffy makes `child` as wide as its content, not as its container:
-/// an item of a column or a grid that isn't stretched.
-fn fits_its_content(container: &StyledNode, child: &StyledNode) -> bool {
+/// an item of a column or a grid that isn't stretched, or one that is as wide
+/// as a container that is so itself (`is_fitted`).
+fn fits_its_content(container: &StyledNode, child: &StyledNode, is_fitted: bool) -> bool {
+    if super::has_content_keyword_width(child) {
+        return true;
+    }
+    let is_grid = display_value(container) == Display::Grid;
+    let inherits = is_fitted && !is_grid && !is_row_flex(container);
+    // A width that it says itself is known where a percentage in it is.
+    if let Some(width) = length_like(child, "width") {
+        return inherits && width.has_percent();
+    }
     let is_column = super::flex::is_column_flex(container);
     let stretches = |align: Option<AlignItems>| align.is_none_or(|it| it == AlignItems::STRETCH);
     let aligned = || !stretches(align_self_value(child).or_else(|| align_items_value(container)));
     let is_auto = |name: &str| keyword(child.value(name)) == Some("auto");
-    super::has_content_keyword_width(child)
-        || is_column && aligned()
-        || (is_column || display_value(container) == Display::Grid)
-            && (is_auto("margin-left") || is_auto("margin-right"))
+    // (A column that wraps looks for how wide its lines are first.)
+    inherits
+        || is_column && (super::flex::wraps(container) || aligned())
+        || (is_column || is_grid) && (is_auto("margin-left") || is_auto("margin-right"))
 }
 
 /// `in_flow`: `node` is a child of a native block container (a block-flow
@@ -1438,8 +1448,7 @@ fn build_taffy_node(
                 BlockChild::Single(i) => {
                     let child = &node.children[i];
                     let wraps = LIMITED_WRAPS.get();
-                    let is_column = display_value(node) != Display::Grid && !is_row_flex(node);
-                    IS_FITTED.set(is_fitted && is_column || fits_its_content(node, child));
+                    IS_FITTED.set(fits_its_content(node, child, is_fitted));
                     let id = with_containing_block_height(children_height, || {
                         super::reuse::below(node, || build_taffy_node(tree, child, block_flow))
                     })?;
