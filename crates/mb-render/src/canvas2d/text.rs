@@ -16,7 +16,7 @@ use super::CanvasStore;
 use super::PaintSlot;
 use super::path::{CanvasPath, Matrix, joined};
 use super::picture::{Rect4, Source, place};
-use crate::css::{self, Unit, Value};
+use crate::css::{self, Unit, Value, properties::GENERIC_FAMILIES};
 use crate::dom::NodeId;
 use crate::font_system::{
     fonts_key, hold, one_paragraph, right_to_left, shared_font_system, shared_swash_cache,
@@ -42,17 +42,6 @@ impl Default for Font {
         }
     }
 }
-
-/// Read back in lower case.
-const GENERIC_FAMILIES: [&str; 7] = [
-    "serif",
-    "sans-serif",
-    "monospace",
-    "cursive",
-    "fantasy",
-    "system-ui",
-    "math",
-];
 
 /// The largest `font-size` a canvas shapes at; a bigger one is this one
 /// scaled up.
@@ -114,6 +103,7 @@ impl Font {
         }
         let named = families.iter().map(|family| {
             let lower = family.to_ascii_lowercase();
+            // Read back in lower case.
             if GENERIC_FAMILIES.contains(&lower.as_str()) {
                 return lower;
             }

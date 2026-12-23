@@ -123,7 +123,7 @@ pub struct BrowserState {
     // every `install_document`).
     inline_style_revision: Option<u64>,
     pub images: HashMap<String, resource::LoadedImage>,
-    pub font_data: Vec<Vec<u8>>,
+    pub font_data: Vec<PageFont>,
     // `fonts.rs`: whether `font_data` is installed, and its key once made.
     system_fonts: bool,
     font_set: Option<u64>,
@@ -401,7 +401,7 @@ pub struct HistoryEntry {
     pub document_html: String,
     pub stylesheet: String,
     pub images: HashMap<String, resource::LoadedImage>,
-    pub font_data: Vec<Vec<u8>>,
+    pub font_data: Vec<PageFont>,
     pub external_scripts: HashMap<String, String>,
     pub current_url: Option<net::Url>,
     pub status_text: String,
@@ -425,7 +425,7 @@ impl BrowserState {
         document_html: String,
         stylesheet: String,
         images: HashMap<String, resource::LoadedImage>,
-        font_data: Vec<Vec<u8>>,
+        font_data: Vec<PageFont>,
         external_scripts: HashMap<String, String>,
         current_url: Option<net::Url>,
         status_text: impl Into<String>,
@@ -1301,8 +1301,8 @@ const CARET_BLINK_MS: u64 = 500;
 // Font system now lives in `mb-render::font_system`; re-export the public
 // helpers so `state::install_fonts` etc. remain valid call sites.
 pub use mb_render::font_system::{
-    font_file_families, install_fonts, shared_font_system, shared_swash_cache, system_face_names,
-    system_families,
+    PageFont, font_file_families, install_fonts, shared_font_system, shared_swash_cache,
+    system_face_names, system_families,
 };
 
 #[cfg(test)]

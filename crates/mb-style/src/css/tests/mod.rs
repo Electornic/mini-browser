@@ -7,6 +7,7 @@ use super::{
 mod colors;
 mod colors_units;
 mod content_gradients_position;
+mod font_face;
 mod grid;
 mod grid_tracks;
 mod important;
