@@ -27,7 +27,7 @@ mod tabs;
 
 pub use ime::ImeRequest;
 pub use session::Session;
-pub use tabs::Tabs;
+pub use tabs::{MAX_TABS, Routed, TabOwner, Tabs};
 
 use std::{cell::RefCell, collections::HashMap, env, rc::Rc, sync::Arc, sync::mpsc};
 
@@ -47,7 +47,8 @@ use forms::{build_form_submit_url, encode_form_body, node_id_for_dom_path};
 pub(crate) use forms::{collect_form_data, selected_option_value};
 mod boot;
 pub use boot::{
-    StartOptions, initial_state, initial_state_with, load_initial_state, start_page, start_state,
+    StartOptions, initial_state, initial_state_with, load_initial_state, new_tab, start_page,
+    start_state,
 };
 pub use editing::{is_text_field, page_step};
 pub(crate) use scripts::{
@@ -60,6 +61,7 @@ use crate::{
     css, dom,
     dom::{NodeId, NodeType},
     html, input, js, layout, net, profile, render, resource, style,
+    tab_strip::TabStrip,
     view::{
         self as view, DocumentView, caret_commands_for_focused_input, link_decoration_commands,
     },
@@ -154,6 +156,12 @@ pub struct BrowserState {
     /// What the embedder adds to the chrome (an agent window's pill slot,
     /// tab marker, ⋮ pressed). `mb-shell` leaves it at the default.
     pub chrome_extras: ChromeExtras,
+    /// The window's tabs, for a page in front of a window that has them
+    /// (`Tabs`): the chrome draws them instead of its one tab. This page's
+    /// own label in it is read when it is drawn.
+    pub(super) tab_strip: Option<TabStrip>,
+    /// Whose tab it is.
+    owner: TabOwner,
     pub scroll_offset: f32,
 
     // History stores whole snapshots so back/forward can restore instantly without refetching.
@@ -538,6 +546,8 @@ impl BrowserState {
             status_text,
             status_color,
             chrome_extras: ChromeExtras::default(),
+            tab_strip: None,
+            owner: TabOwner::default(),
             scroll_offset: 0.0,
             back_stack: Vec::new(),
             forward_stack: Vec::new(),
@@ -1214,8 +1224,9 @@ impl BrowserState {
     /// person's only when it was queued while an event a person's press,
     /// release or key caused was being dispatched; anything a timer, rAF, a
     /// top-level script, a passing pointer or the agent caused is the
-    /// agent's (`from_agent`). A submit handler can queue more, so a few
-    /// rounds.
+    /// agent's (`from_agent`). In a person's own tab ([`TabOwner`]) it is
+    /// all the person's: no agent can be behind it. A submit handler can
+    /// queue more, so a few rounds.
     pub(super) fn drain_activation_queue(&mut self) {
         for _ in 0..8 {
             let queued = self.js.take_queued_actions();
@@ -1224,7 +1235,7 @@ impl BrowserState {
             }
             for item in queued {
                 let previous = self.input_from_agent;
-                self.input_from_agent = !item.from_person;
+                self.input_from_agent = !item.from_person && self.owner == TabOwner::Agent;
                 match item.action {
                     js::ActivationAction::Navigate { href, link } => {
                         let target = link.map(|link| self.target_of(link, None));
