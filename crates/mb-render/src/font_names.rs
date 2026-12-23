@@ -8,8 +8,8 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, LazyLock, Mutex};
 
 use cosmic_text::{
-    Attrs, AttrsList, BorrowedWithFontSystem, Buffer, Fallback, FamilyOwned, FontSystem,
-    LayoutGlyph, PlatformFallback, ShapeGlyph, ShapeLine, ShapeWord, Shaping,
+    Attrs, AttrsList, BorrowedWithFontSystem, Buffer, BufferLine, Fallback, FamilyOwned,
+    FontSystem, LayoutGlyph, PlatformFallback, ShapeGlyph, ShapeLine, ShapeWord, Shaping,
     fontdb::{FaceInfo, ID, Stretch, Style, Weight},
 };
 use mb_style::css::{FontFaceStyle, properties::GENERIC_FAMILIES};
@@ -109,6 +109,30 @@ pub type WantedFonts = Arc<Mutex<HashSet<Arc<str>>>>;
 /// The one of the page whose text is measured now.
 static WANTED: LazyLock<Mutex<WantedFonts>> = LazyLock::new(Mutex::default);
 
+/// Addresses of [`FontFile::Unasked`] fonts that some text has a character for.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Wants(Option<Arc<[Arc<str>]>>);
+
+impl Wants {
+    /// Put them on the list of the page whose text is measured now.
+    pub(crate) fn say(&self) {
+        if let Some(wants) = &self.0 {
+            let list = hold(&WANTED).clone();
+            hold(&list).extend(wants.iter().cloned());
+        }
+    }
+
+    pub(crate) fn and(self, more: Wants) -> Wants {
+        match (self.0, more.0) {
+            (Some(a), Some(b)) => {
+                let new = b.iter().filter(|url| !a.contains(url));
+                Wants(Some(a.iter().chain(new).cloned().collect()))
+            }
+            (a, b) => Wants(a.or(b)),
+        }
+    }
+}
+
 /// Put what the text needs from now on into `list`.
 pub fn want_fonts_into(list: &WantedFonts) {
     *hold(&WANTED) = list.clone();
@@ -176,16 +200,10 @@ pub(crate) struct Runs {
 }
 
 impl Runs {
-    /// Say which fonts the text could use that nobody has asked for. `true`:
-    /// there are some, so a later look at this text has to say it again and
-    /// what comes of it must not be kept for that.
-    pub(crate) fn want(&self) -> bool {
-        if self.wanted.is_empty() {
-            return false;
-        }
-        let list = hold(&WANTED).clone();
-        hold(&list).extend(self.wanted.iter().cloned());
-        true
+    /// The fonts the text could use that nobody has asked for. What is kept of
+    /// this text keeps them too, and says them again each time it is used.
+    pub(crate) fn wants(&self) -> Wants {
+        Wants((!self.wanted.is_empty()).then(|| self.wanted.as_slice().into()))
     }
 
     /// Whether the character at `at` of the `text` these are of would be in
@@ -211,8 +229,20 @@ impl Runs {
         own.starts[0].1 != self.starts[after - 1].1
     }
 
-    /// Give `buffer` the `text` these are of.
-    pub(crate) fn set_text(&self, buffer: &mut BorrowedWithFontSystem<'_, Buffer>, text: &str) {
+    /// Lay out the `text` these are of in `buffer`, and look at its rows: the
+    /// glyphs, the width, the baseline.
+    pub(crate) fn rows(
+        &self,
+        fonts: &mut FontSystem,
+        buffer: &mut Buffer,
+        text: &str,
+        row: impl FnMut(&[LayoutGlyph], f32, f32),
+    ) {
+        self.set_text(&mut buffer.borrow_with(fonts), text);
+        rows(fonts, buffer, row);
+    }
+
+    fn set_text(&self, buffer: &mut BorrowedWithFontSystem<'_, Buffer>, text: &str) {
         let first = self.starts[0].1.attrs();
         buffer.set_text(text, &first, Shaping::Advanced, None);
         if self.starts.len() == 1 {
@@ -272,6 +302,24 @@ fn in_choices(choices: &[Choice], text: &str) -> Runs {
     for (at, ch) in text.char_indices() {
         if ch == '\n' || ch == '\r' {
             line_start = starts.len();
+        }
+        // One before the first letter gives it its joined form.
+        if ch == ZWJ
+            && last == JoiningType::U
+            && let Some(letter) = first_joined(&text[at..])
+        {
+            last = JoiningType::D;
+            // It is one with the character before it, if that is no space, and
+            // the letter then stays with both.
+            let before = text[..at].chars().next_back();
+            if !matches!(before, None | Some(' ' | '\t' | '\n' | '\r')) {
+                continue;
+            }
+            let font = font_for(letter, None, choices, &mut wanted).unwrap_or(first);
+            if starts.last().is_none_or(|(_, last)| *last != font) {
+                starts.push((at, font));
+            }
+            continue;
         }
         let is_joined = joined(ch, &mut last);
         if joins(ch) && !starts.is_empty() {
@@ -359,18 +407,19 @@ fn syllable(text: &str) -> Option<char> {
     char::from_u32(0xac00 + (lead * 21 + vowel) * 28 + tail)
 }
 
-/// Lay out `buffer` and look at its rows: the glyphs, the width, the baseline.
 /// cosmic-text puts the parts of a word that are in different fonts from left
 /// to right, in a word that runs right to left too. There they are put in
 /// order before it looks where the rows end.
-pub(crate) fn rows(
-    buffer: &mut BorrowedWithFontSystem<'_, Buffer>,
+fn rows(
+    fonts: &mut FontSystem,
+    buffer: &mut Buffer,
     mut row: impl FnMut(&[LayoutGlyph], f32, f32),
 ) {
-    buffer.shape_until_scroll(true);
+    buffer.shape_until_scroll(fonts, true);
     let mut moved = Vec::new();
     for (at, line) in buffer.lines.iter().enumerate() {
-        if let Some(shape) = line.shape_opt().and_then(in_order) {
+        if let Some(mut shape) = line.shape_opt().and_then(in_order) {
+            set_tabs(fonts, line, &mut shape, buffer.tab_width());
             let (width, _) = buffer.size();
             let (size, wrap) = (buffer.metrics().font_size, buffer.wrap());
             let rows = shape.layout(size, width, wrap, None, None, buffer.hinting());
@@ -422,6 +471,42 @@ fn in_order(line: &ShapeLine) -> Option<ShapeLine> {
     Some(line)
 }
 
+/// Make the tabs of `line`, whose glyphs `shape` has in another order now, end
+/// at their stops, as cosmic-text does: every `width` spaces of their font.
+fn set_tabs(fonts: &mut FontSystem, line: &BufferLine, shape: &mut ShapeLine, width: u16) {
+    let mut spaces: HashMap<(ID, u16), f32> = HashMap::new();
+    let mut x = 0.0;
+    let words = shape.spans.iter_mut().flat_map(|span| &mut span.words);
+    for glyph in words.flat_map(|word| &mut word.glyphs) {
+        if line.text().get(glyph.start..glyph.end) == Some("\t") {
+            // (The glyph is that of a space, but is no longer as wide.)
+            let space = spaces
+                .entry((glyph.font_id, glyph.glyph_id))
+                .or_insert_with(|| {
+                    let attrs = AttrsList::new(&line.attrs_list().get_span(glyph.start));
+                    let space = ShapeLine::new(fonts, " ", &attrs, Shaping::Advanced, width);
+                    let glyphs = space.spans.iter().flat_map(|span| &span.words);
+                    glyphs.flat_map(|w| &w.glyphs).map(|g| g.x_advance).sum()
+                });
+            let stop = f32::from(width) * *space;
+            if stop > 0.0 {
+                glyph.x_advance = ((x / stop).floor() + 1.0) * stop - x;
+            }
+        }
+        x += glyph.x_advance;
+    }
+}
+
+const ZWJ: char = '\u{200d}';
+
+/// The letter that the [`ZWJ`] at the start of `text` joins to, if any.
+fn first_joined(text: &str) -> Option<char> {
+    // (There may be marks between, but no text has this many.)
+    let mut rest = text.chars().take(8);
+    let next = rest.find(|ch| *ch != ZWJ && ch.joining_type() != JoiningType::T)?;
+    (!matches!(next.joining_type(), JoiningType::U | JoiningType::L)).then_some(next)
+}
+
 /// Whether `ch` is written joined to the letter before it, as in Arabic.
 /// `last`: how that one joins; `ch` takes its place.
 fn joined(ch: char, last: &mut JoiningType) -> bool {
@@ -430,7 +515,7 @@ fn joined(ch: char, last: &mut JoiningType) -> bool {
     let kind = match ch.joining_type() {
         T => return matches!(last, D | L),
         // It joins such letters; in an emoji it has nothing to join.
-        D if ch == '\u{200d}' && *last == U => return false,
+        D if ch == ZWJ && *last == U => return false,
         kind => kind,
     };
     let before = std::mem::replace(last, kind);
@@ -890,6 +975,11 @@ mod tests {
         assert_eq!(starts("\u{633}\u{628} \u{628}"), [0, 4, 5]);
         assert_eq!(starts("\u{62f}\u{633}"), [0, 2]);
         assert_eq!(starts("\u{5e9}\u{5d0}\u{5e9}"), [0, 2, 4]);
+        // The joiner is with the letter it is for, if there is one.
+        assert_eq!(starts("\u{5e9} \u{200d}\u{633}\u{200d}"), [0, 2, 3]);
+        assert_eq!(starts("\u{200d}\u{633}"), [0]);
+        assert_eq!(starts("\u{5e9}\u{200d}\u{633}"), [0]);
+        assert_eq!(starts("\u{5e9}\u{200d}\u{5d0}"), [0, 5]);
     }
 
     #[test]
@@ -899,21 +989,21 @@ mod tests {
             family,
             weight: 400,
         });
-        // The rows of `text` in `width`, its characters in turns in the two
-        // fonts: which characters from left to right, and how wide.
-        let mut laid = |text: &str, width: Option<f32>| {
-            let starts = text.char_indices().zip(two.iter().cycle());
+        // The rows of `text` in `width`, each character in the one of the two
+        // fonts that `font` says: which characters from left to right, and how wide.
+        let mut laid = |text: &str, width: Option<f32>, font: &dyn Fn(usize, char) -> usize| {
+            let starts = text.char_indices().enumerate();
             let runs = Runs {
-                starts: starts.map(|((at, _), font)| (at, font.clone())).collect(),
+                starts: starts
+                    .map(|(k, (at, ch))| (at, two[font(k, ch)].clone()))
+                    .collect(),
                 wanted: Vec::new(),
                 cut: None,
             };
             let mut buffer = Buffer::new(&mut fonts, cosmic_text::Metrics::new(20.0, 24.0));
-            let mut buffer = buffer.borrow_with(&mut fonts);
             buffer.set_size(width, None);
-            runs.set_text(&mut buffer, text);
             let mut found = Vec::new();
-            rows(&mut buffer, |glyphs, width, baseline| {
+            runs.rows(&mut fonts, &mut buffer, text, |glyphs, width, baseline| {
                 let mut glyphs: Vec<_> = glyphs.iter().filter(|glyph| glyph.w > 0.0).collect();
                 glyphs.sort_by(|a, b| a.x.total_cmp(&b.x));
                 let starts: Vec<usize> = glyphs.iter().map(|glyph| glyph.start).collect();
@@ -924,17 +1014,29 @@ mod tests {
         let order = |rows: &[(Vec<usize>, f32, f32)]| {
             rows.iter().map(|row| row.0.clone()).collect::<Vec<_>>()
         };
+        let turns = |k: usize, _: char| k % 2;
         let word = "\u{5e9}\u{5dc}\u{5d5}\u{5dd}";
-        assert_eq!(order(&laid(word, None)), [[6, 4, 2, 0]]);
+        assert_eq!(order(&laid(word, None, &turns)), [[6, 4, 2, 0]]);
         // In a line that runs left to right, with a mark that has no width,
         // and next to a space that no line ends at.
-        assert_eq!(order(&laid(&format!("a{word}"), None)), [[0, 7, 5, 3, 1]]);
-        let marked = laid("\u{5e9}\u{5dc}.\u{200e}", None);
+        assert_eq!(
+            order(&laid(&format!("a{word}"), None, &turns)),
+            [[0, 7, 5, 3, 1]]
+        );
+        let marked = laid("\u{5e9}\u{5dc}.\u{200e}", None, &turns);
         assert_eq!(order(&marked), [[4, 2, 0]]);
-        let spaced = laid("\u{5e9}\u{a0}\u{5dc}", None);
+        let spaced = laid("\u{5e9}\u{a0}\u{5dc}", None, &turns);
         assert_eq!(order(&spaced), [[4, 2, 0]]);
+        // A tab ends at the same place after one letter and after four.
+        let tab = |ch| usize::from(ch == '\t');
+        let after = |word: &str| format!("{word}\t\u{5d1}");
+        let one = laid(&after("\u{5d0}"), None, &|_, ch| tab(ch));
+        let four = laid(&after("\u{5d0}\u{5d1}\u{5d2}\u{5d3}"), None, &|_, ch| {
+            tab(ch)
+        });
+        assert!((one[0].1 - four[0].1).abs() < 0.01, "{one:?} {four:?}");
         // A word that is too wide ends its rows where they are full.
-        let narrow = laid(&word.repeat(3), Some(40.0));
+        let narrow = laid(&word.repeat(3), Some(40.0), &turns);
         assert!(narrow.len() > 2);
         let mut next = 0;
         for (k, (row, width, baseline)) in narrow.iter().enumerate() {

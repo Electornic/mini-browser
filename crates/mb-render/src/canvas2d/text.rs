@@ -410,14 +410,14 @@ fn shape(text: &str, style: &TextStyle, rtl: bool, colors: &mut ColorGlyphs) -> 
         let family = style.font.family.as_deref();
         let runs = font_names::runs(fonts, family, style.font.weight, text);
         if want {
-            runs.want();
+            runs.wants().say();
         }
         let mut buffer = Buffer::new(fonts, Metrics::new(size, size * 1.2));
-        let mut buffer = buffer.borrow_with(fonts);
         buffer.set_size(None, None);
-        runs.set_text(&mut buffer, text);
         let mut glyphs = Vec::new();
-        font_names::rows(&mut buffer, |row, _, _| glyphs.extend_from_slice(row));
+        runs.rows(fonts, &mut buffer, text, |row, _, _| {
+            glyphs.extend_from_slice(row)
+        });
         glyphs
     };
     let letter = f64::from(style.letter_spacing.of(&style.font));
