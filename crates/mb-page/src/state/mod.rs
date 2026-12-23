@@ -300,8 +300,6 @@ pub struct BrowserState {
     /// Replay: only these become questions (`policy::loggable`), the rest is
     /// dropped as if nobody could be asked. `None`: any.
     pub asks_only: Option<Vec<String>>,
-    // What starts now is what the person just approved (`resolve_held`).
-    starting_approved: bool,
     // Dropped because no question could be put, since the agent layer last
     // asked (`take_unasked`): method and address, each once.
     unasked: Vec<String>,
@@ -587,7 +585,6 @@ impl BrowserState {
             held_navigation: None,
             can_ask: true,
             asks_only: None,
-            starting_approved: false,
             unasked: Vec::new(),
             frames,
             frame_patience: frames::MAX_WAIT,
@@ -1135,11 +1132,8 @@ impl BrowserState {
             if allowed {
                 self.forget_unasked(&action);
             }
-            self.policy_events.push(policy::PolicyEvent {
-                action,
-                decision,
-                approved_hop: false,
-            });
+            self.policy_events
+                .push(policy::PolicyEvent { action, decision });
         } else {
             self.forget_unasked(&action);
         }
@@ -1200,7 +1194,6 @@ impl BrowserState {
                 self.policy_events.push(policy::PolicyEvent {
                     action: held.action,
                     decision: policy::PolicyDecision::Blocked,
-                    approved_hop: false,
                 });
                 return true;
             }
@@ -1210,14 +1203,12 @@ impl BrowserState {
                 self.policy_events.push(policy::PolicyEvent {
                     action: held.action,
                     decision: policy::PolicyDecision::Denied { remembered: false },
-                    approved_hop: false,
                 });
                 return true;
             }
             self.forget_unasked(&held.action);
             let previous = self.input_from_agent;
             self.input_from_agent = true;
-            self.starting_approved = true;
             let started = if let Some(frame) = &held.frame {
                 self.renew_frame_patience();
                 self.load_in_frame(frame, held.request)
@@ -1229,7 +1220,6 @@ impl BrowserState {
                 true
             };
             self.input_from_agent = previous;
-            self.starting_approved = false;
             self.policy_events.push(policy::PolicyEvent {
                 action: held.action,
                 decision: if started {
@@ -1238,14 +1228,12 @@ impl BrowserState {
                     // Its frame is gone or shows something else by now.
                     policy::PolicyDecision::Denied { remembered: false }
                 },
-                approved_hop: false,
             });
         } else {
             self.agent_policy.record_denial(&held.action);
             self.policy_events.push(policy::PolicyEvent {
                 action: held.action,
                 decision: policy::PolicyDecision::Denied { remembered: false },
-                approved_hop: false,
             });
         }
         true
@@ -1262,7 +1250,6 @@ impl BrowserState {
         self.policy_events.push(policy::PolicyEvent {
             action: held.action,
             decision: policy::PolicyDecision::Blocked,
-            approved_hop: false,
         });
         true
     }

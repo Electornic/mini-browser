@@ -109,8 +109,6 @@ pub enum PolicyDecision {
 pub struct PolicyEvent {
     pub action: GatedAction,
     pub decision: PolicyDecision,
-    /// About a redirect of what a person approved on a card.
-    pub approved_hop: bool,
 }
 
 /// A site the person (or `--allow-origin`) names, as the `scheme://host[:port]`
@@ -186,8 +184,6 @@ pub struct HopGuard {
     /// The page the navigation started from; "cross-origin" is measured
     /// against it, not against the previous hop.
     pub origin_page: Option<Url>,
-    /// A person approved the navigation on a card.
-    pub approved: bool,
     pub events: Vec<PolicyEvent>,
 }
 
@@ -216,11 +212,7 @@ impl HopGuard {
         }
         let allowed = matches!(decision, PolicyDecision::Allowed | PolicyDecision::Approved);
         if decision != PolicyDecision::Allowed {
-            self.events.push(PolicyEvent {
-                action,
-                decision,
-                approved_hop: self.approved,
-            });
+            self.events.push(PolicyEvent { action, decision });
         }
         allowed
     }
@@ -392,7 +384,6 @@ mod tests {
             policy: AgentPolicy::new(ApproveMode::Deny, vec![]),
             from_agent: true,
             origin_page: Some(url("http://a.test/start")),
-            approved: false,
             events: Vec::new(),
         };
         // Same origin hop: fine. Hop to another origin: refused and recorded.
@@ -470,7 +461,6 @@ mod tests {
             policy: AgentPolicy::new(ApproveMode::Ask, vec![]),
             from_agent: true,
             origin_page: Some(url("http://a.test/")),
-            approved: false,
             events: Vec::new(),
         };
         assert!(!guard.allow("GET", url("http://b.test/")));

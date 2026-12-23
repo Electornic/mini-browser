@@ -68,36 +68,12 @@ fn site(home: String) -> Site {
             let body = match path.as_str() {
                 "/" => home.replace("OTHER", &other),
                 "/auto" => sending_itself(0).replace("OTHER", &other),
-                "/late" | "/busy-late" => {
-                    let done = "<p id=p>Working</p><script>setTimeout(function () {\
-                        document.getElementById('p').textContent = 'Done'; }, 500);</script>";
-                    let page = sending_itself(1_500).replace("OTHER", &other);
-                    let page = page.replace("<p>Thanks</p>", done);
-                    // (Never quiet.)
-                    let spin = "<i id=s>0</i><script>setInterval(function () {\
-                        var s = document.getElementById('s');\
-                        s.style.color = s.style.color == 'red' ? 'blue' : 'red'; }, 40);</script>";
-                    match path.as_str() {
-                        "/late" => page,
-                        _ => page.replace("<button>", &format!("{spin}<button>")),
-                    }
-                }
-                // On its own way to a slow page.
-                "/mid" => "<html><body><p>Working</p><form id=g action='/slow'></form><script>\
-                    setTimeout(function () { document.getElementById('g').submit(); }, 40);\
-                    </script></body></html>"
-                    .into(),
-                // What a wait wants, for a moment.
-                "/shown" => sending_itself(0).replace("OTHER", &other),
-                "/forward" => "<html><body><p>Thanks</p><form id=g action='/end'></form><script>\
-                    setTimeout(function () { document.getElementById('g').submit(); }, 40);\
-                    </script></body></html>"
-                    .into(),
-                // Tries again what was refused before, then is done.
-                "/again" | "/again-at-once" => {
+                // `Done` after a while, and on to another site: later, or
+                // before that.
+                "/late" | "/again" => {
                     let done = "<p id=p>Working</p><script>setTimeout(function () {\
                         document.getElementById('p').textContent = 'Done'; }, 900);</script>";
-                    let page = sending_itself(if path == "/again" { 300 } else { 0 });
+                    let page = sending_itself(if path == "/late" { 5_000 } else { 0 });
                     page.replace("OTHER", &other).replace("<p>Thanks</p>", done)
                 }
                 _ => "<html><body><p>Arrived</p></body></html>".into(),
@@ -106,7 +82,7 @@ fn site(home: String) -> Site {
             if path.starts_with("/slow") {
                 std::thread::sleep(Duration::from_millis(1_200));
             }
-            if path == "/away" || path.starts_with("/go") {
+            if path == "/away" {
                 std::thread::sleep(Duration::from_millis(800));
                 let _ = write!(
                     stream,
@@ -136,19 +112,9 @@ impl Site {
 
 /// Ask mode on `site`'s page, with timers on the window's clock.
 fn open(site: &Site, log: Option<std::path::PathBuf>, start: bool) -> Worker {
-    open_settling(site, log, start, None)
-}
-
-fn open_settling(
-    site: &Site,
-    log: Option<std::path::PathBuf>,
-    start: bool,
-    settle: Option<Duration>,
-) -> Worker {
     let (template, _, _) = worker_logging(&serve_page(), mb_agent::ApproveMode::Ask, None);
     let mut options = template.options().clone();
     options.agent.clock = mb_agent::ClockMode::System;
-    options.agent.settle_timeout = settle.unwrap_or(options.agent.settle_timeout);
     options.log = log;
     let url = format!("{}/", site.base);
     if start {
@@ -402,90 +368,6 @@ fn a_recording_without_a_card_replays_without_one() {
         drop(worker);
         replays(path);
     }
-}
-
-#[test]
-fn what_the_page_sends_during_a_wait_is_the_waits_question() {
-    for (wanted, timeout, code) in [("Arrived", 20_000, "ok"), ("Never", 1_000, "wait_timeout")] {
-        let site = site(sending_itself(300));
-        let mut worker = open(&site, None, false);
-        let mut reply = wait(&mut worker, wanted, timeout);
-        frames(&mut worker, 10_000, |w| w.waiting().is_some());
-        assert_eq!(card(&mut worker, &site), "POST OTHER/later");
-        assert!(!worker.asked_by_press());
-        // (The time the card is up doesn't count.)
-        frames(&mut worker, 1_000, |_| false);
-        assert!(reply.try_recv().is_err());
-        worker.answer(Answer::Approve);
-        assert_eq!(site.posts(), ["POST localhost /later"]);
-        // Done only when what it waited for is there.
-        assert_eq!(worker.page_wait().is_none(), code == "ok");
-        frames(&mut worker, 10_000, |w| w.page_wait().is_none());
-        let said = text(reply.try_recv().unwrap());
-        assert!(said.starts_with(code), "{said}");
-        assert!(said.contains("the person approved this action"), "{said}");
-        assert!(!said.contains("the person used the window"), "{said}");
-    }
-}
-
-/// `/late` says `Done` a while after it opened, and sends itself on later.
-fn sending_to_late() -> String {
-    sending_itself(300).replace("OTHER/later", "/late")
-}
-
-#[test]
-fn an_approved_wait_goes_on_until_what_it_waits_for_is_there() {
-    let path = log_file("goes-on");
-    let site = site(sending_to_late());
-    let mut worker = open(&site, Some(path.clone()), false);
-    let mut reply = wait(&mut worker, "Done", 20_000);
-    frames(&mut worker, 10_000, |w| w.waiting().is_some());
-    worker.answer(Answer::Approve);
-    assert!(worker.page_wait().is_some());
-    frames(&mut worker, 10_000, |w| w.page_wait().is_none());
-    let said = text(reply.try_recv().unwrap());
-    assert!(said.starts_with("ok"), "{said}");
-    assert!(said.contains("the person approved this action"), "{said}");
-    // It may ask once more, too.
-    worker.process(&Request::Navigate {
-        url: format!("{}/", site.base),
-    });
-    let mut reply = wait(&mut worker, "Never", 20_000);
-    frames(&mut worker, 10_000, |w| w.waiting().is_some());
-    worker.answer(Answer::Approve);
-    frames(&mut worker, 10_000, |w| w.waiting().is_some());
-    assert_eq!(card(&mut worker, &site), "POST OTHER/later");
-    follow_up(&mut worker, Answer::Deny);
-    let said = text(reply.try_recv().unwrap());
-    assert!(said.starts_with("approval_denied"), "{said}");
-    assert!(said.contains("approved an action, and it ran"), "{said}");
-    drop(worker);
-    replays(path);
-}
-
-#[test]
-fn an_approved_wait_ends_with_what_was_done() {
-    // Paused while it went on: not "nothing was done".
-    let site = site(sending_to_late());
-    let mut worker = open(&site, None, false);
-    let mut reply = wait(&mut worker, "Never", 20_000);
-    frames(&mut worker, 10_000, |w| w.waiting().is_some());
-    worker.answer(Answer::Approve);
-    worker.pause();
-    let said = text(reply.try_recv().unwrap());
-    assert!(said.starts_with("wait_timeout"), "{said}");
-    assert!(said.contains("the person approved this action"), "{said}");
-    // It keeps to the time an HTTP client gives a call.
-    let site = self::site(sending_to_late());
-    let mut worker = open(&site, None, false);
-    worker.park_reply_after = Duration::from_millis(1_500);
-    let started = Instant::now();
-    let mut reply = wait(&mut worker, "Never", 20_000);
-    frames(&mut worker, 1_000, |w| w.waiting().is_some());
-    worker.answer(Answer::Approve);
-    frames(&mut worker, 10_000, |w| w.page_wait().is_none());
-    assert!(started.elapsed() < Duration::from_secs(5));
-    assert!(text(reply.try_recv().unwrap()).starts_with("wait_timeout"));
 }
 
 #[test]
@@ -792,114 +674,6 @@ fn what_the_person_or_the_mode_sent_is_not_called_unsent() {
 }
 
 #[test]
-fn an_approved_wait_follows_a_slow_page() {
-    // Longer on its way than a call settles.
-    for (path, wanted, code) in [
-        ("/slow", "Arrived", "ok"),
-        ("/away", "Never", "approval_denied"),
-    ] {
-        let site = site(sending_itself(300).replace("OTHER/later", path));
-        let mut worker = open_settling(&site, None, false, Some(Duration::from_millis(300)));
-        let mut reply = wait(&mut worker, wanted, 20_000);
-        frames(&mut worker, 10_000, |w| w.waiting().is_some());
-        worker.answer(Answer::Approve);
-        assert!(worker.page_wait().is_some());
-        frames(&mut worker, 10_000, |w| w.page_wait().is_none());
-        let said = text(reply.try_recv().unwrap());
-        assert!(said.starts_with(code), "{said}");
-        assert!(!said.contains("the person used the window"), "{said}");
-        assert!(!said.contains("the person changed the page"), "{said}");
-    }
-}
-
-#[test]
-fn a_wait_cut_short_after_an_approval_is_told_and_replays() {
-    for how in ["left", "away", "paused", "45 s"] {
-        let path = log_file(how);
-        let site = site(sending_to_late());
-        let mut worker = open(&site, Some(path.clone()), false);
-        let mut reply = Some(wait(&mut worker, "Done", 20_000));
-        frames(&mut worker, 10_000, |w| w.waiting().is_some());
-        match how {
-            "away" => {
-                worker.park_reply_after = Duration::from_millis(100);
-                frames(&mut worker, 200, |_| false);
-                let said = text(reply.take().unwrap().try_recv().unwrap());
-                assert!(said.starts_with("still_waiting"), "{said}");
-            }
-            "45 s" => worker.park_reply_after = Duration::from_millis(600),
-            _ => {}
-        }
-        worker.answer(Answer::Approve);
-        // (A call that came meanwhile doesn't lose the result.)
-        let queued = (how == "left").then(|| {
-            let observe = Request::Observe {
-                full: true,
-                cursor: 0,
-            };
-            submit(&mut worker, observe)
-        });
-        match how {
-            "left" => reply = None,
-            "paused" => worker.pause(),
-            _ => {}
-        }
-        frames(&mut worker, 10_000, |w| w.page_wait().is_none());
-        let mut reply = reply.unwrap_or_else(|| wait(&mut worker, "Done", 20_000));
-        let said = text(reply.try_recv().unwrap());
-        assert!(said.starts_with("wait_timeout"), "{how}: {said}");
-        assert!(said.contains("the person approved this action"), "{said}");
-        assert_eq!(site.posts().len(), 1);
-        assert!(queued.is_none_or(|mut q| q.try_recv().is_ok()));
-        drop(worker);
-        replays(path);
-    }
-}
-
-#[test]
-fn a_step_after_a_wait_cut_short_replays() {
-    let path = log_file("after-cut");
-    let site = site(sending_to_late().replace("/late", "/busy-late"));
-    let mut worker = open(&site, Some(path.clone()), false);
-    let mut reply = wait(&mut worker, "Never", 20_000);
-    frames(&mut worker, 10_000, |w| w.waiting().is_some());
-    // Long enough for `Done`, not for what the page sends after it.
-    worker.park_reply_after = Duration::from_millis(1_400);
-    worker.answer(Answer::Approve);
-    frames(&mut worker, 10_000, |w| w.page_wait().is_none());
-    let said = text(reply.try_recv().unwrap());
-    assert!(
-        said.starts_with("wait_timeout") && said.contains("Done"),
-        "{said}"
-    );
-    assert!(page(&mut worker).contains("Done"));
-    drop(worker);
-    replays(path);
-}
-
-#[test]
-fn an_approved_wait_minds_only_the_approved_page_change() {
-    // The page it landed on tries what was refused before: nothing to the
-    // wait, as without an approval.
-    // (With no time to settle it lands while the wait goes on.)
-    for (path, settle) in [
-        ("/again", None),
-        ("/again-at-once", None),
-        ("/again-at-once", Some(Duration::ZERO)),
-    ] {
-        let site = site(sending_itself(300).replace("OTHER/later", path));
-        let mut worker = open_settling(&site, None, false, settle);
-        refuse_later(&mut worker, &site);
-        let mut reply = wait(&mut worker, "Done", 20_000);
-        frames(&mut worker, 10_000, |w| w.waiting().is_some());
-        worker.answer(Answer::Approve);
-        frames(&mut worker, 10_000, |w| w.page_wait().is_none());
-        let said = text(reply.try_recv().unwrap());
-        assert!(said.starts_with("ok"), "{said}");
-    }
-}
-
-#[test]
 fn a_replayed_wait_asks_only_what_the_recorded_one_did() {
     let path = log_file("asked");
     let site = site(format!(
@@ -990,25 +764,6 @@ fn a_wait_is_over_when_its_text_comes_with_a_question() {
     replays(path);
 }
 
-#[test]
-fn an_approved_wait_sees_what_a_page_shows_for_a_moment() {
-    for path in ["/shown", "/forward"] {
-        let log = log_file(&path[1..]);
-        let page = sending_itself(300).replace("OTHER/later", path);
-        let site = site(page.replace("Thanks", "Working"));
-        let mut worker = open(&site, Some(log.clone()), false);
-        let mut reply = wait(&mut worker, "Thanks", 5_000);
-        frames(&mut worker, 10_000, |w| w.waiting().is_some());
-        worker.answer(Answer::Approve);
-        frames(&mut worker, 10_000, |w| w.page_wait().is_none());
-        assert_eq!(card(&mut worker, &site), "");
-        let said = text(reply.try_recv().unwrap());
-        assert!(said.starts_with("ok"), "{said}");
-        drop(worker);
-        replays(log);
-    }
-}
-
 /// Refuse `POST OTHER/later`, as if on a card earlier in the session.
 fn refuse_later(worker: &mut Worker, site: &Site) {
     let other = site.base.replace("127.0.0.1", "localhost");
@@ -1019,49 +774,6 @@ fn refuse_later(worker: &mut Worker, site: &Site) {
     };
     let state = worker.browser().state_mut();
     state.agent_policy.record_denial(&refused);
-}
-
-#[test]
-fn an_approved_wait_into_a_frame_minds_only_that() {
-    let site = site(format!(
-        "<html><body>{SEND}<p id=p>Working</p><iframe name=w src='/in'></iframe>\
-             <form id=f method=post action='/signup' target=w></form>\
-             <form id=evil method=post action='OTHER/later'></form>\
-             <form id=n action='/go'></form><script>\
-             setTimeout(function () {{ send('n'); }}, 2000);\
-             setTimeout(function () {{ send('f'); }}, 300);\
-             setInterval(function () {{ send('evil'); }}, 600);\
-             setTimeout(function () {{ document.getElementById('p').textContent = 'Done'; }}, 4000);\
-             </script></body></html>"
-    ));
-    let mut worker = open(&site, None, false);
-    refuse_later(&mut worker, &site);
-    let mut reply = wait(&mut worker, "Done", 20_000);
-    frames(&mut worker, 10_000, |w| w.waiting().is_some());
-    frames(&mut worker, 400, |_| false);
-    worker.answer(Answer::Approve);
-    frames(&mut worker, 10_000, |w| w.page_wait().is_none());
-    let said = text(reply.try_recv().unwrap());
-    assert!(said.starts_with("ok"), "{said}");
-}
-
-#[test]
-fn an_approved_wait_on_a_busy_page_replays() {
-    let path = log_file("busy");
-    let spin = "<i id=s>0</i><script>setTimeout(function () { setInterval(function () {\
-        var s = document.getElementById('s'); s.textContent = s.textContent == '0' ? '1' : '0';\
-        }, 40); }, 400);</script>";
-    let page = sending_itself(1_000).replace("OTHER/later", "/late");
-    let site = site(page.replace("<p>Thanks</p>", spin));
-    let mut worker = open(&site, Some(path.clone()), false);
-    let mut reply = wait(&mut worker, "Done", 5_000);
-    frames(&mut worker, 10_000, |w| w.waiting().is_some());
-    worker.answer(Answer::Approve);
-    frames(&mut worker, 10_000, |w| w.page_wait().is_none());
-    let said = text(reply.try_recv().unwrap());
-    assert!(said.starts_with("ok"), "{said}");
-    drop(worker);
-    replays(path);
 }
 
 #[test]
@@ -1094,52 +806,127 @@ fn a_wait_whose_text_comes_under_its_card_is_ok() {
 }
 
 #[test]
-fn a_wait_met_under_its_card_is_ok_though_the_approved_cannot_be_sent() {
-    // Its frame is gone by the time the person answers.
-    let site = site(format!(
-        "<html><body>{SEND}<p id=p>Working</p><div id=d><iframe name=w src='/in'></iframe></div>\
-         <form id=f method=post action='/signup' target=w></form><script>\
-         setTimeout(function () {{ send('f'); }}, 300);\
-         setTimeout(function () {{ document.getElementById('d').innerHTML = '';\
-         document.getElementById('p').textContent = 'Done'; }}, 800);</script></body></html>"
-    ));
-    let mut worker = open(&site, None, false);
-    let mut reply = wait(&mut worker, "Done", 5_000);
-    frames(&mut worker, 10_000, |w| w.waiting().is_some());
-    frames(&mut worker, 900, |_| false);
-    worker.answer(Answer::Approve);
-    assert!(site.posts().is_empty());
-    let said = text(reply.try_recv().unwrap());
-    assert!(said.starts_with("ok"), "{said}");
-    assert!(said.contains("could not be sent any more"), "{said}");
+fn an_approval_ends_a_wait() {
+    // With what it waited for there, not there yet (the page says `Done`
+    // later), or on a page that tries what was refused before.
+    for (wanted, target, code) in [
+        ("Arrived", "OTHER/later", "ok"),
+        ("Done", "/late", "wait_interrupted"),
+        ("Working", "/again", "ok"),
+        ("Done", "/again", "wait_interrupted"),
+        ("Never", "/away", "approval_denied"),
+    ] {
+        let path = log_file(&format!("ends-{wanted}-{}", target.replace('/', "")));
+        let site = site(sending_itself(300).replace("OTHER/later", target));
+        let mut worker = open(&site, Some(path.clone()), false);
+        let mut reply = wait(&mut worker, wanted, 20_000);
+        if target == "/again" {
+            refuse_later(&mut worker, &site);
+        }
+        frames(&mut worker, 10_000, |w| w.waiting().is_some());
+        assert_eq!(card(&mut worker, &site), format!("POST {target}"));
+        assert!(!worker.asked_by_press());
+        worker.answer(Answer::Approve);
+        assert!(worker.page_wait().is_none());
+        assert_eq!(site.posts().len(), 1);
+        let said = text(reply.try_recv().unwrap());
+        assert!(said.starts_with(code), "{wanted} {target}: {said}");
+        if code != "approval_denied" {
+            assert!(said.contains("the person approved this action"), "{said}");
+        }
+        assert!(!said.contains("the person used the window"), "{said}");
+        // The agent waits again, for as long as it likes.
+        if code == "wait_interrupted" {
+            let mut reply = wait(&mut worker, wanted, 20_000);
+            frames(&mut worker, 10_000, |w| w.page_wait().is_none());
+            let said = text(reply.try_recv().unwrap());
+            assert!(said.starts_with("ok"), "{said}");
+        }
+        drop(worker);
+        // (A replay has no refusal from outside the recording.)
+        if target != "/again" {
+            replays(path);
+        }
+    }
 }
 
 #[test]
-fn a_slow_page_takes_no_time_of_a_replayed_wait() {
-    // The page goes on to it by itself: after an approval, or under the card.
-    let own = format!(
+fn a_wait_met_under_its_card_is_ok_whatever_becomes_of_the_question() {
+    // The page is on to `Done` when the person answers, and what it asked to
+    // send can't go out any more, is refused on its way, or is outside the
+    // allowed sites now.
+    for (how, target) in [
+        ("no frame", "/signup"),
+        ("refused", "/away"),
+        ("site removed", "OTHER/later"),
+    ] {
+        let site = site(format!(
+            "<html><body>{SEND}<p id=p>Working</p><div id=d><iframe name=w src='/in'></iframe></div>\
+             <form id=f method=post action='{target}'></form><script>\
+             var gone = '{how}' == 'no frame'; if (gone) document.getElementById('f').target = 'w';\
+             setTimeout(function () {{ send('f'); }}, 300);\
+             setTimeout(function () {{ if (gone) document.getElementById('d').innerHTML = '';\
+             document.getElementById('p').textContent = 'Done'; }}, 800);</script></body></html>"
+        ));
+        let mut worker = open(&site, None, false);
+        let mut reply = wait(&mut worker, "Done", 5_000);
+        frames(&mut worker, 10_000, |w| w.waiting().is_some());
+        frames(&mut worker, 900, |_| false);
+        if how == "site removed" {
+            worker.set_allow_origins(vec![site.base.clone()]);
+        } else {
+            worker.answer(Answer::Approve);
+        }
+        let said = text(reply.try_recv().unwrap());
+        assert!(said.starts_with("ok"), "{how}: {said}");
+        let note = match how {
+            "site removed" => "what the page tried to send did not go out",
+            _ => "what the person approved did not get through",
+        };
+        assert!(said.contains(note), "{how}: {said}");
+    }
+}
+
+#[test]
+fn a_wait_met_by_a_slow_page_under_its_card_replays() {
+    // The page went on to it by itself. (Its load takes real time, which the
+    // replay's clock doesn't know of.)
+    let path = log_file("slow-under");
+    let site = site(format!(
         "<html><body>{SEND}<p>Working</p><form id=f method=post action='OTHER/later'></form>\
          <form id=n action='/slow'></form><script>setTimeout(function () {{ send('f'); }}, 300);\
          setTimeout(function () {{ send('n'); }}, 600);</script></body></html>"
+    ));
+    let mut worker = open(&site, Some(path.clone()), false);
+    let mut reply = wait(&mut worker, "Arrived", 5_000);
+    frames(&mut worker, 10_000, |w| w.waiting().is_some());
+    frames(&mut worker, 2_000, |_| false);
+    worker.answer(Answer::Deny);
+    let said = text(reply.try_recv().unwrap());
+    assert!(said.starts_with("ok"), "{said}");
+    drop(worker);
+    replays(path);
+}
+
+#[test]
+fn a_call_that_came_before_does_not_lose_an_answer() {
+    // The client of the wait gave up; the person answers; what was queued
+    // runs; the same wait again gets the answer.
+    let site = site(sending_itself(300));
+    let mut worker = open(&site, None, false);
+    let reply = wait(&mut worker, "Never", 20_000);
+    let mut queued = submit(
+        &mut worker,
+        Request::Observe {
+            full: true,
+            cursor: 0,
+        },
     );
-    let after = sending_itself(300).replace("OTHER/later", "/mid");
-    for (name, page, answer) in [
-        ("own", own, Answer::Deny),
-        ("after", after, Answer::Approve),
-    ] {
-        let path = log_file(name);
-        let site = site(page);
-        let mut worker = open(&site, Some(path.clone()), false);
-        let mut reply = wait(&mut worker, "Arrived", 5_000);
-        frames(&mut worker, 10_000, |w| w.waiting().is_some());
-        if name == "own" {
-            frames(&mut worker, 2_000, |_| false);
-        }
-        worker.answer(answer);
-        frames(&mut worker, 10_000, |w| w.page_wait().is_none());
-        let said = text(reply.try_recv().unwrap());
-        assert!(said.starts_with("ok"), "{said}");
-        drop(worker);
-        replays(path);
-    }
+    frames(&mut worker, 10_000, |w| w.waiting().is_some());
+    drop(reply);
+    worker.answer(Answer::Approve);
+    assert!(queued.try_recv().is_ok());
+    let mut reply = wait(&mut worker, "Never", 20_000);
+    let said = text(reply.try_recv().unwrap());
+    assert!(said.starts_with("wait_interrupted"), "{said}");
 }

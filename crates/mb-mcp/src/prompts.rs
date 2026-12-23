@@ -142,7 +142,7 @@ pub const WAIT_FOR: &str = "\
 Wait until some text appears on the page, or an element is rendered, then return the observation.
 Use it for content that appears after a delay (loading spinners, toasts), or after an observation with `settled: false`.
 - Give `text` (substring of page text or of an element name/value) or `id` (e.g. \"e30\"), not both.
-- `timeout_ms` defaults to 5000 (max 45000). On timeout returns `wait_timeout` with the current observation.";
+- `timeout_ms` defaults to 5000 (max 45000). On timeout returns `wait_timeout` with the current observation. `wait_interrupted`: the person had to approve something the page did meanwhile; call it again if you still need it.";
 
 /// FNV-1a 64 over every text above, for session logs: two runs with the
 /// same fingerprint gave the model the same words (G5c compares them).

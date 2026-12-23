@@ -151,7 +151,12 @@ impl ToolError {
     fn is_waiting(&self) -> bool {
         matches!(
             self.code(),
-            "approval_pending" | "handoff_pending" | "still_waiting" | "wait_timeout" | "paused"
+            "approval_pending"
+                | "handoff_pending"
+                | "still_waiting"
+                | "wait_timeout"
+                | "wait_interrupted"
+                | "paused"
         )
     }
 
@@ -217,7 +222,7 @@ pub(super) fn tell_approval(reply: &mut Reply, sent: bool) {
     };
     let more = match (code, sent) {
         // Instant or after minutes, it was the person.
-        ("" | "wait_timeout", _) => {
+        ("" | "wait_interrupted", _) => {
             add_note(reply, "the person approved this action in the window");
             return;
         }
