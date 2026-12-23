@@ -746,7 +746,13 @@ impl NodeBoundary {
         if change.abs() < 0.01 {
             return laid;
         }
-        let content = (laid.dimensions.content.width + change).max(0.0);
+        let content = if super::table::is_table_container(node) {
+            // Laid out it may have grown by itself: `known` has that in it.
+            known - (border_box_width(&laid) - laid.dimensions.content.width)
+        } else {
+            laid.dimensions.content.width + change
+        }
+        .max(0.0);
         let mut cursor_y = 0.0;
         let laid = layout_block_box(
             node,
@@ -820,16 +826,18 @@ impl NodeBoundary {
     }
 
     /// The leaf's max-content width, measured here.
-    fn own_max_content(&self) -> f32 {
+    fn own_max_content(&self, containing_height: Option<f32>) -> f32 {
         let BoundaryContent::Node(node) = &self.content else {
             let BoundaryContent::InlineRun { children, .. } = &self.content else {
                 return f32::INFINITY;
             };
-            return max_content_width_of_lines(children, 0.0);
+            return with_containing_block_height(containing_height, || {
+                max_content_width_of_lines(children, 0.0)
+            });
         };
         let edges = ["padding", "border"].map(|name| edge_sizes(node, name, 0.0));
         let edges = edges.iter().map(|e| e.left + e.right).sum::<f32>();
-        let width = shrink_to_fit_probe(node);
+        let width = shrink_to_fit_probe(node, containing_height);
         with_intrinsic_probe(true, || super::clamp_width(node, width, 0.0)) + edges
     }
 
@@ -1171,21 +1179,33 @@ fn measure_boundary(
             (right - left).max(0.0)
         };
         let max_content = matches!(avail.width, AvailableSpace::MaxContent);
+        // A percentage height in a leaf is of the leaf's own, in a run of its
+        // container's.
+        let own_height =
+            with_containing_block_height(containing.height, || match &boundary.content {
+                BoundaryContent::Node(node) => super::definite_height(node),
+                _ => containing.height,
+            });
         // A line's max-content isn't the span: the probe's boxes keep the
         // white space that collapses away at its ends, and show no line that
         // ends inside an inline element. A flex or grid container has items,
         // no lines: its gaps count and the white space between them doesn't.
+        let lines = |children: &[StyledNode], indent: f32| {
+            with_containing_block_height(own_height, || {
+                max_content_width_of_lines(children, indent)
+            })
+        };
         let width = match &boundary.content {
             BoundaryContent::Node(node) if max_content => match display_value(node) {
-                Display::Flex => shrink_to_fit_probe(node),
+                Display::Flex => shrink_to_fit_probe(node, containing.height),
                 // Items that fill their column are as wide as the proxy.
                 Display::Grid if span() < MAX_CONTENT_PROXY / 2.0 => span(),
-                Display::Grid => shrink_to_fit_probe(node),
-                _ => max_content_width_of_lines(&node.children, text_indent(node, 0.0)),
+                Display::Grid => shrink_to_fit_probe(node, containing.height),
+                _ => lines(&node.children, text_indent(node, 0.0)),
             },
             BoundaryContent::InlineRun {
                 children, indent, ..
-            } if max_content => max_content_width_of_lines(children, indent_px(indent, 0.0)),
+            } if max_content => lines(children, indent_px(indent, 0.0)),
             _ => span(),
         };
         // Taffy adds what an item answers here to its container's width
@@ -1207,7 +1227,7 @@ fn measure_boundary(
         // 1e6px wide, nested ones summed past 1e7 (layout fuzzer seed 26412,
         // step 5f). Its shrink-to-fit content width instead (the measure
         // floats use, 3d); a real size below half the proxy is kept.
-        lb.dimensions.content.width = shrink_to_fit_probe(node);
+        lb.dimensions.content.width = shrink_to_fit_probe(node, containing.height);
     }
     let outer = outer_rect(&lb);
     // Not `outer` less its margins: an `auto` one takes what is left of the
@@ -1229,7 +1249,7 @@ fn measure_boundary(
     if matches!(avail.width, AvailableSpace::MinContent) {
         width = match boundary.own_width() {
             // It gets no narrower than what it says it is.
-            _ if boundary.is_max_content() => boundary.own_max_content(),
+            _ if boundary.is_max_content() => boundary.own_max_content(containing.height),
             Some(own) => boundary.min_width().min(own),
             // The probe has pictures at a width that a percentage limits.
             None if boundary.min_width_is_known() => boundary.min_width(),
@@ -1260,10 +1280,15 @@ fn indent_px(indent: &Option<Value>, width: f32) -> f32 {
 /// big but finite (0 stands in for min-content).
 const MAX_CONTENT_PROXY: f32 = 1.0e6;
 
-/// `node`'s max-content width as the legacy layouts measure it.
-fn shrink_to_fit_probe(node: &StyledNode) -> f32 {
-    with_intrinsic_probe(true, || {
-        inline_block_shrink_to_fit_width(node, MAX_CONTENT_PROXY)
+/// `node`'s max-content width as the legacy layouts measure it, in a container
+/// `containing_height` tall. (The leaf's own layout knows no height for it
+/// where it says none, so neither do the percentages in it.)
+fn shrink_to_fit_probe(node: &StyledNode, containing_height: Option<f32>) -> f32 {
+    let own = with_containing_block_height(containing_height, || super::definite_height(node));
+    with_containing_block_height(own.and(containing_height), || {
+        with_intrinsic_probe(true, || {
+            inline_block_shrink_to_fit_width(node, MAX_CONTENT_PROXY)
+        })
     })
 }
 

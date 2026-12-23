@@ -1,4 +1,4 @@
-# WPT reftest expectations — scripts/wpt-reftest.sh update shrink-32 (WPT 74846a081d792ea143b2ec6861b4f4e2abed79ca).
+# WPT reftest expectations — scripts/wpt-reftest.sh update shrink-33 (WPT 74846a081d792ea143b2ec6861b4f4e2abed79ca).
 # path<TAB>status. Regenerate with update, never by hand (docs/wpt-reftest.md).
 css/css-flexbox/abspos/abspos-autopos-htb-ltr.html	PASS
 css/css-flexbox/abspos/abspos-autopos-htb-rtl.html	PASS
@@ -86,8 +86,8 @@ css/css-flexbox/anonymous-flex-item-004.html	PASS
 css/css-flexbox/anonymous-flex-item-005.html	PASS
 css/css-flexbox/anonymous-flex-item-006.html	PASS
 css/css-flexbox/anonymous-flex-item-restyle.html	TIMEOUT
-css/css-flexbox/aspect-ratio-intrinsic-size-001.html	FAIL
-css/css-flexbox/aspect-ratio-intrinsic-size-002.html	FAIL
+css/css-flexbox/aspect-ratio-intrinsic-size-001.html	PASS
+css/css-flexbox/aspect-ratio-intrinsic-size-002.html	PASS
 css/css-flexbox/aspect-ratio-intrinsic-size-003.html	FAIL
 css/css-flexbox/aspect-ratio-intrinsic-size-004.html	FAIL
 css/css-flexbox/aspect-ratio-intrinsic-size-005.html	FAIL
@@ -944,7 +944,7 @@ css/css-flexbox/percentage-heights-018.html	PASS
 css/css-flexbox/percentage-heights-019.html	PASS
 css/css-flexbox/percentage-heights-020.html	PASS
 css/css-flexbox/percentage-heights-021.html	FAIL
-css/css-flexbox/percentage-heights-022.html	FAIL
+css/css-flexbox/percentage-heights-022.html	PASS
 css/css-flexbox/percentage-heights-023.html	FAIL
 css/css-flexbox/percentage-heights-024.html	PASS
 css/css-flexbox/percentage-max-height-001.html	PASS
@@ -1577,7 +1577,7 @@ css/CSS2/normal-flow/inlines-013.xht	FAIL
 css/CSS2/normal-flow/inlines-016.xht	PASS
 css/CSS2/normal-flow/inlines-017.xht	FAIL
 css/CSS2/normal-flow/inlines-020.xht	FAIL
-css/CSS2/normal-flow/intrinsic-size-with-anonymous-block.html	FAIL
+css/CSS2/normal-flow/intrinsic-size-with-anonymous-block.html	PASS
 css/CSS2/normal-flow/intrinsic-size-with-negative-margins.html	PASS
 css/CSS2/normal-flow/margin-collapse-after-float-001.html	PASS
 css/CSS2/normal-flow/margin-collapse-min-height-001.html	PASS

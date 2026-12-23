@@ -2014,6 +2014,113 @@ fn a_limit_in_a_cell_limits_its_column() {
     }
 }
 
+/// A box around a picture or a button is as wide as that is: a picture's
+/// height, in px or of the box's own height, says its width.
+#[test]
+fn a_box_is_as_wide_as_the_picture_or_button_in_it() {
+    let picture = |style: &str| {
+        [
+            format!("<img width=400 height=100 style=\"width: auto; {style}\">"),
+            format!("<canvas width=400 height=100 style=\"{style}\"></canvas>"),
+        ]
+    };
+    for before in ["", "<i style=\"position: absolute; top: 500px\">z</i>"] {
+        for (container, height) in [
+            ("display: flex", ""),
+            ("display: flex; align-items: center; height: 64px", ""),
+            ("display: flex; justify-content: space-between", ""),
+            ("display: grid; grid-template-columns: auto 1fr", ""),
+            ("display: flex; width: 240px", ""),
+            ("display: flex", "height: 32px"),
+            (
+                "display: flex; align-items: center; height: 64px",
+                "height: 50%",
+            ),
+            (
+                "display: grid; grid-template-columns: auto 1fr",
+                "height: 32px",
+            ),
+        ] {
+            let styles: &[&str] = if height.is_empty() {
+                &["height: 32px", "height: 2em", "max-height: 32px"]
+            } else {
+                &["height: 100%", "max-height: 100%"]
+            };
+            for picture in styles.iter().flat_map(|style| picture(style)) {
+                let html = format!(
+                    "{before}<div style=\"{container}\"><a id=a style=\"{height}\">{picture}</a><nav>Docs and more</nav></div>"
+                );
+                let a = rects(&lay_out(&html, ""), "a")[0];
+                assert!((a.width - 128.0).abs() < 0.1, "{a:?} {html}");
+            }
+        }
+        // A button's label doesn't wrap: its box keeps the room.
+        for (container, item) in [
+            ("display: flex", ""),
+            ("display: grid; grid-template-columns: 1fr 1fr", ""),
+            (
+                "display: grid; grid-template-columns: 1fr auto",
+                "display: flex",
+            ),
+        ] {
+            let html = format!(
+                "{before}<div style=\"width: 200px; {container}\"><p>Get the latest news from our team in your mailbox</p><div id=a style=\"{item}\"><input id=i type=submit value=\"Subscribe now\"></div></div>"
+            );
+            let layout = lay_out(&html, "");
+            let (a, i) = (rects(&layout, "a")[0], rects(&layout, "i")[0]);
+            assert!(
+                i.width > 90.0 && right(a) + 0.01 >= right(i) && right(i) < 200.1,
+                "{a:?} {i:?} {html}"
+            );
+        }
+    }
+}
+
+/// A table wider than the width it says is as wide as its columns, once, and
+/// the white space around a cell's text is in none of them.
+#[test]
+fn a_table_grows_by_what_its_columns_lack() {
+    let cells = |space: &str| {
+        [
+            "Order number",
+            "Customer name",
+            "Shipping address",
+            "In transit",
+        ]
+        .map(|text| format!("<td>{space}{text}{space}</td>"))
+        .concat()
+    };
+    let css = "td { white-space: nowrap; padding: 4px 8px; }";
+    for before in ["", "<i style=\"position: absolute; top: 500px\">z</i>"] {
+        let row_end = |outer: &str, space: &str| {
+            let html = format!(
+                "{before}<div style=\"{outer}\"><table style=\"width: 100%\"><tr>{}<td id=z>x</td></tr></table></div>",
+                cells(space)
+            );
+            right(rects(&lay_out(&html, css), "z")[0])
+        };
+        let narrow = row_end("width: 100px", "");
+        assert!(narrow > 400.0 && narrow < 560.0, "{narrow}");
+        for width in [100, 200, 350] {
+            for space in ["", "\n    "] {
+                let end = row_end(&format!("width: {width}px"), space);
+                assert!(
+                    (end - narrow).abs() < 0.1,
+                    "{width} {space:?}: {end} {narrow}"
+                );
+            }
+        }
+    }
+    // One that a row makes wider too: what is next to it starts at its end.
+    let html = "<div style=\"display: flex\"><table style=\"width: 100px; flex: 1\"><tr><td>Internationalization</td><td id=z>Internationalization</td></tr></table><p id=p>After</p></div>";
+    let layout = lay_out(html, "td { padding: 0; }");
+    let (z, p) = (rects(&layout, "z")[0], rects(&layout, "p")[0]);
+    assert!(
+        right(z) <= p.x + 0.01 && p.x - right(z) < 5.0,
+        "{z:?} {p:?}"
+    );
+}
+
 /// Every column holds what is in it, whatever sizes it: a cell's own width,
 /// cells over several columns, a table or a grid in a cell.
 #[test]

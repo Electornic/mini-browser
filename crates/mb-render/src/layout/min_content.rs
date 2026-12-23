@@ -63,10 +63,12 @@ pub(super) fn automatic_outer_min(node: &StyledNode, containing_width: f32) -> f
 
 /// A picture's width where nothing says one. (`None` with a percentage of a
 /// height, which isn't known here: the width goes with it.)
-fn natural_width(node: &StyledNode) -> Option<f32> {
+pub(super) fn natural_width(node: &StyledNode) -> Option<f32> {
     let tall = ["height", "min-height", "max-height"];
     let known = !tall.iter().any(|name| has_percent(node, name));
-    intrinsic_width(node).filter(|_| known)
+    known
+        .then(|| super::ratio_content_width(node, 0.0).or_else(|| intrinsic_width(node)))
+        .flatten()
 }
 
 /// The min-content width of what is in `node`, whatever width it has.
@@ -134,6 +136,12 @@ fn compute_is_known(node: &StyledNode) -> bool {
 fn compute_content_min(node: &StyledNode) -> f32 {
     if matches!(node.node_type, NodeType::Text(_)) {
         return lines_min(std::slice::from_ref(node), 0.0, 0.0);
+    }
+    if let NodeType::Element(element) = &node.node_type
+        && element.tag_name.eq_ignore_ascii_case("input")
+    {
+        // A button's label, which doesn't wrap.
+        return intrinsic_width(node).unwrap_or(0.0);
     }
     if super::table::is_table_container(node) {
         return super::table::table_min_width(node);

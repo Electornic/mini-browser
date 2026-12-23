@@ -1016,6 +1016,25 @@ fn without_edge_spaces<'t>(node: &StyledNode, text: &'t str) -> &'t str {
 /// second row. A column flex container, or a grid with one column (no
 /// tracks): its widest item.
 fn natural_children_width(node: &StyledNode, available_width: f32) -> f32 {
+    // Flex items are blockified: each measures as a shrink-to-fit box
+    // (its block children stacked, inter-element white space dropped).
+    if let Some(width) = super::flex::column_wrap_natural_width(node, available_width, |child| {
+        inline_block_outer_size(child, available_width).width
+    }) {
+        return width;
+    }
+    // A percentage height in there is of `node`'s own. One without may still
+    // get its container's: a stretched item, an absolute box between `top`
+    // and `bottom`.
+    let height = definite_height(node).or_else(containing_block_height);
+    with_containing_block_height(height, || {
+        children_width_in_its_height(node, available_width)
+    })
+}
+
+/// [`natural_children_width`] with `node`'s height as its children's
+/// containing block's.
+fn children_width_in_its_height(node: &StyledNode, available_width: f32) -> f32 {
     // A flex or grid container's items: white space between them is no
     // item (the layouts drop it — Codex review on PR #7).
     let is_item =
@@ -1046,13 +1065,6 @@ fn natural_children_width(node: &StyledNode, available_width: f32) -> f32 {
             first = false;
         }
         end.max(reached)
-    }
-    // Flex items are blockified: each measures as a shrink-to-fit box
-    // (its block children stacked, inter-element white space dropped).
-    if let Some(width) = super::flex::column_wrap_natural_width(node, available_width, |child| {
-        inline_block_outer_size(child, available_width).width
-    }) {
-        return width;
     }
     if is_column_flex(node) || is_one_column_grid(node) {
         return node

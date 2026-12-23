@@ -21,7 +21,7 @@ use crate::{css::Value, dom::NodeType, style::StyledNode};
 
 use super::inline::{
     BlockChild, group_block_children, layout_flex_item_at_width, layout_inline_block_node,
-    measure_inline_text, text_never_wraps,
+    max_content_width_of_lines, measure_inline_text, text_never_wraps,
 };
 use super::{
     LayoutBox, collapsed_text, content_width_value, edge_sizes, intrinsic_width, is_auto,
@@ -575,7 +575,9 @@ fn min_content_width(node: &StyledNode) -> f32 {
             if super::min_content::gives_way(node) {
                 return 0.0;
             }
-            let fixed = content_width_value(node, "width", 0.0).or_else(|| intrinsic_width(node));
+            let fixed = content_width_value(node, "width", 0.0)
+                .or_else(|| super::min_content::natural_width(node))
+                .or_else(|| intrinsic_width(node));
             let inner = match fixed {
                 Some(width) => width,
                 // A line that can't break is as wide as its pieces together.
@@ -584,7 +586,12 @@ fn min_content_width(node: &StyledNode) -> f32 {
                     .map(|group| match group {
                         BlockChild::Single(i) => min_content_width(&node.children[i]),
                         BlockChild::InlineRun(range) => {
-                            node.children[range].iter().map(min_content_width).sum()
+                            // Without the spaces at its ends.
+                            let pieces: f32 = node.children[range.clone()]
+                                .iter()
+                                .map(min_content_width)
+                                .sum();
+                            pieces.min(max_content_width_of_lines(&node.children[range], 0.0))
                         }
                     })
                     .fold(0.0, f32::max),
