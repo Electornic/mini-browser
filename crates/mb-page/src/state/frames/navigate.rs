@@ -27,6 +27,9 @@ pub(in crate::state) enum Destination {
     /// Found: the `<iframe>`s down to it from the document that holds this
     /// (empty: that document itself).
     Path(Vec<NodeId>),
+    /// An `<iframe>` of the page that isn't shown, so nothing is loaded in
+    /// it: the page goes there itself, as something meant for a frame.
+    Hidden(NodeId),
 }
 
 /// A frame of a page, as it was when something was asked for it — an
@@ -40,6 +43,9 @@ pub(crate) struct FrameAddress {
 }
 
 impl FrameAddress {
+    // The serial of an `<iframe>` that isn't shown (`Destination::Hidden`).
+    const HIDDEN: u32 = u32::MAX;
+
     /// `other` is this frame, or in it.
     pub(in crate::state) fn holds(&self, other: &Self) -> bool {
         self.generation == other.generation && other.steps.starts_with(&self.steps)
@@ -74,6 +80,12 @@ impl BrowserState {
             && let Some(path) = self.frame_named(target)
         {
             return Destination::Path(path);
+        }
+        if !target.starts_with('_')
+            && self.embedding.is_none()
+            && let Some(node) = self.iframe_named(target)
+        {
+            return Destination::Hidden(node);
         }
         let Some(embedding) = &self.embedding else {
             // The page has no other windows: every target is itself.
@@ -128,6 +140,21 @@ impl BrowserState {
         })
     }
 
+    /// This document's first `<iframe>` called `name`, shown or not.
+    fn iframe_named(&self, name: &str) -> Option<NodeId> {
+        let document = self.parsed_document.borrow();
+        let mut stack: Vec<NodeId> = document.roots().iter().rev().copied().collect();
+        while let Some(node) = stack.pop() {
+            if document.element_data(node).is_some_and(|e| {
+                e.tag_name == "iframe" && e.attributes.get("name").is_some_and(|n| n == name)
+            }) {
+                return Some(node);
+            }
+            stack.extend(document.flat_children(node).iter().rev());
+        }
+        None
+    }
+
     /// Take what frame `node`'s document asked for: resolved as far as this
     /// document can.
     pub(super) fn hear_from_frame(&mut self, node: NodeId, asked: Vec<FrameNavigation>) {
@@ -143,7 +170,7 @@ impl BrowserState {
                     Destination::Here => Destination::Path(Vec::new()),
                     found => found,
                 },
-                Destination::Page => Destination::Page,
+                stays @ (Destination::Page | Destination::Hidden(_)) => stays,
             };
             navigation.document = self.document_generation;
             self.frame_navigations.push(navigation);
@@ -181,8 +208,13 @@ impl BrowserState {
         // or taken the frame out of it.)
         let aside = match &to {
             Destination::Path(path) if !path.is_empty() => self.frame_address(path.clone()),
+            Destination::Hidden(node) => Some(FrameAddress {
+                generation: self.document_generation,
+                steps: vec![(*node, FrameAddress::HIDDEN)],
+            }),
             _ => None,
         };
+        let hidden = matches!(&to, Destination::Hidden(_));
         let is_for_a_frame = matches!(&to, Destination::Path(path) if !path.is_empty());
         if document != self.document_generation || (is_for_a_frame && aside.is_none()) {
             self.drop_lost(kind, url, &request);
@@ -193,7 +225,7 @@ impl BrowserState {
             .as_ref()
             .is_some_and(|page| same_origin(page, &url));
         let frame = match aside {
-            Some(frame) if own => frame,
+            Some(frame) if own && !hidden => frame,
             aside => {
                 // (A frame takes no other site: the page goes there itself.)
                 self.for_a_frame = aside;
@@ -260,7 +292,8 @@ impl BrowserState {
 
     /// Whether something can go into `frame` now (`holder_of`).
     pub(in crate::state) fn takes_navigations(&mut self, frame: &FrameAddress) -> bool {
-        self.holder_of(frame).is_some()
+        let hidden = matches!(frame.steps[..], [(_, FrameAddress::HIDDEN)]);
+        (hidden && frame.generation == self.document_generation) || self.holder_of(frame).is_some()
     }
 
     /// The document that holds `frame`'s `<iframe>`, and the element — while

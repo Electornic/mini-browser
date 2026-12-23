@@ -28,6 +28,19 @@ pub(super) enum Landing {
     Replace,
 }
 
+// The code of a `javascript:` link that is there only to go nowhere.
+fn does_nothing(code: &str) -> bool {
+    let code: String = code
+        .chars()
+        .filter(|c| !c.is_whitespace() && *c != ';')
+        .collect();
+    let code = code.replace("%20", "");
+    matches!(
+        code.as_str(),
+        "" | "void(0)" | "void0" | "void()" | "//" | "undefined" | "returnfalse"
+    )
+}
+
 impl BrowserState {
     pub(super) fn navigate(&mut self) {
         if self.is_embedded() {
@@ -189,10 +202,13 @@ impl BrowserState {
     // `href` doesn't open here: `tel:`, an app's scheme, a wrong address.
     fn tell_unopened(&mut self, error_title: &'static str, href: &str) {
         // (Only the scheme is told: the rest may hold what was typed.)
-        let scheme = href.split_once(':').map(|(scheme, _)| scheme.trim());
-        let what = match scheme.map(str::to_ascii_lowercase).as_deref() {
+        let (scheme, rest) = match href.split_once(':') {
+            Some((scheme, rest)) => (Some(scheme.trim().to_ascii_lowercase()), rest),
+            None => (None, href),
+        };
+        let what = match scheme.as_deref() {
             // `javascript:void(0)`: a button, whose handler did its work.
-            Some("javascript") => return,
+            Some("javascript") if does_nothing(rest) => return,
             Some(scheme)
                 if scheme.len() < 40
                     && !matches!(scheme, "http" | "https")

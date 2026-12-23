@@ -1613,6 +1613,12 @@ fn a_link_that_cannot_open_is_told() {
         // A button in all but name: its handler did the work.
         ("<a href='javascript:void(0)'>Go</a>", "Go", "", "loaded"),
         (
+            "<a href='javascript:go(2)'>Go</a>",
+            "Go",
+            "link failed: `javascript:` addresses don't open here",
+            "link failed",
+        ),
+        (
             "<form id=f action='/slow'></form><a href='tel:1' onclick=\"send('f')\">Go</a>",
             "Go",
             "link failed: `tel:`",
@@ -1636,5 +1642,30 @@ fn a_link_that_cannot_open_is_told() {
             "{home}: {heard}"
         );
         assert_eq!(worker.browser().state().status_text, status, "{home}");
+    }
+}
+
+#[test]
+fn a_beacon_into_a_hidden_frame_does_not_take_the_question() {
+    for method in ["post", "get"] {
+        for frame in [
+            "<iframe name=w src='/in'></iframe>",
+            "<iframe name=w src='/in' style='display:none'></iframe>",
+            "<iframe name=w width=0 height=0></iframe>",
+        ] {
+            let site = site(format!(
+                "<html><body>{SEND}{frame}\
+                 <form id=f method=post action='/login'><button>Go</button></form>\
+                 <form id=s method={method} action='/log' target=w></form>\
+                 <script>var f = document.getElementById('f');\
+                 f.addEventListener('submit', function (e) {{\
+                 e.preventDefault(); f.submit(); send('s'); }});</script></body></html>"
+            ));
+            let mut worker = open(&site, None, false);
+            let _reply = click(&mut worker, "\"Go\"");
+            assert_eq!(card(&mut worker, &site), "POST /login", "{method} {frame}");
+            worker.answer(Answer::Approve);
+            assert_eq!(site.posts(), ["POST 127.0.0.1 /login"], "{method} {frame}");
+        }
     }
 }
