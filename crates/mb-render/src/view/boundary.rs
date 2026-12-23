@@ -378,6 +378,10 @@ fn px_width_miss(
     ) {
         return Some("a table's or cell's px width gives way to its words");
     }
+    // The width isn't one of an inline at all.
+    if layout::is_splittable_inline(node) && !layout::is_out_of_flow(node) {
+        return Some("an inline's px width gives way to its words");
+    }
     match ancestors.last().map(|parent| &parent.box_type) {
         Some(layout::BoxType::FlexNode(flex))
             if may_shrink(node, flex) && !layout::has_all_its_px_width(layout_box, node) =>

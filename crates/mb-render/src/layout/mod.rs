@@ -46,6 +46,7 @@ pub use clip::{
     StickyBox, compute_clips, compute_clips_and_scrolls,
 };
 pub use inline::inline_line_height_px as line_height_px;
+pub(crate) use inline::is_splittable_inline;
 pub(crate) use inline::{inline_line_height_px, text_line_count, text_never_wraps};
 pub(crate) use min_content::has_all_its_px_width;
 

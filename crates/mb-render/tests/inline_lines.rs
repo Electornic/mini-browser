@@ -3286,6 +3286,12 @@ fn a_grid_column_has_room_for_what_its_items_say() {
             assert!(close(a.width, width), "{columns}: {a:?}");
         }
     }
+    // What a `fit-content()` column doesn't take of its width, another does.
+    let html = "<div style=\"width: 900px; display: grid; grid-template-columns: auto fit-content(120px)\"><h4 style=\"grid-column: 1/-1\">The complete guide to the layout algorithms of the web platform</h4><p>Short text</p><div>Related links and other things to read next week</div></div>";
+    for layout in both_ways(html, "") {
+        let title = texts(&layout)[0].1;
+        assert!(title.height <= LINE + 0.01, "{title:?}");
+    }
     // One over some of the `fr` columns fits them, whatever the others hold.
     let html = "<div style=\"width: 760px; display: flex\"><div id=g style=\"display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px\"><a style=\"grid-column: span 2\">Getting started with the platform</a><a>Docs</a></div></div>";
     for layout in both_ways(html, "") {

@@ -128,6 +128,12 @@ pub(super) fn layout_grid_children<'a>(
             | TrackSize::MinMax(_, TrackBreadth::Length(..) | TrackBreadth::Calc(_)) => {
                 definite_track_size(&column_tracks[column], calcs, Some(content_width))
             }
+            TrackSize::FitContent(_) => {
+                match plan(column_tracks[column], natural, Some(content_width), calcs) {
+                    Plan::Fixed(width) => width,
+                    _ => natural,
+                }
+            }
             // (No less than the minimum of a `minmax()`.)
             ref track => natural.max(definite_track_size(track, calcs, Some(content_width))),
         };
@@ -841,17 +847,30 @@ fn room_for_spanning(
         let Some(growing) = over.clone().map(&grows).collect::<Option<Vec<_>>>() else {
             continue;
         };
-        let count = growing.iter().filter(|grows| **grows).count();
+        let mut growing: Vec<usize> = over
+            .clone()
+            .zip(growing)
+            .filter_map(|(column, grows)| grows.then_some(column))
+            .collect();
         let inside: f32 = over
             .clone()
             .map(|column| size(column, natural[column]))
             .sum();
-        let lack = width - inside - gap * over.len().saturating_sub(1) as f32;
-        if count == 0 || lack <= 0.0 {
-            continue;
-        }
-        for (column, _) in over.clone().zip(growing).filter(|(_, grows)| *grows) {
-            natural[column] = size(column, natural[column]) + lack / count as f32;
+        let mut lack = width - inside - gap * over.len().saturating_sub(1) as f32;
+        // What a column at its limit (`fit-content()`) can't take goes to the
+        // others (css-grid §12.5).
+        for _ in over.clone() {
+            if lack <= 0.0 || growing.is_empty() {
+                break;
+            }
+            let share = lack / growing.len() as f32;
+            growing.retain(|&column| {
+                let from = size(column, natural[column]);
+                let to = size(column, from + share);
+                natural[column] = to;
+                lack -= to - from;
+                to - from >= share - 0.01
+            });
         }
     }
 }

@@ -217,7 +217,7 @@ pub(super) fn splits_across_lines(child: &StyledNode, child_width: f32, line_wid
 /// An inline box CSS can break across lines or split around a block: an
 /// element laid out as plain `inline` (not an inline-block / inline-flex
 /// atom, not a replaced element or form control — those are atomic).
-pub(super) fn is_splittable_inline(node: &StyledNode) -> bool {
+pub(crate) fn is_splittable_inline(node: &StyledNode) -> bool {
     let NodeType::Element(element) = &node.node_type else {
         return false;
     };
