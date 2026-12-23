@@ -1670,6 +1670,17 @@ fn a_flex_item_does_not_shrink_below_its_longest_word() {
             );
         }
     }
+    // Nor does a text that doesn't wrap break where words may.
+    for breaks in ["word-break: break-all", "overflow-wrap: anywhere"] {
+        let html = format!(
+            "<div style=\"display: flex; width: 300px; {breaks}\"><b style=\"display: inline-flex; white-space: nowrap\">Free delivery</b><p id=u style=\"margin: 0\">The quick brown fox jumps over the lazy dog</p><i style=\"white-space: nowrap\">1,234,000 won</i></div>"
+        );
+        for layout in both_ways(&html, "") {
+            let end = right(texts(&layout)[0].1);
+            let next = rects(&layout, "u")[0].x;
+            assert!(next + 0.01 >= end, "{breaks}: {end} {next}");
+        }
+    }
     // Its own `width` is no reason to stay wider than that.
     for outer in ["width: 300px", "float: left; width: 300px"] {
         let html = format!(
@@ -3471,9 +3482,15 @@ fn a_text_beside_an_item_is_as_tall_as_its_rows() {
         assert!(close(texts(&layout)[0].1.height, LINE));
     }
     // A kept newline ends its row; it is no row of its own.
-    for (text, rows) in [("Hello\n", 1.0), ("One\nTwo\n", 2.0), ("One\n\nTwo", 3.0)] {
+    for (keeps, text, rows) in [
+        ("pre-wrap", "Hello\n", 1.0),
+        ("pre-wrap", "One\nTwo\n", 2.0),
+        ("pre-wrap", "One\n\nTwo", 3.0),
+        ("pre-line", "Hello  \n    ", 1.0),
+        ("pre-line", "One\n  Two\n  ", 2.0),
+    ] {
         let html = format!(
-            "<div style=\"display: flex; white-space: pre-wrap\">{text}</div><p style=\"margin: 0\">After</p>"
+            "<div style=\"display: flex; white-space: {keeps}\">{text}</div><p style=\"margin: 0\">After</p>"
         );
         for layout in both_ways(&html, "") {
             let mut all = texts(&layout).into_iter();

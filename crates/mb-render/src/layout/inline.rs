@@ -1896,6 +1896,8 @@ pub(super) fn intrinsic_height_at(node: &StyledNode, width: f32) -> f32 {
     let text = collapsed_text(node, raw);
     let text = without_edge_spaces(node, &text);
     // A kept newline ends its row; nothing after it starts another.
+    let rows = super::line_flow::rows_of(node, text);
+    let text = rows.as_deref().unwrap_or(text);
     let text = text.strip_suffix('\n').unwrap_or(text);
     // (The width it was given can lack the last bits of its own.)
     if !text.contains('\n') && measure_inline_text(node, text) <= width + 0.1 {

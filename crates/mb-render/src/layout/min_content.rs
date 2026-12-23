@@ -443,9 +443,11 @@ pub(super) fn lines_min(children: &[StyledNode], before: f32, after: f32) -> f32
 /// too, but not for this: CSS Text 3 §5.5.)
 fn text_min(node: &StyledNode, raw: &str, before: f32, after: f32) -> f32 {
     let is = |name: &str, values: &[&str]| matches!(node.value(name), Some(Value::Keyword(keyword)) if values.contains(&keyword.as_str()));
-    if is("overflow-wrap", &["anywhere"])
+    let breaks_anywhere = is("overflow-wrap", &["anywhere"])
         || is("word-wrap", &["anywhere"])
-        || is("word-break", &["break-all", "break-word"])
+        || is("word-break", &["break-all", "break-word"]);
+    // (A text that doesn't wrap has no use for those.)
+    if (breaks_anywhere && !text_never_wraps(node))
         // Without fonts (unit tests) nothing knows a word.
         || crate::font_system::shared_font_system().is_none()
     {
