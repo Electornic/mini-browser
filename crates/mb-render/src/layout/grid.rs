@@ -173,7 +173,12 @@ pub(super) fn layout_grid_children<'a>(
                 TrackBreadth::Fraction(weight),
             ),
             TrackSize::MinMax(TrackBreadth::Auto, max) => {
-                TrackSize::MinMax(TrackBreadth::Length(least(column), Unit::Px), max)
+                // (No more than a px maximum, css-grid §6.6.)
+                let least = match max {
+                    TrackBreadth::Length(px, Unit::Px) => least(column).min(px),
+                    _ => least(column),
+                };
+                TrackSize::MinMax(TrackBreadth::Length(least, Unit::Px), max)
             }
             TrackSize::FitContent(_) => {
                 let natural = natural_max_per_col[column];
@@ -905,6 +910,9 @@ impl Columns {
             .map(|index| match self.0.get(index) {
                 Some(TrackSize::Length(px, unit)) => least(index, TrackBreadth::Length(*px, *unit)),
                 Some(TrackSize::Calc(_)) => 0.0,
+                Some(TrackSize::MinMax(TrackBreadth::Auto, TrackBreadth::Length(px, Unit::Px))) => {
+                    least(index, TrackBreadth::Auto).min(*px)
+                }
                 Some(TrackSize::MinMax(min, _)) => least(index, *min),
                 Some(TrackSize::Fraction(_)) => of(index, &automatic),
                 _ => of(index, &needs),
@@ -980,23 +988,19 @@ impl Columns {
             _ => Some(true),
         };
         room_for_spanning(&mut widths, &mut spanning, gap, |_, width| width, grows);
-        let fixed = |index: usize| self.0.get(index).and_then(weight).is_none();
-        let sum: f32 = (0..count).filter(|i| fixed(*i)).map(|i| widths[i]).sum();
+        let weight_of = |index: usize| self.0.get(index).and_then(weight);
         let gaps = |columns: usize| gap * columns.saturating_sub(1) as f32;
-        let whole = sum + share * weights + gaps(count);
-        // One over `fr` columns needs its room too.
-        spanning
-            .iter()
-            .filter(|(range, _)| range.clone().any(|index| !fixed(index)))
-            .map(|(range, width)| {
-                let of = |i: usize| match self.0.get(i).and_then(weight) {
-                    Some(weight) => share * weight,
-                    None => widths[i],
-                };
-                let inside = range.clone().map(of).sum::<f32>() + gaps(range.len());
-                whole + (width - inside).max(0.0)
-            })
-            .fold(whole, f32::max)
+        // One over `fr` columns asks for a larger share where they lack room.
+        for (range, width) in &spanning {
+            let shares: f32 = range.clone().filter_map(weight_of).sum();
+            if shares > 0.0 {
+                let rest = range.clone().filter(|index| weight_of(*index).is_none());
+                let rest: f32 = rest.map(|index| widths[index]).sum();
+                share = share.max((width - rest - gaps(range.len())) / shares.max(1.0));
+            }
+        }
+        let fixed = (0..count).filter(|index| weight_of(*index).is_none());
+        fixed.map(|index| widths[index]).sum::<f32>() + share * weights + gaps(count)
     }
 }
 
@@ -1011,6 +1015,8 @@ fn flows_by_column(container: &StyledNode) -> bool {
     };
     by_column
         && is_auto(container, "grid-template-rows")
+        // (Not supported: columns of another width would be squeezed.)
+        && is_auto(container, "grid-auto-columns")
         && container.children.iter().all(|child| {
             ["grid-column", "grid-row", "grid-area"]
                 .iter()

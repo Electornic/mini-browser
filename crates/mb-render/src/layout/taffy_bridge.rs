@@ -1206,10 +1206,16 @@ fn measure_boundary(
             _ => span(),
         };
         // Taffy adds what an item answers here to its container's width
-        // before it clamps the item.
+        // before it clamps the item. (A row's item shares the free room from
+        // this width, whatever its `min-width`: css-flexbox §9.2.)
         let width = match &boundary.content {
             BoundaryContent::Node(node) if max_content => {
-                with_intrinsic_probe(true, || super::clamp_width(node, width, 0.0))
+                let within = with_intrinsic_probe(true, || super::clamp_width(node, width, 0.0));
+                if boundary.flex_item.get() {
+                    within.min(width)
+                } else {
+                    within
+                }
             }
             _ => width,
         };
@@ -1382,6 +1388,22 @@ fn build_taffy_node(
                         && let Ok(mut style) = tree.style(id).cloned()
                     {
                         style.overflow = overflow_value(child);
+                        // Its padding, which taffy doesn't see, stays.
+                        let edges = ["padding", "border"]
+                            .map(|name| edge_sizes(child, name, 0.0))
+                            .iter()
+                            .map(|edge| edge.left + edge.right)
+                            .sum();
+                        let less = match child.value("min-width") {
+                            Some(Value::Length(min, Unit::Px)) => {
+                                min + content_box_extra(child) < edges
+                            }
+                            Some(Value::Length(..)) => false,
+                            _ => style.overflow.x != Overflow::Visible,
+                        };
+                        if less {
+                            style.min_size.width = LengthPercentageAuto::length(edges);
+                        }
                         tree.set_style(id, style).ok()?;
                     }
                     // A px `flex-basis` is of the content box, as a px width

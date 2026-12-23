@@ -3234,3 +3234,62 @@ fn a_table_in_a_row_keeps_its_least_width() {
         .find(|(text, _)| text.contains("Internat"));
     assert!(right(word.unwrap().1) <= rects(&layout, "n")[0].x);
 }
+
+#[test]
+fn a_grid_column_has_room_for_what_its_items_say() {
+    // An item's `min-width` is the least of its column.
+    let cards = "<div id=a style=\"min-width: 140px\"><h4>Keyboard</h4></div><div id=b style=\"min-width: 140px\"><h4>Mouse</h4></div><div id=c style=\"min-width: 140px\"><h4>Screen</h4></div>";
+    let html = format!(
+        "<div style=\"width: 300px; display: grid; grid-auto-flow: column; gap: 12px\">{cards}</div>"
+    );
+    for layout in both_ways(&html, "") {
+        let x = ["a", "b", "c"].map(|id| rects(&layout, id)[0].x);
+        assert!(
+            close(x[1] - x[0], 152.0) && close(x[2] - x[1], 152.0),
+            "{x:?}"
+        );
+    }
+    // A column takes no more than its px maximum.
+    let html = "<div style=\"width: 1000px; display: grid; grid-template-columns: 1fr minmax(auto, 400px) 1fr\"><div id=a style=\"grid-column: 2\"><h4>Title</h4><pre style=\"overflow-x: auto\">let value = compute(it); let value = compute(it); let value = compute(it); let value = compute(it);</pre></div></div>";
+    for layout in both_ways(html, "") {
+        let a = rects(&layout, "a")[0];
+        assert!(close(a.width, 400.0) && close(a.x, 300.0), "{a:?}");
+    }
+    // One over some of the `fr` columns fits them, whatever the others hold.
+    let html = "<div style=\"width: 760px; display: flex\"><div id=g style=\"display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px\"><a style=\"grid-column: span 2\">Getting started with the platform</a><a>Docs</a></div></div>";
+    for layout in both_ways(html, "") {
+        let (g, all) = (rects(&layout, "g")[0], texts(&layout));
+        assert!(all[0].1.height <= LINE + 0.01, "{all:?}");
+        let share = (all[0].1.width - 8.0) / 2.0;
+        assert!(close(g.width, share * 3.0 + 16.0), "{g:?} {all:?}");
+    }
+    // `grid-auto-columns` isn't supported: no squeezed columns in its place.
+    let html = format!(
+        "<div style=\"width: 300px; display: grid; grid-auto-flow: column; grid-auto-columns: 200px\">{cards}</div>"
+    );
+    let [_, legacy] = both_ways(&html, "");
+    assert!(close(rects(&legacy, "b")[0].width, 300.0));
+}
+
+#[test]
+fn a_row_s_items_keep_their_padding_and_share_from_their_content() {
+    for min in ["auto", "0", "10px"] {
+        let html = format!(
+            "<div style=\"width: 320px; display: flex; gap: 8px\"><div id=a style=\"min-width: {min}; box-sizing: border-box; overflow: hidden; white-space: nowrap; padding: 8px 12px\">Long title of the file being viewed</div><div id=b style=\"flex: none; width: 310px\">Download</div></div>"
+        );
+        for layout in both_ways(&html, "") {
+            let (a, b) = (rects(&layout, "a")[0], rects(&layout, "b")[0]);
+            assert!(
+                close(a.width, 0.0) && close(b.x, 32.0),
+                "{min}: {a:?} {b:?}"
+            );
+        }
+    }
+    // The free room is shared from the content, `min-width` only limits it.
+    let html = "<div style=\"width: 390px; display: flex\"><div id=a style=\"flex: 1 1 auto; min-width: 100px\">OK</div><div id=b style=\"flex: 1 1 auto; min-width: 100px\">Save all changes</div></div>";
+    let layout = lay_out(html, "");
+    let (a, b) = (rects(&layout, "a")[0], rects(&layout, "b")[0]);
+    let all = texts(&layout);
+    let text = all[1].1.width - all[0].1.width;
+    assert!(close(b.width - a.width, text), "{a:?} {b:?} {text}");
+}

@@ -86,7 +86,9 @@ pub(super) fn automatic_outer_min(node: &StyledNode, containing_width: f32) -> f
         return outer_min(node);
     }
     let (left, right) = edges(node);
-    (left + automatic_min_width(node, containing_width) + right).max(0.0)
+    // (Its own `min-width` is that least width.)
+    let least = limited(node, automatic_min_width(node, containing_width));
+    (left + least + right).max(0.0)
 }
 
 /// A picture's width where nothing says one. (`None` with a percentage of a
