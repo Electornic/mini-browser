@@ -15,7 +15,7 @@ use crate::{
 };
 
 use super::frames::{Destination, FrameNavigation};
-use super::policy::{GatedKind, HopGuard, PolicyDecision};
+use super::policy::{ApproveMode, GatedKind, HopGuard, PolicyDecision};
 use super::{
     BrowserState, HistoryEntry, PendingKind, PendingNavigation, build_form_submit_url,
     collect_form_data, encode_form_body,
@@ -249,7 +249,15 @@ impl BrowserState {
         request: NavigationRequest,
         error_title: &'static str,
     ) {
-        if to == Destination::Here && !self.is_embedded() {
+        // (With nothing to ask, the first one goes: no need to tell apart
+        // what isn't for the page.)
+        let asks = self.input_from_agent && self.agent_policy.approve == ApproveMode::Ask;
+        let here = match to {
+            Destination::Here => true,
+            Destination::Hidden | Destination::NewTab => !asks,
+            _ => false,
+        };
+        if here && !self.is_embedded() {
             self.navigate_page(kind, url, request, error_title);
             return;
         }

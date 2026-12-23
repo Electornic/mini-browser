@@ -1882,3 +1882,59 @@ fn a_new_tab_link_before_a_new_tabs_submit_does_not_take_its_question() {
         }
     }
 }
+
+#[test]
+fn with_nothing_to_ask_the_first_one_goes() {
+    let mut out = String::new();
+    // (who presses, the mode)
+    for (person, mode) in [
+        (false, mb_agent::ApproveMode::Auto),
+        (true, mb_agent::ApproveMode::Ask),
+        (true, mb_agent::ApproveMode::Deny),
+    ] {
+        for (target, beacon, to, into) in [
+            ("_blank", "post", "/log", "w"),
+            ("u", "post", "/log", "w"),
+            ("_blank", "get", "OTHER/log", "w"),
+            ("_self", "post", "/log", "w"),
+            ("_blank", "post", "/log", "_self"),
+        ] {
+            let site = site(format!(
+                "<html><body>{SEND}<iframe name=u style='display:none'></iframe>\
+                 <iframe name=w style='display:none'></iframe><a id=a href='/next' target={target}></a>\
+                 <button onclick=\"document.getElementById('a').click(); send('s')\">Go</button>\
+                 <form id=s method={beacon} action='{to}' target={into}></form></body></html>"
+            ));
+            let (template, _, _) = worker_logging(&serve_page(), mode, None);
+            let mut worker = Worker::new(template.options().clone());
+            worker.process(&Request::Navigate {
+                url: format!("{}/", site.base),
+            });
+            if person {
+                let boxes = worker.browser().element_boxes();
+                let go = boxes.into_iter().find(|e| e.rect.height > 10.0).unwrap();
+                let at = Some((
+                    go.rect.x + 5.0,
+                    go.rect.y + 5.0 + mb_page::chrome::CHROME_HEIGHT,
+                ));
+                for pressed in [false, true, false] {
+                    worker.browser().human_frame(&WindowInput {
+                        mouse_position: at,
+                        left_mouse_pressed: pressed,
+                        left_mouse_held: pressed,
+                        ..WindowInput::default()
+                    });
+                }
+                frames(&mut worker, 400, |_| false);
+            } else {
+                let _reply = click(&mut worker, "\"Go\"");
+            }
+            let seen: Vec<_> = site.seen.lock().unwrap().iter().skip(1).cloned().collect();
+            if seen != ["GET 127.0.0.1 /next"] {
+                out +=
+                    &format!("person={person} {mode:?} {target} {beacon} {to} {into}: {seen:?}\n");
+            }
+        }
+    }
+    assert!(out.is_empty(), "\n{out}");
+}
