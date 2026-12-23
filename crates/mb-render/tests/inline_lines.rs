@@ -2076,6 +2076,111 @@ fn a_box_is_as_wide_as_the_picture_or_button_in_it() {
     }
 }
 
+/// A picture that a percentage limits is as wide as its column, not a column
+/// as wide as the picture.
+#[test]
+fn pictures_in_a_grid_share_its_width() {
+    for before in ["", "<i style=\"position: absolute; top: 500px\">z</i>"] {
+        for style in [
+            "max-width: 100%; height: auto",
+            "width: 100%",
+            "width: 100%; height: 180px; object-fit: cover",
+        ] {
+            for (columns, widths) in [
+                ("repeat(3, 1fr)", vec![260.0; 3]),
+                ("1fr 1fr", vec![395.0; 2]),
+                ("3fr 1fr", vec![592.5, 197.5]),
+            ] {
+                let pictures: String = (0..widths.len())
+                    .map(|i| format!("<img id=p{i} width=2000 height=1000 style=\"{style}\">"))
+                    .collect();
+                let html = format!(
+                    "{before}<div style=\"display: grid; gap: 10px; grid-template-columns: {columns}\">{pictures}</div>"
+                );
+                let layout = lay_out(&html, "");
+                for (i, width) in widths.iter().enumerate() {
+                    let at = rects(&layout, &format!("p{i}"))[0];
+                    assert!((at.width - width).abs() < 0.1, "{at:?} {html}");
+                }
+            }
+        }
+    }
+}
+
+/// `auto` columns give way to what the others need, down to their longest
+/// words, the same in both layouts; with room they are as wide as their
+/// content.
+#[test]
+fn auto_columns_give_way_to_the_others() {
+    let labels = ["Shipping address", "Notification preferences", "Name"];
+    let values = ["someone@example.com", "Internationalization", "On"];
+    for columns in ["auto 1fr auto", "auto minmax(auto, 1fr) auto"] {
+        for width in [250, 340, 390, 700] {
+            for label in labels {
+                for value in values {
+                    let html = |before: &str| {
+                        format!(
+                            "{before}<div style=\"width: {width}px; display: grid; gap: 12px; grid-template-columns: {columns}\"><p id=a>{label}</p><p id=b>{value}</p><p id=c>Change</p></div>"
+                        )
+                    };
+                    let columns = |before: &str| {
+                        let layout = lay_out(&html(before), "p { margin: 0; }");
+                        ["a", "b", "c"].map(|id| rects(&layout, id)[0])
+                    };
+                    let [a, b, c] = columns("");
+                    let legacy = columns("<i style=\"position: absolute; top: 500px\">z</i>");
+                    for (at, legacy) in [a, b, c].iter().zip(&legacy) {
+                        assert!(
+                            (at.x - legacy.x).abs() < 0.1 && (at.width - legacy.width).abs() < 0.1,
+                            "{at:?} {legacy:?} {}",
+                            html("")
+                        );
+                    }
+                    if width >= 390 {
+                        assert!(right(c) < width as f32 + 0.1, "{c:?} {}", html(""));
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Grids in grids are laid out once each, however little room there is: twice
+/// would be 2³⁰ times for the innermost here.
+#[test]
+fn grids_in_grids_with_little_room_are_laid_out_once() {
+    let depth = 30;
+    let html = format!(
+        "<i style=\"position: absolute; top: 500px\">z</i><div style=\"width: 200px\">{}<p id=a>Internationalization of it</p>{}</div>",
+        "<div style=\"display: grid; grid-template-columns: auto auto\">".repeat(depth),
+        "<p>next to it</p></div>".repeat(depth)
+    );
+    assert_eq!(rects(&lay_out(&html, "p { margin: 0; }"), "a").len(), 1);
+}
+
+/// A picture in a row takes its width of the row's height, and keeps it where
+/// there is too little room.
+#[test]
+fn a_picture_keeps_the_width_its_row_gives_it() {
+    let links = "<a>Products</a><a>Documentation</a><a>Pricing</a><a>Contact us</a>";
+    for (style, align) in [
+        ("", "stretch"),
+        ("height: 100%", "center"),
+        ("max-height: 100%; height: 64px", "center"),
+    ] {
+        for width in [800, 600, 390] {
+            let html = format!(
+                "<div style=\"display: flex; align-items: {align}; width: {width}px; height: 64px; gap: 16px\"><canvas id=p width=400 height=100 style=\"{style}\"></canvas>{links}</div>"
+            );
+            let p = rects(&lay_out(&html, ""), "p")[0];
+            assert!(
+                close(p.width, 256.0) && close(p.height, 64.0),
+                "{p:?} {html}"
+            );
+        }
+    }
+}
+
 /// A table wider than the width it says is as wide as its columns, once, and
 /// the white space around a cell's text is in none of them.
 #[test]
@@ -2722,4 +2827,47 @@ fn nothing_wide_after_a_space_that_hangs_makes_no_line() {
     // A height of its own holds for an inline with a `<br>` in it.
     let layout = lay_out("<p id=t><a style=\"height: 20px\">foo<br> </a></p>", css);
     assert_eq!(rects(&layout, "t")[0].height, 20.0);
+}
+
+/// A cell that is laid out at two widths may take the paragraph out of the
+/// last frame's box at the first: at the second it doesn't take that box,
+/// which has a hole there now.
+#[test]
+fn a_box_that_lost_a_child_is_not_taken() {
+    use mb_render::view::{self, StyleKeep};
+    fonts();
+    let sheet = [css::parse("p { height: 10px; margin: 0; }").unwrap()];
+    let images = std::collections::HashMap::new();
+    let page = |text: &str| {
+        html::parse(&format!(
+            "<html><body><table style=\"width: 390px\"><tr><td colspan=2><div style=\"overflow: hidden; display: flex\">{text}<div style=\"width: 30%\"><div style=\"width: 60px\"><p></p></div></div></div></td><td>Documentation Configuration</td></tr></table></body></html>"
+        ))
+        .unwrap()
+    };
+    let whole = |text: &str| {
+        let state = style::InteractionState::default();
+        view::build_document_view(&page(text), &sheet, 400, 300, None, &images, state).unwrap()
+    };
+    fn rects_of(b: &LayoutBox, out: &mut Vec<Rect>) {
+        out.push(b.dimensions.content);
+        b.children.iter().for_each(|child| rects_of(child, out));
+    }
+    let after = "https://example.com/a/b/c/d";
+    let state = style::InteractionState::default();
+    let updated = view::update_document_view(
+        whole("Internationalization"),
+        StyleKeep::No,
+        &page(after),
+        &sheet,
+        400,
+        300,
+        None,
+        &images,
+        state,
+    )
+    .unwrap();
+    let (mut got, mut fresh) = (Vec::new(), Vec::new());
+    rects_of(&updated.view.layout_root, &mut got);
+    rects_of(&whole(after).layout_root, &mut fresh);
+    assert_eq!(got, fresh);
 }

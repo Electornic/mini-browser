@@ -6,7 +6,9 @@ use crate::{
     style::StyledNode,
 };
 
-use super::inline::{layout_grid_item, layout_inline_block_node, layout_out_of_flow};
+use super::inline::{
+    layout_grid_item, layout_inline_block_node, layout_out_of_flow, measure_inline_block_node,
+};
 use super::{
     LayoutBox, clamp_width, containing_block_height, in_intrinsic_probe, is_display_none,
     is_layout_whitespace_text, is_out_of_flow, length_like, length_value, outer_rect,
@@ -50,13 +52,14 @@ pub(super) fn layout_grid_children<'a>(
     //      auto-flow around the cells already claimed.
     //   1: measure natural outer widths, only for items starting in a column
     //      whose size depends on its content (`auto`, `min-content`,
-    //      `max-content`, `minmax()` with one of those). Spanning items
+    //      `max-content`, `minmax()` with one of those). Only measured: an
+    //      item laid out here and again in pass 3, at a narrower column,
+    //      doubles the work with every grid it is in. Spanning items
     //      contribute to their start column only (toy simplification).
     //   2: resolve the column tracks against the width left after the
     //      column gaps (`resolve_tracks`).
     //   3: lay every item out across its spanned columns — stretched to the
-    //      span unless it has its own width (grid items stretch); a measured
-    //      item that already fits is reused instead of laid out again.
+    //      span unless it has its own width (grid items stretch).
     //   4: rows — natural heights per row (a row-spanning item adds only
     //      what its rows lack, never to an `fr` row of a definite-height
     //      grid), `grid-template-rows`, row gaps; shift items down and grow
@@ -107,7 +110,7 @@ pub(super) fn layout_grid_children<'a>(
             {
                 continue;
             }
-            let measured = layout_inline_block_node(child, content_x, content_y, content_width);
+            let measured = measure_inline_block_node(child, content_x, content_y, content_width);
             let w = outer_rect(&measured).width;
             if w > natural_max_per_col[area.col_start] {
                 natural_max_per_col[area.col_start] = w;
@@ -166,6 +169,29 @@ pub(super) fn layout_grid_children<'a>(
     } else {
         let visible = collapsed.iter().filter(|gone| !**gone).count();
         let gaps = column_gap * visible.saturating_sub(1) as f32;
+        if !in_intrinsic_probe() {
+            // `auto` columns are as wide as their content where there is
+            // room, and give way down to their longest words (css-grid
+            // §12.4–12.6). One with content that nothing here knows the
+            // least width of stays.
+            let floors = |column: usize| {
+                let known = cell_assignments
+                    .iter()
+                    .filter(|(area, _, _)| area.col_start == column)
+                    .all(|&(_, _, child)| {
+                        super::min_content::lines_min_is_known(std::slice::from_ref(child))
+                    });
+                known.then(|| least(column))
+            };
+            auto_columns_give_way(
+                &column_template,
+                &column_axis.calcs,
+                &mut natural_max_per_col,
+                floors,
+                content_width,
+                gaps,
+            );
+        }
         // `%` tracks are cyclic against a probe's proxy width (5f).
         let base = (!in_intrinsic_probe()).then_some(content_width);
         resolve_tracks(
@@ -193,7 +219,8 @@ pub(super) fn layout_grid_children<'a>(
             .take()
             .filter(|measured| outer_rect(measured).width <= span_width + 0.5);
         let item = match measured {
-            Some(mut item) => {
+            Some(_) => {
+                let mut item = layout_inline_block_node(child, content_x, content_y, content_width);
                 let dx = target_outer_x - outer_rect(&item).x;
                 if dx != 0.0 {
                     shift_layout_subtree(&mut item, dx, 0.0);
@@ -450,6 +477,58 @@ pub(super) fn layout_grid_children<'a>(
 
     let auto_content_height: f32 = row_heights.iter().sum::<f32>() + row_gaps;
     (boxes.into_iter().flatten().collect(), auto_content_height)
+}
+
+/// Makes the `auto` columns narrower than their content, `natural` wide,
+/// where all the columns don't fit into `content_width` with their `gaps`:
+/// each starts at its `floor` (`None`: it stays) and they share the room that
+/// leaves evenly, up to their content.
+fn auto_columns_give_way(
+    template: &[TrackSize],
+    calcs: &[Calc],
+    natural: &mut [f32],
+    floor: impl Fn(usize) -> Option<f32>,
+    content_width: f32,
+    gaps: f32,
+) {
+    let widths = template.iter().zip(&*natural).map(|(&track, &natural)| {
+        match plan(track, natural, Some(content_width), calcs) {
+            Plan::Fixed(size) => size,
+            Plan::Capped { floor, .. } | Plan::Flex { floor, .. } => floor,
+        }
+    });
+    let mut room = content_width - gaps - widths.sum::<f32>();
+    if room >= -0.01 {
+        return;
+    }
+    let mut growing: Vec<(usize, f32)> = Vec::new();
+    for (column, track) in template.iter().enumerate() {
+        if matches!(track, TrackSize::Auto)
+            && let Some(floor) = floor(column)
+            && floor < natural[column]
+        {
+            room += natural[column] - floor;
+            growing.push((column, natural[column]));
+            natural[column] = floor;
+        }
+    }
+    // Every round uses up the room or fills a column.
+    while room > 0.0 && !growing.is_empty() {
+        let share = room / growing.len() as f32;
+        let full = |&(column, limit): &(usize, f32)| limit - natural[column] <= share;
+        let (filled, rest): (Vec<_>, Vec<_>) = growing.iter().copied().partition(full);
+        if filled.is_empty() {
+            for (column, _) in rest {
+                natural[column] += share;
+            }
+            return;
+        }
+        for (column, limit) in filled {
+            room -= limit - natural[column];
+            natural[column] = limit;
+        }
+        growing = rest;
+    }
 }
 
 /// `column-gap` / `row-gap`, falling back to the `gap` value (one length);

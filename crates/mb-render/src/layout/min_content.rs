@@ -24,6 +24,21 @@ use crate::style::StyledNode;
 /// automatic minimum size, css-flexbox §4.5). 0 when it says how narrow it
 /// may be, or clips what overflows it.
 pub(super) fn automatic_min_width(node: &StyledNode, containing_width: f32) -> f32 {
+    let natural = if is_replaced(node) {
+        natural_width(node)
+    } else {
+        None
+    };
+    automatic_min_width_of(node, containing_width, natural)
+}
+
+/// [`automatic_min_width`] where a picture is `natural` wide when nothing
+/// says a width.
+pub(super) fn automatic_min_width_of(
+    node: &StyledNode,
+    containing_width: f32,
+    natural: Option<f32>,
+) -> f32 {
     let is = |name: &str, values: [&str; 2]| match node.value(name) {
         None => true,
         Some(Value::Keyword(keyword)) => values.contains(&keyword.as_str()),
@@ -39,10 +54,9 @@ pub(super) fn automatic_min_width(node: &StyledNode, containing_width: f32) -> f
     let declared = content_width_value(node, "width", containing_width);
     let width = if is_replaced(node) && has_percent(node, "width") {
         // The percentage doesn't make it keep more than its own width.
-        let natural = natural_width(node).unwrap_or(0.0);
-        natural.min(declared.unwrap_or(0.0))
+        natural.unwrap_or(0.0).min(declared.unwrap_or(0.0))
     } else if is_replaced(node) {
-        declared.or_else(|| natural_width(node)).unwrap_or(0.0)
+        declared.or(natural).unwrap_or(0.0)
     } else {
         content_min(node).min(declared.unwrap_or(f32::INFINITY))
     };
@@ -50,11 +64,12 @@ pub(super) fn automatic_min_width(node: &StyledNode, containing_width: f32) -> f
 }
 
 /// A grid item's part in the least width of its column, with what is around
-/// it: all of its px width if it says one (css-grid §6.6), else
-/// [`automatic_min_width`].
+/// it: all of its px width if it says one (css-grid §6.6), nothing where a
+/// percentage makes a picture narrower (it is of the column, not of
+/// `containing_width`), else [`automatic_min_width`].
 pub(super) fn automatic_outer_min(node: &StyledNode, containing_width: f32) -> f32 {
     let says_px = !has_percent(node, "width") && content_width_value(node, "width", 0.0).is_some();
-    if says_px {
+    if says_px || gives_way(node) {
         return outer_min(node);
     }
     let (left, right) = edges(node);

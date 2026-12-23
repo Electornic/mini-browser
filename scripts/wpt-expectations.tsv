@@ -1,4 +1,4 @@
-# WPT reftest expectations — scripts/wpt-reftest.sh update shrink-33 (WPT 74846a081d792ea143b2ec6861b4f4e2abed79ca).
+# WPT reftest expectations — scripts/wpt-reftest.sh update shrink-34 (WPT 74846a081d792ea143b2ec6861b4f4e2abed79ca).
 # path<TAB>status. Regenerate with update, never by hand (docs/wpt-reftest.md).
 css/css-flexbox/abspos/abspos-autopos-htb-ltr.html	PASS
 css/css-flexbox/abspos/abspos-autopos-htb-rtl.html	PASS
@@ -195,8 +195,8 @@ css/css-flexbox/flex-002.htm	PASS
 css/css-flexbox/flex-003.htm	PASS
 css/css-flexbox/flex-004.htm	PASS
 css/css-flexbox/flex-abspos-inset-cross-size-001.html	FAIL
-css/css-flexbox/flex-abspos-inset-nested-001.html	FAIL
-css/css-flexbox/flex-abspos-inset-nested-002.html	FAIL
+css/css-flexbox/flex-abspos-inset-nested-001.html	PASS
+css/css-flexbox/flex-abspos-inset-nested-002.html	PASS
 css/css-flexbox/flex-align-content-center.html	FAIL
 css/css-flexbox/flex-align-content-end.html	PASS
 css/css-flexbox/flex-align-content-space-around.html	PASS
@@ -539,8 +539,8 @@ css/css-flexbox/flexbox-min-width-auto-002b.html	FAIL
 css/css-flexbox/flexbox-min-width-auto-002c.html	FAIL
 css/css-flexbox/flexbox-min-width-auto-003.html	PASS
 css/css-flexbox/flexbox-min-width-auto-004.html	PASS
-css/css-flexbox/flexbox-min-width-auto-005.html	FAIL
-css/css-flexbox/flexbox-min-width-auto-006.html	FAIL
+css/css-flexbox/flexbox-min-width-auto-005.html	PASS
+css/css-flexbox/flexbox-min-width-auto-006.html	PASS
 css/css-flexbox/flexbox-order-only-flexitems.html	PASS
 css/css-flexbox/flexbox-overflow-horiz-001.html	PASS
 css/css-flexbox/flexbox-overflow-horiz-002.html	FAIL

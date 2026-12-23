@@ -141,7 +141,13 @@ pub(super) fn layout_flex_children(
         }
         _ => None,
     };
+    // The widths that pictures get of the row's height: no narrower than
+    // those do they shrink (§4.5), whatever their own size.
+    let mut from_height: Vec<Option<f32>> = vec![None; boxes.len()];
     for &(i, child) in &in_flow {
+        if direction == FlexDirection::Row && super::inline::is_replaced(child) {
+            from_height[i] = super::ratio_content_width(child, content_width);
+        }
         if let Some(cross) = stretched_cross
             && matches!(align_self(child, align), AlignItems::Stretch)
             && !has_explicit_cross_size(child, direction)
@@ -166,6 +172,7 @@ pub(super) fn layout_flex_children(
                 content_height * ratio
             };
             force_item_content_main(&mut boxes[i], content_width, direction);
+            from_height[i] = Some(content_width);
         }
         if let Some(basis) = flex_basis_content_main(child, main_size) {
             force_item_content_main(&mut boxes[i], basis, direction);
@@ -285,6 +292,7 @@ pub(super) fn layout_flex_children(
             direction,
             container_main_size - gaps(line.len()),
             content_width,
+            &from_height,
         );
     }
 
@@ -420,6 +428,7 @@ fn flex_line(
     direction: FlexDirection,
     available: f32,
     content_width: f32,
+    from_height: &[Option<f32>],
 ) {
     let total: f32 = line
         .iter()
@@ -433,12 +442,16 @@ fn flex_line(
     // A row item is no narrower than its longest word, either (§4.5).
     let floors_of = |full: bool| -> Vec<f32> {
         line.iter()
-            .map(|&(_, child)| {
+            .map(|&(i, child)| {
                 let narrow = full || flex_basis_content_main(child, Some(available)).is_some();
-                if direction == FlexDirection::Row && narrow && !in_intrinsic_probe() {
-                    super::min_content::automatic_min_width(child, content_width)
-                } else {
-                    0.0
+                if direction != FlexDirection::Row || !narrow || in_intrinsic_probe() {
+                    return 0.0;
+                }
+                match from_height[i] {
+                    None => super::min_content::automatic_min_width(child, content_width),
+                    natural => {
+                        super::min_content::automatic_min_width_of(child, content_width, natural)
+                    }
                 }
             })
             .collect()
