@@ -202,6 +202,8 @@ pub struct PendingWait {
     // `None`: what the person approved is still on its way there
     // (`follow_approved`).
     page: Option<PageKey>,
+    // The document the approval was given on.
+    approved_on: u64,
     started: Instant,
 }
 
@@ -775,7 +777,8 @@ impl AgentBrowser {
         self.state.can_ask = true;
         let start_clock = self.state.js.clock_now_ms();
         loop {
-            self.settle();
+            // (The time the card is up doesn't count: up to the question.)
+            self.settle_until(|state| state.held_action().is_some());
             let elapsed = match self.clock {
                 Some(_) => {
                     Duration::from_millis(self.state.js.clock_now_ms().saturating_sub(start_clock))
@@ -785,14 +788,14 @@ impl AgentBrowser {
             if let Some(refused) = self.follow_approved(&mut wait) {
                 return Err(refused);
             }
-            if self.state.held_action().is_some() {
-                return Err(self.ask_for_wait(wait, elapsed));
-            }
             if self.condition_holds(wait.condition()) {
-                self.state.can_ask = false;
+                self.end_wait();
                 // The returned observation issues whatever ids are on the
                 // page now, through the normal path.
                 return Ok(self.finish_wait(&wait));
+            }
+            if self.state.held_action().is_some() {
+                return Err(self.ask_for_wait(wait, elapsed));
             }
             if elapsed >= wait.wait.left
                 || wait.started.elapsed() > wait.wait.left + self.config.settle_timeout
@@ -867,6 +870,7 @@ impl AgentBrowser {
                 waited: Duration::ZERO,
             },
             page: Some(self.page_key()),
+            approved_on: 0,
             started,
         })
     }
@@ -881,12 +885,13 @@ impl AgentBrowser {
         if let Some(refused) = self.follow_approved(wait) {
             return Some(Err(refused));
         }
-        if self.state.held_action().is_some() {
-            return Some(Err(self.ask_for_wait(wait.clone(), elapsed)));
-        }
+        // (Before a question: what it waits for may go away with the page.)
         if self.condition_holds(wait.condition()) {
             self.end_wait();
             return Some(Ok(self.finish_wait(wait)));
+        }
+        if self.state.held_action().is_some() {
+            return Some(Err(self.ask_for_wait(wait.clone(), elapsed)));
         }
         if elapsed < wait.wait.left {
             return None;
@@ -923,8 +928,10 @@ impl AgentBrowser {
         }
         wait.page = self.settled_page();
         let events = self.state.take_policy_events();
-        // (Before that frame they are about something else the page did.)
-        if wait.page.is_none() || !refused(&events) {
+        // (Before it is over, and on the page it brought, they are about
+        // something else a page did.)
+        let landed = self.state.document_generation() != wait.approved_on;
+        if wait.page.is_none() || landed || !refused(&events) {
             return None;
         }
         self.end_wait();
@@ -1202,6 +1209,7 @@ impl AgentBrowser {
             Ok(call) => call,
             Err(error) => return Answered::Done(Err(error)),
         };
+        let approved_on = self.state.document_generation();
         self.state.take_policy_events();
         self.state.resolve_held(approve);
         // (A refusal ends the call: it asks nothing more.)
@@ -1212,7 +1220,13 @@ impl AgentBrowser {
         self.approval_went_out = events
             .iter()
             .any(|e| e.decision == PolicyDecision::Approved);
-        if refused(&events) {
+        // For a wait only what became of the approved navigation counts, as in
+        // `follow_approved`.
+        let on_its_way = self.state.has_pending_navigation();
+        let elsewhere = call.wait.is_some()
+            && self.approval_went_out
+            && (on_its_way || self.state.document_generation() != approved_on);
+        if refused(&events) && !elsewhere {
             // The call's result, whatever the page asked next: what the
             // person approved may not have got through (a redirect to a
             // third site).
@@ -1225,6 +1239,7 @@ impl AgentBrowser {
                 wait,
                 // (`None` while it is still on its way.)
                 page: self.settled_page(),
+                approved_on,
                 started: Instant::now(),
             };
             if self.condition_holds(wait.condition()) {
@@ -2012,6 +2027,11 @@ impl AgentBrowser {
     /// clock (`settle_timeout`) may cut short. Counting them made any page
     /// slower than ~1.5 s look blank (compat round 3 corpus).
     pub fn settle(&mut self) -> bool {
+        self.settle_until(|_| false)
+    }
+
+    // `settle`, or until `stop` (then `false`).
+    fn settle_until(&mut self, stop: impl Fn(&BrowserState) -> bool) -> bool {
         let started = Instant::now();
         let mut quiet = 0;
         let mut frames = 0;
@@ -2022,6 +2042,9 @@ impl AgentBrowser {
                 clock.advance(FRAME_MS);
             }
             self.frame(WindowInput::default());
+            if stop(&self.state) {
+                break;
+            }
 
             let navigating = self.state.has_pending_navigation();
             if !navigating {
