@@ -1242,16 +1242,59 @@ fn an_approval_of_something_else_does_not_hide_a_refusal() {
 }
 
 #[test]
+fn what_a_submit_handler_starts_comes_before_the_submit() {
+    // It runs, whatever becomes of the submit: a form that saves by script,
+    // a `#` link. What would take the page elsewhere is told as not sent.
+    let site = site(format!(
+        "<html><body>{SEND}<iframe name=w src='/in'></iframe><iframe name=v src='/in'></iframe>\
+         <p id=p>Working</p><form id=d><button id=db>Draft</button></form>\
+         <a id=a href='#two'>Two</a><form id=e method=post action='OTHER/steal'></form>\
+         <form id=l method=post action='/log' target=w></form>\
+         <form id=f method=post action='/save'><button>Save</button></form>\
+         <form id=g method=post action='/save' target=v><button>Keep</button></form>\
+         <a id=n href='/next' target=v>Next</a><script>\
+         document.getElementById('d').addEventListener('submit', function (e) {{ e.preventDefault();\
+         document.getElementById('p').textContent = 'Draft saved'; }});\
+         document.getElementById('f').addEventListener('submit', function () {{\
+         document.getElementById('db').click(); document.getElementById('a').click(); send('e'); }});\
+         document.getElementById('g').addEventListener('submit', function () {{ send('l');\
+         document.getElementById('n').click(); }});\
+         </script></body></html>"
+    ));
+    let mut worker = open(&site, None, false);
+    let mut reply = click(&mut worker, "Save");
+    assert_eq!(card(&mut worker, &site), "POST /save");
+    worker.answer(Answer::Deny);
+    let said = text(reply.try_recv().unwrap());
+    assert!(said.contains("Draft saved"), "{said}");
+    assert!(said.contains("/#two "), "{said}");
+    assert!(
+        said.contains("dialog: not sent") && said.contains("/steal"),
+        "{said}"
+    );
+    // The same into a frame, with a log into another one and a link into it.
+    let mut worker = open(&site, None, false);
+    let mut reply = click(&mut worker, "Keep");
+    assert_eq!(card(&mut worker, &site), "POST /save");
+    worker.answer(Answer::Approve);
+    let said = text(reply.try_recv().unwrap());
+    assert!(said.starts_with("ok") && said.contains("/log"), "{said}");
+    assert_eq!(site.posts(), ["POST 127.0.0.1 /save"]);
+}
+
+#[test]
 fn a_page_that_leaves_asks_nothing() {
     // What it sent on its way — an autosave, a link that counts its clicks —
     // before the link or the search form goes, or after.
     let next = "<a href='/next'>Next</a>";
+    let same_frame = "<a href='/next' target=w>Next</a>";
     let count = "<a href='/next' onclick=\"send('s')\">Next</a>";
     let search = "<form action='/next'><button>Next</button></form>";
     for (go, on, save, into) in [
         (next, "change", "/autosave", "target=w"),
         (next, "change", "OTHER/autosave", "target=w"),
         (search, "change", "/autosave", "target=w"),
+        (same_frame, "change", "/autosave", "target=w"),
         (count, "never", "/autosave", "target=w"),
         (count, "never", "/autosave", ""),
     ] {
@@ -1269,8 +1312,10 @@ fn a_page_that_leaves_asks_nothing() {
         let mut reply = click(&mut worker, "\"Next\"");
         assert_eq!(card(&mut worker, &site), "", "{go} {on} {save} {into}");
         let said = text(reply.try_recv().unwrap());
-        assert!(said.starts_with("ok") && said.contains("/next"), "{said}");
-        assert!(said.contains("/autosave"), "{said}");
+        assert!(said.starts_with("ok"), "{said}");
+        let seen = site.seen.lock().unwrap().clone();
+        assert!(seen.iter().any(|r| r.contains("/next")), "{seen:?}");
+        assert!(said.contains("dialog: not sent"), "{said}");
         assert_eq!(site.posts(), Vec::<String>::new());
     }
 }

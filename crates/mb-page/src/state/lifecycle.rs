@@ -49,6 +49,8 @@ impl BrowserState {
         // Unparseable input falls through to the loader, which turns it
         // into the usual error page; there's nothing to gate.
         let request = NavigationRequest::get(target.clone());
+        // (After whatever the page is up to.)
+        self.order = u64::MAX;
         if let Ok(url) = net::Url::parse(&target)
             && !self.gate(GatedKind::Navigate, &url, &request, "load failed", None)
         {
@@ -202,6 +204,7 @@ impl BrowserState {
             request,
             error_title,
             from_agent: self.input_from_agent,
+            order: self.order,
         });
     }
 

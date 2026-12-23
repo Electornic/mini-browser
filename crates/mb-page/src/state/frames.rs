@@ -373,6 +373,7 @@ impl BrowserState {
                 && let Some(page) = &mut frame.page
             {
                 page.input_from_agent = self.input_from_agent;
+                page.orders = page.orders.max(self.orders);
                 page.frame_patience = self.frame_patience;
                 (page.frame_index, page.frame_caret_clock) = clocks;
                 frame.commands = page.run_as_frame(slot, input.as_ref());

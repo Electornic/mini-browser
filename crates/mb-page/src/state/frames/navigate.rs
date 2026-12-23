@@ -48,6 +48,8 @@ pub(in crate::state) struct FrameNavigation {
     pub(in crate::state) request: NavigationRequest,
     pub(in crate::state) error_title: &'static str,
     pub(in crate::state) from_agent: bool,
+    /// `BrowserState::order` of the document it comes from.
+    pub(in crate::state) order: u64,
 }
 
 impl BrowserState {
@@ -147,6 +149,8 @@ impl BrowserState {
         for navigation in std::mem::take(&mut self.frame_navigations) {
             let previous = self.input_from_agent;
             self.input_from_agent = navigation.from_agent;
+            self.order = navigation.order;
+            self.orders = self.orders.max(self.order);
             self.run_frame_navigation(navigation);
             self.input_from_agent = previous;
         }

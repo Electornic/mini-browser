@@ -295,8 +295,14 @@ pub struct BrowserState {
     held_navigation: Option<HeldNavigation>,
     // The navigation of the page being started was meant for a frame.
     for_a_frame: bool,
-    // What the page queued and is still to run (`drain_activation_queue`).
-    requeued: Vec<js::QueuedAction>,
+    // Which of the navigations of this page comes later: a higher number.
+    // What the `submit` handlers of a form start comes before the form's
+    // own submission, though it runs after (`drain_activation_queue`).
+    order: u64,
+    // The highest given out so far.
+    orders: u64,
+    // Queued, with their order, and not run yet: too many in one frame.
+    queued: Vec<(Option<u64>, js::QueuedAction)>,
     /// Ask mode: whether a question can be put right now. The agent layer
     /// turns it off while no call of the agent's is running: nobody would
     /// get the answer, and the navigation would stay held with no card.
@@ -343,6 +349,8 @@ struct HeldNavigation {
     frame: Option<frames::FrameAddress>,
     /// `BrowserState::for_a_frame`, or it is for one.
     aside: bool,
+    /// `BrowserState::order` when it was held.
+    order: u64,
 }
 
 // The status line about something nobody could be asked about.
@@ -595,7 +603,9 @@ impl BrowserState {
             document_generation: 0,
             held_navigation: None,
             for_a_frame: false,
-            requeued: Vec::new(),
+            order: 0,
+            orders: 0,
+            queued: Vec::new(),
             can_ask: true,
             asks_only: None,
             unasked: Vec::new(),
@@ -676,6 +686,7 @@ impl BrowserState {
             &self.js_options,
             self.cookies.clone(),
         );
+        self.queued.clear();
         self.js
             .start_viewport(self.script_viewport.0, self.script_viewport.1);
         self.js.set_page_css(&self.base_stylesheet);
@@ -1116,23 +1127,28 @@ impl BrowserState {
             return false;
         }
         // As long as the call runs no card shows what is held, and as in any
-        // browser a page that starts for somewhere else goes there (an
-        // autosave, then the submit or the link the agent pressed). What it
-        // sends into a frame doesn't keep it from going.
-        let goes = match decision {
-            policy::PolicyDecision::Held => asks,
-            _ => allowed && !aside,
-        };
+        // browser the later one goes: an autosave, then the submit or the
+        // link the agent pressed. The page itself going leaves nothing of
+        // what is for its frames; one that goes into another frame without
+        // a question leaves both.
         let stays = kind == policy::GatedKind::Navigate && self.is_same_document_fragment(target);
-        if self.can_ask
-            && goes
+        if let Some(held) = &self.held_navigation
+            && self.can_ask
             && !stays
-            && self
-                .held_navigation
-                .as_ref()
-                .is_some_and(|held| held.aside || !aside)
+            && (allowed || (decision == policy::PolicyDecision::Held && asks))
+            && !(allowed && aside && held.frame != frame)
         {
-            self.drop_held();
+            let later = match (held.aside, aside) {
+                (true, false) => true,
+                (false, true) => false,
+                _ => self.order >= held.order,
+            };
+            if later {
+                self.drop_held();
+            } else {
+                self.drop_unasked(&action);
+                return false;
+            }
         }
         if decision == policy::PolicyDecision::Held {
             // (While the page is on its way elsewhere, its frames go nowhere.)
@@ -1158,13 +1174,6 @@ impl BrowserState {
                 );
             }
             if decision == policy::PolicyDecision::Held {
-                if !aside {
-                    // (What its `submit` handlers queued for the page came
-                    // before it. Once it's on its way that goes nowhere.)
-                    let queued = self.js.take_queued_actions().into_iter();
-                    let kept: Vec<_> = queued.filter(|q| !self.sends_the_page(&q.action)).collect();
-                    self.requeued.extend(kept);
-                }
                 // Ask mode: park the exact request until a person answers.
                 self.held_navigation = Some(HeldNavigation {
                     action: action.clone(),
@@ -1172,6 +1181,7 @@ impl BrowserState {
                     error_title,
                     frame,
                     aside,
+                    order: self.order,
                 });
             }
             if allowed {
@@ -1183,19 +1193,6 @@ impl BrowserState {
             self.forget_unasked(&action);
         }
         allowed
-    }
-
-    // Whether `action` goes somewhere with the page itself, not a frame.
-    fn sends_the_page(&self, action: &js::ActivationAction) -> bool {
-        let target = match *action {
-            js::ActivationAction::Navigate { link, .. } => link.map(|link| (link, None)),
-            js::ActivationAction::Submit {
-                form, submitter, ..
-            } => Some((form, submitter)),
-            js::ActivationAction::Focus(_) | js::ActivationAction::Blur(_) => return false,
-        };
-        let target = target.map(|(from, submitter)| self.target_of(from, submitter));
-        self.destination(&target.unwrap_or_default()) == frames::Destination::Here
     }
 
     // Ask mode, and no question can be put for `action`: it isn't sent. The
@@ -1328,12 +1325,19 @@ impl BrowserState {
     /// rounds.
     pub(super) fn drain_activation_queue(&mut self) {
         for _ in 0..8 {
-            let mut queued = std::mem::take(&mut self.requeued);
-            queued.extend(self.js.take_queued_actions());
-            if queued.is_empty() {
+            let new = self.js.take_queued_actions().into_iter();
+            self.queued.extend(new.map(|item| (None, item)));
+            if self.queued.is_empty() {
                 return;
             }
-            for item in queued {
+            for (order, item) in std::mem::take(&mut self.queued) {
+                // (Room for what its handlers start, and theirs.)
+                self.order = order.unwrap_or_else(|| {
+                    self.orders += 16;
+                    self.orders
+                });
+                let submits = matches!(item.action, js::ActivationAction::Submit { .. });
+                let next = self.order.saturating_sub(submits.into());
                 let previous = self.input_from_agent;
                 self.input_from_agent = !item.from_person;
                 match item.action {
@@ -1350,6 +1354,8 @@ impl BrowserState {
                     js::ActivationAction::Blur(id) => self.blur_from_script(id),
                 }
                 self.input_from_agent = previous;
+                let started = self.js.take_queued_actions().into_iter();
+                self.queued.extend(started.map(|item| (Some(next), item)));
             }
         }
     }
