@@ -96,6 +96,7 @@ pub struct AgentBrowser {
     last_target: Option<(u64, NodeId)>,
     // Ask mode: an action waiting for the person watching.
     pending_approval: Option<PendingApproval>,
+    approval_went_out: bool,
     // (document generation, url) of the last observation handed out.
     last_reported: Option<(u64, Option<String>)>,
     // A step handed to the person (window mode): a password field, or an
@@ -116,6 +117,11 @@ pub struct AgentBrowser {
 struct PersonTurn {
     before: Observation,
     generation_before: u64,
+    // The document they got; `generation_before` is older when the agent's
+    // call had already left the page it knew.
+    generation: u64,
+    // They had changed the page before they got the step.
+    moved: bool,
     kind: TurnKind,
 }
 
@@ -245,6 +251,7 @@ impl AgentBrowser {
             installed_fonts: None,
             last_target: None,
             pending_approval: None,
+            approval_went_out: false,
             last_reported: None,
             person_turn: None,
             pointer: None,
@@ -1102,6 +1109,9 @@ impl AgentBrowser {
         self.settle();
         self.state.can_ask = false;
         let events = self.state.take_policy_events();
+        self.approval_went_out = events
+            .iter()
+            .any(|e| e.decision == PolicyDecision::Approved);
         if self.state.held_action().is_some() {
             let refused = events.iter().any(|e| {
                 matches!(
@@ -1131,6 +1141,39 @@ impl AgentBrowser {
         }
     }
 
+    /// Open the page the browser starts on (`--start-url`, a replay's), on
+    /// nobody's behalf: what it asks on opening has no call to answer to,
+    /// and no agent saw it.
+    pub fn open_start_page(&mut self, url: &str) -> Result<(), AgentError> {
+        let opened = self.navigate(url);
+        self.drop_question();
+        self.forget_reported();
+        match opened {
+            Ok(_) | Err(AgentError::ApprovalPending { .. }) => Ok(()),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Replay only: the recorded `wait_for` ended without a card, and here
+    /// the page asked for something. The window looks after every frame,
+    /// `wait_for` once the page is quiet: when what it waits for is there,
+    /// it came first, and what the page did next was nobody's question.
+    pub fn end_wait_unasked(&mut self) -> Option<Observation> {
+        let (condition, _) = self.pending_approval.as_ref()?.call.wait.clone()?;
+        if !self.condition_holds(&condition) {
+            return None;
+        }
+        let call = self.pending_approval.take()?.call;
+        self.drop_question();
+        Some(self.finish_wait(&call))
+    }
+
+    /// Whether what the person approved last was sent (its frame may have
+    /// gone, or the site left the allowed ones).
+    pub fn approval_went_out(&self) -> bool {
+        self.approval_went_out
+    }
+
     /// Forget what the agent was last shown, so the next result doesn't
     /// count earlier changes as the person's (e.g. after `--start-url`,
     /// which no agent saw).
@@ -1141,13 +1184,26 @@ impl AgentBrowser {
     /// A password handoff begins (window mode): remember the page so the
     /// result can say what the person changed.
     pub fn begin_handoff(&mut self, field: NodeId) {
-        self.begin_turn(TurnKind::Password(field));
+        self.begin_turn(TurnKind::Password(field), None);
     }
 
-    fn begin_turn(&mut self, kind: TurnKind) {
+    // `call`: the agent's, when it was already under way.
+    fn begin_turn(&mut self, kind: TurnKind, call: Option<Asking>) {
+        let generation = self.state.document_generation();
+        let moved = call.as_ref().is_some_and(|call| call.moved);
+        // What changed since they got it — unless the page the agent knows
+        // is gone by now: then since the call began.
+        let (before, generation_before) = match call {
+            Some(call) if call.generation_before != generation => {
+                (call.before, call.generation_before)
+            }
+            _ => (self.full_snapshot(), generation),
+        };
         self.person_turn = Some(PersonTurn {
-            before: self.full_snapshot(),
-            generation_before: self.state.document_generation(),
+            before,
+            generation_before,
+            generation,
+            moved,
             kind,
         });
     }
@@ -1156,12 +1212,13 @@ impl AgentBrowser {
     // `changed:` summary since it began (values stay hidden), and the
     // person-moved note if they loaded a new document. `None` if no turn.
     fn end_turn(&mut self) -> Option<(Observation, TurnKind, bool)> {
-        let moved = self.changed_by_person();
         let turn = self.person_turn.take()?;
         self.settle();
         let after = self.full_snapshot();
-        let new_document = self.state.document_generation() != turn.generation_before;
-        let mut observation = self.report(&ObserveOptions::default(), moved && new_document);
+        let generation = self.state.document_generation();
+        let new_document = generation != turn.generation_before;
+        let moved = turn.moved || generation != turn.generation;
+        let mut observation = self.report(&ObserveOptions::default(), moved);
         observation.changed = Some(Changes::between(&turn.before, &after, new_document));
         Some((observation, turn.kind, new_document))
     }
@@ -1173,15 +1230,15 @@ impl AgentBrowser {
     /// yet: `finish_take_over` does that, with what the person changed
     /// from here on. Returns the action, for the refusal memory.
     pub fn take_over(&mut self) -> Result<GatedAction, AgentError> {
-        if self.pending_approval.take().is_none() {
+        let Some(PendingApproval { call, .. }) = self.pending_approval.take() else {
             return Err(AgentError::NothingPending);
-        }
+        };
         let action = self.state.held_action().cloned();
         self.state.take_policy_events();
         self.state.resolve_held(false);
         self.state.take_policy_events();
         let action = action.ok_or(AgentError::NothingPending)?;
-        self.begin_turn(TurnKind::TakeOver);
+        self.begin_turn(TurnKind::TakeOver, Some(call));
         Ok(action)
     }
 

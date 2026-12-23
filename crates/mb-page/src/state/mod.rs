@@ -1100,8 +1100,13 @@ impl BrowserState {
                     frame,
                 });
             }
+            if allowed {
+                self.forget_unasked(&action);
+            }
             self.policy_events
                 .push(policy::PolicyEvent { action, decision });
+        } else {
+            self.forget_unasked(&action);
         }
         allowed
     }
@@ -1117,6 +1122,14 @@ impl BrowserState {
         eprintln!("[policy] agent action dropped (nobody could be asked): {what}");
         self.set_status(format!("not sent: {what}"), crate::palette::Tone::Stop);
         self.unasked.push(what);
+    }
+
+    // `action` goes out now, whatever became of an earlier try.
+    fn forget_unasked(&mut self, action: &policy::GatedAction) {
+        if !self.unasked.is_empty() {
+            let sent = policy::loggable(action);
+            self.unasked.retain(|what| *what != sent);
+        }
     }
 
     /// What the gate dropped because no question could be put for it, since
@@ -1164,9 +1177,7 @@ impl BrowserState {
                 });
                 return true;
             }
-            // It goes out now, whatever became of an earlier try.
-            let sent = policy::loggable(&held.action);
-            self.unasked.retain(|what| *what != sent);
+            self.forget_unasked(&held.action);
             let previous = self.input_from_agent;
             self.input_from_agent = true;
             let started = if let Some(frame) = &held.frame {

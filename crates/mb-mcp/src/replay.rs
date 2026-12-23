@@ -290,8 +290,7 @@ fn start_browser(header: &Value, options: &ReplayOptions) -> Result<AgentBrowser
     config.system_fonts = options.window || options.preview.is_some();
     let mut browser = AgentBrowser::new(config);
     if let Some(url) = header["start_url"].as_str() {
-        let _ = browser.navigate(url);
-        browser.forget_reported();
+        let _ = browser.open_start_page(url);
     }
     Ok(browser)
 }
@@ -473,6 +472,15 @@ fn replay_step(
             .resolve_approval(true)
             .map(worker::observation_reply)
             .map_err(ToolError::from);
+    }
+    if resolved_by.is_none()
+        && matches!(
+            executed,
+            Err(ToolError::Agent(AgentError::ApprovalPending { .. }))
+        )
+        && let Some(observation) = browser.end_wait_unasked()
+    {
+        executed = Ok(worker::observation_reply(observation));
     }
     let reply = match executed {
         Ok(reply) => reply,

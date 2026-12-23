@@ -207,12 +207,15 @@ fn earlier(follow_up: bool) -> &'static str {
     }
 }
 
-/// The final error of a call in which the person approved something before
-/// the question it ended with: without this it reads as if nothing was done.
+/// The final error of a call in which the person approved something that
+/// went out: without this it reads as if nothing was done. (A `wait_for`
+/// that timed out has its own note.)
 pub(super) fn add_earlier_approval(reply: &mut Reply) {
-    if let Reply::Error(report) = reply {
+    if let Reply::Error(report) = reply
+        && report.code != "wait_timeout"
+    {
         report.message.push_str(
-            " Earlier in this call the person approved an action, and it ran: this is about what the page asked for after it.",
+            " Earlier in this call the person approved an action, and it ran: this is about what came after it.",
         );
     }
 }

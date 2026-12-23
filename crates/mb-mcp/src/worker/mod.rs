@@ -763,12 +763,14 @@ impl Worker {
                         follow_up: true,
                     };
                     parked.approved += 1;
+                    parked.sent |= self.browser.approval_went_out();
                     parked.painted = None;
                     // (`since` stays: the call is as old as it was.)
                     parked.asked = std::time::Instant::now();
                     self.parked = Some(parked);
                     return;
                 }
+                parked.sent |= self.browser.approval_went_out();
                 (result, "approved")
             }
             (Waiting::Approval { action, .. }, Answer::Deny) => {
@@ -862,7 +864,7 @@ impl Worker {
         outcome: &'static str,
     ) {
         let mut reply = self.conclude(&parked.request, result, Some(outcome));
-        if parked.approved > 0 {
+        if parked.sent {
             add_earlier_approval(&mut reply);
         }
         self.log_step(
@@ -1232,6 +1234,8 @@ struct Parked {
     taken: Option<GatedAction>,
     // The cards of this call the person approved before this one.
     approved: u32,
+    // Something they approved in this call was sent.
+    sent: bool,
     // When the window first painted this card (`card_ready`).
     painted: Option<std::time::Instant>,
 }
@@ -1247,6 +1251,7 @@ impl Parked {
             context,
             taken: None,
             approved: 0,
+            sent: false,
             painted: None,
         }
     }
@@ -1354,15 +1359,10 @@ pub fn run(options: Options, jobs: Receiver<Job>) {
 fn new_browser(options: &Options) -> AgentBrowser {
     let mut browser = AgentBrowser::new(options.agent.clone());
     if let Some(url) = &options.start_url
-        && let Err(error) = browser.navigate(url)
+        && let Err(error) = browser.open_start_page(url)
     {
         eprintln!("[mb-mcp] --start-url {url}: {error}");
     }
-    // What that page asked on opening has no call to answer to.
-    browser.drop_question();
-    // No agent saw the start page: the first result must not call the
-    // person's moves since then "changes since your last result".
-    browser.forget_reported();
     browser
 }
 
