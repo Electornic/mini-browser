@@ -130,6 +130,9 @@ pub struct BrowserState {
     inline_style_revision: Option<u64>,
     pub images: HashMap<String, resource::LoadedImage>,
     pub font_data: Vec<PageFont>,
+    /// The font files this page asked for, in use or not (`fonts.rs`).
+    pub font_files: crate::fonts::FontFiles,
+    font_loads: fonts::FontLoads,
     // `fonts.rs`: whether `font_data` is installed, and its key once made.
     system_fonts: bool,
     font_set: Option<u64>,
@@ -397,6 +400,7 @@ pub struct HistoryEntry {
     pub stylesheet: String,
     pub images: HashMap<String, resource::LoadedImage>,
     pub font_data: Vec<PageFont>,
+    pub font_files: crate::fonts::FontFiles,
     pub external_scripts: HashMap<String, String>,
     pub current_url: Option<net::Url>,
     pub status_text: String,
@@ -432,6 +436,7 @@ impl BrowserState {
                 stylesheet,
                 images,
                 font_data,
+                font_files: HashMap::new(),
                 external_scripts,
                 current_url,
                 status_text: status_text.into(),
@@ -463,6 +468,7 @@ impl BrowserState {
             stylesheet,
             images,
             font_data,
+            font_files,
             external_scripts,
             current_url,
             status_text,
@@ -518,6 +524,8 @@ impl BrowserState {
             inline_style_revision: None,
             images,
             font_data,
+            font_files,
+            font_loads: fonts::FontLoads::default(),
             system_fonts: false,
             font_set: None,
             current_url,
@@ -628,6 +636,7 @@ impl BrowserState {
         self.parsed_stylesheets = Vec::new();
         self.sheet_list.clear();
         self.inline_style_revision = None;
+        self.font_loads = fonts::FontLoads::default();
         self.document_html = document_html;
         self.base_stylesheet = stylesheet.clone();
         self.stylesheet = stylesheet;
@@ -827,6 +836,7 @@ impl BrowserState {
         self.sync_scroll_from_js();
         self.sync_url_from_js();
         self.absorb_script_images();
+        self.load_added_fonts(viewport_width, viewport_height);
 
         // `:active` matches only while the left button is held over an
         // already-hovered element — capturing it as a bool here means a
@@ -1303,8 +1313,7 @@ const CARET_BLINK_MS: u64 = 500;
 // Font system now lives in `mb-render::font_system`; re-export the public
 // helpers so `state::install_fonts` etc. remain valid call sites.
 pub use mb_render::font_system::{
-    PageFont, font_file_families, install_fonts, shared_font_system, shared_swash_cache,
-    system_face_names, system_families,
+    FontFile, PageFont, install_fonts, shared_font_system, shared_swash_cache, system_families,
 };
 
 #[cfg(test)]

@@ -88,6 +88,7 @@ use mb_page::{
     layout::{self, BoxType, ClipTable, LayoutBox, Rect},
     net,
     render::{self, Affine},
+    state::{FontFile, PageFont},
     style,
 };
 
@@ -1156,18 +1157,6 @@ fn font_report(
     inline_css: &str,
     lists: &BTreeMap<Vec<String>, fonts::Chars>,
 ) -> String {
-    // What the engine asked for, from the cache: `current_url` may have
-    // moved since (`history.replaceState`).
-    let asked: Option<Vec<String>> = std::env::var_os("MB_NET_CACHE").map(|_| {
-        let stats = net::survey_stats();
-        let served = stats.served.iter().map(|r| (r.kind, &r.url));
-        let missed = stats.misses.iter().map(|r| (r.kind, &r.url));
-        served
-            .chain(missed)
-            .filter(|(kind, _)| *kind == net::RequestKind::Font)
-            .map(|(_, url)| url.to_string())
-            .collect()
-    });
     let mut faces: Vec<_> = state
         .active_link_sheets()
         .iter()
@@ -1177,25 +1166,23 @@ fn font_report(
             } else {
                 fonts::Sheet::Script
             };
-            let mut faces = fonts::faces(css, sheet);
-            for face in &mut faces {
-                if let Some(asked) = &asked {
-                    face.note_address(url, asked);
-                }
-            }
-            faces
+            fonts::faces(css, sheet)
         })
         .collect();
     faces.extend(fonts::faces(inline_css, fonts::Sheet::Inline));
+    let (local, page): (Vec<_>, Vec<_>) = state
+        .font_data
+        .iter()
+        .partition(|font| matches!(font.file, FontFile::Machine(_)));
+    let names = |fonts: Vec<&PageFont>| {
+        let names = fonts.into_iter().map(|font| font.face.family.clone());
+        names.collect()
+    };
     let known = fonts::Known {
         faces,
-        page: state
-            .font_data
-            .iter()
-            .flat_map(|font| mb_page::state::font_file_families(&font.data))
-            .collect(),
+        page: names(page),
+        local: names(local),
         system: mb_page::state::system_families(),
-        system_faces: mb_page::state::system_face_names(),
     };
     fonts::render(&known, lists)
 }

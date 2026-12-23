@@ -14,7 +14,7 @@ use declaration::parse_declaration_block;
 pub use declaration::{MAX_VAR_NESTING, parse_property_value};
 mod error;
 mod font_face;
-pub use font_face::{FontFace, FontFaceStyle, parse_font_face};
+pub use font_face::{FontFace, FontFaceRule, FontFaceStyle, FontSource};
 mod gradient;
 mod grid;
 pub mod hover_reach;
@@ -88,6 +88,8 @@ pub struct Stylesheet {
     /// [`Rule::layer`] indexes it. Ranked per style pass across all sheets
     /// by [`layer::document_layer_ranks`].
     pub layers: Vec<layer::Layer>,
+    /// The `@font-face` rules that have a name, in source order.
+    pub font_faces: Vec<FontFaceRule>,
     /// Which rules' selectors each node needs to try (follow-up F4), built
     /// by [`parse`] from `rules` — rebuild it ([`Stylesheet::reindex`]) if
     /// you change `rules` afterwards.
@@ -553,6 +555,7 @@ pub fn parse(source: &str) -> Result<Stylesheet, ParseError> {
         rules,
         media: build.media,
         layers: build.layers.layers,
+        font_faces: build.font_faces,
         index,
     })
 }

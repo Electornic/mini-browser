@@ -224,6 +224,7 @@ fn first_page(session: Session, raw_url: String, html: String, css: String) -> B
             stylesheet: css,
             images: HashMap::new(),
             font_data: Vec::new(),
+            font_files: HashMap::new(),
             external_scripts: HashMap::new(),
             current_url: None,
             status_text: String::new(),

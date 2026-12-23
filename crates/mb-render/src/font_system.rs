@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use cosmic_text::{
     FontSystem, SwashCache,
-    fontdb::{Database, FaceInfo, ID, Language, Source, Style, Weight},
+    fontdb::{Database, FaceInfo, ID, Language, Source, Stretch, Style, Weight},
 };
 use mb_style::css::{FontFace, FontFaceStyle};
 
@@ -34,11 +34,34 @@ static STORED: Mutex<Vec<(u64, SwashCache)>> = Mutex::new(Vec::new());
 const MAX_STORED: usize = 8;
 const MAX_STORED_GLYPHS: usize = 4 * 1024 * 1024;
 
-/// A font file of a page, and which text its `@font-face` rule says it is for.
+/// A font of a page, and which text its `@font-face` rule says it is for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PageFont {
     pub face: FontFace,
-    pub data: Arc<Vec<u8>>,
+    pub file: FontFile,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum FontFile {
+    /// What the page brought.
+    Bytes(Arc<Vec<u8>>),
+    Machine(MachineFont),
+}
+
+/// A font of the machine ([`local_font`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct MachineFont(ID);
+
+impl FontFile {
+    /// `read` of the file and the number of the font in it.
+    fn with_data<T>(&self, index: u32, read: impl FnOnce(&[u8], u32) -> Option<T>) -> Option<T> {
+        match self {
+            FontFile::Bytes(data) => read(data, index),
+            FontFile::Machine(MachineFont(id)) => {
+                machine_fonts().fonts.with_face_data(*id, read).flatten()
+            }
+        }
+    }
 }
 
 impl PageFont {
@@ -50,7 +73,7 @@ impl PageFont {
                 weight: (400, 400),
                 style: FontFaceStyle::Normal,
             },
-            data: Arc::new(data.into()),
+            file: FontFile::Bytes(Arc::new(data.into())),
         }
     }
 }
@@ -160,49 +183,11 @@ pub fn fonts_key() -> u64 {
 }
 
 /// Every family name the machine's own fonts go by (a face can have
-/// several) — not the page's fonts, which are installed beside them. Empty
-/// before the first install. Read by the compat probe only.
+/// several). Read by the compat probe only.
 pub fn system_families() -> Vec<String> {
-    with_system_faces(|face| face.families.iter().map(|(name, _)| name.clone()).collect())
-}
-
-/// The PostScript names of the machine's own faces (`local()` finds a face
-/// by this or by its full name). Read by the compat probe only.
-pub fn system_face_names() -> Vec<String> {
-    with_system_faces(|face| vec![face.post_script_name.clone()])
-}
-
-fn with_system_faces(names: impl Fn(&FaceInfo) -> Vec<String>) -> Vec<String> {
-    shared_font_system().map_or_else(Vec::new, |slot| system_names(hold(slot).db(), names))
-}
-
-/// `names` of the faces read from files: a page's fonts are installed as
-/// bytes. The two macOS fallbacks are too, but the system scan has the same
-/// files.
-fn system_names(db: &Database, names: impl Fn(&FaceInfo) -> Vec<String>) -> Vec<String> {
-    sorted(
-        db.faces()
-            .filter(|face| !matches!(face.source, Source::Binary(_)))
-            .flat_map(names),
-    )
-}
-
-/// The family names written inside one font file; empty when it isn't a
-/// font fontdb reads. Read by the compat probe only — a page asks for a
-/// font by its `@font-face` name, which need not be one of these.
-pub fn font_file_families(data: &[u8]) -> Vec<String> {
-    let mut db = Database::new();
-    db.load_font_data(data.to_vec());
-    sorted(
-        db.faces()
-            .flat_map(|face| face.families.iter().map(|(name, _)| name.clone())),
-    )
-}
-
-fn sorted(names: impl Iterator<Item = String>) -> Vec<String> {
-    let mut names: Vec<String> = names.collect();
+    let names = machine_names().values().map(|(name, _)| name.clone());
+    let mut names: Vec<_> = names.collect();
     names.sort();
-    names.dedup();
     names
 }
 
@@ -213,8 +198,8 @@ pub fn font_set_key(fonts: &[PageFont]) -> u64 {
     // Not cryptographic: two sets that happen to share a key would draw
     // one page with the other's glyphs, nothing worse.
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    for PageFont { face, data } in fonts {
-        (&face.family, face.weight, face.style, data).hash(&mut hasher);
+    for PageFont { face, file } in fonts {
+        (&face.family, face.weight, face.style, file).hash(&mut hasher);
     }
     hasher.finish().max(1)
 }
@@ -292,7 +277,8 @@ fn font_system(page_fonts: &[PageFont]) -> (FontSystem, Vec<(usize, ID)>) {
     let own = own.map(|(k, face)| (k, db.push_face_info(face))).collect();
     // After all of them: at its own weight a font comes first.
     for (k, face) in faces {
-        if weight_axis(&page_fonts[k].data, face.index).is_none() {
+        let axis = page_fonts[k].file.with_data(face.index, weight_axis);
+        if axis.is_none() {
             for weight in PAGE_WEIGHTS.map(Weight) {
                 if weight != face.weight {
                     let face = face.clone();
@@ -364,13 +350,56 @@ fn label(k: usize) -> String {
     format!("@{k}")
 }
 
+/// Whether [`install_font_set`] can use the font file `data`.
+pub fn reads_font(data: &Arc<Vec<u8>>) -> bool {
+    font_in(data).is_some()
+}
+
+fn font_in(data: &Arc<Vec<u8>>) -> Option<FaceInfo> {
+    let mut file = Database::new();
+    file.load_font_source(Source::Binary(data.clone()));
+    file.faces().next().cloned()
+}
+
+/// The font that `local(name)` means: CSS goes by the full name of a font or
+/// its PostScript name. The database has only the second, which is the first
+/// without spaces for most (`Fira Sans Medium`, `FiraSans-Medium`), so both
+/// are compared without spaces and hyphens; a family's name is the full name
+/// of its regular font.
+pub fn local_font(name: &str) -> Option<MachineFont> {
+    static LOCAL: OnceLock<HashMap<String, ID>> = OnceLock::new();
+    let bare = |name: &str| name.to_lowercase().replace([' ', '-'], "");
+    let names = LOCAL.get_or_init(|| {
+        let mut names = HashMap::new();
+        let faces = || machine_fonts().fonts.faces();
+        for face in faces() {
+            names.entry(bare(&face.post_script_name)).or_insert(face.id);
+        }
+        let regular = |face: &&FaceInfo| {
+            (face.weight, face.style, face.stretch)
+                == (Weight::NORMAL, Style::Normal, Stretch::Normal)
+        };
+        for face in faces().filter(regular) {
+            for (family, _) in &face.families {
+                names.entry(bare(family)).or_insert(face.id);
+            }
+        }
+        names
+    });
+    let name = bare(name);
+    (!name.is_empty())
+        .then(|| names.get(&name).copied().map(MachineFont))
+        .flatten()
+}
+
 /// The `k`th font of a page for its database; `None` when fontdb can't read
 /// it. It goes by the weight and style of its `@font-face` rule, and by its
 /// [`label`]: `font_names` leads there from the rule's name.
 fn page_face(font: &PageFont, k: usize) -> Option<FaceInfo> {
-    let mut file = Database::new();
-    file.load_font_source(Source::Binary(font.data.clone()));
-    let mut face = file.faces().next()?.clone();
+    let mut face = match &font.file {
+        FontFile::Bytes(data) => font_in(data)?,
+        FontFile::Machine(MachineFont(id)) => machine_fonts().fonts.face(*id)?.clone(),
+    };
     face.families = vec![(label(k), Language::English_UnitedStates)];
     // cosmic-text tries one with "Emoji" in this name before all others.
     face.post_script_name = label(k);
@@ -421,26 +450,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_font_file_names_its_families_and_other_bytes_name_none() {
-        assert!(font_file_families(b"not a font").is_empty());
-        let mut db = Database::new();
-        db.load_system_fonts();
-        // No font on the host: nothing more to check.
-        let Some((path, name)) = db.faces().find_map(|face| match &face.source {
-            Source::File(path) => Some((path.clone(), face.families[0].0.clone())),
-            _ => None,
-        }) else {
-            return;
-        };
-        let data = std::fs::read(path).unwrap();
-        assert!(font_file_families(&data).contains(&name));
-
-        // The same file as a page's font is no font of the machine.
-        let families = |face: &FaceInfo| vec![face.families[0].0.clone()];
-        assert!(system_names(&db, families).contains(&name));
-        let mut page_only = Database::new();
-        page_only.load_font_data(data);
-        assert!(system_names(&page_only, families).is_empty());
+    fn a_local_name_is_a_full_or_a_postscript_name() {
+        let fonts = &machine_fonts().fonts;
+        // By its PostScript name, however it is spaced.
+        for face in fonts.faces() {
+            let name = &face.post_script_name;
+            let spaced = name.to_uppercase().replace('-', " ");
+            let found = [name.as_str(), &spaced].map(|name| local_font(name).unwrap().0);
+            for id in found {
+                assert_eq!(fonts.face(id).unwrap().post_script_name, *name);
+            }
+        }
+        for name in ["", " ", "no such font"] {
+            assert_eq!(local_font(name), None);
+        }
     }
 
     #[test]

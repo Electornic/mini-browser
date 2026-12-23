@@ -22,6 +22,7 @@ impl BrowserState {
             link_sheets: self.link_sheets.clone(),
             images: self.images.clone(),
             font_data: self.font_data.clone(),
+            font_files: self.font_files.clone(),
             external_scripts: self.external_scripts.clone(),
             content_language: self.content_language.clone(),
             current_url: self.current_url.clone(),
@@ -46,6 +47,7 @@ impl BrowserState {
         // And the fonts: what a script reads of the first layout, or draws
         // on a canvas, is already in them.
         self.font_data = entry.font_data;
+        self.font_files = entry.font_files;
         self.font_set = None;
         self.sync_fonts();
         self.install_document_with_links(
@@ -123,6 +125,7 @@ impl BrowserState {
             stylesheet,
             images: HashMap::new(),
             font_data: Vec::new(),
+            font_files: HashMap::new(),
             external_scripts: HashMap::new(),
             current_url: None,
             status_text: title.into(),
