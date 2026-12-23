@@ -673,10 +673,11 @@ impl NodeBoundary {
     /// width plus the leaf's margins; but a leaf whose own `width` is a
     /// percentage was *sized* by taffy from it already — the legacy layout
     /// would take the percentage again of its own width (26% of 400 → 104
-    /// → 27, step 5f) — so it gets the containing block width instead.
+    /// → 27, step 5f) — so it gets the containing block width instead. So
+    /// does one with a percentage `max-width` or `min-width`.
     fn legacy_width(&self, border_box: f32, containing: Option<f32>) -> f32 {
         if let BoundaryContent::Node(node) = &self.content
-            && has_percent(node, "width")
+            && (has_percent(node, "width") || has_percent_limits(node))
             && let Some(containing) = containing.or(self.containing_width.get())
         {
             return containing;
@@ -713,9 +714,14 @@ impl NodeBoundary {
         containing: Option<f32>,
     ) -> LayoutBox {
         if let (Some(known), BoundaryContent::Node(node)) = (known, &self.content)
-            && self.has_percent_margins()
+            && self.takes_its_width()
         {
-            let edges = ["padding", "border"].map(|name| edge_sizes(node, name, known));
+            let base = if has_percent_limits(node) {
+                parent_width
+            } else {
+                known
+            };
+            let edges = ["padding", "border"].map(|name| edge_sizes(node, name, base));
             let edges = edges.iter().map(|e| e.left + e.right).sum::<f32>();
             let content = Some((known - edges).max(0.0));
             let laid = layout_block_box(node, 0.0, &mut 0.0, parent_width, content, self.in_flow);
@@ -753,14 +759,26 @@ impl NodeBoundary {
     /// the box and its margins: a box that doesn't fill its container came
     /// out wider than taffy placed it, or narrower than its text.
     fn has_percent_margins(&self) -> bool {
-        let BoundaryContent::Node(node) = &self.content else {
-            return false;
-        };
-        (node.value("width").is_none() || super::is_auto(node, "width"))
-            && intrinsic_width(node).is_none()
-            && ["margin-left", "margin-right"]
+        self.fills(|node| {
+            ["margin-left", "margin-right"]
                 .iter()
                 .any(|name| has_percent(node, name))
+        })
+    }
+
+    /// Whether the leaf is as wide as taffy says and not as the legacy layout
+    /// would make it: a percentage beside it or around its width is of the
+    /// containing block, not of the room taffy gives it.
+    fn takes_its_width(&self) -> bool {
+        self.has_percent_margins() || self.fills(has_percent_limits)
+    }
+
+    /// A box with no width of its own that is `such`.
+    fn fills(&self, such: impl Fn(&StyledNode) -> bool) -> bool {
+        matches!(&self.content, BoundaryContent::Node(node)
+            if (node.value("width").is_none() || super::is_auto(node, "width"))
+                && intrinsic_width(node).is_none()
+                && such(node))
     }
 
     /// The leaf's max-content `width`, measured with its percentage margins
@@ -1102,7 +1120,7 @@ fn measure_boundary(
             // A border-box width taffy already decided (a flex item it grew or
             // shrank) wins over the leaf's own `width` (compat round 6 3d).
             let known = match avail.width {
-                AvailableSpace::Definite(width) if boundary.has_percent_margins() => {
+                AvailableSpace::Definite(width) if boundary.takes_its_width() => {
                     Some(known.width.unwrap_or(width))
                 }
                 _ => known.width.filter(|_| !probe),
@@ -1685,7 +1703,10 @@ fn boundary_box(
     let mut cached = match cached {
         Some(lb) if (border_box_width(&lb) - final_width).abs() < 0.01 => lb,
         _ => super::reuse::with_under(ctx.under, || {
-            ctx.layout_known(ctx.legacy_width(final_width, None), Some(final_width), None)
+            let whole = ctx.keeps_words(AvailableSpace::Definite(final_width));
+            super::with_whole_words(whole, || {
+                ctx.layout_known(ctx.legacy_width(final_width, None), Some(final_width), None)
+            })
         }),
     };
     // A box as wide as taffy has it goes where taffy put its border box: the
@@ -1722,6 +1743,11 @@ fn replaced_box_sizing_extra(node: &StyledNode) -> f32 {
     let padding = super::edge_sizes(node, "padding", 0.0);
     let border = super::edge_sizes(node, "border", 0.0);
     padding.left + padding.right + border.left + border.right
+}
+
+/// Whether a percentage of its container keeps `node` narrower or wider.
+fn has_percent_limits(node: &StyledNode) -> bool {
+    has_percent(node, "max-width") || has_percent(node, "min-width")
 }
 
 fn taffy_declared_width(node: &StyledNode, base: Option<f32>) -> Option<f32> {

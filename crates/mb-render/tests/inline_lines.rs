@@ -855,6 +855,63 @@ fn text_that_does_not_wrap_fits_its_line_without_the_space_it_ends_with() {
     );
 }
 
+/// `max-width: 80%` is of the container, once: the box was laid out at 80% of
+/// that again, its word broken there, and what follows was placed for one row.
+#[test]
+fn a_percentage_limit_on_a_width_counts_once() {
+    let long = "one two three four five six seven eight nine ten eleven twelve";
+    for (outer, item, text, width) in [
+        ("display: flex", "max-width: 80%", "Documentation", None),
+        ("display: flex", "max-width: 90%", " Settings ", None),
+        (
+            "display: flex",
+            "max-width: 75%; padding: 0 12px",
+            "Welcome",
+            None,
+        ),
+        (
+            "display: grid",
+            "max-width: 80%",
+            "Documentation",
+            Some(384.0),
+        ),
+        ("display: flex", "max-width: 50%", long, Some(240.0)),
+        (
+            "display: flex",
+            "width: 300px; max-width: 50%",
+            long,
+            Some(240.0),
+        ),
+        ("display: flex", "min-width: 50%", "Hi", Some(240.0)),
+        ("display: block", "max-width: 80%", long, Some(384.0)),
+        (
+            "display: block",
+            "max-width: 80%; margin: 0 auto",
+            long,
+            Some(384.0),
+        ),
+    ] {
+        let html = format!(
+            "<div style=\"width: 480px; {outer}\"><div id=t style=\"{item}\">{text}</div></div><p id=n>next</p>"
+        );
+        let layout = lay_out(&html, "p { margin: 0; }");
+        let (t, n) = (rects(&layout, "t")[0], rects(&layout, "n")[0]);
+        let rows = painted_rows(&layout, "t") as f32;
+        assert!(close(n.y, rows * LINE), "{html}: {rows} rows, {n:?}");
+        match width {
+            Some(width) => assert!(close(t.width, width), "{html}: {t:?}"),
+            None => assert_eq!(rows, 1.0, "{html}: {t:?}"),
+        }
+    }
+    for display in ["block", "inline-block"] {
+        let html = format!(
+            "<div style=\"width: 480px\"><img id=t width=300 height=30 style=\"display: {display}; max-width: 50%\"></div>"
+        );
+        let layout = lay_out(&html, "");
+        assert!(close(rects(&layout, "t")[0].width, 240.0), "{html}");
+    }
+}
+
 /// A grid whose items fill it is as wide as what is in them, not as the room
 /// it was measured in: the column beside it keeps its lines.
 #[test]
