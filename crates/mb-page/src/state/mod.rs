@@ -325,6 +325,8 @@ pub struct BrowserState {
 #[derive(Debug)]
 struct PendingNavigation {
     kind: PendingKind,
+    /// What was asked for. (The address bar may hold something typed since.)
+    address: String,
     receiver: mpsc::Receiver<WorkerResult>,
 }
 

@@ -122,10 +122,11 @@ impl BrowserState {
         !self.forward_stack.is_empty() || self.js.can_traverse_history(1)
     }
 
-    pub(super) fn error_entry(&self, title: &str, message: &str) -> HistoryEntry {
-        let (document_html, stylesheet) = error_document(title, message, self.address_input.trim());
+    /// An error page about `address`.
+    pub(super) fn error_entry(&self, title: &str, message: &str, address: &str) -> HistoryEntry {
+        let (document_html, stylesheet) = error_document(title, message, address.trim());
         HistoryEntry {
-            address_input: self.address_input.clone(),
+            address_input: address.into(),
             document_html,
             stylesheet,
             images: HashMap::new(),

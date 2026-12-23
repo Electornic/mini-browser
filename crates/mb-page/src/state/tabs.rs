@@ -36,6 +36,8 @@ const MAX_TITLE_CHARS: usize = 120;
 /// How often one frame is tried: as it is, after a title was replaced, and
 /// with an error page, with and without the address.
 const FRAME_TRIES: usize = 4;
+/// The names a tab can go by: its title, its host, "New tab".
+const TAB_NAMES: usize = 3;
 
 /// Whose tab it is: decided when it opens, and never changes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -286,27 +288,31 @@ impl Tabs {
     /// Lay out and `draw` the title of each tab behind alone, and stop using
     /// those that panic the engine. True: there was one.
     fn drop_bad_titles(&mut self, width: usize, draw: &mut dyn FnMut(&FrameScene)) -> bool {
+        let nameless = TabStrip {
+            tabs: vec![TabLabel::default(); self.tabs.len()],
+            front: self.front,
+            hovered: None,
+        };
+        let mut drawn = |strip: &TabStrip| {
+            let commands = || tab_strip::commands(strip, width as f32);
+            guarded(|| draw(&FrameScene::from_commands(commands()))).is_some()
+        };
+        // No title is to blame if the strip can't be drawn without them.
+        if self.tabs.len() == 1 || !drawn(&nameless) {
+            return false;
+        }
         let mut found = false;
         for index in (0..self.tabs.len()).filter(|index| *index != self.front) {
-            loop {
+            for _ in 0..TAB_NAMES {
                 let label = self.tabs[index].page.tab_label();
-                let mut strip = TabStrip {
-                    tabs: vec![TabLabel::default(); self.tabs.len()],
-                    front: self.front,
-                    hovered: None,
-                };
+                let mut strip = nameless.clone();
                 strip.tabs[index] = label.clone();
-                let drawn = guarded(|| {
-                    let commands = tab_strip::commands(&strip, width as f32);
-                    draw(&FrameScene::from_commands(commands));
-                });
-                let bad = &mut self.tabs[index].page.undrawable_names;
-                // (Its last resort can't be the reason.)
-                if drawn.is_some() || bad.contains(&label.title) {
+                if drawn(&strip) {
                     break;
                 }
+                let bad = &mut self.tabs[index].page.undrawable_names;
                 // The title and the host it has now.
-                if bad.len() >= 2 {
+                if bad.len() >= TAB_NAMES - 1 {
                     bad.remove(0);
                 }
                 bad.push(label.title);

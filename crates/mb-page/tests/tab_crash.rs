@@ -240,6 +240,33 @@ fn an_error_page_is_named_by_what_failed_also_when_it_is_back() {
 }
 
 #[test]
+fn a_failed_load_is_named_by_what_was_asked_for_not_by_what_is_typed() {
+    // Answers nothing, and hangs up when told to.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/", listener.local_addr().unwrap());
+    let mut shell = Shell::new("<p>first</p>");
+    shell.enter(&url);
+    let typing = |typed: &str| WindowInput {
+        focus_address_bar: typed.is_empty(),
+        typed: typed.into(),
+        ..WindowInput::default()
+    };
+    shell.input(typing(""), &mut |_| {});
+    shell.input(typing("http://other.test/"), &mut |_| {});
+    drop(listener);
+    let failed = (0..400).any(|_| {
+        std::thread::sleep(Duration::from_millis(5));
+        shell.frame();
+        says(shell.tabs.front(), "load failed")
+    });
+    assert!(failed);
+    assert_eq!(shell.labels(), ["127.0.0.1"]);
+    assert!(says(shell.tabs.front(), &url));
+    // It is still there to go on with.
+    assert_eq!(shell.tabs.front().address_input, "http://other.test/");
+}
+
+#[test]
 fn a_page_that_cannot_be_drawn_gives_way_to_an_error_page() {
     let mut shell = Shell::new("<p>fine</p>");
     let mut frames = 0;
@@ -249,12 +276,33 @@ fn a_page_that_cannot_be_drawn_gives_way_to_an_error_page() {
     };
     assert!(!shell.drawn(&mut draw).crashed);
     install(shell.tabs.front_mut(), "<p>BOOM</p>");
-    assert!(shell.drawn(&mut draw).crashed);
+    let held = WindowInput {
+        left_mouse_held: true,
+        ..WindowInput::default()
+    };
+    assert!(shell.input(held.clone(), &mut draw).crashed);
+    // The button went down on the page that is gone.
+    let mut still = held;
+    shell.tabs.route(&mut still, WIDTH);
+    assert!(!still.left_mouse_held);
     assert!(!shell.drawn(&mut draw).crashed);
     assert_eq!(frames, 4);
-    // Nor does it go round for ever when nothing can be drawn.
-    let shown = shell.drawn(&mut |_| panic!("no drawing at all"));
-    assert!(shown.crashed && shown.next.is_none());
+    // Nor does it go round for ever when nothing can be drawn, also with a
+    // tab behind that has a title and a host. No title is blamed for it.
+    for tabs in 1..=2 {
+        let mut draws = 0;
+        let shown = shell.drawn(&mut |_| {
+            draws += 1;
+            assert!(draws > 100, "no drawing at all");
+        });
+        assert!(shown.crashed && shown.next.is_none(), "{tabs} tabs");
+        if tabs == 1 {
+            shell.show("<html><head><title>one</title></head></html>");
+            shell.tabs.front_mut().current_url = mb_page::net::Url::parse("http://a.test/").ok();
+            shell.key(TabKey::New);
+        }
+    }
+    assert_eq!(shell.labels(), ["one", "New tab"]);
 }
 
 #[test]
