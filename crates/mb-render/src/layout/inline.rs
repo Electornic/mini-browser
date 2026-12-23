@@ -1075,7 +1075,12 @@ fn children_width_in_its_height(node: &StyledNode, available_width: f32) -> f32 
         end.max(reached)
     }
     let columns = is_grid_container(node).then(|| super::grid::Columns::of(node));
-    if is_column_flex(node) || columns.as_ref().is_some_and(super::grid::Columns::is_empty) {
+    let implicit = columns
+        .as_ref()
+        .and_then(|_| super::grid::items_in_implicit_columns(node));
+    if is_column_flex(node)
+        || implicit.is_none() && columns.as_ref().is_some_and(super::grid::Columns::is_empty)
+    {
         return node
             .children
             .iter()
@@ -1093,7 +1098,8 @@ fn children_width_in_its_height(node: &StyledNode, available_width: f32) -> f32 
         return reach(items, row_flex_gap(node, available_width));
     }
     if let Some(columns) = columns {
-        let widths: Vec<_> = super::grid::items_in_columns(node)
+        let widths: Vec<_> = implicit
+            .unwrap_or_else(|| super::grid::items_in_columns(node))
             .into_iter()
             .map(|(range, child)| {
                 let width = reach([(item_width(child), child)], 0.0);

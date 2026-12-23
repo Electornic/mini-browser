@@ -3292,6 +3292,40 @@ fn a_grid_column_has_room_for_what_its_items_say() {
         let title = texts(&layout)[0].1;
         assert!(title.height <= LINE + 0.01, "{title:?}");
     }
+    // A box as wide as a grid counts the columns it makes by itself.
+    let items = "<div>Total orders</div><div>1,234 this week</div><div>New customers</div><div>56 this week</div>";
+    let placed = "<div>Name</div><div style=\"grid-column: 2\">Email address here</div>";
+    for (style, items, columns) in [
+        (
+            "grid-auto-flow: column; grid-template-rows: auto auto",
+            items,
+            2,
+        ),
+        (
+            "grid-auto-flow: column; grid-auto-columns: max-content",
+            items,
+            4,
+        ),
+        ("grid-template-columns: auto", placed, 2),
+        ("", placed, 2),
+        ("", items, 1),
+    ] {
+        let html = format!(
+            "<div id=w style=\"width: fit-content\"><div style=\"display: grid; gap: 8px; {style}\">{items}</div></div>"
+        );
+        let layout = lay_out(&html, "");
+        let all = texts(&layout);
+        assert!(all.iter().all(|(_, r)| r.height <= LINE + 0.01), "{all:?}");
+        let mut starts: Vec<f32> = all.iter().map(|(_, r)| r.x).collect();
+        starts.sort_by(f32::total_cmp);
+        starts.dedup();
+        assert_eq!(starts.len(), columns, "{style}: {all:?}");
+        let end = all.iter().map(|(_, r)| right(*r)).fold(0.0, f32::max);
+        assert!(
+            (right(rects(&layout, "w")[0]) - end).abs() < 0.6,
+            "{style}: {all:?}"
+        );
+    }
     // One over some of the `fr` columns fits them, whatever the others hold.
     let html = "<div style=\"width: 760px; display: flex\"><div id=g style=\"display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px\"><a style=\"grid-column: span 2\">Getting started with the platform</a><a>Docs</a></div></div>";
     for layout in both_ways(html, "") {

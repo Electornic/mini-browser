@@ -824,6 +824,67 @@ pub(super) fn items_in_columns(
         .collect()
 }
 
+/// The in-flow items of a grid that says of one column at most but gets more
+/// where taffy lays it out, each with its columns: `grid-auto-flow: column`
+/// starts a new one after its last row, `grid-column: 2` makes a second.
+/// (The legacy layout stacks them.)
+pub(super) fn items_in_implicit_columns(
+    container: &StyledNode,
+) -> Option<Vec<(std::ops::Range<usize>, &StyledNode)>> {
+    let mut columns = effective_column_tracks(container, 0.0, 0.0);
+    if columns.tracks.len() > 1 {
+        return None;
+    }
+    let rows = expand_axis(container.value("grid-template-rows"), None, 0.0);
+    let items = || {
+        container.children.iter().filter(|child| {
+            !is_display_none(child) && !is_out_of_flow(child) && !is_layout_whitespace_text(child)
+        })
+    };
+    if columns.tracks.is_empty() && says_column_flow(container) {
+        // (One that says where it goes counts as a column of its own.)
+        let per_column = if items().all(is_placed_by_flow) {
+            rows.tracks.len().max(1)
+        } else {
+            1
+        };
+        let items = items().enumerate();
+        let items = items.map(|(at, item)| (at / per_column..at / per_column + 1, item));
+        return Some(items.collect());
+    }
+    let last = |item: &StyledNode| match item.value("grid-column") {
+        Some(Value::GridPlacement(placement)) => {
+            let start = match placement.start {
+                GridLine::Index(line) => line.max(1) as usize,
+                _ => 1,
+            };
+            let span = |line: &GridLine| match line {
+                GridLine::Span(count) => *count as usize,
+                _ => 1,
+            };
+            match placement.end {
+                GridLine::Index(line) => (line.max(2) - 1) as usize,
+                ref end => start - 1 + span(end).max(span(&placement.start)),
+            }
+            .max(start)
+        }
+        _ => 1,
+    };
+    let count = items().map(last).max().unwrap_or(1).min(MAX_GRID_LINES);
+    if count < 2 {
+        return None;
+    }
+    columns.tracks.resize(count, TrackSize::Auto);
+    columns.collapsible.resize(count, false);
+    let placed = place_items(container, &container.children, &columns, &rows);
+    let placed = placed.into_iter();
+    Some(
+        placed
+            .map(|(area, item)| (area.col_start..area.col_end, item))
+            .collect(),
+    )
+}
+
 /// A grid with no column tracks (no template, no areas): one implicit
 /// column, its items stacked.
 pub(super) fn is_one_column_grid(container: &StyledNode) -> bool {
@@ -1029,21 +1090,30 @@ impl Columns {
 /// `grid-auto-flow: column` of a grid with one row: nothing says of more, and
 /// no item says where it goes.
 fn flows_by_column(container: &StyledNode) -> bool {
-    let by_column = matches!(container.value("grid-auto-flow"), Some(Value::Keyword(flow)) if flow.contains("column"));
-    let is_auto = |node: &StyledNode, name: &str| match node.value(name) {
-        None => true,
-        Some(Value::Keyword(keyword)) => keyword == "auto" || keyword == "none",
-        Some(_) => false,
-    };
-    by_column
+    says_column_flow(container)
         && is_auto(container, "grid-template-rows")
         // (Not supported: columns of another width would be squeezed.)
         && is_auto(container, "grid-auto-columns")
-        && container.children.iter().all(|child| {
-            ["grid-column", "grid-row", "grid-area"]
-                .iter()
-                .all(|name| is_auto(child, name))
-        })
+        && container.children.iter().all(is_placed_by_flow)
+}
+
+fn says_column_flow(container: &StyledNode) -> bool {
+    matches!(container.value("grid-auto-flow"), Some(Value::Keyword(flow)) if flow.contains("column"))
+}
+
+/// Whether nothing on `item` says where in its grid it goes.
+fn is_placed_by_flow(item: &StyledNode) -> bool {
+    ["grid-column", "grid-row", "grid-area"]
+        .iter()
+        .all(|name| is_auto(item, name))
+}
+
+fn is_auto(node: &StyledNode, name: &str) -> bool {
+    match node.value(name) {
+        None => true,
+        Some(Value::Keyword(keyword)) => keyword == "auto" || keyword == "none",
+        Some(_) => false,
+    }
 }
 
 /// `grid-template-columns`, widened to the column count
