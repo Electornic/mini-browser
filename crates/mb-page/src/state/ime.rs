@@ -226,7 +226,12 @@ impl BrowserState {
         self.js.ime_event(id, "input", text, true);
     }
 
-    fn end_composition(&mut self, id: NodeId) {
+    /// Text is being composed in this page or its address bar.
+    pub(super) fn is_composing(&self) -> bool {
+        self.address_composing > 0 || self.composition.is_some() || self.frames.composing()
+    }
+
+    pub(super) fn end_composition(&mut self, id: NodeId) {
         if let Some(composition) = self.composition.take() {
             self.js
                 .ime_event(id, "compositionend", &composition.text, true);

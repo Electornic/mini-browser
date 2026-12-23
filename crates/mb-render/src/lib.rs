@@ -10,6 +10,7 @@
 //                  walker; the per-frame view assembler is the sibling `view`
 //                  module below)
 //   chrome   = address-bar + back/forward UI as paint commands
+//   tab_strip = the tabs above it, in a window with tabs
 //   palette  = design tokens (role colors, neutrals) shared with mb-mcp
 //   view         = per-frame DocumentView assembler (paint commands + link
 //                  rects + layout root) and hit testing for hover / clicks
@@ -33,4 +34,5 @@ pub mod input;
 pub mod layout;
 pub mod palette;
 pub mod render;
+pub mod tab_strip;
 pub mod view;

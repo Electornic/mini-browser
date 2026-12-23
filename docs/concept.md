@@ -71,7 +71,7 @@
 - 사람이 일상적으로 쓰는 범용 브라우저 (북마크·확장·동기화·계정)
 - 에이전트가 실제 자격증명·결제정보를 다루는 기능 — 그런 단계는 항상 사람에게 넘긴다
 - 봇 탐지·CAPTCHA 우회
-- 탭 여러 개, 다른 출처의 iframe(같은 출처는 된다 — [iframe.md](iframe.md)), Shadow DOM, 파일 업로드·다운로드 (→ [범위: 단일 페이지](#범위-단일-페이지))
+- 탭 여러 개(사람 창에는 있다 — [tabs.md](tabs.md)), 다른 출처의 iframe(같은 출처는 된다 — [iframe.md](iframe.md)), Shadow DOM, 파일 업로드·다운로드 (→ [범위: 단일 페이지](#범위-단일-페이지))
 - 완전한 웹 호환 — 호환성은 "에이전트 데모가 깨지는 순서"대로 메운다
 
 ## 사용 장면
@@ -258,7 +258,7 @@ G0 구현 ([mb-agent/src/index.rs](../crates/mb-agent/src/index.rs), [role.rs](.
 |---|---|---|
 | Enter, Space, Backspace, ArrowUp/Down, PageUp/PageDown | ✅ `WindowInput` 에 있음(Space 는 친 글자 `" "`). Enter·Space = Chrome 처럼 포커스된 링크·버튼·체크박스·`<summary>` 활성화, 텍스트 칸·체크박스·라디오의 Enter 는 폼의 기본 버튼으로 암묵 제출(textarea 는 줄바꿈) — 호환성 5차 1a ([compat-round5.md](compat-round5.md) D3) | Space 의 페이지 스크롤(Chrome)은 안 함 |
 | Tab | ✅ G1 `tab_pressed` | 렌더된 focusable(링크·컨트롤·`tabindex>=0`, disabled/hidden 제외)을 문서 순서로 순환. keydown preventDefault 존중. 양수 tabindex 순서·Shift+Tab 은 아직 |
-| Escape | ✅ G1 `escape_pressed` | 주소창 또는 페이지 포커스 해제. **셸(mb-shell)에선 Escape = 창 닫기를 유지**하므로 사람 입력으론 안 들어감 |
+| Escape | ✅ G1 `escape_pressed` | 주소창 또는 페이지 포커스 해제. 셸(mb-shell)에서도 같다 — 탭이 생기면서 Escape 로 창을 닫지 않는다([tabs.md](tabs.md) 2단계) |
 | ArrowLeft/Right, Home/End, Delete | ❌ 보류 | 입력값에 **캐럿 위치 개념이 없음**(항상 끝에 추가/삭제) → 캐럿 모델이 생기면 |
 | 수식키 조합 (Cmd/Ctrl+A 등) | ❌ | 필요해지면 |
 
@@ -343,7 +343,7 @@ G0 구현 ([mb-agent/src/index.rs](../crates/mb-agent/src/index.rs), [role.rs](.
 
 | 상황 | 처리 |
 |---|---|
-| 탭 여러 개 | 없음. 페이지는 항상 1개 |
+| 탭 여러 개 | 에이전트에게는 없음. 페이지는 항상 1개(사람 창 `mb-shell` 에만 있다 — [tabs.md](tabs.md)) |
 | `target=_blank` 링크 | 같은 페이지에서 이동 (지금도 `target` 은 무시됨). 관찰에 `opens_new_tab` 표시는 하지 않음 |
 | `window.open` | shim: `null` 반환 + 관찰의 `dialogs` 에 기록 |
 | `alert` / `confirm` / `prompt` | shim (G1): 블로킹 없이 즉시 반환 — `alert` → undefined, `confirm` → **false** (안전한 쪽), `prompt` → null. 호출 내용은 관찰의 `dialogs` 에 기록 (untrusted) |

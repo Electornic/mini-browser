@@ -527,7 +527,7 @@ impl BrowserState {
 }
 
 // The text of the first `<title>` in `<head>` (empty when none).
-fn document_title(document: &crate::dom::Document) -> String {
+pub(super) fn document_title(document: &crate::dom::Document) -> String {
     let Some(head) = document.head() else {
         return String::new();
     };

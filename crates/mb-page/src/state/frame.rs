@@ -30,6 +30,10 @@ impl BrowserState {
             .current_url
             .as_ref()
             .is_some_and(|url| url.scheme.eq_ignore_ascii_case("https"));
+        let strip = self.tab_strip.clone().map(|mut strip| {
+            strip.tabs[strip.front] = self.tab_label();
+            strip
+        });
         let overlay = chrome_commands(ChromeState {
             viewport_width,
             address_input: &self.address_input,
@@ -44,6 +48,7 @@ impl BrowserState {
             tab_title,
             is_https,
             tab_favicon: self.favicon.as_ref(),
+            strip: strip.as_ref(),
             extras: self.chrome_extras,
         });
         render::FrameScene {

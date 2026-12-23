@@ -119,6 +119,20 @@ impl BrowserState {
         self.pointer.press = None;
     }
 
+    /// This page goes behind another tab: what the window holds of it ends.
+    /// A composition keeps its text, the pointer leaves the page, a press is
+    /// let go without a click — here and in its frames. None of it is the
+    /// person's act: whoever changed the tab, they answered nothing here.
+    pub(super) fn leave_front(&mut self) {
+        if let Some(node) = self.composition.as_ref().map(|c| c.node) {
+            self.end_composition(node);
+        }
+        self.address_composing = 0;
+        self.dispatch_pointer(&input::WindowInput::default(), None, None, None);
+        self.frame_aim = super::frames::Aim::default();
+        self.frames.leave_front();
+    }
+
     /// Hold the hover still while a person's wheel scrolls the page (round
     /// 5.5 Q3). A wheel step moves the content under a still pointer, and
     /// a new element under it is a new `:hover` — a full restyle and
