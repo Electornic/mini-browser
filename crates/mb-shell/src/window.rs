@@ -34,7 +34,7 @@ use mb_render::input::{ImeEvent, TabKey, WindowInput};
 use mb_render::layout::Rect;
 use mb_render::render::{
     Damage, DisplayCommand, FrameScene, PixelRegion, cull_to, damage_between, painted_bounds,
-    rasterize_into, rasterize_region_into, scale_display_list, translate,
+    rasterize_region_into, scale_display_list, translate,
 };
 
 /// When the window wants its next frame without input — what the
@@ -268,9 +268,18 @@ impl Canvas {
                 return;
             }
             Repaint::Full => {
-                let commands = scale_display_list(&scene.flatten(), scale);
                 self.pixels.resize(width * height, 0);
-                rasterize_into(&commands, width, height, &mut self.pixels);
+                // What is outside the window is left out before its text is
+                // shaped: a long page's costs hundreds of milliseconds, and
+                // the shaped runs of a few such tabs push each other out of
+                // the cache.
+                let window = PixelRegion {
+                    x0: 0,
+                    y0: 0,
+                    x1: width,
+                    y1: height,
+                };
+                paint_region(scene, scale, width, height, &mut self.pixels, window);
                 self.report.rastered = width * height;
             }
             Repaint::Regions { shift, regions } => {
