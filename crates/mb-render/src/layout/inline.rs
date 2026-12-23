@@ -1074,7 +1074,8 @@ fn children_width_in_its_height(node: &StyledNode, available_width: f32) -> f32 
         }
         end.max(reached)
     }
-    if is_column_flex(node) || is_one_column_grid(node) {
+    let columns = is_grid_container(node).then(|| super::grid::Columns::of(node));
+    if is_column_flex(node) || columns.as_ref().is_some_and(super::grid::Columns::is_empty) {
         return node
             .children
             .iter()
@@ -1091,13 +1092,17 @@ fn children_width_in_its_height(node: &StyledNode, available_width: f32) -> f32 
         });
         return reach(items, row_flex_gap(node, available_width));
     }
-    if is_grid_container(node) {
-        let items = super::grid::items_in_columns(node).into_iter();
-        let widths: Vec<_> = items
-            .map(|(range, child)| (range, reach([(item_width(child), child)], 0.0)))
+    if let Some(columns) = columns {
+        let widths: Vec<_> = super::grid::items_in_columns(node)
+            .into_iter()
+            .map(|(range, child)| {
+                let width = reach([(item_width(child), child)], 0.0);
+                let least = || super::min_content::automatic_outer_min(child, 0.0);
+                let width = columns.fitting(&range, width, least);
+                (range, width)
+            })
             .collect();
-        let gap = super::flex::gap_px(node, "column-gap", None);
-        return super::grid::Columns::of(node).width_for(&widths, gap);
+        return columns.width_for(&widths, super::flex::gap_px(node, "column-gap", None));
     }
     // A percentage of the width it helps to find is 0.
     let indent = text_indent(node, 0.0);

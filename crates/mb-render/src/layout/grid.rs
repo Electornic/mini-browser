@@ -112,8 +112,11 @@ pub(super) fn layout_grid_children<'a>(
             let measured = measure_inline_block_node(child, content_x, content_y, content_width);
             let w = outer_rect(&measured).width;
             if over.len() > 1 {
+                // Laid out below, in all the width it gets.
                 spanning.push((over, w));
-            } else if w > natural_max_per_col[area.col_start] {
+                continue;
+            }
+            if w > natural_max_per_col[area.col_start] {
                 natural_max_per_col[area.col_start] = w;
             }
             boxes[box_idx] = Some(measured);
@@ -853,6 +856,29 @@ impl Columns {
         Self(effective_column_tracks(container, 0.0, 0.0).tracks)
     }
 
+    /// `width` within the limit of a `fit-content()` column at `range`, but no
+    /// less than `least`.
+    pub(super) fn fitting(
+        &self,
+        range: &std::ops::Range<usize>,
+        width: f32,
+        least: impl Fn() -> f32,
+    ) -> f32 {
+        match self.0.get(range.start) {
+            Some(TrackSize::FitContent(TrackBreadth::Length(px, Unit::Px)))
+                if range.len() == 1 && width > *px =>
+            {
+                least().clamp(*px, width.max(*px))
+            }
+            _ => width,
+        }
+    }
+
+    /// Whether the grid says of no column: one with its items stacked.
+    pub(super) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
     /// The least width of the columns together: each as wide as its items
     /// need, or as its px say. `needs` is an item's min-content width around
     /// its margins, `automatic` what it keeps of that by itself (§6.6).
@@ -927,6 +953,13 @@ impl Columns {
         for (track, width) in self.0.iter().zip(&mut widths) {
             match track {
                 TrackSize::Length(px, Unit::Px) => *width = *px,
+                // (It grows to its limit.)
+                TrackSize::MinMax(min, TrackBreadth::Length(px, Unit::Px)) => {
+                    *width = match min {
+                        TrackBreadth::Length(min, Unit::Px) => px.max(*min),
+                        _ => *px,
+                    };
+                }
                 TrackSize::MinMax(TrackBreadth::Length(px, Unit::Px), _) => *width = width.max(*px),
                 _ => {}
             }

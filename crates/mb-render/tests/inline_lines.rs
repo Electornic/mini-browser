@@ -3174,6 +3174,33 @@ fn a_shrunk_grid_has_all_its_columns_and_gaps() {
         assert!((g.width - width).abs() < 0.1, "{g:?} {width}");
         assert!(all.iter().all(|(_, r)| r.height <= LINE + 0.01), "{all:?}");
     }
+    // Such an item is laid out in all the width of its columns.
+    for columns in ["1fr auto", "auto 1fr", "200px auto"] {
+        let html = format!(
+            "<div style=\"width: 390px\"><div style=\"display: grid; grid-template-columns: {columns}\"><p style=\"grid-column: 1/-1; text-align: center\">Summary</p><span>Subtotal</span><b>$20.00</b></div></div>"
+        );
+        for layout in both_ways(&html, "") {
+            let title = texts(&layout)[0].1;
+            // (Two such columns take what is in them, where none is flexible.)
+            let least = if columns == "200px auto" { 60.0 } else { 150.0 };
+            assert!(title.x > least, "{columns}: {title:?}");
+        }
+    }
+    // A column whose width has a limit in px has that much.
+    let words = "<b>Weekly newsletter for developers</b>";
+    for (columns, items, width) in [
+        ("120px", words, 120.0),
+        ("fit-content(120px)", words, 120.0),
+        ("minmax(50px, 200px)", "<a>Docs</a>", 200.0),
+    ] {
+        let html = format!(
+            "<div style=\"width: 800px; display: flex\"><div id=g style=\"display: grid; grid-template-columns: {columns}\">{items}</div></div>"
+        );
+        for layout in both_ways(&html, "") {
+            let g = rects(&layout, "g")[0];
+            assert!((g.width - width).abs() < 0.1, "{columns}: {g:?}");
+        }
+    }
     // On a float too the items of one row are side by side.
     let html = "<div id=g style=\"float: right; display: grid; grid-auto-flow: column; gap: 8px\"><a>Sign in</a><a>Sign up</a></div>";
     let layout = lay_out(html, "");
