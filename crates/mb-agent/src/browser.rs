@@ -95,6 +95,8 @@ pub struct AgentBrowser {
     // Ask mode: an action waiting for the person watching.
     pending_approval: Option<PendingApproval>,
     approval_went_out: bool,
+    // Whether the page had a question at the last `poll_wait`.
+    had_question: bool,
     // (document generation, url) of the last observation handed out.
     last_reported: Option<(u64, Option<String>)>,
     // The `--start-url` page opens: its result goes to no one.
@@ -294,6 +296,7 @@ impl AgentBrowser {
             last_target: None,
             pending_approval: None,
             approval_went_out: false,
+            had_question: false,
             last_reported: None,
             nobody_sees: false,
             person_turn: None,
@@ -795,6 +798,10 @@ impl AgentBrowser {
                 None => wait.started.elapsed(),
             };
             let slow = wait.started.elapsed() > wait.timeout + self.config.settle_timeout;
+            // (As in `poll_wait`.)
+            if self.state.held_action().is_some() && !self.condition_holds(&wait.condition) {
+                self.frame(WindowInput::default());
+            }
             if let Some(result) = self.check_wait(&wait, waited, slow) {
                 return result;
             }
@@ -856,6 +863,7 @@ impl AgentBrowser {
         self.refuse_while_asking()?;
         // (Turned off once the wait is over.)
         self.state.can_ask = true;
+        self.had_question = false;
         Ok(PendingWait {
             call: Asking {
                 moved: self.changed_by_person(),
@@ -876,6 +884,13 @@ impl AgentBrowser {
     /// result then). Any page change during the wait was the person's (the
     /// agent is waiting), so the result notes it.
     pub fn poll_wait(&mut self, wait: &PendingWait) -> Option<Result<Observation, AgentError>> {
+        // What a script changed after the last layout, with the question, is
+        // in the next frame's: the window's own, as one of the agent's would
+        // end a press of the person's.
+        let had = std::mem::replace(&mut self.had_question, self.state.held_action().is_some());
+        if self.had_question && !had && !self.condition_holds(&wait.condition) {
+            return None;
+        }
         self.check_wait(wait, wait.started.elapsed(), false)
     }
 
@@ -885,14 +900,8 @@ impl AgentBrowser {
         waited: Duration,
         give_up: bool,
     ) -> Option<Result<Observation, AgentError>> {
-        // (Before a question: what it waits for may go away with the page.
-        // What a script changed after the last layout, with the question, is
-        // in the next frame's.)
-        let mut done = self.condition_holds(&wait.condition);
-        if !done && self.has_question() {
-            self.frame(WindowInput::default());
-            done = self.condition_holds(&wait.condition);
-        }
+        // (Before a question: what it waits for may go away with the page.)
+        let done = self.condition_holds(&wait.condition);
         if !done && self.has_question() {
             self.state.can_ask = false;
             return Some(Err(self.ask_for_wait(wait.call.clone())));

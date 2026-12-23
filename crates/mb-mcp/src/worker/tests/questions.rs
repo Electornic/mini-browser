@@ -2244,3 +2244,46 @@ fn with_nobody_to_ask_the_first_one_goes_whoever_sent_it() {
     }
     assert!(out.is_empty(), "\n{out}");
 }
+
+#[test]
+fn a_question_under_a_wait_leaves_the_persons_press_alone() {
+    // The person leaves a field and presses a button; its autosave asks
+    // while the button is down.
+    let site = site(
+        "<html><body><input id=t><p><button id=b>Next</button></p><p id=p>Before</p>\
+         <form id=g method=post action='/save' target=w></form><iframe name=w src='/in'></iframe>\
+         <script>document.getElementById('t').addEventListener('blur', function () {\
+         setTimeout(function () { document.getElementById('g').submit(); }, 0); });\
+         document.getElementById('b').addEventListener('click', function () {\
+         document.getElementById('p').textContent = 'Clicked'; });</script></body></html>"
+            .into(),
+    );
+    let mut worker = open(&site, None, false);
+    let _reply = wait(&mut worker, "Never", 5_000);
+    let boxes = worker.browser().element_boxes();
+    let at = |i: usize| {
+        let r = &boxes[i].rect;
+        Some((r.x + 5.0, r.y + 5.0 + mb_page::chrome::CHROME_HEIGHT))
+    };
+    // (element, held, just pressed): the field, then the button for 100 ms.
+    let field = [(0, false, false), (0, true, true), (0, false, false)];
+    let down = [(1, false, false), (1, true, true)];
+    for (to, held, pressed) in field
+        .into_iter()
+        .chain(down)
+        .chain((0..10).map(|_| (1, true, false)))
+        .chain([(1, false, false); 2])
+    {
+        worker.browser().human_frame(&WindowInput {
+            mouse_position: at(to),
+            left_mouse_pressed: pressed,
+            left_mouse_held: held,
+            ..WindowInput::default()
+        });
+        worker.tick();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(card(&mut worker, &site), "POST /save");
+    let text = format!("{:?}", worker.browser().full_snapshot().text);
+    assert!(text.contains("Clicked"), "{text}");
+}
