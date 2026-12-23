@@ -14,7 +14,7 @@ use crate::dom::{Document, NodeId, NodeType};
 use crate::js::{cssom::style_text, links::is_stylesheet_rel};
 use crate::net::{self, Url};
 use crate::resource::{LinkSheet, parallel_fetch};
-use crate::woff::unpacked;
+use crate::woff::{Room, unpacked};
 
 /// Font files one document may ask for as it came, and as many again for the
 /// rules its scripts add. A rule whose file is past it goes on to its next
@@ -46,6 +46,7 @@ pub struct FontFiles {
     pub(crate) by_rules: bool,
     /// How long the load waited for them, until the document is in.
     pub(crate) waited: Duration,
+    pub(crate) room: Room,
 }
 
 /// An `@font-face` rule and the sources of it the engine can use, in order.
@@ -143,8 +144,8 @@ pub(crate) fn choose(
     fonts
 }
 
-/// The font at `url`, unpacked.
-pub(crate) fn fetch(url: &str) -> Fetched {
+/// The font at `url`, unpacked if its document has `room` for it.
+pub(crate) fn fetch(url: &str, room: &Room) -> Fetched {
     let data = if css::is_data_url(url) {
         mb_dom::resource::data_url_bytes(url)?
     } else {
@@ -152,7 +153,7 @@ pub(crate) fn fetch(url: &str) -> Fetched {
         let result = net::fetch_as(net::RequestKind::Font, &url, "GET", &[], &[]).ok()?;
         (result.response.status_code == 200).then_some(result.response.body)?
     };
-    let data = Arc::new(unpacked(data)?);
+    let data = Arc::new(unpacked(data, room)?);
     reads_font(&data).then_some(data)
 }
 
@@ -186,7 +187,7 @@ pub(crate) fn load_page_fonts(
             return (fonts, files);
         }
         let missing: Vec<String> = missing.into_iter().collect();
-        let fetched = parallel_fetch(&missing, |url| Some((url.clone(), fetch(url))));
+        let fetched = parallel_fetch(&missing, |url| Some((url.clone(), fetch(url, &files.room))));
         let files = &mut files.by_address;
         files.extend(missing.into_iter().map(|url| (url, None)));
         files.extend(fetched);

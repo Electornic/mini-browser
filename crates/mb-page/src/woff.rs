@@ -4,15 +4,28 @@
 
 use std::collections::HashSet;
 use std::panic::catch_unwind;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
+
+use mb_render::font_system::hold;
 
 /// The most that a font may unpack to. The big CJK ones have 20 to 30 MB.
 const MAX_FONT: u64 = 32 * 1024 * 1024;
 
+/// What the packed fonts of one document may still unpack to, together: they
+/// stay as long as it does. Clones are the same room.
+#[derive(Debug, Clone)]
+pub(crate) struct Room(Arc<Mutex<u64>>);
+
+impl Default for Room {
+    fn default() -> Self {
+        Self(Arc::new(Mutex::new(8 * MAX_FONT)))
+    }
+}
+
 /// The font in `file`; the same file when it isn't a packed one. `None` for a
-/// broken one, for one that unpacks to more than [`MAX_FONT`], and for a
-/// `woff2` with several fonts in it.
-pub(crate) fn unpacked(file: Vec<u8>) -> Option<Vec<u8>> {
+/// broken one, for one that unpacks to more than [`MAX_FONT`] or than there is
+/// `room` for, and for a `woff2` with several fonts in it.
+pub(crate) fn unpacked(file: Vec<u8>, room: &Room) -> Option<Vec<u8>> {
     let unpack: fn(&[u8]) -> _;
     let tables = match file.get(..4) {
         Some(b"wOFF") => {
@@ -35,12 +48,13 @@ pub(crate) fn unpacked(file: Vec<u8>) -> Option<Vec<u8>> {
             return None;
         }
     }
-    // It takes a few times the font for a moment: one after the other.
-    static ONE: Mutex<()> = Mutex::new(());
-    let _one = ONE.lock().unwrap_or_else(PoisonError::into_inner);
+    // Held to the end: it takes a few times the font for a moment, so those of
+    // a document go one after the other. One that turns out to be broken has
+    // had its room too, since it took as long.
+    let mut room = hold(&room.0);
+    *room = room.checked_sub(size)?;
     // No broken file is known to panic it. One that does is a broken file.
-    let font = catch_unwind(|| unpack(&file).ok()).ok().flatten();
-    font.filter(|font| font.len() as u64 <= MAX_FONT)
+    catch_unwind(|| unpack(&file).ok()).ok().flatten()
 }
 
 struct Table {
@@ -129,9 +143,12 @@ fn base128(file: &[u8], at: &mut usize) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use mb_render::font_system::reads_font;
-    use std::sync::Arc;
 
     use super::*;
+
+    fn unpacked(file: Vec<u8>) -> Option<Vec<u8>> {
+        super::unpacked(file, &Room::default())
+    }
 
     const FONT: &[u8] = include_bytes!("../tests/fixtures/picture-font.ttf");
     /// [`FONT`] packed; the tables of the first with zlib, `glyf` and `loca`
@@ -229,6 +246,23 @@ mod tests {
         assert!(tables(20_000, &|k| [k, 0, 400_000, 400_000, 0]).is_none());
         // None of them made room for what they said.
         assert!(started.elapsed().as_secs() < 5);
+    }
+
+    #[test]
+    fn the_fonts_of_a_document_share_their_room() {
+        // The bigger number of the two in the list counts: 44 bytes of `glyf`
+        // for the 20 that it says it makes, and 6 of `loca` for none.
+        let sizes: Vec<_> = woff2_tables(WOFF2)
+            .unwrap()
+            .iter()
+            .map(|t| t.size)
+            .collect();
+        assert_eq!(sizes, [96, 80, 44, 54, 36, 8, 6, 32, 207, 32, 146]);
+        let size = u64::from(sizes.iter().sum::<u32>());
+        let room = Room(Arc::new(Mutex::new(2 * size - 1)));
+        assert!(super::unpacked(WOFF2.to_vec(), &room).is_some());
+        assert!(super::unpacked(WOFF2.to_vec(), &room.clone()).is_none());
+        assert!(super::unpacked(FONT.to_vec(), &room).is_some());
     }
 
     /// Files that `wuff` unpacks, but only with more than they are worth.

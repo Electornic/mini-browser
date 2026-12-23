@@ -362,18 +362,58 @@ fn label(k: usize) -> String {
     format!("@{k}")
 }
 
+/// The most that the lists of names in a font file may come to with the family
+/// names in them, in bytes.
+const MAX_NAMES: usize = 1024 * 1024;
+
+/// What the lists of names in a font file come to. `fontdb` keeps every family
+/// name, and a file can say of thousands that they are the same 64 KB. `None`
+/// past [`MAX_NAMES`], and for what is no font.
+fn names_size(data: &[u8]) -> Option<usize> {
+    let u16_at = |at: usize| Some(usize::from(u16::from_be_bytes(bytes_at(data, at)?)));
+    let u32_at = |at: usize| Some(u32::from_be_bytes(bytes_at(data, at)?) as usize);
+    let fonts = if data.starts_with(b"ttcf") {
+        // `fontdb` makes room for as many as the file says there are before it
+        // looks: up to 32 GB. The big CJK ones have 45.
+        let count = u32_at(8).filter(|count| *count < 256)?;
+        (0..count).filter_map(|k| u32_at(12 + 4 * k)).collect()
+    } else {
+        vec![0]
+    };
+    let mut size = 0;
+    for font in fonts {
+        let tables = (0..u16_at(font + 4).unwrap_or(0)).map(|k| font + 12 + 16 * k);
+        for table in tables.filter(|at| bytes_at(data, *at) == Some(*b"name")) {
+            let Some(names) = u32_at(table + 8) else {
+                continue;
+            };
+            for k in 0..u16_at(names + 2).unwrap_or(0) {
+                let name = names + 6 + 12 * k;
+                size += 12;
+                // The family's, and its other name for a big family.
+                if let Some(1 | 16) = u16_at(name + 6) {
+                    size += u16_at(name + 8).unwrap_or(0);
+                }
+                if size > MAX_NAMES {
+                    return None;
+                }
+            }
+        }
+    }
+    Some(size)
+}
+
+fn bytes_at<const N: usize>(data: &[u8], at: usize) -> Option<[u8; N]> {
+    data.get(at..at + N)?.try_into().ok()
+}
+
 /// Whether [`install_font_set`] can use the font file `data`.
 pub fn reads_font(data: &Arc<Vec<u8>>) -> bool {
     font_in(data).is_some()
 }
 
 fn font_in(data: &Arc<Vec<u8>>) -> Option<FaceInfo> {
-    // A file with many fonts says how many, and `fontdb` makes room for as
-    // many before it looks: up to 32 GB. The big CJK ones have 45.
-    let many = |count: &[u8]| count[..3] != [0; 3];
-    if data.starts_with(b"ttcf") && data.get(8..12).is_none_or(many) {
-        return None;
-    }
+    names_size(data)?;
     let mut file = Database::new();
     file.load_font_source(Source::Binary(data.clone()));
     file.faces().next().cloned()
@@ -488,6 +528,36 @@ mod tests {
             let file = [&b"ttcf\0\x01\0\0"[..], &count.to_be_bytes()].concat();
             assert!(!reads_font(&Arc::new(file)));
         }
+    }
+
+    #[test]
+    fn a_font_with_endless_names_is_no_font() {
+        // A font of one table, with `count` names that are all the same bytes.
+        let named = |count: u16, length: u16| {
+            let mut names = [0, count, 6 + 12 * count].map(u16::to_be_bytes).concat();
+            for _ in 0..count {
+                names.extend([3, 1, 0x409, 1, length, 0].map(u16::to_be_bytes).concat());
+            }
+            names.extend([0; 40_000]);
+            let mut font = b"\0\x01\0\0\0\x01\0\0\0\0\0\0name\0\0\0\0\0\0\0\x1c".to_vec();
+            font.extend((names.len() as u32).to_be_bytes());
+            font.extend(names);
+            font
+        };
+        assert_eq!(names_size(&named(5, 1000)), Some(5 * 1012));
+        assert_eq!(names_size(&named(5000, 40_000)), None);
+        // The same font many times in one file.
+        let many = |count: u32| {
+            let font = 12 + 4 * count;
+            let mut file = [&b"ttcf\0\x01\0\0"[..], &count.to_be_bytes()].concat();
+            file.extend(font.to_be_bytes().repeat(count as usize));
+            file.extend(named(5, 1000));
+            let at = font as usize + 12 + 8;
+            file[at..at + 4].copy_from_slice(&(font + 28).to_be_bytes());
+            file
+        };
+        assert_eq!(names_size(&many(200)), Some(200 * 5 * 1012));
+        assert_eq!(names_size(&many(250)), None);
     }
 
     #[test]
