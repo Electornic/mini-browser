@@ -399,12 +399,15 @@ fn font_in(data: &Arc<Vec<u8>>) -> Option<FaceInfo> {
 /// table alone, as in Google's Noto Color Emoji. swash knows the first kind,
 /// so they would be blank. Some have plain outlines too, and do without color.
 fn is_only_paint(font: &FontRef) -> bool {
-    let Some(Ok(painted)) = font.colr().ok().and_then(|colr| colr.base_glyph_list()) else {
+    let Ok(colr) = font.colr() else {
         return false;
     };
-    if font.sbix().is_ok() || font.cbdt().is_ok() {
+    if colr.num_base_glyph_records() > 0 || font.sbix().is_ok() || font.cbdt().is_ok() {
         return false;
     }
+    let Some(Ok(painted)) = colr.base_glyph_list() else {
+        return false;
+    };
     let painted = painted.base_glyph_paint_records();
     painted.first().is_some_and(|first| {
         let glyph = font.outline_glyphs().get(first.glyph_id().into());
@@ -575,7 +578,9 @@ mod tests {
             painted[at + byte] = value;
         }
         assert!(!reads(painted.clone()));
-        // The first kind of `COLR`.
+        // With glyphs of the first kind, and of that kind only.
+        painted[at + 3] = 1;
+        assert!(reads(painted.clone()));
         painted[at + 1] = 0;
         assert!(reads(painted));
         assert!(!reads(b"<html>".to_vec()) && !reads(Vec::new()));
