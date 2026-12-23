@@ -1382,9 +1382,11 @@ fn build_taffy_node(
                         boundary.row_item.set(is_row_flex(node));
                     }
                     // One that clips what is in it shrinks below its longest
-                    // word (css-flexbox §4.5, css-grid §6.6).
+                    // word (css-flexbox §4.5, css-grid §6.6). A table never
+                    // does (CSS 2.1 §17.5.2.2).
                     if !block_flow
                         && !is_native_block(child)
+                        && !super::table::is_table_container(child)
                         && let Ok(mut style) = tree.style(id).cloned()
                     {
                         style.overflow = overflow_value(child);
@@ -1590,7 +1592,9 @@ fn boundary_taffy_style(node: &StyledNode) -> Style {
         }
     }
     if super::table::is_table_container(node)
-        && length_like(node, "width").is_some()
+        && ["width", "min-width"]
+            .iter()
+            .any(|name| length_like(node, name).is_some())
         && !has_percent(node, "min-width")
     {
         // It grows past its own width where its columns need more: what

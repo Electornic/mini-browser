@@ -123,10 +123,13 @@ pub(super) fn layout_grid_children<'a>(
         }
         let calcs = &column_axis.calcs;
         let size = |column: usize, natural: f32| match column_tracks[column] {
-            TrackSize::Length(..) | TrackSize::Calc(_) => {
+            TrackSize::Length(..)
+            | TrackSize::Calc(_)
+            | TrackSize::MinMax(_, TrackBreadth::Length(..) | TrackBreadth::Calc(_)) => {
                 definite_track_size(&column_tracks[column], calcs, Some(content_width))
             }
-            _ => natural,
+            // (No less than the minimum of a `minmax()`.)
+            ref track => natural.max(definite_track_size(track, calcs, Some(content_width))),
         };
         let gives = |column: usize| match column_tracks[column] {
             TrackSize::Fraction(_) | TrackSize::MinMax(_, TrackBreadth::Fraction(_)) => None,
@@ -848,7 +851,7 @@ fn room_for_spanning(
             continue;
         }
         for (column, _) in over.clone().zip(growing).filter(|(_, grows)| *grows) {
-            natural[column] += lack / count as f32;
+            natural[column] = size(column, natural[column]) + lack / count as f32;
         }
     }
 }

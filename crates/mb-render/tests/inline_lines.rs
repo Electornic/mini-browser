@@ -3233,6 +3233,27 @@ fn a_table_in_a_row_keeps_its_least_width() {
         .into_iter()
         .find(|(text, _)| text.contains("Internat"));
     assert!(right(word.unwrap().1) <= rects(&layout, "n")[0].x);
+    // Neither `overflow` nor `min-width` lets it be narrower.
+    for style in [
+        "width: 100%; overflow: hidden",
+        "width: 100%; min-width: 0; border: 1px solid",
+        "overflow: hidden",
+        "min-width: 0",
+    ] {
+        for around in [
+            "display: flex",
+            "display: grid; grid-template-columns: 1fr 100px",
+        ] {
+            let html = format!(
+                "<div style=\"width: 250px; {around}\"><table style=\"{style}\">{row}</table><div id=n style=\"flex: none; width: 100px\">After</div></div>"
+            );
+            let layout = lay_out(&html, "");
+            let all = texts(&layout);
+            let word = all.iter().find(|(text, _)| text.contains("Internat"));
+            let next = rects(&layout, "n")[0].x;
+            assert!(right(word.unwrap().1) <= next, "{style} {around}: {all:?}");
+        }
+    }
 }
 
 #[test]
@@ -3254,6 +3275,16 @@ fn a_grid_column_has_room_for_what_its_items_say() {
     for layout in both_ways(html, "") {
         let a = rects(&layout, "a")[0];
         assert!(close(a.width, 400.0) && close(a.x, 300.0), "{a:?}");
+    }
+    // One over all of them leaves a column its px maximum.
+    for (columns, width) in [("minmax(200px, 300px) auto", 300.0), ("300px auto", 300.0)] {
+        let html = format!(
+            "<div style=\"width: 900px; display: grid; grid-template-columns: {columns}\"><p style=\"grid-column: 1/-1\">This page lists every setting of the account, the notifications it sends and the devices that are signed in, and says how long each one is kept.</p><div id=a>Profile</div><div>Email</div></div>"
+        );
+        for layout in both_ways(&html, "") {
+            let a = rects(&layout, "a")[0];
+            assert!(close(a.width, width), "{columns}: {a:?}");
+        }
     }
     // One over some of the `fr` columns fits them, whatever the others hold.
     let html = "<div style=\"width: 760px; display: flex\"><div id=g style=\"display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px\"><a style=\"grid-column: span 2\">Getting started with the platform</a><a>Docs</a></div></div>";
