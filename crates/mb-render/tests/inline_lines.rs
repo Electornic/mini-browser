@@ -2881,12 +2881,19 @@ fn both_ways(body: &str, css: &str) -> [LayoutBox; 2] {
 #[test]
 fn a_form_control_keeps_its_width_in_a_full_row() {
     let css = ".f { display: flex; gap: 8px; } nav { width: 300px; flex-shrink: 0; }";
-    // (Where the field is a text field: 150 wide, or what it says.)
+    // A text field is as wide as its characters, 20 where it doesn't say, or
+    // as it says. (42 is all the room there is.)
     for (control, width) in [
         ("<input type=checkbox id=a>", 13.0),
         ("<input id=a>", 150.0),
         ("<input id=a value=abc style=\"flex: 1\">", 150.0),
-        ("<input type=range id=a>", 150.0),
+        ("<input type=range id=a>", 129.0),
+        ("<input type=date id=a>", 110.0),
+        ("<input type=color id=a>", 44.0),
+        ("<input id=a size=4>", 42.0),
+        ("<input id=a size=10>", 75.0),
+        ("<input id=a size=60>", 150.0),
+        ("<textarea id=a cols=10></textarea>", 75.0),
         ("<textarea id=a></textarea>", 150.0),
         ("<textarea id=a>abc</textarea>", 150.0),
         ("<input id=a style=\"width: 80px\">", 80.0),
@@ -2920,6 +2927,27 @@ fn padded_columns_that_shrink_are_beside_each_other() {
     for layout in both_ways(html, css) {
         let (a, b) = (rects(&layout, "a")[0], rects(&layout, "b")[0]);
         assert!(close(a.width, 76.0) && close(b.x, 114.0), "{a:?} {b:?}");
+    }
+    // A px `flex-basis` is of the content box, too.
+    let html = html.replace("class=p", "style=\"flex: 0 0 60px; padding: 0 10px\"");
+    for layout in both_ways(&html, css) {
+        let (a, b) = (rects(&layout, "a")[0], rects(&layout, "b")[0]);
+        assert!(close(a.width, 60.0) && close(b.x, 98.0), "{a:?} {b:?}");
+    }
+    // And a percentage is of the containing block, with nothing taken off.
+    for (style, width) in [
+        ("width: 50%", 100.0),
+        ("width: 150px; max-width: 100%", 150.0),
+        ("width: 300px; max-width: 100%", 200.0),
+        ("width: 100%; max-width: 190px", 190.0),
+    ] {
+        let html = format!(
+            "<div style=\"width: 200px\"><div id=a style=\"{style}; padding: 0 20px\">Go now it</div></div>"
+        );
+        for layout in both_ways(&html, "") {
+            let a = rects(&layout, "a")[0];
+            assert!(close(a.width, width), "{style}: {a:?}");
+        }
     }
 }
 

@@ -1,4 +1,4 @@
-# WPT reftest expectations — scripts/wpt-reftest.sh update shrink-35 (WPT 74846a081d792ea143b2ec6861b4f4e2abed79ca).
+# WPT reftest expectations — scripts/wpt-reftest.sh update shrink-36 (WPT 74846a081d792ea143b2ec6861b4f4e2abed79ca).
 # path<TAB>status. Regenerate with update, never by hand (docs/wpt-reftest.md).
 css/css-flexbox/abspos/abspos-autopos-htb-ltr.html	PASS
 css/css-flexbox/abspos/abspos-autopos-htb-rtl.html	PASS
@@ -999,7 +999,7 @@ css/css-flexbox/table-as-item-fixed-min-width.html	FAIL
 css/css-flexbox/table-as-item-flex-cross-size.html	FAIL
 css/css-flexbox/table-as-item-inflexible-in-column-1.html	FAIL
 css/css-flexbox/table-as-item-inflexible-in-column-2.html	FAIL
-css/css-flexbox/table-as-item-inflexible-in-row-1.html	FAIL
+css/css-flexbox/table-as-item-inflexible-in-row-1.html	PASS
 css/css-flexbox/table-as-item-inflexible-in-row-2.html	FAIL
 css/css-flexbox/table-as-item-large-intrinsic-size.html	FAIL
 css/css-flexbox/table-as-item-min-content-height-1.tentative.html	FAIL
@@ -1283,7 +1283,7 @@ css/CSS2/floats/zero-width-floats.html	PASS
 css/CSS2/normal-flow/block-formatting-context-height-001.xht	PASS
 css/CSS2/normal-flow/block-formatting-context-height-002.xht	PASS
 css/CSS2/normal-flow/block-formatting-context-height-003.xht	PASS
-css/CSS2/normal-flow/block-formatting-contexts-001.xht	PASS
+css/CSS2/normal-flow/block-formatting-contexts-001.xht	FAIL
 css/CSS2/normal-flow/block-formatting-contexts-003.xht	FAIL
 css/CSS2/normal-flow/block-formatting-contexts-004.xht	PASS
 css/CSS2/normal-flow/block-formatting-contexts-005.xht	PASS

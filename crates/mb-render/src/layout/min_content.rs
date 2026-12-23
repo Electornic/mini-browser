@@ -17,7 +17,7 @@ use super::{
     is_out_of_flow,
 };
 use crate::css::Value;
-use crate::dom::NodeType;
+use crate::dom::{ElementData, NodeType};
 use crate::style::StyledNode;
 
 /// The content width a flex item doesn't shrink below by itself (its
@@ -156,8 +156,9 @@ fn compute_is_known(node: &StyledNode) -> bool {
         && lines_min_is_known(&node.children)
 }
 
-/// The width of a text field the row it is in can't go below: about Chrome's
-/// default one. (Ours starts wider, `style::defaults`.)
+/// The width of a text field of 20 characters, which the row it is in can't
+/// go below: about Chrome's default one. (Ours starts wider, whatever its
+/// `size` says, `style::defaults`.)
 const FIELD_MIN: f32 = 150.0;
 
 /// The min-content width of a form control that has no content to count: a
@@ -168,19 +169,37 @@ fn control_min(node: &StyledNode) -> Option<f32> {
         return None;
     };
     match element.tag_name.to_ascii_lowercase().as_str() {
-        "input" => Some(intrinsic_width(node).unwrap_or_else(|| own_field_width(node))),
-        "textarea" => Some(own_field_width(node)),
+        "input" => Some(intrinsic_width(node).unwrap_or_else(|| own_field_width(node, element))),
+        "textarea" => Some(own_field_width(node, element)),
         "select" => Some(super::inline::natural_width_of_children(node)),
         _ => None,
     }
 }
 
 /// (Nothing with a percentage: that makes it as narrow as it has to be.)
-fn own_field_width(node: &StyledNode) -> f32 {
+fn own_field_width(node: &StyledNode, element: &ElementData) -> f32 {
     if has_percent(node, "width") {
         return 0.0;
     }
-    content_width_value(node, "width", 0.0).map_or(FIELD_MIN, |width| width.min(FIELD_MIN))
+    let attribute = |name: &str| element.attributes.get(name).map(|value| value.trim());
+    let characters = |name: &str| {
+        let count = attribute(name).and_then(|count| count.parse::<u16>().ok());
+        let count = count.filter(|count| *count > 0).unwrap_or(20);
+        FIELD_MIN.min(f32::from(count) * FIELD_MIN / 20.0)
+    };
+    let kind = attribute("type").unwrap_or("").to_ascii_lowercase();
+    // About as wide as Chrome's.
+    let least = match kind.as_str() {
+        _ if element.tag_name.eq_ignore_ascii_case("textarea") => characters("cols"),
+        "date" | "month" | "week" => 110.0,
+        "time" => 80.0,
+        "color" => 44.0,
+        "range" => 129.0,
+        "image" => 0.0,
+        "number" | "file" | "datetime-local" => FIELD_MIN,
+        _ => characters("size"),
+    };
+    content_width_value(node, "width", 0.0).map_or(least, |width| width.min(least))
 }
 
 fn compute_content_min(node: &StyledNode) -> f32 {

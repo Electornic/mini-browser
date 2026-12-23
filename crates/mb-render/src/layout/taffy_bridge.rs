@@ -1387,6 +1387,16 @@ fn build_taffy_node(
                         style.overflow = overflow_value(child);
                         tree.set_style(id, style).ok()?;
                     }
+                    // A px `flex-basis` is of the content box, as a px width
+                    // is (`boundary_taffy_style`).
+                    if is_row_flex(node)
+                        && !is_native_block(child)
+                        && let Some(Value::Length(basis, Unit::Px)) = child.value("flex-basis")
+                        && let Ok(mut style) = tree.style(id).cloned()
+                    {
+                        style.flex_basis = Dimension::length(basis + content_box_extra(child));
+                        tree.set_style(id, style).ok()?;
+                    }
                     // A `fit-content` row flex item: its `max-width` cap
                     // (`apply_content_keyword_width`) would stop
                     // `flex-grow`; `auto` already sizes a row item from its
@@ -1856,12 +1866,15 @@ fn has_percent_limits(node: &StyledNode) -> bool {
 /// `max-width` then `min-width`. `None` = no length `width`, or a
 /// percentage with no base.
 fn taffy_declared_width(node: &StyledNode, base: Option<f32>) -> Option<f32> {
+    let extra = content_box_extra(node);
     let resolve = |name: &str| {
         let length = length_like(node, name)?;
         if length.has_percent() {
             base.map(|base| length.resolve(base))
         } else {
-            Some(length.resolve(0.0))
+            // In the same box as `boundary_taffy_style` gives taffy, which
+            // takes a percentage for the border box.
+            Some(length.resolve(0.0) + extra)
         }
     };
     // A replaced element with no `width` is sized by its natural width,
@@ -1869,7 +1882,7 @@ fn taffy_declared_width(node: &StyledNode, base: Option<f32>) -> Option<f32> {
     // flex row that shrinks or grows it is reconciled the same way.
     let mut width = resolve("width").or_else(|| {
         super::inline::is_replaced(node)
-            .then(|| intrinsic_width(node))
+            .then(|| intrinsic_width(node).map(|width| width + extra))
             .flatten()
     })?;
     if let Some(max) = resolve("max-width") {
@@ -1878,8 +1891,7 @@ fn taffy_declared_width(node: &StyledNode, base: Option<f32>) -> Option<f32> {
     if let Some(min) = resolve("min-width") {
         width = width.max(min);
     }
-    // In the same box as `boundary_taffy_style` gives taffy.
-    Some(width + content_box_extra(node))
+    Some(width)
 }
 
 /// An absolute box: it asks for no room where it is.
