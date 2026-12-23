@@ -791,6 +791,17 @@ impl PendingInput {
         earlier.unwrap_or_else(|| self.drain_for_frame(scale))
     }
 
+    /// The last frame took only a part of what had come: another is due.
+    fn wants_frame(&self) -> bool {
+        !self.earlier.is_empty() || self.has_input()
+    }
+
+    /// The input method did something after what the last frame took.
+    fn has_later_ime(&self) -> bool {
+        let earlier = self.earlier.iter().any(|input| !input.ime.is_empty());
+        earlier || !self.ime.is_empty()
+    }
+
     /// Something a frame must see is waiting: a key, a wheel step, or the
     /// button in another place than the last frame had it.
     fn has_input(&self) -> bool {
@@ -1207,7 +1218,7 @@ where
             allowed: false,
             cursor: None,
         });
-        if restart_ime && self.pending.composing {
+        if restart_ime && self.pending.composing && !self.pending.has_later_ime() {
             window.set_ime_allowed(false);
             self.pending.composing = false;
             self.stale_commit = Some(std::mem::take(&mut self.pending.preedit));
@@ -1247,7 +1258,7 @@ where
         for work in after_present {
             work();
         }
-        if !self.pending.earlier.is_empty() {
+        if self.pending.wants_frame() {
             self.request_redraw();
         }
         Ok(())
@@ -1374,7 +1385,7 @@ mod tests {
             let button = (input.left_mouse_pressed, input.left_mouse_held);
             let x = input.mouse_position.unwrap().0;
             seen.push((input.typed, button, input.tab_key, x));
-            if pending.earlier.is_empty() && !pending.has_input() {
+            if !pending.wants_frame() {
                 break;
             }
         }
