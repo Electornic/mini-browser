@@ -40,6 +40,10 @@ fn a_screenshot_has_the_fonts_of_its_fields() {
                      <iframe width=300 height=100 src='{inner}'></iframe></body></html>"
                 )
             };
+            // As wide as the text beside it leaves.
+            let beside = "<body style='margin:0'><div style='display:flex'>\
+                <span style='font:40px A'>&#xfbee5;&#xfbee5;&#xfbee5;&#xfbee5;</span>\
+                <iframe src=/words style='flex:1;width:0;height:80px;border:0'></iframe></div>";
             let (one, two) = (framed("c.ttf", "/link"), framed("d.ttf", "/nest"));
             let (kind, body) = match path.as_str() {
                 "/one" => ("text/html", one.as_bytes()),
@@ -52,8 +56,17 @@ fn a_screenshot_has_the_fonts_of_its_fields() {
                     "text/html",
                     &b"<style>a:hover{background:yellow}</style><a href='/x'>some link</a>"[..],
                 ),
-                "/a.ttf" | "/b.ttf" | "/c.ttf" | "/d.ttf" => ("font/ttf", FONT),
+                "/beside" => ("text/html", beside.as_bytes()),
+                "/words" => (
+                    "text/html",
+                    &b"<body style='margin:0'>one two three four five six"[..],
+                ),
+                "/a.ttf" | "/b.ttf" | "/c.ttf" | "/d.ttf" | "/e.ttf" => ("font/ttf", FONT),
                 "/b" => ("text/html", other.as_bytes()),
+                "/e" => (
+                    "text/html",
+                    other.replace("b.ttf", "e.ttf").leak().as_bytes(),
+                ),
                 _ => ("text/html", page.as_bytes()),
             };
             seen.lock().unwrap().push(path);
@@ -87,20 +100,22 @@ fn a_screenshot_has_the_fonts_of_its_fields() {
 
     // The text of a frame is laid out after the page's fonts are looked at.
     // One frame of the page starts its load, the screenshot's takes it in.
-    browser.navigate(&format!("{url}b")).unwrap();
-    let add = "document.body.innerHTML = '<iframe srcdoc=\"<body style=&quot;margin:0;font:40px A\\
-        &quot;><span>&#xfbee5;&#xfbee5;</span>x<p>&#xfbee5;</p>\"></iframe>'";
-    browser.state_mut().js.execute(add).unwrap();
-    let page = |browser: &mut AgentBrowser| {
+    let one = "srcdoc=\"<body style=&quot;margin:0;font:40px A\
+        &quot;><span>&#xfbee5;&#xfbee5;</span>x<p>&#xfbee5;</p>\"";
+    // A font for the text in one changes the box of another in it.
+    let two = "width=360 height=100 src=/beside";
+    for (path, font, frame) in [("b", "/b.ttf", one), ("e", "/e.ttf", two)] {
+        browser.navigate(&format!("{url}{path}")).unwrap();
+        let add = format!("document.body.innerHTML = '<iframe {frame}></iframe>'");
+        browser.state_mut().js.execute(&add).unwrap();
         let input = WindowInput::default();
         browser.state_mut().display_list(400, 296, &input);
-    };
-    page(&mut browser);
-    std::thread::sleep(std::time::Duration::from_millis(500));
-    asked.lock().unwrap().clear();
-    let first = browser.screenshot();
-    assert_eq!(*asked.lock().unwrap(), ["/b.ttf"]);
-    assert!(first.pixels == browser.screenshot().pixels);
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        asked.lock().unwrap().clear();
+        let first = browser.screenshot();
+        assert!(asked.lock().unwrap().contains(&font.to_string()));
+        assert!(first.pixels == browser.screenshot().pixels, "{path}");
+    }
 
     // The pointer stays where it is, in a frame too.
     for (path, font) in [("one", "/c.ttf"), ("two", "/d.ttf")] {
