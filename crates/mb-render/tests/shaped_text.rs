@@ -92,8 +92,8 @@ fn wrapped_text_rows_follow_line_height() {
     // Compat round 7 3g: one box — one command — per row, each as wide
     // as its text (within the 120px line).
     assert!(t.wrap_width.is_some_and(|w| w <= 120.0), "{t:?}");
-    // (24 − 17) / 2: the first line box's half-leading, not the box's.
-    assert!((t.y - 3.5).abs() < 0.01, "first row y {}", t.y);
+    // (24 − 17 × 1.2) / 2: the first line box's half-leading, not the box's.
+    assert!((t.y - 1.8).abs() < 0.01, "first row y {}", t.y);
     let ys: Vec<f32> = texts(&commands).iter().map(|t| t.y).collect();
     assert!(ys.len() >= 3, "{ys:?}");
     assert!(
@@ -114,7 +114,7 @@ fn wrapped_text_rows_follow_line_height() {
     assert!(rows.last().unwrap().1 < rows_reserved, "{rows:?}");
 }
 
-/// A one-row text box keeps the half-leading of its own height.
+/// A row of text gets the half-leading of its line.
 #[test]
 fn single_row_text_keeps_its_half_leading() {
     let commands = display_list(
@@ -123,7 +123,84 @@ fn single_row_text_keeps_its_half_leading() {
         400.0,
     );
     let t = text(&commands, "Hi");
-    assert!((t.y - 10.0).abs() < 0.01, "y {}", t.y);
+    assert!((t.y - 8.0).abs() < 0.01, "y {}", t.y);
+}
+
+/// The glyphs' em box sits in the middle of the line, also of one shorter
+/// than they are.
+#[test]
+fn glyphs_are_centred_in_their_line_field_and_button() {
+    let css = "body { margin: 0; } p, input { display: block; width: 90px; margin: 30px 0 0;\
+        border: 0; padding: 0; font-size: 20px; background: white; }";
+    let glyph = '\u{fbee6}';
+    for height in [40, 20, 10, 0] {
+        // The box is an em tall and stands on the baseline, 0.8em down the
+        // em box: 4px higher than that.
+        let top = 30 + height / 2 - 10 - 4;
+        for page in [
+            format!("<p style='line-height: {height}px'>{glyph}"),
+            format!("<input style='height: {height}px' value='{glyph}'>"),
+            format!("<input type=button style='height: {height}px' value='{glyph}'>"),
+        ] {
+            let commands = display_list(&format!("<html><body>{page}</body></html>"), css, 100.0);
+            assert_eq!(ink_rows(&commands, 100, 100), [(top, top + 19)], "{page}");
+        }
+    }
+}
+
+/// Bare text in a flex or grid container is an item as tall as its glyph
+/// row: level with the text beside it, also a level up (reviews 1-8 of #86).
+#[test]
+fn bare_text_lines_up_with_the_items_beside_it() {
+    let css = "body { margin: 0; font-size: 20px; } p { margin: 0; }";
+    let glyph = "\u{fbee6}";
+    let tops = |style: &str, items: &str| -> Vec<f32> {
+        let page = format!("<div style='display: {style}'>{items}</div>");
+        let commands = display_list(&format!("<html><body>{page}</body></html>"), css, 100.0);
+        texts(&commands).iter().map(|t| t.y).collect()
+    };
+    let beside = format!("{glyph}<p>{glyph}</p>");
+    let nested = format!(
+        "<div style='display: flex; align-items: center; padding: 4px'>{glyph}</div><p>{glyph}</p>"
+    );
+    for (style, items, y) in [
+        ("flex", &beside, 0.0),
+        ("flex; align-items: center", &beside, 0.0),
+        ("flex; align-items: center; height: 60px", &beside, 18.0),
+        ("flex; align-items: center; height: 60px", &nested, 18.0),
+        ("flex; align-items: center; line-height: 40px", &beside, 8.0),
+        ("flex; align-items: center; height: 16px", &beside, -4.0),
+        ("flex; align-items: flex-end; height: 60px", &beside, 36.0),
+        (
+            "grid; align-items: center; grid-template-columns: 1fr 1fr",
+            &beside,
+            0.0,
+        ),
+    ] {
+        assert_eq!(tops(style, items), [y, y], "{style}");
+    }
+    for (style, y) in [
+        ("flex", 0.0),
+        ("flex; height: 48px", 12.0),
+        ("flex; align-items: center; height: 48px", 12.0),
+        ("flex; align-items: flex-end; min-height: 48px", 0.0),
+        ("grid; line-height: 40px", 0.0),
+        ("flex; flex-direction: column; height: 12px", 0.0),
+        (
+            "flex; flex-direction: column; justify-content: center; height: 48px",
+            12.0,
+        ),
+    ] {
+        assert_eq!(tops(style, glyph), [y], "{style}");
+    }
+    let above = format!("<p>{glyph}</p>{glyph}");
+    for style in [
+        "flex; flex-direction: column; gap: 8px; align-items: center",
+        "flex; flex-wrap: wrap; gap: 8px; align-items: center; width: 30px",
+        "grid; gap: 8px; align-items: center",
+    ] {
+        assert_eq!(tops(style, &above), [0.0, 32.0], "{style}");
+    }
 }
 
 #[test]

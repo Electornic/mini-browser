@@ -17,6 +17,7 @@ use crate::{
 use super::{
     Affine, CornerRadii, DisplayCommand, GradientCommand, ImageCommand, ResolvedStop,
     RoundedBorderCommand, ShadowCommand, TextCommand,
+    raster::{glyph_row, half_leading},
 };
 
 /// Side data the paint walk needs to resolve `background-image: url(...)`
@@ -1509,16 +1510,12 @@ struct TextLines {
     line_height: f32,
 }
 
-/// Compat round 7 3a. A wrapped text box is one command for all its rows.
-/// Its first row used to sit at the middle of the whole N-row box (the
-/// half-leading of the box height) and the rows were 1.2 × font size
-/// apart whatever `line-height` said — a paragraph slid down by
-/// (N−1)·lh/2 and its last row covered the next block (live-qa N1). Now a
-/// wrapped box's first row gets the half-leading of one line box and the
-/// rows are `line-height` apart. A one-row box keeps the half-leading of
-/// its own height (a stretched box still centres its single row, as
-/// before). No wrapping where `white-space` forbids it: the width and row
-/// count layout measured unwrapped are what paint draws.
+/// Compat round 7 3a. A wrapped text box is one command for all its rows,
+/// `line-height` apart from the box's top. A single row sits in the middle
+/// of its box: its line, or a flex or grid item that holds bare text. Such an
+/// item is a glyph row tall (`intrinsic_height`) unless stretched, or shrunk:
+/// then the row stays at its top. No wrapping where `white-space` forbids it:
+/// the width and row count layout measured unwrapped are what paint draws.
 fn text_lines(layout_box: &LayoutBox, node: &crate::style::StyledNode, text: &str) -> TextLines {
     let font_size = font_size(node);
     let content = layout_box.dimensions.content;
@@ -1528,11 +1525,11 @@ fn text_lines(layout_box: &LayoutBox, node: &crate::style::StyledNode, text: &st
     let row_box = if rows > 1 && content.height > line_height * 1.5 {
         line_height
     } else {
-        content.height
+        content.height.max(glyph_row(font_size).min(line_height))
     };
     TextLines {
         font_size,
-        leading: ((row_box - font_size) / 2.0).max(0.0),
+        leading: half_leading(row_box, font_size),
         wrap_width,
         line_height,
     }
@@ -1597,7 +1594,7 @@ pub fn field_text_origin(content: Rect, glyph_size: f32, is_textarea: bool) -> (
     } else {
         (
             content.x,
-            content.y + ((content.height - glyph_size) / 2.0).max(0.0),
+            content.y + half_leading(content.height, glyph_size),
         )
     }
 }
@@ -1828,7 +1825,7 @@ fn button_label_commands(
     vec![DisplayCommand::Text(TextCommand {
         text: label.to_string(),
         x: content.x + ((content.width - width) / 2.0).max(0.0),
-        y: content.y + ((content.height - glyph_size) / 2.0).max(0.0),
+        y: content.y + half_leading(content.height, glyph_size),
         color: apply_alpha(text_color(node), alpha),
         font_size: glyph_size,
         wrap_width: None,
