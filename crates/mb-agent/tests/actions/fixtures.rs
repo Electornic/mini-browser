@@ -127,6 +127,7 @@ fn route(
             frame_input::route(method, path, body, other_origin)
         }
         ("GET", route) if route.starts_with("/frames/") => frames::route(route, other_origin),
+        ("GET", route) if route.starts_with("/person/") => person_scope::route(route, other_origin),
         ("GET", "/timers") => ("200 OK", String::new(), TIMERS_PAGE.into()),
         ("GET", "/adder") => (
             "200 OK",
