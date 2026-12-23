@@ -1815,3 +1815,36 @@ fn a_later_beacon_does_not_take_a_new_tabs_question() {
         }
     }
 }
+
+#[test]
+fn a_new_tabs_submit_is_not_taken_by_a_later_new_tab_link() {
+    let press = "document.getElementById('a').click()";
+    for (base, target) in [("", "target=_blank"), ("<base target=_blank>", "")] {
+        for ad in ["/ad", "OTHER/ad"] {
+            for then in [
+                format!("e.preventDefault(); f.submit(); {press};"),
+                format!("setTimeout(function () {{ {press} }}, 20);"),
+            ] {
+                let site = site(format!(
+                    "<html><head>{base}</head><body><a id=a href='{ad}' target=_blank>x</a>\
+                     <form id=f method=post action='/login' {target}><button>Go</button></form>\
+                     <script>var f = document.getElementById('f');\
+                     f.addEventListener('submit', function (e) {{ {then} }});</script></body></html>"
+                ));
+                let mut worker = open(&site, None, false);
+                let _reply = click(&mut worker, "\"Go\"");
+                assert_eq!(
+                    card(&mut worker, &site),
+                    "POST /login",
+                    "{base}{target} {ad} {then}"
+                );
+                worker.answer(Answer::Approve);
+                assert_eq!(
+                    site.posts(),
+                    ["POST 127.0.0.1 /login"],
+                    "{base}{target} {ad} {then}"
+                );
+            }
+        }
+    }
+}

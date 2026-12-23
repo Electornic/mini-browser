@@ -1161,6 +1161,12 @@ impl BrowserState {
             } else if allowed && rank == 0 && !same_frame {
                 // (For want of its frame the page would go.)
                 frame.is_none().then_some(false)
+            } else if rank == 1
+                && held.action.kind == policy::GatedKind::Submit
+                && kind == policy::GatedKind::Navigate
+            {
+                // (Two new tabs don't replace each other: the form counts.)
+                Some(false)
             } else {
                 Some(later)
             };
