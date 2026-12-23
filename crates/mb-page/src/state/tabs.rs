@@ -8,14 +8,24 @@
 //
 // A tab behind stands still: nothing of it runs until it is in front again
 // (stage 3 gives it a tick a second).
+//
+// A page that panics the engine takes only its own tab down (docs/tabs.md
+// "2b단계"): whatever runs a page here is guarded, and the page is replaced
+// by an error page.
 
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
+use std::time::Duration;
 
-use super::{BrowserState, Session, lifecycle::document_title};
+use super::{
+    BrowserState, ImeRequest, Session, StartOptions, lifecycle::document_title, start_state,
+};
 use crate::{
     input::{ImeEvent, TabKey, WindowInput},
-    palette,
-    tab_strip::{StripPart, TabLabel, TabStrip, part_at},
+    net::Url,
+    palette, profile,
+    render::FrameScene,
+    tab_strip::{self, StripPart, TabLabel, TabStrip, part_at},
     view::DocumentView,
 };
 
@@ -23,6 +33,9 @@ use crate::{
 pub const MAX_TABS: usize = 20;
 /// The longest title a label carries, in characters: more never fits.
 const MAX_TITLE_CHARS: usize = 120;
+/// How often one frame is tried: as it is, after a title was replaced, and
+/// with an error page, with and without the address.
+const FRAME_TRIES: usize = 4;
 
 /// Whose tab it is: decided when it opens, and never changes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -54,6 +67,9 @@ pub struct Tabs {
     held_elsewhere: bool,
     hovered: Option<StripPart>,
     closed: Vec<BrowserState>,
+    /// The strip that was last seen to lay out: the window's width and the
+    /// titles of the tabs behind.
+    checked: (usize, Vec<String>),
 }
 
 struct Tab {
@@ -61,6 +77,17 @@ struct Tab {
     /// The tab it was opened from: the one shown when it closes.
     opener: Option<u32>,
     page: BrowserState,
+}
+
+/// A frame of the page in front, drawn ([`Tabs::frame`]).
+pub struct Shown {
+    pub ime: ImeRequest,
+    /// When the page wants its next frame without input.
+    pub next: Option<Duration>,
+    /// The view a rebuild let go of: to be freed off the frame.
+    pub retired: Option<Rc<DocumentView>>,
+    /// The page panicked the engine, and this is an error page.
+    pub crashed: bool,
 }
 
 /// What `Tabs::route` did that the window has a part in.
@@ -90,6 +117,7 @@ impl Tabs {
             held_elsewhere: false,
             hovered: None,
             closed: Vec::new(),
+            checked: (0, Vec::new()),
         }
     }
 
@@ -105,13 +133,187 @@ impl Tabs {
     /// The page in front, with the strip it draws as it is now.
     pub fn front_mut(&mut self) -> &mut BrowserState {
         let strip = TabStrip {
-            tabs: self.tabs.iter().map(|tab| tab.page.tab_label()).collect(),
+            tabs: self.labels(),
             front: self.front,
             hovered: self.hovered,
         };
         let page = &mut self.tabs[self.front].page;
         page.tab_strip = Some(strip);
         page
+    }
+
+    /// One frame of the page in front, for a window `width` × `height` CSS px
+    /// at `clock_ms` on the window's clock: runs it with `input`, what
+    /// `route` left, and hands the scene to `draw`.
+    ///
+    /// Neither may take the window down. A page that panics the engine is
+    /// replaced by an error page and that is drawn instead; a panic in `draw`
+    /// can also be the title of a tab behind, which then gives way to its
+    /// host. `draw` must be able to start over after a panic.
+    pub fn frame(
+        &mut self,
+        (width, height): (usize, usize),
+        clock_ms: u64,
+        input: &WindowInput,
+        draw: &mut dyn FnMut(&FrameScene),
+    ) -> Shown {
+        self.check_titles(width);
+        // The input was for the page that panicked, and part of it is done.
+        let rest = WindowInput {
+            mouse_position: input.mouse_position,
+            ..WindowInput::default()
+        };
+        let mut crashed = false;
+        for attempt in 0..FRAME_TRIES {
+            let input = if attempt == 0 { input } else { &rest };
+            self.front_mut();
+            let scene = self.on_front(|page| {
+                // The caret blinks by the window's clock: frames come only
+                // when something is due (see `Shown::next`), not 60 times a
+                // second.
+                page.set_caret_clock(clock_ms);
+                let built = std::time::Instant::now();
+                let scene = profile::time_block("frame::display_list", || {
+                    page.display_scene(width, height, input)
+                });
+                // A wheel step's hover hold counts from here (compat round 7
+                // 4a).
+                page.set_frame_built_clock(clock_ms + built.elapsed().as_millis() as u64);
+                scene
+            });
+            let shown = match scene {
+                None => None,
+                Some(scene) if guarded(|| draw(&scene)).is_some() => self.on_front(|page| Shown {
+                    ime: page.ime_request(),
+                    next: page.next_frame_delay(clock_ms),
+                    retired: page.take_retired_view(),
+                    crashed,
+                }),
+                // Not the page's doing, if a title is.
+                Some(_) if self.drop_bad_titles(width, draw) => continue,
+                Some(_) => None,
+            };
+            if let Some(shown) = shown {
+                return shown;
+            }
+            // What the button is down on is gone.
+            self.held_elsewhere |= input.left_mouse_held;
+            // Twice in a row: the address itself may be what does it.
+            self.crash(self.front, !crashed);
+            crashed = true;
+        }
+        Shown {
+            ime: ImeRequest::default(),
+            next: None,
+            retired: None,
+            crashed,
+        }
+    }
+
+    /// Runs `work` on the page in front. `None`: it panicked.
+    fn on_front<R>(&mut self, work: impl FnOnce(&mut BrowserState) -> R) -> Option<R> {
+        let page = &mut self.tabs[self.front].page;
+        guarded(|| work(page))
+    }
+
+    /// The page of tab `index` panicked the engine: what is left of it may be
+    /// half done, so nothing more runs in it. An error page takes its place,
+    /// with its address (unless that is not to be kept) and its history. It is
+    /// not opened again by itself: it would panic again.
+    fn crash(&mut self, index: usize, keep_address: bool) {
+        let old = &mut self.tabs[index].page;
+        let site = old.site_left();
+        let address = match (&old.current_url, &old.failed_address) {
+            _ if !keep_address => String::new(),
+            (Some(url), _) => url.to_string(),
+            (None, Some(address)) => address.clone(),
+            (None, None) => String::new(),
+        };
+        let back = std::mem::take(&mut old.back_stack);
+        let forward = std::mem::take(&mut old.forward_stack);
+        let owner = old.owner;
+        eprintln!("[tabs] the engine panicked in a tab; its page is replaced");
+        let page = guarded(|| (self.new_page)(&self.session));
+        // The start page lists titles of other sites.
+        let mut page = page.unwrap_or_else(|| {
+            let session = self.session.clone();
+            start_state(
+                None,
+                StartOptions {
+                    progressive: true,
+                    session,
+                    owner,
+                    ..StartOptions::default()
+                },
+            )
+        });
+        page.back_stack = back;
+        page.forward_stack = forward;
+        page.address_input = address;
+        page.address_bar_focused = false;
+        page.show_error_page(
+            "this page crashed",
+            "The browser engine failed on this page. Your other tabs are fine.",
+        );
+        if let Some(site) = site {
+            page.continue_from(site);
+        }
+        let old = std::mem::replace(&mut self.tabs[index].page, page);
+        self.closed.push(old);
+    }
+
+    /// What each tab goes by.
+    fn labels(&self) -> Vec<TabLabel> {
+        self.tabs.iter().map(|tab| tab.page.tab_label()).collect()
+    }
+
+    /// Lay the strip out before a frame does, when it changed: a title of a
+    /// tab behind that panics the engine must not look like the front page's
+    /// doing.
+    fn check_titles(&mut self, width: usize) {
+        if self.checked != (width, self.titles_behind()) {
+            self.drop_bad_titles(width, &mut |_| {});
+            self.checked = (width, self.titles_behind());
+        }
+    }
+
+    fn titles_behind(&self) -> Vec<String> {
+        let tabs = self.tabs.iter().enumerate();
+        let behind = tabs.filter(|(index, _)| *index != self.front);
+        behind.map(|(_, tab)| tab.page.tab_label().title).collect()
+    }
+
+    /// Lay out and `draw` the title of each tab behind alone, and stop using
+    /// those that panic the engine. True: there was one.
+    fn drop_bad_titles(&mut self, width: usize, draw: &mut dyn FnMut(&FrameScene)) -> bool {
+        let mut found = false;
+        for index in (0..self.tabs.len()).filter(|index| *index != self.front) {
+            loop {
+                let label = self.tabs[index].page.tab_label();
+                let mut strip = TabStrip {
+                    tabs: vec![TabLabel::default(); self.tabs.len()],
+                    front: self.front,
+                    hovered: None,
+                };
+                strip.tabs[index] = label.clone();
+                let drawn = guarded(|| {
+                    let commands = tab_strip::commands(&strip, width as f32);
+                    draw(&FrameScene::from_commands(commands));
+                });
+                let bad = &mut self.tabs[index].page.undrawable_names;
+                // (Its last resort can't be the reason.)
+                if drawn.is_some() || bad.contains(&label.title) {
+                    break;
+                }
+                // The title and the host it has now.
+                if bad.len() >= 2 {
+                    bad.remove(0);
+                }
+                bad.push(label.title);
+                found = true;
+            }
+        }
+        found
     }
 
     /// Which tab is in front, counted from the left.
@@ -233,7 +435,11 @@ impl Tabs {
             front.set_status(text, palette::Tone::Stop);
             return;
         }
-        let page = (self.new_page)(&self.session);
+        let Some(page) = guarded(|| (self.new_page)(&self.session)) else {
+            let front = &mut self.tabs[self.front].page;
+            front.set_status("no new tab: it crashed", palette::Tone::Stop);
+            return;
+        };
         self.tabs.push(Tab {
             id: self.next_id,
             opener: Some(self.tabs[self.front].id),
@@ -275,7 +481,8 @@ impl Tabs {
 
     /// The front page is about to go behind.
     fn leave_front(&mut self, input: &mut WindowInput) {
-        let page = &mut self.tabs[self.front].page;
+        let index = self.front;
+        let page = &mut self.tabs[index].page;
         if page.is_composing() {
             // The input method finishing what was composed in the page that
             // leaves, which keeps that text (`leave_front`): not typing for
@@ -288,27 +495,47 @@ impl Tabs {
                 input.ime.drain(..=emptied);
             }
         }
-        page.leave_front();
+        if guarded(|| page.leave_front()).is_none() {
+            self.crash(index, true);
+        }
     }
+}
+
+/// Runs `work`, which runs or draws a page. `None`: it panicked, and what it
+/// was changing is not to be used again. (The message went to stderr.)
+fn guarded<R>(work: impl FnOnce() -> R) -> Option<R> {
+    catch_unwind(AssertUnwindSafe(work)).ok()
+}
+
+/// Free a page that may have panicked: what it was in the middle of can
+/// panic again.
+pub fn discard(page: BrowserState) {
+    guarded(move || drop(page));
 }
 
 impl BrowserState {
     /// What the tab strip shows of this page: its document's title, else
-    /// its host.
+    /// its host — whichever can be drawn.
     pub(super) fn tab_label(&self) -> TabLabel {
         let title = document_title(&self.parsed_document.borrow());
         let title = title.split_whitespace().take(MAX_TITLE_CHARS);
         let title: String = title.collect::<Vec<_>>().join(" ");
-        let mut title: String = title.chars().take(MAX_TITLE_CHARS).collect();
-        if title.is_empty() {
-            let host = self.current_url.as_ref().map(|url| url.host.as_str());
-            let host = host.filter(|host| !host.is_empty());
-            title = host.unwrap_or("New tab").to_string();
-        }
+        let title: String = title.chars().take(MAX_TITLE_CHARS).collect();
+        let good = |name: &String| !name.is_empty() && !self.undrawable_names.contains(name);
+        let title = Some(title).filter(good);
+        let title = title.or_else(|| Some(self.tab_host()).filter(good));
+        let title = title.unwrap_or_else(|| "New tab".into());
         TabLabel {
             title,
             favicon: self.favicon.clone(),
         }
+    }
+
+    fn tab_host(&self) -> String {
+        let failed = self.failed_address.as_ref();
+        let failed = failed.and_then(|address| Url::parse(address).ok());
+        let host = self.current_url.as_ref().or(failed.as_ref());
+        host.map(|url| url.host.clone()).unwrap_or_default()
     }
 
     /// Take the view this page was last painted from: the largest part of a

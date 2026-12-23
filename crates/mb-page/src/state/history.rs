@@ -7,7 +7,7 @@
 
 use std::collections::HashMap;
 
-use crate::navigation::error_document;
+use crate::navigation::{error_document, is_error_document};
 
 use super::{BrowserState, HistoryEntry};
 
@@ -15,8 +15,11 @@ impl BrowserState {
     pub fn snapshot(&self) -> HistoryEntry {
         // History snapshots include the decoded image cache and pre-fetched
         // script bodies so back/forward feels immediate — no re-fetching.
+        // An error page has no URL: it goes by the address that failed, not by
+        // what was typed there since.
+        let address = self.failed_address.as_ref().unwrap_or(&self.address_input);
         HistoryEntry {
-            address_input: self.address_input.clone(),
+            address_input: address.clone(),
             document_html: self.document_html.clone(),
             stylesheet: self.base_stylesheet.clone(),
             link_sheets: self.link_sheets.clone(),
@@ -33,6 +36,8 @@ impl BrowserState {
 
     pub(super) fn restore_entry(&mut self, entry: HistoryEntry) {
         self.address_input = entry.address_input;
+        self.failed_address =
+            is_error_document(&entry.document_html).then(|| self.address_input.clone());
         // Set the URL before install_document so the new JsRuntime's
         // `location` accessors observe the restored page's URL on the
         // very first script execution rather than the stale previous

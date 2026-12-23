@@ -1,0 +1,325 @@
+//! A page that panics the engine takes only its own tab down (docs/tabs.md
+//! "2b단계"). Apart from `tabs.rs`: these need the machine's fonts, which
+//! are one for the process.
+
+use std::collections::HashMap;
+use std::io::{Read, Write};
+use std::net::TcpListener;
+use std::time::Duration;
+
+use mb_page::input::{TabKey, WindowInput};
+use mb_page::render::{DisplayCommand, FrameScene};
+use mb_page::state::{BrowserState, Session, Shown, StartOptions, TabOwner, Tabs, start_state};
+
+const WIDTH: usize = 900;
+const HEIGHT: usize = 600;
+
+fn new_page(session: &Session) -> BrowserState {
+    start_state(
+        None,
+        StartOptions {
+            progressive: true,
+            system_fonts: true,
+            session: session.clone(),
+            owner: TabOwner::Person,
+            ..StartOptions::default()
+        },
+    )
+}
+
+fn install(page: &mut BrowserState, html: &str) {
+    page.install_document(html.into(), String::new(), HashMap::new());
+}
+
+struct Shell {
+    tabs: Tabs,
+}
+
+/// Text that panics cosmic-text when it wraps: any page can hold it.
+fn crashing_text() -> String {
+    let turns = "\u{202b}\u{202a}".repeat(63);
+    turns + &"aaaa bbbb cccc ".repeat(40)
+}
+
+impl Shell {
+    /// Its first tab shows `html`.
+    fn new(html: &str) -> Self {
+        let mut shell = Self {
+            tabs: Tabs::new(new_page(&Session::default()), new_page),
+        };
+        shell.show(html);
+        shell
+    }
+
+    /// Put `html` into the tab in front.
+    fn show(&mut self, html: &str) {
+        install(self.tabs.front_mut(), html);
+        assert!(!self.frame().crashed);
+    }
+
+    /// A frame as the window makes it.
+    fn input(&mut self, mut input: WindowInput, draw: &mut dyn FnMut(&FrameScene)) -> Shown {
+        self.tabs.route(&mut input, WIDTH);
+        self.tabs.frame((WIDTH, HEIGHT), 0, &input, draw)
+    }
+
+    fn key(&mut self, key: TabKey) {
+        let input = WindowInput {
+            tab_key: Some(key),
+            ..WindowInput::default()
+        };
+        assert!(!self.input(input, &mut |_| {}).crashed);
+    }
+
+    fn drawn(&mut self, draw: &mut dyn FnMut(&FrameScene)) -> Shown {
+        self.input(WindowInput::default(), draw)
+    }
+
+    /// Type `url` into the address bar.
+    fn enter(&mut self, url: &str) {
+        let typed = |typed: &str| WindowInput {
+            focus_address_bar: typed.is_empty(),
+            typed: typed.into(),
+            enter_pressed: !typed.is_empty(),
+            ..WindowInput::default()
+        };
+        self.input(typed(""), &mut |_| {});
+        self.input(typed(url), &mut |_| {});
+    }
+
+    /// Go to `url` and wait until the page is `there`.
+    fn go(&mut self, url: &str, there: impl Fn(&BrowserState) -> bool) {
+        self.enter(url);
+        for _ in 0..400 {
+            if there(self.tabs.front()) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+            self.frame();
+        }
+        panic!("never at {url}");
+    }
+
+    fn frame(&mut self) -> Shown {
+        self.drawn(&mut |_| {})
+    }
+
+    /// The labels in the strip of the next frame.
+    fn labels(&mut self) -> Vec<String> {
+        let mut shown = Vec::new();
+        self.drawn(&mut |scene| shown = strip_texts(scene));
+        shown
+    }
+}
+
+/// What the tabs in the strip of `scene` say (not the status at its right).
+fn strip_texts(scene: &FrameScene) -> Vec<String> {
+    texts(&scene.overlay)
+        .into_iter()
+        .filter(|(at, text)| at.0 < 700.0 && at.1 < 40.0 && !["×", "+"].contains(&text.as_str()))
+        .map(|(_, text)| text)
+        .collect()
+}
+
+fn texts(commands: &[DisplayCommand]) -> Vec<((f32, f32), String)> {
+    let of = |command: &DisplayCommand| match command {
+        DisplayCommand::Text(text) => vec![((text.x, text.y), text.text.clone())],
+        DisplayCommand::ClipGroup(_, inner) => texts(inner),
+        _ => Vec::new(),
+    };
+    commands.iter().flat_map(of).collect()
+}
+
+/// Answers every request with `body`.
+fn serve(body: String) -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let _ = stream.read(&mut [0; 4096]);
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n\
+                 Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+        }
+    });
+    port
+}
+
+fn says(page: &BrowserState, text: &str) -> bool {
+    page.document_html.contains(text)
+}
+
+#[test]
+fn a_page_that_panics_the_engine_takes_only_its_own_tab() {
+    let other = "<html><head><title>fine</title></head><body>\
+                 <p style='overflow:hidden;-webkit-line-clamp:2'>한글 and words</p>\
+                 <script>window.count = 1</script></body></html>";
+    let mut shell = Shell::new(other);
+    let pixels = |shell: &mut Shell| {
+        let mut out = Vec::new();
+        shell.drawn(&mut |scene| {
+            let page = scene.page.clone();
+            out = mb_page::render::rasterize(&page, WIDTH, HEIGHT);
+        });
+        out
+    };
+    let before = pixels(&mut shell);
+    shell.key(TabKey::New);
+    let page = shell.tabs.front_mut();
+    install(
+        page,
+        &format!("<html><body><p>{}</p></body></html>", crashing_text()),
+    );
+    let shown = shell.frame();
+    assert!(shown.crashed);
+    assert!(says(shell.tabs.front(), "this page crashed"));
+    // What is left of the page is given up, to be freed.
+    assert_eq!(shell.tabs.take_closed().len(), 1);
+    assert_eq!(shell.tabs.count(), 2);
+    // Once: the error page stays.
+    assert!(!shell.frame().crashed);
+    assert!(says(shell.tabs.front(), "this page crashed"));
+    // The other tab goes on, its text painted as before.
+    shell.key(TabKey::Nth(1));
+    assert_eq!(shell.tabs.front_mut().js.execute("count").unwrap(), "1");
+    assert!(pixels(&mut shell) == before);
+    // And this one can go elsewhere.
+    shell.key(TabKey::Nth(2));
+    install(shell.tabs.front_mut(), "<p>next</p>");
+    assert!(!shell.frame().crashed);
+}
+
+#[test]
+fn a_crashed_tab_keeps_its_address_and_the_way_back() {
+    let body = format!("<html><body><p>{}</p></body></html>", crashing_text());
+    let port = serve(body);
+    let url = format!("http://127.0.0.1:{port}/");
+    let mut shell = Shell::new("<p>first</p>");
+    shell.enter(&url);
+    let crashed = (0..400).any(|_| {
+        std::thread::sleep(Duration::from_millis(5));
+        shell.frame().crashed
+    });
+    assert!(crashed);
+    assert_eq!(shell.tabs.front().address_input, url);
+    assert_eq!(shell.tabs.front().site_left().unwrap().port, port);
+    // Behind, it goes by the site it was on.
+    shell.key(TabKey::New);
+    assert_eq!(shell.labels(), ["127.0.0.1", "New tab"]);
+    shell.key(TabKey::Nth(1));
+    let back = WindowInput {
+        back_pressed: true,
+        ..WindowInput::default()
+    };
+    shell.input(back, &mut |_| {});
+    assert!(says(shell.tabs.front(), "first"));
+}
+
+#[test]
+fn an_error_page_is_named_by_what_failed_also_when_it_is_back() {
+    let port = serve("<p>fine</p>".into());
+    let mut shell = Shell::new("<p>first</p>");
+    // Nothing listens there.
+    let failed = "http://localhost:1/";
+    shell.go(failed, |page| says(page, "load failed"));
+    assert_eq!(shell.labels(), ["localhost"]);
+    shell.go(&format!("http://127.0.0.1:{port}/"), |page| {
+        says(page, "fine")
+    });
+    assert_eq!(shell.labels(), ["127.0.0.1"]);
+    let back = WindowInput {
+        back_pressed: true,
+        ..WindowInput::default()
+    };
+    shell.input(back, &mut |_| {});
+    assert_eq!(shell.labels(), ["localhost"]);
+    assert_eq!(shell.tabs.front().address_input, failed);
+}
+
+#[test]
+fn a_page_that_cannot_be_drawn_gives_way_to_an_error_page() {
+    let mut shell = Shell::new("<p>fine</p>");
+    let mut frames = 0;
+    let mut draw = |scene: &FrameScene| {
+        frames += 1;
+        assert!(!texts(&scene.page).iter().any(|(_, t)| t.contains("BOOM")));
+    };
+    assert!(!shell.drawn(&mut draw).crashed);
+    install(shell.tabs.front_mut(), "<p>BOOM</p>");
+    assert!(shell.drawn(&mut draw).crashed);
+    assert!(!shell.drawn(&mut draw).crashed);
+    assert_eq!(frames, 4);
+    // Nor does it go round for ever when nothing can be drawn.
+    let shown = shell.drawn(&mut |_| panic!("no drawing at all"));
+    assert!(shown.crashed && shown.next.is_none());
+}
+
+#[test]
+fn an_address_that_cannot_be_drawn_is_not_kept() {
+    let mut shell = Shell::new("<p>x</p>");
+    shell.tabs.front_mut().current_url = mb_page::net::Url::parse("http://boom.test/").ok();
+    let mut draw = |scene: &FrameScene| {
+        let all = texts(&scene.clone().into_commands());
+        assert!(!all.iter().any(|(_, t)| t.contains("boom") || t == "x"));
+    };
+    assert!(shell.drawn(&mut draw).crashed);
+    assert_eq!(shell.tabs.front().address_input, "");
+    assert!(!shell.drawn(&mut draw).crashed);
+}
+
+#[test]
+fn a_title_that_cannot_be_drawn_gives_way_to_the_host() {
+    let titled = |title| format!("<html><head><title>{title}</title></head><p>x</p></html>");
+    let mut shell = Shell::new(&titled("BOOM"));
+    shell.tabs.front_mut().current_url = mb_page::net::Url::parse("http://a.test/").ok();
+    shell.key(TabKey::New);
+    shell.show(&titled("fine"));
+    let mut labels = Vec::new();
+    let mut draw = |scene: &FrameScene| {
+        labels = strip_texts(scene);
+        assert!(!labels.iter().any(|title| title.contains("BOOM")));
+    };
+    // The page in front is not the one to blame.
+    assert!(!shell.drawn(&mut draw).crashed);
+    assert!(!shell.drawn(&mut draw).crashed);
+    assert_eq!(labels, ["a.test", "fine"]);
+}
+
+#[test]
+fn a_title_known_to_be_bad_is_not_drawn_in_front_either() {
+    let mut shell = Shell::new("<html><head><title>BOOM</title></head><p>x</p></html>");
+    shell.key(TabKey::New);
+    let mut draw = |scene: &FrameScene| {
+        assert!(
+            !strip_texts(scene)
+                .iter()
+                .any(|title| title.contains("BOOM"))
+        );
+    };
+    assert!(!shell.drawn(&mut draw).crashed);
+    let first = WindowInput {
+        tab_key: Some(TabKey::Nth(1)),
+        ..WindowInput::default()
+    };
+    assert!(!shell.input(first, &mut draw).crashed);
+    assert!(says(shell.tabs.front(), "<p>x</p>"));
+}
+
+#[test]
+fn a_new_tab_that_panics_does_not_open() {
+    let mut shell = Shell {
+        tabs: Tabs::new(new_page(&Session::default()), |_| panic!("no start page")),
+    };
+    shell.key(TabKey::New);
+    assert_eq!(shell.tabs.count(), 1);
+    // Nor does a crash without one end the window.
+    install(
+        shell.tabs.front_mut(),
+        &format!("<p>{}</p>", crashing_text()),
+    );
+    assert!(shell.frame().crashed);
+    assert!(says(shell.tabs.front(), "this page crashed"));
+}

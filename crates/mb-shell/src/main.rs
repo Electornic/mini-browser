@@ -6,7 +6,7 @@
 use mb_shell::window;
 
 use mb_page::profile;
-use mb_page::state::{Tabs, load_initial_state, new_tab};
+use mb_page::state::{Tabs, discard, load_initial_state, new_tab};
 
 fn main() {
     let mut tabs = Tabs::new(load_initial_state(), new_tab);
@@ -53,39 +53,33 @@ fn main() {
             frame.close_window();
             return window::NextFrame::Idle;
         }
-        if routed.switched && input.ime.is_empty() {
+        let frame_span = profile::Span::start("frame::total");
+        // Runs the page in front and draws it: only what changed since the
+        // last presented frame (nothing for an unchanged list, the caret's
+        // area for a blink; a scroll moves the pixels and rasters the
+        // uncovered band).
+        let size = (frame.width, frame.height);
+        let clock_ms = frame.clock_ms;
+        let shown = tabs.frame(size, clock_ms, &input, &mut |scene| {
+            profile::time_block("frame::rasterize_into", || frame.present_scene(scene));
+        });
+        if (routed.switched || shown.crashed) && input.ime.is_empty() {
             frame.restart_ime();
         }
+        // The pages of closed tabs, and the view a rebuild let go of (compat
+        // round 8 1d, 1d′).
         for mut closed in tabs.take_closed() {
             if let Some(view) = closed.take_view() {
                 free(view, frame);
             }
-            frame.after_present(move || drop(closed));
+            frame.after_present(move || discard(closed));
         }
-        let browser = tabs.front_mut();
-        let frame_span = profile::Span::start("frame::total");
-        // The caret blinks by the window's clock: frames come only when
-        // something is due (see the return value), not 60 times a second.
-        browser.set_caret_clock(frame.clock_ms);
-        let built = std::time::Instant::now();
-        let scene = profile::time_block("frame::display_list", || {
-            browser.display_scene(frame.width, frame.height, &input)
-        });
-        // A wheel step's hover hold counts from here (compat round 7 4a).
-        browser.set_frame_built_clock(frame.clock_ms + built.elapsed().as_millis() as u64);
-        // Repaints only what changed since the last presented frame
-        // (nothing for an unchanged list, the caret's area for a blink; a
-        // scroll moves the pixels and rasters the uncovered band).
-        profile::time_block("frame::rasterize_into", || {
-            frame.present_scene(&scene);
-        });
-        // The view a rebuild let go of (compat round 8 1d, 1d′).
-        if let Some(retired) = browser.take_retired_view() {
+        if let Some(retired) = shown.retired {
             free(retired, frame);
         }
         // The input method: on in a text field / the address bar, off in
         // a password field (compat round 5 1e).
-        let ime = browser.ime_request();
+        let ime = shown.ime;
         frame.set_ime(
             ime.allowed,
             ime.cursor.map(|r| (r.x, r.y, r.width, r.height)),
@@ -96,7 +90,7 @@ fn main() {
         // frame. Navigation completion no longer rides here — the
         // worker thread pokes the wake proxy directly when it's done,
         // so the shell sleeps at 0% CPU until then.
-        browser.next_frame_delay(frame.clock_ms).into()
+        shown.next.into()
     });
     if let Err(error) = run {
         eprintln!("window error: {error}");
