@@ -56,15 +56,43 @@ fn bar_on_box(
 }
 
 /// A text field's painted value and where it is drawn: content box, the
-/// text (bullets for a password — what the field paints), font size,
+/// text (bullets for a password — what the field paints), its font,
 /// whether it is a `<textarea>`, and the value's origin
 /// (`render::field_text_origin` — the same one the paint uses, compat
 /// round 7 1d).
 struct FieldText {
     value: String,
     font_size: f32,
+    font_family: Option<String>,
+    font_weight: u16,
     is_textarea: bool,
     origin: (f32, f32),
+}
+
+impl FieldText {
+    fn width(&self, text: &str) -> f32 {
+        let family = self.font_family.as_deref();
+        render::measure_text_wrap_with_family(text, self.font_size, None, family, self.font_weight)
+            .0
+    }
+
+    /// Where the end of `text`, a start of the value, lands: (x offset of the
+    /// last line, y offset of that line). Single-line `<input>` keeps the
+    /// caret at the end of the value on the glyph row; `<textarea>` rides the
+    /// last `\n`-delimited line so a freshly-typed Enter parks the caret at
+    /// the start of an empty next row.
+    fn end(&self, text: &str) -> (f32, f32) {
+        if self.is_textarea {
+            let rows = text.split('\n').count();
+            let last_line = text.rsplit('\n').next().unwrap_or("");
+            (
+                self.width(last_line),
+                self.font_size * rows.saturating_sub(1) as f32,
+            )
+        } else {
+            (self.width(text), 0.0)
+        }
+    }
 }
 
 fn field_text(layout_root: &layout::LayoutBox, node: NodeId) -> Option<FieldText> {
@@ -93,34 +121,18 @@ fn field_text(layout_root: &layout::LayoutBox, node: NodeId) -> Option<FieldText
     Some(FieldText {
         value,
         font_size,
+        font_family: layout::font_families(styled),
+        font_weight: render::font_weight_value(styled),
         is_textarea,
         origin: render::field_text_origin(input_box.dimensions.content, font_size, is_textarea),
     })
-}
-
-/// Where `text`'s end lands in a field: (x offset of the last line, y
-/// offset of that line). Single-line `<input>` keeps the caret at the end
-/// of the value on the glyph row; `<textarea>` rides the last
-/// `\n`-delimited line so a freshly-typed Enter parks the caret at the
-/// start of an empty next row.
-fn text_end(text: &str, font_size: f32, is_textarea: bool) -> (f32, f32) {
-    if is_textarea {
-        let rows = text.split('\n').count();
-        let last_line = text.rsplit('\n').next().unwrap_or("");
-        (
-            render::measure_text_width(last_line, font_size),
-            font_size * rows.saturating_sub(1) as f32,
-        )
-    } else {
-        (render::measure_text_width(text, font_size), 0.0)
-    }
 }
 
 /// The caret on the field's own box, before its transforms: a 1px bar
 /// after the value, on the value's glyph row.
 fn field_caret_local(layout_root: &layout::LayoutBox, node: NodeId) -> Option<layout::Rect> {
     let field = field_text(layout_root, node)?;
-    let (x, y) = text_end(&field.value, field.font_size, field.is_textarea);
+    let (x, y) = field.end(&field.value);
     Some(layout::Rect {
         x: field.origin.0 + x,
         // One font size tall in the middle of the glyph row, and 1px more
@@ -157,18 +169,13 @@ pub fn composition_underline_commands(
     let Some(field) = field_text(layout_root, node) else {
         return Vec::new();
     };
-    let FieldText {
-        value,
-        font_size,
-        is_textarea,
-        origin,
-    } = field;
+    let (value, origin) = (&field.value, field.origin);
     if composing.is_empty() || !value.ends_with(composing) {
         return Vec::new();
     }
     let before = &value[..value.len() - composing.len()];
-    let (start, row) = text_end(before, font_size, is_textarea);
-    let (end, end_row) = text_end(&value, font_size, is_textarea);
+    let (start, row) = field.end(before);
+    let (end, end_row) = field.end(value);
     // A composition spanning a line break underlines its last line only.
     let start = if end_row > row { 0.0 } else { start };
     vec![bar_on_box(
@@ -176,7 +183,7 @@ pub fn composition_underline_commands(
         node,
         layout::Rect {
             x: origin.0 + start,
-            y: origin.1 + end_row + font_size + 1.0,
+            y: origin.1 + end_row + field.font_size + 1.0,
             width: (end - start).max(1.0),
             height: 1.0,
         },

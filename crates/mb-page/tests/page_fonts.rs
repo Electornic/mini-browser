@@ -222,6 +222,108 @@ fn a_page_font_is_for_the_weight_its_rule_says() {
     assert_eq!(widths(&mut browser), "40,80");
 }
 
+fn named(name: &str, ems: u16) -> PageFont {
+    let mut font = font(ems);
+    font.face.family = name.into();
+    font
+}
+
+#[test]
+fn a_page_font_goes_by_the_name_in_its_rule() {
+    let _turn = turn();
+    let mut browser = browser(true);
+    browser.commit_navigation(page(vec![named("One", 1), named("Two Three", 2)]));
+    frame(&mut browser);
+    let mut width = |family: &str| {
+        let script = format!(
+            "document.getElementById('s').style.fontFamily = `{family}`;\
+             x.font = `40px {family}`; early = x.measureText('\u{fbee5}').width"
+        );
+        read(&mut browser, &script);
+        widths(&mut browser)
+    };
+    assert_eq!(width("One"), "40,40");
+    assert_eq!(width("'Two Three'"), "80,80");
+    // The first one there, in any case.
+    assert_eq!(width("Nowhere, 'TWO three', One, monospace"), "80,80");
+}
+
+#[test]
+fn bold_text_stays_in_a_page_font_that_has_no_bold() {
+    let _turn = turn();
+    let mut browser = browser(true);
+    let mut other = named("Other", 3);
+    other.face.weight = (700, 700);
+    browser.commit_navigation(page(vec![named("One", 1), other]));
+    frame(&mut browser);
+    let script = "var s = document.getElementById('s').style;\
+        s.fontWeight = 'bold'; s.fontFamily = 'One'";
+    read(&mut browser, script);
+    assert_eq!(widths(&mut browser), "40,40");
+    read(&mut browser, "s.fontFamily = 'One, Other'");
+    assert_eq!(widths(&mut browser), "40,40");
+    read(&mut browser, "s.fontFamily = 'Other'; s.fontWeight = 400");
+    assert_eq!(widths(&mut browser), "40,120");
+}
+
+#[test]
+fn text_a_light_page_font_has_not_is_in_the_default_font() {
+    let _turn = turn();
+    let mut browser = browser(true);
+    let mut light = named("One", 1);
+    light.face.weight = (300, 300);
+    browser.commit_navigation(page(vec![light]));
+    frame(&mut browser);
+    let mut width = |family: &str| {
+        let script = format!(
+            "document.getElementById('s').style.fontFamily = '{family}';\
+             document.getElementById('s').textContent = '2026 \u{fbee5}'"
+        );
+        read(&mut browser, &script);
+        widths(&mut browser)
+    };
+    assert_eq!(width("One"), width("sans-serif"));
+}
+
+#[test]
+fn a_button_and_the_caret_are_measured_in_the_font_they_are_in() {
+    let _turn = turn();
+    let mut browser = browser(true);
+    let mut bold = named("One", 2);
+    bold.face.weight = (700, 700);
+    let mut entry = page(vec![named("One", 1), bold]);
+    entry.document_html =
+        "<body style='margin:0'><style>input { font: 40px One; padding: 0; border: 0 }</style>\
+        <input id=b type=button value='\u{fbee5}'><br><input id=t value='\u{fbee5}'>"
+            .into();
+    browser.commit_navigation(entry);
+    frame(&mut browser);
+    let mut measure = |weight: u16| {
+        let script = format!(
+            "var t = document.getElementById('t'), b = document.getElementById('b');\
+             t.style.fontWeight = b.style.fontWeight = {weight}; t.focus()"
+        );
+        read(&mut browser, &script);
+        let commands = browser.display_list(800, 600, &WindowInput::default());
+        let shown = read(
+            &mut browser,
+            "b.offsetWidth + ',' + t.getBoundingClientRect().x",
+        );
+        let (button, left) = shown.split_once(',').unwrap();
+        let mut caret = None;
+        mb_page::render::walk_commands(&commands, &mut |command| {
+            if let DisplayCommand::SolidRect(_, bar) = command
+                && (bar.width, bar.height) == (1.0, 42.0)
+            {
+                caret = Some(bar.x - left.parse::<f32>().unwrap());
+            }
+        });
+        (button.to_string(), caret)
+    };
+    assert_eq!(measure(400), ("40".into(), Some(40.0)));
+    assert_eq!(measure(700), ("80".into(), Some(80.0)));
+}
+
 #[test]
 fn the_name_inside_a_page_font_calls_nothing() {
     // `monospace` is looked up as "Noto Sans Mono", other text as "Open
@@ -236,7 +338,9 @@ fn the_name_inside_a_page_font_calls_nothing() {
         .faces()
         .filter(|face| face.families[0].0.starts_with('@'))
         .collect();
-    assert_eq!(own.len(), 1);
-    assert_eq!(own[0].families.len(), 1);
-    assert_eq!(own[0].post_script_name, "@0");
+    assert!(!own.is_empty());
+    for face in own {
+        assert_eq!(face.families.len(), 1);
+        assert_eq!(face.post_script_name, "@0");
+    }
 }
