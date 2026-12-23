@@ -5,20 +5,33 @@
 use std::collections::HashSet;
 use std::panic::catch_unwind;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use mb_render::font_system::hold;
 
 /// The most that a font may unpack to. The big CJK ones have 20 to 30 MB.
 const MAX_FONT: u64 = 32 * 1024 * 1024;
 
-/// What the packed fonts of one document may still unpack to, together: they
-/// stay as long as it does. Clones are the same room.
+/// What is left of what the packed fonts of one document may cost, together.
+/// Clones are the same room.
 #[derive(Debug, Clone)]
-pub(crate) struct Room(Arc<Mutex<u64>>);
+pub(crate) struct Room(Arc<Mutex<Left>>);
+
+#[derive(Debug)]
+struct Left {
+    /// What they may unpack to: they stay as long as the document does.
+    bytes: u64,
+    /// The time to do so. Real ones take a few milliseconds each, but a file
+    /// can be made to take seconds.
+    time: Duration,
+}
 
 impl Default for Room {
     fn default() -> Self {
-        Self(Arc::new(Mutex::new(8 * MAX_FONT)))
+        Self(Arc::new(Mutex::new(Left {
+            bytes: 8 * MAX_FONT,
+            time: Duration::from_secs(3),
+        })))
     }
 }
 
@@ -49,12 +62,17 @@ pub(crate) fn unpacked(file: Vec<u8>, room: &Room) -> Option<Vec<u8>> {
         }
     }
     // Held to the end: it takes a few times the font for a moment, so those of
-    // a document go one after the other. One that turns out to be broken has
-    // had its room too, since it took as long.
-    let mut room = hold(&room.0);
-    *room = room.checked_sub(size)?;
+    // a document go one after the other.
+    let mut left = hold(&room.0);
+    if left.time.is_zero() {
+        return None;
+    }
+    left.bytes = left.bytes.checked_sub(size)?;
+    let started = Instant::now();
     // No broken file is known to panic it. One that does is a broken file.
-    catch_unwind(|| unpack(&file).ok()).ok().flatten()
+    let font = catch_unwind(|| unpack(&file).ok()).ok().flatten();
+    left.time = left.time.saturating_sub(started.elapsed());
+    font
 }
 
 struct Table {
@@ -69,10 +87,13 @@ fn bytes<const N: usize>(file: &[u8], at: usize) -> Option<[u8; N]> {
 
 fn woff_tables(file: &[u8]) -> Option<Vec<Table>> {
     let count = usize::from(u16::from_be_bytes(bytes(file, 12)?));
+    let mut left = file.len();
     let table = |k| {
         let at = 44 + 20 * k;
         let size = |at| Some(u32::from_be_bytes(bytes(file, at)?));
         let (packed, size) = (size(at + 8)?, size(at + 12)?);
+        // Each has its own part of the file.
+        left = left.checked_sub(packed as usize)?;
         // A table that doesn't get smaller is in the file as it is.
         (packed <= size).then_some(Table {
             tag: bytes(file, at)?,
@@ -110,11 +131,16 @@ fn woff2_tables(file: &[u8]) -> Option<Vec<Table>> {
             size: size.max(packed),
         })
     };
-    let tables = (0..count).map(table).collect();
+    let tables: Vec<Table> = (0..count).map(table).collect::<Option<_>>()?;
+    // Brotli can also go on for long and make nothing.
+    let size: u64 = tables.iter().map(|table| u64::from(table.size)).sum();
+    if u64::from(u32::from_be_bytes(bytes(file, 20)?)) > size + size / 8 + 1024 {
+        return None;
+    }
     // What follows is brotli. `wuff` also takes one of its kinds that isn't in
     // the standard, which holds up to 1 GB of what it made while it unpacks.
     let [window] = bytes(file, at)?;
-    if window & 127 == 0x11 { None } else { tables }
+    (window & 127 != 0x11).then_some(tables)
 }
 
 /// The tables that a `woff2` calls by number, from 0 on.
@@ -243,6 +269,7 @@ mod tests {
         assert!(tables(1, &|_| [1, 44, 20, 0, 0]).is_none());
         assert!(tables(2, &|k| [k, 44, 20, 20, 0]).is_some());
         assert!(tables(2, &|_| [1, 44, 20, 20, 0]).is_none());
+        assert!(tables(9, &|k| [k, 44, 30, 30, 0]).is_none());
         assert!(tables(20_000, &|k| [k, 0, 400_000, 400_000, 0]).is_none());
         // None of them made room for what they said.
         assert!(started.elapsed().as_secs() < 5);
@@ -259,10 +286,17 @@ mod tests {
             .collect();
         assert_eq!(sizes, [96, 80, 44, 54, 36, 8, 6, 32, 207, 32, 146]);
         let size = u64::from(sizes.iter().sum::<u32>());
-        let room = Room(Arc::new(Mutex::new(2 * size - 1)));
-        assert!(super::unpacked(WOFF2.to_vec(), &room).is_some());
-        assert!(super::unpacked(WOFF2.to_vec(), &room.clone()).is_none());
-        assert!(super::unpacked(FONT.to_vec(), &room).is_some());
+        let room = |bytes, time| Room(Arc::new(Mutex::new(Left { bytes, time })));
+        let second = Duration::from_secs(1);
+        let small = room(2 * size - 1, second);
+        assert!(super::unpacked(WOFF2.to_vec(), &small).is_some());
+        assert!(hold(&small.0).time < second);
+        assert!(super::unpacked(WOFF2.to_vec(), &small.clone()).is_none());
+        assert!(super::unpacked(FONT.to_vec(), &small).is_some());
+        // Whatever it takes, one is unpacked, and no more.
+        let short = room(10 * size, Duration::from_nanos(1));
+        assert!(super::unpacked(WOFF2.to_vec(), &short).is_some());
+        assert!(super::unpacked(WOFF2.to_vec(), &short).is_none());
     }
 
     /// Files that `wuff` unpacks, but only with more than they are worth.
@@ -301,6 +335,15 @@ mod tests {
         let head = (0x11 | 24 << 8 | size << 17 | 1 << 33).to_le_bytes();
         let other = [&head[..5], &brotli[3..]].concat();
         assert!(file(11, &[0, 1, 0, 0], &[list], &other).is_none());
+        // Bytes that brotli skips before the tables: a few, and more than all
+        // of them.
+        for (skipped, few) in [(300_u32, true), (2000, false)] {
+            let skip = (0b110 << 1 | 2 << 5 | (skipped - 1) << 7).to_le_bytes();
+            let head = ((size as u32) << 3 | 1 << 19).to_le_bytes();
+            let bytes = vec![0; skipped as usize];
+            let long = [&skip[..3], &bytes, &head[..3], &brotli[3..]].concat();
+            assert_eq!(file(11, &[0, 1, 0, 0], &[list], &long).is_some(), few);
+        }
     }
 
     #[test]

@@ -281,8 +281,9 @@ fn font_system(page_fonts: &[PageFont]) -> (FontSystem, Vec<(usize, ID)>) {
     } = machine_fonts();
     let mut fonts = FontSystem::new_with_locale_and_db(locale.clone(), machine.clone());
     let faces = page_fonts.iter().enumerate();
+    let mut read = HashMap::new();
     let faces: Vec<_> = faces
-        .filter_map(|(k, font)| Some((k, page_face(font, k)?)))
+        .filter_map(|(k, font)| Some((k, page_face(font, k, &mut read)?)))
         .collect();
     let db = fonts.db_mut();
     let own = faces.iter().map(|(k, face)| (*k, face.clone()));
@@ -412,11 +413,18 @@ pub fn reads_font(data: &Arc<Vec<u8>>) -> bool {
     font_in(data).is_some()
 }
 
+/// The first font in a file, without the names in it.
 fn font_in(data: &Arc<Vec<u8>>) -> Option<FaceInfo> {
     names_size(data)?;
     let mut file = Database::new();
     file.load_font_source(Source::Binary(data.clone()));
-    file.faces().next().cloned()
+    let face = file.faces().next()?;
+    Some(FaceInfo {
+        families: Vec::new(),
+        post_script_name: String::new(),
+        source: face.source.clone(),
+        ..*face
+    })
 }
 
 /// The font that `local(name)` means: CSS goes by the full name of a font or
@@ -466,10 +474,19 @@ pub(crate) fn family_with_bold(font: &PageFont) -> Option<String> {
 
 /// The `k`th font of a page for its database; `None` when fontdb can't read
 /// it. It goes by the weight and style of its `@font-face` rule, and by its
-/// [`label`]: `font_names` leads there from the rule's name.
-fn page_face(font: &PageFont, k: usize) -> Option<FaceInfo> {
+/// [`label`]: `font_names` leads there from the rule's name. `read`: what is in
+/// the files of the ones before it, by where they are: many rules may have the
+/// same file.
+fn page_face(
+    font: &PageFont,
+    k: usize,
+    read: &mut HashMap<*const Vec<u8>, Option<FaceInfo>>,
+) -> Option<FaceInfo> {
     let mut face = match &font.file {
-        FontFile::Bytes(data) => font_in(data)?,
+        FontFile::Bytes(data) => {
+            let face = read.entry(Arc::as_ptr(data));
+            face.or_insert_with(|| font_in(data)).clone()?
+        }
         FontFile::Machine(MachineFont(id)) => machine_fonts().fonts.face(*id)?.clone(),
         FontFile::Unasked(_) => return None,
     };
