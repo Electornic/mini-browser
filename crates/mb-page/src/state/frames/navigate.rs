@@ -39,6 +39,13 @@ pub(crate) struct FrameAddress {
     steps: Vec<(NodeId, u32)>,
 }
 
+impl FrameAddress {
+    /// `other` is this frame, or in it.
+    pub(in crate::state) fn holds(&self, other: &Self) -> bool {
+        self.generation == other.generation && other.steps.starts_with(&self.steps)
+    }
+}
+
 /// A navigation on its way up to the page.
 #[derive(Debug, Clone)]
 pub(in crate::state) struct FrameNavigation {
@@ -169,7 +176,10 @@ impl BrowserState {
             .current_url
             .as_ref()
             .is_some_and(|page| same_origin(page, &url));
-        let for_a_frame = matches!(&to, Destination::Path(path) if !path.is_empty());
+        let for_a_frame = match &to {
+            Destination::Path(path) if !path.is_empty() => self.frame_address(path.clone()),
+            _ => None,
+        };
         let path = match to {
             Destination::Path(path) if own => path,
             _ => Vec::new(),
@@ -178,7 +188,7 @@ impl BrowserState {
             // (A frame takes no other site: the page goes there itself.)
             self.for_a_frame = for_a_frame;
             self.navigate_page(kind, url, request, error_title);
-            self.for_a_frame = false;
+            self.for_a_frame = None;
             return;
         }
         let Some(frame) = self.frame_address(path) else {
@@ -238,6 +248,11 @@ impl BrowserState {
         // (It was painted before this: `:target` may look different now.)
         self.frames.repaint = true;
         true
+    }
+
+    /// Whether something can go into `frame` now (`holder_of`).
+    pub(in crate::state) fn takes_navigations(&mut self, frame: &FrameAddress) -> bool {
+        self.holder_of(frame).is_some()
     }
 
     /// The document that holds `frame`'s `<iframe>`, and the element — while

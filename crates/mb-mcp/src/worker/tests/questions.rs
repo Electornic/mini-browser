@@ -1148,6 +1148,8 @@ fn a_submit_comes_after_an_autosave_and_is_asked_about() {
                   await Promise.resolve(); f.submit(); });";
     let link = "f.addEventListener('submit', function () { var a = document.createElement('a');\
                 a.href = '/thanks'; document.body.appendChild(a); a.click(); });";
+    let twice =
+        &format!("f.querySelector('button').onclick = function () {{ f.submit(); }}; {link}");
     let other_link = &link.replace("/thanks", "OTHER/promo");
     for (form, on, save, asked) in [
         (
@@ -1179,6 +1181,8 @@ fn a_submit_comes_after_an_autosave_and_is_asked_about() {
         (own(keyup), "input", "/autosave", "POST /login"),
         (own(awaits), "change", "/autosave", "POST /login"),
         (own(awaits), "change", "OTHER/autosave", "POST /login"),
+        // Sent twice, the same.
+        (own(twice), "change", "/autosave", "POST /login"),
         // Its handler starts for somewhere else first.
         (own(link), "change", "/autosave", "POST /login"),
         (own(other_link), "change", "/autosave", "POST /login"),
@@ -1288,6 +1292,8 @@ fn a_page_that_leaves_asks_nothing() {
     // before the link or the search form goes, or after.
     let next = "<a href='/next'>Next</a>";
     let same_frame = "<a href='/next' target=w>Next</a>";
+    let hash = "<a href='/#/next' target=w>Next</a>";
+    let sends = "<form action='/next' target=w onsubmit=\"send('s')\"><button>Next</button></form>";
     let count = "<a href='/next' onclick=\"send('s')\">Next</a>";
     let search = "<form action='/next'><button>Next</button></form>";
     for (go, on, save, into) in [
@@ -1295,6 +1301,10 @@ fn a_page_that_leaves_asks_nothing() {
         (next, "change", "OTHER/autosave", "target=w"),
         (search, "change", "/autosave", "target=w"),
         (same_frame, "change", "/autosave", "target=w"),
+        (same_frame, "change", "OTHER/autosave", "target=w"),
+        (hash, "change", "/autosave", "target=w"),
+        (sends, "never", "/autosave", "target=w"),
+        (sends, "never", "OTHER/autosave", "target=w"),
         (count, "never", "/autosave", "target=w"),
         (count, "never", "/autosave", ""),
     ] {
@@ -1314,7 +1324,8 @@ fn a_page_that_leaves_asks_nothing() {
         let said = text(reply.try_recv().unwrap());
         assert!(said.starts_with("ok"), "{said}");
         let seen = site.seen.lock().unwrap().clone();
-        assert!(seen.iter().any(|r| r.contains("/next")), "{seen:?}");
+        let went = seen.iter().any(|r| r.contains("/next"));
+        assert!(went || go == hash, "{seen:?}");
         assert!(said.contains("dialog: not sent"), "{said}");
         assert_eq!(site.posts(), Vec::<String>::new());
     }
@@ -1392,4 +1403,24 @@ fn a_page_that_sends_itself_on_as_it_opens_tells_the_person() {
         assert!(status.starts_with("not sent: POST"), "{time}: {status}");
     }
     assert!(page(&mut worker).contains("Signing in"));
+}
+
+#[test]
+fn a_submit_handler_that_presses_again_ends() {
+    // Each press queues two more: as many as fit, every round.
+    let site = site(
+        "<html><body><form id=f><button id=b>Next</button></form><script>\
+         document.getElementById('f').addEventListener('submit', function (e) { e.preventDefault();\
+         for (var i = 0; i < 3; i++) document.getElementById('b').click(); });</script></body></html>"
+            .into(),
+    );
+    let mut worker = open(&site, None, false);
+    let started = Instant::now();
+    let mut reply = click(&mut worker, "\"Next\"");
+    assert!(reply.try_recv().is_ok());
+    assert!(
+        started.elapsed() < Duration::from_secs(20),
+        "{:?}",
+        started.elapsed()
+    );
 }

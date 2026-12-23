@@ -293,8 +293,8 @@ pub struct BrowserState {
     // holds is what the person's card shows, so nothing replaces it once
     // the card is up (`can_ask` is off): a second one is dropped (`unasked`).
     held_navigation: Option<HeldNavigation>,
-    // The navigation of the page being started was meant for a frame.
-    for_a_frame: bool,
+    // The frame the navigation of the page being started was meant for.
+    for_a_frame: Option<frames::FrameAddress>,
     // Which of the navigations of this page comes later: a higher number.
     // What the `submit` handlers of a form start comes before the form's
     // own submission, though it runs after (`drain_activation_queue`).
@@ -347,8 +347,8 @@ struct HeldNavigation {
     error_title: &'static str,
     /// The frame it is for (`None`: the page).
     frame: Option<frames::FrameAddress>,
-    /// `BrowserState::for_a_frame`, or it is for one.
-    aside: bool,
+    /// The same, or `BrowserState::for_a_frame`.
+    aside: Option<frames::FrameAddress>,
     /// `BrowserState::order` when it was held.
     order: u64,
 }
@@ -602,7 +602,7 @@ impl BrowserState {
             script_viewport,
             document_generation: 0,
             held_navigation: None,
-            for_a_frame: false,
+            for_a_frame: None,
             order: 0,
             orders: 0,
             queued: Vec::new(),
@@ -1115,15 +1115,16 @@ impl BrowserState {
             decision,
             policy::PolicyDecision::Allowed | policy::PolicyDecision::Approved
         );
-        let aside = frame.is_some() || self.for_a_frame;
+        let aside = frame.clone().or_else(|| self.for_a_frame.clone());
         if decision == policy::PolicyDecision::Held
-            && let Some(held) = &self.held_navigation
+            && let Some(held) = &mut self.held_navigation
             && held.action == action
             && held.request == *request
             && held.frame == frame
         {
             // (The same once more — a button that calls `submit()` and lets
             // its default action run too — is that question.)
+            held.order = held.order.max(self.order);
             return false;
         }
         // As long as the call runs no card shows what is held, and as in any
@@ -1131,28 +1132,37 @@ impl BrowserState {
         // link the agent pressed. The page itself going leaves nothing of
         // what is for its frames; one that goes into another frame without
         // a question leaves both.
-        let stays = kind == policy::GatedKind::Navigate && self.is_same_document_fragment(target);
+        let stays = kind == policy::GatedKind::Navigate
+            && aside.is_none()
+            && self.is_same_document_fragment(target);
         if let Some(held) = &self.held_navigation
             && self.can_ask
             && !stays
             && (allowed || (decision == policy::PolicyDecision::Held && asks))
-            && !(allowed && aside && held.frame != frame)
         {
-            let later = match (held.aside, aside) {
-                (true, false) => true,
-                (false, true) => false,
-                _ => self.order >= held.order,
+            let later = self.order >= held.order;
+            let goes = match (&held.aside, &aside) {
+                (Some(_), None) => Some(true),
+                (None, Some(_)) if allowed && frame.is_some() => None,
+                (None, Some(_)) => Some(false),
+                (Some(held), Some(aside)) if allowed && !aside.holds(held) => None,
+                _ => Some(later),
             };
-            if later {
-                self.drop_held();
-            } else {
-                self.drop_unasked(&action);
-                return false;
+            match goes {
+                Some(true) => self.drop_held(),
+                Some(false) => {
+                    self.drop_unasked(&action);
+                    return false;
+                }
+                None => {}
             }
         }
         if decision == policy::PolicyDecision::Held {
-            // (While the page is on its way elsewhere, its frames go nowhere.)
-            let leaving = aside && self.pending_navigation.is_some();
+            // (While the page or the frame is on its way elsewhere, nothing
+            // goes into the frame.)
+            let leaving = aside.as_ref().is_some_and(|aside| {
+                self.pending_navigation.is_some() || !self.takes_navigations(aside)
+            });
             if !self.can_ask || !asks || leaving || self.held_navigation.is_some() {
                 self.drop_unasked(&action);
                 return false;
@@ -1356,6 +1366,8 @@ impl BrowserState {
                 self.input_from_agent = previous;
                 let started = self.js.take_queued_actions().into_iter();
                 self.queued.extend(started.map(|item| (Some(next), item)));
+                // (As many as script can queue at once.)
+                self.queued.truncate(js::MAX_QUEUED);
             }
         }
     }
