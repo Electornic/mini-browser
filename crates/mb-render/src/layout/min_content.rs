@@ -4,7 +4,7 @@
 //! break — it says how tall that is, not how wide.
 //!
 //! What isn't known counts for nothing, so an answer may be too small (a
-//! grid's columns) but not too large.
+//! grid's `%` columns) but not too large.
 
 use super::inline::{
     BlockChild, SizeKind, group_block_children, is_forced_break, is_inline_block, is_inline_node,
@@ -73,6 +73,17 @@ pub(super) fn content_min(node: &StyledNode) -> f32 {
     .width
 }
 
+/// Whether a flex item in the last layout has the px width it says and room
+/// for its longest word to spare: then nothing in its row had to shrink, and
+/// what is in it changes no width.
+pub(crate) fn has_all_its_px_width(laid: &super::LayoutBox, node: &StyledNode) -> bool {
+    let Some(own) = content_width_value(node, "width", 0.0) else {
+        return false;
+    };
+    (laid.dimensions.content.width - own).abs() < 0.01
+        && super::inline::with_inline_size_memo(|| content_min(node)) + 0.01 < own
+}
+
 /// Whether [`content_min`] of `node` is all of it: nothing in there counted
 /// for less than it needs (see the top of this file).
 pub(super) fn content_min_is_known(node: &StyledNode) -> bool {
@@ -83,31 +94,36 @@ pub(super) fn content_min_is_known(node: &StyledNode) -> bool {
     known.width > 0.0
 }
 
+/// [`content_min_is_known`] of the lines `children` make.
+pub(super) fn lines_min_is_known(children: &[StyledNode]) -> bool {
+    children.iter().all(child_is_known)
+}
+
+fn child_is_known(child: &StyledNode) -> bool {
+    let has_width = |child| content_width_value(child, "width", 0.0).is_some();
+    matches!(child.node_type, NodeType::Text(_))
+        || is_display_none(child)
+        || is_out_of_flow(child)
+        || gives_way(child)
+        || match is_replaced(child) {
+            true => has_width(child) || natural_width(child).is_some(),
+            false => {
+                has_width(child) && !has_percent(child, "width") || content_min_is_known(child)
+            }
+        }
+}
+
 fn compute_is_known(node: &StyledNode) -> bool {
     let is_select = matches!(&node.node_type, NodeType::Element(element) if element.tag_name.eq_ignore_ascii_case("select"));
     let is_table = !node.children.is_empty()
         && matches!(node.value("display"), Some(Value::Keyword(keyword)) if matches!(keyword.as_str(), "table" | "inline-table"));
     let is_grid = super::grid::is_grid_container(node) && !super::grid::is_one_column_grid(node);
+    // (A ratio makes a width of a height, which isn't known here.)
     !is_select
+        && super::aspect_ratio(node).is_none()
         && !is_table
         && !is_grid
-        && node.children.iter().all(|child| {
-            let has_width = |child| content_width_value(child, "width", 0.0).is_some();
-            matches!(child.node_type, NodeType::Text(_))
-                || is_display_none(child)
-                || is_out_of_flow(child)
-                || match is_replaced(child) {
-                    true => {
-                        has_width(child)
-                            || has_percent(child, "max-width")
-                            || natural_width(child).is_some()
-                    }
-                    false => {
-                        has_width(child) && !has_percent(child, "width")
-                            || content_min_is_known(child)
-                    }
-                }
-        })
+        && lines_min_is_known(&node.children)
 }
 
 fn compute_content_min(node: &StyledNode) -> f32 {
@@ -126,17 +142,23 @@ fn compute_content_min(node: &StyledNode) -> f32 {
                     && !is_out_of_flow(child)
                     && !is_layout_whitespace_text(child)
             })
-            .map(outer_min);
+            .map(|item| outer_min_of(item, content_min));
         if super::flex::is_column_flex(node) || super::flex::wraps(node) {
             return items.fold(0.0, f32::max);
         }
         let (width, count) = items.fold((0.0, 0_u16), |(sum, n), item| (sum + item, n + 1));
         let gaps = super::flex::row_flex_gap(node, 0.0) * f32::from(count.saturating_sub(1));
-        return width + gaps;
+        return (width + gaps).max(0.0);
+    }
+    if super::grid::is_grid_container(node) {
+        let items = super::grid::items_in_columns(node);
+        let columns = super::grid::Columns::of(node);
+        return columns.min_width_for(&items, outer_min, |item| automatic_outer_min(item, 0.0))
+            + columns.gaps(node);
     }
     // The first word is that far in.
     let mut indent = super::block::text_indent(node, 0.0).max(0.0);
-    if !super::grid::is_grid_container(node) && uses_inline_flow(node) {
+    if uses_inline_flow(node) {
         // Only a `<br>` ends a line that doesn't wrap.
         if text_never_wraps(node) {
             return max_content_width_of_lines(&node.children, indent);
@@ -171,21 +193,19 @@ pub(super) fn flex_on_a_line_min(node: &StyledNode) -> Option<f32> {
 
 /// `node`'s min-content width around its margins, as one box.
 fn outer_min(node: &StyledNode) -> f32 {
-    outer_min_of(node, content_min)
+    outer_min_of(node, content_min).max(0.0)
 }
 
-/// [`outer_min`] with its content measured by `content_min`.
+/// [`outer_min`] with its content measured by `content_min`, below 0 where
+/// its negative margins are wider than the rest.
 fn outer_min_of(node: &StyledNode, content_min: impl Fn(&StyledNode) -> f32) -> f32 {
     if is_display_none(node) || is_out_of_flow(node) || is_layout_whitespace_text(node) {
         return 0.0;
     }
-    let percent = |name: &str| has_percent(node, name);
-    // One that a percentage makes narrower can be as narrow as nothing
-    // (CSS Sizing 3 §5.2.2).
-    if is_replaced(node) && (percent("width") || percent("max-width")) {
+    if gives_way(node) {
         return 0.0;
     }
-    let declared = content_width_value(node, "width", 0.0).filter(|_| !percent("width"));
+    let declared = content_width_value(node, "width", 0.0).filter(|_| !has_percent(node, "width"));
     let content = match declared {
         // A table grows past its own width.
         Some(width) if super::table::is_table_container(node) => width.max(content_min(node)),
@@ -193,13 +213,30 @@ fn outer_min_of(node: &StyledNode, content_min: impl Fn(&StyledNode) -> f32) -> 
         None if is_replaced(node) => natural_width(node).unwrap_or(0.0),
         None => content_min(node),
     };
-    let content = if percent("min-width") || percent("max-width") {
+    let content = limited(node, content);
+    let (left, right) = edges(node);
+    left + content + right
+}
+
+/// Whether `node` is a picture or a form control that a percentage makes
+/// narrower: it can be as narrow as nothing (CSS Sizing 3 §5.2.2).
+pub(super) fn gives_way(node: &StyledNode) -> bool {
+    let is_control = matches!(&node.node_type, NodeType::Element(element) if matches!(
+        element.tag_name.to_ascii_lowercase().as_str(),
+        "input" | "select" | "textarea" | "button" | "video" | "meter" | "progress"
+    ));
+    (is_replaced(node) || is_control)
+        && (has_percent(node, "width") || has_percent(node, "max-width"))
+}
+
+/// `content` within `node`'s `min-width` and `max-width`, where those are no
+/// percentages.
+pub(super) fn limited(node: &StyledNode, content: f32) -> f32 {
+    if has_percent(node, "min-width") || has_percent(node, "max-width") {
         content
     } else {
         clamp_width(node, content, 0.0)
-    };
-    let (left, right) = edges(node);
-    (left + content + right).max(0.0)
+    }
 }
 
 /// The px margins, borders and padding on `node`'s sides.
@@ -234,7 +271,7 @@ pub(super) fn lines_min(children: &[StyledNode], before: f32, after: f32) -> f32
         } else if has_float(child) {
             outer_min(child)
         } else if let Some(content) = flex_on_a_line_min(child) {
-            before + outer_min_of(child, |_| content) + after
+            before + outer_min_of(child, |_| content).max(0.0) + after
         } else if super::line_flow::flows_through(child, 0.0) {
             if text_never_wraps(child) {
                 before + max_content_width_of_lines(std::slice::from_ref(child), 0.0) + after
@@ -282,17 +319,41 @@ fn text_min(node: &StyledNode, raw: &str, before: f32, after: f32) -> f32 {
         if line.is_empty() {
             continue;
         }
-        let starts = if text_never_wraps(node) {
-            vec![0]
-        } else {
-            super::line_flow::wrap_starts(node, line, 0.0, true)
-        };
-        for row in super::line_flow::rows(&starts, line.len()) {
-            let word = line[row.clone()].trim_matches(is_document_white_space);
-            let edges = if row.start == 0 { before } else { 0.0 }
-                + if row.end == line.len() { after } else { 0.0 };
-            longest = longest.max(measure_inline_text(node, word) + edges);
+        let mut from = 0;
+        while from < line.len() {
+            let part = if text_never_wraps(node) {
+                line
+            } else {
+                some_words(&line[from..])
+            };
+            let starts = if text_never_wraps(node) {
+                vec![0]
+            } else {
+                super::line_flow::wrap_starts(node, part, 0.0, true)
+            };
+            for row in super::line_flow::rows(&starts, part.len()) {
+                let word = part[row.clone()].trim_matches(is_document_white_space);
+                let edges = if from + row.start == 0 { before } else { 0.0 }
+                    + if from + row.end == line.len() {
+                        after
+                    } else {
+                        0.0
+                    };
+                longest = longest.max(measure_inline_text(node, word) + edges);
+            }
+            from += part.len();
         }
     }
     longest
+}
+
+/// The start of `text` up to a space some hundred bytes in. The shaper keeps
+/// the rows of its last text around and goes through them all for the next:
+/// a row for each word of a long text made measuring them quadratic.
+fn some_words(text: &str) -> &str {
+    let space = text
+        .match_indices(' ')
+        .map(|(at, space)| at + space.len())
+        .find(|end| *end >= 200);
+    &text[..space.unwrap_or(text.len())]
 }

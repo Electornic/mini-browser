@@ -133,6 +133,7 @@ pub(super) fn layout_table_children(
     let _gap_for_shortcut = (column_count as f32 + 1.0) * _bs_for_shortcut;
     let _available_for_shortcut = (content_width - _gap_for_shortcut).max(0.0);
     let table_has_explicit_width = length_like(container, "width").is_some();
+    let fixed = is_fixed(container);
     // Pass C shortcut: a 1-column table with an explicit `width` always
     // resolves its single column to `available_for_cells` via Pass D's
     // `must_shrink || want_grow` branch — the natural max-content from
@@ -143,7 +144,10 @@ pub(super) fn layout_table_children(
     // and saves the layout pass entirely.
     let skip_pass_c = column_count == 1 && table_has_explicit_width;
     if skip_pass_c {
-        col_widths[0] = _available_for_shortcut;
+        // (No narrower than its longest word, which costs no layout.)
+        let words = || column_min_widths(&row_cells, 1, &[f32::INFINITY], word_width)[0];
+        let word = if fixed { 0.0 } else { words() };
+        col_widths[0] = _available_for_shortcut.max(word);
     } else {
         for cells in &row_cells {
             let mut col_idx = 0usize;
@@ -151,7 +155,11 @@ pub(super) fn layout_table_children(
                 let span = cell_colspan(cell).min(column_count.saturating_sub(col_idx));
                 // span == 1 implies col_idx < column_count, so the index holds.
                 if span == 1 {
-                    let measured = measure_cell_max_width(cell).max(flex_min_width(cell));
+                    let mut measured = measure_cell_max_width(cell).max(flex_min_width(cell));
+                    if !fixed && length_like(cell, "width").is_some() {
+                        // Its own width holds its longest word.
+                        measured = measured.max(with_intrinsic_probe(true, || word_width(cell)));
+                    }
                     if measured > col_widths[col_idx] {
                         col_widths[col_idx] = measured;
                     }
@@ -209,17 +217,17 @@ pub(super) fn layout_table_children(
         if must_shrink {
             let mins = column_min_widths(&row_cells, column_count, &col_widths, unbreakable_width);
             let words = column_min_widths(&row_cells, column_count, &col_widths, word_width);
+            let mut spanned = words.clone();
             let wanted = col_widths.clone();
+            cover_spans(&mut spanned, &wanted, &row_cells, border_spacing);
             shrink_columns(&mut col_widths, &mins, available_for_cells);
             // Then no column stays narrower than its longest word: without
             // room for them all the table grows — but not one whose own width
             // sizes its columns, whatever is in them.
-            let fixed = table_has_explicit_width
-                && matches!(container.value("table-layout"), Some(Value::Keyword(kw)) if kw == "fixed");
-            if keep_floors(&mut col_widths, &words) {
+            if !fixed && spanned.iter().sum::<f32>() > available_for_cells + 0.01 {
+                col_widths = spanned;
+            } else if keep_floors(&mut col_widths, &words) {
                 widen_for_spans(&mut col_widths, &words, &wanted, &row_cells, border_spacing);
-            } else if !fixed {
-                col_widths = words;
             }
         } else if want_grow {
             let scale = available_for_cells / total_natural;
@@ -360,7 +368,40 @@ const MAX_COLSPAN: usize = 1000;
 fn word_width(cell: &StyledNode) -> f32 {
     let edges = ["margin", "border", "padding"].map(|name| edge_sizes(cell, name, 0.0));
     let edges = edges.iter().map(|edge| edge.left + edge.right).sum::<f32>();
-    (super::min_content::content_min(cell) + edges).max(unbreakable_width(cell))
+    let content = super::min_content::limited(cell, super::min_content::content_min(cell));
+    (content + edges).max(unbreakable_width(cell))
+}
+
+/// Whether the table's own width sizes its columns, whatever is in them.
+fn is_fixed(table: &StyledNode) -> bool {
+    length_like(table, "width").is_some()
+        && matches!(table.value("table-layout"), Some(Value::Keyword(kw)) if kw == "fixed")
+}
+
+/// Widens the columns that a cell spans to its longest word: first those that
+/// are narrower than `wanted`, by how much, then all of them.
+fn cover_spans(columns: &mut [f32], wanted: &[f32], row_cells: &[Vec<&StyledNode>], spacing: f32) {
+    for cells in row_cells {
+        let mut start = 0;
+        for cell in cells {
+            let span = cell_colspan(cell).min(columns.len().saturating_sub(start));
+            if span > 1 {
+                let range = start..start + span;
+                let has = columns[range.clone()].iter().sum::<f32>() + (span - 1) as f32 * spacing;
+                let lacks = with_intrinsic_probe(true, || word_width(cell)) - has;
+                let more = |i: usize, columns: &[f32]| (wanted[i] - columns[i]).max(0.0);
+                let all_more: f32 = range.clone().map(|i| more(i, columns)).sum();
+                let first = lacks.clamp(0.0, all_more);
+                for i in range {
+                    if all_more > 0.0 {
+                        columns[i] += first * more(i, columns) / all_more;
+                    }
+                    columns[i] += (lacks - first).max(0.0) / span as f32;
+                }
+            }
+            start += span.max(1);
+        }
+    }
 }
 
 /// The width of the cell around what in it doesn't break.
@@ -529,6 +570,9 @@ fn min_content_width(node: &StyledNode) -> f32 {
                 + padding.right
                 + border.left
                 + border.right;
+            if super::min_content::gives_way(node) {
+                return 0.0;
+            }
             let fixed = content_width_value(node, "width", 0.0).or_else(|| intrinsic_width(node));
             let inner = match fixed {
                 Some(width) => width,
@@ -548,7 +592,7 @@ fn min_content_width(node: &StyledNode) -> f32 {
                     .map(min_content_width)
                     .fold(0.0, f32::max),
             };
-            (inner + edges).max(0.0)
+            (super::min_content::limited(node, inner) + edges).max(0.0)
         }
         NodeType::Comment(_) | NodeType::DocumentFragment => 0.0,
     }
@@ -575,7 +619,7 @@ fn flex_min_width(node: &StyledNode) -> f32 {
     }
     let edges = ["margin", "border", "padding"].map(|name| edge_sizes(node, name, 0.0));
     let edges = edges.iter().map(|edge| edge.left + edge.right).sum::<f32>();
-    (content + edges).max(0.0)
+    (super::min_content::limited(node, content) + edges).max(0.0)
 }
 
 /// The `border-spacing` around and between the columns of a table, which its
@@ -602,8 +646,11 @@ pub(super) fn column_gaps(node: &StyledNode) -> f32 {
 }
 
 /// The narrowest a table's content gets: its columns at their longest words
-/// and the gaps around them.
+/// and the gaps around them. Nothing where its own width sizes them.
 pub(super) fn table_min_width(node: &StyledNode) -> f32 {
+    if is_fixed(node) {
+        return 0.0;
+    }
     let rows = collect_rows(&node.children);
     let row_cells: Vec<Vec<&StyledNode>> = rows
         .iter()
@@ -617,19 +664,7 @@ pub(super) fn table_min_width(node: &StyledNode) -> f32 {
     let unlimited = vec![f32::INFINITY; count];
     let mut columns = column_min_widths(&row_cells, count, &unlimited, word_width);
     let spacing = length_value(node, "border-spacing", 0.0).unwrap_or(0.0);
-    for cells in &row_cells {
-        let mut start = 0;
-        for cell in cells {
-            let end = start + cell_colspan(cell);
-            if end > start + 1 {
-                let gaps = (end - start - 1) as f32 * spacing;
-                let has = columns[start..end].iter().sum::<f32>() + gaps;
-                let lacks = with_intrinsic_probe(true, || word_width(cell)) - has;
-                columns[end - 1] += lacks.max(0.0);
-            }
-            start = end;
-        }
-    }
+    cover_spans(&mut columns, &vec![0.0; count], &row_cells, spacing);
     columns.iter().sum::<f32>() + (count as f32 + 1.0) * spacing
 }
 

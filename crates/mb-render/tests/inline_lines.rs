@@ -1870,8 +1870,11 @@ fn a_word_breaks_only_where_its_author_lets_it() {
         let html = format!("<div style=\"width: 90px; {style}\"> {word} </div>");
         assert!(lines(&html) > 1, "{html}");
     }
-    let field = format!("<textarea style=\"width: 90px\">{word}</textarea>");
-    assert!(lines(&field) > 1, "what is typed stays in its box");
+    for field in ["textarea", "div contenteditable"] {
+        let html = format!("<{field} style=\"width: 90px\">{word}</{}>", &field[..3]);
+        let html = html.replace("</tex>", "</textarea>");
+        assert!(lines(&html) > 1, "what is typed stays in its box: {html}");
+    }
 }
 
 /// Columns hold the longest words that are in them, so none covers the next
@@ -1931,6 +1934,133 @@ fn columns_hold_their_longest_words() {
             };
             assert!((x - want).abs() < 0.02, "{html}: {x} {width}");
         }
+    }
+}
+
+/// What limits a cell, or a box in it, limits what its column needs; what a
+/// percentage makes narrower needs nothing. A box beside a table keeps its
+/// room.
+#[test]
+fn a_limit_in_a_cell_limits_its_column() {
+    let long = "lorem ipsum dolor ".repeat(20);
+    let clip = "overflow: hidden; white-space: nowrap";
+    let cells = [
+        (
+            format!("<td id=c style=\"max-width: 200px; {clip}\">{long}</td>"),
+            200.0,
+        ),
+        (
+            format!("<td id=c><div style=\"max-width: 200px; {clip}\">{long}</div></td>"),
+            200.0,
+        ),
+        (
+            format!(
+                "<td id=c><div style=\"display: flex; max-width: 200px\"><b>x</b><div style=\"min-width: 0; {clip}\">{long}</div></div></td>"
+            ),
+            200.0,
+        ),
+        (
+            format!(
+                "<td id=c><ul style=\"display: flex; overflow-x: auto; max-width: 300px; margin: 0; padding: 0\">{}</ul></td>",
+                "<li>word</li>".repeat(60)
+            ),
+            300.0,
+        ),
+    ];
+    let table =
+        |cell: &str| format!("<table><tr><td>Name</td>{cell}<td id=d>12:30</td></tr></table>");
+    for before in ["", "<i style=\"position: absolute; top: 500px\">z</i>"] {
+        for (cell, width) in &cells {
+            for (open, end) in [
+                ("", ""),
+                (
+                    "<div style=\"display: flex\"><div id=side style=\"width: 240px\">Side bar</div><div style=\"flex: 1\">",
+                    "</div></div>",
+                ),
+            ] {
+                let html = format!("{before}{open}{}{end}", table(cell));
+                let layout = lay_out(&html, "");
+                let (c, d) = (rects(&layout, "c")[0], rects(&layout, "d")[0]);
+                assert!((c.width - width).abs() < 1.0, "{c:?} {html}");
+                assert!((d.x - right(c)).abs() < 3.0, "{d:?} {html}");
+                assert!(
+                    rects(&layout, "side")
+                        .iter()
+                        .all(|side| close(side.width, 240.0))
+                );
+            }
+        }
+        for picture in [
+            "<img width=1500 height=20 style=\"max-width: 100%\">",
+            "<input style=\"width: 2000px; max-width: 100%\">",
+        ] {
+            for inside in [
+                format!("<p>{picture}</p>"),
+                table(&format!("<td>{picture}</td>")),
+            ] {
+                let html = format!(
+                    "{before}<div style=\"display: flex\"><div id=side style=\"width: 240px\">Side bar</div><div id=main style=\"flex: 1\">{inside}</div></div>"
+                );
+                let layout = lay_out(&html, "p { margin: 0; }");
+                let (side, main) = (rects(&layout, "side")[0], rects(&layout, "main")[0]);
+                assert!(close(side.width, 240.0), "{side:?} {html}");
+                assert!(close(main.width, 560.0), "{main:?} {html}");
+            }
+        }
+    }
+}
+
+/// Every column holds what is in it, whatever sizes it: a cell's own width,
+/// cells over several columns, a table or a grid in a cell.
+#[test]
+fn no_cell_runs_over_the_next() {
+    let fox = "The quick brown fox jumps over the lazy dog";
+    for before in ["", "<i style=\"position: absolute; top: 500px\">z</i>"] {
+        for cells in [
+            "<td width=60><a>Description</a></td><td><a>A description of it</a></td>".to_string(),
+            "<td><table style=\"width: 60px\"><tr><td><a>International</a></td></tr></table></td><td><a>next</a></td>".to_string(),
+            "<td colspan=2><a>Internationalization</a></td><td><a>Documentation and Troubleshooting</a></td><td><a>Configuration for this</a></td>".to_string(),
+            format!("<th colspan=2><a>Settings</a></th><td style=\"white-space: nowrap\"><a>{fox} {fox}</a></td>"),
+            format!(
+                "<td><div style=\"display: grid; grid-template-columns: 1fr 1fr; gap: 8px\"><a>Internationalization</a><a>Documentation</a></div></td><td><a>{fox}</a></td>"
+            ),
+        ] {
+            for width in [320, 390, 700] {
+                let html = format!(
+                    "{before}<div style=\"width: {width}px\"><table><tr>{cells}</tr></table></div>"
+                );
+                let texts = texts(&lay_out(&html, ""));
+                for (i, (text, at)) in texts.iter().enumerate() {
+                    for (other, next) in &texts[i + 1..] {
+                        let apart = right(*at) <= next.x + 0.02
+                            || right(*next) <= at.x + 0.02
+                            || at.y + at.height <= next.y + 0.02
+                            || next.y + next.height <= at.y + 0.02;
+                        assert!(apart, "{text} {at:?} {other} {next:?} {html}");
+                    }
+                }
+            }
+        }
+        // Columns of a grid that are no narrower than their content either.
+        let html = format!(
+            "{before}<div style=\"width: 390px; display: grid; grid-template-columns: fit-content(100px) 1fr; gap: 8px\"><div id=a>Internationalization of things</div><div id=b>Compatibility of this</div></div>"
+        );
+        let layout = lay_out(&html, "");
+        assert!(rects(&layout, "a")[0].width > 150.0 && rects(&layout, "b")[0].x > 158.0);
+        // A wrapping row breaks before the item its words push out.
+        let html = format!(
+            "{before}<div style=\"display: flex; flex-wrap: wrap; width: 160px; gap: 8px\"><div id=a style=\"flex: 1\">Documentation</div><button id=b>Price</button></div>"
+        );
+        let layout = lay_out(&html, "");
+        assert!(
+            rects(&layout, "b")[0].y > rects(&layout, "a")[0].y + 10.0,
+            "{html}"
+        );
+        // A box shrunk to its content has its word in it.
+        let html =
+            format!("{before}<div style=\"width: 80px\"><button id=a>Documentation</button></div>");
+        let layout = lay_out(&html, "");
+        assert!(rects(&layout, "a")[0].width > 120.0, "{html}");
     }
 }
 
@@ -2269,9 +2399,15 @@ fn columns_keep_their_shares_where_the_words_fit() {
         ),
     );
     assert!(b > 15.0 && c > 123.0 && c < 124.0, "{b} {c}");
-    // One of two such cells takes nothing the other needs.
+    // One of two such cells takes nothing the other needs: the table grows.
     let html = "<div style=\"width: 320px\"><table><tr><td colspan=2><img style=\"width: 300px; height: 40px\"></td><td colspan=2><p id=a>Compatibility and more words here</p></td></tr></table></div>";
-    assert!(rects(&lay_out(html, css), "a")[0].width > 123.0);
+    let layout = lay_out(html, css);
+    let a = rects(&layout, "a")[0];
+    let word = texts(&layout)[0].1;
+    assert!(
+        a.x >= 300.0 && a.width + 0.02 >= word.width,
+        "{a:?} {word:?}"
+    );
     // A cell over two columns has its word on one line, too.
     let html = "<div style=\"width: 280px\"><table><tr><td>Documentation and setup guide</td><td colspan=2>Contact us</td></tr></table></div>";
     let rows = texts(&lay_out(html, css));

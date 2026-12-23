@@ -864,11 +864,12 @@ fn compute_inline_total_size(node: &StyledNode, parent_width: f32) -> Rect {
     }
     // A block has line boxes of its own (as an inline-block has).
     let in_lines = matches!(node.node_type, NodeType::Element(_)) && !is_inline_node(node);
-    outer_size(
-        node,
-        parent_width,
-        content_size(node, parent_width, in_lines),
-    )
+    let mut content = content_size(node, parent_width, in_lines);
+    if super::table::is_table_container(node) {
+        // It grows past its own width.
+        content.0 = content.0.max(super::min_content::content_min(node));
+    }
+    outer_size(node, parent_width, content)
 }
 
 /// `content` with the margins, borders and padding of `node` around it.
@@ -947,18 +948,24 @@ fn inline_block_resolved_width(node: &StyledNode, available_width: f32) -> f32 {
         .or_else(|| ratio_content_width(node, available_width))
         .or_else(|| intrinsic_width(node))
         .unwrap_or_else(|| shrink_to_fit_width(node, available_width));
-    clamp_width(node, width, available_width)
-}
-
-/// [`inline_block_shrink_to_fit_width`], but an absolutely positioned box is
-/// no narrower than its longest word (CSS 2.1 §10.3.7): what is left of its
-/// container beside it is often next to nothing (a badge, a drop-down).
-pub(super) fn shrink_to_fit_width(node: &StyledNode, available_width: f32) -> f32 {
-    let width = inline_block_shrink_to_fit_width(node, available_width);
-    if is_out_of_flow(node) {
+    let width = clamp_width(node, width, available_width);
+    if super::table::is_table_container(node) && width < available_width {
+        // It grows past its own width.
         width.max(super::min_content::content_min(node))
     } else {
         width
+    }
+}
+
+/// [`inline_block_shrink_to_fit_width`], but no narrower than the longest word
+/// in it (CSS 2.1 §10.3.5): what is left for it is often next to nothing.
+pub(super) fn shrink_to_fit_width(node: &StyledNode, available_width: f32) -> f32 {
+    let width = inline_block_shrink_to_fit_width(node, available_width);
+    if width + 0.01 < available_width {
+        // As wide as its content wants to be.
+        width
+    } else {
+        width.max(super::min_content::content_min(node))
     }
 }
 

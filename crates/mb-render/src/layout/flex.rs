@@ -225,8 +225,15 @@ pub(super) fn layout_flex_children(
             let hypothetical = match direction {
                 FlexDirection::Row => {
                     let content = boxes[i].dimensions.content.width;
+                    // One with a basis of its own has its longest word yet.
+                    let own_basis = flex_basis_content_main(child, Some(content_width)).is_some();
+                    let floor = if own_basis && !in_intrinsic_probe() {
+                        super::min_content::automatic_min_width(child, content_width)
+                    } else {
+                        0.0
+                    };
                     main_axis_outer(&boxes[i], direction) - content
-                        + clamp_width(child, content, content_width)
+                        + clamp_width(child, content, content_width).max(floor)
                 }
                 FlexDirection::Column => {
                     let content = boxes[i].dimensions.content.height;

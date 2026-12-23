@@ -868,6 +868,19 @@ impl NodeBoundary {
         self.with_percent_edges(width)
     }
 
+    /// Whether [`min_width`](Self::min_width) is all the leaf needs.
+    fn min_width_is_known(&self) -> bool {
+        match &self.content {
+            BoundaryContent::Node(node) => {
+                !super::inline::is_replaced(node) && super::min_content::content_min_is_known(node)
+            }
+            BoundaryContent::InlineRun { children, .. } => {
+                super::min_content::lines_min_is_known(children)
+            }
+            BoundaryContent::Natural(_) => false,
+        }
+    }
+
     /// Records the first and last in-flow children's collapsed margins of
     /// a legacy layout (see `child_top`).
     /// `parent_width` is the width the leaf was laid out against.
@@ -1208,6 +1221,8 @@ fn measure_boundary(
             // It gets no narrower than what it says it is.
             _ if boundary.is_max_content() => boundary.own_max_content(),
             Some(own) => boundary.min_width().min(own),
+            // The probe has pictures at a width that a percentage limits.
+            None if boundary.min_width_is_known() => boundary.min_width(),
             None => width.max(boundary.min_width()),
         };
     }

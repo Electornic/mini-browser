@@ -323,10 +323,6 @@ pub(super) fn default_values(document: &Document, node_id: NodeId) -> PropertyMa
             values.insert("font-family".into(), Value::Keyword(family.into()));
             values.insert("display".into(), Value::Keyword("inline-block".into()));
             values.insert("width".into(), Value::Length(200.0, crate::css::Unit::Px));
-            // What is typed stays in its box.
-            if element.tag_name == "textarea" {
-                values.insert("overflow-wrap".into(), Value::Keyword("break-word".into()));
-            }
             values.insert(
                 "background-color".into(),
                 Value::Color(crate::css::Color {
@@ -463,6 +459,11 @@ pub(super) fn default_values(document: &Document, node_id: NodeId) -> PropertyMa
         _ => {}
     }
 
+    // What is typed stays in its box.
+    if element.tag_name == "textarea" || crate::dom_select::content_editable(element) == Some(true)
+    {
+        values.insert("overflow-wrap".into(), Value::Keyword("break-word".into()));
+    }
     if is_hidden_by_ua(element, document.is_popover_open(node_id)) {
         values.insert("display".into(), Value::Keyword("none".into()));
     }

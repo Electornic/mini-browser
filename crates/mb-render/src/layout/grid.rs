@@ -75,74 +75,21 @@ pub(super) fn layout_grid_children<'a>(
     );
     let column_tracks = &column_axis.tracks;
     let n_cols = column_tracks.len().max(1);
-    let areas = match container.value("grid-template-areas") {
-        Some(Value::TemplateAreas(rows)) => Some(rows.as_slice()),
-        _ => None,
-    };
-    let column_lines = LineContext {
-        axis: &column_axis,
-        areas,
-        rows: false,
-    };
-    let row_lines = LineContext {
-        axis: &row_axis,
-        areas,
-        rows: true,
-    };
-
     let mut boxes: Vec<Option<LayoutBox>> = Vec::with_capacity(children.len());
     // For each in-flow item: its area + boxes index + source styled node.
     let mut cell_assignments: Vec<(GridArea, usize, &'a StyledNode)> = Vec::new();
-    let mut occupancy = Occupancy::new(n_cols);
-    let mut cursor = (0usize, 0usize);
-
+    let mut placed = place_items(container, children, &column_axis, &row_axis).into_iter();
     for child in children {
-        if is_display_none(child) {
-            continue;
-        }
-        // Inter-element whitespace text (preserved by the parser to keep
-        // inline runs spaced) must not consume a grid cell. Without this
-        // filter, a grid container with HTML like `<div></div>\n<div></div>`
-        // sees one extra whitespace item per gap and the named placement
-        // / auto-flow / track sizing all drift accordingly.
-        if is_layout_whitespace_text(child) {
+        if is_display_none(child) || is_layout_whitespace_text(child) {
             continue;
         }
         if is_out_of_flow(child) {
             let abs_box = layout_out_of_flow(child, content_x, content_y, content_width);
             boxes.push(Some(abs_box));
-            continue;
+        } else if let Some((area, child)) = placed.next() {
+            cell_assignments.push((area, boxes.len(), child));
+            boxes.push(None);
         }
-        let mut col_hint = axis_hint_from(child.value("grid-column"), &column_lines);
-        let mut row_hint = axis_hint_from(child.value("grid-row"), &row_lines);
-        // `grid-area: <name>` against line names (step 5b, mdn's layout):
-        // the `<name>-start` / `<name>-end` lines of each axis that has them.
-        if let Some(Value::Keyword(name)) = child.value("grid-area")
-            && name != "auto"
-        {
-            if let Some(hint) = column_axis.named_span(name) {
-                col_hint = hint;
-            }
-            if let Some(hint) = row_axis.named_span(name) {
-                row_hint = hint;
-            }
-        }
-        // grid-area: <name> wins over both auto-flow and grid-column/-row when
-        // the container declares a matching template-area rectangle.
-        let template_area = grid_area_from_template(container, child);
-        let area = if let Some(rect) = template_area {
-            occupancy.mark(
-                rect.row_start,
-                rect.row_end - rect.row_start,
-                rect.col_start,
-                rect.col_end - rect.col_start,
-            );
-            rect
-        } else {
-            place_grid_item(&mut occupancy, &mut cursor, n_cols, col_hint, row_hint)
-        };
-        cell_assignments.push((area, boxes.len(), child));
-        boxes.push(None);
     }
 
     // Pass 1. Indexing below is in bounds by construction: `box_idx` was
@@ -181,8 +128,8 @@ pub(super) fn layout_grid_children<'a>(
                     .any(|(area, _, _)| (area.col_start..area.col_end).contains(&c))
         })
         .collect();
-    // A plain `fr` column (`minmax(auto, 1fr)`) is no narrower than what is
-    // in it alone needs.
+    // A column with an `auto` minimum, like a plain `fr` one (`minmax(auto,
+    // 1fr)`), is no narrower than what is in it alone needs.
     let least = |column: usize| {
         cell_assignments
             .iter()
@@ -200,6 +147,17 @@ pub(super) fn layout_grid_children<'a>(
                 TrackBreadth::Length(least(column), Unit::Px),
                 TrackBreadth::Fraction(weight),
             ),
+            TrackSize::MinMax(TrackBreadth::Auto, max) => {
+                TrackSize::MinMax(TrackBreadth::Length(least(column), Unit::Px), max)
+            }
+            TrackSize::FitContent(_) => {
+                let natural = natural_max_per_col[column];
+                let width = match plan(*track, natural, Some(content_width), &column_axis.calcs) {
+                    Plan::Fixed(width) => width.max(least(column)),
+                    _ => natural,
+                };
+                TrackSize::Length(width, Unit::Px)
+            }
             track => track,
         })
         .collect();
@@ -657,6 +615,91 @@ fn definite_track_size(track: &TrackSize, calcs: &[Calc], base: Option<f32>) -> 
         .max(0.0)
 }
 
+/// The in-flow items of the grid `container` with the area each goes in.
+fn place_items<'a>(
+    container: &StyledNode,
+    children: &'a [StyledNode],
+    column_axis: &Axis,
+    row_axis: &Axis,
+) -> Vec<(GridArea, &'a StyledNode)> {
+    let n_cols = column_axis.tracks.len().max(1);
+    let areas = match container.value("grid-template-areas") {
+        Some(Value::TemplateAreas(rows)) => Some(rows.as_slice()),
+        _ => None,
+    };
+    let column_lines = LineContext {
+        axis: column_axis,
+        areas,
+        rows: false,
+    };
+    let row_lines = LineContext {
+        axis: row_axis,
+        areas,
+        rows: true,
+    };
+
+    let mut placed = Vec::new();
+    let mut occupancy = Occupancy::new(n_cols);
+    let mut cursor = (0usize, 0usize);
+
+    for child in children {
+        if is_display_none(child) || is_out_of_flow(child) {
+            continue;
+        }
+        // Inter-element whitespace text (preserved by the parser to keep
+        // inline runs spaced) must not consume a grid cell. Without this
+        // filter, a grid container with HTML like `<div></div>\n<div></div>`
+        // sees one extra whitespace item per gap and the named placement
+        // / auto-flow / track sizing all drift accordingly.
+        if is_layout_whitespace_text(child) {
+            continue;
+        }
+        let mut col_hint = axis_hint_from(child.value("grid-column"), &column_lines);
+        let mut row_hint = axis_hint_from(child.value("grid-row"), &row_lines);
+        // `grid-area: <name>` against line names (step 5b, mdn's layout):
+        // the `<name>-start` / `<name>-end` lines of each axis that has them.
+        if let Some(Value::Keyword(name)) = child.value("grid-area")
+            && name != "auto"
+        {
+            if let Some(hint) = column_axis.named_span(name) {
+                col_hint = hint;
+            }
+            if let Some(hint) = row_axis.named_span(name) {
+                row_hint = hint;
+            }
+        }
+        // grid-area: <name> wins over both auto-flow and grid-column/-row when
+        // the container declares a matching template-area rectangle.
+        let template_area = grid_area_from_template(container, child);
+        let area = if let Some(rect) = template_area {
+            occupancy.mark(
+                rect.row_start,
+                rect.row_end - rect.row_start,
+                rect.col_start,
+                rect.col_end - rect.col_start,
+            );
+            rect
+        } else {
+            place_grid_item(&mut occupancy, &mut cursor, n_cols, col_hint, row_hint)
+        };
+        placed.push((area, child));
+    }
+    placed
+}
+
+/// The in-flow items with the columns each is in, where the width isn't
+/// known.
+pub(super) fn items_in_columns(
+    container: &StyledNode,
+) -> Vec<(std::ops::Range<usize>, &StyledNode)> {
+    let columns = effective_column_tracks(container, 0.0, 0.0);
+    let rows = expand_axis(container.value("grid-template-rows"), None, 0.0);
+    place_items(container, &container.children, &columns, &rows)
+        .into_iter()
+        .map(|(area, item)| (area.col_start..area.col_end, item))
+        .collect()
+}
+
 /// A grid with no column tracks (no template, no areas): one implicit
 /// column, its items stacked.
 pub(super) fn is_one_column_grid(container: &StyledNode) -> bool {
@@ -677,6 +720,48 @@ impl Columns {
             Some(TrackSize::Length(px, Unit::Px)) => *px,
             _ => 0.0,
         }
+    }
+
+    /// The least width of the columns together: each as wide as its items
+    /// need, or as its px say. `needs` is an item's min-content width around
+    /// its margins, `automatic` what it keeps of that by itself (§6.6).
+    pub(super) fn min_width_for(
+        &self,
+        items: &[(std::ops::Range<usize>, &StyledNode)],
+        needs: impl Fn(&StyledNode) -> f32,
+        automatic: impl Fn(&StyledNode) -> f32,
+    ) -> f32 {
+        let of = |index: usize, width: &dyn Fn(&StyledNode) -> f32| {
+            let own = items
+                .iter()
+                .filter(|(columns, _)| *columns == (index..index + 1));
+            own.map(|(_, item)| width(item)).fold(0.0, f32::max)
+        };
+        let least = |index: usize, min: TrackBreadth| match min {
+            TrackBreadth::Length(px, Unit::Px) => px,
+            TrackBreadth::Length(..) | TrackBreadth::Calc(_) => 0.0,
+            TrackBreadth::Auto | TrackBreadth::Fraction(_) => of(index, &automatic),
+            TrackBreadth::MinContent | TrackBreadth::MaxContent => of(index, &needs),
+        };
+        let columns: Vec<f32> = (0..self.0.len().max(1))
+            .map(|index| match self.0.get(index) {
+                Some(TrackSize::Length(px, unit)) => least(index, TrackBreadth::Length(*px, *unit)),
+                Some(TrackSize::Calc(_)) => 0.0,
+                Some(TrackSize::MinMax(min, _)) => least(index, *min),
+                Some(TrackSize::Fraction(_)) => of(index, &automatic),
+                _ => of(index, &needs),
+            })
+            .collect();
+        // An item over several of them needs its room too.
+        let over = |range: &std::ops::Range<usize>| {
+            let inside = range.start.min(columns.len())..range.end.min(columns.len());
+            columns.iter().sum::<f32>() - columns[inside].iter().sum::<f32>()
+        };
+        items
+            .iter()
+            .filter(|(range, _)| range.len() > 1)
+            .map(|(range, item)| over(range) + automatic(item))
+            .fold(columns.iter().sum(), f32::max)
     }
 
     /// The gaps between them, beside empty ones too.

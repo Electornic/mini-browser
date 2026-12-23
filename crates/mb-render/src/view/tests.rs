@@ -1779,6 +1779,31 @@ fn a_table_cell_is_no_boundary() {
 }
 
 #[test]
+fn a_width_that_gives_way_to_its_content_holds_no_boundary() {
+    let css = ".f { display: flex; width: 200px } .room { width: 700px } .i { width: 300px } \
+               .c { overflow: hidden; height: 20px } .x { width: 10px; height: 5px } \
+               td { width: 60px } .wide { width: 150px }";
+    let row = |room: &str, class: &str| {
+        format!(
+            r#"<html><body><div class="f {room}"><div class="i"><div class="c"><div class="x {class}"></div></div></div>
+               <div class="i">other</div></div></body></html>"#
+        )
+    };
+    // Its row is too narrow: the item shrinks until its content stops it.
+    assert!(!partial_view(&row("", ""), &row("", "wide"), css).is_partial());
+    // With room for all, it is as wide as it says.
+    assert!(partial_view(&row("room", ""), &row("room", "wide"), css).is_partial());
+    // A cell holds what is in it, whatever width it says.
+    let table = |class: &str| {
+        format!(
+            r#"<html><body><table><tr><td><div class="c"><div class="x {class}"></div></div></td>
+               <td>other</td></tr></table></body></html>"#
+        )
+    };
+    assert!(!partial_view(&table(""), &table("wide"), css).is_partial());
+}
+
+#[test]
 fn a_boundary_under_a_legacy_ancestor_is_laid_out_by_the_legacy_paths() {
     // Inside a table cell taffy hands the subtree to the legacy paths:
     // laid out alone, the scroller must go the same way (the legacy flex
