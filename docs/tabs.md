@@ -46,7 +46,7 @@
 |---|---|---|
 | `mb-shell/src/main.rs:14` | 창 루프가 `BrowserState` 하나를 쥔다 | `Tabs` 를 쥐어야 한다 |
 | `mb-shell/src/main.rs:16`·`46`, `mb-agent/src/browser.rs:91`·`1731` | 글꼴을 다시 넣을지 **개수**로 정한다 | 글꼴 하나짜리 탭 둘을 오가면 앞 탭의 글꼴이 남는다. 글꼴 1단계가 없앴다(2026-12-23) |
-| `mb-render/src/font_system.rs:13`·`14`·`20`, `render/raster/text.rs:63`·`334`·`500` | 글꼴 DB·글자 그림·재기 캐시가 앱에 하나고 통째로 갈아 끼운다 | 뒤 탭이 글꼴을 받으면 앞 탭 글자가 바뀌고 캐시가 비워진다. 글꼴 3단계가 푼다 |
+| `mb-render/src/font_system.rs:13`·`14`·`20`, `render/raster/text.rs:63`·`334`·`500` | 글꼴 DB·글자 그림·재기 캐시가 앱에 하나고 통째로 갈아 끼운다 | 탭마다 프레임을 시작할 때 제 글꼴을 되돌려서 글자는 안 섞인다(글꼴 1단계). 대신 글꼴이 다른 탭 둘이 번갈아 프레임을 돌 때마다(뒤 탭의 `background_tick` 도) DB·캐시·배치를 새로 짓는다. 글꼴 3단계가 푼다 |
 | `mb-page/src/state/mod.rs:256` `agent_policy` | 거절 기억·허용 사이트·승인 모드가 페이지마다 | **새 탭을 열면 사람이 거절한 것을 잊는다.** 에이전트 탭이 모두 하나를 나눠 써야 한다 |
 | `state/mod.rs:281` `cookies` | 쿠키 통을 `BrowserState` 가 새로 만든다 | 탭마다 쿠키가 다르다. 주인이 같은 탭끼리 나눠 쓴다([8절](#누구의-탭인가)). 이미 `Rc` 라 넘기기만 하면 된다 |
 | `state/mod.rs:291` `document_generation` | 0 부터 세는 페이지 안의 번호. `(번호, NodeId)` 로 "같은 문서인가"를 판정하는 곳이 `mb-agent/src/browser.rs` 와 `mb-mcp/src/worker/mod.rs:287` 에 여럿 | 탭 둘의 번호가 겹친다. 1번 탭의 `e21` 이 2번 탭의 다른 요소를 가리켜도 못 알아챈다 |
@@ -317,7 +317,7 @@ note: your click opened this page in a new tab (t3); t1 is still open
 
 | 탭마다 하나 | 하나만 두고 탭 번호를 같이 적음 | 하나 |
 |---|---|---|
-| 내준 id 와 그 문서 번호, `last_reported`, `last_target`, `pointer`, `last_settled`, 스크립트가 옮겼는지, `pending_approval`(요청 번호와, 매달린 호출이 있으면 그것), `person_turn`, `parked`, `unclaimed` | "마지막으로 관찰을 받은 탭", `held`, `page_wait`, `refusal`, `record_baseline`, 닫힌 탭이 남긴 한 줄 | 설정, 시계, `person_pointer`(사람 마우스의 창 안 자리), 일시정지, 되풀이 세기, 세션 로그, (글꼴 1단계 뒤에는 없어질) `installed_fonts` |
+| 내준 id 와 그 문서 번호, `last_reported`, `last_target`, `pointer`, `last_settled`, 스크립트가 옮겼는지, `pending_approval`(요청 번호와, 매달린 호출이 있으면 그것), `person_turn`, `parked`, `unclaimed` | "마지막으로 관찰을 받은 탭", `held`, `page_wait`, `refusal`, `record_baseline`, 닫힌 탭이 남긴 한 줄 | 설정, 시계, `person_pointer`(사람 마우스의 창 안 자리), 일시정지, 되풀이 세기, 세션 로그 |
 
 - `person_pointer` 는 창에 하나다. `human_frame` 은 자리가 이것과 다르면 사람이 움직였다고 보고 포인터를 사람에게 넘기는데(`browser.rs:378`), 탭마다 두면 새 탭이 나올 때마다 가만히 있던 마우스가 포인터를 빼앗는다.
 - 승인·거절·Done 은 **적힌 탭의** `BrowserState` 에 적용한다. `person_turn` 의 "새 문서인가"도 그 탭의 번호로 본다. 앞 탭에 적용하면 아무것도 안 보내 놓고 "사람이 승인했다"고 적거나, 탭만 바뀐 것을 "사람이 폼을 제출했다"고 적게 된다.
