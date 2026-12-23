@@ -25,7 +25,7 @@ use crate::net::Url;
 
 /// How often one frame is laid out again for fonts. More can wait for the
 /// next one.
-pub(super) const MAX_FONT_ROUNDS: usize = 4;
+pub const MAX_FONT_ROUNDS: usize = 4;
 
 /// The `@font-face` rules of a document now, and the files on their way.
 #[derive(Debug, Default)]
@@ -171,7 +171,7 @@ impl BrowserState {
 
     /// Whether the next frame has fonts to ask for: some text is measured
     /// after this one looked, in a frame's document or when it is painted.
-    pub(super) fn needs_fonts(&self) -> bool {
+    pub fn needs_fonts(&self) -> bool {
         !hold(&self.font_loads.needed).is_subset(&self.font_loads.wanted)
     }
 

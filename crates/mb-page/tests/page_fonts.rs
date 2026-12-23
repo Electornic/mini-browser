@@ -1022,6 +1022,36 @@ fn a_word_in_two_fonts_still_runs_right_to_left() {
 }
 
 #[test]
+fn letters_that_are_joined_break_where_they_are_painted() {
+    let _turn = turn();
+    let css = "\
+        @font-face{font-family:A;src:url(a.ttf);unicode-range:U+628}\
+        @font-face{font-family:A;src:url(b.ttf);unicode-range:U+633}\
+        body{width:200px}";
+    // `ب` and `س`. The first row is in the font of its first letter, the rows
+    // after it begin with the other one: three ems wide, with a picture of one
+    // at its left end.
+    let text = format!("&#x628;{}", "&#x633;".repeat(8));
+    let (site, asked, _) = serve(vec![
+        ("/", text_page(css, "A", &text)),
+        ("/a.ttf", file_of('\u{628}', 1)),
+        ("/b.ttf", file_of('\u{633}', 3)),
+    ]);
+    let mut browser = visit(&format!("{site}/"), false, true);
+    let list = browser.display_list(800, 600, &WindowInput::default());
+    assert_eq!(hold_sorted(&asked), "/ /a.ttf /b.ttf");
+    let picture = rasterize(&list, 800, 600);
+    let inked = |x: usize| {
+        (0..500).any(|y| {
+            let pixel = |x| picture[(CHROME_HEIGHT as usize + y) * 800 + x];
+            pixel(x) != pixel(700)
+        })
+    };
+    assert!((0..200).any(inked));
+    assert!(!(201..700).any(inked));
+}
+
+#[test]
 fn a_tab_is_as_wide_after_any_font() {
     let _turn = turn();
     let css = "@font-face{font-family:K;src:url(k.ttf)} #s{white-space:pre}";

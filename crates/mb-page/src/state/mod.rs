@@ -9,6 +9,7 @@ mod budget;
 mod deferred;
 mod events;
 mod fonts;
+pub use fonts::MAX_FONT_ROUNDS;
 mod frames;
 mod hover_view;
 mod value_repaint;

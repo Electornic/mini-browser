@@ -188,6 +188,29 @@ impl Runs {
         true
     }
 
+    /// Whether the character at `at` of the `text` these are of would be in
+    /// another font if the text began there: one that is joined to the letter
+    /// before it is in the font of that one.
+    pub(crate) fn begins_anew(
+        &self,
+        fonts: &FontSystem,
+        list: Option<&str>,
+        weight: u16,
+        text: &str,
+        at: usize,
+    ) -> bool {
+        let rest = &text[at..];
+        let Some(ch) = rest.chars().next() else {
+            return false;
+        };
+        if ch.joining_type() == JoiningType::U {
+            return false;
+        }
+        let after = self.starts.partition_point(|(start, _)| *start <= at);
+        let own = runs(fonts, list, weight, &rest[..ch.len_utf8()]);
+        own.starts[0].1 != self.starts[after - 1].1
+    }
+
     /// Give `buffer` the `text` these are of.
     pub(crate) fn set_text(&self, buffer: &mut BorrowedWithFontSystem<'_, Buffer>, text: &str) {
         let first = self.starts[0].1.attrs();
@@ -250,9 +273,8 @@ fn in_choices(choices: &[Choice], text: &str) -> Runs {
         if ch == '\n' || ch == '\r' {
             line_start = starts.len();
         }
-        // Letters in two fonts would not be joined. What the font of the first
-        // one hasn't cosmic-text finds, and joins it.
-        if (joined(ch, &mut last) || joins(ch)) && !starts.is_empty() {
+        let is_joined = joined(ch, &mut last);
+        if joins(ch) && !starts.is_empty() {
             continue;
         }
         if starts.len() - line_start >= MAX_LINE_RUNS {
@@ -266,6 +288,12 @@ fn in_choices(choices: &[Choice], text: &str) -> Runs {
             let ch = if ch == '\t' { ' ' } else { ch };
             font_for(ch, syllable(&text[at..]), choices, &mut wanted)
         };
+        // Letters in two fonts would not be joined. What the font of the first
+        // one hasn't cosmic-text finds, and joins it: in a font that was asked
+        // for here, if it is in no other.
+        if is_joined && !starts.is_empty() {
+            continue;
+        }
         let font = font.unwrap_or(first);
         if starts.last().is_none_or(|(_, last)| *last != font) {
             starts.push((at, font));

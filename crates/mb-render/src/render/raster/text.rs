@@ -286,9 +286,12 @@ pub fn wrap_line_starts(
     let slot = crate::font_system::shared_font_system()?;
     let mut fs = hold(slot);
     key.fonts = fonts_key();
-    let text = &*one_paragraph(text);
+    let written = text;
+    let text = &*one_paragraph(written);
     let mut starts = vec![0];
     let mut keep = true;
+    // How much more than the text itself may be shaped.
+    let mut spare = MAX_RESHAPED;
     loop {
         // From the last line that is known to end where it should.
         let from = starts.pop().unwrap_or(0);
@@ -312,7 +315,7 @@ pub fn wrap_line_starts(
                 // the line before (they hang). (`one_paragraph` may put a glyph
                 // inside a character.)
                 let glyphs = glyphs.iter().map(|g| from + g.start);
-                let Some(start) = glyphs.filter(|s| text.is_char_boundary(*s)).min() else {
+                let Some(start) = glyphs.filter(|s| written.is_char_boundary(*s)).min() else {
                     return;
                 };
                 if start > *starts.last().unwrap_or(&0) && start < text.len() {
@@ -321,6 +324,18 @@ pub fn wrap_line_starts(
             });
         };
         part(end, &mut starts, &mut fs);
+        // A line is painted as a text of its own. One that begins within an
+        // Arabic word may be in another font then, and has another width.
+        let anew = starts.iter().skip(known + 1).position(|start| {
+            runs.begins_anew(&fs, family, font_weight, &text[from..], start - from)
+        });
+        if let Some(line) = anew.map(|line| known + 1 + line)
+            && let Some(left) = spare.checked_sub(text.len() - starts[line])
+        {
+            spare = left;
+            starts.truncate(line + 1);
+            continue;
+        }
         if end == text.len() {
             break;
         }
@@ -339,6 +354,10 @@ pub fn wrap_line_starts(
     }
     Some(starts)
 }
+
+/// Bytes. More of a text is not looked at again for one that has to be broken
+/// anew at many lines ([`wrap_line_starts`]).
+const MAX_RESHAPED: usize = 256 * 1024;
 
 #[derive(Hash, PartialEq, Eq, Clone)]
 struct WrapKey {
