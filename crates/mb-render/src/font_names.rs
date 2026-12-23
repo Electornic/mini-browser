@@ -9,7 +9,7 @@ use std::sync::{LazyLock, Mutex};
 
 use cosmic_text::{
     Attrs, Fallback, FamilyOwned, FontSystem, PlatformFallback,
-    fontdb::{ID, Stretch, Style, Weight},
+    fontdb::{FaceInfo, ID, Stretch, Style, Weight},
 };
 use mb_style::css::FontFaceStyle;
 
@@ -95,31 +95,43 @@ pub(crate) fn find(fonts: &FontSystem, list: Option<&str>, weight: u16) -> Font 
     font
 }
 
+/// The browser's own text (`palette::MONO`, or no name) comes here too, so no
+/// name of a page may stand in for a generic one or for none: with a font of
+/// its own there, a page could write another address in the address bar. A
+/// page's `@font-face` for `"monospace"`, quotes and all, is not found.
 fn first_there(fonts: &FontSystem, names: &Names, list: &str, weight: u16) -> Font {
-    for name in list.split('\n') {
+    let machine = |names: &[&'static str]| {
+        let name = names
+            .iter()
+            .find(|name| machine_names().contains_key(**name));
+        name.map(|name| machine_font(fonts, name, weight))
+    };
+    let default = || default_font(fonts, weight);
+    // cosmic-text looks for a monospace font among the page's fonts too.
+    let monospace = || {
+        machine(MONOSPACE).unwrap_or(Font {
+            family: FamilyOwned::Monospace,
+            weight,
+        })
+    };
+    for name in list.split('\n').filter(|name| !name.is_empty()) {
+        match name {
+            "monospace" | "ui-monospace" => return monospace(),
+            "serif" | "ui-serif" => return machine(SERIF).unwrap_or_else(default),
+            "sans-serif" | "system-ui" | "ui-sans-serif" | "ui-rounded" | "cursive" | "fantasy"
+            | "math" | "emoji" | "fangsong" => return default(),
+            _ => {}
+        }
         // A page's own name comes before the machine's.
         if let Some(faces) = names.page.get(name) {
             return page_font(fonts, faces, weight);
         }
-        match name {
-            "monospace" | "ui-monospace" => return monospace(weight),
-            "serif" | "ui-serif" => {
-                let serif = SERIF
-                    .iter()
-                    .find(|name| machine_names().contains_key(**name));
-                return match serif {
-                    Some(serif) => machine_font(fonts, serif, weight),
-                    None => default_font(fonts, weight),
-                };
-            }
-            "sans-serif" | "system-ui" | "ui-sans-serif" | "ui-rounded" | "cursive" | "fantasy"
-            | "math" | "emoji" | "fangsong" => return default_font(fonts, weight),
-            // Two more names of `system-ui`, on a Mac only.
-            "-apple-system" | "blinkmacsystemfont" if cfg!(target_os = "macos") => {
-                return default_font(fonts, weight);
-            }
-            _ if machine_names().contains_key(name) => return machine_font(fonts, name, weight),
-            _ => {}
+        if machine_names().contains_key(name) {
+            return machine_font(fonts, name, weight);
+        }
+        // Two more names of `system-ui`, on a Mac only.
+        if cfg!(target_os = "macos") && matches!(name, "-apple-system" | "blinkmacsystemfont") {
+            return default();
         }
     }
     // None of them is here. Code still lines up.
@@ -129,22 +141,23 @@ fn first_there(fonts: &FontSystem, names: &Names, list: &str, weight: u16) -> Fo
             || matches!(name, "menlo" | "consolas" | "monaco")
     };
     if list.split('\n').any(mono) {
-        monospace(weight)
+        monospace()
     } else {
-        default_font(fonts, weight)
+        default()
     }
 }
 
 /// `serif`: the first the machine has (Chrome's on a Mac is Times).
 const SERIF: &[&str] = &["times", "dejavu serif", "liberation serif", "freeserif"];
 
-/// cosmic-text picks a monospace font itself, at any weight.
-fn monospace(weight: u16) -> Font {
-    Font {
-        family: FamilyOwned::Monospace,
-        weight,
-    }
-}
+/// `monospace`: the same (Chrome's on a Mac is Menlo).
+const MONOSPACE: &[&str] = &[
+    "menlo",
+    "noto sans mono",
+    "dejavu sans mono",
+    "liberation mono",
+    "freemono",
+];
 
 /// The page's face for `weight`. Of two rules that are as good the later one
 /// counts.
@@ -155,15 +168,13 @@ fn page_font(fonts: &FontSystem, faces: &[PageFace], weight: u16) -> Font {
         .rev()
         .min_by_key(|face| (!face.upright, distance(weight, face.weight)))
         .expect("a name has a face");
-    let own = fonts.db().face(best.id).map_or(400, |face| face.weight.0);
     let (lightest, heaviest) = best.weight;
-    let within = weight.clamp(lightest, heaviest);
+    let weight = weight.clamp(lightest, heaviest);
     Font {
         family: FamilyOwned::Name(best.label.as_str().into()),
-        weight: if has_weight(fonts, best.id, within) {
-            within
-        } else {
-            own
+        weight: match weights(fonts, best.id) {
+            Some((lightest, heaviest)) => weight.clamp(lightest, heaviest),
+            None => weight,
         },
     }
 }
@@ -193,40 +204,30 @@ fn default_font(fonts: &FontSystem, weight: u16) -> Font {
 }
 
 fn nearest_weight(fonts: &FontSystem, ids: &[ID], weight: u16) -> u16 {
-    let plain = |fonts: &FontSystem, id: ID| {
-        let face = fonts.db().face(id);
-        face.map(|f| {
-            (
-                f.weight.0,
-                f.style == Style::Normal && f.stretch == Stretch::Normal,
-            )
-        })
-    };
-    let faces: Vec<(ID, u16, bool)> = ids
-        .iter()
-        .filter_map(|&id| plain(fonts, id).map(|(own, plain)| (id, own, plain)))
-        .collect();
+    let faces = || ids.iter().filter_map(|&id| fonts.db().face(id));
+    let plain = |face: &FaceInfo| face.style == Style::Normal && face.stretch == Stretch::Normal;
     // A family of condensed or italic faces only is taken as it is.
-    let some_plain = faces.iter().any(|(_, _, plain)| *plain);
-    let faces = faces.iter().filter(|(_, _, plain)| *plain == some_plain);
-    if faces.clone().any(|(_, own, _)| *own == weight)
-        || faces
-            .clone()
-            .any(|(id, _, _)| has_weight(fonts, *id, weight))
-    {
+    let some_plain = faces().any(plain);
+    let faces = || faces().filter(|face| plain(face) == some_plain);
+    if faces().any(|face| face.weight.0 == weight) {
         return weight;
     }
-    faces
-        .map(|(_, own, _)| *own)
-        .min_by_key(|own| distance(weight, (*own, *own)))
-        .unwrap_or(weight)
+    faces()
+        .filter_map(|face| weights(fonts, face.id))
+        .min_by_key(|range| distance(weight, *range))
+        .map_or(weight, |(lightest, heaviest)| {
+            weight.clamp(lightest, heaviest)
+        })
 }
 
-/// Whether a variable font can be `weight`. Read from the file, not through
-/// `FontSystem::get_font`, which takes 50 ms for a big CJK font.
-fn has_weight(fonts: &FontSystem, id: ID, weight: u16) -> bool {
+/// The weights a font can be: its own, or the ends of its `wght` axis when it
+/// is a variable one. Read from the file, not through `FontSystem::get_font`,
+/// which takes 50 ms for a big CJK font.
+fn weights(fonts: &FontSystem, id: ID) -> Option<(u16, u16)> {
+    let own = fonts.db().face(id)?.weight.0;
     let axis = fonts.db().with_face_data(id, weight_axis).flatten();
-    axis.is_some_and(|(min, max)| (min..=max).contains(&f32::from(weight)))
+    let axis = axis.map(|(min, max)| (min.ceil() as u16, max.floor() as u16));
+    Some(axis.filter(|(min, max)| min <= max).unwrap_or((own, own)))
 }
 
 /// The ends of the `wght` axis of the `index`th font in `file` (OpenType
@@ -272,6 +273,10 @@ fn distance(weight: u16, (lightest, heaviest): (u16, u16)) -> (u8, u16) {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
+    use cosmic_text::fontdb::{Language, Source};
+
     use super::*;
 
     #[test]
@@ -281,51 +286,106 @@ mod tests {
         let default = FamilyOwned::SansSerif;
         assert_eq!(family(""), default);
         assert_eq!(family("no such font"), default);
-        assert_eq!(family("no such font\nmonospace"), FamilyOwned::Monospace);
+        let monospace = family("monospace");
+        assert_ne!(monospace, default);
+        assert_eq!(family("no such font\nmonospace"), monospace);
         assert_eq!(family("sans-serif\nmonospace"), default);
         // None is here, but one says what it would look like.
-        assert_eq!(family("no such font\nno such mono"), FamilyOwned::Monospace);
+        assert_eq!(family("no such font\nno such mono"), monospace);
         for (name, (exact, _)) in machine_names() {
             let named = FamilyOwned::Name(exact.as_str().into());
             assert_eq!(family(&format!("no such font\n{name}\nmonospace")), named);
         }
     }
 
-    #[test]
-    fn a_variable_font_says_which_weights_it_can_be() {
-        // A file of one table with two axes: 14 to 32 (opsz), 100 to 900.
+    /// A file of one table with two axes: 14 to 32 (opsz), 300 to 800.
+    fn variable_file() -> Vec<u8> {
         let fixed = |value: i32| (value << 16).to_be_bytes();
         let mut file = vec![0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0];
         file.extend(*b"fvar");
         file.extend([0_u32, 28, 56].iter().flat_map(|n| n.to_be_bytes()));
-        file.extend(
-            [1, 0, 16, 2, 2, 20, 0, 0]
-                .iter()
-                .flat_map(|n: &u16| n.to_be_bytes()),
-        );
-        for (tag, min, max) in [(*b"opsz", 14, 32), (*b"wght", 100, 900)] {
+        let header: [u16; 8] = [1, 0, 16, 2, 2, 20, 0, 0];
+        file.extend(header.iter().flat_map(|n| n.to_be_bytes()));
+        for (tag, min, max) in [(*b"opsz", 14, 32), (*b"wght", 300, 800)] {
             file.extend(tag);
             file.extend([fixed(min), fixed(min), fixed(max), [0; 4]].concat());
         }
-        assert_eq!(weight_axis(&file, 0), Some((100.0, 900.0)));
+        file
+    }
+
+    #[test]
+    fn a_variable_font_says_which_weights_it_can_be() {
+        let file = variable_file();
+        assert_eq!(weight_axis(&file, 0), Some((300.0, 800.0)));
         for end in 0..file.len() - 8 {
             assert_eq!(weight_axis(&file[..end], 0), None);
         }
+    }
+
+    /// A page's font in `fonts`, for the weights 100 to 900.
+    fn page_face(fonts: &mut FontSystem, label: &str, file: Vec<u8>) -> PageFace {
+        let id = fonts.db_mut().push_face_info(FaceInfo {
+            id: ID::dummy(),
+            source: Source::Binary(Arc::new(file)),
+            index: 0,
+            families: vec![(label.into(), Language::English_UnitedStates)],
+            post_script_name: label.into(),
+            style: Style::Normal,
+            weight: Weight(400),
+            stretch: Stretch::Normal,
+            monospaced: true,
+        });
+        PageFace {
+            id,
+            label: label.into(),
+            weight: (100, 900),
+            upright: true,
+        }
+    }
+
+    #[test]
+    fn a_page_font_goes_no_further_than_its_file_can() {
+        let mut fonts = crate::font_system::machine_font_system();
+        let variable = [page_face(&mut fonts, "@0", variable_file())];
+        let of_one = [page_face(&mut fonts, "@1", Vec::new())];
+        for (weight, variable_weight) in [(100, 300), (350, 350), (900, 800)] {
+            let found = page_font(&fonts, &variable, weight).weight;
+            assert_eq!(found, variable_weight);
+            assert_eq!(page_font(&fonts, &of_one, weight).weight, 400);
+        }
+        let ids = [variable[0].id];
+        assert_eq!(nearest_weight(&fonts, &ids, 900), 800);
+        assert_eq!(nearest_weight(&fonts, &ids, 200), 300);
+    }
+
+    #[test]
+    fn the_browsers_own_text_is_in_no_font_of_the_page() {
+        // An address in a font whose letters look like others.
+        let mut fonts = crate::font_system::machine_font_system();
+        let own = ["", "monospace", "sans-serif", "serif"];
+        let mut names = Names::default();
+        let before = own.map(|list| first_there(&fonts, &names, list, 600));
+        for (k, name) in own.into_iter().chain(["one"]).enumerate() {
+            let face = page_face(&mut fonts, &format!("@{k}"), Vec::new());
+            names.page.insert(name.into(), vec![face]);
+        }
+        let after = own.map(|list| first_there(&fonts, &names, list, 600));
+        assert_eq!(before, after);
+        let one = first_there(&fonts, &names, "one", 600);
+        assert_eq!(one.family, FamilyOwned::Name("@4".into()));
     }
 
     #[test]
     fn a_weight_is_one_the_font_has() {
         let fonts = crate::font_system::machine_font_system();
         for (name, (_, ids)) in machine_names() {
-            for weight in [100, 350, 400, 500, 700, 1000] {
+            for weight in [1, 100, 350, 400, 500, 700, 1000] {
                 let found = find(&fonts, Some(name), weight).weight;
-                assert!(
-                    ids.iter().any(|&id| {
-                        let own = fonts.db().face(id).unwrap().weight.0;
-                        own == found || has_weight(&fonts, id, found)
-                    }),
-                    "{name} {weight} -> {found}"
-                );
+                let has = |&id: &ID| {
+                    let (lightest, heaviest) = weights(&fonts, id).unwrap();
+                    (lightest..=heaviest).contains(&found)
+                };
+                assert!(ids.iter().any(has), "{name} {weight} -> {found}");
             }
         }
     }
