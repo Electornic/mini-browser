@@ -1848,3 +1848,37 @@ fn a_new_tabs_submit_is_not_taken_by_a_later_new_tab_link() {
         }
     }
 }
+
+#[test]
+fn a_new_tab_link_before_a_new_tabs_submit_does_not_take_its_question() {
+    let press = "document.getElementById('a').click();";
+    for (base, target) in [("", "target=_blank"), ("<base target=_blank>", "")] {
+        for (button, handler) in [
+            (press.to_string(), String::new()),
+            (
+                String::new(),
+                format!("e.preventDefault(); {press} f.submit();"),
+            ),
+        ] {
+            let site = site(format!(
+                "<html><head>{base}</head><body><a id=a href='/ad' target=_blank>x</a>\
+                 <form id=f method=post action='/login' {target}><button onclick=\"{button}\">Go</button></form>\
+                 <script>var f = document.getElementById('f');\
+                 f.addEventListener('submit', function (e) {{ {handler} }});</script></body></html>"
+            ));
+            let mut worker = open(&site, None, false);
+            let _reply = click(&mut worker, "\"Go\"");
+            assert_eq!(
+                card(&mut worker, &site),
+                "POST /login",
+                "{base}{target} {button} {handler}"
+            );
+            worker.answer(Answer::Approve);
+            assert_eq!(
+                site.posts(),
+                ["POST 127.0.0.1 /login"],
+                "{base}{target} {button} {handler}"
+            );
+        }
+    }
+}
