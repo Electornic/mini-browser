@@ -45,7 +45,7 @@ pub use clip::{
     StickyBox, compute_clips, compute_clips_and_scrolls,
 };
 pub use inline::inline_line_height_px as line_height_px;
-pub(crate) use inline::{inline_line_height_px, text_line_count, text_never_wraps};
+pub(crate) use inline::{inline_line_height_px, text_never_wraps};
 
 pub(crate) use properties::{family_keyword, font_family_name};
 
@@ -578,7 +578,7 @@ pub(super) fn intrinsic_height(node: &StyledNode) -> f32 {
         // Comments never reach the styled tree (style_tree_inner skips them).
         NodeType::Comment(_) | NodeType::DocumentFragment => 0.0,
         // font-size is always Px after the style pass, so the percent base is irrelevant.
-        NodeType::Text(_) => length_value(node, "font-size", 0.0).unwrap_or(16.0),
+        NodeType::Text(_) => inline_line_height_px(node),
         // Images also get a default height so the renderer has an area to paint into.
         NodeType::Element(element) if element.tag_name == "img" => {
             attribute_length(element, "height")

@@ -1343,7 +1343,7 @@ fn layout_inline_block_node_as(
     let content_height = match (own_height, ratio_height) {
         (Some(height), _) => height,
         (None, Some(ratio)) => ratio_used_height(node, ratio, auto_content_height),
-        (None, None) => clamp_height(node, auto_content_height.max(intrinsic_height(node))),
+        (None, None) => natural_height(node, content_width, auto_content_height),
     };
 
     let mut layout_box = LayoutBox {
@@ -1421,10 +1421,7 @@ fn inline_content_size(node: &StyledNode, parent_width: f32) -> (f32, f32) {
             };
             let height = match declared_height {
                 Some(height) => height,
-                None => {
-                    let lines = inline_text_line_count(node, &text, parent_width);
-                    inline_line_height_px(node) * lines.max(1) as f32
-                }
+                None => text_height(node, &text, parent_width),
             };
             (width, height)
         }
@@ -1456,6 +1453,22 @@ fn takes_inline_space(child: &StyledNode) -> bool {
     !is_display_none(child) && !is_out_of_flow(child)
 }
 
+/// The height of a box that has none of its own, `content_width` wide: its
+/// contents', or a picture's. The bare text of a flex or grid container is a
+/// box too, as tall as its lines.
+pub(super) fn natural_height(node: &StyledNode, content_width: f32, contents: f32) -> f32 {
+    match &node.node_type {
+        NodeType::Text(text) => text_height(node, &collapsed_text(node, text), content_width),
+        _ => clamp_height(node, contents.max(intrinsic_height(node))),
+    }
+}
+
+/// How tall the lines of `text` (already collapsed) are together.
+fn text_height(node: &StyledNode, text: &str, wrap_width: f32) -> f32 {
+    let lines = inline_text_line_count(node, text, wrap_width);
+    inline_line_height_px(node) * lines.max(1) as f32
+}
+
 pub(super) fn inline_text_line_count(node: &StyledNode, text: &str, wrap_width: f32) -> u32 {
     let wrap = (!text_never_wraps(node)).then_some(wrap_width);
     text_line_count(node, text, wrap)
@@ -1464,7 +1477,7 @@ pub(super) fn inline_text_line_count(node: &StyledNode, text: &str, wrap_width: 
 /// Rows of `text` (already collapsed) at `node`'s font, broken at
 /// `wrap_width` when it is `Some` — and at preserved newlines either way.
 /// Layout reserves this many line boxes; paint lays the rows out the same.
-pub(crate) fn text_line_count(node: &StyledNode, text: &str, wrap_width: Option<f32>) -> u32 {
+fn text_line_count(node: &StyledNode, text: &str, wrap_width: Option<f32>) -> u32 {
     if crate::font_system::shared_font_system().is_none() {
         return 1;
     }

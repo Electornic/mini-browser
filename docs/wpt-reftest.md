@@ -1,6 +1,6 @@
 # WPT reftest 러너 — 화면이 맞게 그려졌나를 숫자로
 
-> 상태: **0단계(엔진 수리)·1단계(러너)·출발선 완료(2026-12-19, 라벨 `wpt-base`)**. 기대 결과의 현재 라벨은 **`font-baseline`**(64.7% — 아래 "글자 0.1em"). 근거는 메인 세션의 조사(2026-12-19, "화면 완성도 테스트 방안")와 그 시험 러너 — 테스트는 새로 쓰지 않고 [WPT](https://github.com/web-platform-tests/wpt) reftest 를 가져다 쓰고, 우리는 돌리는 작은 러너만 만든다(Servo·Ladybird·Blitz 와 같은 길).
+> 상태: **0단계(엔진 수리)·1단계(러너)·출발선 완료(2026-12-19, 라벨 `wpt-base`)**. 기대 결과의 현재 라벨은 **`font-baseline`**(65.3% — 아래 "글자 0.1em"). 근거는 메인 세션의 조사(2026-12-19, "화면 완성도 테스트 방안")와 그 시험 러너 — 테스트는 새로 쓰지 않고 [WPT](https://github.com/web-platform-tests/wpt) reftest 를 가져다 쓰고, 우리는 돌리는 작은 러너만 만든다(Servo·Ladybird·Blitz 와 같은 길).
 
 ## 왜
 
@@ -380,7 +380,9 @@ scripts/wpt-canvas.sh update <라벨>      # → scripts/wpt-canvas-expectations
 
 ## 글자 0.1em — `font-baseline` (2026-12-23, 클라우드 리눅스)
 
-모든 글자가 0.1em(줄 높이가 1보다 작으면 더) 낮던 것을 고쳤다([font-family.md](font-family.md) 2단계). **1,315**, 새로 깨짐 1: `flexbox-baseline-single-item-001a` 는 클라우드의 글꼴 덕에 우연히 통과하던 것이고 맥에서는 전부터 실패했다. 시험과 정답의 글자가 같이 올라가서 여기서는 숫자가 안 오른다. 글꼴 이름을 켜는 4단계에서 드러난다(−19 가 +28 이 되는 데 드는 두 고침 중 하나).
+모든 글자가 0.1em(줄 높이가 1보다 작으면 더) 낮던 것을 고쳤다([font-family.md](font-family.md) 2단계). 시험과 정답의 글자가 같이 올라가서 이것만으로는 숫자가 안 오른다. 글꼴 이름을 켜는 4단계에서 드러난다(−19 가 +28 이 되는 데 드는 두 고침 중 하나).
+
+같이 고친 것: flex·grid 상자에 태그 없이 바로 든 글자는 상자 높이가 글자 크기 하나였다(줄 높이도 줄 수도 안 봤다). 이제 줄 수 × 줄 높이다. **1,328**, 새로 통과 12: `anonymous-block`, `anonymous-flex-item-001`–`006`, `flexbox-baseline-single-item-001b`, `flexbox_generated-flex`·`-nested-flex`, `flexbox_nested-flex`, `flexbox_quirks_body`. 새로 깨짐 0.
 
 ## 못 한 것·알아 둘 것
 

@@ -1480,7 +1480,7 @@ fn text_shadow_command(layout_box: &LayoutBox, alpha: f32) -> Option<DisplayComm
         _ => return None,
     };
 
-    let lines = text_lines(layout_box, node, &text);
+    let lines = text_lines(layout_box, node);
 
     // The shadow is just a second Text command at the offset position with
     // the shadow color. blur_radius is parsed but ignored for now — proper
@@ -1509,30 +1509,19 @@ struct TextLines {
     line_height: f32,
 }
 
-/// Compat round 7 3a. A wrapped text box is one command for all its rows.
-/// Its first row used to sit at the middle of the whole N-row box (the
-/// half-leading of the box height) and the rows were 1.2 × font size
-/// apart whatever `line-height` said — a paragraph slid down by
-/// (N−1)·lh/2 and its last row covered the next block (live-qa N1). Now a
-/// wrapped box's first row gets the half-leading of one line box and the
-/// rows are `line-height` apart. A one-row box keeps the half-leading of
-/// its own height (a stretched box still centres its single row, as
-/// before). No wrapping where `white-space` forbids it: the width and row
-/// count layout measured unwrapped are what paint draws.
-fn text_lines(layout_box: &LayoutBox, node: &crate::style::StyledNode, text: &str) -> TextLines {
+/// A text box is one command for all its rows. They are `line-height` apart
+/// from the box's top (compat round 7 3a), whatever the box's height: a flex
+/// or grid container stretches or shrinks the box of its bare text, not the
+/// lines in it. No wrapping where `white-space` forbids it: the width and
+/// row count layout measured unwrapped are what paint draws.
+fn text_lines(layout_box: &LayoutBox, node: &crate::style::StyledNode) -> TextLines {
     let font_size = font_size(node);
     let content = layout_box.dimensions.content;
     let line_height = crate::layout::inline_line_height_px(node);
     let wrap_width = (!crate::layout::text_never_wraps(node)).then_some(content.width);
-    let rows = crate::layout::text_line_count(node, text, wrap_width);
-    let row_box = if rows > 1 && content.height > line_height * 1.5 {
-        line_height
-    } else {
-        content.height
-    };
     TextLines {
         font_size,
-        leading: half_leading(row_box, font_size),
+        leading: half_leading(line_height, font_size),
         wrap_width,
         line_height,
     }
@@ -1557,7 +1546,7 @@ fn text_command(layout_box: &LayoutBox, alpha: f32) -> Option<DisplayCommand> {
     // reserved `content.height` for the wrapped paragraph (Phase 4.4c); the
     // same wrap budget at paint time puts the glyphs on the lines layout
     // planned for (`text_lines`).
-    let lines = text_lines(layout_box, node, &text);
+    let lines = text_lines(layout_box, node);
 
     Some(DisplayCommand::Text(TextCommand {
         text,

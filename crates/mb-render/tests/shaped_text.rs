@@ -114,7 +114,7 @@ fn wrapped_text_rows_follow_line_height() {
     assert!(rows.last().unwrap().1 < rows_reserved, "{rows:?}");
 }
 
-/// A one-row text box keeps the half-leading of its own height.
+/// A row of text gets the half-leading of its line.
 #[test]
 fn single_row_text_keeps_its_half_leading() {
     let commands = display_list(
@@ -144,6 +144,30 @@ fn glyphs_are_centred_in_their_line_field_and_button() {
         ] {
             let commands = display_list(&format!("<html><body>{page}</body></html>"), css, 100.0);
             assert_eq!(ink_rows(&commands, 100, 100), [(top, top + 19)], "{page}");
+        }
+    }
+}
+
+/// The bare text of a flex or grid container is an item as tall as its
+/// lines. The container may give its box another height; the lines stay at
+/// its top.
+#[test]
+fn bare_text_in_a_flex_or_grid_container_is_as_tall_as_its_lines() {
+    let css = "body { margin: 0; font-size: 20px; line-height: 40px; }\
+        div { width: 30px; } p { margin: 0; }";
+    let glyph = '\u{fbee6}';
+    for display in ["flex", "flex; flex-direction: column", "grid"] {
+        for (style, words, next) in [
+            ("", 1, 40),
+            ("", 3, 120),
+            ("height: 60px", 1, 60),
+            ("height: 12px", 1, 12),
+        ] {
+            let words = vec![glyph.to_string(); words].join(" ");
+            let page = format!("<div style='display: {display}; {style}'>{words}</div><p>end");
+            let commands = display_list(&format!("<html><body>{page}</body></html>"), css, 100.0);
+            let tops: Vec<f32> = texts(&commands).iter().map(|t| t.y).collect();
+            assert_eq!(tops, [8.0, next as f32 + 8.0], "{page}");
         }
     }
 }
