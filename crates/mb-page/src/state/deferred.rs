@@ -52,6 +52,8 @@ impl BrowserState {
                 self.script_viewport.1,
             ),
             skip_scripts: false,
+            skip_fonts: false,
+            skip_local_fonts: !self.system_fonts,
         }
     }
 

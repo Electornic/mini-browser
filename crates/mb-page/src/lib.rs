@@ -13,6 +13,7 @@ pub use mb_render::{canvas2d, chrome, image_source, input, layout, palette, rend
 pub use mb_style::{css, dom_select, style};
 
 pub mod async_runtime;
+pub mod fonts;
 pub mod js;
 pub mod navigation;
 pub mod net;

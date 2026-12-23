@@ -2,10 +2,95 @@
 // (`mb_render::font_system`), so a page puts its own in before anything of
 // it is measured: when its document lands, before its scripts, and at the
 // start of any frame that finds another page's there.
+//
+// The fonts of the document as it came are loaded with it (`crate::fonts`).
+// The ones a script adds, in a `<style>`, a `<link>` or by `insertRule`, are
+// asked for by the frame whose layout reads the rule, and the page is laid
+// out again in the frame that has them. The probe, the agent and tests wait
+// for them there, up to `FONT_WAIT`; a window goes on drawing.
+
+use std::collections::HashMap;
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
 use mb_render::font_system::{font_set_key, install_font_set};
 
 use super::BrowserState;
+use super::CHROME_HEIGHT;
+use crate::css::media::MediaContext;
+use crate::fonts::{self, FONT_WAIT, Fetched, FontFiles, FontRule, MAX_FONTS};
+use crate::js::wake::WakeSlot;
+use crate::net::Url;
+
+/// The `@font-face` rules of a document now, and the files on their way.
+#[derive(Debug, Default)]
+pub(super) struct FontLoads {
+    /// `None` before the document's first layout.
+    rules: Option<Vec<FontRule>>,
+    /// What `rules` were read under. `None`: the sheets changed since.
+    media: Option<MediaContext>,
+    pending: HashMap<String, mpsc::Receiver<Fetched>>,
+    /// How many were asked for: a page that makes up addresses forever stops
+    /// at `MAX_FONTS`.
+    started: usize,
+    /// How long the document's load and its frames stood still for fonts.
+    waited: Duration,
+}
+
+impl FontLoads {
+    pub(super) fn loading(&self) -> bool {
+        !self.pending.is_empty()
+    }
+
+    /// Those of a document that is landing with `files`.
+    pub(super) fn after(files: &mut FontFiles) -> Self {
+        Self {
+            waited: std::mem::take(&mut files.waited),
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn sheets_changed(&mut self) {
+        self.media = None;
+    }
+
+    /// The files that are in; every one of them, waiting, with `wait`.
+    fn arrived(&mut self, wait: bool) -> Vec<(String, Fetched)> {
+        let mut arrived = Vec::new();
+        self.pending.retain(|url, receiver| {
+            let file = if wait {
+                receiver.recv().unwrap_or(None)
+            } else {
+                match receiver.try_recv() {
+                    Err(mpsc::TryRecvError::Empty) => return true,
+                    file => file.unwrap_or(None),
+                }
+            };
+            arrived.push((url.clone(), file));
+            false
+        });
+        arrived
+    }
+
+    /// Ask for a file, once. `false`: no more of them.
+    fn ask(&mut self, url: &str, wake: &WakeSlot) -> bool {
+        if self.pending.contains_key(url) {
+            return true;
+        }
+        if self.started >= MAX_FONTS {
+            return false;
+        }
+        self.started += 1;
+        let (sender, receiver) = mpsc::channel();
+        let (asked, wake) = (url.to_string(), wake.clone());
+        crate::async_runtime::handle().spawn_blocking(move || {
+            let _ = sender.send(fonts::fetch(&asked));
+            wake.ring();
+        });
+        self.pending.insert(url.to_string(), receiver);
+        true
+    }
+}
 
 impl BrowserState {
     /// Draw this browser's pages with the machine's fonts and the ones they
@@ -16,7 +101,7 @@ impl BrowserState {
     }
 
     /// The page's fonts into the font system, if they aren't there. Asked
-    /// every frame, so it compares keys; `font_set` is made once a document.
+    /// every frame, so it compares keys; `font_set` is made once for a set.
     pub(super) fn sync_fonts(&mut self) {
         if !self.system_fonts {
             return;
@@ -25,5 +110,80 @@ impl BrowserState {
             .font_set
             .get_or_insert_with(|| font_set_key(&self.font_data));
         install_font_set(&self.font_data, key);
+    }
+
+    /// The fonts asked for that came since the last frame, before this one is
+    /// laid out.
+    pub(super) fn poll_added_fonts(&mut self) {
+        if !self.font_loads.pending.is_empty() {
+            self.choose_fonts(false);
+        }
+    }
+
+    /// Bring the page's fonts in line with the `@font-face` rules of the
+    /// sheets the frame was just laid out with. `true`: they changed, and it
+    /// has to be laid out again.
+    pub(super) fn load_added_fonts(
+        &mut self,
+        viewport_width: usize,
+        viewport_height: usize,
+    ) -> bool {
+        // A frame's document is drawn with the page's fonts.
+        if !self.system_fonts || self.is_embedded() {
+            return false;
+        }
+        let page_height = (viewport_height as f32 - CHROME_HEIGHT).max(0.0) as usize;
+        let media = MediaContext::new(viewport_width as f32, page_height as f32);
+        if self.font_loads.media == Some(media) {
+            return false;
+        }
+        self.font_loads.media = Some(media);
+        let rules = Some(self.font_rules(&media));
+        if rules == self.font_loads.rules {
+            return false;
+        }
+        self.font_loads.rules = rules;
+        self.choose_fonts(true)
+    }
+
+    /// Put in the fonts of the rules as the files come, and ask for the files
+    /// that are missing. Whether the fonts changed.
+    fn choose_fonts(&mut self, mut stale: bool) -> bool {
+        let before = self.font_set;
+        loop {
+            let loads = &mut self.font_loads;
+            let wait = !self.progressive_load && loads.waited < FONT_WAIT;
+            let since = Instant::now();
+            let arrived = loads.arrived(wait);
+            loads.waited += since.elapsed();
+            if arrived.is_empty() && !stale {
+                break;
+            }
+            stale = false;
+            self.font_files.by_address.extend(arrived);
+            // Taken out: asking adds to the loads.
+            let rules = loads.rules.take().unwrap_or_default();
+            let wake = self.session.wake();
+            let fonts = fonts::choose(&rules, &self.font_files, true, |url| loads.ask(url, wake));
+            loads.rules = Some(rules);
+            self.font_files.by_rules |= !fonts.is_empty();
+            if self.font_files.by_rules && fonts != self.font_data {
+                self.font_data = fonts;
+                self.font_set = None;
+                self.sync_fonts();
+            }
+        }
+        self.font_set != before
+    }
+
+    fn font_rules(&self, media: &MediaContext) -> Vec<FontRule> {
+        let addresses = self.js.sheet_addresses(&self.sheet_list);
+        let mut rules = Vec::new();
+        for (sheet, address) in self.parsed_stylesheets.iter().zip(addresses) {
+            let address = address.and_then(|url| Url::parse(&url).ok());
+            let base = address.as_ref().or(self.font_files.document.as_ref());
+            rules.extend(fonts::rules_of(sheet, base, media));
+        }
+        rules
     }
 }

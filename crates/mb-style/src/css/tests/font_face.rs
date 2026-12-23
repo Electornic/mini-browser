@@ -1,7 +1,14 @@
-use crate::css::{FontFace, FontFaceStyle, parse_font_face};
+use crate::css::media::MediaContext;
+use crate::css::{FontFace, FontFaceRule, FontFaceStyle, FontSource, Stylesheet, parse};
+
+fn rule(body: &str) -> Option<FontFaceRule> {
+    let mut sheet = parse(&format!("@font-face {{ {body} }} p {{ color: red }}")).unwrap();
+    assert_eq!(sheet.rules.len(), 1, "{body}");
+    sheet.font_faces.pop()
+}
 
 fn face(body: &str) -> FontFace {
-    parse_font_face(body).unwrap_or_else(|| panic!("{body}"))
+    rule(body).unwrap_or_else(|| panic!("{body}")).face
 }
 
 #[test]
@@ -53,14 +60,96 @@ fn a_font_face_rule_needs_one_name() {
         "font-family: a, b",
         "font-family: 12px",
     ] {
-        assert_eq!(parse_font_face(body), None, "{body}");
+        assert_eq!(rule(body), None, "{body}");
     }
     for keyword in ["monospace", "System-UI", "inherit", "default"] {
         let body = format!("font-family: {keyword}");
-        assert_eq!(parse_font_face(&body), None, "{keyword}");
+        assert_eq!(rule(&body), None, "{keyword}");
         assert_eq!(face(&format!("font-family: '{keyword}'")).family, keyword);
     }
     // The last right one.
     let body = "font-family: a; font-family: b; font-family: c, d";
     assert_eq!(face(body).family, "b");
+}
+
+#[test]
+fn a_font_face_rule_lists_where_its_font_may_be() {
+    let sources = |src: &str| {
+        let rule = rule(&format!("font-family: x; {src}")).unwrap();
+        let shown = |source: &FontSource| match source {
+            FontSource::Local(name) => format!("local {name}"),
+            FontSource::Url { url, format: None } => url.clone(),
+            FontSource::Url { url, format } => format!("{url} {}", format.as_deref().unwrap()),
+        };
+        let shown: Vec<_> = rule.sources.iter().map(shown).collect();
+        shown.join(" | ")
+    };
+    for (src, listed) in [
+        ("", ""),
+        ("src: url(a.ttf)", "a.ttf"),
+        (
+            "SRC: LOCAL('My Font'), Local( My  Font ), URL( \"../a b.ttf?v=1#x\" ) Format('TrueType')",
+            "local My Font | local My Font | ../a b.ttf?v=1#x truetype",
+        ),
+        (
+            "src: url(a) format(woff2) tech(variations), url(b) format('woff2' supports variations)",
+            "a woff2 | b woff2",
+        ),
+        (
+            "src: url(data:font/ttf;base64,AA,/+==) format(\"truetype\"), url(b.ttf)",
+            "data:font/ttf;base64,AA,/+== truetype | b.ttf",
+        ),
+        // The last one, with what is right of it.
+        (
+            "src: url(a.eot); src: url(b.eot?#iefix), url(b.ttf)",
+            "b.eot?#iefix | b.ttf",
+        ),
+        (
+            "src: url(a.ttf); src: what(b), url(''), local(), local(a, b), url(c) d, url(d)",
+            "d",
+        ),
+        ("src: url(a.ttf); src: none", "a.ttf"),
+        // One with nothing the engine can use is as good as none.
+        (
+            "src: url(a) format('truetype'); src: url(a.woff2) format('woff2'), url(a.eot?#iefix)",
+            "a truetype",
+        ),
+        ("src: local(a); src: url(a.woff2)", "local a"),
+        ("src: url(a.eot); src: url(a.woff2)", "a.woff2"),
+        ("src: url(a.ttf) ,", "a.ttf"),
+    ] {
+        assert_eq!(sources(src), listed, "{src}");
+    }
+    // Each list is looked through once.
+    let many = "src: url(b.woff);".repeat(30_000);
+    let list = "url(a.woff),".repeat(30_000);
+    let started = std::time::Instant::now();
+    let kept = sources(&format!("src: {list} url(a.ttf); {many}"));
+    assert!(kept.ends_with("a.woff | a.ttf"));
+    assert!(started.elapsed().as_secs() < 10);
+}
+
+#[test]
+fn a_font_face_rule_counts_where_the_rules_around_it_do() {
+    let sheet = parse(
+        "/* @font-face { font-family: no; src: url(no) } */
+         @font-face { font-family: a; src: url(a) }
+         @media (min-width: 900px) { @media screen { @font-face { font-family: wide } } }
+         @media print { @font-face { font-family: paper } }
+         @supports (display: grid) { @font-face { font-family: b } }
+         @supports (display: nothing) { @font-face { font-family: no } }
+         @layer x { @font-face { font-family: c } }
+         p { content: '@font-face{font-family:no}' }
+         @font-face no { font-family: no }
+         @font-face { font-family: d; { } src: url(d) }
+         @font-face { font-family: last",
+    )
+    .unwrap();
+    let names = |sheet: &Stylesheet, width: f32| {
+        let media = MediaContext::new(width, 600.0);
+        let names = sheet.font_faces_for(&media).map(|rule| &*rule.face.family);
+        names.collect::<Vec<_>>().join(" ")
+    };
+    assert_eq!(names(&sheet, 800.0), "a b c d last");
+    assert_eq!(names(&sheet, 1000.0), "a wide b c d last");
 }

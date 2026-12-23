@@ -21,6 +21,7 @@ pub(super) struct StylesheetHandler<'a> {
 pub(super) struct SheetBuild {
     pub(super) media: Vec<Rc<MediaBlock>>,
     pub(super) layers: layer::LayerRegistry,
+    pub(super) font_faces: Vec<FontFaceRule>,
 }
 
 impl StylesheetHandler<'_> {
@@ -141,6 +142,7 @@ pub(super) enum AtRulePrelude {
     Layer(Vec<layer::LayerName>, Option<usize>),
     /// `@supports`: whether the condition holds, and the report index.
     Supports(bool, Option<usize>),
+    FontFace,
     Reject,
 }
 
@@ -183,9 +185,13 @@ impl<'i> CssAtRuleParser<'i> for StylesheetHandler<'_> {
                 None => AtRulePrelude::Reject,
             });
         }
+        if name.eq_ignore_ascii_case("font-face") && input.is_exhausted() {
+            report::record_at_rule(&name, "", true);
+            return Ok(AtRulePrelude::FontFace);
+        }
         while input.next().is_ok() {}
         report::record_at_rule(&name, input.slice_from(start), false);
-        // Other at-rules (@charset, @keyframes, @font-face, …) keep the
+        // Other at-rules (@charset, @keyframes, @page, …) keep the
         // pre-6.F behaviour: skip the prelude + body. parse_block returns
         // an empty Vec and the iter::flatten in `parse()` quietly drops it.
         Ok(AtRulePrelude::Reject)
@@ -241,8 +247,22 @@ impl<'i> CssAtRuleParser<'i> for StylesheetHandler<'_> {
                 // A false block is still parsed — its layers take their
                 // place (2.2's approximation) and the report counts its
                 // rules — then dropped.
+                let fonts = self.sheet.font_faces.len();
                 let rules = self.nested(input, self.media.clone(), self.layer, seen);
+                if !applies {
+                    self.sheet.font_faces.truncate(fonts);
+                }
                 Ok(if applies { rules } else { Vec::new() })
+            }
+            AtRulePrelude::FontFace => {
+                if let Some(rule) = font_face::parse_font_face(input) {
+                    self.sheet.font_faces.push(FontFaceRule {
+                        media: self.media.clone(),
+                        ..rule
+                    });
+                }
+                while input.next().is_ok() {}
+                Ok(Vec::new())
             }
             AtRulePrelude::Reject => {
                 skip_block(input, None);

@@ -48,6 +48,16 @@ impl SheetList {
         self.sources.clear();
     }
 
+    /// What the relative addresses in each sheet are relative to: a link
+    /// sheet's URL, or `None` for the document's.
+    pub(crate) fn addresses(&self, links: &LinkSheets) -> Vec<Option<String>> {
+        let address = |source: &Source| match source {
+            Source::Text(_) => None,
+            Source::Link { node, .. } => links.by_node(*node).map(|sheet| sheet.url.clone()),
+        };
+        self.sources.iter().map(address).collect()
+    }
+
     /// Bring `sheets` up to date with `document`: `base` first, then its
     /// `<style>` and stylesheet `<link>` sheets in tree order. Unchanged
     /// sources keep their parsed sheet. Returns whether `sheets` changed.
