@@ -37,7 +37,7 @@ use crate::{
 use super::{BrowserState, is_text_field};
 
 /// What the shell should do with the input method this frame.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct ImeRequest {
     /// Something that takes typed text has focus (not a password field).
     pub allowed: bool,
