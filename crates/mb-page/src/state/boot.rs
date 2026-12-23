@@ -264,6 +264,8 @@ pub fn start_state(start_url: Option<String>, options: StartOptions) -> BrowserS
         // shows rather than a URL the person appears to have typed.
         let mut state = first_page(session, String::new(), html, css);
         state.owner = owner;
+        // For what is opened from it.
+        state.set_progressive_load(progressive);
         state.set_recent_store(recent);
         state.set_system_fonts(system_fonts);
         // Now, not in the window's first frame.

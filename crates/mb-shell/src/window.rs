@@ -719,6 +719,15 @@ impl PendingInput {
         }
     }
 
+    /// The pointer is somewhere else (physical pixels). A press or release
+    /// no frame has seen yet stays where it was.
+    fn move_pointer(&mut self, to: Option<(f32, f32)>, scale: f32) {
+        if self.left_held != self.last_left_down && to != self.mouse_position {
+            self.split_frame(scale);
+        }
+        self.mouse_position = to;
+    }
+
     /// The next frame's input.
     fn next_input(&mut self, scale: f32) -> WindowInput {
         let earlier = self.earlier.pop_front();
@@ -807,9 +816,18 @@ where
         }
     }
 
+    fn scale(&self) -> f32 {
+        self.window
+            .as_ref()
+            .map_or(1.0, |w| w.scale_factor() as f32)
+    }
+
     fn split_frame(&mut self) {
-        let scale = self.window.as_ref().map_or(1.0, |w| w.scale_factor());
-        self.pending.split_frame(scale as f32);
+        self.pending.split_frame(self.scale());
+    }
+
+    fn move_pointer(&mut self, to: Option<(f32, f32)>) {
+        self.pending.move_pointer(to, self.scale());
     }
 
     fn fail(&mut self, event_loop: &ActiveEventLoop, err: anyhow::Error) {
@@ -924,11 +942,11 @@ where
                 self.request_redraw();
             }
             WindowEvent::CursorMoved { position, .. } => {
-                self.pending.mouse_position = Some((position.x as f32, position.y as f32));
+                self.move_pointer(Some((position.x as f32, position.y as f32)));
                 self.request_redraw();
             }
             WindowEvent::CursorLeft { .. } => {
-                self.pending.mouse_position = None;
+                self.move_pointer(None);
                 self.request_redraw();
             }
             WindowEvent::MouseInput {
@@ -1272,17 +1290,21 @@ mod tests {
     fn input_that_came_in_one_slow_frame_keeps_its_order() {
         let mut pending = PendingInput::default();
         let at = |x: f32| Some((x, 2.0));
-        // Typed, clicked at 1, a new tab, typed there, the pointer now at 9.
+        // Typed, pressed at 1, let go at 2, a new tab, typed there, the
+        // pointer now at 9.
         pending.typed.push('a');
-        pending.mouse_position = at(2.0);
-        for held in [true, false] {
-            pending.split_frame(2.0);
-            pending.left_held = held;
-        }
+        pending.move_pointer(at(2.0), 2.0);
+        pending.split_frame(2.0);
+        pending.left_held = true;
+        pending.move_pointer(at(3.0), 2.0);
+        pending.move_pointer(at(4.0), 2.0);
+        pending.split_frame(2.0);
+        pending.left_held = false;
+        pending.move_pointer(at(6.0), 2.0);
         pending.split_frame(2.0);
         pending.tab_key = Some(TabKey::New);
         pending.typed.push('b');
-        pending.mouse_position = at(18.0);
+        pending.move_pointer(at(18.0), 2.0);
         let mut seen = Vec::new();
         loop {
             let input = pending.next_input(2.0);
@@ -1297,14 +1319,15 @@ mod tests {
         let expected = [
             ("a", up, None, 1.0),
             ("", (true, true), None, 1.0),
-            ("", up, None, 1.0),
+            ("", up, None, 2.0),
             ("b", up, Some(TabKey::New), 9.0),
         ];
         let expected = expected.map(|(text, button, key, x)| (text.to_string(), button, key, x));
         assert_eq!(seen, expected);
         // Moving the pointer needs no frame of its own.
-        pending.mouse_position = at(3.0);
-        assert!(!pending.has_input());
+        pending.move_pointer(at(3.0), 2.0);
+        pending.move_pointer(at(4.0), 2.0);
+        assert!(!pending.has_input() && pending.earlier.is_empty());
     }
 
     #[test]

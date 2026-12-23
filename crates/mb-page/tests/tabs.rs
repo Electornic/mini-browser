@@ -603,6 +603,28 @@ fn a_tab_laid_out_for_another_window_size_is_laid_out_again() {
     );
 }
 
+#[test]
+fn a_slow_request_in_a_new_tab_holds_up_no_frame() {
+    // (`release` is never sent: whoever waits for `/late` waits long.)
+    let (port, _release) =
+        serve("<!DOCTYPE html><title>slow</title><script>fetch('/late');</script>");
+    let mut shell = Shell::new("<p>1</p>");
+    shell.key(TabKey::New);
+    let started = std::time::Instant::now();
+    shell.typed(&format!("http://127.0.0.1:{port}/"));
+    shell.input(WindowInput {
+        enter_pressed: true,
+        ..WindowInput::default()
+    });
+    while shell.titles()[1] != "slow" && started.elapsed() < Duration::from_secs(5) {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    shell.key(TabKey::Previous);
+    shell.key(TabKey::Next);
+    assert_eq!(shell.titles()[1], "slow");
+    assert!(started.elapsed() < Duration::from_secs(5));
+}
+
 /// Script moves of a tab to another site, `navigations` of them behind it.
 fn leaves_by_script(owner: TabOwner, page: impl Fn(u16) -> String) -> bool {
     let (away, _) = serve("<title>away</title><p>away</p>");
