@@ -500,9 +500,47 @@ fn a_rule_goes_on_to_its_next_source() {
     let mut browser = visit(&format!("{site}/a"), false, true);
     assert_eq!(widths(&mut browser), "80,80");
     // The frame doesn't ask again for what it knows.
-    assert_eq!(hold_sorted(&asked), "/a /a.ttf /gone.ttf /text.ttf");
+    assert_eq!(
+        hold_sorted(&asked),
+        "/a /a.ttf /a.woff2 /gone.ttf /text.ttf"
+    );
     let mut browser = visit(&format!("{site}/b"), false, true);
     assert_eq!(widths(&mut browser), "200,200");
+}
+
+#[test]
+fn a_packed_font_is_unpacked() {
+    let _turn = turn();
+    const WOFF: &[u8] = include_bytes!("fixtures/picture-font.woff");
+    const WOFF2: &[u8] = include_bytes!("fixtures/picture-font.woff2");
+    let css = "\
+        @font-face{font-family:A;src:url(a.woff2) format('woff2'),url(never.ttf)}\
+        @font-face{font-family:B;src:url(b.woff)}\
+        @font-face{font-family:C;src:url(half.woff2) format('woff2'),url(half.woff),url(c.ttf)}\
+        @font-face{font-family:D;src:url(d.ttf)}";
+    // Longer than a font can unpack to, the file says.
+    let mut huge = WOFF.to_vec();
+    huge[44 + 12..44 + 16].copy_from_slice(&u32::MAX.to_be_bytes());
+    let mut files = vec![
+        ("/a.woff2", WOFF2.to_vec()),
+        ("/b.woff", WOFF.to_vec()),
+        ("/half.woff2", WOFF2[..WOFF2.len() / 2].to_vec()),
+        ("/half.woff", huge),
+        ("/c.ttf", file(7)),
+        (
+            "/d.ttf",
+            include_bytes!("fixtures/picture-font.ttf").to_vec(),
+        ),
+    ];
+    for (path, family) in [("/A", "A"), ("/B", "B"), ("/C", "C"), ("/D", "D")] {
+        files.push((path, text_page(css, family, "&#xfbee5;")));
+    }
+    let (site, asked, _) = serve(files);
+    let wide = |path: &str| ems(&mut visit(&format!("{site}{path}"), false, true));
+    let font = wide("/D");
+    assert_ne!(font, 7.0);
+    assert_eq!([wide("/A"), wide("/B"), wide("/C")], [font, font, 7.0]);
+    assert!(!hold_sorted(&asked).contains("never"));
 }
 
 #[test]

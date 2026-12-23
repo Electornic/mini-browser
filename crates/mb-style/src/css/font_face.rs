@@ -43,9 +43,9 @@ pub enum FontSource {
 }
 
 impl FontSource {
-    /// Whether the engine would ask for its file: a TrueType or OpenType one
-    /// by its `format()` or its extension. One that says neither is asked for
-    /// too, as in Chrome. Nothing here unpacks a `woff` or a `woff2` (step 6).
+    /// Whether the engine would ask for its file: a TrueType or OpenType one,
+    /// packed (`woff`, `woff2`) or not, by its `format()` or its extension.
+    /// One that says neither is asked for too, as in Chrome.
     pub fn is_readable(&self) -> bool {
         let FontSource::Url { url, format } = self else {
             return false;
@@ -60,14 +60,14 @@ impl FontSource {
             file.rsplit_once('.').map_or("", |(_, extension)| extension)
         };
         let kind = kind.to_ascii_lowercase();
-        if ["ttf", "otf", "ttc", "otc"].contains(&kind.as_str()) {
+        if ["ttf", "otf", "ttc", "otc", "woff", "woff2"].contains(&kind.as_str()) {
             return true;
         }
         match format.as_deref() {
             // `truetype-variations` is an old way to say it.
-            Some(format) => ["truetype", "opentype", "collection"]
+            Some(format) => ["truetype", "opentype", "collection", "woff", "woff2"]
                 .contains(&format.trim_end_matches("-variations")),
-            None => !["woff", "eot", "fontobject", "svg"]
+            None => !["eot", "fontobject", "svg"]
                 .iter()
                 .any(|other| kind.contains(other)),
         }
