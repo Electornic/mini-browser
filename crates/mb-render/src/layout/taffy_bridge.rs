@@ -834,7 +834,15 @@ impl NodeBoundary {
         };
         let edges = ["padding", "border"].map(|name| edge_sizes(node, name, 0.0));
         let edges = edges.iter().map(|e| e.left + e.right).sum::<f32>();
-        shrink_to_fit_probe(node) + edges
+        let width = shrink_to_fit_probe(node);
+        with_intrinsic_probe(true, || super::clamp_width(node, width, 0.0)) + edges
+    }
+
+    /// Whether the leaf says `width: max-content`.
+    fn is_max_content(&self) -> bool {
+        matches!(&self.content, BoundaryContent::Node(node)
+            if super::has_content_keyword_width(node)
+                && keyword(node.value("width")) == Some("max-content"))
     }
 
     /// The px `width` of a row's item. Taffy adds it itself where it counts,
@@ -1177,6 +1185,14 @@ fn measure_boundary(
             } if max_content => max_content_width_of_lines(children, indent_px(indent, 0.0)),
             _ => span(),
         };
+        // Taffy adds what an item answers here to its container's width
+        // before it clamps the item.
+        let width = match &boundary.content {
+            BoundaryContent::Node(node) if max_content => {
+                with_intrinsic_probe(true, || super::clamp_width(node, width, 0.0))
+            }
+            _ => width,
+        };
         lb.dimensions.content.width = width;
     } else if matches!(avail.width, AvailableSpace::MaxContent)
         && lb.dimensions.content.width >= MAX_CONTENT_PROXY / 2.0
@@ -1208,6 +1224,8 @@ fn measure_boundary(
     }
     if matches!(avail.width, AvailableSpace::MinContent) {
         width = match boundary.own_width() {
+            // It gets no narrower than what it says it is.
+            _ if boundary.is_max_content() => boundary.own_max_content(),
             Some(own) => boundary.min_width().min(own),
             None => width.max(boundary.min_width()),
         };

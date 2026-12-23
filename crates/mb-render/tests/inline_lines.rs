@@ -912,6 +912,45 @@ fn a_percentage_limit_on_a_width_counts_once() {
     }
 }
 
+/// What an item adds to a flex row that shrinks to fit is no more than its
+/// `max-width`, and it is no narrower than `width: max-content` makes it.
+#[test]
+fn an_item_adds_its_limited_width_to_its_row() {
+    let long = "one two three four five six seven eight nine ten eleven twelve";
+    for (outer, item, x) in [
+        ("align-items: center", "max-width: 200px", 100.0),
+        (
+            "align-items: flex-end",
+            "max-width: 184px; padding: 0 8px",
+            200.0,
+        ),
+        ("align-items: flex-start", "max-width: 200px", 0.0),
+    ] {
+        let html = format!(
+            "<div style=\"width: 400px; display: flex; flex-direction: column; {outer}\"><div id=t style=\"display: flex\"><p style=\"margin: 0; {item}\">{long}</p></div></div>"
+        );
+        let t = rects(&lay_out(&html, ""), "t")[0];
+        assert!(close(t.x, x) && close(t.width, 200.0), "{html}: {t:?}");
+    }
+    for item in [
+        "Order number <b>1234</b>",
+        "<b>Order number</b> <i>Buy</i>",
+        "Total <!-- -->3<!-- --> items",
+    ] {
+        let lay = |item: String| {
+            let html = format!(
+                "<div style=\"display: flex; width: 300px\"><p id=t style=\"margin: 0; width: max-content\">{item}</p><p id=u>{long}</p></div>"
+            );
+            let layout = lay_out(&html, "p { margin: 0; }");
+            (rects(&layout, "t")[0], rects(&layout, "u")[0])
+        };
+        let (spaced, bare) = (lay(format!(" {item} ")), lay(item.to_string()));
+        assert_eq!(spaced, bare, "{item}");
+        assert!(close(spaced.1.x, right(spaced.0)), "{item}: {spaced:?}");
+        assert_eq!(spaced.0.height, LINE, "{item}: {spaced:?}");
+    }
+}
+
 /// A grid whose items fill it is as wide as what is in them, not as the room
 /// it was measured in: the column beside it keeps its lines.
 #[test]
