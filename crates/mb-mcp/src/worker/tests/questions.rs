@@ -2053,3 +2053,54 @@ fn what_a_start_page_did_not_send_is_told_once_and_not_after_it_was_sent() {
     }
     assert!(out.is_empty(), "\n{out}");
 }
+
+#[test]
+fn a_search_the_person_sends_is_not_lost_to_the_pages_beacon() {
+    // The handler checks the search and sends it: the agent's, whoever
+    // pressed, but nothing here can be asked. The beacon, for another site,
+    // takes the page if it is first. (`also`: what can't be sent.)
+    let mut out = String::new();
+    for (target, beacon, also) in [
+        ("_self", "get", ""),
+        ("_blank", "get", ""),
+        ("_blank", "post", ""),
+        ("u", "get", ""),
+        ("_blank", "get", "send('b');"),
+    ] {
+        let site = site(format!(
+            "<html><body>{SEND}<form id=f action='/next' target={target} \
+             onsubmit=\"event.preventDefault(); {also} send('f')\">\
+             <button onclick=\"send('s')\">Go</button></form>\
+             <iframe name=u style='display:none'></iframe><iframe name=w src='/in'></iframe>\
+             <form id=s method={beacon} action='OTHER/log' target=w></form>\
+             <form id=b method=post action='/save' target=w></form></body></html>"
+        ));
+        let mode = mb_agent::ApproveMode::Ask;
+        let (template, _, _) = worker_logging(&serve_page(), mode, None);
+        let mut worker = Worker::new(template.options().clone());
+        worker.process(&Request::Navigate {
+            url: format!("{}/", site.base),
+        });
+        let boxes = worker.browser().element_boxes();
+        let go = boxes.into_iter().find(|e| e.rect.height > 10.0).unwrap();
+        let at = Some((
+            go.rect.x + 5.0,
+            go.rect.y + 5.0 + mb_page::chrome::CHROME_HEIGHT,
+        ));
+        for pressed in [false, true, false] {
+            worker.browser().human_frame(&WindowInput {
+                mouse_position: at,
+                left_mouse_pressed: pressed,
+                left_mouse_held: pressed,
+                ..WindowInput::default()
+            });
+        }
+        frames(&mut worker, 400, |_| false);
+        let seen: Vec<_> = site.seen.lock().unwrap().iter().skip(2).cloned().collect();
+        let told = page(&mut worker).contains("not sent \"POST");
+        if seen != ["GET 127.0.0.1 /next"] || told == also.is_empty() {
+            out += &format!("{target} {beacon} {also}: {seen:?} told={told}\n");
+        }
+    }
+    assert!(out.is_empty(), "\n{out}");
+}
