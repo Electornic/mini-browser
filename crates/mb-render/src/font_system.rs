@@ -10,15 +10,14 @@ use std::hash::{Hash, Hasher};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
-use cosmic_text::skrifa::outline::{DrawSettings, OutlinePen};
-use cosmic_text::skrifa::prelude::{LocationRef, Size};
-use cosmic_text::skrifa::{FontRef, MetadataProvider, Tag, raw::TableProvider};
+use cosmic_text::skrifa::{FontRef, Tag, raw::TableProvider};
 use cosmic_text::{
     FontSystem, SwashCache,
     fontdb::{Database, FaceInfo, ID, Language, Source, Stretch, Style, Weight},
 };
 use mb_style::css::{FontFace, FontFaceStyle};
 
+use crate::font_chars::draws_any;
 use crate::font_names::{self, BOLD, PAGE_WEIGHTS, weight_axis};
 pub use crate::font_names::{WantedFonts, want_fonts_into};
 
@@ -367,7 +366,7 @@ fn label(k: usize) -> String {
 
 /// Whether [`install_font_set`] can use the font file `data`.
 pub fn reads_font(data: &Arc<Vec<u8>>) -> bool {
-    font_in(data).is_some()
+    font_in(data).is_some() && draws_any(data)
 }
 
 /// The first font in a file, for a database. `fontdb` would read all of them
@@ -377,9 +376,6 @@ fn font_in(data: &Arc<Vec<u8>>) -> Option<FaceInfo> {
     let font = FontRef::from_index(data, 0).ok()?;
     let _drawable = (font.head().ok()?, font.maxp().ok()?, font.hhea().ok()?);
     font.cmap().ok()?;
-    if is_only_paint(&font) {
-        return None;
-    }
     let post = font.table_data(Tag::new(b"post"));
     let is_fixed_pitch = post.and_then(|post| post.read_at::<u32>(12).ok());
     Some(FaceInfo {
@@ -393,57 +389,6 @@ fn font_in(data: &Arc<Vec<u8>>) -> Option<FaceInfo> {
         stretch: Stretch::Normal,
         monospaced: is_fixed_pitch.is_some_and(|fixed| fixed != 0),
     })
-}
-
-/// Whether the characters of a font are drawn by the second kind of its `COLR`
-/// table alone, as in Google's Noto Color Emoji. swash knows the first kind,
-/// so they would be blank. Some have plain outlines too, and do without color.
-fn is_only_paint(font: &FontRef) -> bool {
-    let Ok(colr) = font.colr() else {
-        return false;
-    };
-    if colr.num_base_glyph_records() > 0 || font.sbix().is_ok() || font.cbdt().is_ok() {
-        return false;
-    }
-    let Some(Ok(painted)) = colr.base_glyph_list() else {
-        return false;
-    };
-    let painted = painted.base_glyph_paint_records();
-    painted.first().is_some_and(|first| {
-        let glyph = font.outline_glyphs().get(first.glyph_id().into());
-        let mut ink = Ink::default();
-        let settings = DrawSettings::unhinted(Size::unscaled(), LocationRef::default());
-        glyph.is_none_or(|glyph| glyph.draw(settings, &mut ink).is_err() || !ink.any)
-    })
-}
-
-/// Whether an outline has anything in it. A font may give a painted glyph a
-/// line with nothing beside it, which only says how big the glyph is.
-#[derive(Default)]
-struct Ink {
-    any: bool,
-    lines: usize,
-}
-
-impl OutlinePen for Ink {
-    fn move_to(&mut self, _: f32, _: f32) {
-        self.lines = 0;
-    }
-
-    fn line_to(&mut self, _: f32, _: f32) {
-        self.lines += 1;
-        self.any |= self.lines > 1;
-    }
-
-    fn quad_to(&mut self, _: f32, _: f32, _: f32, _: f32) {
-        self.any = true;
-    }
-
-    fn curve_to(&mut self, _: f32, _: f32, _: f32, _: f32, _: f32, _: f32) {
-        self.any = true;
-    }
-
-    fn close(&mut self) {}
 }
 
 /// The font that `local(name)` means: CSS goes by the full name of a font or
@@ -578,9 +523,6 @@ mod tests {
             painted[at + byte] = value;
         }
         assert!(!reads(painted.clone()));
-        // With glyphs of the first kind, and of that kind only.
-        painted[at + 3] = 1;
-        assert!(reads(painted.clone()));
         painted[at + 1] = 0;
         assert!(reads(painted));
         assert!(!reads(b"<html>".to_vec()) && !reads(Vec::new()));
