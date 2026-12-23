@@ -1093,6 +1093,20 @@ fn an_approval_that_could_not_go_out_is_not_said_to_have_run() {
     assert!(posts.iter().all(|p| !p.ends_with("/signup")), "{posts:?}");
 }
 
+fn type_and_go(worker: &mut Worker, value: &str) -> oneshot::Receiver<Reply> {
+    let shown = page(worker);
+    let line = shown.lines().find(|l| l.contains("textbox")).unwrap();
+    let request = Request::Type {
+        id: line[1..line.find(']').unwrap()].to_string(),
+        text: value.into(),
+        clear: false,
+        submit: false,
+    };
+    let typed = submit(worker, request).try_recv().unwrap();
+    assert!(text(typed).starts_with("ok"));
+    click(worker, "\"Go\"")
+}
+
 #[test]
 fn the_agents_own_submit_comes_before_an_autosave() {
     // `change` fires as the click leaves the field: the autosave (into a
@@ -1104,24 +1118,26 @@ fn the_agents_own_submit_comes_before_an_autosave() {
          <script>document.getElementById('n').addEventListener('change', function () {{ send('s'); }});\
          </script></body></html>"
     ));
-    let mut worker = open(&site, None, false);
-    let shown = page(&mut worker);
-    let line = shown.lines().find(|l| l.contains("textbox")).unwrap();
-    let request = Request::Type {
-        id: line[1..line.find(']').unwrap()].to_string(),
-        text: "kim".into(),
-        clear: false,
-        submit: false,
-    };
-    let typed = submit(&mut worker, request).try_recv().unwrap();
-    assert!(text(typed).starts_with("ok"));
-    let mut reply = click(&mut worker, "\"Go\"");
-    assert_eq!(card(&mut worker, &site), "POST /login");
-    worker.answer(Answer::Approve);
-    let said = text(reply.try_recv().unwrap());
-    assert!(said.starts_with("ok"), "{said}");
-    assert_eq!(site.posts(), ["POST 127.0.0.1 /login"]);
-    assert!(said.contains("/autosave"), "{said}");
+    for refused in [false, true] {
+        let mut worker = open(&site, None, false);
+        let mut reply = type_and_go(&mut worker, "kim");
+        assert_eq!(card(&mut worker, &site), "POST /login");
+        if refused {
+            // No card for it the next time — nor for the autosave: the
+            // submit is what became of the click.
+            worker.answer(Answer::Deny);
+            assert!(text(reply.try_recv().unwrap()).starts_with("approval_denied"));
+            let said = text(type_and_go(&mut worker, "lee").try_recv().unwrap());
+            assert!(said.starts_with("approval_denied"), "{said}");
+            assert_eq!(site.posts().len(), 1);
+            continue;
+        }
+        worker.answer(Answer::Approve);
+        let said = text(reply.try_recv().unwrap());
+        assert!(said.starts_with("ok"), "{said}");
+        assert_eq!(site.posts(), ["POST 127.0.0.1 /login"]);
+        assert!(said.contains("/autosave"), "{said}");
+    }
 }
 
 #[test]
@@ -1151,4 +1167,28 @@ fn the_status_does_not_say_not_sent_after_it_was() {
         assert_eq!(site.posts(), ["POST 127.0.0.1 /save"]);
         assert!(!status(&mut worker).contains("not sent"), "person {person}");
     }
+}
+
+#[test]
+fn a_page_that_sends_itself_on_as_it_opens_tells_the_person() {
+    // (`loaded` came after its scripts, over what they had to say.)
+    let site = site(format!(
+        "<html><body>{SEND}<p>Signing in</p><form id=g method=post action='OTHER/later'></form>\
+         <script>send('g');</script></body></html>"
+    ));
+    let (template, _, _) = worker_logging(&serve_page(), mb_agent::ApproveMode::Ask, None);
+    let mut worker = Worker::new(template.options().clone());
+    worker.browser().human_frame(&WindowInput {
+        focus_address_bar: true,
+        typed: format!("{}/", site.base),
+        enter_pressed: true,
+        ..WindowInput::default()
+    });
+    while worker.browser().state().current_url.is_none() {
+        frames(&mut worker, 20, |_| false);
+    }
+    frames(&mut worker, 300, |_| false);
+    let status = worker.browser().state().status_text.clone();
+    assert!(status.starts_with("not sent: POST"), "{status}");
+    assert!(page(&mut worker).contains("Signing in"));
 }

@@ -48,14 +48,15 @@ impl BrowserState {
         self.font_data = entry.font_data;
         self.font_set = None;
         self.sync_fonts();
+        // (Before its scripts: they may have something newer to say.)
+        self.status_text = entry.status_text;
+        self.status_color = entry.status_color;
         self.install_document_with_links(
             entry.document_html,
             entry.stylesheet,
             entry.link_sheets,
             entry.external_scripts,
         );
-        self.status_text = entry.status_text;
-        self.status_color = entry.status_color;
         self.scroll_offset = 0.0;
         self.address_bar_selected = false;
     }

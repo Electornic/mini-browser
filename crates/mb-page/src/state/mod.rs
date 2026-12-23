@@ -1088,26 +1088,30 @@ impl BrowserState {
             leaving.as_ref(),
             &action,
         );
+        let asks = match &self.asks_only {
+            Some(only) => only.contains(&policy::loggable(&action)),
+            None => true,
+        };
+        // As long as the call runs no card shows what is held: the page's own
+        // way on, whatever becomes of it, comes before what it sends into a
+        // frame (an autosave, as the agent's click leaves the field).
+        if self.can_ask
+            && (asks || decision != policy::PolicyDecision::Held)
+            && frame.is_none()
+            && !self.is_same_document_fragment(target)
+            && matches!(&self.held_navigation, Some(held) if held.frame.is_some())
+        {
+            self.drop_held();
+        }
         if decision == policy::PolicyDecision::Held {
-            let asks = match &self.asks_only {
-                Some(only) => only.contains(&policy::loggable(&action)),
-                None => true,
-            };
-            let asks = asks && self.can_ask;
             if let Some(held) = &self.held_navigation {
                 // (The same once more — a button that calls `submit()` and
                 // lets its default action run too — is that question.)
                 if held.action == action && held.request == *request && held.frame == frame {
                     return false;
                 }
-                // As long as the call runs no card shows the first one: the
-                // page's own way on comes before what it sends into a frame
-                // (an autosave, as the agent's click leaves the field).
-                if asks && held.frame.is_some() && frame.is_none() {
-                    self.drop_held();
-                }
             }
-            if !asks || self.held_navigation.is_some() {
+            if !self.can_ask || !asks || self.held_navigation.is_some() {
                 self.drop_unasked(&action);
                 return false;
             }
