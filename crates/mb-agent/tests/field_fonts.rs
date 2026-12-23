@@ -1,6 +1,6 @@
 // The font system is one for the process, so this is the only test in it.
 
-use mb_agent::{AgentBrowser, AgentConfig, ApproveMode};
+use mb_agent::{AgentBrowser, AgentConfig, ApproveMode, ObserveOptions};
 use std::io::{Read, Write};
 use std::sync::{Arc, Mutex};
 
@@ -19,7 +19,9 @@ fn a_screenshot_has_the_fonts_of_its_fields() {
         let page = "<html><head><style>\
             @font-face{font-family:A;src:url(a.ttf);unicode-range:U+FBEE5}\
             input{font:40px A;width:300px}</style></head>\
-            <body><input value='&#xfbee5;'></body></html>";
+            <body><input value='&#xfbee5;'><script>let n = 0;\
+            requestAnimationFrame(function f() {\
+              document.title = ++n; requestAnimationFrame(f); })</script></body></html>";
         for mut stream in server.incoming().flatten() {
             let mut request = [0; 2048];
             let n = stream.read(&mut request).unwrap_or(0);
@@ -46,7 +48,15 @@ fn a_screenshot_has_the_fonts_of_its_fields() {
         ..AgentConfig::default()
     });
     browser.navigate(&url).unwrap();
+    let frames = |browser: &mut AgentBrowser| {
+        let seen = browser.observe(&ObserveOptions::default());
+        seen.title.unwrap().parse::<u32>().unwrap()
+    };
+    let before = frames(&mut browser);
     let first = browser.screenshot();
     assert!(asked.lock().unwrap().contains(&"/a.ttf".to_string()));
+    let between = frames(&mut browser);
     assert!(first.pixels == browser.screenshot().pixels);
+    // It takes no frame of the page more than any other.
+    assert_eq!(between - before, frames(&mut browser) - between);
 }

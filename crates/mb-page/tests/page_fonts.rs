@@ -1047,6 +1047,14 @@ fn letters_that_are_joined_break_where_they_are_painted() {
     };
     assert!((0..200).any(inked));
     assert!(!(201..700).any(inked));
+    // From its second line on, the first paragraph of this one runs the other
+    // way, unlike the one after it.
+    let (site, ..) = serve(vec![
+        ("/", text_page(css, "A", &format!("abc {text}\u{2029}abc"))),
+        ("/a.ttf", file_of('\u{628}', 1)),
+        ("/b.ttf", file_of('\u{633}', 3)),
+    ]);
+    frame(&mut visit(&format!("{site}/"), false, true));
 }
 
 #[test]

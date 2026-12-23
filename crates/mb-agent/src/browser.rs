@@ -971,24 +971,6 @@ impl AgentBrowser {
 
     /// Render the page area as it looks now.
     pub fn screenshot(&mut self) -> Screenshot {
-        let mut pixels = self.pixels();
-        // A field's text is first measured when it is painted: only then is it
-        // known which files of the page's fonts it needs (docs/font-family.md
-        // 6a).
-        for _ in 0..MAX_FONT_ROUNDS {
-            if !self.state.needs_fonts() {
-                break;
-            }
-            pixels = self.pixels();
-        }
-        Screenshot {
-            width: self.config.viewport_width,
-            height: self.config.viewport_height,
-            pixels,
-        }
-    }
-
-    fn pixels(&mut self) -> Vec<u32> {
         let width = self.config.viewport_width;
         let chrome = CHROME_HEIGHT as usize;
         let window_height = self.config.viewport_height + chrome;
@@ -1009,7 +991,22 @@ impl AgentBrowser {
                 },
             )
         });
-        rasterize(&commands, width, window_height)[chrome * width..].to_vec()
+        let mut full = rasterize(&commands, width, window_height);
+        // A field's text is first measured when it is painted: only then is it
+        // known which files of the page's fonts it needs (docs/font-family.md
+        // 6a). The page runs no other frame for that: how many it ran must not
+        // depend on fonts.
+        for _ in 0..MAX_FONT_ROUNDS {
+            if !self.state.load_painted_fonts(width, window_height) {
+                break;
+            }
+            full = rasterize(&commands, width, window_height);
+        }
+        Screenshot {
+            width,
+            height: self.config.viewport_height,
+            pixels: full[chrome * width..].to_vec(),
+        }
     }
 
     // Shared action envelope: snapshot → act → settle → policy verdict →

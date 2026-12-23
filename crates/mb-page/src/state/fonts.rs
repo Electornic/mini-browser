@@ -169,9 +169,16 @@ impl BrowserState {
         stale && self.choose_fonts(true)
     }
 
+    /// Bring in the fonts that the text of the last frame turned out to need
+    /// when it was painted. `true`: they changed, and the same display list
+    /// looks different now.
+    pub fn load_painted_fonts(&mut self, viewport_width: usize, viewport_height: usize) -> bool {
+        self.needs_fonts() && self.load_added_fonts(viewport_width, viewport_height)
+    }
+
     /// Whether the next frame has fonts to ask for: some text is measured
     /// after this one looked, in a frame's document or when it is painted.
-    pub fn needs_fonts(&self) -> bool {
+    pub(super) fn needs_fonts(&self) -> bool {
         !hold(&self.font_loads.needed).is_subset(&self.font_loads.wanted)
     }
 

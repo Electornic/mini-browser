@@ -286,8 +286,6 @@ pub fn wrap_line_starts(
     let slot = crate::font_system::shared_font_system()?;
     let mut fs = hold(slot);
     key.fonts = fonts_key();
-    let written = text;
-    let text = &*one_paragraph(written);
     let mut starts = vec![0];
     let mut keep = true;
     // How much more than the text itself may be shaped.
@@ -295,7 +293,10 @@ pub fn wrap_line_starts(
     loop {
         // From the last line that is known to end where it should.
         let from = starts.pop().unwrap_or(0);
-        let runs = font_names::runs(&fs, family, font_weight, &text[from..]);
+        // What is shaped, not the whole text: how its first paragraph runs may
+        // change with where it begins, and its last one with where it ends.
+        let rest = one_paragraph(&text[from..]);
+        let runs = font_names::runs(&fs, family, font_weight, &rest);
         keep &= !runs.want();
         // Past the cut the text is not in the fonts its lines will be in.
         let end = runs.cut.map_or(text.len(), |cut| from + cut);
@@ -308,14 +309,14 @@ pub fn wrap_line_starts(
             if words_only {
                 buffer.set_wrap(cosmic_text::Wrap::Word);
             }
-            runs.set_text(&mut buffer, &text[from..end]);
+            runs.set_text(&mut buffer, &one_paragraph(&text[from..end]));
             font_names::rows(&mut buffer, |glyphs, _, _| {
                 // A line starts at its first glyph in text order (an RTL run's
                 // glyphs are stored visually); the spaces at a break belong to
                 // the line before (they hang). (`one_paragraph` may put a glyph
                 // inside a character.)
                 let glyphs = glyphs.iter().map(|g| from + g.start);
-                let Some(start) = glyphs.filter(|s| written.is_char_boundary(*s)).min() else {
+                let Some(start) = glyphs.filter(|s| text.is_char_boundary(*s)).min() else {
                     return;
                 };
                 if start > *starts.last().unwrap_or(&0) && start < text.len() {
@@ -326,9 +327,10 @@ pub fn wrap_line_starts(
         part(end, &mut starts, &mut fs);
         // A line is painted as a text of its own. One that begins within an
         // Arabic word may be in another font then, and has another width.
-        let anew = starts.iter().skip(known + 1).position(|start| {
-            runs.begins_anew(&fs, family, font_weight, &text[from..], start - from)
-        });
+        let anew = starts
+            .iter()
+            .skip(known + 1)
+            .position(|start| runs.begins_anew(&fs, family, font_weight, &rest, start - from));
         if let Some(line) = anew.map(|line| known + 1 + line)
             && let Some(left) = spare.checked_sub(text.len() - starts[line])
         {
