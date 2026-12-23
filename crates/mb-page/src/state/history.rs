@@ -36,6 +36,10 @@ impl BrowserState {
 
     pub(super) fn restore_entry(&mut self, entry: HistoryEntry) {
         self.address_input = entry.address_input;
+        // Not typed, for a load still on its way.
+        if let Some(pending) = &mut self.pending_navigation {
+            pending.bar = self.address_input.clone();
+        }
         let failed = entry.current_url.is_none() && is_error_document(&entry.document_html);
         self.failed_address = failed.then(|| self.address_input.clone());
         // Set the URL before install_document so the new JsRuntime's

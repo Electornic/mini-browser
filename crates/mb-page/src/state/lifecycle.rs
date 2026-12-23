@@ -169,7 +169,13 @@ impl BrowserState {
                 eprintln!("{error}");
                 // (A frame stays as it is.)
                 if !self.is_embedded() {
+                    // About the page the link is on; what is typed in the
+                    // bar stays there.
+                    let page = self.current_url.as_ref().map(|url| url.to_string());
+                    let bar = self.address_input.clone();
+                    self.address_input = page.unwrap_or_else(|| bar.clone());
                     self.show_error_page(error_title, &error);
+                    self.address_input = bar;
                 }
                 None
             }

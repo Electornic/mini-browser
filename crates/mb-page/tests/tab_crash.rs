@@ -286,6 +286,38 @@ fn type_while_a_load_fails(then: WindowInput) {
 }
 
 #[test]
+fn a_link_that_goes_nowhere_is_not_named_by_what_is_typed() {
+    let link = r#"<a href="intent://x/y" style="display:block;height:300px">go</a>"#;
+    let port = serve(link.into());
+    let url = format!("http://127.0.0.1:{port}/");
+    let mut shell = Shell::new("<p>first</p>");
+    shell.go(&url, |page| says(page, "intent"));
+    let focus = WindowInput {
+        focus_address_bar: true,
+        ..WindowInput::default()
+    };
+    shell.input(focus, &mut |_| {});
+    let typed = WindowInput {
+        typed: "http://other.test/".into(),
+        ..WindowInput::default()
+    };
+    shell.input(typed, &mut |_| {});
+    for held in [true, false] {
+        let button = WindowInput {
+            mouse_position: Some((300.0, 200.0)),
+            left_mouse_pressed: held,
+            left_mouse_held: held,
+            ..WindowInput::default()
+        };
+        shell.input(button, &mut |_| {});
+    }
+    assert!(says(shell.tabs.front(), "link failed"));
+    assert!(says(shell.tabs.front(), &url));
+    assert_eq!(shell.labels(), ["127.0.0.1"]);
+    assert_eq!(shell.tabs.front().address_input, "http://other.test/");
+}
+
+#[test]
 fn a_page_that_cannot_be_drawn_gives_way_to_an_error_page() {
     let mut shell = Shell::new("<p>fine</p>");
     let mut frames = 0;
@@ -353,6 +385,32 @@ fn a_title_that_cannot_be_drawn_gives_way_to_the_host() {
     assert!(!shell.drawn(&mut draw).crashed);
     assert!(!shell.drawn(&mut draw).crashed);
     assert_eq!(labels, ["a.test", "fine"]);
+}
+
+#[test]
+fn a_bad_title_behind_lets_go_of_no_button_in_front() {
+    let mut shell = Shell::new("<html><head><title>BOOM</title></head><p>x</p></html>");
+    shell.key(TabKey::New);
+    shell.show("<script>n = 0; document.addEventListener('click', () => n++)</script><p style='height:300px'>x</p>");
+    let press = WindowInput {
+        mouse_position: Some((300.0, 200.0)),
+        left_mouse_pressed: true,
+        left_mouse_held: true,
+        ..WindowInput::default()
+    };
+    let mut draw = |scene: &FrameScene| {
+        assert!(!strip_texts(scene).iter().any(|title| title == "BOOM"));
+    };
+    let shown = shell.input(press, &mut draw);
+    assert!(!shown.crashed);
+    let clicks = |shell: &mut Shell| shell.tabs.front_mut().js.execute("n").unwrap();
+    assert_eq!(clicks(&mut shell), "0");
+    let release = WindowInput {
+        mouse_position: Some((300.0, 200.0)),
+        ..WindowInput::default()
+    };
+    shell.input(release, &mut draw);
+    assert_eq!(clicks(&mut shell), "1");
 }
 
 #[test]

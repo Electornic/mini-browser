@@ -161,8 +161,9 @@ impl Tabs {
     ) -> Shown {
         self.check_titles(width);
         // The input was for the page that panicked, and part of it is done.
-        let rest = WindowInput {
+        let mut rest = WindowInput {
             mouse_position: input.mouse_position,
+            left_mouse_held: input.left_mouse_held,
             ..WindowInput::default()
         };
         let mut crashed = false;
@@ -200,6 +201,7 @@ impl Tabs {
             }
             // What the button is down on is gone.
             self.held_elsewhere |= input.left_mouse_held;
+            rest.left_mouse_held = false;
             // Twice in a row: the address itself may be what does it.
             self.crash(self.front, !crashed);
             crashed = true;
