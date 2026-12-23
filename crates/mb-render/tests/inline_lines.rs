@@ -1520,8 +1520,28 @@ fn a_flex_item_does_not_shrink_below_its_longest_word() {
             );
         }
     }
-    // Lines a `<br>` ends are one item of a flex box, and white space beside
-    // an element's edges is nothing between them and its first word.
+    // The texts React leaves side by side are items of their own.
+    for text in [
+        "Total <!-- -->3<!-- --> items",
+        "Total<br>Settings",
+        "Show <b>12</b> comments",
+    ] {
+        for item in ["div", "button", "span"] {
+            let html = format!(
+                "<div style=\"display: flex; width: 300px\"><{item} id=t style=\"display: flex; gap: 4px\">{text}</{item}><p id=u>{long}</p></div>"
+            );
+            let layout = lay_out(&html, "p { margin: 0; }");
+            let own = ["Total", "3", "items", "Settings", "Show", "12", "comments"];
+            let rows = texts(&layout);
+            let end = rows.iter().filter(|(text, _)| own.contains(&text.trim()));
+            let end = end.map(|(_, r)| right(*r)).fold(0.0, f32::max);
+            let next = rects(&layout, "u")[0].x;
+            assert!(end <= next + 0.01, "{html}: {end} {next}");
+        }
+    }
+    // The lines a `<br>` ends are apart in a link laid out on a line, and
+    // white space beside an element's edges is nothing between them and its
+    // first word.
     for (item, alone) in [
         (
             "<a style=\"display: flex\">Total<br>Settings</a>",
@@ -1792,9 +1812,53 @@ fn a_box_two_boxes_in_is_measured_once() {
             }
         }
     }
-    // A word that stays whole is one row, in a box narrower than it too.
-    let html = "<ul style=\"margin: 0; padding: 0; float: left\"><li style=\"position: relative; float: left\"><a>Menu</a><ul style=\"position: absolute; margin: 0; padding: 0\"><li id=t><a style=\"display: flex\"> <div>Internationalization</div> </a></li></ul></li></ul>";
+}
+
+#[test]
+fn a_narrow_menu_is_as_tall_as_its_rows() {
+    for menu in ["", "white-space: nowrap", "min-width: 120px"] {
+        for link in [
+            "",
+            "display: flex",
+            "display: block",
+            "display: inline-block; padding: 0 8px",
+            "position: relative",
+        ] {
+            for text in [
+                "Contact us now",
+                " Contact us now ",
+                "Internationalization",
+                "<i class=a>x</i>Internationalization",
+                " <div>Internationalization</div> ",
+            ] {
+                let html = format!(
+                    "<ul><li style=\"float: left; position: relative\"><a>Menu</a><ul style=\"position: absolute; {menu}\"><li id=t><a style=\"{link}\">{text}</a></li></ul></li></ul>"
+                );
+                let css =
+                    "ul { margin: 0; padding: 0; list-style: none; } .a { position: absolute; }";
+                let layout = lay_out(&html, css);
+                // (The badge is painted on the first row.)
+                let rows = painted_rows(&layout, "t") - u32::from(text.starts_with("<i"));
+                let height = rects(&layout, "t")[0].height;
+                assert!(close(height, rows as f32 * LINE), "{html}: {height} {rows}");
+                assert!(
+                    rows == 1 || text.contains("us now") && menu != "white-space: nowrap",
+                    "{html}"
+                );
+            }
+        }
+    }
+    let html = "<span style=\"position: relative; display: inline-block\">12<span id=t style=\"position: absolute; white-space: nowrap; left: 100%\">Tooltip text here</span></span>";
     assert_eq!(rects(&lay_out(html, ""), "t")[0].height, LINE);
+    // An inline box with a negative margin wraps where it is placed.
+    for width in (120..320).step_by(9) {
+        let html = format!(
+            "<div style=\"width: {width}px\"><a style=\"position: relative\"><i style=\"position: absolute\">x</i><span id=t style=\"display: inline-flex; margin-left: -20px\">The quick brown fox jumps over the lazy dog and runs away from here to there</span></a><p id=n>next</p></div>"
+        );
+        let layout = lay_out(&html, "");
+        let rows = painted_rows(&layout, "t") as f32;
+        assert!(rects(&layout, "n")[0].y + 0.01 >= rows * LINE, "{html}");
+    }
 }
 
 #[test]
@@ -1843,6 +1907,9 @@ fn columns_keep_their_shares_where_the_words_fit() {
         ),
     );
     assert!(b > 15.0 && c > 123.0 && c < 124.0, "{b} {c}");
+    // One of two such cells takes nothing the other needs.
+    let html = "<div style=\"width: 320px\"><table><tr><td colspan=2><img style=\"width: 300px; height: 40px\"></td><td colspan=2><p id=a>Compatibility and more words here</p></td></tr></table></div>";
+    assert!(rects(&lay_out(html, css), "a")[0].width > 123.0);
     // A cell over two columns has its word on one line, too.
     let html = "<div style=\"width: 280px\"><table><tr><td>Documentation and setup guide</td><td colspan=2>Contact us</td></tr></table></div>";
     let rows = texts(&lay_out(html, css));

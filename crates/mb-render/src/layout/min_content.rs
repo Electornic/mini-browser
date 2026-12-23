@@ -7,9 +7,9 @@
 //! grid's columns, a table's) but not too large.
 
 use super::inline::{
-    BlockChild, SizeKind, group_block_children, is_forced_break, is_inline_node, is_replaced,
-    is_splittable_inline, max_content_width_of_lines, measure_inline_text, memoized_size,
-    text_never_wraps, uses_inline_flow,
+    BlockChild, SizeKind, group_block_children, is_forced_break, is_inline_block, is_inline_node,
+    is_replaced, is_splittable_inline, max_content_width_of_lines, measure_inline_text,
+    memoized_size, text_never_wraps, uses_inline_flow,
 };
 use super::{
     Rect, clamp_width, collapsed_text, content_width_value, edge_sizes, has_float, has_percent,
@@ -104,26 +104,15 @@ fn compute_content_min(node: &StyledNode) -> f32 {
         return lines_min(std::slice::from_ref(node), 0.0, 0.0);
     }
     if super::flex::is_flex_container(node) {
-        // The texts next to each other are one item, with the `<br>`s between
-        // them (css-flexbox §4).
-        let is_text = |child: &StyledNode| {
-            matches!(child.node_type, NodeType::Text(_)) || is_forced_break(child)
-        };
         let items = node
             .children
-            .chunk_by(|a, b| is_text(a) && is_text(b))
-            .filter(|item| {
-                item.iter().any(|child| {
-                    !is_display_none(child)
-                        && !is_out_of_flow(child)
-                        && !is_layout_whitespace_text(child)
-                        && !is_forced_break(child)
-                })
+            .iter()
+            .filter(|child| {
+                !is_display_none(child)
+                    && !is_out_of_flow(child)
+                    && !is_layout_whitespace_text(child)
             })
-            .map(|item| match item {
-                [child] => outer_min(child),
-                texts => lines_min(texts, 0.0, 0.0),
-            });
+            .map(outer_min);
         if super::flex::is_column_flex(node) || super::flex::wraps(node) {
             return items.fold(0.0, f32::max);
         }
@@ -151,8 +140,28 @@ fn compute_content_min(node: &StyledNode) -> f32 {
         .fold(0.0, f32::max)
 }
 
+/// The min-content width of what is in an `<a>` or `<span>` with `display:
+/// flex` on a line. That is laid out as an inline: its children side by side
+/// whatever the direction, up to a `<br>`. `None` for anything else.
+pub(super) fn flex_on_a_line_min(node: &StyledNode) -> Option<f32> {
+    if !super::flex::is_flex_container(node) || !is_inline_node(node) || is_inline_block(node) {
+        return None;
+    }
+    let lines = node.children.split(is_forced_break);
+    Some(
+        lines
+            .map(|line| line.iter().map(outer_min).sum())
+            .fold(0.0, f32::max),
+    )
+}
+
 /// `node`'s min-content width around its margins, as one box.
 fn outer_min(node: &StyledNode) -> f32 {
+    outer_min_of(node, content_min)
+}
+
+/// [`outer_min`] with its content measured by `content_min`.
+fn outer_min_of(node: &StyledNode, content_min: impl Fn(&StyledNode) -> f32) -> f32 {
     if is_display_none(node) || is_out_of_flow(node) || is_layout_whitespace_text(node) {
         return 0.0;
     }
@@ -208,6 +217,8 @@ pub(super) fn lines_min(children: &[StyledNode], before: f32, after: f32) -> f32
             text_min(child, raw, before, after)
         } else if has_float(child) {
             outer_min(child)
+        } else if let Some(content) = flex_on_a_line_min(child) {
+            before + outer_min_of(child, |_| content) + after
         } else if super::line_flow::flows_through(child, 0.0) {
             if text_never_wraps(child) {
                 before + max_content_width_of_lines(std::slice::from_ref(child), 0.0) + after

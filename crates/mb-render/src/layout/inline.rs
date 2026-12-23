@@ -1114,10 +1114,10 @@ fn natural_children_width(node: &StyledNode, available_width: f32) -> f32 {
     lines.width() + super::table::column_gaps(node)
 }
 
-/// The room `node` has in `width`: what its negative margins take off its
-/// outer width is room for its content.
+/// The room `node` has in `width` where its width is looked for: what its
+/// negative margins take off its outer width is room for its content.
 fn room_with_margins(node: &StyledNode, width: f32) -> f32 {
-    if matches!(node.node_type, NodeType::Text(_)) {
+    if !in_intrinsic_probe() || matches!(node.node_type, NodeType::Text(_)) {
         return width;
     }
     let margin = edge_sizes(node, "margin", 0.0);
@@ -1698,7 +1698,9 @@ fn content_size(node: &StyledNode, parent_width: f32, in_lines: bool) -> (f32, f
             let text = collapsed_text(node, text);
             let width = match declared_width {
                 Some(width) => width,
-                None => measure_inline_text(node, &text).min(parent_width),
+                None => {
+                    measure_inline_text(node, &text).min(width_of_its_words(node, parent_width))
+                }
             };
             let height = match declared_height {
                 Some(height) => height,
@@ -1815,9 +1817,26 @@ fn takes_inline_space(child: &StyledNode) -> bool {
     !is_display_none(child) && !is_out_of_flow(child)
 }
 
+/// Whether the words of a text that wraps stick out of a narrower box.
+fn words_stay_whole(node: &StyledNode) -> bool {
+    super::line_flow::stay_whole(node)
+        && super::line_flow::collapsible_text(node)
+        && !text_never_wraps(node)
+}
+
+/// The width a text wraps in as one box with `room` for it.
+fn width_of_its_words(node: &StyledNode, room: f32) -> f32 {
+    if words_stay_whole(node) {
+        room.max(super::min_content::content_min(node))
+    } else {
+        room
+    }
+}
+
 pub(super) fn inline_text_line_count(node: &StyledNode, text: &str, wrap_width: f32) -> u32 {
-    if super::line_flow::stay_whole(node) && super::line_flow::collapsible_text(node) {
-        return super::line_flow::wrap_starts(node, text, wrap_width.max(0.0), true).len() as u32;
+    if words_stay_whole(node) {
+        let room = width_of_its_words(node, wrap_width.max(0.0));
+        return super::line_flow::wrap_starts(node, text, room, true).len() as u32;
     }
     let wrap = (!text_never_wraps(node)).then_some(wrap_width);
     text_line_count(node, text, wrap)

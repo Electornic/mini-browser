@@ -442,7 +442,8 @@ fn keep_floors(widths: &mut [f32], floors: &[f32]) -> bool {
 
 /// Widens the columns that a cell spans where they are narrower together
 /// than its longest word, with what the others have above their `floors`:
-/// first those that are narrower than `wanted`, by how much.
+/// first those that are narrower than `wanted`, by how much. Not where that
+/// would leave another such cell too narrow.
 fn widen_for_spans(
     widths: &mut [f32],
     floors: &[f32],
@@ -450,36 +451,46 @@ fn widen_for_spans(
     row_cells: &[Vec<&StyledNode>],
     spacing: f32,
 ) {
-    let mut floors = floors.to_vec();
+    let mut spans = Vec::new();
     for cells in row_cells {
         let mut start = 0usize;
         for cell in cells {
             let span = cell_colspan(cell).min(widths.len().saturating_sub(start));
-            let columns = start..start + span;
+            if span > 1 && span < widths.len() {
+                let inner = (span - 1) as f32 * spacing;
+                let needed = with_intrinsic_probe(true, || word_width(cell)) - inner;
+                spans.push((start..start + span, needed));
+            }
             start += span.max(1);
-            if span < 2 || span == widths.len() {
-                continue;
-            }
-            let room = widths[columns.clone()].iter().sum::<f32>() + (span - 1) as f32 * spacing;
-            let missing = with_intrinsic_probe(true, || word_width(cell)) - room;
-            if missing <= 0.0 {
-                continue;
-            }
-            let more = |i: usize| (wanted[i] - widths[i]).max(0.0);
-            let all_more: f32 = columns.clone().map(more).sum();
-            let first = missing.min(all_more);
-            let mut widened = floors.clone();
-            for i in columns {
-                let share = if all_more > 0.0 {
-                    first * more(i) / all_more
-                } else {
-                    0.0
-                };
-                widened[i] = widths[i] + share + (missing - first) / span as f32;
-            }
-            if keep_floors(widths, &widened) {
-                floors = widened;
-            }
+        }
+    }
+    let mut floors = floors.to_vec();
+    for (columns, needed) in &spans {
+        let missing = needed - widths[columns.clone()].iter().sum::<f32>();
+        if missing <= 0.0 {
+            continue;
+        }
+        let more = |i: usize| (wanted[i] - widths[i]).max(0.0);
+        let all_more: f32 = columns.clone().map(more).sum();
+        let first = missing.min(all_more);
+        let mut widened = floors.clone();
+        for i in columns.clone() {
+            let share = if all_more > 0.0 {
+                first * more(i) / all_more
+            } else {
+                0.0
+            };
+            widened[i] = widths[i] + share + (missing - first) / columns.len() as f32;
+        }
+        let mut result = widths.to_vec();
+        let fits = keep_floors(&mut result, &widened)
+            && spans.iter().all(|(other, needed)| {
+                let of = |widths: &[f32]| widths[other.clone()].iter().sum::<f32>();
+                of(&result) + 0.01 >= needed.min(of(widths))
+            });
+        if fits {
+            widths.copy_from_slice(&result);
+            floors = widened;
         }
     }
 }
@@ -546,7 +557,8 @@ fn flex_min_width(node: &StyledNode) -> f32 {
         return 0.0;
     }
     let content = if super::flex::is_flex_container(node) {
-        super::min_content::content_min(node)
+        super::min_content::flex_on_a_line_min(node)
+            .unwrap_or_else(|| super::min_content::content_min(node))
     } else {
         let has_width = |node| content_width_value(node, "width", 0.0).is_some();
         let children = node.children.iter().filter(|child| !has_width(child));
