@@ -116,6 +116,13 @@ pub(super) fn layout_grid_children<'a>(
                 spanning.push((over, w));
                 continue;
             }
+            // As narrow as its words let it where the column is.
+            let known = || super::min_content::lines_min_is_known(std::slice::from_ref(child));
+            let w = if fits_min_content(&column_tracks[area.col_start]) && known() {
+                w.min(super::min_content::outer_min(child))
+            } else {
+                w
+            };
             if w > natural_max_per_col[area.col_start] {
                 natural_max_per_col[area.col_start] = w;
             }
@@ -164,12 +171,28 @@ pub(super) fn layout_grid_children<'a>(
         .collect();
     // A column with an `auto` minimum, like a plain `fr` one (`minmax(auto,
     // 1fr)`), is no narrower than what is in it alone needs.
-    let least = |column: usize| {
+    let widest = |column: usize, width: &dyn Fn(&StyledNode) -> f32| {
         cell_assignments
             .iter()
             .filter(|(area, _, _)| (area.col_start, area.col_end) == (column, column + 1))
-            .map(|&(_, _, child)| super::min_content::automatic_outer_min(child, content_width))
+            .map(|&(_, _, child)| width(child))
             .fold(0.0, f32::max)
+    };
+    let least = |column: usize| {
+        widest(column, &|child| {
+            super::min_content::automatic_outer_min(child, content_width)
+        })
+    };
+    // As wide as its longest word, where that is known of all that starts in
+    // it.
+    let words = |column: usize| widest(column, &super::min_content::outer_min);
+    let known = |column: usize| {
+        cell_assignments
+            .iter()
+            .filter(|(area, _, _)| area.col_start == column)
+            .all(|&(_, _, child)| {
+                super::min_content::lines_min_is_known(std::slice::from_ref(child))
+            })
     };
     let column_template: Vec<TrackSize> = column_tracks
         .iter()
@@ -188,6 +211,9 @@ pub(super) fn layout_grid_children<'a>(
                     _ => least(column),
                 };
                 TrackSize::MinMax(TrackBreadth::Length(least, Unit::Px), max)
+            }
+            TrackSize::MinMax(TrackBreadth::MinContent, max) if known(column) => {
+                TrackSize::MinMax(TrackBreadth::Length(words(column), Unit::Px), max)
             }
             TrackSize::FitContent(_) => {
                 let natural = natural_max_per_col[column];
@@ -212,15 +238,7 @@ pub(super) fn layout_grid_children<'a>(
             // room, and give way down to their longest words (css-grid
             // §12.4–12.6). One with content that nothing here knows the
             // least width of stays.
-            let floors = |column: usize| {
-                let known = cell_assignments
-                    .iter()
-                    .filter(|(area, _, _)| area.col_start == column)
-                    .all(|&(_, _, child)| {
-                        super::min_content::lines_min_is_known(std::slice::from_ref(child))
-                    });
-                known.then(|| least(column))
-            };
+            let floors = |column: usize| known(column).then(|| least(column));
             auto_columns_give_way(
                 &column_template,
                 &column_axis.calcs,
@@ -966,12 +984,15 @@ impl Columns {
 
     /// The least width of the columns together: each as wide as its items
     /// need, or as its px say. `needs` is an item's min-content width around
-    /// its margins, `automatic` what it keeps of that by itself (§6.6).
+    /// its margins, `wants` its max-content one, `automatic` what it keeps of
+    /// that by itself (§6.6). A percentage is of the width this helps to
+    /// find: it counts as `auto` (§7.2.1).
     pub(super) fn min_width_for(
         &self,
         items: &[(std::ops::Range<usize>, &StyledNode)],
         gap: f32,
         needs: impl Fn(&StyledNode) -> f32,
+        wants: impl Fn(&StyledNode) -> f32,
         automatic: impl Fn(&StyledNode) -> f32,
     ) -> f32 {
         let of = |index: usize, width: &dyn Fn(&StyledNode) -> f32| {
@@ -982,14 +1003,14 @@ impl Columns {
         };
         let least = |index: usize, min: TrackBreadth| match min {
             TrackBreadth::Length(px, Unit::Px) => px,
-            TrackBreadth::Length(..) | TrackBreadth::Calc(_) => 0.0,
-            TrackBreadth::Auto | TrackBreadth::Fraction(_) => of(index, &automatic),
-            TrackBreadth::MinContent | TrackBreadth::MaxContent => of(index, &needs),
+            TrackBreadth::MinContent => of(index, &needs),
+            TrackBreadth::MaxContent => of(index, &wants),
+            _ => of(index, &automatic),
         };
         let columns: Vec<f32> = (0..self.0.len().max(1))
             .map(|index| match self.0.get(index) {
-                Some(TrackSize::Length(px, unit)) => least(index, TrackBreadth::Length(*px, *unit)),
-                Some(TrackSize::Calc(_)) => 0.0,
+                Some(TrackSize::Length(px, Unit::Px)) => *px,
+                Some(TrackSize::MaxContent) => of(index, &wants),
                 Some(TrackSize::MinMax(TrackBreadth::Auto, TrackBreadth::Length(px, Unit::Px))) => {
                     least(index, TrackBreadth::Auto).min(*px)
                 }
@@ -1455,6 +1476,15 @@ fn sizes_to_content(track: &TrackSize) -> bool {
         TrackSize::FitContent(_) => true,
         TrackSize::Length(_, _) | TrackSize::Fraction(_) | TrackSize::Calc(_) => false,
     }
+}
+
+/// Whether the content of a column makes it only as wide as its longest word:
+/// `min-content`, also as the maximum of a `minmax()`.
+fn fits_min_content(track: &TrackSize) -> bool {
+    matches!(
+        track,
+        TrackSize::MinContent | TrackSize::MinMax(_, TrackBreadth::MinContent)
+    )
 }
 
 /// A flexible track's `fr` weight (`1fr`, `minmax(<min>, 2fr)`), `None`

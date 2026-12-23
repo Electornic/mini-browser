@@ -4,7 +4,7 @@
 //! break — it says how tall that is, not how wide.
 //!
 //! What isn't known counts for nothing, so an answer may be too small (a
-//! grid's `%` columns) but not too large.
+//! picture that says no size) but not too large.
 
 use super::inline::{
     BlockChild, SizeKind, group_block_children, is_forced_break, is_inline_block, is_inline_node,
@@ -287,7 +287,8 @@ fn compute_content_min(node: &StyledNode) -> f32 {
         let columns = super::grid::Columns::of(node);
         let gap = super::flex::gap_px(node, "column-gap", None);
         let automatic = |item: &StyledNode| automatic_outer_min(item, 0.0);
-        return columns.min_width_for(&items, gap, outer_min, automatic) + columns.gaps(gap);
+        let width = columns.min_width_for(&items, gap, outer_min, outer_max, automatic);
+        return width + columns.gaps(gap);
     }
     // The first word is that far in.
     let mut indent = super::block::text_indent(node, 0.0).max(0.0);
@@ -325,8 +326,16 @@ pub(super) fn flex_on_a_line_min(node: &StyledNode) -> Option<f32> {
 }
 
 /// `node`'s min-content width around its margins, as one box.
-fn outer_min(node: &StyledNode) -> f32 {
+pub(super) fn outer_min(node: &StyledNode) -> f32 {
     outer_min_of(node, content_min).max(0.0)
+}
+
+/// `node`'s max-content width around its margins, as one box.
+fn outer_max(node: &StyledNode) -> f32 {
+    let content = |node: &StyledNode| {
+        super::inline::inline_block_shrink_to_fit_width(node, super::MAX_CONTENT_WIDTH)
+    };
+    outer_min_of(node, content).max(outer_min(node))
 }
 
 /// [`outer_min`] with its content measured by `content_min`, below 0 where

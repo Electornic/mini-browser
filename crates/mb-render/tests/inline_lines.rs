@@ -2265,6 +2265,18 @@ fn no_cell_runs_over_the_next() {
             format!(
                 "<td><div style=\"display: grid; grid-template-columns: 1fr 1fr; gap: 8px\"><a>Internationalization</a><a>Documentation</a></div></td><td><a>{fox}</a></td>"
             ),
+            format!(
+                "<td><div style=\"display: grid; grid-template-columns: max-content 1fr; gap: 8px\"><a>Order number</a><a>Shipped today</a></div></td><td><a>{fox}</a></td>"
+            ),
+            format!(
+                "<td><div style=\"display: grid; grid-template-columns: min-content 1fr; gap: 8px\"><a>Order number</a><a>Shipped today</a></div></td><td><a>{fox}</a></td>"
+            ),
+            format!(
+                "<td><div style=\"display: grid; grid-template-columns: minmax(min-content, max-content) 1fr; gap: 8px\"><a>Order number</a><a>Shipped today</a></div></td><td><a>{fox}</a></td>"
+            ),
+            format!(
+                "<td><div style=\"display: grid; grid-template-columns: 50% 50%\"><a>Order number</a><a>Shipped today</a></div></td><td><a>{fox}</a></td>"
+            ),
         ] {
             for width in [320, 390, 700] {
                 let html = format!(
