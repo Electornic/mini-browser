@@ -16,7 +16,7 @@ use crate::{
 
 use super::{
     Affine, CornerRadii, DisplayCommand, GradientCommand, ImageCommand, ResolvedStop,
-    RoundedBorderCommand, ShadowCommand, TextCommand,
+    RoundedBorderCommand, ShadowCommand, TextCommand, raster::half_leading,
 };
 
 /// Side data the paint walk needs to resolve `background-image: url(...)`
@@ -1532,7 +1532,7 @@ fn text_lines(layout_box: &LayoutBox, node: &crate::style::StyledNode, text: &st
     };
     TextLines {
         font_size,
-        leading: ((row_box - font_size) / 2.0).max(0.0),
+        leading: half_leading(row_box, font_size),
         wrap_width,
         line_height,
     }
@@ -1597,7 +1597,7 @@ pub fn field_text_origin(content: Rect, glyph_size: f32, is_textarea: bool) -> (
     } else {
         (
             content.x,
-            content.y + ((content.height - glyph_size) / 2.0).max(0.0),
+            content.y + half_leading(content.height, glyph_size),
         )
     }
 }
@@ -1828,7 +1828,7 @@ fn button_label_commands(
     vec![DisplayCommand::Text(TextCommand {
         text: label.to_string(),
         x: content.x + ((content.width - width) / 2.0).max(0.0),
-        y: content.y + ((content.height - glyph_size) / 2.0).max(0.0),
+        y: content.y + half_leading(content.height, glyph_size),
         color: apply_alpha(text_color(node), alpha),
         font_size: glyph_size,
         wrap_width: None,

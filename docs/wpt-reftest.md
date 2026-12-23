@@ -1,6 +1,6 @@
 # WPT reftest 러너 — 화면이 맞게 그려졌나를 숫자로
 
-> 상태: **0단계(엔진 수리)·1단계(러너)·출발선 완료(2026-12-19, 라벨 `wpt-base`)**. 기대 결과의 현재 라벨은 **`iframe-10`**(64.7% — 아래 "iframe 의 크기"). 근거는 메인 세션의 조사(2026-12-19, "화면 완성도 테스트 방안")와 그 시험 러너 — 테스트는 새로 쓰지 않고 [WPT](https://github.com/web-platform-tests/wpt) reftest 를 가져다 쓰고, 우리는 돌리는 작은 러너만 만든다(Servo·Ladybird·Blitz 와 같은 길).
+> 상태: **0단계(엔진 수리)·1단계(러너)·출발선 완료(2026-12-19, 라벨 `wpt-base`)**. 기대 결과의 현재 라벨은 **`font-baseline`**(64.7% — 아래 "글자 0.1em"). 근거는 메인 세션의 조사(2026-12-19, "화면 완성도 테스트 방안")와 그 시험 러너 — 테스트는 새로 쓰지 않고 [WPT](https://github.com/web-platform-tests/wpt) reftest 를 가져다 쓰고, 우리는 돌리는 작은 러너만 만든다(Servo·Ladybird·Blitz 와 같은 길).
 
 ## 왜
 
@@ -377,6 +377,10 @@ scripts/wpt-canvas.sh update <라벨>      # → scripts/wpt-canvas-expectations
 새로 통과 11(`flexbox-basic-iframe-*` 2, `*-replaced-height-004`·`005`·`007` 9), 새로 깨짐 0.
 
 캔버스가 들어온 main(1,211)에 합친 뒤(`iframe-9`): **1,222**, 새로 깨짐 0. float·표 칸이 들어온 main(1,305)에 합친 뒤(`iframe-10`): **1,316**, 새로 깨짐 0.
+
+## 글자 0.1em — `font-baseline` (2026-12-23, 클라우드 리눅스)
+
+모든 글자가 0.1em(줄 높이가 1보다 작으면 더) 낮던 것을 고쳤다([font-family.md](font-family.md) 2단계). **1,315**, 새로 깨짐 1: `flexbox-baseline-single-item-001a` 는 클라우드의 글꼴 덕에 우연히 통과하던 것이고 맥에서는 전부터 실패했다. 시험과 정답의 글자가 같이 올라가서 여기서는 숫자가 안 오른다. 글꼴 이름을 켜는 4단계에서 드러난다(−19 가 +28 이 되는 데 드는 두 고침 중 하나).
 
 ## 못 한 것·알아 둘 것
 

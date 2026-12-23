@@ -92,8 +92,8 @@ fn wrapped_text_rows_follow_line_height() {
     // Compat round 7 3g: one box — one command — per row, each as wide
     // as its text (within the 120px line).
     assert!(t.wrap_width.is_some_and(|w| w <= 120.0), "{t:?}");
-    // (24 − 17) / 2: the first line box's half-leading, not the box's.
-    assert!((t.y - 3.5).abs() < 0.01, "first row y {}", t.y);
+    // (24 − 17 × 1.2) / 2: the first line box's half-leading, not the box's.
+    assert!((t.y - 1.8).abs() < 0.01, "first row y {}", t.y);
     let ys: Vec<f32> = texts(&commands).iter().map(|t| t.y).collect();
     assert!(ys.len() >= 3, "{ys:?}");
     assert!(
@@ -123,7 +123,29 @@ fn single_row_text_keeps_its_half_leading() {
         400.0,
     );
     let t = text(&commands, "Hi");
-    assert!((t.y - 10.0).abs() < 0.01, "y {}", t.y);
+    assert!((t.y - 8.0).abs() < 0.01, "y {}", t.y);
+}
+
+/// The glyphs' em box sits in the middle of the line, also of one shorter
+/// than they are.
+#[test]
+fn glyphs_are_centred_in_their_line_field_and_button() {
+    let css = "body { margin: 0; } p, input { display: block; width: 90px; margin: 30px 0 0;\
+        border: 0; padding: 0; font-size: 20px; background: white; }";
+    let glyph = '\u{fbee6}';
+    for height in [40, 20, 10, 0] {
+        // The box is an em tall and stands on the baseline, 0.8em down the
+        // em box: 4px higher than that.
+        let top = 30 + height / 2 - 10 - 4;
+        for page in [
+            format!("<p style='line-height: {height}px'>{glyph}"),
+            format!("<input style='height: {height}px' value='{glyph}'>"),
+            format!("<input type=button style='height: {height}px' value='{glyph}'>"),
+        ] {
+            let commands = display_list(&format!("<html><body>{page}</body></html>"), css, 100.0);
+            assert_eq!(ink_rows(&commands, 100, 100), [(top, top + 19)], "{page}");
+        }
+    }
 }
 
 #[test]

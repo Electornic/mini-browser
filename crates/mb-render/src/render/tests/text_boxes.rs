@@ -115,8 +115,8 @@ fn paints_text_nodes_with_inherited_style() {
             x: 0.0,
             // Paint y = content_y (12, from <p> UA margin-top) + half-leading.
             // With Phase 6.B normal line-height = 1.2× the line box is 21.6
-            // for an 18px font; half-leading = (21.6 - 18) / 2 = 1.8 → y = 13.8.
-            y: 13.8,
+            // for an 18px font, as tall as the glyph row: no half-leading.
+            y: 12.0,
             color: Color {
                 r: 0,
                 g: 255,

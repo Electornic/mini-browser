@@ -46,6 +46,7 @@
 
 ### Font System
 - `font_system::shared_font_system()` 가 `None` 이면 unit test 환경 — `font_size * 0.75` fallback 으로 토이 측정.
+- **`TextCommand::y` 는 글자 상자가 아니라 글자 줄의 위다.** 글자 줄은 CSS 줄 높이와 상관없이 글자 크기의 1.2배고 cosmic-text 가 글자를 그 가운데에 놓는다. 상자 가운데에 한 줄을 놓을 때는 `half_leading(상자 높이, 글자 크기)` 을 쓴다 — 줄이 글자보다 낮으면 음수이고, 0 에서 자르면 글자가 내려온다. 글자 크기만 한 네모(캐럿)를 같은 줄에 놓을 때는 `em_box_inset` 을 더한다.
 - `install_fonts()` 가 SwashCache 도 같이 재생성 — 글리프 캐시 키가 FontSystem 의 font id 에 의존하므로.
 - **페이지 글꼴은 그 페이지의 첫 배치보다 한 프레임 늦게 설치된다**(`sync_fonts` 는 프레임을 시작할 때, 문서는 프레임 안에서 내려앉음). 뷰 캐시 열쇠에 글꼴이 없어 첫 배치가 그대로 남는다. 지금은 웹 글꼴이 이름으로는 안 쓰이고, 기본 글꼴에 없는 글자나 굵기일 때와 파일의 안쪽 이름이 cosmic-text 의 기본·대체 이름("Open Sans"·"Noto Sans Mono" 등)일 때만 쓰여 잘 안 보인다 — 뒤의 경우는 그 페이지 글자가 전부 바뀐다. 글꼴 이름을 켜기 전에 고칠 것([font-family.md](../font-family.md)).
 

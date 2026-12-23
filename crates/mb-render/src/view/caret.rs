@@ -123,10 +123,9 @@ fn field_caret_local(layout_root: &layout::LayoutBox, node: NodeId) -> Option<la
     let (x, y) = text_end(&field.value, field.font_size, field.is_textarea);
     Some(layout::Rect {
         x: field.origin.0 + x,
-        // The chrome caret bleeds 1px above and below the glyph row to
-        // give the bar a slightly thicker visual footprint; mirror that
-        // here so the page input caret reads the same.
-        y: field.origin.1 + y - 1.0,
+        // One font size tall in the middle of the glyph row, and 1px more
+        // above and below, as the chrome caret has.
+        y: field.origin.1 + y + render::raster::em_box_inset(field.font_size) - 1.0,
         width: 1.0,
         height: field.font_size + 2.0,
     })
