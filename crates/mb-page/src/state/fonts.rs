@@ -184,7 +184,7 @@ impl BrowserState {
             return None;
         }
         let view = self.build_or_reuse_view(viewport_width, viewport_height, false);
-        self.lay_out_frames();
+        self.lay_out_frames(input);
         let scene = self.scene(viewport_width, &view, input);
         Some(scene.into_commands())
     }

@@ -31,8 +31,28 @@ fn a_screenshot_has_the_fonts_of_its_fields() {
             let n = stream.read(&mut request).unwrap_or(0);
             let head = String::from_utf8_lossy(&request[..n]).to_string();
             let path = head.split_whitespace().nth(1).unwrap_or("/").to_string();
+            // A field in the page, a link in a frame or in a frame of that.
+            let framed = |font: &str, inner: &str| {
+                format!(
+                    "<html><head><style>input{{font:40px A;width:100px}}\
+                     @font-face{{font-family:A;src:url({font});unicode-range:U+FBEE5}}</style>\
+                     </head><body><input value='&#xfbee5;'><br>\
+                     <iframe width=300 height=100 src='{inner}'></iframe></body></html>"
+                )
+            };
+            let (one, two) = (framed("c.ttf", "/link"), framed("d.ttf", "/nest"));
             let (kind, body) = match path.as_str() {
-                "/a.ttf" | "/b.ttf" => ("font/ttf", FONT),
+                "/one" => ("text/html", one.as_bytes()),
+                "/two" => ("text/html", two.as_bytes()),
+                "/nest" => (
+                    "text/html",
+                    &b"<iframe width=200 height=60 src='/link'>"[..],
+                ),
+                "/link" => (
+                    "text/html",
+                    &b"<style>a:hover{background:yellow}</style><a href='/x'>some link</a>"[..],
+                ),
+                "/a.ttf" | "/b.ttf" | "/c.ttf" | "/d.ttf" => ("font/ttf", FONT),
                 "/b" => ("text/html", other.as_bytes()),
                 _ => ("text/html", page.as_bytes()),
             };
@@ -81,4 +101,26 @@ fn a_screenshot_has_the_fonts_of_its_fields() {
     let first = browser.screenshot();
     assert_eq!(*asked.lock().unwrap(), ["/b.ttf"]);
     assert!(first.pixels == browser.screenshot().pixels);
+
+    // The pointer stays where it is, in a frame too.
+    for (path, font) in [("one", "/c.ttf"), ("two", "/d.ttf")] {
+        browser.navigate(&format!("{url}{path}")).unwrap();
+        browser.settle();
+        let seen = browser.observe(&ObserveOptions::default());
+        let mut links = seen.all_elements();
+        let link = links.find(|e| format!("{e:?}").contains("some link"));
+        browser.hover(link.unwrap().id).unwrap();
+        asked.lock().unwrap().clear();
+        let first = browser.screenshot();
+        assert_eq!(*asked.lock().unwrap(), [font]);
+        assert!(
+            first
+                .pixels
+                .iter()
+                .any(|pixel| pixel & 0xffffff == 0xffff00)
+        );
+        for _ in 0..3 {
+            assert!(first.pixels == browser.screenshot().pixels, "{path}");
+        }
+    }
 }

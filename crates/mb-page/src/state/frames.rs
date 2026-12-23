@@ -410,11 +410,23 @@ impl BrowserState {
     }
 
     /// Lay out the documents of the frames that show again, when their fonts
-    /// have changed since [`Self::update_frames`].
-    pub(super) fn lay_out_frames(&mut self) {
-        for frame in self.frames.by_node.values_mut().filter(|f| f.shown) {
-            if let Some(page) = &mut frame.page {
-                frame.commands = page.run_as_frame(&frame.slot, None);
+    /// have changed since [`Self::update_frames`]. `input` is what that had:
+    /// here it only says where the pointer is, and nothing hears of it.
+    pub(super) fn lay_out_frames(&mut self, input: &WindowInput) {
+        let shown = self.frames.by_node.iter().filter(|(_, frame)| frame.shown);
+        let shown: Vec<NodeId> = shown.map(|(node, _)| *node).collect();
+        for node in shown {
+            let input = self.frame_input(node, input);
+            if let Some(frame) = self.frames.by_node.get_mut(&node)
+                && let Some(page) = &mut frame.page
+            {
+                let (width, height) = page_area(&frame.slot);
+                let (width, window_height) = (width as usize, (height + CHROME_HEIGHT) as usize);
+                let view = page.build_or_reuse_view(width, window_height, false);
+                page.lay_out_frames(&input);
+                let href = page.hovered_href(&view, &input);
+                let commands = page.page_commands(&view, href.as_deref());
+                frame.commands = render::translate(commands, 0.0, -page.scroll_offset);
             }
         }
     }
