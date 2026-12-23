@@ -9,8 +9,8 @@ use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
 use mb_agent::{
-    AgentBrowser, AgentError, ApproveMode, Observation, ObserveOptions, PendingWait, Scope,
-    Screenshot, WaitCondition,
+    AgentBrowser, AgentError, Answered, ApproveMode, Observation, ObserveOptions, PendingWait,
+    Scope, Screenshot, WaitCondition,
 };
 use mb_page::dom::NodeId;
 use mb_page::net::Url;
@@ -23,7 +23,7 @@ use crate::session_log::{SessionLog, StepRecord, Target, resolved_by, result_rec
 mod tool;
 pub use tool::encode_rgb_png;
 pub(crate) use tool::{ToolError, error_reply, execute, observation_reply};
-use tool::{add_earlier_approval, add_note, parse_id, wait_condition};
+use tool::{add_note, parse_id, tell_approval, wait_condition};
 
 // Debug is hand-written below: `Type.text` may be a (test) password, and
 // requests end up in logs and in the repeat-tracker key.
@@ -218,7 +218,7 @@ pub struct Worker {
     parked: Option<Parked>,
     // Window mode: a `wait_for` the frames are checking (it must not block
     // the window), and jobs that arrived meanwhile, in order.
-    page_wait: Option<(Job, PendingWait, StepContext)>,
+    page_wait: Option<PageWait>,
     deferred: VecDeque<Job>,
     // The person answered while no call was attached: the reply waits for
     // the agent's next identical call.
@@ -276,6 +276,17 @@ pub const SITE_REMOVED: &str = "outside the allowed sites now";
 
 const RESUMED_NOTE: &str =
     "the person paused you from the window; this call ran after they resumed";
+
+/// A `wait_for` the window's frames are checking.
+struct PageWait {
+    job: Job,
+    wait: PendingWait,
+    context: StepContext,
+    // When the call came.
+    since: std::time::Instant,
+    // The cards the person approved while it waited.
+    approved: u32,
+}
 
 /// What a session-log line needs from before the action ran.
 #[derive(Debug, Clone, Default)]
@@ -562,7 +573,15 @@ impl Worker {
                     .map_err(ToolError::from)
             });
             match begun {
-                Ok(wait) => self.page_wait = Some((job, wait, context)),
+                Ok(wait) => {
+                    self.page_wait = Some(PageWait {
+                        job,
+                        wait,
+                        context,
+                        since: std::time::Instant::now(),
+                        approved: 0,
+                    });
+                }
                 Err(error) => {
                     let reply = self.conclude(&job.request, Err(error), None);
                     self.log_step(&job.request, &context, None, &reply);
@@ -621,10 +640,17 @@ impl Worker {
             return;
         }
         self.paused = true;
-        if let Some((job, _, _)) = self.page_wait.take() {
-            self.browser.end_wait();
-            let reply = self.conclude(&job.request, Err(ToolError::Paused), None);
-            let _ = job.reply.send(reply);
+        if let Some(page_wait) = self.page_wait.take() {
+            if page_wait.approved > 0 {
+                // (`paused` says nothing was done; something was.)
+                let over = self.browser.give_up_wait(&page_wait.wait);
+                self.finish_wait(page_wait, Err(over.into()));
+            } else {
+                self.browser.end_wait();
+                let job = page_wait.job;
+                let reply = self.conclude(&job.request, Err(ToolError::Paused), None);
+                let _ = job.reply.send(reply);
+            }
         }
         // Calls queued behind that wait now hold (or are told `paused`).
         self.run_deferred();
@@ -742,35 +768,48 @@ impl Worker {
         };
         let (result, outcome) = match (&parked.waiting, answer) {
             (Waiting::Approval { .. }, Answer::Approve) => {
-                // Instant or after minutes, it was the person.
-                let note = "the person approved this action in the window";
-                let result =
-                    self.execute_guarded(&parked.request, |b| match b.resolve_approval(true) {
-                        Ok(mut observation) => {
-                            observation.notes.push(note.into());
-                            Ok(observation_reply(observation))
+                let answered = self.execute_guarded(&parked.request, |b| Ok(b.answer(true)));
+                parked.sent |= self.browser.approval_went_out();
+                let result = match answered {
+                    // The wait goes on, for the window to keep drawing —
+                    // unless its call is away, or the agent is paused.
+                    Ok(Answered::Waits(wait)) => match parked.reply.take() {
+                        Some(reply) if !reply.is_closed() && !self.paused => {
+                            let left = self.park_reply_after.saturating_sub(parked.since.elapsed());
+                            self.page_wait = Some(PageWait {
+                                job: Job {
+                                    request: parked.request,
+                                    reply,
+                                },
+                                wait: wait.within(left),
+                                context: parked.context,
+                                since: parked.since,
+                                approved: parked.approved + 1,
+                            });
+                            return;
                         }
-                        Err(mut error) => {
-                            if let AgentError::WaitTimeout { observation, .. } = &mut error {
-                                observation.notes.push(note.into());
-                            }
-                            Err(error.into())
+                        reply => {
+                            parked.reply = reply;
+                            Err(self.browser.give_up_wait(&wait).into())
                         }
-                    });
+                    },
+                    Ok(Answered::Done(result)) => {
+                        result.map(observation_reply).map_err(ToolError::from)
+                    }
+                    Err(crashed) => Err(crashed),
+                };
                 if let Err(ToolError::Agent(AgentError::ApprovalPending { action })) = &result {
                     parked.waiting = Waiting::Approval {
                         action: action.clone(),
                         follow_up: true,
                     };
                     parked.approved += 1;
-                    parked.sent |= self.browser.approval_went_out();
                     parked.painted = None;
                     // (`since` stays: the call is as old as it was.)
                     parked.asked = std::time::Instant::now();
                     self.parked = Some(parked);
                     return;
                 }
-                parked.sent |= self.browser.approval_went_out();
                 (result, "approved")
             }
             (Waiting::Approval { action, .. }, Answer::Deny) => {
@@ -864,8 +903,8 @@ impl Worker {
         outcome: &'static str,
     ) {
         let mut reply = self.conclude(&parked.request, result, Some(outcome));
-        if parked.sent {
-            add_earlier_approval(&mut reply);
+        if parked.sent || outcome == "approved" {
+            tell_approval(&mut reply, parked.sent);
         }
         self.log_step(
             &parked.request,
@@ -901,21 +940,25 @@ impl Worker {
     /// or park it when the page did something that needs their answer.
     pub fn tick(&mut self) {
         self.release_long_parks();
-        let Some((job, wait, context)) = self.page_wait.take() else {
+        let Some(page_wait) = self.page_wait.take() else {
             return;
         };
-        let result = match self.execute_guarded(&job.request, |b| Ok(b.poll_wait(&wait))) {
+        let polled =
+            self.execute_guarded(&page_wait.job.request, |b| Ok(b.poll_wait(&page_wait.wait)));
+        let result = match polled {
             Ok(None) => {
-                self.page_wait = Some((job, wait, context));
+                self.page_wait = Some(page_wait);
                 return;
             }
             Ok(Some(Err(AgentError::ApprovalPending { action }))) => {
                 let waiting = Waiting::Approval {
                     action,
-                    follow_up: false,
+                    follow_up: page_wait.approved > 0,
                 };
-                let mut parked = Parked::new(job, waiting, context);
-                parked.since = wait.started();
+                let mut parked = Parked::new(page_wait.job, waiting, page_wait.context);
+                parked.since = page_wait.since;
+                parked.approved = page_wait.approved;
+                parked.sent = page_wait.approved > 0;
                 self.parked = Some(parked);
                 // What queued behind the wait is told about the card.
                 self.run_deferred();
@@ -924,10 +967,26 @@ impl Worker {
             Ok(Some(result)) => result.map(observation_reply).map_err(ToolError::from),
             Err(error) => Err(error),
         };
-        let reply = self.conclude(&job.request, result, None);
-        self.log_step(&job.request, &context, None, &reply);
-        self.deliver(&job.request, job.reply, reply);
+        self.finish_wait(page_wait, result);
         self.run_deferred();
+    }
+
+    // A `wait_for` got its final result: log it and send it.
+    fn finish_wait(&mut self, page_wait: PageWait, result: Result<Reply, ToolError>) {
+        let PageWait {
+            job,
+            context,
+            approved,
+            ..
+        } = page_wait;
+        let outcome = (approved > 0).then_some("approved");
+        let mut reply = self.conclude(&job.request, result, outcome);
+        if approved > 0 {
+            tell_approval(&mut reply, true);
+        }
+        let outcome = outcome.map(|how| (how, approved - 1));
+        self.log_step(&job.request, &context, outcome, &reply);
+        self.deliver(&job.request, job.reply, reply);
     }
 
     /// When the window needs a frame though nobody touches it: the attached
@@ -961,12 +1020,12 @@ impl Worker {
     pub fn page_wait(&self) -> Option<(&WaitCondition, Duration)> {
         self.page_wait
             .as_ref()
-            .map(|(_, wait, _)| (wait.condition(), wait.remaining()))
+            .map(|w| (w.wait.condition(), w.wait.remaining()))
     }
 
     /// The pending `wait_for`'s whole timeout (the panel's progress bar).
     pub fn page_wait_total(&self) -> Option<Duration> {
-        self.page_wait.as_ref().map(|(_, wait, _)| wait.timeout())
+        self.page_wait.as_ref().map(|w| w.wait.timeout())
     }
 
     /// When the question card went up (the card's "Waiting m:ss").
@@ -1059,7 +1118,7 @@ impl Worker {
         if self
             .page_wait
             .as_ref()
-            .is_some_and(|(job, _, _)| job.reply.is_closed())
+            .is_some_and(|w| w.job.reply.is_closed())
         {
             self.page_wait = None;
             self.browser.end_wait();
@@ -1081,7 +1140,7 @@ impl Worker {
     pub fn close(&mut self) {
         let parked = self.parked.take().and_then(|p| p.reply);
         let held = self.held.take().and_then(|h| h.reply);
-        let waiting = self.page_wait.take().map(|(job, _, _)| job.reply);
+        let waiting = self.page_wait.take().map(|w| w.job.reply);
         for reply in parked
             .into_iter()
             .chain(held)

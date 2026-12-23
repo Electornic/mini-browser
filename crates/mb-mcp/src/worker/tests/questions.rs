@@ -68,6 +68,12 @@ fn site(home: String) -> Site {
             let body = match path.as_str() {
                 "/" => home.replace("OTHER", &other),
                 "/auto" => sending_itself(0).replace("OTHER", &other),
+                "/late" => {
+                    let done = "<p id=p>Working</p><script>setTimeout(function () {\
+                        document.getElementById('p').textContent = 'Done'; }, 500);</script>";
+                    let page = sending_itself(1_500).replace("OTHER", &other);
+                    page.replace("<p>Thanks</p>", done)
+                }
                 _ => "<html><body><p>Arrived</p></body></html>".into(),
             };
             log.lock().unwrap().push(format!("{method} {host} {path}"));
@@ -338,32 +344,109 @@ fn a_recording_without_a_card_replays_without_one() {
     assert!(said.starts_with("ok"), "{said}");
     drop(worker);
     replays(path);
+    // Dropped before the wait began: the replay's clock gets there only
+    // during the wait.
+    for (wanted, timeout, code) in [("Done", 20_000, "ok"), ("Never", 300, "wait_timeout")] {
+        let path = log_file(code);
+        let site = self::site(format!(
+            "<html><body>{SEND}<p id=p>Working</p><form id=g method=post action='OTHER/later'>\
+             </form><script>setTimeout(function () {{ send('g'); }}, 600);\
+             setTimeout(function () {{ document.getElementById('p').textContent = 'Done'; }}, 1500);\
+             </script></body></html>"
+        ));
+        let mut worker = open(&site, Some(path.clone()), false);
+        frames(&mut worker, 900, |_| false);
+        let mut reply = wait(&mut worker, wanted, timeout);
+        frames(&mut worker, 10_000, |w| w.page_wait().is_none());
+        let said = text(reply.try_recv().unwrap());
+        assert!(said.starts_with(code), "{said}");
+        drop(worker);
+        replays(path);
+    }
 }
 
 #[test]
 fn what_the_page_sends_during_a_wait_is_the_waits_question() {
-    for (wanted, code) in [("Arrived", "ok"), ("Never", "wait_timeout")] {
+    for (wanted, timeout, code) in [("Arrived", 20_000, "ok"), ("Never", 1_000, "wait_timeout")] {
         let site = site(sending_itself(300));
         let mut worker = open(&site, None, false);
-        let mut reply = submit(
-            &mut worker,
-            Request::WaitFor {
-                text: Some(wanted.into()),
-                id: None,
-                timeout_ms: 20_000,
-            },
-        );
+        let mut reply = wait(&mut worker, wanted, timeout);
         frames(&mut worker, 10_000, |w| w.waiting().is_some());
         assert_eq!(card(&mut worker, &site), "POST OTHER/later");
         assert!(!worker.asked_by_press());
+        // (The time the card is up doesn't count.)
+        frames(&mut worker, 1_000, |_| false);
         assert!(reply.try_recv().is_err());
         worker.answer(Answer::Approve);
         assert_eq!(site.posts(), ["POST localhost /later"]);
         // Done only when what it waited for is there.
+        assert_eq!(worker.page_wait().is_none(), code == "ok");
+        frames(&mut worker, 10_000, |w| w.page_wait().is_none());
         let said = text(reply.try_recv().unwrap());
         assert!(said.starts_with(code), "{said}");
         assert!(said.contains("the person approved this action"), "{said}");
+        assert!(!said.contains("the person used the window"), "{said}");
     }
+}
+
+/// `/late` says `Done` a while after it opened, and sends itself on later.
+fn sending_to_late() -> String {
+    sending_itself(300).replace("OTHER/later", "/late")
+}
+
+#[test]
+fn an_approved_wait_goes_on_until_what_it_waits_for_is_there() {
+    let path = log_file("goes-on");
+    let site = site(sending_to_late());
+    let mut worker = open(&site, Some(path.clone()), false);
+    let mut reply = wait(&mut worker, "Done", 20_000);
+    frames(&mut worker, 10_000, |w| w.waiting().is_some());
+    worker.answer(Answer::Approve);
+    assert!(worker.page_wait().is_some());
+    frames(&mut worker, 10_000, |w| w.page_wait().is_none());
+    let said = text(reply.try_recv().unwrap());
+    assert!(said.starts_with("ok"), "{said}");
+    assert!(said.contains("the person approved this action"), "{said}");
+    // It may ask once more, too.
+    worker.process(&Request::Navigate {
+        url: format!("{}/", site.base),
+    });
+    let mut reply = wait(&mut worker, "Never", 20_000);
+    frames(&mut worker, 10_000, |w| w.waiting().is_some());
+    worker.answer(Answer::Approve);
+    frames(&mut worker, 10_000, |w| w.waiting().is_some());
+    assert_eq!(card(&mut worker, &site), "POST OTHER/later");
+    follow_up(&mut worker, Answer::Deny);
+    let said = text(reply.try_recv().unwrap());
+    assert!(said.starts_with("approval_denied"), "{said}");
+    assert!(said.contains("approved an action, and it ran"), "{said}");
+    drop(worker);
+    replays(path);
+}
+
+#[test]
+fn an_approved_wait_ends_with_what_was_done() {
+    // Paused while it went on: not "nothing was done".
+    let site = site(sending_to_late());
+    let mut worker = open(&site, None, false);
+    let mut reply = wait(&mut worker, "Never", 20_000);
+    frames(&mut worker, 10_000, |w| w.waiting().is_some());
+    worker.answer(Answer::Approve);
+    worker.pause();
+    let said = text(reply.try_recv().unwrap());
+    assert!(said.starts_with("wait_timeout"), "{said}");
+    assert!(said.contains("the person approved this action"), "{said}");
+    // It keeps to the time an HTTP client gives a call.
+    let site = self::site(sending_to_late());
+    let mut worker = open(&site, None, false);
+    worker.park_reply_after = Duration::from_millis(1_500);
+    let started = Instant::now();
+    let mut reply = wait(&mut worker, "Never", 20_000);
+    frames(&mut worker, 1_000, |w| w.waiting().is_some());
+    worker.answer(Answer::Approve);
+    frames(&mut worker, 10_000, |w| w.page_wait().is_none());
+    assert!(started.elapsed() < Duration::from_secs(5));
+    assert!(text(reply.try_recv().unwrap()).starts_with("wait_timeout"));
 }
 
 #[test]
@@ -667,4 +750,40 @@ fn what_the_person_or_the_mode_sent_is_not_called_unsent() {
         }
         assert_eq!(site.posts(), ["POST 127.0.0.1 /later"]);
     }
+}
+
+#[test]
+fn a_person_who_moves_under_a_waits_card_is_told_of() {
+    for answers in [&[Answer::Deny][..], &[Answer::TakeOver, Answer::HandBack]] {
+        let site = site(sending_itself(300));
+        let mut worker = open(&site, None, false);
+        let mut reply = wait(&mut worker, "Never", 20_000);
+        frames(&mut worker, 10_000, |w| w.waiting().is_some());
+        worker.browser().human_frame(&WindowInput {
+            focus_address_bar: true,
+            typed: format!("{}/x", site.base),
+            enter_pressed: true,
+            ..WindowInput::default()
+        });
+        let moved = |site: &Site| site.seen.lock().unwrap().iter().any(|r| r.ends_with(" /x"));
+        frames(&mut worker, 10_000, |_| moved(&site));
+        frames(&mut worker, 200, |_| false);
+        for &answer in answers {
+            worker.answer(answer);
+        }
+        let said = text(reply.try_recv().unwrap());
+        assert!(said.contains("the person used the window"), "{said}");
+    }
+}
+
+#[test]
+fn a_crash_right_after_an_approval_says_it_may_have_run() {
+    let crashed = || error_reply(&ToolError::Crashed { reopened: true }, 1);
+    let mut reply = crashed();
+    tell_approval(&mut reply, false);
+    assert!(text(reply).contains("may already have gone out"));
+    // A card later, the first one is known to have gone out.
+    let mut reply = crashed();
+    tell_approval(&mut reply, true);
+    assert!(text(reply).contains("and it ran"));
 }

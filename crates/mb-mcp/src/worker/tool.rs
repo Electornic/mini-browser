@@ -207,16 +207,30 @@ fn earlier(follow_up: bool) -> &'static str {
     }
 }
 
-/// The final error of a call in which the person approved something that
-/// went out: without this it reads as if nothing was done. (A `wait_for`
-/// that timed out has its own note.)
-pub(super) fn add_earlier_approval(reply: &mut Reply) {
-    if let Reply::Error(report) = reply
-        && report.code != "wait_timeout"
-    {
-        report.message.push_str(
-            " Earlier in this call the person approved an action, and it ran: this is about what came after it.",
-        );
+/// The final result of a call in which the person approved something says so:
+/// an error would read as if nothing was done. `sent`: it went out (else it
+/// didn't get that far — or, after a crash, nobody knows).
+pub(super) fn tell_approval(reply: &mut Reply, sent: bool) {
+    let code = match reply {
+        Reply::Error(report) => report.code.as_str(),
+        _ => "",
+    };
+    let more = match (code, sent) {
+        // Instant or after minutes, it was the person.
+        ("" | "wait_timeout", _) => {
+            add_note(reply, "the person approved this action in the window");
+            return;
+        }
+        (_, true) => {
+            " Earlier in this call the person approved an action, and it ran: this is about what came after it."
+        }
+        ("engine_crashed", false) => {
+            " The person had just approved an action, and it may already have gone out: check before you do it again."
+        }
+        _ => return,
+    };
+    if let Reply::Error(report) = reply {
+        report.message.push_str(more);
     }
 }
 

@@ -459,6 +459,9 @@ fn replay_step(
         );
     }
 
+    // Recorded without a card: what the page sent by itself was dropped, or
+    // came before the wait (here the page's clock runs only during calls).
+    browser.set_wait_asks(resolved_by.is_some());
     let mut executed = worker::execute(browser, &request);
     // Cards the person approved one after another in this call.
     for _ in 0..step["approved_before"].as_u64().unwrap_or(0) {
@@ -472,15 +475,6 @@ fn replay_step(
             .resolve_approval(true)
             .map(worker::observation_reply)
             .map_err(ToolError::from);
-    }
-    if resolved_by.is_none()
-        && matches!(
-            executed,
-            Err(ToolError::Agent(AgentError::ApprovalPending { .. }))
-        )
-        && let Some(observation) = browser.end_wait_unasked()
-    {
-        executed = Ok(worker::observation_reply(observation));
     }
     let reply = match executed {
         Ok(reply) => reply,

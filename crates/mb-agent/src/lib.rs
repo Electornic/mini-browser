@@ -25,8 +25,8 @@ mod role;
 mod text;
 
 pub use browser::{
-    AgentBrowser, AgentConfig, ClockMode, PendingWait, SUPPORTED_KEYS, Screenshot, WaitCondition,
-    is_local_dev_host,
+    AgentBrowser, AgentConfig, Answered, ClockMode, PendingWait, SUPPORTED_KEYS, Screenshot,
+    WaitCondition, is_local_dev_host,
 };
 pub use error::{AgentError, ClipHint, Interceptor, NotInteractableReason, PageLink};
 pub use frames::{FrameObservation, id_text, parse_id};
