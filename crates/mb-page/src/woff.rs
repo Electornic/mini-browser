@@ -2,36 +2,121 @@
 // unpacks it. The file is whatever a site sent, so nothing in it is believed:
 // not the sizes it gives, and not that unpacking it ends well.
 
+use std::collections::HashSet;
 use std::panic::catch_unwind;
+use std::sync::{Mutex, PoisonError};
 
 /// The most that a font may unpack to. The big CJK ones have 20 to 30 MB.
-const MAX_FONT: usize = 64 * 1024 * 1024;
+const MAX_FONT: u64 = 32 * 1024 * 1024;
 
 /// The font in `file`; the same file when it isn't a packed one. `None` for a
-/// broken one, and for one that unpacks to more than [`MAX_FONT`].
+/// broken one, for one that unpacks to more than [`MAX_FONT`], and for a
+/// `woff2` with several fonts in it.
 pub(crate) fn unpacked(file: Vec<u8>) -> Option<Vec<u8>> {
-    let unpack = match file.get(..4) {
-        Some(b"wOFF") if tables_size(&file)? <= MAX_FONT as u64 => wuff::decompress_woff1,
-        Some(b"wOFF") => return None,
-        // `wuff` itself goes no further than 100 times the file and 128 MB.
-        Some(b"wOF2") => wuff::decompress_woff2,
+    let unpack: fn(&[u8]) -> _;
+    let tables = match file.get(..4) {
+        Some(b"wOFF") => {
+            unpack = wuff::decompress_woff1;
+            woff_tables(&file)?
+        }
+        Some(b"wOF2") => {
+            unpack = wuff::decompress_woff2;
+            woff2_tables(&file)?
+        }
         _ => return Some(file),
     };
+    // `wuff` makes room for what a table says it has before it looks at it,
+    // and puts one that is there many times into the font as often.
+    let mut seen = HashSet::new();
+    let mut size = 0;
+    for table in tables {
+        size += u64::from(table.size);
+        if size > MAX_FONT || !seen.insert(table.tag) {
+            return None;
+        }
+    }
+    // It takes a few times the font for a moment: one after the other.
+    static ONE: Mutex<()> = Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(PoisonError::into_inner);
     // No broken file is known to panic it. One that does is a broken file.
     let font = catch_unwind(|| unpack(&file).ok()).ok().flatten();
-    font.filter(|font| font.len() <= MAX_FONT)
+    font.filter(|font| font.len() as u64 <= MAX_FONT)
 }
 
-/// What the tables of a `woff` say they unpack to. `wuff` makes room for as
-/// much before it looks at them: up to 4 GB for each.
-fn tables_size(file: &[u8]) -> Option<u64> {
-    let tables = u16::from_be_bytes(file.get(12..14)?.try_into().ok()?);
-    let sizes = (0..usize::from(tables)).map(|k| {
-        let at = 44 + 20 * k + 12;
-        let size = file.get(at..at + 4)?.try_into().ok()?;
-        Some(u64::from(u32::from_be_bytes(size)))
-    });
-    sizes.sum()
+struct Table {
+    tag: [u8; 4],
+    /// In the file or in the font, whichever is more.
+    size: u32,
+}
+
+fn bytes<const N: usize>(file: &[u8], at: usize) -> Option<[u8; N]> {
+    file.get(at..at + N)?.try_into().ok()
+}
+
+fn woff_tables(file: &[u8]) -> Option<Vec<Table>> {
+    let count = usize::from(u16::from_be_bytes(bytes(file, 12)?));
+    let table = |k| {
+        let at = 44 + 20 * k;
+        let size = |at| Some(u32::from_be_bytes(bytes(file, at)?));
+        let (packed, size) = (size(at + 8)?, size(at + 12)?);
+        // A table that doesn't get smaller is in the file as it is.
+        (packed <= size).then_some(Table {
+            tag: bytes(file, at)?,
+            size,
+        })
+    };
+    (0..count).map(table).collect()
+}
+
+/// <https://www.w3.org/TR/WOFF2/#table_dir_format>
+fn woff2_tables(file: &[u8]) -> Option<Vec<Table>> {
+    if &bytes(file, 4)? == b"ttcf" {
+        return None;
+    }
+    let count = usize::from(u16::from_be_bytes(bytes(file, 12)?));
+    let mut at = 48;
+    let table = |_| {
+        let [flags] = bytes(file, at)?;
+        at += 1;
+        // The tags that have a number. Only which ones are the same counts,
+        // and of two (`glyf` and `loca`) which they are.
+        let (tag, number) = match flags & 63 {
+            63 => {
+                at += 4;
+                (bytes(file, at - 4)?, 63)
+            }
+            number => ([0, 0, 0, number], number),
+        };
+        let size = base128(file, &mut at)?;
+        let is_glyphs = matches!(number, 10 | 11) || [b"glyf", b"loca"].contains(&&tag);
+        let packed = if (flags >> 6 == 0) == is_glyphs {
+            base128(file, &mut at)?
+        } else {
+            size
+        };
+        Some(Table {
+            tag,
+            size: size.max(packed),
+        })
+    };
+    (0..count).map(table).collect()
+}
+
+/// A number in groups of seven bits, all but the last with the eighth set.
+fn base128(file: &[u8], at: &mut usize) -> Option<u32> {
+    let mut number = 0_u32;
+    for _ in 0..5 {
+        let [byte] = bytes(file, *at)?;
+        *at += 1;
+        if number >> 25 != 0 {
+            return None;
+        }
+        number = number << 7 | u32::from(byte & 127);
+        if byte < 128 {
+            return Some(number);
+        }
+    }
+    None
 }
 
 #[cfg(test)]
@@ -117,6 +202,29 @@ mod tests {
             }
         }
         assert!(lies > 100, "{lies}");
+        // A table that is in the file as it is, but longer than it says, and
+        // one that is there many times: each comes to 20 times the square of
+        // how many there are.
+        let tables = |count: u32, table: &dyn Fn(u32) -> [u32; 5]| {
+            let length = 44 + 20 * count;
+            let mut file = [b"wOFF\0\x01\0\0", &length.to_be_bytes()[..]].concat();
+            file.extend((count as u16).to_be_bytes());
+            file.resize(44, 0);
+            for number in (0..count).flat_map(table) {
+                file.extend(number.to_be_bytes());
+            }
+            unpacked(file)
+        };
+        assert!(tables(1, &|_| [1, 44, 20, 20, 0]).is_some());
+        assert!(tables(1, &|_| [1, 44, 20, 0, 0]).is_none());
+        assert!(tables(2, &|k| [k, 44, 20, 20, 0]).is_some());
+        assert!(tables(2, &|_| [1, 44, 20, 20, 0]).is_none());
+        assert!(tables(20_000, &|k| [k, 0, 400_000, 400_000, 0]).is_none());
+        // Several fonts in one file can bring as many of the tables that
+        // `wuff` makes longer.
+        let mut file = WOFF2.to_vec();
+        file[4..8].copy_from_slice(b"ttcf");
+        assert!(unpacked(file).is_none());
         // None of them made room for what they said.
         assert!(started.elapsed().as_secs() < 5);
     }
