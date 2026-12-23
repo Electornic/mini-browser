@@ -419,32 +419,13 @@ pub(crate) fn has_height_limits(node: &StyledNode) -> bool {
         .any(|name| length_like(node, name).is_some())
 }
 
-/// The cascaded `font-family` as the one lowercased name the renderer acts
-/// on: `monospace` when the list (step 1b `FontFamilies`) names a
-/// monospace family — the generic, `ui-monospace`, or a font whose name says
-/// so (`SFMono-Regular`, `Menlo`, `Consolas`, `Courier New`…) — else the
-/// first family. Only `monospace` changes shaping today; real font
-/// selection is out of scope.
-pub(crate) fn font_family_name(node: &StyledNode) -> Option<String> {
+/// The cascaded `font-family` list as text carries it
+/// (`font_names::family_list`); `font_names::find` picks the font.
+pub(crate) fn font_families(node: &StyledNode) -> Option<String> {
     match node.value("font-family") {
-        Some(Value::Keyword(keyword)) => Some(keyword.to_ascii_lowercase()),
-        Some(Value::FontFamilies(families)) => family_keyword(families),
+        Some(Value::Keyword(name)) => Some(name.to_lowercase()),
+        Some(Value::FontFamilies(names)) => Some(crate::font_names::family_list(names)),
         _ => None,
-    }
-}
-
-/// [`font_family_name`] of a list.
-pub(crate) fn family_keyword(families: &[String]) -> Option<String> {
-    let lower: Vec<String> = families.iter().map(|f| f.to_ascii_lowercase()).collect();
-    let monospace = lower.iter().any(|f| {
-        f.contains("mono")
-            || f.contains("courier")
-            || matches!(f.as_str(), "menlo" | "consolas" | "monaco")
-    });
-    if monospace {
-        Some("monospace".into())
-    } else {
-        lower.into_iter().next()
     }
 }
 
