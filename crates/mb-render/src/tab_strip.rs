@@ -27,7 +27,7 @@ const NEW_BUTTON_GAP: f32 = 4.0;
 const CLOSE_SIZE: f32 = 20.0;
 const PAD: f32 = 12.0;
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct TabLabel {
     pub title: String,
     pub favicon: Option<LoadedImage>,
@@ -125,7 +125,7 @@ pub(crate) fn status_left(window_width: f32, count: usize) -> f32 {
 }
 
 /// The tabs and the `+`, over the strip's ground.
-pub(crate) fn commands(strip: &TabStrip, window_width: f32) -> Vec<DisplayCommand> {
+pub fn commands(strip: &TabStrip, window_width: f32) -> Vec<DisplayCommand> {
     let count = strip.tabs.len();
     let mut out = Vec::new();
     for (index, tab) in strip.tabs.iter().enumerate() {

@@ -27,7 +27,7 @@ mod tabs;
 
 pub use ime::ImeRequest;
 pub use session::Session;
-pub use tabs::{MAX_TABS, Routed, TabOwner, Tabs};
+pub use tabs::{MAX_TABS, Routed, Shown, TabOwner, Tabs, discard};
 
 use std::{cell::RefCell, collections::HashMap, env, rc::Rc, sync::Arc, sync::mpsc};
 
@@ -156,6 +156,12 @@ pub struct BrowserState {
     /// What the embedder adds to the chrome (an agent window's pill slot,
     /// tab marker, ⋮ pressed). `mb-shell` leaves it at the default.
     pub chrome_extras: ChromeExtras,
+    /// On an error page (a load that failed, a page that crashed), the
+    /// address it is about: its tab says which site that was.
+    pub(super) failed_address: Option<String>,
+    /// Names of this page's tab that panicked the engine when they were drawn
+    /// (`Tabs`): its title, its host.
+    pub(super) undrawable_names: Vec<String>,
     /// The window's tabs, for a page in front of a window that has them
     /// (`Tabs`): the chrome draws them instead of its one tab. This page's
     /// own label in it is read when it is drawn.
@@ -344,7 +350,10 @@ pub struct BrowserState {
 #[derive(Debug)]
 struct PendingNavigation {
     kind: PendingKind,
+    /// What was asked for.
     request: crate::navigation::NavigationRequest,
+    /// What was in the address bar then.
+    bar: String,
     receiver: mpsc::Receiver<WorkerResult>,
 }
 
@@ -584,6 +593,8 @@ impl BrowserState {
             status_text,
             status_color,
             chrome_extras: ChromeExtras::default(),
+            failed_address: None,
+            undrawable_names: Vec::new(),
             tab_strip: None,
             owner: TabOwner::default(),
             scroll_offset: 0.0,

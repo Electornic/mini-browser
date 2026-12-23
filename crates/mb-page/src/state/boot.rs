@@ -286,7 +286,13 @@ pub fn start_state(start_url: Option<String>, options: StartOptions) -> BrowserS
         crate::navigation::LoadOutcome::Loaded(result) => *result,
         crate::navigation::LoadOutcome::Refused => Err("navigation refused".into()),
     };
-    state.land_load(result, "load failed", super::lifecycle::Landing::Replace);
+    let address = state.address_input.clone();
+    state.land_load(
+        result,
+        "load failed",
+        &address,
+        super::lifecycle::Landing::Replace,
+    );
     state
 }
 
