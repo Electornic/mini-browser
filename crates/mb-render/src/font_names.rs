@@ -13,7 +13,7 @@ use cosmic_text::{
     fontdb::{FaceInfo, ID, Stretch, Style, Weight},
 };
 use mb_style::css::{FontFaceStyle, properties::GENERIC_FAMILIES};
-use swash::text::{Codepoint, JoiningType};
+use swash::text::{ClusterBreak, Codepoint, JoiningType};
 
 use crate::font_chars::{Chars, in_ranges, machine_chars};
 use crate::font_system::{FontFile, PageFont, family_with_bold, hold, machine_names};
@@ -304,32 +304,26 @@ fn in_choices(choices: &[Choice], text: &str) -> Runs {
             line_start = starts.len();
         }
         // One before the first letter gives it its joined form.
-        if ch == ZWJ
-            && last == JoiningType::U
-            && let Some(letter) = first_joined(&text[at..])
-        {
-            last = JoiningType::D;
-            // It is one with the character before it, if that is no space, and
-            // the letter then stays with both.
-            let before = text[..at].chars().next_back();
-            if !matches!(before, None | Some(' ' | '\t' | '\n' | '\r')) {
-                continue;
-            }
-            let font = font_for(letter, None, choices, &mut wanted).unwrap_or(first);
-            if starts.last().is_none_or(|(_, last)| *last != font) {
-                starts.push((at, font));
-            }
-            continue;
-        }
+        let leads = (ch == ZWJ && last == JoiningType::U)
+            .then(|| first_joined(&text[at..]))
+            .flatten();
         let is_joined = joined(ch, &mut last);
-        if joins(ch) && !starts.is_empty() {
+        let stays = if leads.is_some() {
+            last = JoiningType::D;
+            !begins_cluster(text, at)
+        } else {
+            joins(ch)
+        };
+        if stays && !starts.is_empty() {
             continue;
         }
         if starts.len() - line_start >= MAX_LINE_RUNS {
             cut = cut.or(Some(at));
             continue;
         }
-        let font = if joins(ch) {
+        let font = if let Some(letter) = leads {
+            font_for(letter, None, choices, &mut wanted)
+        } else if joins(ch) {
             None
         } else {
             // Tab stops are so many spaces apart.
@@ -505,6 +499,15 @@ fn first_joined(text: &str) -> Option<char> {
     let mut rest = text.chars().take(8);
     let next = rest.find(|ch| *ch != ZWJ && ch.joining_type() != JoiningType::T)?;
     (!matches!(next.joining_type(), JoiningType::U | JoiningType::L)).then_some(next)
+}
+
+/// Whether the [`ZWJ`] at `at` is not one with the character before it. They
+/// can't be in two fonts, and the letter after it stays with both.
+fn begins_cluster(text: &str, at: usize) -> bool {
+    use ClusterBreak::{CN, CR, LF};
+    let before = text[..at].chars().next_back();
+    // (After a space there is a new word.)
+    before.is_none_or(|ch| ch == ' ' || matches!(ch.cluster_break(), CN | CR | LF))
 }
 
 /// Whether `ch` is written joined to the letter before it, as in Arabic.
@@ -978,7 +981,10 @@ mod tests {
         // The joiner is with the letter it is for, if there is one.
         assert_eq!(starts("\u{5e9} \u{200d}\u{633}\u{200d}"), [0, 2, 3]);
         assert_eq!(starts("\u{200d}\u{633}"), [0]);
+        assert_eq!(starts("\u{5e9}\u{200f}\u{200d}\u{633}"), [0, 5]);
         assert_eq!(starts("\u{5e9}\u{200d}\u{633}"), [0]);
+        let many = "\u{200d}\u{628} \u{200d}\u{633} ".repeat(MAX_LINE_RUNS);
+        assert_eq!(starts(&many).len(), MAX_LINE_RUNS);
         assert_eq!(starts("\u{5e9}\u{200d}\u{5d0}"), [0, 5]);
     }
 
