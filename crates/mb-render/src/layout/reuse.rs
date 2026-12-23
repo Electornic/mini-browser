@@ -63,6 +63,23 @@ std::thread_local! {
     static LEAVES: RefCell<Vec<Leaf>> = const { RefCell::new(Vec::new()) };
 }
 
+/// Run `work` with `flag` on or off, and set it back after it — also when it
+/// panics: the thread goes on with other pages (a window's other tabs).
+fn with_flag<R>(
+    flag: &'static std::thread::LocalKey<Cell<bool>>,
+    on: bool,
+    work: impl FnOnce() -> R,
+) -> R {
+    struct Restore(&'static std::thread::LocalKey<Cell<bool>>, bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            self.0.with(|flag| flag.set(self.1));
+        }
+    }
+    let _restore = Restore(flag, flag.with(|flag| flag.replace(on)));
+    work()
+}
+
 /// Run `layout` with `changed` known to the taffy bridge.
 pub fn with_changed<R>(changed: Changed, layout: impl FnOnce() -> R) -> R {
     struct Clear;
@@ -91,10 +108,7 @@ pub(super) fn under() -> bool {
 /// Run `layout` with "under a blocking site" set to `on` — a taffy leaf's
 /// measure runs with the state its leaf was made in.
 pub(super) fn with_under<R>(on: bool, layout: impl FnOnce() -> R) -> R {
-    let before = UNDER_BLOCKING.with(|u| u.replace(on));
-    let out = layout();
-    UNDER_BLOCKING.with(|u| u.set(before));
-    out
+    with_flag(&UNDER_BLOCKING, on, layout)
 }
 
 /// Run `layout` (`node`'s children) with "under a clamp" set when `node`
@@ -104,10 +118,7 @@ pub(super) fn under_clamp<R>(clamps: bool, layout: impl FnOnce() -> R) -> R {
     if !clamps {
         return layout();
     }
-    let before = CLAMPED.with(|c| c.replace(true));
-    let out = layout();
-    CLAMPED.with(|c| c.set(before));
-    out
+    with_flag(&CLAMPED, true, layout)
 }
 
 /// Build `node`'s children with "under a blocking site" set when `node`
@@ -121,10 +132,7 @@ pub(super) fn below<R>(node: &StyledNode, build: impl FnOnce() -> R) -> R {
     if !blocking {
         return build();
     }
-    let before = UNDER_BLOCKING.with(|u| u.replace(true));
-    let out = build();
-    UNDER_BLOCKING.with(|u| u.set(before));
-    out
+    with_flag(&UNDER_BLOCKING, true, build)
 }
 
 /// A new boundary leaf holding `nodes`: its index for [`note`], `None`
@@ -366,9 +374,15 @@ pub fn recording<R>(layout: impl FnOnce() -> R) -> (R, Records) {
     if !enabled() {
         return (layout(), Records::default());
     }
-    let outer = RECORDS.with(|r| r.borrow_mut().replace(HashMap::new()));
+    struct Restore(Option<HashMap<BoxKey, Record>>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            RECORDS.with(|r| *r.borrow_mut() = self.0.take());
+        }
+    }
+    let _restore = Restore(RECORDS.with(|r| r.borrow_mut().replace(HashMap::new())));
     let out = layout();
-    let made = RECORDS.with(|r| std::mem::replace(&mut *r.borrow_mut(), outer));
+    let made = RECORDS.with(|r| r.borrow_mut().take());
     (out, Records(made.unwrap_or_default()))
 }
 
@@ -414,7 +428,14 @@ pub fn with_source<R>(
     changed: Changed,
     layout: impl FnOnce() -> R,
 ) -> (R, LayoutBox, (u64, u64)) {
+    struct Clear;
+    impl Drop for Clear {
+        fn drop(&mut self) {
+            SOURCE.with(|s| *s.borrow_mut() = None);
+        }
+    }
     SOURCE.with(|s| *s.borrow_mut() = Some(source));
+    let _clear = Clear;
     TAKEN.with(|t| t.set((0, 0)));
     let out = with_changed(changed, layout);
     let source = SOURCE.with(|s| s.borrow_mut().take()).expect("the source");

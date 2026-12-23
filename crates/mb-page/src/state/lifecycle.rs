@@ -169,7 +169,13 @@ impl BrowserState {
                 eprintln!("{error}");
                 // (A frame stays as it is.)
                 if !self.is_embedded() {
+                    // About the page the link is on; what is typed in the
+                    // bar stays there.
+                    let page = self.current_url.as_ref().map(|url| url.to_string());
+                    let bar = self.address_input.clone();
+                    self.address_input = page.unwrap_or_else(|| bar.clone());
                     self.show_error_page(error_title, &error);
+                    self.address_input = bar;
                 }
                 None
             }
@@ -297,6 +303,7 @@ impl BrowserState {
         let wake = self.session.wake().clone();
         let guard = self.hop_guard();
         let options = self.load_options();
+        let address = request.url.clone();
         async_runtime::handle().spawn_blocking(move || {
             let _ = sender.send(run_guarded_load(&request, options, guard));
             // Poke the shell's `EventLoopProxy` so the next frame fires
@@ -308,6 +315,8 @@ impl BrowserState {
         });
         self.pending_navigation = Some(PendingNavigation {
             kind: PendingKind::Navigate { error_title },
+            address,
+            bar: self.address_input.clone(),
             receiver,
         });
         self.set_status("loading…", crate::palette::Tone::Muted);
@@ -319,7 +328,7 @@ impl BrowserState {
     }
 
     pub(super) fn show_error_page(&mut self, title: &str, message: &str) {
-        self.restore_entry(self.error_entry(title, message));
+        self.restore_entry(self.error_entry(title, message, &self.address_input));
     }
 
     pub(super) fn resolve_href(&self, href: &str) -> Result<net::Url, String> {
@@ -371,6 +380,8 @@ impl BrowserState {
         });
         self.pending_navigation = Some(PendingNavigation {
             kind: PendingKind::Refresh,
+            address: url.to_string(),
+            bar: self.address_input.clone(),
             receiver,
         });
         self.set_status("loading…", crate::palette::Tone::Muted);
@@ -386,12 +397,20 @@ impl BrowserState {
         let Some(pending) = self.pending_navigation.as_ref() else {
             return;
         };
+        let address = pending.address.clone();
+        // What a person typed since: a load that fails leaves it in the bar.
+        // (A script changes the bar to the page's own address.)
+        let own = self.current_url.as_ref().map(|url| url.to_string());
+        let typed = Some(self.address_input.clone())
+            .filter(|bar| *bar != pending.bar && Some(bar) != own.as_ref());
         let result = match pending.receiver.try_recv() {
             Ok(result) => result,
             Err(mpsc::TryRecvError::Empty) => return,
             Err(mpsc::TryRecvError::Disconnected) => {
                 self.pending_navigation = None;
-                self.show_error_page("refresh failed", "worker disconnected");
+                let error = Err("worker disconnected".into());
+                self.land_load(error, "refresh failed", &address, Landing::Replace);
+                self.address_input = typed.unwrap_or(address);
                 return;
             }
         };
@@ -414,9 +433,15 @@ impl BrowserState {
                 return;
             }
         };
+        let failed = result.is_err();
         match kind {
-            PendingKind::Refresh => self.commit_refresh(result),
-            PendingKind::Navigate { error_title } => self.commit_navigate(result, error_title),
+            PendingKind::Refresh => self.commit_refresh(result, &address),
+            PendingKind::Navigate { error_title } => {
+                self.commit_navigate(result, error_title, &address)
+            }
+        }
+        if let Some(typed) = typed.filter(|_| failed) {
+            self.address_input = typed;
         }
     }
 
@@ -434,16 +459,17 @@ impl BrowserState {
         &mut self,
         result: Result<LoadedDocument, String>,
         error_title: &'static str,
+        address: &str,
     ) {
         // Both URL-bar Enter and link/form clicks land here. Successful
         // loads push to the back/forward stack; failed loads commit the
         // canned error page the same way so the user can `back` out of a
         // broken navigation.
-        self.land_load(result, error_title, Landing::Push);
+        self.land_load(result, error_title, address, Landing::Push);
     }
 
-    fn commit_refresh(&mut self, result: Result<LoadedDocument, String>) {
-        self.land_load(result, "refresh failed", Landing::Replace);
+    fn commit_refresh(&mut self, result: Result<LoadedDocument, String>, address: &str) {
+        self.land_load(result, "refresh failed", address, Landing::Replace);
     }
 
     /// The one funnel a loaded (or failed) document takes onto the page —
@@ -451,11 +477,13 @@ impl BrowserState {
     /// (`boot::initial_state`) all come here, so the install (link sheets,
     /// language, favicon, status) can't drift apart again (compat round 7
     /// 0a: the start URL used to build the state from the joined
-    /// `stylesheet` alone and dropped every `<link>` sheet).
+    /// `stylesheet` alone and dropped every `<link>` sheet). `address` is
+    /// what was asked for.
     pub(super) fn land_load(
         &mut self,
         result: Result<LoadedDocument, String>,
         error_title: &str,
+        address: &str,
         landing: Landing,
     ) {
         let mut deferred = crate::navigation::Deferred::default();
@@ -483,7 +511,7 @@ impl BrowserState {
             ),
             Err(error) => {
                 eprintln!("{error}");
-                (self.error_entry(error_title, &error), None)
+                (self.error_entry(error_title, &error, address), None)
             }
         };
         // The deferred images are the new document's (`js/images.rs`).

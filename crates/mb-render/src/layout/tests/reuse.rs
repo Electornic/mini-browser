@@ -103,3 +103,28 @@ fn the_layout_cache_is_on_unless_turned_off() {
     assert!(!on_for(Some("0")));
     assert!(!on_for(Some(" 0 ")));
 }
+
+#[test]
+fn a_panic_leaves_nothing_behind_for_the_next_page() {
+    use super::super::reuse;
+    let root = styled_root(
+        r#"<html><body><div class="a"><i style="position:absolute"></i><p>one</p><p>two</p></div></body></html>"#,
+        "",
+    );
+    let lay_out = || layout_tree_with_viewport(&root, 800.0, Some(600.0));
+    let made = || reuse::recording(lay_out).1.len();
+    let before = made();
+    let panics = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let source = reuse::Source::new(lay_out(), reuse::Records::default());
+        reuse::with_source(source, changed_at(&root, "a"), || {
+            reuse::recording(|| {
+                reuse::under_clamp(true, || reuse::with_under(true, || panic!("in a layout")))
+            })
+        });
+    }));
+    assert!(panics.is_err());
+    assert!(!reuse::under());
+    assert_eq!((report(), reuse::taken_line()), (None, None));
+    // Under a clamp nothing is recorded.
+    assert_eq!((made(), before > 0), (before, true));
+}
