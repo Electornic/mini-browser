@@ -43,6 +43,8 @@ pub struct FontFiles {
     /// The document's fonts are the ones of its rules. Fonts that were handed
     /// in with a document (tests) stay until a rule has one.
     pub(crate) by_rules: bool,
+    /// How long the load waited for them, until the document is in.
+    pub(crate) waited: Duration,
 }
 
 /// An `@font-face` rule and the sources of it the engine can use, in order.
@@ -201,7 +203,8 @@ pub(crate) fn load_page_fonts(
         let fonts = choose(&rules, &files, machine, |url| {
             missing.contains(url) || missing.len() < left && missing.insert(url.to_string())
         });
-        if missing.is_empty() || started.elapsed() >= FONT_WAIT {
+        files.waited = started.elapsed();
+        if missing.is_empty() || files.waited >= FONT_WAIT {
             return (fonts, files);
         }
         let missing: Vec<String> = missing.into_iter().collect();

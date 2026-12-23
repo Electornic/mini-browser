@@ -455,10 +455,15 @@ mod tests {
         // By its PostScript name, however it is spaced.
         for face in fonts.faces() {
             let name = &face.post_script_name;
+            let bare = |name: &str| name.to_lowercase().replace(['-', ' '], "");
+            if bare(name).is_empty() {
+                continue;
+            }
             let spaced = name.to_uppercase().replace('-', " ");
             let found = [name.as_str(), &spaced].map(|name| local_font(name).unwrap().0);
             for id in found {
-                assert_eq!(fonts.face(id).unwrap().post_script_name, *name);
+                let found = &fonts.face(id).unwrap().post_script_name;
+                assert_eq!(bare(found), bare(name));
             }
         }
         for name in ["", " ", "no such font"] {

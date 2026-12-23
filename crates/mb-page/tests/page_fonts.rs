@@ -568,7 +568,15 @@ fn a_page_waits_only_so_long_for_its_fonts() {
     release.send(()).unwrap();
     until_wide(&mut browser);
     assert_eq!(hold_sorted(&asked), "/a.ttf?slow /gone.ttf");
-    // So does the frame of a browser that waits.
+    // A browser that waits has waited enough: its first frame doesn't.
+    let mut browser = visit(&format!("{site}/"), false, true);
+    let started = std::time::Instant::now();
+    assert!(!widths(&mut browser).ends_with(",80"));
+    assert!(started.elapsed().as_secs() < 2);
+    release.send(()).unwrap();
+    until_wide(&mut browser);
+    hold_sorted(&asked);
+    // A frame of its own waits as long for a rule that a script adds.
     release.send(()).unwrap();
     let mut browser = visit(&format!("{site}/later"), false, true);
     let add = format!(
@@ -619,7 +627,9 @@ fn a_local_font_of_the_machine_needs_no_file() {
         .find_map(|face| {
             let name = &face.post_script_name;
             let family = &face.families[0].0;
-            (name.contains("Mono") && face.weight.0 == 400).then(|| (name.clone(), family.clone()))
+            // macOS hides some, whose names start with a dot.
+            let shown = !family.starts_with('.') && face.weight.0 == 400;
+            (shown && name.contains("Mono")).then(|| (name.clone(), family.clone()))
         });
     let Some((name, family)) = mono else {
         return;

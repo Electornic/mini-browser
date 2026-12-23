@@ -18,7 +18,7 @@ use mb_render::font_system::{font_set_key, install_font_set};
 use super::BrowserState;
 use super::CHROME_HEIGHT;
 use crate::css::media::MediaContext;
-use crate::fonts::{self, FONT_WAIT, Fetched, FontRule, MAX_FONTS};
+use crate::fonts::{self, FONT_WAIT, Fetched, FontFiles, FontRule, MAX_FONTS};
 use crate::js::wake::WakeSlot;
 use crate::net::Url;
 
@@ -33,11 +33,19 @@ pub(super) struct FontLoads {
     /// How many were asked for: a page that makes up addresses forever stops
     /// at `MAX_FONTS`.
     started: usize,
-    /// How long frames stood still for them.
+    /// How long the document's load and its frames stood still for fonts.
     waited: Duration,
 }
 
 impl FontLoads {
+    /// Those of a document that is landing with `files`.
+    pub(super) fn after(files: &mut FontFiles) -> Self {
+        Self {
+            waited: std::mem::take(&mut files.waited),
+            ..Self::default()
+        }
+    }
+
     pub(super) fn sheets_changed(&mut self) {
         self.media = None;
     }
