@@ -44,6 +44,7 @@ pub use clip::{
     BoxKey, ClipTable, Frame, Inset, Link, Pin, PinKind, ScrollBox, ScrollMember, ScrollTable,
     StickyBox, compute_clips, compute_clips_and_scrolls,
 };
+pub(crate) use flex::{is_column_flex, is_one_line_flex};
 pub use inline::inline_line_height_px as line_height_px;
 pub(crate) use inline::{inline_line_height_px, text_line_count, text_never_wraps};
 

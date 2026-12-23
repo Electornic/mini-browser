@@ -149,8 +149,8 @@ fn glyphs_are_centred_in_their_line_field_and_button() {
 }
 
 /// The bare text of a flex or grid container is a box one font size tall,
-/// not a line. Its glyphs are in line with the other items', but not above
-/// the container or over the item before it.
+/// not a line. Its glyphs are still in line with the item beside it, and
+/// below the one above it.
 #[test]
 fn bare_text_lines_up_with_the_items_beside_it() {
     let css = "body { margin: 0; font-size: 20px; } p { margin: 0; }";
@@ -162,10 +162,12 @@ fn bare_text_lines_up_with_the_items_beside_it() {
     };
     let beside = format!("{glyph}<p>{glyph}</p>");
     for (style, y) in [
+        ("flex", 0.0),
         ("flex; align-items: center", 0.0),
         ("flex; align-items: center; height: 60px", 18.0),
         ("flex; align-items: center; line-height: 40px", 8.0),
         ("flex; align-items: flex-end", 0.0),
+        ("flex; align-items: flex-end; line-height: 40px", 8.0),
         (
             "grid; align-items: center; grid-template-columns: 1fr 1fr",
             0.0,
@@ -175,14 +177,26 @@ fn bare_text_lines_up_with_the_items_beside_it() {
     }
     for (style, y) in [
         ("flex", 0.0),
+        ("flex; align-items: center", 0.0),
+        ("flex; height: 48px", 12.0),
+        ("flex; align-items: center; height: 48px", 12.0),
         ("grid; line-height: 40px", 0.0),
         ("flex; flex-direction: column; height: 12px", 0.0),
-        ("flex; height: 48px", 12.0),
+        (
+            "flex; flex-direction: column; justify-content: center; height: 48px",
+            12.0,
+        ),
     ] {
         assert_eq!(tops(style, glyph), [y], "{style}");
     }
     let above = format!("<p>{glyph}</p>{glyph}");
-    assert_eq!(tops("flex; flex-direction: column", &above), [0.0, 24.0]);
+    for style in [
+        "flex; flex-direction: column; gap: 8px; align-items: center",
+        "flex; flex-wrap: wrap; gap: 8px; align-items: center; width: 30px",
+        "grid; gap: 8px; align-items: center",
+    ] {
+        assert_eq!(tops(style, &above), [0.0, 32.0], "{style}");
+    }
 }
 
 #[test]

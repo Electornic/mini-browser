@@ -462,7 +462,7 @@ fn flex_line(
 /// shrink-to-fit flex row with a gap would come out narrower than its own
 /// line (and wrap or overflow). 0 for anything else.
 /// A flex container whose items stack vertically.
-pub(super) fn is_column_flex(node: &StyledNode) -> bool {
+pub(crate) fn is_column_flex(node: &StyledNode) -> bool {
     is_flex_container(node) && flex_direction(node) == FlexDirection::Column
 }
 
@@ -767,6 +767,11 @@ enum FlexWrap {
 /// `flex-wrap: nowrap` — the container is one flex line.
 fn wrap_is_single_line(node: &StyledNode) -> bool {
     flex_wrap(node) == FlexWrap::NoWrap
+}
+
+/// A flex container whose items never go to a second line.
+pub(crate) fn is_one_line_flex(node: &StyledNode) -> bool {
+    is_flex_container(node) && wrap_is_single_line(node)
 }
 
 fn flex_wrap(node: &StyledNode) -> FlexWrap {
