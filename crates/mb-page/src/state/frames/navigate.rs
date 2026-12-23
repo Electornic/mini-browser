@@ -183,7 +183,14 @@ impl BrowserState {
         if self.is_embedded() {
             return;
         }
-        for navigation in std::mem::take(&mut self.frame_navigations) {
+        // (What takes the page away for want of a frame goes last, and what
+        // may go without a question after what may not.)
+        let mut asked = std::mem::take(&mut self.frame_navigations);
+        asked.sort_by_key(|navigation| {
+            let hidden = matches!(navigation.to, Destination::Hidden(_));
+            (hidden, hidden && navigation.request.method == "GET")
+        });
+        for navigation in asked {
             let previous = self.input_from_agent;
             self.input_from_agent = navigation.from_agent;
             self.order = navigation.order;

@@ -28,17 +28,20 @@ pub(super) enum Landing {
     Replace,
 }
 
-// The code of a `javascript:` link that is there only to go nowhere.
+// The code of a `javascript:` link that is there only to go nowhere: `void(0)`,
+// `;`, `{}`, `return false` …
 fn does_nothing(code: &str) -> bool {
-    let code: String = code
-        .chars()
-        .filter(|c| !c.is_whitespace() && *c != ';')
-        .collect();
-    let code = code.replace("%20", "");
-    matches!(
-        code.as_str(),
-        "" | "void(0)" | "void0" | "void()" | "//" | "undefined" | "returnfalse"
-    )
+    let code = code
+        .replace("%20", " ")
+        .replace("%28", "(")
+        .replace("%29", ")");
+    code.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$'))
+        .all(|word| {
+            matches!(
+                word,
+                "" | "void" | "0" | "null" | "undefined" | "true" | "false" | "return"
+            )
+        })
 }
 
 impl BrowserState {

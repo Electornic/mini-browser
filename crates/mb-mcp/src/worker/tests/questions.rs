@@ -1612,6 +1612,7 @@ fn a_link_that_cannot_open_is_told() {
         ),
         // A button in all but name: its handler did the work.
         ("<a href='javascript:void(0)'>Go</a>", "Go", "", "loaded"),
+        ("<a href='javascript:{}'>Go</a>", "Go", "", "loaded"),
         (
             "<a href='javascript:go(2)'>Go</a>",
             "Go",
@@ -1666,6 +1667,34 @@ fn a_beacon_into_a_hidden_frame_does_not_take_the_question() {
             assert_eq!(card(&mut worker, &site), "POST /login", "{method} {frame}");
             worker.answer(Answer::Approve);
             assert_eq!(site.posts(), ["POST 127.0.0.1 /login"], "{method} {frame}");
+        }
+    }
+}
+
+#[test]
+fn a_beacon_into_a_hidden_frame_leaves_a_submit_into_another() {
+    // (v is shown, u and w are not)
+    for target in ["v", "u", "_self"] {
+        for on in [
+            "send('s');",
+            "e.preventDefault(); f.submit(); send('s');",
+            "e.preventDefault(); send('s'); f.submit();",
+            "setTimeout(function () { send('s'); }, 20);",
+        ] {
+            let site = site(format!(
+                "<html><body>{SEND}<iframe name=v src='/in'></iframe>\
+                 <iframe name=u style='display:none'></iframe>\
+                 <iframe name=w style='display:none'></iframe>\
+                 <form id=f method=post action='/login' target={target}><button>Go</button></form>\
+                 <form id=s action='/log' target=w></form>\
+                 <script>var f = document.getElementById('f');\
+                 f.addEventListener('submit', function (e) {{ {on} }});</script></body></html>"
+            ));
+            let mut worker = open(&site, None, false);
+            let _reply = click(&mut worker, "\"Go\"");
+            assert_eq!(card(&mut worker, &site), "POST /login", "{target} {on}");
+            worker.answer(Answer::Approve);
+            assert_eq!(site.posts(), ["POST 127.0.0.1 /login"], "{target} {on}");
         }
     }
 }

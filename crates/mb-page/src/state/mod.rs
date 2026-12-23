@@ -1133,7 +1133,7 @@ impl BrowserState {
         // browser the later one goes: an autosave, then the submit or the
         // link the agent pressed. The page itself going leaves nothing of
         // what is for its frames; one that goes into another frame without
-        // a question leaves both.
+        // a question leaves both (`frame`: really into it).
         let stays = kind == policy::GatedKind::Navigate
             && aside.is_none()
             && self.is_same_document_fragment(target);
@@ -1152,9 +1152,10 @@ impl BrowserState {
             let later = self.order >= held.order;
             let goes = match (&held.aside, &aside) {
                 (Some(_), None) => Some(true),
-                (None, Some(_)) if allowed && frame.is_some() => None,
-                (None, Some(_)) => Some(false),
-                (Some(held), Some(aside)) if allowed && !aside.holds(held) => None,
+                (None, Some(_)) => (!allowed || frame.is_none()).then_some(false),
+                (Some(held), Some(aside)) if allowed && !aside.holds(held) => {
+                    frame.is_none().then_some(false)
+                }
                 _ => Some(later),
             };
             match goes {
