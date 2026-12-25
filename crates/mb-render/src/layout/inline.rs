@@ -968,6 +968,10 @@ pub(super) fn shrink_to_fit_width(node: &StyledNode, available_width: f32) -> f3
     if width + 0.01 < available_width {
         // As wide as its content wants to be.
         width
+    } else if is_block_in_line(node) && !has_float(node) && !is_out_of_flow(node) {
+        // (A block in there is an item of an `<a>` with `display: flex`: one
+        // that clips its content is no wider for that, css-flexbox §4.5.)
+        width.max(super::min_content::automatic_min_width(node, 0.0))
     } else {
         width.max(super::min_content::content_min(node))
     }

@@ -4904,6 +4904,56 @@ fn what_follows_a_fitted_box_is_below_what_wraps_in_it() {
     }
 }
 
+/// Two of those beside each other share the row by what they hold, as two
+/// texts do.
+#[test]
+fn fitted_boxes_in_a_row_keep_their_share_of_it() {
+    let css = "* { box-sizing: border-box; margin: 0; } .c { display: flex; flex-direction: column; align-items: center; } .r { display: flex; } img { display: block; max-width: 100%; }";
+    let text =
+        "<p>Lorem ipsum dolor sit amet consectetur adipisicing elit sed do eiusmod tempor</p>";
+    let boxed = format!("<div id=a><img width=100 height=50>{text}</div>");
+    for outer in [
+        "display: flex",
+        "display: flex; gap: 16px",
+        "display: flex; flex-wrap: nowrap; padding: 0 20px",
+        "display: grid; grid-template-columns: auto auto",
+    ] {
+        for card in [
+            format!("<div class=c>{boxed}</div>"),
+            format!("<div class=r><div class=c>{boxed}</div></div>"),
+            format!("<div><div style=\"width: fit-content; margin: 0 auto\">{boxed}</div></div>"),
+        ] {
+            let html =
+                format!("<div style=\"{outer}; width: 600px\">{card}<div id=b>{text}</div></div>");
+            for layout in both_ways(&html, css) {
+                let [a, b] = ["a", "b"].map(|id| rects(&layout, id)[0]);
+                assert!(a.x >= 0.0 && right(a) <= b.x + 0.5, "{html}: {a:?} {b:?}");
+                assert!((a.width - b.width).abs() < 1.0, "{html}: {a:?} {b:?}");
+            }
+        }
+    }
+}
+
+/// A title that is cut in a block of an `<a>` with `display: flex` is cut at
+/// the width of the list, not as wide as its text.
+#[test]
+fn a_cut_title_in_a_flex_link_is_no_wider_than_its_list() {
+    let css = "* { margin: 0; padding: 0; } .f { display: flex; } .t { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; } .m { flex: 1; min-width: 0; }";
+    let title = "Lorem ipsum dolor sit amet consectetur adipisicing elit sed do eiusmod tempor";
+    for item in [
+        format!("<a class=f><div id=t class=t>{title}</div></a>"),
+        format!("<a class=f><div class=m><p id=t class=t>{title}</p></div></a>"),
+        format!("<label class=f><div id=t class=\"t m\">{title}</div></label>"),
+        format!("<a style=\"display: grid\"><div id=t class=t>{title}</div></a>"),
+    ] {
+        let html = format!("<div style=\"width: 300px\">{item}</div>");
+        for layout in both_ways(&html, css) {
+            let t = rects(&layout, "t")[0];
+            assert!(t.width <= 300.5, "{html}: {t:?}");
+        }
+    }
+}
+
 /// A row that a column in the middle of another stretches is as wide as that
 /// column, whatever is in it: its long title is cut, its tabs scroll.
 #[test]

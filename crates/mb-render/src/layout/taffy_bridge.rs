@@ -1517,32 +1517,77 @@ fn says_a_percentage(style: &Style) -> bool {
 /// knows how wide: a percentage is nothing then and a text that wraps in it
 /// one line, so what follows the box would lie on it. `false` where none is.
 fn fix_fitted_widths(tree: &mut TaffyTree<NodeBoundary>, fitted: &Fitted) -> bool {
+    let has_px = |id: NodeId| {
+        tree.style(id).is_ok_and(|style| {
+            style.size.width.into_raw().tag() == taffy::CompactLength::LENGTH_TAG
+        })
+    };
     let mut seen = std::collections::HashSet::new();
     let mut found = Vec::new();
     for id in &fitted.percents {
         let mut above = tree.parent(*id);
-        while let Some(id) = above.filter(|id| seen.insert(*id)) {
-            let says_px = tree.style(id).is_ok_and(|style| {
-                style.size.width.into_raw().tag() == taffy::CompactLength::LENGTH_TAG
-            });
-            if says_px {
-                break;
-            }
+        while let Some(id) = above.filter(|id| !has_px(*id) && seen.insert(*id)) {
             if fitted.containers.contains(&id) {
                 found.push(id);
             }
             above = tree.parent(id);
         }
     }
+    // A row and a grid share their room by what is in their items, which are
+    // as wide as that already: they keep their widths.
+    seen.clear();
+    let mut shared = Vec::new();
+    for id in &found {
+        let mut below = *id;
+        while let Some(id) = tree.parent(below).filter(|id| seen.insert(*id)) {
+            let is_shared = tree.style(id).is_ok_and(|style| match style.display {
+                Display::Flex => matches!(
+                    style.flex_direction,
+                    FlexDirection::Row | FlexDirection::RowReverse
+                ),
+                other => other == Display::Grid,
+            });
+            if is_shared {
+                shared.push(id);
+            }
+            below = id;
+        }
+    }
+    let width_of = |style: &Style, layout: &taffy::Layout| match style.box_sizing {
+        BoxSizing::BorderBox => layout.size.width,
+        BoxSizing::ContentBox => layout.content_box_width(),
+    };
+    let mut pinned = Vec::new();
+    for id in shared {
+        let is_row = tree.style(id).is_ok_and(|it| it.display == Display::Flex);
+        let wraps = tree
+            .style(id)
+            .is_ok_and(|it| it.flex_wrap != FlexWrap::NoWrap);
+        for item in tree.children(id).unwrap_or_default() {
+            let (Ok(layout), Ok(mut style)) = (tree.layout(item), tree.style(item).cloned()) else {
+                continue;
+            };
+            let width = width_of(&style, layout);
+            if is_row {
+                // (A line that is just full doesn't wrap for a rounding.)
+                let width = if wraps { width - 0.002 } else { width };
+                style.flex_basis = Dimension::length(width.max(0.0));
+                (style.flex_grow, style.flex_shrink) = (0.0, 0.0);
+            } else if style.size.width.is_auto() {
+                style.size.width = Dimension::length(width);
+            }
+            pinned.push((item, style));
+        }
+    }
+    for (id, style) in pinned {
+        let _ = tree.set_style(id, style);
+    }
     let mut changed = false;
     for id in found {
         let (Ok(layout), Ok(mut style)) = (tree.layout(id), tree.style(id).cloned()) else {
             continue;
         };
-        let width = match style.box_sizing {
-            BoxSizing::BorderBox => layout.size.width,
-            BoxSizing::ContentBox => layout.content_box_width(),
-        };
+        let width = width_of(&style, layout);
         style.size.width = Dimension::length(width);
         changed |= tree.set_style(id, style).is_ok();
     }
