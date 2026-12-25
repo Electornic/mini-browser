@@ -4891,6 +4891,8 @@ fn what_follows_a_fitted_box_is_below_what_wraps_in_it() {
         format!("<div>{done}</div>"),
         format!("<div class=r>{done}</div>"),
         format!("<div style=\"display: grid\">{done}</div>"),
+        "<div class=r><div style=\"flex: 0 0 33.333%\"><p id=a>We sent a receipt to your email today.</p></div><div style=\"flex: 0 0 33.333%\">x</div></div>".to_string(),
+        "<div class=r style=\"flex-wrap: wrap\"><div style=\"flex: 1 0 0%\"><p id=a>We sent a receipt to your email today.</p></div><div style=\"flex: 1 0 0%\">We sent a receipt to your email today.</div></div>".to_string(),
         "<div class=r><button>Sign up</button><div class=r style=\"flex-wrap: wrap; max-width: 200px\"><p>Save 30% today</p><p>Free shipping</p><p id=a>New arrivals</p></div></div>".to_string(),
     ] {
         for width in [340.0, 900.0] {
@@ -4929,6 +4931,51 @@ fn fitted_boxes_in_a_row_keep_their_share_of_it() {
                 let [a, b] = ["a", "b"].map(|id| rects(&layout, id)[0]);
                 assert!(a.x >= 0.0 && right(a) <= b.x + 0.5, "{html}: {a:?} {b:?}");
                 assert!((a.width - b.width).abs() < 1.0, "{html}: {a:?} {b:?}");
+            }
+        }
+    }
+}
+
+/// The columns of a grid are what they were before one of their items was
+/// found to be wider.
+#[test]
+fn a_wide_item_in_the_middle_of_its_column_moves_no_other() {
+    let css = "* { box-sizing: border-box; margin: 0; } .g { display: grid; grid-template-columns: repeat(2, 1fr); gap: 16px; padding: 16px; width: 375px; } .r { display: flex; gap: 8px; margin: 0 auto; } img { max-width: 100%; }";
+    let perk = |id: &str, text: &str| {
+        format!("<div class=r id={id}><img width=24 height=24><p>{text}</p></div>")
+    };
+    let html = format!(
+        "<div class=g>{}{}{}</div>",
+        perk("a", "Easy returns"),
+        perk("b", "24/7 support"),
+        perk("c", "Free shipping on orders over $50")
+    );
+    let layout = lay_out(&html, css);
+    let [a, b] = ["a", "b"].map(|id| rects(&layout, id)[0]);
+    assert!(a.x >= 15.5 && right(a) <= 180.0, "{a:?}");
+    assert!(b.x >= 195.0 && right(b) <= 359.5, "{b:?}");
+}
+
+/// A percentage in a fitted box is of the width that its content has without
+/// it (CSS Sizing 3 §5.2.1), and only once.
+#[test]
+fn a_percentage_in_a_fitted_box_counts_once() {
+    let css = "* { box-sizing: border-box; margin: 0; } .c { display: flex; flex-direction: column; align-items: center; }";
+    let quote = "<div id=b><p id=q style=\"width: 60%\">We help product teams ship faster with a single place for docs, issues and releases.</p></div>";
+    let picture = "<div id=b><img id=q width=300 height=100 style=\"display: block; width: 60%; height: auto\"></div>";
+    for inside in [quote, picture] {
+        for width in [320.0, 1200.0] {
+            for html in [
+                format!("<div class=c style=\"width: {width}px\">{inside}</div>"),
+                format!(
+                    "<div class=c style=\"width: {width}px\"><div class=c>{inside}</div></div>"
+                ),
+            ] {
+                let [ours, theirs] = both_ways(&html, css);
+                let [b, q, all] = [(&ours, "b"), (&ours, "q"), (&theirs, "b")]
+                    .map(|(layout, id)| rects(layout, id)[0]);
+                assert!((b.width - all.width).abs() < 0.5, "{html}: {b:?} {all:?}");
+                assert!((q.width - b.width * 0.6).abs() < 0.5, "{html}: {b:?} {q:?}");
             }
         }
     }

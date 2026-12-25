@@ -1141,6 +1141,9 @@ pub(super) fn layout_via_taffy(
     };
     mb_dom::profile::time_block("taffy::compute_layout", || {
         compute(&mut tree)?;
+        if widen_to_content(&mut tree, &held, &fitted) {
+            compute(&mut tree)?;
+        }
         while hold_by_container(&mut tree, &mut held, &mut fitted.percents) {
             compute(&mut tree)?;
         }
@@ -1470,6 +1473,8 @@ struct Held {
     /// What it is at most as wide as: so many px and this share of its
     /// container (its `%` padding).
     widest: Option<(f32, f32)>,
+    /// How wide it is where it has room for that ([`widen_to_content`]).
+    wants: Option<f32>,
 }
 
 impl Held {
@@ -1506,10 +1511,69 @@ fn says_a_percentage(style: &Style) -> bool {
     is_percent(style.size.width.into_raw())
         || is_percent(style.max_size.width.into_raw())
         || is_percent(style.min_size.width.into_raw())
+        || is_percent(style.flex_basis.into_raw())
         || is_percent(style.margin.left.into_raw())
         || is_percent(style.margin.right.into_raw())
         || is_percent(style.padding.left.into_raw())
         || is_percent(style.padding.right.into_raw())
+}
+
+/// The style of the grid `id` with the columns that the layout gave it, in
+/// px. `None` where that isn't the same grid.
+fn with_px_columns(tree: &TaffyTree<NodeBoundary>, id: NodeId) -> Option<Style> {
+    let taffy::DetailedLayoutInfo::Grid(grid) = tree.detailed_layout_info(id) else {
+        return None;
+    };
+    let columns = &grid.columns;
+    let explicit = usize::from(columns.explicit_tracks);
+    if columns.negative_implicit_tracks > 0
+        || !columns.collapsed_tracks.is_empty()
+        || columns.positions.len() < explicit
+    {
+        return None;
+    }
+    let width = |at: &Line<f32>| (at.end - at.start).max(0.0);
+    let (own, more) = columns.positions.split_at(explicit);
+    let mut style = tree.style(id).ok()?.clone();
+    let own = own.iter().map(width);
+    style.grid_template_columns = own.map(taffy::prelude::length).collect();
+    if !more.is_empty() {
+        style.grid_auto_columns = more.iter().map(width).map(taffy::prelude::length).collect();
+    }
+    Some(style)
+}
+
+/// Gives those of `held` the width they want that came out narrower than that
+/// and than their room: a box as wide as a part of it is narrower again.
+fn widen_to_content(tree: &mut TaffyTree<NodeBoundary>, held: &[Held], fitted: &Fitted) -> bool {
+    let mut changed = false;
+    for (id, wants) in held.iter().filter_map(|it| Some((it.id, it.wants?))) {
+        let edges =
+            |it: &taffy::Layout| it.padding.horizontal_axis_sum() + it.border.horizontal_axis_sum();
+        let (Ok(own), Ok(mut style)) = (tree.layout(id), tree.style(id).cloned()) else {
+            continue;
+        };
+        // (What is around it may be as wide as it is.)
+        let (mut taken, mut above) = (0.0, tree.parent(id));
+        while let Some(id) = above.filter(|id| fitted.containers.contains(id)) {
+            taken += tree.layout(id).map_or(0.0, edges);
+            above = tree.parent(id);
+        }
+        let Some(room) = above.and_then(|id| tree.layout(id).ok()) else {
+            continue;
+        };
+        let mut room = room.content_box_width() - taken;
+        let mut width = own.size.width;
+        if style.box_sizing == BoxSizing::ContentBox {
+            (room, width) = (room - edges(own), width - edges(own));
+        }
+        let wants = wants.min(room);
+        if width + 0.5 < wants {
+            style.size.width = Dimension::length(wants);
+            changed |= tree.set_style(id, style).is_ok();
+        }
+    }
+    changed
 }
 
 /// Says the widths that the layout gave the `fitted` boxes, in px, where a
@@ -1559,23 +1623,22 @@ fn fix_fitted_widths(tree: &mut TaffyTree<NodeBoundary>, fitted: &Fitted) -> boo
     };
     let mut pinned = Vec::new();
     for id in shared {
-        let is_row = tree.style(id).is_ok_and(|it| it.display == Display::Flex);
-        let wraps = tree
-            .style(id)
-            .is_ok_and(|it| it.flex_wrap != FlexWrap::NoWrap);
+        let Ok(container) = tree.style(id) else {
+            continue;
+        };
+        if container.display == Display::Grid {
+            pinned.extend(with_px_columns(tree, id).map(|style| (id, style)));
+            continue;
+        }
+        let wraps = container.flex_wrap != FlexWrap::NoWrap;
         for item in tree.children(id).unwrap_or_default() {
             let (Ok(layout), Ok(mut style)) = (tree.layout(item), tree.style(item).cloned()) else {
                 continue;
             };
-            let width = width_of(&style, layout);
-            if is_row {
-                // (A line that is just full doesn't wrap for a rounding.)
-                let width = if wraps { width - 0.002 } else { width };
-                style.flex_basis = Dimension::length(width.max(0.0));
-                (style.flex_grow, style.flex_shrink) = (0.0, 0.0);
-            } else if style.size.width.is_auto() {
-                style.size.width = Dimension::length(width);
-            }
+            // (A line that is just full doesn't wrap for a rounding.)
+            let less = if wraps { 0.002 } else { 0.0 };
+            style.flex_basis = Dimension::length((width_of(&style, layout) - less).max(0.0));
+            (style.flex_grow, style.flex_shrink) = (0.0, 0.0);
             pinned.push((item, style));
         }
     }
@@ -1770,7 +1833,7 @@ fn fit_item(
         BoxSizing::BorderBox => edges_size(child).width,
         BoxSizing::ContentBox => 0.0,
     };
-    let mut widest_held = None;
+    let (mut widest_held, mut wants) = (None, None);
     let is_row = super::flex::is_flex_container(child) && is_row_flex(child);
     if is_row
         && !(super::flex::wraps(child) && has_negative_margins(child))
@@ -1799,6 +1862,7 @@ fn fit_item(
             let limit = length_like(child, "max-width").map(|it| it.resolve(0.0));
             let widest = limit.map_or(widest, |limit| widest.min(limit));
             style.max_size.width = LengthPercentageAuto::length(widest);
+            wants = Some(widest);
             tree.set_style(id, style).ok()?;
         }
     }
@@ -1812,6 +1876,7 @@ fn fit_item(
             limits: None,
             fits: true,
             widest: widest_held,
+            wants,
         };
         HELD_BY_CONTAINER.with(|held| held.borrow_mut().push(item));
     }
@@ -1929,6 +1994,7 @@ fn build_taffy_node(
                                 limits,
                                 fits: false,
                                 widest: None,
+                                wants: None,
                             };
                             HELD_BY_CONTAINER.with(|held| held.borrow_mut().push(item));
                         }

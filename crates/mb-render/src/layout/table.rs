@@ -906,8 +906,9 @@ fn column_gaps(node: &StyledNode) -> f32 {
 }
 
 /// Whether [`table_min_width`] has the least width of `node`: a table with no
-/// row in it (`display: table` around text, or around just a cell) is laid
-/// out as a block.
+/// row in it (`display: table` around text, or around just a cell) is measured
+/// as a block. (It isn't drawn: the rows CSS 2.1 §17.2.1 puts around those are
+/// not made yet.)
 pub(super) fn has_rows(node: &StyledNode) -> bool {
     is_fixed(node) || !collect_rows(&node.children).is_empty()
 }
