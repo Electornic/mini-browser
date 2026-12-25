@@ -1001,7 +1001,7 @@ css/css-flexbox/table-as-item-inflexible-in-column-1.html	FAIL
 css/css-flexbox/table-as-item-inflexible-in-column-2.html	FAIL
 css/css-flexbox/table-as-item-inflexible-in-row-1.html	PASS
 css/css-flexbox/table-as-item-inflexible-in-row-2.html	FAIL
-css/css-flexbox/table-as-item-large-intrinsic-size.html	FAIL
+css/css-flexbox/table-as-item-large-intrinsic-size.html	PASS
 css/css-flexbox/table-as-item-min-content-height-1.tentative.html	FAIL
 css/css-flexbox/table-as-item-min-content-height-2.tentative.html	FAIL
 css/css-flexbox/table-as-item-min-height-1.html	FAIL
@@ -1491,7 +1491,7 @@ css/CSS2/normal-flow/height-applies-to-016.xht	PASS
 css/CSS2/normal-flow/height-inherit-001.xht	PASS
 css/CSS2/normal-flow/height-percentage-001.xht	PASS
 css/CSS2/normal-flow/height-percentage-002.xht	PASS
-css/CSS2/normal-flow/height-percentage-003.xht	FAIL
+css/CSS2/normal-flow/height-percentage-003.xht	PASS
 css/CSS2/normal-flow/height-percentage-004.xht	PASS
 css/CSS2/normal-flow/height-percentage-005.xht	PASS
 css/CSS2/normal-flow/inline-block-000.xht	PASS

@@ -394,7 +394,7 @@ fn shape_rows(
         // fits as it is, it stays so.
         buffer.set_size(None, None);
         let mut lines = Vec::new();
-        runs.rows(fonts, buffer, text, |row| {
+        runs.rows_of_shared(fonts, buffer, text, |row| {
             lines.push((row.line, Some(row.width) > limit));
             glyphs += row.glyphs.len();
             runs_left |= row.glyphs.iter().any(|glyph| glyph.level.is_rtl());
@@ -421,7 +421,7 @@ fn shape_rows(
     });
     match apart {
         Some(apart) => apart.rows(fonts, buffer, row),
-        None => runs.rows(fonts, buffer, text, &mut row),
+        None => runs.rows_of_shared(fonts, buffer, text, &mut row),
     }
 }
 
@@ -467,7 +467,7 @@ impl Apart {
     /// [`Runs::rows`], but as rows of the text without them.
     fn rows(&self, fonts: &mut FontSystem, buffer: &mut Buffer, mut row: impl FnMut(Row<'_>)) {
         let mut glyphs = Vec::new();
-        self.runs.rows(fonts, buffer, &self.text, |of| {
+        self.runs.rows_of_shared(fonts, buffer, &self.text, |of| {
             let line = self.without(of.line);
             glyphs.clear();
             glyphs.extend(of.glyphs.iter().filter_map(|glyph| {
