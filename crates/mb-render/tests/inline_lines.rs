@@ -4843,6 +4843,33 @@ fn a_column_in_the_middle_of_another_is_as_tall_as_its_picture() {
             }
         }
     }
+    // And as a text that wraps in a row, or in a box that fills the column.
+    let text =
+        "<p>Your card was declined. Please check the number and try again, or use another one.</p>";
+    for row in [
+        "display: flex",
+        "display: flex; width: 100%",
+        "display: flex; box-sizing: content-box; padding: 0 16px",
+        "display: flex; flex-wrap: wrap",
+        "display: flex; border: 1px solid",
+    ] {
+        for style in ["", "max-width: 300px", "padding: 16px", "margin: 0 auto"] {
+            for width in [320.0, 1200.0] {
+                let html = format!(
+                    "<div class=c style=\"width: {width}px\"><div class=c style=\"{style}\"><h3>Payment</h3><div style=\"{row}\"><b>!</b><div id=a>{text}</div></div></div><p id=b>next</p></div>"
+                );
+                for (n, layout) in both_ways(&html, css).iter().enumerate() {
+                    let [a, b] = ["a", "b"].map(|id| rects(layout, id)[0]);
+                    assert!(b.y >= a.y + a.height - 0.5, "{html}: {a:?} {b:?}");
+                    // (The other layout leaves out the padding of the column.)
+                    assert!(
+                        n > 0 || a.x >= 0.0 && right(a) <= width + 0.5,
+                        "{html}: {a:?}"
+                    );
+                }
+            }
+        }
+    }
     let html = "<div class=c style=\"width: 320px; padding: 16px\"><div id=a style=\"display: flex; flex-wrap: wrap; margin: 0 -16px\"><div style=\"padding: 0 16px; width: 50%\"><p>Item number one, a long one</p></div><div style=\"padding: 0 16px; width: 50%\"><p>Item number two</p></div></div></div>";
     let at = rects(&lay_out(html, css), "a")[0];
     assert!((at.width - 320.0).abs() < 0.5, "{at:?}");
