@@ -3862,3 +3862,63 @@ fn a_text_beside_an_item_is_as_tall_as_its_rows() {
         }
     }
 }
+
+/// A cell of `width: 30%` takes that much of the table and leaves the rest to
+/// the others, whatever in them gives way (`img { max-width: 100% }`).
+#[test]
+fn a_column_of_a_percentage_leaves_the_rest_to_the_others() {
+    let widths = |table: &str, cells: &str| {
+        let html = format!("<table style=\"width: 800px\" {table}><tr>{cells}</tr></table>");
+        let layout = lay_out(&html, "table { border-spacing: 0; } td { padding: 0; }");
+        ["a", "b", "c"]
+            .iter()
+            .filter_map(|id| rects(&layout, id).first().map(|r| r.width.round()))
+            .collect::<Vec<_>>()
+    };
+    let image = "<img width=500 height=300 style=\"max-width: 100%; height: auto\">";
+    let button = "<button style=\"max-width: 100%\">OK</button>";
+    let name = "<td id=a style=\"width: 30%\">Name</td>";
+    for inside in [image, button, "some words", ""] {
+        let cells = format!("{name}<td id=b>{inside}</td>");
+        assert_eq!(widths("", &cells), [240.0, 560.0], "{inside}");
+        let cells = format!("{name}<td id=b style=\"width: 100px\">px</td><td id=c>{inside}</td>");
+        assert_eq!(widths("", &cells), [240.0, 100.0, 460.0], "{inside}");
+    }
+    // The image is as wide as it is, or as its column.
+    for (percent, width) in [("25%", 500.0), ("50%", 400.0)] {
+        let html = format!(
+            "<table style=\"width: 800px\"><tr><td style=\"width: {percent}\">Name</td><td><b id=i style=\"display: block\">{image}</b></td></tr></table>"
+        );
+        let layout = lay_out(&html, "table { border-spacing: 0; } td { padding: 0; }");
+        let height = rects(&layout, "i")[0].height;
+        assert!(close(height, width * 0.6), "{percent}: {height}");
+    }
+    // What two columns ask for together, no more than the whole, and none
+    // narrower than its longest word.
+    let over_two = format!(
+        "<td colspan=2 style=\"width: 50%\">Title</td><td>{image}</td></tr><tr><td id=a>1</td><td id=b>2</td><td id=c>3</td>"
+    );
+    assert_eq!(widths("", &over_two), [200.0, 200.0, 400.0]);
+    let whole = "<td id=a style=\"width: 100%\">Name</td><td id=b>Documentation on it</td>";
+    let [a, b] = widths("", whole)[..] else {
+        panic!()
+    };
+    assert!(a + b == 800.0 && (80.0..160.0).contains(&b), "{a} {b}");
+}
+
+/// A text that may break anywhere is still as wide as a letter of it.
+#[test]
+fn a_text_that_breaks_anywhere_keeps_the_width_of_a_letter() {
+    for breaks in ["word-break: break-all", "overflow-wrap: anywhere"] {
+        for (text, least) in [("Total", 9.0), ("mill", 15.0)] {
+            let html = format!(
+                "<div style=\"display: flex; width: 200px; {breaks}\"><b id=t style=\"font-weight: 400\">{text}</b><i id=u style=\"white-space: nowrap\">Delivered on 2026-12-23, thank you very much</i></div>"
+            );
+            for layout in both_ways(&html, "") {
+                let (t, u) = (rects(&layout, "t")[0], rects(&layout, "u")[0]);
+                assert!((least..least + 3.0).contains(&t.width), "{breaks}: {t:?}");
+                assert!(close(u.x, right(t)), "{breaks}: {t:?} {u:?}");
+            }
+        }
+    }
+}

@@ -610,21 +610,21 @@ pub(super) fn lines_min(children: &[StyledNode], before: f32, after: f32) -> f32
     longest
 }
 
-/// The longest word of a text — all of it when it doesn't wrap, nothing when
-/// its words may break anywhere. (`overflow-wrap: break-word` breaks them
-/// too, but not for this: CSS Text 3 §5.5.)
+/// The longest word of a text — all of it when it doesn't wrap, the widest
+/// letter when its words may break anywhere. (`overflow-wrap: break-word`
+/// breaks them too, but not for this: CSS Text 3 §5.5.)
 fn text_min(node: &StyledNode, raw: &str, before: f32, after: f32) -> f32 {
     let is = |name: &str, values: &[&str]| matches!(node.value(name), Some(Value::Keyword(keyword)) if values.contains(&keyword.as_str()));
     let breaks_anywhere = is("overflow-wrap", &["anywhere"])
         || is("word-wrap", &["anywhere"])
         || is("word-break", &["break-all", "break-word"]);
-    // (A text that doesn't wrap has no use for those.)
-    if (breaks_anywhere && !text_never_wraps(node))
-        // Without fonts (unit tests) nothing knows a word.
-        || crate::font_system::shared_font_system().is_none()
-    {
+    // Without fonts (unit tests) nothing knows a word.
+    if crate::font_system::shared_font_system().is_none() {
         return 0.0;
     }
+    // (A text that doesn't wrap has no use for those.)
+    let words_only = !breaks_anywhere;
+    let mut seen = std::collections::HashSet::new();
     let text = collapsed_text(node, raw);
     let mut longest = 0.0_f32;
     let keeps_spaces = text_never_wraps(node) && !super::line_flow::collapsible_text(node);
@@ -643,13 +643,15 @@ fn text_min(node: &StyledNode, raw: &str, before: f32, after: f32) -> f32 {
         while from < line.len() {
             let part = if text_never_wraps(node) {
                 line
-            } else {
+            } else if words_only {
                 some_words(&line[from..])
+            } else {
+                some_letters(&line[from..])
             };
             let starts = if text_never_wraps(node) {
                 vec![0]
             } else {
-                super::line_flow::wrap_starts(node, part, 0.0, true)
+                super::line_flow::wrap_starts(node, part, 0.0, words_only)
             };
             for row in super::line_flow::rows(&starts, part.len()) {
                 let word = part[row.clone()].trim_matches(is_document_white_space);
@@ -659,12 +661,21 @@ fn text_min(node: &StyledNode, raw: &str, before: f32, after: f32) -> f32 {
                     } else {
                         0.0
                     };
-                longest = longest.max(measure_inline_text(node, word) + edges);
+                if words_only || edges != 0.0 || seen.insert(word.to_string()) {
+                    longest = longest.max(measure_inline_text(node, word) + edges);
+                }
             }
             from += part.len();
         }
     }
     longest
+}
+
+/// [`some_words`] of a text that breaks anywhere, so between letters too.
+fn some_letters(text: &str) -> &str {
+    let mut letters = text.char_indices().filter(|(_, c)| c.is_alphanumeric());
+    let end = letters.find(|(at, _)| *at >= 200);
+    &text[..end.map_or(text.len(), |(at, _)| at)]
 }
 
 /// The start of `text` up to a space some hundred bytes in. The shaper keeps

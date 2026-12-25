@@ -218,9 +218,27 @@ pub(super) fn layout_table_children(
             let mins = column_min_widths(&row_cells, column_count, &col_widths, unbreakable_width);
             let words = column_min_widths(&row_cells, column_count, &col_widths, word_width);
             let mut spanned = words.clone();
-            let wanted = col_widths.clone();
+            let percents = column_percents(&row_cells, column_count);
+            let mut wanted = col_widths.clone();
+            if percents.iter().any(Option::is_some) {
+                let own_width = columns_with_a_width(&row_cells, column_count);
+                share_by_percents(
+                    &mut col_widths,
+                    &mins,
+                    &percents,
+                    &own_width,
+                    available_for_cells,
+                );
+                for ((wanted, width), percent) in wanted.iter_mut().zip(&col_widths).zip(&percents)
+                {
+                    if percent.is_some() {
+                        *wanted = *width;
+                    }
+                }
+            } else {
+                shrink_columns(&mut col_widths, &mins, available_for_cells);
+            }
             cover_spans(&mut spanned, &wanted, &row_cells, border_spacing);
-            shrink_columns(&mut col_widths, &mins, available_for_cells);
             // Then no column stays narrower than its longest word: without
             // room for them all the table grows — but not one whose own width
             // sizes its columns, whatever is in them.
@@ -466,6 +484,118 @@ fn shrink_columns(widths: &mut [f32], mins: &[f32], available: f32) {
     let share = (available - total_min) / (total_max - total_min);
     for (width, min) in widths.iter_mut().zip(mins) {
         *width = min + (*width - min) * share;
+    }
+}
+
+/// Each cell with the columns it spans.
+fn cells_and_columns<'a>(
+    row_cells: &'a [Vec<&'a StyledNode>],
+    column_count: usize,
+) -> impl Iterator<Item = (&'a StyledNode, std::ops::Range<usize>)> {
+    row_cells.iter().flat_map(move |cells| {
+        let mut start = 0;
+        cells.iter().map(move |cell| {
+            let span = cell_colspan(cell).min(column_count - start);
+            start += span;
+            (*cell, start - span..start)
+        })
+    })
+}
+
+/// The share of the table each column's cells ask for (`width: 30%`), all of
+/// them together no more than the whole. What a cell over several columns
+/// asks for beyond theirs goes to those that ask for nothing.
+fn column_percents(row_cells: &[Vec<&StyledNode>], column_count: usize) -> Vec<Option<f32>> {
+    let asked = || {
+        cells_and_columns(row_cells, column_count).filter_map(|(cell, columns)| {
+            let width = length_like(cell, "width").filter(|width| width.has_percent())?;
+            // (The px of a `calc()` are next to nothing here.)
+            Some((columns, (width.resolve(1e6) / 1e6).max(0.0)))
+        })
+    };
+    let mut percents = vec![None::<f32>; column_count];
+    for (columns, percent) in asked().filter(|(columns, _)| columns.len() == 1) {
+        let column = &mut percents[columns.start];
+        *column = Some(column.map_or(percent, |other| other.max(percent)));
+    }
+    for (columns, percent) in asked().filter(|(columns, _)| columns.len() > 1) {
+        let columns = &mut percents[columns];
+        let more = percent - columns.iter().flatten().sum::<f32>();
+        let without = columns.iter().filter(|column| column.is_none()).count();
+        for column in columns.iter_mut().filter(|column| column.is_none()) {
+            *column = (more > 0.0).then(|| more / without as f32);
+        }
+    }
+    let mut left = 1.0_f32;
+    for percent in percents.iter_mut().flatten() {
+        *percent = percent.min(left);
+        left -= *percent;
+    }
+    percents
+}
+
+/// Which columns have a cell with a `width` of its own.
+fn columns_with_a_width(row_cells: &[Vec<&StyledNode>], column_count: usize) -> Vec<bool> {
+    let mut have = vec![false; column_count];
+    for (cell, columns) in cells_and_columns(row_cells, column_count) {
+        if columns.len() == 1 && length_like(cell, "width").is_some() {
+            have[columns.start] = true;
+        }
+    }
+    have
+}
+
+/// Gives the columns with a percentage that share of `available` and the
+/// others the rest, those with a `width` of their own no more than it where
+/// there are more (CSS Tables 3 §4.5). None gets less than its `mins`.
+fn share_by_percents(
+    widths: &mut [f32],
+    mins: &[f32],
+    percents: &[Option<f32>],
+    own_width: &[bool],
+    available: f32,
+) {
+    let pick = |wanted: &dyn Fn(usize) -> bool| -> Vec<usize> {
+        (0..percents.len()).filter(|i| wanted(*i)).collect()
+    };
+    let of = |values: &[f32], columns: &[usize]| columns.iter().map(|i| values[*i]).sum::<f32>();
+    let shrink = |widths: &mut [f32], columns: &[usize], room: f32| {
+        if of(widths, columns) > room {
+            let mut picked: Vec<f32> = columns.iter().map(|i| widths[*i]).collect();
+            let mins: Vec<f32> = columns.iter().map(|i| mins[*i]).collect();
+            shrink_columns(&mut picked, &mins, room);
+            for (i, width) in columns.iter().zip(picked) {
+                widths[*i] = width;
+            }
+        }
+    };
+    let with_percent = pick(&|i| percents[i].is_some());
+    let others = pick(&|i| percents[i].is_none());
+    for i in &with_percent {
+        widths[*i] = (percents[*i].unwrap_or(0.0) * available).max(mins[*i]);
+    }
+    shrink(widths, &with_percent, available - of(mins, &others));
+    let room = available - of(widths, &with_percent);
+    shrink(widths, &others, room);
+    // The rest goes to the columns that say nothing, else to those of a
+    // width, else to all.
+    let mut growing = pick(&|i| percents[i].is_none() && !own_width[i]);
+    if growing.is_empty() {
+        growing = others;
+    }
+    if growing.is_empty() {
+        growing = with_percent;
+    }
+    let left = available - widths.iter().sum::<f32>();
+    let total = of(widths, &growing);
+    if left > 0.0 {
+        for i in &growing {
+            widths[*i] += if total > 0.0 {
+                left * widths[*i] / total
+            } else {
+                left / growing.len() as f32
+            };
+        }
     }
 }
 
