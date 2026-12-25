@@ -4,7 +4,9 @@ use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex};
 
 use cosmic_text::fontdb::{Database, ID};
-use cosmic_text::skrifa::{FontRef, MetadataProvider};
+use cosmic_text::skrifa::raw::TableProvider;
+use cosmic_text::skrifa::raw::tables::{colr::Colr, glyf::Glyf, glyf::Glyph, loca::Loca};
+use cosmic_text::skrifa::{FontRef, GlyphId, MetadataProvider};
 use swash::text::Codepoint;
 
 use crate::font_system::hold;
@@ -78,12 +80,10 @@ impl Chars {
         // An old icon font has its characters at U+F000 up, and is asked for
         // them from 0 up as well.
         let old = map.is_symbol();
-        // No more than there are characters: one that goes over them again and
-        // again would never end.
-        let mut chars: Vec<u32> = map
-            .mappings()
-            .take(char::MAX as usize + 1)
-            .filter(|(_, glyph)| glyph.to_u32() != 0)
+        let paints = Paints::of(&font);
+        let is_blank = |glyph| paints.as_ref().is_some_and(|paints| paints.is_blank(glyph));
+        let mut chars: Vec<u32> = mappings(&font)
+            .filter(|(_, glyph)| !is_blank(*glyph))
             .flat_map(|(ch, _)| {
                 let low = (old && (0xf000..=0xf0ff).contains(&ch)).then(|| ch - 0xf000);
                 [Some(ch), low].into_iter().flatten()
@@ -104,6 +104,74 @@ impl Chars {
         }
         Chars(ranges)
     }
+}
+
+/// The characters of a font that it has a glyph for. No more than there are
+/// characters: a map that goes over them again and again would never end.
+fn mappings<'a>(font: &FontRef<'a>) -> impl Iterator<Item = (u32, GlyphId)> + 'a {
+    let all = font.charmap().mappings().take(char::MAX as usize + 1);
+    all.filter(|(_, glyph)| glyph.to_u32() != 0)
+}
+
+/// A font with the second kind of `COLR` table, as Google's Noto Color Emoji.
+/// swash knows the first kind only, and draws the plain outline of a glyph
+/// that has just the second: often none, or a line that says how big it is.
+struct Paints<'a> {
+    colr: Colr<'a>,
+    outlines: (Loca<'a>, Glyf<'a>),
+}
+
+impl<'a> Paints<'a> {
+    fn of(font: &FontRef<'a>) -> Option<Self> {
+        let colr = font.colr().ok()?;
+        colr.base_glyph_list()?.ok()?;
+        // Its pictures are drawn.
+        if font.sbix().is_ok() || font.cbdt().is_ok() {
+            return None;
+        }
+        let outlines = (font.loca(None).ok()?, font.glyf().ok()?);
+        Some(Paints { colr, outlines })
+    }
+
+    /// Whether anything comes out for `glyph`. By how its outline starts: to
+    /// draw one takes as long, and as much, as the file says.
+    fn draws(&self, glyph: GlyphId) -> bool {
+        if matches!(self.colr.v0_base_glyph(glyph), Ok(Some(_))) {
+            return true;
+        }
+        let (loca, glyf) = &self.outlines;
+        match loca.get_glyf(glyph, glyf) {
+            Ok(Some(Glyph::Simple(outline))) => match outline.number_of_contours() {
+                0 => false,
+                1 => outline.num_points() > 2,
+                _ => true,
+            },
+            Ok(Some(Glyph::Composite(_))) => true,
+            Ok(None) | Err(_) => false,
+        }
+    }
+
+    fn is_blank(&self, glyph: GlyphId) -> bool {
+        let is_painted = || {
+            let list = self.colr.base_glyph_list()?.ok()?;
+            let painted = list.base_glyph_paint_records();
+            let of = |at: &GlyphId| painted.binary_search_by_key(at, |one| one.glyph_id().into());
+            of(&glyph).ok()
+        };
+        is_painted().is_some() && !self.draws(glyph)
+    }
+}
+
+/// Whether swash draws any character of the font in `file`: none of one whose
+/// characters are all of the second kind of `COLR`.
+pub(crate) fn draws_any(file: &[u8]) -> bool {
+    let Ok(font) = FontRef::from_index(file, 0) else {
+        return false;
+    };
+    let Some(paints) = Paints::of(&font) else {
+        return true;
+    };
+    mappings(&font).any(|(_, glyph)| paints.draws(glyph))
 }
 
 /// [`Chars::of`] for a font of the machine. Its file is read once: the ids are
@@ -163,6 +231,122 @@ mod tests {
         let started = std::time::Instant::now();
         assert!(Chars::read(&file, 0).unwrap().has('a'));
         assert!(started.elapsed().as_secs() < 5);
+    }
+
+    /// A font whose glyphs, from 1 on, are `outlines`, for `a`, `b` and so on.
+    /// The second kind of `COLR` paints those in `painted`; the first, `flat`.
+    fn font(outlines: &[Vec<u8>], painted: &[u16], flat: &[u16]) -> Vec<u8> {
+        let words = |words: &[u16]| words.iter().flat_map(|w| w.to_be_bytes()).collect();
+        let longs = |longs: &[u32]| longs.iter().flat_map(|l| l.to_be_bytes()).collect();
+        let bytes = |parts: &[Vec<u8>]| parts.concat();
+        let count = outlines.len() as u32;
+        let mut ends = vec![0, 0];
+        for outline in outlines {
+            ends.push(ends[ends.len() - 1] + outline.len() as u32);
+        }
+        let mut head = vec![0; 54];
+        (head[18], head[51]) = (4, 1);
+        let mut hhea = vec![0; 36];
+        hhea[35] = 1;
+        let list = painted.len() as u32;
+        let paint = 4 + list * 6;
+        let paints = painted.iter().map(|glyph| {
+            let record: [Vec<u8>; 2] = [words(&[*glyph]), longs(&[paint])];
+            record.concat()
+        });
+        let flats = flat.iter().map(|glyph| words(&[*glyph, 0, 1]));
+        let colr = bytes(&[
+            words(&[1, flat.len() as u16]),
+            longs(&[34, 34 + flat.len() as u32 * 6]),
+            words(&[1]),
+            longs(&[38 + flat.len() as u32 * 6, 0, 0, 0, 0]),
+            flats.collect::<Vec<Vec<u8>>>().concat(),
+            words(&[1, 0]),
+            longs(&[list]),
+            paints.collect::<Vec<_>>().concat(),
+            vec![2, 0, 0, 0x40, 0],
+        ]);
+        let cmap = bytes(&[
+            words(&[0, 1, 3, 10]),
+            longs(&[12]),
+            words(&[12, 0]),
+            longs(&[28, 0, 1, u32::from('a'), u32::from('a') + count - 1, 1]),
+        ]);
+        let tables: [(&[u8], Vec<u8>); 8] = [
+            (b"COLR", colr),
+            (b"cmap", cmap),
+            (b"glyf", outlines.concat()),
+            (b"head", head),
+            (b"hhea", hhea),
+            (b"hmtx", vec![0; 4 + 2 * count as usize]),
+            (b"loca", longs(&ends)),
+            (
+                b"maxp",
+                bytes(&[longs(&[0x5000]), words(&[count as u16 + 1])]),
+            ),
+        ];
+        let (mut file, mut body): (Vec<u8>, Vec<u8>) = (words(&[1, 0, 8, 0, 0, 0]), Vec::new());
+        for (tag, table) in tables {
+            let at = 12 + 16 * 8 + body.len() as u32;
+            file.extend(tag);
+            file.extend::<Vec<u8>>(longs(&[0, at, table.len() as u32]));
+            body.extend(table);
+            body.resize(body.len().next_multiple_of(4), 0);
+        }
+        file.extend(body);
+        file
+    }
+
+    /// An outline of one line that comes back to each of its points.
+    fn contour(points: u16) -> Vec<u8> {
+        let mut outline = vec![0, 1, 0, 0, 0, 0, 0, 1, 0, 1];
+        outline.extend((points - 1).to_be_bytes());
+        outline.extend([0, 0]);
+        // Points in the place of the one before, 256 to a pair of bytes.
+        outline.extend([0x39, 0xff].repeat(usize::from(points).div_ceil(256)));
+        outline.resize(outline.len().next_multiple_of(4), 0);
+        outline
+    }
+
+    #[test]
+    fn a_glyph_that_is_only_painted_is_none() {
+        let (none, line, shape) = (Vec::new(), contour(2), contour(3));
+        for (outlines, painted, flat, has) in [
+            // Plain outlines are drawn, painted or not.
+            ([&shape, &shape, &shape], &[1, 2][..], &[][..], "abc"),
+            ([&shape, &line, &shape], &[2], &[], "ac"),
+            ([&none, &shape, &line], &[1, 3], &[], "b"),
+            // So is the first kind of `COLR`.
+            ([&none, &none, &shape], &[1, 2], &[2], "bc"),
+            // A space is no paint.
+            ([&shape, &none, &line], &[3], &[], "ab"),
+            ([&none, &line, &none], &[2], &[], ""),
+            ([&none, &line, &none], &[1, 2, 3], &[], ""),
+        ] {
+            let file = font(&outlines.map(Vec::clone), painted, flat);
+            assert_eq!(draws_any(&file), !has.is_empty(), "{has:?}");
+            let chars = Chars::read(&file, 0).unwrap();
+            if !has.is_empty() {
+                let found: String = ('a'..='c').filter(|ch| chars.has(*ch)).collect();
+                assert_eq!(found, has);
+            }
+        }
+    }
+
+    #[test]
+    fn a_painted_glyph_is_not_drawn_to_look_at_it() {
+        // Each of 200 of the next: 8 million times 65,535 points.
+        let many = |glyph: u8| {
+            let mut outline = vec![0xff, 0xff, 0, 0, 0, 0, 0, 1, 0, 1];
+            for k in 0..200 {
+                outline.extend([0, if k < 199 { 0x22 } else { 2 }, 0, glyph, 0, 0]);
+            }
+            outline.resize(outline.len().next_multiple_of(4), 0);
+            outline
+        };
+        let file = font(&[many(2), many(3), many(4), contour(u16::MAX)], &[1], &[]);
+        assert!(draws_any(&file));
+        assert!(Chars::read(&file, 0).unwrap().has('a'));
     }
 
     #[test]

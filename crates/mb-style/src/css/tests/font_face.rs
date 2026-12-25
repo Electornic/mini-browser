@@ -111,21 +111,23 @@ fn a_font_face_rule_lists_where_its_font_may_be() {
         ("src: url(a.ttf); src: none", "a.ttf"),
         // One with nothing the engine can use is as good as none.
         (
-            "src: url(a) format('truetype'); src: url(a.woff2) format('woff2'), url(a.eot?#iefix)",
+            "src: url(a) format('truetype'); src: url(a.svg) format('svg'), url(a.eot?#iefix)",
             "a truetype",
         ),
-        ("src: local(a); src: url(a.woff2)", "local a"),
-        ("src: url(a.eot); src: url(a.woff2)", "a.woff2"),
+        ("src: local(a); src: url(a.eot)", "local a"),
+        ("src: url(a.eot); src: url(a.svg)", "a.svg"),
+        ("src: url(a.woff2); src: url(a.svg)", "a.woff2"),
+        ("src: url(a.ttf); src: url(a.woff)", "a.woff"),
         ("src: url(a.ttf) ,", "a.ttf"),
     ] {
         assert_eq!(sources(src), listed, "{src}");
     }
     // Each list is looked through once.
-    let many = "src: url(b.woff);".repeat(30_000);
-    let list = "url(a.woff),".repeat(30_000);
+    let many = "src: url(b.eot);".repeat(30_000);
+    let list = "url(a.eot),".repeat(30_000);
     let started = std::time::Instant::now();
     let kept = sources(&format!("src: {list} url(a.ttf); {many}"));
-    assert!(kept.ends_with("a.woff | a.ttf"));
+    assert!(kept.ends_with("a.eot | a.ttf"));
     assert!(started.elapsed().as_secs() < 10);
 }
 

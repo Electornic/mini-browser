@@ -24,6 +24,7 @@ use crate::input::WindowInput;
 use crate::js::wake::WakeSlot;
 use crate::net::Url;
 use crate::render::DisplayCommand;
+use crate::woff::Room;
 
 /// How often one frame is laid out again for fonts. More can wait for the
 /// next one.
@@ -95,7 +96,7 @@ impl FontLoads {
     }
 
     /// Ask for a file, once. `false`: no more of them.
-    fn ask(&mut self, url: &str, wake: &WakeSlot) -> bool {
+    fn ask(&mut self, url: &str, wake: &WakeSlot, room: &Room) -> bool {
         if self.pending.contains_key(url) {
             return true;
         }
@@ -104,9 +105,9 @@ impl FontLoads {
         }
         self.started += 1;
         let (sender, receiver) = mpsc::channel();
-        let (asked, wake) = (url.to_string(), wake.clone());
+        let (asked, wake, room) = (url.to_string(), wake.clone(), room.clone());
         crate::async_runtime::handle().spawn_blocking(move || {
-            let _ = sender.send(fonts::fetch(&asked));
+            let _ = sender.send(fonts::fetch(&asked, &room));
             wake.ring();
         });
         self.pending.insert(url.to_string(), receiver);
@@ -215,7 +216,7 @@ impl BrowserState {
             let wake = self.session.wake();
             let wanted = std::mem::take(&mut loads.wanted);
             let fonts = fonts::choose(&rules, &self.font_files, true, &wanted, |url| {
-                loads.ask(url, wake)
+                loads.ask(url, wake, &self.font_files.room)
             });
             loads.wanted = wanted;
             loads.rules = Some(rules);

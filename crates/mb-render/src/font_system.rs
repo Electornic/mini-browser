@@ -10,12 +10,14 @@ use std::hash::{Hash, Hasher};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
+use cosmic_text::skrifa::{FontRef, Tag, raw::TableProvider};
 use cosmic_text::{
     FontSystem, SwashCache,
     fontdb::{Database, FaceInfo, ID, Language, Source, Stretch, Style, Weight},
 };
 use mb_style::css::{FontFace, FontFaceStyle};
 
+use crate::font_chars::draws_any;
 use crate::font_names::{self, BOLD, PAGE_WEIGHTS, weight_axis};
 pub use crate::font_names::{WantedFonts, want_fonts_into};
 
@@ -364,13 +366,29 @@ fn label(k: usize) -> String {
 
 /// Whether [`install_font_set`] can use the font file `data`.
 pub fn reads_font(data: &Arc<Vec<u8>>) -> bool {
-    font_in(data).is_some()
+    font_in(data).is_some() && draws_any(data)
 }
 
+/// The first font in a file, for a database. `fontdb` would read all of them
+/// and every name in them: too much of a file that lies about how many there
+/// are, and nothing of one that a site has taken the names out of.
 fn font_in(data: &Arc<Vec<u8>>) -> Option<FaceInfo> {
-    let mut file = Database::new();
-    file.load_font_source(Source::Binary(data.clone()));
-    file.faces().next().cloned()
+    let font = FontRef::from_index(data, 0).ok()?;
+    let _drawable = (font.head().ok()?, font.maxp().ok()?, font.hhea().ok()?);
+    font.cmap().ok()?;
+    let post = font.table_data(Tag::new(b"post"));
+    let is_fixed_pitch = post.and_then(|post| post.read_at::<u32>(12).ok());
+    Some(FaceInfo {
+        id: ID::dummy(),
+        source: Source::Binary(data.clone()),
+        index: 0,
+        families: Vec::new(),
+        post_script_name: String::new(),
+        style: Style::Normal,
+        weight: Weight::NORMAL,
+        stretch: Stretch::Normal,
+        monospaced: is_fixed_pitch.is_some_and(|fixed| fixed != 0),
+    })
 }
 
 /// The font that `local(name)` means: CSS goes by the full name of a font or
@@ -418,7 +436,7 @@ pub(crate) fn family_with_bold(font: &PageFont) -> Option<String> {
     Some(family.to_lowercase())
 }
 
-/// The `k`th font of a page for its database; `None` when fontdb can't read
+/// The `k`th font of a page for its database; `None` when it can't be read
 /// it. It goes by the weight and style of its `@font-face` rule, and by its
 /// [`label`]: `font_names` leads there from the rule's name.
 fn page_face(font: &PageFont, k: usize) -> Option<FaceInfo> {
@@ -475,6 +493,45 @@ fn share_system_font_files(db: &mut Database) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_page_font_needs_no_names_and_countless_fonts_are_none() {
+        let font = include_bytes!("../../mb-page/tests/fixtures/picture-font.ttf");
+        let reads = |file: Vec<u8>| reads_font(&Arc::new(file));
+        assert!(reads(font.to_vec()));
+        // The same with another table in the place of one.
+        let without = |tag: &[u8]| {
+            let mut file = font.to_vec();
+            let at = (12..)
+                .step_by(16)
+                .find(|at| &file[*at..at + 4] == tag)
+                .unwrap();
+            file[at + 3] += 1;
+            file
+        };
+        assert!(reads(without(b"name")));
+        assert!(!reads(without(b"cmap")) && !reads(without(b"head")));
+        // The last table, `sbix`, as a `COLR` that paints glyph 1, whose outline
+        // is one line.
+        let mut painted = font.to_vec();
+        let list = 12 + 16 * usize::from(font[5]);
+        let at = u32::from_be_bytes(font[list - 8..list - 4].try_into().unwrap()) as usize;
+        painted[12..list].rotate_right(16);
+        painted[12..16].copy_from_slice(b"COLR");
+        painted[at..at + 49].fill(0);
+        for (byte, value) in [(1, 1), (17, 34), (37, 1), (39, 1), (43, 10), (44, 2)] {
+            painted[at + byte] = value;
+        }
+        assert!(!reads(painted.clone()));
+        painted[at + 1] = 0;
+        assert!(reads(painted));
+        assert!(!reads(b"<html>".to_vec()) && !reads(Vec::new()));
+        for count in [u32::MAX, 1 << 26, 256, 1] {
+            assert!(!reads(
+                [&b"ttcf\0\x01\0\0"[..], &count.to_be_bytes()].concat()
+            ));
+        }
+    }
 
     #[test]
     fn a_local_name_is_a_full_or_a_postscript_name() {
