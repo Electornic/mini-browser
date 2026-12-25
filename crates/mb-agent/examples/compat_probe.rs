@@ -1173,6 +1173,7 @@ fn font_report(
     let (local, page): (Vec<_>, Vec<_>) = state
         .font_data
         .iter()
+        .filter(|font| !matches!(font.file, FontFile::Unasked(_)))
         .partition(|font| matches!(font.file, FontFile::Machine(_)));
     let names = |fonts: Vec<&PageFont>| {
         let names = fonts.into_iter().map(|font| font.face.family.clone());

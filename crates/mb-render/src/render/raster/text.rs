@@ -14,11 +14,11 @@
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
-use cosmic_text::{Buffer, FontSystem, Metrics, PhysicalGlyph, Shaping, SwashContent};
+use cosmic_text::{Buffer, FontSystem, Metrics, PhysicalGlyph, SwashContent};
 use tiny_skia::Pixmap;
 
 use crate::css::Color;
-use crate::font_names;
+use crate::font_names::{self, Wants};
 use crate::font_system::{fonts_key, hold, one_paragraph};
 use crate::layout::Rect;
 
@@ -80,9 +80,13 @@ struct MeasureKey {
 // shape pass we'd otherwise be doing anyway.
 const MEASURE_CACHE_MAX: usize = 16_384;
 
-static MEASURE_CACHE: OnceLock<Mutex<HashMap<MeasureKey, (f32, u32)>>> = OnceLock::new();
+/// What is kept of a text, with the fonts it wants: those are asked for again
+/// each time it is used.
+type Kept<K, V> = Mutex<HashMap<K, (V, Wants)>>;
 
-fn measure_cache() -> &'static Mutex<HashMap<MeasureKey, (f32, u32)>> {
+static MEASURE_CACHE: OnceLock<Kept<MeasureKey, (f32, u32)>> = OnceLock::new();
+
+fn measure_cache() -> &'static Kept<MeasureKey, (f32, u32)> {
     MEASURE_CACHE.get_or_init(|| Mutex::new(HashMap::with_capacity(1024)))
 }
 
@@ -200,9 +204,10 @@ fn measure_with_cosmic(
         weight: font_weight,
     };
     if let Ok(map) = measure_cache().lock()
-        && let Some(hit) = map.get(&key)
+        && let Some((result, wants)) = map.get(&key)
     {
-        return Some(*hit);
+        wants.say();
+        return Some(*result);
     }
 
     let slot = crate::font_system::shared_font_system()?;
@@ -213,26 +218,19 @@ fn measure_with_cosmic(
     // Line height does not affect line_w, but cosmic-text requires a nonzero value.
     let metrics = Metrics::new(size, size * GLYPH_ROW);
     let mut buffer = Buffer::new(&mut fs, metrics);
-    // `borrow_with` ties the buffer to the font system so subsequent calls
-    // can be written without re-passing the font system on every line.
-    let font = font_names::find(&fs, family, font_weight);
-    let mut buffer = buffer.borrow_with(&mut fs);
+    let text = &*one_paragraph(text);
+    let runs = font_names::runs(&fs, family, font_weight, text);
     // `wrap_width = None` shapes the whole string as one unwrapped line; a
     // `Some(w)` constraint asks cosmic-text to find break opportunities so
     // the longest visual line fits inside `w`.
     buffer.set_size(wrap_width, None);
-    let attrs = font.attrs();
-    buffer.set_text(&one_paragraph(text), &attrs, Shaping::Advanced, None);
-    buffer.shape_until_scroll(true);
 
     let mut width = 0.0_f32;
     let mut lines: u32 = 0;
-    for run in buffer.layout_runs() {
-        if run.line_w > width {
-            width = run.line_w;
-        }
+    runs.rows(&mut fs, &mut buffer, text, |_, row_width, _| {
+        width = width.max(row_width);
         lines += 1;
-    }
+    });
     let result = (width, lines.max(1));
     // Drop the FontSystem lock before touching the cache to avoid pinning
     // two locks (FontSystem + cache) at the same time; nobody else should
@@ -240,11 +238,13 @@ fn measure_with_cosmic(
     // either way, but releasing here makes the lock-order discipline
     // explicit.
     drop(fs);
+    let wants = runs.wants();
+    wants.say();
     if let Ok(mut map) = measure_cache().lock() {
         if map.len() >= MEASURE_CACHE_MAX {
             map.clear();
         }
-        map.insert(key, result);
+        map.insert(key, (result, wants));
     }
     Some(result)
 }
@@ -280,46 +280,88 @@ pub fn wrap_line_starts(
         words_only,
     };
     if let Ok(map) = wrap_cache().lock()
-        && let Some(hit) = map.get(&key)
+        && let Some((starts, wants)) = map.get(&key)
     {
-        return Some(hit.clone());
+        wants.say();
+        return Some(starts.clone());
     }
     let slot = crate::font_system::shared_font_system()?;
     let mut fs = hold(slot);
     key.fonts = fonts_key();
-    let mut buffer = Buffer::new(&mut fs, Metrics::new(size, size * GLYPH_ROW));
-    let font = font_names::find(&fs, family, font_weight);
-    let mut buffer = buffer.borrow_with(&mut fs);
-    buffer.set_size(Some(width.max(0.0)), None);
-    if words_only {
-        buffer.set_wrap(cosmic_text::Wrap::Word);
-    }
-    let attrs = font.attrs();
-    buffer.set_text(&one_paragraph(text), &attrs, Shaping::Advanced, None);
-    buffer.shape_until_scroll(true);
     let mut starts = vec![0];
-    for run in buffer.layout_runs() {
-        // A line starts at its first glyph in text order (an RTL run's
-        // glyphs are stored visually); the spaces at a break belong to
-        // the line before (they hang). (`one_paragraph` may put a glyph
-        // inside a character.)
-        let glyphs = run.glyphs.iter().map(|g| g.start);
-        let Some(start) = glyphs.filter(|s| text.is_char_boundary(*s)).min() else {
-            continue;
+    let mut wants = Wants::default();
+    // How much more than the text itself may be shaped.
+    let mut spare = MAX_RESHAPED;
+    loop {
+        // From the last line that is known to end where it should.
+        let from = starts.pop().unwrap_or(0);
+        // What is shaped, not the whole text: how its first paragraph runs may
+        // change with where it begins, and its last one with where it ends.
+        let rest = one_paragraph(&text[from..]);
+        let runs = font_names::runs(&fs, family, font_weight, &rest);
+        wants = wants.and(runs.wants());
+        // Past the cut the text is not in the fonts its lines will be in.
+        let end = runs.cut.map_or(text.len(), |cut| from + cut);
+        let known = starts.len();
+        starts.push(from);
+        let part = |end: usize, starts: &mut Vec<usize>, fs: &mut FontSystem| {
+            let mut buffer = Buffer::new(fs, Metrics::new(size, size * GLYPH_ROW));
+            buffer.set_size(Some(width.max(0.0)), None);
+            if words_only {
+                buffer.set_wrap(cosmic_text::Wrap::Word);
+            }
+            let shaped = one_paragraph(&text[from..end]);
+            runs.rows(fs, &mut buffer, &shaped, |glyphs, _, _| {
+                // A line starts at its first glyph in text order (an RTL run's
+                // glyphs are stored visually); the spaces at a break belong to
+                // the line before (they hang). (`one_paragraph` may put a glyph
+                // inside a character.)
+                let glyphs = glyphs.iter().map(|g| from + g.start);
+                let Some(start) = glyphs.filter(|s| text.is_char_boundary(*s)).min() else {
+                    return;
+                };
+                if start > *starts.last().unwrap_or(&0) && start < text.len() {
+                    starts.push(start);
+                }
+            });
         };
-        if start > *starts.last().unwrap_or(&0) && start < text.len() {
-            starts.push(start);
+        part(end, &mut starts, &mut fs);
+        // A line is painted as a text of its own. One that begins within an
+        // Arabic word may be in another font then, and has another width.
+        let anew = starts
+            .iter()
+            .skip(known + 1)
+            .position(|start| runs.begins_anew(&fs, family, font_weight, &rest, start - from));
+        if let Some(line) = anew.map(|line| known + 1 + line)
+            && let Some(left) = spare.checked_sub(text.len() - starts[line])
+        {
+            spare = left;
+            starts.truncate(line + 1);
+            continue;
+        }
+        if end == text.len() {
+            break;
+        }
+        if starts.len() - known < 2 {
+            // One line of all that. It isn't one anybody reads.
+            part(text.len(), &mut starts, &mut fs);
+            break;
         }
     }
     drop(fs);
+    wants.say();
     if let Ok(mut map) = wrap_cache().lock() {
         if map.len() >= MEASURE_CACHE_MAX {
             map.clear();
         }
-        map.insert(key, starts.clone());
+        map.insert(key, (starts.clone(), wants));
     }
     Some(starts)
 }
+
+/// Bytes. More of a text is not looked at again for one that has to be broken
+/// anew at many lines ([`wrap_line_starts`]).
+const MAX_RESHAPED: usize = 256 * 1024;
 
 #[derive(Hash, PartialEq, Eq, Clone)]
 struct WrapKey {
@@ -332,9 +374,9 @@ struct WrapKey {
     words_only: bool,
 }
 
-static WRAP_CACHE: OnceLock<Mutex<HashMap<WrapKey, Vec<usize>>>> = OnceLock::new();
+static WRAP_CACHE: OnceLock<Kept<WrapKey, Vec<usize>>> = OnceLock::new();
 
-fn wrap_cache() -> &'static Mutex<HashMap<WrapKey, Vec<usize>>> {
+fn wrap_cache() -> &'static Kept<WrapKey, Vec<usize>> {
     WRAP_CACHE.get_or_init(|| Mutex::new(HashMap::with_capacity(256)))
 }
 
@@ -498,9 +540,9 @@ type ShapedRun = std::sync::Arc<Vec<(usize, f32, cosmic_text::LayoutGlyph)>>;
 
 const SHAPE_CACHE_MAX: usize = 8_192;
 
-static SHAPE_CACHE: OnceLock<Mutex<HashMap<MeasureKey, ShapedRun>>> = OnceLock::new();
+static SHAPE_CACHE: OnceLock<Kept<MeasureKey, ShapedRun>> = OnceLock::new();
 
-fn shape_cache() -> &'static Mutex<HashMap<MeasureKey, ShapedRun>> {
+fn shape_cache() -> &'static Kept<MeasureKey, ShapedRun> {
     SHAPE_CACHE.get_or_init(|| Mutex::new(HashMap::with_capacity(1024)))
 }
 
@@ -517,19 +559,18 @@ fn shape_to_physicals(fs: &mut FontSystem, text: &TextCommand) -> Vec<PhysicalGl
         .lock()
         .ok()
         .and_then(|map| map.get(&key).cloned());
-    let run = match cached {
-        Some(run) => run,
-        None => {
-            let run = ShapedRun::new(shape_run(fs, text));
-            if let Ok(mut map) = shape_cache().lock() {
-                if map.len() >= SHAPE_CACHE_MAX {
-                    map.clear();
-                }
-                map.insert(key, ShapedRun::clone(&run));
+    let (run, wants) = cached.unwrap_or_else(|| {
+        let (run, wants) = shape_run(fs, text);
+        let shaped = (ShapedRun::new(run), wants);
+        if let Ok(mut map) = shape_cache().lock() {
+            if map.len() >= SHAPE_CACHE_MAX {
+                map.clear();
             }
-            run
+            map.insert(key, shaped.clone());
         }
-    };
+        shaped
+    });
+    wants.say();
     let size = painted_font_size(text.font_size);
     // Rows are shaped 1.2 × size apart and moved to the CSS line height:
     // the first row keeps its baseline (`text.y` already holds the
@@ -555,33 +596,31 @@ fn shape_to_physicals(fs: &mut FontSystem, text: &TextCommand) -> Vec<PhysicalGl
 fn shape_run(
     fs: &mut FontSystem,
     text: &TextCommand,
-) -> Vec<(usize, f32, cosmic_text::LayoutGlyph)> {
+) -> (Vec<(usize, f32, cosmic_text::LayoutGlyph)>, Wants) {
     let size = painted_font_size(text.font_size);
     let metrics = Metrics::new(size, size * GLYPH_ROW);
     let mut buffer = Buffer::new(fs, metrics);
-    let font = font_names::find(fs, text.font_family.as_deref(), text.font_weight);
-    let mut bw = buffer.borrow_with(fs);
+    let shaped = one_paragraph(&text.text);
+    let runs = font_names::runs(fs, text.font_family.as_deref(), text.font_weight, &shaped);
     // `wrap_width` mirrors the layout-time wrap decision so the rendered
     // glyphs land on the same lines layout reserved space for. `None` means
     // the caller wants the whole string as one unwrapped line (chrome,
     // single-line input values).
-    bw.set_size(text.wrap_width, None);
-    let attrs = font.attrs();
-    let shaped = one_paragraph(&text.text);
-    bw.set_text(&shaped, &attrs, Shaping::Advanced, None);
-    bw.shape_until_scroll(true);
+    buffer.set_size(text.wrap_width, None);
 
     let mut out = Vec::new();
-    for (row, run) in bw.layout_runs().enumerate() {
-        for glyph in run.glyphs.iter() {
+    let mut row = 0;
+    runs.rows(fs, &mut buffer, &shaped, |glyphs, _, baseline| {
+        for glyph in glyphs {
             let first = text.text.get(glyph.start..).and_then(|t| t.chars().next());
             if first.is_some_and(|ch| skips_missing_glyph(glyph.glyph_id, ch)) {
                 continue;
             }
-            out.push((row, run.line_y, glyph.clone()));
+            out.push((row, baseline, glyph.clone()));
         }
-    }
-    out
+        row += 1;
+    });
+    (out, runs.wants())
 }
 
 fn blit_swash_mask(

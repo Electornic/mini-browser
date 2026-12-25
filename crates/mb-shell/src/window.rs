@@ -260,7 +260,9 @@ impl Canvas {
         // not a known frame.
         let last = self.last.take();
         let plan = match &last {
-            Some(last) if same_surface => plan_repaint(last, scene, width, height, scale),
+            Some(last) if same_surface && last.document == scene.document => {
+                plan_repaint(last, scene, width, height, scale)
+            }
             _ => Repaint::Full,
         };
         match plan {
@@ -1435,6 +1437,7 @@ mod tests {
         // Two pages that share most of what they show, scrolled to different
         // places: going from one to the other is no scroll of either.
         let scene = |tone: u8, page_y: f32| FrameScene {
+            document: 0,
             page: vec![
                 solid(220, 0.0, 0.0, 64.0, 200.0),
                 solid(90, 8.0, 20.0, 40.0, 20.0),
@@ -1451,6 +1454,24 @@ mod tests {
             let shown = scene(tone, page_y);
             canvas.paint_scene(&shown, 64, 48, 1.0);
             assert_eq!(canvas.pixels, rasterize(&shown.flatten(), 64, 48));
+        }
+    }
+
+    #[test]
+    fn another_document_is_painted_though_it_looks_the_same() {
+        // A field's text says which fonts it needs when it is painted
+        // (docs/font-family.md 6a), and a reloaded page has asked for none.
+        let mut browser = mb_page::state::start_state(None, Default::default());
+        let mut entry = browser.snapshot();
+        entry.document_html = "<body><input value=a></body>".into();
+        let mut canvas = Canvas::default();
+        for _ in 0..2 {
+            browser.commit_navigation(entry.clone());
+            for rastered in [64 * 200, 0] {
+                let scene = browser.display_scene(64, 200, &WindowInput::default());
+                canvas.paint_scene(&scene, 64, 200, 1.0);
+                assert_eq!(canvas.report().rastered, rastered);
+            }
         }
     }
 
@@ -1596,6 +1617,7 @@ mod tests {
 
     fn scene(page: Vec<DisplayCommand>, scroll: f32, overlay: Vec<DisplayCommand>) -> FrameScene {
         FrameScene {
+            document: 0,
             page,
             page_y: TOP - scroll,
             page_top: TOP,

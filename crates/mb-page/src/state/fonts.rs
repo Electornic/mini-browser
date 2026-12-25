@@ -5,22 +5,29 @@
 //
 // The fonts of the document as it came are loaded with it (`crate::fonts`).
 // The ones a script adds, in a `<style>`, a `<link>` or by `insertRule`, are
-// asked for by the frame whose layout reads the rule, and the page is laid
-// out again in the frame that has them. The probe, the agent and tests wait
-// for them there, up to `FONT_WAIT`; a window goes on drawing.
+// asked for by the frame whose layout reads the rule, and the ones that are
+// for some characters only (`unicode-range`) by the frame whose text has one.
+// The page is laid out again in the frame that has them. The probe, the agent
+// and tests wait for them there, up to `FONT_WAIT`; a window goes on drawing.
 
-use std::collections::HashMap;
-use std::sync::mpsc;
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
-use mb_render::font_system::{font_set_key, install_font_set};
+use mb_render::font_system::{WantedFonts, font_set_key, hold, install_font_set, want_fonts_into};
 
 use super::BrowserState;
 use super::CHROME_HEIGHT;
 use crate::css::media::MediaContext;
 use crate::fonts::{self, FONT_WAIT, Fetched, FontFiles, FontRule, MAX_FONTS};
+use crate::input::WindowInput;
 use crate::js::wake::WakeSlot;
 use crate::net::Url;
+use crate::render::DisplayCommand;
+
+/// How often one frame is laid out again for fonts. More can wait for the
+/// next one.
+pub const MAX_FONT_ROUNDS: usize = 4;
 
 /// The `@font-face` rules of a document now, and the files on their way.
 #[derive(Debug, Default)]
@@ -29,6 +36,11 @@ pub(super) struct FontLoads {
     rules: Option<Vec<FontRule>>,
     /// What `rules` were read under. `None`: the sheets changed since.
     media: Option<MediaContext>,
+    /// Of the fonts for some characters only, the ones that text had one of
+    /// since the last frame looked.
+    needed: WantedFonts,
+    /// All that it had one of.
+    wanted: HashSet<Arc<str>>,
     pending: HashMap<String, mpsc::Receiver<Fetched>>,
     /// How many were asked for: a page that makes up addresses forever stops
     /// at `MAX_FONTS`.
@@ -47,6 +59,16 @@ impl FontLoads {
         Self {
             waited: std::mem::take(&mut files.waited),
             ..Self::default()
+        }
+    }
+
+    /// The same, in the place of another document of the same browser. What
+    /// that one's text needed is of no use.
+    pub(super) fn next(&self, files: &mut FontFiles) -> Self {
+        hold(&self.needed).clear();
+        Self {
+            needed: self.needed.clone(),
+            ..Self::after(files)
         }
     }
 
@@ -110,6 +132,7 @@ impl BrowserState {
             .font_set
             .get_or_insert_with(|| font_set_key(&self.font_data));
         install_font_set(&self.font_data, key);
+        want_fonts_into(&self.font_loads.needed);
     }
 
     /// The fonts asked for that came since the last frame, before this one is
@@ -134,16 +157,42 @@ impl BrowserState {
         }
         let page_height = (viewport_height as f32 - CHROME_HEIGHT).max(0.0) as usize;
         let media = MediaContext::new(viewport_width as f32, page_height as f32);
-        if self.font_loads.media == Some(media) {
-            return false;
+        let mut stale = false;
+        if self.font_loads.media != Some(media) {
+            self.font_loads.media = Some(media);
+            let rules = Some(self.font_rules(&media));
+            stale = rules != self.font_loads.rules;
+            self.font_loads.rules = rules;
         }
-        self.font_loads.media = Some(media);
-        let rules = Some(self.font_rules(&media));
-        if rules == self.font_loads.rules {
-            return false;
+        let loads = &mut self.font_loads;
+        for url in std::mem::take(&mut *hold(&loads.needed)) {
+            stale |= loads.wanted.insert(url);
         }
-        self.font_loads.rules = rules;
-        self.choose_fonts(true)
+        stale && self.choose_fonts(true)
+    }
+
+    /// The last frame's display list, with the fonts that some of its text
+    /// turned out to need after it was laid out (a field's when it is painted,
+    /// an `<iframe>`'s). `None` when there are none. Runs nothing of the page.
+    pub fn display_list_with_new_fonts(
+        &mut self,
+        viewport_width: usize,
+        viewport_height: usize,
+        input: &WindowInput,
+    ) -> Option<Vec<DisplayCommand>> {
+        if !(self.needs_fonts() && self.load_added_fonts(viewport_width, viewport_height)) {
+            return None;
+        }
+        let view = self.build_or_reuse_view(viewport_width, viewport_height, false);
+        self.lay_out_frames(&view, input);
+        let scene = self.scene(viewport_width, &view, input);
+        Some(scene.into_commands())
+    }
+
+    /// Whether the next frame has fonts to ask for: some text is measured
+    /// after this one looked, in a frame's document or when it is painted.
+    pub(super) fn needs_fonts(&self) -> bool {
+        !hold(&self.font_loads.needed).is_subset(&self.font_loads.wanted)
     }
 
     /// Put in the fonts of the rules as the files come, and ask for the files
@@ -164,7 +213,11 @@ impl BrowserState {
             // Taken out: asking adds to the loads.
             let rules = loads.rules.take().unwrap_or_default();
             let wake = self.session.wake();
-            let fonts = fonts::choose(&rules, &self.font_files, true, |url| loads.ask(url, wake));
+            let wanted = std::mem::take(&mut loads.wanted);
+            let fonts = fonts::choose(&rules, &self.font_files, true, &wanted, |url| {
+                loads.ask(url, wake)
+            });
+            loads.wanted = wanted;
             loads.rules = Some(rules);
             self.font_files.by_rules |= !fonts.is_empty();
             if self.font_files.by_rules && fonts != self.font_data {

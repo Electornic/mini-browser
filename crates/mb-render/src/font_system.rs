@@ -17,6 +17,7 @@ use cosmic_text::{
 use mb_style::css::{FontFace, FontFaceStyle};
 
 use crate::font_names::{self, BOLD, PAGE_WEIGHTS, weight_axis};
+pub use crate::font_names::{WantedFonts, want_fonts_into};
 
 static SHARED_FONT_SYSTEM: OnceLock<Mutex<FontSystem>> = OnceLock::new();
 static SHARED_SWASH_CACHE: OnceLock<Mutex<SwashCache>> = OnceLock::new();
@@ -46,6 +47,10 @@ pub enum FontFile {
     /// What the page brought.
     Bytes(Arc<Vec<u8>>),
     Machine(MachineFont),
+    /// At this address, and nobody has asked for it yet: no text needed a
+    /// character of its rule's `unicode-range`. Text that does is drawn in
+    /// the next font, and the address is one of the page's [`WantedFonts`].
+    Unasked(Arc<str>),
 }
 
 /// A font of the machine ([`local_font`]).
@@ -60,6 +65,7 @@ impl FontFile {
             FontFile::Machine(MachineFont(id)) => {
                 machine_fonts().fonts.with_face_data(*id, read).flatten()
             }
+            FontFile::Unasked(_) => None,
         }
     }
 }
@@ -72,6 +78,7 @@ impl PageFont {
                 family: String::new(),
                 weight: (400, 400),
                 style: FontFaceStyle::Normal,
+                range: Vec::new(),
             },
             file: FontFile::Bytes(Arc::new(data.into())),
         }
@@ -199,7 +206,7 @@ pub fn font_set_key(fonts: &[PageFont]) -> u64 {
     // one page with the other's glyphs, nothing worse.
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     for PageFont { face, file } in fonts {
-        (&face.family, face.weight, face.style, file).hash(&mut hasher);
+        (&face.family, face.weight, face.style, &face.range, file).hash(&mut hasher);
     }
     hasher.finish().max(1)
 }
@@ -222,7 +229,12 @@ pub fn install_font_set(page_fonts: &[PageFont], key: u64) {
         return;
     }
     let (fonts, own) = font_system(page_fonts);
-    let own = || own.iter().map(|(k, id)| (&page_fonts[*k], *id, label(*k)));
+    let own = || {
+        page_fonts.iter().enumerate().map(|(k, font)| {
+            let id = own.iter().find(|(own, _)| *own == k).map(|(_, id)| *id);
+            (font, id, label(k))
+        })
+    };
     let glyphs = match stored.iter().position(|(of, _)| *of == key) {
         Some(at) => stored.remove(at).1,
         None => SwashCache::new(),
@@ -413,6 +425,7 @@ fn page_face(font: &PageFont, k: usize) -> Option<FaceInfo> {
     let mut face = match &font.file {
         FontFile::Bytes(data) => font_in(data)?,
         FontFile::Machine(MachineFont(id)) => machine_fonts().fonts.face(*id)?.clone(),
+        FontFile::Unasked(_) => return None,
     };
     face.families = vec![(label(k), Language::English_UnitedStates)];
     // cosmic-text tries one with "Emoji" in this name before all others.

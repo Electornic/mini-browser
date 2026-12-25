@@ -153,3 +153,22 @@ fn a_font_face_rule_counts_where_the_rules_around_it_do() {
     assert_eq!(names(&sheet, 800.0), "a b c d last");
     assert_eq!(names(&sheet, 1000.0), "a wide b c d last");
 }
+
+#[test]
+fn a_font_face_rule_may_be_for_some_characters() {
+    for (range, asked) in [
+        ("U+26", vec![(0x26, 0x26)]),
+        ("u+0-7f, U+31??", vec![(0, 0x7f), (0x3100, 0x31ff)]),
+        // In order, and the ones that touch as one.
+        ("U+40-5a, U+20-3f, U+50", vec![(0x20, 0x5a)]),
+        ("U+0-10ffff", vec![]),
+        // Not a range: as if it weren't there.
+        ("U+20, x", vec![]),
+        ("U+5a-40", vec![]),
+        ("U+110000", vec![]),
+        ("", vec![]),
+    ] {
+        let body = format!("font-family: a; src: url(a.ttf); unicode-range: {range}");
+        assert_eq!(face(&body).range, asked, "{range}");
+    }
+}

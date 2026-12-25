@@ -409,6 +409,36 @@ impl BrowserState {
         }
     }
 
+    /// Lay out the documents of the frames that show again, when their fonts
+    /// have changed since [`Self::update_frames`]: with them the boxes of
+    /// `view` may have too. `input` is what that had: here it only says where
+    /// the pointer is, and nothing hears of it.
+    pub(super) fn lay_out_frames(&mut self, view: &DocumentView, input: &WindowInput) {
+        for (slot, _) in render::frame_slots(&view.commands) {
+            if let Some(frame) = self.frames.by_node.get_mut(&slot.node) {
+                frame.slot = slot;
+            }
+        }
+        let shown = self.frames.by_node.iter().filter(|(_, frame)| frame.shown);
+        let shown: Vec<NodeId> = shown.map(|(node, _)| *node).collect();
+        for node in shown {
+            let input = self.frame_input(node, input);
+            if let Some(frame) = self.frames.by_node.get_mut(&node)
+                && let Some(page) = &mut frame.page
+            {
+                let (width, height) = page_area(&frame.slot);
+                let (width, window_height) = (width as usize, (height + CHROME_HEIGHT) as usize);
+                page.script_viewport = (frame.slot.width, frame.slot.height);
+                let view = page.build_or_reuse_view(width, window_height, false);
+                page.clamp_scroll(window_height, view.document_height);
+                page.lay_out_frames(&view, &input);
+                let href = page.hovered_href(&view, &input);
+                let commands = page.page_commands(&view, href.as_deref());
+                frame.commands = render::translate(commands, 0.0, -page.scroll_offset);
+            }
+        }
+    }
+
     /// The page's commands with each frame's laid into its box.
     pub(super) fn with_frames(&self, commands: Vec<DisplayCommand>) -> Vec<DisplayCommand> {
         render::expand_frames(commands, &|node| {
@@ -700,7 +730,9 @@ impl BrowserState {
         self.update_frame_images(area);
         let (view, href) = if let Some(input) = input {
             self.wake();
-            self.run_frame(width, window_height, input)
+            let view = self.run_frame(width, window_height, input);
+            let href = self.hovered_href(&view, input);
+            (view, href)
         } else {
             let view = self.build_or_reuse_view(width, window_height, false);
             self.clamp_scroll(window_height, view.document_height);
