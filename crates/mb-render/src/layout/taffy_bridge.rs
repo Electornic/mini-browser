@@ -1520,6 +1520,17 @@ fn build_taffy_node(
                     {
                         let width = width - edges_outside(child, &style);
                         style.min_size.width = LengthPercentageAuto::length(width);
+                        // (Taffy fills the lines of a row that has a
+                        // `max-width` up to this, padding and all. One that
+                        // is as wide as both needs none.)
+                        if matches!(child.value("max-width"), Some(Value::Length(_, Unit::Px)))
+                            && style.max_size.width.into_raw().value() <= width + 0.01
+                        {
+                            style.size.width = Dimension::length(width);
+                            style.max_size.width = LengthPercentageAuto::auto();
+                            style.flex_basis = Dimension::auto();
+                            (style.flex_grow, style.flex_shrink) = (0.0, 0.0);
+                        }
                         tree.set_style(id, style).ok()?;
                     }
                     // It takes the basis of an item that clips for all it

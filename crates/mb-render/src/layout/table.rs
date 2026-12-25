@@ -271,6 +271,12 @@ pub(super) fn layout_table_children(
             // room for them all the table grows — but not one whose own width
             // sizes its columns, whatever is in them.
             if !fixed && spanned.iter().sum::<f32>() > available_for_cells + 0.01 {
+                // (Those of a width of their own give way down to their
+                // words first, CSS Tables 3 §4.5.)
+                let mut least =
+                    column_min_widths(&row_cells, column_count, &words, content_width_of_words);
+                cover_spans(&mut least, &wanted, &row_cells, border_spacing);
+                shrink_columns(&mut spanned, &least, available_for_cells);
                 col_widths = spanned;
             } else if keep_floors(&mut col_widths, &words) {
                 widen_for_spans(&mut col_widths, &words, &wanted, &row_cells, border_spacing);
@@ -418,6 +424,11 @@ const MAX_COLSPAN: usize = 1000;
 /// The width of the cell around its longest word, or its own.
 fn word_width(cell: &StyledNode) -> f32 {
     spanning_width(cell).max(unbreakable_width(cell))
+}
+
+/// [`word_width`], whatever `width` the cell says: that is what it wants.
+fn content_width_of_words(cell: &StyledNode) -> f32 {
+    spanning_width(cell).max(flex_min_width(cell))
 }
 
 /// The least width of a cell that spans columns: a `width` of its own is
@@ -910,7 +921,7 @@ pub(super) fn table_min_width(node: &StyledNode) -> f32 {
         return 0.0;
     }
     let unlimited = vec![f32::INFINITY; count];
-    let mut columns = column_min_widths(&row_cells, count, &unlimited, word_width);
+    let mut columns = column_min_widths(&row_cells, count, &unlimited, content_width_of_words);
     let spacing = length_value(node, "border-spacing", 0.0).unwrap_or(0.0);
     cover_spans(&mut columns, &vec![0.0; count], &row_cells, spacing);
     columns.iter().sum::<f32>() + (count as f32 + 1.0) * spacing

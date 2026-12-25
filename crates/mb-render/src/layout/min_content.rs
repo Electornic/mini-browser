@@ -285,10 +285,16 @@ pub(super) fn item_min_is_known(item: &StyledNode) -> bool {
                     && !is_replaced(child)
                     && super::aspect_ratio(child).is_some()
                     && !child_is_known(child)
-                    && super::flex::outer_px_basis(child, 0.0).is_none()
+                    && !says_length(child, "width")
+                    && !says_length(child, "flex-basis")
                     && width_of_its_own(child) <= 0.0;
                 !is_stretched && item_min_is_known(child)
             })
+}
+
+/// Whether `node` says a length for `name`, a percentage or not.
+fn says_length(node: &StyledNode, name: &str) -> bool {
+    !matches!(node.value(name), None | Some(Value::Keyword(_)))
 }
 
 /// Whether no ratio makes a width of a height that isn't known here: `node`

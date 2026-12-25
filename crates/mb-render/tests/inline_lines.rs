@@ -4604,3 +4604,79 @@ fn a_grid_column_around_cards_with_a_ratio_gives_way() {
         }
     }
 }
+
+/// A cell's `width` is what it wants: where the table has no room for it the
+/// cell goes down to its words before the table runs over.
+#[test]
+fn cells_of_a_width_give_way_before_the_table_runs_over() {
+    let css = "* { box-sizing: border-box; margin: 0; } table { width: 100%; border-collapse: collapse; font-size: 14px; } td { padding: 8px; }";
+    for (width, rows, wide) in [
+        (
+            375.0,
+            "<tr><td style=\"width: 100px\">품명</td><td>Wireless Headphones</td><td style=\"width: 100px\">모델명</td><td>R-R-SOK-WH1000XM5</td></tr>",
+            None,
+        ),
+        (
+            320.0,
+            "<tr><td id=a style=\"width: 300px\">Left cell</td><td>Center</td></tr>",
+            None,
+        ),
+        // Not below what it says is its least, and all of it where it fits.
+        (
+            320.0,
+            "<tr><td id=a style=\"min-width: 200px; width: 300px\">Left cell</td><td>Center</td></tr>",
+            None,
+        ),
+        (
+            600.0,
+            "<tr><td id=a style=\"width: 300px\">Left cell</td><td id=b>Center</td></tr>",
+            Some(300.0),
+        ),
+    ] {
+        let html = format!("<div style=\"width: {width}px\"><table>{rows}</table></div>");
+        for layout in both_ways(&html, css) {
+            for (text, at) in texts(&layout) {
+                assert!(right(at) <= width + 0.5, "{html}: {text} {at:?}");
+            }
+            if let Some(wide) = wide {
+                let at = rects(&layout, "a")[0];
+                assert!((at.width + 16.0 - wide).abs() < 1.0, "{html}: {at:?}");
+            }
+        }
+    }
+}
+
+/// A thumb of a ratio with a percentage for its width leaves the least width
+/// of its card known, and a row as wide as its `max-width` wraps inside its
+/// padding.
+#[test]
+fn a_row_knows_what_its_items_say_of_their_width() {
+    let css = "* { box-sizing: border-box; margin: 0; }";
+    for thumb in ["width: 30%", "flex: 0 0 30%", "width: calc(30% - 4px)"] {
+        let card = |id: &str| {
+            format!(
+                "<a id={id} style=\"display: flex; gap: 8px\"><div style=\"{thumb}; aspect-ratio: 1\"></div><div style=\"flex: 1\"><p>Customer reviews and more things to see</p></div></a>"
+            )
+        };
+        for columns in ["1fr auto", "auto auto"] {
+            let html = format!(
+                "<div style=\"display: grid; width: 375px; gap: 8px; grid-template-columns: {columns}\">{}{}</div>",
+                card("b"),
+                card("a")
+            );
+            for layout in both_ways(&html, css) {
+                let at = rects(&layout, "a")[0];
+                assert!(right(at) <= 375.5, "{html}: {at:?}");
+            }
+        }
+    }
+    for outer in ["flex", "grid"] {
+        let html = format!(
+            "<div style=\"display: {outer}; width: 375px\"><div style=\"display: flex; flex-wrap: wrap; gap: 8px; max-width: 200px; padding: 16px\"><p id=a>Contact today</p><p id=b>About us</p><img width=190 height=30></div></div>"
+        );
+        for layout in both_ways(&html, css) {
+            let [a, b] = ["a", "b"].map(|id| rects(&layout, id)[0]);
+            assert!(b.y > a.y && a.height < 30.0, "{html}: {a:?} {b:?}");
+        }
+    }
+}
