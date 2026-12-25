@@ -5028,6 +5028,70 @@ fn a_fitted_box_leaves_room_for_its_margins() {
     }
 }
 
+/// Nor is it wider than what the ones around it say of their own width.
+#[test]
+fn a_fitted_box_keeps_to_the_limits_around_it() {
+    let css = "* { box-sizing: border-box; margin: 0; } .c, .s { display: flex; flex-direction: column; align-items: center; } .s { align-items: flex-start; }";
+    let text =
+        "We sent a receipt to your email. You can change your order within one hour of placing it.";
+    for (width, limit, expected) in [
+        (1200, "max-width: 320px", 320.0),
+        (375, "max-width: 80%", 300.0),
+        (375, "width: 80%", 300.0),
+        (375, "max-width: 80%; padding: 0 16px", 268.0),
+    ] {
+        for around in ["c", "s"] {
+            for part in ["button", "img"] {
+                let html = format!(
+                    "<div style=\"width: {width}px\"><div class={around}><div class={around} style=\"{limit}\"><div id=b><p>{text}</p><{part} style=\"width: 100%\" width=600 height=20></{part}></div></div></div></div>"
+                );
+                let b = rects(&lay_out(&html, css), "b")[0];
+                assert!((b.width - expected).abs() < 0.5, "{html}: {b:?}");
+            }
+        }
+    }
+    // A share of the column around it, not of the page.
+    let html = "<div class=c style=\"width: 375px\"><div class=c id=c><div id=b style=\"max-width: 50%\"><img style=\"display: block; max-width: 100%\" width=300 height=60></div></div></div>";
+    let layout = lay_out(html, css);
+    let [c, b] = ["c", "b"].map(|id| rects(&layout, id)[0]);
+    assert!(
+        (c.width - 300.0).abs() < 0.5 && (b.width - 150.0).abs() < 0.5,
+        "{c:?} {b:?}"
+    );
+}
+
+/// What is around a row that gets as narrow as its margins leave it stays as
+/// wide as it was.
+#[test]
+fn a_row_with_margins_makes_what_is_around_it_no_narrower() {
+    let css = "* { box-sizing: border-box; margin: 0; } .c { display: flex; flex-direction: column; align-items: center; } .r { display: flex; }";
+    let text = "Your card was declined. Please check the number and try again.";
+    let row = |margin: &str| {
+        format!(
+            "<div class=r id=r style=\"margin: {margin}\"><p>Order complete</p><p>{text}</p></div>"
+        )
+    };
+    for margin in ["0 5%", "0 16px"] {
+        for html in [
+            format!(
+                "<div class=c style=\"width: 375px\"><div style=\"padding: 0 5%\"><div class=c id=c style=\"max-width: 80%\">{}</div></div></div>",
+                row(margin)
+            ),
+            format!(
+                "<div class=r style=\"width: 375px\"><p>{text}</p><div class=c id=c>{}</div></div>",
+                row(margin)
+            ),
+        ] {
+            let layout = lay_out(&html, css);
+            let [c, r] = ["c", "r"].map(|id| rects(&layout, id)[0]);
+            assert!(
+                r.x >= c.x - 0.5 && right(r) <= right(c) + 0.5,
+                "{html}: {c:?} {r:?}"
+            );
+        }
+    }
+}
+
 /// So does one in the middle of its column of a grid, which is no wider than
 /// that column.
 #[test]

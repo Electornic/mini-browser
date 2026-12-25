@@ -1151,13 +1151,14 @@ pub(super) fn layout_via_taffy(
                 .extract_if(.., |item| is_inside(&tree, item.id, &is_wanted))
                 .collect();
         }
-        while hold_by_container(&mut tree, &mut held, &mut fitted.percents) {
+        while hold_by_container(&mut tree, &mut held, &mut fitted) {
             compute(&mut tree)?;
         }
         while widen_to_content(&mut tree, &mut wanted, &fitted) {
             compute(&mut tree)?;
         }
-        while hold_by_container(&mut tree, &mut inside, &mut fitted.percents) {
+        held.append(&mut inside);
+        while hold_by_container(&mut tree, &mut held, &mut fitted) {
             compute(&mut tree)?;
         }
         if fix_fitted_widths(&mut tree, &fitted) {
@@ -1598,6 +1599,49 @@ fn is_inside(
         .any(|above| boxes.contains(&above))
 }
 
+fn is_grid(tree: &TaffyTree<NodeBoundary>, id: NodeId) -> bool {
+    tree.style(id).is_ok_and(|it| it.display == Display::Grid)
+}
+
+/// How wide the content of `id` may get: a `fitted` box is as wide as its
+/// content, up to its container and its own limits. (No item of a row gets
+/// wider with what is in it.)
+fn widest_content(tree: &TaffyTree<NodeBoundary>, id: NodeId, fitted: &Fitted) -> Option<f32> {
+    let mut inside = Vec::new();
+    let mut outer = id;
+    let mut width = loop {
+        let above = tree.parent(outer);
+        match above.filter(|_| fitted.containers.contains(&outer)) {
+            Some(above) if is_grid(tree, above) => {
+                inside.push(outer);
+                break container_width(tree, outer)?;
+            }
+            Some(above) if !shares_its_width(tree, above) => {
+                inside.push(outer);
+                outer = above;
+            }
+            _ => break tree.layout(outer).ok()?.content_box_width(),
+        }
+    };
+    for id in inside.into_iter().rev() {
+        let (style, edges) = (tree.style(id).ok()?, side_edges(tree.layout(id).ok()?));
+        let mut room = width - side_margins(tree, id) - edges;
+        for limit in [style.size.width.into_raw(), style.max_size.width.into_raw()] {
+            let limit = match limit.tag() {
+                taffy::CompactLength::LENGTH_TAG => limit.value(),
+                taffy::CompactLength::PERCENT_TAG => limit.value() * width,
+                _ => continue,
+            };
+            room = room.min(match style.box_sizing {
+                BoxSizing::BorderBox => limit - edges,
+                BoxSizing::ContentBox => limit,
+            });
+        }
+        width = room.max(0.0);
+    }
+    Some(width)
+}
+
 /// Gives the outermost of `wanted` the width they want that came out narrower
 /// than that and than their room: a box as wide as a part of it is narrower
 /// again. `false` where none did.
@@ -1607,51 +1651,76 @@ fn widen_to_content(
     fitted: &Fitted,
 ) -> bool {
     let mut widened = Vec::new();
+    // Those that are up to a share of their container, and how wide that is:
+    // once the others are.
+    let mut by_container = Vec::new();
     for &(id, wants) in wanted.iter() {
         let (Ok(own), Ok(mut style)) = (tree.layout(id), tree.style(id).cloned()) else {
             continue;
         };
-        let above = tree.parent(id);
-        let in_grid = above.and_then(|id| tree.style(id).ok());
-        let mut room = if in_grid.is_some_and(|it| it.display == Display::Grid) {
-            container_width(tree, id).unwrap_or_default()
-        } else {
-            // (What is around it may be as wide as it is, but no item of a
-            // row or a grid is.)
-            let (mut taken, mut above) = (0.0, above);
-            while let Some(id) = above.filter(|id| {
-                let around = tree.parent(*id);
-                fitted.containers.contains(id)
-                    && !around.is_some_and(|around| shares_its_width(tree, around))
-            }) {
-                taken += tree.layout(id).map_or(0.0, side_edges) + side_margins(tree, id);
-                above = tree.parent(id);
-            }
-            let Some(room) = above.and_then(|id| tree.layout(id).ok()) else {
-                continue;
-            };
-            room.content_box_width() - taken
+        let Some(above) = tree.parent(id) else {
+            continue;
         };
-        let container = room;
-        room -= side_margins(tree, id);
-        let mut width = own.size.width;
-        if style.box_sizing == BoxSizing::ContentBox {
-            (room, width) = (room - side_edges(own), width - side_edges(own));
-        }
-        let mut wants = wants.min(room);
+        let container = if is_grid(tree, above) {
+            container_width(tree, id)
+        } else {
+            widest_content(tree, above, fitted)
+        };
+        let Some(container) = container else {
+            continue;
+        };
+        let edges = match style.box_sizing {
+            BoxSizing::BorderBox => 0.0,
+            BoxSizing::ContentBox => side_edges(own),
+        };
+        let beside = side_margins(tree, id) + edges;
+        let mut width = wants.min(container - beside);
         let max = style.max_size.width.into_raw();
-        if max.tag() == taffy::CompactLength::PERCENT_TAG {
-            wants = wants.min(max.value() * container);
+        let is_share = max.tag() == taffy::CompactLength::PERCENT_TAG;
+        let mut around = container;
+        if is_share {
+            // (That counts what is in it without the limit.)
+            around = container_width(tree, id)
+                .unwrap_or_default()
+                .max(container.min(wants + beside));
+            width = width.min(max.value() * around);
         }
-        if width + 0.5 < wants {
-            style.size.width = Dimension::length(wants);
+        if own.size.width - edges + 0.5 < width {
+            style.size.width = Dimension::length(width);
+            if is_share {
+                by_container.push((id, style, above, around));
+            } else {
+                widened.push((id, style));
+            }
+        }
+    }
+    if widened.is_empty() {
+        // (The widest one is the last to say how wide a container is.)
+        by_container.sort_by(|a, b| a.3.total_cmp(&b.3));
+        for (id, style, above, around) in by_container {
+            // The container is no narrower for it.
+            if fitted.containers.contains(&above)
+                && !tree
+                    .parent(above)
+                    .is_none_or(|it| shares_its_width(tree, it))
+                && let (Ok(layout), Ok(style)) = (tree.layout(above), tree.style(above))
+                && style.size.width.is_auto()
+            {
+                let mut style = style.clone();
+                style.size.width = Dimension::length(match style.box_sizing {
+                    BoxSizing::BorderBox => around + side_edges(layout),
+                    BoxSizing::ContentBox => around,
+                });
+                widened.push((above, style));
+            }
             widened.push((id, style));
         }
     }
     let ids: std::collections::HashSet<_> = widened.iter().map(|(id, _)| *id).collect();
     widened.retain(|(id, _)| !is_inside(tree, *id, &ids));
-    wanted.retain(|(id, _)| !widened.iter().any(|(widened, _)| widened == id));
-    keep_shares(tree, widened.iter().map(|(id, _)| *id), fitted);
+    let ids: std::collections::HashSet<_> = widened.iter().map(|(id, _)| *id).collect();
+    wanted.retain(|(id, _)| !ids.contains(id));
+    keep_shares(tree, widened.iter().map(|(id, _)| *id), fitted, false);
     let mut changed = false;
     for (id, style) in widened {
         changed |= tree.set_style(id, style).is_ok();
@@ -1674,15 +1743,18 @@ fn shares_its_width(tree: &TaffyTree<NodeBoundary>, id: NodeId) -> bool {
 /// Says the widths in px that the layout gave the items of the rows, and the
 /// columns of the grids, around `boxes`: they share their room by what is in
 /// them, which is as wide as that already. So are the `fitted` ones among and
-/// around those, which don't count the `%` margins in them.
+/// around those, which don't count the `%` margins in them. `keeps_all`: all
+/// the fitted ones around `boxes`, which get narrower.
 fn keep_shares(
     tree: &mut TaffyTree<NodeBoundary>,
     boxes: impl Iterator<Item = NodeId>,
     fitted: &Fitted,
+    keeps_all: bool,
 ) {
     let mut seen = std::collections::HashSet::new();
     let mut shared = Vec::new();
-    for mut below in boxes {
+    let mut from: Vec<NodeId> = boxes.collect();
+    for mut below in from.iter().copied().filter(|_| !keeps_all) {
         while let Some(id) = tree.parent(below).filter(|id| seen.insert(*id)) {
             if shares_its_width(tree, id) {
                 shared.push(id);
@@ -1692,7 +1764,10 @@ fn keep_shares(
         }
     }
     let mut kept = shared.clone();
-    for mut below in shared.clone() {
+    if !keeps_all {
+        from.clone_from(&shared);
+    }
+    for mut below in from {
         while let Some(id) = tree.parent(below).filter(|id| seen.insert(*id)) {
             if shares_its_width(tree, id) {
                 shared.push(id);
@@ -1763,7 +1838,7 @@ fn fix_fitted_widths(tree: &mut TaffyTree<NodeBoundary>, fitted: &Fitted) -> boo
             above = tree.parent(id);
         }
     }
-    keep_shares(tree, found.iter().copied(), fitted);
+    keep_shares(tree, found.iter().copied(), fitted, false);
     let mut changed = false;
     for id in found {
         let (Ok(layout), Ok(mut style)) = (tree.layout(id), tree.style(id).cloned()) else {
@@ -1778,11 +1853,11 @@ fn fix_fitted_widths(tree: &mut TaffyTree<NodeBoundary>, fitted: &Fitted) -> boo
 
 /// Gives the outermost of `held` that need more than their container is wide
 /// just that. `false` where none does.
-/// Those that say a percentage for that are added to `percents`.
+/// Those that say a percentage for that are added to those of `fitted`.
 fn hold_by_container(
     tree: &mut TaffyTree<NodeBoundary>,
     held: &mut Vec<Held>,
-    percents: &mut Vec<NodeId>,
+    fitted: &mut Fitted,
 ) -> bool {
     let too_wide: Vec<NodeId> = held
         .iter()
@@ -1800,6 +1875,9 @@ fn hold_by_container(
         .map(|item| item.id)
         .collect();
     let mut changed = false;
+    // Those that get so many px: what is around them would get narrower with
+    // them, though they have all its room.
+    let mut in_px = Vec::new();
     for id in &too_wide {
         // What is in another one may fit once that is narrower.
         let above = std::iter::successors(tree.parent(*id), |above| tree.parent(*above));
@@ -1831,12 +1909,30 @@ fn hold_by_container(
                 }
                 None => style.min_size.width = LengthPercentageAuto::percent(1.0),
             }
+            let container = container_width(tree, *id).unwrap_or_default();
+            let full = item.and_then(|item| item.widest);
+            let by_container = full.is_none_or(|(px, share)| room + 0.01 < px + share * container);
+            if fits.is_some() && !is_all && by_container {
+                in_px.push((*id, style));
+                continue;
+            }
             if says_a_percentage(&style) {
-                percents.push(*id);
+                fitted.percents.push(*id);
             }
             changed |= tree.set_style(*id, style).is_ok();
         }
         held.retain(|item| item.id != *id);
+    }
+    if changed {
+        return true;
+    }
+    keep_shares(tree, in_px.iter().map(|(id, _)| *id), fitted, true);
+    for (id, style) in in_px {
+        held.retain(|item| item.id != id);
+        if says_a_percentage(&style) {
+            fitted.percents.push(id);
+        }
+        changed |= tree.set_style(id, style).is_ok();
     }
     changed
 }
