@@ -274,15 +274,18 @@ fn compute_is_known(node: &StyledNode) -> bool {
 /// [`content_min_is_known`] of a grid item, where tables and grids in it
 /// count too: [`content_min`] has the width that their columns need.
 pub(super) fn item_min_is_known(item: &StyledNode) -> bool {
-    let has_items = super::flex::is_flex_container(item) || super::grid::is_grid_container(item);
+    let is_row = super::flex::is_flex_container(item) && !super::flex::is_column_flex(item);
     child_is_known(item)
         || !is_replaced(item)
             && no_width_of_an_unknown_height(item)
             && item.children.iter().all(|child| {
-                // (One that its row stretches is as wide as that makes it.)
-                let is_stretched = has_items
+                // (One that its row stretches is as wide as that makes it,
+                // where it says no width itself.)
+                let is_stretched = is_row
                     && !is_replaced(child)
                     && super::aspect_ratio(child).is_some()
+                    && !child_is_known(child)
+                    && super::flex::outer_px_basis(child, 0.0).is_none()
                     && width_of_its_own(child) <= 0.0;
                 !is_stretched && item_min_is_known(child)
             })

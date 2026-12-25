@@ -4563,3 +4563,44 @@ fn a_grid_column_around_a_box_of_a_ratio_gives_way() {
         }
     }
 }
+
+/// So does one around cards that are columns or grids, and rows with a thumb
+/// that says how wide it is.
+#[test]
+fn a_grid_column_around_cards_with_a_ratio_gives_way() {
+    let css = "* { box-sizing: border-box; margin: 0; }";
+    let text = "<p>Customer reviews and more things to see</p>";
+    let ratio = "<div style=\"aspect-ratio: 16/9\"></div>";
+    let facts = "<table><tr><td>Price</td><td>12,900 won</td></tr></table>";
+    let row = |thumb: &str| {
+        let thumb = format!("<div style=\"aspect-ratio: 1; {thumb}\"></div>");
+        (
+            "display: flex; gap: 8px",
+            format!("{thumb}<div>{text}{facts}</div>"),
+        )
+    };
+    for (style, inside) in [
+        (
+            "display: flex; flex-direction: column",
+            format!("{ratio}{text}"),
+        ),
+        ("display: grid", format!("{ratio}{text}")),
+        (
+            "display: grid; grid-template-columns: 64px 1fr; gap: 8px",
+            format!("<div style=\"aspect-ratio: 1\"></div><div>{text}</div>"),
+        ),
+        row("width: 64px; flex-shrink: 0"),
+        row("flex: 0 0 64px"),
+    ] {
+        let card = |id: &str| format!("<a id={id} style=\"{style}\">{inside}</a>");
+        let html = format!(
+            "<div style=\"display: grid; width: 375px; gap: 8px; grid-template-columns: auto auto\">{}{}</div>",
+            card("b"),
+            card("a")
+        );
+        for layout in both_ways(&html, css) {
+            let at = rects(&layout, "a")[0];
+            assert!(right(at) <= 375.5, "{html}: {at:?}");
+        }
+    }
+}
