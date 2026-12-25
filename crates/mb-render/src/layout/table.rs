@@ -271,10 +271,15 @@ pub(super) fn layout_table_children(
                 widen_for_spans(&mut col_widths, &words, &wanted, &row_cells, border_spacing);
             }
         } else if want_grow {
-            let scale = available_for_cells / total_natural;
-            for w in col_widths.iter_mut() {
-                *w *= scale;
+            // The columns that say nothing take the rest, else all of them.
+            let own_width = columns_with_a_width(&row_cells, column_count);
+            let mut growing: Vec<usize> = (0..column_count).filter(|i| !own_width[*i]).collect();
+            if growing.is_empty() {
+                growing = (0..column_count).collect();
             }
+            let weights = col_widths.clone();
+            let left = available_for_cells - total_natural;
+            widen_by(&mut col_widths, &growing, &weights, left);
         }
     }
 
@@ -616,15 +621,21 @@ fn share_by_percents(
         weights = percents.iter().map(|p| p.unwrap_or(0.0)).collect();
     }
     let left = available - widths.iter().sum::<f32>();
-    let total = of(&weights, &growing);
-    if left > 0.0 {
-        for i in &growing {
-            widths[*i] += if total > 0.0 {
-                left * weights[*i] / total
-            } else {
-                left / growing.len() as f32
-            };
-        }
+    widen_by(widths, &growing, &weights, left);
+}
+
+/// Shares `left` out among the columns `growing`, by their `weights`.
+fn widen_by(widths: &mut [f32], growing: &[usize], weights: &[f32], left: f32) {
+    if left <= 0.0 {
+        return;
+    }
+    let total: f32 = growing.iter().map(|i| weights[*i]).sum();
+    for i in growing {
+        widths[*i] += if total > 0.0 {
+            left * weights[*i] / total
+        } else {
+            left / growing.len() as f32
+        };
     }
 }
 

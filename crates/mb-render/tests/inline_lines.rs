@@ -4160,3 +4160,24 @@ fn a_cell_that_does_not_wrap_stacks_what_is_stacked_in_it() {
         }
     }
 }
+
+/// The room a table has left goes to the columns without a width; those with
+/// one keep it, or grow together where there are no others.
+#[test]
+fn a_column_of_a_width_keeps_it_in_a_wider_table() {
+    let css = "table { border-spacing: 0; width: 100%; } td { padding: 0; }";
+    let board = "<table><tr><td style=\"width: 50px\">No</td><td>Subject</td><td style=\"width: 80px\">Date</td></tr><tr><td>2</td><td>Please read this before posting</td><td>2026-12-25</td></tr></table>";
+    let shares = board.replace("50px", "10%").replace("80px", "15%");
+    for inside in [board, &shares, "Short", ""] {
+        let html = format!(
+            "<div style=\"width: 1000px\"><table><tr><td id=a style=\"width: 180px\">Free board</td><td id=gap style=\"width: 20px\"></td><td id=b>{inside}</td></tr></table></div>"
+        );
+        let layout = lay_out(&html, css);
+        let widths = ["a", "gap", "b"].map(|id| rects(&layout, id)[0].width.round());
+        assert_eq!(widths, [180.0, 20.0, 800.0], "{inside}");
+    }
+    let html = "<div style=\"width: 900px\"><table><tr><td id=a style=\"width: 200px\">a</td><td id=b style=\"width: 100px\">b</td></tr></table></div>";
+    let layout = lay_out(html, css);
+    let widths = ["a", "b"].map(|id| rects(&layout, id)[0].width.round());
+    assert_eq!(widths, [600.0, 300.0]);
+}
