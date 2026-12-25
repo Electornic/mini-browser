@@ -8,6 +8,30 @@ fn nested_media_is_and() {
     assert_eq!(color_at(css, 500.0), rgb(0, 0, 2));
 }
 
+/// `@media` in a style rule holds declarations of that rule (velog), which
+/// stand where they are written.
+#[test]
+fn media_in_a_style_rule() {
+    let css = ".t { color: #000001; @media screen and (max-width: 1919px) { color: #000002 }
+                   @media (max-width: 1440px) { color: #000003;
+                       @media (min-width: 1px) { & .x { color: red } margin: 0; color: #000004 } } }";
+    assert_eq!(color_at(css, 2000.0), rgb(0, 0, 1));
+    assert_eq!(color_at(css, 1500.0), rgb(0, 0, 2));
+    assert_eq!(color_at(css, 1280.0), rgb(0, 0, 4));
+    // A declaration after the block wins over it, and so does the next rule.
+    let css = ".t { @media screen { color: #000002 } color: #000001 }";
+    assert_eq!(color_at(css, 1280.0), rgb(0, 0, 1));
+    let css = ".t { @media screen { color: #000002 } } .t { color: #000005 }";
+    assert_eq!(color_at(css, 1280.0), rgb(0, 0, 5));
+    let css = ".t { @media screen { color: #000002 !important } } .t { color: #000005 }";
+    assert_eq!(color_at(css, 1280.0), rgb(0, 0, 2));
+    // Inside a block around the rule both must hold. What isn't known in a
+    // rule's body is dropped alone.
+    let css = "@media print { .t { @media screen { color: #000002 } } }
+               .t { @page { margin: 0 } color: #000006; &:hover { color: red } }";
+    assert_eq!(color_at(css, 1280.0), rgb(0, 0, 6));
+}
+
 #[test]
 fn layer_rules_lose_to_unlayered() {
     // Higher specificity inside a layer still loses to an unlayered rule.

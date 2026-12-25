@@ -261,6 +261,20 @@ fn layer_ranks_are_post_order() {
 }
 
 #[test]
+fn deeply_nested_media_in_a_style_rule_is_bounded() {
+    let depth = 10_000;
+    let css = format!(
+        ".a{{{}color:red{}}} .after{{color:blue}}",
+        "@media screen{".repeat(depth),
+        "}".repeat(depth)
+    );
+    let sheet = parse(&css).unwrap();
+    assert_eq!(sheet.media.len(), super::super::media::MAX_MEDIA_NESTING);
+    assert!(sheet.rules.iter().all(|rule| rule.media.is_none()));
+    assert_eq!(sheet.rules.len(), 2);
+}
+
+#[test]
 fn deeply_nested_layer_blocks_are_bounded() {
     // Nested `@layer`/`@media` blocks share one depth cap; past it the
     // block's rules are dropped and what follows still parses.
