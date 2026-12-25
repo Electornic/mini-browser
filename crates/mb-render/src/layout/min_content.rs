@@ -584,7 +584,18 @@ pub(super) fn least_on_an_unwrapped_line(node: &StyledNode) -> Option<f32> {
     if super::grid::is_grid_container(node) && is_a_line {
         return None;
     }
-    Some(outer_min_on_line(node))
+    let least = outer_min_on_line(node);
+    if !is_splittable_inline(node) || !is_a_line {
+        return Some(least);
+    }
+    // Laid out as one box, which keeps the spaces of its texts.
+    let around = if text_never_wraps(node) {
+        let (left, right) = edges(node);
+        left + super::inline::min_width_in_one_box(&node.children) + right
+    } else {
+        lines_min(std::slice::from_ref(node), 0.0, 0.0)
+    };
+    Some(least.max(around))
 }
 
 /// The longest unbreakable thing on the lines `children` make. `before` and

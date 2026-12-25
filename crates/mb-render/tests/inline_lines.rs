@@ -4102,3 +4102,36 @@ fn each_line_of_a_box_that_does_not_wrap_counts() {
         }
     }
 }
+
+/// With nothing in it that gets narrower, a box that doesn't wrap never does:
+/// an inline that is laid out as one box keeps the spaces of its texts.
+#[test]
+fn a_box_that_does_not_wrap_is_as_wide_as_its_lines() {
+    let css = "sup { font-size: 10px; } .out { position: absolute; width: 1px; height: 1px; overflow: hidden; }";
+    let hidden = "<i class=out>post</i>";
+    for inside in [
+        format!("<a>Edit {hidden}</a> <a>Share {hidden}</a> <a>Copy {hidden}</a> <a>Delete</a>"),
+        "Main hall<sup> 1) </sup>and garden<sup> 2) </sup>area".to_string(),
+        format!(
+            "<a style=\"position: relative; margin-right: 10px\">Inbox {hidden}</a><a>Cart</a>"
+        ),
+        format!("<a><b>Edit </b>{hidden}<span> now</span></a>on"),
+        format!(
+            "<span style=\"display: inline-block; padding: 2px\"><b>Go {hidden}</b></span><button>Now</button>"
+        ),
+        format!("<a>One <br>or the other {hidden}</a>two"),
+    ] {
+        let width = |outer: &str| {
+            let html = format!(
+                "<div style=\"{outer}\"><div id=t style=\"white-space: nowrap\">{inside}</div><p style=\"margin: 0\">The quick brown fox jumps over the lazy dog</p></div>"
+            );
+            both_ways(&html, css).map(|layout| rects(&layout, "t")[0].width)
+        };
+        let room = width("display: flex; width: 2000px");
+        let none = width("display: flex; width: 60px");
+        assert!(room[0] > 60.0, "{inside}: {room:?}");
+        for (room, none) in room.into_iter().zip(none) {
+            assert!(close(room, none), "{inside}: {room} {none}");
+        }
+    }
+}

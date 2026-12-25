@@ -1469,6 +1469,18 @@ pub(super) fn max_content_width_of_lines(children: &[StyledNode], indent: f32) -
     })
 }
 
+/// [`min_width_of_unwrapped_lines`] of what is laid out as one box.
+pub(super) fn min_width_in_one_box(children: &[StyledNode]) -> f32 {
+    with_intrinsic_probe(true, || {
+        let mut lines = MeasuredLines {
+            at_least: true,
+            ..MeasuredLines::default()
+        };
+        lines.add(children, super::MAX_CONTENT_WIDTH);
+        lines.width()
+    })
+}
+
 /// The min-content width of inline content that doesn't wrap: its widest line
 /// with what gets narrower by itself as narrow as it gets.
 pub(super) fn min_width_of_unwrapped_lines(children: &[StyledNode], indent: f32) -> f32 {
