@@ -12,7 +12,7 @@ const LINKED: &str = r#"
     @font-face { font-family: "Body Face"; src: url(body.ttf) }
     @font-face { font-family: Icons; src: url(icons.eot?#iefix) format("embedded-opentype"),
                  url("icons.ttf") format("truetype") }
-    @font-face { font-family: 'Modern'; src: local("Modern"), url(modern.woff2) format("woff2") }
+    @font-face { font-family: 'Modern'; src: local("Modern"), url(modern.eot) format("embedded-opentype") }
     @font-face { font-family: Versioned; src: url(v.ttf?v=4.7.0) }
     @font-face { font-family: Here; src: local(Here) }
     p { color: red }
@@ -50,7 +50,7 @@ fn faces_say_what_the_engine_asks_for() {
         [
             row("Body Face", Some("body.ttf"), "ttf"),
             row("Icons", Some("icons.ttf"), "eot?query,ttf"),
-            row("Modern", None, "local,woff2"),
+            row("Modern", None, "local,eot"),
             row("Versioned", Some("v.ttf?v=4.7.0"), "ttf?query"),
             row("Here", None, "local"),
             row("Inline", Some("i.ttf"), "ttf"),

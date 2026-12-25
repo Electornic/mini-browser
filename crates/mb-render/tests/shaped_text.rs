@@ -306,6 +306,16 @@ fn paragraph_separators_between_directions_do_not_panic() {
             let source = format!("<html><body><p>{first}{separator}{second} end</p></body></html>");
             let commands = display_list(&source, "p { width: 60px; }", 200.0);
             assert!(!ink_rows(&commands, 200, 200).is_empty());
+            // No line begins inside a separator of two bytes.
+            for width in (0..100).step_by(7) {
+                let body = format!("Hello {first}{separator}{separator}{second} עולם");
+                let css = format!("p {{ width: {width}px; }}");
+                display_list(
+                    &format!("<html><body><p>{body}</p></body></html>"),
+                    &css,
+                    200.0,
+                );
+            }
         }
     }
 }

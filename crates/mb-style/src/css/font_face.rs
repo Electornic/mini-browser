@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use cssparser::{
     CowRcStr, Delimiter, ParseError as CssParseError, Parser as CssParser, ParserState,
-    RuleBodyParser, Token,
+    RuleBodyParser, Token, UnicodeRange,
 };
 
 use super::media::{MediaBlock, MediaContext, evaluate_blocks};
@@ -28,6 +28,8 @@ pub struct FontFace {
     /// `font-weight`: the lightest and the heaviest text it is for.
     pub weight: (u16, u16),
     pub style: FontFaceStyle,
+    /// `unicode-range`: the characters it is for. Empty: all.
+    pub range: Vec<(u32, u32)>,
 }
 
 /// One place a font may come from (`src`).
@@ -41,9 +43,9 @@ pub enum FontSource {
 }
 
 impl FontSource {
-    /// Whether the engine would ask for its file: a TrueType or OpenType one
-    /// by its `format()` or its extension. One that says neither is asked for
-    /// too, as in Chrome. Nothing here unpacks a `woff` or a `woff2` (step 6).
+    /// Whether the engine would ask for its file: a TrueType or OpenType one,
+    /// packed (`woff`, `woff2`) or not, by its `format()` or its extension.
+    /// One that says neither is asked for too, as in Chrome.
     pub fn is_readable(&self) -> bool {
         let FontSource::Url { url, format } = self else {
             return false;
@@ -58,14 +60,14 @@ impl FontSource {
             file.rsplit_once('.').map_or("", |(_, extension)| extension)
         };
         let kind = kind.to_ascii_lowercase();
-        if ["ttf", "otf", "ttc", "otc"].contains(&kind.as_str()) {
+        if ["ttf", "otf", "ttc", "otc", "woff", "woff2"].contains(&kind.as_str()) {
             return true;
         }
         match format.as_deref() {
             // `truetype-variations` is an old way to say it.
-            Some(format) => ["truetype", "opentype", "collection"]
+            Some(format) => ["truetype", "opentype", "collection", "woff", "woff2"]
                 .contains(&format.trim_end_matches("-variations")),
-            None => !["woff", "eot", "fontobject", "svg"]
+            None => !["eot", "fontobject", "svg"]
                 .iter()
                 .any(|other| kind.contains(other)),
         }
@@ -118,6 +120,7 @@ pub(super) fn parse_font_face(input: &mut CssParser<'_>) -> Option<FontFaceRule>
             family: face.family?,
             weight: face.weight.unwrap_or((400, 400)),
             style: face.style,
+            range: face.range,
         },
         sources: face.sources,
         media: None,
@@ -129,6 +132,7 @@ struct Descriptors {
     family: Option<String>,
     weight: Option<(u16, u16)>,
     style: FontFaceStyle,
+    range: Vec<(u32, u32)>,
     sources: Vec<FontSource>,
     /// Whether the engine can use one of them.
     usable: bool,
@@ -149,6 +153,7 @@ impl<'i> cssparser::DeclarationParser<'i> for Descriptors {
             "font-family" => self.family = Some(input.parse_entirely(family)?),
             "font-weight" => self.weight = Some(input.parse_entirely(weight)?),
             "font-style" => self.style = input.parse_entirely(style)?,
+            "unicode-range" => self.range = input.parse_entirely(range)?,
             "src" => {
                 // To a browser that can use none of a list, it is no `src`
                 // (CSS Fonts 4 §4.3.1). Without another one it is kept, to
@@ -167,6 +172,27 @@ impl<'i> cssparser::DeclarationParser<'i> for Descriptors {
 
 fn invalid(what: &'static str) -> CssParseError<CssError> {
     CssParseError::custom(ParseError::new(0, what))
+}
+
+/// `unicode-range`, in order; empty when it is every character.
+fn range(input: &mut CssParser<'_>) -> Result<Vec<(u32, u32)>, CssParseError<CssError>> {
+    let ranges = input.parse_comma_separated(|i| Ok(UnicodeRange::parse(i)?))?;
+    let mut ranges: Vec<_> = ranges
+        .iter()
+        .map(|range| (range.start, range.end))
+        .collect();
+    ranges.sort_unstable();
+    ranges.dedup_by(|next, range| {
+        let joined = next.0 <= range.1.saturating_add(1);
+        if joined {
+            range.1 = range.1.max(next.1);
+        }
+        joined
+    });
+    if ranges == [(0, u32::from(char::MAX))] {
+        ranges.clear();
+    }
+    Ok(ranges)
 }
 
 /// One name, where the property takes a list. A keyword is one in quotes only.

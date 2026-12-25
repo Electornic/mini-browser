@@ -52,6 +52,7 @@ impl BrowserState {
             extras: self.chrome_extras,
         });
         render::FrameScene {
+            document: self.document_generation,
             page: commands,
             page_y: translate_y,
             page_top: CHROME_HEIGHT,
@@ -599,6 +600,7 @@ impl BrowserState {
             || self.js.has_microtasks_left()
             || self.js.has_pending_resize_observations()
             || self.frames.repaint
+            || self.needs_fonts()
         {
             sooner(Duration::ZERO);
         }

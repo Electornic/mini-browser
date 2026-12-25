@@ -14,6 +14,7 @@ use crate::dom::{Document, NodeId, NodeType};
 use crate::js::{cssom::style_text, links::is_stylesheet_rel};
 use crate::net::{self, Url};
 use crate::resource::{LinkSheet, parallel_fetch};
+use crate::woff::{Room, unpacked};
 
 /// Font files one document may ask for as it came, and as many again for the
 /// rules its scripts add. A rule whose file is past it goes on to its next
@@ -45,6 +46,7 @@ pub struct FontFiles {
     pub(crate) by_rules: bool,
     /// How long the load waited for them, until the document is in.
     pub(crate) waited: Duration,
+    pub(crate) room: Room,
 }
 
 /// An `@font-face` rule and the sources of it the engine can use, in order.
@@ -100,15 +102,19 @@ fn absolute(url: &str, base: Option<&Url>) -> Option<String> {
 /// The font of each rule, as far as `files` has it: a rule tries its sources
 /// in order and goes on past one that isn't there. `machine`: look for
 /// `local()` names among the machine's fonts. `ask` is given each address that
-/// `files` doesn't have, and says whether it is on its way.
+/// `files` doesn't have, and says whether it is on its way. For a rule with a
+/// `unicode-range` that is only when text has a character of it, which is when
+/// its address is one of the `wanted`.
 pub(crate) fn choose(
     rules: &[FontRule],
     files: &FontFiles,
     machine: bool,
+    wanted: &HashSet<Arc<str>>,
     mut ask: impl FnMut(&str) -> bool,
 ) -> Vec<PageFont> {
     let mut fonts = Vec::new();
     for FontRule { face, sources } in rules {
+        let in_parts = !face.range.is_empty();
         for source in sources {
             let file = match source {
                 Source::Local(name) => machine
@@ -116,6 +122,14 @@ pub(crate) fn choose(
                     .flatten(),
                 Source::File(url) => match files.by_address.get(url) {
                     Some(file) => file.clone().map(FontFile::Bytes),
+                    // It stays in the set while it is on its way: when it
+                    // comes is soon enough to lay the page out again.
+                    None if in_parts
+                        && !css::is_data_url(url)
+                        && (!wanted.contains(url.as_str()) || ask(url)) =>
+                    {
+                        Some(FontFile::Unasked(url.as_str().into()))
+                    }
                     None if ask(url) => break,
                     None => None,
                 },
@@ -130,8 +144,8 @@ pub(crate) fn choose(
     fonts
 }
 
-/// The font file at `url`.
-pub(crate) fn fetch(url: &str) -> Fetched {
+/// The font at `url`, unpacked if its document has `room` for it.
+pub(crate) fn fetch(url: &str, room: &Room) -> Fetched {
     let data = if css::is_data_url(url) {
         mb_dom::resource::data_url_bytes(url)?
     } else {
@@ -139,7 +153,7 @@ pub(crate) fn fetch(url: &str) -> Fetched {
         let result = net::fetch_as(net::RequestKind::Font, &url, "GET", &[], &[]).ok()?;
         (result.response.status_code == 200).then_some(result.response.body)?
     };
-    let data = Arc::new(data);
+    let data = Arc::new(unpacked(data, room)?);
     reads_font(&data).then_some(data)
 }
 
@@ -163,7 +177,9 @@ pub(crate) fn load_page_fonts(
     loop {
         let mut missing = HashSet::new();
         let left = MAX_FONTS - files.by_address.len();
-        let fonts = choose(&rules, &files, machine, |url| {
+        // Which characters the text has is for its layout to say.
+        let wanted = HashSet::new();
+        let fonts = choose(&rules, &files, machine, &wanted, |url| {
             missing.contains(url) || missing.len() < left && missing.insert(url.to_string())
         });
         files.waited = started.elapsed();
@@ -171,7 +187,7 @@ pub(crate) fn load_page_fonts(
             return (fonts, files);
         }
         let missing: Vec<String> = missing.into_iter().collect();
-        let fetched = parallel_fetch(&missing, |url| Some((url.clone(), fetch(url))));
+        let fetched = parallel_fetch(&missing, |url| Some((url.clone(), fetch(url, &files.room))));
         let files = &mut files.by_address;
         files.extend(missing.into_iter().map(|url| (url, None)));
         files.extend(fetched);
@@ -251,14 +267,17 @@ mod tests {
                 "url(/font?id=1) format('opentype-variations')",
                 "/font?id=1",
             ),
-            ("url(/font?id=1) format(woff2)", ""),
+            ("url(/font?id=1) format(woff2)", "/font?id=1"),
             ("url(/font?file=a.woff2)", "/font?file=a.woff2"),
             ("url(/a.ttf/font)", "/a.ttf/font"),
-            // What isn't unpacked, or is no font.
             (
-                "url(a.woff2), url(a.WOFF?1), url(a.eot?#iefix), url(a.svg#a)",
-                "",
+                "url(a.woff2), url(a.WOFF?1), url(a.ttf)",
+                "/css/a.woff2 /css/a.WOFF?1 /css/a.ttf",
             ),
+            ("url(a) format('woff2-variations')", "/css/a"),
+            // What isn't read, or is no font.
+            ("url(a.eot?#iefix), url(a.svg#a)", ""),
+            ("url(a) format('embedded-opentype')", ""),
             ("url(ftp://a.test/a.ttf)", ""),
             (
                 "url(data:font/ttf;base64,AAEA)",
@@ -268,11 +287,15 @@ mod tests {
                 "url(DATA:application/x-font-otf,x) format('opentype')",
                 "DATA:application/x-font-otf,x",
             ),
-            ("url(data:font/woff2;base64,AAEA)", ""),
+            (
+                "url(data:font/woff2;base64,AAEA)",
+                "data:font/woff2;base64,AAEA",
+            ),
             (
                 "url(data:application/octet-stream;base64,AA) format('woff')",
-                "",
+                "data:application/octet-stream;base64,AA",
             ),
+            ("url(data:application/vnd.ms-fontobject;base64,AA)", ""),
             ("local(A b), url(b.ttf)", "local A b /css/b.ttf"),
         ] {
             assert_eq!(sources(src), asked, "{src}");
