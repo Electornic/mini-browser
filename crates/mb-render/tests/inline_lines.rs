@@ -3951,6 +3951,13 @@ fn a_column_of_a_percentage_has_room_for_its_content() {
     let html = "<table style=\"width: 100%\"><tr><td id=a style=\"width: 1%; white-space: nowrap\">Order number</td><td id=b style=\"width: 20%\">Name</td></tr></table>";
     let [a, b] = widths(html, 800.0);
     assert!(a.width < 160.0 && close(right(b), 800.0), "{a:?} {b:?}");
+    // Columns that all ask for a share have it, whatever is in them.
+    let html = "<table style=\"width: 100%\"><tr><td id=a style=\"width: 50%\">This is the longer description of the item, a sentence of it</td><td id=b style=\"width: 50%\">Short</td></tr></table>";
+    let [a, b] = widths(html, 700.0);
+    assert!(
+        close(a.width, 350.0) && close(b.width, 350.0),
+        "{a:?} {b:?}"
+    );
     // Nor does it matter whether the share is a small one.
     let html = "<table style=\"width: 100%\"><tr><td id=a style=\"width: 1%\">No</td><td id=b>Title</td></tr></table>";
     let [a, _] = widths(html, 1200.0);
@@ -4008,4 +4015,42 @@ fn a_column_of_a_percentage_has_room_for_its_content() {
             assert!(right(b) < 500.0, "{html}: {b:?}");
         }
     }
+}
+
+/// On a line that doesn't wrap, what gets narrower by itself still does: a
+/// picture of a percentage, and a box or an inline that wraps again.
+#[test]
+fn what_gives_way_in_a_box_that_does_not_wrap_does() {
+    let picture = "<img width=400 height=40 style=\"max-width: 100%\">";
+    let long = "Long title of the product that needs more than a line of room here";
+    let block = format!(
+        "<i style=\"display: inline-block; height: 80px\"></i><span style=\"display: inline-block; white-space: normal\">{long}</span>"
+    );
+    let inline = format!("A <span style=\"white-space: normal\">{long}</span>");
+    for inside in [
+        picture,
+        &format!("<b>{picture}</b>"),
+        &format!("{picture}<br>x"),
+        &block,
+        &inline,
+    ] {
+        let html = format!(
+            "<div style=\"display: flex; width: 360px\"><a id=t style=\"white-space: nowrap\">{inside}</a><button id=u>Menu</button></div>"
+        );
+        for layout in both_ways(&html, "") {
+            let (t, u) = (rects(&layout, "t")[0], rects(&layout, "u")[0]);
+            assert!(t.width > 200.0 && right(u) <= 360.5, "{html}: {t:?} {u:?}");
+        }
+        let html = format!(
+            "<div style=\"width: 300px\"><div id=t style=\"float: left; white-space: nowrap\">{inside}</div></div>"
+        );
+        let t = rects(&lay_out(&html, ""), "t")[0];
+        assert!(t.width <= 300.5, "{html}: {t:?}");
+    }
+    // The rest of the line keeps its width.
+    let html = format!(
+        "<div style=\"width: 100px\"><div id=t style=\"float: left; white-space: nowrap\">The quick brown fox {picture}</div></div>"
+    );
+    let t = rects(&lay_out(&html, ""), "t")[0];
+    assert!((140.0..180.0).contains(&t.width), "{t:?}");
 }

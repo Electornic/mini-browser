@@ -238,10 +238,11 @@ pub(super) fn layout_table_children(
                     if spare.abs() < 0.5 {
                         // A table shrunk to its content has just that room.
                         shared = content;
-                    } else if spare > 0.0 {
+                    } else if spare > 0.0 && !percents.iter().all(Option::is_some) {
                         // With room for all of it a share doesn't make its
                         // column wrap: a box shrunk around the table knows no
-                        // percentages either.
+                        // percentages either. (Not where the columns are all
+                        // of one: that is a grid.)
                         let floors: Vec<f32> = (content.iter().zip(&shared).zip(&percents))
                             .map(|((content, shared), percent)| match percent {
                                 Some(_) => *content,
