@@ -4680,3 +4680,55 @@ fn a_row_knows_what_its_items_say_of_their_width() {
         }
     }
 }
+
+/// A row item of `width: 100%` or `max-width: 100%` is no wider than its row,
+/// however long what can't wrap in it is (css-flexbox §4.5).
+#[test]
+fn an_item_as_wide_as_its_row_stays_in_it() {
+    let css =
+        "* { box-sizing: border-box; margin: 0; } .e { overflow: hidden; white-space: nowrap; }";
+    let long = "<p class=e>Wireless noise-cancelling headphones with a very long name that never ends in one line</p>";
+    let slides = "<div style=\"flex: 0 0 160px\">A</div>".repeat(6);
+    let slides = format!("<div style=\"display: flex; overflow-x: auto; gap: 8px\">{slides}</div>");
+    let text = "<p>Free delivery today for you and your friends and everyone else that you know in the city</p>";
+    for style in [
+        "width: 100%",
+        "max-width: 100%",
+        "flex: 1; max-width: 100%",
+        "flex: 0 0 100%; max-width: 100%",
+    ] {
+        for inside in [long, &slides] {
+            let html = format!(
+                "<div style=\"display: flex; width: 375px\"><div id=a style=\"{style}\">{inside}{text}</div></div>"
+            );
+            for layout in both_ways(&html, css) {
+                let at = rects(&layout, "a")[0];
+                assert!((at.width - 375.0).abs() < 0.5, "{html}: {at:?}");
+            }
+        }
+    }
+    // In one another, each in its own padding.
+    let mut html = long.to_string();
+    for id in ["c", "b", "a"] {
+        html = format!(
+            "<div style=\"display: flex; padding: 8px\"><div id={id} style=\"width: 100%\">{html}</div></div>"
+        );
+    }
+    let html = format!("<div style=\"width: 375px\">{html}</div>");
+    for layout in both_ways(&html, css) {
+        let all = ["a", "b", "c"].map(|id| rects(&layout, id)[0].width.round());
+        assert_eq!(all, [359.0, 343.0, 327.0], "{html}");
+    }
+}
+
+/// A share of a table is given before a `width` is, where not all fits.
+#[test]
+fn a_share_is_kept_where_a_width_gives_way() {
+    let css = "* { box-sizing: border-box; margin: 0; } table { width: 100%; border-spacing: 0; font-size: 14px; } td { padding: 0; }";
+    let html = "<div style=\"width: 375px\"><table><tr><td id=a style=\"width: 20%\">배송 안내 사항</td><td id=b style=\"width: 400px\">주문하신 상품은 2일 안에 도착합니다</td></tr></table></div>";
+    for layout in both_ways(html, css) {
+        let [a, b] = ["a", "b"].map(|id| rects(&layout, id)[0]);
+        assert!((a.width - 75.0).abs() < 1.0, "{a:?}");
+        assert!((right(b) - 375.0).abs() < 1.0, "{b:?}");
+    }
+}

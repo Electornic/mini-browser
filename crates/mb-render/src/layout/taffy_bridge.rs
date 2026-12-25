@@ -1050,9 +1050,12 @@ pub(super) fn layout_via_taffy(
     // our text-shaping cost inside the measure path.
     MEASURE_CALLS.with(|c| c.set(0));
     MEASURE_NANOS.with(|n| n.set(0));
+    let outer = HELD_BY_CONTAINER.take();
     let root_id = mb_dom::profile::time_block("taffy::build_tree", || {
         build_taffy_node(&mut tree, node, false)
-    })?;
+    });
+    let mut held = HELD_BY_CONTAINER.replace(outer);
+    let root_id = root_id?;
     // The document element establishes the initial block formatting
     // context: its margins never collapse with its children's (CSS 2.1
     // 8.3.1), so `<body>`'s margin stays inside `<html>` and the page height
@@ -1083,7 +1086,7 @@ pub(super) fn layout_via_taffy(
         ..Style::DEFAULT
     };
     let wrapper_id = tree.new_with_children(wrapper_style, &[root_id]).ok()?;
-    mb_dom::profile::time_block("taffy::compute_layout", || {
+    let compute = |tree: &mut TaffyTree<NodeBoundary>| {
         tree.compute_layout_with_measure(
             wrapper_id,
             Size {
@@ -1120,6 +1123,13 @@ pub(super) fn layout_via_taffy(
             },
         )
         .ok()
+    };
+    mb_dom::profile::time_block("taffy::compute_layout", || {
+        compute(&mut tree)?;
+        while hold_by_container(&mut tree, &mut held) {
+            compute(&mut tree)?;
+        }
+        Some(())
     })?;
     if mb_dom::profile::enabled() {
         let calls = MEASURE_CALLS.with(|c| c.get());
@@ -1405,6 +1415,41 @@ fn native_child_slots(node: &StyledNode) -> Vec<BlockChild> {
 }
 
 thread_local! {
+    /// The items of rows with `width: 100%` or `max-width: 100%`, inner ones
+    /// first, and the least width they were given. That is no more than the
+    /// container is wide (css-flexbox §4.5), which only the layout knows
+    /// ([`hold_by_container`]).
+    static HELD_BY_CONTAINER: RefCell<Vec<(NodeId, f32)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Gives the outermost of `held` that need more than their container is wide
+/// just that. `false` where none does.
+fn hold_by_container(tree: &mut TaffyTree<NodeBoundary>, held: &mut Vec<(NodeId, f32)>) -> bool {
+    let too_wide: Vec<NodeId> = held
+        .iter()
+        .filter(|(id, least)| {
+            let container = tree.parent(*id).and_then(|parent| tree.layout(parent).ok());
+            container.is_some_and(|container| *least > container.content_box_width() + 0.01)
+        })
+        .map(|(id, _)| *id)
+        .collect();
+    let mut changed = false;
+    for id in &too_wide {
+        // What is in another one may fit once that is narrower.
+        let above = std::iter::successors(tree.parent(*id), |above| tree.parent(*above));
+        if above.into_iter().any(|above| too_wide.contains(&above)) {
+            continue;
+        }
+        if let Ok(mut style) = tree.style(*id).cloned() {
+            style.min_size.width = LengthPercentageAuto::percent(1.0);
+            changed |= tree.set_style(*id, style).is_ok();
+        }
+        held.retain(|(other, _)| other != id);
+    }
+    changed
+}
+
+thread_local! {
     /// Whether [`build_taffy_node`] is in a grid container.
     static IN_GRID: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Whether the node that [`build_taffy_node`] is at is as wide as its
@@ -1520,6 +1565,11 @@ fn build_taffy_node(
                     {
                         let width = width - edges_outside(child, &style);
                         style.min_size.width = LengthPercentageAuto::length(width);
+                        if is_row_flex(node)
+                            && (has_percent(child, "width") || has_percent(child, "max-width"))
+                        {
+                            HELD_BY_CONTAINER.with(|held| held.borrow_mut().push((id, width)));
+                        }
                         // (Taffy fills the lines of a row that has a
                         // `max-width` up to this, padding and all. One that
                         // is as wide as both needs none.)

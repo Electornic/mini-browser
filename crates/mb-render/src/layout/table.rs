@@ -276,7 +276,15 @@ pub(super) fn layout_table_children(
                 let mut least =
                     column_min_widths(&row_cells, column_count, &words, content_width_of_words);
                 cover_spans(&mut least, &wanted, &row_cells, border_spacing);
-                shrink_columns(&mut spanned, &least, available_for_cells);
+                if has_percents && least.iter().sum::<f32>() < available_for_cells {
+                    // A share is asked for before a width is (there too).
+                    let own_width = columns_with_a_width(&row_cells, column_count);
+                    let room = available_for_cells;
+                    share_by_percents(&mut wanted, &least, &percents, &own_width, room);
+                    spanned = wanted;
+                } else {
+                    shrink_columns(&mut spanned, &least, available_for_cells);
+                }
                 col_widths = spanned;
             } else if keep_floors(&mut col_widths, &words) {
                 widen_for_spans(&mut col_widths, &words, &wanted, &row_cells, border_spacing);
