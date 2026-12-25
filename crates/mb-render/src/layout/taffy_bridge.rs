@@ -1419,19 +1419,29 @@ thread_local! {
     /// first, and the least width they were given. That is no more than the
     /// container is wide (css-flexbox §4.5), which only the layout knows
     /// ([`hold_by_container`]).
-    static HELD_BY_CONTAINER: RefCell<Vec<(NodeId, f32)>> = const { RefCell::new(Vec::new()) };
+    static HELD_BY_CONTAINER: RefCell<Vec<Held>> = const { RefCell::new(Vec::new()) };
+}
+
+/// An item of [`HELD_BY_CONTAINER`]. `limits` is what it says of its width,
+/// where it was made just as wide as its px `max-width`: a narrower container
+/// holds it narrower than that.
+struct Held {
+    id: NodeId,
+    least: f32,
+    limits: Option<(Dimension, LengthPercentageAuto, Dimension, f32, f32)>,
 }
 
 /// Gives the outermost of `held` that need more than their container is wide
 /// just that. `false` where none does.
-fn hold_by_container(tree: &mut TaffyTree<NodeBoundary>, held: &mut Vec<(NodeId, f32)>) -> bool {
+fn hold_by_container(tree: &mut TaffyTree<NodeBoundary>, held: &mut Vec<Held>) -> bool {
     let too_wide: Vec<NodeId> = held
         .iter()
-        .filter(|(id, least)| {
-            let container = tree.parent(*id).and_then(|parent| tree.layout(parent).ok());
-            container.is_some_and(|container| *least > container.content_box_width() + 0.01)
+        .filter(|item| {
+            let container = tree.parent(item.id);
+            let container = container.and_then(|parent| tree.layout(parent).ok());
+            container.is_some_and(|container| item.least > container.content_box_width() + 0.01)
         })
-        .map(|(id, _)| *id)
+        .map(|item| item.id)
         .collect();
     let mut changed = false;
     for id in &too_wide {
@@ -1440,11 +1450,17 @@ fn hold_by_container(tree: &mut TaffyTree<NodeBoundary>, held: &mut Vec<(NodeId,
         if above.into_iter().any(|above| too_wide.contains(&above)) {
             continue;
         }
+        let limits = held.iter().find(|item| item.id == *id);
+        let limits = limits.and_then(|item| item.limits);
         if let Ok(mut style) = tree.style(*id).cloned() {
+            if let Some((width, max, basis, grow, shrink)) = limits {
+                (style.size.width, style.max_size.width) = (width, max);
+                (style.flex_basis, style.flex_grow, style.flex_shrink) = (basis, grow, shrink);
+            }
             style.min_size.width = LengthPercentageAuto::percent(1.0);
             changed |= tree.set_style(*id, style).is_ok();
         }
-        held.retain(|(other, _)| other != id);
+        held.retain(|item| item.id != *id);
     }
     changed
 }
@@ -1565,21 +1581,31 @@ fn build_taffy_node(
                     {
                         let width = width - edges_outside(child, &style);
                         style.min_size.width = LengthPercentageAuto::length(width);
-                        if is_row_flex(node)
-                            && (has_percent(child, "width") || has_percent(child, "max-width"))
-                        {
-                            HELD_BY_CONTAINER.with(|held| held.borrow_mut().push((id, width)));
-                        }
+                        let by_container = is_row_flex(node)
+                            && (has_percent(child, "width") || has_percent(child, "max-width"));
+                        let mut limits = None;
                         // (Taffy fills the lines of a row that has a
                         // `max-width` up to this, padding and all. One that
                         // is as wide as both needs none.)
                         if matches!(child.value("max-width"), Some(Value::Length(_, Unit::Px)))
                             && style.max_size.width.into_raw().value() <= width + 0.01
                         {
+                            limits = Some((
+                                style.size.width,
+                                style.max_size.width,
+                                style.flex_basis,
+                                style.flex_grow,
+                                style.flex_shrink,
+                            ));
                             style.size.width = Dimension::length(width);
                             style.max_size.width = LengthPercentageAuto::auto();
                             style.flex_basis = Dimension::auto();
                             (style.flex_grow, style.flex_shrink) = (0.0, 0.0);
+                        }
+                        if by_container {
+                            let least = width;
+                            let item = Held { id, least, limits };
+                            HELD_BY_CONTAINER.with(|held| held.borrow_mut().push(item));
                         }
                         tree.set_style(id, style).ok()?;
                     }

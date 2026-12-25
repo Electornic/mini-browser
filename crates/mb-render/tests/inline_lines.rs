@@ -4696,6 +4696,8 @@ fn an_item_as_wide_as_its_row_stays_in_it() {
         "max-width: 100%",
         "flex: 1; max-width: 100%",
         "flex: 0 0 100%; max-width: 100%",
+        "width: 100%; max-width: 512px",
+        "width: 100%; max-width: 400px; margin: 0 auto",
     ] {
         for inside in [long, &slides] {
             let html = format!(
