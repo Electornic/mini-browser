@@ -5017,3 +5017,61 @@ fn a_percent_limit_between_two_insets_is_of_the_containing_block() {
         assert!(close(t.width, width) && t.x >= 15.5, "{html}: {t:?}");
     }
 }
+
+/// A row may end after spaces, whatever is before and after them: the
+/// shaper's rules hold a bracket to a quote, a colon to a word.
+#[test]
+fn a_line_ends_at_any_spaces() {
+    let css = "* { margin: 0; padding: 0 }";
+    for (text, first) in [
+        ("\"Stockholm\" (Sweden)", "\"Stockholm\""),
+        ("“Casablanca” (Restored)", "“Casablanca”"),
+        ("“기생충” 「가」", "“기생충”"),
+        ("Recommendation : yes", "Recommendation"),
+        ("Documentation / FAQ", "Documentation"),
+    ] {
+        let width = |text: &str| {
+            let html = format!("<div style=\"float: left\"><span id=t>{text}</span></div>");
+            rects(&lay_out(&html, css), "t")[0].width
+        };
+        let room = width(first) + 1.0;
+        let html = format!(
+            "<div style=\"display: flex; width: {room}px\"><p id=p><span id=t>{text}</span></p></div>"
+        );
+        for layout in both_ways(&html, css) {
+            let t = rects(&layout, "t");
+            assert_eq!(t.len(), 2, "{html}: {t:?}");
+            assert!(close(t[0].width, room - 1.0), "{html}: {t:?}");
+        }
+    }
+}
+
+/// A content box of a percentage is that much and its padding: the next item
+/// of the row is beside all of it.
+#[test]
+fn padded_percent_columns_are_beside_each_other() {
+    let css = "body { margin: 0 } .r { display: flex } .r > * { padding: 12px 6px }";
+    for (columns, share) in [
+        ("<div id=a>x</div><div id=b>y</div>", 25.0),
+        ("<div id=a>x</div><div id=b>y</div><div>z</div>", 33.0),
+        (
+            "<div id=a>Internationalization</div><div id=b>y</div>",
+            10.0,
+        ),
+        (
+            "<div id=a>x</div><div id=b>y</div><div>z</div><div>w</div>",
+            25.0,
+        ),
+    ] {
+        let html = format!("<div class=r style=\"width: 400px\">{columns}</div>");
+        let css = format!("{css} .r > * {{ width: {share}% }}");
+        let [ours, theirs] =
+            both_ways(&html, &css).map(|it| (rects(&it, "a")[0], rects(&it, "b")[0]));
+        let (a, b) = ours;
+        assert!(close(b.x, right(a) + 12.0), "{html}: {ours:?}");
+        assert!(
+            close(a.width, theirs.0.width) && close(b.x, theirs.1.x),
+            "{html}: {ours:?} {theirs:?}"
+        );
+    }
+}

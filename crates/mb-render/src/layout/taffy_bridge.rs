@@ -670,6 +670,9 @@ struct NodeBoundary {
     row_item: std::cell::Cell<bool>,
     /// Of one that is as wide as its content says, up to the room it has.
     in_fitted_row: std::cell::Cell<bool>,
+    /// The px side padding and borders that taffy knows of and adds to its
+    /// percentage `width` ([`add_edges_to_percent_width`]); 0 for most.
+    edges_beside: std::cell::Cell<f32>,
     /// It is somewhere in a grid container's item.
     in_grid: bool,
     /// That child's collapsed top margin at the last layout — reported to
@@ -721,6 +724,7 @@ impl NodeBoundary {
             flex_item: std::cell::Cell::new(false),
             row_item: std::cell::Cell::new(false),
             in_fitted_row: std::cell::Cell::new(false),
+            edges_beside: std::cell::Cell::new(0.0),
             in_grid: IN_GRID.get(),
             child_top: std::cell::Cell::new(None),
             child_bottom: std::cell::Cell::new(None),
@@ -794,8 +798,8 @@ impl NodeBoundary {
         let (Some(known), BoundaryContent::Node(node)) = (known, &self.content) else {
             return laid;
         };
-        let Some(declared) = taffy_declared_width(node, containing.or(self.containing_width.get()))
-        else {
+        let base = containing.or(self.containing_width.get());
+        let Some(declared) = taffy_declared_width(node, base, self.edges_beside.get()) else {
             return laid;
         };
         let change = known - declared;
@@ -859,7 +863,7 @@ impl NodeBoundary {
         let BoundaryContent::Node(node) = &self.content else {
             return width;
         };
-        if taffy_declared_width(node, Some(0.0)).is_some() {
+        if taffy_declared_width(node, Some(0.0), 0.0).is_some() {
             return width;
         }
         let share = |names: [&str; 2]| {
@@ -916,7 +920,7 @@ impl NodeBoundary {
                     && aspect_ratio(node).is_none()
                     && super::min_content::content_min_is_known(node) =>
             {
-                taffy_declared_width(node, None)
+                taffy_declared_width(node, None, 0.0)
             }
             _ => None,
         }
@@ -1099,7 +1103,16 @@ pub(super) fn layout_via_taffy(
                     style,
                     |_, _| 0.0,
                     |known, avail| {
-                        measure_boundary(known, avail, inputs.parent_size, ctx.as_deref_mut())
+                        // (Those are in the box measured here.)
+                        let beside = ctx.as_deref().map_or(0.0, |it| it.edges_beside.get());
+                        let avail = Size {
+                            width: avail.width.map_definite_value(|width| width + beside),
+                            ..avail
+                        };
+                        let parent = inputs.parent_size;
+                        let mut size = measure_boundary(known, avail, parent, ctx.as_deref_mut());
+                        size.width = (size.width - beside).max(0.0);
+                        size
                     },
                 );
                 // A leaf whose first (last) child's top (bottom) margin
@@ -1911,6 +1924,9 @@ fn build_taffy_node(
                         }
                         tree.set_style(id, style).ok()?;
                     }
+                    if is_row_flex(node) && !is_native_block(child) {
+                        add_edges_to_percent_width(tree, child, id);
+                    }
                     // An `<iframe>` flex item with no size of its own is
                     // stretched and grown like a box; its 300×150 is only
                     // its content size (`BoundaryContent::Natural`). (A
@@ -1976,6 +1992,40 @@ fn build_taffy_node(
         )
         .ok()
     }
+}
+
+/// Gives taffy the px side padding and borders of a row's item of a content
+/// box whose `width` is a percentage: it is that much wider, and as a border
+/// box the next item would lie over it.
+#[inline(never)]
+fn add_edges_to_percent_width(tree: &mut TaffyTree<NodeBoundary>, item: &StyledNode, id: NodeId) {
+    let beside = content_box_extra(item);
+    if beside <= 0.0
+        || !matches!(item.value("width"), Some(Value::Length(_, Unit::Percent)))
+        || super::table::is_table_container(item)
+    {
+        return;
+    }
+    let (Ok(mut style), Some(boundary)) = (tree.style(id).cloned(), tree.get_node_context(id))
+    else {
+        return;
+    };
+    boundary.edges_beside.set(beside);
+    style.box_sizing = BoxSizing::ContentBox;
+    style.padding.left = LengthPercentage::length(beside);
+    // (The px ones have them already.)
+    let without = |width: &mut LengthPercentageAuto| {
+        if width.into_raw().tag() == taffy::CompactLength::LENGTH_TAG {
+            let px = width.into_raw().value();
+            *width = LengthPercentageAuto::length((px - beside).max(0.0));
+        }
+    };
+    without(&mut style.min_size.width);
+    without(&mut style.max_size.width);
+    if let Some(Value::Length(basis, Unit::Px)) = item.value("flex-basis") {
+        style.flex_basis = Dimension::length(*basis);
+    }
+    let _ = tree.set_style(id, style);
 }
 
 fn boundary_taffy_style(node: &StyledNode) -> Style {
@@ -2374,16 +2424,17 @@ fn has_percent_limits(node: &StyledNode) -> bool {
 /// The width taffy gives a boundary leaf before any flex or grid sizing:
 /// its `width` (as [`boundary_taffy_style`] forwards it) clamped by
 /// `max-width` then `min-width`. `None` = no length `width`, or a
-/// percentage with no base.
-fn taffy_declared_width(node: &StyledNode, base: Option<f32>) -> Option<f32> {
+/// percentage with no base. Taffy adds `beside` to a percentage.
+fn taffy_declared_width(node: &StyledNode, base: Option<f32>, beside: f32) -> Option<f32> {
     let extra = content_box_extra(node);
     let resolve = |name: &str| {
         let length = length_like(node, name)?;
         if length.has_percent() {
-            base.map(|base| length.resolve(base))
+            base.map(|base| length.resolve(base) + beside)
         } else {
             // In the same box as `boundary_taffy_style` gives taffy, which
-            // takes a percentage for the border box.
+            // takes a percentage for the border box where it is no item of a
+            // row.
             Some(length.resolve(0.0) + extra)
         }
     };

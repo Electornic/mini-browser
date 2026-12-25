@@ -500,6 +500,25 @@ fn breaks_of_ours(text: &str) -> Vec<usize> {
         // (After a hyphen that a letter or digit is before.)
         .map(|(at, _)| at + 2)
         .collect();
+    // (A zero-width space is a break after the spaces that follow it.)
+    let known = places.len();
+    let mut spaces = None;
+    let mut before = None;
+    for (at, c) in text.char_indices() {
+        if c == ' ' {
+            spaces = spaces.or(before.map(|before| (at, before)));
+            continue;
+        }
+        if let Some((at, before)) = spaces.take()
+            && is_held_over_spaces(before, c)
+        {
+            places.push(at);
+        }
+        before = Some(c);
+    }
+    if places.len() > known {
+        places.sort_unstable();
+    }
     if !text.is_ascii() {
         let mut before = None;
         for (at, c) in text.char_indices() {
@@ -516,28 +535,69 @@ fn breaks_of_ours(text: &str) -> Vec<usize> {
     places
 }
 
+/// Whether the shaper keeps `c` on the row of `before` though spaces are
+/// between them (`"Title" (note)`, `Name : yes`), as UAX #14 LB13 to LB15 did
+/// once. Chrome breaks after any spaces.
+fn is_held_over_spaces(before: char, c: char) -> bool {
+    let opens = |c| {
+        matches!(
+            c,
+            '(' | '[' | '{' | '‘' | '“' | '«' | '‹' | '¡' | '¿' | '‚' | '„' | '〝'
+        ) || is_wide_opening_bracket(c)
+    };
+    let is_quote = matches!(before, '"' | '\'' | '’' | '”' | '»' | '›');
+    opens(before)
+        || is_quote && opens(c)
+        || matches!(
+            c,
+            ')' | ']' | '}' | '!' | '?' | ',' | '.' | ':' | ';' | '/' | '…'
+        )
+        || matches!(
+            c,
+            '、' | '。'
+                | '〉'
+                | '》'
+                | '」'
+                | '』'
+                | '】'
+                | '〕'
+                | '〗'
+                | '〙'
+                | '〛'
+                | '〞'
+                | '〟'
+        )
+        || matches!(
+            c,
+            '！' | '）' | '，' | '．' | '：' | '；' | '？' | '］' | '｝' | '｠'..='｡' | '｣' | '､'
+        )
+}
+
 /// Whether `c` is an opening bracket of Chinese or Japanese text after a
 /// letter or digit (`iPhone（256GB）`): UAX #14 LB30 keeps only the narrow ones
 /// to what is before them, the shaper all.
 fn is_beside_a_wide_bracket(before: char, c: char) -> bool {
-    before.is_alphanumeric()
-        && matches!(
-            c,
-            '〈' | '《'
-                | '「'
-                | '『'
-                | '【'
-                | '〔'
-                | '〖'
-                | '〘'
-                | '〚'
-                | '〝'
-                | '（'
-                | '［'
-                | '｛'
-                | '｟'
-                | '｢'
-        )
+    before.is_alphanumeric() && is_wide_opening_bracket(c)
+}
+
+fn is_wide_opening_bracket(c: char) -> bool {
+    matches!(
+        c,
+        '〈' | '《'
+            | '「'
+            | '『'
+            | '【'
+            | '〔'
+            | '〖'
+            | '〘'
+            | '〚'
+            | '〝'
+            | '（'
+            | '［'
+            | '｛'
+            | '｟'
+            | '｢'
+    )
 }
 
 /// Whether a syllable starts at `c` in the middle of a Thai, Lao, Khmer or
