@@ -8,8 +8,8 @@
 
 use super::inline::{
     BlockChild, SizeKind, group_block_children, is_forced_break, is_inline_block, is_inline_node,
-    is_replaced, is_splittable_inline, max_content_width_of_lines, measure_inline_text,
-    memoized_size, text_never_wraps, uses_inline_flow,
+    is_replaced, is_splittable_inline, measure_inline_text, memoized_size,
+    min_width_of_unwrapped_lines, text_never_wraps, uses_inline_flow,
 };
 use super::{
     Rect, clamp_width, collapsed_text, content_width_value, edge_sizes, has_float, has_percent,
@@ -435,7 +435,7 @@ fn compute_content_min(node: &StyledNode) -> f32 {
     if uses_inline_flow(node) {
         // Only a `<br>` ends a line that doesn't wrap.
         if text_never_wraps(node) {
-            return unwrapped_lines_min(&node.children, indent);
+            return min_width_of_unwrapped_lines(&node.children, indent);
         }
         return lines_min(&node.children, indent, 0.0);
     }
@@ -443,7 +443,12 @@ fn compute_content_min(node: &StyledNode) -> f32 {
         .into_iter()
         .map(|group| match group {
             BlockChild::InlineRun(range) => {
-                lines_min(&node.children[range], std::mem::take(&mut indent), 0.0)
+                let indent = std::mem::take(&mut indent);
+                if text_never_wraps(node) {
+                    min_width_of_unwrapped_lines(&node.children[range], indent)
+                } else {
+                    lines_min(&node.children[range], indent, 0.0)
+                }
             }
             BlockChild::Single(i) => outer_min(&node.children[i]),
         })
@@ -560,39 +565,26 @@ fn edges(node: &StyledNode) -> (f32, f32) {
         })
 }
 
-/// The min-content width of lines that end only at a `<br>`: as wide as they
-/// want to be, less what is in them that gets narrower by itself.
-fn unwrapped_lines_min(children: &[StyledNode], mut indent: f32) -> f32 {
-    children
-        .split(is_forced_break)
-        .map(|line| {
-            let width = max_content_width_of_lines(line, std::mem::take(&mut indent));
-            (width - line.iter().map(gives_back).sum::<f32>()).max(0.0)
-        })
-        .fold(0.0, f32::max)
-}
-
-/// How much narrower than it wants to be `node` gets on a line that doesn't
-/// wrap: a picture of a percentage, a box or an inline that wraps again.
-fn gives_back(node: &StyledNode) -> f32 {
-    if matches!(node.node_type, NodeType::Text(_)) || is_display_none(node) || is_out_of_flow(node)
-    {
-        return 0.0;
+/// How narrow `node` gets on a line that doesn't wrap: a picture of a
+/// percentage, a box or an inline that wraps again. `None` for what the line
+/// goes on inside, and for what is as wide as it is measured.
+pub(super) fn least_on_an_unwrapped_line(node: &StyledNode) -> Option<f32> {
+    if matches!(node.node_type, NodeType::Text(_)) {
+        return None;
     }
-    let flows = super::line_flow::flows_through(node, 0.0);
-    if flows && text_never_wraps(node) {
-        return node.children.iter().map(gives_back).sum();
-    }
-    let least = if flows {
+    if !has_float(node) && super::line_flow::flows_through(node, 0.0) {
         let (left, right) = edges(node);
-        lines_min(&node.children, left, right)
-    } else {
-        outer_min_on_line(node)
-    };
-    let wanted = super::properties::with_intrinsic_probe(true, || {
-        super::inline::inline_total_size(node, super::MAX_CONTENT_WIDTH).width
-    });
-    (wanted - least).max(0.0)
+        return (!text_never_wraps(node)).then(|| lines_min(&node.children, left, right));
+    }
+    if let Some(content) = flex_on_a_line_min(node) {
+        return Some(outer_min_of(node, |_| content));
+    }
+    // (An `<a>` that is a grid is laid out as an inline too.)
+    let is_a_line = is_inline_node(node) && !is_inline_block(node);
+    if super::grid::is_grid_container(node) && is_a_line {
+        return None;
+    }
+    Some(outer_min_on_line(node))
 }
 
 /// The longest unbreakable thing on the lines `children` make. `before` and
@@ -620,7 +612,7 @@ pub(super) fn lines_min(children: &[StyledNode], before: f32, after: f32) -> f32
             before + outer_min_of(child, |_| content).max(0.0) + after
         } else if super::line_flow::flows_through(child, 0.0) {
             if text_never_wraps(child) {
-                before + unwrapped_lines_min(std::slice::from_ref(child), 0.0) + after
+                before + min_width_of_unwrapped_lines(std::slice::from_ref(child), 0.0) + after
             } else {
                 let (left, right) = edges(child);
                 lines_min(&child.children, before + left, after + right)

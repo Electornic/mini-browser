@@ -1219,6 +1219,9 @@ struct MeasuredLines<'a> {
     /// Of what has line boxes, but measured for how tall it is: see
     /// `content_size`.
     in_lines: bool,
+    /// Lines that don't wrap, measured for how narrow they get: what is on
+    /// them that gets narrower by itself counts as narrow as that.
+    at_least: bool,
 }
 
 impl<'a> MeasuredLines<'a> {
@@ -1243,7 +1246,14 @@ impl<'a> MeasuredLines<'a> {
             }
             // Line boxes go on inside the elements they flow through; any
             // other is one box on them, whatever ends a line in it.
-            let goes_on_inside = if self.flows {
+            let least = if self.at_least {
+                super::min_content::least_on_an_unwrapped_line(child)
+            } else {
+                None
+            };
+            let goes_on_inside = if least.is_some() {
+                false
+            } else if self.flows {
                 !has_float(child) && super::line_flow::flows_through(child, parent_width)
             } else {
                 breaks_inside(child)
@@ -1270,7 +1280,7 @@ impl<'a> MeasuredLines<'a> {
                 self.advance(right);
                 continue;
             }
-            let size = if self.in_lines
+            let mut size = if self.in_lines
                 && (matches!(child.node_type, NodeType::Text(_))
                     || !has_float(child) && super::line_flow::flows_through(child, parent_width))
             {
@@ -1278,6 +1288,7 @@ impl<'a> MeasuredLines<'a> {
             } else {
                 inline_total_size(child, room_with_margins(child, parent_width))
             };
+            size.width = size.width.min(least.unwrap_or(f32::INFINITY));
             self.take_break();
             self.line_height = self.line_height.max(size.height);
             if has_float(child) {
@@ -1453,6 +1464,19 @@ fn breaks_inside(node: &StyledNode) -> bool {
 pub(super) fn max_content_width_of_lines(children: &[StyledNode], indent: f32) -> f32 {
     with_intrinsic_probe(true, || {
         let mut lines = MeasuredLines::flowing(indent);
+        lines.add(children, super::MAX_CONTENT_WIDTH);
+        lines.width().max(0.0)
+    })
+}
+
+/// The min-content width of inline content that doesn't wrap: its widest line
+/// with what gets narrower by itself as narrow as it gets.
+pub(super) fn min_width_of_unwrapped_lines(children: &[StyledNode], indent: f32) -> f32 {
+    with_intrinsic_probe(true, || {
+        let mut lines = MeasuredLines {
+            at_least: true,
+            ..MeasuredLines::flowing(indent)
+        };
         lines.add(children, super::MAX_CONTENT_WIDTH);
         lines.width().max(0.0)
     })

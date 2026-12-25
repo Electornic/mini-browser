@@ -4054,3 +4054,51 @@ fn what_gives_way_in_a_box_that_does_not_wrap_does() {
     let t = rects(&lay_out(&html, ""), "t")[0];
     assert!((140.0..180.0).contains(&t.width), "{t:?}");
 }
+
+/// Each line of a box that doesn't wrap counts by itself, wherever its `<br>`
+/// is, and as a whole beside blocks and what is out of the flow too.
+#[test]
+fn each_line_of_a_box_that_does_not_wrap_counts() {
+    let css = "img { max-width: 100%; } #t { white-space: nowrap; } p { margin: 0; }";
+    let price = "12,000 won (sold out)";
+    let flex = "<a style=\"display: flex; flex-direction: column\"><b>icon</b><span>Shopping cart</span></a>";
+    for (inside, least, most) in [
+        (
+            format!("<a><img width=100 height=60><br>{price}</a>"),
+            160.0,
+            190.0,
+        ),
+        (
+            format!("<a>{price}<br><b><img width=100 height=60></b></a>"),
+            160.0,
+            190.0,
+        ),
+        (
+            format!("<a><img width=400 height=60><br>{price}</a>"),
+            160.0,
+            250.0,
+        ),
+        (
+            "<b>John Smith</b> <span>2 hours ago</span><div>Seoul</div>".to_string(),
+            180.0,
+            210.0,
+        ),
+        (
+            "<a>Shop</a> <span>new</span> <b>and more</b><ul style=\"position: absolute\"></ul>"
+                .to_string(),
+            130.0,
+            170.0,
+        ),
+        // An `<a>` that is a flex box is laid out as an inline on the line.
+        (flex.to_string(), 130.0, 160.0),
+    ] {
+        let html = format!(
+            "<div style=\"display: flex; width: 320px\"><div id=t>{inside}</div><p id=u>Some longer comment text from the person that wraps on many lines here</p></div>"
+        );
+        for layout in both_ways(&html, css) {
+            let (t, u) = (rects(&layout, "t")[0], rects(&layout, "u")[0]);
+            assert!((least..most).contains(&t.width), "{html}: {t:?}");
+            assert!(close(u.x, right(t)), "{html}: {t:?} {u:?}");
+        }
+    }
+}
