@@ -117,7 +117,7 @@ pub(super) fn layout_grid_children<'a>(
                 continue;
             }
             // As narrow as its words let it where the column is.
-            let known = || super::min_content::lines_min_is_known(std::slice::from_ref(child));
+            let known = || super::min_content::item_min_is_known(child);
             let w = if fits_min_content(&column_tracks[area.col_start]) && known() {
                 w.min(super::min_content::outer_min(child))
             } else {
@@ -190,9 +190,7 @@ pub(super) fn layout_grid_children<'a>(
         cell_assignments
             .iter()
             .filter(|(area, _, _)| area.col_start == column)
-            .all(|&(_, _, child)| {
-                super::min_content::lines_min_is_known(std::slice::from_ref(child))
-            })
+            .all(|&(_, _, child)| super::min_content::item_min_is_known(child))
     };
     let column_template: Vec<TrackSize> = column_tracks
         .iter()

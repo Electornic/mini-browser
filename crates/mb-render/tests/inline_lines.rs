@@ -4232,3 +4232,55 @@ fn shares_and_spanning_cells_leave_the_other_columns_theirs() {
     let all = widths(1000.0, rows);
     assert!(all[0] < 100.0 && all[0] + all[1] == 1000.0, "{all:?}");
 }
+
+/// A grid column as wide as its content gives way where there is a table or
+/// a grid of more columns in it, too.
+#[test]
+fn a_grid_column_around_a_table_gives_way() {
+    let css =
+        "p, h3 { margin: 0; font-size: 16px; } table { border-spacing: 0; } td { padding: 4px; }";
+    let text = "<div><h3>Specifications</h3><p>Everything you need to know about this product before you buy it.</p></div>";
+    let rows = [
+        (
+            "Material",
+            "Recycled aluminium and glass with a matte finish",
+        ),
+        ("Weight", "1.2 kg including the charging case and cable"),
+    ];
+    let table = rows
+        .map(|(name, value)| format!("<tr><td>{name}</td><td>{value}</td></tr>"))
+        .concat();
+    let list = rows
+        .map(|(name, value)| format!("<b>{name}</b><p>{value}</p>"))
+        .concat();
+    for inside in [
+        format!("<table>{table}</table>"),
+        format!(
+            "<div style=\"display: grid; grid-template-columns: auto 1fr; gap: 8px\">{list}</div>"
+        ),
+    ] {
+        for columns in ["1fr auto", "auto 1fr", "1fr min-content"] {
+            for width in [360.0, 600.0, 1000.0] {
+                let item = format!("<div id=t>{inside}</div>");
+                let items = if columns == "auto 1fr" {
+                    item + text
+                } else {
+                    text.to_string() + &item
+                };
+                let html = format!(
+                    "<div style=\"display: grid; width: {width}px; grid-template-columns: {columns}; gap: 16px\">{items}</div>"
+                );
+                let [taffy, legacy] = both_ways(&html, css).map(|layout| {
+                    let edges = texts(&layout).into_iter().map(|(_, r)| right(r));
+                    (rects(&layout, "t")[0], edges.fold(0.0, f32::max))
+                });
+                for (item, end) in [taffy, legacy] {
+                    assert!(
+                        right(item) <= width + 0.5 && end <= width + 0.5,
+                        "{html}: {item:?} {end}"
+                    );
+                }
+            }
+        }
+    }
+}

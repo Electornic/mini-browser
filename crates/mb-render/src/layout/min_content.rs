@@ -270,6 +270,15 @@ fn compute_is_known(node: &StyledNode) -> bool {
         && lines_min_is_known(&node.children)
 }
 
+/// [`content_min_is_known`] of a grid item, where tables and grids in it
+/// count too: [`content_min`] has the width that their columns need.
+pub(super) fn item_min_is_known(item: &StyledNode) -> bool {
+    child_is_known(item)
+        || !is_replaced(item)
+            && super::aspect_ratio(item).is_none()
+            && item.children.iter().all(item_min_is_known)
+}
+
 /// The width of a text field of 20 characters, which the row it is in can't
 /// go below: about Chrome's default one. (Ours starts wider, whatever its
 /// `size` says, `style::defaults`.)
