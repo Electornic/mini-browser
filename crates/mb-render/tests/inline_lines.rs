@@ -4534,3 +4534,32 @@ fn a_box_of_a_ratio_is_beside_the_text_after_it() {
         }
     }
 }
+
+/// A grid column as wide as its content gives way around a box of a ratio,
+/// too: its width is of its px height, or no matter of its ratio.
+#[test]
+fn a_grid_column_around_a_box_of_a_ratio_gives_way() {
+    let css = "* { box-sizing: border-box; margin: 0; }";
+    let text = "<p>Customer reviews and more things to see</p>";
+    let picture = "<img width=400 height=300 style=\"width: 100%; height: 100%\">";
+    for thumb in [
+        "<div style=\"aspect-ratio: 16/9\"></div>".to_string(),
+        "<div style=\"aspect-ratio: 1; height: 80px\"></div>".to_string(),
+        format!("<div style=\"aspect-ratio: 1; overflow: hidden\">{picture}</div>"),
+    ] {
+        let item = |id: &str| format!("<a id={id} style=\"display: block\">{thumb}{text}</a>");
+        let long = "<div><p>Wireless noise cancelling headphones with a long case name</p></div>";
+        for (columns, items) in [
+            ("1fr auto", format!("{long}{}", item("a"))),
+            ("auto auto", item("b") + &item("a")),
+        ] {
+            let html = format!(
+                "<div style=\"display: grid; width: 375px; gap: 8px; grid-template-columns: {columns}\">{items}</div>"
+            );
+            for layout in both_ways(&html, css) {
+                let at = rects(&layout, "a")[0];
+                assert!(right(at) <= 375.5, "{html}: {at:?}");
+            }
+        }
+    }
+}

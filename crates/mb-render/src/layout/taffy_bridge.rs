@@ -1461,7 +1461,8 @@ fn build_taffy_node(
                 width: intrinsic_width(node).unwrap_or(0.0),
                 height: intrinsic_height(node),
             };
-            let gives_way = super::min_content::gives_way(node);
+            // (A page keeps its width beside a text, as a picture does.)
+            let gives_way = !super::inline::is_frame(node) && super::min_content::gives_way(node);
             let least = if gives_way { 0.0 } else { natural.width };
             let leaf = NodeBoundary::new(BoundaryContent::Natural(natural, least), in_flow);
             return tree.new_leaf_with_context(style, leaf).ok();

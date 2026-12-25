@@ -274,10 +274,28 @@ fn compute_is_known(node: &StyledNode) -> bool {
 /// [`content_min_is_known`] of a grid item, where tables and grids in it
 /// count too: [`content_min`] has the width that their columns need.
 pub(super) fn item_min_is_known(item: &StyledNode) -> bool {
+    let has_items = super::flex::is_flex_container(item) || super::grid::is_grid_container(item);
     child_is_known(item)
         || !is_replaced(item)
-            && super::aspect_ratio(item).is_none()
-            && item.children.iter().all(item_min_is_known)
+            && no_width_of_an_unknown_height(item)
+            && item.children.iter().all(|child| {
+                // (One that its row stretches is as wide as that makes it.)
+                let is_stretched = has_items
+                    && !is_replaced(child)
+                    && super::aspect_ratio(child).is_some()
+                    && width_of_its_own(child) <= 0.0;
+                !is_stretched && item_min_is_known(child)
+            })
+}
+
+/// Whether no ratio makes a width of a height that isn't known here: `node`
+/// has none, or its height is a px one or its content's.
+fn no_width_of_an_unknown_height(node: &StyledNode) -> bool {
+    let says = |name: &str| !matches!(node.value(name), None | Some(Value::Keyword(_)));
+    super::aspect_ratio(node).is_none()
+        || !says("min-height")
+            && !says("max-height")
+            && (!says("height") || matches!(node.value("height"), Some(Value::Length(_, Unit::Px))))
 }
 
 /// The width of a text field of 20 characters, which the row it is in can't
