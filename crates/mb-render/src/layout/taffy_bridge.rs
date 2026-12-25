@@ -1055,12 +1055,12 @@ pub(super) fn layout_via_taffy(
     MEASURE_CALLS.with(|c| c.set(0));
     MEASURE_NANOS.with(|n| n.set(0));
     let outer = HELD_BY_CONTAINER.take();
-    let outer_items = IN_COLUMN.take();
+    let outer_fitted = FITTED.take();
     let root_id = mb_dom::profile::time_block("taffy::build_tree", || {
         build_taffy_node(&mut tree, node, false)
     });
     let mut held = HELD_BY_CONTAINER.replace(outer);
-    let mut items = IN_COLUMN.replace(outer_items);
+    let mut fitted = FITTED.replace(outer_fitted);
     let root_id = root_id?;
     // The document element establishes the initial block formatting
     // context: its margins never collapse with its children's (CSS 2.1
@@ -1141,13 +1141,10 @@ pub(super) fn layout_via_taffy(
     };
     mb_dom::profile::time_block("taffy::compute_layout", || {
         compute(&mut tree)?;
-        loop {
-            while hold_by_container(&mut tree, &mut held) {
-                compute(&mut tree)?;
-            }
-            if !settle_percent_widths(&mut tree, &mut items) {
-                break;
-            }
+        while hold_by_container(&mut tree, &mut held, &mut fitted.percents) {
+            compute(&mut tree)?;
+        }
+        if fix_fitted_widths(&mut tree, &fitted) {
             compute(&mut tree)?;
         }
         Some(())
@@ -1456,8 +1453,8 @@ thread_local! {
     /// container is wide (css-flexbox §4.5), which only the layout knows
     /// ([`hold_by_container`]).
     static HELD_BY_CONTAINER: RefCell<Vec<Held>> = const { RefCell::new(Vec::new()) };
-    /// The items of columns that taffy lays out itself ([`settle_percent_widths`]).
-    static IN_COLUMN: RefCell<Vec<NodeId>> = const { RefCell::new(Vec::new()) };
+    /// What [`fix_fitted_widths`] looks at in the tree being built.
+    static FITTED: RefCell<Fitted> = RefCell::default();
 }
 
 /// An item of [`HELD_BY_CONTAINER`]. `limits` is what it says of its width,
@@ -1493,56 +1490,73 @@ fn width_beside(tree: &TaffyTree<NodeBoundary>, id: NodeId) -> f32 {
     container - edges
 }
 
-/// Gives those of `items` a width in px that say a percentage, where they are
-/// taller than the column they are in has room for. Taffy finds out how tall
-/// a column is before it knows how wide, where another places it in its
-/// middle: a percentage is nothing then, and a text one line. `false` where
-/// none is.
-fn settle_percent_widths(tree: &mut TaffyTree<NodeBoundary>, items: &mut Vec<NodeId>) -> bool {
-    let mut is_short = std::collections::HashMap::new();
+/// The boxes of a taffy tree that [`fix_fitted_widths`] looks at.
+#[derive(Default)]
+struct Fitted {
+    /// Those taffy lays out itself and makes as wide as their content.
+    containers: std::collections::HashSet<NodeId>,
+    /// Those that say a percentage of their container's width, or wrap what
+    /// is in them: how tall they are depends on it.
+    percents: Vec<NodeId>,
+}
+
+/// Whether taffy's `style` has a percentage of its container's width in it.
+fn says_a_percentage(style: &Style) -> bool {
+    let is_percent = |raw: taffy::CompactLength| raw.tag() == taffy::CompactLength::PERCENT_TAG;
+    is_percent(style.size.width.into_raw())
+        || is_percent(style.max_size.width.into_raw())
+        || is_percent(style.min_size.width.into_raw())
+        || is_percent(style.margin.left.into_raw())
+        || is_percent(style.margin.right.into_raw())
+        || is_percent(style.padding.left.into_raw())
+        || is_percent(style.padding.right.into_raw())
+}
+
+/// Says the widths that the layout gave the `fitted` boxes, in px, where a
+/// percentage is in them or something wraps. Taffy finds out how tall such a box is before it
+/// knows how wide: a percentage is nothing then and a text that wraps in it
+/// one line, so what follows the box would lie on it. `false` where none is.
+fn fix_fitted_widths(tree: &mut TaffyTree<NodeBoundary>, fitted: &Fitted) -> bool {
+    let mut seen = std::collections::HashSet::new();
+    let mut found = Vec::new();
+    for id in &fitted.percents {
+        let mut above = tree.parent(*id);
+        while let Some(id) = above.filter(|id| seen.insert(*id)) {
+            let says_px = tree.style(id).is_ok_and(|style| {
+                style.size.width.into_raw().tag() == taffy::CompactLength::LENGTH_TAG
+            });
+            if says_px {
+                break;
+            }
+            if fitted.containers.contains(&id) {
+                found.push(id);
+            }
+            above = tree.parent(id);
+        }
+    }
     let mut changed = false;
-    items.retain(|id| {
-        let Some(column) = tree.parent(*id) else {
-            return false;
+    for id in found {
+        let (Ok(layout), Ok(mut style)) = (tree.layout(id), tree.style(id).cloned()) else {
+            continue;
         };
-        let is_short = *is_short.entry(column).or_insert_with(|| {
-            let Ok(layout) = tree.layout(column) else {
-                return false;
-            };
-            let end = layout.size.height - layout.padding.bottom - layout.border.bottom + 0.5;
-            tree.style(column).is_ok_and(|it| it.size.height.is_auto())
-                && tree.children(column).is_ok_and(|children| {
-                    let ends = children.iter().filter_map(|it| tree.layout(*it).ok());
-                    ends.map(|it| it.location.y + it.size.height)
-                        .any(|it| it > end)
-                })
-        });
-        let (true, Ok(layout), Ok(style)) = (is_short, tree.layout(column), tree.style(*id)) else {
-            return true;
+        let width = match style.box_sizing {
+            BoxSizing::BorderBox => layout.size.width,
+            BoxSizing::ContentBox => layout.content_box_width(),
         };
-        let (width, mut style) = (layout.content_box_width(), style.clone());
-        let percent = |raw: taffy::CompactLength| {
-            (raw.tag() == taffy::CompactLength::PERCENT_TAG).then(|| raw.value() * width)
-        };
-        let own = percent(style.size.width.into_raw());
-        let most = percent(style.max_size.width.into_raw());
-        if let Some(own) = own {
-            style.size.width = Dimension::length(own);
-        }
-        if let Some(most) = most {
-            style.max_size.width = LengthPercentageAuto::length(most);
-        }
-        if own.or(most).is_some() {
-            changed |= tree.set_style(*id, style).is_ok();
-        }
-        false
-    });
+        style.size.width = Dimension::length(width);
+        changed |= tree.set_style(id, style).is_ok();
+    }
     changed
 }
 
 /// Gives the outermost of `held` that need more than their container is wide
 /// just that. `false` where none does.
-fn hold_by_container(tree: &mut TaffyTree<NodeBoundary>, held: &mut Vec<Held>) -> bool {
+/// Those that say a percentage for that are added to `percents`.
+fn hold_by_container(
+    tree: &mut TaffyTree<NodeBoundary>,
+    held: &mut Vec<Held>,
+    percents: &mut Vec<NodeId>,
+) -> bool {
     let too_wide: Vec<NodeId> = held
         .iter()
         .filter(|item| {
@@ -1592,6 +1606,9 @@ fn hold_by_container(tree: &mut TaffyTree<NodeBoundary>, held: &mut Vec<Held>) -
                     };
                 }
                 None => style.min_size.width = LengthPercentageAuto::percent(1.0),
+            }
+            if says_a_percentage(&style) {
+                percents.push(*id);
             }
             changed |= tree.set_style(*id, style).is_ok();
         }
@@ -1691,9 +1708,6 @@ fn fit_item(
     id: NodeId,
     children_height: Option<f32>,
 ) -> Option<()> {
-    if super::flex::is_column_flex(node) && !super::flex::wraps(node) && is_native_block(child) {
-        IN_COLUMN.with(|items| items.borrow_mut().push(id));
-    }
     if !super::flex::is_column_flex(node)
         || super::flex::wraps(node)
         || !IS_FITTED.get()
@@ -1809,6 +1823,7 @@ fn build_taffy_node(
                     let id = with_containing_block_height(children_height, || {
                         super::reuse::below(node, || build_taffy_node(tree, child, block_flow))
                     })?;
+                    let is_fitted_child = IS_FITTED.get() && is_native_block(child);
                     fit_item(tree, node, child, id, children_height)?;
                     // What a percentage makes narrower holds no column wide.
                     if super::grid::is_grid_container(node)
@@ -2031,6 +2046,16 @@ fn build_taffy_node(
                         style.aspect_ratio = Some(ratio);
                         tree.set_style(id, style).ok()?;
                     }
+                    FITTED.with_borrow_mut(|fitted| {
+                        if is_fitted_child {
+                            fitted.containers.insert(id);
+                        }
+                        if tree.style(id).is_ok_and(|style| {
+                            says_a_percentage(style) || style.flex_wrap != FlexWrap::NoWrap
+                        }) {
+                            fitted.percents.push(id);
+                        }
+                    });
                     id
                 }
                 BlockChild::InlineRun(range) => tree

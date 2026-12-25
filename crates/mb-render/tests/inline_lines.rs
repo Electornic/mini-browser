@@ -4875,6 +4875,35 @@ fn a_column_in_the_middle_of_another_is_as_tall_as_its_picture() {
     assert!((at.width - 320.0).abs() < 0.5, "{at:?}");
 }
 
+/// The same where the inner one clips or says a height that is none, and where
+/// what is a percentage wide is in a block, a row or a grid.
+#[test]
+fn what_follows_a_fitted_box_is_below_what_wraps_in_it() {
+    let css = "* { box-sizing: border-box; margin: 0; } .c { display: flex; flex-direction: column; align-items: center; } .r { display: flex; }";
+    let text = "<div class=r><b>!</b><p id=a>Your card was declined. Please check the number and try again, or use another one.</p></div>";
+    let done = "<div style=\"width: 90%\"><h1>Order complete</h1><p id=a>We sent a receipt to your email.</p></div>";
+    for inside in [
+        format!("<div class=c><div style=\"overflow: hidden\">{text}</div></div>"),
+        format!("<div class=c><div style=\"overflow: auto; max-height: 500px\">{text}</div></div>"),
+        format!("<div class=c><div style=\"flex: 1; min-height: 0\">{text}</div></div>"),
+        format!("<div class=c style=\"height: 100%\">{text}</div>"),
+        format!("<div><div class=c style=\"max-width: 90%\">{text}</div></div>"),
+        format!("<div>{done}</div>"),
+        format!("<div class=r>{done}</div>"),
+        format!("<div style=\"display: grid\">{done}</div>"),
+        "<div class=r><button>Sign up</button><div class=r style=\"flex-wrap: wrap; max-width: 200px\"><p>Save 30% today</p><p>Free shipping</p><p id=a>New arrivals</p></div></div>".to_string(),
+    ] {
+        for width in [340.0, 900.0] {
+            let html =
+                format!("<div class=c style=\"width: {width}px\">{inside}<p id=b>next</p></div>");
+            for layout in both_ways(&html, css) {
+                let [a, b] = ["a", "b"].map(|id| rects(&layout, id)[0]);
+                assert!(b.y >= a.y + a.height - 0.5, "{html}: {a:?} {b:?}");
+            }
+        }
+    }
+}
+
 /// A row that a column in the middle of another stretches is as wide as that
 /// column, whatever is in it: its long title is cut, its tabs scroll.
 #[test]
