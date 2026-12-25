@@ -4181,3 +4181,54 @@ fn a_column_of_a_width_keeps_it_in_a_wider_table() {
     let widths = ["a", "b"].map(|id| rects(&layout, id)[0].width.round());
     assert_eq!(widths, [600.0, 300.0]);
 }
+
+/// Shares beside gap columns, and what a cell over several columns asks for.
+#[test]
+fn shares_and_spanning_cells_leave_the_other_columns_theirs() {
+    let css = "table { border-spacing: 0; width: 100%; } td { padding: 0; }";
+    let long =
+        "The company was founded in 1998 and makes small parts for bicycles and cars in Korea";
+    let widths = |width: f32, rows: &str| {
+        let html = format!("<div style=\"width: {width}px\"><table>{rows}</table></div>");
+        let layout = lay_out(&html, css);
+        let of = |id: &str| rects(&layout, id).first().map(|r| r.width.round());
+        ["a", "b", "c", "d", "e"]
+            .iter()
+            .filter_map(|id| of(id))
+            .collect::<Vec<_>>()
+    };
+    let cell = |id: &str, width: &str, inside: &str| {
+        format!("<td id={id} style=\"width: {width}\">{inside}</td>")
+    };
+    // A share takes nothing from another one, whatever is between them.
+    let gap = |inside: &str| cell("b", "20px", inside);
+    let two = |a: &str, c: &str| cell("a", a, long) + &gap("") + &cell("c", c, "Call us");
+    assert_eq!(
+        widths(1000.0, &format!("<tr>{}</tr>", two("50%", "50%"))),
+        [490.0, 20.0, 490.0]
+    );
+    assert_eq!(
+        widths(1000.0, &format!("<tr>{}</tr>", two("30%", "70%"))),
+        [294.0, 20.0, 686.0]
+    );
+    let halves = cell("a", "50%", long) + &cell("b", "50%", "Call us");
+    assert_eq!(
+        widths(
+            1000.0,
+            &format!("<tr><td colspan=3>x</td></tr><tr>{halves}</tr>")
+        ),
+        [500.0, 500.0]
+    );
+    // The width of a cell over several columns is not the least they have.
+    for width in ["500px", "760px"] {
+        let rows = format!(
+            "<tr><td colspan=2 id=e style=\"width: {width}\">Title</td></tr><tr><td id=a>a</td><td id=b>b</td></tr>"
+        );
+        let all = widths(360.0, &rows);
+        assert_eq!((all[0] + all[1], all[2]), (360.0, 360.0), "{width}");
+    }
+    // Its share is split by what is in the columns.
+    let rows = "<tr><td colspan=2 style=\"width: 100%\">My home page</td></tr><tr><td id=a>Menu</td><td id=b><img width=600 height=20></td></tr>";
+    let all = widths(1000.0, rows);
+    assert!(all[0] < 100.0 && all[0] + all[1] == 1000.0, "{all:?}");
+}

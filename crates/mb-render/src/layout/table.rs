@@ -212,7 +212,12 @@ pub(super) fn layout_table_children(
     let total_natural: f32 = col_widths.iter().sum();
     let table_has_explicit_width = length_like(container, "width").is_some();
     if total_natural > 0.0 {
-        let percents = column_percents(&row_cells, column_count, available_for_cells);
+        let percents = column_percents(
+            &row_cells,
+            column_count,
+            available_for_cells,
+            border_spacing,
+        );
         let has_percents = percents.iter().any(Option::is_some);
         let must_shrink = has_percents || total_natural > available_for_cells;
         let want_grow = table_has_explicit_width && total_natural < available_for_cells;
@@ -237,14 +242,14 @@ pub(super) fn layout_table_children(
                     if spare.abs() < 0.5 {
                         // A table shrunk to its content has just that room.
                         shared = content;
-                    } else if spare > 0.0 && !percents.iter().all(Option::is_some) {
+                    } else if spare > 0.0 {
                         // With room for all of it a share doesn't make its
                         // column wrap: a box shrunk around the table knows no
-                        // percentages either. (Not where the columns are all
-                        // of one: that is a grid.)
+                        // percentages either. (But no column with a share
+                        // gives of its own for that.)
                         let floors: Vec<f32> = (content.iter().zip(&shared).zip(&percents))
                             .map(|((content, shared), percent)| match percent {
-                                Some(_) => *content,
+                                Some(_) => content.max(*shared),
                                 None => content.min(*shared),
                             })
                             .collect();
@@ -410,12 +415,18 @@ fn cell_colspan(cell: &StyledNode) -> usize {
 
 const MAX_COLSPAN: usize = 1000;
 
-/// The width of the cell around its longest word.
+/// The width of the cell around its longest word, or its own.
 fn word_width(cell: &StyledNode) -> f32 {
+    spanning_width(cell).max(unbreakable_width(cell))
+}
+
+/// The least width of a cell that spans columns: a `width` of its own is
+/// what it wants, not what the columns together must have.
+fn spanning_width(cell: &StyledNode) -> f32 {
     let edges = ["margin", "border", "padding"].map(|name| edge_sizes(cell, name, 0.0));
     let edges = edges.iter().map(|edge| edge.left + edge.right).sum::<f32>();
     let content = super::min_content::limited(cell, super::min_content::content_min(cell));
-    (content + edges).max(unbreakable_width(cell))
+    content + edges
 }
 
 /// Whether the table's own width sizes its columns, whatever is in them.
@@ -434,7 +445,7 @@ fn cover_spans(columns: &mut [f32], wanted: &[f32], row_cells: &[Vec<&StyledNode
             if span > 1 {
                 let range = start..start + span;
                 let has = columns[range.clone()].iter().sum::<f32>() + (span - 1) as f32 * spacing;
-                let lacks = with_intrinsic_probe(true, || word_width(cell)) - has;
+                let lacks = with_intrinsic_probe(true, || spanning_width(cell)) - has;
                 let more = |i: usize, columns: &[f32]| (wanted[i] - columns[i]).max(0.0);
                 let all_more: f32 = range.clone().map(|i| more(i, columns)).sum();
                 let first = lacks.clamp(0.0, all_more);
@@ -537,6 +548,7 @@ fn column_percents(
     row_cells: &[Vec<&StyledNode>],
     column_count: usize,
     available: f32,
+    spacing: f32,
 ) -> Vec<Option<f32>> {
     let asked = || {
         cells_and_columns(row_cells, column_count).filter_map(|(cell, columns)| {
@@ -550,12 +562,21 @@ fn column_percents(
         let column = &mut percents[columns.start];
         *column = Some(column.map_or(percent, |other| other.max(percent)));
     }
+    // By how wide their content wants to be (CSS Tables 3 §4.3).
+    let content = std::cell::LazyCell::new(|| columns_max_width(row_cells, column_count, spacing));
     for (columns, percent) in asked().filter(|(columns, _)| columns.len() > 1) {
-        let columns = &mut percents[columns];
-        let more = percent - columns.iter().flatten().sum::<f32>();
-        let without = columns.iter().filter(|column| column.is_none()).count();
-        for column in columns.iter_mut().filter(|column| column.is_none()) {
-            *column = (more > 0.0).then(|| more / without as f32);
+        let more = percent - percents[columns.clone()].iter().flatten().sum::<f32>();
+        let without: Vec<usize> = columns.filter(|i| percents[*i].is_none()).collect();
+        if more <= 0.0 || without.is_empty() {
+            continue;
+        }
+        let total: f32 = without.iter().map(|i| content[*i]).sum();
+        for i in &without {
+            percents[*i] = Some(if total > 0.0 {
+                more * content[*i] / total
+            } else {
+                more / without.len() as f32
+            });
         }
     }
     let mut left = 1.0_f32;
@@ -731,7 +752,7 @@ fn widen_for_spans(
             let span = cell_colspan(cell).min(widths.len().saturating_sub(start));
             if span > 1 && span < widths.len() {
                 let inner = (span - 1) as f32 * spacing;
-                let needed = with_intrinsic_probe(true, || word_width(cell)) - inner;
+                let needed = with_intrinsic_probe(true, || spanning_width(cell)) - inner;
                 spans.push((start..start + span, needed));
             }
             start += span.max(1);
