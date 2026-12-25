@@ -4734,3 +4734,79 @@ fn a_share_is_kept_where_a_width_gives_way() {
         assert!((right(b) - 375.0).abs() < 1.0, "{b:?}");
     }
 }
+
+/// A box of a px `max-width` in the middle of a column is as wide as what is
+/// in it, also where a percentage in that is of the box itself.
+#[test]
+fn a_centred_box_is_no_wider_than_what_is_in_it() {
+    let css = "* { box-sizing: border-box; margin: 0; }";
+    for (inside, wide) in [
+        (
+            "<img width=100 height=100 style=\"width: 100%\"><p>Jane</p>",
+            100.0,
+        ),
+        (
+            "<div style=\"width: 100%; padding: 10px\"><img width=60 height=20></div><p>A</p>",
+            80.0,
+        ),
+        (
+            "<div style=\"width: 50%\"><img width=60 height=20></div><p>A</p>",
+            60.0,
+        ),
+    ] {
+        let card = |id: &str| {
+            format!(
+                "<div style=\"display: flex; flex-direction: column; align-items: center\"><div id={id} style=\"max-width: 320px\">{inside}</div><span>CEO</span></div>"
+            )
+        };
+        for width in [375.0, 1200.0] {
+            let html = format!(
+                "<div style=\"display: flex; gap: 16px; width: {width}px\">{}{}</div>",
+                card("a"),
+                card("b")
+            );
+            for layout in both_ways(&html, css) {
+                let [a, b] = ["a", "b"].map(|id| rects(&layout, id)[0]);
+                assert!((a.width - wide).abs() < 1.0, "{html}: {a:?}");
+                assert!(b.x >= right(a) + 15.0, "{html}: {a:?} {b:?}");
+            }
+        }
+    }
+}
+
+/// A row in the middle of a column gives way as any other, and a field of a
+/// percentage in it is as wide as one that says no width where there is room.
+#[test]
+fn a_form_of_fields_as_wide_as_they_can_be() {
+    let css = "* { box-sizing: border-box; margin: 0; } input { width: 100%; padding: 0 12px; border: 1px solid; } button { padding: 0 16px; }";
+    // (Its label and its button, whatever is between them.)
+    for field in [
+        "<div><input id=a></div>",
+        "<div style=\"position: relative\"><input id=a></div>",
+        "<input id=a style=\"display: block\">",
+    ] {
+        let form = format!(
+            "<form id=f style=\"display: flex; gap: 8px\"><label>Email address</label>{field}<button id=b>Subscribe</button></form>"
+        );
+        let centred = format!(
+            "<div style=\"display: flex; flex-direction: column; align-items: center; width: 320px\">{form}</div>"
+        );
+        for layout in both_ways(&centred, css) {
+            let [f, b] = ["f", "b"].map(|id| rects(&layout, id)[0]);
+            assert!(f.x >= -0.5 && right(b) <= 320.5, "{centred}: {f:?} {b:?}");
+        }
+        let beside = format!(
+            "<div style=\"display: flex; justify-content: space-between; width: 1200px\"><h2>Title</h2>{form}</div>"
+        );
+        for layout in both_ways(&beside, css) {
+            let at = rects(&layout, "a")[0];
+            assert!(at.width > 149.0, "{beside}: {at:?}");
+        }
+    }
+    // Its padding and border count where it gives way.
+    let html = "<div style=\"display: flex; width: 320px\"><form style=\"display: flex; flex: 1\"><input id=a><button id=b style=\"white-space: nowrap\">Search now</button></form><div id=c style=\"width: 190px; flex-shrink: 0\">filters</div></div>";
+    for layout in both_ways(html, css) {
+        let [b, c] = ["b", "c"].map(|id| rects(&layout, id)[0]);
+        assert!(right(b) + 16.0 <= c.x + 0.5, "{b:?} {c:?}");
+    }
+}

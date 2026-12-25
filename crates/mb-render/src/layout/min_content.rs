@@ -534,11 +534,7 @@ fn outer_min_of(node: &StyledNode, content_min: impl Fn(&StyledNode) -> f32) -> 
         // (Not below a px `min-width`, CSS Sizing 3 §5.2.2.)
         let least = limited(node, 0.0);
         let (left, right) = edges(node);
-        return if least > 0.0 {
-            left + least + right
-        } else {
-            0.0
-        };
+        return left + least + right;
     }
     let declared = content_width_value(node, "width", 0.0).filter(|_| !has_percent(node, "width"));
     let content = match declared {

@@ -1172,6 +1172,9 @@ fn measure_boundary(
     ctx: Option<&mut NodeBoundary>,
 ) -> Size<f32> {
     let containing_width = containing.width;
+    let fits = containing_width.is_none()
+        && known.width.is_none()
+        && matches!(avail.width, AvailableSpace::Definite(_));
     let Some(boundary) = ctx else {
         return Size::ZERO;
     };
@@ -1195,6 +1198,11 @@ fn measure_boundary(
         AvailableSpace::Definite(w) => {
             if containing_width.is_some() {
                 boundary.containing_width.set(containing_width);
+            }
+            // (How wide does it get in a box that fits its content? The width
+            // of an earlier container says nothing about that.)
+            if fits {
+                boundary.containing_width.set(None);
             }
             boundary.legacy_width(w, containing_width)
         }
@@ -1329,6 +1337,22 @@ fn measure_boundary(
     if matches!(avail.width, AvailableSpace::MaxContent) {
         width = boundary.with_percent_edges(width);
     }
+    // A percentage of the width that is looked for is `auto` (CSS Sizing 3
+    // §5.2.1): as wide as its content, up to the room there is.
+    if fits
+        && let BoundaryContent::Node(node) = &boundary.content
+        && has_percent(node, "width")
+        && let AvailableSpace::Definite(room) = avail.width
+    {
+        let widest = if super::inline::is_replaced(node) {
+            super::min_content::natural_width(node).map(|own| own + content_box_edges(node))
+        } else {
+            Some(boundary.own_max_content(containing.height))
+        };
+        if let Some(widest) = widest {
+            width = widest.min(room.max(boundary.min_width()));
+        }
+    }
     if matches!(avail.width, AvailableSpace::MinContent) {
         width = match boundary.own_width() {
             // It gets no narrower than what it says it is.
@@ -1356,6 +1380,12 @@ fn measure_boundary(
         width,
         height: (outer.height - margin_h).max(0.0),
     }
+}
+
+/// The px padding and borders on `node`'s sides.
+fn content_box_edges(node: &StyledNode) -> f32 {
+    let edges = ["padding", "border"].map(|name| edge_sizes(node, name, 0.0));
+    edges.iter().map(|edge| edge.left + edge.right).sum()
 }
 
 /// An inline run's `text-indent` in a container `width` wide.
@@ -1517,9 +1547,14 @@ fn build_taffy_node(
         let block_flow = !matches!(display_value(node), Display::Flex | Display::Grid);
         let style = to_taffy_style(node);
         // What is in these is no child of theirs: a page, a label.
-        if super::inline::is_frame(node) || is_button_input(node) {
+        // (A field of a percentage is as wide as one that says no width where
+        // its container is as wide as what is in it, CSS Sizing 3 §5.2.1.)
+        let field = has_percent(node, "width")
+            .then(|| super::min_content::auto_field_width(node))
+            .flatten();
+        if super::inline::is_frame(node) || is_button_input(node) || field.is_some() {
             let natural = Size {
-                width: intrinsic_width(node).unwrap_or(0.0),
+                width: field.or(intrinsic_width(node)).unwrap_or(0.0),
                 height: intrinsic_height(node),
             };
             // (A page keeps its width beside a text, as a picture does.)
@@ -1551,6 +1586,29 @@ fn build_taffy_node(
                     let id = with_containing_block_height(children_height, || {
                         super::reuse::below(node, || build_taffy_node(tree, child, block_flow))
                     })?;
+                    // As wide as its content, up to the room there is. Taffy
+                    // gives a row that doesn't wrap all its items need.
+                    if super::flex::is_column_flex(node)
+                        && !super::flex::wraps(node)
+                        && IS_FITTED.get()
+                        && super::flex::is_flex_container(child)
+                        && is_row_flex(child)
+                        && is_native_block(child)
+                        && !super::has_content_keyword_width(child)
+                        && ["width", "min-width", "max-width"]
+                            .iter()
+                            .all(|name| matches!(child.value(name), None | Some(Value::Keyword(_))))
+                        && let Ok(mut style) = tree.style(id).cloned()
+                    {
+                        let edges = match style.box_sizing {
+                            BoxSizing::BorderBox => edges_size(child).width,
+                            BoxSizing::ContentBox => 0.0,
+                        };
+                        let least = super::min_content::content_min(child) + edges;
+                        style.min_size.width = LengthPercentageAuto::length(least);
+                        style.max_size.width = LengthPercentageAuto::percent(1.0);
+                        tree.set_style(id, style).ok()?;
+                    }
                     // What a percentage makes narrower holds no column wide.
                     if super::grid::is_grid_container(node)
                         && (super::inline::is_replaced(child) || is_button_input(child))
@@ -2112,6 +2170,16 @@ fn boundary_box(
     let mut cached = match cached {
         Some(lb) if (border_box_width(&lb) - final_width).abs() < 0.01 => lb,
         _ => super::reuse::with_under(ctx.under, || {
+            // (A percentage is of the container as it came out, not as wide
+            // as it was when the leaf was measured last.)
+            if let Some(parent) = tree.parent(id)
+                && !tree
+                    .style(parent)
+                    .is_ok_and(|it| it.display == Display::Grid)
+                && let Ok(parent) = tree.layout(parent)
+            {
+                ctx.containing_width.set(Some(parent.content_box_width()));
+            }
             ctx.layout_known(ctx.legacy_width(final_width, None), Some(final_width), None)
         }),
     };
