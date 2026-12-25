@@ -4135,3 +4135,28 @@ fn a_box_that_does_not_wrap_is_as_wide_as_its_lines() {
         }
     }
 }
+
+/// What is stacked in a cell that doesn't wrap isn't on one line, so it
+/// doesn't add up in the least width of the table.
+#[test]
+fn a_cell_that_does_not_wrap_stacks_what_is_stacked_in_it() {
+    let css = "table { border-spacing: 0; } td { padding: 8px; white-space: nowrap; } .u { display: flex; flex-direction: column; } .g { display: grid; grid-template-columns: auto auto; } .w { display: flex; flex-wrap: wrap; }";
+    let pair = "<b>Kim Chulsoo</b><small>chulsoo.kim@example.com</small>";
+    for inside in [
+        format!("<div class=u>{pair}</div>"),
+        format!("<div style=\"display: flex; gap: 8px\"><img width=32 height=32><div class=u>{pair}</div></div>"),
+        format!("<div class=g>{pair}{pair}</div>"),
+        "<div class=w><button>Edit it now</button><button>Delete it for good</button><button>Share it</button></div>".to_string(),
+    ] {
+        let table = format!("<table style=\"width: 100%\"><tr><td>{inside}</td><td id=t>2026-12-25</td></tr></table>");
+        let grid = format!("<div style=\"display: grid; width: 700px; grid-template-columns: 1fr 200px\"><div>{table}</div><p id=t2 style=\"margin: 0\">Side</p></div>");
+        for layout in both_ways(&format!("<div style=\"width: 480px\">{table}</div>"), css) {
+            let end = right(rects(&layout, "t")[0]);
+            assert!(end <= 480.5, "{inside}: {end}");
+        }
+        for layout in both_ways(&grid, css) {
+            let side = rects(&layout, "t2")[0];
+            assert!(close(side.x, 500.0), "{inside}: {side:?}");
+        }
+    }
+}
