@@ -182,7 +182,18 @@ fn widen_squeezed(layout_box: &mut LayoutBox, cb: ContainingBlock, parent_width:
         if parent_width > 0.5 || !available.is_finite() || available <= 0.5 {
             return false;
         }
-        *layout_box = at(available);
+        // A `%` limit is of the whole containing block, not of that room.
+        let widest = match node.value("max-width") {
+            Some(Value::Length(share, Unit::Percent)) if *share > 0.0 && *share < 100.0 => {
+                let is_border_box = matches!(node.value("box-sizing"),
+                    Some(Value::Keyword(it)) if it == "border-box");
+                let edges = outer.width - layout_box.dimensions.content.width;
+                let edges = if is_border_box { 0.0 } else { edges };
+                ((available - edges) * 100.0 / share).min(cb.width)
+            }
+            _ => available,
+        };
+        *layout_box = at(widest.max(available));
         return true;
     }
     let taken = left.or(right).unwrap_or(outer.x - cb.x);

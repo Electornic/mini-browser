@@ -20,7 +20,7 @@
 
 ### `@media` 는 평가된다 (호환성 3차 2.1)
 - 규칙은 `Rule::media`(감싼 블록, 중첩은 `parent` 사슬 = AND)를 달고, 스타일 패스가 시작할 때 `media::evaluate_blocks` 로 블록마다 한 번 평가한다 — 노드마다 평가하지 말 것. 평가 입력은 `MediaContext`(페이지 뷰포트 = 창 − `CHROME_HEIGHT`)뿐, 나머지는 상수(라이트·hover·fine·1dppx·scripting) — 관전 창의 Retina·OS 테마가 페이지에 새면 안 된다(결정성). `matchMedia` 를 만들면 `css::media::evaluate` 를 쓸 것.
-- 스타일 규칙 **안의** `@media`(CSS Nesting — velog 의 폭)는 그 규칙의 셀렉터로 된 규칙이 된다(`sheet.rs` `style_rules`, 2026-12-26): 블록 뒤에 온 선언은 따로 된 규칙이라 적힌 차례가 캐스케이드 차례다. 안의 셀렉터(`&:hover {…}`)와 다른 at 규칙은 아직 버린다.
+- 스타일 규칙 **안의** `@media`(CSS Nesting — velog 의 폭)는 그 규칙의 셀렉터로 된 규칙이 된다(`sheet.rs` `style_rules`, 2026-12-26): 블록 뒤에 온 선언은 따로 된 규칙이라 적힌 차례가 캐스케이드 차례다. 안의 셀렉터(`&:hover {…}`)와 다른 at 규칙은 아직 버린다. 버리는 것은 그 블록까지다(`parse_qualified` 가 `false` 면 cssparser 는 다음 `;` 까지 버려서, 뒤의 `@media` 나 선언이 함께 사라진다).
 - `<link media>`·`<style media>` 는 `css::media::scope_sheet` 로 `@media` 블록이 되어 들어간다 — 시트를 만드는 새 경로를 만들면 같은 함수를 지날 것. 5차 3c2 부터 시트는 `<style>`·링크마다 **하나씩, 문서 순서**다(아래 "시트 목록").
 - 높이는 뷰 캐시 키에 직접 안 들어간다: 키는 `media_results`(블록 결과 비트셋)·`vh_height`(스타일 패스가 `vh`/`vmin`/`vmax` 를 풀었을 때만 페이지 높이, 아니면 0 — `style_tree_reading_viewport` → `DocumentView::style_reads_viewport_height`, 5a). 스타일이 높이를 새 경로로 읽게 되면 `Viewport::read_height` 를 세울 것.
 

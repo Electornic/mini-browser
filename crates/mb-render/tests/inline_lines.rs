@@ -4974,3 +4974,46 @@ fn a_block_in_a_fitted_column_fits_what_is_in_it() {
         }
     }
 }
+
+/// css-flexbox §9.6: `auto` margins of an item that is wider than its column
+/// are 0, so its start stays on the page.
+#[test]
+fn a_box_wider_than_its_column_starts_at_its_edge() {
+    for margin in ["0 auto", "0 0 0 auto"] {
+        for item in [
+            "<p id=t style=\"M; width: 500px\">text</p>",
+            "<div id=t style=\"M; min-width: 500px\">text</div>",
+            "<div id=t style=\"M; min-width: 500px\"><p>one</p><p>two</p></div>",
+            "<img id=t style=\"M; display: block\" width=500 height=20>",
+            "<table style=\"M; width: 500px; border-spacing: 0\"><tr><td id=t style=\"padding: 0\">one</table>",
+        ] {
+            let item = item.replace('M', &format!("margin: {margin}"));
+            let html = format!(
+                "<div style=\"display: flex; flex-direction: column; width: 320px\">{item}</div>"
+            );
+            let t = rects(&lay_out(&html, "p { margin: 0 }"), "t")[0];
+            assert!(close(t.x, 0.0) && t.width >= 499.0, "{html}: {t:?}");
+        }
+    }
+}
+
+/// CSS 2.1 §10.4: a `%` limit of an absolute box is of its containing block,
+/// also between `left` and `right`.
+#[test]
+fn a_percent_limit_between_two_insets_is_of_the_containing_block() {
+    for (css, width) in [
+        ("max-width: 80%", 240.0),
+        ("max-width: 95%", 268.0),
+        (
+            "max-width: 80%; box-sizing: border-box; padding: 0 10px",
+            220.0,
+        ),
+        ("max-width: 80%; padding: 0 20px", 228.0),
+    ] {
+        let html = format!(
+            "<div style=\"position: relative; width: 300px; height: 150px\"><a><div id=t style=\"position: absolute; left: 16px; right: 16px; {css}\">Some caption that is quite long to read on one line</div></a></div>"
+        );
+        let t = rects(&lay_out(&html, ""), "t")[0];
+        assert!(close(t.width, width) && t.x >= 15.5, "{html}: {t:?}");
+    }
+}

@@ -30,6 +30,27 @@ fn media_in_a_style_rule() {
     let css = "@media print { .t { @media screen { color: #000002 } } }
                .t { @page { margin: 0 } color: #000006; &:hover { color: red } }";
     assert_eq!(color_at(css, 1280.0), rgb(0, 0, 6));
+    // What stands after a nested rule is read, whatever that begins with.
+    for nested in [
+        "&:hover",
+        ".x",
+        "a:hover",
+        "span",
+        "a b:hover, > i",
+        "[a='{']",
+    ] {
+        for after in [
+            "@media screen { color: #000002 }",
+            "color: #000002; margin: 0",
+            "@media screen { & u { margin: 0; color: red } color: #000002 }",
+        ] {
+            let css = format!(".t {{ color: #000001; {nested} {{ top: 0; color: red }} {after} }}");
+            assert_eq!(color_at(&css, 1280.0), rgb(0, 0, 2), "{css}");
+        }
+    }
+    // And a declaration that isn't one ends at its `;`.
+    let css = ".t { *zoom: 1; bad 1px; color: red blue; -x-: {}; color: #000002 }";
+    assert_eq!(color_at(css, 1280.0), rgb(0, 0, 2));
 }
 
 #[test]

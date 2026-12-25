@@ -271,8 +271,10 @@ impl<'i> cssparser::RuleBodyItemParser<'i, BodyItem, CssError> for StyleBody<'_,
         true
     }
 
+    // A nested style rule is an error (`parse_prelude` is the default one),
+    // which ends at the rule's block and not at the next `;`.
     fn parse_qualified(&self) -> bool {
-        false
+        true
     }
 }
 

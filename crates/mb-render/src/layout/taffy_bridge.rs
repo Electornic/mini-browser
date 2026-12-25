@@ -2212,7 +2212,8 @@ fn walk(
     parent_border_origin: (f32, f32),
 ) -> LayoutBox {
     let layout = tree.layout(id).expect("layout was just computed");
-    let abs_border_x = parent_border_origin.0 + layout.location.x;
+    let (x, margin_left) = start_in_container(tree, id, layout);
+    let abs_border_x = parent_border_origin.0 + x;
     let abs_border_y = parent_border_origin.1 + layout.location.y;
 
     if is_native_block(node) {
@@ -2240,7 +2241,10 @@ fn walk(
             },
             padding: edge_from_taffy(&layout.padding),
             border: edge_from_taffy(&layout.border),
-            margin: edge_from_taffy(&layout.margin),
+            margin: EdgeSizes {
+                left: margin_left,
+                ..edge_from_taffy(&layout.margin)
+            },
         };
 
         let child_ids = tree.children(id).unwrap_or_default();
@@ -2268,6 +2272,23 @@ fn walk(
     }
 }
 
+/// Where a box starts in its container, and its left margin there. Taffy
+/// makes an `auto` margin negative in a column that is narrower than the box,
+/// which would hide its start for good: it is 0 (css-flexbox §9.6, step 13).
+fn start_in_container(
+    tree: &TaffyTree<NodeBoundary>,
+    id: NodeId,
+    layout: &taffy::Layout,
+) -> (f32, f32) {
+    let (x, margin) = (layout.location.x, layout.margin.left);
+    let is_auto = || tree.style(id).is_ok_and(|it| it.margin.left.is_auto());
+    if margin < 0.0 && is_auto() {
+        (x - margin, 0.0)
+    } else {
+        (x, margin)
+    }
+}
+
 /// A boundary leaf's cached LayoutBox, moved into place. The cache sits at
 /// outer (0, 0); shift its outer-left to (abs_border_x - margin.left),
 /// outer-top similarly, so the border-box lands where taffy put the leaf.
@@ -2277,6 +2298,7 @@ fn boundary_box(
     parent_border_origin: (f32, f32),
 ) -> LayoutBox {
     let layout = tree.layout(id).expect("layout was just computed");
+    let (x, start_margin) = start_in_container(tree, id, layout);
     let ctx = tree
         .get_node_context(id)
         .expect("boundary leaves carry a NodeBoundary context");
@@ -2311,9 +2333,9 @@ fn boundary_box(
     let margin_left = if same_width || ctx.has_percent_margins() {
         cached.dimensions.margin.left
     } else {
-        layout.margin.left
+        start_margin
     };
-    let abs_outer_x = parent_border_origin.0 + layout.location.x - margin_left;
+    let abs_outer_x = parent_border_origin.0 + x - margin_left;
     // Vertically by the cached box's own top margin: with a first child's
     // margin collapsed into it (`layout_block_box`) that is larger than the
     // CSS margin taffy reports.
