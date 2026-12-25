@@ -22,7 +22,15 @@ pub(super) struct SheetBuild {
     pub(super) media: Vec<Rc<MediaBlock>>,
     pub(super) layers: layer::LayerRegistry,
     pub(super) font_faces: Vec<FontFaceRule>,
+    /// How many selectors the blocks nested in the style rule being parsed
+    /// have repeated ([`MAX_REPEATED_SELECTORS`]).
+    repeated: usize,
 }
+
+/// Each `@media` in a style rule makes a rule with all its selectors, and one
+/// more for the declarations after it. A rule that would make more than this
+/// loses its further blocks: the work would be the square of the sheet.
+const MAX_REPEATED_SELECTORS: usize = 10_000;
 
 impl StylesheetHandler<'_> {
     /// A new `@media` block of the sheet, inside the one being parsed.
@@ -130,6 +138,7 @@ impl<'i> CssQualifiedRuleParser<'i> for StylesheetHandler<'_> {
         _start: &ParserState,
         input: &mut CssParser<'i>,
     ) -> Result<Self::QualifiedRule, CssParseError<Self::Error>> {
+        self.sheet.repeated = 0;
         Ok(self.style_rules(&prelude.0, input))
     }
 }
@@ -231,9 +240,11 @@ impl<'i> CssAtRuleParser<'i> for StyleBody<'_, '_> {
         input: &mut CssParser<'i>,
     ) -> Result<Self::AtRule, CssParseError<Self::Error>> {
         // (The same bound as for `@media` around rules.)
-        if self.handler.depth >= MAX_MEDIA_NESTING {
+        let repeated = self.handler.sheet.repeated + self.selectors.0.slice().len();
+        if self.handler.depth >= MAX_MEDIA_NESTING || repeated > MAX_REPEATED_SELECTORS {
             return Ok(BodyItem::Rules(Vec::new()));
         }
+        self.handler.sheet.repeated = repeated;
         let media = self.handler.media_block(queries);
         report::enter_block(seen);
         let mut inside = StylesheetHandler {

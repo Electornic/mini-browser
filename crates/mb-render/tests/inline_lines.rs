@@ -4924,6 +4924,26 @@ fn a_block_in_a_fitted_column_fits_what_is_in_it() {
             }
         }
     }
+    // Its `%` padding comes on top of that, and a player takes the room.
+    let line = "What is in this block";
+    for (inside, at_least) in [
+        ("<input style=\"display: block; width: 100%\">", 0.0),
+        ("<img style=\"max-width: 100%\" width=20 height=20>", 0.0),
+        ("<video style=\"width: 100%\"></video>", 300.0),
+    ] {
+        let html = format!(
+            "<div class=c style=\"width: 1200px\"><div id=b style=\"padding: 0 10%\">{inside}<p><span id=t>{line}</span></p></div></div>"
+        );
+        // (A player has no width of its own in the other layout.)
+        for layout in both_ways(&html, css)
+            .into_iter()
+            .take(if at_least > 0.0 { 1 } else { 2 })
+        {
+            let (b, t) = (rects(&layout, "b")[0], rects(&layout, "t"));
+            assert_eq!(t.len(), 1, "{html}: {t:?}");
+            assert!(b.width >= t[0].width.max(at_least) - 0.5, "{html}: {b:?}");
+        }
+    }
     let field = "<div style=\"flex: 1\"><input style=\"width: 100%; padding: 0 12px\"></div>";
     for (width, block) in [
         (

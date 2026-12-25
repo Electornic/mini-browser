@@ -1447,6 +1447,17 @@ struct Held {
     /// One of a column that is as wide as its content, up to the room there
     /// is: held where it came out wider than that.
     fits: bool,
+    /// What it is at most as wide as: so many px and this share of its
+    /// container (its `%` padding).
+    widest: Option<(f32, f32)>,
+}
+
+impl Held {
+    /// How wide it may be in a container of `width`.
+    fn room(&self, width: f32) -> f32 {
+        let widest = self.widest.map(|(px, share)| px + share * width);
+        widest.map_or(width, |widest| widest.min(width))
+    }
 }
 
 /// Gives the outermost of `held` that need more than their container is wide
@@ -1458,7 +1469,7 @@ fn hold_by_container(tree: &mut TaffyTree<NodeBoundary>, held: &mut Vec<Held>) -
             let container = tree.parent(item.id);
             let container = container.and_then(|parent| tree.layout(parent).ok());
             container.is_some_and(|container| {
-                let room = container.content_box_width() + 0.01;
+                let room = item.room(container.content_box_width()) + 0.01;
                 match item.fits {
                     false => item.least > room,
                     true => tree.layout(item.id).is_ok_and(|own| {
@@ -1479,6 +1490,11 @@ fn hold_by_container(tree: &mut TaffyTree<NodeBoundary>, held: &mut Vec<Held>) -
         let item = held.iter().find(|item| item.id == *id);
         let limits = item.and_then(|item| item.limits);
         let fits = item.filter(|item| item.fits).map(|item| item.least);
+        let container = tree.parent(*id).and_then(|it| tree.layout(it).ok());
+        let room = item
+            .zip(container)
+            .filter(|(item, _)| item.widest.is_some());
+        let room = room.map(|(item, it)| item.room(it.content_box_width()));
         if let Ok(mut style) = tree.style(*id).cloned() {
             if let Some((width, max, basis, grow, shrink)) = limits {
                 (style.size.width, style.max_size.width) = (width, max);
@@ -1487,7 +1503,10 @@ fn hold_by_container(tree: &mut TaffyTree<NodeBoundary>, held: &mut Vec<Held>) -
             match fits {
                 Some(least) => {
                     style.min_size.width = LengthPercentageAuto::length(least);
-                    style.max_size.width = LengthPercentageAuto::percent(1.0);
+                    style.max_size.width = match room {
+                        Some(room) => LengthPercentageAuto::length(room),
+                        None => LengthPercentageAuto::percent(1.0),
+                    };
                 }
                 None => style.min_size.width = LengthPercentageAuto::percent(1.0),
             }
@@ -1531,11 +1550,27 @@ fn says_a_length(node: &StyledNode, name: &str) -> bool {
 }
 
 /// Whether the width of a block in `node` is a percentage of `node`'s.
+///
+/// Not where that is a `<video>` or the like: what is in the block doesn't
+/// say how wide those are.
 fn holds_a_percent_width(node: &StyledNode) -> bool {
+    has_a_percent_width_in(node) && !holds_a_player(node)
+}
+
+fn holds_a_player(node: &StyledNode) -> bool {
+    node.children.iter().any(|child| {
+        matches!(&child.node_type, NodeType::Element(element)
+            if matches!(element.tag_name.as_str(), "video" | "object" | "embed"))
+            && has_percent(child, "width")
+            || holds_a_player(child)
+    })
+}
+
+fn has_a_percent_width_in(node: &StyledNode) -> bool {
     node.children.iter().any(|child| {
         has_percent(child, "width")
             || has_percent_limits(child)
-            || !says_a_length(child, "width") && holds_a_percent_width(child)
+            || !says_a_length(child, "width") && has_a_percent_width_in(child)
     })
 }
 
@@ -1590,6 +1625,7 @@ fn fit_item(
         BoxSizing::BorderBox => edges_size(child).width,
         BoxSizing::ContentBox => 0.0,
     };
+    let mut widest_held = None;
     let is_row = super::flex::is_flex_container(child) && is_row_flex(child);
     if is_row
         && !(super::flex::wraps(child) && has_negative_margins(child))
@@ -1608,10 +1644,18 @@ fn fit_item(
         // It asks what is in a block how wide it gets in that room, and a
         // percentage takes all of it.
         let widest = shrink_to_fit_probe(child, children_height) + edges;
-        let limit = length_like(child, "max-width").map(|it| it.resolve(0.0));
-        let widest = limit.map_or(widest, |limit| widest.min(limit));
-        style.max_size.width = LengthPercentageAuto::length(widest);
-        tree.set_style(id, style).ok()?;
+        let padding = |basis| edge_sizes(child, "padding", basis);
+        let share = padding(100.0).left + padding(100.0).right;
+        let share = (share - padding(0.0).left - padding(0.0).right) / 100.0;
+        if share > 0.0 && style.box_sizing == BoxSizing::BorderBox {
+            // (Known once its container is laid out.)
+            widest_held = Some((widest, share));
+        } else {
+            let limit = length_like(child, "max-width").map(|it| it.resolve(0.0));
+            let widest = limit.map_or(widest, |limit| widest.min(limit));
+            style.max_size.width = LengthPercentageAuto::length(widest);
+            tree.set_style(id, style).ok()?;
+        }
     }
     // (How wide its room is isn't known here, and `max-width` may say another
     // limit.)
@@ -1622,6 +1666,7 @@ fn fit_item(
             least: super::min_content::limited(child, least) + edges,
             limits: None,
             fits: true,
+            widest: widest_held,
         };
         HELD_BY_CONTAINER.with(|held| held.borrow_mut().push(item));
     }
@@ -1737,6 +1782,7 @@ fn build_taffy_node(
                                 least,
                                 limits,
                                 fits: false,
+                                widest: None,
                             };
                             HELD_BY_CONTAINER.with(|held| held.borrow_mut().push(item));
                         }
