@@ -4474,3 +4474,36 @@ fn an_option_holds_no_column_past_a_percentage() {
         }
     }
 }
+
+/// A box of a ratio that clips is as wide as its height says, whatever is in
+/// it, and holds no column of a grid it is in.
+#[test]
+fn a_clipped_box_of_a_ratio_holds_nothing_wide() {
+    let css = "* { box-sizing: border-box; margin: 0; }";
+    for inside in [
+        "<img width=300 height=200>",
+        "<span>Internationalization and localization</span>",
+    ] {
+        let thumb = |id: &str| {
+            format!(
+                "<div id={id} style=\"height: 80px; aspect-ratio: 1; overflow: hidden\">{inside}</div>"
+            )
+        };
+        let html = format!(
+            "<div style=\"display: grid; width: 375px; gap: 12px; grid-template-columns: repeat(3, 1fr)\">{}{}{}</div>",
+            thumb("a"),
+            thumb("b"),
+            thumb("c")
+        );
+        for layout in both_ways(&html, css) {
+            let at = rects(&layout, "c")[0];
+            assert!((at.x - 258.0).abs() < 1.0, "{html}: {at:?}");
+        }
+        let html = format!(
+            "<i style=\"position: absolute; top: 900px\">z</i><div style=\"display: flex; width: 375px; gap: 12px\"><a style=\"display: block\">{}</a><div id=b>Wireless headphones with noise cancelling</div></div>",
+            thumb("a")
+        );
+        let b = rects(&lay_out(&html, css), "b")[0];
+        assert!(b.x < 180.0 && right(b) <= 375.5, "{html}: {b:?}");
+    }
+}

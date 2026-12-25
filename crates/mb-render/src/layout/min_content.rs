@@ -110,10 +110,7 @@ pub(super) fn unshrinking_width(item: &StyledNode) -> Option<f32> {
 /// The border-box width that a flex or grid item of taffy's doesn't shrink
 /// below by itself, as this file has it. `None` where the item says it.
 pub(super) fn automatic_border_min(item: &StyledNode) -> Option<f32> {
-    let is_visible = ["overflow", "overflow-x", "overflow-y"].iter().all(|name| {
-        !matches!(item.value(name), Some(Value::Keyword(keyword)) if !matches!(keyword.as_str(), "visible" | "clip"))
-    });
-    if !is_visible || !matches!(item.value("min-width"), None | Some(Value::Keyword(_))) {
+    if clips(item) || !matches!(item.value("min-width"), None | Some(Value::Keyword(_))) {
         return None;
     }
     // Its percentages are of a width that isn't known here, and hold it
@@ -193,7 +190,9 @@ pub(super) fn capped_width(item: &StyledNode) -> Option<f32> {
 /// `containing_width`), else [`automatic_min_width`].
 pub(super) fn automatic_outer_min(node: &StyledNode, containing_width: f32) -> f32 {
     let says_px = !has_percent(node, "width") && content_width_value(node, "width", 0.0).is_some();
-    if says_px || gives_way(node) || width_of_its_own(node) > 0.0 {
+    // (One of a ratio that clips what is in it holds nothing.)
+    let is_of_its_own = says_max_content(node) || !clips(node) && width_of_its_own(node) > 0.0;
+    if says_px || gives_way(node) || is_of_its_own {
         return outer_min(node);
     }
     let (left, right) = edges(node);
@@ -520,17 +519,33 @@ fn outer_min_of(node: &StyledNode, content_min: impl Fn(&StyledNode) -> f32) -> 
         Some(width) if super::table::is_table_container(node) => width.max(content_min(node)),
         Some(width) => width,
         None if is_replaced(node) => natural_width(node).unwrap_or(0.0),
-        None => content_min(node).max(width_of_its_own(node)),
+        None => match width_of_its_own(node) {
+            // Its ratio says how wide it is, whatever it clips (CSS Sizing 4
+            // §5.1.2).
+            own if own > 0.0 && clips(node) => own,
+            own => content_min(node).max(own),
+        },
     };
     let content = limited(node, content);
     let (left, right) = edges(node);
     left + content + right
 }
 
+fn says_max_content(node: &StyledNode) -> bool {
+    matches!(node.value("width"), Some(Value::Keyword(keyword)) if keyword == "max-content")
+}
+
+/// Whether `node` cuts off what is wider than it (a scroll container).
+fn clips(node: &StyledNode) -> bool {
+    ["overflow", "overflow-x", "overflow-y"].iter().any(|name| {
+        matches!(node.value(name), Some(Value::Keyword(keyword)) if !matches!(keyword.as_str(), "visible" | "clip"))
+    })
+}
+
 /// The content width of a box that is `max-content` wide, or as its ratio
 /// makes it of its px height, however narrow what is in it gets. Else 0.
 fn width_of_its_own(node: &StyledNode) -> f32 {
-    if matches!(node.value("width"), Some(Value::Keyword(keyword)) if keyword == "max-content") {
+    if says_max_content(node) {
         return super::inline::inline_block_shrink_to_fit_width(node, super::MAX_CONTENT_WIDTH);
     }
     match node.value("height") {
