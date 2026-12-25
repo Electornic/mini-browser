@@ -11,7 +11,6 @@
 //     test surface, so pixel-pinned assertions don't depend on host
 //     fonts
 
-use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
@@ -19,7 +18,7 @@ use cosmic_text::{Buffer, FontSystem, LayoutGlyph, Metrics, PhysicalGlyph, Swash
 use tiny_skia::Pixmap;
 
 use crate::css::Color;
-use crate::font_names::{self, Runs, Wants};
+use crate::font_names::{self, Row, Runs, Wants};
 use crate::font_system::{fonts_key, hold, one_paragraph};
 use crate::layout::Rect;
 
@@ -234,17 +233,10 @@ fn measure_with_cosmic(
     // the longest visual line fits inside `w`.
     let mut width = 0.0_f32;
     let mut lines: u32 = 0;
-    shape_rows(
-        &mut fs,
-        &mut buffer,
-        &runs,
-        text,
-        wrap_width,
-        |_, row_width, _| {
-            width = width.max(row_width);
-            lines += 1;
-        },
-    );
+    shape_rows(&mut fs, &mut buffer, &runs, text, wrap_width, |row| {
+        width = width.max(row.width);
+        lines += 1;
+    });
     let result = (width, lines.max(1));
     // Drop the FontSystem lock before touching the cache to avoid pinning
     // two locks (FontSystem + cache) at the same time; nobody else should
@@ -330,12 +322,12 @@ pub fn wrap_line_starts(
             }
             let shaped = one_paragraph(&text[from..end]);
             let width = Some(width.max(0.0));
-            shape_rows(fs, &mut buffer, &runs, &shaped, width, |glyphs, _, _| {
+            shape_rows(fs, &mut buffer, &runs, &shaped, width, |row| {
                 // A line starts at its first glyph in text order (an RTL run's
                 // glyphs are stored visually); the spaces at a break belong to
                 // the line before (they hang). (`one_paragraph` may put a glyph
                 // inside a character.)
-                let glyphs = glyphs.iter().map(|g| from + g.start);
+                let glyphs = row.glyphs.iter().map(|g| from + row.line + g.start);
                 let Some(start) = glyphs.filter(|s| text.is_char_boundary(*s)).min() else {
                     return;
                 };
@@ -388,73 +380,117 @@ fn shape_rows(
     runs: &Runs,
     text: &str,
     wrap_width: Option<f32>,
-    mut row: impl FnMut(&[LayoutGlyph], f32, f32),
+    mut row: impl FnMut(Row<'_>),
 ) {
     let limit = wrap_width.map(wrap_limit);
     let mut breaks = match limit {
         Some(_) => breaks_of_ours(text),
         None => Vec::new(),
     };
+    let mut glyphs = 0;
+    let mut runs_left = false;
     if !breaks.is_empty() {
-        // Shaped in parts the text can be a little wider than in one: where
-        // it fits as it is, it stays so.
+        // Shaped in parts a line can be a little wider than in one: where it
+        // fits as it is, it stays so.
         buffer.set_size(None, None);
-        let mut fits = true;
-        runs.rows(fonts, buffer, text, |_, width, _| {
-            fits &= Some(width) <= limit;
+        let mut lines = Vec::new();
+        runs.rows(fonts, buffer, text, |row| {
+            lines.push((row.line, Some(row.width) > limit));
+            glyphs += row.glyphs.len();
+            runs_left |= row.glyphs.iter().any(|glyph| glyph.level.is_rtl());
         });
-        if fits {
-            breaks.clear();
-        }
+        breaks.retain(|at| {
+            let after = lines.partition_point(|(start, _)| start <= at);
+            lines[..after].last().is_some_and(|(_, is_wide)| *is_wide)
+        });
     }
     buffer.set_size(limit, None);
-    if breaks.is_empty() {
-        return runs.rows(fonts, buffer, text, row);
+    let apart = (!breaks.is_empty()).then(|| Apart::new(text, runs, breaks));
+    // In a text that runs right to left the shaper may lose glyphs of a part
+    // that is wider than a row, or not break it.
+    let apart = apart.filter(|apart| {
+        if !runs_left || buffer.wrap() == cosmic_text::Wrap::Word {
+            return true;
+        }
+        let mut fits = true;
+        apart.rows(fonts, buffer, |row| {
+            fits &= Some(row.width) <= limit || row.glyphs.len() == 1;
+            glyphs = glyphs.saturating_sub(row.glyphs.len());
+        });
+        fits && glyphs == 0
+    });
+    match apart {
+        Some(apart) => apart.rows(fonts, buffer, row),
+        None => runs.rows(fonts, buffer, text, &mut row),
     }
-    let added = ZERO_WIDTH_SPACE.len_utf8();
-    // Where a place in the text shaped is in `text`.
-    let in_text = |at: usize| {
-        // (Each of ours is at its place and those before it.)
-        let (mut from, mut to) = (0, breaks.len());
+}
+
+/// A text with a zero-width space at some places.
+struct Apart {
+    text: String,
+    runs: Runs,
+    /// Where they are in the text without them, in order.
+    places: Vec<usize>,
+}
+
+impl Apart {
+    fn new(text: &str, runs: &Runs, places: Vec<usize>) -> Self {
+        let mut apart = String::with_capacity(text.len() + places.len() * ADDED);
+        let mut from = 0;
+        for &at in &places {
+            apart.push_str(&text[from..at]);
+            apart.push(ZERO_WIDTH_SPACE);
+            from = at;
+        }
+        apart.push_str(&text[from..]);
+        Self {
+            text: apart,
+            runs: runs.with_more_at(&places, ADDED),
+            places,
+        }
+    }
+
+    /// Where `at` is in the text without them.
+    fn without(&self, at: usize) -> usize {
+        // (Each is at its place and those before it.)
+        let (mut from, mut to) = (0, self.places.len());
         while from < to {
             let middle = (from + to) / 2;
-            match breaks[middle] + middle * added < at {
+            match self.places[middle] + middle * ADDED < at {
                 true => from = middle + 1,
                 false => to = middle,
             }
         }
-        at - from * added
-    };
-    let shaped = with_breaks(text, &breaks);
-    let runs = runs.with_more_at(&breaks, added);
-    let mut own = Vec::new();
-    runs.rows(fonts, buffer, &shaped, |glyphs, width, baseline| {
-        own.clear();
-        own.extend(glyphs.iter().filter_map(|glyph| {
-            let (start, end) = (in_text(glyph.start), in_text(glyph.end));
-            (start < end).then(|| LayoutGlyph {
-                start,
-                end,
-                ..glyph.clone()
-            })
-        }));
-        row(&own, width, baseline);
-    });
-}
+        at - from * ADDED
+    }
 
-/// `text` with a zero-width space at each of `places`.
-fn with_breaks<'t>(text: &'t str, places: &[usize]) -> Cow<'t, str> {
-    if places.is_empty() {
-        return Cow::Borrowed(text);
+    /// [`Runs::rows`], but as rows of the text without them.
+    fn rows(&self, fonts: &mut FontSystem, buffer: &mut Buffer, mut row: impl FnMut(Row<'_>)) {
+        let mut glyphs = Vec::new();
+        self.runs.rows(fonts, buffer, &self.text, |of| {
+            let line = self.without(of.line);
+            glyphs.clear();
+            glyphs.extend(of.glyphs.iter().filter_map(|glyph| {
+                let [start, end] =
+                    [glyph.start, glyph.end].map(|at| self.without(of.line + at) - line);
+                (start < end).then(|| LayoutGlyph {
+                    start,
+                    end,
+                    ..glyph.clone()
+                })
+            }));
+            row(Row {
+                glyphs: &glyphs,
+                line,
+                ..of
+            });
+        });
     }
-    let mut out = text.to_string();
-    for &at in places.iter().rev() {
-        out.insert(at, ZERO_WIDTH_SPACE);
-    }
-    Cow::Owned(out)
 }
 
 const ZERO_WIDTH_SPACE: char = '\u{200b}';
+/// How much longer a text is with one more of those.
+const ADDED: usize = ZERO_WIDTH_SPACE.len_utf8();
 
 /// Where a row of `text` may end beside where the shaper ends one, in order.
 fn breaks_of_ours(text: &str) -> Vec<usize> {
@@ -791,23 +827,17 @@ fn shape_run(fs: &mut FontSystem, text: &TextCommand) -> (Vec<(usize, f32, Layou
     let mut out = Vec::new();
     let mut row = 0;
     let width = text.wrap_width;
-    shape_rows(
-        fs,
-        &mut buffer,
-        &runs,
-        &shaped,
-        width,
-        |glyphs, _, baseline| {
-            for glyph in glyphs {
-                let first = text.text.get(glyph.start..).and_then(|t| t.chars().next());
-                if first.is_some_and(|ch| skips_missing_glyph(glyph.glyph_id, ch)) {
-                    continue;
-                }
-                out.push((row, baseline, glyph.clone()));
+    shape_rows(fs, &mut buffer, &runs, &shaped, width, |of| {
+        for glyph in of.glyphs {
+            let first = text.text.get(of.line + glyph.start..);
+            let first = first.and_then(|text| text.chars().next());
+            if first.is_some_and(|ch| skips_missing_glyph(glyph.glyph_id, ch)) {
+                continue;
             }
-            row += 1;
-        },
-    );
+            out.push((row, of.baseline, glyph.clone()));
+        }
+        row += 1;
+    });
     (out, runs.wants())
 }
 

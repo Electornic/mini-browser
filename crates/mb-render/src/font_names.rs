@@ -245,14 +245,13 @@ impl Runs {
         }
     }
 
-    /// Lay out the `text` these are of in `buffer`, and look at its rows: the
-    /// glyphs, the width, the baseline.
+    /// Lay out the `text` these are of in `buffer`, and look at its rows.
     pub(crate) fn rows(
         &self,
         fonts: &mut FontSystem,
         buffer: &mut Buffer,
         text: &str,
-        row: impl FnMut(&[LayoutGlyph], f32, f32),
+        row: impl FnMut(Row<'_>),
     ) {
         self.set_text(&mut buffer.borrow_with(fonts), text);
         rows(fonts, buffer, row);
@@ -287,6 +286,16 @@ impl Runs {
             start = end + line.ending().as_str().len();
         }
     }
+}
+
+/// One row of a text that is laid out.
+pub(crate) struct Row<'r> {
+    pub(crate) glyphs: &'r [LayoutGlyph],
+    /// Where in the text the line starts that the row is of. The glyphs have
+    /// their places in that line.
+    pub(crate) line: usize,
+    pub(crate) width: f32,
+    pub(crate) baseline: f32,
 }
 
 /// The most font changes in one line. For each word cosmic-text goes through
@@ -418,11 +427,7 @@ fn syllable(text: &str) -> Option<char> {
 /// cosmic-text puts the parts of a word that are in different fonts from left
 /// to right, in a word that runs right to left too. There they are put in
 /// order before it looks where the rows end.
-fn rows(
-    fonts: &mut FontSystem,
-    buffer: &mut Buffer,
-    mut row: impl FnMut(&[LayoutGlyph], f32, f32),
-) {
+fn rows(fonts: &mut FontSystem, buffer: &mut Buffer, mut row: impl FnMut(Row<'_>)) {
     buffer.shape_until_scroll(fonts, true);
     let mut moved = Vec::new();
     for (at, line) in buffer.lines.iter().enumerate() {
@@ -434,9 +439,21 @@ fn rows(
             moved.push((at, rows));
         }
     }
+    let mut next = 0;
+    let lines = buffer.lines.iter().map(|line| {
+        let start = next;
+        next += line.text().len() + line.ending().as_str().len();
+        start
+    });
+    let lines: Vec<usize> = lines.collect();
     if moved.is_empty() {
         for run in buffer.layout_runs() {
-            row(run.glyphs, run.line_w, run.line_y);
+            row(Row {
+                glyphs: run.glyphs,
+                line: lines[run.line_i],
+                width: run.line_w,
+                baseline: run.line_y,
+            });
         }
         return;
     }
@@ -449,7 +466,12 @@ fn rows(
         for line in rows.into_iter().flatten() {
             // As `layout_runs` has it.
             let spare = height - line.max_ascent - line.max_descent;
-            row(&line.glyphs, line.w, top + spare / 2.0 + line.max_ascent);
+            row(Row {
+                glyphs: &line.glyphs,
+                line: lines[at],
+                width: line.w,
+                baseline: top + spare / 2.0 + line.max_ascent,
+            });
             top += height;
         }
     }
@@ -1030,11 +1052,11 @@ mod tests {
             let mut buffer = Buffer::new(&mut fonts, cosmic_text::Metrics::new(20.0, 24.0));
             buffer.set_size(width, None);
             let mut found = Vec::new();
-            runs.rows(&mut fonts, &mut buffer, text, |glyphs, width, baseline| {
-                let mut glyphs: Vec<_> = glyphs.iter().filter(|glyph| glyph.w > 0.0).collect();
+            runs.rows(&mut fonts, &mut buffer, text, |row| {
+                let mut glyphs: Vec<_> = row.glyphs.iter().filter(|glyph| glyph.w > 0.0).collect();
                 glyphs.sort_by(|a, b| a.x.total_cmp(&b.x));
                 let starts: Vec<usize> = glyphs.iter().map(|glyph| glyph.start).collect();
-                found.push((starts, width, baseline));
+                found.push((starts, row.width, row.baseline));
             });
             found
         };
