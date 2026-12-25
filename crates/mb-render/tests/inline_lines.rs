@@ -4981,6 +4981,96 @@ fn a_percentage_in_a_fitted_box_counts_once() {
     }
 }
 
+/// A fitted box is no wider than its container less its margins and those of
+/// the fitted ones around it, a row in a column neither.
+#[test]
+fn a_fitted_box_leaves_room_for_its_margins() {
+    let css = "* { box-sizing: border-box; margin: 0; } .c { display: flex; flex-direction: column; align-items: center; }";
+    let text = "A light, warm jacket for cold days and long evenings by the lake, in black.";
+    let parts = format!("<p>{text}</p><button style=\"width: 100%\">Buy now</button>");
+    for (html, x, width) in [
+        (
+            format!(
+                "<div class=c><div id=b style=\"margin: 20px; padding: 16px\">{parts}</div></div>"
+            ),
+            20.0,
+            335.0,
+        ),
+        (
+            format!("<div class=c><div id=b style=\"margin-left: 64px\">{parts}</div></div>"),
+            64.0,
+            311.0,
+        ),
+        (
+            format!(
+                "<div class=c style=\"padding: 0 20px\"><div class=c style=\"margin: 0 16px\"><div id=b>{parts}</div></div></div>"
+            ),
+            36.0,
+            303.0,
+        ),
+        (
+            format!(
+                "<div class=c><div id=b style=\"display: flex; margin: 0 16px\"><img width=64 height=64><p>{text}</p></div></div>"
+            ),
+            16.0,
+            343.0,
+        ),
+    ] {
+        let page = format!("<div style=\"width: 375px\">{html}</div>");
+        let b = rects(&lay_out(&page, css), "b")[0];
+        let edge = if html.contains("padding: 16px") {
+            16.0
+        } else {
+            0.0
+        };
+        assert!((b.x - edge - x).abs() < 0.5, "{html}: {b:?}");
+        assert!((b.width + 2.0 * edge - width).abs() < 0.5, "{html}: {b:?}");
+    }
+}
+
+/// So does one in the middle of its column of a grid, which is no wider than
+/// that column.
+#[test]
+fn a_percentage_in_the_middle_of_a_grid_column_counts_once() {
+    let css = "* { box-sizing: border-box; margin: 0; } .g { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; width: 1000px; } .m { margin: 0 auto; }";
+    for (style, wide, item, part) in [
+        ("width: 75%", 600, 492.0, 369.0),
+        ("width: 50%", 300, 300.0, 150.0),
+        ("max-width: 100%", 600, 492.0, 492.0),
+    ] {
+        for limit in ["", "; max-width: 100%"] {
+            let html = format!(
+                "<div class=g><div class=m id=b style=\"padding: 0{limit}\"><img id=q width={wide} height=100 style=\"display: block; height: auto; {style}\"></div><p>Our story</p></div>"
+            );
+            let layout = lay_out(&html, css);
+            let [b, q] = ["b", "q"].map(|id| rects(&layout, id)[0]);
+            assert!((b.width - item).abs() < 0.5, "{html}: {b:?}");
+            assert!((q.width - part).abs() < 0.5, "{html}: {q:?}");
+        }
+    }
+}
+
+/// A box that gets as wide as its content in an item of a row leaves the
+/// items as wide as they were.
+#[test]
+fn a_box_that_gets_wider_keeps_the_shares_of_its_row() {
+    let css = "* { box-sizing: border-box; margin: 0; } .c { display: flex; flex-direction: column; align-items: flex-start; }";
+    let text = "Your payment could not be processed, please try another card. ".repeat(2);
+    let html = format!(
+        "<div style=\"display: flex; width: 600px\"><div class=c id=a><div id=b><div id=q style=\"width: 85%\">{text}</div></div></div><div id=d>{text}</div></div>"
+    );
+    let layout = lay_out(&html, css);
+    let [a, b, q, d] = ["a", "b", "q", "d"].map(|id| rects(&layout, id)[0]);
+    assert!(
+        (a.width - 300.0).abs() < 0.5 && (d.x - 300.0).abs() < 0.5,
+        "{a:?} {d:?}"
+    );
+    assert!(
+        (b.width - 300.0).abs() < 0.5 && (q.width - 255.0).abs() < 0.5,
+        "{b:?} {q:?}"
+    );
+}
+
 /// A title that is cut in a block of an `<a>` with `display: flex` is cut at
 /// the width of the list, not as wide as its text.
 #[test]
