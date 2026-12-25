@@ -3955,6 +3955,28 @@ fn a_column_of_a_percentage_has_room_for_its_content() {
     let html = "<table style=\"width: 100%\"><tr><td id=a style=\"width: 1%\">No</td><td id=b>Title</td></tr></table>";
     let [a, _] = widths(html, 1200.0);
     assert!(a.width < 40.0, "{a:?}");
+    // A box wider than the table makes nothing in it wrap.
+    let html = "<div style=\"float: left\"><h4 style=\"margin: 0\">Thank you for the order that you made</h4><table><tr><td id=a style=\"width: 20%\">Order number</td><td id=b style=\"white-space: nowrap\">2026-12-24 12:30</td></tr></table></div>";
+    let [a, _] = widths(html, 600.0);
+    assert_eq!(a.height, LINE, "{a:?}");
+    // Nor do px that are too few for what is in their own cell.
+    for px in [
+        "<td style=\"width: 60px; white-space: nowrap\">2026-12-24 12:30</td>",
+        "<td style=\"width: 40px\">Delivered</td>",
+    ] {
+        for share in ["", "width: 20%"] {
+            let table = format!(
+                "<table><tr><td id=a style=\"{share}\">Order number</td>{px}<td id=b>Seoul office</td></tr></table>"
+            );
+            for html in [
+                format!("<div style=\"float: left\">{table}</div>"),
+                format!("<table><tr><td>{table}</td><td>x</td></tr></table>"),
+            ] {
+                let [a, b] = widths(&html, 600.0);
+                assert_eq!((a.height, b.height), (LINE, LINE), "{html}");
+            }
+        }
+    }
     // Shrunk to its content, nothing in it wraps.
     for (first, second) in [
         (
@@ -3971,6 +3993,11 @@ fn a_column_of_a_percentage_has_room_for_its_content() {
         };
         for html in [
             table("float: left"),
+            format!("<div style=\"float: left\">{}</div>", table("width: 100%")),
+            format!(
+                "<div style=\"display: flex\"><div>{}</div></div>",
+                table("width: 100%")
+            ),
             format!("<div style=\"position: absolute\">{}</div>", table("")),
             format!("<div style=\"display: flex\">{}</div>", table("")),
             format!("<div style=\"float: left\">{}</div>", table("")),

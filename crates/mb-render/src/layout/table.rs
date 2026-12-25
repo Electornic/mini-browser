@@ -232,11 +232,23 @@ pub(super) fn layout_table_children(
                     &own_width,
                     available_for_cells,
                 );
-                if !table_has_explicit_width {
-                    // A table shrunk to its content has just that room.
+                if !fixed {
                     let content = columns_max_width(&row_cells, column_count, border_spacing);
-                    if (content.iter().sum::<f32>() - available_for_cells).abs() < 0.5 {
+                    let spare = available_for_cells - content.iter().sum::<f32>();
+                    if spare.abs() < 0.5 {
+                        // A table shrunk to its content has just that room.
                         shared = content;
+                    } else if spare > 0.0 {
+                        // With room for all of it a share doesn't make its
+                        // column wrap: a box shrunk around the table knows no
+                        // percentages either.
+                        let floors: Vec<f32> = (content.iter().zip(&shared).zip(&percents))
+                            .map(|((content, shared), percent)| match percent {
+                                Some(_) => *content,
+                                None => content.min(*shared),
+                            })
+                            .collect();
+                        keep_floors(&mut shared, &floors);
                     }
                 }
                 col_widths = shared;
@@ -616,8 +628,8 @@ fn share_by_percents(
     }
 }
 
-/// How wide the content of each column wants to be, whatever percentage its
-/// cells ask for.
+/// How wide the content of each column wants to be, or the `width` in px of
+/// its cells makes it, whatever percentage they ask for.
 fn columns_max_width(
     row_cells: &[Vec<&StyledNode>],
     column_count: usize,
@@ -625,8 +637,9 @@ fn columns_max_width(
 ) -> Vec<f32> {
     let width_of = |cell: &StyledNode| {
         with_intrinsic_probe(true, || {
+            // (Its own width holds its longest word.)
             let measure = || super::Rect {
-                width: super::min_content::outer_max(cell),
+                width: super::min_content::outer_max(cell).max(word_width(cell)),
                 ..Default::default()
             };
             memoized_size(cell, 0.0, SizeKind::MaxContent, measure).width
@@ -647,8 +660,8 @@ fn columns_max_width(
 }
 
 /// The max-content width of `node`, whose widest line is `lines` wide: with
-/// the gaps between the columns of a table. One with percentages in it is as
-/// wide as the widest cell of each column, or their shares would be too small.
+/// the gaps between the columns of a table. One with widths of its cells is as
+/// wide as the widest cell of each column, as it is laid out.
 pub(super) fn max_width(node: &StyledNode, lines: f32) -> f32 {
     if !is_table_container(node) {
         return lines;
@@ -660,8 +673,8 @@ pub(super) fn max_width(node: &StyledNode, lines: f32) -> f32 {
         .collect();
     let spans = |cells: &Vec<&StyledNode>| cells.iter().map(|cell| cell_colspan(cell)).sum();
     let count: usize = row_cells.iter().map(spans).max().unwrap_or(0);
-    let percent = |cell: &&StyledNode| super::has_percent(cell, "width");
-    if !row_cells.iter().flatten().any(percent) {
+    let has_width = |cell: &&StyledNode| length_like(cell, "width").is_some();
+    if is_fixed(node) || !row_cells.iter().flatten().any(has_width) {
         return lines + column_gaps(node);
     }
     let spacing = length_value(node, "border-spacing", 0.0).unwrap_or(0.0);
