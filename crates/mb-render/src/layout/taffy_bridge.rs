@@ -70,9 +70,16 @@ pub fn to_taffy_style(node: &StyledNode) -> Style {
     // CSS width/height take precedence over intrinsic size; fall back to the
     // intrinsic helpers (used by the legacy path) when no explicit CSS value is
     // present so img/input/textarea still get their attribute-driven defaults.
+    // (Those are of what is in the box, whatever its `box-sizing`.)
+    let around = match style.box_sizing {
+        BoxSizing::BorderBox => edges_size(node),
+        BoxSizing::ContentBox => Size::ZERO,
+    };
+    let width = intrinsic_width(node).map(|width| width + around.width);
+    let height = intrinsic_height_opt(node).map(|height| height + around.height);
     style.size = Size {
-        width: dimension_with_intrinsic(node.value("width"), intrinsic_width(node)),
-        height: dimension_with_intrinsic(node.value("height"), intrinsic_height_opt(node)),
+        width: dimension_with_intrinsic(node.value("width"), width),
+        height: dimension_with_intrinsic(node.value("height"), height),
     };
     style.min_size = Size {
         width: lpa_or_auto(node.value("min-width")),
@@ -396,6 +403,21 @@ fn dimension_with_intrinsic(css: Option<&Value>, intrinsic: Option<f32>) -> Dime
     }
 }
 
+/// Whether `node` is an `<input>` as wide as its label.
+fn is_button_input(node: &StyledNode) -> bool {
+    matches!(&node.node_type, NodeType::Element(element) if element.tag_name == "input")
+        && intrinsic_width(node).is_some()
+}
+
+/// How much the padding and border of `node` add to its content box.
+fn edges_size(node: &StyledNode) -> Size<f32> {
+    let edges = ["padding", "border"].map(|name| edge_sizes(node, name, 0.0));
+    Size {
+        width: edges.iter().map(|edge| edge.left + edge.right).sum(),
+        height: edges.iter().map(|edge| edge.top + edge.bottom).sum(),
+    }
+}
+
 fn intrinsic_height_opt(node: &StyledNode) -> Option<f32> {
     // The legacy `intrinsic_height` returns 0.0 for elements that have no
     // intrinsic height — collapse that to `None` so the bridge keeps Dimension
@@ -676,10 +698,10 @@ enum BoundaryContent {
         /// line (compat round 7 3b).
         indent: Option<crate::css::Value>,
     },
-    /// A native leaf (an `<iframe>`) that is this big (content box) where
-    /// neither CSS nor its container says: a percentage of nothing, or a
-    /// flex item its line doesn't stretch.
-    Natural(Size<f32>),
+    /// A native leaf (an `<iframe>`, a button `<input>`) that is this big (content box)
+    /// where neither CSS nor its container says: a percentage of nothing, or a
+    /// flex item its line doesn't stretch; and its least width.
+    Natural(Size<f32>, f32),
 }
 
 impl NodeBoundary {
@@ -687,7 +709,7 @@ impl NodeBoundary {
         let reuse_leaf = match &content {
             BoundaryContent::Node(node) => super::reuse::leaf([node]),
             BoundaryContent::InlineRun { children, .. } => super::reuse::leaf(children),
-            BoundaryContent::Natural(_) => None,
+            BoundaryContent::Natural(..) => None,
         };
         Self {
             reuse_leaf,
@@ -732,7 +754,7 @@ impl NodeBoundary {
                 length_value(node, "margin-left", percent_base).unwrap_or(0.0)
                     + length_value(node, "margin-right", percent_base).unwrap_or(0.0)
             }
-            BoundaryContent::InlineRun { .. } | BoundaryContent::Natural(_) => 0.0,
+            BoundaryContent::InlineRun { .. } | BoundaryContent::Natural(..) => 0.0,
         }
     }
 
@@ -916,7 +938,7 @@ impl NodeBoundary {
             BoundaryContent::InlineRun { children, .. } => {
                 super::min_content::lines_min(children, 0.0, 0.0)
             }
-            BoundaryContent::Natural(_) => 0.0,
+            BoundaryContent::Natural(..) => 0.0,
         };
         self.with_percent_edges(width)
     }
@@ -930,7 +952,7 @@ impl NodeBoundary {
             BoundaryContent::InlineRun { children, .. } => {
                 super::min_content::lines_min_is_known(children)
             }
-            BoundaryContent::Natural(_) => false,
+            BoundaryContent::Natural(..) => false,
         }
     }
 
@@ -962,7 +984,7 @@ impl NodeBoundary {
             }
             // Measured from its size alone (`measure_boundary`), and read back
             // from taffy like any native box: it has nothing to lay out.
-            BoundaryContent::Natural(size) => LayoutBox {
+            BoundaryContent::Natural(size, _) => LayoutBox {
                 box_type: BoxType::AnonymousBlock,
                 dimensions: Dimensions {
                     content: Rect {
@@ -1140,9 +1162,12 @@ fn measure_boundary(
     let Some(boundary) = ctx else {
         return Size::ZERO;
     };
-    if let BoundaryContent::Natural(size) = &boundary.content {
+    if let BoundaryContent::Natural(size, least) = &boundary.content {
         return Size {
-            width: known.width.unwrap_or(size.width),
+            width: known.width.unwrap_or(match avail.width {
+                AvailableSpace::MinContent => *least,
+                _ => size.width,
+            }),
             height: known.height.unwrap_or(size.height),
         };
     }
@@ -1342,7 +1367,7 @@ fn shrink_to_fit_probe(node: &StyledNode, containing_height: Option<f32>) -> f32
 fn probe_sizes_to_lines(content: &BoundaryContent) -> bool {
     match content {
         BoundaryContent::InlineRun { .. } => true,
-        BoundaryContent::Natural(_) => false,
+        BoundaryContent::Natural(..) => false,
         BoundaryContent::Node(node) => {
             // A `%` width is `auto` in the probe (5f), so lines decide.
             uses_inline_flow(node)
@@ -1420,12 +1445,15 @@ fn build_taffy_node(
     if is_native_block(node) {
         let block_flow = !matches!(display_value(node), Display::Flex | Display::Grid);
         let style = to_taffy_style(node);
-        if super::inline::is_frame(node) {
+        // What is in these is no child of theirs: a page, a label.
+        if super::inline::is_frame(node) || is_button_input(node) {
             let natural = Size {
                 width: intrinsic_width(node).unwrap_or(0.0),
                 height: intrinsic_height(node),
             };
-            let leaf = NodeBoundary::new(BoundaryContent::Natural(natural), in_flow);
+            let gives_way = super::min_content::gives_way(node);
+            let least = if gives_way { 0.0 } else { natural.width };
+            let leaf = NodeBoundary::new(BoundaryContent::Natural(natural, least), in_flow);
             return tree.new_leaf_with_context(style, leaf).ok();
         }
         // Build-time reads under this node (a keyword-width child's
@@ -1451,6 +1479,15 @@ fn build_taffy_node(
                     let id = with_containing_block_height(children_height, || {
                         super::reuse::below(node, || build_taffy_node(tree, child, block_flow))
                     })?;
+                    // What a percentage makes narrower holds no column wide.
+                    if super::grid::is_grid_container(node)
+                        && (super::inline::is_replaced(child) || is_button_input(child))
+                        && super::min_content::gives_way(child)
+                        && let Ok(mut style) = tree.style(id).cloned()
+                    {
+                        style.item_is_replaced = true;
+                        tree.set_style(id, style).ok()?;
+                    }
                     if display_value(node) == Display::Flex
                         && let Some(boundary) = tree.get_node_context(id)
                     {

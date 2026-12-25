@@ -4284,3 +4284,76 @@ fn a_grid_column_around_a_table_gives_way() {
         }
     }
 }
+
+/// A percentage makes a control as narrow as it has to be, however long the
+/// text in it is, and a picture in a grid of taffy's.
+#[test]
+fn what_a_percentage_holds_pushes_nothing_out() {
+    let css = "* { box-sizing: border-box; } h3 { margin: 0; font-size: 16px; }";
+    let option = "<option>United Kingdom of Great Britain and Northern Ireland</option>";
+    let label = "Send this message to the support team right now";
+    let select = |style: &str| format!("<select id=a style=\"{style}\">{option}</select>");
+    let button =
+        |style: &str| format!("<input type=submit id=a value=\"{label}\" style=\"{style}\">");
+    let picture = |style: &str| format!("<img id=a width=200 height=200 style=\"{style}\">");
+    let next =
+        "<div id=b><button style=\"white-space: nowrap\">Add to shopping cart</button></div>";
+    let grid = |columns: &str, items: &str| {
+        format!(
+            "<div style=\"display: grid; width: 320px; gap: 8px; grid-template-columns: {columns}\">{items}</div>"
+        )
+    };
+    let row = |items: &str| {
+        format!(
+            "<div style=\"display: flex; width: 320px; gap: 8px\">{items}<button id=b>Search</button></div>"
+        )
+    };
+    let mut pages = Vec::new();
+    for style in ["width: 100%", "max-width: 100%"] {
+        for control in [select(style), button(style)] {
+            pages.push(grid("auto 1fr", &format!("<div>Country</div>{control}")));
+            pages.push(grid("1fr", &format!("<div>Country</div>{control}")));
+            pages.push(row(&format!("<label>Country</label>{control}")));
+        }
+        pages.push(grid("auto 1fr", &(picture(style) + next)));
+        pages.push(grid("1fr 1fr", &(picture(style) + next)));
+    }
+    for html in pages {
+        for layout in both_ways(&html, css) {
+            for id in ["a", "b"] {
+                for at in rects(&layout, id) {
+                    assert!(right(at) <= 320.5, "{html}: {id} {at:?}");
+                }
+            }
+        }
+    }
+}
+
+/// The padding and border of a control are around its text, whatever its
+/// `box-sizing`, and a button keeps the width of its label where there is
+/// room.
+#[test]
+fn a_control_is_as_big_as_its_text_and_edges() {
+    let css = "* { box-sizing: border-box; } #a { padding: 5px 9px; border: 1px solid; }";
+    for control in [
+        "<input type=submit id=a value=Go>",
+        "<input type=submit id=a value=Go style=\"max-width: 100%\">",
+        "<input id=a>",
+        "<textarea id=a></textarea>",
+    ] {
+        for row in [
+            "display: grid; grid-template-columns: 1fr 1fr; align-items: start",
+            "display: grid; grid-template-columns: auto 1fr; align-items: start",
+            "display: flex; align-items: start",
+        ] {
+            let html = format!("<div style=\"{row}\">{control}<p>x</p></div>");
+            let [taffy, legacy] = both_ways(&html, css).map(|layout| rects(&layout, "a")[0]);
+            let size = |at: Rect| (at.width.round(), at.height.round());
+            assert_eq!(size(taffy), size(legacy), "{html}");
+            assert!(taffy.height >= 16.0, "{html}: {taffy:?}");
+        }
+    }
+    let html = "<div style=\"display: grid; grid-template-columns: auto 1fr\"><input type=submit id=a value=\"Send this message\" style=\"width: 100%\"><p>x</p></div>";
+    let layout = lay_out(html, css);
+    assert!(rects(&layout, "a")[0].width > 100.0);
+}

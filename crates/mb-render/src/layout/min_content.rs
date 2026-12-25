@@ -292,6 +292,10 @@ fn control_min(node: &StyledNode) -> Option<f32> {
         return None;
     };
     match element.tag_name.to_ascii_lowercase().as_str() {
+        // (A percentage makes them as narrow as they have to be, whatever
+        // text is in them.)
+        "select" if gives_way(node) => Some(0.0),
+        "input" if gives_way(node) && intrinsic_width(node).is_some() => Some(0.0),
         "input" => Some(intrinsic_width(node).unwrap_or_else(|| own_field_width(node, element))),
         "textarea" => Some(own_field_width(node, element)),
         "select" => Some(super::inline::natural_width_of_children(node)),
