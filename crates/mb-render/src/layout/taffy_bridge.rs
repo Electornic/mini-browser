@@ -1498,6 +1498,16 @@ impl Drop for RestoreInGrid {
     }
 }
 
+/// Whether an item of a column is as wide as that, whatever is in it (and its
+/// margins, also negative ones, count).
+fn is_stretched(column: &StyledNode, child: &StyledNode) -> bool {
+    let align = align_self_value(child).or_else(|| align_items_value(column));
+    let is_auto = |name: &str| keyword(child.value(name)) == Some("auto");
+    align.is_none_or(|it| it == AlignItems::STRETCH)
+        && !is_auto("margin-left")
+        && !is_auto("margin-right")
+}
+
 /// Whether taffy makes `child` as wide as its content, not as its container:
 /// an item of a column or a grid that isn't stretched, or one that is as wide
 /// as a container that is so itself (`is_fitted`).
@@ -1576,6 +1586,7 @@ fn build_taffy_node(
                     if super::flex::is_column_flex(node)
                         && !super::flex::wraps(node)
                         && IS_FITTED.get()
+                        && !is_stretched(node, child)
                         && super::flex::is_flex_container(child)
                         && is_row_flex(child)
                         && !(super::flex::wraps(child) && has_negative_margins(child))

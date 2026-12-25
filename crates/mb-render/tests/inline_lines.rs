@@ -4831,3 +4831,25 @@ fn a_column_in_the_middle_of_another_is_as_tall_as_its_picture() {
     let at = rects(&lay_out(html, css), "a")[0];
     assert!((at.width - 320.0).abs() < 0.5, "{at:?}");
 }
+
+/// A row that a column in the middle of another stretches is as wide as that
+/// column, whatever is in it: its long title is cut, its tabs scroll.
+#[test]
+fn a_stretched_row_is_as_wide_as_its_column() {
+    let css = "* { box-sizing: border-box; margin: 0; } p, b { white-space: nowrap; }";
+    let title = "<b style=\"width: 40px; flex-shrink: 0\">A</b><p id=c style=\"overflow: hidden\">Lorem ipsum dolor sit amet consectetur adipisicing elit. Quisquam voluptatum laborum</p>";
+    let tab = "<b style=\"width: 192px; flex-shrink: 0\">A</b>".repeat(4);
+    for (inside, style, wide) in [
+        (title, "", 448.0),
+        (tab.as_str(), "overflow-x: auto", 448.0),
+        (title, "margin: 0 -16px", 480.0),
+    ] {
+        let html = format!(
+            "<div style=\"display: flex; flex-direction: column; align-items: center\"><div style=\"display: flex; flex-direction: column; max-width: 448px\"><div id=a style=\"display: flex; {style}\">{inside}</div><span>under it</span></div></div>"
+        );
+        for layout in both_ways(&html, css) {
+            let a = rects(&layout, "a")[0];
+            assert!((a.width - wide).abs() < 0.5, "{html}: {a:?}");
+        }
+    }
+}
