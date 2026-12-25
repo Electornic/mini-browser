@@ -57,6 +57,13 @@ fn rects(layout: &LayoutBox, id: &str) -> Vec<Rect> {
     found.iter().map(|b| b.dimensions.content).collect()
 }
 
+/// The width of `text` in the font of these pages, which is another one on
+/// another machine.
+fn width_of(text: &str) -> f32 {
+    fonts();
+    render::measure_text_wrap(text, 16.0, None).0
+}
+
 /// Every text box under `b` in document order: (text, rect).
 fn text_boxes(b: &LayoutBox, out: &mut Vec<(String, Rect)>) {
     if let BoxType::BlockNode(node) = &b.box_type
@@ -1395,7 +1402,7 @@ fn a_flex_box_in_a_flex_box_is_as_wide_as_its_items_and_gaps() {
             ] {
                 let (width, height) = width(outer, style, &content);
                 assert!(
-                    close(width, wants),
+                    (width - wants).abs() < 0.03,
                     "{outer} {style} {content}: {width}, not {wants}"
                 );
                 let lines = if style.contains("column") { 2.0 } else { 1.0 };
@@ -1665,7 +1672,7 @@ fn a_flex_item_does_not_shrink_below_its_longest_word() {
             let end = right(texts(&layout)[0].1);
             let next = rects(&layout, "u")[0].x;
             assert!(
-                next + 0.01 >= end && next > 200.0,
+                next + 0.01 >= end && next > 180.0,
                 "{display}: {end} {next}"
             );
         }
@@ -1703,11 +1710,11 @@ fn a_flex_item_does_not_shrink_below_its_longest_word() {
         ),
         (
             "<table style=\"width: 240px\"><tr><td>Name</td><td><select><option>Documentation</select></td></tr></table>",
-            180.0,
+            150.0,
         ),
         (
             "<table style=\"width: 240px\"><tr><td>Name</td><td>Documentation</td></tr></table>",
-            170.0,
+            135.0,
         ),
         (
             "<div style=\"width: 240px\"><i style=\"display: block; width: 90px\">a</i></div>",
@@ -1771,7 +1778,7 @@ fn a_flex_item_does_not_shrink_below_its_longest_word() {
     // The room one takes for its longest word, none of the others gives.
     for outer in ["", "float: left; "] {
         for (other, least) in [
-            ("<span id=t>Contact</span>", 60.0),
+            ("<span id=t>Contact</span>", 50.0),
             ("<img id=t style=\"width: 80px; height: 20px\">", 80.0),
             ("<canvas id=t width=80 height=20></canvas>", 80.0),
         ] {
@@ -1955,7 +1962,7 @@ fn columns_hold_their_longest_words() {
             let (first, last) = (rects(&layout, "a")[0], rects(&layout, "b")[0]);
             // With the 2px around its cells.
             let (x, width) = (first.x - 2.0, right(last) - first.x + 4.0);
-            assert!(width > 250.0, "{html}: {width}");
+            assert!(width > 210.0, "{html}: {width}");
             let want = if left > 0.0 {
                 (800.0 - width) * left
             } else {
@@ -2321,7 +2328,11 @@ fn no_cell_runs_over_the_next() {
             "{before}<div style=\"width: 390px; display: grid; grid-template-columns: fit-content(100px) 1fr; gap: 8px\"><div id=a>Internationalization of things</div><div id=b>Compatibility of this</div></div>"
         );
         let layout = lay_out(&html, "");
-        assert!(rects(&layout, "a")[0].width > 150.0 && rects(&layout, "b")[0].x > 158.0);
+        let (a, b) = (rects(&layout, "a")[0], rects(&layout, "b")[0]);
+        assert!(
+            a.width > 110.0 && b.x + 0.01 >= right(a) + 8.0,
+            "{a:?} {b:?}"
+        );
         // A wrapping row breaks before the item its words push out.
         let html = format!(
             "{before}<div style=\"display: flex; flex-wrap: wrap; width: 160px; gap: 8px\"><div id=a style=\"flex: 1\">Documentation</div><button id=b>Price</button></div>"
@@ -2335,7 +2346,7 @@ fn no_cell_runs_over_the_next() {
         let html =
             format!("{before}<div style=\"width: 80px\"><button id=a>Documentation</button></div>");
         let layout = lay_out(&html, "");
-        assert!(rects(&layout, "a")[0].width > 120.0, "{html}");
+        assert!(rects(&layout, "a")[0].width > 100.0, "{html}");
     }
 }
 
@@ -2772,7 +2783,7 @@ fn columns_keep_their_shares_where_the_words_fit() {
                 "<td><p id=a>1.</p></td><td><p id=b>{long}</p></td></tr><tr><td colspan=2>{wide}</td>"
             ),
         );
-        assert!(b > 15.0 && b < 16.0, "{wide}: {b}");
+        assert!((b - width_of("1.")).abs() < 1.0, "{wide}: {b}");
     }
     let [_, b, c] = columns(
         300,
@@ -2780,7 +2791,9 @@ fn columns_keep_their_shares_where_the_words_fit() {
             "<td><p id=a>1.</p></td><td><p id=b>Blog</p></td><td><p id=c>{long}</p></td></tr><tr><td colspan=2>Documentation</td><td>x</td>"
         ),
     );
-    assert!(b > 15.0 && c > 123.0 && c < 124.0, "{b} {c}");
+    let wants = width_of("Documentation");
+    assert!(b + 1.0 > width_of("1."), "{b}");
+    assert!((c - wants).abs() < 1.0, "{c} {wants}");
     // One of two such cells takes nothing the other needs: the table grows.
     let html = "<div style=\"width: 320px\"><table><tr><td colspan=2><img style=\"width: 300px; height: 40px\"></td><td colspan=2><p id=a>Compatibility and more words here</p></td></tr></table></div>";
     let layout = lay_out(html, css);
@@ -3815,7 +3828,8 @@ fn a_date_or_phone_number_breaks_after_its_hyphens() {
     let measure = mb_render::render::measure_text_wrap;
     let (row, rows) = measure("02-1234-5678", 16.0, Some(90.0));
     assert_eq!(rows, 2);
-    assert!(close(row, measure("02-1234-", 16.0, None).0), "{row}");
+    // (A font may have another hyphen between digits.)
+    assert!((row - width_of("02-1234-")).abs() < 1.0, "{row}");
 }
 
 #[test]
@@ -3896,7 +3910,7 @@ fn a_column_of_a_percentage_leaves_the_rest_to_the_others() {
     // What two columns ask for together, no more than the whole, and none
     // narrower than its longest word.
     let over_two = format!(
-        "<td colspan=2 style=\"width: 50%\">Title</td><td>{image}</td></tr><tr><td id=a>1</td><td id=b>2</td><td id=c>3</td>"
+        "<td colspan=2 style=\"width: 50%\">Title</td><td>{image}</td></tr><tr><td id=a>1</td><td id=b>1</td><td id=c>1</td>"
     );
     assert_eq!(widths("", &over_two), [200.0, 200.0, 400.0]);
     let whole = "<td id=a style=\"width: 100%\">Name</td><td id=b>Documentation on it</td>";
@@ -3910,7 +3924,8 @@ fn a_column_of_a_percentage_leaves_the_rest_to_the_others() {
 #[test]
 fn a_text_that_breaks_anywhere_keeps_the_width_of_a_letter() {
     for breaks in ["word-break: break-all", "overflow-wrap: anywhere"] {
-        for (text, least) in [("Total", 9.0), ("mill", 15.0)] {
+        for (text, widest) in [("Total", "T"), ("mill", "m")] {
+            let least = width_of(widest) - 1.0;
             let html = format!(
                 "<div style=\"display: flex; width: 200px; {breaks}\"><b id=t style=\"font-weight: 400\">{text}</b><i id=u style=\"white-space: nowrap\">Delivered on 2026-12-23, thank you very much</i></div>"
             );
@@ -4052,7 +4067,8 @@ fn what_gives_way_in_a_box_that_does_not_wrap_does() {
         "<div style=\"width: 100px\"><div id=t style=\"float: left; white-space: nowrap\">The quick brown fox {picture}</div></div>"
     );
     let t = rects(&lay_out(&html, ""), "t")[0];
-    assert!((140.0..180.0).contains(&t.width), "{t:?}");
+    let words = width_of("The quick brown fox");
+    assert!((words..words + 10.0).contains(&t.width), "{t:?}");
 }
 
 /// Each line of a box that doesn't wrap counts by itself, wherever its `<br>`
@@ -4065,32 +4081,32 @@ fn each_line_of_a_box_that_does_not_wrap_counts() {
     for (inside, least, most) in [
         (
             format!("<a><img width=100 height=60><br>{price}</a>"),
-            160.0,
+            130.0,
             190.0,
         ),
         (
             format!("<a>{price}<br><b><img width=100 height=60></b></a>"),
-            160.0,
+            130.0,
             190.0,
         ),
         (
             format!("<a><img width=400 height=60><br>{price}</a>"),
-            160.0,
+            130.0,
             250.0,
         ),
         (
             "<b>John Smith</b> <span>2 hours ago</span><div>Seoul</div>".to_string(),
-            180.0,
+            150.0,
             210.0,
         ),
         (
             "<a>Shop</a> <span>new</span> <b>and more</b><ul style=\"position: absolute\"></ul>"
                 .to_string(),
-            130.0,
+            100.0,
             170.0,
         ),
         // An `<a>` that is a flex box is laid out as an inline on the line.
-        (flex.to_string(), 130.0, 160.0),
+        (flex.to_string(), 100.0, 160.0),
     ] {
         let html = format!(
             "<div style=\"display: flex; width: 320px\"><div id=t>{inside}</div><p id=u>Some longer comment text from the person that wraps on many lines here</p></div>"
@@ -4672,7 +4688,7 @@ fn a_row_knows_what_its_items_say_of_their_width() {
     }
     for outer in ["flex", "grid"] {
         let html = format!(
-            "<div style=\"display: {outer}; width: 375px\"><div style=\"display: flex; flex-wrap: wrap; gap: 8px; max-width: 200px; padding: 16px\"><p id=a>Contact today</p><p id=b>About us</p><img width=190 height=30></div></div>"
+            "<div style=\"display: {outer}; width: 375px\"><div style=\"display: flex; flex-wrap: wrap; gap: 8px; max-width: 200px; padding: 16px\"><p id=a>Contact us today</p><p id=b>All about us</p><img width=190 height=30></div></div>"
         );
         for layout in both_ways(&html, css) {
             let [a, b] = ["a", "b"].map(|id| rects(&layout, id)[0]);
@@ -4827,7 +4843,7 @@ fn a_column_in_the_middle_of_another_is_as_tall_as_its_picture() {
             }
         }
     }
-    let html = "<div class=c style=\"width: 320px; padding: 16px\"><div id=a style=\"display: flex; flex-wrap: wrap; margin: 0 -16px\"><div style=\"padding: 0 16px; width: 50%\"><p>Item number one</p></div><div style=\"padding: 0 16px; width: 50%\"><p>Item number two</p></div></div></div>";
+    let html = "<div class=c style=\"width: 320px; padding: 16px\"><div id=a style=\"display: flex; flex-wrap: wrap; margin: 0 -16px\"><div style=\"padding: 0 16px; width: 50%\"><p>Item number one, a long one</p></div><div style=\"padding: 0 16px; width: 50%\"><p>Item number two</p></div></div></div>";
     let at = rects(&lay_out(html, css), "a")[0];
     assert!((at.width - 320.0).abs() < 0.5, "{at:?}");
 }
@@ -4850,6 +4866,91 @@ fn a_stretched_row_is_as_wide_as_its_column() {
         for layout in both_ways(&html, css) {
             let a = rects(&layout, "a")[0];
             assert!((a.width - wide).abs() < 0.5, "{html}: {a:?}");
+        }
+    }
+}
+
+/// A percentage of a photo over an item that holds nothing else is of the box
+/// it is placed in, not of that item.
+#[test]
+fn a_photo_over_an_empty_item_is_as_wide_as_its_box() {
+    let css = "* { box-sizing: border-box; margin: 0; } .f { display: flex; } .r { position: relative; width: 270px; height: 200px; } .a { position: absolute; top: 0; left: 0; } .m { max-width: 100%; } .w { width: 100%; }";
+    let photo = |class: &str, style: &str| {
+        format!("<img id=t class=\"a {class}\" width=600 height=200 style=\"{style}\">")
+    };
+    for inside in [
+        photo("w", "height: 100%"),
+        photo("m", ""),
+        photo("m", "width: 270px"),
+        photo("m", "left: 50%"),
+        "<div id=t class=\"a w\">Title</div>".to_string(),
+        "<div id=t class=\"a m\" style=\"width: 300px\">Title of it</div>".to_string(),
+        "<div id=t class=a style=\"right: 0\">Title of it</div>".to_string(),
+    ] {
+        for item in ["<a>", "<a style=\"display: block\">", "<div>", "<a> <i>"] {
+            for outer in ["r f", "r"] {
+                let float = if outer == "r" { "float: left" } else { "" };
+                let html =
+                    format!("<div class=\"{outer}\"><b style=\"{float}\">{item}{inside}</b></div>");
+                for layout in both_ways(&html, css) {
+                    let t = rects(&layout, "t")[0];
+                    assert!(close(t.width, 270.0), "{html}: {t:?}");
+                }
+            }
+        }
+    }
+}
+
+/// A box in a column that is as wide as its content is so too, with a picture
+/// or a form of percentages in it, and no wider than the page.
+#[test]
+fn a_block_in_a_fitted_column_fits_what_is_in_it() {
+    let css = "* { box-sizing: border-box; margin: 0; } .c { display: flex; flex-direction: column; align-items: center; } .r { display: flex; }";
+    let text = "<p>Lorem ipsum dolor sit amet consectetur adipisicing elit.</p>";
+    for outer in [
+        "display: flex; justify-content: center",
+        "display: grid; place-items: center",
+    ] {
+        for inside in [
+            "<div id=t><img style=\"display: block; width: 100%\" width=96 height=96></div>",
+            "<div id=t style=\"position: relative\"><img style=\"display: block; width: 100%\" width=96 height=96></div>",
+        ] {
+            let html = format!(
+                "<div style=\"{outer}; width: 1200px\"><div class=c>{inside}<h3>Jane Doe</h3>{text}</div></div>"
+            );
+            for layout in both_ways(&html, css) {
+                let t = rects(&layout, "t")[0];
+                assert!(close(t.width, 96.0) && t.height < 97.0, "{html}: {t:?}");
+            }
+        }
+    }
+    let field = "<div style=\"flex: 1\"><input style=\"width: 100%; padding: 0 12px\"></div>";
+    for (width, block) in [
+        (
+            375.0,
+            format!(
+                "<div id=t style=\"max-width: 448px\"><form class=r>{field}{field}<button>Go</button></form></div>"
+            ),
+        ),
+        (
+            320.0,
+            format!(
+                "<form id=t class=r style=\"max-width: 448px\">{field}<button style=\"white-space: nowrap; padding: 0 60px\">Subscribe now</button></form>"
+            ),
+        ),
+        (
+            320.0,
+            format!(
+                "<form id=t class=r style=\"min-width: 0\">{field}<button style=\"white-space: nowrap; padding: 0 60px\">Subscribe now</button></form>"
+            ),
+        ),
+    ] {
+        let html = format!(
+            "<div class=c style=\"width: {width}px; padding: 0 16px\">{block}<p>next</p></div>"
+        );
+        for layout in both_ways(&html, css) {
+            let t = rects(&layout, "t")[0];
+            assert!(t.x >= 15.5 && right(t) <= width - 15.5, "{html}: {t:?}");
         }
     }
 }

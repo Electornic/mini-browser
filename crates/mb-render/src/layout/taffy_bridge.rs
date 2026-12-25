@@ -1444,6 +1444,9 @@ struct Held {
     id: NodeId,
     least: f32,
     limits: Option<(Dimension, LengthPercentageAuto, Dimension, f32, f32)>,
+    /// One of a column that is as wide as its content, up to the room there
+    /// is: held where it came out wider than that.
+    fits: bool,
 }
 
 /// Gives the outermost of `held` that need more than their container is wide
@@ -1454,7 +1457,15 @@ fn hold_by_container(tree: &mut TaffyTree<NodeBoundary>, held: &mut Vec<Held>) -
         .filter(|item| {
             let container = tree.parent(item.id);
             let container = container.and_then(|parent| tree.layout(parent).ok());
-            container.is_some_and(|container| item.least > container.content_box_width() + 0.01)
+            container.is_some_and(|container| {
+                let room = container.content_box_width() + 0.01;
+                match item.fits {
+                    false => item.least > room,
+                    true => tree.layout(item.id).is_ok_and(|own| {
+                        own.size.width > room && own.size.width > item.least + 0.01
+                    }),
+                }
+            })
         })
         .map(|item| item.id)
         .collect();
@@ -1465,14 +1476,21 @@ fn hold_by_container(tree: &mut TaffyTree<NodeBoundary>, held: &mut Vec<Held>) -
         if above.into_iter().any(|above| too_wide.contains(&above)) {
             continue;
         }
-        let limits = held.iter().find(|item| item.id == *id);
-        let limits = limits.and_then(|item| item.limits);
+        let item = held.iter().find(|item| item.id == *id);
+        let limits = item.and_then(|item| item.limits);
+        let fits = item.filter(|item| item.fits).map(|item| item.least);
         if let Ok(mut style) = tree.style(*id).cloned() {
             if let Some((width, max, basis, grow, shrink)) = limits {
                 (style.size.width, style.max_size.width) = (width, max);
                 (style.flex_basis, style.flex_grow, style.flex_shrink) = (basis, grow, shrink);
             }
-            style.min_size.width = LengthPercentageAuto::percent(1.0);
+            match fits {
+                Some(least) => {
+                    style.min_size.width = LengthPercentageAuto::length(least);
+                    style.max_size.width = LengthPercentageAuto::percent(1.0);
+                }
+                None => style.min_size.width = LengthPercentageAuto::percent(1.0),
+            }
             changed |= tree.set_style(*id, style).is_ok();
         }
         held.retain(|item| item.id != *id);
@@ -1508,6 +1526,19 @@ fn is_stretched(column: &StyledNode, child: &StyledNode) -> bool {
         && !is_auto("margin-right")
 }
 
+fn says_a_length(node: &StyledNode, name: &str) -> bool {
+    !matches!(node.value(name), None | Some(Value::Keyword(_)))
+}
+
+/// Whether the width of a block in `node` is a percentage of `node`'s.
+fn holds_a_percent_width(node: &StyledNode) -> bool {
+    node.children.iter().any(|child| {
+        has_percent(child, "width")
+            || has_percent_limits(child)
+            || !says_a_length(child, "width") && holds_a_percent_width(child)
+    })
+}
+
 /// Whether taffy makes `child` as wide as its content, not as its container:
 /// an item of a column or a grid that isn't stretched, or one that is as wide
 /// as a container that is so itself (`is_fitted`).
@@ -1529,6 +1560,72 @@ fn fits_its_content(container: &StyledNode, child: &StyledNode, is_fitted: bool)
     inherits
         || is_column && (super::flex::wraps(container) || aligned())
         || (is_column || is_grid) && (is_auto("margin-left") || is_auto("margin-right"))
+}
+
+/// Holds `child` of the column `node`, where taffy makes it as wide as its
+/// content, to the room there is: taffy doesn't always. (Apart from
+/// [`build_taffy_node`], which calls itself for each level of a page.)
+#[inline(never)]
+fn fit_item(
+    tree: &mut TaffyTree<NodeBoundary>,
+    node: &StyledNode,
+    child: &StyledNode,
+    id: NodeId,
+    children_height: Option<f32>,
+) -> Option<()> {
+    if !super::flex::is_column_flex(node)
+        || super::flex::wraps(node)
+        || !IS_FITTED.get()
+        || is_stretched(node, child)
+        || !is_native_block(child)
+        || super::has_content_keyword_width(child)
+        || says_a_length(child, "width")
+    {
+        return Some(());
+    }
+    let Ok(mut style) = tree.style(id).cloned() else {
+        return Some(());
+    };
+    let edges = match style.box_sizing {
+        BoxSizing::BorderBox => edges_size(child).width,
+        BoxSizing::ContentBox => 0.0,
+    };
+    let is_row = super::flex::is_flex_container(child) && is_row_flex(child);
+    if is_row
+        && !(super::flex::wraps(child) && has_negative_margins(child))
+        && !says_a_length(child, "min-width")
+        && !says_a_length(child, "max-width")
+    {
+        // Taffy gives a row that doesn't wrap all its items need.
+        let least = super::min_content::content_min(child) + edges;
+        style.min_size.width = LengthPercentageAuto::length(least);
+        style.max_size.width = LengthPercentageAuto::percent(1.0);
+        tree.set_style(id, style).ok()?;
+    } else if !matches!(display_value(child), Display::Flex | Display::Grid)
+        && !has_percent(child, "max-width")
+        && holds_a_percent_width(child)
+    {
+        // It asks what is in a block how wide it gets in that room, and a
+        // percentage takes all of it.
+        let widest = shrink_to_fit_probe(child, children_height) + edges;
+        let limit = length_like(child, "max-width").map(|it| it.resolve(0.0));
+        let widest = limit.map_or(widest, |limit| widest.min(limit));
+        style.max_size.width = LengthPercentageAuto::length(widest);
+        tree.set_style(id, style).ok()?;
+    }
+    // (How wide its room is isn't known here, and `max-width` may say another
+    // limit.)
+    if !has_percent_limits(child) && !has_negative_margins(child) {
+        let least = super::min_content::content_min(child);
+        let item = Held {
+            id,
+            least: super::min_content::limited(child, least) + edges,
+            limits: None,
+            fits: true,
+        };
+        HELD_BY_CONTAINER.with(|held| held.borrow_mut().push(item));
+    }
+    Some(())
 }
 
 /// `in_flow`: `node` is a child of a native block container (a block-flow
@@ -1581,31 +1678,7 @@ fn build_taffy_node(
                     let id = with_containing_block_height(children_height, || {
                         super::reuse::below(node, || build_taffy_node(tree, child, block_flow))
                     })?;
-                    // As wide as its content, up to the room there is. Taffy
-                    // gives a row that doesn't wrap all its items need.
-                    if super::flex::is_column_flex(node)
-                        && !super::flex::wraps(node)
-                        && IS_FITTED.get()
-                        && !is_stretched(node, child)
-                        && super::flex::is_flex_container(child)
-                        && is_row_flex(child)
-                        && !(super::flex::wraps(child) && has_negative_margins(child))
-                        && is_native_block(child)
-                        && !super::has_content_keyword_width(child)
-                        && ["width", "min-width", "max-width"]
-                            .iter()
-                            .all(|name| matches!(child.value(name), None | Some(Value::Keyword(_))))
-                        && let Ok(mut style) = tree.style(id).cloned()
-                    {
-                        let edges = match style.box_sizing {
-                            BoxSizing::BorderBox => edges_size(child).width,
-                            BoxSizing::ContentBox => 0.0,
-                        };
-                        let least = super::min_content::content_min(child) + edges;
-                        style.min_size.width = LengthPercentageAuto::length(least);
-                        style.max_size.width = LengthPercentageAuto::percent(1.0);
-                        tree.set_style(id, style).ok()?;
-                    }
+                    fit_item(tree, node, child, id, children_height)?;
                     // What a percentage makes narrower holds no column wide.
                     if super::grid::is_grid_container(node)
                         && (super::inline::is_replaced(child) || is_button_input(child))
@@ -1659,7 +1732,12 @@ fn build_taffy_node(
                         }
                         if by_container {
                             let least = width;
-                            let item = Held { id, least, limits };
+                            let item = Held {
+                                id,
+                                least,
+                                limits,
+                                fits: false,
+                            };
                             HELD_BY_CONTAINER.with(|held| held.borrow_mut().push(item));
                         }
                         tree.set_style(id, style).ok()?;
