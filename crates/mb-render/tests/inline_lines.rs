@@ -3922,3 +3922,63 @@ fn a_text_that_breaks_anywhere_keeps_the_width_of_a_letter() {
         }
     }
 }
+
+/// A share that isn't a plain percentage, one narrower than what is in it,
+/// and a table that is only as wide as its content.
+#[test]
+fn a_column_of_a_percentage_has_room_for_its_content() {
+    let css = "table { border-spacing: 0; } td { padding: 0; }";
+    let widths = |html: &str, width: f32| {
+        let html = format!("<div style=\"width: {width}px\">{html}</div>");
+        let layout = lay_out(&html, css);
+        ["a", "b"].map(|id| rects(&layout, id)[0])
+    };
+    let long = "The quick brown fox jumps over the lazy dog and on ".repeat(3);
+    for (share, width) in [
+        ("min(200px, 40%)", 144.0),
+        ("clamp(80px, 30%, 100px)", 100.0),
+        ("calc(100% - 200px)", 160.0),
+        ("calc(300px - 50%)", 120.0),
+    ] {
+        let html = format!(
+            "<table style=\"width: 100%\"><tr><td id=a style=\"width: {share}\">Name of it</td><td id=b>{long}</td></tr></table>"
+        );
+        let [a, b] = widths(&html, 360.0);
+        assert!(close(a.width, width), "{share}: {a:?}");
+        assert!(close(right(b), 360.0), "{share}: {b:?}");
+    }
+    // What is left over goes by what they ask for, not by what they hold.
+    let html = "<table style=\"width: 100%\"><tr><td id=a style=\"width: 1%; white-space: nowrap\">Order number</td><td id=b style=\"width: 20%\">Name</td></tr></table>";
+    let [a, b] = widths(html, 800.0);
+    assert!(a.width < 160.0 && close(right(b), 800.0), "{a:?} {b:?}");
+    // Nor does it matter whether the share is a small one.
+    let html = "<table style=\"width: 100%\"><tr><td id=a style=\"width: 1%\">No</td><td id=b>Title</td></tr></table>";
+    let [a, _] = widths(html, 1200.0);
+    assert!(a.width < 40.0, "{a:?}");
+    // Shrunk to its content, nothing in it wraps.
+    for (first, second) in [
+        (
+            "Order number",
+            "<i style=\"white-space: nowrap\">Delivered on 2026-12-24</i>",
+        ),
+        ("Order number", "<img width=100 height=9>"),
+        ("Order number of it", "x"),
+    ] {
+        let table = |style: &str| {
+            format!(
+                "<table style=\"{style}\"><tbody><tr><td id=a style=\"width: 20%\">{first}</td><td id=b>{second}</td></tr><tr><td>1</td><td>some more words</td></tr></tbody></table>"
+            )
+        };
+        for html in [
+            table("float: left"),
+            format!("<div style=\"position: absolute\">{}</div>", table("")),
+            format!("<div style=\"display: flex\">{}</div>", table("")),
+            format!("<div style=\"float: left\">{}</div>", table("")),
+            format!("<div style=\"display: inline-block\">{}</div>", table("")),
+        ] {
+            let [a, b] = widths(&html, 600.0);
+            assert_eq!(a.height, LINE, "{html}: {a:?}");
+            assert!(right(b) < 500.0, "{html}: {b:?}");
+        }
+    }
+}

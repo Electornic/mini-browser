@@ -471,7 +471,7 @@ pub(super) fn outer_min(node: &StyledNode) -> f32 {
 }
 
 /// `node`'s max-content width around its margins, as one box.
-fn outer_max(node: &StyledNode) -> f32 {
+pub(super) fn outer_max(node: &StyledNode) -> f32 {
     let content = |node: &StyledNode| {
         super::inline::inline_block_shrink_to_fit_width(node, super::MAX_CONTENT_WIDTH)
     };

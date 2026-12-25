@@ -20,8 +20,9 @@
 use crate::{css::Value, dom::NodeType, style::StyledNode};
 
 use super::inline::{
-    BlockChild, group_block_children, layout_flex_item_at_width, layout_inline_block_node,
-    max_content_width_of_lines, measure_inline_text, text_never_wraps,
+    BlockChild, SizeKind, group_block_children, layout_flex_item_at_width,
+    layout_inline_block_node, max_content_width_of_lines, measure_inline_text, memoized_size,
+    text_never_wraps,
 };
 use super::{
     LayoutBox, collapsed_text, content_width_value, edge_sizes, intrinsic_width, is_auto,
@@ -212,23 +213,33 @@ pub(super) fn layout_table_children(
     let total_natural: f32 = col_widths.iter().sum();
     let table_has_explicit_width = length_like(container, "width").is_some();
     if total_natural > 0.0 {
-        let must_shrink = total_natural > available_for_cells;
+        let percents = column_percents(&row_cells, column_count, available_for_cells);
+        let has_percents = percents.iter().any(Option::is_some);
+        let must_shrink = has_percents || total_natural > available_for_cells;
         let want_grow = table_has_explicit_width && total_natural < available_for_cells;
         if must_shrink {
             let mins = column_min_widths(&row_cells, column_count, &col_widths, unbreakable_width);
             let words = column_min_widths(&row_cells, column_count, &col_widths, word_width);
             let mut spanned = words.clone();
-            let percents = column_percents(&row_cells, column_count);
             let mut wanted = col_widths.clone();
-            if percents.iter().any(Option::is_some) {
+            if has_percents {
                 let own_width = columns_with_a_width(&row_cells, column_count);
+                let mut shared = col_widths.clone();
                 share_by_percents(
-                    &mut col_widths,
+                    &mut shared,
                     &mins,
                     &percents,
                     &own_width,
                     available_for_cells,
                 );
+                if !table_has_explicit_width {
+                    // A table shrunk to its content has just that room.
+                    let content = columns_max_width(&row_cells, column_count, border_spacing);
+                    if (content.iter().sum::<f32>() - available_for_cells).abs() < 0.5 {
+                        shared = content;
+                    }
+                }
+                col_widths = shared;
                 for ((wanted, width), percent) in wanted.iter_mut().zip(&col_widths).zip(&percents)
                 {
                     if percent.is_some() {
@@ -502,15 +513,19 @@ fn cells_and_columns<'a>(
     })
 }
 
-/// The share of the table each column's cells ask for (`width: 30%`), all of
-/// them together no more than the whole. What a cell over several columns
+/// The share of `available` each column's cells ask for (`width: 30%`), all
+/// of them together no more than the whole. What a cell over several columns
 /// asks for beyond theirs goes to those that ask for nothing.
-fn column_percents(row_cells: &[Vec<&StyledNode>], column_count: usize) -> Vec<Option<f32>> {
+fn column_percents(
+    row_cells: &[Vec<&StyledNode>],
+    column_count: usize,
+    available: f32,
+) -> Vec<Option<f32>> {
     let asked = || {
         cells_and_columns(row_cells, column_count).filter_map(|(cell, columns)| {
             let width = length_like(cell, "width").filter(|width| width.has_percent())?;
-            // (The px of a `calc()` are next to nothing here.)
-            Some((columns, (width.resolve(1e6) / 1e6).max(0.0)))
+            let share = width.resolve(available) / available.max(0.01);
+            Some((columns, share.max(0.0)))
         })
     };
     let mut percents = vec![None::<f32>; column_count];
@@ -578,25 +593,80 @@ fn share_by_percents(
     let room = available - of(widths, &with_percent);
     shrink(widths, &others, room);
     // The rest goes to the columns that say nothing, else to those of a
-    // width, else to all.
+    // width, by what they have — else to all, by what they asked for.
     let mut growing = pick(&|i| percents[i].is_none() && !own_width[i]);
     if growing.is_empty() {
         growing = others;
     }
+    let mut weights = widths.to_vec();
     if growing.is_empty() {
         growing = with_percent;
+        weights = percents.iter().map(|p| p.unwrap_or(0.0)).collect();
     }
     let left = available - widths.iter().sum::<f32>();
-    let total = of(widths, &growing);
+    let total = of(&weights, &growing);
     if left > 0.0 {
         for i in &growing {
             widths[*i] += if total > 0.0 {
-                left * widths[*i] / total
+                left * weights[*i] / total
             } else {
                 left / growing.len() as f32
             };
         }
     }
+}
+
+/// How wide the content of each column wants to be, whatever percentage its
+/// cells ask for.
+fn columns_max_width(
+    row_cells: &[Vec<&StyledNode>],
+    column_count: usize,
+    spacing: f32,
+) -> Vec<f32> {
+    let width_of = |cell: &StyledNode| {
+        with_intrinsic_probe(true, || {
+            let measure = || super::Rect {
+                width: super::min_content::outer_max(cell),
+                ..Default::default()
+            };
+            memoized_size(cell, 0.0, SizeKind::MaxContent, measure).width
+        })
+    };
+    let mut widths = vec![0.0_f32; column_count];
+    let cells = || cells_and_columns(row_cells, column_count);
+    for (cell, columns) in cells().filter(|(_, columns)| columns.len() == 1) {
+        widths[columns.start] = widths[columns.start].max(width_of(cell));
+    }
+    for (cell, columns) in cells().filter(|(_, columns)| columns.len() > 1) {
+        let inner = (columns.len() - 1) as f32 * spacing;
+        let lacks = width_of(cell) - inner - widths[columns.clone()].iter().sum::<f32>();
+        let each = lacks.max(0.0) / columns.len() as f32;
+        widths[columns].iter_mut().for_each(|width| *width += each);
+    }
+    widths
+}
+
+/// The max-content width of `node`, whose widest line is `lines` wide: with
+/// the gaps between the columns of a table. One with percentages in it is as
+/// wide as the widest cell of each column, or their shares would be too small.
+pub(super) fn max_width(node: &StyledNode, lines: f32) -> f32 {
+    if !is_table_container(node) {
+        return lines;
+    }
+    let rows = collect_rows(&node.children);
+    let row_cells: Vec<Vec<&StyledNode>> = rows
+        .iter()
+        .map(|row| collect_cells(&row.children))
+        .collect();
+    let spans = |cells: &Vec<&StyledNode>| cells.iter().map(|cell| cell_colspan(cell)).sum();
+    let count: usize = row_cells.iter().map(spans).max().unwrap_or(0);
+    let percent = |cell: &&StyledNode| super::has_percent(cell, "width");
+    if !row_cells.iter().flatten().any(percent) {
+        return lines + column_gaps(node);
+    }
+    let spacing = length_value(node, "border-spacing", 0.0).unwrap_or(0.0);
+    let columns = columns_max_width(&row_cells, count, spacing);
+    columns.iter().sum::<f32>() + (count as f32 + 1.0) * spacing
 }
 
 /// Widens the columns narrower than their `floors` to them, with what the
@@ -763,7 +833,7 @@ fn flex_min_width(node: &StyledNode) -> f32 {
 
 /// The `border-spacing` around and between the columns of a table, which its
 /// width has room for; 0 of anything else.
-pub(super) fn column_gaps(node: &StyledNode) -> f32 {
+fn column_gaps(node: &StyledNode) -> f32 {
     if !is_table_container(node) {
         return 0.0;
     }

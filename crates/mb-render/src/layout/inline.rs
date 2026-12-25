@@ -723,6 +723,8 @@ pub(super) enum SizeKind {
     MinContent,
     /// Whether that is all of it: 1 or 0.
     MinContentKnown,
+    /// Around its margins, as one box.
+    MaxContent,
 }
 
 thread_local! {
@@ -1165,7 +1167,7 @@ fn children_width_in_its_height(node: &StyledNode, available_width: f32) -> f32 
             }
         }
     }
-    lines.width() + super::table::column_gaps(node)
+    super::table::max_width(node, lines.width())
 }
 
 /// The room `node` has in `width` where its width is looked for: what its
@@ -1781,7 +1783,7 @@ fn content_size(node: &StyledNode, parent_width: f32, in_lines: bool) -> (f32, f
                 height
             };
             let width =
-                width + row_flex_measure_gaps(node, parent_width) + super::table::column_gaps(node);
+                super::table::max_width(node, width + row_flex_measure_gaps(node, parent_width));
             // A size, so never negative: children with negative side
             // margins can sum below 0, and nested wrappers then multiply it
             // (see `inline_block_shrink_to_fit_width`).
