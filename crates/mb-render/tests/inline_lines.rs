@@ -4810,3 +4810,24 @@ fn a_form_of_fields_as_wide_as_they_can_be() {
         assert!(right(b) + 16.0 <= c.x + 0.5, "{b:?} {c:?}");
     }
 }
+
+/// What follows a column in the middle of another is under its picture, and
+/// a row pulled out by its margins keeps their width.
+#[test]
+fn a_column_in_the_middle_of_another_is_as_tall_as_its_picture() {
+    let css = "* { box-sizing: border-box; margin: 0; } .c { display: flex; flex-direction: column; align-items: center; }";
+    for style in ["", "max-width: 448px"] {
+        for width in [320.0, 1200.0] {
+            let html = format!(
+                "<div class=c style=\"width: {width}px\"><div class=c style=\"{style}\"><div style=\"width: 100%\"><img id=a width=200 height=100 style=\"display: block; width: 100%; height: auto\"></div><p>Jane Doe, CEO</p></div><p id=b>next</p></div>"
+            );
+            for layout in both_ways(&html, css) {
+                let [a, b] = ["a", "b"].map(|id| rects(&layout, id)[0]);
+                assert!(b.y >= a.y + a.height, "{html}: {a:?} {b:?}");
+            }
+        }
+    }
+    let html = "<div class=c style=\"width: 320px; padding: 16px\"><div id=a style=\"display: flex; flex-wrap: wrap; margin: 0 -16px\"><div style=\"padding: 0 16px; width: 50%\"><p>Item number one</p></div><div style=\"padding: 0 16px; width: 50%\"><p>Item number two</p></div></div></div>";
+    let at = rects(&lay_out(html, css), "a")[0];
+    assert!((at.width - 320.0).abs() < 0.5, "{at:?}");
+}

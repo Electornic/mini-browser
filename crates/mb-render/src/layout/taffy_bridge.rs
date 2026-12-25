@@ -1337,22 +1337,6 @@ fn measure_boundary(
     if matches!(avail.width, AvailableSpace::MaxContent) {
         width = boundary.with_percent_edges(width);
     }
-    // A percentage of the width that is looked for is `auto` (CSS Sizing 3
-    // §5.2.1): as wide as its content, up to the room there is.
-    if fits
-        && let BoundaryContent::Node(node) = &boundary.content
-        && has_percent(node, "width")
-        && let AvailableSpace::Definite(room) = avail.width
-    {
-        let widest = if super::inline::is_replaced(node) {
-            super::min_content::natural_width(node).map(|own| own + content_box_edges(node))
-        } else {
-            Some(boundary.own_max_content(containing.height))
-        };
-        if let Some(widest) = widest {
-            width = widest.min(room.max(boundary.min_width()));
-        }
-    }
     if matches!(avail.width, AvailableSpace::MinContent) {
         width = match boundary.own_width() {
             // It gets no narrower than what it says it is.
@@ -1382,10 +1366,11 @@ fn measure_boundary(
     }
 }
 
-/// The px padding and borders on `node`'s sides.
-fn content_box_edges(node: &StyledNode) -> f32 {
-    let edges = ["padding", "border"].map(|name| edge_sizes(node, name, 0.0));
-    edges.iter().map(|edge| edge.left + edge.right).sum()
+/// Whether a px margin makes `node` wider than its container. (Taffy fits a
+/// row that wraps into that room, which a `max-width: 100%` leaves out.)
+fn has_negative_margins(node: &StyledNode) -> bool {
+    let margin = edge_sizes(node, "margin", 0.0);
+    margin.left < 0.0 || margin.right < 0.0
 }
 
 /// An inline run's `text-indent` in a container `width` wide.
@@ -1593,6 +1578,7 @@ fn build_taffy_node(
                         && IS_FITTED.get()
                         && super::flex::is_flex_container(child)
                         && is_row_flex(child)
+                        && !(super::flex::wraps(child) && has_negative_margins(child))
                         && is_native_block(child)
                         && !super::has_content_keyword_width(child)
                         && ["width", "min-width", "max-width"]
