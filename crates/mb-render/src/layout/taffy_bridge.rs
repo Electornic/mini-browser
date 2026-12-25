@@ -773,7 +773,7 @@ impl NodeBoundary {
         containing: Option<f32>,
     ) -> LayoutBox {
         if let (Some(known), BoundaryContent::Node(node)) = (known, &self.content)
-            && self.takes_its_width()
+            && (self.takes_its_width() || self.row_item.get() && self.is_max_content())
         {
             let base = if has_percent_limits(node) {
                 parent_width
@@ -1543,7 +1543,12 @@ fn build_taffy_node(
                         // In a row that only makes taffy take the basis of
                         // the item for all it needs, which is right where it
                         // says so (and not past its `max-width`).
-                        if !is_row_flex(node) {
+                        // (A `max-content` one holds its column as wide as
+                        // that, clipped or not: css-grid §6.6.)
+                        let keeps = super::has_content_keyword_width(child)
+                            && keyword(child.value("width")) == Some("max-content")
+                            && display_value(node) == Display::Grid;
+                        if !is_row_flex(node) && !keeps {
                             style.overflow = clips;
                         } else if super::min_content::needs_only_its_basis(child) {
                             style.overflow.x = Overflow::Hidden;
@@ -1561,7 +1566,7 @@ fn build_taffy_node(
                             Some(Value::Length(..)) => false,
                             _ => clips.x != Overflow::Visible || clips.y != Overflow::Visible,
                         };
-                        if less {
+                        if less && !keeps {
                             style.min_size.width = LengthPercentageAuto::length(edges);
                         }
                         tree.set_style(id, style).ok()?;

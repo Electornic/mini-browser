@@ -4357,3 +4357,120 @@ fn a_control_is_as_big_as_its_text_and_edges() {
     let layout = lay_out(html, css);
     assert!(rects(&layout, "a")[0].width > 100.0);
 }
+
+/// What a `min-width` takes of a row is no room for the words of the others.
+#[test]
+fn a_min_width_leaves_the_words_beside_it_whole() {
+    let css = "* { box-sizing: border-box; margin: 0; }";
+    for (width, word, beside) in [
+        (
+            320.0,
+            "Internationalization",
+            "<input id=b style=\"flex: 1; min-width: 250px\">",
+        ),
+        (
+            320.0,
+            "Documentation",
+            "<div id=b style=\"flex: 1; min-width: 80%\">Find anything</div>",
+        ),
+        (
+            768.0,
+            "Categories",
+            "<div id=b style=\"flex: 1; min-width: 720px\">Main</div>",
+        ),
+    ] {
+        let html = format!(
+            "<div style=\"display: flex; gap: 8px; width: {width}px\"><b>{word}</b>{beside}</div>"
+        );
+        for layout in both_ways(&html, css) {
+            let (_, at) = texts(&layout)
+                .into_iter()
+                .find(|(text, _)| text == word)
+                .unwrap_or_else(|| panic!("{html}: broken"));
+            assert!(right(at) <= rects(&layout, "b")[0].x, "{html}: {at:?}");
+        }
+    }
+}
+
+/// A `max-content` item holds its grid column as wide as that; one that
+/// clips gives way in a row, box and all.
+#[test]
+fn a_max_content_item_is_as_wide_as_its_room_says() {
+    let css = "* { box-sizing: border-box; margin: 0; }";
+    let grid = |columns: &str, items: &str| {
+        format!(
+            "<div style=\"display: grid; width: 320px; gap: 12px; grid-template-columns: {columns}\">{items}</div>"
+        )
+    };
+    let long = "<div id=a style=\"width: max-content; overflow: hidden; white-space: nowrap\">Wireless noise cancelling headphones</div>";
+    let next = "<p id=b style=\"white-space: nowrap\">In stock today</p>";
+    for (html, whole) in [
+        (
+            grid(
+                "auto 1fr",
+                "<label id=a style=\"width: max-content\">Email address</label><input id=b style=\"width: 220px\">",
+            ),
+            true,
+        ),
+        (
+            grid(
+                "auto 1fr",
+                "<div id=a style=\"width: max-content\">Email address</div><div id=b style=\"width: 250px\">x</div>",
+            ),
+            true,
+        ),
+        (grid("auto auto", &format!("{long}{next}")), true),
+        (
+            format!("<div style=\"display: flex; width: 320px; gap: 12px\">{long}{next}</div>"),
+            false,
+        ),
+    ] {
+        for layout in both_ways(&html, css) {
+            let [a, b] = ["a", "b"].map(|id| rects(&layout, id)[0]);
+            assert!(right(a) <= b.x, "{html}: {a:?} {b:?}");
+            assert!(a.height < 30.0, "{html}: {a:?}");
+            let text = texts(&layout)[0].1;
+            assert!(!whole || text.width <= a.width + 0.5, "{html}: {a:?}");
+        }
+    }
+}
+
+/// A `display: table` box with no row in it is as wide as what is in it.
+#[test]
+fn a_table_without_rows_keeps_its_words() {
+    let word = "Internationalization";
+    for inside in [
+        format!("<span style=\"display: table-cell\">{word}</span>"),
+        format!("<button>{word}</button>"),
+    ] {
+        let html = format!(
+            "<i style=\"position: absolute; top: 900px\">z</i><div style=\"display: flex; gap: 8px; width: 280px\"><div style=\"display: table\">{inside}</div><p id=b>Free delivery today for you and your friends</p></div>"
+        );
+        let layout = lay_out(&html, "p { margin: 0; }");
+        let all = texts(&layout);
+        let (_, at) = all.iter().find(|(text, _)| text == word).expect(word);
+        assert!(right(*at) <= rects(&layout, "b")[0].x, "{html}: {at:?}");
+    }
+}
+
+/// Nor does the option of a `<select>` hold a column that it is a part of.
+#[test]
+fn an_option_holds_no_column_past_a_percentage() {
+    let css = "* { box-sizing: border-box; margin: 0; }";
+    for style in ["width: 50%", "max-width: 50%"] {
+        for first in ["", "<div style=\"min-width: 0\">Home</div>"] {
+            let columns = if first.is_empty() {
+                "1fr auto"
+            } else {
+                "auto 1fr auto"
+            };
+            let html = format!(
+                "<div style=\"display: grid; width: 320px; gap: 8px; grid-template-columns: {columns}\">{first}<select id=a style=\"{style}\"><option>Internationalization</option></select><p id=b style=\"width: 200px\">x</p></div>"
+            );
+            for layout in both_ways(&html, css) {
+                let at = rects(&layout, "b")[0];
+                assert!(right(at) <= 320.5, "{html}: {at:?}");
+            }
+        }
+    }
+}

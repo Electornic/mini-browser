@@ -122,7 +122,9 @@ pub(super) fn automatic_border_min(item: &StyledNode) -> Option<f32> {
         has_percent(item, name)
             && !matches!(item.value(name), Some(Value::Length(part, Unit::Percent)) if *part >= 100.0)
     };
-    if part_of_it("width") || part_of_it("max-width") {
+    // (Taffy would take a `<select>` for as wide as its option.)
+    let is_select = matches!(&item.node_type, NodeType::Element(e) if e.tag_name == "select");
+    if !is_select && (part_of_it("width") || part_of_it("max-width")) {
         return None;
     }
     let content = if has_percent(item, "width") {
@@ -191,7 +193,7 @@ pub(super) fn capped_width(item: &StyledNode) -> Option<f32> {
 /// `containing_width`), else [`automatic_min_width`].
 pub(super) fn automatic_outer_min(node: &StyledNode, containing_width: f32) -> f32 {
     let says_px = !has_percent(node, "width") && content_width_value(node, "width", 0.0).is_some();
-    if says_px || gives_way(node) {
+    if says_px || gives_way(node) || width_of_its_own(node) > 0.0 {
         return outer_min(node);
     }
     let (left, right) = edges(node);
@@ -409,7 +411,7 @@ fn compute_content_min(node: &StyledNode) -> f32 {
     if let Some(width) = control_min(node) {
         return width;
     }
-    if super::table::is_table_container(node) {
+    if super::table::is_table_container(node) && super::table::has_rows(node) {
         return super::table::table_min_width(node);
     }
     if super::flex::is_flex_container(node) {

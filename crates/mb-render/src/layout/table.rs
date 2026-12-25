@@ -886,6 +886,13 @@ fn column_gaps(node: &StyledNode) -> f32 {
     (columns as f32 + 1.0) * spacing
 }
 
+/// Whether [`table_min_width`] has the least width of `node`: a table with no
+/// row in it (`display: table` around text, or around just a cell) is laid
+/// out as a block.
+pub(super) fn has_rows(node: &StyledNode) -> bool {
+    is_fixed(node) || !collect_rows(&node.children).is_empty()
+}
+
 /// The narrowest a table's content gets: its columns at their longest words
 /// and the gaps around them. Nothing where its own width sizes them.
 pub(super) fn table_min_width(node: &StyledNode) -> f32 {

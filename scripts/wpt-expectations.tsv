@@ -1,4 +1,4 @@
-# WPT reftest expectations — scripts/wpt-reftest.sh update shrink-55 (WPT 74846a081d792ea143b2ec6861b4f4e2abed79ca).
+# WPT reftest expectations — scripts/wpt-reftest.sh update shrink-72 (WPT 74846a081d792ea143b2ec6861b4f4e2abed79ca).
 # path<TAB>status. Regenerate with update, never by hand (docs/wpt-reftest.md).
 css/css-flexbox/abspos/abspos-autopos-htb-ltr.html	PASS
 css/css-flexbox/abspos/abspos-autopos-htb-rtl.html	PASS
@@ -918,7 +918,7 @@ css/css-flexbox/order/order-abs-children-painting-order.html	FAIL
 css/css-flexbox/order/order-with-column-reverse.html	FAIL
 css/css-flexbox/order/order-with-row-reverse.html	FAIL
 css/css-flexbox/order-painting.html	FAIL
-css/css-flexbox/ortho-table-item-001.html	FAIL
+css/css-flexbox/ortho-table-item-001.html	PASS
 css/css-flexbox/overflow-area-001.html	FAIL
 css/css-flexbox/overflow-area-002.html	FAIL
 css/css-flexbox/overflow-area-003.html	PASS

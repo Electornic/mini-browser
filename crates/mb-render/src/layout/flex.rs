@@ -479,7 +479,14 @@ fn flex_line(
     let widened: f32 = line
         .iter()
         .zip(&floors)
-        .map(|(&(i, _), floor)| (floor - boxes[i].dimensions.content.width).max(0.0))
+        .map(|(&(i, child), floor)| {
+            let width = boxes[i].dimensions.content.width;
+            let least = match direction {
+                FlexDirection::Row => clamp_width(child, width, content_width).max(*floor),
+                FlexDirection::Column => width,
+            };
+            (least - width).max(0.0)
+        })
         .sum();
     if !full && widened > free {
         floors = floors_of(true);
