@@ -5092,6 +5092,79 @@ fn a_row_with_margins_makes_what_is_around_it_no_narrower() {
     }
 }
 
+/// A row that wraps stays one line where it was one, also in an item of a row
+/// that keeps its widths for another one's sake.
+#[test]
+fn a_menu_beside_a_centred_picture_stays_one_line() {
+    let css = "* { box-sizing: border-box; margin: 0; padding: 0; } ul { list-style: none; display: flex; flex-wrap: wrap; gap: 16px; } .c { display: flex; flex-direction: column; align-items: center; } .r { display: flex; flex-wrap: wrap; }";
+    let menu = "<ul><li id=a>Home</li><li>Products</li><li id=z>Contact us</li></ul>";
+    for beside in [
+        "<div class=c><a href=\"/\"><img style=\"max-width: 100%\" width=120 height=40></a></div>",
+        "<div class=c><div><h4>Newsletter</h4><button style=\"width: 100%\">Go</button></div></div>",
+    ] {
+        for menu in [menu.to_string(), format!("<div><h4>Links</h4>{menu}</div>")] {
+            let html = format!("<div class=r style=\"width: 1200px\">{menu}{beside}</div>");
+            let layout = lay_out(&html, css);
+            let [a, z] = ["a", "z"].map(|id| rects(&layout, id)[0]);
+            assert!(
+                (a.y - z.y).abs() < 0.5 && z.x > right(a),
+                "{html}: {a:?} {z:?}"
+            );
+        }
+    }
+}
+
+/// A box that gets no room for its px `max-width` keeps to it all the same
+/// where its content is measured: the row or the grid around it is as wide as
+/// it was.
+#[test]
+fn a_held_box_keeps_its_own_limit() {
+    let css = "* { box-sizing: border-box; margin: 0; } .c { display: flex; flex-direction: column; align-items: center; }";
+    let text = "We started in a small garage and now ship to forty countries. ".repeat(2);
+    let html = format!(
+        "<div style=\"display: flex; width: 768px\"><nav id=n>Home and all products</nav><div class=c><div id=b style=\"display: grid; grid-template-columns: 1fr 1fr; max-width: 640px\"><p>{text}</p><p>{text}</p></div></div></div>"
+    );
+    let [ours, theirs] = both_ways(&html, css);
+    let [n, all] = [&ours, &theirs].map(|layout| rects(layout, "n")[0]);
+    let b = rects(&ours, "b")[0];
+    assert!((n.width - all.width).abs() < 1.0, "{n:?} {all:?}");
+    assert!(b.width <= 640.5 && right(b) <= 768.5, "{b:?}");
+    let picture = "<div style=\"max-width: 480px\" id=b><img style=\"display: block; max-width: 100%\" width=1200 height=600></div>";
+    let html = format!(
+        "<div style=\"display: grid; grid-template-columns: 1fr 1fr; gap: 20px; width: 1000px\"><div class=c style=\"width: 90%\">{picture}</div><p id=p>{text}</p></div>"
+    );
+    let layout = lay_out(&html, css);
+    let [b, p] = ["b", "p"].map(|id| rects(&layout, id)[0]);
+    assert!(
+        b.width <= 480.5 && p.width > 400.0 && right(p) <= 1000.5,
+        "{b:?} {p:?}"
+    );
+}
+
+/// A percentage counts once in a fitted column too, and in a fitted box whose
+/// other parts get narrower.
+#[test]
+fn a_percentage_in_a_fitted_column_counts_once() {
+    let css = "* { box-sizing: border-box; margin: 0; } .c { display: flex; flex-direction: column; align-items: center; } button { display: block; width: 100%; }";
+    let text = "Your card was declined. Please check the number and try again later.";
+    for (part, width) in [("60%", 320.0), ("80%", 448.0)] {
+        for html in [
+            format!(
+                "<div class=c><div class=c style=\"max-width: {width}px\" id=b><p id=q style=\"width: {part}\">{text}</p><div><h3>Order</h3><button>Go on</button></div></div></div>"
+            ),
+            format!(
+                "<div class=c><div style=\"max-width: {width}px\" id=b><p id=q style=\"width: {part}\">{text}</p><div class=c><div style=\"max-width: 100%\"><button>Go on</button></div></div></div></div>"
+            ),
+        ] {
+            let layout = lay_out(&format!("<div style=\"width: 768px\">{html}</div>"), css);
+            let [b, q] = ["b", "q"].map(|id| rects(&layout, id)[0]);
+            let share = if part == "60%" { 0.6 } else { 0.8 };
+            assert!((b.width - width).abs() < 0.5, "{html}: {b:?}");
+            assert!((q.width - share * width).abs() < 0.5, "{html}: {q:?}");
+        }
+    }
+}
+
 /// So does one in the middle of its column of a grid, which is no wider than
 /// that column.
 #[test]
