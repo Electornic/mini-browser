@@ -531,6 +531,25 @@ fn outer_min_of(node: &StyledNode, content_min: impl Fn(&StyledNode) -> f32) -> 
     left + content + right
 }
 
+/// The border-box width that its ratio gives a box of a px height and no width
+/// of its own: more where what is in it needs that and isn't clipped (CSS
+/// Sizing 4 §5.1.2).
+pub(super) fn ratio_border_box(node: &StyledNode) -> Option<f32> {
+    let says_width = !matches!(node.value("width"), None | Some(Value::Keyword(_)));
+    if says_width || says_max_content(node) || is_replaced(node) {
+        return None;
+    }
+    let own = Some(width_of_its_own(node)).filter(|own| *own > 0.0)?;
+    let least = if clips(node) {
+        own
+    } else {
+        own.max(content_min(node))
+    };
+    let edges = ["padding", "border"].map(|name| edge_sizes(node, name, 0.0));
+    let edges: f32 = edges.iter().map(|edge| edge.left + edge.right).sum();
+    Some(limited(node, least) + edges)
+}
+
 fn says_max_content(node: &StyledNode) -> bool {
     matches!(node.value("width"), Some(Value::Keyword(keyword)) if keyword == "max-content")
 }

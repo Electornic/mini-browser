@@ -773,7 +773,10 @@ impl NodeBoundary {
         containing: Option<f32>,
     ) -> LayoutBox {
         if let (Some(known), BoundaryContent::Node(node)) = (known, &self.content)
-            && (self.takes_its_width() || self.row_item.get() && self.is_max_content())
+            && (self.takes_its_width()
+                || self.row_item.get()
+                    && (self.is_max_content()
+                        || super::min_content::ratio_border_box(node).is_some()))
         {
             let base = if has_percent_limits(node) {
                 parent_width
@@ -1325,6 +1328,13 @@ fn measure_boundary(
             None if boundary.min_width_is_known() => boundary.min_width(),
             None => width.max(boundary.min_width()),
         };
+    }
+    // Its height and ratio say how wide it is, not what is in it.
+    if probe
+        && let BoundaryContent::Node(node) = &boundary.content
+        && let Some(own) = super::min_content::ratio_border_box(node)
+    {
+        width = own;
     }
     if probe && boundary.in_grid {
         // Up to a 64th of a pixel: taffy grows a grid's columns from their

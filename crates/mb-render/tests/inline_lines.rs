@@ -4507,3 +4507,30 @@ fn a_clipped_box_of_a_ratio_holds_nothing_wide() {
         assert!(b.x < 180.0 && right(b) <= 375.5, "{html}: {b:?}");
     }
 }
+
+/// A box of a ratio is as wide as its height says beside a text too, and what
+/// comes after it in the row is not on it.
+#[test]
+fn a_box_of_a_ratio_is_beside_the_text_after_it() {
+    let css = "* { box-sizing: border-box; margin: 0; }";
+    let picture = "<img width=400 height=400 style=\"width: 100%; height: 100%\">";
+    for clip in ["", "overflow: hidden", "flex-shrink: 0; overflow: hidden"] {
+        for (size, inside) in [
+            ("height: 90px; aspect-ratio: 1", picture),
+            ("height: 90px; aspect-ratio: 16/9", picture),
+            ("height: 40px; aspect-ratio: 1", "JK"),
+            ("height: 48px; aspect-ratio: 1", ""),
+        ] {
+            for row in ["flex", "grid; grid-template-columns: auto 1fr"] {
+                let html = format!(
+                    "<div style=\"display: {row}; width: 320px; gap: 12px\"><div id=a style=\"{size}; {clip}\">{inside}</div><div id=b>Wireless noise cancelling headphones with case</div></div>"
+                );
+                for layout in both_ways(&html, css) {
+                    let a = rects(&layout, "a")[0];
+                    let b = rects(&layout, "b")[0];
+                    assert!((b.x - right(a) - 12.0).abs() < 1.0, "{html}: {a:?} {b:?}");
+                }
+            }
+        }
+    }
+}
