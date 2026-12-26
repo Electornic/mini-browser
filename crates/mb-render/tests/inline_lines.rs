@@ -5331,6 +5331,22 @@ fn an_item_of_a_column_is_as_wide_as_its_content() {
             }
         }
     }
+    // Nor is one stretched past its limits, or that is as wide as its content.
+    for (item, width) in [
+        ("max-width: 150px", 150.0),
+        ("max-width: 50%", 150.0),
+        ("width: fit-content", 70.0),
+        ("width: max-content", 70.0),
+        ("", 300.0),
+    ] {
+        let html = format!(
+            "<div style=\"display: flex; flex-direction: column; width: 300px\"><div id=t style=\"{item}\"><img width=70 height=10></div></div>"
+        );
+        for layout in both_ways(&html, css) {
+            let t = rects(&layout, "t")[0];
+            assert!((t.width - width).abs() < 0.5, "{html}: {t:?}");
+        }
+    }
     // Beside an `auto` margin it isn't stretched either.
     let html = format!(
         "<div style=\"display: flex; flex-direction: column; width: 300px\"><div id=t class=r style=\"margin-right: auto; justify-content: end\">{buttons}</div></div>"
@@ -5515,6 +5531,30 @@ fn a_cut_off_column_squeezes_only_what_scrolls() {
     );
     let (a, b) = (rects(&layout, "a")[0], rects(&layout, "b")[0]);
     assert!(close(a.height, 280.0) && close(b.y, 280.0), "{a:?} {b:?}");
+    // Nor is a ratio what it needs, and some fields scroll by themselves.
+    for (item, last) in [
+        (
+            "<div id=a style=\"position: relative; aspect-ratio: 1\"></div>",
+            20.0,
+        ),
+        ("<textarea id=a rows=12></textarea>", 20.0),
+        (
+            "<select id=a multiple><option>a<option>b<option>c<option>d<option>e<option>f</select>",
+            20.0,
+        ),
+    ] {
+        let html = format!("{item}<div id=b style=\"height: {last}px; flex: none\"></div>");
+        for height in ["height: 100px", "max-height: 100px"] {
+            let layout = column(height, &html);
+            let b = rects(&layout, "b")[0];
+            assert!(close(b.y, 100.0 - last), "{height} {item}: {b:?}");
+        }
+    }
+    let layout = column(
+        "height: 100px",
+        "<div id=a style=\"aspect-ratio: 1\"><p style=\"height: 90px\"></p></div><div id=b style=\"height: 20px; flex: none\"></div>",
+    );
+    assert!(close(rects(&layout, "b")[0].y, 90.0));
     // Its height is what they need within their limits.
     let tall = "<p style=\"width: 50px; height: 60px\"></p>";
     for (style, one, other, expected) in [
@@ -5581,6 +5621,47 @@ fn a_cut_off_column_squeezes_only_what_scrolls() {
         let a = rects(&layout, "a")[0];
         assert!(close(a.y, y), "{style}: {a:?}");
     }
+}
+
+/// A card that is as wide as what is in it is as tall as that is there, not in
+/// all the room it had: what is next was far below it, or on it.
+#[test]
+fn a_fitted_column_is_as_tall_as_its_content_is_there() {
+    let css =
+        "* { margin: 0; box-sizing: border-box } .c { display: flex; flex-direction: column }";
+    let picture = "<canvas width=300 height=200 style=\"width: 100%\"></canvas>";
+    for item in [
+        format!("<div>{picture}</div>"),
+        format!("<div style=\"position: relative\">{picture}<b style=\"position: absolute; top: 0\">x</b></div>"),
+        format!("<div class=c>{picture}</div>"),
+        format!("<div style=\"overflow: hidden\"><p style=\"float: left; width: 30%\">{picture}</p>text</div>"),
+        "<div style=\"position: relative; padding-top: 56.25%\"></div>".to_string(),
+        "<div style=\"aspect-ratio: 16 / 9\"></div>".to_string(),
+        "<p style=\"padding: 5%\">text</p>".to_string(),
+        "<p style=\"margin: 5% 0\">text</p>".to_string(),
+        "<p style=\"margin: 0 10px; padding: 0 5%\">short text</p>".to_string(),
+        "<div class=c style=\"align-items: center\"><p style=\"padding: 10px 10%\">Get started</p></div>".to_string(),
+    ] {
+        let html = format!(
+            "<div class=c style=\"width: 600px; align-items: center\"><div id=o class=c>{item}<h3 id=t>Title</h3></div><p id=e>end</p></div>"
+        );
+        for layout in both_ways(&html, css) {
+            let [o, t, e] = ["o", "t", "e"].map(|id| rects(&layout, id)[0]);
+            assert!(
+                close(o.y + o.height, t.y + t.height) && close(e.y, o.y + o.height),
+                "{html}: {o:?} {t:?} {e:?}"
+            );
+        }
+    }
+    // Beside percentage margins it doesn't fill the room.
+    let line = "x".repeat(20);
+    let html = format!(
+        "<div class=c style=\"width: {}px; align-items: center\"><div id=o class=c style=\"align-items: center\"><div id=t style=\"width: fit-content; margin: 0 5%\"><p>{line} {line}</p>{picture}</div></div></div>",
+        width_of(&format!("{line} {line}")) * 1.05
+    );
+    let layout = lay_out(&html, css);
+    let (o, t) = (rects(&layout, "o")[0], rects(&layout, "t")[0]);
+    assert!(close(t.width, o.width * 0.9), "{o:?} {t:?}");
 }
 
 /// A padded box that sticks out of a column by its longest word doesn't make

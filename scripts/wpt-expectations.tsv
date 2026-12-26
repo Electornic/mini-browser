@@ -1,4 +1,4 @@
-# WPT reftest expectations — scripts/wpt-reftest.sh update shrink-137 (WPT 74846a081d792ea143b2ec6861b4f4e2abed79ca).
+# WPT reftest expectations — scripts/wpt-reftest.sh update shrink-138 (WPT 74846a081d792ea143b2ec6861b4f4e2abed79ca).
 # path<TAB>status. Regenerate with update, never by hand (docs/wpt-reftest.md).
 css/css-flexbox/abspos/abspos-autopos-htb-ltr.html	PASS
 css/css-flexbox/abspos/abspos-autopos-htb-rtl.html	PASS
@@ -976,7 +976,7 @@ css/css-flexbox/stretch-flex-item-checkbox-input.html	FAIL
 css/css-flexbox/stretch-flex-item-radio-input.html	FAIL
 css/css-flexbox/stretch-input-in-column.html	FAIL
 css/css-flexbox/stretch-obeys-min-max-001.html	PASS
-css/css-flexbox/stretch-obeys-min-max-002.html	FAIL
+css/css-flexbox/stretch-obeys-min-max-002.html	PASS
 css/css-flexbox/stretch-obeys-min-max-003.html	PASS
 css/css-flexbox/stretch-requires-computed-auto-size.html	PASS
 css/css-flexbox/stretched-child-in-nested-flexbox-001.html	PASS

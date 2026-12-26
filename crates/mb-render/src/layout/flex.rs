@@ -1,7 +1,11 @@
 // CSS Flexbox layout — grow/shrink, justify-content, align-items/-self,
 // gaps and row wrapping (lines, align-content — compat round 4 5a′).
 
-use crate::{css::Value, style::StyledNode};
+use crate::{
+    css::Value,
+    dom::{ElementData, NodeType},
+    style::StyledNode,
+};
 
 use super::inline::{
     layout_flex_item_at_width, layout_grid_item, layout_inline_block_node, layout_out_of_flow,
@@ -223,8 +227,8 @@ pub(super) fn layout_flex_children(
                 least_heights[i] = own_heights[i];
             }
         }
-        // Those that say their height get as low as what is in them. (Measured
-        // only where that counts.)
+        // Those that say their height or have it from their width get as low as
+        // what is in them. (Measured only where that counts.)
         let size = containing_block_height().or_else(|| max_height_px(container));
         let total: f32 = in_flow
             .iter()
@@ -234,7 +238,8 @@ pub(super) fn layout_flex_children(
         for &(i, child) in &in_flow {
             let laid = &boxes[i].dimensions.content;
             if least_heights[i] > 0.0
-                && super::definite_height(child).is_some()
+                && (super::definite_height(child).is_some()
+                    || super::inline::has_a_ratio_of_its_own(child))
                 && (laid.height < own_heights[i] || is_full && flex_shrink(child) > 0.0)
             {
                 least_heights[i] = own_heights[i].min(super::inline::height_of_its_content(
@@ -473,7 +478,7 @@ pub(super) fn layout_flex_children(
                 && !has_explicit_cross_size(child, direction)
                 && !has_auto
             {
-                stretch_item_to_cross(&mut boxes[i], line_size, direction);
+                stretch_item_to_cross(&mut boxes[i], child, line_size, content_width, direction);
             }
             let main_size = main_axis_outer(&boxes[i], direction);
             let (auto_before, auto_after) = auto_main_margins(child, direction);
@@ -533,10 +538,23 @@ pub(super) fn layout_flex_children(
 }
 
 /// Whether an item of a column shrinks below what is in it by itself: it says
-/// how low it may be, or clips what overflows it (css-flexbox §4.5).
+/// how low it may be, or clips what overflows it (css-flexbox §4.5). So do a
+/// `<textarea>` and a list of options: they scroll, whatever the page says.
 fn has_no_automatic_min_height(node: &StyledNode) -> bool {
-    !matches!(node.value("min-height"), None | Some(Value::Keyword(_)))
+    let scrolls = matches!(&node.node_type, NodeType::Element(element)
+        if element.tag_name == "textarea" || element.tag_name == "select" && is_a_list(element));
+    scrolls
+        || !matches!(node.value("min-height"), None | Some(Value::Keyword(_)))
         || super::min_content::clips(node)
+}
+
+/// Whether a `<select>` shows its options one below another.
+fn is_a_list(select: &ElementData) -> bool {
+    let size = select
+        .attributes
+        .get("size")
+        .and_then(|size| size.trim().parse::<u32>().ok());
+    size.map_or(select.attributes.contains_key("multiple"), |size| size > 1)
 }
 
 /// How much of a column its item `node` takes before it is flexed, within its
@@ -1197,11 +1215,13 @@ fn resolve_limited_flex(
 
 fn stretch_item_to_cross(
     layout_box: &mut LayoutBox,
+    node: &StyledNode,
     container_cross_size: f32,
+    content_width: f32,
     direction: FlexDirection,
 ) {
     // Grow the item's content rect on the cross axis so its outer size matches
-    // the container's cross. Margins/borders/padding stay as declared, so the
+    // the container's cross, within its limits. Margins/borders/padding stay as declared, so the
     // delta lands on content size only. Children that already laid out inside
     // do not move — they stay at their original positions and any gained
     // space appears as background area at the trailing edge, which is the
@@ -1215,9 +1235,16 @@ fn stretch_item_to_cross(
         return;
     }
     let delta = container_cross_size - current_outer_cross;
+    let content = &mut layout_box.dimensions.content;
     match direction {
-        FlexDirection::Row => layout_box.dimensions.content.height += delta,
-        FlexDirection::Column => layout_box.dimensions.content.width += delta,
+        FlexDirection::Row => {
+            let height = clamp_height(node, content.height + delta);
+            content.height = content.height.max(height);
+        }
+        FlexDirection::Column => {
+            let width = clamp_width(node, content.width + delta, content_width);
+            content.width = content.width.max(width);
+        }
     }
 }
 
@@ -1247,6 +1274,7 @@ fn has_explicit_cross_size(node: &StyledNode, direction: FlexDirection) -> bool 
         FlexDirection::Column => "width",
     };
     length_like(node, prop).is_some()
+        || direction == FlexDirection::Column && super::has_content_keyword_width(node)
 }
 
 fn has_auto_cross_margin(node: &StyledNode, direction: FlexDirection) -> bool {

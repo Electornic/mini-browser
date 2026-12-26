@@ -947,7 +947,10 @@ impl NodeBoundary {
         if holds_a_player(node) {
             return Some(room);
         }
-        let base = containing.width.unwrap_or(room);
+        // (As the legacy layout has it: `legacy_width`.)
+        let base = containing
+            .width
+            .unwrap_or_else(|| room + self.horizontal_margins(room));
         let edges = ["padding", "border"].map(|name| edge_sizes(node, name, base));
         let edges = edges.iter().map(|e| e.left + e.right).sum::<f32>();
         // (What is in a player are its sources.)
@@ -1707,8 +1710,9 @@ fn container_width(tree: &TaffyTree<NodeBoundary>, id: NodeId) -> Option<f32> {
 struct Fitted {
     /// Those taffy lays out itself and makes as wide as their content.
     containers: std::collections::HashSet<NodeId>,
-    /// Those that say a percentage of their container's width, or wrap what
-    /// is in them: how tall they are depends on it.
+    /// Those that say a percentage of their container's width, or have one in
+    /// them that taffy doesn't see, or wrap what is in them: how tall they are
+    /// depends on it.
     percents: Vec<NodeId>,
     /// Those with a part that is so much of their width, and how wide they
     /// are where they have room for that ([`widen_to_content`]).
@@ -1898,7 +1902,17 @@ fn widen_to_content(
             BoxSizing::BorderBox => 0.0,
             BoxSizing::ContentBox => side_edges(own),
         };
-        let beside = side_margins(tree, id) + edges;
+        // (Percentage margins are nothing while its container looks for how
+        // wide it is, css-sizing-3 §5.2.1.)
+        let margins = [style.margin.left, style.margin.right].map(|it| it.into_raw());
+        let is_percent = |it: &taffy::CompactLength| it.tag() == taffy::CompactLength::PERCENT_TAG;
+        let share = margins.iter().filter(|it| is_percent(it));
+        let share = share.map(|it| it.value()).sum::<f32>();
+        let margins = match share != 0.0 {
+            true => side_margins(tree, id) - share * container_width(tree, id).unwrap_or_default(),
+            false => side_margins(tree, id),
+        };
+        let beside = margins + edges;
         let max = style.max_size.width.into_raw();
         let wants = match *wants {
             Wants::Px(wants) => wants,
@@ -1924,14 +1938,17 @@ fn widen_to_content(
             }
         };
         let mut width = wants.min(container - beside);
-        let is_share = max.tag() == taffy::CompactLength::PERCENT_TAG;
+        let is_share = max.tag() == taffy::CompactLength::PERCENT_TAG || share != 0.0;
         let mut around = container;
         if is_share {
             // (That counts what is in it without the limit.)
             around = container_width(tree, id)
                 .unwrap_or_default()
                 .max(container.min(wants + beside));
-            width = width.min(max.value() * around);
+            width = width.min(around * (1.0 - share) - beside);
+            if max.tag() == taffy::CompactLength::PERCENT_TAG {
+                width = width.min(max.value() * around);
+            }
         }
         if own.size.width - edges + 0.5 < width {
             style.size.width = Dimension::length(width);
@@ -2294,6 +2311,28 @@ fn is_or_holds_a_player(node: &StyledNode) -> bool {
         if matches!(element.tag_name.as_str(), "video" | "object" | "embed"))
         && (has_percent(node, "width") || has_percent_limits(node))
         || holds_a_player(node)
+}
+
+/// Whether how tall `node` is, or something in it, comes from how wide it is, by
+/// a percentage or a ratio.
+fn is_tall_by_its_width(node: &StyledNode) -> bool {
+    const NAMES: [&str; 11] = [
+        "width",
+        "min-width",
+        "max-width",
+        "margin-left",
+        "margin-right",
+        "margin-top",
+        "margin-bottom",
+        "padding-left",
+        "padding-right",
+        "padding-top",
+        "padding-bottom",
+    ];
+    NAMES.iter().any(|name| has_percent(node, name))
+        || matches!(node.value("aspect-ratio"), Some(Value::Number(_)))
+            && !says_a_length(node, "width")
+        || node.children.iter().any(is_tall_by_its_width)
 }
 
 fn has_a_percent_width_in(node: &StyledNode) -> bool {
@@ -2726,6 +2765,8 @@ fn build_taffy_node(
                         super::reuse::below(node, || build_taffy_node(tree, child, block_flow))
                     })?;
                     let is_fitted_child = IS_FITTED.get() && is_native_block(child);
+                    let is_as_tall_as_wide =
+                        IS_FITTED.get() && !is_fitted_child && is_tall_by_its_width(child);
                     fit_item(tree, node, child, id, children_height)?;
                     // What a percentage makes narrower holds no column wide.
                     if super::grid::is_grid_container(node)
@@ -2957,34 +2998,46 @@ fn build_taffy_node(
                         if is_fitted_child {
                             fitted.containers.insert(id);
                         }
-                        if tree.style(id).is_ok_and(|style| {
-                            says_a_percentage(style) || style.flex_wrap != FlexWrap::NoWrap
-                        }) {
+                        if is_as_tall_as_wide
+                            || tree.style(id).is_ok_and(|style| {
+                                says_a_percentage(style) || style.flex_wrap != FlexWrap::NoWrap
+                            })
+                        {
                             fitted.percents.push(id);
                         }
                     });
                     id
                 }
-                BlockChild::InlineRun(range) => tree
-                    .new_leaf_with_context(
-                        Style {
-                            display: Display::Block,
-                            ..Style::DEFAULT
-                        },
-                        super::reuse::below(node, || {
-                            NodeBoundary::new(
-                                BoundaryContent::InlineRun {
-                                    children: node.children[range].to_vec(),
-                                    line_style: line_style_for(node),
-                                    indent: (index == 0)
-                                        .then(|| node.value("text-indent").cloned())
-                                        .flatten(),
-                                },
-                                false,
-                            )
-                        }),
-                    )
-                    .ok()?,
+                BlockChild::InlineRun(range) => {
+                    let is_as_tall_as_wide = is_fitted
+                        && node.children[range.clone()]
+                            .iter()
+                            .any(is_tall_by_its_width);
+                    let id = tree
+                        .new_leaf_with_context(
+                            Style {
+                                display: Display::Block,
+                                ..Style::DEFAULT
+                            },
+                            super::reuse::below(node, || {
+                                NodeBoundary::new(
+                                    BoundaryContent::InlineRun {
+                                        children: node.children[range].to_vec(),
+                                        line_style: line_style_for(node),
+                                        indent: (index == 0)
+                                            .then(|| node.value("text-indent").cloned())
+                                            .flatten(),
+                                    },
+                                    false,
+                                )
+                            }),
+                        )
+                        .ok()?;
+                    if is_as_tall_as_wide {
+                        FITTED.with_borrow_mut(|fitted| fitted.percents.push(id));
+                    }
+                    id
+                }
             };
             children.push(id);
         }

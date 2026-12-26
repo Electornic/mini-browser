@@ -1620,6 +1620,14 @@ pub(super) fn layout_flex_item_at_width(
     layout_inline_block_node_as(node, x, y, available_width, ItemWidth::Exact(content_width))
 }
 
+/// Whether `node` is no picture and has an `aspect-ratio`: that is no more than
+/// how tall it is where there is room (css-flexbox §4.5).
+pub(super) fn has_a_ratio_of_its_own(node: &StyledNode) -> bool {
+    matches!(node.value("aspect-ratio"), Some(Value::Number(_)))
+        && !is_replaced(node)
+        && !super::min_content::is_player(node)
+}
+
 /// How tall the content of an item of a column is that says its height, at the
 /// `content_width` it has: percentages in it are of no height (css-flexbox
 /// §4.5). Lays it out, unless that happens inside such a measure already: how
@@ -1629,9 +1637,12 @@ pub(super) fn height_of_its_content(
     available_width: f32,
     content_width: f32,
 ) -> f32 {
-    if is_replaced(node) {
-        return super::properties::height_by_its_ratio(node, content_width, available_width)
-            .unwrap_or_else(|| intrinsic_height(node));
+    let is_picture = is_replaced(node);
+    if is_picture || super::min_content::is_player(node) {
+        let height = super::properties::height_by_its_ratio(node, content_width, available_width);
+        if let Some(height) = height.or_else(|| is_picture.then(|| intrinsic_height(node))) {
+            return height;
+        }
     }
     super::reuse::unless_measuring(|| {
         let mode = ItemWidth::ForContentHeight(content_width);
@@ -1732,7 +1743,7 @@ fn layout_inline_block_node_as(
     let own_height = definite_height(node).filter(|_| !measures);
     // A table cell's row sizes it: `aspect-ratio` is for boxes other than
     // internal table boxes (CSS Sizing 4 §5.1 — Codex review on PR #67).
-    let ratio_height = (!super::table::is_table_cell(node))
+    let ratio_height = (!super::table::is_table_cell(node) && !measures)
         .then(|| ratio_content_height(node, content_width, available_width))
         .flatten();
     let cb_height = own_height.or(ratio_height.map(|h| clamp_height(node, h)));
