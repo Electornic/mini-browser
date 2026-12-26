@@ -52,21 +52,24 @@
 
 ## 지금 값
 
-`574a141`(2026-12-26)에서 셌다. **테스트를 뺀 제품 코드**(`crates/*/src`)만이다. 테스트 파일, 파일 안의 `#[cfg(test)]` 항목, 통째로 주석인 줄은 뺐다. 함수 안쪽에 들여 쓴 `#[cfg(test)]` 11곳은 남아 있다. 글자로 센 것이라 어림이다.
+`574a141`(2026-12-26)에서 셌다. **테스트를 뺀 제품 코드**(`crates/*/src`)만이다. 테스트 파일, 파일 안의 `#[cfg(test)]` 항목, 통째로 주석인 줄은 뺐다. 안쪽에 들여 쓴 `#[cfg(test)]` 11곳은 남아 있다. 글자로 센 것이라 어림이고, 한 줄에 둘이 있으면 둘로 센다.
+
+표의 개수는 Rust 만이다. `include_str!` 로 들어가는 내장 JS(`mb-page/src/js/boot/*.js`)도 제품 코드라 점검 대상이고, `fix` 커밋을 셀 때는 넣었다.
 
 | 무엇 | `574a141` | 메모 |
 |---|---:|---|
-| 파일 | 217 | |
-| 줄(빈 줄 포함) | 79,123 | |
+| Rust 파일 | 217 | |
+| Rust 줄(빈 줄 포함) | 79,123 | |
+| 내장 JS | 41개 파일, 11,903줄 | 주석과 빈 줄 포함 |
 | `unsafe` 줄 | 12 | 파일 5개: `mb-dom` `resource.rs`, `mb-page` `js/{canvas,modules,survey_hooks}.rs`, `mb-render` `font_system.rs` |
 | `.unwrap()` | 3 | `eval.rs` 1, `display_list.rs` 2 |
 | `.expect(` | 67 | `mb-page` 43 |
 | `panic!`·`unreachable!`·`todo!`·`unimplemented!` | 3 | |
-| `.clone()` | 878 | `mb-page` 464. 가장 많은 파일은 `js/element.rs` 82 |
+| `.clone()` | 878 | `mb-page` 488. 가장 많은 파일은 `js/element.rs` 83 |
 | `RefCell<` | 108 | 그중 `Rc<RefCell<` 67(`mb-page` 63) |
 | `.borrow_mut()` | 235 | `try_borrow` 는 0 |
 | `thread_local!` | 22 | `mb-render` 16 |
-| `fix` 커밋 하나가 바꾼 제품 파일 | 가운데값 4 | 5.5차 뒤 35개 중 11개가 6개 이상 |
+| `fix` 커밋 하나가 바꾼 제품 파일 | 가운데값 4 | 5.5차 뒤 41개 중 14개가 6개 이상 |
 
 `unsafe` 를 막는 lint 설정은 없다.
 
@@ -78,10 +81,10 @@
 prod() {
   git ls-files 'crates/*/src/*.rs' | grep -vE '/tests/|tests\.rs$' | while read -r f; do
     awk -v f="$f" '
-      skip { if (/^}/) skip = 0; next }
+      skip { if (/^(}|\];|\);)/) skip = 0; next }
       /^#\[cfg\(test\)\]/ { gate = 1; next }
-      gate && /^#\[/ { next }
-      gate { gate = 0; if (!/[;}]$/) skip = 1; next }
+      gate && /^(#\[|[ \t]*\/\/)/ { next }
+      gate { gate = 0; if (!/[;}][ \t]*(\/\/.*)?$/) skip = 1; next }
       /^[ \t]*\/\// { next }
       { print f ":" FNR ":" $0 }' "$f"
   done
@@ -90,6 +93,7 @@ count() { prod | grep -oE "$1" | wc -l; }
 
 prod | cut -d: -f1 | sort -u | wc -l
 prod | wc -l
+git ls-files 'crates/*/src/*.js' | xargs cat | wc -l
 count '\bunsafe\b'
 count '\.unwrap\(\)'
 count '\.expect\('
@@ -101,7 +105,7 @@ count '\.borrow_mut\(\)'
 count '\bthread_local!'
 ```
 
-자리를 보려면 `prod | grep -E '\.expect\('` 처럼 쓴다. 더 정확한 목록은 컴파일러가 준다. 인덱싱은 이쪽으로만 셀 수 있다. 이 저장소에서는 아직 안 돌려 봤다.
+자리를 보려면 `prod | grep -E '\.expect\('` 처럼, 크레이트 하나만 세려면 `prod | grep '^crates/mb-page/' | grep -oE '\.clone\(\)' | wc -l` 처럼 쓴다. 더 정확한 목록은 컴파일러가 준다. 인덱싱은 이쪽으로만 셀 수 있다. 이 저장소에서는 아직 안 돌려 봤다.
 
 ```sh
 cargo clippy --workspace --lib --bins -- -W clippy::unwrap_used -W clippy::expect_used \
@@ -113,7 +117,7 @@ cargo clippy --workspace --lib --bins -- -W clippy::unwrap_used -W clippy::expec
 앞 커밋은 지난 점검의 끝이다. 첫 목록은 고침이 몰린 파일, 둘째는 고침마다 바꾼 제품 파일 수다.
 
 ```sh
-git log --format='@%h %s' --name-only af8abde..574a141 -- 'crates/*/src/*.rs' |
+git log --format='@%h %s' --name-only af8abde..574a141 -- 'crates/*/src/*.rs' 'crates/*/src/*.js' |
   awk '/^@/ { on = /^@[0-9a-f]+ fix/; h = $0; next }
        on && NF && !/\/tests\/|tests\.rs$/ { print h "\t" $0 }' > /tmp/fixes.tsv
 cut -f2 /tmp/fixes.tsv | sort | uniq -c | sort -rn | head
