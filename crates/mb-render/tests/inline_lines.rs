@@ -5357,6 +5357,7 @@ fn an_item_of_a_column_is_as_wide_as_its_content() {
         ("display: flex", 0.0, 300.0),
         ("display: flex; margin: 0 10px", 10.0, 280.0),
         ("max-width: 200px; margin: 0 10px", 50.0, 200.0),
+        ("box-sizing: content-box; padding: 0 10%", 30.0, 240.0),
         (
             "box-sizing: content-box; max-width: 200px; padding: 0 20px",
             50.0,
@@ -5383,7 +5384,7 @@ fn an_item_of_a_column_is_as_wide_as_its_content() {
             200.0,
         ),
     ] {
-        for keyword in ["-webkit-fill-available", "stretch"] {
+        for keyword in ["-webkit-fill-available", "stretch", "-moz-available"] {
             let html = format!(
                 "<div style=\"display: flex; flex-direction: column; width: 300px; align-items: center\"><div id=t style=\"width: {keyword}; {item}\"><p>hi</p></div></div>"
             );
@@ -5400,6 +5401,34 @@ fn an_item_of_a_column_is_as_wide_as_its_content() {
     for layout in both_ways(html, css) {
         // (Its text, without the edges.)
         assert!(rects(&layout, "t")[0].width > 270.0);
+    }
+    // Not as wide as a line that is cut off there.
+    let long = "aa bb cc dd ee ff gg hh ii jj kk ll mm nn oo pp qq rr ss tt uu vv ww";
+    let html = format!(
+        "<div style=\"display: flex; flex-direction: column; align-items: center; width: 300px\"><div id=t style=\"width: stretch; margin: 0 10px\"><p style=\"overflow: hidden; white-space: nowrap\">{long}</p></div></div>"
+    );
+    for layout in both_ways(&html, css) {
+        assert!((rects(&layout, "t")[0].width - 280.0).abs() < 0.5);
+    }
+    // A share of a card in a grid is one of the card as it came out, not of
+    // what that was before it knew its room.
+    for (card, item) in [
+        (
+            "max-width: 200px; display: flex; flex-direction: column",
+            "width: 100%",
+        ),
+        (
+            "max-width: 200px; display: flex; flex-direction: column",
+            "width: 100%; display: flex",
+        ),
+        ("max-width: 400px", "width: 50%; padding: 0"),
+        ("max-width: 400px", "width: 50%; max-width: 100%"),
+    ] {
+        let html = format!(
+            "<div style=\"display: grid; width: 600px\"><div style=\"margin: 0 auto; {card}\"><div id=t style=\"{item}\"><p style=\"padding: 0 5%\">{long}</p></div></div></div>"
+        );
+        let t = rects(&lay_out(&html, css), "t")[0];
+        assert!((t.width - 200.0).abs() < 0.5, "{html}: {t:?}");
     }
     // The limits of a content box are of what is in it, whatever its padding is
     // of; also where it is stretched.

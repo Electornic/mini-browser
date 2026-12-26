@@ -1974,7 +1974,8 @@ fn widen_to_content(
                 width = width.min(max.value() * around);
             }
         }
-        if own.size.width - edges + 0.5 < width {
+        let differs = own.size.width - edges - width;
+        if differs < -0.5 || fills && differs > 0.5 {
             style.size.width = Dimension::length(width);
             if fills {
                 filling.push((id, style));
@@ -2124,17 +2125,21 @@ fn width_of(style: &Style, layout: &taffy::Layout) -> f32 {
 /// knows how wide: a percentage is nothing then and a text that wraps in it
 /// one line, so what follows the box would lie on it. `false` where none is.
 fn fix_fitted_widths(tree: &mut TaffyTree<NodeBoundary>, fitted: &Fitted) -> bool {
-    let has_px = |id: NodeId| {
-        tree.style(id).is_ok_and(|style| {
-            style.size.width.into_raw().tag() == taffy::CompactLength::LENGTH_TAG
-        })
+    let width_tag = |id: NodeId| {
+        tree.style(id)
+            .map(|style| style.size.width.into_raw().tag())
+            .ok()
     };
+    let has_px = |id: NodeId| width_tag(id) == Some(taffy::CompactLength::LENGTH_TAG);
+    // (One that is so much of its container came out as much of what that was
+    // before it had a width. It follows once that has one.)
+    let is_share = |id: NodeId| width_tag(id) == Some(taffy::CompactLength::PERCENT_TAG);
     let mut seen = std::collections::HashSet::new();
     let mut found = Vec::new();
     for id in &fitted.percents {
         let mut above = tree.parent(*id);
         while let Some(id) = above.filter(|id| !has_px(*id) && seen.insert(*id)) {
-            if fitted.containers.contains(&id) {
+            if fitted.containers.contains(&id) && !is_share(id) {
                 found.push(id);
             }
             above = tree.parent(id);
@@ -2149,8 +2154,11 @@ fn fix_fitted_widths(tree: &mut TaffyTree<NodeBoundary>, fitted: &Fitted) -> boo
     };
     let wide = fitted.containers.iter().copied();
     let mut wide: Vec<NodeId> = wide
-        .filter(|id| !has_px(*id) && !seen.contains(id) && sticks_out(*id))
+        .filter(|id| !has_px(*id) && !is_share(*id) && !seen.contains(id) && sticks_out(*id))
         .collect();
+    // (One in another one may fit once that is as wide as it says.)
+    let done: std::collections::HashSet<_> = found.iter().chain(&wide).copied().collect();
+    wide.retain(|id| !is_inside(tree, *id, &done));
     wide.sort_unstable_by_key(|id| u64::from(*id));
     found.extend(wide);
     keep_shares(tree, found.iter().copied(), fitted, false);
@@ -3199,7 +3207,11 @@ fn fill_the_room(
     let has_margins = sides
         .iter()
         .any(|it| !it.is_auto() && it.into_raw().value() != 0.0);
-    if has_margins || content_box_extra(child) > 0.0 {
+    let is_border_box = keyword(child.value("box-sizing")) == Some("border-box");
+    let is_padded = ["padding-left", "padding-right"]
+        .iter()
+        .any(|name| has_percent(child, name));
+    if has_margins || !is_border_box && is_padded || content_box_extra(child) > 0.0 {
         FITTED.with_borrow_mut(|fitted| fitted.wanted.push((id, Wants::Room)));
         return;
     }
