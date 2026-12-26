@@ -135,6 +135,8 @@ impl BrowserState {
         // Its style too: it is laid out behind, and another document may land
         // there.
         self.hovered_node = None;
+        // The first frame back finds it again: the next is to show it.
+        self.pointer.hover_stale = true;
         self.frame_aim = super::frames::Aim::default();
         self.frames.leave_front();
     }

@@ -2,16 +2,18 @@
 // of it, and when. Its document lands, its timers and the answers to its
 // requests come once a second (`Tabs::run_behind` keeps the time), and it is
 // laid out when they changed it: scripts read sizes from the last layout.
+// The documents of its frames load too: it may send forms there.
 //
 // What belongs to being seen waits until it is in front again: input,
 // `requestAnimationFrame`, scroll events, the resize and intersection
-// observers, frames' documents, painting.
+// observers, painting.
 
 use std::rc::Rc;
 use std::time::Duration;
 
 use super::BrowserState;
 use crate::chrome::CHROME_HEIGHT;
+use crate::input::WindowInput;
 use crate::view::DocumentView;
 
 impl BrowserState {
@@ -71,7 +73,9 @@ impl BrowserState {
         self.sync_url_from_js();
         self.absorb_script_images();
         self.poll_added_fonts();
-        self.lay_out_behind(width, height);
+        let view = self.lay_out_behind(width, height);
+        // Its frames before its navigations: those may be for one of them.
+        self.update_frames(&view, &WindowInput::default());
         self.drain_activation_queue();
         self.run_frame_navigations();
     }
@@ -79,9 +83,10 @@ impl BrowserState {
     /// How long until it has something to do, `None`: not before `rang` —
     /// something a page asked for is in, this one's or another's.
     pub(super) fn behind_delay(&self, rang: bool) -> Option<Duration> {
-        let waits =
-            self.pending_images.is_some() || self.js.has_downloads() || self.font_loads.loading();
-        if (rang && waits) || self.js.has_microtasks_left() || self.needs_fonts() {
+        if (rang && self.waits_for_downloads())
+            || self.js.has_microtasks_left()
+            || self.needs_fonts()
+        {
             return Some(Duration::ZERO);
         }
         let deadline = self.js.next_timer_deadline()?;
@@ -97,10 +102,11 @@ impl BrowserState {
     }
 
     /// The layout scripts read sizes from, if anything it depends on moved.
-    fn lay_out_behind(&mut self, width: usize, height: usize) {
+    fn lay_out_behind(&mut self, width: usize, height: usize) -> Rc<DocumentView> {
         let view = self.settled_view(width, height, false);
         self.clamp_scroll(height, view.document_height);
         self.push_scroll_to_js(&view, width, height);
+        view
     }
 
     /// The view with the fonts its text asks for that are here.

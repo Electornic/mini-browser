@@ -4,9 +4,9 @@
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::TcpListener;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use mb_page::input::{TabKey, WindowInput};
@@ -408,4 +408,77 @@ fn nothing_is_hovered_in_a_page_behind() {
         widths.contains("100,100") && !widths.contains("300"),
         "{widths}"
     );
+}
+
+/// A server of `/p` (`page`) and anything else, and what was asked for.
+fn site(page: &'static str) -> (String, Arc<Mutex<Vec<String>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let asked: Arc<Mutex<Vec<String>>> = Arc::default();
+    let log = asked.clone();
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let mut request = [0; 4096];
+            let read = stream.read(&mut request).unwrap_or(0);
+            let request = String::from_utf8_lossy(&request[..read]).into_owned();
+            let path = request.split(' ').nth(1).unwrap_or("").to_string();
+            let body = if path == "/p" {
+                page
+            } else {
+                "<title>other</title>"
+            };
+            log.lock().unwrap().push(path);
+            let head = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close";
+            let _ = write!(
+                stream,
+                "{head}\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            );
+        }
+    });
+    (format!("http://127.0.0.1:{port}/p"), asked)
+}
+
+#[test]
+fn a_page_that_landed_behind_sends_its_forms_to_its_frame() {
+    let (url, asked) = site(
+        "<html><head><title>page</title></head><body>\
+         <iframe name=f src=/f width=300 height=200></iframe>\
+         <form action=/s target=f><input name=n></form><script>\
+         let n = 0; setInterval(() => { if (n < 3) {\
+           document.querySelector('input').value = ++n;\
+           document.querySelector('form').submit() } }, 60)</script></body></html>",
+    );
+    let mut shell = Shell::new("<p>first</p>");
+    shell.go(&url);
+    shell.key(TabKey::New);
+    for _ in 0..8 {
+        std::thread::sleep(Duration::from_millis(50));
+        shell.later(1000);
+    }
+    assert_eq!(
+        *asked.lock().unwrap(),
+        ["/p", "/f", "/s?n=1", "/s?n=2", "/s?n=3"]
+    );
+    assert_eq!(shell.name(), "page");
+}
+
+#[test]
+fn a_page_that_is_back_shows_what_is_under_the_pointer() {
+    let mut shell = Shell::new(
+        "<html><head><style>body, p { margin: 0 } p { height: 50px }\
+         p:hover { background: #f00 }</style></head><body><p>x</p></body></html>",
+    );
+    let hover = |tab_key| WindowInput {
+        mouse_position: Some((20.0, 92.0 + 20.0)),
+        tab_key,
+        ..WindowInput::default()
+    };
+    shell.input(hover(None));
+    assert_ne!(shell.input(hover(None)).next, Some(Duration::ZERO));
+    shell.input(hover(Some(TabKey::New)));
+    // Its first frame finds the element, the next one paints it.
+    let back = shell.input(hover(Some(TabKey::Nth(1))));
+    assert_eq!(back.next, Some(Duration::ZERO));
+    assert_ne!(shell.input(hover(None)).next, Some(Duration::ZERO));
 }
