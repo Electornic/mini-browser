@@ -68,6 +68,8 @@ enum Item<'a> {
         /// Laid out already, at this corner: its height was needed to
         /// find a line beside the floats.
         laid: Option<(LayoutBox, f32, f32)>,
+        /// In an inline that changed (`reuse::under`).
+        under: bool,
     },
     /// Part of a text node: `text` is the line's part of its collapsed
     /// text (`None` = all of it, unchanged — laid out exactly as before).
@@ -502,9 +504,11 @@ impl<'a> Packer<'a> {
         if flows_through(node, self.base) {
             let edges = edges(node, self.base);
             self.push(Item::Open(node, edges), left_edges(&edges));
-            for child in &node.children {
-                self.piece(child);
-            }
+            super::reuse::below(node, || {
+                for child in &node.children {
+                    self.piece(child);
+                }
+            });
             self.push(Item::Close(node), right_edges(&edges));
             return;
         }
@@ -579,6 +583,7 @@ impl<'a> Packer<'a> {
                     wrap_at: self.width,
                     own_line: true,
                     laid,
+                    under: super::reuse::under(),
                 },
                 self.width,
             );
@@ -615,6 +620,7 @@ impl<'a> Packer<'a> {
                 wrap_at: self.base,
                 own_line: false,
                 laid,
+                under: super::reuse::under(),
             },
             w,
         );
@@ -944,6 +950,7 @@ impl<'a> Packer<'a> {
                     wrap_at,
                     own_line: false,
                     laid: None,
+                    under: super::reuse::under(),
                 },
                 w,
             );
@@ -1068,6 +1075,7 @@ impl<'a> Packer<'a> {
                 wrap_at: self.width,
                 own_line: false,
                 laid: Some((laid, x, y)),
+                under: super::reuse::under(),
             },
             outer.width,
         );
@@ -1367,6 +1375,7 @@ impl<'a> PlacedLines<'a> {
                     wrap_at,
                     own_line,
                     laid,
+                    under,
                 } => {
                     let y = placer.y();
                     let child = match laid {
@@ -1377,8 +1386,13 @@ impl<'a> PlacedLines<'a> {
                             }
                             laid
                         }
-                        None if own_line => layout_grid_item(node, placer.x, y, wrap_at),
-                        None => layout_inline_or_inline_block(node, placer.x, y, wrap_at),
+                        None => super::reuse::with_under(under || super::reuse::under(), || {
+                            if own_line {
+                                layout_grid_item(node, placer.x, y, wrap_at)
+                            } else {
+                                layout_inline_or_inline_block(node, placer.x, y, wrap_at)
+                            }
+                        }),
                     };
                     placer.x += outer_rect(&child).width;
                     placer.add(child, vertical_align_shift_dy(node));

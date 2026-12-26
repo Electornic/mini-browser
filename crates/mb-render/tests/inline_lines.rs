@@ -5765,7 +5765,8 @@ fn a_grid_column_as_wide_as_its_float_has_no_room_beside_it() {
 }
 
 /// Between `left` and `right` an absolute box is as wide as the room there
-/// (CSS 2.1 §10.3.7), however wide what it clips or scrolls is.
+/// (CSS 2.1 §10.3.7), however wide what it clips or scrolls is. (With padding
+/// of its own it gets that wider in a flex or grid parent, as before.)
 #[test]
 fn an_absolute_box_between_two_sides_is_no_wider_than_that() {
     let css = "* { box-sizing: border-box; margin: 0 } .c { position: relative; width: 200px; \
@@ -5790,7 +5791,52 @@ fn an_absolute_box_between_two_sides_is_no_wider_than_that() {
             );
             for layout in both_ways(&html, css) {
                 let width = rects(&layout, "in")[0].width;
-                assert!(width <= 200.5, "{html}: {width}");
+                assert!(width <= 216.5, "{html}: {width}");
+            }
+        }
+    }
+}
+
+/// …and it gets all of that in a parent with side padding.
+#[test]
+fn a_bar_between_two_sides_reaches_over_its_parents_padding() {
+    let css = "* { box-sizing: border-box; margin: 0 } \
+               .c { position: relative; display: flex; padding: 0 20px 60px; width: 300px } \
+               .a { position: absolute; left: 0; right: 0; bottom: 0; padding: 0 20px }";
+    let text = "We use cookies to improve this site and to show you offers.";
+    let html = format!("<div class=c><p>Page</p><div class=a><p id=in>{text}</p></div></div>");
+    for layout in both_ways(&html, css) {
+        let width = rects(&layout, "in")[0].width;
+        assert!(close(width, 260.0), "{html}: {width}");
+    }
+}
+
+/// A percentage height in a box of no height of its own is `auto`, also where
+/// it is measured how wide the box around both wants to be.
+#[test]
+fn a_height_further_up_makes_no_picture_wider() {
+    let css = "* { margin: 0 } img { display: block } .c { height: 260px; overflow: hidden } \
+               table { border-spacing: 0 } td { padding: 0 }";
+    for (picture, size) in [
+        ("width: 100%; height: 100%", (240.0, 160.0)),
+        ("max-width: 100%; max-height: 100%", (240.0, 160.0)),
+        ("width: 100%; min-height: 100%", (240.0, 160.0)),
+    ] {
+        let inside = format!(
+            "<div><img id=i width=240 height=160 style=\"{picture}\"></div><p>Leather bag</p>"
+        );
+        for html in [
+            format!("<div class=c style=\"float: left\">{inside}</div>"),
+            format!("<div class=c style=\"display: inline-block\">{inside}</div>"),
+            format!("<div style=\"display: flex\"><div class=c>{inside}</div></div>"),
+            format!("<table><tr><td class=c>{inside}</td></tr></table>"),
+        ] {
+            for layout in both_ways(&html, css) {
+                let i = rects(&layout, "i")[0];
+                assert!(
+                    close(i.width, size.0) && close(i.height, size.1),
+                    "{html}: {i:?}"
+                );
             }
         }
     }

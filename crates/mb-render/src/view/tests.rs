@@ -2158,6 +2158,33 @@ fn a_whole_layout_takes_the_unchanged_sections_from_the_last_frame() {
     }
 }
 
+/// A link, button or label with a new look: the blocks in it, on a line, have
+/// that look too.
+#[test]
+fn a_block_in_a_changed_inline_takes_nothing_from_the_last_frame() {
+    let css = "p { margin: 0 } .flex { display: flex } .grid { display: grid } \
+               .ib { display: inline-block } .big { font-size: 22px } .red { color: red; padding: 4px }";
+    let text = "Meet us on the 12th floor of the Finance Center, and call ahead if you are late";
+    for look in ["big", "red"] {
+        for tag in ["a", "button", "label", "span"] {
+            for display in ["flex", "grid"] {
+                let page = |look: &str| {
+                    format!(
+                        "<body><{tag} class=\"{display} {look}\"><div><p>{text}</p></div></{tag}></body>"
+                    )
+                };
+                reused_steps(&[page(""), page(look), page("")], css);
+            }
+        }
+        let page = |look: &str| {
+            format!(
+                "<body><div><a class=\"{look}\"><span class=ib><div><p>{text}</p></div></span></a></div></body>"
+            )
+        };
+        reused_steps(&[page(""), page(look), page("")], css);
+    }
+}
+
 /// An absolute box that is laid out again in its containing block, after the
 /// walk of what changed: what is in it has the new text and the new styles.
 #[test]

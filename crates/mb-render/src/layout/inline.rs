@@ -351,14 +351,16 @@ fn layout_inline_node(node: &StyledNode, x: f32, y: f32, parent_width: f32) -> L
     let (children, lines_height) = if matches!(&node.node_type, NodeType::Element(element) if element.tag_name != "img")
     {
         let align = inline_align_for(node);
-        layout_inline_sequence_no_wrap(
-            &node.children,
-            content_x,
-            content_y,
-            content_width,
-            parent_width,
-            align,
-        )
+        super::reuse::below(node, || {
+            layout_inline_sequence_no_wrap(
+                &node.children,
+                content_x,
+                content_y,
+                content_width,
+                parent_width,
+                align,
+            )
+        })
     } else {
         (Vec::new(), 0.0)
     };
@@ -999,20 +1001,14 @@ pub(super) fn width_beside_its_edges(node: &StyledNode, available_width: f32) ->
 /// [`inline_block_shrink_to_fit_width`], but no narrower than the longest word
 /// in it (CSS 2.1 §10.3.5): what is left for it is often next to nothing.
 pub(super) fn shrink_to_fit_width(node: &StyledNode, available_width: f32) -> f32 {
-    // Between `left` and `right` there is so much room, whatever is in it
-    // (§10.3.7): it may clip or scroll that.
-    let is_set = |name| length_like(node, name).is_some();
-    if is_out_of_flow(node) && is_set("left") && is_set("right") {
-        let edges: f32 = ["margin", "border", "padding"]
-            .map(|name| edge_sizes(node, name, available_width))
-            .map(|edge| edge.left + edge.right)
-            .iter()
-            .sum();
-        return inline_block_shrink_to_fit_width(node, (available_width - edges).max(0.0));
-    }
     let width = inline_block_shrink_to_fit_width(node, available_width);
-    if width + 0.01 < available_width {
-        // As wide as its content wants to be.
+    // Between `left` and `right` there is so much room, whatever is in it
+    // (§10.3.7): it may clip or scroll that. (How much isn't known here: its
+    // edges are often in its parent's padding.)
+    let is_set = |name| length_like(node, name).is_some();
+    let is_between = || is_out_of_flow(node) && is_set("left") && is_set("right");
+    if width + 0.01 < available_width || is_between() {
+        // As wide as its content wants to be, or gets there.
         width
     } else if is_block_in_line(node) && !has_float(node) && !is_out_of_flow(node) {
         // (A block in there is an item of an `<a>` with `display: flex`: one
@@ -1092,6 +1088,23 @@ fn natural_children_width(node: &StyledNode, available_width: f32) -> f32 {
     with_containing_block_height(height, || {
         children_width_in_its_height(node, available_width)
     })
+}
+
+/// Measures `child`, in a block or on its lines, with no height around it if
+/// what is in it can't see one: an `auto` height hides it from the percentages
+/// there (CSS 2.1 §10.5).
+fn within_its_height<R>(child: &StyledNode, measure: impl FnOnce() -> R) -> R {
+    let hides_it = containing_block_height().is_some()
+        && !matches!(child.node_type, NodeType::Text(_))
+        && !is_splittable_inline(child)
+        && !is_replaced(child)
+        && child.value("aspect-ratio").is_none()
+        && definite_height(child).is_none();
+    if hides_it {
+        with_containing_block_height(None, measure)
+    } else {
+        measure()
+    }
 }
 
 /// [`natural_children_width`] with `node`'s height as its children's
@@ -1198,7 +1211,8 @@ fn children_width_in_its_height(node: &StyledNode, available_width: f32) -> f32 
                 }
                 if has_float(child) {
                     let room = room_with_margins(child, available_width);
-                    let width = inline_total_size(child, room).width.max(0.0);
+                    let size = within_its_height(child, || inline_total_size(child, room));
+                    let width = size.width.max(0.0);
                     floats_width += width;
                     lines.floats += width;
                 } else {
@@ -1209,7 +1223,7 @@ fn children_width_in_its_height(node: &StyledNode, available_width: f32) -> f32 
                     let beside = !super::block::in_parent_flow_context(child)
                         && super::floats::clears(child).is_none();
                     let room = room_with_margins(child, available_width);
-                    let width = block_flow_outer_width(child, room)
+                    let width = within_its_height(child, || block_flow_outer_width(child, room))
                         + if beside { floats_width } else { 0.0 };
                     lines.widest = lines.widest.max(width);
                     floats_width = 0.0;
@@ -1336,7 +1350,8 @@ impl<'a> MeasuredLines<'a> {
             {
                 outer_size(child, parent_width, content_size(child, parent_width, true))
             } else {
-                inline_total_size(child, room_with_margins(child, parent_width))
+                let room = room_with_margins(child, parent_width);
+                within_its_height(child, || inline_total_size(child, room))
             };
             size.width = size.width.min(least.unwrap_or(f32::INFINITY));
             self.take_break();
