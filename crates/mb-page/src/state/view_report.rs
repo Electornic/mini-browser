@@ -306,7 +306,7 @@ impl BrowserState {
         env::var_os("MB_INCREMENTAL_CHECK")?;
         let result = self.check_view_against_whole();
         if let Err(difference) = &result {
-            eprintln!("[mb-incremental] fast view differs from a whole build: {difference}");
+            page_log!("[mb-incremental] fast view differs from a whole build: {difference}");
         }
         Some(result)
     }
@@ -371,7 +371,7 @@ fn compare_views(fast: &DocumentView, whole: &DocumentView) -> Result<(), String
     // 2단계 C1): "the same" and "the same but for rounding" read apart.
     let note = |what: &str, gap: Option<(f64, f64)>| {
         if let Some((gap, at)) = gap {
-            eprintln!(
+            page_log!(
                 "[mb-incremental] {what} the same but for the last bits: up to {gap} at {at}"
             );
         }

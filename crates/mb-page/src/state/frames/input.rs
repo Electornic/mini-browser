@@ -31,6 +31,18 @@ pub(in crate::state) struct Aim {
     pub(in crate::state) keys: Option<NodeId>,
 }
 
+/// Whether `input` is for what is where the pointer or the focus is.
+pub(super) fn is_for_what_shows(input: &WindowInput) -> bool {
+    input.left_mouse_pressed
+        || input.middle_clicked
+        || input.enter_pressed
+        || input.backspace_pressed
+        || input.tab_pressed
+        || input.escape_pressed
+        || !input.typed.is_empty()
+        || !input.ime.is_empty()
+}
+
 impl BrowserState {
     /// A new agent action: its frames may wait `frame_patience` again.
     pub fn renew_frame_patience(&mut self) {
@@ -46,6 +58,67 @@ impl BrowserState {
             }
             page.frame_by_serial(serial)
         })
+    }
+
+    /// The loads that are in land now, this page's and its frames', and not in
+    /// the frame that would have taken them in.
+    pub(in crate::state) fn land(&mut self) {
+        self.sync_fonts();
+        self.poll_pending_navigation();
+        self.land_frames();
+    }
+
+    fn land_frames(&mut self) {
+        // (Nobody waits here.)
+        let agent = std::mem::replace(&mut self.input_from_agent, false);
+        self.receive_frames();
+        self.input_from_agent = agent;
+        let pages = self.frames.by_node.values_mut();
+        for page in pages.filter_map(|frame| frame.page.as_mut()) {
+            page.land_frames();
+        }
+    }
+
+    /// The serials of the documents in the frames the page shows, however deep.
+    pub fn frame_serials(&self) -> BTreeSet<u32> {
+        let shown = self.frames.by_node.values().filter(|frame| frame.shown);
+        shown
+            .filter_map(|frame| Some((frame.serial, frame.page.as_deref()?)))
+            .flat_map(|(serial, page)| page.frame_serials().into_iter().chain([serial]))
+            .collect()
+    }
+
+    /// Those of them at `point` of this window.
+    pub fn frame_serials_at(&self, point: (f32, f32)) -> Vec<u32> {
+        let mut serials = Vec::new();
+        for (&node, frame) in &self.frames.by_node {
+            if let Some(page) = self.shown_frame(node)
+                && let Some(inside) = self.point_in_frame(node, point)
+                && page.has_point(inside)
+            {
+                serials.push(frame.serial);
+                serials.extend(page.frame_serials_at(inside));
+            }
+        }
+        serials
+    }
+
+    /// What the keys go to: the serial of the document (0: this one) and the
+    /// element in it.
+    pub fn focus_at(&self) -> (u32, Option<NodeId>) {
+        let inner = self.focused_frame().and_then(|node| {
+            let frame = self.frames.by_node.get(&node)?;
+            let (serial, focus) = frame.page.as_deref()?.focus_at();
+            Some((if serial == 0 { frame.serial } else { serial }, focus))
+        });
+        inner.unwrap_or((0, self.focused_element()))
+    }
+
+    /// Whether a point of this window (chrome included) is on the page.
+    fn has_point(&self, (x, y): (f32, f32)) -> bool {
+        let (width, height) = self.script_viewport;
+        let y = y - CHROME_HEIGHT;
+        x >= 0.0 && x < width && y >= 0.0 && y < height
     }
 
     /// Whether the page shows the frame with `serial`, and every frame
@@ -115,10 +188,8 @@ impl BrowserState {
             return None;
         }
         let node = hit.filter(|&id| self.takes_input(id))?;
-        let (x, y) = self.point_in_frame(node, point?)?;
-        let (width, height) = self.shown_frame(node)?.script_viewport;
-        let y = y - CHROME_HEIGHT;
-        (x >= 0.0 && x < width && y >= 0.0 && y < height).then_some(node)
+        let point = self.point_in_frame(node, point?)?;
+        self.shown_frame(node)?.has_point(point).then_some(node)
     }
 
     /// The page stopped showing this frame: a press in it is over.
@@ -185,7 +256,7 @@ impl BrowserState {
         let js = js::JsRuntime::with_session(
             self.parsed_document.clone(),
             &self.js_options,
-            self.session.cookies(),
+            self.session.cookies(self.owner),
         );
         js.start_viewport(self.script_viewport.0, self.script_viewport.1);
         js.set_page_css(&self.stylesheet);

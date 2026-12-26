@@ -46,7 +46,7 @@ pub(super) fn push(buffer: &ConsoleBuffer, level: &'static str, text: String) {
 fn sink(buffer: &ConsoleBuffer, level: &'static str) -> impl Fn(String) + 'static {
     let buffer = buffer.clone();
     move |s: String| {
-        eprintln!("[console.{level}] {s}");
+        page_log!("[console.{level}] {s}");
         push(&buffer, level, s);
     }
 }
@@ -68,7 +68,7 @@ fn error_reporter(
             })
         };
         let text = format!("Uncaught in {place}: {line}");
-        eprintln!("[console.error] {text}");
+        page_log!("[console.error] {text}");
         // Round 6 P2: a failed inline dynamic script is reported by its JS
         // caller after its run ended; everything else while it runs (a
         // callback runs under the script that registered it).

@@ -3,8 +3,9 @@
 // scripts do with `window.open`. A page only notes it down here; the tabs do
 // it once the page has run (`tabs.rs` `Tabs::serve`).
 //
-// Only a person's tab has any of this: without tabs (`window` is 0) links
-// for a new tab open in the page itself, as they always did.
+// Only a person's tab has all of this. An agent's page has no window
+// (`window` is 0): links for a new tab open in the page itself, as they always
+// did, except those the person opens there (`opens_for_person`).
 
 use super::frames::{Destination, FrameNavigation};
 use super::policy::{GatedKind, origin_of};
@@ -163,6 +164,15 @@ impl BrowserState {
         if keys && !self.address_bar_focused && !input.focus_address_bar {
             self.js.note_press();
         }
+    }
+
+    /// In an agent's page beside the person's tabs: the person's own click
+    /// (not a script's) is what is being done.
+    pub(super) fn opens_for_person(&self) -> bool {
+        self.owner == TabOwner::Agent
+            && self.session.person_tabs()
+            && self.opening.trusted
+            && !self.input_from_agent
     }
 
     /// `load` for the tab called `name`, or a new one (`self.opening` says

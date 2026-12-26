@@ -45,7 +45,7 @@ fn main() {
         }
     };
 
-    let run = window::run_tabs("mini-browser", 800, 600, |frame, input, wake| {
+    let run = window::run_tabs("mini-browser", 800, 600, true, |frame, input, wake| {
         let mut tabs = all_tabs.borrow_mut();
         if !wake_registered {
             tabs.session().set_wake(wake.as_arc());

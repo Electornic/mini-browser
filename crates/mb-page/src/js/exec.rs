@@ -79,7 +79,7 @@ impl JsRuntime {
     /// script's, instead of nothing.
     fn report_host_call_failure(&self, caught: CaughtMessage) {
         let err = self.script_error(caught);
-        eprintln!("script error: {err}");
+        page_log!("script error: {err}");
         let script = err
             .location
             .as_ref()
@@ -176,7 +176,7 @@ impl JsRuntime {
             Ok(false) => ModuleOutcome::Pending,
             Err(None) => ModuleOutcome::FetchFailed,
             Err(Some(caught)) if caught.message.starts_with(modules::FETCH_FAILED) => {
-                eprintln!("[module] {}", caught.message);
+                page_log!("[module] {}", caught.message);
                 ModuleOutcome::FetchFailed
             }
             Err(Some(caught)) => ModuleOutcome::Threw(self.script_error(caught)),
@@ -280,7 +280,7 @@ impl JsRuntime {
                     }
                     ModuleOutcome::Pending => true,
                     ModuleOutcome::Threw(err) => {
-                        eprintln!("script error: {err}");
+                        page_log!("script error: {err}");
                         self.report_uncaught(&label, &err);
                         true
                     }
@@ -324,7 +324,7 @@ impl JsRuntime {
                     Ok(_) => survey::note_dynamic_completed(),
                     Err(caught) => {
                         let err = self.script_error(caught);
-                        eprintln!("script error: {err}");
+                        page_log!("script error: {err}");
                         self.report_uncaught(&script_label, &err);
                     }
                 }
@@ -449,7 +449,7 @@ impl JsRuntime {
                     progress = true;
                 }
                 Err(err) => {
-                    eprintln!("[jobs] error draining job queue: {err:?}");
+                    page_log!("[jobs] error draining job queue: {err:?}");
                     // A job that ended in an exception nothing could catch
                     // (`MB_JS_STOP_AT_CHECK`): its "Uncaught" line says
                     // where.
@@ -564,7 +564,7 @@ impl JsRuntime {
             // a timer, as when the request ran inside the call.
             if self.arrive_if_due() || self.run_network_tasks() {
                 if iterations > 1024 {
-                    eprintln!("[jobs] gave up draining after {iterations} iterations");
+                    page_log!("[jobs] gave up draining after {iterations} iterations");
                     break;
                 }
                 continue;
@@ -605,7 +605,7 @@ impl JsRuntime {
             // resolve quickly in real workloads, and a runaway loop is a
             // script bug worth surfacing rather than hanging on.
             if iterations > 1024 {
-                eprintln!("[jobs] gave up draining after {iterations} iterations");
+                page_log!("[jobs] gave up draining after {iterations} iterations");
                 break;
             }
         }

@@ -9,14 +9,16 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
+use mb_page::chrome::ChromeExtras;
 use mb_page::chrome::{CHROME_HEIGHT, address_bar_rect};
 use mb_page::input::{ImeEvent, TabKey, WindowInput};
 use mb_page::layout::Rect;
+use mb_page::palette;
 use mb_page::render::DisplayCommand;
 use mb_page::state::{
-    BrowserState, MAX_TABS, Routed, Session, StartOptions, TabOwner, Tabs, start_state,
+    BrowserState, MAX_TABS, Routed, Session, StartOptions, TabOwner, Tabs, agent_tab, start_state,
 };
-use mb_page::tab_strip::{close_rect, new_tab_rect, tab_rect};
+use mb_page::tab_strip::{close_rect, folded_rects, new_tab_rect, tab_rect};
 
 /// A tab of `session` on `url` (or the start page).
 fn tab(session: &Session, url: Option<&str>) -> BrowserState {
@@ -62,6 +64,84 @@ fn serve(body: &'static str) -> (u16, std::sync::mpsc::Sender<()>) {
         }
     });
     (port, release)
+}
+
+#[test]
+fn a_load_can_land_ahead_of_the_frame() {
+    let (port, release) = serve("<p>a</p>");
+    let session = Session::default();
+    let url = format!("http://127.0.0.1:{port}/late");
+    let mut front = tab(&session, None);
+    let bar = WindowInput {
+        focus_address_bar: true,
+        ..WindowInput::default()
+    };
+    let go = WindowInput {
+        typed: url,
+        enter_pressed: true,
+        ..WindowInput::default()
+    };
+    for input in [bar, go] {
+        let _ = front.display_list(800, 600, &input);
+    }
+    let mut tabs = Tabs::new(front, move |session| tab(session, None));
+    assert!(tabs.front().has_pending_navigation());
+    let first = tabs.front().document_generation();
+    release.send(()).unwrap();
+    for _ in 0..500 {
+        tabs.land_front();
+        if tabs.front().document_generation() != first {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!("nothing landed");
+}
+
+#[test]
+fn a_frames_load_can_land_ahead_of_the_frame_too() {
+    // (In the frame it would hold itself: that one is refused.)
+    let (port, release) = serve(
+        "<body style='margin:0'><input style='display:block;box-sizing:border-box;height:50px'>\
+         <iframe style='display:block;border:0' src='/late'></iframe></body>",
+    );
+    let session = Session::default();
+    let front = tab(&session, Some(&format!("http://127.0.0.1:{port}/")));
+    let mut tabs = Tabs::new(front, move |session| tab(session, None));
+    frame(tabs.front_mut());
+    assert!(tabs.front().frame_serials().is_empty());
+    release.send(()).unwrap();
+    // Not under a press, which was for what showed.
+    let at = |y| (20.0, CHROME_HEIGHT + y);
+    let (inside, below) = (at(70.0), at(400.0));
+    let press = WindowInput {
+        mouse_position: Some(inside),
+        left_mouse_pressed: true,
+        ..WindowInput::default()
+    };
+    for _ in 0..30 {
+        let _ = tabs.front_mut().display_list(800, 600, &press);
+        assert!(tabs.front().frame_serials().is_empty());
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(tabs.front().focus_at().0, 0);
+    for _ in 0..500 {
+        tabs.land_front();
+        if !tabs.front().frame_serials().is_empty() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let page = tabs.front_mut();
+    let serials: Vec<u32> = page.frame_serials().into_iter().collect();
+    assert_eq!(serials.len(), 1);
+    assert_eq!(page.frame_serials_at(inside), serials);
+    assert!(page.frame_serials_at(below).is_empty());
+    // Once a press goes in, the keys do.
+    frame(page);
+    let _ = page.display_list(800, 600, &press);
+    let (serial, field) = page.focus_at();
+    assert!(serial == serials[0] && field.is_some());
 }
 
 #[test]
@@ -986,6 +1066,36 @@ fn a_composition_does_not_follow_the_text_elsewhere() {
     let heard = "start,end한,start,end,start,end가".to_string();
     let heard = [heard.as_str(); 3].join(",");
     assert_eq!(run(&mut page, "heard.join()"), format!("\"{heard}\""));
+
+    // Nor to the tab the person goes to, when the agent took the text
+    // elsewhere and the window has yet to hear of it.
+    for go_on in [false, true] {
+        let mut tabs = Tabs::beside_agent(agent_tab(&Session::default()), true, agent_tab);
+        let turn = |tabs: &mut Tabs, mut input: WindowInput| {
+            tabs.route(&mut input, WIDTH);
+            tabs.frame((WIDTH, 600), 0, &input, &mut |_| {})
+        };
+        install(tabs.front_mut(), "<input id=i><input id=j>");
+        run(
+            tabs.front_mut(),
+            "var i = document.getElementById('i'), j = document.getElementById('j'); i.focus()",
+        );
+        turn(&mut tabs, WindowInput::default());
+        tabs.front_mut().address_bar_focused = false;
+        turn(&mut tabs, preedit("한"));
+        assert_eq!(run(tabs.front_mut(), "i.value"), "\"한\"");
+        run(tabs.front_mut(), "j.focus()");
+        frame(tabs.front_mut());
+        let mut new_tab = if go_on {
+            preedit("한글")
+        } else {
+            commit("한")
+        };
+        new_tab.tab_key = Some(TabKey::New);
+        turn(&mut tabs, new_tab);
+        assert!(!tabs.agent_in_front());
+        assert_eq!(tabs.front().address_input, "", "{go_on}");
+    }
 }
 
 /// A load that fails leaves what is being composed in the address bar.
@@ -1036,4 +1146,78 @@ fn a_failed_load_does_not_end_a_composition() {
         std::thread::sleep(Duration::from_millis(5));
     }
     assert_eq!(step(preedit("한")), (false, false, "한".into()));
+}
+
+#[test]
+fn the_agents_tab_has_no_close_button_and_is_not_counted_with_the_persons() {
+    let mut shell = Shell {
+        tabs: Tabs::beside_agent(agent_tab(&Session::default()), false, agent_tab),
+        pointer: None,
+    };
+    shell.show("<p>Work</p>");
+    // Where its `×` would be is the tab itself.
+    let close = middle(close_rect(WIDTH as f32, 1, 0, 0).unwrap());
+    assert!(!shell.click(close).close_window);
+    for _ in 0..MAX_TABS + 2 {
+        shell.key(TabKey::New);
+    }
+    assert_eq!(shell.tabs.count(), MAX_TABS + 1);
+    // The person's close; the last one left is the agent's.
+    for _ in 0..MAX_TABS + 2 {
+        shell.key(TabKey::Last);
+        assert!(!shell.key(TabKey::Close).close_window);
+    }
+    assert_eq!((shell.tabs.count(), shell.tabs.agent_in_front()), (1, true));
+}
+
+#[test]
+fn the_agents_tab_has_its_dot_in_front_and_behind() {
+    let mut tabs = Tabs::beside_agent(agent_tab(&Session::default()), false, agent_tab);
+    let dots = |tabs: &mut Tabs, tab_key| {
+        let mut input = WindowInput {
+            tab_key,
+            ..WindowInput::default()
+        };
+        tabs.route(&mut input, WIDTH);
+        let mut dots = 0;
+        tabs.frame((WIDTH, 600), 0, &input, &mut |scene| {
+            let commands = scene.clone().into_commands();
+            let dot = |c: &&DisplayCommand| {
+                matches!(c, DisplayCommand::RoundedRect(color, r, _)
+                if *color == palette::agent() && r.y < 44.0 && r.width == r.height)
+            };
+            dots = commands.iter().filter(dot).count();
+        });
+        dots
+    };
+    assert_eq!(dots(&mut tabs, None), 1);
+    assert_eq!(dots(&mut tabs, Some(TabKey::New)), 1);
+    assert_eq!(dots(&mut tabs, Some(TabKey::Nth(1))), 1);
+}
+
+#[test]
+fn the_number_of_a_folded_strip_leads_to_the_tab_that_asks() {
+    let mut shell = Shell {
+        tabs: Tabs::beside_agent(agent_tab(&Session::default()), false, agent_tab),
+        pointer: None,
+    };
+    let reserved = 420.0;
+    shell.tabs.set_extras(ChromeExtras {
+        strip_reserved: reserved,
+        ..ChromeExtras::default()
+    });
+    let number = middle(folded_rects(WIDTH as f32, reserved).1);
+    // With one tab it is the `+`.
+    shell.click(number);
+    shell.key(TabKey::New);
+    assert_eq!((shell.tabs.count(), shell.tabs.front_index()), (3, 2));
+    shell.key(TabKey::Nth(2));
+    shell.click(number);
+    assert_eq!(shell.tabs.front_index(), 2, "the next one");
+    shell.key(TabKey::Nth(2));
+    shell.tabs.set_agent_asks(true);
+    shell.click(number);
+    assert!(shell.tabs.agent_in_front());
+    shell.click(number);
+    assert_eq!(shell.tabs.front_index(), 1, "it is there already");
 }

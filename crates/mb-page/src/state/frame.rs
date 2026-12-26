@@ -31,7 +31,13 @@ impl BrowserState {
             .as_ref()
             .is_some_and(|url| url.scheme.eq_ignore_ascii_case("https"));
         let strip = self.tab_strip.clone().map(|mut strip| {
-            strip.tabs[strip.front] = self.tab_label();
+            // (Whose it is only the tabs know.)
+            let front = &mut strip.tabs[strip.front];
+            let mark = front.mark;
+            *front = crate::tab_strip::TabLabel {
+                mark,
+                ..self.tab_label()
+            };
             strip
         });
         let overlay = chrome_commands(ChromeState {
@@ -319,7 +325,7 @@ impl BrowserState {
             .then(|| self.cached_view.as_ref().map(|c| Rc::clone(&c.view)))
             .flatten();
         if std::env::var_os("MB_VIEW_MISS").is_some() {
-            eprintln!(
+            page_log!(
                 "[view-miss] {}",
                 match self.cached_view.as_ref() {
                     None => "no view".to_string(),
@@ -405,7 +411,7 @@ impl BrowserState {
                 self.parsed_document.borrow().live_node_count()
             })
         {
-            eprintln!("{line}");
+            page_log!("{line}");
         }
         match layout_result {
             Ok(view) => {
@@ -472,7 +478,7 @@ impl BrowserState {
                 shared
             }
             Err(build_error) => {
-                eprintln!("{build_error}");
+                page_log!("{build_error}");
                 self.note_view(ViewPath::Whole, Some(cause), None);
                 self.set_status("render failed", crate::palette::Tone::Stop);
                 // Tear down any stale cached view from before the failure
@@ -626,6 +632,12 @@ impl BrowserState {
             });
         }
         next
+    }
+
+    /// A navigation, or something the page or a script of it asked for, is on
+    /// its way; or its `load` waits for one.
+    pub fn is_loading(&self) -> bool {
+        self.pending_navigation.is_some() || self.waits_for_downloads() || self.load_event_pending
     }
 
     /// Something the page asked for is on its way: the wake hook rings when

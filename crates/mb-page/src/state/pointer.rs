@@ -355,7 +355,7 @@ impl BrowserState {
 
         // 6. The middle button: a link opens in a tab behind.
         if input.middle_clicked
-            && self.opens_tabs
+            && (self.opens_tabs || self.session.person_tabs())
             && let Some((clicked, p)) = target.zip(point)
         {
             self.js.note_press();

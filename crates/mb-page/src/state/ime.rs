@@ -208,6 +208,13 @@ impl BrowserState {
         self.typed_with.bar_left = false;
     }
 
+    /// Take what is still of a composition that was left out of `input`, which
+    /// goes to another tab.
+    pub(super) fn drop_late_typing(&mut self, input: &mut WindowInput) {
+        let late = self.typed_with.late_events(&input.ime);
+        input.ime.drain(..late);
+    }
+
     /// The page goes behind another tab: whoever changed it sees to the
     /// input method.
     pub(super) fn forget_typing(&mut self) {
