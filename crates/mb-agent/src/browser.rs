@@ -1569,12 +1569,13 @@ impl AgentBrowser {
         self.nobody_sees = true;
         for tab in tabs.open.iter().filter(|tab| tab.number > 1) {
             let _ = self.select_tab(tab.opener.unwrap_or(1));
+            self.drop_question();
             self.state.0.number_next_agent_tab(tab.number);
             match &tab.url {
                 Some(url) => {
                     let asks = self.open_tab(url).is_err();
-                    // (Not what the page itself asks for once it is there.)
-                    let held = self.held_action().filter(|_| asks);
+                    // (Not what a page asks for by itself.)
+                    let held = self.held_action().filter(|_| asks && self.asks_for_a_tab());
                     if held
                         .is_some_and(|held| held.method == "GET" && held.target.to_string() == *url)
                         && self.last_tab_number() < tab.number
@@ -1722,6 +1723,14 @@ impl AgentBrowser {
     /// The navigation that waits for the person's answer.
     pub fn held_action(&self) -> Option<&GatedAction> {
         self.state.0.agents_page(self.held_tab()?)?.held_action()
+    }
+
+    // What is held is to open or go to another tab.
+    fn asks_for_a_tab(&self) -> bool {
+        let page = self
+            .held_tab()
+            .and_then(|tab| self.state.0.agents_page(tab));
+        page.is_some_and(BrowserState::holds_for_a_tab)
     }
 
     /// The tab in which the person has something to answer or to do.
@@ -2045,16 +2054,22 @@ impl AgentBrowser {
     /// nobody's behalf: what it asks on opening has no call to answer to,
     /// and no agent saw it.
     pub fn open_start_page(&mut self, url: &str) -> Result<(), AgentError> {
-        // (What wasn't sent stays for the next result, which someone sees.)
-        self.nobody_sees = true;
-        let opened = self.navigate(url);
-        self.nobody_sees = false;
+        let opened = self.open_unseen(url);
         self.drop_question();
         self.forget_reported();
         match opened {
             Ok(_) | Err(AgentError::ApprovalPending { .. }) => Ok(()),
             Err(error) => Err(error),
         }
+    }
+
+    /// `navigate` whose result goes to no one: what wasn't sent or was refused
+    /// stays for the next, which someone sees.
+    pub fn open_unseen(&mut self, url: &str) -> Result<Observation, AgentError> {
+        self.nobody_sees = true;
+        let opened = self.navigate(url);
+        self.nobody_sees = false;
+        opened
     }
 
     /// Whether what the person approved last was sent (its frame may have
@@ -2937,7 +2952,9 @@ impl AgentBrowser {
         if !self.windowed && self.tab_count() > 1 {
             let (size, running) = (self.window_size(), self.running());
             let clock = self.state.js.clock_now_ms();
-            self.state.0.run_agents_behind(size, clock, &running);
+            // (With a clock of its own `still_loading` lands them.)
+            let lands = self.clock.is_none();
+            self.state.0.run_agents_behind(size, clock, &running, lands);
             self.follow();
         }
     }

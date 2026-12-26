@@ -580,8 +580,15 @@ impl Tabs {
     }
 
     /// For an agent without a window: its tabs that are not among `running`
-    /// get their turn, by its own clock.
-    pub fn run_agents_behind(&mut self, size: (usize, usize), clock_ms: u64, running: &[u32]) {
+    /// get their turn, by its own clock. `lands`: also what is in for them by
+    /// now, if not [`Self::land_agents`] does that.
+    pub fn run_agents_behind(
+        &mut self,
+        size: (usize, usize),
+        clock_ms: u64,
+        running: &[u32],
+        lands: bool,
+    ) {
         self.clock_ms = clock_ms;
         for tab in &mut self.tabs {
             if std::mem::take(&mut tab.behind.leaves) {
@@ -593,7 +600,7 @@ impl Tabs {
         // (What the clock reads depends on how long the first page took, so not
         // by its seconds.)
         let next = |ran_ms| ran_ms + BEHIND_MS;
-        self.unseen(|tabs| tabs.run_these(rest, size, (None, next), false));
+        self.unseen(|tabs| tabs.run_these(rest, size, (None, next), lands));
     }
 
     /// The gate's decisions about tab `id` of the agent's since the last call,
@@ -718,7 +725,8 @@ impl Tabs {
     /// Whether the agent's tab `id` is one opened empty that waits for the page
     /// that did to send it somewhere, and if so whether it comes up then.
     pub fn agent_awaits(&self, id: u32) -> Option<bool> {
-        let (_, front) = self.tabs[self.agents_place(id)?].awaits?;
+        let tab = &self.tabs[self.agents_place(id)?];
+        let (_, front) = tab.awaits.filter(|_| tab.page.blank)?;
         Some(front)
     }
 
@@ -1543,7 +1551,10 @@ impl Tabs {
             } => {
                 let to = self.with_window(window)?;
                 self.tabs[to].behind.left = true;
+                let blank = self.tabs[to].page.blank;
                 let awaited = self.tabs[to].awaits.take_if(|_| load.is_some());
+                // (It has got a page in another way.)
+                let awaited = awaited.filter(|_| blank);
                 let front = front || awaited.is_some_and(|(_, front)| front);
                 self.note_sent(to);
                 let went = self.on(to, |page| match load {
@@ -1557,7 +1568,8 @@ impl Tabs {
             }
             TabRequest::Focus(window) => {
                 let to = self.with_window(window)?;
-                if let Some((_, front)) = &mut self.tabs[to].awaits {
+                let tab = &mut self.tabs[to];
+                if let Some((_, front)) = tab.awaits.as_mut().filter(|_| tab.page.blank) {
                     // (Once there is something to see.)
                     *front = true;
                     return None;

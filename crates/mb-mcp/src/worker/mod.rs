@@ -552,9 +552,10 @@ impl Worker {
         self.told_closed.extend(closed);
         if shows {
             self.shown.page = Some(document);
-            self.shown.tab = Some(tab);
         }
+        // (A picture does not say which tab it is of.)
         if seen.is_some() {
+            self.shown.tab = Some(tab);
             self.shown.ids = Some(document);
             self.seen = seen;
             self.known_tabs.extend(tabs);
@@ -682,8 +683,17 @@ impl Worker {
     /// Headless: run one request and reply. Nothing ever waits for a
     /// person here (`--approve ask` requires the window).
     pub fn process(&mut self, request: &Request) -> Reply {
-        let context = self.begin_step(request);
+        let reply = self.reply_to(request);
+        self.replied(Seen::of(request, &reply), true);
+        reply
+    }
+
+    fn reply_to(&mut self, request: &Request) -> Reply {
         let elsewhere = self.meant_for_other_tab(request);
+        let context = StepContext {
+            not_run: elsewhere.is_some(),
+            ..self.begin_step(request)
+        };
         let result = self.execute_guarded(request, |browser| match elsewhere {
             Some(tab) => Err(browser.other_tab(tab).into()),
             None => execute(browser, request),
@@ -691,13 +701,18 @@ impl Worker {
         let mut reply = self.conclude(request, result, None);
         self.tell_tab_left(request, &mut reply);
         self.log_step(request, &context, None, &reply);
-        // The caller hands it to the agent.
-        if let Some(seen) = Seen::of(request, &reply) {
-            self.seen = Some(seen);
+        reply
+    }
+
+    // The agent has got the last of these, or nobody has.
+    fn replied(&mut self, seen: Option<Seen>, got: bool) {
+        let refusals = self.browser.told_refusals(|_| true);
+        if !got {
+            self.browser.tell_again(refusals);
+        } else if seen.is_some() {
+            self.seen = seen;
             self.shown.tab = Some(self.browser.tab());
         }
-        self.browser.told_refusals(|_| true);
-        reply
     }
 
     /// Window mode: like `process`, but an action that needs the person
@@ -866,7 +881,8 @@ impl Worker {
             Some(held) if held.request == job.request => {
                 held.reply = Some(job.reply);
                 held.since = now;
-                held.shown = shown;
+                // (It knows more by now, perhaps.)
+                (held.document, held.shown, held.away) = (document, shown, away);
             }
             _ => {
                 self.held = Some(Held {
@@ -897,6 +913,7 @@ impl Worker {
             // (A replay can't do this: as when the person moved.)
             let context = StepContext {
                 person_moved: true,
+                target: None,
                 ..self.begin_step(&job.request)
             };
             let crashed = self.crash_in(tab);
@@ -1129,6 +1146,7 @@ impl Worker {
         let context = StepContext {
             person_moved: step.person_moved || away,
             not_run: came.is_ok(),
+            target: None,
             ..step
         };
         let result = came.and_then(|()| {
@@ -1699,11 +1717,17 @@ impl Worker {
         let person_moved =
             context.person_moved || (!closed && self.person_had_a_hand(&by, context));
         let result = result_record(&mut self.browser, reply);
+        // (The id was one of another page: what has it here may be no password
+        // field. Without a target what was to be typed is not written.)
+        let missed = context.not_run
+            || matches!(reply, Reply::Error(report)
+                if ["stale_element", "page_changed"].contains(&report.code.as_str()));
+        let target = context.target.as_ref().filter(|_| !missed);
         if let Some(log) = &mut self.log {
             log.step(
                 request,
                 StepRecord {
-                    target: context.target.as_ref(),
+                    target,
                     person_moved,
                     not_run: context.not_run,
                     tab: context.tab,
@@ -1819,7 +1843,7 @@ impl Worker {
                 eprintln!("[mb-mcp] engine panicked handling {request:?}; rebuilding");
                 let reopened = self.rebuild(site, |browser| {
                     if let Some(url) = last_url {
-                        let _ = browser.navigate(&url);
+                        let _ = browser.open_unseen(&url);
                     }
                 });
                 self.acts += 1;
@@ -2120,9 +2144,11 @@ pub fn run(options: Options, jobs: Receiver<Job>) {
         if job.reply.is_closed() {
             continue;
         }
-        let reply = worker.process(&job.request);
+        let reply = worker.reply_to(&job.request);
         // The server side may have given up (client cancelled): fine.
-        let _ = job.reply.send(reply);
+        let seen = Seen::of(&job.request, &reply);
+        let got = job.reply.send(reply).is_ok();
+        worker.replied(seen, got);
     }
 }
 

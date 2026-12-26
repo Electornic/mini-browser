@@ -1316,3 +1316,89 @@ fn an_empty_tab_whose_address_was_taken_back_closes() {
     b.click(button(&two)).unwrap();
     assert_eq!(tabs(&b.close_tab(2).unwrap()), "one tab");
 }
+
+#[test]
+fn by_the_real_clock_a_page_lands_behind_too() {
+    let home = "<button onclick=\"window.w = window.open('/a', 'pop')\">Go</button>
+        <button onclick=\"w.location = '/x'\">Send</button><p id=c></p><script>
+        setInterval(() => document.getElementById('c').textContent = document.cookie, 100)
+        </script>";
+    let pages = serve(&[
+        ("/", home),
+        ("/a", "<p>A</p>"),
+        ("/x|100", "<script>document.cookie = 'landed=1'</script>"),
+    ]);
+    let mut b = AgentBrowser::new(AgentConfig {
+        approve: ApproveMode::Auto,
+        clock: mb_agent::ClockMode::System,
+        ..AgentConfig::default()
+    });
+    let seen = b.navigate(&format!("{}/", pages.base)).unwrap();
+    b.click(button(&seen)).unwrap();
+    let seen = b.select_tab(1).unwrap();
+    b.click(find(&seen, Role::Button, "Send")).unwrap();
+    let landed = WaitCondition::Text("landed=1".into());
+    b.wait_for(landed, Duration::from_secs(10)).unwrap();
+}
+
+#[test]
+fn a_replay_opens_the_tabs_whatever_their_opener_asks_for() {
+    let home = |script: &str| {
+        format!(
+            "<a target=_blank href='/a'>A</a><a target=_blank href='/b'>B</a>
+            <a id=l href='$other/o'></a><form id=f method=post action='/beat'></form>
+            <script>{script}</script>"
+        )
+    };
+    let beat = home("setInterval(() => document.getElementById('f').submit(), 60)");
+    let goes = home("setTimeout(() => document.getElementById('l').click(), 100)");
+    for (home, last) in [(&beat, "/b"), (&goes, "/o")] {
+        let pages = serve(&[
+            ("/", home),
+            ("/a", "<p>A</p>"),
+            ("/b", "<p>B</p>"),
+            ("/o", "O"),
+        ]);
+        let other = pages.base.replace("127.0.0.1", "localhost");
+        let site = if last == "/o" { &other } else { &pages.base };
+        let tab = |number: u32, url: String| mb_agent::StartTab {
+            number,
+            url: Some(url),
+            opener: (number > 1).then_some(1),
+            awaits: None,
+        };
+        let was = mb_agent::StartTabs {
+            open: vec![
+                tab(1, format!("{}/", pages.base)),
+                tab(2, format!("{}/a", pages.base)),
+                tab(3, format!("{site}{last}")),
+            ],
+            used: 3,
+            last: 3,
+            order: vec![1, 2, 3],
+        };
+        let mut b = AgentBrowser::new(AgentConfig::default());
+        b.open_start_tabs(&was);
+        assert_eq!(b.start_tabs(), was, "{home}");
+        assert_eq!(pages.asked("POST"), 0);
+        assert_eq!(pages.asked("GET /o"), usize::from(last == "/o"));
+    }
+}
+
+#[test]
+fn an_empty_tab_that_got_a_page_awaits_none() {
+    let home = "<button onclick=\"window.w = window.open('')\">Go</button>
+        <button onclick=\"w.location = '/y'\">Send</button>
+        <button onclick=\"w.focus()\">Focus</button>";
+    let pages = serve(&[("/", home), ("/x", "<p>X</p>"), ("/y", "<p>Y</p>")]);
+    for (press, then) in [("Send", 1), ("Focus", 2)] {
+        let (mut b, seen) = pages.open(ApproveMode::Auto);
+        b.click(button(&seen)).unwrap();
+        b.select_tab(2).unwrap();
+        b.navigate(&format!("{}/x", pages.base)).unwrap();
+        let seen = b.select_tab(1).unwrap();
+        assert_eq!(b.start_tabs().open[1].awaits, None);
+        b.click(find(&seen, Role::Button, press)).unwrap();
+        assert_eq!(b.tab_number(), then, "{press}");
+    }
+}

@@ -581,3 +581,34 @@ fn what_a_call_from_before_the_recording_does_is_not_in_it() {
         window.recorded(&dir);
     }
 }
+
+#[test]
+fn a_password_for_another_page_is_not_in_the_log() {
+    let home =
+        "<p>Home</p><input aria-label=Search><button onclick=\"window.open('/login')\">Go</button>
+        <a href='/login'>Here</a>";
+    let login = "<p>Login</p><input type=password aria-label=Password>";
+    let (base, _) = serve(Box::leak(Box::new([("/", home), ("/login", login)])));
+    for (link, code) in [("Go", "tab_switched"), ("Here", "stale_element")] {
+        let mut window = Window::on(&base);
+        let dir = window.record("password");
+        let mut rx = window.click(link);
+        let said = window.reply(&mut rx);
+        let id = super::told::id_in(&said, "Password");
+        if link == "Go" {
+            window.key(TabKey::Nth(1));
+        } else {
+            window.enter(&format!("{base}/"));
+        }
+        window.frames(50);
+        let said = window.run(Request::Type {
+            id,
+            text: "hunter2".into(),
+            clear: false,
+            submit: false,
+        });
+        assert!(said.starts_with(code), "{said}");
+        let log = window.recorded(&dir);
+        assert!(!log.contains("hunter2"), "{log}");
+    }
+}

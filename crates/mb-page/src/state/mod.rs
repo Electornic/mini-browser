@@ -1534,6 +1534,13 @@ impl BrowserState {
         self.held_navigation.as_ref().map(|held| &held.action)
     }
 
+    /// That is to open or to go to another tab.
+    pub fn holds_for_a_tab(&self) -> bool {
+        self.held_navigation
+            .as_ref()
+            .is_some_and(|held| held.for_tab)
+    }
+
     /// Answer the held action. Approved: the parked request starts now
     /// (still as an agent navigation, so its redirect hops are gated).
     /// Refused: it's dropped and remembered for the session. Either way a
