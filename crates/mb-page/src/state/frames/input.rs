@@ -185,7 +185,7 @@ impl BrowserState {
         let js = js::JsRuntime::with_session(
             self.parsed_document.clone(),
             &self.js_options,
-            self.session.cookies(),
+            self.session.cookies(self.owner),
         );
         js.start_viewport(self.script_viewport.0, self.script_viewport.1);
         js.set_page_css(&self.stylesheet);

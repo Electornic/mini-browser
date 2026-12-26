@@ -93,11 +93,17 @@ impl BrowserState {
     pub(in crate::state) fn destination(&self, target: &str) -> Destination {
         let target = target.trim();
         let named = |name: &str| target.eq_ignore_ascii_case(name);
-        if self.opens_tabs && self.opening.behind {
+        // (The person's own click in an agent's page: a tab of theirs, not of
+        // the agent's.)
+        let theirs = self.opens_for_person();
+        if (self.opens_tabs || theirs) && self.opening.behind {
             return Destination::Tab(String::new());
         }
         if target.is_empty() || named("_self") {
             return Destination::Here;
+        }
+        if theirs && named("_blank") && self.opening.opener != Some(true) {
+            return Destination::Tab(String::new());
         }
         // (A frame can't take a `_word`: those are the keywords'.)
         if !target.starts_with('_')
@@ -362,7 +368,7 @@ impl BrowserState {
         };
         let admitted = self.frames.budget.admit(depth, frame.ticket.as_ref());
         let Some((serial, ticket)) = admitted else {
-            eprintln!("[frame] too many frames or loads: a navigation was dropped");
+            page_log!("[frame] too many frames or loads: a navigation was dropped");
             return false;
         };
         frame.ticket = Some(ticket);

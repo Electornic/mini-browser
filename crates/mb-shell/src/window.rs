@@ -642,9 +642,9 @@ where
 /// `run_with` for a window with tabs: Escape is the page's, the tab
 /// shortcuts come as `WindowInput::tab_key`, and input that arrives while a
 /// slow frame is drawn keeps its order (`PendingInput::split_frame`) — also
-/// a click that began and ended in it. The other windows let such a click
-/// go, as they always did: in mb-mcp's an answer card can come up in that
-/// frame, right where the person clicked the page.
+/// a click that began and ended in it. (What comes up in that frame, right
+/// where the person clicked, gets the click: mb-mcp's answer cards take none
+/// for their first second.) The other windows let such a click go.
 pub fn run_tabs<F>(
     title: &str,
     initial_width: usize,

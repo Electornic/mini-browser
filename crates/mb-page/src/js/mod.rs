@@ -886,12 +886,12 @@ impl JsRuntime {
             let installer: Function<'_> = match ctx.eval(INLINE_HANDLERS_BOOT) {
                 Ok(f) => f,
                 Err(err) => {
-                    eprintln!("[inline handlers] bootstrap failed: {err:?}");
+                    page_log!("[inline handlers] bootstrap failed: {err:?}");
                     return;
                 }
             };
             if let Err(err) = installer.call::<_, ()>((ids, events, bodies, on_window)) {
-                eprintln!("[inline handlers] install failed: {err:?}");
+                page_log!("[inline handlers] install failed: {err:?}");
             }
         });
     }

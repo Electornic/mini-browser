@@ -190,6 +190,7 @@ fn question_card(
         p::person(),
         2.0,
         |c, left, inner, mut y| {
+            let look_now = |look| if ready { look } else { Look::Disabled };
             let (lock, title) = match waiting {
                 Waiting::Approval { action, .. } if action.starts_with("POST") => {
                     (false, "Submit this form?")
@@ -233,7 +234,6 @@ fn question_card(
                         ("Approve", Answer::Approve, Look::Filled(p::done()), left),
                         ("Deny", Answer::Deny, Look::Danger, left + half + 8.0),
                     ];
-                    let look_now = |look| if ready { look } else { Look::Disabled };
                     for (label, answer, look, bx) in row {
                         let rect = Rect {
                             x: bx,
@@ -305,7 +305,7 @@ fn question_card(
                             width: half,
                             height: BUTTON_HEIGHT,
                         };
-                        c.extend(button(rect, label, look));
+                        c.extend(button(rect, label, look_now(look)));
                         buttons.push(Button {
                             rect,
                             action: PanelAction::Answer(answer),
@@ -324,7 +324,7 @@ fn question_card(
 fn turn_card(
     commands: &mut Vec<DisplayCommand>,
     buttons: &mut Vec<Button>,
-    action: &str,
+    (action, ready): (&str, bool),
     x: f32,
     width: f32,
     top: f32,
@@ -337,6 +337,7 @@ fn turn_card(
         p::person(),
         2.0,
         |c, left, inner, mut y| {
+            let look_now = |look| if ready { look } else { Look::Disabled };
             c.push(text("Your turn", left, y, 16.0, p::ink(), true));
             y += line_height(16.0) + 6.0;
             let shown = action.strip_prefix("Navigation to ").unwrap_or(action);
@@ -363,7 +364,7 @@ fn turn_card(
             c.extend(button(
                 rect,
                 "I'm done — hand back to the agent",
-                Look::Filled(p::ink()),
+                look_now(Look::Filled(p::ink())),
             ));
             buttons.push(Button {
                 rect,
@@ -376,7 +377,7 @@ fn turn_card(
                 width: inner,
                 height: 36.0,
             };
-            c.extend(button(rect, "I won't do it", Look::Plain));
+            c.extend(button(rect, "I won't do it", look_now(Look::Plain)));
             buttons.push(Button {
                 rect,
                 action: PanelAction::Answer(Answer::WontDo),
@@ -548,6 +549,66 @@ fn paused_card(
             buttons.push(Button {
                 rect,
                 action: PanelAction::Control(Control::Resume),
+            });
+            y + BUTTON_HEIGHT
+        },
+    )
+}
+
+// The card while the person is in a tab of their own (docs/tabs.md "사람이
+// 다른 탭에 있을 때"): the agent has nothing of it and waits, and the way back.
+fn away_card(
+    commands: &mut Vec<DisplayCommand>,
+    buttons: &mut Vec<Button>,
+    info: &PanelInfo<'_>,
+    x: f32,
+    width: f32,
+    top: f32,
+) -> f32 {
+    let asks = info.waiting.is_some();
+    let held = info.away.as_ref().and_then(Option::as_deref);
+    let border = if asks { p::person_border() } else { p::line() };
+    framed_card(
+        commands,
+        x,
+        width,
+        top,
+        border,
+        1.0,
+        |c, left, inner, mut y| {
+            c.push(text("This tab is yours", left, y, 14.0, p::ink(), true));
+            y += line_height(14.0) + 4.0;
+            let about = "The agent can't see it, or that it is open. It works in its own \
+                         tab, and waits while you are here.";
+            paragraph(c, &mut y, about, left, inner, SMALL, p::muted(), 3);
+            y += 6.0;
+            let state = match (asks, held) {
+                (true, _) => "It needs an answer from you",
+                (false, Some(_)) => "1 call is waiting for you to come back",
+                (false, None) => "No call is waiting.",
+            };
+            let strong = asks || held.is_some();
+            let color = if strong { p::ink() } else { p::muted() };
+            c.push(text(state, left, y, BODY, color, strong));
+            y += line_height(BODY) + 2.0;
+            if let Some(call) = held.filter(|_| !asks) {
+                mono_box(c, &mut y, call, left, inner);
+            }
+            y += 8.0;
+            let rect = Rect {
+                x: left,
+                y,
+                width: inner,
+                height: BUTTON_HEIGHT,
+            };
+            let look = match strong {
+                true => Look::Filled(p::ink()),
+                false => Look::Plain,
+            };
+            c.extend(button(rect, "Go to the agent's tab", look));
+            buttons.push(Button {
+                rect,
+                action: PanelAction::Window(WindowAction::ShowAgentTab),
             });
             y + BUTTON_HEIGHT
         },
@@ -977,6 +1038,7 @@ pub(super) fn panel_timeline(
 }
 
 // The cards, in their order (docs/concept.md "패널·카드"): paused, the
+// person's own tab, the
 // question (approval / password / your turn), the refusal receipt,
 // wait_for, recording, HTTP attach. Shared by the side panel and the
 // narrow window's sheet. Returns the y below the last card.
@@ -991,9 +1053,14 @@ pub(super) fn panel_cards(
     if let Some(held) = &info.paused {
         y = paused_card(commands, buttons, held.as_deref(), left, inner, y) + 14.0;
     }
-    match info.waiting {
+    if info.away.is_some() {
+        y = away_card(commands, buttons, info, left, inner, y) + 14.0;
+    }
+    // (A question is answered over the page it is about.)
+    match info.waiting.filter(|_| info.away.is_none()) {
         Some(Waiting::TakenOver { action, .. }) => {
-            y = turn_card(commands, buttons, action, left, inner, y) + 14.0;
+            let turn = (action.as_str(), info.card_ready);
+            y = turn_card(commands, buttons, turn, left, inner, y) + 14.0;
         }
         Some(waiting) => {
             y = question_card(

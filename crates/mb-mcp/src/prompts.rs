@@ -7,8 +7,8 @@
 // Written in English: it's for the model, not for people.
 
 pub const SERVER_INSTRUCTIONS: &str = "\
-You are controlling mini-browser, a single-page browser built for agents.
-A human may be watching the same page and must approve risky actions.
+You are controlling mini-browser, a browser built for agents. You work in one
+tab. A human may be watching it and must approve risky actions.
 
 Loop: call `observe` (or read the observation returned by your last action),
 pick ONE action, read the new observation, repeat.
@@ -37,9 +37,13 @@ Rules:
    If your client timed out instead, do the same. `paused` means the person
    paused you from the window: nothing was done; call the same tool with
    the same arguments again to wait until they resume (it runs then), or
-   tell the user the browser is paused. Do not retry or look for
-   a workaround after `approval_denied`; report it to the user. The person
-   may also choose to do the step themselves: your call keeps waiting
+   tell the user the browser is paused. `person_away` is the same while the
+   person is in another tab of the window: your tab waits until they are
+   back in it. `page_changed` means your tab is not on the page you last
+   saw, or is on its way to another, so the call was not run: go on from
+   the observation it returns. Do not retry or look for a workaround
+   after `approval_denied`; report it to the user. The person may also
+   choose to do the step themselves: your call keeps waiting
    (`still_waiting` → repeat it, as above) until they hand back, then
    returns `taken_over` with the page as it is now and a `changed:` line
    saying what they changed. The step is done: don't repeat it; continue

@@ -52,8 +52,8 @@ use forms::{build_form_submit_url, encode_form_body, node_id_for_dom_path};
 pub(crate) use forms::{collect_form_data, selected_option_value};
 mod boot;
 pub use boot::{
-    StartOptions, initial_state, initial_state_with, load_initial_state, new_tab, start_page,
-    start_state,
+    StartOptions, agent_tab, empty_tab, initial_state, initial_state_with, load_initial_state,
+    new_tab, start_page, start_state,
 };
 pub use editing::{is_text_field, page_step};
 pub(crate) use scripts::{
@@ -526,7 +526,7 @@ impl BrowserState {
                 link_sheets: HashMap::new(),
                 opener_policy: Default::default(),
             },
-            Session::default(),
+            (Session::default(), TabOwner::default()),
             js::JsOptions::default(),
             DEFAULT_SCRIPT_VIEWPORT,
             None,
@@ -534,12 +534,12 @@ impl BrowserState {
     }
 
     /// A tab of `session` (or a frame of one of its pages) on its first
-    /// document, `page`. `frame`: that document is an `<iframe>`'s
+    /// document, `page`, and whose it is. `frame`: that document is an `<iframe>`'s
     /// (`frames.rs`), which decides whether its scripts run — known before
     /// they would.
     fn first_page(
         page: HistoryEntry,
-        session: Session,
+        (session, owner): (Session, TabOwner),
         js_options: js::JsOptions,
         script_viewport: (f32, f32),
         frame: Option<(frames::Embedding, frames::Frames)>,
@@ -574,7 +574,8 @@ impl BrowserState {
         let js = if embedding.is_some() {
             js::JsRuntime::without_page_api(parsed_document.clone(), &js_options)
         } else {
-            js::JsRuntime::with_session(parsed_document.clone(), &js_options, session.cookies())
+            let cookies = session.cookies(owner);
+            js::JsRuntime::with_session(parsed_document.clone(), &js_options, cookies)
         };
         js.start_viewport(script_viewport.0, script_viewport.1);
         js.set_page_css(&stylesheet);
@@ -624,7 +625,7 @@ impl BrowserState {
             failed_address: None,
             undrawable_names: Vec::new(),
             tab_strip: None,
-            owner: TabOwner::default(),
+            owner,
             scroll_offset: 0.0,
             back_stack: Vec::new(),
             forward_stack: Vec::new(),
@@ -763,7 +764,7 @@ impl BrowserState {
         self.js = js::JsRuntime::with_session(
             self.parsed_document.clone(),
             &self.js_options,
-            self.session.cookies(),
+            self.session.cookies(self.owner),
         );
         self.queued.clear();
         self.waiting_form = None;
@@ -1295,7 +1296,7 @@ impl BrowserState {
                     policy::PolicyDecision::Blocked => "blocked (not an allowed origin)",
                     _ => "held for the person's answer",
                 };
-                eprintln!(
+                page_log!(
                     "[policy] agent action {what}: {}",
                     policy::loggable(&action)
                 );
@@ -1332,7 +1333,7 @@ impl BrowserState {
         if self.unasked.len() >= MAX || self.unasked.contains(&what) {
             return;
         }
-        eprintln!("[policy] agent action dropped (nobody could be asked): {what}");
+        page_log!("[policy] agent action dropped (nobody could be asked): {what}");
         self.unasked.push(what);
     }
 

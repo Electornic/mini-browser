@@ -6,7 +6,7 @@
 - `mb_shell::window::run` 의 콜백은 `Frame` 을 받는다: `frame.width/height` 와 `WindowInput.mouse_position` 은 **논리(CSS px)**, 그리기는 반드시 `frame.present(&commands)` 로 (기기 배율만큼 `scale_display_list` 후 물리 버퍼에 래스터). 물리 크기를 레이아웃에 넘기면 Retina 에서 글자가 반 크기가 되고 에이전트 관찰도 달라진다.
 
 ### winit
-- `mb_shell::window::run` 은 **Escape = 창 종료**다(재생 창만 쓴다). 탭을 쥔 `mb-shell`(`run_tabs`)과 에이전트 세션을 쥔 창(`mb-mcp --window`)은 `run_with(…, escape_quits: false, …)` 로 Escape 를 `WindowInput::escape_pressed` 로 받는다 — 안 그러면 Escape 한 번에 이후 호출이 전부 `browser_closed`.
+- `mb_shell::window::run` 은 **Escape = 창 종료**다(재생 창만 쓴다). 탭을 쥔 창(`mb-shell` 과 `mb-mcp --window`)은 `run_tabs` 로 띄워 Escape 를 `WindowInput::escape_pressed` 로 받는다 — 안 그러면 Escape 한 번에 이후 호출이 전부 `browser_closed`.
 - **페이지를 돌리거나 그리는 일은 `Tabs::frame` 과 `Tabs::run_behind`(뒤 탭) 안에서만 한다**(탭 2b단계). 그 안에서 난 패닉은 그 탭만 오류 페이지로 바꾸고, 밖에서 난 패닉은 창을 닫는다. 그리는 함수는 패닉 뒤에 다시 불릴 수 있다. 엔진에서 `thread_local` 이나 나눠 쓰는 값을 잠깐 바꿀 때는 끝에서 되돌리지 말고 `Drop` 으로 되돌린다.
 - **탭이 있는 창은 프레임을 낸 뒤에 `Tabs::run_behind` 를 부르고, 다음에 깰 때를 `Shown::next` 와 `Tabs::next_behind` 중 이른 쪽으로 정한다**(탭 3단계). 하나라도 빠지면 뒤 탭은 마우스를 움직일 때만 돈다. 프레임 안에서 부르면 뒤 탭의 배치만큼 앞 탭이 늦게 나온다.
 - **탭이 있는 창은 입력을 `Tabs::route` 에 먼저 준다** — `route` 가 떼어 내고 남긴 것을 `Tabs::frame` 에. 앞 탭은 프레임 사이에 바뀌므로 `BrowserState` 를 프레임 너머로 들고 있지 말 것. 새 단축키가 탭을 바꾸면 `App::split_frame` 을 거쳐야 앞에 친 글자가 새 탭에 안 간다. 이 순서 지키기와 탭 단축키는 `window::run_tabs` 의 창에만 있다. `mb-mcp` 의 창(`run_with`)은 느린 프레임 안에 누르고 놓은 클릭을 전처럼 버린다 — 그 프레임 끝에 승인 카드가 누른 자리에 뜰 수 있다. 5단계에서 탭 줄을 열 때는 카드의 1초 막기를 먼저 넣을 것.

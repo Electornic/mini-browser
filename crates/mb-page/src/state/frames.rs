@@ -212,6 +212,11 @@ impl Frames {
         self.budget.loads.set(0);
     }
 
+    pub(super) fn pages_mut(&mut self) -> impl Iterator<Item = &mut BrowserState> {
+        let frames = self.by_node.values_mut();
+        frames.filter_map(|frame| frame.page.as_deref_mut())
+    }
+
     /// The page goes behind another tab (`BrowserState::leave_front`): so
     /// do the frames input reached.
     pub(super) fn leave_front(&mut self) {
@@ -574,7 +579,7 @@ impl BrowserState {
     /// them. A person's frame never waits: it paints on a window's thread.
     fn receive_frames(&mut self) {
         let budget = Rc::clone(&self.frames.budget);
-        let waits = self.input_from_agent;
+        let waits = self.input_from_agent && !self.progressive_load;
         let waiting: Vec<NodeId> = self
             .frames
             .by_node
@@ -638,7 +643,7 @@ impl BrowserState {
                     }
                 }
                 Err(error) => {
-                    eprintln!("[frame] {error}");
+                    page_log!("[frame] {error}");
                     frame.page = None;
                     frame.status = FrameStatus::Failed;
                     frame.ticket = None;
@@ -679,14 +684,13 @@ impl BrowserState {
                 link_sheets: loaded.link_sheets,
                 opener_policy: Default::default(),
             },
-            self.session.clone(),
+            (self.session.clone(), self.owner),
             self.js_options.clone(),
             size,
             Some((embedding, frames)),
         );
         page.address_bar_focused = false;
         page.progressive_load = self.progressive_load;
-        page.owner = self.owner;
         page.opens_tabs = self.opens_tabs;
         page.settle_loaded_images();
         page
@@ -721,7 +725,7 @@ impl BrowserState {
         self.js.set_viewport(width, height);
         if self.js.has_image_downloads() {
             let budget = Rc::clone(&self.frames.budget);
-            let patience = if self.input_from_agent {
+            let patience = if self.input_from_agent && !self.progressive_load {
                 self.frame_patience.saturating_sub(budget.waited.get())
             } else {
                 Duration::ZERO

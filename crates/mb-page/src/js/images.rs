@@ -388,7 +388,7 @@ impl ImageLoads {
                 let text = format!(
                     "more than {MAX_DYNAMIC_IMAGES} image loads in this document; the rest fail"
                 );
-                eprintln!("[console.warn] {text}");
+                page_log!("[console.warn] {text}");
                 console::push(&self.console, "warn", text);
             }
             return false;

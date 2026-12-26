@@ -71,7 +71,7 @@
 - 사람이 일상적으로 쓰는 범용 브라우저 (북마크·확장·동기화·계정)
 - 에이전트가 실제 자격증명·결제정보를 다루는 기능 — 그런 단계는 항상 사람에게 넘긴다
 - 봇 탐지·CAPTCHA 우회
-- 탭 여러 개(사람 창에는 있다 — [tabs.md](tabs.md)), 다른 출처의 iframe(같은 출처는 된다 — [iframe.md](iframe.md)), Shadow DOM, 파일 업로드·다운로드 (→ [범위: 단일 페이지](#범위-단일-페이지))
+- 에이전트가 쓰는 탭 여러 개(사람은 관전 창에서도 제 탭을 연다 — [tabs.md](tabs.md)), 다른 출처의 iframe(같은 출처는 된다 — [iframe.md](iframe.md)), Shadow DOM, 파일 업로드·다운로드 (→ [범위: 단일 페이지](#범위-단일-페이지))
 - 완전한 웹 호환 — 호환성은 "에이전트 데모가 깨지는 순서"대로 메운다
 
 ## 사용 장면
@@ -156,6 +156,8 @@
 | `handoff_pending` | 사람이 비밀번호를 입력 중(넘겨받기 카드)이거나 넘겨받은 단계를 직접 하는 중("Your turn" 카드)인 동안 들어온 다른 호출 |
 | `still_waiting` | park 된 호출이 45초 동안 답을 못 받음 — 카드는 그대로, 묻고 있는 것은 실행 안 됨(이어서 뜬 카드면 앞서 승인한 것은 이미 실행됐고, 답이 그렇게 말한다). **같은 tool·같은 인자로 다시 부르면 이어서 기다린다** |
 | `paused` | 사람이 창의 ⋮ 메뉴로 에이전트를 일시정지함 — 아무것도 실행 안 됨. 호출은 최대 45초 기다렸다가(`still_waiting` 과 같은 시간) 이 코드로 답하고, **같은 tool·같은 인자로 다시 부르면 재개될 때까지 이어서 기다린다**. 재개되면 붙어 있던 호출이 그때의 페이지에서 실행된다 ([⋮ 메뉴](#-메뉴-사람의-조종석)) |
+| `person_away` | 사람이 관전 창의 자기 탭에 가 있음 — 아무것도 실행 안 됨. `paused` 와 같은 길이다: 최대 45초 기다렸다가 이 코드로 답하고, 같은 tool·같은 인자로 다시 부르면 이어서 기다리고, 사람이 돌아오면 실행된다. 문구는 사람이 다른 탭에 있다는 것만 말하고 어느 탭인지는 말하지 않는다 ([탭](tabs.md#사람이-다른-탭에-있을-때)) |
+| `page_changed` | 관전 창에서, 호출이 돌기 전에 에이전트의 페이지가 다른 것으로 바뀜 — 실행하지 않고 지금 관찰을 함께 반환. 사람이 다른 탭에 있는 동안 기다리던 호출이거나, id 가 없는 호출(`press`·`back`·`forward`, id 없는 `scroll`)이 왔을 때 페이지가 에이전트가 마지막으로 본 문서가 아니거나 다음 것이 오는 중이었던 것이다. 본 적 없는 폼에 Enter 가 들어가지 않게 한다. id 가 있는 호출도, 새 페이지의 결과가 아무에게도 가지 못했으면(승인 카드가 `still_waiting` 으로 답한 뒤 사람이 승인한 때) 같다: 앞 페이지의 id 가 여기서는 다른 요소일 수 있다 |
 | `taken_over` | 승인 카드에서 사람이 "I'll do it myself" 를 고르고, 그 단계를 창에서 직접 한 뒤 **넘겨줌**(2026-11-22 D4). 지금 페이지 관찰 + 넘겨받은 순간부터의 `changed:` + trusted note 를 함께 반환 — 단계는 끝났으니 반복하지 말고 그 관찰에서 이어 갈 것 ([넘겨주기](#넘겨주기와-거절-영수증-보드-9)) |
 | `handoff_declined` | 넘겨받기 카드에서 사람이 Cancel |
 | `approval_denied` | 사람이(또는 `--approve deny` 가) 위험 행동을 거절. 넘겨받은 뒤 사람이 "I won't do it" 을 눌러도 이 코드 (+ 관찰) |
@@ -323,7 +325,7 @@ G0 구현 ([mb-agent/src/index.rs](../crates/mb-agent/src/index.rs), [role.rs](.
       - 카드가 떠 있는 동안 페이지가 다른 위험한 이동을 시작하면 **덮지 않고 버린다**. 전에는 나중 것이 보관을 덮어서, 카드는 `POST /signup` 인데 승인하면 다른 요청이 나가고 거절하면 다른 것이 거절 기억에 들어갔다. 카드가 뜨기 전, 같은 호출 안에서 둘이 나면 **나중 것을 묻는다**. 브라우저에서도 나중에 시작한 이동이 앞의 것을 대신하고, 자동 저장 다음에 나오는 제출이 이렇게 물음이 된다. 물을 것 없이 바로 가는 링크나 검색 폼도 마찬가지로 앞의 물음을 거둔다(떠난 페이지의 카드를 띄우지 않는다). 단, 순서보다 급이 먼저다(`FrameAddress::rank`): 페이지가 가는 것 > 새 탭(`_blank`, 없는 이름. 갈 창이 없어 페이지가 대신 간다) > 프레임으로 보내는 것(보내면서 하는 집계. 숨은 프레임은 문서를 안 싣고 페이지가 대신 간다). 그래서 제출이 뒤따르는 광고 창에 밀리지 않고, 누른 새 탭 링크가 집계나 프레임으로 가는 자동 저장에 밀리지 않는다. 거꾸로 페이지로 가는 자동 저장 뒤에 누른 새 탭 링크는 자동 저장에 밀리고, 프레임으로 가는 제출은 뒤따르는 새 탭 링크에 밀리고, 숨은 프레임으로 가는 링크나 검색 폼은 보내면서 하는 집계(물음거리)에 밀린다(누가 누른 것인지 안 가르므로). 새 탭 둘은 서로를 대신하지 않으므로 제출이 링크에 안 밀린다. 또 `submit` 처리기가 부른 이동은 그 제출보다 앞의 것이다(`BrowserState::order`. 처리기가 한 다른 일은 그대로 돈다). 프레임 안에서도 같은 규칙이고, 물을 것 없이 다른 프레임으로 가는 것은 둘 다 둔다. 누가 누른 것인지는 가리지 않는다. 처리기, `await` 뒤, `el.click()` 까지 따라가며 가르는 규칙은 빈틈이 끝없이 나와서 뺐다(리뷰 19·20차). 같은 행동의 다른 이동이 묻지도 않고 거절됐으면 승인한 결과에 `note:` 로 알린다. 물을 것 없이 이미 나간 이동은 뒤의 것이 바꾸지 못한다. 페이지가 가는 중이면 그 뒤의 물음거리는(에이전트의 `navigate` 도) 묻지 않고 버린다. 가는 중인 바로 그 요청을 한 번 더 내는 것만 알리지 않는다. 없어졌거나 다른 문서를 싣는 중인 프레임으로 보내는 것도 묻지 않고, 앞의 물음을 거두지도 않는다. 보관한 뒤에 그 문서나 프레임이 떠났으면 카드를 띄우기 직전에 버린다(`drop_stale_held`). 못 여는 링크(`tel:`, 앱 주소, 틀린 주소)는 프레임 안의 것도 브라우저처럼 페이지를 그대로 두고, 관찰의 `console:` 줄과 상태 문구로만 알린다(페이지가 가는 중이거나 `not sent: …` 가 떠 있으면 문구는 안 덮는다). `javascript:void(0)` 처럼 아무 일도 안 하는 것은 처리기를 단 단추라 말없이 두고, 할 일이 적힌 것은 여기서 안 돌므로 알린다(코드는 안 적는다). 전에는 페이지를 오류 페이지로 바꿔서, 같은 누름에서 나온 제출이 물음도 없이 사라졌다. 묻지 않은 것은 어느 쪽이든 안 보냈다고 알린다.
       - **물을 수 있는 호출이 없을 때도 버린다**(`BrowserState::can_ask`): 호출과 호출 사이의 창 프레임, 화면 찍기, 거절한 뒤, 사람이 넘겨받은 동안, `--start-url` 을 여는 동안. (시작 페이지에서 안 보낸 것은 그 결과를 아무도 못 보므로 다음 결과에 붙인다.) 전에는 카드 없이 보관만 남고 결과는 성공으로 나갔다. 카드가 홀로 뜨는 것은 [탭](tabs.md#승인-카드는-탭에-붙는다)에서 만든다.
       - 버린 이동은 거절이 아니라서 **기억하지 않는다**. 사람에게는 상태 문구 `not sent: …` 로, 에이전트에게는 다음 관찰의 `dialog: not sent "…"` 줄로 알린다. 쿼리에 폼 값이 실릴 수 있어 출처와 경로만 적고, 페이지가 되풀이해도 관찰 하나에 한 번이다. 카드에 떠 있는 바로 그 요청을 페이지가 한 번 더 보내는 것(`onclick` 의 `form.submit()` 과 기본 동작)은 같은 물음이라 알리지 않고, 나중에 나간 주소(승인했거나 사람이 직접 보냄)는 이 줄에서 뺀다.
-      - **승인한 이동이 내려앉은 페이지가 또 위험한 이동을 하면**(자동 제출) 카드가 이어서 뜨고 **같은 호출이 계속 기다린다**(`Waiting::Approval { follow_up: true }`). 새 카드는 방금 누른 Approve 자리에 뜨므로, 그려진 뒤 1초 동안 단추가 흐리고 아무 답도 안 받는다(`FOLLOW_UP_REST`). 두 번 누르기가 못 본 물음의 답이 되지 않게 하려는 것이다. 45초 `still_waiting` 은 새 카드가 떠도 다시 재지 않는다. 호출은 처음부터 기다리고 있었기 때문이다(`Parked.since`). 승인한 것이 나간 뒤 그 호출이 오류로 끝나면(이어서 뜬 카드를 거절함, 넘겨받음, 내려앉은 페이지의 요청이 전에 거절한 것임, 리다이렉트가 막힘) message 가 "앞서 승인한 행동은 실행됐다"고 덧붙인다. 승인한 것을 돌리다 엔진이 패닉하면 "이미 나갔을 수 있다"고 적는다. 에이전트가 통째로 안 된 줄 알고 다시 하지 않게 하려는 것이다.
+      - **승인한 이동이 내려앉은 페이지가 또 위험한 이동을 하면**(자동 제출) 카드가 이어서 뜨고 **같은 호출이 계속 기다린다**(`Waiting::Approval { follow_up: true }`). 새 카드는 방금 누른 Approve 자리에 뜨므로, 그려진 뒤 1초 동안 단추가 흐리고 아무 답도 안 받는다(`CARD_REST`. 5a단계부터는 처음 뜬 카드, 비밀번호 카드, "Your turn" 도 그렇고, 창이 아직 안 그린 카드는 아무 답도 안 받는다. 카드가 사라진 자리의 누름도 1초 동안 페이지에 안 간다). 두 번 누르기가 못 본 물음의 답이 되지 않게 하려는 것이다. 45초 `still_waiting` 은 새 카드가 떠도 다시 재지 않는다. 호출은 처음부터 기다리고 있었기 때문이다(`Parked.since`). 승인한 것이 나간 뒤 그 호출이 오류로 끝나면(이어서 뜬 카드를 거절함, 넘겨받음, 내려앉은 페이지의 요청이 전에 거절한 것임, 리다이렉트가 막힘) message 가 "앞서 승인한 행동은 실행됐다"고 덧붙인다. 승인한 것을 돌리다 엔진이 패닉하면 "이미 나갔을 수 있다"고 적는다. 에이전트가 통째로 안 된 줄 알고 다시 하지 않게 하려는 것이다.
       - **`wait_for` 가 도는 동안** 페이지가 한 것은 그 `wait_for` 의 물음이 된다. 단, 기다리던 것이 그때 이미 있으면 성공으로 끝나고 물음은 버린다(호출이 끝났으니 물을 데가 없다). **답하면 `wait_for` 도 끝난다.** 결과는 기다리던 것이 있느냐로 정한다. 답하는 순간에 있었거나(카드가 떠 있는 동안 떴다) 승인한 이동이 내려앉은 뒤에 있으면 성공이고, 없으면 승인은 `wait_interrupted`, 거절은 `approval_denied` 다. 그 사이 막힌 이동은(승인한 것의 리다이렉트든 내려앉은 페이지가 스스로 한 것이든) 결과를 바꾸지 않고 정해진 문장의 `note: a navigation did not go through meanwhile …` 한 줄로만 알린다(어디로였는지는 페이지가 고른 말이라 안 적는다). 행동에서처럼, 막힌 것이 있으면 물음이 하나 더 있어도 거기서 끝낸다. 넘겨받은 것은 기다리던 것이 떴어도 사람이 한 말 그대로 끝난다("Done" 은 `taken_over`, "I won't do it" 은 `approval_denied`). 넘겨받은 동안 사람이 페이지를 바꿨을 수 있어서, 에이전트가 관찰을 보고 정한다. 승인 뒤 남은 시간을 이어서 기다리지는 않는다. 그러면 시간을 무엇부터 세는지, 도중에 떠나거나 멈추면 무엇을 알리는지, 재생이 언제 끝내는지를 모두 정해야 하는데, 에이전트가 `wait_for` 를 한 번 더 부르면 되는 일이다. 떴다가 답하기 전에 사라진 글이나, 승인한 페이지가 내려앉자마자 또 다른 데로 가면서 잠깐 보인 글은 모른다(`wait_interrupted`). 그 `wait_for` 뒤에 줄 서 있던 호출은 카드가 뜨는 순간 `approval_pending` 을 받는다.
     - **I'll do it myself** → 보관한 요청을 버리고(에이전트 출처로는 절대 실행 안 됨) 카드가 **"Your turn"** 으로 바뀐다. 에이전트의 호출은 **계속 park** 된 채 사람이 창에서 직접 한다(사람 입력은 게이트 밖). 사람이 **I'm done — hand back to the agent** 를 누르면 그 호출이 `taken_over`(지금 관찰 + 넘겨받은 뒤의 `changed:` + note)로, **I won't do it** 이면 `approval_denied` 로 답한다. 자세한 규칙은 [넘겨주기와 거절 영수증](#넘겨주기와-거절-영수증-보드-9). (2026-11-22 전에는 누르는 즉시 `taken_over` 로 끝났다.)
     - 기다리는 동안 들어온 다른 tool 호출은 줄 세우지 않고 `approval_pending`(넘겨받기면 `handoff_pending`) 으로 즉시 거절 — message 에 무슨 카드인지, hint 에 "기다리던 호출을 다시 하라".
@@ -350,8 +352,8 @@ G0 구현 ([mb-agent/src/index.rs](../crates/mb-agent/src/index.rs), [role.rs](.
 
 | 상황 | 처리 |
 |---|---|
-| 탭 여러 개 | 에이전트에게는 없음. 페이지는 항상 1개(사람 창 `mb-shell` 에만 있다 — [tabs.md](tabs.md)) |
-| `target=_blank` 링크 | 같은 페이지에서 이동(사람 창에서는 새 탭 — [tabs.md](tabs.md) 7절). 단 같은 호출에서 페이지가 가는 물음은 못 민다([정책 게이트](#정책-게이트)). 관찰에 `opens_new_tab` 표시는 하지 않음 |
+| 탭 여러 개 | 에이전트에게는 없음. 에이전트의 페이지는 항상 1개다. 관전 창에서 사람은 그 옆에 제 탭을 열 수 있고, 에이전트는 그 탭들을 모른다. 사람이 거기 있는 동안 호출은 기다린다(`person_away`) — [tabs.md](tabs.md) 8절 |
+| `target=_blank` 링크 | 같은 페이지에서 이동(사람 창에서는 새 탭 — [tabs.md](tabs.md) 7절. 관전 창에서 사람이 누르면 사람의 새 탭). 단 같은 호출에서 페이지가 가는 물음은 못 민다([정책 게이트](#정책-게이트)). 관찰에 `opens_new_tab` 표시는 하지 않음 |
 | `window.open` | shim: `null` 반환 + 관찰의 `dialogs` 에 기록. 사람 창에서는 누름 하나에 탭 하나를 연다([tabs.md](tabs.md) 7절) |
 | `alert` / `confirm` / `prompt` | shim (G1): 블로킹 없이 즉시 반환 — `alert` → undefined, `confirm` → **false** (안전한 쪽), `prompt` → null. 호출 내용은 관찰의 `dialogs` 에 기록 (untrusted) |
 | 다운로드 (HTML 이 아닌 응답) | 이동 에러로 처리 (기존 `unexpected content type` 경로) |
@@ -376,7 +378,7 @@ G0 구현 ([mb-agent/src/index.rs](../crates/mb-agent/src/index.rs), [role.rs](.
   - 시안의 단축키(⌘.)·Disconnect·Zoom·About 등은 뺐다 — `mb_shell` 창이 수식키 조합을 아직 페이지 입력으로만 넘기고, 나머지는 기능이 없다.
 - **클릭 라우팅** (`window_mode::route_menu_input`, 순수 함수라 단위 테스트): ⋮ 버튼 클릭 = 열기/닫기. 열린 동안의 클릭은 **페이지·패널에 절대 안 간다**: 항목이면 실행, 메뉴 안 빈 곳이면 무시, 바깥이면 닫기. 메뉴 위에 마우스가 있으면 페이지 hover 도 끈다. ⋮ 클릭 자체도 페이지(`BrowserState`)에 넘기지 않아 `menu (todo)` 상태 문구가 안 뜬다.
 - **열림 유지**: Pause/Resume·Record/Stop 은 명령이라 누르면 닫힌다(Record 가 실패하면 열린 채 "couldn't start" 를 보여 줌). 승인 모드 세그먼트는 컨트롤이라 열린 채로 남아 바뀐 선택을 보여 준다. What the agent sees 는 메뉴를 닫고 뷰어를 연다.
-- **Escape**: 메뉴가 열려 있으면 닫기만 하고 페이지엔 안 간다. 관전 창은 이제 Escape 로 **창이 꺼지지 않는다** — `mb_shell::window::run_with(…, escape_quits: false, …)` 로 Escape 를 `WindowInput::escape_pressed` 로 받는다(재생 창만 그대로 Escape = 종료. `mb-shell` 도 탭이 생긴 뒤로는 안 닫힌다 — [tabs.md](tabs.md)). 에이전트 세션을 쥔 창이 키 하나로 닫혀 이후 호출이 전부 `browser_closed` 가 되던 함정이기도 했다. 메뉴·뷰어가 없을 때 Escape 는 사람의 키 입력으로 페이지에 간다.
+- **Escape**: 메뉴가 열려 있으면 닫기만 하고 페이지엔 안 간다. 관전 창은 이제 Escape 로 **창이 꺼지지 않는다** — `mb_shell::window::run_tabs` 가 Escape 를 `WindowInput::escape_pressed` 로 준다(재생 창만 그대로 Escape = 종료. `mb-shell` 도 탭이 생긴 뒤로는 안 닫힌다 — [tabs.md](tabs.md)). 에이전트 세션을 쥔 창이 키 하나로 닫혀 이후 호출이 전부 `browser_closed` 가 되던 함정이기도 했다. 메뉴·뷰어가 없을 때 Escape 는 사람의 키 입력으로 페이지에 간다.
 - **사람 전용**: 메뉴·패널의 조작은 `overlay::Control`(Pause / Resume / Approve(mode) / StartRecording / StopRecording) → `Worker::{pause, resume, set_approve_mode, start_recording, stop_recording}` 로만 간다. 뷰어 조작은 `overlay::WindowAction` — 창 안에서 끝나고 worker 에도 안 간다. `worker::Request` 에 대응하는 변형이 없고 MCP tool 11개 중 어느 것도 여기에 닿지 않는다 — 에이전트가 스스로 일시정지를 풀거나 승인 모드를 Allow 로 바꾸는 경로가 구조적으로 없다. 조작마다 stderr 에 한 줄(`[mb-mcp] the person paused the agent` 등).
 
 ### 일시정지
@@ -403,6 +405,7 @@ G0 구현 ([mb-agent/src/index.rs](../crates/mb-agent/src/index.rs), [role.rs](.
   - 페이지는 사람이 평소대로 쓴다(사람 입력은 게이트 밖).
 - **세션 로그**: `paused` 는 기다림 응답이라 기록하지 않는다. 재개 후 실행된 호출은 평소처럼 한 줄 — 그 사이 사람이 문서를 바꿨으면 `person_moved: true` 라 재생은 그 단계에서 멈춘다(기록에 없는 사람 행동은 지어내지 않는다는 기존 규칙).
 - headless 에는 메뉴가 없으므로 일시정지도 없다.
+- **사람이 관전 창의 자기 탭에 가 있을 때도 같은 길을 쓴다**(`Worker::follow_tabs`, 코드는 `person_away`). 다른 점 셋: 알약은 "Your tab", 카드는 "This tab is yours"(기다리는 호출과 **Go to the agent's tab** 단추)이고, 승인·넘겨받기 카드는 에이전트 탭 위에만 뜨며(탭의 점이 주황), 그사이 에이전트의 문서가 바뀌었으면 돌리지 않고 `page_changed` 로 답한다 ([탭](tabs.md#사람이-다른-탭에-있을-때)).
 
 ### 런타임 승인 모드
 
@@ -545,10 +548,11 @@ G0 구현 ([mb-agent/src/index.rs](../crates/mb-agent/src/index.rs), [role.rs](.
 - **언제**: 창 폭 **900px 미만**(`overlay::NARROW_BELOW`). 전엔 740px 미만에서 패널을 그냥 뺐다(질문 카드를 볼 곳이 없어 ⋮ 메뉴만) — 이제 그 자리에 바·시트가 있다. 900 이상은 지금까지와 같다(페이지 = 창 − 340, 오른쪽 패널).
   - `--viewport W×H` 는 계속 **페이지 영역** 크기다: 창 폭 = `overlay::window_width_for(W)` = W + 340 이 900 이상이면 그것, 아니면 W 그대로(패널이 없으니). `--viewport 400x720` → 400×816 창.
 - **바는 탭 줄 안에** (시안과 다른 자리 — 결정): 시안은 툴바 **아래**에 40px 줄을 둔다. 그대로 하면 둘 중 하나다 — (a) 크롬을 40px 키운다: `CHROME_HEIGHT` 가 에이전트 클릭 좌표·스크린샷 자르기·창 크기와 묶여 있어 창 종류마다 다르면 안 된다(AGENTS.md 함정). (b) 페이지 맨 위 40px 위에 겹쳐 그린다: 좌표는 그대로지만 **에이전트는 보는데 사람은 못 보는** 띠가 생긴다(원칙 1 "에이전트가 보는 것을 사람도 본다" 위반, 대상 테두리가 그 밑에 숨을 수 있음). 그래서 **탭 줄 오른쪽 빈자리**(상태 문구 "loaded" 가 있던 곳)에 바를 둔다 — 크롬 높이 그대로, 페이지는 한 픽셀도 안 가려지고 안 움직인다.
-  - 크롬 쪽 장치: `ChromeExtras::strip_reserved`(임베더가 탭 줄 오른쪽에 쓸 폭) → `chrome::strip_slot_rect`(높이 32, 탭 줄 세로 가운데), 탭은 `chrome::tab_width` 로 줄어든다(최소 96, 바 옆에 120 이상 남김 — `overlay::bar_reserved`, 바 최대 420). 그 폭을 잡으면 상태 문구는 안 그린다(로딩 상태는 주소창·페이지로 보임).
+  - 크롬 쪽 장치: `ChromeExtras::strip_reserved`(임베더가 탭 줄 오른쪽에 쓸 폭) → `chrome::strip_slot_rect`(높이 32, 탭 줄 세로 가운데), 탭은 `chrome::tab_width` 로 줄어든다(최소 96, 바 옆에 120 이상 남김 — `overlay::bar_reserved`, 바 최대 420). 탭이 둘부터는 앞 탭 하나와 탭 수 단추만 둔다(`tab_strip::folded_rects`, 탭이 하나면 `+`). 누르면 답할 것이 있는 에이전트 탭으로, 없으면 다음 탭으로 간다. 그 폭을 잡으면 상태 문구는 안 그린다(로딩 상태는 주소창·페이지로 보임).
   - 툴바의 알약(에이전트·REC)도 좁은 창에선 뺀다(`accessory_width` 0) — 바가 같은 말을 하고, 400px 창에서 알약 170px 이 주소창을 50px 로 만든다. 시안의 좁은 툴바도 주소창 + ⋮ 뿐.
 - **바가 하는 말** (`overlay::agent_bar`, 한 줄, 점 + **굵은 말** · 나머지 + 꺾쇠):
   - 질문: **Needs you** · 1 approval / a password (주황 tint·border·점), 넘겨받은 단계: **Your turn** · hand back when done, 일시정지: **Paused** · you have the wheel.
+  - 사람이 자기 탭에 있을 때: **Your tab** · the agent can't see it, 기다리는 호출이 있으면 **Agent waiting** · for you to come back, 답할 카드가 있으면 **Needs you** · in the agent's tab.
   - 평소: **Agent** · ask · N actions (· waiting) (파랑 tint), `--http` 로 아무도 안 붙었으면 **No agent attached** (회색).
   - 기록 중이면 끝에 · REC mm:ss. 넘치면 뒤를 `…` 로 자름.
   - 시안 문구 "Claude Code needs you" 는 클라이언트 이름(`clientInfo`)을 안 들고 있어 "Needs you" — 좁은 바에 들어가게 짧게.
@@ -556,6 +560,7 @@ G0 구현 ([mb-agent/src/index.rs](../crates/mb-agent/src/index.rs), [role.rs](.
 - **시트** (`overlay::sheet`): 창 아래에서 올라오는 패널. 내용 = 패널과 **같은 카드**(일시정지 → 질문 → 거절 영수증 → wait_for → 기록 → HTTP 붙기, `panel_cards` 를 패널과 공유) + "Agent actions" 최근 4줄(`panel_timeline` 공유). 패널 머리말(누가 운전하나·정책 칩)은 바가 대신하므로 뺐다.
   - 높이 = 내용만큼, 최대 페이지 영역의 85%. 카드가 위라 넘쳐도 잘리는 건 아래(오래된 타임라인)다. 위 모서리 둥글게, 질문이 있으면 위 테두리 2px 주황(시안), 아니면 frame 회색. 손잡이(36×4) 줄을 누르면 접힌다.
   - **질문이 오면 저절로 열린다** — 질문(승인·비밀번호·Your turn) 또는 일시정지가 **새로 생기는 순간 한 번**(`SheetState.asked` 로 앞 프레임과 비교). 사람이 접으면 그 질문 동안은 접힌 채(바가 주황으로 남아 있음) — 매 프레임 다시 열면 페이지를 볼 수가 없다. 다음 질문에 다시 열린다.
+  - 사람이 자기 탭으로 가면 질문 때문에 열린 시트는 접히고(바만 말한다), 에이전트 탭으로 돌아오면 질문과 같이 다시 열린다.
   - **입력**: 바·열린 시트 위의 클릭·hover·휠은 패널 것(`window_mode::route_panel_input`, 순수 함수 — 넓은 창의 오른쪽 패널과 같은 규칙, 판정 영역만 `Composed.owned` 로 일반화). 시트 밖은 페이지 것 — 시트는 모달이 아니다(사람이 페이지를 보며 답할 수 있게). Escape 는 열린 시트를 접는다(메뉴·대화상자가 먼저 먹지 않았을 때).
   - 시트는 페이지 아래쪽을 가린다 — 페이지는 움직이지 않으므로 에이전트 좌표는 그대로이고, 사람이 접으면 다 보인다. 시안과 같은 선택(질문이 있을 땐 답이 먼저).
 - **ID 배지·대상 테두리는 페이지에 그대로**: 배지 자리(`place_badges`)는 페이지 영역 기준 그대로. 시트·메뉴·대화상자는 그 위에 그린다.
@@ -621,8 +626,8 @@ G0 구현 ([mb-agent/src/index.rs](../crates/mb-agent/src/index.rs), [role.rs](.
 - **탭 줄 44 + 흰 툴바 52 = `CHROME_HEIGHT` 96** (이전 42 + 60 = 102). 이 상수는 에이전트 클릭 좌표·스크린샷 자르기·창 크기(= viewport + chrome)와 묶여 있지만 **에이전트의 페이지 viewport 와는 독립**이라 상수만 바뀐다 — 관찰·골든은 그대로.
 - 버튼 36×36 r8(호버 = panel 색), 뒤로/앞으로 쉐브론은 16px 아이콘 비율로 다시, 비활성은 `#A3A8B3`. 주소창 r10, 쉴 때 panel 회색 우물 + line 테두리, 편집 중엔 흰 바탕 + muted 테두리(파랑은 에이전트 색이라 포커스 링에 쓰지 않음). URL 은 mono 14.
 - **스킴 칩**: 쉬는 동안 `http://` 같은 비 https 주소는 왼쪽 칩("http")과 나머지 주소로 나눠 보인다(`split_scheme`). https 는 자물쇠 + 호스트부터. 편집 중엔 원문 그대로(캐럿·선택 측정이 원문 기준).
-- **탭**: 240×34 흰 탭이 줄 아래 끝에 붙는다. 제목이 넘치면 말줄임. ×·+ 는 그리지 않는다 — 탭이 하나라 눌러도 아무 일이 없는 컨트롤이 된다.
-- **`ChromeExtras`** (`BrowserState::chrome_extras`): 임베더가 기본 크롬에 더하는 것 — `accessory_width`(주소창과 ⋮ 사이 알약 자리, `address_bar_rect_with`/`accessory_rect`, 주소창 클릭 hit-test 도 같은 폭으로), `tab_marker`(탭 제목 앞 8px 점), `menu_open`(⋮ 눌림 = line 색 바탕). `mb-shell` 은 기본값 = **보드 6 의 평범한 브라우저**(알약·점 없음). 시안 보드 6 의 "No agent" 알약과 "Let an agent attach…" 카드는 `mb-shell` 에 붙을 에이전트가 없어 빼었다.
+- **탭**: 240×34 흰 탭이 줄 아래 끝에 붙는다. 제목이 넘치면 말줄임. ×·+ 는 탭이 여럿이 된 뒤(탭 2단계, 관전 창은 5a단계)부터 그린다. 에이전트의 탭에는 × 가 없다([탭](tabs.md)).
+- **`ChromeExtras`** (`BrowserState::chrome_extras`): 임베더가 기본 크롬에 더하는 것 — `accessory_width`(주소창과 ⋮ 사이 알약 자리, `address_bar_rect_with`/`accessory_rect`, 주소창 클릭 hit-test 도 같은 폭으로), `menu_open`(⋮ 눌림 = line 색 바탕). `mb-shell` 은 기본값 = **보드 6 의 평범한 브라우저**(알약·점 없음). 시안 보드 6 의 "No agent" 알약과 "Let an agent attach…" 카드는 `mb-shell` 에 붙을 에이전트가 없어 빼었다.
 - **상태 문구**: 시안의 아래쪽 상태 바 대신 **탭 줄 오른쪽 끝**(12px). 아래쪽 바는 페이지 높이를 줄여서 에이전트 viewport·스크린샷 자르기·스크롤 계산을 같이 바꿔야 한다(그리고 바가 페이지를 덮으면 에이전트가 보는 것과 사람이 보는 것이 달라짐). 같은 이유로 보드 2 의 파란 "에이전트가 이 탭을 운전 중" 줄도 두지 않는다 — 그 정보는 알약과 패널에 있다.
 
 ### 알약 (보드 2·6·7) — `overlay::Pill`
@@ -636,7 +641,7 @@ G0 구현 ([mb-agent/src/index.rs](../crates/mb-agent/src/index.rs), [role.rs](.
 | `Recording(secs)` | 세션 로그를 쓰는 중 (D3) — 에이전트 알약 **옆에 하나 더** | stop tint + border, 빨간 점, "REC 02:41" |
 
 - HTTP 서버가 세션 연결을 알려 주지 않아서 **"첫 호출이 오면 붙은 것"** 으로 본다(`window_mode::agent_pill`, 패널 머리말 `PanelInfo::no_agent_yet` 도 같은 기준). 연결만 하고 아무것도 안 부른 클라이언트는 "No agent" 로 보인다 — 실제 해는 없다.
-- 알약 폭은 프레임마다 글자 폭으로 재서 `chrome_extras.accessory_width` 에 넣고, 크롬이 그만큼 주소창을 줄인다. 에이전트 창은 탭에 파란 점(아무도 없으면 없음).
+- 알약 폭은 프레임마다 글자 폭으로 재서 `chrome_extras.accessory_width` 에 넣고, 크롬이 그만큼 주소창을 줄인다. 관전 창은 에이전트의 탭에 파란 점(누가 붙었는지와 상관없이 늘, 물을 것이 있으면 주황).
 
 ### 패널·카드 (보드 3·4·7·9) — `overlay::panel`
 
@@ -930,8 +935,8 @@ LLM 은 틀린다 — 이건 감안한다. 목표는 "안 틀리게"가 아니�
 ### 서버 instructions 초안 (G2)
 
 ```text
-You are controlling mini-browser, a single-page browser built for agents.
-A human may be watching the same page and must approve risky actions.
+You are controlling mini-browser, a browser built for agents. You work in one
+tab. A human may be watching it and must approve risky actions.
 
 Loop: call `observe` (or read the observation returned by your last action),
 pick ONE action, read the new observation, repeat.
@@ -1104,7 +1109,7 @@ stdio, headless                          stdio, --window (macOS: winit 은 메�
 - **stdin EOF / 클라이언트 종료** → 진행 중 명령 취소, 로그 flush, 창 닫고 종료.
 - **사람이 창을 닫음 (`--window`)** → 브라우저 종료로 간주. 이후 tool 호출은 `browser_closed`, 클라이언트 연결이 끊기면 프로세스 종료.
 - **settle 타임아웃** → 5초 후 그 시점 상태로 응답, `settled: false`.
-- **엔진 패닉** → 명령 실행을 `catch_unwind` 로 감싼다. 패닉이 잡히면 **그 `BrowserState` 는 버리고**(불변식이 깨졌을 수 있음) 새로 만든 뒤 마지막 URL 을 다시 로드하고, 해당 명령은 `engine_crashed` 로 응답한다. 패닉이 QuickJS(C) 콜백 경계를 넘으면 unwind 할 수 없어 프로세스가 abort 될 수 있다 — 그 경우 클라이언트는 연결 끊김을 보고, Claude Code 가 서버를 다시 띄운다. (현재 workspace 는 `panic = "unwind"` 기본값. `panic = "abort"` 로 바꾸지 말 것.) 다시 여는 것도 `catch_unwind` 안이다 — 그 페이지가 엔진을 또 패닉시키면 빈 브라우저로 남는다(`Worker::rebuild`). 크기는 `--viewport` 가 아니라 지금 창의 크기다 — 그 크기에서만 나는 패닉이 다음 프레임(안 잡음)으로 넘어가지 않게.
+- **엔진 패닉**(관전 창에서 사람의 프레임이 낸 것은 [그 탭만](tabs.md#2b단계--패닉이-나도-그-탭만) 오류 페이지로 바뀌고, 에이전트 탭이면 다음 호출이 `engine_crashed` 를 받는다) → 명령 실행을 `catch_unwind` 로 감싼다. 패닉이 잡히면 **그 `BrowserState` 는 버리고**(불변식이 깨졌을 수 있음) 새로 만든 뒤 마지막 URL 을 다시 로드하고, 해당 명령은 `engine_crashed` 로 응답한다. 패닉이 QuickJS(C) 콜백 경계를 넘으면 unwind 할 수 없어 프로세스가 abort 될 수 있다 — 그 경우 클라이언트는 연결 끊김을 보고, Claude Code 가 서버를 다시 띄운다. (현재 workspace 는 `panic = "unwind"` 기본값. `panic = "abort"` 로 바꾸지 말 것.) 다시 여는 것도 `catch_unwind` 안이다 — 그 페이지가 엔진을 또 패닉시키면 빈 브라우저로 남는다(`Worker::rebuild`). 크기는 `--viewport` 가 아니라 지금 창의 크기다 — 그 크기에서만 나는 패닉이 다음 프레임(안 잡음)으로 넘어가지 않게.
 
 ### stdout 규칙 (중요)
 

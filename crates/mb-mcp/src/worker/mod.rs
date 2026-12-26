@@ -134,6 +134,12 @@ pub enum Reply {
     Error(ErrorReport),
 }
 
+impl Reply {
+    fn is_crash(&self) -> bool {
+        matches!(self, Reply::Error(report) if report.code == "engine_crashed")
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct ErrorReport {
     pub code: String,
@@ -201,11 +207,11 @@ const TIMELINE_LEN: usize = 50;
 /// password.
 const PARK_REPLY_AFTER: Duration = Duration::from_secs(45);
 
-/// How long a follow-up card is up before its buttons take a press: a double
-/// click on Approve, or a press made before the new card was painted, must not
-/// answer a question the person hasn't read — which one comes, and when, is
-/// the page's choice.
-const FOLLOW_UP_REST: Duration = Duration::from_secs(1);
+/// How long a card is up before its buttons take a press: a double click on
+/// Approve, or a press made before the card was painted, must not answer a
+/// question the person hasn't read — which one comes, and when, is the page's
+/// choice.
+const CARD_REST: Duration = Duration::from_secs(1);
 
 /// The browser plus everything that survives across requests: repeat
 /// tracking, the timeline, and how to rebuild after a panic. Both the
@@ -222,7 +228,7 @@ pub struct Worker {
     deferred: VecDeque<Job>,
     // The person answered while no call was attached: the reply waits for
     // the agent's next identical call.
-    unclaimed: Option<(Request, Reply)>,
+    unclaimed: Option<Unclaimed>,
     // How long a call stays parked before it returns `still_waiting`.
     park_reply_after: Duration,
     // `--log`: one line per finished call (G5a). Also started / stopped
@@ -239,12 +245,23 @@ pub struct Worker {
     // What the agent last received: the two observation blocks of its
     // latest result that carried them ("What the agent sees").
     seen: Option<Seen>,
+    // The document of the last result the agent got that shows one: not what
+    // waits in `unclaimed`, or went to a client that had given up.
+    shown: Option<u64>,
+    // The same for a result with ids in it (a picture has none).
+    ids_shown: Option<u64>,
     // The person paused the agent from the window's ⋮ menu: no agent call
     // runs until they resume. The one call holding meanwhile (parked like
     // an approval: `paused` after `park_reply_after`, re-attach by
     // repeating it).
     paused: bool,
+    // The person is in a tab of their own (`follow_tabs`): the same.
+    away: bool,
+    // A window paints the cards: one that isn't painted yet takes no press.
+    windowed: bool,
     held: Option<Held>,
+    // The engine panicked in the agent's page while no call ran.
+    crashed: bool,
     // The receipt the last refusal card left (Deny, or "I won't do it"
     // after taking a step over): what was refused, with "Forget this
     // refusal". Until forgotten or replaced by the next one.
@@ -262,12 +279,26 @@ pub struct Refusal {
     gated: GatedAction,
 }
 
-/// An agent call that arrived while the agent was paused.
+/// The result of a call the person answered for when its client had gone: for
+/// the same call again.
+struct Unclaimed {
+    request: Request,
+    reply: Reply,
+    /// The document it is about.
+    document: u64,
+}
+
+/// An agent call that arrived while the agent was paused, or the person in a
+/// tab of their own.
 struct Held {
     request: Request,
-    // None once it answered `paused` (or its client gave up).
+    // None once it answered `paused` or `person_away` (or its client gave up).
     reply: Option<oneshot::Sender<Reply>>,
     since: std::time::Instant,
+    // The document when it came.
+    document: u64,
+    // The person was in another tab for some of the time.
+    away: bool,
 }
 
 /// The outcome of an approval card answered by an allowed-sites edit.
@@ -279,6 +310,9 @@ pub const NOT_SENT: &str = "approved, not sent";
 /// Trusted note on a result that waited for the person to resume.
 const RESUMED_NOTE: &str =
     "the person paused you from the window; this call ran after they resumed";
+
+/// The same for the person coming back from a tab of theirs.
+const BACK_NOTE: &str = "the person was in another tab; this call ran after they came back";
 
 /// A `wait_for` the window's frames are checking.
 struct PageWait {
@@ -369,10 +403,24 @@ impl Worker {
             recording_since,
             record_baseline: None,
             seen: None,
+            shown: None,
+            ids_shown: None,
             paused: false,
+            away: false,
+            windowed: false,
             held: None,
+            crashed: false,
             refusal: None,
         }
+    }
+
+    /// For the observation window: the person can open tabs of their own in it
+    /// (docs/tabs.md "사람이 다른 탭에 있을 때").
+    pub fn in_window(options: Options) -> Self {
+        let mut worker = Self::new(options);
+        worker.browser.open_window();
+        worker.windowed = true;
+        worker
     }
 
     /// The observation the agent last received (window viewer).
@@ -382,10 +430,51 @@ impl Worker {
 
     // Send a final reply, remembering its observation if it got there.
     fn deliver(&mut self, request: &Request, sender: oneshot::Sender<Reply>, reply: Reply) {
+        let document = self.document();
+        self.deliver_of(document, request, sender, reply);
+    }
+
+    // The same for a reply about `document`, which may be gone by now.
+    fn deliver_of(
+        &mut self,
+        document: u64,
+        request: &Request,
+        sender: oneshot::Sender<Reply>,
+        reply: Reply,
+    ) {
         let seen = Seen::of(request, &reply);
-        if sender.send(reply).is_ok() && seen.is_some() {
+        let shows = seen.is_some() || matches!(reply, Reply::Screenshot { .. });
+        if sender.send(reply).is_err() {
+            return;
+        }
+        if shows {
+            self.shown = Some(document);
+        }
+        if seen.is_some() {
+            self.ids_shown = Some(document);
             self.seen = seen;
         }
+    }
+
+    fn document(&self) -> u64 {
+        self.browser.state().document_generation()
+    }
+
+    // The page open now is the one the agent was shown last, and no other is
+    // on its way. (Another address is no other page: a page changes its own as
+    // one scrolls. A tab with nothing in it has nothing to go wrong in.)
+    fn agent_knows_page(&self) -> bool {
+        let state = self.browser.state();
+        let known = state.current_url.is_none() || self.shown == Some(self.document());
+        known && !state.has_pending_navigation()
+    }
+
+    // The ids handed out last are ones the agent was given. Not so once a
+    // result that names them reached nobody: an id the agent has from the page
+    // before may be another element's here.
+    fn agent_knows_ids(&self) -> bool {
+        let of = self.browser.ids_document();
+        of != self.document() || self.ids_shown == Some(of)
     }
 
     /// The person started recording from the ⋮ menu. Person-only: no MCP
@@ -489,23 +578,90 @@ impl Worker {
     /// watching — approval in Ask mode, or a password handoff — is parked
     /// with its reply channel until `answer`. Only one can wait at a time.
     pub fn submit(&mut self, job: Job) {
+        // The client cancelled it while it waited its turn: nobody wants it
+        // done, and what is kept for the next call is not for this one.
+        if job.reply.is_closed() {
+            let label = format!("{} (not run: cancelled)", job.request.label());
+            self.push_timeline(label, None);
+            return;
+        }
         // The person answered while the agent was away: this call gets it
         // if it repeats the request; any other call means it moved on.
-        if let Some((request, reply)) = self.unclaimed.take()
-            && request == job.request
+        if let Some(kept) = self.unclaimed.take()
+            && kept.request == job.request
         {
-            self.deliver(&request, job.reply, reply);
+            self.crashed &= !kept.reply.is_crash();
+            self.deliver_of(kept.document, &kept.request, job.reply, kept.reply);
             return;
         }
         let job = match self.reattach(job) {
             Some(job) => job,
             None => return,
         };
-        if self.paused {
+        if self.stopped().is_some() {
             self.hold(job);
             return;
         }
         self.run_now(job, None);
+    }
+
+    // Why no call may run now.
+    fn stopped(&self) -> Option<ToolError> {
+        if self.paused {
+            Some(ToolError::Paused)
+        } else {
+            self.away.then_some(ToolError::PersonAway)
+        }
+    }
+
+    /// Whether the person is in the agent's tab or in one of their own, as the
+    /// window has it now: after their input, and again after the frame. Once
+    /// they leave no call runs, no page is read, and nothing of the agent's
+    /// page is waited for until they are back. True: they are back, and what
+    /// waited for that ran. The window has another frame to paint for it.
+    pub fn follow_tabs(&mut self) -> bool {
+        let away = !self.browser.shows_agent();
+        if away == self.away {
+            return false;
+        }
+        self.away = away;
+        if away {
+            if let Some(held) = &mut self.held {
+                held.away = true;
+            }
+            if let Some(parked) = &mut self.parked {
+                // (Its card comes up anew.)
+                parked.painted = None;
+            }
+            self.end_page_wait(ToolError::PersonAway);
+            return false;
+        }
+        // (The call that waited is the one to hear of it.)
+        self.notice_crash();
+        // The allowed sites may have changed meanwhile.
+        if self.browser.asks_outside_sites() {
+            self.block_parked();
+        }
+        self.release_held();
+        self.run_deferred();
+        true
+    }
+
+    /// The person is in a tab of their own in this very frame.
+    pub fn away_now(&self) -> bool {
+        !self.browser.has_front()
+    }
+
+    // A `wait_for` under way is over, with `why`.
+    fn end_page_wait(&mut self, why: ToolError) {
+        if let Some(page_wait) = self.page_wait.take() {
+            self.browser.end_wait();
+            let job = page_wait.job;
+            let reply = self.conclude(&job.request, Err(why), None);
+            let _ = job.reply.send(reply);
+        }
+        // Calls queued behind it now hold (or are told why).
+        self.run_deferred();
     }
 
     // The same call as the parked one, after it answered `still_waiting`
@@ -525,16 +681,19 @@ impl Worker {
         }
     }
 
-    // Paused: the call waits for the person to resume. One call holds at
-    // a time — the same call again re-attaches, a different one replaces
+    // Paused, or the person is away: the call waits for them. One call holds
+    // at a time — the same call again re-attaches, a different one replaces
     // a call nobody waits on any more (the agent moved on), and a second
-    // call while one is still attached is told `paused` right away.
+    // call while one is still attached is told why right away.
     fn hold(&mut self, job: Job) {
         let now = std::time::Instant::now();
+        let document = self.document();
+        let away = self.away;
+        let why = self.stopped().unwrap_or(ToolError::Paused);
         let attached = |held: &Held| held.reply.as_ref().is_some_and(|r| !r.is_closed());
         match &mut self.held {
             Some(held) if attached(held) => {
-                let reply = self.conclude(&job.request, Err(ToolError::Paused), None);
+                let reply = self.conclude(&job.request, Err(why), None);
                 let _ = job.reply.send(reply);
             }
             Some(held) if held.request == job.request => {
@@ -546,6 +705,8 @@ impl Worker {
                     request: job.request,
                     reply: Some(job.reply),
                     since: now,
+                    document,
+                    away,
                 });
             }
         }
@@ -557,6 +718,18 @@ impl Worker {
         if self.page_wait.is_some() {
             // Runs once the wait ends (`tick`).
             self.deferred.push_back(job);
+            return;
+        }
+        if std::mem::take(&mut self.crashed) {
+            // (A replay can't do this: as when the person moved.)
+            let context = StepContext {
+                person_moved: true,
+                ..self.begin_step(&job.request)
+            };
+            let crashed = ToolError::Crashed { reopened: false };
+            let reply = self.conclude(&job.request, Err(crashed), None);
+            self.log_step(&job.request, &context, None, &reply);
+            self.deliver(&job.request, job.reply, reply);
             return;
         }
         if let Request::WaitFor {
@@ -591,6 +764,20 @@ impl Worker {
             let _ = job.reply.send(reply);
             return;
         }
+        let job = if self.windowed {
+            // (First what is on its way: the log says who moved the page.)
+            let meant_for = MeantFor::of(&job.request);
+            match self.if_still_on(job, |now| match meant_for {
+                MeantFor::Page => now.agent_knows_page(),
+                MeantFor::Element => now.agent_knows_ids(),
+                MeantFor::Anything => true,
+            }) {
+                Some(job) => job,
+                None => return,
+            }
+        } else {
+            job
+        };
         let context = self.begin_step(&job.request);
         let result = self.execute_guarded(&job.request, |browser| execute(browser, &job.request));
         let waiting = match &result {
@@ -635,14 +822,7 @@ impl Worker {
             return;
         }
         self.paused = true;
-        if let Some(page_wait) = self.page_wait.take() {
-            self.browser.end_wait();
-            let job = page_wait.job;
-            let reply = self.conclude(&job.request, Err(ToolError::Paused), None);
-            let _ = job.reply.send(reply);
-        }
-        // Calls queued behind that wait now hold (or are told `paused`).
-        self.run_deferred();
+        self.end_page_wait(ToolError::Paused);
     }
 
     /// The person resumed the agent. The held call runs now, against the
@@ -654,22 +834,70 @@ impl Worker {
             return;
         }
         self.paused = false;
-        if let Some(held) = self.held.take() {
-            match held.reply {
-                Some(reply) if !reply.is_closed() => self.run_now(
-                    Job {
-                        request: held.request,
-                        reply,
-                    },
-                    Some(RESUMED_NOTE),
-                ),
-                _ => self.push_timeline(
-                    format!("{} (not run: paused)", held.request.label()),
-                    Some("paused".into()),
-                ),
-            }
-        }
+        self.release_held();
         self.run_deferred();
+    }
+
+    // Nothing holds the agent any more: the call that waited runs, if it is
+    // still wanted. After the person was away only on the page it was meant
+    // for: that went on without the agent, and a key would go anywhere.
+    fn release_held(&mut self) {
+        if self.stopped().is_some() {
+            return;
+        }
+        let Some(held) = self.held.take() else {
+            return;
+        };
+        let (code, note) = match held.away {
+            true => ("person_away", BACK_NOTE),
+            false => ("paused", RESUMED_NOTE),
+        };
+        let Some(reply) = held.reply.filter(|reply| !reply.is_closed()) else {
+            let label = format!("{} (not run: {code})", held.request.label());
+            self.push_timeline(label, Some(code.into()));
+            return;
+        };
+        let job = Job {
+            request: held.request,
+            reply,
+        };
+        let looks = matches!(job.request, Request::Observe { .. } | Request::Screenshot);
+        if held.away && !looks && !self.crashed && self.parked.is_none() {
+            if let Some(job) = self.if_still_on(job, |now| now.document() == held.document) {
+                self.run_now(job, Some(note));
+            }
+            return;
+        }
+        self.run_now(job, Some(note));
+    }
+
+    // Hands `job` back if the page is the one it was meant for (`same`) also
+    // once what is on its way there has come in. Else it is answered with the
+    // page as it is now, and not run.
+    fn if_still_on(&mut self, job: Job, same: impl FnOnce(&Self) -> bool) -> Option<Job> {
+        let came = self.execute_guarded(&job.request, |browser| {
+            browser.catch_up_first();
+            Ok(())
+        });
+        if came.is_ok() && same(self) {
+            return Some(job);
+        }
+        // (A replay can't do this: as when the person moved.)
+        let step = self.begin_step(&job.request);
+        let context = StepContext {
+            person_moved: step.person_moved || came.is_ok(),
+            ..step
+        };
+        let result = came.and_then(|()| {
+            self.execute_guarded(&job.request, |browser| {
+                let now = browser.observe(&ObserveOptions::default());
+                Err(ToolError::PageMoved(now.to_blocks()))
+            })
+        });
+        let reply = self.conclude(&job.request, result, None);
+        self.log_step(&job.request, &context, None, &reply);
+        self.deliver(&job.request, job.reply, reply);
+        None
     }
 
     pub fn paused(&self) -> bool {
@@ -712,7 +940,15 @@ impl Worker {
     pub fn set_allow_origins(&mut self, origins: Vec<String>) {
         self.options.agent.allow_origins = origins.clone();
         let blocked = self.browser.set_allow_origins(origins);
-        if !blocked || !matches!(self.waiting(), Some(Waiting::Approval { .. })) {
+        // (Else once the person is back in the agent's tab.)
+        if blocked && !self.away {
+            self.block_parked();
+        }
+    }
+
+    // The question on screen is about a site that isn't allowed any more.
+    fn block_parked(&mut self) {
+        if !matches!(self.waiting(), Some(Waiting::Approval { .. })) {
             return;
         }
         let Some(parked) = self.parked.take() else {
@@ -740,11 +976,12 @@ impl Worker {
     }
 
     /// The window paints the question card now. Whether its buttons take
-    /// presses yet: a follow-up card's don't for its first second.
+    /// presses yet: not for its first second.
     pub fn paint_card(&mut self) -> bool {
+        let windowed = self.windowed;
         self.parked.as_mut().is_none_or(|parked| {
             parked.painted.get_or_insert_with(std::time::Instant::now);
-            parked.takes_presses()
+            parked.takes_presses(windowed)
         })
     }
 
@@ -752,7 +989,9 @@ impl Worker {
     /// approved action may bring one more question (`follow_up`): the call
     /// stays parked for that one.
     pub fn answer(&mut self, answer: Answer) {
-        let Some(mut parked) = self.parked.take_if(|parked| parked.takes_presses()) else {
+        let windowed = self.windowed;
+        let parked = self.parked.take_if(|parked| parked.takes_presses(windowed));
+        let Some(mut parked) = parked else {
             return;
         };
         let (result, outcome) = match (&parked.waiting, answer) {
@@ -815,6 +1054,8 @@ impl Worker {
                             follow_up: parked.approved > 0,
                         };
                         parked.taken = Some(gated);
+                        // (Another card, where they just pressed.)
+                        parked.painted = None;
                         self.parked = Some(parked);
                         return;
                     }
@@ -888,7 +1129,13 @@ impl Worker {
             Some(sender) if !sender.is_closed() => {
                 self.deliver(&parked.request, sender, reply);
             }
-            _ => self.unclaimed = Some((parked.request, reply)),
+            _ => {
+                self.unclaimed = Some(Unclaimed {
+                    request: parked.request,
+                    reply,
+                    document: self.document(),
+                });
+            }
         }
         self.run_deferred();
     }
@@ -911,6 +1158,7 @@ impl Worker {
     /// finish the pending `wait_for` if its condition holds or time is up,
     /// or park it when the page did something that needs their answer.
     pub fn tick(&mut self) {
+        self.notice_crash();
         self.release_long_parks();
         let Some(mut page_wait) = self.page_wait.take() else {
             return;
@@ -945,6 +1193,31 @@ impl Worker {
         self.run_deferred();
     }
 
+    // The agent's page panicked the engine with no call running: whatever
+    // waited on it is over, and if nothing did the next call hears of it.
+    fn notice_crash(&mut self) {
+        if !self.browser.take_crash() {
+            return;
+        }
+        let crashed = || Err(ToolError::Crashed { reopened: false });
+        if let Some(parked) = self.parked.take() {
+            // (With its call gone, whatever the agent calls next hears of it.)
+            self.crashed = parked.reply.as_ref().is_none_or(|reply| reply.is_closed());
+            // (Taken over is not refused: it may be asked again.)
+            if let Some(gated) = &parked.taken {
+                self.browser.forget_refusal(gated);
+            }
+            self.finish_parked(parked, crashed(), "the page crashed");
+        } else if let Some(PageWait { job, context, .. }) = self.page_wait.take() {
+            let reply = self.conclude(&job.request, crashed(), None);
+            self.log_step(&job.request, &context, None, &reply);
+            self.deliver(&job.request, job.reply, reply);
+            self.run_deferred();
+        } else {
+            self.crashed = true;
+        }
+    }
+
     // What the page holds, as the log may show it.
     fn held_loggable(&self) -> Option<String> {
         let held = self.browser.state().held_action();
@@ -952,8 +1225,8 @@ impl Worker {
     }
 
     /// When the window needs a frame though nobody touches it: the attached
-    /// parked call is due its `still_waiting` reply, or a follow-up card's
-    /// buttons start to take presses.
+    /// parked call is due its `still_waiting` reply, or a card's buttons start
+    /// to take presses.
     pub fn park_deadline(&self) -> Option<std::time::Instant> {
         let parked = self
             .parked
@@ -968,7 +1241,7 @@ impl Worker {
         let ready = self
             .parked
             .as_ref()
-            .filter(|p| p.is_follow_up() && !p.takes_presses())
+            .filter(|p| !p.takes_presses(self.windowed))
             .and_then(Parked::ready_at);
         parked
             .into_iter()
@@ -1068,16 +1341,20 @@ impl Worker {
                 .take_if(|r| r.is_closed() || parked.since.elapsed() >= self.park_reply_after)
             && !sender.is_closed()
         {
-            let waiting = ToolError::StillWaiting(parked.waiting.clone());
+            let waiting = match self.away {
+                true => ToolError::PersonAway,
+                false => ToolError::StillWaiting(parked.waiting.clone()),
+            };
             let _ = sender.send(error_reply(&waiting, 1));
         }
+        let why = self.stopped().unwrap_or(ToolError::Paused);
         if let Some(held) = &mut self.held
             && let Some(sender) = held
                 .reply
                 .take_if(|r| r.is_closed() || held.since.elapsed() >= self.park_reply_after)
             && !sender.is_closed()
         {
-            let _ = sender.send(error_reply(&ToolError::Paused, 1));
+            let _ = sender.send(error_reply(&why, 1));
         }
         self.deferred.retain(|job| !job.reply.is_closed());
         if self
@@ -1098,9 +1375,7 @@ impl Worker {
         {
             // (It came before the result that waits for the agent's next
             // call: not a sign that the agent moved on.)
-            let kept = self
-                .unclaimed
-                .take_if(|(request, _)| *request != job.request);
+            let kept = self.unclaimed.take_if(|kept| kept.request != job.request);
             self.submit(job);
             self.unclaimed = self.unclaimed.take().or(kept);
         }
@@ -1159,31 +1434,17 @@ impl Worker {
         }
     }
 
-    // A new browser that comes from `site`, on the page `reopen` opens — or
-    // on a blank page when that one panics the engine again. Never on
-    // `--start-url`: one more page that may panic, and one more site to come
-    // from. At the window's size now, so that a page that panics the engine
-    // at that size does it here and not in the window's next frame. Returns
-    // whether a page is open.
+    // A new page for the agent that comes from `site`, on what `reopen` opens
+    // — or blank when that panics the engine again. Never on `--start-url`:
+    // one more page that may panic, and one more site to come from. At the
+    // window's size now, so that a page that panics the engine at that size
+    // does it here and not in the window's next frame. The person's tabs stay.
+    // Returns whether a page is open.
     fn rebuild(&mut self, site: Option<Url>, reopen: impl FnOnce(&mut AgentBrowser)) -> bool {
-        let wake = self.browser.state().navigation_wake();
-        let agent = self.options.agent.clone();
-        let (width, height) = self.browser.viewport();
-        let blank = || {
-            let mut browser = AgentBrowser::new(agent.clone());
-            browser.set_viewport(width, height);
-            if let Some(wake) = &wake {
-                browser.state_mut().set_navigation_wake(wake.clone());
-            }
-            if let Some(site) = &site {
-                browser.state_mut().continue_from(site.clone());
-            }
-            browser
-        };
-        self.browser = blank();
+        self.browser.restart(site.clone());
         if catch_unwind(AssertUnwindSafe(|| reopen(&mut self.browser))).is_err() {
             eprintln!("[mb-mcp] the page panicked the engine again; starting on a blank page");
-            self.browser = blank();
+            self.browser.restart(site);
         }
         // What the page asked on opening has no call to answer to.
         self.browser.drop_question();
@@ -1224,6 +1485,36 @@ impl Worker {
         self.timeline.push(TimelineEntry { label, error });
         if self.timeline.len() > TIMELINE_LEN {
             self.timeline.remove(0);
+        }
+    }
+}
+
+/// What a call does its work on, as the agent had it in mind.
+#[derive(Clone, Copy)]
+enum MeantFor {
+    /// Whatever page is there: no id goes stale when it is another one.
+    Page,
+    /// An element the agent was shown.
+    Element,
+    /// It looks, waits, or goes elsewhere.
+    Anything,
+}
+
+impl MeantFor {
+    fn of(request: &Request) -> Self {
+        match request {
+            Request::Press { .. }
+            | Request::Scroll { id: None, .. }
+            | Request::Back
+            | Request::Forward => Self::Page,
+            Request::Click { .. }
+            | Request::Hover { .. }
+            | Request::Type { .. }
+            | Request::Scroll { id: Some(_), .. } => Self::Element,
+            Request::Navigate { .. }
+            | Request::Observe { .. }
+            | Request::Screenshot
+            | Request::WaitFor { .. } => Self::Anything,
         }
     }
 }
@@ -1292,10 +1583,9 @@ impl Parked {
         }
     }
 
-    // From when on a follow-up card takes presses: it comes up right where
-    // the person just pressed Approve. `None`: not painted yet.
+    // From when on the card takes presses. `None`: not painted yet.
     fn ready_at(&self) -> Option<std::time::Instant> {
-        self.painted.map(|at| at + FOLLOW_UP_REST)
+        self.painted.map(|at| at + CARD_REST)
     }
 
     fn is_follow_up(&self) -> bool {
@@ -1308,11 +1598,14 @@ impl Parked {
         )
     }
 
-    fn takes_presses(&self) -> bool {
-        !self.is_follow_up()
-            || self
-                .ready_at()
-                .is_some_and(|at| at <= std::time::Instant::now())
+    // Not before it is painted, either: the press was for what was there
+    // before. (Without a window no card is painted, and only one that follows
+    // another has something before it.)
+    fn takes_presses(&self, windowed: bool) -> bool {
+        match self.ready_at() {
+            Some(at) => at <= std::time::Instant::now(),
+            None => !windowed && !self.is_follow_up(),
+        }
     }
 }
 
@@ -1386,6 +1679,10 @@ pub fn browser_closed() -> Reply {
 pub fn run(options: Options, jobs: Receiver<Job>) {
     let mut worker = Worker::new(options);
     while let Ok(job) = jobs.recv() {
+        // Cancelled while it waited its turn.
+        if job.reply.is_closed() {
+            continue;
+        }
         let reply = worker.process(&job.request);
         // The server side may have given up (client cancelled): fine.
         let _ = job.reply.send(reply);

@@ -18,9 +18,10 @@ pub fn bar_reserved(page_width: f32) -> f32 {
 }
 
 /// Whether something on the panel needs the person (a question card or the
-/// pause): the bar turns orange and the sheet opens by itself.
+/// pause): the bar turns orange and the sheet opens by itself. (Not over a tab
+/// of theirs for a question in the agent's: there only the bar says so.)
 pub fn needs_person(info: &PanelInfo<'_>) -> bool {
-    info.waiting.is_some() || info.paused.is_some()
+    (info.waiting.is_some() && info.away.is_none()) || info.paused.is_some()
 }
 
 /// The agent bar: the side panel folded into one line (board 10).
@@ -43,6 +44,13 @@ fn bar_text(
             "Paused".to_string(),
             "you have the wheel".to_string(),
         )
+    } else if let Some(held) = &info.away {
+        let (tone, bold, rest) = match (info.waiting, held) {
+            (Some(_), _) => (person, "Needs you", "in the agent's tab"),
+            (None, Some(_)) => (agent, "Agent waiting", "for you to come back"),
+            (None, None) => (idle, "Your tab", "the agent can't see it"),
+        };
+        (tone, bold.into(), rest.into())
     } else {
         match info.waiting {
             Some(Waiting::Approval { .. }) => (person, "Needs you".into(), "1 approval".into()),
