@@ -875,6 +875,15 @@ pub(super) fn items_in_auto_columns(
         .collect()
 }
 
+/// Whether all that is in the grid is in one row.
+pub(super) fn has_one_row(container: &StyledNode) -> bool {
+    let rows = expand_axis(container.value("grid-template-rows"), None, 0.0);
+    let items = container.children.iter().filter(|child| {
+        !is_display_none(child) && !is_out_of_flow(child) && !is_layout_whitespace_text(child)
+    });
+    rows.tracks.len() < 2 && items.count() <= Columns::of(container).0.len().max(1)
+}
+
 pub(super) fn has_one_column(container: &StyledNode) -> bool {
     Columns::of(container).0.len() < 2
 }

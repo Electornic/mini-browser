@@ -5384,6 +5384,44 @@ fn the_last_item_of_a_fitted_row_stays_in_it() {
     }
 }
 
+/// The cards of a grid in a page that is as tall as the window stay as far
+/// apart as they are tall, though they clip what is in them.
+#[test]
+fn cards_that_clip_do_not_lie_over_each_other() {
+    let css = ".page { display: flex; flex-direction: column; height: 100px; } .g { display: grid; } .g > div { overflow: hidden; }";
+    let cards: String = (0..8).map(|i| format!("<div id=c{i}>Line</div>")).collect();
+    let html = format!("<div class=page><div class=g>{cards}</div><p id=f>Footer</p></div>");
+    let layout = lay_out(&html, css);
+    let mut end = 0.0;
+    for i in 0..8 {
+        let card = rects(&layout, &format!("c{i}"))[0];
+        assert!(card.y + 0.5 >= end, "{i}: {card:?} after {end}");
+        end = card.y + card.height;
+    }
+    assert!(rects(&layout, "f")[0].y + 0.5 >= end);
+}
+
+/// A picture that a percentage of its row's height limits keeps its width in a
+/// grid: the row is as tall as the picture.
+#[test]
+fn a_picture_in_a_grid_is_not_squeezed_by_its_height() {
+    let css = "img { display: block; max-width: 100%; max-height: 100%; width: auto; }";
+    for (style, width) in [
+        ("height: 80px; place-items: center", 300.0),
+        ("height: 300px; place-items: center", 300.0),
+        ("height: 300px; grid-template-columns: auto 1fr", 300.0),
+    ] {
+        let html = format!(
+            "<div style=\"width: 768px; display: grid; {style}\"><img id=a width=300 height=400></div>"
+        );
+        let a = rects(&lay_out(&html, css), "a")[0];
+        assert!(
+            (a.width - width).abs() < 0.5 && (a.height - 400.0).abs() < 0.5,
+            "{html}: {a:?}"
+        );
+    }
+}
+
 /// A percentage counts once in a fitted column too, and in a fitted box whose
 /// other parts get narrower.
 #[test]

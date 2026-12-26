@@ -1252,7 +1252,11 @@ fn measure_boundary(
             if fits {
                 boundary.containing_width.set(None);
             }
-            boundary.containing_height.set(containing.height);
+            // (A height that taffy made of what is in there is no percentage's
+            // base.)
+            if boundary.containing_height.get().is_some() {
+                boundary.containing_height.set(containing.height);
+            }
             boundary.legacy_width(w, containing_width)
         }
         // Boundary leaves only see MaxContent / MinContent inside flex / grid
@@ -2239,6 +2243,34 @@ fn keeps_a_minimum(node: &StyledNode, child: &StyledNode, style: &Style, is_fitt
     is_row_flex(node) && is_told || !shares_its_minimum(child)
 }
 
+/// Leaves `child`, a picture whose height a percentage says or limits, its
+/// natural width where the row of the grid `node` that it is in isn't known to
+/// be as tall as the grid. (Apart from [`build_taffy_node`], as [`fit_item`].)
+#[inline(never)]
+fn size_picture_in_a_grid(
+    tree: &mut TaffyTree<NodeBoundary>,
+    node: &StyledNode,
+    child: &StyledNode,
+    id: NodeId,
+) -> Option<()> {
+    let limited = ["min-height", "max-height"]
+        .iter()
+        .any(|name| has_percent(child, name));
+    let of_row = limited || has_percent(child, "height") && !super::grid::has_one_row(node);
+    if !super::grid::is_grid_container(node)
+        || !super::inline::is_replaced(child)
+        || is_native_block(child)
+        || !of_row
+        || length_like(child, "width").is_some()
+    {
+        return Some(());
+    }
+    let mut style = tree.style(id).cloned().ok()?;
+    let width = intrinsic_width(child)? + edges_size(child).width;
+    style.size.width = Dimension::length(width);
+    tree.set_style(id, style).ok()
+}
+
 /// Says how wide `child`, a grid with columns of so many percent, wants to be
 /// in the row `node`, and that it gets narrower in the one column of a grid.
 /// (Apart from [`build_taffy_node`], as [`fit_item`].)
@@ -2414,6 +2446,7 @@ fn build_taffy_node(
                             tree.set_style(id, style).ok()?;
                         }
                     }
+                    size_picture_in_a_grid(tree, node, child, id)?;
                     // One that clips what is in it shrinks below its longest
                     // word (css-flexbox §4.5, css-grid §6.6). A table never
                     // does (CSS 2.1 §17.5.2.2).
@@ -2432,7 +2465,9 @@ fn build_taffy_node(
                             && keyword(child.value("width")) == Some("max-content")
                             && display_value(node) == Display::Grid;
                         if !is_row_flex(node) && !keeps {
-                            style.overflow = clips;
+                            // (Across only: down it would make the rows of a
+                            // grid less tall than what is in them.)
+                            style.overflow.x = clips.x;
                         } else if super::min_content::needs_only_its_basis(child) {
                             style.overflow.x = Overflow::Hidden;
                         }
