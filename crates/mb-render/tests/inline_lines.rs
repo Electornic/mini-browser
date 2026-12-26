@@ -2335,7 +2335,7 @@ fn no_cell_runs_over_the_next() {
         );
         // A wrapping row breaks before the item its words push out.
         let html = format!(
-            "{before}<div style=\"display: flex; flex-wrap: wrap; width: 160px; gap: 8px\"><div id=a style=\"flex: 1\">Documentation</div><button id=b>Price</button></div>"
+            "{before}<div style=\"display: flex; flex-wrap: wrap; width: 130px; gap: 8px\"><div id=a style=\"flex: 1\">Documentation</div><button id=b>Price</button></div>"
         );
         let layout = lay_out(&html, "");
         assert!(
@@ -5906,6 +5906,114 @@ fn items_over_several_columns_add_up() {
     }
 }
 
+/// A title over `max-content` columns keeps them as wide as all of it.
+#[test]
+fn an_item_over_max_content_columns_keeps_its_width() {
+    let css = "* { margin: 0 } .r { display: flex; width: 375px; gap: 16px } \
+               .s { grid-column: 1 / -1 }";
+    for columns in [
+        "repeat(2, max-content)",
+        "auto max-content",
+        "minmax(max-content, 1fr) auto",
+    ] {
+        let html = format!(
+            "<div class=r><div id=g style=\"display: grid; grid-template-columns: {columns}\">\
+             <div class=s id=t><b style=\"display: block; width: 180px\">Hours</b></div><p>Mon</p><p>9</p></div>\
+             <p id=n>We are in the old town, two minutes from the station</p></div>"
+        );
+        for layout in both_ways(&html, css) {
+            let (g, n) = (rects(&layout, "g")[0], rects(&layout, "n")[0]);
+            assert!(g.width >= 180.0, "{html}: {g:?}");
+            assert!(right(g) + 15.5 <= n.x, "{html}: {g:?} {n:?}");
+        }
+        // (The words of one that wraps count too, not only the longest.)
+        let html = html.replace(
+            "<b style=\"display: block; width: 180px\">Hours</b>",
+            "Opening hours this week",
+        );
+        for layout in both_ways(&html, css) {
+            let (t, n) = (rects(&layout, "t")[0], rects(&layout, "n")[0]);
+            assert!(right(t) <= n.x + 0.5, "{html}: {t:?} {n:?}");
+        }
+    }
+    // A px limit holds against what is over several columns.
+    let html = "<div id=g style=\"float: left; display: grid; grid-template-columns: repeat(2, minmax(0px, 100px))\">\
+                <div class=s><img width=1000 height=20></div></div>";
+    for layout in both_ways(html, css) {
+        assert!(close(rects(&layout, "g")[0].width, 200.0));
+    }
+}
+
+/// The height that a column gives an item it grows comes after its width.
+#[test]
+fn a_picture_in_a_grown_item_of_a_column_keeps_its_width() {
+    let css = "* { margin: 0 } img { display: block } .g { flex: 1; min-height: 0 } \
+               .c { display: flex; flex-direction: column; height: 360px }";
+    for picture in [
+        "width: 100%; height: 100%",
+        "height: 100%",
+        "max-height: 100%",
+    ] {
+        for around in ["float: left", "display: inline-flex", "width: fit-content"] {
+            let html = format!(
+                "<div class=c id=c style=\"{around}\"><div class=g><img id=i width=240 height=160 style=\"{picture}\"></div>\
+                 <b>Name</b><p>12,000</p></div>"
+            );
+            for layout in both_ways(&html, css) {
+                let (c, i) = (rects(&layout, "c")[0], rects(&layout, "i")[0]);
+                assert!(
+                    close(c.width, 240.0) && close(i.width, 240.0),
+                    "{html}: {c:?} {i:?}"
+                );
+            }
+        }
+    }
+}
+
+/// A box in a phrasing tag that says it is one is as tall as the clamped lines
+/// in it, and what follows starts there.
+#[test]
+fn a_clamped_title_in_a_phrasing_tag_ends_at_its_last_line() {
+    let css = "* { margin: 0 } .n { width: 200px; line-height: 24px } \
+               .t { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; max-height: 54px }";
+    let title =
+        "The council approved a new budget for the harbour works on Monday after a long debate";
+    for display in ["table-cell", "flex", "grid", "block"] {
+        let html = format!(
+            "<div class=n><strong id=w style=\"display: {display}; overflow: hidden\"><a class=t id=t>\
+             <span>{title}</span></a></strong><p id=n>01:57</p></div>"
+        );
+        for layout in both_ways(&html, css) {
+            let (w, n) = (rects(&layout, "w")[0], rects(&layout, "n")[0]);
+            assert!(
+                close(w.height, 48.0) && close(n.y, 48.0),
+                "{html}: {w:?} {n:?}"
+            );
+        }
+    }
+}
+
+/// An `<svg>` with a `viewBox` alone is as wide as there is room: it leaves
+/// what is beside it its own.
+#[test]
+fn an_svg_without_a_size_gives_way() {
+    let css = "* { margin: 0 } .r { display: flex; width: 288px } .l { display: flex }";
+    let svg = "<svg id=s viewBox=\"0 0 24 24\"><path d=\"M0 0\"/></svg>";
+    for html in [
+        format!("<div class=r>{svg}<p id=n>12</p></div>"),
+        format!("<div class=r><b>by</b><div class=l>{svg}<p id=n>12</p></div></div>"),
+        format!("<div class=r><a style=\"display: block\">{svg}</a><p id=n>12</p></div>"),
+    ] {
+        for layout in both_ways(&html, css) {
+            let (s, n) = (rects(&layout, "s")[0], rects(&layout, "n")[0]);
+            assert!(
+                right(s) <= n.x + 0.5 && right(n) <= 288.5,
+                "{html}: {s:?} {n:?}"
+            );
+        }
+    }
+}
+
 /// Only the longest words of a long text are measured, in any order.
 #[test]
 fn the_longest_word_of_a_long_text_is_found() {
@@ -5929,6 +6037,11 @@ fn the_longest_word_of_a_long_text_is_found() {
             assert!(close(width(&text), own), "{text}: {} {own}", width(&text));
         }
     }
+    // A line doesn't break at every space.
+    let own = width("———— ————");
+    assert!(own > 1.5 * width("————"), "{own}");
+    let text = "of these ———— ———— is the longest";
+    assert!(close(width(text), own), "{} {own}", width(text));
 }
 
 /// An item with a percentage height in a row of a known height, in a column

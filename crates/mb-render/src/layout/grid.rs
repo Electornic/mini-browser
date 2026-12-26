@@ -1115,6 +1115,33 @@ impl Columns {
                 _ => of(index, &needs),
             })
             .collect();
+        // An item over several needs what the columns ask of one in them: all
+        // of it for a `max-content` one, its longest word for a `min-content`
+        // one, and no more than px limits leave it (css-grid §6.6).
+        let minimum = |index: usize| match self.0.get(index) {
+            Some(TrackSize::MinMax(min, _)) => *min,
+            Some(TrackSize::MaxContent) => TrackBreadth::MaxContent,
+            Some(TrackSize::MinContent) => TrackBreadth::MinContent,
+            _ => TrackBreadth::Auto,
+        };
+        let limit = |index: usize| match self.0.get(index) {
+            Some(
+                TrackSize::Length(px, Unit::Px)
+                | TrackSize::MinMax(_, TrackBreadth::Length(px, Unit::Px)),
+            ) => Some(*px),
+            _ => None,
+        };
+        let room_of = |range: &std::ops::Range<usize>, gaps: f32, item: &StyledNode| {
+            let asks = |what: TrackBreadth| range.clone().any(|index| minimum(index) == what);
+            if asks(TrackBreadth::MaxContent) {
+                return wants(item);
+            }
+            if asks(TrackBreadth::MinContent) {
+                return needs(item);
+            }
+            let limits: Option<f32> = range.clone().map(limit).sum();
+            limits.map_or(automatic(item), |limits| automatic(item).min(limits + gaps))
+        };
         // Items over several of them need their room too, the gaps in it
         // included, one beside the other. (They stick out of px columns.)
         let mut columns = columns;
@@ -1122,7 +1149,11 @@ impl Columns {
             .iter()
             .map(|(range, item)| (range.start..range.end.min(columns.len()), item))
             .filter(|(range, _)| range.len() > 1)
-            .map(|(range, item)| (range, automatic(item)))
+            .map(|(range, item)| {
+                let gaps = gap * (range.len() - 1) as f32;
+                let width = room_of(&range, gaps, item);
+                (range, width)
+            })
             .collect();
         let is_px = |index: usize| {
             matches!(
@@ -1133,15 +1164,13 @@ impl Columns {
                 )
             )
         };
-        let limited = |index: usize, width: f32| match self.0.get(index) {
-            Some(TrackSize::MinMax(TrackBreadth::Auto, TrackBreadth::Length(px, Unit::Px))) => {
-                width.min(*px)
-            }
-            _ => width,
-        };
-        room_for_spanning(&mut columns, &mut spanning, gap, limited, |index| {
-            Some(!is_px(index))
-        });
+        room_for_spanning(
+            &mut columns,
+            &mut spanning,
+            gap,
+            |_, width| width,
+            |index| Some(!is_px(index)),
+        );
         columns.iter().sum()
     }
 
@@ -1197,7 +1226,10 @@ impl Columns {
             .collect();
         let grows = |index: usize| match self.0.get(index) {
             Some(track) if weight(track).is_some() => None,
-            Some(TrackSize::Length(_, Unit::Px)) => Some(false),
+            Some(
+                TrackSize::Length(_, Unit::Px)
+                | TrackSize::MinMax(_, TrackBreadth::Length(_, Unit::Px)),
+            ) => Some(false),
             _ => Some(true),
         };
         room_for_spanning(&mut widths, &mut spanning, gap, |_, width| width, grows);

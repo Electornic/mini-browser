@@ -1903,6 +1903,13 @@ fn content_size(node: &StyledNode, parent_width: f32, in_lines: bool) -> (f32, f
             };
             let width =
                 super::table::max_width(node, width + row_flex_measure_gaps(node, parent_width));
+            // The lines after a clamp aren't in it (they are only drawn).
+            let height = if super::line_clamp::line_clamp(node).is_some() {
+                let laid_out = layout_inline_block_node(node, 0.0, 0.0, parent_width);
+                height.min(laid_out.dimensions.content.height)
+            } else {
+                height
+            };
             // A size, so never negative: children with negative side
             // margins can sum below 0, and nested wrappers then multiply it
             // (see `inline_block_shrink_to_fit_width`).

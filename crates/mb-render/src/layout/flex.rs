@@ -867,13 +867,12 @@ pub(super) fn wraps(node: &StyledNode) -> bool {
     !wrap_is_single_line(node)
 }
 
-/// `flex-wrap: nowrap` — the container is one flex line.
-/// Whether the item `child` of the flex container `node` gets its height from
-/// that one's: stretched in a row of one line, or grown in a column (css-flexbox
-/// §9.8).
+/// Whether the item `child` of the flex container `node` is as tall as it,
+/// stretched in a row of one line (css-flexbox §9.8). (One of a column gets its
+/// height only once the column's width is known.)
 pub(super) fn is_as_tall_as(node: &StyledNode, child: &StyledNode) -> bool {
     if is_column_flex(node) {
-        return flex_grow(child) > 0.0;
+        return false;
     }
     let says = |node: &StyledNode, name: &str| match node.value(name) {
         Some(Value::Keyword(keyword)) if keyword != "auto" => Some(keyword.clone()),
@@ -885,6 +884,7 @@ pub(super) fn is_as_tall_as(node: &StyledNode, child: &StyledNode) -> bool {
         && !has_auto_cross_margin(child, FlexDirection::Row)
 }
 
+/// `flex-wrap: nowrap` — the container is one flex line.
 fn wrap_is_single_line(node: &StyledNode) -> bool {
     flex_wrap(node) == FlexWrap::NoWrap
 }

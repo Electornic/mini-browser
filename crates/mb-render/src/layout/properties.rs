@@ -104,9 +104,7 @@ pub(crate) fn words_may_break(node: &StyledNode) -> bool {
         Some(Value::Keyword(keyword)) => values.contains(&keyword.as_str()),
         _ => false,
     };
-    is("overflow-wrap", ["break-word", "anywhere"])
-        || is("word-wrap", ["break-word", "anywhere"])
-        || is("word-break", ["break-all", "break-word"])
+    is("overflow-wrap", ["break-word", "anywhere"]) || is("word-break", ["break-all", "break-word"])
 }
 
 pub(crate) fn length_value(node: &StyledNode, name: &str, base: f32) -> Option<f32> {

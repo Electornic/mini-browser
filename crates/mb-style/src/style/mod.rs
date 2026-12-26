@@ -1212,7 +1212,6 @@ pub(super) const INHERITED_PROPERTIES: &[&str] = &[
     // Layout asks a text whether its words may break.
     "overflow-wrap",
     "word-break",
-    "word-wrap",
     // Without it, the UA defaults that put `<pre>` / `<code>` / `<kbd>` /
     // `<samp>` / `<tt>` into a monospace family would never reach the text
     // child the renderer actually shapes.

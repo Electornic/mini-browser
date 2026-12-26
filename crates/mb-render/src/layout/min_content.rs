@@ -48,6 +48,7 @@ pub(super) fn automatic_min_width_of(
     // wide as `auto`.)
     let says_length = !matches!(node.value("min-width"), None | Some(Value::Keyword(_)));
     if says_length
+        || fills_its_room(node)
         || !["overflow", "overflow-x", "overflow-y"]
             .iter()
             .all(|name| is(name, ["visible", "clip"]))
@@ -622,14 +623,20 @@ fn outer_min_on_line(node: &StyledNode) -> f32 {
 }
 
 /// Whether `node` is a picture or a form control that a percentage makes
-/// narrower: it can be as narrow as nothing (CSS Sizing 3 §5.2.2).
+/// narrower: it can be as narrow as nothing (CSS Sizing 3 §5.2.2). So can an
+/// `<svg>` with a ratio alone, which is as wide as there is room.
 pub(super) fn gives_way(node: &StyledNode) -> bool {
     let is_control = matches!(&node.node_type, NodeType::Element(element) if matches!(
         element.tag_name.to_ascii_lowercase().as_str(),
         "input" | "select" | "textarea" | "button" | "video" | "meter" | "progress"
     ));
     (is_replaced(node) || is_control)
-        && (has_percent(node, "width") || has_percent(node, "max-width"))
+        && (has_percent(node, "width") || has_percent(node, "max-width") || fills_its_room(node))
+}
+
+/// Whether `node` is an `<svg>` with a `viewBox` and no size.
+fn fills_its_room(node: &StyledNode) -> bool {
+    super::properties::svg_fill_ratio(node).is_some()
 }
 
 /// Whether `node` is a `<button>`, which has words in it.
@@ -743,9 +750,8 @@ pub(super) fn lines_min(children: &[StyledNode], before: f32, after: f32) -> f32
 /// breaks them too, but not for this: CSS Text 3 §5.5.)
 fn text_min(node: &StyledNode, raw: &str, before: f32, after: f32) -> f32 {
     let is = |name: &str, values: &[&str]| matches!(node.value(name), Some(Value::Keyword(keyword)) if values.contains(&keyword.as_str()));
-    let breaks_anywhere = is("overflow-wrap", &["anywhere"])
-        || is("word-wrap", &["anywhere"])
-        || is("word-break", &["break-all", "break-word"]);
+    let breaks_anywhere =
+        is("overflow-wrap", &["anywhere"]) || is("word-break", &["break-all", "break-word"]);
     // Without fonts (unit tests) nothing knows a word.
     if crate::font_system::shared_font_system().is_none() {
         return 0.0;
@@ -787,7 +793,7 @@ fn text_min(node: &StyledNode, raw: &str, before: f32, after: f32) -> f32 {
         } else if words_only {
             // A long text has thousands of words, and only the longest counts:
             // the ones that may be that, from the longest on.
-            let mut rest: Vec<&str> = words.split(is_document_white_space).collect();
+            let mut rest = parts_at_spaces(words);
             let last = rest.pop().unwrap_or_default();
             let first = rest.first().copied();
             if let Some(first) = first {
@@ -826,6 +832,31 @@ fn text_min(node: &StyledNode, raw: &str, before: f32, after: f32) -> f32 {
         }
     }
     longest
+}
+
+/// `text` between its spaces, but not where a line may stay in one piece over
+/// them: UAX #14 keeps `— —` together, and `) 〜` (LB13–LB17). Those are signs
+/// before signs outside ASCII; the shaper says of the piece.
+fn parts_at_spaces(text: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let mut from = 0;
+    let mut last = None;
+    for (at, c) in text.char_indices() {
+        if is_document_white_space(c) {
+            continue;
+        }
+        let spaces = last.map_or(at, |(end, _)| end)..at;
+        let may_stay = last.is_some_and(|(_, last): (usize, char)| !last.is_alphanumeric())
+            && !c.is_ascii()
+            && like_the_others(c) == c;
+        if !spaces.is_empty() && !may_stay {
+            parts.push(&text[from..spaces.start]);
+            from = at;
+        }
+        last = Some((at + c.len_utf8(), c));
+    }
+    parts.push(&text[from..]);
+    parts
 }
 
 /// The start of `text`, one that breaks anywhere, up to a letter some hundred
