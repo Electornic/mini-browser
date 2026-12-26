@@ -12,7 +12,7 @@
 //! whose `style` moved is always one), the ones under a node whose
 //! values or scope then came out different, and every inline `<svg>`; it
 //! takes every other node's values, scope and `::before`/`::after` as they
-//! were. A subtree with nothing in it to match is kept whole; the walk goes
+//! were. `:target` moving is filed the same way. A subtree with nothing in it to match is kept whole; the walk goes
 //! into the rest, keeping the Bloom filter, depth and scopes what a whole
 //! pass would have.
 //!
@@ -133,6 +133,7 @@ impl Restyle {
 
 const CLASS_READ_ANYWHERE: &str = "a class is read where its reach is unknown";
 const ATTRIBUTE_READ_ANYWHERE: &str = "an attribute is read where its reach is unknown";
+const TARGET_READ_ANYWHERE: &str = "`:target` moved where any rule may read it";
 const HOVER_READ_ANYWHERE: &str = "the hover moved where any rule may read it";
 
 /// Which sheets a pass ran with: their rule lists, by address and length.
@@ -583,6 +584,12 @@ fn plan(
         }
         file_reach(document, *node, &reaches, &mut plan);
     }
+    for (node, reach) in target_reaches(document, stylesheets) {
+        if reach.everywhere {
+            return Err(TARGET_READ_ANYWHERE);
+        }
+        file_reach(document, node, &[reach], &mut plan);
+    }
     let starts: Vec<NodeId> = plan
         .nodes
         .iter()
@@ -600,6 +607,36 @@ fn plan(
         }
     }
     Ok(plan)
+}
+
+/// The elements `:target` left and came to since the document's mark, each
+/// with what that can restyle (nothing for one that didn't move).
+fn target_reaches<'a>(
+    document: &'a Document,
+    stylesheets: &'a [Stylesheet],
+) -> impl Iterator<Item = (NodeId, Reach)> + 'a {
+    let moved = document.target_moved_from();
+    let ends = moved.map(|from| [from, document.target()]);
+    ends.into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(move |node| {
+            let element = document.element_data(node)?;
+            let mut reach = Reach::default();
+            for sheet in stylesheets {
+                reach.merge(&sheet.index.class_reach().of_target(element));
+            }
+            Some((node, reach))
+        })
+}
+
+/// Whether `:target` moved since the document's mark in a way that can
+/// change any element's style. (A shadow tree's sheets are not in
+/// `stylesheets`: there it always may.)
+pub fn target_move_restyles(document: &Document, stylesheets: &[Stylesheet]) -> bool {
+    document.target_moved_from().is_some()
+        && (document.has_shadow_roots()
+            || target_reaches(document, stylesheets).any(|(_, reach)| !reach.is_empty()))
 }
 
 /// Attributes only selectors that name them (and `attr()`) read: no
@@ -722,7 +759,7 @@ fn file_reach(document: &Document, node: NodeId, reaches: &[Reach], plan: &mut P
                 if r.all_later_siblings
                     || document
                         .element_data(sibling)
-                        .is_some_and(|e| r.later_siblings.iter().any(|need| has_need(e, need)))
+                        .is_some_and(|e| r.later_siblings.iter().any(|need| need.is_met_by(e)))
                 {
                     plan.nodes.insert(sibling);
                 }
@@ -830,24 +867,11 @@ fn descendants_with(
     let mut stack: Vec<NodeId> = document.flat_children(node).to_vec();
     while let Some(id) = stack.pop() {
         if let Some(element) = document.element_data(id)
-            && needs.iter().any(|need| has_need(element, need))
+            && needs.iter().any(|need| need.is_met_by(element))
         {
             out.insert(id);
         }
         stack.extend(document.flat_children(id).iter().copied());
-    }
-}
-
-/// Whether `element` has what `need` names.
-fn has_need(element: &crate::dom::ElementData, need: &Need) -> bool {
-    match need {
-        Need::Id(want) => element.attributes.get("id") == Some(want),
-        Need::Class(want) => element.attributes.get("class").is_some_and(|class| {
-            class
-                .split_ascii_whitespace()
-                .any(|token| token.eq_ignore_ascii_case(want))
-        }),
-        Need::Tag(want) => element.tag_name.eq_ignore_ascii_case(want),
     }
 }
 

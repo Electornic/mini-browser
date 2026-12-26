@@ -22,16 +22,20 @@ use super::{
 };
 
 impl BrowserState {
+    /// `input` for the chrome and the keys, before the page's own turn. What
+    /// that turn is to have instead, when some of it was for nobody here
+    /// (`TypedWith`).
     pub fn apply_input(
         &mut self,
         input: &input::WindowInput,
         viewport_width: usize,
         viewport_height: usize,
-    ) {
+    ) -> Option<input::WindowInput> {
         // Chrome buttons get first chance at a click so they do not fall through to page links.
         // (A frame's document has no chrome — no address bar to type into.)
         let has_chrome = !self.is_embedded();
         if input.focus_address_bar && has_chrome {
+            self.end_address_composition();
             self.address_bar_focused = true;
             self.address_bar_selected = true;
         }
@@ -51,7 +55,7 @@ impl BrowserState {
                 }
                 self.address_bar_focused = false;
                 self.address_bar_selected = false;
-                return;
+                return self.take_typing(input);
             }
 
             if let Some((mouse_x, mouse_y)) = input.mouse_position {
@@ -60,6 +64,7 @@ impl BrowserState {
                     self.chrome_extras.accessory_width,
                 );
                 if point_in_rect(mouse_x, mouse_y, address) {
+                    self.end_address_composition();
                     self.address_bar_focused = true;
                     self.address_bar_selected = true;
                 } else {
@@ -74,6 +79,8 @@ impl BrowserState {
         if !self.address_bar_focused {
             self.address_composing = 0;
         }
+        let taken = has_chrome.then(|| self.take_typing(input)).flatten();
+        let input = taken.as_ref().unwrap_or(input);
         let mut keys_for = None;
         if self.address_bar_focused {
             if crate::input::edit_line_ime(
@@ -153,6 +160,7 @@ impl BrowserState {
                 self.scroll_offset += step;
             }
         }
+        taken
     }
 
     // Per-key dispatch path (compat round 5 1a — Chrome's keyboard

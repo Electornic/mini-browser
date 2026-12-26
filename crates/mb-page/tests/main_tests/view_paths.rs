@@ -243,6 +243,43 @@ fn a_class_flipped_and_flipped_back_keeps_the_view() {
 }
 
 #[test]
+fn a_link_to_a_place_no_rule_styles_lays_nothing_out_again() {
+    let html = "<div><a href='#one' style='display: block; height: 20px'>one</a>\
+         <a href='#two' style='display: block; height: 20px'>two</a>\
+         <div style='height: 900px'></div><h2 id=one>one</h2>\
+         <div style='height: 900px'></div><p id=two>two</p>\
+         <div style='height: 900px'></div></div>";
+    let mut browser = window_page(
+        html,
+        "p:target { background: yellow } a:active { color: red }",
+    );
+    browser.current_url = Some(mb_page::net::Url::parse("http://a.test/").unwrap());
+    let mut click = |y: f32| {
+        let at = |pressed: bool| input::WindowInput {
+            mouse_position: Some((10.0, CHROME_HEIGHT + y)),
+            left_mouse_pressed: pressed,
+            left_mouse_held: pressed,
+            ..input::WindowInput::default()
+        };
+        browser.display_list(800, 600, &at(false));
+        browser.display_list(800, 600, &at(true));
+        browser.display_list(800, 600, &at(false));
+        assert_eq!(browser.check_view_against_whole(), Ok(()));
+        let scrolled = browser.scroll_offset;
+        let took = path(&browser);
+        // Back up, for the next.
+        browser.scroll_offset = 0.0;
+        frame(&mut browser);
+        (scrolled > 500.0, took)
+    };
+    let document = Some(MissCause::Document);
+    assert_eq!(click(10.0), (true, (Some(ViewPath::Reverted), document)));
+    // A rule reads it there: only that is styled again.
+    assert_eq!(click(30.0), (true, (Some(ViewPath::Partial), document)));
+    assert_eq!(click(10.0), (true, (Some(ViewPath::Partial), document)));
+}
+
+#[test]
 fn a_keystroke_whose_handler_flips_a_class_back_repaints_the_field() {
     // daum: the `input` handler adds `on` to the search group and a timer
     // takes it off again before the frame.
