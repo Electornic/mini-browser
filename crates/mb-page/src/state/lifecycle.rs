@@ -15,7 +15,7 @@ use crate::{
 };
 
 use super::frames::{Destination, FrameNavigation};
-use super::new_tabs::Load;
+use super::new_tabs::{Load, TabRequest};
 use super::policy::{ApproveMode, GatedKind, HopGuard, PolicyDecision};
 use super::{
     BrowserState, HistoryEntry, PendingKind, PendingNavigation, build_form_submit_url,
@@ -109,7 +109,7 @@ impl BrowserState {
                     return;
                 }
                 let target = self.target_of(form_id, submitter);
-                self.opening = self.js.opening(form_id, &target, self.opening);
+                self.opening = self.js.opening(form_id, &target, self.opening.clone());
                 target
             }
         };
@@ -318,7 +318,7 @@ impl BrowserState {
             from_agent: self.input_from_agent,
             order: self.order,
             document: self.document_generation,
-            opening: self.opening,
+            opening: self.opening.clone(),
         });
     }
 
@@ -412,6 +412,11 @@ impl BrowserState {
         // `load_remote_document` call; the receiver lands on
         // `pending_navigation` and `poll_pending_navigation` drains it
         // on a later frame.
+        // (It comes after what a script did to empty this window.)
+        let own = self.window;
+        self.tab_requests.retain(|request| {
+            !matches!(request, TabRequest::Go { window, load: None, .. } if *window == own)
+        });
         let (sender, receiver) = mpsc::channel();
         let wake = self.session.wake().clone();
         let guard = self.hop_guard();

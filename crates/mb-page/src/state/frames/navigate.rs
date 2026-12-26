@@ -166,7 +166,7 @@ impl BrowserState {
                     Destination::Path(path)
                 }
                 Destination::Named(name) => {
-                    let ours = std::mem::replace(&mut self.opening, navigation.opening);
+                    let ours = std::mem::replace(&mut self.opening, navigation.opening.clone());
                     let found = self.destination(&name);
                     self.opening = ours;
                     match found {

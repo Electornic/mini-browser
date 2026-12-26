@@ -40,7 +40,6 @@ pub(super) enum TabRequest {
         front: bool,
     },
     Focus(u32),
-    Close(u32),
 }
 
 /// What an empty tab has for a document.
@@ -98,6 +97,7 @@ impl BrowserState {
         self.restore_entry(entry);
         self.failed_address = None;
         self.address_bar_focused = false;
+        self.favicon = None;
     }
 
     fn blank_entry(&self) -> HistoryEntry {
@@ -158,8 +158,16 @@ impl BrowserState {
         if !self.may_send(&load) {
             return;
         }
-        let opening = self.opening;
+        let opening = self.opening.clone();
         let windows = self.session.windows().clone();
+        if let Some(window) = opening.window {
+            self.tab_requests.push(TabRequest::Open {
+                window,
+                load: Some(load),
+                front: opening.live,
+            });
+            return;
+        }
         if !opening.behind
             && let Some(window) = windows.find(self.window, name)
         {
@@ -206,7 +214,7 @@ impl BrowserState {
     /// What the handlers of the event that just ran asked of the windows: that
     /// comes before what the event itself goes on to do.
     pub(super) fn act_on_windows(&mut self) {
-        let queued = self.opening;
+        let queued = std::mem::take(&mut self.opening);
         let next = self.order.saturating_sub(1);
         for item in self.js.take_queued_actions() {
             match item.action {
@@ -218,7 +226,6 @@ impl BrowserState {
                         window: Some(_), ..
                     }
                     | WindowAction::Focus(_)
-                    | WindowAction::Close(_)
                     | WindowAction::Full
                     | WindowAction::Refused),
                 ) => {
@@ -285,7 +292,6 @@ impl BrowserState {
                 self.tab_requests.push(TabRequest::Focus(window));
             }
             WindowAction::Focus(_) => {}
-            WindowAction::Close(window) => self.tab_requests.push(TabRequest::Close(window)),
             WindowAction::Full => self.tell_full(),
             WindowAction::Refused => self.tell_refused(),
         }

@@ -46,7 +46,7 @@ use std::rc::Rc;
 use rquickjs::{Ctx, Result, prelude::Func};
 
 use super::timers::ClockSource;
-use super::windows::{SharedOwnWindow, WindowAction};
+use super::windows::{Promised, SharedOwnWindow, WindowAction};
 use crate::dom::{Document, NodeId, NodeType};
 
 /// What an activation asks the browser to do after the script returns.
@@ -77,14 +77,8 @@ pub enum ActivationAction {
     Window(WindowAction),
 }
 
-impl ActivationAction {
-    pub(crate) fn closes_a_window(&self) -> bool {
-        matches!(self, Self::Window(WindowAction::Close(_)))
-    }
-}
-
 /// How a queued action may open a tab (docs/tabs.md "살아 있는 누름").
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Opening {
     /// The person's (or agent's) own click or key on it.
     pub trusted: bool,
@@ -99,6 +93,9 @@ pub struct Opening {
     pub behind: bool,
     /// `rel`: `Some(true)` with `opener`, `Some(false)` with `noopener`.
     pub opener: Option<bool>,
+    /// The window a script's `submit()` or `click()` made for its name:
+    /// `window.open` finds it from then on.
+    pub window: Option<Promised>,
 }
 
 /// A queued [`ActivationAction`] and whether a person's input caused it.

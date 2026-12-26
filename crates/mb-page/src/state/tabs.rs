@@ -442,6 +442,14 @@ impl Tabs {
         if !routed.close_window {
             routed.close_window = self.click(input, window_width);
         }
+        // (The page that went may have closed others as it did.)
+        let closing = self.session.windows().closing();
+        let goes = |tab: &Tab| closing.contains(&tab.page.window);
+        if self.tabs.iter().all(goes) {
+            routed.close_window = true;
+        } else {
+            self.close_what_scripts_did();
+        }
         self.hovered = self.part_under(input, window_width);
         let held = input.left_mouse_held;
         if self.held_elsewhere {
@@ -640,8 +648,9 @@ impl Tabs {
     /// Do what the page of tab `id` asked of the tabs as it ran. Whether it
     /// asked for anything.
     fn serve(&mut self, id: u32) -> bool {
+        let closed = self.close_what_scripts_did();
         let Some(index) = self.tabs.iter().position(|tab| tab.id == id) else {
-            return false;
+            return closed;
         };
         let requests = std::mem::take(&mut self.tabs[index].page.tab_requests);
         let asked = !requests.is_empty();
@@ -655,7 +664,30 @@ impl Tabs {
                 self.show(shows, &mut WindowInput::default());
             }
         }
-        asked
+        // (One that was opened and closed at once.)
+        self.close_what_scripts_did() || closed || asked
+    }
+
+    /// Close the tabs whose windows a script closed. For the page that did it
+    /// they are gone already, and it may be gone itself by now. Whether there
+    /// were any.
+    fn close_what_scripts_did(&mut self) -> bool {
+        let mut any = false;
+        while let Some(index) = {
+            let mut closing = self.session.windows().closing().into_iter();
+            closing.find_map(|window| self.with_window(window))
+        } {
+            any = true;
+            // A script doesn't close the window the tabs are in.
+            if self.count() == 1 {
+                let Some(page) = guarded(|| (self.new_page)(&self.session)) else {
+                    break;
+                };
+                self.add(self.tabs[index].id, page);
+            }
+            self.close(index, &mut WindowInput::default());
+        }
+        any
     }
 
     /// The tab to bring to the front for `request` of tab `id`.
@@ -698,12 +730,6 @@ impl Tabs {
                 front.then_some(to)
             }
             TabRequest::Focus(window) => self.with_window(window),
-            TabRequest::Close(window) => {
-                // (Never the last: the page that asks is another.)
-                let to = self.with_window(window)?;
-                self.close(to, &mut WindowInput::default());
-                None
-            }
         }
     }
 

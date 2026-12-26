@@ -9,7 +9,9 @@ use std::time::{Duration, Instant};
 
 use mb_page::chrome::CHROME_HEIGHT;
 use mb_page::input::{ImeEvent, TabKey, WindowInput};
+use mb_page::net::Url;
 use mb_page::render::DisplayCommand;
+use mb_page::resource::LoadedImage;
 use mb_page::state::{BrowserState, Session, StartOptions, TabOwner, Tabs, start_state};
 
 fn new_page(session: &Session) -> BrowserState {
@@ -149,6 +151,18 @@ impl Shell {
             }
             std::thread::sleep(Duration::from_millis(5));
         }
+    }
+
+    /// The tabs come to be `shown` (a page behind may take its time to).
+    fn wait_for(&mut self, shown: &str) {
+        for _ in 0..400 {
+            if self.shown() == shown {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+            self.frame();
+        }
+        assert_eq!(self.shown(), shown);
     }
 
     /// Click the first text that reads `text`.
@@ -424,7 +438,7 @@ fn a_page_behind_opens_behind_and_brings_nothing_to_the_front() {
         "",
         "<p><button id=o>later</button></p><script>\
          document.getElementById('o').onclick = () => setTimeout(() => {\
-           const w = window.open('/b'); w.focus() }, 100)</script>",
+           const w = window.open('/b'); w.focus() }, 400)</script>",
     )]);
     let mut shell = Shell::at(&site, "a");
     let at = shell.place("later");
@@ -437,9 +451,8 @@ fn a_page_behind_opens_behind_and_brings_nothing_to_the_front() {
         });
     }
     shell.key(TabKey::New);
-    std::thread::sleep(Duration::from_millis(120));
-    shell.settle();
-    assert_eq!(shell.shown(), "a [New tab] b");
+    std::thread::sleep(Duration::from_millis(420));
+    shell.wait_for("a [New tab] b");
 }
 
 #[test]
@@ -648,7 +661,7 @@ fn a_page_sends_a_tab_on_without_bringing_it_to_the_front() {
     for (button, shown) in [("one", "a [b]"), ("two", "[a] c"), ("three", "a c [d]")] {
         shell.key(TabKey::Nth(1));
         shell.click(button);
-        assert_eq!(shell.shown(), shown);
+        shell.wait_for(shown);
     }
 }
 
@@ -773,7 +786,7 @@ fn what_was_composed_in_a_popup_goes_with_it() {
             "<p><input id=i></p><script>\
              document.getElementById('i').addEventListener('keydown', e => {\
                if (e.key === 'o') { e.preventDefault(); window.w = window.open('/b') } });\
-             setInterval(() => { if (window.done) w.close() }, 1)</script>",
+             setInterval(() => { if (window.left && !--left) w.close() }, 1)</script>",
         ),
         ("b", "", "<p><input id=i></p>"),
     ]);
@@ -798,12 +811,13 @@ fn what_was_composed_in_a_popup_goes_with_it() {
     let opener = shell.tabs.front_index() - 1;
     assert_eq!(opener, 0);
     shell.key(TabKey::Nth(1));
-    shell.js("void (window.done = true)");
+    shell.js("void (window.left = 4)");
     shell.key(TabKey::Nth(2));
     shell.input(composed("ㅎ"));
-    std::thread::sleep(Duration::from_millis(5));
+    assert_eq!(shell.tabs.count(), 2);
     // The page behind closes it after a frame is shown.
     for _ in 0..10 {
+        std::thread::sleep(Duration::from_millis(5));
         if shell.tabs.count() == 1 {
             break;
         }
@@ -913,9 +927,18 @@ fn a_page_can_empty_a_window_again() {
     )]);
     let mut shell = Shell::at(&site, "a");
     shell.click("open");
+    shell.tabs.front_mut().favicon = Some(LoadedImage {
+        url: Url::parse(&site.base).unwrap(),
+        width: 1,
+        height: 1,
+        natural: None,
+        pixels: vec![0].into(),
+        access: Default::default(),
+    });
     shell.key(TabKey::Nth(1));
     shell.click("empty");
     assert_eq!(shell.shown(), "a [New tab]");
+    assert!(shell.tabs.front().favicon.is_none());
     // On its way somewhere, it is empty all the same.
     shell.key(TabKey::Nth(1));
     shell.click("both");
@@ -1048,4 +1071,88 @@ fn an_agents_page_has_no_tabs() {
         }
     }
     assert_eq!(*site.asked.lock().unwrap(), ["/a", "/b"]);
+}
+
+#[test]
+fn a_window_said_to_be_closed_closes_though_its_page_is_gone() {
+    let page = "<p><button id=o>open</button></p><p><a href=/c>on</a></p><script>\
+         document.getElementById('o').onclick = () => { window.w = window.open('/b', 'pop') };\
+         document.addEventListener('visibilitychange', () => {\
+           if (document.hidden && window.armed) w.close() })</script>";
+    let site = site(&[("a", "", page)]);
+    // As its tab is closed: with another tab there, and as the last one.
+    for others in [true, false] {
+        let mut shell = Shell::at(&site, "a");
+        shell.click("open");
+        if others {
+            shell.key(TabKey::New);
+        }
+        shell.key(TabKey::Nth(1));
+        shell.js("armed = true");
+        let mut input = WindowInput {
+            tab_key: Some(TabKey::Close),
+            ..WindowInput::default()
+        };
+        assert_eq!(shell.tabs.route(&mut input, 800).close_window, !others);
+        if others {
+            assert_eq!(shell.shown(), "[New tab]");
+        }
+    }
+    // As the next page takes its place.
+    let mut shell = Shell::at(&site, "a");
+    shell.click("open");
+    shell.key(TabKey::Nth(1));
+    shell.js("armed = true");
+    let mut link = WindowInput {
+        mouse_position: Some(shell.place("on")),
+        left_mouse_pressed: true,
+        left_mouse_held: true,
+        ..WindowInput::default()
+    };
+    shell.input(link.clone());
+    link.left_mouse_pressed = false;
+    link.left_mouse_held = false;
+    shell.input(link);
+    shell.key(TabKey::New);
+    shell.settle();
+    assert_eq!(shell.shown(), "c [New tab]");
+}
+
+#[test]
+fn a_window_a_form_was_sent_to_is_found_at_once() {
+    for send in [
+        "const f = document.getElementById('f'); f.target = 'pop'; f.submit()",
+        "document.getElementById('l').click()",
+    ] {
+        let page = format!(
+            "<form id=f action=/pay method=post><input name=n value=1></form>\
+             <a id=l href=/pay target=pop>x</a><p><button id=o>send</button></p><script>\
+             document.getElementById('o').onclick = () => {{ {send};\
+               window.w = window.open('', 'pop'); w.focus() }}</script>"
+        );
+        let site = site(&[("a", "", &page)]);
+        let mut shell = Shell::at(&site, "a");
+        shell.click("send");
+        assert_eq!(shell.shown(), "a [pay]");
+        shell.key(TabKey::Nth(1));
+        assert_eq!(shell.js("w.closed"), "false");
+        assert_eq!(shell.js("w.close(); w.closed"), "true");
+        shell.settle();
+        assert_eq!(shell.shown(), "[a]");
+    }
+}
+
+#[test]
+fn a_page_that_empties_its_window_can_still_go_on() {
+    let site = site(&[(
+        "a",
+        "",
+        "<p><button id=o>go</button></p><script>\
+         document.getElementById('o').onclick = () => {\
+           window.open('about:blank', '_self'); window.open('/b', '_self') }</script>",
+    )]);
+    let mut shell = Shell::at(&site, "a");
+    shell.click("go");
+    shell.settle();
+    assert_eq!(shell.shown(), "[b]");
 }

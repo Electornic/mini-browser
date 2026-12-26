@@ -47,7 +47,7 @@ struct Window {
     policy: OpenerPolicy,
     /// No document has loaded in it yet.
     blank: bool,
-    /// A script closed it: its tab goes once that has run.
+    /// A script closed it: its tab goes ([`Windows::closing`]).
     closing: bool,
 }
 
@@ -138,6 +138,14 @@ impl Windows {
         }
     }
 
+    /// The windows a script closed whose tabs are still there: these go,
+    /// whatever becomes of the page that closed them.
+    pub(crate) fn closing(&self) -> Vec<u32> {
+        let table = self.0.borrow();
+        let closing = table.open.iter().filter(|(_, w)| w.closing);
+        closing.map(|(id, _)| *id).collect()
+    }
+
     fn is_blank(&self, id: u32) -> bool {
         self.0.borrow().open.get(&id).is_some_and(|w| w.blank)
     }
@@ -217,7 +225,6 @@ impl Windows {
                     name: String::new(),
                     group,
                     opener: None,
-                    closing: false,
                     ..window
                 },
             );
@@ -288,7 +295,6 @@ pub enum WindowAction {
         url: String,
     },
     Focus(u32),
-    Close(u32),
     /// `open` had no room for one more.
     Full,
     /// `open` without a press.
@@ -369,15 +375,23 @@ impl OwnWindow {
                 || !(names_this_page(target)
                     || self.has_frame(document, target)
                     || windows.find(id, target).is_some()));
+        let opener = super::activation::opener_wanted(document, element);
         // (The click itself uses the press only when the tab opens: a
         // `submit` handler may open the window its form names first.)
+        let allowed = trusted || (opens && self.take_press(now));
+        // As in browsers, what the script does next finds the window.
+        let name = name_for(target);
+        let named = !trusted && !behind && opener != Some(false) && !name.is_empty();
+        let window = (named && allowed && !windows.is_full())
+            .then(|| Promised::new(&windows, Some(id), name));
         Opening {
             trusted,
-            allowed: trusted || (opens && self.take_press(now)),
+            allowed,
             elsewhere: !trusted && !opens,
             live: trusted || self.is_live(now),
             behind,
-            opener: super::activation::opener_wanted(document, element),
+            opener,
+            window,
         }
     }
 }
@@ -441,8 +455,7 @@ pub(super) fn register_windows(
     let globals = ctx.globals();
     let push = move |queue: &ActionQueue, action: WindowAction, live: bool| {
         let mut queue = queue.borrow_mut();
-        // (A window said to be closed has to close: there is always room.)
-        if queue.len() < MAX_QUEUED || matches!(action, WindowAction::Close(_)) {
+        if queue.len() < MAX_QUEUED {
             queue.push(QueuedAction {
                 action: ActivationAction::Window(action),
                 from_person: false,
@@ -533,10 +546,7 @@ pub(super) fn register_windows(
                 return;
             }
             let action = match kind {
-                0 => {
-                    windows.close(id);
-                    WindowAction::Close(id)
-                }
+                0 => return windows.close(id),
                 1 => WindowAction::Focus(id),
                 _ => WindowAction::Go {
                     window: Some(id),
