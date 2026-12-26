@@ -2199,6 +2199,58 @@ fn fit_item(
     Some(())
 }
 
+/// Whether a minimum of `child` would be all that it gets: how wide does a
+/// grid with columns of so many percent want to be? Taffy takes them of its
+/// minimum then, not as wide as what is in them (css-grid §7.2.1).
+fn shares_its_minimum(child: &StyledNode) -> bool {
+    super::grid::is_grid_container(child) && super::grid::has_percent_columns(child)
+}
+
+/// Whether a minimum in px does `child`, an item of `node`, no harm: not one
+/// that [`shares_its_minimum`], unless it was told how wide it wants to be (in
+/// a row that `is_fitted` to its items a basis or a percentage undoes that).
+#[inline(never)]
+fn keeps_a_minimum(node: &StyledNode, child: &StyledNode, style: &Style, is_fitted: bool) -> bool {
+    let is_told =
+        !is_fitted || style.flex_basis.is_auto() && style.size.width.into_option().is_some();
+    is_row_flex(node) && is_told || !shares_its_minimum(child)
+}
+
+/// Says how wide `child`, a grid with columns of so many percent, wants to be
+/// in the row `node`, and that it gets narrower in the one column of a grid.
+/// (Apart from [`build_taffy_node`], as [`fit_item`].)
+#[inline(never)]
+fn size_grid_of_shares(
+    tree: &mut TaffyTree<NodeBoundary>,
+    node: &StyledNode,
+    child: &StyledNode,
+    id: NodeId,
+    children_height: Option<f32>,
+) -> Option<()> {
+    if !is_native_block(child) || !shares_its_minimum(child) {
+        return Some(());
+    }
+    let mut style = tree.style(id).cloned().ok()?;
+    if super::grid::is_grid_container(node) && super::grid::has_one_column(node) {
+        // Taffy counts what a percentage makes narrower for all its width.
+        // (The column is as wide as the grid anyway.)
+        style.overflow.x = Overflow::Hidden;
+    } else if is_row_flex(node) && style.size.width.is_auto() {
+        let edges = match style.box_sizing {
+            BoxSizing::BorderBox => edges_size(child).width,
+            BoxSizing::ContentBox => 0.0,
+        };
+        let width = shrink_to_fit_probe(child, children_height) + edges;
+        // (Taffy adds it to the row's before it clamps it.)
+        let max = style.max_size.width.into_raw();
+        style.size.width = Dimension::length(match max.tag() {
+            taffy::CompactLength::LENGTH_TAG => width.min(max.value()),
+            _ => width,
+        });
+    }
+    tree.set_style(id, style).ok()
+}
+
 /// `in_flow`: `node` is a child of a native block container (a block-flow
 /// box, not a flex or grid item or the root).
 fn build_taffy_node(
@@ -2267,6 +2319,7 @@ fn build_taffy_node(
                         boundary.row_item.set(is_row_flex(node));
                         boundary.in_fitted_row.set(is_fitted);
                     }
+                    size_grid_of_shares(tree, node, child, id, children_height)?;
                     // Taffy finds the least width of an item by laying out
                     // what is in it, and gets it wrong where that wraps: it
                     // fills the lines of a row up to its `max-width`, counts
@@ -2280,7 +2333,9 @@ fn build_taffy_node(
                         && let Ok(mut style) = tree.style(id).cloned()
                     {
                         let width = width - edges_outside(child, &style);
-                        style.min_size.width = LengthPercentageAuto::length(width);
+                        if keeps_a_minimum(node, child, &style, is_fitted) {
+                            style.min_size.width = LengthPercentageAuto::length(width);
+                        }
                         let by_container = is_row_flex(node)
                             && (has_percent(child, "width") || has_percent(child, "max-width"));
                         let mut limits = None;

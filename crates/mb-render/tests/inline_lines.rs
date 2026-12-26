@@ -5261,6 +5261,55 @@ fn a_padded_item_of_a_column_stays_in_it() {
     assert!(b.height < 30.0, "{b:?}");
 }
 
+/// A grid with columns of so many percent is as wide as what is in them where
+/// nothing says how wide it is (css-grid §7.2.1), not as their longest words.
+#[test]
+fn a_grid_with_percent_columns_is_as_wide_as_its_content() {
+    let css = "p { margin: 0; } img { display: block; max-width: 100%; }";
+    let text = "<p>The council approved a new budget</p>";
+    let grid = |style: &str, inner: &str| {
+        format!(
+            "<div id=g style=\"display: grid; grid-template-columns: 50% 50%; {style}\">{inner}</div>"
+        )
+    };
+    let two = text.repeat(2);
+    let wide = 2.0 * width_of("The council approved a new budget");
+    for html in [
+        format!("<div style=\"display: flex\">{}</div>", grid("", &two)),
+        format!(
+            "<div style=\"display: flex\">{}</div>",
+            grid("overflow: hidden", &two)
+        ),
+        format!(
+            "<div style=\"display: flex\">{}</div>",
+            grid("flex-shrink: 0", &two)
+        ),
+        format!(
+            "<div style=\"display: grid; grid-template-columns: auto 1fr\">{}</div>",
+            grid("", &two)
+        ),
+        format!(
+            "<div style=\"display: flex; flex-direction: column; align-items: center\"><div style=\"display: flex\">{}</div></div>",
+            grid("flex: 1", &two)
+        ),
+    ] {
+        let html = format!("<div style=\"width: 900px\">{html}</div>");
+        for layout in both_ways(&html, css) {
+            let g = rects(&layout, "g")[0];
+            assert!((g.width - wide).abs() < 1.0, "{html}: {g:?}");
+        }
+    }
+    // And no wider than there is room, beside a picture that gets narrower.
+    let html = format!(
+        "<div style=\"width: 300px; display: flex\">{}</div>",
+        grid("", &format!("<img width=600 height=40>{text}"))
+    );
+    for layout in both_ways(&html, css) {
+        let g = rects(&layout, "g")[0];
+        assert!((g.width - 300.0).abs() < 1.0, "{g:?}");
+    }
+}
+
 /// A percentage counts once in a fitted column too, and in a fitted box whose
 /// other parts get narrower.
 #[test]

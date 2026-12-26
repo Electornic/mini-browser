@@ -875,6 +875,29 @@ pub(super) fn items_in_auto_columns(
         .collect()
 }
 
+pub(super) fn has_one_column(container: &StyledNode) -> bool {
+    Columns::of(container).0.len() < 2
+}
+
+/// Whether a column of the grid is a share of how wide the grid is.
+pub(super) fn has_percent_columns(container: &StyledNode) -> bool {
+    let axis = effective_column_tracks(container, 0.0, 0.0);
+    let is_share = |breadth: TrackBreadth| match breadth {
+        TrackBreadth::Length(_, Unit::Percent) => true,
+        TrackBreadth::Calc(i) => {
+            let calc = axis.calcs.get(usize::from(i));
+            calc.is_some_and(|calc| calc.has_percent())
+        }
+        _ => false,
+    };
+    axis.tracks.iter().any(|track| match *track {
+        TrackSize::Length(share, unit) => is_share(TrackBreadth::Length(share, unit)),
+        TrackSize::Calc(i) => is_share(TrackBreadth::Calc(i)),
+        TrackSize::MinMax(min, max) => is_share(min) || is_share(max),
+        _ => false,
+    })
+}
+
 /// The in-flow items of a grid that taffy lays out, each with its columns,
 /// where the legacy layout has them in others: `grid-auto-flow: column` starts
 /// a new one after its last row, `grid-column: 2` makes a second in a grid
