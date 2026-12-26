@@ -37,6 +37,9 @@
 //! reads (`restyle`'s list: no state pseudo-class or presentational hint
 //! looks at them).
 //!
+//! `:target` files the same way, with what its own compound requires: a
+//! page's `li:target` says nothing of a heading a link goes to.
+//!
 //! Wrong here means a stale style on screen, so this errs wide, as
 //! [`super::hover_reach`] does.
 
@@ -45,7 +48,8 @@ use std::collections::{HashMap, HashSet};
 use selectors::attr::{AttrSelectorOperator, CaseSensitivity};
 use selectors::parser::{Combinator, Component};
 
-use super::{ContentItem, MiniBrowserSelectorImpl, Rule, Value};
+use super::{ContentItem, MiniBrowserSelectorImpl, NonTSPseudoClass, Rule, Value};
+use crate::dom::ElementData;
 
 type InnerSelector = selectors::parser::Selector<MiniBrowserSelectorImpl>;
 
@@ -79,6 +83,21 @@ pub enum Need {
     Class(String),
     /// Lower-cased.
     Tag(String),
+}
+
+impl Need {
+    /// Whether `element` has it.
+    pub fn is_met_by(&self, element: &ElementData) -> bool {
+        match self {
+            Need::Id(want) => element.attributes.get("id") == Some(want),
+            Need::Class(want) => element.attributes.get("class").is_some_and(|class| {
+                class
+                    .split_ascii_whitespace()
+                    .any(|c| c.eq_ignore_ascii_case(want))
+            }),
+            Need::Tag(want) => element.tag_name.eq_ignore_ascii_case(want),
+        }
+    }
 }
 
 impl Reach {
@@ -177,6 +196,9 @@ pub struct ClassReach {
     /// What a `[class…=value]` reaches, by its condition: applies to a
     /// class change only when the condition's answer moves.
     conditional: Vec<(ClassCondition, Reach)>,
+    /// What `:target` coming to or leaving an element reaches, by what the
+    /// compound that reads it requires of that element.
+    target: Vec<(Option<Need>, Reach)>,
     /// The selector being scanned, as text, while it files every
     /// descendant (for [`Reach::all_descendants_from`]).
     from: Option<String>,
@@ -235,6 +257,9 @@ impl ClassReach {
         for (condition, reach) in &other.conditional {
             self.file_condition(condition.clone(), reach);
         }
+        for (need, reach) in &other.target {
+            self.file_target(need.clone(), reach);
+        }
         for (name, reach) in &other.by_attribute {
             self.by_attribute
                 .entry(name.clone())
@@ -261,6 +286,24 @@ impl ClassReach {
             }
         }
         reach
+    }
+
+    /// What `:target` coming to `element`, or leaving it, can restyle.
+    pub fn of_target(&self, element: &ElementData) -> Reach {
+        let mut reach = Reach::default();
+        for (need, r) in &self.target {
+            if need.as_ref().is_none_or(|need| need.is_met_by(element)) {
+                reach.merge(r);
+            }
+        }
+        reach
+    }
+
+    fn file_target(&mut self, need: Option<Need>, reach: &Reach) {
+        match self.target.iter_mut().find(|(n, _)| *n == need) {
+            Some((_, r)) => r.merge(reach),
+            None => self.target.push((need, reach.clone())),
+        }
     }
 
     fn file_condition(&mut self, condition: ClassCondition, reach: &Reach) {
@@ -380,6 +423,14 @@ impl ClassReach {
                 Component::AttributeInNoNamespaceExists { local_name, .. }
                 | Component::AttributeInNoNamespace { local_name, .. } => {
                     self.file_attribute(&local_name.0, relation);
+                }
+                Component::NonTSPseudoClass(NonTSPseudoClass::Target) => {
+                    let mut reach = Reach::default();
+                    reach.file(relation);
+                    reach.note_from(self.from.clone());
+                    // (Everywhere: `parts` may be several compounds'.)
+                    let need = need(parts).filter(|_| !reach.everywhere);
+                    self.file_target(need, &reach);
                 }
                 Component::AttributeOther(attribute) => {
                     self.file_attribute(&attribute.local_name.0, relation);
@@ -567,5 +618,45 @@ mod tests {
         assert!(r.of_named_attribute("data-far").everywhere);
         assert!(r.of_named_attribute("data-none").is_empty());
         assert!(r.of_class("menu").own && r.of_attribute().is_empty());
+    }
+
+    #[test]
+    fn a_target_reaches_only_where_its_compound_can_match() {
+        let on = |css: &str, html: &str| {
+            let document = crate::html::parse(html).unwrap();
+            let mut node = document.body().unwrap();
+            while let Some(&child) = document.get(node).unwrap().children.first() {
+                node = child;
+            }
+            reach(css).of_target(document.element_data(node).unwrap())
+        };
+        let heading = "<body><h2 id=a class='t On'></h2></body>";
+        assert!(on("li:target {} .x:target p {} #b:target {} h2 {}", heading).is_empty());
+        assert!(on("ol li:target ~ p {} li:not(:has(p)):target {}", heading).is_empty());
+        for css in [
+            ":target {}",
+            "h2:target {}",
+            ".on:target {}",
+            "#a:target {}",
+            ":is(p, h2:target) {}",
+            ":not(:target) {}",
+            "h2:target::before {}",
+        ] {
+            let r = on(css, heading);
+            assert!(r.own && !r.all_descendants && !r.everywhere, "{css}");
+        }
+        let r = on(":target > .x {} h2:target + p {}", heading);
+        assert!(!r.own && r.descendants.contains(&Need::Class("x".into())));
+        assert!(r.later_siblings.contains(&Need::Tag("p".into())));
+        for css in [
+            "p:has(:target) {}",
+            "p:has(li:target) {}",
+            "li:nth-child(1 of :target) {}",
+        ] {
+            if let Ok(sheet) = parse(css) {
+                let everywhere = on(css, heading).everywhere;
+                assert!(everywhere || sheet.rules.is_empty(), "{css}");
+            }
+        }
     }
 }

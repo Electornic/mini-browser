@@ -330,6 +330,7 @@ pub fn run(options: Options, jobs: Receiver<Job>, wake_slot: WakeSlot) {
             };
             let size = (window_width, window_height);
             let mut composed = compose(&mut worker, &page_input, size, &mut view);
+            let mut restart_ime = composed.shown.ime.restart;
             // What a page draws may panic the engine: its tab gives way.
             for _ in 0..DRAW_TRIES {
                 if worker.browser().draws(|| frame.present(&composed.commands)) {
@@ -338,9 +339,12 @@ pub fn run(options: Options, jobs: Receiver<Job>, wake_slot: WakeSlot) {
                 let mut draw = |scene: &_| frame.present_scene(scene);
                 worker.browser().drawing_failed(&mut draw);
                 composed = compose(&mut worker, &WindowInput::default(), size, &mut view);
+                restart_ime |= composed.shown.ime.restart;
             }
             let Composed { shown, .. } = &composed;
-            if shown.switched
+            // (With the dialog open the input method is at its field.)
+            if (restart_ime && sites.is_none())
+                || shown.switched
                 || ((shown_tab || routed_tabs.switched || shown.crashed)
                     && page_input.ime.is_empty())
             {

@@ -313,6 +313,8 @@ pub struct BrowserState {
     // round 5 1e — `ime.rs`).
     composition: Option<ime::Composition>,
     address_composing: usize,
+    // What the input method has open, and where (`ime.rs`).
+    typed_with: ime::TypedWith,
     // Gate decisions since the agent layer last asked (`take_policy_events`).
     policy_events: Vec<policy::PolicyEvent>,
     // Applied to every JsRuntime this state builds (each install).
@@ -672,6 +674,7 @@ impl BrowserState {
             scroll_boxes_dirty: true,
             composition: None,
             address_composing: 0,
+            typed_with: ime::TypedWith::default(),
             policy_events: Vec::new(),
             js_options,
             script_viewport,
@@ -894,6 +897,7 @@ impl BrowserState {
         self.frame_caret_clock = self.caret_clock.take();
         self.input_from_agent = input.from_agent;
         let document_view = self.run_frame(viewport_width, viewport_height, input);
+        self.end_typing();
         self.scene(viewport_width, &document_view, input)
     }
 
@@ -951,7 +955,8 @@ impl BrowserState {
         }
         self.note_keys(input);
         self.js.set_person_input(!input.from_agent);
-        self.apply_input(input, viewport_width, viewport_height);
+        let taken = self.apply_input(input, viewport_width, viewport_height);
+        let input = taken.as_ref().unwrap_or(input);
         self.js.set_person_input(false);
         self.sync_scroll_from_js();
 

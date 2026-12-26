@@ -359,7 +359,7 @@ impl Tabs {
             let shown = match scene {
                 None => None,
                 Some(scene) if self.draws(|| draw(&scene)) => self.on_front(|page| Shown {
-                    ime: page.ime_request(),
+                    ime: page.take_ime_request(),
                     next: page.next_frame_delay(clock_ms),
                     retired: page.take_retired_view(),
                     crashed,
@@ -978,6 +978,7 @@ impl Tabs {
     fn leave_front(&mut self, input: &mut WindowInput) {
         let index = self.front;
         let page = &mut self.tabs[index].page;
+        page.drop_late_typing(input);
         if page.is_composing() {
             // The input method finishing what was composed in the page that
             // leaves, which keeps that text (`leave_front`): not typing for

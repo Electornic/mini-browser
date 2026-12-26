@@ -477,13 +477,12 @@ impl Document {
 
     /// Point `:target` at `id` (or nothing); bumps the revision when it
     /// changes (a state pseudo-class). Returns whether it changed.
-    #[track_caller]
     pub fn set_target(&mut self, id: Option<NodeId>) -> bool {
         if self.target == id {
             return false;
         }
-        self.target = id;
-        self.touch();
+        let before = std::mem::replace(&mut self.target, id);
+        self.touch_target(before);
         true
     }
 

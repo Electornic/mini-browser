@@ -24,6 +24,14 @@
 // commits and hands Enter on as its own key, which then submits (once).
 // Typing or Backspace while composing end it first.
 //
+// What takes the text can change under a composition: back and forward put
+// another address in the bar, a press or a script moves the focus, another
+// page lands. The input method doesn't know: it commits what it had, or goes
+// on with it, wherever the text goes now. So `TypedWith` follows what it has
+// open and where, the shell starts it over (`ImeRequest::restart`), and what
+// it still hands over of the old composition is dropped — that text is
+// already where it was typed, or gone with it.
+//
 // The address bar and the dialogs' fields run the same machine without
 // page events (`input::edit_line_ime`).
 
@@ -44,6 +52,99 @@ pub struct ImeRequest {
     /// Where the text goes, in window coordinates (CSS px) — the IME puts
     /// its candidate window next to it.
     pub cursor: Option<layout::Rect>,
+    /// What it was composing into is gone, or takes the text no more: start
+    /// it over (`Frame::restart_ime`). Only [`BrowserState::take_ime_request`]
+    /// says so.
+    pub restart: bool,
+}
+
+/// What takes typed text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum TypingPlace {
+    AddressBar,
+    /// An element of the document with this `document_generation`.
+    Element(u64, NodeId),
+}
+
+/// What the input method has open, by its own events.
+#[derive(Debug, Default)]
+pub(super) struct TypedWith {
+    /// The composing text.
+    open: Option<String>,
+    /// Where its events went.
+    place: Option<TypingPlace>,
+    /// The address bar let go of it.
+    bar_left: bool,
+    /// What was open where the text goes no more.
+    left: Option<Left>,
+    /// The shell is yet to start the input method over.
+    restart: bool,
+}
+
+/// A composition whose place is gone: nothing more of it is to be taken.
+#[derive(Debug)]
+struct Left {
+    text: String,
+    /// The input method emptied it, as it does before it commits.
+    emptied: bool,
+}
+
+impl TypedWith {
+    /// `events` came, and typed text goes to `now`: how many of the first are
+    /// still those of a composition that was left.
+    fn take_events(&mut self, events: &[ImeEvent], now: Option<TypingPlace>) -> usize {
+        let late = self.late_events(events);
+        for event in &events[late..] {
+            self.open = match event {
+                ImeEvent::Preedit(text, _) if !text.is_empty() => Some(text.clone()),
+                _ => None,
+            };
+            self.place = now;
+        }
+        late
+    }
+
+    /// What is open stays behind if typed text goes to `now` instead: whether
+    /// it does.
+    fn leave_unless_at(&mut self, now: Option<TypingPlace>) -> bool {
+        let bar_left = std::mem::take(&mut self.bar_left);
+        if !bar_left && self.place == now {
+            return false;
+        }
+        let Some(text) = self.open.take() else {
+            return false;
+        };
+        let emptied = false;
+        self.left = Some(Left { text, emptied });
+        self.restart = true;
+        true
+    }
+
+    /// Until it is started over the input method goes on with what was left,
+    /// and ends it with any text. After that it may only commit what it had.
+    fn late_events(&mut self, events: &[ImeEvent]) -> usize {
+        let mut late = 0;
+        while let (Some(left), Some(event)) = (&mut self.left, events.get(late)) {
+            let still = self.restart && !left.emptied;
+            match event {
+                ImeEvent::Preedit(text, _) if text.is_empty() => left.emptied = true,
+                ImeEvent::Preedit(text, _) if still => left.text.clone_from(text),
+                ImeEvent::Disabled => {}
+                ImeEvent::Commit(text) if self.restart || *text == left.text => {
+                    self.left = None;
+                    self.restart = false;
+                }
+                // Another one.
+                _ => {
+                    self.left = None;
+                    self.restart = false;
+                    break;
+                }
+            }
+            late += 1;
+        }
+        late
+    }
 }
 
 /// The composition in progress in a page text field.
@@ -55,6 +156,91 @@ pub(super) struct Composition {
 }
 
 impl BrowserState {
+    /// The frame's `ime` events are about to go where typed text goes now:
+    /// `input` without those of a composition that was left (`None`: as it
+    /// is).
+    pub(super) fn take_typing(&mut self, input: &WindowInput) -> Option<WindowInput> {
+        let now = self.leave_composition();
+        let late = self.typed_with.take_events(&input.ime, now);
+        (late > 0).then(|| {
+            let mut input = input.clone();
+            input.ime.drain(..late);
+            input
+        })
+    }
+
+    /// The frame is over, and may have taken the text elsewhere.
+    pub(super) fn end_typing(&mut self) {
+        self.leave_composition();
+    }
+
+    /// Where typed text goes now. A composition that is open elsewhere ends
+    /// there, with the text it has: its field hears of it no more.
+    fn leave_composition(&mut self) -> Option<TypingPlace> {
+        let now = self.typing_place();
+        if self.typed_with.leave_unless_at(now) {
+            self.end_compositions();
+            // For what its handlers did.
+            self.frames.repaint = true;
+        }
+        now
+    }
+
+    pub(super) fn end_compositions(&mut self) {
+        if let Some(node) = self.composition.as_ref().map(|c| c.node) {
+            self.end_composition(node);
+        }
+        self.frames.end_compositions();
+    }
+
+    /// The address bar holds another address now, or all of it is selected:
+    /// a composition in it is over.
+    pub(super) fn end_address_composition(&mut self) {
+        self.typed_with.bar_left |= self.address_composing > 0;
+        self.address_composing = 0;
+    }
+
+    /// The address bar has what was typed in it back, the last `composing`
+    /// bytes still being composed.
+    pub(super) fn put_back_typed(&mut self, typed: String, composing: usize) {
+        self.address_input = typed;
+        self.address_composing = composing;
+        self.typed_with.bar_left = false;
+    }
+
+    /// Take what is still of a composition that was left out of `input`, which
+    /// goes to another tab.
+    pub(super) fn drop_late_typing(&mut self, input: &mut WindowInput) {
+        let late = self.typed_with.late_events(&input.ime);
+        input.ime.drain(..late);
+    }
+
+    /// The page goes behind another tab: whoever changed it sees to the
+    /// input method.
+    pub(super) fn forget_typing(&mut self) {
+        self.typed_with = TypedWith::default();
+    }
+
+    fn typing_place(&self) -> Option<TypingPlace> {
+        if self.address_bar_focused {
+            return Some(TypingPlace::AddressBar);
+        }
+        if let Some(frame) = self.focused_frame() {
+            return self.frame_page(frame)?.typing_place();
+        }
+        let id = self.focused_element()?;
+        Some(TypingPlace::Element(self.document_generation, id))
+    }
+
+    /// [`Self::ime_request`] for the window's frame, with `restart` said
+    /// once.
+    pub fn take_ime_request(&mut self) -> ImeRequest {
+        ImeRequest {
+            restart: std::mem::take(&mut self.typed_with.restart),
+            ..self.ime_request()
+        }
+    }
+
     /// Whether the input method should be on, and where (compat round 5
     /// 1e). The shell (`Frame::set_ime`) asks every frame.
     pub fn ime_request(&self) -> ImeRequest {
@@ -64,22 +250,17 @@ impl BrowserState {
             return ImeRequest {
                 allowed: true,
                 cursor: Some(rect),
+                restart: false,
             };
         }
         if let Some(frame) = self.focused_frame() {
             return self.frame_ime_request(frame);
         }
         let Some(id) = self.focused_node_id() else {
-            return ImeRequest {
-                allowed: false,
-                cursor: None,
-            };
+            return ImeRequest::default();
         };
         if !self.takes_composition(id) {
-            return ImeRequest {
-                allowed: false,
-                cursor: None,
-            };
+            return ImeRequest::default();
         }
         let cursor = self.cached_view.as_ref().and_then(|cached| {
             let view = &cached.view;
@@ -94,6 +275,7 @@ impl BrowserState {
         ImeRequest {
             allowed: true,
             cursor,
+            restart: false,
         }
     }
 

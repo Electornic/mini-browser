@@ -400,10 +400,7 @@ impl BrowserState {
     /// (window coordinates).
     pub(in crate::state) fn frame_ime_request(&self, node: NodeId) -> super::super::ImeRequest {
         let Some(page) = self.frame_page(node) else {
-            return super::super::ImeRequest {
-                allowed: false,
-                cursor: None,
-            };
+            return super::super::ImeRequest::default();
         };
         let mut request = page.ime_request();
         request.cursor = request.cursor.zip(self.frame_matrix(node)).map(|(at, m)| {

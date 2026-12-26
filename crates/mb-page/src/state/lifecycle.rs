@@ -529,6 +529,7 @@ impl BrowserState {
         let own = self.current_url.as_ref().map(|url| url.to_string());
         let typed = Some(self.address_input.clone())
             .filter(|bar| *bar != pending.bar && Some(bar) != own.as_ref());
+        let composing = self.address_composing;
         let result = match pending.receiver.try_recv() {
             Ok(result) => result,
             Err(mpsc::TryRecvError::Empty) => return,
@@ -536,7 +537,10 @@ impl BrowserState {
                 self.pending_navigation = None;
                 let error = Err("worker disconnected".into());
                 self.land_load(error, "refresh failed", &address, Landing::Replace);
-                self.address_input = typed.unwrap_or(address);
+                match typed {
+                    Some(typed) => self.put_back_typed(typed, composing),
+                    None => self.address_input = address,
+                }
                 return;
             }
         };
@@ -567,7 +571,7 @@ impl BrowserState {
             }
         }
         if let Some(typed) = typed.filter(|_| failed) {
-            self.address_input = typed;
+            self.put_back_typed(typed, composing);
         }
     }
 
