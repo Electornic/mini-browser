@@ -590,7 +590,7 @@ fn says_max_content(node: &StyledNode) -> bool {
 }
 
 /// Whether `node` cuts off what is wider than it (a scroll container).
-fn clips(node: &StyledNode) -> bool {
+pub(super) fn clips(node: &StyledNode) -> bool {
     ["overflow", "overflow-x", "overflow-y"].iter().any(|name| {
         matches!(node.value(name), Some(Value::Keyword(keyword)) if !matches!(keyword.as_str(), "visible" | "clip"))
     })
@@ -630,6 +630,12 @@ pub(super) fn gives_way(node: &StyledNode) -> bool {
     ));
     (is_replaced(node) || is_control)
         && (has_percent(node, "width") || has_percent(node, "max-width"))
+}
+
+/// Whether `node` is a `<button>`, which has words in it.
+pub(super) fn is_button(node: &StyledNode) -> bool {
+    matches!(&node.node_type, NodeType::Element(element)
+        if element.tag_name.eq_ignore_ascii_case("button"))
 }
 
 /// `content` within `node`'s `min-width` and `max-width`. One that is a

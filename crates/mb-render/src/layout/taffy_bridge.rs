@@ -1518,7 +1518,8 @@ struct Held {
     /// What it is at most as wide as: so many px and this share of its
     /// container (its `%` padding).
     widest: Option<(f32, f32)>,
-    /// The share of its container that it is at most (its `max-width`).
+    /// The share of its container that it is at most (its `max-width`, a
+    /// button's `width` too).
     share: Option<f32>,
 }
 
@@ -1527,7 +1528,7 @@ impl Held {
     fn room(&self, tree: &TaffyTree<NodeBoundary>) -> Option<f32> {
         let container = container_width(tree, self.id)?;
         if !self.fits {
-            return Some(container);
+            return Some(container * self.share.unwrap_or(1.0));
         }
         let edges = match tree.style(self.id).ok()?.box_sizing {
             BoxSizing::BorderBox => 0.0,
@@ -2027,7 +2028,10 @@ fn hold_by_container(
                         }
                     };
                 }
-                None => style.min_size.width = LengthPercentageAuto::percent(1.0),
+                None => {
+                    let share = item.and_then(|item| item.share).unwrap_or(1.0);
+                    style.min_size.width = LengthPercentageAuto::percent(share);
+                }
             }
             let container = container_width(tree, *id).unwrap_or_default();
             let full = item.and_then(|item| item.widest);
@@ -2295,6 +2299,48 @@ fn size_cell(
     tree.set_style(id, style).ok()
 }
 
+/// Holds `child`, a button of the row `node` with a percentage for its width,
+/// as wide as its longest word or that percentage (css-flexbox §4.5). Taffy
+/// asks for the first where it doesn't say how wide the row is, and there the
+/// button counts for nothing (CSS Sizing 3 §5.2.2). (Apart from
+/// [`build_taffy_node`], as [`fit_item`].)
+#[inline(never)]
+fn size_button(
+    tree: &mut TaffyTree<NodeBoundary>,
+    node: &StyledNode,
+    child: &StyledNode,
+    id: NodeId,
+) -> Option<()> {
+    if !is_row_flex(node)
+        || is_native_block(child)
+        || !super::min_content::is_button(child)
+        || !super::min_content::gives_way(child)
+        || says_a_length(child, "min-width")
+        || super::min_content::clips(child)
+    {
+        return Some(());
+    }
+    let content = super::min_content::content_min(child);
+    let least = super::min_content::limited(child, content) + edges_size(child).width;
+    let mut style = tree.style(id).cloned().ok()?;
+    style.min_size.width = LengthPercentageAuto::length(least);
+    tree.set_style(id, style).ok()?;
+    let shares = ["width", "max-width"].map(|name| match child.value(name) {
+        Some(Value::Length(share, Unit::Percent)) => share / 100.0,
+        _ => 1.0,
+    });
+    let item = Held {
+        id,
+        least,
+        limits: None,
+        fits: false,
+        widest: None,
+        share: Some(shares[0].min(shares[1])),
+    };
+    HELD_BY_CONTAINER.with(|held| held.borrow_mut().push(item));
+    Some(())
+}
+
 /// Leaves `child`, a picture with a height that a percentage limits, its
 /// natural width in the grid `node`: the row it is in is as tall as it, not as
 /// the grid. (Apart from [`build_taffy_node`], as [`fit_item`].)
@@ -2441,7 +2487,11 @@ fn build_taffy_node(
                         && let Some(width) = super::min_content::automatic_border_min(child)
                         && let Ok(mut style) = tree.style(id).cloned()
                     {
-                        let width = width - edges_outside(child, &style);
+                        let mut width = width - edges_outside(child, &style);
+                        if IN_GRID.get() {
+                            // (As `measure_boundary` rounds what is beside it.)
+                            width = (width * 64.0).ceil() / 64.0;
+                        }
                         if keeps_a_minimum(node, child, &style, is_fitted) {
                             style.min_size.width = LengthPercentageAuto::length(width);
                         }
@@ -2502,6 +2552,7 @@ fn build_taffy_node(
                     }
                     size_picture_in_a_grid(tree, node, child, id)?;
                     size_cell(tree, node, child, id)?;
+                    size_button(tree, node, child, id)?;
                     // One that clips what is in it shrinks below its longest
                     // word (css-flexbox §4.5, css-grid §6.6). A table never
                     // does (CSS 2.1 §17.5.2.2).

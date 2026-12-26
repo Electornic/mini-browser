@@ -5605,6 +5605,79 @@ fn a_grid_in_a_centred_card_keeps_its_texts_on_a_line() {
     }
 }
 
+/// A button with a percentage for its width is no narrower than its word in a
+/// row: that would lie over what is beside it.
+#[test]
+fn a_button_of_so_many_percent_holds_its_word_in_a_row() {
+    let css =
+        "* { box-sizing: border-box; margin: 0; } .f { display: flex; } button { padding: 0 7px; }";
+    let words = ["Home", "Notifications", "Settings", "Me"];
+    let buttons: String = (0..4)
+        .map(|i| {
+            format!(
+                "<button id=b{i} style=\"width: 100%\"><span id=w{i}>{}</span></button>",
+                words[i]
+            )
+        })
+        .collect();
+    let html = format!("<div class=f style=\"width: 320px\">{buttons}<div id=b4>x</div></div>");
+    for layout in both_ways(&html, css) {
+        for i in 0..4 {
+            let (word, next) = (
+                rects(&layout, &format!("w{i}"))[0],
+                rects(&layout, &format!("b{}", i + 1))[0],
+            );
+            assert!(
+                word.x + word.width <= next.x + 0.5,
+                "{i}: {word:?} {next:?}"
+            );
+        }
+    }
+    let text = "We use cookies to give you the best experience on our website. By going on to use this site you agree to it.";
+    let html = format!(
+        "<div class=f style=\"width: 375px\"><p>{text}</p><button id=b style=\"max-width: 100%\"><span id=w>Accept</span></button></div>"
+    );
+    for layout in both_ways(&html, css) {
+        let (word, button) = (rects(&layout, "w")[0], rects(&layout, "b")[0]);
+        assert!(
+            word.x + word.width <= button.x + button.width + 0.5,
+            "{word:?} {button:?}"
+        );
+        assert!(button.x + button.width <= 375.5, "{button:?}");
+    }
+    // So many percent of the row are all it keeps.
+    let html = format!(
+        "<div class=f style=\"width: 300px\"><button id=b style=\"width: 10%\">Notifications</button><p>{text}</p></div>"
+    );
+    for layout in both_ways(&html, css) {
+        assert!(rects(&layout, "b")[0].width < 30.5);
+    }
+}
+
+/// A name beside a field or a block stays on its line in a grid with columns
+/// as wide as what is in them.
+#[test]
+fn a_name_beside_a_field_stays_on_a_line() {
+    let css = "* { box-sizing: border-box; margin: 0; } .f { display: flex; } .g { display: grid; grid-template-columns: auto auto; gap: 8px 12px; }";
+    let values = [
+        "<select><option>Seoul (GMT+9)</option></select>",
+        "<div><p>Seoul (GMT+9)</p></div>",
+        "<div><p>OK</p></div>",
+    ];
+    for size in 0..24 {
+        let size = 13.0 + size as f32 * 0.2;
+        for value in values {
+            let html = format!(
+                "<div class=f style=\"font-size: {size}px\"><div class=g><div id=a>Time zone</div>{value}</div></div>"
+            );
+            for layout in both_ways(&html, css) {
+                let name = rects(&layout, "a")[0];
+                assert!(name.height < size * 2.0, "{size} {value}: {name:?}");
+            }
+        }
+    }
+}
+
 /// A percentage counts once in a fitted column too, and in a fitted box whose
 /// other parts get narrower.
 #[test]
