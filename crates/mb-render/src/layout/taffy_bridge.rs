@@ -353,6 +353,32 @@ fn automatic_border_min(item: &StyledNode) -> Option<f32> {
     super::min_content::automatic_border_min(item)
 }
 
+/// How narrow a picture of a px `width` gets in a row by itself: that, or its
+/// natural width where that is less. In the same box as the width it gave
+/// taffy. `None`: something else says it.
+#[inline(never)]
+fn picture_min_width(child: &StyledNode) -> Option<f32> {
+    let says = |name: &str| !matches!(child.value(name), None | Some(Value::Keyword(_)));
+    let Some(Value::Length(width, Unit::Px)) = child.value("width") else {
+        return None;
+    };
+    if !super::inline::is_replaced(child)
+        || says("min-width")
+        || says("max-width")
+        || super::min_content::clips(child)
+    {
+        return None;
+    }
+    let extra = if is_native_block(child) {
+        0.0
+    } else {
+        content_box_extra(child)
+    };
+    let own = super::content_width_value(child, "width", 0.0)?;
+    let less = own - super::min_content::automatic_min_width(child, 0.0);
+    Some(width + extra - less.max(0.0))
+}
+
 /// Whether the box measured now is one of taffy's and `node`, in it, too.
 /// (Not if something between them is the legacy layout's: that isn't known
 /// here.)
@@ -2010,18 +2036,29 @@ fn hold_by_container(
     fitted: &mut Fitted,
     in_px_too: bool,
 ) -> bool {
+    use std::collections::{HashMap, HashSet};
     let too_wide = too_wide(tree, held);
+    let ids: HashSet<NodeId> = too_wide.iter().copied().collect();
+    let mut items = HashMap::new();
+    for item in held.iter() {
+        items.entry(item.id).or_insert(item);
+    }
+    let mut seen = HashSet::new();
+    let mut done = HashSet::new();
     let mut changed = false;
     // Those that get so many px: what is around them would get narrower with
     // them, though they have all its room.
     let mut in_px = Vec::new();
     for id in &too_wide {
-        // What is in another one may fit once that is narrower.
-        let above = std::iter::successors(tree.parent(*id), |above| tree.parent(*above));
-        if above.into_iter().any(|above| too_wide.contains(&above)) {
+        if !seen.insert(*id) {
             continue;
         }
-        let item = held.iter().find(|item| item.id == *id);
+        // What is in another one may fit once that is narrower.
+        let above = std::iter::successors(tree.parent(*id), |above| tree.parent(*above));
+        if above.into_iter().any(|above| ids.contains(&above)) {
+            continue;
+        }
+        let item = items.get(id);
         let limits = item.and_then(|item| item.limits);
         let fits = item.filter(|item| item.fits).map(|item| item.least);
         let room = item.and_then(|item| item.room(tree)).unwrap_or_default();
@@ -2071,19 +2108,21 @@ fn hold_by_container(
             }
             changed |= tree.set_style(*id, style).is_ok();
         }
-        held.retain(|item| item.id != *id);
+        done.insert(*id);
     }
     if changed || !in_px_too {
+        held.retain(|item| !done.contains(&item.id));
         return changed;
     }
     keep_shares(tree, in_px.iter().map(|(id, _)| *id), fitted, true);
     for (id, style) in in_px {
-        held.retain(|item| item.id != id);
+        done.insert(id);
         if says_a_percentage(&style) {
             fitted.percents.push(id);
         }
         changed |= tree.set_style(id, style).is_ok();
     }
+    held.retain(|item| !done.contains(&item.id));
     changed
 }
 
@@ -2650,24 +2689,11 @@ fn build_taffy_node(
                     // A picture doesn't shrink below its own `width` by
                     // itself (css-flexbox §4.5). Taffy sees a box with
                     // nothing in it.
-                    let says =
-                        |name: &str| !matches!(child.value(name), None | Some(Value::Keyword(_)));
                     if is_row_flex(node)
-                        && super::inline::is_replaced(child)
-                        && matches!(child.value("width"), Some(Value::Length(_, Unit::Px)))
-                        && !says("min-width")
-                        && !says("max-width")
-                        && !super::min_content::clips(child)
-                        && let Some(Value::Length(width, _)) = child.value("width")
+                        && let Some(width) = picture_min_width(child)
                         && let Ok(mut style) = tree.style(id).cloned()
                     {
-                        // In the same box as the width it gave taffy.
-                        let extra = if is_native_block(child) {
-                            0.0
-                        } else {
-                            content_box_extra(child)
-                        };
-                        style.min_size.width = LengthPercentageAuto::length(width + extra);
+                        style.min_size.width = LengthPercentageAuto::length(width);
                         tree.set_style(id, style).ok()?;
                     }
                     if is_row_flex(node)

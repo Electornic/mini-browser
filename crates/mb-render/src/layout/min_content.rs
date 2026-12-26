@@ -24,10 +24,12 @@ use crate::style::StyledNode;
 /// automatic minimum size, css-flexbox §4.5). 0 when it says how narrow it
 /// may be, or clips what overflows it.
 pub(super) fn automatic_min_width(node: &StyledNode, containing_width: f32) -> f32 {
-    let natural = if is_replaced(node) {
-        natural_width(node)
-    } else {
+    let natural = if !is_replaced(node) {
         None
+    } else if !has_percent(node, "width") && content_width_value(node, "width", 0.0).is_some() {
+        width_of_the_picture(node)
+    } else {
+        natural_width(node)
     };
     automatic_min_width_of(node, containing_width, natural)
 }
@@ -214,6 +216,20 @@ pub(super) fn natural_width(node: &StyledNode) -> Option<f32> {
     known
         .then(|| super::ratio_content_width(node, 0.0).or_else(|| intrinsic_width(node)))
         .flatten()
+}
+
+/// [`natural_width`] of a picture that says another width in CSS. That
+/// overrides an `<img>`'s `width` attribute, so what counts is the picture
+/// itself. `None` until it has loaded.
+fn width_of_the_picture(node: &StyledNode) -> Option<f32> {
+    let is_img = matches!(&node.node_type, NodeType::Element(e) if e.tag_name == "img");
+    if !is_img {
+        return natural_width(node);
+    }
+    let width = super::images::natural_size(node)?.0;
+    natural_width(node)?;
+    super::ratio_content_width(node, 0.0)
+        .or_else(|| Some(super::transfer_height_limits(node, width)))
 }
 
 /// The min-content width of what is in `node`, whatever width it has.

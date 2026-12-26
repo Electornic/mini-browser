@@ -6095,6 +6095,22 @@ fn an_inline_with_a_width_in_a_flex_link_has_it() {
     for layout in both_ways(html, css) {
         assert!(close(rects(&layout, "d")[0].x, 220.0));
     }
+    // A share of the row is one.
+    let third = |name: &str, id: &str| {
+        format!(
+            "<span style=\"flex: 1; width: 33%; text-align: center\"><b id={id}>{name}</b></span>"
+        )
+    };
+    let html = format!(
+        "<div class=b><a style=\"display: flex\">{}{}{}</a></div>",
+        third("Home", "h"),
+        third("News", "n"),
+        third("Shop", "s")
+    );
+    for layout in both_ways(&html, css) {
+        assert!(rects(&layout, "h")[0].x > 20.0, "{html}");
+        assert!(rects(&layout, "s")[0].x > 200.0, "{html}");
+    }
     // (In a plain link they are inlines, which have none.)
     let html =
         "<div class=b><a><span id=t style=\"width: 40px\">Internationalization</span></a></div>";
@@ -6116,6 +6132,29 @@ fn an_enlarged_picture_shrinks_in_a_row() {
         "<div class=r><canvas id=t width=300 height=50 style=\"width: 200px\"></canvas></div>";
     for layout in both_ways(html, css) {
         assert!(close(rects(&layout, "t")[0].width, 200.0));
+    }
+}
+
+/// The `width` attribute of a picture says nothing where CSS says a width: it
+/// doesn't shrink to that. Nor does one that hasn't loaded, to no size at all.
+#[test]
+fn a_picture_does_not_shrink_to_its_attribute() {
+    let css =
+        "* { margin: 0 } .r { display: flex; width: 300px } p { flex: 1; white-space: nowrap }";
+    for attributes in ["", "width=0 height=0", "width=64 height=32"] {
+        let html = format!(
+            "<div class=r><img id=t {attributes} style=\"width: 120px; height: auto\">\
+             <p>The council approved a new budget for the harbour works</p></div>"
+        );
+        for layout in both_ways(&html, css) {
+            assert!(close(rects(&layout, "t")[0].width, 120.0), "{html}");
+        }
+    }
+    // A frame is 300px wide by itself.
+    let html =
+        "<div class=r><iframe id=t width=560 height=315></iframe><p>The council approved</p></div>";
+    for layout in both_ways(html, css) {
+        assert!(close(rects(&layout, "t")[0].width, 300.0));
     }
 }
 

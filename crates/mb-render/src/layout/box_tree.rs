@@ -340,14 +340,22 @@ fn items_with_a_width(node: &StyledNode) -> Vec<usize> {
         return Vec::new();
     }
     let in_row = is_flex_container(node) && !super::flex::is_column_flex(node);
-    // Where an item of a row grows or has a `flex-basis`, its width isn't what it
-    // gets: `flex: 1; width: 0` takes the rest of the row, which an inline comes
-    // closer to. One of most of the row is about the rest.
+    // Where an item of a row grows or has another `flex-basis`, its width isn't
+    // what it gets: `flex: 1; width: 0` takes the rest of the row, which an
+    // inline comes closer to. A share of the row (`flex: 1; width: 33%`) is.
     let is_a_start = |child: &StyledNode| {
-        let has_basis = !matches!(child.value("flex-basis"), None | Some(Value::Keyword(_)));
+        let [basis, width] =
+            ["flex-basis", "width"].map(|name| super::length_value(child, name, 1000.0));
+        let least = if super::has_percent(child, "width") {
+            50.0
+        } else {
+            500.0
+        };
+        let basis = basis.filter(|basis| *basis > 0.0);
         in_row
-            && (has_basis || super::flex::flex_grow(child) > 0.0)
-            && super::length_value(child, "width", 1000.0).is_none_or(|width| width < 500.0)
+            && (basis.is_some() || super::flex::flex_grow(child) > 0.0)
+            && (basis.is_none() || basis != width)
+            && width.is_none_or(|width| width < least)
     };
     let says_width = |child: &StyledNode| {
         !matches!(child.value("width"), None | Some(Value::Keyword(_)))
