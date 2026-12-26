@@ -1093,10 +1093,11 @@ fn natural_children_width(node: &StyledNode, available_width: f32) -> f32 {
 /// Measures `child`, in a block or on its lines, with no height around it if
 /// what is in it can't see one: an `auto` height hides it from the percentages
 /// there (CSS 2.1 §10.5).
-fn within_its_height<R>(child: &StyledNode, measure: impl FnOnce() -> R) -> R {
+/// (An inline that is an item is a block.)
+fn within_its_height<R>(child: &StyledNode, is_item: bool, measure: impl FnOnce() -> R) -> R {
     let hides_it = containing_block_height().is_some()
         && !matches!(child.node_type, NodeType::Text(_))
-        && !is_splittable_inline(child)
+        && (is_item || !is_splittable_inline(child))
         && !is_replaced(child)
         && child.value("aspect-ratio").is_none()
         && definite_height(child).is_none();
@@ -1116,7 +1117,7 @@ fn children_width_in_its_height(node: &StyledNode, available_width: f32) -> f32 
         |child: &&StyledNode| takes_inline_space(child) && !super::is_layout_whitespace_text(child);
     // …and each item is blockified: a block item measures as a block flow
     // (its stacked block children one per line — Codex review on PR #7).
-    let item_width = |child: &StyledNode| {
+    let own_width = |child: &StyledNode| {
         if matches!(child.node_type, NodeType::Text(_)) || is_splittable_inline(child) {
             return memoized_size(child, available_width, SizeKind::BlockFlow, || {
                 inline_block_outer_size(child, available_width)
@@ -1124,6 +1125,22 @@ fn children_width_in_its_height(node: &StyledNode, available_width: f32) -> f32 
             .width;
         }
         block_flow_outer_width(child, available_width)
+    };
+    // Is one as tall as the container?
+    let one_row = is_grid_container(node)
+        && node.children.iter().filter(is_item).count()
+            <= super::grid::Columns::of(node).count().max(1);
+    let item_width = |child: &StyledNode| {
+        let as_tall = if is_flex_container(node) {
+            super::flex::is_as_tall_as(node, child)
+        } else {
+            one_row
+        };
+        if as_tall {
+            own_width(child)
+        } else {
+            within_its_height(child, true, || own_width(child))
+        }
     };
     // How far items side by side reach, `gap` apart. As on a line
     // (`MeasuredLines::reached`), what a negative margin draws back counts,
@@ -1211,7 +1228,7 @@ fn children_width_in_its_height(node: &StyledNode, available_width: f32) -> f32 
                 }
                 if has_float(child) {
                     let room = room_with_margins(child, available_width);
-                    let size = within_its_height(child, || inline_total_size(child, room));
+                    let size = within_its_height(child, false, || inline_total_size(child, room));
                     let width = size.width.max(0.0);
                     floats_width += width;
                     lines.floats += width;
@@ -1223,8 +1240,9 @@ fn children_width_in_its_height(node: &StyledNode, available_width: f32) -> f32 
                     let beside = !super::block::in_parent_flow_context(child)
                         && super::floats::clears(child).is_none();
                     let room = room_with_margins(child, available_width);
-                    let width = within_its_height(child, || block_flow_outer_width(child, room))
-                        + if beside { floats_width } else { 0.0 };
+                    let width =
+                        within_its_height(child, false, || block_flow_outer_width(child, room))
+                            + if beside { floats_width } else { 0.0 };
                     lines.widest = lines.widest.max(width);
                     floats_width = 0.0;
                 }
@@ -1351,7 +1369,7 @@ impl<'a> MeasuredLines<'a> {
                 outer_size(child, parent_width, content_size(child, parent_width, true))
             } else {
                 let room = room_with_margins(child, parent_width);
-                within_its_height(child, || inline_total_size(child, room))
+                within_its_height(child, false, || inline_total_size(child, room))
             };
             size.width = size.width.min(least.unwrap_or(f32::INFINITY));
             self.take_break();

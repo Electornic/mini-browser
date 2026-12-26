@@ -877,10 +877,12 @@ impl NodeBoundary {
         self.has_percent_margins() || self.fills(has_percent_limits)
     }
 
-    /// A box with no width of its own that is `such`.
+    /// A box with no width of its own that is `such`. (A keyword that isn't
+    /// read counts as `auto`: `min-content`, `max-content` of a grid.)
     fn fills(&self, such: impl Fn(&StyledNode) -> bool) -> bool {
         matches!(&self.content, BoundaryContent::Node(node)
-            if (node.value("width").is_none() || super::is_auto(node, "width"))
+            if matches!(node.value("width"), None | Some(Value::Keyword(_)))
+                && !super::has_content_keyword_width(node)
                 && intrinsic_width(node).is_none()
                 && such(node)
                 && super::ratio_content_width(node, 0.0).is_none())

@@ -766,16 +766,7 @@ fn text_min(node: &StyledNode, raw: &str, before: f32, after: f32) -> f32 {
             longest = longest.max(before + measure_inline_text(node, line) + after);
             continue;
         }
-        let line = words;
-        let mut from = 0;
-        while from < line.len() {
-            let part = if text_never_wraps(node) {
-                line
-            } else if words_only {
-                some_words(&line[from..])
-            } else {
-                some_letters(&line[from..])
-            };
+        let mut measure = |part: &str, before: f32, after: f32| {
             let starts = if text_never_wraps(node) {
                 vec![0]
             } else {
@@ -783,36 +774,106 @@ fn text_min(node: &StyledNode, raw: &str, before: f32, after: f32) -> f32 {
             };
             for row in super::line_flow::rows(&starts, part.len()) {
                 let word = part[row.clone()].trim_matches(is_document_white_space);
-                let edges = if from + row.start == 0 { before } else { 0.0 }
-                    + if from + row.end == line.len() {
-                        after
-                    } else {
-                        0.0
-                    };
+                let edges = if row.start == 0 { before } else { 0.0 }
+                    + if row.end == part.len() { after } else { 0.0 };
                 if words_only || edges != 0.0 || seen.insert(word.to_string()) {
                     longest = longest.max(measure_inline_text(node, word) + edges);
                 }
             }
-            from += part.len();
+            longest
+        };
+        if text_never_wraps(node) {
+            measure(words, before, after);
+        } else if words_only {
+            // A long text has thousands of words, and only the longest counts:
+            // the ones that may be that, from the longest on.
+            let mut rest: Vec<&str> = words.split(is_document_white_space).collect();
+            let last = rest.pop().unwrap_or_default();
+            let first = rest.first().copied();
+            if let Some(first) = first {
+                measure(first, before, 0.0);
+                measure(last, 0.0, after);
+            } else {
+                measure(last, before, after);
+            }
+            let size = super::inline::inline_font_size(node);
+            let mut looks = std::collections::HashSet::new();
+            let mut rest: Vec<(f32, &str)> = rest
+                .into_iter()
+                .skip(1)
+                .flat_map(between_syllables)
+                .filter(|word| looks.insert(word.chars().map(like_the_others).collect::<String>()))
+                .map(|word| (size * widest_in_ems(word), word))
+                .collect();
+            rest.sort_by(|a, b| b.0.total_cmp(&a.0));
+            let mut longest = 0.0;
+            for (at_most, word) in rest {
+                if at_most <= longest {
+                    break;
+                }
+                longest = measure(word, 0.0, 0.0);
+            }
+        } else {
+            let mut from = 0;
+            while from < words.len() {
+                let part = some_letters(&words[from..]);
+                let end = from + part.len();
+                let before = if from == 0 { before } else { 0.0 };
+                let after = if end == words.len() { after } else { 0.0 };
+                measure(part, before, after);
+                from = end;
+            }
         }
     }
     longest
 }
 
-/// [`some_words`] of a text that breaks anywhere, so between letters too.
+/// The start of `text`, one that breaks anywhere, up to a letter some hundred
+/// bytes in. The shaper keeps the rows of its last text around and goes through
+/// them all for the next: a row for each letter of a long text made measuring
+/// them quadratic.
 fn some_letters(text: &str) -> &str {
     let mut letters = text.char_indices().filter(|(_, c)| c.is_alphanumeric());
     let end = letters.find(|(at, _)| *at >= 200);
     &text[..end.map_or(text.len(), |(at, _)| at)]
 }
 
-/// The start of `text` up to a space some hundred bytes in. The shaper keeps
-/// the rows of its last text around and goes through them all for the next:
-/// a row for each word of a long text made measuring them quadratic.
-fn some_words(text: &str) -> &str {
-    let space = text
-        .match_indices(' ')
-        .map(|(at, space)| at + space.len())
-        .find(|end| *end >= 200);
-    &text[..space.unwrap_or(text.len())]
+/// The parts of `word` between two Hangul syllables or two Chinese characters:
+/// a line may end at any of those.
+fn between_syllables(word: &str) -> impl Iterator<Item = &str> {
+    let mut rest = word;
+    std::iter::from_fn(move || {
+        let mut before = None;
+        let end = rest.char_indices().find(|&(_, c)| {
+            let is_one = like_the_others(c) != c || matches!(c, '가' | '一');
+            before.replace(is_one) == Some(true) && is_one
+        });
+        let (part, after) = rest.split_at(end.map_or(rest.len(), |(at, _)| at));
+        rest = after;
+        (!part.is_empty()).then_some(part)
+    })
+}
+
+/// One Hangul syllable, or Chinese character, for all: they are as wide as each
+/// other.
+fn like_the_others(c: char) -> char {
+    match c {
+        '\u{ac00}'..='\u{d7a3}' => '가',
+        '\u{4e00}'..='\u{9fff}' => '一',
+        _ => c,
+    }
+}
+
+/// How many ems `word` takes at most in the fonts that texts are in.
+fn widest_in_ems(word: &str) -> f32 {
+    let ems = |c: char| match c {
+        'i' | 'j' | 'l' | 't' | 'f' | 'r' | '.' | ',' | ':' | ';' | '\'' | '!' | '|' => 0.7,
+        'm' | 'w' | 'M' | 'W' | '@' | '%' => 1.3,
+        'a'..='z' => 0.8,
+        ' '..='~' => 1.0,
+        '\u{3131}'..='\u{318e}' | '\u{ac00}'..='\u{d7a3}' | '\u{4e00}'..='\u{9fff}' => 1.2,
+        '\u{3041}'..='\u{30ff}' => 1.2,
+        _ => f32::INFINITY,
+    };
+    word.chars().map(ems).sum()
 }

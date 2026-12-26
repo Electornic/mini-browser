@@ -2176,6 +2176,16 @@ fn a_block_in_a_changed_inline_takes_nothing_from_the_last_frame() {
                 reused_steps(&[page(""), page(look), page("")], css);
             }
         }
+        // (A row and a group of rows have no box of their own.)
+        for (row, group) in [(look, ""), ("", look)] {
+            let page = |row: &str, group: &str| {
+                format!(
+                    "<body><table style=\"width: 300px\"><tbody class=\"{group}\"><tr class=\"{row}\">\
+                     <td><div><p>{text}</p></div></td></tr></tbody></table></body>"
+                )
+            };
+            reused_steps(&[page("", ""), page(row, group), page("", "")], css);
+        }
         let page = |look: &str| {
             format!(
                 "<body><div><a class=\"{look}\"><span class=ib><div><p>{text}</p></div></span></a></div></body>"

@@ -1115,21 +1115,38 @@ impl Columns {
                 _ => of(index, &needs),
             })
             .collect();
-        // An item over several of them needs its room too, the gaps in it
-        // included. (It sticks out of px columns.)
-        let over = |range: &std::ops::Range<usize>| {
-            let inside = range.start.min(columns.len())..range.end.min(columns.len());
-            columns.iter().sum::<f32>()
-                - columns[inside].iter().sum::<f32>()
-                - gap * range.len().saturating_sub(1) as f32
-        };
-        let is_px =
-            |index: usize| matches!(self.0.get(index), Some(TrackSize::Length(_, Unit::Px)));
-        items
+        // Items over several of them need their room too, the gaps in it
+        // included, one beside the other. (They stick out of px columns.)
+        let mut columns = columns;
+        let mut spanning: Vec<_> = items
             .iter()
-            .filter(|(range, _)| range.len() > 1 && !range.clone().all(is_px))
-            .map(|(range, item)| over(range) + automatic(item))
-            .fold(columns.iter().sum(), f32::max)
+            .map(|(range, item)| (range.start..range.end.min(columns.len()), item))
+            .filter(|(range, _)| range.len() > 1)
+            .map(|(range, item)| (range, automatic(item)))
+            .collect();
+        let is_px = |index: usize| {
+            matches!(
+                self.0.get(index),
+                Some(
+                    TrackSize::Length(_, Unit::Px)
+                        | TrackSize::MinMax(TrackBreadth::Length(_, Unit::Px), _)
+                )
+            )
+        };
+        let limited = |index: usize, width: f32| match self.0.get(index) {
+            Some(TrackSize::MinMax(TrackBreadth::Auto, TrackBreadth::Length(px, Unit::Px))) => {
+                width.min(*px)
+            }
+            _ => width,
+        };
+        room_for_spanning(&mut columns, &mut spanning, gap, limited, |index| {
+            Some(!is_px(index))
+        });
+        columns.iter().sum()
+    }
+
+    pub(super) fn count(&self) -> usize {
+        self.0.len()
     }
 
     /// The gaps between them, beside empty ones too.

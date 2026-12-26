@@ -5830,6 +5830,17 @@ fn a_height_further_up_makes_no_picture_wider() {
             format!("<div class=c style=\"display: inline-block\">{inside}</div>"),
             format!("<div style=\"display: flex\"><div class=c>{inside}</div></div>"),
             format!("<table><tr><td class=c>{inside}</td></tr></table>"),
+            // …and as the item of a column, a grid, or a row it isn't stretched in.
+            format!(
+                "<div class=c style=\"float: left; display: flex; flex-direction: column\">{inside}</div>"
+            ),
+            format!(
+                "<div class=c style=\"display: inline-flex; flex-direction: column\">{inside}</div>"
+            ),
+            format!("<div class=c style=\"float: left; display: grid\">{inside}</div>"),
+            format!(
+                "<div style=\"display: flex\"><div class=c style=\"display: flex; flex-direction: column\">{inside}</div></div>"
+            ),
         ] {
             for layout in both_ways(&html, css) {
                 let i = rects(&layout, "i")[0];
@@ -5838,6 +5849,84 @@ fn a_height_further_up_makes_no_picture_wider() {
                     "{html}: {i:?}"
                 );
             }
+        }
+    }
+}
+
+/// A width that isn't read counts as `auto`, with a percentage for its limit too:
+/// the box is as wide as its place, and the text in it.
+#[test]
+fn a_keyword_width_with_a_percent_limit_stays_in_its_place() {
+    let css = "* { margin: 0 } .r { display: flex; width: 600px }";
+    for (width, inside) in [
+        ("width: min-content", "Order"),
+        ("width: -webkit-fill-available", "Order"),
+        (
+            "width: max-content; display: grid",
+            "<button>Order</button>",
+        ),
+        (
+            "width: fit-content; display: grid",
+            "<button>Order</button>",
+        ),
+    ] {
+        for limit in ["max-width: 100%", "max-width: 50%", "min-width: 1%"] {
+            let html = format!(
+                "<div class=r><div id=g style=\"{width}; {limit}; text-align: center\">{inside}</div>\
+                 <p id=n>Free shipping</p></div>"
+            );
+            for layout in both_ways(&html, css) {
+                let (g, n) = (rects(&layout, "g")[0], rects(&layout, "n")[0]);
+                assert!(right(g) <= n.x + 0.5, "{html}: {g:?} {n:?}");
+            }
+        }
+    }
+}
+
+/// Items over different columns of a grid need their room side by side.
+#[test]
+fn items_over_several_columns_add_up() {
+    let css = "* { margin: 0 } img { display: block } .r { display: flex; width: 375px } \
+               .s { grid-column: span 2 }";
+    for (columns, width) in [
+        ("repeat(4, auto)", 240.0),
+        ("repeat(4, 1fr)", 240.0),
+        ("repeat(4, minmax(auto, 1fr))", 240.0),
+        ("100px 20px repeat(2, auto)", 240.0),
+    ] {
+        let html = format!(
+            "<div class=r><div id=g style=\"display: grid; grid-template-columns: {columns}\">\
+             <div class=s><img width=120 height=40></div><div class=s><img width=120 height=40></div>\
+             </div><p>Opening hours and other details of the shop</p></div>"
+        );
+        for layout in both_ways(&html, css) {
+            let g = rects(&layout, "g")[0];
+            assert!(close(g.width, width), "{html}: {g:?}");
+        }
+    }
+}
+
+/// Only the longest words of a long text are measured, in any order.
+#[test]
+fn the_longest_word_of_a_long_text_is_found() {
+    let css = "* { margin: 0 } .o { width: 1px } .o > * { float: left }";
+    let width = |text: &str| {
+        let html = format!("<div class=o><p id=t>{text}</p></div>");
+        rects(&lay_out(&html, css), "t")[0].width
+    };
+    for word in [
+        "Internationalization",
+        "WWWWWWWW",
+        "iiiiiiiiiiiiiiiiiiiii",
+        "1,234,567,890",
+    ] {
+        let own = width(word);
+        for text in [
+            format!("{word} is the longest of these"),
+            format!("of these the longest is {word}"),
+            format!("a long-debate in 가나다라 주문이 접수되었습니다. {word} is of these"),
+        ] {
+            assert!(close(width(&text), own), "{text}: {} {own}", width(&text));
         }
     }
 }

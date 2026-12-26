@@ -45,6 +45,11 @@
 - 폭을 잴 때도 `%` 높이는 바로 바깥 상자의 높이만 본다: 높이가 `auto`인 블록을 잴 때 위쪽의 정해진 높이를 넘겨주면
   (`within_its_height`) 카드의 그림이 그 높이만큼 커진다. 줄에 놓이는 상자(`Item::Atom`)는 나중에 배치되니, 바뀐 인라인
   안이었는지(`reuse::under`)를 들고 간다.
+- 긴 글의 가장 긴 낱말은 모든 낱말을 재지 않고 찾는다(`text_min`): 글자 수로 어림한 상한이 큰 낱말부터 재고, 상한이 지금까지의
+  가장 긴 것보다 작으면 멈춘다. 한글과 한자는 글자마다 끊기니 모양이 같은 조각은 한 번만 잰다. 어림(`widest_in_ems`)은 늘
+  실제보다 커야 한다.
+- 읽지 않는 폭 낱말(`min-content`, `-webkit-fill-available`, 격자의 `max-content`)은 `auto`로 다룬다. "폭이 없나"를 물을 때
+  `auto`만 보면 `%` 한계가 있는 상자가 컨테이너 폭이 된다(`NodeBoundary::fills`).
 - 폭을 재 보기만 한 배치(min/max-content)의 상자는 다시 쓰지 않는다(`measure_boundary`). 최종 폭과 같아도 안의 것은 폭 0 이나 1e6 에 맞춰 놓였다.
 - **flex·grid 상자에 태그 없이 바로 든 글자**는 익명 아이템이다: `Text` 노드가 줄 상자 없이 그대로 상자 하나가 되고, 한 줄이면 높이는 `intrinsic_height` 의 **글자 줄 하나**(글자 크기의 1.2배, 줄 높이가 더 낮으면 줄 높이)라 줄 높이가 1.2보다 크면 그만큼 낮다. 여러 줄이면 줄 높이 × 줄 수다(글 끝에 남는 `pre-wrap` 줄바꿈은 줄로 안 센다, `intrinsic_height_at`, #82 — 전에는 한 줄로 세어 뒤 내용이 글자를 덮었다. 폭이 0.1px 안쪽으로 모자란 것은 한 줄로 친다). 여러 줄 글의 `baseline` 은 아직 마지막 줄에 맞는다. 한 줄까지 줄 높이로 바꾸려면 먼저 풀 것(#86 리뷰에서 해 보고 뺐다): taffy 가 상자 바닥(마지막 줄)을 기준선으로 쓰는 것, 줄보다 낮은 상자의 `center` 가 0 에서 잘리는 것 — 자르지 않으면 나중에 커지는 상자(표 칸의 `height: 1px`, `flex: 1; height: 0`)의 내용이 위로 튀어나온다.
 - 레거시 블록 경로의 **부모–자식 여백 겹침**(WPT `wpt-margins`, CSS 2.1 §8.3.1): 블록 흐름 안의 상자(`layout_block_box(…, in_flow: true)`)는 첫(마지막) 흐름 자식의 위(아래) 여백을 자기 여백에 합친다 — `margin.top`/`margin.bottom` 이 **겹친 값**이고 첫 자식의 테두리 위 끝이 부모의 것과 같다(Chrome 과 같음: `<body>` 8 위 `<p>` 16 이면 둘 다 16). 겹칠지는 스타일만 보고 미리 정한다(`collapses_top/bottom_with_children`·`first_child_top_margin`·`last_child_bottom_margin` — 레이아웃과 같은 판정을 써야 자리가 맞음). 경계 잎은 블록 부모 안일 때(`NodeBoundary::in_flow`)만 겹치고, 자식 쪽 여백 집합을 taffy 잎 출력의 `top_margin`/`bottom_margin` 으로 넘긴다(taffy 가 잎 자기 여백과 합침) — 그래서 `boundary_box` 는 세로로 **캐시 상자의 여백**만큼 올려 붙인다(taffy 가 보고하는 CSS 여백이 아님). 예측은 자식마다 **그 자식의 내용 폭**으로 `%` 를 푼다(`flow_content_width` — `layout_block_box` 와 같은 `used_content_width`), 아래쪽 `min-height` `%` 는 포함 블록 **높이**로(손자부터는 `auto` 높이라 0), 형제 겹침은 앞 상자의 아래 여백을 **집합**(`MarginSet`)으로 넘긴다. 예측은 한 레이아웃 패스 동안 메모된다(`with_margin_memo` — 깊은 사슬에서 제곱이 되지 않게). 안 하는 것: 내용 없는 상자를 통과하는 겹침(위·아래가 맞닿은 빈 블록), 클리어런스는 "앞에 float 형제가 있는 `clear` 첫 자식"으로 근사.

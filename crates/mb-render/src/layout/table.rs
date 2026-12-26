@@ -330,7 +330,20 @@ pub(super) fn layout_table_children(
     // background colour bleeds beyond the visible row outline.
     let mut all_children: Vec<LayoutBox> = Vec::new();
     let mut cursor_y = content_y + border_spacing;
-    for cells in &row_cells {
+    // The group each row is in: neither has a box, but a new look of theirs is
+    // one of what is in the cells too.
+    let groups: std::collections::HashMap<*const StyledNode, &StyledNode> = children
+        .iter()
+        .flat_map(|group| {
+            group
+                .children
+                .iter()
+                .map(move |row| (&raw const *row, group))
+        })
+        .collect();
+    for (row, cells) in rows.iter().zip(&row_cells) {
+        let row: &StyledNode = row;
+        let group = groups.get(&(&raw const *row)).copied().unwrap_or(row);
         let row_start = all_children.len();
         let mut col_idx = 0usize;
         let mut row_outer_height = 0.0_f32;
@@ -345,8 +358,11 @@ pub(super) fn layout_table_children(
             let cell_outer_width =
                 (column_x_starts[col_idx + span] - column_x_starts[col_idx] - border_spacing)
                     .max(0.0);
-            let cell_box =
-                layout_table_cell(cell, column_x_starts[col_idx], cursor_y, cell_outer_width);
+            let cell_box = super::reuse::below(group, || {
+                super::reuse::below(row, || {
+                    layout_table_cell(cell, column_x_starts[col_idx], cursor_y, cell_outer_width)
+                })
+            });
             let outer_h = outer_rect(&cell_box).height;
             if outer_h > row_outer_height {
                 row_outer_height = outer_h;
