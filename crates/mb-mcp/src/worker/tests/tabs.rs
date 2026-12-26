@@ -106,7 +106,7 @@ impl Window {
         if self.worker.browser().has_front() {
             self.worker.paint_card();
         }
-        self.worker.follow_tabs();
+        self.worker.after_frame();
         self.worker.tick();
         self.worker.browser().run_behind();
     }
@@ -269,8 +269,25 @@ fn a_call_waits_while_the_person_is_in_a_tab_of_theirs() {
     window.key(TabKey::Nth(2));
     drop(window.call(press("Tab")));
     window.key(TabKey::Nth(1));
+    window.frame();
     let last = window.worker.timeline().last().unwrap().clone();
     assert_eq!(last.error.as_deref(), Some("person_away"));
+}
+
+#[test]
+fn the_agents_tab_is_shown_before_what_waited_runs() {
+    let (base, seen) = serve(&[("/", FORM)]);
+    let mut window = Window::on(&base);
+    window.key(TabKey::New);
+    let mut enter = window.call(press("Enter"));
+    window.frames(50);
+    // This frame is the first of the agent's tab again.
+    window.key(TabKey::Nth(1));
+    assert!(window.shown.is_some() && window.worker.browser().shows_agent());
+    assert_eq!(*seen.lock().unwrap(), ["/"]);
+    assert!(enter.try_recv().is_err());
+    assert!(window.reply(&mut enter).starts_with("ok"));
+    assert_eq!(*seen.lock().unwrap(), ["/", "/sent?q=x"]);
 }
 
 #[test]
@@ -793,8 +810,10 @@ fn a_press_never_answers_a_card_nobody_saw() {
     window.worker.follow_tabs();
     window.worker.browser().window_frame(&input, clock);
     window.worker.paint_card();
-    // (There is a card to paint: another frame.)
-    assert!(window.worker.follow_tabs());
+    // (The next frame has them back.)
+    assert!(window.worker.after_frame());
+    window.worker.follow_tabs();
+    assert!(!window.worker.after_frame());
     let asks = |window: &Window| match window.worker.waiting() {
         Some(Waiting::Approval { action, .. }) => action.clone(),
         other => panic!("{other:?}"),
@@ -803,7 +822,6 @@ fn a_press_never_answers_a_card_nobody_saw() {
     // On the buttons the last frame painted.
     window.worker.answer(Answer::Approve);
     assert!(asks(&window).contains("unseen"));
-    assert!(!window.worker.follow_tabs());
 }
 
 /// Text that panics cosmic-text when it wraps: any page can hold it.
@@ -961,10 +979,12 @@ fn a_persons_tab_writes_nothing_to_stderr() {
         let name = "worker::tests::tabs::a_persons_tab_writes_nothing_to_stderr";
         let mut run = std::process::Command::new(own);
         run.args(["--exact", name, "--nocapture"]).env(LOUD, "1");
+        run.env("MB_PROFILE", "1");
         let output = run.output().unwrap();
         let said = String::from_utf8_lossy(&output.stderr).into_owned();
         assert!(output.status.success(), "{said}");
         assert!(said.contains("agent-says"), "{said}");
+        assert!(said.contains("js::dispatch_event"), "{said}");
         for word in ["person-says", "/loud", "/gone", "panicked", "aaaa"] {
             assert!(!said.contains(word), "{word}: {said}");
         }
@@ -975,12 +995,13 @@ fn a_persons_tab_writes_nothing_to_stderr() {
         "<script>console.log('person-says'); alert('person-says');
             setTimeout(function () {{ throw new Error('person-says'); }}, 0);
             window.open('/person-says'); fetch('/gone');</script>
-         <script src='/gone.js'></script><p>{}</p>",
+         <script src='/gone.js'></script><script src='/person-says.js'></script><p>{}</p>",
         crashing_text()
     );
     let pages: &'static [_] = Box::leak(Box::new([
         ("/", HOME),
         ("/loud", &*Box::leak(loud.into_boxed_str())),
+        ("/person-says.js", "var a = 1;"),
     ]));
     mb_page::page_log::hush_panics();
     let (base, seen) = serve(pages);

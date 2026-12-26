@@ -79,6 +79,9 @@ pub fn run(options: Options, jobs: Receiver<Job>, wake_slot: WakeSlot) {
     // Where the buttons of a question are, or were and since when not.
     let mut card: Option<Rect> = None;
     let mut gone_card: Option<(Rect, Instant)> = None;
+    // When a frame last had the agent's page at work, and whether that brought
+    // another document (`let_go_early`).
+    let mut worked: Option<(Instant, bool)> = None;
     // The parked-call deadline a wake-up is already scheduled for.
     let mut wake_scheduled: Option<std::time::Instant> = None;
     // The next REC-clock second a wake-up is scheduled for.
@@ -108,6 +111,7 @@ pub fn run(options: Options, jobs: Receiver<Job>, wake_slot: WakeSlot) {
             let (page_width, _) = overlay::layout(window_width);
             let page_height = window_height.saturating_sub(CHROME_HEIGHT as usize);
             worker.browser().set_viewport(page_width, page_height);
+            let before = (worker.steps(), worker.document());
 
             // 1. The person's answer to a question card, if they clicked one.
             //    Clicks in the panel never reach the page.
@@ -256,6 +260,10 @@ pub fn run(options: Options, jobs: Receiver<Job>, wake_slot: WakeSlot) {
 
             // The tabs: a click in the strip, a shortcut. Then the page in front.
             let routed_tabs = worker.browser().route(&mut page_input);
+            let recent = worked.filter(|(at, _)| at.elapsed() < CARD_GHOST);
+            if let Some((_, moved)) = recent.filter(|_| !worker.away_now()) {
+                let_go_early(&mut page_input, moved);
+            }
             worker.follow_tabs();
 
             // 2. Agent jobs. Each runs to completion (action + settle), or
@@ -321,7 +329,7 @@ pub fn run(options: Options, jobs: Receiver<Job>, wake_slot: WakeSlot) {
             owned = composed.owned;
             let shown = composed.shown;
             // The person is back in the agent's tab, as of this frame.
-            let back = worker.follow_tabs();
+            let back = worker.after_frame();
             // The input method (compat round 5 1e): the dialog's field
             // takes text whenever it is open; otherwise as the page asks
             // (on in a text field or the address bar, off in a password
@@ -346,6 +354,11 @@ pub fn run(options: Options, jobs: Receiver<Job>, wake_slot: WakeSlot) {
             let settled = asked != worker.waiting().is_some();
             // Nobody may touch the window while a call is parked: make sure
             // a frame runs when it is due its `still_waiting` reply.
+            if worker.steps() != before.0 {
+                let moved = worker.document() != before.1;
+                let also = recent.is_some_and(|(_, moved)| moved);
+                worked = Some((Instant::now(), moved || also));
+            }
             if let Some(deadline) = worker.park_deadline()
                 && wake_scheduled != Some(deadline)
             {
@@ -715,6 +728,23 @@ fn route_viewer_input(painted: Option<&ViewerPainted>, input: &WindowInput) -> V
         ViewerClick::None
     };
     ViewerInput { click, scroll }
+}
+
+/// While a call ran the window stood still. What the person pressed then was on
+/// a page that may be gone (`moved`: it is), and must not go to what is there
+/// now: it would be a press of theirs, which nothing asks about.
+fn let_go_early(input: &mut WindowInput, moved: bool) {
+    if !input.before_shown {
+        return;
+    }
+    input.left_mouse_pressed = false;
+    input.left_mouse_held = false;
+    input.middle_clicked = false;
+    if moved {
+        input.enter_pressed = false;
+        input.backspace_pressed = false;
+        input.typed.clear();
+    }
 }
 
 /// A press where the buttons of a question were until just now.
@@ -1644,6 +1674,34 @@ mod tests {
     }
 
     #[test]
+    fn what_was_pressed_on_the_page_before_does_not_go_to_the_next() {
+        let pressed = WindowInput {
+            left_mouse_pressed: true,
+            left_mouse_held: true,
+            middle_clicked: true,
+            enter_pressed: true,
+            typed: "a".into(),
+            scroll_y: 1.0,
+            ..WindowInput::default()
+        };
+        let after = |before_shown, moved| {
+            let mut input = WindowInput {
+                before_shown,
+                ..pressed.clone()
+            };
+            let_go_early(&mut input, moved);
+            assert_eq!(input.scroll_y, 1.0);
+            let click = input.left_mouse_pressed || input.left_mouse_held || input.middle_clicked;
+            (click, input.enter_pressed || !input.typed.is_empty())
+        };
+        // Pressed with the page in view; else no click is for what is there
+        // now, and no key if that is another page.
+        assert_eq!(after(false, true), (true, true));
+        assert_eq!(after(true, false), (false, true));
+        assert_eq!(after(true, true), (false, false));
+    }
+
+    #[test]
     fn nothing_of_the_agents_is_painted_over_a_tab_of_the_persons() {
         let base = crate::worker::tests::serve_page();
         let (mut worker, _, link) =
@@ -1675,7 +1733,7 @@ mod tests {
                 clock_ms: 0,
             };
             let composed = compose(worker, &input, (width, 816), &mut view);
-            worker.follow_tabs();
+            worker.after_frame();
             let card = composed.card().is_some();
             let back = overlay::PanelAction::Window(overlay::WindowAction::ShowAgentTab);
             let back = composed.buttons.iter().any(|b| b.action == back);

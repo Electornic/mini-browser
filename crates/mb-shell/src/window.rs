@@ -643,8 +643,8 @@ where
 /// shortcuts come as `WindowInput::tab_key`, and input that arrives while a
 /// slow frame is drawn keeps its order (`PendingInput::split_frame`) — also
 /// a click that began and ended in it. (What comes up in that frame, right
-/// where the person clicked, gets the click: mb-mcp's answer cards take none
-/// for their first second.) The other windows let such a click go.
+/// where the person clicked, gets the click, unless the window sees to it:
+/// `WindowInput::before_shown`.) The other windows let such a click go.
 pub fn run_tabs<F>(
     title: &str,
     initial_width: usize,
@@ -741,6 +741,10 @@ where
 /// How far the pointer may move in a click of the middle button (CSS px).
 const MIDDLE_SLOP: f32 = 5.0;
 
+/// A frame that takes longer keeps input waiting. The system hands that over
+/// within as long after it (nobody presses what they see come up sooner).
+const SLOW_FRAME: Duration = Duration::from_millis(100);
+
 #[derive(Default)]
 struct PendingInput {
     typed: String,
@@ -776,6 +780,10 @@ struct PendingInput {
     /// Input that came before all this and has a frame of its own
     /// (`split_frame`).
     earlier: VecDeque<WindowInput>,
+    /// What comes until then came while a slow frame was drawn.
+    late_until: Option<Instant>,
+    /// Some of this did (`WindowInput::before_shown`).
+    before_shown: bool,
 }
 
 impl PendingInput {
@@ -787,6 +795,18 @@ impl PendingInput {
             let input = self.drain_for_frame(scale);
             self.earlier.push_back(input);
         }
+    }
+
+    /// A frame that began at `started` is on screen now.
+    fn frame_shown(&mut self, started: Instant) {
+        let now = Instant::now();
+        let slow = now - started >= SLOW_FRAME;
+        self.late_until = slow.then(|| now + SLOW_FRAME);
+    }
+
+    /// A press or a key comes, for the picture on screen.
+    fn note_when(&mut self) {
+        self.before_shown |= self.late_until.is_some_and(|until| Instant::now() < until);
     }
 
     /// The pointer goes elsewhere or the wheel turns: a press or release no
@@ -808,6 +828,7 @@ impl PendingInput {
             && near(down, up)
         {
             self.split_frame(scale);
+            self.note_when();
             self.middle_clicked = true;
         }
     }
@@ -898,6 +919,7 @@ impl PendingInput {
             tab_key: self.tab_key.take(),
             command_held: self.command_held(),
             middle_clicked: std::mem::take(&mut self.middle_clicked),
+            before_shown: std::mem::take(&mut self.before_shown),
         }
     }
 }
@@ -1074,6 +1096,7 @@ where
                 // A press may be on a tab, after keys for the page; a
                 // release, after a press no frame has seen yet.
                 self.split_frame();
+                self.pending.note_when();
                 self.pending.left_held = state == ElementState::Pressed;
                 self.request_redraw();
             }
@@ -1180,6 +1203,7 @@ where
             return;
         }
 
+        self.pending.note_when();
         match &event.logical_key {
             Key::Named(NamedKey::Escape) if !repeat && self.escape_quits => {
                 event_loop.exit();
@@ -1313,6 +1337,7 @@ where
                 .map_err(|e| anyhow!("softbuffer present: {e}"))?;
             self.canvas.dirty = false;
         }
+        self.pending.frame_shown(self.frame_started);
         for work in after_present {
             work();
         }
@@ -1498,6 +1523,28 @@ mod tests {
             assert_eq!(input.middle_clicked, clicked);
             assert_eq!(input.mouse_position == Some((to, 2.0)), clicked);
         }
+    }
+
+    #[test]
+    fn a_press_says_whether_it_came_while_a_slow_frame_was_drawn() {
+        let mut pending = PendingInput {
+            ordered: true,
+            ..PendingInput::default()
+        };
+        let mut press = |frame_took: Duration| {
+            pending.frame_shown(Instant::now() - frame_took);
+            pending.split_frame(1.0);
+            pending.note_when();
+            pending.left_held = !pending.left_held;
+            // (The next one is pressed later, for all it knows.)
+            pending.late_until = None;
+            pending.split_frame(1.0);
+            pending.note_when();
+            pending.typed.push('a');
+            [(); 2].map(|()| pending.next_input(1.0).before_shown)
+        };
+        assert_eq!(press(SLOW_FRAME), [true, false]);
+        assert_eq!(press(Duration::ZERO), [false, false]);
     }
 
     #[test]

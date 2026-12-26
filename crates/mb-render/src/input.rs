@@ -50,6 +50,9 @@ pub struct WindowInput {
     pub command_held: bool,
     /// The middle button went down and up here.
     pub middle_clicked: bool,
+    /// A press or a key in this came while the frame before was being drawn,
+    /// for long: the person had the picture of an earlier one before them.
+    pub before_shown: bool,
 }
 
 /// The tab shortcuts (docs/tabs.md "열기·닫기·바꾸기").

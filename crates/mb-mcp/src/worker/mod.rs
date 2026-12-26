@@ -257,6 +257,7 @@ pub struct Worker {
     paused: bool,
     // The person is in a tab of their own (`follow_tabs`): the same.
     away: bool,
+    steps: u64,
     // A window paints the cards: one that isn't painted yet takes no press.
     windowed: bool,
     held: Option<Held>,
@@ -407,6 +408,7 @@ impl Worker {
             ids_shown: None,
             paused: false,
             away: false,
+            steps: 0,
             windowed: false,
             held: None,
             crashed: false,
@@ -456,7 +458,7 @@ impl Worker {
         }
     }
 
-    fn document(&self) -> u64 {
+    pub fn document(&self) -> u64 {
         self.browser.state().document_generation()
     }
 
@@ -617,12 +619,11 @@ impl Worker {
     /// Whether the person is in the agent's tab or in one of their own, as the
     /// window has it now: after their input, and again after the frame. Once
     /// they leave no call runs, no page is read, and nothing of the agent's
-    /// page is waited for until they are back. True: they are back, and what
-    /// waited for that ran. The window has another frame to paint for it.
-    pub fn follow_tabs(&mut self) -> bool {
+    /// page is waited for until they are back; then what waited runs.
+    pub fn follow_tabs(&mut self) {
         let away = !self.browser.shows_agent();
         if away == self.away {
-            return false;
+            return;
         }
         self.away = away;
         if away {
@@ -634,7 +635,7 @@ impl Worker {
                 parked.painted = None;
             }
             self.end_page_wait(ToolError::PersonAway);
-            return false;
+            return;
         }
         // (The call that waited is the one to hear of it.)
         self.notice_crash();
@@ -644,7 +645,23 @@ impl Worker {
         }
         self.release_held();
         self.run_deferred();
-        true
+    }
+
+    /// The same once a frame is composed. True: it is the first of the agent's
+    /// tab since the person was away. The window has to show it before
+    /// anything runs there, which the next frame's `follow_tabs` does.
+    pub fn after_frame(&mut self) -> bool {
+        let back = self.away && self.browser.shows_agent();
+        if !back {
+            self.follow_tabs();
+        }
+        back
+    }
+
+    /// How often the page was at work for a call. Another number than before:
+    /// it may not be what the person saw then.
+    pub fn steps(&self) -> u64 {
+        self.steps
     }
 
     /// The person is in a tab of their own in this very frame.
@@ -1410,6 +1427,7 @@ impl Worker {
         request: &Request,
         op: impl FnOnce(&mut AgentBrowser) -> Result<T, ToolError>,
     ) -> Result<T, ToolError> {
+        self.steps += 1;
         match catch_unwind(AssertUnwindSafe(|| op(&mut self.browser))) {
             Ok(result) => result,
             Err(_) => {

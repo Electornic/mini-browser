@@ -6,6 +6,7 @@
 // — no aggregation, no spans nested by context, just "wrap a block, log its
 // elapsed time when enabled".
 
+use std::cell::Cell;
 use std::sync::OnceLock;
 use std::time::Instant;
 
@@ -17,6 +18,16 @@ pub fn enabled() -> bool {
             .map(|v| !v.is_empty() && v != "0")
             .unwrap_or(false)
     })
+}
+
+thread_local! {
+    static HIDE_DETAILS: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Leave the details of [`time_block_detail`] out on this thread (they can
+/// quote the page), or not. What it was before.
+pub fn hide_details(hide: bool) -> bool {
+    HIDE_DETAILS.replace(hide)
 }
 
 /// Run `f` and, when profiling is enabled, print a `[mb-profile] <label>: X.XXms`
@@ -56,7 +67,11 @@ pub fn time_block_detail<R>(
         "[mb-profile] {}: {:.2}ms {}",
         label,
         elapsed.as_secs_f64() * 1000.0,
-        detail()
+        if HIDE_DETAILS.get() {
+            String::new()
+        } else {
+            detail()
+        }
     );
     result
 }

@@ -34,6 +34,7 @@ impl Quiet {
     pub(crate) fn when(quiet: bool) -> Self {
         let before = QUIET.get();
         QUIET.set(before || quiet);
+        crate::profile::hide_details(before || quiet);
         Self { before }
     }
 }
@@ -41,6 +42,7 @@ impl Quiet {
 impl Drop for Quiet {
     fn drop(&mut self) {
         QUIET.set(self.before);
+        crate::profile::hide_details(self.before);
     }
 }
 
