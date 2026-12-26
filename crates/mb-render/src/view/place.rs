@@ -1,8 +1,8 @@
 // The place a `#fragment` names: which box a link to it scrolls to.
 //
 // Mostly the element's own box. An empty anchor (`<a name="x"></a>`, the old
-// way to name a place) has none, or one without height at the foot of its
-// line: its place is its line, else what comes next beside it, else the end
+// way to name a place) has none, or one without height at the top of its
+// line's text: its place is its line, else what comes next beside it, else the end
 // of what comes before.
 
 use std::collections::{HashMap, HashSet};
@@ -92,9 +92,9 @@ fn is_empty_inline(node: &StyledNode) -> bool {
         && !layout::is_floated(node)
 }
 
-/// The top of the line whose foot is at `foot`, among the text and pictures
+/// The top of the line that `y` is in, among the text and pictures
 /// that share `target`'s lines.
-fn line_top(around: &[&StyledNode], target: &StyledNode, boxes: &Boxes, foot: f32) -> Option<f32> {
+fn line_top(around: &[&StyledNode], target: &StyledNode, boxes: &Boxes, y: f32) -> Option<f32> {
     // The line is of the nearest block; its inline children next to each
     // other fill lines together.
     let block = around
@@ -117,7 +117,8 @@ fn line_top(around: &[&StyledNode], target: &StyledNode, boxes: &Boxes, foot: f3
             stack.extend(&node.children);
         }
     }
-    let on_line = |r: &Rect| r.y < foot && foot <= r.y + r.height + 0.5;
+    let y = y + 0.5; // (what rounding leaves between two lines)
+    let on_line = |r: &Rect| r.y <= y && y < r.y + r.height;
     boxes
         .each
         .iter()

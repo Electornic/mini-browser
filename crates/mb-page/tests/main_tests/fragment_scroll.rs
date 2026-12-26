@@ -301,11 +301,15 @@ fn an_empty_anchor_in_a_long_text_is_on_its_line() {
     let text: String = (0..9).map(line).collect();
     let style = "height: auto; line-height: 20px";
     for (rest, y) in [
-        (r#"last<a id="here"></a>"#, 180.0),
-        (r#"<b>last</b><a id="here"></a> words"#, 180.0),
-        (r#"last<a id="here"></a><br>more"#, 180.0),
-        (r#"<a id="here"></a>last"#, 180.0),
+        ("last[here]", 180.0),
+        ("<b>last</b>[here] words", 180.0),
+        ("last[here]<br>more", 180.0),
+        ("[here]last", 180.0),
+        ("[here]<b>last</b>", 180.0),
+        (r#"<img width="300" height="700"><br>[here]Figure"#, 880.0),
     ] {
+        // (The page's sheet gives links a height.)
+        let rest = rest.replace("[here]", r#"<a id="here" style="height: auto"></a>"#);
         let b = pressed_for(&format!(r#"<p style="{style}">{text}{rest}</p>"#));
         assert_eq!(b.scroll_offset, 2020.0 + y, "{rest}");
     }

@@ -193,7 +193,7 @@ fn full(b: &mut AgentBrowser) -> Observation {
 }
 
 /// The id of the element called `name`, wherever it is.
-fn id(b: &mut AgentBrowser, name: &str) -> NodeId {
+pub(super) fn id(b: &mut AgentBrowser, name: &str) -> NodeId {
     let seen = full(b);
     let found = seen.all_elements().find(|e| e.name == name);
     found
