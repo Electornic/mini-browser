@@ -322,7 +322,7 @@ Rust 1.100.1 핀 (`rust-toolchain.toml` — 5.5차 5b, 2026-12-06; 앞은 1.94.1
 - WPT 캔버스 러너: `scripts/wpt-canvas.sh fetch`·`run <라벨>`·`update <라벨>` — testharness 테스트(`html/canvas/element` 1,142개)를 `crates/mb-agent/examples/wpt_testharness.rs` 로 돌려 `scripts/wpt-canvas-expectations.tsv` 와 견준다([docs/wpt-reftest.md](docs/wpt-reftest.md) "testharness 테스트").
 - `crates/mb-style/examples/css_diag.rs` — CSS 파서 진단 (`cargo run -p mb-style --example css_diag -- <file.css>`).
 - 10차 진단 도구(조사 때만, `MB_NET_CACHE` 가 있을 때): `MB_JS_PRELUDE=scripts/survey-missing-names.js` 는 `document`·`navigator` 등에서 엔진에 없는 이름을 stderr `[mb-missing]` 로, `MB_JS_WATCHDOG_MS=N` 은 N ms 넘게 쉬지 않는 JS 를 끊지 않고 stderr `[mb-watchdog]` 한 줄로 알린다(쿼리 뺀 스크립트 URL, `js/survey_hooks.rs` — 결정성 규칙의 `[mb-budget]` 과 같은 stderr 전용 예외).
-- PR 리뷰 지침 ([docs/pr-review.md](docs/pr-review.md)): 관점 목록, P1/P2, 새 리뷰어로 지적 0개까지.
+- PR 리뷰 지침 ([docs/pr-review.md](docs/pr-review.md)): 관점 목록, P1/P2, 새 Claude 리뷰어와 Codex 가 둘 다 지적 0개일 때까지.
 - 코드 전수 점검 기준 ([docs/code-audit.md](docs/code-audit.md)): 언제, 무엇을 보나, 지난번과 견줄 값과 세는 명령.
 - 글꼴 이름 진단 ([docs/font-family.md](docs/font-family.md)): `font-family` 이름이 왜 안 쓰였는지, 켜면 줄이 어긋나던 원인 둘, 고치는 순서(1–5 됨)와 남은 것. `compat_probe` 의 `fonts.txt` = 사이트 글자가 어떤 이름을 부르는지.
 - iframe 문서 ([docs/iframe.md](docs/iframe.md)): 단계·불러오는 규칙(같은 출처만, `X-Frame-Options`·`frame-ancestors`)·관찰 형식. `crates/mb-page/src/state/frames.rs`, `crates/mb-agent/src/frames.rs`.
