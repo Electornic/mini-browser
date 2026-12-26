@@ -37,7 +37,7 @@ struct Page {
     sheets: Vec<crate::css::Stylesheet>,
     media: MediaContext,
     kept: Option<KeptStyle>,
-    /// What the next frame styles with (only `hover` moves here).
+    /// What the next frame styles with.
     state: InteractionState,
 }
 
@@ -1090,4 +1090,144 @@ fn a_moved_target_restyles_only_what_reads_it() {
     page.document.set_target(Some(node));
     page.class("i0", "item active");
     assert!(page.frame().is_partial());
+}
+
+/// Focus and press, read in every position a reach can place.
+const CSS_ENGAGED: &str = "
+a:focus { color: rgb(0, 90, 0) }
+a:focus > span { font-size: 1.3em }
+:focus { letter-spacing: 1px }
+.item:focus-within { --gap: 3px; padding: var(--gap) }
+.item:focus-within + li a { font-weight: bold }
+#toc:focus-within ~ .box p { color: rgb(3, 3, 3) }
+input:focus-visible { outline-style: none }
+input:focus ~ b { display: none }
+:not(:focus) > b { word-spacing: 2px }
+a:active { color: rgb(250, 160, 0) }
+.item:active span { font-size: 2em }
+li:active + li { margin-top: 4px }
+.box:active { --tone: rgb(6, 6, 6) }
+.box p { background-color: var(--tone, white) }
+b:hover:active::before { content: 'x' }
+";
+
+fn engaged_page(css: &str) -> Page {
+    let html = PAGE.replace(
+        "</body>",
+        "<form id=f><input id=in><b id=fb>x</b></form></body>",
+    );
+    Page::new(&html, css)
+}
+
+#[test]
+fn a_press_and_the_focus_it_moves_restyle_only_what_reads_them() {
+    let css = format!("{CSS} {CSS_ENGAGED}");
+    let mut page = engaged_page(&css);
+    let mut frame = |hover: &str, press: bool, focus: Option<&str>, keyboard: bool| {
+        page.hover(Some(hover));
+        page.state.active = page.state.hover.filter(|_| press);
+        page.state.focus = focus.map(|id| by_id(&page.document, id));
+        page.state.focus_visible = keyboard;
+        match page.frame() {
+            Restyle::Partial { restyled } => restyled,
+            other => panic!("{hover} {press} {focus:?}: {other:?}"),
+        }
+    };
+    // A link pressed and let go, then another; a field; the keyboard.
+    for (hover, press, focus, keyboard) in [
+        ("a0", false, None, false),
+        ("a0", true, None, false),
+        ("a0", false, Some("a0"), false),
+        ("a2", true, Some("a0"), false),
+        ("a2", false, Some("a2"), false),
+        ("a2", false, Some("a2"), true),
+        ("in", true, Some("a2"), true),
+        ("in", false, Some("in"), false),
+        ("p0", true, Some("in"), false),
+        ("p0", false, None, false),
+    ] {
+        let restyled = frame(hover, press, focus, keyboard);
+        assert!(restyled <= 25, "{hover} {press} {focus:?}: {restyled}");
+    }
+    // No rule reads any of it: the two ends of the focus, and what is in the
+    // one that loses its ring.
+    let mut page = engaged_page(CSS);
+    page.state.focus = Some(by_id(&page.document, "a0"));
+    page.state.focus_visible = true;
+    page.frame();
+    page.state.focus = Some(by_id(&page.document, "a1"));
+    page.state.active = page.state.focus;
+    assert_eq!(page.frame(), Restyle::Partial { restyled: 5 });
+}
+
+#[test]
+fn a_focus_or_a_press_read_far_from_its_element_runs_whole() {
+    let mut page = engaged_page(":is(.item:focus-within a) { color: red }");
+    page.state.focus = Some(by_id(&page.document, "a0"));
+    assert_eq!(
+        page.frame(),
+        Restyle::Whole("the focus moved where any rule may read it")
+    );
+    let mut page = engaged_page(":not(.item:active a) { color: red }");
+    page.state.active = Some(by_id(&page.document, "a0"));
+    assert_eq!(
+        page.frame(),
+        Restyle::Whole("the press moved where any rule may read it")
+    );
+    // A bare one is read on what is pressed and what is around it.
+    let mut page = engaged_page(":active { color: red } :focus-within { color: blue }");
+    page.state.active = Some(by_id(&page.document, "a0"));
+    page.state.focus = page.state.active;
+    assert!(page.frame().is_partial());
+    // A rule that reads only the hover says nothing of the press.
+    let mut page = engaged_page("a:active { margin-top: 1px } body:hover * { color: red }");
+    page.hover(Some("a0"));
+    page.frame();
+    page.state.active = page.state.hover;
+    match page.frame() {
+        Restyle::Partial { restyled } => assert!(restyled <= 8, "{restyled}"),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn random_focus_and_press_frames_match_a_whole_pass() {
+    let ids = [
+        "h", "toc", "i0", "a0", "i1", "a1", "a2", "l0", "l1", "box", "p0", "b0", "f", "in", "fb",
+    ];
+    let classes = ["item", "active", "box", "x", "quiet", "hide", "mark"];
+    for (css, mut seed) in [
+        (format!("{CSS} {CSS_ENGAGED}"), 0x5eed_f0c5_u64),
+        (format!("{CSS} {CSS_WIDE} {CSS_ENGAGED}"), 0xfeed),
+        (format!("{CSS} {CSS_COUNTERS} {CSS_ENGAGED}"), 0xc0ffee),
+    ] {
+        let mut next = |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % n as u64) as usize
+        };
+        let mut page = engaged_page(&css);
+        let mut partial = 0;
+        for _ in 0..200 {
+            let mut some =
+                |page: &Page| (next(4) != 0).then(|| by_id(&page.document, ids[next(ids.len())]));
+            let (hover, focus) = (some(&page), some(&page));
+            match next(4) {
+                0 => page.state.hover = hover,
+                1 => page.state.focus = focus,
+                2 => (page.state.hover, page.state.focus) = (hover, focus),
+                _ => page.state.focus_visible ^= true,
+            }
+            page.state.active = page.state.hover.filter(|_| next(2) == 0);
+            if next(3) == 0 {
+                let class = classes[next(classes.len())];
+                page.class(ids[next(ids.len())], class);
+            }
+            if page.frame().is_partial() {
+                partial += 1;
+            }
+        }
+        assert!(partial > 180, "{partial}");
+    }
 }
