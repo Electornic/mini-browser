@@ -1045,6 +1045,14 @@ impl Columns {
         Self(tracks.collect())
     }
 
+    /// With those that its items make behind them, up to `count`.
+    pub(super) fn at_least(mut self, count: usize) -> Self {
+        if self.0.len() < count {
+            self.0.resize(count, TrackSize::Auto);
+        }
+        self
+    }
+
     /// `width` within the limit of a `fit-content()` column at `range`, but no
     /// less than `least`.
     pub(super) fn fitting(

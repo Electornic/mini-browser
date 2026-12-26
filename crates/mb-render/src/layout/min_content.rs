@@ -60,7 +60,11 @@ pub(super) fn automatic_min_width_of(
         // The percentage doesn't make it keep more than its own width.
         natural.unwrap_or(0.0).min(declared.unwrap_or(0.0))
     } else if is_replaced(node) {
-        declared.or(natural).unwrap_or(0.0)
+        // (One drawn larger than it is may shrink back to that.)
+        let width = declared
+            .unwrap_or(f32::INFINITY)
+            .min(natural.unwrap_or(f32::INFINITY));
+        if width.is_finite() { width } else { 0.0 }
     } else {
         content_min(node).min(declared.unwrap_or(f32::INFINITY))
     };
@@ -465,8 +469,12 @@ fn compute_content_min(node: &StyledNode) -> f32 {
         return (width + gaps).max(0.0);
     }
     if super::grid::is_grid_container(node) {
-        let items = super::grid::items_in_columns(node);
-        let columns = super::grid::Columns::of(node);
+        let items = super::taffy_bridge::places(node)
+            .then(|| super::grid::items_in_taffy_columns(node))
+            .flatten()
+            .unwrap_or_else(|| super::grid::items_in_columns(node));
+        let count = items.iter().map(|(range, _)| range.end).max();
+        let columns = super::grid::Columns::of(node).at_least(count.unwrap_or(0));
         let gap = super::flex::gap_px(node, "column-gap", None);
         let automatic = |item: &StyledNode| automatic_outer_min(item, 0.0);
         let width = columns.min_width_for(&items, gap, outer_min, outer_max, automatic);

@@ -339,8 +339,19 @@ fn items_with_a_width(node: &StyledNode) -> Vec<usize> {
     if !has_items || !is_inline_node(node) || super::inline::is_inline_block(node) {
         return Vec::new();
     }
+    let in_row = is_flex_container(node) && !super::flex::is_column_flex(node);
+    // Where an item of a row grows or has a `flex-basis`, its width isn't what it
+    // gets: `flex: 1; width: 0` takes the rest of the row, which an inline comes
+    // closer to. One of most of the row is about the rest.
+    let is_a_start = |child: &StyledNode| {
+        let has_basis = !matches!(child.value("flex-basis"), None | Some(Value::Keyword(_)));
+        in_row
+            && (has_basis || super::flex::flex_grow(child) > 0.0)
+            && super::length_value(child, "width", 1000.0).is_none_or(|width| width < 500.0)
+    };
     let says_width = |child: &StyledNode| {
         !matches!(child.value("width"), None | Some(Value::Keyword(_)))
+            && !is_a_start(child)
             && is_splittable_inline(child)
             && !is_out_of_flow(child)
             && !has_float(child)

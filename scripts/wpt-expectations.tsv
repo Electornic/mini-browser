@@ -534,9 +534,9 @@ css/css-flexbox/flexbox-min-height-auto-002a.html	FAIL
 css/css-flexbox/flexbox-min-height-auto-002b.html	FAIL
 css/css-flexbox/flexbox-min-height-auto-002c.html	FAIL
 css/css-flexbox/flexbox-min-width-auto-001.html	PASS
-css/css-flexbox/flexbox-min-width-auto-002a.html	FAIL
-css/css-flexbox/flexbox-min-width-auto-002b.html	FAIL
-css/css-flexbox/flexbox-min-width-auto-002c.html	FAIL
+css/css-flexbox/flexbox-min-width-auto-002a.html	PASS
+css/css-flexbox/flexbox-min-width-auto-002b.html	PASS
+css/css-flexbox/flexbox-min-width-auto-002c.html	PASS
 css/css-flexbox/flexbox-min-width-auto-003.html	PASS
 css/css-flexbox/flexbox-min-width-auto-004.html	PASS
 css/css-flexbox/flexbox-min-width-auto-005.html	PASS

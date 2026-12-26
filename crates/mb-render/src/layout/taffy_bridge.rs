@@ -346,6 +346,13 @@ pub(super) fn measures_for_taffy() -> bool {
     FOR_TAFFY.get()
 }
 
+/// [`super::min_content::automatic_border_min`] with the columns taffy has.
+#[inline(never)]
+fn automatic_border_min(item: &StyledNode) -> Option<f32> {
+    let _restore = RestoreForTaffy(FOR_TAFFY.replace(true));
+    super::min_content::automatic_border_min(item)
+}
+
 /// Whether the box measured now is one of taffy's and `node`, in it, too.
 /// (Not if something between them is the legacy layout's: that isn't known
 /// here.)
@@ -2508,7 +2515,7 @@ fn build_taffy_node(
                         && !super::inline::is_frame(child)
                         && (is_row_flex(node)
                             || in_auto_columns.contains(&std::ptr::from_ref(child)))
-                        && let Some(width) = super::min_content::automatic_border_min(child)
+                        && let Some(width) = automatic_border_min(child)
                         && let Ok(mut style) = tree.style(id).cloned()
                     {
                         let mut width = width - edges_outside(child, &style);

@@ -6075,12 +6075,58 @@ fn an_inline_with_a_width_in_a_flex_link_has_it() {
         let n = rects(&layout, "n")[0];
         assert!(close(n.x + n.width / 2.0, 150.0), "{n:?}");
     }
+    // What an item that grows starts from isn't its width.
+    for flex in [
+        "flex: 1; width: 0",
+        "flex: 1 1 auto; width: 1%",
+        "flex: 1; width: 60px",
+    ] {
+        let html = format!(
+            "<div class=b><label style=\"display: flex\"><input type=checkbox>\
+             <span id=t style=\"{flex}\">I agree to the terms of use</span></label></div>"
+        );
+        for layout in both_ways(&html, css) {
+            let t = rects(&layout, "t");
+            assert!(t[0].width > 30.0 && t[0].height < 30.0, "{html}: {t:?}");
+        }
+    }
+    let html = "<div class=b><a style=\"display: flex\"><span id=t class=c style=\"flex: 1; width: calc(100% - 80px)\">\
+                The council approved a new budget for the harbour works</span><em id=d>11.26.</em></a></div>";
+    for layout in both_ways(html, css) {
+        assert!(close(rects(&layout, "d")[0].x, 220.0));
+    }
     // (In a plain link they are inlines, which have none.)
     let html =
         "<div class=b><a><span id=t style=\"width: 40px\">Internationalization</span></a></div>";
     for layout in both_ways(html, css) {
         assert!(rects(&layout, "t")[0].width > 80.0);
     }
+}
+
+/// A picture drawn larger than it is may shrink back to that beside others.
+#[test]
+fn an_enlarged_picture_shrinks_in_a_row() {
+    let css = "* { margin: 0 } .r { display: flex; width: 100px }";
+    let html =
+        "<div class=r><canvas id=t width=50 height=50 style=\"width: 200px\"></canvas></div>";
+    for layout in both_ways(html, css) {
+        assert!(close(rects(&layout, "t")[0].width, 100.0));
+    }
+    let html =
+        "<div class=r><canvas id=t width=300 height=50 style=\"width: 200px\"></canvas></div>";
+    for layout in both_ways(html, css) {
+        assert!(close(rects(&layout, "t")[0].width, 200.0));
+    }
+}
+
+/// A grid in a row keeps room for the columns its items make too.
+#[test]
+fn a_grid_keeps_room_for_the_columns_its_items_make() {
+    let css = "* { margin: 0 } .r { display: flex; width: 150px }
+               .g { display: grid; grid-template-columns: auto; gap: 10px } b { display: block; width: 100px }";
+    let html = "<div class=r><section id=t class=g><b>a</b><b style=\"grid-column: 2\">b</b></section></div>";
+    let layout = &both_ways(html, css)[0];
+    assert!(close(rects(layout, "t")[0].width, 210.0));
 }
 
 /// An `<svg>` with a `viewBox` alone is as wide as there is room: it leaves

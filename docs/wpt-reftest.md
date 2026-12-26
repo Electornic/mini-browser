@@ -406,7 +406,7 @@ scripts/wpt-canvas.sh update <라벨>      # → scripts/wpt-canvas-expectations
 
 상자가 딱 맞게 줄어서 생기는 일 둘을 같이 고쳤다: `nowrap` 글은 끝의 공백까지 들어갈 자리가 없으면 줄을 바꿨고(공백은 매달린다, CSS Text 3 §4.1.2), 그런 상자를 품은 인라인의 높이는 글을 공백째로 재서 두 줄로 봤다.
 
-1,354 → **1,424**(70.0%). 새로 통과 73(가장 긴 낱말을 아이템의 최소 폭으로 두어 통과한 `flexbox_flex-0-*` 9개와 `flex-minimum-width-flex-items-*` 12개 포함). 새로 깨짐 3: `flexbox-safe-overflow-position-006` 은 `translate` 속성이 없어서 깨진다(넘치는 아이템을 끝에 맞추지 않던 버그 덕에 통과했었다). `anonymous-flex-item-001`·`-003` 은 `spanRemove.remove()` 처럼 `id` 를 전역 이름으로 부르는데 그 기능이 없어 스크립트가 멈추고, 남은 빈 `<span>` 이 두 글을 가른다. 그때 공백은 안 그려지는 것이 맞고, 전에는 공백을 세는 버그 덕에 우연히 통과했다. `getElementById` 로 바꾸면 통과한다. 기본 폴더 밖 `css/css-sizing` 618개는 241 → 286, 새로 통과 45(`canvas-intrinsic-dynamic`·`whitespace-and-break`·`intrinsic-percent-replaced-*` 등), 새로 깨짐 0.
+1,354 → **1,427**(70.2%). 새로 통과 76(가장 긴 낱말을 아이템의 최소 폭으로 두어 통과한 `flexbox_flex-0-*` 9개와 `flex-minimum-width-flex-items-*` 12개 포함). 새로 깨짐 3: `flexbox-safe-overflow-position-006` 은 `translate` 속성이 없어서 깨진다(넘치는 아이템을 끝에 맞추지 않던 버그 덕에 통과했었다). `anonymous-flex-item-001`·`-003` 은 `spanRemove.remove()` 처럼 `id` 를 전역 이름으로 부르는데 그 기능이 없어 스크립트가 멈추고, 남은 빈 `<span>` 이 두 글을 가른다. 그때 공백은 안 그려지는 것이 맞고, 전에는 공백을 세는 버그 덕에 우연히 통과했다. `getElementById` 로 바꾸면 통과한다. 기본 폴더 밖 `css/css-sizing` 618개는 241 → 286, 새로 통과 45(`canvas-intrinsic-dynamic`·`whitespace-and-break`·`intrinsic-percent-replaced-*` 등), 새로 깨짐 0.
 
 줄보다 넓은 낱말을 쪼개던 것도 멈췄다(`overflow-wrap: normal` — `overflow-wrap`·`word-break` 로 허락한 데와 `<textarea>`·`contenteditable` 만 쪼갠다). 상자가 딱 맞아지자 "이 상자 안에서는 안 쪼갠다"를 상자 종류마다 가려야 했고, 리뷰마다 빠진 종류가 하나씩 나왔다. 대신 표의 열과 `1fr` 열이 가장 긴 낱말을 담고, 그럴 자리가 없는 표는 넓어진다. 이것으로 새로 통과한 것이 `max-width-106`·`replaced-intrinsic-002`·`table-flex-item-min-width-001`·`float-table-align-left-quirk`.
 
