@@ -469,12 +469,12 @@ impl Tabs {
         }
     }
 
-    /// The agent comes to tab `index` from `site`. With nothing in there, or
-    /// only what failed to load, it is that site it leaves by going on
-    /// (`BrowserState::site_left`): what it read there it still has.
+    /// The agent comes to tab `index` from `site`. Where no page ever loaded it
+    /// is that site it leaves by going on (`BrowserState::site_left`): what it
+    /// read there it still has.
     fn brings_site(&mut self, index: usize, site: Option<crate::net::Url>) {
         let page = &mut self.tabs[index].page;
-        if let Some(site) = site.filter(|_| page.is_empty_tab() || page.site_left().is_none()) {
+        if let Some(site) = site.filter(|_| !page.has_shown()) {
             page.continue_from(site);
         }
     }

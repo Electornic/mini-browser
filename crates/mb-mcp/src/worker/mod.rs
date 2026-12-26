@@ -20,7 +20,7 @@ use tokio::sync::oneshot;
 
 use crate::cli::Options;
 use crate::session_log::{
-    SessionLog, StepRecord, Target, is_their_step, resolved_by, result_record, target_of,
+    SessionLog, StepRecord, Target, is_answer, is_their_step, resolved_by, result_record, target_of,
 };
 
 mod tool;
@@ -292,8 +292,8 @@ pub struct Worker {
     seen: Option<Seen>,
     // What the agent has been shown.
     shown: Shown,
-    // Its tabs once the last call was over.
-    tabs_left: Option<Vec<TabPage>>,
+    // Its tabs once the last call was over, and how many it had had.
+    tabs_left: Option<(Vec<TabPage>, u32)>,
     // The person paused the agent from the window's ⋮ menu: no agent call
     // runs until they resume. The one call holding meanwhile (parked like
     // an approval: `paused` after `park_reply_after`, re-attach by
@@ -585,7 +585,7 @@ impl Worker {
             .starting_at(url)
             .with_tabs(&self.browser.start_tabs());
         self.log = Some(log);
-        self.tabs_left = Some(self.browser.pages());
+        self.tabs_left = Some(self.tabs_now());
         self.log_generation += 1;
         self.recording_since = Some(std::time::Instant::now());
         self.record_baseline = Some(self.page_key());
@@ -1564,15 +1564,20 @@ impl Worker {
         }
     }
 
-    // Whether the agent has other tabs, or is in another, or another page is in
-    // one, than when its last call was over. (With one tab there is only its
+    fn tabs_now(&self) -> (Vec<TabPage>, u32) {
+        (self.browser.pages(), self.browser.last_tab_number())
+    }
+
+    // Whether the agent has other tabs, or had one meanwhile, or is in another,
+    // or another page is in one, than when its last call was over. (With one tab there is only its
     // page to look at: `changed_by_person`.)
     fn tabs_changed(&self) -> bool {
-        let Some(left) = &self.tabs_left else {
+        let Some((left, last)) = &self.tabs_left else {
             return false;
         };
-        let now = self.browser.pages();
-        let same = now.len() == left.len()
+        let (now, last_now) = self.tabs_now();
+        let same = last_now == *last
+            && now.len() == left.len()
             && (now.len() == 1 || now.iter().zip(left).all(|(now, left)| now.is_as(left)));
         !same || now[0].number != left[0].number
     }
@@ -1607,19 +1612,22 @@ impl Worker {
         outcome: Option<(&str, u32)>,
         reply: &Reply,
     ) {
-        self.tabs_left = self.log.is_some().then(|| self.browser.pages());
+        self.tabs_left = self.log.is_some().then(|| self.tabs_now());
         // Not recording, or the step began before this recording started
         // (its target / mode weren't captured for it).
         if self.log.is_none() || context.log != Some(self.log_generation) {
             return;
         }
         // (The end of a question's tab says that by itself.)
-        // (So does that of a step of theirs, whatever pages it went through.)
+        // (So does that of a step of theirs, whatever pages it went through. And
+        // a card is answered in its tab: a replay goes there, too.)
         let how = outcome.and_then(|(how, _)| resolved_by(how));
         let closed = how == Some("tab_closed");
+        let by = self.browser.by_person();
         let by = ByPerson {
-            went: self.browser.by_person().went && !how.is_some_and(is_their_step),
-            ..self.browser.by_person()
+            went: by.went && !how.is_some_and(is_their_step),
+            elsewhere: by.elsewhere && !how.is_some_and(is_answer),
+            ..by
         };
         let person_moved =
             context.person_moved || (!closed && self.person_had_a_hand(&by, context));

@@ -414,10 +414,22 @@ impl BrowserState {
             let sends = |load: &Option<Load>| load.as_ref().is_some_and(|l| l.form.is_some());
             let held = self.held_navigation.as_ref();
             let held = held.and_then(|held| held.tab.as_ref()?.load().as_ref());
-            if held.is_some_and(|held| held.form.is_some()) && !sends(load) {
+            // (Not to what the person asks for while its card is up.)
+            if held.is_some_and(|held| held.form.is_some())
+                && !sends(load)
+                && (self.can_ask || self.input_from_agent)
+            {
                 return;
             }
-            if let Some(held) = self.held_navigation.take()
+            // (An answer to a card that is up has its question still.)
+            if !self.can_ask
+                && let Some(held) = &mut self.held_navigation
+                && let Some(earlier) = held.tab.take()
+            {
+                let sent = |load: &Load| load.request == held.request;
+                held.overtaken = Some(load.as_ref().is_some_and(sent));
+                request = self.instead_of(earlier, request);
+            } else if let Some(held) = self.held_navigation.take()
                 && let Some(earlier) = held.tab
             {
                 self.drop_unasked(&held.action, false);

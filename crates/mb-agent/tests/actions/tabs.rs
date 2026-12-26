@@ -67,7 +67,14 @@ struct Pages {
 impl Pages {
     /// An agent on `/`.
     fn open(&self, approve: ApproveMode) -> (AgentBrowser, Observation) {
-        let mut b = browser(approve);
+        // (How busy the computer is ends no `settle` here.)
+        let mut b = AgentBrowser::new(AgentConfig {
+            viewport_width: 800,
+            viewport_height: 600,
+            approve,
+            settle_timeout: Duration::from_secs(60),
+            ..AgentConfig::default()
+        });
         let seen = b.navigate(&format!("{}/", self.base)).unwrap();
         (b, seen)
     }
@@ -788,6 +795,54 @@ fn an_empty_first_tab_is_no_way_around_the_gate() {
         // Back where it was is no other site.
         b.navigate(&format!("{}/terms", pages.base)).unwrap();
     }
+}
+
+#[test]
+fn a_tab_that_never_opened_is_no_way_around_the_gate() {
+    let pages = serve(&[("/", "<p>One</p>"), TERMS]);
+    let mut b = browser(ApproveMode::Ask);
+    b.navigate(&format!("{}/", pages.base)).unwrap();
+    let approved = |b: &mut AgentBrowser| b.resolve_approval(true).unwrap();
+    // (From `/`, so of its site: but then the agent reads another in t1.)
+    b.open_tab("http://127.0.0.1:1/").unwrap_err();
+    let dead = approved(&mut b);
+    assert_eq!(tabs(&dead), "tabs: t1 / · t2 (this one)");
+    b.select_tab(1).unwrap();
+    let other = pages.base.replace("127.0.0.1", "localhost");
+    b.navigate(&format!("{other}/")).unwrap_err();
+    approved(&mut b);
+    b.select_tab(2).unwrap();
+    let there = format!("{}/terms?q=what+one+says", pages.base);
+    let asks = b.navigate(&there).unwrap_err();
+    assert_eq!(asks.code(), "approval_pending");
+    assert_eq!(pages.asked("GET /terms"), 0);
+    // Once a page came up in it, that is where it is.
+    approved(&mut b);
+    b.select_tab(1).unwrap();
+    b.select_tab(2).unwrap();
+    b.navigate(&format!("{}/", pages.base)).unwrap();
+}
+
+#[test]
+fn a_wait_beside_a_slow_tab_says_how_long_it_was() {
+    let pages = serve(&[
+        ("/", "<a target=_blank href='/slow'>Slow</a>"),
+        ("/slow|5000", "<p>Slow</p>"),
+    ]);
+    let config = AgentConfig {
+        settle_timeout: Duration::from_millis(100),
+        ..AgentConfig::default()
+    };
+    let mut b = AgentBrowser::new(config);
+    let seen = b.navigate(&format!("{}/", pages.base)).unwrap();
+    b.click(find(&seen, Role::Link, "Slow")).unwrap();
+    b.select_tab(1).unwrap();
+    let never = WaitCondition::Text("never".into());
+    let ended = b.wait_for(never, Duration::from_millis(300)).unwrap_err();
+    let AgentError::WaitTimeout { waited_ms, .. } = ended else {
+        panic!("{ended:?}");
+    };
+    assert!(waited_ms >= 300, "{waited_ms}");
 }
 
 #[test]

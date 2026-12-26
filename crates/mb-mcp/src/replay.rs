@@ -13,10 +13,13 @@ use mb_agent::{
     StartTabs,
 };
 use mb_page::dom::NodeId;
+use mb_page::input::WindowInput;
 use serde_json::Value;
 
 use crate::cli::ReplayOptions;
-use crate::session_log::{REDACTED, Target, find_target, request_from_json, result_record};
+use crate::session_log::{
+    REDACTED, Target, find_target, is_answer, request_from_json, result_record,
+};
 use crate::worker::{self, Reply, Request, ToolError};
 
 /// Exit codes (also in `--help`).
@@ -513,10 +516,15 @@ fn replay_step(
         ) {
             break;
         }
+        browser.show_agent_tab(&mut WindowInput::default());
         executed = browser
             .resolve_approval(true)
             .map(worker::observation_reply)
             .map_err(ToolError::from);
+    }
+    // (The person answers a card in its tab.)
+    if resolved_by.is_some_and(is_answer) {
+        browser.show_agent_tab(&mut WindowInput::default());
     }
     let reply = match executed {
         Ok(reply) => reply,

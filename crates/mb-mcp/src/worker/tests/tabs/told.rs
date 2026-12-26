@@ -452,3 +452,44 @@ fn a_tab_the_agent_never_heard_of_is_not_told() {
     assert!(said.starts_with("ok"), "{said}");
     assert!(!said.contains("closed your tab"), "{said}");
 }
+
+#[test]
+fn a_card_whose_window_went_elsewhere_is_answered_still() {
+    let home = "<form id=f method=post action='/pay' target=pop></form>
+        <button onclick=\"window.open('', 'pop');
+            document.getElementById('f').submit()\">Pay</button>
+        <button onclick=\"const w = window.open('', 'pop'); 
+            w.location = location.href.replace('127.0.0.1', 'localhost') + 'pay';
+            setTimeout(() => w.location = '/late', 700)\">Go</button>";
+    // The person pays on the page, or its script sends the window elsewhere.
+    for (name, by_person, sent) in [("Pay", true, 1), ("Go", false, 0)] {
+        for approve in [false, true] {
+            let pages = [("/", home), ("/pay", "<p>Paid</p>")];
+            let (base, asked) = serve(Box::leak(Box::new(pages)));
+            let mut window = Window::on(&base);
+            let mut rx = window.click(name);
+            window.frames(1_100);
+            if by_person {
+                window.press(name, false);
+            }
+            window.frames(300);
+            window.key(TabKey::Nth(1));
+            window.frames(1_100);
+            assert!(window.worker.browser().held_action().is_some());
+            window.worker.answer(match approve {
+                true => Answer::Approve,
+                false => Answer::Deny,
+            });
+            let said = window.reply(&mut rx);
+            assert!(!said.contains("could not be asked"), "{said}");
+            let went = approve && by_person;
+            assert_eq!(said.starts_with("ok"), went, "{said}");
+            assert_eq!(said.starts_with("approval_denied"), !went, "{said}");
+            let paid = |asked: &Mutex<Vec<String>>| {
+                let asked = asked.lock().unwrap();
+                asked.iter().filter(|one| one.contains("/pay")).count()
+            };
+            assert_eq!(paid(&asked), sent, "{said}");
+        }
+    }
+}

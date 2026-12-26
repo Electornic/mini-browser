@@ -1293,7 +1293,11 @@ impl AgentBrowser {
             Ok(observation)
         } else {
             Err(AgentError::WaitTimeout {
-                waited_ms: waited.as_millis() as u64,
+                // (The pages' clock may have stood still: `still_loading`.)
+                waited_ms: match give_up {
+                    true => waited.max(wait.started.elapsed()).as_millis() as u64,
+                    false => waited.as_millis() as u64,
+                },
                 observation: Box::new(observation),
             })
         })
@@ -1595,6 +1599,11 @@ impl AgentBrowser {
     pub fn document_in(&self, id: u32) -> Option<u64> {
         let page = self.state.0.agents_page(id)?;
         Some(page.document_generation())
+    }
+
+    /// How many tabs the agent has had: the number of its last one.
+    pub fn last_tab_number(&self) -> u32 {
+        self.state.0.last_agent_number()
     }
 
     /// What is in the agent's tabs, to tell whether that changes.

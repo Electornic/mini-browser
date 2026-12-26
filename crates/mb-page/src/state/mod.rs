@@ -428,6 +428,9 @@ struct HeldNavigation {
     /// The form it sends (`Opening::form`).
     form: Option<(u64, NodeId)>,
     tab: Option<new_tabs::TabRequest>,
+    /// Under its card its window went elsewhere: it can't be sent any more.
+    /// `Some(true)`: just there, so it was sent.
+    overtaken: Option<bool>,
 }
 
 impl HeldNavigation {
@@ -1235,6 +1238,12 @@ impl BrowserState {
             .cloned()
     }
 
+    /// Some page loaded here.
+    pub(super) fn has_shown(&self) -> bool {
+        let mut kept = self.back_stack.iter().chain(&self.forward_stack);
+        self.current_url.is_some() || kept.any(|entry| entry.current_url.is_some())
+    }
+
     /// Take over from a browser whose `site_left` was `site` (rebuilt after
     /// a panic): should that page not load again, the gate still knows
     /// which site the agent comes from.
@@ -1388,6 +1397,7 @@ impl BrowserState {
                     for_tab,
                     form: self.opening.form,
                     tab: None,
+                    overtaken: None,
                 });
             }
             if allowed {
@@ -1437,7 +1447,9 @@ impl BrowserState {
     /// call ended some other way): dropped, not refused.
     pub fn drop_held(&mut self) {
         if let Some(held) = self.held_navigation.take() {
-            self.drop_unasked(&held.action, false);
+            if held.overtaken != Some(true) {
+                self.drop_unasked(&held.action, false);
+            }
             self.drop_tab(held.tab);
         }
     }
@@ -1445,7 +1457,7 @@ impl BrowserState {
     /// The gate just held what a tab is to load, and nobody said yet which.
     fn waits_for_tab(&self) -> bool {
         let held = self.held_navigation.as_ref();
-        held.is_some_and(|held| held.for_tab && held.tab.is_none())
+        held.is_some_and(|held| held.for_tab && held.tab.is_none() && held.overtaken.is_none())
     }
 
     fn hold_tab(&mut self, request: new_tabs::TabRequest) {
@@ -1528,6 +1540,16 @@ impl BrowserState {
                     decision: policy::PolicyDecision::Blocked,
                 });
                 self.drop_tab(held.tab);
+                return true;
+            }
+            if let Some(sent) = held.overtaken {
+                self.policy_events.push(policy::PolicyEvent {
+                    action: held.action,
+                    decision: match sent {
+                        true => policy::PolicyDecision::Approved,
+                        false => policy::PolicyDecision::Denied { remembered: false },
+                    },
+                });
                 return true;
             }
             if let Some(tab) = held.tab {

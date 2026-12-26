@@ -61,6 +61,16 @@ impl Target {
     }
 }
 
+/// Whether a call that ended so ended with an answer to its approval card.
+pub fn is_answer(resolved_by: &str) -> bool {
+    let answers = [
+        "person_approved",
+        "person_approved_not_sent",
+        "person_denied",
+    ];
+    answers.contains(&resolved_by)
+}
+
 /// Whether a call that ended so ended with a step the person did, or was to.
 pub fn is_their_step(resolved_by: &str) -> bool {
     let theirs = [

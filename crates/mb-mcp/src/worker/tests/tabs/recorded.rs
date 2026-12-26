@@ -317,3 +317,59 @@ fn both_cards_of_a_call_replay() {
     assert_eq!(window.replayed(), Ok(2));
     window.recorded(&dir);
 }
+
+#[test]
+fn a_tab_that_came_and_went_between_calls_is_theirs() {
+    let home = "<a href='/two' target=docs>Help</a> <a href='/three' target=_blank>Go</a>";
+    let pages = [
+        ("/", home),
+        ("/two", "<p>Two</p>"),
+        ("/three", "<p>Three</p>"),
+    ];
+    let (base, _) = serve(Box::leak(Box::new(pages)));
+    let mut window = Window::on(&base);
+    let dir = window.record("came-and-went");
+    window.run(observe());
+    window.press("Help", false);
+    window.frames(100);
+    assert_eq!(window.worker.browser().tab_count(), 2);
+    window.key(TabKey::Close);
+    window.frames(50);
+    let mut rx = window.click("Go");
+    let said = window.reply(&mut rx);
+    assert!(said.contains("t3 (this one)"), "{said}");
+    assert_needs_person(window.replayed());
+    window.recorded(&dir);
+}
+
+#[test]
+fn a_card_over_the_tab_it_came_from_replays() {
+    let home = "<p>One</p><form id=f method=post action='/order'></form>
+        <button onclick=\"window.open('/receipt');
+            setTimeout(() => document.getElementById('f').submit(), 30)\">Go</button>";
+    for approve in [false, true] {
+        let pages = [
+            ("/", home),
+            ("/receipt", "<p>Receipt</p>"),
+            ("/order", "<p>Ordered</p>"),
+        ];
+        let (base, _) = serve(Box::leak(Box::new(pages)));
+        let mut window = Window::on(&base);
+        window.run(observe());
+        let dir = window.record(&format!("card-there-{approve}"));
+        let mut rx = window.click("Go");
+        window.frame();
+        assert!(window.worker.asks_elsewhere());
+        let to_it = &mut WindowInput::default();
+        window.worker.browser().show_agent_tab(to_it);
+        window.frames(1_100);
+        window.worker.answer(match approve {
+            true => Answer::Approve,
+            false => Answer::Deny,
+        });
+        let said = window.reply(&mut rx);
+        assert!(said.contains("t1 (this one)"), "{said}");
+        assert_eq!(window.replayed(), Ok(2));
+        window.recorded(&dir);
+    }
+}
