@@ -8,7 +8,8 @@
 use url::Host;
 
 /// `typed` with the scheme it goes without: `https`, or `http` for a host of
-/// one's own machine or network, which seldom has a certificate. Anything
+/// one's own machine or network, which seldom has a certificate, and for a
+/// port (as in Chrome: what listens there is as likely plain). Anything
 /// that isn't a host's address stays as it is, for the loader to report.
 pub(super) fn with_scheme(typed: &str) -> String {
     let as_typed = || typed.to_string();
@@ -35,12 +36,14 @@ pub(super) fn with_scheme(typed: &str) -> String {
         Some(Host::Domain(_)) => false,
         _ => return as_typed(),
     };
-    let scheme = if local { "http" } else { "https" };
+    // (443 is none: it goes with `https`.)
+    let plain = local || url.port().is_some();
+    let scheme = if plain { "http" } else { "https" };
     format!("{scheme}://{typed}")
 }
 
-/// `about:`, `https:` — but not the host of `localhost:3000`, which reads
-/// like one.
+/// `about:`, `https:8080` — but not the host of `localhost:3000`, which
+/// reads like one.
 fn names_a_scheme(typed: &str) -> bool {
     let Some((name, rest)) = typed.split_once(':') else {
         return false;
@@ -51,11 +54,25 @@ fn names_a_scheme(typed: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'));
     let port = rest.split(['/', '\\', '?', '#']).next().unwrap_or("");
     let is_port = !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit());
-    is_name && !is_port
+    let is_web = ["http", "https"]
+        .iter()
+        .any(|s| name.eq_ignore_ascii_case(s));
+    is_name && (is_web || !is_port)
 }
 
+/// Names nobody can own on the internet: no certificate is given for them.
+const LOCAL_SUFFIXES: [&str; 6] = [
+    ".localhost",
+    ".test",
+    ".local",
+    ".internal",
+    ".home.arpa",
+    ".lan",
+];
+
 fn is_local_name(name: &str) -> bool {
-    name == "localhost" || name.ends_with(".localhost") || name.ends_with(".test")
+    let name = name.strip_suffix('.').unwrap_or(name);
+    name == "localhost" || LOCAL_SUFFIXES.iter().any(|s| name.ends_with(s))
 }
 
 #[cfg(test)]
@@ -69,7 +86,8 @@ mod tests {
             "www.naver.com/",
             "naver.com/search?q=a:b#c",
             "naver.com?u=http://other.com/",
-            "naver.com:8443/x",
+            "naver.com:443/x",
+            "naver.com.",
             "한글.kr/경로",
             "NAVER.com",
         ] {
@@ -90,7 +108,20 @@ mod tests {
             "[::1]:3000/",
             "nas/",
             "nas:5000",
+            "nas.local",
+            "homeassistant.local:8123",
+            "router.lan/",
+            "router.home.arpa",
+            "git.internal",
+            "localhost.:3000",
         ] {
+            assert_eq!(with_scheme(typed), format!("http://{typed}"));
+        }
+    }
+
+    #[test]
+    fn a_port_is_opened_over_http() {
+        for typed in ["naver.com:80", "naver.com:8080/x", "naver.com:8443?a"] {
             assert_eq!(with_scheme(typed), format!("http://{typed}"));
         }
     }
@@ -102,6 +133,7 @@ mod tests {
             "http://naver.com",
             "HTTP://naver.com",
             "https:naver.com",
+            "http:8080/x",
             "ftp://naver.com",
             "about:blank",
             "data:text/html,hi",
