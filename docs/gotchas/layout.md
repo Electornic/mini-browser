@@ -50,7 +50,7 @@
 - 긴 글의 가장 긴 낱말은 모든 낱말을 재지 않고 찾는다(`text_min`): 글자 수로 어림한 상한이 큰 낱말부터 재고, 상한이 지금까지의
   가장 긴 것보다 작으면 멈춘다. 한글과 한자는 글자마다 끊기니 모양이 같은 조각은 한 번만 잰다. 어림(`widest_in_ems`)은 늘
   실제보다 커야 한다.
-- 읽지 않는 폭 낱말(`min-content`, `-webkit-fill-available`, 격자의 `max-content`)은 `auto`로 다룬다. "폭이 없나"를 물을 때
+- 읽지 않는 폭 낱말(`min-content`, `stretch`, 격자의 `max-content`)은 `auto`로 다룬다. 다만 열의 `stretch`·`-webkit-fill-available` 아이템은 맞춤과 상관없이 자리를 채운다(`fills_its_room`): `auto` 로 두면 가운데 맞춘 열에서 내용만큼 좁아진다. "폭이 없나"를 물을 때
   `auto`만 보면 `%` 한계가 있는 상자가 컨테이너 폭이 된다(`NodeBoundary::fills`).
 - 글을 공백에서 자를 때 `— —` 와 `) 〜` 는 자르지 않는다(UAX #14 는 그 공백에서 줄을 바꾸지 않는다, `parts_at_spaces`).
 - 열에서 자라는 항목의 높이는 열의 폭이 정해진 뒤에 나온다. 폭을 잴 때는 그 안의 `%` 높이가 볼 높이가 없다(`is_as_tall_as`).

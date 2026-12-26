@@ -486,6 +486,13 @@ pub(super) fn has_content_keyword_width(node: &StyledNode) -> bool {
         && !is_table_container(node)
 }
 
+/// `width: stretch`: as wide as the room there is, wherever that aligns it.
+/// (In a block `auto` is that already.)
+pub(super) fn fills_its_room(node: &StyledNode) -> bool {
+    matches!(node.value("width"),
+        Some(Value::Keyword(k)) if matches!(k.as_str(), "stretch" | "-webkit-fill-available"))
+}
+
 /// A flex or grid container: its in-flow children are items.
 pub(crate) fn is_flex_or_grid_container(node: &StyledNode) -> bool {
     is_flex_container(node) || is_grid_container(node)

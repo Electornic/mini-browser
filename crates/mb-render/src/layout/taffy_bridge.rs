@@ -2376,8 +2376,10 @@ fn fits_its_content(container: &StyledNode, child: &StyledNode, is_fitted: bool)
     let is_auto = |name: &str| keyword(child.value(name)) == Some("auto");
     // (A column that wraps looks for how wide its lines are first.)
     inherits
-        || is_column && (super::flex::wraps(container) || aligned())
-        || (is_column || is_grid) && (is_auto("margin-left") || is_auto("margin-right"))
+        || is_column && super::flex::wraps(container)
+        || !super::fills_its_room(child)
+            && (is_column && aligned()
+                || (is_column || is_grid) && (is_auto("margin-left") || is_auto("margin-right")))
 }
 
 /// Holds `child` of the column or the grid `node`, where taffy makes it as
@@ -2798,12 +2800,16 @@ fn build_taffy_node(
                         boundary.row_item.set(is_row_flex(node));
                         boundary.in_fitted_row.set(is_fitted);
                         let fits = super::flex::is_column_flex(node)
-                            && !(is_stretched(node, child) && !super::flex::wraps(node));
+                            && (super::flex::wraps(node)
+                                || !is_stretched(node, child) && !super::fills_its_room(child));
                         let fills = fills_a_block(boundary);
                         boundary.fits_in_column.set(fits && fills);
                         if fits && (fills || super::has_content_keyword_width(child)) {
                             leave_percent_limits_to_the_leaf(tree, child, id);
                         }
+                    }
+                    if super::fills_its_room(child) && is_native_block(child) {
+                        fill_the_room(tree, node, child, id);
                     }
                     size_grid_of_shares(tree, node, child, id, children_height)?;
                     // Taffy finds the least width of an item by laying out
@@ -3126,6 +3132,37 @@ fn leave_percent_limits_to_the_leaf(
         if has_percent(item, name) {
             *width = LengthPercentageAuto::auto();
         }
+    }
+    let _ = tree.set_style(id, style);
+}
+
+/// Makes the item `child` of the column or grid `node`, a box taffy lays out
+/// itself, as wide as its room: taffy has no `width: stretch`. (A leaf fills it
+/// by itself.)
+#[inline(never)]
+fn fill_the_room(
+    tree: &mut TaffyTree<NodeBoundary>,
+    node: &StyledNode,
+    child: &StyledNode,
+    id: NodeId,
+) {
+    if !super::flex::is_column_flex(node) && display_value(node) != Display::Grid {
+        return;
+    }
+    let Ok(mut style) = tree.style(id).cloned() else {
+        return;
+    };
+    let sides = [style.margin.left, style.margin.right];
+    let has_margins = sides
+        .iter()
+        .any(|it| !it.is_auto() && it.into_raw().value() != 0.0);
+    if !has_margins && content_box_extra(child) <= 0.0 {
+        style.size.width = Dimension::percent(1.0);
+    } else if !sides.iter().any(|it| it.is_auto()) {
+        style.align_self = (display_value(node) == Display::Flex)
+            .then_some(AlignItems::STRETCH)
+            .or(style.align_self);
+        style.justify_self = Some(AlignItems::STRETCH);
     }
     let _ = tree.set_style(id, style);
 }

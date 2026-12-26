@@ -5347,6 +5347,29 @@ fn an_item_of_a_column_is_as_wide_as_its_content() {
             assert!((t.width - width).abs() < 0.5, "{html}: {t:?}");
         }
     }
+    // `width: stretch` fills the room wherever it is aligned.
+    for (item, x, width) in [
+        ("", 0.0, 300.0),
+        ("align-self: flex-end", 0.0, 300.0),
+        ("max-width: 200px", 50.0, 200.0),
+        ("max-width: 200px; margin: 0 auto", 50.0, 200.0),
+        ("margin: 0 10px", 10.0, 280.0),
+        ("display: flex", 0.0, 300.0),
+        ("display: flex; margin: 0 10px", 10.0, 280.0),
+    ] {
+        for keyword in ["-webkit-fill-available", "stretch"] {
+            let html = format!(
+                "<div style=\"display: flex; flex-direction: column; width: 300px; align-items: center\"><div id=t style=\"width: {keyword}; {item}\"><p>hi</p></div></div>"
+            );
+            for layout in both_ways(&html, css) {
+                let t = rects(&layout, "t")[0];
+                assert!(
+                    (t.width - width).abs() < 0.5 && (t.x - x).abs() < 0.5,
+                    "{html}: {t:?}"
+                );
+            }
+        }
+    }
     // Beside an `auto` margin it isn't stretched either.
     let html = format!(
         "<div style=\"display: flex; flex-direction: column; width: 300px\"><div id=t class=r style=\"margin-right: auto; justify-content: end\">{buttons}</div></div>"

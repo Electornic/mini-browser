@@ -117,9 +117,10 @@ pub(super) fn layout_flex_children(
         // its items are laid out at their own width and stretched later.
         let stretch_now = matches!(direction, FlexDirection::Column)
             && column_wrap_size.is_none()
-            && matches!(align_self(child, align), AlignItems::Stretch)
-            && !has_explicit_cross_size(child, direction)
-            && !has_auto_cross_margin(child, direction)
+            && (super::fills_its_room(child)
+                || matches!(align_self(child, align), AlignItems::Stretch)
+                    && !has_explicit_cross_size(child, direction)
+                    && !has_auto_cross_margin(child, direction))
             && !in_intrinsic_probe();
         boxes.push(if stretch_now {
             layout_grid_item(child, content_x, content_y, content_width)
