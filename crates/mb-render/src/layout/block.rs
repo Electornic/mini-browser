@@ -8,13 +8,13 @@ use super::floats;
 use super::grid::{is_grid_container, layout_grid_children};
 use super::inline::{
     BlockChild, group_block_children, inline_block_shrink_to_fit_width, layout_inline_children,
-    layout_inline_run, line_style_for, uses_inline_flow,
+    layout_inline_run, line_style_for, shrink_to_fit_width, uses_inline_flow,
 };
-use super::table::{is_table_container, layout_table_children};
+use super::table::{grown_table_shift, is_table_container, layout_table_children};
 use super::{
     Dimensions, EdgeSizes, LayoutBox, Rect, apply_relative_offset, child_height, clamp_height,
     clamp_width, container_box_type, content_width_value, definite_height, edge_sizes, has_float,
-    intrinsic_height, intrinsic_width, is_auto, is_display_none, is_float_left, is_float_right,
+    intrinsic_width, is_auto, is_display_none, is_float_left, is_float_right,
     is_layout_whitespace_text, is_out_of_flow, length_like, length_value, outer_rect,
     ratio_content_height, ratio_content_width, ratio_used_height, shift_layout_subtree,
     with_containing_block_height,
@@ -204,6 +204,24 @@ pub(super) fn layout_block_box(
         (children, height.max(floats_height))
     };
 
+    // A table is no narrower than its columns (CSS 2.1 §17.5.2.2).
+    let own_width = content_width;
+    let content_width = if is_table_container(node) {
+        let spacing = length_value(node, "border-spacing", content_width).unwrap_or(0.0);
+        let right = |cell: &LayoutBox| {
+            let outer = outer_rect(cell);
+            outer.x + outer.width + spacing - content_x
+        };
+        let needed = children.iter().map(right).fold(0.0, f32::max);
+        if needed > content_width + 0.01 {
+            needed
+        } else {
+            content_width
+        }
+    } else {
+        content_width
+    };
+
     // `-webkit-line-clamp` (compat round 5 4c): the auto height stops at
     // the clamped line, an ellipsis ends it.
     if let Some(lines) = super::line_clamp::line_clamp(node) {
@@ -221,7 +239,10 @@ pub(super) fn layout_block_box(
         (None, Some(ratio)) => ratio_used_height(node, ratio, auto_content_height),
         (None, None) => match super::properties::svg_fill_size(node, content_width) {
             Some((width, height)) if width > 0.0 => clamp_height(node, height),
-            _ => clamp_height(node, auto_content_height.max(intrinsic_height(node))),
+            _ => {
+                let own = super::inline::intrinsic_height_at(node, content_width);
+                clamp_height(node, auto_content_height.max(own))
+            }
         },
     };
 
@@ -246,6 +267,11 @@ pub(super) fn layout_block_box(
         dimensions,
         children,
     };
+    if content_width > own_width && used_width.is_none() {
+        let shift = grown_table_shift(node, margin.left, content_width - own_width);
+        shift_layout_subtree(&mut layout_box, -shift, 0.0);
+        layout_box.dimensions.margin.left -= shift;
+    }
     apply_relative_offset(&mut layout_box, node, parent_width);
     layout_box
 }
@@ -277,6 +303,17 @@ fn used_content_width(
         (parent_width - margins - padding.left - padding.right - border.left - border.right)
             .max(0.0)
     });
+    let room = parent_width
+        - raw_margin.left
+        - raw_margin.right
+        - (padding.left + padding.right + border.left + border.right);
+    let tentative = if used_width.is_none() && tentative > room && wants_its_width(node) {
+        super::min_content::content_min(node)
+            .max(room)
+            .min(tentative)
+    } else {
+        tentative
+    };
     let clamped = clamp_width(node, tentative, parent_width);
     let explicit_width = (specified_width.is_some() || clamped != tentative).then_some(clamped);
 
@@ -306,6 +343,18 @@ fn used_content_width(
         let width = (parent_width - horizontal_non_content).max(0.0);
         (width, ml, mr)
     }
+}
+
+/// Whether the px `width` of `node` is what it wants, not what it has to be: a
+/// table cell gets no wider than its table (CSS 2.1 §17.5.2.2). (A `<span>`
+/// or `<a>` that is one is on a line here, as an inline-block.)
+pub(super) fn wants_its_width(node: &StyledNode) -> bool {
+    super::table::is_table_cell(node)
+        && !super::inline::is_inline_node(node)
+        // (Those are blocks, whatever they say: CSS 2.1 §9.7.)
+        && !has_float(node)
+        && !is_out_of_flow(node)
+        && super::length_like(node, "width").is_some_and(|width| !width.has_percent())
 }
 
 /// The content width a block box has of its own, before min/max-width:
@@ -810,8 +859,10 @@ fn layout_beside_floats(
         let next = floats::next_edge(y);
         // An `auto` width takes what room there is, however little — but
         // none at all is no room (a `width: 100%` float, never cleared,
-        // before an `overflow: hidden` box).
-        let no_room = (specified.is_none() || shrinks) && to - from <= floats::FIT_EPSILON;
+        // before an `overflow: hidden` box). What a grid's column is rounded
+        // up by is none either.
+        let no_room =
+            (specified.is_none() || shrinks) && to - from <= floats::FIT_EPSILON + super::GRID_STEP;
         let too_wide = width.max(table_needs) + edges > (to - from).max(0.0) + floats::FIT_EPSILON;
         if !alone && next.is_some() && (no_room || too_wide) {
             // With more room further down it may be shorter: found out by
@@ -1167,7 +1218,7 @@ fn first_child_top_margin_uncached(
 /// after it. No border, padding, height, line box or `clear`; floats and
 /// absolute boxes don't count, children that are empty themselves give
 /// their margins. `None` for any other box.
-fn through_margin(node: &StyledNode, containing_width: f32) -> Option<MarginSet> {
+pub(super) fn through_margin(node: &StyledNode, containing_width: f32) -> Option<MarginSet> {
     let content_width = flow_content_width(node, containing_width);
     memoized(node, containing_width, content_width, Side::Through, || {
         if floats::clears(node).is_some() {
@@ -1330,7 +1381,7 @@ pub(super) fn float_width(node: &StyledNode, containing_width: f32) -> Option<f3
         .max(0.0);
     Some(clamp_width(
         node,
-        inline_block_shrink_to_fit_width(node, available),
+        shrink_to_fit_width(node, available),
         containing_width,
     ))
 }

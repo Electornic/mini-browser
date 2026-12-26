@@ -383,7 +383,7 @@ fn engine_key(name: &str) -> String {
             return format!("border-{side}");
         }
     }
-    name.to_string()
+    css::properties::unprefixed(name).to_string()
 }
 
 fn edge(values: &PropertyMap, name: &str) -> f32 {

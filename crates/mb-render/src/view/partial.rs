@@ -405,7 +405,7 @@ fn own_differs(old: &style::StyledNode, new: &style::StyledNode) -> bool {
 fn values_reach_layout(old: &style::PropertyMap, new: &style::PropertyMap) -> bool {
     let differs = |name: &String| old.get(name) != new.get(name);
     old.keys()
-        .chain(new.keys().filter(|name| !old.contains_key(*name)))
+        .chain(new.keys().filter(|name| !old.contains_key(name)))
         .filter(|name| differs(name))
         .any(|name| style::property_effect(name) != style::PropertyEffect::Paint)
 }
@@ -415,7 +415,7 @@ fn values_reach_layout(old: &style::PropertyMap, new: &style::PropertyMap) -> bo
 fn only_inherited_values_differ(old: &style::PropertyMap, new: &style::PropertyMap) -> bool {
     let differs = |name: &String| old.get(name) != new.get(name);
     old.keys()
-        .chain(new.keys().filter(|name| !old.contains_key(*name)))
+        .chain(new.keys().filter(|name| !old.contains_key(name)))
         .filter(|name| differs(name))
         .all(|name| style::is_inherited(name) && !name.starts_with("text-decoration"))
 }

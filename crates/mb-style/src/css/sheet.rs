@@ -22,9 +22,28 @@ pub(super) struct SheetBuild {
     pub(super) media: Vec<Rc<MediaBlock>>,
     pub(super) layers: layer::LayerRegistry,
     pub(super) font_faces: Vec<FontFaceRule>,
+    /// How many selectors the blocks nested in the style rule being parsed
+    /// have repeated ([`MAX_REPEATED_SELECTORS`]).
+    repeated: usize,
 }
 
+/// Each `@media` in a style rule makes a rule with all its selectors, and one
+/// more for the declarations after it. A rule that would make more than this
+/// loses its further blocks: the work would be the square of the sheet.
+const MAX_REPEATED_SELECTORS: usize = 10_000;
+
 impl StylesheetHandler<'_> {
+    /// A new `@media` block of the sheet, inside the one being parsed.
+    fn media_block(&mut self, queries: MediaQueryList) -> Rc<MediaBlock> {
+        let block = Rc::new(MediaBlock {
+            queries,
+            parent: self.media.clone(),
+            index: self.sheet.media.len(),
+        });
+        self.sheet.media.push(Rc::clone(&block));
+        block
+    }
+
     /// Parse a grouping block's body with `media`/`layer` as the context
     /// of every rule in it.
     fn nested(
@@ -119,14 +138,143 @@ impl<'i> CssQualifiedRuleParser<'i> for StylesheetHandler<'_> {
         _start: &ParserState,
         input: &mut CssParser<'i>,
     ) -> Result<Self::QualifiedRule, CssParseError<Self::Error>> {
-        let declarations = parse_declaration_block(input).map_err(CssParseError::custom)?;
-        Ok(vec![Rule {
-            selectors: prelude.0,
-            has_important: declarations.iter().any(|d| d.important),
+        self.sheet.repeated = 0;
+        Ok(self.style_rules(&prelude.0, input))
+    }
+}
+
+/// What stands in a style rule's body.
+enum BodyItem {
+    Declarations(Vec<Declaration>),
+    /// The rules that a nested `@media` makes.
+    Rules(Vec<Rule>),
+}
+
+/// Parses the body of the style rule `selectors`: its declarations, and the
+/// `@media` blocks nested in it (CSS Nesting 1 §3). A nested style rule
+/// (`&:hover {…}`) is still dropped.
+struct StyleBody<'a, 'b> {
+    selectors: &'a Selector,
+    handler: &'a mut StylesheetHandler<'b>,
+}
+
+impl StylesheetHandler<'_> {
+    /// A rule for `selectors` with the declarations in `input`, and one for
+    /// each run of them in or after a nested `@media`, in their order.
+    fn style_rules(&mut self, selectors: &Selector, input: &mut CssParser<'_>) -> Vec<Rule> {
+        let (media, layer) = (self.media.clone(), self.layer);
+        let rule = |declarations| Rule {
+            selectors: selectors.clone(),
+            has_important: false,
             declarations,
-            media: self.media.clone(),
-            layer: self.layer,
-        }])
+            media: media.clone(),
+            layer,
+        };
+        let mut rules = vec![rule(Vec::new())];
+        // Whether the last rule is one of a nested block.
+        let mut is_nested = false;
+        let mut body = StyleBody {
+            selectors,
+            handler: self,
+        };
+        for item in cssparser::RuleBodyParser::new(input, &mut body) {
+            match item {
+                Ok(BodyItem::Declarations(declarations)) => {
+                    if std::mem::take(&mut is_nested) {
+                        rules.push(rule(Vec::new()));
+                    }
+                    if let Some(last) = rules.last_mut() {
+                        last.has_important |= declarations.iter().any(|d| d.important);
+                        last.declarations.extend(declarations);
+                    }
+                }
+                Ok(BodyItem::Rules(nested)) => {
+                    is_nested |= !nested.is_empty();
+                    rules.extend(nested);
+                }
+                Err((_, source, _)) => declaration::note_dropped(source),
+            }
+        }
+        rules
+    }
+}
+
+impl<'i> cssparser::DeclarationParser<'i> for StyleBody<'_, '_> {
+    type Declaration = BodyItem;
+    type Error = CssError;
+
+    fn parse_value<'t>(
+        &mut self,
+        name: cssparser::CowRcStr<'i>,
+        input: &mut CssParser<'i>,
+        start: &ParserState,
+    ) -> Result<Self::Declaration, CssParseError<Self::Error>> {
+        cssparser::DeclarationParser::parse_value(&mut declaration::DeclHandler, name, input, start)
+            .map(BodyItem::Declarations)
+    }
+}
+
+impl<'i> CssAtRuleParser<'i> for StyleBody<'_, '_> {
+    type Prelude = (MediaQueryList, Option<usize>);
+    type AtRule = BodyItem;
+    type Error = CssError;
+
+    fn parse_prelude<'t>(
+        &mut self,
+        name: cssparser::CowRcStr<'i>,
+        input: &mut CssParser<'i>,
+    ) -> Result<Self::Prelude, CssParseError<Self::Error>> {
+        if !name.eq_ignore_ascii_case("media") {
+            return Err(input.new_error_for_next_token());
+        }
+        let start = input.position();
+        let queries = MediaQueryList::parse_from(input);
+        let seen = report::record_at_rule(&name, input.slice_from(start), true);
+        Ok((queries, seen))
+    }
+
+    fn parse_block<'t>(
+        &mut self,
+        (queries, seen): Self::Prelude,
+        _start: &ParserState,
+        input: &mut CssParser<'i>,
+    ) -> Result<Self::AtRule, CssParseError<Self::Error>> {
+        // (The same bound as for `@media` around rules.)
+        let repeated = self.handler.sheet.repeated + self.selectors.0.slice().len();
+        if self.handler.depth >= MAX_MEDIA_NESTING || repeated > MAX_REPEATED_SELECTORS {
+            return Ok(BodyItem::Rules(Vec::new()));
+        }
+        self.handler.sheet.repeated = repeated;
+        let media = self.handler.media_block(queries);
+        report::enter_block(seen);
+        let mut inside = StylesheetHandler {
+            media: Some(media),
+            layer: self.handler.layer,
+            depth: self.handler.depth + 1,
+            sheet: &mut *self.handler.sheet,
+        };
+        let mut rules = inside.style_rules(self.selectors, input);
+        rules.retain(|rule| !rule.declarations.is_empty());
+        report::leave_block(seen, rules.len());
+        Ok(BodyItem::Rules(rules))
+    }
+}
+
+impl<'i> CssQualifiedRuleParser<'i> for StyleBody<'_, '_> {
+    type Prelude = ();
+    type QualifiedRule = BodyItem;
+    type Error = CssError;
+}
+
+impl<'i> cssparser::RuleBodyItemParser<'i, BodyItem, CssError> for StyleBody<'_, '_> {
+    fn parse_declarations(&self) -> bool {
+        true
+    }
+
+    // A nested style rule is an error (`parse_prelude` is the default one),
+    // which ends at the rule's block and not at the next `;`.
+    fn parse_qualified(&self) -> bool {
+        true
     }
 }
 
@@ -213,12 +361,7 @@ impl<'i> CssAtRuleParser<'i> for StylesheetHandler<'_> {
                 // Recurse into the @media body with a handler that tags
                 // every rule with this block; a nested `@media` chains onto
                 // it through `parent` (nested conditions AND together).
-                let block = Rc::new(MediaBlock {
-                    queries,
-                    parent: self.media.clone(),
-                    index: self.sheet.media.len(),
-                });
-                self.sheet.media.push(Rc::clone(&block));
+                let block = self.media_block(queries);
                 Ok(self.nested(input, Some(block), self.layer, seen))
             }
             AtRulePrelude::Layer(names, seen) => {

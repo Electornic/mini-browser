@@ -137,12 +137,35 @@ fn reposition(
 /// with nothing in flow has no width at all, and the text broke after every
 /// letter. Such a box is laid out again at the width it wants there; so is
 /// one with a `%` width of no width at all (`%` of a parent that has some
-/// stays as pass 1 resolved it).
+/// stays as pass 1 resolved it), and a picture whose size has any (a photo
+/// over a flex item that has nothing else in it).
 fn widen_squeezed(layout_box: &mut LayoutBox, cb: ContainingBlock, parent_width: f32) -> bool {
     let Some(node) = box_styled_node(layout_box) else {
         return false;
     };
     let outer = outer_rect(layout_box);
+    // (Where the walk of changes ended may be above it: nothing in it counts
+    // as unchanged.)
+    let at = |available| {
+        super::reuse::with_under(true, || {
+            with_containing_block_height(Some(cb.height), || {
+                layout_out_of_flow_in_block(node, outer.x, outer.y, available)
+            })
+        })
+    };
+    let is_percent = |names: &[&str]| names.iter().any(|name| has_percent(node, name));
+    if is_replaced(node)
+        && cb.width.is_finite()
+        && cb.width > parent_width + 0.5
+        && is_percent(&["width", "max-width", "min-width"])
+    {
+        let relaid = at(cb.width);
+        if relaid.dimensions.content.width <= layout_box.dimensions.content.width + 0.5 {
+            return false;
+        }
+        *layout_box = relaid;
+        return true;
+    }
     if cb.width <= parent_width + 0.5
         || outer.width + 0.5 < parent_width
         || matches!(node.node_type, NodeType::Text(_))
@@ -153,9 +176,29 @@ fn widen_squeezed(layout_box: &mut LayoutBox, cb: ContainingBlock, parent_width:
     }
     let left = length_value(node, "left", cb.width);
     let right = length_value(node, "right", cb.width);
-    let percent = parent_width <= 0.5 && has_percent(node, "width");
-    if left.is_some() && right.is_some() && !percent {
-        return false;
+    let percent = parent_width <= 0.5
+        && (has_percent(node, "width")
+            || has_percent(node, "max-width") && length_like(node, "width").is_some());
+    // Between `left` and `right` it fills its parent (see
+    // `layout_out_of_flow_in_block`): the room there is what it gets.
+    if let (Some(left), Some(right), false) = (left, right, percent) {
+        let available = cb.width - left - right;
+        if parent_width > 0.5 || !available.is_finite() || available <= 0.5 {
+            return false;
+        }
+        // A `%` limit is of the whole containing block, not of that room.
+        let widest = match node.value("max-width") {
+            Some(Value::Length(share, Unit::Percent)) if *share > 0.0 && *share < 100.0 => {
+                let is_border_box = matches!(node.value("box-sizing"),
+                    Some(Value::Keyword(it)) if it == "border-box");
+                let edges = outer.width - layout_box.dimensions.content.width;
+                let edges = if is_border_box { 0.0 } else { edges };
+                ((available - edges) * 100.0 / share).min(cb.width)
+            }
+            _ => available,
+        };
+        *layout_box = at(widest.max(available));
+        return true;
     }
     let taken = left.or(right).unwrap_or(outer.x - cb.x);
     let available = if percent {
@@ -168,16 +211,14 @@ fn widen_squeezed(layout_box: &mut LayoutBox, cb: ContainingBlock, parent_width:
     }
     let wanted = if percent {
         content_width_value(node, "width", available)
+            .map(|width| super::clamp_width(node, width, available))
     } else {
         float_width(node, available)
     };
     if wanted.is_none_or(|width| width <= layout_box.dimensions.content.width + 0.5) {
         return false;
     }
-    let relaid = with_containing_block_height(Some(cb.height), || {
-        layout_out_of_flow_in_block(node, outer.x, outer.y, available)
-    });
-    *layout_box = relaid;
+    *layout_box = at(available);
     true
 }
 
@@ -276,8 +317,10 @@ fn resolve_inset_height(layout_box: &mut LayoutBox, cb: ContainingBlock) {
     }
     let outer = outer_rect(layout_box);
     let mut cursor = outer.y;
-    let mut relaid = with_containing_block_height(Some(cb.height), || {
-        layout_node(&forced, outer.x, &mut cursor, outer.width)
+    let mut relaid = super::reuse::with_under(true, || {
+        with_containing_block_height(Some(cb.height), || {
+            layout_node(&forced, outer.x, &mut cursor, outer.width)
+        })
     });
     if let BoxType::BlockNode(n)
     | BoxType::FlexNode(n)

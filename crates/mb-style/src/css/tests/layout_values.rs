@@ -34,6 +34,13 @@ fn two_value_gap_sets_row_and_column() {
 }
 
 #[test]
+fn word_wrap_is_overflow_wrap() {
+    let d = decls("overflow-wrap: anywhere; word-wrap: normal");
+    assert_eq!(d["overflow-wrap"], kw("normal"));
+    assert!(!d.contains_key("word-wrap"));
+}
+
+#[test]
 fn two_value_overflow_sets_each_axis() {
     let d = decls("overflow: hidden auto");
     assert_eq!(

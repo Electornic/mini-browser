@@ -99,7 +99,7 @@ pub fn style_changes(old: &layout::LayoutBox, new: &layout::LayoutBox) -> StyleC
             let names: BTreeSet<String> = old_values
                 .keys()
                 .chain(new_values.keys())
-                .filter(|name| old_values.get(*name) != new_values.get(*name))
+                .filter(|name| old_values.get(name) != new_values.get(name))
                 .cloned()
                 .collect();
             changes.restyled.insert(*key, names);

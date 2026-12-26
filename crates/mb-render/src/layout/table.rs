@@ -20,12 +20,12 @@
 use crate::{css::Value, dom::NodeType, style::StyledNode};
 
 use super::inline::{
-    BlockChild, group_block_children, layout_flex_item_at_width, layout_inline_block_node,
-    measure_inline_text, text_never_wraps,
+    SizeKind, layout_flex_item_at_width, layout_inline_block_node, measure_inline_text,
+    memoized_size, text_never_wraps,
 };
 use super::{
-    LayoutBox, collapsed_text, content_width_value, edge_sizes, intrinsic_width, is_display_none,
-    is_out_of_flow, length_like, length_value, outer_rect, with_intrinsic_probe,
+    LayoutBox, collapsed_text, content_width_value, edge_sizes, intrinsic_width, is_auto,
+    is_display_none, is_out_of_flow, length_like, length_value, outer_rect, with_intrinsic_probe,
 };
 
 // Per-table call counters/accumulators. thread_local because layout is
@@ -133,6 +133,7 @@ pub(super) fn layout_table_children(
     let _gap_for_shortcut = (column_count as f32 + 1.0) * _bs_for_shortcut;
     let _available_for_shortcut = (content_width - _gap_for_shortcut).max(0.0);
     let table_has_explicit_width = length_like(container, "width").is_some();
+    let fixed = is_fixed(container);
     // Pass C shortcut: a 1-column table with an explicit `width` always
     // resolves its single column to `available_for_cells` via Pass D's
     // `must_shrink || want_grow` branch — the natural max-content from
@@ -143,7 +144,10 @@ pub(super) fn layout_table_children(
     // and saves the layout pass entirely.
     let skip_pass_c = column_count == 1 && table_has_explicit_width;
     if skip_pass_c {
-        col_widths[0] = _available_for_shortcut;
+        // (No narrower than its longest word, which costs no layout.)
+        let words = || column_min_widths(&row_cells, 1, &[f32::INFINITY], word_width)[0];
+        let word = if fixed { 0.0 } else { words() };
+        col_widths[0] = _available_for_shortcut.max(word);
     } else {
         for cells in &row_cells {
             let mut col_idx = 0usize;
@@ -151,7 +155,11 @@ pub(super) fn layout_table_children(
                 let span = cell_colspan(cell).min(column_count.saturating_sub(col_idx));
                 // span == 1 implies col_idx < column_count, so the index holds.
                 if span == 1 {
-                    let measured = measure_cell_max_width(cell);
+                    let mut measured = measure_cell_max_width(cell).max(flex_min_width(cell));
+                    if !fixed && length_like(cell, "width").is_some() {
+                        // Its own width holds its longest word.
+                        measured = measured.max(with_intrinsic_probe(true, || word_width(cell)));
+                    }
                     if measured > col_widths[col_idx] {
                         col_widths[col_idx] = measured;
                     }
@@ -204,16 +212,93 @@ pub(super) fn layout_table_children(
     let total_natural: f32 = col_widths.iter().sum();
     let table_has_explicit_width = length_like(container, "width").is_some();
     if total_natural > 0.0 {
-        let must_shrink = total_natural > available_for_cells;
+        let percents = column_percents(
+            &row_cells,
+            column_count,
+            available_for_cells,
+            border_spacing,
+        );
+        let has_percents = percents.iter().any(Option::is_some);
+        let must_shrink = has_percents || total_natural > available_for_cells;
         let want_grow = table_has_explicit_width && total_natural < available_for_cells;
         if must_shrink {
-            let mins = column_min_widths(&row_cells, column_count, &col_widths);
-            shrink_columns(&mut col_widths, &mins, available_for_cells);
-        } else if want_grow {
-            let scale = available_for_cells / total_natural;
-            for w in col_widths.iter_mut() {
-                *w *= scale;
+            let mins = column_min_widths(&row_cells, column_count, &col_widths, unbreakable_width);
+            let words = column_min_widths(&row_cells, column_count, &col_widths, word_width);
+            let mut spanned = words.clone();
+            let mut wanted = col_widths.clone();
+            if has_percents {
+                let own_width = columns_with_a_width(&row_cells, column_count);
+                let mut shared = col_widths.clone();
+                share_by_percents(
+                    &mut shared,
+                    &mins,
+                    &percents,
+                    &own_width,
+                    available_for_cells,
+                );
+                if !fixed {
+                    let content = columns_max_width(&row_cells, column_count, border_spacing);
+                    let spare = available_for_cells - content.iter().sum::<f32>();
+                    if spare.abs() < 0.5 {
+                        // A table shrunk to its content has just that room.
+                        shared = content;
+                    } else if spare > 0.0 {
+                        // With room for all of it a share doesn't make its
+                        // column wrap: a box shrunk around the table knows no
+                        // percentages either. (But no column with a share
+                        // gives of its own for that.)
+                        let floors: Vec<f32> = (content.iter().zip(&shared).zip(&percents))
+                            .map(|((content, shared), percent)| match percent {
+                                Some(_) => content.max(*shared),
+                                None => content.min(*shared),
+                            })
+                            .collect();
+                        keep_floors(&mut shared, &floors);
+                    }
+                }
+                col_widths = shared;
+                for ((wanted, width), percent) in wanted.iter_mut().zip(&col_widths).zip(&percents)
+                {
+                    if percent.is_some() {
+                        *wanted = *width;
+                    }
+                }
+            } else {
+                shrink_columns(&mut col_widths, &mins, available_for_cells);
             }
+            cover_spans(&mut spanned, &wanted, &row_cells, border_spacing);
+            // Then no column stays narrower than its longest word: without
+            // room for them all the table grows — but not one whose own width
+            // sizes its columns, whatever is in them.
+            if !fixed && spanned.iter().sum::<f32>() > available_for_cells + 0.01 {
+                // (Those of a width of their own give way down to their
+                // words first, CSS Tables 3 §4.5.)
+                let mut least =
+                    column_min_widths(&row_cells, column_count, &words, content_width_of_words);
+                cover_spans(&mut least, &wanted, &row_cells, border_spacing);
+                if has_percents && least.iter().sum::<f32>() < available_for_cells {
+                    // A share is asked for before a width is (there too).
+                    let own_width = columns_with_a_width(&row_cells, column_count);
+                    let room = available_for_cells;
+                    share_by_percents(&mut wanted, &least, &percents, &own_width, room);
+                    spanned = wanted;
+                } else {
+                    shrink_columns(&mut spanned, &least, available_for_cells);
+                }
+                col_widths = spanned;
+            } else if keep_floors(&mut col_widths, &words) {
+                widen_for_spans(&mut col_widths, &words, &wanted, &row_cells, border_spacing);
+            }
+        } else if want_grow {
+            // The columns that say nothing take the rest, else all of them.
+            let own_width = columns_with_a_width(&row_cells, column_count);
+            let mut growing: Vec<usize> = (0..column_count).filter(|i| !own_width[*i]).collect();
+            if growing.is_empty() {
+                growing = (0..column_count).collect();
+            }
+            let weights = col_widths.clone();
+            let left = available_for_cells - total_natural;
+            widen_by(&mut col_widths, &growing, &weights, left);
         }
     }
 
@@ -245,7 +330,20 @@ pub(super) fn layout_table_children(
     // background colour bleeds beyond the visible row outline.
     let mut all_children: Vec<LayoutBox> = Vec::new();
     let mut cursor_y = content_y + border_spacing;
-    for cells in &row_cells {
+    // The group each row is in: neither has a box, but a new look of theirs is
+    // one of what is in the cells too.
+    let groups: std::collections::HashMap<*const StyledNode, &StyledNode> = children
+        .iter()
+        .flat_map(|group| {
+            group
+                .children
+                .iter()
+                .map(move |row| (&raw const *row, group))
+        })
+        .collect();
+    for (row, cells) in rows.iter().zip(&row_cells) {
+        let row: &StyledNode = row;
+        let group = groups.get(&(&raw const *row)).copied().unwrap_or(row);
         let row_start = all_children.len();
         let mut col_idx = 0usize;
         let mut row_outer_height = 0.0_f32;
@@ -260,8 +358,11 @@ pub(super) fn layout_table_children(
             let cell_outer_width =
                 (column_x_starts[col_idx + span] - column_x_starts[col_idx] - border_spacing)
                     .max(0.0);
-            let cell_box =
-                layout_table_cell(cell, column_x_starts[col_idx], cursor_y, cell_outer_width);
+            let cell_box = super::reuse::below(group, || {
+                super::reuse::below(row, || {
+                    layout_table_cell(cell, column_x_starts[col_idx], cursor_y, cell_outer_width)
+                })
+            });
             let outer_h = outer_rect(&cell_box).height;
             if outer_h > row_outer_height {
                 row_outer_height = outer_h;
@@ -344,13 +445,69 @@ fn cell_colspan(cell: &StyledNode) -> usize {
 
 const MAX_COLSPAN: usize = 1000;
 
-/// Each column's floor when the table must shrink: the widest
-/// single-column cell's [`min_content_width`], never above the column's
-/// max-content width.
+/// The width of the cell around its longest word, or its own.
+fn word_width(cell: &StyledNode) -> f32 {
+    spanning_width(cell).max(unbreakable_width(cell))
+}
+
+/// [`word_width`], whatever `width` the cell says: that is what it wants.
+fn content_width_of_words(cell: &StyledNode) -> f32 {
+    spanning_width(cell).max(flex_min_width(cell))
+}
+
+/// The least width of a cell that spans columns: a `width` of its own is
+/// what it wants, not what the columns together must have.
+fn spanning_width(cell: &StyledNode) -> f32 {
+    let edges = ["margin", "border", "padding"].map(|name| edge_sizes(cell, name, 0.0));
+    let edges = edges.iter().map(|edge| edge.left + edge.right).sum::<f32>();
+    let content = super::min_content::limited(cell, super::min_content::content_min(cell));
+    content + edges
+}
+
+/// Whether the table's own width sizes its columns, whatever is in them.
+fn is_fixed(table: &StyledNode) -> bool {
+    length_like(table, "width").is_some()
+        && matches!(table.value("table-layout"), Some(Value::Keyword(kw)) if kw == "fixed")
+}
+
+/// Widens the columns that a cell spans to its longest word: first those that
+/// are narrower than `wanted`, by how much, then all of them.
+fn cover_spans(columns: &mut [f32], wanted: &[f32], row_cells: &[Vec<&StyledNode>], spacing: f32) {
+    for cells in row_cells {
+        let mut start = 0;
+        for cell in cells {
+            let span = cell_colspan(cell).min(columns.len().saturating_sub(start));
+            if span > 1 {
+                let range = start..start + span;
+                let has = columns[range.clone()].iter().sum::<f32>() + (span - 1) as f32 * spacing;
+                let lacks = with_intrinsic_probe(true, || spanning_width(cell)) - has;
+                let more = |i: usize, columns: &[f32]| (wanted[i] - columns[i]).max(0.0);
+                let all_more: f32 = range.clone().map(|i| more(i, columns)).sum();
+                let first = lacks.clamp(0.0, all_more);
+                for i in range {
+                    if all_more > 0.0 {
+                        columns[i] += first * more(i, columns) / all_more;
+                    }
+                    columns[i] += (lacks - first).max(0.0) / span as f32;
+                }
+            }
+            start += span.max(1);
+        }
+    }
+}
+
+/// The width of the cell around what in it doesn't break.
+fn unbreakable_width(cell: &StyledNode) -> f32 {
+    min_content_width(cell).max(flex_min_width(cell))
+}
+
+/// Each column's floor when the table must shrink: the widest single-column
+/// cell's, as `width_of` measures it, never above the column's `max_widths`.
 fn column_min_widths(
     row_cells: &[Vec<&StyledNode>],
     column_count: usize,
     max_widths: &[f32],
+    width_of: impl Fn(&StyledNode) -> f32,
 ) -> Vec<f32> {
     let mut mins = vec![0.0_f32; column_count];
     with_intrinsic_probe(true, || {
@@ -360,7 +517,7 @@ fn column_min_widths(
                 let span = cell_colspan(cell).min(column_count.saturating_sub(col_idx));
                 // span == 1 implies col_idx < column_count, so the index holds.
                 if span == 1 {
-                    mins[col_idx] = mins[col_idx].max(min_content_width(cell));
+                    mins[col_idx] = mins[col_idx].max(width_of(cell));
                 }
                 col_idx += span.max(1);
             }
@@ -370,6 +527,17 @@ fn column_min_widths(
         *min = min.min(*max);
     }
     mins
+}
+
+/// How far left a table that grew by `over` starts of where its own width
+/// had it, `margin_left` from its container: `auto` margins share the room.
+pub(super) fn grown_table_shift(node: &StyledNode, margin_left: f32, over: f32) -> f32 {
+    let share = match (is_auto(node, "margin-left"), is_auto(node, "margin-right")) {
+        (true, true) => 0.5,
+        (true, false) => 1.0,
+        (false, _) => 0.0,
+    };
+    (over * share).min(margin_left).max(0.0)
 }
 
 /// Compat round 7 3a: a table narrower than its columns' max-content
@@ -393,11 +561,274 @@ fn shrink_columns(widths: &mut [f32], mins: &[f32], available: f32) {
     }
 }
 
+/// Each cell with the columns it spans.
+fn cells_and_columns<'a>(
+    row_cells: &'a [Vec<&'a StyledNode>],
+    column_count: usize,
+) -> impl Iterator<Item = (&'a StyledNode, std::ops::Range<usize>)> {
+    row_cells.iter().flat_map(move |cells| {
+        let mut start = 0;
+        cells.iter().map(move |cell| {
+            let span = cell_colspan(cell).min(column_count - start);
+            start += span;
+            (*cell, start - span..start)
+        })
+    })
+}
+
+/// The share of `available` each column's cells ask for (`width: 30%`), all
+/// of them together no more than the whole. What a cell over several columns
+/// asks for beyond theirs goes to those that ask for nothing.
+fn column_percents(
+    row_cells: &[Vec<&StyledNode>],
+    column_count: usize,
+    available: f32,
+    spacing: f32,
+) -> Vec<Option<f32>> {
+    let asked = || {
+        cells_and_columns(row_cells, column_count).filter_map(|(cell, columns)| {
+            let width = length_like(cell, "width").filter(|width| width.has_percent())?;
+            let share = width.resolve(available) / available.max(0.01);
+            Some((columns, share.max(0.0)))
+        })
+    };
+    let mut percents = vec![None::<f32>; column_count];
+    for (columns, percent) in asked().filter(|(columns, _)| columns.len() == 1) {
+        let column = &mut percents[columns.start];
+        *column = Some(column.map_or(percent, |other| other.max(percent)));
+    }
+    // By how wide their content wants to be (CSS Tables 3 §4.3).
+    let content = std::cell::LazyCell::new(|| columns_max_width(row_cells, column_count, spacing));
+    for (columns, percent) in asked().filter(|(columns, _)| columns.len() > 1) {
+        let more = percent - percents[columns.clone()].iter().flatten().sum::<f32>();
+        let without: Vec<usize> = columns.filter(|i| percents[*i].is_none()).collect();
+        if more <= 0.0 || without.is_empty() {
+            continue;
+        }
+        let total: f32 = without.iter().map(|i| content[*i]).sum();
+        for i in &without {
+            percents[*i] = Some(if total > 0.0 {
+                more * content[*i] / total
+            } else {
+                more / without.len() as f32
+            });
+        }
+    }
+    let mut left = 1.0_f32;
+    for percent in percents.iter_mut().flatten() {
+        *percent = percent.min(left);
+        left -= *percent;
+    }
+    percents
+}
+
+/// Which columns have a cell with a `width` of its own.
+fn columns_with_a_width(row_cells: &[Vec<&StyledNode>], column_count: usize) -> Vec<bool> {
+    let mut have = vec![false; column_count];
+    for (cell, columns) in cells_and_columns(row_cells, column_count) {
+        if columns.len() == 1 && length_like(cell, "width").is_some() {
+            have[columns.start] = true;
+        }
+    }
+    have
+}
+
+/// Gives the columns with a percentage that share of `available` and the
+/// others the rest, those with a `width` of their own no more than it where
+/// there are more (CSS Tables 3 §4.5). None gets less than its `mins`.
+fn share_by_percents(
+    widths: &mut [f32],
+    mins: &[f32],
+    percents: &[Option<f32>],
+    own_width: &[bool],
+    available: f32,
+) {
+    let pick = |wanted: &dyn Fn(usize) -> bool| -> Vec<usize> {
+        (0..percents.len()).filter(|i| wanted(*i)).collect()
+    };
+    let of = |values: &[f32], columns: &[usize]| columns.iter().map(|i| values[*i]).sum::<f32>();
+    let shrink = |widths: &mut [f32], columns: &[usize], room: f32| {
+        if of(widths, columns) > room {
+            let mut picked: Vec<f32> = columns.iter().map(|i| widths[*i]).collect();
+            let mins: Vec<f32> = columns.iter().map(|i| mins[*i]).collect();
+            shrink_columns(&mut picked, &mins, room);
+            for (i, width) in columns.iter().zip(picked) {
+                widths[*i] = width;
+            }
+        }
+    };
+    let with_percent = pick(&|i| percents[i].is_some());
+    let others = pick(&|i| percents[i].is_none());
+    for i in &with_percent {
+        widths[*i] = (percents[*i].unwrap_or(0.0) * available).max(mins[*i]);
+    }
+    shrink(widths, &with_percent, available - of(mins, &others));
+    let room = available - of(widths, &with_percent);
+    shrink(widths, &others, room);
+    // The rest goes to the columns that say nothing, else to those of a
+    // width, by what they have — else to all, by what they asked for.
+    let mut growing = pick(&|i| percents[i].is_none() && !own_width[i]);
+    if growing.is_empty() {
+        growing = others;
+    }
+    let mut weights = widths.to_vec();
+    if growing.is_empty() {
+        growing = with_percent;
+        weights = percents.iter().map(|p| p.unwrap_or(0.0)).collect();
+    }
+    let left = available - widths.iter().sum::<f32>();
+    widen_by(widths, &growing, &weights, left);
+}
+
+/// Shares `left` out among the columns `growing`, by their `weights`.
+fn widen_by(widths: &mut [f32], growing: &[usize], weights: &[f32], left: f32) {
+    if left <= 0.0 {
+        return;
+    }
+    let total: f32 = growing.iter().map(|i| weights[*i]).sum();
+    for i in growing {
+        widths[*i] += if total > 0.0 {
+            left * weights[*i] / total
+        } else {
+            left / growing.len() as f32
+        };
+    }
+}
+
+/// How wide the content of each column wants to be, or the `width` in px of
+/// its cells makes it, whatever percentage they ask for.
+fn columns_max_width(
+    row_cells: &[Vec<&StyledNode>],
+    column_count: usize,
+    spacing: f32,
+) -> Vec<f32> {
+    let width_of = |cell: &StyledNode| {
+        with_intrinsic_probe(true, || {
+            // (Its own width holds its longest word.)
+            let measure = || super::Rect {
+                width: super::min_content::outer_max(cell).max(word_width(cell)),
+                ..Default::default()
+            };
+            memoized_size(cell, 0.0, SizeKind::MaxContent, measure).width
+        })
+    };
+    let mut widths = vec![0.0_f32; column_count];
+    let cells = || cells_and_columns(row_cells, column_count);
+    for (cell, columns) in cells().filter(|(_, columns)| columns.len() == 1) {
+        widths[columns.start] = widths[columns.start].max(width_of(cell));
+    }
+    for (cell, columns) in cells().filter(|(_, columns)| columns.len() > 1) {
+        let inner = (columns.len() - 1) as f32 * spacing;
+        let lacks = width_of(cell) - inner - widths[columns.clone()].iter().sum::<f32>();
+        let each = lacks.max(0.0) / columns.len() as f32;
+        widths[columns].iter_mut().for_each(|width| *width += each);
+    }
+    widths
+}
+
+/// The max-content width of `node`, whose widest line is `lines` wide: with
+/// the gaps between the columns of a table. One with widths of its cells is as
+/// wide as the widest cell of each column, as it is laid out.
+pub(super) fn max_width(node: &StyledNode, lines: f32) -> f32 {
+    if !is_table_container(node) {
+        return lines;
+    }
+    let rows = collect_rows(&node.children);
+    let row_cells: Vec<Vec<&StyledNode>> = rows
+        .iter()
+        .map(|row| collect_cells(&row.children))
+        .collect();
+    let spans = |cells: &Vec<&StyledNode>| cells.iter().map(|cell| cell_colspan(cell)).sum();
+    let count: usize = row_cells.iter().map(spans).max().unwrap_or(0);
+    let has_width = |cell: &&StyledNode| length_like(cell, "width").is_some();
+    if is_fixed(node) || !row_cells.iter().flatten().any(has_width) {
+        return lines + column_gaps(node);
+    }
+    let spacing = length_value(node, "border-spacing", 0.0).unwrap_or(0.0);
+    let columns = columns_max_width(&row_cells, count, spacing);
+    columns.iter().sum::<f32>() + (count as f32 + 1.0) * spacing
+}
+
+/// Widens the columns narrower than their `floors` to them, with what the
+/// others have above theirs — those that aren't too narrow keep their
+/// proportions. `false`, and nothing changes, where that isn't enough.
+fn keep_floors(widths: &mut [f32], floors: &[f32]) -> bool {
+    let columns = || widths.iter().zip(floors);
+    let missing: f32 = columns().map(|(w, floor)| (floor - w).max(0.0)).sum();
+    let spare: f32 = columns().map(|(w, floor)| (w - floor).max(0.0)).sum();
+    // (A box shrunk to the table has just that room, but for a rounding.)
+    if missing > spare + 0.01 {
+        return false;
+    }
+    if missing > 0.0 {
+        let left = (1.0 - missing / spare.max(missing)).max(0.0);
+        for (width, floor) in widths.iter_mut().zip(floors) {
+            *width = floor + (*width - floor).max(0.0) * left;
+        }
+    }
+    true
+}
+
+/// Widens the columns that a cell spans where they are narrower together
+/// than its longest word, with what the others have above their `floors`:
+/// first those that are narrower than `wanted`, by how much. Not where that
+/// would leave another such cell too narrow.
+fn widen_for_spans(
+    widths: &mut [f32],
+    floors: &[f32],
+    wanted: &[f32],
+    row_cells: &[Vec<&StyledNode>],
+    spacing: f32,
+) {
+    let mut spans = Vec::new();
+    for cells in row_cells {
+        let mut start = 0usize;
+        for cell in cells {
+            let span = cell_colspan(cell).min(widths.len().saturating_sub(start));
+            if span > 1 && span < widths.len() {
+                let inner = (span - 1) as f32 * spacing;
+                let needed = with_intrinsic_probe(true, || spanning_width(cell)) - inner;
+                spans.push((start..start + span, needed));
+            }
+            start += span.max(1);
+        }
+    }
+    let mut floors = floors.to_vec();
+    for (columns, needed) in &spans {
+        let missing = needed - widths[columns.clone()].iter().sum::<f32>();
+        if missing <= 0.0 {
+            continue;
+        }
+        let more = |i: usize| (wanted[i] - widths[i]).max(0.0);
+        let all_more: f32 = columns.clone().map(more).sum();
+        let first = missing.min(all_more);
+        let mut widened = floors.clone();
+        for i in columns.clone() {
+            let share = if all_more > 0.0 {
+                first * more(i) / all_more
+            } else {
+                0.0
+            };
+            widened[i] = widths[i] + share + (missing - first) / columns.len() as f32;
+        }
+        let mut result = widths.to_vec();
+        let fits = keep_floors(&mut result, &widened)
+            && spans.iter().all(|(other, needed)| {
+                let of = |widths: &[f32]| widths[other.clone()].iter().sum::<f32>();
+                of(&result) + 0.01 >= needed.min(of(widths))
+            });
+        if fits {
+            widths.copy_from_slice(&result);
+            floors = widened;
+        }
+    }
+}
+
 /// The narrowest `node` can be laid out without its content overflowing,
 /// counting only what can't break: `white-space: nowrap` / `pre` text (a
 /// whole line of it), replaced elements and form controls, boxes with a
-/// fixed width. Wrappable text counts as 0 — Chrome's floor is its
-/// longest word; this one is lower. Called inside an intrinsic probe, so
+/// fixed width. Wrappable text counts as 0 — its longest word is
+/// [`word_width`]'s. Called inside an intrinsic probe, so
 /// `%` widths and edges are 0.
 fn min_content_width(node: &StyledNode) -> f32 {
     if is_display_none(node) || is_out_of_flow(node) {
@@ -421,29 +852,104 @@ fn min_content_width(node: &StyledNode) -> f32 {
                 + padding.right
                 + border.left
                 + border.right;
-            let fixed = content_width_value(node, "width", 0.0).or_else(|| intrinsic_width(node));
+            if super::min_content::gives_way(node) {
+                return 0.0;
+            }
+            let fixed = content_width_value(node, "width", 0.0)
+                .or_else(|| super::min_content::natural_width(node))
+                .or_else(|| intrinsic_width(node));
             let inner = match fixed {
                 Some(width) => width,
-                // A line that can't break is as wide as its pieces together.
-                None if text_never_wraps(node) => group_block_children(&node.children)
-                    .into_iter()
-                    .map(|group| match group {
-                        BlockChild::Single(i) => min_content_width(&node.children[i]),
-                        BlockChild::InlineRun(range) => {
-                            node.children[range].iter().map(min_content_width).sum()
-                        }
-                    })
-                    .fold(0.0, f32::max),
+                // Lines that can't break are as wide as they are together.
+                None if text_never_wraps(node) => super::min_content::content_min(node),
                 None => node
                     .children
                     .iter()
                     .map(min_content_width)
                     .fold(0.0, f32::max),
             };
-            (inner + edges).max(0.0)
+            (super::min_content::limited(node, inner) + edges).max(0.0)
         }
         NodeType::Comment(_) | NodeType::DocumentFragment => 0.0,
     }
+}
+
+/// What the flex boxes in `node` need: their items don't get narrower than
+/// their longest words (`min_content`), so a column that did would leave
+/// them over the next one. 0 without one. Not `node`'s own `width`: a cell
+/// is no narrower than its content.
+fn flex_min_width(node: &StyledNode) -> f32 {
+    if is_display_none(node) || is_out_of_flow(node) || node.children.is_empty() {
+        return 0.0;
+    }
+    let content = if super::flex::is_flex_container(node) {
+        super::min_content::flex_on_a_line_min(node)
+            .unwrap_or_else(|| super::min_content::content_min(node))
+    } else {
+        let has_width = |node| content_width_value(node, "width", 0.0).is_some();
+        let children = node.children.iter().filter(|child| !has_width(child));
+        children.map(flex_min_width).fold(0.0, f32::max)
+    };
+    if content <= 0.0 {
+        return 0.0;
+    }
+    let edges = ["margin", "border", "padding"].map(|name| edge_sizes(node, name, 0.0));
+    let edges = edges.iter().map(|edge| edge.left + edge.right).sum::<f32>();
+    (super::min_content::limited(node, content) + edges).max(0.0)
+}
+
+/// The `border-spacing` around and between the columns of a table, which its
+/// width has room for; 0 of anything else.
+fn column_gaps(node: &StyledNode) -> f32 {
+    if !is_table_container(node) {
+        return 0.0;
+    }
+    let spacing = length_value(node, "border-spacing", 0.0).unwrap_or(0.0);
+    let columns = collect_rows(&node.children)
+        .iter()
+        .map(|row| {
+            collect_cells(&row.children)
+                .into_iter()
+                .map(cell_colspan)
+                .sum::<usize>()
+        })
+        .max()
+        .unwrap_or(0);
+    if columns == 0 {
+        return 0.0;
+    }
+    (columns as f32 + 1.0) * spacing
+}
+
+/// Whether [`table_min_width`] has the least width of `node`: a table with no
+/// row in it (`display: table` around text, or around just a cell) is measured
+/// as a block. (It isn't drawn: the rows CSS 2.1 §17.2.1 puts around those are
+/// not made yet.)
+pub(super) fn has_rows(node: &StyledNode) -> bool {
+    is_fixed(node) || !collect_rows(&node.children).is_empty()
+}
+
+/// The narrowest a table's content gets: its columns at their longest words
+/// and the gaps around them. Nothing where its own width sizes them.
+pub(super) fn table_min_width(node: &StyledNode) -> f32 {
+    if is_fixed(node) {
+        return 0.0;
+    }
+    let rows = collect_rows(&node.children);
+    let row_cells: Vec<Vec<&StyledNode>> = rows
+        .iter()
+        .map(|row| collect_cells(&row.children))
+        .collect();
+    let spans = |cells: &Vec<&StyledNode>| cells.iter().map(|cell| cell_colspan(cell)).sum();
+    let count: usize = row_cells.iter().map(spans).max().unwrap_or(0);
+    if count == 0 {
+        return 0.0;
+    }
+    let unlimited = vec![f32::INFINITY; count];
+    let mut columns = column_min_widths(&row_cells, count, &unlimited, content_width_of_words);
+    let spacing = length_value(node, "border-spacing", 0.0).unwrap_or(0.0);
+    cover_spans(&mut columns, &vec![0.0; count], &row_cells, spacing);
+    columns.iter().sum::<f32>() + (count as f32 + 1.0) * spacing
 }
 
 fn measure_cell_max_width(cell: &StyledNode) -> f32 {

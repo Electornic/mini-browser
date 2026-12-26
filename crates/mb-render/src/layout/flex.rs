@@ -141,7 +141,13 @@ pub(super) fn layout_flex_children(
         }
         _ => None,
     };
+    // The widths that pictures get of the row's height: no narrower than
+    // those do they shrink (§4.5), whatever their own size.
+    let mut from_height: Vec<Option<f32>> = vec![None; boxes.len()];
     for &(i, child) in &in_flow {
+        if direction == FlexDirection::Row && super::inline::is_replaced(child) {
+            from_height[i] = super::ratio_content_width(child, content_width);
+        }
         if let Some(cross) = stretched_cross
             && matches!(align_self(child, align), AlignItems::Stretch)
             && !has_explicit_cross_size(child, direction)
@@ -166,8 +172,24 @@ pub(super) fn layout_flex_children(
                 content_height * ratio
             };
             force_item_content_main(&mut boxes[i], content_width, direction);
+            from_height[i] = Some(content_width);
         }
-        if let Some(basis) = flex_basis_content_main(child, main_size) {
+        if let Some(mut basis) = flex_basis_content_main(child, main_size) {
+            if super::properties::is_border_box(child) {
+                let [border, padding] = [boxes[i].dimensions.border, boxes[i].dimensions.padding];
+                basis = match direction {
+                    FlexDirection::Row => {
+                        basis - border.left - border.right - padding.left - padding.right
+                    }
+                    // No less than its content for that: nothing else here
+                    // keeps a column's item as tall (css-flexbox §4.5).
+                    FlexDirection::Column => {
+                        let content = boxes[i].dimensions.content.height.min(basis);
+                        let edges = border.top + border.bottom + padding.top + padding.bottom;
+                        (basis - edges).max(content)
+                    }
+                };
+            }
             force_item_content_main(&mut boxes[i], basis, direction);
         }
     }
@@ -225,8 +247,15 @@ pub(super) fn layout_flex_children(
             let hypothetical = match direction {
                 FlexDirection::Row => {
                     let content = boxes[i].dimensions.content.width;
+                    // One with a basis of its own has its longest word yet.
+                    let own_basis = flex_basis_content_main(child, Some(content_width)).is_some();
+                    let floor = if own_basis && !in_intrinsic_probe() {
+                        super::min_content::automatic_min_width(child, content_width)
+                    } else {
+                        0.0
+                    };
                     main_axis_outer(&boxes[i], direction) - content
-                        + clamp_width(child, content, content_width)
+                        + clamp_width(child, content, content_width).max(floor)
                 }
                 FlexDirection::Column => {
                     let content = boxes[i].dimensions.content.height;
@@ -278,6 +307,7 @@ pub(super) fn layout_flex_children(
             direction,
             container_main_size - gaps(line.len()),
             content_width,
+            &from_height,
         );
     }
 
@@ -323,10 +353,16 @@ pub(super) fn layout_flex_children(
             cross_gap,
             container_cross_size,
         )
+    } else if flex_wrap(container) != FlexWrap::NoWrap {
+        // A column that could wrap is one line, as wide as its widest item.
+        let widest = line_natural.first().copied().unwrap_or(0.0);
+        (vec![0.0], vec![container_cross_size.max(widest)])
     } else {
         (vec![0.0], vec![container_cross_size])
     };
     let reverse = wrap == FlexWrap::WrapReverse;
+    let reversed = matches!(container.value("flex-direction"),
+        Some(Value::Keyword(keyword)) if keyword.ends_with("-reverse"));
 
     let mut main_end = 0.0_f32;
     for (k, line) in lines.iter().enumerate() {
@@ -336,14 +372,19 @@ pub(super) fn layout_flex_children(
             .iter()
             .map(|&(i, _)| main_axis_outer(&boxes[i], direction))
             .sum();
-        let leftover_main = (container_main_size - used - gaps(line.len())).max(0.0);
+        // (Items that need more than there is stick out where they are
+        // aligned to: both sides of the middle, css-align §4.4.)
+        let leftover_main = container_main_size - used - gaps(line.len());
         let item_count = line.len();
         let (start_offset, between) = match justify {
             JustifyContent::FlexStart => (0.0, 0.0),
             JustifyContent::Center => (leftover_main / 2.0, 0.0),
+            // (Those of a reversed one, laid out forwards here, end at the
+            // start: what sticks out does so past the end.)
+            JustifyContent::FlexEnd if reversed => (leftover_main.max(0.0), 0.0),
             JustifyContent::FlexEnd => (leftover_main, 0.0),
             JustifyContent::SpaceBetween if item_count > 1 => {
-                (0.0, leftover_main / (item_count - 1) as f32)
+                (0.0, leftover_main.max(0.0) / (item_count - 1) as f32)
             }
             // Single-item space-between collapses to flex-start (no gap to distribute).
             JustifyContent::SpaceBetween => (0.0, 0.0),
@@ -364,14 +405,20 @@ pub(super) fn layout_flex_children(
             }
             let main_size = main_axis_outer(&boxes[i], direction);
             let cross_size = cross_axis_outer(&boxes[i], direction);
+            // One that has an `auto` margin there isn't aligned: it sticks out
+            // at the end only (css-flexbox §8.1).
+            let room = match has_auto_cross_margin(child, direction) {
+                true => (line_size - cross_size).max(0.0),
+                false => line_size - cross_size,
+            };
             let from_start = match align {
                 AlignItems::FlexStart | AlignItems::Stretch => 0.0,
-                AlignItems::Center => ((line_size - cross_size) / 2.0).max(0.0),
-                AlignItems::FlexEnd => (line_size - cross_size).max(0.0),
+                AlignItems::Center => room / 2.0,
+                AlignItems::FlexEnd => room,
             };
             // `wrap-reverse` also swaps cross-start and cross-end in a line.
             let cross_offset = if reverse {
-                (line_size - cross_size - from_start).max(0.0)
+                room - from_start
             } else {
                 from_start
             };
@@ -413,6 +460,7 @@ fn flex_line(
     direction: FlexDirection,
     available: f32,
     content_width: f32,
+    from_height: &[Option<f32>],
 ) {
     let total: f32 = line
         .iter()
@@ -423,10 +471,48 @@ fn flex_line(
         FlexDirection::Row => has_width_limits(child),
         FlexDirection::Column => has_height_limits(child),
     });
+    // A row item is no narrower than its longest word, either (§4.5).
+    let floors_of = |full: bool| -> Vec<f32> {
+        line.iter()
+            .map(|&(i, child)| {
+                let narrow = full || flex_basis_content_main(child, Some(available)).is_some();
+                if direction != FlexDirection::Row || !narrow || in_intrinsic_probe() {
+                    return 0.0;
+                }
+                match from_height[i] {
+                    None => super::min_content::automatic_min_width(child, content_width),
+                    natural => {
+                        super::min_content::automatic_min_width_of(child, content_width, natural)
+                    }
+                }
+            })
+            .collect()
+    };
+    // (An item was measured no wider than the line: with no room left over
+    // it may want more.)
+    let full = free < 0.01;
+    let mut floors = floors_of(full);
+    // What some of them need may leave too little for the others.
+    let widened: f32 = line
+        .iter()
+        .zip(&floors)
+        .map(|(&(i, child), floor)| {
+            let width = boxes[i].dimensions.content.width;
+            let least = match direction {
+                FlexDirection::Row => clamp_width(child, width, content_width).max(*floor),
+                FlexDirection::Column => width,
+            };
+            (least - width).max(0.0)
+        })
+        .sum();
+    if !full && widened > free {
+        floors = floors_of(true);
+    }
+    let limited = limited || floors.iter().any(|&floor| floor > 0.0);
     if limited {
         // Step 5m: an item's min-/max- main size takes part in flexing.
         // Unlimited lines keep the single distribution below unchanged.
-        resolve_limited_flex(boxes, line, direction, available, content_width);
+        resolve_limited_flex(boxes, line, &floors, direction, available, content_width);
     } else if free > 0.0 {
         let total_grow: f32 = line.iter().map(|&(_, child)| flex_grow(child)).sum();
         if total_grow > 0.0 {
@@ -704,9 +790,13 @@ pub(super) fn row_item_max_content_contribution(
     if flex_shrink(child) > 0.0 {
         return measured;
     }
-    let Some(basis) = length_like(child, "flex-basis").filter(|basis| !basis.has_percent()) else {
-        return measured;
-    };
+    outer_px_basis(child, available_width).map_or(measured, |basis| measured.max(basis))
+}
+
+/// The width around its margins that a length `flex-basis` gives an item of a
+/// row, within its limits. (A percentage is of the width it helps to find.)
+pub(super) fn outer_px_basis(child: &StyledNode, available_width: f32) -> Option<f32> {
+    let basis = length_like(child, "flex-basis").filter(|basis| !basis.has_percent())?;
     let margin = super::edge_sizes(child, "margin", available_width);
     let padding = super::edge_sizes(child, "padding", available_width);
     let border = super::edge_sizes(child, "border", available_width);
@@ -715,8 +805,8 @@ pub(super) fn row_item_max_content_contribution(
     if super::properties::is_border_box(child) {
         content -= edges;
     }
-    let content = super::properties::clamp_width(child, content.max(0.0), available_width);
-    measured.max(content + edges + margin.left + margin.right)
+    let content = super::min_content::limited(child, content.max(0.0));
+    Some(content + edges + margin.left + margin.right)
 }
 
 pub(super) fn row_flex_measure_gaps(node: &StyledNode, base: f32) -> f32 {
@@ -728,14 +818,22 @@ pub(super) fn row_flex_measure_gaps(node: &StyledNode, base: f32) -> f32 {
         .iter()
         .filter(|c| !is_display_none(c) && !is_layout_whitespace_text(c) && !is_out_of_flow(c))
         .count();
-    gap_px(node, "column-gap", Some(base)) * items.saturating_sub(1) as f32
+    row_flex_gap(node, base) * items.saturating_sub(1) as f32
+}
+
+/// The gap between the items of a row (0 in a column).
+pub(super) fn row_flex_gap(node: &StyledNode, base: f32) -> f32 {
+    if flex_direction(node) != FlexDirection::Row {
+        return 0.0;
+    }
+    gap_px(node, "column-gap", Some(base))
 }
 
 /// A gap property in px (5a′): `normal` and anything unset are 0; a
 /// percentage is of `base` (the content box in that axis), 0 against an
 /// indefinite one — and inside an intrinsic-size probe, where the base is
 /// a proxy (cyclic, F1b/5f).
-fn gap_px(node: &StyledNode, name: &str, base: Option<f32>) -> f32 {
+pub(super) fn gap_px(node: &StyledNode, name: &str, base: Option<f32>) -> f32 {
     let Some(length) = length_like(node, name) else {
         return 0.0;
     };
@@ -762,6 +860,28 @@ enum FlexWrap {
     NoWrap,
     Wrap,
     WrapReverse,
+}
+
+/// Whether a flex container's items may take several lines.
+pub(super) fn wraps(node: &StyledNode) -> bool {
+    !wrap_is_single_line(node)
+}
+
+/// Whether the item `child` of the flex container `node` is as tall as it,
+/// stretched in a row of one line (css-flexbox §9.8). (One of a column gets its
+/// height only once the column's width is known.)
+pub(super) fn is_as_tall_as(node: &StyledNode, child: &StyledNode) -> bool {
+    if is_column_flex(node) {
+        return false;
+    }
+    let says = |node: &StyledNode, name: &str| match node.value(name) {
+        Some(Value::Keyword(keyword)) if keyword != "auto" => Some(keyword.clone()),
+        _ => None,
+    };
+    let align = says(child, "align-self").or_else(|| says(node, "align-items"));
+    wrap_is_single_line(node)
+        && align.is_none_or(|align| matches!(align.as_str(), "stretch" | "normal"))
+        && !has_auto_cross_margin(child, FlexDirection::Row)
 }
 
 /// `flex-wrap: nowrap` — the container is one flex line.
@@ -859,12 +979,14 @@ fn align_self(node: &StyledNode, container: AlignItems) -> AlignItems {
 fn resolve_limited_flex(
     boxes: &mut [LayoutBox],
     in_flow: &[(usize, &StyledNode)],
+    floors: &[f32],
     direction: FlexDirection,
     container_main: f32,
     content_width: f32,
 ) {
-    let clamp = |child: &StyledNode, size: f32| match direction {
-        FlexDirection::Row => clamp_width(child, size, content_width),
+    // `floors`: the items' automatic minimum widths.
+    let clamp = |k: usize, child: &StyledNode, size: f32| match direction {
+        FlexDirection::Row => clamp_width(child, size.max(floors[k]), content_width),
         FlexDirection::Column => clamp_height(child, size),
     };
     let content_main = |b: &LayoutBox| match direction {
@@ -881,7 +1003,8 @@ fn resolve_limited_flex(
     let hypothetical: f32 = in_flow
         .iter()
         .zip(&items)
-        .map(|(&(_, child), &(base, edges))| clamp(child, base) + edges)
+        .enumerate()
+        .map(|(k, (&(_, child), &(base, edges)))| clamp(k, child, base) + edges)
         .sum();
     let growing = container_main > hypothetical;
     let factor = |child: &StyledNode| {
@@ -894,8 +1017,8 @@ fn resolve_limited_flex(
     // Inflexible items sit at their hypothetical size from the start.
     let mut target: Vec<f32> = Vec::with_capacity(items.len());
     let mut frozen: Vec<bool> = Vec::with_capacity(items.len());
-    for (&(_, child), &(base, _)) in in_flow.iter().zip(&items) {
-        let hypothetical = clamp(child, base);
+    for (k, (&(_, child), &(base, _))) in in_flow.iter().zip(&items).enumerate() {
+        let hypothetical = clamp(k, child, base);
         let inflexible = factor(child) <= 0.0
             || (growing && base > hypothetical)
             || (!growing && base < hypothetical);
@@ -934,7 +1057,7 @@ fn resolve_limited_flex(
                 0.0
             };
             let unclamped = (items[k].0 + share).max(0.0);
-            target[k] = clamp(child, unclamped);
+            target[k] = clamp(k, child, unclamped);
             clamped[k] = target[k] - unclamped;
             violation += clamped[k];
         }
@@ -999,7 +1122,18 @@ fn has_explicit_cross_size(node: &StyledNode, direction: FlexDirection) -> bool 
     length_like(node, prop).is_some()
 }
 
-fn flex_grow(node: &StyledNode) -> f32 {
+fn has_auto_cross_margin(node: &StyledNode, direction: FlexDirection) -> bool {
+    let sides = match direction {
+        FlexDirection::Row => ["margin-top", "margin-bottom"],
+        FlexDirection::Column => ["margin-left", "margin-right"],
+    };
+    sides.iter().any(|side| {
+        let value = node.value(side).or_else(|| node.value("margin"));
+        matches!(value, Some(Value::Keyword(keyword)) if keyword == "auto")
+    })
+}
+
+pub(super) fn flex_grow(node: &StyledNode) -> f32 {
     // CSS default is 0 — items don't grow unless the author opts in.
     match node.value("flex-grow") {
         Some(Value::Number(value)) if *value >= 0.0 => *value,
@@ -1007,7 +1141,7 @@ fn flex_grow(node: &StyledNode) -> f32 {
     }
 }
 
-fn flex_shrink(node: &StyledNode) -> f32 {
+pub(super) fn flex_shrink(node: &StyledNode) -> f32 {
     // CSS default is 1 — items shrink to fit by default.
     match node.value("flex-shrink") {
         Some(Value::Number(value)) if *value >= 0.0 => *value,
@@ -1085,7 +1219,10 @@ pub(super) fn layout_flex_item(
     // shrink-to-fit sizing rather than stretching to fill the parent. The
     // inline-block path already implements exactly that sizing rule, so we
     // reuse it directly.
-    layout_inline_block_node(node, x, y, available_width)
+    match super::inline::width_beside_its_edges(node, available_width) {
+        Some(width) => layout_flex_item_at_width(node, x, y, available_width, width),
+        None => layout_inline_block_node(node, x, y, available_width),
+    }
 }
 
 /// `flex` or `inline-flex` — the legacy path read only `flex`, so an

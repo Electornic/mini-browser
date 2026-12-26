@@ -16,7 +16,7 @@ use mb_style::css::{FontFaceStyle, properties::GENERIC_FAMILIES};
 use swash::text::{ClusterBreak, Codepoint, JoiningType};
 
 use crate::font_chars::{Chars, in_ranges, machine_chars};
-use crate::font_system::{FontFile, PageFont, family_with_bold, hold, machine_names};
+use crate::font_system::{FontFile, PageFont, family_with_bold, fonts_key, hold, machine_names};
 use crate::render::raster::text::is_private_use;
 
 /// A `font-family` list as text carries it (`TextCommand::font_family`): the
@@ -229,17 +229,82 @@ impl Runs {
         own.starts[0].1 != self.starts[after - 1].1
     }
 
-    /// Lay out the `text` these are of in `buffer`, and look at its rows: the
-    /// glyphs, the width, the baseline.
+    /// These for the text with `len` bytes more at each of `places`, which are in
+    /// order: they are in the font of what is before them.
+    pub(crate) fn with_more_at(&self, places: &[usize], len: usize) -> Runs {
+        let mut added = 0;
+        let mut starts = self.starts.clone();
+        for (start, _) in &mut starts {
+            added += places[added..].partition_point(|place| place <= start);
+            *start += added * len;
+        }
+        Runs {
+            starts,
+            wanted: Vec::new(),
+            cut: None,
+        }
+    }
+
+    /// Lay out the `text` these are of in `buffer`, and look at its rows.
     pub(crate) fn rows(
         &self,
         fonts: &mut FontSystem,
         buffer: &mut Buffer,
         text: &str,
-        row: impl FnMut(&[LayoutGlyph], f32, f32),
+        row: impl FnMut(Row<'_>),
     ) {
         self.set_text(&mut buffer.borrow_with(fonts), text);
         rows(fonts, buffer, row);
+    }
+
+    /// [`rows`](Self::rows) in the shared FontSystem. A text is shaped once for
+    /// all the widths that are asked in turn: the whole of it, its longest
+    /// word, the rows in its box.
+    pub(crate) fn rows_of_shared(
+        &self,
+        fonts: &mut FontSystem,
+        buffer: &mut Buffer,
+        text: &str,
+        row: impl FnMut(Row<'_>),
+    ) {
+        let key = fonts_key();
+        let size = buffer.metrics().font_size.to_bits();
+        let is_it = |kept: &Shaped| {
+            (kept.key, kept.size) == (key, size) && kept.text == text && kept.starts == self.starts
+        };
+        let (wrap, (width, height)) = (buffer.wrap(), buffer.size());
+        let kept = SHAPED.with_borrow_mut(|shaped| {
+            let at = shaped.iter().position(is_it)?;
+            shaped.remove(at)
+        });
+        let mut shaped = match kept {
+            Some(mut kept) => {
+                kept.buffer.set_wrap(wrap);
+                kept.buffer.set_size(width, height);
+                kept
+            }
+            None => {
+                let mut none = Buffer::new_empty(buffer.metrics());
+                none.set_wrap(wrap);
+                none.set_size(width, height);
+                let mut buffer = std::mem::replace(buffer, none);
+                self.set_text(&mut buffer.borrow_with(fonts), text);
+                Shaped {
+                    key,
+                    size,
+                    text: text.to_string(),
+                    starts: self.starts.clone(),
+                    buffer,
+                }
+            }
+        };
+        rows(fonts, &mut shaped.buffer, row);
+        if text.len() <= MAX_SHAPED_TEXT {
+            SHAPED.with_borrow_mut(|kept| {
+                kept.truncate(MAX_SHAPED - 1);
+                kept.push_front(shaped);
+            });
+        }
     }
 
     fn set_text(&self, buffer: &mut BorrowedWithFontSystem<'_, Buffer>, text: &str) {
@@ -271,6 +336,35 @@ impl Runs {
             start = end + line.ending().as_str().len();
         }
     }
+}
+
+/// A text that [`Runs::rows_of_shared`] shaped, in the fonts `starts` at the
+/// `size`, when the page's were `key`.
+struct Shaped {
+    key: u64,
+    size: u32,
+    text: String,
+    starts: Vec<(usize, Font)>,
+    buffer: Buffer,
+}
+
+/// How many of them are kept, the last first, and how long they may be.
+const MAX_SHAPED: usize = 32;
+const MAX_SHAPED_TEXT: usize = 4096;
+
+thread_local! {
+    static SHAPED: std::cell::RefCell<std::collections::VecDeque<Shaped>> =
+        const { std::cell::RefCell::new(std::collections::VecDeque::new()) };
+}
+
+/// One row of a text that is laid out.
+pub(crate) struct Row<'r> {
+    pub(crate) glyphs: &'r [LayoutGlyph],
+    /// Where in the text the line starts that the row is of. The glyphs have
+    /// their places in that line.
+    pub(crate) line: usize,
+    pub(crate) width: f32,
+    pub(crate) baseline: f32,
 }
 
 /// The most font changes in one line. For each word cosmic-text goes through
@@ -402,11 +496,7 @@ fn syllable(text: &str) -> Option<char> {
 /// cosmic-text puts the parts of a word that are in different fonts from left
 /// to right, in a word that runs right to left too. There they are put in
 /// order before it looks where the rows end.
-fn rows(
-    fonts: &mut FontSystem,
-    buffer: &mut Buffer,
-    mut row: impl FnMut(&[LayoutGlyph], f32, f32),
-) {
+fn rows(fonts: &mut FontSystem, buffer: &mut Buffer, mut row: impl FnMut(Row<'_>)) {
     buffer.shape_until_scroll(fonts, true);
     let mut moved = Vec::new();
     for (at, line) in buffer.lines.iter().enumerate() {
@@ -418,9 +508,21 @@ fn rows(
             moved.push((at, rows));
         }
     }
+    let mut next = 0;
+    let lines = buffer.lines.iter().map(|line| {
+        let start = next;
+        next += line.text().len() + line.ending().as_str().len();
+        start
+    });
+    let lines: Vec<usize> = lines.collect();
     if moved.is_empty() {
         for run in buffer.layout_runs() {
-            row(run.glyphs, run.line_w, run.line_y);
+            row(Row {
+                glyphs: run.glyphs,
+                line: lines[run.line_i],
+                width: run.line_w,
+                baseline: run.line_y,
+            });
         }
         return;
     }
@@ -433,7 +535,12 @@ fn rows(
         for line in rows.into_iter().flatten() {
             // As `layout_runs` has it.
             let spare = height - line.max_ascent - line.max_descent;
-            row(&line.glyphs, line.w, top + spare / 2.0 + line.max_ascent);
+            row(Row {
+                glyphs: &line.glyphs,
+                line: lines[at],
+                width: line.w,
+                baseline: top + spare / 2.0 + line.max_ascent,
+            });
             top += height;
         }
     }
@@ -1014,11 +1121,11 @@ mod tests {
             let mut buffer = Buffer::new(&mut fonts, cosmic_text::Metrics::new(20.0, 24.0));
             buffer.set_size(width, None);
             let mut found = Vec::new();
-            runs.rows(&mut fonts, &mut buffer, text, |glyphs, width, baseline| {
-                let mut glyphs: Vec<_> = glyphs.iter().filter(|glyph| glyph.w > 0.0).collect();
+            runs.rows(&mut fonts, &mut buffer, text, |row| {
+                let mut glyphs: Vec<_> = row.glyphs.iter().filter(|glyph| glyph.w > 0.0).collect();
                 glyphs.sort_by(|a, b| a.x.total_cmp(&b.x));
                 let starts: Vec<usize> = glyphs.iter().map(|glyph| glyph.start).collect();
-                found.push((starts, width, baseline));
+                found.push((starts, row.width, row.baseline));
             });
             found
         };

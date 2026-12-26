@@ -1033,7 +1033,7 @@ fn a_word_in_two_fonts_still_runs_right_to_left() {
         assert_eq!(ink, places, "{text}");
     }
     // A word that is too wide goes on in the next row where it is full.
-    let css = &format!("{css} body{{width:320px}}");
+    let css = &format!("{css} body{{width:320px;overflow-wrap:anywhere}}");
     let word = "&#x5e9;&#x5d0;".repeat(3);
     let (site, ..) = serve(vec![
         ("/a.ttf", file_of('.', 1)),
@@ -1059,12 +1059,73 @@ fn a_word_in_two_fonts_still_runs_right_to_left() {
 }
 
 #[test]
+fn the_longest_word_is_found_in_a_wide_page_font() {
+    let _turn = turn();
+    // Its `a` is two ems wide, more than a letter of the machine's fonts.
+    let css = "@font-face{font-family:A;src:url(a.ttf);unicode-range:U+61} body{width:1px}";
+    let page = |text: &str| text_page(css, "A, monospace", text);
+    let (site, ..) = serve(vec![
+        ("/", page("x wwwwwwww aaaaa x")),
+        ("/a.ttf", file_of('a', 2)),
+    ]);
+    let mut browser = visit(&site, false, true);
+    assert_eq!(ems(&mut browser), 10.0);
+}
+
+#[test]
+fn text_in_two_fonts_breaks_where_text_in_one_does() {
+    let _turn = turn();
+    // Where a line may end beside where the shaper ends one: after a hyphen,
+    // before a wide bracket, at a syllable. With a zero-width space there
+    // (`|`) the shaper ends one too.
+    for (a, b, text) in [
+        ('5', '6', "56-|55-|66-|6"),
+        ('5', '（', "55|（55|（5"),
+        ('ก', 'ข', "ก|ก|ข|ข|ก|ข|ก"),
+    ] {
+        let css = &format!(
+            "@font-face{{font-family:A;src:url(a.ttf);unicode-range:U+{:x}}}\
+             @font-face{{font-family:A;src:url(b.ttf);unicode-range:U+{:x}}}\
+             #s{{width:130px}}",
+            u32::from(a),
+            u32::from(b),
+        );
+        let page = |break_: &str| {
+            let text: String = text
+                .replace('|', break_)
+                .chars()
+                .fold(String::new(), |text, ch| {
+                    text + &format!("&#{};", u32::from(ch))
+                });
+            text_page(css, "A, monospace", &text)
+        };
+        let (site, ..) = serve(vec![
+            ("/", page("")),
+            ("/told", page("\u{200b}")),
+            ("/a.ttf", file_of(a, 1)),
+            ("/b.ttf", file_of(b, 2)),
+        ]);
+        let [own, told] = ["/", "/told"].map(|path| {
+            let mut browser = visit(&format!("{site}{path}"), false, true);
+            let list = browser.display_list(800, 600, &WindowInput::default());
+            let height = "'' + document.getElementById('s').offsetHeight";
+            let height: f32 = read(&mut browser, height).parse().unwrap();
+            assert!(height > 100.0, "{text}: {height}");
+            let picture = rasterize(&list, 800, 600);
+            (height, picture[CHROME_HEIGHT as usize * 800..].to_vec())
+        });
+        assert!(own.0 == told.0, "{text}: {} {}", own.0, told.0);
+        assert!(own.1 == told.1, "{text}");
+    }
+}
+
+#[test]
 fn letters_that_are_joined_break_where_they_are_painted() {
     let _turn = turn();
     let css = "\
         @font-face{font-family:A;src:url(a.ttf);unicode-range:U+628}\
         @font-face{font-family:A;src:url(b.ttf);unicode-range:U+633}\
-        body{width:200px}";
+        body{width:200px;overflow-wrap:anywhere}";
     // `ب` and `س`. The first row is in the font of its first letter, the rows
     // after it begin with the other one: three ems wide, with a picture of one
     // at its left end.

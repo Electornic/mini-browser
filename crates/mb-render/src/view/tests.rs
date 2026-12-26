@@ -1779,6 +1779,59 @@ fn a_table_cell_is_no_boundary() {
 }
 
 #[test]
+fn a_width_that_gives_way_to_its_content_holds_no_boundary() {
+    let css = ".f { display: flex; width: 200px } .room { width: 700px } .i { width: 300px } \
+               .c { overflow: hidden; height: 20px } .x { width: 10px; height: 5px } \
+               td { width: 60px } .wide { width: 150px }";
+    let row = |room: &str, class: &str| {
+        format!(
+            r#"<html><body><div class="f {room}"><div class="i"><div class="c"><div class="x {class}"></div></div></div>
+               <div class="i">other</div></div></body></html>"#
+        )
+    };
+    // Its row is too narrow: the item shrinks until its content stops it.
+    assert!(!partial_view(&row("", ""), &row("", "wide"), css).is_partial());
+    // With room for all, it is as wide as it says.
+    assert!(partial_view(&row("room", ""), &row("room", "wide"), css).is_partial());
+    // A cell holds what is in it, whatever width it says.
+    let table = |class: &str| {
+        format!(
+            r#"<html><body><table><tr><td><div class="c"><div class="x {class}"></div></div></td>
+               <td>other</td></tr></table></body></html>"#
+        )
+    };
+    assert!(!partial_view(&table(""), &table("wide"), css).is_partial());
+    // An inline is as wide as its text, whatever width it says.
+    for style in [
+        "width: 60px; overflow: hidden",
+        "width: 100%; overflow: hidden; white-space: nowrap",
+        "width: 50%; overflow: hidden",
+        "overflow: hidden",
+    ] {
+        let css = format!(".s {{ {style} }}");
+        let views = |text: &str| {
+            format!(
+                r#"<html><body><p>Views <span class="s">{text}</span> this week</p></body></html>"#
+            )
+        };
+        partial_view(&views("99"), &views("1,234,567,890"), &css);
+        partial_view(&views("12,345,678,900"), &views("99"), &css);
+    }
+    // A grid item with a px width makes its column that wide, whatever is in
+    // it (in a cell the legacy layout places the grid).
+    let css = "td { width: 200px } .g { display: grid; grid-template-columns: 1fr 1fr; width: 200px } \
+               .i { width: 130px } .c { overflow: hidden; height: 20px } \
+               .x { width: 10px; height: 5px } .wide { width: 120px }";
+    let grid = |class: &str| {
+        format!(
+            r#"<html><body><table><tr><td><div class="g"><div class="i"><div class="c"><div class="x {class}"></div></div></div>
+               <div>next</div></div></td></tr></table></body></html>"#
+        )
+    };
+    partial_view(&grid(""), &grid("wide"), css);
+}
+
+#[test]
 fn a_boundary_under_a_legacy_ancestor_is_laid_out_by_the_legacy_paths() {
     // Inside a table cell taffy hands the subtree to the legacy paths:
     // laid out alone, the scroller must go the same way (the legacy flex
@@ -2102,6 +2155,80 @@ fn a_whole_layout_takes_the_unchanged_sections_from_the_last_frame() {
     for (outcome, taken) in &steps {
         assert!(!outcome.is_partial(), "{steps:?}");
         assert!(*taken >= 5, "{steps:?}");
+    }
+}
+
+/// A link, button or label with a new look: the blocks in it, on a line, have
+/// that look too.
+#[test]
+fn a_block_in_a_changed_inline_takes_nothing_from_the_last_frame() {
+    let css = "p { margin: 0 } .flex { display: flex } .grid { display: grid } \
+               .ib { display: inline-block } .big { font-size: 22px } .red { color: red; padding: 4px }";
+    let text = "Meet us on the 12th floor of the Finance Center, and call ahead if you are late";
+    for look in ["big", "red"] {
+        for tag in ["a", "button", "label", "span"] {
+            for display in ["flex", "grid"] {
+                let page = |look: &str| {
+                    format!(
+                        "<body><{tag} class=\"{display} {look}\"><div><p>{text}</p></div></{tag}></body>"
+                    )
+                };
+                reused_steps(&[page(""), page(look), page("")], css);
+            }
+        }
+        // (A row and a group of rows have no box of their own.)
+        for (row, group) in [(look, ""), ("", look)] {
+            let page = |row: &str, group: &str| {
+                format!(
+                    "<body><table style=\"width: 300px\"><tbody class=\"{group}\"><tr class=\"{row}\">\
+                     <td><div><p>{text}</p></div></td></tr></tbody></table></body>"
+                )
+            };
+            reused_steps(&[page("", ""), page(row, group), page("", "")], css);
+        }
+        let page = |look: &str| {
+            format!(
+                "<body><div><a class=\"{look}\"><span class=ib><div><p>{text}</p></div></span></a></div></body>"
+            )
+        };
+        reused_steps(&[page(""), page(look), page("")], css);
+    }
+}
+
+/// An absolute box that is laid out again in its containing block, after the
+/// walk of what changed: what is in it has the new text and the new styles.
+#[test]
+fn an_absolute_box_laid_out_twice_takes_nothing_from_the_last_frame() {
+    let css = ".row { position: relative; display: flex; height: 200px } .big { font-size: 24px } \
+               .in { width: 260px } .c { display: flex; flex-direction: column; align-items: center } \
+               .modal { position: fixed; top: 10px; bottom: 10px; left: 10px; width: 280px }";
+    let between = |class: &str, text: &str, more: &str| {
+        format!(
+            "<body><div class=\"row {class}\"><div><div style=\"position: absolute; left: 0; right: 0\">\
+             <div class=in><p>{text}</p></div></div></div>{more}</div></body>"
+        )
+    };
+    let right = |text: &str, more: &str| {
+        format!(
+            "<body><div class=c><div><div><div style=\"position: absolute; right: 0\">\
+             <p>Signed in as somebody.with.a.long.name@example.com today</p>\
+             <div class=in><p>{text}</p></div></div></div><p style=\"width: 100%\">Words</p>\
+             <img width=100 height=20></div>{more}</div></body>"
+        )
+    };
+    let modal = |text: &str, more: &str| {
+        format!(
+            "<body><p>Page</p><div class=modal><div class=in><p>{text}</p></div></div>{more}</body>"
+        )
+    };
+    let more = "<p>added</p>";
+    for pages in [
+        [between("", "Old", ""), between("", "New text", more)],
+        [between("", "Old", ""), between("big", "Old", "")],
+        [right("Old", ""), right("New text", more)],
+        [modal("Old", ""), modal("New text", more)],
+    ] {
+        reused_steps(&pages, css);
     }
 }
 

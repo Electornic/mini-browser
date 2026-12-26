@@ -19,6 +19,7 @@ use crate::{css::Value, dom::NodeType, style::StyledNode};
 use super::box_tree::LINE_CLAMP;
 use super::inline::{
     inline_line_height_px, inline_text_line_count, is_replaced, measure_inline_text,
+    words_stay_whole,
 };
 use super::{BoxType, LayoutBox, box_styled_node, collapsed_text, has_float, is_out_of_flow};
 
@@ -230,12 +231,10 @@ fn add_ellipsis(
     };
     let text: Vec<char> = collapsed_text(node, raw).chars().collect();
     let content = text_box.dimensions.content;
-    let wrap = content.width.max(0.0);
-    let room = if continues {
-        wrap
-    } else {
-        (right - content.x).max(wrap)
-    };
+    // (A word wider than the box makes its text wider than that.)
+    let to_the_edge = (right - content.x).max(0.0);
+    let wrap = content.width.clamp(0.0, to_the_edge);
+    let room = if continues { wrap } else { to_the_edge };
     let with_ellipsis = |count: usize| -> String {
         let mut s: String = text[..count].iter().collect();
         s.truncate(s.trim_end().len());
@@ -245,8 +244,15 @@ fn add_ellipsis(
     let fits = |candidate: &str| {
         if kept <= 1 {
             measure_inline_text(node, candidate) <= room + 0.01
-        } else {
+        } else if !words_stay_whole(node) {
             inline_text_line_count(node, candidate, wrap) as usize <= kept
+        } else {
+            let starts = super::line_flow::wrap_starts(node, candidate, wrap, true);
+            let last = starts
+                .last()
+                .map_or("", |&start| candidate[start..].trim_end());
+            starts.len() < kept
+                || starts.len() == kept && measure_inline_text(node, last) <= wrap + 0.01
         }
     };
     // The longest prefix that fits (a shorter one always does as well).

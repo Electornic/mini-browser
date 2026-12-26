@@ -261,6 +261,38 @@ fn layer_ranks_are_post_order() {
 }
 
 #[test]
+fn deeply_nested_media_in_a_style_rule_is_bounded() {
+    let depth = 10_000;
+    let css = format!(
+        ".a{{{}color:red{}}} .after{{color:blue}}",
+        "@media screen{".repeat(depth),
+        "}".repeat(depth)
+    );
+    let sheet = parse(&css).unwrap();
+    assert_eq!(sheet.media.len(), super::super::media::MAX_MEDIA_NESTING);
+    assert!(sheet.rules.iter().all(|rule| rule.media.is_none()));
+    assert_eq!(sheet.rules.len(), 2);
+}
+
+#[test]
+fn media_in_a_rule_of_many_selectors_is_bounded() {
+    let selectors: Vec<String> = (0..2_000).map(|n| format!(".c{n}")).collect();
+    let css = format!(
+        "{}{{{}}} .after{{@media screen{{color:blue}}}}",
+        selectors.join(","),
+        "top:0;@media screen{top:0}".repeat(2_000)
+    );
+    let sheet = parse(&css).unwrap();
+    let entries: usize = sheet
+        .rules
+        .iter()
+        .map(|it| it.selectors.0.slice().len())
+        .sum();
+    assert!(entries < 30_000, "{entries}");
+    assert_eq!(sheet.rules.last().unwrap().declarations.len(), 1);
+}
+
+#[test]
 fn deeply_nested_layer_blocks_are_bounded() {
     // Nested `@layer`/`@media` blocks share one depth cap; past it the
     // block's rules are dropped and what follows still parses.

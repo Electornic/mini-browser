@@ -97,6 +97,16 @@ pub(crate) fn with_intrinsic_probe<R>(probe: bool, layout: impl FnOnce() -> R) -
     layout()
 }
 
+/// Whether the author lets `node`'s words break where they don't fit. By
+/// itself a word sticks out of its line (`overflow-wrap: normal`).
+pub(crate) fn words_may_break(node: &StyledNode) -> bool {
+    let is = |name: &str, values: [&str; 2]| match node.value(name) {
+        Some(Value::Keyword(keyword)) => values.contains(&keyword.as_str()),
+        _ => false,
+    };
+    is("overflow-wrap", ["break-word", "anywhere"]) || is("word-break", ["break-all", "break-word"])
+}
+
 pub(crate) fn length_value(node: &StyledNode, name: &str, base: f32) -> Option<f32> {
     // `base` is the containing-block dimension a Percent length resolves against. For
     // properties that should never see a percent (font-size after style resolution, etc.)

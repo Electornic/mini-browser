@@ -20,8 +20,12 @@
 
 ### `@media` 는 평가된다 (호환성 3차 2.1)
 - 규칙은 `Rule::media`(감싼 블록, 중첩은 `parent` 사슬 = AND)를 달고, 스타일 패스가 시작할 때 `media::evaluate_blocks` 로 블록마다 한 번 평가한다 — 노드마다 평가하지 말 것. 평가 입력은 `MediaContext`(페이지 뷰포트 = 창 − `CHROME_HEIGHT`)뿐, 나머지는 상수(라이트·hover·fine·1dppx·scripting) — 관전 창의 Retina·OS 테마가 페이지에 새면 안 된다(결정성). `matchMedia` 를 만들면 `css::media::evaluate` 를 쓸 것.
+- 스타일 규칙 **안의** `@media`(CSS Nesting — velog 의 폭)는 그 규칙의 셀렉터로 된 규칙이 된다(`sheet.rs` `style_rules`, 2026-12-26): 블록 뒤에 온 선언은 따로 된 규칙이라 적힌 차례가 캐스케이드 차례다. 안의 셀렉터(`&:hover {…}`)와 다른 at 규칙은 아직 버린다. 버리는 것은 그 블록까지다(`parse_qualified` 가 `false` 면 cssparser 는 다음 `;` 까지 버려서, 뒤의 `@media` 나 선언이 함께 사라진다).
 - `<link media>`·`<style media>` 는 `css::media::scope_sheet` 로 `@media` 블록이 되어 들어간다 — 시트를 만드는 새 경로를 만들면 같은 함수를 지날 것. 5차 3c2 부터 시트는 `<style>`·링크마다 **하나씩, 문서 순서**다(아래 "시트 목록").
 - 높이는 뷰 캐시 키에 직접 안 들어간다: 키는 `media_results`(블록 결과 비트셋)·`vh_height`(스타일 패스가 `vh`/`vmin`/`vmax` 를 풀었을 때만 페이지 높이, 아니면 0 — `style_tree_reading_viewport` → `DocumentView::style_reads_viewport_height`, 5a). 스타일이 높이를 새 경로로 읽게 되면 `Viewport::read_height` 를 세울 것.
+
+### 노드의 속성 값 (`PropertyMap`)
+- `StyledNode::specified_values` 는 `BTreeMap` 을 감싼 `PropertyMap` 이다(2026-12-26): 있던 이름을 비트로 적어 두어 없는 속성은 맵을 안 뒤지고, 복사본끼리 맵을 나눠 갖다가 쓸 때 갈라진다. 레이아웃 시간의 절반이 이 둘이었다. 이름을 넣는 길은 이 타입의 메서드뿐이어야 한다(`Deref` 는 읽기만).
 
 ### `calc()` 와 뷰포트 단위 (호환성 3차 5a)
 - 수학 함수는 `css/calc.rs` 가 `Value::Calc(Box<Calc>)` 로 파싱한다 — 선형 부분은 `CalcSum`(단위마다 계수, `*`·`/` 는 파싱 때 접힘), `min`/`max` 만 노드(`clamp` = `max(a, min(b, c))`). 단위 하나면 `Length`, 단위 없으면 `Number`. 무효(길이×길이·0 나누기·숫자+길이·비유한·`+`/`-` 공백 없음·중첩 32 초과)는 선언 버림. `Calc` 는 값 종류가 `Length` 인 속성에서만 받는다 — 새 단축 파서는 `parse_length_or_number`/`peek_starts_length` 를 쓰면 calc 가 따라온다. 길이를 px 로만 읽는 파서(그림자 `parse_length_token`)는 뷰포트 단위·calc 를 받지 말 것.

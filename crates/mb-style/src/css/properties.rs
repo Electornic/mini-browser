@@ -1161,19 +1161,20 @@ pub fn chrome_alias(name: &str) -> Option<&'static str> {
         .ok()
         .map(|index| WEBKIT_ALIASES[index].1)
         .or_else(|| {
-            GRID_GAP_ALIASES
+            LEGACY_ALIASES
                 .iter()
                 .find(|(alias, _)| *alias == name)
                 .map(|(_, standard)| *standard)
         })
 }
 
-/// The legacy unprefixed grid gap names Chrome keeps as aliases (compat
-/// round 4 step 5a): parsed and stored as the standard property.
-pub const GRID_GAP_ALIASES: &[(&str, &str)] = &[
+/// The legacy unprefixed names Chrome keeps as aliases (compat round 4 step
+/// 5a; CSS Text 3 §5.5): parsed and stored as the standard property.
+pub const LEGACY_ALIASES: &[(&str, &str)] = &[
     ("grid-column-gap", "column-gap"),
     ("grid-gap", "gap"),
     ("grid-row-gap", "row-gap"),
+    ("word-wrap", "overflow-wrap"),
 ];
 
 /// The standard name of a Chrome `-webkit-` alias (`-webkit-transform` →

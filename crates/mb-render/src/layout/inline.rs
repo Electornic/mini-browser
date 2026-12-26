@@ -9,14 +9,16 @@ use crate::{
 };
 
 use super::block::{layout_block_flow_children, layout_float, text_indent};
-use super::flex::{is_column_flex, is_flex_container, layout_flex_children, row_flex_measure_gaps};
+use super::flex::{
+    is_column_flex, is_flex_container, layout_flex_children, row_flex_gap, row_flex_measure_gaps,
+};
 use super::floats;
 use super::grid::{is_grid_container, is_one_column_grid, layout_grid_children};
 use super::{
     BoxType, Dimensions, LayoutBox, Rect, apply_relative_offset, clamp_height, clamp_width,
     collapsed_text, container_box_type, containing_block_height, content_width_value,
     definite_height, edge_sizes, has_float, in_intrinsic_probe, intrinsic_height, intrinsic_width,
-    is_display_none, is_out_of_flow, length_value, outer_rect, ratio_content_height,
+    is_display_none, is_out_of_flow, length_like, length_value, outer_rect, ratio_content_height,
     ratio_content_width, ratio_used_height, with_containing_block_height, with_intrinsic_probe,
 };
 
@@ -215,7 +217,7 @@ pub(super) fn splits_across_lines(child: &StyledNode, child_width: f32, line_wid
 /// An inline box CSS can break across lines or split around a block: an
 /// element laid out as plain `inline` (not an inline-block / inline-flex
 /// atom, not a replaced element or form control — those are atomic).
-pub(super) fn is_splittable_inline(node: &StyledNode) -> bool {
+pub(crate) fn is_splittable_inline(node: &StyledNode) -> bool {
     let NodeType::Element(element) = &node.node_type else {
         return false;
     };
@@ -346,19 +348,27 @@ fn layout_inline_node(node: &StyledNode, x: f32, y: f32, parent_width: f32) -> L
     // Nested inline children are positioned relative to their inline parent's content box,
     // honoring text-align so labels inside an inline element (e.g. <a class="tile">) can
     // be centered instead of always sticking to the left edge.
-    let children = if matches!(&node.node_type, NodeType::Element(element) if element.tag_name != "img")
+    let (children, lines_height) = if matches!(&node.node_type, NodeType::Element(element) if element.tag_name != "img")
     {
         let align = inline_align_for(node);
-        layout_inline_sequence_no_wrap(
-            &node.children,
-            content_x,
-            content_y,
-            content_width,
-            parent_width,
-            align,
-        )
+        super::reuse::below(node, || {
+            layout_inline_sequence_no_wrap(
+                &node.children,
+                content_x,
+                content_y,
+                content_width,
+                parent_width,
+                align,
+            )
+        })
     } else {
-        Vec::new()
+        (Vec::new(), 0.0)
+    };
+    // What is laid out may be taller than it was measured (a line in a block
+    // wraps): what follows goes below it.
+    let content_height = match definite_height(node) {
+        Some(_) => content_height,
+        None => content_height.max(lines_height),
     };
 
     let mut layout_box = LayoutBox {
@@ -394,7 +404,7 @@ fn layout_inline_sequence_no_wrap(
     content_width: f32,
     containing_width: f32,
     align: InlineAlign,
-) -> Vec<LayoutBox> {
+) -> (Vec<LayoutBox>, f32) {
     // Sum widths first so we know how much horizontal slack the line has
     // before placing boxes. Absolute children sit out of flow so they don't
     // contribute to the line, and `display: none` children don't exist as
@@ -416,6 +426,7 @@ fn layout_inline_sequence_no_wrap(
     };
 
     let mut cursor_x = content_x + line_offset(children);
+    let top = y;
     let mut y = y;
     let mut line_height = 0.0_f32;
     let mut boxes = Vec::new();
@@ -431,7 +442,13 @@ fn layout_inline_sequence_no_wrap(
             boxes.push(abs_box);
             continue;
         }
-        let child_box = layout_inline_or_inline_block(child, cursor_x, y, containing_width);
+        // A float is a block whatever its `display`, and a block has lines
+        // of its own, as they are measured.
+        let child_box = if (has_float(child) || is_block_in_line(child)) && !is_replaced(child) {
+            layout_inline_block_node(child, cursor_x, y, containing_width)
+        } else {
+            layout_inline_or_inline_block(child, cursor_x, y, containing_width)
+        };
         let outer = outer_rect(&child_box);
         cursor_x += outer.width;
         line_height = line_height.max(outer.height);
@@ -443,7 +460,7 @@ fn layout_inline_sequence_no_wrap(
         }
     }
 
-    boxes
+    (boxes, y + line_height - top)
 }
 
 pub(super) fn uses_inline_flow(node: &StyledNode) -> bool {
@@ -692,6 +709,7 @@ type InlineSizeMemo = std::collections::HashMap<
         u32,
         u32,
         bool,
+        bool,
         SizeKind,
     ),
     Rect,
@@ -701,9 +719,14 @@ type InlineSizeMemo = std::collections::HashMap<
 /// block-level box's width measured as a block flow (its block children
 /// one per line).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-enum SizeKind {
+pub(super) enum SizeKind {
     Inline,
     BlockFlow,
+    MinContent,
+    /// Whether that is all of it: 1 or 0.
+    MinContentKnown,
+    /// Around its margins, as one box.
+    MaxContent,
 }
 
 thread_local! {
@@ -712,9 +735,9 @@ thread_local! {
     static INLINE_SIZE_MEMO: std::cell::RefCell<Option<InlineSizeMemo>> =
         const { std::cell::RefCell::new(None) };
 
-    /// [`line_ends_inside`]'s answers of the same pass (empty outside
+    /// [`breaks_inside`]'s answers of the same pass (empty outside
     /// one).
-    static LINE_ENDS_MEMO: std::cell::RefCell<std::collections::HashMap<super::BoxKey, LineEnds>> =
+    static BREAKS_MEMO: std::cell::RefCell<std::collections::HashMap<super::BoxKey, bool>> =
         std::cell::RefCell::new(std::collections::HashMap::new());
 }
 
@@ -736,18 +759,18 @@ thread_local! {
 pub(super) fn with_inline_size_memo<R>(pass: impl FnOnce() -> R) -> R {
     struct Restore(
         Option<InlineSizeMemo>,
-        std::collections::HashMap<super::BoxKey, LineEnds>,
+        std::collections::HashMap<super::BoxKey, bool>,
     );
     impl Drop for Restore {
         fn drop(&mut self) {
             let outer = self.0.take();
             INLINE_SIZE_MEMO.with(|memo| *memo.borrow_mut() = outer);
             let ends = std::mem::take(&mut self.1);
-            LINE_ENDS_MEMO.with(|memo| *memo.borrow_mut() = ends);
+            BREAKS_MEMO.with(|memo| *memo.borrow_mut() = ends);
         }
     }
     let outer = INLINE_SIZE_MEMO.with(|memo| memo.borrow_mut().replace(InlineSizeMemo::new()));
-    let ends = LINE_ENDS_MEMO.with(|memo| std::mem::take(&mut *memo.borrow_mut()));
+    let ends = BREAKS_MEMO.with(|memo| std::mem::take(&mut *memo.borrow_mut()));
     let _restore = Restore(outer, ends);
     pass()
 }
@@ -762,20 +785,10 @@ pub(super) fn inline_total_size(node: &StyledNode, parent_width: f32) -> Rect {
 /// as a block flow too: a wrapper of two stacked 60px blocks wants 60, not
 /// the 120 the inline measure sums (Codex review on PR #7). Only a plain
 /// block or block-level flex box (a flex container measures along its own
-/// axis — a column is its widest item) — a table or grid box keeps the
-/// inline measure it had.
+/// axis — a column is its widest item, a grid has its columns) — a table
+/// keeps the inline measure it had.
 fn block_flow_outer_width(node: &StyledNode, parent_width: f32) -> f32 {
-    let plain_block = match node.value("display") {
-        Some(Value::Keyword(keyword)) => {
-            matches!(
-                keyword.as_str(),
-                "block" | "flow-root" | "list-item" | "flex"
-            )
-        }
-        None => !is_inline_node(node),
-        _ => false,
-    };
-    if !plain_block || is_replaced(node) {
+    if !is_plain_block(node) || is_replaced(node) {
         return inline_total_size(node, parent_width).width;
     }
     memoized_size(node, parent_width, SizeKind::BlockFlow, || {
@@ -784,7 +797,27 @@ fn block_flow_outer_width(node: &StyledNode, parent_width: f32) -> f32 {
     .width
 }
 
-fn memoized_size(
+/// Whether an inline laid out as one box has `node` in it as a block. (An
+/// `<a>` with `display: flex` is laid out as an inline there.)
+fn is_block_in_line(node: &StyledNode) -> bool {
+    is_plain_block(node) && !is_inline_node(node)
+}
+
+/// Whether `node` is a block-level box, but for a table or a part of one.
+fn is_plain_block(node: &StyledNode) -> bool {
+    match node.value("display") {
+        Some(Value::Keyword(keyword)) => {
+            matches!(
+                keyword.as_str(),
+                "block" | "flow-root" | "list-item" | "flex" | "grid"
+            )
+        }
+        None => !is_inline_node(node),
+        _ => false,
+    }
+}
+
+pub(super) fn memoized_size(
     node: &StyledNode,
     parent_width: f32,
     kind: SizeKind,
@@ -799,6 +832,7 @@ fn memoized_size(
         parent_width.to_bits(),
         cb_height,
         in_intrinsic_probe(),
+        super::taffy_bridge::measures_for_taffy(),
         kind,
     );
     let hit =
@@ -831,13 +865,25 @@ fn compute_inline_total_size(node: &StyledNode, parent_width: f32) -> Rect {
     }
     // A float is laid out as a block, its width shrunk to fit whatever its
     // `display` (`float_width`): `min-width` holds for a floated `<span>`.
-    if is_inline_block(node) || has_float(node) {
+    if is_inline_block(node) || has_float(node) || is_block_in_line(node) {
         return inline_block_outer_size(node, parent_width);
     }
+    // A block has line boxes of its own (as an inline-block has).
+    let in_lines = matches!(node.node_type, NodeType::Element(_)) && !is_inline_node(node);
+    let mut content = content_size(node, parent_width, in_lines);
+    if super::table::is_table_container(node) {
+        // It grows past its own width.
+        content.0 = content.0.max(super::min_content::content_min(node));
+    }
+    outer_size(node, parent_width, content)
+}
+
+/// `content` with the margins, borders and padding of `node` around it.
+fn outer_size(node: &StyledNode, parent_width: f32, content: (f32, f32)) -> Rect {
     let margin = edge_sizes(node, "margin", parent_width);
     let padding = edge_sizes(node, "padding", parent_width);
     let border = edge_sizes(node, "border", parent_width);
-    let (content_width, content_height) = inline_content_size(node, parent_width);
+    let (content_width, content_height) = content;
     let width = margin.left
         + border.left
         + padding.left
@@ -874,7 +920,7 @@ fn inline_block_outer_size(node: &StyledNode, available_width: f32) -> Rect {
     let border = edge_sizes(node, "border", available_width);
     let content_width = inline_block_resolved_width(node, available_width);
     let content_height = definite_height(node).unwrap_or_else(|| {
-        let content = inline_content_size(node, content_width).1;
+        let content = content_size(node, content_width, true).1;
         match ratio_content_height(node, content_width, available_width) {
             Some(ratio) => ratio_used_height(node, ratio, content),
             None => clamp_height(node, content),
@@ -907,8 +953,70 @@ fn inline_block_resolved_width(node: &StyledNode, available_width: f32) -> f32 {
     let width = content_width_value(node, "width", available_width)
         .or_else(|| ratio_content_width(node, available_width))
         .or_else(|| intrinsic_width(node))
-        .unwrap_or_else(|| inline_block_shrink_to_fit_width(node, available_width));
-    clamp_width(node, width, available_width)
+        .unwrap_or_else(|| shrink_to_fit_width(node, available_width));
+    let width = clamp_width(node, width, available_width);
+    if super::table::is_table_container(node) && width < available_width {
+        // It grows past its own width.
+        width.max(super::min_content::content_min(node))
+    } else {
+        width
+    }
+}
+
+/// The content width of an item with no width of its own that doesn't fit in
+/// `available_width` with its margins, borders and padding: what they leave of
+/// it (css-sizing-3 §5.1, fit-content), or its longest word. `None` for others.
+pub(super) fn width_beside_its_edges(node: &StyledNode, available_width: f32) -> Option<f32> {
+    let edges_of = |available_width| -> f32 {
+        ["margin", "border", "padding"]
+            .iter()
+            .map(|name| edge_sizes(node, name, available_width))
+            .map(|edge| edge.left + edge.right)
+            .sum()
+    };
+    let edges = edges_of(available_width);
+    let has_width = !matches!(node.value("width"), None | Some(Value::Keyword(_)))
+        || matches!(node.value("width"), Some(Value::Keyword(k)) if k.ends_with("-content") && k != "fit-content");
+    if edges <= 0.0 || has_width || in_intrinsic_probe() || is_replaced(node) {
+        return None;
+    }
+    let width = inline_block_resolved_width(node, available_width);
+    if width + edges <= available_width + 0.01
+        || ratio_content_width(node, available_width).is_some()
+    {
+        return None;
+    }
+    // Where only percentages are too much, the container may be as wide as
+    // this is without them (§5.2.1), before it gets the width it has.
+    if with_intrinsic_probe(true, || {
+        natural_width_of_children(node) + edges_of(available_width)
+    }) <= available_width + 0.01
+    {
+        return None;
+    }
+    let room = (available_width - edges).max(super::min_content::content_min(node));
+    Some(clamp_width(node, width.min(room), available_width))
+}
+
+/// [`inline_block_shrink_to_fit_width`], but no narrower than the longest word
+/// in it (CSS 2.1 §10.3.5): what is left for it is often next to nothing.
+pub(super) fn shrink_to_fit_width(node: &StyledNode, available_width: f32) -> f32 {
+    let width = inline_block_shrink_to_fit_width(node, available_width);
+    // Between `left` and `right` there is so much room, whatever is in it
+    // (§10.3.7): it may clip or scroll that. (How much isn't known here: its
+    // edges are often in its parent's padding.)
+    let is_set = |name| length_like(node, name).is_some();
+    let is_between = || is_out_of_flow(node) && is_set("left") && is_set("right");
+    if width + 0.01 < available_width || is_between() {
+        // As wide as its content wants to be, or gets there.
+        width
+    } else if is_block_in_line(node) && !has_float(node) && !is_out_of_flow(node) {
+        // (A block in there is an item of an `<a>` with `display: flex`: one
+        // that clips its content is no wider for that, css-flexbox §4.5.)
+        width.max(super::min_content::automatic_min_width(node, 0.0))
+    } else {
+        width.max(super::min_content::content_min(node))
+    }
 }
 
 pub(super) fn inline_block_shrink_to_fit_width(node: &StyledNode, available_width: f32) -> f32 {
@@ -920,6 +1028,7 @@ pub(super) fn inline_block_shrink_to_fit_width(node: &StyledNode, available_widt
     // round 3 fuzzer — `-1e7px` ten levels down). Chrome's intrinsic sizes
     // are clamped the same way.
     let natural = match &node.node_type {
+        _ if let Some(width) = super::min_content::auto_field_width(node) => width,
         // Comments never reach the styled tree (style_tree_inner skips them).
         NodeType::Comment(_) | NodeType::DocumentFragment => 0.0,
         // CSS-collapsed character count: runs of whitespace render as a
@@ -939,6 +1048,23 @@ pub(super) fn inline_block_shrink_to_fit_width(node: &StyledNode, available_widt
     natural.min(available_width).max(0.0)
 }
 
+/// The max-content width of what is in `node`.
+pub(super) fn natural_width_of_children(node: &StyledNode) -> f32 {
+    with_intrinsic_probe(true, || {
+        natural_children_width(node, super::MAX_CONTENT_WIDTH)
+    })
+}
+
+/// `node`'s collapsed `text` without the spaces that collapse away when it
+/// has a line to itself.
+fn without_edge_spaces<'t>(node: &StyledNode, text: &'t str) -> &'t str {
+    if super::line_flow::collapsible_text(node) {
+        text.trim_matches(' ')
+    } else {
+        text
+    }
+}
+
 /// The width `node`'s children want side by side where they share a line.
 /// A row flex container or grid, or inline content: all of them, summed.
 /// A block flow (compat round 7 3c, live-qa G1b): its widest line — an
@@ -948,13 +1074,6 @@ pub(super) fn inline_block_shrink_to_fit_width(node: &StyledNode, available_widt
 /// second row. A column flex container, or a grid with one column (no
 /// tracks): its widest item.
 fn natural_children_width(node: &StyledNode, available_width: f32) -> f32 {
-    // A flex or grid container's items: white space between them is no
-    // item (the layouts drop it — Codex review on PR #7).
-    let is_item =
-        |child: &&StyledNode| takes_inline_space(child) && !super::is_layout_whitespace_text(child);
-    // …and each item is blockified: a block item measures as a block flow
-    // (its stacked block children one per line — Codex review on PR #7).
-    let item_width = |child: &StyledNode| block_flow_outer_width(child, available_width);
     // Flex items are blockified: each measures as a shrink-to-fit box
     // (its block children stacked, inter-element white space dropped).
     if let Some(width) = super::flex::column_wrap_natural_width(node, available_width, |child| {
@@ -962,48 +1081,144 @@ fn natural_children_width(node: &StyledNode, available_width: f32) -> f32 {
     }) {
         return width;
     }
-    if is_column_flex(node) || is_one_column_grid(node) {
+    // A percentage height in there is of `node`'s own. One without may still
+    // get its container's: a stretched item, an absolute box between `top`
+    // and `bottom`.
+    let height = definite_height(node).or_else(containing_block_height);
+    with_containing_block_height(height, || {
+        children_width_in_its_height(node, available_width)
+    })
+}
+
+/// Measures `child`, in a block or on its lines, with no height around it if
+/// what is in it can't see one: an `auto` height hides it from the percentages
+/// there (CSS 2.1 §10.5).
+/// (An inline that is an item is a block.)
+fn within_its_height<R>(child: &StyledNode, is_item: bool, measure: impl FnOnce() -> R) -> R {
+    let hides_it = containing_block_height().is_some()
+        && !matches!(child.node_type, NodeType::Text(_))
+        && (is_item || !is_splittable_inline(child))
+        && !is_replaced(child)
+        && child.value("aspect-ratio").is_none()
+        && definite_height(child).is_none();
+    if hides_it {
+        with_containing_block_height(None, measure)
+    } else {
+        measure()
+    }
+}
+
+/// [`natural_children_width`] with `node`'s height as its children's
+/// containing block's.
+fn children_width_in_its_height(node: &StyledNode, available_width: f32) -> f32 {
+    // A flex or grid container's items: white space between them is no
+    // item (the layouts drop it — Codex review on PR #7).
+    let is_item =
+        |child: &&StyledNode| takes_inline_space(child) && !super::is_layout_whitespace_text(child);
+    // …and each item is blockified: a block item measures as a block flow
+    // (its stacked block children one per line — Codex review on PR #7).
+    let own_width = |child: &StyledNode| {
+        if matches!(child.node_type, NodeType::Text(_)) || is_splittable_inline(child) {
+            return memoized_size(child, available_width, SizeKind::BlockFlow, || {
+                inline_block_outer_size(child, available_width)
+            })
+            .width;
+        }
+        block_flow_outer_width(child, available_width)
+    };
+    // Is one as tall as the container?
+    let one_row = is_grid_container(node)
+        && node.children.iter().filter(is_item).count()
+            <= super::grid::Columns::of(node).count().max(1);
+    let item_width = |child: &StyledNode| {
+        let as_tall = if is_flex_container(node) {
+            super::flex::is_as_tall_as(node, child)
+        } else {
+            one_row
+        };
+        if as_tall {
+            own_width(child)
+        } else {
+            within_its_height(child, true, || own_width(child))
+        }
+    };
+    // How far items side by side reach, `gap` apart. As on a line
+    // (`MeasuredLines::reached`), what a negative margin draws back counts,
+    // and each has room for itself.
+    fn reach<'a>(items: impl IntoIterator<Item = (f32, &'a StyledNode)>, gap: f32) -> f32 {
+        let (mut end, mut reached, mut first) = (0.0_f32, 0.0_f32, true);
+        for (outer, item) in items {
+            let margin = edge_sizes(item, "margin", 0.0);
+            let (before, after) = (margin.left.min(0.0), margin.right.min(0.0));
+            let width = outer - before - after;
+            end += before + width + if first { 0.0 } else { gap };
+            reached = reached.max(end).max(width);
+            end += after;
+            first = false;
+        }
+        end.max(reached)
+    }
+    let columns = is_grid_container(node).then(|| super::grid::Columns::of(node));
+    let by_taffy = columns
+        .as_ref()
+        .filter(|_| super::taffy_bridge::places(node))
+        .and_then(|_| super::grid::items_in_taffy_columns(node));
+    if is_column_flex(node)
+        || by_taffy.is_none() && columns.as_ref().is_some_and(super::grid::Columns::is_empty)
+    {
         return node
             .children
             .iter()
             .filter(is_item)
-            .map(item_width)
+            .map(|child| reach([(item_width(child), child)], 0.0))
             .fold(0.0, f32::max);
     }
     if is_flex_container(node) {
-        return node
-            .children
-            .iter()
-            .filter(is_item)
-            .map(|child| {
-                super::flex::row_item_max_content_contribution(
-                    child,
-                    item_width(child),
-                    available_width,
-                )
+        let items = node.children.iter().filter(is_item).map(|child| {
+            let width = item_width(child);
+            let width =
+                super::flex::row_item_max_content_contribution(child, width, available_width);
+            (width, child)
+        });
+        return reach(items, row_flex_gap(node, available_width));
+    }
+    if let Some(columns) = columns {
+        let widths: Vec<_> = by_taffy
+            .unwrap_or_else(|| super::grid::items_in_columns(node))
+            .into_iter()
+            .map(|(range, child)| {
+                let width = reach([(item_width(child), child)], 0.0);
+                let known = || super::min_content::item_min_is_known(child);
+                let width = if columns.fits_words(&range) && known() {
+                    width.min(super::min_content::outer_min(child))
+                } else {
+                    width
+                };
+                let least = || super::min_content::automatic_outer_min(child, 0.0);
+                let width = columns.fitting(&range, width, least);
+                (range, width)
             })
-            .sum::<f32>()
-            + row_flex_measure_gaps(node, available_width);
+            .collect();
+        return columns.width_for(&widths, super::flex::gap_px(node, "column-gap", None));
     }
-    if is_grid_container(node) {
-        return node
-            .children
-            .iter()
-            .filter(is_item)
-            .map(item_width)
-            .sum::<f32>();
-    }
-    let mut lines = MeasuredLines::with_newlines();
+    // A percentage of the width it helps to find is 0.
+    let indent = text_indent(node, 0.0);
     if uses_inline_flow(node) {
+        let mut lines = MeasuredLines::flowing(indent);
         lines.add(&node.children, available_width);
         return lines.width();
     }
     // The floats since the last block child: a block beside them that
     // starts a formatting context doesn't share their room.
     let mut floats_width = 0.0;
+    let mut lines = MeasuredLines::flowing(0.0);
+    let mut first_in_flow = true;
     for group in group_block_children(&node.children) {
         match group {
             BlockChild::InlineRun(range) => {
+                if std::mem::take(&mut first_in_flow) {
+                    lines.line += indent.max(0.0);
+                }
                 lines.add(&node.children[range], available_width);
             }
             BlockChild::Single(i) => {
@@ -1012,22 +1227,39 @@ fn natural_children_width(node: &StyledNode, available_width: f32) -> f32 {
                     continue;
                 }
                 if has_float(child) {
-                    let width = inline_total_size(child, available_width).width;
+                    let room = room_with_margins(child, available_width);
+                    let size = within_its_height(child, false, || inline_total_size(child, room));
+                    let width = size.width.max(0.0);
                     floats_width += width;
-                    lines.line += width;
+                    lines.floats += width;
                 } else {
                     lines.end_line();
+                    first_in_flow = first_in_flow
+                        && indent > 0.0
+                        && super::block::through_margin(child, available_width).is_some();
                     let beside = !super::block::in_parent_flow_context(child)
                         && super::floats::clears(child).is_none();
-                    let width = block_flow_outer_width(child, available_width)
-                        + if beside { floats_width } else { 0.0 };
+                    let room = room_with_margins(child, available_width);
+                    let width =
+                        within_its_height(child, false, || block_flow_outer_width(child, room))
+                            + if beside { floats_width } else { 0.0 };
                     lines.widest = lines.widest.max(width);
                     floats_width = 0.0;
                 }
             }
         }
     }
-    lines.width()
+    super::table::max_width(node, lines.width())
+}
+
+/// The room `node` has in `width` where its width is looked for: what its
+/// negative margins take off its outer width is room for its content.
+fn room_with_margins(node: &StyledNode, width: f32) -> f32 {
+    if !in_intrinsic_probe() || matches!(node.node_type, NodeType::Text(_)) {
+        return width;
+    }
+    let margin = edge_sizes(node, "margin", 0.0);
+    width - margin.left.min(0.0) - margin.right.min(0.0)
 }
 
 /// The lines inline content takes when only `<br>` ends one — or a newline
@@ -1035,128 +1267,312 @@ fn natural_children_width(node: &StyledNode, available_width: f32) -> f32 {
 /// element ends the line the element is on (`a<b>b<br>c</b>d` is `ab` and
 /// `cd`).
 #[derive(Default)]
-struct MeasuredLines {
+struct MeasuredLines<'a> {
     /// The widest line that ended, and all their heights.
     widest: f32,
     above: f32,
-    ended: bool,
+    ended: usize,
     /// The line still open.
     line: f32,
     line_height: f32,
-    /// The newlines in `pre*` text end lines too. Not where the content is
-    /// laid out as one box (`layout_inline_sequence_no_wrap`): a text with
-    /// several rows is one box there, and the next thing is beside it.
-    newlines: bool,
+    /// As far as something on it reached, where a negative margin then drew
+    /// back what follows. The box holds that too: Chrome's is narrower by
+    /// the margin and lets it stick out, which a line here can't, and a box
+    /// in it would have less room than its content.
+    reached: f32,
+    /// The floats beside it.
+    floats: f32,
+    /// Something is on it.
+    has_content: bool,
+    /// The text it ends with and its width, when that ends with a
+    /// collapsible space.
+    trailing_space: Option<(&'a StyledNode, String, f32)>,
+    /// Measured as line boxes lay it out (`line_flow`): the white space at a
+    /// line's start and end collapses away, and the newlines in `pre*` text
+    /// end lines too. Not where the content is laid out as one box
+    /// (`layout_inline_sequence_no_wrap`): each thing keeps its spaces
+    /// there, and a text with several rows is one box.
+    flows: bool,
+    /// A `<br>` is on the line: whatever comes next starts a new one, except
+    /// an element's edges and white space (as `line_flow`'s `after_break`).
+    after_break: bool,
+    /// The left edges of the elements opened since.
+    opened: f32,
+    /// Of what has line boxes, but measured for how tall it is: see
+    /// `content_size`.
+    in_lines: bool,
+    /// Lines that don't wrap, measured for how narrow they get: what is on
+    /// them that gets narrower by itself counts as narrow as that.
+    at_least: bool,
 }
 
-impl MeasuredLines {
-    fn with_newlines() -> Self {
+impl<'a> MeasuredLines<'a> {
+    /// A negative `indent` counts for nothing: what is on the first line may
+    /// start outside, but the lines below it and the boxes on it have the
+    /// container's width.
+    fn flowing(indent: f32) -> Self {
         Self {
-            newlines: true,
+            flows: true,
+            line: indent.max(0.0),
             ..Self::default()
         }
     }
 
-    fn add(&mut self, children: &[StyledNode], parent_width: f32) {
+    fn add(&mut self, children: &'a [StyledNode], parent_width: f32) {
         for child in children.iter().filter(|child| takes_inline_space(child)) {
-            if self.newlines
+            if self.flows
                 && let NodeType::Text(raw) = &child.node_type
-                && let Some(rows) = super::line_flow::rows_of(child, raw)
             {
-                for (index, row) in rows.split('\n').enumerate() {
-                    if index > 0 {
-                        self.end_line();
-                    }
-                    self.line += measure_inline_text(child, row);
-                    self.line_height = self.line_height.max(inline_line_height_px(child));
+                self.text(child, raw);
+                continue;
+            }
+            // Line boxes go on inside the elements they flow through; any
+            // other is one box on them, whatever ends a line in it.
+            let least = if self.at_least {
+                super::min_content::least_on_an_unwrapped_line(child)
+            } else {
+                None
+            };
+            let goes_on_inside = if least.is_some() {
+                false
+            } else if self.flows {
+                !has_float(child) && super::line_flow::flows_through(child, parent_width)
+            } else {
+                breaks_inside(child)
+            };
+            if goes_on_inside {
+                let edges = ["margin", "border", "padding"]
+                    .map(|name| edge_sizes(child, name, parent_width));
+                let (left, right) = edges.iter().fold((0.0, 0.0), |(left, right), edge| {
+                    (left + edge.left, right + edge.right)
+                });
+                // An element opened after a `<br>` goes on the next line with
+                // what is in it — or stays, with nothing.
+                let (waits, ended) = (self.after_break, self.ended);
+                if waits {
+                    self.opened += left;
+                } else {
+                    self.advance(left);
+                }
+                self.add(&child.children, parent_width);
+                if waits && self.after_break && ended == self.ended {
+                    self.opened -= left;
+                    self.advance(left);
+                }
+                self.advance(right);
+                continue;
+            }
+            let mut size = if self.in_lines
+                && (matches!(child.node_type, NodeType::Text(_))
+                    || !has_float(child) && super::line_flow::flows_through(child, parent_width))
+            {
+                outer_size(child, parent_width, content_size(child, parent_width, true))
+            } else {
+                let room = room_with_margins(child, parent_width);
+                within_its_height(child, false, || inline_total_size(child, room))
+            };
+            size.width = size.width.min(least.unwrap_or(f32::INFINITY));
+            self.take_break();
+            self.line_height = self.line_height.max(size.height);
+            if has_float(child) {
+                // Its negative margins take no room from the text.
+                self.floats += size.width.max(0.0);
+                continue;
+            }
+            if is_forced_break(child) {
+                self.line += size.width;
+                self.after_break = true;
+                if !self.flows {
+                    self.take_break();
                 }
                 continue;
             }
-            let ends = line_ends_inside(child);
-            if ends.breaks || (self.newlines && ends.newlines) {
-                let edges = ["margin", "border", "padding"]
-                    .map(|name| edge_sizes(child, name, parent_width));
-                self.line += edges.iter().map(|edge| edge.left).sum::<f32>();
-                self.add(&child.children, parent_width);
-                self.line += edges.iter().map(|edge| edge.right).sum::<f32>();
-                continue;
+            let margin = edge_sizes(child, "margin", parent_width);
+            let (before, after) = (margin.left.min(0.0), margin.right.min(0.0));
+            let width = size.width - before - after;
+            self.advance(before);
+            if self.line < 0.0 {
+                self.reached = self.reached.max(width);
             }
-            let size = inline_total_size(child, parent_width);
-            self.line += size.width;
-            self.line_height = self.line_height.max(size.height);
-            if is_forced_break(child) {
-                self.end_line();
-            }
+            self.line += width;
+            self.put_content();
+            self.advance(after);
         }
     }
 
+    /// Moves the end of the line on, or back.
+    fn advance(&mut self, by: f32) {
+        if by < 0.0 && self.flows {
+            self.reached = self.reached.max(self.line - self.hanging_space());
+        }
+        self.line += by;
+    }
+
+    /// Starts the new line a `<br>` asked for.
+    fn take_break(&mut self) {
+        if self.after_break {
+            self.end_line();
+            let opened = std::mem::take(&mut self.opened);
+            self.advance(opened);
+        }
+    }
+
+    /// Something that isn't collapsible text is on the line: the spaces
+    /// around it stay.
+    fn put_content(&mut self) {
+        self.has_content = true;
+        self.trailing_space = None;
+    }
+
+    /// A text on the lines: what is left of it once its spaces collapsed
+    /// with what is there (as `line_flow`'s `drop_collapsed_start`).
+    fn text(&mut self, node: &'a StyledNode, raw: &str) {
+        if self.after_break
+            && super::line_flow::collapsible_text(node)
+            && collapsed_text(node, raw).trim_start_matches(' ').is_empty()
+        {
+            return;
+        }
+        self.take_break();
+        if let Some(rows) = super::line_flow::rows_of(node, raw) {
+            for (index, row) in rows.split('\n').enumerate() {
+                if index > 0 {
+                    self.end_line();
+                }
+                self.line += measure_inline_text(node, row);
+                self.put_content();
+            }
+            return;
+        }
+        let text = collapsed_text(node, raw);
+        if !super::line_flow::collapsible_text(node) {
+            self.line += measure_inline_text(node, &text);
+            self.put_content();
+            return;
+        }
+        let text = if !self.has_content || self.trailing_space.is_some() {
+            text.trim_start_matches(' ')
+        } else {
+            &text
+        };
+        if text.is_empty() {
+            return;
+        }
+        let width = measure_inline_text(node, text);
+        self.line += width;
+        self.put_content();
+        // Measured without it only where the line ends there.
+        self.trailing_space = text.ends_with(' ').then(|| (node, text.to_string(), width));
+    }
+
     fn end_line(&mut self) {
-        self.widest = self.widest.max(self.line);
+        self.widest = self.widest.max(self.open_line());
         self.above += self.line_height;
-        self.ended = true;
-        (self.line, self.line_height) = (0.0, 0.0);
+        self.ended += 1;
+        (self.line, self.line_height, self.floats) = (0.0, 0.0, 0.0);
+        self.reached = 0.0;
+        self.after_break = false;
+        (self.has_content, self.trailing_space) = (false, None);
+    }
+
+    /// The open line's width with the floats beside it, which a line of
+    /// less than nothing takes no room from.
+    fn open_line(&self) -> f32 {
+        let mut line = self.line - self.hanging_space();
+        if self.flows {
+            line = line.max(self.reached);
+        }
+        if self.floats > 0.0 {
+            line.max(0.0) + self.floats
+        } else {
+            line
+        }
+    }
+
+    /// The width of the space the open line ends with.
+    fn hanging_space(&self) -> f32 {
+        let Some((node, text, width)) = &self.trailing_space else {
+            return 0.0;
+        };
+        let kept = text.trim_end_matches(' ');
+        let kept = if kept.is_empty() {
+            0.0
+        } else {
+            measure_inline_text(node, kept)
+        };
+        (width - kept).max(0.0)
     }
 
     /// The widest line. (The only one as it is: negative margins can make
     /// it negative.)
     fn width(&self) -> f32 {
-        if self.ended {
-            self.widest.max(self.line)
+        if self.ended > 0 {
+            self.widest.max(self.open_line())
         } else {
-            self.line
+            self.open_line()
         }
     }
 }
 
-/// What ends a line inside an element.
-#[derive(Clone, Copy, Default)]
-struct LineEnds {
-    breaks: bool,
-    newlines: bool,
-}
-
-/// Whether a plain inline element has a `<br>` in it, or a newline its text
-/// keeps, at any depth of plain inline elements.
+/// Whether a plain inline element has a `<br>` in it, at any depth of plain
+/// inline elements.
 ///
 /// Each measured ancestor asks again: remembered for the pass, or a chain
 /// of nested elements would be walked once per level.
-fn line_ends_inside(node: &StyledNode) -> LineEnds {
-    if node.children.is_empty() || !is_splittable_inline(node) || !takes_inline_space(node) {
-        return LineEnds::default();
+fn breaks_inside(node: &StyledNode) -> bool {
+    if node.children.is_empty()
+        || !is_splittable_inline(node)
+        || !takes_inline_space(node)
+        || has_float(node)
+    {
+        return false;
     }
     let key = super::BoxKey::of(node);
-    let known = LINE_ENDS_MEMO.with(|memo| memo.borrow().get(&key).copied());
+    let known = BREAKS_MEMO.with(|memo| memo.borrow().get(&key).copied());
     if let Some(known) = known {
         return known;
     }
-    let mut ends = LineEnds::default();
-    for child in &node.children {
-        let inside = line_ends_inside(child);
-        ends.breaks |= inside.breaks || is_forced_break(child);
-        ends.newlines |= inside.newlines || keeps_a_newline(child);
-    }
+    let breaks = node
+        .children
+        .iter()
+        .any(|child| is_forced_break(child) || breaks_inside(child));
     if INLINE_SIZE_MEMO.with(|memo| memo.borrow().is_some()) {
-        LINE_ENDS_MEMO.with(|memo| memo.borrow_mut().insert(key, ends));
+        BREAKS_MEMO.with(|memo| memo.borrow_mut().insert(key, breaks));
     }
-    ends
+    breaks
 }
 
-fn keeps_a_newline(node: &StyledNode) -> bool {
-    matches!(&node.node_type, NodeType::Text(raw) if super::line_flow::rows_of(node, raw).is_some())
+/// The max-content width of inline content: its widest line, as line boxes
+/// lay it out, the first one `indent` in.
+pub(super) fn max_content_width_of_lines(children: &[StyledNode], indent: f32) -> f32 {
+    with_intrinsic_probe(true, || {
+        let mut lines = MeasuredLines::flowing(indent);
+        lines.add(children, super::MAX_CONTENT_WIDTH);
+        lines.width().max(0.0)
+    })
 }
 
-/// The max-content width of inline content whose lines end inside inline
-/// elements: laid out with each of those as one box, the lines don't show
-/// it — nor does a text with several rows beside something else. `None`
-/// when no `<br>` is that deep and no text keeps a newline.
-pub(super) fn width_of_lines_ended_inside(children: &[StyledNode], width: f32) -> Option<f32> {
-    let ended = |child: &StyledNode| {
-        let ends = line_ends_inside(child);
-        ends.breaks || ends.newlines || keeps_a_newline(child)
-    };
-    children.iter().any(ended).then(|| {
-        let mut lines = MeasuredLines::with_newlines();
-        lines.add(children, width);
+/// [`min_width_of_unwrapped_lines`] of what is laid out as one box.
+pub(super) fn min_width_in_one_box(children: &[StyledNode]) -> f32 {
+    with_intrinsic_probe(true, || {
+        let mut lines = MeasuredLines {
+            at_least: true,
+            ..MeasuredLines::default()
+        };
+        lines.add(children, super::MAX_CONTENT_WIDTH);
+        lines.width()
+    })
+}
+
+/// The min-content width of inline content that doesn't wrap: its widest line
+/// with what gets narrower by itself as narrow as it gets.
+pub(super) fn min_width_of_unwrapped_lines(children: &[StyledNode], indent: f32) -> f32 {
+    with_intrinsic_probe(true, || {
+        let mut lines = MeasuredLines {
+            at_least: true,
+            ..MeasuredLines::flowing(indent)
+        };
+        lines.add(children, super::MAX_CONTENT_WIDTH);
         lines.width().max(0.0)
     })
 }
@@ -1260,6 +1676,13 @@ fn layout_inline_block_node_as(
         ItemWidth::Exact(width) => width.max(0.0),
         _ => stretched.unwrap_or_else(|| inline_block_resolved_width(node, available_width)),
     };
+    // A text that is an item itself wraps at its box, not on lines.
+    let is_text = matches!(node.node_type, NodeType::Text(_));
+    let content_width = if is_text {
+        width_of_its_words(node, content_width)
+    } else {
+        content_width
+    };
 
     let content_x = x + margin.left + border.left + padding.left;
     let content_y = y + margin.top + border.top + padding.top;
@@ -1343,7 +1766,10 @@ fn layout_inline_block_node_as(
     let content_height = match (own_height, ratio_height) {
         (Some(height), _) => height,
         (None, Some(ratio)) => ratio_used_height(node, ratio, auto_content_height),
-        (None, None) => clamp_height(node, auto_content_height.max(intrinsic_height(node))),
+        (None, None) => {
+            let own = intrinsic_height_at(node, content_width);
+            clamp_height(node, auto_content_height.max(own))
+        }
     };
 
     let mut layout_box = LayoutBox {
@@ -1378,12 +1804,29 @@ fn layout_inline_block_node_as(
 /// no-fonts test path). Percent heights should reference the parent's
 /// height, but only `parent_width` is on hand — toy pages haven't needed it.
 fn inline_content_size(node: &StyledNode, parent_width: f32) -> (f32, f32) {
+    content_size(node, parent_width, false)
+}
+
+/// `in_lines`: `node` has line boxes, or is on some — the space a text
+/// starts with collapses away at a line's start. In an inline laid out as one
+/// box it stays (`layout_inline_sequence_no_wrap`).
+fn content_size(node: &StyledNode, parent_width: f32, in_lines: bool) -> (f32, f32) {
     if let Some(size) = super::properties::svg_fill_size(node, parent_width) {
         return size;
     }
+    // A percentage is no size of a plain inline (as in `flows_through`), nor
+    // is any width of one with lines of its own: none applies (CSS 2.1
+    // §10.2), and a line longer than it would be left without room.
+    let sized = |name: &str| {
+        !(is_splittable_inline(node)
+            && !node.children.is_empty()
+            && (super::has_percent(node, name) || name == "width" && breaks_inside(node)))
+    };
     let declared_width = content_width_value(node, "width", parent_width)
+        .filter(|_| sized("width"))
         .or_else(|| ratio_content_width(node, parent_width).filter(|_| is_replaced(node)))
         .or_else(|| intrinsic_width(node))
+        .or_else(|| super::min_content::auto_field_width(node))
         // `min-width`/`max-width` apply to an inline picture too (CSS 2.1
         // §10.4; they don't to a non-replaced inline box). Its height then
         // follows the limited width: rust-lang.org's icons are 512px SVGs
@@ -1391,6 +1834,10 @@ fn inline_content_size(node: &StyledNode, parent_width: f32) -> (f32, f32) {
         .map(|width| {
             if is_image(node) || is_frame(node) {
                 clamp_width(node, width, parent_width)
+            } else if is_splittable_inline(node) && !node.children.is_empty() {
+                // Nor does a px width: a word longer than it isn't left to
+                // run over what is next.
+                width.max(super::min_content::content_min(node))
             } else {
                 width
             }
@@ -1403,10 +1850,12 @@ fn inline_content_size(node: &StyledNode, parent_width: f32) -> (f32, f32) {
     }
     // An inline replaced element takes `aspect-ratio` (step 5a); a
     // non-replaced inline box doesn't.
-    let declared_height = definite_height(node).or_else(|| {
-        let width = declared_width.filter(|_| is_replaced(node))?;
-        ratio_content_height(node, width, parent_width).map(|height| clamp_height(node, height))
-    });
+    let declared_height = definite_height(node)
+        .filter(|_| sized("height"))
+        .or_else(|| {
+            let width = declared_width.filter(|_| is_replaced(node))?;
+            ratio_content_height(node, width, parent_width).map(|height| clamp_height(node, height))
+        });
     if let (Some(width), Some(height)) = (declared_width, declared_height) {
         return (width, height);
     }
@@ -1417,12 +1866,23 @@ fn inline_content_size(node: &StyledNode, parent_width: f32) -> (f32, f32) {
             let text = collapsed_text(node, text);
             let width = match declared_width {
                 Some(width) => width,
-                None => measure_inline_text(node, &text).min(parent_width),
+                None => {
+                    measure_inline_text(node, &text).min(width_of_its_words(node, parent_width))
+                }
             };
             let height = match declared_height {
                 Some(height) => height,
                 None => {
-                    let lines = inline_text_line_count(node, &text, parent_width);
+                    // The space it ends with hangs: a box as wide as the
+                    // rest of it still has it on one line.
+                    let text = if in_lines {
+                        without_edge_spaces(node, &text)
+                    } else if super::line_flow::collapsible_text(node) {
+                        text.trim_end_matches(' ')
+                    } else {
+                        &text
+                    };
+                    let lines = inline_text_line_count(node, text, parent_width);
                     inline_line_height_px(node) * lines.max(1) as f32
                 }
             };
@@ -1430,10 +1890,26 @@ fn inline_content_size(node: &StyledNode, parent_width: f32) -> (f32, f32) {
         }
         NodeType::Element(element) if element.tag_name == "img" => (200.0, intrinsic_height(node)),
         NodeType::Element(_) => {
-            let mut lines = MeasuredLines::default();
+            let mut lines = MeasuredLines {
+                in_lines,
+                ..MeasuredLines::default()
+            };
             lines.add(&node.children, parent_width);
             let (width, height) = (lines.width(), lines.above + lines.line_height);
-            let width = width + row_flex_measure_gaps(node, parent_width);
+            let height = if in_lines {
+                stacked_height(node, parent_width).unwrap_or(height)
+            } else {
+                height
+            };
+            let width =
+                super::table::max_width(node, width + row_flex_measure_gaps(node, parent_width));
+            // The lines after a clamp aren't in it (they are only drawn).
+            let height = if super::line_clamp::line_clamp(node).is_some() {
+                let laid_out = layout_inline_block_node(node, 0.0, 0.0, parent_width);
+                height.min(laid_out.dimensions.content.height)
+            } else {
+                height
+            };
             // A size, so never negative: children with negative side
             // margins can sum below 0, and nested wrappers then multiply it
             // (see `inline_block_shrink_to_fit_width`).
@@ -1446,6 +1922,66 @@ fn inline_content_size(node: &StyledNode, parent_width: f32) -> (f32, f32) {
     )
 }
 
+/// The content height of a box whose children lie one below another: the
+/// blocks in it — each inline run between them is one — or the items of a
+/// column. `None` where they share lines.
+fn stacked_height(node: &StyledNode, width: f32) -> Option<f32> {
+    let is_column = is_column_flex(node) || is_one_column_grid(node);
+    if is_column {
+        let gap = super::flex::gap_px(node, "row-gap", None);
+        let items = node
+            .children
+            .iter()
+            .filter(|child| takes_inline_space(child) && !super::is_layout_whitespace_text(child));
+        let (height, count) = items.fold((0.0, 0_usize), |(sum, count), item| {
+            (sum + inline_total_size(item, width).height, count + 1)
+        });
+        return Some(height + gap * count.saturating_sub(1) as f32);
+    }
+    let is_block = !is_inline_node(node) || is_inline_block(node) || has_float(node);
+    if !is_block
+        || is_flex_container(node)
+        || is_grid_container(node)
+        || super::table::is_table_container(node)
+        || uses_inline_flow(node)
+    {
+        return None;
+    }
+    // Floats go beside what follows them, and the box is around them too.
+    let (mut y, mut floats_end, mut margin_above) = (0.0_f32, 0.0_f32, 0.0_f32);
+    for group in group_block_children(&node.children) {
+        let height = match group {
+            BlockChild::InlineRun(range) => {
+                let mut lines = MeasuredLines {
+                    in_lines: true,
+                    ..MeasuredLines::default()
+                };
+                lines.add(&node.children[range], width);
+                margin_above = 0.0;
+                lines.above + lines.line_height
+            }
+            BlockChild::Single(i) => {
+                let child = &node.children[i];
+                if !takes_inline_space(child) {
+                    continue;
+                }
+                let height = inline_total_size(child, width).height;
+                if has_float(child) {
+                    floats_end = floats_end.max(y + height);
+                    continue;
+                }
+                // The margins between two blocks are one.
+                let margin = edge_sizes(child, "margin", width);
+                let shared = margin.top.min(margin_above).max(0.0);
+                margin_above = margin.bottom;
+                height - shared
+            }
+        };
+        y += height;
+    }
+    Some(y.max(floats_end))
+}
+
 /// Whether a child adds to its inline parent's measured size: not
 /// `display: none` (a `<style>` measured its CSS text as words — kowiki's
 /// 2,528px empty span) and not absolute / fixed (out of flow — a hidden
@@ -1456,7 +1992,62 @@ fn takes_inline_space(child: &StyledNode) -> bool {
     !is_display_none(child) && !is_out_of_flow(child)
 }
 
+/// Whether the words of a text that wraps stick out of a narrower box.
+pub(super) fn words_stay_whole(node: &StyledNode) -> bool {
+    super::line_flow::stay_whole(node)
+        && super::line_flow::collapsible_text(node)
+        && !text_never_wraps(node)
+}
+
+/// Whether `room` is enough for the longest word of a text, whatever its
+/// letters: none is much wider than its font is tall.
+fn holds_any_word(node: &StyledNode, room: f32) -> bool {
+    let NodeType::Text(text) = &node.node_type else {
+        return false;
+    };
+    let words = text.split(super::is_document_white_space);
+    let longest = words.map(|word| word.chars().count()).max().unwrap_or(0);
+    longest as f32 * inline_font_size(node) * 3.0 <= room
+}
+
+/// The width a text wraps in as one box with `room` for it.
+fn width_of_its_words(node: &StyledNode, room: f32) -> f32 {
+    if words_stay_whole(node) && !holds_any_word(node, room) {
+        room.max(super::min_content::content_min(node))
+    } else {
+        room
+    }
+}
+
+/// [`intrinsic_height`] of `node` with `width` for its content: a text that is
+/// a flex or grid item itself and has several rows there is as tall as they
+/// are. (One row is a glyph row: see docs/gotchas/layout.md.)
+pub(super) fn intrinsic_height_at(node: &StyledNode, width: f32) -> f32 {
+    let one = intrinsic_height(node);
+    let NodeType::Text(raw) = &node.node_type else {
+        return one;
+    };
+    let text = collapsed_text(node, raw);
+    let text = without_edge_spaces(node, &text);
+    // A kept newline ends its row; nothing after it starts another.
+    let rows = super::line_flow::rows_of(node, text);
+    let text = rows.as_deref().unwrap_or(text);
+    let text = text.strip_suffix('\n').unwrap_or(text);
+    // (The width it was given can lack the last bits of its own.)
+    if !text.contains('\n') && measure_inline_text(node, text) <= width + 0.1 {
+        return one;
+    }
+    match inline_text_line_count(node, text, width) {
+        0 | 1 => one,
+        rows => inline_line_height_px(node) * rows as f32,
+    }
+}
+
 pub(super) fn inline_text_line_count(node: &StyledNode, text: &str, wrap_width: f32) -> u32 {
+    if words_stay_whole(node) {
+        let room = width_of_its_words(node, wrap_width.max(0.0));
+        return super::line_flow::wrap_starts(node, text, room, true).len() as u32;
+    }
     let wrap = (!text_never_wraps(node)).then_some(wrap_width);
     text_line_count(node, text, wrap)
 }

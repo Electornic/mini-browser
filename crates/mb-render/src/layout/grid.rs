@@ -6,7 +6,9 @@ use crate::{
     style::StyledNode,
 };
 
-use super::inline::{layout_grid_item, layout_inline_block_node, layout_out_of_flow};
+use super::inline::{
+    layout_grid_item, layout_inline_block_node, layout_out_of_flow, measure_inline_block_node,
+};
 use super::{
     LayoutBox, clamp_width, containing_block_height, in_intrinsic_probe, is_display_none,
     is_layout_whitespace_text, is_out_of_flow, length_like, length_value, outer_rect,
@@ -50,13 +52,14 @@ pub(super) fn layout_grid_children<'a>(
     //      auto-flow around the cells already claimed.
     //   1: measure natural outer widths, only for items starting in a column
     //      whose size depends on its content (`auto`, `min-content`,
-    //      `max-content`, `minmax()` with one of those). Spanning items
+    //      `max-content`, `minmax()` with one of those). Only measured: an
+    //      item laid out here and again in pass 3, at a narrower column,
+    //      doubles the work with every grid it is in. Spanning items
     //      contribute to their start column only (toy simplification).
     //   2: resolve the column tracks against the width left after the
     //      column gaps (`resolve_tracks`).
     //   3: lay every item out across its spanned columns — stretched to the
-    //      span unless it has its own width (grid items stretch); a measured
-    //      item that already fits is reused instead of laid out again.
+    //      span unless it has its own width (grid items stretch).
     //   4: rows — natural heights per row (a row-spanning item adds only
     //      what its rows lack, never to an `fr` row of a definite-height
     //      grid), `grid-template-rows`, row gaps; shift items down and grow
@@ -75,74 +78,21 @@ pub(super) fn layout_grid_children<'a>(
     );
     let column_tracks = &column_axis.tracks;
     let n_cols = column_tracks.len().max(1);
-    let areas = match container.value("grid-template-areas") {
-        Some(Value::TemplateAreas(rows)) => Some(rows.as_slice()),
-        _ => None,
-    };
-    let column_lines = LineContext {
-        axis: &column_axis,
-        areas,
-        rows: false,
-    };
-    let row_lines = LineContext {
-        axis: &row_axis,
-        areas,
-        rows: true,
-    };
-
     let mut boxes: Vec<Option<LayoutBox>> = Vec::with_capacity(children.len());
     // For each in-flow item: its area + boxes index + source styled node.
     let mut cell_assignments: Vec<(GridArea, usize, &'a StyledNode)> = Vec::new();
-    let mut occupancy = Occupancy::new(n_cols);
-    let mut cursor = (0usize, 0usize);
-
+    let mut placed = place_items(container, children, &column_axis, &row_axis).into_iter();
     for child in children {
-        if is_display_none(child) {
-            continue;
-        }
-        // Inter-element whitespace text (preserved by the parser to keep
-        // inline runs spaced) must not consume a grid cell. Without this
-        // filter, a grid container with HTML like `<div></div>\n<div></div>`
-        // sees one extra whitespace item per gap and the named placement
-        // / auto-flow / track sizing all drift accordingly.
-        if is_layout_whitespace_text(child) {
+        if is_display_none(child) || is_layout_whitespace_text(child) {
             continue;
         }
         if is_out_of_flow(child) {
             let abs_box = layout_out_of_flow(child, content_x, content_y, content_width);
             boxes.push(Some(abs_box));
-            continue;
+        } else if let Some((area, child)) = placed.next() {
+            cell_assignments.push((area, boxes.len(), child));
+            boxes.push(None);
         }
-        let mut col_hint = axis_hint_from(child.value("grid-column"), &column_lines);
-        let mut row_hint = axis_hint_from(child.value("grid-row"), &row_lines);
-        // `grid-area: <name>` against line names (step 5b, mdn's layout):
-        // the `<name>-start` / `<name>-end` lines of each axis that has them.
-        if let Some(Value::Keyword(name)) = child.value("grid-area")
-            && name != "auto"
-        {
-            if let Some(hint) = column_axis.named_span(name) {
-                col_hint = hint;
-            }
-            if let Some(hint) = row_axis.named_span(name) {
-                row_hint = hint;
-            }
-        }
-        // grid-area: <name> wins over both auto-flow and grid-column/-row when
-        // the container declares a matching template-area rectangle.
-        let template_area = grid_area_from_template(container, child);
-        let area = if let Some(rect) = template_area {
-            occupancy.mark(
-                rect.row_start,
-                rect.row_end - rect.row_start,
-                rect.col_start,
-                rect.col_end - rect.col_start,
-            );
-            rect
-        } else {
-            place_grid_item(&mut occupancy, &mut cursor, n_cols, col_hint, row_hint)
-        };
-        cell_assignments.push((area, boxes.len(), child));
-        boxes.push(None);
     }
 
     // Pass 1. Indexing below is in bounds by construction: `box_idx` was
@@ -153,20 +103,58 @@ pub(super) fn layout_grid_children<'a>(
     // per requested track.
     let mut natural_max_per_col = vec![0.0_f32; n_cols];
     if !column_tracks.is_empty() {
+        let mut spanning = Vec::new();
         for &(area, box_idx, child) in &cell_assignments {
-            if !column_tracks
-                .get(area.col_start)
-                .is_some_and(sizes_to_content)
-            {
+            let over = area.col_start..area.col_end.min(n_cols);
+            if !column_tracks[over.clone()].iter().any(sizes_to_content) {
                 continue;
             }
-            let measured = layout_inline_block_node(child, content_x, content_y, content_width);
+            let measured = measure_inline_block_node(child, content_x, content_y, content_width);
             let w = outer_rect(&measured).width;
+            if over.len() > 1 {
+                // Laid out below, in all the width it gets.
+                spanning.push((over, w));
+                continue;
+            }
+            // As narrow as its words let it where the column is.
+            let known = || super::min_content::item_min_is_known(child);
+            let w = if fits_min_content(&column_tracks[area.col_start]) && known() {
+                w.min(super::min_content::outer_min(child))
+            } else {
+                w
+            };
             if w > natural_max_per_col[area.col_start] {
                 natural_max_per_col[area.col_start] = w;
             }
             boxes[box_idx] = Some(measured);
         }
+        let calcs = &column_axis.calcs;
+        let size = |column: usize, natural: f32| match column_tracks[column] {
+            TrackSize::Length(..)
+            | TrackSize::Calc(_)
+            | TrackSize::MinMax(_, TrackBreadth::Length(..) | TrackBreadth::Calc(_)) => {
+                definite_track_size(&column_tracks[column], calcs, Some(content_width))
+            }
+            TrackSize::FitContent(_) => {
+                match plan(column_tracks[column], natural, Some(content_width), calcs) {
+                    Plan::Fixed(width) => width,
+                    _ => natural,
+                }
+            }
+            // (No less than the minimum of a `minmax()`.)
+            ref track => natural.max(definite_track_size(track, calcs, Some(content_width))),
+        };
+        let gives = |column: usize| match column_tracks[column] {
+            TrackSize::Fraction(_) | TrackSize::MinMax(_, TrackBreadth::Fraction(_)) => None,
+            ref track => Some(sizes_to_content(track)),
+        };
+        room_for_spanning(
+            &mut natural_max_per_col,
+            &mut spanning,
+            column_gap,
+            size,
+            gives,
+        );
     }
 
     // Pass 2. With no declaration a bare `display: grid` is one full-width
@@ -181,15 +169,61 @@ pub(super) fn layout_grid_children<'a>(
                     .any(|(area, _, _)| (area.col_start..area.col_end).contains(&c))
         })
         .collect();
+    // A column with an `auto` minimum, like a plain `fr` one (`minmax(auto,
+    // 1fr)`), is no narrower than what is in it alone needs.
+    let widest = |column: usize, width: &dyn Fn(&StyledNode) -> f32| {
+        cell_assignments
+            .iter()
+            .filter(|(area, _, _)| (area.col_start, area.col_end) == (column, column + 1))
+            .map(|&(_, _, child)| width(child))
+            .fold(0.0, f32::max)
+    };
+    let least = |column: usize| {
+        widest(column, &|child| {
+            super::min_content::automatic_outer_min(child, content_width)
+        })
+    };
+    // As wide as its longest word, where that is known of all that starts in
+    // it.
+    let words = |column: usize| widest(column, &super::min_content::outer_min);
+    let known = |column: usize| {
+        cell_assignments
+            .iter()
+            .filter(|(area, _, _)| area.col_start == column)
+            .all(|&(_, _, child)| super::min_content::item_min_is_known(child))
+    };
     let column_template: Vec<TrackSize> = column_tracks
         .iter()
         .zip(&collapsed)
-        .map(|(track, &gone)| {
-            if gone {
-                TrackSize::Length(0.0, Unit::Px)
-            } else {
-                *track
+        .enumerate()
+        .map(|(column, (track, &gone))| match *track {
+            _ if gone => TrackSize::Length(0.0, Unit::Px),
+            TrackSize::Fraction(weight) => TrackSize::MinMax(
+                TrackBreadth::Length(least(column), Unit::Px),
+                TrackBreadth::Fraction(weight),
+            ),
+            TrackSize::MinMax(TrackBreadth::Auto, max) => {
+                // (No more than a px maximum, css-grid §6.6.)
+                let least = match max {
+                    TrackBreadth::Length(px, Unit::Px) => least(column).min(px),
+                    _ => least(column),
+                };
+                TrackSize::MinMax(TrackBreadth::Length(least, Unit::Px), max)
             }
+            TrackSize::MinMax(TrackBreadth::MinContent, max) if known(column) => {
+                TrackSize::MinMax(TrackBreadth::Length(words(column), Unit::Px), max)
+            }
+            TrackSize::FitContent(_) => {
+                let natural = natural_max_per_col[column];
+                let width = match plan(*track, natural, Some(content_width), &column_axis.calcs) {
+                    Plan::Fixed(width) => width.max(least(column)),
+                    _ => natural,
+                };
+                // From here on an `auto` column with that much in it.
+                natural_max_per_col[column] = width;
+                TrackSize::Auto
+            }
+            track => track,
         })
         .collect();
     let columns = if column_tracks.is_empty() {
@@ -197,6 +231,21 @@ pub(super) fn layout_grid_children<'a>(
     } else {
         let visible = collapsed.iter().filter(|gone| !**gone).count();
         let gaps = column_gap * visible.saturating_sub(1) as f32;
+        if !in_intrinsic_probe() {
+            // `auto` columns are as wide as their content where there is
+            // room, and give way down to their longest words (css-grid
+            // §12.4–12.6). One with content that nothing here knows the
+            // least width of stays.
+            let floors = |column: usize| known(column).then(|| least(column));
+            auto_columns_give_way(
+                &column_template,
+                &column_axis.calcs,
+                &mut natural_max_per_col,
+                floors,
+                content_width,
+                gaps,
+            );
+        }
         // `%` tracks are cyclic against a probe's proxy width (5f).
         let base = (!in_intrinsic_probe()).then_some(content_width);
         resolve_tracks(
@@ -224,7 +273,8 @@ pub(super) fn layout_grid_children<'a>(
             .take()
             .filter(|measured| outer_rect(measured).width <= span_width + 0.5);
         let item = match measured {
-            Some(mut item) => {
+            Some(_) => {
+                let mut item = layout_inline_block_node(child, content_x, content_y, content_width);
                 let dx = target_outer_x - outer_rect(&item).x;
                 if dx != 0.0 {
                     shift_layout_subtree(&mut item, dx, 0.0);
@@ -483,6 +533,65 @@ pub(super) fn layout_grid_children<'a>(
     (boxes.into_iter().flatten().collect(), auto_content_height)
 }
 
+/// Makes the `auto` columns (and `minmax()` ones that go up to their content,
+/// from their least width) narrower than their content, `natural` wide,
+/// where all the columns don't fit into `content_width` with their `gaps`:
+/// each starts at its `floor` (`None`: it stays) and they share the room that
+/// leaves evenly, up to their content.
+fn auto_columns_give_way(
+    template: &[TrackSize],
+    calcs: &[Calc],
+    natural: &mut [f32],
+    floor: impl Fn(usize) -> Option<f32>,
+    content_width: f32,
+    gaps: f32,
+) {
+    let widths = template.iter().zip(&*natural).map(|(&track, &natural)| {
+        match plan(track, natural, Some(content_width), calcs) {
+            Plan::Fixed(size) => size,
+            Plan::Capped { floor, .. } | Plan::Flex { floor, .. } => floor,
+        }
+    });
+    let mut room = content_width - gaps - widths.sum::<f32>();
+    if room >= -0.01 {
+        return;
+    }
+    let mut growing: Vec<(usize, f32)> = Vec::new();
+    for (column, track) in template.iter().enumerate() {
+        let floor = match *track {
+            TrackSize::Auto => floor(column),
+            TrackSize::MinMax(min, TrackBreadth::Auto | TrackBreadth::MaxContent) => {
+                breadth_px(min, natural[column], Some(content_width), calcs)
+            }
+            _ => None,
+        };
+        if let Some(floor) = floor
+            && floor < natural[column]
+        {
+            room += natural[column] - floor;
+            growing.push((column, natural[column]));
+            natural[column] = floor;
+        }
+    }
+    // Every round uses up the room or fills a column.
+    while room > 0.0 && !growing.is_empty() {
+        let share = room / growing.len() as f32;
+        let full = |&(column, limit): &(usize, f32)| limit - natural[column] <= share;
+        let (filled, rest): (Vec<_>, Vec<_>) = growing.iter().copied().partition(full);
+        if filled.is_empty() {
+            for (column, _) in rest {
+                natural[column] += share;
+            }
+            return;
+        }
+        for (column, limit) in filled {
+            room -= limit - natural[column];
+            natural[column] = limit;
+        }
+        growing = rest;
+    }
+}
+
 /// `column-gap` / `row-gap`, falling back to the `gap` value (one length);
 /// a percentage resolves against `base`.
 fn gap_value(container: &StyledNode, name: &str, base: f32) -> f32 {
@@ -646,10 +755,552 @@ fn definite_track_size(track: &TrackSize, calcs: &[Calc], base: Option<f32>) -> 
         .max(0.0)
 }
 
+/// The in-flow items of the grid `container` with the area each goes in.
+fn place_items<'a>(
+    container: &StyledNode,
+    children: &'a [StyledNode],
+    column_axis: &Axis,
+    row_axis: &Axis,
+) -> Vec<(GridArea, &'a StyledNode)> {
+    let n_cols = column_axis.tracks.len().max(1);
+    let areas = match container.value("grid-template-areas") {
+        Some(Value::TemplateAreas(rows)) => Some(rows.as_slice()),
+        _ => None,
+    };
+    let column_lines = LineContext {
+        axis: column_axis,
+        areas,
+        rows: false,
+    };
+    let row_lines = LineContext {
+        axis: row_axis,
+        areas,
+        rows: true,
+    };
+
+    let mut placed = Vec::new();
+    let mut occupancy = Occupancy::new(n_cols);
+    let mut cursor = (0usize, 0usize);
+
+    for child in children {
+        if is_display_none(child) || is_out_of_flow(child) {
+            continue;
+        }
+        // Inter-element whitespace text (preserved by the parser to keep
+        // inline runs spaced) must not consume a grid cell. Without this
+        // filter, a grid container with HTML like `<div></div>\n<div></div>`
+        // sees one extra whitespace item per gap and the named placement
+        // / auto-flow / track sizing all drift accordingly.
+        if is_layout_whitespace_text(child) {
+            continue;
+        }
+        let mut col_hint = axis_hint_from(child.value("grid-column"), &column_lines);
+        let mut row_hint = axis_hint_from(child.value("grid-row"), &row_lines);
+        // `grid-area: <name>` against line names (step 5b, mdn's layout):
+        // the `<name>-start` / `<name>-end` lines of each axis that has them.
+        if let Some(Value::Keyword(name)) = child.value("grid-area")
+            && name != "auto"
+        {
+            if let Some(hint) = column_axis.named_span(name) {
+                col_hint = hint;
+            }
+            if let Some(hint) = row_axis.named_span(name) {
+                row_hint = hint;
+            }
+        }
+        // grid-area: <name> wins over both auto-flow and grid-column/-row when
+        // the container declares a matching template-area rectangle.
+        let template_area = grid_area_from_template(container, child);
+        let area = if let Some(rect) = template_area {
+            occupancy.mark(
+                rect.row_start,
+                rect.row_end - rect.row_start,
+                rect.col_start,
+                rect.col_end - rect.col_start,
+            );
+            rect
+        } else {
+            place_grid_item(&mut occupancy, &mut cursor, n_cols, col_hint, row_hint)
+        };
+        placed.push((area, child));
+    }
+    placed
+}
+
+/// The in-flow items with the columns each is in, where the width isn't
+/// known.
+pub(super) fn items_in_columns(
+    container: &StyledNode,
+) -> Vec<(std::ops::Range<usize>, &StyledNode)> {
+    let columns = effective_column_tracks(container, 0.0, 0.0);
+    let rows = expand_axis(container.value("grid-template-rows"), None, 0.0);
+    place_items(container, &container.children, &columns, &rows)
+        .into_iter()
+        .map(|(area, item)| (area.col_start..area.col_end, item))
+        .collect()
+}
+
+/// The items of a grid that taffy lays out which make their column as wide as
+/// they need at least: those in one with an `auto` minimum, not one of px or
+/// `minmax(0, 1fr)` (css-grid §6.6).
+pub(super) fn items_in_auto_columns(
+    container: &StyledNode,
+) -> std::collections::HashSet<*const StyledNode> {
+    let columns = Columns::of(container);
+    let is_auto = |index: usize| {
+        matches!(
+            columns.0.get(index),
+            None | Some(
+                TrackSize::Auto
+                    | TrackSize::Fraction(_)
+                    | TrackSize::FitContent(_)
+                    | TrackSize::MinMax(
+                        TrackBreadth::Auto,
+                        TrackBreadth::Auto | TrackBreadth::Fraction(_)
+                    )
+            )
+        )
+    };
+    let flexes = |index: usize| {
+        let track = columns.0.get(index);
+        track.is_some_and(|track| flex_weight(track).is_some())
+    };
+    items_in_taffy_columns(container)
+        .unwrap_or_else(|| items_in_columns(container))
+        .into_iter()
+        .filter(|(range, _)| {
+            range.clone().any(is_auto) && (range.len() == 1 || !range.clone().any(flexes))
+        })
+        .map(|(_, item)| std::ptr::from_ref(item))
+        .collect()
+}
+
+/// Whether a row of the grid has a least height that isn't of what is in it.
+pub(super) fn has_rows_of_their_own(container: &StyledNode) -> bool {
+    use TrackBreadth as B;
+    let rows = expand_axis(container.value("grid-template-rows"), None, 0.0);
+    rows.tracks.iter().any(|row| {
+        matches!(
+            row,
+            TrackSize::Length(..)
+                | TrackSize::Calc(_)
+                | TrackSize::MinMax(B::Length(..) | B::Calc(_), _)
+        )
+    })
+}
+
+pub(super) fn has_one_column(container: &StyledNode) -> bool {
+    Columns::of(container).0.len() < 2
+}
+
+/// Whether a column of the grid is a share of how wide the grid is.
+pub(super) fn has_percent_columns(container: &StyledNode) -> bool {
+    let axis = effective_column_tracks(container, 0.0, 0.0);
+    let is_share = |breadth: TrackBreadth| match breadth {
+        TrackBreadth::Length(_, Unit::Percent) => true,
+        TrackBreadth::Calc(i) => {
+            let calc = axis.calcs.get(usize::from(i));
+            calc.is_some_and(|calc| calc.has_percent())
+        }
+        _ => false,
+    };
+    axis.tracks.iter().any(|track| match *track {
+        TrackSize::Length(share, unit) => is_share(TrackBreadth::Length(share, unit)),
+        TrackSize::Calc(i) => is_share(TrackBreadth::Calc(i)),
+        TrackSize::MinMax(min, max) => is_share(min) || is_share(max),
+        _ => false,
+    })
+}
+
+/// The in-flow items of a grid that taffy lays out, each with its columns,
+/// where the legacy layout has them in others: `grid-auto-flow: column` starts
+/// a new one after its last row, `grid-column: 2` makes a second in a grid
+/// that says of one at most. `None` where they are the same.
+pub(super) fn items_in_taffy_columns(
+    container: &StyledNode,
+) -> Option<Vec<(std::ops::Range<usize>, &StyledNode)>> {
+    let mut columns = effective_column_tracks(container, 0.0, 0.0);
+    let rows = expand_axis(container.value("grid-template-rows"), None, 0.0);
+    let items = || {
+        container.children.iter().filter(|child| {
+            !is_display_none(child) && !is_out_of_flow(child) && !is_layout_whitespace_text(child)
+        })
+    };
+    let by_flow = items().all(is_placed_by_flow);
+    if says_column_flow(container) && (by_flow || columns.tracks.is_empty()) {
+        // (One that says where it goes counts as a column of its own.)
+        let per_column = if by_flow { rows.tracks.len().max(1) } else { 1 };
+        let items = items().enumerate();
+        let items = items.map(|(at, item)| (at / per_column..at / per_column + 1, item));
+        return Some(items.collect());
+    }
+    if columns.tracks.len() > 1 {
+        return None;
+    }
+    let last = |item: &StyledNode| match item.value("grid-column") {
+        Some(Value::GridPlacement(placement)) => {
+            let start = match placement.start {
+                GridLine::Index(line) => line.max(1) as usize,
+                _ => 1,
+            };
+            let span = |line: &GridLine| match line {
+                GridLine::Span(count) => *count as usize,
+                _ => 1,
+            };
+            match placement.end {
+                GridLine::Index(line) => (line.max(2) - 1) as usize,
+                ref end => start - 1 + span(end).max(span(&placement.start)),
+            }
+            .max(start)
+        }
+        _ => 1,
+    };
+    let count = items().map(last).max().unwrap_or(1).min(MAX_GRID_LINES);
+    if count < 2 {
+        return None;
+    }
+    columns.tracks.resize(count, TrackSize::Auto);
+    columns.collapsible.resize(count, false);
+    let placed = place_items(container, &container.children, &columns, &rows);
+    let placed = placed.into_iter();
+    Some(
+        placed
+            .map(|(area, item)| (area.col_start..area.col_end, item))
+            .collect(),
+    )
+}
+
 /// A grid with no column tracks (no template, no areas): one implicit
 /// column, its items stacked.
 pub(super) fn is_one_column_grid(container: &StyledNode) -> bool {
     is_grid_container(container) && effective_column_tracks(container, 0.0, 0.0).tracks.len() <= 1
+}
+
+/// Makes room in the columns, `natural` wide by the items in one of them, for
+/// those over several (css-grid §12.5): what one lacks beside the gaps in it is
+/// shared by its columns that are as wide as their content. `size` is the width
+/// of a column with that content, and `grows` whether it is one of those
+/// (`None` for an `fr` one: it takes what is left, so nothing lacks).
+fn room_for_spanning(
+    natural: &mut [f32],
+    spanning: &mut [(std::ops::Range<usize>, f32)],
+    gap: f32,
+    size: impl Fn(usize, f32) -> f32,
+    grows: impl Fn(usize) -> Option<bool>,
+) {
+    spanning.sort_by_key(|(over, _)| over.len());
+    for (over, width) in spanning.iter() {
+        let Some(growing) = over.clone().map(&grows).collect::<Option<Vec<_>>>() else {
+            continue;
+        };
+        let mut growing: Vec<usize> = over
+            .clone()
+            .zip(growing)
+            .filter_map(|(column, grows)| grows.then_some(column))
+            .collect();
+        let inside: f32 = over
+            .clone()
+            .map(|column| size(column, natural[column]))
+            .sum();
+        let mut lack = width - inside - gap * over.len().saturating_sub(1) as f32;
+        // What a column at its limit (`fit-content()`) can't take goes to the
+        // others (css-grid §12.5).
+        for _ in over.clone() {
+            if lack <= 0.0 || growing.is_empty() {
+                break;
+            }
+            let share = lack / growing.len() as f32;
+            growing.retain(|&column| {
+                let from = size(column, natural[column]);
+                let to = size(column, from + share);
+                natural[column] = to;
+                lack -= to - from;
+                to - from >= share - 0.01
+            });
+        }
+    }
+}
+
+/// The columns of a grid, as its max-content width needs them.
+pub(super) struct Columns(Vec<TrackSize>);
+
+impl Columns {
+    pub(super) fn of(container: &StyledNode) -> Self {
+        let axis = effective_column_tracks(container, 0.0, 0.0);
+        // A `calc()` or `clamp()` of no percentage says a length too.
+        let px = |breadth: TrackBreadth| match breadth {
+            TrackBreadth::Calc(_) => breadth_px(breadth, 0.0, None, &axis.calcs)
+                .map_or(breadth, |px| TrackBreadth::Length(px.max(0.0), Unit::Px)),
+            _ => breadth,
+        };
+        let tracks = axis.tracks.iter().map(|track| match *track {
+            TrackSize::Calc(index) => match px(TrackBreadth::Calc(index)) {
+                TrackBreadth::Length(px, unit) => TrackSize::Length(px, unit),
+                _ => *track,
+            },
+            TrackSize::MinMax(min, max) => TrackSize::MinMax(px(min), px(max)),
+            TrackSize::FitContent(limit) => TrackSize::FitContent(px(limit)),
+            _ => *track,
+        });
+        Self(tracks.collect())
+    }
+
+    /// With those that its items make behind them, up to `count`.
+    pub(super) fn at_least(mut self, count: usize) -> Self {
+        if self.0.len() < count {
+            self.0.resize(count, TrackSize::Auto);
+        }
+        self
+    }
+
+    /// `width` within the limit of a `fit-content()` column at `range`, but no
+    /// less than `least`.
+    pub(super) fn fitting(
+        &self,
+        range: &std::ops::Range<usize>,
+        width: f32,
+        least: impl Fn() -> f32,
+    ) -> f32 {
+        match self.0.get(range.start) {
+            Some(TrackSize::FitContent(TrackBreadth::Length(px, Unit::Px)))
+                if range.len() == 1 && width > *px =>
+            {
+                least().clamp(*px, width.max(*px))
+            }
+            _ => width,
+        }
+    }
+
+    /// Whether the column at `range` is only as wide as the longest word of
+    /// what is in it.
+    pub(super) fn fits_words(&self, range: &std::ops::Range<usize>) -> bool {
+        range.len() == 1 && self.0.get(range.start).is_some_and(fits_min_content)
+    }
+
+    /// Whether the grid says of no column: one with its items stacked.
+    pub(super) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// The least width of the columns together: each as wide as its items
+    /// need, or as its px say. `needs` is an item's min-content width around
+    /// its margins, `wants` its max-content one, `automatic` what it keeps of
+    /// that by itself (§6.6). A percentage is of the width this helps to
+    /// find: it counts as `auto` (§7.2.1).
+    pub(super) fn min_width_for(
+        &self,
+        items: &[(std::ops::Range<usize>, &StyledNode)],
+        gap: f32,
+        needs: impl Fn(&StyledNode) -> f32,
+        wants: impl Fn(&StyledNode) -> f32,
+        automatic: impl Fn(&StyledNode) -> f32,
+    ) -> f32 {
+        let of = |index: usize, width: &dyn Fn(&StyledNode) -> f32| {
+            let own = items
+                .iter()
+                .filter(|(columns, _)| *columns == (index..index + 1));
+            own.map(|(_, item)| width(item)).fold(0.0, f32::max)
+        };
+        let least = |index: usize, min: TrackBreadth| match min {
+            TrackBreadth::Length(px, Unit::Px) => px,
+            TrackBreadth::MinContent => of(index, &needs),
+            TrackBreadth::MaxContent => of(index, &wants),
+            _ => of(index, &automatic),
+        };
+        let columns: Vec<f32> = (0..self.0.len().max(1))
+            .map(|index| match self.0.get(index) {
+                Some(TrackSize::Length(px, Unit::Px)) => *px,
+                Some(TrackSize::MaxContent) => of(index, &wants),
+                Some(TrackSize::MinMax(TrackBreadth::Auto, TrackBreadth::Length(px, Unit::Px))) => {
+                    least(index, TrackBreadth::Auto).min(*px)
+                }
+                Some(TrackSize::MinMax(min, _)) => least(index, *min),
+                Some(TrackSize::Fraction(_)) => of(index, &automatic),
+                // (No wider than its limit, but for what an item keeps.)
+                Some(TrackSize::FitContent(TrackBreadth::Length(px, Unit::Px))) => {
+                    of(index, &|item| needs(item).min(px.max(automatic(item))))
+                }
+                _ => of(index, &needs),
+            })
+            .collect();
+        // An item over several needs what the columns ask of one in them: all
+        // of it for a `max-content` one, its longest word for a `min-content`
+        // one, and no more than px limits leave it (css-grid §6.6).
+        let minimum = |index: usize| match self.0.get(index) {
+            Some(TrackSize::MinMax(min, _)) => *min,
+            Some(TrackSize::MaxContent) => TrackBreadth::MaxContent,
+            Some(TrackSize::MinContent) => TrackBreadth::MinContent,
+            _ => TrackBreadth::Auto,
+        };
+        let limit = |index: usize| match self.0.get(index) {
+            Some(
+                TrackSize::Length(px, Unit::Px)
+                | TrackSize::MinMax(_, TrackBreadth::Length(px, Unit::Px)),
+            ) => Some(*px),
+            _ => None,
+        };
+        // An item over an `fr` column gives its room to those alone.
+        let is_fr = |index: usize| {
+            matches!(
+                self.0.get(index),
+                Some(TrackSize::Fraction(_) | TrackSize::MinMax(_, TrackBreadth::Fraction(_)))
+            )
+        };
+        let room_of = |range: &std::ops::Range<usize>, gaps: f32, item: &StyledNode| {
+            let over_fr = range.clone().any(is_fr);
+            let asks = |what: TrackBreadth| {
+                let mut own = range.clone().filter(|&index| !over_fr || is_fr(index));
+                own.any(|index| minimum(index) == what)
+            };
+            if asks(TrackBreadth::MaxContent) {
+                return wants(item);
+            }
+            if asks(TrackBreadth::MinContent) {
+                return needs(item);
+            }
+            let limits: Option<f32> = range.clone().map(limit).sum();
+            limits.map_or(automatic(item), |limits| automatic(item).min(limits + gaps))
+        };
+        // Items over several of them need their room too, the gaps in it
+        // included, one beside the other. (They stick out of px columns.)
+        let mut columns = columns;
+        let spanning: Vec<_> = items
+            .iter()
+            .map(|(range, item)| (range.start..range.end.min(columns.len()), item))
+            .filter(|(range, _)| range.len() > 1)
+            .map(|(range, item)| {
+                let gaps = gap * (range.len() - 1) as f32;
+                let width = room_of(&range, gaps, item);
+                (range, width)
+            })
+            .collect();
+        let is_px = |index: usize| {
+            matches!(
+                self.0.get(index),
+                Some(
+                    TrackSize::Length(_, Unit::Px)
+                        | TrackSize::MinMax(TrackBreadth::Length(_, Unit::Px), _)
+                )
+            )
+        };
+        let (mut over_fr, mut others): (Vec<_>, Vec<_>) = spanning
+            .into_iter()
+            .partition(|(range, _)| range.clone().any(is_fr));
+        let own = |_, width| width;
+        room_for_spanning(&mut columns, &mut others, gap, own, |index| {
+            Some(!is_px(index))
+        });
+        room_for_spanning(&mut columns, &mut over_fr, gap, own, |index| {
+            Some(is_fr(index) && !is_px(index))
+        });
+        columns.iter().sum()
+    }
+
+    pub(super) fn count(&self) -> usize {
+        self.0.len()
+    }
+
+    /// The gaps between them, beside empty ones too.
+    pub(super) fn gaps(&self, gap: f32) -> f32 {
+        gap * self.0.len().saturating_sub(1) as f32
+    }
+
+    /// The width that gives each of `items` its own (`f32`) in its columns:
+    /// an `auto` column is as wide as the widest in it, a px one as it says,
+    /// an `fr` as the largest share one in it asks for (css-grid-1 §12.7.1).
+    /// `gap` is between two of them.
+    pub(super) fn width_for(&self, items: &[(std::ops::Range<usize>, f32)], gap: f32) -> f32 {
+        let weight = |track: &TrackSize| match track {
+            TrackSize::Fraction(weight) | TrackSize::MinMax(_, TrackBreadth::Fraction(weight)) => {
+                Some(*weight)
+            }
+            _ => None,
+        };
+        let count = items.iter().map(|(range, _)| range.end);
+        let count = count.fold(self.0.len(), usize::max);
+        let mut widths = vec![0.0_f32; count];
+        for (range, width) in items.iter().filter(|(range, _)| range.len() == 1) {
+            widths[range.start] = widths[range.start].max(*width);
+        }
+        let mut share = 0.0_f32;
+        for (track, width) in self.0.iter().zip(&mut widths) {
+            match track {
+                TrackSize::Length(px, Unit::Px) => *width = *px,
+                // (It grows to its limit.)
+                TrackSize::MinMax(min, TrackBreadth::Length(px, Unit::Px)) => {
+                    *width = match min {
+                        TrackBreadth::Length(min, Unit::Px) => px.max(*min),
+                        _ => *px,
+                    };
+                }
+                TrackSize::MinMax(TrackBreadth::Length(px, Unit::Px), _) => *width = width.max(*px),
+                _ => {}
+            }
+            if let Some(weight) = weight(track) {
+                // (A flex factor below 1 counts as 1 here.)
+                share = share.max(*width / weight.max(1.0));
+            }
+        }
+        let mut spanning: Vec<_> = items
+            .iter()
+            .filter(|(range, _)| range.len() > 1)
+            .cloned()
+            .collect();
+        let grows = |index: usize| match self.0.get(index) {
+            Some(track) if weight(track).is_some() => None,
+            Some(
+                TrackSize::Length(_, Unit::Px)
+                | TrackSize::MinMax(_, TrackBreadth::Length(_, Unit::Px)),
+            ) => Some(false),
+            _ => Some(true),
+        };
+        room_for_spanning(&mut widths, &mut spanning, gap, |_, width| width, grows);
+        let weight_of = |index: usize| self.0.get(index).and_then(weight);
+        let gaps = |columns: usize| gap * columns.saturating_sub(1) as f32;
+        // One over `fr` columns asks for a larger share where they lack room.
+        for (range, width) in &spanning {
+            let shares: f32 = range.clone().filter_map(weight_of).sum();
+            if shares > 0.0 {
+                let rest = range.clone().filter(|index| weight_of(*index).is_none());
+                let rest: f32 = rest.map(|index| widths[index]).sum();
+                share = share.max((width - rest - gaps(range.len())) / shares.max(1.0));
+            }
+        }
+        // (A share of less than 1 leaves its column no less than it needs.)
+        let widths = widths.iter().enumerate().map(|(index, width)| {
+            weight_of(index).map_or(*width, |weight| width.max(share * weight))
+        });
+        widths.sum::<f32>() + gaps(count)
+    }
+}
+
+/// `grid-auto-flow: column` of a grid with one row: nothing says of more, and
+/// no item says where it goes.
+fn flows_by_column(container: &StyledNode) -> bool {
+    says_column_flow(container)
+        && is_auto(container, "grid-template-rows")
+        // (Not supported: columns of another width would be squeezed.)
+        && is_auto(container, "grid-auto-columns")
+        && container.children.iter().all(is_placed_by_flow)
+}
+
+fn says_column_flow(container: &StyledNode) -> bool {
+    matches!(container.value("grid-auto-flow"), Some(Value::Keyword(flow)) if flow.contains("column"))
+}
+
+/// Whether nothing on `item` says where in its grid it goes.
+fn is_placed_by_flow(item: &StyledNode) -> bool {
+    ["grid-column", "grid-row", "grid-area"]
+        .iter()
+        .all(|name| is_auto(item, name))
+}
+
+fn is_auto(node: &StyledNode, name: &str) -> bool {
+    match node.value(name) {
+        None => true,
+        Some(Value::Keyword(keyword)) => keyword == "auto" || keyword == "none",
+        Some(_) => false,
+    }
 }
 
 /// `grid-template-columns`, widened to the column count
@@ -670,6 +1321,16 @@ fn effective_column_tracks(container: &StyledNode, available: f32, gap: f32) -> 
         Some(Value::TemplateAreas(rows)) => rows.iter().map(Vec::len).max().unwrap_or(0),
         _ => 0,
     };
+    if tracks.is_empty() && area_columns == 0 && flows_by_column(container) {
+        // Each item in the one row has a column of its own.
+        let items = container.children.iter().filter(|child| {
+            !is_display_none(child) && !is_out_of_flow(child) && !is_layout_whitespace_text(child)
+        });
+        let count = items.count().min(MAX_GRID_LINES);
+        tracks.resize(count, TrackSize::Auto);
+        axis.collapsible.resize(count, false);
+        return axis;
+    }
     let filler = if tracks.is_empty() {
         TrackSize::Fraction(1.0)
     } else {
@@ -986,6 +1647,15 @@ fn sizes_to_content(track: &TrackSize) -> bool {
     }
 }
 
+/// Whether the content of a column makes it only as wide as its longest word:
+/// `min-content`, also as the maximum of a `minmax()`.
+fn fits_min_content(track: &TrackSize) -> bool {
+    matches!(
+        track,
+        TrackSize::MinContent | TrackSize::MinMax(_, TrackBreadth::MinContent)
+    )
+}
+
 /// A flexible track's `fr` weight (`1fr`, `minmax(<min>, 2fr)`), `None`
 /// for any other track.
 fn flex_weight(track: &TrackSize) -> Option<f32> {
@@ -1090,7 +1760,7 @@ fn plan(track: TrackSize, natural: f32, base: Option<f32>, calcs: &[Calc]) -> Pl
     };
     let (min, max) = match track {
         TrackSize::MinMax(min, max) => (min, max),
-        // A plain `fr` keeps the toy's 0 floor (spec: `minmax(auto, 1fr)`).
+        // A plain `fr` row keeps the toy's 0 floor (spec: `minmax(auto, 1fr)`).
         TrackSize::Fraction(w) => (
             TrackBreadth::Length(0.0, Unit::Px),
             TrackBreadth::Fraction(w),

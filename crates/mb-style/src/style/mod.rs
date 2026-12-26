@@ -3,6 +3,7 @@ mod counters;
 mod defaults;
 mod effects;
 mod presentational;
+mod property_map;
 mod restyle;
 mod shadow;
 mod svg;
@@ -33,7 +34,7 @@ use crate::{
     dom_select::MatchingState,
 };
 
-pub type PropertyMap = BTreeMap<String, Value>;
+pub use property_map::PropertyMap;
 
 // Mirrors a real browser's user-agent default for fonts. Used as the baseline whenever
 // no font-size is in scope (root with no font-size declaration, em/rem on the root, etc.).
@@ -130,6 +131,7 @@ pub struct GeneratedText {
 }
 
 impl StyledNode {
+    #[cfg_attr(not(debug_assertions), inline(always))]
     pub fn value(&self, name: &str) -> Option<&Value> {
         self.specified_values.get(name)
     }
@@ -1207,6 +1209,9 @@ pub(super) const INHERITED_PROPERTIES: &[&str] = &[
     // child of an element — without inheritance the text wouldn't see
     // `<pre>`'s `white-space: pre` declaration.
     "white-space",
+    // Layout asks a text whether its words may break.
+    "overflow-wrap",
+    "word-break",
     // Without it, the UA defaults that put `<pre>` / `<code>` / `<kbd>` /
     // `<samp>` / `<tt>` into a monospace family would never reach the text
     // child the renderer actually shapes.

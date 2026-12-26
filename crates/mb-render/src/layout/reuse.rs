@@ -319,6 +319,19 @@ pub(super) fn moves_exactly(root: &LayoutBox, dx: f32, dy: f32) -> bool {
     true
 }
 
+/// Whether nothing was taken out of `root` yet ([`take`] leaves an empty
+/// anonymous box).
+fn is_whole(root: &LayoutBox) -> bool {
+    let mut stack = vec![root];
+    while let Some(b) = stack.pop() {
+        if matches!(b.box_type, super::BoxType::AnonymousBlock) && b.children.is_empty() {
+            return false;
+        }
+        stack.extend(b.children.iter());
+    }
+    true
+}
+
 impl Record {
     fn same_layout(&self, other: &Record) -> bool {
         let rel = |r: &Record| {
@@ -490,6 +503,11 @@ pub(super) fn take(
         // its children (`saturate_layout`): moving it would not undo that
         // (Codex review on PR #45).
         if !super::far_from_the_coordinate_limit(slot, dx, dy) {
+            return None;
+        }
+        // A box laid out at two widths this frame may have lost a child to
+        // the first of the two.
+        if !is_whole(slot) {
             return None;
         }
         let mut taken = std::mem::replace(

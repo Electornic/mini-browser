@@ -459,6 +459,15 @@ pub(super) fn default_values(document: &Document, node_id: NodeId) -> PropertyMa
         _ => {}
     }
 
+    // An option longer than the control ends at its edge.
+    if element.tag_name == "select" {
+        values.insert("overflow-x".into(), Value::Keyword("clip".into()));
+    }
+    // What is typed stays in its box.
+    if element.tag_name == "textarea" || crate::dom_select::content_editable(element) == Some(true)
+    {
+        values.insert("overflow-wrap".into(), Value::Keyword("break-word".into()));
+    }
     if is_hidden_by_ua(element, document.is_popover_open(node_id)) {
         values.insert("display".into(), Value::Keyword("none".into()));
     }

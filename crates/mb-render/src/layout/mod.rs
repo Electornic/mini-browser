@@ -21,6 +21,7 @@ pub use images::with_natural_image_sizes;
 mod inline;
 mod line_clamp;
 mod line_flow;
+mod min_content;
 mod properties;
 pub mod reuse;
 mod table;
@@ -36,7 +37,7 @@ pub(super) use properties::{
     has_height_limits, has_percent, has_width_limits, in_intrinsic_probe, is_auto, is_display_none,
     is_float_left, is_float_right, is_layout_whitespace_text, is_out_of_flow, length_like,
     length_value, ratio_content_height, ratio_content_width, ratio_used_height,
-    shift_layout_subtree, with_containing_block_height, with_intrinsic_probe,
+    shift_layout_subtree, with_containing_block_height, with_intrinsic_probe, words_may_break,
 };
 use table::is_table_container;
 
@@ -45,7 +46,9 @@ pub use clip::{
     StickyBox, compute_clips, compute_clips_and_scrolls,
 };
 pub use inline::inline_line_height_px as line_height_px;
+pub(crate) use inline::is_splittable_inline;
 pub(crate) use inline::{inline_line_height_px, text_line_count, text_never_wraps};
+pub(crate) use min_content::has_all_its_px_width;
 
 pub(crate) use properties::{font_families, relative_offset};
 
@@ -466,6 +469,10 @@ pub fn collapsed_text(node: &StyledNode, raw: &str) -> String {
 /// finite (the taffy bridge's max-content proxy is the same).
 pub(super) const MAX_CONTENT_WIDTH: f32 = 1.0e6;
 
+/// What the bridge rounds the widths up to that taffy makes a grid's columns
+/// of: a column may be this much wider than what it holds.
+const GRID_STEP: f32 = 1.0 / 64.0;
+
 /// `width` is `max-content` or `fit-content` on a box the legacy path
 /// sizes by them (`block::content_keyword_width`): not a replaced element,
 /// a grid or a table, whose intrinsic widths the generic measure doesn't
@@ -512,14 +519,26 @@ pub(super) fn intrinsic_width(node: &StyledNode) -> Option<f32> {
             // Only a px height here: this is also read while the taffy
             // tree is built, before the parent's height is the containing
             // block's — a percentage then resolves against the wrong one.
-            if attribute_length(element, "width").is_none()
+            // A width in CSS, here a percentage most of the time, overrides
+            // the attribute.
+            let says_width = !matches!(node.value("width"), None | Some(Value::Keyword(_)));
+            let attribute = attribute_length(element, "width");
+            let own = attribute.filter(|_| !says_width);
+            if own.is_none()
                 && length_like(node, "height").is_some_and(|height| !height.has_percent())
                 && let Some(width) = ratio_content_width(node, 0.0)
             {
                 return Some(width);
             }
-            let width = attribute_length(element, "width")
+            let from_height = || {
+                let height = attribute_length(element, "height")?;
+                node.value("height").is_none().then_some(())?;
+                Some(height * aspect_ratio(node)?)
+            };
+            let width = own
+                .or_else(from_height)
                 .or_else(|| images::natural_size(node).map(|(width, _)| width))
+                .or(attribute.filter(|width| *width > 0.0))
                 .unwrap_or(200.0);
             Some(transfer_height_limits(node, width))
         }
@@ -581,8 +600,8 @@ pub(super) fn intrinsic_height(node: &StyledNode) -> f32 {
         // Comments never reach the styled tree (style_tree_inner skips them).
         NodeType::Comment(_) | NodeType::DocumentFragment => 0.0,
         // Bare text in a flex or grid container: its glyph row, or its line
-        // when that is lower. Not the whole line, let alone all of them: what
-        // stands in the way is in docs/gotchas/layout.md.
+        // when that is lower. Not the whole line: what stands in the way is in
+        // docs/gotchas/layout.md. (Several rows: `intrinsic_height_at`.)
         NodeType::Text(_) => crate::render::raster::glyph_row(inline::inline_font_size(node))
             .min(inline_line_height_px(node)),
         // Images also get a default height so the renderer has an area to paint into.
