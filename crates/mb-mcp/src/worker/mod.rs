@@ -257,7 +257,7 @@ pub struct Worker {
     paused: bool,
     // The person is in a tab of their own (`follow_tabs`): the same.
     away: bool,
-    steps: u64,
+    picture: Picture,
     // A window paints the cards: one that isn't painted yet takes no press.
     windowed: bool,
     held: Option<Held>,
@@ -408,7 +408,7 @@ impl Worker {
             ids_shown: None,
             paused: false,
             away: false,
-            steps: 0,
+            picture: Picture::default(),
             windowed: false,
             held: None,
             crashed: false,
@@ -458,7 +458,7 @@ impl Worker {
         }
     }
 
-    pub fn document(&self) -> u64 {
+    fn document(&self) -> u64 {
         self.browser.state().document_generation()
     }
 
@@ -658,10 +658,9 @@ impl Worker {
         back
     }
 
-    /// How often the page was at work for a call. Another number than before:
-    /// it may not be what the person saw then.
-    pub fn steps(&self) -> u64 {
-        self.steps
+    /// Since when the agent's page is as it is, as far as calls go.
+    pub fn picture(&self) -> Picture {
+        self.picture
     }
 
     /// The person is in a tab of their own in this very frame.
@@ -998,7 +997,7 @@ impl Worker {
         let windowed = self.windowed;
         self.parked.as_mut().is_none_or(|parked| {
             parked.painted.get_or_insert_with(std::time::Instant::now);
-            parked.takes_presses(windowed)
+            parked.takes_presses(windowed, std::time::Instant::now())
         })
     }
 
@@ -1006,8 +1005,16 @@ impl Worker {
     /// approved action may bring one more question (`follow_up`): the call
     /// stays parked for that one.
     pub fn answer(&mut self, answer: Answer) {
+        self.answer_from(answer, std::time::Instant::now());
+    }
+
+    /// The same for a press that `came` earlier (`WindowInput::came`): one
+    /// that waited its turn is no answer to a card that came up meanwhile.
+    pub fn answer_from(&mut self, answer: Answer, came: std::time::Instant) {
         let windowed = self.windowed;
-        let parked = self.parked.take_if(|parked| parked.takes_presses(windowed));
+        let parked = self
+            .parked
+            .take_if(|parked| parked.takes_presses(windowed, came));
         let Some(mut parked) = parked else {
             return;
         };
@@ -1258,7 +1265,7 @@ impl Worker {
         let ready = self
             .parked
             .as_ref()
-            .filter(|p| !p.takes_presses(self.windowed))
+            .filter(|p| !p.takes_presses(self.windowed, std::time::Instant::now()))
             .and_then(Parked::ready_at);
         parked
             .into_iter()
@@ -1427,9 +1434,13 @@ impl Worker {
         request: &Request,
         op: impl FnOnce(&mut AgentBrowser) -> Result<T, ToolError>,
     ) -> Result<T, ToolError> {
-        self.steps += 1;
+        let document = self.document();
         match catch_unwind(AssertUnwindSafe(|| op(&mut self.browser))) {
-            Ok(result) => result,
+            Ok(result) => {
+                let moved = self.document() != document;
+                self.picture.note(moved, MeantFor::of(request).acts());
+                result
+            }
             Err(_) => {
                 let last_url = self
                     .browser
@@ -1444,6 +1455,7 @@ impl Worker {
                         let _ = browser.navigate(&url);
                     }
                 });
+                self.picture.note(true, true);
                 self.parked = None;
                 // The new browser remembers no refusals: nothing to forget.
                 self.refusal = None;
@@ -1518,7 +1530,32 @@ enum MeantFor {
     Anything,
 }
 
+/// When a call last did something on the agent's page, and when one last brought
+/// another document: what the person pressed before was for what they saw then.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Picture {
+    pub acted: Option<std::time::Instant>,
+    pub moved: Option<std::time::Instant>,
+}
+
+impl Picture {
+    fn note(&mut self, moved: bool, acted: bool) {
+        let now = Some(std::time::Instant::now());
+        if moved || acted {
+            self.acted = now;
+        }
+        if moved {
+            self.moved = now;
+        }
+    }
+}
+
 impl MeantFor {
+    /// The call does something to the page there.
+    fn acts(self) -> bool {
+        !matches!(self, Self::Anything)
+    }
+
     fn of(request: &Request) -> Self {
         match request {
             Request::Press { .. }
@@ -1619,9 +1656,9 @@ impl Parked {
     // Not before it is painted, either: the press was for what was there
     // before. (Without a window no card is painted, and only one that follows
     // another has something before it.)
-    fn takes_presses(&self, windowed: bool) -> bool {
+    fn takes_presses(&self, windowed: bool, came: std::time::Instant) -> bool {
         match self.ready_at() {
-            Some(at) => at <= std::time::Instant::now(),
+            Some(at) => at <= came,
             None => !windowed && !self.is_follow_up(),
         }
     }

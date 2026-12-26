@@ -79,9 +79,8 @@ pub fn run(options: Options, jobs: Receiver<Job>, wake_slot: WakeSlot) {
     // Where the buttons of a question are, or were and since when not.
     let mut card: Option<Rect> = None;
     let mut gone_card: Option<(Rect, Instant)> = None;
-    // When a frame last had the agent's page at work, and whether that brought
-    // another document (`let_go_early`).
-    let mut worked: Option<(Instant, bool)> = None;
+    // The person at the agent's page (`Person`).
+    let mut person = Person::default();
     // The parked-call deadline a wake-up is already scheduled for.
     let mut wake_scheduled: Option<std::time::Instant> = None;
     // The next REC-clock second a wake-up is scheduled for.
@@ -94,6 +93,8 @@ pub fn run(options: Options, jobs: Receiver<Job>, wake_slot: WakeSlot) {
         "mini-browser — agent view",
         width,
         height,
+        // (The agent may read stderr.)
+        false,
         |frame, input, wake| {
             let mut worker = shared.borrow_mut();
             let (window_width, window_height) = (frame.width, frame.height);
@@ -111,7 +112,6 @@ pub fn run(options: Options, jobs: Receiver<Job>, wake_slot: WakeSlot) {
             let (page_width, _) = overlay::layout(window_width);
             let page_height = window_height.saturating_sub(CHROME_HEIGHT as usize);
             worker.browser().set_viewport(page_width, page_height);
-            let before = (worker.steps(), worker.document());
 
             // 1. The person's answer to a question card, if they clicked one.
             //    Clicks in the panel never reach the page.
@@ -228,7 +228,9 @@ pub fn run(options: Options, jobs: Receiver<Job>, wake_slot: WakeSlot) {
             if !consumed && let Some(click) = route_panel_input(&owned, &buttons, input) {
                 if let Some(action) = click.filter(|_| !meant_for_card) {
                     match action {
-                        overlay::PanelAction::Answer(answer) => worker.answer(answer),
+                        overlay::PanelAction::Answer(answer) => {
+                            worker.answer_from(answer, came(input));
+                        }
                         overlay::PanelAction::Window(overlay::WindowAction::ToggleSheet) => {
                             sheet.open = !sheet.open;
                         }
@@ -260,15 +262,21 @@ pub fn run(options: Options, jobs: Receiver<Job>, wake_slot: WakeSlot) {
 
             // The tabs: a click in the strip, a shortcut. Then the page in front.
             let routed_tabs = worker.browser().route(&mut page_input);
-            let recent = worked.filter(|(at, _)| at.elapsed() < CARD_GHOST);
-            if let Some((_, moved)) = recent.filter(|_| !worker.away_now()) {
-                let_go_early(&mut page_input, moved);
+            // What the person does to the page they see comes first: no call
+            // takes it away from under their hand.
+            let first = person.goes_first(&page_input, !worker.away_now());
+            if first {
+                worker.after_frame();
+            } else {
+                worker.follow_tabs();
             }
-            worker.follow_tabs();
 
             // 2. Agent jobs. Each runs to completion (action + settle), or
             //    parks if it needs the person, before the frame is painted.
             loop {
+                if first {
+                    break;
+                }
                 match jobs.try_recv() {
                     Ok(job) => worker.submit(job),
                     Err(TryRecvError::Empty) => break,
@@ -283,6 +291,14 @@ pub fn run(options: Options, jobs: Receiver<Job>, wake_slot: WakeSlot) {
                 // "종료·오류 처리"). Nothing else needs flushing.
                 eprintln!("[mb-mcp] client disconnected; closing the window");
                 std::process::exit(0);
+            }
+
+            if !worker.away_now() {
+                let in_address_bar = worker.browser().state().address_bar_focused;
+                let picture = worker.picture();
+                if person.let_go_early(&mut page_input, picture, in_address_bar) {
+                    frame.restart_ime();
+                }
             }
 
             // 3. The page as the person drives it, with what the agent sees
@@ -354,11 +370,6 @@ pub fn run(options: Options, jobs: Receiver<Job>, wake_slot: WakeSlot) {
             let settled = asked != worker.waiting().is_some();
             // Nobody may touch the window while a call is parked: make sure
             // a frame runs when it is due its `still_waiting` reply.
-            if worker.steps() != before.0 {
-                let moved = worker.document() != before.1;
-                let also = recent.is_some_and(|(_, moved)| moved);
-                worked = Some((Instant::now(), moved || also));
-            }
             if let Some(deadline) = worker.park_deadline()
                 && wake_scheduled != Some(deadline)
             {
@@ -400,7 +411,9 @@ pub fn run(options: Options, jobs: Receiver<Job>, wake_slot: WakeSlot) {
                 closed.into_iter().for_each(discard);
                 behind.borrow_mut().browser().run_behind();
             });
-            next.min((back || settled || was_waiting || worker.page_wait().is_some()).into())
+            next.min(
+                (back || first || settled || was_waiting || worker.page_wait().is_some()).into(),
+            )
         },
     );
     if let Err(error) = result {
@@ -730,28 +743,102 @@ fn route_viewer_input(painted: Option<&ViewerPainted>, input: &WindowInput) -> V
     ViewerInput { click, scroll }
 }
 
-/// While a call ran the window stood still. What the person pressed then was on
-/// a page that may be gone (`moved`: it is), and must not go to what is there
-/// now: it would be a press of theirs, which nothing asks about.
-fn let_go_early(input: &mut WindowInput, moved: bool) {
-    if !input.before_shown {
-        return;
+fn came(input: &WindowInput) -> Instant {
+    input.came.unwrap_or_else(Instant::now)
+}
+
+/// How long calls wait for a person who doesn't stop pressing keys.
+const PERSON_FIRST: Duration = Duration::from_secs(1);
+
+/// The person at the agent's page. While a call runs the window stands still:
+/// what they press then is for the page as they see it, and must not go to what
+/// the call brings there. It would be a press of theirs, which nothing asks
+/// about.
+#[derive(Default)]
+struct Person {
+    held: bool,
+    /// Since when they have been going first.
+    first: Option<Instant>,
+    /// Their last press on the page was let go. What they type is for where
+    /// that would have put them.
+    nowhere: bool,
+}
+
+impl Person {
+    /// Whether `input` does something to the page (`here`: the agent's): it
+    /// gets this frame, and the agent's calls the next.
+    fn goes_first(&mut self, input: &WindowInput, here: bool) -> bool {
+        let held = std::mem::replace(&mut self.held, input.left_mouse_held);
+        let button = input.left_mouse_pressed || input.middle_clicked || held != self.held;
+        if !here || !(button || has_keys(input)) {
+            self.first = None;
+            return false;
+        }
+        self.first.get_or_insert_with(Instant::now).elapsed() < PERSON_FIRST
     }
-    input.left_mouse_pressed = false;
-    input.left_mouse_held = false;
-    input.middle_clicked = false;
-    if moved {
-        input.enter_pressed = false;
-        input.backspace_pressed = false;
+
+    /// Take out of `input` what came before the page was as it is. True: an
+    /// input method was at it.
+    fn let_go_early(
+        &mut self,
+        input: &mut WindowInput,
+        picture: worker::Picture,
+        in_address_bar: bool,
+    ) -> bool {
+        let early = |since: Option<Instant>| since.is_some_and(|since| came(input) < since);
+        let (acted, moved) = (early(picture.acted), early(picture.moved));
+        let on_page = input
+            .mouse_position
+            .is_some_and(|(_, y)| y >= CHROME_HEIGHT);
+        if input.left_mouse_pressed || input.middle_clicked {
+            self.nowhere = on_page && acted;
+            if self.nowhere {
+                input.left_mouse_pressed = false;
+                input.left_mouse_held = false;
+                input.middle_clicked = false;
+            }
+        }
+        if input.focus_address_bar {
+            self.nowhere = false;
+        } else if moved && !in_address_bar && has_keys(input) {
+            self.nowhere = true;
+        }
+        if !self.nowhere {
+            return false;
+        }
+        let composing = !input.ime.is_empty();
         input.typed.clear();
+        input.ime.clear();
+        for key in keys(input) {
+            *key = false;
+        }
+        composing
     }
+}
+
+/// The keys that do something to the page or where the text goes in it.
+fn keys(input: &mut WindowInput) -> [&mut bool; 7] {
+    [
+        &mut input.enter_pressed,
+        &mut input.backspace_pressed,
+        &mut input.tab_pressed,
+        &mut input.move_up,
+        &mut input.move_down,
+        &mut input.back_pressed,
+        &mut input.forward_pressed,
+    ]
+}
+
+fn has_keys(input: &WindowInput) -> bool {
+    let text = !input.typed.is_empty() || !input.ime.is_empty();
+    text || keys(&mut input.clone()).into_iter().any(|key| *key)
 }
 
 /// A press where the buttons of a question were until just now.
 fn meant_for_card(gone_card: Option<(Rect, Instant)>, input: &WindowInput) -> bool {
     let press = input.mouse_position.filter(|_| input.left_mouse_pressed);
     gone_card.is_some_and(|(rect, gone)| {
-        gone.elapsed() < CARD_GHOST && press.is_some_and(|at| contains(&rect, at))
+        came(input) < gone + CARD_GHOST && press.is_some_and(|at| contains(&rect, at))
     })
 }
 
@@ -1673,32 +1760,96 @@ mod tests {
         assert_eq!(viewer.shown, Some(navigated));
     }
 
+    fn on_page(press: bool, came: Instant) -> WindowInput {
+        WindowInput {
+            left_mouse_pressed: press,
+            left_mouse_held: press,
+            mouse_position: Some((10.0, CHROME_HEIGHT + 10.0)),
+            came: Some(came),
+            ..WindowInput::default()
+        }
+    }
+
     #[test]
     fn what_was_pressed_on_the_page_before_does_not_go_to_the_next() {
-        let pressed = WindowInput {
-            left_mouse_pressed: true,
-            left_mouse_held: true,
-            middle_clicked: true,
-            enter_pressed: true,
+        let now = Instant::now();
+        let before = now - Duration::from_secs(3);
+        let typed = |came| WindowInput {
             typed: "a".into(),
+            enter_pressed: true,
             scroll_y: 1.0,
-            ..WindowInput::default()
+            ..on_page(false, came)
         };
-        let after = |before_shown, moved| {
-            let mut input = WindowInput {
-                before_shown,
-                ..pressed.clone()
+        // (pressed, typed) of what is left.
+        let left = |person: &mut Person, mut input: WindowInput, moved: bool, bar: bool| {
+            let picture = worker::Picture {
+                acted: Some(now),
+                moved: moved.then_some(now),
             };
-            let_go_early(&mut input, moved);
-            assert_eq!(input.scroll_y, 1.0);
-            let click = input.left_mouse_pressed || input.left_mouse_held || input.middle_clicked;
-            (click, input.enter_pressed || !input.typed.is_empty())
+            person.let_go_early(&mut input, picture, bar);
+            (input.left_mouse_pressed, has_keys(&input))
         };
-        // Pressed with the page in view; else no click is for what is there
-        // now, and no key if that is another page.
-        assert_eq!(after(false, true), (true, true));
-        assert_eq!(after(true, false), (false, true));
-        assert_eq!(after(true, true), (false, false));
+        // The page is the same: a click is let go, however long it waited, and
+        // what is typed after it, until one that counts.
+        let mut person = Person::default();
+        let mut go = |input| left(&mut person, input, false, false);
+        assert_eq!(go(typed(before)), (false, true));
+        assert_eq!(go(on_page(true, before)), (false, false));
+        assert_eq!(go(typed(before)), (false, false));
+        assert_eq!(go(typed(now)), (false, false));
+        assert_eq!(go(on_page(true, now)), (true, false));
+        assert_eq!(go(typed(now)), (false, true));
+        // The address bar is where it was.
+        let toolbar = WindowInput {
+            mouse_position: Some((300.0, CHROME_HEIGHT - 10.0)),
+            ..on_page(true, before)
+        };
+        assert_eq!(go(on_page(true, before)), (false, false));
+        assert_eq!(go(toolbar), (true, false));
+        assert_eq!(go(typed(before)), (false, true));
+        // Another page: the keys were for the one before, but in the address
+        // bar.
+        assert_eq!(
+            left(&mut Person::default(), typed(before), true, true),
+            (false, true)
+        );
+        let mut person = Person::default();
+        assert_eq!(
+            left(&mut person, typed(before), true, false),
+            (false, false)
+        );
+        assert_eq!(left(&mut person, typed(now), true, false), (false, false));
+        // Korean the same.
+        let mut korean = WindowInput {
+            ime: vec![mb_page::input::ImeEvent::Commit("한".into())],
+            ..on_page(false, before)
+        };
+        let picture = worker::Picture {
+            acted: Some(now),
+            moved: Some(now),
+        };
+        assert!(Person::default().let_go_early(&mut korean, picture, false));
+        assert!(korean.ime.is_empty());
+    }
+
+    #[test]
+    fn the_persons_press_comes_before_a_call() {
+        let mut person = Person::default();
+        let now = Instant::now();
+        let held = WindowInput {
+            left_mouse_pressed: false,
+            ..on_page(true, now)
+        };
+        assert!(person.goes_first(&on_page(true, now), true));
+        // (Not for as long as it is held.)
+        assert!(!person.goes_first(&held, true));
+        assert!(person.goes_first(&on_page(false, now), true));
+        assert!(!person.goes_first(&on_page(false, now), true));
+        // In a tab of theirs nothing waits for it; and nobody types for ever.
+        assert!(!person.goes_first(&on_page(true, now), false));
+        assert!(person.goes_first(&on_page(false, now), true));
+        person.first = Some(now - PERSON_FIRST);
+        assert!(!person.goes_first(&on_page(true, now), true));
     }
 
     #[test]

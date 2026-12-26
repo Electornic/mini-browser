@@ -24,10 +24,14 @@ thread_local! {
     static HIDE_DETAILS: Cell<bool> = const { Cell::new(false) };
 }
 
-/// Leave the details of [`time_block_detail`] out on this thread (they can
-/// quote the page), or not. What it was before.
+/// Leave the details out on this thread (they can quote the page: a script's
+/// address, an element's id), or not. What it was before.
 pub fn hide_details(hide: bool) -> bool {
     HIDE_DETAILS.replace(hide)
+}
+
+pub fn details_hidden() -> bool {
+    HIDE_DETAILS.get()
 }
 
 /// Run `f` and, when profiling is enabled, print a `[mb-profile] <label>: X.XXms`
@@ -67,7 +71,7 @@ pub fn time_block_detail<R>(
         "[mb-profile] {}: {:.2}ms {}",
         label,
         elapsed.as_secs_f64() * 1000.0,
-        if HIDE_DETAILS.get() {
+        if details_hidden() {
             String::new()
         } else {
             detail()

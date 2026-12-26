@@ -610,45 +610,31 @@ pub fn run<F>(
 where
     F: FnMut(&mut Frame<'_>, &WindowInput, &WakeHandle) -> NextFrame,
 {
-    run_with(title, initial_width, initial_height, true, build_scene)
-}
-
-/// `run`, choosing what Escape does: `escape_quits` closes the window (the
-/// shell); otherwise it arrives as `WindowInput::escape_pressed` — for an
-/// embedder whose window holds a session (mb-mcp's observation window
-/// closes its own dialogs with it, and an Escape must not end the agent's
-/// browser).
-pub fn run_with<F>(
-    title: &str,
-    initial_width: usize,
-    initial_height: usize,
-    escape_quits: bool,
-    build_scene: F,
-) -> Result<()>
-where
-    F: FnMut(&mut Frame<'_>, &WindowInput, &WakeHandle) -> NextFrame,
-{
-    let tabs = false;
+    let (escape_quits, tabs, own_stderr) = (true, false, true);
     open_window(
         title,
         initial_width,
         initial_height,
         escape_quits,
         tabs,
+        own_stderr,
         build_scene,
     )
 }
 
-/// `run_with` for a window with tabs: Escape is the page's, the tab
+/// `run` for a window with tabs: Escape is the page's, the tab
 /// shortcuts come as `WindowInput::tab_key`, and input that arrives while a
 /// slow frame is drawn keeps its order (`PendingInput::split_frame`) — also
 /// a click that began and ended in it. (What comes up in that frame, right
 /// where the person clicked, gets the click, unless the window sees to it:
-/// `WindowInput::before_shown`.) The other windows let such a click go.
+/// `WindowInput::came`.) The other windows let such a click go.
+/// `own_stderr`: only the person at the window reads it, so that `MB_IME_TRACE`
+/// may print what they type.
 pub fn run_tabs<F>(
     title: &str,
     initial_width: usize,
     initial_height: usize,
+    own_stderr: bool,
     build_scene: F,
 ) -> Result<()>
 where
@@ -660,6 +646,7 @@ where
         initial_height,
         false,
         true,
+        own_stderr,
         build_scene,
     )
 }
@@ -670,6 +657,7 @@ fn open_window<F>(
     initial_height: usize,
     escape_quits: bool,
     tabs: bool,
+    own_stderr: bool,
     build_scene: F,
 ) -> Result<()>
 where
@@ -695,6 +683,7 @@ where
     );
     app.escape_quits = escape_quits;
     app.pending.ordered = tabs;
+    app.ime_trace = own_stderr && std::env::var_os("MB_IME_TRACE").is_some();
     event_loop.run_app(&mut app).context("run event loop")?;
     if let Some(err) = app.error.take() {
         return Err(err);
@@ -741,9 +730,9 @@ where
 /// How far the pointer may move in a click of the middle button (CSS px).
 const MIDDLE_SLOP: f32 = 5.0;
 
-/// A frame that takes longer keeps input waiting. The system hands that over
-/// within as long after it (nobody presses what they see come up sooner).
-const SLOW_FRAME: Duration = Duration::from_millis(100);
+/// What came while a frame was drawn is handed over within this long after it.
+/// (Nobody presses sooner what they see come up.)
+const HANDED_OVER: Duration = Duration::from_millis(100);
 
 #[derive(Default)]
 struct PendingInput {
@@ -780,10 +769,11 @@ struct PendingInput {
     /// Input that came before all this and has a frame of its own
     /// (`split_frame`).
     earlier: VecDeque<WindowInput>,
-    /// What comes until then came while a slow frame was drawn.
-    late_until: Option<Instant>,
-    /// Some of this did (`WindowInput::before_shown`).
-    before_shown: bool,
+    /// What comes until the first came after the second, when the last frame
+    /// began.
+    late: Option<(Instant, Instant)>,
+    /// `WindowInput::came`.
+    came: Option<Instant>,
 }
 
 impl PendingInput {
@@ -800,13 +790,15 @@ impl PendingInput {
     /// A frame that began at `started` is on screen now.
     fn frame_shown(&mut self, started: Instant) {
         let now = Instant::now();
-        let slow = now - started >= SLOW_FRAME;
-        self.late_until = slow.then(|| now + SLOW_FRAME);
+        self.late = Some((now + (now - started).min(HANDED_OVER), started));
     }
 
-    /// A press or a key comes, for the picture on screen.
+    /// A press or a key comes.
     fn note_when(&mut self) {
-        self.before_shown |= self.late_until.is_some_and(|until| Instant::now() < until);
+        let now = Instant::now();
+        let late = self.late.filter(|(until, _)| now < *until);
+        self.came
+            .get_or_insert(late.map_or(now, |(_, started)| started));
     }
 
     /// The pointer goes elsewhere or the wheel turns: a press or release no
@@ -908,7 +900,7 @@ impl PendingInput {
             left_mouse_pressed: self.left_held && !last_left_down,
             left_mouse_held: self.left_held,
             tab_pressed: std::mem::take(&mut self.tab_pressed),
-            // Only set when Escape doesn't quit (`run_with`).
+            // Only set when Escape doesn't quit (`run_tabs`).
             escape_pressed: std::mem::take(&mut self.escape_pressed),
             // Everything the window delivers came from the person at it.
             from_agent: false,
@@ -919,7 +911,7 @@ impl PendingInput {
             tab_key: self.tab_key.take(),
             command_held: self.command_held(),
             middle_clicked: std::mem::take(&mut self.middle_clicked),
-            before_shown: std::mem::take(&mut self.before_shown),
+            came: self.came.take(),
         }
     }
 }
@@ -948,7 +940,7 @@ where
             closing: false,
             error: None,
             ime_applied: None,
-            ime_trace: std::env::var_os("MB_IME_TRACE").is_some(),
+            ime_trace: false,
             stale_commit: None,
         }
     }
@@ -1056,6 +1048,7 @@ where
                         eprintln!("[ime] <redacted> (IME not allowed here)");
                     }
                 }
+                self.pending.note_when();
                 match ime {
                     Ime::Enabled => {}
                     Ime::Preedit(text, cursor) => {
@@ -1526,25 +1519,27 @@ mod tests {
     }
 
     #[test]
-    fn a_press_says_whether_it_came_while_a_slow_frame_was_drawn() {
+    fn a_press_says_when_it_came() {
         let mut pending = PendingInput {
             ordered: true,
             ..PendingInput::default()
         };
-        let mut press = |frame_took: Duration| {
-            pending.frame_shown(Instant::now() - frame_took);
-            pending.split_frame(1.0);
-            pending.note_when();
-            pending.left_held = !pending.left_held;
-            // (The next one is pressed later, for all it knows.)
-            pending.late_until = None;
-            pending.split_frame(1.0);
-            pending.note_when();
-            pending.typed.push('a');
-            [(); 2].map(|()| pending.next_input(1.0).before_shown)
-        };
-        assert_eq!(press(SLOW_FRAME), [true, false]);
-        assert_eq!(press(Duration::ZERO), [false, false]);
+        let started = Instant::now() - Duration::from_secs(1);
+        pending.frame_shown(started);
+        pending.note_when();
+        pending.left_held = true;
+        // One pressed for what that frame shows. A key after it, in the same
+        // frame, makes it no younger.
+        pending.late = None;
+        pending.split_frame(1.0);
+        let shown = Instant::now();
+        pending.note_when();
+        pending.left_held = false;
+        pending.note_when();
+        pending.typed.push('a');
+        assert_eq!(pending.next_input(1.0).came, Some(started));
+        assert!(pending.next_input(1.0).came.unwrap() >= shown);
+        assert_eq!(pending.next_input(1.0).came, None);
     }
 
     #[test]

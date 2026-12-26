@@ -979,13 +979,13 @@ fn a_persons_tab_writes_nothing_to_stderr() {
         let name = "worker::tests::tabs::a_persons_tab_writes_nothing_to_stderr";
         let mut run = std::process::Command::new(own);
         run.args(["--exact", name, "--nocapture"]).env(LOUD, "1");
-        run.env("MB_PROFILE", "1");
+        run.env("MB_PROFILE", "1").env("MB_VIEW_MISS", "1");
         let output = run.output().unwrap();
         let said = String::from_utf8_lossy(&output.stderr).into_owned();
         assert!(output.status.success(), "{said}");
         assert!(said.contains("agent-says"), "{said}");
         assert!(said.contains("js::dispatch_event"), "{said}");
-        for word in ["person-says", "/loud", "/gone", "panicked", "aaaa"] {
+        for word in ["person-says", "/loud", "/gone", "panicked", "aaaa", "bbb"] {
             assert!(!said.contains(word), "{word}: {said}");
         }
         return;
@@ -994,7 +994,9 @@ fn a_persons_tab_writes_nothing_to_stderr() {
     let loud = format!(
         "<script>console.log('person-says'); alert('person-says');
             setTimeout(function () {{ throw new Error('person-says'); }}, 0);
-            window.open('/person-says'); fetch('/gone');</script>
+            window.open('/person-says'); fetch('/gone');
+            setInterval(function () {{ document.getElementById('person-says').textContent += 'b'; }}, 10);
+            </script><p id=person-says class=person-says>b</p>
          <script src='/gone.js'></script><script src='/person-says.js'></script><p>{}</p>",
         crashing_text()
     );

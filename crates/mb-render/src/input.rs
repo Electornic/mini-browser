@@ -50,9 +50,10 @@ pub struct WindowInput {
     pub command_held: bool,
     /// The middle button went down and up here.
     pub middle_clicked: bool,
-    /// A press or a key in this came while the frame before was being drawn,
-    /// for long: the person had the picture of an earlier one before them.
-    pub before_shown: bool,
+    /// When the first press or key of this came, or before: from when the
+    /// person had the picture before them that they answered with it. (The
+    /// system hands over what came during a frame only after it.) `None`: now.
+    pub came: Option<std::time::Instant>,
 }
 
 /// The tab shortcuts (docs/tabs.md "열기·닫기·바꾸기").
