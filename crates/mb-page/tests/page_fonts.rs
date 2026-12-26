@@ -9,8 +9,8 @@ use mb_page::input::{TabKey, WindowInput};
 use mb_page::palette::Tone;
 use mb_page::render::{DisplayCommand, rasterize};
 use mb_page::state::{
-    BrowserState, FontFile, HistoryEntry, PageFont, Session, StartOptions, Tabs, install_fonts,
-    shared_font_system, shared_swash_cache, start_state,
+    BrowserState, FontFile, HistoryEntry, PageFont, Session, StartOptions, TabOwner, Tabs,
+    install_fonts, shared_font_system, shared_swash_cache, start_state,
 };
 use mb_render::font_system::hold;
 
@@ -64,6 +64,7 @@ fn page(font_data: Vec<PageFont>) -> HistoryEntry {
         status_color: Tone::Ink,
         content_language: None,
         link_sheets: HashMap::new(),
+        opener_policy: Default::default(),
     }
 }
 
@@ -1358,4 +1359,68 @@ fn a_page_that_goes_behind_measures_with_its_own_fonts() {
     go(&mut tabs, Some(TabKey::Nth(1)));
     go(&mut tabs, Some(TabKey::Nth(2)));
     assert_eq!(read(tabs.front_mut(), "early"), "40,40,40");
+}
+
+#[test]
+fn a_tab_sent_to_a_place_is_measured_with_its_own_fonts() {
+    let _turn = turn();
+    let link =
+        |to: &str| format!("<a href={to} target=help style='display:block;height:100px'>link</a>");
+    let from = format!("<body style='margin:0'>{}{}", link("/b"), link("/b#x"));
+    let text = "\u{fbee5} ".repeat(300);
+    let to = format!(
+        "<html><head><style>@font-face {{ font-family: F; src: url(/f.ttf) }}</style></head>\
+         <body><p style='font:40px F'>{text}</p><p id=x>x</p><div style='height:9000px'></div></body></html>"
+    );
+    let (site, _, _) = serve(vec![
+        ("/", from.into_bytes()),
+        ("/b", to.into_bytes()),
+        ("/f.ttf", file(3)),
+    ]);
+    let open = |url: Option<String>, session: &Session| {
+        let options = StartOptions {
+            progressive: true,
+            system_fonts: true,
+            session: session.clone(),
+            owner: TabOwner::Person,
+            ..StartOptions::default()
+        };
+        start_state(url, options)
+    };
+    let first = open(Some(format!("{site}/")), &Session::default());
+    let mut tabs = Tabs::new(first, move |session| open(None, session));
+    let mut clock = 0;
+    let mut go = |tabs: &mut Tabs, mut input: WindowInput| {
+        clock += 1000;
+        tabs.route(&mut input, 800);
+        tabs.frame((800, 600), clock, &input, &mut |_| {});
+        tabs.run_behind((800, 600));
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    };
+    for _ in 0..20 {
+        go(&mut tabs, WindowInput::default());
+    }
+    let mut press = |tabs: &mut Tabs, y: f32| {
+        for down in [true, false] {
+            let input = WindowInput {
+                mouse_position: Some((20.0, CHROME_HEIGHT + y)),
+                left_mouse_pressed: down,
+                left_mouse_held: down,
+                ..WindowInput::default()
+            };
+            go(tabs, input);
+        }
+        for _ in 0..20 {
+            go(tabs, WindowInput::default());
+        }
+    };
+    press(&mut tabs, 50.0);
+    let mut back = WindowInput {
+        tab_key: Some(TabKey::Nth(1)),
+        ..WindowInput::default()
+    };
+    tabs.route(&mut back, 800);
+    press(&mut tabs, 150.0);
+    let shown = "scrollY > 1000 && document.getElementById('x').getBoundingClientRect().top";
+    assert_eq!(read(tabs.front_mut(), shown), "0");
 }

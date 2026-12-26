@@ -33,10 +33,12 @@ impl BrowserState {
             current_url: self.current_url.clone(),
             status_text: self.status_text.clone(),
             status_color: self.status_color,
+            opener_policy: self.opener_policy,
         }
     }
 
     pub(super) fn restore_entry(&mut self, entry: HistoryEntry) {
+        self.blank = entry.is_blank();
         self.address_input = entry.address_input;
         // Not typed, for a load still on its way.
         if let Some(pending) = &mut self.pending_navigation {
@@ -52,6 +54,7 @@ impl BrowserState {
             self.last_site = Some(left);
         }
         self.content_language = entry.content_language;
+        self.opener_policy = entry.opener_policy;
         // The images too: the new document's `<img>` requests settle
         // against them while its scripts run (`js/images.rs`).
         self.images = entry.images;
@@ -166,6 +169,7 @@ impl BrowserState {
             status_color: crate::palette::Tone::Stop,
             content_language: None,
             link_sheets: HashMap::new(),
+            opener_policy: Default::default(),
         }
     }
 }

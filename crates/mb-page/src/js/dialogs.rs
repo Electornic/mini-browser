@@ -28,16 +28,18 @@ const MAX_BUFFERED: usize = 50;
 pub(super) fn register_dialogs(ctx: &Ctx<'_>, buffer: DialogBuffer) -> Result<()> {
     ctx.globals().set(
         "__mb_dialog_record",
-        Func::from(move |kind: String, message: String| {
-            eprintln!("[dialog.{kind}] {message}");
-            let mut buf = buffer.borrow_mut();
-            if buf.len() >= MAX_BUFFERED {
-                buf.remove(0);
-            }
-            buf.push(DialogRecord { kind, message });
-        }),
+        Func::from(move |kind: String, message: String| record(&buffer, kind, message)),
     )?;
     ctx.eval::<(), _>(DIALOGS_BOOT)
+}
+
+pub(super) fn record(buffer: &DialogBuffer, kind: String, message: String) {
+    eprintln!("[dialog.{kind}] {message}");
+    let mut buf = buffer.borrow_mut();
+    if buf.len() >= MAX_BUFFERED {
+        buf.remove(0);
+    }
+    buf.push(DialogRecord { kind, message });
 }
 
 const DIALOGS_BOOT: &str = include_str!("boot/dialogs_boot.js");

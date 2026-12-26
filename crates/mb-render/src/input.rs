@@ -46,6 +46,10 @@ pub struct WindowInput {
     /// input, which is the then front tab's (`mb-page`'s `Tabs::route`; a
     /// page doesn't read it).
     pub tab_key: Option<TabKey>,
+    /// Cmd (Ctrl but on macOS) is down: a link clicked opens in a tab behind.
+    pub command_held: bool,
+    /// The middle button went down and up here.
+    pub middle_clicked: bool,
 }
 
 /// The tab shortcuts (docs/tabs.md "열기·닫기·바꾸기").

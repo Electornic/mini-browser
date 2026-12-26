@@ -153,6 +153,8 @@ impl BrowserState {
                 .and_then(|point| self.point_in_frame(node, point));
             own.left_mouse_pressed = input.left_mouse_pressed && own.mouse_position.is_some();
             own.left_mouse_held = input.left_mouse_held;
+            own.middle_clicked = input.middle_clicked && own.mouse_position.is_some();
+            own.command_held = input.command_held;
         }
         if self.frame_aim.keys == Some(node) {
             own.typed = input.typed.clone();
