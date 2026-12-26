@@ -70,17 +70,16 @@
         entries[index] = { state: normState(state), url: resolved };
     };
 
-    // What is left of a navigation after popstate: the host (or a promise,
-    // when a script called) does it once the promises of the handlers have
-    // run, so that a view they draw is there.
+    // What is left of a navigation after popstate: the host does it once
+    // the promises of the handlers have run, so that a view they draw is
+    // there. Returns whether there was any.
     var arrival = null;
     function arrive() {
         var run = arrival;
         arrival = null;
         if (run) run();
+        return run !== null;
     }
-    var then = Promise.prototype.then;
-    var done = Promise.resolve();
 
     // Returns whether it moved. Traversing between entries of one address
     // up to the fragment also returns to where the page was scrolled, and
@@ -115,14 +114,9 @@
         globalThis.__mb_dispatch_global('window', 'popstate', { state: entry.state });
         return true;
     }
-    function goAndArrive(delta) {
-        if (!go(delta)) return;
-        var mine = arrival;
-        then.call(done, function () { if (arrival === mine) arrive(); });
-    }
-    history.go = function (delta) { goAndArrive(delta); };
-    history.back = function () { goAndArrive(-1); };
-    history.forward = function () { goAndArrive(1); };
+    history.go = function (delta) { go(delta); };
+    history.back = function () { go(-1); };
+    history.forward = function () { go(1); };
 
     globalThis.history = history;
 

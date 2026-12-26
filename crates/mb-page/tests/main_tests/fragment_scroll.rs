@@ -609,17 +609,20 @@ fn a_scripts_back_returns_after_the_promises_of_popstate() {
     let mut b = frag_page(concat!(
         r##"<div class="far"></div><a id="go" href="#here">Go</a><div class="far"></div>"##,
         r#"<p id="here">T</p><div class="far"></div><script>var log = [];"#,
-        " window.addEventListener('popstate', function () { log.push('pop');",
-        " Promise.resolve().then(function () { log.push('then'); window.scrollTo(0, 0); }); });",
+        " window.addEventListener('popstate', async function () { log.push('pop'); await null; await null;",
+        " await null; log.push('then'); window.scrollTo(0, 0); });",
         " window.addEventListener('hashchange', function () { log.push('hash'); });</script>"
     ));
     b.scroll_offset = 900.0;
     frame(&mut b);
     press_link(&mut b, "go");
-    act_js(&mut b, "log = []; history.back();");
+    act_js(
+        &mut b,
+        "log = []; setTimeout(function () { log.push('timer'); }, 0); history.back();",
+    );
     frame(&mut b);
     assert_eq!(b.scroll_offset, 900.0);
-    assert_eq!(act_js(&mut b, "log.join()"), "\"pop,then,hash\"");
+    assert_eq!(act_js(&mut b, "log.join()"), "\"pop,then,hash,timer\"");
 }
 
 /// `:target` has moved when `hashchange` tells of it, also on the way back.

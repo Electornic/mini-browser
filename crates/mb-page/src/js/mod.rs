@@ -1035,8 +1035,20 @@ impl JsRuntime {
     /// What follows `popstate`: the scroll the entry had (a traversal), then
     /// `hashchange` if the fragment changed.
     pub fn arrive_in_history(&mut self) {
-        self.call_hook("__mb_history_arrive", ());
+        self.arrive_if_due();
         self.drain_pending_jobs();
+    }
+
+    /// Whether anything did.
+    pub(super) fn arrive_if_due(&mut self) -> bool {
+        self.context.with(|ctx| {
+            let hook = ctx
+                .globals()
+                .get::<_, Function<'_>>("__mb_history_arrive")
+                .ok();
+            hook.and_then(|hook| survey_hooks::keep_stop(&ctx, hook.call::<_, bool>(())))
+                .unwrap_or(false)
+        })
     }
 
     /// Keep where the page is scrolled with its history entry, which is

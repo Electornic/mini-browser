@@ -557,10 +557,12 @@ impl JsRuntime {
             if self.microtasks_left.get() {
                 break;
             }
+            // Then where a script's `history.back()` goes, now that the
+            // promises of `popstate` have run.
             // Then finished `fetch()` / XHR requests (round 7 4c) — before
             // timers, so a response and its promise chain come ahead of
             // a timer, as when the request ran inside the call.
-            if self.run_network_tasks() {
+            if self.arrive_if_due() || self.run_network_tasks() {
                 if iterations > 1024 {
                     eprintln!("[jobs] gave up draining after {iterations} iterations");
                     break;
