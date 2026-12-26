@@ -1,4 +1,4 @@
-# WPT reftest expectations — scripts/wpt-reftest.sh update shrink-129 (WPT 74846a081d792ea143b2ec6861b4f4e2abed79ca).
+# WPT reftest expectations — scripts/wpt-reftest.sh update shrink-133 (WPT 74846a081d792ea143b2ec6861b4f4e2abed79ca).
 # path<TAB>status. Regenerate with update, never by hand (docs/wpt-reftest.md).
 css/css-flexbox/abspos/abspos-autopos-htb-ltr.html	PASS
 css/css-flexbox/abspos/abspos-autopos-htb-rtl.html	PASS
@@ -185,7 +185,7 @@ css/css-flexbox/empty-flex-box-and-margin-collapsing.html	PASS
 css/css-flexbox/fieldset-as-item-dynamic.html	PASS
 css/css-flexbox/fieldset-as-item-overflow.html	PASS
 css/css-flexbox/fieldset-baseline-alignment.html	FAIL
-css/css-flexbox/fit-content-item-001.html	FAIL
+css/css-flexbox/fit-content-item-001.html	PASS
 css/css-flexbox/fit-content-item-002.html	PASS
 css/css-flexbox/fit-content-item-003.html	PASS
 css/css-flexbox/fit-content-item-004.html	PASS
@@ -475,8 +475,8 @@ css/css-flexbox/flexbox-flex-basis-content-002a.html	FAIL
 css/css-flexbox/flexbox-flex-basis-content-002b.html	FAIL
 css/css-flexbox/flexbox-flex-basis-content-003a.html	PASS
 css/css-flexbox/flexbox-flex-basis-content-003b.html	PASS
-css/css-flexbox/flexbox-flex-basis-content-004a.html	FAIL
-css/css-flexbox/flexbox-flex-basis-content-004b.html	FAIL
+css/css-flexbox/flexbox-flex-basis-content-004a.html	PASS
+css/css-flexbox/flexbox-flex-basis-content-004b.html	PASS
 css/css-flexbox/flexbox-flex-direction-column-percentage-ignored.html	PASS
 css/css-flexbox/flexbox-flex-direction-column-reverse.htm	PASS
 css/css-flexbox/flexbox-flex-direction-column.htm	PASS
@@ -937,7 +937,7 @@ css/css-flexbox/percentage-heights-008.html	PASS
 css/css-flexbox/percentage-heights-009.html	PASS
 css/css-flexbox/percentage-heights-010.html	PASS
 css/css-flexbox/percentage-heights-014.html	PASS
-css/css-flexbox/percentage-heights-015.html	FAIL
+css/css-flexbox/percentage-heights-015.html	PASS
 css/css-flexbox/percentage-heights-016.html	FAIL
 css/css-flexbox/percentage-heights-017.html	PASS
 css/css-flexbox/percentage-heights-018.html	PASS

@@ -751,6 +751,9 @@ struct NodeBoundary {
     row_item: std::cell::Cell<bool>,
     /// Of one that is as wide as its content says, up to the room it has.
     in_fitted_row: std::cell::Cell<bool>,
+    /// It is an item of a column that isn't stretched: as wide as its content,
+    /// up to the room there is.
+    fits_in_column: std::cell::Cell<bool>,
     /// The px side padding and borders that taffy knows of and adds to its
     /// percentage `width` ([`add_edges_to_percent_width`]); 0 for most.
     edges_beside: std::cell::Cell<f32>,
@@ -807,6 +810,7 @@ impl NodeBoundary {
             flex_item: std::cell::Cell::new(false),
             row_item: std::cell::Cell::new(false),
             in_fitted_row: std::cell::Cell::new(false),
+            fits_in_column: std::cell::Cell::new(false),
             edges_beside: std::cell::Cell::new(0.0),
             in_grid: IN_GRID.get(),
             child_top: std::cell::Cell::new(None),
@@ -823,7 +827,7 @@ impl NodeBoundary {
     /// does one with a percentage `max-width` or `min-width`.
     fn legacy_width(&self, border_box: f32, containing: Option<f32>) -> f32 {
         if let BoundaryContent::Node(node) = &self.content
-            && (has_percent(node, "width") || has_percent_limits(node))
+            && (has_percent(node, "width") || has_percent_limits(node) || self.fits_in_column.get())
             && let Some(containing) = containing.or(self.containing_width.get())
         {
             return containing;
@@ -861,11 +865,12 @@ impl NodeBoundary {
     ) -> LayoutBox {
         if let (Some(known), BoundaryContent::Node(node)) = (known, &self.content)
             && (self.takes_its_width()
+                || self.fits_in_column.get()
                 || self.row_item.get()
                     && (self.is_max_content()
                         || super::min_content::ratio_border_box(node).is_some()))
         {
-            let base = if has_percent_limits(node) {
+            let base = if has_percent_limits(node) || self.fits_in_column.get() {
                 parent_width
             } else {
                 known
@@ -928,6 +933,25 @@ impl NodeBoundary {
     /// containing block, not of the room taffy gives it.
     fn takes_its_width(&self) -> bool {
         self.has_percent_margins() || self.fills(has_percent_limits)
+    }
+
+    /// The border box's width in `room` for an item that
+    /// [fits its content](Self::fits_in_column): taffy asks the leaf, and the
+    /// legacy layout fills the room there is.
+    fn fitted_width(&self, room: f32, containing: Size<Option<f32>>) -> Option<f32> {
+        let BoundaryContent::Node(node) = &self.content else {
+            return None;
+        };
+        if holds_a_player(node) {
+            return Some(room);
+        }
+        let base = containing.width.unwrap_or(room);
+        let edges = ["padding", "border"].map(|name| edge_sizes(node, name, base));
+        let edges = edges.iter().map(|e| e.left + e.right).sum::<f32>();
+        let widest = shrink_to_fit_probe(node, containing.height) + room_for_lines(node);
+        let least = super::min_content::content_min(node);
+        let content = widest.min(room - edges).max(least);
+        Some(super::clamp_width(node, content, base).max(0.0) + edges)
     }
 
     /// A box with no width of its own that is `such`. (A keyword that isn't
@@ -1311,6 +1335,23 @@ fn measure_boundary(
             height: known.height.unwrap_or(size.height),
         };
     }
+    if fits
+        && !boundary.fits_in_column.get()
+        && let AvailableSpace::Definite(room) = avail.width
+    {
+        // (How tall it is taffy asks again once it knows how wide. A player of
+        // a percentage takes the room.)
+        let width = match &boundary.content {
+            BoundaryContent::InlineRun { children, .. } => {
+                children.iter().any(is_or_holds_a_player).then_some(room)
+            }
+            _ if fills_a_block(boundary) => boundary.fitted_width(room, containing),
+            _ => None,
+        };
+        if let Some(width) = width {
+            return Size { width, height: 0.0 };
+        }
+    }
     let _measure_start = std::time::Instant::now();
     let parent_width = match avail.width {
         // taffy gives a leaf the space for its BORDER box — the leaf's own
@@ -1351,6 +1392,9 @@ fn measure_boundary(
             // A border-box width taffy already decided (a flex item it grew or
             // shrank) wins over the leaf's own `width` (compat round 6 3d).
             let known = match avail.width {
+                AvailableSpace::Definite(width) if boundary.fits_in_column.get() => known
+                    .width
+                    .or_else(|| boundary.fitted_width(width, containing)),
                 AvailableSpace::Definite(width) if boundary.takes_its_width() => {
                     Some(known.width.unwrap_or(width))
                 }
@@ -1497,6 +1541,13 @@ fn measure_boundary(
         width,
         height: (outer.height - margin_h).max(0.0),
     }
+}
+
+/// Whether the legacy layout makes the leaf as wide as its container.
+fn fills_a_block(boundary: &NodeBoundary) -> bool {
+    boundary.fills(|leaf| {
+        !super::table::is_table_container(leaf) && !super::block::wants_its_width(leaf)
+    })
 }
 
 /// Whether a px margin makes `node` wider than its container. (Taffy fits a
@@ -2196,13 +2247,17 @@ fn says_a_percent_width_in(column: &StyledNode) -> bool {
     items.any(|item| has_percent(item, "width")) && !holds_a_player(column)
 }
 
+/// Whether there is a `<video>` or the like in `node` that is so much of its
+/// width.
 fn holds_a_player(node: &StyledNode) -> bool {
-    node.children.iter().any(|child| {
-        matches!(&child.node_type, NodeType::Element(element)
-            if matches!(element.tag_name.as_str(), "video" | "object" | "embed"))
-            && has_percent(child, "width")
-            || holds_a_player(child)
-    })
+    node.children.iter().any(is_or_holds_a_player)
+}
+
+fn is_or_holds_a_player(node: &StyledNode) -> bool {
+    matches!(&node.node_type, NodeType::Element(element)
+        if matches!(element.tag_name.as_str(), "video" | "object" | "embed"))
+        && has_percent(node, "width")
+        || holds_a_player(node)
 }
 
 fn has_a_percent_width_in(node: &StyledNode) -> bool {
@@ -2571,7 +2626,19 @@ fn build_taffy_node(
         // its container is as wide as what is in it, CSS Sizing 3 §5.2.1.)
         let field = has_percent(node, "width")
             .then(|| super::min_content::auto_field_width(node))
-            .flatten();
+            .flatten()
+            .or_else(|| {
+                // (So is a player, with its sources in it.)
+                let is_empty = |child: &StyledNode| {
+                    is_layout_whitespace_text(child)
+                        || matches!(child.node_type, NodeType::Element(_))
+                            && child.children.is_empty()
+                };
+                (super::min_content::is_player(node)
+                    && has_percent(node, "width")
+                    && node.children.iter().all(is_empty))
+                .then(|| super::min_content::own_width_of_a_picture(node))
+            });
         if super::inline::is_frame(node) || is_button_input(node) || field.is_some() {
             let natural = Size {
                 width: field.or(intrinsic_width(node)).unwrap_or(0.0),
@@ -2623,6 +2690,9 @@ fn build_taffy_node(
                         boundary.flex_item.set(true);
                         boundary.row_item.set(is_row_flex(node));
                         boundary.in_fitted_row.set(is_fitted);
+                        let fits = super::flex::is_column_flex(node)
+                            && !(is_stretched(node, child) && !super::flex::wraps(node));
+                        boundary.fits_in_column.set(fits && fills_a_block(boundary));
                     }
                     size_grid_of_shares(tree, node, child, id, children_height)?;
                     // Taffy finds the least width of an item by laying out

@@ -115,6 +115,7 @@ pub(super) fn layout_flex_children(
             && column_wrap_size.is_none()
             && matches!(align_self(child, align), AlignItems::Stretch)
             && !has_explicit_cross_size(child, direction)
+            && !has_auto_cross_margin(child, direction)
             && !in_intrinsic_probe();
         boxes.push(if stretch_now {
             layout_grid_item(child, content_x, content_y, content_width)
@@ -231,7 +232,11 @@ pub(super) fn layout_flex_children(
         // Inside our child layout the installed containing-block height
         // is this container's own definite height (step 1p).
         FlexDirection::Column => {
-            containing_block_height().unwrap_or(total_basis + gaps(in_flow.len()))
+            containing_block_height().unwrap_or_else(|| {
+                let needed = total_basis + gaps(in_flow.len());
+                // (Items that start at the end start where it is cut off.)
+                needed.min(clamp_height(container, needed))
+            })
         }
     };
 
@@ -1322,7 +1327,9 @@ pub(super) fn layout_flex_item(
     // shrink-to-fit sizing rather than stretching to fill the parent. The
     // inline-block path already implements exactly that sizing rule, so we
     // reuse it directly.
-    match super::inline::width_beside_its_edges(node, available_width) {
+    let width = super::inline::width_beside_its_edges(node, available_width)
+        .or_else(|| super::inline::width_of_its_longest_word(node, available_width));
+    match width {
         Some(width) => layout_flex_item_at_width(node, x, y, available_width, width),
         None => layout_inline_block_node(node, x, y, available_width),
     }

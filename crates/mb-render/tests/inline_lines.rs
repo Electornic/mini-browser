@@ -5261,21 +5261,127 @@ fn items_are_where_any_alignment_word_says() {
             }
         }
     }
-    // An item that isn't stretched is as wide as its text. (With taffy one that
-    // holds only text fills its column yet.)
-    for word in ["start", "baseline"] {
-        let html = format!(
-            "<div style=\"display: flex; flex-direction: column; width: 200px; align-items: {word}\"><div id=b>Hi</div></div>"
-        );
-        let b = rects(&legacy(&html, ""), "b")[0];
-        assert!(b.width < 50.0, "{html}: {b:?}");
-    }
     // One that is stretched for itself has the width of its column while its
     // own items are laid out.
     let html = "<div style=\"display: flex; flex-direction: column; width: 300px; align-items: start\"><div style=\"display: flex; align-self: stretch; justify-content: space-between\"><i>a</i><div id=b style=\"width: 25px; height: 10px\"></div></div></div>";
     for layout in both_ways(html, "") {
         let b = rects(&layout, "b")[0];
         assert!((b.x - 275.0).abs() < 0.5, "{b:?}");
+    }
+}
+
+/// An item of a column that isn't stretched is as wide as its content, up to
+/// the room there is or its longest word. With taffy a text, a row of buttons
+/// and a block of texts filled the column, so nothing centred them, and an
+/// alignment in them took them to its other side.
+#[test]
+fn an_item_of_a_column_is_as_wide_as_its_content() {
+    let css = "* { margin: 0 } .r { display: flex; gap: 10px } .b { flex: none; width: 40px; height: 10px }";
+    let buttons = "<i class=b></i><i class=b></i>";
+    for (item, width) in [
+        (format!("<div id=t class=r>{buttons}</div>"), 90.0),
+        (
+            format!("<div id=t class=r style=\"justify-content: end\">{buttons}</div>"),
+            90.0,
+        ),
+        (
+            format!("<div id=t class=r style=\"flex-direction: row-reverse\">{buttons}</div>"),
+            90.0,
+        ),
+        (
+            "<div id=t class=r><i class=b></i><i class=b style=\"margin-left: auto\"></i></div>"
+                .to_string(),
+            90.0,
+        ),
+        ("<div id=t><img width=70 height=10></div>".to_string(), 70.0),
+        (
+            "<div id=t><div><div><img width=70 height=10></div></div><p></p></div>".to_string(),
+            70.0,
+        ),
+        (
+            "<div id=t style=\"min-width: 100px\"><img width=70 height=10></div>".to_string(),
+            100.0,
+        ),
+        (
+            "<div id=t style=\"max-width: 10%\"><img width=20 height=10> a a a a a</div>"
+                .to_string(),
+            30.0,
+        ),
+        // What doesn't fit in the column sticks out, clipped or not.
+        (
+            "<div id=t><img width=400 height=10></div>".to_string(),
+            400.0,
+        ),
+        (
+            "<div id=t style=\"overflow: hidden\"><img width=400 height=10></div>".to_string(),
+            400.0,
+        ),
+    ] {
+        for (align, share) in [("flex-start", 0.0), ("center", 0.5), ("end", 1.0)] {
+            let html = format!(
+                "<div style=\"display: flex; flex-direction: column; width: 300px; align-items: {align}\">{item}</div>"
+            );
+            for layout in both_ways(&html, css) {
+                let t = rects(&layout, "t")[0];
+                let x = (300.0 - width) * share;
+                assert!(
+                    (t.width - width).abs() < 0.5 && (t.x - x).abs() < 0.5,
+                    "{html}: {t:?}"
+                );
+            }
+        }
+    }
+    // Beside an `auto` margin it isn't stretched either.
+    let html = format!(
+        "<div style=\"display: flex; flex-direction: column; width: 300px\"><div id=t class=r style=\"margin-right: auto; justify-content: end\">{buttons}</div></div>"
+    );
+    for layout in both_ways(&html, css) {
+        let t = rects(&layout, "t")[0];
+        assert!((t.width - 90.0).abs() < 0.5 && t.x.abs() < 0.5, "{t:?}");
+    }
+    for text in ["Hi there", "<p>Hi</p><p>there</p>"] {
+        let html = format!(
+            "<div style=\"display: flex; flex-direction: column; width: 300px; align-items: center\"><div id=t>{text}</div></div>"
+        );
+        for layout in both_ways(&html, css) {
+            let t = rects(&layout, "t")[0];
+            assert!(
+                t.width < 100.0 && (t.x * 2.0 + t.width - 300.0).abs() < 0.5,
+                "{html}: {t:?}"
+            );
+        }
+    }
+    // Its `%` padding is of the column: 30px on each side.
+    let html = "<div style=\"display: flex; flex-direction: column; width: 300px; align-items: center\"><div id=t style=\"padding: 0 10%\"><img width=70 height=10></div></div>";
+    for layout in both_ways(html, css) {
+        let t = rects(&layout, "t")[0];
+        assert!(
+            (t.x - 115.0).abs() < 0.5 && (t.width - 70.0).abs() < 0.5,
+            "{t:?}"
+        );
+    }
+    // One that a `max-height` cuts off shows its end of a reversed column.
+    let html = "<div style=\"display: flex; flex-direction: column-reverse; max-height: 20px; overflow: hidden\"><div id=b style=\"flex: none; height: 10px\"></div><div style=\"flex: none; height: 20px\"></div></div>";
+    for layout in both_ways(html, css) {
+        let b = rects(&layout, "b")[0];
+        assert!((b.y - 10.0).abs() < 0.5, "{b:?}");
+    }
+}
+
+/// A `<video>` of a percentage is 300px wide where its container asks how wide
+/// what is in it wants to be (css-sizing §5.2.1): it was 0, so it vanished in a
+/// fitted column or in an item of a row.
+#[test]
+fn a_player_of_a_percentage_holds_its_container_open() {
+    for sources in ["", "<source src=a><source src=b>"] {
+        for outer in ["flex-direction: column; align-items: center", ""] {
+            let html = format!(
+                "<div style=\"display: flex; width: 600px; {outer}\"><div><video id=t style=\"width: 100%; height: 90px\">{sources}</video><p>Hi</p></div></div>"
+            );
+            let layout = lay_out(&html, "p { margin: 0 }");
+            let t = rects(&layout, "t")[0];
+            assert!((t.width - 300.0).abs() < 0.5, "{html}: {t:?}");
+        }
     }
 }
 

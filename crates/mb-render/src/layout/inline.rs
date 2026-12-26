@@ -998,6 +998,22 @@ pub(super) fn width_beside_its_edges(node: &StyledNode, available_width: f32) ->
     Some(clamp_width(node, width.min(room), available_width))
 }
 
+/// The content width of a column's item whose longest word doesn't fit in
+/// `available_width`, where [`shrink_to_fit_width`] makes it narrower than that
+/// because it clips its content: that holds along a row only (css-flexbox
+/// §4.5). `None` for others.
+pub(super) fn width_of_its_longest_word(node: &StyledNode, available_width: f32) -> Option<f32> {
+    let has_width = !matches!(node.value("width"), None | Some(Value::Keyword(_)))
+        || intrinsic_width(node).is_some()
+        || ratio_content_width(node, available_width).is_some();
+    if has_width || !is_block_in_line(node) || is_replaced(node) || in_intrinsic_probe() {
+        return None;
+    }
+    let least = super::min_content::content_min(node);
+    let least = clamp_width(node, least, available_width);
+    (least > inline_block_resolved_width(node, available_width) + 0.01).then_some(least)
+}
+
 /// [`inline_block_shrink_to_fit_width`], but no narrower than the longest word
 /// in it (CSS 2.1 §10.3.5): what is left for it is often next to nothing.
 pub(super) fn shrink_to_fit_width(node: &StyledNode, available_width: f32) -> f32 {
