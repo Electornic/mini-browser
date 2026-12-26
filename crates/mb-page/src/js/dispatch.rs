@@ -56,6 +56,47 @@ impl JsRuntime {
         self.person_input = person;
     }
 
+    /// This document is in tab `id` of `windows`: `window.open` opens tabs,
+    /// and so do its links and forms.
+    pub(crate) fn set_window(&self, id: u32, windows: windows::Windows) {
+        self.own_window.set(id, windows);
+    }
+
+    /// A button or key went down on the page, whoever pressed it: for a
+    /// while scripts may open a tab.
+    pub fn note_press(&self) {
+        self.own_window.press(self.clock.now_ms());
+    }
+
+    /// The names of the frames in this page's frames.
+    pub(crate) fn set_inner_frames(&self, names: Vec<String>) {
+        *self.own_window.inner_frames.borrow_mut() = names;
+    }
+
+    /// The button went up again.
+    pub fn note_release(&self) {
+        self.own_window.release(self.clock.now_ms());
+    }
+
+    /// How link or form `element` may open a tab for `target` now; `queued`
+    /// says whose click it was.
+    pub(crate) fn opening(&self, element: NodeId, target: &str, queued: Opening) -> Opening {
+        let by = (queued.trusted, queued.behind);
+        let now = self.clock.now_ms();
+        let document = self.dom.borrow();
+        self.own_window.opening(&document, element, target, by, now)
+    }
+
+    /// The last press has opened a tab: it opens no other.
+    pub(crate) fn use_press(&self) {
+        self.own_window.take_press(self.clock.now_ms());
+    }
+
+    /// As if a script had called `kind` (`alert`, `open` …) with `message`.
+    pub(crate) fn record_dialog(&self, kind: &str, message: &str) {
+        dialogs::record(&self.dialogs, kind.to_string(), message.to_string());
+    }
+
     /// Run `f` (one call into JS for the frame's input) with the person
     /// scope on when the input is a person's — off again before any
     /// timer or microtask drain.
@@ -71,21 +112,42 @@ impl JsRuntime {
     /// = the click's viewport point (a pointer click), `None` = keyboard
     /// activation (`detail` 0, no coordinates). Navigations and
     /// submissions land in the queue ([`Self::take_queued_actions`]).
-    pub fn activate(&mut self, target: NodeId, mouse: Option<(f32, f32)>) {
+    /// `command`: with the key that opens links in a tab behind.
+    pub fn activate(&mut self, target: NodeId, mouse: Option<(f32, f32)>, command: bool) {
         let (is_mouse, x, y) = match mouse {
             Some((x, y)) => (true, x, y),
             None => (false, 0.0, 0.0),
         };
-        self.in_input_scope(|| {
-            self.context.with(|ctx| {
-                if let Ok(activate) = ctx.globals().get::<_, Function<'_>>("__mb_activate") {
-                    let _ = crate::js::survey_hooks::keep_stop(
-                        &ctx,
-                        activate.call::<_, ()>((target.raw(), is_mouse, x, y)),
-                    );
-                }
-            })
+        let key = match command {
+            true if cfg!(target_os = "macos") => "metaKey",
+            true => "ctrlKey",
+            false => "",
+        };
+        self.click_hook("__mb_activate", command, |ticket| {
+            (target.raw(), is_mouse, x, y, key, ticket)
         });
+    }
+
+    /// The middle button was pressed and let go on `target`: `auxclick`,
+    /// and a link opens in a tab behind.
+    pub fn middle_click(&mut self, target: NodeId, (x, y): (f32, f32)) {
+        self.click_hook("__mb_middle_click", true, |ticket| {
+            (target.raw(), x, y, ticket)
+        });
+    }
+
+    fn click_hook<A: for<'js> rquickjs::function::IntoArgs<'js>>(
+        &mut self,
+        hook: &str,
+        command: bool,
+        args: impl FnOnce(f64) -> A,
+    ) {
+        let ticket = windows::new_ticket();
+        self.own_window.command.set(command);
+        self.own_window.ticket.set(ticket);
+        self.in_input_scope(|| self.call_hook(hook, args(ticket)));
+        self.own_window.command.set(false);
+        self.own_window.ticket.set(0.0);
         self.drain_pending_jobs();
     }
 
@@ -148,17 +210,9 @@ impl JsRuntime {
     /// Enter's implicit submission from `field` (a text field, checkbox or
     /// radio) — the form's default button is clicked (compat round 5 1a).
     pub fn implicit_submit(&mut self, field: NodeId) {
-        self.in_input_scope(|| {
-            self.context.with(|ctx| {
-                if let Ok(submit) = ctx.globals().get::<_, Function<'_>>("__mb_implicit_submit") {
-                    let _ = crate::js::survey_hooks::keep_stop(
-                        &ctx,
-                        submit.call::<_, ()>((field.raw(),)),
-                    );
-                }
-            })
+        self.click_hook("__mb_implicit_submit", false, |ticket| {
+            (field.raw(), ticket)
         });
-        self.drain_pending_jobs();
     }
 
     /// The navigations and submissions activation queued since the last

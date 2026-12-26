@@ -128,6 +128,7 @@ mod util;
 pub(crate) mod wake;
 mod web_data;
 mod window;
+pub(crate) mod windows;
 mod xhr;
 
 pub use cookie::{CookieJar, SharedCookieJar};
@@ -180,8 +181,10 @@ pub struct InlineHandler {
 }
 
 pub(crate) use activation::MAX_QUEUED;
-pub use activation::{ActivationAction, QueuedAction};
+pub(crate) use activation::target_of;
+pub use activation::{ActivationAction, Opening, QueuedAction};
 pub use scroll::{Due, ScrollBoxModel, ScrollWrite};
+pub use windows::{OpenerPolicy, WindowAction};
 
 /// A pointer / mouse event's fields (compat round 5 1b —
 /// [`JsRuntime::pointer_event`]).
@@ -265,6 +268,8 @@ pub struct JsRuntime {
     // event is being dispatched (not while timers drain afterwards).
     person_input: bool,
     person_scope: Rc<Cell<bool>>,
+    /// The tab this document is in, and the last press in it.
+    own_window: windows::SharedOwnWindow,
     // `<details>` whose `open` changed, waiting for their `toggle`.
     details_toggles: activation::DetailsToggles,
     // What scripts see of scrolling and what they wrote (round 5 1c).
@@ -442,6 +447,7 @@ impl JsRuntime {
         let computed = computed_style::SharedComputedStyles::default();
         let action_queue: activation::ActionQueue = Rc::new(RefCell::new(Vec::new()));
         let person_scope: Rc<Cell<bool>> = Rc::new(Cell::new(false));
+        let own_window = windows::SharedOwnWindow::default();
         let details_toggles: activation::DetailsToggles = Rc::new(RefCell::new(Vec::new()));
         let scroll_model: scroll::SharedScroll =
             Rc::new(RefCell::new(scroll::ScrollModel::default()));
@@ -609,6 +615,8 @@ impl JsRuntime {
                 dom.clone(),
                 action_queue.clone(),
                 person_scope.clone(),
+                own_window.clone(),
+                clock.clone(),
             )
             .expect("activation should register");
             // The always-on script insertion wrapper (round 5 P1; 3b runs
@@ -633,6 +641,15 @@ impl JsRuntime {
             // installed (custom element reactions, 2c).
             custom_elements::register_custom_elements(&ctx, dom.clone())
                 .expect("customElements should register");
+            // `window.open`: after the frames' stand-ins, over the dialogs'.
+            windows::register_windows(
+                &ctx,
+                dom.clone(),
+                action_queue.clone(),
+                own_window.clone(),
+                clock.clone(),
+            )
+            .expect("windows should register");
             dom_globals::register_prototype_layout(&ctx)
                 .expect("DOM prototype layout should register");
             // 10th survey diagnostics (survey only): after every engine
@@ -671,6 +688,7 @@ impl JsRuntime {
             action_queue,
             person_input: false,
             person_scope,
+            own_window,
             details_toggles,
             scroll: scroll_model,
             dynamic_scripts,

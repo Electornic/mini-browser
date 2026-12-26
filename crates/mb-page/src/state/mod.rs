@@ -21,6 +21,7 @@ pub use view_report::{IncrementalStats, MissCause, ViewPath, ViewReport};
 mod history;
 mod ime;
 mod lifecycle;
+mod new_tabs;
 mod place;
 mod pointer;
 pub mod policy;
@@ -233,6 +234,18 @@ pub struct BrowserState {
     retired_view: Option<Rc<DocumentView>>,
     /// Behind another tab (`behind.rs`).
     hidden: bool,
+    /// The tab it is, as scripts reach it (`js/windows.rs`). 0: no tabs.
+    window: u32,
+    /// Links for a new tab open one (a frame's too: its page asks for it).
+    opens_tabs: bool,
+    /// An opened tab that no document has loaded in.
+    blank: bool,
+    /// The document's `Cross-Origin-Opener-Policy`.
+    opener_policy: js::OpenerPolicy,
+    /// How what is being run from the queue may open a tab.
+    opening: js::Opening,
+    /// What this page wants of the tabs, for when it has run.
+    tab_requests: Vec<new_tabs::TabRequest>,
 
     // In-flight navigation kicked off via `async_runtime::handle().spawn_blocking`.
     // `display_list()` polls this at the top of every frame; when the worker
@@ -322,6 +335,9 @@ pub struct BrowserState {
     orders: u64,
     // Queued, with their order, and not run yet: too many in one frame.
     queued: Vec<(Option<u64>, js::QueuedAction)>,
+    // A form for this page itself, till what was asked for with it has run:
+    // sent again, it goes elsewhere (`take_back_submission`).
+    waiting_form: Option<frames::FrameNavigation>,
     /// Ask mode: whether a question can be put right now. The agent layer
     /// turns it off while no call of the agent's is running: nobody would
     /// get the answer, and the navigation would stay held with no card.
@@ -473,6 +489,8 @@ pub struct HistoryEntry {
     /// Pre-fetched `<link rel=stylesheet>` sheets (absolute URL → CSS —
     /// compat round 5 3c), restored with the document.
     pub link_sheets: HashMap<String, String>,
+    /// Its `Cross-Origin-Opener-Policy`: which windows it may reach.
+    pub opener_policy: js::OpenerPolicy,
 }
 
 impl BrowserState {
@@ -506,6 +524,7 @@ impl BrowserState {
                 status_color: crate::palette::Tone::Ink,
                 content_language: None,
                 link_sheets: HashMap::new(),
+                opener_policy: Default::default(),
             },
             Session::default(),
             js::JsOptions::default(),
@@ -538,6 +557,7 @@ impl BrowserState {
             status_color,
             content_language,
             link_sheets,
+            opener_policy,
         } = page;
         let (embedding, frames) = match frame {
             Some((embedding, frames)) => (Some(embedding), frames),
@@ -618,6 +638,12 @@ impl BrowserState {
             cached_view: None,
             retired_view: None,
             hidden: false,
+            window: 0,
+            opens_tabs: false,
+            blank: false,
+            opener_policy,
+            opening: js::Opening::default(),
+            tab_requests: Vec::new(),
             pending_navigation: None,
             pending_images: None,
             expected_images: Vec::new(),
@@ -653,6 +679,7 @@ impl BrowserState {
             order: 0,
             orders: 0,
             queued: Vec::new(),
+            waiting_form: None,
             can_ask: true,
             asks_only: None,
             unasked: Vec::new(),
@@ -739,7 +766,9 @@ impl BrowserState {
             self.session.cookies(),
         );
         self.queued.clear();
+        self.waiting_form = None;
         self.js.start_hidden(self.hidden);
+        self.tell_window();
         self.js
             .start_viewport(self.script_viewport.0, self.script_viewport.1);
         self.js.set_page_css(&self.base_stylesheet);
@@ -919,6 +948,7 @@ impl BrowserState {
         if input.left_mouse_pressed || input.enter_pressed {
             self.frames.renew_loads();
         }
+        self.note_keys(input);
         self.js.set_person_input(!input.from_agent);
         self.apply_input(input, viewport_width, viewport_height);
         self.js.set_person_input(false);
@@ -1007,6 +1037,7 @@ impl BrowserState {
                 input::WindowInput {
                     left_mouse_pressed: false,
                     left_mouse_held: false,
+                    middle_clicked: false,
                     ..input.clone()
                 }
             });
@@ -1465,6 +1496,13 @@ impl BrowserState {
     /// all the person's: no agent can be behind it. A submit handler can
     /// queue more, so a few rounds.
     pub(super) fn drain_activation_queue(&mut self) {
+        self.run_activation_queue();
+        if let Some(form) = self.waiting_form.take() {
+            self.run_frame_navigation(form);
+        }
+    }
+
+    fn run_activation_queue(&mut self) {
         for _ in 0..8 {
             let new = self.js.take_queued_actions().into_iter();
             self.queued.extend(new.map(|item| (None, item)));
@@ -1481,20 +1519,22 @@ impl BrowserState {
                 let next = self.order.saturating_sub(submits.into());
                 let previous = self.input_from_agent;
                 self.input_from_agent = !item.from_person && self.owner == TabOwner::Agent;
+                self.opening = item.opening;
                 match item.action {
-                    js::ActivationAction::Navigate { href, link } => {
-                        let target = link.map(|link| self.target_of(link, None));
-                        self.navigate_in(&href, &target.unwrap_or_default());
+                    js::ActivationAction::Navigate { href, target } => {
+                        self.navigate_in(&href, &target);
                     }
                     js::ActivationAction::Submit {
                         form,
                         submitter,
-                        event,
-                    } => self.try_submit_form(form, submitter, event),
+                        target,
+                    } => self.try_submit_form(form, submitter, target),
                     js::ActivationAction::Focus(id) => self.focus_from_script(id),
                     js::ActivationAction::Blur(id) => self.blur_from_script(id),
+                    js::ActivationAction::Window(action) => self.act_on_window(action),
                 }
                 self.input_from_agent = previous;
+                self.opening = js::Opening::default();
                 let started = self.js.take_queued_actions().into_iter();
                 self.queued.extend(started.map(|item| (Some(next), item)));
                 // (As many as script can queue at once.)

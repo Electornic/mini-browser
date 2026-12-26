@@ -56,6 +56,12 @@ impl BrowserState {
         }
     }
 
+    /// A page behind makes no frames: what asks it to go to a place now is not
+    /// in the one that asked last.
+    pub(super) fn begin_going_behind(&mut self) {
+        self.place.frame = None;
+    }
+
     /// The window's height now. (The cached view's may be from before it was
     /// resized.)
     fn window_height(&self) -> usize {

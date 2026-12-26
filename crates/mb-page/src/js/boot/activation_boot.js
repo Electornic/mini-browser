@@ -40,7 +40,10 @@
         fire(id, 'change', {}, true, false, trusted);
     }
 
-    function activate(id, mouse, x, y, trusted) {
+    // `ticket`: what the engine gave with a person's (or agent's) own click,
+    // 0 for a script's. Never a page's to see: these functions can be
+    // called by it.
+    function activate(id, mouse, x, y, ticket, command) {
         var found = find(id);
         if (!found.length) return;
         var el = found[0];
@@ -50,13 +53,14 @@
         inProgress[el] = true;
         try {
             run(el, found.length > 1 ? found[1] : -1, found.length > 1 ? found[2] : 0,
-                found.length > 1 ? found[3] : 0, mouse, x, y, trusted);
+                found.length > 1 ? found[3] : 0, mouse, x, y, ticket, command);
         } finally {
             delete inProgress[el];
         }
     }
 
-    function run(el, target, kind, extra, mouse, x, y, trusted) {
+    function run(el, target, kind, extra, mouse, x, y, ticket, command) {
+        var trusted = !!ticket;
         // Legacy pre-activation: the handler sees the new state.
         var wasChecked = false, previous = -1, i;
         if (kind === CHECKBOX) {
@@ -81,6 +85,8 @@
             ctrlKey: false, shiftKey: false, altKey: false, metaKey: false,
             relatedTarget: null,
         };
+        // (Routers leave a Cmd+click to the browser.)
+        if (command) props[command] = true;
         var ok = fire(el, 'click', props, true, true, trusted);
         if (kind === CHECKBOX || kind === RADIO) {
             if (!ok) {
@@ -97,9 +103,9 @@
         if (!ok) return;
         if (kind === LINK) {
             var href = hrefOf(target);
-            if (href != null) queue(LINK, target, String(href), -1);
+            if (href != null) queue(LINK, target, String(href), -1, ticket);
         } else if (kind === SUBMIT) {
-            queue(SUBMIT, extra, '', target);
+            queue(SUBMIT, extra, '', target, ticket);
         } else if (kind === POPOVER) {
             var p = popoverOf(target);
             if (p.length) popoverInvoke(p[0], POPOVER_ACTIONS[p[1]]);
@@ -112,7 +118,7 @@
         } else if (kind === LABEL) {
             // Chrome clicks the labelled control a second time.
             var control = labelControl(target);
-            if (control >= 0 && control !== el) activate(control, mouse, x, y, trusted);
+            if (control >= 0 && control !== el) activate(control, mouse, x, y, ticket, command);
         }
     }
 
@@ -124,23 +130,42 @@
 
     // Rust: a person's or the agent's click (`mouse` true, page
     // coordinates of the viewport) or keyboard activation (`mouse` false).
-    hidden('__mb_activate', function (id, mouse, x, y) {
-        activate(id, mouse, mouse ? x : 0, mouse ? y : 0, true);
+    // `command`: the event's name for the key that opens links in a tab
+    // behind, if it was down ('' otherwise).
+    hidden('__mb_activate', function (id, mouse, x, y, command, ticket) {
+        activate(id, mouse, mouse ? x : 0, mouse ? y : 0, ticket || 0, command);
+    });
+
+    // Rust: the middle button went up where it went down. A link opens in a
+    // tab behind (`command` is on while this runs).
+    hidden('__mb_middle_click', function (id, x, y, ticket) {
+        var found = find(id);
+        if (!found.length) return;
+        var props = {
+            detail: 1, clientX: x, clientY: y, screenX: x, screenY: y,
+            pageX: x, pageY: y, offsetX: 0, offsetY: 0, button: 1, buttons: 0,
+            ctrlKey: false, shiftKey: false, altKey: false, metaKey: false,
+            relatedTarget: null,
+        };
+        if (!fire(found[0], 'auxclick', props, true, true, true)) return;
+        var href = found[2] === LINK ? hrefOf(found[1]) : null;
+        if (href != null) queue(LINK, found[1], String(href), -1, ticket || 0);
     });
 
     // Rust: Enter in a field that submits implicitly (text field,
     // checkbox, radio). The default button is clicked; a disabled one
     // blocks it; without one the form submits only if this is its only
     // blocking field (HTML).
-    hidden('__mb_implicit_submit', function (field) {
+    hidden('__mb_implicit_submit', function (field, ticket) {
+        ticket = ticket || 0;
         var form = formOwner(field);
         if (form < 0) return;
         var button = defaultButton(form);
         if (button >= 0) {
-            if (!isDisabled(button)) activate(button, false, 0, 0, true);
+            if (!isDisabled(button)) activate(button, false, 0, 0, ticket);
             return;
         }
-        if (blockers(form) <= 1) queue(SUBMIT, form, '', -1);
+        if (blockers(form) <= 1) queue(SUBMIT, form, '', -1, ticket);
     });
 
     // Rust: `toggle` for details whose `open` changed — flat pairs of
@@ -204,7 +229,7 @@
     });
 
     g.HTMLElement.prototype.click = function () {
-        activate(this._nodeId, false, 0, 0, false);
+        activate(this._nodeId, false, 0, 0, 0);
     };
     // `focus()` / `blur()` (compat round 6 2d — daum's header focuses its
     // search box from a Svelte action; without the method the header's
@@ -212,8 +237,8 @@
     // navigation: the host moves page focus after the script returns
     // (`ActivationAction::Focus` — only an element Tab could reach).
     var FOCUS = 8, BLUR = 9;
-    g.HTMLElement.prototype.focus = function () { queue(FOCUS, this._nodeId, '', -1); };
-    g.HTMLElement.prototype.blur = function () { queue(BLUR, this._nodeId, '', -1); };
+    g.HTMLElement.prototype.focus = function () { queue(FOCUS, this._nodeId, '', -1, 0); };
+    g.HTMLElement.prototype.blur = function () { queue(BLUR, this._nodeId, '', -1, 0); };
 
     // Forms (compat round 7 1a). google and daum cancel Enter in their
     // search field and call `form.submit()` from the keydown handler;
@@ -229,7 +254,7 @@
         return err;
     }
     // `submit()`: no `submit` event, no validation (HTML).
-    formProto.submit = function () { queue(SUBMIT_SILENT, this._nodeId, '', -1); };
+    formProto.submit = function () { queue(SUBMIT_SILENT, this._nodeId, '', -1, 0); };
     // `requestSubmit(submitter?)`: like clicking `submitter` (or the form
     // with none) — validation, then a cancelable `submit` event carrying
     // `submitter`, then the submission. Validation covers `required` only
@@ -253,7 +278,7 @@
         // Fired by the browser, so trusted (Chrome: `isTrusted` true).
         var ok = fire(form, 'submit', { submitter: by >= 0 ? makeElement(by) : null },
             true, true, true);
-        if (ok) queue(SUBMIT_SILENT, form, '', by);
+        if (ok) queue(SUBMIT_SILENT, form, '', by, 0);
     };
     // `invalid` (cancelable, not bubbling) at each failing control.
     function checkForm(form, by) {

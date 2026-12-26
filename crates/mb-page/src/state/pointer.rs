@@ -175,6 +175,7 @@ impl BrowserState {
             && page_point(input) == self.pointer.position
             && !input.left_mouse_pressed
             && !input.left_mouse_held
+            && !input.middle_clicked
             && self.pointer.press.is_none();
         self.pointer.hover_stale |= held;
         held
@@ -304,6 +305,7 @@ impl BrowserState {
         if input.left_mouse_pressed {
             match (target, point) {
                 (Some(pressed), Some(p)) => {
+                    self.js.note_press();
                     let down = self.fire_pointer(pressed, "pointerdown", p, 1, None);
                     let mouse_suppressed = !down;
                     let focus =
@@ -334,6 +336,7 @@ impl BrowserState {
         if !input.left_mouse_held
             && let Some(press) = self.pointer.press.take()
         {
+            self.js.note_release();
             let released = target.zip(point);
             if let Some((released, p)) = released {
                 self.fire_pair(released, "up", p, 0, None, press.mouse_suppressed);
@@ -344,9 +347,18 @@ impl BrowserState {
                     })
                     .flatten();
                 if let Some(click) = click {
-                    self.js.activate(click, Some(p));
+                    self.js.activate(click, Some(p), input.command_held);
                 }
             }
+        }
+
+        // 6. The middle button: a link opens in a tab behind.
+        if input.middle_clicked
+            && self.opens_tabs
+            && let Some((clicked, p)) = target.zip(point)
+        {
+            self.js.note_press();
+            self.js.middle_click(clicked, p);
         }
         self.js.set_person_input(false);
     }

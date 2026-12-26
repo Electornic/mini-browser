@@ -402,6 +402,7 @@ impl BrowserState {
             self.hear_unopened(unopened);
         }
         if !self.is_embedded() {
+            self.js.set_inner_frames(self.inner_frame_names());
             for event in self.frames.budget.hop_events.take() {
                 if matches!(event.decision, PolicyDecision::Denied { .. }) {
                     self.agent_policy.record_rule_refusal(&event.action);
@@ -539,6 +540,18 @@ impl BrowserState {
         self.embedding.as_ref().map_or(0, |e| e.ancestors.len())
     }
 
+    /// The names of the frames in the documents this page's frames show.
+    fn inner_frame_names(&self) -> Vec<String> {
+        let shown = self.shown_frames().into_iter();
+        let inner = shown.filter_map(|(_, frame)| frame.page.as_ref());
+        let names = inner.flat_map(|page| {
+            let frames = page.shown_frames().into_iter();
+            let own: Vec<String> = frames.map(|(node, _)| page.frame_name(node)).collect();
+            own.into_iter().chain(page.inner_frame_names())
+        });
+        names.filter(|name| !name.is_empty()).collect()
+    }
+
     fn frame_name(&self, node: NodeId) -> String {
         let document = self.parsed_document.borrow();
         let name = document
@@ -664,6 +677,7 @@ impl BrowserState {
                 status_color: crate::palette::Tone::Muted,
                 content_language: loaded.content_language,
                 link_sheets: loaded.link_sheets,
+                opener_policy: Default::default(),
             },
             self.session.clone(),
             self.js_options.clone(),
@@ -673,6 +687,7 @@ impl BrowserState {
         page.address_bar_focused = false;
         page.progressive_load = self.progressive_load;
         page.owner = self.owner;
+        page.opens_tabs = self.opens_tabs;
         page.settle_loaded_images();
         page
     }

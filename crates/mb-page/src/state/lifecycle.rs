@@ -15,6 +15,7 @@ use crate::{
 };
 
 use super::frames::{Destination, FrameNavigation};
+use super::new_tabs::{Load, TabRequest};
 use super::policy::{ApproveMode, GatedKind, HopGuard, PolicyDecision};
 use super::typed_address::with_scheme;
 use super::{
@@ -93,23 +94,34 @@ impl BrowserState {
     // the network goal lands (#15-17 in the Notion plan) it can route
     // through here too. Empty action falls back to the current URL so
     // self-submitting forms (`<form>` with no action attribute) work.
-    /// `event`: fire `submit` first (a click / implicit submission);
-    /// false for `form.submit()` and `requestSubmit()` (compat round 7 1a
-    /// — the first fires none, the second fired it inside the call).
+    /// `target`: where it goes, for `form.submit()` and `requestSubmit()`
+    /// (compat round 7 1a — the first fires no `submit`, the second fired it
+    /// inside the call). `None` (a click / implicit submission): `submit`
+    /// fires first, and its handlers may still say where.
     pub(super) fn try_submit_form(
         &mut self,
         form_id: NodeId,
         submitter: Option<NodeId>,
-        event: bool,
+        target: Option<String>,
     ) {
-        if event && self.js.dispatch_event(form_id, "submit") {
-            return;
-        }
+        let target = match target {
+            Some(target) => target,
+            None => {
+                let stopped = self.js.dispatch_event(form_id, "submit");
+                self.act_on_windows();
+                if stopped {
+                    return;
+                }
+                let target = self.target_of(form_id, submitter);
+                self.opening = self.js.opening(form_id, &target, self.opening.clone());
+                target
+            }
+        };
+        self.opening.form = Some((self.document_generation(), form_id));
 
         // Read form attributes + data under a short borrow so the
         // navigation path below (which may rebuild the JS runtime)
         // doesn't overlap with our read.
-        let target = self.target_of(form_id, submitter);
         let (action, method, data) = {
             let document = self.parsed_document.borrow();
             let Some(elem) = document.element_data(form_id) else {
@@ -176,10 +188,6 @@ impl BrowserState {
             return;
         };
         let request = NavigationRequest::form_post(url.to_string(), body);
-        if self.pending_navigation.is_some() {
-            self.drop_lost(GatedKind::Submit, url, &request);
-            return;
-        }
         let to = self.destination(target);
         self.start_navigation(to, GatedKind::Submit, url, request, "form failed");
     }
@@ -190,18 +198,15 @@ impl BrowserState {
             return;
         };
         let request = NavigationRequest::get(url.to_string());
-        if self.pending_navigation.is_some() {
-            // First-click-owns: a click on a link while a previous
-            // navigation is still loading is dropped. The address bar
-            // stays where the in-flight load put it.
-            self.drop_lost(GatedKind::Navigate, url, &request);
-            return;
-        }
         let to = self.destination(target);
         self.start_navigation(to, GatedKind::Navigate, url, request, "link failed");
     }
 
-    fn resolve_or_report(&mut self, href: &str, error_title: &'static str) -> Option<net::Url> {
+    pub(super) fn resolve_or_report(
+        &mut self,
+        href: &str,
+        error_title: &'static str,
+    ) -> Option<net::Url> {
         match self.resolve_href(href) {
             Ok(url) => Some(url),
             Err(error) => {
@@ -267,6 +272,35 @@ impl BrowserState {
         request: NavigationRequest,
         error_title: &'static str,
     ) {
+        // First-click-owns: a click on a link while a previous navigation is
+        // still loading is dropped. The address bar stays where the in-flight
+        // load put it.
+        let form = self.opening.form;
+        let waiting = self.waiting_form.as_ref();
+        let leaves = self.pending_navigation.is_some()
+            || waiting.is_some_and(|waiting| waiting.opening.form != form);
+        if leaves && !matches!(to, Destination::Tab(_)) {
+            self.drop_lost(kind, url, &request);
+            return;
+        }
+        if let Destination::Tab(name) = &to
+            && !self.is_embedded()
+        {
+            let load = Load {
+                kind,
+                url,
+                request,
+                error_title,
+                form,
+            };
+            self.send_to_tab(name, load);
+            return;
+        }
+        // (In a frame, one for a tab may find none.)
+        let sure = !matches!(to, Destination::Tab(_) | Destination::Named(_));
+        if sure || self.opening.allowed {
+            self.take_back_submission();
+        }
         // (With nothing to ask, the first one goes: no need to tell apart
         // what isn't for the page.)
         let asks = self.may_ask(self.input_from_agent);
@@ -275,19 +309,22 @@ impl BrowserState {
             Destination::Hidden | Destination::NewTab => !asks,
             _ => false,
         };
-        if here && !self.is_embedded() {
+        let here = here && !self.is_embedded();
+        let waits = here && self.opens_tabs && form.is_some();
+        if here && !waits {
             self.navigate_page(kind, url, request, error_title);
             return;
         }
-        if to == Destination::Here
+        if !waits
+            && to == Destination::Here
             && kind == GatedKind::Navigate
             && self.is_same_document_fragment(&url)
         {
             self.navigate_to_fragment(url);
             return;
         }
-        self.frame_navigations.push(FrameNavigation {
-            to,
+        let navigation = FrameNavigation {
+            to: if waits { Destination::Here } else { to },
             kind,
             url,
             request,
@@ -295,7 +332,13 @@ impl BrowserState {
             from_agent: self.input_from_agent,
             order: self.order,
             document: self.document_generation,
-        });
+            opening: self.opening.clone(),
+        };
+        if waits {
+            self.waiting_form = Some(navigation);
+        } else {
+            self.frame_navigations.push(navigation);
+        }
     }
 
     /// The page itself goes to `request`, past the policy gate.
@@ -376,6 +419,11 @@ impl BrowserState {
         // `load_remote_document` call; the receiver lands on
         // `pending_navigation` and `poll_pending_navigation` drains it
         // on a later frame.
+        // (It comes after what a script did to empty this window.)
+        let own = self.window;
+        self.tab_requests.retain(|request| {
+            !matches!(request, TabRequest::Go { window, load: None, .. } if *window == own)
+        });
         let (sender, receiver) = mpsc::channel();
         let wake = self.session.wake().clone();
         let guard = self.hop_guard();
@@ -539,7 +587,13 @@ impl BrowserState {
         // loads push to the back/forward stack; failed loads commit the
         // canned error page the same way so the user can `back` out of a
         // broken navigation.
-        self.land_load(result, error_title, address, Landing::Push);
+        // (An empty tab is no page to go back to.)
+        let landing = if self.blank {
+            Landing::Replace
+        } else {
+            Landing::Push
+        };
+        self.land_load(result, error_title, address, landing);
     }
 
     fn commit_refresh(&mut self, result: Result<LoadedDocument, String>, address: &str) {
@@ -577,6 +631,7 @@ impl BrowserState {
                     status_color: crate::palette::Tone::Muted,
                     content_language: loaded.content_language,
                     link_sheets: loaded.link_sheets,
+                    opener_policy: loaded.opener_policy,
                 },
                 {
                     deferred = loaded.deferred;

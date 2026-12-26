@@ -210,7 +210,7 @@ impl BrowserState {
             }
             let keyup_prevented = self.js.dispatch_keyboard_event(focused_id, "keyup", &key);
             if ch == ' ' && keyboard.space_activates && !prevented && !keyup_prevented {
-                self.js.activate(focused_id, None);
+                self.js.activate(focused_id, None, false);
             }
         }
 
@@ -248,7 +248,7 @@ impl BrowserState {
                         self.js.dispatch_event(focused_id, "input");
                     }
                 } else if keyboard.enter_activates {
-                    self.js.activate(focused_id, None);
+                    self.js.activate(focused_id, None, false);
                 } else if keyboard.submits_implicitly {
                     self.js.implicit_submit(focused_id);
                 }
