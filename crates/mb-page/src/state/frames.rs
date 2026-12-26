@@ -425,7 +425,7 @@ impl BrowserState {
                     let mut policy = self.session.agent_policy();
                     policy.record_rule_refusal(&event.action);
                 }
-                self.policy_events.push(event);
+                self.note_event(event);
             }
         }
     }

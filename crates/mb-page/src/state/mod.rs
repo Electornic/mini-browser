@@ -317,6 +317,8 @@ pub struct BrowserState {
     typed_with: ime::TypedWith,
     // Gate decisions since the agent layer last asked (`take_policy_events`).
     policy_events: Vec<policy::PolicyEvent>,
+    // One of them refused something behind another tab, for the first time.
+    refused_unseen: bool,
     // Applied to every JsRuntime this state builds (each install).
     js_options: js::JsOptions,
     // The page area (width, page height in CSS px) scripts see through
@@ -730,6 +732,7 @@ impl BrowserState {
             address_composing: 0,
             typed_with: ime::TypedWith::default(),
             policy_events: Vec::new(),
+            refused_unseen: false,
             js_options,
             script_viewport,
             held_navigation: None,
@@ -1411,8 +1414,7 @@ impl BrowserState {
             if allowed {
                 self.forget_unasked(&action);
             }
-            self.policy_events
-                .push(policy::PolicyEvent { action, decision });
+            self.note_event(policy::PolicyEvent { action, decision });
         } else {
             self.forget_unasked(&action);
         }
@@ -1638,8 +1640,24 @@ impl BrowserState {
         true
     }
 
+    pub(super) fn note_event(&mut self, event: policy::PolicyEvent) {
+        let refused = matches!(
+            event.decision,
+            policy::PolicyDecision::Denied { remembered: false } | policy::PolicyDecision::Blocked
+        );
+        self.refused_unseen |= refused && self.is_hidden();
+        self.policy_events.push(event);
+    }
+
+    /// Whether it was refused something while it was behind, of what
+    /// [`Self::take_policy_events`] would give.
+    pub fn was_refused_unseen(&self) -> bool {
+        self.refused_unseen
+    }
+
     /// Gate decisions (approved / denied / blocked) since the last call.
     pub fn take_policy_events(&mut self) -> Vec<policy::PolicyEvent> {
+        self.refused_unseen = false;
         std::mem::take(&mut self.policy_events)
     }
 

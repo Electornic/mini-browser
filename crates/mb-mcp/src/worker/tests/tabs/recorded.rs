@@ -493,3 +493,29 @@ fn what_the_person_sets_going_during_a_wait_is_theirs() {
         window.recorded(&dir);
     }
 }
+
+#[test]
+fn calls_sent_together_replay_though_a_tab_came_between() {
+    let home = "<p>One</p><button onclick=\"window.open('/two')\">Go</button><script>
+        setTimeout(() => document.querySelector('p').textContent = 'Ready', 300)</script>";
+    let (base, _) = serve(Box::leak(Box::new([("/", home), ("/two", "<p>Two</p>")])));
+    let mut window = Window::on(&base);
+    let id = window.id("Go");
+    let dir = window.record("together");
+    let calls = [
+        wait_for("Ready"),
+        Request::Click { id },
+        press("Tab"),
+        wait_for("Never"),
+    ];
+    let mut calls = calls.map(|request| window.call(request));
+    window.frames(600);
+    let said = calls.each_mut().map(|rx| window.reply(rx));
+    let codes = said.each_ref().map(|said| said.lines().next().unwrap());
+    assert_eq!(codes, ["ok", "ok", "tab_switched", "tab_switched"]);
+    let began = Instant::now();
+    assert_eq!(window.replayed(), Ok(4));
+    // (Nor does it wait for what was never waited for.)
+    assert!(began.elapsed() < Duration::from_secs(8));
+    window.recorded(&dir);
+}

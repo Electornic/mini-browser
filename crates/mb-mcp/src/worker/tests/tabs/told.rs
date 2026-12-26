@@ -576,3 +576,39 @@ fn what_could_not_be_sent_any_more_was_not_refused() {
     assert!(hint.starts_with("Nobody refused it"), "{hint}");
     assert_eq!(asked.lock().unwrap().join(" "), "/ /two");
 }
+
+#[test]
+fn after_calls_sent_together_the_agent_is_where_the_last_put_it() {
+    let home = "<p>One</p><button onclick=\"window.open('/two')\">Go</button>
+        <form action='/sent'><input name=q value=x></form><script>
+        setTimeout(() => document.querySelector('p').textContent = 'Ready', 300)</script>";
+    let pages = [
+        ("/", home),
+        ("/two", "<p>Two</p>"),
+        ("/sent", "<p>Sent</p>"),
+    ];
+    let (base, _) = serve(Box::leak(Box::new(pages)));
+    let mut window = Window::on(&base);
+    let (go, field) = (window.id("Go"), window.id("textbox"));
+    let calls = [
+        wait_for("Ready"),
+        Request::Click { id: go },
+        Request::Tabs(TabsAction::Select { tab: 1 }),
+    ];
+    let mut calls = calls.map(|request| window.call(request));
+    window.frames(600);
+    for rx in &mut calls {
+        assert!(window.reply(rx).starts_with("ok"));
+    }
+    let mut rx = window.call(Request::Type {
+        id: field,
+        text: "y".into(),
+        clear: false,
+        submit: true,
+    });
+    let said = window.reply(&mut rx);
+    assert!(
+        said.starts_with("ok") && said.contains("/sent?q=xy"),
+        "{said}"
+    );
+}

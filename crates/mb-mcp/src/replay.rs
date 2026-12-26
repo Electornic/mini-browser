@@ -477,8 +477,7 @@ fn replay_step(
     // doesn't reproduce (it observes the whole page every step): compare
     // the page without re-running the step.
     // The same for a call meant for another tab than the agent is in.
-    let not_run = matches!(recorded_error, Some("tab_switched" | "tab_closed"))
-        && !matches!(request, Request::WaitFor { .. });
+    let not_run = step["not_run"] == true;
     if let Some(code) = recorded_error.filter(|code| not_run || *code == "stale_element") {
         let reply = Reply::Error(worker::ErrorReport {
             code: code.into(),

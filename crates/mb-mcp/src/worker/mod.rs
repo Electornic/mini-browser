@@ -292,6 +292,8 @@ pub struct Worker {
     seen: Option<Seen>,
     // What the agent has been shown.
     shown: Shown,
+    // How often that changed.
+    showings: u64,
     // Its tabs once the last call was over, and how many it had had.
     tabs_left: Option<(Vec<TabPage>, u32)>,
     // The person paused the agent from the window's ⋮ menu: no agent call
@@ -404,6 +406,8 @@ struct StepContext {
     log: Option<u64>,
     target: Option<Target>,
     person_moved: bool,
+    /// It was meant for another tab, and only answered.
+    not_run: bool,
     /// What was in the agent's tabs.
     pages: Vec<TabPage>,
     /// The agent's tab it ran in, if it had several.
@@ -484,6 +488,7 @@ impl Worker {
             record_baseline: None,
             seen: None,
             shown: Shown::default(),
+            showings: 0,
             tabs_left: None,
             paused: false,
             away: false,
@@ -541,6 +546,7 @@ impl Worker {
         }
         self.told_closed.extend(closed);
         if shows {
+            self.showings += 1;
             self.shown.page = Some(document);
             self.shown.tab = Some(tab);
         }
@@ -1063,7 +1069,7 @@ impl Worker {
             return Some(job);
         };
         let context = StepContext {
-            person_moved: true,
+            not_run: true,
             ..self.begin_step(&job.request)
         };
         let result = self.execute_guarded(&job.request, |browser| {
@@ -1665,6 +1671,7 @@ impl Worker {
                 StepRecord {
                     target: context.target.as_ref(),
                     person_moved,
+                    not_run: context.not_run,
                     tab: context.tab,
                     resolved_by: how,
                     approved_before: outcome.map_or(0, |(_, before)| before),
@@ -1722,11 +1729,12 @@ impl Worker {
             // (Meant for the page the agent had then: the result before this
             // one may be of another.)
             let now = std::mem::replace(&mut self.shown, shown);
+            let before = self.showings;
             // (It came before the result that waits for the agent's next
             // call: not a sign that the agent moved on.)
             let kept = self.unclaimed.take_if(|kept| kept.request != job.request);
             self.submit(job);
-            if self.shown == shown {
+            if self.showings == before {
                 self.shown = now;
             }
             self.unclaimed = self.unclaimed.take().or(kept);

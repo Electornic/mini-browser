@@ -122,6 +122,8 @@ pub struct AgentBrowser {
     pub(crate) caught_up: bool,
     // The `--start-url` page opens: its result goes to no one.
     nobody_sees: bool,
+    // Notes for the next observation the agent gets (`drop_events`).
+    untold: Vec<String>,
     // A step handed to the person (window mode): a password field, or an
     // action they chose to do themselves. Holds the page when they got it.
     person_turn: Option<PersonTurn>,
@@ -238,8 +240,6 @@ struct Asking {
     wait: Option<WaitCondition>,
     // An action: another navigation of it was refused with no question.
     refused: bool,
-    // What was refused in tabs behind it before it.
-    late: Vec<String>,
     // An action that was not done to its end, and why.
     cut: Option<&'static str>,
 }
@@ -249,8 +249,8 @@ impl Asking {
     fn what_else(&self) -> Vec<String> {
         let refused = "another navigation of this action was refused (refused before, or outside the allowed sites)";
         let refused = self.refused.then_some(refused);
-        let notes = self.cut.into_iter().chain(refused).map(String::from);
-        notes.chain(self.late.iter().cloned()).collect()
+        let notes = self.cut.into_iter().chain(refused);
+        notes.map(String::from).collect()
     }
 }
 
@@ -351,6 +351,7 @@ impl AgentBrowser {
             reported: BTreeMap::new(),
             caught_up: false,
             nobody_sees: false,
+            untold: Vec::new(),
             person_turn: None,
             pointer: None,
             person_pointer: None,
@@ -504,17 +505,20 @@ impl AgentBrowser {
     }
 
     // Those from before it are of no more use, but for what a page behind the
-    // agent was refused since its last result: no other result tells of that.
-    fn drop_events(&mut self) -> Vec<String> {
+    // agent was refused since its last result: the next one that shows a page
+    // tells of that.
+    fn drop_events(&mut self) {
         let tabs = self.state.0.agent_tabs();
         let mut notes = Vec::new();
         let refused = |event: &PolicyEvent| {
             kept_back(event) && event.decision != PolicyDecision::Denied { remembered: true }
         };
         const BY: &str = "(by the person or the approval mode, or outside the allowed sites)";
-        for tab in tabs.into_iter().filter(|tab| !tab.used) {
+        for tab in tabs {
+            let page = self.state.0.agents_page(tab.id);
+            let unseen = page.is_some_and(BrowserState::was_refused_unseen);
             let events = self.state.0.take_agent_events(tab.id);
-            if events.iter().any(refused) {
+            if unseen || (!tab.used && events.iter().any(refused)) {
                 notes.push(format!(
                     "since your last result a navigation in tab t{} was refused {BY}",
                     tab.number
@@ -532,7 +536,7 @@ impl AgentBrowser {
         notes.extend(gone.into_iter().map(|number| {
             format!("since your last result a navigation in tab t{number} was refused {BY}, and that tab is closed")
         }));
-        notes
+        self.untold.extend(notes);
     }
 
     // The gate's decisions in the pages of the running action.
@@ -718,6 +722,8 @@ impl AgentBrowser {
         if self.nobody_sees {
             return observation;
         }
+        self.drop_events();
+        observation.notes.append(&mut self.untold);
         let gone = self.state.0.take_gone_unasked();
         let tabs = self.state.0.agent_tabs().into_iter();
         let unasked = tabs.flat_map(|tab| {
@@ -1411,7 +1417,7 @@ impl AgentBrowser {
         self.catch_up();
         let mut call = self.new_call();
         self.cut = None;
-        call.late = self.drop_events();
+        self.drop_events();
         self.state.renew_frame_patience();
         self.begin_call(vec![call.tab]);
         self.set_asking(true);
@@ -1451,7 +1457,6 @@ impl AgentBrowser {
             generation_before: self.state.document_generation(),
             wait: None,
             refused: false,
-            late: Vec::new(),
             cut: None,
         }
     }
@@ -1843,7 +1848,6 @@ impl AgentBrowser {
             Some(self.changes((&call.before, call.tab, call.generation_before), &after));
         observation.notes.extend(call.cut.map(String::from));
         observation.notes.extend(self.tab_note(call));
-        observation.notes.extend(call.late.iter().cloned());
 
         // Of several refused, a form the action was to send counts more than
         // the pop-up that came with it.
@@ -1953,11 +1957,11 @@ impl AgentBrowser {
     /// is remembered). A `wait_for` is over with the answer: a success when
     /// what it waits for is there, `wait_interrupted` when it isn't yet.
     pub fn resolve_approval(&mut self, approve: bool) -> Result<Observation, AgentError> {
-        let (mut call, tab) = self.take_question()?;
+        let (call, tab) = self.take_question()?;
         // (What a wait waits for may have come under the card, and may go away
         // with the page now.)
         let met = self.holds(&call);
-        call.late.extend(self.drop_events());
+        self.drop_events();
         self.begin_call(vec![call.tab, tab]);
         self.on_page(tab, |page| page.resolve_held(approve));
         // (What goes to another tab goes there before this page runs on.)

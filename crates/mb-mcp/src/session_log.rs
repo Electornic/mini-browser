@@ -106,6 +106,8 @@ pub fn resolved_by(outcome: &str) -> Option<&'static str> {
 pub struct StepRecord<'a> {
     pub target: Option<&'a Target>,
     pub person_moved: bool,
+    /// It was answered without being run.
+    pub not_run: bool,
     /// The agent's tab the step ran in, if it had several.
     pub tab: Option<u32>,
     pub resolved_by: Option<&'a str>,
@@ -226,6 +228,7 @@ impl SessionLog {
         let StepRecord {
             target,
             person_moved,
+            not_run,
             tab,
             resolved_by,
             approved_before,
@@ -266,6 +269,9 @@ impl SessionLog {
         }
         if person_moved {
             line.insert("person_moved".into(), json!(true));
+        }
+        if not_run {
+            line.insert("not_run".into(), json!(true));
         }
         line.insert("result".into(), result);
         if let Err(error) = self.write(&Value::Object(line)) {

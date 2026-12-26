@@ -548,10 +548,15 @@ impl Tabs {
             return true;
         }
         for tab in tabs {
+            let mut landed = false;
             self.at_work(tab.id, |page, front| match front {
                 true => page.land_in_front(size),
-                false => _ = page.land_behind(size),
+                false => landed = page.land_behind(size),
             });
+            // (Its turn comes, though what waited for it is in already.)
+            if let Some(index) = self.agents_place(tab.id) {
+                self.tabs[index].behind.left |= landed;
+            }
         }
         let mut agents = self.agent_tabs().into_iter();
         agents.any(|tab| {

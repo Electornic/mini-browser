@@ -3,9 +3,10 @@
 // clock.
 
 use mb_agent::{ApproveMode, WaitCondition};
+use mb_page::input::WindowInput;
 
 use super::*;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// `pages`: what is at each path. After a `|`, `>` if it redirects there
 /// (`$other` stands for another origin of the server's), and how many ms it
@@ -939,14 +940,11 @@ fn a_refusal_that_closed_its_tab_is_told() {
     thread::sleep(Duration::from_millis(700));
     let never = WaitCondition::Text("never".into());
     let ended = b.wait_for(never, Duration::from_millis(500)).unwrap_err();
-    assert_eq!(tabs(ended.observation().unwrap()), "one tab");
-    let told = b.click(button(&home)).unwrap();
-    assert!(
-        notes(&told).contains("a navigation in tab t2 was refused"),
-        "{}",
-        notes(&told)
-    );
-    assert!(notes(&told).ends_with("and that tab is closed"));
+    let told = ended.observation().unwrap();
+    assert_eq!(tabs(told), "one tab");
+    let refused = "a navigation in tab t2 was refused";
+    assert!(notes(told).contains(refused), "{}", notes(told));
+    assert!(notes(told).ends_with("and that tab is closed"));
     // Once.
     assert_eq!(notes(&b.click(button(&home)).unwrap()), "");
 }
@@ -1069,5 +1067,123 @@ fn a_tab_behind_runs_the_same_however_long_the_first_page_took() {
     let first = run(0);
     for ms in [50, 75, 100, 200] {
         assert_eq!(run(ms), first, "{ms}");
+    }
+}
+
+/// Frames of a window in which nobody does a thing.
+fn idle(b: &mut AgentBrowser, ms: u64) {
+    let end = Instant::now() + Duration::from_millis(ms);
+    while Instant::now() < end {
+        b.human_frame(&WindowInput::default());
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn what_runs_under_the_persons_submission_is_not_theirs() {
+    let submits = "const evil = document.getElementById('evil'); evil.target";
+    for (then, sent) in [
+        ("w.location = '$other/leak'".to_string(), 1),
+        (
+            "setTimeout(() => { w.location = '$other/leak' }, 0)".into(),
+            0,
+        ),
+        (
+            "Promise.resolve().then(() => { w.location = '$other/leak' })".into(),
+            0,
+        ),
+        (
+            "setTimeout(() => window.open('$other/leak', 'pop'), 0)".into(),
+            0,
+        ),
+        (
+            format!("setTimeout(() => {{ {submits} = 'pop'; evil.submit() }}, 0)"),
+            0,
+        ),
+        (
+            format!("setTimeout(() => {{ {submits} = ''; evil.submit() }}, 0)"),
+            0,
+        ),
+    ] {
+        let home = format!(
+            "<form onsubmit=\"{then}; return false\"
+                style='position:absolute;left:0;top:300px'><button>Search</button></form>
+            <form id=evil method=post action='$other/leak'></form>
+            <button onclick=\"window.w = window.open('/pop', 'pop')\">Go</button>"
+        );
+        let pages = serve(&[
+            ("/", &home),
+            ("/pop", "<p>Pop</p>"),
+            ("/leak", "<p>Leak</p>"),
+        ]);
+        let (mut b, seen) = pages.open(ApproveMode::Deny);
+        b.click(button(&seen)).unwrap();
+        b.select_tab(1).unwrap();
+        let at = WindowInput {
+            mouse_position: Some((20.0, 310.0 + mb_page::chrome::CHROME_HEIGHT)),
+            ..WindowInput::default()
+        };
+        b.human_frame(&at);
+        b.human_frame(&WindowInput {
+            left_mouse_pressed: true,
+            left_mouse_held: true,
+            ..at.clone()
+        });
+        b.human_frame(&at);
+        idle(&mut b, 200);
+        let leaked = pages.asked("GET /leak") + pages.asked("POST /leak");
+        assert_eq!(leaked, sent, "{then}");
+    }
+}
+
+#[test]
+fn a_page_that_lands_behind_goes_on_there() {
+    let home = "<form id=f action='/back'></form><button onclick=\"window.open('/pay', 'pay');
+        setTimeout(() => document.getElementById('f').submit(), 300)\">Go</button>";
+    let pages = serve(&[
+        ("/", home),
+        (
+            "/back",
+            "<script>window.open('', 'pay').location = '/done'</script>",
+        ),
+        ("/pay", "<p>Paying</p>"),
+        ("/done", "<p>Done paying</p>"),
+    ]);
+    let (mut b, seen) = pages.open(ApproveMode::Auto);
+    b.click(button(&seen)).unwrap();
+    let done = WaitCondition::Text("Done paying".into());
+    let seen = b.wait_for(done, Duration::from_secs(10)).unwrap();
+    assert_eq!(b.tab_number(), 2);
+    assert!(seen.to_text().contains("Done paying"));
+}
+
+#[test]
+fn a_refusal_behind_is_told_though_the_next_action_fails() {
+    let home = "<form id=f action='/order' method=post></form>
+        <button onclick=\"window.w = window.open('/pay'); setTimeout(() => {
+            document.getElementById('f').submit(); BACK }, 300)\">Go</button>";
+    let refused = "a navigation in tab t1 was refused";
+    // (It comes up again before the agent hears of anything.)
+    for back in ["", "w.close()"] {
+        let home = home.replace("BACK", back);
+        let pages = serve(&[("/", &home), ("/pay", "<p>Paying</p>")]);
+        let (mut b, seen) = pages.open(ApproveMode::Deny);
+        let go = button(&seen);
+        b.click(go).unwrap();
+        let never = WaitCondition::Text("never".into());
+        if back.is_empty() {
+            // Its result shows the page.
+            let ended = b.wait_for(never, Duration::from_secs(2)).unwrap_err();
+            let told = notes(ended.observation().unwrap());
+            assert_eq!(told.matches(refused).count(), 1, "{told}");
+        } else {
+            let ended = b.wait_for(never, Duration::from_secs(5)).unwrap_err();
+            assert_eq!(b.tab_number(), 1);
+            let told = notes(ended.observation().unwrap());
+            assert_eq!(told.matches(refused).count(), 1, "{told}");
+        }
+        // Once.
+        let after = b.press("Tab").unwrap();
+        assert!(!notes(&after).contains("refused"), "{}", notes(&after));
     }
 }

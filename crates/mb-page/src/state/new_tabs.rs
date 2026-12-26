@@ -588,11 +588,13 @@ impl BrowserState {
     }
 
     /// What the handlers of the event that just ran asked of the windows: that
-    /// comes before what the event itself goes on to do.
-    pub(super) fn act_on_windows(&mut self) {
+    /// comes before what the event itself goes on to do. (Timers and promises
+    /// ran, too: those are not the person's.) `person`: whether the rest they
+    /// asked for can be.
+    pub(super) fn act_on_windows(&mut self, person: bool) {
         let queued = std::mem::take(&mut self.opening);
         let next = self.order.saturating_sub(1);
-        for item in self.js.take_queued_actions() {
+        for mut item in self.js.take_queued_actions() {
             match item.action {
                 // (These two go to the page or a frame of it, in the order
                 // the queue gives them.)
@@ -607,9 +609,15 @@ impl BrowserState {
                     | WindowAction::Refused),
                 ) => {
                     self.opening = item.opening;
+                    let previous = self.input_from_agent;
+                    self.input_from_agent = !item.from_person && self.owner == TabOwner::Agent;
                     self.act_on_window(action);
+                    self.input_from_agent = previous;
                 }
-                _ => self.queued.push((Some(next), item)),
+                _ => {
+                    item.from_person &= person;
+                    self.queued.push((Some(next), item));
+                }
             }
         }
         self.opening = queued;

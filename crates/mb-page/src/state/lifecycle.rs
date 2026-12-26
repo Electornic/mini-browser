@@ -107,8 +107,13 @@ impl BrowserState {
         let target = match target {
             Some(target) => target,
             None => {
+                // (What its handlers do with windows at once is the person's if
+                // the submission is.)
+                let was = self.js.is_person_input();
+                self.js.set_person_input(was || !self.input_from_agent);
                 let stopped = self.js.dispatch_event(form_id, "submit");
-                self.act_on_windows();
+                self.js.set_person_input(was);
+                self.act_on_windows(was);
                 if stopped {
                     return;
                 }
@@ -609,7 +614,7 @@ impl BrowserState {
                 let mut policy = self.session.agent_policy();
                 policy.record_rule_refusal(&event.action);
             }
-            self.policy_events.push(event);
+            self.note_event(event);
         }
         let result = match result.outcome {
             LoadOutcome::Loaded(result) => *result,

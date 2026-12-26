@@ -56,6 +56,10 @@ impl JsRuntime {
         self.person_input = person;
     }
 
+    pub(crate) fn is_person_input(&self) -> bool {
+        self.person_input
+    }
+
     /// This document is in tab `id` of `windows`: `window.open` opens tabs,
     /// and so do its links and forms.
     pub(crate) fn set_window(&self, id: u32, windows: windows::Windows) {
