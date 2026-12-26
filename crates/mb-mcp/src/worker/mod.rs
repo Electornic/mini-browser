@@ -400,6 +400,8 @@ struct PageWait {
     job: Job,
     wait: PendingWait,
     context: StepContext,
+    /// The last tab there was when it began.
+    last_tab: u32,
 }
 
 /// What a session-log line needs from before the action ran.
@@ -526,10 +528,11 @@ impl Worker {
         self.deliver_of(of, tabs, request, sender, reply);
     }
 
-    // The tabs there are now came of the agent's calls: it is to hear if the
+    // The tabs after `last` came of a call of the agent's: it is to hear if the
     // person closes one, also when no result has shown it yet.
-    fn know_tabs(&mut self) {
-        self.known_tabs.extend(self.tab_numbers());
+    fn know_tabs(&mut self, last: u32) {
+        let tabs = self.tab_numbers().into_iter();
+        self.known_tabs.extend(tabs.filter(|number| *number > last));
     }
 
     fn tab_numbers(&self) -> Vec<u32> {
@@ -553,7 +556,6 @@ impl Worker {
         let refusals = self.browser.told_refusals(|note| tells(&reply, note));
         if sender.send(reply).is_err() {
             self.browser.tell_again(refusals);
-            self.known_tabs.extend(tabs);
             return;
         }
         self.told_closed.extend(closed);
@@ -948,7 +950,12 @@ impl Worker {
             });
             match begun {
                 Ok(wait) => {
-                    self.page_wait = Some(PageWait { job, wait, context });
+                    self.page_wait = Some(PageWait {
+                        job,
+                        wait,
+                        context,
+                        last_tab: self.browser.last_tab_number(),
+                    });
                 }
                 Err(error) => {
                     let reply = self.conclude(&job.request, Err(error), None);
@@ -983,7 +990,6 @@ impl Worker {
         };
         let context = self.begin_step(&job.request);
         let result = self.execute_guarded(&job.request, |browser| execute(browser, &job.request));
-        self.know_tabs();
         let waiting = match &result {
             Err(ToolError::Agent(AgentError::ApprovalPending { action })) => {
                 Some(Waiting::Approval {
@@ -1264,6 +1270,10 @@ impl Worker {
     /// The same for a press that `came` earlier (`WindowInput::came`): one
     /// that waited its turn is no answer to a card that came up meanwhile.
     pub fn answer_from(&mut self, answer: Answer, came: std::time::Instant) {
+        // (A script may have closed its tab since the last frame.)
+        if matches!(self.waiting(), Some(Waiting::Approval { .. })) {
+            self.notice_closed_question();
+        }
         let windowed = self.windowed;
         let parked = self
             .parked
@@ -1293,7 +1303,6 @@ impl Worker {
                     };
                     parked.approved += 1;
                     parked.context.pages = self.browser.pages();
-                    self.know_tabs();
                     parked.painted = None;
                     // (`since` stays: the call is as old as it was.)
                     parked.asked = std::time::Instant::now();
@@ -1401,10 +1410,6 @@ impl Worker {
         result: Result<Reply, ToolError>,
         outcome: &'static str,
     ) {
-        // (What a step of theirs opened is theirs.)
-        if matches!(parked.waiting, Waiting::Approval { .. }) {
-            self.know_tabs();
-        }
         let mut reply = self.conclude(&parked.request, result, Some(outcome));
         if parked.sent || matches!(outcome, "approved" | NOT_SENT) {
             tell_approval(&mut reply, parked.sent, outcome);
@@ -1481,6 +1486,10 @@ impl Worker {
         };
         let polled =
             self.execute_guarded(&page_wait.job.request, |b| Ok(b.poll_wait(&page_wait.wait)));
+        // (Not what they opened from its page meanwhile.)
+        if !self.browser.by_person().went {
+            self.know_tabs(page_wait.last_tab);
+        }
         let result = match polled {
             Ok(None) => {
                 self.page_wait = Some(page_wait);
@@ -1495,7 +1504,6 @@ impl Worker {
                 let by = self.browser.by_person();
                 page_wait.context.person_moved |= self.touched(&by, &page_wait.context);
                 page_wait.context.pages = self.browser.pages();
-                self.know_tabs();
                 let mut parked = Parked::new(page_wait.job, waiting, page_wait.context);
                 parked.since = page_wait.wait.started();
                 self.parked = Some(parked);
@@ -1837,8 +1845,10 @@ impl Worker {
         op: impl FnOnce(&mut AgentBrowser) -> Result<T, ToolError>,
     ) -> Result<T, ToolError> {
         let before = self.picture();
+        let last_tab = self.browser.last_tab_number();
         match catch_unwind(AssertUnwindSafe(|| op(&mut self.browser))) {
             Ok(result) => {
+                self.know_tabs(last_tab);
                 let after = self.picture();
                 let acted = MeantFor::of(request).acts()
                     || after.document != before.document

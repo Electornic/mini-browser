@@ -1032,3 +1032,74 @@ fn no_other_page_closes_the_window_a_card_is_about() {
     let asked = asked.lock().unwrap();
     assert!(asked.iter().any(|one| one.contains("/order")), "{asked:?}");
 }
+
+#[test]
+fn a_tab_they_opened_between_calls_is_not_told() {
+    let home = "<button onclick=\"window.open('/help')\">Help</button>
+        <form method=post action='/order'><button>Order</button></form>";
+    let calls = [
+        Request::Screenshot,
+        Request::Click { id: "zz".into() },
+        Request::Click { id: String::new() },
+    ];
+    for call in calls {
+        let pages = [
+            ("/", home),
+            ("/help", "<p>Help</p>"),
+            ("/order", "<p>Ordered</p>"),
+        ];
+        let (base, _) = serve(Box::leak(Box::new(pages)));
+        let mut window = Window::on(&base);
+        let order = window.id("Order");
+        window.press("Help", false);
+        window.frames(50);
+        window.key(TabKey::Nth(1));
+        window.frames(50);
+        let asks = matches!(&call, Request::Click { id } if id.is_empty());
+        let mut rx = window.call(if asks {
+            Request::Click { id: order }
+        } else {
+            call
+        });
+        window.frames(1_100);
+        window.key(TabKey::Nth(2));
+        window.key(TabKey::Close);
+        window.frames(1_100);
+        if asks {
+            window.worker.answer(Answer::Approve);
+        }
+        window.frames(100);
+        let mut said = match rx.try_recv() {
+            Ok(Reply::Screenshot { .. }) => String::new(),
+            reply => text(reply.unwrap()),
+        };
+        let mut rx = window.call(observe());
+        said.push_str(&window.reply(&mut rx));
+        assert_eq!(window.worker.browser().tab_count(), 1);
+        assert!(!said.contains("closed your tab"), "{said}");
+    }
+}
+
+#[test]
+fn an_answer_to_a_card_whose_tab_just_closed_itself_is_none() {
+    let home = "<button onclick=\"window.w = window.open('/two', 'pop');
+        setTimeout(() => w.close(), 2600)\">Go</button>";
+    let two = "<form id=f method=post action='/order'></form>
+        <script>document.getElementById('f').submit()</script>";
+    for answer in [Answer::Approve, Answer::Deny, Answer::TakeOver] {
+        let (base, asked) = serve(Box::leak(Box::new([("/", home), ("/two", two)])));
+        let mut window = Window::on(&base);
+        let mut rx = window.click("Go");
+        window.frames(1_100);
+        while window.worker.browser().tab_count() > 1 {
+            window.frame();
+        }
+        window.worker.answer(answer);
+        let said = window.reply(&mut rx);
+        assert!(said.starts_with("ok"), "{said}");
+        let closed = "tab t2 closed itself before the person answered";
+        assert!(said.contains(closed), "{answer:?}: {said}");
+        assert!(!said.contains("approved this action"), "{said}");
+        assert!(!asked.lock().unwrap().iter().any(|one| one == "/order"));
+    }
+}

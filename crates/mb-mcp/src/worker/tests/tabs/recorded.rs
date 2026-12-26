@@ -635,3 +635,30 @@ fn the_log_has_the_whole_address_of_a_tab_behind() {
     let behind = last["result"]["tabs"][1].as_str().unwrap();
     assert!(behind.ends_with("/two?del=1"), "{behind}");
 }
+
+#[test]
+fn a_tab_they_open_in_a_password_step_is_no_regression() {
+    let home = "<input type=password aria-label=Password>
+        <button onclick=\"window.open('/help')\">Help</button>";
+    let (base, _) = serve(Box::leak(Box::new([("/", home), ("/help", "<p>Help</p>")])));
+    for answer in [Answer::HandoffDone, Answer::HandoffCancel] {
+        let mut window = Window::on(&base);
+        let id = window.id("Password");
+        let dir = window.record("password-help");
+        window.run(observe());
+        let mut rx = window.call(Request::Type {
+            id,
+            text: "x".into(),
+            clear: false,
+            submit: false,
+        });
+        window.frame();
+        window.press("Help", false);
+        window.frames(1_100);
+        window.worker.answer(answer);
+        window.reply(&mut rx);
+        let (code, said) = window.replayed().unwrap_err();
+        assert_eq!(code, 3, "{said}");
+        window.recorded(&dir);
+    }
+}

@@ -71,14 +71,10 @@ pub fn is_answer(resolved_by: &str) -> bool {
     answers.contains(&resolved_by)
 }
 
-/// Whether a call that ended so ended with a step the person did, or was to.
+/// Whether a call that ended so ended with a step the person did, or was to,
+/// so that a replay stops there. (A password it fills in itself.)
 pub fn is_their_step(resolved_by: &str) -> bool {
-    let theirs = [
-        "person_filled",
-        "person_declined",
-        "person_handed_back",
-        "person_took_over",
-    ];
+    let theirs = ["person_handed_back", "person_took_over"];
     theirs.contains(&resolved_by)
 }
 
