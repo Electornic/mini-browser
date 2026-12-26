@@ -505,6 +505,7 @@ impl AgentBrowser {
         self.call = None;
         self.blocking = false;
         self.asking = false;
+        self.nobody_sees = false;
     }
 
     // Those from before it are of no more use, but for what a page behind the
@@ -1615,6 +1616,9 @@ impl AgentBrowser {
         self.nobody_sees = false;
         self.drop_question();
         self.forget_reported();
+        // (What was refused on the way is no refusal of the recording's: another
+        // mode forgets it.)
+        self.set_approve_mode(ApproveMode::Deny);
         self.set_approve_mode(approve);
         self.set_allow_origins(sites);
     }

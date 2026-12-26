@@ -1402,3 +1402,66 @@ fn an_empty_tab_that_got_a_page_awaits_none() {
         assert_eq!(b.tab_number(), then, "{press}");
     }
 }
+
+#[test]
+fn an_empty_tab_with_a_page_on_its_way_stays() {
+    let home = "<button onclick=\"window.w = window.open('', 'pop');
+        setTimeout(() => w.location = '$other/terms', 1000)\">Go</button>";
+    let pages = serve(&[("/", home), ("/slow|2500", "<p>Slow</p>"), TERMS]);
+    let mut b = AgentBrowser::new(AgentConfig {
+        clock: mb_agent::ClockMode::System,
+        settle_timeout: Duration::from_secs(20),
+        ..AgentConfig::default()
+    });
+    let seen = b.navigate(&format!("{}/", pages.base)).unwrap();
+    b.click(button(&seen)).unwrap();
+    b.select_tab(2).unwrap();
+    // (What the other page tried may be this call's refusal.)
+    let _ = b.navigate(&format!("{}/slow", pages.base));
+    let now = b.observe(&ObserveOptions::default());
+    assert_eq!(b.tab_number(), 2);
+    assert!(now.to_text().contains("Slow"), "{}", now.to_text());
+}
+
+#[test]
+fn a_form_that_needs_no_yes_goes_once_in_ask_mode_too() {
+    let home = "<form id=f action='/x'><input name=a value=1>
+        <button onclick=\"f.submit(); f.target = '_blank'\">Go</button></form>
+        <script>var f = document.getElementById('f')</script>";
+    for mode in [ApproveMode::Ask, ApproveMode::Auto, ApproveMode::Deny] {
+        let pages = serve(&[("/", home), ("/x", "<p>X</p>")]);
+        let (mut b, seen) = pages.open(mode);
+        let now = b.click(button(&seen)).unwrap();
+        assert_eq!(pages.asked("GET /x"), 1, "{mode:?}");
+        assert_eq!(tabs(&now), "tabs: t1 / · t2 (this one)");
+    }
+}
+
+#[test]
+fn a_replays_start_tabs_leave_no_refusal_behind() {
+    let pages = serve(&[
+        ("/", "<a href='$other/terms'>Go</a>"),
+        ("/moved|>", "$other/terms"),
+        TERMS,
+    ]);
+    let tab = |number: u32, at: &str| mb_agent::StartTab {
+        number,
+        url: Some(format!("{}{at}", pages.base)),
+        opener: (number > 1).then_some(1),
+        awaits: None,
+    };
+    let was = mb_agent::StartTabs {
+        open: vec![tab(1, "/"), tab(2, "/moved")],
+        used: 1,
+        last: 2,
+        order: vec![2, 1],
+    };
+    let mut b = AgentBrowser::new(AgentConfig {
+        approve: ApproveMode::Ask,
+        ..AgentConfig::default()
+    });
+    b.open_start_tabs(&was);
+    let seen = b.observe(&ObserveOptions::default());
+    let asked = b.click(find(&seen, Role::Link, "Go")).unwrap_err();
+    assert_eq!(asked.code(), "approval_pending");
+}

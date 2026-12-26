@@ -856,3 +856,47 @@ fn a_held_call_that_comes_again_is_for_the_page_it_knows_now() {
     let said = window.reply(&mut rx);
     assert!(said.starts_with("ok"), "{said}");
 }
+
+#[test]
+fn what_was_not_sent_is_told_after_a_page_that_crashes_again() {
+    let bad = format!("<p>{}</p>", crashing_text());
+    let late = "<form id=f method=post action='/order'></form><script>setTimeout(() =>
+        document.getElementById('f').submit(), 800)</script>";
+    let pages = [
+        ("/", "<p>Home</p>"),
+        ("/bad", &*bad.leak()),
+        ("/late", late),
+    ];
+    let (base, _) = serve(Box::leak(Box::new(pages)));
+    let mut window = Window::with_fonts(&base, true);
+    let url = format!("{base}/bad");
+    let mut rx = window.call(Request::Navigate { url });
+    assert!(window.reply(&mut rx).starts_with("engine_crashed"));
+    let url = format!("{base}/late");
+    let mut rx = window.call(Request::Navigate { url });
+    assert!(window.reply(&mut rx).starts_with("ok"));
+    window.frames(1_500);
+    let mut rx = window.call(observe());
+    let said = window.reply(&mut rx);
+    assert!(said.contains("dialog: not sent \"POST"), "{said}");
+}
+
+#[test]
+fn a_new_tab_closed_with_its_card_is_told_whatever_is_called_next() {
+    let pay = "<form id=f method=post action='/order'></form><script>
+        document.getElementById('f').submit()</script>";
+    let home = "<button onclick=\"window.open('/pay')\">Go</button>";
+    let (base, _) = serve(Box::leak(Box::new([("/", home), ("/pay", pay)])));
+    let mut window = Window::on(&base);
+    window.worker.park_reply_after = Duration::ZERO;
+    let mut rx = window.click("Go");
+    assert!(window.reply(&mut rx).starts_with("still_waiting"));
+    window.key(TabKey::Close);
+    window.frames(50);
+    let closed = "the person closed your tab t2";
+    let mut rx = window.call(observe());
+    let said = window.reply(&mut rx);
+    assert!(said.contains(closed), "{said}");
+    let mut rx = window.call(observe());
+    assert!(!window.reply(&mut rx).contains(closed));
+}

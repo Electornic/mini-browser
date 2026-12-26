@@ -330,13 +330,10 @@ impl BrowserState {
             _ => false,
         };
         let here = here && !self.is_embedded();
-        // (Where there is something to ask, the gate tells which one counts.)
+        // (Of those it asks about, the gate tells which one counts.)
         // (One the gate refuses keeps nothing else back.)
-        let waits = here
-            && self.opens_tabs
-            && form.is_some()
-            && !asks
-            && self.would_pass(kind, &url, &request);
+        let waits =
+            here && self.opens_tabs && form.is_some() && self.would_pass(kind, &url, &request);
         if here && !waits {
             self.navigate_page(kind, url, request, error_title);
             return;
@@ -460,6 +457,8 @@ impl BrowserState {
         self.tab_requests.retain(|request| {
             !matches!(request, TabRequest::Go { window, load: None, .. } if *window == own)
         });
+        // (An empty tab is not left for want of what another page was to send.)
+        self.windows().set_awaits(own, true);
         self.sent_unseen = self.is_hidden();
         self.note_hand();
         let (sender, receiver) = mpsc::channel();

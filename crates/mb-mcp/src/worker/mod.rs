@@ -1431,6 +1431,10 @@ impl Worker {
         let Some(parked) = self.parked.take() else {
             return;
         };
+        // (Though no result has shown it, the agent is to hear of that one.)
+        let tab = self.browser.question_tab();
+        let number = tab.and_then(|tab| self.browser.number(tab));
+        self.known_tabs.extend(number);
         let result = self.execute_guarded(&parked.request, |browser| {
             let ended = browser.end_closed_question();
             ended.map(observation_reply).map_err(ToolError::from)
