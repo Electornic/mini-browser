@@ -905,14 +905,13 @@ fn pressed(buttons: &[overlay::Button], input: &WindowInput) -> Option<overlay::
     button.map(|button| button.action)
 }
 
-/// The keys for what has the focus, or that move it.
-fn keys(input: &mut WindowInput) -> [&mut bool; 5] {
+/// The keys for what has the focus, or that move it. (Up and down only scroll,
+/// as the wheel does.)
+fn keys(input: &mut WindowInput) -> [&mut bool; 3] {
     [
         &mut input.enter_pressed,
         &mut input.backspace_pressed,
         &mut input.tab_pressed,
-        &mut input.move_up,
-        &mut input.move_down,
     ]
 }
 

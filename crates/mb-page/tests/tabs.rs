@@ -111,6 +111,20 @@ fn a_frames_load_can_land_ahead_of_the_frame_too() {
     frame(tabs.front_mut());
     assert!(tabs.front().frame_serials().is_empty());
     release.send(()).unwrap();
+    // Not under a press, which was for what showed.
+    let at = |y| (20.0, CHROME_HEIGHT + y);
+    let (inside, below) = (at(70.0), at(400.0));
+    let press = WindowInput {
+        mouse_position: Some(inside),
+        left_mouse_pressed: true,
+        ..WindowInput::default()
+    };
+    for _ in 0..30 {
+        let _ = tabs.front_mut().display_list(800, 600, &press);
+        assert!(tabs.front().frame_serials().is_empty());
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(tabs.front().focus_at().0, 0);
     for _ in 0..500 {
         tabs.land_front();
         if !tabs.front().frame_serials().is_empty() {
@@ -121,18 +135,10 @@ fn a_frames_load_can_land_ahead_of_the_frame_too() {
     let page = tabs.front_mut();
     let serials: Vec<u32> = page.frame_serials().into_iter().collect();
     assert_eq!(serials.len(), 1);
-    let at = |y| (20.0, CHROME_HEIGHT + y);
-    let (inside, below) = (at(70.0), at(400.0));
     assert_eq!(page.frame_serials_at(inside), serials);
     assert!(page.frame_serials_at(below).is_empty());
     // Once a press goes in, the keys do.
-    assert_eq!(page.focus_at().0, 0);
     frame(page);
-    let press = WindowInput {
-        mouse_position: Some(inside),
-        left_mouse_pressed: true,
-        ..WindowInput::default()
-    };
     let _ = page.display_list(800, 600, &press);
     let (serial, field) = page.focus_at();
     assert!(serial == serials[0] && field.is_some());

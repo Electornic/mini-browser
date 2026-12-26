@@ -31,6 +31,17 @@ pub(in crate::state) struct Aim {
     pub(in crate::state) keys: Option<NodeId>,
 }
 
+/// Whether `input` is for what is where the pointer or the focus is.
+pub(super) fn is_for_what_shows(input: &WindowInput) -> bool {
+    input.left_mouse_pressed
+        || input.middle_clicked
+        || input.enter_pressed
+        || input.backspace_pressed
+        || input.tab_pressed
+        || !input.typed.is_empty()
+        || !input.ime.is_empty()
+}
+
 impl BrowserState {
     /// A new agent action: its frames may wait `frame_patience` again.
     pub fn renew_frame_patience(&mut self) {

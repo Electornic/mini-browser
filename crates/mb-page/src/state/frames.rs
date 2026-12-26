@@ -382,7 +382,14 @@ impl BrowserState {
                 page.let_go();
             }
         }
-        self.receive_frames();
+        // (What a person presses or types is not for a document that comes while
+        // this frame is under way. `land_front` was ahead of it.)
+        if self.input_from_agent || !input::is_for_what_shows(input) {
+            self.receive_frames();
+        } else {
+            let mut frames = self.frames.by_node.values();
+            self.frames.repaint |= frames.any(|frame| frame.pending.is_some());
+        }
         self.blur_other_frames();
         for slot in &slots {
             let input = self

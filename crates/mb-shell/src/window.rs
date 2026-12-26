@@ -787,7 +787,8 @@ impl PendingInput {
         }
     }
 
-    /// A frame that began at `started` is on screen now.
+    /// A frame that began at `started` is on screen now, and nothing holds up what
+    /// came meanwhile any more.
     fn frame_shown(&mut self, started: Instant) {
         let now = Instant::now();
         self.late = Some((now + (now - started).min(HANDED_OVER), started));
@@ -1334,10 +1335,10 @@ where
                 .map_err(|e| anyhow!("softbuffer present: {e}"))?;
             self.canvas.dirty = false;
         }
-        self.pending.frame_shown(self.frame_started);
         for work in after_present {
             work();
         }
+        self.pending.frame_shown(self.frame_started);
         if self.pending.wants_frame() {
             self.request_redraw();
         }
