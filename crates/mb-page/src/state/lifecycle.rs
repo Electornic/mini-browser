@@ -15,6 +15,7 @@ use crate::{
 };
 
 use super::frames::{Destination, FrameNavigation};
+use super::new_tabs::Load;
 use super::policy::{ApproveMode, GatedKind, HopGuard, PolicyDecision};
 use super::{
     BrowserState, HistoryEntry, PendingKind, PendingNavigation, build_form_submit_url,
@@ -172,11 +173,11 @@ impl BrowserState {
             return;
         };
         let request = NavigationRequest::form_post(url.to_string(), body);
-        if self.pending_navigation.is_some() {
+        let to = self.destination(target);
+        if self.pending_navigation.is_some() && !matches!(to, Destination::Tab(_)) {
             self.drop_lost(GatedKind::Submit, url, &request);
             return;
         }
-        let to = self.destination(target);
         self.start_navigation(to, GatedKind::Submit, url, request, "form failed");
     }
 
@@ -186,18 +187,22 @@ impl BrowserState {
             return;
         };
         let request = NavigationRequest::get(url.to_string());
-        if self.pending_navigation.is_some() {
+        let to = self.destination(target);
+        if self.pending_navigation.is_some() && !matches!(to, Destination::Tab(_)) {
             // First-click-owns: a click on a link while a previous
             // navigation is still loading is dropped. The address bar
             // stays where the in-flight load put it.
             self.drop_lost(GatedKind::Navigate, url, &request);
             return;
         }
-        let to = self.destination(target);
         self.start_navigation(to, GatedKind::Navigate, url, request, "link failed");
     }
 
-    fn resolve_or_report(&mut self, href: &str, error_title: &'static str) -> Option<net::Url> {
+    pub(super) fn resolve_or_report(
+        &mut self,
+        href: &str,
+        error_title: &'static str,
+    ) -> Option<net::Url> {
         match self.resolve_href(href) {
             Ok(url) => Some(url),
             Err(error) => {
@@ -263,6 +268,18 @@ impl BrowserState {
         request: NavigationRequest,
         error_title: &'static str,
     ) {
+        if let Destination::Tab(name) = &to
+            && !self.is_embedded()
+        {
+            let load = Load {
+                kind,
+                url,
+                request,
+                error_title,
+            };
+            self.send_to_tab(name, load);
+            return;
+        }
         // (With nothing to ask, the first one goes: no need to tell apart
         // what isn't for the page.)
         let asks = self.may_ask(self.input_from_agent);
@@ -291,6 +308,7 @@ impl BrowserState {
             from_agent: self.input_from_agent,
             order: self.order,
             document: self.document_generation,
+            opening: self.opening,
         });
     }
 
@@ -547,7 +565,13 @@ impl BrowserState {
         // loads push to the back/forward stack; failed loads commit the
         // canned error page the same way so the user can `back` out of a
         // broken navigation.
-        self.land_load(result, error_title, address, Landing::Push);
+        // (An empty tab is no page to go back to.)
+        let landing = if self.blank {
+            Landing::Replace
+        } else {
+            Landing::Push
+        };
+        self.land_load(result, error_title, address, landing);
     }
 
     fn commit_refresh(&mut self, result: Result<LoadedDocument, String>, address: &str) {
@@ -570,6 +594,8 @@ impl BrowserState {
     ) {
         let mut deferred = crate::navigation::Deferred::default();
         let loaded_ok = result.is_ok();
+        self.blank = false;
+        self.opener_policy = result.as_ref().map(|l| l.opener_policy).unwrap_or_default();
         let (entry, favicon) = match result {
             Ok(loaded) => (
                 HistoryEntry {

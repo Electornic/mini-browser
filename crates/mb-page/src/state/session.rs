@@ -4,7 +4,7 @@
 
 use std::{cell::Cell, rc::Rc, sync::Arc};
 
-use crate::js::{SharedCookieJar, wake::WakeSlot};
+use crate::js::{SharedCookieJar, wake::WakeSlot, windows::Windows};
 
 /// A handle to it: a clone is the same session. A browser made on its own
 /// has one of its own.
@@ -19,6 +19,8 @@ struct Shared {
     cookies: SharedCookieJar,
     /// The window's "draw a frame" hook, for every page and frame.
     wake: WakeSlot,
+    /// The tabs, as scripts can reach them.
+    windows: Windows,
 }
 
 impl Session {
@@ -37,6 +39,10 @@ impl Session {
 
     pub(super) fn wake(&self) -> &WakeSlot {
         &self.0.wake
+    }
+
+    pub(super) fn windows(&self) -> &Windows {
+        &self.0.windows
     }
 
     /// Install the cross-thread hook that workers call when something a

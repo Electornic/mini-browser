@@ -14,6 +14,8 @@
 // - A frame's navigation adds nothing to the page's history.
 
 use super::*;
+use crate::js;
+use crate::state::new_tabs::Load;
 use crate::state::policy::{GatedKind, HopGuard};
 
 /// Which document a navigation is for, as seen from the one it began in.
@@ -33,6 +35,9 @@ pub(in crate::state) enum Destination {
     /// `_blank` or a name nobody has. The page has no other windows: it goes
     /// there itself.
     NewTab,
+    /// The same where there are tabs (`new_tabs.rs`): the one with this
+    /// name, or a new one.
+    Tab(String),
 }
 
 /// A frame of a page, as it was when something was asked for it — an
@@ -80,6 +85,7 @@ pub(in crate::state) struct FrameNavigation {
     pub(in crate::state) order: u64,
     /// The `document_generation` of the document that has it.
     pub(in crate::state) document: u64,
+    pub(in crate::state) opening: js::Opening,
 }
 
 impl BrowserState {
@@ -87,6 +93,9 @@ impl BrowserState {
     pub(in crate::state) fn destination(&self, target: &str) -> Destination {
         let target = target.trim();
         let named = |name: &str| target.eq_ignore_ascii_case(name);
+        if self.opens_tabs && self.opening.behind {
+            return Destination::Tab(String::new());
+        }
         if target.is_empty() || named("_self") {
             return Destination::Here;
         }
@@ -100,14 +109,22 @@ impl BrowserState {
             // The page has no other windows: it goes there itself.
             return if named("_top") || named("_parent") {
                 Destination::Here
-            } else if !target.starts_with('_') && self.has_iframe_named(target) {
+            } else if !target.starts_with('_')
+                && js::windows::has_iframe_named(&self.parsed_document.borrow(), target)
+            {
                 Destination::Hidden
-            } else {
+            } else if !self.opens_tabs {
                 Destination::NewTab
+            } else if self.session.windows().find(self.window, target) == Some(self.window) {
+                Destination::Here
+            } else {
+                Destination::Tab(js::windows::name_for(target).to_string())
             };
         };
         if named("_parent") {
             Destination::Parent
+        } else if self.opens_tabs && target.starts_with('_') && !named("_top") {
+            Destination::Tab(js::windows::name_for(target).to_string())
         } else if target.starts_with('_') {
             Destination::Page
         } else if embedding.name == target {
@@ -120,25 +137,7 @@ impl BrowserState {
     /// The `target` of link or form `id`, else the first `<base target>`'s.
     /// `submitter`: its `formtarget` wins.
     pub(in crate::state) fn target_of(&self, id: NodeId, submitter: Option<NodeId>) -> String {
-        let document = self.parsed_document.borrow();
-        let read = |node: NodeId, name: &str| {
-            let element = document.element_data(node)?;
-            element.attributes.get(name).cloned()
-        };
-        submitter
-            .and_then(|s| read(s, "formtarget"))
-            .or_else(|| read(id, "target"))
-            .or_else(|| {
-                let head = document.head()?;
-                let children = document.get(head)?.children.iter();
-                children.copied().find_map(|child| {
-                    let element = document.element_data(child)?;
-                    (element.tag_name == "base")
-                        .then(|| element.attributes.get("target").cloned())
-                        .flatten()
-                })
-            })
-            .unwrap_or_default()
+        js::target_of(&self.parsed_document.borrow(), id, submitter)
     }
 
     /// The way to the first shown frame called `name` in this document or a
@@ -153,21 +152,6 @@ impl BrowserState {
             path.insert(0, node);
             Some(path)
         })
-    }
-
-    /// Whether this document has an `<iframe>` called `name`, shown or not.
-    fn has_iframe_named(&self, name: &str) -> bool {
-        let document = self.parsed_document.borrow();
-        let mut stack: Vec<NodeId> = document.roots().to_vec();
-        while let Some(node) = stack.pop() {
-            if document.element_data(node).is_some_and(|e| {
-                e.tag_name == "iframe" && e.attributes.get("name").is_some_and(|n| n == name)
-            }) {
-                return true;
-            }
-            stack.extend(document.flat_children(node).iter());
-        }
-        false
     }
 
     /// Take what frame `node`'s document asked for: resolved as far as this
@@ -232,8 +216,20 @@ impl BrowserState {
             request,
             error_title,
             document,
+            opening,
             ..
         } = navigation;
+        if let Destination::Tab(name) = &to {
+            let load = Load {
+                kind,
+                url,
+                request,
+                error_title,
+            };
+            self.opening = opening;
+            self.send_to_tab(name, load);
+            return;
+        }
         // What it is for: the frame as it is now, or the page. (Something
         // else in the same turn may have put another document in the page,
         // or taken the frame out of it.)

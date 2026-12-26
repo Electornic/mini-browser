@@ -45,6 +45,8 @@ use std::rc::Rc;
 
 use rquickjs::{Ctx, Result, prelude::Func};
 
+use super::timers::ClockSource;
+use super::windows::{SharedOwnWindow, WindowAction};
 use crate::dom::{Document, NodeId, NodeType};
 
 /// What an activation asks the browser to do after the script returns.
@@ -70,6 +72,22 @@ pub enum ActivationAction {
     Focus(NodeId),
     /// `el.blur()`: drop page focus if this element has it.
     Blur(NodeId),
+    /// `window.open` and what a page does with what that gave it.
+    Window(WindowAction),
+}
+
+/// How a queued action may open a tab (docs/tabs.md "살아 있는 누름").
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Opening {
+    /// It may: the click on the link itself, or a script with a press that
+    /// is still good.
+    pub allowed: bool,
+    /// There was a press lately: what opens comes to the front.
+    pub live: bool,
+    /// Cmd+click, the middle button: a tab behind, whatever `target` says.
+    pub behind: bool,
+    /// `rel`: `Some(true)` with `opener`, `Some(false)` with `noopener`.
+    pub opener: Option<bool>,
 }
 
 /// A queued [`ActivationAction`] and whether a person's input caused it.
@@ -77,6 +95,7 @@ pub enum ActivationAction {
 pub struct QueuedAction {
     pub action: ActivationAction,
     pub from_person: bool,
+    pub opening: Opening,
 }
 
 pub(super) type ActionQueue = Rc<RefCell<Vec<QueuedAction>>>;
@@ -106,6 +125,8 @@ pub(super) fn register_activation(
     dom: Rc<RefCell<Document>>,
     queue: ActionQueue,
     person: Rc<Cell<bool>>,
+    own: SharedOwnWindow,
+    clock: ClockSource,
 ) -> Result<()> {
     let globals = ctx.globals();
 
@@ -218,33 +239,72 @@ pub(super) fn register_activation(
                 .is_some_and(is_submit_button)
         }),
     )?;
-    globals.set(
-        "__mb_act_queue",
-        Func::from(move |kind: u32, form: u32, href: String, submitter: i64| {
-            let mut queue = queue.borrow_mut();
-            if queue.len() >= MAX_QUEUED {
-                return;
-            }
-            let action = match kind {
-                LINK => ActivationAction::Navigate {
-                    href,
-                    link: Some(NodeId::from_raw(form)),
-                },
-                FOCUS => ActivationAction::Focus(NodeId::from_raw(form)),
-                BLUR => ActivationAction::Blur(NodeId::from_raw(form)),
-                _ => ActivationAction::Submit {
-                    form: NodeId::from_raw(form),
-                    submitter: u32::try_from(submitter).ok().map(NodeId::from_raw),
-                    event: kind != SUBMIT_SILENT,
-                },
-            };
-            queue.push(QueuedAction {
-                action,
-                from_person: person.get(),
-            });
-        }),
-    )?;
+    let queue_hook = move |kind: u32, form: u32, href: String, submitter: i64, trusted: bool| {
+        let mut queue = queue.borrow_mut();
+        if queue.len() >= MAX_QUEUED {
+            return;
+        }
+        let submitter = u32::try_from(submitter).ok().map(NodeId::from_raw);
+        let opening = match kind {
+            FOCUS | BLUR => Opening::default(),
+            _ => own.opening(
+                &dom.borrow(),
+                NodeId::from_raw(form),
+                submitter,
+                trusted,
+                clock.now_ms(),
+            ),
+        };
+        let action = match kind {
+            LINK => ActivationAction::Navigate {
+                href,
+                link: Some(NodeId::from_raw(form)),
+            },
+            FOCUS => ActivationAction::Focus(NodeId::from_raw(form)),
+            BLUR => ActivationAction::Blur(NodeId::from_raw(form)),
+            _ => ActivationAction::Submit {
+                form: NodeId::from_raw(form),
+                submitter,
+                event: kind != SUBMIT_SILENT,
+            },
+        };
+        queue.push(QueuedAction {
+            action,
+            from_person: person.get(),
+            opening,
+        });
+    };
+    globals.set("__mb_act_queue", Func::from(queue_hook))?;
     ctx.eval::<(), _>(ACTIVATION_BOOT)
+}
+
+/// The `target` of link or form `id`, else the first `<base target>`'s.
+/// `submitter`: its `formtarget` wins.
+pub(crate) fn target_of(document: &Document, id: NodeId, submitter: Option<NodeId>) -> String {
+    let base = || {
+        let children = document.get(document.head()?)?.children.iter();
+        children.copied().find_map(|child| {
+            (tag_of(document, child) == Some("base"))
+                .then(|| attr(document, child, "target"))
+                .flatten()
+        })
+    };
+    submitter
+        .and_then(|submitter| attr(document, submitter, "formtarget"))
+        .or_else(|| attr(document, id, "target"))
+        .or_else(base)
+        .unwrap_or_default()
+        .to_string()
+}
+
+/// What `rel` of link or form `id` says of the window it opens.
+pub(super) fn opener_wanted(document: &Document, id: NodeId) -> Option<bool> {
+    let rel = attr(document, id, "rel")?.to_ascii_lowercase();
+    let has = |word: &str| rel.split_ascii_whitespace().any(|w| w == word);
+    if has("noopener") || has("noreferrer") {
+        return Some(false);
+    }
+    has("opener").then_some(true)
 }
 
 fn raw_or_none(id: Option<NodeId>) -> i64 {

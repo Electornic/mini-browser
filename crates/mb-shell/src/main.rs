@@ -67,7 +67,7 @@ fn main() {
         let shown = tabs.frame(size, clock_ms, &input, &mut |scene| {
             profile::time_block("frame::rasterize_into", || frame.present_scene(scene));
         });
-        if (routed.switched || shown.crashed) && input.ime.is_empty() {
+        if (routed.switched || shown.switched || shown.crashed) && input.ime.is_empty() {
             frame.restart_ime();
         }
         // The pages of closed tabs, and the view a rebuild let go of (compat

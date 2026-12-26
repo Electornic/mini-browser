@@ -21,6 +21,7 @@ pub use view_report::{IncrementalStats, MissCause, ViewPath, ViewReport};
 mod history;
 mod ime;
 mod lifecycle;
+mod new_tabs;
 mod pointer;
 pub mod policy;
 mod scroll;
@@ -231,6 +232,18 @@ pub struct BrowserState {
     retired_view: Option<Rc<DocumentView>>,
     /// Behind another tab (`behind.rs`).
     hidden: bool,
+    /// The tab it is, as scripts reach it (`js/windows.rs`). 0: no tabs.
+    window: u32,
+    /// Links for a new tab open one (a frame's too: its page asks for it).
+    opens_tabs: bool,
+    /// An opened tab that no document has loaded in.
+    blank: bool,
+    /// `Cross-Origin-Opener-Policy` of the document about to go in.
+    opener_policy: js::OpenerPolicy,
+    /// How what is being run from the queue may open a tab.
+    opening: js::Opening,
+    /// What this page wants of the tabs, for when it has run.
+    tab_requests: Vec<new_tabs::TabRequest>,
 
     // In-flight navigation kicked off via `async_runtime::handle().spawn_blocking`.
     // `display_list()` polls this at the top of every frame; when the worker
@@ -614,6 +627,12 @@ impl BrowserState {
             cached_view: None,
             retired_view: None,
             hidden: false,
+            window: 0,
+            opens_tabs: false,
+            blank: false,
+            opener_policy: js::OpenerPolicy::default(),
+            opening: js::Opening::default(),
+            tab_requests: Vec::new(),
             pending_navigation: None,
             pending_images: None,
             expected_images: Vec::new(),
@@ -735,6 +754,7 @@ impl BrowserState {
         );
         self.queued.clear();
         self.js.start_hidden(self.hidden);
+        self.tell_window();
         self.js
             .start_viewport(self.script_viewport.0, self.script_viewport.1);
         self.js.set_page_css(&self.base_stylesheet);
@@ -913,6 +933,7 @@ impl BrowserState {
         if input.left_mouse_pressed || input.enter_pressed {
             self.frames.renew_loads();
         }
+        self.note_keys(input);
         self.js.set_person_input(!input.from_agent);
         self.apply_input(input, viewport_width, viewport_height);
         self.js.set_person_input(false);
@@ -998,6 +1019,7 @@ impl BrowserState {
                 input::WindowInput {
                     left_mouse_pressed: false,
                     left_mouse_held: false,
+                    middle_clicked: false,
                     ..input.clone()
                 }
             });
@@ -1466,6 +1488,7 @@ impl BrowserState {
                 let next = self.order.saturating_sub(submits.into());
                 let previous = self.input_from_agent;
                 self.input_from_agent = !item.from_person && self.owner == TabOwner::Agent;
+                self.opening = item.opening;
                 match item.action {
                     js::ActivationAction::Navigate { href, link } => {
                         let target = link.map(|link| self.target_of(link, None));
@@ -1478,6 +1501,7 @@ impl BrowserState {
                     } => self.try_submit_form(form, submitter, event),
                     js::ActivationAction::Focus(id) => self.focus_from_script(id),
                     js::ActivationAction::Blur(id) => self.blur_from_script(id),
+                    js::ActivationAction::Window(action) => self.act_on_window(action),
                 }
                 self.input_from_agent = previous;
                 let started = self.js.take_queued_actions().into_iter();

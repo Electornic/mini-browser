@@ -56,6 +56,33 @@ impl JsRuntime {
         self.person_input = person;
     }
 
+    /// This document is in tab `id` of `windows`: `window.open` opens tabs,
+    /// and so do its links and forms.
+    pub(crate) fn set_window(&self, id: u32, windows: windows::Windows) {
+        self.own_window.set(id, windows);
+    }
+
+    /// A button or key went down on the page, whoever pressed it: for a
+    /// while scripts may open a tab.
+    pub fn note_press(&self) {
+        self.own_window.press(self.clock.now_ms());
+    }
+
+    /// The button went up again.
+    pub fn note_release(&self) {
+        self.own_window.release(self.clock.now_ms());
+    }
+
+    /// The last press has opened a tab: it opens no other.
+    pub(crate) fn use_press(&self) {
+        self.own_window.take_press(self.clock.now_ms());
+    }
+
+    /// As if a script had called `kind` (`alert`, `open` …) with `message`.
+    pub(crate) fn record_dialog(&self, kind: &str, message: &str) {
+        dialogs::record(&self.dialogs, kind.to_string(), message.to_string());
+    }
+
     /// Run `f` (one call into JS for the frame's input) with the person
     /// scope on when the input is a person's — off again before any
     /// timer or microtask drain.
@@ -71,21 +98,39 @@ impl JsRuntime {
     /// = the click's viewport point (a pointer click), `None` = keyboard
     /// activation (`detail` 0, no coordinates). Navigations and
     /// submissions land in the queue ([`Self::take_queued_actions`]).
-    pub fn activate(&mut self, target: NodeId, mouse: Option<(f32, f32)>) {
+    /// `command`: with the key that opens links in a tab behind.
+    pub fn activate(&mut self, target: NodeId, mouse: Option<(f32, f32)>, command: bool) {
         let (is_mouse, x, y) = match mouse {
             Some((x, y)) => (true, x, y),
             None => (false, 0.0, 0.0),
         };
-        self.in_input_scope(|| {
-            self.context.with(|ctx| {
-                if let Ok(activate) = ctx.globals().get::<_, Function<'_>>("__mb_activate") {
-                    let _ = crate::js::survey_hooks::keep_stop(
-                        &ctx,
-                        activate.call::<_, ()>((target.raw(), is_mouse, x, y)),
-                    );
-                }
-            })
-        });
+        let key = match command {
+            true if cfg!(target_os = "macos") => "metaKey",
+            true => "ctrlKey",
+            false => "",
+        };
+        self.click_hook(
+            "__mb_activate",
+            command,
+            (target.raw(), is_mouse, x, y, key),
+        );
+    }
+
+    /// The middle button was pressed and let go on `target`: `auxclick`,
+    /// and a link opens in a tab behind.
+    pub fn middle_click(&mut self, target: NodeId, (x, y): (f32, f32)) {
+        self.click_hook("__mb_middle_click", true, (target.raw(), x, y));
+    }
+
+    fn click_hook<A: for<'js> rquickjs::function::IntoArgs<'js>>(
+        &mut self,
+        hook: &str,
+        command: bool,
+        args: A,
+    ) {
+        self.own_window.command.set(command);
+        self.in_input_scope(|| self.call_hook(hook, args));
+        self.own_window.command.set(false);
         self.drain_pending_jobs();
     }
 

@@ -738,6 +738,9 @@ where
     stale_commit: Option<String>,
 }
 
+/// How far the pointer may move in a click of the middle button (CSS px).
+const MIDDLE_SLOP: f32 = 5.0;
+
 #[derive(Default)]
 struct PendingInput {
     typed: String,
@@ -755,6 +758,9 @@ struct PendingInput {
     escape_pressed: bool,
     mouse_position: Option<(f32, f32)>,
     left_held: bool,
+    /// Where the middle button went down (physical pixels).
+    middle_down: Option<(f32, f32)>,
+    middle_clicked: bool,
     modifiers: ModifiersState,
     ime: Vec<ImeEvent>,
     /// The IME is composing (its last preedit wasn't empty): key text is
@@ -786,8 +792,32 @@ impl PendingInput {
     /// The pointer goes elsewhere or the wheel turns: a press or release no
     /// frame has seen yet stays where it was, and before it.
     fn settle_button(&mut self, scale: f32) {
-        if self.left_held != self.last_left_down {
+        if self.left_held != self.last_left_down || self.middle_clicked {
             self.split_frame(scale);
+        }
+    }
+
+    /// The middle button: a click if it goes up about where it went down.
+    fn press_middle(&mut self, down: bool, scale: f32) {
+        let near = |a: (f32, f32), b: (f32, f32)| {
+            (a.0 - b.0).abs() <= MIDDLE_SLOP * scale && (a.1 - b.1).abs() <= MIDDLE_SLOP * scale
+        };
+        if down {
+            self.middle_down = self.mouse_position;
+        } else if let Some((down, up)) = self.middle_down.take().zip(self.mouse_position)
+            && near(down, up)
+        {
+            self.split_frame(scale);
+            self.middle_clicked = true;
+        }
+    }
+
+    /// The key that makes a click open a link in a tab behind.
+    fn command_held(&self) -> bool {
+        if cfg!(target_os = "macos") {
+            self.modifiers.super_key()
+        } else {
+            self.modifiers.control_key()
         }
     }
 
@@ -823,6 +853,7 @@ impl PendingInput {
             || !self.ime.is_empty()
             || self.tab_key.is_some()
             || self.left_held != self.last_left_down
+            || self.middle_clicked
             || self.scroll_y != 0.0
             || self.enter_pressed
             || self.backspace_pressed
@@ -865,6 +896,8 @@ impl PendingInput {
             scroll_moves_generation: 0,
             ime: std::mem::take(&mut self.ime),
             tab_key: self.tab_key.take(),
+            command_held: self.command_held(),
+            middle_clicked: std::mem::take(&mut self.middle_clicked),
         }
     }
 }
@@ -968,6 +1001,8 @@ where
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::ModifiersChanged(mods) => {
+                // (A click no frame has seen yet had the keys it had.)
+                self.pending.settle_button(self.scale());
                 self.pending.modifiers = mods.state();
             }
             WindowEvent::KeyboardInput { event, .. } => {
@@ -1040,6 +1075,15 @@ where
                 // release, after a press no frame has seen yet.
                 self.split_frame();
                 self.pending.left_held = state == ElementState::Pressed;
+                self.request_redraw();
+            }
+            WindowEvent::MouseInput {
+                state,
+                button: MouseButton::Middle,
+                ..
+            } => {
+                let down = state == ElementState::Pressed;
+                self.pending.press_middle(down, self.scale());
                 self.request_redraw();
             }
             WindowEvent::MouseWheel { delta, .. } => {
@@ -1416,6 +1460,44 @@ mod tests {
         pending.move_pointer(at(3.0), 2.0);
         pending.move_pointer(at(4.0), 2.0);
         assert!(!pending.has_input() && pending.earlier.is_empty());
+    }
+
+    #[test]
+    fn a_click_keeps_the_key_it_was_made_with() {
+        let mut pending = PendingInput {
+            ordered: true,
+            ..PendingInput::default()
+        };
+        let command = if cfg!(target_os = "macos") {
+            ModifiersState::SUPER
+        } else {
+            ModifiersState::CONTROL
+        };
+        pending.move_pointer(Some((1.0, 2.0)), 1.0);
+        pending.modifiers = command;
+        for held in [true, false] {
+            pending.split_frame(1.0);
+            pending.left_held = held;
+        }
+        // The key goes up before a frame has seen the release.
+        pending.settle_button(1.0);
+        pending.modifiers = ModifiersState::empty();
+        let clicks = std::array::from_fn(|_| {
+            let input = pending.next_input(1.0);
+            (input.left_mouse_held, input.command_held)
+        });
+        assert_eq!(clicks, [(true, true), (false, true), (false, false)]);
+        // The middle button clicks where it went down, and nowhere else.
+        for (to, clicked) in [(4.0, true), (40.0, false)] {
+            pending.move_pointer(Some((1.0, 2.0)), 1.0);
+            pending.press_middle(true, 1.0);
+            pending.move_pointer(Some((to, 2.0)), 1.0);
+            pending.press_middle(false, 1.0);
+            pending.move_pointer(Some((90.0, 2.0)), 1.0);
+            let input = pending.next_input(1.0);
+            assert_eq!(input.middle_clicked, clicked);
+            assert_eq!(input.mouse_position == Some((to, 2.0)), clicked);
+        }
     }
 
     #[test]

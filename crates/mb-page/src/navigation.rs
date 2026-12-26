@@ -34,6 +34,8 @@ pub struct LoadedDocument {
     /// The response's `Content-Language` header, as sent (`:lang()`'s last
     /// fallback — compat round 4 step 4c).
     pub content_language: Option<String>,
+    /// The response's `Cross-Origin-Opener-Policy`.
+    pub opener_policy: crate::js::OpenerPolicy,
     /// What [`LoadOptions::defer_images`] left for after the first paint.
     pub deferred: Deferred,
 }
@@ -252,6 +254,14 @@ fn document_from_response(
     }
 
     let content_language = response.header("content-language").map(str::to_string);
+    // (Only where nobody on the way could have put it there, as browsers do.)
+    let secure = final_url.scheme == "https"
+        || matches!(final_url.host.as_str(), "localhost" | "127.0.0.1" | "[::1]");
+    let opener_policy = response
+        .header("cross-origin-opener-policy")
+        .filter(|_| secure)
+        .map(crate::js::OpenerPolicy::parse)
+        .unwrap_or_default();
     let content_type = response.header("content-type").unwrap_or("text/html");
     if content_type.starts_with("text/plain") {
         let body = String::from_utf8(response.body)
@@ -268,6 +278,7 @@ fn document_from_response(
             final_url,
             favicon: None,
             content_language,
+            opener_policy,
             link_sheets: HashMap::new(),
             deferred: Deferred::default(),
         });
@@ -281,7 +292,10 @@ fn document_from_response(
     let html = String::from_utf8(response.body)
         .map_err(|_| describe_network_error(&net::NetworkError::InvalidBodyEncoding))?;
     let html = if xhtml { xhtml_as_html(&html) } else { html };
-    let loaded = document_from_html(html, final_url, content_language, options);
+    let mut loaded = document_from_html(html, final_url, content_language, options);
+    if let Ok(loaded) = &mut loaded {
+        loaded.opener_policy = opener_policy;
+    }
     total.end();
     loaded
 }
@@ -402,6 +416,7 @@ pub(crate) fn document_from_html(
         final_url,
         favicon,
         content_language,
+        opener_policy: crate::js::OpenerPolicy::default(),
         deferred,
     })
 }

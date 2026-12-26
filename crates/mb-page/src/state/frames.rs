@@ -671,6 +671,7 @@ impl BrowserState {
         page.address_bar_focused = false;
         page.progressive_load = self.progressive_load;
         page.owner = self.owner;
+        page.opens_tabs = self.opens_tabs;
         page.settle_loaded_images();
         page
     }

@@ -1,0 +1,252 @@
+// What a page asks of the tabs of its window (docs/tabs.md "새 탭 링크와
+// window.open"): a link or form for a new tab or one with a name, and what
+// scripts do with `window.open`. A page only notes it down here; the tabs do
+// it once the page has run (`tabs.rs` `Tabs::serve`).
+//
+// Only a person's tab has any of this: without tabs (`window` is 0) links
+// for a new tab open in the page itself, as they always did.
+
+use super::BrowserState;
+use super::frames::Destination;
+use super::policy::{GatedKind, origin_of};
+use crate::input::WindowInput;
+use crate::js::WindowAction;
+use crate::js::windows::{MAX_WINDOWS, Promised, Windows};
+use crate::navigation::NavigationRequest;
+use crate::net::Url;
+use crate::palette::Tone;
+
+/// A navigation as a page asked for it.
+#[derive(Debug)]
+pub(super) struct Load {
+    pub(super) kind: GatedKind,
+    pub(super) url: Url,
+    pub(super) request: NavigationRequest,
+    pub(super) error_title: &'static str,
+}
+
+#[derive(Debug)]
+pub(super) enum TabRequest {
+    /// A new tab. `front`: shown at once, if the page that asks is.
+    Open {
+        window: Promised,
+        load: Option<Load>,
+        front: bool,
+    },
+    /// Another tab goes there.
+    Go {
+        window: u32,
+        load: Load,
+        front: bool,
+    },
+    Focus(u32),
+    Close(u32),
+}
+
+impl BrowserState {
+    /// This page is in tab `window` of its session.
+    pub(super) fn join_tabs(&mut self, window: u32) {
+        self.window = window;
+        self.opens_tabs = true;
+        self.js.set_window(window, self.session.windows().clone());
+    }
+
+    /// The document that was just put in has its tab, before its scripts run.
+    pub(super) fn tell_window(&mut self) {
+        let policy = std::mem::take(&mut self.opener_policy);
+        if self.window == 0 {
+            return;
+        }
+        let origin = self.current_url.as_ref().map(origin_of);
+        let windows: &Windows = self.session.windows();
+        self.window = windows.landed(self.window, origin.unwrap_or_default(), policy);
+        self.js.set_window(self.window, windows.clone());
+    }
+
+    /// Nothing is in this tab yet: it was opened for a page that is on its
+    /// way, or that a script sends later. What loads first takes the place
+    /// of this, with no way back to it.
+    pub(super) fn start_blank(&mut self) {
+        let mut entry = self.error_entry("", "", "");
+        entry.document_html = "<body></body>".into();
+        entry.stylesheet = String::new();
+        entry.address_input = String::new();
+        entry.status_text = String::new();
+        self.restore_entry(entry);
+        self.failed_address = None;
+        self.address_bar_focused = false;
+        self.address_bar_selected = false;
+        self.blank = true;
+    }
+
+    /// Keys pressed on the page let its scripts open a tab, as a click does.
+    /// (Escape doesn't: it is how people get away from a page.)
+    pub(super) fn note_keys(&mut self, input: &WindowInput) {
+        let keys = !input.typed.is_empty()
+            || !input.ime.is_empty()
+            || input.enter_pressed
+            || input.backspace_pressed
+            || input.tab_pressed
+            || input.move_up
+            || input.move_down
+            || input.page_up_pressed
+            || input.page_down_pressed;
+        if keys && !self.address_bar_focused && !input.focus_address_bar {
+            self.js.note_press();
+        }
+    }
+
+    /// `load` for the tab called `name`, or a new one (`self.opening` says
+    /// how it may).
+    pub(super) fn send_to_tab(&mut self, name: &str, load: Load) {
+        if !self.may_send(&load) {
+            return;
+        }
+        let opening = self.opening;
+        let windows = self.session.windows().clone();
+        if !opening.behind
+            && let Some(window) = windows.find(self.window, name)
+        {
+            self.tab_requests.push(TabRequest::Go {
+                window,
+                load,
+                front: opening.live,
+            });
+            return;
+        }
+        if !opening.allowed {
+            self.js.record_dialog("open", &load.url.to_string());
+            self.tell_refused();
+            return;
+        }
+        if windows.is_full() {
+            self.tell_full();
+            return;
+        }
+        self.js.use_press();
+        // As in browsers: `_blank` ties nothing unless it says so.
+        let tied = !opening.behind
+            && match opening.opener {
+                Some(tied) => tied,
+                None => !name.is_empty(),
+            };
+        let (opener, name) = if tied {
+            (Some(self.window), name)
+        } else {
+            (None, "")
+        };
+        self.tab_requests.push(TabRequest::Open {
+            window: Promised::new(&windows, opener, name),
+            load: Some(load),
+            front: opening.live && !opening.behind,
+        });
+    }
+
+    /// Do what a script asked of a window.
+    pub(super) fn act_on_window(&mut self, action: WindowAction) {
+        const TITLE: &str = "window.open failed";
+        let front = self.opening.live;
+        match action {
+            WindowAction::Open { window, url } => {
+                let load = if is_blank(&url) {
+                    None
+                } else {
+                    // (One that doesn't open: the page's stand-in is closed.)
+                    let Some(load) = self.load_for(&url, TITLE) else {
+                        return;
+                    };
+                    Some(load)
+                };
+                self.tab_requests.push(TabRequest::Open {
+                    window,
+                    load,
+                    front,
+                });
+            }
+            WindowAction::Go {
+                window: Some(window),
+                url,
+            } => {
+                if let Some(load) = self.load_for(&url, TITLE) {
+                    self.tab_requests.push(TabRequest::Go {
+                        window,
+                        load,
+                        front,
+                    });
+                }
+            }
+            WindowAction::Go { window: None, url } => self.navigate_in(&url, ""),
+            // (A frame that shows nothing loads nothing, and the page doesn't
+            // go there for it: `open` never took a page away.)
+            WindowAction::GoInFrame { name, url } => {
+                if self.destination(&name) != Destination::Hidden {
+                    self.navigate_in(&url, &name);
+                }
+            }
+            WindowAction::Focus(window) if front => {
+                self.tab_requests.push(TabRequest::Focus(window));
+            }
+            WindowAction::Focus(_) => {}
+            WindowAction::Close(window) => self.tab_requests.push(TabRequest::Close(window)),
+            WindowAction::Full => self.tell_full(),
+            WindowAction::Refused => self.tell_refused(),
+        }
+    }
+
+    fn load_for(&mut self, href: &str, error_title: &'static str) -> Option<Load> {
+        let url = self.resolve_or_report(href, error_title)?;
+        let load = Load {
+            kind: GatedKind::Navigate,
+            request: NavigationRequest::get(url.to_string()),
+            url,
+            error_title,
+        };
+        self.may_send(&load).then_some(load)
+    }
+
+    /// The policy gate, asked as the page that opens or sends the tab. (A
+    /// person's page passes it. One an agent has gets tabs in step 5: what is
+    /// held or refused then makes none.)
+    fn may_send(&mut self, load: &Load) -> bool {
+        self.gate(load.kind, &load.url, &load.request, load.error_title, None)
+    }
+
+    pub(super) fn tell_full(&mut self) {
+        self.set_status(format!("{MAX_WINDOWS} tabs are open"), Tone::Stop);
+    }
+
+    fn tell_refused(&mut self) {
+        if self.pending_navigation.is_none() {
+            self.set_status("a pop-up was blocked", Tone::Muted);
+        }
+    }
+
+    /// Another tab sends this one to `load`. Of two such the later counts,
+    /// also when the first is still on its way: a pop-up that shows
+    /// "loading" until its page knows the address.
+    pub(super) fn go_for_another(&mut self, load: Load) {
+        let previous = std::mem::replace(&mut self.input_from_agent, false);
+        let was_loading = self.pending_navigation.take().is_some();
+        if load.kind == GatedKind::Navigate && self.is_same_document_fragment(&load.url) {
+            if was_loading {
+                self.set_status("loaded", Tone::Muted);
+            }
+            self.navigate_to_fragment(load.url);
+        } else {
+            self.address_input = load.url.to_string();
+            self.address_bar_selected = false;
+            self.address_bar_focused = false;
+            self.spawn_navigation(load.request, load.error_title);
+        }
+        self.input_from_agent = previous;
+    }
+}
+
+/// `url` of a window that opens empty.
+fn is_blank(url: &str) -> bool {
+    let url = url.trim();
+    let blank = url
+        .get(..11)
+        .is_some_and(|u| u.eq_ignore_ascii_case("about:blank"));
+    url.is_empty() || (blank && matches!(url.as_bytes().get(11), None | Some(b'#' | b'?')))
+}

@@ -18,7 +18,8 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use super::{
-    BrowserState, ImeRequest, Session, StartOptions, lifecycle::document_title, start_state,
+    BrowserState, ImeRequest, Session, StartOptions, lifecycle::document_title,
+    new_tabs::TabRequest, start_state,
 };
 use crate::{
     input::{ImeEvent, TabKey, WindowInput},
@@ -30,7 +31,7 @@ use crate::{
 };
 
 /// The most tabs a person can have open.
-pub const MAX_TABS: usize = 20;
+pub const MAX_TABS: usize = crate::js::windows::MAX_WINDOWS;
 /// The longest title a label carries, in characters: more never fits.
 const MAX_TITLE_CHARS: usize = 120;
 /// How often one frame is tried: as it is, after a title was replaced, and
@@ -142,6 +143,8 @@ pub struct Shown {
     pub retired: Option<Rc<DocumentView>>,
     /// The page panicked the engine, and this is an error page.
     pub crashed: bool,
+    /// The page brought another tab to the front: the next frame's.
+    pub switched: bool,
 }
 
 /// What `Tabs::route` did that the window has a part in.
@@ -157,6 +160,8 @@ impl Tabs {
     /// A window that opens with `page`. `new_page` makes the page of each
     /// tab opened later, a tab of the session it is given.
     pub fn new(page: BrowserState, new_page: impl Fn(&Session) -> BrowserState + 'static) -> Self {
+        let mut page = page;
+        join(&mut page);
         Self {
             session: page.session().clone(),
             tabs: vec![Tab::new(0, None, page)],
@@ -250,12 +255,20 @@ impl Tabs {
                     next: page.next_frame_delay(clock_ms),
                     retired: page.take_retired_view(),
                     crashed,
+                    switched: false,
                 }),
                 // Not the page's doing, if a title is.
                 Some(_) if self.drop_bad_titles(width, draw) => continue,
                 Some(_) => None,
             };
-            if let Some(shown) = shown {
+            if let Some(mut shown) = shown {
+                let front = self.tabs[self.front].id;
+                if self.serve(front) {
+                    shown.next = Some(Duration::ZERO);
+                    shown.switched = self.tabs[self.front].id != front;
+                    // (The button is down on the page that left.)
+                    self.held_elsewhere |= shown.switched && input.left_mouse_held;
+                }
                 return shown;
             }
             // What the button is down on is gone.
@@ -270,6 +283,7 @@ impl Tabs {
             next: None,
             retired: None,
             crashed,
+            switched: false,
         }
     }
 
@@ -295,6 +309,9 @@ impl Tabs {
         let back = std::mem::take(&mut old.back_stack);
         let forward = std::mem::take(&mut old.forward_stack);
         let owner = old.owner;
+        let window = old.window;
+        // (The tabs it asked for go with it.)
+        old.tab_requests.clear();
         eprintln!("[tabs] the engine panicked in a tab; its page is replaced");
         let page = guarded(|| (self.new_page)(&self.session));
         // The start page lists titles of other sites.
@@ -320,6 +337,9 @@ impl Tabs {
         );
         if let Some(site) = site {
             page.continue_from(site);
+        }
+        if window != 0 {
+            page.join_tabs(window);
         }
         if index != self.front {
             page.set_hidden(true);
@@ -451,6 +471,7 @@ impl Tabs {
         // Whether what the window was told of this ([`Self::next_behind`],
         // the strip) is out of date.
         let mut again = false;
+        let mut ran_tabs = Vec::new();
         // The one that has waited longest first: those left over have their
         // turn before the others' next.
         let mut order: Vec<usize> = self.behind().collect();
@@ -487,8 +508,12 @@ impl Tabs {
             if ran.is_none() {
                 self.crash(index, true);
             }
+            ran_tabs.push(self.tabs[index].id);
             // A new document has its own timers, which were not counted.
             again |= ran != Some(false) || self.tabs[index].page.tab_label() != label;
+        }
+        for tab in ran_tabs {
+            again |= self.serve(tab);
         }
         if again {
             self.session.wake().call();
@@ -580,20 +605,100 @@ impl Tabs {
     /// Open a tab at the right end and show it.
     fn open(&mut self, input: &mut WindowInput) {
         if self.count() >= MAX_TABS {
-            let text = format!("{MAX_TABS} tabs are open");
-            let front = &mut self.tabs[self.front].page;
-            front.set_status(text, palette::Tone::Stop);
+            self.tabs[self.front].page.tell_full();
             return;
         }
-        let Some(page) = guarded(|| (self.new_page)(&self.session)) else {
+        let made = guarded(|| {
+            let mut page = (self.new_page)(&self.session);
+            join(&mut page);
+            page
+        });
+        let Some(page) = made else {
             let front = &mut self.tabs[self.front].page;
             front.set_status("no new tab: it crashed", palette::Tone::Stop);
             return;
         };
-        let opener = Some(self.tabs[self.front].id);
-        self.tabs.push(Tab::new(self.next_id, opener, page));
-        self.next_id += 1;
+        let opener = self.tabs[self.front].id;
+        self.add(opener, page);
         self.show(self.count() - 1, input);
+    }
+
+    /// `page` in a new tab at the right end, opened from tab `opener`.
+    fn add(&mut self, opener: u32, page: BrowserState) {
+        self.tabs.push(Tab::new(self.next_id, Some(opener), page));
+        self.next_id += 1;
+    }
+
+    /// Do what the page of tab `id` asked of the tabs as it ran. Whether it
+    /// asked for anything.
+    fn serve(&mut self, id: u32) -> bool {
+        let Some(index) = self.tabs.iter().position(|tab| tab.id == id) else {
+            return false;
+        };
+        let mut requests = std::mem::take(&mut self.tabs[index].page.tab_requests);
+        // (A form goes before what its `submit` handler queued, also the
+        // window that opened for it.)
+        requests.sort_by_key(|request| !matches!(request, TabRequest::Open { .. }));
+        let asked = !requests.is_empty();
+        // Only the page in front brings another there: a person typing in one
+        // tab stays in it, whatever goes on behind.
+        let leads = index == self.front;
+        for request in requests {
+            let shows = match request {
+                TabRequest::Open {
+                    window,
+                    load,
+                    front,
+                } => {
+                    let made = guarded(|| {
+                        let mut page = (self.new_page)(&self.session);
+                        page.set_hidden(true);
+                        page.start_blank();
+                        // (Kept only by a page that is there.)
+                        page.join_tabs(window.keep());
+                        if let Some(load) = load {
+                            page.go_for_another(load);
+                        }
+                        page
+                    });
+                    let Some(page) = made else { continue };
+                    self.add(id, page);
+                    front.then(|| self.count() - 1)
+                }
+                TabRequest::Go {
+                    window,
+                    load,
+                    front,
+                } => {
+                    let Some(to) = self.with_window(window) else {
+                        continue;
+                    };
+                    let tab = &mut self.tabs[to];
+                    tab.behind.left = true;
+                    if guarded(|| tab.page.go_for_another(load)).is_none() {
+                        self.crash(to, true);
+                    }
+                    front.then_some(to)
+                }
+                TabRequest::Focus(window) => self.with_window(window),
+                TabRequest::Close(window) => {
+                    if let Some(to) = self.with_window(window) {
+                        // (Never the last: the page that asks is another, or
+                        // has nothing to close itself with.)
+                        self.close(to, &mut WindowInput::default());
+                    }
+                    None
+                }
+            };
+            if let Some(shows) = shows.filter(|_| leads) {
+                self.show(shows, &mut WindowInput::default());
+            }
+        }
+        asked
+    }
+
+    fn with_window(&self, window: u32) -> Option<usize> {
+        self.tabs.iter().position(|tab| tab.page.window == window)
     }
 
     /// Bring tab `index` to the front.
@@ -616,6 +721,7 @@ impl Tabs {
         }
         let front = self.tabs[self.front].id;
         let closed = self.tabs.remove(index);
+        self.session.windows().remove(closed.page.window);
         let place = |id: u32| self.tabs.iter().position(|tab| tab.id == id);
         self.front = place(front)
             // It was the front one: the tab it was opened from, else the one
@@ -659,6 +765,15 @@ impl Tabs {
     }
 }
 
+/// `page` is a tab of its session now. (An agent's page keeps to itself: its
+/// links ask first, and a new tab would be a way around that.)
+fn join(page: &mut BrowserState) {
+    if page.owner == TabOwner::Person {
+        let window = page.session().windows().add(None, "");
+        page.join_tabs(window);
+    }
+}
+
 /// Runs `work`, which runs or draws a page. `None`: it panicked, and what it
 /// was changing is not to be used again. (The message went to stderr.)
 fn guarded<R>(work: impl FnOnce() -> R) -> Option<R> {
@@ -691,8 +806,11 @@ impl BrowserState {
 
     fn tab_host(&self) -> String {
         let failed = self.failed_address.as_ref();
-        let failed = failed.and_then(|address| Url::parse(address).ok());
-        let host = self.current_url.as_ref().or(failed.as_ref());
+        // (An empty tab goes by the page that is on its way.)
+        let coming = self.pending_navigation.as_ref().filter(|_| self.blank);
+        let address = failed.or(coming.map(|pending| &pending.request.url));
+        let address = address.and_then(|address| Url::parse(address).ok());
+        let host = self.current_url.as_ref().or(address.as_ref());
         host.map(|url| url.host.clone()).unwrap_or_default()
     }
 
