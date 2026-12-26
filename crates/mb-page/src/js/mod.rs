@@ -927,6 +927,10 @@ impl JsRuntime {
         std::mem::take(&mut *self.dialogs.borrow_mut())
     }
 
+    pub fn has_dialogs(&self) -> bool {
+        !self.dialogs.borrow().is_empty()
+    }
+
     /// True when the JS runtime owns time-driven work that needs another
     /// frame: an outstanding `setTimeout`/`setInterval` deadline, or a
     /// queued `requestAnimationFrame` callback. The shell composes this

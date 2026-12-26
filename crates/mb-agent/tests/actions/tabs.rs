@@ -1,0 +1,414 @@
+// Several tabs of the agent's (docs/tabs.md "에이전트와 안전"), without a
+// window: the one it uses is the one in front, and the others run by its own
+// clock.
+
+use mb_agent::{ApproveMode, WaitCondition};
+
+use super::*;
+use std::time::Duration;
+
+/// `pages`: what is at each path. After a `|`, how many ms it takes, or `>` and
+/// where it redirects to (`other` stands for another origin of the server's).
+fn serve(pages: &[(&str, &str)]) -> Pages {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let other = base.replace("127.0.0.1", "localhost");
+    let pages: Vec<(String, String)> = pages
+        .iter()
+        .map(|(at, body)| (at.to_string(), body.replace("$other", &other)))
+        .collect();
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let (log, pages) = (asked.clone(), Arc::new(pages));
+    thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let (log, pages) = (log.clone(), pages.clone());
+            thread::spawn(move || {
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut first = String::new();
+                let _ = reader.read_line(&mut first);
+                let mut line = String::new();
+                while reader.read_line(&mut line).is_ok_and(|n| n > 2) {
+                    line.clear();
+                }
+                let asked = first.trim_end_matches(" HTTP/1.1\r\n").to_string();
+                let path = asked.split([' ', '?']).nth(1).unwrap_or("").to_string();
+                log.lock().unwrap().push(asked);
+                let is_it = |(at, _): &&(String, String)| at.split('|').next() == Some(&path);
+                let found = pages.iter().find(is_it);
+                let how = found.and_then(|(at, _)| at.split('|').nth(1)).unwrap_or("");
+                let body = found.map_or("Nothing here", |(_, body)| body);
+                let page = format!("<html><body>{body}</body></html>");
+                let body = if how == ">" { body } else { &page };
+                if let Ok(ms) = how.parse() {
+                    thread::sleep(Duration::from_millis(ms));
+                }
+                let (status, more) = match how {
+                    ">" => ("302 Found", format!("Location: {body}\r\n")),
+                    _ => ("200 OK", String::new()),
+                };
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 {status}\r\n{more}Content-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            });
+        }
+    });
+    Pages { base, asked }
+}
+
+struct Pages {
+    base: String,
+    asked: Arc<Mutex<Vec<String>>>,
+}
+
+impl Pages {
+    /// An agent on `/`.
+    fn open(&self, approve: ApproveMode) -> (AgentBrowser, Observation) {
+        let mut b = browser(approve);
+        let seen = b.navigate(&format!("{}/", self.base)).unwrap();
+        (b, seen)
+    }
+
+    fn asked(&self, what: &str) -> usize {
+        let asked = self.asked.lock().unwrap();
+        asked.iter().filter(|one| one.starts_with(what)).count()
+    }
+}
+
+fn button(observation: &Observation) -> NodeId {
+    find(observation, Role::Button, "Go")
+}
+
+fn tabs(observation: &Observation) -> String {
+    let (trusted, _) = observation.to_blocks();
+    let line = trusted.lines().find(|line| line.starts_with("tabs: "));
+    let line = line.unwrap_or("one tab");
+    let host = |part: &str| match part.split_once("http://") {
+        Some((before, url)) => {
+            let path = url.find('/').map_or("", |at| &url[at..]);
+            format!("{before}{path}")
+        }
+        None => part.to_string(),
+    };
+    line.split(" · ").map(host).collect::<Vec<_>>().join(" · ")
+}
+
+fn notes(observation: &Observation) -> String {
+    observation.notes.join("\n")
+}
+
+const TERMS: (&str, &str) = ("/terms", "<title>Terms</title><p>The terms</p>");
+
+#[test]
+fn a_link_in_a_new_tab_takes_the_agent_there() {
+    let pages = serve(&[
+        ("/", "<a target=_blank href='/terms?of=use'>Terms</a>"),
+        TERMS,
+    ]);
+    let (mut b, seen) = pages.open(ApproveMode::Deny);
+    assert_eq!(tabs(&seen), "one tab");
+    let link = find(&seen, Role::Link, "Terms");
+    let terms = b.click(link).unwrap();
+    assert!(terms.to_text().contains("The terms"), "{}", terms.to_text());
+    assert_eq!(tabs(&terms), "tabs: t1 / · t2 (this one)");
+    let note = "this opened a new tab (t2), and you are in it now; t1 is still open";
+    assert_eq!(notes(&terms), note);
+    assert!(terms.changed.as_ref().unwrap().new_document);
+    assert!(!terms.changed_by_person);
+    // An id is of the tab it was seen in.
+    let stale = b.click(link).unwrap_err();
+    assert_eq!(stale.code(), "stale_element");
+
+    let back = b.select_tab(1).unwrap();
+    assert_eq!(tabs(&back), "tabs: t1 (this one) · t2 /terms");
+    assert_eq!(notes(&back), "you are in tab t1 now; t2 is still open");
+    let changed = back.to_text();
+    assert!(changed.contains("another tab: element ids are of this page now"));
+    assert!(!changed.contains("page scripts restarted"), "{changed}");
+    assert!(!back.changed_by_person);
+    let link = find(&back, Role::Link, "Terms");
+    let third = b.click(link).unwrap();
+    assert_eq!(tabs(&third), "tabs: t1 / · t2 /terms · t3 (this one)");
+    // Closed, it goes back to the tab that opened it.
+    let closed = b.close_tab(3).unwrap();
+    assert_eq!(tabs(&closed), "tabs: t1 (this one) · t2 /terms");
+    assert_eq!(notes(&closed), "you are in tab t1 now; t3 was closed");
+    // One that is not in use: nothing else changes.
+    let link = find(&closed, Role::Link, "Terms");
+    let closed = b.close_tab(2).unwrap();
+    assert_eq!(
+        (tabs(&closed), notes(&closed)),
+        ("one tab".into(), "".into())
+    );
+    assert!(b.hover(link).is_ok());
+    // A number is one tab's.
+    assert_eq!(tabs(&b.click(link).unwrap()), "tabs: t1 / · t4 (this one)");
+}
+
+#[test]
+fn the_agent_opens_and_closes_tabs_itself() {
+    let pages = serve(&[("/", "<p>Home</p>"), TERMS]);
+    let (mut b, _) = pages.open(ApproveMode::Deny);
+    let url = format!("{}/terms", pages.base);
+    for number in 2..=8 {
+        let opened = b.open_tab(&url).unwrap();
+        assert!(tabs(&opened).ends_with(&format!("t{number} (this one)")));
+    }
+    let code = |result: Result<Observation, AgentError>| result.unwrap_err().code();
+    assert_eq!(code(b.open_tab(&url)), "too_many_tabs");
+    assert_eq!(code(b.open_tab("terms")), "invalid_url");
+    assert_eq!(code(b.close_tab(1)), "tab_stays_open");
+    assert_eq!(code(b.close_tab(9)), "unknown_tab");
+    assert_eq!(code(b.select_tab(9)), "unknown_tab");
+    b.close_tab(8).unwrap();
+    assert_eq!(code(b.select_tab(8)), "unknown_tab");
+    assert_eq!(b.tab_number(), 7);
+    let list = b.list_tabs();
+    assert_eq!(list.tabs.len(), 7);
+    assert!(b.open_tab(&url).is_ok());
+    // Its history is its own.
+    let back = b.back().unwrap();
+    assert!(back.to_text().contains("The terms"));
+}
+
+#[test]
+fn a_new_tab_is_no_way_around_the_gate() {
+    let pages = serve(&[
+        ("/", "<a target=_blank href='$other/terms'>Terms</a>"),
+        ("/hop|>", "$other/terms"),
+        TERMS,
+    ]);
+    let (mut b, seen) = pages.open(ApproveMode::Deny);
+    let other = format!("{}/terms", pages.base.replace("127.0.0.1", "localhost"));
+    let link = find(&seen, Role::Link, "Terms");
+    for result in [b.click(link), b.open_tab(&other)] {
+        let error = result.unwrap_err();
+        assert_eq!(error.code(), "approval_denied");
+        assert_eq!(tabs(error.observation().unwrap()), "one tab");
+    }
+    // A redirect there: the tab was opened, and is closed again.
+    let error = b.open_tab(&format!("{}/hop", pages.base)).unwrap_err();
+    assert_eq!(error.code(), "approval_denied");
+    assert_eq!(tabs(error.observation().unwrap()), "one tab");
+    assert_eq!(pages.asked("GET /terms"), 0);
+    // What was refused in one tab is in another.
+    b.open_tab(&format!("{}/", pages.base)).unwrap();
+    let error = b.navigate(&other).unwrap_err();
+    assert!(matches!(
+        error,
+        AgentError::ApprovalDenied {
+            remembered: true,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn an_order_refused_is_told_though_its_receipt_opened() {
+    let pages = serve(&[
+        (
+            "/",
+            "<form id=f method=post action='/order'></form>
+             <button onclick=\"window.open('/receipt'); document.getElementById('f').submit()\">Go</button>",
+        ),
+        ("/receipt", "<p>Your receipt</p>"),
+        ("/order", "<p>Ordered</p>"),
+    ]);
+    let (mut b, seen) = pages.open(ApproveMode::Deny);
+    let error = b.click(button(&seen)).unwrap_err();
+    assert_eq!(error.code(), "approval_denied");
+    let now = error.observation().unwrap();
+    assert!(now.to_text().contains("Your receipt"));
+    assert_eq!(tabs(now), "tabs: t1 / · t2 (this one)");
+    assert_eq!(pages.asked("POST"), 0);
+}
+
+#[test]
+fn a_page_goes_on_after_it_opened_a_tab() {
+    let pages = serve(&[
+        (
+            "/",
+            "<button onclick=\"window.open('/receipt');
+                setTimeout(() => fetch('/later'), 40)\">Go</button>",
+        ),
+        ("/receipt", "<p>Your receipt</p>"),
+    ]);
+    let (mut b, seen) = pages.open(ApproveMode::Deny);
+    let now = b.click(button(&seen)).unwrap();
+    assert!(now.to_text().contains("Your receipt"));
+    assert_eq!(pages.asked("GET /later"), 1);
+}
+
+#[test]
+fn an_empty_tab_is_gone_to_once_it_has_an_address() {
+    let page = |then: &str| {
+        format!(
+            "<p>Still here</p><button onclick=\"const w = window.open('');
+                setTimeout(() => {{ {then} }}, 30)\">Go</button>"
+        )
+    };
+    let (sends, never) = (page("w.location = '/terms'"), page("1"));
+    let leaves =
+        page("document.getElementById('f').submit()") + "<form id=f action='/elsewhere'></form>";
+    let pages = serve(&[("/", &sends), TERMS]);
+    let (mut b, seen) = pages.open(ApproveMode::Deny);
+    let now = b.click(button(&seen)).unwrap();
+    assert!(now.to_text().contains("The terms"), "{}", now.to_text());
+
+    let pages = serve(&[("/", &never)]);
+    let (mut b, seen) = pages.open(ApproveMode::Deny);
+    let now = b.click(button(&seen)).unwrap();
+    assert!(now.to_text().contains("Still here"), "{}", now.to_text());
+    assert_eq!(tabs(&now), "tabs: t1 (this one) · t2 (empty)");
+
+    // Its opener leaves: nothing will come.
+    let pages = serve(&[("/", &leaves), ("/elsewhere", "<p>Elsewhere</p>")]);
+    let (mut b, seen) = pages.open(ApproveMode::Deny);
+    let now = b.click(button(&seen)).unwrap();
+    assert!(now.to_text().contains("Elsewhere"), "{}", now.to_text());
+    assert_eq!(tabs(&now), "one tab");
+}
+
+#[test]
+fn a_tab_a_script_closes_leaves_the_agent_in_its_opener() {
+    let pages = serve(&[
+        (
+            "/",
+            "<p id=p>Waiting</p><button onclick=\"const w = window.open('/terms');
+                setTimeout(() => { w.close(); document.getElementById('p').textContent = 'Signed in' }, 3000)\">Go</button>",
+        ),
+        TERMS,
+    ]);
+    let (mut b, seen) = pages.open(ApproveMode::Deny);
+    let opened = b.click(button(&seen)).unwrap();
+    assert!(opened.to_text().contains("The terms"));
+    // What it waits for was to be in that tab.
+    let wait = Duration::from_secs(10);
+    let gone = b.wait_for(WaitCondition::Text("Thanks".into()), wait);
+    let error = gone.unwrap_err();
+    assert_eq!(error.code(), "tab_switched");
+    let now = error.observation().unwrap();
+    assert!(now.to_text().contains("Signed in"), "{}", now.to_text());
+    assert_eq!(tabs(now), "one tab");
+}
+
+#[test]
+fn nothing_is_typed_into_a_tab_that_came_up() {
+    let pages = serve(&[
+        (
+            "/",
+            "<input id=i aria-label=Find onfocus=\"window.open('/find')\">",
+        ),
+        (
+            "/find",
+            "<input autofocus aria-label=Here><script>document.querySelector('input').focus()</script>",
+        ),
+    ]);
+    let (mut b, seen) = pages.open(ApproveMode::Deny);
+    let field = find(&seen, Role::Textbox, "Find");
+    let now = b.type_text(field, "secret", true, true).unwrap();
+    assert!(notes(&now).contains("nothing was typed"), "{}", notes(&now));
+    assert!(!now.to_text().contains("secret"));
+    assert_eq!(path_of(&now), "/find");
+    let back = b.select_tab(1).unwrap();
+    assert!(!back.to_text().contains("secret"));
+}
+
+#[test]
+fn a_question_is_of_the_tab_that_asks() {
+    let pages = serve(&[
+        ("/", "<a target=_blank href='$other/terms'>Terms</a>"),
+        TERMS,
+    ]);
+    let (mut b, seen) = pages.open(ApproveMode::Ask);
+    let link = find(&seen, Role::Link, "Terms");
+    let error = b.click(link).unwrap_err();
+    assert_eq!(error.code(), "approval_pending");
+    assert_eq!(b.question_tab(), Some(b.tab()));
+    let now = b.resolve_approval(true).unwrap();
+    assert!(now.to_text().contains("The terms"));
+    assert_eq!(tabs(&now), "tabs: t1 / · t2 (this one)");
+    // Refused, there is no tab.
+    let back = b.close_tab(2).unwrap();
+    let link = find(&back, Role::Link, "Terms");
+    let error = b.click(link).unwrap_err();
+    assert_eq!(error.code(), "approval_pending");
+    let error = b.resolve_approval(false).unwrap_err();
+    assert_eq!(error.code(), "approval_denied");
+    assert_eq!(tabs(error.observation().unwrap()), "one tab");
+}
+
+#[test]
+fn both_tabs_of_a_press_can_ask() {
+    let pages = serve(&[
+        (
+            "/",
+            "<form id=f method=post action='/order'></form>
+             <button onclick=\"window.open('/receipt');
+                setTimeout(() => document.getElementById('f').submit(), 60)\">Go</button>",
+        ),
+        (
+            "/receipt",
+            "<form id=f method=post action='/seen'></form><p>Your receipt</p>
+             <script>document.getElementById('f').submit()</script>",
+        ),
+        ("/seen", "<p>Seen</p>"),
+        ("/order", "<p>Ordered</p>"),
+    ]);
+    let (mut b, seen) = pages.open(ApproveMode::Ask);
+    let mut result = b.click(button(&seen));
+    let mut questions = Vec::new();
+    while let Err(AgentError::ApprovalPending { action }) = &result {
+        questions.push(action.rsplit('/').next().unwrap().to_string());
+        result = b.resolve_approval(true);
+    }
+    questions.sort();
+    assert_eq!(questions, ["order", "seen"]);
+    let now = result.unwrap();
+    assert!(now.to_text().contains("Seen"), "{}", now.to_text());
+    assert_eq!(tabs(&now), "tabs: t1 /order · t2 (this one)");
+    assert_eq!(pages.asked("POST"), 2);
+}
+
+#[test]
+fn a_script_behind_that_leaves_is_not_the_person() {
+    let pages = serve(&[
+        (
+            "/",
+            "<form id=f action='/later'></form><button onclick=\"window.open('/terms');
+                setTimeout(() => document.getElementById('f').submit(), 2500)\">Go</button>",
+        ),
+        ("/later", "<p>Later</p>"),
+        TERMS,
+    ]);
+    let (mut b, seen) = pages.open(ApproveMode::Deny);
+    b.click(button(&seen)).unwrap();
+    let wait = Duration::from_secs(4);
+    let waited = b.wait_for(WaitCondition::Text("Thanks".into()), wait);
+    assert_eq!(waited.unwrap_err().code(), "wait_timeout");
+    let back = b.select_tab(1).unwrap();
+    assert!(back.to_text().contains("Later"), "{}", back.to_text());
+    assert!(!back.changed_by_person);
+    assert!(notes(&back).contains("a script loaded a new page in this tab"));
+}
+
+#[test]
+fn how_fast_the_server_is_changes_nothing() {
+    let ticks = "<p id=p>0</p><script>let n = 0;
+        setInterval(() => document.getElementById('p').textContent = String(++n), 7)</script>";
+    let run = |ms: u64| {
+        let home = format!("{ticks}<button onclick=\"window.open('/slow')\">Go</button>");
+        let slow = format!("/slow|{ms}");
+        let pages = serve(&[("/", &home), (&slow, ticks)]);
+        let (mut b, seen) = pages.open(ApproveMode::Deny);
+        let mut all = b.click(button(&seen)).unwrap().to_text();
+        all += &b.select_tab(1).unwrap().to_text();
+        all.replace(&pages.base, "")
+    };
+    let fast = run(0);
+    // (Their scripts did run.)
+    assert!(!fast.contains("  \"0\"\n"), "{fast}");
+    assert_eq!(fast, run(150));
+    assert_eq!(fast, run(0));
+}

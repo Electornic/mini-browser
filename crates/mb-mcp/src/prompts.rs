@@ -7,8 +7,8 @@
 // Written in English: it's for the model, not for people.
 
 pub const SERVER_INSTRUCTIONS: &str = "\
-You are controlling mini-browser, a browser built for agents. You work in one
-tab. A human may be watching it and must approve risky actions.
+You are controlling mini-browser, a browser built for agents. A human may be
+watching it and must approve risky actions.
 
 Loop: call `observe` (or read the observation returned by your last action),
 pick ONE action, read the new observation, repeat.
@@ -78,7 +78,14 @@ Rules:
    nothing was clicked. Clicks scroll the page and the boxes around the
    element into view themselves. Follow its
    hint — open the menu, close what covers it, or `navigate` to the link's
-   URL — instead of repeating the click.";
+   URL — instead of repeating the click.
+10. A link or a script may open a new tab: you are in it at once, and a
+   `tabs:` line lists your tabs (`t1`, `t2`, …) while you have several. Every
+   other tool works in the one marked `(this one)`; `tabs` goes back to
+   another, opens or closes one. `tab_switched` means you are not in the tab
+   you last saw any more, `tab_closed` that the person closed it: your call was
+   not run, and the observation shows the tab you are in now. If they closed
+   one you still need, ask them before you open it again.";
 
 pub const NAVIGATE: &str = "\
 Open a URL in the browser (like typing it into the address bar and pressing Enter).
@@ -148,6 +155,13 @@ Use it for content that appears after a delay (loading spinners, toasts), or aft
 - Give `text` (substring of page text or of an element name/value) or `id` (e.g. \"e30\"), not both.
 - `timeout_ms` defaults to 5000 (max 45000). On timeout returns `wait_timeout` with the current observation. `wait_interrupted`: the person had to approve something the page did meanwhile; call it again if you still need it.";
 
+pub const TABS: &str = "\
+Work with your browser tabs. Links and scripts that open a new tab take you there by themselves; use this to go back, or to keep a page open while you look at another.
+- `action`: \"list\" (your tabs, and the page of the one you are in), \"open\" (`url` in a new tab, and go there), \"select\" (go to `tab`), \"close\" (close `tab`; the one you began in stays open).
+- `tab` is a number from the `tabs:` line, e.g. \"t2\".
+Returns the observation of the tab you are in then. Element ids are of that page only: read it again after you come back to a tab.
+- `open` goes through the approval policy like `navigate`. You can have 8 tabs (`too_many_tabs`).";
+
 /// FNV-1a 64 over every text above, for session logs: two runs with the
 /// same fingerprint gave the model the same words (G5c compares them).
 pub fn fingerprint() -> String {
@@ -166,6 +180,7 @@ pub fn fingerprint() -> String {
         FORWARD,
         SCREENSHOT,
         WAIT_FOR,
+        TABS,
     ] {
         for byte in text.bytes().chain([0]) {
             hash ^= u64::from(byte);

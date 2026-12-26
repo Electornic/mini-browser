@@ -4,7 +4,7 @@
 // takes — no DOM shortcuts (AGENTS.md "Agent-track Rules"). After each
 // action the page is settled and a fresh observation is returned.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
 use mb_page::chrome::CHROME_HEIGHT;
@@ -15,7 +15,7 @@ use mb_page::layout::Rect;
 use mb_page::net::Url;
 use mb_page::render::rasterize;
 use mb_page::state::policy::{ApproveMode, GatedAction, GatedKind, PolicyDecision, PolicyEvent};
-use mb_page::state::{BrowserState, MAX_FONT_ROUNDS};
+use mb_page::state::{BrowserState, MAX_FONT_ROUNDS, discard};
 use mb_page::view;
 
 use crate::error::AgentError;
@@ -23,7 +23,7 @@ use crate::error::{ClipHint, Interceptor, NotInteractableReason as Why, PageLink
 use crate::frames::{id_in_frame, id_text, observe_frames, split_id};
 use crate::index::find_rect;
 use crate::observation::{
-    self, Changes, Observation, ObserveInput, ObserveOptions, Scope, observe,
+    self, Changes, Observation, ObserveInput, ObserveOptions, Scope, TabLine, observe,
 };
 use crate::reach;
 use crate::window::AgentTabs;
@@ -79,8 +79,19 @@ impl Default for AgentConfig {
 }
 
 pub struct AgentBrowser {
-    /// The page in the agent's tab (`window.rs`).
+    /// The page in the tab the agent works in (`window.rs`).
     pub(crate) state: AgentTabs,
+    /// Which tab that was when this browser last looked ([`Self::follow`]).
+    pub(crate) tab: u32,
+    /// The call that runs a page now, if one does.
+    call: Option<RunningCall>,
+    /// The page's questions can be put to the person: a call waits for it.
+    asking: bool,
+    /// In a window: the pages wait for what they ask for.
+    blocking: bool,
+    /// What the pages of the tabs were told of those two, for which of them.
+    told: Option<(bool, bool, Vec<u32>, usize)>,
+    asks_only: Option<Vec<String>>,
     pub(crate) config: AgentConfig,
     /// In a window a person watches, with tabs of theirs beside this one.
     pub(crate) windowed: bool,
@@ -99,10 +110,12 @@ pub struct AgentBrowser {
     // Ask mode: an action waiting for the person watching.
     pending_approval: Option<PendingApproval>,
     approval_went_out: bool,
+    // Why the running action stopped halfway (`cut_short`).
+    cut: Option<&'static str>,
     // Whether the page had a question at the last `poll_wait`.
     had_question: bool,
-    // (document generation, url) of the last observation handed out.
-    last_reported: Option<(u64, Option<String>)>,
+    // The page of the last observation handed out, for each tab.
+    reported: BTreeMap<u32, PageKey>,
     // What was on its way is in, or was waited for long enough, and no frame
     // came since.
     pub(crate) caught_up: bool,
@@ -121,9 +134,20 @@ pub struct AgentBrowser {
     pub(crate) person_pointer: Option<(f32, f32)>,
 }
 
+/// What the agent's action goes to, and where that leads.
+struct RunningCall {
+    /// The tab its input goes to, and that of the question the person answered
+    /// in the middle of it.
+    starts: Vec<u32>,
+    /// Those, and the ones that were in use since.
+    went: Vec<u32>,
+}
+
 /// The page when a step was handed to the person, so the agent's result
 /// can say what they changed.
 struct PersonTurn {
+    // Where.
+    tab: u32,
     before: Observation,
     generation_before: u64,
     // The document they got; `generation_before` is older when the agent's
@@ -146,6 +170,8 @@ enum TurnKind {
 /// (`BrowserState::held_action`): that one, as the card shows it.
 struct PendingApproval {
     call: Asking,
+    // The tab whose page holds it.
+    tab: u32,
     action: String,
     // The page the card came up on (`None`: another one was on its way).
     page: Option<PageKey>,
@@ -191,6 +217,9 @@ type PageKey = (u64, Option<String>);
 /// The agent call a question belongs to.
 #[derive(Debug, Clone)]
 struct Asking {
+    // The tab it started in, and the last one the agent had opened by then.
+    tab: u32,
+    last_tab: u32,
     before: Observation,
     generation_before: u64,
     // The person had changed the page before this call started (a
@@ -200,6 +229,8 @@ struct Asking {
     wait: Option<WaitCondition>,
     // An action: another navigation of it was refused with no question.
     refused: bool,
+    // An action that was not done to its end, and why.
+    cut: Option<&'static str>,
 }
 
 /// "POST http://…/signup" / "Navigation to http://…" — browser-computed.
@@ -277,7 +308,13 @@ impl AgentBrowser {
         let clock = (config.clock == ClockMode::Virtual).then(|| FixedClock::from_millis(0));
         let state = AgentTabs::new(&config, clock.clone());
         let mut browser = Self {
+            tab: state.used(),
             state,
+            call: None,
+            asking: true,
+            blocking: false,
+            told: None,
+            asks_only: None,
             config,
             clock,
             last_settled: None,
@@ -289,7 +326,8 @@ impl AgentBrowser {
             pending_approval: None,
             approval_went_out: false,
             had_question: false,
-            last_reported: None,
+            cut: None,
+            reported: BTreeMap::new(),
             caught_up: false,
             nobody_sees: false,
             person_turn: None,
@@ -298,7 +336,7 @@ impl AgentBrowser {
         };
         browser.settle();
         // From here on only while a call of the agent's runs.
-        browser.state.can_ask = false;
+        browser.set_asking(false);
         browser
     }
 
@@ -327,7 +365,7 @@ impl AgentBrowser {
         self.pending_approval = None;
         self.approval_went_out = false;
         self.had_question = false;
-        self.last_reported = None;
+        self.reported.remove(&self.tab);
         self.caught_up = false;
         self.person_turn = None;
         self.pointer = None;
@@ -339,10 +377,120 @@ impl AgentBrowser {
         if !self.windowed {
             return call(self);
         }
-        self.state.set_waits(true);
+        self.blocking = true;
+        self.tell_pages();
         let result = call(self);
-        self.state.set_waits(false);
+        self.blocking = false;
+        self.tell_pages();
         result
+    }
+
+    // The pages' questions are for someone, or no more.
+    pub(crate) fn set_asking(&mut self, asking: bool) {
+        self.asking = asking;
+        self.tell_pages();
+    }
+
+    /// Only the pages a call runs ask, and wait for what they load.
+    fn tell_pages(&mut self) {
+        let tabs = self.state.0.agent_tabs();
+        let running = self.running();
+        let now = (self.asking, self.blocking, running, tabs.len());
+        if self.told.as_ref() == Some(&now) {
+            return;
+        }
+        for tab in tabs {
+            let runs = now.2.contains(&tab.id);
+            if let Some(page) = self.state.0.agents_page_mut(tab.id) {
+                page.can_ask = self.asking && runs;
+                page.asks_only.clone_from(&self.asks_only);
+                if self.windowed {
+                    page.set_waits(self.blocking && runs);
+                }
+            }
+        }
+        self.told = Some(now);
+    }
+
+    pub(crate) fn forget_told(&mut self) {
+        self.told = None;
+        self.tell_pages();
+    }
+
+    // The tab in use, and those behind it that the running action is about.
+    fn running(&self) -> Vec<u32> {
+        let used = self.state.used();
+        let starts = self
+            .call
+            .iter()
+            .flat_map(|call| call.starts.iter().copied());
+        let behind =
+            starts.filter(|start| *start != used && self.state.0.agents_page(*start).is_some());
+        std::iter::once(used).chain(behind).collect()
+    }
+
+    /// The agent works in whatever tab of its the window shows. Another one
+    /// than before is another page: what was known of that is not of this.
+    pub(crate) fn follow(&mut self) {
+        let used = self.state.used();
+        if used != self.tab {
+            self.tab = used;
+            self.pointer = self.person_pointer.filter(|_| self.windowed);
+            self.last_settled = None;
+            self.caught_up = false;
+            if let Some(call) = &mut self.call
+                && !call.went.contains(&used)
+            {
+                call.went.push(used);
+            }
+        }
+        self.tell_pages();
+    }
+
+    // What the running pages asked of the tabs is done.
+    fn serve_tabs(&mut self) {
+        let size = self.window_size();
+        for tab in self.running() {
+            self.state.0.serve_agent(tab, size);
+        }
+        self.follow();
+    }
+
+    // An action is about these tabs, whatever tab comes up meanwhile.
+    fn begin_call(&mut self, mut starts: Vec<u32>) {
+        starts.dedup();
+        let went = starts.clone();
+        self.call = Some(RunningCall { starts, went });
+        self.tell_pages();
+    }
+
+    // (A panic ended it.)
+    pub(crate) fn end_running(&mut self) {
+        self.call = None;
+        self.blocking = false;
+        self.asking = false;
+    }
+
+    // The gate's decisions in the pages of the running action.
+    fn take_events(&mut self) -> Vec<PolicyEvent> {
+        let went = self.call.as_ref().map(|call| call.went.clone());
+        let went = went.unwrap_or_else(|| vec![self.tab]).into_iter();
+        went.flat_map(|tab| self.state.0.take_agent_events(tab))
+            .collect()
+    }
+
+    fn end_call(&mut self) {
+        for tab in self.running().into_iter().skip(1) {
+            // (Where it left that page was its own doing, not the person's.)
+            self.reported.insert(tab, self.key_of(tab));
+        }
+        self.call = None;
+        self.tell_pages();
+        if !self.windowed {
+            // (No frame comes after which to free them.)
+            let (closed, _) = self.take_closed();
+            closed.into_iter().for_each(discard);
+        }
     }
 
     /// [`Self::catch_up`] for the call that runs right after this, which then
@@ -377,18 +525,68 @@ impl AgentBrowser {
         self.report(options, moved)
     }
 
+    /// The same with the agent's tabs, also if it has only the one.
+    pub fn list_tabs(&mut self) -> Observation {
+        let mut observation = self.observe(&ObserveOptions::default());
+        observation.tabs = self.tab_lines();
+        observation
+    }
+
+    fn tab_lines(&self) -> Vec<TabLine> {
+        let tabs = self.state.0.agent_tabs().into_iter();
+        tabs.map(|tab| TabLine {
+            number: tab.number,
+            used: tab.used,
+            url: self.state.0.agents_page(tab.id).and_then(|page| {
+                let mut url = page.current_url.clone()?;
+                let end = url.path.find(['?', '#']).unwrap_or(url.path.len());
+                url.path.truncate(end);
+                Some(url.to_string())
+            }),
+        })
+        .collect()
+    }
+
+    /// The number of the tab the agent works in.
+    pub fn tab_number(&self) -> u32 {
+        self.number_of(self.tab).unwrap_or_default()
+    }
+
+    /// How many tabs the agent has.
+    pub fn tab_count(&self) -> usize {
+        self.state.0.agent_tabs().len()
+    }
+
+    // The number of a tab of its, closed ones too.
+    fn number_of(&self, id: u32) -> Option<u32> {
+        let mut tabs = self.state.0.agent_tabs().into_iter();
+        let open = tabs.find(|tab| tab.id == id).map(|tab| tab.number);
+        open.or_else(|| Some(self.state.0.gone_agent_tab(id)?.number))
+    }
+
+    fn tab_with(&self, number: u32) -> Result<u32, AgentError> {
+        let mut tabs = self.state.0.agent_tabs().into_iter();
+        tabs.find(|tab| tab.number == number)
+            .map(|tab| tab.id)
+            .ok_or(AgentError::NoSuchTab { number })
+    }
+
     // Did the document change since the agent's last result, without the
-    // agent? (Only the person at the window can do that: page scripts have
-    // no navigation API, and agent navigations update `last_reported`.)
+    // agent? (Only the person at the window can do that, and a script of a tab
+    // that was behind or of another tab: `moved_unseen`. The agent's own
+    // navigations update `reported`.)
     pub fn changed_by_person(&self) -> bool {
-        self.left(self.last_reported.as_ref())
+        !self.state.moved_unseen && self.left(self.reported.get(&self.tab))
     }
 
     fn page_key(&self) -> PageKey {
-        (
-            self.state.document_generation(),
-            self.state.current_url.as_ref().map(|u| u.to_string()),
-        )
+        self.key_of(self.tab)
+    }
+
+    fn key_of(&self, tab: u32) -> PageKey {
+        let page = self.state.0.agents_page(tab).unwrap_or(&self.state);
+        let url = page.current_url.as_ref().map(|url| url.to_string());
+        (page.document_generation(), url)
     }
 
     // `None` while a navigation is on its way.
@@ -406,10 +604,17 @@ impl AgentBrowser {
     fn report(&mut self, options: &ObserveOptions, changed_by_person: bool) -> Observation {
         let mut observation = self.observe_raw(options);
         observation.changed_by_person = changed_by_person;
-        self.last_reported = Some((
-            self.state.document_generation(),
-            self.state.current_url.as_ref().map(|u| u.to_string()),
-        ));
+        let by_script = std::mem::take(&mut self.state.moved_unseen);
+        let own = self.call.as_ref();
+        let own = own.is_some_and(|call| call.starts.contains(&self.tab));
+        if by_script && !own && self.left(self.reported.get(&self.tab)) {
+            let note = "a script loaded a new page in this tab since your last result";
+            observation.notes.push(note.into());
+        }
+        if self.state.0.agent_tabs().len() > 1 {
+            observation.tabs = self.tab_lines();
+        }
+        self.reported.insert(self.tab, self.page_key());
         let generation = self.state.document_generation();
         if generation != self.issued_generation {
             self.issued.clear();
@@ -423,7 +628,11 @@ impl AgentBrowser {
         if self.nobody_sees {
             return observation;
         }
-        let unasked = self.state.take_unasked().into_iter();
+        let tabs = self.state.0.agent_tabs().into_iter();
+        let unasked = tabs.flat_map(|tab| {
+            let page = self.state.0.agents_page_mut(tab.id);
+            page.map(BrowserState::take_unasked).unwrap_or_default()
+        });
         observation.dialogs.extend(unasked.map(|what| DialogRecord {
             kind: "not sent".into(),
             message: format!("{what} — the person could not be asked about it (one question at a time, and only while a call of yours runs)"),
@@ -514,7 +723,9 @@ impl AgentBrowser {
         let input = self.with_pointer(input);
         let width = self.config.viewport_width;
         let height = self.config.viewport_height + CHROME_HEIGHT as usize;
-        self.state.display_list(width, height, &input)
+        let commands = self.state.display_list(width, height, &input);
+        self.serve_tabs();
+        commands
     }
 
     /// The person's `input` for the agent's page, with whichever pointer moved
@@ -653,8 +864,14 @@ impl AgentBrowser {
             });
         }
         self.act(|browser| {
+            let tab = browser.tab;
             browser.click_raw(id)?;
             browser.settle();
+            if browser.tab != tab {
+                browser
+                    .cut_short("pressing the field brought up another tab, so nothing was typed");
+                return Ok(());
+            }
             let Some((scope, node)) = browser
                 .scope(id)
                 .filter(|(scope, node)| scope.focused_element() == Some(*node))
@@ -838,7 +1055,8 @@ impl AgentBrowser {
     /// Replay only: what the page may ask (as recorded: method, origin and
     /// path); anything else it sends is dropped. `None`: anything.
     pub fn set_asks_only(&mut self, only: Option<Vec<String>>) {
-        self.state.asks_only = only;
+        self.asks_only = only;
+        self.forget_told();
     }
 
     // `wait_for` without a window: runs the page until it is over.
@@ -846,7 +1064,7 @@ impl AgentBrowser {
         let start_clock = self.state.js.clock_now_ms();
         loop {
             // (Up to a question: the window stops there, too.)
-            self.settle_until(|state| state.held_action().is_some());
+            self.settle_until(|browser| browser.held_tab().is_some());
             let waited = match self.clock {
                 Some(_) => {
                     let now = self.state.js.clock_now_ms();
@@ -856,8 +1074,8 @@ impl AgentBrowser {
             };
             let slow = wait.started.elapsed() > wait.timeout + self.config.settle_timeout;
             // (As in `poll_wait`.)
-            if self.state.held_action().is_some() && !self.condition_holds(&wait.condition) {
-                self.frame(WindowInput::default());
+            if self.held_tab().is_some() && !self.condition_holds(&wait.condition) {
+                self.run_frame();
             }
             if let Some(result) = self.check_wait(&wait, waited, slow) {
                 return result;
@@ -866,7 +1084,7 @@ impl AgentBrowser {
             // waiting for may sit behind a timer beyond settle's horizon.
             for _ in 0..8 {
                 self.pass_frame();
-                if self.state.held_action().is_some() {
+                if self.held_tab().is_some() || self.tab != wait.call.tab {
                     break;
                 }
             }
@@ -875,6 +1093,11 @@ impl AgentBrowser {
 
     // A frame, however quiet the page is.
     fn pass_frame(&mut self) {
+        if self.still_loading() {
+            // (As in `settle`: no time passes for the pages.)
+            std::thread::sleep(Duration::from_millis(2));
+            return;
+        }
         if self.state.has_pending_navigation() {
             // The load runs on a worker thread in real time.
             std::thread::sleep(Duration::from_millis(2));
@@ -883,7 +1106,7 @@ impl AgentBrowser {
         } else {
             std::thread::sleep(Duration::from_millis(FRAME_MS));
         }
-        self.frame(WindowInput::default());
+        self.run_frame();
     }
 
     // A `wait_for` result: the observation plus what changed while
@@ -893,9 +1116,9 @@ impl AgentBrowser {
         self.catch_up();
         let moved = call.moved || self.changed_by_person();
         let after = self.full_snapshot();
-        let new_document = self.state.document_generation() != call.generation_before;
         let mut observation = self.report(&ObserveOptions::default(), moved);
-        observation.changed = Some(Changes::between(&call.before, &after, new_document));
+        observation.changed =
+            Some(self.changes((&call.before, call.tab, call.generation_before), &after));
         observation
     }
 
@@ -920,15 +1143,13 @@ impl AgentBrowser {
         }
         self.refuse_while_asking()?;
         // (Turned off once the wait is over.)
-        self.state.can_ask = true;
+        self.set_asking(true);
         self.had_question = false;
+        let wait = Some(condition.clone());
         Ok(PendingWait {
             call: Asking {
-                moved: self.changed_by_person(),
-                before: self.full_snapshot(),
-                generation_before: self.state.document_generation(),
-                wait: Some(condition.clone()),
-                refused: false,
+                wait,
+                ..self.new_call()
             },
             condition,
             started: Instant::now(),
@@ -945,7 +1166,8 @@ impl AgentBrowser {
         // What a script changed after the last layout, with the question, is
         // in the next frame's: the window's own, as one of the agent's would
         // end a press of the person's.
-        let had = std::mem::replace(&mut self.had_question, self.state.held_action().is_some());
+        let has = self.held_tab().is_some();
+        let had = std::mem::replace(&mut self.had_question, has);
         if self.had_question && !had && !self.condition_holds(&wait.condition) {
             return None;
         }
@@ -961,8 +1183,13 @@ impl AgentBrowser {
         // (Before a question: what it waits for may go away with the page.)
         let done = self.condition_holds(&wait.condition);
         if !done && self.has_question() {
-            self.state.can_ask = false;
+            self.set_asking(false);
             return Some(Err(self.ask_for_wait(wait.call.clone())));
+        }
+        if !done && self.tab != wait.call.tab {
+            // (What it waited for was to be in the other one.)
+            self.end_wait();
+            return Some(Err(self.other_tab(wait.call.tab)));
         }
         if !done && waited < wait.timeout && !give_up {
             return None;
@@ -984,7 +1211,7 @@ impl AgentBrowser {
     /// The wait `begin_wait` started is over, or its call is gone: nobody
     /// is there any more for what the page may ask.
     pub fn end_wait(&mut self) {
-        self.state.can_ask = false;
+        self.set_asking(false);
         self.drop_question();
     }
 
@@ -1080,31 +1307,134 @@ impl AgentBrowser {
         // (Else that comes in under the action's own first frame, and what was
         // to be pressed moves away.)
         self.catch_up();
-        let mut call = Asking {
+        let mut call = self.new_call();
+        self.cut = None;
+        self.state.0.drop_agent_events();
+        self.state.renew_frame_patience();
+        self.begin_call(vec![call.tab]);
+        self.set_asking(true);
+        let done = self.waiting(|browser| action(browser).map(|()| browser.settle()));
+        self.set_asking(false);
+        call.cut = self.cut.take();
+        let result = match done {
+            Err(error) => {
+                // (The call is over; what the page asked meanwhile has nobody.)
+                self.drop_question();
+                Err(error)
+            }
+            Ok(_) => {
+                let events = self.take_events();
+                if self.has_question() {
+                    // Ask mode: the gate parked a navigation. Remember where we
+                    // were so the answer can be reported as this action's
+                    // result.
+                    call.refused = events.iter().any(kept_back);
+                    Err(self.ask(call))
+                } else {
+                    self.finish_action(&call, events)
+                }
+            }
+        };
+        self.end_call();
+        result
+    }
+
+    // A call that starts now, on the page as it is.
+    fn new_call(&mut self) -> Asking {
+        Asking {
+            tab: self.tab,
+            last_tab: self.state.0.last_agent_number(),
             moved: self.changed_by_person(),
             before: self.full_snapshot(),
             generation_before: self.state.document_generation(),
             wait: None,
             refused: false,
+            cut: None,
+        }
+    }
+
+    // The rest of the running action would go to a page it wasn't meant for.
+    fn cut_short(&mut self, why: &'static str) {
+        self.cut = Some(why);
+    }
+
+    // -----------------------------------------------------------------
+    // Tabs (docs/tabs.md "도구와 관찰")
+    // -----------------------------------------------------------------
+
+    /// Open `url` in a new tab and go there. Its first request passes the gate
+    /// as one of the page the agent is on.
+    pub fn open_tab(&mut self, url: &str) -> Result<Observation, AgentError> {
+        let Ok(to) = Url::parse(url) else {
+            return Err(AgentError::InvalidUrl { url: url.into() });
         };
-        self.state.take_policy_events();
-        self.state.renew_frame_patience();
-        self.state.can_ask = true;
-        let done = self.waiting(|browser| action(browser).map(|()| browser.settle()));
-        self.state.can_ask = false;
-        if let Err(error) = done {
-            // (The call is over; what the page asked meanwhile has nobody.)
-            self.drop_question();
-            return Err(error);
+        self.act(|browser| match browser.state.open_agent_tab(to) {
+            true => Ok(()),
+            false => Err(AgentError::TooManyTabs),
+        })
+    }
+
+    /// Go to tab `number`.
+    pub fn select_tab(&mut self, number: u32) -> Result<Observation, AgentError> {
+        let tab = self.tab_with(number)?;
+        self.act(|browser| {
+            browser.state.0.use_agent_tab(tab);
+            browser.follow();
+            Ok(())
+        })
+    }
+
+    /// Close tab `number`. Not the first one: it stays.
+    pub fn close_tab(&mut self, number: u32) -> Result<Observation, AgentError> {
+        let tab = self.tab_with(number)?;
+        self.act(|browser| {
+            if !browser.state.0.close_agent_tab(tab) {
+                return Err(AgentError::TabStays { number });
+            }
+            browser.follow();
+            Ok(())
+        })
+    }
+
+    /// The agent is not in the tab `from` any more, where its call was meant
+    /// for: what became of that, and the page of the one it is in now.
+    pub fn other_tab(&mut self, from: u32) -> AgentError {
+        let gone = self.state.0.gone_agent_tab(from);
+        AgentError::OtherTab {
+            from: self.number_of(from).unwrap_or_default(),
+            closed_by_person: gone.map(|gone| gone.by_person),
+            observation: Box::new(self.observe(&ObserveOptions::default())),
         }
-        // Ask mode: the gate parked a navigation. Remember where we were so
-        // the answer can be reported as this action's result.
-        let events = self.state.take_policy_events();
-        if self.has_question() {
-            call.refused = events.iter().any(kept_back);
-            return Err(self.ask(call));
+    }
+
+    /// Replay: the tabs there were when the recording began, by their numbers,
+    /// and which was in use. (The first is open already.)
+    pub fn open_start_tabs(&mut self, tabs: &[(u32, String)], used: u32) {
+        let (approve, sites) = (self.config.approve, self.config.allow_origins.clone());
+        // (Nobody asks for them now.)
+        self.set_approve_mode(ApproveMode::Auto);
+        self.set_allow_origins(Vec::new());
+        self.nobody_sees = true;
+        for (number, url) in tabs {
+            self.state.0.number_next_agent_tab(*number);
+            let _ = self.open_tab(url);
         }
-        self.finish_action(&call, events)
+        let _ = self.select_tab(used);
+        self.nobody_sees = false;
+        self.drop_question();
+        self.forget_reported();
+        self.set_approve_mode(approve);
+        self.set_allow_origins(sites);
+    }
+
+    /// The agent's tabs, for a log.
+    pub fn tabs(&self) -> Vec<TabLine> {
+        self.tab_lines()
+    }
+
+    /// The tab the agent works in: not its number ([`Self::tab_number`]).
+    pub fn tab(&self) -> u32 {
+        self.tab
     }
 
     // One question at a time: no other call runs under it.
@@ -1117,20 +1447,84 @@ impl AgentBrowser {
         }
     }
 
-    // The page holds a navigation that can still go out.
+    // A page holds a navigation that can still go out.
     fn has_question(&mut self) -> bool {
-        self.state.drop_stale_held();
-        self.state.held_action().is_some()
+        for tab in self.state.0.agent_tabs() {
+            if let Some(page) = self.state.0.agents_page_mut(tab.id) {
+                page.drop_stale_held();
+            }
+        }
+        self.held_tab().is_some()
+    }
+
+    // The tab whose page holds a navigation: the one a card is up for, or the
+    // first there is.
+    fn held_tab(&self) -> Option<u32> {
+        let holds = |tab: &u32| {
+            let page = self.state.0.agents_page(*tab);
+            page.is_some_and(|page| page.held_action().is_some())
+        };
+        if let Some(pending) = &self.pending_approval {
+            return Some(pending.tab).filter(holds);
+        }
+        let mut tabs = self.state.0.agent_tabs().into_iter().map(|tab| tab.id);
+        tabs.find(holds)
+    }
+
+    /// The navigation that waits for the person's answer.
+    pub fn held_action(&self) -> Option<&GatedAction> {
+        self.state.0.agents_page(self.held_tab()?)?.held_action()
+    }
+
+    /// The tab in which the person has something to answer or to do.
+    pub fn question_tab(&self) -> Option<u32> {
+        let pending = self.pending_approval.as_ref().map(|pending| pending.tab);
+        // (A step of theirs goes on in whichever tab of the agent's it leads
+        // to.)
+        pending.or_else(|| self.person_turn.as_ref().map(|_| self.tab))
+    }
+
+    /// The tab of the question, or of the step the person has, was closed.
+    /// `Some(true)`: by them.
+    pub fn question_closed(&self) -> Option<bool> {
+        let turn = self.person_turn.as_ref().map(|turn| turn.tab);
+        let tab = self.pending_approval.as_ref().map(|pending| pending.tab);
+        let gone = self.state.0.gone_agent_tab(tab.or(turn)?)?;
+        Some(gone.by_person)
+    }
+
+    /// The call whose question that was is over: nothing was sent, and nothing
+    /// is remembered as refused. By the person: `tab_closed`. Else the page
+    /// closed it: that is no failure of the call.
+    pub fn end_closed_question(&mut self) -> Result<Observation, AgentError> {
+        let by_person = self.question_closed() == Some(true);
+        let turn = self.person_turn.take().map(|turn| turn.tab);
+        let pending = self.pending_approval.take().map(|pending| pending.tab);
+        let Some(tab) = pending.or(turn) else {
+            return Err(AgentError::NothingPending);
+        };
+        self.drop_question();
+        if by_person {
+            return Err(self.other_tab(tab));
+        }
+        let mut observation = self.observe(&ObserveOptions::default());
+        let number = self.number_of(tab).unwrap_or_default();
+        let note = format!(
+            "tab t{number} closed itself before the person answered: what waited there for approval was not sent"
+        );
+        observation.notes.push(note);
+        Ok(observation)
     }
 
     // The page holds a navigation: `call` waits for the person's answer.
     fn ask(&mut self, call: Asking) -> AgentError {
-        let Some(held) = self.state.held_action() else {
+        let held = self.held_action().map(describe_action);
+        let Some((action, tab)) = held.zip(self.held_tab()) else {
             return AgentError::NothingPending;
         };
-        let action = describe_action(held);
         self.pending_approval = Some(PendingApproval {
             call,
+            tab,
             action: action.clone(),
             page: self.settled_page(),
         });
@@ -1146,12 +1540,23 @@ impl AgentBrowser {
 
     // The card is answered: the call it belongs to. A wait's page may have
     // been changed under the card, too.
-    fn take_question(&mut self) -> Result<Asking, AgentError> {
-        let Some(PendingApproval { mut call, page, .. }) = self.pending_approval.take() else {
+    fn take_question(&mut self) -> Result<(Asking, u32), AgentError> {
+        let Some(pending) = self.pending_approval.take() else {
             return Err(AgentError::NothingPending);
         };
+        let PendingApproval {
+            mut call,
+            tab,
+            page,
+            ..
+        } = pending;
         call.moved |= call.wait.is_some() && self.left(page.as_ref());
-        Ok(call)
+        Ok((call, tab))
+    }
+
+    // `work` on the page of tab `tab`.
+    fn on_page<R>(&mut self, tab: u32, work: impl FnOnce(&mut BrowserState) -> R) -> Option<R> {
+        self.state.0.agents_page_mut(tab).map(work)
     }
 
     /// Take the question back without an answer: nothing runs, and nothing
@@ -1159,7 +1564,19 @@ impl AgentBrowser {
     /// the page that opens with the window asks on nobody's behalf.
     pub fn drop_question(&mut self) {
         self.pending_approval = None;
-        self.state.drop_held();
+        for tab in self.state.0.agent_tabs() {
+            self.on_page(tab.id, BrowserState::drop_held);
+        }
+    }
+
+    // What is different since `before`, which was of that tab and document.
+    fn changes(&self, before: (&Observation, u32, u64), after: &Observation) -> Changes {
+        let (before, tab, generation) = before;
+        let new_document = self.state.document_generation() != generation;
+        Changes {
+            other_tab: tab != self.tab,
+            ..Changes::between(before, after, new_document)
+        }
     }
 
     // Observation with the `changed:` summary, or the policy verdict as an
@@ -1171,8 +1588,10 @@ impl AgentBrowser {
     ) -> Result<Observation, AgentError> {
         let after = self.full_snapshot();
         let mut observation = self.report(&ObserveOptions::default(), call.moved);
-        let new_document = self.state.document_generation() != call.generation_before;
-        observation.changed = Some(Changes::between(&call.before, &after, new_document));
+        observation.changed =
+            Some(self.changes((&call.before, call.tab, call.generation_before), &after));
+        observation.notes.extend(call.cut.map(String::from));
+        observation.notes.extend(self.tab_note(call));
 
         for event in events {
             let target = event.action.target.to_string();
@@ -1203,7 +1622,7 @@ impl AgentBrowser {
     /// (`Auto` only).
     pub fn set_approve_mode(&mut self, approve: ApproveMode) {
         self.config.approve = approve;
-        self.state.agent_policy.set_approve(approve);
+        self.state.session().agent_policy().set_approve(approve);
     }
 
     /// The person edited the allowed sites in the observation window
@@ -1215,7 +1634,7 @@ impl AgentBrowser {
     /// answer left to give).
     pub fn set_allow_origins(&mut self, origins: Vec<String>) -> bool {
         self.config.allow_origins = origins.clone();
-        self.state.agent_policy.allow_origins = origins;
+        self.state.session().agent_policy().allow_origins = origins;
         self.asks_outside_sites()
     }
 
@@ -1223,19 +1642,18 @@ impl AgentBrowser {
     pub fn asks_outside_sites(&self) -> bool {
         self.pending_approval.is_some()
             && self
-                .state
                 .held_action()
-                .is_some_and(|held| !self.state.agent_policy.allows(&held.target))
+                .is_some_and(|held| !self.state.session().agent_policy().allows(&held.target))
     }
 
     /// End the action held for approval as `navigation_blocked`: its site
     /// was taken off the allowed sites while it waited. Nothing runs and
     /// nothing is remembered as a refusal (the list decides from now on).
     pub fn block_pending_approval(&mut self) -> Result<Observation, AgentError> {
-        let call = self.take_question()?;
-        self.state.take_policy_events();
-        self.state.block_held();
-        let events = self.state.take_policy_events();
+        let (call, tab) = self.take_question()?;
+        self.state.0.drop_agent_events();
+        self.on_page(tab, BrowserState::block_held);
+        let events = self.state.0.take_agent_events(tab);
         self.catch_up();
         let there = self.holds(&call);
         let result = self.finish_action(&call, events);
@@ -1266,22 +1684,23 @@ impl AgentBrowser {
     /// is remembered). A `wait_for` is over with the answer: a success when
     /// what it waits for is there, `wait_interrupted` when it isn't yet.
     pub fn resolve_approval(&mut self, approve: bool) -> Result<Observation, AgentError> {
-        let call = self.take_question()?;
+        let (call, tab) = self.take_question()?;
         // (What a wait waits for may have come under the card, and may go away
         // with the page now.)
         let met = self.holds(&call);
-        self.state.take_policy_events();
-        self.state.resolve_held(approve);
-        let mut events = self.state.take_policy_events();
+        self.state.0.drop_agent_events();
+        self.begin_call(vec![call.tab, tab]);
+        self.on_page(tab, |page| page.resolve_held(approve));
+        let mut events = self.state.0.take_agent_events(tab);
         // (Before the page runs on: in Auto what it sends is approved, too.)
         self.approval_went_out = events
             .iter()
             .any(|e| e.decision == PolicyDecision::Approved);
         // (A refusal ends the call: it asks nothing more.)
-        self.state.can_ask = approve;
+        self.set_asking(approve);
         self.waiting(|browser| browser.settle());
-        self.state.can_ask = false;
-        events.extend(self.state.take_policy_events());
+        self.set_asking(false);
+        events.extend(self.take_events());
         let kept_back = events.iter().any(kept_back);
         // (Now: the report gives out the ids of the page as it is.)
         let there = met || self.holds(&call);
@@ -1291,7 +1710,9 @@ impl AgentBrowser {
             // third site). Or a wait is over.
             self.drop_question();
         } else if self.has_question() {
-            return Err(self.ask(call));
+            let more = self.ask(call);
+            self.end_call();
+            return Err(more);
         }
         let mut notes: Vec<String> = Vec::new();
         if call.wait.is_some() && approve {
@@ -1306,6 +1727,7 @@ impl AgentBrowser {
             notes.push("the person refused what the page tried to send meanwhile".into());
         }
         let mut result = self.finish_action(&call, events);
+        self.end_call();
         if let Ok(observation) = &mut result
             && call.refused
         {
@@ -1349,7 +1771,30 @@ impl AgentBrowser {
     /// count earlier changes as the person's (e.g. after `--start-url`,
     /// which no agent saw).
     pub fn forget_reported(&mut self) {
-        self.last_reported = None;
+        self.reported.clear();
+    }
+
+    // Where the call left the agent, if that is another tab.
+    fn tab_note(&self, call: &Asking) -> Option<String> {
+        if self.tab == call.tab {
+            return None;
+        }
+        let (from, now) = (self.number_of(call.tab)?, self.tab_number());
+        let left = match self.state.0.gone_agent_tab(call.tab) {
+            Some(_) => "was closed",
+            None => "is still open",
+        };
+        // (What they say is that page's, and is told where it is.)
+        let page = self.state.0.agents_page(call.tab);
+        let told = match page.is_some_and(|page| page.js.has_dialogs()) {
+            true => " and has a dialog or a blocked pop-up to tell you of",
+            false => "",
+        };
+        Some(if now > call.last_tab {
+            format!("this opened a new tab (t{now}), and you are in it now; t{from} {left}{told}")
+        } else {
+            format!("you are in tab t{now} now; t{from} {left}{told}")
+        })
     }
 
     /// A password handoff begins (window mode): remember the page so the
@@ -1371,6 +1816,7 @@ impl AgentBrowser {
             _ => (self.full_snapshot(), generation),
         };
         self.person_turn = Some(PersonTurn {
+            tab: self.tab,
             before,
             generation_before,
             generation,
@@ -1382,16 +1828,30 @@ impl AgentBrowser {
     // The observation when the person ends their turn: settled, with the
     // `changed:` summary since it began (values stay hidden), and the
     // person-moved note if they loaded a new document. `None` if no turn.
-    fn end_turn(&mut self) -> Option<(Observation, TurnKind, bool)> {
+    //
+    // `None` in place of whether the document is new: they are in another tab
+    // now, and what became of the page they did it on is not to be seen here.
+    fn end_turn(&mut self) -> Option<(Observation, TurnKind, Option<bool>)> {
         let turn = self.person_turn.take()?;
         self.waiting(|browser| browser.settle());
         let after = self.full_snapshot();
         let generation = self.state.document_generation();
         let new_document = generation != turn.generation_before;
+        let same_tab = turn.tab == self.tab;
         let moved = turn.moved || generation != turn.generation;
         let mut observation = self.report(&ObserveOptions::default(), moved);
-        observation.changed = Some(Changes::between(&turn.before, &after, new_document));
-        Some((observation, turn.kind, new_document))
+        observation.changed =
+            Some(self.changes((&turn.before, turn.tab, turn.generation_before), &after));
+        if !same_tab {
+            let from = self.number_of(turn.tab).unwrap_or_default();
+            let what = match self.state.0.gone_agent_tab(turn.tab) {
+                Some(_) => "closed itself while the person was doing this step",
+                None => "is not where the person ended this step",
+            };
+            let note = format!("tab t{from} {what}; check here whether it worked");
+            observation.notes.push(note);
+        }
+        Some((observation, turn.kind, same_tab.then_some(new_document)))
     }
 
     /// The person chose "I'll do it myself" on the approval card (window
@@ -1401,11 +1861,11 @@ impl AgentBrowser {
     /// yet: `finish_take_over` does that, with what the person changed
     /// from here on. Returns the action, for the refusal memory.
     pub fn take_over(&mut self) -> Result<GatedAction, AgentError> {
-        let call = self.take_question()?;
-        let action = self.state.held_action().cloned();
-        self.state.take_policy_events();
-        self.state.resolve_held(false);
-        self.state.take_policy_events();
+        let (call, tab) = self.take_question()?;
+        let action = self.on_page(tab, |page| page.held_action().cloned());
+        let action = action.flatten();
+        self.on_page(tab, |page| page.resolve_held(false));
+        self.state.0.drop_agent_events();
         let action = action.ok_or(AgentError::NothingPending)?;
         self.begin_turn(TurnKind::TakeOver, Some(call));
         Ok(action)
@@ -1430,7 +1890,7 @@ impl AgentBrowser {
     /// The person pressed "Forget this refusal" (window only — no MCP
     /// tool reaches this): asking for `action` again shows a new card.
     pub fn forget_refusal(&mut self, action: &GatedAction) -> bool {
-        self.state.agent_policy.forget_denial(action)
+        self.state.session().agent_policy().forget_denial(action)
     }
 
     /// The person says they're done: the observation now, with a
@@ -1443,6 +1903,9 @@ impl AgentBrowser {
             return observation;
         };
         // (Sent from a frame, the page stays and the frame's document goes.)
+        let Some(new_document) = new_document else {
+            return observation;
+        };
         let new_document = new_document || self.scope(field).is_none();
         // Done doesn't prove anything was typed: say so when the field the
         // person was handed didn't change (and they didn't submit).
@@ -2140,13 +2603,62 @@ impl AgentBrowser {
             Some(point) => self.pointer = Some(point),
             None => input.mouse_position = self.pointer,
         }
-        let width = self.config.viewport_width;
-        let height = self.config.viewport_height + CHROME_HEIGHT as usize;
-        let _ = self.state.display_list(width, height, &input);
+        self.state
+            .0
+            .agent_frame(self.tab, self.window_size(), &input);
     }
 
-    fn revision(&self) -> u64 {
-        self.state.parsed_document.borrow().revision()
+    // A frame of the running pages, and what they ask of the tabs. Without a
+    // window the agent's other tabs get their turn.
+    fn run_frame(&mut self) {
+        self.serve_tabs();
+        self.frame(WindowInput::default());
+        for tab in self.running().into_iter().skip(1) {
+            let input = WindowInput {
+                from_agent: true,
+                ..WindowInput::default()
+            };
+            self.state.0.agent_frame(tab, self.window_size(), &input);
+        }
+        self.serve_tabs();
+        if !self.windowed && self.tab_count() > 1 {
+            let (size, running) = (self.window_size(), self.running());
+            let clock = self.state.js.clock_now_ms();
+            self.state.0.run_agents_behind(size, clock, &running);
+            self.follow();
+        }
+    }
+
+    // With several tabs the engine's clock stands still, and no script runs,
+    // while a page of one is on its way: which timers go off meanwhile must not
+    // depend on how fast the server is. (docs/tabs.md "결정성")
+    fn still_loading(&mut self) -> bool {
+        if self.clock.is_none() || self.windowed {
+            return false;
+        }
+        self.serve_tabs();
+        if self.tab_count() < 2 {
+            return false;
+        }
+        let loading = self.state.0.land_agents(self.window_size());
+        self.serve_tabs();
+        loading
+    }
+
+    // What the running pages look like: the same twice is a quiet frame.
+    fn looks(&self) -> Vec<(u32, u64, Option<Url>)> {
+        let running = self.running().into_iter();
+        let look = |tab| {
+            let page = self.state.0.agents_page(tab)?;
+            let revision = page.parsed_document.borrow().revision();
+            Some((tab, revision, page.current_url.clone()))
+        };
+        running.filter_map(look).collect()
+    }
+
+    fn any_running(&self, is: impl Fn(&BrowserState) -> bool) -> bool {
+        let mut running = self.running().into_iter();
+        running.any(|tab| self.state.0.agents_page(tab).is_some_and(&is))
     }
 
     /// Run frames until the page is quiet (docs/concept.md "settle"): no
@@ -2163,43 +2675,51 @@ impl AgentBrowser {
     }
 
     // `settle`, or until `stop` (then `false`).
-    fn settle_until(&mut self, stop: impl Fn(&BrowserState) -> bool) -> bool {
+    fn settle_until(&mut self, stop: impl Fn(&Self) -> bool) -> bool {
         let settled = self.settled_or_stopped(stop);
         self.last_settled = Some(settled);
         self.settled_generation = self.state.document_generation();
         settled
     }
 
-    fn settled_or_stopped(&mut self, stop: impl Fn(&BrowserState) -> bool) -> bool {
+    fn settled_or_stopped(&mut self, stop: impl Fn(&Self) -> bool) -> bool {
         let started = Instant::now();
         let mut quiet = 0;
         let mut frames = 0;
-        let mut last_revision = self.revision();
-        let mut last_url = self.state.current_url.clone();
+        let mut last = self.looks();
         while frames < MAX_SETTLE_FRAMES {
+            if self.still_loading() {
+                quiet = 0;
+                if started.elapsed() > self.config.settle_timeout {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(2));
+                continue;
+            }
             if let Some(clock) = &self.clock {
                 clock.advance(FRAME_MS);
             }
-            self.frame(WindowInput::default());
-            if stop(&self.state) {
+            self.run_frame();
+            if stop(self) {
                 break;
             }
 
-            let navigating = self.state.has_pending_navigation() || self.state.has_deferred_loads();
+            let navigating =
+                self.any_running(|page| page.has_pending_navigation() || page.has_deferred_loads());
             if !navigating {
                 frames += 1;
             }
             // A ResizeObserver observation not yet checked, or a delivery
             // whose callback may change a size (compat round 6 2b), keeps
             // the page busy like a near timer.
-            let timer_soon = self.state.js.next_timer_deadline().is_some_and(|deadline| {
-                deadline.saturating_sub(self.state.js.clock_now_ms()) <= TIMER_HORIZON_MS
-            }) || self.state.js.has_pending_resize_observations();
-            let revision = self.revision();
-            let url = self.state.current_url.clone();
-            let unchanged = revision == last_revision && url == last_url;
-            last_revision = revision;
-            last_url = url;
+            let timer_soon = self.any_running(|page| {
+                page.js.next_timer_deadline().is_some_and(|deadline| {
+                    deadline.saturating_sub(page.js.clock_now_ms()) <= TIMER_HORIZON_MS
+                }) || page.js.has_pending_resize_observations()
+            });
+            let looks = self.looks();
+            let unchanged = looks == last;
+            last = looks;
 
             if !navigating && !timer_soon && unchanged {
                 quiet += 1;

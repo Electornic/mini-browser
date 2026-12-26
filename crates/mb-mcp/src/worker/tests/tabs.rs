@@ -197,8 +197,7 @@ impl Window {
         let name = format!("mb-tabs-{name}-{}", std::process::id());
         let dir = std::env::temp_dir().join(name);
         std::fs::create_dir_all(&dir).unwrap();
-        self.worker.options.log = Some(dir.clone());
-        self.worker.start_recording().unwrap();
+        self.worker.record_into(&dir);
         dir
     }
 
@@ -596,22 +595,266 @@ fn a_new_tab_from_the_agents_page_belongs_to_who_pressed() {
     window.frame();
     assert!(window.worker.browser().has_front());
     assert_eq!((tabs(&mut window), window.agents_page()), (3, "/".into()));
-    // One with a name goes on in the agent's: the page can reach it there.
+    // One with a name is a tab of the agent's: the page can reach it there.
     window.press("Named", false);
     window.frames(200);
-    assert_eq!(
-        (tabs(&mut window), window.agents_page()),
-        (3, "/named".into())
-    );
+    assert!(window.worker.browser().has_front());
+    assert_eq!(window.agents_page(), "/named");
+    assert_eq!(window.worker.browser().tab_count(), 2);
 
-    // The agent's click goes there itself.
+    // So is where the agent's click leads.
     let mut window = Window::on(&base);
     let mut rx = window.click("Terms");
     assert!(window.reply(&mut rx).starts_with("ok"));
-    assert_eq!(
-        (tabs(&mut window), window.agents_page()),
-        (1, "/terms".into())
+    assert_eq!(window.worker.browser().tab_count(), 2);
+    assert_eq!(window.agents_page(), "/terms");
+    assert!(window.worker.browser().has_front());
+}
+
+/// The agent is in t2, which its click on t1 opened.
+fn in_a_second_tab(home: &'static str) -> (Window, String, Arc<Mutex<Vec<String>>>) {
+    let pages = [("/", home), ("/two", "<button>Two</button><input id=i>")];
+    let (base, asked) = serve(Box::leak(Box::new(pages)));
+    let mut window = Window::on(&base);
+    let mut rx = window.click("Go");
+    let said = window.reply(&mut rx);
+    assert!(said.contains("Two") || said.is_empty(), "{said}");
+    (window, base, asked)
+}
+
+const OPENS: &str = "<p>One</p><button onclick=\"window.open('/two')\">Go</button>";
+
+#[test]
+fn a_call_runs_in_the_tab_the_agent_saw_last_or_not_at_all() {
+    let (mut window, base, _) = in_a_second_tab(OPENS);
+    // The person goes to its other tab.
+    window.key(TabKey::Nth(1));
+    let wait = Request::WaitFor {
+        text: Some("One".into()),
+        id: None,
+        timeout_ms: 10,
+    };
+    let url = format!("{base}/two");
+    for request in [press("Enter"), wait, Request::Navigate { url }] {
+        let mut rx = window.call(request.clone());
+        let said = window.reply(&mut rx);
+        assert!(said.starts_with("tab_switched"), "{request:?}: {said}");
+        assert!(said.contains("One") && said.contains("tabs: t1 (this one)"));
+        // It has seen where it is now.
+        let mut rx = window.call(press("Tab"));
+        assert!(window.reply(&mut rx).starts_with("ok"));
+        window.key(TabKey::Nth(2));
+        let mut rx = window.call(observe());
+        assert!(window.reply(&mut rx).starts_with("ok"));
+        window.key(TabKey::Nth(1));
+    }
+    // By way of a tab of their own.
+    let mut rx = window.call(observe());
+    window.reply(&mut rx);
+    window.key(TabKey::New);
+    let mut rx = window.call(press("Enter"));
+    window.key(TabKey::Nth(2));
+    let said = window.reply(&mut rx);
+    assert!(said.starts_with("tab_switched"), "{said}");
+}
+
+#[test]
+fn a_tab_of_the_agents_the_person_closes_is_told() {
+    let (mut window, ..) = in_a_second_tab(OPENS);
+    window.key(TabKey::Close);
+    let mut rx = window.call(press("Enter"));
+    let said = window.reply(&mut rx);
+    assert!(said.starts_with("tab_closed"), "{said}");
+    assert!(
+        said.contains("your tab t2") && said.contains("One"),
+        "{said}"
     );
+    let mut rx = window.call(press("Tab"));
+    assert!(window.reply(&mut rx).starts_with("ok"));
+    // Under a wait, too.
+    let mut rx = window.click("Go");
+    assert!(window.reply(&mut rx).contains("t3 (this one)"));
+    let mut wait = window.call(Request::WaitFor {
+        text: Some("Never".into()),
+        id: None,
+        timeout_ms: 30_000,
+    });
+    assert_eq!(window.reply(&mut wait), "");
+    window.key(TabKey::Close);
+    let said = window.reply(&mut wait);
+    assert!(said.starts_with("tab_closed"), "{said}");
+    // The first one stays.
+    window.key(TabKey::Close);
+    let mut rx = window.call(press("Tab"));
+    assert!(window.reply(&mut rx).starts_with("ok"));
+}
+
+const ORDERS: &str = "<p>One</p><form id=f method=post action='/order'></form>
+    <button onclick=\"window.open('/two');
+        setTimeout(() => document.getElementById('f').submit(), 50)\">Go</button>";
+
+#[test]
+fn a_question_is_answered_over_its_own_tab() {
+    let (mut window, _, asked) = in_a_second_tab(ORDERS);
+    // (The call waits for the answer.)
+    assert!(window.worker.waiting().is_some());
+    assert!(window.worker.asks_elsewhere());
+    window.frames(1_100);
+    window.worker.answer(Answer::Approve);
+    assert!(window.worker.waiting().is_some(), "no card is up here");
+    // What the button in the panel does.
+    window.input(WindowInput::default());
+    window
+        .worker
+        .browser()
+        .show_agent_tab(&mut WindowInput::default());
+    window.frame();
+    assert_eq!(window.agents_page(), "/");
+    assert!(!window.worker.asks_elsewhere());
+    window.worker.answer(Answer::Approve);
+    assert!(window.worker.waiting().is_some(), "it has just come up");
+    let target = window.worker.browser().last_target();
+    assert!(target.is_some(), "the button it is about is outlined again");
+    window.frames(1_100);
+    window.worker.answer(Answer::Approve);
+    assert!(window.worker.waiting().is_none());
+    window.frames(100);
+    assert!(asked.lock().unwrap().contains(&"/order".to_string()));
+}
+
+/// `/two` asks, and its opener closes it `ms` later.
+fn asks_in_a_popup(ms: u32) -> (Window, oneshot::Receiver<Reply>, Arc<Mutex<Vec<String>>>) {
+    let home = format!(
+        "<p>One</p><button onclick=\"const w = window.open('/two');
+            setTimeout(() => w.close(), {ms})\">Go</button>"
+    );
+    let two = "<form id=f method=post action='/order'></form>
+        <script>document.getElementById('f').submit()</script>";
+    let pages = [("/", &*home.leak()), ("/two", two)];
+    let (base, asked) = serve(Box::leak(Box::new(pages)));
+    let mut window = Window::on(&base);
+    let rx = window.click("Go");
+    window.frame();
+    assert!(window.worker.waiting().is_some());
+    (window, rx, asked)
+}
+
+#[test]
+fn a_question_goes_with_its_tab() {
+    // The person closes it.
+    let (mut window, mut rx, asked) = asks_in_a_popup(60_000);
+    window.key(TabKey::Close);
+    let said = window.reply(&mut rx);
+    assert!(said.starts_with("tab_closed"), "{said}");
+    assert!(window.worker.waiting().is_none() && window.worker.refusal().is_none());
+    // Nothing is remembered: it is asked again.
+    let mut again = window.click("Go");
+    assert_eq!(window.reply(&mut again), "");
+    assert!(window.worker.waiting().is_some());
+
+    // A script does, and that is no failure.
+    let (mut window, mut rx, asked_too) = asks_in_a_popup(1_500);
+    window.frames(2_600);
+    let said = window.reply(&mut rx);
+    assert!(
+        said.starts_with("ok") && said.contains("closed itself"),
+        "{said}"
+    );
+    assert!(said.contains("One"), "{said}");
+    for asked in [asked, asked_too] {
+        assert!(!asked.lock().unwrap().contains(&"/order".to_string()));
+    }
+}
+
+#[test]
+fn a_step_of_the_persons_outlives_the_tab_it_was_in() {
+    const HOME: &str = "<p>One</p><button onclick=\"const w = window.open('/two');
+        setTimeout(() => w.close(), 1500)\">Go</button>";
+    let pages: &'static [_] = &[
+        ("/", HOME),
+        ("/two", "<input type=password aria-label=Password>"),
+    ];
+    let (base, _) = serve(pages);
+    let mut window = Window::on(&base);
+    let mut rx = window.click("Go");
+    window.reply(&mut rx);
+    let id = window.id("Password");
+    let mut rx = window.call(Request::Type {
+        id,
+        text: "x".into(),
+        clear: false,
+        submit: false,
+    });
+    window.frames(3_200);
+    assert!(matches!(
+        window.worker.waiting(),
+        Some(Waiting::Handoff { .. })
+    ));
+    assert_eq!(window.agents_page(), "/");
+    window.worker.answer(Answer::HandoffDone);
+    let said = window.reply(&mut rx);
+    let told = said.contains("check here whether it worked");
+    assert!(said.starts_with("ok") && told, "{said}");
+    assert!(!said.contains("submitted the form"), "{said}");
+}
+
+#[test]
+fn the_persons_tabs_are_not_in_the_agents_list() {
+    let (mut window, base, _) = in_a_second_tab(OPENS);
+    window.key(TabKey::New);
+    window.enter(&format!("{base}/private"));
+    window.key(TabKey::Nth(2));
+    let mut rx = window.call(Request::Tabs(TabsAction::List));
+    let said = window.reply(&mut rx);
+    assert!(said.contains("tabs: t1 ") && said.contains(" · t2 (this one)"));
+    assert!(!said.contains("private") && !said.contains("t3"), "{said}");
+    let mut rx = window.call(Request::Tabs(TabsAction::Select { tab: 3 }));
+    assert!(window.reply(&mut rx).starts_with("unknown_tab"));
+    // The next one of the agent's is its third.
+    let url = format!("{base}/two");
+    let mut rx = window.call(Request::Tabs(TabsAction::Open { url }));
+    assert!(window.reply(&mut rx).contains("t3 (this one)"));
+}
+
+#[test]
+fn a_recording_tells_the_tabs() {
+    let (mut window, ..) = in_a_second_tab(OPENS);
+    let dir = window.record("several");
+    let mut rx = window.call(press("Tab"));
+    window.reply(&mut rx);
+    window.key(TabKey::Nth(1));
+    let mut rx = window.call(observe());
+    window.reply(&mut rx);
+    let log = window.recorded(&dir);
+    let lines: Vec<serde_json::Value> = log
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(lines[0]["tabs"].as_array().unwrap().len(), 2);
+    assert_eq!(lines[0]["tab"], 2);
+    assert_eq!(
+        (&lines[1]["tab"], &lines[1]["person_moved"]),
+        (&2.into(), &serde_json::Value::Null)
+    );
+    assert_eq!(
+        (&lines[2]["tab"], &lines[2]["person_moved"]),
+        (&1.into(), &true.into())
+    );
+}
+
+#[test]
+fn a_page_that_panics_behind_the_agent_does_not_take_its_tab() {
+    let bad: &'static str = Box::leak(format!("<p>{}</p>", crashing_text()).into_boxed_str());
+    let (base, _) = serve(Box::leak(Box::new([("/", OPENS), ("/two", bad)])));
+    let mut window = Window::with_fonts(&base, true);
+    let mut rx = window.click("Go");
+    let said = window.reply(&mut rx);
+    assert!(said.starts_with("engine_crashed"), "{said}");
+    let mut rx = window.call(Request::Tabs(TabsAction::Select { tab: 1 }));
+    let said = window.reply(&mut rx);
+    assert!(said.starts_with("ok") && said.contains("One"), "{said}");
+    let mut rx = window.call(Request::Tabs(TabsAction::Close { tab: 2 }));
+    assert!(window.reply(&mut rx).starts_with("ok"));
 }
 
 #[test]

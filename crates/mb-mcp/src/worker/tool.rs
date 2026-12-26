@@ -180,6 +180,8 @@ impl ToolError {
                 | "paused"
                 | "person_away"
                 | "page_changed"
+                | "tab_switched"
+                | "tab_closed"
         )
     }
 
@@ -319,6 +321,12 @@ pub(crate) fn execute(browser: &mut AgentBrowser, request: &Request) -> Result<R
             let condition = wait_condition(text, id)?;
             browser.wait_for(condition, Duration::from_millis(*timeout_ms))?
         }
+        Request::Tabs(action) => match action {
+            TabsAction::List => browser.list_tabs(),
+            TabsAction::Open { url } => browser.open_tab(url)?,
+            TabsAction::Select { tab } => browser.select_tab(*tab)?,
+            TabsAction::Close { tab } => browser.close_tab(*tab)?,
+        },
     };
     Ok(observation_reply(observation))
 }

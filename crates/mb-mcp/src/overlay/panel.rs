@@ -615,6 +615,52 @@ fn away_card(
     )
 }
 
+// The card while the question is about another of the agent's tabs than the one
+// the person looks at.
+fn elsewhere_card(
+    commands: &mut Vec<DisplayCommand>,
+    buttons: &mut Vec<Button>,
+    x: f32,
+    width: f32,
+    top: f32,
+) -> f32 {
+    let border = p::person_border();
+    framed_card(
+        commands,
+        x,
+        width,
+        top,
+        border,
+        1.0,
+        |c, left, inner, mut y| {
+            c.push(text(
+                "The agent needs an answer from you",
+                left,
+                y,
+                14.0,
+                p::ink(),
+                true,
+            ));
+            y += line_height(14.0) + 4.0;
+            let about = "It is about the page in another of its tabs.";
+            paragraph(c, &mut y, about, left, inner, SMALL, p::muted(), 2);
+            y += 8.0;
+            let rect = Rect {
+                x: left,
+                y,
+                width: inner,
+                height: BUTTON_HEIGHT,
+            };
+            c.extend(button(rect, "Go to that tab", Look::Filled(p::ink())));
+            buttons.push(Button {
+                rect,
+                action: PanelAction::Window(WindowAction::ShowAgentTab),
+            });
+            y + BUTTON_HEIGHT
+        },
+    )
+}
+
 // Board 7: the session log being written, with Stop.
 fn recording_card(
     commands: &mut Vec<DisplayCommand>,
@@ -1058,6 +1104,9 @@ pub(super) fn panel_cards(
     }
     // (A question is answered over the page it is about.)
     match info.waiting.filter(|_| info.away.is_none()) {
+        Some(_) if info.elsewhere => {
+            y = elsewhere_card(commands, buttons, left, inner, y) + 14.0;
+        }
         Some(Waiting::TakenOver { action, .. }) => {
             let turn = (action.as_str(), info.card_ready);
             y = turn_card(commands, buttons, turn, left, inner, y) + 14.0;

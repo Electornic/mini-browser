@@ -21,7 +21,8 @@ pub fn bar_reserved(page_width: f32) -> f32 {
 /// pause): the bar turns orange and the sheet opens by itself. (Not over a tab
 /// of theirs for a question in the agent's: there only the bar says so.)
 pub fn needs_person(info: &PanelInfo<'_>) -> bool {
-    (info.waiting.is_some() && info.away.is_none()) || info.paused.is_some()
+    let asks = info.waiting.is_some() && info.away.is_none() && !info.elsewhere;
+    asks || info.paused.is_some()
 }
 
 /// The agent bar: the side panel folded into one line (board 10).
@@ -53,6 +54,11 @@ fn bar_text(
         (tone, bold.into(), rest.into())
     } else {
         match info.waiting {
+            Some(_) if info.elsewhere => (
+                person,
+                "Needs you".into(),
+                "in another tab of the agent's".into(),
+            ),
             Some(Waiting::Approval { .. }) => (person, "Needs you".into(), "1 approval".into()),
             Some(Waiting::Handoff { .. }) => (person, "Needs you".into(), "a password".into()),
             Some(Waiting::TakenOver { .. }) => {

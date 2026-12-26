@@ -1,7 +1,7 @@
 // `observe`: laid-out document → Observation → text for the agent.
 // Format and rationale: docs/concept.md "관찰 (Observation)".
 
-use std::fmt::Write as _;
+use std::fmt::{self, Write as _};
 
 use mb_page::dom::{Document, NodeId, NodeType};
 use mb_page::js::{ConsoleMessage, DialogRecord};
@@ -154,9 +154,32 @@ pub struct Observation {
     /// The document changed between the agent's previous result and this
     /// call without the agent doing it — the person used the window.
     pub changed_by_person: bool,
+    /// The agent's tabs, if it has several.
+    pub tabs: Vec<TabLine>,
     /// Browser-written remarks for the trusted block (who resolved a
     /// parked action, an empty handoff…). Never page-authored text.
     pub notes: Vec<String>,
+}
+
+/// A tab of the agent's, for the trusted block: no words of its page's (a
+/// title), and of its address what comes before the query.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TabLine {
+    pub number: u32,
+    /// The one this observation is of.
+    pub used: bool,
+    pub url: Option<String>,
+}
+
+impl fmt::Display for TabLine {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "t{}", self.number)?;
+        match &self.url {
+            _ if self.used => f.write_str(" (this one)"),
+            Some(url) => write!(f, " {url}"),
+            None => f.write_str(" (empty)"),
+        }
+    }
 }
 
 /// Before/after summary of one action (browser-computed, trusted).
@@ -169,6 +192,8 @@ pub struct Changes {
     /// over, and in-memory page state is gone — so the per-element diffs
     /// below are left empty (ids from two documents aren't comparable).
     pub new_document: bool,
+    /// That document is of another tab, not in place of the one before.
+    pub other_tab: bool,
     /// Elements in the document after the action.
     pub elements_now: usize,
     pub elements_added: usize,
@@ -212,6 +237,7 @@ impl Changes {
             url_before: before.url.clone(),
             url_after: after.url.clone(),
             new_document,
+            other_tab: false,
             elements_now: b.len(),
             elements_added: 0,
             elements_removed: 0,
@@ -353,6 +379,7 @@ pub fn observe(input: &ObserveInput<'_>, options: &ObserveOptions) -> Observatio
         console: Vec::new(),
         dialogs: Vec::new(),
         changed_by_person: false,
+        tabs: Vec::new(),
         notes: Vec::new(),
     }
 }
@@ -847,6 +874,10 @@ impl Observation {
             self.viewport_width.round() as i64,
             self.viewport_height.round() as i64,
         );
+        if !self.tabs.is_empty() {
+            let tabs: Vec<_> = self.tabs.iter().map(TabLine::to_string).collect();
+            let _ = writeln!(out, "tabs: {}", tabs.join(" · "));
+        }
         if self.changed_by_person {
             out.push_str(
                 "note: the page changed since your last result without you — the person used the window. Ids from before are invalid; read this observation first.\n",
@@ -966,6 +997,12 @@ impl Changes {
         } else {
             format!("url {} → {}", path(&self.url_before), path(&self.url_after))
         };
+        if self.other_tab {
+            return format!(
+                "{url} · another tab: element ids are of this page now · {} elements",
+                self.elements_now
+            );
+        }
         if self.new_document {
             return format!(
                 "{url} · new document: element ids were re-issued and page scripts restarted (earlier in-memory page state is gone) · {} elements",

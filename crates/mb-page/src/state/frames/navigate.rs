@@ -121,7 +121,7 @@ impl BrowserState {
                 Destination::Hidden
             } else if !self.opens_tabs {
                 Destination::NewTab
-            } else if self.session.windows().find(self.window, target) == Some(self.window) {
+            } else if self.windows().find(self.window, target) == Some(self.window) {
                 Destination::Here
             } else {
                 Destination::Tab(js::windows::name_for(target).to_string())
@@ -210,12 +210,26 @@ impl BrowserState {
             }
         });
         for navigation in asked {
-            let previous = self.input_from_agent;
-            self.input_from_agent = navigation.from_agent;
-            self.order = navigation.order;
-            self.orders = self.orders.max(self.order);
-            self.run_frame_navigation(navigation);
-            self.input_from_agent = previous;
+            self.run_asked(navigation);
+        }
+    }
+
+    /// Run what waited, as whoever asked for it.
+    pub(in crate::state) fn run_asked(&mut self, navigation: FrameNavigation) {
+        let previous = self.input_from_agent;
+        self.input_from_agent = navigation.from_agent;
+        self.order = navigation.order;
+        self.orders = self.orders.max(self.order);
+        self.run_frame_navigation(navigation);
+        self.input_from_agent = previous;
+    }
+
+    /// Not a frame: a tab ([`FrameAddress::rank`]).
+    pub(in crate::state) fn new_tab_address(&self) -> FrameAddress {
+        FrameAddress {
+            generation: self.document_generation,
+            steps: Vec::new(),
+            new_tab: true,
         }
     }
 
@@ -237,6 +251,7 @@ impl BrowserState {
                 request,
                 error_title,
                 form: opening.form,
+                from_agent: None,
             };
             self.opening = opening;
             self.send_to_tab(name, load);

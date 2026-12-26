@@ -320,6 +320,7 @@ fn narrow_info<'a>(timeline: &'a [TimelineEntry], waiting: Option<&'a Waiting>) 
         approve: ApproveMode::Ask,
         paused: None,
         away: None,
+        elsewhere: false,
         allow_origins: &[],
         timeline,
         waiting,

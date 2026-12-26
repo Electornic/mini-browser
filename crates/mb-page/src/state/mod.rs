@@ -32,7 +32,7 @@ mod typed_address;
 
 pub use ime::ImeRequest;
 pub use session::Session;
-pub use tabs::{MAX_TABS, Routed, Shown, TabOwner, Tabs, discard};
+pub use tabs::{AgentTabInfo, GoneTab, MAX_TABS, Routed, Shown, TabOwner, Tabs, discard};
 
 use std::{cell::RefCell, collections::HashMap, env, rc::Rc, sync::Arc, sync::mpsc};
 
@@ -293,8 +293,6 @@ pub struct BrowserState {
     /// Fast-path frames and their sameness checks (`view_report`).
     incremental_stats: view_report::IncrementalStats,
 
-    /// What the gate does with risky actions the agent's input causes.
-    pub agent_policy: policy::AgentPolicy,
     // Provenance of the frame currently being processed — copied from
     // `WindowInput::from_agent` at the top of `display_list`, read by the
     // navigation entry points through `gate`.
@@ -345,6 +343,11 @@ pub struct BrowserState {
     /// Replay: only these become questions (`policy::loggable`), the rest is
     /// dropped as if nobody could be asked. `None`: any.
     pub asks_only: Option<Vec<String>>,
+    /// What the tab is on its way to was asked for by a script, behind another
+    /// tab or in one; and what it shows was. (Whoever drives it clears the
+    /// second.)
+    sent_unseen: bool,
+    pub moved_unseen: bool,
     // Dropped because no question could be put, since the agent layer last
     // asked (`take_unasked`): method and address, each once.
     unasked: Vec<String>,
@@ -396,6 +399,9 @@ struct HeldNavigation {
     order: u64,
     /// The page's `document_generation`.
     document: u64,
+    /// It is for a tab, a new one or another: what that is to be asked.
+    for_tab: bool,
+    tab: Option<new_tabs::TabRequest>,
 }
 
 // The status line about something nobody could be asked about.
@@ -664,7 +670,6 @@ impl BrowserState {
             // document strings + resources, not the favicon. Tests
             // without a favicon naturally see `None`.
             favicon: None,
-            agent_policy: policy::AgentPolicy::default(),
             input_from_agent: false,
             pointer: pointer::PointerState::default(),
             element_scroll: view::ScrollState::default(),
@@ -683,6 +688,8 @@ impl BrowserState {
             waiting_form: None,
             can_ask: true,
             asks_only: None,
+            sent_unseen: false,
+            moved_unseen: false,
             unasked: Vec::new(),
             frames,
             frame_patience: frames::MAX_WAIT,
@@ -1207,7 +1214,7 @@ impl BrowserState {
         };
         let leaving = self.site_left();
         let decision = policy::decide(
-            &mut self.agent_policy,
+            &mut self.session.agent_policy(),
             self.input_from_agent,
             leaving.as_ref(),
             &action,
@@ -1221,6 +1228,8 @@ impl BrowserState {
             policy::PolicyDecision::Allowed | policy::PolicyDecision::Approved
         );
         let aside = frame.clone().or_else(|| self.for_a_frame.clone());
+        // (With no tabs the page itself goes where a new one would.)
+        let for_tab = self.opens_tabs && frames::FrameAddress::rank(aside.as_ref()) == 1;
         if decision == policy::PolicyDecision::Held
             && let Some(held) = &mut self.held_navigation
             && held.action == action
@@ -1243,13 +1252,17 @@ impl BrowserState {
         // (While the page or the frame is on its way elsewhere, nothing goes
         // into the frame.)
         let nowhere = decision == policy::PolicyDecision::Held
+            && !for_tab
             && aside.as_ref().is_some_and(|aside| {
                 self.pending_navigation.is_some() || !self.takes_navigations(aside)
             });
         let asks = asks && self.can_ask && !nowhere;
+        // (What goes to another tab, and what goes here, keep out of each
+        // other's way: only two questions do not.)
         if let Some(held) = &self.held_navigation
             && self.can_ask
             && !stays
+            && !(allowed && (for_tab || held.for_tab))
             && (allowed || (decision == policy::PolicyDecision::Held && asks))
         {
             let later = self.order >= held.order;
@@ -1311,6 +1324,8 @@ impl BrowserState {
                     aside,
                     order: self.order,
                     document: self.document_generation,
+                    for_tab,
+                    tab: None,
                 });
             }
             if allowed {
@@ -1357,13 +1372,33 @@ impl BrowserState {
     pub fn drop_held(&mut self) {
         if let Some(held) = self.held_navigation.take() {
             self.drop_unasked(&held.action);
+            self.drop_tab(held.tab);
+        }
+    }
+
+    /// The gate just held what a tab is to load, and nobody said yet which.
+    fn waits_for_tab(&self) -> bool {
+        let held = self.held_navigation.as_ref();
+        held.is_some_and(|held| held.for_tab && held.tab.is_none())
+    }
+
+    fn hold_tab(&mut self, request: new_tabs::TabRequest) {
+        if let Some(held) = &mut self.held_navigation {
+            held.tab = Some(request);
+        }
+    }
+
+    /// `tab` is not going to load anything. (A new one is never made.)
+    fn drop_tab(&self, tab: Option<new_tabs::TabRequest>) {
+        if let Some(new_tabs::TabRequest::Go { window, .. }) = tab {
+            self.leave_blank(window);
         }
     }
 
     /// The same when it can't go out any more: the page it is of left, or
     /// its frame did. For before its card is put up.
     pub fn drop_stale_held(&mut self) {
-        let Some(held) = &self.held_navigation else {
+        let Some(held) = self.held_navigation.as_ref().filter(|held| !held.for_tab) else {
             return;
         };
         let (document, aside) = (held.document, held.aside.clone());
@@ -1387,7 +1422,7 @@ impl BrowserState {
             (&going.method, &going.body) == (&request.method, &request.body)
                 && net::Url::parse(&going.url).is_ok_and(|url| url == target)
         });
-        if same || self.agent_policy.approve != policy::ApproveMode::Ask {
+        if same || self.session.agent_policy().approve != policy::ApproveMode::Ask {
             return;
         }
         let action = policy::GatedAction {
@@ -1397,7 +1432,10 @@ impl BrowserState {
         };
         let leaving = self.site_left();
         let agent = self.input_from_agent;
-        let decision = policy::decide(&mut self.agent_policy, agent, leaving.as_ref(), &action);
+        let decision = {
+            let mut policy = self.session.agent_policy();
+            policy::decide(&mut policy, agent, leaving.as_ref(), &action)
+        };
         if decision == policy::PolicyDecision::Held {
             self.drop_unasked(&action);
         }
@@ -1417,11 +1455,22 @@ impl BrowserState {
             return false;
         };
         if approve {
-            if !self.agent_policy.allows(&held.action.target) {
+            if !self.session.agent_policy().allows(&held.action.target) {
                 // (The list comes before any answer, now too.)
                 self.policy_events.push(policy::PolicyEvent {
                     action: held.action,
                     decision: policy::PolicyDecision::Blocked,
+                });
+                self.drop_tab(held.tab);
+                return true;
+            }
+            if let Some(tab) = held.tab {
+                // (Whatever this page is doing.)
+                self.forget_unasked(&held.action);
+                self.tab_requests.push(tab);
+                self.policy_events.push(policy::PolicyEvent {
+                    action: held.action,
+                    decision: policy::PolicyDecision::Approved,
                 });
                 return true;
             }
@@ -1458,7 +1507,8 @@ impl BrowserState {
                 },
             });
         } else {
-            self.agent_policy.record_denial(&held.action);
+            self.session.agent_policy().record_denial(&held.action);
+            self.drop_tab(held.tab);
             self.policy_events.push(policy::PolicyEvent {
                 action: held.action,
                 decision: policy::PolicyDecision::Denied { remembered: false },
@@ -1475,6 +1525,7 @@ impl BrowserState {
         let Some(held) = self.held_navigation.take() else {
             return false;
         };
+        self.drop_tab(held.tab);
         self.policy_events.push(policy::PolicyEvent {
             action: held.action,
             decision: policy::PolicyDecision::Blocked,
@@ -1499,7 +1550,7 @@ impl BrowserState {
     pub(super) fn drain_activation_queue(&mut self) {
         self.run_activation_queue();
         if let Some(form) = self.waiting_form.take() {
-            self.run_frame_navigation(form);
+            self.run_asked(form);
         }
     }
 

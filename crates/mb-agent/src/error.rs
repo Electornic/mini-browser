@@ -149,6 +149,23 @@ pub enum AgentError {
     InvalidUrl {
         url: String,
     },
+    /// The agent is in another tab than its call was meant for. Carries the
+    /// page of that one.
+    OtherTab {
+        from: u32,
+        /// `None`: it is still open.
+        closed_by_person: Option<bool>,
+        observation: Box<Observation>,
+    },
+    /// The agent has no tab with this number.
+    NoSuchTab {
+        number: u32,
+    },
+    /// The tab the agent began in is not to be closed.
+    TabStays {
+        number: u32,
+    },
+    TooManyTabs,
 }
 
 impl AgentError {
@@ -166,6 +183,14 @@ impl AgentError {
             AgentError::ApprovalPending { .. } => "approval_pending",
             AgentError::NothingPending => "nothing_pending",
             AgentError::InvalidUrl { .. } => "invalid_url",
+            AgentError::OtherTab {
+                closed_by_person: Some(true),
+                ..
+            } => "tab_closed",
+            AgentError::OtherTab { .. } => "tab_switched",
+            AgentError::NoSuchTab { .. } => "unknown_tab",
+            AgentError::TabStays { .. } => "tab_stays_open",
+            AgentError::TooManyTabs => "too_many_tabs",
         }
     }
 
@@ -231,6 +256,26 @@ impl AgentError {
             }
             AgentError::NothingPending => "No action is waiting for approval.".into(),
             AgentError::InvalidUrl { url } => format!("{url:?} is not a valid http(s) URL."),
+            AgentError::OtherTab {
+                from,
+                closed_by_person,
+                ..
+            } => match closed_by_person {
+                Some(true) => format!(
+                    "The person closed your tab t{from}. The observation below is the tab you are in now."
+                ),
+                Some(false) => format!(
+                    "Your tab t{from} closed itself. The observation below is the tab you are in now."
+                ),
+                None => format!(
+                    "You are not in tab t{from} any more, but in the one the observation below shows."
+                ),
+            },
+            AgentError::NoSuchTab { number } => format!("You have no tab t{number}."),
+            AgentError::TabStays { number } => {
+                format!("Tab t{number} is the one you began in; it stays open.")
+            }
+            AgentError::TooManyTabs => "You have as many tabs open as you can.".into(),
         }
     }
 
@@ -283,6 +328,20 @@ impl AgentError {
                 "Supported keys: Enter, Space, Backspace, Tab, Escape, ArrowUp, ArrowDown, PageUp, PageDown."
             }
             AgentError::InvalidUrl { .. } => "Use an absolute http:// or https:// URL.",
+            AgentError::OtherTab {
+                closed_by_person: Some(true),
+                ..
+            } => {
+                "Your call was not run. They may want you to leave that page alone: if you still need it, ask them before you open it again."
+            }
+            AgentError::OtherTab { .. } => {
+                "Your call was not run, or ended there. Read the observation (earlier ids are invalid) and go on from it; `tabs` with `select` goes back to a tab that is still open."
+            }
+            AgentError::NoSuchTab { .. } => "Call `tabs` with `list` to see your tabs.",
+            AgentError::TabStays { .. } => "Leave it open; `navigate` takes it elsewhere.",
+            AgentError::TooManyTabs => {
+                "Close one with `tabs` and `close`, or `navigate` in the one you are in."
+            }
             AgentError::WaitTimeout { .. } => {
                 "Check the observation: the page may show an error, or the text may differ."
             }
@@ -340,6 +399,7 @@ impl AgentError {
             AgentError::ApprovalDenied { observation, .. }
             | AgentError::NavigationBlocked { observation, .. }
             | AgentError::WaitTimeout { observation, .. }
+            | AgentError::OtherTab { observation, .. }
             | AgentError::WaitInterrupted { observation } => Some(observation),
             _ => None,
         }

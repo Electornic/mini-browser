@@ -417,7 +417,8 @@ impl BrowserState {
             self.js.set_inner_frames(self.inner_frame_names());
             for event in self.frames.budget.hop_events.take() {
                 if matches!(event.decision, PolicyDecision::Denied { .. }) {
-                    self.agent_policy.record_rule_refusal(&event.action);
+                    let mut policy = self.session.agent_policy();
+                    policy.record_rule_refusal(&event.action);
                 }
                 self.policy_events.push(event);
             }

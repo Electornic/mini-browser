@@ -11,12 +11,12 @@ use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::path::Path;
 
-use mb_agent::{AgentBrowser, ApproveMode, ElementObservation, ElementValue, Observation};
+use mb_agent::{AgentBrowser, ApproveMode, ElementObservation, ElementValue, Observation, TabLine};
 use mb_page::dom::NodeId;
 use serde_json::{Map, Value, json};
 
 use crate::cli::Options;
-use crate::worker::{Reply, Request};
+use crate::worker::{Reply, Request, TabsAction};
 
 pub const VERSION: u64 = 1;
 pub const REDACTED: &str = "<redacted>";
@@ -73,6 +73,8 @@ pub fn resolved_by(outcome: &str) -> Option<&'static str> {
         "declined" => "person_declined",
         // The person changed the allowed sites while the card was up.
         crate::worker::SITE_REMOVED => "person_changed_sites",
+        // The tab it was about went, by the person's hand or its page's.
+        crate::worker::TAB_CLOSED => "tab_closed",
         _ => return None,
     })
 }
@@ -81,6 +83,8 @@ pub fn resolved_by(outcome: &str) -> Option<&'static str> {
 pub struct StepRecord<'a> {
     pub target: Option<&'a Target>,
     pub person_moved: bool,
+    /// The agent's tab the step ran in, if it had several.
+    pub tab: Option<u32>,
     pub resolved_by: Option<&'a str>,
     /// The cards the person approved in this call before the one
     /// `resolved_by` tells about.
@@ -157,6 +161,18 @@ impl SessionLog {
         self
     }
 
+    /// The agent's tabs then, if it had several.
+    pub fn with_tabs(mut self, tabs: &[TabLine]) -> Self {
+        if tabs.len() > 1 {
+            let one = |tab: &TabLine| json!({"tab": tab.number, "url": tab.url});
+            self.header["tabs"] = tabs.iter().map(one).collect();
+            // (Where `start_url` is: the one in use.)
+            let used = tabs.iter().find(|tab| tab.used);
+            self.header["tab"] = json!(used.map(|tab| tab.number));
+        }
+        self
+    }
+
     /// Steps recorded so far.
     pub fn steps(&self) -> u64 {
         self.steps
@@ -177,6 +193,7 @@ impl SessionLog {
         let StepRecord {
             target,
             person_moved,
+            tab,
             resolved_by,
             approved_before,
             approve,
@@ -189,6 +206,9 @@ impl SessionLog {
         line.insert("n".into(), json!(self.steps));
         line.insert("tool".into(), json!(tool));
         line.insert("args".into(), args);
+        if let Some(tab) = tab {
+            line.insert("tab".into(), json!(tab));
+        }
         if let Some(target) = target {
             line.insert("target".into(), target.to_json());
         }
@@ -345,6 +365,7 @@ pub fn element_line(element: &ElementObservation) -> String {
 /// What a step left behind: outcome, URL, title and every element.
 pub fn result_record(browser: &mut AgentBrowser, reply: &Reply) -> Value {
     let snapshot = browser.full_snapshot();
+    let snapshot_tabs = browser.tabs();
     let mut record = Map::new();
     match reply {
         Reply::Error(report) => {
@@ -357,6 +378,13 @@ pub fn result_record(browser: &mut AgentBrowser, reply: &Reply) -> Value {
     }
     record.insert("url".into(), json!(snapshot.url));
     record.insert("title".into(), json!(snapshot.title));
+    if snapshot_tabs.len() > 1 {
+        let lines = snapshot_tabs.iter().map(|tab| match (&tab.url, tab.used) {
+            (_, true) => format!("t{} (in use)", tab.number),
+            (url, false) => format!("t{} {}", tab.number, url.as_deref().unwrap_or("(empty)")),
+        });
+        record.insert("tabs".into(), json!(lines.collect::<Vec<_>>()));
+    }
     // Visible text too: a regression can be only in the words ("1 of 3
     // done"). Text that changes by itself (clocks) can be skipped at
     // replay with --ignore-text.
@@ -413,6 +441,17 @@ pub fn request_json(request: &Request, target: Option<&Target>) -> (&'static str
             "wait_for",
             json!({"text": text, "id": id, "timeout_ms": timeout_ms}),
         ),
+        Request::Tabs(action) => {
+            let args = match action {
+                TabsAction::List => json!({"action": "list"}),
+                TabsAction::Open { url } => json!({"action": "open", "url": url}),
+                TabsAction::Select { tab } => {
+                    json!({"action": "select", "tab": format!("t{tab}")})
+                }
+                TabsAction::Close { tab } => json!({"action": "close", "tab": format!("t{tab}")}),
+            };
+            ("tabs", args)
+        }
     }
 }
 
@@ -462,6 +501,10 @@ pub fn request_from_json(tool: &str, args: &Value) -> Result<Request, String> {
                 .and_then(Value::as_u64)
                 .unwrap_or(5_000),
         },
+        "tabs" => {
+            let action = TabsAction::parse(&string("action")?, optional("url"), optional("tab"));
+            Request::Tabs(action.map_err(|error| format!("tabs: {error}"))?)
+        }
         other => return Err(format!("unknown tool {other:?}")),
     })
 }
@@ -507,6 +550,12 @@ mod tests {
                 id: None,
                 timeout_ms: 3_000,
             },
+            Request::Tabs(TabsAction::List),
+            Request::Tabs(TabsAction::Open {
+                url: "http://localhost:3000/terms".into(),
+            }),
+            Request::Tabs(TabsAction::Select { tab: 1 }),
+            Request::Tabs(TabsAction::Close { tab: 12 }),
         ];
         let plain = Target {
             role: "textbox".into(),

@@ -182,11 +182,18 @@ fn card(worker: &mut Worker, site: &Site) -> String {
         None => String::new(),
         other => panic!("{other:?}"),
     };
-    let held = worker.browser().state().held_action();
+    let held = worker.browser().held_action();
     let held = held.map(|h| format!("{} {}", h.method, h.target));
     assert_eq!(held.unwrap_or_default(), shown);
     let other = site.base.replace("127.0.0.1", "localhost");
     shown.replace(&site.base, "").replace(&other, "OTHER")
+}
+
+/// Of what a page asked for, `/next` went out, and nothing besides. In a new
+/// tab: the page stays, and what it sends itself goes as well.
+fn goes(seen: &[String], new_tab: bool) -> bool {
+    let next = |asked: &String| asked.starts_with("GET") && asked.ends_with(" /next");
+    seen.iter().any(next) && (new_tab || seen.len() == 1)
 }
 
 fn text(reply: Reply) -> String {
@@ -814,7 +821,7 @@ fn refuse_later(worker: &mut Worker, site: &Site) {
         target: mb_page::net::Url::parse(&format!("{other}/later")).unwrap(),
     };
     let state = worker.browser().state_mut();
-    state.agent_policy.record_denial(&refused);
+    state.session().agent_policy().record_denial(&refused);
 }
 
 #[test]
@@ -1767,7 +1774,7 @@ fn a_link_for_a_new_tab_does_not_take_the_question() {
 #[test]
 fn a_new_tab_link_goes_whatever_it_counts() {
     // The agent presses a link for a new tab. It counts its clicks into a
-    // frame first, or a field it leaves saves itself.
+    // frame first. The page stays, so that is still asked about.
     for shown in ["", "style='display:none'"] {
         for go in [
             "<a href='/next' target=_blank onclick=\"send('s')\">Next</a>",
@@ -1779,9 +1786,8 @@ fn a_new_tab_link_goes_whatever_it_counts() {
             ));
             let mut worker = open(&site, None, false);
             let _reply = click(&mut worker, "\"Next\"");
-            let asked = worker.waiting().cloned();
+            assert_eq!(card(&mut worker, &site), "POST /log", "{shown} {go}");
             let seen = site.seen.lock().unwrap().clone();
-            assert!(asked.is_none(), "{shown} {go}: {asked:?}");
             assert!(
                 seen.iter().any(|r| r.contains("/next")),
                 "{shown} {go}: {seen:?}"
@@ -1867,7 +1873,21 @@ fn a_new_tab_link_before_a_new_tabs_submit_does_not_take_its_question() {
                  f.addEventListener('submit', function (e) {{ {handler} }});</script></body></html>"
             ));
             let mut worker = open(&site, None, false);
-            let _reply = click(&mut worker, "\"Go\"");
+            let mut reply = click(&mut worker, "\"Go\"");
+            if button.is_empty() {
+                // (Both by script: one press opens one tab, and the agent is
+                // told of the other.)
+                assert_eq!(card(&mut worker, &site), "");
+                let said = text(reply.try_recv().unwrap());
+                assert!(
+                    said.contains("/ad") && said.contains("blocked pop-up"),
+                    "{said}"
+                );
+                let back = worker.process(&Request::Tabs(TabsAction::Select { tab: 1 }));
+                let said = text(back);
+                assert!(said.contains("/login"), "{said}");
+                continue;
+            }
             assert_eq!(
                 card(&mut worker, &site),
                 "POST /login",
@@ -1930,7 +1950,7 @@ fn with_nothing_to_ask_the_first_one_goes() {
                 let _reply = click(&mut worker, "\"Go\"");
             }
             let seen: Vec<_> = site.seen.lock().unwrap().iter().skip(1).cloned().collect();
-            if seen != ["GET 127.0.0.1 /next"] {
+            if !goes(&seen, target == "_blank") {
                 out +=
                     &format!("person={person} {mode:?} {target} {beacon} {to} {into}: {seen:?}\n");
             }
@@ -2098,7 +2118,7 @@ fn a_search_the_person_sends_is_not_lost_to_the_pages_beacon() {
         frames(&mut worker, 400, |_| false);
         let seen: Vec<_> = site.seen.lock().unwrap().iter().skip(2).cloned().collect();
         let told = page(&mut worker).contains("not sent \"POST");
-        if seen != ["GET 127.0.0.1 /next"] || told == also.is_empty() {
+        if !goes(&seen, target == "_blank") || told == also.is_empty() {
             out += &format!("{target} {beacon} {also}: {seen:?} told={told}\n");
         }
     }
@@ -2147,7 +2167,7 @@ fn a_search_the_person_sends_while_something_is_asked_is_not_lost() {
         }
         frames(&mut worker, 400, |_| false);
         let seen: Vec<_> = site.seen.lock().unwrap().iter().skip(2).cloned().collect();
-        if seen != ["GET 127.0.0.1 /next"] {
+        if !goes(&seen, target == "_blank") {
             let status = worker.browser().state().status_text.clone();
             out += &format!("{when} f[{target}] {also}: {seen:?} status={status:?}\n");
         }
@@ -2238,7 +2258,8 @@ fn with_nobody_to_ask_the_first_one_goes_whoever_sent_it() {
         }
         frames(&mut worker, 400, |_| false);
         let seen: Vec<_> = site.seen.lock().unwrap().iter().skip(2).cloned().collect();
-        if seen.len() != 1 || !seen[0].ends_with(" /next") {
+        let new_tab = target == "_blank" || then.contains("'b'");
+        if !goes(&seen, new_tab) {
             out += &format!("{when} {mode:?} f[{action} {target}] {then}: {seen:?}\n");
         }
     }

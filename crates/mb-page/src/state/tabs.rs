@@ -13,8 +13,9 @@
 // "2b단계"): whatever runs a page here is guarded, and the page is replaced
 // by an error page.
 //
-// A window that shows an agent's work has one tab of the agent's (`agent`) and
-// the person's beside it (docs/tabs.md "에이전트와 안전").
+// A window that shows an agent's work has tabs of the agent's (`agent`) and the
+// person's beside them (docs/tabs.md "에이전트와 안전"). Without a window the
+// agent's are all there are, and the one it uses is the one in front.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
@@ -22,7 +23,7 @@ use std::time::{Duration, Instant};
 
 use super::{
     BrowserState, ImeRequest, Session, StartOptions, empty_tab, lifecycle::document_title,
-    new_tabs::TabRequest, start_state,
+    new_tabs::TabRequest, policy::PolicyEvent, start_state,
 };
 use crate::{
     chrome::ChromeExtras,
@@ -70,7 +71,7 @@ pub struct Tabs {
     front: usize,
     /// Makes the page of a new tab.
     new_page: NewPage,
-    agent: Option<AgentTab>,
+    agent: Option<AgentSide>,
     /// What the embedder adds to the chrome of the page in front.
     extras: ChromeExtras,
     next_id: u32,
@@ -94,14 +95,47 @@ pub struct Tabs {
     checked: (usize, Vec<String>),
 }
 
-/// The tab an agent works in. It stays open.
-struct AgentTab {
-    id: u32,
-    /// Makes its page anew, for one that panicked the engine.
+/// What there is to an agent's tabs. Those are the ones whose page is its
+/// (`TabOwner`).
+struct AgentSide {
+    /// The tab it began in, which stays open.
+    first: u32,
+    /// The one it works in: the one in front, if that is one of its.
+    used: u32,
+    /// Makes the page of a tab of its.
     new_page: NewPage,
-    /// The person has something to answer there.
-    asks: bool,
+    /// The tab in which the person has something to answer.
+    asks: Option<u32>,
+    /// The page the agent works in, or asks in, panicked the engine.
     crashed: bool,
+    /// How many tabs it has had.
+    count: u32,
+    /// How often one of its became the one in use.
+    turns: u64,
+    /// What the gate said to the pages of the tabs that are closed.
+    events: Vec<(u32, PolicyEvent)>,
+    /// The tabs that are closed.
+    gone: Vec<GoneTab>,
+    /// The tab whose page is at work for the agent now.
+    runs: Option<u32>,
+}
+
+/// A tab of an agent's that is closed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GoneTab {
+    pub id: u32,
+    pub number: u32,
+    /// Not a script, or the agent.
+    pub by_person: bool,
+}
+
+/// A tab of an agent's, as the agent knows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentTabInfo {
+    pub id: u32,
+    /// Counted over its own tabs alone, and never used again.
+    pub number: u32,
+    pub used: bool,
 }
 
 struct Tab {
@@ -110,6 +144,13 @@ struct Tab {
     opener: Option<u32>,
     page: BrowserState,
     behind: Behind,
+    /// An agent's tab: which it was of those, and when it last was the one in
+    /// use.
+    number: u32,
+    turn: u64,
+    /// Opened empty by a page of the agent's, with this document in `opener`:
+    /// for an address the page sends later. True: it is shown then.
+    awaits: Option<(u64, bool)>,
 }
 
 /// The time a tab behind keeps.
@@ -134,6 +175,9 @@ impl Tab {
             opener,
             page,
             behind: Behind::default(),
+            number: 0,
+            turn: 0,
+            awaits: None,
         }
     }
 
@@ -199,27 +243,227 @@ impl Tabs {
         }
     }
 
-    /// A window on an agent's `page`. The tabs opened beside it are the
-    /// person's: empty ones, that share nothing with it. `new_page` makes the
-    /// agent's page anew should it panic the engine.
+    /// An agent's `page`, and the tabs beside it: the agent's own, and in a
+    /// window the person's, which share nothing with those. `new_page` makes a
+    /// page of the agent's: for another tab, or one that panicked the engine.
     pub fn beside_agent(
         page: BrowserState,
         system_fonts: bool,
         new_page: impl Fn(&Session) -> BrowserState + 'static,
     ) -> Self {
         let mut tabs = Self::new(page, move |session| empty_tab(session, system_fonts));
-        tabs.agent = Some(AgentTab {
-            id: tabs.tabs[0].id,
+        let first = &mut tabs.tabs[0];
+        first.page.have_tabs();
+        (first.number, first.turn) = (1, 1);
+        tabs.agent = Some(AgentSide {
+            first: first.id,
+            used: first.id,
             new_page: Box::new(new_page),
-            asks: false,
+            asks: None,
             crashed: false,
+            count: 1,
+            turns: 1,
+            events: Vec::new(),
+            gone: Vec::new(),
+            runs: None,
         });
         tabs
     }
 
-    fn agent_index(&self) -> Option<usize> {
-        let id = self.agent.as_ref()?.id;
+    fn place(&self, id: u32) -> Option<usize> {
         self.tabs.iter().position(|tab| tab.id == id)
+    }
+
+    fn agent_index(&self) -> Option<usize> {
+        self.place(self.agent.as_ref()?.used)
+    }
+
+    fn is_agents(&self, index: usize) -> bool {
+        self.agent.is_some() && self.tabs[index].page.owner == TabOwner::Agent
+    }
+
+    fn agents_place(&self, id: u32) -> Option<usize> {
+        self.place(id).filter(|index| self.is_agents(*index))
+    }
+
+    /// The tab of the agent's that stays open.
+    fn kept(&self) -> Option<usize> {
+        self.place(self.agent.as_ref()?.first)
+    }
+
+    /// The agent's tabs, in the order it got them.
+    pub fn agent_tabs(&self) -> Vec<AgentTabInfo> {
+        let used = self.agent_index();
+        let own = (0..self.tabs.len()).filter(|index| self.is_agents(*index));
+        let mut own: Vec<_> = own
+            .map(|index| AgentTabInfo {
+                id: self.tabs[index].id,
+                number: self.tabs[index].number,
+                used: Some(index) == used,
+            })
+            .collect();
+        own.sort_by_key(|tab| tab.number);
+        own
+    }
+
+    /// The tab the agent works in.
+    pub fn used_tab(&self) -> Option<u32> {
+        self.agent.as_ref().map(|agent| agent.used)
+    }
+
+    /// How many tabs the agent has had: the number of its last one.
+    pub fn last_agent_number(&self) -> u32 {
+        self.agent.as_ref().map_or(0, |agent| agent.count)
+    }
+
+    /// The agent's tab `id`, if it is closed.
+    pub fn gone_agent_tab(&self, id: u32) -> Option<GoneTab> {
+        let gone = &self.agent.as_ref()?.gone;
+        gone.iter().find(|gone| gone.id == id).copied()
+    }
+
+    /// The page of the agent's tab `id`.
+    pub fn agents_page(&self, id: u32) -> Option<&BrowserState> {
+        let index = self.agents_place(id)?;
+        Some(&self.tabs[index].page)
+    }
+
+    pub fn agents_page_mut(&mut self, id: u32) -> Option<&mut BrowserState> {
+        let index = self.agents_place(id)?;
+        Some(&mut self.tabs[index].page)
+    }
+
+    /// The agent goes to its tab `id`: that is in front from now on, unless
+    /// the person is in a tab of theirs.
+    pub fn use_agent_tab(&mut self, id: u32) {
+        let Some(index) = self.agents_place(id) else {
+            return;
+        };
+        if self.agent_in_front() {
+            self.unseen(|tabs| tabs.show(index, &mut WindowInput::default()));
+        } else {
+            self.used_now(index);
+        }
+    }
+
+    /// `work` may change the tab in front, where no input of the person's is:
+    /// what they compose there is not for the next one.
+    fn unseen<R>(&mut self, work: impl FnOnce(&mut Self) -> R) -> R {
+        let front = self.tabs[self.front].id;
+        let composing = self.tabs[self.front].page.is_composing();
+        let result = work(self);
+        if self.tabs[self.front].id != front {
+            self.left_unseen = Some(composing);
+        }
+        result
+    }
+
+    /// Close the agent's tab `id`. False: it stays, as the one it began in
+    /// does.
+    pub fn close_agent_tab(&mut self, id: u32) -> bool {
+        let index = self.agents_place(id);
+        let Some(index) = index.filter(|index| Some(*index) != self.kept()) else {
+            return false;
+        };
+        self.unseen(|tabs| tabs.close(index, &mut WindowInput::default(), false));
+        true
+    }
+
+    /// Tab `index`, if it is the agent's, is the one it works in from now on.
+    fn used_now(&mut self, index: usize) {
+        if !self.is_agents(index) {
+            return;
+        }
+        if let Some(agent) = &mut self.agent {
+            agent.turns += 1;
+            agent.used = self.tabs[index].id;
+            self.tabs[index].turn = agent.turns;
+        }
+    }
+
+    /// Do what the agent's page in tab `id` asked of the tabs in a frame the
+    /// agent ran. `size`: the window's.
+    pub fn serve_agent(&mut self, id: u32, size: (usize, usize)) {
+        self.unseen(|tabs| tabs.serve(id, size));
+    }
+
+    /// A frame of the agent's tab `id` with `input` of the agent's. It may
+    /// panic: then [`Self::renew_agent`] is to be called.
+    pub fn agent_frame(&mut self, id: u32, (width, height): (usize, usize), input: &WindowInput) {
+        self.at_work(id, |page, front| {
+            if front && page.is_hidden() {
+                page.come_to_front((width, height));
+            }
+            let _ = page.display_list(width, height, input);
+        });
+    }
+
+    /// The pages the agent's tabs wait for land, those that are in. No other
+    /// script runs. Whether one is still on its way. (It may panic, as
+    /// [`Self::agent_frame`].)
+    pub fn land_agents(&mut self, size: (usize, usize)) -> bool {
+        for tab in self.agent_tabs() {
+            self.at_work(tab.id, |page, _| page.land_behind(size));
+        }
+        let mut agents = self.agent_tabs().into_iter();
+        agents.any(|tab| {
+            let page = self.agents_page(tab.id);
+            page.is_some_and(BrowserState::has_pending_navigation)
+        })
+    }
+
+    fn at_work<R>(&mut self, id: u32, work: impl FnOnce(&mut BrowserState, bool) -> R) {
+        let Some(index) = self.agents_place(id) else {
+            return;
+        };
+        let runs = |tabs: &mut Self, id| {
+            if let Some(agent) = &mut tabs.agent {
+                agent.runs = id;
+            }
+        };
+        runs(self, Some(id));
+        work(&mut self.tabs[index].page, index == self.front);
+        runs(self, None);
+    }
+
+    /// For an agent without a window: its tabs that are not among `running`
+    /// get their turn, by its own clock.
+    pub fn run_agents_behind(&mut self, size: (usize, usize), clock_ms: u64, running: &[u32]) {
+        self.clock_ms = clock_ms;
+        for tab in &mut self.tabs {
+            if std::mem::take(&mut tab.behind.leaves) {
+                tab.behind.ran_ms = clock_ms;
+            }
+        }
+        let rest = |index: &usize| !running.contains(&self.tabs[*index].id);
+        let rest: Vec<usize> = (0..self.tabs.len()).filter(rest).collect();
+        self.unseen(|tabs| tabs.run_these(rest, size, None));
+    }
+
+    /// The gate's decisions about tab `id` of the agent's since the last call,
+    /// also if it is closed by now.
+    pub fn take_agent_events(&mut self, id: u32) -> Vec<PolicyEvent> {
+        let mut events = Vec::new();
+        if let Some(agent) = &mut self.agent {
+            let all = std::mem::take(&mut agent.events);
+            let (its, rest): (Vec<_>, Vec<_>) = all.into_iter().partition(|(tab, _)| *tab == id);
+            agent.events = rest;
+            events.extend(its.into_iter().map(|(_, event)| event));
+        }
+        if let Some(page) = self.agents_page_mut(id) {
+            events.extend(page.take_policy_events());
+        }
+        events
+    }
+
+    /// Forget those decisions, about all the agent's tabs.
+    pub fn drop_agent_events(&mut self) {
+        if let Some(agent) = &mut self.agent {
+            agent.events.clear();
+        }
+        for tab in &mut self.tabs {
+            tab.page.take_policy_events();
+        }
     }
 
     /// The page the agent works in, whichever is in front.
@@ -231,27 +475,34 @@ impl Tabs {
         self.agent_index().map(|index| &mut self.tabs[index].page)
     }
 
-    /// The agent's tab is the one in front.
+    /// A tab of the agent's is the one in front.
     pub fn agent_in_front(&self) -> bool {
-        self.agent_index() == Some(self.front)
+        self.is_agents(self.front)
     }
 
-    /// The agent's tab is the one in front, and its page has been told so: a
+    /// A tab of the agent's is the one in front, and its page has been told so: a
     /// frame of it was drawn since.
     pub fn shows_agent(&self) -> bool {
         self.agent_in_front() && !self.front().is_hidden()
     }
 
-    /// Show the agent's tab.
-    pub fn show_agent(&mut self, input: &mut WindowInput) {
-        if let Some(index) = self.agent_index() {
+    /// Show the agent's tab `id`.
+    pub fn show_agent(&mut self, id: u32, input: &mut WindowInput) {
+        if let Some(index) = self.agents_place(id) {
             self.show(index, input);
         }
     }
 
-    /// Whether the person has something to answer in the agent's tab: the
+    /// Replay: the agent's next tab has this number, as when it was recorded.
+    pub fn number_next_agent_tab(&mut self, number: u32) {
+        if let Some(agent) = &mut self.agent {
+            agent.count = agent.count.max(number.saturating_sub(1));
+        }
+    }
+
+    /// The tab of the agent's in which the person has something to answer: the
     /// strip says so.
-    pub fn set_agent_asks(&mut self, asks: bool) {
+    pub fn set_agent_asks(&mut self, asks: Option<u32>) {
         if let Some(agent) = &mut self.agent {
             agent.asks = asks;
         }
@@ -267,11 +518,19 @@ impl Tabs {
     /// What is left of the agent's page is not to be used again: a new one
     /// takes its place, on nothing. The agent's own work panicked it.
     pub fn renew_agent(&mut self) {
+        // (It may have been another page of its that did.)
+        let runs = self.agent.as_mut().and_then(|agent| agent.runs.take());
         let Some(index) = self.agent_index() else {
             return;
         };
+        if let Some(other) = runs.and_then(|id| self.place(id))
+            && other != index
+        {
+            self.crash(other, true);
+        }
         if let Some(agent) = &self.agent {
             let mut page = (agent.new_page)(&self.session);
+            page.join_tabs(self.tabs[index].page.window);
             page.set_hidden(index != self.front);
             let old = std::mem::replace(&mut self.tabs[index].page, page);
             self.closed.push(old);
@@ -298,7 +557,7 @@ impl Tabs {
             tabs: self.labels(),
             front: self.front,
             hovered: self.hovered,
-            kept: self.agent_index(),
+            kept: self.kept(),
             reserved: self.extras.strip_reserved,
         };
         let page = &mut self.tabs[self.front].page;
@@ -451,16 +710,15 @@ impl Tabs {
         let window = old.window;
         // (The tabs it asked for go with it.)
         old.tab_requests.clear();
-        let policy = old.agent_policy.clone();
         let size = old.script_viewport;
         let waits = !old.progressive_load;
         let _quiet = self.session.quiet_for(owner);
         page_log!("[tabs] the engine panicked in a tab; its page is replaced");
-        let agent = self.agent.as_mut();
-        let agent = agent.filter(|agent| agent.id == self.tabs[index].id);
+        let id = self.tabs[index].id;
+        let agent = self.agent.as_mut().filter(|_| owner == TabOwner::Agent);
         let new_page = match agent {
             Some(agent) => {
-                agent.crashed = true;
+                agent.crashed |= agent.used == id || agent.asks == Some(id);
                 &agent.new_page
             }
             None => &self.new_page,
@@ -480,8 +738,6 @@ impl Tabs {
             )
         });
         if owner == TabOwner::Agent {
-            // (What was refused stays refused.)
-            page.agent_policy = policy;
             page.can_ask = false;
             page.set_waits(waits);
             page.set_viewport(size.0 as usize, size.1 as usize);
@@ -510,13 +766,13 @@ impl Tabs {
     /// What each tab goes by.
     fn labels(&self) -> Vec<TabLabel> {
         let agent = self.agent.as_ref();
-        let mark = |id| match agent.filter(|agent| agent.id == id) {
-            Some(agent) if agent.asks => TabMark::Asking,
+        let mark = |tab: &Tab| match agent.filter(|_| tab.page.owner == TabOwner::Agent) {
+            Some(agent) if agent.asks == Some(tab.id) => TabMark::Asking,
             Some(_) => TabMark::Agent,
             None => TabMark::None,
         };
         let label = |tab: &Tab| TabLabel {
-            mark: mark(tab.id),
+            mark: mark(tab),
             ..tab.page.tab_label()
         };
         self.tabs.iter().map(label).collect()
@@ -614,7 +870,7 @@ impl Tabs {
             routed.close_window = self.click(input, window_width);
         }
         // (The page that went may have closed others as it did.)
-        let closing = self.session.windows().closing();
+        let closing = self.closing();
         let goes = |tab: &Tab| closing.contains(&tab.page.window);
         if self.tabs.iter().all(goes) {
             routed.close_window = true;
@@ -654,6 +910,20 @@ impl Tabs {
     /// window's size. After a frame is shown, so that it is not theirs that
     /// is waited for. Rings the wake hook if another frame is due for it.
     pub fn run_behind(&mut self, size: (usize, usize)) {
+        let behind = self.behind().collect();
+        if self.unseen(|tabs| tabs.run_these(behind, size, Some(BEHIND_BUDGET))) {
+            self.session.wake().call();
+        }
+    }
+
+    /// Give those of the tabs at `order` that have something to do their turn,
+    /// within `budget`. Whether another frame is due for what they did.
+    fn run_these(
+        &mut self,
+        mut order: Vec<usize>,
+        size: (usize, usize),
+        budget: Option<Duration>,
+    ) -> bool {
         let started = Instant::now();
         // Whether what the window was told of this ([`Self::next_behind`],
         // the strip) is out of date.
@@ -661,7 +931,6 @@ impl Tabs {
         let mut ran_tabs = Vec::new();
         // The one that has waited longest first: those left over have their
         // turn before the others' next.
-        let mut order: Vec<usize> = self.behind().collect();
         order.sort_by_key(|index| self.tabs[*index].behind.ran_ms);
         for index in order {
             let rings = self.session.wake().rings();
@@ -671,7 +940,7 @@ impl Tabs {
             if !due && !loads {
                 continue;
             }
-            if started.elapsed() >= BEHIND_BUDGET {
+            if budget.is_some_and(|budget| started.elapsed() >= budget) {
                 again = true;
                 continue;
             }
@@ -700,17 +969,10 @@ impl Tabs {
             // A new document has its own timers, which were not counted.
             again |= ran != Some(false) || self.tabs[index].page.tab_label() != label;
         }
-        let front = self.tabs[self.front].id;
-        let composing = self.tabs[self.front].page.is_composing();
         for tab in ran_tabs {
             again |= self.serve(tab, size);
         }
-        if self.tabs[self.front].id != front {
-            self.left_unseen = Some(composing);
-        }
-        if again {
-            self.session.wake().call();
-        }
+        again
     }
 
     fn behind(&self) -> impl Iterator<Item = usize> + use<> {
@@ -737,9 +999,7 @@ impl Tabs {
             return tab_strip::folded_part_at(width, reserved, tabs, point);
         }
         match tab_strip::part_at(width, tabs.0, tabs.1, point)? {
-            StripPart::Close(index) if Some(index) == self.agent_index() => {
-                Some(StripPart::Tab(index))
-            }
+            StripPart::Close(index) if Some(index) == self.kept() => Some(StripPart::Tab(index)),
             part => Some(part),
         }
     }
@@ -747,8 +1007,8 @@ impl Tabs {
     /// The tab to show for the number in a folded strip: the agent's, when it
     /// asks something behind, else the next.
     fn next_wanted(&self) -> usize {
-        let asks = self.agent.as_ref().is_some_and(|agent| agent.asks);
-        let asking = self.agent_index().filter(|_| asks);
+        let asks = self.agent.as_ref().and_then(|agent| agent.asks);
+        let asking = asks.and_then(|id| self.place(id));
         let asking = asking.filter(|index| *index != self.front);
         asking.unwrap_or((self.front + 1) % self.count())
     }
@@ -760,7 +1020,7 @@ impl Tabs {
                 self.open(input);
                 return false;
             }
-            TabKey::Close => return self.close(self.front, input),
+            TabKey::Close => return self.close(self.front, input, true),
             TabKey::Nth(place) => place.wrapping_sub(1),
             TabKey::Last => count - 1,
             TabKey::Next => (self.front + 1) % count,
@@ -812,7 +1072,7 @@ impl Tabs {
             (Some((StripPart::Close(_), id)), Some(StripPart::Close(index)))
                 if self.tabs[index].id == id =>
             {
-                self.close(index, input)
+                self.close(index, input, true)
             }
             _ => false,
         }
@@ -820,9 +1080,11 @@ impl Tabs {
 
     /// Open a tab at the right end and show it.
     fn open(&mut self, input: &mut WindowInput) {
-        let person = self.count() - usize::from(self.agent.is_some());
+        let persons = |tab: &&Tab| tab.page.owner == TabOwner::Person;
+        let person = self.tabs.iter().filter(persons).count();
         if person >= MAX_TABS {
-            self.tabs[self.front].page.tell_full();
+            let front = &mut self.tabs[self.front].page;
+            front.set_status(format!("{MAX_TABS} tabs are open"), palette::Tone::Stop);
             return;
         }
         let Some(page) = guarded(|| (self.new_page)(&self.session)) else {
@@ -837,7 +1099,14 @@ impl Tabs {
 
     /// `page` in a new tab at the right end, opened from tab `opener`.
     fn add(&mut self, opener: u32, page: BrowserState) {
-        self.tabs.push(Tab::new(self.next_id, Some(opener), page));
+        let mut tab = Tab::new(self.next_id, Some(opener), page);
+        if let Some(agent) = &mut self.agent
+            && tab.page.owner == TabOwner::Agent
+        {
+            agent.count += 1;
+            tab.number = agent.count;
+        }
+        self.tabs.push(tab);
         self.next_id += 1;
     }
 
@@ -845,7 +1114,7 @@ impl Tabs {
     /// asked for anything. `size`: the window's.
     fn serve(&mut self, id: u32, size: (usize, usize)) -> bool {
         let closed = self.close_what_scripts_did();
-        let Some(index) = self.tabs.iter().position(|tab| tab.id == id) else {
+        let Some(index) = self.place(id) else {
             return closed;
         };
         let requests = std::mem::take(&mut self.tabs[index].page.tab_requests);
@@ -870,10 +1139,15 @@ impl Tabs {
     fn close_what_scripts_did(&mut self) -> bool {
         let mut any = false;
         while let Some(index) = {
-            let mut closing = self.session.windows().closing().into_iter();
+            let mut closing = self.closing().into_iter();
             closing.find_map(|window| self.with_window(window))
         } {
             any = true;
+            // (Nor the one the agent began in.)
+            if self.kept() == Some(index) {
+                self.reopen_window(index);
+                continue;
+            }
             // A script doesn't close the window the tabs are in.
             if self.count() == 1 {
                 let _quiet = self.session.quiet_for(TabOwner::Person);
@@ -882,27 +1156,69 @@ impl Tabs {
                 };
                 self.add(self.tabs[index].id, page);
             }
-            self.close(index, &mut WindowInput::default());
+            self.close(index, &mut WindowInput::default(), false);
         }
         any
+    }
+
+    /// The windows a script closed whose tabs are still there, and the empty
+    /// ones that nothing will come for: the page that opened them for an
+    /// address to come has gone.
+    fn closing(&self) -> Vec<u32> {
+        let of = |owner| self.session.windows(owner).closing();
+        let mut closing = of(TabOwner::Person);
+        closing.extend(of(TabOwner::Agent));
+        let left = |tab: &&Tab| {
+            let Some((document, _)) = tab.awaits else {
+                return false;
+            };
+            let opener = tab.opener.and_then(|id| self.agents_page(id));
+            let there = opener.is_some_and(|page| {
+                page.document_generation() == document || page.holds_for(tab.page.window)
+            });
+            tab.page.blank && !tab.page.has_pending_navigation() && !there
+        };
+        closing.extend(self.tabs.iter().filter(left).map(|tab| tab.page.window));
+        closing
+    }
+
+    /// The window of tab `index` was closed, but the tab stays.
+    fn reopen_window(&mut self, index: usize) {
+        let page = &mut self.tabs[index].page;
+        page.windows().remove(page.window);
+        page.have_tabs();
     }
 
     /// The tab to bring to the front for `request` of tab `id`.
     fn serve_one(&mut self, id: u32, request: TabRequest, size: (usize, usize)) -> Option<usize> {
         match request {
             TabRequest::Open {
+                owner,
                 window,
                 load,
                 front,
             } => {
                 // (Closed before it was there.)
-                if !self.session.windows().is_open(window.id()) {
+                if !self.session.windows(owner).is_open(window.id()) {
                     return None;
                 }
-                let _quiet = self.session.quiet_for(TabOwner::Person);
+                let from = &self.tabs[self.place(id)?].page;
+                let document = from.document_generation();
+                let agent = self.agent.as_ref();
+                let agent = agent.filter(|_| owner == TabOwner::Agent);
+                // An agent goes there once there is something to see. Until then
+                // the page that will say what runs on as the one in front.
+                let awaits = agent.filter(|_| load.is_none());
+                let awaits = awaits.map(|_| (document, front));
+                let front = front && awaits.is_none();
+                let _quiet = self.session.quiet_for(owner);
                 let page = guarded(|| {
-                    let mut page = (self.new_page)(&self.session);
+                    let new_page = agent.map_or(&self.new_page, |agent| &agent.new_page);
+                    let mut page = new_page(&self.session);
                     page.set_hidden(true);
+                    if agent.is_some() {
+                        page.come_from(from, size);
+                    }
                     page.start_blank();
                     // (Kept only by a page that is there.)
                     page.join_tabs(window.keep());
@@ -912,7 +1228,9 @@ impl Tabs {
                     page
                 })?;
                 self.add(id, page);
-                front.then(|| self.count() - 1)
+                let place = self.count() - 1;
+                self.tabs[place].awaits = awaits;
+                front.then_some(place)
             }
             TabRequest::Go {
                 window,
@@ -921,6 +1239,8 @@ impl Tabs {
             } => {
                 let to = self.with_window(window)?;
                 self.tabs[to].behind.left = true;
+                let awaited = self.tabs[to].awaits.take_if(|_| load.is_some());
+                let front = front || awaited.is_some_and(|(_, front)| front);
                 let went = self.on(to, |page| match load {
                     Some(load) => page.go_for_another(load, size),
                     None => page.go_blank(),
@@ -945,14 +1265,15 @@ impl Tabs {
         }
         self.leave_front(input);
         self.front = index;
+        self.used_now(index);
     }
 
     /// Close tab `index`. The last one stays and the answer is true: it is
-    /// the window that closes.
-    fn close(&mut self, index: usize, input: &mut WindowInput) -> bool {
-        if self.agent_index() == Some(index) {
+    /// the window that closes. `by_person`: they did it, no script.
+    fn close(&mut self, index: usize, input: &mut WindowInput, by_person: bool) -> bool {
+        if self.kept() == Some(index) {
             let page = &mut self.tabs[index].page;
-            page.set_status("the agent's tab stays open", palette::Tone::Muted);
+            page.set_status("the agent's first tab stays open", palette::Tone::Muted);
             return false;
         }
         if self.count() == 1 {
@@ -962,16 +1283,53 @@ impl Tabs {
             self.leave_front(input);
         }
         let front = self.tabs[self.front].id;
-        let closed = self.tabs.remove(index);
-        self.session.windows().remove(closed.page.window);
-        let place = |id: u32| self.tabs.iter().position(|tab| tab.id == id);
-        self.front = place(front)
-            // It was the front one: the tab it was opened from, else the one
-            // to its right, else to its left.
-            .or_else(|| closed.opener.and_then(place))
-            .unwrap_or(index.min(self.tabs.len() - 1));
+        let agents = self.is_agents(index);
+        let mut closed = self.tabs.remove(index);
+        closed.page.windows().remove(closed.page.window);
+        let next = match agents {
+            true => self.agents_after(index, &closed),
+            // The tab it was opened from, else the one to its right, else to
+            // its left.
+            false => {
+                let opener = closed.opener.and_then(|id| self.place(id));
+                opener.unwrap_or(index.min(self.tabs.len() - 1))
+            }
+        };
+        self.front = self.place(front).unwrap_or(next);
+        if let Some(agent) = &mut self.agent {
+            let events = closed.page.take_policy_events().into_iter();
+            agent.events.extend(events.map(|event| (closed.id, event)));
+            agent.asks.take_if(|id| *id == closed.id);
+            if agents {
+                agent.gone.push(GoneTab {
+                    id: closed.id,
+                    number: closed.number,
+                    by_person,
+                });
+            }
+        }
+        if front == closed.id || self.agent_index().is_none() {
+            self.used_now(next);
+        }
         self.closed.push(closed.page);
         false
+    }
+
+    /// The agent's tab to go on in once `closed`, of its, is gone from `index`:
+    /// the one it was opened from, else the one used last, else to the right,
+    /// else to the left.
+    fn agents_after(&self, index: usize, closed: &Tab) -> usize {
+        let opener = closed.opener.and_then(|id| self.agents_place(id));
+        let own = || (0..self.tabs.len()).filter(|index| self.is_agents(*index));
+        let used = || {
+            let used = own().filter(|index| self.tabs[*index].turn > 0);
+            used.max_by_key(|index| self.tabs[*index].turn)
+        };
+        opener
+            .or_else(used)
+            .or_else(|| own().find(|own| *own >= index))
+            .or_else(|| own().next_back())
+            .unwrap_or(0)
     }
 
     /// The front page is about to go behind.
