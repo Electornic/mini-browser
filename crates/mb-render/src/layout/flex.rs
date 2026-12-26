@@ -238,9 +238,13 @@ pub(super) fn layout_flex_children(
         let is_full = size.is_some_and(|size| total + gaps(in_flow.len()) > size);
         for &(i, child) in &in_flow {
             let laid = &boxes[i].dimensions.content;
+            // (What is in it isn't laid out again when it gets lower: where only
+            // a `max-height` makes it so, one that aligns that stays.)
+            if containing_block_height().is_none() && aligns_by_its_height(child) {
+                continue;
+            }
             if least_heights[i] > 0.0
-                && (super::definite_height(child).is_some()
-                    || super::inline::has_a_ratio_of_its_own(child))
+                && super::definite_height(child).is_some()
                 && (laid.height < own_heights[i] || is_full && flex_shrink(child) > 0.0)
             {
                 least_heights[i] = own_heights[i].min(super::inline::height_of_its_content(
@@ -363,6 +367,26 @@ pub(super) fn layout_flex_children(
         }
     }
 
+    if direction == FlexDirection::Column && !in_intrinsic_probe() {
+        for &(i, child) in &in_flow {
+            let is_aligned = !matches!(align_self(child, align), AlignItems::Stretch)
+                || has_auto_cross_margin(child, direction);
+            if is_aligned && !has_explicit_cross_size(child, direction) {
+                let laid = &boxes[i].dimensions.content;
+                let (width, height) = (laid.width, laid.height);
+                let again = super::inline::layout_at_flexed_height(
+                    child,
+                    (content_x, content_y),
+                    content_width,
+                    (width, height),
+                );
+                if let Some(again) = again {
+                    boxes[i] = again;
+                }
+            }
+        }
+    }
+
     // Cross sizes. One line (`nowrap`, columns): the container's cross
     // size — a definite height, or the tallest item for a row; the width
     // for a column. Several lines: each as tall as its tallest item,
@@ -475,9 +499,11 @@ pub(super) fn layout_flex_children(
             // explicit sizes and `auto` margins win over stretch per spec.
             let (cross_before, cross_after) = auto_cross_margins(child, direction);
             let has_auto = cross_before || cross_after;
-            if matches!(align, AlignItems::Stretch)
-                && !has_explicit_cross_size(child, direction)
-                && !has_auto
+            let fills = direction == FlexDirection::Column && super::fills_its_room(child);
+            if fills
+                || matches!(align, AlignItems::Stretch)
+                    && !has_explicit_cross_size(child, direction)
+                    && !has_auto
             {
                 stretch_item_to_cross(&mut boxes[i], child, line_size, content_width, direction);
             }
@@ -547,6 +573,17 @@ fn has_no_automatic_min_height(node: &StyledNode) -> bool {
     scrolls
         || !matches!(node.value("min-height"), None | Some(Value::Keyword(_)))
         || super::min_content::clips(node)
+}
+
+/// Whether where things are in `node` is up to how tall it says it is.
+fn aligns_by_its_height(node: &StyledNode) -> bool {
+    super::definite_height(node).is_some()
+        && !node.children.is_empty()
+        && (super::is_flex_or_grid_container(node)
+            || node
+                .children
+                .iter()
+                .any(|child| super::has_percent(child, "height")))
 }
 
 /// Whether a `<select>` shows its options one below another.

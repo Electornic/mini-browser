@@ -333,8 +333,12 @@ pub(crate) fn height_by_its_ratio(node: &StyledNode, content_width: f32, base: f
 /// The content width the ratio gives a box whose width is `auto` and whose
 /// height is definite.
 pub(crate) fn ratio_content_width(node: &StyledNode, base: f32) -> Option<f32> {
+    width_by_its_ratio(node, definite_height(node)?, base)
+}
+
+/// The content width the ratio gives a box with a content height of `height`.
+pub(crate) fn width_by_its_ratio(node: &StyledNode, height: f32, base: f32) -> Option<f32> {
     let ratio = aspect_ratio(node)?;
-    let height = definite_height(node)?;
     let width = if ratio_holds_for_border_box(node) {
         (height + vertical_edges(node, base)) * ratio - horizontal_edges(node, base)
     } else {

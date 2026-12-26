@@ -5593,6 +5593,72 @@ fn an_item_of_a_column_is_as_wide_as_its_content() {
             );
         }
     }
+    // With a ratio, as wide as the height that the column gives it makes it.
+    for (item, width, height) in [
+        (
+            "<div id=t style=\"flex: 1; min-height: 0; aspect-ratio: 1\"></div>",
+            200.0,
+            200.0,
+        ),
+        (
+            "<div id=t style=\"flex: 0 0 80px; aspect-ratio: 2\"></div>",
+            160.0,
+            80.0,
+        ),
+        (
+            "<div style=\"flex: 1; min-height: 0\"><div id=t style=\"height: 100%; aspect-ratio: 1\"></div></div>",
+            200.0,
+            200.0,
+        ),
+    ] {
+        let html = format!(
+            "<div style=\"display: flex; flex-direction: column; width: 300px; height: 200px; align-items: center\">{item}</div>"
+        );
+        for layout in both_ways(&html, css) {
+            let t = rects(&layout, "t")[0];
+            assert!(
+                (t.width - width).abs() < 0.5
+                    && (t.height - height).abs() < 0.5
+                    && (t.x * 2.0 + width - 300.0).abs() < 0.5,
+                "{html}: {t:?}"
+            );
+        }
+    }
+    // One that fills its room does so whatever its limit, and whatever is in it.
+    let fill = "width: -webkit-fill-available";
+    for (item, x, width) in [
+        (format!("<a id=t style=\"{fill}; max-width: 80%; padding: 0 12px\">a</a>"), 30.0, 240.0),
+        (format!("<img id=t width=20 height=10 style=\"{fill}\">"), 0.0, 300.0),
+        (format!("<iframe id=t style=\"{fill}; border: 0\"></iframe>"), 0.0, 300.0),
+        (
+            format!("<div style=\"display: flex; flex-direction: column; align-items: center\"><p style=\"width: 200px; height: 9px\"></p><div id=t style=\"{fill}; margin: 0 16px\"><p style=\"width: 100%\">a</p></div></div>"),
+            66.0,
+            168.0,
+        ),
+        // A row that fits its content is no wider than its column.
+        (
+            "<div id=t style=\"display: flex; width: fit-content\"><i class=b></i><p>a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a</p></div>".to_string(),
+            0.0,
+            300.0,
+        ),
+    ] {
+        let html = format!(
+            "<div style=\"display: flex; flex-direction: column; width: 300px; align-items: center\">{item}<div><p>x</p></div></div>"
+        );
+        for layout in both_ways(&html, css) {
+            let t = rects(&layout, "t")[0];
+            assert!(
+                (t.x - x).abs() < 0.5 && (t.width - width).abs() < 0.5,
+                "{html}: {t:?}"
+            );
+        }
+    }
+    // What is in it is no wider, in a card of a grid either.
+    let html = "<div style=\"display: grid; width: 700px\"><div style=\"display: flex; flex-direction: column; align-items: center; max-width: 400px; margin: 0 auto\"><div style=\"width: -webkit-fill-available; margin: 0 16px\"><div id=t style=\"max-width: 640px\"><p style=\"max-width: 80%\">a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a</p></div></div></div></div>";
+    for layout in both_ways(html, css) {
+        let t = rects(&layout, "t")[0];
+        assert!((t.width - 368.0).abs() < 0.5, "{t:?}");
+    }
     // One that a `max-height` cuts off shows its end of a reversed column.
     let html = "<div style=\"display: flex; flex-direction: column-reverse; max-height: 20px; overflow: hidden\"><div id=b style=\"flex: none; height: 10px\"></div><div style=\"flex: none; height: 20px\"></div></div>";
     for layout in both_ways(html, css) {
@@ -5774,12 +5840,8 @@ fn a_cut_off_column_squeezes_only_what_scrolls() {
     );
     let (a, b) = (rects(&layout, "a")[0], rects(&layout, "b")[0]);
     assert!(close(a.height, 280.0) && close(b.y, 280.0), "{a:?} {b:?}");
-    // Nor is a ratio what it needs, and some fields scroll by themselves.
+    // Some fields scroll by themselves.
     for (item, last) in [
-        (
-            "<div id=a style=\"position: relative; aspect-ratio: 1\"></div>",
-            20.0,
-        ),
         ("<textarea id=a rows=12></textarea>", 20.0),
         (
             "<select id=a multiple><option>a<option>b<option>c<option>d<option>e<option>f</select>",
@@ -5793,11 +5855,44 @@ fn a_cut_off_column_squeezes_only_what_scrolls() {
             assert!(close(b.y, 100.0 - last), "{height} {item}: {b:?}");
         }
     }
+    // What a ratio makes of its width is what it needs (WPT css-sizing/
+    // aspect-ratio/flex-aspect-ratio-046), and so is a player's own height.
+    for (item, needs) in [
+        (
+            "<div id=a style=\"position: relative; width: 60px; aspect-ratio: 1\"></div>",
+            60.0,
+        ),
+        (
+            "<div id=a style=\"width: 60px; aspect-ratio: 1\"><p style=\"height: 90px\"></p></div>",
+            90.0,
+        ),
+        (
+            "<div id=a style=\"width: 60px; height: 95px; aspect-ratio: 1\"></div>",
+            60.0,
+        ),
+        (
+            "<video id=a width=120 height=80 style=\"display: block\"></video>",
+            80.0,
+        ),
+        (
+            "<object id=a style=\"display: block; width: 100%; height: 200px\"></object>",
+            150.0,
+        ),
+    ] {
+        let html = format!("{item}<div id=b style=\"height: 90px; flex: none\"></div>");
+        for height in ["height: 100px", "max-height: 100px"] {
+            let layout = column(height, &html);
+            let b = rects(&layout, "b")[0];
+            assert!(close(b.y, needs), "{height} {item}: {b:?}");
+        }
+    }
+    // Where only a `max-height` makes them lower, those that align what is in
+    // them by their height stay: that isn't laid out again.
     let layout = column(
-        "height: 100px",
-        "<div id=a style=\"aspect-ratio: 1\"><p style=\"height: 90px\"></p></div><div id=b style=\"height: 20px; flex: none\"></div>",
+        "max-height: 100px",
+        "<div style=\"height: 60px; display: flex; align-items: end\"><p id=a style=\"height: 20px\"></p></div><div id=b style=\"height: 90px; flex: none\"></div>",
     );
-    assert!(close(rects(&layout, "b")[0].y, 90.0));
+    assert!(close(rects(&layout, "a")[0].y, 40.0) && close(rects(&layout, "b")[0].y, 60.0));
     // A width that the height made says nothing about how tall a picture needs
     // to be: a `<video>` of 2:1 is 150px by itself.
     let html = "<div style=\"display: flex; flex-direction: column; align-items: center; height: 300px; width: 900px\"><div id=a style=\"height: 60px\"></div><video id=b style=\"aspect-ratio: 2; height: 100%\"></video><div id=c style=\"height: 40px\"></div></div>";

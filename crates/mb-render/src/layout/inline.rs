@@ -1626,14 +1626,6 @@ pub(super) fn layout_flex_item_at_width(
     layout_inline_block_node_as(node, x, y, available_width, ItemWidth::Exact(content_width))
 }
 
-/// Whether `node` is no picture and has an `aspect-ratio`: that is no more than
-/// how tall it is where there is room (css-flexbox §4.5).
-pub(super) fn has_a_ratio_of_its_own(node: &StyledNode) -> bool {
-    matches!(node.value("aspect-ratio"), Some(Value::Number(_)))
-        && !is_replaced(node)
-        && !super::min_content::is_player(node)
-}
-
 /// How wide a picture or a `<video>` is where CSS says neither its width nor its
 /// height.
 fn width_by_nature(node: &StyledNode) -> f32 {
@@ -1647,6 +1639,14 @@ fn width_by_nature(node: &StyledNode) -> f32 {
         .unwrap_or(300.0)
 }
 
+/// Whether its height made `node` as wide as it is.
+fn is_wide_by_its_height(node: &StyledNode, content_width: f32, available_width: f32) -> bool {
+    length_like(node, "width").is_none()
+        && super::ratio_content_width(node, available_width).is_some_and(|width| {
+            (super::clamp_width(node, width, available_width) - content_width).abs() < 0.01
+        })
+}
+
 /// How tall the content of an item of a column is that says its height, at the
 /// `content_width` it has: percentages in it are of no height (css-flexbox
 /// §4.5). Lays it out, unless that happens inside such a measure already: how
@@ -1657,27 +1657,99 @@ pub(super) fn height_of_its_content(
     content_width: f32,
 ) -> f32 {
     let is_picture = is_replaced(node);
-    if is_picture || super::min_content::is_player(node) {
+    let is_player = super::min_content::is_player(node);
+    if is_picture || is_player {
         // (A width that the height made says nothing about its content.)
-        let is_from_height = length_like(node, "width").is_none()
-            && super::ratio_content_width(node, available_width).is_some_and(|width| {
-                (super::clamp_width(node, width, available_width) - content_width).abs() < 0.01
-            });
-        let content_width = match is_from_height {
+        let content_width = match is_wide_by_its_height(node, content_width, available_width) {
             true => super::clamp_width(node, width_by_nature(node), available_width),
             false => content_width,
         };
         let height = super::properties::height_by_its_ratio(node, content_width, available_width);
-        if let Some(height) = height.or_else(|| is_picture.then(|| intrinsic_height(node))) {
-            return height;
-        }
+        return height.unwrap_or_else(|| match is_picture {
+            true => intrinsic_height(node),
+            false => player_height(node, content_width),
+        });
     }
-    super::reuse::unless_measuring(|| {
+    let height = super::reuse::unless_measuring(|| {
         let mode = ItemWidth::ForContentHeight(content_width);
         let laid = layout_inline_block_node_as(node, 0.0, 0.0, available_width, mode);
         laid.dimensions.content.height
+    });
+    // (Its `aspect-ratio` counts as its content, too.)
+    let by_ratio = super::properties::height_by_its_ratio(node, content_width, available_width);
+    let is_wide = !is_wide_by_its_height(node, content_width, available_width);
+    let by_ratio = by_ratio.filter(|_| is_wide).unwrap_or(0.0);
+    height.unwrap_or(f32::INFINITY).max(by_ratio)
+}
+
+/// How tall a player that has no ratio is by itself: its attributes are one.
+fn player_height(node: &StyledNode, content_width: f32) -> f32 {
+    let NodeType::Element(element) = &node.node_type else {
+        return 150.0;
+    };
+    let said = |name| super::attribute_length(element, name);
+    match (said("width"), said("height")) {
+        (Some(width), Some(height)) if width > 0.0 => content_width * height / width,
+        (_, height) => height.unwrap_or(150.0),
+    }
+}
+
+/// How wide an item of a column is, with no width of its own, once it is as tall
+/// as its column makes it (css-flexbox §9.4): through its ratio, or that of what
+/// has a percentage of its height. `None` where the height doesn't matter.
+pub(super) fn width_at_its_height(
+    node: &StyledNode,
+    available_width: f32,
+    height: f32,
+) -> Option<f32> {
+    // (How tall its column is counts, unless it says how tall it starts.)
+    let is_definite = super::containing_block_height().is_some()
+        || matches!(node.value("flex-basis"), Some(Value::Length(_, unit)) if *unit != Unit::Percent);
+    if !is_definite || is_replaced(node) || super::definite_height(node).is_some() {
+        return None;
+    }
+    if let Some(width) = super::properties::width_by_its_ratio(node, height, available_width) {
+        return Some(super::clamp_width(node, width, available_width));
+    }
+    let of_a_share = |child: &StyledNode| {
+        if !is_wide_by_a_share(child) {
+            return None;
+        }
+        let width = super::ratio_content_width(child, available_width)?;
+        let edges = ["margin", "border", "padding"].map(|name| edge_sizes(child, name, 0.0));
+        let edges = edges.iter().map(|it| it.left + it.right).sum::<f32>();
+        Some(super::clamp_width(child, width, available_width) + edges)
+    };
+    let widest = with_containing_block_height(Some(height), || {
+        node.children.iter().filter_map(of_a_share).reduce(f32::max)
+    })?;
+    let width = shrink_to_fit_width(node, available_width).max(widest);
+    Some(super::clamp_width(node, width, available_width))
+}
+
+/// Whether a percentage of its container's height makes `node` as wide as it is.
+pub(super) fn is_wide_by_a_share(node: &StyledNode) -> bool {
+    super::has_percent(node, "height")
+        && super::aspect_ratio(node).is_some()
+        && length_like(node, "width").is_none()
+}
+
+/// `node` laid out again as an item of a column that made it `height` tall, if
+/// it is another width than `width` at that. (Not in such a layout.)
+pub(super) fn layout_at_flexed_height(
+    node: &StyledNode,
+    (x, y): (f32, f32),
+    available_width: f32,
+    (width, height): (f32, f32),
+) -> Option<LayoutBox> {
+    let wide = width_at_its_height(node, available_width, height)?;
+    if (wide - width).abs() < 0.01 {
+        return None;
+    }
+    super::reuse::unless_measuring(|| {
+        let mode = ItemWidth::ExactBox(wide, height);
+        layout_inline_block_node_as(node, x, y, available_width, mode)
     })
-    .unwrap_or(f32::INFINITY)
 }
 
 /// What a row flex item would measure without laying it out: its edges
@@ -1718,6 +1790,8 @@ enum ItemWidth {
     Stretch,
     /// Decided by the caller (a row flex item after flexing).
     Exact(f32),
+    /// Its height, too (a column's item after flexing).
+    ExactBox(f32, f32),
     /// The same, for how tall what is in it is: it has no height of its own.
     ForContentHeight(f32),
 }
@@ -1749,7 +1823,9 @@ fn layout_inline_block_node_as(
         clamp_width(node, fill, available_width)
     });
     let content_width = match mode {
-        ItemWidth::Exact(width) | ItemWidth::ForContentHeight(width) => width.max(0.0),
+        ItemWidth::Exact(width)
+        | ItemWidth::ExactBox(width, _)
+        | ItemWidth::ForContentHeight(width) => width.max(0.0),
         _ => stretched.unwrap_or_else(|| inline_block_resolved_width(node, available_width)),
     };
     // A text that is an item itself wraps at its box, not on lines.
@@ -1768,7 +1844,10 @@ fn layout_inline_block_node_as(
     // first; else if every child is inline, run inline flow; otherwise stack
     // block children top-to-bottom inside our content box.
     let measures = matches!(mode, ItemWidth::ForContentHeight(_));
-    let own_height = definite_height(node).filter(|_| !measures);
+    let own_height = match mode {
+        ItemWidth::ExactBox(_, height) => Some(height),
+        _ => definite_height(node).filter(|_| !measures),
+    };
     // A table cell's row sizes it: `aspect-ratio` is for boxes other than
     // internal table boxes (CSS Sizing 4 §5.1 — Codex review on PR #67).
     let ratio_height = (!super::table::is_table_cell(node) && !measures)
