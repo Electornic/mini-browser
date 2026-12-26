@@ -1815,6 +1815,19 @@ fn a_width_that_gives_way_to_its_content_holds_no_boundary() {
         let css = format!("{css} .g > div {{ width: 100% }}");
         assert!(partial_view(&grid(""), &grid("wide"), &css).is_partial());
     }
+    // A box as wide as its height makes it, so much of one that isn't known.
+    let column = |class: &str| {
+        format!(
+            r#"<html><body><div class="k"><div><div class="r"><p>a</p></div><p>Name</p></div><div class="{class}">x</div></div></body></html>"#
+        )
+    };
+    for align in ["align-items: center", "flex-wrap: wrap"] {
+        let css = format!(
+            "* {{ margin: 0 }} p, .x {{ height: 20px }} .y {{ height: 60px }} .r {{ aspect-ratio: 1; height: 100% }} \
+             .k {{ display: flex; flex-direction: column; height: 200px; width: 300px; overflow: auto; {align} }}"
+        );
+        assert!(partial_view(&column("x"), &column("y"), &css).is_partial());
+    }
     // An inline is as wide as its text, whatever width it says.
     for style in [
         "width: 60px; overflow: hidden",

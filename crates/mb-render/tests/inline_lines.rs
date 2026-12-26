@@ -5356,6 +5356,32 @@ fn an_item_of_a_column_is_as_wide_as_its_content() {
         ("margin: 0 10px", 10.0, 280.0),
         ("display: flex", 0.0, 300.0),
         ("display: flex; margin: 0 10px", 10.0, 280.0),
+        ("max-width: 200px; margin: 0 10px", 50.0, 200.0),
+        (
+            "box-sizing: content-box; max-width: 200px; padding: 0 20px",
+            50.0,
+            200.0,
+        ),
+        (
+            "box-sizing: content-box; max-width: 200px; margin: 0 auto; padding: 0 20px",
+            50.0,
+            200.0,
+        ),
+        (
+            "box-sizing: content-box; max-width: 50%; padding: 0 20px",
+            75.0,
+            150.0,
+        ),
+        (
+            "box-sizing: content-box; margin: 0 10px 0 auto; padding: 0 20px",
+            20.0,
+            250.0,
+        ),
+        (
+            "max-width: 200px; margin: 0 10px; align-self: end",
+            90.0,
+            200.0,
+        ),
     ] {
         for keyword in ["-webkit-fill-available", "stretch"] {
             let html = format!(
@@ -5368,6 +5394,41 @@ fn an_item_of_a_column_is_as_wide_as_its_content() {
                     "{html}: {t:?}"
                 );
             }
+        }
+    }
+    let html = "<div style=\"display: flex; flex-flow: column wrap; align-items: center; width: 300px\"><button id=t style=\"width: stretch\">Pay</button></div>";
+    for layout in both_ways(html, css) {
+        // (Its text, without the edges.)
+        assert!(rects(&layout, "t")[0].width > 270.0);
+    }
+    // The limits of a content box are of what is in it, whatever its padding is
+    // of; also where it is stretched.
+    let pad = "box-sizing: content-box; padding: 0 10%; max-width: 100px";
+    let text = "aa bb cc dd ee ff gg hh ii";
+    for (column, item, x, width) in [
+        ("align-items: center", pad, 100.0, 100.0),
+        (
+            "",
+            "box-sizing: content-box; padding: 0 10%; max-width: 100px; margin: 0 auto",
+            100.0,
+            100.0,
+        ),
+        (
+            "",
+            "box-sizing: content-box; padding: 0 20px; max-width: 80%",
+            20.0,
+            240.0,
+        ),
+    ] {
+        let html = format!(
+            "<div style=\"display: flex; flex-direction: column; width: 300px; {column}\"><p id=t style=\"{item}\">{text} {text}</p></div>"
+        );
+        for layout in both_ways(&html, css) {
+            let t = rects(&layout, "t")[0];
+            assert!(
+                (t.width - width).abs() < 0.5 && (t.x - x).abs() < 0.5,
+                "{html}: {t:?}"
+            );
         }
     }
     // Beside an `auto` margin it isn't stretched either.
@@ -5613,6 +5674,12 @@ fn a_cut_off_column_squeezes_only_what_scrolls() {
         "<div id=a style=\"aspect-ratio: 1\"><p style=\"height: 90px\"></p></div><div id=b style=\"height: 20px; flex: none\"></div>",
     );
     assert!(close(rects(&layout, "b")[0].y, 90.0));
+    // A width that the height made says nothing about how tall a picture needs
+    // to be: a `<video>` of 2:1 is 150px by itself.
+    let html = "<div style=\"display: flex; flex-direction: column; align-items: center; height: 300px; width: 900px\"><div id=a style=\"height: 60px\"></div><video id=b style=\"aspect-ratio: 2; height: 100%\"></video><div id=c style=\"height: 40px\"></div></div>";
+    let layout = legacy(html, "* { margin: 0 }");
+    let heights = ["a", "b", "c"].map(|id| rects(&layout, id)[0].height);
+    assert_eq!(heights, [45.0, 225.0, 30.0]);
     // Its height is what they need within their limits.
     let tall = "<p style=\"width: 50px; height: 60px\"></p>";
     for (style, one, other, expected) in [

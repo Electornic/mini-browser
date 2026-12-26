@@ -1628,6 +1628,19 @@ pub(super) fn has_a_ratio_of_its_own(node: &StyledNode) -> bool {
         && !super::min_content::is_player(node)
 }
 
+/// How wide a picture or a `<video>` is where CSS says neither its width nor its
+/// height.
+fn width_by_nature(node: &StyledNode) -> f32 {
+    let NodeType::Element(element) = &node.node_type else {
+        return 0.0;
+    };
+    let said = |name| super::attribute_length(element, name);
+    said("width")
+        .or_else(|| Some(said("height")? * super::aspect_ratio(node)?))
+        .or_else(|| super::images::natural_size(node).map(|(width, _)| width))
+        .unwrap_or(300.0)
+}
+
 /// How tall the content of an item of a column is that says its height, at the
 /// `content_width` it has: percentages in it are of no height (css-flexbox
 /// §4.5). Lays it out, unless that happens inside such a measure already: how
@@ -1639,6 +1652,15 @@ pub(super) fn height_of_its_content(
 ) -> f32 {
     let is_picture = is_replaced(node);
     if is_picture || super::min_content::is_player(node) {
+        // (A width that the height made says nothing about its content.)
+        let is_from_height = length_like(node, "width").is_none()
+            && super::ratio_content_width(node, available_width).is_some_and(|width| {
+                (super::clamp_width(node, width, available_width) - content_width).abs() < 0.01
+            });
+        let content_width = match is_from_height {
+            true => super::clamp_width(node, width_by_nature(node), available_width),
+            false => content_width,
+        };
         let height = super::properties::height_by_its_ratio(node, content_width, available_width);
         if let Some(height) = height.or_else(|| is_picture.then(|| intrinsic_height(node))) {
             return height;
