@@ -1489,3 +1489,25 @@ fn an_empty_tab_whose_page_was_stopped_closes_with_its_opener() {
     let left = b.click(find(&seen, Role::Link, "Leave")).unwrap();
     assert_eq!(tabs(&left), "one tab");
 }
+
+#[test]
+fn a_page_that_closes_sends_its_empty_tab_first() {
+    let home = "<button onclick=\"window.w = window.open('/a', 'pop');
+        setTimeout(() => w.close(), 3000)\">Go</button>";
+    // (The last one in the round of the timer that closes the page.)
+    for at in [2700, 2950] {
+        let a = format!(
+            "<button onclick=\"window.v = window.open('', 'x');
+                setTimeout(() => v.location = '/x', {at})\">In</button>"
+        );
+        let pages = serve(&[("/", home), ("/a", &a), ("/x", "<p>X</p>"), TERMS]);
+        let (mut b, seen) = pages.open(ApproveMode::Deny);
+        let seen = b.click(button(&seen)).unwrap();
+        b.click(find(&seen, Role::Button, "In")).unwrap();
+        b.open_tab(&format!("{}/terms", pages.base)).unwrap();
+        let never = mb_agent::WaitCondition::Text("never".into());
+        let _ = b.wait_for(never, Duration::from_secs(6));
+        assert_eq!(pages.asked("GET /x"), 1, "{at}");
+        assert_eq!(tabs(&b.list_tabs()), "tabs: t1 / · t3 /x · t4 (this one)");
+    }
+}

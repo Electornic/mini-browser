@@ -1131,7 +1131,7 @@ impl Tabs {
         if self.tabs.iter().all(goes) {
             routed.close_window = true;
         } else {
-            self.close_what_scripts_did();
+            self.close_what_scripts_did(None);
         }
         // (What they did themselves they know, also before it is drawn.)
         if self.strip() != strip
@@ -1414,9 +1414,15 @@ impl Tabs {
     /// Do what the page of tab `id` asked of the tabs as it ran. Whether it
     /// asked for anything. `size`: the window's.
     fn serve(&mut self, id: u32, size: (usize, usize)) -> bool {
-        let closed = self.close_what_scripts_did();
+        let closed = self.close_what_scripts_did(Some(size));
+        let asked = self.do_what_it_asked(id, size);
+        // (One that was opened and closed at once.)
+        self.close_what_scripts_did(Some(size)) || closed || asked
+    }
+
+    fn do_what_it_asked(&mut self, id: u32, size: (usize, usize)) -> bool {
         let Some(index) = self.place(id) else {
-            return closed;
+            return false;
         };
         let requests = std::mem::take(&mut self.tabs[index].page.tab_requests);
         let asked = !requests.is_empty();
@@ -1430,14 +1436,14 @@ impl Tabs {
                 self.show(shows, &mut WindowInput::default());
             }
         }
-        // (One that was opened and closed at once.)
-        self.close_what_scripts_did() || closed || asked
+        asked
     }
 
     /// Close the tabs whose windows a script closed. For the page that did it
     /// they are gone already, and it may be gone itself by now. Whether there
-    /// were any.
-    fn close_what_scripts_did(&mut self) -> bool {
+    /// were any. `size`: the window's, if a page may have asked for something
+    /// since the last look.
+    fn close_what_scripts_did(&mut self, size: Option<(usize, usize)>) -> bool {
         let mut any = false;
         while let Some(index) = {
             let mut closing = self.closing().into_iter();
@@ -1447,6 +1453,11 @@ impl Tabs {
             // (Nor the one the agent began in.)
             if self.kept() == Some(index) {
                 self.reopen_window(index);
+                continue;
+            }
+            // (It sent a tab somewhere and closes.)
+            let id = self.tabs[index].id;
+            if size.is_some_and(|size| self.do_what_it_asked(id, size)) {
                 continue;
             }
             let page = &self.tabs[index].page;
@@ -1476,15 +1487,19 @@ impl Tabs {
         let mut closing = of(TabOwner::Person);
         closing.extend(of(TabOwner::Agent));
         let left = |tab: &&Tab| {
-            let Some((document, _)) = tab.awaits else {
-                return false;
+            let window = tab.page.window;
+            let windows = tab.page.windows();
+            let gone = || {
+                tab.awaits.is_some_and(|(document, _)| {
+                    let opener = tab.opener.and_then(|id| self.agents_page(id));
+                    opener.is_none_or(|page| page.document_generation() != document)
+                })
             };
-            let opener = tab.opener.and_then(|id| self.agents_page(id));
-            let there = opener.is_some_and(|page| {
-                page.document_generation() == document || page.holds_for(tab.page.window)
-            });
-            let idle = tab.page.windows().is_idle(tab.page.window);
-            tab.page.blank && idle && !tab.page.has_pending_navigation() && !there
+            let idle = tab.page.blank && windows.is_idle(window);
+            // (Any page may have something for it that waits for a yes.)
+            idle && (windows.is_left(window) || gone())
+                && !tab.page.has_pending_navigation()
+                && !self.tabs.iter().any(|other| other.page.holds_for(window))
         };
         closing.extend(self.tabs.iter().filter(left).map(|tab| tab.page.window));
         closing

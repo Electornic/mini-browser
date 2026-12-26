@@ -526,6 +526,12 @@ impl Worker {
         self.deliver_of(of, tabs, request, sender, reply);
     }
 
+    // The tabs there are now came of the agent's calls: it is to hear if the
+    // person closes one, also when no result has shown it yet.
+    fn know_tabs(&mut self) {
+        self.known_tabs.extend(self.tab_numbers());
+    }
+
     fn tab_numbers(&self) -> Vec<u32> {
         let tabs = self.browser.pages().into_iter();
         tabs.map(|tab| tab.number).collect()
@@ -547,6 +553,7 @@ impl Worker {
         let refusals = self.browser.told_refusals(|note| tells(&reply, note));
         if sender.send(reply).is_err() {
             self.browser.tell_again(refusals);
+            self.known_tabs.extend(tabs);
             return;
         }
         self.told_closed.extend(closed);
@@ -738,8 +745,6 @@ impl Worker {
             let told = |note: &str| tells(&kept.reply, note);
             let refusals = self.browser.told_refusals(told);
             self.browser.tell_again(refusals);
-            // (Its tabs came of a call of the agent's: it hears if they go.)
-            self.known_tabs.extend(kept.tabs);
         }
         let job = match self.reattach(job) {
             Some(job) => job,
@@ -978,6 +983,7 @@ impl Worker {
         };
         let context = self.begin_step(&job.request);
         let result = self.execute_guarded(&job.request, |browser| execute(browser, &job.request));
+        self.know_tabs();
         let waiting = match &result {
             Err(ToolError::Agent(AgentError::ApprovalPending { action })) => {
                 Some(Waiting::Approval {
@@ -1287,6 +1293,7 @@ impl Worker {
                     };
                     parked.approved += 1;
                     parked.context.pages = self.browser.pages();
+                    self.know_tabs();
                     parked.painted = None;
                     // (`since` stays: the call is as old as it was.)
                     parked.asked = std::time::Instant::now();
@@ -1394,6 +1401,10 @@ impl Worker {
         result: Result<Reply, ToolError>,
         outcome: &'static str,
     ) {
+        // (What a step of theirs opened is theirs.)
+        if matches!(parked.waiting, Waiting::Approval { .. }) {
+            self.know_tabs();
+        }
         let mut reply = self.conclude(&parked.request, result, Some(outcome));
         if parked.sent || matches!(outcome, "approved" | NOT_SENT) {
             tell_approval(&mut reply, parked.sent, outcome);
@@ -1433,10 +1444,6 @@ impl Worker {
         let Some(parked) = self.parked.take() else {
             return;
         };
-        // (Though no result has shown it, the agent is to hear of that one.)
-        let tab = self.browser.question_was_in();
-        let number = tab.and_then(|tab| self.browser.number(tab));
-        self.known_tabs.extend(number);
         let result = self.execute_guarded(&parked.request, |browser| {
             let ended = browser.end_closed_question();
             ended.map(observation_reply).map_err(ToolError::from)
@@ -1488,6 +1495,7 @@ impl Worker {
                 let by = self.browser.by_person();
                 page_wait.context.person_moved |= self.touched(&by, &page_wait.context);
                 page_wait.context.pages = self.browser.pages();
+                self.know_tabs();
                 let mut parked = Parked::new(page_wait.job, waiting, page_wait.context);
                 parked.since = page_wait.wait.started();
                 self.parked = Some(parked);

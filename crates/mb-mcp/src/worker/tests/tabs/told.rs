@@ -934,3 +934,101 @@ fn a_new_tab_closed_after_they_answered_in_it_is_told_too() {
         assert!(!window.reply(&mut rx).contains(closed));
     }
 }
+
+#[test]
+fn a_tab_a_call_opened_and_they_closed_under_its_card_is_told() {
+    let home = "<form id=f method=post action='/order'></form>
+        <button onclick=\"window.open('/receipt');
+            setTimeout(() => document.getElementById('f').submit(), 60)\">Go</button>";
+    for (answer, late) in [
+        (Answer::Approve, false),
+        (Answer::Approve, true),
+        (Answer::Deny, false),
+        (Answer::TakeOver, false),
+    ] {
+        let pages = [
+            ("/", home),
+            ("/receipt", "<p>Receipt</p>"),
+            ("/order", "<p>Ordered</p>"),
+        ];
+        let (base, _) = serve(Box::leak(Box::new(pages)));
+        let mut window = Window::on(&base);
+        let mut rx = window.click("Go");
+        window.frames(1_100);
+        assert_eq!(window.worker.browser().tab_count(), 2);
+        window.key(TabKey::Close);
+        window.frames(1_100);
+        if late {
+            drop(rx);
+            rx = oneshot::channel().1;
+        }
+        window.worker.answer(answer);
+        if answer == Answer::TakeOver {
+            window.frames(1_100);
+            window.worker.answer(Answer::HandBack);
+        }
+        window.frames(50);
+        let mut said = String::new();
+        if !late {
+            said.push_str(&window.reply(&mut rx));
+        }
+        let mut rx = window.call(observe());
+        said.push_str(&window.reply(&mut rx));
+        let told = said.matches("the person closed your tab t2").count();
+        assert_eq!(told, 1, "{answer:?} {late}: {said}");
+    }
+}
+
+#[test]
+fn a_tab_of_a_step_of_theirs_that_nobody_heard_of_is_not_told() {
+    let home = "<form method=post action='/order'><button>Order</button></form>
+        <button onclick=\"window.open('/two')\">Help</button>";
+    let pages = [
+        ("/", home),
+        ("/two", "<p>Two</p>"),
+        ("/order", "<p>Ordered</p>"),
+    ];
+    let (base, _) = serve(Box::leak(Box::new(pages)));
+    let mut window = Window::on(&base);
+    drop(window.click("Order"));
+    window.frames(1_100);
+    window.worker.answer(Answer::TakeOver);
+    window.press("Help", false);
+    window.frames(100);
+    assert_eq!(window.worker.browser().tab_count(), 2);
+    window.worker.answer(Answer::HandBack);
+    window.key(TabKey::Close);
+    window.frames(100);
+    let mut rx = window.call(observe());
+    let said = window.reply(&mut rx);
+    assert!(!said.contains("closed your tab"), "{said}");
+}
+
+#[test]
+fn no_other_page_closes_the_window_a_card_is_about() {
+    let home = "<button onclick=\"window.open('', 'pop')\">Go</button>
+        <button onclick=\"window.open('/b', 'b')\">Other</button>
+        <form method=post action='/order' target=pop><button>Pay</button></form>";
+    // (Nobody can be asked about that while the card is up.)
+    let b = "<script>setTimeout(() =>
+        window.open(location.href.replace('127.0.0.1', 'localhost'), 'pop'), 2500)</script>";
+    let pages = [("/", home), ("/b", b), ("/order", "<p>Ordered</p>")];
+    let (base, asked) = serve(Box::leak(Box::new(pages)));
+    let mut window = Window::on(&base);
+    for name in ["Go", "Other"] {
+        let mut rx = window.click(name);
+        window.reply(&mut rx);
+        window.key(TabKey::Nth(1));
+        window.frames(50);
+        let mut rx = window.call(observe());
+        window.reply(&mut rx);
+    }
+    let mut rx = window.click("Pay");
+    window.frames(4_500);
+    assert_eq!(window.worker.browser().tab_count(), 3);
+    window.worker.answer(Answer::Approve);
+    let said = window.reply(&mut rx);
+    assert!(said.starts_with("ok"), "{said}");
+    let asked = asked.lock().unwrap();
+    assert!(asked.iter().any(|one| one.contains("/order")), "{asked:?}");
+}

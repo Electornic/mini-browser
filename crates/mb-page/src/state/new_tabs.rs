@@ -767,9 +767,8 @@ impl BrowserState {
 
     /// Nothing comes for window `id` that was opened empty: it goes.
     pub(super) fn leave_blank(&self, id: u32) {
-        let idle = self.windows().is_idle(id) && !self.holds_for(id);
-        if self.owner == TabOwner::Agent && idle {
-            self.windows().close(id, false);
+        if self.owner == TabOwner::Agent {
+            self.windows().leave(id);
         }
     }
 

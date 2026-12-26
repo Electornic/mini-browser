@@ -55,6 +55,8 @@ struct Window {
     blank: bool,
     /// Something is to load in it: a blank one is not there for nothing.
     awaits: bool,
+    /// What was to come for it does not: an empty one goes.
+    left: bool,
     /// A script closed it: its tab goes ([`Windows::closing`]).
     closing: bool,
     /// As it handled something the person did.
@@ -145,6 +147,7 @@ impl Windows {
                 policy,
                 blank: true,
                 awaits: false,
+                left: false,
                 closing: false,
                 closed_by_hand: false,
             },
@@ -201,7 +204,21 @@ impl Windows {
     pub(crate) fn set_awaits(&self, id: u32, awaits: bool) {
         if let Some(window) = self.0.borrow_mut().open.get_mut(&id) {
             window.awaits = awaits;
+            window.left &= !awaits;
         }
+    }
+
+    /// Nothing comes any more for window `id`, as one page has it: it goes if
+    /// it is empty and no other page has something for it
+    /// ([`Self::is_left`]).
+    pub(crate) fn leave(&self, id: u32) {
+        if let Some(window) = self.0.borrow_mut().open.get_mut(&id) {
+            window.left = true;
+        }
+    }
+
+    pub(crate) fn is_left(&self, id: u32) -> bool {
+        self.is_idle(id) && self.0.borrow().open.get(&id).is_some_and(|w| w.left)
     }
 
     pub(crate) fn are_agents(&self) -> bool {
@@ -258,7 +275,7 @@ impl Windows {
         let from = from.map(|w| (w.origin.clone(), w.policy));
         if let Some(window) = table.open.get_mut(&id) {
             (window.origin, window.policy) = from.unwrap_or_default();
-            (window.blank, window.awaits) = (true, false);
+            (window.blank, window.awaits, window.left) = (true, false, false);
         }
     }
 
