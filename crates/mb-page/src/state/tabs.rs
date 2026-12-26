@@ -395,6 +395,18 @@ impl Tabs {
         }
     }
 
+    /// Take in the load the page in front waits for, if that is in, ahead of the
+    /// frame that would: the embedder has input for the page there was.
+    pub fn land_front(&mut self) {
+        let landed = self.on_front(|page| {
+            page.sync_fonts();
+            page.poll_pending_navigation();
+        });
+        if landed.is_none() {
+            self.crash(self.front, true);
+        }
+    }
+
     /// Drawing what the last frame made of the page in front panicked, and the
     /// embedder drew it itself. As in [`Self::frame`]: a title gives way, or
     /// an error page takes its place.

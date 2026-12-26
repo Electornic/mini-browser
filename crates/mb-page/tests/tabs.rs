@@ -67,6 +67,38 @@ fn serve(body: &'static str) -> (u16, std::sync::mpsc::Sender<()>) {
 }
 
 #[test]
+fn a_load_can_land_ahead_of_the_frame() {
+    let (port, release) = serve("<p>a</p>");
+    let session = Session::default();
+    let url = format!("http://127.0.0.1:{port}/late");
+    let mut front = tab(&session, None);
+    let bar = WindowInput {
+        focus_address_bar: true,
+        ..WindowInput::default()
+    };
+    let go = WindowInput {
+        typed: url,
+        enter_pressed: true,
+        ..WindowInput::default()
+    };
+    for input in [bar, go] {
+        let _ = front.display_list(800, 600, &input);
+    }
+    let mut tabs = Tabs::new(front, move |session| tab(session, None));
+    assert!(tabs.front().has_pending_navigation());
+    let first = tabs.front().document_generation();
+    release.send(()).unwrap();
+    for _ in 0..500 {
+        tabs.land_front();
+        if tabs.front().document_generation() != first {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!("nothing landed");
+}
+
+#[test]
 fn no_two_documents_of_a_session_have_the_same_number() {
     let (port, _) = serve("<p>a</p>");
     let url = format!("http://127.0.0.1:{port}/");

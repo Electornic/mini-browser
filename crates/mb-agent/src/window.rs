@@ -137,6 +137,12 @@ impl AgentBrowser {
         WindowFrame { commands, shown }
     }
 
+    /// What the page in front waits for lands now, if it is in, and not in the
+    /// next frame.
+    pub fn land_front(&mut self) {
+        self.state.0.land_front();
+    }
+
     /// The person goes to the agent's tab. (`input`: what they did besides, as
     /// for [`Self::route`].)
     pub fn show_agent_tab(&mut self, input: &mut WindowInput) {

@@ -257,7 +257,7 @@ pub struct Worker {
     paused: bool,
     // The person is in a tab of their own (`follow_tabs`): the same.
     away: bool,
-    picture: Picture,
+    acts: u64,
     // A window paints the cards: one that isn't painted yet takes no press.
     windowed: bool,
     held: Option<Held>,
@@ -408,7 +408,7 @@ impl Worker {
             ids_shown: None,
             paused: false,
             away: false,
-            picture: Picture::default(),
+            acts: 0,
             windowed: false,
             held: None,
             crashed: false,
@@ -658,9 +658,12 @@ impl Worker {
         back
     }
 
-    /// Since when the agent's page is as it is, as far as calls go.
     pub fn picture(&self) -> Picture {
-        self.picture
+        Picture {
+            document: self.document(),
+            focus: self.browser.state().focused_element(),
+            acts: self.acts,
+        }
     }
 
     /// The person is in a tab of their own in this very frame.
@@ -1437,8 +1440,8 @@ impl Worker {
         let document = self.document();
         match catch_unwind(AssertUnwindSafe(|| op(&mut self.browser))) {
             Ok(result) => {
-                let moved = self.document() != document;
-                self.picture.note(moved, MeantFor::of(request).acts());
+                let acted = MeantFor::of(request).acts() || self.document() != document;
+                self.acts += u64::from(acted);
                 result
             }
             Err(_) => {
@@ -1455,7 +1458,7 @@ impl Worker {
                         let _ = browser.navigate(&url);
                     }
                 });
-                self.picture.note(true, true);
+                self.acts += 1;
                 self.parked = None;
                 // The new browser remembers no refusals: nothing to forget.
                 self.refusal = None;
@@ -1530,24 +1533,14 @@ enum MeantFor {
     Anything,
 }
 
-/// When a call last did something on the agent's page, and when one last brought
-/// another document: what the person pressed before was for what they saw then.
-#[derive(Debug, Clone, Copy, Default)]
+/// The agent's page as calls left it. What the person pressed with another one
+/// before them was for that.
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Picture {
-    pub acted: Option<std::time::Instant>,
-    pub moved: Option<std::time::Instant>,
-}
-
-impl Picture {
-    fn note(&mut self, moved: bool, acted: bool) {
-        let now = Some(std::time::Instant::now());
-        if moved || acted {
-            self.acted = now;
-        }
-        if moved {
-            self.moved = now;
-        }
-    }
+    pub document: u64,
+    pub focus: Option<NodeId>,
+    /// How many times a call did something to the page.
+    pub acts: u64,
 }
 
 impl MeantFor {

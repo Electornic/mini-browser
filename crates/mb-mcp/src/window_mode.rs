@@ -79,6 +79,8 @@ pub fn run(options: Options, jobs: Receiver<Job>, wake_slot: WakeSlot) {
     // Where the buttons of a question are, or were and since when not.
     let mut card: Option<Rect> = None;
     let mut gone_card: Option<(Rect, Instant)> = None;
+    // The buttons there were before those, and until when.
+    let mut before: Option<(Vec<overlay::Button>, Instant)> = None;
     // The person at the agent's page (`Person`).
     let mut person = Person::default();
     // The parked-call deadline a wake-up is already scheduled for.
@@ -221,12 +223,16 @@ pub fn run(options: Options, jobs: Receiver<Job>, wake_slot: WakeSlot) {
             // a button) must not go to what shows there now, page or panel.
             let mut shown_tab = false;
             let meant_for_card = meant_for_card(gone_card, input);
+            let meant = |action: &overlay::PanelAction| {
+                let there = before.as_ref().filter(|(_, until)| came(input) < *until);
+                there.is_none_or(|(buttons, _)| pressed(buttons, input) == Some(*action))
+            };
             if meant_for_card {
                 page_input.left_mouse_pressed = false;
                 page_input.left_mouse_held = false;
             }
             if !consumed && let Some(click) = route_panel_input(&owned, &buttons, input) {
-                if let Some(action) = click.filter(|_| !meant_for_card) {
+                if let Some(action) = click.filter(|action| !meant_for_card && meant(action)) {
                     match action {
                         overlay::PanelAction::Answer(answer) => {
                             worker.answer_from(answer, came(input));
@@ -238,10 +244,10 @@ pub fn run(options: Options, jobs: Receiver<Job>, wake_slot: WakeSlot) {
                             worker.browser().show_agent_tab(&mut page_input);
                             shown_tab = true;
                             // (What the panel has there next is no part of it.)
-                            let pressed = input.mouse_position.and_then(|(x, y)| {
+                            let there = input.mouse_position.and_then(|(x, y)| {
                                 buttons.iter().find(|button| button.contains(x, y))
                             });
-                            gone_card = pressed.map(|button| (button.rect, Instant::now()));
+                            gone_card = there.map(|button| (button.rect, Instant::now()));
                         }
                         overlay::PanelAction::Replay(_) | overlay::PanelAction::Window(_) => {}
                         overlay::PanelAction::Control(control) => {
@@ -293,10 +299,15 @@ pub fn run(options: Options, jobs: Receiver<Job>, wake_slot: WakeSlot) {
                 std::process::exit(0);
             }
 
-            if !worker.away_now() {
+            if worker.away_now() {
+                person.nowhere = None;
+            } else {
+                if acts(&page_input) {
+                    worker.browser().land_front();
+                }
                 let in_address_bar = worker.browser().state().address_bar_focused;
-                let picture = worker.picture();
-                if person.let_go_early(&mut page_input, picture, in_address_bar) {
+                let page = worker.picture();
+                if person.let_go_early(&mut page_input, page, in_address_bar) {
                     frame.restart_ime();
                 }
             }
@@ -339,6 +350,13 @@ pub fn run(options: Options, jobs: Receiver<Job>, wake_slot: WakeSlot) {
                 && worker.waiting().is_none()
             {
                 gone_card = Some((rect, Instant::now()));
+            }
+            if worker.browser().has_front() {
+                person.sees(worker.picture());
+            }
+            if composed.buttons != buttons {
+                let since = Instant::now();
+                before = Some((std::mem::take(&mut buttons), since));
             }
             buttons = composed.buttons;
             menu = composed.menu;
@@ -750,19 +768,35 @@ fn came(input: &WindowInput) -> Instant {
 /// How long calls wait for a person who doesn't stop pressing keys.
 const PERSON_FIRST: Duration = Duration::from_secs(1);
 
-/// The person at the agent's page. While a call runs the window stands still:
-/// what they press then is for the page as they see it, and must not go to what
-/// the call brings there. It would be a press of theirs, which nothing asks
-/// about.
+/// The person at the agent's page. What they press is for the page as they see
+/// it, and must not go to one that a call, or a load, puts there before the
+/// window shows it: it would be a press of theirs, which nothing asks about.
 #[derive(Default)]
 struct Person {
     held: bool,
     /// Since when they have been going first.
     first: Option<Instant>,
-    /// Their last press on the page was let go. What they type is for where
-    /// that would have put them.
-    nowhere: bool,
+    /// The page as the window last showed it.
+    page: Option<worker::Picture>,
+    /// Since when it has shown what the last call did, and since when what
+    /// keys go to is where it is.
+    acted: Option<Instant>,
+    moved: Option<Instant>,
+    nowhere: Option<Nowhere>,
 }
+
+/// Why what the person types goes nowhere.
+#[derive(Clone, Copy, PartialEq)]
+enum Nowhere {
+    /// Their last press on the page was let go, and this is for where that would
+    /// have put them.
+    Press,
+    /// They were typing as the page went, last then.
+    Typing(Instant),
+}
+
+/// Who pauses this long sees what they type in.
+const TYPING_PAUSE: Duration = Duration::from_secs(1);
 
 impl Person {
     /// Whether `input` does something to the page (`here`: the agent's): it
@@ -770,41 +804,76 @@ impl Person {
     fn goes_first(&mut self, input: &WindowInput, here: bool) -> bool {
         let held = std::mem::replace(&mut self.held, input.left_mouse_held);
         let button = input.left_mouse_pressed || input.middle_clicked || held != self.held;
-        if !here || !(button || has_keys(input)) {
+        if !here || !(button || acts(input)) {
             self.first = None;
             return false;
         }
         self.first.get_or_insert_with(Instant::now).elapsed() < PERSON_FIRST
     }
 
-    /// Take out of `input` what came before the page was as it is. True: an
-    /// input method was at it.
+    /// Whether a call did something to `page` that the window has not shown, and
+    /// whether keys go elsewhere in it than in what it shows.
+    fn unseen(&self, page: worker::Picture) -> (bool, bool) {
+        let Some(shown) = self.page else {
+            return (false, false);
+        };
+        let acted = shown.acts != page.acts;
+        let moved = shown.document != page.document || (acted && shown.focus != page.focus);
+        (acted || moved, moved)
+    }
+
+    /// The window shows `page` as of now.
+    fn sees(&mut self, page: worker::Picture) {
+        let (acted, moved) = self.unseen(page);
+        let now = Instant::now();
+        self.acted = if acted { Some(now) } else { self.acted };
+        self.moved = if moved { Some(now) } else { self.moved };
+        self.page = Some(page);
+    }
+
+    /// Take out of `input` what is not for `page`, the one it would go to. True:
+    /// an input method was at it.
     fn let_go_early(
         &mut self,
         input: &mut WindowInput,
-        picture: worker::Picture,
+        page: worker::Picture,
         in_address_bar: bool,
     ) -> bool {
-        let early = |since: Option<Instant>| since.is_some_and(|since| came(input) < since);
-        let (acted, moved) = (early(picture.acted), early(picture.moved));
-        let on_page = input
-            .mouse_position
-            .is_some_and(|(_, y)| y >= CHROME_HEIGHT);
+        let came = came(input);
+        let early = |since: Option<Instant>| since.is_some_and(|since| came < since);
+        let (acted, moved) = self.unseen(page);
+        let (acted, moved) = (acted || early(self.acted), moved || early(self.moved));
         if input.left_mouse_pressed || input.middle_clicked {
-            self.nowhere = on_page && acted;
-            if self.nowhere {
+            // (The toolbar stays where it is.)
+            let on_page = input.mouse_position.is_some_and(|at| at.1 >= CHROME_HEIGHT);
+            self.nowhere = (on_page && acted).then_some(Nowhere::Press);
+            if self.nowhere.is_some() {
                 input.left_mouse_pressed = false;
                 input.left_mouse_held = false;
                 input.middle_clicked = false;
             }
         }
         if input.focus_address_bar {
-            self.nowhere = false;
-        } else if moved && !in_address_bar && has_keys(input) {
-            self.nowhere = true;
+            self.nowhere = None;
         }
-        if !self.nowhere {
+        if !has_keys(input) {
             return false;
+        }
+        if moved && !in_address_bar && !input.focus_address_bar {
+            input.back_pressed = false;
+            input.forward_pressed = false;
+            self.nowhere.get_or_insert(Nowhere::Typing(came));
+        }
+        match &mut self.nowhere {
+            None => return false,
+            Some(Nowhere::Press) => {}
+            Some(Nowhere::Typing(last)) => {
+                if !moved && came.saturating_duration_since(*last) >= TYPING_PAUSE {
+                    self.nowhere = None;
+                    return false;
+                }
+                *last = came;
+            }
         }
         let composing = !input.ime.is_empty();
         input.typed.clear();
@@ -816,16 +885,27 @@ impl Person {
     }
 }
 
-/// The keys that do something to the page or where the text goes in it.
-fn keys(input: &mut WindowInput) -> [&mut bool; 7] {
+/// Whether `input` does something to the page.
+fn acts(input: &WindowInput) -> bool {
+    let button = input.left_mouse_pressed || input.middle_clicked;
+    button || has_keys(input) || input.back_pressed || input.forward_pressed
+}
+
+/// The action of the button under a press.
+fn pressed(buttons: &[overlay::Button], input: &WindowInput) -> Option<overlay::PanelAction> {
+    let (x, y) = input.mouse_position?;
+    let button = buttons.iter().find(|button| button.contains(x, y));
+    button.map(|button| button.action)
+}
+
+/// The keys for what has the focus, or that move it.
+fn keys(input: &mut WindowInput) -> [&mut bool; 5] {
     [
         &mut input.enter_pressed,
         &mut input.backspace_pressed,
         &mut input.tab_pressed,
         &mut input.move_up,
         &mut input.move_down,
-        &mut input.back_pressed,
-        &mut input.forward_pressed,
     ]
 }
 
@@ -1770,65 +1850,105 @@ mod tests {
         }
     }
 
-    #[test]
-    fn what_was_pressed_on_the_page_before_does_not_go_to_the_next() {
-        let now = Instant::now();
-        let before = now - Duration::from_secs(3);
-        let typed = |came| WindowInput {
+    fn page(document: u64, acts: u64) -> worker::Picture {
+        worker::Picture {
+            document,
+            focus: None,
+            acts,
+        }
+    }
+
+    fn typed(came: Instant) -> WindowInput {
+        WindowInput {
             typed: "a".into(),
             enter_pressed: true,
             scroll_y: 1.0,
             ..on_page(false, came)
-        };
-        // (pressed, typed) of what is left.
-        let left = |person: &mut Person, mut input: WindowInput, moved: bool, bar: bool| {
-            let picture = worker::Picture {
-                acted: Some(now),
-                moved: moved.then_some(now),
-            };
-            person.let_go_early(&mut input, picture, bar);
-            (input.left_mouse_pressed, has_keys(&input))
-        };
-        // The page is the same: a click is let go, however long it waited, and
-        // what is typed after it, until one that counts.
+        }
+    }
+
+    /// (press, keys) of `input` that get to `page`.
+    fn left(person: &mut Person, mut input: WindowInput, page: worker::Picture) -> (bool, bool) {
+        person.let_go_early(&mut input, page, false);
+        (input.left_mouse_pressed, has_keys(&input))
+    }
+
+    #[test]
+    fn what_was_pressed_on_the_page_before_does_not_go_to_the_next() {
+        let before = Instant::now() - Duration::from_secs(3);
         let mut person = Person::default();
-        let mut go = |input| left(&mut person, input, false, false);
-        assert_eq!(go(typed(before)), (false, true));
+        person.sees(page(1, 0));
+        // A call did something that isn't shown yet: a click is let go, and what
+        // is typed after it, until one that counts.
+        let now = Instant::now();
+        assert_eq!(left(&mut person, typed(now), page(1, 1)), (false, true));
+        assert_eq!(
+            left(&mut person, on_page(true, now), page(1, 1)),
+            (false, false)
+        );
+        assert_eq!(left(&mut person, typed(now), page(1, 1)), (false, false));
+        // The same once it is, however long the click waited.
+        person.sees(page(1, 1));
+        let mut go = |input| left(&mut person, input, page(1, 1));
+        assert_eq!(go(on_page(true, Instant::now())), (true, false));
         assert_eq!(go(on_page(true, before)), (false, false));
-        assert_eq!(go(typed(before)), (false, false));
-        assert_eq!(go(typed(now)), (false, false));
-        assert_eq!(go(on_page(true, now)), (true, false));
-        assert_eq!(go(typed(now)), (false, true));
+        assert_eq!(go(typed(Instant::now())), (false, false));
         // The address bar is where it was.
         let toolbar = WindowInput {
             mouse_position: Some((300.0, CHROME_HEIGHT - 10.0)),
             ..on_page(true, before)
         };
-        assert_eq!(go(on_page(true, before)), (false, false));
         assert_eq!(go(toolbar), (true, false));
         assert_eq!(go(typed(before)), (false, true));
-        // Another page: the keys were for the one before, but in the address
-        // bar.
-        assert_eq!(
-            left(&mut Person::default(), typed(before), true, true),
-            (false, true)
-        );
+    }
+
+    #[test]
+    fn what_was_typed_for_the_page_before_does_not_go_to_the_next() {
         let mut person = Person::default();
+        person.sees(page(1, 0));
+        let early = Instant::now();
+        // It landed by itself: no call did anything.
         assert_eq!(
-            left(&mut person, typed(before), true, false),
+            left(&mut person, on_page(true, early), page(2, 0)),
             (false, false)
         );
-        assert_eq!(left(&mut person, typed(now), true, false), (false, false));
-        // Korean the same.
+        person.nowhere = None;
+        assert_eq!(left(&mut person, typed(early), page(2, 0)), (false, false));
+        person.sees(page(2, 0));
+        // The rest of what they were typing as it went; not what they type once
+        // they see it. Back is no text.
+        let at = |ms| early + Duration::from_millis(ms);
+        assert_eq!(
+            left(&mut person, typed(at(900)), page(2, 0)),
+            (false, false)
+        );
+        assert_eq!(
+            left(&mut person, typed(at(1_800)), page(2, 0)),
+            (false, false)
+        );
+        let mut back = WindowInput {
+            back_pressed: true,
+            ..on_page(false, at(1_850))
+        };
+        person.let_go_early(&mut back, page(2, 0), false);
+        assert!(back.back_pressed);
+        assert_eq!(
+            left(&mut person, typed(at(2_900)), page(2, 0)),
+            (false, true)
+        );
+        // In the address bar it stays theirs.
+        let mut url = typed(early);
+        assert!(!person.let_go_early(&mut url, page(3, 0), true) && has_keys(&url));
+        // A call took the focus; Korean the same.
+        let elsewhere = worker::Picture {
+            focus: Some(mb_page::dom::NodeId::from_raw(7)),
+            ..page(2, 1)
+        };
         let mut korean = WindowInput {
             ime: vec![mb_page::input::ImeEvent::Commit("한".into())],
-            ..on_page(false, before)
+            ..on_page(false, early)
         };
-        let picture = worker::Picture {
-            acted: Some(now),
-            moved: Some(now),
-        };
-        assert!(Person::default().let_go_early(&mut korean, picture, false));
+        assert!(person.let_go_early(&mut korean, elsewhere, false));
         assert!(korean.ime.is_empty());
     }
 
