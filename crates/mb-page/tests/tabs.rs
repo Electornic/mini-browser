@@ -99,6 +99,46 @@ fn a_load_can_land_ahead_of_the_frame() {
 }
 
 #[test]
+fn a_frames_load_can_land_ahead_of_the_frame_too() {
+    // (In the frame it would hold itself: that one is refused.)
+    let (port, release) = serve(
+        "<body style='margin:0'><input style='display:block;box-sizing:border-box;height:50px'>\
+         <iframe style='display:block;border:0' src='/late'></iframe></body>",
+    );
+    let session = Session::default();
+    let front = tab(&session, Some(&format!("http://127.0.0.1:{port}/")));
+    let mut tabs = Tabs::new(front, move |session| tab(session, None));
+    frame(tabs.front_mut());
+    assert!(tabs.front().frame_serials().is_empty());
+    release.send(()).unwrap();
+    for _ in 0..500 {
+        tabs.land_front();
+        if !tabs.front().frame_serials().is_empty() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let page = tabs.front_mut();
+    let serials: Vec<u32> = page.frame_serials().into_iter().collect();
+    assert_eq!(serials.len(), 1);
+    let at = |y| (20.0, CHROME_HEIGHT + y);
+    let (inside, below) = (at(70.0), at(400.0));
+    assert_eq!(page.frame_serials_at(inside), serials);
+    assert!(page.frame_serials_at(below).is_empty());
+    // Once a press goes in, the keys do.
+    assert_eq!(page.focus_at().0, 0);
+    frame(page);
+    let press = WindowInput {
+        mouse_position: Some(inside),
+        left_mouse_pressed: true,
+        ..WindowInput::default()
+    };
+    let _ = page.display_list(800, 600, &press);
+    let (serial, field) = page.focus_at();
+    assert!(serial == serials[0] && field.is_some());
+}
+
+#[test]
 fn no_two_documents_of_a_session_have_the_same_number() {
     let (port, _) = serve("<p>a</p>");
     let url = format!("http://127.0.0.1:{port}/");

@@ -3,7 +3,7 @@
 // so the MCP server (tokio, other thread) sends it `Job`s over a channel and
 // awaits each reply on a oneshot. Jobs run strictly one at a time.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::mpsc::Receiver;
 use std::time::Duration;
@@ -661,7 +661,8 @@ impl Worker {
     pub fn picture(&self) -> Picture {
         Picture {
             document: self.document(),
-            focus: self.browser.state().focused_element(),
+            frames: self.browser.state().frame_serials(),
+            focus: self.browser.state().focus_at(),
             acts: self.acts,
         }
     }
@@ -1535,10 +1536,13 @@ enum MeantFor {
 
 /// The agent's page as calls left it. What the person pressed with another one
 /// before them was for that.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Picture {
     pub document: u64,
-    pub focus: Option<NodeId>,
+    /// The documents in its frames (`BrowserState::frame_serials`).
+    pub frames: BTreeSet<u32>,
+    /// `BrowserState::focus_at`.
+    pub focus: (u32, Option<NodeId>),
     /// How many times a call did something to the page.
     pub acts: u64,
 }

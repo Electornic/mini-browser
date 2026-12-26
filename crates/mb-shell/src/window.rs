@@ -1048,7 +1048,11 @@ where
                         eprintln!("[ime] <redacted> (IME not allowed here)");
                     }
                 }
-                self.pending.note_when();
+                if let Ime::Preedit(text, _) | Ime::Commit(text) = &ime
+                    && !text.is_empty()
+                {
+                    self.pending.note_when();
+                }
                 match ime {
                     Ime::Enabled => {}
                     Ime::Preedit(text, cursor) => {

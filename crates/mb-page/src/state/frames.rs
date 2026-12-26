@@ -27,7 +27,7 @@
 // person's frame (any window) paints meanwhile.
 
 use std::cell::{Cell, RefCell};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
